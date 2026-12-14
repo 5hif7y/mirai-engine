@@ -4,7 +4,7 @@
   "only_files": ["assets/menu/theme.ui"],
   "checks": [
     {"ui": "menu/theme.ui", "document": {"tokens": {"ink": "#14532d", "round": 8, "cream": "#fff6e9", "berry": "#f0467f", "edge": 4}}},
-    {"ui": "menu/shell.ui", "nodes": {"pages": {"kind": "Switcher", "bind_value": "Shell.page"}, "menu_play": {"kind": "button", "parent": "menu"}}},
+    {"ui": "menu/main.ui", "nodes": {"main": {"kind": "Box", "bind_visible": "Shell.page == Menu"}, "menu_play": {"kind": "button", "parent": "menu"}}},
     {"scenario": {"steps": [{"name": "the game opens", "method": "play.step", "params": {"for": 30}}, {"name": "on the main menu", "method": "play.check", "params": {"conditions": [{"storage": "Shell", "field": "page", "compare": "Equal", "text": "Menu"}]}}, {"name": "a click on Play", "method": "play.step", "params": {"press": "menu_play", "for": 10}}, {"name": "playing", "method": "play.check", "params": {"conditions": [{"storage": "Shell", "field": "page", "compare": "Equal", "text": "Playing"}]}}]}},
     {"unchanged": {}}
   ]

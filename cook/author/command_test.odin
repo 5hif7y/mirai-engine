@@ -45,6 +45,7 @@ template_copy :: proc(t:^testing.T,name:string) -> (root,engine:string,ok:bool) 
 }
 
 @(private) Game_Status :: struct {health:f32,hits:i32,message:[32]u8 `mirai:"text"`}
+@(private) Shell :: struct {page:enum u8 {Menu,Pause,Playing}}
 @(private) Game_Mark :: struct {
     seen:i32 `mirai:"transient,hidden"`,
     quality:erender.Graphics_Quality `mirai:"transient"`,
@@ -55,6 +56,7 @@ template_copy :: proc(t:^testing.T,name:string) -> (root,engine:string,ok:bool) 
 @(test_world)
 Game_World :: struct {
     using world:Test_World,
+    shell:Shell,
     transforms:core.Table(core.Transform),
     hidden:core.Table(erender.Hidden),
     disabled:core.Table(core.Disabled),
@@ -248,7 +250,7 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     shell:=project.path(root,"shell.json",allocator=context.temp_allocator)
     testing.expect_value(t,on(&p,.Ui,"read","menu/shell.ui","--out",shell).code,0)
     unbound:=on(&p,.Ui,"write","menu/shell.ui",shell)
-    testing.expectf(t,unbound.code==1 && strings.contains(unbound.err,"mirai ui write: menu/shell.ui: ") && strings.contains(unbound.err,"the game has no component or storage 'Shell'"),"%d %s",unbound.code,unbound.err)
+    testing.expectf(t,unbound.code==1 && strings.contains(unbound.err,"mirai ui write: menu/shell.ui: ") && strings.contains(unbound.err,"the game has no component or storage 'Graphics_Preset'"),"%d %s",unbound.code,unbound.err)
     // A new document makes its asset, and one that does not read is refused naming where.
     fresh:=project.path(root,"score.json",allocator=context.temp_allocator)
     testing.expect(t,os.write_entire_file(fresh,`{"use":["menu/theme.ui"],"nodes":[{"name":"score","kind":"Text","style":"chip_value","text":"0"}]}`)==nil)

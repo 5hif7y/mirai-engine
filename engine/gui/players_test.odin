@@ -106,6 +106,7 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
     asset.types_init(&types)
     nodes:=[2]ui.Tree_Node{{kind=.Box,parent=-1},{kind=.Text,parent=0,style=1}}
     ui.tree_text_set(nodes[0].name[:],"hud")
+    ui.tree_text_set(nodes[0].bind_visible[:],"Player_Test_Hud.coins")
     ui.tree_text_set(nodes[1].name[:],"coins")
     ui.tree_text_set(nodes[1].bind_text[:],"Player_Test_Hud.coins")
     styles:=[2]ui.Node_Style{{},{text={size=14,color={255,255,255,255}}}}
@@ -239,5 +240,17 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
         testing.expect(t,window.open && context_shows(window.ctx,"3"),"The idle HUD follows the view")
         testing.expect_value(t,window.key.rect,window.rect)
         players_frame_end(f)
+    }
+
+    // Hiding a root releases a modal screen even when its entity stays enabled.
+    screen:=core.edit(&w.screens,scene)
+    screen.input,screen.pause=.Modal,true
+    for coins in ([]i32{90,0,0,90}) {
+        core.edit(&w.huds,scene).coins=coins
+        test_world_settle(w)
+        players_frame(f)
+        players_frame_end(f)
+        testing.expect_value(t,f.gui.pausing,coins!=0)
+        testing.expect_value(t,f.gui.modal_up,coins!=0)
     }
 }

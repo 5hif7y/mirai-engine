@@ -492,3 +492,23 @@ display_settings_left_at_zero_are_the_window_the_project_opened :: proc(t:^testi
     testing.expect_value(t,mode,Display_Mode.Windowed)
 }
 
+@(test)
+a_preset_binding_follows_manual_changes_and_keeps_non_quality_settings :: proc(t:^testing.T) {
+    settings:=GRAPHICS_SETTINGS_DEFAULT
+    settings.resolution=900
+    state:Graphics_Preset
+    graphics_preset_sync(&state,&settings)
+    testing.expect_value(t,state.quality,graphics_quality_of(settings))
+    settings.light_samples=5
+    graphics_preset_sync(&state,&settings)
+    testing.expect_value(t,state.quality,Graphics_Quality.Custom)
+    state.quality=.Ultra
+    graphics_preset_sync(&state,&settings)
+    testing.expect_value(t,graphics_quality_of(settings),Graphics_Quality.Ultra)
+    testing.expect_value(t,settings.resolution,u32(900))
+    for quality in ([]Graphics_Quality{.Custom,Graphics_Quality(255)}) {
+        state.quality=quality
+        graphics_preset_sync(&state,&settings)
+        testing.expect_value(t,state.quality,Graphics_Quality.Ultra)
+    }
+}

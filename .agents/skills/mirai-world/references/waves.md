@@ -220,8 +220,8 @@ Tessendorf's iWave ([T] §5, eq. 50-52, appendix §8), in
 - The water lab is the demo's (`demo/game/water_lab.odin`,
   `demo/assets/raft_oceanography/water_lab.ui`; each `raft_oceanography` scene has one): in Play, L
   (the demo's `Action.Water_Lab`) shows a menu over the game, an entity `Water lab` whose
-  `UI_Screen.entity` is the sea; one placed apart from any sea takes the first. The game writes its
-  `UI_Screen` and `Hidden`, as it writes those of its other screens. It changes while playing the
+  `UI_Screen.entity` is the sea; one placed apart from any sea takes the first. Its root binds
+  visibility to `Water_Lab_State.open`. The controls change the
   model, spectrum, spreading, blend, swell, fetch, depth, wind, choppiness and ripples (cell,
   operator) of the sea, its Atlas term and each quality setting of `Water_Settings`. A change of
   spectrum to or from Phillips sets the amplitude at its own scale (Phillips' default A, or 1). Its

@@ -2,7 +2,6 @@ package game
 
 import "mirai:core"
 import "mirai:engine/gui"
-import render "mirai:engine/render"
 import inp "mirai:engine/input"
 import phys "plugins:physics/runtime"
 import water "plugins:water/runtime"
@@ -13,8 +12,7 @@ import water "plugins:water/runtime"
 // and change every method of the water to set them while playing: the surface (Gerstner, Fourier), the
 // spectrum, the spreading, the swell, the ripples and their operator, the storm (the share of the wind's sea,
 // choppiness), the light (each quality setting of Water_Settings, the Atlas term).
-// A control is named as the field it writes. A scene without the entity has no lab and pays nothing for it. The
-// game writes the screen and its Hidden here, as it writes those of its other screens.
+// A control is named as the field it writes. A scene without the entity has no lab and pays nothing for it.
 
 WATER_LAB :: "Water lab"
 WATER_LAB_ATLAS :: [4]f32{1,1,0.5,1} // k1 to k4 of the Atlas term, as the sample scene of its repository
@@ -23,6 +21,7 @@ WATER_LAB_ATLAS :: [4]f32{1,1,0.5,1} // k1 to k4 of the Atlas term, as the sampl
 // the strengths that turning it on gives: those of the scene, or WATER_LAB_ATLAS where it has none.
 @(storage)
 Water_Lab_State :: struct {
+    open:bool,
     sea:core.Entity,
     atlas:bool,
     strengths:[4]f32,
@@ -30,8 +29,8 @@ Water_Lab_State :: struct {
 
 @(step="fixed",stage="react")
 water_lab :: proc(
-    screens:^core.Table(gui.UI_Screen),hidden:^core.Table(render.Hidden),names:^core.Table(core.Name,.Read),
-    waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(water.Water),settings:^water.Water_Settings,
+    screens:^core.Table(gui.UI_Screen),names:^core.Table(core.Name,.Read),
+    waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(water.Water),
     ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),interface:^gui.Gui,state:^Water_Lab_State,
 ) {
     lab:=core.entity_named(names,WATER_LAB)
@@ -43,8 +42,8 @@ water_lab :: proc(
         core.edit(screens,lab).entity=screen.entity
     }
     events:=ui_events
-    if inp.pressed(actions,.Water_Lab) {render.set_hidden(hidden,lab,!core.has(hidden,lab))}
-    if gui.back(events,lab) || gui.clicked(events,lab,"close",interface) {render.set_hidden(hidden,lab,true)}
+    if inp.pressed(actions,.Water_Lab) {state.open=!state.open}
+    if gui.back(events,lab) {state.open=false}
 
     if sea:=core.edit(waves,screen.entity);sea!=nil {
         if v,ok:=gui.changed_value(events,lab,"model");ok {sea.model=phys.Wave_Model(clamp(int(v),0,len(phys.Wave_Model)-1))}
@@ -65,16 +64,8 @@ water_lab :: proc(
             state.sea,state.atlas,state.strengths=screen.entity,sea.atlas!={},sea.atlas!={}?sea.atlas:WATER_LAB_ATLAS
         }
         if on,ok:=gui.changed(events,lab,"atlas",interface);ok {
-            state.atlas=on
             sea.atlas=on?state.strengths:{}
         }
-    }
-    switches:=[?]struct{name:string,field:^bool}{
-        {"caustics_sharp",&settings.caustics_sharp},{"shafts_unpatterned",&settings.shafts_unpatterned},
-        {"light_unrippled",&settings.light_unrippled},
-    }
-    for s in switches {
-        if on,ok:=gui.changed(events,lab,s.name,interface);ok {s.field^=on}
     }
 }
 

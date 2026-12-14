@@ -74,7 +74,7 @@ instance_slot :: proc "contextless" (is_world:bool,player:int) -> int {return is
 // one only while it still shows something of its last build.
 @(private)
 plan_screens :: proc(gui:^Gui,app:^host.App,world:core.World_Read,screens:^core.Table(UI_Screen,.Read),hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),seats:^core.Table(inp.Seat,.Read),seat_state:core.Ref(inp.Seats),moves:^core.Table(inp.Move_Input,.Read),time:core.Time,local_count:int,problems:^core.Problems) {
-    Candidate :: struct {entity:core.Entity,screen:UI_Screen,hiding:bool}
+    Candidate :: struct {entity:core.Entity,screen:UI_Screen,hiding:bool,index:int,content:^host.Content_Ui}
     ordered:[SCREEN_CAPACITY]Candidate
     count:=0
     players:=max(local_count,1)
@@ -94,6 +94,14 @@ plan_screens :: proc(gui:^Gui,app:^host.App,world:core.World_Read,screens:^core.
         if int(screen.player)>players {continue}
         hiding:=render.is_hidden(hidden,parents,e)
         if hiding && !screen_hiding(instance_find(gui,e,0)) {continue}
+        index,content:=instance_get(gui,app,world,e,0,screen.asset,screen.entity,problems)
+        if index<0 {continue}
+        instance:=&gui.instances[index]
+        if !values_refresh(gui,app,world,instance,problems) {continue}
+        if !hiding && !ui.tree_visible(&content.tree,&instance.instance) {
+            if !screen_hiding(instance) {continue}
+            hiding=true
+        }
         if count>=len(ordered) {
             // The lowest order is the one left out.
             left:=screen.order<=ordered[0].screen.order?e:ordered[0].entity
@@ -107,16 +115,12 @@ plan_screens :: proc(gui:^Gui,app:^host.App,world:core.World_Read,screens:^core.
             ordered[at]=ordered[at-1]
             at-=1
         }
-        ordered[at]={e,screen,hiding}
+        ordered[at]={e,screen,hiding,index,content}
         count+=1
     }
     for &c in ordered[:count] {
-        index,content:=instance_get(gui,app,world,c.entity,0,c.screen.asset,c.screen.entity,problems)
-        if index<0 {continue}
-        instance:=&gui.instances[index]
-        if !values_refresh(gui,app,world,instance,problems) {continue}
         append(&gui.plan,Planned{
-            entity=c.entity,instance=index,content=content,order=c.screen.order,player=int(c.screen.player),input=c.screen.input,
+            entity=c.entity,instance=c.index,content=c.content,order=c.screen.order,player=int(c.screen.player),input=c.screen.input,
             input_context=c.screen.input_context,hiding=c.hiding,back=c.screen.back,variant=ui.style_variant(base.text_get(c.screen.variant[:])),mesh=-1,
         })
         gui.pausing||=screen_pauses(c.screen,c.hiding)
@@ -607,6 +611,11 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
     instance_built(instance,entry,built)
     if entry.top {instance.focus=ctx.focus}
     s.animating||=built.animating
+    if built.missing_page>0 {
+        at:=built.missing_page-1
+        path:=ui.tree_binding(&content.tree,&content.tree.nodes[at],.Value)
+        core.report(problems,entry.entity,"gui.switcher_page","Switcher at node %d has no child for the value of '%s'. Match the child name or index, or hide the Switcher with bind_visible",at,path)
+    }
     if built.dropped>0 {
         core.report(problems,entry.entity,"gui.events","%d events of the interface of this entity were lost in a frame: its widgets gave more than %d at once; give the interface fewer widgets that change in one frame",built.dropped,EVENT_BATCH)
     }

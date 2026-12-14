@@ -1,7 +1,9 @@
 # Menus, pause and settings
 
-The game owns `Shell.page` (Menu, Pause, Playing). The binary `menu/shell.ui` owns the panels
-inside Pause. Use JSON to read or edit the asset through the CLI or the editor API.
+The game owns `Shell.page` (Menu, Pause, Playing). In the template the root of `menu/main.ui`
+binds visibility to `Shell.page == Menu`, the root of `menu/shell.ui` to `Shell.page == Pause`
+and the HUD to `Shell.page != Menu`. Pick the field, condition and member in the inspector or
+set `bind_visible` in JSON. Use `mirai ui paths menu/main.ui main Visible Shell` for the members.
 
 ## Restyle
 
@@ -61,8 +63,8 @@ a text field. Omit options on an enum to list its members automatically. Explici
 options use member names even when values are sparse. Numeric fields take indices by default.
 A boolean takes `true` or `false`. A button or radio uses a JSON boolean for a boolean field,
 a member name for an enum and a number for a numeric field.
-A value no option has shows as empty. Bound to anything else, a control reports `Changed` and the
-game writes the field.
+A selector shows an omitted enum member by name but never offers it as a choice. A control
+bound to a component reports `Changed` and the game writes the field.
 
 ## Apply settings
 
@@ -72,10 +74,11 @@ Write individual fields of `Graphics_Settings` or `Display_Settings` for custom 
 `resolution`, `frame_limit`, `vsync`, `antialiasing` and `show_fps` do not count for a preset. No
 setting stores the preset: `render.graphics_preset_apply` writes its fields, the fields written
 after it stay on top, and `render.graphics_quality_of(graphics^)` gives the preset the fields are
-at, `Custom` when a field was changed by hand. A preset selector is a `Selector` of its own name
-(inside a `select_row` every control is named `control`), bound to a field the game fills with
-that value; on `Changed` the game calls `render.graphics_preset_apply`. `resolution` (Render
-resolution) is the lines drawn, never above a pixel per point: 0, Auto (default), a step below the
+at, `Custom` when a field was changed by hand. A selector bound to `Graphics_Preset.quality`
+applies presets and follows manual changes automatically. The template offers
+`"text":"Low|Medium|High|Ultra"`, so Custom is shown only when it describes the current fields.
+
+`resolution` sets the line count, up to one pixel per point. Auto (0) defaults to a step below the
 display (1080 draws 900, 4K 1440), `render.RESOLUTION_NATIVE` all; TAA or FSR shows them full size.
 `render.graphics_views(graphics^,app.renderer)` gives the `rendered`, `shown` and `scaler`.
 
@@ -88,9 +91,8 @@ struct of plain data ([core](../core/saves.md)).
 ## Pause
 
 A `Modal` screen with `pause=true` stops the clock while it shows and gives it back when it hides.
-A network session does not stop it. `shell_frame` turns `UI_Screen.pause` on for the pause and
-settings pages, and off for the main menu, behind which the world runs. It runs every frame, also
-with the clock stopped, because the `Menu` action and the buttons must reach it.
+The template enables pause on the Shell entity. The main menu has its own Modal screen, so the
+world runs behind it. A network session keeps running even when the pause screen opens.
 `scene.request_restart(scenes)` loads the scene again, which is how Quit to Menu starts over;
 `scene.request(scenes,path)` loads another.
 
@@ -106,12 +108,10 @@ to try:
 - A `Menu` or `Passive` screen leaves the mouse where it is.
 - Its shape, an image of the game in place of the system's, or hiding it: [cursor](cursor.md).
 
-## Pitfalls that fail silently
+## Troubleshooting
 
-- Menu logic in a fixed step never runs while the clock is stopped: use `@(step="frame")`.
-- A `Switcher` bound to an enum shows the page named like the member, and nothing when there is
-  none, so a new member needs a page of its name in `shell.ui`.
-- Stepping a Quality selector onto `Custom` does nothing: it reads what the fields are, and only
-  a change of a field or a preset moves it.
-- `UI_Screen.pause` on a screen that is not `Modal` does nothing: problem `gui.pause_modal`.
-- In a network game Quit leaves the game instead of loading a scene.
+- Use `@(step="frame")` to handle actions while paused. Fixed ticks stop with the clock.
+- `gui.switcher_page` means a visible Switcher has no child for the active name or index. Add the
+  page or bind visibility so the switcher hides in that state.
+- `gui.pause_modal` means the screen requests pause without Modal input. Set input to Modal.
+- In a network game the template's Quit action leaves the game.

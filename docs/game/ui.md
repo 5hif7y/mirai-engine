@@ -9,7 +9,7 @@ description: HUD, main menu, pause, settings screens, world panels and keyboard 
 Imports: `gui "mirai:engine/gui"`, `render "mirai:engine/render"`, `save "mirai:engine/save"`.
 
 **A new game already has the shell**: `game/shell.odin` (main menu, pause, graphics settings)
-drawn by `assets/menu/shell.ui`, over the engine's Escape, clock, mouse and options; `theme.ui`
+drawn by `assets/menu/main.ui` and `assets/menu/shell.ui`. The menu theme in `theme.ui`
 holds the shared look and `tests/scenarios/shell.mirai` drives it. The `.ui` are the source: restyle
 and extend them with [ui.write](ui/writing-ui.md); do not write another menu system.
 
@@ -38,26 +38,21 @@ menu:=gui.UI_Screen{asset=shell_id,order=10,input=.Modal}     // over the HUD, f
 
 - `input`: `Passive` (HUD), `Menu` (navigation, keys, actions), `Modal` (as Menu; the seats it
   covers get no actions and the pointer shows). A higher `order` covers a lower one.
-- Show or hide a screen with `render.set_hidden(hidden,entity,true)`: it plays its hide
-  animations; turning off `UI_Screen` or `core.Disabled` removes it at once.
+- Set `bind_visible` on the root. When all roots hide, input and pause are released immediately.
+  Hiding the entity also hides the screen. Disabling the component removes it at once.
 - `back=true` makes Escape or East report `Back` while it is on top.
 - `pause=true` on a `Modal` screen stops the clock while it shows, unless in a network session.
 - A free cursor: [Mouse](ui/menus-settings.md#mouse); its shape and image: [cursor](ui/cursor.md).
 
 ## Events
 
-A step reads its new events through `core.Ref(gui.UI_Events)`. When the clock stops, read them
-in `frame`. Pass `^gui.Gui` to check a name against the interface (`gui.names`).
+For a game action, bind a button to an enum field of a storage. For instance, the template's
+Exit button writes `"choice":"Exit"` to `"bind_value":"Shell.action"`. Consume the request once
+in a frame step and reset it to `.None`. The handler stays valid when the button is renamed.
+A button that only changes pages can set `navigate` or write directly to the page field.
 
-```odin
-@(step="frame")
-menu_frame :: proc(
-    events:core.Ref(gui.UI_Events),interface:^gui.Gui,menus:^core.Table(Menu_Screen,.Read),
-) {
-    screen:=core.entity_at(menus,0)
-    if gui.clicked(events,screen,"menu_play",interface) {start_game()}
-}
-```
+A step reads item, drag and component events through `core.Ref(gui.UI_Events)`. Read events in a
+frame step if the clock can stop. Pass `^gui.Gui` to check a name against the interface.
 
 - Controls bound to storage write it. For component bindings, read `Changed` and update the row.
 - `gui.menu_pressed(events)` is the `menu` action (Escape, Start, rebound in `Input_Settings` like

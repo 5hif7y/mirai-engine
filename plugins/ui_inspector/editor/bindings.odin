@@ -201,6 +201,11 @@ bindable_end :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:str
     }
     bind_pick(p,field,kind)
     ui.box_end(ctx,{})
+    if bound {
+        #partial switch bind_binding(p,field) {
+        case .Visible,.Disabled,.Selected: predicate_rows(p,field)
+        }
+    }
     ui.id_pop(ctx)
 }
 
@@ -235,6 +240,47 @@ bind_pick_open :: proc(p:^Pane,ctx:^ui.Context,anchor:ui.Id,kind:ui.Bind_Kind) {
     ui.popup_open(ctx,bind_popup(ctx),rect)
 }
 
+@(private)
+binding_leaf :: proc(p:^Pane,path:string) -> ^runtime.Type_Info {
+    u,app:=p.u,p.s.app
+    if app.info==nil {return nil}
+    data:=widget_scope(u,app.assets,app.info) if app.assets!=nil else author.Path_Scope{}
+    scope,rooted:=author.node_scope(app.info,scope_nodes(u),u.selected,data)
+    if !rooted {return nil}
+    _,leaf,walked:=author.path_walk(app.info,scope,path,data)
+    return leaf if walked else nil
+}
+
+// Use the same named enum members as ui.paths and the predicate resolver.
+@(private)
+predicate_rows :: proc(p:^Pane,field:[]u8) {
+    path,op,rhs,ok:=ui.predicate_split(serial.text_field(field))
+    if !ok || path=="" {return}
+    leaf:=binding_leaf(p,path)
+    if leaf==nil {return}
+    e,enumerated:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Enum)
+    if !enumerated || len(e.names)==0 {return}
+    ctx:=p.s.gui.ctx
+    selected:=int(op)
+    member:=0
+    for name,i in e.names {if name==rhs {member=i}}
+    dirty:=false
+    if row(p,"Condition","Compare this field with a named member of the enum") {
+        dirty=ui.dropdown(ctx,ui.id(ctx,"comparison"),{list={"Nonzero","Is","Is not"}},&selected,{width=-1})
+    }
+    if selected!=0 {
+        if row(p,"Member","The member used in this condition") {
+            if ui.dropdown(ctx,ui.id(ctx,"member"),{list=e.names},&member,{width=-1}) {dirty=true}
+        }
+    }
+    if !dirty || member<0 || member>=len(e.names) {return}
+    value:=path
+    if selected!=0 {value=fmt.tprintf("%s %s %s",path,"==" if selected==int(ui.Predicate_Op.Equal) else "!=",e.names[member])}
+    if len(value)>=len(field) {editor.notify(p.s,"Condition is too long for this binding");return}
+    ui.tree_text_set(field,value)
+    changed(p.u,"Condition")
+}
+
 // Picking a different value type clears the action of the old binding.
 @(private)
 binding_pick_path :: proc(p:^Pane,field:[]u8,path:string) {
@@ -244,11 +290,7 @@ binding_pick_path :: proc(p:^Pane,field:[]u8,path:string) {
         kind:=control_kind(u,p.s.app.assets,n)
         if n.kind==.Component {n.component_fields+={.Bindings,.Values}}
         if kind==.Button || kind==.Radio {
-            info:=p.s.app.info
-            data:=widget_scope(u,p.s.app.assets,info) if p.s.app.assets!=nil else author.Path_Scope{}
-            scope,rooted:=author.node_scope(info,scope_nodes(u),u.selected,data)
-            _,leaf,walked:=author.path_walk(info,scope,path,data)
-            if rooted && walked && leaf!=nil {
+            if leaf:=binding_leaf(p,path);leaf!=nil {
                 #partial switch v in runtime.type_info_base(leaf).variant {
                 case ^runtime.Type_Info_Enum:
                     if len(v.names)>0 && !slice.contains(v.names,serial.text_field(n.choice_name[:])) {

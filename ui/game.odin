@@ -251,7 +251,7 @@ game_radio :: proc(ctx:^Context,id:Id,chosen:bool,c:Game_Control={}) -> bool {
 // A selector of a game: the option chosen between two arrows of mark, which
 // step through the options as left and right do while it has the focus, and
 // Enter steps forward; they wrap.
-game_selector :: proc(ctx:^Context,id:Id,options:Options,current:^int,c:Game_Control={}) -> (changed:bool) {
+game_selector :: proc(ctx:^Context,id:Id,options:Options,current:^int,c:Game_Control={},empty:string="") -> (changed:bool) {
     none:Node_Style
     style:=c.style if c.style!=nil else &none
     count:=options_count(options)
@@ -265,7 +265,7 @@ game_selector :: proc(ctx:^Context,id:Id,options:Options,current:^int,c:Game_Con
     text_style.align_x,text_style.align_y=.Center,.Center
     if element_open(ctx,{id=id,layout={width=width,height=height,direction=.Row,align_y=.Center},custom=paint_add(ctx,control_background(style))}) {
         if control_arrow(ctx,id_derive(ctx,id,"previous"),0,side,em,style.mark,disabled) {next-=1}
-        shown:=option(options,current^) if count>0 && current^>=0 else ""
+        shown:=option(options,current^) if count>0 && current^>=0 else empty
         text(ctx,shown,text_style,GROW,GROW)
         if control_arrow(ctx,id_derive(ctx,id,"next"),1,side,em,style.mark,disabled) {next+=1}
     }

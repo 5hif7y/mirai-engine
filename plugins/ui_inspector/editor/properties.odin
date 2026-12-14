@@ -428,7 +428,7 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
     }
     if n.kind==.Slider || n.kind==.Number {edit(u,"Range",value_row(p,"Range",Range_Value,&n.range,d.range,"The least and the most value, and the step it moves by; 0 does not step"))}
     if n.kind!=.Component {
-        about:="Visible: it is built. Hidden: it keeps its room but draws nothing and takes no input. Collapsed: it takes no room. Bound, a bool of the game shows it while true"
+        about:="Visible: it is built. Hidden: it keeps its room but draws nothing and takes no input. Collapsed: it takes no room. Bind a field or enum condition. When every root is hidden the screen releases input and pause"
         bound:=false
         {
             if bindable(p,"Visibility",n.bind_visible[:],.Number,about) {
@@ -1299,11 +1299,7 @@ page_picker :: proc(p:^Pane,owner:int,label:string,field:[]u8) {
 @(private)
 writes_row :: proc(p:^Pane,n:^ui.Tree_Node) {
     s,u:=p.s,p.u
-    info:=s.app.info
-    data:=widget_scope(u,s.app.assets,info) if s.app.assets!=nil else author.Path_Scope{}
-    scope,rooted:=author.node_scope(info,scope_nodes(u),u.selected,data)
-    _,leaf,walked:=author.path_walk(info,scope,serial.text_field(n.bind_value[:]),data)
-    if rooted && walked && leaf!=nil {
+    if leaf:=binding_leaf(p,serial.text_field(n.bind_value[:]));leaf!=nil {
         #partial switch v in runtime.type_info_base(leaf).variant {
         case ^runtime.Type_Info_Enum:
             if !row(p,"Writes","The member chosen by this control") {return}

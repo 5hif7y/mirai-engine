@@ -146,8 +146,10 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
             for value,i in numbers {if value==current {chosen=i;break}}
         }
         next:=chosen
-        if node.kind==.Selector {game_selector(ctx,node_id,options,&next,control)} else {
-            dropdown(ctx,node_id,options,&next,{look=style,layout=&node.layout,disabled=disabled})
+        // An omitted enum member can be shown without making it selectable.
+        empty:=bound_name(values,bound.value) if chosen<0 && bound.value.kind==.Enum else ""
+        if node.kind==.Selector {game_selector(ctx,node_id,options,&next,control,empty)} else {
+            dropdown(ctx,node_id,options,&next,{look=style,layout=&node.layout,disabled=disabled,empty=empty})
             if popup_is_open(ctx,id_derive(ctx,node_id,"list")) {b.animating=true}
         }
         if next!=chosen {

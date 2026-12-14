@@ -3,7 +3,6 @@ package game
 import "core:math"
 import "mirai:core"
 import "mirai:engine/gui"
-import render "mirai:engine/render"
 import inp "mirai:engine/input"
 import "mirai:std/base"
 
@@ -71,11 +70,20 @@ Interface_Demo :: struct {
     shown:[5]u64 `mirai:"transient,hidden"`,
 }
 
+Interface_Page :: enum u8 {Closed,Menu,Inventory}
+
+@(storage)
+Interface_Panels :: struct {
+    page:Interface_Page,
+    talking:bool,
+    advance:bool,
+}
+
 // What the interfaces asked for, the actions that open them and the time
 // that goes by.
 @(step="fixed",stage="react")
 interface_demo :: proc(
-    demos:^core.Table(Interface_Demo),screens:^core.Table(gui.UI_Screen),hidden:^core.Table(render.Hidden),
+    demos:^core.Table(Interface_Demo),screens:^core.Table(gui.UI_Screen),panels:^Interface_Panels,
     names:^core.Table(core.Name,.Read),ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),time:core.Time,
     preferences:core.Ref(gui.UI_Preferences),interface:^gui.Gui,
     items:core.Records(Item),lines:core.Records(Dialogue_Line),answers:core.Records(Dialogue_Choice),texts:^core.Texts,problems:^core.Problems,
@@ -93,24 +101,19 @@ interface_demo :: proc(
     demo.cooldown=math.mod(demo.seconds,4)/4
     if math.mod(demo.seconds,2)<dt {demo.coins+=1}
 
-    // A screen shows while it has no Hidden.
     styles:=INTERFACE_STYLES
     if inp.pressed(actions,.Hud_Style) {demo.style=(demo.style+1)%%i32(len(styles))}
-    menu_was:=!core.has(hidden,menu)
-    if inp.pressed(actions,.Interface_Menu) {render.set_hidden(hidden,menu,menu_was)}
-    if inp.pressed(actions,.Inventory) {render.set_hidden(hidden,inventory,!core.has(hidden,inventory))}
+    if inp.pressed(actions,.Interface_Menu) {panels.page=.Closed if panels.page==.Menu else .Menu}
+    if inp.pressed(actions,.Inventory) {panels.page=.Closed if panels.page==.Inventory else .Inventory}
+    if gui.back(events,menu) || gui.back(events,inventory) {panels.page=.Closed}
 
-    // The menu: what its controls wrote, and the buttons that close it.
+    // Controls that edit the component report the values to its owner.
     if value,ok:=gui.changed_value(events,menu,"quality");ok {demo.quality=i32(value)}
     for style in ([]string{"classic","minimal","neon"}) {
         if value,ok:=gui.changed_value(events,menu,style);ok {demo.style=i32(value)}
     }
     if on,ok:=gui.changed(events,menu,"subtitles",interface);ok {demo.subtitles=on}
     if text,ok:=gui.submitted(events,menu,"name",interface);ok {base.text_set(demo.player[:],text)}
-    // Its buttons are the button of another .ui: their names are under their instances.
-    if gui.clicked(events,menu,"resume/button",interface) || gui.back(events,menu) {render.set_hidden(hidden,menu,true)}
-    if gui.clicked(events,menu,"inventory/button",interface) {render.set_hidden(hidden,menu,true);render.set_hidden(hidden,inventory,false)}
-    if gui.back(events,inventory) || gui.clicked(events,inventory,"close",interface) {render.set_hidden(hidden,inventory,true)}
 
     // The inventory: an item let go over a slot of the same item tops up its
     // stack, up to what its row lets a slot hold; over another slot it swaps
@@ -145,7 +148,6 @@ interface_demo :: proc(
     if inp.pressed(actions,.Talk) && demo.talk!={} && demo.line=={} {
         demo.line,demo.flags=demo.talk,{}
         demo.shown={}
-        render.set_hidden(hidden,dialogue,false)
     }
     if demo.line!={} {
         at:=demo.line
@@ -154,14 +156,14 @@ interface_demo :: proc(
             if flag:=base.text_get(answer.sets[:]);flag!="" {interface_flag_set(demo,base.name_hash(flag))}
             demo.line=answer.to
         }
-        if gui.clicked(events,dialogue,"next",interface) && demo.goes_on {
+        if panels.advance && demo.goes_on {
             line,_:=core.record(lines,demo.line,problems,holder)
             demo.line=line.next
         }
         if gui.back(events,dialogue) {demo.line={}}
         if demo.line!=at {demo.shown={}}
-        if demo.line=={} {render.set_hidden(hidden,dialogue,true)}
     }
+    panels.talking,panels.advance=demo.line!={},false
 
     // The HUD shows the style chosen.
     if screen:=core.edit(screens,hud);screen!=nil {base.text_set(screen.variant[:],styles[clamp(int(demo.style),0,len(styles)-1)])}

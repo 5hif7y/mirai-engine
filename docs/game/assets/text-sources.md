@@ -82,8 +82,8 @@ one grammar, with or without an editor.
 mirai ui describe Button
 mirai ui describe select_row --project .
 mirai ui paths menu/shell.ui settings_vsync bind Graphics_Settings
-mirai ui paths menu/shell.ui menu_play Value Shell
-mirai ui read menu/shell.ui --node menu_play
+mirai ui paths menu/main.ui menu_play Value Shell
+mirai ui read menu/main.ui --node menu_play
 mirai asset search Shell.page --kind ui --field bind_value
 ```
 

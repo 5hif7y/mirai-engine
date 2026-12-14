@@ -9,8 +9,9 @@
       "pause_audio":{"parent":"pause","navigate":"Audio"},
       "audio_back":{"back":true},
       "pause_settings":{"navigate":"Settings"},
-      "menu_play":{"choice":"Playing"}
+      "pause_resume":{"choice":"Playing"}
     }},
+    {"ui":"menu/main.ui","nodes":{"menu_play":{"choice":"Playing"}}},
     {"scenario":{"steps":[
       {"name":"open","method":"play.step","params":{"for":30}},
       {"name":"play","method":"play.step","params":{"press":"menu_play","for":10}},

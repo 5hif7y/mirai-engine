@@ -29,10 +29,12 @@ Test_Kinds :: struct {
     values:Test_Bag,
     events:[8]Tree_Event,
     event_count:int,
+    missing_page:int,
 }
 test_kinds_build :: proc(ctx:^Context,user:rawptr) {
     s:=cast(^Test_Kinds)user
-    s.event_count=test_tree_build(ctx,&s.tree,&s.instance,&s.host.host,{events=s.events[:]}).count
+    result:=test_tree_build(ctx,&s.tree,&s.instance,&s.host.host,{events=s.events[:]})
+    s.event_count,s.missing_page=result.count,result.missing_page
 }
 
 @(test)
@@ -135,6 +137,7 @@ a_switcher_bound_to_an_enum_or_a_text_builds_the_child_of_that_name :: proc(t:^t
     by_text:=tree_node(&s.tree,root,{kind=.Switcher,name="by_text",bind_value="Test.screen_name"})
     tree_node(&s.tree,by_text,{kind=.Text,name="b",style=style,text="the b page"})
     tree_node(&s.tree,by_text,{kind=.Text,name="a",style=style,text="the a page"})
+    tree_node(&s.tree,root,{kind=.Selector,name="preset",style=style,bind_value="Test.screen",text="Menu|Pause"})
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,test_host(&s.host,&s.schema,s.type,&s.values)))
     defer tree_instance_destroy(&s.instance)
     copy(s.values.screen_name[:],"a")
@@ -153,8 +156,11 @@ a_switcher_bound_to_an_enum_or_a_text_builds_the_child_of_that_name :: proc(t:^t
     s.schema.choices=moved
     test_frame(&ctx,&input,test_kinds_build,&s)
     testing.expect(t,test_paint(&ctx,"the pause page")!=nil,"its page is found after the schema moved its choices")
+    testing.expect_value(t,s.missing_page,0)
     s.values.screen=.Playing
     test_frame(&ctx,&input,test_kinds_build,&s)
+    testing.expect_value(t,s.missing_page,int(by_enum)+1)
+    testing.expect(t,test_paint(&ctx,"Playing")!=nil,"the selector shows a member outside its offered choices")
     testing.expect(t,test_paint(&ctx,"the pause page")==nil && test_paint(&ctx,"the menu page")==nil,"a member without a page shows none")
 }
 

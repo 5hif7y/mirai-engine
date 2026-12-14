@@ -253,8 +253,11 @@ Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`; game loop only;
 `ui`-phase steps—use `@(draw="name")` on `Draw` nodes, missing -> `gui.draw`):
 - **`UI_Screen`:** screen overlay ordered by `order` (`player` 0 binds to seat/body owner or whole
   window). `UI_Input` modes: `Passive` (HUD), active (highest order), `Modal` (blocks seat actions,
-  releases cursor, or activates `input_context`). Remembers focus; keeps hidden screens building
-  until exit animations set `present=false`.
+  releases cursor, or activates `input_context`). Bind root visibility to game state. When every
+  root hides, the screen releases input and pause while exit animations finish.
+- Use local Switcher pages inside menus and typed storage bindings for game actions and settings.
+  `Graphics_Preset.quality` applies a preset and follows manual changes.
+  See [Menus, pause and settings](../../../../docs/game/ui/menus-settings.md).
 - **`World_Widget`:** `preview` renders in Edit; `Overlay` draws per-player billboard/screen panel;
   `Mesh` renders into `Material_Live` texture (`material_screen`) while visible and raycasts mesh
   UVs (`render.mesh_ray`, respects `depth_test`); `Interactive` takes focus/nav when aimed.
@@ -278,7 +281,7 @@ Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`; game loop only;
   (`Gui.skipped`) and keep unchanged screens (`Gui.kept`). A widget deadline, player rectangle,
   safe area, font revision, language, translations or assets can wake an idle surface.
   Problems: `gui.{asset,bind,action,
-  screens,widgets,mesh,events,draw,play,request,draws,nesting}`.
+  screens,widgets,mesh,events,draw,play,request,draws,nesting,switcher_page}`.
 
 ## `save`
 

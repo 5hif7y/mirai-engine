@@ -653,6 +653,7 @@ Tree_Build_Desc :: struct {
 }
 
 Tree_Build_Result :: struct {
+    missing_page:int, // first visible bound Switcher with no matching child, index plus one
     count,dropped:int, // events written, and those that did not fit
     present:bool,      // something was built: a tree that hides is gone once what its nodes play as they hide ends
     animating:bool,    // something plays, is held, dragged or edited: the next frame differs even with the same values
@@ -690,6 +691,7 @@ Tree_Build :: struct {
     floor:int, // the layer the tree is built in
     built:int, // nodes built
     route:Page_Request,
+    missing_page:int,
     turned:bool, // a Switcher left the page with the focus for this one: its Focus_First takes it
     animating:bool,
     ghost:int, // the node built under the pointer for a drag, whatever it shows; -1: none
@@ -728,7 +730,7 @@ tree_build :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,desc:T
     instance.bar=instance.bar_next
     instance.bar_count=instance.bar_next_count
     if ctx.drag.id!=0 && ctx.drag.owner==ctx.owner {b.animating=true}
-    return {count=b.count,dropped=b.dropped,present=b.built>0,animating=b.animating}
+    return {count=b.count,dropped=b.dropped,present=b.built>0,animating=b.animating,missing_page=b.missing_page}
 }
 
 // The texts an instance keeps that read what changed since the last build
@@ -812,6 +814,19 @@ tree_node_text :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,valu
     return made
 }
 
+@(private)
+node_shown :: proc(flags:Node_Flags,p:Bound_Predicate,values:rawptr) -> bool {
+    return bound_predicate(values,p) if p.bound else flags&{.Collapsed,.Invisible}=={}
+}
+
+// Hidden roots must release input and the clock before the screen stack is resolved.
+tree_visible :: proc(tree:^Widget_Tree,instance:^Tree_Instance) -> bool {
+    for i:=0;i<tree.node_count;i+=int(tree.nodes[i].subtree)+1 {
+        if node_shown(tree.nodes[i].flags,instance.bounds[i].visible,raw_data(instance.values)) {return true}
+    }
+    return false
+}
+
 // Builds the node at index with what it holds and returns the index past
 // them. copy: which of the slots of the node, from the elements of the lists
 // around it; item: the element of the innermost one.
@@ -828,7 +843,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     outer:=b.element
     b.element=node_id
     defer b.element=outer
-    shown:=bound_predicate(values,bound.visible) if bound.visible.bound else node.flags&{.Collapsed,.Invisible}=={}
+    shown:=node_shown(node.flags,bound.visible,values)
     // The ghost of a drag is built as it is: it can be a node the tree hides.
     if index==b.ghost {shown=true}
     visible:=!b.desc.hidden && shown
@@ -1079,7 +1094,8 @@ tree_build_box :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int
         b.turned||=state.page_focused && state.page!=i32(shown+1)
         state.page=i32(shown+1)
         first:=ctx.widget_count
-        tree_build_child(ctx,b,index,next,shown,values,copy,item)
+        if !tree_build_child(ctx,b,index,next,shown,values,copy,item) && b.missing_page==0 &&
+           instance.bounds[index].value.bound && !b.desc.hidden {b.missing_page=index+1}
         b.turned=outer
         state.page_focused=false
         for &w in ctx.widgets[first:ctx.widget_count] {
@@ -1130,11 +1146,12 @@ tree_switcher_page :: proc(tree:^Widget_Tree,node:^Node,index,next:int,bound:Bou
 
 // Builds the node held at position at of the node at index, and no other.
 @(private)
-tree_build_child :: proc(ctx:^Context,b:^Tree_Build,index,next,at:int,values:rawptr,copy:int,item:i32) {
+tree_build_child :: proc(ctx:^Context,b:^Tree_Build,index,next,at:int,values:rawptr,copy:int,item:i32) -> bool {
     for child,i:=index+1,0;child<next;i+=1 {
-        if i==at {tree_build_node(ctx,b,child,values,copy,item);return}
+        if i==at {tree_build_node(ctx,b,child,values,copy,item);return true}
         child+=int(b.tree.nodes[child].subtree)+1
     }
+    return false
 }
 
 // The axes a Scroll moves: those of the direction of its content, Row

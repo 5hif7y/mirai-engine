@@ -93,7 +93,7 @@ test_step :: proc(f:^Pcg_Test,phase:=core.Phase.Frame) {
     spawner:=scene.Spawner{core.commands(w,test_world_info(w)),f.assets,&f.problems}
     pcg_suppress(&w.suppressions,&w.suppress,&w.promote,&w.suppressed,core.read(&w.graphs),core.read(&w.ids),core.read(&w.worlds),core.ref(&f.generated),core.ref(&w.network),spawner,context.allocator)
     test_world_settle(w)
-    pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,{data=f},{phase=phase},nil,&f.problems)
+    pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,test_world_ref(w),{phase=phase},nil,&f.problems)
     pcg_update(&f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,{phase=phase},nil,context.allocator,&f.problems)
     clear(&w.queries.changed.items)
     // The begin of the next tick: the room of its requests.
@@ -492,7 +492,7 @@ the_ground_is_read_by_a_count_and_coarse_tiles_turn_fine :: proc(t:^testing.T) {
     s:Pcg_Source
     forest(&s)
     if !testing.expect_value(t,source_compile(&s).kind,Pcg_Issue_Kind.None) {source_destroy(&s);return}
-    f.queries.open=test_open
+    test_world_info(&f.w).ground_query_open=test_open
     f.height=3
     graph:=test_graph(&f,&s,{8,8})
     core.add(&f.volumes,graph,volume.box({160,50,160}))
@@ -722,7 +722,7 @@ the_ground_cache_copies_with_the_world_and_spares_reading_it_again :: proc(t:^te
         defer free(f)
         if !test_init(t,f) {return}
         defer test_destroy(f)
-        f.queries.open=hills_open
+        test_world_info(&f.w).ground_query_open=hills_open
         s:Pcg_Source
         forest(&s)
         if !testing.expect_value(t,source_compile(&s).kind,Pcg_Issue_Kind.None) {source_destroy(&s);return}
@@ -750,6 +750,7 @@ the_ground_cache_copies_with_the_world_and_spares_reading_it_again :: proc(t:^te
         } else {
             into=new(Pcg_Test)
             if !test_init(t,into) {free(into);return}
+            test_world_info(&into.w).ground_query_open=hills_open
             testing.expect(t,test_world_copy(&into.w,&f.w))
         }
         defer if into!=f {test_destroy(into);free(into)}
@@ -927,7 +928,7 @@ authored_points_round_trip_emit_without_ground_and_occupy_micro :: proc(t:^testi
     f:=new(Pcg_Test);defer free(f)
     if !test_init(t,f) {return}
     defer test_destroy(f)
-    f.queries.open=no_ground_open
+    test_world_info(&f.w).ground_query_open=no_ground_open
     graph:=test_graph(f,&read,{0x55,0x66})
     core.add(&f.volumes,graph,volume.box({64,20,64}))
     test_world_settle(&f.w)
@@ -966,7 +967,7 @@ authored_points_round_trip_emit_without_ground_and_occupy_micro :: proc(t:^testi
     fa:=new(Pcg_Test);defer free(fa)
     if !test_init(t,fa) {return}
     defer test_destroy(fa)
-    fa.queries.open=hills_open
+    test_world_info(&fa.w).ground_query_open=hills_open
     ao_graph:=test_graph(fa,&ao_src,{0x77,0x88}) // NO Volume component!
     test_world_settle(&fa.w)
     for _ in 0..<4 {test_step(fa)}
@@ -1030,7 +1031,7 @@ ground_layers_canonical_and_reporting :: proc(t:^testing.T) {
         f:=new(Pcg_Test);defer free(f)
         if !test_init(t,f) {return}
         defer test_destroy(f)
-        f.queries.open=many_layers_open
+        test_world_info(&f.w).ground_query_open=many_layers_open
         src:Pcg_Source
         source_init(&src);defer source_destroy(&src)
         l:=source_layer_add(&src,.Scatter,.Macro)

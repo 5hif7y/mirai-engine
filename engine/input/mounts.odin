@@ -218,12 +218,21 @@ input_mounts :: proc(
     placer:=core.Placer{transforms,core.read(parents),places,jumps}
     exits:=Mount_Exits{core.read(transforms),core.read(parents),world,queries}
     core.entity_map_clear(&state.riders)
+    // A dismount on the first tick of a load can precede the first Carried row.
+    for &entry in contexts.entries {
+        if !entry.active {continue}
+        mount,ok:=core.get(mounts,entry.owner)
+        if ok && mount.input_context==entry.input_context && !core.alive(es.ptr,mount.rider) {
+            entry.active=false
+            contexts.changed=true
+        }
+    }
     // Who left first, then who came: a rider that changes mount rides the second from the next tick.
     #reverse for e,row in carried.entities[:core.count(carried)] {
         was:=core.at(carried,row).by
         if value,ok:=core.get(mounts,was);ok && value.rider==e && core.alive(es.ptr,was) {continue}
         core.remove(carried,e)
-        mount_context_leave(contexts,was)
+        context_request_apply(es.ptr,nil,contexts,{owner=was,leave=true},problems)
         if parent,hung:=core.get(parents,e);hung && parent.entity==was {core.remove(parents,e)}
         if core.alive(es.ptr,was) {
             value,_:=core.get(mounts,was)
@@ -242,8 +251,10 @@ input_mounts :: proc(
         if seat!=core.NONE {
             if _,ok:=core.entity_map_put(&state.riders,rider,Rider{seat,value.keep_input});!ok {core.report(problems,rider,"input.seat_index","out of memory for the seat of a rider; free memory")}
         }
-        if seat!=core.NONE && value.input_context!=CONTEXT_BASE && !mount_context_enter(contexts,e,seat,value.input_context) {
-            core.report(problems,e,"input.contexts_full","the seat that rides this mount cannot enter its input context: %d contexts are entered; leave the ones no longer needed",CONTEXT_ENTRY_CAPACITY)
+        if seat!=core.NONE && value.input_context!=CONTEXT_BASE {
+            context_request_apply(es.ptr,nil,contexts,{
+                owner=e,seat=seat,input_context=value.input_context,
+            },problems)
         }
         if was,ok:=core.get(carried,rider);ok && was.by==e {
             if was.hidden!=value.hide {core.edit(carried,rider).hidden=value.hide}
@@ -259,29 +270,5 @@ input_mounts :: proc(
         if !core.place_under(placer,rider,e,at.position,at.rotation,true,true) {core.report(problems,rider,"input.mount","the rider could not be put on its mount: it has no Transform")}
         if row:=core.staged(parents,rider);row!=nil {row^={entity=e}} else {core.add(parents,rider,core.Parent{entity=e})}
         core.events_push(&events.queue,Mount_Event{.Mounted,e,rider},MOUNT_EVENT_CAPACITY)
-    }
-}
-
-@(private)
-mount_context_enter :: proc(contexts:^Input_Contexts,mount,seat:core.Entity,input_context:Input_Context) -> bool {
-    free:^Context_Entry
-    for &entry in contexts.entries {
-        if entry.active && entry.owner==mount {
-            if entry.seat==seat && entry.input_context==input_context {return true}
-            free=&entry
-            break
-        }
-        if !entry.active && free==nil {free=&entry}
-    }
-    if free==nil || int(input_context)>=CONTEXT_CAPACITY || input_context==CONTEXT_ALWAYS {return false}
-    contexts.order+=1
-    free^={owner=mount,seat=seat,input_context=input_context,order=contexts.order,active=true}
-    return true
-}
-
-@(private)
-mount_context_leave :: proc(contexts:^Input_Contexts,mount:core.Entity) {
-    for &entry in contexts.entries {
-        if entry.active && entry.owner==mount {entry.active=false}
     }
 }

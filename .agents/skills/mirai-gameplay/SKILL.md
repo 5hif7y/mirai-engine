@@ -29,7 +29,7 @@ the same attributes and no private paths. Declaration and parameter binding:
   [render](references/libraries.md#render), [input](references/libraries.md#input),
   [audio](references/libraries.md#audio), [gui](references/libraries.md#gui) and
   [save](references/libraries.md#save).
-- Named tags (`scene.Tags`), interaction points, focus and holds (`scene.Interactable`,
+- Named tags (`scene.Tags`), raycast and proximity focus, holds (`scene.Interactable`,
   `scene.Interactor`, `scene.Interaction_Candidate`), and game-step debug draw:
   [gameplay helpers](../../../docs/game/core/gameplay.md).
   Cooldowns and countdowns are `core` fields: [waiting](../../../docs/game/core/waiting.md).
@@ -195,10 +195,10 @@ the same attributes and no private paths. Declaration and parameter binding:
   `mirai check demo` (its game, editor and content tool).
 - Inventory, equipment and crafting: `mirai test plugins/inventory/runtime inventory_test.odin`
   (atomic transfers, dependencies, cancellation and a job through a save and a corrupt slot).
-- `engine/input`: `mirai test engine/input` (map built with the defaults, read by id, names that
-  the code does not declare, devices per slot, re-arming, contexts and their capture, chords in
-  `Input_Settings` and the problems of a rejected request); the chord tie-break, in
-  `mirai test std/input`.
+- `mirai test engine/input` checks defaults, ids, unknown actions, devices per slot, re-arming,
+  duplicate bindings, chords and same-tick context switches. `mirai test std/input` checks chord
+  ties. `mirai test plugins/vehicles/runtime vehicles_test.odin --no-gpu` checks a save and load
+  with remapped seats, a vehicle context and a modal overlay.
 - `engine/scene` and `engine/save`: `mirai test engine/scene engine/save` (instantiating leaves the
   poses to propagation; a prefab spawned again from the form its World keeps is the one read anew;
   a save returns without `Id` what it borrowed and does not touch the tables
@@ -218,8 +218,8 @@ the same attributes and no private paths. Declaration and parameter binding:
   a fake query and the reverb of the volumes. The per-voice filter and the reverb tail:
   `mirai test audio`.
 - Interaction, tags and game-step debug lines: `mirai test engine/scene engine/render --no-gpu`
-  (focus order, sight and hold transitions read from the seat with no write while held, tag names
-  in data, draw expiry); aim: `mirai test engine/input` and `view_test.odin` of
+  (collider hits through parents, point focus, host providers, sight, seat holds, tag names and
+  draw expiry). For aim use `mirai test engine/input` and `view_test.odin` of
   `plugins/multiplayer/runtime`.
 - Extraction and visual meshes of `engine/render`: [GPU
   validation](../mirai-rendering/SKILL.md#verification).

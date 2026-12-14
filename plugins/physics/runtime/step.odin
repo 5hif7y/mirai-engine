@@ -83,8 +83,7 @@ Sync :: struct {
 // its bodies in the tick looks for them, and gives the queries of the world.
 @(step="fixed",loops="game editor",stage="simulate")
 physics_prepare :: proc(state:^Physics_State,settings:core.Ref(Physics_Settings),queries:^core.World_Queries,job_system:^jobs.Job_System,problems:^core.Problems) {
-    _=state_make(state,settings.ptr,job_system,problems)
-    if queries.open==nil {queries.open=query_open}
+    queries.ready=state_make(state,settings.ptr,job_system,problems)
 }
 
 @(step="fixed",loops="game editor",stage="simulate",after="places_drop",stale="Fluid_Waves World_Transform")

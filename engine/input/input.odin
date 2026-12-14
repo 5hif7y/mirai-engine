@@ -509,6 +509,11 @@ input_map_make :: proc(m:^Input_Map,info:^core.World_Info,settings:^Input_Settin
     if strings.builder_len(unbound)>0 {
         input_report(problems,"input.action_unbound","%s: no binding, neither a default in code nor in Input_Settings; give each its kind and default bindings beside its enum (<enum>_defaults :: proc() -> [E]Action_Bindings), or bind it in Project Settings > Input",strings.to_string(unbound))
     }
+    if problems!=nil {
+        if issue:=duplicate_binding_problem(info,&result);issue!="" {
+            input_report(problems,"input.duplicate_binding","%s",issue)
+        }
+    }
     input_map_compile(&result)
     m^=result
 }

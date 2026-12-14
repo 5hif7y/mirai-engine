@@ -1,0 +1,290 @@
+package ui
+
+import "base:runtime"
+import "core:mem"
+import "core:strings"
+import "core:testing"
+import "mirai:std/base"
+import "mirai:std/serial"
+
+@(test)
+compiled_bindings_track_operands_and_reject_bad_programs :: proc(t:^testing.T) {
+    State :: struct {hp,max:i32,items:[4]int,rows:[]i32,name:string,raw:[5]u8,label:[5]u8 `mirai:"text"`}
+    state:=State{hp=3,max=4,rows=[]i32{1,2},name="Joe",label={65,66,0,0,0}}
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    schema.unsized=true
+    index,ok:=serial.schema_add(&schema,State)
+    if !testing.expect(t,ok) {return}
+    h:Test_Host
+    host:=test_host(&h,&schema,index,&state)
+    for c in ([]struct{expr:string,want:f64}{
+        {"1+2*3-4/2",5},{"-(1 + 2)*3",-9},{"Test.hp / Test.max",0.75},
+        {"Test.hp / (Test.max-4)",0},{"!false && 3 >= 2 || false",1},
+        {"2 < 1 || 1 > 0 && 3 <= 2",0},{"false ? 2 : true ? 4 : 5",4},
+        {"Test.items.len + Test.rows.len + Test.name.len",9},{"Test.raw.len + Test.label.len",7},
+        {"'abc'.len + (true ? 'x' : 'zz').len",4},
+        {"Test.name == \"Joe\" && Test.hp != 0",1},
+    }) {
+        tree:Widget_Tree
+        testing.expect(t,tree_init(&tree))
+        defer tree_destroy(&tree)
+        tree_node(&tree,-1,{kind=.Progress,bind_value=c.expr})
+        inst:Tree_Instance
+        if !testing.expectf(t,tree_instance_init(&inst,&tree,host),"%s: %s",c.expr,serial.text_field(inst.failure.reason[:])) {continue}
+        defer tree_instance_destroy(&inst)
+        tree_values_refresh(&inst,host,0)
+        result:=expr_eval(&inst,raw_data(inst.values),inst.bounds[0].value,0)
+        testing.expectf(t,result.number==c.want,"%s got %v",c.expr,result.number)
+        same,_:=tree_values_refresh(&inst,host,0)
+        testing.expect(t,!same)
+    }
+    for invalid in ([]string{"!","1+", "()", "1 ? 2", "1 ? : 2", "1 &&& 2", "Test..hp",
+        "Test.hp.","Test.hp.len","Test.missing", "1 2", "1e", "1e999", "t(1)", "false ? 1 : \"x\"",
+        "\"abc", "1 + \"x\"", "(2))", "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!true"}) {
+        tree:Widget_Tree
+        testing.expect(t,tree_init(&tree))
+        defer tree_destroy(&tree)
+        tree_node(&tree,-1,{kind=.Text,bind_visible=invalid})
+        inst:Tree_Instance
+        accepted:=tree_instance_init(&inst,&tree,host)
+        testing.expectf(t,!accepted && inst.failure.reason[0]!=0,"%s",invalid)
+        if accepted {tree_instance_destroy(&inst)}
+    }
+}
+
+@(test)
+templates_watch_records_and_language_even_when_the_root_stamp_stays :: proc(t:^testing.T) {
+    Ref :: struct {id:int}
+    Key :: struct {key:[16]u8}
+    Item :: struct {title:Key,count:i32,icon:base.Asset_Id}
+    State :: struct {item:Ref,hp,max:i32}
+    Fixture :: struct {using h:Test_Host,row:Item,revision,language:u64}
+    s:=Fixture{revision=1,language=1}
+    s.row.count=3
+    s.row.icon={4,5}
+    tree_text_set(s.row.title.key[:],"tea")
+    state:=State{item={1},hp=2,max=4}
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    index,ok:=serial.schema_add(&schema,State)
+    if !testing.expect(t,ok) {return}
+    host:=test_host(&s.h,&schema,index,&state)
+    host.user=&s
+    s.stamp=1
+    host.text_type=Key
+    host.record_type=proc(user:rawptr,ref:typeid) -> ^runtime.Type_Info {
+        return type_info_of(Item) if ref==Ref else nil
+    }
+    host.record=proc(user:rawptr,ref:typeid,handle:rawptr) -> (rawptr,u64) {
+        f:=(^Fixture)(user)
+        return &f.row if (^Ref)(handle).id==1 else nil,f.revision
+    }
+    host.localize=proc(user:rawptr,key:string) -> (string,u64) {
+        f:=(^Fixture)(user)
+        return ("Tea" if f.language==1 else "Té") if key=="tea" else key,f.language
+    }
+    tree:Widget_Tree
+    testing.expect(t,tree_init(&tree))
+    defer tree_destroy(&tree)
+    tree_node(&tree,-1,{kind=.Text,text="{t(Test.item.title)} {Test.item.count > 0 ? Test.hp/Test.max : 0:%0}"})
+    tree_node(&tree,-1,{kind=.Image,bind_image="Test.item.icon"})
+    tree_node(&tree,-1,{kind=.Text,bind_format="{Test.hp+Test.max:0}"})
+    inst:Tree_Instance
+    if !testing.expectf(t,tree_instance_init(&inst,&tree,host),"%s",serial.text_field(inst.failure.reason[:])) {return}
+    defer tree_instance_destroy(&inst)
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    Run :: struct {tree:^Widget_Tree,inst:^Tree_Instance,host:^Bind_Host}
+    run:=Run{&tree,&inst,host}
+    build :: proc(ctx:^Context,user:rawptr) {
+        r:=(^Run)(user)
+        tree_values_refresh(r.inst,r.host,0)
+        tree_build(ctx,r.tree,r.inst,{})
+    }
+    input:=test_input()
+    for c in ([]struct{stamp,revision,language:u64,count,hp,max:i32,want,sum:string}{
+        {1,1,1,3,2,4,"Tea 50%","6"},{1,1,2,3,2,4,"Té 50%","6"},
+        {1,2,2,0,2,4,"Té 0%","6"},{2,3,2,1,3,4,"Té 75%","7"},
+        {3,3,2,1,3,0,"Té 0%","3"},
+    }) {
+        s.stamp,s.revision,s.language,s.row.count,state.hp,state.max=c.stamp,c.revision,c.language,c.count,c.hp,c.max
+        test_frame(&ctx,&input,build,&run)
+        for want,i in ([2]string{c.want,c.sum}) {
+            result,_:=tree_node_state(&tree,&inst,2*i)
+            testing.expect_value(t,result.text,want)
+        }
+        testing.expect_value(t,bound_asset(raw_data(inst.values),inst.bounds[1].image),s.row.icon)
+    }
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        context.temp_allocator=context.allocator
+        for _ in 0..<32 {test_frame(&ctx,&input,build,&run)}
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
+    state.item.id=0
+    s.stamp+=1
+    test_frame(&ctx,&input,build,&run)
+    testing.expect_value(t,bound_asset(raw_data(inst.values),inst.bounds[1].image),base.Asset_Id{})
+}
+
+@(test)
+state_is_local_to_each_widget_and_back_restores_the_page :: proc(t:^testing.T) {
+    reading:=Reading{raw=`{"id":"00000000000000010000000000000001",
+        "state":{"page":"Home","open":false,"tab":0},
+        "nodes":[{"kind":"Switcher","bind_value":"$page","width":200,"height":100,"children":[
+            {"kind":"Box","name":"Home","children":[
+                {"kind":"Button","name":"go","width":80,"height":26,"set":{"$page":"Audio","$tab":2}}]},
+            {"kind":"Box","name":"Audio","children":[
+                {"kind":"Checkbox","name":"check","bind_value":"$open"},
+                {"kind":"Button","name":"back","width":80,"height":26,"back":true},
+                {"kind":"Text","name":"value","text":"{$page} {$tab:0}","bind_visible":"$open && $tab == 2"}]}]}]}`}
+    widget,_,ok:=tree_source_read(&reading)
+    if !testing.expect(t,ok,reading.problem) {return}
+    names:=make([dynamic]u8,context.temp_allocator)
+    component:=tree_component_record("menu",0,0)
+    component.widget={1,1}
+    nodes:=[2]Tree_Node{
+        tree_node_record(&names,-1,{kind=.Component,name="first",component=1}),
+        tree_node_record(&names,-1,{kind=.Component,name="second",component=1}),
+    }
+    linked,valid:=tree_link({text=names[:],nodes=nodes[:],components=[]Tree_Component{component}},[]Tree_Data{widget})
+    if !testing.expect(t,valid) {return}
+    s:Test_Kinds
+    if !testing.expect(t,tree_load(&s.tree,linked,{})) {return}
+    defer tree_destroy(&s.tree)
+    if !testing.expectf(t,tree_instance_init(&s.instance,&s.tree,nil),"%s",serial.text_field(s.instance.failure.reason[:])) {return}
+    defer tree_instance_destroy(&s.instance)
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_FONT)) {return}
+    defer context_destroy(&ctx)
+    ctx.navigation=true
+    input:=test_input()
+    test_frame(&ctx,&input,test_kinds_build,&s)
+    for c in ([]struct{target,page:string}{{"first/go","Audio"},{"first/check","Audio"},{"first/back","Home"}}) {
+        ctx.focus,ctx.focus_ring=tree_element_id(&ctx,c.target),true
+        input.pad={.Accept}
+        test_frame(&ctx,&input,test_kinds_build,&s)
+        input.pad={}
+        test_frame(&ctx,&input,test_kinds_build,&s)
+        testing.expect_value(t,s.missing_page,0)
+        for want,i in ([2]string{c.page,"Home"}) {
+            field:=s.instance.bounds[i*len(widget.nodes)].value
+            testing.expect_value(t,bound_bytes(nil,field),want)
+        }
+        if c.target=="first/check" {
+            shown,_:=tree_node_state(&s.tree,&s.instance,6)
+            testing.expect_value(t,shown.text,"Audio 2")
+        }
+    }
+}
+
+@(test)
+set_commits_each_storage_destination_and_rejects_invalid_writes :: proc(t:^testing.T) {
+    Page :: enum u8 {Pause,Playing=7}
+    Shell :: struct {page:Page,on:bool,tab:i8}
+    shell:Shell
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    index,ok:=serial.schema_add(&schema,Shell)
+    if !testing.expect(t,ok) {return}
+    h:Test_Host
+    host:=test_host(&h,&schema,index,&shell)
+    host.source=proc(user:rawptr,name:u64) -> (serial.Type_Index,bool,bool) {
+        return (^Test_Host)(user).type,true,name==base.name_hash("Test")
+    }
+    host.commits=proc(user:rawptr,name:u64) -> bool {return name==base.name_hash("Test")}
+    prefix :: `{"id":"00000000000000010000000000000001","nodes":[{"kind":"Button","set":`
+    suffix :: `}]}`
+    for c in ([]struct{raw:string,valid:bool}{
+        {`{"Test.page":"Playing","Test.on":true,"Test.tab":-2}`,true},
+        {`{"Test.page":"Missing"}`,false},{`{"Test.tab":999}`,false},{`{"Test.on":1}`,false},
+        {`{"$missing":true}`,false},{`{"Test.on":{}}`,false},{`{}`,false},
+    }) {
+        raw:=strings.concatenate({prefix,c.raw,suffix},context.temp_allocator)
+        reading:=Reading{raw=raw}
+        data,_,read:=tree_source_read(&reading)
+        tree:Widget_Tree
+        inst:Tree_Instance
+        loaded:=read && tree_load(&tree,data,{})
+        defer if loaded {tree_destroy(&tree)}
+        accepted:=loaded && tree_instance_init(&inst,&tree,host)
+        testing.expectf(t,accepted==c.valid,"%s: %s",c.raw,reading.problem)
+        if !accepted {continue}
+        defer tree_instance_destroy(&inst)
+        tree_values_refresh(&inst,host,0)
+        events:[4]Tree_Event
+        b:=Tree_Build{tree=&tree,instance=&inst,desc={events=events[:]}}
+        actions_apply(&b,0,0,-1,0,raw_data(inst.values))
+        testing.expect_value(t,b.count,3)
+        for e in events[:b.count] {testing.expect(t,tree_commit_event(&inst,e,host))}
+        testing.expect(t,shell==Shell{.Playing,true,-2})
+    }
+}
+
+@(test)
+caller_set_and_widget_binding_keep_their_declaring_scopes :: proc(t:^testing.T) {
+    reading:=Reading{raw=`{"id":"00000000000000010000000000000001","state":{"enabled":true},
+        "nodes":[{"kind":"Button","bind_visible":"$enabled"}]}`}
+    widget,_,ok:=tree_source_read(&reading)
+    if !testing.expect(t,ok,reading.problem) {return}
+    outer:=Reading{raw=`{"id":"00000000000000010000000000000002","state":{"enabled":false},
+        "nodes":[{"kind":"Button","name":"button","set":{"$enabled":true}},
+            {"kind":"Text","bind_visible":"$enabled"}]}`}
+    data,_,read:=tree_source_read(&outer)
+    if !testing.expect(t,read,outer.problem) {return}
+    component:=tree_component_record("control",0,0)
+    component.widget={1,1}
+    data.components=[]Tree_Component{component}
+    data.nodes[0].kind,data.nodes[0].component,data.nodes[0].component_fields=.Component,1,{.Values}
+    linked,valid:=tree_link(data,[]Tree_Data{widget})
+    if !testing.expect(t,valid) {return}
+    tree:Widget_Tree
+    if !testing.expect(t,tree_load(&tree,linked,{})) {return}
+    defer tree_destroy(&tree)
+    inst:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&inst,&tree,nil)) {return}
+    defer tree_instance_destroy(&inst)
+    testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[0].visible,0).number,f64(1))
+    testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[1].visible,0).number,f64(0))
+    build:=Tree_Build{tree=&tree,instance=&inst}
+    actions_apply(&build,0,0,-1,0,nil)
+    testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[1].visible,0).number,f64(1))
+}
+
+@(test)
+component_copies_in_a_list_have_separate_state_slots :: proc(t:^testing.T) {
+    reading:=Reading{raw=`{"id":"00000000000000010000000000000001","state":{"color":"plain"},
+        "nodes":[{"kind":"Button","name":"pick","bind_variant":"$color","set":{"$color":"gold"}}]}`}
+    widget,_,ok:=tree_source_read(&reading)
+    if !testing.expect(t,ok,reading.problem) {return}
+    names:=make([dynamic]u8,context.temp_allocator)
+    component:=tree_component_record("card",0,0)
+    component.widget={1,1}
+    nodes:=[2]Tree_Node{
+        tree_node_record(&names,-1,{kind=.List,name="cards",count=3}),
+        tree_node_record(&names,0,{kind=.Component,name="card",component=1}),
+    }
+    linked,valid:=tree_link({text=names[:],nodes=nodes[:],components=[]Tree_Component{component}},[]Tree_Data{widget})
+    if !testing.expect(t,valid) {return}
+    tree:Widget_Tree
+    if !testing.expect(t,tree_load(&tree,linked,{})) {return}
+    defer tree_destroy(&tree)
+    inst:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&inst,&tree,nil)) {return}
+    defer tree_instance_destroy(&inst)
+    b:=Tree_Build{tree=&tree,instance=&inst}
+    actions_apply(&b,1,1,1,0,nil)
+    for want,i in ([3]string{"plain","gold","plain"}) {
+        testing.expect_value(t,tree_node_variant(&b,&tree.nodes[1],1,nil,i),style_variant(want))
+    }
+    tree_element_reset(&b,0,1,true)
+    testing.expect_value(t,tree_node_variant(&b,&tree.nodes[1],1,nil,1),style_variant("plain"))
+}

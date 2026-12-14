@@ -26,6 +26,8 @@ document :: proc(doc:^asset.Document,types:^asset.Types,id:base.Asset_Id,data:ui
 }
 
 tables :: proc(doc:^asset.Document,types:^asset.Types,data:ui.Tree_Data) -> asset.Error {
+    asset.document_put(doc,types,asset.UI_TABLE_STATES,data.states) or_return
+    asset.document_put(doc,types,asset.UI_TABLE_SETS,data.sets) or_return
     asset.document_put(doc,types,asset.UI_TABLE_NODES,data.nodes,{}) or_return
     asset.document_put(doc,types,asset.UI_TABLE_STYLES,data.styles) or_return
     asset.document_put(doc,types,asset.UI_TABLE_VARIANTS,data.variants) or_return
@@ -71,6 +73,8 @@ view :: proc(a:^asset.Asset,types:^asset.Types) -> (data:ui.Tree_Data,error:asse
         if _,found:=asset.asset_table(a,name);!found {return nil,.None}
         return asset.asset_rows(a,types,name,"",T)
     }
+    data.states=rows(a,types,asset.UI_TABLE_STATES,ui.Tree_State) or_return
+    data.sets=rows(a,types,asset.UI_TABLE_SETS,ui.Tree_State) or_return
     data.nodes=rows(a,types,asset.UI_TABLE_NODES,ui.Tree_Node) or_return
     data.styles=rows(a,types,asset.UI_TABLE_STYLES,ui.Node_Style) or_return
     data.variants=rows(a,types,asset.UI_TABLE_VARIANTS,ui.Tree_Style_Variant) or_return

@@ -43,6 +43,9 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
         _,error:=append(list,..rows)
         return error==nil
     }
+    states:=make([dynamic]Tree_State,allocator)
+    sets:=make([dynamic]Tree_State,allocator)
+    if !grow(&states,data.component_states) || !grow(&sets,data.sets) {return {},false}
     ok=grow(&components,data.components) && grow(&component_nodes,data.component_nodes) && grow(&styles,data.styles) && grow(&variants,data.variants) &&
         grow(&images,data.images) && grow(&fonts,data.fonts) && grow(&anims,data.anims) && grow(&tracks,data.tracks) && grow(&keys,data.keys) && grow(&parts,data.parts) && grow(&anim_sets,data.anim_sets) &&
         grow(&grid_tracks,data.grid_tracks) && grow(&text,data.text)
@@ -120,8 +123,16 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
         }
         for node in expanded[1:] {if node.parent<0 {return {},false}}
         first:=u32(len(component_nodes))
+        local_base,set_base:=u32(len(states)),u32(len(sets))
+        if !grow(&states,widget.states) || !grow(&states,widget.component_states) || !grow(&sets,widget.sets) {return {},false}
         for node in expanded {
             moved:=node
+            if node.set_count!=0 {moved.set_first+=set_base}
+            for &scope in moved.locals {
+                if scope.owner==0 {scope={local_base,u32(len(widget.states)),1}} else {
+                    scope.first+=local_base+u32(len(widget.states))
+                }
+            }
             // Its layout from the styles of its file, which this table of styles does not hold by row.
             if int(moved.style)<len(widget.style_infos) {tree_node_take_style(&moved,&widget.style_infos[moved.style])}
             moved.layout_own=LAYOUT_KEYS
@@ -211,6 +222,7 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
         }
     }
     linked=data
+    linked.component_states,linked.sets=states[:],sets[:]
     linked.params=params[:]
     linked.style_infos=style_infos[:]
     linked.components,linked.component_nodes,linked.styles,linked.variants=components[:],component_nodes[:],styles[:],variants[:]

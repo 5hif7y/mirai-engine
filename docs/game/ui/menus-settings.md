@@ -32,12 +32,15 @@ mirai ui check
 ```
 
 In an open editor, `mirai rpc ui.patch asset=menu/shell.ui patch=@audio.json` applies the same
-edit as one undo step. Use one route to apply the patch once.
+edit as one undo step.
 
 A local `Switcher` starts on the direct child named by `initial`. A button with `navigate` opens
 another child of the nearest local switcher. A button with `back`, Escape or gamepad Cancel
 returns to the previous page and restores focus to the button that opened it. At the first page
-the screen handles Cancel. A local switcher cannot also bind a value.
+the screen handles Cancel. Choose one source for the current page, `initial` or `bind_value`.
+
+Bind the switcher to `$page` and use `"set": {"$page": "Audio"}` to share the page with other
+controls. Back restores the previous value. See the [example](expressions.md#page-history).
 
 A game transition can bind a button to a storage field. For example, the Play button writes
 `"choice":"Playing"` to `"bind_value":"Shell.page"`. The editor checks that member against

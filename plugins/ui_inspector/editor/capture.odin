@@ -104,6 +104,7 @@ api_ui_capture :: proc(s:^editor.Session,call:^api.Call) {
     for _ in 0..<frames {
         ui.frame_begin(ctx,{size=size,scale=1,dt=UI_CAPTURE_DT,pointer_absent=true})
         ctx.game=preview_game(u,app,settings,&stage)
+        preview.samples.locale={ctx.game.texts,ctx.game.language}
         surface:=ui.id(ctx,"surface")
         if ui.box(ctx,{id=surface,width=ui.fixed(size.x),height=ui.fixed(size.y),fill=fill,image=image}) {
             if p.background==.Checker {

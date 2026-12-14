@@ -182,11 +182,11 @@ bar -> canvas -> `panel` -> `card` -> `raised`, darker `well`, violet accent onl
 ## Data tree
 
 `tree_source_read` in `ui/doc_load.odin` reads UTF-8 JSON with a top-level `id` and optional
-`use`, `params`, `tokens`, `styles`, `animations` and `nodes`. The host supplies path and widget
-resolution at load or cook time. The editor kit reads its theme with the same loader.
-Cooked trees load directly from binary tables. Each node keeps its fixed name.
-Its other strings, including navigation and text fields, refer to `Tree_Data.text` by byte offset
-and length. Linking and expansion relocate these references before the frame loop.
+`use`, `state`, `params`, `tokens`, `styles`, `animations` and `nodes`. The host supplies path and
+widget resolution at load or cook time. The editor kit reads its theme with the same loader. Cooked
+trees load directly from binary tables. Each node keeps its fixed name. Its other strings, including
+navigation and text fields, refer to `Tree_Data.text` by byte offset and length. Linking and
+expansion relocate these references before the frame loop.
 
 Source edits live in `cook/author/ui_json.odin`. The inspector, RPC and CLI edit ordered JSON.
 `author.ui_apply` handles whole documents, subtrees and patches. It validates the resulting bytes
@@ -207,6 +207,18 @@ and `animating`.
   `tree_values_refresh` copies only stamped/visibly-changed fields (thresholded by decimals/pixels).
   Supports locale numbers, times, CLDR plurals, `Localized` `.strings` keys, `Collapsed`/
   `Invisible`, action `Button`s, `Action_Bar`, `Prompt`, `Rich_Text` tags, and `ui.Game_Source`.
+- **Expressions (`tree_expr.odin`):** compile predicates, displayed text, read-only values and
+  template operands into a flat postfix program at instance creation. Direct fields use the
+  same parser and keep their typed offsets. Every operand registers its own range. The frame
+  stack is bounded by parser depth. A zero divisor yields zero. `Bind_Host.record_type` resolves
+  the row schema, `record` returns a row and stamp, and `localize` resolves `t(key)` with a stamp
+  for language and table changes. Its user must outlive the instance.
+- **Local state (`tree_state.odin`, `pages.odin`):** v19 stores scalar declarations in `states`
+  and button assignments in `sets`. Linking relocates set ranges and declaration scopes.
+  Each referenced `$name` has a region and preallocated values per component copy. Keyed lists
+  retain those slots across moves. A `set` writes locals directly and storage through the
+  normal event commit. Switchers share page history and focus restoration for local state and
+  named links.
 - **Drag (`tree_widgets.odin`):** `Draggable`/`Drop` share one route (`Context.drag`): the pointer
   drags past `DRAG_DISTANCE`; under `navigation` each `Drop` is a focus stop the pointer goes
   through, Accept takes the `Draggable` it holds (`Drag.carried`: it is where the focus is) and

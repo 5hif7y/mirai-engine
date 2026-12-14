@@ -31,8 +31,10 @@ import uf "mirai:std/ui_format"
 // that links both reads and writes the file: uitree.document and
 // uitree.view.
 
-UI_VERSION :: 18
+UI_VERSION :: 19
 
+UI_TABLE_STATES :: "states"
+UI_TABLE_SETS :: "sets"
 UI_TABLE_NODES :: "nodes"
 UI_TABLE_STYLES :: "styles"
 UI_TABLE_VARIANTS :: "variants"
@@ -56,6 +58,7 @@ UI_TABLE_TEXT :: "text"
 // the layout of the file.
 @(private="file") Ui_Layout_Links :: struct {tracks,row_tracks:u16}
 @(private="file") Ui_Node_Links :: struct {
+    set_first,set_count:u32,back:bool,
     kind:u8,parent:i32,style,image,anims,component:u16,component_fields:u32,
     name:[64]u8 `mirai:"text"`,layout:Ui_Layout_Links,flags:u16,
     text,choice_name,initial,navigate,tag,accepts,ghost,draw,variant,data,action:uf.Tree_String,
@@ -99,6 +102,14 @@ ui_check :: proc(a:^Asset,types:^Types) -> bool {
         return found?table.rows:0
     }
     nodes:=rows(a,types,UI_TABLE_NODES,Ui_Node_Links) or_return
+    states:=rows(a,types,UI_TABLE_STATES,uf.Assignment) or_return
+    actions:=rows(a,types,UI_TABLE_SETS,uf.Assignment) or_return
+    for &s,i in states {
+        if !uf.assignment_valid(&s,true) {return false}
+        for &other in states[:i] {if other.path==s.path {return false}}
+    }
+    for &s in actions {if !uf.assignment_valid(&s,false) {return false}}
+    for &n in nodes {if !uf.set_valid(&n,len(actions)) {return false}}
     anims:=rows(a,types,UI_TABLE_ANIMS,Ui_Anim_Links) or_return
     tracks:=rows(a,types,UI_TABLE_TRACKS,Ui_Track_Links) or_return
     keys:=rows(a,types,UI_TABLE_KEYS,Ui_Key_Time) or_return
@@ -106,6 +117,7 @@ ui_check :: proc(a:^Asset,types:^Types) -> bool {
     sets:=rows(a,types,UI_TABLE_ANIM_SETS,Ui_Set_Links) or_return
     components:=rows(a,types,UI_TABLE_COMPONENTS,Ui_Component_Links) or_return
     overrides:=rows(a,types,UI_TABLE_OVERRIDES,Ui_Override_Links) or_return
+    for &o in overrides {if !uf.set_valid(&o.values,len(actions)) {return false}}
     variants:=rows(a,types,UI_TABLE_VARIANTS,Ui_Variant_Links) or_return
     styled:=rows(a,types,UI_TABLE_STYLES,Ui_Style_Links) or_return
     infos:=rows(a,types,UI_TABLE_STYLE_INFOS,Ui_Style_Info_Links) or_return

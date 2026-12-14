@@ -50,7 +50,24 @@ Node_Field_Desc :: struct {name,path:string}
 TREE_PATH_CAPACITY :: 128 // bytes of a path a node binds, with its terminator
 
 // What the bindings of a tree read of the game, as its host gives it.
+Localize :: proc(user:rawptr,key:string) -> (text:string,stamp:u64)
+
+Bind_Locale :: struct {texts:^base.Texts,language:string}
+bind_localize :: proc(user:rawptr,key:string) -> (text:string,stamp:u64) {
+    locale:=(^Bind_Locale)(user)
+    generation:=locale.texts.generation if locale.texts!=nil else 0
+    stamp=base.hash_combine(base.name_hash(locale.language),u64(generation))
+    text=base.text(locale.texts,key,locale.language) or_else key
+    return
+}
+
 Bind_Host :: struct {
+    record_type:proc(user:rawptr,ref:typeid) -> ^runtime.Type_Info,
+    record:proc(user:rawptr,ref:typeid,handle:rawptr) -> (data:rawptr,stamp:u64),
+    text_type:typeid,
+    // Borrowed for the instance lifetime. An empty key queries the generation.
+    localize:Localize,
+    localize_user:rawptr,
     user:rawptr,
     schema:^serial.Schema,
     // The type of the source whose name has this name_hash, and whether it is a storage.
@@ -71,12 +88,15 @@ Bind_Host :: struct {
 }
 
 @(private)
-Region_Kind :: enum u8 {Source,Hop,Array,Rows}
+Region_Kind :: enum u8 {Source,Hop,Record,Array,Rows,Local}
 
 // A part of the game the copy of an instance reads.
 @(private)
 Bind_Region :: struct {
     kind:Region_Kind,
+    ref:typeid,
+    last_data:rawptr,
+    local_start:u32,
     frame:i32,         // the Array in whose element it is packed; -1: the copy itself
     parent:i32,        // Hop: the region whose bytes hold its entity; Array: whose bytes hold the array (a Rows: the table)
     name:u64,          // Source, Hop, Rows: name_hash of the source or the component
@@ -105,6 +125,8 @@ Bind_Range :: struct {region:i32,src,dst,size:u32,step,start:f32,floor:bool}
 // Where the paths of a node start.
 @(private)
 Bind_Scope :: struct {
+    locals:Local_Scope,
+    copies:u32,
     kind:enum u8 {Sources,Struct,Entity,Value},
     region:i32,  // Struct/Value: whose bytes hold it; Entity: whose bytes hold the entity
     offset:u32,  // in them
@@ -116,12 +138,16 @@ Bind_Failure :: struct {
     node:int,          // -1: none
     binding:Binding,
     reason:[240]u8,
+    simple_path:bool,  // the author can diagnose a single path against the game schema
     template:bool,     // its text names in braces what failed
     capacity:bool,     // the lists of the tree need more than TREE_SLOTS slots, or memory ran out
 }
 
 @(private)
 Bound :: struct {
+    first,ops:u32, // instructions, zero for a direct field
+    local:[^]Local_Value,
+    divisor:u32,
     offset,size:u32, // in the frame of the node, once the plan is made; till then, in the bytes of region
     region:i32,
     kind:serial.Type_Kind,
@@ -141,16 +167,8 @@ Bound :: struct {
 bound_choices :: proc(b:Bound) -> []serial.Choice {
     return serial.schema_choices(b.choices_of,b.choices_type) if b.choices_of!=nil else nil
 }
-Predicate_Op :: enum u8 {Truthy,Equal,Not_Equal}
 @(private)
-Bound_Predicate :: struct {
-    using field:Bound,
-    op:Predicate_Op,
-    number:f64,
-    match:string, // slice into Widget_Tree.strings when field.text
-}
-@(private)
-Node_Bound :: struct {choice:f64,options_first,options_count:int,text,value:Bound,visible,selected,disabled:Bound_Predicate,image,tint,variant,options:Bound}
+Node_Bound :: struct {action_first,action_count:u32,choice:f64,options_first,options_count:int,text,value:Bound,visible,selected,disabled:Bound,image,tint,variant,options:Bound}
 // The array a List builds its node for.
 @(private)
 Node_Items :: struct {
@@ -208,10 +226,10 @@ region_home :: proc(instance:^Tree_Instance,region:i32) -> i32 {
 @(private)
 bind_region :: proc(instance:^Tree_Instance,region:Bind_Region) -> i32 {
     for &r,i in instance.regions {
-        if r.kind==region.kind && r.frame==region.frame && r.parent==region.parent && r.name==region.name && r.src==region.src {return i32(i)}
+        if r.kind==region.kind && r.frame==region.frame && r.parent==region.parent && r.name==region.name && r.src==region.src && r.ref==region.ref {return i32(i)}
     }
     if instance.host==nil {return -1}
-    append(&instance.regions,region)
+    if _,err:=append(&instance.regions,region);err!=nil {instance.failure.capacity=true;return -1}
     return i32(len(instance.regions)-1)
 }
 
@@ -223,7 +241,7 @@ bind_want :: proc(instance:^Tree_Instance,region:i32,src,size:u32) -> bool {
         _,found:=bind_offset(instance,region,src,size)
         return found
     }
-    append(&instance.ranges,Bind_Range{region=region,src=src,size=size})
+    if _,err:=append(&instance.ranges,Bind_Range{region=region,src=src,size=size});err!=nil {instance.failure.capacity=true;return false}
     return true
 }
 
@@ -242,9 +260,9 @@ bind_offset :: proc(instance:^Tree_Instance,region:i32,src,size:u32) -> (offset:
 // of the region, and its type. Without a host only the regions the plan
 // holds are found.
 @(private)
-bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) -> (region:i32,offset:u32,type:serial.Type_Index,ok:bool) {
+bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,text:^bool=nil) -> (region:i32,offset:u32,type:serial.Type_Index,ok:bool) {
     schema:=instance.schema
-    if schema==nil || path=="" {return}
+    if schema==nil || path=="" || len(path)>1 && strings.has_suffix(path,".") {return}
     host:=instance.host
     s:=scope
     if path=="." {
@@ -265,6 +283,7 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) -> (r
                 source={kind=.Hop,frame=region_home(instance,s.region),parent=s.region,name=hash,src=s.offset}
             }
             if host!=nil {
+                if host.source==nil {return}
                 t,storage,found:=host.source(host.user,hash)
                 if !found || storage && s.kind==.Entity {return}
                 source.type,source.storage=t,storage
@@ -286,6 +305,26 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) -> (r
             case:         s.type=t.elem
             }
         case .Struct:
+            t0:=serial.schema_type(schema,s.type)
+            if t0==nil {return}
+            if host!=nil && host.record_type!=nil || host==nil {
+                hop:=Bind_Region{kind=.Record,parent=s.region,frame=region_home(instance,s.region),src=s.offset,ref=t0.id}
+                known:=host==nil
+                size:=t0.size
+                if host!=nil {
+                    if row:=host.record_type(host.user,hop.ref);row!=nil {
+                        hop.type=serial.schema_add_type_info(schema,row) or_return
+                        known=true
+                    }
+                }
+                if known {
+                    at:=bind_region(instance,hop)
+                    if at>=0 {
+                        bind_want(instance,s.region,s.offset,size) or_return
+                        s.region,s.offset,s.type=at,0,instance.regions[at].type
+                    } else if host!=nil {return}
+                }
+            }
             field:=serial.schema_field(schema,s.type,hash)
             if field==nil {return}
             type:=field.type
@@ -302,7 +341,10 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) -> (r
                 s.offset+=u32(element)*e.size
                 type,t,rest=t.elem,e,after
             }
-            if rest=="" {return s.region,s.offset,type,true}
+            if rest=="" {
+                if text!=nil {text^= .Text in field.flags && serial.type_is_bytes(schema,type)}
+                return s.region,s.offset,type,true
+            }
             #partial switch t.kind {
             case .Struct: s.type=type
             case .Entity: s.kind,s.type=.Entity,type
@@ -350,6 +392,7 @@ binding_accepts :: proc "contextless" (want:Bind_Kind,t,elem,letter:serial.Type)
             elem.kind==.Array && letter.kind==.Uint && letter.size==1)
     }
     #partial switch t.kind {
+    case .String: return want==.Shown
     case .Bool: return want==.Shown || want==.Number || want==.Toggle
     case .Int,.Uint: return want==.Shown || want==.Number || want==.Numeric || want==.Key
     case .Float: return (t.size==4 || t.size==8) && (want==.Shown || want==.Number || want==.Numeric)
@@ -384,11 +427,19 @@ binding_schema_accepts :: proc(schema:^serial.Schema,t:^serial.Type,want:Bind_Ki
 @(private)
 tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,want:Bind_Kind) -> (bound:Bound,ok:bool) {
     if path=="" {return {},true}
+    if path[0]=='$' {return local_bind(instance,scope,path[1:],want)}
     schema:=instance.schema
     region,offset,field_type:=bind_resolve(instance,scope,path) or_return
     t:=serial.schema_type(schema,field_type)
-    if !binding_schema_accepts(schema,t,want) {return}
+    if t!=nil && t.kind==.Struct && t.id!=nil && t.id==instance.text_type && want==.Shown {
+        key:=serial.schema_field(schema,field_type,base.name_hash("key"))
+        if key==nil {return}
+        offset+=key.offset
+        t=serial.schema_type(schema,key.type)
+    }
+    if !binding_schema_accepts(schema,t,want) || t.size==0 {return}
     bound={offset=offset,size=t.size,region=region,kind=t.kind,bound=true}
+    if t.kind==.String {bound.text=true}
     if t.kind==.Enum {
         bound.choices_of,bound.choices_type=schema,field_type
         // The wire schema records member values but no signedness.
@@ -403,84 +454,11 @@ tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,wan
     return bound,true
 }
 
-// Splits a predicate binding ("field", "field == Value", "field != Value")
-// into its path, operator and comparison value. ok false when an operator is
-// present without both sides or repeated.
-predicate_split :: proc(expr:string) -> (lhs:string,op:Predicate_Op,rhs:string,ok:bool) {
-    eq:=strings.index(expr,"==")
-    ne:=strings.index(expr,"!=")
-    at:=-1
-    switch {
-    case eq>=0 && (ne<0 || eq<ne): at,op=eq,.Equal
-    case ne>=0:                    at,op=ne,.Not_Equal
-    case:                          return expr,.Truthy,"",true
-    }
-    lhs=strings.trim_space(expr[:at])
-    rhs=strings.trim_space(expr[at+2:])
-    if lhs=="" || rhs=="" || strings.index(rhs,"==")>=0 || strings.index(rhs,"!=")>=0 {return "",.Truthy,"",false}
-    return lhs,op,rhs,true
-}
-
-// Binds a visibility/selected/disabled predicate: either a truthy number/bool/
-// enum path, or "path == Value" / "path != Value" against a bool, number, enum
-// member name, or text literal.
-@(private)
-tree_bind_predicate :: proc(instance:^Tree_Instance,scope:Bind_Scope,expr:string) -> (pred:Bound_Predicate,ok:bool) {
-    if expr=="" {return {},true}
-    lhs,op,rhs,split_ok:=predicate_split(expr)
-    if !split_ok {return {},false}
-    if op==.Truthy {
-        b:=tree_bind_field(instance,scope,lhs,.Number) or_return
-        return {field=b,op=.Truthy},true
-    }
-    b:=tree_bind_field(instance,scope,lhs,.Shown) or_return
-    pred={field=b,op=op}
-    switch {
-    case b.text:
-        if len(rhs)>=2 && rhs[0]=='"' && rhs[len(rhs)-1]=='"' {
-            pred.match=rhs[1:len(rhs)-1]
-        } else if strings.index_byte(rhs,'"')>=0 {
-            return {},false
-        } else {
-            pred.match=rhs
-        }
-    case b.kind==.Bool:
-        switch rhs {
-        case "true","1":  pred.number=1
-        case "false","0": pred.number=0
-        case:             return {},false
-        }
-    case b.kind==.Enum:
-        matched:=false
-        for choice in bound_choices(b) {
-            if choice.name==rhs {pred.number,matched=f64(choice.value),true;break}
-        }
-        if !matched {return {},false}
-    case:
-        v,parsed:=strconv.parse_f64(rhs)
-        if !parsed || math.is_nan(v) || math.is_inf(v) {return {},false}
-        pred.number=v
-    }
-    return pred,true
-}
-
-@(private)
-bound_predicate :: proc(values:rawptr,p:Bound_Predicate) -> bool {
-    if p.op==.Truthy {return bound_number(values,p.field)!=0}
-    equal:bool
-    switch {
-    case p.field.text:                               equal=bound_bytes(values,p.field)==p.match
-    case p.field.kind==.Float && p.field.size==4:    equal=f32(bound_number(values,p.field))==f32(p.number)
-    case:                                            equal=bound_number(values,p.field)==p.number
-    }
-    return equal if p.op==.Equal else !equal
-}
-
 // Writes value into the bytes of the text field b, without what it held.
 @(private)
 bound_write_text :: proc(values:rawptr,b:Bound,value:string) {
-    if values==nil || !b.bound || !b.text {return}
-    bytes:=mem.byte_slice(rawptr(uintptr(values)+uintptr(b.offset)),int(b.size))
+    if values==nil && b.local==nil || !b.bound || !b.text {return}
+    bytes:=mem.byte_slice(bound_address(values,b),int(b.size))
     mem.zero_slice(bytes)
     copy(bytes[:len(bytes)-1],value)
 }
@@ -615,8 +593,13 @@ tree_option_chosen :: proc(values:rawptr,b:Bound,options:string) -> int {
 // over a fixed array of a committing storage. False: the event is for the game
 // to answer.
 tree_commit_event :: proc(instance:^Tree_Instance,event:Tree_Event,host:^Bind_Host) -> bool {
-    if host==nil || host.commits==nil || event.kind!=.Changed || event.node<0 || int(event.node)>=len(instance.bounds) {return false}
-    bound:=instance.bounds[event.node].value
+    if event.kind!=.Changed || event.node<0 || int(event.node)>=len(instance.bounds) {return false}
+    plan:=&instance.bounds[event.node]
+    bound:=plan.value
+    if event.assignment!=0 {
+        if event.assignment>plan.action_count {return false}
+        bound=instance.actions[plan.action_first+event.assignment-1].field
+    }
     if !bound.bound {
         if text:=instance.bounds[event.node].text;text.bound && text.text {bound=text}
     }
@@ -626,6 +609,7 @@ tree_commit_event :: proc(instance:^Tree_Instance,event:Tree_Event,host:^Bind_Ho
     base_offset:u32
     origin:u32
     switch {
+    case r.kind==.Local: return true
     case r.kind==.Source && r.storage:
         source_name,origin=r.name,r.dst
     case r.kind==.Array && !r.slice && event.item>=0 && u32(event.item)<r.count && r.parent>=0 && int(r.parent)<len(instance.regions):
@@ -635,7 +619,7 @@ tree_commit_event :: proc(instance:^Tree_Instance,event:Tree_Event,host:^Bind_Ho
     case:
         return false
     }
-    if !host.commits(host.user,source_name) {return false}
+    if host==nil || host.commits==nil || host.fetch==nil || !host.commits(host.user,source_name) {return false}
     data,_:=host.fetch(host.user,source_name,0)
     if data==nil {return false}
     for range in instance.ranges[r.first:][:r.ranges] {
@@ -681,6 +665,7 @@ tree_bind_items :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,row
         table:=Bind_Region{kind=.Rows,frame=-1,parent=-1,name=named}
         found:=true
         if host:=instance.host;host!=nil {
+            if host.source==nil {return}
             t,storage,known:=host.source(host.user,named)
             found=known && !storage && host.rows!=nil
             table.type=t
@@ -722,6 +707,7 @@ tree_bind_items :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,row
 // A range keeps the alignment it has in the game.
 @(private)
 bind_plan :: proc(instance:^Tree_Instance) -> bool {
+    locals_init(instance) or_return
     wanted:=instance.ranges[:]
     slice.sort_by(wanted,proc(a,b:Bind_Range) -> bool {return a.region<b.region || a.region==b.region && a.src<b.src})
     merged:=0
@@ -747,7 +733,7 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
     // An array that reaches entities or reads through a slice pointer changes independently of its parent's inline bytes.
     for &r in instance.regions {r.pure=r.kind==.Array && !r.slice}
     for r in instance.regions {
-        if r.kind!=.Hop {continue}
+        if r.kind!=.Hop && r.kind!=.Record {continue}
         for frame:=r.frame;frame>=0;frame=instance.regions[frame].frame {instance.regions[frame].pure=false}
     }
     for &r in instance.regions {r.first,r.ranges=0,0}
@@ -774,6 +760,7 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
         for i in 0..<len(instance.regions) {
             r:=&instance.regions[i]
             if r.frame!=frame || r.kind==.Array && i32(i)==frame {continue}
+            if r.kind==.Local {continue}
             at+=(8-at&7)&7
             r.dst=at
             if r.kind==.Array {
@@ -794,15 +781,20 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
     }
     size:=pack(instance,-1) or_return
     for &r in instance.regions {
+        if r.kind==.Record {r.entity,_=bind_offset(instance,r.parent,r.src,1)}
         if r.kind==.Hop {r.entity,_=bind_offset(instance,r.parent,r.src,size_of(base.Entity))}
     }
     // Every bound reads from the copy of its frame.
     rebase :: proc(instance:^Tree_Instance,b:^Bound) {
-        if b.bound {b.offset,_=bind_offset(instance,b.region,b.offset,b.size)}
+        if !b.bound || b.ops>0 {return}
+        if r:=&instance.regions[b.region];r.kind==.Local {b.local=raw_data(instance.locals[r.local_start:])}
+        b.offset,_=bind_offset(instance,b.region,b.offset,b.size)
     }
+    for &op in instance.code {rebase(instance,&op.field)}
+    for &action in instance.actions {rebase(instance,&action.field)}
     for &node in instance.bounds {
-        rebase(instance,&node.text);rebase(instance,&node.value);rebase(instance,&node.visible.field);rebase(instance,&node.selected.field)
-        rebase(instance,&node.disabled.field);rebase(instance,&node.image);rebase(instance,&node.tint);rebase(instance,&node.variant);rebase(instance,&node.options)
+        rebase(instance,&node.text);rebase(instance,&node.value);rebase(instance,&node.visible);rebase(instance,&node.selected)
+        rebase(instance,&node.disabled);rebase(instance,&node.image);rebase(instance,&node.tint);rebase(instance,&node.variant);rebase(instance,&node.options)
     }
     for &part in instance.parts {rebase(instance,&part.bound)}
     for &items in instance.items {
@@ -880,6 +872,13 @@ region_dirty :: proc(instance:^Tree_Instance,region:i32) {
 // changed; missing: the name_hash of a source the paths name that root does
 // not have, 0 when it has them all.
 tree_values_refresh :: proc(instance:^Tree_Instance,host:^Bind_Host,root:base.Entity,all:=false) -> (changed:bool,missing:u64) {
+    if instance.translates && instance.localize!=nil {
+        _,stamp:=instance.localize(instance.localize_user,"")
+        if stamp==0 || stamp!=instance.locale_stamp {
+            instance.locale_stamp=stamp
+            instance.locale_dirty,instance.dirty_any,changed=true,true,true
+        }
+    }
     if len(instance.regions)==0 || host==nil || host.fetch==nil {return}
     values_copy(instance,host,-1,raw_data(instance.values),nil,root,all,instance.sources,&changed,&missing)
     return
@@ -896,12 +895,15 @@ values_copy :: proc(instance:^Tree_Instance,host:^Bind_Host,frame:i32,dst:[^]u8,
         if r.frame!=frame || r.kind==.Array && i32(i)==frame {continue}
         r.unchanged=false
         switch r.kind {
-        case .Source,.Hop:
+        case .Local: continue
+        case .Source,.Hop,.Record:
             entity:=root
             if r.kind==.Hop {entity=(cast(^base.Entity)&dst[r.entity])^}
             data:rawptr
             stamp:u64
-            if r.kind==.Source || entity!=0 {data,stamp=host.fetch(host.user,r.name,entity)}
+            if r.kind==.Record {
+                if host.record!=nil {data,stamp=host.record(host.user,r.ref,&dst[r.entity])}
+            } else if r.kind==.Source || entity!=0 {data,stamp=host.fetch(host.user,r.name,entity)}
             sources[i]=data
             if data==nil {
                 if r.kind==.Source && missing^==0 {missing^=r.name}
@@ -910,8 +912,8 @@ values_copy :: proc(instance:^Tree_Instance,host:^Bind_Host,frame:i32,dst:[^]u8,
                 continue
             }
             // Outside arrays a stamp that did not move says the bytes did not.
-            if frame<0 && !all && stamp!=0 && stamp==r.stamp && entity==r.last {r.unchanged=true;continue}
-            if frame<0 {r.stamp,r.last=stamp,entity}
+            if frame<0 && !all && stamp!=0 && stamp==r.stamp && entity==r.last && (r.kind!=.Record || data==r.last_data) {r.unchanged=true;continue}
+            if frame<0 {r.stamp,r.last,r.last_data=stamp,entity,data}
             ranges_copy(instance,i32(i),dst[r.dst:],data,changed)
         case .Rows:
             data:rawptr
@@ -988,12 +990,33 @@ values_zero :: proc(bytes:[]u8,changed:^bool) -> bool {
     return false
 }
 
+// A conditional consumes its own colon before a format starts.
+template_end :: proc(text:string) -> (end,colon:int) {
+    colon=-1
+    quote:u8
+    pending:=0
+    for c,i in transmute([]u8)text {
+        if quote!=0 {if c==quote {quote=0};continue}
+        if c=='}' {return i,colon}
+        if colon>=0 {continue}
+        switch c {
+        case '"','\'': quote=c
+        case '?': pending+=1
+        case ':': if pending>0 {pending-=1} else {colon=i}
+        }
+    }
+    return -1,-1
+}
+
 // Reads a template into parts. Not a template (nothing in braces, and not
 // direct): false. With direct (bind_format), names in braces resolve directly
 // as binding paths (or through node.fields if named there, or default_path for
 // empty "{}" / "{:spec}"). A path the game does not have: ok false.
 @(private)
 tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^Tree_Instance,scope:Bind_Scope,tree:^Widget_Tree,node:^Node,direct:=false,default_path:="",used_default:^bool=nil) -> (template,ok:bool) {
+    defer if !ok && instance.failure.reason[0]==0 {
+        tree_text_set(instance.failure.reason[:],"invalid interpolation: check braces, expression and format")
+    }
     if text=="" {return false,true}
     if strings.index_byte(text,'{')<0 && strings.index_byte(text,'}')<0 {
         if direct {append(parts,Template_Part{literal=text});return true,true}
@@ -1013,34 +1036,21 @@ tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^
             continue
         }
         if c!='{' {i+=1;continue}
-        close:=strings.index_byte(text[i:],'}')
+        close,colon:=template_end(text[i+1:])
         if close<0 {return true,false}
         flush(parts,text[literal_start:i])
-        inside:=text[i+1:i+close]
+        inside:=text[i+1:][:close]
         name,spec:=inside,""
-        if colon:=strings.index_byte(inside,':');colon>=0 {name,spec=inside[:colon],inside[colon+1:]}
-        trimmed:=strings.trim_space(name)
-        // A name of the text: the path of the field of the node it names, or with direct (bind_format)
-        // the default_path for "{}" / "{:spec}" or the path written inline.
-        path:=""
-        if trimmed=="" {
-            if direct && default_path!="" {
-                path=default_path
-                if used_default!=nil {used_default^=true}
-            }
-        } else {
-            named:=base.name_hash(trimmed)
-            for f in node.fields {
-                if f.name==named && named!=0 {path=string(tree.strings[f.path.offset:][:f.path.length]);break}
-            }
-            if path=="" && direct {path=trimmed}
+        if colon>=0 {name,spec=inside[:colon],inside[colon+1:]}
+        path:=strings.trim_space(name)
+        if path=="" {
+            if !direct || default_path=="" {return true,false}
+            path=default_path
+            if used_default!=nil {used_default^=true}
         }
-        if path=="" {return true,false}
         part:Template_Part
-        part.bound=tree_bind_field(instance,scope,path,.Shown) or_return
+        part.bound=expr_bind(instance,scope,path,.Shown,tree,node) or_return
         if !part.bound.bound {return true,false}
-        // Read after the plan is made, its offset is already in the frame.
-        if instance.host==nil {part.bound.offset,_=bind_offset(instance,part.bound.region,part.bound.offset,part.bound.size)}
         if strings.has_prefix(spec,"+") {part.sign=true;spec=spec[1:]}
         kind:=part.bound.kind
         number:=kind==.Int || kind==.Uint || kind==.Float
@@ -1080,7 +1090,7 @@ tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^
             }
         }
         append(parts,part)
-        i+=close+1
+        i+=close+2
         literal_start=i
     }
     flush(parts,text[literal_start:])
@@ -1089,7 +1099,7 @@ tree_template_parse :: proc(parts:^[dynamic]Template_Part,text:string,instance:^
 
 @(private)
 bound_number :: proc(values:rawptr,b:Bound) -> f64 {
-    p:=rawptr(uintptr(values)+uintptr(b.offset))
+    p:=bound_address(values,b)
     #partial switch serial.Type_Kind.Uint if b.unsigned_enum else b.kind {
     case .Bool:return 1 if (cast(^u8)p)^!=0 else 0
     case .Float:return f64((cast(^f32)p)^) if b.size==4 else (cast(^f64)p)^
@@ -1114,8 +1124,8 @@ bound_number :: proc(values:rawptr,b:Bound) -> f64 {
 // Writes a number into the field b, as its type holds it.
 @(private)
 bound_write :: proc(values:rawptr,b:Bound,value:f64) {
-    if values==nil || !b.bound {return}
-    p:=rawptr(uintptr(values)+uintptr(b.offset))
+    if values==nil && b.local==nil || !b.bound {return}
+    p:=bound_address(values,b)
     #partial switch serial.Type_Kind.Uint if b.unsigned_enum else b.kind {
     case .Bool:(cast(^bool)p)^=value!=0
     case .Float:if b.size==4 {(cast(^f32)p)^=f32(value)} else {(cast(^f64)p)^=value}
@@ -1140,7 +1150,8 @@ bound_write :: proc(values:rawptr,b:Bound,value:f64) {
 
 @(private)
 bound_bytes :: proc(values:rawptr,b:Bound) -> string {
-    bytes:=mem.byte_slice(rawptr(uintptr(values)+uintptr(b.offset)),int(b.size))
+    if b.kind==.String {return (^string)(bound_address(values,b))^}
+    bytes:=mem.byte_slice(bound_address(values,b),int(b.size))
     length:=0
     for length<len(bytes) && bytes[length]!=0 {length+=1}
     return string(bytes[:length])
@@ -1154,30 +1165,22 @@ bound_choice :: proc(values:rawptr,b:Bound) -> string {
     return ""
 }
 
-@(private)
-bound_text :: proc(ctx:^Context,values:rawptr,b:Bound) -> string {
-    if b.text {return bound_bytes(values,b)}
-    if b.kind==.Bool {return "On" if bound_number(values,b)!=0 else "Off"}
-    if b.kind==.Enum {if name:=bound_choice(values,b);name!="" {return name}}
-    return number_text(ctx,bound_number(values,b),2 if b.kind==.Float else 0)
-}
-
 // A part of a template, written into buffer in a language, by its code.
 @(private)
-template_part_write :: proc(buffer:^strings.Builder,values:rawptr,part:^Template_Part,language:string) {
+template_part_write :: proc(buffer:^strings.Builder,v:Expr_Value,part:^Template_Part,language:string) {
     if part.literal!="" {strings.write_string(buffer,part.literal);return}
     b:=part.bound
     switch part.format {
     case .Choice:
         if b.kind==.Enum {
-            strings.write_string(buffer,option_shown(part.spec,bound_choice(values,b)))
+            strings.write_string(buffer,option_shown(part.spec,v.text))
             return
         }
         bar:=strings.index_byte(part.spec,'|')
-        if bound_number(values,b)!=0 {strings.write_string(buffer,part.spec[:bar])} else {strings.write_string(buffer,part.spec[bar+1:])}
+        if v.number!=0 {strings.write_string(buffer,part.spec[:bar])} else {strings.write_string(buffer,part.spec[bar+1:])}
         return
     case .Plural:
-        value:=bound_number(values,b)
+        value:=v.number
         locale:=number_locale(language)
         text:=format_plural(part.spec,plural_of(locale,value))
         for c in transmute([]u8)text {
@@ -1185,7 +1188,7 @@ template_part_write :: proc(buffer:^strings.Builder,values:rawptr,part:^Template
         }
         return
     case .Pattern:
-        value:=bound_number(values,b)
+        value:=v.number
         if part.sign && value>=0 {strings.write_byte(buffer,'+')}
         number_write(buffer,value*100 if part.percent else value,int(part.places[0]),int(part.places[1]),int(part.decimals),part.grouped,number_locale(language))
         if part.percent {strings.write_byte(buffer,'%')}
@@ -1195,14 +1198,14 @@ template_part_write :: proc(buffer:^strings.Builder,values:rawptr,part:^Template
     if b.text || b.kind==.Bool || b.kind==.Enum && len(bound_choices(b))>0 && part.format==.Default {
         text:string
         switch {
-        case b.text:        text=bound_bytes(values,b)
-        case b.kind==.Bool: text="On" if bound_number(values,b)!=0 else "Off"
-        case:               text=bound_choice(values,b)
+        case b.text:        text=v.text
+        case b.kind==.Bool: text="On" if v.number!=0 else "Off"
+        case:               text=v.text
         }
         strings.write_string(buffer,text)
         return
     }
-    value:=bound_number(values,b)
+    value:=v.number
     if part.sign && value>=0 {strings.write_byte(buffer,'+')}
     digits:[64]u8
     switch part.format {
@@ -1235,11 +1238,15 @@ template_part_write :: proc(buffer:^strings.Builder,values:rawptr,part:^Template
 
 // A template with the values of now, in the text of the frame.
 @(private)
-template_text :: proc(ctx:^Context,values:rawptr,parts:[]Template_Part) -> string {
+template_text :: proc(ctx:^Context,instance:^Tree_Instance,values:rawptr,copy:int,parts:[]Template_Part) -> string {
     buffer:=text_reserve(ctx,TREE_TEXT_KEPT*4)
     if buffer==nil {return ""}
     b:=strings.builder_from_bytes(buffer)
-    for &part in parts {template_part_write(&b,values,&part,ctx.game.language)}
+    for &part in parts {
+        v:Expr_Value
+        if part.bound.bound {v=expr_eval(instance,values,part.bound,copy)}
+        template_part_write(&b,v,&part,ctx.game.language)
+    }
     return text_commit(ctx,strings.to_string(b))
 }
 

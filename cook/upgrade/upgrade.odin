@@ -64,6 +64,7 @@ steps :: proc() -> []Step {
         {asset.KIND_UI,15,ui_15},
         {asset.KIND_UI,16,ui_16},
         {asset.KIND_UI,17,ui_17},
+        {asset.KIND_UI,18,ui_18},
         {PCG_KIND,2,pcg_2},
         {PARTICLE_KIND,14,particle_14},
         {FRACTURE_KIND,4,fracture_4},

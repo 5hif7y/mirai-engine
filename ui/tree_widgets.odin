@@ -35,6 +35,7 @@ tree_build_text :: proc(ctx:^Context,node:^Node,style:^Node_Style,node_id:Id,con
 tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,node_id:Id,values:rawptr,copy:int,item:i32,base_style,style:^Node_Style,variant:u64,image_ref:Node_Image,content:string,selected,disabled:bool,anim:^Anim_Value) {
     tree,instance:=b.tree,b.instance
     bound:=&instance.bounds[index]
+    field:=local_at(bound.value,copy)
     ctx.order=node.order
     defer ctx.order=0
     focusable:=false
@@ -58,7 +59,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     }
     control:=Game_Control{style=style,width=node.layout.width,height=node.layout.height,disabled=disabled}
     // What a Progress, a Slider or a Number shows: its value, or that of its animation.
-    current:=bound_number(values,bound.value) if bound.value.bound else 0
+    current:=expr_eval(instance,values,instance.bounds[index].value,copy).number if field.bound else 0
     shown:=f64(anim.value) if anim!=nil && .Value in anim.set else current
     reveal:=anim.reveal if anim!=nil && .Reveal in anim.set else 1
     #partial switch node.kind {
@@ -71,7 +72,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         low:=f64(node.range.x)
         span:=f64(node.range.y)-low
         // Quantize dirty checks in source units along the path the fill follows.
-        if r:=bound_range(b.instance,bound.value);r!=nil && r.step!=0 {
+        if r:=bound_range(b.instance,field);r!=nil && r.step!=0 {
             if rect,laid:=widget_rect(ctx,node_id);laid {
                 length:=rect.w
                 #partial switch style.fill_mode {
@@ -98,11 +99,11 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     case .Button:
         tree_button(ctx,b,node,index,next,slot,node_id,values,copy,item,base_style,style,image_ref,content,selected,disabled)
     case .Checkbox:
-        value:=current!=0 if bound.value.bound else instance.slot[slot].held!=0
+        value:=current!=0 if field.bound else instance.slot[slot].held!=0
         if checkbox(ctx,node_id,&value,disabled,style,node.layout.width,node.layout.height) {
-            if bound.value.bound {
-                bound_write(values,bound.value,1 if value else 0)
-                bound_mark_dirty(instance,bound.value)
+            if field.bound {
+                bound_write(values,field,1 if value else 0)
+                bound_mark_dirty(instance,field)
             } else {
                 instance.slot[slot].held=1 if value else 0
             }
@@ -115,7 +116,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         prompt(ctx,node_id,node.action,style.text,node.layout)
     case .Slider,.Number:
         lo,hi,step:=f64(node.range[0]),f64(node.range[1]),f64(node.range[2])
-        if !bound.value.bound && hi>lo {current=lo}
+        if !field.bound && hi>lo {current=lo}
         value:=f64(anim.value) if anim!=nil && .Value in anim.set else current
         moved:bool
         if node.kind==.Slider {
@@ -125,21 +126,21 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
             moved=number_field(ctx,node_id,&value,{width=node.layout.width,height=height.value if height.kind==.Fixed else 0,decimals=number_decimals(step),
                 min=lo,max=hi,has_min=hi>lo,has_max=hi>lo,step=step,stepper=true,look=style,disabled=disabled}).changed
         }
-        if bound.value.kind==.Int || bound.value.kind==.Uint {value=math.round(value)}
-        if moved && value!=current && (!bound.value.bound || choice_fits(bound.value,value)) {
-            bound_write(values,bound.value,value)
-            bound_mark_dirty(instance,bound.value)
+        if field.kind==.Int || field.kind==.Uint {value=math.round(value)}
+        if moved && value!=current && (!field.bound || choice_fits(field,value)) {
+            bound_write(values,field,value)
+            bound_mark_dirty(instance,field)
             b.animating=true
             changed(ctx,b,node,index,item,base_style,value)
         }
         if ctx.active==node_id || ctx.edit.id==node_id {b.animating=true}
     case .Field:
-        tree_field(ctx,b,node,index,node_id,values,item,base_style,control)
+        tree_field(ctx,b,node,index,node_id,values,copy,item,base_style,control)
     case .Selector,.Dropdown:
         options:=tree_options(b,index,values,content)
         spec:=string(tree.strings[node.text_offset:][:node.text_length])
-        valued:=bound.value.text && !bound.options.bound && strings.index_byte(spec,'=')>=0
-        chosen:=tree_option_chosen(values,bound.value,spec) if valued else int(current) if bound.value.bound else int(instance.slot[slot].held)
+        valued:=field.text && !bound.options.bound && strings.index_byte(spec,'=')>=0
+        chosen:=tree_option_chosen(values,field,spec) if valued else int(current) if field.bound else int(instance.slot[slot].held)
         numbers:=instance.option_values[bound.options_first:][:bound.options_count]
         if len(numbers)>0 {
             chosen=-1
@@ -147,7 +148,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         }
         next:=chosen
         // An omitted enum member can be shown without making it selectable.
-        empty:=bound_name(values,bound.value) if chosen<0 && bound.value.kind==.Enum else ""
+        empty:=bound_name(values,field) if chosen<0 && field.kind==.Enum else ""
         if node.kind==.Selector {game_selector(ctx,node_id,options,&next,control,empty)} else {
             dropdown(ctx,node_id,options,&next,{look=style,layout=&node.layout,disabled=disabled,empty=empty})
             if popup_is_open(ctx,id_derive(ctx,node_id,"list")) {b.animating=true}
@@ -159,18 +160,18 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
                 written=numbers[next]
             } else if valued {text=option_value(spec,next)}
             switch {
-            case bound.value.text:  bound_write_text(values,bound.value,text);bound_mark_dirty(instance,bound.value)
-            case bound.value.bound: bound_write(values,bound.value,written);bound_mark_dirty(instance,bound.value)
+            case field.text:  bound_write_text(values,field,text);bound_mark_dirty(instance,field)
+            case field.bound: bound_write(values,field,written);bound_mark_dirty(instance,field)
             case:                   instance.slot[slot].held=f32(next)
             }
             b.animating=true
             changed(ctx,b,node,index,item,base_style,written,text=text)
         }
     case .Radio:
-        chosen:=bound.value.bound && current==bound.choice || !bound.value.bound && selected
+        chosen:=field.bound && current==bound.choice || !field.bound && selected
         if game_radio(ctx,node_id,chosen,control) && !chosen {
-            bound_write(values,bound.value,instance.bounds[index].choice)
-            bound_mark_dirty(instance,bound.value)
+            bound_write(values,field,instance.bounds[index].choice)
+            bound_mark_dirty(instance,field)
             b.animating=true
             changed(ctx,b,node,index,item,base_style,instance.bounds[index].choice)
         }
@@ -182,8 +183,8 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         quad:Quad
         size:=[2]f32{node.layout.width.value,node.layout.height.value}
         if r,found:=widget_rect(ctx,node_id);found {size={r.w,r.h}}
-        if bound.value.bound && ctx.game.view!=nil {
-            if camera:=bound_entity(values,bound.value);camera!={} && size.x>0 && size.y>0 {quad=ctx.game.view(ctx.game.user,camera,size)}
+        if field.bound && ctx.game.view!=nil {
+            if camera:=bound_entity(values,field);camera!={} && size.x>0 && size.y>0 {quad=ctx.game.view(ctx.game.user,camera,size)}
         }
         image(ctx,{id=node_id,quad=quad,tint=style.fill,width=node.layout.width,height=node.layout.height})
     case .Action_Bar:
@@ -196,7 +197,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         image(ctx,{id=node_id,quad=quad,tint=style.fill if quad!={} else {},width=node.layout.width,height=node.layout.height})
     case .Draw:
         data:[]u8
-        if bound.value.bound && values!=nil {data=([^]u8)(rawptr(uintptr(values)+uintptr(bound.value.offset)))[:bound.value.size]}
+        if field.bound && values!=nil {data=([^]u8)(rawptr(uintptr(values)+uintptr(field.offset)))[:field.size]}
         widget_add(ctx,node_id,{.Passive})
         element_leaf(ctx,{id=node_id,layout={width=node.layout.width,height=node.layout.height},custom=paint_add(ctx,{kind=.Draw,draw={
             name=node.draw,fill=style.fill,stroke=style.stroke,track=style.track,knob=style.knob,mark=style.mark,
@@ -273,7 +274,8 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
         tree_sound(ctx,base_style,.Press)
         state.clicked=true
         if node.navigate!=0 || node.back {b.route={node.navigate,node_id,node.back}}
-        if bound:=instance.bounds[index].value;bound.bound {
+        actions_apply(b,index,copy_at,item,node_id,values)
+        if bound:=local_at(instance.bounds[index].value,copy_at);bound.bound {
             bound_write(values,bound,instance.bounds[index].choice)
             bound_mark_dirty(instance,bound)
             b.animating=true
@@ -299,10 +301,10 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
 // A Field: its bound text, typed as an ASCII keyboard types, with its own
 // text as the placeholder while it is empty.
 @(private)
-tree_field :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,values:rawptr,item:i32,base_style:^Node_Style,control:Game_Control) {
-    bound:=b.instance.bounds[index].text
+tree_field :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,values:rawptr,copy_at:int,item:i32,base_style:^Node_Style,control:Game_Control) {
+    bound:=local_at(b.instance.bounds[index].text,copy_at)
     buffer:[]u8
-    if bound.bound && bound.text && values!=nil {buffer=([^]u8)(rawptr(uintptr(values)+uintptr(bound.offset)))[:bound.size]}
+    if bound.bound && bound.text && (values!=nil || bound.local!=nil) {buffer=([^]u8)(bound_address(values,bound))[:bound.size]}
     length:=len(base.text_get(buffer)) if len(buffer)>0 else 0
     // The text keeps a zero after it.
     room:=buffer[:max(len(buffer)-1,0)]

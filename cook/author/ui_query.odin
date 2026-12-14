@@ -121,6 +121,19 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
     entries:=make([dynamic]Ui_Path_Entry,context.temp_allocator)
     if prefix=="" && widget.kind!=.Sources {append(&entries,Ui_Path_Entry{name="@",path="@",fits=type_fits(widget.info,kind),navigable=true})}
     control:=binding=="Text" && k==.Field || binding=="Value" && k in bit_set[ui.Node_Kind]{.Button,.Checkbox,.Radio,.Slider,.Selector,.Dropdown,.Number}
+    if prefix=="" {
+        for &s in r.states {
+            t:=type_info_of(bool)
+            switch s.value.kind {
+            case .Number: t=type_info_of(f64)
+            case .Text: t=type_info_of([ui.TREE_EVENT_TEXT]u8)
+            case .Bool:
+            }
+            if !type_fits(t,kind) {continue}
+            name:=fmt.tprintf("$%s",serial.text_field(s.path[:]))
+            append(&entries,Ui_Path_Entry{name=name,path=name,type=fmt.tprintf("%v",s.value.kind),fits=true,write="Direct" if control else ""})
+        }
+    }
     for &e in path_entries(info,scope,kind) {
         if !e.navigable && !e.fits {continue}
         entry:=Ui_Path_Entry{name=e.name,path=path_join(prefix,e.name),type=fmt.tprintf("%v",e.info),fits=e.fits,navigable=e.navigable,storage=e.storage}
@@ -239,12 +252,14 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
     if .Text in allowed || selected==.Prompt {append(&props,Ui_Property{"text","string"},Ui_Property{"key","text key"})}
     if .Image in allowed {append(&props,Ui_Property{"image","asset or image object"})}
     if result.children {append(&props,Ui_Property{"children","node array"})}
+    if selected==.Button {append(&props,Ui_Property{"set","map of writable paths to scalar values"})}
     fields:=runtime.type_info_base(type_info_of(ui.Tree_Node)).variant.(^runtime.Type_Info_Struct)
     skip:=DOCUMENT_NODE_SKIP
     for key,i in fields.names[:fields.field_count] {
         if slice.contains(skip[:],key) || strings.has_prefix(key,"bind_") {continue}
         label:=fmt.tprintf("%v",fields.types[i].id)
         switch key {
+        case "locals","set_first","set_count": continue
         case "fields":
             if .Text not_in allowed {continue}
             label="map of field names to paths"

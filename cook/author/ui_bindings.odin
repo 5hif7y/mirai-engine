@@ -64,6 +64,7 @@ Path_Entry :: struct {
 @(private)
 binding_type :: proc(info:^runtime.Type_Info) -> (t:serial.Type,elem:^runtime.Type_Info) {
     t.size=u32(info.size)
+    if info.id==core.Text {t.kind=.String;return}
     if info.id==base.Asset_Id {t.kind=.Asset;return}
     if info.id==base.Entity {t.kind=.Entity;return}
     #partial switch v in runtime.type_info_base(info).variant {
@@ -76,6 +77,7 @@ binding_type :: proc(info:^runtime.Type_Info) -> (t:serial.Type,elem:^runtime.Ty
     case ^runtime.Type_Info_Enumerated_Array:
         t.kind=.Array
         if !v.is_sparse {t.count,elem=u32(v.count),v.elem}
+    case ^runtime.Type_Info_String: t.kind=.String
     case ^runtime.Type_Info_Slice: t.kind,elem=.Slice,v.elem
     case ^runtime.Type_Info_Dynamic_Array: t.kind,elem=.Slice,v.elem
     case: t.kind=.Json
@@ -93,22 +95,23 @@ type_fits :: proc(t:^runtime.Type_Info,kind:ui.Bind_Kind) -> bool {
 }
 
 // Where a field leads: a struct to its fields, an entity to its components.
-type_next :: proc(t:^runtime.Type_Info) -> (next:Path_Scope,navigable:bool) {
+type_next :: proc(info:^core.World_Info,t:^runtime.Type_Info) -> (next:Path_Scope,navigable:bool) {
     if t==nil || t.id==base.Asset_Id {return}
+    if index:=core.record_of_ref(info,t.id);index>=0 {return {kind=.Struct,info=info.records[index].info},true}
     if t.id==base.Entity {return {kind=.Entity},true}
     if _,is_struct:=runtime.type_info_base(t).variant.(^runtime.Type_Info_Struct);is_struct {return {kind=.Struct,info=t},true}
     return
 }
 
 // The fields of a struct, those of its using fields among them.
-struct_fields :: proc(t:^runtime.Type_Info,list:^[dynamic]Path_Entry,kind:ui.Bind_Kind) {
+struct_fields :: proc(info:^core.World_Info,t:^runtime.Type_Info,list:^[dynamic]Path_Entry,kind:ui.Bind_Kind) {
     v,ok:=runtime.type_info_base(t).variant.(^runtime.Type_Info_Struct)
     if !ok {return}
     for i in 0..<int(v.field_count) {
         // A HUD can bind live values that never go into a saved scene.
         if tagged,_:=serial.field_tag(v.tags[i]);.Hidden in tagged.flags {continue}
-        if .Using in v.field_flags[i] {struct_fields(v.types[i],list,kind);continue}
-        next,navigable:=type_next(v.types[i])
+        if .Using in v.field_flags[i] {struct_fields(info,v.types[i],list,kind);continue}
+        next,navigable:=type_next(info,v.types[i])
         append(list,Path_Entry{name=v.names[i],info=v.types[i],next=next,navigable=navigable,fits=type_fits(v.types[i],kind)})
     }
 }
@@ -136,7 +139,7 @@ path_entries :: proc(info:^core.World_Info,scope:Path_Scope,kind:ui.Bind_Kind) -
             }
         }
     case .Struct:
-        struct_fields(scope.info,&list,kind)
+        struct_fields(info,scope.info,&list,kind)
     case .Value:
     }
     return list[:]
@@ -177,7 +180,7 @@ path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_S
                 return s,nil,false
             }
             leaf=array.elem
-            if next_scope,navigable:=type_next(leaf);navigable {s=next_scope} else {s={kind=.Value,info=leaf}}
+            if next_scope,navigable:=type_next(info,leaf);navigable {s=next_scope} else {s={kind=.Value,info=leaf}}
             continue
         }
         found:=false
@@ -203,7 +206,8 @@ path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_S
                 }
                 name,leaf,rest=segment,array.elem,after
             }
-            next_scope,navigable:=type_next(leaf)
+            if direct!=nil && core.record_of_ref(info,leaf.id)>=0 {direct^=false}
+            next_scope,navigable:=type_next(info,leaf)
             if rest!="" && !navigable {
                 if stop!=nil {stop^={scope=s,name=name,leaf=leaf}}
                 return s,nil,false
@@ -251,7 +255,7 @@ node_scope :: proc(info:^core.World_Info,nodes:[]ui.Tree_Node,text:[]u8,row:int,
         case ^runtime.Type_Info_Dynamic_Array:    elem=v.elem
         }
         if elem==nil || elem.size==0 {return {},false}
-        if next_scope,navigable:=type_next(elem);navigable {
+        if next_scope,navigable:=type_next(info,elem);navigable {
             scope=next_scope
         } else {
             scope={kind=.Value,info=elem}
@@ -267,24 +271,9 @@ PATH_WHY_NAMES :: 24 // names a reason lists of what the game has
 // does not take.
 path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:ui.Bind_Kind) -> string {
     takes:=BIND_KIND_TAKES
-    walk_path:=path
-    pred_op:ui.Predicate_Op
-    pred_rhs:string
-    if kind==.Number {
-        split_ok:bool
-        walk_path,pred_op,pred_rhs,split_ok=ui.predicate_split(path)
-        if !split_ok {return "invalid predicate: write field == Value or field != Value"}
-    }
     stop:Path_Stop
-    _,leaf,walked:=path_walk(info,scope,walk_path,{},&stop)
+    _,leaf,walked:=path_walk(info,scope,path,{},&stop)
     if walked {
-        if pred_op!=.Truthy {
-            if leaf==nil || !type_fits(leaf,.Shown) {return fmt.tprintf("it is a %v, which cannot be compared in a predicate",leaf)}
-            if e,is_enum:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Enum);is_enum {
-                return fmt.tprintf("'%s' is no value of %v; it has %s",pred_rhs,leaf,strings.join(e.names,", ",context.temp_allocator))
-            }
-            return fmt.tprintf("'%s' is not a valid value to compare against %v",pred_rhs,leaf)
-        }
         if leaf==nil || type_fits(leaf,kind) {return fmt.tprintf("the game cannot show it there: this binding takes %s",takes[kind])}
         return fmt.tprintf("it is a %v, and this binding takes %s",leaf,takes[kind])
     }
@@ -337,13 +326,20 @@ bind_types_host :: proc(b:^Bind_Types,info:^core.World_Info,allocator:runtime.Al
     if !b.ready || b.info!=info {
         if b.ready {serial.schema_destroy(&b.schema)}
         serial.schema_init(&b.schema,allocator)
+        b.schema.unsized=true
         if b.sources.allocator.procedure==nil {b.sources=make([dynamic]Bind_Type,allocator)}
         clear(&b.sources)
         b.ready,b.info=true,info
     }
     // A List that names a component binds the rows of its table, as in the game: none here.
     rows :: proc(user:rawptr,name:u64) -> (data:rawptr,count,stride:int,stamp:u64) {return}
-    return {user=b,schema=&b.schema,rows=rows,source=proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
+    record_type :: proc(user:rawptr,ref:typeid) -> ^runtime.Type_Info {
+        info:=(^Bind_Types)(user).info
+        index:=core.record_of_ref(info,ref)
+        return info.records[index].info if index>=0 else nil
+    }
+    localize :: proc(user:rawptr,key:string) -> (string,u64) {return key,0}
+    return {user=b,schema=&b.schema,rows=rows,record_type=record_type,text_type=core.Text,localize=localize,source=proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
         b:=(^Bind_Types)(user)
         for known in b.sources {if known.name==name {return known.index,known.storage,true}}
         if b.info==nil {return}
@@ -419,11 +415,12 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
             case failure.template && failure.binding==.Format: node.binds[.Format]={}
             case failure.template:                             node.text_length=0
             case failure.binding==.Items && node.kind==.List:  for &inner in tree.nodes[failure.node:][:int(node.subtree)+1] {inner.binds={};inner.text_length=0}
-            case:                                              node.binds[failure.binding]={}
+            case:                                              node.binds[failure.binding]={};if failure.binding==.Value {node.set_count=0}
             }
             continue
         }
         problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=ui.bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
+        if failure.simple_path {problem.reason={}}
         if !failure.template || failure.binding==.Format {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.
         at:=0
@@ -444,7 +441,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         case failure.template && failure.binding==.Format: node.binds[.Format]={}
         case failure.template:         node.text_length=0
         case failure.binding==.Items:  for &inner in tree.nodes[failure.node:][:int(node.subtree)+1] {inner.binds={};inner.text_length=0}
-        case:                          node.binds[failure.binding]={}
+        case:                          node.binds[failure.binding]={};if failure.binding==.Value {node.set_count=0}
         }
     }
     return
@@ -454,9 +451,10 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
 bind_late :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_Failure) -> bool {
     if failure.binding==.Format {
         fmt_text:=ui.tree_binding(tree,node,.Format)
-        if strings.index(fmt_text,"{@")>=0 || strings.has_prefix(ui.tree_binding(tree,node,.Text),"@") {return true}
+        if strings.index_byte(fmt_text,'@')>=0 || strings.has_prefix(ui.tree_binding(tree,node,.Text),"@") {return true}
     }
-    if !failure.template {return strings.has_prefix(ui.tree_binding(tree,node,failure.binding),"@")}
+    if !failure.template {return strings.index_byte(ui.tree_binding(tree,node,failure.binding),'@')>=0}
+    if strings.index(string(tree.strings[node.text_offset:][:node.text_length]),"@")>=0 {return true}
     for f in node.fields {
         if f.path.length>0 && tree.strings[f.path.offset]=='@' {return true}
     }
@@ -506,7 +504,9 @@ bind_problem_text :: proc(a:Assets,problem:^Bind_Problem) -> string {
     switch problem.fault {
     case .Widget,.Load: return fmt.tprintf("%s does not load: %s",file,serial.text_field(problem.path[:]))
     case .Name:         return fmt.tprintf("%s: %s",file,serial.text_field(problem.path[:]))
-    case .Template:     return fmt.tprintf("%s: node '%s' has a name in braces of its text without a field, or whose field names a path the game does not have or cannot show",file,serial.text_field(problem.name[:]))
+    case .Template:
+        if problem.reason[0]!=0 {return fmt.tprintf("%s: node '%s': %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.reason[:]))}
+        return fmt.tprintf("%s: node '%s' has a name in braces of its text without a field, or whose field names a path the game does not have or cannot show",file,serial.text_field(problem.name[:]))
     case .Path:
     }
     if problem.reason[0]!=0 {return fmt.tprintf("%s: node '%s': %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.reason[:]))}

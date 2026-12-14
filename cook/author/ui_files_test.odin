@@ -288,3 +288,47 @@ inspecting_a_subtree_carries_its_animation_parts_and_writes_back_unchanged :: pr
     testing.expect_value(t,compact(bytes),before)
     testing.expect(t,written.made==0 && written.removed==0)
 }
+
+@(test)
+ui_paths_and_check_follow_record_types_in_reactive_sources :: proc(t:^testing.T) {
+    Item :: struct {title:core.Text,icon:base.Asset_Id,rarity:i32}
+    Slot :: struct {item:core.Record(Item),count:i32}
+    Page :: enum u8 {Menu,Playing}
+    Shell :: struct {page:Page}
+    info:=core.World_Info{
+        records=[]core.Record_Info{{type=Item,ref=core.Record(Item),info=type_info_of(Item)}},
+        tables=[]core.Table_Info{{name="Slot",type=Slot,info=type_info_of(Slot)}},
+        storages=[]core.Storage_Info{{name="Shell",type=Shell,info=type_info_of(Shell)}},
+    }
+    p:Project
+    if !project_init(t,&p,"reactive") {return}
+    defer project_destroy(&p)
+    data,ok:=project_doc(t,&p,"ui/card.ui",ROW_ID,`{"state":{"open":true},"nodes":[
+        {"kind":"Text","name":"title","text":"{t(Slot.item.title)}",
+         "bind_visible":"$open && Slot.item.rarity >= 2 && Slot.count > 0"},
+        {"kind":"Image","name":"icon","bind_image":"Slot.item.icon"},
+        {"kind":"Button","name":"play","set":{"Shell.page":"Playing","$open":false}}]}`)
+    if !ok {return}
+    types:Bind_Types
+    defer bind_types_free(&types)
+    problems:[BIND_PROBLEMS]Bind_Problem
+    count:=bind_check(&types,context.allocator,p.assets,&info,data,nil,true,problems[:])
+    testing.expectf(t,count==0,"%s",serial.text_field(problems[0].reason[:]))
+    for c in ([]struct{node,binding,prefix,path:string}{
+        {"icon","Image","Slot.item","Slot.item.icon"},
+        {"title","Text","Slot.item","Slot.item.title"},
+        {"title","Visible","","$open"},
+    }) {
+        result,problem:=ui_paths(p.assets,&info,ROW_ID,c.node,c.binding,c.prefix)
+        found:=false
+        for e in result.entries {found||=e.fits && e.path==c.path}
+        testing.expectf(t,found,"%s missing: %s",c.path,problem)
+    }
+    for path in ([]string{"Slot.item.missing > 0","Slot.count >","$unknown"}) {
+        pool:=make([dynamic]u8,context.temp_allocator)
+        append(&pool,..data.text)
+        data.nodes[0].bind_visible=ui.tree_string_add(&pool,path)
+        data.text=pool[:]
+        testing.expect_value(t,bind_check(&types,context.allocator,p.assets,&info,data,nil,true,problems[:]),1)
+    }
+}

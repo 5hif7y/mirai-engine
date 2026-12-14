@@ -7,7 +7,7 @@ format text, control visibility and scale [bars and gauges](bars-images.md).
 
 ```odin
 @(component)
-Status :: struct {message:[48]u8 `mirai:"text"`, hits:i32, health:f32}
+Status :: struct {message:[48]u8 `mirai:"text"`, hits:i32, health,most:f32}
 ```
 
 In `hud.ui`, these nodes read `Status` from the screen entity.
@@ -20,12 +20,15 @@ In `hud.ui`, these nodes read `Status` from the screen entity.
     "bind_text": "Status.message", "bind_visible": "Status.message != \"\""},
    {"name": "hits", "kind": "Text", "style": "chip_label", "bind_format": "Hits {Status.hits}"},
    {"name": "health", "kind": "Progress", "style": "bar",
-    "bind_value": "Status.health", "range": [0,100,0]}]}
+    "bind_value": "Status.health / Status.most"}]}
 ```
 
 Use `bind_format` for numbers and units. `{Player.depth:0} m` rounds to whole meters,
 `{Audio.master:%0}` shows 0.75 as 75%, and `{Status.hits:one=Hit|other=Hits}` chooses
 the label. Use `bind_text` for an existing string.
+
+A zero maximum shows an empty bar. For a `core.Record(T)` reference, use `item.icon` and
+`{t(item.title)}` to [read the row and localize its title](expressions.md#records-and-text).
 
 Write the [UI document](writing-ui.md) and put the screen and its data on one entity.
 

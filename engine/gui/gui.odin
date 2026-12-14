@@ -320,6 +320,7 @@ Gui :: struct {
     settings:UI_Settings,      // of this frame, which the sources of the contexts read
     preferences:UI_Preferences, // of this frame, as settings
     prompts:u64,               // changes with the pack and the images of the prompts of settings
+    locale:ui.Bind_Locale,
     schema:serial.Schema,
     schema_ready:bool,
     schema_info:^core.World_Info, // the types of the schema are those of this world: another one starts it again

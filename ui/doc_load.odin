@@ -11,6 +11,7 @@ import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 import "mirai:std/base"
+import uf "mirai:std/ui_format"
 import "mirai:std/serial"
 
 // A .ui a document takes names from.
@@ -91,6 +92,7 @@ Doc_Args :: struct {
 // Append-only output of a single load. All slices belong to the caller's arena.
 @(private)
 Doc_Buffers :: struct {
+    states,sets:[dynamic]Tree_State,
     nodes:[dynamic]Tree_Node,
     components:[dynamic]Tree_Component,
     styles:[dynamic]Node_Style,
@@ -124,6 +126,7 @@ tree_source_read :: proc(reading:^Reading,source:Doc_Source={}) -> (data:Tree_Da
     if memory!=nil {reading_broke(reading,READING_MEMORY);return}
     args:=Doc_Args{source=source,reading=reading,schema=&schema,names=names}
     r:Doc_Buffers
+    r.states.allocator,r.sets.allocator=allocator,allocator
     r.nodes.allocator=allocator
     r.components.allocator=allocator
     r.styles.allocator=allocator
@@ -151,7 +154,7 @@ tree_source_read :: proc(reading:^Reading,source:Doc_Source={}) -> (data:Tree_Da
     tree_settle(r.styles[:],r.style_infos[:],&r.variants,r.tokens[:],r.token_uses[:])
     tree_nodes_take_styles(r.nodes[:],r.style_infos[:])
     data={
-        nodes=r.nodes[:],components=r.components[:],styles=r.styles[:],
+        states=r.states[:],sets=r.sets[:],nodes=r.nodes[:],components=r.components[:],styles=r.styles[:],
         style_infos=r.style_infos[:],variants=r.variants[:],overrides=r.overrides[:],
         images=r.images[:],anims=r.anims[:],tracks=r.tracks[:],
         keys=r.keys[:],parts=r.parts[:],anim_sets=r.anim_sets[:],
@@ -677,6 +680,30 @@ document_failed :: proc(reading:^Reading,what:string) -> bool {
 }
 
 @(private)
+doc_assignments :: proc(reading:^Reading,raw:string,out:^[dynamic]Tree_State,state:bool) -> bool {
+    label:="state" if state else "set"
+    keys,values:=tree_object(reading,raw,label) or_return
+    if !state && len(keys)==0 {return doc_failed(reading,"set needs a destination")}
+    for key,i in keys {
+        a:Tree_State
+        if len(key)>=len(a.path) || strings.index_byte(key,0)>=0 {return doc_failed(reading,"invalid %s path",label)}
+        tree_text_set(a.path[:],key)
+        if word,ok:=doc_string(reading,values[i]);ok {
+            if len(word)>=len(a.value.text) || strings.index_byte(word,0)>=0 {return doc_failed(reading,"%s.%s takes up to 255 bytes",label,key)}
+            a.value.kind=.Text
+            tree_text_set(a.value.text[:],word)
+        } else if on,ok:=doc_bool(values[i]);ok {
+            a.value.number=f64(int(on))
+        } else if number,ok:=strconv.parse_f64(values[i]);ok {
+            a.value.kind,a.value.number=.Number,number
+        } else {return doc_failed(reading,"%s.%s needs a boolean, number or string",label,key)}
+        if !uf.assignment_valid(&a,state) {return doc_failed(reading,"invalid %s entry '%s'",label,key)}
+        if _,err:=append(out,a);err!=nil {reading_broke(reading,READING_MEMORY);return false}
+    }
+    return true
+}
+
+@(private)
 doc_load :: proc(args:^Doc_Args,r:^Doc_Buffers) -> (ok:bool) {
     reading:=args.reading
     keys,values:=tree_object(reading,reading.raw,"document") or_return
@@ -692,6 +719,7 @@ doc_load :: proc(args:^Doc_Args,r:^Doc_Buffers) -> (ok:bool) {
                 return
             }
             args.asset=id
+        case "state": doc_assignments(reading,values[i],&r.states,true) or_return
         case "use":        use=values[i]
         case "params":     params=values[i]
         case "tokens":     tokens=values[i]
@@ -702,7 +730,7 @@ doc_load :: proc(args:^Doc_Args,r:^Doc_Buffers) -> (ok:bool) {
             reading_fail(reading,"document has no 'components': a component is a widget, a .ui of its own; write it as a file and name it in use")
             return
         case:
-            reading_failf(reading,"document has no '%s'; it has id, use, params, tokens, styles, animations and nodes",key)
+            reading_failf(reading,"document has no '%s'; it has id, use, state, params, tokens, styles, animations and nodes",key)
             return
         }
     }
@@ -1230,7 +1258,7 @@ doc_instance_field :: proc(key:string) -> (field:Node_Field,ok:bool) {
     case "block":          return .Block,true
     case "selected","disabled": return .Visibility,true
     case "variant":        return .Variant,true
-    case "index","count","choice","initial","navigate","back","limit","delay","range","particle","draw": return .Values,true
+    case "set","index","count","choice","initial","navigate","back","limit","delay","range","particle","draw": return .Values,true
     case "action","hold":  return .Action,true
     case "nav","order","flags": return .Focus,true
     case "tag","accepts","ghost": return .Drag,true
@@ -1315,6 +1343,14 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
                 return doc_failed(reading,"%s has no parameter '%s'; it has %s, and the keys of a node",use_name,key,strings.join(names[:],", ",context.temp_allocator))
             }
             n.component_fields+={field}
+        }
+        if key=="locals" || key=="set_first" || key=="set_count" {return doc_failed(reading,"internal node field '%s'",key)}
+        if key=="set" {
+            if n.kind!=.Component && n.kind!=.Button {return doc_failed(reading,"set needs a Button")}
+            n.set_first=u32(len(r.sets))
+            doc_assignments(reading,args.values[i],&r.sets,false) or_return
+            n.set_count=u32(len(r.sets))-n.set_first
+            continue
         }
         if key=="choice_name" || key=="choice_bool" {return doc_failed(reading,"use choice with an enum member, boolean or number")}
         if key=="choice" {

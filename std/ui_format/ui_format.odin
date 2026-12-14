@@ -136,6 +136,37 @@ node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
     return allowed
 }
 
+Scalar_Kind :: enum u8 {Bool,Number,Text}
+Scalar :: struct {
+    kind:Scalar_Kind,
+    number:f64,
+    text:[256]u8 `mirai:"text"`,
+}
+Assignment :: struct {
+    path:[128]u8 `mirai:"text"`,
+    value:Scalar,
+}
+
+assignment_valid :: proc "contextless" (a:^Assignment,state:bool) -> bool {
+    if a.path[0]==0 || a.path[len(a.path)-1]!=0 || a.value.text[len(a.value.text)-1]!=0 ||
+       a.value.number-a.value.number!=0 || a.value.kind>max(Scalar_Kind) {return false}
+    if a.value.kind==.Bool && a.value.number!=0 && a.value.number!=1 {return false}
+    if state {
+        for c,i in a.path {
+            if c==0 {break}
+            if c!='_' && !(c>='a' && c<='z' || c>='A' && c<='Z' || i>0 && c>='0' && c<='9') {return false}
+        }
+    }
+    return true
+}
+
+set_valid :: proc "contextless" (n:^$T,count:int) -> bool {
+    if u64(n.set_first)+u64(n.set_count)>u64(count) {return false}
+    if n.set_count==0 {return true}
+    kind:=Node_Kind(n.kind)
+    return (kind==.Button || kind==.Component) && n.bind_value.length==0 && !n.back && n.navigate.length==0
+}
+
 Tree_String :: struct {offset,length:u32}
 Tree_Text_Field :: struct {name,path:Tree_String}
 

@@ -94,6 +94,10 @@ and an editable field needs a writable byte buffer with room for the terminator.
 Use [the CLI and patch examples](../assets/text-sources.md#small-edits) to read a subtree,
 look up a type, search for references and edit named nodes in a `.ui` source.
 
+Use [expressions and local state](expressions.md) to compute values or control visibility.
+Declare `"state": {"open": false}` and bind a checkbox to `$open`. A button can write
+`"set": {"$open": true}`. A writable control takes one path.
+
 ## Controls
 
 `Button` reports `Clicked` (with a `bind_value` it writes its `choice` there and is `selected`

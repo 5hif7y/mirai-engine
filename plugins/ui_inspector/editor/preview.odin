@@ -153,6 +153,7 @@ preview_node :: proc(n:^ui.Tree_Node,texts:[]u8,shown:^[dynamic]u8,sampled:bool,
         n.text=ui.tree_string_add(shown,strings.concatenate({"{{",preview_last(field),"}}"},context.temp_allocator))
     } else {n.text=ui.tree_string_add(shown,preview_text(text))}
     if n.kind==.List && n.count==0 && ui.tree_string(texts,n.bind_items)!="" {n.count=3}
+    n.set_first,n.set_count=0,0
     n.bind_text,n.bind_format,n.bind_value,n.bind_visible,n.bind_selected,n.bind_disabled={},{},{},{},{},{}
     n.bind_items,n.bind_key,n.bind_image,n.bind_tint,n.bind_variant={},{},{},{},{}
     for &f in n.fields {f.path={}}
@@ -208,6 +209,7 @@ preview_textures :: proc(images:[]ui.Tree_Image,a:^host.Assets) -> []u32 {
 // name, a value of its type filled with samples. The values are read once,
 // when the tree is made: what Try writes in them (a Checkbox) stays.
 Preview_Samples :: struct {
+    locale:ui.Bind_Locale,
     types:author.Bind_Types,
     host:ui.Bind_Host,
     inner:ui.Bind_Host,    // what finds the types of the sources
@@ -236,7 +238,21 @@ preview_samples_host :: proc(s:^Preview_Samples,info:^core.World_Info,allocator:
     s.sources=make([dynamic]Sample_Source,allocator)
     s.blocks=make([dynamic][]u8,allocator)
     s.inner=author.bind_types_host(&s.types,info,allocator)
-    s.host={user=s,schema=s.inner.schema,
+    s.host={user=s,schema=s.inner.schema,text_type=core.Text,
+        localize=ui.bind_localize,localize_user=&s.locale,
+        record_type=proc(user:rawptr,ref:typeid) -> ^runtime.Type_Info {
+            s:=(^Preview_Samples)(user)
+            return s.inner.record_type(s.inner.user,ref)
+        },
+        record=proc(user:rawptr,ref:typeid,handle:rawptr) -> (rawptr,u64) {
+            s:=(^Preview_Samples)(user)
+            row:=s.inner.record_type(s.inner.user,ref)
+            if row==nil {return nil,0}
+            bytes:=sample_block(s,row.size)
+            if bytes==nil {return nil,0}
+            sample_fill(s,raw_data(bytes),row,"",0)
+            return raw_data(bytes),1
+        },
         source=proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
             s:=(^Preview_Samples)(user)
             return s.inner.source(s.inner.user,name)
@@ -326,7 +342,7 @@ sample_elements :: proc(s:^Preview_Samples,elem:^runtime.Type_Info,size:int,name
 // Writes a number where a node reads a value of the samples, as its type holds it.
 @(private)
 sample_write :: proc(values:rawptr,b:$B,value:f64) {
-    if values==nil || !b.bound {return}
+    if values==nil || !b.bound || b.ops!=0 || b.local!=nil {return}
     p:=rawptr(uintptr(values)+uintptr(b.offset))
     #partial switch b.kind {
     case .Bool:  (cast(^bool)p)^=value!=0
@@ -429,6 +445,7 @@ preview_build :: proc(p:^Preview,app:^host.App,linked:ui.Tree_Data,sampled:bool,
         p.valid=ui.tree_instance_init(&p.instance,&p.tree,nil,nil,"",allocator)
         return p.valid
     }
+    p.samples.locale.texts=said
     host_of:=preview_samples_host(&p.samples,app.info,allocator)
     if !ui.tree_instance_init(&p.instance,&p.tree,host_of,said,"",allocator) {
         if p.instance.allocator.procedure!=nil {ui.tree_instance_destroy(&p.instance)}
@@ -567,6 +584,7 @@ preview_column :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App) {
         ui.id_push(ctx,stage)
         saved_game,saved_group,saved_safe:=ctx.game,ctx.nav_group,ctx.safe
         ctx.game=preview_game(u,app,cast(^gui.UI_Settings)editor.setting_value(s,gui.UI_Settings),&u.stage)
+        p.samples.locale={ctx.game.texts,ctx.game.language}
         if u.stage.trying {ctx.nav_group=stage}
         if ui.animated_begin(ctx,game_box,{scale={scale,scale},opacity=1,color={1,1,1,1}}) {}
         if ui.box(ctx,{id=game_box,width=ui.fixed(reference.x),height=ui.fixed(reference.y),track=true,float={to=.Parent,anchor=.Center,pivot=.Center}}) {

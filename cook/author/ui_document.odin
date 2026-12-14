@@ -159,7 +159,7 @@ doc_declare :: proc(root,target,input:^Ui_Json,written:^Written) -> string {
             id,ok:=base.asset_id_parse(section.value)
             want,_:=base.asset_id_parse(ui_json_value(root,"id"))
             if !ok || id!=want {return "id must match the interface being edited"}
-        case "styles","tokens","animations":
+        case "styles","tokens","animations","state":
             if section.kind!='{' {return fmt.tprintf("%s must be an object",key)}
             dest:=ui_json_get(root,key)
             for item in section.items {
@@ -191,7 +191,7 @@ doc_declare :: proc(root,target,input:^Ui_Json,written:^Written) -> string {
                     for item in section.items {if item.kind!='"' || !ui_json_use(root,item.value) {return "use needs widget paths"}}
                 }
             } else if !ui_json_set(root,key,section.raw) {return ui.READING_MEMORY}
-        case: return fmt.tprintf("document has no '%s'; it has id, use, params, tokens, styles, animations and nodes",key)
+        case: return fmt.tprintf("document has no '%s'; it has id, use, state, params, tokens, styles, animations and nodes",key)
         }
     }
     for anim in ui_json_items(input,"animations") {if anim.kind=='n' {doc_drop_anim(root,anim.key)}}
@@ -261,7 +261,7 @@ ui_apply :: proc(a:Assets,info:^core.World_Info,id:base.Asset_Id,node,text:strin
     if uitree.validate(data,imports,context.temp_allocator)!=.None {
         return nil,nil,fmt.tprintf("the interface would not load: %s. Nothing changed.",load_why(a,data,imports))
     }
-    if nodes && info!=nil {
+    if (nodes || ui_json_get(input,"state")!=nil) && info!=nil {
         if why:=document_paths_check(a,info,data,imports,rows,target);why!="" {return nil,nil,why}
     }
     changes,problem=widget_params_follow(a,id,encoded,params_changes(before,ui_json_get(root,"params")))

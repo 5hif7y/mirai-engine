@@ -2,6 +2,7 @@ package gui
 
 import "base:runtime"
 import "core:math"
+import "core:mem"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
@@ -833,5 +834,49 @@ an_idle_screen_follows_its_player_fonts_assets_and_language :: proc(t:^testing.T
         after:=surface_key(&gui,&app,0,input,.Keyboard)
         testing.expect(t,before!=after)
         before=after
+    }
+}
+
+@(test)
+ui_hosts_resolve_typed_record_rows_and_the_selected_translation :: proc(t:^testing.T) {
+    Item :: struct {title:core.Text,icon:base.Asset_Id}
+    info:=core.World_Info{records=[]core.Record_Info{{name="Item",type=Item,ref=core.Record(Item),info=type_info_of(Item)}}}
+    assets:host.Assets
+    app:=host.App{assets=&assets,info=&info,allocator=context.allocator}
+    rows:=[1]Item{{icon={3,4}}}
+    row:=core.Record(Item){table={1,2},row=7}
+    app.records.scanned=true
+    app.records.files.allocator=context.allocator
+    app.records.sets=[]host.Record_Load{{loaded=true,set={generation=3,size=size_of(Item),
+        rows=[]core.Record_Row{{table=row.table,row=row.row}},index=[]u32{0},values=mem.slice_to_bytes(rows[:])}}}
+    slots:[8]base.Text_Slot
+    for lang,i in ([2]string{"en","es"}) {
+        key,code:=base.name_hash("tea"),base.name_hash(lang)
+        at:=base.text_slot(code,key)&7
+        for slots[at].key!=0 {at=(at+1)&7}
+        slots[at]={code,key,u32(3*i),3}
+    }
+    app.texts.loaded=true
+    app.texts.set={slots=slots[:],text=transmute([]u8)string("TeaTé"),generation=4}
+    gui:=Gui{allocator=context.allocator}
+    defer gui_free(&gui)
+    b:=Bind{gui=&gui,app=&app,world={info=&info}}
+    h:=bind_host(&b)
+    testing.expect(t,h.record_type(h.user,core.Record(Item))==type_info_of(Item))
+    testing.expect(t,h.record_type(h.user,core.Record(int))==nil)
+    data,stamp:=h.record(h.user,core.Record(Item),&row)
+    testing.expect(t,data==&rows[0] && stamp==3)
+    row.row=0
+    none,_:=h.record(h.user,core.Record(Item),&row)
+    testing.expect(t,none==nil)
+    previous:u64
+    for lang,i in ([3]string{"en","es","es"}) {
+        ui.tree_text_set(gui.preferences.language[:],lang)
+        if i==2 {app.texts.set.generation+=1}
+        h=bind_host(&b)
+        word,generation:=h.localize(h.localize_user,"tea")
+        testing.expect_value(t,word,"Tea" if i==0 else "Té")
+        testing.expect(t,generation!=previous)
+        previous=generation
     }
 }

@@ -1,6 +1,7 @@
 package gui
 
 import "core:fmt"
+import "base:runtime"
 import "core:mem"
 import "core:strings"
 import "mirai:core"
@@ -475,11 +476,35 @@ bind_host :: proc(b:^Bind) -> ui.Bind_Host {
     if gui.schema_info!=b.world.info {
         if gui.schema_ready {serial.schema_destroy(&gui.schema)}
         serial.schema_init(&gui.schema,gui.allocator)
+        gui.schema.unsized=true
         gui.schema_ready,gui.schema_info=true,b.world.info
         clear(&gui.sources)
         clear(&gui.source_index)
     }
-    return {user=b,schema=&gui.schema,source=bind_source,fetch=bind_fetch,rows=bind_rows,commits=bind_commits}
+    gui.locale={host.app_texts(b.app),ui_language(core.ref(&gui.preferences))}
+    return {user=b,schema=&gui.schema,source=bind_source,fetch=bind_fetch,rows=bind_rows,commits=bind_commits,
+        record_type=bind_record_type,record=bind_record,text_type=core.Text,
+        localize=ui.bind_localize,localize_user=&gui.locale}
+}
+
+@(private)
+bind_record_type :: proc(user:rawptr,ref:typeid) -> ^runtime.Type_Info {
+    info:=(^Bind)(user).world.info
+    index:=core.record_of_ref(info,ref)
+    return info.records[index].info if index>=0 else nil
+}
+
+@(private)
+bind_record :: proc(user:rawptr,ref:typeid,handle:rawptr) -> (data:rawptr,stamp:u64) {
+    b:=(^Bind)(user)
+    index:=core.record_of_ref(b.world.info,ref)
+    if index<0 || handle==nil {return}
+    record:=(^core.Record(u8))(handle)
+    set:=host.app_record_set(b.app,index)
+    size:=b.world.info.records[index].info.size
+    at:=core.record_index(set,record.table,record.row,size)
+    if at<0 || size<=0 || at>=len(set.values)/size {return}
+    return &set.values[at*size],u64(set.generation)
 }
 
 // The component or the storage of the world called by name, its type added

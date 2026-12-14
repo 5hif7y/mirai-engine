@@ -16,6 +16,7 @@ ROUNDTRIP_ID :: base.Asset_Id{0x51,7}
 // the game.
 @(private="file")
 Roundtrip_Records :: struct {
+    states,sets:[1]ui.Tree_State,
     nodes:[10]ui.Tree_Node,
     styles:[3]ui.Node_Style,
     style_infos:[3]ui.Tree_Style_Info,
@@ -62,7 +63,11 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
         ui.tree_node_record(t,0,{kind=.List,name="items",bind_items="Game.items"}),
         ui.tree_node_record(t,8,{kind=.Text,name="item",bind_text="name"}),
     }
-    return {nodes=r.nodes[:],styles=r.styles[:],style_infos=r.style_infos[:],
+    ui.tree_text_set(r.states[0].path[:],"open")
+    ui.tree_text_set(r.sets[0].path[:],"$open")
+    r.sets[0].value.number=1
+    r.nodes[4].set_count=1
+    return {states=r.states[:],sets=r.sets[:],nodes=r.nodes[:],styles=r.styles[:],style_infos=r.style_infos[:],
         variants=r.variants[:],images=r.images[:],fonts=r.fonts[:],anims=r.anims[:],tracks=r.tracks[:],keys=r.keys[:],parts=r.parts[:],anim_sets=r.anim_sets[:],
         grid_tracks=r.grid_tracks[:],text=r.text[:]}
 }
@@ -75,6 +80,8 @@ same_rows :: proc(a,b:[]$T) -> bool {
 @(private="file")
 same_data :: proc(t:^testing.T,a,b:ui.Tree_Data) {
     testing.expect(t,same_rows(a.nodes,b.nodes),"nodes")
+    testing.expect(t,same_rows(a.states,b.states),"state")
+    testing.expect(t,same_rows(a.sets,b.sets),"set")
     testing.expect(t,same_rows(a.components,b.components),"components")
     testing.expect(t,same_rows(a.overrides,b.overrides),"overrides")
     testing.expect(t,same_rows(a.styles,b.styles),"styles")

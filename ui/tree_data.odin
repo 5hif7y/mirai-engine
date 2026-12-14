@@ -29,7 +29,14 @@ FONT_TREE :: uf.FONT_TREE
 Tree_String :: uf.Tree_String
 tree_string_refs :: uf.node_strings
 
+Tree_State :: uf.Assignment
+Local_Scope :: struct {first,count,owner:u32} // owner: component root plus one, zero for the file
+
+// A caller may override each group independently of the widget body.
+Local_Group :: enum {Bindings,Text,Values}
 Tree_Node :: struct {
+    set_first,set_count:u32,
+    locals:[Local_Group]Local_Scope `mirai:"transient"`,
     kind:Node_Kind,
     parent:i32, // row of the Box that holds it; -1: a root. Rows go in pre-order
     name:[TREE_NAME_CAPACITY]u8 `mirai:"text"`,
@@ -153,6 +160,8 @@ Tree_Anim :: struct {
 }
 
 Tree_Data :: struct {
+    states,sets:[]Tree_State,
+    component_states:[]Tree_State, // linked declarations, shared by the uses of each widget
     nodes:[]Tree_Node,
     styles:[]Node_Style,
     variants:[]Tree_Style_Variant,
@@ -372,7 +381,7 @@ tree_load :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources,allo
     for &node in data.nodes {
         if int(max(node.layout.tracks,node.layout.row_tracks))>len(data.grid_tracks) {return false}
         desc:=tree_node_desc(&node,data.text)
-        strings+=tree_node_strings(&desc)
+        strings+=tree_node_strings(&desc,node.parent>=0 && data.nodes[node.parent].kind==.Switcher)
     }
     groups:=0
     for a in data.anims {if a.kind!=.Clip {groups+=1}}
@@ -392,6 +401,11 @@ tree_load :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources,allo
 @(private)
 tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> bool {
     textures:=resources.textures
+    tree.locals.allocator=tree.allocator
+    tree.sets.allocator=tree.allocator
+    if _,err:=append(&tree.locals,..data.states);err!=nil {return false}
+    if _,err:=append(&tree.locals,..data.component_states);err!=nil {return false}
+    if _,err:=append(&tree.sets,..data.sets);err!=nil {return false}
     // A font of the tree becomes the face the resources give it.
     font_of :: proc(font:^u8,fonts:[]u8) -> bool {
         if !uf.style_font_exists(font^,len(fonts)) {return false}
@@ -463,7 +477,18 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
         if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius,node.layer.backdrop_blur) {return false}
         if !tree_finite(node.hold,node.range[0],node.range[1],node.range[2],node.delay) || node.hold<0 || node.delay<0 {return false}
         added:=tree_node(tree,node.parent,tree_node_desc(&node,data.text))
-        if int(added)!=i {return false}
+        if int(added)!=i || !uf.set_valid(&node,len(data.sets)) {return false}
+        slot:=&tree.nodes[i]
+        slot.set_first,slot.set_count=node.set_first,node.set_count
+        slot.locals=node.locals
+        for &scope in slot.locals {
+            if scope.owner==0 {
+                scope={count=u32(len(data.states))}
+            } else {
+                if int(scope.owner)>i+1 || u64(scope.first)+u64(scope.count)>u64(len(data.component_states)) {return false}
+                scope.first+=u32(len(data.states))
+            }
+        }
     }
     for tracks in data.grid_tracks {
         if int(tracks.count)>GRID_TRACKS {return false}

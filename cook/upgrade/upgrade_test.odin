@@ -1181,11 +1181,12 @@ ui_17_moves_node_and_override_strings_into_the_existing_text_pool :: proc(t:^tes
     if !testing.expect(t,changed && err==.None) {return}
     file:asset.Asset
     if !testing.expect_value(t,asset.asset_open(&file,next,context.temp_allocator),asset.Error.None) {return}
-    testing.expect(t,file.blob.header.id==A && file.blob.header.kind_version==18)
+    testing.expect(t,file.blob.header.id==A && file.blob.header.kind_version==asset.UI_VERSION)
     rows,en:=asset.asset_rows(&file,&types,asset.UI_TABLE_NODES,"",ui.Tree_Node)
     patches,eo:=asset.asset_rows(&file,&types,asset.UI_TABLE_OVERRIDES,"",ui.Tree_Override)
     text,et:=asset.asset_rows(&file,&types,asset.UI_TABLE_TEXT,"",u8)
     if !testing.expect(t,en==.None && eo==.None && et==.None && len(rows)==1 && len(patches)==1) {return}
+    testing.expect_value(t,rows[0].set_count,u32(0))
     testing.expect_value(t,ui.tree_string(text,rows[0].text),"HUD")
     testing.expect_value(t,ui.tree_string(text,rows[0].bind_text),"Status.title")
     testing.expect_value(t,ui.tree_string(text,rows[0].nav[1]),"next")

@@ -17,7 +17,7 @@ import "mirai:std/base"
 // the scale; its height is how far above what it is placed on one with no body
 // stands. The name of its file is the one a document gives in preset.
 Recipe :: struct {
-    name:string,  // of its file, without .scene
+    name:string,  // of its file, without .prefab
     path:string,
     label:string, // the name of its entity: that of its card and of what it makes
     local:core.Transform,
@@ -35,12 +35,12 @@ recipes_read :: proc(folders:[]string,allocator:=context.allocator) -> []Recipe 
         if error!=nil {continue}
         slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
         next: for entry in entries {
-            if entry.type==.Directory || !strings.has_suffix(entry.name,".scene") {continue}
-            name:=entry.name[:len(entry.name)-len(".scene")]
+            if entry.type==.Directory || !strings.has_suffix(entry.name,asset.PREFAB_EXTENSION) {continue}
+            name:=entry.name[:len(entry.name)-len(asset.PREFAB_EXTENSION)]
             for known in out {if known.name==name {continue next}}
             path:=strings.concatenate({folder,"/",entry.name},context.temp_allocator)
             scene:asset.Scene
-            if asset.scene_load(&scene,&types,path,context.temp_allocator)!=.None || .Prefab not_in scene.doc.flags || asset.scene_entity_count(&scene)!=1 {continue}
+            if asset.scene_load(&scene,&types,path,context.temp_allocator)!=.None || scene.doc.kind!=asset.KIND_PREFAB || asset.scene_entity_count(&scene)!=1 {continue}
             record:=asset.scene_entity(&scene,0)
             identity:=core.TRANSFORM_IDENTITY
             local,_:=asset.scene_get(&scene,record.id,"Transform",core.Transform,&identity)

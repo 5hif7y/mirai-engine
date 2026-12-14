@@ -38,20 +38,20 @@ Scene_File :: struct {
 }
 
 // The path of the scene a name gives, and whether its file exists.
-@(private="file")
 scene_path :: proc(p:^Project,named:string) -> (path:string,exists:bool,problem:string) {
     path=asset_path(named)
-    if _,found:=asset.registry_find_path(&p.registry,path);found {return path,true,""}
+    if _,found:=asset.registry_find_path(p.assets.registry,path);found {return path,true,""}
     // A file outside the assets (a recipe), which asset_named read in memory by its path.
     if asset.registry_outside(path) {
-        if _,held:=asset.registry_memory_find(&p.registry,path);held {return path,true,""}
+        if _,held:=asset.registry_memory_find(p.assets.registry,path);held {return path,true,""}
     }
-    fresh:=strings.has_suffix(path,".scene") && !strings.contains_rune(path,':')
+    fresh:=asset.scene_path_kind(path)!=0 && !strings.contains_rune(path,':')
 
     if fresh {return path,false,""}
-    id,unknown:=asset.registry_resolve(&p.registry,path,".scene")
+    id,unknown:=asset.registry_resolve(p.assets.registry,path,".scene .prefab")
     if unknown!="" {return "",false,fmt.tprintf("asset: %s",unknown)}
-    record,_:=asset.registry_find(&p.registry,id)
+    record,known:=asset.registry_find(p.assets.registry,id)
+    if !known {return "",false,fmt.tprintf("%q names no scene or prefab",named)}
     return strings.clone(record.path,context.temp_allocator),true,""
 }
 
@@ -60,24 +60,26 @@ scene_open :: proc(p:^Project,f:^Scene_File,path:string,exists:bool) -> (problem
     if p.info==nil || p.info.schema==nil {return "the types of the game are needed to read its components"}
     f.p,f.info,f.ws=p,p.info,p.info.schema
     largest:=1
-    for &t in f.info.tables {largest=max(largest,t.info.size)}
+    for &v in f.ws.tables {largest=max(largest,v.layout.size)}
     memory:runtime.Allocator_Error
     if f.scratch,memory=make([]u8,2*largest,context.temp_allocator);memory!=nil {return "the scene could not be read: memory ran out"}
     if exists {
-        bytes,error:=asset.registry_read(&p.registry,path,context.temp_allocator)
-        if error==.None {error=asset.scene_read(&f.scene,&p.types,bytes,context.temp_allocator)}
+        bytes,error:=asset.registry_read(p.assets.registry,path,context.temp_allocator)
+        if error==.None {error=asset.scene_read(&f.scene,p.assets.types,bytes,context.temp_allocator)}
         if error==.Version {
             if header,e:=asset.header_read(bytes);e==.None && header.kind_version!=asset.SCENE_VERSION {
                 return fmt.tprintf("%s: %s",path,asset.version_mismatch("scene",asset.SCENE_VERSION,header.kind_version))
             }
-            full:=asset.registry_file_path(&p.registry,path,context.temp_allocator)
+            full:=asset.registry_file_path(p.assets.registry,path,context.temp_allocator)
             return fmt.tprintf("%s: %s",path,asset.file_error_text(error,full))
         }
         if error!=.None {
             return fmt.tprintf("asset %s is not a scene that loads (%v); mirai asset verify says what its file has",path,error)
         }
     } else {
-        if asset.scene_init(&f.scene,&p.types,asset.content_id(p.name,"scene",path),context.temp_allocator)!=.None {return "the file could not be made: memory ran out"}
+        kind:=asset.scene_path_kind(path)
+        id:=asset.content_id(p.name,"prefab" if kind==asset.KIND_PREFAB else "scene",path)
+        if asset.scene_init(&f.scene,p.assets.types,id,context.temp_allocator,kind)!=.None {return "the file could not be made: memory ran out"}
         f.fresh=true
     }
     scene_children(f)
@@ -112,7 +114,7 @@ scene_schema :: proc(f:^Scene_File,t:^core.Table_Info) -> ^core.Value_Schema {
 // The value a component of the game starts with, as the file keeps one.
 @(private="file")
 scene_start :: proc(t:^core.Table_Info,v:^core.Value_Schema) -> []u8 {
-    size:=t.info.size
+    size:=v.layout.size
     native:=make([]u8,max(size,1),context.temp_allocator)
     if t.default!=nil {t.default(raw_data(native))} else {component_default(t.type,native[:size])}
     image:=make([]u8,max(size,1),context.temp_allocator)
@@ -128,7 +130,7 @@ scene_value :: proc(f:^Scene_File,t:^core.Table_Info,v:^core.Value_Schema,id:bas
     table:=asset.scene_component(&f.scene,t.name) or_return
     image:=asset.scene_component_get(&f.scene,table,id) or_return
     stored:=f.scene.doc.tables[table].columns[1]
-    value=make([]u8,max(t.info.size,1),context.temp_allocator)[:t.info.size]
+    value=make([]u8,max(v.layout.size,1),context.temp_allocator)[:v.layout.size]
     if f.scene.doc.hashes[stored.type]==v.hash {
         copy(value,image)
         return value,true
@@ -192,7 +194,7 @@ scene_overrides :: proc(f:^Scene_File,id:base.Entity_Id,component:u64,kind:asset
 scene_component_apply :: proc(f:^Scene_File,reading:^ui.Reading,id:base.Entity_Id,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
     v:=scene_schema(f,t)
     start:=scene_start(t,v)
-    size:=t.info.size
+    size:=v.layout.size
     bytes,before:=f.scratch[:size],f.scratch[len(f.scratch)/2:][:size]
     current,has:=scene_value(f,t,v,id,start)
     copy(bytes,current if merge && has else from if from!=nil else start)
@@ -237,7 +239,7 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
     }
     return {
         user=f,tables=tables[:],lists="what its code declares is here after the game is built",
-        assets={&f.p.registry,&f.p.types},into=f.scene.doc.id,fresh=f.fresh,
+        assets=f.p.assets,into=f.scene.doc.id,fresh=f.fresh,
         find=proc(user:rawptr,id:base.Entity_Id) -> (Node,string) {
             _,found:=asset.scene_entity_find(&(^Scene_File)(user).scene,id)
             return Node(id) if found else 0,""
@@ -295,15 +297,34 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
         preset=proc(user:rawptr,name:string,allocator:runtime.Allocator) -> (preset:Scene_Preset,problem:string) {
             f:=(^Scene_File)(user)
             p:=f.p
+            if p.recipes==nil {p.recipes=recipes_read(p.recipe_folders)}
             index,found:=recipe_named(p.recipes,name)
             if !found {return {},recipe_problem(p.recipes,name)}
+            if p.info==&p.portable {
+                recipe:=p.recipes[index]
+                source:=Scene_File{ws=f.ws,info=f.info}
+                if asset.scene_load(&source.scene,p.assets.types,recipe.path,allocator)!=.None || asset.scene_entity_count(&source.scene)!=1 {
+                    return {},"could not open the recipe"
+                }
+                id:=asset.scene_ids(&source.scene)[0]
+                parts:=make([dynamic]Part,allocator)
+                for &t in f.info.tables {
+                    if !component_listed(&t) || !scene_has(&source,t.name,id) {continue}
+                    v:=scene_schema(f,&t)
+                    value,ok:=scene_value(&source,&t,v,id,scene_start(&t,v))
+                    if !ok {return {},"could not read the recipe component"}
+                    for offset in v.entities {(cast(^u64)&value[offset])^=0}
+                    append(&parts,Part{&t,value})
+                }
+                return {recipe=recipe,parts=parts[:]},""
+            }
             if p.scratch.w.data==nil {
                 made:bool
                 if p.scratch,made=scratch_world_make(p.info);!made {return {},"a recipe is placed on a world of the game, and the library of the project gives none; "+BUILD_FIX}
             }
             recipe:=p.recipes[index]
             native:[]Part
-            if native,problem=recipe_parts(p.scratch.w,&p.types,recipe,allocator);problem!="" {return}
+            if native,problem=recipe_parts(p.scratch.w,p.assets.types,recipe,allocator);problem!="" {return}
             parts:=make([dynamic]Part,allocator)
             for part in native {
                 v:=scene_schema(f,part.t)
@@ -399,11 +420,10 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
         },
         kind=proc(user:rawptr,prefab:bool) -> (bool,string) {
             f:=(^Scene_File)(user)
-            if (.Prefab in f.scene.doc.flags)==prefab {return false,""}
-            if !prefab {f.scene.doc.flags-={.Prefab};return true,""}
-            if refused:=asset.prefab_refused(&f.scene);refused!="" {return false,refused}
-            f.scene.doc.flags+={.Prefab}
-            return true,""
+            if (f.scene.doc.kind==asset.KIND_PREFAB)!=prefab {
+                return false,"The file extension fixes the kind. Create a new .scene or .prefab"
+            }
+            return false,""
         },
     }
 }
@@ -419,7 +439,7 @@ scene_read :: proc(p:^Project,named:string,out:^serial.Writer) -> (problem:strin
     f:Scene_File
     if problem=scene_open(p,&f,path,true);problem!="" {return}
     target:=scene_target(&f)
-    serial.text_write_raw(out,`{"kind":"Prefab","entities":[` if .Prefab in f.scene.doc.flags else `{"entities":[`)
+    serial.text_write_raw(out,`{"kind":"Prefab","entities":[` if f.scene.doc.kind==asset.KIND_PREFAB else `{"entities":[`)
     for node,i in target.children(&f,0,context.temp_allocator) {
         if i>0 {serial.write_u8(out,',')}
         scene_entity_write(&target,out,node,target.tables)
@@ -429,11 +449,11 @@ scene_read :: proc(p:^Project,named:string,out:^serial.Writer) -> (problem:strin
 }
 
 @(private="file")
-scene_file_apply :: proc(f:^Scene_File,text:string) -> (applied:Scene_Applied,problem:string) {
-    reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(&f.p.registry)}
+scene_file_apply :: proc(f:^Scene_File,text:string,replace:=true) -> (applied:Scene_Applied,problem:string) {
+    reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(f.p.assets.registry)}
     target:=scene_target(f)
     ok:bool
-    if applied,ok=scene_apply(&target,&reading,text,true);!ok {problem=reading.problem}
+    if applied,ok=scene_apply(&target,&reading,text,replace);!ok {problem=reading.problem}
     return
 }
 
@@ -470,27 +490,33 @@ scene_file_bytes :: proc(scene:^asset.Scene,types:^asset.Types,info:^core.World_
 // Makes the scene a path names say what a document declares, and
 // writes its file: one that does not exist yet is made. A document it
 // refuses leaves the file as it was. problem: why.
-scene_write :: proc(p:^Project,named,text:string) -> (written:Written,problem:string) {
+scene_write :: proc(p:^Project,named,text:string,patch:=false) -> (written:Written,problem:string) {
     path,exists,unknown:=scene_path(p,named)
     if unknown!="" {return {},unknown}
     f:Scene_File
     if problem=scene_open(p,&f,path,exists);problem!="" {return}
     applied:Scene_Applied
-    if applied,problem=scene_file_apply(&f,text);problem!="" {return}
+    if patch && !exists {return {},"patch needs an existing scene"}
+    if applied,problem=scene_file_apply(&f,text,!patch);problem!="" {return}
     written={path=path,fresh=!exists,made=applied.made,removed=applied.removed}
     relaid:=make([dynamic]escene.Stored,context.temp_allocator)
-    if exists {
+    if exists && p.info!=&p.portable {
         for entry in scene_stored(p,path) {
             if !entry.unknown {append(&relaid,entry)}
         }
     }
     written.stored=relaid[:]
-    if .Prefab in f.scene.doc.flags {
+    if f.scene.doc.kind==asset.KIND_PREFAB {
         if refused:=asset.prefab_refused(&f.scene);refused!="" {return {},fmt.tprintf("%s: %s",path,refused)}
     }
     bytes:[]u8
-    if bytes,problem=scene_file_bytes(&f.scene,&p.types,p.info,&p.scratch);problem!="" {return {},problem}
-    file:=asset.registry_file_path(&p.registry,path,context.temp_allocator) if exists else fmt.tprintf("%s/%s",p.assets_root,path)
+    if p.info==&p.portable {
+        error:asset.Error
+        if bytes,error=asset.scene_bytes(&f.scene,context.temp_allocator);error!=.None {
+            return {},fmt.tprintf("cannot encode scene: %v",error)
+        }
+    } else if bytes,problem=scene_file_bytes(&f.scene,p.assets.types,p.info,&p.scratch);problem!="" {return {},problem}
+    file:=asset.registry_file_path(p.assets.registry,path,context.temp_allocator) if exists else fmt.tprintf("%s/%s",p.assets_root,path)
     problem=file_put(p,file,path,bytes,&written)
     return
 }
@@ -501,11 +527,11 @@ scene_write :: proc(p:^Project,named,text:string) -> (written:Written,problem:st
 scene_stored :: proc(p:^Project,path:string) -> []escene.Stored {
     stored:=make([dynamic]escene.Stored,context.temp_allocator)
     if p.info==nil || p.info.schema==nil {return nil}
-    bytes,read:=asset.registry_read(&p.registry,path,context.temp_allocator)
+    bytes,read:=asset.registry_read(p.assets.registry,path,context.temp_allocator)
     file:asset.Asset
     if read!=.None || asset.asset_take(&file,bytes,context.temp_allocator)!=.None {return nil}
     defer asset.asset_close(&file)
-    escene.stored_collect(core.world_ref(nil,p.info),&file,&p.types,&stored)
+    escene.stored_collect(core.world_ref(nil,p.info),&file,p.assets.types,&stored)
     return stored[:]
 }
 

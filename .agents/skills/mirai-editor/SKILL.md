@@ -308,7 +308,7 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
   material imported over a change not yet written and its per-field reversion:
   `editor/materials_test.odin`.
 - The file as the state: `editor/documents_test.odin` (the steps of a document reach its file once
-  it has one, a file changed outside is read again) and `editor/edits_files_test.odin` (asset files
+  it has one, disk conflicts keep history) and `editor/edits_files_test.odin` (asset files
   reach the disk when their step is flushed, program sources at once); the flush against a guest,
   a Play and an open gesture, and a restart, by API in an open editor.
 - Journal, undo and transactions: `editor/history/journal_test.odin` (each reader's cursors,

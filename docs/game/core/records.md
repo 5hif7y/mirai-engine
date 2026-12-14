@@ -73,13 +73,15 @@ With an editor session: `records.types` lists the record types with their column
 name; `records.import` and `records.export` move a CSV whose header is `name` and the paths of
 the fields.
 
-Without an editor, `mirai records` does the same through the same code, against the types of the
-game as it was built last (`mirai build editor .` first):
+`mirai records` reads and edits tables offline using their stored schemas. The check against
+compiled game types needs a current editor build. An open editor handles writes in its history.
 
 ```sh
 mirai records create data/items.records items.json   # the params of records.create
 mirai records read data/items.records --out rows.json
 mirai records write data/items.records rows.json     # {"rows":[{"name":"sword","values":{...}}]}
+mirai records patch data/items.records changes.json # update fields of existing rows by name
+mirai build editor .
 mirai records check
 ```
 

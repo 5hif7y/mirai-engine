@@ -11,8 +11,7 @@ import "mirai:std/serial"
 
 // mirai records: the tables of game data (.records) of a project read,
 // written, made and checked with no editor, through the code the records.*
-// methods of the editor use (cook/records), against the types of the game as
-// it was built last.
+// methods of the editor use (cook/records). Only check needs the compiled game.
 //
 //   create <table> [<document>]  makes a table: the document is what
 //                                records.create takes (type, description,
@@ -22,6 +21,7 @@ import "mirai:std/serial"
 //   write <table> <document>     makes the table hold the rows of the
 //                                document ({"rows":[{"name":...,"values":{...}}]},
 //                                what read gives): rows by name, in order
+//   patch <table> <document>     changes fields of existing rows by name
 //   check [<table>...]           what the tables, all without one, would fail
 //                                with in the game
 
@@ -66,12 +66,12 @@ records_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> int
             if out=="" {fmt.wprintln(output,text)}
             else if serial.file_write_atomic(out,transmute([]u8)text)!=.None {problem=fmt.tprintf("%s could not be written",out)}
         }
-    case "write":
+    case "write","patch":
         if len(args)!=3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
         document,read:=os.read_entire_file(args[2],context.temp_allocator)
         if read!=nil {problem=fmt.tprintf("%s could not be read",args[2])} else {
             written:Written
-            if written,problem=table_write(p,args[1],string(document));problem=="" {fmt.wprintfln(output,"%s %s",written.path,written.same?"unchanged":"written")}
+            if written,problem=table_write(p,args[1],string(document),verb=="patch");problem=="" {fmt.wprintfln(output,"%s %s",written.path,written.same?"unchanged":"written")}
         }
     case "create":
         if len(args)<2 || len(args)>3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
@@ -93,7 +93,7 @@ records_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> int
         }
         return 1 if failed>0 else 0
     case:
-        fmt.wprintfln(errors,"mirai records: there is no '%s'; it has create, read, write and check\n%s",verb,COMMAND_USAGE)
+        fmt.wprintfln(errors,"mirai records: there is no '%s'; it has create, read, write, patch and check\n%s",verb,COMMAND_USAGE)
         return 2
     }
     if problem!="" {
@@ -110,18 +110,18 @@ table_named :: proc(p:^Project,named:string) -> (path:string,exists:bool,problem
     path=asset_path(named)
     if !strings.has_suffix(path,".records") {
         if id,is_id:=serial.text_parse_asset_id(path);is_id {
-            file,found:=asset.registry_find(&p.registry,id)
+            file,found:=asset.registry_find(p.assets.registry,id)
             if !found || file.kind!=asset.KIND_RECORDS {return "",false,fmt.tprintf("%s is no .records of the project",named)}
             return strings.clone(file.path,context.temp_allocator),true,""
         }
         path=fmt.tprintf("%s.records",path)
     }
-    _,exists=asset.registry_find_path(&p.registry,path)
+    _,exists=asset.registry_find_path(p.assets.registry,path)
     // Its file, under the assets of the project or of a plugin, names it too.
     if !exists {
         absolute,_:=strings.replace_all(project.path_absolute(named,context.temp_allocator),"\\","/",context.temp_allocator)
-        if relative,under:=asset.registry_relative(&p.registry,absolute);under {
-            if _,known:=asset.registry_find_path(&p.registry,relative);known {return strings.clone(relative,context.temp_allocator),true,""}
+        if relative,under:=asset.registry_relative(p.assets.registry,absolute);under {
+            if _,known:=asset.registry_find_path(p.assets.registry,relative);known {return strings.clone(relative,context.temp_allocator),true,""}
         }
     }
     return
@@ -132,8 +132,8 @@ table_open :: proc(p:^Project,named:string,e:^records.Edit) -> (path,problem:str
     exists:bool
     if path,exists,problem=table_named(p,named);problem!="" {return}
     if !exists {return "",fmt.tprintf("%s is no table of the project: mirai records create makes one",path)}
-    file,_:=asset.registry_find_path(&p.registry,path)
-    problem=records.load(&p.registry,&p.types,p.info,file.id,e,context.temp_allocator)
+    file,_:=asset.registry_find_path(p.assets.registry,path)
+    problem=records.load(p.assets.registry,p.assets.types,p.info,file.id,e,context.temp_allocator)
     return
 }
 
@@ -155,7 +155,7 @@ table_read :: proc(p:^Project,named:string) -> (text,problem:string) {
 
 // Makes a table hold the rows of a document, as a content tool writes them
 // (records.rows_replace); a file that already holds them is left as it is.
-table_write :: proc(p:^Project,named,document:string) -> (written:Written,problem:string) {
+table_write :: proc(p:^Project,named,document:string,patch:=false) -> (written:Written,problem:string) {
     given:Records_Document
     if failed:=serial.text_decode(document,&given,context.temp_allocator,skip_unknown=true);failed!="" {return {},fmt.tprintf("the document is not {\"rows\":[{\"name\":...,\"values\":{...}}]}: %s",failed)}
     e:records.Edit
@@ -165,8 +165,14 @@ table_write :: proc(p:^Project,named,document:string) -> (written:Written,proble
     names:=make([]string,len(given.rows),context.temp_allocator)
     values:=make([]string,len(given.rows),context.temp_allocator)
     for row,i in given.rows {names[i],values[i]=row.name,string(row.values)}
-    c,_:=records.context_make(&e,p.info,&p.registry,&p.types,records.tables_scan(&p.registry,&p.types))
-    if problem=records.rows_replace(&e,&c,names,values);problem!="" {return}
+    c,_:=records.context_make(&e,p.info,p.assets.registry,p.assets.types,records.tables_scan(p.assets.registry,p.assets.types))
+    if patch {
+        for name,i in names {
+            row:=records.row_find(&e,name)
+            if row<0 {return {},fmt.tprintf("no row named %s in %s",name,path)}
+            if why:=records.values_put(&c,records.row_bytes(&e,row),values[i]);why!="" {return {},fmt.tprintf("row %s: %s",name,why)}
+        }
+    } else if problem=records.rows_replace(&e,&c,names,values);problem!="" {return}
     return table_put(p,&e,path)
 }
 
@@ -186,20 +192,20 @@ table_create :: proc(p:^Project,named,document:string) -> (written:Written,probl
     defer records.destroy(&e)
     if given.rows_of!="" {
         if given.type!="" || len(given.columns)>0 {return {},"rows_of makes a table of rows of a type another declares, which has no type or columns of its own: give rows_of alone, or type and columns"}
-        if problem=records.rows_of_make(&p.registry,&p.types,p.info,given.rows_of,id,file,path,&e,context.temp_allocator);problem!="" {return}
+        if problem=records.rows_of_make(p.assets.registry,p.assets.types,p.info,given.rows_of,id,file,path,&e,context.temp_allocator);problem!="" {return}
         return table_put(p,&e,path)
     }
     type:=given.type if given.type!="" else records.type_of_file(path)
-    if other,_:=records.declaring_find(&p.registry,&p.types,type);other!={} {return {},fmt.tprintf("a table already declares %s: give another type, or rows_of %s to hold rows of it",type,type)}
+    if other,_:=records.declaring_find(p.assets.registry,p.assets.types,type);other!={} {return {},fmt.tprintf("a table already declares %s: give another type, or rows_of %s to hold rows of it",type,type)}
     if problem=records.create(id,file,records.folder_of(path),type,&e,context.temp_allocator);problem!="" {return {},fmt.tprintf("type: %s",problem)}
     records.description_set(&e,given.description)
-    files:=records.tables_scan(&p.registry,&p.types)
+    files:=records.tables_scan(p.assets.registry,p.assets.types)
     for &column,i in given.columns {
         if column.name=="" || column.kind=="" {return {},fmt.tprintf("columns[%d]: a column needs a name and a kind",i)}
         c:asset.Records_Column
         message:=records.column_put(&c,&e,&column,nil,true)
         if message=="" {message=records.column_add(&e,p.info,c)}
-        if message=="" {message=records.column_default(&e,p.info,&p.registry,&p.types,files,column.name,column.default,false)}
+        if message=="" {message=records.column_default(&e,p.info,p.assets.registry,p.assets.types,files,column.name,column.default,false)}
         if message!="" {return {},fmt.tprintf("columns[%d] (%s): %s",i,column.name,message)}
     }
     return table_put(p,&e,path)
@@ -208,7 +214,7 @@ table_create :: proc(p:^Project,named,document:string) -> (written:Written,probl
 @(private="file")
 table_put :: proc(p:^Project,e:^records.Edit,path:string) -> (written:Written,problem:string) {
     bytes:[]u8
-    if bytes,problem=records.file_bytes(e,&p.types);problem!="" {return}
+    if bytes,problem=records.file_bytes(e,p.assets.types);problem!="" {return}
     written.path=path
     problem=file_put(p,e.file,path,bytes,&written)
     return
@@ -232,12 +238,12 @@ table_check :: proc(p:^Project,named:[]string) -> []string {
     }
     for path in paths {
         e:records.Edit
-        file,_:=asset.registry_find_path(&p.registry,path)
-        if problem:=records.load(&p.registry,&p.types,p.info,file.id,&e,context.temp_allocator);problem!="" {
+        file,_:=asset.registry_find_path(p.assets.registry,path)
+        if problem:=records.load(p.assets.registry,p.assets.types,p.info,file.id,&e,context.temp_allocator);problem!="" {
             append(&out,fmt.tprintf("%s: %s",path,problem))
             continue
         }
-        if _,problem:=records.file_bytes(&e,&p.types);problem!="" {append(&out,fmt.tprintf("%s: %s",path,problem))}
+        if _,problem:=records.file_bytes(&e,p.assets.types);problem!="" {append(&out,fmt.tprintf("%s: %s",path,problem))}
         if p.info!=nil {
             built:=false
             for &r in p.info.records {built||=r.name==records.type_name(&e)}

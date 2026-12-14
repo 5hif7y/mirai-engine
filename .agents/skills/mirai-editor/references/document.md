@@ -30,7 +30,7 @@ Each `Document_Tab` owns world, document, history, selection, camera, inspector,
 prefab state. AI chat ([chats](ai-tasks.md)) and project settings (reread on activate) are shared.
 Generated storages hold only the active tab (swapped between frames; stops Play). Closing the last
 tab opens an untitled scene; x closes without activating. Activating updates changed prefab
-instances and rereads clean open prefabs if changed on disk. Restart tabs:
+instances while keeping the open document and undo history. Restart tabs:
 [restart](editor.md#build-and-reload).
 
 ### Asset documents
@@ -101,10 +101,13 @@ mirai rpc history.undo '{}'
   (`document_flush`); failures warn once and retry (`FLUSH_RETRY`).
 - Open gesture asset writes live in `asset.registry_memory_*` (write buffer); `.slang` writes
   immediately. Undo/redo rewrite affected files. Play never writes (flushes at Stop).
-- **External disk edits win:** `document_file_follow` reloads externally modified documents with a
-  fresh history. Untitled docs are not written (first windowed step asks once; `keep_file`/
-  `document_file_give`). Collab guests write nothing. Restarts keep only tab metadata. Test against
-  an open editor on `.mirai/tmp/` copies ([AGENTS.md](../../../../AGENTS.md#verification)).
+- Kai and assets share one recursive project watch. API drains also dispatch to both consumers.
+  `document_file_conflict` compares the saved asset id and content hash. Touching an unchanged
+  file keeps history. Replacing, editing or deleting the file blocks writes and reports a
+  conflict. The open world and its undo history stay intact. Restore the file or save elsewhere.
+- Untitled docs prompt once on the first windowed step (`keep_file`/`document_file_give`).
+  Collab guests write nothing. Restarts keep only tab metadata. Use a Kai sandbox for tests
+  ([verification](../../../../AGENTS.md#verification)).
 
 ## Failures
 

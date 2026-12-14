@@ -108,19 +108,23 @@ standalone play (`rollback:true`). Exit codes are 0 for pass, 1 for failure and 
 
 ## `mirai ui` and `mirai scene`
 
-`mirai ui|scene read|write|check` (`UI_USAGE`, `SCENE_USAGE`) run `cook/author.command` via
-`mirai-author` without an editor ([text sources](../../../../docs/game/assets/text-sources.md),
-[`ui.inspect`/`ui.write`](../../mirai-plugins/references/ui-inspector.md#api),
-[`scene.inspect`/`scene.write`](methods.md#scene)).
+The [text commands](../../../../docs/game/assets/text-sources.md) use `cook/author` for
+[`ui.inspect`/`ui.write`](../../mirai-plugins/references/ui-inspector.md#api) and
+[`scene.inspect`/`scene.write`](methods.md#scene) documents.
 
-- **Single writer**: `scene write` runs `scene_apply` (`cook/author/scene_document.odin`,
-  `cook/author/scene_file.odin`, `engine/scene.capture`) for byte parity with the editor. Writes
-  are atomic and keep existing ids. New assets get path-derived ids. JSON widget uses give
-  parameters by name, so moving the target leaves dependent sources unchanged.
+- Offline `scene read|write|patch` uses `.mirai/gen/world_schema.bin` from `mirai generate`.
+  UI, records and texts carry their own schemas. The asset scan reuses `.mirai/registry.idx`
+  entries with matching path, size and modification time. Batch reads and edits open once.
+- The editor holds `.mirai/writer.lock`. The CLI checks the workspace and PID returned by
+  `author.revision` and sends all edits to `author.apply` with that revision. One request gives
+  one undo step. A stale revision, conflict, busy or unreachable editor fails the edit. With no
+  session the offline writer takes the same lock for the entire batch.
+- `scene patch` merges by default. `scene write` replaces by default. Both use `scene_apply`
+  and preserve existing ids. New files receive path-derived ids.
 - `ui describe [Kind]` lists kinds or properties. `ui paths <asset> <node> <binding> [prefix]`
   queries game types. `ui read` accepts `--node N`. `ui patch <asset> <file>` edits named nodes.
 - **Checks and library**. CLI UI read, describe, write and patch work without a current editor
-  library. Run `mirai build editor` before checking bindings or listing paths.
+  library. Build the editor for `ui paths`, `ui check`, `records check` and `scene check`.
   `ui check` validates binding paths and `@(draw)` procs (node names checked at
   runtime via `gui.names`). `scene check` verifies lossless round-trip (tracked assets verified by
   `the_documents_of_the_tracked_assets_write_back_the_files_they_were_read_from`).
@@ -128,9 +132,9 @@ standalone play (`rollback:true`). Exit codes are 0 for pass, 1 for failure and 
   path/id alone or `{asset, root}`), overrides, and preserves unknown components.
 
 ```sh
-mirai scene read demo/assets/control/control.scene --out /tmp/control.json
-mirai scene write demo/assets/control/control.scene /tmp/control.json
-mirai scene check demo && mirai ui check demo
+mirai scene read control/control.scene --project demo --out /tmp/control.json
+mirai scene write control/control.scene /tmp/control.json --project demo
+mirai scene check --project demo && mirai ui check --project demo
 ```
 
 ## `mirai rpc`

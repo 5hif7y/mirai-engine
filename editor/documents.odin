@@ -92,7 +92,6 @@ document_activate :: proc(s:^Session,index:int) -> bool {
     s.inspector.picker,s.inspector.list={},{}
     if s.materials!=nil {s.materials.color,s.materials.list={},{} }
     if document_is_prefab(s) {assets_rescan(s)}
-    document_file_follow(s)
     if prefab_linked(s) {
         for state in prefab_instances(s) {
             if state.stale {prefab_refresh(s,{});break}
@@ -101,16 +100,15 @@ document_activate :: proc(s:^Session,index:int) -> bool {
     return true
 }
 
-// The file of the document in front is not the one it read or wrote: it
-// changed outside the editor (a switch of Kai, a tool, another tab that wrote the prefab),
-// and the document reads it again, with a new history.
-document_file_follow :: proc(s:^Session) {
+// A checkout must not replace an open World or its history. A timestamp-only
+// change leaves the content the editor owns intact.
+document_file_conflict :: proc(s:^Session) -> bool {
     d:=s.document
-    if s.app.assets==nil || d.id=={} || document_file(d)=="" {return}
-    file,found:=asset.registry_find(&s.app.assets.registry,d.id)
-    if !found || d.source_stamp==([2]i64{file.size,file.time}) {return}
-    selected:=selected_ids(s)
-    if scene_open(s,document_file(d))==.None {select_ids(s,selected)} else {document_source_stamp(s)}
+    if d==nil || d.source_hash==0 || s.app.assets==nil || document_file(d)=="" {return false}
+    file,found:=asset.registry_find_path(&s.app.assets.registry,document_path(d))
+    if !found || file.id!=d.id || file.content_hash!=d.source_hash {return true}
+    d.source_stamp={file.size,file.time}
+    return false
 }
 
 // Opens a scene, or brings its tab. One scene is open at a time, beside any

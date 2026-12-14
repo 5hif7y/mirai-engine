@@ -280,8 +280,8 @@ mirai rpc --port 17940 engine.diagnostics '{}' --select problems
   `build.start`, `play.start`, `asset.import`) hold the server while the editor keeps rendering.
 - Disk edits sync automatically before the next API call (`assets_watch.odin`, `api_disk_sync`).
 - Each scene edit is one undo transaction attributed to its caller; `history.undo` only undoes the
-  caller's steps. No revisions are passed: last writer wins; AI turns isolate attribution via
-  `X-Mirai-Ai-Task`.
+  caller's steps. CLI writes use `author.revision` and `author.apply` to reject stale edits.
+  AI turns isolate attribution via `X-Mirai-Ai-Task`.
 - Schemas are generated solely from Odin types (never hand-written JSON Schema). MCP exposes `Core`
   methods plus `call` (which invokes any method); `X-Mirai-Plugins` expands listed plugin schemas.
 - Server request/response buffers are preallocated at open; oversized payloads fail rather than

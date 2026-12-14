@@ -395,14 +395,6 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     root:=options.project
     engine:=project.engine_root_find(options.engine,context.temp_allocator)
     assets:=project.path(root,ASSETS_FOLDER,allocator=context.temp_allocator)
-    // The headless editor of a session of the project takes the window instead.
-    if owner.platform==nil && !options.headless && !options.launcher && options.frames==0 && options.share==0 && options.join=="" {
-        switch session_show(root) {
-        case .None:
-        case .Shown: return nil,EDITOR_OK
-        case .Busy:  return nil,EDITOR_FAILED
-        }
-    }
     if owner.live==nil && !os.is_dir(assets) {_=os.make_directory_all(assets)}
     // Read-only session copies link the assets folder. Resolve it once, as scene_file does.
     assets=project.path_absolute(assets,context.temp_allocator)

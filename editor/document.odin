@@ -36,6 +36,7 @@ Document_Error :: enum u8 {
     Host_Only,
     Rejected,    // the World could not take it
     Write_Failed,
+    External_Change,
     Out_Of_Memory, // the World could not be copied out to be written
     Capture_Failed,
     Wrong_Extension,
@@ -57,6 +58,7 @@ Document :: struct {
     asked:bool,                   // without a file: the person was asked where to keep it
     prefab:bool,                  // its kind: a prefab, shown in the studio light and placed by its one root; chosen when it is made, changed by scene.write kind
     source_stamp:[2]i64,
+    source_hash:u64, // content at open or last successful write, independent of timestamps
     sections:Document_Sections,
 }
 
@@ -96,6 +98,7 @@ document_error_text :: proc(error:Document_Error,file:="") -> string {
     case .Version:      return asset.file_error_text(.Version,file)
     case .Host_Only:    return COLLAB_HOST_SCENE
     case .Rejected:     return "the world could not take it"
+    case .External_Change: return "the file changed outside the editor. Restore the original file or save the open scene to another path before reopening"
     case .Write_Failed: return "the file could not be written"
     case .Out_Of_Memory: return "there is not enough memory to copy the scene out of the World; the file was not changed"
     case .Capture_Failed: return "the scene could not be copied out of the World: engine.diagnostics says why; the file was not changed"
@@ -192,7 +195,9 @@ scene_new :: proc(s:^Session,prefab:=false) {
 @(private)
 document_flush :: proc(s:^Session) -> Document_Error {
     d:=s.document
-    if s.app.assets==nil || s.edits.world!=s.edit_world || !d.stale && history.edits_scene_state(s.edits)==d.written {return .None}
+    if s.app.assets==nil || s.edits.world!=s.edit_world {return .None}
+    if document_file_conflict(s) {return .External_Change}
+    if !d.stale && history.edits_scene_state(s.edits)==d.written {return .None}
     if import_busy(s)!="" {return .Importing}
     file:=document_file(d)
     if file=="" {
@@ -201,6 +206,11 @@ document_flush :: proc(s:^Session) -> Document_Error {
             dialog_new(s,true)
         }
         return .None
+    }
+    // A gesture may finish before the next slice of the directory watch.
+    if d.source_hash!=0 {
+        if !host.assets_refresh(s.app.assets,{document_path(d)}) {return .Write_Failed}
+        if document_file_conflict(s) {return .External_Change}
     }
     document_write(s,file,true) or_return
     // A section that could not be written is tried again with the next flush.
@@ -291,6 +301,7 @@ document_file_give :: proc(s:^Session,path:string) -> Document_Error {
     d:=s.document
     file=document_new_path(file,d.prefab) or_return
     d.id=asset_id_new(s)
+    d.source_hash,d.source_stamp=0,{}
     document_name(d,scene_path(s,file),file)
     d.stale=true
     return .None
@@ -515,9 +526,11 @@ document_opened :: proc(s:^Session) {
 
 document_source_stamp :: proc(s:^Session) {
     d:=s.document
-    d.source_stamp={}
+    d.source_hash,d.source_stamp=0,{}
     if s.app.assets!=nil {
-        if file,found:=asset.registry_find(&s.app.assets.registry,d.id);found {d.source_stamp={file.size,file.time}}
+        if file,found:=asset.registry_find_path(&s.app.assets.registry,document_path(d));found && file.id==d.id {
+            d.source_hash,d.source_stamp=file.content_hash,{file.size,file.time}
+        }
     }
 }
 

@@ -2,25 +2,24 @@
 
 A `.ui` in `assets/` is UTF-8 JSON. Edit it directly or use the UI commands. Keep the top-level
 `"version": 1` and `id` unchanged so scenes and widgets keep their references. Cooking writes a
-binary copy for the game. A `.scene` or `.prefab` stores binary data and the scene commands read and
-write its text representation.
+binary copy for the game. Scene commands convert binary `.scene` and `.prefab` files to text.
 
 ## The loop
 
 ```sh
-mirai build editor .                              # once, and again after the code changes
+mirai generate .                                  # once, and after component layouts change
 mirai scene read arena/main.scene --out main.json # the document of the scene
 mirai scene write arena/main.scene main.json      # the scene says the document
+mirai scene patch arena/main.scene delta.json     # merge changes into an existing scene
 mirai ui write hud/score.ui score.json            # an asset that does not exist is made
-mirai play test .                                 # the scenarios of tests/scenarios
 ```
 
-- `read <asset>` prints the document, or writes it to `--out`: start from it.
-- `mirai ui write` and `mirai ui patch` check document structure without a game build. A new file
-  gets an id automatically. Existing files keep theirs.
-- After changing game code, run `mirai build editor .` and `mirai ui check` to validate all
-  bindings. Scene writes and `mirai scene check` also need a current build.
-- A failed write leaves the asset unchanged.
+- Repeat assets for `read`, asset/document pairs for `write` or `patch`, and key/language/text
+  triples for `texts set`. An open editor records a batch as one undo step. Offline writes are
+  atomic per file and stop on error. See [workspace ownership](whole-scene.md#as-a-file-of-text).
+- Offline edits use generated layouts and stored schemas even if the game fails to compile.
+  Supply game-code defaults explicitly for new components or use a preset.
+- Run `mirai build editor .` for `scene check`, `ui check`, `records check` or `ui paths`.
 
 ## An interface
 

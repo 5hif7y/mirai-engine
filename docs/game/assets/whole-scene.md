@@ -41,12 +41,19 @@ mirai rpc --project . batch --file island.json
 
 ## As a file of text
 
-`mirai scene` reads and writes a scene as one nested document, with no editor running,
-against the components of the game as it was built (`mirai build editor .` first):
+`mirai scene` reads and writes a nested document. Offline edits use the last component layouts
+from `mirai generate .`. An open editor applies edits to its own workspace in one undo step.
+Finish gestures, stop Play and leave Live before editing. If the workspace changes during the
+request, read it again before retrying. If an external edit blocks saving, restore the original
+file or save the open document elsewhere to keep both versions.
+
+With the editor closed, a batch holds the workspace lock. Each file is written atomically.
+A failure stops the batch and leaves earlier successful writes in place.
 
 ```sh
 mirai scene read arena/main.scene --out main.json
 mirai scene write arena/main.scene main.json
+mirai build editor .
 mirai scene check
 ```
 

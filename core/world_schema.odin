@@ -317,6 +317,12 @@ value_schema :: proc(ws:^World_Schema,v:^Value_Schema,info:^runtime.Type_Info,de
     v.type=serial.TYPE_NONE
     index,ok:=serial.schema_add_type_info(&ws.schema,info)
     if !ok {return true}
+    return value_schema_init(ws,v,index,default)
+}
+
+// Also used for portable components from a generated schema, without runtime type info.
+value_schema_init :: proc(ws:^World_Schema,v:^Value_Schema,index:serial.Type_Index,default:proc(dst:rawptr)=nil) -> bool {
+    if !serial.type_valid(&ws.schema,index) {return false}
     v.type=index
     v.hash=serial.schema_layout_hash(&ws.schema,index)
     serial.layout_init(&v.layout,&ws.schema,index,ws.allocator)

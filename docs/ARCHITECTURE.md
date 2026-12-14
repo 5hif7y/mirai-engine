@@ -389,10 +389,10 @@ Numbered layers; a package only imports lower layers.
   driver, the project filter, the operations that need a workspace (commit, backup, publish,
   pull, update, locks) and the source of derived data over the org's cache; the editor and
   `mirai kai` call it alike.
-  `cook/author` is what an interface or a
-  scene is authored with as a nested document, between its text and the file of the asset, on top of
-  `asset`, `ui`, `core`, `host` and `engine/*`: the editor's `ui.*` methods and `mirai ui` and
-  `mirai scene` go through it, and the presets an entity is made from are there. `cook/records`
+  `cook/author` shares scene and UI documents between the editor and CLI on top of `asset`, `ui`,
+  `core`, `host` and `engine/*`. Offline scene edits use generated `world_schema.bin` layouts.
+  The editor and offline author take the same `cook/workspace` lock. When the editor holds it,
+  CLI writes go through the editor with an expected revision and one undo step. `cook/records`
   is a table of game data (`.records`) as it is edited and its rows as text, which the editor's
   `records.*` methods, `mirai records` and content tools share; `cook/content` is the writer of the
   content tool of a project (`tools/content`, built and run by `mirai content`).

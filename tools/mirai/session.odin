@@ -151,6 +151,12 @@ session_find :: proc(folder:string) -> (file:api.Port_File,alive:bool) {
     return file,subprocess.process_alive(file.pid)
 }
 
+// A copied port file or a reused port must not direct edits to another workspace.
+session_matches :: proc(folder:string,file:api.Port_File,revision:api.Author_Revision) -> bool {
+    return revision.revision!="" && revision.pid==file.pid && project.path_same(file.project,folder) &&
+        project.path_same(revision.project,folder)
+}
+
 // Waits up to wait for a process to end, and ends it when it does not.
 process_end :: proc(pid:int,wait:time.Duration) {
     start:=time.tick_now()

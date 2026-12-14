@@ -1280,6 +1280,7 @@ error_banner :: proc(ctx:^ui.Context,id:ui.Id,text:[]u8,length:^int,copied:^f64,
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=2,align_y=.Start,padding={2,3,4,3},fill=ui.tone(ctx,"danger_surface"),stroke=ui.tone(ctx,"danger_stroke"),stroke_width=1,radius=6}) {
         ui.text_field(ctx,id,text,length,{read_only=true,multiline=true,bare=true,height=height,text=style})
         shown:=copied^>0 && ctx.time-copied^<ERROR_COPIED_SHOWN
+        if shown {ui.redraw_at(ctx,copied^+ERROR_COPIED_SHOWN)}
         if ui.icon_button(ctx,ui.id_derive(ctx,id,"copy"),shown?.Check:.Copy,22,"ghost",shown?"Copied":"Copy error").clicked && ctx.clipboard_set!=nil {
             ctx.clipboard_set(ctx.clipboard_user,message)
             copied^=ctx.time

@@ -249,6 +249,7 @@ kai_team_wrote :: proc(s:^Session) {
 kai_team_read :: proc(s:^Session) {
     t:=s.kai.team
     if t==nil {return}
+    editor_ui_wake(s)
     vmem.arena_destroy(&t.arena)
     t.view={org=-1}
     if t.status==.Closed || vmem.arena_init_growing(&t.arena)!=nil {return}

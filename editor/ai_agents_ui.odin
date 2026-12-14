@@ -355,6 +355,7 @@ ai_review_card_height :: proc(count:int,open:bool) -> f32 {
 pulse_dot :: proc(ctx:^ui.Context,color:ui.Color,working:bool,side:f32=7) {
     alpha:=u8(255)
     if working {
+        ui.redraw_at(ctx,ctx.time)
         phase:=math.sin(f32(ctx.time)*2*math.PI/PULSE_SECONDS)
         alpha=u8(70+185*(0.5+0.5*phase))
     }

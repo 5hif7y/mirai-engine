@@ -286,6 +286,7 @@ asset_document_hierarchy :: proc(s:^Session,kind:asset.Fourcc) -> bool {
 asset_document_between :: proc(s:^Session) {
     d:=asset_document_active(s)
     if d==nil || s.info==nil {return}
+    if material_document_shown(s) {material_document_read(s,&s.materials.document)}
     p:=providers(s)
     for &provider in p.documents[:p.document_count] {
         if provider.between!=nil && slice.contains(provider.kinds[:provider.count],d.kind) {provider.between(s,d)}

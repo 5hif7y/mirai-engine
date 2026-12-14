@@ -79,7 +79,8 @@ pings_draw :: proc(s:^Session) {
     lines:=&s.viewport.lines
     for &ping,i in c.pings {
         if ping.at==0 {continue}
-        if now-ping.at>PING_SECONDS {ping.at=0;continue}
+        if now-ping.at>=PING_SECONDS {ping.at=0;continue}
+        ui.redraw_at(s.gui.ctx,s.gui.ctx.time+(PING_SECONDS-(now-ping.at)))
         color:=collab_color(i)
         rgba:=[4]f32{f32(color[0])/255,f32(color[1])/255,f32(color[2])/255,1}
         gpu.debug_circle(lines,ping.position,{0,1,0},PING_RADIUS,rgba,32)

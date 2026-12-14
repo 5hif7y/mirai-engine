@@ -457,7 +457,7 @@ commands_run :: proc(s:^Session) {
         b:=asked.binding
         switch {
         case b==nil:     command_execute(s,st,asked.method,string(asked.params[:asked.length]),asked.label)
-        case b.view!=nil: b.view(s)
+        case b.view!=nil: b.view(s);editor_ui_wake(s)
         case:
             params:=strings.builder_make(context.temp_allocator)
             if binding_params(s,b,&params) {command_execute(s,st,b.method,strings.to_string(params),b.label)} else {notify(s,fmt.tprintf("%s: what it works on is not in what the editor shows",b.label))}

@@ -151,6 +151,7 @@ timeline_steps :: proc(scale,rate:f32) -> (tick,label:f32) {
 
 timeline_strip :: proc(s:^Session,t:^Timeline,c:Timeline_Clock,lanes:[]Timeline_Lane,id:ui.Id) -> (r:Timeline_Result) {
     ctx:=s.gui.ctx
+    if c.playing {ui.redraw_at(ctx,ctx.time)}
     ui.id_push(ctx,id)
     defer ui.id_pop(ctx)
     r.lane,r.index=-1,-1

@@ -593,7 +593,6 @@ material_document_build :: proc(s:^Session) {
     if w.material!={} && a!=nil {
         if _,found:=asset.registry_find(&a.registry,w.material);!found {return}
     }
-    material_document_read(s,w)
     material_document_context(s.ai,a!=nil?&a.registry:nil,w)
     document:=asset_workspace(g)
     details:ui.Panel_Float

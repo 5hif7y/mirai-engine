@@ -673,7 +673,9 @@ kai_secret_build :: proc(s:^Session,o:^ka.Org_View,token:bool) {
     t:=s.kai.team
     if t.secret_length==0 || t.secret_org!=o.id || t.secret_token!=token {return}
     control:=ui.metric(ctx,"control")
-    copied:=t.secret_copied && time.tick_since(t.secret_copied_at)<KAI_COPIED_SHOW
+    left:=KAI_COPIED_SHOW-time.tick_since(t.secret_copied_at)
+    copied:=t.secret_copied && left>0
+    if copied {ui.redraw_at(ctx,ctx.time+time.duration_seconds(left))}
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
         ui.text_field(ctx,ui.id(ctx,token?"kai_token_text":"kai_invite_text"),t.secret[:],&t.secret_length,{read_only=true,height=control})
         if ui.icon_button(ctx,ui.id(ctx,token?"kai_token_copy":"kai_invite_copy"),copied?.Check:ui.icon_user(u8(User_Icon.Paste)),control,"field",copied?"Copied":"Copy",copied?ui.tone(ctx,"success"):{}).clicked {

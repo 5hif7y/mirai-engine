@@ -1,11 +1,13 @@
 package editor
 
+import "core:mem"
 import "core:testing"
 import "mirai:core"
 import "mirai:editor/history"
 import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:platform"
+import "mirai:std/base"
 import "mirai:ui"
 
 @(test_world)
@@ -88,11 +90,8 @@ the_editor_shell_keeps_the_compact_create_and_details_panels :: proc(t:^testing.
         testing.expect_value(t,left.h,size.y-(ui.metric(&ctx,"bar_height")+DOCUMENT_TOOLBAR_HEIGHT))
         rail,rail_shown:=ui.widget_rect(&ctx,shell_id(&g,"rail"))
         testing.expect(t,rail_shown && rail.x==0 && rail.y==left.y && rail.w==RAIL_WIDTH && rail.h==left.h)
-        kept:=false
-        for &w in ctx.widgets[:ctx.widget_count] {
-            if w.id==shell_id(&g,"library_tab",int(Library_Tab.Editor)+1) {kept=.Kept in w.flags}
-        }
-        testing.expect(t,kept,"A stationary rail replays its buttons at the current window size")
+        button,registered:=ui.widget_rect(&ctx,shell_id(&g,"library_tab",int(Library_Tab.Editor)+1))
+        testing.expect(t,registered && button.w>0 && button.x+button.w<=rail.w)
         toolbar,toolbar_shown:=ui.widget_rect(&ctx,shell_id(&g,"document_toolbar"))
         testing.expect(t,toolbar_shown && toolbar.y==ui.metric(&ctx,"bar_height") && toolbar.h==DOCUMENT_TOOLBAR_HEIGHT && toolbar.w==size.x)
         _,document_shown:=ui.widget_rect(&ctx,shell_id(&g,"document_tab",1))
@@ -292,5 +291,138 @@ the_editor_shell_keeps_the_compact_create_and_details_panels :: proc(t:^testing.
                 if shown {testing.expectf(t,tools.x+tools.w<=close.x-WINDOW_CONTROL_WIDTH*2+0.5,"the tools fit at %.0fpx: %v",width,tools)}
             }
         }
+    }
+}
+
+@(private="file")
+shell_step :: proc(t:^testing.T,s:^Session,late_chat:=false) -> bool {
+    g,v,w,app:=s.gui,s.viewport,shown_world(s),s.app
+    before:=g.ctx.stats.frame
+    clock:=g.ctx.time
+    app.extras.layer_count,app.extras.panel_count,app.extras.debug_count=0,0,0
+    editor_begin(s,g,v,s.selection,w,app)
+    editor_tools(s,g,v,w)
+    if late_chat {s.ai.external.operation=.Show}
+    editor_panels(s,g,w,app)
+    built:=g.begun
+    editor_end(s,g,v,s.selection,s.edits,w,app)
+    testing.expect(t,!g.begun && !g.ctx.in_frame && g.ctx.stats.layout_errors==0)
+    testing.expect_value(t,g.ctx.stats.frame,before+u64(built))
+    testing.expect_value(t,g.ctx.time,clock+f64(app.ui_input.dt))
+    testing.expect_value(t,app.extras.layer_count,1)
+    testing.expect(t,len(g.layer.draws)>0 && raw_data(app.extras.layers[0].draws)==raw_data(g.draws))
+    testing.expect(t,v.lines.count>0 && app.extras.debug_count>0)
+    s.frame+=1
+    return built
+}
+
+@(test)
+the_editor_reuses_a_settled_frame_until_input_data_or_a_deadline_changes_it :: proc(t:^testing.T) {
+    world:Shell_Test_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    entity:=core.create(&world.entities)
+    core.add(&world.names,entity,core.name_make("Object"))
+    core.add(&world.transforms,entity,core.TRANSFORM_IDENTITY)
+    test_world_settle(&world)
+    p:=new(platform.Platform)
+    defer free(p)
+    p.headless=true
+    frame:=platform.input_frame(p)
+    frame.window.size={1440,900}
+    frame.dt=0.125
+    app:=host.App{platform=p,allocator=context.allocator,density=1,drawable=frame.window.size}
+    app.ui_input=host.ui_input_from_platform(frame)
+    g:Editor_Ui
+    if !gui_init(&g,&app) {testing.expect(t,false);return}
+    defer gui_destroy(&g)
+    g.layout.library_tab=.Editor
+    v:Viewport
+    viewport_init(&v)
+    defer viewport_free(&v)
+    selection:history.Selection
+    defer delete(selection.entities)
+    inspector:Inspector
+    defer core.value_free(&inspector,type_info_of(Inspector))
+    content:Content
+    defer core.value_free(&content,type_info_of(Content))
+    edits:history.Edits
+    document:Document
+    build:Build_State
+    ai:=new(Ai)
+    defer free(ai)
+    finder:Finder
+    graphics:Graphics
+    materials:Materials
+    s:=Session{info=test_world_info(&world),edit_world=&world,headless=true,app=&app,
+        gui=&g,viewport=&v,selection=&selection,inspector=&inspector,edits=&edits,
+        document=&document,build=&build,ai=ai,finder=&finder,graphics=&graphics,
+        materials=&materials,content=&content}
+    history.edits_reset(&edits,edited_world(&s))
+    defer history.edits_free(&edits)
+    commands:Api
+    if !test_commands_open(t,&s,&commands) {return}
+    defer test_commands_close(&s)
+    testing.expect(t,shell_step(t,&s))
+    assets:=new(host.Assets)
+    defer free(assets)
+    for signal in ([]string{"idle","pointer","press","release","key","repeat","wheel","text",
+                           "resize","density","focus","pen","gamepad","document","selection",
+                           "history","world","orbit","modal","close","toast","expiry","deadline",
+                           "AI","plugin poll","profiler","plugin reload","asset registry"}) {
+        for _ in 0..<5 {if !shell_step(t,&s) {break}}
+        layer:=g.layer
+        draws:=base.hash64(mem.slice_to_bytes(layer.draws))
+        vertices:=base.hash64(mem.slice_to_bytes(layer.vertices))
+        for _ in 0..<2 {
+            testing.expectf(t,!shell_step(t,&s),"Idle before %s",signal)
+            submitted:=app.extras.layers[0]
+            testing.expect(t,raw_data(submitted.vertices)==raw_data(layer.vertices))
+            testing.expect_value(t,base.hash64(mem.slice_to_bytes(submitted.draws)),draws)
+            testing.expect_value(t,base.hash64(mem.slice_to_bytes(submitted.vertices)),vertices)
+        }
+        switch signal {
+        case "idle": continue
+        case "pointer": frame.mouse_inside=true;frame.mouse_position={720,450}
+        case "press": frame.mouse_pressed={.X2}
+        case "release": frame.mouse_released={.X2}
+        case "key": frame.keys_pressed={.A}
+        case "repeat": frame.keys_repeated={.A}
+        case "wheel": frame.wheel={0,1}
+        case "text": frame.text[0]='z';frame.text_count=1
+        case "resize": frame.window.size.x-=100;app.drawable=frame.window.size
+        case "density": app.density=1.25
+        case "focus": frame.window.focused=true
+        case "pen": frame.pressure=0.5
+        case "gamepad": frame.gamepads[1].connected=true
+        case "document": document.path_length=copy(document.path[:],"Another.scene")
+        case "selection": history.selection_set(&selection,{entity})
+        case "history": history.edits_reset(&edits,edited_world(&s))
+        case "world": core.edit(&world.names,entity)^=core.name_make("Renamed")
+        case "orbit": v.orbit.yaw+=0.1
+        case "modal": g.modal=.Shortcuts
+        case "close": modal_close(&g)
+        case "toast": notify(&s,"Saved")
+        case "expiry":
+            s.toast_seconds=frame.dt
+            testing.expect(t,!shell_step(t,&s))
+            testing.expect_value(t,s.toast_seconds,f32(0))
+        case "deadline":
+            ui.redraw_at(g.ctx,g.ctx.time+0.25)
+            testing.expect(t,!shell_step(t,&s))
+        case "AI": ai.scene_serial+=1
+        case "plugin poll":
+        case "profiler": s.profiles.recording=1
+        case "plugin reload": s.library_generation+=1;api_state(&s).library_generation+=1
+        case "asset registry":
+            app.assets=assets
+            app.assets.registry.revision+=1
+        }
+        app.ui_input=host.ui_input_from_platform(frame)
+        testing.expectf(t,shell_step(t,&s,signal=="plugin poll"),"Wake on %s",signal)
+        if signal=="repeat" {testing.expect(t,shell_step(t,&s))}
+        frame.mouse_pressed,frame.mouse_released={},{}
+        frame.keys_pressed,frame.keys_repeated,frame.wheel,frame.text_count={},{},{},0
+        app.ui_input=host.ui_input_from_platform(frame)
     }
 }

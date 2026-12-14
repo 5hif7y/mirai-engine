@@ -415,7 +415,7 @@ ai_history_row :: proc(s:^Session,id:ui.Id,color:ui.Color,title,last,needle:stri
                     } else {ui.text_span(ctx,title)}
                     ui.text_end(ctx,{width=ui.GROW,height=ui.GROW})
                 }
-                ui.label(ctx,ai_time_ago(ago),ui.metric(ctx,"font_caption"),
+                ui.label(ctx,ai_time_ago(ago,ctx),ui.metric(ctx,"font_caption"),
                     ui.tone(ctx,"text_muted"))
             }
             if last!="" {
@@ -516,7 +516,8 @@ ai_chat_title :: proc(title:string) -> string {return title if title!="" else "U
 
 // How long ago, in milliseconds, as the history says it: now, 5m, 2h, 3d, 4w.
 @(private)
-ai_time_ago :: proc(ms:i64) -> string {
+ai_time_ago :: proc(ms:i64,ctx:^ui.Context=nil) -> string {
+    if ctx!=nil {ui.redraw_at(ctx,ctx.time+f64(60_000-max(ms,0)%60_000)/1000)}
     minutes:=max(ms,0)/60_000
     switch {
     case minutes<1:       return "now"

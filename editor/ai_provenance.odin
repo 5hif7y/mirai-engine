@@ -92,7 +92,7 @@ ai_provenance_row :: proc(s:^Session,kind:Ai_Provenance_Kind,ref:string) -> f32 
     color:=it.hot?ui.tone(ctx,"text_muted"):ui.tone(ctx,"text_faint")
     if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(AI_PROVENANCE_ROW),padding={11,0,7,0},gap=6,align_y=.Center}) {
         ui.label(ctx,base.text_get(view.title[:]),ui.metric(ctx,"font_caption"),color,0)
-        ui.label(ctx,ai_time_ago(time.to_unix_nanoseconds(time.now())/1_000_000-view.at),ui.metric(ctx,"font_caption"),color)
+        ui.label(ctx,ai_time_ago(time.to_unix_nanoseconds(time.now())/1_000_000-view.at,ctx),ui.metric(ctx,"font_caption"),color)
     }
     if it.clicked {ai_provenance_open(s,view.conversation,view.sequence)}
     return AI_PROVENANCE_ROW

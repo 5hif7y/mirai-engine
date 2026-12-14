@@ -722,6 +722,7 @@ kai_read :: proc(s:^Session) {
     w:=kai_workspace(s)
     if w==nil {return}
     st:=s.kai.state
+    editor_ui_wake(s)
     vmem.arena_destroy(&st.arena)
     st.view={}
     if vmem.arena_init_growing(&st.arena)!=nil {return}

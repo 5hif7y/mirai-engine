@@ -796,7 +796,7 @@ settings_cards :: proc(s:^Session,category:Settings_Category,needle:string,heigh
     if d.glide_at>0 {
         t:=clamp(f32((ctx.time-d.glide_at)/SETTINGS_GLIDE),0,1)
         d.scroll.y=d.glide_from+(d.glide_to-d.glide_from)*(1-(1-t)*(1-t)*(1-t))
-        if t>=1 {d.glide_at=0}
+        if t>=1 {d.glide_at=0} else {ui.redraw_at(ctx,ctx.time)}
     }
     // The bands of the sections reach both edges; their rows are set in.
     if ui.scroll_area(ctx,area,&d.scroll,{height=ui.fixed(height),padding={0,14,0,18},gap=10,fade=ui.tone(ctx,"panel")}) {

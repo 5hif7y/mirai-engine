@@ -3,7 +3,6 @@ package editor
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
-import "core:mem"
 import "core:path/filepath"
 import "core:strings"
 import "mirai:asset"
@@ -132,6 +131,9 @@ Editor_Ui :: struct {
     ctx:^ui.Context,
     draws:[dynamic]gpu.Ui_Draw,
     panels:[dynamic]gpu.World_Panel,
+    layer:gpu.Ui_Layer, // borrows ctx and draws until the next frame_begin
+    panel_count:int,
+    idle:Editor_Idle,
     begun:bool,     // the frame of ctx is open
     dropped:u64,    // UI commands that did not fit
     layout:Layout,
@@ -247,6 +249,7 @@ gui_destroy :: proc(g:^Editor_Ui) {
         free(g.ctx,allocator)
         g.ctx=nil
     }
+    g.layer,g.panel_count,g.idle={},0,{}
     delete(g.draws);delete(g.panels)
     delete(g.preview.parts)
     g.preview={}
@@ -698,9 +701,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
         details=false
     }
     if !s.viewport.pick.active {
-        rail:=Rail{bars,library_tabs(s),shown_tab,play_panel_shown(s) if play else l.left_open,
-                   play,s.mode==.Play,s.profiles.recording!=0}
-        if ui.retained(ctx,shell_id(g,"rail"),base.hash64(mem.ptr_to_bytes(&rail))) {rail_build(s,rail)}
+        rail_build(s,bars,shown_tab,play)
         g.rects.left={0,bars,RAIL_WIDTH,ctx.size.y-bars}
     }
     if (!play && l.left_open || play_panel_shown(s)) && !s.viewport.pick.active {
@@ -827,43 +828,36 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
     window_outline(s)
 }
 
-@(private)
-Rail :: struct #packed {
-    top:f32,
-    tabs:Library_Tabs,
-    tab:Library_Tab,
-    open,play,running,recording:bool,
-}
-
 // The tabs of the left panel, at its side, whether it is open or not: a click
 // on the one shown folds it and on another shows that one. Over a game, the
 // Profiler, and in its pause the chat too.
 @(private)
-rail_build :: proc(s:^Session,rail:Rail) {
+rail_build :: proc(s:^Session,bars:f32,selected:Library_Tab,play:bool) {
     g:=s.gui
     ctx:=g.ctx
-    bars:=rail.top
+    tabs:=library_tabs(s)
+    open:=play_panel_shown(s) if play else g.layout.left_open
     icons:=[Library_Tab]ui.Icon{.Editor=.Cube,.Content=ui.icon_user(u8(User_Icon.Folder)),.Hierarchy=ui.icon_user(u8(User_Icon.List)),.World=.Layers,.Ai=.Sparkle,.Kai=ui.icon_user(u8(User_Icon.Branch)),.Profiler=ui.icon_user(u8(User_Icon.Profiler))}
     tips:=LIBRARY_TAB_NAMES
     if ui.box(ctx,{id=shell_id(g,"rail"),width=ui.fixed(RAIL_WIDTH),height=ui.fixed(max(ctx.size.y-bars,1)),padding={0,8,0,8},gap=4,direction=.Column,align_x=.Center,float={to=.Surface,offset={0,bars},layer=ui.LAYER_BAR},fill=ui.tone(ctx,"bar_top"),block=true}) {
         for tab in ([]Library_Tab{.Editor,.Content,.Hierarchy,.World,.Ai,.Kai,.Profiler}) {
-            if tab not_in rail.tabs {continue}
-            shown:=rail.open && rail.tab==tab
+            if tab not_in tabs {continue}
+            shown:=open && selected==tab
             color:=shown?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted")
             // While the game plays the Profiler alone opens; in its pause, the chat too.
-            disabled:=rail.play && tab!=.Profiler && (tab!=.Ai || rail.running)
+            disabled:=play && tab!=.Profiler && (tab!=.Ai || s.mode==.Play)
             clicked:bool
             if ui.box(ctx,{width=ui.fixed(RAIL_BUTTON),height=ui.fixed(RAIL_BUTTON)}) {
                 clicked=ui.button(ctx,shell_id(g,"library_tab",int(tab)+1),{icon=icons[tab],tip=tips[tab],variant="toggle",active=shown,icon_color=color,width=RAIL_BUTTON,height=RAIL_BUTTON,icon_size=17,disabled=disabled}).clicked
                 // A recording shows on its tab while it runs, whatever the panel shows.
-                if tab==.Profiler && rail.recording {
+                if tab==.Profiler && s.profiles.recording!=0 {
                     if ui.box(ctx,{width=ui.fixed(RAIL_DOT),height=ui.fixed(RAIL_DOT),fill=ui.tone(ctx,"danger"),radius=RAIL_DOT/2,float={to=.Parent,anchor=.Top_Right,pivot=.Top_Right,offset={-3,3}}}) {}
                 }
             }
             if !clicked {continue}
             switch {
-            case rail.play && tab==.Profiler: play_profiler_set(s,!shown)
-            case rail.play: play_chat_set(s,!s.play_chat_open)
+            case play && tab==.Profiler: play_profiler_set(s,!shown)
+            case play: play_chat_set(s,!s.play_chat_open)
             case shown: g.layout.left_open=false
             case:       library_select(s,tab)
             }

@@ -550,6 +550,7 @@ api_trampoline :: proc(call:^api.Call) {
     if !api_measured_wait(entry.session,st,call) {
         // It failed saying for whom it waited.
     } else if st.in_call>1 || st.person || continues || api_disk_sync(entry.session,call) {
+        if call.method.flags&{.Read_Only,.As_User}=={} {editor_ui_wake(entry.session)}
         entry.run(entry.session,call)
     }
     api_refusal_end(entry.session,call)

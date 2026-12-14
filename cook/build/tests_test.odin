@@ -1,6 +1,7 @@
 package build
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:log"
 import "core:os"
 import "core:slice"
@@ -106,18 +107,34 @@ fails_on_purpose :: proc(t:^testing.T) {testing.expect(t,false,"on purpose")}
 @(test)
 not_asked :: proc(t:^testing.T) {testing.expect(t,false,"ran without being asked")}
 `
+    // The first batch fails, the last passes. Both count, and not_asked stays out.
+    names:=make([dynamic]string)
+    append(&names,"fails_on_purpose")
+    body:=strings.builder_make()
+    strings.write_string(&body,source)
+    suffix:=strings.repeat("x",420)
+    for i in 0..<80 {
+        name:=fmt.aprintf("test_%d_%s",i,suffix)
+        append(&names,name)
+        fmt.sbprintln(&body,"@(test)",name,":: proc(t:^testing.T) {}")
+    }
+    append(&names,"sees_the_root")
+    source=strings.to_string(body)
     if !testing.expect(t,os.write_entire_file(project.path(folder,"game_test.odin"),source)==nil) {return}
     b:=test_build_plan(root,compiler,folder,test_executable(project.path(root,"tests"),root,folder),{"-o:minimal"})
     if !testing.expect(t,test_build_start(&b),b.said) {return}
     for !test_build_poll(&b,50*time.Millisecond) {}
     if !testing.expectf(t,b.failure==.None,"%s %v",b.said,b.diagnostics) {return}
     r:Test_Run
-    if !testing.expect(t,test_run_start(&r,&b,"project/game",{names={"sees_the_root","fails_on_purpose"},timeout=TEST_TIMEOUT,quiet=true})) {return}
+    if !testing.expect(t,test_run_start(&r,&b,"project/game",{names=names[:],timeout=TEST_TIMEOUT,quiet=true})) {return}
     for !test_run_poll(&r,50*time.Millisecond) {}
     report,ok:=test_run_report(&r)
     testing.expect(t,!ok)
-    testing.expect_value(t,report.total,2)
-    testing.expect_value(t,report.passed,1)
+    summaries:=0
+    for line in r.lines {if strings.has_prefix(line,"Finished ") {summaries+=1}}
+    testing.expect_value(t,summaries,2)
+    testing.expect_value(t,report.total,len(names))
+    testing.expect_value(t,report.passed,len(names)-1)
     if testing.expectf(t,len(report.failed)==1,"%v",report.failed) {
         testing.expect_value(t,report.failed[0].name,"fails_on_purpose")
         testing.expectf(t,len(report.failed[0].messages)==1 && strings.contains(report.failed[0].messages[0],"on purpose"),"%v",report.failed[0].messages)

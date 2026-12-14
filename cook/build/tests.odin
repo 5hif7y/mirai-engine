@@ -69,6 +69,11 @@ Test_Run :: struct {
     output:Test_Output,
     path:string,           // the package as the notes of the runner name it
     timeout:time.Duration,
+    root,executable,remaining:string, // remaining is the comma-separated filter of later batches
+    environment:[]string,
+    priority:subprocess.Priority,
+    completed:int,         // tests in earlier batches
+    prior_failure:bool,
     process:subprocess.Process, // its stdout and stderr come through one pipe
     pending:[dynamic]u8,
     lines:[dynamic]string, // what it said to show and the notes of the runner, oldest first: the caller may take them
@@ -249,12 +254,47 @@ test_run_start :: proc(r:^Test_Run,b:^Test_Build,path:string,options:Test_Option
     r.path=strings.clone(path)
     r.output={quiet=options.quiet,states_hidden=b.states_added,finished=-1,running=make(map[string]time.Tick)}
     r.timeout=options.timeout if b.states_seen else 0
+    r.root,r.executable,r.priority=strings.clone(b.root),strings.clone(b.executable),options.priority
+    r.remaining=strings.join(options.names,",")
+    if len(options.names)>0 && r.remaining=="" {
+        append(&r.lines,fmt.aprintf("%s: could not form the test filter",r.path))
+        return false
+    }
+    if len(r.remaining)>test_filter_limit(r.executable) && environment!=nil {
+        r.environment=make([]string,len(environment))
+        for value,i in environment {r.environment[i]=strings.clone(value)}
+    }
+    return test_batch_start(r,environment)
+}
+
+// CreateProcessW allows 32767 UTF-16 units including the terminator. UTF-8 byte
+// counts are conservative for paths and identifiers. Allow quotes around the path.
+@(private="file")
+test_filter_limit :: proc(executable:string) -> int {
+    return 32767-len(executable)-len(`"" -tests:`)-1
+}
+
+@(private="file")
+test_batch_start :: proc(r:^Test_Run,environment:[]string) -> bool {
+    r.exited,r.exit_code=false,-1
     command:=make([dynamic]string,context.temp_allocator)
-    append(&command,b.executable)
-    if len(options.names)>0 {append(&command,fmt.tprintf("-tests:%s",strings.join(options.names,",",context.temp_allocator)))}
-    process,error:=subprocess.start({working_dir=b.root,command=command[:],env=environment},{priority=options.priority},.Merged)
+    append(&command,r.executable)
+    if len(r.remaining)>0 {
+        names:=r.remaining
+        r.remaining=""
+        if limit:=test_filter_limit(r.executable);len(names)>limit {
+            at:=strings.last_index_byte(names[:max(limit+1,0)],',')
+            if at<=0 {
+                append(&r.lines,fmt.aprintf("%s: a single test name is too long for the command line",r.path))
+                return false
+            }
+            names,r.remaining=names[:at],names[at+1:]
+        }
+        append(&command,fmt.tprintf("-tests:%s",names))
+    }
+    process,error:=subprocess.start({working_dir=r.root,command=command[:],env=environment},{priority=r.priority},.Merged)
     if error!=nil {
-        append(&r.lines,fmt.aprintf("%s: could not run %s: %v",r.path,b.executable,error))
+        append(&r.lines,fmt.aprintf("%s: could not run %s: %v",r.path,r.executable,error))
         return false
     }
     r.process=process
@@ -294,6 +334,14 @@ test_run_poll :: proc(r:^Test_Run,wait:time.Duration=0) -> bool {
     if r.exit_code!=0 && !r.output.summary && !r.output.hung {test_crash_say(r)}
     subprocess.release(&r.process)
     r.running=false
+    if r.remaining!="" && r.output.summary && !r.output.hung {
+        r.completed+=r.output.finished
+        r.prior_failure||=r.exit_code!=0
+        r.output.finished,r.output.started=-1,0
+        r.output.summary,r.output.shown=false,false
+        clear(&r.output.stopped)
+        return !test_batch_start(r,r.environment)
+    }
     return true
 }
 
@@ -308,7 +356,7 @@ test_run_cancel :: proc(r:^Test_Run) {
 test_run_report :: proc(r:^Test_Run,allocator:=context.allocator) -> (report:Test_Report,ok:bool) {
     out:=&r.output
     report.compiled=true
-    report.total=out.finished if out.finished>=0 else out.started
+    report.total=r.completed+(out.finished if out.finished>=0 else out.started)
     failed:=make([dynamic]Test_Failure,allocator)
     for name in out.failed {
         dot:=strings.last_index_byte(name,'.')
@@ -316,7 +364,7 @@ test_run_report :: proc(r:^Test_Run,allocator:=context.allocator) -> (report:Tes
     }
     report.failed=failed[:]
     report.passed=max(report.total-len(failed),0)
-    return report,r.exit_code==0 && len(failed)==0 && !out.hung
+    return report,r.remaining=="" && !r.prior_failure && r.exit_code==0 && len(failed)==0 && !out.hung
 }
 
 // What is ready in the pipe, a bounded amount per call.

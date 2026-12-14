@@ -84,7 +84,10 @@ The Mirai and T3 tabs keep separate drafts and share the composer and expanded v
   the transcript capacity. Sending passes text through standard input. A busy thread queues it.
   Local images travel as paths, so the agent needs access to the same files. The editor refreshes
   the selected conversation after a change and keeps the draft when the send is unconfirmed.
-  T3 messages stay out of Mirai history.
+  T3 messages stay out of Mirai history. The editor-only `t3` plugin owns the CLI transport.
+  It is enabled in the demo and game template. Add `t3` to the plugins of an existing project
+  to show the tab. Polling pauses while hidden, minimized or unfocused. In-flight sends finish.
+  A failed request waits for Retry. The shared composer lives in `editor/ai_external_chat.odin`.
 - **Context** works in both tabs. Use the target for a click or a selection rectangle in the scene.
   Escape cancels. Use **Add to chat** on the viewport, hierarchy or Content Browser. Use the plus
   for a frozen viewport capture, an image or a command. Paste PNG images directly in the draft.

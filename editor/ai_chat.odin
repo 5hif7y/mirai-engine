@@ -184,7 +184,7 @@ ai_chat_choose :: proc(s:^Session,provider:Ai_Provider,model,effort:string) {
 @(private)
 ai_chat_submit :: proc(s:^Session) {
     m:=s.ai
-    if m.t3.active || m.pending || m.prompt_length==0 || ai_task_busy(m,m.selected) || m.login || m.installer.pid!=0 || !s.has_project {return}
+    if m.external.active || m.pending || m.prompt_length==0 || ai_task_busy(m,m.selected) || m.login || m.installer.pid!=0 || !s.has_project {return}
     provider,connected:=ai_chat_provider(m)
     if !connected {return}
     base.text_set(m.agent[:],ai_connection_id(m,provider))
@@ -198,7 +198,7 @@ ai_chat_submit :: proc(s:^Session) {
 @(private)
 ai_chat_send :: proc(s:^Session) -> bool {
     m:=s.ai
-    if m.t3.active || m.prompt_length==0 {return false}
+    if m.external.active || m.prompt_length==0 {return false}
     if shown:=ai_task_find(m,m.selected);shown!=nil && ai_task_external(shown) {m.selected=m.main}
     task:=ai_task_find(m,m.selected)
     if task==nil || ai_task_finished(task) {
@@ -219,8 +219,8 @@ ai_chat_send :: proc(s:^Session) -> bool {
 ai_ask :: proc(s:^Session,assets:[]base.Asset_Id={}) {
     m:=s.ai
     if m==nil || !s.has_project {return}
-    if m.t3.operation==.Send {notify(s,"Wait for T3 to receive the message");return}
-    if !m.t3.active && m.main!=0 {m.selected=m.main}
+    if m.external.operation==.Send {notify(s,"Wait for the message to send");return}
+    if !m.external.active && m.main!=0 {m.selected=m.main}
     for id in assets {ai_attachment_add(s,id)}
     m.chat_open,m.focus=true,true
     s.gui.layout.left_open=true
@@ -376,7 +376,7 @@ ai_chat_bar_buttons :: proc(s:^Session) {
     g:=s.gui;ctx:=g.ctx;m:=s.ai
     popup:=shell_id(g,"ai_history_menu")
     history:=shell_id(g,"ai_history")
-    if !m.t3.active && ui.button(ctx,history,{icon=.History,icon_color=ui.tone(ctx,"text_muted"),icon_size=15,variant="ghost",width=24,height=24,active=ui.popup_is_open(ctx,popup)}).clicked {
+    if !m.external.active && ui.button(ctx,history,{icon=.History,icon_color=ui.tone(ctx,"text_muted"),icon_size=15,variant="ghost",width=24,height=24,active=ui.popup_is_open(ctx,popup)}).clicked {
         m.history_scroll=0
         m.chat_hit_count=0
         if m.store.folder!="" {if message:=ai_history_refresh(m);message!="" {notify(s,message)}}
@@ -579,11 +579,11 @@ ai_chat_content_build :: proc(s:^Session,width,height:f32,expanded:=false) {
     if rect,found:=ui.widget_rect(ctx,id);found {m.chat_rect=rect}
     if ui.box(ctx,{id=id,width=ui.fixed(width),height=ui.fixed(max(height,140)),direction=.Column,gap=AI_CHAT_GAP,track=true}) {
         task:=ai_task_find(m,m.selected)
-        remote:=m.t3.active
-        if remote {task=&m.t3.task}
+        remote:=m.external.active
+        if remote {task=&m.external.task}
         inspected:=!remote && task!=nil && ai_task_inspected(task)
         agents_height:=AI_INSPECT_HEAD if inspected else (0 if expanded else ai_chat_agents_height(s,width,height))
-        if remote {agents_height=28;t3_threads(s,width)}
+        if remote {agents_height=28;external_threads(s,width)}
         else if inspected {ai_chat_inspect_build(s,task,width)}
         else if !expanded {ai_chat_agents_build(s,width,height)}
         inner:=width-2*AI_COMPOSER_PAD
@@ -630,7 +630,7 @@ ai_chat_content_build :: proc(s:^Session,width,height:f32,expanded:=false) {
     // An asset dropped on the chat goes with the next message, and an entity
     // joins the selection, which goes too.
     g:=s.gui
-    if m.t3.operation==.Send || g.drag.kind!=.Asset && g.drag.kind!=.Entity {return}
+    if m.external.operation==.Send || g.drag.kind!=.Asset && g.drag.kind!=.Entity {return}
     area:=m.chat_rect
     if drag_over(g,area) {
         if ui.box(ctx,{width=ui.fixed(area.w),height=ui.fixed(area.h),float={to=.Surface,offset={area.x,area.y},layer=ui.LAYER_PANEL},fill=ui.color_alpha(ui.tone(ctx,"accent"),18),stroke=ui.color_alpha(ui.tone(ctx,"accent"),140),stroke_width=1.5,radius=ui.metric(ctx,"radius_popup")}) {}
@@ -688,7 +688,7 @@ ai_chat_shortcut :: proc(ctx:^ui.Context,id:ui.Id,key,label:string) -> bool {
 ai_composer_context_rows :: proc(s:^Session,width:f32) -> int {
     rows:=ai_selection_context_rows(s,width)+ai_material_chip_rows(s,width)
     rows+=ai_reference_rows(s,width)+ai_attachment_rows(s,width)+ai_range_rows(s.ai)
-    if s.ai.t3.active {return rows}
+    if s.ai.external.active {return rows}
     return rows+ai_annotation_group_rows(s,width)+ai_pin_rows(s,width)+ai_about_rows(s.ai)
 }
 
@@ -701,12 +701,12 @@ ai_composer_build :: proc(s:^Session,width:f32,context_rows:int,prompt:ui.Text_F
     ctx:=s.gui.ctx
     field:=ui.id(ctx,"prompt")
     shown:=ai_task_find(m,m.selected)
-    remote:=m.t3.active
+    remote:=m.external.active
     subagent:=!remote && shown!=nil && ai_task_subagent(shown)
     prompt:=prompt
-    if remote {prompt.placeholder="Message T3...";prompt.disabled=m.t3.operation==.Send}
+    if remote {prompt.placeholder=m.external.placeholder;prompt.disabled=m.external.operation==.Send}
     if subagent {prompt.placeholder=ui.text_store(ctx,fmt.tprintf("Message %s...",ai_chat_menu_label(ctx,ai_chat_title(base.text_get(shown.title[:])),max(width-72,1),prompt.text.size)))}
-    if ui.box(ctx,{id=ui.id(ctx,"composer"),width=ui.GROW,height=ui.FIT,direction=.Column,padding=ui.padding_all(AI_COMPOSER_PAD),gap=AI_COMPOSER_GAP,fill=ui.tone(ctx,"well"),stroke=T3_BLUE if remote && ctx.edit.id==field else ui.tone(ctx,ctx.edit.id==field?"chat_focus":"well_stroke"),stroke_width=1,radius=ui.metric(ctx,"chat_corner"),track=true}) {
+    if ui.box(ctx,{id=ui.id(ctx,"composer"),width=ui.GROW,height=ui.FIT,direction=.Column,padding=ui.padding_all(AI_COMPOSER_PAD),gap=AI_COMPOSER_GAP,fill=ui.tone(ctx,"well"),stroke=m.external.accent if remote && ctx.edit.id==field else ui.tone(ctx,ctx.edit.id==field?"chat_focus":"well_stroke"),stroke_width=1,radius=ui.metric(ctx,"chat_corner"),track=true}) {
         left:=context_rows
         images:=min(ai_reference_rows(s,width),left)
         ai_references_build(s,width,images)
@@ -754,7 +754,7 @@ ai_composer_build :: proc(s:^Session,width:f32,context_rows:int,prompt:ui.Text_F
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_COMPOSER_TOOLS),gap=3,align_y=.Center}) {
             busy:=!remote && ai_task_busy(m,m.selected)
             _,connected:=ai_chat_provider(m)
-            if !subagent && m.t3.operation!=.Send {
+            if !subagent && m.external.operation!=.Send {
                 if ui.button(ctx,ui.id(ctx,"pick_entities"),{icon=.Target,icon_size=14,width=24,height=24,
                     active=m.picking,tip="Pick an entity or drag a rectangle",disabled=s.mode!=.Edit || s.viewport==nil}).clicked {
                     m.picking=!m.picking
@@ -767,15 +767,15 @@ ai_composer_build :: proc(s:^Session,width:f32,context_rows:int,prompt:ui.Text_F
             }
             ui.spacer(ctx)
             if remote {
-                ui.label(ctx,"T3 Code",ui.metric(ctx,"font_small"),T3_BLUE)
+                ui.label(ctx,m.external.brand,ui.metric(ctx,"font_small"),m.external.accent)
             } else if !subagent {
                 ai_context_window_build(s,width)
                 ai_chat_model_picker(s,busy)
             }
             // While the agent works the button stops it; something written is sent instead.
             if remote {
-                ready:=t3_ready(&m.t3) && m.prompt_length>0 && s.has_project
-                look:=ui.Node_Style{radius=AI_COMPOSER_TOOLS/2,fill=T3_BLUE if ready else ui.tone(ctx,"well_stroke")}
+                ready:=external_ready(&m.external) && m.prompt_length>0 && s.has_project
+                look:=ui.Node_Style{radius=AI_COMPOSER_TOOLS/2,fill=m.external.accent if ready else ui.tone(ctx,"well_stroke")}
                 if ui.button(ctx,ui.id(ctx,"send"),{icon=ui.icon_user(u8(User_Icon.Up)),icon_color=ui.tone(ctx,"text"),icon_size=17,look=&look,width=AI_COMPOSER_TOOLS,height=AI_COMPOSER_TOOLS,disabled=!ready}).clicked {ai_composer_send(s)}
             } else if busy && m.prompt_length==0 {
                 if ui.button(ctx,ui.id(ctx,"stop"),{icon=.Stop,icon_size=11,variant="send",width=AI_COMPOSER_TOOLS,height=AI_COMPOSER_TOOLS}).clicked {

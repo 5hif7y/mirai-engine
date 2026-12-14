@@ -34,7 +34,7 @@ ai_reference_image :: proc(path:string) -> bool {
 ai_reference_add :: proc(s:^Session,path:string) {
     m:=s.ai
     if m==nil {return}
-    if m.t3.operation==.Send {notify(s,"Wait for T3 to receive the message");return}
+    if m.external.operation==.Send {notify(s,"Wait for the message to send");return}
     if !ai_reference_image(path) {notify(s,"A reference is an image: PNG, JPEG, TGA, BMP, GIF or PSD");return}
     if !os.is_file(path) {notify(s,"The image could not be found");return}
     for i in 0..<m.reference_count {if base.text_get(m.references[i][:])==path {return}}

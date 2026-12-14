@@ -194,7 +194,7 @@ Ai :: struct {
     has_region:bool,
     selected:int, // the task shown: the main chat, or a subagent while it is inspected
     using draft:Ai_Draft,
-    t3:T3_Chat,
+    external:External_Chat,
     picking,capture_next,open_commands:bool,
     preview:Asset_Image,
     about:int,          // the unit the next message is about, as a chip over the composer
@@ -368,7 +368,6 @@ ai_input :: proc(s:^Session,m:^Ai) {
     if s.app==nil || s.app.platform==nil || !s.has_project {return}
     ai_initialize(s)
     if m.capture_next {ai_reference_capture(s)}
-    t3_poll(s)
     for &task in m.tasks[:m.task_count] {
         if task.image_write.busy {host.app_png_write_poll(s.app,&task.image_write)}
         for &write in task.reference_writes {if write.busy {host.app_png_write_poll(s.app,&write)}}

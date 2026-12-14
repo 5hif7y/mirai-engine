@@ -959,7 +959,7 @@ ai_cancel_expire :: proc(s:^Session,m:^Ai,worker:^Ai_Worker,now:f64) -> bool {
 }
 
 ai_task_retry :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
-    if m.t3.active {return "Open the Mirai chat before retrying this turn"}
+    if m.external.active {return "Open the Mirai chat before retrying this turn"}
     if !ai_task_finished(task) || !ai_task_current(s,task) {return "The task is not ready to retry"}
     if ai_task_external(task) {return "The turn of an agent outside the editor is asked again from that agent"}
     if m.pending || ai_running_count(m)>=AI_WORKER_CAPACITY || m.login || m.installer.pid!=0 {return "Wait for an agent to finish"}
@@ -979,7 +979,7 @@ ai_destroy :: proc(s:^Session) {
     m:=s.ai
     m.closing=true
     ai_preview_free(&m.preview)
-    if m.t3.output!=nil {t3_close(&m.t3,s.app.allocator)}
+    if m.external.request!="" {delete(m.external.request,s.app.allocator);m.external.request=""}
     m.connection_pending={}
     if m.login_process.pid!=0 {subprocess.release(&m.login_process);m.login=false}
     if m.installer.pid!=0 {

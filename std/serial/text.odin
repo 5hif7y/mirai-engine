@@ -820,9 +820,18 @@ text_skip :: proc(r:^Text_Reader,depth:=0,visit:Text_String_Visitor=nil,user:raw
         if text_accept(r,'}') {return true}
         for {
             name:=text_string_read(r,visit!=nil) or_return
-            if visit!=nil && len(r.scratch)>0 {name=strings.clone(name,r.values)}
-            text_expect(r,':') or_return
-            text_skip(r,depth+1,visit,user,name,key) or_return
+            cloned:string
+            if visit!=nil && len(r.scratch)>0 {
+                err:runtime.Allocator_Error
+                cloned,err=strings.clone(name,r.values)
+                if err!=nil {return text_fail(r,.Out_Of_Memory)}
+                name=cloned
+            }
+            if !text_expect(r,':') || !text_skip(r,depth+1,visit,user,name,key) {
+                if cloned!="" {delete(cloned,r.values)}
+                return false
+            }
+            if cloned!="" {delete(cloned,r.values)}
             if text_accept(r,',') {continue}
             return text_expect(r,'}')
         }

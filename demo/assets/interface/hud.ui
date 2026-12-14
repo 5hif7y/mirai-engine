@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "5c976347d1d8edd08394a02f1c7a6d92",
   "styles": {},
   "animations": {},
@@ -72,7 +73,7 @@
               }
             }
           },
-          "bind_text": "Interface_Demo.player"
+          "text": "{Interface_Demo.player}"
         },
         {
           "name": "life",
@@ -107,7 +108,7 @@
             {
               "name": "health_text",
               "kind": "Text",
-              "text": "{health:0}/{most:0}",
+              "text": "{Interface_Demo.health:0}/{Interface_Demo.most:0}",
               "look": {
                 "size": 15,
                 "color": "#cdd6e8",
@@ -126,17 +127,7 @@
                     "color": "#ff82ff"
                   }
                 }
-              },
-              "fields": [
-                {
-                  "name": "health",
-                  "path": "Interface_Demo.health"
-                },
-                {
-                  "name": "most",
-                  "path": "Interface_Demo.most"
-                }
-              ]
+              }
             }
           ]
         },
@@ -168,18 +159,12 @@
                     "color": "#ff82ff"
                   }
                 }
-              },
-              "fields": [
-                {
-                  "name": "coins",
-                  "path": "Interface_Demo.coins"
-                }
-              ]
+              }
             },
             {
               "name": "time",
               "kind": "Text",
-              "text": "{time:mm:ss}",
+              "text": "{Interface_Demo.seconds:mm:ss}",
               "look": {
                 "size": 15,
                 "color": "#cdd6e8",
@@ -198,13 +183,7 @@
                     "color": "#ff82ff"
                   }
                 }
-              },
-              "fields": [
-                {
-                  "name": "time",
-                  "path": "Interface_Demo.seconds"
-                }
-              ]
+              }
             },
             {
               "name": "cooldown",

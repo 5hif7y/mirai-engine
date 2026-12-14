@@ -105,7 +105,11 @@ host_assets_load_and_stream_from_virtual_store_without_disk_folder :: proc(t:^te
     ui_doc:asset.Document
     ui_nodes:=[1]ui.Tree_Node{{kind=.Box,parent=-1,style=0}}
     ui_styles:=[1]ui.Node_Style{{}}
-    testing.expect_value(t,uitree.document(&ui_doc,&types,ui_id,{nodes=ui_nodes[:],styles=ui_styles[:]}),asset.Error.None)
+    asset.document_init(&ui_doc,asset.KIND_UI,ui_id)
+    ui_doc.kind_version=asset.UI_VERSION
+    _,ne:=asset.document_put(&ui_doc,&types,asset.UI_TABLE_NODES,ui_nodes[:])
+    _,se:=asset.document_put(&ui_doc,&types,asset.UI_TABLE_STYLES,ui_styles[:])
+    testing.expect(t,ne==.None && se==.None)
     ui_addr:=store_put_doc(t,&s,&ui_doc)
 
     // Strings

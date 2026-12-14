@@ -86,8 +86,8 @@ a_list_builds_its_node_for_each_element_and_a_switcher_one_child :: proc(t:^test
     pages:=tree_node(&s.tree,root,{kind=.Switcher,name="pages",bind_value="Test.page"})
     list:=tree_node(&s.tree,pages,{kind=.List,name="slots",bind_items="Test.slots",bind_value="Test.used",layout={direction=.Grid,columns=2,gap=4,width=GROW}})
     slot:=tree_node(&s.tree,list,{kind=.Box,name="slot",layout={width=GROW,height=fixed(30)},bind_selected="equipped"})
-    tree_node(&s.tree,slot,{kind=.Button,name="use",style=style,bind_text="name",layout={width=fixed(60),height=fixed(24)}})
-    tree_node(&s.tree,slot,{kind=.Text,name="count",style=style,bind_text="count"})
+    tree_node(&s.tree,slot,{kind=.Button,name="use",style=style,text="{name}",layout={width=fixed(60),height=fixed(24)}})
+    tree_node(&s.tree,slot,{kind=.Text,name="count",style=style,text="{count}"})
     tree_node(&s.tree,pages,{kind=.Text,name="empty",style=style,text="Nothing here"})
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,test_host(&s.host,&s.schema,s.type,&s.values)))
     defer tree_instance_destroy(&s.instance)
@@ -386,11 +386,11 @@ paths_reach_components_through_entities_and_copy_only_what_is_read :: proc(t:^te
     testing.expect(t,tree_init(&tree))
     defer tree_destroy(&tree)
     root:=tree_node(&tree,-1,{kind=.Box,name="hud"})
-    tree_node(&tree,root,{kind=.Text,name="name",bind_text="Test_Hero.name"})
+    tree_node(&tree,root,{kind=.Text,name="name",text="{Test_Hero.name}"})
     tree_node(&tree,root,{kind=.Progress,name="target",bind_value="Test_Hero.target.Test_Health.health"})
-    tree_node(&tree,root,{kind=.Text,name="clock",text="{time:mm:ss}",fields={{"time","Test_Clock.seconds"},{},{},{}}})
+    tree_node(&tree,root,{kind=.Text,name="clock",text="{Test_Clock.seconds:mm:ss}"})
     party:=tree_node(&tree,root,{kind=.List,name="party",bind_items="Test_Hero.party"})
-    tree_node(&tree,party,{kind=.Text,name="member",text="{health}/{armor}",fields={{"health","Test_Health.health"},{"armor","Test_Health.armor"},{},{}}})
+    tree_node(&tree,party,{kind=.Text,name="member",text="{Test_Health.health}/{Test_Health.armor}"})
     // A number names an element of an array: an entity, through it a component, or a value.
     tree_node(&tree,root,{kind=.Progress,name="second",bind_value="Test_Hero.party.1.Test_Health.health"})
     tree_node(&tree,root,{kind=.Progress,name="note",bind_value="Test_Hero.notes.511"})
@@ -409,7 +409,7 @@ paths_reach_components_through_entities_and_copy_only_what_is_read :: proc(t:^te
     testing.expect(t,changed && missing==0)
     values:=raw_data(instance.values)
     testing.expect_value(t,bound_number(values,instance.bounds[2].value),20.0)
-    testing.expect_value(t,bound_bytes(values,instance.bounds[1].text),"Ana")
+    testing.expect_value(t,bound_bytes(values,instance.parts[instance.templates[1].first].bound),"Ana")
     // The elements of the party are its entities: each shows its own stats; the empty one, zeros.
     items:=instance.items[4]
     testing.expect_value(t,items.count,u32(3))
@@ -453,7 +453,7 @@ a_widget_reads_with_at_the_data_its_instance_gives_it :: proc(t:^testing.T) {
     texts:=make([dynamic]u8,context.temp_allocator)
     bar_nodes:=[2]Tree_Node{
         tree_node_record(&texts,-1,{kind=.Box,name="bar"}),
-        tree_node_record(&texts,0,{kind=.Text,name="value",text="{health} of {armor:0}",fields={{"health","@health"},{"armor","@armor"},{},{}},bind_visible="@health"}),
+        tree_node_record(&texts,0,{kind=.Text,name="value",text="{@health} of {@armor:0}",bind_visible="@health"}),
     }
     widget:=Tree_Data{text=texts[:],nodes=bar_nodes[:]}
     components:=[1]Tree_Component{tree_component_record("bar",0,0)}
@@ -470,7 +470,7 @@ a_widget_reads_with_at_the_data_its_instance_gives_it :: proc(t:^testing.T) {
     testing.expect(t,tree_load(&tree,linked,{}))
     defer tree_destroy(&tree)
     text :: proc(tree:^Widget_Tree,node:int) -> string {return string(tree.strings[tree.nodes[node].text_offset:][:tree.nodes[node].text_length])}
-    testing.expect_value(t,tree_field_path(&tree,&tree.nodes[2],"armor"),"Test_Hero.target.Test_Health.armor")
+    testing.expect_value(t,tree_text(&tree,&tree.nodes[2],nil,""),"{Test_Hero.target.Test_Health.health} of {Test_Hero.target.Test_Health.armor:0}")
     testing.expect_value(t,tree_binding(&tree,&tree.nodes[2],.Visible),"Test_Hero.target.Test_Health.health")
     // Without data, @ names nothing the game has.
     testing.expect_value(t,tree_binding(&tree,&tree.nodes[4],.Visible),"@health")
@@ -563,12 +563,20 @@ a_draw_node_hands_the_game_its_rectangle_its_style_and_the_bytes_it_binds :: pro
     testing.expect_value(t,test_rect(t,&ctx,tree_element_id(&ctx,"map")),placed)
 }
 
-// A Button that binds a value writes its choice there when it is clicked, as
-// a Radio does: the page of a menu changes without code. It reports Clicked
-// and then Changed with what it wrote, which a host that commits writes into
-// the game; one that binds nothing only clicks.
+@(private)
+test_set :: proc(tree:^Widget_Tree,index:i32,path,word:string) {
+    tree.sets.allocator=tree.allocator
+    node:=&tree.nodes[index]
+    node.set_first,node.set_count=u32(len(tree.sets)),1
+    a:Tree_State
+    tree_text_set(a.path[:],path)
+    tree_text_set(a.value.text[:],word)
+    a.value.kind=.Text
+    append(&tree.sets,a)
+}
+
 @(test)
-a_button_that_binds_a_value_writes_its_choice_when_clicked :: proc(t:^testing.T) {
+a_button_reports_its_assignments_after_the_click :: proc(t:^testing.T) {
     ctx:Context
     testing.expect(t,test_context_init(&ctx,TEST_FONT))
     defer context_destroy(&ctx)
@@ -583,8 +591,10 @@ a_button_that_binds_a_value_writes_its_choice_when_clicked :: proc(t:^testing.T)
     defer tree_destroy(&s.tree)
     style,_:=tree_style(&s.tree,{text={size=12,color={255,255,255,255}},fill={40,40,40,255}})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="menu",layout={width=fixed(300),height=fixed(200),direction=.Column,gap=4}})
-    tree_node(&s.tree,root,{kind=.Button,name="to_playing",style=style,text="Play",bind_value="Test.screen",choice_name="Playing",layout={width=fixed(120),height=fixed(24)}})
-    tree_node(&s.tree,root,{kind=.Button,name="next_page",style=style,text="Next",bind_value="Test.page",choice=3,layout={width=fixed(120),height=fixed(24)}})
+    tree_node(&s.tree,root,{kind=.Button,name="to_playing",style=style,text="Play",bind_selected="Test.screen == Playing",layout={width=fixed(120),height=fixed(24)}})
+    tree_node(&s.tree,root,{kind=.Button,name="next_page",style=style,text="Next",bind_selected="Test.page == 3",layout={width=fixed(120),height=fixed(24)}})
+    test_set(&s.tree,1,"Test.screen","Playing")
+    test_set(&s.tree,2,"Test.page","3")
     tree_node(&s.tree,root,{kind=.Button,name="plain",style=style,text="Plain",layout={width=fixed(120),height=fixed(24)}})
     host:=test_host(&s.host,&s.schema,s.type,&s.values)
     host.source=proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
@@ -640,8 +650,8 @@ choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^test
         defer tree_destroy(&s.tree)
         root:=tree_node(&s.tree,-1,{kind=.Box})
         selector:=tree_node(&s.tree,root,{kind=.Selector,bind_value="Test.level",text=spec})
-        button:=tree_node(&s.tree,root,{kind=.Button,bind_value="Test.level",choice_name="High"})
-        tree_node(&s.tree,root,{kind=.Button,bind_value="Test.enabled",choice_bool=true,choice=1})
+        button:=tree_node(&s.tree,root,{kind=.Radio,bind_value="Test.level",value="High"})
+        tree_node(&s.tree,root,{kind=.Radio,bind_value="Test.enabled",value="true"})
         ok:=tree_instance_init(&s.instance,&s.tree,host)
         if !ok {
             testing.expectf(t,(spec=="Hihg" || spec=="1") && s.instance.failure.node==int(selector),"%s: %s",spec,serial.text_field(s.instance.failure.reason[:]))
@@ -650,7 +660,7 @@ choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^test
         defer tree_instance_destroy(&s.instance)
         testing.expect(t,spec=="" || spec=="Fast=High|Slow=Low")
         plan:=s.instance.bounds[button]
-        testing.expect_value(t,plan.choice,f64(241))
+        testing.expect_value(t,plan.radio,f64(241))
         b:=plan.value
         b.offset=0
         testing.expect_value(t,bound_number(&values,b),f64(241))
@@ -658,8 +668,8 @@ choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^test
         testing.expect(t,slice.equal(s.instance.option_values[:],expected[:]))
     }
     for bad in ([?]Node_Desc{
-        {kind=.Field,bind_text="Test.level"},
-        {kind=.Field,bind_text="Test.enabled"},
+        {kind=.Field,bind_value="Test.level"},
+        {kind=.Field,bind_value="Test.enabled"},
         {kind=.Checkbox,bind_value="Test.level"},
         {kind=.Selector,bind_value="Test.enabled",text="Off|On|Extra"},
         {kind=.Slider,bind_value="Test.small",range={0,1000,1}},
@@ -667,9 +677,9 @@ choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^test
         {kind=.Number,bind_value="Test.signed_value",range={0,200,1}},
         {kind=.Slider,bind_value="Test.level",range={0,9,1}},
         {kind=.Number,bind_value="Test.level",range={0,9,1}},
-        {kind=.Button,bind_value="Test.level",choice=2},
-        {kind=.Button,bind_value="Test.enabled",choice=1},
-        {kind=.Button,bind_value="Test.level",choice_name="Hihg"},
+        {kind=.Radio,bind_value="Test.level",value="2"},
+        {kind=.Radio,bind_value="Test.enabled",value="1"},
+        {kind=.Radio,bind_value="Test.level",value="Hihg"},
     }) {
         testing.expect(t,tree_init(&s.tree))
         defer tree_destroy(&s.tree)
@@ -677,8 +687,8 @@ choices_use_typed_members_even_when_sparse_reordered_or_unsigned :: proc(t:^test
         if tree_instance_init(&s.instance,&s.tree,host) {
             tree_instance_destroy(&s.instance)
             testing.expect(t,false,"wrong type or member accepted")
-        } else if bad.kind==.Button {testing.expect(t,s.instance.failure.reason[0]!=0)}
-        else {testing.expect_value(t,s.instance.failure.binding,Binding.Text if bad.kind==.Field else Binding.Value)}
+        } else if bad.kind==.Radio {testing.expect(t,s.instance.failure.reason[0]!=0)}
+        else {testing.expect_value(t,s.instance.failure.binding,Binding.Value)}
     }
 }
 
@@ -691,15 +701,24 @@ local_pages_unwind_cancel_and_only_report_the_active_page :: proc(t:^testing.T) 
     if !testing.expect(t,tree_init(&s.tree)) {return}
     defer tree_destroy(&s.tree)
     ctx.navigation=true
-    pages:=tree_node(&s.tree,-1,{kind=.Switcher,initial="Home",layout={width=fixed(300),height=fixed(240)}})
+    pages:=tree_node(&s.tree,-1,{kind=.Switcher,bind_value="$page",layout={width=fixed(300),height=fixed(240)}})
     home:=tree_node(&s.tree,pages,{kind=.Box,name="Home",layout={direction=.Column}})
     size:=Layout{width=fixed(120),height=fixed(32)}
     tree_node(&s.tree,home,{kind=.Button,name="other",layout=size})
-    open:=tree_node(&s.tree,home,{kind=.Button,name="open",navigate="Options",layout=size})
+    open:=tree_node(&s.tree,home,{kind=.Button,name="open",layout=size})
     options:=tree_node(&s.tree,pages,{kind=.Box,name="Options"})
-    deeper:=tree_node(&s.tree,options,{kind=.Button,name="deeper",navigate="Audio",layout=size})
+    deeper:=tree_node(&s.tree,options,{kind=.Button,name="deeper",layout=size})
     audio:=tree_node(&s.tree,pages,{kind=.Box,name="Audio"})
     tree_node(&s.tree,audio,{kind=.Button,name="return",back=true,layout=size})
+    s.tree.locals.allocator=s.tree.allocator
+    state:Tree_State
+    tree_text_set(state.path[:],"page")
+    tree_text_set(state.value.text[:],"Home")
+    state.value.kind=.Text
+    append(&s.tree.locals,state)
+    for &node in s.tree.nodes[:s.tree.node_count] {for &scope in node.locals {scope.count=1}}
+    test_set(&s.tree,open,"$page","Options")
+    test_set(&s.tree,deeper,"$page","Audio")
     if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,nil)) {return}
     defer tree_instance_destroy(&s.instance)
     input:=test_input()

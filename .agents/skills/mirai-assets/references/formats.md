@@ -129,9 +129,9 @@ reads header + `IMPT` before bulk chunks.
 
 ### Upgrades
 
-Binary `.ui` versions 12 through 17 upgrade in place to binary v18. The last step moves inline
-strings from nodes and overrides into the text table. It preserves the id and existing text
-offsets. The next authoring write saves the asset as JSON with that same id.
+Opening a project brings binary `.ui` versions 12 through 17 to the v17 schema and then writes
+JSON source version 1. The converter keeps ids, resolves imported widgets, replaces text aliases
+in translations and validates the import graph before writing. Cooked tables are rebuilt.
 
 Asset formats are the one thing that keeps compatibility: a project made with an older engine
 opens. `cook/upgrade` holds it all.

@@ -1,17 +1,17 @@
 # Expressions and local state
 
-Use expressions in `bind_visible`, `bind_disabled`, `bind_selected`, displayed `bind_text` and
+Use expressions in `bind_visible`, `bind_disabled`, `bind_selected`, and
 read-only `bind_value` on Progress, Switcher, List or Popup. A control that writes a value needs
-one writable path. Inside `text` or `bind_format`, put an expression in braces and an optional
+one writable path. Inside `text`, put an expression in braces and an optional
 format after its last colon.
 
 ```json
 {
   "state": {"open": true, "tab": 0},
   "nodes": [
-    {"kind": "Checkbox", "name": "toggle", "bind_value": "$open"},
+    {"kind": "Button", "name": "toggle", "set": {"$open": "!$open"}},
     {"kind": "Text", "text": "Tab {$tab + 1:0}", "bind_visible": "$open && $tab >= 0"},
-    {"kind": "Button", "text": "Next", "set": {"$tab": 1}, "bind_disabled": "!$open"}
+    {"kind": "Button", "text": "Next", "set": {"$tab": "$tab + 1"}, "bind_disabled": "!$open"}
   ]
 }
 ```
@@ -19,8 +19,10 @@ format after its last colon.
 Each use of a widget starts with its own `state`. Bindings and `set` actions supplied by the
 caller read the caller's state. Names start with a letter or underscore and
 can also contain digits. Values are booleans, numbers or strings of up to 255 UTF-8 bytes.
-A `Button` can `set` one or more local, storage or component fields to matching scalar values.
-Use a member name for an enum.
+A `Button` can `set` one or more local, storage or component fields using expressions or literals.
+Use a member name for an enum, for example `"set":{"Shell.page":"Playing"}`. For an array of two to
+four `f32` values, supply the same number of elements, as in `"set":{"Map.offset":[-5,23]}`. For RGB
+and RGBA byte colors supply channels from 0 to 1, as in `"set":{"Light.color":[1,0.8,0.5]}`.
 
 Usual precedence applies to parentheses, unary `!` and `-`, `*`, `/`, `+`, `-`, comparisons
 (`<`, `<=`, `>`, `>=`, `==`, `!=`), `&&`, `||` and `condition ? yes : no`. Division by zero gives
@@ -43,9 +45,11 @@ write. Numeric edits respect the field's `min` and `max`. Values outside the int
 enum members are rejected. A `Field` commits on Enter, Tab or loss of focus. Enter also reports
 `Submitted` for editable fields. Shift+Enter adds a line in a multiline field.
 
-A read-only field, a record lookup, a path through another entity or a table projection can
-display data and report `Changed`. They cannot be `set` targets. The engine also skips writes
-to entities marked `core.Remote`. Route requests for those rows to the owner.
+A `List` bound to a component table can edit its rows. Inside the list, bind to the row field,
+such as `gain`. A path through an entity, such as `Target.entity.Health.current`, edits that
+entity. The engine checks the destination's ownership and skips writes to `core.Remote` entities.
+Read-only fields and record lookups can display data and report `Changed`. A `set` requires a
+writable destination.
 
 ## Records and text
 

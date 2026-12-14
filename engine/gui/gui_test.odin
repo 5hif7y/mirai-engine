@@ -760,10 +760,10 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     root:=ui.tree_node(&tree,-1,{kind=.Box,name="root",layout={direction=.Column}})
     n_check:=ui.tree_node(&tree,root,{kind=.Checkbox,name="mute",style=style,bind_value="Two_Way_Settings.muted",layout={width=ui.fixed(20),height=ui.fixed(20)}})
     n_slider:=ui.tree_node(&tree,root,{kind=.Slider,name="vol",style=style,bind_value="Two_Way_Settings.volume",layout={width=ui.fixed(100),height=ui.fixed(20)}})
-    n_field:=ui.tree_node(&tree,root,{kind=.Field,name="nick",style=style,bind_text="Two_Way_Settings.name",layout={width=ui.fixed(100),height=ui.fixed(20)}})
+    n_field:=ui.tree_node(&tree,root,{kind=.Field,name="nick",style=style,bind_value="Two_Way_Settings.name",layout={width=ui.fixed(100),height=ui.fixed(20)}})
     n_list:=ui.tree_node(&tree,root,{kind=.List,name="flags",bind_items="Two_Way_Settings.flags",layout={direction=.Row}})
     n_item:=ui.tree_node(&tree,n_list,{kind=.Checkbox,name="flag",style=style,bind_value=".",layout={width=ui.fixed(20),height=ui.fixed(20)}})
-    ui.tree_node(&tree,root,{kind=.Text,name="echo",style=style,bind_format="{Two_Way_Settings.volume:0.00} {Two_Way_Settings.name}"})
+    ui.tree_node(&tree,root,{kind=.Text,name="echo",style=style,text="{Two_Way_Settings.volume:0.00} {Two_Way_Settings.name}"})
 
     inst:ui.Tree_Instance
     if !testing.expect(t,ui.tree_instance_init(&inst,&tree,&h)) {return}
@@ -779,7 +779,7 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     ui.tree_build(&ctx,&tree,&inst,{})
     ui.frame_end(&ctx)
 
-    // Simulate two-way commits from Checkbox, Slider, Field (bind_text), and fixed-array List Checkbox.
+    // Simulate two-way commits from Checkbox, Slider, Field (bind_value), and fixed-array List Checkbox.
     revs:=w.storage_revisions
     ev_check:=ui.Tree_Event{kind=.Changed,node=i32(n_check),item=-1,value=1}
     ev_slider:=ui.Tree_Event{kind=.Changed,node=i32(n_slider),item=-1,value=0.75}
@@ -789,7 +789,7 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
 
     testing.expect(t,ui.tree_commit_event(&inst,&ev_check,&h),"Checkbox commits to storage")
     testing.expect(t,ui.tree_commit_event(&inst,&ev_slider,&h),"Slider commits to storage")
-    testing.expect(t,ui.tree_commit_event(&inst,&ev_field,&h),"Field bind_text commits to storage")
+    testing.expect(t,ui.tree_commit_event(&inst,&ev_field,&h),"Field bind_value commits to storage")
     testing.expect(t,ui.tree_commit_event(&inst,&ev_item,&h),"Checkbox inside fixed-array List commits to storage")
 
     testing.expect(t,w.settings.muted,"muted updated in storage")
@@ -798,7 +798,7 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     testing.expect(t,!w.settings.flags[0] && w.settings.flags[1],"flags[1] updated in storage")
     testing.expect(t,w.storage_revisions!=revs,"storage revisions bumped")
 
-    // Refresh + build updates the sibling bind_format text immediately.
+    // Refresh + build updates the sibling text text immediately.
     ui.tree_values_refresh(&inst,&h,0)
     ui.frame_begin(&ctx,{size={320,240}})
     ui.tree_build(&ctx,&tree,&inst,{})
@@ -807,7 +807,7 @@ storage_two_way_controls_commit_and_refresh_siblings :: proc(t:^testing.T) {
     for &p in ctx.paints[:ctx.paint_count] {
         if p.text=="0.75 Grace" {found_echo=true}
     }
-    testing.expect(t,found_echo,"sibling bind_format text refreshed after two-way commit")
+    testing.expect(t,found_echo,"sibling text text refreshed after two-way commit")
 }
 
 @(test)
@@ -883,6 +883,7 @@ ui_hosts_resolve_typed_record_rows_and_the_selected_translation :: proc(t:^testi
 Edit_Mode :: enum u8 {Off,Fast=7}
 @(private)
 Edit_Row :: struct {
+    target,other:core.Entity,
     gain:f32 `mirai:"min=1,max=5"`,
     mode:Edit_Mode,
     level:i8,
@@ -907,7 +908,7 @@ component_edits_use_the_bound_row_and_respect_permissions_and_ranges :: proc(t:^
     defer test_world_destroy(&w)
     local,remote:=core.create(&w.entities),core.create(&w.entities)
     for e in ([2]core.Entity{local,remote}) {
-        core.add(&w.rows,e,Edit_Row{gain=3,slots={1,2,3},hand=4})
+        core.add(&w.rows,e,Edit_Row{target=local,other=remote,gain=3,slots={1,2,3},hand=4})
     }
     core.add(&w.remotes,remote,core.Remote{})
     test_world_settle(&w)
@@ -919,6 +920,12 @@ component_edits_use_the_bound_row_and_respect_permissions_and_ranges :: proc(t:^
     tree:ui.Widget_Tree
     if !testing.expect(t,ui.tree_init(&tree)) {return}
     defer ui.tree_destroy(&tree)
+    rows:=ui.tree_node(&tree,-1,{kind=.List,bind_items="Edit_Row"})
+    cell:=ui.tree_node(&tree,rows,{kind=.Number,bind_value="gain"})
+    frozen:=ui.tree_node(&tree,rows,{kind=.Checkbox,bind_value="locked"})
+    through:=ui.tree_node(&tree,rows,{kind=.Number,bind_value="target.Edit_Row.gain"})
+    hop:=ui.tree_node(&tree,-1,{kind=.Number,bind_value="Edit_Row.target.Edit_Row.gain"})
+    denied:=ui.tree_node(&tree,-1,{kind=.Number,bind_value="Edit_Row.other.Edit_Row.gain"})
     gain:=ui.tree_node(&tree,-1,{kind=.Slider,bind_value="Edit_Row.gain",range={0,10,1}})
     mode:=ui.tree_node(&tree,-1,{kind=.Dropdown,bind_value="Edit_Row.mode"})
     level:=ui.tree_node(&tree,-1,{kind=.Number,bind_value="Edit_Row.level"})
@@ -926,7 +933,7 @@ component_edits_use_the_bound_row_and_respect_permissions_and_ranges :: proc(t:^
     locked:=ui.tree_node(&tree,-1,{kind=.Checkbox,bind_value="Edit_Row.locked"})
     limits:=ui.tree_node(&tree,-1,{kind=.List,bind_items="Edit_Row.limits"})
     limit:=ui.tree_node(&tree,limits,{kind=.Number,bind_value="."})
-    title:=ui.tree_node(&tree,-1,{kind=.Field,bind_text="Edit_Row.title"})
+    title:=ui.tree_node(&tree,-1,{kind=.Field,bind_value="Edit_Row.title"})
     slots:=ui.tree_node(&tree,-1,{kind=.List,bind_items="Edit_Row.slots"})
     slot:=ui.tree_node(&tree,slots,{kind=.Box,name="slot",flags={.Draggable,.Drop},drop_mode=.Reorder})
     hand:=ui.tree_node(&tree,-1,{kind=.Box,bind_value="Edit_Row.hand",flags={.Drop},drop_mode=.Swap})
@@ -963,6 +970,16 @@ component_edits_use_the_bound_row_and_respect_permissions_and_ranges :: proc(t:^
         testing.expect_value(t,row.slots,c.want)
     }
     testing.expect_value(t,row.hand,i32(2))
+    for c in ([]struct{node,item:i32,value,want:f64,ok:bool}{
+        {cell,0,-2,1,true},{cell,1,3,1,false},{cell,-1,4,1,false},{cell,2,4,1,false},
+        {frozen,0,1,1,false},{through,1,3,3,true},{hop,-1,7,5,true},{denied,-1,2,5,false},
+    }) {
+        event:=ui.Tree_Event{kind=.Changed,node=c.node,item=c.item,value=c.value}
+        ok:=ui.tree_commit_event(&inst,&event,&h)
+        row,_=core.get(&w.rows,local)
+        testing.expectf(t,ok==c.ok && row.gain==f32(c.want) && !row.locked,
+            "node %d row %d: ok=%v gain=%v",c.node,c.item,ok,row.gain)
+    }
     ui.tree_values_refresh(&inst,&h,remote)
     testing.expect(t,!ui.tree_commit_event(&inst,&ui.Tree_Event{node=gain,kind=.Changed,value=4},&h))
     testing.expect(t,!ui.tree_commit_drop(&inst,&inst,{kind=.Dropped,node=hand,drop_mode=.Swap,

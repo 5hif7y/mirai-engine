@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "c44d2169294a4513b863422a634991ba",
   "state": {"tab": 0},
   "params": {"first": "left.text", "second": "right.text"},
@@ -13,9 +14,9 @@
      "children": [
        {"kind": "Box", "width": "grow", "gap": 4, "children": [
          {"kind": "Button", "name": "left", "text": "Overview", "style": "tab_button",
-          "width": "grow", "height": 32, "bind_value": "$tab", "choice": 0},
+          "width": "grow", "height": 32, "set": {"$tab": 0}, "bind_selected": "$tab == 0"},
          {"kind": "Button", "name": "right", "text": "Details", "style": "tab_button",
-          "width": "grow", "height": 32, "bind_value": "$tab", "choice": 1}
+          "width": "grow", "height": 32, "set": {"$tab": 1}, "bind_selected": "$tab == 1"}
        ]},
        {"kind": "Switcher", "name": "pages", "bind_value": "$tab", "slot": true,
         "width": "grow"}

@@ -372,7 +372,7 @@ observe_text :: proc(value:any) -> string {
 
 @(test)
 play_ui_detail_and_audit_read_the_last_layout_and_live_bindings :: proc(t:^testing.T) {
-    reading:=ui.Reading{raw=`{"id":"00000000000000010000000000000001",
+    reading:=ui.Reading{raw=`{"version":1,"id":"00000000000000010000000000000001",
       "state":{"points":3,"ready":true},
       "styles":{"label":{"size":14,"ellipsis":true,
         "responsive":[{"max_width":400,"size":12},{"min_width":401,"size":16}],
@@ -381,7 +381,7 @@ play_ui_detail_and_audit_read_the_last_layout_and_live_bindings :: proc(t:^testi
         {"kind":"Box","name":"pane","width":100,"height":30,"clip":true,
          "children":[{"kind":"Button","name":"go","width":100,"height":30,"variant":"primary",
            "style":"label","bind_selected":"$ready","bind_visible":"$points > 1",
-           "bind_text":"$points + 2","bind_format":"Go {:0}",
+           "text":"Go {$points + 2:0}",
            "responsive":[{"scope":"container","max_width":100,"size":13}]},
            {"kind":"Button","name":"outside","width":80,"height":30}]},
         {"kind":"Button","name":"cover","width":100,"height":30,"float":{"to":"Surface"}},
@@ -434,7 +434,7 @@ play_ui_detail_and_audit_read_the_last_layout_and_live_bindings :: proc(t:^testi
         testing.expect(t,go.look.matched[1].source=="node" && go.look.matched[1].scope=="Container")
         testing.expect_value(t,go.look.matched[2].source,"state")
     }
-    for pair in ([][2]string{{"bind_text","5"},{"bind_format","Go 5"},{"bind_visible","true"},{"bind_selected","true"}}) {
+    for pair in ([][2]string{{"text","Go 5"},{"bind_visible","true"},{"bind_selected","true"}}) {
         found:=false
         for b in go.look.bindings {found||=b.property==pair[0] && b.value==pair[1]}
         testing.expectf(t,found,"%s = %s in %v",pair[0],pair[1],go.look.bindings)

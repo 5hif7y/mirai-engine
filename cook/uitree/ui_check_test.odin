@@ -1,4 +1,4 @@
-package host
+package ui_cook
 
 import "base:runtime"
 import "core:fmt"
@@ -208,7 +208,7 @@ ui_check_same :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,what:str
     asset.document_init(&doc,asset.KIND_UI,UI_CHECK_ID,context.temp_allocator)
     defer asset.document_destroy(&doc)
     doc.kind_version=asset.UI_VERSION
-    if !testing.expectf(t,uitree.tables(&doc,types,data)==.None,"%s: the records do not write",what) {return false}
+    if !testing.expectf(t,tables(&doc,types,data)==.None,"%s: the records do not write",what) {return false}
     bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expectf(t,error==.None,"%s: %v",what,error) {return false}
     a:asset.Asset
@@ -234,7 +234,7 @@ ui_records_come_back_from_their_file_row_by_row :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     data:=ui_check_base()
     doc:asset.Document
-    if !testing.expect_value(t,uitree.document(&doc,&types,UI_CHECK_ID,data,allocator=context.temp_allocator),asset.Error.None) {return}
+    if !testing.expect_value(t,document(&doc,&types,UI_CHECK_ID,data,allocator=context.temp_allocator),asset.Error.None) {return}
     defer asset.document_destroy(&doc)
     bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None) {return}
@@ -342,11 +342,11 @@ a_ui_file_has_no_components_of_its_own :: proc(t:^testing.T) {
     d.components=make([]ui.Tree_Component,1,context.temp_allocator)
     d.components[0]=ui.tree_component_record("card",0,1)
     doc:asset.Document
-    testing.expect_value(t,uitree.document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator),asset.Error.Invalid)
+    testing.expect_value(t,document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator),asset.Error.Invalid)
     asset.document_init(&doc,asset.KIND_UI,UI_CHECK_ID,context.temp_allocator)
     defer asset.document_destroy(&doc)
     doc.kind_version=asset.UI_VERSION
-    if !testing.expect_value(t,uitree.tables(&doc,&types,d),asset.Error.None) {return}
+    if !testing.expect_value(t,tables(&doc,&types,d),asset.Error.None) {return}
     bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None) {return}
     a:asset.Asset
@@ -356,7 +356,7 @@ a_ui_file_has_no_components_of_its_own :: proc(t:^testing.T) {
 }
 
 // Duplicate node names and incompatible per-kind bindings (including visual-only
-// bind_selected on value controls) are refused identically by uitree.document,
+// bind_selected on value controls) are refused identically by document,
 // ui.tree_load, and asset.ui_check.
 @(test)
 ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing.T) {
@@ -365,25 +365,25 @@ ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing
         name:string,
         kind:ui.Node_Kind,
         node_name:string,
-        bind_value,bind_text,bind_selected,bind_items,bind_key:string,
+        bind_value,bind_selected,bind_items,bind_key:string,
         valid:bool,
     }
     cases:=[]Case{
-        {"duplicate name rejected",.Box,"title","","","","","",false},
-        {"Checkbox bind_selected without bind_value rejected",.Checkbox,"cb","","","S.on","","",false},
-        {"Slider bind_selected without bind_value rejected",.Slider,"sl","","","S.on","","",false},
-        {"Number bind_selected without bind_value rejected",.Number,"nm","","","S.on","","",false},
-        {"Selector bind_selected without bind_value rejected",.Selector,"se","","","S.on","","",false},
-        {"Dropdown bind_selected without bind_value rejected",.Dropdown,"dd","","","S.on","","",false},
-        {"Field bind_selected without bind_text rejected",.Field,"fd","","","S.on","","",false},
-        {"Field bind_value rejected",.Field,"fd","S.x","","","","",false},
-        {"Box bind_items rejected",.Box,"bx","","","","S.xs","",false},
-        {"List bind_key without bind_items rejected",.List,"ls","","","","","id",false},
-        {"Checkbox with bind_value accepted",.Checkbox,"cb","S.on","","","","",true},
-        {"Checkbox with bind_value and bind_selected accepted",.Checkbox,"cb","S.on","","S.hi","","",true},
-        {"Button with bind_selected accepted",.Button,"bt","","","S.hi","","",true},
-        {"Box with bind_selected accepted",.Box,"bx","","","S.hi","","",true},
-        {"Field with bind_text accepted",.Field,"fd","","S.name","","","",true},
+        {"duplicate name rejected",.Box,"title","","","","",false},
+        {"Checkbox bind_selected without bind_value rejected",.Checkbox,"cb","","S.on","","",false},
+        {"Slider bind_selected without bind_value rejected",.Slider,"sl","","S.on","","",false},
+        {"Number bind_selected without bind_value rejected",.Number,"nm","","S.on","","",false},
+        {"Selector bind_selected without bind_value rejected",.Selector,"se","","S.on","","",false},
+        {"Dropdown bind_selected without bind_value rejected",.Dropdown,"dd","","S.on","","",false},
+        {"Field bind_selected without bind_value rejected",.Field,"fd","","S.on","","",false},
+        {"Button bind_value rejected",.Button,"fd","S.x","","","",false},
+        {"Box bind_items rejected",.Box,"bx","","","S.xs","",false},
+        {"List bind_key without bind_items rejected",.List,"ls","","","","id",false},
+        {"Checkbox with bind_value accepted",.Checkbox,"cb","S.on","","","",true},
+        {"Checkbox with bind_value and bind_selected accepted",.Checkbox,"cb","S.on","S.hi","","",true},
+        {"Button with bind_selected accepted",.Button,"bt","","S.hi","","",true},
+        {"Box with bind_selected accepted",.Box,"bx","","S.hi","","",true},
+        {"Field with bind_value accepted",.Field,"fd","S.name","","","",true},
     }
     base_data:=ui_check_base()
     for c in cases {
@@ -393,7 +393,7 @@ ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing
         pool:=make([dynamic]u8,context.temp_allocator)
         append(&pool,..d.text)
         n:=ui.tree_node_record(&pool,0,{kind=c.kind,name=c.node_name,bind_value=c.bind_value,
-            bind_text=c.bind_text,bind_selected=c.bind_selected,bind_items=c.bind_items,bind_key=c.bind_key})
+            bind_selected=c.bind_selected,bind_items=c.bind_items,bind_key=c.bind_key})
         d.text=pool[:]
         nodes[len(d.nodes)]=n
         d.nodes=nodes
@@ -407,9 +407,9 @@ ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing
             d.nodes=with_child
         }
         doc:asset.Document
-        err:=uitree.document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator)
+        err:=document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator)
         if err==.None {asset.document_destroy(&doc)}
-        testing.expectf(t,(err==.None)==c.valid,"%s: uitree.document err=%v want valid=%v",c.name,err,c.valid)
+        testing.expectf(t,(err==.None)==c.valid,"%s: document err=%v want valid=%v",c.name,err,c.valid)
         ui_check_same(t,&types,d,c.name,c.valid)
     }
 }

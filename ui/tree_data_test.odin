@@ -35,9 +35,9 @@ test_hud_records :: proc(r:^Test_Hud_Records) -> Tree_Data {
     r.images={{texture={1,2},border={4,4,4,4},border_uv={0.25,0.25,0.25,0.25}}}
     r.nodes={
         tree_node_record(&r.text,-1,{kind=.Box,name="hud",layout={width=fixed(300),height=fixed(200),direction=.Column,padding=padding_all(10),gap=6},style=3}),
-        tree_node_record(&r.text,0,{kind=.Text,name="title",text="Player",style=0,bind_text="Test.name",layout={width=fixed(200),height=fixed(20)}}),
+        tree_node_record(&r.text,0,{kind=.Text,name="title",style=0,text="{Test.name}",layout={width=fixed(200),height=fixed(20)}}),
         tree_node_record(&r.text,0,{kind=.Progress,name="health",style=1,bind_value="Test.health",layout={width=fixed(200),height=fixed(12)}}),
-        tree_node_record(&r.text,0,{kind=.Text,name="score",style=2,bind_text="Test.score",layout={width=fixed(100),height=fixed(16)}}),
+        tree_node_record(&r.text,0,{kind=.Text,name="score",style=2,text="{Test.score}",layout={width=fixed(100),height=fixed(16)}}),
         tree_node_record(&r.text,0,{kind=.Box,name="menu",layout={gap=8,align_y=.Center},bind_visible="Test.paused",anims=1}),
         tree_node_record(&r.text,4,{kind=.Button,name="resume",text="Resume",style=4,layout={width=fixed(90),height=fixed(30)}}),
         tree_node_record(&r.text,4,{kind=.Checkbox,name="mute",bind_value="Test.muted"}),
@@ -61,7 +61,7 @@ a_tree_loaded_from_records_is_laid_out_and_drawn_like_the_one_built_in_code :: p
     defer tree_instance_destroy(&loaded.instance)
     testing.expect_value(t,loaded.tree.node_count,coded.tree.node_count)
     testing.expect(t,mem.compare(mem.slice_to_bytes(loaded.tree.nodes[:9]),mem.slice_to_bytes(coded.tree.nodes[:9]))==0,"The nodes are the ones tree_node writes")
-    testing.expect_value(t,string(loaded.tree.strings[:loaded.tree.string_length]),"PlayerTest.nameTest.healthTest.scoreTest.pausedResumeTest.mutedMute")
+    testing.expect_value(t,string(loaded.tree.strings[:loaded.tree.string_length]),"{Test.name}Test.health{Test.score}Test.pausedResumeTest.mutedMute")
     testing.expect_value(t,loaded.tree.images[0].quad,Quad{.Image,7,{0,0,1,1}})
     tree_textures_set(&loaded.tree,{9})
     testing.expect_value(t,loaded.tree.images[0].quad.data,u32(9))

@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "7b080f5fbfa49b51ac6a1d9b092df005",
   "use": [
     "menu/theme.ui"
@@ -57,7 +58,7 @@
               "name": "message",
               "kind": "Text",
               "style": "chip_value",
-              "bind_text": "Status.message"
+              "text": "{Status.message}"
             },
             {
               "name": "count",
@@ -74,7 +75,7 @@
                   "name": "hits",
                   "kind": "Text",
                   "style": "chip_label",
-                  "bind_text": "Status.hits"
+                  "text": "{Status.hits}"
                 }
               ]
             }

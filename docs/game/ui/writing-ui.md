@@ -1,9 +1,9 @@
 # Writing a .ui
 
-A `.ui` is a UTF-8 JSON file. `ui.inspect` reads the document directly. The visual editor and
-`ui.write` save to that same file. Keep the top-level `id` when editing by hand. `ui.write` can
-supply it for you. Node names are unique within a file. Add `ui_inspector` to the `plugins` of
-`project.mirai` for the editor commands. New games include it.
+A `.ui` is a UTF-8 JSON file with `"version": 1` and a required 32-digit hex `id`. Keep both when
+editing by hand. For new assets, `ui.write`, `mirai ui write` and `asset.create` supply both.
+`ui.inspect` and the visual editor use that same file. Node names are unique within a file. Add
+`ui_inspector` to the `plugins` of `project.mirai` for the editor commands. New games include it.
 
 ## A working document
 
@@ -35,7 +35,7 @@ mirai rpc --project . ui.write asset=ui/screen.ui document=@screen.json
      "children": [
        {"name": "start_game", "kind": "Button", "style": "start", "text": "Start",
         "events": {"shown": "pulse"}},
-       {"name": "hits", "kind": "stat", "label": "Hits", "value": "Status.hits"}
+       {"name": "hits", "kind": "stat", "label": "Hits", "amount": "{Status.hits}"}
      ]}
   ]
 }
@@ -45,7 +45,7 @@ mirai rpc --project . ui.write asset=ui/screen.ui document=@screen.json
 
 ```json
 {"styles": {"title": {"size": 18, "color": "#3a1d4f"}},
- "params": {"label": "name.text", "value": "amount.bind_text"},
+ "params": {"label": "name.text", "amount": "amount.text"},
  "nodes": [{"name": "stat", "kind": "Box", "gap": 6, "children": [
    {"name": "name", "kind": "Text", "style": "title"},
    {"name": "amount", "kind": "Text", "style": "title"}]}]}
@@ -64,7 +64,7 @@ A document only sees its own `styles` and those of what it lists in `use`.
   file of a widget it uses: [styles.md](styles.md#widgets).
 - Keys of a node: `width`, `height` (`"grow"`, `"fit"`, `"50%"` or a number for fixed),
   `direction`, `gap`, `padding` (a number, `[x, y]` or four numbers), `align_x`, `align_y`,
-  `float`, `bind_text`, `bind_value`, `bind_visible`, `bind_disabled`, `bind_items`, `bind_key`,
+  `float`, `bind_value`, `bind_visible`, `bind_disabled`, `bind_items`, `bind_key`,
   `image` (`{"texture": "hud/badge.tex"}`), `events`, `flags` and the other fields of
   `ui.Tree_Node`. A style holds the common ones; a node only what differs: [styles.md](styles.md).
 - Paths in `bind_*` are the data of the game: [hud-panels.md](hud-panels.md#hud). `events` by
@@ -94,18 +94,17 @@ and an editable field needs a writable byte buffer with room for the terminator.
 Use [the CLI and patch examples](../assets/text-sources.md#small-edits) to read a subtree,
 look up a type, search for references and edit named nodes in a `.ui` source.
 
-Use [expressions and local state](expressions.md) to compute values or control visibility.
-Declare `"state": {"open": false}` and bind a checkbox to `$open`. A button can write
-`"set": {"$open": true}`. A writable control takes one path.
-
 ## Controls
 
-`Button` reports `Clicked` (with a `bind_value` it writes its `choice` there and is `selected`
-while the value holds it) and holds nodes after its text, by its own layout: an icon, two lines, a
-`+5` badge floating over its corner. Tabs: such buttons over a `Switcher` of its value. `Checkbox`,
-`Slider`, `Selector`, `Dropdown`, `Radio`, `Number` and `Field` report `Changed`; `Field` also
-`Submitted`. A `Selector` takes its options in `text` separated by `|`; what each one writes:
-[add an option](menus-settings.md#add-an-option). Who writes what: [events](../ui.md#events).
+A `Button` reports `Clicked`. It can hold an icon, multiple lines or a floating badge. For a tab,
+use `"set": {"$page": "Audio"}` and `"bind_selected": "$page == 'Audio'"`. Bind the `Switcher`
+to `$page`. See [expressions](expressions.md).
+
+`Checkbox`, `Slider`, `Selector`, `Dropdown`, `Radio`, `Number` and `Field` use `bind_value` and
+report `Changed`. A `Field` also reports `Submitted`. A `Radio` writes its scalar `value` and shows
+a mark while it matches, for example `{"kind":"Radio","bind_value":"Options.mode","value":"Auto"}`.
+A `Selector` takes options separated by `|` in `text`. See
+[options](menus-settings.md#add-an-option) and [events](../ui.md#events).
 
 See [fields, vector images and standard widgets](controls.md) for selectable text, split panes,
 color pickers and the reusable controls in the `ui_controls` plugin.

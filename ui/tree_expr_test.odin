@@ -92,8 +92,8 @@ templates_watch_records_and_language_even_when_the_root_stamp_stays :: proc(t:^t
     defer tree_destroy(&tree)
     tree_node(&tree,-1,{kind=.Text,text="{t(Test.item.title)} {Test.item.count > 0 ? Test.hp/Test.max : 0:%0}"})
     tree_node(&tree,-1,{kind=.Image,bind_image="Test.item.icon"})
-    tree_node(&tree,-1,{kind=.Text,bind_format="{Test.hp+Test.max:0}"})
-    tree_node(&tree,-1,{kind=.Text,text="Held: {item}",fields={{"item","t(Test.item.title)"},{},{},{}}})
+    tree_node(&tree,-1,{kind=.Text,text="{Test.hp+Test.max:0}"})
+    tree_node(&tree,-1,{kind=.Text,text="Held: {t(Test.item.title)}"})
     slots:=tree_node(&tree,-1,{kind=.List,bind_items="Test.slots"})
     slot:=tree_node(&tree,slots,{kind=.Box,name="slot",flags={.Draggable}})
     hand:=tree_node(&tree,-1,{kind=.Box,bind_value="Test.item",flags={.Drop},drop_mode=.Swap})
@@ -155,11 +155,11 @@ templates_watch_records_and_language_even_when_the_root_stamp_stays :: proc(t:^t
 
 @(test)
 state_is_local_to_each_widget_and_back_restores_the_page :: proc(t:^testing.T) {
-    reading:=Reading{raw=`{"id":"00000000000000010000000000000001",
-        "state":{"page":"Home","open":false,"tab":0},
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001",
+        "state":{"page":"Home","open":false,"tab":1},
         "nodes":[{"kind":"Switcher","bind_value":"$page","width":200,"height":100,"children":[
             {"kind":"Box","name":"Home","children":[
-                {"kind":"Button","name":"go","width":80,"height":26,"set":{"$page":"Audio","$tab":2}}]},
+                {"kind":"Button","name":"go","width":80,"height":26,"set":{"$page":"Audio","$tab":"$tab + 1"}}]},
             {"kind":"Box","name":"Audio","children":[
                 {"kind":"Checkbox","name":"check","bind_value":"$open"},
                 {"kind":"Button","name":"back","width":80,"height":26,"back":true},
@@ -214,7 +214,7 @@ state_is_local_to_each_widget_and_back_restores_the_page :: proc(t:^testing.T) {
 @(test)
 set_commits_each_storage_destination_and_rejects_invalid_writes :: proc(t:^testing.T) {
     Page :: enum u8 {Pause,Playing=7}
-    Shell :: struct {page:Page,on:bool,tab:i8,locked:i8 `mirai:"readonly"`}
+    Shell :: struct {page:Page,on:bool,tab:i8,pos:[2]f32,color:[3]f32,locked:i8 `mirai:"readonly"`}
     shell:Shell
     schema:serial.Schema
     serial.schema_init(&schema)
@@ -227,10 +227,12 @@ set_commits_each_storage_destination_and_rejects_invalid_writes :: proc(t:^testi
         return (^Test_Host)(user).type,true,name==base.name_hash("Test")
     }
     host.edit=test_edit
-    prefix :: `{"id":"00000000000000010000000000000001","nodes":[{"kind":"Button","set":`
+    prefix :: `{"version":1,"id":"00000000000000010000000000000001","nodes":[{"kind":"Button","set":`
     suffix :: `}]}`
     for c in ([]struct{raw:string,valid:bool}{
-        {`{"Test.page":"Playing","Test.on":true,"Test.tab":-2}`,true},
+        {`{"Test.page":"Playing","Test.on":"!Test.on","Test.tab":"Test.tab - 2","Test.pos":[-5,23],"Test.color":[1,0.8,0.5]}`,true},
+        {`{"Test.color":[1,0,0,1]}`,false},{`{"Test.color":[0,"x",0]}`,false},
+        {`{"Test.tab":"!Test.on"}`,false},{`{"Test.on":"Test.tab + 1"}`,false},
         {`{"Test.locked":2}`,false},{`{"Test.page":"Missing"}`,false},{`{"Test.tab":999}`,false},{`{"Test.on":1}`,false},
         {`{"$missing":true}`,false},{`{"Test.on":{}}`,false},{`{}`,false},
     }) {
@@ -242,26 +244,26 @@ set_commits_each_storage_destination_and_rejects_invalid_writes :: proc(t:^testi
         loaded:=read && tree_load(&tree,data,{})
         defer if loaded {tree_destroy(&tree)}
         accepted:=loaded && tree_instance_init(&inst,&tree,host)
-        testing.expectf(t,accepted==c.valid,"%s: %s",c.raw,reading.problem)
+        testing.expectf(t,accepted==c.valid,"%s: %s %s read=%v loaded=%v",c.raw,reading.problem,serial.text_field(inst.failure.reason[:]),read,loaded)
         if !accepted {continue}
         defer tree_instance_destroy(&inst)
         tree_values_refresh(&inst,host,0)
-        events:[4]Tree_Event
+        events:[5]Tree_Event
         b:=Tree_Build{tree=&tree,instance=&inst,desc={events=events[:]}}
         actions_apply(&b,0,0,-1,0,raw_data(inst.values))
-        testing.expect_value(t,b.count,3)
+        testing.expect_value(t,b.count,5)
         for &e in events[:b.count] {testing.expect(t,tree_commit_event(&inst,&e,host))}
-        testing.expect(t,shell==Shell{.Playing,true,-2,0})
+        testing.expect(t,shell==Shell{.Playing,true,-2,{-5,23},{1,0.8,0.5},0})
     }
 }
 
 @(test)
 caller_set_and_widget_binding_keep_their_declaring_scopes :: proc(t:^testing.T) {
-    reading:=Reading{raw=`{"id":"00000000000000010000000000000001","state":{"enabled":true},
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001","state":{"enabled":true},
         "nodes":[{"kind":"Button","bind_visible":"$enabled"}]}`}
     widget,_,ok:=tree_source_read(&reading)
     if !testing.expect(t,ok,reading.problem) {return}
-    outer:=Reading{raw=`{"id":"00000000000000010000000000000002","state":{"enabled":false},
+    outer:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000002","state":{"enabled":false},
         "nodes":[{"kind":"Button","name":"button","set":{"$enabled":true}},
             {"kind":"Text","bind_visible":"$enabled"}]}`}
     data,_,read:=tree_source_read(&outer)
@@ -287,7 +289,7 @@ caller_set_and_widget_binding_keep_their_declaring_scopes :: proc(t:^testing.T) 
 
 @(test)
 component_copies_in_a_list_have_separate_state_slots :: proc(t:^testing.T) {
-    reading:=Reading{raw=`{"id":"00000000000000010000000000000001","state":{"color":"plain"},
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001","state":{"color":"plain"},
         "nodes":[{"kind":"Button","name":"pick","bind_variant":"$color","set":{"$color":"gold"}}]}`}
     widget,_,ok:=tree_source_read(&reading)
     if !testing.expect(t,ok,reading.problem) {return}
@@ -313,4 +315,15 @@ component_copies_in_a_list_have_separate_state_slots :: proc(t:^testing.T) {
     }
     tree_element_reset(&b,0,1,true)
     testing.expect_value(t,tree_node_variant(&b,&tree.nodes[1],1,nil,1),style_variant("plain"))
+}
+
+@(test)
+renaming_a_path_only_changes_expression_operands :: proc(t:^testing.T) {
+    for c in ([]struct{input,want:string,template:bool}{
+        {"Old.x + Old.y * Other.Old + Oldest","New.x + New.y * Other.Old + Oldest",false},
+        {"Old {Old.x:0} {t('Old')} {{Old}}","Old {New.x:0} {t('Old')} {{Old}}",true},
+    }) {
+        result,ok:=tree_expression_replace(c.input,"Old","New",c.template)
+        testing.expectf(t,ok && result==c.want,"%s",result)
+    }
 }

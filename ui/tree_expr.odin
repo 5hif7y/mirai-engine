@@ -19,8 +19,6 @@ Instruction :: struct {op:Expr_Op,field:Bound,value:Expr_Value}
 Expr_Parser :: struct {
     instance:^Tree_Instance,
     scope:Bind_Scope,
-    tree:^Widget_Tree,
-    node:^Node,
     rest:string,
     first:int,
 }
@@ -134,9 +132,6 @@ expr_atom :: proc(p:^Expr_Parser,depth:int,hint:Bound) -> (result:Bound,ok:bool)
     length:=strings.has_suffix(word,".len")
     if length {word=word[:len(word)-4]}
     path:=word
-    if p.node!=nil {
-        if alias:=tree_field_path(p.tree,p.node,word);alias!="" {path=alias}
-    }
     if path=="" {return}
     if length {
         field:=expr_length(p,path) or_return
@@ -213,15 +208,15 @@ expr_parse :: proc(p:^Expr_Parser,depth,minimum:int,hint:Bound) -> (result:Bound
 }
 
 @(private)
-expr_bind :: proc(inst:^Tree_Instance,scope:Bind_Scope,source:string,want:Bind_Kind,tree:^Widget_Tree=nil,node:^Node=nil) -> (b:Bound,ok:bool) {
+expr_bind :: proc(inst:^Tree_Instance,scope:Bind_Scope,source:string,want:Bind_Kind,hint:Bound={}) -> (b:Bound,ok:bool) {
     if source=="" {return {},true}
-    p:=Expr_Parser{inst,scope,tree,node,source,len(inst.code)}
+    p:=Expr_Parser{inst,scope,source,len(inst.code)}
     defer if !ok {
         inst.failure.simple_path=source[0]!='$' && strings.index_any(source," +-*/<>=!?()&|")==-1
         base.truncate(&inst.code,p.first)
         tree_text_set(inst.failure.reason[:],fmt.tprintf("invalid expression '%s' near '%s': check paths, types and operators",source,p.rest))
     }
-    result:=expr_parse(&p,0,0,{}) or_return
+    result:=expr_parse(&p,0,0,hint) or_return
     if strings.trim_space(p.rest)!="" || result.text && want!=.Shown {return}
     code:=inst.code[p.first:]
     if len(code)==1 && code[0].op==.Read {

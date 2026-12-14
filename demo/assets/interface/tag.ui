@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "87760659bc4c792a3261104bdfeb6fab",
   "styles": {},
   "animations": {},
@@ -26,7 +27,7 @@
             "color": "#ffffff",
             "text_x": "center"
           },
-          "bind_text": "Interface_Demo.player"
+          "text": "{Interface_Demo.player}"
         },
         {
           "name": "health",

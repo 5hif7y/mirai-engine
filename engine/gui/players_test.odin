@@ -3,7 +3,7 @@ package gui
 import "core:fmt"
 import "core:testing"
 import "mirai:asset"
-import "mirai:host/uitree"
+import "mirai:std/serial"
 import "mirai:core"
 import audio "mirai:engine/audio"
 import inp "mirai:engine/input"
@@ -103,23 +103,10 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
     defer free(f)
     root:=base.test_folder(t,"gui-players")
     if root=="" {return}
-    types:asset.Types
-    asset.types_init(&types)
-    nodes:=[2]ui.Tree_Node{{kind=.Box,parent=-1},{kind=.Text,parent=0,style=1}}
-    ui.tree_text_set(nodes[0].name[:],"hud")
-    texts:=make([dynamic]u8,context.temp_allocator)
-    nodes[0].bind_visible=ui.tree_string_add(&texts,"Player_Test_Hud.coins")
-    ui.tree_text_set(nodes[1].name[:],"coins")
-    nodes[1].bind_text=nodes[0].bind_visible
-    styles:=[2]ui.Node_Style{{},{text={size=14,color={255,255,255,255}}}}
-    doc:asset.Document
-    saved:=uitree.document(&doc,&types,HUD_ID,{nodes=nodes[:],styles=styles[:],text=texts[:]})
-    if saved==.None {
-        saved=asset.document_save(&doc,fmt.tprintf("%s/hud.ui",root))
-        asset.document_destroy(&doc)
-    }
-    asset.types_destroy(&types)
-    if !testing.expect_value(t,saved,asset.Error.None) {return}
+    hud :: `{"version":1,"id":"000000000000004d0000000000000001","nodes":[
+        {"name":"hud","kind":"Box","bind_visible":"Player_Test_Hud.coins","children":[
+        {"name":"coins","kind":"Text","look":{"size":14,"color":"#ffffff"},"text":"{Player_Test_Hud.coins}"}]}]}`
+    if !testing.expect(t,serial.file_write_atomic(fmt.tprintf("%s/hud.ui",root),transmute([]u8)string(hud))==.None) {return}
     if !testing.expect(t,host.assets_init(&f.assets,{root=root,capacity=8})) {return}
     defer host.assets_destroy(&f.assets)
     host.assets_scan(&f.assets)

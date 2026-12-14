@@ -156,7 +156,7 @@ every_key_of_a_style_reaches_a_value_of_its_own :: proc(t:^testing.T) {
 
 @(test)
 a_failed_ui_source_read_returns_a_reason_and_no_partial_tables :: proc(t:^testing.T) {
-    start :: `{"id":"00000000000000010000000000000001",`
+    start :: `{"version":1,"id":"00000000000000010000000000000001",`
     cases:=[?]struct{raw,want:string}{
         {"\xff","UTF-8"},
         {start+`"nodes":[],"nodes":[]}`,"duplicate key 'nodes'"},
@@ -177,7 +177,7 @@ a_failed_ui_source_read_returns_a_reason_and_no_partial_tables :: proc(t:^testin
 
 @(test)
 responsive_styles_and_nodes_apply_per_surface_and_container :: proc(t:^testing.T) {
-    reading:=Reading{raw=`{"id":"00000000000000010000000000000001",
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001",
         "styles":{"base":{"width":300,"height":100,"justify":"space_between","z_order":-3,
           "responsive":[{"max_width":900,"direction":"column","gap":8,"padding":12,"fill":"#ff0000"},
                         {"min_aspect":2,"gap":20,"justify":"center","fill":"#0000ff"}]},
@@ -226,7 +226,7 @@ responsive_styles_and_nodes_apply_per_surface_and_container :: proc(t:^testing.T
 
 @(test)
 grid_source_sizes_both_axes_and_rejects_conflicting_or_invalid_input :: proc(t:^testing.T) {
-    start :: `{"id":"00000000000000010000000000000001","nodes":[{"kind":"Box",`
+    start :: `{"version":1,"id":"00000000000000010000000000000001","nodes":[{"kind":"Box",`
     for body in ([?]string{`"z_order":-32769`,`"z_order":32768`,`"tracks":[]`,`"auto_fit_min":0`,
         `"tracks":[10],"auto_fit_min":12`,`"tracks":[{"minmax":[100,50]}]`,`"justify":"around"`,
         `"responsive":[{"scope":"bad","max_width":1,"gap":1}]`,`"responsive":[{"min_width":3,"max_width":2,"gap":1}]`,
@@ -263,7 +263,7 @@ grid_source_sizes_both_axes_and_rejects_conflicting_or_invalid_input :: proc(t:^
 
 @(test)
 linked_grid_queries_its_measured_container_after_each_resize_without_allocating :: proc(t:^testing.T) {
-    reading:=Reading{raw=`{"id":"00000000000000010000000000000001",
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001",
         "styles":{"grid":{"auto_fit_min":80},"item":{"width":20,"height":10,
           "responsive":[{"scope":"container","max_width":400,"width":60}]}},
         "nodes":[{"kind":"Box","style":"grid","width":"50%","height":100,"tracks":[100,"grow"],

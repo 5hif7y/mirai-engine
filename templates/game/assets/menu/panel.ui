@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "3efa5c105a26d29ac859203c1a7e2eba",
   "use": [
     "menu/theme.ui"

@@ -1,6 +1,5 @@
 package ui
 
-import "mirai:std/serial"
 import "mirai:std/base"
 
 // The inspector offers exactly the destinations a link can reach.
@@ -11,36 +10,20 @@ page_owner :: proc(nodes:[]Tree_Node,row:int,text:[]u8=nil) -> int {
         at=parent
         if nodes[at].kind!=.Switcher {continue}
         path:=tree_string(text,nodes[at].bind_value)
-        if nodes[at].initial.length!=0 || len(path)>1 && path[0]=='$' {return at}
+        if len(path)>1 && path[0]=='$' {return at}
     }
     return -1
 }
 
-// Page names are scoped to the nearest local Switcher, including through
-// slots. A widget use may contribute a link on its root Button.
 @(private)
 navigation_valid :: proc(nodes:[]Tree_Node,row:int,text:[]u8) -> bool {
     n:=&nodes[row]
-    target:=tree_string(text,n.initial)
-    owner:=row
-    if target!="" {
-        if n.kind!=.Switcher && n.kind!=.Component || n.bind_value.length!=0 || n.index!=0 || n.back || n.navigate.length!=0 {return false}
-    } else {
-        if n.navigate.length==0 && !n.back {return true}
-        if n.kind!=.Button && n.kind!=.Component || n.bind_value.length!=0 || n.back && n.navigate.length!=0 {return false}
-        owner=page_owner(nodes,row,text)
-        if owner<0 {return false}
-        if n.back {return true}
-        target=tree_string(text,n.navigate)
-    }
-    for &page in nodes[owner+1:] {
-        if int(page.parent)==owner && serial.text_field(page.name[:])==target {return true}
-    }
-    return false
+    return !n.back || (n.kind==.Button || n.kind==.Component) &&
+        n.bind_value.length==0 && n.set_count==0 && page_owner(nodes,row,text)>=0
 }
 
 @(private)
-Page_Request :: struct {target:u64,source:Id,back:bool}
+Page_Request :: struct {source:Id,back:bool}
 
 @(private)
 page_name :: proc(tree:^Widget_Tree,row:i32) -> string {
@@ -59,13 +42,10 @@ page_find :: proc(tree:^Widget_Tree,index:int,target:u64,position:int) -> i32 {
 }
 
 @(private)
-page_read :: proc(b:^Tree_Build,index,copy:int,values:rawptr,current:i32) -> i32 {
+page_read :: proc(b:^Tree_Build,index,copy:int,values:rawptr) -> i32 {
     node:=&b.tree.nodes[index]
     field:=b.instance.bounds[index].value
-    if !field.bound {
-        if node.initial!=0 && current!=0 {return current}
-        return page_find(b.tree,index,node.initial,int(node.index))
-    }
+    if !field.bound {return page_find(b.tree,index,0,int(node.index))}
     v:=expr_eval(b.instance,values,field,copy)
     if field.text || field.kind==.Enum {
         if v.text=="" {return 0}
@@ -80,8 +60,8 @@ tree_pages :: proc(ctx:^Context,b:^Tree_Build,index,slot:int,values:rawptr,copy:
     tree,inst:=b.tree,b.instance
     state:=&inst.slot[slot]
     field:=local_at(inst.bounds[index].value,copy)
-    local:=field.local!=nil || tree.nodes[index].initial!=0
-    shown:=page_read(b,index,copy,values,state.current)
+    local:=field.local!=nil
+    shown:=page_read(b,index,copy,values)
     if shown==0 {
         if b.missing_page==0 && field.bound && !b.desc.hidden {b.missing_page=index+1}
         return
@@ -122,15 +102,11 @@ tree_pages :: proc(ctx:^Context,b:^Tree_Build,index,slot:int,values:rawptr,copy:
     if (route.back || cancel) && page.previous!=0 {
         if cancel {ctx.escape_used=true}
         destination,state.restore=page.previous,page.return_to
-    } else if route.target!=0 {
-        destination=page_find(tree,index,route.target,-1)
-    } else if field.local!=nil {
-        destination=page_read(b,index,copy,values,shown)
-    }
+    } else {destination=page_read(b,index,copy,values)}
     if destination==0 || destination==shown {return}
     visit(inst,copy,shown,destination,route.source)
     state.current=destination
-    if field.local!=nil && (route.back || cancel || route.target!=0) {
+    if route.back || cancel {
         if field.text {bound_write_text(values,field,page_name(tree,destination))} else {
             at:=0
             for i:=index+1;i<int(destination)-1;i+=int(tree.nodes[i].subtree)+1 {at+=1}

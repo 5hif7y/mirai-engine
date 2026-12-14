@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "57175f7fae1cc29d7cb6be23860e2022",
   "use": [
     "interface/button.ui"
@@ -194,7 +195,8 @@
                 }
               },
               "bind_value": "Interface_Demo.style",
-              "height": 18
+              "height": 18,
+              "value": 0
             },
             {
               "name": "",
@@ -224,8 +226,8 @@
                 }
               },
               "bind_value": "Interface_Demo.style",
-              "choice": 1,
-              "height": 18
+              "height": 18,
+              "value": 1
             },
             {
               "name": "",
@@ -255,8 +257,8 @@
                 }
               },
               "bind_value": "Interface_Demo.style",
-              "choice": 2,
-              "height": 18
+              "height": 18,
+              "value": 2
             },
             {
               "name": "",
@@ -344,9 +346,9 @@
                   "stroke": "#8ca5d7"
                 }
               },
-              "bind_text": "Interface_Demo.player",
               "width": 240,
-              "height": 30
+              "height": 30,
+              "bind_value": "Interface_Demo.player"
             }
           ]
         },
@@ -401,15 +403,19 @@
               "name": "resume",
               "kind": "button",
               "text": "Resume",
-              "choice": "Closed",
-              "bind_value": "Interface_Panels.page"
+              "set": {
+                "Interface_Panels.page": "Closed"
+              },
+              "bind_selected": "Interface_Panels.page == Closed"
             },
             {
               "name": "inventory",
               "kind": "button",
               "text": "Inventory",
-              "choice": "Inventory",
-              "bind_value": "Interface_Panels.page"
+              "set": {
+                "Interface_Panels.page": "Inventory"
+              },
+              "bind_selected": "Interface_Panels.page == Inventory"
             }
           ]
         },

@@ -55,16 +55,16 @@ Invalid writes change nothing and report location (`nodes[0].children[2]: ...`).
   animations (`null` deletes unused ones). `look` defines inline style (with `extends` for
   override). `key` marks `Localized` (`""` auto-derives key from `text` and writes `.strings`;
   [texts](../../../../docs/game/ui/texts.md)). `use` adds/prunes imported `.ui` libraries (fails if
-  still referenced). Paths (`bind_*`, `fields`, `data`, widget params) are validated against game
-  types (`document_paths_check`, skipping `@` widget paths). Widget uses name their parameters in
-  JSON.
+  still referenced). Paths (`bind_*`, inline `text`, `set`, `data`, widget params) are validated
+  against game types (`document_paths_check`, skipping `@` widget paths). Widget uses name their
+  parameters in JSON.
 - `ui.capture`: renders `.ui` offscreen at design size × density with `Scene`/`Checker`/`Color`
   background, forced `node` `states`, `variant`, `language`, `family`, and `seconds` elapsed.
 - `ui.describe` lists kinds, widgets and their keys. `ui.paths` offers enum names and write
   behavior. `ui.patch` accepts one operation or a batch (`set`, `insert`, `move`, `rename`,
   `remove`) against named nodes. Validate the whole result before writing it as one history step.
-  [Local pages](../../../../docs/game/ui/menus-settings.md#add-a-page) use `initial`, `navigate` and
-  `back`. A bound button writes a checked enum name, boolean or number in `choice`.
+  [Local pages](../../../../docs/game/ui/menus-settings.md#add-a-page) bind a `Switcher` to
+  `$page`. Buttons use `set` or `back`. A `Radio` writes its `value` to `bind_value`.
 - `ui.check`, `ui.path.rename`, and `texts.list`/`set`/`missing`/`export`/`import`.
 
 ```sh
@@ -81,8 +81,7 @@ mirai texts export texts.csv && mirai texts import texts.csv
   "nodes": [{
     "name": "hud", "kind": "Box", "style": "card",
     "children": [
-      {"name": "title", "kind": "Text", "key": "hud.trips", "text": "Trips",
-       "bind_text": "trips"},
+      {"name": "title", "kind": "Text", "key": "hud.trips", "text": "Trips {trips}"},
       {"name": "fuel", "kind": "Progress", "bind_value": "fuel"}
     ]
   }]

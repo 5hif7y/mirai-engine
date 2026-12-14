@@ -378,7 +378,7 @@ a_field_undoes_its_edits_and_goes_by_words :: proc(t:^testing.T) {
     e:=&ctx.edit
     // One frame each: what is typed, or a key; want: the text after it.
     Step :: struct {typed:string,key:Key,modifiers:Modifiers,clip:string,want:Maybe(string)}
-    Case :: struct {name,initial:string,steps:[]Step,cursor:int}
+    Case :: struct {name,start:string,steps:[]Step,cursor:int}
     P :: Modifiers{.Primary}
     undo,redo:=Step{key=.Z,modifiers=P},Step{key=.Y,modifiers=P}
     cases:=[]Case{
@@ -393,7 +393,7 @@ a_field_undoes_its_edits_and_goes_by_words :: proc(t:^testing.T) {
             {key=.Right,modifiers=P},{key=.Delete,modifiers=P,want="big"},undo,{key=.Right,modifiers=P+{.Shift}}},9},
     }
     for c in cases {
-        s.name_length=copy(s.name[:],c.initial)
+        s.name_length=copy(s.name[:],c.start)
         edit_request(&ctx,id(&ctx,"name"))
         test_text_frame(&ctx,&input,&s)
         for step,i in c.steps {

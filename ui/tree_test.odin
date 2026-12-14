@@ -73,9 +73,9 @@ test_hud_fill :: proc(t:^testing.T,tree:^Widget_Tree,animated_menu:bool=false) {
     }
     root:=tree_node(tree,-1,{kind=.Box,name="hud",layout={width=fixed(300),height=fixed(200),direction=.Column,padding=padding_all(10),gap=6},style=panel_style})
     testing.expect_value(t,root,i32(0))
-    testing.expect_value(t,tree_node(tree,root,{kind=.Text,name="title",text="Player",style=title,bind_text="Test.name",layout={width=fixed(200),height=fixed(20)}}),i32(1))
+    testing.expect_value(t,tree_node(tree,root,{kind=.Text,name="title",style=title,text="{Test.name}",layout={width=fixed(200),height=fixed(20)}}),i32(1))
     tree_node(tree,root,{kind=.Progress,name="health",style=bar,bind_value="Test.health",layout={width=fixed(200),height=fixed(12)}})
-    tree_node(tree,root,{kind=.Text,name="score",style=small,bind_text="Test.score",layout={width=fixed(100),height=fixed(16)}})
+    tree_node(tree,root,{kind=.Text,name="score",style=small,text="{Test.score}",layout={width=fixed(100),height=fixed(16)}})
     menu:=tree_node(tree,root,{kind=.Box,name="menu",layout={gap=8,align_y=.Center},bind_visible="Test.paused",anims=menu_anims})
     tree_node(tree,menu,{kind=.Button,name="resume",text="Resume",style=button_style,layout={width=fixed(90),height=fixed(30)}})
     tree_node(tree,menu,{kind=.Checkbox,name="mute",bind_value="Test.muted"})
@@ -310,9 +310,9 @@ bindings_must_name_fields_the_value_has :: proc(t:^testing.T) {
     values:Test_Hud
     host:Test_Host
     cases:=[?]Node_Desc{
-        {kind=.Text,bind_text="Test.missing"},
-        {kind=.Text,bind_text="Other.name"},
-        {kind=.Text,bind_text="name"},
+        {kind=.Text,text="{Test.missing}"},
+        {kind=.Text,text="{Other.name}"},
+        {kind=.Text,text="{name}"},
         {kind=.Box,bind_visible="Test.name"},
         {kind=.Progress,bind_value="Test.name"},
     }
@@ -329,13 +329,13 @@ bindings_must_name_fields_the_value_has :: proc(t:^testing.T) {
     tree:Widget_Tree
     testing.expect(t,tree_init(&tree,{max_nodes=4}))
     defer tree_destroy(&tree)
-    tree_node(&tree,-1,{kind=.Text,name="lives",bind_text="Test.lives",bind_visible="Test.score"})
+    tree_node(&tree,-1,{kind=.Text,name="lives",text="{Test.lives}",bind_visible="Test.score"})
     instance:Tree_Instance
     testing.expect(t,tree_instance_init(&instance,&tree,test_host(&host,&schema,type,&values)))
     defer tree_instance_destroy(&instance)
     values=Test_Hud{lives=3,score=1}
     tree_values_refresh(&instance,&host.host,0)
-    testing.expect_value(t,bound_number(raw_data(instance.values),instance.bounds[0].text),3.0)
+    testing.expect_value(t,bound_number(raw_data(instance.values),instance.parts[instance.templates[0].first].bound),3.0)
     testing.expect_value(t,bound_number(raw_data(instance.values),instance.bounds[0].visible),1.0)
     // Only what the tree reads is copied: the lives and the score.
     testing.expect(t,len(instance.values)<size_of(Test_Hud))

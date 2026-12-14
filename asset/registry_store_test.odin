@@ -549,14 +549,14 @@ ui_source_resolves_dependencies_after_indexing_and_replacement :: proc(t:^testin
     r:Registry
     registry_init(&r,folder)
     defer registry_destroy(&r)
-    source :: " \n\t"+`{"id":"00000000000000010000000000000001","use":["widget.ui","widget.ui"],"nodes":[{"image":{"texture":"icon.tex"}}]}`
-    widget :: `{"id":"00000000000000020000000000000001","nodes":[]}`
-    other :: `{"id":"00000000000000030000000000000001","nodes":[]}`
+    source :: " \n\t"+`{"version":1,"id":"00000000000000010000000000000001","use":["widget.ui","widget.ui"],"nodes":[{"image":{"texture":"icon.tex"}}]}`
+    widget :: `{"version":1,"id":"00000000000000020000000000000001","nodes":[]}`
+    other :: `{"version":1,"id":"00000000000000030000000000000001","nodes":[]}`
     addr,put:=store.put(&s,transmute([]u8)string(source))
     if !testing.expect_value(t,put,store.Error.None) {return}
     testing.expect_value(t,registry_store_set(&r,&s,{{path="hud.ui",address=addr}}),Error.None)
     file,found:=registry_find(&r,{1,1})
-    if !testing.expect(t,found && file.ui_source && file.kind==KIND_UI && file.kind_version==UI_VERSION) {return}
+    if !testing.expect(t,found && file.ui_source && file.kind==KIND_UI && file.kind_version==UI_SOURCE_VERSION) {return}
     read,e:=registry_read(&r,file.path,context.temp_allocator)
     testing.expect(t,e==.None && string(read)==source && file.content_hash==base.hash64(read))
     testing.expect_value(t,len(registry_dependencies(&r,file)),0)
@@ -581,7 +581,12 @@ ui_source_resolves_dependencies_after_indexing_and_replacement :: proc(t:^testin
     testing.expect_value(t,registry_memory_remove(&loaded,"widget.ui"),Error.None)
     file,found=registry_find(&loaded,{1,1})
     testing.expect(t,found && file.ui_source && slice.equal(registry_dependencies(&loaded,file),[]base.Asset_Id{{4,1}}))
-    for bad in ([]string{"{}","{",`{"id":"bad"}`,source+"x",source+"\xff"}) {
+    for bad in ([]string{"{}","{",`{"version":1,"id":"bad"}`,source+"x",source+"\xff",
+        `{"id":"00000000000000010000000000000001"}`,`{"version":1}`,
+        `{"version":2,"id":"00000000000000010000000000000001"}`,
+        `{"version":"1","id":"00000000000000010000000000000001"}`,
+        `{"version":1,"version":1,"id":"00000000000000010000000000000001"}`,
+    }) {
         testing.expect_value(t,registry_memory_set(&r,"bad.ui",transmute([]u8)bad),Error.None)
         broken,known:=registry_find_path(&r,"bad.ui")
         testing.expect(t,known && broken.state==.Broken)

@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "80d0443c883e68d628e47ca45695b272",
   "use": [
     "interface/hud_kit.ui"
@@ -89,7 +90,7 @@
                   "name": "panel_title",
                   "kind": "Text",
                   "style": "walk_title",
-                  "bind_text": "Gallery_Hud.title"
+                  "text": "{Gallery_Hud.title}"
                 },
                 {
                   "name": "panel_detail",
@@ -115,13 +116,13 @@
                   "name": "station_title",
                   "kind": "Text",
                   "style": "walk_title",
-                  "bind_text": "Gallery_Hud.title"
+                  "text": "{Gallery_Hud.title}"
                 },
                 {
                   "name": "station_detail",
                   "kind": "Text",
                   "style": "walk_detail",
-                  "bind_text": "Gallery_Hud.detail"
+                  "text": "{Gallery_Hud.detail}"
                 },
                 {
                   "name": "use",

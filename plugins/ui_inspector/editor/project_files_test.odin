@@ -36,7 +36,7 @@ project_destroy :: proc(p:^Project) {
 
 @(private="file")
 project_doc :: proc(t:^testing.T,p:^Project,path:string,id:base.Asset_Id,text:string,loc:=#caller_location) -> (root:^author.Ui_Json,ok:bool) {
-    source:=strings.concatenate({`{"id":"`,fmt.tprintf("%016x%016x",id[0],id[1]),`",`,text[1:]},context.temp_allocator)
+    source:=strings.concatenate({`{"version":1,"id":"`,fmt.tprintf("%016x%016x",id[0],id[1]),`",`,text[1:]},context.temp_allocator)
     root=author.ui_json_parse(source)
     if !testing.expectf(t,root!=nil,"source %s",source,loc=loc) {return}
     bytes:=author.ui_json_bytes(root)
@@ -87,9 +87,9 @@ the_check_of_interfaces_reads_again_only_what_changed_and_finds_what_the_full_ch
     if !project_init(t,&p,"check") {return}
     defer project_destroy(&p)
     for f in ([]struct{path:string,id:base.Asset_Id,text:string}{
-        {"card.ui",CARD_ID,`{"nodes":[{"name":"label","kind":"Text","bind_text":"Game.title"}]}`},
+        {"card.ui",CARD_ID,`{"nodes":[{"name":"label","kind":"Text","text":"{Game.title}"}]}`},
         {"uses.ui",USES_ID,`{"use":["card.ui"],"nodes":[{"name":"slot","kind":"card"},{"kind":"Progress","bind_value":"Game.health"}]}`},
-        {"alone.ui",ALONE_ID,`{"nodes":[{"kind":"Text","bind_text":"Game.time"}]}`},
+        {"alone.ui",ALONE_ID,`{"nodes":[{"kind":"Text","text":"{Game.time}"}]}`},
         {"quiet.ui",QUIET_ID,`{"nodes":[{"kind":"Spacer"}]}`},
     }) {if _,ok:=project_doc(t,&p,f.path,f.id,f.text);!ok {return}}
 
@@ -107,11 +107,11 @@ the_check_of_interfaces_reads_again_only_what_changed_and_finds_what_the_full_ch
 
     // The widget changes: it and what uses it are checked again, the rest keeps what it found.
     for &problem in u.problems {problem.node=MARK}
-    if _,ok:=project_doc(t,&p,"card.ui",CARD_ID,`{"nodes":[{"name":"label","kind":"Text","bind_text":"Game.name"}]}`);!ok {return}
+    if _,ok:=project_doc(t,&p,"card.ui",CARD_ID,`{"nodes":[{"name":"label","kind":"Text","text":"{Game.name}"}]}`);!ok {return}
     testing.expect(t,bind_check_changed(u,context.allocator,&p.assets,nil,false))
     for &problem in u.problems {
         testing.expectf(t,(problem.node==MARK)==(problem.asset==ALONE_ID),"%v checked again: %v",problem.asset,problem.node!=MARK)
-        if problem.asset==CARD_ID {testing.expect_value(t,serial.text_field(problem.path[:]),"Game.name")}
+        if problem.asset==CARD_ID {testing.expect_value(t,problem.fault,author.Bind_Fault.Template)}
     }
     for &problem in u.problems {
         if problem.node!=MARK {continue}
@@ -151,14 +151,14 @@ Game_World :: struct {
 @(private="file") STALE_ID :: base.Asset_Id{0x57a1e,1}
 
 // A widget whose paths only its uses know: with @, inside a List of one and in the braces of a text.
-@(private="file") PATHS_STAT :: `{"params":{"label":"name.text","value":"amount.bind_text","of":"data"},"nodes":[{"name":"stat","kind":"Box","children":[{"name":"name","kind":"Text"},{"name":"amount","kind":"Text"},{"name":"now","kind":"Text","text":"{now} now","fields":[{"name":"now","path":"@hits"}]},{"name":"bar","kind":"Progress","bind_value":"@health"},{"name":"rows","kind":"List","bind_items":"@slots","children":[{"name":"row","kind":"Text","bind_text":"label"}]}]}]}`
+@(private="file") PATHS_STAT :: `{"params":{"label":"name.text","amount":"amount.bind_value","of":"data"},"nodes":[{"name":"stat","kind":"Box","children":[{"name":"name","kind":"Text"},{"name":"amount","kind":"Number"},{"name":"now","kind":"Text","text":"{@hits} now"},{"name":"bar","kind":"Progress","bind_value":"@health"},{"name":"rows","kind":"List","bind_items":"@slots","children":[{"name":"row","kind":"Text","text":"{label}"}]}]}]}`
 @(private="file") PATHS_HUD :: `{"use":["hud/stat.ui"],"nodes":[{"name":"root","kind":"Box","children":[` +
     `{"name":"health","kind":"Progress","bind_value":"Status.health"},` +
-    `{"name":"second","kind":"Text","bind_text":"Hotbar.slots.1.count"},` +
-    `{"name":"count","kind":"Text","text":"{hits} hits","fields":[{"name":"hits","path":"Status.hits"}]},` +
-    `{"name":"slots","kind":"List","bind_items":"Hotbar.slots","children":[{"name":"slot","kind":"Text","bind_text":"label"}]},` +
+    `{"name":"second","kind":"Text","text":"{Hotbar.slots.1.count}"},` +
+    `{"name":"count","kind":"Text","text":"{Status.hits} hits"},` +
+    `{"name":"slots","kind":"List","bind_items":"Hotbar.slots","children":[{"name":"slot","kind":"Text","text":"{label}"}]},` +
     `{"name":"enemies","kind":"List","bind_items":"Enemy","children":[{"name":"enemy","kind":"Progress","bind_value":"health"}]},` +
-    `{"name":"hits","kind":"stat","label":"Hits","value":"Status.hits","of":"Status"}]}]}`
+    `{"name":"hits","kind":"stat","label":"Hits","amount":"Status.hits","of":"Status"}]}]}`
 // Written before the game lost a field: one path of it resolves no more.
 @(private="file") PATHS_STALE :: `{"styles":{"plain":{"size":12}},"nodes":[{"name":"root","kind":"Box","children":[{"name":"old","kind":"Progress","bind_value":"Status.fuel"},{"name":"fresh","kind":"Text","style":"plain"}]}]}`
 
@@ -200,8 +200,8 @@ a_write_refuses_the_paths_the_game_lacks_and_changes_nothing :: proc(t:^testing.
     if !testing.expect(t,hud_before!="") {return}
 
     refused:=[?]struct{asset,node,document:string,says:[]string}{
-        {"hud/hud.ui","",paths_hud(`{"name":"input","kind":"Field","bind_text":"Status.hits"}`),
-            {"'input'","bind_text 'Status.hits'","writable text buffer"}},
+        {"hud/hud.ui","",paths_hud(`{"name":"input","kind":"Field","bind_value":"Status.hits"}`),
+            {"'input'","bind_value 'Status.hits'","writable text buffer"}},
         {"hud/hud.ui","",paths_hud(`{"name":"volume","kind":"Slider","bind_value":"Status.message"}`),
             {"'volume'","bind_value 'Status.message'","integer or float"}},
         {"hud/hud.ui","",paths_hud(`{"name":"health","kind":"Progress","bind_value":"Statuz.health"}`),
@@ -210,16 +210,16 @@ a_write_refuses_the_paths_the_game_lacks_and_changes_nothing :: proc(t:^testing.
             {"nodes[0].children[0] 'health'","bind_value 'Status.helth'","no field 'helth'","health, hits, message"}},
         {"hud/hud.ui","",paths_hud(`{"name":"health","kind":"Progress","bind_value":"Status.message"}`),
             {"'health'","bind_value 'Status.message'","takes a number"}},
-        {"hud/hud.ui","",paths_hud(`{"name":"second","kind":"Text","bind_text":"Hotbar.slots.3.count"}`),
-            {"'second'","bind_text 'Hotbar.slots.3.count'","3 elements"}},
-        {"hud/hud.ui","",paths_hud(`{"name":"slots","kind":"List","bind_items":"Hotbar.slots","children":[{"name":"slot","kind":"Text","bind_text":"nmae"}]}`),
-            {"nodes[0].children[0].children[0] 'slot'","bind_text 'nmae'","no field 'nmae'","label, count"}},
+        {"hud/hud.ui","",paths_hud(`{"name":"second","kind":"Text","text":"{Hotbar.slots.3.count}"}`),
+            {"'second'","{Hotbar.slots.3.count}","3 elements"}},
+        {"hud/hud.ui","",paths_hud(`{"name":"slots","kind":"List","bind_items":"Hotbar.slots","children":[{"name":"slot","kind":"Text","text":"{nmae}"}]}`),
+            {"nodes[0].children[0].children[0] 'slot'","{nmae}","no field 'nmae'","label, count"}},
         {"hud/hud.ui","",paths_hud(`{"name":"enemies","kind":"List","bind_items":"Enemy","children":[{"name":"enemy","kind":"Progress","bind_value":"helth"}]}`),
             {"'enemy'","bind_value 'helth'","no field 'helth'","label, health"}},
-        {"hud/hud.ui","",paths_hud(`{"name":"count","kind":"Text","text":"{hits} of {most}","fields":[{"name":"hits","path":"Status.hitz"}]}`),
-            {"'count'","{hits} 'Status.hitz'","no field 'hitz'","{most} has no path"}},
-        {"hud/hud.ui","",paths_hud(`{"name":"hits","kind":"stat","label":"Hits","value":"Status.hitz"}`),
-            {"nodes[0].children[0] 'hits'","value gives","'amount'","'Status.hitz'","no field 'hitz'"}},
+        {"hud/hud.ui","",paths_hud(`{"name":"count","kind":"Text","text":"{Status.hitz} of {most}"}`),
+            {"'count'","{Status.hitz}","no field 'hitz'","{most}"}},
+        {"hud/hud.ui","",paths_hud(`{"name":"hits","kind":"stat","label":"Hits","amount":"Status.hitz"}`),
+            {"nodes[0].children[0] 'hits'","amount gives","'amount'","'Status.hitz'","no field 'hitz'"}},
         {"hud/hud.ui","",paths_hud(`{"name":"hits","kind":"stat","of":"Statuz"}`),
             {"'hits'","of gives","'Statuz.","no component or storage 'Statuz'"}},
         {"hud/hud.ui","health",`{"nodes":[{"name":"health","kind":"Progress","bind_value":"Status.helth"}]}`,
@@ -229,7 +229,7 @@ a_write_refuses_the_paths_the_game_lacks_and_changes_nothing :: proc(t:^testing.
         // A document that reads and a tree that does not load: a use holds a node and its widget has no slot.
         {"hud/held.ui","",paths_hud(`{"name":"hits","kind":"stat","children":[{"name":"inside","kind":"Text"}]}`),
             {"would not load","Nothing changed"}},
-        {"hud/hud.ui","",paths_hud(`{"name":"slots","kind":"List","bind_items":"Hotbar.slots","children":[{"name":"slot","kind":"Text","bind_text":"label"},{"name":"count","kind":"Text","bind_text":"count"}]}`),
+        {"hud/hud.ui","",paths_hud(`{"name":"slots","kind":"List","bind_items":"Hotbar.slots","children":[{"name":"slot","kind":"Text","text":"{label}"},{"name":"count","kind":"Text","text":"{count}"}]}`),
             {"nodes[0].children[0].children[","a List holds one node","put a Box there"}},
     }
     for c in refused {
@@ -250,11 +250,11 @@ a_write_refuses_the_paths_the_game_lacks_and_changes_nothing :: proc(t:^testing.
     taken:=[?]struct{asset,node,document:string}{
         {"hud/hud.ui","",PATHS_HUD},
         {"hud/stat.ui","",PATHS_STAT},
-        {"hud/stale.ui","fresh",`{"nodes":[{"name":"fresh","kind":"Text","bind_text":"Status.message"}]}`},
+        {"hud/stale.ui","fresh",`{"nodes":[{"name":"fresh","kind":"Text","text":"{Status.message}"}]}`},
         {"hud/stale.ui","",`{"styles":{"plain":{"size":14}}}`},
         // The node a List holds becomes another, which may hold the one it held.
-        {"hud/hud.ui","slots",`{"nodes":[{"name":"slots","kind":"List","bind_items":"Hotbar.slots","children":[{"name":"cell","kind":"Box","children":[{"name":"slot","kind":"Text","bind_text":"label"}]}]}]}`},
-        {"hud/hud.ui","enemies",`{"nodes":[{"name":"enemies","kind":"List","bind_items":"Enemy","children":[{"name":"foe","kind":"Text","bind_text":"label"}]}]}`},
+        {"hud/hud.ui","slots",`{"nodes":[{"name":"slots","kind":"List","bind_items":"Hotbar.slots","children":[{"name":"cell","kind":"Box","children":[{"name":"slot","kind":"Text","text":"{label}"}]}]}]}`},
+        {"hud/hud.ui","enemies",`{"nodes":[{"name":"enemies","kind":"List","bind_items":"Enemy","children":[{"name":"foe","kind":"Text","text":"{label}"}]}]}`},
     }
     for c in taken {
         message,written:=write(&s,c.asset,c.node,c.document)

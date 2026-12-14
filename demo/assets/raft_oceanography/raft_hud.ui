@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "c7c5c63d3fb770fb6b474cbfe93ab136",
   "use": [
     "interface/hud_kit.ui"
@@ -62,13 +63,7 @@
               "kind": "Text",
               "key": "oxygen_oxygen_s",
               "style": "hud_air",
-              "bind_variant": "Raft_Hud.air",
-              "fields": [
-                {
-                  "name": "oxygen",
-                  "path": "Raft_Hud.oxygen"
-                }
-              ]
+              "bind_variant": "Raft_Hud.air"
             },
             {
               "name": "breath",
@@ -84,12 +79,6 @@
               "key": "drowned_drowned_one_time_other_times",
               "style": "hud_note",
               "bind_visible": "Raft_Hud.drowned_once",
-              "fields": [
-                {
-                  "name": "drowned",
-                  "path": "Raft_Hud.drowned"
-                }
-              ],
               "flags": [
                 "Collapsed"
               ]

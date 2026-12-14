@@ -21,7 +21,7 @@ The two operations succeed or fail together.
     {"name":"audio_panel","kind":"panel","heading":"Audio","width":420,"children":[
       {"name":"audio_back","kind":"button","text":"BACK","back":true}]}]}},
   {"node":"pause","before":"pause_quit","insert":{
-    "name":"pause_audio","kind":"button","text":"AUDIO","navigate":"Audio"}}
+    "name":"pause_audio","kind":"button","text":"AUDIO","set":{"$page":"Audio"}}}
 ]
 ```
 
@@ -34,17 +34,13 @@ mirai ui check
 In an open editor, `mirai rpc ui.patch asset=menu/shell.ui patch=@audio.json` applies the same
 edit as one undo step.
 
-A local `Switcher` starts on the direct child named by `initial`. A button with `navigate` opens
-another child of the nearest local switcher. A button with `back`, Escape or gamepad Cancel
-returns to the previous page and restores focus to the button that opened it. At the first page
-the screen handles Cancel. Choose one source for the current page, `initial` or `bind_value`.
+The template declares `"state": {"page": "PauseHome"}`. Its `Switcher` reads `"bind_value": "$page"`
+and shows the direct child with that name. A button with `back`, Escape or gamepad Cancel restores
+the previous value and focus. At the first page the screen handles Cancel.
+See [page history](expressions.md#page-history).
 
-Bind the switcher to `$page` and use `"set": {"$page": "Audio"}` to share the page with other
-controls. Back restores the previous value. See the [example](expressions.md#page-history).
-
-A game transition can bind a button to a storage field. For example, the Play button writes
-`"choice":"Playing"` to `"bind_value":"Shell.page"`. The editor checks that member against
-`Shell_Page`. The game still decides when to pause, restart a scene or exit.
+The Play button uses `"set":{"Shell.page":"Playing"}`. The editor checks that member against
+`Shell_Page`. The game decides when to pause, restart a scene or exit.
 
 ## Add an option
 

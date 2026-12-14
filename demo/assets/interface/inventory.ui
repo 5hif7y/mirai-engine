@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "8a548d8ca3efec47518791cc06264aab",
   "styles": {},
   "animations": {},
@@ -94,12 +95,6 @@
                 "size": 15,
                 "color": "#c8d2e6"
               },
-              "fields": [
-                {
-                  "name": "item",
-                  "path": "t(Interface_Demo.equipped.item.title)"
-                }
-              ],
               "width": 220
             }
           ]
@@ -174,12 +169,6 @@
                     },
                     "text_x": "end"
                   },
-                  "fields": [
-                    {
-                      "name": "count",
-                      "path": "count"
-                    }
-                  ],
                   "float": {
                     "to": "Parent",
                     "anchor": "Bottom_Right",
@@ -242,11 +231,13 @@
                   "fill": "#78a0ff"
                 }
               },
-              "choice": "Closed",
-              "bind_value": "Interface_Panels.page",
               "action": "inventory",
               "width": 110,
-              "height": 34
+              "height": 34,
+              "set": {
+                "Interface_Panels.page": "Closed"
+              },
+              "bind_selected": "Interface_Panels.page == Closed"
             },
             {
               "name": "actions",

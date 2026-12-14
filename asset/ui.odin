@@ -28,11 +28,9 @@ import uf "mirai:std/ui_format"
 //
 // The rows are the records of ui.Tree_Data: the ui package declares and
 // loads them, and this one stores them as it does any typed table. What the
-// structure of both is judged by is in std/ui_format. A program
-// that links both reads and writes the file: uitree.document and
-// uitree.view.
+// structure of both is judged by is in std/ui_format. Only cook/uitree writes these tables.
 
-UI_VERSION :: 22
+UI_VERSION :: 23
 
 UI_TABLE_STATES :: "states"
 UI_TABLE_SETS :: "sets"
@@ -66,10 +64,10 @@ UI_TABLE_TEXT :: "text"
     set_first,set_count:u32,back:bool,drop_mode:u8,
     kind:u8,parent:i32,style,image,anims,component:u16,component_fields:u32,
     name:[64]u8 `mirai:"text"`,layout:Ui_Layout_Links,flags:u16,
-    text,choice_name,initial,navigate,tag,accepts,ghost,draw,variant,data,action:uf.Tree_String,
-    bind_text,bind_format,bind_value,bind_visible,bind_selected,bind_disabled:uf.Tree_String,
+    text,value,tag,accepts,ghost,draw,variant,data,action:uf.Tree_String,
+    bind_value,bind_visible,bind_selected,bind_disabled:uf.Tree_String,
     bind_items,bind_key,bind_image,bind_tint,bind_variant:uf.Tree_String,
-    nav:[4]uf.Tree_String,fields:[4]uf.Tree_Text_Field,
+    nav:[4]uf.Tree_String,
 }
 @(private="file") Ui_Component_Links :: struct {name:[64]u8 `mirai:"text"`,widget:base.Asset_Id}
 @(private="file") Ui_Override_Links :: struct {instance:u32,node:[64]u8 `mirai:"text"`,fields:u32,values:Ui_Node_Links}

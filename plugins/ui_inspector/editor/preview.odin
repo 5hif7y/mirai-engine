@@ -147,16 +147,11 @@ preview_node :: proc(n:^ui.Tree_Node,texts:[]u8,shown:^[dynamic]u8,sampled:bool,
         text=base.text(said,text,"") or_else text
         n.flags-={.Localized}
     }
-    if fmt_text:=ui.tree_string(texts,n.bind_format);fmt_text!="" {
-        n.text=ui.tree_string_add(shown,preview_text(fmt_text))
-    } else if field:=ui.tree_string(texts,n.bind_text);field!="" {
-        n.text=ui.tree_string_add(shown,strings.concatenate({"{{",preview_last(field),"}}"},context.temp_allocator))
-    } else {n.text=ui.tree_string_add(shown,preview_text(text))}
+    n.text=ui.tree_string_add(shown,preview_text(text))
     if n.kind==.List && n.count==0 && ui.tree_string(texts,n.bind_items)!="" {n.count=3}
-    n.set_first,n.set_count=0,0
-    n.bind_text,n.bind_format,n.bind_value,n.bind_visible,n.bind_selected,n.bind_disabled={},{},{},{},{},{}
+    n.set_first,n.set_count,n.back=0,0,false
+    n.value,n.bind_value,n.bind_visible,n.bind_selected,n.bind_disabled={},{},{},{},{}
     n.bind_items,n.bind_key,n.bind_image,n.bind_tint,n.bind_variant={},{},{},{},{}
-    for &f in n.fields {f.path={}}
 }
 
 // A path shows as its last name: Player_Stats.health as health.
@@ -908,7 +903,7 @@ gesture_store :: proc(u:^Ui_Inspector) -> bool {
 @(private)
 inline_begin :: proc(s:^editor.Session,u:^Ui_Inspector) {
     n:=selected_node(u)
-    if n==nil || n.kind!=.Text && n.kind!=.Button && n.kind!=.Rich_Text || ui.tree_string(u.data.text,n.bind_text)!="" {return}
+    if n==nil || n.kind!=.Text && n.kind!=.Button && n.kind!=.Rich_Text {return}
     source:=texts_languages(s,u)[0]
     shown:=serial.text_field(u.stage.language[:])
     if shown=="" {shown=source}

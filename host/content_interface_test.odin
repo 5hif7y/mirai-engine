@@ -3,7 +3,7 @@ package host
 import "core:fmt"
 import "core:testing"
 import "mirai:asset"
-import "mirai:host/uitree"
+import "mirai:std/serial"
 import "mirai:core"
 import "mirai:std/base"
 import "mirai:ui"
@@ -49,16 +49,9 @@ interface_fixture :: proc(t:^testing.T,f:^Interface_Fixture,name:string) -> bool
     asset.text_set(images[1].key[:],"Space")
     testing.expect_value(t,asset.prompts_save(fmt.tprintf("%s/pad.prompts",f.root),&types,{id=PROMPTS_ID,images=images[:]}),asset.Error.None) or_return
 
-    nodes:=[2]ui.Tree_Node{{kind=.Box,parent=-1},{kind=.Text,parent=0,style=1}}
-    text:=transmute([]u8)string("Жα")
-    nodes[1].text={0,u32(len(text))}
-    styles:=[2]ui.Node_Style{{},{text={font=ui.FONT_TREE,size=20}}}
-    fonts:=[1]ui.Tree_Font{{font=FONT_ID}}
-    doc:asset.Document
-    testing.expect_value(t,uitree.document(&doc,&types,UI_ID,{nodes=nodes[:],styles=styles[:],fonts=fonts[:],text=text}),asset.Error.None) or_return
-    error:=asset.document_save(&doc,fmt.tprintf("%s/menu.ui",f.root))
-    asset.document_destroy(&doc)
-    testing.expect_value(t,error,asset.Error.None) or_return
+    menu :: `{"version":1,"id":"00000000000000410000000000000001","nodes":[
+        {"kind":"Box","children":[{"kind":"Text","text":"Жα","look":{"font":"face.font","size":20}}]}]}`
+    testing.expect(t,serial.file_write_atomic(fmt.tprintf("%s/menu.ui",f.root),transmute([]u8)string(menu))==.None) or_return
 
     testing.expect(t,assets_init(&f.assets,{root=f.root,capacity=8})) or_return
     assets_scan(&f.assets)

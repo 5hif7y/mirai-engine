@@ -146,6 +146,7 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
         case .Text: value=strings.clone(serial.text_field(v.text[:]),context.temp_allocator)
         case .Bool: value=fmt.tprint(v.on)
         case .Number: value=fmt.tprint(v.number)
+        case .Vector: continue
         }
         append(&locals,Tree_Local_Value{fmt.tprintf("$%s",serial.text_field(decl.path[:])),value})
     }
@@ -161,16 +162,11 @@ inspect_bindings :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,values:
     parts:=inst.parts[template.first:][:template.count]
     labels:=BIND_NAMES
     for ref,key in node.binds {
-        if ref.length==0 && !(key==.Format && template.template) {continue}
+        if ref.length==0 {continue}
         expr:=tree_binding(tree,node,key)
         value:string
         field:Bound
         switch key {
-        case .Text:
-            field=p.text
-            if !field.bound {
-                for &part in parts {if part.default_path {field=part.bound;break}}
-            }
         case .Value:
             if node.kind==.View {value=fmt.tprintf("%x",u64(bound_entity(values,p.value)))}
             else if node.kind==.Color_Picker {value=fmt.tprint(bound_color(values,p.value))}
@@ -196,15 +192,15 @@ inspect_bindings :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,values:
                 first:=rawptr(uintptr(values)+uintptr(items.offset))
                 value=inspect_scalar(inst,first,items.key,0)
             }
-        case .Format:
-            if expr=="" {expr=inst.texts[index]}
-            b:=strings.builder_make(context.temp_allocator)
-            template_write(&b,inst,values,copy,parts,language)
-            value=strings.to_string(b)
         }
         if field.bound {value=inspect_scalar(inst,values,field,copy)}
-        if .Password in node.flags && key==.Text {value="[masked]"}
+        if .Password in node.flags && key==.Value {value="[masked]"}
         append(&out,Tree_Binding_Value{labels[key],expr,value})
+    }
+    if template.template {
+        b:=strings.builder_make(context.temp_allocator)
+        template_write(&b,inst,values,copy,parts,language)
+        append(&out,Tree_Binding_Value{"text",inst.texts[index],strings.to_string(b)})
     }
     return out[:]
 }

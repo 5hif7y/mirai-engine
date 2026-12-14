@@ -144,15 +144,15 @@ a_path_the_game_lacks_is_refused_with_no_editor_as_ui_write_refuses_it :: proc(t
     serial.writer_init(&out,0,context.temp_allocator)
     if problem:=ui_read(&p,"hud/hud.ui",&out);!testing.expect(t,problem=="",problem) {return}
     document:=string(serial.writer_bytes(&out))
-    if !testing.expect(t,strings.contains(document,`"Status.message"`),"the hud binds the message of Status") {return}
+    if !testing.expect(t,strings.contains(document,`"{Status.message}"`),"the hud binds the message of Status") {return}
     before:=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
     // The same document names a field the game has: written. One it lacks: refused, as ui.write says it.
     _,fine:=ui_write(&p,"hud/hud.ui",document)
     testing.expect(t,fine=="",fine)
     before=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
-    wrong,_:=strings.replace_all(document,`"Status.message"`,`"Status.mesage"`,context.temp_allocator)
+    wrong,_:=strings.replace_all(document,`"{Status.message}"`,`"{Status.mesage}"`,context.temp_allocator)
     _,problem:=ui_write(&p,"hud/hud.ui",wrong)
-    testing.expect(t,strings.contains(problem,"bind_text 'Status.mesage': Game_Status has no field 'mesage'; it has health, hits, message"),problem)
+    testing.expect(t,strings.contains(problem,"{Status.mesage}: Game_Status has no field 'mesage'; it has health, hits, message"),problem)
     testing.expect(t,strings.contains(problem,"Nothing changed. Use ui.paths"),problem)
     testing.expect(t,slice.equal(file_bytes(&p,"hud/hud.ui"),before),"a refused document leaves the file as it was")
 }
@@ -834,7 +834,7 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     added,problem:=ui_write(&p,shell,`[
         {"node":"Pause","insert":{"kind":"Box","name":"Sound","tracks":[120,"grow"],"row_tracks":[32,"grow"],"children":[
             {"name":"return","kind":"Button","back":true,"row_span":2}]}},
-        {"node":"pause","insert":{"name":"audio","kind":"button","navigate":"Sound","text":"Sound"}},
+        {"node":"pause","insert":{"name":"audio","kind":"button","set":{"$page":"Sound"},"text":"Sound"}},
         {"node":"audio","move":"pause","before":"pause_quit"},
         {"node":"audio","set":{"text":"Audio"}},
         {"node":"Sound","set":{"padding":8}},
@@ -846,17 +846,17 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     serial.writer_init(&out,0,context.temp_allocator)
     testing.expect_value(t,ui_read(&p,shell,&out,"audio"),"")
     doc:=string(serial.writer_bytes(&out))
-    testing.expectf(t,strings.contains(doc,`"navigate":"Audio"`) && !strings.contains(doc,"pause_quit"),"%s",doc)
+    testing.expectf(t,strings.contains(doc,`"$page":"Audio"`) && !strings.contains(doc,"pause_quit"),"%s",doc)
     serial.writer_reset(&out)
     testing.expect_value(t,ui_read(&p,shell,&out,"Audio"),"")
     testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"tracks":[120,"grow"]`))
     for part in ([?]string{`"row_tracks":[32,"grow"]`,`"row_span":2`,`"name":"return"`}) {
         testing.expectf(t,strings.contains(string(serial.writer_bytes(&out)),part),"%s",string(serial.writer_bytes(&out)))
     }
-    matches,why:=asset_search(p.assets,"Audio","ui","navigate")
+    matches,why:=asset_search(p.assets,"Audio","ui","$page")
     testing.expect(t,why=="",why)
     testing.expect(t,len(matches.matches)==1 && matches.matches[0].node=="audio" && !matches.truncated)
-    skipped,skip_error:=asset_search(p.assets,"Audio","ui","navigate",1)
+    skipped,skip_error:=asset_search(p.assets,"Audio","ui","$page",1)
     testing.expect(t,skip_error=="" && len(skipped.matches)==0 && skipped.next_offset==0)
     before:=slice.clone(file_bytes(&p,shell),context.temp_allocator)
     for patch in ([?]string{
@@ -865,7 +865,7 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
         `{"node":"Audio","rename":"PauseHome"}`,
         `{"node":"audio","set":{"children":[]}}`,
         `{"node":"audio","set":{"back":true}}`,
-        `{"node":"audio","set":{"choice_name":"hidden"}}`,
+        `{"node":"audio","set":{"nonexistent":"hidden"}}`,
     }) {
         _,bad:=ui_write(&p,shell,patch,patch=true)
         testing.expectf(t,bad!="" && slice.equal(before,file_bytes(&p,shell)),"refuse %s, got %s",patch,bad)

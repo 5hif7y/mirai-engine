@@ -107,11 +107,11 @@ templates_format_nested_fields_and_keep_the_text_while_values_do_not_change :: p
     defer test_game_destroy(&s)
     style,_:=tree_style(&s.tree,{text={size=12,color={255,255,255,255}}})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="hud",layout={direction=.Column}})
-    tree_node(&s.tree,root,{kind=.Text,name="health",style=style,text="HP {health:0}/{most} {{ok}}",fields={{"health","Test.stats.health"},{"most","Test.stats.most"},{},{}}})
-    tree_node(&s.tree,root,{kind=.Text,name="ratio",style=style,text="{ratio:%1} {time:mm:ss} {level:+}",fields={{"ratio","Test.ratio"},{"time","Test.stats.seconds"},{"level","Test.level"},{}}})
-    tree_node(&s.tree,root,{kind=.Text,name="label",style=style,text="hud.health",fields={{"health","Test.stats.health"},{},{},{}},flags={.Localized}})
-    test_game_text(&s,"hud.health","Vida {health:0}")
-    tree_node(&s.tree,root,{kind=.Text,name="name",style=style,bind_text="Test.name"})
+    tree_node(&s.tree,root,{kind=.Text,name="health",style=style,text="HP {Test.stats.health:0}/{Test.stats.most} {{ok}}"})
+    tree_node(&s.tree,root,{kind=.Text,name="ratio",style=style,text="{Test.ratio:%1} {Test.stats.seconds:mm:ss} {Test.level:+}"})
+    tree_node(&s.tree,root,{kind=.Text,name="label",style=style,text="hud.health",flags={.Localized}})
+    test_game_text(&s,"hud.health","Vida {Test.stats.health:0}")
+    tree_node(&s.tree,root,{kind=.Text,name="name",style=style,text="{Test.name}"})
     testing.expect(t,test_game_instance(&s))
     s.values.stats={health=72.6,most=100,seconds=125}
     s.values.ratio,s.values.level=0.4567,3
@@ -133,7 +133,7 @@ templates_format_nested_fields_and_keep_the_text_while_values_do_not_change :: p
     testing.expect(t,test_paint(&ctx,"HP 10/100 {ok}")!=nil)
     // A field the type does not have makes no instance, and neither does a name without its field.
     other:Tree_Instance
-    tree_node(&s.tree,root,{kind=.Text,name="bad",text="{mana}",fields={{"mana","Test.stats.mana"},{},{},{}}})
+    tree_node(&s.tree,root,{kind=.Text,name="bad",text="{Test.stats.mana}"})
     testing.expect(t,!tree_instance_init(&other,&s.tree,&s.host.host))
     testing.expect(t,other.failure.node==5 && other.failure.template)
 }
@@ -341,8 +341,8 @@ controls_write_their_bound_values_and_report_them :: proc(t:^testing.T) {
     tree_node(&s.tree,root,{kind=.Slider,name="volume",style=style,bind_value="Test.volume",range={0,1,0.25},layout={width=fixed(112),height=fixed(20)}})
     tree_node(&s.tree,root,{kind=.Selector,name="quality",style=style,bind_value="Test.level",text="menu.quality",flags={.Localized},layout={width=fixed(160),height=fixed(24)}})
     test_game_text(&s,"menu.quality","Baja|Media|Alta")
-    tree_node(&s.tree,root,{kind=.Radio,name="red",style=style,bind_value="Test.team",choice=1})
-    tree_node(&s.tree,root,{kind=.Radio,name="blue",style=style,bind_value="Test.team",choice=2})
+    tree_node(&s.tree,root,{kind=.Radio,name="red",style=style,bind_value="Test.team",value="1"})
+    tree_node(&s.tree,root,{kind=.Radio,name="blue",style=style,bind_value="Test.team",value="2"})
     testing.expect(t,test_game_instance(&s))
     ctx:Context
     test_game_context(t,&ctx,&s,font=true)
@@ -383,7 +383,7 @@ a_field_reports_what_it_holds_when_enter_submits_it :: proc(t:^testing.T) {
     s:Test_Game
     test_game_init(t,&s)
     defer test_game_destroy(&s)
-    tree_node(&s.tree,-1,{kind=.Field,name="nick",bind_text="Test.nick",layout={width=fixed(120),height=fixed(24)}})
+    tree_node(&s.tree,-1,{kind=.Field,name="nick",bind_value="Test.nick",layout={width=fixed(120),height=fixed(24)}})
     testing.expect(t,test_game_instance(&s))
     ctx:Context
     test_game_context(t,&ctx,&s,font=true)
@@ -401,7 +401,7 @@ a_field_reports_what_it_holds_when_enter_submits_it :: proc(t:^testing.T) {
     event,count:=test_game_events(&s,.Submitted,"nick")
     testing.expect_value(t,count,1)
     testing.expect_value(t,strings.string_from_null_terminated_ptr(&event.text[0],len(event.text)),"Zed")
-    testing.expect_value(t,bound_bytes(raw_data(s.instance.values),s.instance.bounds[0].text),"Zed")
+    testing.expect_value(t,bound_bytes(raw_data(s.instance.values),s.instance.bounds[0].value),"Zed")
 }
 
 @(test)
@@ -935,7 +935,7 @@ a_value_changes_the_interface_only_when_what_it_shows_changes :: proc(t:^testing
     defer test_game_destroy(&s)
     style,_:=tree_style(&s.tree,{text={size=12,color={255,255,255,255}}})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="hud",layout={direction=.Column}})
-    tree_node(&s.tree,root,{kind=.Text,name="time",style=style,text="{time:1} s",fields={{"time","Test.stats.seconds"},{},{},{}}})
+    tree_node(&s.tree,root,{kind=.Text,name="time",style=style,text="{Test.stats.seconds:1} s"})
     tree_node(&s.tree,root,{kind=.Progress,name="bar",style=style,bind_value="Test.ratio",layout={width=fixed(100),height=fixed(8)}})
     testing.expect(t,test_game_instance(&s))
     s.values.stats.seconds,s.values.ratio=1,0.5
@@ -1109,7 +1109,7 @@ visibility_selected_and_disabled_predicates_compare_values :: proc(t:^testing.T)
 }
 
 @(test)
-bind_format_interpolates_fields_and_formats_bind_text :: proc(t:^testing.T) {
+text_interpolates_fields_and_formats_bind_value :: proc(t:^testing.T) {
     Stats :: struct {
         lives:i32,
         score:i32,
@@ -1122,9 +1122,9 @@ bind_format_interpolates_fields_and_formats_bind_text :: proc(t:^testing.T) {
     tree:Widget_Tree;testing.expect(t,tree_init(&tree));defer tree_destroy(&tree)
     style,_:=tree_style(&tree,{text={size=12,color=WHITE}})
     root:=tree_node(&tree,-1,{kind=.Box,name="root",layout={direction=.Column}})
-    tree_node(&tree,root,{kind=.Text,name="multi",style=style,bind_format="{Test.lives:0}/{Test.score:#,##0}"})
-    tree_node(&tree,root,{kind=.Text,name="pct",style=style,bind_text="Test.ratio",bind_format="{:%0}"})
-    tree_node(&tree,root,{kind=.Text,name="pad",style=style,bind_text="Test.secs",bind_format="{:00}"})
+    tree_node(&tree,root,{kind=.Text,name="multi",style=style,text="{Test.lives:0}/{Test.score:#,##0}"})
+    tree_node(&tree,root,{kind=.Text,name="pct",style=style,text="{Test.ratio:%0}"})
+    tree_node(&tree,root,{kind=.Text,name="pad",style=style,text="{Test.secs:00}"})
 
     state:=Stats{lives=3,score=12500,ratio=0.75,secs=7}
     host:Test_Host
@@ -1141,21 +1141,21 @@ bind_format_interpolates_fields_and_formats_bind_text :: proc(t:^testing.T) {
     }
     input:=test_input()
     test_frame(&ctx,&input,build,&run)
-    testing.expect(t,test_paint(&ctx,"3/12,500")!=nil,"multi-field bind_format")
-    testing.expect(t,test_paint(&ctx,"75%")!=nil,"bind_text + bind_format percent")
-    testing.expect(t,test_paint(&ctx,"07")!=nil,"bind_text + bind_format zero pad")
+    testing.expect(t,test_paint(&ctx,"3/12,500")!=nil,"multi-field text")
+    testing.expect(t,test_paint(&ctx,"75%")!=nil,"bind_value + text percent")
+    testing.expect(t,test_paint(&ctx,"07")!=nil,"bind_value + text zero pad")
 
     // Updating source fields refreshes formatted text on the next frame.
     state.lives=1;state.score=500;state.ratio=0.5;state.secs=42
     test_frame(&ctx,&input,build,&run)
-    testing.expect(t,test_paint(&ctx,"1/500")!=nil,"refreshed multi-field bind_format")
+    testing.expect(t,test_paint(&ctx,"1/500")!=nil,"refreshed multi-field text")
     testing.expect(t,test_paint(&ctx,"50%")!=nil,"refreshed percent")
     testing.expect(t,test_paint(&ctx,"42")!=nil,"refreshed zero pad")
 
-    // Unknown path inside bind_format is rejected at bind time.
+    // Unknown path inside text is rejected at bind time.
     bad_tree:Widget_Tree;testing.expect(t,tree_init(&bad_tree));defer tree_destroy(&bad_tree)
     broot:=tree_node(&bad_tree,-1,{kind=.Box,name="root"})
-    tree_node(&bad_tree,broot,{kind=.Text,name="bad",bind_format="{Test.nope:0}"})
+    tree_node(&bad_tree,broot,{kind=.Text,name="bad",text="{Test.nope:0}"})
     bad_inst:Tree_Instance
     testing.expect(t,!tree_instance_init(&bad_inst,&bad_tree,test_host(&host,&schema,type,&state)))
     tree_instance_destroy(&bad_inst)
@@ -1186,13 +1186,13 @@ list_binds_over_fixed_arrays_and_slices :: proc(t:^testing.T) {
     tree_node(&tree,l_states,{kind=.Text,name="ready",style=style,text="RDY",bind_visible=". == Ready",flags={.Collapsed}})
 
     l_labels:=tree_node(&tree,root,{kind=.List,name="labels",bind_items="Test.labels",layout={direction=.Row}})
-    tree_node(&tree,l_labels,{kind=.Text,name="lbl",style=style,bind_text="."})
+    tree_node(&tree,l_labels,{kind=.Text,name="lbl",style=style,text="{.}"})
 
     l_enum:=tree_node(&tree,root,{kind=.List,name="by_state",bind_items="Test.by_state",layout={direction=.Row}})
-    tree_node(&tree,l_enum,{kind=.Text,name="val",style=style,bind_text=".",bind_format="{:0}"})
+    tree_node(&tree,l_enum,{kind=.Text,name="val",style=style,text="{.:0}"})
 
     l_dyn:=tree_node(&tree,root,{kind=.List,name="dyn",bind_items="Test.dyn",count=4,layout={direction=.Row}})
-    dval:=tree_node(&tree,l_dyn,{kind=.Text,name="dval",style=style,bind_text=".",bind_format="D{:0}",
+    dval:=tree_node(&tree,l_dyn,{kind=.Text,name="dval",style=style,text="D{.:0}",
         flags={.Draggable,.Drop},drop_mode=.Reorder})
 
     kit:=Kit{

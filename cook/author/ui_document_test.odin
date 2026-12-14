@@ -24,7 +24,7 @@ sample_texts :: proc() -> Texts {
 SAMPLE :: `{"styles":{"card":{"fill":"#14141e","radius":8,"hover":{"fill":"#28283c"}}},
 "animations":{"pop":{"opacity":[0,1]}},
 "nodes":[{"kind":"Box","name":"hud","style":"card","float":{"to":"Safe"},"children":[
-{"name":"title","kind":"Text","key":"hud.trips","look":{"size":18},"bind_text":"trips"},
+{"name":"title","kind":"Text","key":"hud.trips","look":{"size":18}},
 {"name":"bar","kind":"Box","children":[{"name":"fuel","kind":"Progress","bind_value":"fuel"},
 {"kind":"Text","key":"fuel"}]}]},{"name":"menu","kind":"Button","text":"Menu","events":{"shown":"pop"}}]}`
 
@@ -339,9 +339,9 @@ document_rejects_duplicate_names_and_incompatible_bindings :: proc(t:^testing.T)
             valid=false,
         },
         {
-            name="Field with bind_value rejected",
-            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"f","kind":"Field","bind_value":"S.name"}]}]}`,
-            want_substr="bind_text",
+            name="Button with bind_value rejected",
+            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"f","kind":"Button","bind_value":"S.name"}]}]}`,
+            want_substr="bind_value",
             valid=false,
         },
         {
@@ -350,8 +350,8 @@ document_rejects_duplicate_names_and_incompatible_bindings :: proc(t:^testing.T)
             valid=true,
         },
         {
-            name="bind_format round-trips cleanly",
-            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"hud","kind":"Text","bind_format":"{S.hp:0}/{S.max:0}"}]}]}`,
+            name="text round-trips cleanly",
+            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"hud","kind":"Text","text":"{S.hp:0}/{S.max:0}"}]}]}`,
             valid=true,
         },
     }
@@ -366,8 +366,8 @@ document_rejects_duplicate_names_and_incompatible_bindings :: proc(t:^testing.T)
         if c.name=="Image inline look defaults fill to opaque white" && ok {
             testing.expect_value(t,r.styles[r.nodes[1].style].fill,ui.WHITE)
         }
-        if c.name=="bind_format round-trips cleanly" && ok {
-            testing.expect(t,strings.contains(compact(r.bytes),`"bind_format":"{S.hp:0}/{S.max:0}"`))
+        if c.name=="text round-trips cleanly" && ok {
+            testing.expect(t,strings.contains(compact(r.bytes),`"text":"{S.hp:0}/{S.max:0}"`))
         }
     }
 }

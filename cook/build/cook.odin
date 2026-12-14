@@ -13,6 +13,7 @@ import "core:time"
 import "mirai:std/compressor/data"
 import "mirai:asset"
 import "mirai:host/uitree"
+import ui_cook "mirai:cook/uitree"
 import "mirai:cook/cache"
 import "mirai:cook/far"
 import anim "mirai:std/anim"
@@ -531,7 +532,7 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
         data,imports,read:=uitree.read(work.registry,types,file.id)
         if !read {return .Read_Failed,work_text(work,"%s",file.path)}
         doc:asset.Document
-        if uitree.document(&doc,types,file.id,data,imports,context.temp_allocator)!=.None {
+        if ui_cook.document(&doc,types,file.id,data,imports,context.temp_allocator)!=.None {
             return .Resolve_Failed,work_text(work,"%s",file.path)
         }
         defer asset.document_destroy(&doc)
@@ -609,7 +610,8 @@ Cook_Key :: struct {key:u64,bytes,time:i64,compressed,resolved:bool}
 // the version, and authoring can change ownership without touching a chunk.
 @(private="file")
 cook_asset_key :: proc(key:u64,file:^asset.Registry_File) -> u64 {
-    format:=u64(file.kind) | u64(file.kind_version)<<32 | u64(asset.VERSION)<<48
+    version:=u16(asset.UI_VERSION) if file.ui_source else file.kind_version
+    format:=u64(file.kind) | u64(version)<<32 | u64(asset.VERSION)<<48
     h:=base.hash_combine(base.hash_combine(key,format),u64(transmute(u32)file.flags))
     h=base.hash_combine(base.hash_combine(h,file.id[0]),file.id[1])
     h=base.hash_combine(base.hash_combine(h,file.owner[0]),file.owner[1])

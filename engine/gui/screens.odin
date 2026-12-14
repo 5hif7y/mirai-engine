@@ -497,7 +497,7 @@ bind_host :: proc(b:^Bind) -> ui.Bind_Host {
         clear(&gui.source_index)
     }
     gui.locale={host.app_texts(b.app),ui_language(core.ref(&gui.preferences))}
-    return {user=b,schema=&gui.schema,source=bind_source,fetch=bind_fetch,rows=bind_rows,edit=bind_edit,
+    return {user=b,schema=&gui.schema,source=bind_source,fetch=bind_fetch,rows=bind_rows,row_entities=bind_entities,edit=bind_edit,
         record_type=bind_record_type,record=bind_record,text_type=core.Text,
         localize=ui.bind_localize,localize_user=&gui.locale}
 }
@@ -580,6 +580,16 @@ bind_edit :: proc(user:rawptr,name:u64,entity:base.Entity) -> rawptr {
     table,_:=core.world_table(b.write,source.type)
     if table==nil {return nil}
     return core.raw_edit(table,source.info,entity)
+}
+
+@(private)
+bind_entities :: proc(user:rawptr,name:u64) -> []base.Entity {
+    b:=(^Bind)(user)
+    source:=bind_named(b,name)
+    if source==nil || source.storage {return nil}
+    table,_:=core.world_table(b.world,source.type)
+    if table==nil {return nil}
+    return table.entities[:table.on]
 }
 
 // The rows on of the table of a component: a List that names it shows them.

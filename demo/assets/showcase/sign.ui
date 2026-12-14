@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "c3804bed81bee87063c639f7c256c470",
   "styles": {},
   "animations": {},
@@ -24,7 +25,7 @@
             "size": 18,
             "color": "#ffffff"
           },
-          "bind_text": "Showcase.label"
+          "text": "{Showcase.label}"
         },
         {
           "name": "charge",

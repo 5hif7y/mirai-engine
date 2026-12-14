@@ -29,19 +29,19 @@ gallery_geometry_bake_records_two_cuts_new_interior_meshes_and_fragment_retireme
     testing.expect_value(t,file.blob.header.id,asset.content_id(PROJECT,"physics_cache","recorded"))
     testing.expect_value(t,view.info.duration,f32(5))
     samples:[128]cache.Playback_Piece
-    initial:=cache.cache_sample(view,0,samples[:])
+    start_count:=cache.cache_sample(view,0,samples[:])
     first:=cache.cache_sample(view,.5,samples[:])
     second:=cache.cache_sample(view,1,samples[:])
     before:=cache.cache_sample(view,119.0/30,samples[:])
     retired:=cache.cache_sample(view,4,samples[:])
-    testing.expect_value(t,initial,8)
-    testing.expect(t,first>initial && second>first)
+    testing.expect_value(t,start_count,8)
+    testing.expect(t,first>start_count && second>first)
     testing.expect(t,retired<before && retired>0)
     testing.expect(t,len(view.tracks)>second)
     has_interior:=false
     for material in view.materials {if material==2 {has_interior=true;break}}
     testing.expect(t,has_interior)
-    testing.expect_value(t,cache.cache_sample(view,0,samples[:]),initial)
+    testing.expect_value(t,cache.cache_sample(view,0,samples[:]),start_count)
 }
 
 @(test)

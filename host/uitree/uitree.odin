@@ -10,62 +10,6 @@ import "mirai:ui"
 
 Stamp :: struct {id:base.Asset_Id,size,time:i64}
 
-// The .ui asset: the records of ui.Tree_Data in the tables asset/ui.odin
-// names. Here because this is where both packages are linked.
-
-// A document with the records of a tree. .Invalid for records ui.tree_load
-// would refuse: what is written always loads. imports: the records of the
-// widgets its components name, as ui.tree_link takes them.
-document :: proc(doc:^asset.Document,types:^asset.Types,id:base.Asset_Id,data:ui.Tree_Data,imports:[]ui.Tree_Data={},allocator:=context.allocator) -> asset.Error {
-    validate(data,imports,allocator) or_return
-    asset.document_init(doc,asset.KIND_UI,id,allocator)
-    doc.kind_version=asset.UI_VERSION
-    error:=tables(doc,types,data)
-    if error!=.None {asset.document_destroy(doc)}
-    return error
-}
-
-tables :: proc(doc:^asset.Document,types:^asset.Types,data:ui.Tree_Data) -> asset.Error {
-    asset.document_put(doc,types,asset.UI_TABLE_STATES,data.states) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_SETS,data.sets) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_NODES,data.nodes,{}) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_STYLES,data.styles) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_VARIANTS,data.variants) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_COMPONENTS,data.components) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_OVERRIDES,data.overrides) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_IMAGES,data.images) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_ANIMS,data.anims) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_TRACKS,data.tracks) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_KEYS,data.keys) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_PARTS,data.parts) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_ANIM_SETS,data.anim_sets) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_FONTS,data.fonts) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_STYLE_INFOS,data.style_infos) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_GRID_SIZES,data.grid_sizes) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_RESPONSIVE,data.responsive) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_GRID_TRACKS,data.grid_tracks) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_TOKENS,data.tokens) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_TOKEN_USES,data.token_uses) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_PARAMS,data.params) or_return
-    asset.document_put(doc,types,asset.UI_TABLE_TEXT,data.text,{.Bulk}) or_return
-    return .None
-}
-
-// The bytes of the file of a tree, in allocator; .Invalid as document.
-encode :: proc(types:^asset.Types,id:base.Asset_Id,data:ui.Tree_Data,imports:[]ui.Tree_Data={},allocator:=context.allocator) -> (bytes:[]u8,error:asset.Error) {
-    doc:asset.Document
-    document(&doc,types,id,data,imports,allocator) or_return
-    defer asset.document_destroy(&doc)
-    return asset.document_bytes(&doc,allocator)
-}
-
-save :: proc(path:string,types:^asset.Types,id:base.Asset_Id,data:ui.Tree_Data,imports:[]ui.Tree_Data={},allocator:=context.allocator) -> asset.Error {
-    doc:asset.Document
-    document(&doc,types,id,data,imports,allocator) or_return
-    defer asset.document_destroy(&doc)
-    return asset.document_save(&doc,path)
-}
-
 // The records of a .ui: the file itself where it stores them as this build
 // lays them out, copies the asset owns otherwise. A table the file lacks is
 // empty. Nothing in them is checked: ui.tree_load does it.
@@ -160,14 +104,15 @@ ui_read_file :: proc(l:^UI_Loader,id:base.Asset_Id) -> (data:ui.Tree_Data,import
     l.depth+=1
     defer l.depth-=1
     bytes:[]u8
-    if text,staged:=l.sources[id];staged {
+    text,staged:=l.sources[id]
+    if staged {
         bytes=transmute([]u8)text
     } else {
         error:asset.Error
         bytes,error=asset.registry_read(l.registry,record.path,l.allocator)
         if error!=.None {return}
     }
-    if record.ui_source {
+    if staged || record.ui_source {
         tree,linked,why:=source(l,id,strings.trim_space(string(bytes)))
         if why!="" {
             message,err:=strings.clone(fmt.tprintf("%s: %s",record.path,why),l.allocator)

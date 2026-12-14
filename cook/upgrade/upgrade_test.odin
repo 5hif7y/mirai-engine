@@ -96,7 +96,8 @@ the_steps_of_a_kind_reach_the_version_the_build_reads :: proc(t:^testing.T) {
     for info in asset.KINDS {
         first,last,known:=versions(steps(),info.kind)
         if !known {continue}
-        testing.expectf(t,last==info.version,"the steps of a %s end at version %d and the build reads %d",info.name,last,info.version)
+        target:=u16(17) if info.kind==asset.KIND_UI else info.version
+        testing.expectf(t,last==target,"the steps of a %s end at version %d and the build reads %d",info.name,last,target)
         for version in first..<last {
             count:=0
             for step in steps() {
@@ -497,14 +498,14 @@ ui_12_upgrades_zero_fill_images_to_white :: proc(t:^testing.T) {
     c:=Context{types=&types};defer delete(c.slots)
     for tc in cases {
         old:=ui_12_doc_bytes(t,&types,tc.nodes,tc.styles,tc.variants);defer delete(old)
-        out,changed,err:=bytes(old,&c,steps());defer delete(out)
+        out,changed,err:=binary_bytes(old,&c,steps());defer delete(out)
         if !testing.expectf(t,err==.None && changed,"%s: err=%v changed=%v",tc.name,err,changed) {continue}
         // Idempotent second pass.
-        again,changed2,err2:=bytes(out,&c,steps());defer delete(again)
+        again,changed2,err2:=binary_bytes(out,&c,steps());defer delete(again)
         testing.expectf(t,err2==.None && !changed2,"%s: second pass err=%v changed=%v",tc.name,err2,changed2)
         a:asset.Asset
         if !testing.expect_value(t,asset.asset_open(&a,out,context.temp_allocator),asset.Error.None) {continue}
-        testing.expect_value(t,a.blob.header.kind_version,asset.UI_VERSION)
+        testing.expect_value(t,a.blob.header.kind_version,u16(17))
         nodes,ne:=asset.asset_rows(&a,&types,asset.UI_TABLE_NODES,"",UI_Node_12)
         styles,se:=asset.asset_rows(&a,&types,asset.UI_TABLE_STYLES,"",UI_Style_12)
         if !testing.expectf(t,ne==.None && se==.None,"%s: ne=%v se=%v",tc.name,ne,se) {continue}
@@ -517,15 +518,15 @@ ui_12_upgrades_zero_fill_images_to_white :: proc(t:^testing.T) {
             testing.expectf(t,ve==.None && len(variants)==1 && variants[0].patch.values.fill==tc.want_variant_fill,"%s: variant fill=%v",tc.name,variants[0].patch.values.fill if len(variants)>0 else ZERO)
         }
     }
-    // Hostile truncated and mutated v12 .ui inputs never panic and any accepted output opens cleanly at UI_VERSION.
+    // Hostile truncated and mutated v12 .ui inputs never panic and any accepted output opens cleanly at v17.
     sample:=ui_12_doc_bytes(t,&types,{{.Box,-1,1,0},{.Image,0,1,0}},{{},{fill=ZERO}})
     defer delete(sample)
     check :: proc(t:^testing.T,c:^Context,data:[]u8,what:string,at:int) {
-        out,changed,error:=bytes(data,c,steps());defer delete(out)
+        out,changed,error:=binary_bytes(data,c,steps());defer delete(out)
         if error!=.None || !changed {return}
         a:asset.Asset
         opened:=asset.asset_open(&a,out,context.temp_allocator)
-        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==asset.UI_VERSION,"%s at %d: invalid output",what,at)
+        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==u16(17),"%s at %d: invalid output",what,at)
     }
     for length in 0..<len(sample) {check(t,&c,sample[:length],"truncated",length)}
     hostile:=make([]u8,len(sample));defer delete(hostile)
@@ -591,13 +592,13 @@ ui_13_gradients_go_by_an_angle :: proc(t:^testing.T) {
     c:=Context{types=&types};defer delete(c.slots)
     for tc in cases {
         old:=ui_13_doc_bytes(t,&types,tc.styles);defer delete(old)
-        out,changed,err:=bytes(old,&c,steps());defer delete(out)
+        out,changed,err:=binary_bytes(old,&c,steps());defer delete(out)
         if !testing.expectf(t,err==.None && changed,"%s: err=%v changed=%v",tc.name,err,changed) {continue}
-        again,changed2,err2:=bytes(out,&c,steps());defer delete(again)
+        again,changed2,err2:=binary_bytes(out,&c,steps());defer delete(again)
         testing.expectf(t,err2==.None && !changed2,"%s: second pass err=%v changed=%v",tc.name,err2,changed2)
         a:asset.Asset
         if !testing.expect_value(t,asset.asset_open(&a,out,context.temp_allocator),asset.Error.None) {continue}
-        testing.expect_value(t,a.blob.header.kind_version,asset.UI_VERSION)
+        testing.expect_value(t,a.blob.header.kind_version,u16(17))
         if len(tc.want)==0 {continue}
         infos,ie:=asset.asset_rows(&a,&types,asset.UI_TABLE_STYLE_INFOS,"",UI_Info_14)
         if testing.expect(t,ie==.None && len(infos)==len(tc.want)) {
@@ -613,11 +614,11 @@ ui_13_gradients_go_by_an_angle :: proc(t:^testing.T) {
     sample:=ui_13_doc_bytes(t,&types,{{},{RED,BLUE,.Right,1}})
     defer delete(sample)
     check :: proc(t:^testing.T,c:^Context,data:[]u8,what:string,at:int) {
-        out,changed,error:=bytes(data,c,steps());defer delete(out)
+        out,changed,error:=binary_bytes(data,c,steps());defer delete(out)
         if error!=.None || !changed {return}
         a:asset.Asset
         opened:=asset.asset_open(&a,out,context.temp_allocator)
-        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==asset.UI_VERSION,"%s at %d: invalid output",what,at)
+        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==u16(17),"%s at %d: invalid output",what,at)
     }
     for length in 0..<len(sample) {check(t,&c,sample[:length],"truncated",length)}
     hostile:=make([]u8,len(sample));defer delete(hostile)
@@ -681,7 +682,7 @@ a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testin
     if !testing.expect_value(t,err,asset.Error.None) {return}
 
     c:=Context{types=&types}
-    out,changed,up_err:=bytes(old,&c,steps());defer delete(out)
+    out,changed,up_err:=binary_bytes(old,&c,steps());defer delete(out)
     if !testing.expect(t,changed && up_err==.None) {return}
     opened:asset.Asset
     if !testing.expect_value(t,asset.asset_open(&opened,out),asset.Error.None) {return}
@@ -705,7 +706,7 @@ a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testin
     }
     testing.expect_value(t,c.left,bit_set[Left]{.Pcg_Points})
     c.left={}
-    _,again,again_err:=bytes(out,&c,steps())
+    _,again,again_err:=binary_bytes(out,&c,steps())
     testing.expect(t,!again && again_err==.None && c.left=={})
 
     // With points of no layer alone, none is left and the file has no table of them; with
@@ -720,7 +721,7 @@ a_pcg_of_version_2_upgrades_authored_points_to_authored_layers :: proc(t:^testin
         orphans,orphans_error:=asset.document_bytes(&doc);defer delete(orphans)
         if !testing.expect_value(t,orphans_error,asset.Error.None) {return}
         c.left={}
-        alone,alone_changed,alone_error:=bytes(orphans,&c,steps());defer delete(alone)
+        alone,alone_changed,alone_error:=binary_bytes(orphans,&c,steps());defer delete(alone)
         if !whole {
             testing.expect_value(t,alone_error,asset.Error.Invalid)
             continue
@@ -763,7 +764,7 @@ character_13_preserves_actions_and_defaults_suppression_under_mutation :: proc(t
     if !testing.expect_value(t,written,asset.Error.None) {return}
     c:=Context{types=&types}
     verify :: proc(t:^testing.T,c:^Context,old:[]u8,want:[]Action_13=nil) {
-        out,changed,error:=bytes(old,c,steps())
+        out,changed,error:=binary_bytes(old,c,steps())
         defer delete(out)
         if want!=nil && !testing.expect(t,changed && error==.None) {return}
         if !changed || error!=.None {testing.expect(t,out==nil);return}
@@ -780,7 +781,7 @@ character_13_preserves_actions_and_defaults_suppression_under_mutation :: proc(t
                         row.weight==want[i].weight && u8(row.wrap)==u8(want[i].wrap))
                 }
             }
-            second,rewritten,read_err:=bytes(out,c,steps())
+            second,rewritten,read_err:=binary_bytes(out,c,steps())
             defer delete(second)
             testing.expect(t,!rewritten && read_err==.None && second==nil)
         }
@@ -885,7 +886,7 @@ particle_14_upgrades_to_15_with_medium_any_and_handles_hostile_bytes :: proc(t:^
     if !testing.expect_value(t,written,asset.Error.None) {return}
     c:=Context{types=&types}
     verify :: proc(t:^testing.T,c:^Context,data:[]u8,want:[]Particle_Info_14=nil) {
-        out,changed,err:=bytes(data,c,steps())
+        out,changed,err:=binary_bytes(data,c,steps())
         defer delete(out)
         if want!=nil && !testing.expect(t,changed && err==.None) {return}
         if !changed || err!=.None {testing.expect(t,out==nil);return}
@@ -900,7 +901,7 @@ particle_14_upgrades_to_15_with_medium_any_and_handles_hostile_bytes :: proc(t:^
                 testing.expect(t,rows[0].duration==2.5 && rows[0].rate==40 && rows[0].material==A && rows[0].collision==.World && rows[0].bounce==0.5 && rows[0].program==want[0].program)
                 testing.expect(t,rows[1].render==.Mesh && rows[1].blend==.Distort && rows[1].distortion==0.2 && rows[1].scale=={1,2,1})
             }
-            second,rewritten,read_err:=bytes(out,c,steps())
+            second,rewritten,read_err:=binary_bytes(out,c,steps())
             defer delete(second)
             testing.expect(t,!rewritten && read_err==.None && second==nil)
         }
@@ -1157,91 +1158,72 @@ hostile_meshes_of_version_14_fail_or_upgrade_whole :: proc(t:^testing.T) {
     }
 }
 
-@(test)
-ui_17_moves_node_and_override_strings_into_the_existing_text_pool :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    doc:asset.Document
-    asset.document_init(&doc,asset.KIND_UI,A,context.temp_allocator)
-    doc.kind_version=17
-    Old :: struct {parent:i32,text:ui.Tree_String,bind_text:[128]u8,nav:[4][64]u8}
-    nodes:=[1]Old{{parent=-1,text={0,3}}}
-    copy(nodes[0].bind_text[:],"Status.title")
-    copy(nodes[0].nav[1][:],"next")
-    overrides:[1]UI_Override_17
-    copy(overrides[0].values.action[:],"jump")
-    copy(overrides[0].values.fields[3].path[:],"Status.health")
-    _,a:=asset.document_put(&doc,&types,asset.UI_TABLE_NODES,nodes[:])
-    _,b:=asset.document_put(&doc,&types,asset.UI_TABLE_OVERRIDES,overrides[:])
-    _,c:=asset.document_put(&doc,&types,asset.UI_TABLE_TEXT,transmute([]u8)string("HUD"),{.Bulk})
-    if !testing.expect(t,a==.None && b==.None && c==.None) {return}
-    old,e:=asset.document_bytes(&doc,context.temp_allocator)
-    if !testing.expect_value(t,e,asset.Error.None) {return}
-    ctx:=Context{types=&types}
-    next,changed,err:=bytes(old,&ctx,steps(),context.temp_allocator)
-    if !testing.expect(t,changed && err==.None) {return}
-    file:asset.Asset
-    if !testing.expect_value(t,asset.asset_open(&file,next,context.temp_allocator),asset.Error.None) {return}
-    testing.expect(t,file.blob.header.id==A && file.blob.header.kind_version==asset.UI_VERSION)
-    rows,en:=asset.asset_rows(&file,&types,asset.UI_TABLE_NODES,"",ui.Tree_Node)
-    patches,eo:=asset.asset_rows(&file,&types,asset.UI_TABLE_OVERRIDES,"",ui.Tree_Override)
-    text,et:=asset.asset_rows(&file,&types,asset.UI_TABLE_TEXT,"",u8)
-    if !testing.expect(t,en==.None && eo==.None && et==.None && len(rows)==1 && len(patches)==1) {return}
-    testing.expect_value(t,rows[0].set_count,u32(0))
-    testing.expect_value(t,ui.tree_string(text,rows[0].text),"HUD")
-    testing.expect_value(t,ui.tree_string(text,rows[0].bind_text),"Status.title")
-    testing.expect_value(t,ui.tree_string(text,rows[0].nav[1]),"next")
-    testing.expect_value(t,ui.tree_string(text,patches[0].values.action),"jump")
-    testing.expect_value(t,ui.tree_string(text,patches[0].values.fields[3].path),"Status.health")
-}
 
 @(test)
-ui_20_flattens_both_grid_axes_and_refuses_invalid_lengths :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    ctx:=Context{types=&types}
-    for count in ([?]u8{2,13,255}) {
-        doc:asset.Document
-        asset.document_init(&doc,asset.KIND_UI,A,context.temp_allocator)
-        doc.kind_version=20
-        old:=[2]UI_Grid_20{{count=count,columns={0={kind=.Fixed,value=64},1={kind=.Grow}}},{count=1,columns={0={kind=.Percent,value=0.25}}}}
-        _,err:=asset.document_put(&doc,&types,asset.UI_TABLE_GRID_TRACKS,old[:])
-        if !testing.expect_value(t,err,asset.Error.None) {return}
-        data,e:=asset.document_bytes(&doc,context.temp_allocator)
-        if !testing.expect_value(t,e,asset.Error.None) {return}
-        next,changed,error:=bytes(data,&ctx,steps(),context.temp_allocator)
-        if count>12 {testing.expect_value(t,error,asset.Error.Invalid);continue}
-        if !testing.expect(t,changed && error==.None) {return}
-        file:asset.Asset
-        if !testing.expect_value(t,asset.asset_open(&file,next,context.temp_allocator),asset.Error.None) {return}
-        defer asset.asset_close(&file)
-        rows,re:=asset.asset_rows(&file,&types,asset.UI_TABLE_GRID_TRACKS,"",ui.Grid_Tracks)
-        sizes,se:=asset.asset_rows(&file,&types,asset.UI_TABLE_GRID_SIZES,"",ui.Size)
-        if !testing.expect(t,re==.None && se==.None && len(rows)==2 && len(sizes)==3) {return}
-        testing.expect(t,rows[0]==ui.Grid_Tracks{0,2} && rows[1]==ui.Grid_Tracks{2,1})
-        testing.expect(t,sizes[0]==ui.fixed(64) && sizes[1]==ui.GROW && sizes[2]==ui.percent(0.25))
+binary_interfaces_become_versioned_sources_with_the_same_id :: proc(t:^testing.T) {
+    Node :: struct {
+        kind:ui.Node_Kind,parent:i32,name:[64]u8,style,image:u16,text:ui.Tree_String,
+        initial,navigate,choice_name:[64]u8,bind_value,bind_format,bind_text:[128]u8,
+        fields:[4]struct {name:[32]u8,path:[128]u8},back:bool,
     }
-}
-
-@(test)
-ui_21_preserves_texture_rows_without_vector_geometry :: proc(t:^testing.T) {
-    Image :: struct {texture:base.Asset_Id,uv:ui.Rect}
+    nodes:=[?]Node{
+        {kind=.Switcher,parent=-1},{kind=.Box,parent=0},{kind=.Button,parent=1},
+        {kind=.Text,parent=1},{kind=.Box,parent=0},{kind=.Button,parent=4,back=true},
+        {kind=.Button,parent=4},{kind=.Field,parent=4},
+    }
+    base.text_set(nodes[0].initial[:],"Home")
+    base.text_set(nodes[1].name[:],"Home")
+    base.text_set(nodes[2].navigate[:],"Audio")
+    base.text_set(nodes[3].bind_format[:],"Score {n:0}")
+    base.text_set(nodes[3].fields[0].name[:],"n")
+    base.text_set(nodes[3].fields[0].path[:],"Test.score")
+    base.text_set(nodes[4].name[:],"Audio")
+    base.text_set(nodes[6].bind_value[:],"Shell.page")
+    base.text_set(nodes[6].choice_name[:],"Playing")
+    base.text_set(nodes[7].bind_text[:],"Test.title")
+    base.text_set(nodes[7].name[:],"title")
+    base.text_set(nodes[3].name[:],"score")
+    params:=[2]UI_Param_17{{field=.Bind_Text,node=nodes[7].name},{field=.Bind_Format,node=nodes[3].name}}
+    base.text_set(params[0].name[:],"input")
+    base.text_set(params[1].name[:],"value")
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
-    ctx:=Context{types=&types}
-    doc:asset.Document
-    asset.document_init(&doc,asset.KIND_UI,A,context.temp_allocator)
-    doc.kind_version=21
-    old:=[1]Image{{texture=B,uv={0,0,0.5,1}}}
-    _,err:=asset.document_put(&doc,&types,asset.UI_TABLE_IMAGES,old[:])
-    if !testing.expect_value(t,err,asset.Error.None) {return}
-    data,e:=asset.document_bytes(&doc,context.temp_allocator)
-    if !testing.expect_value(t,e,asset.Error.None) {return}
-    next,changed,error:=bytes(data,&ctx,steps(),context.temp_allocator)
-    if !testing.expect(t,changed && error==.None) {return}
-    file:asset.Asset
-    if !testing.expect_value(t,asset.asset_open(&file,next,context.temp_allocator),asset.Error.None) {return}
-    defer asset.asset_close(&file)
-    rows,re:=asset.asset_rows(&file,&types,asset.UI_TABLE_IMAGES,"",ui.Tree_Image)
-    if !testing.expect(t,re==.None && len(rows)==1) {return}
-    testing.expect(t,rows[0].texture==B && rows[0].uv==old[0].uv && rows[0].vector=={})
+    c:=Context{types=&types}
+    for version in u16(12)..=17 {
+        for broken in ([2]bool{false,true}) {
+            nodes[3].text.length=99 if broken else 0
+            doc:asset.Document
+            asset.document_init(&doc,asset.KIND_UI,A)
+            defer asset.document_destroy(&doc)
+            doc.kind_version=version
+            _,e:=asset.document_put(&doc,&types,asset.UI_TABLE_NODES,nodes[:])
+            if !testing.expect_value(t,e,asset.Error.None) {return}
+            _,pe:=asset.document_put(&doc,&types,asset.UI_TABLE_PARAMS,params[:])
+            if !testing.expect_value(t,pe,asset.Error.None) {return}
+            raw,err:=asset.document_bytes(&doc)
+            if !testing.expect_value(t,err,asset.Error.None) {return}
+            defer delete(raw)
+            out,changed,problem:=bytes(raw,&c,steps())
+            defer delete(out)
+            if broken {testing.expect(t,problem!=.None && !changed && out==nil);continue}
+            if !testing.expectf(t,changed && problem==.None,"v%d: %v",version,problem) {continue}
+            file:asset.Registry_File
+            testing.expect_value(t,asset.ui_source_probe(&file,out),asset.Error.None)
+            testing.expect(t,file.id==A && file.ui_source && file.kind_version==asset.UI_SOURCE_VERSION)
+            reader:=ui.Reading{raw=string(out)}
+            data,_,ok:=ui.tree_source_read(&reader)
+            if !testing.expectf(t,ok,"v%d: %s",version,reader.problem) {continue}
+            _,valid:=ui.tree_validate(data.nodes,data.text)
+            if !testing.expect(t,valid && len(data.nodes)==len(nodes) && len(data.states)==1 && len(data.sets)==2) {continue}
+            testing.expect_value(t,ui.tree_string(data.text,data.nodes[3].text),"Score {Test.score:0}")
+            testing.expect_value(t,ui.tree_string(data.text,data.nodes[7].bind_value),"Test.title")
+            testing.expect_value(t,ui.tree_string(data.text,data.nodes[0].bind_value),"$page0")
+            testing.expect_value(t,serial.text_field(data.states[0].value.text[:]),"Home")
+            testing.expect_value(t,serial.text_field(data.sets[0].value.text[:]),"Audio")
+            testing.expect_value(t,serial.text_field(data.sets[1].value.text[:]),"Playing")
+            testing.expect(t,data.nodes[5].back)
+            testing.expect(t,len(data.params)==2 && data.params[0].field==.Bind_Value && data.params[1].field==.Text)
+        }
+    }
 }

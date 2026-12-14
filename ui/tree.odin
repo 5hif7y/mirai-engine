@@ -19,7 +19,7 @@ import "mirai:std/serial"
 Node_Flag :: enum u8 {
     Localized,   // its text is a key of the texts of the game (Game_Source.texts): it shows what the key says in the language of now
     Draggable,   // the pointer drags it and the focus carries it: Dragged, and Dropped on the node it is let go over
-    Drop,        // takes what is let go over it; where the keys and the gamepad navigate, a stop of the focus
+    Drop,        // takes what is let go over it; where keys or a gamepad control focus, a stop of the focus
     Focus_First, // takes the focus when its tree takes input and nothing there has it, or when the page of a Switcher that had it gives way to its own
     Wrap_X,      // a container: the focus that leaves it by a side comes back by the other
     Wrap_Y,
@@ -118,14 +118,10 @@ Node :: struct {
     anims:u16,        // index in anim_sets plus one; 0: none
     text_offset,text_length:u32, // in strings
     binds:[Binding]Name_Ref, // the fields it binds, by their names in strings
-    fields:[TREE_TEXT_FIELDS]Node_Field_Ref, // what the names in braces of its text show
     index:u16,        // what a Switcher builds when it binds no value
     count:u16,        // elements a List builds when it binds no array; of one that binds a table, the most rows it shows (TREE_TABLE_ROWS when 0)
-    choice_name:Name_Ref,
-    choice_bool:bool,
-    initial,navigate:u64,
+    value:Name_Ref,
     back:bool,
-    choice:u16,       // what a Radio writes, and a Button that binds a value when it is clicked
     limit:u16,        // bytes a Field takes; 0: as many as its value holds
     delay:f32,        // seconds a Tooltip waits; 0: TOOLTIP_DELAY
     drop_mode:Drop_Mode,
@@ -268,14 +264,13 @@ Node_Desc :: struct {
     image:u16,
     anims:u16,
     text:string,
-    fields:[TREE_TEXT_FIELDS]Node_Field_Desc, // the names in braces of its text and the paths they show
-    bind_text,bind_format,bind_value,bind_visible,bind_selected,bind_disabled:string, // names of fields of the bound value
+    bind_value,bind_visible,bind_selected,bind_disabled:string, // names of fields of the bound value
     bind_items:string, // of a List: an array; the nodes it holds bind fields of its elements
     bind_key:string,   // of a List: the field of its element that tells its items apart, a number, an entity or a text
     bind_image,bind_tint,bind_variant:string,
-    index,count,choice,limit:u16,
-    choice_name,initial,navigate:string,
-    choice_bool,back:bool,
+    index,count,limit:u16,
+    value:string,
+    back:bool,
     delay:f32,
     drop_mode:Drop_Mode,
     tag,accepts,ghost:string,
@@ -293,19 +288,9 @@ Node_Desc :: struct {
 @(private)
 tree_node_strings :: proc "contextless" (desc:^Node_Desc,page:bool) -> int {
     fields:=0
-    for f in desc.fields {fields+=len(f.path)}
     if page {fields+=len(desc.name)-strings.last_index_byte(desc.name,'/')-1}
-    return len(desc.variant)+len(desc.text)+len(desc.bind_text)+len(desc.bind_format)+len(desc.bind_value)+len(desc.bind_visible)+len(desc.bind_selected)+len(desc.bind_disabled)+
-        len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+len(desc.bind_variant)+len(desc.action)+len(desc.choice_name)+fields
-}
-
-// The path a name in braces of the text of a node shows; empty for none.
-tree_field_path :: proc(tree:^Widget_Tree,node:^Node,name:string) -> string {
-    named:=base.name_hash(name)
-    for f in node.fields {
-        if f.name==named && int(f.path.offset+f.path.length)<=len(tree.strings) {return string(tree.strings[f.path.offset:][:f.path.length])}
-    }
-    return ""
+    return len(desc.variant)+len(desc.text)+len(desc.bind_value)+len(desc.bind_visible)+len(desc.bind_selected)+len(desc.bind_disabled)+
+        len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+len(desc.bind_variant)+len(desc.action)+len(desc.value)+fields
 }
 
 // The name of the input action a node takes or shows; empty for none.
@@ -344,8 +329,8 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     }
     node:=Node{kind=desc.kind,name=hashed(desc.name),parent=parent,layout=desc.layout,float=desc.float,clip=desc.clip,block=desc.block,
         style=desc.style,image=desc.image,anims=desc.anims,layer=desc.layer,variant=style_variant(desc.variant),selected=desc.selected,disabled=desc.disabled,
-        index=desc.index,count=desc.count,choice=desc.choice,limit=desc.limit,delay=desc.delay,drop_mode=desc.drop_mode,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
-        initial=hashed(desc.initial),navigate=hashed(desc.navigate),back=desc.back,choice_bool=desc.choice_bool,
+        index=desc.index,count=desc.count,limit=desc.limit,delay=desc.delay,drop_mode=desc.drop_mode,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
+        back=desc.back,
         flags=desc.flags,action=hashed(desc.action),hold=desc.hold,range=desc.range,
         nav={hashed(desc.nav[0]),hashed(desc.nav[1]),hashed(desc.nav[2]),hashed(desc.nav[3])},order=desc.order}
     if page {
@@ -354,14 +339,10 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     node.variant_name=keep(tree,desc.variant)
     text:=keep(tree,desc.text)
     node.text_offset,node.text_length=text.offset,text.length
-    names:=[Binding]string{.Text=desc.bind_text,.Format=desc.bind_format,.Value=desc.bind_value,.Visible=desc.bind_visible,.Selected=desc.bind_selected,.Disabled=desc.bind_disabled,
+    names:=[Binding]string{.Value=desc.bind_value,.Visible=desc.bind_visible,.Selected=desc.bind_selected,.Disabled=desc.bind_disabled,
         .Items=desc.bind_items,.Key=desc.bind_key,.Image=desc.bind_image,.Tint=desc.bind_tint,.Variant=desc.bind_variant}
     for name,binding in names {node.binds[binding]=keep(tree,name)}
-    for f,i in desc.fields {
-        if f.name=="" {continue}
-        node.fields[i]={base.name_hash(f.name),keep(tree,f.path)}
-    }
-    node.choice_name=keep(tree,desc.choice_name)
+    node.value=keep(tree,desc.value)
     node.action_name=keep(tree,desc.action)
     tree.nodes[count]=node;tree.node_count+=1
     for ancestor:=parent;ancestor>=0;ancestor=tree.nodes[ancestor].parent {tree.nodes[ancestor].subtree+=1}
@@ -548,26 +529,9 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         o:[Binding]bool
         o[.Items]=true
         o[.Key]=name(tree,&node,.Key)=="" || instance.items[i].bound
-        o[.Format]=true
-        format_text:=name(tree,&node,.Format)
-        text_path:=name(tree,&node,.Text)
-        used_default:=false
-        if format_text!="" {
-            first:=len(instance.parts)
-            template,parsed:=tree_template_parse(&instance.parts,format_text,instance,scope,tree,&node,direct=true,default_path=text_path,used_default=&used_default)
-            if !parsed {ok=false;instance.failure={node=i,binding=.Format,template=true,reason=instance.failure.reason,simple_path=instance.failure.simple_path};break}
-            if template {instance.templates[i]={u32(first),u32(len(instance.parts)-first),true}}
-        }
-        if format_text!="" && used_default {
-            o[.Text]=true
-        } else {
-            if node.kind==.Field {b.text,o[.Text]=tree_bind_field(instance,scope,text_path,.Buffer)} else {
-                b.text,o[.Text]=expr_bind(instance,scope,text_path,.Shown)
-            }
-        }
         value_path:=name(tree,&node,.Value)
         b.field=node.kind==.Field
-        b.control=node.kind in Node_Kinds{.Split_Pane,.Color_Picker,.Button,.Checkbox,.Number,.Slider,.Selector,.Radio,.Dropdown} ||
+        b.control=node.kind in Node_Kinds{.Split_Pane,.Color_Picker,.Checkbox,.Number,.Slider,.Selector,.Radio,.Dropdown} ||
                   b.field && .Read_Only not_in node.flags
         want:=bind_kind(.Value,node.kind)
         if node.kind==.Progress || node.kind==.List || node.kind==.Popup || node.kind==.Switcher {
@@ -575,7 +539,7 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         } else {b.value,o[.Value]=tree_bind_field(instance,scope,value_path,want)}
         if node.kind==.Progress && b.value.ops==0 && b.value.kind==.Float && b.value.size==4 && instance.host!=nil {instance.ranges[len(instance.ranges)-1].step=-1}
         if b.value.kind==.String && node.kind!=.Switcher {o[.Value]=false}
-        if b.value.text && node.kind!=.Switcher && strings.index_byte(string(tree.strings[node.text_offset:][:node.text_length]),'=')<0 {o[.Value]=false}
+        if b.value.text && !b.field && node.kind!=.Switcher && strings.index_byte(string(tree.strings[node.text_offset:][:node.text_length]),'=')<0 {o[.Value]=false}
         b.visible,o[.Visible]=expr_bind(instance,scope,name(tree,&node,.Visible),.Number)
         b.selected,o[.Selected]=expr_bind(instance,scope,name(tree,&node,.Selected),.Number)
         b.disabled,o[.Disabled]=expr_bind(instance,scope,name(tree,&node,.Disabled),.Number)
@@ -600,14 +564,14 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         if !actions_plan(instance,tree,scope,i) || !choices_plan(instance,tree,&node,i) {ok=false;break}
         // A localized text is read in the language of now, and its paths with it.
         instance.texts[i]=tree_text(tree,&node,texts,language)
-        if format_text=="" {
+        {
             scope.locals=node.locals[.Text]
             first:=len(instance.parts)
-            template,parsed:=tree_template_parse(&instance.parts,instance.texts[i],instance,scope,tree,&node)
-            if !parsed {ok=false;instance.failure={node=i,binding=.Text,template=true,reason=instance.failure.reason,simple_path=instance.failure.simple_path};break}
+            template,parsed:=tree_template_parse(&instance.parts,instance.texts[i],instance,scope)
+            if !parsed {ok=false;instance.failure={node=i,template=true,reason=instance.failure.reason,simple_path=instance.failure.simple_path};break}
             if template {instance.templates[i]={u32(first),u32(len(instance.parts)-first),true}}
         }
-        kept[i]=b.text.bound || instance.templates[i].template || .Localized in node.flags
+        kept[i]=instance.templates[i].template || .Localized in node.flags
         if kept[i] {kept_slots+=copy}
     }
     if ok {
@@ -665,13 +629,12 @@ tree_instance_texts :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instan
     for &node,i in tree.nodes[:tree.node_count] {
         if .Localized not_in node.flags {continue}
         instance.texts[i]=tree_text(tree,&node,ctx.game.texts,ctx.game.language)
-        if node.binds[.Format].length>0 {continue}
         instance.templates[i]={}
         found:=instance.texts[i]
         first:=len(instance.parts)
         scope:=instance.scopes[node.parent] if node.parent>=0 else Bind_Scope{}
         scope.locals,scope.copies=node.locals[.Text],instance.scopes[i].copies
-        template,parsed:=tree_template_parse(&instance.parts,found,instance,scope,tree,&node)
+        template,parsed:=tree_template_parse(&instance.parts,found,instance,scope)
         if template && parsed {instance.templates[i]={u32(first),u32(len(instance.parts)-first),true}} else {base.truncate(&instance.parts,first)}
         if !parsed {instance.replan=true}
     }
@@ -679,7 +642,7 @@ tree_instance_texts :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instan
 
 Tree_Event_Kind :: enum u8 {
     Clicked,   // a Button, by the pointer, by navigation or by its action
-    Changed,   // a Checkbox, Slider, Number, Field, Selector, Dropdown or Radio wrote its bound value, or a Button its choice
+    Changed,   // a Checkbox, Slider, Number, Field, Selector, Dropdown or Radio wrote its bound value, or a Button executed a set
     Submitted, // Enter in a Field
     Hovered,   // the pointer came over the node
     Unhovered,
@@ -841,7 +804,7 @@ tree_kept_invalidate :: proc(tree:^Widget_Tree,instance:^Tree_Instance,every:boo
     }
     if !instance.dirty_any || len(instance.slots)<tree.node_count {return}
     for i in 0..<tree.node_count {
-        dirty:=expr_dirty(instance,instance.bounds[i].text)
+        dirty:=false
         if t:=instance.templates[i];!dirty && t.template {
             for part in instance.parts[t.first:][:t.count] {
                 if dirty=expr_dirty(instance,part.bound);dirty {break}
@@ -893,23 +856,12 @@ tree_sound :: proc(ctx:^Context,style:^Node_Style,cue:Sound_Cue) {
 @(private)
 tree_node_text :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,values:rawptr) -> string {
     instance:=b.instance
-    bound:=&instance.bounds[index]
     template:=instance.templates[index]
-    if !bound.text.bound && !template.template {return instance.texts[index]}
+    if !template.template {return instance.texts[index]}
     kept:=&instance.kept[slot]
     if kept.valid {return string(instance.kept_bytes[kept.offset:][:kept.length])}
-    made:string
     at:=slot-int(instance.slots[index])
-    if template.template {
-        made=template_text(ctx,instance,values,at,instance.parts[template.first:][:template.count])
-    } else {
-        v:=expr_eval(instance,values,bound.text,at)
-        switch {
-        case bound.text.text || bound.text.kind==.Enum && v.text!="": made=v.text
-        case bound.text.kind==.Bool: made="On" if v.number!=0 else "Off"
-        case: made=number_text(ctx,v.number,2 if bound.text.kind==.Float else 0)
-        }
-    }
+    made:=template_text(ctx,instance,values,at,instance.parts[template.first:][:template.count])
     if len(made)<=TREE_TEXT_KEPT && slot<len(instance.kept) && int(kept.offset)+TREE_TEXT_KEPT<=len(instance.kept_bytes) {
         copy(instance.kept_bytes[kept.offset:],made)
         kept.length,kept.valid=u16(len(made)),true
@@ -961,8 +913,6 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     // The focus of navigation, or a field being typed.
     focused:=ctx.focus==node_id && (ctx.focus_ring || ctx.edit.id==node_id)
     selected:=expr_eval(instance,values,bound.selected,copy).number!=0 if bound.selected.bound else node.selected
-    // A Button that binds a value is selected while the value is its choice, as a Radio is.
-    if node.kind==.Button && bound.value.bound && !bound.selected.bound {selected=bound_number(values,local_at(bound.value,copy))==bound.choice}
     base_style:=tree.styles[node.style] if int(node.style)<tree.style_count else Node_Style{}
     local:Node=---
     if node.responsive!={} || node.layout.tracks!=0 || node.layout.row_tracks!=0 {
@@ -1145,7 +1095,7 @@ tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,sl
     box.image,box.image_border,box.image_border_uv,box.image_fit,box.image_mode,box.image_size=image_ref.quad,image_ref.border,image_ref.border_uv,image_ref.fit,image_ref.mode,image_ref.size
     box.program,box.program_values=tree_program(tree,node.style),style.program_values
     // What wraps the focus, holds a float or takes a drop keeps its rectangle, and so does a Radial.
-    // Where the keys and the gamepad navigate, a Drop is a stop of the focus that the pointer goes through.
+    // Where keys or a gamepad control focus, a Drop is a stop of the focus that the pointer goes through.
     stop:=.Drop in node.flags && ctx.navigation && !b.desc.passive
     box.track=(node.queried || measure || b.desc.track || node.kind==.Radial || node.kind==.Split_Pane || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
     if disabled {disabled_begin(ctx)}
@@ -1783,7 +1733,7 @@ tree_node_state :: proc(tree:^Widget_Tree,instance:^Tree_Instance,index:int) -> 
             return state,true
         }
     }
-    if bound.text.bound || instance.templates[index].template {return state,true}
+    if instance.templates[index].template {return state,true}
     state.text=instance.texts[index]
     return state,true
 }

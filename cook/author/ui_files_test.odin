@@ -311,6 +311,7 @@ ui_paths_and_check_follow_record_types_in_reactive_sources :: proc(t:^testing.T)
         {"kind":"Text","name":"title","text":"{t(Slot.item.title)}",
          "bind_visible":"$open && Slot.item.rarity >= 2 && Slot.count > 0"},
         {"kind":"Image","name":"icon","bind_image":"Slot.item.icon"},
+        {"kind":"Number","name":"count","bind_value":"Slot.count"},
         {"kind":"Button","name":"play","set":{"Shell.page":"Playing","Slot.count":2,"$open":false}}]}`)
     if !ok {return}
     types:Bind_Types
@@ -321,7 +322,7 @@ ui_paths_and_check_follow_record_types_in_reactive_sources :: proc(t:^testing.T)
     for c in ([]struct{prefix,path,write:string}{
         {"Slot","Slot.count","Direct"},{"Slot","Slot.cap","Changed"},{"Slot.item","Slot.item.rarity","Changed"},
     }) {
-        result,problem:=ui_paths(p.assets,&info,ROW_ID,"play","Value",c.prefix)
+        result,problem:=ui_paths(p.assets,&info,ROW_ID,"count","Value",c.prefix)
         found:=false
         for e in result.entries {found||=e.path==c.path && e.write==c.write}
         testing.expectf(t,found,"%s expected %s: %s",c.path,c.write,problem)

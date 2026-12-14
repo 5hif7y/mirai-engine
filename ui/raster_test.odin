@@ -212,9 +212,9 @@ test_raster :: proc(ctx:^Context,frame:Frame,width,height:int,density:f32,backgr
     targets:[16][][4]f32
     targets[0]=make([][4]f32,width*height,allocator)
     defer delete(targets[0],allocator)
-    initial:=[4]f32{f32(background.r),f32(background.g),f32(background.b),f32(background.a)}/255
-    initial.rgb*=initial.a
-    for &pixel in targets[0] {pixel=initial}
+    backdrop:=[4]f32{f32(background.r),f32(background.g),f32(background.b),f32(background.a)}/255
+    backdrop.rgb*=backdrop.a
+    for &pixel in targets[0] {pixel=backdrop}
     layers:[16]Layer
     depth:=0
     edge :: proc(a,b,p:[2]f32) -> f32 {return (b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x)}

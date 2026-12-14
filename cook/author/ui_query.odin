@@ -12,7 +12,7 @@ import "mirai:std/serial"
 import uf "mirai:std/ui_format"
 import "mirai:ui"
 
-DOCUMENT_NODE_SKIP :: [?]string{"choice_name","choice_bool","kind","parent","name","text","style","image","anims","component","component_fields","layout","layout_own"}
+DOCUMENT_NODE_SKIP :: [?]string{"kind","parent","name","text","style","image","anims","component","component_fields","layout","layout_own"}
 
 Ui_Paths_Result :: struct {
     scope:Path_Scope_Kind `mirai:"label=What the entries are: the sources; the fields of a struct; or the components of an entity"`,
@@ -40,13 +40,11 @@ widget_inputs :: proc(linked:ui.Tree_Data) -> (nodes:[]ui.Tree_Node,text:[]u8,pa
 param_binding :: proc(nodes:[]ui.Tree_Node,param:^ui.Tree_Param) -> (target:ui.Node_Kind,binding:ui.Binding,ok:bool) {
     if param.param[0]!=0 {return}
     #partial switch param.field {
-    case .Bind_Text: binding=.Text
     case .Bind_Value: binding=.Value
     case .Bind_Visible: binding=.Visible
     case .Bind_Selected: binding=.Selected
     case .Bind_Disabled: binding=.Disabled
     case .Bind_Key: binding=.Key
-    case .Bind_Format: binding=.Format
     case .Bind_Items: binding=.Items
     case .Bind_Image: binding=.Image
     case .Bind_Tint: binding=.Tint
@@ -100,14 +98,14 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
         }
     }
     kind:=ui.Bind_Kind.Data
-    if binding!="Data" {
+    if binding=="Text" {kind=.Shown} else if binding!="Data" {
         known:=false
         for b in ui.Binding {
             if fmt.tprintf("%v",b)!=binding {continue}
             if b not_in uf.node_bindings_allowed(k) {return {},fmt.tprintf("%v does not take %s",k,binding)}
             kind,known=ui.bind_kind(b,k),true
         }
-        if !known {return {},"expected Text, Format, Value, Visible, Selected, Disabled, Items, Key, Image, Tint, Variant or Data"}
+        if !known {return {},"expected Text, Value, Visible, Selected, Disabled, Items, Key, Image, Tint, Variant or Data"}
     }
     widget:=widget_scope_of(assets,info,id)
     direct:=false
@@ -120,7 +118,7 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
     }
     entries:=make([dynamic]Ui_Path_Entry,context.temp_allocator)
     if prefix=="" && widget.kind!=.Sources {append(&entries,Ui_Path_Entry{name="@",path="@",fits=type_fits(widget.info,kind),navigable=true})}
-    control:=binding=="Text" && k==.Field && .Read_Only not_in r.nodes[row].flags || binding=="Value" && k in bit_set[ui.Node_Kind]{.Split_Pane,.Color_Picker,.Button,.Checkbox,.Radio,.Slider,.Selector,.Dropdown,.Number}
+    control:=binding=="Value" && .Read_Only not_in r.nodes[row].flags && k in bit_set[ui.Node_Kind]{.Split_Pane,.Color_Picker,.Field,.Checkbox,.Radio,.Slider,.Selector,.Dropdown,.Number}
     if prefix=="" {
         for &s in r.states {
             t:=type_info_of(bool)
@@ -128,6 +126,7 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
             case .Number: t=type_info_of(f64)
             case .Text: t=type_info_of([ui.TREE_EVENT_TEXT]u8)
             case .Bool:
+            case .Vector: continue
             }
             if !type_fits(t,kind) {continue}
             name:=fmt.tprintf("$%s",serial.text_field(s.path[:]))
@@ -249,14 +248,14 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
     }
     allowed:=uf.node_bindings_allowed(selected)
     append(&props,Ui_Property{"name","string"},Ui_Property{"style","style name"},Ui_Property{"look","inline style"},Ui_Property{"events","animation map"})
-    if .Text in allowed || selected==.Prompt {append(&props,Ui_Property{"text","string"},Ui_Property{"key","text key"})}
+    if uf.node_has_text(selected) {append(&props,Ui_Property{"text","string"},Ui_Property{"key","text key"})}
     if .Image in allowed {append(&props,Ui_Property{"image","asset or image object"})}
     if selected==.Field {append(&props,Ui_Property{"multiline","bool"},Ui_Property{"read_only","bool"})}
     if selected==.Text || selected==.Rich_Text {append(&props,Ui_Property{"selectable","bool"})}
     if selected==.Image {append(&props,Ui_Property{"vector","path, view, stroke and fill"})}
     if selected==.Split_Pane {append(&props,Ui_Property{"min_pane","number"})}
     if result.children {append(&props,Ui_Property{"children","node array"})}
-    if selected==.Button {append(&props,Ui_Property{"set","map of writable paths to scalar values"})}
+    if selected==.Button {append(&props,Ui_Property{"set","map of writable paths to expressions, scalars or vectors"})}
     fields:=runtime.type_info_base(type_info_of(ui.Tree_Node)).variant.(^runtime.Type_Info_Struct)
     skip:=DOCUMENT_NODE_SKIP
     for key,i in fields.names[:fields.field_count] {
@@ -264,9 +263,6 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         label:=fmt.tprintf("%v",fields.types[i].id)
         switch key {
         case "locals","set_first","set_count","responsive": continue
-        case "fields":
-            if .Text not_in allowed {continue}
-            label="map of field names to paths"
         case "index": if selected!=.Switcher && selected!=.Component {continue}
         case "count": if selected!=.List && selected!=.Component {continue}
         case "delay": if selected!=.Tooltip && selected!=.Component {continue}
@@ -279,15 +275,11 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         case "action":
             if selected!=.Button && selected!=.Prompt && selected!=.Component {continue}
             label="action name"
-        case "choice":
-            if selected!=.Button && selected!=.Radio && selected!=.Component {continue}
-            label="enum member, bool or u16 matching Value"
-        case "navigate","back":
+        case "value":
+            if selected!=.Radio && selected!=.Component {continue}
+            label="enum member, bool or number matching Value"
+        case "back":
             if selected!=.Button && selected!=.Component {continue}
-            if key=="navigate" {label="page name"}
-        case "initial":
-            if selected!=.Switcher && selected!=.Component {continue}
-            label="child name"
         case "data":
             if selected!=.Component {continue}
             label="path"

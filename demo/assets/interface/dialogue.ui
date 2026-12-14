@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "4df9ccbfa948e44fe698b5130c741231",
   "styles": {},
   "animations": {},
@@ -35,7 +36,7 @@
             "size": 18,
             "color": "#ffc85a"
           },
-          "bind_text": "t(Interface_Demo.line.speaker)"
+          "text": "{t(Interface_Demo.line.speaker)}"
         },
         {
           "name": "said",
@@ -44,8 +45,8 @@
             "size": 17,
             "color": "#ffffff"
           },
-          "bind_text": "t(Interface_Demo.line.text)",
-          "width": "grow"
+          "width": "grow",
+          "text": "{t(Interface_Demo.line.text)}"
         },
         {
           "name": "choices",
@@ -72,9 +73,9 @@
                   "fill": "#78a0ff"
                 }
               },
-              "bind_text": "t(text)",
               "width": "grow",
-              "height": 34
+              "height": 34,
+              "text": "{t(text)}"
             }
           ]
         },
@@ -100,11 +101,13 @@
                   "fill": "#78a0ff"
                 }
               },
-              "choice": true,
-              "bind_value": "Interface_Panels.advance",
               "bind_visible": "Interface_Demo.choice_count == 0",
               "width": 140,
-              "height": 34
+              "height": 34,
+              "set": {
+                "Interface_Panels.advance": true
+              },
+              "bind_selected": "Interface_Panels.advance == true"
             },
             {
               "name": "actions",

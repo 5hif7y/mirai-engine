@@ -78,12 +78,12 @@ text_edit_takes :: proc "contextless" (e:^Text_Edit,c:u8) -> bool {
     return e.multiline if c=='\n' else text_edit_accepts(e.filter,c)
 }
 
-// Starts editing with the characters of initial the filter accepts.
-text_edit_begin :: proc "contextless" (e:^Text_Edit,id:Id,initial:string,filter:Text_Filter=.Any,capacity:int=TEXT_EDIT_CAPACITY,select_all:bool=true,multiline:bool=false) {
+// Starts editing with the characters of seed the filter accepts.
+text_edit_begin :: proc "contextless" (e:^Text_Edit,id:Id,seed:string,filter:Text_Filter=.Any,capacity:int=TEXT_EDIT_CAPACITY,select_all:bool=true,multiline:bool=false) {
     e^={id=id,filter=filter,capacity=clamp(capacity,0,TEXT_EDIT_CAPACITY),multiline=multiline,goal_x=-1}
-    for i in 0..<len(initial) {
+    for i in 0..<len(seed) {
         if e.length>=e.capacity {break}
-        if text_edit_takes(e,initial[i]) {e.buffer[e.length]=initial[i];e.length+=1}
+        if text_edit_takes(e,seed[i]) {e.buffer[e.length]=seed[i];e.length+=1}
     }
     e.cursor=e.length;e.anchor=e.length
     if select_all {text_edit_select_all(e)}
@@ -479,8 +479,8 @@ Edit_Event :: enum u8 {None,Changed,Commit,Cancel}
 
 // Starts editing a field, whose element takes the focus.
 @(private)
-field_edit_begin :: proc(ctx:^Context,id:Id,style:Text_Style,initial:string,filter:Text_Filter,capacity:int,select_all:bool,multiline:bool=false) {
-    text_edit_begin(&ctx.edit,id,initial,filter,capacity,select_all,multiline)
+field_edit_begin :: proc(ctx:^Context,id:Id,style:Text_Style,seed:string,filter:Text_Filter,capacity:int,select_all:bool,multiline:bool=false) {
+    text_edit_begin(&ctx.edit,id,seed,filter,capacity,select_all,multiline)
     ctx.edit.font,ctx.edit.spacing,ctx.edit.line_height=style.font,style.letter_spacing,style.line_height
     ctx.edit.frame=ctx.stats.frame
     ctx.edit.caret_started=ctx.time

@@ -263,8 +263,8 @@ Missing procedures produce `gui.draw`.
 - **`World_Widget`:** `preview` renders in Edit; `Overlay` draws per-player billboard/screen panel;
   `Mesh` renders into `Material_Live` texture (`material_screen`) while visible and raycasts mesh
   UVs (`render.mesh_ray`, respects `depth_test`); `Interactive` takes focus/nav when aimed.
-- Bind HUD nodes to game data. Use `bind_format`, `bind_visible` and `Progress.range` for
-  display. See [HUD and world panels](../../../../docs/game/ui/hud-panels.md).
+- Bind HUD nodes to game data. Use inline `text` expressions, `bind_visible` and `Progress.range`
+  for display. See [HUD and world panels](../../../../docs/game/ui/hud-panels.md).
 - Component bindings use row stamps. Storage bindings check values each frame. Both commit
   direct edits before reporting `Changed`. Use `previous` for numeric side effects. The host
   skips remote components. Use `drop_mode` for `Swap` or `Reorder`, leaving `None` for game

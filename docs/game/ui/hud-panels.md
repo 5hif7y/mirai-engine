@@ -17,15 +17,15 @@ In `hud.ui`, these nodes read `Status` from the screen entity.
  "float": {"to": "Safe", "anchor": "Top_Left", "pivot": "Top_Left", "offset": [16, 16]},
  "children": [
    {"name": "message", "kind": "Text", "style": "chip_value",
-    "bind_text": "Status.message", "bind_visible": "Status.message != \"\""},
-   {"name": "hits", "kind": "Text", "style": "chip_label", "bind_format": "Hits {Status.hits}"},
+    "text": "{Status.message}", "bind_visible": "Status.message != \"\""},
+   {"name": "hits", "kind": "Text", "style": "chip_label", "text": "Hits {Status.hits}"},
    {"name": "health", "kind": "Progress", "style": "bar",
     "bind_value": "Status.health / Status.most"}]}
 ```
 
-Use `bind_format` for numbers and units. `{Player.depth:0} m` rounds to whole meters,
+Use `text` for numbers and units. `{Player.depth:0} m` rounds to whole meters,
 `{Audio.master:%0}` shows 0.75 as 75%, and `{Status.hits:one=Hit|other=Hits}` chooses
-the label. Use `bind_text` for an existing string.
+the label. Use `{Status.message}` for an existing string.
 
 A zero maximum shows an empty bar. For a `core.Record(T)` reference, use `item.icon` and
 `{t(item.title)}` to [read the row and localize its title](expressions.md#records-and-text).

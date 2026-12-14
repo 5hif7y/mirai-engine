@@ -49,9 +49,9 @@ menu:=gui.UI_Screen{asset=shell_id,order=10,input=.Modal}     // over the HUD, f
 ## Events
 
 For a game action, bind a button to an enum field of a storage. For instance, the template's
-Exit button writes `"choice":"Exit"` to `"bind_value":"Shell.action"`. Consume the request once
+Exit button uses `"set":{"Shell.action":"Exit"}`. Consume the request once
 in a frame step and reset it to `.None`. The handler stays valid when the button is renamed.
-A button that only changes pages can set `navigate` or write directly to the page field.
+A button that only changes pages writes the page field with `set`.
 
 A step reads item, drag and component events through `core.Ref(gui.UI_Events)`. Read events in a
 frame step if the clock can stop. Pass `^gui.Gui` to check a name against the interface.

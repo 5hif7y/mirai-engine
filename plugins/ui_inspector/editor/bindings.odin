@@ -126,7 +126,7 @@ ui_bind_api_default :: proc() -> Ui_Bind_Api {return {provider={register=bind_ap
 Ui_Paths_Params :: struct {
     asset:base.Asset_Id,
     node:[ui.TREE_NAME_CAPACITY]u8 `mirai:"text,label=Its name; the paths of a node inside a List start at its element"`,
-    binding:[ui.TREE_NAME_CAPACITY]u8 `mirai:"text,label=Widget binding parameter or Text; Value; Visible; Selected; Disabled; Items; Key; Format; Image; Tint; Variant; or Data: what a widget instance gives its @ paths"`,
+    binding:[ui.TREE_NAME_CAPACITY]u8 `mirai:"text,label=Widget binding parameter or Text; Value; Visible; Selected; Disabled; Items; Key; Image; Tint; Variant; or Data: what a widget instance gives its @ paths"`,
     prefix:[ui.TREE_PATH_CAPACITY]u8 `mirai:"text,optional,label=The path walked so far. Empty: the sources (the components of the entity the interface is for and the storages); past a struct its fields; past a field of type Entity the components of that entity"`,
 }
 Ui_Rename_Params :: struct {
@@ -156,7 +156,7 @@ bind_api_register :: proc(s:^editor.Session) {
     editor.api_method_register(s,{params=type_info_of(Ui_Describe_Params),result=type_info_of(author.Ui_Description),name="ui.describe",summary="Node kinds, children, bindings, property and style types for ui.write and ui.patch.",flags={.Read_Only},run=api_describe})
     editor.api_method_register(s,{params=type_info_of(Ui_Paths_Params),result=type_info_of(author.Ui_Paths_Result),name="ui.paths",summary="Lists what a binding of a node of a .ui can take, one level of the data of the game at a time.",flags={.Read_Only},run=api_paths})
     editor.api_method_register(s,{params=type_info_of(Ui_Empty_Params),result=type_info_of(Ui_Check_Result),name="ui.check",summary="Checks every .ui of the project against the types of the game of this build: the paths they bind that the game lacks, the names of styles, tokens, components and parameters that resolve to nothing, and each .ui that does not load with why.",flags={.Read_Only},run=api_check})
-    editor.api_method_register(s,{params=type_info_of(Ui_Rename_Params),result=type_info_of(Ui_Rename_Result),name="ui.path.rename",summary="Follows a field or a source the code renamed in the paths of every .ui: bindings, widget data and the fields of texts. One step of history per file.",run=api_rename})
+    editor.api_method_register(s,{params=type_info_of(Ui_Rename_Params),result=type_info_of(Ui_Rename_Result),name="ui.path.rename",summary="Follows a field or a source the code renamed in the paths of every .ui: bindings, widget data, text expressions and button assignments. One step of history per file.",run=api_rename})
 }
 
 @(private)
@@ -221,10 +221,22 @@ api_rename :: proc(s:^editor.Session,call:^api.Call) {
                     count+=int(rename_path(row,field.key,from,to))
                 }
             }
-            for field in author.ui_json_items(row,"fields") {count+=int(rename_path(field,"path",from,to))}
+            count+=int(rename_path(row,"text",from,to,true))
+            set:=author.ui_json_get(row,"set")
+            for field in author.ui_json_items(row,"set") {
+                key,ok:=ui.tree_expression_replace(field.key,from,to,false)
+                if !ok || key!=field.key && author.ui_json_get(set,key)!=nil {
+                    api.call_fail(call,api.INVALID_PARAMS,"cannot rename a set destination over another")
+                    return
+                }
+                if key!=field.key {field.key=key;count+=1}
+                count+=int(rename_path(set,key,from,to))
+            }
             if c:=int(data.nodes[i].component)-1;c>=0 && c<len(imports) {
                 for &param in imports[c].params {
-                    if binding_param(param.field) {count+=int(rename_path(row,serial.text_field(param.name[:]),from,to))}
+                    if binding_param(param.field) || param.field==.Text {
+                        count+=int(rename_path(row,serial.text_field(param.name[:]),from,to,param.field==.Text))
+                    }
                 }
             }
         }
@@ -236,13 +248,14 @@ api_rename :: proc(s:^editor.Session,call:^api.Call) {
 }
 
 binding_param :: proc(field:ui.Tree_Param_Field) -> bool {
-    return field==.Data || field>=.Bind_Text && field<=.Bind_Variant || field==.Bind_Format
+    return field==.Data || field>=.Bind_Value && field<=.Bind_Variant
 }
 
-rename_path :: proc(obj:^author.Ui_Json,key,from,to:string) -> bool {
-    path:=author.ui_json_value(obj,key)
-    if path!=from && !strings.has_prefix(path,fmt.tprintf("%s.",from)) {return false}
-    return author.ui_json_set(obj,key,author.ui_json_quote(fmt.tprintf("%s%s",to,path[len(from):])))
+rename_path :: proc(obj:^author.Ui_Json,key,from,to:string,template:=false) -> bool {
+    field:=author.ui_json_get(obj,key)
+    if field==nil || field.kind!='"' {return false}
+    path,ok:=ui.tree_expression_replace(field.value,from,to,template)
+    return ok && path!=field.value && author.ui_json_set(obj,key,author.ui_json_quote(path))
 }
 
 Path_Choice :: struct {path:string,fits,more:bool}

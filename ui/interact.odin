@@ -98,7 +98,7 @@ input_route :: proc(ctx:^Context) {
     // Until the widget that holds the pointer lets it go, no other one is under it.
     if ctx.active!=0 && ctx.hot!=ctx.active {ctx.hot=0}
     // A press of any button that no focusable widget takes, as on what is under the UI, takes the focus away.
-    // Where the keys and the gamepad navigate, the focus stays where it is and only its ring goes: a
+    // Where keys or a gamepad control focus, the focus stays where it is and only its ring goes: a
     // menu keeps its place for the gamepad while the mouse clicks around it.
     if ctx.input.pressed!={} && ctx.active==0 && (hit==nil || .Focusable not_in hit.flags || .Disabled in hit.flags) {
         if ctx.navigation {ctx.focus_ring=false} else {ctx.focus=0}

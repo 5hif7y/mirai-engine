@@ -1,8 +1,9 @@
 # Interfaces and scenes as text
 
-A `.ui` in `assets/` is UTF-8 JSON. Edit it directly or use the UI commands. Keep its top-level
-`id` unchanged so scenes and widgets keep their references. Cooking writes a binary copy for the
-game. A `.scene` stores binary data and the scene commands read and write its text representation.
+A `.ui` in `assets/` is UTF-8 JSON. Edit it directly or use the UI commands. Keep the top-level
+`"version": 1` and `id` unchanged so scenes and widgets keep their references. Cooking writes a
+binary copy for the game. A `.scene` stores binary data and the scene commands read and write its
+text representation.
 
 ## The loop
 
@@ -27,7 +28,7 @@ The document of [writing-ui.md](../ui/writing-ui.md):
 
 ```json
 {"use": ["menu/theme.ui"],
- "nodes": [{"name": "score", "kind": "Text", "style": "chip_value", "bind_text": "Status.hits"}]}
+ "nodes": [{"name": "score", "kind": "Text", "style": "chip_value", "text": "{Status.hits}"}]}
 ```
 
 A widget is a file of its own, named in `use` by its path under `assets/`. Writing a widget whose
@@ -80,7 +81,7 @@ one grammar, with or without an editor.
 mirai ui describe Button
 mirai ui describe select_row --project .
 mirai ui paths menu/shell.ui settings_vsync bind Graphics_Settings
-mirai ui paths menu/main.ui menu_play Value Shell
+mirai ui paths menu/main.ui main Visible Shell
 mirai ui read menu/main.ui --node menu_play
 mirai asset search Shell.page --kind ui --field bind_value
 ```
@@ -102,7 +103,7 @@ property. `insert` adds a child. `move` names the destination parent. Both take 
 leaves the file untouched. See [the Audio example](../ui/menus-settings.md#add-a-page).
 
 ```json
-{"node":"menu_play","set":{"text":"Start","choice":"Playing"}}
+{"node":"menu_play","set":{"text":"Start","set":{"Shell.page":"Playing"}}}
 ```
 
 For unequal grid columns, set `"tracks":[120,"grow","25%"]` on the container. Each

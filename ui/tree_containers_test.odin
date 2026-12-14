@@ -172,7 +172,7 @@ a_list_that_names_a_component_shows_the_rows_of_its_table :: proc(t:^testing.T) 
     test_containers_init(t,&s)
     defer test_containers_destroy(&s)
     list:=tree_node(&s.tree,-1,{kind=.List,name="enemies",bind_items="Enemy",count=8,layout={direction=.Column}})
-    tree_node(&s.tree,list,{kind=.Text,name="name",bind_text="name",layout={width=fixed(80),height=fixed(16)}})
+    tree_node(&s.tree,list,{kind=.Text,name="name",text="{name}",layout={width=fixed(80),height=fixed(16)}})
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host))
     testing.expect_value(t,len(s.instance.states),1+8)
     names:=[3]string{"Orc","Bat","Imp"}
@@ -206,10 +206,10 @@ an_array_whose_source_did_not_change_is_not_copied_and_only_changed_texts_are_ma
     test_containers_init(t,&s)
     defer test_containers_destroy(&s)
     root:=tree_node(&s.tree,-1,{kind=.Box,name="camp",layout={direction=.Column}})
-    title:=tree_node(&s.tree,root,{kind=.Text,name="title",bind_text="Camp.title"})
-    tab:=tree_node(&s.tree,root,{kind=.Text,name="tab",bind_text="Camp.tab"})
+    title:=tree_node(&s.tree,root,{kind=.Text,name="title",text="{Camp.title}"})
+    tab:=tree_node(&s.tree,root,{kind=.Text,name="tab",text="{Camp.tab}"})
     list:=tree_node(&s.tree,root,{kind=.List,name="slots",bind_items="Camp.slots",layout={direction=.Column}})
-    tree_node(&s.tree,list,{kind=.Text,name="slot",bind_text="name"})
+    tree_node(&s.tree,list,{kind=.Text,name="slot",text="{name}"})
     testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host))
     copy(s.camp.title[:],"North")
     copy(s.camp.slots[0].name[:],"Axe")
@@ -233,11 +233,9 @@ an_array_whose_source_did_not_change_is_not_copied_and_only_changed_texts_are_ma
     testing.expect(t,s.instance.kept[s.instance.slots[tab]].valid)
 }
 
-// A strip of tabs is Buttons that bind one value, each writing its choice there and selected
-// while the value holds it, over a Switcher of that value. A Button holds what it shows, here an
-// icon and a badge floating over its corner, and the pointer on what it holds clicks it.
+// Child icons and badges share the tab button's hit area.
 @(test)
-buttons_that_bind_one_value_over_a_switcher_of_it_are_tabs :: proc(t:^testing.T) {
+tabs_set_the_switcher_value_and_show_the_selected_tab :: proc(t:^testing.T) {
     ctx:Context
     testing.expect(t,test_context_init(&ctx,TEST_SMALL))
     defer context_destroy(&ctx)
@@ -251,9 +249,12 @@ buttons_that_bind_one_value_over_a_switcher_of_it_are_tabs :: proc(t:^testing.T)
     badge,_:=tree_style(&s.tree,{text={size=8,color={255,255,255,255}},fill={250,200,0,255}})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="root",layout={direction=.Column,gap=4}})
     strip:=tree_node(&s.tree,root,{kind=.Box,name="strip",layout={gap=4}})
+    expressions:=[3]string{"Camp.tab == 0","Camp.tab == 1","Camp.tab == 2"}
+    words:=[3]string{"0","1","2"}
     for name,i in ([3]string{"gear","map","quests"}) {
-        tab:=tree_node(&s.tree,strip,{kind=.Button,name=name,style=style,text=name,bind_value="Camp.tab",choice=u16(i),
+        tab:=tree_node(&s.tree,strip,{kind=.Button,name=name,style=style,text=name,bind_selected=expressions[i],
             layout={direction=.Column,align_x=.Center,padding={6,4,6,4},gap=2,width=fixed(80)}})
+        test_set(&s.tree,tab,"Camp.tab",words[i])
         if name!="map" {continue}
         tree_node(&s.tree,tab,{kind=.Image,name="icon",layout={width=fixed(20),height=fixed(20)}})
         tree_node(&s.tree,tab,{kind=.Text,name="badge",style=badge,text="+5",float={to=.Parent,anchor=.Top_Right,pivot=.Center},layout={width=fixed(16),height=fixed(10)}})
@@ -277,7 +278,7 @@ buttons_that_bind_one_value_over_a_switcher_of_it_are_tabs :: proc(t:^testing.T)
     test_click(&ctx,&input,test_containers_build,&s,tree_element_id(&ctx,"icon"))
     _,clicked:=test_containers_said(&s,.Clicked,"map")
     changed,_:=test_containers_said(&s,.Changed,"map")
-    testing.expect(t,clicked==1 && changed.value==1,"the pointer on what a Button holds clicks it, and it asks for its choice")
+    testing.expect(t,clicked==1 && changed.value==1,"the pointer on what a Button holds clicks it, and it sets the tab")
     s.camp.tab=1
     test_frame(&ctx,&input,test_containers_build,&s)
     testing.expect(t,test_paint(&ctx,"the map")!=nil && test_paint(&ctx,"a page")==nil && selected(&ctx,chosen)==1)

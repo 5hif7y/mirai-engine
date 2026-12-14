@@ -47,7 +47,6 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     if .Text in fields {
         node.locals[.Text]=v.locals[.Text]
         node.text=v.text
-        node.fields=v.fields
     }
     if v.responsive.count>0 {node.responsive=v.responsive}
     if .Style in fields {node.style=v.style}
@@ -57,7 +56,7 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     if .Animations in fields {node.anims=v.anims}
     if .Bindings in fields {
         node.locals[.Bindings]=v.locals[.Bindings]
-        node.bind_text=v.bind_text;node.bind_format=v.bind_format;node.bind_value=v.bind_value;node.bind_visible=v.bind_visible;node.bind_selected=v.bind_selected;node.bind_disabled=v.bind_disabled
+        node.bind_value=v.bind_value;node.bind_visible=v.bind_visible;node.bind_selected=v.bind_selected;node.bind_disabled=v.bind_disabled
         node.bind_items=v.bind_items;node.bind_key=v.bind_key;node.bind_image=v.bind_image;node.bind_tint=v.bind_tint;node.bind_variant=v.bind_variant
         node.data=v.data
     }
@@ -68,8 +67,8 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     if .Block in fields {node.block=v.block}
     if .Values in fields {
         node.locals[.Values]=v.locals[.Values]
-        node.set_first,node.set_count=v.set_first,v.set_count;node.index,node.count,node.choice,node.range,node.limit,node.delay,node.particle,node.draw=v.index,v.count,v.choice,v.range,v.limit,v.delay,v.particle,v.draw
-        node.choice_name,node.choice_bool,node.navigate,node.back,node.initial=v.choice_name,v.choice_bool,v.navigate,v.back,v.initial
+        node.set_first,node.set_count=v.set_first,v.set_count;node.index,node.count,node.value,node.range,node.limit,node.delay,node.particle,node.draw=v.index,v.count,v.value,v.range,v.limit,v.delay,v.particle,v.draw
+        node.back=v.back
     }
     if .Action in fields {node.action=v.action;node.hold=v.hold}
     if .Focus in fields {node.nav=v.nav;node.order=v.order;node.flags=v.flags}
@@ -104,9 +103,20 @@ tree_data_join :: proc(out:[]u8,path,data:string) -> (joined:string,ok:bool) {
 @(private)
 tree_data_expression :: proc(pool:^[dynamic]u8,field:^Tree_String,data:string,template:bool) -> bool {
     text:=tree_string(pool[:],field^)
-    if strings.index_byte(text,'@')<0 {return true}
-    output:=make([dynamic]u8,pool.allocator)
+    changed,ok:=tree_expression_replace(text,"@",data,template,pool.allocator)
+    if !ok {return false}
+    if changed==text {return true}
+    defer delete(changed,pool.allocator)
+    field^=tree_string_add(pool,changed)
+    return field.offset!=max(u32)
+}
+
+// Rename complete paths in expressions. Quoted keys, label prose and formats are literals.
+tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=context.temp_allocator) -> (string,bool) {
+    if from=="" || !strings.contains(text,from) {return text,true}
+    output:=make([dynamic]u8,allocator)
     defer delete(output)
+    path_byte :: proc(c:u8) -> bool {return expr_letter(c) || expr_digit(c) || c=='.' || c=='$' || c=='@'}
     start:=0
     for i:=0;i<len(text); {
         end:=len(text)
@@ -116,41 +126,42 @@ tree_data_expression :: proc(pool:^[dynamic]u8,field:^Tree_String,data:string,te
             if i+1<len(text) && text[i+1]=='{' {i+=2;continue}
             i+=1
             close,colon:=template_end(text[i:])
-            if close<0 {return false}
+            if close<0 {return "",false}
             end=i+(colon if colon>=0 else close)
             after=i+close+1
         }
         for ;i<end;i+=1 {
             if text[i]=='"' || text[i]=='\'' {
                 close:=strings.index_byte(text[i+1:end],text[i])
-                if close<0 {return false}
+                if close<0 {return "",false}
                 i+=close+1
                 continue
             }
-            if text[i]!='@' {continue}
-            if _,err:=append(&output,text[start:i]);err!=nil {return false}
-            if _,err:=append(&output,data);err!=nil {return false}
-            if i+1<end && expr_letter(text[i+1]) {
-                if _,err:=append(&output,u8('.'));err!=nil {return false}
+            if !strings.has_prefix(text[i:end],from) {continue}
+            stop:=i+len(from)
+            if from!="@" && (i>0 && path_byte(text[i-1]) ||
+                stop<end && text[stop]!='.' && path_byte(text[stop])) {continue}
+            if _,err:=append(&output,text[start:i]);err!=nil {return "",false}
+            if _,err:=append(&output,to);err!=nil {return "",false}
+            if from=="@" && stop<end && expr_letter(text[stop]) {
+                if _,err:=append(&output,u8('.'));err!=nil {return "",false}
             }
-            start=i+1
+            start=stop
+            i=stop-1
         }
         i=after
     }
-    if start==0 {return true}
-    if _,err:=append(&output,text[start:]);err!=nil {return false}
-    field^=tree_string_add(pool,string(output[:]))
-    return field.offset!=max(u32)
+    if start==0 {return text,true}
+    if _,err:=append(&output,text[start:]);err!=nil {return "",false}
+    return strings.clone(string(output[:]),allocator),true
 }
 
 @(private)
 tree_data_paths :: proc(node:^Tree_Node,pool:^[dynamic]u8,data:string) -> bool {
-    fields:=[?]^Tree_String{&node.bind_text,&node.bind_value,&node.bind_visible,
+    fields:=[?]^Tree_String{&node.bind_value,&node.bind_visible,
         &node.bind_selected,&node.bind_disabled,&node.bind_items,&node.bind_image,&node.bind_tint,
-        &node.bind_variant,&node.fields[0].path,&node.fields[1].path,&node.fields[2].path,
-        &node.fields[3].path}
+        &node.bind_variant}
     for field in fields {tree_data_expression(pool,field,data,false) or_return}
-    tree_data_expression(pool,&node.bind_format,data,true) or_return
     return .Localized in node.flags || tree_data_expression(pool,&node.text,data,true)
 }
 
@@ -216,15 +227,6 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
         }
         if source.component!=0 {return -1,false}
         node:=source
-        if e.output!=nil && prefix!="" {
-            for field in ([2]^Tree_String{&node.navigate,&node.initial}) {
-                if field.length==0 {continue}
-                buf:[TREE_NAME_CAPACITY]u8
-                target,valid:=tree_path(buf[:],prefix,tree_string(e.data.text,field^))
-                if !valid {return -1,false}
-                field^=tree_string_add(e.text,target)
-            }
-        }
         for &scope in node.locals {if scope.owner!=0 {scope.owner+=u32(first)}}
         if at==0 && root_patch!=nil {
             tree_node_patch(&node,root_patch.component_fields,root_patch)

@@ -31,12 +31,13 @@ document_file :: proc(doc:^Document) -> []u8 {
 // The binary container tests use the cooked shape, independently of the UI package.
 @(private)
 cooked_interface :: proc(t:^testing.T,types:^Types,caption:string) -> []u8 {
-    Node :: struct {kind:uf.Node_Kind,parent:i32,text,bind_text:uf.Tree_String}
+    Node :: struct {kind:uf.Node_Kind,parent:i32,text:uf.Tree_String}
     doc:Document
     document_init(&doc,KIND_UI,{5,5},context.temp_allocator)
     doc.kind_version=UI_VERSION
-    nodes:=[2]Node{{kind=.Box,parent=-1},{kind=.Text,parent=0,text={0,u32(len(caption))},bind_text={u32(len(caption)),9}}}
-    text:=strings.concatenate({caption,"Hud.title"},context.temp_allocator)
+    caption:=strings.concatenate({caption,"{Hud.title}"},context.temp_allocator)
+    nodes:=[2]Node{{kind=.Box,parent=-1},{kind=.Text,parent=0,text={0,u32(len(caption))}}}
+    text:=caption
     _,e:=document_put(&doc,types,UI_TABLE_NODES,nodes[:])
     testing.expect_value(t,e,Error.None)
     _,e=document_put(&doc,types,UI_TABLE_TEXT,transmute([]u8)text,{.Bulk})

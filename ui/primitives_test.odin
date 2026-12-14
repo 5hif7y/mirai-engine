@@ -42,8 +42,8 @@ multiline_source_fields_reveal_wrap_scroll_and_respect_read_only :: proc(t:^test
         base.text_set(values.nick[:],"a\nb\nc\nd\ne\nf")
         s:Test_Kinds
         defer destroy_primitives(&s)
-        raw:=fmt.tprintf(`{{"id":"00000000000000010000000000000001","nodes":[
-            {{"kind":"Field","name":"note","bind_text":"Test.nick","width":80,"height":50,
+        raw:=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","nodes":[
+            {{"kind":"Field","name":"note","bind_value":"Test.nick","width":80,"height":50,
              "multiline":true,"read_only":%v}}]}}`,locked)
         if !read_primitives(t,&s,raw,&values,Notes) {return}
         ctx:Context
@@ -100,7 +100,7 @@ display_selection_uses_the_laid_out_spans_and_copies_plain_text :: proc(t:^testi
     }) {
         s:Test_Kinds
         defer destroy_primitives(&s)
-        raw:=fmt.tprintf(`{{"id":"00000000000000010000000000000001","nodes":[
+        raw:=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","nodes":[
             {{"kind":"%s","name":"label","text":"%s","selectable":true,"width":240}}]}}`,c.kind,c.label)
         if !read_primitives(t,&s,raw,nil,Test_Player) {return}
         ctx:Context
@@ -142,7 +142,7 @@ display_selection_uses_the_laid_out_spans_and_copies_plain_text :: proc(t:^testi
 @(test)
 split_panes_clamp_the_two_axes_and_write_the_local_ratio :: proc(t:^testing.T) {
     for dir,axis in ([2]string{"row","column"}) {
-        raw:=fmt.tprintf(`{{"id":"00000000000000010000000000000001","state":{{"ratio":0.25}},"nodes":[
+        raw:=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","state":{{"ratio":0.25}},"nodes":[
             {{"kind":"Split_Pane","name":"split","direction":"%s","bind_value":"$ratio",
              "width":206,"height":206,"min_pane":40,"children":[{{"kind":"Box"}},{{"kind":"Box"}}]}}]}}`,dir)
         s:Test_Kinds
@@ -176,7 +176,7 @@ color_picker_writes_display_bytes_or_linear_floats_with_alpha :: proc(t:^testing
     Values :: struct {linear:[4]f32,bytes:[4]u8,swatch:Color}
     for name in ([3]string{"linear","bytes","swatch"}) {
         v:=Values{linear={1,0,0,0.5},bytes={255,0,0,128},swatch={255,0,0,128}}
-        raw:=fmt.tprintf(`{{"id":"00000000000000010000000000000001","nodes":[
+        raw:=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","nodes":[
             {{"kind":"Color_Picker","name":"color","bind_value":"Test.%s"}}]}}`,name)
         s:Test_Kinds
         defer destroy_primitives(&s)
@@ -220,7 +220,7 @@ vectors_flatten_once_and_reject_invalid_geometry :: proc(t:^testing.T) {
         {"M0 0L1 2",true,false},{"M1 1 L2e999 2",false,false},{"M0 0h1,",false,false},
         {"M1 1vNaN",false,false},{"M1 2H1e- V2",false,false},{"M0 0L1,,2",false,false},
     }) {
-        raw:=fmt.tprintf(`{{"id":"00000000000000010000000000000001","nodes":[
+        raw:=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","nodes":[
             {{"kind":"Image","width":96,"height":48,"vector":{{
              "path":"%s","view":[0,0,24,24],"fill":%v,"stroke":1}}}}]}}`,c.path,c.fill)
         r:=Reading{raw=raw}
@@ -259,7 +259,7 @@ standard_widgets_link_with_parameters_and_slots_and_build_without_allocations ::
         {"collapsible",string(#load("../plugins/ui_controls/assets/collapsible.ui")),
          `"title":"Options"`,`{"kind":"Text","text":"Expanded"}`,"expand","Expanded"},
         {"table",string(#load("../plugins/ui_controls/assets/table.ui")),
-         `"rows":"Test.rows","first":"Item"`,`{"kind":"Text","bind_text":"label"}`,"right","First"},
+         `"rows":"Test.rows","first":"Item"`,`{"kind":"Text","text":"{label}"}`,"right","First"},
         {"tree_view",string(#load("../plugins/ui_controls/assets/tree_view.ui")),
          `"rows":"Test.rows"`,`{"kind":"Text","text":"Child"}`,"toggle","Child"},
     }) {
@@ -267,7 +267,7 @@ standard_widgets_link_with_parameters_and_slots_and_build_without_allocations ::
         widget,_,read:=tree_source_read(&r)
         if !testing.expectf(t,read,"%s: %s",c.name,r.problem) {continue}
         lib:=Doc_Lib{id={1,2},name=c.name,data=widget,linked=widget}
-        raw:=fmt.tprintf(`{{"id":"00000000000000010000000000000001","use":["plugins/ui_controls/%s.ui"],
+        raw:=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","use":["plugins/ui_controls/%s.ui"],
             "nodes":[{{"kind":"%s","name":"widget","width":300,%s,"children":[%s]}}]}}`,
             c.name,c.name,c.args,c.children)
         outer:=Reading{raw=raw,assets={resolve=proc(user:rawptr,path,kinds:string) -> (base.Asset_Id,string) {
@@ -332,7 +332,7 @@ primitive_source_rejects_wrong_kinds_invalid_views_and_missing_panes :: proc(t:^
         `{"kind":"Split_Pane","children":[{"kind":"Box"},{"kind":"Box"},{"kind":"Box"}]}`,
         `{"kind":"Split_Pane","min_pane":-1,"children":[{"kind":"Box"},{"kind":"Box"}]}`,
     }) {
-        r:=Reading{raw=fmt.tprintf(`{{"id":"00000000000000010000000000000001","nodes":[%s]}}`,node)}
+        r:=Reading{raw=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","nodes":[%s]}}`,node)}
         _,_,ok:=tree_source_read(&r)
         testing.expectf(t,!ok && r.problem!="","expected a source error for %s",node)
     }

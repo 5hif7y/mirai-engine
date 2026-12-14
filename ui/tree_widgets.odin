@@ -196,12 +196,12 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
             changed(ctx,b,node,index,item,base_style,written,text=text)
         }
     case .Radio:
-        chosen:=field.bound && current==bound.choice || !field.bound && selected
+        chosen:=field.bound && current==bound.radio || !field.bound && selected
         if game_radio(ctx,node_id,chosen,control) && !chosen {
-            bound_write(values,field,instance.bounds[index].choice)
+            bound_write(values,field,instance.bounds[index].radio)
             bound_mark_dirty(instance,field)
             b.animating=true
-            changed(ctx,b,node,index,item,base_style,instance.bounds[index].choice)
+            changed(ctx,b,node,index,item,base_style,instance.bounds[index].radio)
         }
     case .Rich_Text:
         if link:=rich_text(ctx,node_id,content,style.text,node.layout,tree.images[:tree.image_count],style.mark,reveal,.Selectable in node.flags);link!=0 {
@@ -264,9 +264,7 @@ tree_own_text :: proc(b:^Tree_Build,node:^Node,index:int) -> string {
 
 // A Button: clicked by the pointer, by navigation or by its action; with a
 // hold, only once the pointer or the action has held it that long, while a
-// bar of mark a fifth of its text tall fills along its bottom. One that binds
-// a value writes its choice there when clicked, as a Radio does, and reports
-// Changed after Clicked. What it holds is built inside it, after its text.
+// bar fills along its bottom. Assignments report Changed after Clicked.
 @(private)
 tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,node_id:Id,values:rawptr,copy_at:int,item:i32,base_style,style:^Node_Style,image_ref:Node_Image,content:string,selected,disabled:bool) {
     instance:=b.instance
@@ -306,14 +304,8 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
         tree_emit(b,{name=node.name,node=i32(index),kind=.Clicked,item=item})
         tree_sound(ctx,base_style,.Press)
         state.clicked=true
-        if node.navigate!=0 || node.back {b.route={node.navigate,node_id,node.back}}
+        if node.back {b.route={source=node_id,back=true}}
         actions_apply(b,index,copy_at,item,node_id,values)
-        if bound:=local_at(instance.bounds[index].value,copy_at);bound.bound {
-            bound_write(values,bound,instance.bounds[index].choice)
-            bound_mark_dirty(instance,bound)
-            b.animating=true
-            tree_emit(b,{name=node.name,node=i32(index),kind=.Changed,item=item,value=instance.bounds[index].choice})
-        }
     }
     if !takes {return}
     if instance.bar_next_count>=TREE_BAR {ctx.stats.dropped_tree+=1;return}
@@ -335,7 +327,7 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
 // text as the placeholder while it is empty.
 @(private)
 tree_field :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,values:rawptr,copy_at:int,item:i32,base_style:^Node_Style,control:Game_Control) {
-    bound:=local_at(b.instance.bounds[index].text,copy_at)
+    bound:=local_at(b.instance.bounds[index].value,copy_at)
     buffer:[]u8
     if bound.bound && bound.text && (values!=nil || bound.local!=nil) {buffer=([^]u8)(bound_address(values,bound))[:bound.size]}
     length:=len(base.text_get(buffer)) if len(buffer)>0 else 0
@@ -410,7 +402,7 @@ DRAG_DISTANCE :: f32(6) // layout units the pointer moves with the button down b
 
 // A node that can be dragged, with its tag: the tree reports Dragged. The
 // pointer drags it past DRAG_DISTANCE from where it was pressed on it. Where
-// the keys and the gamepad navigate, Accept on the Drop that holds it, or on
+// keys or a gamepad control focus, Accept on the Drop that holds it, or on
 // it when none does, has the focus carry it until Accept comes again.
 @(private)
 tree_drag_source :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,item:i32,button:^Interaction=nil) {

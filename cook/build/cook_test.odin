@@ -88,7 +88,7 @@ project_write :: proc(t:^testing.T,types:^asset.Types,assets:string) {
     scene_write(t,types,fmt.tprintf("%s/scenes/main.scene",assets),MAIN,CRATE)
     scene_write(t,types,fmt.tprintf("%s/prefabs/prop.scene",assets),PROP,CRATE)
     buffer:[base.ASSET_ID_TEXT]u8
-    hud:=strings.concatenate({`{"id":"`,base.asset_id_format(HUD,buffer[:]),`","nodes":[{"name":"icon","kind":"Image","image":{"texture":"textures/icon.tex"}}]}`},context.temp_allocator)
+    hud:=strings.concatenate({`{"version":1,"id":"`,base.asset_id_format(HUD,buffer[:]),`","nodes":[{"name":"icon","kind":"Image","image":{"texture":"textures/icon.tex"}}]}`},context.temp_allocator)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/ui/hud.ui",assets),hud)==nil)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/notes.txt",assets),"not an asset")==nil)
 }

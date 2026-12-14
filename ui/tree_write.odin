@@ -6,15 +6,28 @@ import "core:slice"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-// Only a source or one element of its array has a unique destination in an event.
-// A record, an entity reached through a path or a table row is a read projection.
+// Events carry one item index. Nested lists need more than one to locate a row.
 @(private)
 field_writable :: proc(inst:^Tree_Instance,b:Bound) -> bool {
     if !b.bound || b.ops!=0 || b.access.readonly || b.kind==.String {return false}
     r:=&inst.regions[b.region]
     if r.kind==.Local {return true}
-    if r.kind==.Array {r=&inst.regions[r.parent]}
-    return r.kind==.Source && b.access.field!=0
+    if b.access.field==0 {return false}
+    if r.kind==.Array {
+        if r.frame>=0 {return false}
+        r=&inst.regions[r.parent]
+        if r.kind==.Rows {return true}
+    }
+    return r.kind==.Source || r.kind==.Hop && (r.frame<0 || inst.regions[r.frame].frame<0)
+}
+
+@(private)
+field_frame :: proc(inst:^Tree_Instance,b:Bound,item:i32) -> (at:int,ok:bool) {
+    frame:=region_home(inst,b.region)
+    if frame<0 {return 0,true}
+    r:=&inst.regions[frame]
+    if item<0 || u32(item)>=r.count || r.frame>=0 {return}
+    return int(r.dst)+int(item)*int(r.size),true
 }
 
 @(private)
@@ -22,14 +35,21 @@ field_edit :: proc(inst:^Tree_Instance,b:Bound,item:i32,host:^Bind_Host) -> rawp
     if host==nil || host.edit==nil || host.schema!=inst.schema || !field_writable(inst,b) {return nil}
     r:=&inst.regions[b.region]
     source:=r
-    if r.kind==.Array {
-        if item<0 || u32(item)>=r.count {return nil}
-        source=&inst.regions[r.parent]
+    at,ok:=field_frame(inst,b,item)
+    if !ok {return nil}
+    if r.kind==.Array {source=&inst.regions[r.parent]}
+    entity:=source.last
+    // Preserve the generation shown, even if the live table was reordered since refresh.
+    if source.kind==.Rows || source.kind==.Hop && source.frame>=0 {
+        if source.kind==.Rows && (host.row_entities==nil || u32(item)>=source.count) {return nil}
+        at+=int(r.entity)
+        if at+size_of(base.Entity)>len(inst.values) {return nil}
+        entity=(^base.Entity)(&inst.values[at])^
     }
-    if source.kind!=.Source {return nil}
-    data:=host.edit(host.user,source.name,source.last)
+    if source.kind!=.Source && entity==0 {return nil}
+    data:=host.edit(host.user,source.name,entity)
     if data==nil {return nil}
-    if r.kind==.Array {
+    if r.kind==.Array && source.kind!=.Rows {
         data=rawptr(uintptr(data)+uintptr(r.src))
         if r.slice {
             live:=(^runtime.Raw_Slice)(data)
@@ -57,6 +77,18 @@ field_number :: proc(inst:^Tree_Instance,b:Bound,input:f64) -> (value:f64,ok:boo
     return value,true
 }
 
+@(private)
+field_vector :: proc(inst:^Tree_Instance,b:Bound,vector:^[4]f32) -> bool {
+    field:=&inst.schema.fields[b.access.field-1]
+    for &v in vector[:b.count] {
+        if !tree_finite(v) || b.elem==.Uint && (v<0 || v>1) {return false}
+        if field.has_min {v=max(v,f32(field.min))}
+        if field.has_max {v=min(v,f32(field.max))}
+        if !tree_finite(v) || b.elem==.Uint && (v<0 || v>1) {return false}
+    }
+    return true
+}
+
 // The host alone grants an edit and advances the world revision. Keep Changed
 // even when the field is a projection or the host declines the write.
 tree_commit_event :: proc(inst:^Tree_Instance,event:^Tree_Event,host:^Bind_Host) -> bool {
@@ -67,15 +99,16 @@ tree_commit_event :: proc(inst:^Tree_Instance,event:^Tree_Event,host:^Bind_Host)
         if event.assignment>plan.action_count {return false}
         b=inst.actions[plan.action_first+event.assignment-1].field
     } else if !plan.control {return false}
-    if plan.field && event.assignment==0 {b=plan.text}
     if !field_writable(inst,b) {return false}
     if b.local!=nil {return true}
     if b.kind==.Array && !b.text {
-        for v in event.rgba {if !tree_finite(v) || v<0 || v>1 {return false}}
+        if event.assignment==0 {
+            for v in event.rgba {if !tree_finite(v) || v<0 || v>1 {return false}}
+        } else if !field_vector(inst,b,&event.rgba) {return false}
         data:=field_edit(inst,b,event.item,host)
         if data==nil {return false}
         b.offset=0
-        bound_write_rgba(data,b,event.rgba)
+        bound_write_rgba(data,b,event.rgba,event.assignment==0)
         return true
     }
     value:=event.value
@@ -84,11 +117,9 @@ tree_commit_event :: proc(inst:^Tree_Instance,event:^Tree_Event,host:^Bind_Host)
         text=base.text_get(event.text[:])
         if event.long_text {
             if !plan.field || event.assignment!=0 {return false}
-            at:=int(b.offset)
-            if r:=&inst.regions[b.region];r.kind==.Array {
-                if event.item<0 || u32(event.item)>=r.count {return false}
-                at+=int(r.dst)+int(event.item)*int(r.size)
-            }
+            at,ok:=field_frame(inst,b,event.item)
+            if !ok {return false}
+            at+=int(b.offset)
             if at+int(b.size)>len(inst.values) {return false}
             text=base.text_get(inst.values[at:][:b.size])
         }

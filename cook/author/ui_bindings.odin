@@ -29,6 +29,7 @@ BIND_KIND_TAKES :: [ui.Bind_Kind]string{
     .Buffer = "a writable text buffer of at least two bytes",
     .Number = "a number, a bool or an enum",
     .Asset  = "an Asset_Id",
+    .Vector = "a vector of 2 to 4 f32 or a byte color",
     .Color  = "a color of 3 or 4 f32 or u8",
     .Name   = "an enum or a text",
     .Entity = "an Entity",
@@ -192,7 +193,7 @@ path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_S
             if s.kind==.Entity && e.storage {break}
             if direct!=nil {
                 if s.kind==.Sources {direct^=true}
-                if s.kind==.Entity || e.readonly {direct^=false}
+                if e.readonly {direct^=false}
             }
             leaf,found=e.info,true
             // A number after an array names its element.
@@ -247,7 +248,7 @@ node_scope :: proc(info:^core.World_Info,nodes:[]ui.Tree_Node,text:[]u8,row:int,
         if scope.kind==.Sources && info!=nil && strings.index_byte(items,'.')<0 {
             table:=false
             for &t in info.tables {table||=t.place==.World && t.name==items}
-            if table {scope={kind=.Struct,info=leaf};continue}
+            if table {if direct!=nil {direct^=count==1};scope={kind=.Struct,info=leaf};continue}
         }
         elem:^runtime.Type_Info
         #partial switch v in runtime.type_info_base(leaf).variant {
@@ -419,7 +420,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         }
         problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=ui.bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
         if failure.simple_path {problem.reason={}}
-        if !failure.template || failure.binding==.Format {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
+        if !failure.template {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.
         at:=0
         for n,row in linked.nodes {
@@ -442,7 +443,6 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
 @(private)
 clear_failed_binding :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_Failure) {
     switch {
-    case failure.template && failure.binding==.Format: node.binds[.Format]={}
     case failure.template: node.text_length=0
     case failure.binding==.Items && node.kind==.List:
         for &inner in tree.nodes[failure.node:][:int(node.subtree)+1] {
@@ -456,15 +456,8 @@ clear_failed_binding :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_
 
 // Whether what failed is a path that starts with @: one only a use knows.
 bind_late :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_Failure) -> bool {
-    if failure.binding==.Format {
-        fmt_text:=ui.tree_binding(tree,node,.Format)
-        if strings.index_byte(fmt_text,'@')>=0 || strings.has_prefix(ui.tree_binding(tree,node,.Text),"@") {return true}
-    }
     if !failure.template {return strings.index_byte(ui.tree_binding(tree,node,failure.binding),'@')>=0}
     if strings.index(string(tree.strings[node.text_offset:][:node.text_length]),"@")>=0 {return true}
-    for f in node.fields {
-        if f.path.length>0 && tree.strings[f.path.offset]=='@' {return true}
-    }
     return false
 }
 
@@ -513,7 +506,7 @@ bind_problem_text :: proc(a:Assets,problem:^Bind_Problem) -> string {
     case .Name:         return fmt.tprintf("%s: %s",file,serial.text_field(problem.path[:]))
     case .Template:
         if problem.reason[0]!=0 {return fmt.tprintf("%s: node '%s': %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.reason[:]))}
-        return fmt.tprintf("%s: node '%s' has a name in braces of its text without a field, or whose field names a path the game does not have or cannot show",file,serial.text_field(problem.name[:]))
+        return fmt.tprintf("%s: node '%s' has a text expression the game cannot resolve",file,serial.text_field(problem.name[:]))
     case .Path:
     }
     if problem.reason[0]!=0 {return fmt.tprintf("%s: node '%s': %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.reason[:]))}
@@ -613,9 +606,4 @@ text_field_names :: proc(text:string) -> []string {
         i=end
     }
     return names[:]
-}
-
-text_field_of :: proc(r:^ui.Tree_Data,n:^ui.Tree_Node,name:string) -> int {
-    for &f,i in n.fields {if ui.tree_string(r.text,f.name)==name {return i}}
-    return -1
 }

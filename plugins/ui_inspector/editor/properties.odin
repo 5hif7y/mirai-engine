@@ -175,7 +175,7 @@ properties :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,width:f32) {
         }
     }
     allowed:=uf.node_bindings_allowed(kind)
-    if .Text in allowed || kind==.Prompt {
+    if uf.node_has_text(kind) {
         if group(&p,"Content") {
             if .Localized in n.flags {
                 language:=serial.text_field(u.stage.language[:])
@@ -249,11 +249,7 @@ properties :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,width:f32) {
             name:=reflect.enum_field_names(ui.Binding)[b]
             field(&p,u.bind_keys[b],name,binding=name)
         }
-        for item,i in author.ui_json_items(p.node,"fields") {
-            ui.id_push(ctx,ui.id(ctx,"slot",i))
-            p.node=item
-            field(&p,"path",author.ui_json_value(item,"name"),binding="Text")
-            ui.id_pop(ctx)
-        }
+        if kind==.Radio {field(&p,"value","Value",typed=true)}
+        if kind==.Button {field(&p,"set","Set",typed=true)}
     }
 }

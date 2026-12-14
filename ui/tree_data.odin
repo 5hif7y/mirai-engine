@@ -10,7 +10,6 @@ import uf "mirai:std/ui_format"
 
 // Flat tables shared by the JSON loader and cooked assets. tree_load builds a Widget_Tree.
 TREE_NAME_CAPACITY :: 64
-TREE_TEXT_FIELDS :: 4 // names in braces a text shows
 
 // The structure of the records, which the check of a .ui file judges by too.
 Node_Kind :: uf.Node_Kind
@@ -42,7 +41,6 @@ Tree_Node :: struct {
     parent:i32, // row of the Box that holds it; -1: a root. Rows go in pre-order
     name:[TREE_NAME_CAPACITY]u8 `mirai:"text"`,
     text:Tree_String, // Localized: its key in the .strings of the game
-    fields:[TREE_TEXT_FIELDS]Tree_Text_Field, // what the names in braces of its text show
     layout:Layout,
     responsive:Style_Rules,
     layout_own:Style_Keys, // what of its layout is its own: the rest comes from its style when that gives it
@@ -59,8 +57,6 @@ Tree_Node :: struct {
     image:u16, // row of images plus one; 0: none
     anims:u16, // row of anim_sets plus one; 0: none
     // Paths of the data of the game (tree_bind): what the node shows and does by them.
-    bind_text:Tree_String,
-    bind_format:Tree_String, // interpolation template with inline paths: "{Player.hp:0}/{Player.max:0}" or "{:0}%" with bind_text
     bind_value:Tree_String,
     bind_visible:Tree_String,
     bind_selected,bind_disabled:Tree_String,
@@ -71,10 +67,7 @@ Tree_Node :: struct {
     bind_variant:Tree_String, // a text or an enum: the name of the variant
     index:u16,  // what a Switcher builds when it binds no value
     count:u16,  // how many times a List builds its node when it binds no array
-    choice:u16, // what a Radio writes, and a Button that binds a value when it is clicked
-    choice_name:Tree_String,
-    choice_bool:bool,
-    initial,navigate:Tree_String,
+    value:Tree_String, // scalar a Radio writes
     back:bool,
     limit:u16,  // bytes a Field takes; 0: as many as its value holds
     delay:f32,  // seconds a Tooltip waits; 0: TOOLTIP_DELAY
@@ -92,7 +85,6 @@ Tree_Node :: struct {
 }
 // A name in braces of the text of a node, "{coins}" or "{time:mm:ss}", and
 // the path of the game it shows: the text names it the same in every language.
-Tree_Text_Field :: uf.Tree_Text_Field
 TREE_FIELD_NAME_CAPACITY :: 32
 
 // The nodes a named style is for: a node is offered the styles of its family.
@@ -139,7 +131,7 @@ Tree_Param :: struct {
     field:Tree_Param_Field,
     param:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // a parameter of the use at node; empty: field of node
 }
-Tree_Param_Field :: enum u8 {Text,Style,Data,Bind_Text,Bind_Value,Bind_Visible,Bind_Selected,Bind_Disabled,Bind_Items,Bind_Key,Bind_Image,Bind_Tint,Bind_Variant,Variant,Action,Tag,Accepts,Bind_Format}
+Tree_Param_Field :: enum u8 {Text,Style,Data,Bind_Value,Bind_Visible,Bind_Selected,Bind_Disabled,Bind_Items,Bind_Key,Bind_Image,Bind_Tint,Bind_Variant,Variant,Action,Tag,Accepts}
 Tree_Font :: struct {
     font:base.Asset_Id, // a .font
 }
@@ -270,7 +262,7 @@ Tree_Problem_Kind :: enum u8 {
     Duplicate_Name,
     Invalid_Progress_Range,
     Invalid_Navigation,
-    Invalid_Choice,
+    Invalid_Radio,
     Unsupported_Binding,
     Selected_Without_Value,
     Key_Without_Items,
@@ -287,16 +279,14 @@ Tree_Problem :: struct {
 tree_node_bindings :: uf.node_bindings
 
 // Single shared structural validator for .ui records, called by tree_load,
-// uitree.document/save, and mirai ui write/check: enforces unique
+// cook/uitree, and mirai ui write/check: enforces unique
 // non-empty node names and binding compatibility per Node_Kind.
 tree_validate :: proc(nodes:[]Tree_Node,text:[]u8) -> (problem:Tree_Problem,ok:bool) {
     for &n,i in nodes {
         if !navigation_valid(nodes,i,text) {return {kind=.Invalid_Navigation,node=i},false}
-        if n.choice_name.length!=0 || n.choice_bool || n.choice!=0 {
-            if n.kind!=.Component && (n.kind!=.Button && n.kind!=.Radio || n.bind_value.length==0) ||
-               n.choice_name.length!=0 && (n.choice_bool || n.choice!=0) || n.choice_bool && n.choice>1 {
-                return {kind=.Invalid_Choice,node=i},false
-            }
+        if n.kind!=.Component && (n.value.length!=0 && (n.kind!=.Radio || n.bind_value.length==0) ||
+           n.kind==.Radio && n.bind_value.length!=0 && n.value.length==0) {
+            return {kind=.Invalid_Radio,node=i},false
         }
         if n.kind==.Progress && !progress_range_valid(n.range) {return {kind=.Invalid_Progress_Range,node=i},false}
         name:=serial.text_field(n.name[:])
@@ -319,7 +309,7 @@ tree_validate :: proc(nodes:[]Tree_Node,text:[]u8) -> (problem:Tree_Problem,ok:b
 }
 
 BIND_NAMES :: [Binding]string{
-    .Text="bind_text",.Format="bind_format",.Value="bind_value",.Visible="bind_visible",.Selected="bind_selected",
+    .Value="bind_value",.Visible="bind_visible",.Selected="bind_selected",
     .Disabled="bind_disabled",.Items="bind_items",.Key="bind_key",.Image="bind_image",.Tint="bind_tint",.Variant="bind_variant",
 }
 
@@ -336,20 +326,15 @@ tree_problem_text :: proc(nodes:[]Tree_Node,text:[]u8,p:Tree_Problem) -> string 
     case .Duplicate_Name:
         return fmt.tprintf("node %s is declared twice (rows #%d and #%d); node names must be unique in a file",label,p.other,p.node)
     case .Invalid_Navigation:
-        if n.initial.length!=0 {return fmt.tprintf("node %s: initial '%s' must name a direct child of a Switcher without bind_value",label,tree_string(text,n.initial))}
-        if n.back {return fmt.tprintf("node %s: back requires a Button in a local Switcher without navigate or bind_value",label)}
-        return fmt.tprintf("node %s: navigate '%s' must name a page in the nearest local Switcher and cannot combine with bind_value",label,tree_string(text,n.navigate))
-    case .Invalid_Choice:
-        return fmt.tprintf("node %s: choice needs a Button or Radio with bind_value and one compatible value",label)
+        return fmt.tprintf("node %s: back requires a Button in a local Switcher",label)
+    case .Invalid_Radio:
+        return fmt.tprintf("node %s: Radio needs bind_value and a matching value",label)
     case .Invalid_Progress_Range:
         return fmt.tprintf("Progress %s needs a range [min, max, 0] with min below max or no range for 0 to 1",label)
     case .Unsupported_Binding:
-        if n.kind==.Field && p.binding==.Value {
-            return fmt.tprintf("node %s (Field): bind_value is not used by Field; bind its editable text with bind_text",label)
-        }
         return fmt.tprintf("node %s (%v): %s is not supported on %v",label,n.kind,names[p.binding],n.kind)
     case .Selected_Without_Value:
-        want:="bind_text" if n.kind==.Field else "bind_value"
+        want:="bind_value"
         return fmt.tprintf("node %s (%v): bind_selected is visual-only on a value control; bind its value with %s",label,n.kind,want)
     case .Key_Without_Items:
         return fmt.tprintf("node %s (List): bind_key requires bind_items",label)
@@ -591,18 +576,15 @@ tree_layers :: proc "contextless" (tree:^Widget_Tree) -> (low,high:i16) {
 // A node record, as tree_node takes it, with its text added to text.
 tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:Tree_Node) {
     node={kind=desc.kind,parent=parent,layout=desc.layout,float=desc.float,clip=desc.clip,block=desc.block,style=desc.style,image=desc.image,anims=desc.anims,layer=desc.layer,selected=desc.selected,disabled=desc.disabled,component=desc.component,component_fields=desc.component_fields,
-        index=desc.index,count=desc.count,choice=desc.choice,choice_bool=desc.choice_bool,back=desc.back,limit=desc.limit,delay=desc.delay,particle=desc.particle,
+        index=desc.index,count=desc.count,back=desc.back,limit=desc.limit,delay=desc.delay,particle=desc.particle,
         flags=desc.flags,hold=desc.hold,range=desc.range,order=desc.order}
     node.text=tree_string_add(text,desc.text)
-    node.choice_name=tree_string_add(text,desc.choice_name)
-    node.initial=tree_string_add(text,desc.initial)
-    node.navigate=tree_string_add(text,desc.navigate)
     node.drop_mode=desc.drop_mode
+    node.value=tree_string_add(text,desc.value)
     node.tag=tree_string_add(text,desc.tag)
     node.accepts=tree_string_add(text,desc.accepts)
     node.ghost=tree_string_add(text,desc.ghost)
     node.draw=tree_string_add(text,desc.draw)
-    for f,i in desc.fields {node.fields[i]={tree_string_add(text,f.name),tree_string_add(text,f.path)}}
     node.data=tree_string_add(text,desc.data)
     node.bind_items=tree_string_add(text,desc.bind_items)
     node.bind_key=tree_string_add(text,desc.bind_key)
@@ -613,8 +595,6 @@ tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:T
     for side in 0..<4 {node.nav[side]=tree_string_add(text,desc.nav[side])}
     tree_text_set(node.name[:],desc.name)
     node.variant=tree_string_add(text,desc.variant)
-    node.bind_text=tree_string_add(text,desc.bind_text)
-    node.bind_format=tree_string_add(text,desc.bind_format)
     node.bind_value=tree_string_add(text,desc.bind_value)
     node.bind_visible=tree_string_add(text,desc.bind_visible)
     node.bind_selected=tree_string_add(text,desc.bind_selected)
@@ -625,15 +605,12 @@ tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:T
 
 @(private)
 tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
-    fields:[TREE_TEXT_FIELDS]Node_Field_Desc
-    for f,i in node.fields {fields[i]={tree_string(text,f.name),tree_string(text,f.path)}}
     return {
         kind=node.kind,name=serial.text_field(node.name[:]),layout=node.layout,float=node.float,clip=node.clip,block=node.block,
-        style=node.style,image=node.image,anims=node.anims,text=tree_string(text,node.text),fields=fields,layer=node.layer,variant=tree_string(text,node.variant),selected=node.selected,disabled=node.disabled,
-        bind_text=tree_string(text,node.bind_text),bind_format=tree_string(text,node.bind_format),bind_value=tree_string(text,node.bind_value),bind_visible=tree_string(text,node.bind_visible),bind_selected=tree_string(text,node.bind_selected),bind_disabled=tree_string(text,node.bind_disabled),
+        style=node.style,image=node.image,anims=node.anims,text=tree_string(text,node.text),layer=node.layer,variant=tree_string(text,node.variant),selected=node.selected,disabled=node.disabled,
+        bind_value=tree_string(text,node.bind_value),bind_visible=tree_string(text,node.bind_visible),bind_selected=tree_string(text,node.bind_selected),bind_disabled=tree_string(text,node.bind_disabled),
         bind_items=tree_string(text,node.bind_items),bind_key=tree_string(text,node.bind_key),bind_image=tree_string(text,node.bind_image),bind_tint=tree_string(text,node.bind_tint),bind_variant=tree_string(text,node.bind_variant),
-        index=node.index,count=node.count,choice=node.choice,choice_name=tree_string(text,node.choice_name),choice_bool=node.choice_bool,
-        initial=tree_string(text,node.initial),navigate=tree_string(text,node.navigate),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
+        index=node.index,count=node.count,value=tree_string(text,node.value),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
         drop_mode=node.drop_mode,tag=tree_string(text,node.tag),accepts=tree_string(text,node.accepts),ghost=tree_string(text,node.ghost),draw=tree_string(text,node.draw),
         flags=node.flags,action=tree_string(text,node.action),hold=node.hold,range=node.range,order=node.order,
         nav={tree_string(text,node.nav[0]),tree_string(text,node.nav[1]),tree_string(text,node.nav[2]),tree_string(text,node.nav[3])},

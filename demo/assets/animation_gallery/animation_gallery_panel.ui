@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "2686c3808613d4b57af4f19b85c23c9d",
   "styles": {},
   "animations": {},
@@ -24,7 +25,7 @@
             "size": 17,
             "color": "#ffffff"
           },
-          "bind_text": "Gallery_Panel.title"
+          "text": "{Gallery_Panel.title}"
         },
         {
           "name": "rows",
@@ -56,8 +57,8 @@
                         "size": 13,
                         "color": "#afc8eb"
                       },
-                      "bind_text": "label",
-                      "width": "grow"
+                      "width": "grow",
+                      "text": "{label}"
                     },
                     {
                       "name": "readout",
@@ -66,7 +67,7 @@
                         "size": 13,
                         "color": "#afc8eb"
                       },
-                      "bind_text": "readout"
+                      "text": "{readout}"
                     }
                   ]
                 },
@@ -138,9 +139,9 @@
                   "fill": "#4664aa"
                 }
               },
-              "bind_text": "label",
               "width": 132,
-              "height": 30
+              "height": 30,
+              "text": "{label}"
             }
           ]
         },
@@ -151,7 +152,7 @@
             "size": 12,
             "color": "#8296b4"
           },
-          "bind_text": "Gallery_Panel.hint"
+          "text": "{Gallery_Panel.hint}"
         }
       ]
     }

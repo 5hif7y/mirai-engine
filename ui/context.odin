@@ -788,7 +788,7 @@ paint_select :: proc(ctx:^Context,surface,scope:u16) {
     draw_transform(d,s.m,s.tint,scope==0)
 }
 
-// Explicit initial capacities and automatic doubling share these bounds.
+// Explicit starting capacities and automatic doubling share these bounds.
 // Vertices reserve address space up front and commit only pages actually drawn.
 CONTEXT_LIMIT :: Context_Desc{
     max_elements=65536,max_widgets=65536,max_paints=65536,max_clips=65535,

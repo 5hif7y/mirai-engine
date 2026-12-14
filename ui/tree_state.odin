@@ -1,12 +1,13 @@
 package ui
 
 import "core:fmt"
+import "core:strings"
 import "mirai:std/serial"
 
 @(private)
 Local_Value :: struct #raw_union {number:f64,on:bool,text:[TREE_EVENT_TEXT]u8}
 @(private)
-Set_Action :: struct {field:Bound,value:Expr_Value}
+Set_Action :: struct {field,expr:Bound,value:Expr_Value,vector:[4]f32}
 
 @(private)
 local_initial :: proc(s:^Tree_State) -> (v:Local_Value) {
@@ -14,6 +15,7 @@ local_initial :: proc(s:^Tree_State) -> (v:Local_Value) {
     case .Bool: v.on=s.value.number!=0
     case .Number: v.number=s.value.number
     case .Text: v.text=s.value.text
+    case .Vector: return
     }
     return
 }
@@ -34,6 +36,7 @@ local_bind :: proc(inst:^Tree_Instance,scope:Bind_Scope,name:string,want:Bind_Ki
         switch s.value.kind {
         case .Bool: b.kind,b.size=.Bool,1
         case .Number: b.kind,b.size=.Float,8
+        case .Vector: return
         case .Text: b.kind,b.size,b.text,b.count=.Array,TREE_EVENT_TEXT,true,TREE_EVENT_TEXT
         }
         if !binding_accepts(want,{kind=b.kind,size=b.size,count=b.count},{kind=.Uint,size=1},{}) {return {},false}
@@ -76,6 +79,16 @@ bound_address :: proc(values:rawptr,b:Bound) -> rawptr {
     return rawptr(uintptr(values)+uintptr(b.offset))
 }
 
+// Bare labels are literals. Quote a label in the expression to disambiguate a path.
+@(private)
+set_expression :: proc(word:string) -> bool {
+    if word=="" {return false}
+    if strings.index_byte("$@'\"(",word[0])>=0 || strings.has_prefix(word,"t(") {return true}
+    if strings.index_byte(word,'?')>=0 && strings.index_byte(word,':')>=0 {return true}
+    dot:=strings.index_byte(word,'.')
+    return dot>0 && dot+1<len(word) && expr_letter(word[dot+1]) && strings.index_byte(word[:dot],' ')<0
+}
+
 @(private)
 actions_plan :: proc(inst:^Tree_Instance,tree:^Widget_Tree,scope:Bind_Scope,index:int) -> bool {
     node:=&tree.nodes[index]
@@ -83,30 +96,38 @@ actions_plan :: proc(inst:^Tree_Instance,tree:^Widget_Tree,scope:Bind_Scope,inde
     plan.action_first=u32(len(inst.actions))
     for &s in tree.sets[node.set_first:][:node.set_count] {
         path:=serial.text_field(s.path[:])
-        field,ok:=tree_bind_field(inst,scope,path,.Shown)
-        value:=Expr_Value{number=s.value.number}
-        if ok && field.kind==.String {ok=false}
-        if ok {
-            ok=field_writable(inst,field)
-            if ok {
-                switch s.value.kind {
-                case .Bool: ok=field.kind==.Bool
-                case .Number: ok=!field.text && field.kind!=.Enum && field.kind!=.Bool && choice_fits(field,value.number)
-                case .Text:
-                    word:=serial.text_field(s.value.text[:])
-                    if field.kind==.Enum {value.number,ok=choice_parse(field,word)} else {
-                        ok=field.text && len(word)<int(field.size)
-                        value.text=word
-                    }
+        want:=Bind_Kind.Vector if s.value.kind==.Vector else Bind_Kind.Shown
+        field,ok:=tree_bind_field(inst,scope,path,want)
+        action:=Set_Action{field=field,value={number=s.value.number}}
+        if ok && field_writable(inst,field) {
+            switch s.value.kind {
+            case .Vector:
+                ok=field.count==u32(s.value.number)
+                action.vector=s.value.vector
+                ok&&=field_vector(inst,field,&action.vector)
+            case .Bool: ok=field.kind==.Bool
+            case .Number:
+                ok=!field.text && field.kind!=.Enum && field.kind!=.Bool && choice_fits(field,s.value.number)
+            case .Text:
+                word:=serial.text_field(s.value.text[:])
+                if field.text && !set_expression(word) {
+                    action.value.text=word
+                    ok=len(word)<int(field.size)
+                } else {
+                    action.expr,ok=expr_bind(inst,scope,word,.Shown,field)
+                    rhs:=action.expr
+                    if !rhs.bound || field.text!=rhs.text {ok=false}
+                    if field.kind==.Enum || rhs.kind==.Enum {ok&&=field.kind==rhs.kind && field.choices_type==rhs.choices_type}
+                    if field.kind==.Bool || rhs.kind==.Bool {ok&&=field.kind==rhs.kind}
                 }
             }
-        }
+        } else {ok=false}
         if !ok {
             inst.failure={node=index,binding=.Value}
-            tree_text_set(inst.failure.reason[:],fmt.tprintf("set '%s' needs a writable field and a matching scalar",path))
+            tree_text_set(inst.failure.reason[:],fmt.tprintf("set '%s' needs a writable field and a compatible expression or literal",path))
             return false
         }
-        if _,err:=append(&inst.actions,Set_Action{field,value});err!=nil {inst.failure.capacity=true;return false}
+        if _,err:=append(&inst.actions,action);err!=nil {inst.failure.capacity=true;return false}
         plan.action_count+=1
     }
     return true
@@ -118,13 +139,27 @@ actions_apply :: proc(b:^Tree_Build,index,copy:int,item:i32,id:Id,values:rawptr)
     plan:=&inst.bounds[index]
     for &a,i in inst.actions[plan.action_first:][:plan.action_count] {
         field:=local_at(a.field,copy)
-        if field.text {bound_write_text(values,field,a.value.text)} else {bound_write(values,field,a.value.number)}
+        v:=a.value
+        if a.expr.bound {v=expr_eval(inst,values,a.expr,copy)}
+        if field.text {
+            if len(v.text)>=int(field.size) || len(v.text)>=TREE_EVENT_TEXT {continue}
+            if v.text!=bound_bytes(values,field) {bound_write_text(values,field,v.text)}
+        } else if field.kind==.Array {
+            bound_write_rgba(values,field,a.vector,false)
+        } else {
+            if field.local==nil {
+                checked,ok:=field_number(inst,field,v.number)
+                if !ok {continue}
+                v.number=checked
+            }
+            bound_write(values,field,v.number)
+        }
         bound_mark_dirty(inst,field)
         b.animating=true
         if field.local!=nil {b.route.source=id;continue}
         event:=Tree_Event{kind=.Changed,name=b.tree.nodes[index].name,node=i32(index),item=item,
-            value=a.value.number,on=a.value.number!=0,assignment=u32(i+1)}
-        tree_text_set(event.text[:],a.value.text)
+            value=v.number,on=v.number!=0,rgba=a.vector,assignment=u32(i+1)}
+        tree_text_set(event.text[:],v.text)
         tree_emit(b,event)
     }
 }

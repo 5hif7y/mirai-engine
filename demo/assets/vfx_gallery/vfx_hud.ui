@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "320dbbd134756ef4f60f2041dac930d9",
   "use": [
     "interface/hud_kit.ui"
@@ -35,16 +36,6 @@
           "key": "exhibit_number_count",
           "style": "gallery_progress",
           "bind_visible": "Vfx_Gallery_Hud.exhibit",
-          "fields": [
-            {
-              "name": "number",
-              "path": "Vfx_Gallery_Hud.number"
-            },
-            {
-              "name": "count",
-              "path": "Vfx_Gallery_Hud.count"
-            }
-          ],
           "flags": [
             "Collapsed"
           ]
@@ -74,22 +65,22 @@
           "name": "title",
           "kind": "Text",
           "style": "gallery_title",
-          "bind_text": "Vfx_Gallery_Hud.title",
           "bind_visible": "Vfx_Gallery_Hud.exhibit",
           "flags": [
             "Collapsed"
-          ]
+          ],
+          "text": "{Vfx_Gallery_Hud.title}"
         },
         {
           "name": "detail",
           "kind": "Text",
           "style": "gallery_detail",
-          "bind_text": "Vfx_Gallery_Hud.detail",
           "bind_visible": "Vfx_Gallery_Hud.exhibit",
           "flags": [
             "Collapsed"
           ],
-          "width": 622
+          "width": 622,
+          "text": "{Vfx_Gallery_Hud.detail}"
         },
         {
           "name": "keys",

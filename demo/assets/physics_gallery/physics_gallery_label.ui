@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "f783c9a8e2b0c89ba27927bfdaf3fe84",
   "styles": {},
   "animations": {},
@@ -24,8 +25,8 @@
             "color": "#ffffff",
             "wrap": "words"
           },
-          "bind_text": "Gallery_Label.title",
-          "width": 366
+          "width": 366,
+          "text": "{Gallery_Label.title}"
         },
         {
           "name": "detail",
@@ -35,8 +36,8 @@
             "color": "#aac8eb",
             "wrap": "words"
           },
-          "bind_text": "Gallery_Label.detail",
-          "width": 366
+          "width": 366,
+          "text": "{Gallery_Label.detail}"
         }
       ]
     }

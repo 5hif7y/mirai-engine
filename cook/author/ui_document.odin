@@ -155,6 +155,8 @@ doc_declare :: proc(root,target,input:^Ui_Json,written:^Written) -> string {
     for section in input.items {
         key:=section.key
         switch key {
+        case "version":
+            if section.raw!=fmt.tprint(asset.UI_SOURCE_VERSION) {return "unsupported interface version"}
         case "id":
             id,ok:=base.asset_id_parse(section.value)
             want,_:=base.asset_id_parse(ui_json_value(root,"id"))
@@ -191,7 +193,7 @@ doc_declare :: proc(root,target,input:^Ui_Json,written:^Written) -> string {
                     for item in section.items {if item.kind!='"' || !ui_json_use(root,item.value) {return "use needs widget paths"}}
                 }
             } else if !ui_json_set(root,key,section.raw) {return ui.READING_MEMORY}
-        case: return fmt.tprintf("document has no '%s'; it has id, use, state, params, tokens, styles, animations and nodes",key)
+        case: return fmt.tprintf("document has no '%s'; it has version, id, use, state, params, tokens, styles, animations and nodes",key)
         }
     }
     for anim in ui_json_items(input,"animations") {if anim.kind=='n' {doc_drop_anim(root,anim.key)}}
@@ -278,7 +280,7 @@ doc_use_key :: proc(imports:[]ui.Tree_Data,r:^ui.Tree_Data,use:int,path:string) 
     from_data:=data!="" && (path==data || strings.has_prefix(path,fmt.tprintf("%s.",data)))
     if component>=0 && component<len(imports) {
         for &p in imports[component].params {
-            if (p.field<.Data || p.field>.Bind_Variant) && p.field!=.Bind_Format {continue}
+            if (p.field<.Data || p.field>.Bind_Variant) {continue}
             target:=n
             if node:=serial.text_field(p.node[:]);node!="" {
                 target=nil
@@ -327,42 +329,20 @@ document_paths_check :: proc(a:Assets,info:^core.World_Info,data:ui.Tree_Data,im
             if given:=ui.tree_string(r.text,n.data);given!="" {
                 fmt.sbprintf(&b," from the data '%s' this use gives its @ paths",given)
             } else {
-                strings.write_string(&b,"; write that file with fields that name what the game has")
+                strings.write_string(&b,"; write that file with expressions the game provides")
             }
-        case problem.fault==.Template && problem.binding==.Format:
-            fmt_text:=ui.tree_string(r.text,n.bind_format)
-            fmt.sbprintf(&b,"bind_format '%s': ",fmt_text)
-            said:=false
-            for name in text_field_names(fmt_text) {
-                at:=text_field_of(r,n,name)
-                field:=ui.tree_string(r.text,n.fields[at].path) if at>=0 else name
-                if scoped {
-                    _,leaf,walked:=path_walk(info,scope,field)
-                    if walked && type_fits(leaf,.Shown) {continue}
-                    fmt.sbprintf(&b,"%s{{%s}}: %s","; " if said else "",name,path_why(info,scope,field,.Shown))
-                    said=true
-                }
-            }
-            if !said {strings.write_string(&b,"a placeholder has a missing bind_text or an unsupported format specifier")}
         case problem.fault==.Template:
             text:=ui.tree_string(r.text,n.text)
             fmt.sbprintf(&b,"text '%s': ",text)
             said:=false
-            for name in text_field_names(text) {
-                at:=text_field_of(r,n,name)
-                field:=ui.tree_string(r.text,n.fields[at].path) if at>=0 else ""
-                switch {
-                case field=="":
-                    fmt.sbprintf(&b,"%s{{%s}} has no path: fields gives one, as {{\"name\":\"%s\",\"path\":\"Component.field\"}}","; " if said else "",name,name)
-                    said=true
-                case scoped:
-                    _,leaf,walked:=path_walk(info,scope,field)
-                    if walked && type_fits(leaf,.Shown) {continue}
-                    fmt.sbprintf(&b,"%sfields {{%s}} '%s': %s","; " if said else "",name,field,path_why(info,scope,field,.Shown))
-                    said=true
-                }
+            for path in text_field_names(text) {
+                if !scoped {continue}
+                _,leaf,walked:=path_walk(info,scope,path)
+                if walked && type_fits(leaf,.Shown) {continue}
+                fmt.sbprintf(&b,"%s{{%s}}: %s","; " if said else "",path,path_why(info,scope,path,.Shown))
+                said=true
             }
-            if !said {strings.write_string(&b,"a name in braces has a format after its colon that its value does not take")}
+            if !said {strings.write_string(&b,"check the expression and its format")}
         case problem.use>=0:
             if given:=doc_use_key(imports,r,row,path);given!="" {
                 fmt.sbprintf(&b,"%s gives node '%s' of %s the %s '%s': %s",given,inner,file,key,path,why)

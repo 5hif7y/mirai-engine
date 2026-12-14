@@ -85,7 +85,7 @@ ui_json_parse :: proc(text:string,allocator:=context.temp_allocator) -> ^Ui_Json
 
 ui_json_new :: proc(id:base.Asset_Id) -> ^Ui_Json {
     if id=={} {return nil}
-    return ui_json_parse(strings.concatenate({`{"id":"`,fmt.tprintf("%016x%016x",id[0],id[1]),`","nodes":[{"name":"root","kind":"Box","width":"grow","height":"grow","float":{"to":"Surface"}}]}`},context.temp_allocator))
+    return ui_json_parse(strings.concatenate({`{"version":`,fmt.tprint(asset.UI_SOURCE_VERSION),`,"id":"`,fmt.tprintf("%016x%016x",id[0],id[1]),`","nodes":[{"name":"root","kind":"Box","width":"grow","height":"grow","float":{"to":"Surface"}}]}`},context.temp_allocator))
 }
 
 ui_json_read :: proc(a:Assets,id:base.Asset_Id,allocator:=context.temp_allocator) -> ^Ui_Json {
@@ -216,10 +216,23 @@ ui_json_use :: proc(root:^Ui_Json,path:string) -> bool {
 json_retarget :: proc(root:^Ui_Json,rows:[]^Ui_Json,from,to:string,keep_targets:=false) -> bool {
     if from=="" {return true}
     raw:=ui_json_quote(to)
+    page:=""
+    if node:=ui_json_find(rows,from);node!=nil && node.parent!=nil {
+        owner:=node.parent.parent
+        if ui_json_value(owner,"kind")=="Switcher" {
+            page=ui_json_value(owner,"bind_value")
+            if !strings.has_prefix(page,"$") {page=""}
+        }
+    }
+    if page!="" {
+        state:=ui_json_get(root,"state")
+        if ui_json_value(state,page[1:])==from && (to=="" || !ui_json_set(state,page[1:],raw)) {return false}
+    }
     for row in rows {
-        for key in ([]string{"initial","navigate","ghost"}) {
-            if keep_targets && key!="ghost" {continue}
-            if ui_json_value(row,key)==from && !ui_json_set(row,key,raw if to!="" else "") {return false}
+        if ui_json_value(row,"ghost")==from && !ui_json_set(row,"ghost",raw if to!="" else "") {return false}
+        if page!="" {
+            set:=ui_json_get(row,"set")
+            if ui_json_value(set,page)==from && (to=="" || !ui_json_set(set,page,raw)) {return false}
         }
         for nav in ui_json_items(row,"nav") {
             if nav.value==from {
@@ -246,7 +259,7 @@ ui_json_rename :: proc(root,node:^Ui_Json,name:string) -> bool {
     if !slice.contains(rows,node) {return false}
     if other:=ui_json_find(rows,name);other!=nil && other!=node {return false}
     from:=ui_json_value(node,"name")
-    return ui_json_set(node,"name",ui_json_quote(name)) && json_retarget(root,rows,from,name)
+    return json_retarget(root,rows,from,name) && ui_json_set(node,"name",ui_json_quote(name))
 }
 
 ui_json_delete :: proc(root,node:^Ui_Json,keep_targets:=false) -> bool {

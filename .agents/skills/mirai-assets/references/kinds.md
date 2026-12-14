@@ -161,13 +161,13 @@ edited via `sound_set.set` or
 
 ## Interface
 
-A source `.ui` holds UTF-8 JSON. Its top-level `id` is a 32-digit hex asset id. The registry
-indexes the source bytes by hash and resolves paths after all mounts have supplied their ids.
-Edit the file directly or use `mirai ui` or `ui.*`.
+A source `.ui` holds UTF-8 JSON with `"version": 1` (`asset.UI_SOURCE_VERSION`). Its top-level `id`
+is a 32-digit hex asset id. The registry indexes the source bytes by hash and resolves paths after
+all mounts have supplied their ids. Edit the file directly or use `mirai ui` or `ui.*`.
 
 - `host/uitree.read` reads sources and cooked files, including widget imports. The editor theme
   uses the same [source parser](../../mirai-ui/references/ui.md#data-tree).
-- `cook/build` writes `UI_TABLE_*` tables and bulk `text`. `uitree.document` validates the tree.
+- `cook/uitree` validates and writes `UI_TABLE_*` tables and bulk `text` for `cook/build`.
   `asset.ui_check` and `ui.tree_load` use the same `std/ui_format` string bounds checks.
 
 ## Font

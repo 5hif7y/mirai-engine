@@ -21,8 +21,8 @@ language texts are written in. It is part of the document of [writing-ui.md](wri
   Nodes that say the same text share that key. Where a key of that name already says another
   text, the name takes the next number: `start`, `start_2`. `ui.inspect` gives the key back, and
   it stays when the text changes; name the key yourself when one text needs two translations.
-- A text with braces names the same fields in every language: `"Puntos: {coins}"` for
-  `"Score: {coins}"`.
+- Use the same expressions in each translation. For example, translate `"Score: {Status.coins:0}"`
+  as `"Puntos: {Status.coins:0}"`. The label formats the expression in the selected language.
 - A region that lacks a key shows what its language says: `es-419` and `es-AR` show `es`. A
   language that lacks a key shows what the key says in the first language of its `.strings`, the
   one texts are written in. A key no `.strings` has shows as the key itself.

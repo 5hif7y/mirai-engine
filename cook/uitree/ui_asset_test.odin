@@ -1,4 +1,4 @@
-package host
+package ui_cook
 
 import "core:mem"
 import "core:testing"
@@ -59,7 +59,7 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
     r.style_infos[1].responsive={0,1}
     r.nodes={
         ui.tree_node_record(t,-1,{kind=.Box,name="hud",layout={width=ui.GROW,height=ui.GROW,direction=.Column,gap=4},anims=1}),
-        ui.tree_node_record(t,0,{kind=.Text,name="title",text="hud.score",style=1,flags={.Localized},fields={0={"coins","Game.coins"}}}),
+        ui.tree_node_record(t,0,{kind=.Text,name="title",text="hud.score",style=1,flags={.Localized}}),
         ui.tree_node_record(t,0,{kind=.Image,name="coin",image=1}),
         ui.tree_node_record(t,0,{kind=.Progress,name="health",bind_value="Game.health",layout={width=ui.fixed(120),height=ui.fixed(8)}}),
         ui.tree_node_record(t,0,{kind=.Button,name="play",text="Play",style=2,variant="big",action="Confirm",nav={2="grid"}}),
@@ -67,7 +67,7 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
         ui.tree_node_record(t,5,{kind=.Checkbox,name="mute",bind_value="Game.muted"}),
         ui.tree_node_record(t,5,{kind=.Slider,name="volume",range={0,1,0.1},bind_value="Game.volume"}),
         ui.tree_node_record(t,0,{kind=.List,name="items",bind_items="Game.items"}),
-        ui.tree_node_record(t,8,{kind=.Text,name="item",bind_text="name"}),
+        ui.tree_node_record(t,8,{kind=.Text,name="item",text="{name}"}),
     }
     ui.tree_text_set(r.states[0].path[:],"open")
     ui.tree_text_set(r.sets[0].path[:],"$open")
@@ -120,14 +120,14 @@ a_ui_written_to_its_file_reads_back_the_same_records_and_tree :: proc(t:^testing
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     r:Roundtrip_Records
     data:=roundtrip_records(&r)
-    bytes,error:=uitree.encode(&types,ROUNDTRIP_ID,data,{},context.temp_allocator)
+    bytes,error:=encode(&types,ROUNDTRIP_ID,data,{},context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None) {return}
     file:asset.Asset
     if !testing.expect_value(t,asset.asset_take(&file,bytes,context.temp_allocator),asset.Error.None) {return}
     defer asset.asset_close(&file)
     testing.expect_value(t,file.blob.header.id,ROUNDTRIP_ID)
     testing.expect_value(t,file.blob.header.kind,asset.KIND_UI)
-    testing.expect(t,asset.ui_check(&file,&types),"What uitree.document writes passes the check of mirai asset verify")
+    testing.expect(t,asset.ui_check(&file,&types),"What document writes passes the check of mirai asset verify")
     read,read_error:=uitree.view(&file,&types)
     if !testing.expect_value(t,read_error,asset.Error.None) {return}
     same_data(t,data,read)
@@ -148,7 +148,7 @@ a_ui_written_to_its_file_reads_back_the_same_records_and_tree :: proc(t:^testing
     testing.expect(t,b.images[1].vector!=nil && len(b.images[1].vector.indices)==3)
 
     // What it writes again is the same file.
-    again,again_error:=uitree.encode(&types,ROUNDTRIP_ID,read,{},context.temp_allocator)
+    again,again_error:=encode(&types,ROUNDTRIP_ID,read,{},context.temp_allocator)
     testing.expect_value(t,again_error,asset.Error.None)
     testing.expect(t,same_rows(bytes,again),"Writing what was read gives the same bytes")
 }
@@ -174,7 +174,7 @@ raw_ui :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,file:^asset.Ass
     return testing.expect_value(t,error,asset.Error.None) && testing.expect_value(t,asset.asset_take(file,bytes,context.temp_allocator),asset.Error.None)
 }
 
-// ui_check, ui.tree_load and uitree.document agree on records: the check
+// ui_check, ui.tree_load and document agree on records: the check
 // of mirai asset verify takes what the game loads and the editor writes.
 @(private="file")
 check_agrees :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,valid:bool,what:string,loc:=#caller_location) {
@@ -189,7 +189,7 @@ check_agrees :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,valid:boo
     if loaded {ui.tree_destroy(&tree)}
     testing.expectf(t,loaded==valid,"ui.tree_load and ui_check disagree on %s",what,loc=loc)
     doc:asset.Document
-    written:=uitree.document(&doc,types,ROUNDTRIP_ID,read,{},context.temp_allocator)
+    written:=document(&doc,types,ROUNDTRIP_ID,read,{},context.temp_allocator)
     if written==.None {asset.document_destroy(&doc)}
     testing.expect_value(t,written,asset.Error.None if valid else asset.Error.Invalid,loc=loc)
 }

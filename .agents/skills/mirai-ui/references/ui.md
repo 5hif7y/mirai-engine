@@ -205,11 +205,11 @@ bar -> canvas -> `panel` -> `card` -> `raised`, darker `well`, violet accent onl
 
 ## Data tree
 
-`tree_source_read` in `ui/doc_load.odin` reads UTF-8 JSON with a top-level `id` and optional
+`tree_source_read` in `ui/doc_load.odin` reads UTF-8 JSON with `"version": 1`, `id` and optional
 `use`, `state`, `params`, `tokens`, `styles`, `animations` and `nodes`. The host supplies path and
 widget resolution at load or cook time. The editor kit reads its theme with the same loader. Cooked
 trees load directly from binary tables. Each node keeps its fixed name. Its other strings, including
-navigation and text fields, refer to `Tree_Data.text` by byte offset and length. Linking and
+focus links and templates, refer to `Tree_Data.text` by byte offset and length. Linking and
 expansion relocate these references before the frame loop.
 
 Source edits live in `cook/author/ui_json.odin`. The inspector, RPC and CLI edit ordered JSON.
@@ -237,8 +237,8 @@ Keep formatting and diagnostic traversal out of the frame loop.
   its own box and ID scope during layout and can return a clicked item through `node.click`.
   `Draw` paints after layout with a resolved rectangle.
 - **Containers:** `Scroll`, virtualized `List` (`bind_key` preserves per-item focus/hover/
-  `layout_transition` slots across reorders), container `Button` (`choice` -> `selected` for tabs +
-  `Switcher`), `Popup`, `Modal`, `Radial` (stick/arrow/pointer aim).
+  `layout_transition` slots across reorders), container `Button` (`set` and `bind_selected` for
+  tabs + `Switcher`), `Popup`, `Modal`, `Radial` (stick/arrow/pointer aim).
 - A clipping `List` or a direct child of a matching `Scroll` samples up to `TREE_LIST_PROBE`
   items. Its instance caches measured widths in Row, heights in Column and the maximum height of
   each Grid or uniform Wrap row. Unvisited items start at the sample average. Row prefixes include
@@ -259,13 +259,16 @@ Keep formatting and diagnostic traversal out of the frame loop.
   and button assignments in `sets`. Linking relocates set ranges and declaration scopes.
   Each referenced `$name` has a region and preallocated values per component copy. Keyed lists
   retain those slots across moves. A `set` writes locals directly and other fields through the
-  normal event commit. Switchers share page history and focus restoration for local state and
-  named links.
+  normal event commit. Compile each RHS once, accepting matching expressions and color arrays.
+  A Switcher bound to `$page` restores its previous value and focus on Back or Cancel.
+- A `Field` edits `bind_value`. A `Radio` writes its scalar `value`. Use `{expr:fmt}` directly
+  in `text` and translations. A table list captures each row entity at refresh. Commit through
+  the host to check ownership of the captured row or the destination of an entity hop.
 - **Drag (`tree_widgets.odin`):** `Draggable`/`Drop` share one route (`Context.drag`): the pointer
   drags past `DRAG_DISTANCE`; under `navigation` each `Drop` is a focus stop the pointer goes
   through, Accept takes the `Draggable` it holds (`Drag.carried`: it is where the focus is) and
   Accept lets it go; Escape/Cancel ends either. Both emit `Dragged`, `Drag_Entered`/`Drag_Left`,
-  `Dropped`, or `Drop_Refused` on a `Drop` whose `accepts` is another tag. The v20
+  `Dropped`, or `Drop_Refused` on a `Drop` whose `accepts` is another tag. The
   `drop_mode` defaults to `None`. `tree_commit_drop` swaps same-type writable fields or
   reorders whole items in one array or slice. A refused operation moves nothing.
 
@@ -284,7 +287,7 @@ turn together), the gradient and `letter_spacing`. `tree_settle`
 optional `bind_value` ratio. `Color_Picker` binds RGBA bytes or linear floats. Game and kit use
 `ui.color_picker` for the saturation/value plane and hue strip.
 
-UI asset v22 adds `vector` to image rows. The path lives in the shared strings table. Relocate
+Image rows store `vector`. The path lives in the shared strings table. Relocate
 its offset at link and flatten and triangulate once at tree load. The tree owns the geometry.
 `Image.vector` accepts SVG M/L/H/V/Q/C/Z in either case, `view` as [w,h] or [x,y,w,h], a stroke
 width and a boolean fill. Keep the geometry out of nodes and frame scratch.
@@ -302,7 +305,7 @@ Run `mirai ui check` on projects you touch. Convert old numeric enum choices, op
 predicates using the original game declaration. Never infer ordinals from reordered members.
 
 Grid accepts `tracks`, `row_tracks`, `span`, `row_span` and `auto_fit_min`. A track can use
-`{"minmax":[80,"grow"]}` or a numeric upper bound. The v21 step flattens the two axes into
+`{"minmax":[80,"grow"]}` or a numeric upper bound. The loader flattens the two axes into
 `grid_sizes` with first/count ranges in `grid_tracks`. `grid_tracks_add(ctx, []Size{...})`
 copies into the frame pool. `Context_Desc.max_grid_tracks` counts individual sizes (1024 by
 default). Auto-fit uses the inner width and gap and keeps at least one column.

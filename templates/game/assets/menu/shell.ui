@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "45cb27e55dcb778ed7a45f65ca557821",
   "use": [
     "menu/theme.ui",
@@ -23,7 +24,6 @@
         {
           "name": "Pause",
           "kind": "Switcher",
-          "initial": "PauseHome",
           "width": "grow",
           "height": "grow",
           "children": [
@@ -52,21 +52,27 @@
                       "name": "pause_resume",
                       "kind": "button",
                       "text": "RESUME",
-                      "choice": "Playing",
-                      "bind_value": "Shell.page"
+                      "set": {
+                        "Shell.page": "Playing"
+                      },
+                      "bind_selected": "Shell.page == Playing"
                     },
                     {
                       "name": "pause_settings",
                       "kind": "button",
                       "text": "SETTINGS",
-                      "navigate": "Settings"
+                      "set": {
+                        "$page": "Settings"
+                      }
                     },
                     {
                       "name": "pause_quit",
                       "kind": "button",
                       "text": "QUIT TO MENU",
-                      "choice": "Quit",
-                      "bind_value": "Shell.action"
+                      "set": {
+                        "Shell.action": "Quit"
+                      },
+                      "bind_selected": "Shell.action == Quit"
                     }
                   ]
                 }
@@ -174,9 +180,13 @@
                 }
               ]
             }
-          ]
+          ],
+          "bind_value": "$page"
         }
       ]
     }
-  ]
+  ],
+  "state": {
+    "page": "PauseHome"
+  }
 }

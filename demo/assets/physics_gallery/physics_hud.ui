@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "22ab5cbe2a358dd84ac64fc175808359",
   "use": [
     "interface/hud_kit.ui"
@@ -39,41 +40,13 @@
                   "name": "counts_station",
                   "kind": "Text",
                   "key": "station_number_count",
-                  "style": "gallery_progress",
-                  "fields": [
-                    {
-                      "name": "number",
-                      "path": "Physics_Gallery_Hud.number"
-                    },
-                    {
-                      "name": "count",
-                      "path": "Physics_Gallery_Hud.count"
-                    }
-                  ]
+                  "style": "gallery_progress"
                 },
                 {
                   "name": "counts",
                   "kind": "Text",
                   "key": "pieces_pieces_bodies_bodies_actions",
-                  "style": "gallery_progress",
-                  "fields": [
-                    {
-                      "name": "pieces",
-                      "path": "Physics_Gallery_Hud.pieces"
-                    },
-                    {
-                      "name": "bodies",
-                      "path": "Physics_Gallery_Hud.bodies"
-                    },
-                    {
-                      "name": "actions",
-                      "path": "Physics_Gallery_Hud.actions"
-                    },
-                    {
-                      "name": "events",
-                      "path": "Physics_Gallery_Hud.events"
-                    }
-                  ]
+                  "style": "gallery_progress"
                 }
               ]
             },
@@ -86,41 +59,13 @@
                   "name": "playback_station",
                   "kind": "Text",
                   "key": "station_number_count",
-                  "style": "gallery_progress",
-                  "fields": [
-                    {
-                      "name": "number",
-                      "path": "Physics_Gallery_Hud.number"
-                    },
-                    {
-                      "name": "count",
-                      "path": "Physics_Gallery_Hud.count"
-                    }
-                  ]
+                  "style": "gallery_progress"
                 },
                 {
                   "name": "playback",
                   "kind": "Text",
                   "key": "playing_playing_paused_forward_forward",
-                  "style": "gallery_progress",
-                  "fields": [
-                    {
-                      "name": "playing",
-                      "path": "Physics_Gallery_Hud.playing"
-                    },
-                    {
-                      "name": "forward",
-                      "path": "Physics_Gallery_Hud.forward"
-                    },
-                    {
-                      "name": "seconds",
-                      "path": "Physics_Gallery_Hud.seconds"
-                    },
-                    {
-                      "name": "actions",
-                      "path": "Physics_Gallery_Hud.actions"
-                    }
-                  ]
+                  "style": "gallery_progress"
                 }
               ]
             },
@@ -133,33 +78,13 @@
                   "name": "ragdoll_station",
                   "kind": "Text",
                   "key": "station_number_count",
-                  "style": "gallery_progress",
-                  "fields": [
-                    {
-                      "name": "number",
-                      "path": "Physics_Gallery_Hud.number"
-                    },
-                    {
-                      "name": "count",
-                      "path": "Physics_Gallery_Hud.count"
-                    }
-                  ]
+                  "style": "gallery_progress"
                 },
                 {
                   "name": "ragdoll",
                   "kind": "Text",
                   "key": "mode_actions_actions",
-                  "style": "gallery_progress",
-                  "fields": [
-                    {
-                      "name": "mode",
-                      "path": "Physics_Gallery_Hud.ragdoll"
-                    },
-                    {
-                      "name": "actions",
-                      "path": "Physics_Gallery_Hud.actions"
-                    }
-                  ]
+                  "style": "gallery_progress"
                 }
               ]
             }
@@ -190,11 +115,11 @@
           "name": "title",
           "kind": "Text",
           "style": "gallery_title",
-          "bind_text": "Physics_Gallery_Hud.title",
           "bind_visible": "Physics_Gallery_Hud.station",
           "flags": [
             "Collapsed"
-          ]
+          ],
+          "text": "{Physics_Gallery_Hud.title}"
         },
         {
           "name": "note",
@@ -205,8 +130,8 @@
               "name": "Detail",
               "kind": "Text",
               "style": "gallery_detail",
-              "bind_text": "Physics_Gallery_Hud.detail",
-              "width": 622
+              "width": 622,
+              "text": "{Physics_Gallery_Hud.detail}"
             },
             {
               "name": "Released",

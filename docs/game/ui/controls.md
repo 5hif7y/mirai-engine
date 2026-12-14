@@ -9,7 +9,7 @@ Escape cancels. Editing accepts US keyboard ASCII. A `read_only` field still all
 and copying. Field events contain the first 255 bytes. Read the bound buffer for longer notes.
 
 ```json
-{"kind":"Field","name":"note","bind_text":"Player.note","width":320,"height":100,
+{"kind":"Field","name":"note","bind_value":"Player.note","width":320,"height":100,
  "multiline":true,"read_only":false}
 ```
 
@@ -88,6 +88,6 @@ Enable `ui_controls` in the project's [plugin list](../plugins.md). Import the f
 ```json
 {"use":["plugins/ui_controls/tree_view.ui"],"nodes":[
   {"kind":"tree_view","name":"folders","rows":"Inventory.folders","row_key":"id",
-   "children":[{"kind":"Text","bind_text":"description"}]}
+   "children":[{"kind":"Text","text":"{description}"}]}
 ]}
 ```

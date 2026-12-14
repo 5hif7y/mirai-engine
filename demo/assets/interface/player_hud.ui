@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "33dbeb58dc5f6a88ddbdf62d2065ad74",
   "use": [
     "interface/hud_kit.ui"
@@ -43,12 +44,6 @@
           "key": "cubes_thrown_thrown",
           "style": "hud_chip",
           "bind_visible": "Player_Hud.person",
-          "fields": [
-            {
-              "name": "thrown",
-              "path": "Player_Hud.thrown"
-            }
-          ],
           "float": {
             "to": "Safe",
             "offset": [
@@ -94,13 +89,7 @@
               "name": "Swatch",
               "kind": "Text",
               "key": "e_change_the_material_material",
-              "style": "hud_hint",
-              "fields": [
-                {
-                  "name": "material",
-                  "path": "Player_Hud.material"
-                }
-              ]
+              "style": "hud_hint"
             }
           ]
         },
@@ -108,7 +97,6 @@
           "name": "caption",
           "kind": "Text",
           "style": "hud_caption",
-          "bind_text": "Player_Hud.caption",
           "bind_visible": "Player_Hud.captioned",
           "float": {
             "to": "Safe",
@@ -121,7 +109,8 @@
           },
           "flags": [
             "Collapsed"
-          ]
+          ],
+          "text": "{Player_Hud.caption}"
         },
         {
           "name": "control",
@@ -162,13 +151,7 @@
               "name": "control_body",
               "kind": "Text",
               "key": "controlling_dog_the_dog_a_person_e_west",
-              "style": "hud_line",
-              "fields": [
-                {
-                  "name": "dog",
-                  "path": "Player_Hud.dog"
-                }
-              ]
+              "style": "hud_line"
             },
             {
               "name": "control_barks",
@@ -176,12 +159,6 @@
               "key": "barks_barks",
               "style": "hud_line",
               "bind_visible": "Player_Hud.dog",
-              "fields": [
-                {
-                  "name": "barks",
-                  "path": "Player_Hud.barks"
-                }
-              ],
               "flags": [
                 "Collapsed"
               ]

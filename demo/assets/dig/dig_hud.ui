@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "80116abc630e324f9c399a17c9b3d422",
   "use": [
     "interface/hud_kit.ui"
@@ -41,18 +42,8 @@
                 {
                   "name": "amount",
                   "kind": "Text",
-                  "text": "{name}  {volume:2} m3",
-                  "style": "hud_line",
-                  "fields": [
-                    {
-                      "name": "name",
-                      "path": "name"
-                    },
-                    {
-                      "name": "volume",
-                      "path": "cubic_metres"
-                    }
-                  ]
+                  "text": "{name}  {cubic_metres:2} m3",
+                  "style": "hud_line"
                 },
                 {
                   "name": "picked",
@@ -60,12 +51,6 @@
                   "key": "drops_picked_up",
                   "style": "hud_line",
                   "bind_visible": "picked",
-                  "fields": [
-                    {
-                      "name": "drops",
-                      "path": "drops"
-                    }
-                  ],
                   "flags": [
                     "Collapsed"
                   ]

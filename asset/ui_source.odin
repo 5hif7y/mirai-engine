@@ -1,9 +1,13 @@
 package asset
 
 import "core:strings"
+import "core:strconv"
+import uf "mirai:std/ui_format"
 import "core:unicode/utf8"
 import "mirai:std/base"
 import "mirai:std/serial"
+
+UI_SOURCE_VERSION :: uf.SOURCE_VERSION
 
 @(private)
 ui_source_prefix :: proc(bytes:[]u8) -> bool {
@@ -44,9 +48,22 @@ ui_source_probe :: proc(file:^Registry_File,bytes:[]u8) -> Error {
     }
     reader:serial.Text_Reader
     serial.text_reader_init(&reader,text,context.temp_allocator)
-    if !serial.text_skip(&reader,0,visit,&source) || !serial.text_end(&reader) || source.id=={} {return .Invalid}
+    if !serial.text_accept(&reader,'{') {return .Invalid}
+    versioned:=false
+    for {
+        key,ok:=serial.text_string(&reader)
+        if !ok || !serial.text_accept(&reader,':') {return .Invalid}
+        if key=="version" {
+            raw,number:=serial.text_number(&reader)
+            version,valid:=strconv.parse_uint(raw,10)
+            if versioned || !number || !valid || version!=UI_SOURCE_VERSION {return .Invalid}
+            versioned=true
+        } else if !serial.text_skip(&reader,1,visit,&source,key) {return .Invalid}
+        if !serial.text_accept(&reader,',') {break}
+    }
+    if !versioned || !serial.text_accept(&reader,'}') || !serial.text_end(&reader) || source.id=={} {return .Invalid}
     if source.paths.overflow!=0 {return .Out_Of_Memory}
-    file.id,file.state,file.kind,file.kind_version=source.id,.Asset,KIND_UI,UI_VERSION
+    file.id,file.state,file.kind,file.kind_version=source.id,.Asset,KIND_UI,UI_SOURCE_VERSION
     file.ui_source,file.content_hash=true,base.hash64(bytes)
     file.ui_paths=string(serial.writer_bytes(&source.paths))
     return .None

@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "id": "cdd43debb08d7ff96e606569d8c02a02",
   "use": [
     "interface/hud_kit.ui"
@@ -145,7 +146,6 @@
           "name": "caption",
           "kind": "Text",
           "style": "hud_caption",
-          "bind_text": "Portal_Hud.caption",
           "bind_visible": "Portal_Hud.captioned",
           "float": {
             "to": "Safe",
@@ -158,7 +158,8 @@
           },
           "flags": [
             "Collapsed"
-          ]
+          ],
+          "text": "{Portal_Hud.caption}"
         }
       ]
     }

@@ -29,7 +29,7 @@ DOCUMENT_EVENTS :: [?]string{"shown","hidden","clicked"}
 DOC_STATES :: [?]struct{key:string,states:Style_States}{{"hover",{.Hovered}},{"focus",{.Focused}},{"pressed",{.Pressed}},{"disabled",{.Disabled}},{"selected",{.Selected}},{"over",{.Over}}}
 
 // The fields a parameter of a widget can go to.
-DOC_PARAM_FIELDS :: [Tree_Param_Field]string{.Text="text",.Style="style",.Data="data",.Bind_Text="bind_text",.Bind_Value="bind_value",.Bind_Visible="bind_visible",.Bind_Selected="bind_selected",.Bind_Disabled="bind_disabled",.Bind_Items="bind_items",.Bind_Key="bind_key",.Bind_Image="bind_image",.Bind_Tint="bind_tint",.Bind_Variant="bind_variant",.Variant="variant",.Action="action",.Tag="tag",.Accepts="accepts",.Bind_Format="bind_format"}
+DOC_PARAM_FIELDS :: [Tree_Param_Field]string{.Text="text",.Style="style",.Data="data",.Bind_Value="bind_value",.Bind_Visible="bind_visible",.Bind_Selected="bind_selected",.Bind_Disabled="bind_disabled",.Bind_Items="bind_items",.Bind_Key="bind_key",.Bind_Image="bind_image",.Bind_Tint="bind_tint",.Bind_Variant="bind_variant",.Variant="variant",.Action="action",.Tag="tag",.Accepts="accepts"}
 
 // One reading of a document: the scratch its texts live in and, once it
 // fails, what is wrong with it.
@@ -234,7 +234,7 @@ doc_param_default :: proc(n:^Tree_Node) -> (Tree_Param_Field,bool) {
     if n==nil {return .Text,false}
     #partial switch n.kind {
     case .Text,.Rich_Text,.Button: return .Text,true
-    case .Field: return .Bind_Text,true
+    case .Field: return .Bind_Value,true
     case .Split_Pane,.Color_Picker,.Checkbox,.Number,.Slider,.Progress,.Selector,.Dropdown,.Radio: return .Bind_Value,true
     case .Image: return .Bind_Image,true
     case .List: return .Bind_Items,true
@@ -679,8 +679,6 @@ doc_param_group :: proc(field:Tree_Param_Field) -> Node_Field {
 doc_param_slot :: proc(n:^Tree_Node,field:Tree_Param_Field) -> ^Tree_String {
     #partial switch field {
     case .Data:          return &n.data
-    case .Bind_Text:     return &n.bind_text
-    case .Bind_Format:   return &n.bind_format
     case .Bind_Value:    return &n.bind_value
     case .Bind_Visible:  return &n.bind_visible
     case .Bind_Selected: return &n.bind_selected
@@ -721,6 +719,15 @@ doc_assignments :: proc(reading:^Reading,raw:string,out:^[dynamic]Tree_State,sta
             a.value.number=f64(int(on))
         } else if number,ok:=strconv.parse_f64(values[i]);ok {
             a.value.kind,a.value.number=.Number,number
+        } else if !state && strings.has_prefix(values[i],"[") {
+            channels:=doc_items(reading,values[i],key) or_return
+            if len(channels)<2 || len(channels)>4 {return doc_failed(reading,"set needs 2 to 4 vector elements")}
+            a.value.kind,a.value.number=.Vector,f64(len(channels))
+            for channel,j in channels {
+                v,valid:=strconv.parse_f64(channel)
+                if !valid || !tree_finite(f32(v)) {return doc_failed(reading,"expected a finite vector element")}
+                a.value.vector[j]=f32(v)
+            }
         } else {return doc_failed(reading,"%s.%s needs a boolean, number or string",label,key)}
         if !uf.assignment_valid(&a,state) {return doc_failed(reading,"invalid %s entry '%s'",label,key)}
         if _,err:=append(out,a);err!=nil {reading_broke(reading,READING_MEMORY);return false}
@@ -732,10 +739,13 @@ doc_assignments :: proc(reading:^Reading,raw:string,out:^[dynamic]Tree_State,sta
 doc_load :: proc(args:^Doc_Args,r:^Doc_Buffers) -> (ok:bool) {
     reading:=args.reading
     keys,values:=tree_object(reading,reading.raw,"document") or_return
+    if !slice.contains(keys[:],"version") {return doc_failed(reading,"the interface has no version")}
     if !slice.contains(keys[:],"id") {return doc_failed(reading,"the interface has no id")}
     use,params,tokens,styles,anims,nodes:string
     for key,i in keys {
         switch key {
+        case "version":
+            if values[i]!=fmt.tprint(uf.SOURCE_VERSION) {return doc_failed(reading,"unsupported interface version")}
         case "id":
             word,read:=doc_string(reading,values[i])
             id,valid:=base.asset_id_parse(word)
@@ -755,7 +765,7 @@ doc_load :: proc(args:^Doc_Args,r:^Doc_Buffers) -> (ok:bool) {
             reading_fail(reading,"document has no 'components': a component is a widget, a .ui of its own; write it as a file and name it in use")
             return
         case:
-            reading_failf(reading,"document has no '%s'; it has id, use, state, params, tokens, styles, animations and nodes",key)
+            reading_failf(reading,"document has no '%s'; it has version, id, use, state, params, tokens, styles, animations and nodes",key)
             return
         }
     }
@@ -1338,7 +1348,7 @@ doc_nodes_read :: proc(args:^Doc_Args,r:^Doc_Buffers,text:string,parent:int,path
 // The Node_Field a flat key of an instance sets.
 doc_instance_field :: proc(key:string) -> (field:Node_Field,ok:bool) {
     switch key {
-    case "text","fields":  return .Text,true
+    case "text":  return .Text,true
     case "style","look":   return .Style,true
     case "image":          return .Image,true
     case "events":         return .Animations,true
@@ -1348,11 +1358,11 @@ doc_instance_field :: proc(key:string) -> (field:Node_Field,ok:bool) {
     case "block":          return .Block,true
     case "selected","disabled": return .Visibility,true
     case "variant":        return .Variant,true
-    case "set","index","count","choice","initial","navigate","back","limit","delay","range","particle","draw": return .Values,true
+    case "set","index","count","value","back","limit","delay","range","particle","draw": return .Values,true
     case "action","hold":  return .Action,true
     case "nav","order","flags": return .Focus,true
     case "tag","accepts","ghost","drop_mode": return .Drag,true
-    case "bind_text","bind_format","bind_value","bind_visible","bind_selected","bind_disabled","bind_items","bind_key","bind_image","bind_tint","bind_variant","data": return .Bindings,true
+    case "bind_value","bind_visible","bind_selected","bind_disabled","bind_items","bind_key","bind_image","bind_tint","bind_variant","data": return .Bindings,true
     }
     if _,is_layout:=doc_layout_key(key);is_layout {return .Layout,true}
     return .Text,false
@@ -1452,18 +1462,17 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
             n.set_count=u32(len(r.sets))-n.set_first
             continue
         }
-        if key=="choice_name" || key=="choice_bool" {return doc_failed(reading,"use choice with an enum member, boolean or number")}
-        if key=="choice" {
-            if n.kind!=.Component && n.kind!=.Button && n.kind!=.Radio {return doc_failed(reading,"choice needs a Button or Radio")}
-            if member,ok:=doc_string(reading,args.values[i]);ok {
-                if member=="" || len(member)>=TREE_NAME_CAPACITY || strings.index_byte(member,0)>=0 {return doc_failed(reading,"choice needs an enum member of 1 to 63 bytes")}
-                n.choice_name=tree_string_add(&r.text,member)
-                continue
+        if key=="value" {
+            if n.kind!=.Component && n.kind!=.Radio {return doc_failed(reading,"value needs a Radio")}
+            raw:=args.values[i]
+            if word,ok:=doc_string(reading,raw);ok {
+                if word=="" || strings.index_byte(word,0)>=0 {return doc_failed(reading,"empty Radio value")}
+                raw=word
+            } else if _,ok:=doc_bool(raw);!ok {
+                if _,number:=strconv.parse_f64(raw);!number {return doc_failed(reading,"expected a scalar value")}
             }
-            if on,ok:=doc_bool(args.values[i]);ok {
-                n.choice_bool,n.choice=true,u16(on)
-                continue
-            }
+            n.value=tree_string_add(&r.text,raw)
+            continue
         }
         if slot:=node_string_slot(n,key);slot!=nil {
             value,read:=doc_string(reading,args.values[i])
@@ -1471,26 +1480,13 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
             slot^=tree_string_add(&r.text,value)
             continue
         }
-        if key=="fields" || key=="nav" {
+        if key=="nav" {
             items:=doc_items(reading,args.values[i],key) or_return
             if len(items)>4 {return doc_failed(reading,"%s takes up to four entries",key)}
             for item,at in items {
-                if key=="nav" {
-                    value,read:=doc_string(reading,item)
-                    if !read {return doc_failed(reading,"nav takes names")}
-                    n.nav[at]=tree_string_add(&r.text,value)
-                } else {
-                    names,values:=tree_object(reading,item,"fields") or_return
-                    for name,j in names {
-                        value,read:=doc_string(reading,values[j])
-                        if !read {return doc_failed(reading,"fields takes strings")}
-                        switch name {
-                        case "name": n.fields[at].name=tree_string_add(&r.text,value)
-                        case "path": n.fields[at].path=tree_string_add(&r.text,value)
-                        case: return doc_failed(reading,"fields takes name and path")
-                        }
-                    }
-                }
+                value,read:=doc_string(reading,item)
+                if !read {return doc_failed(reading,"nav takes names")}
+                n.nav[at]=tree_string_add(&r.text,value)
             }
             continue
         }
@@ -1778,11 +1774,9 @@ doc_widget_shape :: proc(reading:^Reading,r:^Doc_Buffers) -> bool {
     return true
 }
 
-// Scalar string keys in the source document. Text and choice use their own syntax.
+// Scalar string keys in the source document. Text and value use their own syntax.
 node_string_slot :: proc(n:^Tree_Node,key:string) -> ^Tree_String {
     switch key {
-    case "initial": return &n.initial
-    case "navigate": return &n.navigate
     case "ghost": return &n.ghost
     case "draw": return &n.draw
     }

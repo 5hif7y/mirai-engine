@@ -221,6 +221,8 @@ predicates using the original game declaration. Never infer ordinals from reorde
 
 Grid accepts `grid_tracks`, `row_tracks`, `span` and `row_span` in the document. Both axes
 share the grid track table. The v15 to v16 step defaults missing row settings by field name.
+The v17 style key set holds 128 bits. The typed reader maps older sets by member name.
+Use `ui.binding_accepts` for field compatibility in both the path picker and runtime.
 
 ### World panels
 

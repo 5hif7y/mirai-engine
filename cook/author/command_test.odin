@@ -828,6 +828,12 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     if !testing.expect(t,why_row=="",why_row) {return}
     option,why_option:=ui_describe("option",p.assets)
     testing.expect(t,why_option=="" && len(option.params)==2 && option.params[0].target=="caption.text" && option.params[1].target=="control.bind_value",why_option)
+    _,nested:=ui_write(&p,"menu/nested.ui",`{"use":["menu/option.ui"],"params":{"input":"inner.bind"},"nodes":[{"kind":"option","name":"inner"}]}`)
+    if !testing.expect(t,nested=="",nested) {return}
+    desc,why_desc:=ui_describe("nested",p.assets)
+    testing.expectf(t,why_desc=="" && desc.root=="Box" && len(desc.params)==1 && desc.params[0].type==BIND_KIND_TAKES[.Shown],"%v %s",desc.params,why_desc)
+    list,_:=ui_describe("",p.assets)
+    testing.expect(t,slice.contains(list.widgets,"menu/nested.ui") && !slice.contains(list.widgets,shell))
     added,problem:=ui_write(&p,shell,`[
         {"node":"Pause","insert":{"kind":"Box","name":"Sound","grid_tracks":[120,"grow"],"row_tracks":[32,"grow"],"children":[
             {"name":"return","kind":"Button","back":true,"row_span":2}]}},

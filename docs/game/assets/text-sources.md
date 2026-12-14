@@ -87,11 +87,13 @@ mirai ui read menu/shell.ui --node menu_play
 mirai asset search Shell.page --kind ui --field bind_value
 ```
 
-With a project, `ui.describe` lists native kinds and widget paths. Pass a path or a unique
-widget name for its root, parameters, slot and allowed bindings. Names are case sensitive.
+With a project, `ui.describe` lists native kinds and reusable widgets. It includes single nodes,
+files with parameters or slots, and files instantiated by other interfaces. A single-root screen
+can still be inspected by path. Pass a path or a unique widget name for its native root, slot,
+bindings and parameters. Each parameter reports its target and accepted type, even when another
+widget forwards it. Names are case sensitive.
 `Button` names the native control and `button` names the template widget.
-`ui.paths` lists the fields
-and enum choices of the current game. It includes transient fields such as a HUD's live score
+`ui.paths` lists the fields and enum choices of the game. It includes transient fields
 and omits hidden fields. `Direct` means the UI writes the storage. `Changed` identifies an
 event the game handles. Omit the prefix to list sources first.
 

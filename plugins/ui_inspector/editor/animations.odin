@@ -274,6 +274,8 @@ param_rows :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node,component:int) {
     imports,_:=imports_cached(&u.imports,a,data,u.allocator)
     if component>=len(imports) {return}
     linked:=imports[component]
+    if component>=len(u.imports.controls) {return}
+    nodes:=u.imports.controls[component]
     name:=editor.asset_name_of(a,r.components[component].widget,"missing")
     for &param in linked.params {
         label:=serial.text_field(param.name[:])
@@ -282,7 +284,7 @@ param_rows :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node,component:int) {
         buffer,zero:[TEXT_EDIT]u8
         ui.tree_text_set(buffer[:],current)
         hint:=fmt.tprintf("A parameter of %s: it goes to %s",name,serial.text_field(param.node[:]))
-        if target,binding,ok:=author.param_binding(linked.nodes,&param);ok {
+        if target,binding,ok:=author.param_binding(nodes,&param);ok {
             bind_only(p,label,buffer[:],ui.bind_kind(binding,target),hint)
             if serial.text_field(buffer[:])==current {continue}
         } else if !value_row(p,label,Text_Value,&buffer,zero,hint) {continue}
@@ -290,8 +292,7 @@ param_rows :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node,component:int) {
         node:ui.Tree_Node
         source:=new(author.Records,context.temp_allocator)
         author.records_load(source,linked,context.temp_allocator)
-        expanded,expanded_ok:=ui.tree_expand(linked,context.temp_allocator)
-        if expanded_ok {for &e in expanded {if serial.text_field(e.name[:])==serial.text_field(param.node[:]) {node=e;break}}}
+        for &e,i in nodes {if i==0 && param.node[0]==0 || e.name==param.node {node=e;break}}
         if author.records_param_give(author.assets_of(a),r,u.selected,&param,serial.text_field(buffer[:]),source,node) {changed(u,"Parameter")}
     }
 }

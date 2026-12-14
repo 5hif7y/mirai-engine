@@ -435,6 +435,7 @@ Imports_Cache :: struct {
     widgets:[dynamic]base.Asset_Id, // by row of components
     stamps:[dynamic]host.Content_Stamp,
     imports:[]ui.Tree_Data,
+    controls:[][]ui.Tree_Node,
     ok:bool,
     revision:u64, // of the assets when they did not read: they are read again when it changes
 }
@@ -464,6 +465,11 @@ imports_cached :: proc(c:^Imports_Cache,a:^host.Assets,data:ui.Tree_Data,allocat
     c.stamps=make([dynamic]host.Content_Stamp,allocator)
     for component in data.components {append(&c.widgets,component.widget)}
     c.imports,c.ok=host.ui_tree_imports(a,data,&c.stamps,virtual.arena_allocator(&c.arena))
+    if c.ok {
+        arena:=virtual.arena_allocator(&c.arena)
+        c.controls=make([][]ui.Tree_Node,len(c.imports),arena)
+        for linked,i in c.imports {c.controls[i]=author.widget_nodes(linked,arena)}
+    }
     return c.imports,c.ok
 }
 

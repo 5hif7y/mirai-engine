@@ -6,6 +6,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
 
@@ -454,6 +455,24 @@ document_rejects_duplicate_names_and_incompatible_bindings :: proc(t:^testing.T)
         if c.name=="bind_format round-trips cleanly" && ok {
             text:=document_text(&types,&r,-1)
             testing.expectf(t,strings.contains(text,`"bind_format": "{S.hp:0}/{S.max:0}"`),"bind_format written: %s",text)
+        }
+    }
+}
+
+@(test)
+path_picker_and_runtime_agree_on_binding_types :: proc(t:^testing.T) {
+    Choice :: enum u8 {First,Second}
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    schema.unsized=true
+    for id in ([]typeid{bool,u8,i32,f32,f64,Choice,base.Asset_Id,base.Entity,[1]u8,[4]u8,[3]f32,[8]Choice,[4][16]u8,[]i32,[dynamic]f32}) {
+        info:=type_info_of(id)
+        index,ok:=serial.schema_add_type_info(&schema,info)
+        if !testing.expectf(t,ok,"schema for %v",id) {continue}
+        for want in ui.Bind_Kind {
+            accepts:=ui.binding_schema_accepts(&schema,serial.schema_type(&schema,index),want)
+            testing.expectf(t,type_fits(info,want)==accepts,"%v for %v",id,want)
         }
     }
 }

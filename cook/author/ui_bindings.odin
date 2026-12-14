@@ -58,46 +58,36 @@ Path_Entry :: struct {
     game:bool,       // a source the game of the project declares
 }
 
-// Whether a binding of kind takes a field of type t, as ui.tree_bind does.
+// Project declarations can come from another binary. Only inspect the shape needed by UI.
+@(private)
+binding_type :: proc(info:^runtime.Type_Info) -> (t:serial.Type,elem:^runtime.Type_Info) {
+    t.size=u32(info.size)
+    if info.id==base.Asset_Id {t.kind=.Asset;return}
+    if info.id==base.Entity {t.kind=.Entity;return}
+    #partial switch v in runtime.type_info_base(info).variant {
+    case ^runtime.Type_Info_Boolean: t.kind=.Bool
+    case ^runtime.Type_Info_Integer: t.kind=.Int if v.signed else .Uint
+    case ^runtime.Type_Info_Float: t.kind=.Float
+    case ^runtime.Type_Info_Enum: t.kind=.Enum
+    case ^runtime.Type_Info_Struct: t.kind=.Struct
+    case ^runtime.Type_Info_Array: t.kind,t.count,elem=.Array,u32(v.count),v.elem
+    case ^runtime.Type_Info_Enumerated_Array:
+        t.kind=.Array
+        if !v.is_sparse {t.count,elem=u32(v.count),v.elem}
+    case ^runtime.Type_Info_Slice: t.kind,elem=.Slice,v.elem
+    case ^runtime.Type_Info_Dynamic_Array: t.kind,elem=.Slice,v.elem
+    case: t.kind=.Json
+    }
+    return
+}
+
 type_fits :: proc(t:^runtime.Type_Info,kind:ui.Bind_Kind) -> bool {
     if t==nil {return false}
-    if kind==.Any {return t.size>0}
-    if t.id==base.Asset_Id {return kind==.Asset}
-    if t.id==base.Entity {return kind==.Entity || kind==.Data || kind==.Key}
-    #partial switch v in runtime.type_info_base(t).variant {
-    case ^runtime.Type_Info_Boolean:
-        return kind==.Shown || kind==.Number || kind==.Toggle
-    case ^runtime.Type_Info_Integer:
-        return kind==.Shown || kind==.Number || kind==.Numeric || kind==.Key
-    case ^runtime.Type_Info_Float:
-        return (t.size==4 || t.size==8) && (kind==.Shown || kind==.Number || kind==.Numeric)
-    case ^runtime.Type_Info_Enum:
-        return kind==.Shown || kind==.Number || kind==.Name || kind==.Key
-    case ^runtime.Type_Info_Array:
-        elem:=runtime.type_info_base(v.elem)
-        integer,is_uint:=elem.variant.(^runtime.Type_Info_Integer)
-        is_uint=is_uint && !integer.signed
-        _,is_float:=elem.variant.(^runtime.Type_Info_Float)
-        if kind==.Items {return v.count>0 && v.elem.size>0}
-        if kind==.Options {
-            if _,is_enum:=elem.variant.(^runtime.Type_Info_Enum);is_enum {return true}
-            text,is_array:=elem.variant.(^runtime.Type_Info_Array)
-            if !is_array {return false}
-            letter,is_integer:=runtime.type_info_base(text.elem).variant.(^runtime.Type_Info_Integer)
-            return is_integer && !letter.signed && text.elem.size==1
-        }
-        if (v.count==3 || v.count==4) && kind==.Color {return is_float && v.elem.size==4 || is_uint && v.elem.size==1}
-        return is_uint && v.elem.size==1 && (kind==.Shown || kind==.Name || kind==.Key || kind==.Buffer && v.count>=2)
-    case ^runtime.Type_Info_Enumerated_Array:
-        if kind==.Items {return !v.is_sparse && v.count>0 && v.elem.size>0}
-    case ^runtime.Type_Info_Slice:
-        if kind==.Items {return v.elem.size>0}
-    case ^runtime.Type_Info_Dynamic_Array:
-        if kind==.Items {return v.elem.size>0}
-    case ^runtime.Type_Info_Struct:
-        return kind==.Data
-    }
-    return false
+    field,next:=binding_type(t)
+    elem,letter:serial.Type
+    if next!=nil {elem,next=binding_type(next)}
+    if next!=nil && kind==.Options {letter,_=binding_type(next)}
+    return ui.binding_accepts(kind,field,elem,letter)
 }
 
 // Where a field leads: a struct to its fields, an entity to its components.

@@ -26,12 +26,37 @@ Ui_Path_Entry :: struct {
     storage:bool `mirai:"optional,label=A storage; absent: a component or a field"`,
 }
 
+// Linking flattens forwarded parameters. Expansion resolves the native kind at each target.
+widget_nodes :: proc(linked:ui.Tree_Data,allocator:=context.temp_allocator) -> []ui.Tree_Node {
+    for &node in linked.nodes {
+        if node.kind!=.Component {continue}
+        nodes,ok:=ui.tree_expand(linked,allocator)
+        return nodes if ok else nil
+    }
+    return linked.nodes
+}
+
+@(private)
+widget_inputs :: proc(a:Assets,r:^Records) -> (nodes:[]ui.Tree_Node,params:[]ui.Tree_Param) {
+    data:=records_data(r)
+    imports,ok:=tree_imports(a,data)
+    if !ok {return}
+    linked,valid:=ui.tree_link(data,imports)
+    if !valid {return}
+    return widget_nodes(linked),linked.params
+}
+
 // Resolve a widget input to the native control that consumes the path.
 param_binding :: proc(nodes:[]ui.Tree_Node,param:^ui.Tree_Param) -> (target:ui.Node_Kind,binding:ui.Binding,ok:bool) {
     if param.param[0]!=0 {return}
     #partial switch param.field {
     case .Bind_Text: binding=.Text
     case .Bind_Value: binding=.Value
+    case .Bind_Visible: binding=.Visible
+    case .Bind_Selected: binding=.Selected
+    case .Bind_Disabled: binding=.Disabled
+    case .Bind_Key: binding=.Key
+    case .Bind_Format: binding=.Format
     case .Bind_Items: binding=.Items
     case .Bind_Image: binding=.Image
     case .Bind_Tint: binding=.Tint
@@ -57,20 +82,22 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
     if k==.Component && r.nodes[row].component>0 && int(r.nodes[row].component)<=len(r.components) {
         widget:Records
         if records_read(assets,r.components[r.nodes[row].component-1].widget,&widget,context.temp_allocator) && len(widget.nodes)>0 {
-            k=widget.nodes[0].kind
-            for &param in widget.params {
+            nodes,params:=widget_inputs(assets,&widget)
+            if len(nodes)==0 {return {},"could not resolve the widget"}
+            k=nodes[0].kind
+            for &param in params {
                 if serial.text_field(param.name[:])!=requested {continue}
-                if target,b,ok:=param_binding(widget.nodes[:],&param);ok {k,binding=target,fmt.tprintf("%v",b)}
+                if target,b,ok:=param_binding(nodes[:],&param);ok {k,binding=target,fmt.tprintf("%v",b)}
             }
             // A row widget can pass its data straight to a nested control.
             if binding=="Value" && .Value not_in uf.node_bindings_allowed(k) {
-                for &child in widget.nodes {
+                for &child in nodes {
                     if serial.text_field(child.bind_value[:])=="@" {k=child.kind;break}
                 }
-                if k==widget.nodes[0].kind {
+                if k==nodes[0].kind {
                     found:=false
-                    for &param in widget.params {
-                        target,b,ok:=param_binding(widget.nodes[:],&param)
+                    for &param in params {
+                        target,b,ok:=param_binding(nodes[:],&param)
                         if !ok || b!=.Value {continue}
                         if found {return {},"multiple value inputs; use the parameter name from ui.describe"}
                         k,found=target,true
@@ -116,7 +143,7 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
 }
 
 Ui_Property :: struct {name,type:string}
-Ui_Parameter :: struct {name,target:string}
+Ui_Parameter :: struct {name,target,type:string}
 Ui_Description :: struct {
     kinds:[]string,
     widgets:[]string `mirai:"optional,label=Project UI paths. Pass a path or a unique widget name to describe it"`,
@@ -141,10 +168,23 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         result.kinds=kinds[:]
         if a.registry!=nil {
             paths:=make([dynamic]string,alloc)
+            used:=make(map[base.Asset_Id]bool,alloc)
+            candidates:=make([dynamic]base.Asset_Id,alloc)
             for &file in a.registry.files {
                 if file.state!=.Asset || file.kind!=asset.KIND_UI || asset.registry_outside(file.path) {continue}
                 r:Records
-                if records_read(a,file.id,&r,alloc) && len(r.nodes)>0 && records_subtree(r.nodes[:],0)+1==len(r.nodes) {append(&paths,file.path)}
+                if !records_read(a,file.id,&r,alloc) {continue}
+                for &n in r.nodes {
+                    if n.kind==.Component && n.component>0 && int(n.component)<=len(r.components) {
+                        used[r.components[n.component-1].widget]=true
+                    }
+                }
+                if len(r.nodes)==0 || records_subtree(r.nodes[:],0)+1!=len(r.nodes) {continue}
+                if len(r.params)>0 || ui.widget_slot(r.nodes[:])>=0 || len(r.nodes)==1 {used[file.id]=true}
+                append(&candidates,file.id)
+            }
+            for id in candidates {
+                if used[id] {append(&paths,doc_path(a,id))}
             }
             result.widgets=paths[:]
         }
@@ -169,19 +209,27 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         }
         result.source=doc_path(a,id)
         append(&kinds,doc_use_name(a,id,name))
-        selected=r.nodes[0].kind
+        nodes,inputs:=widget_inputs(a,&r)
+        if len(nodes)==0 {return {},fmt.tprintf("cannot resolve widgets of '%s'",name)}
+        selected=nodes[0].kind
         result.root=fmt.tprintf("%v",selected)
         fields:=DOC_PARAM_FIELDS
         params:=make([dynamic]Ui_Parameter,alloc)
-        for &p in r.params {
-            target:=serial.text_field(p.param[:])
-            if target=="" {target=fields[p.field]}
-            append(&params,Ui_Parameter{serial.text_field(p.name[:]),path_join(serial.text_field(p.node[:]),target)})
+        takes:=BIND_KIND_TAKES
+        for &p in inputs {
+            target:=fields[p.field]
+            kind:="text"
+            if native,b,ok:=param_binding(nodes,&p);ok {
+                kind=takes[ui.bind_kind(b,native)]
+            } else if p.field==.Style {kind="style name"}
+            else if p.field==.Data {kind=takes[.Data]}
+            else if p.field!=.Text {kind=target}
+            append(&params,Ui_Parameter{serial.text_field(p.name[:]),path_join(serial.text_field(p.node[:]),target),kind})
         }
         result.params=params[:]
-        if slot:=ui.widget_slot(r.nodes[:]);slot>=0 {
+        if slot:=ui.widget_slot(nodes);slot>=0 {
             result.children=true
-            result.slot=serial.text_field(r.nodes[slot].name[:])
+            result.slot=serial.text_field(nodes[slot].name[:])
         }
     } else {result.children=ui.node_kind_holds(selected)}
     result.kinds=kinds[:]

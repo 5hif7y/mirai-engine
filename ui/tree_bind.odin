@@ -341,48 +341,63 @@ bind_kind :: proc "contextless" (binding:Binding,node:Node_Kind) -> Bind_Kind {
     return .Shown
 }
 
+// Shared by the compiled field plan and the authoring path picker.
+binding_accepts :: proc "contextless" (want:Bind_Kind,t,elem,letter:serial.Type) -> bool {
+    if want==.Any {return t.size>0}
+    if want==.Items {return elem.size>0 && (t.kind==.Slice || t.kind==.Array && t.count>0)}
+    if want==.Options {
+        return t.kind==.Array && elem.size>0 && (elem.kind==.Enum && (elem.size==1 || elem.size==2 || elem.size==4 || elem.size==8) ||
+            elem.kind==.Array && letter.kind==.Uint && letter.size==1)
+    }
+    #partial switch t.kind {
+    case .Bool: return want==.Shown || want==.Number || want==.Toggle
+    case .Int,.Uint: return want==.Shown || want==.Number || want==.Numeric || want==.Key
+    case .Float: return (t.size==4 || t.size==8) && (want==.Shown || want==.Number || want==.Numeric)
+    case .Enum: return want==.Shown || want==.Number || want==.Name || want==.Key
+    case .Array:
+        bytes:=elem.kind==.Uint && elem.size==1
+        if want==.Color {return (t.count==3 || t.count==4) && (bytes || elem.kind==.Float && elem.size==4)}
+        return bytes && (want==.Shown || want==.Name || want==.Key || want==.Buffer && t.count>=2)
+    case .Asset: return want==.Asset
+    case .Entity: return want==.Entity || want==.Key || want==.Data
+    case .Struct: return want==.Data
+    }
+    return false
+}
+
+binding_schema_accepts :: proc(schema:^serial.Schema,t:^serial.Type,want:Bind_Kind) -> bool {
+    if t==nil {return false}
+    elem,letter:serial.Type
+    if t.kind==.Array || t.kind==.Slice {
+        e:=serial.schema_type(schema,t.elem)
+        if e==nil {return false}
+        elem=e^
+        if want==.Options && elem.kind==.Array {
+            l:=serial.schema_type(schema,elem.elem)
+            if l==nil {return false}
+            letter=l^
+        }
+    }
+    return binding_accepts(want,t^,elem,letter)
+}
+
 @(private)
 tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,want:Bind_Kind) -> (bound:Bound,ok:bool) {
     if path=="" {return {},true}
     schema:=instance.schema
     region,offset,field_type:=bind_resolve(instance,scope,path) or_return
     t:=serial.schema_type(schema,field_type)
+    if !binding_schema_accepts(schema,t,want) {return}
     bound={offset=offset,size=t.size,region=region,kind=t.kind,bound=true}
-    // What a Draw hands its procedure: the bytes of the field, whatever it holds.
-    if want==.Any {
-        if t.size==0 {return {},false}
-        bind_want(instance,region,offset,t.size) or_return
-        return bound,true
-    }
-    #partial switch t.kind {
-    case .Bool,.Int,.Uint,.Float,.Enum:
-        if want==.Buffer || want==.Numeric && (t.kind==.Bool || t.kind==.Enum) || want==.Toggle && t.kind!=.Bool {return {},false}
-        if t.kind==.Float && t.size!=4 && t.size!=8 {return {},false}
-        if want==.Asset || want==.Color || want==.Entity || want==.Key && (t.kind==.Float || t.kind==.Bool) {return {},false}
-        if t.kind==.Enum {
-            bound.choices_of,bound.choices_type=schema,field_type
-            // The wire schema records member values but no signedness.
-            for c in bound_choices(bound) {
-                if t.size<8 && t.size>0 && c.value>=i64(1)<<(t.size*8-1) {bound.unsigned_enum=true;break}
-            }
+    if t.kind==.Enum {
+        bound.choices_of,bound.choices_type=schema,field_type
+        // The wire schema records member values but no signedness.
+        for c in bound_choices(bound) {
+            if t.size<8 && t.size>0 && c.value>=i64(1)<<(t.size*8-1) {bound.unsigned_enum=true;break}
         }
-        if want==.Name && t.kind!=.Enum {return {},false}
-    case .Array:
-        elem:=serial.schema_type(schema,t.elem)
-        bound.count,bound.elem=t.count,elem.kind
-        switch {
-        case elem.kind==.Uint && elem.size==1 && (want==.Shown || want==.Name || want==.Key || want==.Buffer && t.count>=2):
-            bound.text=true
-        case want==.Color && (t.count==3 || t.count==4) && (elem.kind==.Float && elem.size==4 || elem.kind==.Uint && elem.size==1):
-        case:
-            return {},false
-        }
-    case .Asset:
-        if want!=.Asset {return {},false}
-    case .Entity:
-        if want!=.Entity && want!=.Key {return {},false}
-    case:
-        return {},false
+    } else if t.kind==.Array && want!=.Any {
+        bound.count,bound.elem=t.count,serial.schema_type(schema,t.elem).kind
+        bound.text=want!=.Color
     }
     bind_want(instance,region,offset,t.size) or_return
     return bound,true
@@ -647,21 +662,10 @@ tree_bind_options :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string) 
     schema:=instance.schema
     region,offset,field_type:=bind_resolve(instance,scope,path) or_return
     t:=serial.schema_type(schema,field_type)
-    if t.kind!=.Array {return}
+    if !binding_schema_accepts(schema,t,.Options) {return}
     e:=serial.schema_type(schema,t.elem)
-    if e==nil || e.size==0 {return}
-    bound={offset=offset,size=t.size,region=region,kind=.Array,bound=true,count=t.count,elem=e.kind,stride=e.size}
-    #partial switch e.kind {
-    case .Array:
-        letter:=serial.schema_type(schema,e.elem)
-        if letter==nil || letter.kind!=.Uint || letter.size!=1 {return {},false}
-        bound.text=true
-    case .Enum:
-        if e.size!=1 && e.size!=2 && e.size!=4 && e.size!=8 {return {},false}
-        bound.choices_of,bound.choices_type=schema,t.elem
-    case:
-        return {},false
-    }
+    bound={offset=offset,size=t.size,region=region,kind=.Array,bound=true,count=t.count,elem=e.kind,stride=e.size,text=e.kind==.Array}
+    if e.kind==.Enum {bound.choices_of,bound.choices_type=schema,t.elem}
     bind_want(instance,region,offset,t.size) or_return
     return bound,true
 }
@@ -692,9 +696,8 @@ tree_bind_items :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,row
     }
     region,offset,field_type:=bind_resolve(instance,scope,path) or_return
     t:=serial.schema_type(schema,field_type)
-    if t==nil || t.kind!=.Array && t.kind!=.Slice {return}
+    if !binding_schema_accepts(schema,t,.Items) {return}
     e:=serial.schema_type(schema,t.elem)
-    if e==nil || e.size==0 {return}
     is_slice:=t.kind==.Slice
     count:=rows if is_slice else t.count
     if count==0 {return}

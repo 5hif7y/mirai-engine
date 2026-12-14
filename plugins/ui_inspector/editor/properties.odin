@@ -1240,7 +1240,9 @@ revert_arrow :: proc(ctx:^ui.Context,name:string,changed:bool) -> bool {
 @(private)
 control_kind :: proc(u:^Ui_Inspector,a:^host.Assets,n:^ui.Tree_Node) -> ui.Node_Kind {
     if n.kind==.Component && a!=nil {
-        if w:=widget_records(u,a,node_widget(&u.records,n));w!=nil && len(w.nodes)>0 {return w.nodes[0].kind}
+        imports_cached(&u.imports,a,author.records_data(&u.records),u.allocator)
+        i:=int(n.component)-1
+        if i>=0 && i<len(u.imports.controls) && len(u.imports.controls[i])>0 {return u.imports.controls[i][0].kind}
     }
     return n.kind
 }

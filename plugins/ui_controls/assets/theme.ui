@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "e1726b1c1b8f4b8dbf51377c43b862b5",
+  "tokens": {
+    "control_face": "#212735", "control_hover": "#313c56", "control_accent": "#355dbe",
+    "control_text": "#d9e1f2", "control_active": "#ffffff", "control_guide": "#475571",
+    "control_font": 16, "control_radius": 5, "control_gap": 4, "control_inset": 8,
+    "control_height": 32, "control_indent": 16, "control_icon": 16
+  },
+  "styles": {
+    "control_label": {"size": "control_font", "color": "control_text"},
+    "control_button": {
+      "extends": "control_label", "font": "semibold", "radius": "control_radius",
+      "width": "grow", "height": "control_height", "fill": "control_face",
+      "align_y": "center", "gap": "control_gap", "text_x": "center",
+      "hover": {"fill": "control_hover"}, "focus": {"stroke": "control_active", "border": 1},
+      "selected": {"fill": "control_accent", "color": "control_active"}
+    },
+    "control_row": {
+      "width": "grow", "height": "control_height", "align_y": "center", "gap": "control_gap"
+    },
+    "control_icon": {"width": "control_icon", "height": "control_icon", "fill": "control_text"},
+    "control_body": {"padding": "control_inset", "gap": "control_gap"},
+    "control_step": {"width": "control_indent", "height": "grow", "align_x": "center"},
+    "control_guide": {"width": 1, "height": "grow", "fill": "control_guide"}
+  }
+}

@@ -450,7 +450,7 @@ Tree_Instance :: struct {
     slot:[]Slot,              // by slot
     keys:[]Item_Key,          // by slot of the node a List holds
     builds:u32,               // of tree_build: what tells the items a List found in this build
-    kept:[]Kept_Text,         // by slot: the text it formatted, while values do not change
+    kept:[]Kept_Node,         // by slot: formatted text and predicates
     kept_bytes:[]u8,
     bar,bar_next:[TREE_BAR]Bar_Entry,
     bar_count,bar_next_count:int,
@@ -586,7 +586,7 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         instance.states,e2[0]=make([]Anim_State,slots,allocator)
         instance.scrolls,e2[1]=make([][2]f32,slots,allocator)
         instance.slot,e2[2]=make([]Slot,slots,allocator)
-        instance.kept,e2[3]=make([]Kept_Text,slots,allocator)
+        instance.kept,e2[3]=make([]Kept_Node,slots,allocator)
         instance.kept_bytes,e2[4]=make([]u8,kept_slots*TREE_TEXT_KEPT,allocator)
         ok=e2=={}
         if !ok {instance.failure.capacity=true}
@@ -790,8 +790,7 @@ tree_build :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,desc:T
     return {count=b.count,dropped=b.dropped,present=b.built>0,animating=b.animating,missing_page=b.missing_page}
 }
 
-// The texts an instance keeps that read what changed since the last build
-// are made again: all of them with every.
+// Invalidate every copy, including offscreen rows and inactive pages.
 @(private)
 tree_kept_invalidate :: proc(tree:^Widget_Tree,instance:^Tree_Instance,every:bool) {
     defer if instance.dirty_any {
@@ -799,7 +798,7 @@ tree_kept_invalidate :: proc(tree:^Widget_Tree,instance:^Tree_Instance,every:boo
         instance.dirty_any,instance.locale_dirty=false,false
     }
     if every {
-        for &kept in instance.kept {kept.valid=false}
+        for &kept in instance.kept {kept.valid=false;kept.known={}}
         return
     }
     if !instance.dirty_any || len(instance.slots)<tree.node_count {return}
@@ -810,9 +809,17 @@ tree_kept_invalidate :: proc(tree:^Widget_Tree,instance:^Tree_Instance,every:boo
                 if dirty=expr_dirty(instance,part.bound);dirty {break}
             }
         }
-        if !dirty {continue}
+        b:=&instance.bounds[i]
+        stale:Bindings
+        if b.visible.bound && expr_dirty(instance,b.visible) {stale+={.Visible}}
+        if b.selected.bound && expr_dirty(instance,b.selected) {stale+={.Selected}}
+        if b.disabled.bound && expr_dirty(instance,b.disabled) {stale+={.Disabled}}
+        if !dirty && stale=={} {continue}
         end:=int(instance.slots[i+1]) if i+1<tree.node_count else len(instance.kept)
-        for &kept in instance.kept[int(instance.slots[i]):end] {kept.valid=false}
+        for &kept in instance.kept[int(instance.slots[i]):end] {
+            if dirty {kept.valid=false}
+            kept.known-=stale
+        }
     }
 }
 
@@ -871,14 +878,17 @@ tree_node_text :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,valu
 }
 
 @(private)
-node_shown :: proc(instance:^Tree_Instance,flags:Node_Flags,p:Bound,values:rawptr,copy:=0) -> bool {
-    return expr_eval(instance,values,p,copy).number!=0 if p.bound else flags&{.Collapsed,.Invisible}=={}
+node_shown :: proc(instance:^Tree_Instance,index:int,flags:Node_Flags,values:rawptr,copy:=0) -> bool {
+    p:=instance.bounds[index].visible
+    if p.bound {return predicate(instance,index,copy,.Visible,p,values)}
+    return flags&{.Collapsed,.Invisible}=={}
 }
 
 // Hidden roots must release input and the clock before the screen stack is resolved.
 tree_visible :: proc(tree:^Widget_Tree,instance:^Tree_Instance) -> bool {
+    tree_kept_invalidate(tree,instance,false)
     for i:=0;i<tree.node_count;i+=int(tree.nodes[i].subtree)+1 {
-        if node_shown(instance,tree.nodes[i].flags,instance.bounds[i].visible,raw_data(instance.values)) {return true}
+        if node_shown(instance,i,tree.nodes[i].flags,raw_data(instance.values)) {return true}
     }
     return false
 }
@@ -890,6 +900,8 @@ tree_visible :: proc(tree:^Widget_Tree,instance:^Tree_Instance) -> bool {
 tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:int,item:i32,
                         measure:^Item_Key=nil) -> int {
     tree,instance:=b.tree,b.instance
+    // A preceding control may have written a range during this build.
+    if instance.dirty_any {tree_kept_invalidate(tree,instance,false)}
     node:=&tree.nodes[index]
     next:=index+int(node.subtree)+1
     bound:=instance.bounds[index]
@@ -901,7 +913,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     outer:=b.element
     b.element=node_id
     defer b.element=outer
-    shown:=node_shown(instance,node.flags,bound.visible,values,copy)
+    shown:=node_shown(instance,index,node.flags,values,copy)
     // The ghost of a drag is built as it is: it can be a node the tree hides.
     if index==b.ghost {shown=true}
     visible:=!b.desc.hidden && shown
@@ -912,7 +924,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     hovered:=ctx.hot==node_id || under
     // The focus of navigation, or a field being typed.
     focused:=ctx.focus==node_id && (ctx.focus_ring || ctx.edit.id==node_id)
-    selected:=expr_eval(instance,values,bound.selected,copy).number!=0 if bound.selected.bound else node.selected
+    selected:=predicate(instance,index,copy,.Selected,bound.selected,values) if bound.selected.bound else node.selected
     base_style:=tree.styles[node.style] if int(node.style)<tree.style_count else Node_Style{}
     local:Node=---
     if node.responsive!={} || node.layout.tracks!=0 || node.layout.row_tracks!=0 {
@@ -998,7 +1010,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         event(b,node,index,item,.Drag_Entered if over else .Drag_Left)
         state.over=over
     }
-    disabled:=(expr_eval(instance,values,bound.disabled,copy).number!=0 if bound.disabled.bound else node.disabled) || ctx.disabled_depth>0
+    disabled:=(predicate(instance,index,copy,.Disabled,bound.disabled,values) if bound.disabled.bound else node.disabled) || ctx.disabled_depth>0
     variant:=tree_node_variant(b,node,index,values,copy)
     states:=style_states({hot=hovered,focused=focused,active=ctx.active==node_id || (under && .Left in ctx.input.down)},selected,disabled,over)
     if b.desc.shown==i32(index)+1 {states=b.desc.shown_states}
@@ -1367,6 +1379,7 @@ tree_element_reset :: proc(b:^Tree_Build,index,copy:int,fresh:bool) {
         for s in first..<first+per {
             if fresh {instance.slot[s],instance.states[s],instance.scrolls[s]={},{},{}}
             instance.kept[s].valid=false
+            instance.kept[s].known={}
         }
     }
 }
@@ -1726,7 +1739,7 @@ tree_node_state :: proc(tree:^Widget_Tree,instance:^Tree_Instance,index:int) -> 
     state.disabled=node.disabled
     c:=tree_node_copy(tree,instance,index,-1)
     bound:=&instance.bounds[index]
-    if c.present && bound.disabled.bound {state.disabled=expr_eval(instance,c.values,bound.disabled,c.slot-first).number!=0}
+    if c.present && bound.disabled.bound {state.disabled=predicate(instance,index,c.slot-first,.Disabled,bound.disabled,c.values)}
     if c.present && c.slot<end && c.slot<len(instance.kept) {
         if kept:=instance.kept[c.slot];kept.valid && int(kept.offset)+int(kept.length)<=len(instance.kept_bytes) {
             state.text=string(instance.kept_bytes[kept.offset:][:kept.length])

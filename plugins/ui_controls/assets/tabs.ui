@@ -1,25 +1,19 @@
 {
   "version": 1,
   "id": "c44d2169294a4513b863422a634991ba",
+  "use": ["plugins/ui_controls/theme.ui"],
   "state": {"tab": 0},
-  "params": {"first": "left.text", "second": "right.text"},
-  "styles": {
-    "tab_button": {
-      "size": 16, "color": "#d9e1f2", "fill": "#212735", "radius": 5,
-      "hover": {"fill": "#313c56"}, "selected": {"fill": "#355dbe", "color": "#ffffff"}
-    }
-  },
+  "params": {"items": "headings.bind_items", "label": "tab.text", "tab_style": "tab.style"},
   "nodes": [
-    {"kind": "Box", "name": "Tabs", "direction": "column", "width": "grow", "gap": 8,
+    {"kind": "Box", "name": "Tabs", "direction": "column", "width": "grow", "height": "fit",
      "children": [
-       {"kind": "Box", "width": "grow", "gap": 4, "children": [
-         {"kind": "Button", "name": "left", "text": "Overview", "style": "tab_button",
-          "width": "grow", "height": 32, "set": {"$tab": 0}, "bind_selected": "$tab == 0"},
-         {"kind": "Button", "name": "right", "text": "Details", "style": "tab_button",
-          "width": "grow", "height": 32, "set": {"$tab": 1}, "bind_selected": "$tab == 1"}
-       ]},
+       {"kind": "List", "name": "headings", "style": "control_row", "direction": "row",
+        "bind_items": "@", "children": [
+          {"kind": "Button", "name": "tab", "style": "control_button", "text": "{label}",
+           "bind_selected": "$tab == index", "set": {"$tab": "index"}}
+        ]},
        {"kind": "Switcher", "name": "pages", "bind_value": "$tab", "slot": true,
-        "width": "grow"}
+        "width": "grow", "height": "fit"}
      ]}
   ]
 }

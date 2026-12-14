@@ -213,7 +213,23 @@ Template :: struct {first,count:u32,template:bool}
 TREE_TEXT_KEPT :: 256 // bytes of the text a node formats that its instance keeps while values do not change
 
 @(private)
-Kept_Text :: struct {offset:u32,length:u16,valid:bool}
+Kept_Node :: struct {
+    offset:u32,
+    length:u16,
+    valid:bool,
+    known,truth:Bindings,
+}
+
+@(private)
+predicate :: proc(inst:^Tree_Instance,index,copy:int,kind:Binding,b:Bound,values:rawptr) -> bool {
+    kept:=&inst.kept[int(inst.slots[index])+copy]
+    // A preceding control may have written a range during this very build.
+    if kind not_in kept.known || inst.dirty_any && expr_dirty(inst,b) {
+        kept.known+={kind}
+        if expr_eval(inst,values,b,copy).number!=0 {kept.truth+={kind}} else {kept.truth-={kind}}
+    }
+    return kind in kept.truth
+}
 
 // The path a node binds, as the tree keeps it.
 tree_binding :: proc "contextless" (tree:^Widget_Tree,node:^Node,binding:Binding) -> string {

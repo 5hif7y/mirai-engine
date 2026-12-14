@@ -782,6 +782,7 @@ frame_end :: proc(
             }
             host.app_ui_font_sync(app,s.ctx)
             converted:=host.ui_frame_split(frame,s.draws,s.panels,s.offscreen,s.offscreen_draws,gui.views[p].panels)
+            converted.layer.revision=host.ui_layer_revision(app)
             s.layer,s.draw_count,s.panel_count=converted.layer,converted.draw_count,converted.panel_count
             s.shown=true
             if converted.dropped>0 {

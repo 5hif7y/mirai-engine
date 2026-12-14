@@ -755,11 +755,25 @@ draw_vector :: proc(ctx:^Context,v:^Vector,r:Rect,fill,stroke:Color) {
     scale:=min(r.w/v.view.x,r.h/v.view.y)
     origin:=rect_center(r)-v.view*(scale*0.5)
     if !tree_finite(scale,origin.x,origin.y) {return}
-    clip_push(ctx,r)
-    defer clip_pop(ctx)
-    for i:=0;i<len(v.indices);i+=3 {
-        tri:=v.indices[i:]
-        draw_triangle(ctx,origin+scale*v.points[tri[0]],origin+scale*v.points[tri[1]],origin+scale*v.points[tri[2]],fill)
+    if v.clipped {clip_push(ctx,r)}
+    defer if v.clipped {clip_pop(ctx)}
+    if len(v.indices)>0 && fill.a!=0 {
+        half:=ctx.draw.pixel*0.5
+        for i:=0;i<len(v.indices);i+=3 {
+            tri:[3][2]f32
+            for j,k in v.indices[i:][:3] {tri[k]=origin+scale*v.points[j]-half*v.outward[j]}
+            draw_triangle(ctx,tri[0],tri[1],tri[2],fill)
+        }
+        clear:=color_alpha(fill,0)
+        for c in v.contours {
+            j:=c.first+c.count-1
+            a,na:=origin+scale*v.points[j],half*v.outward[j]
+            for k in c.first..<c.first+c.count {
+                b,nb:=origin+scale*v.points[k],half*v.outward[k]
+                draw_quad_colors(ctx,{a-na,b-nb,b+nb,a+na},{fill,fill,clear,clear})
+                a,na=b,nb
+            }
+        }
     }
     if v.stroke>0 {
         for c in v.contours {

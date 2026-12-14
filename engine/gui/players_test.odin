@@ -191,10 +191,13 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
         players_frame(f)
         players_frame_end(f)
     }
+    left_revision,right_revision:=first.layer.revision,second.layer.revision
+    testing.expect(t,left_revision!=0 && right_revision!=0 && left_revision!=right_revision)
     before:=f.gui.skipped
     players_frame(f)
     testing.expect(t,first.skipped && second.skipped && window.skipped && !first.open && !second.open,"Idle, each context shows its last frame")
     players_frame_end(f)
+    testing.expect(t,first.layer.revision==left_revision && second.layer.revision==right_revision)
     testing.expect(t,f.gui.skipped==before+3 && before>skipped,"The frames skipped are counted")
 
     // What one body shows changes: its player builds again, the other does not.
@@ -203,6 +206,8 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
     players_frame(f)
     testing.expect(t,second.open && context_shows(second.ctx,"8") && first.skipped,"Only the player whose HUD changed is built")
     players_frame_end(f)
+
+    testing.expect(t,first.layer.revision==left_revision && second.layer.revision>right_revision)
 
     // One player: the screen of its body is the window's.
     f.state.local_count=1

@@ -131,6 +131,12 @@ Ui_Offscreen :: struct {
     size:[2]f32,           // of the panel, in layout units
 }
 
+// The window, editor and player contexts can rebuild independently or be replaced.
+ui_layer_revision :: proc(app:^App) -> u64 {
+    app.ui_revision+=1
+    return app.ui_revision
+}
+
 // What ui_frame_split made of a frame.
 Ui_Converted :: struct {
     layer:render.Ui_Layer,

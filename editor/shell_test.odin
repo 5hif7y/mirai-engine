@@ -297,6 +297,7 @@ the_editor_shell_keeps_the_compact_create_and_details_panels :: proc(t:^testing.
 @(private="file")
 shell_step :: proc(t:^testing.T,s:^Session,late_chat:=false) -> bool {
     g,v,w,app:=s.gui,s.viewport,shown_world(s),s.app
+    revision:=g.layer.revision
     before:=g.ctx.stats.frame
     clock:=g.ctx.time
     app.extras.layer_count,app.extras.panel_count,app.extras.debug_count=0,0,0
@@ -308,6 +309,7 @@ shell_step :: proc(t:^testing.T,s:^Session,late_chat:=false) -> bool {
     editor_end(s,g,v,s.selection,s.edits,w,app)
     testing.expect(t,!g.begun && !g.ctx.in_frame && g.ctx.stats.layout_errors==0)
     testing.expect_value(t,g.ctx.stats.frame,before+u64(built))
+    testing.expect_value(t,g.layer.revision,revision+u64(built))
     testing.expect_value(t,g.ctx.time,clock+f64(app.ui_input.dt))
     testing.expect_value(t,app.extras.layer_count,1)
     testing.expect(t,len(g.layer.draws)>0 && raw_data(app.extras.layers[0].draws)==raw_data(g.draws))
@@ -424,5 +426,26 @@ the_editor_reuses_a_settled_frame_until_input_data_or_a_deadline_changes_it :: p
         frame.mouse_pressed,frame.mouse_released={},{}
         frame.keys_pressed,frame.keys_repeated,frame.wheel,frame.text_count={},{},{},0
         app.ui_input=host.ui_input_from_platform(frame)
+    }
+}
+
+@(test)
+editor_grows_after_consuming_an_overflowing_frame :: proc(t:^testing.T) {
+    ctx:ui.Context
+    if !testing.expect(t,ui.context_init(&ctx,{no_font=true,max_vertices=12,max_commands=1})) {return}
+    defer ui.context_destroy(&ctx)
+    g:=Editor_Ui{ctx=&ctx}
+    defer delete(g.draws)
+    for pass in 0..<2 {
+        editor_ui_open(&g,{size={100,100}})
+        for x in ([2]f32{0,50}) {
+            ui.scissor_push(&ctx,{x,0,50,50})
+            ui.draw_rect(&ctx,{x,0,50,50},ui.rgb_color({1,1,1}))
+            ui.scissor_pop(&ctx)
+        }
+        frame:=ui.frame_end(&ctx)
+        testing.expect_value(t,frame.overflow,pass==0)
+        testing.expect_value(t,len(g.draws),len(ctx.draw.commands))
+        if pass==1 {testing.expect_value(t,len(frame.vertices),12)}
     }
 }

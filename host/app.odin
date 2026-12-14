@@ -263,6 +263,7 @@ App :: struct {
     // The font every UI context of the application borrows, on demand: the
     // application rasterizes what they ask for (app_ui_font_sync).
     ui_font:ui.Font,
+    ui_revision:u64,
     font:Font_Key,
     extras:Frame_Extras,
     ui_input:ui.Input,    // of the pointer and the keyboard this frame, for the UI of the game

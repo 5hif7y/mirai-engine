@@ -12,6 +12,7 @@ import "mirai:editor"
 import "mirai:engine/gui"
 import inp "mirai:engine/input"
 import "mirai:host"
+import "mirai:host/uitree"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:editor/kit"
@@ -394,7 +395,14 @@ preview_update :: proc(u:^Ui_Inspector,app:^host.App,allocator:runtime.Allocator
     preview_free(p)
     p.change,p.assets,p.info=u.change,a.revision,app.info
     p.center,p.drawn,p.scale,p.game=center,drawn,scale,game
-    preview_load(p,app,u.data,u.imports,allocator)
+    data,imports:=u.data,u.imports
+    if u.color_popup!=0 && u.pending {
+        // Only the draft has the new inline style. Shared styles stay untouched.
+        why:string
+        data,imports,why=uitree.read_source(&a.registry,&a.types,u.id,string(author.ui_json_bytes(u.root)))
+        if why!="" {return}
+    }
+    preview_load(p,app,data,imports,allocator)
     if p.valid && len(states)==len(p.instance.states) {copy(p.instance.states,states)}
 }
 

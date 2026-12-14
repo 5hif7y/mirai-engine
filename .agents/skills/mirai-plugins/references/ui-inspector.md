@@ -28,10 +28,13 @@ semantics.
 
 ### Styles
 
-Choose a named style from this file or a file it uses. Inline fill, text color, radius and font
-size edit the node's `look`. The first local change to a named style retains it in `extends`.
-**Tokens** lists available color and number values. Edit animations, state rules, shared styles
-and widget declarations in JSON or through the API.
+Choose a named style from this file or a file it uses. Inline fill, stroke, text color, radius and
+font size edit the node's `look`. The first local change to a named style retains it in `extends`.
+The swatches open the kit color picker on the resolved color. Changes preserve alpha, update the
+draft and preview, and commit as one history step when the popup closes. Typing a token keeps the
+reference. Picking a color overrides it on the selected node. **Tokens** lists available color and
+number values. Edit animations, state rules, shared styles and widget declarations in JSON or
+through the API.
 
 ## Paths
 

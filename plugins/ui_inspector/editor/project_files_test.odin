@@ -10,6 +10,7 @@ import "mirai:cook/author"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:editor/api"
+import "mirai:editor/kit"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -448,4 +449,75 @@ binding_choices_follow_the_node_and_reject_invalid_edits :: proc(t:^testing.T) {
     if _,ok:=project_doc(t,&p,"hud.ui",HUD_ID,`{"nodes":[{"kind":"Text","name":"reloaded","text":"Edited elsewhere"}]}`);!ok {return}
     inspector_sync(&s,u,&p.assets,HUD_ID,0)
     testing.expect_value(t,author.ui_json_value(u.rows[0],"name"),"reloaded")
+}
+
+@(test)
+property_swatch_previews_a_token_override_and_commits_one_undo_step :: proc(t:^testing.T) {
+    p:Project
+    if !project_init(t,&p,"swatch") {return}
+    defer project_destroy(&p)
+    app:=host.App{assets=&p.assets,allocator=context.allocator}
+    defer host.app_texts_destroy(&app)
+    ctx:=new(ui.Context,context.temp_allocator)
+    if !testing.expect(t,ui.context_init(ctx,{max_vertices=65536})) {return}
+    defer ui.context_destroy(ctx)
+    if !testing.expect(t,kit.theme_set(ctx)) {return}
+    gui:=editor.Editor_Ui{ctx=ctx}
+    s:=editor.Session{app=&app,assets_root=p.root,headless=true,gui=&gui}
+    d:=editor.Asset_Document{id=HUD_ID,kind=asset.KIND_UI}
+    defer editor.asset_history_free(&d.history)
+    u:=new(Ui_Inspector,context.temp_allocator)
+    u.allocator=context.allocator
+    defer ui_inspector_free(u)
+    source :: `{"tokens":{"accent":"#ff000080"},"styles":{"card":{"fill":"accent"}},
+        "nodes":[{"name":"one","kind":"Box","style":"card"},
+                 {"name":"two","kind":"Box","style":"card"}]}`
+    if _,ok:=project_doc(t,&p,"hud.ui",HUD_ID,source);!ok {return}
+    build :: proc(s:^editor.Session,u:^Ui_Inspector,d:^editor.Asset_Document,input:ui.Input) {
+        ctx,a:=s.gui.ctx,s.app.assets
+        inspector_sync(s,u,a,d.id,d.history.cursor)
+        preview_update(u,s.app,u.allocator)
+        ui.frame_begin(ctx,input)
+        if ui.box(ctx,{direction=.Column,width=ui.fixed(440),height=ui.FIT}) {
+            pane:=Pane{s=s,u=u,ctx=ctx,node=u.rows[0]}
+            styles(&pane)
+        }
+        inspector_commit(s,u,a,d)
+        ui.frame_end(ctx)
+    }
+    input:=ui.Input{size={640,540},scale=1}
+    build(&s,u,&d,input)
+    for key in ([3]string{"color","stroke","fill"}) {
+        rect,found:=ui.widget_rect(ctx,ui.id_derive(ctx,ui.id(ctx,key),"swatch"))
+        if !testing.expect(t,found && rect.w>0) {return}
+        input.pointer=ui.rect_center(rect)
+    }
+    input.pressed,input.released={.Left},{.Left}
+    build(&s,u,&d,input)
+    if !testing.expect(t,u.color_popup!=0 && u.picker.hsv=={0,1,1}) {return}
+    picker:=ui.id_derive(ctx,u.color_popup,"channels")
+    sv,found:=ui.widget_rect(ctx,ui.id_derive(ctx,picker,"sv"))
+    if !testing.expect(t,found) {return}
+    input.pointer=ui.rect_center(sv)
+    input.released,input.down={},{.Left}
+    build(&s,u,&d,input)
+    input.pressed={}
+    input.pointer.x=sv.x
+    build(&s,u,&d,input)
+    input.down,input.released={},{.Left}
+    build(&s,u,&d,input)
+    testing.expect_value(t,d.history.cursor,0)
+    testing.expect_value(t,author.ui_json_value(author.ui_json_get(u.rows[0],"look"),"fill"),"#80808080")
+    tree:=&u.preview.tree
+    if !testing.expect(t,u.preview.valid && u.pending) {return}
+    testing.expect_value(t,tree.styles[tree.nodes[0].style].fill,ui.Color{128,128,128,128})
+    testing.expect_value(t,tree.styles[tree.nodes[1].style].fill,ui.Color{255,0,0,128})
+    input.released,input.keys_pressed={},{.Escape}
+    build(&s,u,&d,input)
+    testing.expect_value(t,d.history.cursor,1)
+    testing.expect(t,editor.asset_history_undo(&d.history))
+    inspector_sync(&s,u,&p.assets,HUD_ID,0)
+    testing.expect_value(t,author.ui_json_value(u.rows[0],"style"),"card")
+    testing.expect(t,author.ui_json_get(u.rows[0],"look")==nil)
+    testing.expect_value(t,ctx.stats.layout_errors,u32(0))
 }

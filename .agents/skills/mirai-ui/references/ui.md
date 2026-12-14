@@ -27,8 +27,9 @@ inside a frame or if an allocation failed. A failed group keeps its old storage.
 miss due to capacity counts in `dropped_text_words` and the text still wraps by walking the run.
 
 `engine/gui` reports `gui.overflow` through `core.report` and rebuilds after growth, including the
-draw conversion buffers. Screen, world widget, layer, nesting and other fixed limits still apply.
-Check `engine.diagnostics` for the affected bucket and remedy.
+draw conversion buffers. The editor also grows its context and conversion buffer before the
+next build and forces a rebuild on recoverable overflow. Screen, world widget, layer, nesting and
+other fixed limits still apply. Check `engine.diagnostics` for the affected bucket and remedy.
 
 When data, size and input are unchanged, call `frame_idle(ctx, dt)` before `frame_begin`.
 True advances the UI clock and reuses the previous frame. False leaves the clock for
@@ -252,7 +253,10 @@ Keep formatting and diagnostic traversal out of the frame loop.
 - **Expressions (`tree_expr.odin`):** compile predicates, displayed text, read-only values and
   template operands into a flat postfix program at instance creation. Direct fields use the
   same parser and keep their typed offsets. Every operand registers its own range. The frame
-  stack is bounded by parser depth. A zero divisor yields zero. `Bind_Host.record_type` resolves
+  stack is bounded by parser depth. Each slot caches visibility, selection and disabled predicates.
+  The same dirty ranges that invalidate formatted text invalidate dependent predicates, including
+  a local write before the next node builds. Reassigned list slots lose their cached predicates.
+  A zero divisor yields zero. `Bind_Host.record_type` resolves
   the row schema, `record` returns a row and stamp, and `localize` resolves `t(key)` with a stamp
   for language and table changes. Its user must outlive the instance.
 - **Local state (`tree_state.odin`, `pages.odin`):** The tree stores scalar declarations in `states`
@@ -289,12 +293,15 @@ optional `bind_value` ratio. `Color_Picker` binds RGBA bytes or linear floats. G
 
 Image rows store `vector`. The path lives in the shared strings table. Relocate
 its offset at link and flatten and triangulate once at tree load. The tree owns the geometry.
-`Image.vector` accepts SVG M/L/H/V/Q/C/Z in either case, `view` as [w,h] or [x,y,w,h], a stroke
-width and a boolean fill. Keep the geometry out of nodes and frame scratch.
+`Image.vector` accepts SVG M/L/H/V/Q/T/C/S/A/Z in either case, `view` as [w,h] or [x,y,w,h], a
+stroke width and a boolean fill. Flatten to a tolerance of 1/256 of the longer view dimension. Fill
+miters are computed once, then scaled by half a device pixel either side of the edge. Only paths
+whose bounds including stroke can cross the view request a local clip. Parent clips still apply.
 
 The assets-only `ui_controls` plugin mounts `tabs`, `collapsible`, `table` and `tree_view` under
-`plugins/ui_controls/`. Use the lowercase file stem as the widget kind. The game supplies rows
-in the order requested by the table header.
+`plugins/ui_controls/`. Each imports `theme.ui`. Tabs and sortable headers bind lists of
+label/index records. The game orders rows and supplies visible tree rows with depth and open
+state. See [controls](../../../../docs/game/ui/controls.md#reusable-widgets).
 
 Component `.ui` files expand statically at `tree_link`/`tree_load` into flat arrays (no runtime
 virtuals; validates cycles/paths/`TREE_EXPANDED_NODES`). Uses namespace child names (`menu/action`),

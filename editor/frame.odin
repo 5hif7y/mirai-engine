@@ -169,9 +169,10 @@ editor_ui_finish :: proc(s:^Session,g:^Editor_Ui,selection:^history.Selection,wo
     }
     count:=ctx.previous_count
     frame:=ui.frame_end(ctx)
-    g.idle.settle||=frame.transitioning || editor_widgets_live(ctx,count)
+    g.idle.settle||=ctx.growth!={} || frame.transitioning || editor_widgets_live(ctx,count)
     dropped:int
     g.layer,_,g.panel_count,dropped=host.ui_frame_convert(frame,g.draws[:],g.panels[:])
+    g.layer.revision=host.ui_layer_revision(app)
     g.dropped+=u64(dropped)
     host.app_ui_font_sync(app,ctx)
 }

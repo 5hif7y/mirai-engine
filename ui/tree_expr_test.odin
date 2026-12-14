@@ -327,3 +327,60 @@ renaming_a_path_only_changes_expression_operands :: proc(t:^testing.T) {
         testing.expectf(t,ok && result==c.want,"%s",result)
     }
 }
+
+@(test)
+predicates_reuse_each_copy_until_an_operand_or_local_changes :: proc(t:^testing.T) {
+    Model :: struct {hp:i32,pad:i32,other:i32}
+    values:=Model{hp=1}
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    index,ok:=serial.schema_add(&schema,Model)
+    if !testing.expect(t,ok) {return}
+    h:Test_Host
+    host:=test_host(&h,&schema,index,&values)
+    reads:=0
+    host.localize_user=&reads
+    host.localize=proc(user:rawptr,key:string) -> (string,u64) {
+        if key!="" {(^int)(user)^+=1}
+        return key,1
+    }
+    r:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001",
+      "state":{"open":false},"nodes":[
+        {"kind":"Button","name":"toggle","width":60,"height":24,"set":{"$open":"!$open"}},
+        {"kind":"Box","bind_visible":"Test.hp > 0 && t('a') == 'a'",
+         "bind_disabled":"Test.other > 0 && t('b') == 'b'",
+         "bind_selected":"$open && t('c') == 'c'"}]}`}
+    data,_,read:=tree_source_read(&r)
+    if !testing.expect(t,read,r.problem) {return}
+    tree:Widget_Tree
+    if !testing.expect(t,tree_load(&tree,data,{})) {return}
+    defer tree_destroy(&tree)
+    inst:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&inst,&tree,host)) {return}
+    defer tree_instance_destroy(&inst)
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    input:=test_input()
+    for expected,pass in ([5]int{3,3,4,5,6}) {
+        switch pass {
+        case 2:
+            test_point(&input,test_rect(t,&ctx,tree_element_id(&ctx,"toggle")))
+            test_press(&input);test_release(&input)
+        case 3: values.other=1
+        case 4: values.hp=0
+        }
+        tree_values_refresh(&inst,host,0)
+        frame_begin(&ctx,input)
+        tree_build(&ctx,&tree,&inst,{})
+        frame_end(&ctx)
+        input=test_input()
+        testing.expect_value(t,reads,expected)
+        testing.expect_value(t,inst.slot[1].shown,pass!=4)
+        if pass<4 {
+            testing.expect_value(t,.Selected in inst.slot[1].plain.states,pass>=2)
+            testing.expect_value(t,.Disabled in inst.slot[1].plain.states,pass>=3)
+        }
+    }
+}

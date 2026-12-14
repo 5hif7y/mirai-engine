@@ -232,7 +232,8 @@ gui_init :: proc(g:^Editor_Ui,app:^host.App) -> bool {
     g.ctx=ctx
     g.bar_height=ui.metric(ctx,"bar_height")
     g.preview.parts=make([dynamic]Placement_Part,app.allocator)
-    resize(&g.draws,host.UI_COMMAND_CAPACITY)
+    g.draws=make([dynamic]gpu.Ui_Draw,app.allocator)
+    if resize(&g.draws,len(ctx.draw.commands))!=nil {gui_destroy(g);return false}
     resize(&g.panels,2*INDICATOR_CAPACITY)
     g.layout=LAYOUT_DEFAULT
     if app.platform!=nil && platform.window_native(app.platform)!=nil {

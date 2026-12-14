@@ -54,6 +54,8 @@ Ui_Inspector :: struct {
     preview:Preview,
     stage:Stage,
     gesture:Stage_Gesture,
+    picker:ui.Color_Picker,
+    color_popup:ui.Id,
     editing:Inline_Edit,
     input:Preview_Input,
     languages:Texts_Languages,
@@ -150,7 +152,13 @@ ui_inspector_document :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App,in
             }
         }
     }
-    if u.read && u.pending && u.gesture.handle==.None {inspector_write(s,u,a,d)}
+    inspector_commit(s,u,a,d)
+}
+
+@(private)
+inspector_commit :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,d:^editor.Asset_Document) {
+    if u.color_popup!=0 && !ui.popup_is_open(s.gui.ctx,u.color_popup) {u.color_popup=0}
+    if u.read && u.pending && u.gesture.handle==.None && u.color_popup==0 {inspector_write(s,u,a,d)}
 }
 
 selected_node :: proc(u:^Ui_Inspector) -> ^ui.Tree_Node {
@@ -184,6 +192,10 @@ inspector_sync :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,id:base.
     u.root,u.rows,u.data,u.imports,u.folded=nil,nil,{},nil,nil
     u.widgets=nil
     u.read,u.failed,u.stamp,u.cursor,u.revision,u.info=false,true,stamp,cursor,a.revision,s.app.info
+    if u.color_popup!=0 {
+        ui.popup_close(s.gui.ctx,u.color_popup)
+        u.color_popup=0
+    }
     u.editing,u.gesture,u.rename={},{},{}
     u.allocated=virtual.arena_init_growing(&u.arena)==nil
     if !u.allocated {return}

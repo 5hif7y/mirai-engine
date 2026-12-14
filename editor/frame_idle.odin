@@ -55,6 +55,8 @@ editor_ui_input :: proc(s:^Session,f:^platform.Input_Frame,input:ui.Input) -> bo
 
 @(private)
 editor_ui_open :: proc(g:^Editor_Ui,input:ui.Input) {
+    if g.ctx.growth!={} && !ui.context_grow(g.ctx) {g.dropped+=1}
+    if n:=len(g.ctx.draw.commands);n>len(g.draws) && resize(&g.draws,n)!=nil {g.dropped+=1}
     ui.frame_begin(g.ctx,input)
     g.begun=true
     g.named_count=0

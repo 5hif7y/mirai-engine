@@ -215,6 +215,8 @@ vectors_flatten_once_and_reject_invalid_geometry :: proc(t:^testing.T) {
         {"m1,1 2 2 l2 -2 q2 3 4 0 C10 0 11 0 12 2z",true,true},
         {"M1 2 Q6 4 8 5c2 0 2 3 4-2 M12 10l1 2",false,true},
         {"M.5 1e1L2.5-2",false,true},
+        {"M2 10A8 4 30 1 1 14 12a0 2 0 0 1 1 1",false,true},
+        {"M1 2A3 3 0 2 1 5 5",false,false},{"M0 0a1 1 0 0 -1 1 2",false,false},
         {"M1 1",false,false},{"L2 3",false,false},{"M0 0 A1 1",false,false},
         {"M0 0 L9",false,false},{"M0 0 Q2 3",false,false},{"M1 2Z1 1",false,false},
         {"M0 0L1 2",true,false},{"M1 1 L2e999 2",false,false},{"M0 0h1,",false,false},
@@ -251,36 +253,49 @@ vectors_flatten_once_and_reject_invalid_geometry :: proc(t:^testing.T) {
 
 @(test)
 standard_widgets_link_with_parameters_and_slots_and_build_without_allocations :: proc(t:^testing.T) {
-    Row :: struct {label:[16]u8,open:bool}
-    Model :: struct {rows:[64]Row}
-    for c in ([?]struct{name,source,args,children,button,shown:string}{
-        {"tabs",string(#load("../plugins/ui_controls/assets/tabs.ui")),
-         `"first":"One","second":"Two"`,`{"kind":"Text","text":"A"},{"kind":"Text","text":"B"}`,"right","B"},
-        {"collapsible",string(#load("../plugins/ui_controls/assets/collapsible.ui")),
-         `"title":"Options"`,`{"kind":"Text","text":"Expanded"}`,"expand","Expanded"},
-        {"table",string(#load("../plugins/ui_controls/assets/table.ui")),
-         `"rows":"Test.rows","first":"Item"`,`{"kind":"Text","text":"{label}"}`,"right","First"},
-        {"tree_view",string(#load("../plugins/ui_controls/assets/tree_view.ui")),
-         `"rows":"Test.rows"`,`{"kind":"Text","text":"Child"}`,"toggle","Child"},
-    }) {
-        r:=Reading{raw=c.source}
-        widget,_,read:=tree_source_read(&r)
-        if !testing.expectf(t,read,"%s: %s",c.name,r.problem) {continue}
-        lib:=Doc_Lib{id={1,2},name=c.name,data=widget,linked=widget}
-        raw:=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","use":["plugins/ui_controls/%s.ui"],
-            "nodes":[{{"kind":"%s","name":"widget","width":300,%s,"children":[%s]}}]}}`,
-            c.name,c.name,c.args,c.children)
-        outer:=Reading{raw=raw,assets={resolve=proc(user:rawptr,path,kinds:string) -> (base.Asset_Id,string) {
+    Row :: struct {label:[16]u8,open:bool,depth,index:i32}
+    Model :: struct {rows:[3]Row}
+    read :: proc(t:^testing.T,source:string,lib:^Doc_Lib) -> (result:Doc_Lib,ok:bool) {
+        r:=Reading{raw=source,assets={resolve=proc(user:rawptr,path,kinds:string) -> (base.Asset_Id,string) {
             return {1,2},""
         }}}
-        data,imports,loaded:=tree_source_read(&outer,{user=&lib,load=proc(user:rawptr,id:base.Asset_Id) -> (Doc_Lib,string) {
+        widget,uses,loaded:=tree_source_read(&r,{user=lib,load=proc(user:rawptr,id:base.Asset_Id) -> (Doc_Lib,string) {
             return (^Doc_Lib)(user)^,""
         }})
-        if !testing.expectf(t,loaded,"%s: %s",c.name,outer.problem) {continue}
-        linked,ok:=tree_link(data,imports)
-        if !testing.expect(t,ok,c.name) {continue}
+        if !testing.expectf(t,loaded,"%s",r.problem) {return}
+        linked,valid:=tree_link(widget,uses)
+        if !testing.expect(t,valid) {return}
+        return {id={1,2},data=widget,linked=linked},true
+    }
+    theme,ok:=read(t,string(#load("../plugins/ui_controls/assets/theme.ui")),nil)
+    if !ok {return}
+    theme.name="theme"
+    for c in ([?]struct{name,source,args,children,button,shown:string,item:int}{
+        {"tabs",string(#load("../plugins/ui_controls/assets/tabs.ui")),
+         `"items":"Test.rows","tab_style":"custom"`,
+         `{"kind":"Text","text":"A"},{"kind":"Text","text":"B"},{"kind":"Text","text":"C"}`,"tab","C",3},
+        {"collapsible",string(#load("../plugins/ui_controls/assets/collapsible.ui")),
+         `"title":"Options"`,`{"kind":"Text","text":"Expanded"}`,"expand","Expanded",0},
+        {"table",string(#load("../plugins/ui_controls/assets/table.ui")),
+         `"rows":"Test.rows","headers":"Test.rows"`,`{"kind":"Text","text":"{label}"}`,"heading","Third ↑",3},
+        {"tree_view",string(#load("../plugins/ui_controls/assets/tree_view.ui")),
+         `"rows":"Test.rows"`,`{"kind":"Text","text":"Child"}`,"toggle","Child",3},
+    }) {
+        lib,loaded:=read(t,c.source,&theme)
+        if !loaded {continue}
+        lib.name=c.name
+        raw:=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","use":["plugins/ui_controls/%s.ui"],
+            "tokens":{{"accent":"#123456"}},"styles":{{"custom":{{"fill":"accent","size":16}}}},
+            "nodes":[{{"kind":"%s","name":"widget","width":300,%s,"children":[%s]}}]}}`,
+            c.name,c.name,c.args,c.children)
+        outer,valid:=read(t,raw,&lib)
+        if !valid {continue}
+        linked:=outer.linked
         values:Model
-        base.text_set(values.rows[0].label[:],"First")
+        for label,i in ([3]string{"First","Second","Third"}) {
+            base.text_set(values.rows[i].label[:],label)
+            values.rows[i].depth,values.rows[i].index=i32(i),i32(i)
+        }
         s:Test_Kinds
         defer destroy_primitives(&s)
         if !load_primitives(t,&s,linked,&values,Model) {continue}
@@ -293,9 +308,23 @@ standard_widgets_link_with_parameters_and_slots_and_build_without_allocations ::
         input:=test_input()
         test_frame(&ctx,&input,test_kinds_build,&s)
         test_frame(&ctx,&input,test_kinds_build,&s)
-        if c.name=="tree_view" {id_push(&ctx,id(&ctx,"item",1))}
+        if c.name=="tabs" {
+            testing.expect_value(t,s.tree.styles[s.tree.nodes[2].style].fill,Color{18,52,86,255})
+            testing.expect(t,test_paint(&ctx,"A")!=nil && test_paint(&ctx,"C")==nil)
+        }
+        if c.name=="tree_view" {
+            first:=test_text_rect(&ctx,"First")
+            third:=test_text_rect(&ctx,"Third")
+            testing.expect_value(t,third.x-first.x,f32(32))
+        }
+        if c.name=="collapsible" {
+            testing.expect_value(t,s.tree.nodes[0].layout.height.kind,Size_Kind.Fit)
+            testing.expect(t,test_paint(&ctx,"Expanded")==nil)
+            testing.expect_value(t,s.tree.styles[s.tree.nodes[1].style].fill,Color{33,39,53,255})
+        }
+        if c.item>0 {id_push(&ctx,id(&ctx,"item",c.item))}
         button:=tree_element_id(&ctx,fmt.tprintf("widget/%s",c.button))
-        if c.name=="tree_view" {id_pop(&ctx)}
+        if c.item>0 {id_pop(&ctx)}
         test_point(&input,test_rect(t,&ctx,button))
         test_press(&input);test_release(&input)
         test_frame(&ctx,&input,test_kinds_build,&s)
@@ -303,9 +332,15 @@ standard_widgets_link_with_parameters_and_slots_and_build_without_allocations ::
             if event.kind==.Changed {testing.expect(t,tree_commit_event(&s.instance,&event,&s.host.host))}
         }
         test_frame(&ctx,&input,test_kinds_build,&s)
-        if c.name=="tree_view" {testing.expect(t,values.rows[0].open)}
-        if c.name=="table" {testing.expect_value(t,bound_number(nil,s.instance.bounds[3].value),f64(1))}
+        if c.name=="tree_view" {testing.expect(t,values.rows[2].open && !values.rows[0].open)}
         testing.expectf(t,test_paint(&ctx,c.shown)!=nil,"%s should show %s",c.name,c.shown)
+        if c.name=="table" || c.name=="collapsible" {
+            test_press(&input);test_release(&input)
+            test_frame(&ctx,&input,test_kinds_build,&s)
+            test_frame(&ctx,&input,test_kinds_build,&s)
+            if c.name=="table" {testing.expect(t,test_paint(&ctx,"Third ↓")!=nil)}
+            else {testing.expect(t,test_paint(&ctx,"Expanded")==nil)}
+        }
         requests:=counter.requests
         {
             context.allocator=desc.allocator
@@ -338,4 +373,61 @@ primitive_source_rejects_wrong_kinds_invalid_views_and_missing_panes :: proc(t:^
     }
     testing.expect(t,binding_accepts(.Ratio,{kind=.Float,size=4},{},{}))
     testing.expect(t,!binding_accepts(.Ratio,{kind=.Int,size=4},{},{}))
+}
+
+@(test)
+vector_smooth_controls_arcs_and_fill_edges_share_the_view :: proc(t:^testing.T) {
+    parse :: proc(v:^Vector,path:string,fill:=false) -> bool {
+        return vector_parse(v,{view={24,24},path={length=u32(len(path))},fill=fill,
+                            stroke=0 if fill else 1},transmute([]u8)path,context.allocator)
+    }
+    for pair in ([?][2]string{
+        {"M2 8C4 2 6 2 8 8s4 6 6 0S18 2 20 8","M2 8C4 2 6 2 8 8C10 14 12 14 14 8C16 2 18 2 20 8"},
+        {"M2 8Q5 2 8 8t6 0T20 8","M2 8Q5 2 8 8Q11 14 14 8Q17 2 20 8"},
+        {"M2 8T8 8S14 2 20 8","M2 8Q2 8 8 8C8 8 14 2 20 8"},
+    }) {
+        a,b:Vector
+        defer vector_free(&a)
+        defer vector_free(&b)
+        if !testing.expect(t,parse(&a,pair[0]) && parse(&b,pair[1])) {return}
+        if !testing.expect_value(t,len(a.points),len(b.points)) {return}
+        for point,i in a.points {testing.expect_value(t,point,b.points[i])}
+        testing.expect(t,len(a.points)<50)
+    }
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    for path in ([2]string{"M4 12A8 8 0 0120 12a8 8 0 0 1-16 0Z",
+                           "M4 12A8 8 0 0 0 20 12a8 8 0 0 0-16 0Z"}) {
+        v:Vector
+        defer vector_free(&v)
+        if !testing.expect(t,parse(&v,path,true)) {return}
+        testing.expect(t,!v.clipped && len(v.indices)/3<30 && len(v.points)>16)
+        testing.expect(t,v.outward[0].x<0)
+        frame_begin(&ctx,test_input())
+        ctx.draw.clip_depth=CLIP_DEPTH
+        draw_vector(&ctx,&v,{0,0,48,48},{255,255,255,255},{})
+        ctx.draw.clip_depth=0
+        frame:=frame_end(&ctx)
+        testing.expect_value(t,ctx.stats.dropped_clips,u32(0))
+        testing.expect_value(t,len(frame.vertices),len(v.indices)+6*len(v.points))
+        transparent:=0
+        for vertex in frame.vertices {if vertex.color.a==0 {transparent+=1}}
+        testing.expect_value(t,transparent,3*len(v.points))
+    }
+    for path in ([3]string{"M-2 2L12 2L12 12Z","M2 2H22V22H2ZM6 6V18H18V6Z","M2 2H22V22H2Z"}) {
+        v:Vector
+        defer vector_free(&v)
+        if !testing.expect(t,parse(&v,path,true)) {return}
+        testing.expect_value(t,v.clipped,path[1]=='-')
+        if len(v.contours)>1 {testing.expect(t,v.outward[4].x>0 && v.outward[4].y>0)}
+        frame_begin(&ctx,test_input())
+        draw_vector(&ctx,&v,{0,0,24,24},{255,255,255,255},{})
+        frame:=frame_end(&ctx)
+        for vertex in frame.vertices {testing.expect(t,vertex.position.x>=0)}
+        if len(v.points)==4 {
+            fringe:=frame.vertices[len(v.indices):]
+            testing.expect_value(t,fringe[0].position.x-fringe[5].position.x,f32(1))
+        }
+    }
 }

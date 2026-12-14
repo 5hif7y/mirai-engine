@@ -192,3 +192,33 @@ the_targets_of_texture_views_take_room_from_the_texture_pool :: proc(t: ^testing
 	room, limited = texture_pool_room(r)
 	testing.expect(t, limited && room == 0, "targets past the pool leave it full")
 }
+
+@(test)
+screen_reuses_only_the_same_ordered_revisions_of_static_layers :: proc(t:^testing.T) {
+    r:=new(Renderer)
+    defer free(r)
+    f:=Frame_Desc{on_demand=true,ui_only=true,ui={
+        {revision=1,vertices={{material=1}}},{revision=2,vertices={{material=0}}},
+    }}
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    // A sentinel in the cached content hash detects even a redundant byte scan.
+    hash:=r.demand.ui
+    r.demand.ui=~hash
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    testing.expect_value(t,r.demand.ui,~hash)
+    r.demand.ui=hash
+    r.font_pending.width=16
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    r.font_pending={}
+    f.ui[1].revision=3
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    f.ui[0].revision=4
+    f.ui[0].vertices[0].position.x+=1
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Idle)
+    f.ui[0],f.ui[1]=f.ui[1],f.ui[0]
+    testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
+    f.ui[0].revision=5
+    f.ui[0].vertices[0].material=UI_MATERIAL_PROGRAM_BIT
+    for _ in 0..<2 {testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)}
+}

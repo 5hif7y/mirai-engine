@@ -534,7 +534,7 @@ Kept_View :: struct {
 @(private)
 Frame_Demand :: struct {
     view:Kept_View,
-    ui:u64,
+    ui,ui_revision:u64,
     ui_valid:bool,
     still:int,
 }
@@ -606,6 +606,16 @@ frame_work :: proc(r:^Renderer,f:Frame_Desc) -> Frame_Work {
 @(private)
 screen_unchanged :: proc(r:^Renderer,layers:[]Ui_Layer,valid:bool) -> bool {
     d:=&r.demand
+    revision:=u64(len(layers))
+    for layer in layers {
+        if layer.revision==0 {revision=0;break}
+        revision=base.hash_mix(revision,layer.revision)
+    }
+    if valid && revision!=0 && revision==d.ui_revision {
+        d.ui_valid=true
+        return r.font_pending.width==0
+    }
+    d.ui_revision=revision
     // The draw lists include focus, animation, plugin output and streaming
     // text. A texture or a UI program can also change behind the same list.
     ui:=u64(0)

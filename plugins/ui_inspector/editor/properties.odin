@@ -58,7 +58,27 @@ put :: proc(p:^Pane,obj:^author.Ui_Json,key,raw:string) {
     else {editor.notify(p.s,fmt.tprintf("Invalid value for %s",key));p.u.read,p.u.pending=false,false}
 }
 
-field :: proc(p:^Pane,key,label:string,section:="",binding:="",options:[]string=nil,typed:=false,hint:="") {
+@(private)
+color_swatch :: proc(p:^Pane,color:ui.Color,shown:string) -> (text:string,edited:bool) {
+    ctx,u:=p.ctx,p.u
+    swatch,popup:=ui.id(ctx,"swatch"),ui.id(ctx,"picker")
+    rgb:=[3]f32{f32(color.r),f32(color.g),f32(color.b)}/255
+    if kit.color_swatch(ctx,swatch,rgb,ui.popup_is_open(ctx,popup),ui.metric(ctx,"row")).clicked {
+        anchor,_:=ui.widget_rect(ctx,swatch)
+        ui.color_picker_set(&u.picker,rgb)
+        ui.popup_open(ctx,popup,anchor)
+        u.color_popup=popup
+    }
+    if ui.popup(ctx,popup,{width=240,padding=12,align_right=true}) {
+        if kit.color_picker(ctx,ui.id_derive(ctx,popup,"channels"),&u.picker).changed {
+            alpha:=color.a if color.a!=0 || shown!="" else 255
+            return author.doc_color_text(ui.rgb_color(ui.color_picker_rgb(&u.picker),alpha)),true
+        }
+    }
+    return
+}
+
+field :: proc(p:^Pane,key,label:string,section:="",binding:="",options:[]string=nil,typed:=false,hint:="",color:^ui.Color=nil) {
     if !base.contains_fold(label,p.needle) && !base.contains_fold(key,p.needle) {return}
     ctx,u:=p.ctx,p.u
     obj:=p.node if section=="" else author.ui_json_get(p.node,section)
@@ -74,8 +94,11 @@ field :: proc(p:^Pane,key,label:string,section:="",binding:="",options:[]string=
             for name,i in options {if strings.equal_fold(name,shown) {at=i}}
             if ui.dropdown(ctx,ui.id(ctx,"choice"),{list=options},&at,{width=-1,empty="Default"}) {text,edited=options[at],true}
         } else {
+            if color!=nil {
+                if picked,ok:=color_swatch(p,color^,shown);ok {text,edited=picked,true}
+            }
             buffer:=u.buffer[:]
-            length:=copy(buffer[:],shown)
+            length:=copy(buffer[:],text)
             if ui.text_field(ctx,ui.id(ctx,"value"),buffer[:],&length,{width=ui.GROW,placeholder=hint,disabled=len(shown)>len(buffer)}).changed {
                 text,edited=strings.clone(string(buffer[:length]),context.temp_allocator),true
             }
@@ -113,8 +136,15 @@ styles :: proc(p:^Pane) {
             put(p,obj,key,author.ui_json_quote(names[at]) if at>0 else "")
         }
     }
-    field(p,"color","Text color","look",hint="#RRGGBB or token")
-    field(p,"fill","Fill","look",hint="#RRGGBB or token")
+    // The preview has already resolved tokens, imported styles and inheritance.
+    look:ui.Node_Style
+    preview:=&u.preview
+    if at:=preview_node_of(preview,u.selected);preview.valid && at>=0 && at<preview.tree.node_count {
+        look=preview.tree.styles[preview.tree.nodes[at].style]
+    }
+    field(p,"color","Text color","look",hint="#RRGGBB or token",color=&look.text.color)
+    field(p,"fill","Fill","look",hint="#RRGGBB or token",color=&look.fill)
+    field(p,"stroke","Stroke","look",hint="#RRGGBB or token",color=&look.stroke)
     field(p,"radius","Radius","look",typed=true)
     field(p,"size","Font size","look",typed=true)
 }

@@ -1,33 +1,25 @@
 {
   "version": 1,
   "id": "5a1ca4d3daa84b16a469542a70be6482",
+  "use": ["plugins/ui_controls/theme.ui"],
   "state": {"sort": 0, "desc": false},
   "params": {
-    "first": "left.text", "second": "right.text", "rows": "body.bind_items",
-    "sort_left": "left.bind_value", "sort_right": "right.bind_value",
-    "descending": "reverse.bind_value", "row_key": "body.bind_key"
-  },
-  "styles": {
-    "heading": {
-      "size": 15, "color": "#c6ccdf", "fill": "#242b3a",
-      "selected": {"fill": "#344a76", "color": "#ffffff"}
-    }
+    "headers": "headings.bind_items", "rows": "body.bind_items", "row_key": "body.bind_key",
+    "header_style": "heading.style", "row_style": "row.style"
   },
   "nodes": [
-    {"kind": "Box", "name": "Table", "width": "grow", "height": 256, "direction": "column",
+    {"kind": "Box", "name": "Table", "width": "grow", "height": "grow", "direction": "column",
      "children": [
-       {"kind": "Box", "width": "grow", "height": 32, "gap": 2, "children": [
-         {"kind": "Radio", "name": "left", "style": "heading", "text": "Name",
-          "width": "grow", "height": "grow", "bind_value": "$sort", "value": 0},
-         {"kind": "Radio", "name": "right", "style": "heading", "text": "Value",
-          "width": "grow", "height": "grow", "bind_value": "$sort", "value": 1},
-         {"kind": "Checkbox", "name": "reverse", "bind_value": "$desc",
-          "width": 32, "height": 32}
-       ]},
+       {"kind": "List", "name": "headings", "direction": "row", "style": "control_row",
+        "bind_items": "@headers", "children": [
+          {"kind": "Button", "name": "heading", "style": "control_button",
+           "text": "{label}{$sort == index ? ($desc ? ' ↓' : ' ↑') : ''}",
+           "bind_selected": "$sort == index",
+           "set": {"$desc": "$sort == index && !$desc", "$sort": "index"}}
+        ]},
        {"kind": "List", "name": "body", "direction": "column", "width": "grow",
-        "height": "grow", "clip": true, "bind_items": "@", "count": 512, "children": [
-          {"kind": "Box", "name": "row", "width": "grow", "height": 28,
-           "align_y": "center", "padding": [0,0,36,0], "gap": 2, "slot": true}
+        "height": "grow", "clip": true, "bind_items": "@rows", "count": 512, "children": [
+          {"kind": "Box", "name": "row", "style": "control_row", "slot": true}
         ]}
      ]}
   ]

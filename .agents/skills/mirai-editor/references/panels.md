@@ -325,37 +325,48 @@ bind listening (writes to active worlds immediately, removes entries matching de
 
 ## Project panels
 
-The Tools menu lists standard JSON `.ui` documents from `panels/<id>.ui` in the project.
-They stay out of the shipped game. The filename supplies the menu label. Opening one replaces
-Details until Escape, a selection change, another tool or deletion. The header deletes its file.
-
-Use [panel.write](../../mirai-agent-api/references/methods.md#project-panels) with the whole
-document. For example, a panel for a project with a `Look` component can contain
+Use [panel.save](../../mirai-agent-api/references/methods.md#project-panels) for custom editor
+controls. Describe the fields and presets the user wants. Mirai supplies the Details widgets,
+layout and theme. Omit style properties, widget definitions and asset IDs. For example, this
+panel changes the color of every point light that casts shadows.
 
 ```json
 {
-  "id": "0123456789abcdeffedcba9876543210",
-  "nodes": [
-    {"name":"label","kind":"Text","text":"Exposure"},
-    {"name":"gain","kind":"Slider","range":[-4,4,0.1],"bind_value":"Look.exposure.compensation"},
-    {"name":"reset","kind":"Button","text":"Reset","set":{"Look.exposure.compensation":0}}
+  "title": "House lights",
+  "buttons": [
+    {"name": "Warm", "sets": [
+      {"component":"Point_Light","field":"color","where":{"shadows":true},"value":[1,0.7,0.4]}
+    ]}
+  ],
+  "rows": [
+    {"component":"Point_Light","field":"color","where":{"shadows":true},"label":"Light color"}
   ]
 }
 ```
 
-`panels.odin` loads the [data tree](../../mirai-ui/references/ui.md#data-tree) and supplies the
-editor sheet for unstyled controls. Each component path reads the selected entity when it has
-that component, otherwise the first row. An entity reached through a path is always that entity.
-World storages are readable. Settings are editable in Edit and follow the settings dialog's
-layer and save rules. Hidden and transient fields are unavailable. A button's component changes
-share one undo step, as do the updates during a slider drag.
+The Tools menu shows each panel by title. Its JSON file lives in `panels/<id>.mirai` and stays
+out of the shipped game. Opening a panel replaces Details. Changing the selection leaves the
+panel open and its targets unchanged. Escape, Close or another tool or panel dismisses it.
+Delete removes the file.
+
+A component target takes an `entity` scene ID or a `where` object of field values. An empty object
+matches every entity with the component. Omitting both targets the first entity with it. A
+`setting` target takes the section name and a field. Use dotted paths for nested fields. Hidden
+and transient fields are unavailable. Rows use Details controls, including color pickers. A row
+shows `(mixed)` when its targets differ and edits all matches together.
+
+A panel has up to 32 rows and 12 buttons with up to 12 sets each. Presets for the same target
+must set the same fields so switching presets works in any order. Expand **Attributes** to tune
+the fields the presets set. Each press writes scene changes in one undo step. Settings follow
+the settings dialog. **Restore** puts back each field and setting as it was before the panel
+first changed it, including distinct values for each match. These originals live in memory.
 
 In local Play, release game input to interact with Tools. Component adjustments preview in the
-running world. **Keep in scene** commits the pending adjustments in one undo step. **Revert**
-restores the initial Play values. Stop drops unkept adjustments.
-The saved values come from controls, even if simulation changes them later.
-A concurrent change to a scene target prevents the whole commit. Use saved entities and fields
-up to 64 bytes on components without entity references. Networked Play and Watch have no preview.
+running world. **Keep in scene** commits the entered values in one undo step, even if simulation
+has since changed them. A concurrent scene edit to a target prevents the commit. **Revert**
+restores the Play values from before the first adjustment. Stop drops unkept changes. Use saved
+entities and fields up to 64 bytes on components without entity references. Settings and presets
+that include them require Edit. Networked Play and Watch have no preview.
 
 ## Preferences
 

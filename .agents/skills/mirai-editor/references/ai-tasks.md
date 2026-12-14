@@ -220,9 +220,12 @@ Chats outlive native agent contexts.
   post-`finish` is read-only. Subprocesses receive `MIRAI_AI_TASK=agent-<serial>` and
   `MIRAI_API_PORT` for `mirai rpc`. Scope is game-only: `.mirai/engine/<mode>/decl/` and
   `.mirai/plugins/<mode>/decl/`
-  ([binaries](../../mirai-projects/references/projects.md#engine-binaries)), `panel_write`
+  ([binaries](../../mirai-projects/references/projects.md#engine-binaries)), `panel_save`
   ([project panels](panels.md#project-panels)), `AI_GUIDES` (`editor/ai_guides.odin`,
   `ai_guide_topic_in_front`). Codex runs isolated via `AI_CODEX_SESSION_CONFIG` (`workspace-write`).
+- **Custom editor controls** use `panel.save` through `call`. Describe a title, preset values and
+  rows targeting scene fields or settings. Mirai chooses the widgets and styling. Use `where`
+  for a group of entities. See [project panels](panels.md#project-panels).
 - **Play context:** turns started in Play inherit live player snapshot (`ai_state_write`,
   `play.player`, `scene.inspect` `include_runtime:true`); API edits still write document
   ([Play](editor.md#play), [API](../../mirai-agent-api/references/methods.md#play)).

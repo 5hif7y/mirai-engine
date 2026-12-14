@@ -116,6 +116,7 @@ Inspect :: struct {
     entities:[]core.Entity, // the selected that have it, the active last
     storage:int,           // a setting: the storage of the world info +1
     held:u64,              // values a panel holds, written in place: the key of them
+    project_panel:^Project_Panel, // routes Details writes through Restore or Play preview
     panel:^Held_Values,    // panel supplying a document writer for these held values
     changed:bool,          // a row wrote the values a panel holds
     name:string,           // of the type
@@ -143,8 +144,17 @@ SETTING_INDEX :: 1<<16
 // Writes bytes at an offset of what the rows show: the component of the
 // selected, a setting or the values of a panel.
 inspect_write :: proc(c:^Inspect,offset:int,bytes:[]u8) {
-    if c.held!=0 {
-        if offset<0 || offset+len(bytes)>c.size {return}
+    if c.held!=0 && (offset<0 || offset+len(bytes)>c.size) {return}
+    if c.project_panel!=nil {
+        if playing(c.s) {
+            writes,err:=make([]Panel_Write,len(c.entities),context.temp_allocator)
+            if err!=nil {notify(c.s,"No memory for previews");return}
+            for e,i in c.entities {writes[i]={entity=e,table=c.t,offset=offset,bytes=bytes}}
+            if why:=panel_preview(c.s,c.w,writes);why!="" {notify(c.s,why)}
+            return
+        }
+        if !panel_keep_row(c,offset,len(bytes)) {return}
+    } else if c.held!=0 {
         if c.panel!=nil {c.panel.write(c.s,c.panel.user,offset,bytes)} else {mem.copy(&c.value[offset],raw_data(bytes),len(bytes))}
         c.changed=true
         return
@@ -158,7 +168,7 @@ inspect_write :: proc(c:^Inspect,offset:int,bytes:[]u8) {
 
 // Whether what the rows write is a step of the document, which a gesture keeps open.
 @(private)
-inspect_stepped :: proc(c:^Inspect) -> bool {return c.held==0 || c.panel!=nil}
+inspect_stepped :: proc(c:^Inspect) -> bool {return c.held==0 || c.panel!=nil || c.project_panel!=nil}
 
 @(private)
 inspect_entity_set :: proc(c:^Inspect,offset:int,e:core.Entity) {
@@ -1182,7 +1192,7 @@ field_row :: proc(c:^Inspect,field:serial.Field,label:string,offset:uintptr,dept
         row:=ui.id(ctx,"field_row",int(offset)+1)
         // The arrow stays by the first line of a field its label opens.
         ui.box_begin(ctx,{id=row,width=ui.GROW,height=ui.FIT,gap=4,align_y=.Start,fill=fill,track=description!=""})
-        if c.storage==0 && c.t!=nil {value_menu_row(s,row,{kind=.Field,table=c.index,offset=int(offset),type=field.type},label)}
+        if c.storage==0 && c.t!=nil && c.project_panel==nil {value_menu_row(s,row,{kind=.Field,table=c.index,offset=int(offset),type=field.type},label)}
         row_description(s,row,description)
         ui.box_begin(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column})
     }
@@ -1963,7 +1973,7 @@ color_cell :: proc(c:^Inspect,label,name:string,offset:uintptr,channels:int,key:
     if kit.color_swatch(ctx,id,swatch_color(linear),s.inspector.picker.key==key).clicked && s.inspector.picker.key!=key {
         rect,_:=ui.widget_rect(ctx,id)
         alpha:=channels>3?(cast(^[4]f32)&c.value[offset])^.w:1
-        picker_open(s,{key=key,table=c.index,storage=c.storage,held=c.held,stepped=c.panel!=nil,offset=int(offset),channels=channels,alpha=alpha,emission=emission},linear,rect)
+        picker_open(s,{key=key,table=c.index,storage=c.storage,held=c.held,stepped=inspect_stepped(c),offset=int(offset),channels=channels,alpha=alpha,emission=emission},linear,rect)
     }
     if channels>3 {number_cell(c,{has_min=true,has_max=true,max=1},CHANNEL,ui.id(ctx,"alpha",int(offset)+1),key+1,label,offset+12,"A",ui.tone(ctx,kit.CHANNEL_TOKENS[3]))}
 }

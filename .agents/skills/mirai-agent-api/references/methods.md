@@ -687,12 +687,18 @@ Only `Import` needs `collab.review` with `id`, `answer=Accept` or `answer=Reject
 
 ## Project panels
 
-Use `panel.write` with `id` (the filename stem) and `document` (a complete JSON `.ui` object
-with its own 32-hex asset id). The editor validates the tree and bindings before replacing
-`panels/<id>.ui` and opens it by default. `panel.list` returns the documents for editing.
-`panel.open` and `panel.close` change the view. `panel.delete` removes the file. See
-[project panels](../../mirai-editor/references/panels.md#project-panels) for an example and
-how controls choose their targets.
+Use `panel.save` with a title, preset buttons and editable rows. Mirai builds native Details
+controls. See the [light panel example](../../mirai-editor/references/panels.md#project-panels).
+The title supplies the default filename stem. Saving validates fields, filters, entity IDs and
+JSON values before replacing `panels/<id>.mirai`. A valid filter may have no matches yet.
+
+- `panel.list` returns the definitions under `panel`. Pass a definition and its existing `id` to
+  `panel.save` to replace it. Panels open by default. `panel.open` and `panel.close` change the
+  view. `panel.delete` removes the file.
+- `panel.apply` takes the panel `id` and a `button` name. It resolves `where` when pressed.
+  `panel.restore` takes the `id` and restores original values from both buttons and rows.
+  Scene changes share one undo step per call. Settings follow the settings dialog. API edits
+  target the document. The editor's local Play controls preview changes until Keep or Revert.
 
 ## AI
 

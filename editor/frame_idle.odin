@@ -97,6 +97,10 @@ Editor_Ui_State :: struct {
     world:rawptr,
     info:^core.World_Info,
     panel:^Project_Panel,
+    panel_revision,panel_settings:u64,
+    panel_scroll:[2]f32,
+    panel_attributes:bool,
+    panel_kept:int,
     tables,activity,selection,epoch,turns,serial,written,path:u64,
     cursor,steps,tab,tabs,asset_tab,asset_tabs,asset_cursor,asset_steps:int,
     document,asset_id,selected,reveal:base.Asset_Id,
@@ -162,8 +166,12 @@ editor_ui_state :: proc(s:^Session,w:core.World_Ref) -> (k:Editor_Ui_State,live:
     live=play_plugin_active(s) || e.open || e.commit || e.preview ||
          s.requests!={} || app.load_profile.loading || plugins_git_busy(s) || collab_active(s) ||
          ui.popup_is_open(ctx,stats_popup(g)) || ui.popup_is_open(ctx,graphics_popup(g))
-    // World storages have no table revision. Check only the ranges the panel reads.
-    if !g.begun && !live && k.panel!=nil && !scene_covered(s) {live=panel_refresh(s,k.panel)}
+    if s.panels!=nil {k.panel_revision=s.panels.revision}
+    if p:=k.panel;p!=nil && !scene_covered(s) {
+        k.panel_scroll,k.panel_attributes=p.scroll,p.attributes
+        k.panel_kept=panel_kept_count(s.panels,p)
+        k.panel_settings=panel_settings_stamp(s)
+    }
     if d:=asset_document_active(s);d!=nil {
         k.asset_id,k.asset_cursor,k.asset_steps=d.id,d.history.cursor,len(d.history.steps)
         k.part=d.part
@@ -237,6 +245,17 @@ editor_ui_state :: proc(s:^Session,w:core.World_Ref) -> (k:Editor_Ui_State,live:
         for &task in m.tasks[:m.task_count] {
             if !ai_task_finished(&task) || ai_scene_task_visible(s,w,&task) {live=true;break}
         }
+    }
+    return
+}
+
+// Component changes advance table versions. Settings only expose their current bytes.
+@(private)
+panel_settings_stamp :: proc(s:^Session) -> (stamp:u64) {
+    stamp=u64(s.settings_layer)
+    for r in s.panels.watched[:s.panels.watch_count] {
+        data:=([^]u8)(setting_data(s,r.storage))
+        if data!=nil {stamp=base.hash_combine(stamp,base.hash64(data[r.offset:][:r.size]))}
     }
     return
 }

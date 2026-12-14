@@ -112,7 +112,9 @@ inspect_reset :: proc(c:^Inspect,offset,size:int) {
     for e in c.entities {
         defaults:=inspect_default(c.s,c.w,c.t,e)
         if len(defaults)==0 {continue}
-        field_write(c.s,c.t,{e},offset,defaults[offset:][:size])
+        one:=c^
+        one.entities={e}
+        inspect_write(&one,offset,defaults[offset:][:size])
     }
 }
 

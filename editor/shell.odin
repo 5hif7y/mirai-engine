@@ -1305,7 +1305,7 @@ tools_menu_build :: proc(s:^Session) {
         if binding_state(s,&b).checked {label,icon=b.label,b.icon}
     }
     if count==0 {return}
-    if shown!=nil {label,icon=base.text_get(shown.id[:]),.Layers}
+    if shown!=nil {label,icon=base.text_get(shown.title[:]),.Layers}
     id,popup:=shell_id(g,"tools"),shell_id(g,"tools_popup")
     wide:=ctx.size.x>=900
     active:=shown!=nil || s.viewport.plugin_tool!=0
@@ -1345,8 +1345,8 @@ tools_menu_build :: proc(s:^Session) {
         }
         if panels!=nil && len(panels.list)>0 {
             ui.menu_header(ctx,"Panels",kit.caption_style(ctx))
-            for p,i in panels.list {
-                if ui.menu_item(ctx,ui.id(ctx,"panel",i+1),base.text_get(p.id[:]),{icon=.Layers,checked=p.open}) {panel_show(s,panels,i,!p.open)}
+            for &p,i in panels.list {
+                if ui.menu_item(ctx,ui.id(ctx,"panel",i+1),base.text_get(p.title[:]),{icon=.Layers,checked=p.open}) {panel_show(s,panels,i,!p.open)}
             }
         }
     }

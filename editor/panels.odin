@@ -94,7 +94,8 @@ Panel_Setting_Range :: struct {
 Panel_Kept :: struct {
     panel:u64, // the hash of its id
     table:^core.Table_Info,
-    entity:core.Entity,
+    world:rawptr,
+    entity_id:base.Entity_Id,
     storage:int,
     offset,size:int,
     at:int,    // in kept_bytes
@@ -130,6 +131,15 @@ panel_find :: proc(panels:^Project_Panels,id:string) -> int {
 panels_sync :: proc(s:^Session,panels:^Project_Panels) {
     root:=base.name_hash(s.project_root)+1
     if panels.root==root && panels.generation==s.library_generation {return}
+    View :: struct {id:[PANEL_ID_BYTES]u8,open:bool,scroll:[2]f32}
+    views:[PANEL_CAPACITY]View
+    count:=0
+    if panels.root==root {
+        for &p in panels.list {
+            views[count]={p.id,p.open,p.scroll}
+            count+=1
+        }
+    }
     panels.generation=s.library_generation
     panels.revision+=1
     panels.watch_count=0
@@ -163,6 +173,9 @@ panels_sync :: proc(s:^Session,panels:^Project_Panels) {
             continue
         }
         base.text_set(p.id[:],id)
+        for view in views[:count] {
+            if view.id==p.id {p.open,p.scroll=view.open,view.scroll;break}
+        }
         if reserve(&panels.list,len(panels.list)+1)!=nil {log.warn("No memory for panels");break}
         panel_insert(panels,p)
     }
@@ -629,11 +642,14 @@ panel_press :: proc(s:^Session,p:^Project_Panel,button:int) -> (changed:int,prob
         for write in writes {size+=len(write.bytes)}
         if !panel_reserve(s.panels,len(writes),size) {return 0,"No memory for Restore"}
         for &write in writes {
-            if write.table==nil {
-                panel_keep(s.panels,p,nil,core.NONE,write.storage,write.offset,len(write.bytes),setting_data(s,write.storage))
+            value:rawptr
+            if t:=write.table;t!=nil {
+                value=core.raw_find(core.world_table_at(w,t),t.info,write.entity)
             } else {
-                panel_keep(s.panels,p,write.table,write.entity,0,write.offset,len(write.bytes),core.raw_find(core.world_table_at(w,write.table),write.table.info,write.entity))
+                value=setting_data(s,write.storage)
             }
+            panel_keep(s.panels,p,w,write.table,write.entity,write.storage,write.offset,
+                       len(write.bytes),value)
         }
     }
     opened,ready:=false,true
@@ -661,13 +677,21 @@ panel_reserve :: proc(panels:^Project_Panels,count,size:int) -> bool {
 // Keeps what a field was before a panel first changes it; a part of a field
 // already kept is not kept again.
 @(private)
-panel_keep :: proc(panels:^Project_Panels,p:^Project_Panel,table:^core.Table_Info,entity:core.Entity,storage,offset,size:int,value:rawptr) {
+panel_keep :: proc(panels:^Project_Panels,p:^Project_Panel,w:core.World_Ref,
+                   table:^core.Table_Info,entity:core.Entity,storage,offset,size:int,value:rawptr) {
     if value==nil || size<=0 {return}
+    id:base.Entity_Id
+    if table!=nil {
+        id=api_entity_id(w,entity)
+        if id==0 {return}
+    }
     key:=base.name_hash(base.text_get(p.id[:]))
     for k in panels.kept {
-        if k.panel==key && k.table==table && k.entity==entity && k.storage==storage && offset>=k.offset && offset+size<=k.offset+k.size {return}
+        if k.panel==key && k.world==w.data && k.table==table && k.entity_id==id &&
+           k.storage==storage && offset>=k.offset && offset+size<=k.offset+k.size {return}
     }
-    append(&panels.kept,Panel_Kept{panel=key,table=table,entity=entity,storage=storage,offset=offset,size=size,at=len(panels.kept_bytes)})
+    append(&panels.kept,Panel_Kept{panel=key,world=w.data,table=table,entity_id=id,
+        storage=storage,offset=offset,size=size,at=len(panels.kept_bytes)})
     append(&panels.kept_bytes,..([^]u8)(value)[offset:][:size])
 }
 
@@ -680,26 +704,27 @@ panel_keep_row :: proc(c:^Inspect,offset,size:int) -> bool {
     count:=max(1,len(c.entities))
     if !panel_reserve(panels,count,count*size) {notify(c.s,"No memory for Restore");return false}
     if c.storage>0 {
-        panel_keep(panels,c.project_panel,nil,core.NONE,c.storage-1,offset,size,c.value)
+        panel_keep(panels,c.project_panel,c.w,nil,core.NONE,c.storage-1,offset,size,c.value)
     }
     for e in c.entities {
-        panel_keep(panels,c.project_panel,c.t,e,0,offset,size,core.raw_find(c.table,c.t.info,e))
+        panel_keep(panels,c.project_panel,c.w,c.t,e,0,offset,size,core.raw_find(c.table,c.t.info,e))
     }
     return true
 }
 
 @(private)
-panel_kept_count :: proc(panels:^Project_Panels,p:^Project_Panel) -> (count:int) {
+panel_kept_count :: proc(s:^Session,p:^Project_Panel) -> (count:int) {
     key:=base.name_hash(base.text_get(p.id[:]))
-    for k in panels.kept {if k.panel==key {count+=1}}
+    for k in s.panels.kept {if k.panel==key && k.world==s.edit_world {count+=1}}
     return
 }
 
 @(private)
-panel_forget :: proc(panels:^Project_Panels,key:u64) {
+panel_forget :: proc(panels:^Project_Panels,key:u64=0,world:rawptr=nil) {
+    if panels==nil {return}
     kept,used:=0,0
     for k in panels.kept {
-        if k.panel==key {continue}
+        if (key==0 || k.panel==key) && (world==nil || k.world==world) {continue}
         k:=k
         copy(panels.kept_bytes[used:][:k.size],panels.kept_bytes[k.at:][:k.size])
         k.at=used
@@ -724,30 +749,32 @@ panel_restore :: proc(s:^Session,p:^Project_Panel) -> (restored:int,problem:stri
     opened,ready:=false,true
     one:[1]core.Entity
     for k in panels.kept {
-        if k.panel!=key {continue}
+        if k.panel!=key || k.world!=w.data {continue}
         if k.table==nil {
             if !collab_can_configure(s) {return 0,COLLAB_FIXED_SETTINGS}
-        } else if entity_alive(w,k.entity) && section_refused(s,k.entity) {
+        } else if e:=api_entity(w,k.entity_id);e!=core.NONE && section_refused(s,e) {
             return 0,"A restore target is locked"
         }
     }
     #reverse for k in panels.kept {
-        if k.panel!=key {continue}
+        if k.panel!=key || k.world!=w.data {continue}
         bytes:=panels.kept_bytes[k.at:][:k.size]
         if k.table==nil {
             setting_write(s,k.storage,k.offset,bytes)
             restored+=1
             continue
         }
-        if (!entity_alive(w,k.entity) || core.raw_find(core.world_table_at(w,k.table),k.table.info,k.entity)==nil) {continue}
+        e:=api_entity(w,k.entity_id)
+        if e==core.NONE {continue}
+        if core.raw_find(core.world_table_at(w,k.table),k.table.info,e)==nil {continue}
         if !opened && !s.edits.open {opened,ready=edit_open(s,fmt.tprintf("%s: Restore",base.text_get(p.title[:])))}
         if !ready {return 0,history.edits_error_text(s.edits.error)}
-        one[0]=k.entity
+        one[0]=e
         field_write(s,k.table,one[:],k.offset,bytes)
         restored+=1
     }
     edit_close(s,opened)
-    panel_forget(panels,key)
+    panel_forget(panels,key,w.data)
     return
 }
 
@@ -888,7 +915,7 @@ panel_build :: proc(s:^Session,p:^Project_Panel) -> (deleted:bool) {
         defer ui.id_pop(ctx)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),align_y=.Center,gap=2}) {
             ui.label(ctx,base.text_get(p.title[:]),ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
-            if !playing(s) && panel_kept_count(s.panels,p)>0 {
+            if !playing(s) && panel_kept_count(s,p)>0 {
                 if ui.button(ctx,ui.id(ctx,"restore"),{label="Restore",icon=.Revert,icon_size=12,size=ui.metric(ctx,"font_label"),height=22,padding=5}).clicked {
                     if _,problem:=panel_restore(s,p);problem!="" {notify(s,problem)}
                 }

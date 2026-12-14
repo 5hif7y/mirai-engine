@@ -1,15 +1,29 @@
 package ui_cook
 
 import "mirai:asset"
-import "mirai:host/uitree"
 import "mirai:std/base"
 import "mirai:ui"
+
+validate :: proc(data:ui.Tree_Data,imports:[]ui.Tree_Data,
+                 allocator:=context.allocator) -> asset.Error {
+    for component in data.components {if component.widget=={} {return .Invalid}}
+    if _,valid:=ui.tree_validate(data.nodes,data.text);!valid {return .Invalid}
+    linked,linked_ok:=ui.tree_link(data,imports)
+    if !linked_ok {return .Invalid}
+    textures,texture_error:=make([]u32,len(linked.images),context.temp_allocator)
+    fonts,font_error:=make([]u8,len(linked.fonts),context.temp_allocator)
+    if texture_error!=nil || font_error!=nil {return .Out_Of_Memory}
+    probe:ui.Widget_Tree
+    if !ui.tree_load(&probe,linked,{textures=textures,fonts=fonts},allocator) {return .Invalid}
+    ui.tree_destroy(&probe)
+    return .None
+}
 
 // A document with the records of a tree. .Invalid for records ui.tree_load
 // would refuse: what is written always loads. imports: the records of the
 // widgets its components name, as ui.tree_link takes them.
 document :: proc(doc:^asset.Document,types:^asset.Types,id:base.Asset_Id,data:ui.Tree_Data,imports:[]ui.Tree_Data={},allocator:=context.allocator) -> asset.Error {
-    uitree.validate(data,imports,allocator) or_return
+    validate(data,imports,allocator) or_return
     asset.document_init(doc,asset.KIND_UI,id,allocator)
     doc.kind_version=asset.UI_VERSION
     error:=tables(doc,types,data)

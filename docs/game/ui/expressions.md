@@ -20,7 +20,8 @@ Each use of a widget starts with its own `state`. Bindings and `set` actions sup
 caller read the caller's state. Names start with a letter or underscore and
 can also contain digits. Values are booleans, numbers or strings of up to 255 UTF-8 bytes.
 A `Button` can `set` one or more local, storage or component fields using expressions or literals.
-Use a member name for an enum, for example `"set":{"Shell.page":"Playing"}`. For an array of two to
+Use enum member names in either branch of a conditional assignment, as in
+`"set":{"Shell.page":"$ready ? Playing : Pause"}`. For an array of two to
 four `f32` values, supply the same number of elements, as in `"set":{"Map.offset":[-5,23]}`. For RGB
 and RGBA byte colors supply channels from 0 to 1, as in `"set":{"Light.color":[1,0.8,0.5]}`.
 

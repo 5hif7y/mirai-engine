@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:strings"
 import "mirai:asset"
+import ui_cook "mirai:cook/uitree"
 import "mirai:host/uitree"
 import "mirai:cook/author"
 import "mirai:core"
@@ -341,7 +342,9 @@ source_write :: proc(s:^editor.Session,id:base.Asset_Id,bytes:[]u8,label:string,
     if !found {return "the .ui is not in the assets"}
     data,imports,why:=uitree.read_source(&a.registry,&a.types,id,string(bytes))
     if why!="" {return why}
-    if uitree.validate(data,imports,context.temp_allocator)!=.None {return author.load_why(author.assets_of(a),data,imports)}
+    if ui_cook.validate(data,imports,context.temp_allocator)!=.None {
+        return author.load_why(author.assets_of(a),data,imports)
+    }
     if inspector!=nil {
         if why=inspector_binding_error(inspector,author.assets_of(a),s.app.info,data,imports,{inspector.rename});why!="" {return why}
     }

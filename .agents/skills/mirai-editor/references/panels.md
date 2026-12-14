@@ -360,7 +360,9 @@ A panel has up to 32 rows and 12 buttons with up to 12 sets each. Presets for th
 must set the same fields so switching presets works in any order. Expand **Attributes** to tune
 the fields the presets set. Each press writes scene changes in one undo step. Settings follow
 the settings dialog. **Restore** puts back each field and setting as it was before the panel
-first changed it, including distinct values for each match. These originals live in memory.
+first changed it, including distinct values for each match. Each document keeps its own
+originals until it closes, reloads or the library changes. Library reload keeps the open panel
+and each panel's scroll position by file name.
 
 In local Play, release game input to interact with Tools. Component adjustments preview in the
 running world. **Keep in scene** commits the entered values in one undo step, even if simulation

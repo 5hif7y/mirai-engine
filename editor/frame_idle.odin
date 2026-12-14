@@ -171,7 +171,7 @@ editor_ui_state :: proc(s:^Session,w:core.World_Ref) -> (k:Editor_Ui_State,live:
     if s.panels!=nil {k.panel_revision=s.panels.revision}
     if p:=k.panel;p!=nil && !scene_covered(s) {
         k.panel_scroll,k.panel_attributes=p.scroll,p.attributes
-        k.panel_kept=panel_kept_count(s.panels,p)
+        k.panel_kept=panel_kept_count(s,p)
         k.panel_settings=panel_settings_stamp(s)
     }
     if d:=asset_document_active(s);d!=nil {

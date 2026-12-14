@@ -192,7 +192,7 @@ vector_parse :: proc(v:^Vector,spec:uf.Vector_Path,text:[]u8,a:runtime.Allocator
         explicit:=code>='A' && code<='Z' || code>='a' && code<='z'
         if explicit {command=code;rest=rest[1:]}
         lower:=command | 32
-        if lower!='m' && (len(v.contours)==0 || v.contours[len(v.contours)-1].closed) {return}
+        if lower!='m' && len(v.contours)==0 {return}
         count:=2
         switch lower {
         case 'm','l','t':
@@ -202,6 +202,7 @@ vector_parse :: proc(v:^Vector,spec:uf.Vector_Path,text:[]u8,a:runtime.Allocator
         case 'a': count=7
         case 'z':
             contour:=&v.contours[len(v.contours)-1]
+            if contour.closed {return}
             contour.closed=true
             pen=v.points[contour.first]
             command,previous=0,0
@@ -216,11 +217,13 @@ vector_parse :: proc(v:^Vector,spec:uf.Vector_Path,text:[]u8,a:runtime.Allocator
         previous=lower
         base:=pen if command==lower else -spec.origin
         p:=base+{coords[0],coords[1]}
-        switch lower {
-        case 'm':
+        if lower=='m' || v.contours[len(v.contours)-1].closed {
             vector_finish(v)
             if _,e:=append(&v.contours,Vector_Contour{first=len(v.points)});e!=nil {return}
-            command='l' if command==lower else 'L'
+            if lower!='m' && !vector_point(v,pen) {return}
+        }
+        switch lower {
+        case 'm': command='l' if command==lower else 'L'
         case 'h': p.y=pen.y
         case 'v': p={pen.x,base.y+coords[0]}
         case 'a':

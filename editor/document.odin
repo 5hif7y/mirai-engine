@@ -478,6 +478,7 @@ stored_log :: proc(s:^Session,stored:[]scene.Stored) {
 // After the World was replaced: a history of its own, nothing selected.
 @(private)
 document_opened :: proc(s:^Session) {
+    panel_forget(s.panels,world=s.edit_world)
     w:=edited_world(s)
     history.edits_reset(s.edits,w)
     prefabs_opened(s)

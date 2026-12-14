@@ -36,7 +36,8 @@ edit as one undo step.
 
 The template declares `"state": {"page": "PauseHome"}`. Its `Switcher` reads `"bind_value": "$page"`
 and shows the direct child with that name. A button with `back`, Escape or gamepad Cancel restores
-the previous value and focus. At the first page the screen handles Cancel.
+the previous value and focus. If a nested `Switcher` is on its first page, the nearest enclosing
+`Switcher` with history handles Back or Cancel. With no history, the screen handles Cancel.
 See [page history](expressions.md#page-history).
 
 The Play button uses `"set":{"Shell.page":"Playing"}`. The editor checks that member against

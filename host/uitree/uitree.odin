@@ -167,16 +167,3 @@ ui_load_widget :: proc(user:rawptr,id:base.Asset_Id) -> (lib:ui.Doc_Lib,problem:
     if _,err:=append(&l.loaded,lib);err!=nil {return {},ui.READING_MEMORY}
     return
 }
-
-validate :: proc(data:ui.Tree_Data,imports:[]ui.Tree_Data,allocator:=context.allocator) -> asset.Error {
-    for component in data.components {if component.widget=={} {return .Invalid}}
-    if _,valid:=ui.tree_validate(data.nodes,data.text);!valid {return .Invalid}
-    linked,linked_ok:=ui.tree_link(data,imports)
-    if !linked_ok {return .Invalid}
-    textures:=make([]u32,len(linked.images),context.temp_allocator)
-    fonts:=make([]u8,len(linked.fonts),context.temp_allocator)
-    probe:ui.Widget_Tree
-    if !ui.tree_load(&probe,linked,{textures=textures,fonts=fonts},allocator) {return .Invalid}
-    ui.tree_destroy(&probe)
-    return .None
-}

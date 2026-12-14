@@ -5,6 +5,7 @@ import "core:mem"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
+import ui_cook "mirai:cook/uitree"
 import "mirai:host/uitree"
 import "mirai:std/base"
 import "base:runtime"
@@ -909,7 +910,7 @@ ui_stage :: proc(c:^Context,table:[]Step,staged:^map[string][]u8) -> (failed:str
         file,_:=asset.registry_find(r,id)
         data,imports,why:=uitree.read_source(r,c.types,id,text,sources=sources)
         if why!="" {return file.path,why}
-        if uitree.validate(data,imports,a)!=.None {return file.path,"invalid interface tree"}
+        if ui_cook.validate(data,imports,a)!=.None {return file.path,"invalid interface tree"}
     }
     if len(c.translations)==0 {return}
     for &file in r.files {

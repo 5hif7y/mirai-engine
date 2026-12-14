@@ -3,6 +3,7 @@ package author
 import "core:fmt"
 import "core:slice"
 import "mirai:asset"
+import ui_cook "mirai:cook/uitree"
 import "mirai:host/uitree"
 import "mirai:std/base"
 import "mirai:ui"
@@ -51,7 +52,9 @@ widget_params_follow :: proc(a:Assets,id:base.Asset_Id,source:[]u8,changes:[]Par
     }
     for file in files {
         data,imports,why:=uitree.read_source(a.registry,a.types,file.id,string(file.bytes),sources=sources)
-        if why=="" && uitree.validate(data,imports,context.temp_allocator)!=.None {why=load_why(a,data,imports)}
+        if why=="" && ui_cook.validate(data,imports,context.temp_allocator)!=.None {
+            why=load_why(a,data,imports)
+        }
         if why!="" {return nil,fmt.tprintf("%s: %s",doc_path(a,file.id),why)}
     }
     slice.sort_by(files[:],proc(x,y:Follow_File) -> bool {

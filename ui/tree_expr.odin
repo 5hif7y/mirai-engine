@@ -77,7 +77,7 @@ expr_length :: proc(p:^Expr_Parser,path:string) -> (field:Bound,ok:bool) {
 @(private)
 expr_atom :: proc(p:^Expr_Parser,depth:int,hint:Bound) -> (result:Bound,ok:bool) {
     if expr_take(p,"(") {
-        result=expr_parse(p,depth+1,0,{}) or_return
+        result=expr_parse(p,depth+1,0,hint) or_return
         return result,expr_take(p,")")
     }
     if len(p.rest)==0 {return}
@@ -196,9 +196,9 @@ expr_parse :: proc(p:^Expr_Parser,depth,minimum:int,hint:Bound) -> (result:Bound
     }
     if minimum==0 && expr_take(p,"?") {
         if lhs.text {return}
-        yes:=expr_parse(p,depth+1,0,{}) or_return
+        yes:=expr_parse(p,depth+1,0,hint) or_return
         if !expr_take(p,":") {return}
-        no:=expr_parse(p,depth+1,0,yes) or_return
+        no:=expr_parse(p,depth+1,0,hint if hint.bound else yes) or_return
         if yes.text!=no.text {return}
         expr_emit(p,.Choose) or_return
         lhs=yes

@@ -429,3 +429,14 @@ every_node_string_is_bounded_by_the_text_table :: proc(t:^testing.T) {
         field^=saved
     }
 }
+
+@(test)
+cook_validation_checks_tree_structure_and_resource_links :: proc(t:^testing.T) {
+    data:=ui_check_base()
+    testing.expect_value(t,validate(data,nil),asset.Error.None)
+    data.nodes[1].parent=1
+    testing.expect_value(t,validate(data,nil),asset.Error.Invalid)
+    data.nodes[1].parent=0
+    data.nodes[2].image=u16(len(data.images)+1)
+    testing.expect_value(t,validate(data,nil),asset.Error.Invalid)
+}

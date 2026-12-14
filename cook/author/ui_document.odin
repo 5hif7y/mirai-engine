@@ -5,6 +5,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "mirai:asset"
+import ui_cook "mirai:cook/uitree"
 import "mirai:core"
 import "mirai:host/uitree"
 import "mirai:std/base"
@@ -260,7 +261,7 @@ ui_apply :: proc(a:Assets,info:^core.World_Info,id:base.Asset_Id,node,text:strin
         }
         return nil,nil,why
     }
-    if uitree.validate(data,imports,context.temp_allocator)!=.None {
+    if ui_cook.validate(data,imports,context.temp_allocator)!=.None {
         return nil,nil,fmt.tprintf("the interface would not load: %s. Nothing changed.",load_why(a,data,imports))
     }
     if (nodes || ui_json_get(input,"state")!=nil) && info!=nil {

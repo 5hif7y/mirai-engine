@@ -98,6 +98,7 @@ tree_pages :: proc(ctx:^Context,b:^Tree_Build,index,slot:int,values:rawptr,copy:
     if b.desc.passive {return}
     page:=page_slot(inst,shown,copy)
     cancel:=!ctx.escape_used && (.Escape in ctx.input.keys_pressed || .Cancel in ctx.input.pad)
+    if route.back && page.previous==0 {b.route=route}
     destination:=shown
     if (route.back || cancel) && page.previous!=0 {
         if cancel {ctx.escape_used=true}

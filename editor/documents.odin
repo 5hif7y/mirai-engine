@@ -48,6 +48,7 @@ document_tab_exchange :: proc(s:^Session,tab:^Document_Tab) {
 
 document_tab_free :: proc(s:^Session,tab:^Document_Tab) {
     if tab.world==nil {return}
+    panel_forget(s.panels,world=tab.world)
     ai_document_closed(s,tab.world)
     host.app_world_free(s.app,tab.world)
     document_previous_free(&tab.document)

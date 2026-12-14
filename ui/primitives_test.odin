@@ -431,3 +431,85 @@ vector_smooth_controls_arcs_and_fill_edges_share_the_view :: proc(t:^testing.T) 
         }
     }
 }
+
+@(test)
+a_nested_switcher_at_its_root_passes_back_to_the_outer_page :: proc(t:^testing.T) {
+    source :: `{"version":1,"id":"00000000000000010000000000000001",
+        "state":{"page":"Home","tab":"Audio"},
+        "nodes":[{"kind":"Switcher","bind_value":"$page","width":200,"height":100,"children":[
+            {"kind":"Button","name":"Home","width":80,"height":26,"set":{"$page":"Options"}},
+            {"kind":"Switcher","name":"Options","bind_value":"$tab","children":[
+                {"kind":"Button","name":"Audio","width":80,"height":26,"back":true}]}]}]}`
+    s:Test_Kinds
+    defer destroy_primitives(&s)
+    value:bool
+    if !read_primitives(t,&s,source,&value,bool) {return}
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_FONT)) {return}
+    defer context_destroy(&ctx)
+    ctx.navigation=true
+    input:=test_input()
+    test_frame(&ctx,&input,test_kinds_build,&s)
+    for action in 0..<3 {
+        ctx.focus,ctx.focus_ring=tree_element_id(&ctx,"Home"),true
+        input.pad={.Accept}
+        test_frame(&ctx,&input,test_kinds_build,&s)
+        test_frame(&ctx,&input,test_kinds_build,&s)
+        testing.expect_value(t,bound_bytes(nil,s.instance.bounds[0].value),"Options")
+        ctx.focus,ctx.focus_ring=tree_element_id(&ctx,"Audio"),true
+        switch action {
+        case 0: input.pad={.Accept}
+        case 1: input.pad={.Cancel}
+        case 2: test_key(&input,.Escape)
+        }
+        test_frame(&ctx,&input,test_kinds_build,&s)
+        testing.expect_value(t,ctx.escape_used,action!=0)
+        test_frame(&ctx,&input,test_kinds_build,&s)
+        testing.expect_value(t,bound_bytes(nil,s.instance.bounds[0].value),"Home")
+        testing.expect_value(t,bound_bytes(nil,s.instance.bounds[2].value),"Audio")
+        testing.expect_value(t,ctx.focus,tree_element_id(&ctx,"Home"))
+    }
+}
+
+@(test)
+set_ternaries_resolve_both_members_of_the_target_enum :: proc(t:^testing.T) {
+    Page :: enum u8 {Pause,Playing=7}
+    Shell :: struct {page:Page}
+    shell:Shell
+    s:Test_Kinds
+    defer destroy_primitives(&s)
+    source :: `{"version":1,"id":"00000000000000010000000000000001","state":{"ready":true},
+        "nodes":[{"kind":"Button","set":{"Test.page":"$ready ? Playing : Pause",
+                                         "$ready":"!$ready"}}]}`
+    if !read_primitives(t,&s,source,&shell,Shell) {return}
+    for want in ([2]Page{.Playing,.Pause}) {
+        tree_values_refresh(&s.instance,&s.host.host,0)
+        b:=Tree_Build{tree=&s.tree,instance=&s.instance,desc={events=s.events[:]}}
+        actions_apply(&b,0,0,-1,0,raw_data(s.instance.values))
+        if !testing.expect_value(t,b.count,1) {return}
+        testing.expect(t,tree_commit_event(&s.instance,&s.events[0],&s.host.host))
+        testing.expect_value(t,shell.page,want)
+    }
+}
+
+@(test)
+drawing_after_close_starts_at_the_initial_point :: proc(t:^testing.T) {
+    for segment in ([?]string{"L10 12","l6 7","H10","h6","V12","v7",
+        "C7 9 8 9 10 12","c3 4 4 4 6 7","S8 9 10 12","s4 4 6 7",
+        "Q7 9 10 12","q3 4 6 7","T10 12","t6 7","A6 6 0 0 1 10 12","a6 6 0 0 1 6 7"}) {
+        paths:[2]Vector
+        defer for &v in paths {vector_free(&v)}
+        for prefix,i in ([2]string{"M4 5H8V9L4 5z","M4 5H8V9L4 5ZM4 5"}) {
+            path:=fmt.tprintf("%s%s",prefix,segment)
+            ok:=vector_parse(&paths[i],{view={24,24},path={length=u32(len(path))},stroke=1},
+                             transmute([]u8)path,context.allocator)
+            if !testing.expect(t,ok,path) {return}
+        }
+        a,b:=&paths[0],&paths[1]
+        if !testing.expect_value(t,len(a.contours),2) {return}
+        testing.expect(t,a.contours[0].closed && !a.contours[1].closed)
+        testing.expect_value(t,a.points[a.contours[1].first],[2]f32{4,5})
+        if !testing.expect_value(t,len(a.points),len(b.points)) {return}
+        for point,i in a.points {testing.expect_value(t,point,b.points[i])}
+    }
+}

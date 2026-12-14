@@ -225,7 +225,7 @@ panel_buttons_set_their_fields_as_one_step :: proc(t:^testing.T) {
     base.text_set(none.id[:],"none")
     changed,problem=panel_press(s,none,0)
     testing.expect(t,changed==0 && problem=="",problem)
-    testing.expect_value(t,panel_kept_count(&f.panels,none),0)
+    testing.expect_value(t,panel_kept_count(s,none),0)
     bad,_:=panel_test_parse(t,`{"title": "A", "buttons": [{"name": "Blue", "sets": [{"component": "Look", "field": "tint", "where": {}, "value": [0, 0, 1]}, {"setting": "Quality", "field": "level", "value": 7}]}]}`)
     _,problem=panel_press(s,bad,0)
     testing.expect(t,strings.contains(problem,"sets[1]"),problem)
@@ -316,7 +316,7 @@ panel_restore_puts_back_what_it_changed :: proc(t:^testing.T) {
         history.edits_flush(&f.edits,w,&f.selection)
     }
     testing.expect_value(t,core.at(&f.world.looks,core.row_of(&f.world.looks,late)).tint,[3]f32{1,0,0})
-    testing.expect(t,panel_kept_count(&f.panels,p)>0)
+    testing.expect(t,panel_kept_count(s,p)>0)
     testing.expect(t,has_restore(s,p))
 
     restored,message:=panel_restore(s,p)
@@ -331,7 +331,7 @@ panel_restore_puts_back_what_it_changed :: proc(t:^testing.T) {
     }
     testing.expect_value(t,core.at(&f.world.looks,core.row_of(&f.world.looks,late)).tint,[3]f32{0,1,0})
     testing.expect_value(t,f.world.quality.level,i32(1))
-    testing.expect_value(t,panel_kept_count(&f.panels,p),0)
+    testing.expect_value(t,panel_kept_count(s,p),0)
     testing.expect(t,!has_restore(s,p))
     testing.expect(t,history.undo(&f.edits,w,&f.selection))
     testing.expect_value(t,core.at(&f.world.looks,core.row_of(&f.world.looks,late)).tint,[3]f32{1,0,0})
@@ -507,4 +507,90 @@ panel_play_keeps_the_last_channel_edit_over_a_four_channel_preset :: proc(t:^tes
         expected:=[4]f32{8,2,1,0.5} if keep else [4]f32{}
         testing.expect_value(t,core.at(&doc.world.looks,0).emission,expected)
     }
+}
+
+@(test)
+library_reload_preserves_panel_views_by_file_name :: proc(t:^testing.T) {
+    f:Panel_Test_Fixture
+    if !panel_test_init(t,&f) {return}
+    defer panel_test_free(&f)
+    s,panels:=&f.session,&f.panels
+    s.project_root=base.test_folder(t,"panel-reload")
+    if s.project_root=="" {return}
+    _=os.make_directory_all(panel_folder(s))
+    data:=transmute([]u8)string(PANEL_TEST_TEXT)
+    for id in ([2]string{"lights","sky"}) {
+        if !testing.expect(t,os.write_entire_file(panel_file(s,id),data)==nil) {return}
+    }
+    panels_sync(s,panels)
+    if !testing.expect_value(t,len(panels.list),2) {return}
+    panel_show(s,panels,1,true)
+    panels.list[0].scroll={2,12}
+    panels.list[1].scroll={4,36}
+    if !testing.expect(t,os.write_entire_file(panel_file(s,"audio"),data)==nil) {return}
+    s.library_generation+=1
+    panels_sync(s,panels)
+    if !testing.expect_value(t,len(panels.list),3) {return}
+    testing.expect(t,panel_shown(panels)==&panels.list[2])
+    testing.expect_value(t,panels.list[0].scroll,[2]f32{})
+    testing.expect_value(t,panels.list[1].scroll,[2]f32{2,12})
+    testing.expect_value(t,panels.list[2].scroll,[2]f32{4,36})
+    if !testing.expect(t,os.remove(panel_file(s,"sky"))==nil) {return}
+    s.library_generation+=1
+    panels_sync(s,panels)
+    testing.expect(t,panel_shown(panels)==nil)
+}
+
+@(test)
+restore_only_resolves_persistent_ids_in_the_original_document :: proc(t:^testing.T) {
+    a,b:Panel_Test_Fixture
+    if !panel_test_init(t,&a) {return}
+    defer panel_test_free(&a)
+    if !panel_test_init(t,&b) {return}
+    defer panel_test_free(&b)
+    p,_:=panel_test_parse(t,PANEL_TEST_TEXT)
+    base.text_set(p.id[:],"lab")
+    s:=&a.session
+    _,why:=panel_press(s,p,0)
+    if !testing.expect_value(t,why,"") {return}
+    history.edits_flush(&a.edits,edited_world(s),&a.selection)
+
+    // The other tab shares the panel list and has identical handles and persistent ids.
+    b.session.panels=&a.panels
+    b.world.quality.level=2
+    core.edit(&b.world.looks,b.entities[0]).tint={0,1,0}
+    testing.expect_value(t,panel_kept_count(&b.session,p),0)
+    restored,problem:=panel_restore(&b.session,p)
+    testing.expect_value(t,problem,"")
+    testing.expect_value(t,restored,0)
+    testing.expect_value(t,b.world.quality.level,i32(2))
+    other,_:=core.get(&b.world.looks,b.entities[0])
+    testing.expect_value(t,other.tint,[3]f32{0,1,0})
+
+    _,why=panel_press(&b.session,p,0)
+    if !testing.expect_value(t,why,"") {return}
+    history.edits_flush(&b.edits,edited_world(&b.session),&b.selection)
+
+    // One original is gone and the other now has a different handle.
+    core.destroy(&a.world.entities,a.entities[0])
+    core.destroy(&a.world.entities,a.entities[2])
+    test_world_settle(&a.world)
+    replacement:=core.create(&a.world.entities)
+    core.add(&a.world.ids,replacement,{value=0x10})
+    core.add(&a.world.looks,replacement,{tint={1,0,0}})
+    test_world_settle(&a.world)
+    history.edits_flush(&a.edits,edited_world(s),&a.selection)
+    restored,problem=panel_restore(s,p)
+    testing.expect_value(t,problem,"")
+    testing.expect_value(t,restored,2)
+    testing.expect_value(t,a.world.quality.level,i32(1))
+    look,_:=core.get(&a.world.looks,replacement)
+    testing.expect_value(t,look.tint,[3]f32{})
+
+    restored,problem=panel_restore(&b.session,p)
+    testing.expect_value(t,problem,"")
+    testing.expect_value(t,restored,3)
+    testing.expect_value(t,b.world.quality.level,i32(2))
+    other,_=core.get(&b.world.looks,b.entities[0])
+    testing.expect_value(t,other.tint,[3]f32{0,1,0})
 }

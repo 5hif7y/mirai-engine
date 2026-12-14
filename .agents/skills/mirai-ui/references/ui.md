@@ -215,7 +215,7 @@ expansion relocate these references before the frame loop.
 
 Source edits live in `cook/author/ui_json.odin`. The inspector, RPC and CLI edit ordered JSON.
 `author.ui_apply` handles whole documents, subtrees and patches. It validates the resulting bytes
-with `uitree.read_source` and `uitree.validate` before a write. Game types enable binding checks.
+with `uitree.read_source` and `ui_cook.validate` before a write. Game types enable binding checks.
 Moving a widget parameter target keeps uses intact. Renaming or removing an input updates uses
 and forwarded parameters in source.
 
@@ -265,6 +265,7 @@ Keep formatting and diagnostic traversal out of the frame loop.
   retain those slots across moves. A `set` writes locals directly and other fields through the
   normal event commit. Compile each RHS once, accepting matching expressions and color arrays.
   A Switcher bound to `$page` restores its previous value and focus on Back or Cancel.
+  At its first page the request passes to the enclosing Switcher with history.
 - A `Field` edits `bind_value`. A `Radio` writes its scalar `value`. Use `{expr:fmt}` directly
   in `text` and translations. A table list captures each row entity at refresh. Commit through
   the host to check ownership of the captured row or the destination of an entity hop.

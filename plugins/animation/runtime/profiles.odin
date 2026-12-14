@@ -324,7 +324,7 @@ animation_prepare :: proc(animations:^core.Table(Animation,.Read),
 
 @(step="fixed",loops="game editor",stage="simulate")
 animation_sample :: proc(animations:^core.Table(Animation,.Read),attachments:^core.Table(Bone_Attachment,.Read),
-    progress:^core.Table(Animation_Progress,.Read),
+    progress:^core.Table(Animation_Progress,.Read),saved_actions:^core.Table(Action_Progress),
     played:^core.Table(Animation_Played),transforms:^core.Table(core.Transform),
     parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),
     names:^core.Table(core.Name,.Read),targets:^core.Table(Animation_Target,.Read),
@@ -347,7 +347,7 @@ animation_sample :: proc(animations:^core.Table(Animation,.Read),attachments:^co
     }
     modifier_take(runtime,characters,requests,problems,0)
     lod_decide(playback,runtime,fields.ptr,zone_sets,reads,drivers,sources.ptr,transforms,parents,budget,time,lod_presented(app),problems)
-    animation_tick(animations,transforms,parents,hierarchy,names,requests,events,targets,playback,app,time,frame,skeletons,problems,characters,actions,motion,content_sources,remotes,played,paces,clock,budget,progress)
+    animation_tick(animations,transforms,parents,hierarchy,names,requests,events,targets,playback,app,time,frame,skeletons,problems,characters,actions,motion,content_sources,remotes,played,paces,clock,budget,progress,saved_actions)
 }
 
 // In the snapshot of a save, which owns only the tables of this library: it reads Playback and

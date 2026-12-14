@@ -12,6 +12,8 @@ import phys "plugins:physics/runtime"
 Loco_World :: struct {
     using world:Test_World,
     using physics:phys.Test_Physics,
+    ids:core.Table(core.Id),
+    mounts:core.Table(input.Mount),
     loco_states:core.Table(Locomotion_State),
     inputs:core.Table(input.Move_Input),
     walks:core.Table(Walk),
@@ -91,7 +93,7 @@ loco_test_box :: proc(f:^Loco_Test,half,position:[3]f32,rotation:=mm.QUAT_IDENTI
 // Ticks of the loop in which the game writes the same Move_Input to every walker that has one, move in
 // the axes of the look yaw in the frame of its vertical; locomotion adds it to a walker on its first tick.
 @(private)
-loco_test_tick :: proc(f:^Loco_Test,move:[3]f32,ticks:=1,buttons:=input.Action_Mask(0),yaw:f32=0,pitch:f32=0,clock:=core.CLOCK_DEFAULT) {
+loco_test_tick :: proc(f:^Loco_Test,move:[3]f32,ticks:=1,buttons:=input.Action_Mask(0),yaw:f32=0,pitch:f32=0,clock:=core.CLOCK_DEFAULT,resimulating:=false) {
     dt:=f32(1.0/60)
     for _ in 0..<ticks {
         test_world_settle(&f.w)
@@ -102,7 +104,7 @@ loco_test_tick :: proc(f:^Loco_Test,move:[3]f32,ticks:=1,buttons:=input.Action_M
             if capsule,made:=phys.character_capsule(core.ref(&f.state),core.entity_at(&f.inputs,row));made {frame=capsule.up_frame}
             core.edit_at(&f.inputs,row)^=input.Move_Input{move=mm.quat_rotate(frame*mm.quat_axis_angle({0,1,0},yaw),move),look_yaw=yaw,look_pitch=pitch,buttons=buttons}
         }
-        loco_test_move(f,dt,clock)
+        loco_test_move(f,dt,clock,resimulating)
         phys.physics_places(&f.places,&f.requests,core.ref(&f.state),core.read(&f.rigids),core.read(&f.characters))
         clear(&f.places.queue.items)
         test_world_settle(&f.w)
@@ -149,8 +151,8 @@ mantle_state :: proc(f:^Loco_Test) -> Mantle_State {
 }
 
 @(private)
-loco_test_move :: proc(f:^Loco_Test,dt:f32,clock:core.Clock) {
-    time:=core.Time{playing=true,dt=dt}
+loco_test_move :: proc(f:^Loco_Test,dt:f32,clock:core.Clock,resimulating:=false) {
+    time:=core.Time{playing=true,dt=dt,resimulating=resimulating}
     actions:=input.Input_Of(Walk_Action){base=TEST_WALK_BASE}
     slide_step(core.read(&f.slides),&f.slide_states,core.read(&f.loco_states),core.read(&f.walks),core.read(&f.characters),core.read(&f.colliders),
         core.read(&f.character_states),core.read(&f.bodies),core.read(&f.inputs),&f.loco_requests,core.ref(&f.state),core.read(&f.paces),actions,time,clock)

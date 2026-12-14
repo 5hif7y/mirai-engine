@@ -205,6 +205,8 @@ the same attributes and no private paths. Declaration and parameter binding:
   of the session; a load that fails halfway leaves the world as it was; the header and thumbnail
   of a slot; the rotation and triggers of autosave; the checkpoint; the slot that waits for its
   thumbnail). The real thumbnail is seen in Play in an editor session.
+- For active characters, `mirai test plugins/locomotion/runtime plugins/animation/runtime --no-gpu`
+  checks the next drive after load and resuming an action inside an open window.
 - `engine/volume`: `mirai test engine/volume` (order, edge, add and replace); its values, with the
   tests of `engine/audio` (reverb), `plugins/physics/runtime` (`gravity_test.odin`),
   `plugins/vfx/runtime` (`fields_test.odin`) and the capture of `church` (fog).

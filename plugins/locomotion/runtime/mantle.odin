@@ -25,12 +25,12 @@ Mantle :: struct {
 
 MANTLE_DEFAULT :: Mantle{reach=1,min_height=0.5,max_height=2.5,ground_height=1.2,facing=45*mm.RAD_PER_DEG,time=0.6,delay=0.25}
 
-@(component,derived,replicated,description="The climb of a character that mantles.")
+@(component,replicated,description="The climb of a character that mantles.")
 Mantle_State :: struct {
-    from,to:[3]f32 `mirai:"transient,readonly,unit=m"`, // where its feet start and end the climb, in the world: what warps a clip of it
-    time:f32 `mirai:"transient,readonly,hidden,unit=s"`,       // of the climb
-    height:f32 `mirai:"transient,readonly,unit=m"`,            // of the ledge of its last climb over its feet: the animation of the climb chooses by it
-    air_time:f32 `mirai:"transient,readonly,hidden,unit=s"`,   // since it last stood
+    from,to:[3]f32 `mirai:"readonly,unit=m"`, // where its feet start and end the climb, in the world: what warps a clip of it
+    time:f32 `mirai:"readonly,hidden,unit=s"`,       // of the climb
+    height:f32 `mirai:"readonly,unit=m"`,            // of the ledge of its last climb over its feet: the animation of the climb chooses by it
+    air_time:f32 `mirai:"readonly,hidden,unit=s"`,   // since it last stood
 }
 
 // The id of the layered move that stops the body where a climb ends, on the tick its walk takes it
@@ -71,11 +71,14 @@ mantle_step :: proc(
         placed,ok:=core.world_of(locals,parents,e)
         if ground.standing {s.air_time=0} else {s.air_time+=dt}
         climbing:=loco.mode==MODE_MANTLING
-        if loco.suspended || !made || !ok {
+        if loco.suspended || !ok || !climbing && !made {
             if climbing {set_mode(requests,e,MODE_FALLING)}
             continue
         }
         frame:=capsule.up_frame
+        // The first tick after a load has the climb and its pose before physics
+        // rebuilds its capsule. Only the search for a new ledge needs a query.
+        if !made {frame=placed.rotation*mm.quat_axis_angle({0,1,0},-loco.yaw)}
         if !climbing {
             wanted,from_ground:=mantle_wanted(loco,s^,mantle,ground,asked.buttons&input.action_bit(jump)!=0)
             if !wanted || layered_override(loco) {continue}

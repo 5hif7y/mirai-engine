@@ -65,6 +65,10 @@ Progress_Save_World :: struct {
     hierarchy:core.Hierarchy,
     animations:core.Table(Animation),
     progress:core.Table(Animation_Progress),
+    saved_actions:core.Table(Action_Progress),
+    played:core.Table(Animation_Played),
+    remotes:core.Table(core.Remote),
+    actions:Action_Runtime,
     playback:Playback,
 }
 

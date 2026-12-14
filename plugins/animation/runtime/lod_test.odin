@@ -130,7 +130,7 @@ lod_step :: proc(f:^Lod_Test,app:^host.App,tick:u64,resimulating:=false) {
     }
     f.playback.prepared=true
     clear(&f.events.items)
-    animation_sample(core.read(&f.animations),core.read(&f.attachments),core.read(&f.progress),&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets),core.read(&f.reads),core.read(&f.drivers))
+    animation_sample(core.read(&f.animations),core.read(&f.attachments),core.read(&f.progress),nil,&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets),core.read(&f.reads),core.read(&f.drivers))
     animation_constraints(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,{},nil)
     animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
 }

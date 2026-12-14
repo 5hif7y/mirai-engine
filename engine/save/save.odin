@@ -22,8 +22,8 @@ import "base:runtime"
 // names of its fields. What the simulation derives (bodies, replicas, caches)
 // is rebuilt by the libraries that own it from the components, so a library
 // whose state is not in a component of its entities keeps it in a field of one:
-// the velocities of bodies and characters are in core.Motion,
-// the time of a clip in Animation_Progress. Loading clears the World, whose
+// velocities are in core.Motion, active moves in Locomotion_State, clip time
+// in Animation_Progress and actions in Action_Progress. Loading clears the World, whose
 // derived storages (the physics simulation among them) start again. An entity
 // without an Id, as a transient copy, is lent one for the trip and gets back
 // without it. A slot remembers the scene the world was (scene.Scene_Root), and

@@ -221,6 +221,8 @@ Adapt the source's data to these features instead of rebuilding its runtime:
   share that moves the body. Every layer that moves the root moves the root bone of the base.
 - **What `play` starts replicates by itself:** the end that decides an entity records each action
   it asks in `Animation_Played`, and the others play it from the tick it started.
+- Saves keep active actions in `Action_Progress`. Bind them by name before serving plays and
+  stops. Resume open windows without emitting a second start or replaying earlier markers.
 - The `Animation` clip and playback fields give the initial clip and clock. The clip request
   queue owns those settings in Play and retains requests while their sources load.
 - The runtime does not allocate in a stable frame; the buffers of the program are reserved at load

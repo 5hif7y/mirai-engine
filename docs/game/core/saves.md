@@ -30,6 +30,9 @@ game_saves :: proc(actions:inp.Frame_Input_Of(Action),saves:^save.Save_Requests,
 - Loading replaces the world: every handle changes and events in flight name entities that are
   gone. Hold `core.Id`s, not `core.Entity`, across a load; `core.entity_of(es, id)` finds one.
 - The clock returns to the saved tick. A slot that does not load whole leaves the world as it was.
+- A character resumes with its velocity, ground and water sample, mode, suspension, slide or
+  mantle progress and [layered moves](../character/layered-moves.md). The first animation sample
+  resumes [actions](../animation/actions.md) once their character set is ready.
 
 ## Requests
 

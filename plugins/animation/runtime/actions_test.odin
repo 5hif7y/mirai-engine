@@ -9,6 +9,7 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:core"
 import erender "mirai:engine/render"
+import "mirai:engine/save"
 import "mirai:host"
 import "mirai:std/base"
 import lib "mirai:std/anim"
@@ -756,7 +757,7 @@ an_action_and_a_look_over_an_idle_body_fade_in_and_back_to_rest :: proc(t:^testi
         before,_:=core.get(core.read(&w.transforms),body)
         time:=core.Time{dt=DT,playing=true}
         animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.sources),&w.modifiers,&w.playback,characters,skeletons,app,problems)
-        animation_sample(core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.names),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,characters,skeletons,app,time,{},problems,&w.actions,&w.motion,sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
+        animation_sample(core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.names),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,characters,skeletons,app,time,{},problems,&w.actions,&w.motion,sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
         test_world_settle(w)
         animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,{},nil)
         animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
@@ -967,4 +968,120 @@ action_plans_in_a_keyframe_are_freed_by_the_keyframe :: proc(t:^testing.T) {
     testing.expect(t,base.counted_bytes(&counted)>0)
     action_runtime_free(&saved)
     testing.expect_value(t,base.counted_bytes(&counted),i64(0))
+}
+
+// The slot carries names across a reordered set. Crossing the end of an
+// already open window emits its end exactly once, even with a stop pending.
+@(test)
+saved_actions_rebind_sections_and_resume_inside_a_window :: proc(t:^testing.T) {
+    w:Progress_Save_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    entity:=core.create(&w.entities)
+    description:=ANIMATION_DEFAULT
+    description.asset={3,4}
+    core.add(&w.ids,entity,{7})
+    core.add(&w.animations,entity,description)
+    test_world_settle(&w)
+
+    profile:=action_test_profile()
+    defer action_profile_free(&profile)
+    profile.actions[0].cancel=.Finish_Section
+    cache:Character_Assets
+    defer character_assets_free(&cache)
+    test_character_seed(&cache,description.asset,action_test_set(profile))
+    assets:host.Assets
+    test_character_register(&assets,description.asset)
+    defer test_registry_free(&assets)
+    app:=host.App{info=&w.made_of,allocator=context.allocator}
+    defer delete(app.worlds)
+    content:host.Content_Animation
+    state:=layer_fixture(t,&content)
+    defer lib.library_destroy(&content.lib)
+    defer playing_free(&state)
+    state.entity,state.asset=entity,content.id
+    action_test_spans(&content)
+    defer action_test_spans_free(&content)
+    requests:Animation_Requests
+    defer delete(requests.plays.items)
+    events:Animation_Events
+    defer delete(events.items)
+    problems:core.Problems
+    play(&requests,entity,"attack",next_clip="run")
+    for tick in 0..<3 {
+        clear(&events.items)
+        if tick==1 {stop(&requests,entity,"attack")}
+        app.assets=&assets
+        if !testing.expect(t,actions_prepare(&w.actions,&requests,&cache,core.read(&w.animations),
+            &w.playback,&events,&app,core.read(&w.remotes),&w.played,
+            {playing=true,dt=.1,tick=u64(tick+1)},&problems,saved=&w.saved_actions)) {return}
+        app.assets=nil
+        test_world_settle(&w)
+        if tick==0 {
+            stack_step(&w.actions,&state,description,&content,&w.playback,&events,.1,&problems)
+            testing.expect_value(t,count(&events,.Span_Begin),1)
+            continue
+        }
+        if tick==1 {
+            out:serial.Writer
+            serial.writer_init(&out)
+            defer serial.writer_destroy(&out)
+            ref:=test_world_ref(&w)
+            if !testing.expect_value(t,save.capture(ref,nil,context.allocator,&out),save.Error.None) {return}
+            testing.expect(t,!core.has(&w.saved_actions,entity) && core.has(&w.played,entity))
+            if !testing.expect_value(t,save.restore(ref,&app,serial.writer_bytes(&out)),save.Error.None) {return}
+            entity=core.entity_of(&w.entities,7)
+            testing.expect(t,len(w.actions.states)==0 && len(w.actions.plans)==0)
+            testing.expect(t,core.has(&w.saved_actions,entity) && !core.has(&w.played,entity))
+            playing_start(&state)
+            state.entity=entity
+            profile.actions[0],profile.actions[1]=profile.actions[1],profile.actions[0]
+            profile.sections[0],profile.sections[1]=profile.sections[1],profile.sections[0]
+            for &section in profile.sections {section.action=1}
+            profile.sections[1].next=0
+            continue
+        }
+        at,section,ok:=action_playing(core.ref(&w.actions),entity,"attack")
+        if !testing.expect(t,ok && at==.1 && section==base.name_hash("windup")) {return}
+        testing.expect(t,!core.has(&w.saved_actions,entity))
+        slot:=&action_state(&w.actions,entity).slots[0]
+        testing.expect(t,slot.action==1 && slot.section==1 && slot.origin_section==1)
+        testing.expect(t,slot.cancel_pending && slot.next_clip==base.name_hash("run") && slot.elapsed==at)
+        stack_step(&w.actions,&state,description,&content,&w.playback,&events,.2,&problems)
+        testing.expect_value(t,len(events.items),2)
+        testing.expect_value(t,count(&events,.Span_End),1)
+        testing.expect_value(t,count(&events,.Interrupted),1)
+        testing.expect_value(t,problems.count,0)
+    }
+}
+
+@(test)
+saved_actions_wait_for_the_set_and_reject_stale_names_and_clocks :: proc(t:^testing.T) {
+    w:Progress_Save_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e:=core.create(&w.entities)
+    character:=base.Asset_Id{3,4}
+    core.add(&w.animations,e,Animation{asset=character})
+    action_test_plan(&w.actions,{asset=character,profile=action_test_profile()})
+    action_test_add_state(&w.actions,{entity=e,plan=0,retry=true})
+    attack:=base.name_hash("attack")
+    for slot in ([]Saved_Action{{action=base.name_hash("gone")},
+        {action=attack,section=base.name_hash("missing")},{action=attack,time=-1}}) {
+        progress:=Action_Progress{character=character}
+        progress.slots[0]=slot
+        core.add(&w.saved_actions,e,progress)
+        test_world_settle(&w)
+        problems:core.Problems
+        w.actions.states[0].retry=true
+        action_progress_resume(&w.actions,&w.saved_actions,core.read(&w.animations),&problems)
+        testing.expect(t,core.world_prepare_save(test_world_ref(&w)))
+        test_world_settle(&w)
+        testing.expect(t,core.has(&w.saved_actions,e) && problems.count==0)
+        w.actions.states[0].retry=false
+        action_progress_resume(&w.actions,&w.saved_actions,core.read(&w.animations),&problems)
+        test_world_settle(&w)
+        testing.expect(t,!core.has(&w.saved_actions,e) && !w.actions.states[0].slots[0].active)
+        testing.expect(t,core.problem_find(&problems,e,"animation.action_restore")!=nil)
+    }
 }

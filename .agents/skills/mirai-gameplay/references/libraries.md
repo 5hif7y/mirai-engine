@@ -308,6 +308,10 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game on
 - **Autosave & load:** `Save_Settings` rotates `autosave 1..N` on interval, scene change or `Manual`
   section activation (server/singleplayer only, never when `Save_Game` is off). Loading swaps world
   atomically (`scene.replace`, restoring clock; client load/save -> `Unavailable`; handles change).
+- **Character state.** `core.Motion` and the character, locomotion, mantle and slide state rows
+  carry movement across a load. Animation captures the base clip and active actions separately.
+  The next sample binds actions and sections by name after the character set loads. Hooks keep
+  runtime handles and caches out of the slot.
 - **Profile & options:** `@(storage,persist)` flat storages auto-save to `profile.save` on rest
   (problem `save.profile`); machine settings save via `host.app_options_save` to `settings.mirai`.
 

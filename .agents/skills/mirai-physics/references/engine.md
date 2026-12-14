@@ -204,7 +204,16 @@ Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`
 - **Layered moves (`Layered_Move`):** `add_move`/`remove_moves` (`Additive` velocity or `Override`
   replacing gravity/ground; carries animation root motion, and `turn` of the yaw, which faces the
   body instead of its look while it lasts; bad request -> `locomotion.request`). The body's velocity
-  is `core.Motion.linear` (`Character_State` has no copy).
+  is `core.Motion.linear` (`Character_State` has no copy). Slots keep ascending `priority` and
+  insertion order on ties. The last override masks earlier velocity, turn and finish policies.
+  All layers spend ticks, including masked ones. The last contributing layer to expire together
+  or be removed by id sets `finish_velocity` before the next drive. `Preserve` leaves velocity
+  alone, `Zero` clears it and `Clamp` caps its magnitude at `finish_speed` in own-time m/s.
+  A save or rollback keeps the slot order, fractional ticks, and any finish still to apply.
+- **Resuming movement.** Saves keep the mode, suspension, scales, jump and crouch edges, last
+  drive, slide and climb progress. The first drive reads the saved support and water sample
+  from `Character_State`. A climb already in progress continues from its saved endpoints and pose
+  while physics rebuilds the capsule.
 - **Launch:** `launch(requests, e, velocity, mix)` adds a velocity (or with `Override` replaces it)
   on the next tick in one request: the `Character_Move` gets the change as `launch`, its air drive
   heads there and `Airborne` keeps the ground from braking it; a walk falls with `jumped` (no

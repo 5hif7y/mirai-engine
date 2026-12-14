@@ -42,12 +42,18 @@ Move_Mix :: enum u8 {
     Override, // replaces it on every axis, without gravity or ground, for as long as it lasts
 }
 
+// Applied to the velocity physics delivered, before the next tick's drive and launch.
+Finish_Velocity :: enum u8 {Preserve,Clamp,Zero}
+
 // A velocity on top of locomotion for a number of ticks: dash, wind, conveyor, root motion.
 Layered_Move :: struct {
     velocity:[3]f32 `mirai:"unit=m/s"`, // world axes
     turn:f32 `mirai:"angle,unit=deg/s"`, // of the yaw it faces, left about its up; while one turns it, its look does not
     ticks:u32,                          // left
     mix:Move_Mix,
+    finish_velocity:Finish_Velocity,
+    priority:i16,                       // higher drives last, newest last on a tie
+    finish_speed:f32 `mirai:"min=0,unit=m/s"`, // Clamp, in the character's own time
     id:u32,                             // meaning given by the game
 }
 
@@ -96,44 +102,45 @@ SWIM_DEFAULT :: Swim{speed=2,acceleration=4,depth=1.2,surface_offset=0.25,turn_s
 // mode, its layered moves, the gravity it was asked for and the state of each
 // of its moves, and what its mode drove toward in the last tick for its
 // animation (desired to turn_speed, in world axes and time). Only
-// locomotion_step writes it and adds it, when the Character first moves by a
-// mode; a scene never holds one.
-@(component,derived,replicated,description="The mode a locomotion is in and what it carries between ticks.")
+// locomotion writes it, starting when the Character first moves by a mode.
+@(component,replicated,description="The mode a locomotion is in and what it carries between ticks.")
 Locomotion_State :: struct {
-    mode:Locomotion_Mode `mirai:"transient,readonly"`,
-    gravity:f32 `mirai:"transient,readonly,hidden"`,           // times the gravity_scale of its Character, set_gravity_scale asked; 0: 1
-    jumped:bool `mirai:"transient,readonly,hidden"`,           // in the air by a jump: no coyote time
-    jump_held:bool `mirai:"transient,readonly,hidden"`,        // the jump button was down in the last tick
-    ready:bool `mirai:"transient,local,hidden"`,               // its yaw was taken from where it stands
-    yaw:f32 `mirai:"transient,readonly,hidden,angle"`,         // it faces, about its up
-    coyote:f32 `mirai:"transient,readonly,hidden,unit=s"`,     // left
-    added:[3]f32 `mirai:"transient,readonly,hidden,unit=m/s"`, // what additive layered moves put in the last drive
-    driven:[3]f32 `mirai:"transient,readonly,hidden,unit=m/s"`, // what the locomotion drove toward in the last tick without them, in the world
-    pace:f32 `mirai:"transient,readonly,hidden"`,       // of its last move (core.Own_Pace): its velocity is that of its own time by it; 0: 1
-    layer_time:f32 `mirai:"transient,readonly,hidden"`, // part of a tick of its own time its layered moves have not spent
-    move_count:u32 `mirai:"transient,readonly,hidden"`,
-    moves:[LAYERED_MOVE_CAPACITY]Layered_Move `mirai:"transient,readonly,hidden"`,
-    overridden:bool `mirai:"transient,readonly,hidden"`, // an Override layered move drove its last tick
-    launch:Layered_Move `mirai:"transient,readonly,hidden"`, // launch asked for its next tick when its ticks are 1
+    mode:Locomotion_Mode `mirai:"readonly"`,
+    gravity:f32 `mirai:"readonly,hidden"`,           // times the gravity_scale of its Character, set_gravity_scale asked; 0: 1
+    jumped:bool `mirai:"readonly,hidden"`,           // in the air by a jump: no coyote time
+    jump_held:bool `mirai:"readonly,hidden"`,        // the jump button was down in the last tick
+    ready:bool `mirai:"local,readonly,hidden"`, // its yaw was taken from where it stands
+    yaw:f32 `mirai:"readonly,hidden,angle"`,         // it faces, about its up
+    coyote:f32 `mirai:"readonly,hidden,unit=s"`,     // left
+    added:[3]f32 `mirai:"readonly,hidden,unit=m/s"`, // what additive layered moves put in the last drive
+    driven:[3]f32 `mirai:"readonly,hidden,unit=m/s"`, // what the locomotion drove toward in the last tick without them, in the world
+    pace:f32 `mirai:"readonly,hidden"`,       // of its last move (core.Own_Pace): its velocity is that of its own time by it; 0: 1
+    layer_time:f32 `mirai:"readonly,hidden"`, // part of a tick of its own time its layered moves have not spent
+    move_count:u32 `mirai:"readonly,hidden"`,
+    moves:[LAYERED_MOVE_CAPACITY]Layered_Move `mirai:"readonly,hidden"`,
+    finish_velocity:Finish_Velocity `mirai:"readonly,hidden"`,
+    finish_speed:f32 `mirai:"readonly,hidden,unit=m/s"`,
+    overridden:bool `mirai:"readonly,hidden"`, // an Override layered move drove its last tick
+    launch:Layered_Move `mirai:"readonly,hidden"`, // launch asked for its next tick when its ticks are 1
     claimed:bool `mirai:"transient,local,hidden"`,         // its custom mode was claimed this tick: only inside locomotion_prepare
-    speed_scale:f32 `mirai:"transient,readonly"`,
-    jump_scale:f32 `mirai:"transient,readonly"`,
-    acceleration_scale:f32 `mirai:"transient,readonly"`,
-    suspended:bool `mirai:"transient,readonly"`,
+    speed_scale:f32 `mirai:"readonly"`,
+    jump_scale:f32 `mirai:"readonly"`,
+    acceleration_scale:f32 `mirai:"readonly"`,
+    suspended:bool `mirai:"readonly"`,
     placed,placed_at_rest:bool `mirai:"transient,local,hidden"`,
     placed_turn:mm.Quat `mirai:"transient,local,hidden"`, // how the place of this tick turns the velocity it reads; 0: it does not
-    crouched:bool `mirai:"transient,readonly,hidden"`,    // it asks for the crouch_height of its Walk
-    crouch_held:bool `mirai:"transient,readonly,hidden"`, // the crouch button was down in the last tick
-    crouch_on:bool `mirai:"transient,readonly,hidden"`,   // it asks to crouch: crouch held, or toggled on with crouch_toggle
-    crouch_lock:bool `mirai:"transient,readonly,hidden"`, // asked to walk with crouch held: crouch does nothing until it is let go
-    jump_speed:f32 `mirai:"transient,readonly,hidden,unit=m/s"`,   // up, of its last jump: a jump held keeps it (Walk.jump_rise)
-    jump_rise:f32 `mirai:"transient,readonly,hidden,unit=s"`,      // left in which its jump held keeps jump_speed
-    desired:[3]f32 `mirai:"transient,readonly,hidden,unit=m/s"`,    // the velocity its mode heads to without layered moves, relative to the ground
-    acceleration:f32 `mirai:"transient,readonly,hidden,unit=m/s2"`, // at which it heads there
-    braking:f32 `mirai:"transient,readonly,hidden,unit=m/s2"`,      // at which it stops without a move
-    facing:[3]f32 `mirai:"transient,readonly,hidden"`,              // where it turns to: the look of its input across its up
-    turn_speed:f32 `mirai:"transient,readonly,hidden,angle,unit=deg/s"`, // at which it turns there; 0: at once
-    told:u32 `mirai:"transient,local,hidden"`, // 1 + the mode locomotion_events last saw it in; 0: not seen yet
+    crouched:bool `mirai:"readonly,hidden"`,    // it asks for the crouch_height of its Walk
+    crouch_held:bool `mirai:"readonly,hidden"`, // the crouch button was down in the last tick
+    crouch_on:bool `mirai:"readonly,hidden"`,   // it asks to crouch: crouch held, or toggled on with crouch_toggle
+    crouch_lock:bool `mirai:"readonly,hidden"`, // asked to walk with crouch held: crouch does nothing until it is let go
+    jump_speed:f32 `mirai:"readonly,hidden,unit=m/s"`,   // up, of its last jump: a jump held keeps it (Walk.jump_rise)
+    jump_rise:f32 `mirai:"readonly,hidden,unit=s"`,      // left in which its jump held keeps jump_speed
+    desired:[3]f32 `mirai:"readonly,hidden,unit=m/s"`,    // the velocity its mode heads to without layered moves, relative to the ground
+    acceleration:f32 `mirai:"readonly,hidden,unit=m/s2"`, // at which it heads there
+    braking:f32 `mirai:"readonly,hidden,unit=m/s2"`,      // at which it stops without a move
+    facing:[3]f32 `mirai:"readonly,hidden"`,              // where it turns to: the look of its input across its up
+    turn_speed:f32 `mirai:"readonly,hidden,angle,unit=deg/s"`, // at which it turns there; 0: at once
+    told:u32 `mirai:"local,readonly,hidden"`, // 1 + the last mode seen by locomotion_events
 }
 
 Locomotion_Request_Kind :: enum u8 {
@@ -274,12 +281,19 @@ locomotion_prepare :: proc(
         }
         switch asked.kind {
         case .Add_Move:
+            m:=asked.move
+            if m.mix>max(Move_Mix) || m.finish_velocity>max(Finish_Velocity) ||
+                !(m.finish_speed>=0 && m.finish_speed<=max(f32) && abs(m.turn)<=max(f32) &&
+                abs(m.velocity.x)<=max(f32) && abs(m.velocity.y)<=max(f32) && abs(m.velocity.z)<=max(f32)) {
+                core.report(problems,asked.entity,"locomotion.request",
+                    "a layered move needs a valid mix and finish policy, finite velocity and turn, and a finite nonnegative finish speed")
+                continue
+            }
             if asked.move.ticks==0 || c.move_count>=LAYERED_MOVE_CAPACITY {
                 core.report(problems,asked.entity,"locomotion.request",asked.move.ticks==0?"a layered move without ticks was asked; give it the ticks it lasts":"a layered move was asked of a Character that carries LAYERED_MOVE_CAPACITY of them; end some with remove_moves")
                 continue
             }
-            c.moves[c.move_count]=asked.move
-            c.move_count+=1
+            move_insert(c,m)
         case .Remove_Moves:
             moves_remove(c,asked.move.id)
         case .Claim_Mode:
@@ -431,6 +445,22 @@ locomotion_step :: proc(
             character_move_write(moves,e,next)
             continue
         }
+        // Finish the velocity left after the last full tick, collisions and the
+        // usual removal of additive motion. The solver takes the change as a launch.
+        finish:[3]f32
+        if c.finish_velocity!=.Preserve {
+            previous:=motion.linear
+            if c.finish_velocity==.Zero {motion.linear={}}
+            else {
+                last:=c.pace if c.pace>0 else 1
+                motion.linear-=additive_delivered(previous,c.added*last,c.driven*last)
+                limit:=c.finish_speed*last
+                if speed:=linalg.length(motion.linear);speed>limit {motion.linear*=limit/speed}
+            }
+            finish=motion.linear-previous
+            c.added={}
+            c.finish_velocity,c.finish_speed=.Preserve,0
+        }
         if missing:=mode_missing(c.mode,e,walks,flights,swims);missing!="" {
             core.report(problems,e,"locomotion.mode_component","its Character is in the mode %s and it has no %s; give it a %s, which holds the parameters of that mode, or ask for another mode",mode_label(c.mode),missing,missing)
             // It falls when it can, and otherwise stands.
@@ -468,6 +498,7 @@ locomotion_step :: proc(
         c.acceleration*=pace*pace
         c.braking*=pace*pace
         if c.launch.ticks>0 {launch_apply(c,&next.value,motion.linear,mm.quat_rotate(frame,{0,1,0}))}
+        next.value.launch+=finish
         character_move_write(moves,e,next)
     }
 }
@@ -684,8 +715,8 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
             // Out onto a ledge or a raft: a climb, for a jump against the drag of the water takes no one out.
             // It takes the feet to the surface at the speed of a jump, which then takes them jump_height over it.
             if speed:=cmath.sqrt(2*linalg.length(gravity)*walk.jump_height)*jump_scale;pressed && speed*dt>0 && loco.move_count<LAYERED_MOVE_CAPACITY {
-                loco.moves[loco.move_count]={velocity=up*speed+move_wish(move_input,frame,swim.speed)*swim.speed,ticks=max(u32(cmath.ceil(max(ground.depth,0)/(speed*dt))),1),mix=.Override}
-                loco.move_count+=1
+                move_insert(loco,{velocity=up*speed+move_wish(move_input,frame,swim.speed)*swim.speed,
+                    ticks=max(u32(cmath.ceil(max(ground.depth,0)/(speed*dt))),1),mix=.Override})
                 loco.mode,loco.jumped=MODE_FALLING,true
             }
         } else if dives {
@@ -818,6 +849,28 @@ additive_delivered :: proc "contextless" (velocity,added,driven:[3]f32) -> [3]f3
     return along*clamp(linalg.dot(velocity-driven,along),0,speed)
 }
 
+// Insertion order within a priority lives in the slots themselves. Expiry and
+// removal compact them in order, including across a copy or a saved game.
+@(private)
+move_insert :: proc(loco:^Locomotion_State,move:Layered_Move) {
+    at:=loco.move_count
+    for at>0 && loco.moves[at-1].priority>move.priority {
+        loco.moves[at]=loco.moves[at-1]
+        at-=1
+    }
+    loco.moves[at]=move
+    loco.move_count+=1
+}
+
+// The last override masks every move before it, including turns and finish policies.
+@(private)
+layers_first :: proc "contextless" (loco:^Locomotion_State) -> u32 {
+    for i:=min(loco.move_count,LAYERED_MOVE_CAPACITY);i>0;i-=1 {
+        if loco.moves[i-1].mix==.Override {return i-1}
+    }
+    return 0
+}
+
 // The layered moves of a locomotion on top of a move, each for pace more
 // ticks of its own time. locomotion_step applies them to the move of a mode of
 // the game.
@@ -828,16 +881,18 @@ layers_apply :: proc(loco:^Locomotion_State,move:^phys.Character_Drive,traction:
     loco.layer_time+=pace
     spent:=u32(loco.layer_time)
     loco.layer_time-=f32(spent)
-    for i in 0..<loco.move_count {
+    first:=layers_first(loco)
+    count:=min(loco.move_count,LAYERED_MOVE_CAPACITY)
+    for i in 0..<count {
         layered:=loco.moves[i]
-        switch layered.mix {
+        if i>=first do switch layered.mix {
         case .Additive:
             added+=layered.velocity
             if move.ground.force==0 {move.ground.force=traction}
             if move.air.force==0 {move.air.force=traction}
         case .Override:
-            added={}
             loco.overridden=true
+            loco.driven=layered.velocity
             drive:=phys.Drive{layered.velocity,traction}
             move.ground,move.air=drive,drive
             move.flags+={.Airborne,.Drive_Vertical,.No_Gravity}
@@ -847,9 +902,11 @@ layers_apply :: proc(loco:^Locomotion_State,move:^phys.Character_Drive,traction:
         if layered.ticks>0 {
             loco.moves[kept]=layered
             kept+=1
+        } else if i>=first {
+            loco.finish_velocity,loco.finish_speed=layered.finish_velocity,layered.finish_speed
         }
     }
-    for i in kept..<loco.move_count {loco.moves[i]={}}
+    for i in kept..<count {loco.moves[i]={}}
     loco.move_count=kept
     loco.added=added
     move.ground.velocity+=added
@@ -901,7 +958,7 @@ layered_override :: proc "contextless" (loco:Locomotion_State) -> bool {
 
 // The turn of the yaw its layered moves ask now, rad/s left about its up.
 layered_turn :: proc "contextless" (loco:^Locomotion_State) -> (turn:f32) {
-    for layered in loco.moves[:min(loco.move_count,LAYERED_MOVE_CAPACITY)] {turn+=layered.turn}
+    for layered in loco.moves[layers_first(loco):min(loco.move_count,LAYERED_MOVE_CAPACITY)] {turn+=layered.turn}
     return
 }
 
@@ -959,12 +1016,19 @@ mode_label :: proc(mode:Locomotion_Mode) -> string {
 @(private)
 moves_remove :: proc(loco:^Locomotion_State,id:u32) {
     kept:u32
-    for i in 0..<loco.move_count {
-        if loco.moves[i].id==id {continue}
+    first:=layers_first(loco)
+    count:=min(loco.move_count,LAYERED_MOVE_CAPACITY)
+    for i in 0..<count {
+        if loco.moves[i].id==id {
+            if i>=first {
+                loco.finish_velocity,loco.finish_speed=loco.moves[i].finish_velocity,loco.moves[i].finish_speed
+            }
+            continue
+        }
         loco.moves[kept]=loco.moves[i]
         kept+=1
     }
-    for i in kept..<loco.move_count {loco.moves[i]={}}
+    for i in kept..<count {loco.moves[i]={}}
     loco.move_count=kept
 }
 

@@ -13,6 +13,7 @@ or animation graph ([what replaces them](#what-replaces-the-state-machine)).
 | --- | --- |
 | `Animation` | Plays `.anim` (clip) or `.character` set; `library` override, `mirror`, `root_motion` |
 | `Animation_Progress` | Saved clip clock/selection materialized by `Playback` on slot capture |
+| `Action_Progress` | Active actions by name, section, clocks and pending cancellation at slot capture |
 | `Pose_Source` | Shares the finished pose of a rig of its skeleton or [follows one of another](#following-a-rig-of-another-skeleton); other proportions [retarget their clips](#retarget) |
 | `Bone_Attachment` | Attaches entity to bone or `Skeleton_Socket` (local offset after socket TRS): where it rests; `attach` switches it to another socket in Play; `blend` blends a change of its socket/bone/offset; through an action window `follow_span` it holds on `follow_bone` where it was at the span's start (scabbard on the hip), blending back at its end |
 | `Camera_Bone_Driver` | Moves its entity (camera, viewmodel) to `offset` moved by how `bone` of `rig` moved from rest in rig space, by `weight` (`tag_camera`); `animation_camera_bones` after `animation_place`; its rig is posed in full |
@@ -207,6 +208,10 @@ rebuilding only on asset change. Inspect via `animation_playing_content`, `sourc
 
 - `Playback` (derived world storage): clocks, fades, dense poses, curves, root deltas, shared
   `Track_Map` (blends by bone, never target name). Materializes `Animation_Progress` on save.
+- `action_runtime_save_prepare` writes `Action_Progress` only for active actions. After loading,
+  `actions_prepare` waits for the character set, resolves action and section names to current
+  slots and consumes the row before new requests. The first sample restores open windows
+  silently and measures root motion from the saved time. `Animation_Played` is network history.
 - **Stack only when layered.** `Playing.stack` (`Stack_Playing`: layers, actions' slots, inertia,
   parameters, masks) is made the first time an entity plays more than its base clip (a `.character`
   with layers, actions or locomotion, a `play_clip` in a slot, `set`) and kept; a prop or timeline

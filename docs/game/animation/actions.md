@@ -35,6 +35,10 @@ a duration, written once on the clip, so retiming the clip moves them. The other
 clip of an action are its windows, which arrive as `Span_Begin` and `Span_End` events, `name`
 the span ([events](../animation.md#one-event-loop)).
 
+A [saved game](../core/saves.md) resumes active actions at their saved time and section.
+Open windows still send `Span_End` when they close. Loading does not repeat `Started`,
+`Span_Begin` or markers already crossed. A pending `Finish_Section` stop still takes effect.
+
 Use `play_clip` to layer an ad-hoc clip without an action definition. A named layer supplies
 its mask. For an additive clip, its first frame supplies the reference unless the layer defines
 one. Add `asset` to play a clip from a specific .anim and `next_clip` to follow it on natural end.

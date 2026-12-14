@@ -399,7 +399,7 @@ animation_tick :: proc(
     targets:^core.Table(Animation_Target,.Read),playback:^Playback,app:^host.App,time:core.Time,frame:core.Frame_Time,skeleton_assets:^Skeleton_Assets,problems:^core.Problems,
     characters:^Character_Assets,actions:^Action_Runtime,motion:^Motion_Runtime,sources:^Source_Assets,remotes:^core.Table(core.Remote,.Read),played:^core.Table(Animation_Played),
     paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,budget:Animation_Budget_Config,
-    progress:^core.Table(Animation_Progress,.Read)=nil,
+    progress:^core.Table(Animation_Progress,.Read)=nil,saved_actions:^core.Table(Action_Progress)=nil,
 ) {
     playback.frame+=1
     playback.events_from=len(events.items)
@@ -411,7 +411,7 @@ animation_tick :: proc(
     stamp:=playback.hierarchy_stamp+playback.rigs_stamp+1
     zone:=host.profile_part(app,"animation.clocks")
     defer {base.profile_end(zone)}
-    if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,time,problems,sources) {return}
+    if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,time,problems,sources,saved_actions) {return}
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)
         if state==nil && (core.has(animations,value.entity) || rig_find(playback,value.entity)>=0) {state=state_get(playback,value.entity)}

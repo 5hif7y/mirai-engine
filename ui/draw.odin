@@ -550,7 +550,7 @@ line_join :: proc "contextless" (a,b:[2]f32) -> [2]f32 {
 
 // Segment colors, when given, start at point i and override color up to i+1.
 draw_polyline :: proc(ctx:^Context,points:[][2]f32,width:f32,color:Color,closed:bool=false,
-                      segment_colors:[]Color=nil) {
+                      segment_colors:[]Color=nil,origin:[2]f32={},scale:f32=1) {
     if len(points)<2 || width<=0 {return}
     loop:=closed && len(points)>2
     closing:[2]f32
@@ -570,7 +570,7 @@ draw_polyline :: proc(ctx:^Context,points:[][2]f32,width:f32,color:Color,closed:
         join:[2]f32
         if normal!={} {
             join=line_join(normal,next)
-            draw_line_strip(ctx,a,b,start,join if join!={} else normal,width,tint)
+            draw_line_strip(ctx,origin+a*scale,origin+b*scale,start,join if join!={} else normal,width,tint)
         } else if loop {
             seam=line_join(closing,next)
             join=seam
@@ -579,7 +579,7 @@ draw_polyline :: proc(ctx:^Context,points:[][2]f32,width:f32,color:Color,closed:
         tint=segment_colors[i-1] if i<=len(segment_colors) else color
         a,b,normal=b,c,next
     }
-    if normal!={} {draw_line_strip(ctx,a,b,start,seam if seam!={} else normal,width,tint)}
+    if normal!={} {draw_line_strip(ctx,origin+a*scale,origin+b*scale,start,seam if seam!={} else normal,width,tint)}
 }
 
 draw_outline :: proc(ctx:^Context,points:[][2]f32,width:f32,color:Color) {
@@ -746,5 +746,25 @@ draw_text :: proc(ctx:^Context,text:string,x,y,size:f32,color:Color,f:int=0,spac
             }
         }
         at+=advance
+    }
+}
+
+@(private)
+draw_vector :: proc(ctx:^Context,v:^Vector,r:Rect,fill,stroke:Color) {
+    if v==nil || r.w<=0 || r.h<=0 {return}
+    scale:=min(r.w/v.view.x,r.h/v.view.y)
+    origin:=rect_center(r)-v.view*(scale*0.5)
+    if !tree_finite(scale,origin.x,origin.y) {return}
+    clip_push(ctx,r)
+    defer clip_pop(ctx)
+    for i:=0;i<len(v.indices);i+=3 {
+        tri:=v.indices[i:]
+        draw_triangle(ctx,origin+scale*v.points[tri[0]],origin+scale*v.points[tri[1]],origin+scale*v.points[tri[2]],fill)
+    }
+    if v.stroke>0 {
+        for c in v.contours {
+            draw_polyline(ctx,v.points[c.first:][:c.count],v.stroke*scale,stroke if stroke.a!=0 else fill,c.closed,
+                          origin=origin,scale=scale)
+        }
     }
 }

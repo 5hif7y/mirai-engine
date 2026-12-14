@@ -82,7 +82,7 @@ Color_Session :: struct {
     alpha:f32,
     emission:bool, // a radiance: brighter than 1, with its intensity apart
     intensity:f64,
-    state:kit.Color_Picker,
+    state:ui.Color_Picker,
 }
 
 // The list of assets open for a field, or the components to add.
@@ -1992,7 +1992,7 @@ picker_open :: proc(s:^Session,p:Color_Session,linear:[3]f32,anchor:ui.Rect) {
         ins.picker.intensity=f64(peak)
         shown/=peak
     }
-    kit.color_picker_set(&ins.picker.state,ui.display_color({clamp(shown.x,0,1),clamp(shown.y,0,1),clamp(shown.z,0,1)}))
+    ui.color_picker_set(&ins.picker.state,ui.display_color({clamp(shown.x,0,1),clamp(shown.y,0,1),clamp(shown.z,0,1)}))
     ui.popup_open(s.gui.ctx,picker_popup(s.gui),anchor)
 }
 
@@ -2022,7 +2022,7 @@ picker_build :: proc(s:^Session,w:core.World_Ref) {
         }
     }
     if !changed {return}
-    linear:=ui.linear_color(kit.color_picker_rgb(&p.state))*f32(p.intensity)
+    linear:=ui.linear_color(ui.color_picker_rgb(&p.state))*f32(p.intensity)
     value:=[4]f32{linear.x,linear.y,linear.z,p.alpha}
     bytes:=mem.ptr_to_bytes(&value)[:p.channels>3?16:12]
     if p.held!=0 {

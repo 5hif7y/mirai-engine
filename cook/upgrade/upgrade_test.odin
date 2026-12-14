@@ -1220,3 +1220,28 @@ ui_20_flattens_both_grid_axes_and_refuses_invalid_lengths :: proc(t:^testing.T) 
         testing.expect(t,sizes[0]==ui.fixed(64) && sizes[1]==ui.GROW && sizes[2]==ui.percent(0.25))
     }
 }
+
+@(test)
+ui_21_preserves_texture_rows_without_vector_geometry :: proc(t:^testing.T) {
+    Image :: struct {texture:base.Asset_Id,uv:ui.Rect}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    ctx:=Context{types=&types}
+    doc:asset.Document
+    asset.document_init(&doc,asset.KIND_UI,A,context.temp_allocator)
+    doc.kind_version=21
+    old:=[1]Image{{texture=B,uv={0,0,0.5,1}}}
+    _,err:=asset.document_put(&doc,&types,asset.UI_TABLE_IMAGES,old[:])
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    data,e:=asset.document_bytes(&doc,context.temp_allocator)
+    if !testing.expect_value(t,e,asset.Error.None) {return}
+    next,changed,error:=bytes(data,&ctx,steps(),context.temp_allocator)
+    if !testing.expect(t,changed && error==.None) {return}
+    file:asset.Asset
+    if !testing.expect_value(t,asset.asset_open(&file,next,context.temp_allocator),asset.Error.None) {return}
+    defer asset.asset_close(&file)
+    rows,re:=asset.asset_rows(&file,&types,asset.UI_TABLE_IMAGES,"",ui.Tree_Image)
+    if !testing.expect(t,re==.None && len(rows)==1) {return}
+    testing.expect(t,rows[0].texture==B && rows[0].uv==old[0].uv && rows[0].vector=={})
+}

@@ -36,6 +36,8 @@ Node_Kind :: enum u8 {
     Particles, // a .particle of the project, playing in its rectangle
     Draw,     // a rectangle the procedure of the game its draw names draws, with the colors of its style and the bytes of the value it binds
     Custom,   // widgets built during layout by the named @(ui) procedure
+    Split_Pane,
+    Color_Picker,
 }
 Drop_Mode :: enum u8 {None,Swap,Reorder}
 Node_Kinds :: bit_set[Node_Kind;u32]
@@ -43,8 +45,8 @@ Node_Kinds :: bit_set[Node_Kind;u32]
 // The kinds that hold other nodes.
 node_kind_holds :: #force_inline proc "contextless" (kind:Node_Kind) -> bool {
     switch kind {
-    case .Box,.Button,.Scroll,.Switcher,.List,.Tooltip,.Popup,.Modal,.Context_Menu,.Radial: return true
-    case .Text,.Image,.Progress,.Checkbox,.Spacer,.Component,.Prompt,.Slider,.Field,.Selector,.Dropdown,.Radio,.Rich_Text,.View,.Action_Bar,.Number,.Particles,.Draw,.Custom:
+    case .Split_Pane,.Box,.Button,.Scroll,.Switcher,.List,.Tooltip,.Popup,.Modal,.Context_Menu,.Radial: return true
+    case .Color_Picker,.Text,.Image,.Progress,.Checkbox,.Spacer,.Component,.Prompt,.Slider,.Field,.Selector,.Dropdown,.Radio,.Rich_Text,.View,.Action_Bar,.Number,.Particles,.Draw,.Custom:
     }
     return false
 }
@@ -100,7 +102,7 @@ node_bindings_check :: proc "contextless" (kind:Node_Kind,present:Bindings) -> (
     }
     if .Key in present && .Items not_in present {return .Key_Without_Items,.Key}
     #partial switch kind {
-    case .Checkbox,.Slider,.Number,.Selector,.Dropdown:
+    case .Color_Picker,.Split_Pane,.Checkbox,.Slider,.Number,.Selector,.Dropdown:
         if .Selected in present && .Value not_in present {return .Selected_Without_Value,.Selected}
     case .Field:
         if .Selected in present && .Text not_in present {return .Selected_Without_Value,.Selected}
@@ -124,7 +126,7 @@ node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
         allowed+={.Value,.Image}
     case .Button:
         allowed+={.Text,.Format,.Value,.Image}
-    case .Checkbox,.Slider,.Number,.Radio:
+    case .Color_Picker,.Split_Pane,.Checkbox,.Slider,.Number,.Radio:
         allowed+={.Value}
     case .Field:
         allowed+={.Text}
@@ -197,4 +199,33 @@ node_bindings :: proc "contextless" (n:^$T) -> (present:Bindings) {
         .Image=n.bind_image,.Tint=n.bind_tint,.Variant=n.bind_variant,
     }) {if field.length!=0 {present+={binding}}}
     return
+}
+
+// Preorder keeps the direct children interleaved with their descendants.
+child_count_valid :: proc "contextless" (nodes:[]$T,index:int) -> bool {
+    if index<0 || index>=len(nodes) {return false}
+    kind:=Node_Kind(nodes[index].kind)
+    if kind!=.List && kind!=.Split_Pane {return true}
+    count:=0
+    for &child in nodes[index+1:] {
+        if int(child.parent)<index {break}
+        if int(child.parent)==index {count+=1}
+    }
+    return count==(2 if kind==.Split_Pane else 1)
+}
+
+Vector_Path :: struct {
+    path:Tree_String,
+    origin,view:[2]f32,
+    stroke:f32,
+    fill:bool,
+}
+
+vector_valid :: proc "contextless" (v:Vector_Path,size:int) -> bool {
+    if v.path.length==0 {return v=={}}
+    if v.path.length>65536 || u64(v.path.offset)+u64(v.path.length)>u64(size) {return false}
+    for i in 0..<2 {
+        if !(v.view[i]>=0.001 && v.view[i]<=1e6 && abs(v.origin[i])<=1e6) {return false}
+    }
+    return v.stroke>=0 && v.stroke<=1e6 && (v.fill || v.stroke>0)
 }

@@ -382,3 +382,25 @@ markdown_draws_a_button_pill_with_its_icon_in_the_fill_of_the_accent :: proc(t:^
     testing.expect(t,p!=nil && p.fill==tone(&ctx,"accent") && p.style.color==tone(&ctx,"on_accent") && p.icon==.Play,"a button is the accent with its icon")
     testing.expect(t,test_rect(t,&ctx,id(&ctx,"panel")).h==math.floor(body*PARAGRAPH_LINE),"a button keeps the line")
 }
+
+@(test)
+markdown_link_spans_share_one_hit_target_across_styles :: proc(t:^testing.T) {
+    ctx:Context
+    owner:Font
+    if !test_markdown_context(t,&ctx,&owner) {return}
+    defer {context_destroy(&ctx);font_destroy(&owner)}
+    s:=Test_Markdown{width=360,text="[**bold** *italic* `code`](details)"}
+    input:=test_input()
+    test_frame(&ctx,&input,test_markdown_build,&s)
+    spans:=ctx.layout.spans[:ctx.layout.span_count]
+    if !testing.expect_value(t,len(spans),5) {return}
+    testing.expect(t,spans[0].text=="bold" && spans[2].text=="italic" && spans[4].text=="code")
+    testing.expect(t,spans[4].pad>0 && spans[0].widget!=0)
+    for span in spans {testing.expect_value(t,span.widget,spans[0].widget)}
+    for &w in ctx.previous[:ctx.previous_count] {
+        if w.piece_of==spans[0].widget {test_point(&input,w.rect)}
+    }
+    test_press(&input);test_release(&input)
+    test_frame(&ctx,&input,test_markdown_build,&s)
+    testing.expect_value(t,s.clicked,"details")
+}

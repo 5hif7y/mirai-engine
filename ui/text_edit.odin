@@ -46,6 +46,7 @@ Text_Edit :: struct {
     read_only:bool,     // the text is selected and copied, never changed
     newline:bool,       // Enter adds a line break instead of applying the text
     wrap:f32,           // units the lines wrap at; the field sets it each frame
+    scrolled:bool,      // wheel has moved the viewport away from the caret
     scroll_y:f32,       // units the text is shifted up
     goal_x:f32,         // units from the start of the line the caret keeps while moving by lines; negative: measure it
     modified:bool,      // something was typed; untouched fields commit nothing
@@ -100,18 +101,24 @@ text_edit_move :: proc "contextless" (e:^Text_Edit,index:int,extend:bool) {
 @(private="file")
 text_edit_class :: proc "contextless" (c:u8) -> int {
     switch c {
-    case 'a'..='z','A'..='Z','0'..='9','_':return 0
+    case 'a'..='z','A'..='Z','0'..='9','_',128..=255:return 0
     case ' ','\n':return 1
     }
     return 2
 }
 // The run of characters of one class around index. Numbers and codes are one word.
 text_edit_word :: proc "contextless" (e:^Text_Edit,index:int) -> (lo,hi:int) {
-    if e.length==0 || e.filter!=.Any {return 0,e.length}
-    lo=clamp(index,0,e.length-1);hi=lo+1
-    kind:=text_edit_class(e.buffer[lo])
-    for lo>0 && text_edit_class(e.buffer[lo-1])==kind {lo-=1}
-    for hi<e.length && text_edit_class(e.buffer[hi])==kind {hi+=1}
+    if e.filter!=.Any {return 0,e.length}
+    return text_word(text_edit_value(e),index)
+}
+
+@(private)
+text_word :: proc "contextless" (value:string,index:int) -> (lo,hi:int) {
+    if len(value)==0 {return}
+    lo=clamp(index,0,len(value)-1);hi=lo+1
+    kind:=text_edit_class(value[lo])
+    for lo>0 && text_edit_class(value[lo-1])==kind {lo-=1}
+    for hi<len(value) && text_edit_class(value[hi])==kind {hi+=1}
     return
 }
 // Where a word away from index is, as Godot moves the caret by words: the
@@ -347,6 +354,29 @@ text_edit_paste :: proc(ctx:^Context,e:^Text_Edit) {
     e.joins=false
 }
 
+@(private)
+selection_press :: proc(ctx:^Context,anchor,cursor:^int,at,total:int,word:bool,value:string,atomic:=false) {
+    switch {
+    case ctx.input.clicks>=3 || word && atomic: anchor^,cursor^=0,total
+    case word: anchor^,cursor^=text_word(value,at)
+    case:
+        cursor^=at
+        if .Shift not_in ctx.input.modifiers {anchor^=at}
+    }
+}
+
+@(private)
+selection_keys :: proc(ctx:^Context,value:string,anchor,cursor:^int,cut:bool) -> bool {
+    pressed:=ctx.input.keys_pressed
+    if .Primary not_in ctx.input.modifiers {return false}
+    if .A in pressed {anchor^,cursor^=0,len(value)}
+    if anchor^!=cursor^ && ctx.clipboard_set!=nil && (.C in pressed || cut && .X in pressed) {
+        ctx.clipboard_set(ctx.clipboard_user,value[min(anchor^,cursor^):max(anchor^,cursor^)])
+        return cut && .X in pressed
+    }
+    return false
+}
+
 // Applies the keys and the text of one frame. Returns true when the text changed.
 text_edit_keys :: proc(ctx:^Context,e:^Text_Edit,size:f32) -> bool {
     in_:=&ctx.input
@@ -354,11 +384,8 @@ text_edit_keys :: proc(ctx:^Context,e:^Text_Edit,size:f32) -> bool {
     before:=e.changes
     by_line:=false
     if primary {
-        if .A in in_.keys_pressed {text_edit_select_all(e)}
-        if lo,hi:=text_edit_selection(e);hi>lo && ctx.clipboard_set!=nil && (.C in in_.keys_pressed || .X in in_.keys_pressed) {
-            ctx.clipboard_set(ctx.clipboard_user,string(e.buffer[lo:hi]))
-            if .X in in_.keys_pressed {text_edit_delete_selection(e)}
-        }
+        if .A in in_.keys_pressed {e.joins=false}
+        if selection_keys(ctx,text_edit_value(e),&e.anchor,&e.cursor,true) {text_edit_delete_selection(e)}
         if .V in in_.keys_repeated && ctx.clipboard_get!=nil {text_edit_paste(ctx,e)}
         if .Z in in_.keys_repeated {
             if shift {text_edit_redo(e)} else {text_edit_undo(e)}
@@ -433,15 +460,10 @@ text_edit_index_at :: proc(ctx:^Context,e:^Text_Edit,size:f32,a:Rect,cell:bool=f
 // extends the selection), the second selects a word, or places the caret too
 // without words, and the third everything.
 text_edit_press :: proc(ctx:^Context,e:^Text_Edit,size:f32,a:Rect,words:=true) {
-    switch {
-    case ctx.input.clicks>=3:
-        text_edit_select_all(e)
-    case ctx.input.clicks==2 && words:
-        e.anchor,e.cursor=text_edit_word(e,text_edit_index_at(ctx,e,size,a,true))
-    case:
-        text_edit_move(e,text_edit_index_at(ctx,e,size,a),.Shift in ctx.input.modifiers)
-        e.drag=.Caret
-    }
+    word:=ctx.input.clicks==2 && words
+    at:=text_edit_index_at(ctx,e,size,a,word)
+    selection_press(ctx,&e.anchor,&e.cursor,at,e.length,word,text_edit_value(e),e.filter!=.Any)
+    if !word && ctx.input.clicks<3 {e.drag=.Caret}
     e.goal_x=-1
     e.joins=false
 }
@@ -493,14 +515,22 @@ field_edit_update :: proc(ctx:^Context,id:Id,it:Interaction,style:Text_Style,wor
     case .Enter in in_.keys_pressed && !newline:return .Commit,0
     case .Tab in in_.keys_pressed:return .Commit,-1 if .Shift in in_.modifiers else 1
     }
-    if newline && .Enter in in_.keys_repeated {
+    if !e.read_only && newline && .Enter in in_.keys_repeated {
         text_edit_insert(e,'\n')
         e.modified=true
         event=.Changed
     }
     if text_edit_keys(ctx,e,size) {event=.Changed}
     if it.pressed || event==.Changed || e.cursor!=cursor || e.anchor!=anchor {e.caret_started=ctx.time}
-    if area.w>0 {text_edit_reveal(ctx,e,size,area.w,area.h)}
+    if area.w>0 {
+        if it.pressed || event==.Changed || e.cursor!=cursor || e.anchor!=anchor {e.scrolled=false}
+        if e.multiline && ctx.wheel_target==id && in_.wheel.y!=0 {e.scrolled=true}
+        if e.scrolled {
+            if ctx.wheel_target==id {e.scroll_y-=in_.wheel.y*WHEEL_STEP}
+            content,_:=widget_rect(ctx,scroll_content_id(ctx,id))
+            e.scroll_y=clamp(e.scroll_y,0,max(content.h-area.h,0))
+        } else {text_edit_reveal(ctx,e,size,area.w,area.h)}
+    }
     return
 }
 
@@ -586,7 +616,7 @@ field_content :: proc(ctx:^Context,id:Id,f:Field_Look) {
         }
         text_span(ctx,f.text[hi if hi>lo else caret:])
         if f.text=="" && f.placeholder!="" {text_span(ctx,f.placeholder,{font=style.font,size=style.size,color=f.faint})}
-        if editing {text_end(ctx,{width=GROW if f.multiline else FIT})}
+        if editing {text_end(ctx,{width=GROW if f.multiline else FIT},scroll_content_id(ctx,id) if f.multiline else 0)}
         else {text_end(ctx,{width=GROW,height=GROW},area,fade=style.size/3 if f.unit!="" else 0)}
     }
     if editing {box_end(ctx,scroller)}
@@ -641,7 +671,7 @@ text_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,field:Text_Field={
     size:=f.style.size
     capacity:=min(len(buffer),TEXT_EDIT_CAPACITY)
     if field.limit>0 {capacity=min(capacity,field.limit)}
-    it:=interact(ctx,id,{.Focusable}+({.Disabled} if field.disabled else {})+({.Adjusts} if field.adjusts else {}))
+    it:=interact(ctx,id,{.Focusable}+({.Scroll} if field.multiline && e.id==id else {})+({.Disabled} if field.disabled else {})+({.Adjusts} if field.adjusts else {}))
     if it.hot && !field.disabled {ctx.cursor=.Text}
     if e.id==id && id!=0 {
         e.newline=field.enter_inserts
@@ -668,7 +698,7 @@ text_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,field:Text_Field={
         e.read_only=field.read_only
         // The press that starts a field of a game places its caret.
         if look!=nil && it.pressed {
-            if area,found:=widget_rect(ctx,field_area(ctx,id));found {text_edit_press(ctx,e,size,area)}
+            if area,found:=widget_rect(ctx,field_area(ctx,id));found {e.wrap=area.w;text_edit_press(ctx,e,size,area)}
         }
         result.began=true
     }

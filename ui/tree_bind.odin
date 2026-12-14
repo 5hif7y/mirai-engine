@@ -9,7 +9,6 @@ import "core:strconv"
 import "core:strings"
 import "mirai:std/base"
 import "mirai:std/serial"
-import mm "mirai:std/math"
 import uf "mirai:std/ui_format"
 
 // How the nodes of a tree read the data of the game. A binding is a path: it
@@ -377,7 +376,7 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,text:^
     return
 }
 
-Bind_Kind :: enum u8 {Shown,Number,Numeric,Toggle,Buffer,Asset,Color,Name,Entity,Items,Key,Options,Data,Any}
+Bind_Kind :: enum u8 {Shown,Number,Numeric,Ratio,Toggle,Buffer,Asset,Color,Name,Entity,Items,Key,Options,Data,Any}
 
 // The kind of field each binding takes.
 bind_kind :: proc "contextless" (binding:Binding,node:Node_Kind) -> Bind_Kind {
@@ -390,6 +389,8 @@ bind_kind :: proc "contextless" (binding:Binding,node:Node_Kind) -> Bind_Kind {
         case .Draw,.Custom,.Box: return .Any
         case .Switcher,.Selector,.Dropdown: return .Shown
         case .Slider,.Number: return .Numeric
+        case .Split_Pane: return .Ratio
+        case .Color_Picker: return .Color
         case .Checkbox: return .Toggle
         }
         return .Number
@@ -415,7 +416,7 @@ binding_accepts :: proc "contextless" (want:Bind_Kind,t,elem,letter:serial.Type)
     case .String: return want==.Shown
     case .Bool: return want==.Shown || want==.Number || want==.Toggle
     case .Int,.Uint: return want==.Shown || want==.Number || want==.Numeric || want==.Key
-    case .Float: return (t.size==4 || t.size==8) && (want==.Shown || want==.Number || want==.Numeric)
+    case .Float: return (t.size==4 || t.size==8) && (want==.Shown || want==.Number || want==.Numeric || want==.Ratio)
     case .Enum: return want==.Shown || want==.Number || want==.Name || want==.Key
     case .Array:
         bytes:=elem.kind==.Uint && elem.size==1
@@ -1232,16 +1233,33 @@ template_text :: proc(ctx:^Context,instance:^Tree_Instance,values:rawptr,copy:in
 // A color field as a display color: floats are linear.
 @(private)
 bound_color :: proc(values:rawptr,b:Bound) -> Color {
-    p:=uintptr(values)+uintptr(b.offset)
-    color:=Color{0,0,0,255}
+    c:=bound_rgba(values,b)
+    return rgb_color(c.rgb,u8(c.a*255+0.5))
+}
+
+@(private)
+bound_rgba :: proc(values:rawptr,b:Bound) -> (color:[4]f32) {
+    color.a=1
+    p:=uintptr(bound_address(values,b))
     for i in 0..<min(int(b.count),4) {
         if b.elem==.Float {
             v:=(cast(^f32)rawptr(p+uintptr(i*4)))^
-            if i<3 {v=mm.linear_to_srgb(clamp(v,0,1))}
-            color[i]=u8(clamp(v,0,1)*255+0.5)
-        } else {color[i]=(cast(^u8)rawptr(p+uintptr(i)))^}
+            color[i]=clamp(v,0,1) if tree_finite(v) else 0
+        } else {color[i]=f32((cast(^u8)rawptr(p+uintptr(i)))^)/255}
     }
-    return color
+    if b.elem==.Float {color.rgb=display_color(color.rgb)}
+    return
+}
+
+@(private)
+bound_write_rgba :: proc(values:rawptr,b:Bound,color:[4]f32) {
+    p:=uintptr(bound_address(values,b))
+    c:=color
+    if b.elem==.Float {c.rgb=linear_color(c.rgb)}
+    for i in 0..<min(int(b.count),4) {
+        if b.elem==.Float {(^f32)(p+uintptr(i*4))^=c[i]}
+        else {(^u8)(p+uintptr(i))^=u8(c[i]*255+0.5)}
+    }
 }
 
 @(private)

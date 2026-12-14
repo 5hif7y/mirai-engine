@@ -202,6 +202,7 @@ UI_Event :: struct {
     on:bool,
     item:i32,           // the element of the list the node is in; -1: in none
     value:f64,
+    rgba:[4]f32, // display RGB and alpha of a Color_Picker
     previous:f64, // before a committed numeric change
     from:u64,
     from_item:i32,

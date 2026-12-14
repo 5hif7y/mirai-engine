@@ -40,7 +40,8 @@ the world widget entity or a storage. A list over an array or slice can edit its
 
 `ui.paths` reports `Direct` for writable fields. Controls still report `Changed` after each
 write. Numeric edits respect the field's `min` and `max`. Values outside the integer type or
-enum members are rejected. A `Field` writes as you type and reports `Submitted` on Enter.
+enum members are rejected. A `Field` commits on Enter, Tab or loss of focus. Enter also reports
+`Submitted` for editable fields. Shift+Enter adds a line in a multiline field.
 
 A read-only field, a record lookup, a path through another entity or a table projection can
 display data and report `Changed`. They cannot be `set` targets. The engine also skips writes

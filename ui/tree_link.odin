@@ -88,6 +88,9 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
         }
         ok=grow(styles,file.styles) && grow(images,file.images) && grow(fonts,file.fonts) && grow(keys,file.keys) && grow(text,file.text) && grow(grid_sizes,file.grid_sizes)
         if !ok || len(text)>int(max(u32)) || len(grid_tracks)>int(max(u16)) {return {},false}
+        for &image in images[at.image:] {
+            if image.vector.path.length>0 {image.vector.path.offset+=at.text}
+        }
         if len(file.styles)==0 {_,error:=append(styles,Node_Style{});ok&=error==nil}
         // The fonts of the file are rows after those already joined.
         for &style in styles[min(int(at.style),len(styles)):] {if style.text.font>=FONT_TREE {style.text.font+=at.font}}

@@ -163,6 +163,7 @@ Context :: struct {
     clip_stack:[LAYOUT_DEPTH+POPUP_DEPTH]u16,clip_depth,clip_skipped:int,
     paints:[]Paint,paint_count:int,
     text_open:Text_Open,
+    selection:Text_Selection,
     widget_pieces:int,  // where the widgets frame_end adds for the pieces of texts start
     text:[]u8,text_length:int,
     draw:Draw,
@@ -614,7 +615,7 @@ frame_begin :: proc(ctx:^Context,input:Input) {
     ctx.drops,ctx.growth={},{}
     ctx.layout.uncached_words=0
 
-    ctx.widget_count=0;ctx.paint_count=0;ctx.text_length=0;ctx.text_open={}
+    ctx.widget_count=0;ctx.paint_count=0;ctx.text_length=0;ctx.text_open={};ctx.selection.row=-1
     ctx.effect_count=1;ctx.effect_clip=0;ctx.effect_depth=0;ctx.effect_skipped=0;ctx.effect_refused=0
     ctx.clip_count=1;ctx.clip_depth=0;ctx.clip_skipped=0;ctx.scope_count=1;ctx.scope=0
     ctx.scopes[0]={m=AFFINE_IDENTITY,tint={1,1,1,1}}
@@ -697,6 +698,7 @@ frame_end :: proc(ctx:^Context) -> (result:Frame) {
             }
         }
         text_widgets_place(ctx)
+        selection_place(ctx)
         // A clip of another scope is in other coordinates: a scaled game in a clipped stage.
     for &c in ctx.clips[1:ctx.clip_count] {
             if rect,found:=layout_find(t,c.id);found {c.rect=rect}

@@ -76,7 +76,7 @@ Material_Color :: struct {
     emission:bool,
     alpha:f32,     // a fourth channel of a parameter is kept
     intensity:f64,
-    state:kit.Color_Picker,
+    state:ui.Color_Picker,
 }
 
 @(storage,free="materials_free")
@@ -1235,7 +1235,7 @@ material_picker_open :: proc(s:^Session,p:Material_Color,linear:[3]f32,anchor:ui
         m.color.intensity=f64(peak)
         shown/=peak
     }
-    kit.color_picker_set(&m.color.state,ui.display_color({clamp(shown.x,0,1),clamp(shown.y,0,1),clamp(shown.z,0,1)}))
+    ui.color_picker_set(&m.color.state,ui.display_color({clamp(shown.x,0,1),clamp(shown.y,0,1),clamp(shown.z,0,1)}))
     ui.popup_open(s.gui.ctx,material_color_popup(s.gui),anchor)
 }
 
@@ -1273,7 +1273,7 @@ material_picker_build :: proc(s:^Session,w:core.World_Ref) {
     }
     if !changed || !entity_alive(w,p.entity) {return}
     if ins.gesture!=p.key && !gesture_begin(s,p.key,"Material") {return}
-    linear:=ui.linear_color(kit.color_picker_rgb(&p.state))*f32(p.intensity)
+    linear:=ui.linear_color(ui.color_picker_rgb(&p.state))*f32(p.intensity)
     switch {
     case p.tint:     tint_store(s,p.entity,p.emission,linear)
     case p.standard: material_color_store(s,p.entity,p.slot,p.emission,linear)

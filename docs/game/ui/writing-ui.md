@@ -107,7 +107,8 @@ while the value holds it) and holds nodes after its text, by its own layout: an 
 `Submitted`. A `Selector` takes its options in `text` separated by `|`; what each one writes:
 [add an option](menus-settings.md#add-an-option). Who writes what: [events](../ui.md#events).
 
-## Texts
+See [fields, vector images and standard widgets](controls.md) for selectable text, split panes,
+color pickers and the reusable controls in the `ui_controls` plugin.
 
 A node with `key` shows that key of the texts of the game in the language of the player, and its
 `text` sets what the key says; `"key": ""` makes the key from the text: [texts.md](texts.md).

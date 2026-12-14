@@ -222,7 +222,8 @@ rule_own_keys :: proc "contextless" (rule:^Tree_Style_Variant) -> Style_Keys {
 tree_node_take_style :: proc "contextless" (node:^Tree_Node,info:^Tree_Style_Info) {
     // What is not its own is what the style gives now: a key the style no longer gives goes back
     // to the default, not to what the style gave when the file was written.
-    unset:Layout
+    unset:=node_default(node.kind).layout
+    if node.kind==.Field && .Multiline in node.flags {unset.height=FIT}
     for key in LAYOUT_KEYS-node.layout_own {
         layout_key_copy(&node.layout,&info.layout if key in info.layout_keys else &unset,key)
     }

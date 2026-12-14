@@ -154,6 +154,15 @@ Text and number fields take text metrics and decoration from their resolved look
 letter spacing for caret placement. Their gradient, stroke, corners and shadow come from the
 same look as those of a button.
 
+Game `Field` nodes take `multiline` and `read_only`. Shift+Enter adds a line, the wheel scrolls
+the active field, and a caret move resumes reveal. The event carries up to 255 bytes. The host
+commits the full buffer from the instance before refreshing it.
+
+`selectable` on `Text` or `Rich_Text` maps the pointer to laid out pieces after wrapping. One
+selection follows focus. Double-click selects a word and Primary+A/C selects all or copies the
+displayed text through the host. Rich links can contain `<b>`, `<i>` and `<code>`. Markdown
+parses emphasis, bold and inline code inside ordinary link labels with one target per link.
+
 ### Number fields
 
 `number_field` (click types, drag scrubs, Escape reverts, `began`/`ended` delimit undo), `slider`,
@@ -262,6 +271,19 @@ turn together), the gradient and `letter_spacing`. `tree_settle`
 
 ### Widget files
 
+`Split_Pane` takes two children, row or column direction, a `min_pane` in layout units and an
+optional `bind_value` ratio. `Color_Picker` binds RGBA bytes or linear floats. Game and kit use
+`ui.color_picker` for the saturation/value plane and hue strip.
+
+UI asset v22 adds `vector` to image rows. The path lives in the shared strings table. Relocate
+its offset at link and flatten and triangulate once at tree load. The tree owns the geometry.
+`Image.vector` accepts SVG M/L/H/V/Q/C/Z in either case, `view` as [w,h] or [x,y,w,h], a stroke
+width and a boolean fill. Keep the geometry out of nodes and frame scratch.
+
+The assets-only `ui_controls` plugin mounts `tabs`, `collapsible`, `table` and `tree_view` under
+`plugins/ui_controls/`. Use the lowercase file stem as the widget kind. The game supplies rows
+in the order requested by the table header.
+
 Component `.ui` files expand statically at `tree_link`/`tree_load` into flat arrays (no runtime
 virtuals; validates cycles/paths/`TREE_EXPANDED_NODES`). Uses namespace child names (`menu/action`),
 bind `@` to `data`, pass `params` as overrides, and insert children into `Slot`. A single
@@ -300,4 +322,3 @@ panel when no screen widget captures pointer; `offscreen` panels render to textu
   `host` resolves against the editor's and shows
   ([gui](../../mirai-gameplay/references/libraries.md#gui)).
 - Texts rebuild per frame; virtualize long lists with `text_height` / `rows_begin`.
-- `markdown` link text does not nest bold or inline code.

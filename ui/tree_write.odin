@@ -70,9 +70,29 @@ tree_commit_event :: proc(inst:^Tree_Instance,event:^Tree_Event,host:^Bind_Host)
     if plan.field && event.assignment==0 {b=plan.text}
     if !field_writable(inst,b) {return false}
     if b.local!=nil {return true}
+    if b.kind==.Array && !b.text {
+        for v in event.rgba {if !tree_finite(v) || v<0 || v>1 {return false}}
+        data:=field_edit(inst,b,event.item,host)
+        if data==nil {return false}
+        b.offset=0
+        bound_write_rgba(data,b,event.rgba)
+        return true
+    }
     value:=event.value
+    text:string
     if b.text {
-        if len(base.text_get(event.text[:]))>=int(b.size) {return false}
+        text=base.text_get(event.text[:])
+        if event.long_text {
+            if !plan.field || event.assignment!=0 {return false}
+            at:=int(b.offset)
+            if r:=&inst.regions[b.region];r.kind==.Array {
+                if event.item<0 || u32(event.item)>=r.count {return false}
+                at+=int(r.dst)+int(event.item)*int(r.size)
+            }
+            if at+int(b.size)>len(inst.values) {return false}
+            text=base.text_get(inst.values[at:][:b.size])
+        }
+        if len(text)>=int(b.size) {return false}
     } else {
         value=field_number(inst,b,value) or_return
     }
@@ -80,7 +100,7 @@ tree_commit_event :: proc(inst:^Tree_Instance,event:^Tree_Event,host:^Bind_Host)
     if data==nil {return false}
     b.offset=0
     if b.text {
-        bound_write_text(data,b,base.text_get(event.text[:]))
+        bound_write_text(data,b,text)
     } else {
         event.previous=bound_number(data,b)
         event.value=value

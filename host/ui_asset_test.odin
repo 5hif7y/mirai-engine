@@ -21,7 +21,7 @@ Roundtrip_Records :: struct {
     styles:[3]ui.Node_Style,
     style_infos:[3]ui.Tree_Style_Info,
     variants:[1]ui.Tree_Style_Variant,
-    images:[1]ui.Tree_Image,
+    images:[2]ui.Tree_Image,
     fonts:[1]ui.Tree_Font,
     anims:[3]ui.Tree_Anim,
     tracks:[2]ui.Tree_Track,
@@ -43,8 +43,9 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
     ui.tree_text_set(r.style_infos[1].name[:],"Title");r.style_infos[1].family=.Text
     ui.tree_text_set(r.style_infos[2].name[:],"Button");r.style_infos[2].family=.Control
     r.variants={ui.tree_variant_record(2,"big",{.Hovered},{fields={.Fill},values={fill={90,90,90,255}}})}
-    r.images={{texture={0x7e,3},uv={0,0,0.5,0.5},border={2,2,2,2},border_uv={0.1,0.1,0.1,0.1},fit=.Contain,mode=.Luminance}}
+    r.images={0={texture={0x7e,3},uv={0,0,0.5,0.5},border={2,2,2,2},border_uv={0.1,0.1,0.1,0.1},fit=.Contain,mode=.Luminance}}
     ui.tree_text_set(r.images[0].name[:],"coin")
+    r.images[1].vector={path=ui.tree_string_add(t,"M0 0H24V24Z"),view={24,24},fill=true}
     r.fonts={{font={0xf0,2}}}
     r.keys={{time=0,value={0,0,0,0}},{time=0.25,value={1,0,0,0},ease=.Linear},{time=0,value={1,1,0,0}},{time=0.5,value={1.2,1.2,0,0},ease=.Linear}}
     r.tracks={{.Opacity,0,2},{.Scale,2,2}}
@@ -144,6 +145,7 @@ a_ui_written_to_its_file_reads_back_the_same_records_and_tree :: proc(t:^testing
     testing.expect(t,title.text.letter_spacing==0.05 && title.rotate==0.25,"the spacing and the turn of a style")
     testing.expect(t,button.gradient==.Radial && button.gradient_angle==0.5 && button.fill4=={0,0,90,128} && button.stops=={0,0.3,0.6,1},"the gradient of a style")
     testing.expect_value(t,b.images[0].mode,ui.Image_Mode.Luminance)
+    testing.expect(t,b.images[1].vector!=nil && len(b.images[1].vector.indices)==3)
 
     // What it writes again is the same file.
     again,again_error:=uitree.encode(&types,ROUNDTRIP_ID,read,{},context.temp_allocator)

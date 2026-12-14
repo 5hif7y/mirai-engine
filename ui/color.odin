@@ -32,3 +32,44 @@ hex_color :: proc "contextless" (text:string) -> (rgb:[3]u8,ok:bool) {
     }
     return rgb,true
 }
+
+// The color a picker is on. Hue, saturation and value are kept, so a gray
+// does not forget its hue.
+Color_Picker :: struct {hsv:[3]f32}
+
+color_picker_set :: proc "contextless" (p:^Color_Picker,rgb:[3]f32) {
+    hue:=p.hsv[0]
+    p.hsv=mm.rgb_to_hsv({clamp(rgb.r,0,1),clamp(rgb.g,0,1),clamp(rgb.b,0,1)})
+    if p.hsv[1]==0 {p.hsv[0]=hue}
+}
+
+// Display space, 0 to 1.
+color_picker_rgb :: proc "contextless" (p:^Color_Picker) -> [3]f32 {return mm.hsv_to_rgb(p.hsv)}
+
+Color_Picker_Result :: struct {
+    changed:bool,
+    began:bool, // a drag or an edit began this frame
+    ended:bool,
+}
+
+// Both pickers build in their own ID scope. The editor adds numeric channels,
+// the game adds an alpha slider when the binding includes it.
+color_picker :: proc(ctx:^Context,p:^Color_Picker,height:Size=GROW) -> (result:Color_Picker_Result) {
+    before:=p.hsv
+    drag :: proc(ctx:^Context,area:Id,result:^Color_Picker_Result) -> (u,v:f32,held:bool) {
+        it:=interact(ctx,area)
+        if it.pressed {result.began=true}
+        if it.released {result.ended=true}
+        r,found:=widget_rect(ctx,area)
+        if !it.active || !found || r.w<=0 || r.h<=0 {return}
+        return clamp((ctx.pointer.x-r.x)/r.w,0,1),clamp((ctx.pointer.y-r.y)/r.h,0,1),true
+    }
+    sv:=id(ctx,"sv")
+    if u,v,held:=drag(ctx,sv,&result);held {p.hsv[1]=u;p.hsv[2]=1-v}
+    element_leaf(ctx,{id=sv,layout={width=GROW,height=height},custom=paint_add(ctx,{kind=.Sat_Value,hsv=p.hsv})})
+    hue:=id(ctx,"hue")
+    if u,_,held:=drag(ctx,hue,&result);held {p.hsv[0]=min(u,0.9999)}
+    element_leaf(ctx,{id=hue,layout={width=GROW,height=fixed(14)},custom=paint_add(ctx,{kind=.Hue,hsv=p.hsv})})
+    result.changed=p.hsv!=before
+    return
+}

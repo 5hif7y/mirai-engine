@@ -1,0 +1,33 @@
+{
+  "id": "5a1ca4d3daa84b16a469542a70be6482",
+  "state": {"sort": 0, "desc": false},
+  "params": {
+    "first": "left.text", "second": "right.text", "rows": "body.bind_items",
+    "sort_left": "left.bind_value", "sort_right": "right.bind_value",
+    "descending": "reverse.bind_value", "row_key": "body.bind_key"
+  },
+  "styles": {
+    "heading": {
+      "size": 15, "color": "#c6ccdf", "fill": "#242b3a",
+      "selected": {"fill": "#344a76", "color": "#ffffff"}
+    }
+  },
+  "nodes": [
+    {"kind": "Box", "name": "Table", "width": "grow", "height": 256, "direction": "column",
+     "children": [
+       {"kind": "Box", "width": "grow", "height": 32, "gap": 2, "children": [
+         {"kind": "Button", "name": "left", "style": "heading", "text": "Name",
+          "width": "grow", "height": "grow", "bind_value": "$sort", "choice": 0},
+         {"kind": "Button", "name": "right", "style": "heading", "text": "Value",
+          "width": "grow", "height": "grow", "bind_value": "$sort", "choice": 1},
+         {"kind": "Checkbox", "name": "reverse", "bind_value": "$desc",
+          "width": 32, "height": 32}
+       ]},
+       {"kind": "List", "name": "body", "direction": "column", "width": "grow",
+        "height": "grow", "clip": true, "bind_items": "@", "count": 512, "children": [
+          {"kind": "Box", "name": "row", "width": "grow", "height": 28,
+           "align_y": "center", "padding": [0,0,36,0], "gap": 2, "slot": true}
+        ]}
+     ]}
+  ]
+}

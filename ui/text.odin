@@ -29,7 +29,7 @@ Text_Span :: struct {
 // The text being built between text_begin and text_end.
 @(private)
 Text_Open :: struct {
-    open,measure,hits:bool,
+    open,measure,hits,selectable:bool,
     style:Text_Style,
 }
 
@@ -162,7 +162,7 @@ text_end :: proc(ctx:^Context,layout:Layout={},id:Id=0,reveal:f32=1,fade:f32=0) 
         for &s in t.spans[text.spans_first:][:text.spans_len] {if !s.box && s.text!="" {words+=1;paint.text=s.text}}
         if words!=1 {paint.text=""}
     }
-    widget_add(ctx,id,{.Passive})
+    if !o.selectable {widget_add(ctx,id,{.Passive})}
     text.hits=o.hits
     if paint==nil || !layout_text_end(t,&ctx.font,{id=id,layout=layout,custom=paint}) {
         t.span_count=int(text.spans_first)
@@ -194,8 +194,9 @@ text_end_height :: proc(ctx:^Context,width:f32,fit:=true) -> f32 {
 // it, and the text breaks to it. A FIT height holds the lines it takes.
 // reveal: the part of its characters drawn, 0 to 1, each where the whole text
 // puts it (a typewriter).
-text :: proc(ctx:^Context,content:string,style:Text_Style,width:Size=FIT,height:Size=FIT,id:Id=0,reveal:f32=1) {
+text :: proc(ctx:^Context,content:string,style:Text_Style,width:Size=FIT,height:Size=FIT,id:Id=0,reveal:f32=1,selectable:=false) {
     if !text_begin(ctx,style) {return}
+    if selectable {text_selectable(ctx,id)}
     text_span(ctx,content)
     text_end(ctx,{width=width,height=height},id,reveal)
 }
@@ -339,6 +340,17 @@ text_draw_line :: proc(ctx:^Context,n:^Layout_Node,index:i32) {
                 count+=1
             }
         }
+        if n.text==ctx.selection.row {
+            sel:=&ctx.selection
+            offset:=selection_offset(t,text,&piece)
+            lo:=clamp(min(sel.anchor,sel.cursor)-offset,0,len(shown))
+            hi:=clamp(max(sel.anchor,sel.cursor)-offset,0,len(shown))
+            if hi>lo {
+                start:=text_width(font,shown[:lo],style.size,int(style.font),style.letter_spacing)
+                end:=text_width(font,shown[:hi],style.size,int(style.font),style.letter_spacing)
+                draw_rect(ctx,{px+start,line.y,end-start,line.height},color_alpha(style.color,style.color.a/3))
+            }
+        }
         draw_text_decorated(ctx,shown,px,py,style,decoration)
         if cut_piece==i {
             if whole {draw_text_decorated(ctx,ELLIPSIS,end,py,style,decoration)}
@@ -379,4 +391,93 @@ text_widgets_place :: proc(ctx:^Context) {
             }
         }
     }
+}
+
+// Selection follows the laid out pieces, including wraps and mixed faces. Its byte
+// offsets count visible span text, so neither markup nor inline images reach copy.
+@(private)
+Text_Selection :: struct {
+    id:Id,
+    row:i32,
+    anchor,cursor:int,
+    pointer:[2]f32,
+    pressed,drag:bool,
+}
+
+@(private)
+text_selectable :: proc(ctx:^Context,id:Id) {
+    if id==0 || !ctx.text_open.open || ctx.text_open.measure {return}
+    ctx.text_open.selectable=true
+    selection_input(ctx,id,interact(ctx,id,{.Focusable}))
+}
+
+@(private)
+selection_input :: proc(ctx:^Context,id:Id,it:Interaction) {
+    if it.hot || it.active {ctx.cursor=.Text}
+    if it.pressed {focus_set(ctx,id)}
+    if ctx.focus!=id || ctx.disabled_depth>0 || ctx.invisible>0 {return}
+    sel:=&ctx.selection
+    if sel.id!=id {sel^={id=id}}
+    sel.row=i32(ctx.layout.text_count)
+    sel.pointer=ctx.pointer
+    sel.pressed,sel.drag=it.pressed,it.active && ctx.pointer!=ctx.press
+}
+
+@(private)
+selection_offset :: proc(t:^Layout_Tree,text:^Layout_Text,piece:^Layout_Piece) -> int {
+    at:=int(piece.start)
+    for &s in t.spans[text.spans_first:piece.span] {at+=len(s.text)}
+    return at
+}
+
+@(private)
+selection_hit :: proc(ctx:^Context,text:^Layout_Text,point:[2]f32,cell:bool) -> int {
+    t:=&ctx.layout
+    at:=0
+    for &line in t.lines[text.lines_first:][:text.shown] {
+        for &piece in t.pieces[line.pieces_first:][:line.pieces_len] {
+            s:=&t.spans[piece.span]
+            x:=point.x-line.x-piece.x
+            at=selection_offset(t,text,&piece)
+            if point.y<line.y+line.height && x<=piece.width {
+                return at+text_index_at(&ctx.font,s.text[piece.start:][:piece.length],s.size,x,cell,int(s.font),s.spacing)
+            }
+            at+=int(piece.length)
+        }
+        if point.y<line.y+line.height {break}
+    }
+    return at
+}
+
+@(private)
+selection_place :: proc(ctx:^Context) {
+    sel,t:=&ctx.selection,&ctx.layout
+    if sel.row<0 || int(sel.row)>=t.text_count || ctx.focus!=sel.id {sel.row=-1;return}
+    text:=&t.texts[sel.row]
+    spans:=t.spans[text.spans_first:][:text.spans_len]
+    total:=0
+    for &s in spans {total+=len(s.text)}
+    if total==0 {sel.anchor,sel.cursor=0,0;return}
+    // The frame owns every span. Only a word selection or copy needs a contiguous string.
+    word:=sel.pressed && ctx.input.clicks==2
+    keys:=.Primary in ctx.input.modifiers && (.C in ctx.input.keys_pressed || .A in ctx.input.keys_pressed)
+    value:string
+    if word || keys {
+        if len(spans)==1 {value=spans[0].text} else {
+            buf:=text_reserve(ctx,total)
+            if len(buf)<total {return}
+            at:=0
+            for &s in spans {at+=copy(buf[at:],s.text)}
+            value=string(buf)
+        }
+    }
+    for pos in ([2]^int{&sel.anchor,&sel.cursor}) {
+        pos^=min(pos^,total)
+        if value!="" {for pos^>0 && pos^<total && value[pos^]&0xc0==0x80 {pos^-=1}}
+    }
+    if sel.pressed {
+        at:=selection_hit(ctx,text,sel.pointer,word)
+        selection_press(ctx,&sel.anchor,&sel.cursor,at,total,word,value)
+    } else if sel.drag {sel.cursor=selection_hit(ctx,text,sel.pointer,false)}
+    if keys {selection_keys(ctx,value,&sel.anchor,&sel.cursor,false)}
 }

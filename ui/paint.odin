@@ -75,6 +75,7 @@ Paint :: struct {
     icon_size:f32,
     fade:f32,                // width of the fade at the end of an overflowing line
     hidden:bool,             // it keeps its place in the layout and draws nothing (Context.invisible)
+    vector:^Vector,
     quad,quad2:Quad,         // preview or image; quad2: the track of a progress bar
     strip:Color,             // axis color of a number field
     hsv:[3]f32,
@@ -182,7 +183,7 @@ paint_draw :: proc(ctx:^Context,r:Rect,p:^Paint) {
     case .Icon:
         draw_icon(ctx,p.icon,r,p.icon_color)
     case .Image,.Nine_Slice:
-        paint_image(ctx,r,p,p.quad)
+        if p.vector!=nil {draw_vector(ctx,p.vector,r,p.fill,p.stroke)} else {paint_image(ctx,r,p,p.quad)}
     case .Slider:
         // radius: of the knob; stroke_width: the thickness of the track; corners: of the track. 6, 4 and round when 0.
         diameter:=p.radius*2 if p.radius>0 else 12

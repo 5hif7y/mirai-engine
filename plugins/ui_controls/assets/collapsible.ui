@@ -1,0 +1,26 @@
+{
+  "id": "e9a514b6dc91455ba74230130020a8d9",
+  "state": {"open": false},
+  "params": {"title": "caption.text"},
+  "nodes": [
+    {"kind": "Box", "name": "Collapsible", "direction": "column", "width": "grow",
+     "children": [
+       {"kind": "Box", "direction": "stack", "width": "grow", "height": 32, "children": [
+         {"kind": "Button", "name": "expand", "bind_visible": "!$open",
+          "width": "grow", "height": "grow", "align_y": "center", "set": {"$open": true}, "children": [
+            {"kind": "Image", "width": 16, "height": 16,
+             "vector": {"path": "M9 5l7 7-7 7", "stroke": 2}}
+          ]},
+         {"kind": "Button", "name": "fold", "bind_visible": "$open",
+          "width": "grow", "height": "grow", "align_y": "center", "set": {"$open": false}, "children": [
+            {"kind": "Image", "width": 16, "height": 16,
+             "vector": {"path": "M5 9l7 7 7-7", "stroke": 2}}
+          ]},
+         {"kind": "Box", "height": "grow", "padding": [32,0,0,0], "align_y": "center",
+          "children": [{"kind": "Text", "name": "caption", "text": "Details"}]}
+       ]},
+       {"kind": "Box", "name": "body", "slot": true, "bind_visible": "$open",
+        "width": "grow", "direction": "column", "padding": 8}
+     ]}
+  ]
+}

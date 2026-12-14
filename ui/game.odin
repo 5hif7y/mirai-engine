@@ -21,6 +21,7 @@ scale_to_fit :: proc "contextless" (size,reference:[2]f32) -> f32 {
 WHITE :: Color{255,255,255,255}
 
 Image :: struct {
+    vector:^Vector,
     id:Id,
     quad:Quad,
     tint:Color,          // multiplied into the image; {0,0,0,0} is transparent
@@ -37,7 +38,7 @@ Image :: struct {
 }
 @(private)
 image_paint :: proc(i:Image) -> Paint {
-    p:=Paint{kind=.Image,quad=i.quad,fill=i.tint,fit=i.fit,image_mode=i.mode,image_size=i.size,program=i.program}
+    p:=Paint{kind=.Image,vector=i.vector,quad=i.quad,fill=i.tint,fit=i.fit,image_mode=i.mode,image_size=i.size,program=i.program}
     if i.border!={} {p.kind,p.border,p.border_uv=.Nine_Slice,i.border,i.border_uv}
     if l:=i.look;l!=nil {
         p.corners,p.stroke,p.stroke_width,p.program_values=l.radius,l.stroke,l.stroke_width,l.program_values
@@ -296,6 +297,7 @@ Game_Field :: struct {
     placeholder:string, // shown while it is empty
     limit:int,          // bytes it takes; 0: as many as the buffer holds
     multiline:bool,     // its text keeps line breaks and wraps; three lines tall without a height
+    read_only:bool,
     password:bool,      // shows a mark for each character
 }
 // A text field of a game, typed as an ASCII keyboard types: a field of its
@@ -307,7 +309,7 @@ game_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,f:Game_Field={}) -
     width,_,_:=control_size(ctx,f.width,f.height,style,GAME_WIDTH)
     em:=control_em(ctx,style)
     return text_field(ctx,id,buffer,length,{style=style,padding=em*GAME_PAD,width=width,height=f.height.value if f.height.kind==.Fixed else 0,
-        placeholder=f.placeholder,limit=f.limit,multiline=f.multiline,rows=3 if f.multiline else 1,password=f.password,disabled=f.disabled})
+        placeholder=f.placeholder,limit=f.limit,read_only=f.read_only,multiline=f.multiline,rows=3 if f.multiline else 1,password=f.password,disabled=f.disabled})
 }
 
 // The options of a selector or a dropdown: given one by one (list), as a

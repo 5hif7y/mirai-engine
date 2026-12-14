@@ -258,6 +258,7 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
 // The nodes of linked records (tree_link) with their components expanded, as
 // tree_load builds them: row i is node i of the Widget_Tree, named by its path.
 tree_strings_valid :: proc(data:Tree_Data) -> bool {
+    for &image in data.images {if !uf.vector_valid(image.vector,len(data.text)) {return false}}
     for &s,i in data.states {
         if !uf.assignment_valid(&s,true) {return false}
         for &other in data.states[:i] {if other.path==s.path {return false}}

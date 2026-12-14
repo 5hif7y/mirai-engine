@@ -15,9 +15,10 @@ import "mirai:std/base"
 // box of the size of the node with its padding around the text.
 @(private)
 tree_build_text :: proc(ctx:^Context,node:^Node,style:^Node_Style,node_id:Id,content:string,reveal:f32) {
+    selectable:=.Selectable in node.flags
     width,height:=node.layout.width,node.layout.height
     if style.fill[3]==0 && style.fill2[3]==0 && style.stroke[3]==0 && !style.shadow {
-        text(ctx,content,style.text,width,height,node_id,reveal)
+        text(ctx,content,style.text,width,height,node_id,reveal,selectable)
         return
     }
     box:=tree_box(node,style,node_id)
@@ -27,7 +28,7 @@ tree_build_text :: proc(ctx:^Context,node:^Node,style:^Node_Style,node_id:Id,con
     if height.kind==.Fixed {height=fixed(max(height.value-padding[1]-padding[3],0))} else if height.kind!=.Fit {height=GROW}
     widget_add(ctx,node_id,{.Passive})
     box_begin(ctx,box)
-    text(ctx,content,style.text,width,height,0,reveal)
+    text(ctx,content,style.text,width,height,id_derive(ctx,node_id,"label") if selectable else 0,reveal,selectable)
     box_end(ctx,box)
 }
 
@@ -66,7 +67,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     case .Text:
         tree_build_text(ctx,node,style,node_id,content,reveal)
     case .Image:
-        image(ctx,{id=node_id,quad=image_ref.quad,tint=style.fill,width=node.layout.width,height=node.layout.height,border=image_ref.border,border_uv=image_ref.border_uv,fit=image_ref.fit,mode=image_ref.mode,size=image_ref.size,
+        image(ctx,{id=node_id,vector=image_ref.vector,quad=image_ref.quad,tint=style.fill,width=node.layout.width,height=node.layout.height,border=image_ref.border,border_uv=image_ref.border_uv,fit=image_ref.fit,mode=image_ref.mode,size=image_ref.size,
             look=style,program=tree_program(tree,node.style)})
     case .Progress:
         low:=f64(node.range.x)
@@ -134,6 +135,37 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
             changed(ctx,b,node,index,item,base_style,value)
         }
         if ctx.active==node_id || ctx.edit.id==node_id {b.animating=true}
+    case .Color_Picker:
+        if disabled || !field.bound {disabled_begin(ctx)}
+        defer if disabled || !field.bound {disabled_end(ctx)}
+        layout:=node.layout
+        layout.direction=.Column
+        if layout.gap==0 {layout.gap=6}
+        widget_add(ctx,node_id,{.Passive})
+        box_begin(ctx,{id=node_id,layout=layout})
+        defer box_end(ctx,{})
+        id_push(ctx,node_id)
+        defer id_pop(ctx)
+        color:=bound_rgba(values,field)
+        picker:=Color_Picker{hsv={instance.slot[slot].held,0,0}}
+        color_picker_set(&picker,color.rgb)
+        result:=color_picker(ctx,&picker)
+        instance.slot[slot].held=picker.hsv.x
+        if result.changed {color.rgb=color_picker_rgb(&picker)}
+        if field.count==4 {
+            alpha:=f64(color.a)
+            if slider(ctx,id(ctx,"alpha"),&alpha,{max=1,width=GROW,height=fixed(18),look=style}).changed {
+                color.a=f32(alpha)
+                result.changed=true
+            }
+        }
+        if result.changed && field.bound {
+            bound_write_rgba(values,field,color)
+            bound_mark_dirty(instance,field)
+            tree_emit(b,{kind=.Changed,node=i32(index),item=item,name=node.name,rgba=color})
+            tree_sound(ctx,base_style,.Change)
+            b.animating=true
+        }
     case .Field:
         tree_field(ctx,b,node,index,node_id,values,copy,item,base_style,control)
     case .Selector,.Dropdown:
@@ -176,7 +208,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
             changed(ctx,b,node,index,item,base_style,instance.bounds[index].choice)
         }
     case .Rich_Text:
-        if link:=rich_text(ctx,node_id,content,style.text,node.layout,tree.images[:tree.image_count],style.mark,reveal);link!=0 {
+        if link:=rich_text(ctx,node_id,content,style.text,node.layout,tree.images[:tree.image_count],style.mark,reveal,.Selectable in node.flags);link!=0 {
             tree_emit(b,{name=node.name,node=i32(index),kind=.Link,item=item,from=link})
         }
     case .View:
@@ -314,15 +346,15 @@ tree_field :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,va
     // The text keeps a zero after it.
     room:=buffer[:max(len(buffer)-1,0)]
     length=min(length,len(room))
-    field:=Game_Field{control=control,placeholder=tree_own_text(b,node,index),limit=int(node.limit),multiline=.Multiline in node.flags,password=.Password in node.flags}
+    field:=Game_Field{control=control,placeholder=tree_own_text(b,node,index),limit=int(node.limit),multiline=.Multiline in node.flags,read_only=.Read_Only in node.flags,password=.Password in node.flags}
     field.disabled||=len(room)==0
     result:=game_field(ctx,node_id,room,&length,field)
     if result.editing {b.animating=true}
-    if length<len(buffer) {buffer[length]=0}
-    submitted:=result.committed && .Enter in ctx.input.keys_pressed
+    if result.changed && length<len(buffer) {buffer[length]=0}
+    submitted:=!field.read_only && result.committed && .Enter in ctx.input.keys_pressed
     if result.changed || submitted {
         event:=Tree_Event{name=node.name,node=i32(index),kind=.Changed,item=item}
-        copy(event.text[:len(event.text)-1],string(buffer[:length]))
+        event.long_text=copy(event.text[:len(event.text)-1],buffer[:length])<length
         if result.changed {
             bound_mark_dirty(b.instance,bound)
             b.animating=true
@@ -492,7 +524,7 @@ Rich_Span :: struct {
     link:u64,   // the name a click on it reports
 }
 
-// Reads the markup of a rich text into spans: <b>, <i>, <u>, <s>,
+// Reads the markup of a rich text into spans: <b>, <i>, <u>, <s>, <code>,
 // <color=#rrggbb[aa]>, <size=n> and <link=name> with their closing tags,
 // <prompt=action> and <img=name>. What is not one of them is text. <b> takes
 // the semibold face of the font of the application (FONT_SEMIBOLD) when the
@@ -530,6 +562,9 @@ rich_parse :: proc(content:string,base_style:Text_Style,out:[]Rich_Span) -> (cou
         tag:=rest[1:close]
         known:=true
         switch {
+        case tag=="code":
+            push(&stack,&depth,at)
+            at.style.font=FONT_MONO
         case tag=="b":
             push(&stack,&depth,at)
             if at.style.font<FONT_SEMIBOLD {at.style.font=FONT_SEMIBOLD} else {at.decoration+={.Bold}}
@@ -555,7 +590,7 @@ rich_parse :: proc(content:string,base_style:Text_Style,out:[]Rich_Span) -> (cou
             if !add(out,&count,{style=at.style,prompt=base.name_hash(tag[len("prompt="):])}) {return count,true}
         case strings.has_prefix(tag,"img=") && len(tag)>len("img="):
             if !add(out,&count,{style=at.style,image=base.name_hash(tag[len("img="):]),link=at.link}) {return count,true}
-        case tag=="/b" || tag=="/i" || tag=="/u" || tag=="/s" || tag=="/color" || tag=="/size" || tag=="/link":
+        case tag=="/code" || tag=="/b" || tag=="/i" || tag=="/u" || tag=="/s" || tag=="/color" || tag=="/size" || tag=="/link":
             if depth>0 {depth-=1;at=stack[depth]}
         case:
             known=false
@@ -574,13 +609,16 @@ rich_parse :: proc(content:string,base_style:Text_Style,out:[]Rich_Span) -> (cou
 // tall as a line of its text; link: the color of links (the text's when
 // transparent), underlined while the pointer is over one; reveal: the part of
 // its characters shown, 0 to 1. Returns the name of the link clicked; 0: none.
-rich_text :: proc(ctx:^Context,id:Id,content:string,style:Text_Style,layout:Layout,images:[]Node_Image={},link:Color={},reveal:f32=1) -> (clicked:u64) {
+rich_text :: proc(ctx:^Context,id:Id,content:string,style:Text_Style,layout:Layout,images:[]Node_Image={},link:Color={},reveal:f32=1,selectable:=false) -> (clicked:u64) {
     spans:[RICH_SPANS]Rich_Span
     count,lost:=rich_parse(content,style,spans[:])
     if lost {ctx.stats.dropped_tree+=1}
     whole:=style
     whole.wrap=.Words
     if !text_begin(ctx,whole) {return}
+    if selectable {text_selectable(ctx,id)}
+    previous:u64
+    widget:i32
     for &span in spans[:count] {
         look:=Text_Span{font=span.style.font,size=span.style.size,color=span.style.color,decoration=span.decoration}
         if span.style.font==style.font && span.style.size==style.size && span.style.color==style.color && span.decoration=={} {look={}}
@@ -596,6 +634,15 @@ rich_text :: proc(ctx:^Context,id:Id,content:string,style:Text_Style,layout:Layo
                 look.decoration+={.Underline}
             }
         }
+        if named!=0 && previous!=span.link {
+            it:=interact(ctx,named)
+            widget=text_widget(ctx,named)
+            if selectable {
+                if it.active {selection_input(ctx,id,it)}
+                if it.released && it.hot && ctx.pointer==ctx.press && ctx.input.clicks<2 {clicked=span.link}
+            } else if it.clicked {clicked=span.link}
+        }
+        previous=span.link
         switch {
         case span.prompt!=0:
             prompt_boxes(ctx,span.prompt,span.style.size*1.3)
@@ -606,14 +653,13 @@ rich_text :: proc(ctx:^Context,id:Id,content:string,style:Text_Style,layout:Layo
             for image in images {
                 if image.name!=span.image {continue}
                 frame:=image_frame(image,0)
-                paint=image_paint({quad=frame.quad,tint=WHITE,fit=.Contain,size=frame.size})
+                paint=image_paint({vector=frame.vector,quad=frame.quad,tint=WHITE,fit=.Contain,size=frame.size})
                 if image.size.x>0 && image.size.y>0 {width=high*image.size.x/image.size.y}
                 break
             }
-            if named!=0 && interact(ctx,named).clicked {clicked=span.link}
             text_box(ctx,width,high,paint,named)
         case named!=0:
-            if text_link(ctx,named,span.text,look).clicked {clicked=span.link}
+            text_span_widget(ctx,span.text,look,widget)
         case:
             text_span(ctx,span.text,look)
         }
@@ -641,4 +687,62 @@ tree_list_target :: proc(ctx:^Context,b:^Tree_Build,index:int,keys:[]Item_Key,
         if found {return e,true}
     }
     return
+}
+
+// The two clipped panes share the space left by the divider using layout's grow weights.
+@(private)
+tree_split :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,node_id:Id,
+                   values:rawptr,copy:int,item:i32,bar:Scroll_Bar) {
+    if index+1>=next {return}
+    second:=index+2+int(b.tree.nodes[index+1].subtree)
+    if second>=next {return}
+    column:=node.layout.direction==.Column
+    axis:=int(column)
+    size:=bar.width if bar.width>0 else SCROLL_BAR
+    padding:=node.layout.padding
+    r,laid:=widget_rect(ctx,node_id)
+    if !laid {
+        if node.layout.width.kind==.Fixed {r.w=node.layout.width.value}
+        if node.layout.height.kind==.Fixed {r.h=node.layout.height.value}
+    }
+    start:=r.y if column else r.x
+    room:=(r.h if column else r.w)-padding[axis]-padding[axis+2]-size-2*node.layout.gap
+    minimum:=min(node.range.x/room,0.5) if room>0 else 0
+    state:=&b.instance.slot[slot]
+    field:=local_at(b.instance.bounds[index].value,copy)
+    ratio:=f32(bound_number(values,field)) if field.bound else state.held if state.latched else 0.5
+    if !tree_finite(ratio) {ratio=0.5}
+    divider:=id_derive(ctx,node_id,"divider")
+    it:=interact(ctx,divider)
+    if it.hot || it.active {ctx.cursor=.Resize_Vertical if column else .Resize_Horizontal}
+    if it.active && room>0 {
+        at:=ctx.pointer[axis]-start-padding[axis]-node.layout.gap-size/2
+        value:=clamp(at/room,minimum,1-minimum)
+        if value!=ratio {
+            ratio=value
+            if field.bound {
+                bound_write(values,field,f64(value))
+                bound_mark_dirty(b.instance,field)
+            } else {state.held,state.latched=value,true}
+            tree_emit(b,{kind=.Changed,node=i32(index),name=node.name,item=item,value=f64(value)})
+            b.animating=true
+        }
+    }
+    ratio=clamp(ratio,minimum,1-minimum)
+    for child,i in ([2]int{index+1,second}) {
+        if i==1 {
+            tint:=bar.knob if bar.knob.a!=0 else Color{120,130,150,255}
+            if (it.hot || it.active) && bar.held.a!=0 {tint=bar.held}
+            line:=Layout{width=fixed(size),height=GROW}
+            if column {line.width,line.height=line.height,line.width}
+            element_leaf(ctx,{id=divider,layout=line,custom=paint_add(ctx,{kind=.Rect,fill=tint})})
+        }
+        weight:=ratio if i==0 else 1-ratio
+        pane:=Box{id=id_derive(ctx,node_id,"pane",i+1),clip_x=true,clip_y=true,
+                  width=Size{kind=.Grow,value=max(weight,0.00001)},height=GROW}
+        if column {pane.width,pane.height=pane.height,pane.width}
+        box_begin(ctx,pane)
+        tree_build_node(ctx,b,child,values,copy,item)
+        box_end(ctx,pane)
+    }
 }

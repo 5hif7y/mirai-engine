@@ -24,6 +24,7 @@ import "core:slice"
 BIND_KIND_TAKES :: [ui.Bind_Kind]string{
     .Shown  = "a number, a bool, an enum or a text",
     .Numeric = "an integer or float (use a Selector for an enum)",
+    .Ratio = "a floating-point ratio",
     .Toggle = "a bool",
     .Buffer = "a writable text buffer of at least two bytes",
     .Number = "a number, a bool or an enum",

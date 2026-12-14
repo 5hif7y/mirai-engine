@@ -724,7 +724,7 @@ instance_built :: proc "contextless" (instance:^Instance,entry:^Planned,built:ui
 
 event_of :: proc "contextless" (entity:core.Entity,e:ui.Tree_Event,scale:=f32(1)) -> UI_Event {
     return {
-        entity=entity,name=e.name,kind=UI_Event_Kind(e.kind),on=e.on,item=e.item,value=e.value,previous=e.previous,
+        entity=entity,name=e.name,kind=UI_Event_Kind(e.kind),on=e.on,item=e.item,value=e.value,rgba=e.rgba,previous=e.previous,
         from=e.from,from_item=e.from_item,from_entity=core.Entity(e.from_owner),text=e.text,
         rect=[4]f32{e.rect.x,e.rect.y,e.rect.w,e.rect.h}*scale,
     }

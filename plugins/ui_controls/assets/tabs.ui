@@ -1,0 +1,24 @@
+{
+  "id": "c44d2169294a4513b863422a634991ba",
+  "state": {"tab": 0},
+  "params": {"first": "left.text", "second": "right.text"},
+  "styles": {
+    "tab_button": {
+      "size": 16, "color": "#d9e1f2", "fill": "#212735", "radius": 5,
+      "hover": {"fill": "#313c56"}, "selected": {"fill": "#355dbe", "color": "#ffffff"}
+    }
+  },
+  "nodes": [
+    {"kind": "Box", "name": "Tabs", "direction": "column", "width": "grow", "gap": 8,
+     "children": [
+       {"kind": "Box", "width": "grow", "gap": 4, "children": [
+         {"kind": "Button", "name": "left", "text": "Overview", "style": "tab_button",
+          "width": "grow", "height": 32, "bind_value": "$tab", "choice": 0},
+         {"kind": "Button", "name": "right", "text": "Details", "style": "tab_button",
+          "width": "grow", "height": 32, "bind_value": "$tab", "choice": 1}
+       ]},
+       {"kind": "Switcher", "name": "pages", "bind_value": "$tab", "slot": true,
+        "width": "grow"}
+     ]}
+  ]
+}

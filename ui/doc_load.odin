@@ -22,7 +22,7 @@ Doc_Lib :: struct {
     linked:Tree_Data, // linked with what it uses: its parameters, flat
 }
 
-DOCUMENT_NODE_KEYS :: [?]string{"name","kind","text","key","style","look","image","events","children","slot"}
+DOCUMENT_NODE_KEYS :: [?]string{"name","kind","text","key","style","look","image","events","children","slot","multiline","read_only","selectable","vector"}
 
 DOCUMENT_EVENTS :: [?]string{"shown","hidden","clicked"}
 
@@ -183,12 +183,14 @@ doc_default_style :: proc(r:^Doc_Buffers,kind:Node_Kind) -> int {
     return doc_style(r,{family=style_family(kind),defaults={kind}},look)
 }
 
-node_default :: proc(kind:Node_Kind) -> Tree_Node {
+node_default :: proc "contextless" (kind:Node_Kind) -> Tree_Node {
     node:=Tree_Node{kind=kind,parent=-1}
     #partial switch kind {
     case .Progress:                node.layout.width,node.layout.height=fixed(120),fixed(8)
     case .Image,.View:             node.layout.width,node.layout.height=fixed(64),fixed(64)
     case .Slider:                  node.layout.width,node.layout.height,node.range=fixed(160),fixed(20),{0,1,0}
+    case .Split_Pane:              node.layout.width,node.layout.height=GROW,GROW
+    case .Color_Picker:            node.layout.width,node.layout.height=fixed(216),fixed(200)
     case .Field:                   node.layout.width,node.layout.height=fixed(160),fixed(24)
     case .Prompt:                  node.layout.height=fixed(28)
     case .List:                    node.count=3
@@ -207,7 +209,7 @@ node_default_look :: proc(kind:Node_Kind) -> (look:Node_Style,has:bool) {
         return {fill={255,255,255,255}},true
     case .Progress:
         return {fill={120,160,255,255},track={44,48,62,255},radius=4},true
-    case .Button,.Checkbox,.Slider,.Field,.Number,.Selector,.Dropdown,.Radio:
+    case .Color_Picker,.Button,.Checkbox,.Slider,.Field,.Number,.Selector,.Dropdown,.Radio:
         return {text=text,fill={30,36,52,255},stroke={90,110,150,255},stroke_width=1,track={52,58,76,255},knob={235,240,250,255},mark={120,160,255,255},radius=6},true
     }
     return
@@ -216,7 +218,7 @@ node_default_look :: proc(kind:Node_Kind) -> (look:Node_Style,has:bool) {
 style_family :: proc(kind:Node_Kind) -> Style_Family {
     #partial switch kind {
     case .Text,.Rich_Text,.Prompt,.Action_Bar:                        return .Text
-    case .Button,.Checkbox,.Slider,.Field,.Number,.Selector,.Dropdown,.Radio: return .Control
+    case .Color_Picker,.Button,.Checkbox,.Slider,.Field,.Number,.Selector,.Dropdown,.Radio: return .Control
     }
     return .Box
 }
@@ -233,7 +235,7 @@ doc_param_default :: proc(n:^Tree_Node) -> (Tree_Param_Field,bool) {
     #partial switch n.kind {
     case .Text,.Rich_Text,.Button: return .Text,true
     case .Field: return .Bind_Text,true
-    case .Checkbox,.Number,.Slider,.Progress,.Selector,.Dropdown,.Radio: return .Bind_Value,true
+    case .Split_Pane,.Color_Picker,.Checkbox,.Number,.Slider,.Progress,.Selector,.Dropdown,.Radio: return .Bind_Value,true
     case .Image: return .Bind_Image,true
     case .List: return .Bind_Items,true
     }
@@ -376,7 +378,7 @@ tree_kinds_read :: proc(reading:^Reading,text:string,family:Style_Family) -> (ki
 
 tree_kind :: proc(reading:^Reading,name:string) -> (kind:Node_Kind,ok:bool) {
     for k in Node_Kind {if k!=.Component && fmt.tprintf("%v",k)==name {return k,true}}
-    reading_failf(reading,"kind '%s' is none of Box, Text, Image, Button, Progress, Checkbox, Slider, Field, Number, Selector, Dropdown, Radio, Rich_Text, Prompt, Action_Bar, Scroll, List, Switcher, Popup, Modal, Context_Menu, Radial, Tooltip, View, Particles, Draw, Custom, Spacer, or the name of the file of a widget the document uses",name)
+    reading_failf(reading,"kind '%s' is none of Box, Text, Image, Button, Progress, Checkbox, Slider, Field, Number, Selector, Dropdown, Radio, Rich_Text, Prompt, Action_Bar, Scroll, List, Switcher, Popup, Modal, Context_Menu, Radial, Tooltip, View, Particles, Draw, Custom, Split_Pane, Color_Picker, Spacer, or the name of the file of a widget the document uses",name)
     return
 }
 
@@ -1326,6 +1328,9 @@ doc_nodes_read :: proc(args:^Doc_Args,r:^Doc_Buffers,text:string,parent:int,path
         if children,found:=tree_arg(&node_args,"children");found {
             if !doc_nodes_read(args,r,children,row,fmt.tprintf("%s.children",place)) {return false}
         }
+        if kind==.Split_Pane && !uf.child_count_valid(r.nodes[:],row) {
+            return doc_failed(reading,"%s: Split_Pane requires two children",place)
+        }
     }
     return true
 }
@@ -1401,6 +1406,12 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
     slot:=false
     grid_text:[2]string
     for key,i in args.keys {
+        if key=="min_pane" {
+            value,ok:=doc_number(args.values[i])
+            if n.kind!=.Split_Pane || !ok || value<0 {return doc_failed(reading,"min_pane needs a Split_Pane and a nonnegative size")}
+            n.range.x=value
+            continue
+        }
         if key=="responsive" {
             n.responsive=doc_responsive(args,r,args.values[i]) or_return
             continue
@@ -1487,6 +1498,18 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
         if !doc_field(reading,args.schema,n,key,args.values[i],"the node") {return false}
         if .Localized in n.flags {return doc_failed(reading,"flags: a node is Localized by its key; give key and leave Localized out")}
     }
+    for opt in ([?]struct{key:string,flag:Node_Flag}{
+        {"multiline",.Multiline},{"read_only",.Read_Only},{"selectable",.Selectable},
+    }) {
+        if raw,found:=tree_arg(args,opt.key);found {
+            on,ok:=doc_bool(raw)
+            if !ok {return doc_failed(reading,"%s must be true or false",opt.key)}
+            if opt.flag==.Selectable {
+                if n.kind!=.Text && n.kind!=.Rich_Text {return doc_failed(reading,"selectable needs Text or Rich_Text")}
+            } else if n.kind!=.Field {return doc_failed(reading,"%s needs Field",opt.key)}
+            if on {n.flags+={opt.flag}} else {n.flags-={opt.flag}}
+        }
+    }
     has_columns:=.Columns in n.layout_own
     doc_grid(reading,&n.layout,&n.layout_own,grid_text) or_return
     if is_instance && grid_text!={} {n.component_fields+={.Layout}}
@@ -1531,6 +1554,16 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
         if is_instance {n.component_fields+={.Style}}
     }
     if _,has_look:=tree_arg(args,"look");has_look && is_instance {n.component_fields+={.Style}}
+    if vector,found:=tree_arg(args,"vector");found {
+        if _,texture:=tree_arg(args,"image");texture || n.kind!=.Image || n.bind_image.length!=0 {
+            return doc_failed(reading,"vector needs an Image without image or bind_image")
+        }
+        if len(r.images)>=int(max(u16)) {return doc_failed(reading,"the .ui holds no more images")}
+        entry:Tree_Image
+        doc_path_read(args,r,&entry,vector) or_return
+        if _,err:=append(&r.images,entry);err!=nil {return doc_failed(reading,READING_MEMORY)}
+        n.image=u16(len(r.images))
+    }
     if image,found:=tree_arg(args,"image");found {
         if strings.trim_space(image)=="null" {
             n.image=0
@@ -1569,6 +1602,7 @@ doc_image_read :: proc(args:^Doc_Args,image:^Tree_Image,text:string) -> bool {
                 return doc_failed(args.reading,"image.texture: no project to read '%s' from",path)
             }
         }
+        if key=="vector" {return doc_failed(args.reading,"vector belongs on the Image node")}
         if !doc_field(args.reading,args.schema,image,key,values[i],"image") {return false}
     }
     return true
@@ -1755,4 +1789,37 @@ node_string_slot :: proc(n:^Tree_Node,key:string) -> ^Tree_String {
     names:=DOC_PARAM_FIELDS
     for field in Tree_Param_Field {if names[field]==key {return doc_param_slot(n,field)}}
     return nil
+}
+
+@(private)
+doc_path_read :: proc(args:^Doc_Args,r:^Doc_Buffers,image:^Tree_Image,text:string) -> bool {
+    reading:=args.reading
+    keys,values:=tree_object(reading,text,"vector") or_return
+    v:=&image.vector
+    v.view={24,24}
+    has_fill:=false
+    for key,i in keys {
+        value:=values[i]
+        switch key {
+        case "path":
+            s,ok:=doc_string(reading,value)
+            if !ok || s=="" {return doc_failed(reading,"vector.path needs a path string")}
+            v.path=tree_string_add(&r.text,s)
+        case "view":
+            items:=doc_items(reading,value,key) or_return
+            if len(items)!=2 && len(items)!=4 {return doc_failed(reading,"vector.view needs [w,h] or [x,y,w,h]")}
+            for item,j in items {
+                n,ok:=doc_number(item)
+                if !ok {return doc_failed(reading,"vector.view needs numbers")}
+                if j<len(items)-2 {v.origin[j]=n} else {v.view[j+2-len(items)]=n}
+            }
+        case "stroke","fill":
+            if key=="fill" {has_fill=true}
+            doc_field(reading,args.schema,v,key,value,"vector") or_return
+        case: return doc_failed(reading,"unknown vector property '%s'",key)
+        }
+    }
+    if !has_fill {v.fill=v.stroke==0}
+    if v.path.length==0 || !uf.vector_valid(v^,len(r.text)) {return doc_failed(reading,"invalid vector path, view, fill or stroke")}
+    return true
 }

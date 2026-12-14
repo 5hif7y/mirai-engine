@@ -113,7 +113,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   deeper than its stack holds is not applied and is counted (`dropped_nesting`, `dropped_clips`),
   and its end takes nothing off. An end without its begin does nothing, and `frame_end` closes what
   a frame left open and counts it in `layout_errors`.
-- **Editable text is US-keyboard ASCII**, one line, without shaping or IME. Displayed text is UTF-8
+- **Editable text is US-keyboard ASCII** with line breaks and no IME. Displayed text is UTF-8
   within the glyphs of `FONT_RANGES` (Latin, Greek, Cyrillic and `FONT_EXTRA`); a glyph a font
   lacks comes from `FONT_REGULAR`, and the rest is shown as `?`. GPOS kerning moves the pen;
   nothing substitutes glyphs. No CJK line breaking or shaping.

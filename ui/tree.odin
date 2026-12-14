@@ -29,6 +29,8 @@ Node_Flag :: enum u8 {
     Multiline,   // a Field: its text keeps line breaks and wraps
     Password,    // a Field: shows a mark for each character
     Slot,        // a template: what its instance holds goes in this node, the last of the template
+    Read_Only,
+    Selectable,
 }
 Node_Flags :: bit_set[Node_Flag;u16]
 
@@ -84,6 +86,7 @@ Image_Fit :: enum u8 {
     Center,  // at its own size, centered
 }
 Node_Image :: struct {
+    vector:^Vector,
     name:u64,      // name_hash of what <img=name> of a Rich_Text names
     quad:Quad,
     border,border_uv:[4]f32,
@@ -146,6 +149,7 @@ Widget_Tree :: struct {
     variants:[]Style_Variant,variant_count:int, // by style and, within one, in the order style_resolve applies them
     style_rules:[]Style_Rules, // of each style: its rules in variants
     images:[]Node_Image,image_count:int,
+    vectors:[]Vector,
     anim_sets:[]Anim_Set,anim_set_count:int,
     strings:[]u8,string_length:int,
     anims:Anim_Library,
@@ -190,6 +194,8 @@ tree_init :: proc(tree:^Widget_Tree,desc:Widget_Tree_Desc={}) -> bool {
 }
 tree_destroy :: proc(tree:^Widget_Tree) {
     a:=tree.allocator
+    for &v in tree.vectors {vector_free(&v)}
+    delete(tree.vectors,a)
     delete(tree.locals);delete(tree.sets);delete(tree.grid_sizes);delete(tree.responsive)
     delete(tree.nodes,a);delete(tree.styles,a);delete(tree.variants,a);delete(tree.images,a);delete(tree.anim_sets,a);delete(tree.strings,a);delete(tree.grid_tracks,a)
     delete(tree.anim_names,a);delete(tree.programs,a);delete(tree.style_rules,a)
@@ -558,7 +564,8 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         }
         value_path:=name(tree,&node,.Value)
         b.field=node.kind==.Field
-        b.control=node.kind in Node_Kinds{.Field,.Button,.Checkbox,.Number,.Slider,.Selector,.Radio,.Dropdown}
+        b.control=node.kind in Node_Kinds{.Split_Pane,.Color_Picker,.Button,.Checkbox,.Number,.Slider,.Selector,.Radio,.Dropdown} ||
+                  b.field && .Read_Only not_in node.flags
         want:=bind_kind(.Value,node.kind)
         if node.kind==.Progress || node.kind==.List || node.kind==.Popup || node.kind==.Switcher {
             b.value,o[.Value]=expr_bind(instance,scope,value_path,want)
@@ -692,12 +699,14 @@ Tree_Event_Kind :: enum u8 {
 Tree_Event :: struct {
     drop_mode:Drop_Mode,
     from_node:i32,
+    rgba:[4]f32, // Color_Picker event, display RGB and straight alpha
     previous:f64,
     assignment:u32, // one-based index of a Button set destination
     name:u64,  // name_hash of the node
     node:i32,
     kind:Tree_Event_Kind,
     on:bool,   // Changed: what a checkbox holds now
+    long_text:bool, // Field commit reads the full value from the instance when text holds a prefix
     item:i32,  // the element of the List the node is in; -1: in none
     value:f64, // Changed: the number written, or the index of the option chosen (of one written Label=Value: its value)
     from:u64,  // Dropped and Drop_Refused: the name of the node dragged; Finished: of the animation
@@ -1130,7 +1139,7 @@ tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,sl
     // What wraps the focus, holds a float or takes a drop keeps its rectangle, and so does a Radial.
     // Where the keys and the gamepad navigate, a Drop is a stop of the focus that the pointer goes through.
     stop:=.Drop in node.flags && ctx.navigation && !b.desc.passive
-    box.track=(node.queried || measure || b.desc.track || node.kind==.Radial || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
+    box.track=(node.queried || measure || b.desc.track || node.kind==.Radial || node.kind==.Split_Pane || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
     if disabled {disabled_begin(ctx)}
     if .Draggable in node.flags {tree_drag_source(ctx,b,node,index,node_id,item)} else if stop {interact(ctx,node_id,{.Focusable,.Passive})}
     around:=b.drop
@@ -1207,6 +1216,8 @@ tree_build_box :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int
         box_begin(ctx,{layout=inner})
     }
     #partial switch node.kind {
+    case .Split_Pane:
+        tree_split(ctx,b,node,index,next,slot,node_id,values,copy,item,bar)
     case .Switcher:
         tree_pages(ctx,b,index,slot,values,copy,item)
     case .List:

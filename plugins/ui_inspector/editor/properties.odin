@@ -190,11 +190,17 @@ properties :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,width:f32) {
                 }
             } else {field(&p,"text","Text")}
             field(&p,"key","Localized key")
+            if n.kind==.Field {
+                field(&p,"multiline","Multiline",typed=true)
+                field(&p,"read_only","Read only",typed=true)
+            }
+            if n.kind==.Text || n.kind==.Rich_Text {field(&p,"selectable","Selectable",typed=true)}
             if kind==.Prompt {field(&p,"action","Action")}
         }
     }
     if .Image in allowed {
         if group(&p,"Image") {
+            if n.kind==.Image {field(&p,"vector","Vector",typed=true)}
             texture:base.Asset_Id
             if n.image>0 && int(n.image)<=len(u.data.images) {texture=u.data.images[n.image-1].texture}
             if kit.property(ctx,"Texture") {
@@ -219,6 +225,7 @@ properties :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,width:f32) {
         if ui.node_kind_holds(kind) {
             field(&p,"justify","Justify",options=reflect.enum_field_names(ui.Justify))
             field(&p,"direction","Direction",options=reflect.enum_field_names(ui.Direction))
+            if n.kind==.Split_Pane {field(&p,"min_pane","Minimum pane",typed=true)}
             field(&p,"gap","Gap",typed=true)
             field(&p,"padding","Padding",typed=true,hint="8 or [L,T,R,B]")
             field(&p,"align_x","Align X",options=reflect.enum_field_names(ui.Align))

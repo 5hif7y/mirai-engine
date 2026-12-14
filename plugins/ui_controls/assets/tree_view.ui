@@ -1,0 +1,23 @@
+{
+  "id": "d06e9522cc6740a6a2a9391064a61636",
+  "params": {
+    "rows": "branches.bind_items", "row_key": "branches.bind_key",
+    "label": "title.bind_text", "expanded": "toggle.bind_value", "shown": "items.bind_visible"
+  },
+  "nodes": [
+    {"kind": "List", "name": "branches", "direction": "column", "width": "grow",
+     "height": 256, "clip": true, "bind_items": "@", "count": 256, "children": [
+       {"kind": "Box", "name": "Tree_View", "direction": "column", "width": "grow",
+        "children": [
+          {"kind": "Box", "width": "grow", "height": 28, "align_y": "center", "gap": 6,
+           "children": [
+             {"kind": "Checkbox", "name": "toggle", "width": 22, "height": 22,
+              "bind_value": "open"},
+             {"kind": "Text", "name": "title", "bind_text": "label"}
+           ]},
+          {"kind": "Box", "name": "items", "direction": "column", "width": "grow",
+           "padding": [24,0,0,0], "slot": true, "bind_visible": "open"}
+        ]}
+     ]}
+  ]
+}

@@ -120,7 +120,7 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
     }
     entries:=make([dynamic]Ui_Path_Entry,context.temp_allocator)
     if prefix=="" && widget.kind!=.Sources {append(&entries,Ui_Path_Entry{name="@",path="@",fits=type_fits(widget.info,kind),navigable=true})}
-    control:=binding=="Text" && k==.Field || binding=="Value" && k in bit_set[ui.Node_Kind]{.Button,.Checkbox,.Radio,.Slider,.Selector,.Dropdown,.Number}
+    control:=binding=="Text" && k==.Field && .Read_Only not_in r.nodes[row].flags || binding=="Value" && k in bit_set[ui.Node_Kind]{.Split_Pane,.Color_Picker,.Button,.Checkbox,.Radio,.Slider,.Selector,.Dropdown,.Number}
     if prefix=="" {
         for &s in r.states {
             t:=type_info_of(bool)
@@ -251,6 +251,10 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
     append(&props,Ui_Property{"name","string"},Ui_Property{"style","style name"},Ui_Property{"look","inline style"},Ui_Property{"events","animation map"})
     if .Text in allowed || selected==.Prompt {append(&props,Ui_Property{"text","string"},Ui_Property{"key","text key"})}
     if .Image in allowed {append(&props,Ui_Property{"image","asset or image object"})}
+    if selected==.Field {append(&props,Ui_Property{"multiline","bool"},Ui_Property{"read_only","bool"})}
+    if selected==.Text || selected==.Rich_Text {append(&props,Ui_Property{"selectable","bool"})}
+    if selected==.Image {append(&props,Ui_Property{"vector","path, view, stroke and fill"})}
+    if selected==.Split_Pane {append(&props,Ui_Property{"min_pane","number"})}
     if result.children {append(&props,Ui_Property{"children","node array"})}
     if selected==.Button {append(&props,Ui_Property{"set","map of writable paths to scalar values"})}
     fields:=runtime.type_info_base(type_info_of(ui.Tree_Node)).variant.(^runtime.Type_Info_Struct)

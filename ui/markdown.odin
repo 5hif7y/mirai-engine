@@ -89,6 +89,8 @@ Md :: struct {
     text_color:Color,
     lines:int,        // of a block of code, as its source has them
     texting:bool,     // the text of its paragraph or heading is begun
+    link:Text_Span,
+    link_widget:i32,
     bold,em:int,      // where the ** and the * that close the open ones are on their line; -1: none
     labels:[MARKDOWN_LABELS]u8,labels_used:int,
 }
@@ -378,7 +380,7 @@ md_inline :: proc(m:^Md,s:string) {
                 if close:=md_delimiter_close(s,i,1,c);close>=0 {md_emit(m,s[start:i]);m.em=close;i+=1;start=i;continue}
             }
             i+=n
-        case c=='[':
+        case c=='[' && m.link.size==0:
             if end:=md_link(m,s,i,start);end>0 {i,start=end,end;continue}
             i+=1
         case:
@@ -391,14 +393,19 @@ md_inline :: proc(m:^Md,s:string) {
 // What the words of the line are drawn with here: nothing of their own, or the bold face.
 @(private="file")
 md_span :: proc(m:^Md) -> Text_Span {
-    if m.bold<0 {return {}}
-    return {font=md_face(m,FONT_SEMIBOLD),size=m.size,color=m.text_color}
+    span:=m.link
+    if m.bold>=0 {
+        if span.size==0 {span.size,span.color=m.size,m.text_color}
+        span.font=md_face(m,FONT_SEMIBOLD)
+    }
+    if m.em>=0 {span.decoration+={.Italic}}
+    return span
 }
 
 // A run of text in the style the line has here.
 @(private="file")
 md_emit :: proc(m:^Md,run:string) {
-    text_span(m.ctx,run,md_span(m))
+    text_span_widget(m.ctx,run,md_span(m),m.link_widget)
 }
 
 // Inline code: a chip, which does not break at its spaces.
@@ -408,7 +415,7 @@ md_code :: proc(m:^Md,code:string) {
     if len(code)>=2 && code[0]==' ' && code[len(code)-1]==' ' && strings.trim_space(code)!="" {code=code[1:len(code)-1]}
     if code=="" {return}
     size:=max(m.size-1,1)
-    text_span(m.ctx,code,{font=md_face(m,FONT_MONO),size=size,color=tone(m.ctx,"text"),back=tone(m.ctx,"chip_on"),radius=metric(m.ctx,"radius_control"),pad=2*MARKDOWN_CHIP_PAD,height=min(math.floor(size*TEXT_LINE)+2,m.line)})
+    text_span_widget(m.ctx,code,{font=md_face(m,FONT_MONO),size=size,color=m.link.color if m.link.size>0 else tone(m.ctx,"text"),back=tone(m.ctx,"chip_on"),radius=metric(m.ctx,"radius_control"),pad=2*MARKDOWN_CHIP_PAD,height=min(math.floor(size*TEXT_LINE)+2,m.line)},m.link_widget)
 }
 
 // [text](target) at i, after the text from start; returns where it ends, or 0.
@@ -458,9 +465,16 @@ md_link :: proc(m:^Md,s:string,i,start:int) -> int {
     if color=={} {color=tone(ctx,"accent")}
     span:=Text_Span{font=md_face(m,FONT_SEMIBOLD) if m.bold>=0 else m.font,size=m.size,color=color,radius=metric(ctx,"radius_control")}
     if lit {span.back=tone(ctx,"chip_on")}
-    if widget==0 {
-        text_span(ctx,shown,span)
-    } else if text_link(ctx,widget,shown,span).clicked {m.clicked=target}
+    if widget!=0 && ctx.text_open.open && !ctx.text_open.measure {
+        if interact(ctx,widget).clicked {m.clicked=target}
+        m.link_widget=text_widget(ctx,widget)
+    }
+    bold,em:=m.bold,m.em
+    if em>=0 {span.decoration+={.Italic}}
+    m.link=span
+    if link.label!="" {md_emit(m,shown)} else {md_inline(m,shown)}
+    m.bold,m.em=bold,em
+    m.link,m.link_widget={},0
     return end+1
 }
 

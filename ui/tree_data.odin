@@ -144,6 +144,7 @@ Tree_Font :: struct {
     font:base.Asset_Id, // a .font
 }
 Tree_Image :: struct {
+    vector:uf.Vector_Path,
     name:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // what <img=name> of a Rich_Text shows
     texture:base.Asset_Id,
     uv:Rect, // the part of the texture shown; all zero: the whole
@@ -459,6 +460,14 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
         if !tree_rule_add(tree,{style=rule.style,variant=style_variant(serial.text_field(rule.variant[:])),states=rule.states,patch=patch}) {return false}
     }
     tree_rules_order(tree)
+    vectors:=0
+    for &image in data.images {if image.vector.path.length>0 {vectors+=1}}
+    if vectors>0 {
+        allocated,err:=make([]Vector,vectors,tree.allocator)
+        if err!=nil {return false}
+        tree.vectors=allocated
+    }
+    at_vector:=0
     for &image,i in data.images {
         if image.mode>max(Image_Mode) || !tree_finite(image.uv.x,image.uv.y,image.uv.w,image.uv.h) || len(serial.text_field(image.name[:]))>=len(image.name) {return false}
         for side in 0..<4 {if !tree_finite(image.border[side],image.border_uv[side]) {return false}}
@@ -469,7 +478,13 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
             stored.size=resources.sizes[i]*{uv.w,uv.h}
         }
         if image.texture!={} {stored.quad={.Image,textures[i],image.uv if image.uv!={} else Rect{0,0,1,1}}}
-        _=tree_image(tree,stored) or_return
+        if image.vector.path.length>0 {
+            stored.vector=&tree.vectors[at_vector]
+            if image.texture!={} || !vector_parse(stored.vector,image.vector,data.text,tree.allocator) {return false}
+            stored.size=image.vector.view
+            at_vector+=1
+        }
+        if _,ok:=tree_image(tree,stored);!ok {return false}
     }
     lib:=&tree.anims
     for &a,i in data.anims {
@@ -534,11 +549,9 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
     }
     if _,err:=append(&tree.grid_sizes,..data.grid_sizes);err!=nil {return false}
     tree.grid_track_count=copy(tree.grid_tracks,data.grid_tracks)
-    // A List builds the one node it holds.
-    for node,i in data.nodes {
-        if node.kind!=.List {continue}
-        if i+1>=len(data.nodes) || data.nodes[i+1].parent!=i32(i) {return false}
-        for later in data.nodes[i+2:] {if later.parent==i32(i) {return false}}
+    for &node,i in data.nodes {
+        if !uf.child_count_valid(data.nodes,i) {return false}
+        if node.kind==.Split_Pane && (node.range.x<0 || node.layout.direction!=.Row && node.layout.direction!=.Column) {return false}
     }
     // tree_build opens no box deeper than TREE_DEPTH.
     for node in data.nodes {

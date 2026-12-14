@@ -32,7 +32,7 @@ import uf "mirai:std/ui_format"
 // that links both reads and writes the file: uitree.document and
 // uitree.view.
 
-UI_VERSION :: 21
+UI_VERSION :: 22
 
 UI_TABLE_STATES :: "states"
 UI_TABLE_SETS :: "sets"
@@ -74,6 +74,7 @@ UI_TABLE_TEXT :: "text"
 @(private="file") Ui_Component_Links :: struct {name:[64]u8 `mirai:"text"`,widget:base.Asset_Id}
 @(private="file") Ui_Override_Links :: struct {instance:u32,node:[64]u8 `mirai:"text"`,fields:u32,values:Ui_Node_Links}
 @(private="file") Ui_Font_Links :: struct {font:u8}
+@(private="file") Ui_Image_Links :: struct {vector:uf.Vector_Path,texture:base.Asset_Id}
 @(private="file") Ui_Font_Row :: struct {font:base.Asset_Id}
 @(private="file") Ui_Style_Links :: struct {text:Ui_Font_Links}
 @(private="file") Ui_Patch_Links :: struct {values:Ui_Style_Links}
@@ -129,9 +130,13 @@ ui_check :: proc(a:^Asset,types:^Types) -> bool {
     infos:=rows(a,types,UI_TABLE_STYLE_INFOS,Ui_Style_Info_Links) or_return
     font_rows:=rows(a,types,UI_TABLE_FONTS,Ui_Font_Row) or_return
     styles,images,fonts:=count(a,UI_TABLE_STYLES),count(a,UI_TABLE_IMAGES),len(font_rows)
+    image_rows:=rows(a,types,UI_TABLE_IMAGES,Ui_Image_Links) or_return
     grids:=rows(a,types,UI_TABLE_GRID_TRACKS,Ui_Range) or_return
     rules:=rows(a,types,UI_TABLE_RESPONSIVE,Ui_Responsive_Links) or_return
     text,sizes:=count(a,UI_TABLE_TEXT),count(a,UI_TABLE_GRID_SIZES)
+    for &image in image_rows {
+        if !uf.vector_valid(image.vector,text) || image.vector.path.length>0 && image.texture!={} {return false}
+    }
     fits :: proc(run:Ui_Range,limit:int) -> bool {return u64(run.first)+u64(run.count)<=u64(limit)}
     if len(grids)>int(max(u16)) {return false}
     for grid in grids {if grid.count==0 || !fits(grid,sizes) {return false}}
@@ -201,10 +206,8 @@ ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Link
         if source.parent>=0 {
             holder:=uf.Node_Kind(nodes[source.parent].kind)
             if !uf.node_kind_holds(holder) && holder!=.Component || int(source.parent+subtree[source.parent])+1!=at {return false}
-            // A List holds one node: the first after it.
-            if holder==.List && int(source.parent)+1!=at {return false}
         }
-        if kind==.List && (at+1>=len(nodes) || int(nodes[at+1].parent)!=at) {return false}
+        if !uf.child_count_valid(nodes,at) {return false}
         for ancestor:=source.parent;ancestor>=0;ancestor=nodes[ancestor].parent {subtree[ancestor]+=1}
         depth:=depths[source.parent]+1 if source.parent>=0 else 0
         if depth>=uf.TREE_DEPTH || source.component_fields&uf.NODE_FIELDS_UNKNOWN!=0 {return false}

@@ -98,10 +98,15 @@ api_ui_capture :: proc(s:^editor.Session,call:^api.Call) {
         image=gui.image_quad(r,scene_texture)
     }
     variant:=ui.style_variant(serial.text_field(p.variant[:]))
-    // The first frame asks the font for its glyphs; the last one draws them.
+    // This offscreen loop runs without host polling. Honor requests for new
+    // faces between frames, before the context borrows the atlas again.
     frames:=max(int(p.seconds/UI_CAPTURE_DT+0.5),2)
     frame:ui.Frame
-    for _ in 0..<frames {
+    for i in 0..<frames {
+        if i>0 && !ui.font_faces_add(&app.ui_font) {
+            api.call_fail(call,api.SERVER_ERROR,"out of memory loading UI font faces")
+            return
+        }
         ui.frame_begin(ctx,{size=size,scale=1,dt=UI_CAPTURE_DT,pointer_absent=true})
         ctx.game=preview_game(u,app,settings,&stage)
         preview.samples.locale={ctx.game.texts,ctx.game.language}

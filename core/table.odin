@@ -483,12 +483,23 @@ table_append :: proc(t:^Table($T),e:Entity,value:T) -> bool {
 // World copied, or rolled back, keeps it.
 added :: #force_inline proc "contextless" (t:^Table($T,$A),row:int) -> bool {return t.stamps[row]&1==1}
 
+// Like get, including the last add or remove of this function. The copy
+// survives further adds, even when they move the pending values.
+peek :: proc "contextless" (t:^Table($T,$A),e:Entity) -> (value:T,ok:bool) {
+    if t==nil {return}
+    if p,pending:=pending_value(raw(t),type_info_of(T),e);pending {
+        if p==nil {return}
+        return (cast(^T)p)^,true
+    }
+    return get(t,e)
+}
+
 // The value the entity will have at the end of the function, to write: the
 // one the last add of this function waits to give it (valid until the next
 // add to the table), or else its row on. nil without either, or when a remove
 // follows the add.
 staged :: proc(t:^Table($T),e:Entity) -> ^T {
-    if value:=cast(^T)raw_added(raw(t),type_info_of(T),e);value!=nil {return value}
+    if value,pending:=pending_value(raw(t),type_info_of(T),e);pending {return cast(^T)value}
     return edit(t,e)
 }
 
@@ -1388,18 +1399,25 @@ raw_remove :: proc(t:^Raw_Table,e:Entity) {pending_push(t,Pending{e,PENDING_REMO
 // The value the last add of the function waits to give an entity; nil without
 // one, or when a remove follows it. Valid until the next add to the table.
 raw_added :: proc "contextless" (t:^Raw_Table,type:^runtime.Type_Info,e:Entity) -> rawptr {
+    value,_:=pending_value(t,type,e)
+    return value
+}
+
+// A queued remove shadows even a settled row. Only an untouched row falls through.
+@(private)
+pending_value :: proc "contextless" (t:^Raw_Table,type:^runtime.Type_Info,e:Entity) -> (rawptr,bool) {
     #reverse for p in t.pending {
         if p.entity!=e || p.value==PENDING_OFF || p.value==PENDING_ON {continue}
-        if p.value==PENDING_REMOVE {return nil}
-        return type.size==0?rawptr(t):rawptr(uintptr(t.added.data)+uintptr(int(p.value)*type.size))
+        if p.value==PENDING_REMOVE {return nil,true}
+        return type.size==0?rawptr(t):rawptr(uintptr(t.added.data)+uintptr(int(p.value)*type.size)),true
     }
-    return nil
+    return nil,false
 }
 
 // The value an entity will have at the end of the function, to write: the one
 // an add waits to give it, or else its row, on or off. nil without either.
 raw_staged :: proc "contextless" (t:^Raw_Table,type:^runtime.Type_Info,e:Entity) -> rawptr {
-    if value:=raw_added(t,type,e);value!=nil {return value}
+    if value,pending:=pending_value(t,type,e);pending {return value}
     return raw_edit(t,type,e)
 }
 

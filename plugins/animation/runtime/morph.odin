@@ -86,8 +86,9 @@ Morph_Curves :: struct {asset:base.Asset_Id,generation:u32,count:int,found:bool}
 Morph_Playback :: struct {
     states:[dynamic]Morph_Playing,
     rows:[dynamic]i32, // 1 + the state of each entity index; 0: none
-    inputs:[3]u64,     // what the states were found with
-    frame,restore:u64,
+    inputs:[3]u64 `mirai:"transient"`, // table and asset stamps used for discovery
+    frame:u64,
+    restore:u64 `mirai:"transient"`,
 }
 
 morph_playback_copy :: proc(dst,src:^Morph_Playback) -> bool {

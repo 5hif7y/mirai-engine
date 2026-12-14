@@ -197,11 +197,11 @@ Navigation :: struct {
     classes:[NAV_CLASS_CAPACITY]Class_Mesh,
     count:int,
     settings:Navigation_Settings, // those the meshes were made with
-    uid:u64,                      // of this copy, for the builds that write to it; 0 until a build looks
+    uid:u64 `mirai:"transient"`, // of this copy, for the builds that write to it
     revision:u64,                 // any tile or link of any class changed
     made:u32,                     // times its meshes were made anew: a search begun in those before reads nothing of these
-    kept:[3]u64,                  // of a copy: the uid and the revision of the Navigation its meshes were built in, and its own revision when it took them (meshes_of)
-    cursor:phys.Static_Cursor,    // how far the builds that last looked at it read the changes of the static collision: a copy goes on from there (static_resume)
+    kept:[3]u64 `mirai:"transient"`, // source uid and revision, then local revision (meshes_of)
+    cursor:phys.Static_Cursor `mirai:"transient"`, // static collision changes (static_resume)
     stats:Build_Stats,
     ready:bool,
 }
@@ -213,21 +213,21 @@ Class_Mesh :: struct {
     config:ai.Nav_Build_Config,
     volume:ai.Nav_Volume,                // of a class of the air or the water, instead of the mesh
     volume_config:ai.Nav_Volume_Config,
-    ready_keys,loading_keys:[]u64,
+    ready_keys,loading_keys:[]u64 `mirai:"transient"`, // rebuilt from marks on copy
     marks:base.Hash_Map(Tile_Mark),      // by tile or zone coordinate; changed through mark_set
     pending:int,                         // tiles that wait for a build or build: searches that find no surface wait for them
     instant_ready:int,                  // queued gates that can use a cached field
     ready:int,                           // marked tiles that can start a build
     loading:int,                         // marked tiles that wait for their collision to load
     linking:int,                         // tiles whose generated links wait to be made again
-    marked:u32,                          // counts the changes of which marks are ready, wanted or instant
+    marked:u32 `mirai:"transient"`, // revision of the local build queues
     coarse:ai.Nav_Coarse,                // of a class of the surface: how the sections join, by their portals
 }
 
 // What a tile of a class was built from and whether it waits for a build.
 Tile_Mark :: struct {
     hash:u64,   // of the input of the tile it has; 0: none built
-    queue_slot:u32,
+    queue_slot:u32 `mirai:"transient"`,
     instant:bool,
     stamp:u32,  // counts the times it was marked; a build started before the last one is thrown away
     dirty:bool,
@@ -236,7 +236,7 @@ Tile_Mark :: struct {
     unloaded:bool, // dirty, it waits for the collision it reads to load: it keeps what it has
     collision:bool, // dirty, the collision under it may have changed, not only its areas and obstacles: its build reads it again
     wanted:bool,    // dirty, an agent waits for it to find its way: it builds before the others
-    loaded:u64,     // the look (Unloaded.revision with the uid of the copy) that last found its collision loaded; 0: none
+    loaded:u64 `mirai:"transient"`, // last loaded check, includes the uid of this copy
 }
 
 // Where the collision is not loaded this tick: what the ground names

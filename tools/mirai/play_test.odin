@@ -9,7 +9,7 @@ import "core:testing"
 import "mirai:editor/api"
 import "mirai:project"
 
-PLAY_TEST_USAGE :: "play test [project] [scenario...] [--timeout S] [--release] [--store folder]"
+PLAY_TEST_USAGE :: "play test [project] [scenario...] [--rollback] [--timeout S] [--release] [--store folder]"
 
 // The folder and extension of the scenarios of a project, as the editor reads
 // them (editor/api_play_scenario.odin).
@@ -30,9 +30,14 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     if timeout_problem!="" {fmt.eprintfln("mirai play test: %s",timeout_problem);return 2}
     folder:="."
     names:=make([dynamic]string,context.temp_allocator)
-    for arg,i in remaining {
+    rollback,first:=false,true
+    for arg in remaining {
+        if arg=="--rollback" {rollback=true;continue}
         if !positional(arg) {return argument_unknown("play test",arg)}
-        if i==0 && os.is_file(project.path(arg,project.PROJECT_FILE,allocator=context.temp_allocator)) {folder=arg;continue}
+        if first {
+            first=false
+            if os.is_file(project.path(arg,project.PROJECT_FILE,allocator=context.temp_allocator)) {folder=arg;continue}
+        }
         append(&names,arg)
     }
     if !os.is_file(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator)) {
@@ -48,11 +53,11 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     defer if !reused {session_close(folder,file,true)}
 
     Step :: struct {method,name:string,passed:bool,tick:u64,result:json.Value,error:string}
-    Report :: struct {path:string,passed:bool,failure:string,tick:u64,steps:int,ran:[]Step}
+    Report :: struct {path:string,passed:bool,failure:string,tick,rollback_ticks:u64,steps:int,ran:[]Step}
     Result :: struct {scenarios:[]Report}
     failed:=0
     for path in files {
-        params,_:=json.marshal(struct{path:string}{path},allocator=context.temp_allocator)
+        params,_:=json.marshal(struct{path:string,rollback:bool}{path,rollback},allocator=context.temp_allocator)
         response,err,called:=api.rpc_call(file.port,"play.scenario.run",string(params),1,timeout.rpc_ms,context.allocator)
         if !called {
             fmt.eprintfln("mirai play test: %s: %s",path,api.error_text(err,context.temp_allocator))
@@ -65,7 +70,8 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
         }
         report:=result.scenarios[0]
         if report.passed {
-            fmt.printfln("PASS %s (%d steps, tick %d)",report.path,report.steps,report.tick)
+            detail:=rollback?fmt.tprintf(", %d rollback ticks",report.rollback_ticks):""
+            fmt.printfln("PASS %s (%d steps, tick %d%s)",report.path,report.steps,report.tick,detail)
             continue
         }
         failed+=1

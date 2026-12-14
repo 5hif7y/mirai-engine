@@ -61,7 +61,7 @@ TERRAIN_SETTINGS_DEFAULT :: Terrain_Settings{sources=16,chunks=4096,samples=8*10
 Terrain_Data :: struct {
     entries:[dynamic]Data_Source,
     settings:Terrain_Settings,
-    epoch:u32,
+    epoch:u32 `mirai:"transient"`,
     ready:bool,
     samples:u32,
     registry:u64, // the revision of the registry of the assets when the stamps were last compared
@@ -71,14 +71,14 @@ Terrain_Data :: struct {
     // swapped; what changes or frees the sources waits for them first. Behind
     // pointers, as loads: what a job writes is not read with the storage
     // until work_take takes it.
-    work:[]^Work_Slot,
+    work:[]^Work_Slot `mirai:"transient"`,
     jobs:^jobs.Job_System, // that runs them; nil: each runs where it is made
     loads:[dynamic]^Source_Load, // the sources read in jobs, until they join entries
     unread:[dynamic]base.Asset_Id, // sources a load could not read: none waits for them until the registry changes
     // The resident that builds for these sources, which a copy names too, and
     // its serial then: the World of a copy shows what it built (resident_sync).
     link:^Resident_Link,
-    link_serial:u64,
+    link_serial:u64 `mirai:"transient"`,
     // Where the call of terrain_update that runs counts what it waits for and
     // takes, and of it the calls of its phase; nil outside it.
     counts:^Terrain_Resident_Stats,

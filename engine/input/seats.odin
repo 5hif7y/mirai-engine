@@ -169,7 +169,7 @@ Seats :: struct {
     keyboard:int,         // the slot that had them last tick, plus one; 0: none
     awaiting_view:bool,
     blocks:[BLOCK_CAPACITY]Block,
-    drivers:core.Entity_Map(core.Entity),
+    drivers:core.Entity_Map(core.Entity) `mirai:"transient"`, // rebuilt from Seat.body
     riders:core.Entity_Map(Rider), // the seat of each rider of a Mount (mounts.odin)
     seen:core.Seen,
 }

@@ -91,6 +91,7 @@ Run :: struct {
     ui:ui.Input,                // what the steps give the UI of the game; the size and the scale are those of the window
     frame_dt:f64,               // >0: the step asked for is a frame that lasts this long, as a recording advances it
     history:^Run_History,       // its past, once it kept a copy
+    rollback:^host.Rollback_Check, // present only while a scenario checks fixed ticks
     history_off:bool,           // it keeps none: its ring could not be made
     document:u64,               // edits_scene_state of the document it copied
     quit_asked:bool,            // the game asked to quit since what holds it last looked
@@ -830,10 +831,10 @@ game_tick :: proc(s:^Session,r:^Run,phases:core.Phases) {
         // A frame of a recording: what the window does reaches no game.
         blocked:=app.game_input_blocked
         app.game_input_blocked=true
-        host.app_game_frame(app,r.world,phases,dt=r.frame_dt,record=&record)
+        host.app_game_frame(app,r.world,phases,dt=r.frame_dt,record=&record,rollback=r.rollback)
         app.game_input_blocked=blocked
         r.frame_dt=0
-    } else {host.app_game_frame(app,r.world,phases,step=true,record=&record)}
+    } else {host.app_game_frame(app,r.world,phases,step=true,record=&record,rollback=r.rollback)}
     app.ui_input=window
     ui.input_next_frame(&r.ui)
     app.has_script_input,app.script_input,app.script_frame_input=false,{},{}

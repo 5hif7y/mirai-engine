@@ -26,6 +26,39 @@ ticks_test_fixed :: proc(data,shared,editor,app:rawptr) {
     if .Space in w.input.keys_pressed {w.presses+=1}
 }
 
+@(test)
+rollback_compares_each_fixed_tick_and_keeps_the_first_divergence :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect(t,error==.None && p!=nil) {return}
+    defer platform.destroy(p)
+    w:Ticks_Test_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    info:=test_world_info(&w)
+    info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
+        w:=cast(^Ticks_Test_World)data
+        clock:=core.world_storage_of(app_world_ref(cast(^App)app,data),core.Clock)
+        clock.scale+=.Space in w.input.keys_pressed?2:1
+        if w.time.resimulating && w.time.tick==2 {clock.scale+=1}
+    }
+    app:=App{info=info,allocator=context.allocator,platform=p,tick_dt=1.0/60,max_ticks=4}
+    defer delete(app.worlds)
+    defer app_world_scratch_free(&app)
+    check:Rollback_Check
+    if !testing.expect(t,rollback_check_init(&app,&check)) {return}
+    defer rollback_check_destroy(&app,&check)
+    platform.input_inject(p,platform.Key_Event{key=.Space,down=true})
+    platform.frame_begin(p)
+    app_game_frame(&app,&w,dt=4*f64(app.tick_dt),rollback=&check)
+    testing.expect(t,check.failed && check.expected!=check.actual)
+    testing.expect_value(t,check.difference,"Clock")
+    testing.expect_value(t,check.checked,u64(3))
+    testing.expect_value(t,check.tick,u64(3))
+    testing.expect_value(t,w.time.tick,u64(4))
+    testing.expect_value(t,w.clock.scale,f32(7))
+    testing.expect(t,!w.time.resimulating)
+}
+
 @(private="file")
 ticks_test_frame :: proc(app:^App,w:^Ticks_Test_World,dt:=f64(-1),step:=false,record:^Frame_Record=nil,replay:^Frame_Record=nil) -> int {
     before:=w.ticks

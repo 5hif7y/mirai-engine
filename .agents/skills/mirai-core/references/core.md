@@ -65,7 +65,9 @@ sections.
   (`value_copy`, `value_equal`, `value_hash`, `value_free`) handles it with no case of its own.
 - **Pending structural ops:** `add` (add/replace), `remove`, `disable`, `enable` queue in
   `pending` until `table_settle`, which discards dead entities and reserves all adds up front
-  (OOM applies none). `staged`/`staged_has` see pending adds in the same step.
+  (OOM applies none). `peek(t,e)` reads a copy including the last pending add or remove, on
+  either access. `staged` writes it (an added row is valid only until the next add). A pending
+  remove hides the old row from both. `staged_has` also follows queued enable and disable.
 - **Monotonic stamps & base tables:** `version` and `layout` only grow across `table_copy`/
   `table_swap` (unused edit rollbacks never reuse a published stamp). `disable` on a `base`
   table triggers `core.fail`.
@@ -273,10 +275,11 @@ _ = core.place(placer, e, {0, 2, 0}, teleport = true, at_rest = true)
 
 ### Propagation
 
-`transforms_propagate` (`fixed` and `late`, stage `end`) composes dirty `Transform`s,
+`transforms_after_simulate` opens `react` in `fixed`, before readers of `World_Transform`.
+`transforms_propagate` closes `fixed` and `late` in `end`. Both compose dirty `Transform`s,
 `Hierarchy.moved` (`core.Log`), and children of lost `Transform`s top-down via `std/math` TRS.
-Full walk runs only on unseen world/log overflow. `Jumps` transforms `previous` across the
-subtree so interpolation starts on the arrival side.
+A full walk runs on unseen world/log overflow. Only the first fixed pass advances `previous`.
+At tick end `Jumps` transforms it across the subtree so interpolation starts on the arrival side.
 
 ## World reflection
 
@@ -302,6 +305,10 @@ bumping revisions):
   Storage revisions (`core.Stamp(S)`) bump on `^S`, `world_storage*`, `Hierarchy` settle, copy/
   swap/clear. `MIRAI_CHECK_WRITES` fails on unbumped storage mutation (e.g. writing via `Ref`).
 - `by_world` values use `world_attach`/`world_detach` and `host.app_world_storage`.
+- `world_state_hash(data,info)` compares settled ticks of one world layout. It includes entity
+  generations, free order, enabled and disabled rows, added parity and copied storage contents.
+  Copy-local stamps and cursors, host data, addresses and `mirai:"transient"` fields stay out.
+  The physics solver supplies its digest in `Simulation_Hash` when `Sync_Check` is on.
 
 ## Joining one world into another
 

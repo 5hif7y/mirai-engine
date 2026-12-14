@@ -101,9 +101,10 @@ needed, calls `play.record`, prints result + validation, and exits 1 on validati
 
 ## `mirai play test`
 
-`mirai play test [project] [scenario...]` runs `play.scenario.run` for named
+`mirai play test [project] [scenario...] [--rollback]` runs `play.scenario.run` for named
 [scenarios](../../../../docs/game/testing/scenario.md) or all `tests/scenarios` (auto-building
-editor if code changed). Exit: 0 pass, 1 fail, 2 cannot run.
+editor if code changed). `--rollback` requests per-tick snapshot and replay verification in
+standalone play (`rollback:true`). Exit codes are 0 for pass, 1 for failure and 2 if unable to run.
 
 ## `mirai ui` and `mirai scene`
 

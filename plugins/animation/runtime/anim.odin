@@ -266,7 +266,7 @@ Playing :: struct {
     body_motion:Body_Motion,   // the part of motion its actions give its body
     bindings:[dynamic]Binding,
     tracks:u32,                // in Playback.track_maps + 1: the binding each track of its content moves; 0: bound to no content
-    bound,hierarchy_stamp:u64,
+    bound,hierarchy_stamp:u64 `mirai:"transient"`,
     seen:u64,
     using owned_topology:Pose_Topology,
     shared_topology:^Skeleton_Topology,
@@ -321,16 +321,17 @@ Playback :: struct {
     rigs_registry:u64, // revision of the mesh and skeleton dependencies
     hierarchy_seen:[3]core.Seen, // the parents, names and targets the bones of the rigs were bound with
     hierarchy_shapes:[2]core.Shape, // and the rows of the transforms and the animations
-    hierarchy_stamp:u64, // moves when any of them does
+    hierarchy_stamp:u64 `mirai:"transient"`, // moves when any of them does
     track_maps:[dynamic]Track_Map,
     prepared:bool,
     previewed:bool,                // its last tick did not play: what it played was the editor's preview
     bones_peak:int,                // bindings of the largest state bound: the room of each scratch of work.jobs
-    frame,binding_revision:u64,
-    restore:u64, // local to this copy; presentation caches cannot reuse tick stamps after a restore
+    frame:u64,
+    binding_revision:u64 `mirai:"transient"`,
+    restore:u64 `mirai:"transient"`, // local to this copy, invalidates presentation caches
     stats:Stats,
-    work:Playback_Work,
-    searches:[dynamic]Match_Searched, // by state: its last search of matching, for inspection only
+    work:Playback_Work `mirai:"transient"`,
+    searches:[dynamic]Match_Searched `mirai:"transient"`, // last search, for inspection only
 }
 
 // What a tick of Playback works in and keeps nothing of between ticks.

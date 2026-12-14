@@ -6,6 +6,7 @@ import "core:slice"
 import "core:strings"
 import "mirai:core"
 import "mirai:editor/api"
+import "mirai:host"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -35,6 +36,7 @@ API_SCENARIO_TEXT :: 512
 
 Api_Play_Scenario_Params :: struct {
     path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=A scenario file or a folder of them (its .mirai files) absolute or under the project; empty: tests/scenarios"`,
+    rollback:bool `mirai:"optional,label=Restore and replay each standalone fixed tick and fail on the first different World state"`,
 }
 
 // What play.scenario.run writes.
@@ -52,6 +54,7 @@ Api_Scenario_Report :: struct {
     passed:bool,
     failure:string `mirai:"label=What failed first and why; empty when it passed"`,
     tick:u64 `mirai:"label=The tick of the game when it stopped"`,
+    rollback_ticks:u64 `mirai:"optional,label=Fixed ticks compared with a rollback replay"`,
 }
 Api_Scenario_Step :: struct {
     name:string `mirai:"optional,label=The name the file gives it"`,
@@ -171,7 +174,7 @@ api_play_scenario_run :: proc(s:^Session,call:^api.Call) {
     result:=api.call_result(call,Api_Play_Scenario_Result)
     result.scenarios=make([]Api_Scenario_Report,len(files),call.allocator)
     for file,i in files {
-        result.scenarios[i]=api_scenario_play(s,call,file)
+        result.scenarios[i]=api_scenario_play(s,call,file,params.rollback)
         if !result.scenarios[i].passed {result.failed+=1}
     }
     result.passed,result.total=result.failed==0,len(files)
@@ -179,7 +182,7 @@ api_play_scenario_run :: proc(s:^Session,call:^api.Call) {
 
 // Plays one scenario file; its report.
 @(private)
-api_scenario_play :: proc(s:^Session,call:^api.Call,file:string) -> (report:Api_Scenario_Report) {
+api_scenario_play :: proc(s:^Session,call:^api.Call,file:string,rollback:bool) -> (report:Api_Scenario_Report) {
     server:=call.server
     report.path=file
     if root:=s.project_root;root!="" && strings.has_prefix(file,root) && len(file)>len(root) && file[len(root)]=='/' {report.path=file[len(root)+1:]}
@@ -194,7 +197,12 @@ api_scenario_play :: proc(s:^Session,call:^api.Call,file:string) -> (report:Api_
         if sc,report.failure=scenario_parse(string(text),call.allocator);report.failure=="" {report.failure=api_scenario_check(server,&sc,call.allocator)}
     }
     report.scene,report.steps=sc.scene,len(sc.steps)
-    if report.failure=="" {report.ran,report.failure,report.tick=api_scenario_steps(s,call,&sc)}
+    if report.failure=="" {
+        check:host.Rollback_Check
+        report.ran,report.failure,report.tick=api_scenario_steps(s,call,&sc,rollback?&check:nil)
+        report.rollback_ticks=check.checked
+        if check.snapshot!=nil {host.rollback_check_destroy(s.app,&check)}
+    }
     report.passed=report.failure==""
     return
 }
@@ -238,7 +246,7 @@ scenario_step_held :: proc(params,answer:string) -> (held:bool,why:string) {
 // Plays the scene of a scenario and its steps, writing a report per step to
 // out, and stops the game; the first failure, in buffer, and the last tick.
 @(private)
-api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario) -> (ran:[]Api_Scenario_Step,failure:string,tick:u64) {
+api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Rollback_Check) -> (ran:[]Api_Scenario_Step,failure:string,tick:u64) {
     server:=call.server
     owner:=ai_task_of_call(s,call)
     answer_buffer:[4096]u8
@@ -261,6 +269,15 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario) -> (ran:[]Api
     _,error,ok:=api_scenario_call(server,"play.start",string(sc.start),answer_buffer[:])
     if !ok {return nil,fail(call,"play.start: %s",error.message),0}
     defer api_scenario_call(server,"play.stop","{}",answer_buffer[:])
+    if check!=nil {
+        r,_:=api_play_run(s,call)
+        if r==nil {return nil,"Rollback needs a local game",0}
+        net:=core.world_storage_read_of(core.world_read(run_ref(s,r)),core.Network)
+        if net.ptr!=nil && net.role!=.Standalone {return nil,"Rollback needs a standalone game",0}
+        if !host.rollback_check_init(s.app,check) {return nil,"No memory for a rollback snapshot",0}
+        r.rollback=check
+    }
+    defer if r:=run_find(s,owner);r!=nil {r.rollback=nil}
     // Each step rewinds the scratch it used, and the frames it runs free the
     // temporary memory: what it leaves is kept after the rewind.
     steps:=make([dynamic]Api_Scenario_Step,call.allocator)
@@ -283,6 +300,13 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario) -> (ran:[]Api
         } else if held {
             held,why=false,"the game stopped"
         }
+        if check!=nil && check.failed {
+            held,why=false,"No memory to save or restore a rollback snapshot"
+            if check.expected!=check.actual {
+                why=fmt.tprintf("rollback diverged at tick %d in %s (straight %016x, replay %016x)",
+                    check.tick,check.difference,check.expected,check.actual)
+            }
+        }
         base.arena_rewind(&server.scratch,mark)
         if !held {
             label:=step.name!=""?step.name:step.method
@@ -293,5 +317,6 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario) -> (ran:[]Api
         append(&steps,report)
         if !held {break}
     }
+    if check!=nil && check.checked==0 && failure=="" {failure="No fixed ticks to check for rollback"}
     return steps[:],failure,tick
 }

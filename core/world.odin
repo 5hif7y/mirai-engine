@@ -4,6 +4,8 @@ import "base:runtime"
 import "core:hash/xxhash"
 import "core:mem"
 import "core:strings"
+import "mirai:std/base"
+import "mirai:std/serial"
 
 // Which of the generated structs holds a table or a storage.
 Place :: enum u8 {
@@ -643,30 +645,111 @@ value_equal :: proc(a,b:rawptr,info:^runtime.Type_Info) -> bool {
     return true
 }
 
+// A settled tick of one World_Info. Copies keep row order, enabled state and
+// added parity, but give their readers fresh stamps and storage revisions.
+world_state_hash :: proc(w:rawptr,info:^World_Info) -> u64 {
+    hash,_:=world_state_hash_trace(w,info,nil)
+    return hash
+}
+
+// With room for entities and one entry per copy mark, also name the first
+// difference from the preceding call. Prefix hashes cost no second walk.
+world_state_hash_trace :: proc(w:rawptr,info:^World_Info,trace:[]u64) -> (hash:u64,first:string) {
+    if w==nil || info==nil {return}
+    record :: proc(trace:[]u64,index:int,hash:u64,name:string,first:^string) {
+        if index>=len(trace) {return}
+        if trace[index]!=hash && first^=="" {first^=name}
+        trace[index]=hash
+    }
+    world:=world_ref(w,info)
+    es:=world_entities(world)
+    hash=base.hash_mix(base.HASH_SEED,u64(len(es.generation)))
+    hash=bytes_hash(mem.slice_to_bytes(es.generation[:]),hash)
+    hash=bytes_hash(mem.slice_to_bytes(es.free[:]),hash)
+    record(trace,0,hash,"Entities",&first)
+    for &t,i in info.tables {
+        if t.place!=.World {continue}
+        rows:=world_table_at(world,&t)
+        hash=base.hash_mix(hash,u64(len(rows.entities)))
+        hash=base.hash_mix(hash,u64(rows.on))
+        hash=bytes_hash(mem.slice_to_bytes(rows.entities[:]),hash)
+        hash=bytes_hash(mem.slice_to_bytes(rows.off[:]),hash)
+        hash=bytes_hash(mem.slice_to_bytes(rows.turns[:]),hash)
+        for stamp,row in rows.stamps {
+            hash=base.hash_mix(hash,stamp&1)
+            hash=hash_value(raw_value(rows,t.info,row),t.info,hash,true)
+        }
+        record(trace,i+1,hash,t.name,&first)
+    }
+    for &s,i in info.storages {
+        if s.place!=.World || s.local || s.by_world {continue}
+        // A simulation with its own diff publishes its logical state through
+        // Simulation_Hash. Its internal pools also hold jobs and scratch.
+        if s.procs.diff!=nil {continue}
+        hash=hash_value(rawptr(uintptr(w)+s.offset),s.info,hash,true)
+        record(trace,1+len(info.tables)+i,hash,s.name,&first)
+    }
+    return
+}
+
 // A hash of a value, from seed, with what its dynamic arrays and slices hold.
 // Pointers, maps and procedures count by their bits.
 value_hash :: proc(data:rawptr,info:^runtime.Type_Info,seed:u64) -> u64 {
-    if value_flat(info) {return bytes_hash(mem.byte_slice(data,info.size),seed)}
+    return hash_value(data,info,seed,false)
+}
+
+@(private)
+hash_value :: proc(data:rawptr,info:^runtime.Type_Info,seed:u64,state:bool) -> u64 {
+    if !state && value_flat(info) {return bytes_hash(mem.byte_slice(data,info.size),seed)}
+    if state && (info.id==Seen || info.id==Shape) {return seed}
     hash:=seed
-    base:=runtime.type_info_base(info)
-    #partial switch v in base.variant {
+    #partial switch v in runtime.type_info_base(info).variant {
     case ^runtime.Type_Info_Struct:
-        for i in 0..<int(v.field_count) {hash=value_hash(rawptr(uintptr(data)+v.offsets[i]),v.types[i],hash)}
+        for i in 0..<int(v.field_count) {
+            if state && strings.contains(v.tags[i],"transient") {
+                if tag,_:=serial.field_tag(v.tags[i]);.Transient in tag.flags {continue}
+            }
+            hash=hash_value(rawptr(uintptr(data)+v.offsets[i]),v.types[i],hash,state)
+        }
     case ^runtime.Type_Info_Array:
-        for i in 0..<v.count {hash=value_hash(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem,hash)}
+        hash=hash_elements(data,v.count,v.elem,hash,state)
     case ^runtime.Type_Info_Enumerated_Array:
-        for i in 0..<v.count {hash=value_hash(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem,hash)}
+        hash=hash_elements(data,v.count,v.elem,hash,state)
     case ^runtime.Type_Info_Dynamic_Array:
         a:=cast(^runtime.Raw_Dynamic_Array)data
-        for i in 0..<a.len {hash=value_hash(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem,hash)}
+        hash=hash_elements(a.data,a.len,v.elem,hash,state)
         hash=bytes_hash(mem.ptr_to_bytes(&a.len),hash)
     case ^runtime.Type_Info_Slice:
         a:=cast(^runtime.Raw_Slice)data
-        for i in 0..<a.len {hash=value_hash(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem,hash)}
+        hash=hash_elements(a.data,a.len,v.elem,hash,state)
         hash=bytes_hash(mem.ptr_to_bytes(&a.len),hash)
+    case ^runtime.Type_Info_String:
+        if !state {return bytes_hash(mem.byte_slice(data,info.size),hash)}
+        if !v.is_cstring {
+            text:=(cast(^string)data)^
+            hash=bytes_hash(transmute([]u8)text,base.hash_mix(hash,u64(len(text))))
+        }
+    case ^runtime.Type_Info_Map,^runtime.Type_Info_Pointer,^runtime.Type_Info_Multi_Pointer,
+         ^runtime.Type_Info_Procedure,^runtime.Type_Info_Any:
+        if !state {hash=bytes_hash(mem.byte_slice(data,info.size),hash)}
     case:
         hash=bytes_hash(mem.byte_slice(data,info.size),hash)
     }
+    return hash
+}
+
+@(private)
+hash_elements :: proc(data:rawptr,n:int,elem:^runtime.Type_Info,seed:u64,state:bool) -> u64 {
+    if n==0 || elem.size==0 {return seed}
+    if state && elem.id!=Shape {
+        #partial switch _ in runtime.type_info_base(elem).variant {
+        case ^runtime.Type_Info_Integer,^runtime.Type_Info_Float,^runtime.Type_Info_Boolean,
+             ^runtime.Type_Info_Enum,^runtime.Type_Info_Bit_Set:
+            return bytes_hash(mem.byte_slice(data,n*elem.size),seed)
+        }
+    }
+    hash:=seed
+    for i in 0..<n {hash=hash_value(rawptr(uintptr(data)+uintptr(i*elem.size)),elem,hash,state)}
     return hash
 }
 

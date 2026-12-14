@@ -488,7 +488,7 @@ Field_Bound :: struct {
 @(storage,free="field_playback_free")
 Field_Playback :: struct {
     fields:[dynamic]Field_Bound,
-    stamp:u64,
+    stamp:u64 `mirai:"transient"`,
     info:^core.World_Info,
 }
 

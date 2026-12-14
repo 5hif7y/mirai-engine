@@ -92,6 +92,40 @@ fixture_propagate :: proc(f:^Hierarchy_Fixture,phase:Phase) {
 }
 
 @(test)
+react_reads_simulated_subtrees_and_end_keeps_the_tick_start :: proc(t:^testing.T) {
+    allocation:=Copy_Allocation{owner=context.allocator,remaining=max(int)}
+    context.allocator={copy_allocator,&allocation}
+    f:Hierarchy_Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    body,hand,still:=create(&f.entities),create(&f.entities),create(&f.entities)
+    for e in ([]Entity{body,hand,still}) {add(&f.locals,e,TRANSFORM_IDENTITY)}
+    add(&f.parents,hand,Parent{entity=body})
+    test_world_settle(&f)
+    fixture_propagate(&f,.Late)
+    unchanged:=stamp(&f.worlds,row_of(&f.worlds,still))
+    for tick in 0..<8 {
+        before:=allocation.requests
+        edit(&f.locals,body).position.x+=1
+        test_world_settle(&f)
+        transforms_after_simulate(read(&f.locals),ref(&f.hierarchy),&f.worlds,&f.propagation)
+        test_world_settle(&f)
+        carried,found:=get(&f.worlds,hand)
+        testing.expect(t,found && carried.position==[3]f32{f32(tick+1),f32(tick),0})
+        testing.expect_value(t,carried.previous.position,[3]f32{f32(tick),f32(tick),0})
+
+        edit(&f.locals,hand).position.y+=1
+        test_world_settle(&f)
+        fixture_propagate(&f,.Fixed)
+        final,_:=get(&f.worlds,hand)
+        testing.expect_value(t,final.position,carried.position+[3]f32{0,1,0})
+        testing.expect_value(t,final.previous,carried.previous)
+        testing.expect_value(t,stamp(&f.worlds,row_of(&f.worlds,still)),unchanged)
+        if tick>=2 {testing.expect_value(t,allocation.requests,before)}
+    }
+}
+
+@(test)
 propagating_writes_only_the_world_transforms_that_change :: proc(t:^testing.T) {
     f:Hierarchy_Fixture
     if !test_world_init(t,&f) {return}

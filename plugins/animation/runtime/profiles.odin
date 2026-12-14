@@ -75,7 +75,7 @@ Modifier_Runtime :: struct {
     rigs:[dynamic]Modifier_Rig,
     rows:[dynamic]i32,
     curve_full:[dynamic]lib.Pose_Accumulator,
-    inputs:[7]u64,
+    inputs:[7]u64 `mirai:"transient"`, // table and asset stamps used for binding
     attached:[dynamic]Attach_Asked, // the sockets attach asked for, by entity
     attach_serial:u64,
     time:f64,

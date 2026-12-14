@@ -410,6 +410,81 @@ Roll_World :: struct {
 
 @(private="file") ROLL_FRAMES :: 6
 
+@(test)
+restoring_and_resimulating_repeats_each_world_state_hash :: proc(t:^testing.T) {
+    w,snapshot,stage:Roll_World
+    for p in ([]^Roll_World{&w,&snapshot,&stage}) {
+        if !test_world_init(t,p) {return}
+    }
+    defer for p in ([]^Roll_World{&w,&snapshot,&stage}) {test_world_destroy(p)}
+    info:=test_world_info(&w)
+    marks:=make([]Copy_Mark,copy_marks_count(info),context.temp_allocator)
+    e:=create(&w.entities)
+    add(&w.values,e,Roll_Value{1,2})
+    test_world_settle(&w)
+    push(&w.log.log,u32(1))
+    if !testing.expect(t,world_copy_changed(info,&snapshot,&w,marks)) {return}
+    initial:=world_state_hash(&w,info)
+    testing.expect_value(t,world_state_hash(&snapshot,info),initial)
+    hashes:[ROLL_FRAMES]u64
+    for replay in ([2]bool{false,true}) {
+        if replay {
+            restored,_:=world_restore(info,&w,&snapshot,&stage,marks)
+            if !testing.expect(t,restored) {return}
+            testing.expect_value(t,world_state_hash(&w,info),initial)
+        }
+        for &hash,i in hashes {
+            if i==2 {disable(&w.values,e)}
+            if i==3 {enable(&w.values,e)}
+            if row:=edit(&w.values,e);row!=nil {row.n+=u32(i+1)}
+            push(&world_storage_of(test_world_ref(&w),Roll_Log).log,u32(i))
+            test_world_settle(&w)
+            actual:=world_state_hash(&w,info)
+            if replay {testing.expectf(t,hash==actual,"diverged on tick %d",i)}
+            else {hash=actual}
+        }
+    }
+    hash:=hashes[len(hashes)-1]
+    w.log.log.items[0]+=1
+    testing.expect(t,world_state_hash(&w,info)!=hash)
+    w.log.log.items[0]-=1
+    edit(&w.values,e).x+=1
+    test_world_settle(&w)
+    testing.expect(t,world_state_hash(&w,info)!=hash)
+}
+
+@(test)
+world_hash_ignores_local_storage_transient_fields_and_copy_cursors :: proc(t:^testing.T) {
+    f:Hierarchy_Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    info:=test_world_info(&f)
+    e:=create(&f.entities)
+    add(&f.locals,e,TRANSFORM_IDENTITY)
+    test_world_settle(&f)
+    transforms_after_simulate(read(&f.locals),ref(&f.hierarchy),&f.worlds,&f.propagation)
+    test_world_settle(&f)
+    hash:=world_state_hash(&f,info)
+    f.propagation.pass+=1
+    f.worlds.values[0].previous.position.x+=1
+    f.hierarchy.seen.version+=1
+    f.storage_revisions[0]+=1
+    testing.expect_value(t,world_state_hash(&f,info),hash)
+    revisions:=f.storage_revisions
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        context.temp_allocator=context.allocator
+        _=world_state_hash(&f,info)
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
+    testing.expect(t,revisions==f.storage_revisions)
+    _=create(&f.entities)
+    testing.expect(t,world_state_hash(&f,info)!=hash)
+}
+
 // Whether a table holds what another does, row by row: entities, on and off,
 // values and whether each row is added.
 @(private="file")

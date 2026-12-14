@@ -26,11 +26,11 @@ Terrain_Ground :: struct {
     views:[dynamic]Ground_View,
     spacing:f32,
     seen:[3]core.Seen,    // of Terrain, World_Transform and Collider
-    data:u64,             // terrain_data_change when it last looked
-    marks:u64,            // Terrain_Resident.marks when the unloaded boxes were last made
+    data:u64 `mirai:"transient"`,  // terrain_data_change when it last looked
+    marks:u64 `mirai:"transient"`, // Terrain_Resident.marks when unloaded boxes were last made
     stroke:Terrain_Focus, // the stroke held, its center and radius left out; zero: none
     unloaded:[dynamic]mm.Aabb,
-    copied:bool,          // its views are those of the world it was copied from
+    copied:bool `mirai:"transient"`, // its views are those of the world it was copied from
 }
 
 ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {

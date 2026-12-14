@@ -23,12 +23,12 @@ Hierarchy :: struct {
     next_sibling,previous_sibling:[dynamic]Entity,
     cut:[dynamic]Entity, // with a Parent left out for a cycle: tried again when a link changes
     seen:Seen,           // of Parent
-    version:u64,         // grows when a link changes
+    version:u64 `mirai:"transient"`, // grows when a link changes or a restore rebuilds the index
     // The entities whose link changed: each hangs from another entity, or
     // from none, or among its siblings in another order. A reader that reads
     // it whole (log_since) goes through all of the tree. Valid until the next
     // settle.
-    moved:Log(Entity),
+    moved:Log(Entity) `mirai:"transient"`,
 }
 
 HIERARCHY_MOVED :: 1024 // the links moved holds

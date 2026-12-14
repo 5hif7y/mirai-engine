@@ -82,7 +82,7 @@ within_reach :: proc "contextless" (sources:^scene.Streaming_Sources,center:[3]f
 @(storage)
 Streaming_Crossings :: struct {
     homes:[dynamic]Home, // by entity index
-    hierarchy:u64,       // the version of the hierarchy the homes are of
+    hierarchy:u64 `mirai:"transient"`, // the version of the hierarchy the homes are of
     references:core.Seen, // the table of Scene_Reference it looked at
     worlds:core.Seen,
     boxes:scene.Section_Boxes, // of the sections, as of references and worlds

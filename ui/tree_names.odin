@@ -23,7 +23,7 @@ Style_Key :: enum u8 {
     Italic, Gradient, Bar, Rotate, Skew, Color2, Cursor, Arc_Start, Arc_Sweep,
     Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing, Row_Span,
 }
-Style_Keys :: bit_set[Style_Key;u64]
+Style_Keys :: bit_set[Style_Key;u128]
 
 LAYOUT_KEYS :: Style_Keys{.Width,.Height,.Direction,.Padding,.Gap,.Align_X,.Align_Y,.Columns,.Span,.Row_Span,.Self_X,.Self_Y,.Aspect}
 

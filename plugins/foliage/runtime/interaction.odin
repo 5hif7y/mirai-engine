@@ -190,7 +190,7 @@ foliage_interaction_query :: proc(
 // Keeps the spatial interaction index in sync with generated Foliage cells and
 // registers foliage_interaction_query on scene.Interaction_Providers before
 // interaction_step runs. Stable frames do no work and allocate nothing.
-@(step="fixed",stage="apply",before="interaction_step",loops="game")
+@(step="fixed",stage="apply",before="interaction_step",loops="game",stale="Pcg_Data Pcg_Generated World_Transform")
 foliage_interactions_update :: proc(
     fi:^Foliage_Interactions,
     providers:^scene.Interaction_Providers,

@@ -50,19 +50,27 @@ session_free :: proc(s:^Session) {}
         by_value||=strings.contains(message,"session_copy receives Session")
     }
     testing.expect(t,local && by_value)
-    // What comes back from the GPU is presentation: no function of fixed reads it.
-    presentation:=`package core
-@(storage,copy=false) World_Id :: struct {index,generation:u32}
-@(storage,host,by_world,presentation) Hits :: struct {count:int}
-@(step="frame") hits_show :: proc(h:Ref(Hits)) {}
-@(step="fixed") hits_decide :: proc(h:Ref(Hits)) {}
+    testing.expect(t,!strings.contains(CUSTOM_ATTRIBUTES,"presentation"))
+    guarded:=`package core
+@(storage) Time :: struct {resimulating:bool}
+@(storage,host) Hits :: struct {count:int}
+@(step="frame") show :: proc(h:^Hits) {h.count+=1}
+@(step="fixed") skip :: proc(h:^Hits,clock:Time) {if clock.resimulating {return};h.count+=1}
+@(step="fixed") count :: proc(h:^Hits,time:Time) {if !time.resimulating {h.count+=1}}
+@(step="fixed") read :: proc(h:Ref(Hits)) {}
+@(step="fixed") leak :: proc(h:^Hits,time:Time) {
+    // if time.resimulating {return}
+    h.count+=1
+}
 `
-    testing.expect_value(t,os.write_entire_file(core_file,presentation),nil)
+    testing.expect_value(t,os.write_entire_file(core_file,guarded),nil)
     output=world_generate(&p,context.temp_allocator)
-    refused:=0
-    for message in output.errors {
-        if strings.contains(message,"hits_decide runs in fixed and receives Hits") {refused+=1}
-        testing.expect(t,!strings.contains(message,"hits_show"),message)
-    }
-    testing.expect_value(t,refused,1)
+    testing.expectf(t,len(output.errors)==0,"%v",output.errors)
+    testing.expectf(t,len(output.rollback)==1 && errors_have(output.rollback,"leak","Hits","time.resimulating"),"%v",output.rollback)
+    testing.expect_value(t,os.write_entire_file(core_file,`package core
+@(component) Bag :: struct {items:[dynamic]int}
+@(storage) Pool :: struct {items:[dynamic]int}
+`),nil)
+    output=world_generate(&p,context.temp_allocator)
+    testing.expectf(t,len(output.errors)==1 && errors_have(output.errors,"Bag.items","[dynamic]"),"%v",output.errors)
 }

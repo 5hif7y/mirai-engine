@@ -46,7 +46,7 @@ Dig_Inventory :: struct {
     count:int,
 }
 
-@(step="fixed",stage="react",server)
+@(step="fixed",stage="react",server,stale="World_Transform")
 dig_site :: proc(
     commands:core.Commands,sites:^core.Table(Dig_Site),pickups:^core.Table(Dig_Pickup,.Read),players:^core.Table(Player,.Read),
     controls:Demo_Controls,

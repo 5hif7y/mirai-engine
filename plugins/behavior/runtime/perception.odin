@@ -187,7 +187,7 @@ sight_prepare :: proc(s:^Sight,capacity:int) -> bool {
     return true
 }
 
-@(step="fixed",stage="input",server)
+@(step="fixed",stage="input",server,stale="Nav_Far World_Transform")
 perception_update :: proc(
     perceivers:^core.Table(Perceiver,.Read),perceptions:^core.Table(Perception),perceivables:^core.Table(Perceivable,.Read),
     worlds:^core.Table(core.World_Transform,.Read),settings:core.Ref(Behavior_Settings),turns:^Perceiving,sight:^Sight,

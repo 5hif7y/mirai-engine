@@ -1515,7 +1515,7 @@ playing_start :: proc(state:^Playing) {
 // played while the world did not play is its preview (a scrubbed timeline, the actions it drove):
 // on the first tick that plays, as in the copy Play starts from, the clips start again from their
 // components, no action plays and what the editor asked is dropped, so none of it reaches the game.
-@(step="input fixed",loops="game editor",stage="begin")
+@(step="input fixed",loops="game editor",stage="begin",stale="Character_Assets")
 animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation_Settings,
     problems:^core.Problems,playback:^Playback,actions:^Action_Runtime,time:core.Time,
     events:^Animation_Events,modifiers:^Modifier_Runtime,characters:core.Ref(Character_Assets),

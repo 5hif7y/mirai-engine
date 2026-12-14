@@ -376,7 +376,7 @@ agent_filter :: proc "contextless" (n:^Navigation,class:int,agent:Nav_Agent,walk
     return filter_make(&n.settings,agent_avoids(agent,swims),agent_can(n,class,agent,walk,gravity))
 }
 
-@(step="fixed",stage="apply",server)
+@(step="fixed",stage="apply",server,stale="Character_State Locomotion_State Navigation Navigation_Builds World_Transform")
 navigation_agents :: proc(
     n:core.Ref(Navigation),a:^Navigation_Agents,agents:^core.Table(Nav_Agent,.Read),paths:^core.Table(Nav_Path),
     requests:^Nav_Requests,events:^Nav_Events,moves:^core.Table(input.Move_Input),
@@ -1874,7 +1874,7 @@ agent_carried :: proc "contextless" (p:Nav_Path,r:Nav_Route,speed,gravity:f32) -
 // Drives the characters that cross a link of the engine: the launch of a
 // jump or a drop on its first tick and the air drive along it after, or the
 // way along a ladder or a climb without gravity.
-@(step="fixed",stage="simulate",before="locomotion_prepare",server)
+@(step="fixed",stage="simulate",before="locomotion_prepare",server,stale="World_Transform")
 navigation_crossing :: proc(
     a:^Navigation_Agents,paths:^core.Table(Nav_Path),
     inputs:^core.Table(input.Move_Input),seat_state:core.Ref(input.Seats),places:core.Ref(core.Places),

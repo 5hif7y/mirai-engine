@@ -35,7 +35,7 @@ calls_of :: proc(text,loop_phase:string) -> []string {
     return calls[:]
 }
 
-@(private="file")
+@(private)
 errors_have :: proc(errors:[]string,parts:..string) -> bool {
     for message in errors {
         all:=true
@@ -336,4 +336,35 @@ step_written :: proc(text,name:string) -> string {
     if at<0 {return ""}
     row:=text[at:]
     return row[:strings.index_byte(row,'\n')]
+}
+
+@(test)
+early_readers_name_the_previous_values_they_use :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"previous")
+    if folder=="" {return}
+    data:=`package core
+@(component) Position :: struct {x:f32}
+@(storage) Speed :: struct {x:f32}
+@(storage) Log :: struct {events:Events(int)}
+@(storage,shared) Board :: struct {n:int}
+@(step="fixed",stage="simulate")
+move :: proc(t:^Table(Position),s:^Speed,l:^Log,b:^Board) {}
+`
+    read:=`package game
+import "mirai:core"
+@(step="fixed"%s)
+look :: proc(t:^core.Table(core.Position,.Read),s:core.Speed,b:core.Board,l:core.Ref(core.Log)) {{}}
+@(step="frame") show :: proc(s:core.Speed) {{}}
+@(step="fixed",loops="editor") preview :: proc(s:core.Speed) {{}}
+`
+    p,ok:=stages_project(t,folder,data,fmt.tprintf(read,""))
+    if !ok {return}
+    errors:=world_generate(&p).errors
+    testing.expectf(t,len(errors)==2 && errors_have(errors,"look","move","Position") &&
+        errors_have(errors,"look","move","Speed"),"%v",errors)
+    errors=params_errors(t,&p,fmt.tprintf(read,`,stale="core.Position Speed"`))
+    testing.expectf(t,len(errors)==0,"%v",errors)
+    errors=params_errors(t,&p,fmt.tprintf(read,`,stale="Position Wrong"`))
+    testing.expect(t,errors_have(errors,"Wrong","does not read"))
 }

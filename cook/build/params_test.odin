@@ -18,7 +18,7 @@ params_project :: proc(t:^testing.T,folder,core_source,game_source:string) -> (p
     return project.Project{root=game,engine_root=engine},true
 }
 
-@(private="file")
+@(private)
 params_errors :: proc(t:^testing.T,p:^project.Project,game_source:string) -> []string {
     testing.expect(t,os.write_entire_file(project.path(p.root,"game","game.odin",allocator=context.temp_allocator),game_source)==nil)
     return world_generate(p,context.temp_allocator).errors
@@ -60,7 +60,7 @@ import "mirai:core"
         _,_,look:=strings.partition(text,"call_game_look :: proc")
         look,_,_=strings.partition(look,"\n}\n")
         testing.expect(t,strings.count(look,"p_core.read(&w.spot)")==1)
-        guard:=strings.index(look,"if p_core.count(&w.spot)==0 {return}")
+        guard:=strings.index(look,"if p_core.count(&w.spot)==0 &&")
         profile:=strings.index(look,"profile_step_begin")
         testing.expect(t,guard>=0 && profile>guard && !strings.contains(look,"p_core.settle(app.info"))
         at:=strings.index(text,"call_game_move :: proc")

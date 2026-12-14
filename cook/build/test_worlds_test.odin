@@ -6,6 +6,7 @@ import "core:strings"
 import "core:testing"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/subprocess"
 
 // The World_Info of a @(test_world) says of each table and storage what the
 // attributes of its type say, as that of a game does: the generator reads
@@ -111,4 +112,84 @@ Toy_World :: struct {
     testing.expect_value(t,os.write_entire_file(world,"package toy\n"),nil)
     errors=test_worlds_write(engine,"",{toy},true,stamp)
     testing.expect(t,len(errors)==0 && !os.is_file(file),fmt.tprint(errors))
+}
+
+@(test)
+test_world_runs_ordered_steps_settles_companions_and_consumes_events_while_empty :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=project.path_absolute(#directory+"../..")
+    folder:=base.test_folder(t,"world-runner")
+    if folder=="" {return}
+    game:=project.path(folder,"game")
+    if !testing.expect_value(t,base.make_directory_all(game),nil) {return}
+    source:=`package game
+import "core:testing"
+import "mirai:core"
+
+@(component) Source :: struct {n:int}
+@(component,derived,with="Source") Local :: struct {n:int}
+LOCAL_DEFAULT :: Local{n=7}
+@(storage) Reports :: struct {events:core.Events(int)}
+@(storage) State :: struct {runs,received,value:int}
+@(params) Inputs :: struct {sources:^core.Table(Source,.Read),locals:^core.Table(Local,.Read)}
+
+@(step="fixed") unrelated :: proc() {}
+@(step="fixed",stage="react",requires="Source",after="unrelated")
+consume :: proc(input:Inputs,events:core.Ref(Reports),state:^State) {
+    state.runs+=1
+    state.received+=len(events.ptr.events.items)
+    if core.count(input.sources)>0 {state.value=input.locals.values[0].n}
+}
+@(storage) Spawn :: struct {entity:core.Entity}
+@(step="fixed")
+spawn :: proc(sources:^core.Table(Source),es:Spawn) {
+    if es.entity!=core.NONE && core.count(sources)==0 {core.add(sources,es.entity,{})}
+}
+
+@(test_world,steps="consume spawn")
+Run :: struct {
+    using world:Test_World,
+    sources:core.Table(Source),
+    locals:core.Table(Local),
+    messages:Reports,
+    spawn:Spawn,
+    state:State,
+}
+@(test)
+run_steps :: proc(t:^testing.T) {
+    w:Run
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    info:=test_world_info(&w)
+    run:=info.loops[.Game][.Fixed]
+    if !testing.expect(t,run!=nil && len(info.steps)==2) {return}
+    testing.expect_value(t,info.steps[info.order[.Game][.Fixed][0]].name,"spawn")
+    core.push(&w.messages.events,1)
+    run(&w,nil,nil,nil)
+    testing.expect_value(t,w.state.runs,0)
+    entity:=core.entity_create(&w.entities)
+    w.spawn.entity=entity
+    core.push(&w.messages.events,2)
+    run(&w,nil,nil,nil)
+    testing.expect_value(t,w.state,State{1,1,7})
+    core.remove(&w.sources,entity)
+    test_world_settle(&w)
+    for _ in 0..<3 {info.steps[0].call(&w,nil,nil,nil)}
+    testing.expect_value(t,w.state.runs,2)
+    other:=core.entity_create(&w.entities)
+    core.add(&w.sources,other,{})
+    test_world_settle(&w)
+    testing.expect(t,core.has(&w.locals,other))
+}
+`
+    if !testing.expect_value(t,os.write_entire_file(project.path(game,"run_test.odin"),source),nil) {return}
+    errors:=test_worlds_write(root,folder,{game},false,project.path(folder,"stamp"))
+    if !testing.expectf(t,len(errors)==0,"%v",errors) {return}
+    compiler,ok:=compiler_find(root)
+    if !testing.expect(t,ok) {return}
+    command:=[]string{compiler,"test",game,"-o:minimal",fmt.tprintf("-collection:mirai=%s",root),
+        fmt.tprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES),
+        fmt.tprintf("-out:%s/runner%s",folder,project.EXECUTABLE_SUFFIX)}
+    result,out,err,failed:=subprocess.exec({command=command,env=child_environment(root,context.temp_allocator)},context.temp_allocator,compiler_limits(root))
+    testing.expectf(t,failed==nil && result.exit_code==0,"%s%s",string(out),string(err))
 }

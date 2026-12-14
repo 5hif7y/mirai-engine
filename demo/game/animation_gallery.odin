@@ -125,7 +125,7 @@ Animation_Gallery_Diagnostics :: struct {
 
 // The bodies of the gallery that walk on their own go back and forth along the walkway; the jumper
 // jumps its obstacle. One that fell or wandered off goes back to its station.
-@(step="fixed",stage="apply")
+@(step="fixed",stage="apply",stale="Animation_Gallery World_Transform")
 gallery_move_inputs :: proc(gallery:^core.Table(Animation_Gallery,.Read),moves:^core.Table(inp.Move_Input),walks:^core.Table(locomotion.Walk,.Read),worlds:^core.Table(core.World_Transform,.Read),placer:core.Placer,seat_state:core.Ref(inp.Seats),walk_actions:inp.Input_Of(locomotion.Walk_Action),time:core.Time) {
     for row in 0..<core.count(gallery) {
         entity:=core.entity_at(gallery,row)
@@ -190,7 +190,7 @@ gallery_direct_clips :: proc(gallery:^core.Table(Animation_Gallery,.Read),animat
 // The matching station is told the speed it walks at and now and then plays a wave over its whole
 // body, faded in and out over it; the additive, greeting and synchronized stations set
 // their parameter; the actions station greets and steps; the warp station strides to its goal.
-@(step="fixed")
+@(step="fixed",stale="Animation_Gallery World_Transform")
 gallery_animate :: proc(gallery:^core.Table(Animation_Gallery,.Read),animations:^core.Table(anim.Animation,.Read),worlds:^core.Table(core.World_Transform,.Read),time:core.Time,requests:^anim.Animation_Requests,playback:core.Ref(anim.Playback),ui_events:core.Ref(gui.UI_Events),names:^core.Table(core.Name,.Read),panel:core.Ref(Gallery_UI),morphs:^core.Table(Morph_Playground,.Read),morph_weights:^core.Table(anim.Morph_Weights)) {
     if morphs!=nil && morph_weights!=nil {morph_playground_animate(morphs,requests,morph_weights,time)}
     for event in ui_events.items {
@@ -243,7 +243,7 @@ gallery_animate :: proc(gallery:^core.Table(Animation_Gallery,.Read),animations:
     }
 }
 
-@(step="fixed",stage="simulate",after="animation_sample")
+@(step="fixed",stage="simulate",after="animation_sample",stale="Animation_Gallery")
 gallery_root_motion :: proc(gallery:^core.Table(Animation_Gallery,.Read),transforms:^core.Table(core.Transform),playback:core.Ref(anim.Playback)) {
     for row in 0..<core.count(gallery) {
         item:=core.at(gallery,row)

@@ -208,7 +208,7 @@ mounts_upkeep :: proc(a:^Apply) {
 // indexed here (seat_of). The Parent of a carried entity is this step's alone:
 // the other step that writes Parent (streaming_crossings) reads Carried, runs
 // after it and leaves what is carried as it is.
-@(step="fixed",stage="input",after="input_drive")
+@(step="fixed",stage="input",after="input_drive pose_targets_place")
 input_mounts :: proc(
     es:core.Ref(core.Entities),mounts:^core.Table(Mount,.Read),carried:^core.Table(core.Carried),parents:^core.Table(core.Parent),
     transforms:^core.Table(core.Transform),places:^core.Places,jumps:^core.Jumps,world:core.World_Read,queries:core.Ref(core.World_Queries),

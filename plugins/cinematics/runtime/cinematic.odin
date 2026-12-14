@@ -110,7 +110,7 @@ clip_apart :: proc "contextless" (a,b,duration:f32,loop:bool) -> f32 {
 
 // On an end that does not decide a timeline, its clip goes where the anchor says it is at the end
 // of this tick: asked before animation_sample, which seeks and then advances a clip that plays.
-@(step="fixed")
+@(step="fixed",stale="Cinematic_State")
 cinematic_follow :: proc(cinematics:^core.Table(Cinematic,.Read),states:^core.Table(Cinematic_State,.Read),animations:^core.Table(anim.Animation,.Read),playback:core.Ref(anim.Playback),requests:^anim.Animation_Requests,time:core.Time,remotes:^core.Table(core.Remote,.Read)) {
     if !time.playing {return}
     for row in 0..<core.count(cinematics) {

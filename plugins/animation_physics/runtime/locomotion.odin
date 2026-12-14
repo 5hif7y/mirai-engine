@@ -21,7 +21,7 @@ import phys "plugins:physics/runtime"
 // are in the .character. An animated entity that no body of the physics moves but that has a
 // core.Motion (an agent of navigation without a Character, a walker of a crowd) walks in the
 // matching by its Motion (motion_goal).
-@(step="fixed",stage="simulate",after="physics_step",before="animation_sample")
+@(step="fixed",stage="simulate",after="physics_step",before="animation_sample",stale="World_Transform")
 animation_locomotion :: proc(states:^core.Table(locomotion.Locomotion_State,.Read),found:^core.Table(phys.Character_State,.Read),animations:^core.Table(anim.Animation,.Read),motions:^core.Table(core.Motion,.Read),mantles:^core.Table(locomotion.Mantle_State,.Read),worlds:^core.Table(core.World_Transform,.Read),verticals:^core.Table(core.Vertical,.Read),characters:^core.Table(phys.Character,.Read),rigids:^core.Table(phys.Rigid_Body,.Read),walks:^core.Table(locomotion.Walk,.Read),playback:core.Ref(anim.Playback),physics:core.Ref(phys.Physics_State),requests:^anim.Animation_Requests,sets:core.Ref(anim.Character_Assets),app:^host.App) {
     if app==nil || app.assets==nil {return}
     for row in 0..<core.count(states) {

@@ -287,7 +287,7 @@ replay_page :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay) -> (cha
 
 // The replays, and while the tick is routed the requests of dig and
 // request_layer, before terrain_update: what they change shows as an edit does.
-@(step="fixed",loops="game",stage="simulate",before="terrain_update")
+@(step="fixed",loops="game",stage="simulate",before="terrain_update",stale="World_Transform")
 terrain_replay :: proc(replays:^Terrain_Replays,events:^Terrain_Replay_Events,digs:^Terrain_Digs,requests:^Terrain_Requests,data:^Terrain_Data,terrains:^core.Table(Terrain,.Read),worlds:^core.Table(core.World_Transform,.Read),assets:^host.Assets,problems:^core.Problems) {
     routed,asked:=replays.routed,replays.asked
     replays.routed,replays.asked=false,false

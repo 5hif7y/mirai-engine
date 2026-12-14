@@ -64,7 +64,7 @@ horror_switches :: proc(
 
 // Each lamp gives its light, and its globe glows, while its switch is on and
 // its flicker lets it; the flashlights follow the eyes of the first player.
-@(step="fixed",stage="react")
+@(step="fixed",stage="react",stale="World_Transform")
 horror_lights :: proc(
     lamps:^core.Table(House_Lamp,.Read),tints:^core.Table(render.Material_Values),switches:^core.Table(Light_Switch,.Read),points:^core.Table(render.Point_Light),
     flashlights:^core.Table(Flashlight,.Read),spots:^core.Table(render.Spot_Light),transforms:^core.Table(core.Transform),

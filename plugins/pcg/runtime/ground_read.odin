@@ -301,7 +301,7 @@ graph_wants :: proc(owner:^Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,bo
     if len(was)!=len(owner.cells) || !slice.equal(was,owner.cells[:]) {owner.cells_revision+=1}
 }
 
-@(step="fixed frame",loops="game editor",stage="simulate")
+@(step="fixed frame",loops="game editor",stage="simulate",stale="World_Transform")
 pcg_ground :: proc(
     ground:^Pcg_Ground,requests:^Pcg_Ground_Requests,data:core.Ref(Pcg_Data),graphs:^core.Table(Pcg_Graph,.Read),
     sources:core.Ref(scene.Streaming_Sources),queries:core.Ref(core.Ground_Queries),zones:^core.Table(Pcg_Zone,.Read),at:volume.Where,

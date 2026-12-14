@@ -182,7 +182,7 @@ Demo_Controls :: struct {
 }
 
 // A cube that the seat of a body throws where it aims.
-@(step="fixed")
+@(step="fixed",stale="Vertical World_Transform")
 game_throw :: proc(players:^core.Table(Player),controls:Demo_Controls,spawner:scene.Spawner) {
     for row in 0..<core.count(players) {
         e:=core.entity_at(players,row)
@@ -195,7 +195,7 @@ game_throw :: proc(players:^core.Table(Player),controls:Demo_Controls,spawner:sc
 
 // A door used opens or closes. Doors slide towards where they are, or a button pressed for them,
 // says, at a constant speed; one that is a body as a kinematic request.
-@(step="fixed")
+@(step="fixed",stale="Floor_Button World_Transform")
 game_doors :: proc(
     doors:^core.Table(Door),buttons:^core.Table(Floor_Button,.Read),used:core.Ref(scene.Interaction_Events),
     transforms:^core.Table(core.Transform),worlds:^core.Table(core.World_Transform,.Read),bodies:^phys.Body_Requests,
@@ -246,7 +246,7 @@ game_swatches :: proc(meshes:^core.Table(render.Mesh_Renderer),swatches:^core.Ta
 
 // The pose of a body belongs to the simulation: a spinning or bobbing body gets
 // it as one kinematic request with both motions, the rest is written in place.
-@(step="fixed")
+@(step="fixed",stale="World_Transform")
 game_animate :: proc(
     spins:^core.Table(Spin),bobs:^core.Table(Bob),transforms:^core.Table(core.Transform),
     worlds:^core.Table(core.World_Transform,.Read),bodies:^phys.Body_Requests,time:core.Time,
@@ -290,7 +290,7 @@ bob_height :: proc(bobs:^core.Table(Bob),row:int,y,seconds:f32) -> f32 {
 }
 
 // Emission: pulses breathe, the lamp of a door shows its state, the nose of a dog flashes when it barks.
-@(step="fixed")
+@(step="fixed",stale="Barker Floor_Button")
 game_glow :: proc(
     tints:^core.Table(render.Material_Values),pulses:^core.Table(Pulse),doors:^core.Table(Door,.Read),buttons:^core.Table(Floor_Button,.Read),barkers:^core.Table(Barker,.Read),
     hierarchy:core.Ref(core.Hierarchy),names:^core.Table(core.Name,.Read),time:core.Time,

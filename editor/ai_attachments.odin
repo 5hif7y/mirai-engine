@@ -40,50 +40,27 @@ ai_attachment_remove :: proc(m:^Ai,index:int) {
 }
 
 @(private)
-ai_attachment_label :: proc(s:^Session,id:base.Asset_Id) -> string {
-    path,_:=ai_attachment_file(s,id)
+ai_attachment_label :: proc(path:string) -> string {
     return path!=""?asset_name(path):"Missing asset"
-}
-
-@(private)
-ai_attachment_rows :: proc(s:^Session,width:f32) -> int {
-    m:=s.ai
-    if m.attachment_count==0 {return 0}
-    ctx:=s.gui.ctx
-    used:=f32(0);rows:=1
-    for id in m.attachments[:m.attachment_count] {
-        size:=ai_chip_width(ctx,ai_attachment_label(s,id),width)
-        if used>0 && used+size>width {rows+=1;used=0}
-        used+=size+5
-    }
-    return rows
 }
 
 // The assets of the next message as chips with the icon of their kind;
 // taking one out detaches it.
 @(private)
-ai_attachments_build :: proc(s:^Session,width:f32,rows:int) {
-    if rows<=0 {return}
+ai_attachments_build :: proc(s:^Session,count:int) {
     m:=s.ai;ctx:=s.gui.ctx
     remove:=-1
-    used:=f32(0);row:=0
-    for id,i in m.attachments[:m.attachment_count] {
-        label:=ai_attachment_label(s,id)
-        _,kind:=ai_attachment_file(s,id)
+    for id,i in m.attachments[:count] {
+        path,kind:=ai_attachment_file(s,id)
+        label:=ai_attachment_label(path)
         icon,color:=asset_icon(s,kind)
-        size:=ai_chip_width(ctx,label,width)
-        if used>0 && used+size>width {ui.box_end(ctx,{});row+=1;used=0}
-        if row>=rows {break}
-        if used==0 {ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(AI_CHIP_HEIGHT),gap=5,align_y=.Center})}
-        if ui.box(ctx,{width=ui.fixed(size),height=ui.fixed(AI_CHIP_HEIGHT),padding={5,0,5,0},gap=4,align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}) {
+        if ui.box(ctx,ai_chip(ctx)) {
             ui.icon(ctx,icon,color,12)
-            ui.label(ctx,ai_chat_menu_label(ctx,label,max(size-AI_CHIP_ROOM-AI_CHIP_PIN_ROOM,1),ui.metric(ctx,"font_small")),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),size-40-AI_CHIP_PIN_ROOM)
-            if path,_:=ai_attachment_file(s,id);path!="" {ai_chip_pin(s,ui.id(ctx,"pin_attachment",i+1),AI_PIN_ASSET,path,label)}
+            ai_chip_label(ctx,label)
+            if path!="" {ai_chip_pin(s,ui.id(ctx,"pin_attachment",i+1),AI_PIN_ASSET,path,label)}
             if ui.button(ctx,ui.id(ctx,"remove_attachment",i+1),{icon=.Cross,icon_color=ui.tone(ctx,"text_muted"),icon_size=10,padding=-1,variant="ghost",width=12,height=12}).clicked {remove=i}
         }
-        used+=size+5
     }
-    if used>0 {ui.box_end(ctx,{})}
     ai_attachment_remove(m,remove)
 }
 

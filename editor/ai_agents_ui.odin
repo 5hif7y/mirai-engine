@@ -257,8 +257,8 @@ ai_session_badge :: proc(m:^Ai,task:^Ai_Task,buffer:[]u8) -> string {
 
 @(private)
 ai_session_badge_build :: proc(ctx:^ui.Context,text:string,color:ui.Color) {
-    width:=max(ui.text_width(&ctx.font,text,ui.metric(ctx,"font_caption"),int(ui.FONT_SEMIBOLD))+8,16)
-    if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(16),align_x=.Center,align_y=.Center,fill=color,radius=8}) {
+    if ui.box(ctx,{width=ui.fit(min=16),height=ui.fixed(16),padding={4,0,4,0},
+        align_x=.Center,align_y=.Center,fill=color,radius=8}) {
         ui.label(ctx,text,ui.metric(ctx,"font_caption"),ui.tone(ctx,"well"),font=ui.FONT_SEMIBOLD)
     }
 }
@@ -287,17 +287,21 @@ ai_chat_agents_build :: proc(s:^Session,width,panel_height:f32) {
             badge:=ai_session_badge(m,&task,buffer[:])
             working:=!ai_task_finished(&task) && badge==""
             full:=base.text_get(task.title[:])
-            // The title takes the row but its color, its glyph and what it waits for.
             finishable:=ai_task_finished(&task) && !task.review_finished
-            room:=width-2-7-18-7-8-(24 if badge!="" || working else 0)-(20 if run_find(s,task.id)!=nil else 0)-(29 if current else 0)-(29 if finishable else 0)
-            label:=ai_chat_menu_label(ctx,full,max(room,1),ui.metric(ctx,"font_small"))
-            if it.hot && label!=full {ui.tooltip(ctx,full)}
+            title:=ui.id_derive(ctx,row,"title")
+            size:=ui.metric(ctx,"font_small")
+            if it.hot {
+                if r,ok:=ui.widget_rect(ctx,title);ok && ui.text_width(&ctx.font,full,size)>r.w {
+                    ui.tooltip(ctx,full)
+                }
+            }
             fill:=ui.tone(ctx,"toggle_on") if current else (ui.tone(ctx,"raised") if it.hot else ui.tone(ctx,"card"))
             stroke:=ui.tone(ctx,"toggle_on_stroke") if current else ui.tone(ctx,"border")
             if ui.box(ctx,{id=row,width=ui.GROW,height=ui.fixed(AI_AGENT_ROW),gap=7,align_y=.Center,padding={0,0,8,0},fill=fill,stroke=stroke,stroke_width=1,radius=ui.metric(ctx,"radius_control")}) {
                 if ui.box(ctx,{width=ui.fixed(2),height=ui.fixed(AI_AGENT_ROW-2),fill=color}) {}
                 ui.icon(ctx,ai_agent_glyph(&task),color,18)
-                ui.label(ctx,label,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0)
+                ui.text(ctx,full,{size=size,color=ui.tone(ctx,"text"),ellipsis=true,
+                    align_y=.Center},ui.GROW,ui.GROW,title)
                 if run_find(s,task.id)!=nil {ui.icon(ctx,.Play,color,13)}
                 if working {pulse_dot(ctx,color,true)}
                 if badge!="" {ai_session_badge_build(ctx,badge,color)}
@@ -500,20 +504,20 @@ ai_review_change_row :: proc(s:^Session,task:^Ai_Task,index:int) -> (changed:boo
 // keeping it whole or putting it back is one click, and its fields carry the
 // color of their agent until then.
 @(private)
-ai_review_entity_bar :: proc(s:^Session,w:core.World_Ref,e:core.Entity,width:f32) {
+ai_review_entity_bar :: proc(s:^Session,w:core.World_Ref,e:core.Entity) {
     m:=s.ai
     if m==nil {return}
     id:=api_entity_id(w,e)
     owners:[AI_TASK_CAPACITY]int
     for owner in owners[:ai_review_tasks_of(s,m,w,e,owners[:])] {
-        if task:=ai_task_find(m,owner);task!=nil {ai_review_bar(s,task,id,width)}
+        if task:=ai_task_find(m,owner);task!=nil {ai_review_bar(s,task,id)}
     }
 }
 
 // The bar of one turn over an entity: put back what it did to it, or keep it.
 // The walk goes on from the change that was in sight.
 @(private)
-ai_review_bar :: proc(s:^Session,task:^Ai_Task,id:base.Entity_Id,width:f32) {
+ai_review_bar :: proc(s:^Session,task:^Ai_Task,id:base.Entity_Id) {
     m:=s.ai;ctx:=s.gui.ctx
     color:=ai_agent_color(task)
     ui.id_push(ctx,ui.id(ctx,"agent_bar",task.id))
@@ -522,8 +526,8 @@ ai_review_bar :: proc(s:^Session,task:^Ai_Task,id:base.Entity_Id,width:f32) {
     walked:=m.review_task==task.id && m.review_at>=0 && m.review_at<len(ids) && ids[m.review_at]==id
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=4,align_y=.Center,padding={5,0,4,0},fill=ui.color_alpha(color,22),stroke=ui.color_alpha(color,80),radius=ui.metric(ctx,"radius_popup")}) {
         ui.icon(ctx,ai_agent_icon(task),color,18)
-        ui.label(ctx,ai_chat_menu_label(ctx,base.text_get(task.title[:]),max(width-116,1)),ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0)
-        ui.spacer(ctx)
+        ui.text(ctx,base.text_get(task.title[:]),{size=ui.metric(ctx,"font_small"),
+            color=ui.tone(ctx,"text"),ellipsis=true,align_y=.Center},ui.GROW,ui.GROW)
         if ui.button(ctx,ui.id(ctx,"revert_entity"),{icon=.Revert,icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=24,height=24}).clicked {
             if message:=ai_review_entity_revert(s,m,task,id);message!="" {notify(s,message);return}
             ai_review_resolved(s,task,id,walked)
@@ -605,7 +609,7 @@ ai_review_deleted_details :: proc(s:^Session,w:core.World_Ref,task:^Ai_Task,id:b
             ui.spacer(ctx)
             ui.label(ctx,"Deleted",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
         }
-        ai_review_bar(s,task,id,width)
+        ai_review_bar(s,task,id)
         ui.disabled_begin(ctx)
         defer ui.disabled_end(ctx)
         if local,placed:=ai_review_deleted_value(w,task,id,core.Transform);placed {
@@ -638,36 +642,36 @@ ai_review_deleted_details :: proc(s:^Session,w:core.World_Ref,task:^Ai_Task,id:b
     }
 }
 
-// The height of the choices of a question, laid out in rows as
-// ai_chat_question_build lays them.
+@(private) AI_CHOICE_SIDE :: f32(11)
+@(private) AI_MULTI_SIDE :: f32(8)
+
+// Height of the virtual row containing the choices of a question.
 @(private)
 ai_chat_question_height :: proc(ctx:^ui.Context,task:^Ai_Task,width:f32) -> f32 {
     if task==nil || task.question==.None || !ai_task_finished(task) {return 0}
-    options:[AI_QUESTION_OPTIONS][]u8
-    count:=min(ai_question_options(task,options[:]),len(options))
-    rows,used:=0,f32(0)
-    place :: proc(rows:^int,used:^f32,width,size:f32) {
-        if rows^==0 || used^+size>width {rows^+=1;used^=0}
-        used^+=size+5
-    }
+    w:=Ai_Wrap{ctx=ctx,width=width}
     switch task.question {
     case .None,.Text:
     case .Confirm:
-        for label in ([2]string{"Yes","No"}) {place(&rows,&used,width,ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small"))+22)}
-    case .Single:
-        for index in 0..<count {place(&rows,&used,width,min(ui.text_width(&ctx.font,string(options[index]),ui.metric(ctx,"font_small"))+22,width))}
-    case .Multi:
-        for index in 0..<count {place(&rows,&used,width,min(ui.text_width(&ctx.font,string(options[index]),ui.metric(ctx,"font_small"))+34,width))}
-        place(&rows,&used,width,ui.text_width(&ctx.font,"Send",ui.metric(ctx,"font_small"))+22)
+        ai_wrap_button(&w,"Yes",AI_CHOICE_SIDE)
+        ai_wrap_button(&w,"No",AI_CHOICE_SIDE)
+    case .Single,.Multi:
+        options:[AI_QUESTION_OPTIONS][]u8
+        count:=min(ai_question_options(task,options[:]),len(options))
+        multi:=task.question==.Multi
+        for option in options[:count] {
+            ai_wrap_button(&w,string(option),multi?AI_MULTI_SIDE:AI_CHOICE_SIDE,icon=multi)
+        }
+        if multi {ai_wrap_button(&w,"Send",AI_CHOICE_SIDE)}
     }
-    place(&rows,&used,width,ui.text_width(&ctx.font,"Other...",ui.metric(ctx,"font_small"))+22)
-    return f32(rows)*26+f32(rows-1)*6
+    ai_wrap_button(&w,"Other...",AI_CHOICE_SIDE)
+    return f32(w.rows)*(ui.metric(ctx,"control")+AI_COMPOSER_GAP)-AI_COMPOSER_GAP
 }
 
 // A turn that ended with a question offers its choices under the chat. Any
 // kind can also be answered with text: Other moves to the message field.
 @(private)
-ai_chat_question_build :: proc(s:^Session,task:^Ai_Task,width:f32) {
+ai_chat_question_build :: proc(s:^Session,task:^Ai_Task) {
     if task.question==.None || !ai_task_finished(task) {return}
     m:=s.ai;ctx:=s.gui.ctx
     color:=ai_agent_color(task)
@@ -685,45 +689,32 @@ ai_chat_question_build :: proc(s:^Session,task:^Ai_Task,width:f32) {
     count:=min(ai_question_options(task,options[:]),len(options))
     ui.id_push(ctx,ui.id(ctx,"question",task.id))
     defer ui.id_pop(ctx)
-    used:=f32(0)
-    open:=false
-    row :: proc(ctx:^ui.Context,open:^bool,used:^f32) {
-        if open^ {ui.box_end(ctx,{})}
-        ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(26),gap=5,align_y=.Center})
-        open^=true;used^=0
-    }
-    place :: proc(ctx:^ui.Context,open:^bool,used:^f32,width,size:f32) {
-        if !open^ || used^+size>width {row(ctx,open,used)}
-        used^+=size+5
-    }
-    defer if open {ui.box_end(ctx,{})}
-    // The text of a choice is part of its look: without it the label does not show.
-    appearance:=ui.Node_Style{fill=ui.color_alpha(color,26),stroke=ui.color_alpha(color,80),radius=13,text={size=ui.metric(ctx,"font_small"),color=ui.tone(ctx,"text")}}
+    size,height:=ui.metric(ctx,"font_small"),ui.metric(ctx,"control")
+    appearance:=ui.Node_Style{fill=ui.color_alpha(color,26),stroke=ui.color_alpha(color,80),
+        radius=13,text={size=size,color=ui.tone(ctx,"text"),ellipsis=true}}
     switch task.question {
-    case .None:
-    case .Text:
+    case .None,.Text:
     case .Confirm:
         for label,index in ([2]string{"Yes","No"}) {
-            size:=ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small"))+22
-            place(ctx,&open,&used,width,size)
-            if ui.button(ctx,ui.id(ctx,"confirm",index+1),{label=label,width=size,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small"),center=true,look=&appearance}).clicked {answer(s,task,label)}
+            if ui.button(ctx,ui.id(ctx,"confirm",index+1),{
+                label=label,padding=AI_CHOICE_SIDE,
+                height=height,look=&appearance}).clicked {answer(s,task,label)}
         }
     case .Single:
-        for index in 0..<count {
-            label:=string(options[index])
-            size:=min(ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small"))+22,width)
-            place(ctx,&open,&used,width,size)
-            if ui.button(ctx,ui.id(ctx,"choice",index+1),{label=ai_chat_menu_label(ctx,label,size-22),width=size,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small"),center=true,look=&appearance}).clicked {answer(s,task,label)}
+        for option,index in options[:count] {
+            if ui.button(ctx,ui.id(ctx,"choice",index+1),{
+                label=string(option),padding=AI_CHOICE_SIDE,height=height,look=&appearance,
+            }).clicked {answer(s,task,string(option))}
         }
     case .Multi:
-        for index in 0..<count {
-            label:=string(options[index])
-            size:=min(ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small"))+34,width)
-            place(ctx,&open,&used,width,size)
+        for option,index in options[:count] {
             picked:=&m.picked[index]
             style:=appearance
-            if !picked^ {style={fill=ui.color_alpha(color,8),stroke=ui.color_alpha(color,40),radius=13,text=appearance.text}}
-            if ui.button(ctx,ui.id(ctx,"choice",index+1),{label=ai_chat_menu_label(ctx,label,size-34),icon=picked^?.Checkbox_Checked:.Checkbox,icon_color=color,icon_size=12,width=size,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small"),look=&style}).clicked {picked^=!picked^}
+            if !picked^ {style.fill,style.stroke=ui.color_alpha(color,8),ui.color_alpha(color,40)}
+            if ui.button(ctx,ui.id(ctx,"choice",index+1),{
+                label=string(option),padding=AI_MULTI_SIDE,
+                icon=picked^?.Checkbox_Checked:.Checkbox,icon_color=color,icon_size=12,
+                height=height,look=&style}).clicked {picked^=!picked^}
         }
         chosen:[AI_QUESTION_BYTES]u8
         length:=0
@@ -732,13 +723,13 @@ ai_chat_question_build :: proc(s:^Session,task:^Ai_Task,width:f32) {
             if length>0 {length+=copy(chosen[length:],", ")}
             length+=copy(chosen[length:],options[index])
         }
-        size:=ui.text_width(&ctx.font,"Send",ui.metric(ctx,"font_small"))+22
-        place(ctx,&open,&used,width,size)
-        if ui.button(ctx,ui.id(ctx,"send_choices"),{label="Send",variant="accent",width=size,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small"),center=true,disabled=length==0}).clicked {
+        if ui.button(ctx,ui.id(ctx,"send_choices"),{
+            label="Send",variant="accent",padding=AI_CHOICE_SIDE,
+            height=height,size=size,disabled=length==0}).clicked {
             answer(s,task,string(chosen[:length]))
         }
     }
-    size:=ui.text_width(&ctx.font,"Other...",ui.metric(ctx,"font_small"))+22
-    place(ctx,&open,&used,width,size)
-    if ui.button(ctx,ui.id(ctx,"other"),{label="Other...",variant="ghost",width=size,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small"),center=true}).clicked {m.focus=true}
+    if ui.button(ctx,ui.id(ctx,"other"),{
+        label="Other...",variant="ghost",padding=AI_CHOICE_SIDE,
+        height=height,size=size}).clicked {m.focus=true}
 }

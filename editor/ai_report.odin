@@ -154,7 +154,8 @@ ai_report_build :: proc(s:^Session,text:string,width,size:f32) {
         if it.clicked {ai_unit_open(s,id)}
         if ui.box(ctx,{id=head,width=ui.GROW,height=ui.fixed(AI_REPORT_HEAD),gap=7,align_y=.Center}) {
             if ui.box(ctx,{width=ui.fixed(18),height=ui.fixed(18),align_x=.Center,align_y=.Center,fill=ui.color_alpha(color,46),stroke=color,stroke_width=1,radius=9}) {pulse_dot(ctx,color,false,6)}
-            ui.label(ctx,ai_chat_menu_label(ctx,ai_report_label(m,text),max(inner-25,1),size),size,ui.tone(ctx,"text"),0,font=ui.FONT_MEDIUM)
+            ui.text(ctx,ai_report_label(m,text),{size=size,color=ui.tone(ctx,"text"),
+                font=ui.FONT_MEDIUM,ellipsis=true,align_y=.Center},ui.GROW,ui.GROW)
         }
         if answer:=ai_report_answer(m,id);answer!="" {
             if target:=ui.markdown(ctx,ui.id(ctx,"answer"),answer,inner,ai_markdown_style(s,size));target!="" {ai_markdown_follow(s,target)}
@@ -200,27 +201,20 @@ ai_about_note :: proc(m:^Ai,id:int) -> string {
     return fmt.tprintf("This message replies to the work of subagent %d, %q: agent.message gives it a correction, agent.list shows it and ai.history reads its conversation.",id,ai_unit_title(m,id))
 }
 
-@(private)
-ai_about_rows :: proc(m:^Ai) -> int {return m!=nil && m.about!=0?1:0}
-
 // The unit the next message is about, as a chip; taking it out detaches it.
 @(private)
-ai_about_build :: proc(s:^Session,width:f32,rows:int) {
-    m:=s.ai
-    if rows<=0 || ai_about_rows(m)==0 {return}
-    ctx:=s.gui.ctx
+ai_about_build :: proc(s:^Session) {
+    m:=s.ai;ctx:=s.gui.ctx
     title:=ai_unit_title(m,m.about)
-    label:=title
-    size:=ai_chip_width(ctx,label,width)
     color:=ui.tone(ctx,"text_muted")
     if task:=ai_task_find(m,m.about);task!=nil {color=ai_agent_color(task)}
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_CHIP_HEIGHT),gap=5,align_y=.Center}) {
-        if ui.box(ctx,{width=ui.fixed(size),height=ui.fixed(AI_CHIP_HEIGHT),padding={5,0,5,0},gap=4,align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}) {
-            pulse_dot(ctx,color,false)
-            ui.label(ctx,ai_chat_menu_label(ctx,label,max(size-AI_CHIP_ROOM-AI_CHIP_PIN_ROOM+4,1),ui.metric(ctx,"font_small")),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),size-40-AI_CHIP_PIN_ROOM)
-            ai_chip_pin(s,ui.id(ctx,"pin_about"),AI_PIN_AGENT,fmt.tprintf("%d",m.about),title)
-            if ui.button(ctx,ui.id(ctx,"remove_about"),{icon=.Cross,icon_color=ui.tone(ctx,"text_muted"),icon_size=10,padding=-1,variant="ghost",width=12,height=12}).clicked {m.about=0}
-        }
+    if ui.box(ctx,ai_chip(ctx)) {
+        pulse_dot(ctx,color,false)
+        ai_chip_label(ctx,title)
+        ai_chip_pin(s,ui.id(ctx,"pin_about"),AI_PIN_AGENT,fmt.tprintf("%d",m.about),title)
+        if ui.button(ctx,ui.id(ctx,"remove_about"),{icon=.Cross,
+            icon_color=ui.tone(ctx,"text_muted"),
+            icon_size=10,padding=-1,variant="ghost",width=12,height=12}).clicked {m.about=0}
     }
 }
 
@@ -331,7 +325,7 @@ ai_hit_view_build :: proc(s:^Session) {
 // The way back to the main chat and what is being looked at instead: its
 // model and effort, its title and its state, which opens its details.
 @(private)
-ai_chat_inspect_build :: proc(s:^Session,task:^Ai_Task,width:f32) {
+ai_chat_inspect_build :: proc(s:^Session,task:^Ai_Task) {
     m:=s.ai;ctx:=s.gui.ctx
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_INSPECT_BACK),gap=6,align_y=.Center}) {
         back:=ui.id(ctx,"back_main")
@@ -352,8 +346,9 @@ ai_chat_inspect_build :: proc(s:^Session,task:^Ai_Task,width:f32) {
     it:=ui.interact(ctx,details)
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_INSPECT_TITLE),gap=8,padding={6,0,6,0},align_y=.Center}) {
         pulse_dot(ctx,ai_agent_color(task),!ai_task_finished(task),9)
-        room:=max(width-12-9-16-ui.text_width(&ctx.font,state,ui.metric(ctx,"font_caption"))-12,1)
-        ui.label(ctx,ai_chat_menu_label(ctx,ai_chat_title(base.text_get(task.title[:])),room,ui.metric(ctx,"font_heading")),ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
+        ui.text(ctx,ai_chat_title(base.text_get(task.title[:])),{size=ui.metric(ctx,"font_heading"),
+            color=ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD,ellipsis=true,align_y=.Center},
+            ui.GROW,ui.GROW)
         if ui.box(ctx,{id=details,width=ui.FIT,height=ui.fixed(18),padding={4,0,4,0},align_y=.Center,fill=it.hot?ui.color_hover(ctx):{},radius=ui.metric(ctx,"radius_control")}) {
             ui.label(ctx,state,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_muted"))
         }

@@ -447,6 +447,14 @@ ai_chat_uses_live_selection_and_keeps_tasks_with_their_document :: proc(t:^testi
     context_send,_:=ui.widget_rect(&ctx,ui.id(&ctx,"send"))
     ui.id_pop(&ctx)
     testing.expect(t,second_chip.y>first_chip.y && second_chip.w<=240 && context_send.y+context_send.h<=420,"long chips wrap and truncate within the available panel")
+    ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
+    ai_chat_content_build(&session,280,300)
+    ui.frame_end(&ctx)
+    ui.id_push(&ctx,shell_id(&g,"ai_chat"))
+    _,overflow:=ui.widget_rect(&ctx,ui.id(&ctx,"context",2))
+    ui.id_pop(&ctx)
+    testing.expect(t,!overflow && ai_chat_test_paint(&ctx,"+1 selected")!=nil,
+        "a chip past the last visible row is counted and has no hit target")
     history.selection_clear(&selection)
     ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
     ai_chat_content_build(&session,280,420)
@@ -674,6 +682,48 @@ ai_history_lists_only_chats_without_a_row_and_says_how_long_ago :: proc(t:^testi
     testing.expect(t,ai_chat_test_paint(&ctx,"Still working")==nil,"a chat at work keeps its row over the chat and stays out of History")
     testing.expect(t,ai_chat_test_paint(&ctx,"Long finished")!=nil,"a finished chat is in History")
     testing.expect(t,ai_chat_test_paint(&ctx,"Moved Crate aside.")!=nil,"a chat of History says what its agent answered last")
+}
+
+@(test)
+ai_wrapped_answers_fit_their_virtual_rows :: proc(t:^testing.T) {
+    ctx:ui.Context
+    testing.expect(t,test_ui_init(&ctx,{}));defer ui.context_destroy(&ctx)
+    g:=Editor_Ui{ctx=&ctx}
+    m:=new(Ai);defer free(m)
+    s:=Session{gui=&g,ai=m}
+    task:=&m.tasks[0]
+    task.id,task.state=1,.Done
+    m.workers[0].task=task.id
+    p:=&m.permissions[0]
+    p.count=2
+    long :: "A long choice that cannot fit beside the other options in a narrow panel"
+    base.text_set(p.title[:],"Apply changes?")
+    base.text_set(p.names[0][:],long)
+    base.text_set(p.names[1][:],"Later")
+    task.options_length=copy(task.options[:],long+"\nYes\nNo")
+    for kind in ([3]Ai_Question{.Single,.Multi,.None}) {
+        task.question=kind
+        permission:=kind==.None
+        m.permission_count=permission?1:0
+        for width in ([3]f32{152,219,320}) {
+            ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
+            ai_transcript_draw(&s,m,task,500,width)
+            frame:=ui.frame_end(&ctx)
+            testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+            ui.id_push(&ctx,ui.id(&ctx,permission?"permission":"question",task.id))
+            first,found:=ui.widget_rect(&ctx,ui.id(&ctx,permission?"option":"choice",1))
+            last,ok:=ui.widget_rect(&ctx,permission?ui.id(&ctx,"option",2):ui.id(&ctx,"other"))
+            ui.id_pop(&ctx)
+            paint:=ai_chat_test_paint(&ctx,long)
+            testing.expect(t,paint!=nil && paint.style.ellipsis,"layout gets the full answer")
+            testing.expect(t,found && ok && first.x+first.w<=width && last.y>first.y)
+            expected:=ai_permission_height(&ctx,m,task,width) if permission else
+                ai_chat_question_height(&ctx,task,width)
+            bottom:=last.y+last.h+(permission?9:0)
+            testing.expectf(t,abs(bottom-expected-8)<=1,"%v at %v ends at %v, reserved %v",
+                kind,width,bottom,expected+8)
+        }
+    }
 }
 
 @(test)

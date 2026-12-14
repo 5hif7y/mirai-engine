@@ -501,20 +501,15 @@ input_choices_menu :: proc(s:^Session,menu:ui.Id,action:input.Action,nth:int) {
 input_choice_row :: proc(s:^Session,id:ui.Id,choice:Input_Choice) -> bool {
     ctx:=s.gui.ctx
     height:=ui.metric(ctx,"row")-6
-    prompts:[4]ui.Prompt
-    count:=0
-    width:=ui.text_width(&ctx.font,choice.name,ui.metric(ctx,"font"))+12
-    for group in input_binding_groups(choice.binding) {
-        prompt,_,shown:=input_code_prompt(s,choice.binding.inputs[group.slot])
-        if !shown {continue}
-        prompts[count]=prompt
-        count+=1
-        width+=(prompt.quad.kind!=.Solid && prompt.aspect>0?height*prompt.aspect:ui.prompt_width(ctx,prompt,height))+7
-    }
     it:=ui.popup_row(ctx,id)
-    if ui.box(ctx,{id=id,width=ui.grow(width),height=ui.fixed(ui.metric(ctx,"control")),padding={6,0,6,0},gap=7,align_y=.Center,fill=it.hot?ui.color_hover(ctx):{},radius=ui.metric(ctx,"radius_control")}) {
-        for prompt in prompts[:count] {ui.prompt_glyph(ctx,prompt,height)}
-        ui.label(ctx,choice.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0)
+    if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),
+        padding={6,0,6,0},gap=7,align_y=.Center,fill=it.hot?ui.color_hover(ctx):{},
+        radius=ui.metric(ctx,"radius_control")}) {
+        for group in input_binding_groups(choice.binding) {
+            prompt,_,shown:=input_code_prompt(s,choice.binding.inputs[group.slot])
+            if shown {ui.prompt_glyph(ctx,prompt,height)}
+        }
+        ui.label(ctx,choice.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"))
     }
     if it.clicked {ui.popup_close(ctx)}
     return it.clicked

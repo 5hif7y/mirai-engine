@@ -145,7 +145,7 @@ external_threads :: proc(s:^Session,width:f32) {
     case row.settled: status="Settled"
     case row.working: status="Working"
     }
-    if ui.button(ctx,id,{label=ai_chat_menu_label(ctx,title,max(width-98,12),ui.metric(ctx,"font_small")),
+    if ui.button(ctx,id,{label=title,
         icon=.History,icon_size=14,icon_color=c.accent,detail=status,width=-1,height=28,
         size=ui.metric(ctx,"font_small"),variant="field",disabled=c.operation!=.Idle}).clicked {
         c.operation=.List

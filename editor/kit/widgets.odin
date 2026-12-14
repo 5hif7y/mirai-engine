@@ -33,17 +33,22 @@ caption_style :: proc(ctx:^ui.Context) -> ui.Text_Style {
 
 // A title followed by a rule, with an optional remark at its right end.
 section :: proc(ctx:^ui.Context,title:string,note:string="",note_width:f32=0) {
+    size:=ui.metric(ctx,"font_label")
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),gap=8,align_y=.End}) {
-        ui.text(ctx,title,{size=ui.metric(ctx,"font_label"),font=ui.FONT_MEDIUM,color=ui.tone(ctx,"text_label"),ellipsis=true,align_y=.Center},ui.FIT,ui.fixed(ui.metric(ctx,"font_label")+6))
+        ui.text(ctx,title,{size=size,font=ui.FONT_MEDIUM,color=ui.tone(ctx,"text_label"),
+            ellipsis=true,align_y=.Center},ui.FIT,ui.fixed(size+6))
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(9),align_y=.Center}) {ui.divider(ctx)}
-        if note!="" {ui.label(ctx,note,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),min(ui.text_width(&ctx.font,note,ui.metric(ctx,"font_label"))+1,note_width if note_width>0 else max(f32)))}
+        if note!="" {
+            ui.text(ctx,note,{size=size,color=ui.tone(ctx,"text_muted"),ellipsis=true,
+                align_y=.Center},ui.fit(max=note_width),ui.fixed(size+6))
+        }
     }
 }
 
 Collapsible :: struct {
     note:string,
     note_color:ui.Color, // text_muted when transparent
-    width:f32,        // what the title, the note and the remove button share; 0: do not cut them
+    width:f32,        // when set, the note can take up to 60% of this width
     removable:bool,   // shows an x at the right end
 }
 
@@ -58,16 +63,21 @@ collapsible :: proc(ctx:^ui.Context,id:ui.Id,title:string,open:^bool,c:Collapsib
     it:=ui.interact(ctx,id,{.Focusable})
     if it.clicked {open^=!open^;result.toggled=true}
     color:=ui.tone(ctx,"text_muted") if it.hot else ui.tone(ctx,"text_faint")
-    room:=(c.width if c.width>0 else 100000)-16-(24 if c.removable else 0)
-    note_width:=min(ui.text_width(&ctx.font,c.note,ui.metric(ctx,"font_label"))+1,room*0.6) if c.note!="" else 0
-    title_width:=min(ui.text_width(&ctx.font,title,ui.metric(ctx,"font_label"))+1,max(room-note_width-22,24))
+    size:=ui.metric(ctx,"font_label")
     if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(22),gap=6,align_y=.End}) {
-        if ui.box(ctx,{width=ui.fixed(10),height=ui.fixed(ui.metric(ctx,"font_label")+6),align_x=.Center,align_y=.Center}) {
+        if ui.box(ctx,{width=ui.fixed(10),height=ui.fixed(size+6),
+            align_x=.Center,align_y=.Center}) {
             ui.icon(ctx,.Chevron_Down if open^ else .Chevron_Right,color,10)
         }
-        ui.label(ctx,title,ui.metric(ctx,"font_label"),color,title_width)
+        // Keep the rule at the glyph edge. FIT alone rounds the text up before placing it.
+        ui.text(ctx,title,{size=size,color=color,ellipsis=true,align_y=.Center},
+            ui.fit(max=ui.text_width(&ctx.font,title,size)+1),ui.fixed(size+6))
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(9),align_y=.Center}) {ui.divider(ctx)}
-        if c.note!="" {ui.label(ctx,c.note,ui.metric(ctx,"font_label"),c.note_color if c.note_color!={} else ui.tone(ctx,"text_muted"),note_width)}
+        if c.note!="" {
+            muted:=c.note_color if c.note_color!={} else ui.tone(ctx,"text_muted")
+            ui.text(ctx,c.note,{size=size,color=muted,ellipsis=true,align_y=.Center},
+                ui.fit(max=c.width*0.6),ui.fixed(size+6))
+        }
         if c.removable {
             ui.id_push(ctx,id)
             result.removed=ui.button(ctx,ui.id(ctx,"remove"),{icon=.Cross,variant="ghost",width=18,height=18}).clicked

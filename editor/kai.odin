@@ -133,7 +133,6 @@ Kai_State :: struct {
     branch_name:[64]u8,
     branch_name_length:int,
     scroll:[2]f32,
-    width:f32,             // of the tab this frame: what its rows of buttons lay out in
     picked:vcs.Revision,   // the change of the log whose files show
     detail:Kai_Detail,     // a file of a change, open in the tab
     tab:Kai_Tab,

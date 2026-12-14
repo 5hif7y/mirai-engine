@@ -255,43 +255,21 @@ ai_annotations_build :: proc(s:^Session) {
 @(private)
 ai_annotate_icon :: proc() -> ui.Icon {return ui.icon_user(u8(User_Icon.Annotate))}
 
-@(private)
-ai_annotation_group_rows :: proc(s:^Session,width:f32) -> int {
-    a:=&s.ai.annotations
-    if a.group_count==0 {return 0}
-    ctx:=s.gui.ctx
-    used:=f32(0);rows:=1
-    for i in 0..<a.group_count {
-        size:=ai_chip_width(ctx,base.text_get(a.groups[i][:]),width)
-        if used>0 && used+size>width {rows+=1;used=0}
-        used+=size+5
-    }
-    return rows
-}
-
 // The groups of pins the next message is about, as chips that can be pinned.
 @(private)
-ai_annotation_groups_build :: proc(s:^Session,width:f32,rows:int) {
-    if rows<=0 {return}
+ai_annotation_groups_build :: proc(s:^Session,count:int) {
     m:=s.ai;ctx:=s.gui.ctx
     a:=&m.annotations
     remove:=-1
-    used:=f32(0);row:=0
-    for i in 0..<a.group_count {
+    for i in 0..<count {
         group:=base.text_get(a.groups[i][:])
-        size:=ai_chip_width(ctx,group,width)
-        if used>0 && used+size>width {ui.box_end(ctx,{});row+=1;used=0}
-        if row>=rows {break}
-        if used==0 {ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(AI_CHIP_HEIGHT),gap=5,align_y=.Center})}
-        if ui.box(ctx,{width=ui.fixed(size),height=ui.fixed(AI_CHIP_HEIGHT),padding={5,0,5,0},gap=4,align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}) {
+        if ui.box(ctx,ai_chip(ctx)) {
             ui.icon(ctx,ai_annotate_icon(),ui.tone(ctx,"text_muted"),12)
-            ui.label(ctx,ai_chat_menu_label(ctx,group,max(size-AI_CHIP_ROOM-AI_CHIP_PIN_ROOM,1),ui.metric(ctx,"font_small")),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),size-40-AI_CHIP_PIN_ROOM)
+            ai_chip_label(ctx,group)
             ai_chip_pin(s,ui.id(ctx,"pin_annotation_group",i+1),AI_PIN_GROUP,group,group)
             if ui.button(ctx,ui.id(ctx,"remove_annotation_group",i+1),{icon=.Cross,icon_color=ui.tone(ctx,"text_muted"),icon_size=10,padding=-1,variant="ghost",width=12,height=12}).clicked {remove=i}
         }
-        used+=size+5
     }
-    if used>0 {ui.box_end(ctx,{})}
     if remove>=0 {
         copy(a.groups[remove:a.group_count-1],a.groups[remove+1:a.group_count])
         a.group_count-=1

@@ -556,7 +556,8 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
         if index>=t.count {
             switch extras[index-t.count] {
             case .Plan:
-                if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),direction=.Column,padding={0,8,0,0}}) {ai_plan_build(ctx,task,width)}
+                if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),
+                    direction=.Column,padding={0,8,0,0}}) {ai_plan_build(ctx,task)}
             case .Progress:
                 if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),padding={0,6,0,0}}) {ui.text(ctx,progress,narration,ui.GROW)}
             case .Doing:
@@ -574,9 +575,11 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
                     }
                 }
             case .Permission:
-                if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),direction=.Column,padding={0,8,0,0}}) {ai_permission_build(s,task,width)}
+                if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),
+                    direction=.Column,padding={0,8,0,0}}) {ai_permission_build(s,task)}
             case .Question:
-                if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),direction=.Column,gap=6,padding={0,8,0,0}}) {ai_chat_question_build(s,task,width)}
+                if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(rows[index]),direction=.Wrap,
+                    gap=AI_COMPOSER_GAP,padding={0,8,0,0}}) {ai_chat_question_build(s,task)}
             }
             continue
         }
@@ -612,7 +615,8 @@ ai_transcript_draw :: proc(s:^Session,m:^Ai,task:^Ai_Task,height,width:f32,size:
             }
         case kind==.Report:
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_STEP_ROW),align_y=.Center}) {
-                ui.label(ctx,ai_chat_menu_label(ctx,ai_report_label(m,text),width,note),note,ui.tone(ctx,"text_faint"),0)
+                ui.text(ctx,ai_report_label(m,text),{size=note,color=ui.tone(ctx,"text_faint"),
+                    ellipsis=true,align_y=.Center},ui.GROW,ui.GROW)
             }
         case kind==.Divider:
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_DIVIDER_HEIGHT),gap=8,align_y=.Center}) {
@@ -671,7 +675,7 @@ ai_line_row :: proc(s:^Session,task:^Ai_Task,index:int,width,size,gap:f32,shown:
 // The steps of the plan of the turn, one per row: done, the one under way in
 // the color of the agent, and those to come.
 @(private)
-ai_plan_build :: proc(ctx:^ui.Context,task:^Ai_Task,width:f32) {
+ai_plan_build :: proc(ctx:^ui.Context,task:^Ai_Task) {
     small:=ui.metric(ctx,"font_caption")
     for &entry in task.plan[:task.plan_count] {
         icon,color,text_color:=ui.Icon.Checkbox,ui.tone(ctx,"text_faint"),ui.tone(ctx,"text_muted")
@@ -682,7 +686,8 @@ ai_plan_build :: proc(ctx:^ui.Context,task:^Ai_Task,width:f32) {
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(AI_STEP_ROW),gap=7,align_y=.Center}) {
             ui.icon(ctx,icon,color,11)
-            ui.label(ctx,ai_chat_menu_label(ctx,base.text_get(entry.text[:]),max(width-24,1),small),small,text_color,0)
+            ui.text(ctx,base.text_get(entry.text[:]),{size=small,color=text_color,ellipsis=true,
+                align_y=.Center},ui.GROW,ui.GROW)
         }
     }
 }
@@ -740,6 +745,7 @@ ai_permission_of :: proc(m:^Ai,task:^Ai_Task) -> int {
 }
 
 AI_PERMISSION_BUTTON :: f32(26)
+AI_PERMISSION_SIDE :: f32(10)
 
 @(private)
 ai_permission_height :: proc(ctx:^ui.Context,m:^Ai,task:^Ai_Task,width:f32) -> f32 {
@@ -747,7 +753,9 @@ ai_permission_height :: proc(ctx:^ui.Context,m:^Ai,task:^Ai_Task,width:f32) -> f
     if index<0 {return 0}
     p:=&m.permissions[index]
     title:=ui.text_height(ctx,base.text_get(p.title[:]),ui.prose(ctx,ui.metric(ctx,"font_small"),{},ui.FONT_SEMIBOLD),width-18-20,fit=false)
-    return 18+max(title,16)+8+f32(ai_permission_rows(ctx,p,width-18))*(AI_PERMISSION_BUTTON+5)-5
+    w:=Ai_Wrap{ctx=ctx,width=width-18}
+    for i in 0..<p.count {ai_wrap_button(&w,ai_permission_label(p,i),AI_PERMISSION_SIDE)}
+    return 18+max(title,16)+8+f32(w.rows)*(AI_PERMISSION_BUTTON+AI_COMPOSER_GAP)-AI_COMPOSER_GAP
 }
 
 @(private)
@@ -757,18 +765,7 @@ ai_permission_label :: proc(p:^Ai_Permission,index:int) -> string {
 }
 
 @(private)
-ai_permission_rows :: proc(ctx:^ui.Context,p:^Ai_Permission,width:f32) -> int {
-    rows,used:=1,f32(0)
-    for index in 0..<p.count {
-        size:=min(ui.text_width(&ctx.font,ai_permission_label(p,index),ui.metric(ctx,"font_small"))+20,width)
-        if used>0 && used+size>width {rows+=1;used=0}
-        used+=size+5
-    }
-    return rows
-}
-
-@(private)
-ai_permission_build :: proc(s:^Session,task:^Ai_Task,width:f32) {
+ai_permission_build :: proc(s:^Session,task:^Ai_Task) {
     m:=s.ai;ctx:=s.gui.ctx
     index:=ai_permission_of(m,task)
     if index<0 {return}
@@ -777,25 +774,26 @@ ai_permission_build :: proc(s:^Session,task:^Ai_Task,width:f32) {
     ui.id_push(ctx,ui.id(ctx,"permission",task.id))
     defer ui.id_pop(ctx)
     answered:=""
-    if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(ai_permission_height(ctx,m,task,width)),direction=.Column,gap=8,padding=ui.padding_all(9),fill=ui.color_alpha(color,13),stroke=ui.color_alpha(color,102),stroke_width=1,radius=ui.metric(ctx,"radius_popup")}) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=8,padding=ui.padding_all(9),
+        fill=ui.color_alpha(color,13),stroke=ui.color_alpha(color,102),
+        stroke_width=1,radius=ui.metric(ctx,"radius_popup")}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=7}) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Shield)),color,13)
             ui.text(ctx,base.text_get(p.title[:]),ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),ui.FONT_SEMIBOLD),ui.GROW)
         }
-        used:=f32(0);open:=false
-        room:=width-18
-        for option in 0..<p.count {
-            label:=ai_permission_label(p,option)
-            size:=min(ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small"))+20,room)
-            if !open || used+size>room {
-                if open {ui.box_end(ctx,{})}
-                ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(AI_PERMISSION_BUTTON),gap=5})
-                open,used=true,0
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Wrap,gap=AI_COMPOSER_GAP}) {
+            for option in 0..<p.count {
+                id:=ui.id(ctx,"option",option+1)
+                variant:=option==0?"accent":"field"
+                look:=ui.sheet_look(ctx,"button",variant,ui.widget_states(ctx,id))
+                look.text.ellipsis=true
+                if ui.button(ctx,id,{label=ai_permission_label(p,option),
+                    height=AI_PERMISSION_BUTTON,padding=AI_PERMISSION_SIDE,
+                    size=ui.metric(ctx,"font_small"),look=&look}).clicked {
+                    answered=base.text_get(p.ids[option][:])
+                }
             }
-            used+=size+5
-            if ui.button(ctx,ui.id(ctx,"option",option+1),{label=ai_chat_menu_label(ctx,label,size-20),variant=option==0?"accent":"field",width=size,height=AI_PERMISSION_BUTTON,size=ui.metric(ctx,"font_small"),center=true}).clicked {answered=base.text_get(p.ids[option][:])}
         }
-        if open {ui.box_end(ctx,{})}
     }
     if answered!="" {
         if message:=ai_permission_answer(s,index,answered,false);message!="" {notify(s,message)}

@@ -28,13 +28,13 @@ projects_team_build :: proc(s:^Session,width:f32) {
     t:=s.kai.team
     if t==nil {return}
     t.width=width
-    projects_location_build(s,width)
+    projects_location_build(s)
     if ui.scroll_area(ctx,ui.id(ctx,"projects_team_view"),&p.scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=2}) {kai_team_build(s,true)}
 }
 
 // Where pulls go, with Change.
 @(private="file")
-projects_location_build :: proc(s:^Session,width:f32) {
+projects_location_build :: proc(s:^Session) {
     p:=s.projects
     ctx:=s.gui.ctx
     busy:=projects_opening(p) || p.next
@@ -43,7 +43,8 @@ projects_location_build :: proc(s:^Session,width:f32) {
         ui.icon(ctx,ui.icon_user(u8(User_Icon.Folder)),ui.tone(ctx,"text_faint"),13)
         text:=fmt.tprintf("Pulls go to %s",projects_path_shown(p,location))
         size:=ui.metric(ctx,"font_small")
-        ui.label(ctx,text,size,ui.tone(ctx,"text_muted"),min(ui.text_width(&ctx.font,text,size)+2,max(width-120,40)),fade=true)
+        ui.text(ctx,text,{size=size,color=ui.tone(ctx,"text_muted"),align_y=.Center,
+            ellipsis=true},ui.FIT,ui.fixed(size+6))
         if ui.button(ctx,ui.id(ctx,"projects_location"),{label="Change",variant="ghost",height=24,size=ui.metric(ctx,"font_small"),disabled=busy}).clicked {
             if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_LOCATION}) {notify(s,"A file dialog is already open")}
         }

@@ -446,7 +446,7 @@ inspector_build :: proc(s:^Session,w:core.World_Ref,width,max_height:f32) {
     defer if sectioned {ui.disabled_end(ctx)}
     if ui.scroll_area(ctx,ui.id(ctx,"inspector_scroll"),&ins.scroll,{height=ui.FIT,max_height=max(max_height-strip-INSPECTOR_HEAD-(variant!=""?INSPECTOR_VARIANT:0)-origin-SEARCH_BAR,40),padding={8,7,8,8},gap=7,fade=ui.tone(ctx,"panel")}) {
         needle:=inspector_needle(ins)
-        if single && review==nil {ai_review_entity_bar(s,w,active,width-16)}
+        if single && review==nil {ai_review_entity_bar(s,w,active)}
         inner:=width-16
         if needle=="" || base.contains_fold("Transform Position Rotation Scale",needle) {
             card(s)
@@ -1573,9 +1573,9 @@ fold_label :: proc(s:^Session,id:ui.Id,label:string,open:bool) -> (clicked:bool)
     it:=ui.interact(ctx,id,{.Focusable})
     if ui.box(ctx,{id=id,width=ui.fixed(ui.metric(ctx,"label_width")),height=ui.fixed(20),gap=3,align_y=.Center}) {
         font:u8=open?ui.FONT_SEMIBOLD:ui.FONT_REGULAR
-        // A long label fades out before the arrow.
-        room:=min(ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small"),int(font))+1,ui.metric(ctx,"label_width")-14)
-        ui.label(ctx,label,ui.metric(ctx,"font_small"),open || it.hot?ui.tone(ctx,"text"):ui.tone(ctx,"text_label"),room,font=font,fade=true)
+        color:=ui.tone(ctx,open || it.hot?"text":"text_label")
+        ui.text(ctx,label,{size=ui.metric(ctx,"font_small"),font=font,color=color,
+            ellipsis=true,align_y=.Center},ui.FIT,ui.GROW)
         ui.icon(ctx,open?.Chevron_Down:.Chevron_Right,ui.tone(ctx,"text_muted"),11)
     }
     return it.clicked

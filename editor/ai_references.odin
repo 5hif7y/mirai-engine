@@ -62,20 +62,6 @@ ai_reference_ask :: proc(s:^Session) {
 }
 
 @(private)
-ai_reference_rows :: proc(s:^Session,width:f32) -> int {
-    m:=s.ai
-    if m.reference_count==0 {return 0}
-    ctx:=s.gui.ctx
-    used:=f32(0);rows:=1
-    for i in 0..<m.reference_count {
-        size:=ai_chip_width(ctx,ai_reference_label(base.text_get(m.references[i][:]),i),width)
-        if used>0 && used+size>width {rows+=1;used=0}
-        used+=size+5
-    }
-    return rows
-}
-
-@(private)
 ai_reference_label :: proc(path:string,index:int) -> string {
     name:=filepath.base(path)
     if filepath.base(filepath.dir(path))=="references" {
@@ -87,27 +73,19 @@ ai_reference_label :: proc(path:string,index:int) -> string {
 
 // The reference images of the next message as chips; taking one out detaches it.
 @(private)
-ai_references_build :: proc(s:^Session,width:f32,rows:int) {
-    if rows<=0 {return}
+ai_references_build :: proc(s:^Session,count:int) {
     m:=s.ai;ctx:=s.gui.ctx
     remove:=-1
-    used:=f32(0);row:=0
-    for i in 0..<m.reference_count {
+    for i in 0..<count {
         path:=base.text_get(m.references[i][:])
         label:=ai_reference_label(path,i)
-        size:=ai_chip_width(ctx,label,width)
-        if used>0 && used+size>width {ui.box_end(ctx,{});row+=1;used=0}
-        if row>=rows {break}
-        if used==0 {ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(AI_CHIP_HEIGHT),gap=5,align_y=.Center})}
-        if ui.box(ctx,{width=ui.fixed(size),height=ui.fixed(AI_CHIP_HEIGHT),padding={5,0,5,0},gap=4,align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}) {
+        if ui.box(ctx,ai_chip(ctx)) {
             ui.icon(ctx,.Texture,ui.tone(ctx,"text_muted"),12)
-            ai_reference_preview(s,ui.id(ctx,"preview",i+1),path,label,size)
+            ai_reference_preview(s,ui.id(ctx,"preview",i+1),path,label)
             ai_chip_pin(s,ui.id(ctx,"pin_reference",i+1),AI_PIN_IMAGE,path,label)
             if ui.button(ctx,ui.id(ctx,"remove_reference",i+1),{icon=.Cross,icon_color=ui.tone(ctx,"text_muted"),icon_size=10,padding=-1,variant="ghost",width=12,height=12}).clicked {remove=i}
         }
-        used+=size+5
     }
-    if used>0 {ui.box_end(ctx,{})}
     ai_reference_remove(m,remove)
     if m.preview.ready {
         size:=m.preview.size
@@ -236,12 +214,13 @@ ai_reference_capture :: proc(s:^Session) {
 }
 
 @(private)
-ai_reference_preview :: proc(s:^Session,id:ui.Id,path,name:string,width:f32) {
+ai_reference_preview :: proc(s:^Session,id:ui.Id,path,name:string) {
     ctx:=s.gui.ctx
     popup:=ui.id(ctx,"image_preview")
-    label:=ai_chat_menu_label(ctx,name,max(width-40-AI_CHIP_PIN_ROOM,1),ui.metric(ctx,"font_small"))
-    if ui.button(ctx,id,{label=label,width=max(width-40-AI_CHIP_PIN_ROOM,1),height=20,
-        size=ui.metric(ctx,"font_small"),padding=-1}).clicked {
+    look:=ui.sheet_look(ctx,"button","ghost",ui.widget_states(ctx,id))
+    look.text.ellipsis=true
+    if ui.button(ctx,id,{label=name,height=20,size=ui.metric(ctx,"font_small"),
+        padding=-1,look=&look}).clicked {
         data,err:=os.read_entire_file(path,context.temp_allocator)
         if err!=nil {notify(s,"Could not read the image");return}
         img,decode:=textures.image_decode(data,context.temp_allocator)

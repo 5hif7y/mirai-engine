@@ -740,7 +740,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
                 else if ui.box(ctx,{id=shell_id(g,"hierarchy_room"),width=ui.GROW,height=ui.fixed(room),track=true}) {}
             case .Content: content_build(s,w,room,left_width-2*PANEL_PADDING)
             case .World: world_map_build(s,w,left_width-2*PANEL_PADDING,room)
-            case .Kai: kai_panel_build(s,left_width-2*PANEL_PADDING,room)
+            case .Kai: kai_panel_build(s)
             case .Profiler: profiler_build(s,w,left_width-2*PANEL_PADDING,room)
             case .Ai:
                 if expanded {ai_chat_expanded_build(s,left_width,height)}
@@ -1230,12 +1230,22 @@ bar_build :: proc(s:^Session,w:core.World_Ref) {
         }
         // One distance between every control of the right end.
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,gap=8,align_x=.End,align_y=.Center}) {
-            switch s.mode {
-            case .Edit: if name:=presence_followed_name(s);name!="" && ctx.size.x>=900 {ui.label(ctx,ai_chat_menu_label(ctx,fmt.tprintf("Following %s",name),220,ui.metric(ctx,"font")),ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
-            case .Play:
-            case .Simulate: if ctx.size.x>=900 {ui.label(ctx,"Simulating",ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
-            case .Paused,.Simulation_Paused: if ctx.size.x>=900 {ui.label(ctx,"Paused",ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
-            case .Watch: if ctx.size.x>=900 {ui.label(ctx,ai_chat_menu_label(ctx,fmt.tprintf("Watching %s",watch_name(s)),220,ui.metric(ctx,"font")),ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
+            if ctx.size.x>=900 {
+                status:=""
+                switch s.mode {
+                case .Edit:
+                    if name:=presence_followed_name(s);name!="" {
+                        status=fmt.tprintf("Following %s",name)
+                    }
+                case .Play:
+                case .Simulate: status="Simulating"
+                case .Paused,.Simulation_Paused: status="Paused"
+                case .Watch: status=fmt.tprintf("Watching %s",watch_name(s))
+                }
+                if status!="" {
+                    ui.text(ctx,status,{size=ui.metric(ctx,"font"),color=ui.tone(ctx,"accent"),
+                        align_y=.Center,ellipsis=true},ui.fit(max=220),ui.GROW)
+                }
             }
             if (ctx.size.x>=900 || s.mode==.Watch) && !scene_covered(s) {watch_bar_build(s)}
             // The finder looks for entities of the scene, which an asset document hides.
@@ -1315,7 +1325,8 @@ tools_menu_build :: proc(s:^Session) {
             room:=max(ui.text_width(&ctx.font,"Tools",ui.metric(ctx,"font")),TOOLS_LABEL_WIDTH)
             // A fifth wider than its parts, all of it for the name.
             room+=(room+TOOLS_MENU_PARTS)*0.2
-            ui.label(ctx,ai_chat_menu_label(ctx,label,room,ui.metric(ctx,"font")),ui.metric(ctx,"font"),color,room)
+            ui.text(ctx,label,{size=ui.metric(ctx,"font"),color=color,align_y=.Center,
+                ellipsis=true},ui.fixed(room),ui.GROW)
         }
         ui.icon(ctx,.Chevron_Down,color,12)
     }

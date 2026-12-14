@@ -15,7 +15,10 @@ import "mirai:ui"
 AI_MESSAGE_GAP :: f32(18)
 // The look of the composer and of the chips of its context, as the design has them.
 AI_CHIP_HEIGHT :: f32(24)
-AI_CHIP_ROOM :: f32(50) // of a chip besides its name: padding, icon, gaps, the x and the border
+AI_CHIP_SIDE :: f32(5)
+AI_CHIP_GAP :: f32(4)
+AI_CHIP_CONTROL :: f32(12)+AI_CHIP_GAP
+AI_CHIP_ROOM :: 2*AI_CHIP_SIDE+2*AI_CHIP_CONTROL
 AI_EFFORTS :: [3]string{"low","medium","high"}
 AI_EFFORT_NAMES :: [3]string{"Low","Med","High"}
 
@@ -397,38 +400,33 @@ ai_history_row :: proc(s:^Session,id:ui.Id,color:ui.Color,title,last,needle:stri
     ctx:=s.gui.ctx
     it:=ui.popup_row(ctx,id)
     fill:=ui.tone(ctx,"toggle_on") if open else (ui.color_hover(ctx) if it.hot else ui.Color{})
-    width:=AI_HISTORY_WIDTH
-    if r,found:=ui.widget_rect(ctx,id);found {width=r.w}
-    small:=ui.metric(ctx,"font_caption")
+    size:=ui.metric(ctx,"font_small")
+    style:=ui.Text_Style{size=size,color=ui.tone(ctx,"text"),align_y=.Center,ellipsis=true}
     if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(AI_HISTORY_ROW),padding={8,0,8,0},align_y=.Center,fill=fill,stroke=open?ui.tone(ctx,"toggle_on_stroke"):{},stroke_width=1,radius=ui.metric(ctx,"radius_control")}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2}) {
-            when_:=ai_time_ago(ago)
-            room:=max(width-16-9-7-ui.text_width(&ctx.font,when_,small)-10,1)
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(17),gap=7,align_y=.Center}) {
                 pulse_dot(ctx,color,false,9)
-                shown:=ai_chat_menu_label(ctx,title,room,ui.metric(ctx,"font_small"))
-                at:=ai_index_fold(shown,needle) if needle!="" else -1
-                if at>=0 && (shown==title || at+len(needle)<=len(shown)-len(ui.ELLIPSIS)) {
-                    // What the search found, lit, in the run of the title.
-                    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(17),align_y=.Center}) {
-                        ui.label(ctx,shown[:at],ui.metric(ctx,"font_small"),ui.tone(ctx,"text"))
-                        if ui.box(ctx,{width=ui.FIT,height=ui.fixed(15),align_y=.Center,fill=ui.color_alpha(ui.tone(ctx,"accent"),71),radius=2}) {
-                            ui.label(ctx,shown[at:][:len(needle)],ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-                        }
-                        ui.label(ctx,shown[at+len(needle):],ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0)
-                    }
-                } else {
-                    ui.label(ctx,shown,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0)
+                if ui.text_begin(ctx,style) {
+                    if at:=ai_index_fold(title,needle);at>=0 {
+                        ui.text_span(ctx,title[:at])
+                        ui.text_span(ctx,title[at:][:len(needle)],{font=ui.FONT_SEMIBOLD,
+                            back=ui.color_alpha(ui.tone(ctx,"accent"),71),height=15,radius=2})
+                        ui.text_span(ctx,title[at+len(needle):])
+                    } else {ui.text_span(ctx,title)}
+                    ui.text_end(ctx,{width=ui.GROW,height=ui.GROW})
                 }
-                ui.label(ctx,when_,small,ui.tone(ctx,"text_muted"))
+                ui.label(ctx,ai_time_ago(ago),ui.metric(ctx,"font_caption"),
+                    ui.tone(ctx,"text_muted"))
             }
-            if last!="" {ui.label(ctx,ai_chat_menu_label(ctx,last,max(width-16,1),ui.metric(ctx,"font_small")),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0)}
+            if last!="" {
+                style.color=ui.tone(ctx,"text_muted")
+                ui.text(ctx,last,style,ui.GROW,ui.fixed(size+6))
+            }
         }
     }
     return it.clicked
 }
 
-AI_HISTORY_WIDTH :: f32(260)
 AI_POPUP_WIDTH :: f32(304) // of the popups of the chat
 
 // Where a search starts in text, whatever the case; -1: nowhere.
@@ -584,14 +582,14 @@ ai_chat_content_build :: proc(s:^Session,width,height:f32,expanded:=false) {
         inspected:=!remote && task!=nil && ai_task_inspected(task)
         agents_height:=AI_INSPECT_HEAD if inspected else (0 if expanded else ai_chat_agents_height(s,width,height))
         if remote {agents_height=28;external_threads(s,width)}
-        else if inspected {ai_chat_inspect_build(s,task,width)}
+        else if inspected {ai_chat_inspect_build(s,task)}
         else if !expanded {ai_chat_agents_build(s,width,height)}
         inner:=width-2*AI_COMPOSER_PAD
         prompt:=ai_prompt_field(s,inner,size)
-        all_context_rows:=ai_composer_context_rows(s,inner)
-        context_rows:=min(all_context_rows,min(4,max(int((height-258-agents_height)/(AI_CHIP_HEIGHT+AI_COMPOSER_GAP)),0)))
-        context_height:=f32(context_rows)*(AI_CHIP_HEIGHT+AI_COMPOSER_GAP)
-        if all_context_rows>context_rows {context_height+=18}
+        limit:=clamp(int((height-258-agents_height)/(AI_CHIP_HEIGHT+AI_COMPOSER_GAP)),0,4)
+        chips:=ai_composer_chips(s,inner,limit)
+        context_height:=f32(chips.rows)*(AI_CHIP_HEIGHT+AI_COMPOSER_GAP)
+        if chips.hidden>0 {context_height+=ui.metric(ctx,"font_small")+6+AI_COMPOSER_GAP}
         current:=!remote && task!=nil && ai_task_current(s,task)
         // Under the thread, over the composer: the review of the session.
         under:=f32(0)
@@ -616,14 +614,14 @@ ai_chat_content_build :: proc(s:^Session,width,height:f32,expanded:=false) {
                 ai_transcript_draw(s,m,task,transcript_height-rise,width-2*AI_THREAD_MARGIN,size)
             }
             if current {ai_chat_task_actions(s,task,width)}
-            ai_composer_build(s,inner,context_rows,prompt)
+            ai_composer_build(s,inner,&chips,prompt)
             m.composer_empty_y=0
         case agents_height==0:
-            ai_chat_empty_build(s,inner,transcript_height,context_rows,prompt)
+            ai_chat_empty_build(s,inner,transcript_height,&chips,prompt)
         case:
             m.composer_empty_y=0
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(transcript_height)}) {}
-            ai_composer_build(s,inner,context_rows,prompt)
+            ai_composer_build(s,inner,&chips,prompt)
         }
     }
     ai_quick_menu(s)
@@ -647,14 +645,15 @@ ai_chat_content_build :: proc(s:^Session,width,height:f32,expanded:=false) {
 
 // The draft keeps its place when there is not enough room for the mark and shortcuts.
 @(private)
-ai_chat_empty_build :: proc(s:^Session,width,room:f32,context_rows:int,prompt:ui.Text_Field) {
+ai_chat_empty_build :: proc(s:^Session,width,room:f32,chips:^Ai_Composer_Chips,
+    prompt:ui.Text_Field) {
     ctx:=s.gui.ctx
     top:=max(room*0.5-AI_CHAT_GAP,0)
     s.ai.composer_empty_y=s.ai.chat_rect.y+top+AI_CHAT_GAP
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(top),align_x=.Center,align_y=.End,padding={0,0,0,14}}) {
         if top>=AI_EMPTY_MARK+14 {ui.icon(ctx,ui.icon_user(u8(User_Icon.Mirai_Shape)),ui.tone(ctx,"well_stroke"),AI_EMPTY_MARK)}
     }
-    ai_composer_build(s,width,context_rows,prompt)
+    ai_composer_build(s,width,chips,prompt)
     if room-top<36+2*AI_CHAT_GAP {return}
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(36),align_x=.Center,align_y=.Center,gap=14}) {
         if ai_chat_shortcut(ctx,ui.id(ctx,"mention"),"@","Context") {ai_quick_open(ctx,false)}
@@ -681,22 +680,123 @@ ai_chat_shortcut :: proc(ctx:^ui.Context,id:ui.Id,key,label:string) -> bool {
 @(private) AI_COMPOSER_DROP :: 0.22  // seconds the composer takes from the middle down on the first message
 @(private) AI_EMPTY_MARK :: f32(88) // side of the mark over it
 
-// The rows of chips the context of the next message takes at width: the
-// selection, the values of a material, the reference images, the assets and
-// the ticks of the Play.
+// The transcript needs its viewport and virtual row heights before layout. Count only
+// the lines needed here. Wrap places the visible controls in the same space.
 @(private)
-ai_composer_context_rows :: proc(s:^Session,width:f32) -> int {
-    rows:=ai_selection_context_rows(s,width)+ai_material_chip_rows(s,width)
-    rows+=ai_reference_rows(s,width)+ai_attachment_rows(s,width)+ai_range_rows(s.ai)
-    if s.ai.external.active {return rows}
-    return rows+ai_annotation_group_rows(s,width)+ai_pin_rows(s,width)+ai_about_rows(s.ai)
+Ai_Wrap :: struct {
+    ctx:^ui.Context,
+    width,used:f32,
+    rows:int,
 }
 
-// The message and what goes with it: over the field, up to context_rows of
+@(private)
+ai_wrap_add :: proc(w:^Ai_Wrap,label:string,extra:f32,first:=false,icon:=false) {
+    ctx:=w.ctx
+    pixels:=ctx.scale*ctx.font.density
+    text:=ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small"))+1
+    // A button puts its 12-unit icon and six-unit gap inside the snapped text run.
+    if icon {text+=18}
+    size:=math.ceil(text*pixels-0.01)/pixels+extra
+    if first || w.used==0 || w.used+size>w.width+0.01 {w.rows+=1;w.used=0}
+    w.used+=size+AI_COMPOSER_GAP
+}
+
+// FIT buttons share the extra unit at the text edge with their trailing padding.
+@(private)
+ai_wrap_button :: proc(w:^Ai_Wrap,label:string,side:f32,icon:=false) {
+    ai_wrap_add(w,label,2*side-1,icon=icon)
+}
+
+@(private)
+Ai_Composer_Chips :: struct {
+    rows,hidden:int,
+    images,assets,pins,groups,selection:int,
+    about,interval:bool,
+    listed:[AI_PINS]int,
+    materials:[]Ai_Material_Chip,
+}
+
+@(private)
+ai_composer_chips :: proc(s:^Session,width:f32,limit:int) -> (c:Ai_Composer_Chips) {
+    m:=s.ai
+    w:=Ai_Wrap{ctx=s.gui.ctx,width=width}
+    pin:=m.external.active?f32(0):AI_CHIP_CONTROL
+    for i in 0..<m.reference_count {
+        label:=ai_reference_label(base.text_get(m.references[i][:]),i)
+        ai_wrap_add(&w,label,AI_CHIP_ROOM+pin,i==0)
+        if w.rows>limit {break}
+        c.images+=1
+    }
+    for id,i in m.attachments[:m.attachment_count] {
+        path,_:=ai_attachment_file(s,id)
+        ai_wrap_add(&w,ai_attachment_label(path),AI_CHIP_ROOM+(path!=""?pin:0),i==0)
+        if w.rows>limit {break}
+        c.assets+=1
+    }
+    if !m.external.active {
+        count:=ai_pins_listed(s,c.listed[:])
+        for index,i in c.listed[:count] {
+            ai_wrap_add(&w,base.text_get(m.pins[index].label[:]),AI_CHIP_ROOM,i==0)
+            if w.rows>limit {break}
+            c.pins+=1
+        }
+        if m.about!=0 {w.rows+=1;c.about=w.rows<=limit}
+    }
+    c.materials=ai_material_chips(s)
+    for chip,i in c.materials {
+        ai_wrap_add(&w,chip.label,AI_CHIP_ROOM,i==0)
+        if w.rows>limit {c.materials=c.materials[:i];break}
+    }
+    if !m.external.active {
+        for i in 0..<m.annotations.group_count {
+            ai_wrap_add(&w,base.text_get(m.annotations.groups[i][:]),AI_CHIP_ROOM+pin,i==0)
+            if w.rows>limit {break}
+            c.groups+=1
+        }
+    }
+    if ai_range_rows(m)>0 {w.rows+=1;c.interval=w.rows<=limit}
+    // A document in front talks about what is picked in it, not about the scene.
+    if front:=asset_document_in_front(s);front!=nil {
+        if front.kind!=asset.KIND_MATERIAL {
+            for i in 0..<front.picked_count {
+                ai_wrap_add(&w,base.text_get(front.picked[i][:]),AI_CHIP_ROOM-AI_CHIP_CONTROL,i==0)
+                if w.rows>limit {break}
+                c.selection+=1
+            }
+        }
+    } else if s.selection!=nil && len(s.selection.entities)>0 {
+        world:=shown_world(s)
+        for e,i in s.selection.entities {
+            id,_:=entity_get(world,entity_author(world,e),core.Id)
+            room:=2*AI_CHIP_SIDE+AI_CHIP_CONTROL+(id.value!=0?pin:0)
+            ai_wrap_add(&w,entity_name(world,e),room,i==0,icon=true)
+            if w.rows>limit {break}
+            c.selection+=1
+        }
+        c.hidden=len(s.selection.entities)-c.selection
+    }
+    c.rows=min(w.rows,limit)
+    return
+}
+
+@(private)
+ai_chip :: proc(ctx:^ui.Context) -> ui.Box {
+    return {width=ui.FIT,height=ui.fixed(AI_CHIP_HEIGHT),
+        padding=ui.padding_xy(AI_CHIP_SIDE,0),gap=AI_CHIP_GAP,
+        align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}
+}
+
+@(private)
+ai_chip_label :: proc(ctx:^ui.Context,label:string) {
+    ui.text(ctx,label,{size=ui.metric(ctx,"font_small"),color=ui.tone(ctx,"text_muted"),
+        align_y=.Center,ellipsis=true},ui.FIT,ui.GROW)
+}
+
+// The message and what goes with it: over the field, up to four rows of
 // chips of what it takes; under it, the model and its effort, an image to
 // attach, the context window used, and send or stop.
 @(private)
-ai_composer_build :: proc(s:^Session,width:f32,context_rows:int,prompt:ui.Text_Field) {
+ai_composer_build :: proc(s:^Session,width:f32,chips:^Ai_Composer_Chips,prompt:ui.Text_Field) {
     m:=s.ai
     ctx:=s.gui.ctx
     field:=ui.id(ctx,"prompt")
@@ -707,32 +807,20 @@ ai_composer_build :: proc(s:^Session,width:f32,context_rows:int,prompt:ui.Text_F
     if remote {prompt.placeholder=m.external.placeholder;prompt.disabled=m.external.operation==.Send}
     if subagent {prompt.placeholder=ui.text_store(ctx,fmt.tprintf("Message %s...",ai_chat_menu_label(ctx,ai_chat_title(base.text_get(shown.title[:])),max(width-72,1),prompt.text.size)))}
     if ui.box(ctx,{id=ui.id(ctx,"composer"),width=ui.GROW,height=ui.FIT,direction=.Column,padding=ui.padding_all(AI_COMPOSER_PAD),gap=AI_COMPOSER_GAP,fill=ui.tone(ctx,"well"),stroke=m.external.accent if remote && ctx.edit.id==field else ui.tone(ctx,ctx.edit.id==field?"chat_focus":"well_stroke"),stroke_width=1,radius=ui.metric(ctx,"chat_corner"),track=true}) {
-        left:=context_rows
-        images:=min(ai_reference_rows(s,width),left)
-        ai_references_build(s,width,images)
-        left-=images
-        assets:=min(ai_attachment_rows(s,width),left)
-        ai_attachments_build(s,width,assets)
-        left-=assets
-        if !remote {
-            pins:=min(ai_pin_rows(s,width),left)
-            ai_pins_build(s,width,pins)
-            left-=pins
-            about:=min(ai_about_rows(m),left)
-            ai_about_build(s,width,about)
-            left-=about
+        wrap:=ui.Box{width=ui.GROW,height=ui.FIT,direction=.Wrap,gap=AI_COMPOSER_GAP}
+        if chips.images>0 {if ui.box(ctx,wrap) {ai_references_build(s,chips.images)}}
+        if chips.assets>0 {if ui.box(ctx,wrap) {ai_attachments_build(s,chips.assets)}}
+        if chips.pins>0 {if ui.box(ctx,wrap) {ai_pins_build(s,chips.listed[:chips.pins])}}
+        if chips.about {ai_about_build(s)}
+        if len(chips.materials)>0 {if ui.box(ctx,wrap) {ai_material_chips_build(s,chips.materials)}}
+        if chips.groups>0 {if ui.box(ctx,wrap) {ai_annotation_groups_build(s,chips.groups)}}
+        if chips.interval {ai_range_build(s)}
+        if chips.selection>0 {if ui.box(ctx,wrap) {ai_selection_context_build(s,chips.selection)}}
+        if chips.hidden>0 {
+            buffer:[32]u8
+            text:=fmt.bprintf(buffer[:],"+%d selected",chips.hidden)
+            ui.label(ctx,text,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
         }
-        material:=min(ai_material_chip_rows(s,width),left)
-        ai_material_chips_build(s,width,material)
-        left-=material
-        if !remote {
-            groups:=min(ai_annotation_group_rows(s,width),left)
-            ai_annotation_groups_build(s,width,groups)
-            left-=groups
-        }
-        ai_range_build(s,width,left)
-        left-=min(left,ai_range_rows(m))
-        ai_selection_context_build(s,width,min(left,ai_selection_context_rows(s,width)))
         if m.focus {ui.edit_request(ctx,field);m.focus=false}
         if ctx.edit.id==field && !prompt.disabled && .Primary in ctx.input.modifiers && .V in ctx.input.keys_pressed && ai_reference_paste(s) {
             ctx.input.keys_repeated-={.V}
@@ -834,79 +922,33 @@ ai_context_window_build :: proc(s:^Session,width:f32) {
 }
 
 @(private)
-ai_selection_context_width :: proc(ctx:^ui.Context,w:core.World_Ref,e:core.Entity,width:f32) -> f32 {
-    return min(width,math.ceil(ui.text_width(&ctx.font,entity_name(w,e),ui.metric(ctx,"font_small")))+AI_CHIP_ROOM+AI_CHIP_PIN_ROOM)
-}
-
-@(private)
-ai_selection_context_rows :: proc(s:^Session,width:f32) -> int {
-    // A document in front talks about what is picked in it, not about the scene.
-    if front:=asset_document_in_front(s);front!=nil {
-        if front.kind==asset.KIND_MATERIAL || front.picked_count==0 {return 0}
-        used:=f32(0);rows:=1
-        for i in 0..<front.picked_count {
-            size:=min(width,math.ceil(ui.text_width(&s.gui.ctx.font,base.text_get(front.picked[i][:]),ui.metric(s.gui.ctx,"font_small")))+AI_CHIP_ROOM)
-            if used>0 && used+size>width {rows+=1;used=0}
-            used+=size+5
-        }
-        return rows
-    }
-    if s.selection==nil || len(s.selection.entities)==0 {return 0}
-    used:=f32(0);rows:=1
-    w:=shown_world(s)
-    for e in s.selection.entities {
-        size:=ai_selection_context_width(s.gui.ctx,w,e,width)
-        if used>0 && used+size>width {rows+=1;used=0}
-        used+=size+5
-    }
-    return rows
-}
-
-@(private)
-ai_selection_context_build :: proc(s:^Session,width:f32,rows:int) {
+ai_selection_context_build :: proc(s:^Session,count:int) {
     ctx:=s.gui.ctx
     if front:=asset_document_in_front(s);front!=nil {
-        if front.kind==asset.KIND_MATERIAL {return}
-        used:=f32(0);row:=0
-        for i in 0..<front.picked_count {
-            label:=base.text_get(front.picked[i][:])
-            size:=min(width,math.ceil(ui.text_width(&ctx.font,label,ui.metric(ctx,"font_small")))+AI_CHIP_ROOM)
-            if used>0 && used+size>width {ui.box_end(ctx,{});row+=1;used=0}
-            if row>=rows {break}
-            if used==0 {ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(AI_CHIP_HEIGHT),gap=5,align_y=.Center})}
-            if ui.box(ctx,{width=ui.fixed(size),height=ui.fixed(AI_CHIP_HEIGHT),padding={5,0,5,0},gap=4,align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}) {
+        for i in 0..<min(count,front.picked_count) {
+            if ui.box(ctx,ai_chip(ctx)) {
                 ui.icon(ctx,asset_document_icon(s,front),ui.tone(ctx,"text_muted"),12)
-                ui.label(ctx,ai_chat_menu_label(ctx,label,max(size-AI_CHIP_ROOM+12,1),ui.metric(ctx,"font_small")),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),size-28)
+                ai_chip_label(ctx,base.text_get(front.picked[i][:]))
             }
-            used+=size+5
         }
-        if used>0 {ui.box_end(ctx,{})}
         return
     }
     if s.selection==nil {return}
     w:=shown_world(s)
     remove:=core.NONE
-    used:=f32(0);row:=0;shown:=0
-    for e,index in s.selection.entities {
-        size:=ai_selection_context_width(ctx,w,e,width)
-        if used>0 && used+size>width {ui.box_end(ctx,{});row+=1;used=0}
-        if row>=rows {break}
-        if used==0 {ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(AI_CHIP_HEIGHT),gap=5,align_y=.Center})}
-        if ui.box(ctx,{width=ui.fixed(size),height=ui.fixed(AI_CHIP_HEIGHT),padding={5,0,5,0},gap=4,align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}) {
+    for e,index in s.selection.entities[:min(count,len(s.selection.entities))] {
+        if ui.box(ctx,ai_chip(ctx)) {
             icon,_:=entity_icon(s,w,e)
             name:=entity_name(w,e)
-            label:=ai_chat_menu_label(ctx,name,max(size-AI_CHIP_ROOM-AI_CHIP_PIN_ROOM,1),ui.metric(ctx,"font_small"))
-            look:=ui.Node_Style{radius=2,text={size=ui.metric(ctx,"font_small"),color=ui.tone(ctx,"text_muted")}}
-            if ui.button(ctx,ui.id(ctx,"context",index+1),{label=label,icon=icon,icon_color=ui.tone(ctx,"text_muted"),icon_size=12,padding=-1,variant="ghost",width=size-28-AI_CHIP_PIN_ROOM,height=AI_CHIP_HEIGHT-2,size=ui.metric(ctx,"font_small"),look=&look}).clicked {focus_selection(s,w)}
-            ai_chip_pin(s,ui.id(ctx,"pin_context",index+1),AI_PIN_ENTITY,ai_entity_id_text(w,entity_author(w,e)),name)
-            if ui.button(ctx,ui.id(ctx,"remove_context",index+1),{icon=.Cross,icon_color=ui.tone(ctx,"text_muted"),icon_size=10,padding=-1,variant="ghost",width=12,height=12,look=&look}).clicked {remove=e}
+            look:=ui.Node_Style{radius=2,text={size=ui.metric(ctx,"font_small"),
+                color=ui.tone(ctx,"text_muted"),ellipsis=true}}
+            if ui.button(ctx,ui.id(ctx,"context",index+1),{label=name,icon=icon,icon_size=12,
+                padding=-1,height=AI_CHIP_HEIGHT-2,look=&look}).clicked {focus_selection(s,w)}
+            ai_chip_pin(s,ui.id(ctx,"pin_context",index+1),AI_PIN_ENTITY,
+                ai_entity_id_text(w,entity_author(w,e)),name)
+            if ui.button(ctx,ui.id(ctx,"remove_context",index+1),{icon=.Cross,
+                icon_size=10,padding=-1,width=12,height=12,look=&look}).clicked {remove=e}
         }
-        used+=size+5;shown+=1
-    }
-    if used>0 {ui.box_end(ctx,{})}
-    if len(s.selection.entities)>shown {
-        text:=ui.text_commit(ctx,fmt.bprintf(ui.text_reserve(ctx,32),"+%d selected",len(s.selection.entities)-shown))
-        ui.label(ctx,text,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
     }
     if remove!=core.NONE {history.selection_toggle(s.selection,remove)}
 }
@@ -929,40 +971,18 @@ ai_material_chips :: proc(s:^Session) -> []Ai_Material_Chip {
 }
 
 @(private)
-ai_material_chip_rows :: proc(s:^Session,width:f32) -> int {
-    chips:=ai_material_chips(s)
-    if len(chips)==0 {return 0}
+ai_material_chips_build :: proc(s:^Session,chips:[]Ai_Material_Chip) {
     ctx:=s.gui.ctx
-    used:=f32(0);rows:=1
-    for chip in chips {
-        size:=min(width,math.ceil(ui.text_width(&ctx.font,chip.label,ui.metric(ctx,"font_small")))+AI_CHIP_ROOM)
-        if used>0 && used+size>width {rows+=1;used=0}
-        used+=size+5
-    }
-    return rows
-}
-
-@(private)
-ai_material_chips_build :: proc(s:^Session,width:f32,rows:int) {
-    if rows<=0 {return}
-    ctx:=s.gui.ctx
-    chips:=ai_material_chips(s)
     remove:=-3
-    used:=f32(0);row:=0
     for chip,i in chips {
-        size:=min(width,math.ceil(ui.text_width(&ctx.font,chip.label,ui.metric(ctx,"font_small")))+AI_CHIP_ROOM)
-        if used>0 && used+size>width {ui.box_end(ctx,{});row+=1;used=0}
-        if row>=rows {break}
-        if used==0 {ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(AI_CHIP_HEIGHT),gap=5,align_y=.Center})}
-        if ui.box(ctx,{width=ui.fixed(size),height=ui.fixed(AI_CHIP_HEIGHT),padding={5,0,5,0},gap=4,align_y=.Center,fill=ui.tone(ctx,"field"),radius=ui.metric(ctx,"radius_control")}) {
-            look:=ui.Node_Style{radius=2,text={size=ui.metric(ctx,"font_small"),color=ui.tone(ctx,"text_muted")}}
+        if ui.box(ctx,ai_chip(ctx)) {
             ui.icon(ctx,.Material,ui.tone(ctx,"text_muted"),12)
-            ui.label(ctx,ai_chat_menu_label(ctx,chip.label,max(size-AI_CHIP_ROOM,1),ui.metric(ctx,"font_small")),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),size-40)
-            if ui.button(ctx,ui.id(ctx,"remove_material",i+1),{icon=.Cross,icon_color=ui.tone(ctx,"text_muted"),icon_size=10,padding=-1,variant="ghost",width=12,height=12,look=&look}).clicked {remove=chip.pick}
+            ai_chip_label(ctx,chip.label)
+            look:=ui.Node_Style{radius=2,text={color=ui.tone(ctx,"text_muted")}}
+            if ui.button(ctx,ui.id(ctx,"remove_material",i+1),{icon=.Cross,
+                icon_size=10,padding=-1,width=12,height=12,look=&look}).clicked {remove=chip.pick}
         }
-        used+=size+5
     }
-    if used>0 {ui.box_end(ctx,{})}
     w:=&s.materials.document
     switch {
     case remove>=0: material_pick_toggle(w,base.text_get(s.ai.material.picks[remove][:]),true)

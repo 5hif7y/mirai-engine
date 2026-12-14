@@ -31,6 +31,7 @@
 #define SHADOW_DATA_SLOT SLOT_PASS8
 #define MIRAI_TEXTURE_FEEDBACK
 #define MIRAI_LIGHTS_GIVEN
+#define MIRAI_FORWARD_BLEND
 #include "raster.slang"
 #include "glass.slang"
 #include "light_lists.slang"

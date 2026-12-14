@@ -1882,7 +1882,17 @@ bool probe_wants(Probe_Directions directions, int d) { return (directions.wants 
 #define PROBE_SEEN_MARGIN 0.1
 #define PROBE_SEEN_GAIN 4.0
 #define PROBE_HIDDEN_SHARE 0.055
-float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 view_dir, float viewer_distance, Probe_Directions directions, bool surface, out float4 light[PROBE_READS]) {
+
+// A visible weight can be orders of magnitude below the full one. At open = 1,
+// a + (b - a) can lose b entirely in either the light or its divisor.
+float4 probe_weighted_root(float4 sum, float4 seen_sum, float weight, float seen_weight, float open) {
+    float total = weight * (1.0 - open) + seen_weight * open;
+    return (sum * (1.0 - open) + seen_sum * open) / total;
+}
+
+float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 view_dir, float viewer_distance, Probe_Directions directions, bool surface, out float4 light[PROBE_READS], out float pending) {
+    pending = 0.0;
+    float available = 0.0;
     float spacing = probe_spacing(cascade);
     float limit = probe_distance_limit(cascade);
     float toward_eye = lerp(0.0, 0.8, saturate(viewer_distance / spacing));
@@ -1925,7 +1935,16 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 vi
         slot = select(slot == counts, int3(0), slot);
         uint index = cascade_slot + uint(slot.x + counts.x * (slot.y + counts.y * slot.z));
         Probe probe = probes[index];
-        if (!probe_holds(probe, cell)) continue;
+        float3 tri = lerp(1.0 - alpha, alpha, float3(offset));
+        float trilinear = tri.x * tri.y * tri.z;
+        if (!probe_holds(probe, cell)) {
+#ifdef MIRAI_FORWARD_BLEND
+            // Blends have no depth in ddgi_mark. Keep the sky for the weight
+            // still waiting for its first trace, never for a buried probe.
+            if (any(probe.cell.xyz != cell) || (probe.cell.w & PROBE_BURIED) == 0) pending += trilinear;
+#endif
+            continue;
+        }
         float3 probe_pos = probe_cell_position(cascade, cell) + probe.offset.xyz;
         // A probe behind the plane of a surface sees the other side of what the
         // surface is part of: through a wall thinner than the spacing, its light
@@ -1934,7 +1953,7 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 vi
         float2 tile = probe_atlas_tile(index);
         held++;
         float3 to_probe = normalize(probe_pos - position);
-        float3 tri = lerp(1.0 - alpha, alpha, float3(offset));
+        available += trilinear;
         float weight = 1.0;
         float facing = (dot(to_probe, normal) + 1.0) * 0.5;
         weight *= facing * facing + 0.2;
@@ -1953,7 +1972,6 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 vi
         weight = max(0.000001, weight);
         const float crush = 0.2;
         if (weight < crush) weight *= weight * weight / (crush * crush);
-        float trilinear = tri.x * tri.y * tri.z;
         weight *= trilinear;
         float sees = saturate(1.0 - max(distance_to_probe - mean, 0.0) / (PROBE_SEEN_MARGIN * spacing));
         [ForceUnroll]
@@ -1977,24 +1995,24 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 vi
     }
     // Where every probe sees the point hidden, their tiny weights still share
     // out their light: the point is not left to the next cascade or the sky.
-    if (held == 0u || weight_sum <= 0.0) return 0.0;
+    if (pending > 0.0) pending /= pending + available;
+    if (held == 0u || weight_sum <= 0.0) return pending;
     float open = saturate(PROBE_SEEN_GAIN * seen_share);
-    float total = lerp(weight_sum, seen_weight, open);
     float shown = PROBE_HIDDEN_SHARE > 0.0 ? saturate(seen_share / PROBE_HIDDEN_SHARE) : 1.0;
     [ForceUnroll]
     for (int d = 0; d < PROBE_READS; d++) {
-        float4 root = lerp(sum[d], seen_sum[d], open) / total;
-        light[d] = float4(root.rgb * root.rgb, root.a) * shown;
+        float4 root = probe_weighted_root(sum[d], seen_sum[d], weight_sum, seen_weight, open);
+        light[d] = float4(root.rgb * root.rgb, root.a) * (shown * (1.0 - pending));
     }
     return 1.0;
 }
 
 // What the probe volume gives a point around each direction it wants, and
-// how much of it the volume holds: the finest cascade whose probes surround
+// the share left for the sky. Use the finest cascade whose probes surround
 // it, blending into the next one over the last cells before its edge, and the
-// next one where none of its probes holds light yet; 0 where none holds any
-// and -1 beyond the cascades.
+// next one where none of its probes holds light yet. -1 beyond the cascades.
 float probe_volume_read(float3 position, float3 normal, float3 view_dir, float viewer_distance, Probe_Directions directions, bool surface, out float4 light[PROBE_READS]) {
+    float pending = 0.0;
     [ForceUnroll]
     for (int d = 0; d < PROBE_READS; d++) light[d] = float4(0.0);
     float3 counts = float3(frame.volume_counts.xyz);
@@ -2027,19 +2045,22 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
     [loop]
     for (uint k = 0u; k < 2u; k++) {
         float4 read[PROBE_READS];
-        float a = probe_cascade_read(cascade + k, position, normal, view_dir, viewer_distance, directions, surface, read);
+        float waiting;
+        float a = probe_cascade_read(cascade + k, position, normal, view_dir, viewer_distance, directions, surface, read, waiting);
         if (k == 0u || held == 0.0) {
             held = a;
+            pending = waiting;
             light = read;
             if (k == 0u && next && (blend > 0.0 || a == 0.0)) continue;
             break;
         }
         if (a > 0.0) {
+            pending = lerp(pending, waiting, blend);
             [ForceUnroll]
             for (int d = 0; d < PROBE_READS; d++) light[d] = lerp(light[d], read[d], blend);
         }
     }
-    return held;
+    return pending;
 }
 
 // How much of the light around a point is the sky's alone: 0 inside the
@@ -2076,11 +2097,13 @@ float probe_volume_beyond(float3 position) {
 // place beyond the gate, so the light of a point at a gate is the same on both
 // of its sides.
 void probe_volume_light(float3 position, float3 normal, float3 view_dir, float viewer_distance, Probe_Directions directions, bool surface, out float4 light[PROBE_READS]) {
-    float beyond = probe_volume_read(position, normal, view_dir, viewer_distance, directions, surface, light) >= 0.0 ? probe_volume_beyond(position) : 1.0;
-    if (beyond <= 0.0) return;
+    float pending = probe_volume_read(position, normal, view_dir, viewer_distance, directions, surface, light);
+    float beyond = pending >= 0.0 ? probe_volume_beyond(position) : 1.0;
+    float sky = lerp(pending, 1.0, beyond);
+    if (sky <= 0.0) return;
     [ForceUnroll]
     for (int d = 0; d < PROBE_READS; d++) {
-        if (probe_wants(directions, d)) light[d] = lerp(light[d], float4(sky_irradiance(directions.at[d]), 1.0), beyond);
+        if (probe_wants(directions, d)) light[d] = light[d] * (1.0 - beyond) + float4(sky_irradiance(directions.at[d]), 1.0) * sky;
     }
 }
 

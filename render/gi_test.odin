@@ -1961,3 +1961,33 @@ gi_window :: proc(c: Gi_Case) -> (window: [2]f32, moving: bool) {
 gi_nits :: proc(r: ^Renderer) -> f32 {
 	return 1 / r.scene.light_scale if r.scene.light_scale > 0 else 1
 }
+
+// A probe just behind a blocker can keep its trilinear share but have almost
+// no weight after the visibility test. Its light still has to normalize.
+@(test)
+probe_visibility_keeps_small_weights :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.taa = false
+	if !fixture_init(t, &f, 16, 16, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	draw :: proc(s: ^Stage_Pass, user: rawptr) {
+		pipeline := pass_stage_pipeline(s, {stage = .Lit, shader = "probe_weights", name = "probe weights"})
+		if pipeline == 0 || !pass_image_bind(s, 0) {return}
+		pass_pipeline(s, pipeline)
+		weights := [4]f32{1, 1e-9, 1e-17, 1}
+		if pass_params(s, &weights, size_of(weights)) {pass_dispatch(s, 3)}
+	}
+	r := f.renderer
+	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = UNIT_EXPOSURE}
+	if !testing.expect(t, frame_pass(r, .Lit, draw, nil)) {return}
+	if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+	image: [16 * 16][4]f16
+	if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(image[:]))) {return}
+	for x in 0 ..< 3 {
+		for value, channel in image[x] {
+			want := f32(channel + 1) * 0.25
+			testing.expectf(t, abs(f32(value) - want) <= 1.0 / 1024, "sample %d: %v", x, image[x])
+		}
+	}
+}

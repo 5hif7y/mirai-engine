@@ -110,10 +110,16 @@
 - **Relocation & reading (`probe_cascade_read`).** Bounded cell relocation only on traced updates;
   covered keeps old light (never-lit = 0). Wrapped cosine, floorless Chebyshev, `probe_light_root`,
   shrinking normal/view bias, back-plane rejection, `PROBE_HIDDEN_SHARE`. Cascades blend from
-  their focus into `probe_volume_beyond`.
+  their focus into `probe_volume_beyond`. Keep both weighted terms explicit in
+  `probe_weighted_root`. Subtractive interpolation can erase a tiny visible weight and
+  divide by zero in the fog even when every input is finite.
+- **Forward blends:** Since they have no depth in `ddgi_mark`, untraced corners can remain in
+  view during warm-up and movement. `translucent.frag` keeps sky light for their trilinear
+  share until traced. Buried probes receive no such share. The two cascades blend their
+  weighted light and missing shares before the sky lookup.
 - **Specular.** `sample_probes_around` reads normal, specular and coat together (`sample_probes`
   for normal). Specular is the gloss tile alone (`PROBE_GLOSS_TILE`, `PROBE_GLOSS_POWER`),
-  whose sky is `sky_radiance(dir, 1)` of the probe rays: no per-pixel sky read, so a mirror
+  whose sky is `sky_radiance(dir, 1)` of the probe rays. With complete coverage a mirror
   shows a blurred sky and no clouds; the sun highlight is direct light and stays sharp. The sky
   share (alpha) only blends a `use_background` background in (`probe_specular`). Without GI,
   `sky_reflected` reads `sky_radiance(dir, 1)`, with the background on the true roughness.

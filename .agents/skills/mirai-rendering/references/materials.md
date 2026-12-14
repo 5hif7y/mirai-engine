@@ -249,6 +249,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   frame; facing uses interpolated normal, not winding, via `fragment_turned`). Runtime meshes
   can supply `Mesh_Generate_Options.tangents`. Normal map UV transform rotates/mirrors RG
   without scale (`material_map_normal`); away-facing normals clamp to the silhouette.
+- **Two-sided cards:** In the visibility resolve, a normal pointing more along the resting
+  triangle than across it keeps its authored direction on both faces. It clamps to the
+  silhouette as the eye crosses its horizon. This keeps upward grass normals stable in wind.
 - **Specular AA:** Widens roughness by normal variance (Tokuyoshi-Kaplanyan). 2x2 direct-light
   points widen by block spread to prevent jitter flicker.
 

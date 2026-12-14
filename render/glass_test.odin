@@ -1235,6 +1235,32 @@ blended_decal_indoors_takes_the_shadow_of_the_roof :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+@(test)
+lit_blend_keeps_sky_while_probes_arrive :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := glass_settings()
+	settings.probe_budget = 8
+	if !fixture_init(t, &f, 64, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	m := DEFAULT_MATERIAL
+	m.alpha_mode, m.opacity = .Blend, 0.95
+	materials_set(r, {m})
+	sheet := Instance_Desc{object_id = 1, mesh = sheet_mesh(r), transform = placed({}, {128, 1, 128}), material = 1, tint = {1, 1, 1}}
+	testing.expect(t, scene_given(r, {sheet}, nil, {}, {sky = {1, 1, 1}}), r.error)
+	camera := Camera{position = {0, 4, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	off := shown(t, &f, camera, {})
+	testing.expect(t, off.g > 0.1)
+	settings.gi_enabled = true
+	testing.expect(t, renderer_apply_settings(r, settings), r.error)
+	for x in ([]f32{0, 4, 8, 4, 0}) {
+		camera.position.x = x
+		on := shown(t, &f, camera, {x, 0, 0}, 1)
+		testing.expectf(t, on.g > 0.75 * off.g, "open sheet at %v: %v, sky %v", x, on, off)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A lit translucent mesh shades both directional sun and local lights by its
 // surface normal, including an edged spotlight in a dense light cell.
 @(test)

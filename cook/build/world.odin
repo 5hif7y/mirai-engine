@@ -264,6 +264,7 @@ Generator :: struct {
     record_by_key:map[string]^Record_Type,
     steps:[dynamic]^Step,
     draws:[dynamic]Draw_Proc,
+    queries:[dynamic]string, // typed query providers in World_Info
     rollback:[dynamic]string,
     errors:[dynamic]string,
     engine_root,root:string,
@@ -373,6 +374,19 @@ generator_settle :: proc(g:^Generator) {
     bundles_settle(g)
     for pkg in g.packages {steps_read(g,pkg)}
     for pkg in g.packages {draws_read(g,pkg)}
+    for name in ([?]string{"world_query_open","ground_query_open"}) {
+        owner:^Package
+        for pkg in g.packages {
+            if pkg.editor || name not_in pkg.names {continue}
+            if owner!=nil {
+                append(&g.errors,fmt.aprintf("%s and %s both declare %s: choose one query provider",owner.path,pkg.path,name))
+                continue
+            }
+            owner=pkg
+            pkg.used=true
+            append(&g.queries,fmt.aprintf("    info.%s=%s.%s\n",name,pkg.alias,name))
+        }
+    }
     rules_check(g)
 }
 
@@ -2621,6 +2635,7 @@ world_write :: proc(g:^Generator,editor:bool) -> string {
     fmt.sbprint(w,"    info.named_types,info.names,info.name_bits,info.actions=named_types,names,name_bits,actions\n")
     fmt.sbprint(w,"    info.records,info.record_codes=records,record_codes\n")
     fmt.sbprint(w,"    info.draws=draws\n")
+    for query in g.queries {strings.write_string(w,query)}
     strings.write_string(w,setup)
     fmt.sbprintf(w,"    %s.world_info_index(&info)\n",core_alias)
     fmt.sbprint(w,"    return info\n}\n")

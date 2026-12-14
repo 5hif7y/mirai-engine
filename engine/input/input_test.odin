@@ -227,7 +227,12 @@ what_the_code_does_not_take_is_a_problem :: proc(t:^testing.T) {
     defer test_info_destroy(&info)
     problems:core.Problems
     settings:Input_Settings
+    input_settings_put(&settings,"hit",action_default(.Button,binding_key(.Space)))
+    issue:=input_settings_problem(&info,&settings)
+    testing.expect(t,strings.contains(issue,"jump") && strings.contains(issue,"hit"),issue)
     input_settings_put(&settings,"jump",action_default(.Button,binding_key(.J)))
+    testing.expect_value(t,input_settings_problem(&info,&settings),"")
+    input_settings_remove(&settings,"hit")
     input_settings_put(&settings,"fire",action_default(.Button,binding_key(.F)))
     m:Input_Map
     input_map_make(&m,&info,&settings,&problems)

@@ -66,6 +66,7 @@ seat_remote :: proc(states:core.Ref(Seat_States),seat:core.Entity,bindings:core.
 // The contexts were applied by that end, and the ones of the seat here are not.
 seat_receive :: proc(seat:^Seat_State,bindings:^Input_Map,sent:Remote_Actions,dt:f32) {
     if seat==nil {return}
+    seat.received=true
     actions_receive(&seat.actions,bindings,sent,dt)
     seat.view=sent.view
     seat.held=bindings==nil?0:held_buttons(&seat.actions,bindings)

@@ -153,6 +153,8 @@ World_Info :: struct {
     records:[]Record_Info,      // the types the .records declare
     record_codes:[]Record_Code, // the types a column of a .records may hold
     draws:[]Draw_Info,          // the procedures @(draw) and @(ui)
+    world_query_open:proc(w:World_Read) -> (World_Query,bool),
+    ground_query_open:proc(w:World_Read) -> (Ground_Query,bool),
     steps:[]Step_Info,
     settles:Settle_Info, // what settle and the procedures of world_data look for in tables and storages
     loops:[Loop][Phase]Loop_Proc,

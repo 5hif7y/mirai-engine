@@ -202,9 +202,12 @@ foliage_interactions_update :: proc(
     kept:^core.Table(scene.Far_Kept,.Read),
     assets:^host.Assets,
     allocator:runtime.Allocator,
+    time:core.Time,
 ) {
     if fi==nil {return}
-    scene.interaction_provider_register(providers,{query=foliage_interaction_query})
+    if !time.resimulating {
+        scene.interaction_provider_register(providers,{query=foliage_interaction_query})
+    }
     if data.ptr==nil || generated.ptr==nil {return}
     context.allocator=allocator
     if assets!=nil && fi.structure!=assets.structure {

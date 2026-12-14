@@ -180,6 +180,8 @@ Action-based input (`Input_Map`, `Actions`, `keep` across loads): `Button`, `Axi
 `holding`/`held`/`value`/`vector`; tick-rate-independent tap/hold).
 - `input_seats` (`fixed` `input`) evaluates devices per seat without allocating (deterministic on
   rollback); `Frame_Actions` evaluates `core.Frame_Input` for cameras/UI in `late`.
+- [Input contexts](control.md#contexts) capture bindings in stack order, apply requests from
+  `intent` in the same tick and restore the saved stack before device sampling.
 - `input_map_build` merges code defaults with `Input_Settings` (project/player layers; bad action
   -> world problem). Helper constructors: `binding_key*`, `binding_mouse_*`, `binding_gamepad_*`;
   call `input_map_compile` after manual edits. Read via `down|pressed|...|vector(input, .Action)`.

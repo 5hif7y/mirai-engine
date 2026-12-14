@@ -56,10 +56,24 @@ game_fire :: proc(players:^core.Table(Player,.Read),actions:inp.Input_Of(Action)
   the origin, direction and rotation of the camera that player saw the tick through, in any camera
   mode: the view of its seat, which the network sends with its actions, so the server aims as the
   player saw. No eye height or look angles in game code.
-- Contexts (a menu with its own bindings): `inp.action_default_in` and, in `^inp.Context_Requests`,
-  `inp.input_context_enter` and `inp.input_context_leave`; chords: `inp.binding_chord`. Block
-  actions while a menu is open with `inp.input_block(seats,owner,seat)` and `inp.input_unblock`;
-  a seat whose look is blocked leaves the mouse free and keeps driving its body.
+
+## Input contexts
+
+Give menu or vehicle actions their own `inp.Input_Context` with `inp.action_default_in`.
+Two actions in one context that share a binding and chord produce `input.duplicate_binding`.
+Use `inp.binding_chord` to require a modifier or put the actions in different contexts.
+
+With `requests:^inp.Context_Requests`, call `inp.input_context_enter(requests,owner,seat,ctx)`
+to give the newest context first choice of its controls. Set `modal=true` to capture everything
+below it. Each owner has one entry. Call `inp.input_context_leave(requests,owner)` to remove it.
+Destroying the owner also removes it. Use `core.NONE` for the seat to reach all local seats.
+
+Changes requested in `intent` take effect in `apply` of the same tick. Movement switches at once.
+A button already held when it becomes available waits for release. Saves restore active contexts
+in order on the loaded seats, including modal contexts. A missing seat loses its entry.
+
+To block actions while a menu is open, use `inp.input_block(seats,owner,seat)` and
+`inp.input_unblock`. A seat whose look is blocked leaves the mouse free and keeps driving its body.
 
 ## Seats and bodies
 

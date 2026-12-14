@@ -132,6 +132,28 @@ Action :: enum u8 {
     Hud_Style,Interface_Menu,Inventory,Talk,Water_Lab,
 }
 
+@(name="control") CONTROL_CONTEXT : inp.Input_Context : 1
+@(name="portal") PORTAL_CONTEXT : inp.Input_Context : 2
+@(name="interface") INTERFACE_CONTEXT : inp.Input_Context : 3
+
+// A scene owns the bindings it borrows from the common player controls.
+@(step="fixed",stage="begin",before="input_contexts",stale="Input_Contexts Portal_Gun Interface_Demo")
+demo_contexts :: proc(
+    control:^core.Table(Control_Demo,.Read),guns:^core.Table(Portal_Gun,.Read),
+    interfaces:^core.Table(Interface_Demo,.Read),contexts:core.Ref(inp.Input_Contexts),
+    requests:^inp.Context_Requests,
+) {
+    enter :: proc(owners:^core.Table($T,.Read),active:^inp.Input_Contexts,
+                  requests:^inp.Context_Requests,layer:inp.Input_Context) {
+        if core.count(owners)==0 {return}
+        owner:=core.entity_at(owners,0)
+        if !inp.in_context(active,owner) {inp.input_context_enter(requests,owner,core.NONE,layer)}
+    }
+    enter(control,contexts.ptr,requests,CONTROL_CONTEXT)
+    enter(guns,contexts.ptr,requests,PORTAL_CONTEXT)
+    enter(interfaces,contexts.ptr,requests,INTERFACE_CONTEXT)
+}
+
 // Their bindings. The editor (Project Settings > Input), settings.set and the
 // player keep in Input_Settings of settings.mirai only what they change of these.
 action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
@@ -143,22 +165,22 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
         .Use=inp.action_default(.Button,key(.E),pad(.West)),
         .Flashlight=inp.action_default(.Button,key(.F),pad(.East)),
         .Throw=inp.action_default(.Button,mouse(.Left),trigger(.Right_Trigger)),
-        .Bark=inp.action_default(.Button,key(.E),pad(.West)),
+        .Bark=inp.action_default_in(CONTROL_CONTEXT,.Button,key(.E),pad(.West)),
         .Switch_Body=inp.action_default(.Button,key(.Tab),pad(.North)),
         .Overhead_View=inp.action_default(.Button,key(.V),pad(.Right_Shoulder)),
         .Gallery_Previous=inp.action_default(.Button,key(.Left)),
         .Gallery_Next=inp.action_default(.Button,key(.Right)),
         .Gallery_Overview=inp.action_default(.Button,key(.Home)),
         .Physics_Reset=inp.action_default(.Button,key(.R)),
-        .Portal_Blue=inp.action_default(.Button,mouse(.Left),trigger(.Left_Trigger)),
-        .Portal_Orange=inp.action_default(.Button,mouse(.Right),pad(.Left_Shoulder)),
-        .Grab=inp.action_default(.Button,key(.E),pad(.West)),
-        .Camera_Mode=inp.action_default(.Button,key(.C),pad(.Left_Stick)),
+        .Portal_Blue=inp.action_default_in(PORTAL_CONTEXT,.Button,mouse(.Left),trigger(.Left_Trigger)),
+        .Portal_Orange=inp.action_default_in(PORTAL_CONTEXT,.Button,mouse(.Right),pad(.Left_Shoulder)),
+        .Grab=inp.action_default_in(PORTAL_CONTEXT,.Button,key(.E),pad(.West)),
+        .Camera_Mode=inp.action_default_in(CONTROL_CONTEXT,.Button,key(.C),pad(.Left_Stick)),
         .Aim=inp.action_default(.Button,mouse(.Right),trigger(.Left_Trigger)),
         .Hud_Style=inp.action_default(.Button,key(.H),pad(.Dpad_Up)),
         .Interface_Menu=inp.action_default(.Button,key(.M),pad(.Dpad_Down)),
         .Inventory=inp.action_default(.Button,key(.I),pad(.Back)),
-        .Talk=inp.action_default(.Button,key(.T),pad(.Right_Stick)),
+        .Talk=inp.action_default_in(INTERFACE_CONTEXT,.Button,key(.T),pad(.Right_Stick)),
         .Water_Lab=inp.action_default(.Button,key(.L)),
     }
 }

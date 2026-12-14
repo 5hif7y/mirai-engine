@@ -210,9 +210,10 @@ for row in 0..<core.count(fuses) {
 
 ## World queries
 
-`core/query.odin`: physics sets `World_Queries.open` once; `world_query_read` opens a
-`World_Query` (no-op if none) for cameras/rigs without importing physics. `support` tracks moving
-ground. Queries only read: `open` and `world_query_read` take `World_Read` (`world_read(ref)`).
+The generator binds one runtime `world_query_open` in `World_Info`. Physics marks
+`World_Queries.ready` in each simulated world. `world_query_read` takes `World_Read` and opens a
+`World_Query` for cameras, rigs and interaction without importing physics. Without a provider or
+a ready simulation it returns an empty query. `support` tracks moving ground.
 
 `probe` sees the simulation tick. For presentation, `sweep_drawn` returns the first blocking
 fraction along a sphere's path. Share a fresh `World_Sample` across the casts of one frame, with
@@ -221,10 +222,10 @@ the sample. Discard it when the world or alpha changes.
 
 ## Ground
 
-`core/ground.odin`: single writer (terrain in `terrain_update`) sets `Ground_Queries.open` and
-pushes world-box `Events`: `changed` (surface, for foliage) and `unloaded` (collision residency,
-for navigation). `ground_query` probes highest ground along a line (`Ground`, `None`, `Empty`,
-`Unloaded`); valid during the opening step and safe inside its jobs. It takes `World_Read`.
+The generator binds terrain's `ground_query_open` in `World_Info`. Only `terrain_update` writes
+the `Ground_Queries` world-box events `changed` (surface, for foliage) and `unloaded` (collision
+residency, for navigation). `ground_query` takes `World_Read` and probes the highest ground along
+a line (`Ground`, `None`, `Empty`, `Unloaded`). Use it during the opening step and its jobs.
 
 ## Births
 

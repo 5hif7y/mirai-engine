@@ -191,7 +191,8 @@ probe_open :: proc(t:^testing.T,f:^Probe) -> bool {
     f.app={info=&f.info,shared=&f.shared,platform=f.p,allocator=context.allocator,tick_dt=1.0/60,max_ticks=8}
     f.data=host.app_world_create(&f.app)
     world:=cast(^Probe_World)f.data
-    world.queries.open=probe_query_open
+    f.info.world_query_open=probe_query_open
+    world.queries.ready=true
     f.hero,f.foe=core.create(&world.entities),core.create(&world.entities)
     core.add(&world.ids,f.hero,core.Id{1});core.add(&world.ids,f.foe,core.Id{2})
     core.add(&world.names,f.hero,core.name_make("Hero"));core.add(&world.names,f.foe,core.name_make("Foe"))
@@ -1576,6 +1577,7 @@ editor_input_batch_flies_camera_smoothly_and_deterministically :: proc(t:^testin
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
     defer ui.context_destroy(&ctx)
     f.gui.ctx=&ctx
+    defer delete(f.gui.draws)
     projects:Projects
     processes:Player_Processes
     thumbnails:Thumbnails

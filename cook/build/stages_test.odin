@@ -254,14 +254,22 @@ a_seat_camera_is_settled_with_its_driving_before_its_move :: proc(t:^testing.T) 
     output:=world_generate(&p)
     if !testing.expectf(t,len(output.errors)==0,"%v",output.errors) {return}
     calls:=calls_of(output.game_world,"game_fixed")
-    order:=[]string{"input_drive","camera_select","camera_drive"}
-    at:=make([]int,len(order))
-    for name,i in order {
-        at[i]=-1
-        for call,j in calls {if call==name {at[i]=j}}
-        if !testing.expectf(t,at[i]>=0,"the fixed phase of the demo calls no %s: %v",name,calls) {return}
+    for order in ([][]string{
+        {"input_drive","camera_select","camera_drive"},
+        {"input_contexts_restore","input_contexts","input_seats","input_drive","input_mounts",
+         "input_mount_contexts","camera_drive","vehicles_input","input_contexts_apply","interaction_step"},
+    }) {
+        at:=0
+        for call in calls {
+            if at<len(order) && call==order[at] {at+=1}
+        }
+        testing.expectf(t,at==len(order),"expected %v in this order in %v",order,calls)
     }
-    testing.expectf(t,at[0]<at[1] && at[1]<at[2],"%v run at %v of %v",order,at,calls)
+    for binding in ([]string{"info.world_query_open=p_physics.world_query_open",
+                             "info.ground_query_open=p_terrain.ground_query_open",
+                             "interaction_providers:p_core.By_World(p_scene.Interaction_Providers)"}) {
+        testing.expect(t,strings.contains(output.game_world,binding),binding)
+    }
 }
 
 // Every first-party plugin that a project can name generates cleanly with only

@@ -10,6 +10,7 @@ import "mirai:std/serial"
 @(private="file") JUMP :: Action(2)
 @(private="file") CONFIRM :: Action(16)
 @(private="file") SAVE :: Action(17)
+@(private="file") MAP_AXIS :: Action(18)
 @(private="file") MENU :: Input_Context(1)
 @(private="file") MAP :: Input_Context(2)
 
@@ -188,4 +189,148 @@ input_settings_name_contexts_and_chords :: proc(t:^testing.T) {
     list[0].value=&back
     testing.expect_value(t,project.settings_parse(text,list).code,project.Error_Code.None)
     testing.expect(t,back==settings)
+}
+
+@(test)
+duplicate_bindings_are_checked_after_overrides_within_each_context :: proc(t:^testing.T) {
+    names:=[]core.Name_Info{
+        {type=Action,value=2,name="jump"},{type=Action,value=16,name="confirm"},
+        {type=Input_Context,value=1,name="menu"},
+    }
+    info,ok:=test_info(t,Test_Seats)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    info.names=names
+    space:=binding_key(.Space)
+    ctrl:=binding_chord(space,.Left_Control)
+    pad:=binding_gamepad_button(.South,1)
+    Case :: struct {left,right:Input_Binding,layer:Input_Context,duplicate:bool}
+    for c in ([]Case{
+        {space,space,MENU,true},
+        {space,space,MAP,false},
+        {ctrl,space,MENU,false},
+        {ctrl,ctrl,MENU,true},
+        {binding_chord(space,.Left_Control,.Left_Shift),binding_chord(space,.Left_Shift,.Left_Control),MENU,true},
+        {pad,binding_gamepad_button(.South),MENU,true},
+        {pad,binding_gamepad_button(.South,2),MENU,false},
+    }) {
+        settings:Input_Settings
+        input_settings_put(&settings,"jump",action_default_in(MENU,.Button,c.left))
+        input_settings_put(&settings,"confirm",action_default_in(c.layer,.Button,c.right))
+        issue:=input_settings_problem(&info,&settings)
+        testing.expect_value(t,issue!="",c.duplicate)
+        if c.duplicate {
+            for name in ([]string{"jump","confirm","menu"}) {
+                testing.expect(t,strings.contains(issue,name),issue)
+            }
+        }
+        m:Input_Map
+        problems:core.Problems
+        input_map_make(&m,&info,&settings,&problems)
+        testing.expect_value(t,core.problem_find(&problems,core.NONE,"input.duplicate_binding")!=nil,c.duplicate)
+    }
+}
+
+@(private)
+@(storage)
+Switch_Mode :: struct {
+    seat:core.Entity,
+    enter:bool,
+}
+
+@(step="fixed")
+request_mode :: proc(mode:Switch_Mode,requests:^Context_Requests) {
+    if mode.enter {input_context_enter(requests,mode.seat,mode.seat,MENU)}
+    else {input_context_leave(requests,mode.seat)}
+}
+
+@(private)
+Context_Host :: struct {problems:core.By_World(core.Problems)}
+
+@(private)
+@(test_world,host="Context_Host",steps="input_contexts_restore input_contexts input_seats request_mode input_contexts_apply")
+Switch_World :: struct {
+    using world:Test_World,
+    seats:core.Table(Seat),
+    keeps:core.Table(core.Keep),
+    saved:core.Table(Saved_Input_Context),
+    network:core.Network,
+    views:Slot_Views,
+    run:Run_Players,
+    states:Seat_States,
+    players:Seats,
+    contexts:Input_Contexts,
+    requests:Context_Requests,
+    bindings:Input_Map,
+    device:core.Input,
+    time:core.Time,
+    id:core.World_Id,
+    mode:Switch_Mode,
+}
+
+@(test)
+the_save_hook_restores_contexts_before_the_first_device_sample :: proc(t:^testing.T) {
+    w:Switch_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    seat,owner:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.seats,seat,Seat{})
+    test_world_settle(&w)
+    input_context_enter(&w.requests,owner,seat,MAP)
+    input_context_enter(&w.requests,core.NONE,core.NONE,MENU,modal=true)
+    input_contexts(core.ref(&w.entities),core.read(&w.seats),&w.states,&w.contexts,&w.requests,nil)
+    if !testing.expect(t,core.world_prepare_save(test_world_ref(&w))) {return}
+    test_world_settle(&w)
+    testing.expect_value(t,core.count(&w.saved),2)
+    w.contexts={}
+    w.run.count=1
+    w.mode.seat=seat
+    w.bindings=menu_bindings()
+    w.device.keys_down={.Space}
+    shared:Context_Host
+    test_world_info(&w).loops[.Game][.Fixed](&w,&shared,nil,nil)
+    state:=seat_runtime(core.ref(&w.states),seat)
+    if !testing.expect(t,state!=nil) {return}
+    testing.expect(t,in_context(&w.contexts,owner) && in_context(&w.contexts,core.NONE))
+    testing.expect_value(t,state.fed,Context_Stack{layers={0=MAP,1=MENU},modal=2,count=2})
+    testing.expect(t,action(&state.actions,CONFIRM).down && !action(&state.actions,JUMP).down)
+    testing.expect_value(t,core.count(&w.saved),0)
+    testing.expect_value(t,w.entities.alive,2)
+}
+
+@(test)
+intent_switches_contexts_before_apply_without_advancing_holds_twice :: proc(t:^testing.T) {
+    w:Switch_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    seat:=core.create(&w.entities)
+    core.add(&w.seats,seat,Seat{})
+    test_world_settle(&w)
+    w.run.count=1
+    w.time.dt=1.0/60
+    w.device={keys_down={.Space,.W,.A}}
+    w.bindings=menu_bindings()
+    input_map_action(&w.bindings,MAP_AXIS,.Axis)
+    input_map_bind(&w.bindings,MAP_AXIS,binding_key_axis(.S,.W))
+    w.bindings.actions[MAP_AXIS].input_context=MENU
+    input_map_action(&w.bindings,SAVE,.Button)
+    input_map_bind(&w.bindings,SAVE,binding_key(.A))
+    input_map_compile(&w.bindings)
+    run:=test_world_info(&w).loops[.Game][.Fixed]
+    if !testing.expect(t,run!=nil) {return}
+    shared:Context_Host
+    for entering,i in ([]bool{true,false}) {
+        w.mode={seat,entering}
+        run(&w,&shared,nil,nil)
+        state:=seat_runtime(core.ref(&w.states),seat)
+        if !testing.expect(t,state!=nil) {return}
+        testing.expect_value(t,in_context(&w.contexts,seat),entering)
+        testing.expect_value(t,state.contexts.count,u8(entering))
+        testing.expect_value(t,state.fed,state.contexts)
+        testing.expect_value(t,action(&state.actions,MAP_AXIS).down,entering)
+        testing.expect_value(t,action(&state.actions,MOVE).down,!entering)
+        testing.expect_value(t,action(&state.actions,SAVE).held,w.time.dt*f32(i+1))
+        testing.expect_value(t,action(&state.actions,SAVE).pressed,i==0)
+        testing.expect(t,seat_buttons(core.ref(&w.states),seat,core.ref(&w.bindings))==action_bit(SAVE))
+    }
 }

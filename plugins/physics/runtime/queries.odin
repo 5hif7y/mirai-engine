@@ -16,8 +16,7 @@ query_of :: proc(state:^Physics_State) -> (core.World_Query,bool) {
     },true
 }
 
-@(private)
-query_open :: proc(w:core.World_Read) -> (core.World_Query,bool) {
+world_query_open :: proc(w:core.World_Read) -> (core.World_Query,bool) {
     return query_of(core.world_storage_read_of(w,Physics_State).ptr)
 }
 

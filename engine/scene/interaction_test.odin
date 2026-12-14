@@ -1,12 +1,13 @@
 package scene
 
+import "base:runtime"
 import "core:mem"
 import "core:testing"
 import "mirai:core"
 import input "mirai:engine/input"
 
 @(private)
-@(test_world)
+@(test_world,host="Interaction_Host")
 Interaction_World :: struct {
     using world:Test_World,
     targets:core.Table(Interactable),
@@ -14,10 +15,18 @@ Interaction_World :: struct {
     states:core.Table(Interaction_State),
     worlds:core.Table(core.World_Transform),
     parents:core.Table(core.Parent),
+    hierarchy:core.Hierarchy,
+    queries:core.World_Queries,
+    ground:core.Ground_Queries,
     seats:core.Table(input.Seat),
     seat_state:input.Seats,
     runtime:input.Seat_States,
     events:Interaction_Events,
+}
+
+@(private)
+Interaction_Host :: struct {
+    providers:core.By_World(Interaction_Providers),
 }
 
 @(private="file") USE :: input.Action(3)
@@ -30,6 +39,9 @@ Interaction_Test :: struct {
     providers:Interaction_Providers,
     candidates:[]Interaction_Candidate,
     sight_end:[3]f32,
+    probes:int,
+    solid:core.Entity,
+    hit_distance:f32,
     walls:[]core.Entity, // what the fake probe hits, in order along any ray
 }
 
@@ -61,23 +73,94 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
     state.actions.count=u32(USE)+1
     state.actions.states[USE]=use
     test_world_settle(&f.w)
-    queries:=core.World_Queries{open=proc(w:core.World_Read) -> (core.World_Query,bool) {
-        return {user=w.data,probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
+    f.w.queries.ready=true
+    f.probes=0
+    core.hierarchy_settle(&f.w.hierarchy,core.read(&f.w.parents),&f.w.entities)
+    test_world_info(&f.w).world_query_open=proc(w:core.World_Read) -> (core.World_Query,bool) {
+        solid :: proc(user:rawptr,e:core.Entity) -> bool {return e==(cast(^Interaction_Test)user).solid}
+        return {user=w.data,solid=solid,probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
             f:=cast(^Interaction_Test)user
+            f.probes+=1
             f.sight_end=origin+direction*length
             walls:=f.walls
-            return len(walls)>0?core.World_Hit{entity=walls[0],distance=length/2}:{},len(walls)>0
+            return len(walls)>0?core.World_Hit{entity=walls[0],distance=f.hit_distance}:{},len(walls)>0
         }},true
-    }}
+    }
     view:=Interaction_View{
         aims={core.ref(&f.w.seat_state),core.ref(&f.w.runtime),core.read(&f.w.worlds),nil},
         parents=core.read(&f.w.parents),
+        hierarchy=core.ref(&f.w.hierarchy),
         world={data=f,info=test_world_info(&f.w),place=.World},
-        queries=core.ref(&queries),
+        queries=core.ref(&f.w.queries),
         providers=core.ref(&f.providers),
     }
     interaction_step(core.read(&f.w.targets),core.read(&f.w.actors),&f.w.states,&f.w.events,view,{tick=tick,dt=DT,playing=true},nil)
     core.table_settle(&f.w.states,&f.w.entities)
+}
+
+@(test)
+interaction_query_callbacks_stay_out_of_world_data :: proc(t:^testing.T) {
+    has_callback :: proc(info:^runtime.Type_Info) -> bool {
+        #partial switch v in runtime.type_info_base(info).variant {
+        case ^runtime.Type_Info_Procedure: return true
+        case ^runtime.Type_Info_Array: return has_callback(v.elem)
+        case ^runtime.Type_Info_Enumerated_Array: return has_callback(v.elem)
+        case ^runtime.Type_Info_Dynamic_Array: return has_callback(v.elem)
+        case ^runtime.Type_Info_Slice: return has_callback(v.elem)
+        case ^runtime.Type_Info_Struct:
+            for i in 0..<int(v.field_count) {
+                if has_callback(v.types[i]) {return true}
+            }
+        }
+        return false
+    }
+    info,ok:=test_info(t,Interaction_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    found:=false
+    for storage in info.storages {
+        if storage.place==.World {testing.expect(t,!has_callback(storage.info),storage.name)}
+        if storage.type==Interaction_Providers {
+            found=storage.place==.Shared && storage.by_world && has_callback(storage.info)
+        }
+    }
+    for table in info.tables {
+        if table.place==.World {testing.expect(t,!has_callback(table.info),table.name)}
+    }
+    testing.expect(t,found)
+}
+
+@(test)
+look_probes_once_and_follows_the_hit_to_its_interactable :: proc(t:^testing.T) {
+    f:=new(Interaction_Test)
+    defer free(f)
+    if !interaction_test_init(t,f) {return}
+    defer test_world_destroy(&f.w)
+    item:=INTERACTABLE_DEFAULT
+    item.mode=.Look
+    door:=interaction_target_add(f,{8,0,0},item)
+    frame:=core.create(&f.w.entities)
+    f.solid=core.create(&f.w.entities)
+    core.add(&f.w.parents,f.solid,core.Parent{entity=frame})
+    core.add(&f.w.parents,frame,core.Parent{entity=door})
+    item.reach,item.sight=4,false
+    point:=interaction_target_add(f,{0,0,-0.5},item)
+    f.walls=[]core.Entity{f.solid}
+    f.hit_distance=1.5
+    interaction_tick(f,1)
+    state,ok:=core.get(&f.w.states,f.actor)
+    testing.expect(t,ok && state.target==door,"the surface is in reach even with a distant pivot")
+    testing.expect_value(t,f.probes,1)
+    testing.expect_value(t,f.sight_end,[3]f32{0,0,-4})
+    core.edit(&f.w.worlds,door).position={0,0,-0.25}
+    for miss,i in ([]bool{false,true}) {
+        f.hit_distance=3
+        if miss {f.walls=nil}
+        interaction_tick(f,u64(2+i))
+        state,_=core.get(&f.w.states,f.actor)
+        testing.expect(t,state.target==point,"a missed or out-of-reach collider cannot win by pivot")
+        testing.expect_value(t,f.probes,1)
+    }
 }
 
 @(private="file")

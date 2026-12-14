@@ -62,7 +62,6 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
         seat_state:input.Seats,
         runtime:input.Seat_States,
         events:scene.Interaction_Events,
-        providers:scene.Interaction_Providers,
         interactions:Foliage_Interactions,
         data:pcg.Pcg_Data,
         generated:pcg.Pcg_Generated,
@@ -159,27 +158,28 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     core.table_settle(&w.interactables,&w.entities);core.table_settle(&w.actors,&w.entities);core.table_settle(&w.seats,&w.entities)
     input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
 
-    step :: proc(w:^World,info:^core.World_Info,seat:core.Entity,tick:u64,use:input.Action_State={}) {
+    providers:scene.Interaction_Providers
+    step :: proc(w:^World,info:^core.World_Info,providers:^scene.Interaction_Providers,seat:core.Entity,tick:u64,use:input.Action_State={},resimulating:=false) {
         st:=input.seat_runtime_edit(&w.runtime,seat)
         st.actions.count=u32(USE)+1
         st.actions.states[USE]=use
         foliage_interactions_update(
-            &w.interactions,&w.providers,core.ref(&w.data),core.ref(&w.generated),
+            &w.interactions,providers,core.ref(&w.data),core.ref(&w.generated),
             core.read(&w.foliages),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.kept),
-            nil,context.allocator,
+            nil,context.allocator,{tick=tick,resimulating=resimulating},
         )
         view:=scene.Interaction_View{
             aims={core.ref(&w.seat_state),core.ref(&w.runtime),core.read(&w.worlds),nil},
             parents=core.read(&w.parents),
             world={data=w,info=info,place=.World},
-            providers=core.ref(&w.providers),
+            providers=core.ref(providers),
         }
         scene.interaction_step(core.read(&w.interactables),core.read(&w.actors),&w.states,&w.events,view,{tick=tick,dt=DT,playing=true},nil)
         core.table_settle(&w.states,&w.entities)
     }
 
     // Tick 0: closer authored foliage plant (1m) beats crate entity (2m).
-    step(w,&info,seat,0)
+    step(w,&info,&providers,seat,0)
     st,focused:=core.get(&w.states,actor)
     testing.expect(t,focused && st.target==foliage_e && st.instance==id_near,"closer authored plant focused")
     resolved,res_ok:=foliage_interaction_find(core.ref(&w.interactions),st.target,st.instance)
@@ -191,9 +191,9 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     defer mem.tracking_allocator_destroy(&tracker)
     {
         context.allocator=mem.tracking_allocator(&tracker)
-        step(w,&info,seat,1,{down=true,pressed=true})
-        step(w,&info,seat,2,{down=true})
-        step(w,&info,seat,3,{down=true})
+        step(w,&info,&providers,seat,1,{down=true,pressed=true})
+        step(w,&info,&providers,seat,2,{down=true},resimulating=true)
+        step(w,&info,&providers,seat,3,{down=true})
     }
     testing.expect_value(t,tracker.total_allocation_count,i64(0))
     testing.expect_value(t,len(w.events.items),3)
@@ -203,7 +203,7 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     clear(&gen.cells[0].placed)
     gen.cells[0].revision+=1
     gen.revision+=1
-    step(w,&info,seat,4)
+    step(w,&info,&providers,seat,4)
     st,focused=core.get(&w.states,actor)
     testing.expect(t,focused && st.target==crate_e && st.instance==0,"after plant removal, focus shifts to crate entity")
     _,gone:=foliage_interaction_find(core.ref(&w.interactions),foliage_e,id_near)
@@ -215,7 +215,7 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     core.edit(&w.worlds,actor).position={0,0,-1.5}
     plant_item.offset,plant_item.mode,plant_item.reach={23,0,0},.Look,1
     foliage_interactable_set(&w.interactions,foliage_e,layer.id,plant_item)
-    step(w,&info,seat,5)
+    step(w,&info,&providers,seat,5)
     st,focused=core.get(&w.states,actor)
     testing.expect(t,focused && st.target==foliage_e && st.instance==id_far)
     resolved,res_ok=foliage_interaction_find(core.ref(&w.interactions),st.target,st.instance)
@@ -228,7 +228,7 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     testing.expect(t,len(in_sphere)==1 && in_sphere[0]==resolved)
     {
         context.allocator=mem.tracking_allocator(&tracker)
-        step(w,&info,seat,6)
+        step(w,&info,&providers,seat,6)
     }
     testing.expect_value(t,tracker.total_allocation_count,i64(0))
 }

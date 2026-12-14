@@ -96,8 +96,7 @@ Ground_View :: struct {
     change:u32,      // of the source when it was last looked at
 }
 
-@(private)
-ground_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
+ground_query_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
     g:=core.world_storage_read_of(w,Terrain_Ground).ptr
     if g==nil {return {},false}
     return {user=g,probe=ground_probe,spacing=g.spacing,unloaded=g.unloaded[:]},true

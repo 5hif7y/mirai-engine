@@ -59,9 +59,9 @@ api_ui_capture :: proc(s:^editor.Session,call:^api.Call) {
     if !writable {return}
     defer delete(file,app.allocator)
     api_flush(s)
-    records:author.Records
+    records:ui.Records
     if !author.records_read(author.assets_of(a),p.asset,&records,context.temp_allocator) {api.call_failf(call,api.INVALID_PARAMS,"asset %s is not a .ui that loads; pass the id of a .ui of the project (asset.list kind ui)",fmt.tprintf("%016x%016x",p.asset[0],p.asset[1]));return}
-    data:=author.records_data(&records)
+    data:=ui.records_data(&records)
     imports,imported:=host.ui_tree_imports(a,data)
     if !imported {api.call_failf(call,api.INVALID_PARAMS,"the interface does not load: %s",author.widget_why(author.assets_of(a),data));return}
     preview:Preview

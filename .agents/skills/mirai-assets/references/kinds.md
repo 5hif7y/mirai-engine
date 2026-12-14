@@ -161,15 +161,14 @@ edited via `sound_set.set` or
 
 ## Interface
 
-`.ui` stores [`ui.Tree_Data`](../../mirai-ui/references/ui.md#data-tree) tables (`UI_TABLE_*`) and
-bulk `text` (`ui.Tree_String`); image/font/`widget` `.ui` refs are dependencies
-(`host.ui_tree_imports`, `ui.tree_link`, `style_infos.from`).
+A source `.ui` holds UTF-8 JSON. Its top-level `id` is a 32-digit hex asset id. The registry
+indexes the source bytes by hash and resolves paths after all mounts have supplied their ids.
+Edit the file directly or use `mirai ui` or `ui.*`.
 
-- `asset/ui.odin` + `std/ui_format` keep `asset` independent of `ui`; `host.ui_tree_document` /
-  `ui_tree_save` / `ui_tree_view` reject invalid trees (`.Invalid`). `asset.ui_check` matches
-  `ui.tree_load` (`host.ui_check_refuses_what_tree_load_refuses_case_by_case`).
-- Edit values via `mirai asset set hud.ui 'nodes[6].layout.gap=8'`, structure/texts via `mirai ui`
-  or `ui.*`.
+- `host/uitree.read` reads sources and cooked files, including widget imports. The editor theme
+  uses the same [source parser](../../mirai-ui/references/ui.md#data-tree).
+- `cook/build` writes `UI_TABLE_*` tables and bulk `text`. `uitree.document` validates the tree.
+  `asset.ui_check` and `ui.tree_load` use the same `std/ui_format` string bounds checks.
 
 ## Font
 

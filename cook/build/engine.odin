@@ -83,7 +83,7 @@ ENGINE_PACKAGES :: [?]Engine_Package{
     {.Base,"project","system"},{.Base,"store","system"},{.Base,"core",""},
 
     {.Engine,"asset",""},{.Engine,"net",""},{.Engine,"kai",""},{.Engine,"kai/authority",""},{.Engine,"kai/remote",""},{.Engine,"kai/cache",""},{.Engine,"render/abi","render"},{.Engine,"render","render"},{.Engine,"third_party/freetype","freetype"},
-    {.Engine,"ui","ui"},{.Engine,"host",""},{.Engine,"engine/input","engine"},{.Engine,"engine/scene","engine"},{.Engine,"engine/volume","engine"},
+    {.Engine,"ui","ui"},{.Engine,"host/uitree","host"},{.Engine,"host",""},{.Engine,"engine/input","engine"},{.Engine,"engine/scene","engine"},{.Engine,"engine/volume","engine"},
     {.Engine,"engine/render","engine"},{.Engine,"engine/audio","engine"},{.Engine,"engine/gui","engine"},{.Engine,"engine/camera","engine"},{.Engine,"engine/save","engine"},
 
     {.Cook,"third_party/ufbx","ufbx"},{.Cook,"cook/workspace","cook"},{.Cook,"cook/cache","cook"},{.Cook,"cook/install","cook"},{.Cook,"cook/kai","cook"},{.Cook,"cook/far","cook"},{.Cook,"cook/upgrade","cook"},

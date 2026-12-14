@@ -16,7 +16,7 @@ import "mirai:ui"
 
 // The names of the animations of the file, after "None".
 @(private)
-anim_names :: proc(r:^author.Records) -> []string {
+anim_names :: proc(r:^ui.Records) -> []string {
     names:=make([]string,len(r.anims)+1,context.temp_allocator)
     names[0]="None"
     for &a,i in r.anims {
@@ -71,7 +71,7 @@ section_animations :: proc(p:^Pane,n:^ui.Tree_Node) {
         chosen:=u.anim+1
         if ui.dropdown(ctx,ui.id(ctx,"anim"),{list=names},&chosen,{width=-1}) {u.anim=chosen-1}
         if ui.button(ctx,ui.id(ctx,"anim_remove"),{icon=ui.icon_user(u8(editor.User_Icon.Trash)),icon_size=13,icon_color=ui.tone(ctx,"text_muted"),tip="Delete",variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row"),disabled=u.anim<0 || u.anim>=len(r.anims)}).clicked {
-            author.records_anim_remove(r,u.anim)
+            ui.records_anim_remove(r,u.anim)
             u.anim=min(u.anim,len(r.anims)-1)
             changed(u,"Delete animation")
         }
@@ -158,7 +158,7 @@ section_animations :: proc(p:^Pane,n:^ui.Tree_Node) {
         }
         ui.id_pop(ctx)
     }
-    if removed>=0 {author.records_part_remove(r,u.anim,removed);changed(u,"Remove part")}
+    if removed>=0 {ui.records_part_remove(r,u.anim,removed);changed(u,"Remove part")}
     if add_button(p,"part_add","Add part",u.anim==0) {
         if author.records_part_add(r,u.anim,ui.Anim(1)) {changed(u,"Animation")}
     }
@@ -216,7 +216,7 @@ section_component :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
     more:=advanced(p)
     if more {component_fields_rows(p,n)}
     component:=&r.components[chosen]
-    if more || n.data[0]!=0 {bind_only(p,"Data",n.data[:],.Data,"The source that paths starting with @ read")}
+    if more || n.data.length!=0 {bind_only(p,"Data",&n.data,.Data,"The source that paths starting with @ read")}
     if ui.button(ctx,ui.id(ctx,"open"),{label=fmt.tprintf("Open %s",editor.asset_name_of(a,component.widget,"missing")),variant="ghost",height=ui.metric(ctx,"row")}).clicked {
         editor.asset_document_open(s,component.widget)
     }
@@ -259,7 +259,7 @@ section_component :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
     if removed>=0 {ordered_remove(&r.overrides,removed);changed(u,"Remove override")}
     added:=-1
     if ui.dropdown(ctx,ui.id(ctx,"override_add"),{list=targets},&added,{width=-1,empty="Override a node",disabled=len(targets)==0}) {
-        author.records_override(r,u.selected,targets[added],{})
+        ui.records_override(r,u.selected,targets[added],{})
         changed(u,"Add override")
     }
 }
@@ -270,7 +270,7 @@ section_component :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
 param_rows :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node,component:int) {
     u:=p.u
     r:=&u.records
-    data:=author.records_data(r)
+    data:=ui.records_data(r)
     imports,_:=imports_cached(&u.imports,a,data,u.allocator)
     if component>=len(imports) {return}
     linked:=imports[component]
@@ -280,18 +280,21 @@ param_rows :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node,component:int) {
     for &param in linked.params {
         label:=serial.text_field(param.name[:])
         w:=author.Doc_Write{r=r,list=r.nodes[:]}
-        current,_:=author.doc_param_value(&w,u.selected,&param)
+        slot:ui.Tree_String
+        current,_:=author.doc_param_value(&w,u.selected,&param,&slot)
         buffer,zero:[TEXT_EDIT]u8
         ui.tree_text_set(buffer[:],current)
         hint:=fmt.tprintf("A parameter of %s: it goes to %s",name,serial.text_field(param.node[:]))
         if target,binding,ok:=author.param_binding(nodes,&param);ok {
-            bind_only(p,label,buffer[:],ui.bind_kind(binding,target),hint)
-            if serial.text_field(buffer[:])==current {continue}
+            bind_only(p,label,&slot,ui.bind_kind(binding,target),hint)
+            next:=ui.records_text(r,slot)
+            if next==current {continue}
+            ui.tree_text_set(buffer[:],next)
         } else if !value_row(p,label,Text_Value,&buffer,zero,hint) {continue}
         // What the widget has at the node it goes to, with the rows it names copied here.
         node:ui.Tree_Node
-        source:=new(author.Records,context.temp_allocator)
-        author.records_load(source,linked,context.temp_allocator)
+        source:=new(ui.Records,context.temp_allocator)
+        ui.records_load(source,linked,context.temp_allocator)
         for &e,i in nodes {if i==0 && param.node[0]==0 || e.name==param.node {node=e;break}}
         if author.records_param_give(author.assets_of(a),r,u.selected,&param,serial.text_field(buffer[:]),source,node) {changed(u,"Parameter")}
     }
@@ -306,7 +309,7 @@ section_parameters :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
     u:=p.u
     ctx:=s.gui.ctx
     r:=&u.records
-    fields:=author.DOC_PARAM_FIELDS
+    fields:=ui.DOC_PARAM_FIELDS
     slot:=.Slot in n.flags
     if !p.readonly && value_row(p,"Slot",Flag_Value,&slot,false,"This node takes what a use of the widget holds") {
         if why:=author.records_slot_set(r,u.selected,slot);why!="" {editor.notify(s,why)} else {changed(u,"Slot")}
@@ -321,7 +324,7 @@ section_parameters :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
                 before:=param.name
                 if value_row(p,"Name",Name_Value,&param.name,before,"What a use says by name") {
-                    if why:=author.records_param_valid_name(r,i);why!="" {param.name=before;editor.notify(s,why)} else {changed(u,"Parameter")}
+                    if why:=ui.records_param_valid_name(r,i);why!="" {param.name=before;editor.notify(s,why)} else {changed(u,"Parameter")}
                 }
             }
             if !p.readonly && ui.button(ctx,ui.id(ctx,"remove"),{icon=.Cross,tip="Remove parameter",variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row")}).clicked {removed=i}
@@ -332,9 +335,9 @@ section_parameters :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         if row(p,"Node","The node it goes to; Root: the root of the widget") {
             if ui.dropdown(ctx,ui.id(ctx,"node"),{list=nodes[:]},&chosen,{width=-1}) {
                 name:=nodes[chosen] if chosen>0 else ""
-                target:=author.records_node_named(r,name)
+                target:=ui.records_node_named(r,name)
                 if chosen==0 && len(r.nodes)>0 {target=&r.nodes[0]}
-                field,_:=author.records_param_default(target)
+                field,_:=ui.records_param_default(target)
                 author.records_param_target(r,i,name,field,"")
                 changed(u,"Parameter")
             }
@@ -343,8 +346,8 @@ section_parameters :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         names:=make([dynamic]string,context.temp_allocator)
         for f in ui.Tree_Param_Field {append(&names,fields[f])}
         field_count:=len(names)
-        if target:=author.records_node_named(r,serial.text_field(param.node[:]));target!=nil && target.kind==.Component {
-            data:=author.records_data(r)
+        if target:=ui.records_node_named(r,serial.text_field(param.node[:]));target!=nil && target.kind==.Component {
+            data:=ui.records_data(r)
             imports,_:=imports_cached(&u.imports,a,data,u.allocator)
             if c:=int(target.component)-1;c>=0 && c<len(imports) {
                 for &inner in imports[c].params {append(&names,serial.text_field(inner.name[:]))}
@@ -378,7 +381,7 @@ override_rows :: proc(p:^Pane,a:^host.Assets,o:^ui.Tree_Override,field:ui.Node_F
     ctx:=p.s.gui.ctx
     r:=&u.records
     v:=&o.values
-    d:=author.node_default(v.kind)
+    d:=ui.node_default(v.kind)
     ui.id_push(ctx,ui.id(ctx,"sets",int(field)+1))
     defer ui.id_pop(ctx)
     switch field {
@@ -390,7 +393,7 @@ override_rows :: proc(p:^Pane,a:^host.Assets,o:^ui.Tree_Override,field:ui.Node_F
         rows:=make([dynamic]int,context.temp_allocator)
         chosen:=-1
         for i in 0..<len(r.styles) {
-            if author.records_style_base(r,i)>=0 || !author.records_style_named(r,i) && i!=int(v.style) {continue}
+            if ui.records_style_base(r,i)>=0 || !ui.records_style_named(r,i) && i!=int(v.style) {continue}
             if i==int(v.style) {chosen=len(names)}
             append(&names,author.records_style_name(r,i));append(&rows,i)
         }
@@ -446,7 +449,7 @@ override_rows :: proc(p:^Pane,a:^host.Assets,o:^ui.Tree_Override,field:ui.Node_F
         edit(u,"Override",value_row(p,"Selected",Flag_Value,&v.selected,false))
         edit(u,"Override",value_row(p,"Disabled",Flag_Value,&v.disabled,false))
     case .Variant:
-        edit(u,"Override",value_row(p,"Variant",Name_Value,&v.variant,[ui.TREE_NAME_CAPACITY]u8{},"The variant of its style it shows"))
+        edit(u,"Override",string_row(p,"Variant",&v.variant,"","The variant of its style it shows"))
     case .Layer:
         layer_rows(p,u,&v.layer,d.layer)
     case .Clip:
@@ -469,17 +472,17 @@ override_rows :: proc(p:^Pane,a:^host.Assets,o:^ui.Tree_Override,field:ui.Node_F
             }
         }
     case .Action:
-        edit(u,"Override",action_row(p,"Action",v.action[:]))
+        edit(u,"Override",action_row(p,"Action",&v.action))
         edit(u,"Override",value_row(p,"Hold",Seconds_Value,&v.hold,v.hold))
     case .Focus:
         edit(u,"Override",flag_row(p,"Focused first",&v.flags,.Focus_First,{},"It has the focus when the interface shows"))
         edit(u,"Override",flag_row(p,"Skipped",&v.flags,.Skip,{},"Navigation goes past it"))
         sides:=[4]string{"Up","Right","Down","Left"}
-        for side,i in sides {edit(u,"Override",value_row(p,fmt.tprintf("Focus %s",side),Name_Value,&v.nav[i],[ui.TREE_NAME_CAPACITY]u8{},"The node the focus goes to that way"))}
+        for side,i in sides {edit(u,"Override",string_row(p,fmt.tprintf("Focus %s",side),&v.nav[i],"","The node the focus goes to that way"))}
         edit(u,"Override",value_row(p,"Tab order",Order_Value,&v.order,0,"Where Tab takes the focus"))
     case .Drag:
-        edit(u,"Override",value_row(p,"Carries",Name_Value,&v.tag,[ui.TREE_NAME_CAPACITY]u8{},"What a Draggable carries"))
-        edit(u,"Override",value_row(p,"Takes",Name_Value,&v.accepts,[ui.TREE_NAME_CAPACITY]u8{},"What a Drop takes; empty: anything"))
-        edit(u,"Override",value_row(p,"Under pointer",Name_Value,&v.ghost,[ui.TREE_NAME_CAPACITY]u8{},"The node built under the pointer while it is dragged; empty: a copy"))
+        edit(u,"Override",string_row(p,"Carries",&v.tag,"","What a Draggable carries"))
+        edit(u,"Override",string_row(p,"Takes",&v.accepts,"","What a Drop takes; empty: anything"))
+        edit(u,"Override",string_row(p,"Under pointer",&v.ghost,"","The node built under the pointer while it is dragged; empty: a copy"))
     }
 }

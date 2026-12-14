@@ -105,7 +105,7 @@ live in their plugins.
 | `.scene` | `SCEN` | `entities`, per-component tables, `scene`, `overrides`, `off` (`Header_Flag.Prefab` -> [prefab](scenes.md#prefab)) |
 | `.anim` | `ANIM` | `clips`, `tracks`, `keys`, `markers`, bulk `streams` (cooked only) |
 | `.sound` / `.sound_set` | `SND ` / `SSET` | `sound` + bulk `samples`/`file`; `sound_set` |
-| `.ui` / `.records` | `UI  ` / `RCDS` | `ui.Tree_Data` tables (`ui/tree_data.odin`); `records`, `rows` (`id`,`name`,`value`), `texts`, bulk `text` |
+| `.ui` / `.records` | `UI  ` / `RCDS` | UTF-8 JSON in source, cooked `ui.Tree_Data` tables (`ui/tree_data.odin`), `records`, `rows` (`id`,`name`,`value`), `texts`, bulk `text` |
 | `.particle` / `.fracture` | `PART` / `FRAC` | [`vfx`](../../mirai-world/references/vfx.md#format); `fracture`, `pieces`, `connections`, `vertices`, `indices` |
 | `.pcg` / `.physics_cache` | `PCGG` / `PCAC` | `pcg`, `layers`, `cells` (`plugins/pcg/runtime/source.odin`); [`physics_cache`](../../mirai-plugins/references/physics-cache.md) |
 
@@ -128,6 +128,10 @@ reads header + `IMPT` before bulk chunks.
   use `table_rows`. Typed saves stamp current version; generic `Document` preserves file version.
 
 ### Upgrades
+
+Binary `.ui` versions 12 through 17 upgrade in place to binary v18. The last step moves inline
+strings from nodes and overrides into the text table. It preserves the id and existing text
+offsets. The next authoring write saves the asset as JSON with that same id.
 
 Asset formats are the one thing that keeps compatibility: a project made with an older engine
 opens. `cook/upgrade` holds it all.

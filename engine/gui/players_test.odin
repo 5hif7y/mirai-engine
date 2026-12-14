@@ -3,6 +3,7 @@ package gui
 import "core:fmt"
 import "core:testing"
 import "mirai:asset"
+import "mirai:host/uitree"
 import "mirai:core"
 import audio "mirai:engine/audio"
 import inp "mirai:engine/input"
@@ -106,12 +107,13 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
     asset.types_init(&types)
     nodes:=[2]ui.Tree_Node{{kind=.Box,parent=-1},{kind=.Text,parent=0,style=1}}
     ui.tree_text_set(nodes[0].name[:],"hud")
-    ui.tree_text_set(nodes[0].bind_visible[:],"Player_Test_Hud.coins")
+    texts:=make([dynamic]u8,context.temp_allocator)
+    nodes[0].bind_visible=ui.tree_string_add(&texts,"Player_Test_Hud.coins")
     ui.tree_text_set(nodes[1].name[:],"coins")
-    ui.tree_text_set(nodes[1].bind_text[:],"Player_Test_Hud.coins")
+    nodes[1].bind_text=nodes[0].bind_visible
     styles:=[2]ui.Node_Style{{},{text={size=14,color={255,255,255,255}}}}
     doc:asset.Document
-    saved:=host.ui_tree_document(&doc,&types,HUD_ID,{nodes=nodes[:],styles=styles[:]})
+    saved:=uitree.document(&doc,&types,HUD_ID,{nodes=nodes[:],styles=styles[:],text=texts[:]})
     if saved==.None {
         saved=asset.document_save(&doc,fmt.tprintf("%s/hud.ui",root))
         asset.document_destroy(&doc)

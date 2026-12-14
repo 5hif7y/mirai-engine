@@ -1,5 +1,7 @@
 package author
 
+import "mirai:ui"
+
 import "base:runtime"
 import "core:fmt"
 import "core:math"
@@ -180,7 +182,7 @@ scene_overrides :: proc(f:^Scene_File,id:base.Entity_Id,component:u64,kind:asset
 // starts with (from: the one its preset gives), or with merge over the one
 // it has, keeping of its current value what a document does not show.
 @(private="file")
-scene_component_apply :: proc(f:^Scene_File,reading:^Reading,id:base.Entity_Id,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
+scene_component_apply :: proc(f:^Scene_File,reading:^ui.Reading,id:base.Entity_Id,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
     v:=scene_schema(f,t)
     start:=scene_start(t,v)
     size:=t.info.size
@@ -190,31 +192,31 @@ scene_component_apply :: proc(f:^Scene_File,reading:^Reading,id:base.Entity_Id,t
     if has {fields_kept(&f.ws.schema,v.type,bytes,current)}
     copy(before,bytes)
     r:serial.Text_Reader
-    reading_reader(reading,&r,text)
+    ui.reading_reader(reading,&r,text)
     if !serial.text_read(&r,&f.ws.schema,v.type,bytes) {
         line,column:=serial.text_position(r.text,r.error.offset)
-        reading_failf(reading,"%s at line %d column %d",serial.text_error_message(&r,path,reading.allocator),line,column)
+        ui.reading_failf(reading,"%s at line %d column %d",serial.text_error_message(&r,path,reading.allocator),line,column)
         return
     }
     if field:=read_only_written(&f.ws.schema,v.type,before,bytes,"");field!="" {
-        reading_failf(reading,"%s.%s is read only: leave it out of the value",path,field)
+        ui.reading_failf(reading,"%s.%s is read only: leave it out of the value",path,field)
         return
     }
     place:[serial.TEXT_PATH_BYTES]u8
     if problem:=serial.value_check(&f.ws.schema,v.type,bytes,place[:]);problem.fault!=.None {
-        reading_failf(reading,"%s",value_problem_text(problem,path))
+        ui.reading_failf(reading,"%s",value_problem_text(problem,path))
         return
     }
     for offset in v.entities {
         named:=(cast(^u64)&bytes[offset])^
         if named==0 {continue}
         if _,found:=asset.scene_entity_find(&f.scene,base.Entity_Id(named));!found {
-            reading_failf(reading,"%s names 0x%016x, which is not an entity of the file",path,named)
+            ui.reading_failf(reading,"%s names 0x%016x, which is not an entity of the file",path,named)
             return
         }
     }
     if has && slice.equal(bytes,current) {return false,true}
-    if !scene_value_set(f,t,v,id,bytes) {reading_brokef(reading,"%s could not be written",path);return}
+    if !scene_value_set(f,t,v,id,bytes) {ui.reading_brokef(reading,"%s could not be written",path);return}
     scene_overrides(f,id,base.name_hash(t.name),.Field if has else .Added)
     return true,true
 }
@@ -363,7 +365,7 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
             asset.scene_orders(&f.scene)[f.scene.index[base.Entity_Id(node)]]=u32(order)
             f.stale=true
         },
-        write=proc(user:rawptr,reading:^Reading,node:Node,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
+        write=proc(user:rawptr,reading:^ui.Reading,node:Node,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
             return scene_component_apply((^Scene_File)(user),reading,base.Entity_Id(node),t,text,path,from,merge)
         },
         forget=proc(user:rawptr,node:Node,name:string) -> bool {
@@ -421,7 +423,7 @@ scene_read :: proc(p:^Project,named:string,out:^serial.Writer) -> (problem:strin
 
 @(private="file")
 scene_file_apply :: proc(f:^Scene_File,text:string) -> (applied:Scene_Applied,problem:string) {
-    reading:=Reading{allocator=context.temp_allocator,raw=text,assets=registry_assets(&f.p.registry)}
+    reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(&f.p.registry)}
     target:=scene_target(f)
     ok:bool
     if applied,ok=scene_apply(&target,&reading,text,true);!ok {problem=reading.problem}

@@ -12,6 +12,7 @@ import "mirai:std/geom"
 import mm "mirai:std/math"
 import "mirai:std/serial"
 import uf "mirai:std/ui_format"
+import "mirai:ui"
 
 @(private="file") Shape :: enum u8 {None,Cube,Sphere,Cylinder,Cone,Capsule,Plane,Prism,Pyramid}
 // Mesh_Renderer as a scene of version 5 stored it, and as one of version 6 does.
@@ -1154,4 +1155,40 @@ hostile_meshes_of_version_14_fail_or_upgrade_whole :: proc(t:^testing.T) {
             check(t,&c,hostile,"mutated",round)
         }
     }
+}
+
+@(test)
+ui_17_moves_node_and_override_strings_into_the_existing_text_pool :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    doc:asset.Document
+    asset.document_init(&doc,asset.KIND_UI,A,context.temp_allocator)
+    doc.kind_version=17
+    Old :: struct {parent:i32,text:ui.Tree_String,bind_text:[128]u8,nav:[4][64]u8}
+    nodes:=[1]Old{{parent=-1,text={0,3}}}
+    copy(nodes[0].bind_text[:],"Status.title")
+    copy(nodes[0].nav[1][:],"next")
+    overrides:[1]UI_Override_17
+    copy(overrides[0].values.action[:],"jump")
+    copy(overrides[0].values.fields[3].path[:],"Status.health")
+    _,a:=asset.document_put(&doc,&types,asset.UI_TABLE_NODES,nodes[:])
+    _,b:=asset.document_put(&doc,&types,asset.UI_TABLE_OVERRIDES,overrides[:])
+    _,c:=asset.document_put(&doc,&types,asset.UI_TABLE_TEXT,transmute([]u8)string("HUD"),{.Bulk})
+    if !testing.expect(t,a==.None && b==.None && c==.None) {return}
+    old,e:=asset.document_bytes(&doc,context.temp_allocator)
+    if !testing.expect_value(t,e,asset.Error.None) {return}
+    ctx:=Context{types=&types}
+    next,changed,err:=bytes(old,&ctx,steps(),context.temp_allocator)
+    if !testing.expect(t,changed && err==.None) {return}
+    file:asset.Asset
+    if !testing.expect_value(t,asset.asset_open(&file,next,context.temp_allocator),asset.Error.None) {return}
+    testing.expect(t,file.blob.header.id==A && file.blob.header.kind_version==18)
+    rows,en:=asset.asset_rows(&file,&types,asset.UI_TABLE_NODES,"",ui.Tree_Node)
+    patches,eo:=asset.asset_rows(&file,&types,asset.UI_TABLE_OVERRIDES,"",ui.Tree_Override)
+    text,et:=asset.asset_rows(&file,&types,asset.UI_TABLE_TEXT,"",u8)
+    if !testing.expect(t,en==.None && eo==.None && et==.None && len(rows)==1 && len(patches)==1) {return}
+    testing.expect_value(t,ui.tree_string(text,rows[0].text),"HUD")
+    testing.expect_value(t,ui.tree_string(text,rows[0].bind_text),"Status.title")
+    testing.expect_value(t,ui.tree_string(text,rows[0].nav[1]),"next")
+    testing.expect_value(t,ui.tree_string(text,patches[0].values.action),"jump")
+    testing.expect_value(t,ui.tree_string(text,patches[0].values.fields[3].path),"Status.health")
 }

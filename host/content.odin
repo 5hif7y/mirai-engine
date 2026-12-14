@@ -5,6 +5,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
+import "mirai:host/uitree"
 import audio "mirai:audio"
 import "mirai:project"
 import render "mirai:render"
@@ -41,7 +42,7 @@ Content_Ui :: struct {
     textures:[]base.Asset_Id, // of each image of the tree
     revision:u64,             // of Assets when its images and styles were given their textures and programs
     low,high:i16,             // ui.tree_layers
-    widgets:[]Content_Stamp,  // the files of the widgets it names: it loads again when one changes
+    widgets:[]uitree.Stamp,  // the files of the widgets it names: it loads again when one changes
 }
 
 // Every clip is in the library twice: clip i of the asset plays once as
@@ -313,19 +314,17 @@ content_ui_programs :: proc(a:^Assets,styles:[]ui.Node_Style) -> []u32 {
 @(private="file")
 content_ui_load :: proc(app:^App,id:base.Asset_Id,entry:^Content_Ui) -> bool {
     a,c:=app.assets,app.content
-    file:asset.Asset
-    content_open(a,id,asset.KIND_UI,&file,entry) or_return
-    defer asset.asset_close(&file)
-    records,error:=ui_tree_view(&file,&a.types)
-    if error!=.None {return false}
-    read:=make([dynamic]Content_Stamp,context.temp_allocator)
-    imports,imported:=ui_tree_imports(a,records,&read)
+    record,found:=asset.registry_find(&a.registry,id)
+    if !found {return false}
+    entry.size,entry.time=record.size,record.time
+    read:=make([dynamic]uitree.Stamp,context.temp_allocator)
+    records,imports,imported:=uitree.read(&a.registry,&a.types,id,&read)
     if !imported {return false}
     data,linked:=ui.tree_link(records,imports)
     if !linked {return false}
     textures,allocation:=make([]base.Asset_Id,len(data.images),c.allocator)
     if allocation!=nil {return false}
-    widgets,widget_allocation:=make([]Content_Stamp,len(read),c.allocator)
+    widgets,widget_allocation:=make([]uitree.Stamp,len(read),c.allocator)
     if widget_allocation!=nil {
         delete(textures,c.allocator)
         return false
@@ -755,7 +754,7 @@ content_refresh :: proc(app:^App) -> (reloaded:int) {
     c:=app.content
     if c==nil {return}
     registry:=&app.assets.registry
-    changed :: proc(registry:^asset.Registry,stamp:^Content_Stamp) -> bool {
+    changed :: proc(registry:^asset.Registry,stamp:^$T) -> bool {
         record,found:=asset.registry_find(registry,stamp.id)
         return found && (record.size!=stamp.size || record.time!=stamp.time)
     }

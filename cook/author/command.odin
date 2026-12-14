@@ -41,17 +41,8 @@ import "mirai:ui"
 //   texts export <file.csv>       the CSV of list, to a file
 //   texts import <file.csv>       makes the keys of a CSV say its texts
 //
-// The asset is the source: a document is read from it when it is wanted and
-// kept nowhere.
-//
-// The types of the game, which the paths an interface binds and the
-// components of a scene are read against, are those of the library of the
-// editor of the project as it was built last. Without it only an interface is read: nothing
-// is written or checked that the game could not be asked about, and the
-// command says what builds the library.
-//
-// Results go to output and failures to errors as "mirai ui write: <asset>:
-// <reason>". Exit codes: 0 done, 1 failed, 2 misuse.
+// UI documents are the project files. Only explicit checks and path queries need game types.
+// Scene documents use the components in the last editor build of the project.
 
 // The asset may also be a file outside the assets of the project: that file
 // read in place of the asset with its id (another version of it, as git
@@ -101,7 +92,6 @@ Project :: struct {
 
 // What builds the library the types of a game come from.
 BUILD_FIX :: "mirai build editor <project> builds it"
-
 
 // Opens the project at root with the assets of its plugins. library false
 // leaves the types of its game out. problem: why it does not open.
@@ -168,26 +158,11 @@ asset_path :: proc(path:string) -> string {
 
 // ---------------------------------------------------------------- interfaces
 
-// The document of the .ui a path or an id names, as ui.inspect gives it, on
-// one line. problem: why there is none.
+// The document of the .ui a path or an id names, as ui.inspect gives it.
 ui_read :: proc(p:^Project,named:string,out:^serial.Writer,node:="") -> (problem:string) {
     id,unknown:=asset.registry_resolve(&p.registry,asset_path(named),".ui")
     if unknown!="" {return fmt.tprintf("asset: %s",unknown)}
-    r:Records
-    if !records_read(p.assets,id,&r,context.temp_allocator) {
-        return fmt.tprintf("asset %s is not a .ui that loads; pass the path of a .ui of the project or its id",named)
-    }
-    reading:=Reading{allocator=context.temp_allocator}
-    args:=Tree_Args{reading=&reading,types=&p.types,registry=&p.registry,assets=p.assets,asset=id}
-    libs:=doc_libs(&args,&r)
-    texts:=texts_read(p.assets,p.source)
-    root:=-1
-    if node!="" {
-        root=tree_row(&reading,&r,node,"node")
-        if root<0 {return reading.problem}
-    }
-    document_write(out,&p.types,&r,root,libs[:],p.assets,&texts)
-    return ""
+    return document_read(p.assets,id,node,out,p.source)
 }
 
 // What a write did.
@@ -206,19 +181,19 @@ Written :: struct {
 // a path that names nothing yet makes the file, whose id is the
 // same for that path every time. A document ui.write refuses is refused, and
 // the file stays as it was, and the files that use it as a widget follow
-// where its parameters go now. Its paths are checked against p.info: the
-// command refuses to write without it. outside: the file of a .ui outside the
+// where its parameters go now. A loaded game supplies path checks.
+// outside: the file of a .ui outside the
 // assets of the project, read in memory by its id, which the bytes go back to. problem: why.
 ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (written:Written,problem:string) {
     path:=asset_path(named)
     record,found:=asset.registry_find_path(&p.registry,path)
     fresh:=!found && strings.has_suffix(path,".ui") && !strings.contains_rune(path,':')
-    r:Records
+    r:ui.Records
     id:base.Asset_Id
     if fresh {
         if patch {return {},"patch needs an existing interface"}
         id=asset.content_id(p.name,"ui",path)
-        if !records_load(&r,ui_empty_data(),context.temp_allocator) {return {},"the .ui could not be made: memory ran out"}
+        if !ui.records_load(&r,ui_empty_data(),context.temp_allocator) {return {},"the .ui could not be made: memory ran out"}
     } else {
         unknown:string
         if id,unknown=asset.registry_resolve(&p.registry,path,".ui");unknown!="" {return {},fmt.tprintf("asset: %s",unknown)}
@@ -226,11 +201,7 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
             return {},fmt.tprintf("asset %s is not a .ui of the project; pass the path of a .ui of the project or its id",named)
         }
         path=strings.clone(record.path,context.temp_allocator)
-        // A file that does not load (of another version of .ui) is made again from the document, with its id.
-        if !records_read(p.assets,id,&r,context.temp_allocator) {
-            if patch {return {},"the .ui could not be loaded for patching"}
-            if !records_load(&r,ui_empty_data(),context.temp_allocator) {return {},"the .ui could not be made: memory ran out"}
-        }
+        if !records_read(p.assets,id,&r,context.temp_allocator) {return {},"the .ui could not be loaded for editing"}
     }
     texts:=texts_read(p.assets,p.source)
     params:=widget_params(p.assets,id)
@@ -243,7 +214,7 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
     if problem=file_put(p,file,path,bytes,&written);problem!="" {return}
     if problem=texts_put(p,&texts);problem!="" {return}
     // What the files that use this widget gave follows where its parameters go now.
-    written.followed=widget_params_follow(p.assets,id,params_changes(params,data_params(records_data(&r),imports)),proc(user:rawptr,id:base.Asset_Id,records:^Records) -> bool {
+    written.followed=widget_params_follow(p.assets,id,params_changes(params,data_params(ui.records_data(&r),imports)),proc(user:rawptr,id:base.Asset_Id,records:^ui.Records) -> bool {
         p:=(^Project)(user)
         record,found:=asset.registry_find(&p.registry,id)
         if !found {return false}
@@ -259,8 +230,8 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
 // The bytes of the .ui id once the document text declares it in r, with what
 // its keys say set in texts. problem: why the document is refused.
 @(private)
-ui_apply :: proc(p:^Project,id:base.Asset_Id,r:^Records,text:string,texts:^Texts,written:^Written,patch:=false) -> (bytes:[]u8,imports:[]ui.Tree_Data,problem:string) {
-    reading:=Reading{allocator=context.temp_allocator,raw=text,assets=registry_assets(&p.registry)}
+ui_apply :: proc(p:^Project,id:base.Asset_Id,r:^ui.Records,text:string,texts:^Texts,written:^Written,patch:=false) -> (bytes:[]u8,imports:[]ui.Tree_Data,problem:string) {
+    reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(&p.registry)}
     args:=Tree_Args{reading=&reading,types=&p.types,registry=&p.registry,assets=p.assets,info=p.info,asset=id,texts=texts}
     applied,loads:bool
     if patch {written.made,written.removed,applied=document_patch(&args,r,text)} else {
@@ -410,7 +381,7 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
     if len(roots)==0 {append(&roots,".")}
     root:=project_choose(roots[:],engine,rest[2] if len(rest)>2 else "")
     p:Project
-    reads:=rest[0]=="asset" || kind==.Ui && verb=="read" || rest[0]=="texts"
+    reads:=rest[0]=="asset" || kind==.Ui && verb!="check" && verb!="paths" || rest[0]=="texts"
     if problem:=project_open(&p,root,engine,!reads);problem!="" {
         fmt.wprintfln(errors,"mirai %s %s: %s",rest[0],verb,problem)
         return 1
@@ -484,12 +455,15 @@ asset_named :: proc(p:^Project,named:string,kind:Document_Kind,writing:bool) -> 
     }
     if !os.is_file(named) {return path,""}
     bytes,read:=os.read_entire_file(named,context.temp_allocator)
-
     if read!=nil {return "",fmt.tprintf("%s could not be read",named)}
-    file:asset.Asset
-    if asset.asset_take(&file,bytes,context.temp_allocator)!=.None {return "",fmt.tprintf("%s is not a Mirai asset",named)}
-    id,file_kind:=file.blob.header.id,file.blob.header.kind
-    asset.asset_close(&file)
+    file:asset.Registry_File
+    if kind!=.Ui || asset.ui_source_probe(&file,bytes)!=.None {
+        binary:asset.Asset
+        if asset.asset_take(&binary,bytes,context.temp_allocator)!=.None {return "",fmt.tprintf("%s is not a Mirai asset",named)}
+        file.id,file.kind=binary.blob.header.id,binary.blob.header.kind
+        asset.asset_close(&binary)
+    }
+    id,file_kind:=file.id,file.kind
     if file_kind!=(asset.KIND_UI if kind==.Ui else asset.KIND_SCENE) {return "",fmt.tprintf("%s is not a %s",named,kind_extension(kind))}
     // A scene is written by its file, which the registry saves to; a .ui, and anything read, in place of
     // the asset with its id, or as one more asset named by its id, which no file of the project is: a
@@ -503,12 +477,10 @@ asset_named :: proc(p:^Project,named:string,kind:Document_Kind,writing:bool) -> 
     return path,""
 }
 
-// Runs read, write or check on an open project. All but reading an interface
-// need the types of its game: without them nothing is written or checked,
-// and the failure says what builds them.
+// Only explicit path queries and checks need a game library for an interface.
 project_run :: proc(p:^Project,kind:Document_Kind,verb:string,args:[]string,output,errors:io.Writer) -> int {
     run:=Run{p=p,kind=kind,verb=verb,output=output,errors=errors}
-    if !(kind==.Ui && verb=="read") && p.info==nil {
+    if (kind!=.Ui || verb=="check" || verb=="paths") && p.info==nil {
         what:="a scene is read and written against the components of the game, with the values they start with" if kind==.Scene else "the paths an interface binds are checked against the types of the game, and nothing checks them now"
         run_fail(&run,"",fmt.tprintf("%s; %s",what,p.untyped!=""?p.untyped:BUILD_FIX))
         return 1

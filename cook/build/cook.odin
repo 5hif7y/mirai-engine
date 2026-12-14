@@ -12,6 +12,7 @@ import "core:sync"
 import "core:time"
 import "mirai:std/compressor/data"
 import "mirai:asset"
+import "mirai:host/uitree"
 import "mirai:cook/cache"
 import "mirai:cook/far"
 import anim "mirai:std/anim"
@@ -526,7 +527,19 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
     // Any other texture is written again with its blocks laid out as the project ships them.
     laid:=!entry.compressed && file.state==.Asset && file.kind==asset.KIND_TEXTURE
     if laid && !texture_lay(work,source,target,types) {return .Write_Failed,work_text(work,"%s",file.path)}
-    if !entry.compressed && !laid {
+    if file.ui_source {
+        data,imports,read:=uitree.read(work.registry,types,file.id)
+        if !read {return .Read_Failed,work_text(work,"%s",file.path)}
+        doc:asset.Document
+        if uitree.document(&doc,types,file.id,data,imports,context.temp_allocator)!=.None {
+            return .Resolve_Failed,work_text(work,"%s",file.path)
+        }
+        defer asset.document_destroy(&doc)
+        doc.codecs=work.desc.codecs
+        if asset.document_save(&doc,target,profile=cook_profile(work.desc))!=.None {
+            return .Write_Failed,work_text(work,"%s",file.path)
+        }
+    } else if !entry.compressed && !laid {
         data,read_error:=serial.file_read(asset.registry_file_path(work.registry,file.path,context.temp_allocator),context.temp_allocator)
         if read_error!=.None {return .Read_Failed,work_text(work,"%s",file.path)}
         if file.state==.Asset && (file.kind==asset.KIND_SCENE) {
@@ -554,6 +567,7 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
         check:asset.Asset
         if asset.asset_load(&check,target,context.temp_allocator)!=.None {return .Verify_Failed,work_text(work,"%s",file.path)}
         valid:=asset.blob_verify_hash(&check.blob) && check.blob.header.id==file.id && check.blob.header.kind==file.kind
+        if valid && file.ui_source {valid=asset.ui_check(&check,types)}
         asset.asset_close(&check)
         if !valid {return .Verify_Failed,work_text(work,"%s",file.path)}
     }

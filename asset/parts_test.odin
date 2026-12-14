@@ -8,6 +8,7 @@ import "core:testing"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:store"
+import uf "mirai:std/ui_format"
 
 @(private="file") PARTS_DEMO :: #directory+"/../demo/assets/"
 
@@ -25,6 +26,22 @@ document_file :: proc(doc:^Document) -> []u8 {
     defer document_destroy(doc)
     bytes,_:=document_bytes(doc,context.temp_allocator)
     return bytes
+}
+
+// The binary container tests use the cooked shape, independently of the UI package.
+@(private)
+cooked_interface :: proc(t:^testing.T,types:^Types,caption:string) -> []u8 {
+    Node :: struct {kind:uf.Node_Kind,parent:i32,text,bind_text:uf.Tree_String}
+    doc:Document
+    document_init(&doc,KIND_UI,{5,5},context.temp_allocator)
+    doc.kind_version=UI_VERSION
+    nodes:=[2]Node{{kind=.Box,parent=-1},{kind=.Text,parent=0,text={0,u32(len(caption))},bind_text={u32(len(caption)),9}}}
+    text:=strings.concatenate({caption,"Hud.title"},context.temp_allocator)
+    _,e:=document_put(&doc,types,UI_TABLE_NODES,nodes[:])
+    testing.expect_value(t,e,Error.None)
+    _,e=document_put(&doc,types,UI_TABLE_TEXT,transmute([]u8)text,{.Bulk})
+    testing.expect_value(t,e,Error.None)
+    return document_file(&doc)
 }
 
 // The file of one asset of each kind the store keeps, written from the same
@@ -77,7 +94,8 @@ kind_files :: proc(t:^testing.T,types:^Types) -> (names:[dynamic]string,files:[d
         testing.expect_value(t,font_document(&doc,types,{id={4,4},file=#load("../assets/fixtures/cff.otf")},context.temp_allocator),Error.None)
         add(&names,&files,"font",document_file(&doc))
     }
-    for file in ([]string{"blockout/column.mesh","gallery/plant/Leaves.mat","showcase/hud_badge.tex","showcase/showcase.scene","showcase/hud.ui","showcase/lift.anim","characters/spider/spider.skeleton","characters/jelly/jelly_moods.character","vfx_gallery/smoke_plume.particle","interface/merchant_answers.records","physics_gallery/bricks.fracture","forest/Hills.terrain","texts.strings","forest/Woods.pcg","physics_gallery/recorded.physics_cache","../../plugins/prompts_kenney/assets/kenney.prompts"}) {
+    add(&names,&files,"hud.ui",cooked_interface(t,types,"HUD"))
+    for file in ([]string{"blockout/column.mesh","gallery/plant/Leaves.mat","showcase/hud_badge.tex","showcase/showcase.scene","showcase/lift.anim","characters/spider/spider.skeleton","characters/jelly/jelly_moods.character","vfx_gallery/smoke_plume.particle","interface/merchant_answers.records","physics_gallery/bricks.fracture","forest/Hills.terrain","texts.strings","forest/Woods.pcg","physics_gallery/recorded.physics_cache","../../plugins/prompts_kenney/assets/kenney.prompts"}) {
         bytes,error:=serial.file_read(strings.concatenate({PARTS_DEMO,file},context.temp_allocator),context.temp_allocator)
         if testing.expectf(t,error==.None,"%s reads",file) {add(&names,&files,file,bytes)}
     }

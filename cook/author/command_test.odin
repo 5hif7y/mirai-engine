@@ -1,5 +1,7 @@
 package author
 
+import "mirai:ui"
+
 import "core:fmt"
 import "core:log"
 import "core:math/linalg"
@@ -174,11 +176,10 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     text,error:=os.read_entire_file(hud,context.temp_allocator)
     if !testing.expect(t,error==nil && strings.has_prefix(string(text),"{\n"),"the document is a file of text") {return}
     testing.expect_value(t,run(base_args,"ui","read","--sources").code,2)
-    // A project that was never built has no types to check against: nothing
-    // is written or checked, of an interface or of a scene, and the failure
-    // says what builds them.
+    // Writing source needs no library. Checking paths and reading scenes still need the types.
+    testing.expect_value(t,run(base_args,"ui","write","hud/hud.ui",hud).code,0)
     before:=file_bytes_at(root,"assets/hud/hud.ui")
-    for args in ([][]string{{"ui","write","hud/hud.ui",hud},{"ui","check"},{"scene","read","arena/main.scene"},{"scene","write","arena/main.scene",hud},{"scene","check"}}) {
+    for args in ([][]string{{"ui","check"},{"scene","read","arena/main.scene"},{"scene","write","arena/main.scene",hud},{"scene","check"}}) {
         refused:=run(base_args,..args)
         testing.expectf(t,refused.code==1 && refused.out=="" && strings.contains(refused.err,"mirai build editor <project> builds it"),"%v: %d %s%s",args,refused.code,refused.out,refused.err)
     }
@@ -228,7 +229,6 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
             again:=on(&q,named.kind,"read",outside)
             testing.expectf(t,outside_read.code==0 && outside_write.code==0 && again.code==0 && again.out==of_file.out,"%s%s%s",outside_write.out,outside_write.err,again.err)
 
-
         }
         // A file under the assets that does not exist yet is made there.
         made:=on(&q,.Scene,"write",project.path(root,"assets","arena","annex.scene",allocator=context.temp_allocator),project.path(root,"document.json",allocator=context.temp_allocator))
@@ -260,22 +260,14 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     testing.expect(t,os.write_entire_file(fresh,`{"nodes":[{"name":"score","kind":"Text","colour":"red"}]}`)==nil)
     refused:=on(&p,.Ui,"write","hud/score.ui",fresh)
     testing.expectf(t,refused.code==1 && strings.contains(refused.err,"mirai ui write: hud/score.ui: nodes[0]") && strings.contains(refused.err,"colour"),"%d %s%s",refused.code,refused.out,refused.err)
-    // A file of another version of .ui is made again from its document, with its id; an id of no file is refused.
     score:=project.path(root,"assets/hud/score.ui",allocator=context.temp_allocator)
-    old:asset.Document
-    if testing.expect_value(t,asset.document_load(&old,score,context.temp_allocator),asset.Error.None) {
-        id:=old.id
-        old.kind_version=asset.UI_VERSION-1
-        testing.expect_value(t,asset.document_save(&old,score),asset.Error.None)
-        testing.expect_value(t,asset.registry_refresh(&p.registry,{"hud/score.ui"}),asset.Error.None)
-        testing.expect(t,os.write_entire_file(fresh,`{"use":["menu/theme.ui"],"nodes":[{"name":"score","kind":"Text","style":"chip_value","text":"1"}]}`)==nil)
-        remade:=on(&p,.Ui,"write","hud/score.ui",fresh)
-        testing.expectf(t,remade.code==0 && strings.contains(remade.out,"hud/score.ui: written"),"%d %s%s",remade.code,remade.out,remade.err)
-        now:asset.Document
-        if testing.expect_value(t,asset.document_load(&now,score,context.temp_allocator),asset.Error.None) {
-            testing.expect(t,now.id==id && now.kind_version==asset.UI_VERSION,"the file keeps its id at the version of this build")
-        }
-    }
+    old,now:asset.Registry_File
+    testing.expect_value(t,asset.ui_source_probe(&old,file_read_all(score)),asset.Error.None)
+    testing.expect(t,os.write_entire_file(fresh,`{"use":["menu/theme.ui"],"nodes":[{"name":"score","kind":"Text","style":"chip_value","text":"1"}]}`)==nil)
+    remade:=on(&p,.Ui,"write","hud/score.ui",fresh)
+    testing.expectf(t,remade.code==0 && strings.contains(remade.out,"hud/score.ui: written"),"%d %s%s",remade.code,remade.out,remade.err)
+    testing.expect_value(t,asset.ui_source_probe(&now,file_read_all(score)),asset.Error.None)
+    testing.expect_value(t,now.id,old.id)
     nobody:=on(&p,.Ui,"write","0123456789abcdef0123456789abcdef",fresh)
     testing.expectf(t,nobody.code==1 && strings.contains(nobody.err,"is not a .ui of the project"),"%d %s%s",nobody.code,nobody.out,nobody.err)
     // A check reports what the game would not load and exits non-zero.
@@ -332,18 +324,25 @@ writing_a_widget_follows_its_parameters_in_the_files_that_use_it :: proc(t:^test
     if !testing.expect(t,problem=="",problem) {return}
     before:=slice.clone(file_bytes(&p,"kit/screen.ui"),context.temp_allocator)
     moved,why:=ui_write(&p,"kit/stat.ui",stat("amount"))
-    testing.expect(t,why=="" && moved.followed==1,fmt.tprintf("%s %v",why,moved))
-    testing.expect(t,!slice.equal(file_bytes(&p,"kit/screen.ui"),before),"the file that uses the widget was written again")
-    r:Records
+    testing.expect(t,why=="" && moved.followed==0,fmt.tprintf("%s %v",why,moved))
+    testing.expect(t,slice.equal(file_bytes(&p,"kit/screen.ui"),before),"named parameters follow the widget without a rewrite")
+    r:ui.Records
     record,_:=asset.registry_find_path(&p.registry,"kit/screen.ui")
     if !testing.expect(t,records_read(p.assets,record.id,&r,context.temp_allocator)) {return}
     if !testing.expect_value(t,len(r.overrides),1) {return}
     testing.expect_value(t,serial.text_field(r.overrides[0].node[:]),"amount")
-    testing.expect_value(t,records_text(&r,r.overrides[0].values.text),"Hits")
+    testing.expect_value(t,ui.records_text(&r,r.overrides[0].values.text),"Hits")
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     testing.expect_value(t,ui_read(&p,"kit/screen.ui",&out),"")
-    testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"label":"Hits"`),string(serial.writer_bytes(&out)))
+    testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"label": "Hits"`),string(serial.writer_bytes(&out)))
+    // With a missing import the source remains readable. A partial write cannot discard it.
+    testing.expect_value(t,asset.registry_memory_remove(&p.registry,"kit/stat.ui"),asset.Error.None)
+    serial.writer_reset(&out)
+    testing.expect_value(t,ui_read(&p,"kit/screen.ui",&out),"")
+    testing.expect(t,slice.equal(serial.writer_bytes(&out),before))
+    _,problem=ui_write(&p,"kit/screen.ui",`{"styles":{}}`)
+    testing.expect(t,problem!="" && slice.equal(file_bytes(&p,"kit/screen.ui"),before))
 }
 
 // An added component field with a zero default migrates by name, without a scene version step.
@@ -706,7 +705,6 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
     testing.expectf(t,strings.contains(second,"exactly one root"),"gave '%s'",second)
 }
 
-
 // The bytes the document mirai ui read gives of the .ui path, written back as
 // mirai ui write writes it, and the .strings that write would touch. The
 // bindings are not checked: the test world is not the game of the project.
@@ -718,7 +716,7 @@ ui_round_trip :: proc(p:^Project,path:string,id:base.Asset_Id) -> (bytes:[]u8,te
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     if why=ui_read(p,path,&out);why!="" {return}
-    r:Records
+    r:ui.Records
     if !records_read(p.assets,id,&r,context.temp_allocator) {return nil,nil,"it does not read"}
     keys:=texts_read(p.assets,p.source)
     written:Written
@@ -770,7 +768,7 @@ the_documents_of_the_tracked_assets_write_back_the_files_they_were_read_from :: 
 }
 
 // A .ui outside the assets of the project (the theme of the editor) is
-// written back to its own file, in the working compression, and nothing is
+// written back to its own file, as formatted JSON, and nothing is
 // made under the assets; written again, it writes nothing.
 @(test)
 a_ui_outside_the_assets_is_written_back_to_its_file :: proc(t:^testing.T) {
@@ -783,8 +781,7 @@ a_ui_outside_the_assets_is_written_back_to_its_file :: proc(t:^testing.T) {
     if elsewhere=="" {return}
     outside:=project.path(elsewhere,"button.ui",allocator=context.temp_allocator)
     original:=file_read_all(project.path(root,"assets/menu/button.ui",allocator=context.temp_allocator))
-    raw,raw_error:=asset.document_written_as(original,.None,context.temp_allocator)
-    if !testing.expect_value(t,raw_error,asset.Error.None) {return}
+    raw:=transmute([]u8)strings.trim_space(string(original))
     testing.expect(t,os.write_entire_file(outside,raw)==nil)
     p:Project
     if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
@@ -802,8 +799,7 @@ a_ui_outside_the_assets_is_written_back_to_its_file :: proc(t:^testing.T) {
         testing.expectf(t,write_problem=="" && written.path==outside && written.same==(pass==1),"pass %d: %s %v",pass,write_problem,written)
     }
     now:=file_read_all(outside)
-    working,_:=asset.document_written_as(raw,asset.WORKING_CODECS,context.temp_allocator)
-    testing.expect(t,slice.equal(now,working),"the file is in the working compression")
+    testing.expect(t,slice.equal(now,original),"the file is formatted JSON")
     testing.expect(t,slice.equal(file_read_all(project.path(root,"assets/menu/button.ui",allocator=context.temp_allocator)),original),"the asset of the project stays as it was")
     testing.expect(t,!os.exists(project.path(root,"assets",elsewhere[1:],allocator=context.temp_allocator)),"nothing is made under the assets")
 }
@@ -851,7 +847,7 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     serial.writer_init(&out,0,context.temp_allocator)
     testing.expect_value(t,ui_read(&p,shell,&out,"audio"),"")
     doc:=string(serial.writer_bytes(&out))
-    testing.expectf(t,strings.contains(doc,`"navigate": "Audio"`) && !strings.contains(doc,"pause_quit"),"%s",doc)
+    testing.expectf(t,strings.contains(doc,`"navigate":"Audio"`) && !strings.contains(doc,"pause_quit"),"%s",doc)
     serial.writer_reset(&out)
     testing.expect_value(t,ui_read(&p,shell,&out,"Audio"),"")
     testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"grid_tracks":[120,"grow"]`))

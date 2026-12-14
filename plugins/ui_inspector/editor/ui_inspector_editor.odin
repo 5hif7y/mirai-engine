@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:strings"
 import "mirai:asset"
+import "mirai:host/uitree"
 import "mirai:cook/author"
 import "mirai:core"
 import "mirai:editor"
@@ -41,7 +42,9 @@ ui_documents_default :: proc() -> Ui_Documents {
 ui_create :: proc(s:^editor.Session,kind:asset.Fourcc,id:base.Asset_Id) -> []u8 {
     a:=s.app.assets
     if a==nil || kind!=asset.KIND_UI {return nil}
-    bytes,error:=host.ui_tree_bytes(&a.types,id,author.ui_empty_data(),allocator=context.temp_allocator)
+    r:ui.Records
+    if !ui.records_load(&r,author.ui_empty_data(),context.temp_allocator) {return nil}
+    bytes,error:=author.records_commit(author.assets_of(a),id,&r,nil)
     return bytes if error==.None else nil
 }
 
@@ -55,7 +58,7 @@ Ui_Inspector :: struct {
     failed:bool,           // the file could not be read
     stamp:[2]i64,          // size and time of the file when the records were read or written
     cursor:int,            // of the history of the document then
-    records:author.Records,
+    records:ui.Records,
     pending:bool,          // the records changed and the file does not have it yet
     label:[LABEL_CAPACITY]u8, // the step of history the change becomes
     change:u64,            // advances with every change of the records
@@ -112,7 +115,7 @@ Ui_Inspector :: struct {
 }
 
 ui_inspector_free :: proc(u:^Ui_Inspector) {
-    author.records_destroy(&u.records)
+    ui.records_destroy(&u.records)
     preview_free(&u.preview)
     author.clip_destroy(&u.clip)
     imports_free(&u.imports)
@@ -143,7 +146,7 @@ ui_inspector_document :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App,in
     // What it binds that the game does not have, once a gesture ends and after each build.
     if u.read && !u.pending && app.info!=nil && (u.problem_change!=u.change || u.problem_assets!=a.revision || u.problem_info!=app.info) {
         u.problem_change,u.problem_assets,u.problem_info=u.change,a.revision,app.info
-        data:=author.records_data(&u.records)
+        data:=ui.records_data(&u.records)
         imports,imported:=imports_cached(&u.imports,a,data,u.allocator)
         u.problem_count=author.bind_check(&u.bind_types,u.allocator,author.assets_of(a),app.info,data,imports,imported,u.problem[:])
         for &problem in u.problem[:u.problem_count] {problem.asset=u.id}
@@ -221,7 +224,7 @@ changed :: proc(u:^Ui_Inspector,label:string) {
 inspector_sync :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,id:base.Asset_Id,cursor:int) {
     if u.id!=id {
         view_keep(u)
-        author.records_destroy(&u.records)
+        ui.records_destroy(&u.records)
         preview_free(&u.preview)
         u.id,u.read,u.failed,u.pending,u.rename_count=id,false,false,false,0
         u.anim=-1
@@ -232,19 +235,15 @@ inspector_sync :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,id:base.
     // An undo or a redo moves the history, also when the file keeps its stamp.
     stamp:=file_stamp(a,id)
     if u.pending || (u.read || u.failed) && u.stamp==stamp && u.cursor==cursor {return}
-    file:asset.Asset
-    if host.assets_file(a,id,asset.KIND_UI,&file)!=.None {u.failed=true;u.stamp,u.cursor=stamp,cursor;return}
-    defer asset.asset_close(&file)
-    data,error:=host.ui_tree_view(&file,&a.types)
-    records:author.Records
-    if error!=.None || !author.records_load(&records,data,u.allocator) {u.failed=true;u.stamp,u.cursor=stamp,cursor;return}
+    records:ui.Records
+    if !author.records_read(author.assets_of(a),id,&records,u.allocator) {u.failed=true;u.stamp,u.cursor=stamp,cursor;return}
     first:=!u.read
     // What an undo or a redo changed is chosen, as in a scene; records read
     // from the file, as these are, compare byte by byte.
     if !first {
         if row:=author.records_changed_row(&u.records,&records,u.selected);row>=0 {u.selected=row}
     }
-    author.records_destroy(&u.records)
+    ui.records_destroy(&u.records)
     u.records=records
     u.read,u.failed,u.stamp,u.cursor,u.rename_count=true,false,stamp,cursor,0
     u.change+=1
@@ -335,9 +334,9 @@ inspector_binding_error :: proc(u:^Ui_Inspector,a:author.Assets,info:^core.World
     previous:=u.problem[:u.problem_count]
     // The display limit can hide the next failure until the user repairs one.
     if len(previous)==len(u.problem) {
-        saved:author.Records
+        saved:ui.Records
         if author.records_read(a,u.id,&saved,context.temp_allocator) {
-            before:=author.records_data(&saved)
+            before:=ui.records_data(&saved)
             deps,ok:=author.tree_imports(a,before)
             for {
                 more,err:=make([]author.Bind_Problem,len(previous)*2,context.temp_allocator)
@@ -378,13 +377,13 @@ inspector_write :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,d:^edit
     record,found:=asset.registry_find(&a.registry,u.id)
     if !found {return false}
     path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
-    author.records_tidy(&u.records)
+    ui.records_tidy(&u.records)
     params:=author.widget_params(author.assets_of(a),u.id)
-    imports,imported:=imports_cached(&u.imports,a,author.records_data(&u.records),u.allocator)
+    imports,imported:=imports_cached(&u.imports,a,ui.records_data(&u.records),u.allocator)
     bytes:[]u8
     error:=asset.Error.Invalid
-    if imported {bytes,error=author.records_commit(&a.types,u.id,&u.records,imports)}
-    data:=author.records_data(&u.records)
+    if imported {bytes,error=author.records_commit(author.assets_of(a),u.id,&u.records,imports)}
+    data:=ui.records_data(&u.records)
     if error!=.None {
         why:=author.load_why(author.assets_of(a),data,imports) if imported else author.widget_why(author.assets_of(a),data)
         editor.notify(s,fmt.tprintf("That change leaves an interface that does not load (%s): it was undone",why) if error==.Invalid else fmt.tprintf("The interface could not be written: %v",error))
@@ -419,12 +418,11 @@ widget_declares :: proc(u:^Ui_Inspector) -> bool {
 // What the uses of a widget gave follows where its parameters go now
 // (author.widget_params_follow): one step of history for each file changed.
 widget_params_follow :: proc(s:^editor.Session,a:^host.Assets,id:base.Asset_Id,changes:[]author.Param_Change) {
-    author.widget_params_follow(author.assets_of(a),id,changes,proc(user:rawptr,id:base.Asset_Id,records:^author.Records) -> bool {
+    author.widget_params_follow(author.assets_of(a),id,changes,proc(user:rawptr,id:base.Asset_Id,records:^ui.Records) -> bool {
         _,written:=records_write((^editor.Session)(user),id,records,"Follow widget")
         return written
     },s)
 }
-
 
 // The widgets the records of the document name, as host.ui_tree_imports read
 // them, while their files keep their stamps: they are read again when one
@@ -433,7 +431,7 @@ Imports_Cache :: struct {
     arena:virtual.Arena,
     ready:bool,
     widgets:[dynamic]base.Asset_Id, // by row of components
-    stamps:[dynamic]host.Content_Stamp,
+    stamps:[dynamic]uitree.Stamp,
     imports:[]ui.Tree_Data,
     controls:[][]ui.Tree_Node,
     ok:bool,
@@ -462,7 +460,7 @@ imports_cached :: proc(c:^Imports_Cache,a:^host.Assets,data:ui.Tree_Data,allocat
     if virtual.arena_init_growing(&c.arena)!=nil {return host.ui_tree_imports(a,data)}
     c.ready,c.revision=true,a.revision
     c.widgets=make([dynamic]base.Asset_Id,0,len(data.components),allocator)
-    c.stamps=make([dynamic]host.Content_Stamp,allocator)
+    c.stamps=make([dynamic]uitree.Stamp,allocator)
     for component in data.components {append(&c.widgets,component.widget)}
     c.imports,c.ok=host.ui_tree_imports(a,data,&c.stamps,virtual.arena_allocator(&c.arena))
     if c.ok {
@@ -503,7 +501,7 @@ override_nodes :: proc(u:^Ui_Inspector,a:^host.Assets,instance:int) -> (data:ui.
     if instance<0 || instance>=len(r.nodes) || r.nodes[instance].kind!=.Component {return}
     c:=int(r.nodes[instance].component)-1
     if c<0 || c>=len(r.components) {return}
-    imports,imported:=imports_cached(&u.imports,a,author.records_data(r),u.allocator)
+    imports,imported:=imports_cached(&u.imports,a,ui.records_data(r),u.allocator)
     if !imported || c>=len(imports) {return}
     return imports[c],imports[c].nodes,true
 }
@@ -545,12 +543,12 @@ override_field_set :: proc(u:^Ui_Inspector,a:^host.Assets,override:int,field:ui.
         if on {o.fields+={field}} else {o.fields-={field}}
         return
     }
-    source:^author.Records
+    source:^ui.Records
     if r.components[int(r.nodes[o.instance].component)-1].widget!={} {
-        source=new(author.Records,context.temp_allocator)
-        if !author.records_load(source,data,context.temp_allocator) {return}
+        source=new(ui.Records,context.temp_allocator)
+        if !ui.records_load(source,data,context.temp_allocator) {return}
     }
-    author.records_override_field(r,override,field,on,source,node)
+    ui.records_override_field(r,override,field,on,source,node)
 }
 
 // A node of the tree renamed from one name to another, which the overrides
@@ -565,7 +563,7 @@ widget_rename_follow :: proc(s:^editor.Session,id:base.Asset_Id,from,to:string) 
     if a==nil || from=="" || to=="" {return}
     for &file in a.registry.files {
         if file.kind!=asset.KIND_UI || file.id=={} || file.id==id {continue}
-        records:author.Records
+        records:ui.Records
         if !author.records_read(author.assets_of(a),file.id,&records,context.temp_allocator) {continue}
         if records_rename_follow(a,&records,id,from,to)>0 {records_write(s,file.id,&records,"Rename node")}
     }
@@ -574,7 +572,7 @@ widget_rename_follow :: proc(s:^editor.Session,id:base.Asset_Id,from,to:string) 
 // Renames from to to in the overrides of records that name node from of
 // the .ui id, as widget_rename_follow does in each file; how many changed.
 @(private)
-records_rename_follow :: proc(a:^host.Assets,records:^author.Records,id:base.Asset_Id,from,to:string) -> (count:int) {
+records_rename_follow :: proc(a:^host.Assets,records:^ui.Records,id:base.Asset_Id,from,to:string) -> (count:int) {
     for &o in records.overrides {
         c:=int(records.nodes[o.instance].component)-1 if int(o.instance)<len(records.nodes) else -1
         if c<0 || c>=len(records.components) {continue}
@@ -594,7 +592,7 @@ override_rename :: proc(a:^host.Assets,field:[]u8,widget,id:base.Asset_Id,from,t
         if w==id {return author.path_part_rename(field,start,from,to)}
         end:=strings.index_byte(path[start:],'/')
         end=len(path) if end<0 else start+end
-        records:author.Records
+        records:ui.Records
         if !author.records_read(author.assets_of(a),w,&records,context.temp_allocator) {return false}
         next:base.Asset_Id
         for &n in records.nodes {

@@ -6,8 +6,8 @@ import "mirai:editor"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:editor/kit"
 import "mirai:ui"
+import "core:slice"
 
 // The look of a node by variant and state, in the Style card: the Variant row
 // is the one the node shows and the card edits, and under the rows of its
@@ -55,7 +55,7 @@ variant_names :: proc(list:[]ui.Tree_Style_Variant,style:int) -> []string {
     names:=make([dynamic]string,context.temp_allocator)
     for &v in list {
         name:=serial.text_field(v.variant[:])
-        if int(v.style)!=style || name=="" || author.slice_has(names[:],name) {continue}
+        if int(v.style)!=style || name=="" || slice.contains(names[:],name) {continue}
         append(&names,name)
     }
     return names[:]
@@ -77,7 +77,7 @@ look_begin :: proc(p:^Pane,n:^ui.Tree_Node,states:ui.Style_States) {
     u:=p.u
     p.look={at=-1}
     if p.style.row>=len(u.records.styles) {return}
-    variant:=serial.text_field(n.variant[:])
+    variant:=ui.records_text(&p.u.records,n.variant)
     if variant=="" && states=={} {return}
     st:=style_values(p)
     list:=style_variants(p)
@@ -198,18 +198,18 @@ look_head :: proc(p:^Pane,n:^ui.Tree_Node) {
     list:=style_variants(p)
     style:=p.style.row
     names:=variant_names(list[:],style)
-    variant:=serial.text_field(n.variant[:])
+    variant:=ui.records_text(&p.u.records,n.variant)
     choices:=make([dynamic]string,context.temp_allocator)
     append(&choices,"Default")
     append(&choices,..names)
-    if variant!="" && !author.slice_has(names,variant) {append(&choices,variant)}
+    if variant!="" && !slice.contains(names,variant) {append(&choices,variant)}
     chosen:=0
     for name,i in choices[1:] {if name==variant {chosen=i+1}}
     icon :: proc(ctx:^ui.Context,name:string,icon:ui.Icon,tip:string,disabled:=false) -> bool {
         return ui.button(ctx,ui.id(ctx,name),{icon=icon,icon_size=14,icon_color=ui.tone(ctx,"text_muted"),tip=tip,variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row"),disabled=disabled}).clicked
     }
     about:="The look of its style it shows, by name, and the one this card edits; Default: the style itself, or the variant of its box or screen. Bound, a text or an enum of the game names it"
-    if bindable(p,"Variant",n.bind_variant[:],.Name,about) {
+    if bindable(p,"Variant",&n.bind_variant,.Name,about) {
         p.flush=true
         if row(p,"Variant",about) {
             if u.variant_rename && variant!="" {
@@ -217,42 +217,42 @@ look_head :: proc(p:^Pane,n:^ui.Tree_Node) {
                 if ctx.edit.id!=field {ui.edit_request(ctx,field)}
                 result:=ui.text_field(ctx,field,u.variant_name[:len(u.variant_name)-1],&u.variant_name_length,{width=ui.GROW})
                 renamed:=string(u.variant_name[:u.variant_name_length])
-                if result.committed && renamed!="" && renamed!=variant && !author.slice_has(names,renamed) {
+                if result.committed && renamed!="" && renamed!=variant && !slice.contains(names,renamed) {
                     // A copy of a named style becomes the override of this node alone.
                     if p.style.draft {
                         for &v in list {
                             if int(v.style)==style && serial.text_field(v.variant[:])==variant {ui.tree_text_set(v.variant[:],renamed)}
                         }
-                        ui.tree_text_set(n.variant[:],renamed)
+                        ui.records_text_set(&p.u.records,&n.variant,renamed)
                     } else {author.records_variant_rename(&u.records,style,variant,renamed)}
                     style_changed(p,"Rename variant",true)
                 }
                 if result.committed || result.cancelled {u.variant_rename=false}
             } else if ui.dropdown(ctx,ui.id(ctx,"variant"),{list=choices[:]},&chosen,{width=-1}) {
-                ui.tree_text_set(n.variant[:],choices[chosen] if chosen>0 else "")
+                ui.records_text_set(&p.u.records,&n.variant,choices[chosen] if chosen>0 else "")
                 changed(u,"Variant")
             }
             if icon(ctx,"variant_add",.Plus,"New variant of the style, shown by this node") {
                 name:=""
                 for i:=len(names)+1;;i+=1 {
                     name=fmt.tprintf("variant%d",i)
-                    if !author.slice_has(names,name) {break}
+                    if !slice.contains(names,name) {break}
                 }
                 append(list,ui.tree_variant_record(u16(style),name,{},{}))
-                ui.tree_text_set(n.variant[:],name)
+                ui.records_text_set(&p.u.records,&n.variant,name)
                 u.variant_rename=true
                 u.variant_name_length=copy(u.variant_name[:len(u.variant_name)-1],name)
                 style_changed(p,"Add variant",true)
             }
-            if icon(ctx,"variant_rename",.Edit,"Rename the variant",variant=="" || !author.slice_has(names,variant)) {
+            if icon(ctx,"variant_rename",.Edit,"Rename the variant",variant=="" || !slice.contains(names,variant)) {
                 u.variant_rename=true
                 u.variant_name_length=copy(u.variant_name[:len(u.variant_name)-1],variant)
             }
-            if icon(ctx,"variant_remove",.Cross,"Remove the variant from the style",variant=="" || !author.slice_has(names,variant)) {
+            if icon(ctx,"variant_remove",.Cross,"Remove the variant from the style",variant=="" || !slice.contains(names,variant)) {
                 for i:=len(list)-1;i>=0;i-=1 {
                     if int(list[i].style)==style && serial.text_field(list[i].variant[:])==variant {ordered_remove(list,i)}
                 }
-                for &b in n.variant {b=0}
+                n.variant={}
                 style_changed(p,"Remove variant",true)
             }
         }
@@ -289,7 +289,7 @@ combo_rows :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
     ctx:=s.gui.ctx
     x:=&u.ux
     list:=style_variants(p)
-    variant:=serial.text_field(n.variant[:])
+    variant:=ui.records_text(&p.u.records,n.variant)
     combos:=make([dynamic]ui.Style_States,context.temp_allocator)
     for &v in list {
         if int(v.style)!=p.style.row || serial.text_field(v.variant[:])!=variant || card(v.states)<2 {continue}
@@ -390,7 +390,7 @@ section_events :: proc(p:^Pane,n:^ui.Tree_Node) {
         none:=Sound_Pick{d.sounds[cue]}
         key:=base.hash_combine(u64(0x736f756e64),u64(n.style)<<8|u64(cue))|1
         // The style the node shares: it is asked whether the sound goes there.
-        base_row:=author.records_style_base(r,p.style.row)
+        base_row:=ui.records_style_base(r,p.style.row)
         shared:=base_row if base_row>=0 else p.style.row if p.style.draft && !p.style.own else -1
         if editor.held_field_row(p.s,{key=key,info=type_info_of(Sound_Pick),value=&values,defaults=&none},"sound","Sound",about) {
             if shared>=0 {
@@ -451,7 +451,7 @@ section_events :: proc(p:^Pane,n:^ui.Tree_Node) {
     band_close(p)
     ui.id_pop(ctx)
     if set==before {return}
-    if at:=author.records_anim_set(r,n);at>=0 {
+    if at:=ui.records_anim_set(r,n);at>=0 {
         r.anim_sets[at]=set
         changed(u,"Animations")
     }

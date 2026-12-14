@@ -32,8 +32,6 @@ import "mirai:store"
 
 @(private="file")
 Shown :: struct {mesh:base.Asset_Id}
-@(private="file")
-Picture :: struct {image:base.Asset_Id}
 
 // 8x8 with two levels; opaque unless `alpha`.
 @(private)
@@ -56,17 +54,7 @@ material_write :: proc(t:^testing.T,types:^asset.Types,path:string,id:base.Asset
 
 // A scene (or a prefab, or an interface) whose one entity names an asset.
 @(private="file")
-scene_write :: proc(t:^testing.T,types:^asset.Types,path:string,kind:asset.Fourcc,id,named:base.Asset_Id) {
-    if kind==asset.KIND_UI {
-        doc:asset.Document
-        asset.document_init(&doc,kind,id)
-        defer asset.document_destroy(&doc)
-        pictures:=[1]Picture{{named}}
-        _,put:=asset.document_put(&doc,types,"pictures",pictures[:])
-        testing.expect_value(t,put,asset.Error.None)
-        testing.expect_value(t,asset.document_save(&doc,path),asset.Error.None)
-        return
-    }
+scene_write :: proc(t:^testing.T,types:^asset.Types,path:string,id,named:base.Asset_Id) {
     scene:asset.Scene
     asset.scene_init(&scene,types,id)
     defer asset.scene_destroy(&scene)
@@ -97,9 +85,11 @@ project_write :: proc(t:^testing.T,types:^asset.Types,assets:string) {
     geometry:asset.Mesh_Geometry
     testing.expect(t,asset.mesh_build({vertices=corners[:]},{0,2,1},&geometry,context.temp_allocator))
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/models/crate.mesh",assets),types,{id=CRATE,geometry=geometry,slots=slots[:]}),asset.Error.None)
-    scene_write(t,types,fmt.tprintf("%s/scenes/main.scene",assets),asset.KIND_SCENE,MAIN,CRATE)
-    scene_write(t,types,fmt.tprintf("%s/prefabs/prop.scene",assets),asset.KIND_SCENE,PROP,CRATE)
-    scene_write(t,types,fmt.tprintf("%s/ui/hud.ui",assets),asset.KIND_UI,HUD,ICON)
+    scene_write(t,types,fmt.tprintf("%s/scenes/main.scene",assets),MAIN,CRATE)
+    scene_write(t,types,fmt.tprintf("%s/prefabs/prop.scene",assets),PROP,CRATE)
+    buffer:[base.ASSET_ID_TEXT]u8
+    hud:=strings.concatenate({`{"id":"`,base.asset_id_format(HUD,buffer[:]),`","nodes":[{"name":"icon","kind":"Image","image":{"texture":"textures/icon.tex"}}]}`},context.temp_allocator)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/ui/hud.ui",assets),hud)==nil)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/notes.txt",assets),"not an asset")==nil)
 }
 
@@ -131,7 +121,7 @@ a_header_only_upgrade_recooks_the_asset_and_its_dependents :: proc(t:^testing.T)
     assets:=fmt.tprintf("%s/assets",folder)
     os.make_directory_all(assets)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    scene_write(t,&types,fmt.tprintf("%s/map.scene",assets),asset.KIND_SCENE,MAIN,WOOD)
+    scene_write(t,&types,fmt.tprintf("%s/map.scene",assets),MAIN,WOOD)
     material_write(t,&types,fmt.tprintf("%s/other.mat",assets),SPARE,{},{})
     mat:asset.Document
     if !testing.expect_value(t,asset.material_document(&mat,&types,{id=WOOD,info=asset.MATERIAL_DEFAULTS}),asset.Error.None) {return}
@@ -264,6 +254,12 @@ a_cook_ships_the_assets_the_code_of_the_game_names :: proc(t:^testing.T) {
         }
         kept,_:=names(&report)
         testing.expectf(t,kept==c.kept,"%v: %s",c.roots,kept)
+        if strings.contains(kept,"ui/hud.ui") {
+            hud:asset.Asset
+            if !testing.expect_value(t,asset.asset_load(&hud,fmt.tprintf("%s/ui/hud.ui",output),context.temp_allocator),asset.Error.None) {continue}
+            testing.expect(t,hud.blob.header.id==HUD && asset.ui_check(&hud,&types))
+            asset.asset_close(&hud)
+        }
         for path in c.left {
             shown:=false
             for dropped in report.dropped {shown||=dropped.path==path && dropped.shown}
@@ -361,7 +357,7 @@ a_cook_ships_animations_sampled_on_the_rest_pose_of_their_skeleton :: proc(t:^te
     clips:=[1]asset.Animation_Clip_Desc{{name="swing",tracks=tracks[:],skeleton=RIG}}
     path:=fmt.tprintf("%s/models/arm.anim",assets)
     testing.expect_value(t,asset.animation_save(path,&types,{id=CLIPS,clips=clips[:]}),asset.Error.None)
-    scene_write(t,&types,fmt.tprintf("%s/scenes/stage.scene",assets),asset.KIND_SCENE,STAGE,CLIPS)
+    scene_write(t,&types,fmt.tprintf("%s/scenes/stage.scene",assets),STAGE,CLIPS)
 
     report:=cook_assets({assets=assets,output=output,manifest=fmt.tprintf("%s/project/%s",folder,COOK_FILE),allocator=context.temp_allocator})
     testing.expect_value(t,report.error,Cook_Error.None)

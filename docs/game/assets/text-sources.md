@@ -1,8 +1,8 @@
 # Interfaces and scenes as text
 
-A `.ui` and a `.scene` are files of `assets/`, and each reads and writes as a document of text.
-One command reads the document of an asset and makes an asset say a document, with no editor: an
-agent writes the text with its own tools. The asset is the source; the text is kept nowhere.
+A `.ui` in `assets/` is UTF-8 JSON. Edit it directly or use the UI commands. Keep its top-level
+`id` unchanged so scenes and widgets keep their references. Cooking writes a binary copy for the
+game. A `.scene` stores binary data and the scene commands read and write its text representation.
 
 ## The loop
 
@@ -15,13 +15,11 @@ mirai play test .                                 # the scenarios of tests/scena
 ```
 
 - `read <asset>` prints the document, or writes it to `--out`: start from it.
-- A write refuses what it cannot check and exits with 1, saying where in the document and what
-  the game has there; the asset stays as it was. `mirai ui check` and `mirai scene check` say what
-  would fail without writing.
-- Documents are checked against the game as it was built: a component or a field the code just
-  declared is unknown until `mirai build editor .`, and a write says so when the library
-  is missing or older than the code.
-- An asset that already says its document is left alone.
+- `mirai ui write` and `mirai ui patch` check document structure without a game build. A new file
+  gets an id automatically. Existing files keep theirs.
+- After changing game code, run `mirai build editor .` and `mirai ui check` to validate all
+  bindings. Scene writes and `mirai scene check` also need a current build.
+- A failed write leaves the asset unchanged.
 
 ## An interface
 

@@ -114,13 +114,13 @@ Peek :: struct {
 @(private)
 Widget_Peek :: struct {
     id:base.Asset_Id,
-    records:author.Records,
+    records:ui.Records,
     ok:bool,
 }
 
 ux_free :: proc(x:^Ux) {
     delete(x.folds);delete(x.picked)
-    for &w in x.widgets {if w.ok {author.records_destroy(&w.records)}}
+    for &w in x.widgets {if w.ok {ui.records_destroy(&w.records)}}
     delete(x.widgets)
     x^={}
 }
@@ -213,10 +213,10 @@ node_open_set :: proc(u:^Ui_Inspector,n:^ui.Tree_Node,row:int,open:bool) {
 
 // The records of a widget of the project, read once for each revision of the assets.
 @(private)
-widget_records :: proc(u:^Ui_Inspector,a:^host.Assets,id:base.Asset_Id) -> ^author.Records {
+widget_records :: proc(u:^Ui_Inspector,a:^host.Assets,id:base.Asset_Id) -> ^ui.Records {
     x:=&u.ux
     if x.widgets_revision!=a.revision {
-        for &w in x.widgets {if w.ok {author.records_destroy(&w.records)}}
+        for &w in x.widgets {if w.ok {ui.records_destroy(&w.records)}}
         clear(&x.widgets)
         x.widgets_revision=a.revision
     }
@@ -241,7 +241,7 @@ widget_one_root :: proc(u:^Ui_Inspector,a:^host.Assets,id:base.Asset_Id) -> bool
 
 // The widget a node of the tree is an instance of; none for another node.
 @(private)
-node_widget :: proc(r:^author.Records,n:^ui.Tree_Node) -> base.Asset_Id {
+node_widget :: proc(r:^ui.Records,n:^ui.Tree_Node) -> base.Asset_Id {
     if n.kind!=.Component || n.component==0 || int(n.component)>len(r.components) {return {}}
     return r.components[n.component-1].widget
 }
@@ -369,7 +369,7 @@ shown_rows :: proc(u:^Ui_Inspector,a:^host.Assets,filter:string) -> []Shown_Row 
     }
     for i:=0;i<len(list); {
         n:=&list[i]
-        inside:=author.records_subtree(list,i)
+        inside:=ui.records_subtree(list,i)
         widget:=node_widget(r,n)
         open:=node_open(u,n,i)
         row:=Shown_Row{row=i,instance=-1,depth=author.records_depth(list,i),arrow=inside>0 || widget!={},open=open}
@@ -646,7 +646,7 @@ node_drop :: proc(list:[]ui.Tree_Node,i:int,rect:ui.Rect,y:f32) -> Node_Drop {
         return {parent=i,before=-1,inside=i,ok=true}
     }
     if at<0.5 {return {parent=int(list[i].parent),before=i,inside=-1,line=rect.y,ok=true}}
-    next:=i+author.records_subtree(list,i)+1
+    next:=i+ui.records_subtree(list,i)+1
     before:=next if next<len(list) && list[next].parent==list[i].parent else -1
     return {parent=int(list[i].parent),before=before,inside=-1,line=rect.y+rect.h,ok=true}
 }
@@ -771,7 +771,7 @@ node_renamed :: proc(u:^Ui_Inspector,from:string) {
 make_widget :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,d:^editor.Asset_Document) {
     r:=&u.records
     row:=u.selected
-    widget:author.Records
+    widget:ui.Records
     record,found:=asset.registry_find(&a.registry,u.id)
     if !found || !author.records_widget_data(r,row,&widget,context.temp_allocator) {
         editor.notify(s,"Only a Box becomes a widget")
@@ -785,11 +785,11 @@ make_widget :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,d:^editor.A
         path=fmt.tprintf("%s%s%d.ui",folder,name,n)
     }
     id:=editor.asset_id_new(s)
-    data:=author.records_data(&widget)
+    data:=ui.records_data(&widget)
     imports,imported:=host.ui_tree_imports(a,data)
     bytes:[]u8
     error:=asset.Error.Invalid
-    if imported {bytes,error=host.ui_tree_bytes(&a.types,id,data,imports,context.temp_allocator)}
+    if imported {bytes,error=author.records_commit(author.assets_of(a),id,&widget,imports)}
     if error!=.None {
         editor.notify(s,"The widget could not be written")
         return

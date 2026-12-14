@@ -181,6 +181,12 @@ bar -> canvas -> `panel` -> `card` -> `raised`, darker `well`, violet accent onl
 
 ## Data tree
 
+`tree_source_read` parses a UTF-8 JSON source with a top-level `id` and optional `use`, `params`,
+`tokens`, `styles`, `animations` and `nodes`. The host supplies path and widget resolution at load
+or cook time. Cooked trees load directly from binary tables. Each node keeps its fixed name.
+Its other strings, including navigation and text fields, refer to `Tree_Data.text` by byte offset
+and length. Linking, expansion and edits relocate these references before the frame loop.
+
 `Widget_Tree` (`tree.odin`, `tree_data.odin`): flat preorder arrays loaded atomically via
 `tree_load` (rejects OOB refs, bad preorder, NaN, invalid anims). `tree_build` emits `Tree_Event`s
 and `animating`.

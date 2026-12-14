@@ -333,6 +333,8 @@ Numbered layers; a package only imports lower layers.
   and reads an asset kept in `store` by parts.
   `rhi/shared_device` is the device the GPU tests share; only tests import it, also the GPU tests of
   `rhi`, in `rhi/tests`.
+- **3** `host/uitree` joins `asset` and `ui` for source and cooked interface loading, widget
+  imports and writing validated cooked tables. The host, authoring tools and cook share it.
 - **3** `render`, `platform`: hybrid renderer and SDL3. `render/abi` declares the constants the
   renderer shares with its shaders, on top of `asset` alone: `cook/shaders` imports it to write
   them for the shaders, since the tool cannot import `render`.

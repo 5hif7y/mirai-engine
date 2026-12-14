@@ -8,7 +8,7 @@ page_owner :: proc(nodes:[]Tree_Node,row:int) -> int {
         parent:=int(nodes[at].parent)
         if parent<0 || parent>=at {break}
         at=parent
-        if nodes[at].kind==.Switcher && nodes[at].initial[0]!=0 {return at}
+        if nodes[at].kind==.Switcher && nodes[at].initial.length!=0 {return at}
     }
     return -1
 }
@@ -16,19 +16,19 @@ page_owner :: proc(nodes:[]Tree_Node,row:int) -> int {
 // Page names are scoped to the nearest local Switcher, including through
 // slots. A widget use may contribute a link on its root Button.
 @(private)
-navigation_valid :: proc(nodes:[]Tree_Node,row:int) -> bool {
+navigation_valid :: proc(nodes:[]Tree_Node,row:int,text:[]u8) -> bool {
     n:=&nodes[row]
-    target:=serial.text_field(n.initial[:])
+    target:=tree_string(text,n.initial)
     owner:=row
     if target!="" {
-        if n.kind!=.Switcher && n.kind!=.Component || n.bind_value[0]!=0 || n.index!=0 || n.back || n.navigate[0]!=0 {return false}
+        if n.kind!=.Switcher && n.kind!=.Component || n.bind_value.length!=0 || n.index!=0 || n.back || n.navigate.length!=0 {return false}
     } else {
-        if n.navigate[0]==0 && !n.back {return true}
-        if n.kind!=.Button && n.kind!=.Component || n.bind_value[0]!=0 || n.back && n.navigate[0]!=0 {return false}
+        if n.navigate.length==0 && !n.back {return true}
+        if n.kind!=.Button && n.kind!=.Component || n.bind_value.length!=0 || n.back && n.navigate.length!=0 {return false}
         owner=page_owner(nodes,row)
         if owner<0 {return false}
         if n.back {return true}
-        target=serial.text_field(n.navigate[:])
+        target=tree_string(text,n.navigate)
     }
     for &page in nodes[owner+1:] {
         if int(page.parent)==owner && serial.text_field(page.name[:])==target {return true}

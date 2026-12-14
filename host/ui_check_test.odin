@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:host/uitree"
 import anim "mirai:std/anim"
 import "mirai:std/base"
 import "mirai:ui"
@@ -197,7 +198,7 @@ ui_check_same :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,what:str
     asset.document_init(&doc,asset.KIND_UI,UI_CHECK_ID,context.temp_allocator)
     defer asset.document_destroy(&doc)
     doc.kind_version=asset.UI_VERSION
-    if !testing.expectf(t,ui_tree_tables(&doc,types,data)==.None,"%s: the records do not write",what) {return false}
+    if !testing.expectf(t,uitree.tables(&doc,types,data)==.None,"%s: the records do not write",what) {return false}
     bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expectf(t,error==.None,"%s: %v",what,error) {return false}
     a:asset.Asset
@@ -205,7 +206,7 @@ ui_check_same :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,what:str
     defer asset.asset_close(&a)
     checked:=asset.ui_check(&a,types)
     loaded:=false
-    if view,view_error:=ui_tree_view(&a,types);view_error==.None {
+    if view,view_error:=uitree.view(&a,types);view_error==.None {
         if linked,ok:=ui.tree_link(view,nil);ok {
             tree:ui.Widget_Tree
             resources:=ui.Tree_Resources{textures=make([]u32,len(linked.images),context.temp_allocator),fonts=make([]u8,len(linked.fonts),context.temp_allocator)}
@@ -223,7 +224,7 @@ ui_records_come_back_from_their_file_row_by_row :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     data:=ui_check_base()
     doc:asset.Document
-    if !testing.expect_value(t,ui_tree_document(&doc,&types,UI_CHECK_ID,data,allocator=context.temp_allocator),asset.Error.None) {return}
+    if !testing.expect_value(t,uitree.document(&doc,&types,UI_CHECK_ID,data,allocator=context.temp_allocator),asset.Error.None) {return}
     defer asset.document_destroy(&doc)
     bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None) {return}
@@ -231,7 +232,7 @@ ui_records_come_back_from_their_file_row_by_row :: proc(t:^testing.T) {
     if !testing.expect_value(t,asset.asset_open(&a,bytes,context.temp_allocator),asset.Error.None) {return}
     defer asset.asset_close(&a)
     testing.expect(t,asset.ui_check(&a,&types))
-    view,view_error:=ui_tree_view(&a,&types)
+    view,view_error:=uitree.view(&a,&types)
     if !testing.expect_value(t,view_error,asset.Error.None) {return}
     same :: proc(t:^testing.T,a,b:[]$T,table:string) {
         testing.expectf(t,len(a)==len(b) && mem.compare(slice.to_bytes(a),slice.to_bytes(b))==0,"%s does not come back as it was written",table)
@@ -328,11 +329,11 @@ a_ui_file_has_no_components_of_its_own :: proc(t:^testing.T) {
     d.components=make([]ui.Tree_Component,1,context.temp_allocator)
     d.components[0]=ui.tree_component_record("card",0,1)
     doc:asset.Document
-    testing.expect_value(t,ui_tree_document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator),asset.Error.Invalid)
+    testing.expect_value(t,uitree.document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator),asset.Error.Invalid)
     asset.document_init(&doc,asset.KIND_UI,UI_CHECK_ID,context.temp_allocator)
     defer asset.document_destroy(&doc)
     doc.kind_version=asset.UI_VERSION
-    if !testing.expect_value(t,ui_tree_tables(&doc,&types,d),asset.Error.None) {return}
+    if !testing.expect_value(t,uitree.tables(&doc,&types,d),asset.Error.None) {return}
     bytes,error:=asset.document_bytes(&doc,context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None) {return}
     a:asset.Asset
@@ -342,7 +343,7 @@ a_ui_file_has_no_components_of_its_own :: proc(t:^testing.T) {
 }
 
 // Duplicate node names and incompatible per-kind bindings (including visual-only
-// bind_selected on value controls) are refused identically by ui_tree_document,
+// bind_selected on value controls) are refused identically by uitree.document,
 // ui.tree_load, and asset.ui_check.
 @(test)
 ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing.T) {
@@ -376,13 +377,11 @@ ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing
         d:=ui_check_clone(base_data)
         nodes:=make([]ui.Tree_Node,len(d.nodes)+1,context.temp_allocator)
         copy(nodes,d.nodes)
-        n:=ui.Tree_Node{kind=c.kind,parent=0}
-        ui.tree_text_set(n.name[:],c.node_name)
-        ui.tree_text_set(n.bind_value[:],c.bind_value)
-        ui.tree_text_set(n.bind_text[:],c.bind_text)
-        ui.tree_text_set(n.bind_selected[:],c.bind_selected)
-        ui.tree_text_set(n.bind_items[:],c.bind_items)
-        ui.tree_text_set(n.bind_key[:],c.bind_key)
+        pool:=make([dynamic]u8,context.temp_allocator)
+        append(&pool,..d.text)
+        n:=ui.tree_node_record(&pool,0,{kind=c.kind,name=c.node_name,bind_value=c.bind_value,
+            bind_text=c.bind_text,bind_selected=c.bind_selected,bind_items=c.bind_items,bind_key=c.bind_key})
+        d.text=pool[:]
         nodes[len(d.nodes)]=n
         d.nodes=nodes
         // List needs one child node to satisfy tree structure.
@@ -395,9 +394,25 @@ ui_validation_enforces_unique_names_and_binding_compatibility :: proc(t:^testing
             d.nodes=with_child
         }
         doc:asset.Document
-        err:=ui_tree_document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator)
+        err:=uitree.document(&doc,&types,UI_CHECK_ID,d,allocator=context.temp_allocator)
         if err==.None {asset.document_destroy(&doc)}
-        testing.expectf(t,(err==.None)==c.valid,"%s: ui_tree_document err=%v want valid=%v",c.name,err,c.valid)
+        testing.expectf(t,(err==.None)==c.valid,"%s: uitree.document err=%v want valid=%v",c.name,err,c.valid)
         ui_check_same(t,&types,d,c.name,c.valid)
+    }
+}
+
+@(test)
+every_node_string_is_bounded_by_the_text_table :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    d:=ui_check_base()
+    for field,i in ui.tree_string_refs(&d.nodes[1]) {
+        saved:=field^
+        for ref in ([]ui.Tree_String{{max(u32),0},{1,max(u32)},{u32(len(d.text)),1}}) {
+            field^=ref
+            ui_check_same(t,&types,d,fmt.tprintf("string %d: %v",i,ref),false)
+            tree:ui.Widget_Tree
+            testing.expect(t,!ui.tree_load(&tree,d,{textures={1},fonts={1}},context.temp_allocator))
+        }
+        field^=saved
     }
 }

@@ -179,9 +179,13 @@ fuzz_file :: proc(t:^testing.T,types:^Types,path:string,attempts:=2000) {
 @(test)
 damaged_interfaces_animations_and_sounds_go_through_every_command :: proc(t:^testing.T) {
     types:Types;types_init(&types);defer types_destroy(&types)
-    for file in ([]string{"showcase/hud.ui","showcase/sign.ui","showcase/lift.anim"}) {
-        fuzz_file(t,&types,strings.concatenate({DEMO,file},context.temp_allocator))
+    for name in ([]string{"hud","sign"}) {
+        path:=fmt.aprintf("%s/%s.ui",base.test_folder(t,name),name)
+        defer delete(path)
+        testing.expect(t,os.write_entire_file(path,cooked_interface(t,&types,name))==nil)
+        fuzz_file(t,&types,path)
     }
+    fuzz_file(t,&types,DEMO+"showcase/lift.anim")
     // A sound is no file of the demo: its import builds it. The path outlives the temp allocator, which fuzz_file frees.
     sound:=fmt.aprintf("%s/step.sound",base.test_folder(t,"fuzz-sound"));defer delete(sound)
     lossless:=make([]u8,96);defer delete(lossless)
@@ -224,7 +228,8 @@ damaged_text_of_an_asset_is_packed_or_refused :: proc(t:^testing.T) {
     for file in ([]string{"showcase/hud.ui","showcase/lift.anim","gallery/plant/Leaves.mat","gallery/vase/vase.scene"}) {
         path:=strings.concatenate({DEMO,file},context.temp_allocator)
         seed:Document
-        if !testing.expect_value(t,document_load(&seed,path),Error.None) {continue}
+        e:=document_read(&seed,cooked_interface(t,&types,"HUD")) if file=="showcase/hud.ui" else document_load(&seed,path)
+        if !testing.expect_value(t,e,Error.None) {continue}
         w:serial.Writer
         serial.writer_init(&w)
         testing.expect_value(t,document_text_write(&seed,&w,{schema=true,bulk=.Files}),Error.None)

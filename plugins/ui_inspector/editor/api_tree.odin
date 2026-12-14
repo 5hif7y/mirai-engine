@@ -61,15 +61,15 @@ tree_api_register :: proc(s:^editor.Session) {
 // What reads the params of a call below the editor; call_read gives the call
 // what it failed with.
 @(private)
-call_reading :: proc(call:^api.Call) -> author.Reading {
-    reading:=author.Reading{allocator=call.allocator,raw=call.raw}
+call_reading :: proc(call:^api.Call) -> ui.Reading {
+    reading:=ui.Reading{allocator=call.allocator,raw=call.raw}
     if call.server!=nil {reading.assets=call.server.assets}
     return reading
 }
 
 // False after failing the call with what the reading failed with.
 @(private)
-call_read :: proc(call:^api.Call,reading:^author.Reading) -> bool {
+call_read :: proc(call:^api.Call,reading:^ui.Reading) -> bool {
     if !reading.failed {return true}
     if !call.failed {api.call_fail(call,api.SERVER_ERROR if reading.internal else api.INVALID_PARAMS,reading.problem)}
     return false
@@ -77,20 +77,20 @@ call_read :: proc(call:^api.Call,reading:^author.Reading) -> bool {
 
 // texts: those of the project, which a document reads the text of a key from and sets it in.
 @(private)
-tree_args :: proc(s:^editor.Session,reading:^author.Reading,texts:^author.Texts) -> (args:author.Tree_Args,ok:bool) {
+tree_args :: proc(s:^editor.Session,reading:^ui.Reading,texts:^author.Texts) -> (args:author.Tree_Args,ok:bool) {
     texts^=editor.texts_open(s)
     return author.tree_args(reading,author.assets_of(s.app.assets),s.app.info,texts)
 }
 
 // The records of the .ui the params name.
 @(private)
-tree_open :: proc(s:^editor.Session,call:^api.Call,args:^author.Tree_Args,records:^author.Records) -> (id:base.Asset_Id,ok:bool) {
-    text,found,read:=author.tree_arg_string(args,"asset")
+tree_open :: proc(s:^editor.Session,call:^api.Call,args:^author.Tree_Args,records:^ui.Records) -> (id:base.Asset_Id,ok:bool) {
+    text,found,read:=ui.tree_arg_string(args,"asset")
     if !read {return}
     if !found {api.call_fail(call,api.INVALID_PARAMS,"asset is required: the path of a .ui of the project or its id");return}
     problem:string
     if id,problem=editor.asset_resolve(s,tree_asset_path(text),".ui");problem!="" {api.call_failf(call,api.INVALID_PARAMS,"asset: %s",problem);return}
-    if !author.records_read(author.assets_of(s.app.assets),id,records,context.temp_allocator) {
+    if records!=nil && !author.records_read(author.assets_of(s.app.assets),id,records,context.temp_allocator) {
         api.call_failf(call,api.INVALID_PARAMS,"asset %s is not a .ui that loads; pass the path of a .ui of the project or its id",text)
         return
     }
@@ -107,16 +107,16 @@ api_tree_inspect :: proc(s:^editor.Session,call:^api.Call) {
     texts:author.Texts
     args,args_ok:=tree_args(s,&reading,&texts)
     if !args_ok {return}
-    r:author.Records
-    _,opened:=tree_open(s,call,&args,&r)
+    id,opened:=tree_open(s,call,&args,nil)
     if !opened {return}
-    root,root_ok:=author.tree_arg_row(&args,&r,"node")
-    if !root_ok {return}
-    a:=author.assets_of(s.app.assets)
-    libs:=author.doc_libs(&args,&r)
+    node,_,valid:=ui.tree_arg_string(&args,"node")
+    if !valid {return}
     document:serial.Writer
     serial.writer_init(&document,0,call.allocator)
-    author.document_write(&document,a.types,&r,root,libs[:],a,&texts)
+    if problem:=author.document_read(args.assets,id,node,&document,texts.languages[0]);problem!="" {
+        api.call_fail(call,api.INVALID_PARAMS,problem)
+        return
+    }
     api.call_result(call,Tree_Inspect).document=serial.Json(string(serial.writer_bytes(&document)))
 }
 
@@ -144,7 +144,7 @@ tree_edit :: proc(s:^editor.Session,call:^api.Call,patch:bool) {
         }
         if key!="asset" && key!="node" && key!="document" {api.call_failf(call,api.INVALID_PARAMS,"ui.write has no '%s'; it has asset, node and document",key);return}
     }
-    text,found:=author.tree_arg(&args,"patch" if patch else "document")
+    text,found:=ui.tree_arg(&args,"patch" if patch else "document")
     if patch && !found {api.call_fail(call,api.INVALID_PARAMS,"patch is required");return}
     if !found {api.call_fail(call,api.INVALID_PARAMS,"document is required: as ui.inspect gives it, with what it declares; on the command line document=@file reads it from a file");return}
     // A path that names nothing yet makes the .ui, once its document reads
@@ -152,11 +152,11 @@ tree_edit :: proc(s:^editor.Session,call:^api.Call,patch:bool) {
     path,fresh,named:=tree_asset_new(s,&args)
     if !named {return}
     if patch && fresh {api.call_fail(call,api.INVALID_PARAMS,"patch needs an existing interface");return}
-    r:author.Records
+    r:ui.Records
     id:base.Asset_Id
     if fresh {
         id=editor.asset_id_new(s)
-        if !author.records_load(&r,author.ui_empty_data(),context.temp_allocator) {api.call_fail(call,api.SERVER_ERROR,"the .ui could not be made: memory ran out");return}
+        if !ui.records_load(&r,author.ui_empty_data(),context.temp_allocator) {api.call_fail(call,api.SERVER_ERROR,"the .ui could not be made: memory ran out");return}
         args.asset=id
     } else {
         opened:bool
@@ -187,7 +187,7 @@ tree_edit :: proc(s:^editor.Session,call:^api.Call,patch:bool) {
 // the write makes. ok false after failing the call.
 @(private)
 tree_asset_new :: proc(s:^editor.Session,args:^author.Tree_Args) -> (path:string,fresh,ok:bool) {
-    text,_,read:=author.tree_arg_string(args,"asset")
+    text,_,read:=ui.tree_arg_string(args,"asset")
     if !read {return}
     path=tree_asset_path(text)
     if !strings.has_suffix(path,".ui") || strings.contains_rune(path,':') {return path,false,true}

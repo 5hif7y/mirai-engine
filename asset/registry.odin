@@ -22,7 +22,7 @@ import "mirai:store"
 REGISTRY_HEAD :: 4096
 REGISTRY_MAX_DEPENDENCIES :: 1<<20
 REGISTRY_CACHE_MAGIC :: u32('M')|u32('R')<<8|u32('E')<<16|u32('G')<<24
-REGISTRY_CACHE_VERSION :: 7 // of its layout; a cache or index of another one, or of another container VERSION, is not read
+REGISTRY_CACHE_VERSION :: 8 // of its layout; a cache or index of another one, or of another container VERSION, is not read
 // The packed index of a folder of cooked assets, inside it: what a scan of
 // the folder would find, written by whoever cooked it. registry_load reads it
 // instead of looking at the files.
@@ -44,7 +44,9 @@ Registry_File :: struct {
     kind:Fourcc,
     kind_version:u16,
     flags:Header_Flags,
-    content_hash:u64, // of its header: what the asset holds, whatever its path or time
+    content_hash:u64,
+    ui_source:bool,
+    ui_paths:string, // pairs of extension and path, resolved again when the registry changes
     first_dependency:u32,
     dependency_count:u32, // sorted, each id once
 }
@@ -238,7 +240,7 @@ registry_unmount :: proc(r:^Registry,prefix:string) -> Error {
     for file in r.files {
         if registry_under(file.path,prefix) {
             if file.state==.Asset {append(&gone,file.id)}
-            delete(file.path,r.allocator)
+            registry_file_free(file,r.allocator)
             continue
         }
         r.files[kept]=file
@@ -336,7 +338,7 @@ registry_relative :: proc(r:^Registry,file:string) -> (path:string,ok:bool) {
 }
 
 registry_destroy :: proc(r:^Registry) {
-    for file in r.files {delete(file.path,r.allocator)}
+    for file in r.files {registry_file_free(file,r.allocator)}
     for folder in r.folders {delete(folder,r.allocator)}
     delete(r.files);delete(r.folders);delete(r.dependencies);delete(r.by_id);delete(r.by_path);delete(r.duplicates)
     for entry in r.reassigned {registry_reassigned_free(r,entry)}
@@ -433,6 +435,17 @@ registry_probe :: proc(r:^Registry,full:string,file:^Registry_File,dependencies:
         bytes,size,head_error=serial.file_read_head(full,head[:])
         if head_error!=.None {return}
     }
+    if strings.has_suffix(full,".ui") && ui_source_prefix(bytes) {
+        file.state=.Broken
+        if i64(len(bytes))!=size {
+            if size>DEFAULT_MEMORY_LIMIT {return}
+            read,err:=serial.file_read(full,context.temp_allocator)
+            if err!=.None {return}
+            bytes=read
+        }
+        if e:=ui_source_probe(file,bytes);e==.Out_Of_Memory {return e}
+        return .None
+    }
     header,header_error:=header_read(bytes)
     if header_error==.Not_An_Asset || header_error==.Truncated && (len(bytes)<4 || intrinsics.unaligned_load((^u32)(raw_data(bytes)))!=MAGIC) {return}
     file.state=.Broken
@@ -474,7 +487,7 @@ registry_scan :: proc(r:^Registry) -> Error {
     previous_dependencies:=r.dependencies
     known:=make(map[string]u32,allocator)
     defer {
-        for file in previous {delete(file.path,allocator)}
+        for file in previous {registry_file_free(file,allocator)}
         delete(previous);delete(previous_dependencies);delete(known)
     }
     r.files=make([dynamic]Registry_File,allocator)
@@ -675,8 +688,12 @@ registry_file_add :: proc(r:^Registry,file:Registry_File,path:string) -> Error {
     file:=file
     no_path:runtime.Allocator_Error
     if file.path,no_path=strings.clone(path,r.allocator);no_path!=nil {return .Out_Of_Memory}
+    if file.ui_paths,no_path=strings.clone(file.ui_paths,r.allocator);no_path!=nil {
+        registry_file_free(file,r.allocator)
+        return .Out_Of_Memory
+    }
     if _,no_room:=append(&r.files,file);no_room!=nil {
-        delete(file.path,r.allocator)
+        registry_file_free(file,r.allocator)
         return .Out_Of_Memory
     }
     return .None
@@ -754,7 +771,7 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
                 if !changed {r.revision+=1;changed=true}
                 if r.files[at].state==.Asset {append(&gone,r.files[at].id)}
                 delete_key(&r.by_path,path)
-                delete(r.files[at].path,r.allocator)
+                registry_file_free(r.files[at],r.allocator)
                 r.files[at]={}
                 r.stats.files-=1
                 continue
@@ -777,8 +794,7 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
             r.stats.opened+=1
             if known {
                 if r.files[at].state==.Asset {append(&gone,r.files[at].id)}
-                file.path=r.files[at].path
-                r.files[at]=file
+                if !registry_file_replace(r,at,file) {exhausted=true}
             } else {
                 if registry_file_add(r,file,path)!=.None {exhausted=true;continue}
                 r.by_path[r.files[len(r.files)-1].path]=u32(len(r.files)-1)
@@ -795,7 +811,7 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
             if r.files[at].state==.Asset {append(&gone,r.files[at].id)}
             // A gap the index closes; the path is out of the lookup until then.
             delete_key(&r.by_path,path)
-            delete(r.files[at].path,r.allocator)
+            registry_file_free(r.files[at],r.allocator)
             r.files[at]={}
             r.stats.files-=1
             continue
@@ -811,8 +827,7 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
         r.stats.opened+=1
         if known {
             if r.files[at].state==.Asset {append(&gone,r.files[at].id)}
-            file.path=r.files[at].path
-            r.files[at]=file
+            if !registry_file_replace(r,at,file) {exhausted=true}
         } else {
             if registry_file_add(r,file,path)!=.None {exhausted=true;continue}
             r.by_path[r.files[len(r.files)-1].path]=u32(len(r.files)-1)
@@ -871,6 +886,23 @@ registry_index :: proc(r:^Registry) -> (error:Error) {
         if first,taken:=r.by_id[file.id];taken {append(&r.duplicates,Registry_Duplicate{file.id,first,u32(at)})}
         else {r.by_id[file.id]=u32(at)}
     }
+    for &file in r.files {
+        if file.ui_paths=="" {continue}
+        first:=len(r.dependencies)
+        reader:=serial.reader_init(transmute([]u8)file.ui_paths)
+        for !reader.failed && serial.reader_remaining(&reader)>0 {
+            kinds,path:=serial.read_string(&reader),serial.read_string(&reader)
+            if reader.failed {return .Corrupt}
+            id,problem:=registry_resolve(r,path,kinds)
+            if problem=="" && id!={} {
+                if _,err:=append(&r.dependencies,id);err!=nil {return .Out_Of_Memory}
+            }
+        }
+        used-=int(file.dependency_count)
+        file.first_dependency=u32(first)
+        file.dependency_count=u32(dependencies_unique(&r.dependencies,first))
+        used+=int(file.dependency_count)
+    }
     // Packing them only gives memory back: without memory for it they stay as they are.
     if len(r.dependencies)>2*used+64 {
         if packed,no_packed:=make([dynamic]base.Asset_Id,0,used,r.allocator);no_packed==nil {
@@ -927,8 +959,8 @@ registry_guests_refuse :: proc(r:^Registry) {
             if file.id in taken {
                 listed:=false
                 for path in r.refused {listed||=path==file.path}
-                if listed {delete(file.path,r.allocator)}
-                else {append(&r.refused,file.path)}
+                if listed {registry_file_free(file,r.allocator)}
+                else {delete(file.ui_paths,r.allocator);append(&r.refused,file.path)}
                 continue
             }
             taken[file.id]={}
@@ -967,6 +999,10 @@ registry_save :: proc(r:^Registry,path:string) -> bool {
         serial.write_u16(&w,file.kind_version)
         serial.write_u32(&w,transmute(u32)file.flags)
         serial.write_u64(&w,file.content_hash)
+        if file.kind==KIND_UI {
+            serial.write_u8(&w,u8(file.ui_source))
+            serial.write_string(&w,file.ui_paths)
+        }
         serial.write_varint(&w,u64(file.dependency_count))
         serial.write_bytes(&w,mem.slice_to_bytes(registry_dependencies(r,&file)))
     }
@@ -987,7 +1023,7 @@ registry_cache_write :: proc(r:^Registry) {
 // registry is then empty.
 registry_load :: proc(r:^Registry,path:string) -> Error {
     r.revision+=1
-    for file in r.files {delete(file.path,r.allocator)}
+    for file in r.files {registry_file_free(file,r.allocator)}
     clear(&r.files);clear(&r.dependencies)
     r.stats={}
     for folder in r.folders {delete(folder,r.allocator)}
@@ -1031,6 +1067,10 @@ registry_cache_read :: proc(path:string,files:^[dynamic]Registry_File,dependenci
             file.kind_version=serial.read_u16(&r)
             file.flags=transmute(Header_Flags)serial.read_u32(&r)
             file.content_hash=serial.read_u64(&r)
+            if file.kind==KIND_UI {
+                file.ui_source=serial.read_u8(&r)!=0
+                file.ui_paths=serial.read_string(&r)
+            }
             needed:=serial.read_count(&r,size_of(base.Asset_Id))
             bytes:=serial.read_bytes(&r,needed*size_of(base.Asset_Id))
             if r.failed {ok=false;break}
@@ -1040,16 +1080,39 @@ registry_cache_read :: proc(path:string,files:^[dynamic]Registry_File,dependenci
         }
         no_path:runtime.Allocator_Error
         if file.path,no_path=strings.clone(path_text,allocator);no_path!=nil {ok,exhausted=false,true;break}
+        if file.ui_paths,no_path=strings.clone(file.ui_paths,allocator);no_path!=nil {
+            registry_file_free(file,allocator)
+            ok,exhausted=false,true
+            break
+        }
         if _,no_room:=append(files,file);no_room!=nil {
-            delete(file.path,allocator)
+            registry_file_free(file,allocator)
             ok,exhausted=false,true
             break
         }
     }
     if !ok || r.failed || serial.reader_remaining(&r)!=0 {
-        for file in files {delete(file.path,allocator)}
+        for file in files {registry_file_free(file,allocator)}
         clear(files);clear(dependencies)
         return .Out_Of_Memory if exhausted else .Corrupt
     }
     return .None
+}
+
+
+@(private)
+registry_file_free :: proc(file:Registry_File,allocator:runtime.Allocator) {
+    delete(file.path,allocator)
+    delete(file.ui_paths,allocator)
+}
+
+@(private)
+registry_file_replace :: proc(r:^Registry,at:u32,file:Registry_File) -> bool {
+    file:=file
+    paths,err:=strings.clone(file.ui_paths,r.allocator)
+    if err!=nil {return false}
+    delete(r.files[at].ui_paths,r.allocator)
+    file.path,file.ui_paths=r.files[at].path,paths
+    r.files[at]=file
+    return true
 }

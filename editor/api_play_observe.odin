@@ -3,7 +3,7 @@ package editor
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
-import "mirai:asset"
+import "mirai:host/uitree"
 import mixer "mirai:audio"
 import "mirai:core"
 import "mirai:editor/api"
@@ -464,12 +464,7 @@ play_ui_names :: proc(v:^Play_Ui_View,id:base.Asset_Id,tree:^ui.Widget_Tree) -> 
 play_ui_names_read :: proc(s:^Session,id:base.Asset_Id,tree:^ui.Widget_Tree,allocator:runtime.Allocator) -> []string {
     a:=s.app.assets
     if a==nil {return nil}
-    file:asset.Asset
-    if host.assets_file(a,id,asset.KIND_UI,&file)!=.None {return nil}
-    defer asset.asset_close(&file)
-    records,error:=host.ui_tree_view(&file,&a.types)
-    if error!=.None {return nil}
-    imports,imported:=host.ui_tree_imports(a,records,nil,allocator)
+    records,imports,imported:=uitree.read(&a.registry,&a.types,id,allocator=allocator)
     if !imported {return nil}
     return play_ui_names_of(records,imports,tree,allocator)
 }
@@ -480,7 +475,7 @@ play_ui_names_read :: proc(s:^Session,id:base.Asset_Id,tree:^ui.Widget_Tree,allo
 play_ui_names_of :: proc(records:ui.Tree_Data,imports:[]ui.Tree_Data,tree:^ui.Widget_Tree,allocator:runtime.Allocator) -> []string {
     data,linked:=ui.tree_link(records,imports,allocator)
     if !linked {return nil}
-    nodes,expanded:=ui.tree_expand(data,allocator)
+    nodes,_,expanded:=ui.tree_expand(data,allocator)
     if !expanded || len(nodes)!=tree.node_count {return nil}
     names:=make([]string,len(nodes),allocator)
     for &node,row in nodes {

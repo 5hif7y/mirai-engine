@@ -39,20 +39,19 @@ params_changes :: proc(before,after:[]ui.Tree_Param) -> []Param_Change {
 // .ui of the project and, past a parameter of a widget that goes to the use,
 // the uses of that one. write puts the records of each file that changes, and
 // says whether it could; changed counts them.
-widget_params_follow :: proc(a:Assets,id:base.Asset_Id,changes:[]Param_Change,write:proc(user:rawptr,id:base.Asset_Id,records:^Records) -> bool,user:rawptr,depth:=0) -> (changed:int) {
+widget_params_follow :: proc(a:Assets,id:base.Asset_Id,changes:[]Param_Change,write:proc(user:rawptr,id:base.Asset_Id,records:^ui.Records) -> bool,user:rawptr,depth:=0) -> (changed:int) {
     if len(changes)==0 || depth>=ui.TREE_DEPTH {return}
     ids:=make([dynamic]base.Asset_Id,context.temp_allocator)
-    for &file in a.registry.files {
-        if file.kind==asset.KIND_UI && file.id!={} && file.id!=id {append(&ids,file.id)}
+    // JSON names the parameter directly. Only baked overrides store the target row.
+    for at in asset.registry_dependents(a.registry,id) {
+        file:=&a.registry.files[at]
+        if file.kind==asset.KIND_UI && !file.ui_source && file.id!=id {append(&ids,file.id)}
     }
-    for file_id in ids {
-        file:=struct{id:base.Asset_Id}{file_id}
-        records:Records
-        if !records_read(a,file.id,&records,context.temp_allocator) {continue}
+    for followed in ids {
+        records:ui.Records
+        if !records_read(a,followed,&records,context.temp_allocator) {continue}
         derived:=records_params_follow(a,&records,id,changes)
         if !derived.changed {continue}
-        // A write may move the files of the registry: the next one is found again.
-        followed:=file.id
         if !write(user,followed,&records) {continue}
         changed+=1+widget_params_follow(a,followed,derived.through[:],write,user,depth+1)
     }
@@ -66,14 +65,16 @@ Param_Follow :: struct {
 }
 
 // Moves what the uses of widget in records give; gone, it is taken away.
-records_params_follow :: proc(a:Assets,records:^Records,widget:base.Asset_Id,changes:[]Param_Change) -> (follow:Param_Follow) {
+records_params_follow :: proc(a:Assets,records:^ui.Records,widget:base.Asset_Id,changes:[]Param_Change) -> (follow:Param_Follow) {
     follow.through=make([dynamic]Param_Change,context.temp_allocator)
     lib,lib_ok:=doc_lib_read(a,widget,context.temp_allocator)
     if !lib_ok {return}
-    node_at :: proc(lib:^Doc_Lib,path:string) -> (node:ui.Tree_Node,source:^Records) {
-        source=new(Records,context.temp_allocator)
-        records_load(source,lib.linked,context.temp_allocator)
-        expanded,ok:=ui.tree_expand(lib.linked,context.temp_allocator)
+    node_at :: proc(lib:^ui.Doc_Lib,path:string) -> (node:ui.Tree_Node,source:^ui.Records) {
+        source=new(ui.Records,context.temp_allocator)
+        expanded,pool,ok:=ui.tree_expand(lib.linked,context.temp_allocator)
+        data:=lib.linked
+        data.text=pool[:]
+        ui.records_load(source,data,context.temp_allocator)
         if ok {for &e in expanded {if serial.text_field(e.name[:])==path {return e,source}}}
         return {},source
     }
@@ -114,21 +115,21 @@ records_params_follow :: proc(a:Assets,records:^Records,widget:base.Asset_Id,cha
 
 // Takes away of the use at row the value a parameter gave, unless another
 // parameter of the widget goes to the same part of the same node.
-records_param_clear :: proc(r:^Records,row:int,p:^ui.Tree_Param,all:[]ui.Tree_Param) {
-    group:=doc_param_group(p.field)
+records_param_clear :: proc(r:^ui.Records,row:int,p:^ui.Tree_Param,all:[]ui.Tree_Param) {
+    group:=ui.doc_param_group(p.field)
     keep:=false
-    for &other in all {if other.name!=p.name && other.node==p.node && doc_param_group(other.field)==group {keep=true}}
+    for &other in all {if other.name!=p.name && other.node==p.node && ui.doc_param_group(other.field)==group {keep=true}}
     node:=serial.text_field(p.node[:])
     if node=="" {
         if !keep {r.nodes[row].component_fields-={group}}
-        if slot:=doc_param_slot(&r.nodes[row],p.field);slot!=nil {ui.tree_text_set(slot,"")}
+        if slot:=ui.doc_param_slot(&r.nodes[row],p.field);slot!=nil {slot^={}}
         return
     }
     for i:=len(r.overrides)-1;i>=0;i-=1 {
         o:=&r.overrides[i]
         if int(o.instance)!=row || serial.text_field(o.node[:])!=node || group not_in o.fields {continue}
         if keep {
-            if slot:=doc_param_slot(&o.values,p.field);slot!=nil {ui.tree_text_set(slot,"")}
+            if slot:=ui.doc_param_slot(&o.values,p.field);slot!=nil {slot^={}}
         } else {
             o.fields-={group}
             if o.fields=={} {ordered_remove(&r.overrides,i)}

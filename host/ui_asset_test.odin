@@ -3,6 +3,7 @@ package host
 import "core:mem"
 import "core:testing"
 import "mirai:asset"
+import "mirai:host/uitree"
 import anim "mirai:std/anim"
 import "mirai:std/base"
 import "mirai:ui"
@@ -104,15 +105,15 @@ a_ui_written_to_its_file_reads_back_the_same_records_and_tree :: proc(t:^testing
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     r:Roundtrip_Records
     data:=roundtrip_records(&r)
-    bytes,error:=ui_tree_bytes(&types,ROUNDTRIP_ID,data,{},context.temp_allocator)
+    bytes,error:=uitree.encode(&types,ROUNDTRIP_ID,data,{},context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None) {return}
     file:asset.Asset
     if !testing.expect_value(t,asset.asset_take(&file,bytes,context.temp_allocator),asset.Error.None) {return}
     defer asset.asset_close(&file)
     testing.expect_value(t,file.blob.header.id,ROUNDTRIP_ID)
     testing.expect_value(t,file.blob.header.kind,asset.KIND_UI)
-    testing.expect(t,asset.ui_check(&file,&types),"What ui_tree_document writes passes the check of mirai asset verify")
-    read,read_error:=ui_tree_view(&file,&types)
+    testing.expect(t,asset.ui_check(&file,&types),"What uitree.document writes passes the check of mirai asset verify")
+    read,read_error:=uitree.view(&file,&types)
     if !testing.expect_value(t,read_error,asset.Error.None) {return}
     same_data(t,data,read)
 
@@ -131,7 +132,7 @@ a_ui_written_to_its_file_reads_back_the_same_records_and_tree :: proc(t:^testing
     testing.expect_value(t,b.images[0].mode,ui.Image_Mode.Luminance)
 
     // What it writes again is the same file.
-    again,again_error:=ui_tree_bytes(&types,ROUNDTRIP_ID,read,{},context.temp_allocator)
+    again,again_error:=uitree.encode(&types,ROUNDTRIP_ID,read,{},context.temp_allocator)
     testing.expect_value(t,again_error,asset.Error.None)
     testing.expect(t,same_rows(bytes,again),"Writing what was read gives the same bytes")
 }
@@ -157,7 +158,7 @@ raw_ui :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,file:^asset.Ass
     return testing.expect_value(t,error,asset.Error.None) && testing.expect_value(t,asset.asset_take(file,bytes,context.temp_allocator),asset.Error.None)
 }
 
-// ui_check, ui.tree_load and ui_tree_document agree on records: the check
+// ui_check, ui.tree_load and uitree.document agree on records: the check
 // of mirai asset verify takes what the game loads and the editor writes.
 @(private="file")
 check_agrees :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,valid:bool,what:string,loc:=#caller_location) {
@@ -165,14 +166,14 @@ check_agrees :: proc(t:^testing.T,types:^asset.Types,data:ui.Tree_Data,valid:boo
     if !raw_ui(t,types,data,&file) {return}
     defer asset.asset_close(&file)
     testing.expect_value(t,asset.ui_check(&file,types),valid,loc=loc)
-    read,error:=ui_tree_view(&file,types)
+    read,error:=uitree.view(&file,types)
     testing.expect_value(t,error,asset.Error.None,loc=loc)
     tree:ui.Widget_Tree
     loaded:=roundtrip_load(&tree,read)
     if loaded {ui.tree_destroy(&tree)}
     testing.expectf(t,loaded==valid,"ui.tree_load and ui_check disagree on %s",what,loc=loc)
     doc:asset.Document
-    written:=ui_tree_document(&doc,types,ROUNDTRIP_ID,read,{},context.temp_allocator)
+    written:=uitree.document(&doc,types,ROUNDTRIP_ID,read,{},context.temp_allocator)
     if written==.None {asset.document_destroy(&doc)}
     testing.expect_value(t,written,asset.Error.None if valid else asset.Error.Invalid,loc=loc)
 }

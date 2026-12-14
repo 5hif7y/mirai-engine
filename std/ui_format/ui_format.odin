@@ -135,3 +135,30 @@ node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
     }
     return allowed
 }
+
+Tree_String :: struct {offset,length:u32}
+Tree_Text_Field :: struct {name,path:Tree_String}
+
+// The same traversal checks, relocates and compacts nodes and override values.
+node_strings :: proc "contextless" (n:^$T) -> [34]^Tree_String {
+    f:=&n.fields
+    return {&n.text,&n.choice_name,&n.initial,&n.navigate,&n.tag,&n.accepts,&n.ghost,&n.draw,
+        &n.variant,&n.data,&n.bind_text,&n.bind_format,&n.bind_value,&n.bind_visible,
+        &n.bind_selected,&n.bind_disabled,&n.bind_items,&n.bind_key,&n.bind_image,&n.bind_tint,
+        &n.bind_variant,&n.action,&n.nav[0],&n.nav[1],&n.nav[2],&n.nav[3],
+        &f[0].name,&f[0].path,&f[1].name,&f[1].path,&f[2].name,&f[2].path,&f[3].name,&f[3].path}
+}
+
+node_strings_valid :: proc "contextless" (n:^$T,size:int) -> bool {
+    for s in node_strings(n) {if u64(s.offset)+u64(s.length)>u64(size) {return false}}
+    return true
+}
+
+node_bindings :: proc "contextless" (n:^$T) -> (present:Bindings) {
+    for field,binding in ([Binding]Tree_String{
+        .Text=n.bind_text,.Format=n.bind_format,.Value=n.bind_value,.Visible=n.bind_visible,
+        .Selected=n.bind_selected,.Disabled=n.bind_disabled,.Items=n.bind_items,.Key=n.bind_key,
+        .Image=n.bind_image,.Tint=n.bind_tint,.Variant=n.bind_variant,
+    }) {if field.length!=0 {present+={binding}}}
+    return
+}

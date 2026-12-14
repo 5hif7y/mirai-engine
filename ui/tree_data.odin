@@ -31,7 +31,8 @@ FONT_CAPACITY :: uf.FONT_CAPACITY
 FONT_TREE :: uf.FONT_TREE
 
 // A text of the records: bytes of Tree_Data.text, UTF-8.
-Tree_String :: struct {offset,length:u32}
+Tree_String :: uf.Tree_String
+tree_string_refs :: uf.node_strings
 
 Tree_Node :: struct {
     kind:Node_Kind,
@@ -46,50 +47,47 @@ Tree_Node :: struct {
     block:bool,
     layer:Layer_Style,
     selected,disabled:bool,
-    variant:[TREE_NAME_CAPACITY]u8 `mirai:"text"`,
+    variant:Tree_String,
     component:u16, // component row plus one; Component nodes only
     component_fields:Node_Fields,
-    data:[TREE_PATH_CAPACITY]u8 `mirai:"text"`, // Component: the path the paths of its widget that start with @ start at
+    data:Tree_String, // Component: the path the paths of its widget that start with @ start at
     style:u16, // row of styles
     image:u16, // row of images plus one; 0: none
     anims:u16, // row of anim_sets plus one; 0: none
     // Paths of the data of the game (tree_bind): what the node shows and does by them.
-    bind_text:[TREE_PATH_CAPACITY]u8 `mirai:"text"`,
-    bind_format:[TREE_PATH_CAPACITY]u8 `mirai:"text"`, // interpolation template with inline paths: "{Player.hp:0}/{Player.max:0}" or "{:0}%" with bind_text
-    bind_value:[TREE_PATH_CAPACITY]u8 `mirai:"text"`,
-    bind_visible:[TREE_PATH_CAPACITY]u8 `mirai:"text"`,
-    bind_selected,bind_disabled:[TREE_PATH_CAPACITY]u8 `mirai:"text"`,
-    bind_items:[TREE_PATH_CAPACITY]u8 `mirai:"text"`, // a List: an array of structs or of entities, whose elements the node it holds binds
-    bind_key:[TREE_PATH_CAPACITY]u8 `mirai:"text"`,   // a List: the field of its element that tells its items apart; an entity tells itself apart
-    bind_image:[TREE_PATH_CAPACITY]u8 `mirai:"text"`, // an Image: a texture, as an asset id
-    bind_tint:[TREE_PATH_CAPACITY]u8 `mirai:"text"`,  // a color in place of its fill, linear RGBA in floats or display RGBA in bytes
-    bind_variant:[TREE_PATH_CAPACITY]u8 `mirai:"text"`, // a text or an enum: the name of the variant
+    bind_text:Tree_String,
+    bind_format:Tree_String, // interpolation template with inline paths: "{Player.hp:0}/{Player.max:0}" or "{:0}%" with bind_text
+    bind_value:Tree_String,
+    bind_visible:Tree_String,
+    bind_selected,bind_disabled:Tree_String,
+    bind_items:Tree_String, // a List: an array of structs or of entities, whose elements the node it holds binds
+    bind_key:Tree_String,   // a List: the field of its element that tells its items apart; an entity tells itself apart
+    bind_image:Tree_String, // an Image: a texture, as an asset id
+    bind_tint:Tree_String,  // a color in place of its fill, linear RGBA in floats or display RGBA in bytes
+    bind_variant:Tree_String, // a text or an enum: the name of the variant
     index:u16,  // what a Switcher builds when it binds no value
     count:u16,  // how many times a List builds its node when it binds no array
     choice:u16, // what a Radio writes, and a Button that binds a value when it is clicked
-    choice_name:[TREE_NAME_CAPACITY]u8 `mirai:"text"`,
+    choice_name:Tree_String,
     choice_bool:bool,
-    initial,navigate:[TREE_NAME_CAPACITY]u8 `mirai:"text"`,
+    initial,navigate:Tree_String,
     back:bool,
     limit:u16,  // bytes a Field takes; 0: as many as its value holds
     delay:f32,  // seconds a Tooltip waits; 0: TOOLTIP_DELAY
-    tag,accepts:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // what a Draggable carries; what a Drop takes, empty for anything
-    ghost:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // the node built under the pointer while it is dragged; empty: a copy of it
+    tag,accepts:Tree_String, // what a Draggable carries; what a Drop takes, empty for anything
+    ghost:Tree_String, // the node built under the pointer while it is dragged; empty: a copy of it
     particle:base.Asset_Id, // the .particle a Particles plays
-    draw:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // a Draw: the name a procedure of the game draws it by, @(draw="name")
+    draw:Tree_String, // a Draw: the name a procedure of the game draws it by, @(draw="name")
     flags:Node_Flags,
-    action:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // the input action a Button takes or a Prompt shows
+    action:Tree_String, // the input action a Button takes or a Prompt shows
     hold:f32,
     range:[3]f32,
-    nav:[4][TREE_NAME_CAPACITY]u8 `mirai:"text"`, // up, right, down, left
+    nav:[4]Tree_String, // up, right, down, left
     order:i16,
 }
 // A name in braces of the text of a node, "{coins}" or "{time:mm:ss}", and
 // the path of the game it shows: the text names it the same in every language.
-Tree_Text_Field :: struct {
-    name:[TREE_FIELD_NAME_CAPACITY]u8 `mirai:"text"`,
-    path:[TREE_PATH_CAPACITY]u8 `mirai:"text"`,
-}
+Tree_Text_Field :: uf.Tree_Text_Field
 TREE_FIELD_NAME_CAPACITY :: 32
 
 // The nodes a named style is for: a node is offered the styles of its family.
@@ -190,7 +188,8 @@ tree_string :: proc "contextless" (text:[]u8,s:Tree_String) -> string {
 tree_string_add :: proc(text:^[dynamic]u8,s:string) -> Tree_String {
     if s=="" {return {}}
     at:=len(text)
-    append(text,s)
+    if len(s)>int(max(u32))-at {return {max(u32),1}}
+    if _,err:=append(text,s);err!=nil {return {max(u32),1}}
     return {u32(at),u32(len(s))}
 }
 
@@ -274,30 +273,17 @@ Tree_Problem :: struct {
 }
 
 // The set of non-empty bindings on a node record.
-tree_node_bindings :: proc "contextless" (n:^Tree_Node) -> (present:Bindings) {
-    if n.bind_text[0]!=0     {present+={.Text}}
-    if n.bind_format[0]!=0   {present+={.Format}}
-    if n.bind_value[0]!=0    {present+={.Value}}
-    if n.bind_visible[0]!=0  {present+={.Visible}}
-    if n.bind_selected[0]!=0 {present+={.Selected}}
-    if n.bind_disabled[0]!=0 {present+={.Disabled}}
-    if n.bind_items[0]!=0    {present+={.Items}}
-    if n.bind_key[0]!=0      {present+={.Key}}
-    if n.bind_image[0]!=0    {present+={.Image}}
-    if n.bind_tint[0]!=0     {present+={.Tint}}
-    if n.bind_variant[0]!=0  {present+={.Variant}}
-    return
-}
+tree_node_bindings :: uf.node_bindings
 
 // Single shared structural validator for .ui records, called by tree_load,
-// host.ui_tree_document/save, and mirai ui write/check: enforces unique
+// uitree.document/save, and mirai ui write/check: enforces unique
 // non-empty node names and binding compatibility per Node_Kind.
-tree_validate :: proc(nodes:[]Tree_Node) -> (problem:Tree_Problem,ok:bool) {
+tree_validate :: proc(nodes:[]Tree_Node,text:[]u8) -> (problem:Tree_Problem,ok:bool) {
     for &n,i in nodes {
-        if !navigation_valid(nodes,i) {return {kind=.Invalid_Navigation,node=i},false}
-        if n.choice_name[0]!=0 || n.choice_bool || n.choice!=0 {
-            if n.kind!=.Component && (n.kind!=.Button && n.kind!=.Radio || n.bind_value[0]==0) ||
-               n.choice_name[0]!=0 && (n.choice_bool || n.choice!=0) || n.choice_bool && n.choice>1 {
+        if !navigation_valid(nodes,i,text) {return {kind=.Invalid_Navigation,node=i},false}
+        if n.choice_name.length!=0 || n.choice_bool || n.choice!=0 {
+            if n.kind!=.Component && (n.kind!=.Button && n.kind!=.Radio || n.bind_value.length==0) ||
+               n.choice_name.length!=0 && (n.choice_bool || n.choice!=0) || n.choice_bool && n.choice>1 {
                 return {kind=.Invalid_Choice,node=i},false
             }
         }
@@ -322,7 +308,7 @@ tree_validate :: proc(nodes:[]Tree_Node) -> (problem:Tree_Problem,ok:bool) {
 }
 
 // Human-readable explanation of a Tree_Problem for CLI, editor and tests.
-tree_problem_text :: proc(nodes:[]Tree_Node,p:Tree_Problem) -> string {
+tree_problem_text :: proc(nodes:[]Tree_Node,text:[]u8,p:Tree_Problem) -> string {
     if p.kind==.None || p.node<0 || p.node>=len(nodes) {return ""}
     n:=&nodes[p.node]
     name:=serial.text_field(n.name[:])
@@ -338,9 +324,9 @@ tree_problem_text :: proc(nodes:[]Tree_Node,p:Tree_Problem) -> string {
     case .Duplicate_Name:
         return fmt.tprintf("node %s is declared twice (rows #%d and #%d); node names must be unique in a file",label,p.other,p.node)
     case .Invalid_Navigation:
-        if n.initial[0]!=0 {return fmt.tprintf("node %s: initial '%s' must name a direct child of a Switcher without bind_value",label,serial.text_field(n.initial[:]))}
+        if n.initial.length!=0 {return fmt.tprintf("node %s: initial '%s' must name a direct child of a Switcher without bind_value",label,tree_string(text,n.initial))}
         if n.back {return fmt.tprintf("node %s: back requires a Button in a local Switcher without navigate or bind_value",label)}
-        return fmt.tprintf("node %s: navigate '%s' must name a page in the nearest local Switcher and cannot combine with bind_value",label,serial.text_field(n.navigate[:]))
+        return fmt.tprintf("node %s: navigate '%s' must name a page in the nearest local Switcher and cannot combine with bind_value",label,tree_string(text,n.navigate))
     case .Invalid_Choice:
         return fmt.tprintf("node %s: choice needs a Button or Radio with bind_value and one compatible value",label)
     case .Invalid_Progress_Range:
@@ -378,23 +364,20 @@ tree_load :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources,allo
     // An info is that of a style, of this tree: what files lend is linked by then.
     if len(data.style_infos)>len(data.styles) {return false}
     for info in data.style_infos {if info.from!=0 {return false}}
-    if _,valid:=tree_validate(data.nodes);!valid {return false}
-    expanded,ok:=tree_expand(data,allocator)
+    if _,valid:=tree_validate(data.nodes,data.text);!valid {return false}
+    expanded,text,ok:=tree_expand(data,allocator)
     if !ok {return false}
     defer delete(expanded,allocator)
-    if _,valid:=tree_validate(expanded);!valid {return false}
+    defer delete(text)
+    data.text=text[:]
+    if _,valid:=tree_validate(expanded,data.text);!valid {return false}
     tree_nodes_take_styles(expanded,data.style_infos)
     data.nodes=expanded
     strings:=0
     for &node in data.nodes {
-        fields:=tree_node_texts(&node)
-        for field in fields {if len(serial.text_field(field))>=len(field) {return false}}
-        if u64(node.text.offset)+u64(node.text.length)>u64(len(data.text)) || int(max(node.layout.tracks,node.layout.row_tracks))>len(data.grid_tracks) {return false}
-        strings+=int(node.text.length)
-        // The text and the names it binds: tree_node keeps them in strings.
-        for field in ([10][]u8{node.bind_text[:],node.bind_format[:],node.bind_value[:],node.bind_visible[:],node.bind_selected[:],node.bind_disabled[:],node.bind_items[:],node.bind_key[:],node.bind_image[:],node.bind_tint[:]}) {strings+=len(serial.text_field(field))}
-        strings+=len(serial.text_field(node.choice_name[:]))+len(serial.text_field(node.bind_variant[:]))+len(serial.text_field(node.action[:]))
-        for &f in node.fields {strings+=len(serial.text_field(f.path[:]))}
+        if int(max(node.layout.tracks,node.layout.row_tracks))>len(data.grid_tracks) {return false}
+        desc:=tree_node_desc(&node,data.text)
+        strings+=tree_node_strings(&desc)
     }
     groups:=0
     for a in data.anims {if a.kind!=.Clip {groups+=1}}
@@ -484,17 +467,7 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
         if int(node.style)>=max(len(data.styles),1) || int(node.image)>len(data.images) || int(node.anims)>len(data.anim_sets) {return false}
         if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius,node.layer.backdrop_blur) {return false}
         if !tree_finite(node.hold,node.range[0],node.range[1],node.range[2],node.delay) || node.hold<0 || node.delay<0 {return false}
-        added:=tree_node(tree,node.parent,{
-            kind=node.kind,name=serial.text_field(node.name[:]),layout=node.layout,float=node.float,clip=node.clip,block=node.block,
-            style=node.style,image=node.image,anims=node.anims,text=tree_string(data.text,node.text),fields=tree_text_fields(&node),layer=node.layer,variant=serial.text_field(node.variant[:]),selected=node.selected,disabled=node.disabled,
-            bind_text=serial.text_field(node.bind_text[:]),bind_format=serial.text_field(node.bind_format[:]),bind_value=serial.text_field(node.bind_value[:]),bind_visible=serial.text_field(node.bind_visible[:]),bind_selected=serial.text_field(node.bind_selected[:]),bind_disabled=serial.text_field(node.bind_disabled[:]),
-            bind_items=serial.text_field(node.bind_items[:]),bind_key=serial.text_field(node.bind_key[:]),bind_image=serial.text_field(node.bind_image[:]),bind_tint=serial.text_field(node.bind_tint[:]),bind_variant=serial.text_field(node.bind_variant[:]),
-            index=node.index,count=node.count,choice=node.choice,choice_name=serial.text_field(node.choice_name[:]),choice_bool=node.choice_bool,
-            initial=serial.text_field(node.initial[:]),navigate=serial.text_field(node.navigate[:]),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
-            tag=serial.text_field(node.tag[:]),accepts=serial.text_field(node.accepts[:]),ghost=serial.text_field(node.ghost[:]),draw=serial.text_field(node.draw[:]),
-            flags=node.flags,action=serial.text_field(node.action[:]),hold=node.hold,range=node.range,order=node.order,
-            nav={serial.text_field(node.nav[0][:]),serial.text_field(node.nav[1][:]),serial.text_field(node.nav[2][:]),serial.text_field(node.nav[3][:])},
-        })
+        added:=tree_node(tree,node.parent,tree_node_desc(&node,data.text))
         if int(added)!=i {return false}
     }
     for tracks in data.grid_tracks {
@@ -549,37 +522,51 @@ tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:T
         index=desc.index,count=desc.count,choice=desc.choice,choice_bool=desc.choice_bool,back=desc.back,limit=desc.limit,delay=desc.delay,particle=desc.particle,
         flags=desc.flags,hold=desc.hold,range=desc.range,order=desc.order}
     node.text=tree_string_add(text,desc.text)
-    tree_text_set(node.choice_name[:],desc.choice_name)
-    tree_text_set(node.initial[:],desc.initial)
-    tree_text_set(node.navigate[:],desc.navigate)
-    tree_text_set(node.tag[:],desc.tag);tree_text_set(node.accepts[:],desc.accepts);tree_text_set(node.ghost[:],desc.ghost);tree_text_set(node.draw[:],desc.draw)
-    for f,i in desc.fields {tree_text_set(node.fields[i].name[:],f.name);tree_text_set(node.fields[i].path[:],f.path)}
-    tree_text_set(node.data[:],desc.data);tree_text_set(node.bind_items[:],desc.bind_items);tree_text_set(node.bind_key[:],desc.bind_key);tree_text_set(node.bind_image[:],desc.bind_image);tree_text_set(node.bind_tint[:],desc.bind_tint);tree_text_set(node.bind_variant[:],desc.bind_variant)
-    tree_text_set(node.action[:],desc.action)
-    for side in 0..<4 {tree_text_set(node.nav[side][:],desc.nav[side])}
-    tree_text_set(node.name[:],desc.name);tree_text_set(node.variant[:],desc.variant)
-    tree_text_set(node.bind_text[:],desc.bind_text);tree_text_set(node.bind_format[:],desc.bind_format);tree_text_set(node.bind_value[:],desc.bind_value);tree_text_set(node.bind_visible[:],desc.bind_visible);tree_text_set(node.bind_selected[:],desc.bind_selected);tree_text_set(node.bind_disabled[:],desc.bind_disabled)
+    node.choice_name=tree_string_add(text,desc.choice_name)
+    node.initial=tree_string_add(text,desc.initial)
+    node.navigate=tree_string_add(text,desc.navigate)
+    node.tag=tree_string_add(text,desc.tag)
+    node.accepts=tree_string_add(text,desc.accepts)
+    node.ghost=tree_string_add(text,desc.ghost)
+    node.draw=tree_string_add(text,desc.draw)
+    for f,i in desc.fields {node.fields[i]={tree_string_add(text,f.name),tree_string_add(text,f.path)}}
+    node.data=tree_string_add(text,desc.data)
+    node.bind_items=tree_string_add(text,desc.bind_items)
+    node.bind_key=tree_string_add(text,desc.bind_key)
+    node.bind_image=tree_string_add(text,desc.bind_image)
+    node.bind_tint=tree_string_add(text,desc.bind_tint)
+    node.bind_variant=tree_string_add(text,desc.bind_variant)
+    node.action=tree_string_add(text,desc.action)
+    for side in 0..<4 {node.nav[side]=tree_string_add(text,desc.nav[side])}
+    tree_text_set(node.name[:],desc.name)
+    node.variant=tree_string_add(text,desc.variant)
+    node.bind_text=tree_string_add(text,desc.bind_text)
+    node.bind_format=tree_string_add(text,desc.bind_format)
+    node.bind_value=tree_string_add(text,desc.bind_value)
+    node.bind_visible=tree_string_add(text,desc.bind_visible)
+    node.bind_selected=tree_string_add(text,desc.bind_selected)
+    node.bind_disabled=tree_string_add(text,desc.bind_disabled)
     return
 }
 
 
-// The text fields of a record, each of which must end in a zero.
 @(private)
-tree_node_texts :: proc "contextless" (node:^Tree_Node) -> [34][]u8 {
-    f:=&node.fields
-    return {node.name[:],node.choice_name[:],node.initial[:],node.navigate[:],node.tag[:],node.accepts[:],node.ghost[:],node.draw[:],node.variant[:],node.data[:],node.bind_text[:],node.bind_format[:],node.bind_value[:],node.bind_visible[:],node.bind_selected[:],node.bind_disabled[:],
-        node.bind_items[:],node.bind_key[:],node.bind_image[:],node.bind_tint[:],node.bind_variant[:],node.action[:],node.nav[0][:],node.nav[1][:],node.nav[2][:],node.nav[3][:],
-        f[0].name[:],f[0].path[:],f[1].name[:],f[1].path[:],f[2].name[:],f[2].path[:],f[3].name[:],f[3].path[:]}
+tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
+    fields:[TREE_TEXT_FIELDS]Node_Field_Desc
+    for f,i in node.fields {fields[i]={tree_string(text,f.name),tree_string(text,f.path)}}
+    return {
+        kind=node.kind,name=serial.text_field(node.name[:]),layout=node.layout,float=node.float,clip=node.clip,block=node.block,
+        style=node.style,image=node.image,anims=node.anims,text=tree_string(text,node.text),fields=fields,layer=node.layer,variant=tree_string(text,node.variant),selected=node.selected,disabled=node.disabled,
+        bind_text=tree_string(text,node.bind_text),bind_format=tree_string(text,node.bind_format),bind_value=tree_string(text,node.bind_value),bind_visible=tree_string(text,node.bind_visible),bind_selected=tree_string(text,node.bind_selected),bind_disabled=tree_string(text,node.bind_disabled),
+        bind_items=tree_string(text,node.bind_items),bind_key=tree_string(text,node.bind_key),bind_image=tree_string(text,node.bind_image),bind_tint=tree_string(text,node.bind_tint),bind_variant=tree_string(text,node.bind_variant),
+        index=node.index,count=node.count,choice=node.choice,choice_name=tree_string(text,node.choice_name),choice_bool=node.choice_bool,
+        initial=tree_string(text,node.initial),navigate=tree_string(text,node.navigate),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
+        tag=tree_string(text,node.tag),accepts=tree_string(text,node.accepts),ghost=tree_string(text,node.ghost),draw=tree_string(text,node.draw),
+        flags=node.flags,action=tree_string(text,node.action),hold=node.hold,range=node.range,order=node.order,
+        nav={tree_string(text,node.nav[0]),tree_string(text,node.nav[1]),tree_string(text,node.nav[2]),tree_string(text,node.nav[3])},
+    }
 }
 
-// The fields of the text of a record, as tree_node takes them.
-@(private)
-tree_text_fields :: proc(node:^Tree_Node) -> (fields:[TREE_TEXT_FIELDS]Node_Field_Desc) {
-    for &f,i in node.fields {fields[i]={serial.text_field(f.name[:]),serial.text_field(f.path[:])}}
-    return
-}
-
-// Its numbers finite, its cursor a shape and its gradient a known mode.
 @(private)
 tree_style_valid :: proc "contextless" (s:Node_Style) -> bool {
     return s.cursor<=max(Cursor) && s.gradient<=max(Fill_Gradient) && tree_finite(s.radius[0],s.radius[1],s.radius[2],s.radius[3],s.transition,s.layout_transition,s.stroke_width,s.shadow_blur,s.shadow_offset.x,s.shadow_offset.y,s.text.size,s.text.line_height,s.text.outline,s.text.shadow.x,s.text.shadow.y,s.text.letter_spacing,s.move.x,s.move.y,s.scale,s.rotate,s.skew,s.arc.x,s.arc.y,s.gradient_angle,s.stops[0],s.stops[1],s.stops[2],s.stops[3],

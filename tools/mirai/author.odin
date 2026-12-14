@@ -19,7 +19,7 @@ RECORDS_USAGE :: "records create <table> [<document>] | read <table> [--out <fil
 // and the assets they write are engine code, and the tool builds without it.
 // The engine is built first unless it is current, as mirai import does; what
 // that build says goes to stderr. The project is not built: a command that
-// reads the types of its game (all but ui read and texts) refuses, with what builds it,
+// reads the types of its game (including ui check and ui paths) refuses, with what builds it,
 // a project that was never built or whose code changed since. The project is the one of --project, or the
 // one the current folder is in, and its packages are read from the store of
 // --store (the machine's without it); the program runs in the current folder, so
@@ -62,7 +62,7 @@ author_project_take :: proc(args:[]string) -> (folder:string,rest:[]string,ok:bo
 }
 
 // Only commands that inspect game types require a current project library.
-author_needs_library :: proc(kind:string,rest:[]string) -> bool {return kind!="asset" && kind!="texts" && !(kind=="ui" && (rest[0]=="read" || rest[0]=="describe"))}
+author_needs_library :: proc(kind:string,rest:[]string) -> bool {return kind!="asset" && kind!="texts" && (kind!="ui" || rest[0]=="check" || rest[0]=="paths")}
 
 // What keeps a command from reading the types of the game from the library of
 // the editor of the project, with the command that builds it; "" when the

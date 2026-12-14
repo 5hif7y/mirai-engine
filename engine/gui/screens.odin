@@ -3,13 +3,13 @@ package gui
 import "core:fmt"
 import "core:mem"
 import "core:strings"
-import masset "mirai:asset"
 import "mirai:core"
 import inp "mirai:engine/input"
 import render "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:host/uitree"
 import "mirai:ui"
 
 // An interface this frame builds.
@@ -362,11 +362,8 @@ asked_report :: proc(gui:^Gui,assets:^host.Assets,asked:^Asked_Name,slots:^Insta
         if slot==0 {continue}
         id:=gui.instances[slot-1].asset
         if title=="" {title=host.assets_name(assets,id,&screen)}
-        file:masset.Asset
-        if host.assets_file(assets,id,masset.KIND_UI,&file)!=.None {continue}
-        defer masset.asset_close(&file)
-        data,error:=host.ui_tree_view(&file,&assets.types)
-        if error!=.None {continue}
+        data,_,ok:=uitree.read(&assets.registry,&assets.types,id)
+        if !ok {continue}
         for &n in data.nodes {
             #partial switch n.kind {
             case .Button,.Checkbox,.Slider,.Number,.Field,.Selector,.Dropdown,.Radio,.Component:

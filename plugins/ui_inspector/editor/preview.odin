@@ -4,7 +4,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:mem"
-import "core:os"
 import "core:strings"
 import "mirai:asset"
 import "mirai:cook/author"
@@ -12,7 +11,6 @@ import "mirai:core"
 import "mirai:editor"
 import "mirai:engine/gui"
 import inp "mirai:engine/input"
-import "mirai:project"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -149,12 +147,12 @@ preview_node :: proc(n:^ui.Tree_Node,texts:[]u8,shown:^[dynamic]u8,sampled:bool,
         text=base.text(said,text,"") or_else text
         n.flags-={.Localized}
     }
-    if fmt_text:=serial.text_field(n.bind_format[:]);fmt_text!="" {
+    if fmt_text:=ui.tree_string(texts,n.bind_format);fmt_text!="" {
         n.text=ui.tree_string_add(shown,preview_text(fmt_text))
-    } else if field:=serial.text_field(n.bind_text[:]);field!="" {
+    } else if field:=ui.tree_string(texts,n.bind_text);field!="" {
         n.text=ui.tree_string_add(shown,strings.concatenate({"{{",preview_last(field),"}}"},context.temp_allocator))
     } else {n.text=ui.tree_string_add(shown,preview_text(text))}
-    if n.kind==.List && n.count==0 && serial.text_field(n.bind_items[:])!="" {n.count=3}
+    if n.kind==.List && n.count==0 && ui.tree_string(texts,n.bind_items)!="" {n.count=3}
     n.bind_text,n.bind_format,n.bind_value,n.bind_visible,n.bind_selected,n.bind_disabled={},{},{},{},{},{}
     n.bind_items,n.bind_key,n.bind_image,n.bind_tint,n.bind_variant={},{},{},{},{}
     for &f in n.fields {f.path={}}
@@ -385,7 +383,7 @@ preview_update :: proc(u:^Ui_Inspector,app:^host.App,allocator:runtime.Allocator
     preview_free(p)
     p.change,p.assets,p.info=u.change,a.revision,app.info
     p.center,p.drawn,p.scale,p.game=center,drawn,scale,game
-    data:=author.records_data(&u.records)
+    data:=ui.records_data(&u.records)
     imports,imported:=imports_cached(&u.imports,a,data,u.allocator)
     if !imported {return}
     preview_load(p,app,data,imports,allocator)
@@ -419,6 +417,7 @@ preview_build :: proc(p:^Preview,app:^host.App,linked:ui.Tree_Data,sampled:bool,
     overrides:=make([]ui.Tree_Override,len(linked.overrides),context.temp_allocator)
     copy(nodes,linked.nodes);copy(component_nodes,linked.component_nodes);copy(overrides,linked.overrides)
     shown:=make([dynamic]u8,context.temp_allocator)
+    append(&shown,..linked.text)
     said:=host.app_texts(app)
     for &n in nodes {preview_node(&n,linked.text,&shown,sampled,said)}
     for &n in component_nodes {preview_node(&n,linked.text,&shown,sampled,said)}
@@ -903,7 +902,7 @@ gesture_update :: proc(s:^editor.Session,u:^Ui_Inspector,node:int) {
 @(private)
 inline_begin :: proc(s:^editor.Session,u:^Ui_Inspector) {
     n:=selected_node(u)
-    if n==nil || n.kind!=.Text && n.kind!=.Button && n.kind!=.Rich_Text || serial.text_field(n.bind_text[:])!="" {return}
+    if n==nil || n.kind!=.Text && n.kind!=.Button && n.kind!=.Rich_Text || ui.records_text(&u.records,n.bind_text)!="" {return}
     source:=texts_languages(s,u)[0]
     shown:=serial.text_field(u.stage.language[:])
     if shown=="" {shown=source}

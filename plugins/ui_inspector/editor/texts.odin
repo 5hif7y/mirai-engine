@@ -1,7 +1,6 @@
 package ui_inspector_editor
 
 import "core:fmt"
-import "core:strings"
 import "mirai:cook/author"
 import "mirai:editor"
 import "mirai:engine/gui"
@@ -55,25 +54,25 @@ texts_languages :: proc(s:^editor.Session,u:^Ui_Inspector) -> []string {
 // The text of a node in a language: what its key says there, or its own in
 // the one texts are written in.
 @(private)
-node_text_in :: proc(s:^editor.Session,r:^author.Records,n:^ui.Tree_Node,language,source:string) -> string {
+node_text_in :: proc(s:^editor.Session,r:^ui.Records,n:^ui.Tree_Node,language,source:string) -> string {
     if .Localized in n.flags {
         texts:=editor.texts_open(s)
-        return author.texts_text(&texts,author.records_text(r,n.text),language)
+        return author.texts_text(&texts,ui.records_text(r,n.text),language)
     }
-    return author.records_text(r,n.text) if language==source else ""
+    return ui.records_text(r,n.text) if language==source else ""
 }
 
 // Sets the text of a node in a language: of a localized one, what its key
 // says there, for everything that shows the key, as a step of history of
 // its .strings; of another, its own. Whether the records of the .ui changed.
 @(private)
-node_text_set :: proc(s:^editor.Session,r:^author.Records,n:^ui.Tree_Node,language,text:string) -> (records_changed:bool) {
+node_text_set :: proc(s:^editor.Session,r:^ui.Records,n:^ui.Tree_Node,language,text:string) -> (records_changed:bool) {
     if .Localized not_in n.flags {
-        author.records_text_set(r,&n.text,text)
+        ui.records_text_set(r,&n.text,text)
         return true
     }
     texts:=editor.texts_open(s)
-    problem:=author.texts_set(&texts,author.records_text(r,n.text),language,text)
+    problem:=author.texts_set(&texts,ui.records_text(r,n.text),language,text)
     if problem=="" {problem=editor.texts_write(s,&texts,"Text")}
     if problem!="" {editor.notify(s,problem)}
     return false
@@ -82,17 +81,17 @@ node_text_set :: proc(s:^editor.Session,r:^author.Records,n:^ui.Tree_Node,langua
 // Makes a node localized, under the key its text makes (author.texts_key),
 // or takes it back to a text of its own: what its key says.
 @(private)
-node_localize :: proc(s:^editor.Session,r:^author.Records,n:^ui.Tree_Node,source:string,localized:bool) {
+node_localize :: proc(s:^editor.Session,r:^ui.Records,n:^ui.Tree_Node,source:string,localized:bool) {
     texts:=editor.texts_open(s)
-    text:=author.records_text(r,n.text)
+    text:=ui.records_text(r,n.text)
     if !localized {
-        if said:=author.texts_text(&texts,text,source);said!="" {author.records_text_set(r,&n.text,said)}
+        if said:=author.texts_text(&texts,text,source);said!="" {ui.records_text_set(r,&n.text,said)}
         n.flags-={.Localized}
         return
     }
     key:=author.texts_key(&texts,text)
     n.flags+={.Localized}
-    author.records_text_set(r,&n.text,key)
+    ui.records_text_set(r,&n.text,key)
     if text!="" {node_text_set(s,r,n,source,text)}
 }
 
@@ -128,7 +127,7 @@ texts_window :: proc(s:^editor.Session,u:^Ui_Inspector,n:^ui.Tree_Node) {
     revision:=s.app.assets.registry.revision
     if e.node!=u.selected || (e.change!=u.change || e.revision!=revision) && ctx.edit.id==0 {
         e.node,e.change,e.revision=u.selected,u.change,revision
-        e.key_length=copy(e.key[:len(e.key)-1],author.records_text(r,n.text) if .Localized in n.flags else "")
+        e.key_length=copy(e.key[:len(e.key)-1],ui.records_text(r,n.text) if .Localized in n.flags else "")
         for language,i in languages {
             e.lengths[i]=copy(e.values[i][:len(e.values[i])-1],node_text_in(s,r,n,language,source))
         }
@@ -155,7 +154,7 @@ texts_window :: proc(s:^editor.Session,u:^Ui_Inspector,n:^ui.Tree_Node) {
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=4,align_y=.Center}) {
                 kit.column_label(ctx,"Key")
                 if ui.text_field(ctx,ui.id(ctx,"texts_key"),e.key[:len(e.key)-1],&e.key_length,{width=ui.GROW}).committed && e.key_length>0 {
-                    author.records_text_set(r,&n.text,string(e.key[:e.key_length]))
+                    ui.records_text_set(r,&n.text,string(e.key[:e.key_length]))
                     changed(u,"Key")
                 }
             }

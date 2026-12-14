@@ -1,5 +1,7 @@
 package ui_inspector_editor
 
+import "mirai:ui"
+
 import "base:runtime"
 import "core:fmt"
 import "core:reflect"
@@ -43,7 +45,7 @@ every_result_of_the_ui_methods_registers_with_its_schema :: proc(t:^testing.T) {
 // document takes of a node.
 @(test)
 the_document_ui_write_describes_names_the_keys_the_reader_takes :: proc(t:^testing.T) {
-    keys:=author.DOCUMENT_NODE_KEYS
+    keys:=ui.DOCUMENT_NODE_KEYS
     field:=reflect.struct_field_by_name(Ui_Write_Params,"document")
     words:=strings.fields_proc(string(field.tag),proc(r:rune) -> bool {return !(r>='a' && r<='z' || r=='_')},context.temp_allocator)
     for key in keys {testing.expectf(t,slice.contains(words,key),"ui.write does not name the key %s of a node",key)}

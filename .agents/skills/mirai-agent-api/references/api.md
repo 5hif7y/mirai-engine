@@ -114,12 +114,13 @@ editor if code changed). Exit: 0 pass, 1 fail, 2 cannot run.
 
 - **Single writer**: `scene write` runs `scene_apply` (`cook/author/scene_document.odin`,
   `cook/author/scene_file.odin`, `engine/scene.capture`) for byte parity with the editor. Writes
-  are atomic, no-op when unchanged, assign path-derived ids to new assets, and propagate `.ui`
-  `params` to dependent widgets.
+  are atomic and keep existing ids. New assets get path-derived ids. JSON widget uses give
+  parameters by name, so moving the target leaves dependent sources unchanged.
 - `ui describe [Kind]` lists kinds or properties. `ui paths <asset> <node> <binding> [prefix]`
   queries game types. `ui read` accepts `--node N`. `ui patch <asset> <file>` edits named nodes.
-- **Checks & library**: requires a current editor library (except UI read/describe, stale exits 1
-  naming `mirai build editor`). `ui check` validates `@(draw)` procs (node names checked at
+- **Checks and library**. CLI UI read, describe, write and patch work without a current editor
+  library. Run `mirai build editor` before checking bindings or listing paths.
+  `ui check` validates binding paths and `@(draw)` procs (node names checked at
   runtime via `gui.names`). `scene check` verifies lossless round-trip (tracked assets verified by
   `the_documents_of_the_tracked_assets_write_back_the_files_they_were_read_from`).
 - **Scene doc**: `{"entities": [...]}` supports `preset`, `prefab` (`asset.scene_instantiate`,

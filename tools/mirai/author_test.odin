@@ -26,7 +26,7 @@ the_author_program_is_told_the_project_and_the_engine_it_works_with :: proc(t:^t
 a_command_that_reads_the_types_of_the_game_needs_its_library_current :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     testing.expect(t,!author_needs_library("ui",{"read","hud/hud.ui"}))
-    testing.expect(t,author_needs_library("ui",{"write","hud/hud.ui","hud.json"}) && author_needs_library("ui",{"check"}) && author_needs_library("scene",{"read","a.scene"}))
+    testing.expect(t,!author_needs_library("ui",{"write","hud/hud.ui","hud.json"}) && author_needs_library("ui",{"check"}) && author_needs_library("scene",{"read","a.scene"}))
     testing.expect_value(t,author_library_problem(.Current,"/p",true),"")
     for state in ([]build.Target_State{.Missing,.Stale}) {
         problem:=author_library_problem(state,"/p",true)

@@ -22,7 +22,6 @@ import "mirai:ui"
 // resolver the game runs. After every build the .ui of the project are
 // checked against the types of the game, and ui.check says what failed.
 
-
 PICK_DEPTH :: 3     // structs a list of paths goes into to find what a binding takes
 PICK_RESULTS :: 60  // paths a search or a source in use lists
 
@@ -62,7 +61,7 @@ ui_bindings_check :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App) {
     if files:=bind_files(u.problems[:]);files>0 && (files!=before || first) {
         names:=make([dynamic]string,context.temp_allocator)
         for &problem in u.problems {
-            if name:=editor.asset_name_of(a,problem.asset,"missing");!author.slice_has(names[:],name) {append(&names,name)}
+            if name:=editor.asset_name_of(a,problem.asset,"missing");!slice.contains(names[:],name) {append(&names,name)}
         }
         editor.notify(s,fmt.tprintf("%d interfaces bind paths the game does not have or do not load: %s",files,strings.join(names[:],", ",context.temp_allocator)))
     }
@@ -126,7 +125,7 @@ bind_check_changed :: proc(u:^Ui_Inspector,allocator:runtime.Allocator,a:^host.A
         file,found:=asset.registry_find(&a.registry,id)
         if !found || file.kind!=asset.KIND_UI {continue}
         entry:=Ui_Checked{id=id,stamp={file.size,file.time},first=len(u.checked_uses)}
-        records:author.Records
+        records:ui.Records
         if author.records_read(author.assets_of(a),id,&records,context.temp_allocator) {
             for &template in records.components {
                 if template.widget!={} {append(&u.checked_uses,template.widget)}
@@ -160,8 +159,8 @@ widget_scope :: proc(u:^Ui_Inspector,a:^host.Assets,info:^core.World_Info) -> au
 // which the caller builds when this returns true; bound, the path in place of
 // it. The icon after it chooses the path.
 @(private,deferred_in_out=bindable_end)
-bindable :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:="") -> (free:bool) {
-    path:=serial.text_field(field)
+bindable :: proc(p:^Pane,label:string,field:^ui.Tree_String,kind:ui.Bind_Kind,about:="") -> (free:bool) {
+    path:=ui.records_text(&p.u.records,field^)
     p.bind_open=false
     if !shown_either(p,label,path) {return false}
     p.bind_open=true
@@ -182,19 +181,19 @@ bindable :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:="") ->
         bind_pick_open(p,ctx,chip,kind)
     }
     if ui.button(ctx,ui.id(ctx,"unbind"),{icon=.Cross,icon_size=10,icon_color=ui.tone(ctx,"text_muted"),tip="Unbind",variant="ghost",width=editor.REVERT_SIDE,height=editor.REVERT_SIDE}).clicked {
-        if n:=selected_node(p.u);n!=nil {author.node_unbind(n,field)} else {for &b in field {b=0}}
+        if n:=selected_node(p.u);n!=nil {author.node_unbind(n,field)} else {field^={}}
         changed(p.u,"Unbind")
     }
     ui.box_end(ctx,{})
     return false
 }
 @(private)
-bindable_end :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:string,free:bool) {
+bindable_end :: proc(p:^Pane,label:string,field:^ui.Tree_String,kind:ui.Bind_Kind,about:string,free:bool) {
     if !p.bind_open {return}
     p.bind_open=false
     ctx:=p.s.gui.ctx
     if free {ui.box_end(ctx,{})}
-    bound:=serial.text_field(field)!=""
+    bound:=ui.records_text(&p.u.records,field^)!=""
     button:=ui.id(ctx,"pick")
     if ui.button(ctx,button,{icon=.Link,icon_size=13,icon_color=ui.tone(ctx,"accent") if bound else ui.tone(ctx,"text_muted"),tip="Bind to a field of the game",variant="ghost",width=ui.metric(ctx,"row"),height=ui.metric(ctx,"row"),active=ui.popup_is_open(ctx,bind_popup(ctx))}).clicked {
         bind_pick_open(p,ctx,button,kind)
@@ -209,10 +208,9 @@ bindable_end :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:str
     ui.id_pop(ctx)
 }
 
-
 // A binding the node has no value of its own for: its row says so until it is bound.
 @(private)
-bind_only :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:="") -> (changes:bool) {
+bind_only :: proc(p:^Pane,label:string,field:^ui.Tree_String,kind:ui.Bind_Kind,about:="") -> (changes:bool) {
     if bindable(p,label,field,kind,about) {
         if row(p,label,about) {ui.label(p.s.gui.ctx,"Not bound",ui.metric(p.s.gui.ctx,"font_small"),ui.tone(p.s.gui.ctx,"text_faint"))}
     }
@@ -221,12 +219,12 @@ bind_only :: proc(p:^Pane,label:string,field:[]u8,kind:ui.Bind_Kind,about:="") -
 
 // Which binding of the node chosen a field is.
 @(private)
-bind_binding :: proc(p:^Pane,field:[]u8) -> ui.Binding {
+bind_binding :: proc(p:^Pane,field:^ui.Tree_String) -> ui.Binding {
     n:=selected_node(p.u)
     if n==nil {return .Text}
-    fields:=[ui.Binding][]u8{.Text=n.bind_text[:],.Format=n.bind_format[:],.Value=n.bind_value[:],.Visible=n.bind_visible[:],.Selected=n.bind_selected[:],.Disabled=n.bind_disabled[:],
-        .Items=n.bind_items[:],.Key=n.bind_key[:],.Image=n.bind_image[:],.Tint=n.bind_tint[:],.Variant=n.bind_variant[:]}
-    for f,binding in fields {if raw_data(f)==raw_data(field) {return binding}}
+    fields:=[ui.Binding]^ui.Tree_String{.Text=&n.bind_text,.Format=&n.bind_format,.Value=&n.bind_value,.Visible=&n.bind_visible,.Selected=&n.bind_selected,.Disabled=&n.bind_disabled,
+        .Items=&n.bind_items,.Key=&n.bind_key,.Image=&n.bind_image,.Tint=&n.bind_tint,.Variant=&n.bind_variant}
+    for f,binding in fields {if f==field {return binding}}
     return .Text
 }
 
@@ -245,7 +243,7 @@ binding_leaf :: proc(p:^Pane,path:string) -> ^runtime.Type_Info {
     u,app:=p.u,p.s.app
     if app.info==nil {return nil}
     data:=widget_scope(u,app.assets,app.info) if app.assets!=nil else author.Path_Scope{}
-    scope,rooted:=author.node_scope(app.info,scope_nodes(u),u.selected,data)
+    scope,rooted:=author.node_scope(app.info,scope_nodes(u),u.records.text[:],u.selected,data)
     if !rooted {return nil}
     _,leaf,walked:=author.path_walk(app.info,scope,path,data)
     return leaf if walked else nil
@@ -253,8 +251,8 @@ binding_leaf :: proc(p:^Pane,path:string) -> ^runtime.Type_Info {
 
 // Use the same named enum members as ui.paths and the predicate resolver.
 @(private)
-predicate_rows :: proc(p:^Pane,field:[]u8) {
-    path,op,rhs,ok:=ui.predicate_split(serial.text_field(field))
+predicate_rows :: proc(p:^Pane,field:^ui.Tree_String) {
+    path,op,rhs,ok:=ui.predicate_split(ui.records_text(&p.u.records,field^))
     if !ok || path=="" {return}
     leaf:=binding_leaf(p,path)
     if leaf==nil {return}
@@ -276,16 +274,16 @@ predicate_rows :: proc(p:^Pane,field:[]u8) {
     if !dirty || member<0 || member>=len(e.names) {return}
     value:=path
     if selected!=0 {value=fmt.tprintf("%s %s %s",path,"==" if selected==int(ui.Predicate_Op.Equal) else "!=",e.names[member])}
-    if len(value)>=len(field) {editor.notify(p.s,"Condition is too long for this binding");return}
-    ui.tree_text_set(field,value)
+    if len(value)>=ui.TREE_PATH_CAPACITY {editor.notify(p.s,"Condition is too long for this binding");return}
+    ui.records_text_set(&p.u.records,field,value)
     changed(p.u,"Condition")
 }
 
 // Picking a different value type clears the action of the old binding.
 @(private)
-binding_pick_path :: proc(p:^Pane,field:[]u8,path:string) {
+binding_pick_path :: proc(p:^Pane,field:^ui.Tree_String,path:string) {
     u:=p.u
-    if n:=selected_node(u);n!=nil && raw_data(field)==raw_data(n.bind_value[:]) {
+    if n:=selected_node(u);n!=nil && field==&n.bind_value {
         n.initial,n.navigate,n.back={},{},false
         kind:=control_kind(u,p.s.app.assets,n)
         if n.kind==.Component {n.component_fields+={.Bindings,.Values}}
@@ -293,8 +291,8 @@ binding_pick_path :: proc(p:^Pane,field:[]u8,path:string) {
             if leaf:=binding_leaf(p,path);leaf!=nil {
                 #partial switch v in runtime.type_info_base(leaf).variant {
                 case ^runtime.Type_Info_Enum:
-                    if len(v.names)>0 && !slice.contains(v.names,serial.text_field(n.choice_name[:])) {
-                        ui.tree_text_set(n.choice_name[:],v.names[0])
+                    if len(v.names)>0 && !slice.contains(v.names,ui.records_text(&p.u.records,n.choice_name)) {
+                        ui.records_text_set(&p.u.records,&n.choice_name,v.names[0])
                     }
                     n.choice,n.choice_bool=0,false
                 case ^runtime.Type_Info_Boolean:
@@ -306,7 +304,7 @@ binding_pick_path :: proc(p:^Pane,field:[]u8,path:string) {
             }
         }
     }
-    ui.tree_text_set(field,path)
+    ui.records_text_set(&p.u.records,field,path)
     changed(u,"Bind")
     ui.popup_close(p.s.gui.ctx)
 }
@@ -315,7 +313,7 @@ binding_pick_path :: proc(p:^Pane,field:[]u8,path:string) {
 // start: a click on a source, a struct or an entity goes into it, one on a
 // field the binding takes binds it.
 @(private)
-bind_pick :: proc(p:^Pane,field:[]u8,kind:ui.Bind_Kind) {
+bind_pick :: proc(p:^Pane,field:^ui.Tree_String,kind:ui.Bind_Kind) {
     s,u:=p.s,p.u
     ctx:=s.gui.ctx
     popup:=bind_popup(ctx)
@@ -323,7 +321,7 @@ bind_pick :: proc(p:^Pane,field:[]u8,kind:ui.Bind_Kind) {
     info:=s.app.info
     a:=s.app.assets
     nodes:=scope_nodes(u)
-    root,rooted:=author.node_scope(info,nodes,u.selected+1 if kind==.Key else u.selected)
+    root,rooted:=author.node_scope(info,nodes,u.records.text[:],u.selected+1 if kind==.Key else u.selected)
     data:=widget_scope(u,a,info) if a!=nil else author.Path_Scope{}
     if ui.popup(ctx,popup,{min_width=280,search="Search",side=.Below}) {
         needle,searched:=ui.popup_search(ctx,popup)
@@ -357,7 +355,7 @@ bind_pick :: proc(p:^Pane,field:[]u8,kind:ui.Bind_Kind) {
         if ui.scroll_area(ctx,ui.id(ctx,"bind_rows"),&u.pick_scroll,{width=ui.GROW,height=ui.FIT,max_height=ADD_HEIGHT,direction=.Column}) {
             any:=false
             entries:=author.path_entries(info,scope,kind)
-            leaves :: proc(p:^Pane,field:[]u8,paths:[]string,from:int) -> (picked,any:bool) {
+            leaves :: proc(p:^Pane,field:^ui.Tree_String,paths:[]string,from:int) -> (picked,any:bool) {
                 ctx:=p.s.gui.ctx
                 for path,i in paths {
                     any=true
@@ -378,7 +376,7 @@ bind_pick :: proc(p:^Pane,field:[]u8,kind:ui.Bind_Kind) {
                 used:=records_sources(&u.records,info)
                 found:=make([dynamic]string,context.temp_allocator)
                 for &e in entries {
-                    if !author.slice_has(used,e.name) {continue}
+                    if !slice.contains(used,e.name) {continue}
                     path_leaves(info,e.next,kind,e.name,"",&found,PICK_DEPTH-1)
                 }
                 if len(found)>0 {
@@ -454,7 +452,7 @@ path_leaves :: proc(info:^core.World_Info,scope:author.Path_Scope,kind:ui.Bind_K
 @(private)
 text_field_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
     ctx:=p.s.gui.ctx
-    for name in author.text_field_names(author.records_text(&p.u.records,n.text)) {
+    for name in author.text_field_names(ui.records_text(&p.u.records,n.text)) {
         label:=strings.concatenate({"{",name,"}"},context.temp_allocator)
         // The name takes a field the first time; nothing changes until a path is chosen.
         at:=author.text_field_of(&p.u.records,n,name,true)
@@ -462,28 +460,28 @@ text_field_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
             if row(p,label) {ui.label(ctx,fmt.tprintf("At most %d names",ui.TREE_TEXT_FIELDS),ui.metric(ctx,"font_small"),ui.tone(ctx,"danger"))}
             continue
         }
-        bind_only(p,label,n.fields[at].path[:],.Shown,"The field of the game this name of the text shows; every language of its key names it as the text does")
+        bind_only(p,label,&n.fields[at].path,.Shown,"The field of the game this name of the text shows; every language of its key names it as the text does")
     }
 }
 
 // The sources the paths of the records start at.
 @(private)
-records_sources :: proc(r:^author.Records,info:^core.World_Info) -> []string {
+records_sources :: proc(r:^ui.Records,info:^core.World_Info) -> []string {
     list:=make([dynamic]string,context.temp_allocator)
     add :: proc(list:^[dynamic]string,info:^core.World_Info,path:string) {
         if path=="" || strings.has_prefix(path,"@") {return}
         name:=path
         if dot:=strings.index_byte(path,'.');dot>=0 {name=path[:dot]}
-        if author.slice_has(list[:],name) {return}
+        if slice.contains(list[:],name) {return}
         for &e in author.path_entries(info,{kind=.Sources},.Data) {
             if e.name==name {append(list,name);return}
         }
     }
-    each :: proc(list:^[dynamic]string,info:^core.World_Info,n:^ui.Tree_Node) {
-        for field in author.node_paths(n) {add(list,info,serial.text_field(field))}
+    each :: proc(list:^[dynamic]string,info:^core.World_Info,r:^ui.Records,n:^ui.Tree_Node) {
+        for field in author.node_paths(n) {add(list,info,ui.records_text(r,field^))}
     }
-    for &n in r.nodes {each(&list,info,&n)}
-    for &o in r.overrides {each(&list,info,&o.values)}
+    for &n in r.nodes {each(&list,info,r,&n)}
+    for &o in r.overrides {each(&list,info,r,&o.values)}
     return list[:]
 }
 
@@ -561,7 +559,7 @@ api_paths :: proc(s:^editor.Session,call:^api.Call) {
 // Writes records as a step of the history of the document of their .ui. A
 // tree the game would not load is not written: message says why.
 @(private)
-records_write :: proc(s:^editor.Session,id:base.Asset_Id,records:^author.Records,label:string) -> (message:string,ok:bool) {
+records_write :: proc(s:^editor.Session,id:base.Asset_Id,records:^ui.Records,label:string) -> (message:string,ok:bool) {
     a:=s.app.assets
     api_flush(s)
     params:=author.widget_params(author.assets_of(a),id)
@@ -572,12 +570,12 @@ records_write :: proc(s:^editor.Session,id:base.Asset_Id,records:^author.Records
 // Writes what records_bytes gave as a step of the history of the document of
 // the .ui; params: those its widget had before, which its uses follow.
 @(private)
-records_file_write :: proc(s:^editor.Session,id:base.Asset_Id,records:^author.Records,bytes:[]u8,imports:[]ui.Tree_Data,params:[]ui.Tree_Param,label:string) -> (message:string,ok:bool) {
+records_file_write :: proc(s:^editor.Session,id:base.Asset_Id,records:^ui.Records,bytes:[]u8,imports:[]ui.Tree_Data,params:[]ui.Tree_Param,label:string) -> (message:string,ok:bool) {
     a:=s.app.assets
     record,found:=asset.registry_find(&a.registry,id)
     if !found {return "the .ui is not in the assets",false}
     path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
-    data:=author.records_data(records)
+    data:=ui.records_data(records)
     written,opened:=false,false
     for &d in s.asset_documents {
         if d.id!=id || d.kind!=asset.KIND_UI {continue}
@@ -621,28 +619,23 @@ api_rename :: proc(s:^editor.Session,call:^api.Call) {
     files:=make([dynamic]string,call.allocator)
     for &file in a.registry.files {
         if file.kind!=asset.KIND_UI || file.id=={} {continue}
-        records:author.Records
+        records:ui.Records
         if !author.records_read(author.assets_of(a),file.id,&records,context.temp_allocator) {continue}
         count:=0
-        rename :: proc(field:[]u8,from,to:string) -> int {
-            path:=serial.text_field(field)
-            if path!=from && !strings.has_prefix(path,fmt.tprintf("%s.",from)) {return 0}
-            renamed:=fmt.tprintf("%s%s",to,path[len(from):])
-            if len(renamed)>=len(field) {return 0}
-            ui.tree_text_set(field,renamed)
-            return 1
+        each :: proc(r:^ui.Records,n:^ui.Tree_Node,from,to:string) -> (count:int) {
+            for field in author.node_paths(n) {
+                path:=ui.records_text(r,field^)
+                if path!=from && !strings.has_prefix(path,fmt.tprintf("%s.",from)) {continue}
+                ui.records_text_set(r,field,fmt.tprintf("%s%s",to,path[len(from):]))
+                count+=1
+            }
+            return
         }
-        each :: proc(n:^ui.Tree_Node,from,to:string) -> int {
-            count:=0
-            for f in author.node_paths(n) {count+=rename(f,from,to)}
-            return count
-        }
-        for &n in records.nodes {count+=each(&n,from,to)}
-        for &o in records.overrides {count+=each(&o.values,from,to)}
+        for &n in records.nodes {count+=each(&records,&n,from,to)}
+        for &o in records.overrides {count+=each(&records,&o.values,from,to)}
         if count==0 {continue}
         if _,written:=records_write(s,file.id,&records,"Rename path");!written {continue}
         append(&files,strings.clone(file.path,call.allocator))
     }
     api.call_result(call,Ui_Rename_Result).files=files[:]
 }
-

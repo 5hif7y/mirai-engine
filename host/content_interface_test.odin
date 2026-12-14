@@ -3,6 +3,7 @@ package host
 import "core:fmt"
 import "core:testing"
 import "mirai:asset"
+import "mirai:host/uitree"
 import "mirai:core"
 import "mirai:std/base"
 import "mirai:ui"
@@ -54,7 +55,7 @@ interface_fixture :: proc(t:^testing.T,f:^Interface_Fixture,name:string) -> bool
     styles:=[2]ui.Node_Style{{},{text={font=ui.FONT_TREE,size=20}}}
     fonts:=[1]ui.Tree_Font{{font=FONT_ID}}
     doc:asset.Document
-    testing.expect_value(t,ui_tree_document(&doc,&types,UI_ID,{nodes=nodes[:],styles=styles[:],fonts=fonts[:],text=text}),asset.Error.None) or_return
+    testing.expect_value(t,uitree.document(&doc,&types,UI_ID,{nodes=nodes[:],styles=styles[:],fonts=fonts[:],text=text}),asset.Error.None) or_return
     error:=asset.document_save(&doc,fmt.tprintf("%s/menu.ui",f.root))
     asset.document_destroy(&doc)
     testing.expect_value(t,error,asset.Error.None) or_return

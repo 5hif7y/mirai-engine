@@ -918,7 +918,7 @@ progress_maps_game_units_and_rechecks_skipped_values_after_resize :: proc(t:^tes
     }
     for invalid in ([][3]f32{{1,1,0},{1,0,0},{0,1,0.5},{0,0h7fc00000,0}}) {
         nodes:=[1]Tree_Node{{kind=.Progress,range=invalid}}
-        problem,valid:=tree_validate(nodes[:])
+        problem,valid:=tree_validate(nodes[:],nil)
         testing.expect(t,!valid && problem.kind==.Invalid_Progress_Range)
         testing.expect(t,tree_node(&s.tree,-1,{kind=.Progress,range=invalid})<0)
     }

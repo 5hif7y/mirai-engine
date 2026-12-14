@@ -334,9 +334,9 @@ component_namespaces_preserve_unnamed_node_ids_and_long_root_names :: proc(t:^te
     testing.expect(t,tree_load(&tree,{text=texts[:],nodes=nodes[:],components=components[:],component_nodes=component_nodes[:]},{}))
     tree_destroy(&tree)
     control:=tree_node_record(&texts,-1,{kind=.Selector,bind_value="Graphics.samples",bind_visible="@enabled"})
-    testing.expect(t,tree_data_paths(&control,"Menu"))
-    testing.expect_value(t,serial.text_field(control.bind_value[:]),"Graphics.samples")
-    testing.expect_value(t,serial.text_field(control.bind_visible[:]),"Menu.enabled")
+    testing.expect(t,tree_data_paths(&control,&texts,"Menu"))
+    testing.expect_value(t,tree_string(texts[:],control.bind_value),"Graphics.samples")
+    testing.expect_value(t,tree_string(texts[:],control.bind_visible),"Menu.enabled")
     held:=[2]Tree_Node{tree_node_record(&texts,-1,{kind=.Component,name="panel",component=1}),tree_node_record(&texts,0,{kind=.Text,name="title"})}
     testing.expect(t,tree_load(&tree,{text=texts[:],nodes=held[:],components=components[:],component_nodes=component_nodes[:]},{}))
     tree_destroy(&tree)

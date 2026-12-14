@@ -51,12 +51,7 @@ search_file :: proc(s:^Search,a:Assets,file:^asset.Registry_File) -> bool {
     w:serial.Writer
     serial.writer_init(&w,0,alloc)
     if strings.has_suffix(file.path,".ui") {
-        records:Records
-        if !records_read(a,file.id,&records,alloc) {return false}
-        reading:=Reading{allocator=alloc}
-        args:=Tree_Args{reading=&reading,types=a.types,registry=a.registry,assets=a,asset=file.id}
-        libs:=doc_libs(&args,&records)
-        document_write(&w,a.types,&records,-1,libs[:],a,nil)
+        if document_read(a,file.id,"",&w,"")!="" {return false}
         return search_text(s,&w,"","")
     }
     data,err:=asset.registry_read(a.registry,file.path,alloc)

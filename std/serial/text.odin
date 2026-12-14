@@ -316,11 +316,12 @@ text_write_value :: proc(w:^Writer,s:^Schema,index:Type_Index,bytes:[]u8,is_text
 // The fields of a struct whose bytes differ from those of base, as an object:
 // a struct field gives only its own fields that differ, so reading the text
 // over base gives data back. skip names fields of the top struct to leave out.
-text_write_changed :: proc(w:^Writer,s:^Schema,type:Type_Index,data,base:[]u8,format:=Text_Format.Line,depth:=0,omit_fields:Field_Flags={.Transient},skip:[]string=nil) {
+// inline_fields appends to an open object that already has a member.
+text_write_changed :: proc(w:^Writer,s:^Schema,type:Type_Index,data,base:[]u8,format:=Text_Format.Line,depth:=0,omit_fields:Field_Flags={.Transient},skip:[]string=nil,inline_fields:=false) {
     if !type_valid(s,type) || s.types[type].kind!=.Struct {return}
     t:=s.types[type]
     if len(data)<int(t.size) || len(base)<int(t.size) {return}
-    first:=true
+    first:=!inline_fields
     for field in s.fields[t.first:][:t.count] {
         if field.flags & omit_fields != (Field_Flags{}) || slice.contains(skip,field.name) {continue}
         size:=s.types[field.type].size
@@ -334,6 +335,7 @@ text_write_changed :: proc(w:^Writer,s:^Schema,type:Type_Index,data,base:[]u8,fo
             text_write_field(w,s,field,part,format,depth+1,omit_fields)
         }
     }
+    if inline_fields {return}
     if first {text_write_raw(w,"{}");return}
     if format==.Pretty {text_write_break(w,depth)}
     write_u8(w,'}')
@@ -805,8 +807,10 @@ text_integer :: proc(r:^Text_Reader) -> (negative:bool,magnitude:u64,ok:bool) {
     return negative,magnitude,true
 }
 
-// Skips one value of any kind, without memory.
-text_skip :: proc(r:^Text_Reader,depth:=0) -> bool {
+// An array element inherits its key. Escaped values last only for the callback.
+Text_String_Visitor :: proc(user:rawptr,depth:int,parent,key,value:string) -> bool
+
+text_skip :: proc(r:^Text_Reader,depth:=0,visit:Text_String_Visitor=nil,user:rawptr=nil,key:="",parent:="") -> bool {
     depth:=max(depth,0)
     if r.error.code!=.None {return false}
     if depth>TEXT_MAX_DEPTH {return text_fail(r,.Too_Deep)}
@@ -815,9 +819,10 @@ text_skip :: proc(r:^Text_Reader,depth:=0) -> bool {
         r.offset+=1
         if text_accept(r,'}') {return true}
         for {
-            text_string_read(r,false) or_return
+            name:=text_string_read(r,visit!=nil) or_return
+            if visit!=nil && len(r.scratch)>0 {name=strings.clone(name,r.values)}
             text_expect(r,':') or_return
-            text_skip(r,depth+1) or_return
+            text_skip(r,depth+1,visit,user,name,key) or_return
             if text_accept(r,',') {continue}
             return text_expect(r,'}')
         }
@@ -825,13 +830,13 @@ text_skip :: proc(r:^Text_Reader,depth:=0) -> bool {
         r.offset+=1
         if text_accept(r,']') {return true}
         for {
-            text_skip(r,depth+1) or_return
+            text_skip(r,depth+1,visit,user,key,parent) or_return
             if text_accept(r,',') {continue}
             return text_expect(r,']')
         }
     case '"':
-        _,ok:=text_string_read(r,false)
-        return ok
+        value:=text_string_read(r,visit!=nil) or_return
+        return visit==nil || visit(user,depth,parent,key,value)
     case 't': return text_keyword(r,"true") || text_fail(r,.Syntax)
     case 'f': return text_keyword(r,"false") || text_fail(r,.Syntax)
     case 'n': return text_keyword(r,"null") || text_fail(r,.Syntax)

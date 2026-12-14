@@ -158,7 +158,7 @@ properties_node :: proc(p:^Pane,a:^host.Assets) {
         section_end(p)
     }
     // What a file with one root declares of itself as a widget: on its root, or once it declares it.
-    if widget_declares(p.u) && (p.u.selected==0 || len(p.u.records.params)>0 || author.records_slot_row(&p.u.records)>=0) {
+    if widget_declares(p.u) && (p.u.selected==0 || len(p.u.records.params)>0 || ui.records_slot_row(&p.u.records)>=0) {
         if section(p,.Parameters,"Parameters",.Prefab,whole=true) {section_parameters(p,a,n)}
         section_end(p)
     }
@@ -350,7 +350,7 @@ edit :: proc(u:^Ui_Inspector,label:string,changes:bool) {
 @(private)
 section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
     u:=p.u
-    d:=author.node_default(n.kind)
+    d:=ui.node_default(n.kind)
     // The text, and the bubble that shows it in each language of the game.
     text_row :: proc(p:^Pane,n:^ui.Tree_Node,label,about:string) {
         ctx:=p.s.gui.ctx
@@ -365,51 +365,51 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         about:="Its text, in the language the interfaces are written in; a name in braces, {coins}, shows the field of the game its row below binds. The bubble gives it in the other languages; the link binds it all to a field"
         bound:=false
         {
-            if bindable(p,"Text",n.bind_text[:],.Shown,about) {text_row(p,n,"Text",about)} else if p.bind_open {texts_button(p,n,true);bound=true}
+            if bindable(p,"Text",&n.bind_text,.Shown,about) {text_row(p,n,"Text",about)} else if p.bind_open {texts_button(p,n,true);bound=true}
         }
         if !bound {text_field_rows(p,n)}
     case .Selector,.Dropdown:
         about:="The options, separated by |; the bubble gives them in the other languages. The link takes them from an array of texts or of enums of the game instead"
-        if bindable(p,"Options",n.bind_items[:],.Options,about) {text_row(p,n,"Options",about)}
+        if bindable(p,"Options",&n.bind_items,.Options,about) {text_row(p,n,"Options",about)}
     case .Field:
-        bind_only(p,"Text",n.bind_text[:],ui.bind_kind(.Text,n.kind),"What it holds: it writes there what is typed")
+        bind_only(p,"Text",&n.bind_text,ui.bind_kind(.Text,n.kind),"What it holds: it writes there what is typed")
         text_row(p,n,"Placeholder","What it shows while its value is empty")
     }
     #partial switch n.kind {
     case .Button,.Prompt:
-        edit(u,"Action",action_row(p,"Action",n.action[:]))
+        edit(u,"Action",action_row(p,"Action",&n.action))
         if n.kind==.Button {
             edit(u,"Hold",value_row(p,"Hold",Seconds_Value,&n.hold,d.hold,"How long the action is held before it clicks; 0 clicks at once"))
             button_value_rows(p,n)
         }
     case .Progress:
-        bind_only(p,"Value",n.bind_value[:],.Number,"The number the bar shows")
+        bind_only(p,"Value",&n.bind_value,.Number,"The number the bar shows")
         limits:=[2]f32{n.range.x,n.range.y} if n.range!={} else [2]f32{0,1}
         if value_row(p,"Range",Progress_Range,&limits,[2]f32{0,1},"Values at empty and full") {
             n.range={limits.x,limits.y,0}
             changed(u,"Range")
         }
     case .Checkbox,.Slider,.Selector,.Dropdown,.Number:
-        bind_only(p,"Value",n.bind_value[:],ui.bind_kind(.Value,n.kind),"What it shows, and where it writes what the player chooses")
+        bind_only(p,"Value",&n.bind_value,ui.bind_kind(.Value,n.kind),"What it shows, and where it writes what the player chooses")
     case .Radio:
-        bind_only(p,"Value",n.bind_value[:],.Number,"It is selected while this value is what it writes, and choosing it writes it there")
+        bind_only(p,"Value",&n.bind_value,.Number,"It is selected while this value is what it writes, and choosing it writes it there")
         writes_row(p,n)
     case .Draw:
-        edit(u,"Draw",value_row(p,"Procedure",Name_Value,&n.draw,d.draw,"The name a procedure of the game draws it by: @(draw=\"name\")"))
-        bind_only(p,"Value",n.bind_value[:],.Any,"The field of the game whose bytes its procedure reads")
+        edit(u,"Draw",string_row(p,"Procedure",&n.draw,"","The name a procedure of the game draws it by: @(draw=\"name\")"))
+        bind_only(p,"Value",&n.bind_value,.Any,"The field of the game whose bytes its procedure reads")
     case .Switcher:
-        if bindable(p,"Child",n.bind_value[:],.Shown,"An enum or text selects by name, a number by index") {
-            if n.index==0 {page_picker(p,u.selected,"Initial",n.initial[:])}
-            if n.initial[0]==0 {edit(u,"Child",value_row(p,"Child",Count_Value,&n.index,d.index,"Zero selects the first child"))}
+        if bindable(p,"Child",&n.bind_value,.Shown,"An enum or text selects by name, a number by index") {
+            if n.index==0 {page_picker(p,u.selected,"Initial",&n.initial)}
+            if n.initial.length==0 {edit(u,"Child",value_row(p,"Child",Count_Value,&n.index,d.index,"Zero selects the first child"))}
         }
     case .Popup:
-        bind_only(p,"Open",n.bind_value[:],.Number,"A bool of the game: it is open while it is true; unbound, a click on its parent opens it")
+        bind_only(p,"Open",&n.bind_value,.Number,"A bool of the game: it is open while it is true; unbound, a click on its parent opens it")
     case .List:
-        bind_only(p,"Items",n.bind_items[:],.Items,"An array of structs or of entities: it builds the node it holds once for each, and that node's paths start at its element")
-        bind_only(p,"Key",n.bind_key[:],.Key,"A field of its element that tells its items apart, so an item that moves keeps its focus, states and transition; an entity tells itself apart")
-        if bindable(p,"Elements",n.bind_value[:],.Number,"How many of the items it builds") {edit(u,"Elements",value_row(p,"Elements",Count_Value,&n.count,d.count,"How many times it builds the node it holds"))}
+        bind_only(p,"Items",&n.bind_items,.Items,"An array of structs or of entities: it builds the node it holds once for each, and that node's paths start at its element")
+        bind_only(p,"Key",&n.bind_key,.Key,"A field of its element that tells its items apart, so an item that moves keeps its focus, states and transition; an entity tells itself apart")
+        if bindable(p,"Elements",&n.bind_value,.Number,"How many of the items it builds") {edit(u,"Elements",value_row(p,"Elements",Count_Value,&n.count,d.count,"How many times it builds the node it holds"))}
     case .View:
-        bind_only(p,"Camera",n.bind_value[:],.Entity,"The entity whose camera it shows")
+        bind_only(p,"Camera",&n.bind_value,.Entity,"The entity whose camera it shows")
     case .Field:
         edit(u,"Field",value_row(p,"Limit",Count_Value,&n.limit,d.limit,"The bytes it takes; 0: as many as its value holds"))
         edit(u,"Field",flag_row(p,"Multiline",&n.flags,.Multiline,d.flags,"Its text keeps line breaks, which Enter types, and wraps"))
@@ -431,7 +431,7 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         about:="Visible: it is built. Hidden: it keeps its room but draws nothing and takes no input. Collapsed: it takes no room. Bind a field or enum condition. When every root is hidden the screen releases input and pause"
         bound:=false
         {
-            if bindable(p,"Visibility",n.bind_visible[:],.Number,about) {
+            if bindable(p,"Visibility",&n.bind_visible,.Number,about) {
                 mode:=Visibility.Collapsed if .Collapsed in n.flags else .Hidden if .Invisible in n.flags else .Visible
                 if value_row(p,"Visibility",Enum_Value(Visibility),&mode,.Visible,about) {
                     n.flags-={.Collapsed,.Invisible}
@@ -456,12 +456,12 @@ section_node :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
     }
     if focusable(n.kind) || ui.node_kind_holds(n.kind) {
         about:="It takes no input and draws as its Disabled variant; what it holds too"
-        if bindable(p,"Disabled",n.bind_disabled[:],.Number,about) {edit(u,"Disabled",value_row(p,"Disabled",Flag_Value,&n.disabled,d.disabled,about))}
+        if bindable(p,"Disabled",&n.bind_disabled,.Number,about) {edit(u,"Disabled",value_row(p,"Disabled",Flag_Value,&n.disabled,d.disabled,about))}
     }
     if n.kind!=.Component && n.kind!=.Spacer {drag_rows(p,n,d)}
     if ui.node_kind_holds(n.kind) {edit(u,"Clip",value_row(p,"Clip",Flag_Value,&n.clip,d.clip,"What it holds is cut at its edges instead of drawing past them"))}
     if advanced(p) {
-        if bindable(p,"Selected",n.bind_selected[:],.Number,"It is in the Selected state, which the look of its style can wait for") {
+        if bindable(p,"Selected",&n.bind_selected,.Number,"It is in the Selected state, which the look of its style can wait for") {
             edit(u,"Selected",value_row(p,"Selected",Flag_Value,&n.selected,d.selected,"It starts in the Selected state, which the look of its style can wait for"))
         }
         if ui.node_kind_holds(n.kind) {edit(u,"Block",value_row(p,"Blocks pointer",Flag_Value,&n.block,d.block,"The pointer over it does not reach what is behind it, in the game or in the world"))}
@@ -475,11 +475,11 @@ drag_rows :: proc(p:^Pane,n:^ui.Tree_Node,d:ui.Tree_Node) {
     u:=p.u
     edit(u,"Draggable",flag_row(p,"Draggable",&n.flags,.Draggable,d.flags,"The pointer drags it: the game hears where it is dropped"))
     if .Draggable in n.flags {
-        edit(u,"Drag",value_row(p,"Carries",Name_Value,&n.tag,d.tag,"What it carries, by name: a drop that takes only some names takes it when this is one of them"))
+        edit(u,"Drag",string_row(p,"Carries",&n.tag,"","What it carries, by name: a drop that takes only some names takes it when this is one of them"))
         edit(u,"Drag",ghost_row(p,n))
     }
     edit(u,"Drop",flag_row(p,"Takes drops",&n.flags,.Drop,d.flags,"What is dragged can be dropped on it"))
-    if .Drop in n.flags {edit(u,"Drop",value_row(p,"Takes",Name_Value,&n.accepts,d.accepts,"What it takes, by the name dragged nodes carry; empty: anything"))}
+    if .Drop in n.flags {edit(u,"Drop",string_row(p,"Takes",&n.accepts,"","What it takes, by the name dragged nodes carry; empty: anything"))}
 }
 
 // The node built under the pointer while the node is dragged: a copy of it,
@@ -489,7 +489,7 @@ ghost_row :: proc(p:^Pane,n:^ui.Tree_Node) -> (changed:bool) {
     ctx:=p.s.gui.ctx
     names:=make([dynamic]string,context.temp_allocator)
     append(&names,"A copy of it")
-    current:=serial.text_field(n.ghost[:])
+    current:=ui.records_text(&p.u.records,n.ghost)
     chosen:=0
     for &other in scope_nodes(p.u) {
         name:=serial.text_field(other.name[:])
@@ -500,7 +500,7 @@ ghost_row :: proc(p:^Pane,n:^ui.Tree_Node) -> (changed:bool) {
     if current!="" && chosen==0 {chosen=len(names);append(&names,current)}
     if row(p,"Under pointer","What shows under the pointer while it is dragged: a copy of it, or another node of the interface, by its name") {
         if ui.dropdown(ctx,ui.id(ctx,"ghost"),{list=names[:]},&chosen,{width=-1}) {
-            ui.tree_text_set(n.ghost[:],names[chosen] if chosen>0 else "")
+            ui.records_text_set(&p.u.records,&n.ghost,names[chosen] if chosen>0 else "")
             changed=true
         }
     }
@@ -509,8 +509,8 @@ ghost_row :: proc(p:^Pane,n:^ui.Tree_Node) -> (changed:bool) {
 
 // A path of the data of the game, typed: what an override of an instance gives a node of its widget.
 @(private)
-binding_row :: proc(p:^Pane,label:string,field:^[ui.TREE_PATH_CAPACITY]u8,about:string) -> bool {
-    return value_row(p,label,Path_Value,field,[ui.TREE_PATH_CAPACITY]u8{},fmt.tprintf("A path of the data of the game. %s",about))
+binding_row :: proc(p:^Pane,label:string,field:^ui.Tree_String,about:string) -> bool {
+    return string_row(p,label,field,"",fmt.tprintf("A path of the data of the game. %s",about))
 }
 
 @(private)
@@ -520,7 +520,7 @@ section_layout :: proc(p:^Pane,n:^ui.Tree_Node) {
     holds:=ui.node_kind_holds(n.kind) || n.kind==.Action_Bar
     grid:=false
     if parent:=int(n.parent);parent>=0 && parent<len(list) {grid=list[parent].layout.direction==.Grid}
-    layout_rows(p,&n.layout,author.node_default(n.kind).layout,&n.layout_own,n,int(n.parent)>=0 && int(n.parent)<len(list),holds,grid)
+    layout_rows(p,&n.layout,ui.node_default(n.kind).layout,&n.layout_own,n,int(n.parent)>=0 && int(n.parent)<len(list),holds,grid)
 }
 
 // The rows of a layout, of a node or of a style: the row a person changes is
@@ -566,11 +566,11 @@ grid_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
     u:=p.u
     r:=&u.records
     l:=&n.layout
-    d:=author.node_default(n.kind).layout
+    d:=ui.node_default(n.kind).layout
     if value_row(p,"Columns",Count_Value,&l.columns,d.columns,"The cells of each row of the grid") {
         n.layout_own+={.Columns}
         if l.tracks!=0 {
-            if at:=author.records_grid_tracks(r,n);at>=0 {author.records_grid_tracks_count(r,at,int(l.columns))}
+            if at:=ui.records_grid_tracks(r,n);at>=0 {author.records_grid_tracks_count(r,at,int(l.columns))}
         }
         changed(u,"Layout")
     }
@@ -584,7 +584,7 @@ grid_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
         at:=int(l.row_tracks if rows else l.tracks)-1
         if at<0 || at>=len(r.grid_tracks) {
             if shown(p,title) && add_button(p,"tracks_add",title) {
-                if author.records_grid_tracks(r,n,rows)>=0 {changed(u,axis)}
+                if ui.records_grid_tracks(r,n,rows)>=0 {changed(u,axis)}
             }
             continue
         }
@@ -592,7 +592,7 @@ grid_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
         if rows {
             count:=u16(tracks.count)
             if value_row(p,"Rows",Count_Value,&count,u16(1),"Rows with explicit heights. Further rows fit the content.") {
-                if own:=author.records_grid_tracks(r,n,true);own>=0 {
+                if own:=ui.records_grid_tracks(r,n,true);own>=0 {
                     author.records_grid_tracks_count(r,own,int(count))
                     changed(u,axis)
                 }
@@ -602,14 +602,14 @@ grid_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
             ui.id_push(ctx,ui.id(ctx,"track",i+1))
             defer ui.id_pop(ctx)
             if size_row(p,fmt.tprintf("%s %d",rows?"Row":"Column",i+1),&tracks.columns[i],ui.GROW,"Fixed points, Percent, Fit to content or Grow by weight") {
-                if own:=author.records_grid_tracks(r,n,rows);own>=0 {
+                if own:=ui.records_grid_tracks(r,n,rows);own>=0 {
                     r.grid_tracks[own].columns[i]=tracks.columns[i]
                     changed(u,axis)
                 }
             }
         }
         if shown(p,reset) && add_button(p,"tracks_drop",reset) {
-            author.records_grid_tracks_drop(r,n,rows)
+            ui.records_grid_tracks_drop(r,n,rows)
             changed(u,axis)
         }
     }
@@ -618,7 +618,7 @@ grid_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
 @(private)
 section_floating :: proc(p:^Pane,n:^ui.Tree_Node) {
     u:=p.u
-    d:=author.node_default(n.kind).float
+    d:=ui.node_default(n.kind).float
     edit(u,"Float",value_row(p,"Float",Enum_Value(ui.Float_To),&n.float.to,d.to,"Out of the layout of its parent, over it: hung from the screen, its safe area, its parent or the root of a panel in the world. On the stage, the screen and its safe area are the stage"))
     if n.float.to==.None {return}
     edit(u,"Float",value_row(p,"Anchor",Enum_Value(ui.Anchor),&n.float.anchor,d.anchor,"The point of what it hangs from"))
@@ -633,7 +633,7 @@ section_floating :: proc(p:^Pane,n:^ui.Tree_Node) {
 @(private)
 section_focus :: proc(p:^Pane,n:^ui.Tree_Node) {
     u:=p.u
-    d:=author.node_default(n.kind).flags
+    d:=ui.node_default(n.kind).flags
     if focusable(n.kind) {edit(u,"Navigation",flag_row(p,"Focused first",&n.flags,.Focus_First,d,"It asks for the focus when its page shows; without this the first control of the page has it"))}
     edit(u,"Navigation",flag_row(p,"Skipped",&n.flags,.Skip,d,"Navigation goes past it, and past what it holds"))
     if ui.node_kind_holds(n.kind) {
@@ -641,9 +641,9 @@ section_focus :: proc(p:^Pane,n:^ui.Tree_Node) {
         edit(u,"Navigation",flag_row(p,"Wraps up and down",&n.flags,.Wrap_Y,d,"Past its last node down, the focus goes to its first"))
     }
     if focusable(n.kind) && advanced(p) {
-        nd:=author.node_default(n.kind)
+        nd:=ui.node_default(n.kind)
         sides:=[4]string{"Up","Right","Down","Left"}
-        for side,i in sides {edit(u,"Navigation",value_row(p,fmt.tprintf("Focus %s",side),Name_Value,&n.nav[i],nd.nav[i],"The node, by its name, the focus goes to that way; empty: the closest one"))}
+        for side,i in sides {edit(u,"Navigation",string_row(p,fmt.tprintf("Focus %s",side),&n.nav[i],"","The node, by its name, the focus goes to that way; empty: the closest one"))}
         edit(u,"Navigation",value_row(p,"Tab order",Order_Value,&n.order,nd.order,"Where Tab takes the focus: lower first; 0 follows the tree"))
     }
 }
@@ -656,14 +656,14 @@ style_edit_begin :: proc(p:^Pane,n:^ui.Tree_Node) {
     row:=int(n.style)
     p.style={row=row}
     if row>=len(r.styles) {return}
-    base:=author.records_style_base(r,row)
+    base:=ui.records_style_base(r,row)
     p.style.defaults=r.styles[base if base>=0 else row]
-    named:=author.records_style_named(r,row)
-    if base<0 && (named || row==0 || author.records_style_users(r,row)>1) {
+    named:=ui.records_style_named(r,row)
+    if base<0 && (named || row==0 || ui.records_style_users(r,row)>1) {
         p.style.draft,p.style.own=true,!named
         p.style.values=r.styles[row]
         p.style.variants=make([dynamic]ui.Tree_Style_Variant,context.temp_allocator)
-        append(&p.style.variants,..author.records_style_variants(r,row))
+        append(&p.style.variants,..ui.records_style_variants(r,row))
     }
 }
 
@@ -674,9 +674,9 @@ style_edit_end :: proc(p:^Pane,n:^ui.Tree_Node) {
     r:=&p.u.records
     row:=p.style.row
     if p.style.draft {
-        info:=ui.Tree_Style_Info{family=author.style_family(n.kind)}
+        info:=ui.Tree_Style_Info{family=ui.style_family(n.kind)}
         if !p.style.own {ui.tree_text_set(info.extends[:],author.records_style_name(r,row))}
-        row=author.records_style_add(r,p.style.values,p.style.variants[:],info)
+        row=ui.records_style_add(r,p.style.values,p.style.variants[:],info)
         if row<0 {return}
         n.style=u16(row)
     }
@@ -707,16 +707,16 @@ style_head :: proc(p:^Pane,n:^ui.Tree_Node) {
     u:=p.u
     ctx:=s.gui.ctx
     r:=&u.records
-    base:=author.records_style_base(r,int(n.style))
+    base:=ui.records_style_base(r,int(n.style))
     current:=base if base>=0 else int(n.style)
-    named:=author.records_style_named(r,current)
-    family:=author.style_family(n.kind)
+    named:=ui.records_style_named(r,current)
+    family:=ui.style_family(n.kind)
     names:=make([dynamic]string,context.temp_allocator)
     rows:=make([dynamic]int,context.temp_allocator)
     append(&names,"None");append(&rows,-1)
     selected:=0
     for i in 0..<len(r.styles) {
-        if !author.records_style_named(r,i) || author.records_style_base(r,i)>=0 || r.style_infos[i].family!=family {continue}
+        if !ui.records_style_named(r,i) || ui.records_style_base(r,i)>=0 || r.style_infos[i].family!=family {continue}
         if i==current {selected=len(names)}
         append(&names,author.records_style_name(r,i));append(&rows,i)
     }
@@ -745,13 +745,13 @@ style_head :: proc(p:^Pane,n:^ui.Tree_Node) {
             to:=rows[selected]
             // None keeps the look the node has, as its own.
             if to<0 {
-                rules:=author.records_style_variants(r,old)
+                rules:=ui.records_style_variants(r,old)
                 author.records_rules_own(rules)
-                to=author.records_style_add(r,r.styles[old],rules,{})
+                to=ui.records_style_add(r,r.styles[old],rules,{})
             }
             if to>=0 {
                 n.style=u16(to)
-                if !author.records_style_named(r,old) {n.style=u16(author.records_style_remove(r,old,to))}
+                if !ui.records_style_named(r,old) {n.style=u16(ui.records_style_remove(r,old,to))}
                 changed(u,"Style")
             }
         }
@@ -759,10 +759,10 @@ style_head :: proc(p:^Pane,n:^ui.Tree_Node) {
             at:=int(n.style)
             if base>=0 {
                 author.records_style_detach(r,at)
-            } else if named || at==0 || author.records_style_users(r,at)>1 {
-                rules:=author.records_style_variants(r,at)
+            } else if named || at==0 || ui.records_style_users(r,at)>1 {
+                rules:=ui.records_style_variants(r,at)
                 author.records_rules_own(rules)
-                at=author.records_style_add(r,r.styles[at],rules,{})
+                at=ui.records_style_add(r,r.styles[at],rules,{})
             }
             if at>=0 {
                 ui.tree_text_set(r.style_infos[at].name[:],author.records_style_name_unique(r))
@@ -777,7 +777,7 @@ style_head :: proc(p:^Pane,n:^ui.Tree_Node) {
     if current>0 && current<len(r.style_infos) && !p.readonly {
         taken:=n.kind in r.style_infos[current].defaults
         if value_row(p,"Default",Flag_Value,&taken,false,fmt.tprintf("New %v nodes of this file take this style",n.kind)) {
-            if taken {author.records_kind_style_set(r,current,{n.kind})} else {r.style_infos[current].defaults-={n.kind}}
+            if taken {ui.records_kind_style_set(r,current,{n.kind})} else {r.style_infos[current].defaults-={n.kind}}
             changed(u,"Default style")
         }
     }
@@ -793,7 +793,7 @@ style_head :: proc(p:^Pane,n:^ui.Tree_Node) {
             if ui.button(ctx,ui.id(ctx,"style_revert"),{label="Revert",icon=.Revert,icon_size=12,icon_color=ui.tone(ctx,"text_muted"),variant="field",width=-1,height=ui.metric(ctx,"row"),size=ui.metric(ctx,"font_small")}).clicked {
                 old:=int(n.style)
                 n.style=u16(base)
-                n.style=u16(author.records_style_remove(r,old,base))
+                n.style=u16(ui.records_style_remove(r,old,base))
                 changed(u,"Revert style")
             }
         }
@@ -815,7 +815,7 @@ style_rename_begin :: proc(u:^Ui_Inspector,row:int) {
 style_names_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
     r:=&p.u.records
     row:=int(n.style)
-    if row<=0 || row>=len(r.style_infos) || author.records_style_base(r,row)>=0 || !author.records_style_named(r,row) {return}
+    if row<=0 || row>=len(r.style_infos) || ui.records_style_base(r,row)>=0 || !ui.records_style_named(r,row) {return}
     info:=&r.style_infos[row]
     ctx:=p.s.gui.ctx
     if p.needle=="" {
@@ -840,7 +840,7 @@ section_style :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
     r:=&u.records
     style_head(p,n)
     if p.style.row>=len(r.styles) {return}
-    if users:=author.records_style_users(r,int(n.style));users>1 && p.needle=="" && author.records_style_named(r,int(n.style)) {ui.label(ctx,fmt.tprintf("Shared by %d nodes",users),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
+    if users:=ui.records_style_users(r,int(n.style));users>1 && p.needle=="" && ui.records_style_named(r,int(n.style)) {ui.label(ctx,fmt.tprintf("Shared by %d nodes",users),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
     style_names_rows(p,n)
     // What lays the text out is the style's in every variant and state: first.
     fixed_rows(p,n)
@@ -917,7 +917,7 @@ style_rows :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         #partial switch n.kind {
         case .Box,.Image,.Progress:
             if !rule {
-                if bindable(p,"Fill",n.bind_tint[:],.Color,"Its background; the bar of a Progress, the tint of an Image. Bound, a color of the game takes its place on this node") {look_color(p,"Fill",.Fill,&v.fill,d.fill,fill_about)}
+                if bindable(p,"Fill",&n.bind_tint,.Color,"Its background; the bar of a Progress, the tint of an Image. Bound, a color of the game takes its place on this node") {look_color(p,"Fill",.Fill,&v.fill,d.fill,fill_about)}
             } else {look_color(p,"Fill",.Fill,&v.fill,d.fill,fill_about)}
         case:
             look_color(p,"Fill",.Fill,&v.fill,d.fill,fill_about)
@@ -1003,7 +1003,7 @@ style_advanced :: proc(p:^Pane,a:^host.Assets,n:^ui.Tree_Node) {
         }
     }
     if current!="" {style_changed(p,"Program",value_row(p,"Values",Program_Value,&st.program_values,d_style.program_values,"The first parameters of the program"))}
-    if ui.node_kind_holds(n.kind) {layer_rows(p,u,&n.layer,author.node_default(n.kind).layer)}
+    if ui.node_kind_holds(n.kind) {layer_rows(p,u,&n.layer,ui.node_default(n.kind).layer)}
 }
 
 // A layer of its own of what holds nodes.
@@ -1035,12 +1035,12 @@ section_styles :: proc(p:^Pane,n:^ui.Tree_Node) {
     r:=&u.records
     removed:=-1
     for i in 0..<len(r.styles) {
-        if !author.records_style_named(r,i) || author.records_style_base(r,i)>=0 {continue}
+        if !ui.records_style_named(r,i) || ui.records_style_base(r,i)>=0 {continue}
         name:=author.records_style_name(r,i)
         if !shown(p,name) {continue}
-        users:=author.records_style_users(r,i)
+        users:=ui.records_style_users(r,i)
         // An override of it is a node that has it too.
-        for j in 0..<len(r.styles) {users+=int(author.records_style_base(r,j)==i)}
+        for j in 0..<len(r.styles) {users+=int(ui.records_style_base(r,j)==i)}
         ui.id_push(ctx,ui.id(ctx,"style",i+1))
         p.flush=true
         if row(p,name) {
@@ -1052,7 +1052,7 @@ section_styles :: proc(p:^Pane,n:^ui.Tree_Node) {
     }
     if removed>=0 {
         keep:=int(n.style) if n!=nil else 0
-        kept:=author.records_style_remove(r,removed,keep)
+        kept:=ui.records_style_remove(r,removed,keep)
         if n!=nil {n.style=u16(kept)}
         changed(u,"Delete style")
     }
@@ -1068,9 +1068,9 @@ section_image :: proc(p:^Pane,n:^ui.Tree_Node) {
     r:=&u.records
     about:="The texture it shows; bound, an asset id of the game"
     if n.image==0 || int(n.image)>len(r.images) {
-        if n.kind==.Image {bind_only(p,"Texture",n.bind_image[:],.Asset,about)}
+        if n.kind==.Image {bind_only(p,"Texture",&n.bind_image,.Asset,about)}
         if add_button(p,"image_add","Add image") {
-            if author.records_image(r,n)>=0 {changed(u,"Image")}
+            if ui.records_image(r,n)>=0 {changed(u,"Image")}
         }
         return
     }
@@ -1084,7 +1084,7 @@ section_image :: proc(p:^Pane,n:^ui.Tree_Node) {
         }
     }
     if n.kind==.Image {
-        if bindable(p,"Texture",n.bind_image[:],.Asset,about) {texture(s,u,n,image,about)}
+        if bindable(p,"Texture",&n.bind_image,.Asset,about) {texture(s,u,n,image,about)}
     } else {texture(s,u,n,image,about)}
     edit(u,"Image",value_row(p,"Fit",Enum_Value(ui.Image_Fit),&image.fit,ui.Image_Fit.Stretch,"How it takes the rectangle of the node: filling it, as large as fits keeping its proportions, filling it keeping them and cut, or at its own size in the middle"))
     part:=[4]f32{image.uv.x,image.uv.y,image.uv.w,image.uv.h}
@@ -1175,10 +1175,10 @@ value_row :: proc(p:^Pane,label:string,$H:typeid,value:^$V,default:V,about:="") 
 string_row :: proc(p:^Pane,label:string,s:^ui.Tree_String,default:string,about:="") -> (changed:bool) {
     r:=&p.u.records
     value,initial:[TEXT_EDIT]u8
-    ui.tree_text_set(value[:],author.records_text(r,s^))
+    ui.tree_text_set(value[:],ui.records_text(r,s^))
     ui.tree_text_set(initial[:],default)
     if !value_row(p,label,Text_Value,&value,initial,about) {return}
-    author.records_text_set(r,s,serial.text_field(value[:]))
+    ui.records_text_set(r,s,serial.text_field(value[:]))
     return true
 }
 
@@ -1240,7 +1240,7 @@ revert_arrow :: proc(ctx:^ui.Context,name:string,changed:bool) -> bool {
 @(private)
 control_kind :: proc(u:^Ui_Inspector,a:^host.Assets,n:^ui.Tree_Node) -> ui.Node_Kind {
     if n.kind==.Component && a!=nil {
-        imports_cached(&u.imports,a,author.records_data(&u.records),u.allocator)
+        imports_cached(&u.imports,a,ui.records_data(&u.records),u.allocator)
         i:=int(n.component)-1
         if i>=0 && i<len(u.imports.controls) && len(u.imports.controls[i])>0 {return u.imports.controls[i][0].kind}
     }
@@ -1252,13 +1252,13 @@ button_value_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
     u:=p.u
     value,choice,boolean,link,back:=n.bind_value,n.choice_name,n.choice_bool,n.navigate,n.back
     number:=n.choice
-    bind_only(p,"Value",n.bind_value[:],.Number,"A click writes the chosen value to this field")
-    if n.bind_value[0]!=0 {
+    bind_only(p,"Value",&n.bind_value,.Number,"A click writes the chosen value to this field")
+    if n.bind_value.length!=0 {
         writes_row(p,n)
     } else if owner:=ui.page_owner(u.records.nodes[:],u.selected);owner>=0 {
-        if !n.back {page_picker(p,owner,"Navigate",n.navigate[:])}
-        if n.navigate[0]==0 {edit(u,"Back",value_row(p,"Back",Flag_Value,&n.back,false,"Return to the page and control that opened this page"))}
-    } else if n.navigate[0]!=0 || n.back {
+        if !n.back {page_picker(p,owner,"Navigate",&n.navigate)}
+        if n.navigate.length==0 {edit(u,"Back",value_row(p,"Back",Flag_Value,&n.back,false,"Return to the page and control that opened this page"))}
+    } else if n.navigate.length!=0 || n.back {
         if !row(p,"Navigation") {return}
         if ui.button(p.s.gui.ctx,ui.id(p.s.gui.ctx,"unlink"),{label="Clear link",variant="field",width=-1}).clicked {
             n.navigate,n.back={},false
@@ -1272,11 +1272,11 @@ button_value_rows :: proc(p:^Pane,n:^ui.Tree_Node) {
 }
 
 @(private)
-page_picker :: proc(p:^Pane,owner:int,label:string,field:[]u8) {
+page_picker :: proc(p:^Pane,owner:int,label:string,field:^ui.Tree_String) {
     if !row(p,label,"A named page of this Switcher") {return}
     names:=make([dynamic]string,context.temp_allocator)
     append(&names,"None")
-    current:=serial.text_field(field)
+    current:=ui.records_text(&p.u.records,field^)
     selected:=0
     for &page in p.u.records.nodes {
         if int(page.parent)!=owner {continue}
@@ -1288,7 +1288,7 @@ page_picker :: proc(p:^Pane,owner:int,label:string,field:[]u8) {
     if selected==0 && current!="" {selected=len(names);append(&names,current)}
     ctx:=p.s.gui.ctx
     if ui.dropdown(ctx,ui.id(ctx,label),{list=names[:]},&selected,{width=-1}) && selected>=0 && selected<len(names) {
-        ui.tree_text_set(field,names[selected] if selected>0 else "")
+        ui.records_text_set(&p.u.records,field,names[selected] if selected>0 else "")
         changed(p.u,label)
     }
 }
@@ -1299,17 +1299,17 @@ page_picker :: proc(p:^Pane,owner:int,label:string,field:[]u8) {
 @(private)
 writes_row :: proc(p:^Pane,n:^ui.Tree_Node) {
     s,u:=p.s,p.u
-    if leaf:=binding_leaf(p,serial.text_field(n.bind_value[:]));leaf!=nil {
+    if leaf:=binding_leaf(p,ui.records_text(&p.u.records,n.bind_value));leaf!=nil {
         #partial switch v in runtime.type_info_base(leaf).variant {
         case ^runtime.Type_Info_Enum:
             if !row(p,"Writes","The member chosen by this control") {return}
             ctx:=s.gui.ctx
-            current:=serial.text_field(n.choice_name[:])
+            current:=ui.records_text(&p.u.records,n.choice_name)
             selected:=-1
             for name,i in v.names {if name==current {selected=i}}
             if ui.dropdown(ctx,ui.id(ctx,"writes"),{list=v.names},&selected,{width=-1}) && selected>=0 && selected<len(v.names) {
                 n.choice,n.choice_bool=0,false
-                ui.tree_text_set(n.choice_name[:],v.names[selected])
+                ui.records_text_set(&p.u.records,&n.choice_name,v.names[selected])
                 changed(u,"Writes")
             }
             return
@@ -1329,12 +1329,12 @@ writes_row :: proc(p:^Pane,n:^ui.Tree_Node) {
 }
 
 @(private)
-action_row :: proc(p:^Pane,label:string,field:[]u8) -> (changed:bool) {
+action_row :: proc(p:^Pane,label:string,field:^ui.Tree_String) -> (changed:bool) {
     ctx:=p.s.gui.ctx
     info:=p.s.app.info
     names:=make([dynamic]string,context.temp_allocator)
     append(&names,"None")
-    current:=serial.text_field(field)
+    current:=ui.records_text(&p.u.records,field^)
     selected:=0
     if info!=nil {
         for entry in core.names_of(info,inp.Action) {
@@ -1350,8 +1350,7 @@ action_row :: proc(p:^Pane,label:string,field:[]u8) -> (changed:bool) {
     }
     if row(p,label,"An input action of the game; one marked missing the game does not declare, and does nothing") {
         if ui.dropdown(ctx,ui.id(ctx,label),{list=names[:]},&selected,{width=-1}) && !(missing && selected==len(names)-1) {
-            for &b in field {b=0}
-            if selected>0 {copy(field[:len(field)-1],names[selected])}
+            ui.records_text_set(&p.u.records,field,names[selected] if selected>0 else "")
             changed=true
         }
     }

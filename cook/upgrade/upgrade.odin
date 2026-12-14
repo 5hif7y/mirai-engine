@@ -63,6 +63,7 @@ steps :: proc() -> []Step {
         {asset.KIND_UI,14,ui_14},
         {asset.KIND_UI,15,ui_15},
         {asset.KIND_UI,16,ui_16},
+        {asset.KIND_UI,17,ui_17},
         {PCG_KIND,2,pcg_2},
         {PARTICLE_KIND,14,particle_14},
         {FRACTURE_KIND,4,fracture_4},
@@ -185,6 +186,7 @@ registry :: proc(r:^asset.Registry,table:[]Step,allocator:=context.allocator,plu
         }
         if _,held:=asset.registry_memory_find(r,found.path);held {continue}
         _,last,known:=versions(table,found.kind)
+        if found.ui_source {continue}
         if !known || found.kind_version==last {
             if made_again(table,found.kind,found.kind_version) {continue}
             if !file_streams_0(asset.registry_file_path(r,found.path,context.temp_allocator)) {continue}

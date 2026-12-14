@@ -2,7 +2,6 @@ package author
 
 import "core:fmt"
 import "core:slice"
-import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
@@ -33,20 +32,20 @@ selection_roots :: proc(nodes:[]ui.Tree_Node,rows:[]int,allocator:=context.temp_
 }
 
 // Removes the nodes of rows and what they hold.
-records_delete_rows :: proc(r:^Records,rows:[]int) {
+records_delete_rows :: proc(r:^ui.Records,rows:[]int) {
     roots:=selection_roots(r.nodes[:],rows)
     #reverse for row in roots {records_delete(r,row)}
 }
 
 // Copies each node of rows with what it holds right after it; returns the
 // copies, in the order of their originals.
-records_duplicate_rows :: proc(r:^Records,rows:[]int,allocator:=context.temp_allocator) -> []int {
+records_duplicate_rows :: proc(r:^ui.Records,rows:[]int,allocator:=context.temp_allocator) -> []int {
     list:=&r.nodes
     if list==nil {return nil}
     roots:=selection_roots(list[:],rows)
     copies:=make([]int,len(roots),allocator)
     sizes:=make([]int,len(roots),context.temp_allocator)
-    for row,i in roots {sizes[i]=records_subtree(list[:],row)+1}
+    for row,i in roots {sizes[i]=ui.records_subtree(list[:],row)+1}
     // From the last: a copy does not move the rows before it.
     for i:=len(roots)-1;i>=0;i-=1 {
         copies[i]=records_duplicate(r,roots[i])
@@ -61,14 +60,14 @@ records_duplicate_rows :: proc(r:^Records,rows:[]int,allocator:=context.temp_all
 
 // Copies the nodes of rows of the tree and what they hold into clip, in
 // allocator, one block after another: the first node of each is a root.
-records_copy_rows :: proc(r:^Records,rows:[]int,clip:^Clip_Nodes,allocator:=context.allocator) {
+records_copy_rows :: proc(r:^ui.Records,rows:[]int,clip:^Clip_Nodes,allocator:=context.allocator) {
     roots:=selection_roots(r.nodes[:],rows)
     if len(roots)==0 {return}
     records_copy(r,roots[0],clip,allocator)
     for row in roots[1:] {
-        block:Records
+        block:ui.Records
         if !records_extract(r,row,&block,context.temp_allocator) {continue}
-        m:=merge_begin(&clip.records,&block)
+        m:=ui.merge_begin(&clip.records,&block)
         merge_put(&m,block.nodes[:],block.overrides[:],len(clip.records.nodes),-1)
     }
 }
@@ -86,7 +85,7 @@ clip_blocks :: proc(clip:^Clip_Nodes,allocator:=context.temp_allocator) -> [][2]
 // after it otherwise, or last at the root (-1), the blocks one after another,
 // with copies of the rows of its file they use (records_paste). Returns the
 // first row of each copy; none when there is nothing to paste or no room.
-records_paste_rows :: proc(r:^Records,row:int,clip:^Clip_Nodes,allocator:=context.temp_allocator) -> []int {
+records_paste_rows :: proc(r:^ui.Records,row:int,clip:^Clip_Nodes,allocator:=context.temp_allocator) -> []int {
     from:=&clip.records
     blocks:=clip_blocks(clip)
     pasted:=make([dynamic]int,0,len(blocks),allocator)
@@ -94,13 +93,13 @@ records_paste_rows :: proc(r:^Records,row:int,clip:^Clip_Nodes,allocator:=contex
     parent,at:=-1,len(r.nodes)
     if row>=0 && row<len(r.nodes) {
         if records_takes(r.nodes[:],row) && ui.node_kind_holds(r.nodes[row].kind) {
-            parent,at=row,row+records_subtree(r.nodes[:],row)+1
+            parent,at=row,row+ui.records_subtree(r.nodes[:],row)+1
         } else {
-            parent,at=int(r.nodes[row].parent),row+records_subtree(r.nodes[:],row)+1
+            parent,at=int(r.nodes[row].parent),row+ui.records_subtree(r.nodes[:],row)+1
             if !records_takes(r.nodes[:],parent) {return pasted[:]}
         }
     }
-    m:=merge_begin(r,from)
+    m:=ui.merge_begin(r,from)
     for block in blocks {
         first,count:=block[0],block[1]
         nodes:=make([]ui.Tree_Node,count,context.temp_allocator)
@@ -127,14 +126,14 @@ records_paste_rows :: proc(r:^Records,row:int,clip:^Clip_Nodes,allocator:=contex
 // a root), one after another before the row before (-1: last). Returns
 // where each went, in order; nil when one cannot go there: into itself or
 // into what takes no other node.
-records_place_rows :: proc(r:^Records,rows:[]int,parent,before:int,allocator:=context.temp_allocator) -> []int {
+records_place_rows :: proc(r:^ui.Records,rows:[]int,parent,before:int,allocator:=context.temp_allocator) -> []int {
     list:=r.nodes[:]
     roots:=selection_roots(list,rows)
     if len(roots)==0 || parent>=len(list) || before>=len(list) {return nil}
     inside :: proc(at,row,count:int) -> bool {return at>=row && at<row+count}
     moved_in:=0
     for row in roots {
-        count:=records_subtree(list,row)+1
+        count:=ui.records_subtree(list,row)+1
         if parent>=0 && inside(parent,row,count) || before>=0 && inside(before,row,count) {return nil}
         if int(list[row].parent)==parent {moved_in+=1}
     }
@@ -158,7 +157,7 @@ records_place_rows :: proc(r:^Records,rows:[]int,parent,before:int,allocator:=co
         if before>row {before-=count}
     }
     at:=before
-    if at<0 {at=len(r.nodes) if parent<0 else parent+records_subtree(r.nodes[:],parent)+1}
+    if at<0 {at=len(r.nodes) if parent<0 else parent+ui.records_subtree(r.nodes[:],parent)+1}
     placed:=make([]int,len(roots),allocator)
     for &block,i in blocks {
         if !records_block_put(r,block,at,parent) {return nil}
@@ -170,39 +169,8 @@ records_place_rows :: proc(r:^Records,rows:[]int,parent,before:int,allocator:=co
 
 // ---------------------------------------------------------------- grid columns
 
-// How many nodes of the file and the overrides of its
-// instances name a row of grid_tracks.
-records_grid_tracks_users :: proc(r:^Records,row:int) -> (users:int) {
-    for &n in r.nodes {users+=int(int(n.layout.tracks)==row+1)+int(int(n.layout.row_tracks)==row+1)}
-    for &o in r.overrides {users+=int(.Layout in o.fields && (int(o.values.layout.tracks)==row+1 || int(o.values.layout.row_tracks)==row+1))}
-    return
-}
-
-// The row of grid_tracks a Grid node changes: its own, made the first time
-// with one Grow column for each of its columns, or a copy of the one it
-// shares. -1 when there is no room.
-records_grid_tracks :: proc(r:^Records,node:^ui.Tree_Node,rows:=false) -> int {
-    ref:=&node.layout.row_tracks if rows else &node.layout.tracks
-    at:=int(ref^)-1
-    if at>=0 && at<len(r.grid_tracks) && records_grid_tracks_users(r,at)<=1 {return at}
-    if len(r.grid_tracks)>=int(max(u16)) {return -1}
-    tracks:ui.Grid_Tracks
-    if at>=0 && at<len(r.grid_tracks) {
-        tracks=r.grid_tracks[at]
-    } else if rows {
-        tracks.count=1
-        tracks.columns[0]=ui.FIT
-    } else {
-        tracks.count=u8(clamp(int(node.layout.columns),1,ui.GRID_TRACKS))
-        for &column in tracks.columns[:tracks.count] {column=ui.GROW}
-    }
-    if _,err:=append(&r.grid_tracks,tracks);err!=nil {return -1}
-    ref^=u16(len(r.grid_tracks))
-    return len(r.grid_tracks)-1
-}
-
 // Sets how many columns a row of grid_tracks has: those added grow.
-records_grid_tracks_count :: proc(r:^Records,row,count:int) {
+records_grid_tracks_count :: proc(r:^ui.Records,row,count:int) {
     if row<0 || row>=len(r.grid_tracks) {return}
     t:=&r.grid_tracks[row]
     count:=clamp(count,1,ui.GRID_TRACKS)
@@ -211,24 +179,11 @@ records_grid_tracks_count :: proc(r:^Records,row,count:int) {
     t.count=u8(count)
 }
 
-// The node goes back to columns of the same width; the row it named goes
-// when nothing else names it, and the rows after it move up.
-records_grid_tracks_drop :: proc(r:^Records,node:^ui.Tree_Node,rows:=false) {
-    ref:=&node.layout.row_tracks if rows else &node.layout.tracks
-    at:=int(ref^)-1
-    ref^=0
-    if at<0 || at>=len(r.grid_tracks) || records_grid_tracks_users(r,at)>0 {return}
-    ordered_remove(&r.grid_tracks,at)
-    shift :: proc(tracks:^u16,at:int) {if int(tracks^)>at+1 {tracks^-=1}}
-    for &n in r.nodes {shift(&n.layout.tracks,at);shift(&n.layout.row_tracks,at)}
-    for &o in r.overrides {shift(&o.values.layout.tracks,at);shift(&o.values.layout.row_tracks,at)}
-}
-
 // ---------------------------------------------------------------- animations
 
 // Adds part, an earlier animation, at the end of the parts of a group,
 // wherever its parts are in the table. False when anim is no group.
-records_part_add :: proc(r:^Records,anim:int,part:ui.Anim) -> bool {
+records_part_add :: proc(r:^ui.Records,anim:int,part:ui.Anim) -> bool {
     if anim<0 || anim>=len(r.anims) || r.anims[anim].kind==.Clip {return false}
     a:=&r.anims[anim]
     at:=int(a.first+a.count)
@@ -239,48 +194,6 @@ records_part_add :: proc(r:^Records,anim:int,part:ui.Anim) -> bool {
     }
     a.count+=1
     return true
-}
-
-// Removes the part-th part of a group.
-records_part_remove :: proc(r:^Records,anim,part:int) {
-    if anim<0 || anim>=len(r.anims) || r.anims[anim].kind==.Clip {return}
-    a:=&r.anims[anim]
-    if part<0 || part>=int(a.count) {return}
-    at:=int(a.first)+part
-    ordered_remove(&r.parts,at)
-    for &other,i in r.anims {
-        if i!=anim && other.kind!=.Clip && int(other.first)>at {other.first-=1}
-    }
-    a.count-=1
-}
-
-// Removes an animation of the file with its tracks and keys, or its parts:
-// the groups that played it and the sets that named it lose it, and the
-// animations after it move up a row.
-records_anim_remove :: proc(r:^Records,anim:int) {
-    if anim<0 || anim>=len(r.anims) {return}
-    a:=r.anims[anim]
-    if a.kind==.Clip {
-        records_anim_contents_drop(r,anim)
-    } else {
-        for part:=int(a.count)-1;part>=0;part-=1 {records_part_remove(r,anim,part)}
-    }
-    // Groups that play it lose it.
-    played:=ui.Anim(anim+1)
-    for &other,i in r.anims {
-        if i==anim || other.kind==.Clip {continue}
-        for part:=int(other.count)-1;part>=0;part-=1 {
-            if r.parts[int(other.first)+part]==played {records_part_remove(r,i,part)}
-        }
-    }
-    ordered_remove(&r.anims,anim)
-    for &part in r.parts {if part>played {part-=1}}
-    fix :: proc(value:^ui.Anim,played:ui.Anim) {
-        if value^==played {value^=0} else if value^>played {value^-=1}
-    }
-    for &set in r.anim_sets {
-        fix(&set.shown,played);fix(&set.hidden,played);fix(&set.clicked,played)
-    }
 }
 
 // ---------------------------------------------------------------- widgets
@@ -338,7 +251,7 @@ widget_walk_down :: proc(w:^Widget_Walk,used:[]ui.Tree_Component) -> bool {
 
 // The components of a .ui, read from its file. user: the ^Assets.
 widget_uses_of_file :: proc(user:rawptr,id:base.Asset_Id) -> (used:[]ui.Tree_Component,read:bool) {
-    records:Records
+    records:ui.Records
     if !records_read((^Assets)(user)^,id,&records,context.temp_allocator) {return}
     return records.components[:],true
 }
@@ -352,73 +265,21 @@ widget_reaches :: proc(from,target:base.Asset_Id,uses:Widget_Uses,user:rawptr) -
     return read && widget_walk(used,from,target,uses,user).reached
 }
 
-// Takes away the tracks and keys of an animation, or its parts: the row stays
-// for the events that play it, with nothing in it.
-records_anim_contents_drop :: proc(r:^Records,anim:int) {
-    if anim<0 || anim>=len(r.anims) {return}
-    a:=r.anims[anim]
-    if a.kind==.Clip {
-        for t:=int(a.first+a.count)-1;t>=int(a.first);t-=1 {
-            track:=r.tracks[t]
-            records_keys_remove(r,int(track.first_key),int(track.key_count))
-        }
-        remove_range(&r.tracks,int(a.first),int(a.first+a.count))
-        for &other,i in r.anims {
-            if i!=anim && other.kind==.Clip && other.first>=a.first+a.count {other.first-=a.count}
-        }
-    } else {
-        for part:=int(a.count)-1;part>=0;part-=1 {records_part_remove(r,anim,part)}
-    }
-    r.anims[anim].first,r.anims[anim].count=0,0
-}
-
 // ---------------------------------------------------------------- what a widget takes
 
-// The node of the file called name; nil: none.
-records_node_named :: proc(r:^Records,name:string) -> ^ui.Tree_Node {
-    if name=="" {return nil}
-    for &n in r.nodes {if serial.text_field(n.name[:])==name {return &n}}
-    return nil
-}
-
-// Why a parameter cannot have the name its row has; empty: it can.
-records_param_valid_name :: proc(r:^Records,row:int) -> string {
-    p:=&r.params[row]
-    name:=serial.text_field(p.name[:])
-    if name=="" || name=="children" {return "A parameter needs a name of its own"}
-    reserved:=DOCUMENT_NODE_KEYS
-    _,is_node:=doc_instance_field(name)
-    if slice.contains(reserved[:],name) || is_node {return "A node has a key of that name"}
-    for &other,i in r.params {if i!=row && other.name==p.name {return "The widget has a parameter of that name"}}
-    return ""
-}
-
 // A new parameter, called param and a number no other has, going to the text of its root.
-records_param_add :: proc(r:^Records) -> int {
+records_param_add :: proc(r:^ui.Records) -> int {
     append(&r.params,ui.Tree_Param{})
     at:=len(r.params)-1
     for n in 1..=at+1 {
         ui.tree_text_set(r.params[at].name[:],fmt.tprintf("param%d",n))
-        if records_param_valid_name(r,at)=="" {break}
+        if ui.records_param_valid_name(r,at)=="" {break}
     }
     return at
 }
 
-// Only infer the primary input. An explicit node.field selects any other one.
-records_param_default :: proc(n:^ui.Tree_Node) -> (ui.Tree_Param_Field,bool) {
-    if n==nil {return .Text,false}
-    #partial switch n.kind {
-    case .Text,.Rich_Text,.Button: return .Text,true
-    case .Field: return .Bind_Text,true
-    case .Checkbox,.Number,.Slider,.Progress,.Selector,.Dropdown,.Radio: return .Bind_Value,true
-    case .Image: return .Bind_Image,true
-    case .List: return .Bind_Items,true
-    }
-    return .Text,false
-}
-
 // A field of a node (node empty: the root), or a parameter of the use at node.
-records_param_target :: proc(r:^Records,row:int,node:string,field:ui.Tree_Param_Field,param:string) {
+records_param_target :: proc(r:^ui.Records,row:int,node:string,field:ui.Tree_Param_Field,param:string) {
     p:=&r.params[row]
     ui.tree_text_set(p.node[:],node)
     p.field=field
@@ -427,12 +288,12 @@ records_param_target :: proc(r:^Records,row:int,node:string,field:ui.Tree_Param_
 
 // Whether a node of the file holds what a use holds, the Slot, the last of
 // its file: one node at most. Why it cannot be; empty: done.
-records_slot_set :: proc(r:^Records,row:int,on:bool) -> string {
+records_slot_set :: proc(r:^ui.Records,row:int,on:bool) -> string {
     if row<0 || row>=len(r.nodes) {return "Choose a node"}
     n:=&r.nodes[row]
     if !on {n.flags-={.Slot};return ""}
     if !ui.node_kind_holds(n.kind) {return "Only what holds nodes takes the Slot"}
-    if row+records_subtree(r.nodes[:],row)!=len(r.nodes)-1 {return "The Slot is the last node of the widget: move it after the others first"}
+    if row+ui.records_subtree(r.nodes[:],row)!=len(r.nodes)-1 {return "The Slot is the last node of the widget: move it after the others first"}
     for &other in r.nodes {other.flags-={.Slot}}
     r.nodes[row].flags+={.Slot}
     return ""
@@ -441,25 +302,25 @@ records_slot_set :: proc(r:^Records,row:int,on:bool) -> string {
 // What a widget made of a part of another file takes: for each named node of
 // its nodes that shows a text or binds one, a parameter of that name, so a
 // use names only what differs.
-records_widget_params :: proc(r:^Records) {
+records_widget_params :: proc(r:^ui.Records) {
     for &n,row in r.nodes {
         name:=serial.text_field(n.name[:])
         if row==0 || name=="" || n.kind==.Component {continue}
         fields:ui.Tree_Param_Field
         ok:=false
         switch {
-        case serial.text_field(n.bind_text[:])!="":  fields,ok=.Bind_Text,true
-        case serial.text_field(n.bind_value[:])!="": fields,ok=.Bind_Value,true
-        case records_text(r,n.text)!="":             fields,ok=.Text,true
+        case n.bind_text.length!=0:  fields,ok=.Bind_Text,true
+        case n.bind_value.length!=0: fields,ok=.Bind_Value,true
+        case ui.records_text(r,n.text)!="":             fields,ok=.Text,true
         }
         if !ok || len(r.params)>=WIDGET_MADE_PARAMS {continue}
         append(&r.params,ui.Tree_Param{field=fields})
         at:=len(r.params)-1
         ui.tree_text_set(r.params[at].name[:],name)
         ui.tree_text_set(r.params[at].node[:],name)
-        if records_param_valid_name(r,at)!="" {
+        if ui.records_param_valid_name(r,at)!="" {
             ui.tree_text_set(r.params[at].name[:],fmt.tprintf("%s_%s",name,fields==.Text ? "text" : "value"))
-            if records_param_valid_name(r,at)!="" {ordered_remove(&r.params,at)}
+            if ui.records_param_valid_name(r,at)!="" {ordered_remove(&r.params,at)}
         }
     }
 }

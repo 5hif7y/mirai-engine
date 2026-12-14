@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:host/uitree"
 import "mirai:cook/author"
 import "mirai:core"
 import "mirai:editor"
@@ -37,13 +38,13 @@ project_destroy :: proc(p:^Project) {
 // Writes records to path as the .ui id; imports as host.ui_tree_imports reads them.
 @(private="file")
 project_put :: proc(t:^testing.T,p:^Project,path:string,id:base.Asset_Id,data:ui.Tree_Data,imports:[]ui.Tree_Data={},loc:=#caller_location) -> bool {
-    bytes,error:=host.ui_tree_bytes(&p.assets.types,id,data,imports,context.temp_allocator)
+    bytes,error:=uitree.encode(&p.assets.types,id,data,imports,context.temp_allocator)
     if !testing.expect_value(t,error,asset.Error.None,loc=loc) {return false}
     return testing.expect_value(t,asset.registry_memory_set(&p.assets.registry,path,bytes),asset.Error.None,loc=loc)
 }
 
 @(private="file")
-project_records :: proc(t:^testing.T,p:^Project,id:base.Asset_Id,r:^author.Records,loc:=#caller_location) -> bool {
+project_records :: proc(t:^testing.T,p:^Project,id:base.Asset_Id,r:^ui.Records,loc:=#caller_location) -> bool {
     return testing.expect(t,author.records_read(author.assets_of(&p.assets),id,r,context.temp_allocator),"the .ui reads",loc=loc)
 }
 
@@ -80,15 +81,15 @@ instance_data :: proc(instance:string,widget:base.Asset_Id,target:string) -> ui.
 }
 
 @(private="file")
-override_of :: proc(r:^author.Records) -> string {return serial.text_field(r.overrides[0].node[:])}
+override_of :: proc(r:^ui.Records) -> string {return serial.text_field(r.overrides[0].node[:])}
 
 // Whether records of a .ui load with the widgets the registry has for them.
 @(private="file")
-loads :: proc(p:^Project,id:base.Asset_Id,r:^author.Records) -> bool {
-    data:=author.records_data(r)
+loads :: proc(p:^Project,id:base.Asset_Id,r:^ui.Records) -> bool {
+    data:=ui.records_data(r)
     imports,ok:=host.ui_tree_imports(&p.assets,data)
     if !ok {return false}
-    _,error:=host.ui_tree_bytes(&p.assets.types,id,data,imports,context.temp_allocator)
+    _,error:=uitree.encode(&p.assets.types,id,data,imports,context.temp_allocator)
     return error==.None
 }
 
@@ -107,14 +108,14 @@ a_renamed_node_renames_the_overrides_of_the_interfaces_that_use_its_widget :: pr
     if !ok {return}
 
     // label of card becomes caption: what names it through card follows, the label of panel does not.
-    renamed:=[2]author.Records{}
+    renamed:=[2]ui.Records{}
     for id,i in ([2]base.Asset_Id{SLOT_ID,SCREEN_ID}) {
         if !project_records(t,&p,id,&renamed[i]) {return}
         testing.expect_value(t,records_rename_follow(&p.assets,&renamed[i],CARD_ID,"label","caption"),1)
     }
     testing.expect_value(t,override_of(&renamed[0]),"caption")
     testing.expect_value(t,override_of(&renamed[1]),"slot/caption")
-    other:author.Records
+    other:ui.Records
     if !project_records(t,&p,OTHER_ID,&other) {return}
     testing.expect_value(t,records_rename_follow(&p.assets,&other,CARD_ID,"label","caption"),0)
     testing.expect_value(t,override_of(&other),"label")
@@ -122,15 +123,15 @@ a_renamed_node_renames_the_overrides_of_the_interfaces_that_use_its_widget :: pr
 
     // With card renamed, what followed loads and what did not follow does not.
     if !project_put(t,&p,"card.ui",CARD_ID,widget_data("card","caption")) {return}
-    stale:author.Records
+    stale:ui.Records
     if !project_records(t,&p,SLOT_ID,&stale) {return}
     testing.expect(t,!loads(&p,SLOT_ID,&stale),"An override of a node the widget no longer has does not load")
     testing.expect(t,loads(&p,SLOT_ID,&renamed[0]))
-    if !project_put(t,&p,"slot.ui",SLOT_ID,author.records_data(&renamed[0]),{widget_data("card","caption")}) {return}
+    if !project_put(t,&p,"slot.ui",SLOT_ID,ui.records_data(&renamed[0]),{widget_data("card","caption")}) {return}
     testing.expect(t,loads(&p,SCREEN_ID,&renamed[1]))
 
     // The instance inside the widget renamed: the path follows in its first part.
-    screen:author.Records
+    screen:ui.Records
     if !project_records(t,&p,SCREEN_ID,&screen) {return}
     testing.expect_value(t,records_rename_follow(&p.assets,&screen,SLOT_ID,"slot","socket"),1)
     testing.expect_value(t,override_of(&screen),"socket/label")
@@ -244,36 +245,36 @@ the_check_of_interfaces_reads_again_only_what_changed_and_finds_what_the_full_ch
 
 // The params of a reading read against the types of the assets, with no file.
 @(private="file")
-call_args :: proc(reading:^author.Reading,types:^asset.Types,params:string) -> author.Tree_Args {
+call_args :: proc(reading:^ui.Reading,types:^asset.Types,params:string) -> author.Tree_Args {
     reading^={raw=params,allocator=context.temp_allocator}
     args:=author.Tree_Args{reading=reading,types=types}
-    args.keys,args.values,_=author.tree_object(reading,params,"params")
+    args.keys,args.values,_=ui.tree_object(reading,params,"params")
     return args
 }
 
 // Writes a document as the file path, id, through the same route as ui.write.
 @(private="file")
-project_doc :: proc(t:^testing.T,p:^Project,path:string,id:base.Asset_Id,text:string,loc:=#caller_location) -> (r:author.Records,ok:bool) {
+project_doc :: proc(t:^testing.T,p:^Project,path:string,id:base.Asset_Id,text:string,loc:=#caller_location) -> (r:ui.Records,ok:bool) {
     empty:=[1]ui.Node_Style{{}}
-    if !testing.expect(t,author.records_load(&r,{styles=empty[:]},context.temp_allocator),loc=loc) {return}
-    reading:author.Reading
+    if !testing.expect(t,ui.records_load(&r,{styles=empty[:]},context.temp_allocator),loc=loc) {return}
+    reading:ui.Reading
     args:=call_args(&reading,&p.assets.types,"{}")
     args.assets=author.assets_of(&p.assets)
     args.asset=id
     if _,_,applied:=author.document_apply(&args,&r,-1,text);!testing.expectf(t,applied,"%s",reading.problem,loc=loc) {return}
-    imports,imported:=host.ui_tree_imports(&p.assets,author.records_data(&r))
+    imports,imported:=host.ui_tree_imports(&p.assets,ui.records_data(&r))
     if !testing.expectf(t,imported,"%s does not read what it uses",path,loc=loc) {return}
-    bytes,error:=author.records_commit(&p.assets.types,id,&r,imports)
+    bytes,error:=author.records_commit(author.assets_of(&p.assets),id,&r,imports)
     if !testing.expect_value(t,error,asset.Error.None,loc=loc) {return}
     return r,testing.expect_value(t,asset.registry_memory_set(&p.assets.registry,path,bytes),asset.Error.None,loc=loc)
 }
 
 @(private="file")
-doc_text :: proc(p:^Project,r:^author.Records) -> string {
+doc_text :: proc(p:^Project,r:^ui.Records) -> string {
     buffer:=make([]u8,1<<16,context.temp_allocator)
     w:serial.Writer
     serial.writer_init_fixed(&w,buffer)
-    reading:author.Reading
+    reading:ui.Reading
     args:=call_args(&reading,&p.assets.types,"{}")
     args.assets=author.assets_of(&p.assets)
     libs:=author.doc_libs(&args,r)
@@ -287,7 +288,7 @@ doc_text :: proc(p:^Project,r:^author.Records) -> string {
 @(private="file") WIDGET_SCREEN :: `{"use":["ui/outer.ui","ui/select_row.ui"],"nodes":[{"name":"root","kind":"Box","children":[{"name":"first","kind":"outer","heading":"Hello","children":[{"name":"held","kind":"Button","text":"Ok"}]},{"name":"second","kind":"select_row","label":"Volume","options":"Low|High","bind":"Game.volume"}]}]}`
 
 @(private="file")
-widgets_project :: proc(t:^testing.T,p:^Project,name:string) -> (screen:author.Records,ok:bool) {
+widgets_project :: proc(t:^testing.T,p:^Project,name:string) -> (screen:ui.Records,ok:bool) {
     if !project_init(t,p,name) {return}
     project_doc(t,p,"ui/theme.ui",THEME_FILE_ID,WIDGET_THEME) or_return
     project_doc(t,p,"ui/select_row.ui",ROW_ID,WIDGET_ROW) or_return
@@ -305,8 +306,8 @@ what_make_widget_declares_and_what_a_person_changes :: proc(t:^testing.T) {
         ui.tree_node_record(&texts,1,{kind=.Progress,name="fuel",bind_value="Game.fuel"}),
         ui.tree_node_record(&texts,1,{kind=.Box,name="content"}),
     }
-    r,widget:author.Records
-    testing.expect(t,author.records_load(&r,{text=texts[:],nodes=nodes,styles={{}}},context.temp_allocator))
+    r,widget:ui.Records
+    testing.expect(t,ui.records_load(&r,{text=texts[:],nodes=nodes,styles={{}}},context.temp_allocator))
     testing.expect(t,author.records_widget_data(&r,1,&widget,context.temp_allocator))
     if !testing.expect_value(t,len(widget.params),2) {return}
     testing.expect_value(t,serial.text_field(widget.params[0].name[:]),"title")
@@ -316,7 +317,7 @@ what_make_widget_declares_and_what_a_person_changes :: proc(t:^testing.T) {
     at:=author.records_param_add(&widget)
     testing.expect_value(t,serial.text_field(widget.params[at].name[:]),"param1")
     ui.tree_text_set(widget.params[at].name[:],"text")
-    testing.expect(t,author.records_param_valid_name(&widget,at)!="","a key of a node is no parameter")
+    testing.expect(t,ui.records_param_valid_name(&widget,at)!="","a key of a node is no parameter")
     ui.tree_text_set(widget.params[at].name[:],"note")
     author.records_param_target(&widget,at,"title",.Bind_Text,"")
     testing.expect_value(t,serial.text_field(widget.params[at].node[:]),"title")
@@ -463,22 +464,22 @@ a_write_refuses_the_paths_the_game_lacks_and_changes_nothing :: proc(t:^testing.
         message,written:=write(&s,c.asset,c.node,c.document)
         testing.expectf(t,written,"%s %s: %s",c.asset,c.node,message)
     }
-    hud:author.Records
+    hud:ui.Records
     if !project_records(t,&p,HUD_ID,&hud) {return}
-    holds :: proc(r:^author.Records,holder,held:string) -> bool {
-        at:=author.document_row_of(r,held)
+    holds :: proc(r:^ui.Records,holder,held:string) -> bool {
+        at:=ui.document_row_of(r,held)
         return at>=0 && r.nodes[at].parent>=0 && serial.text_field(r.nodes[r.nodes[at].parent].name[:])==holder
     }
     testing.expect(t,holds(&hud,"slots","cell") && holds(&hud,"cell","slot") && holds(&hud,"enemies","foe"),doc_text(&p,&hud))
-    testing.expect(t,author.document_row_of(&hud,"enemy")<0 && author.records_subtree(hud.nodes[:],author.document_row_of(&hud,"enemies"))==1,"what the List held went")
+    testing.expect(t,ui.document_row_of(&hud,"enemy")<0 && ui.records_subtree(hud.nodes[:],ui.document_row_of(&hud,"enemies"))==1,"what the List held went")
     _,held:=asset.registry_memory_find(&p.assets.registry,"hud/stale.ui")
     testing.expect(t,held,"the registry holds a write the game takes until its step is written")
     // Written whole, the file answers for every path it holds.
-    stale:author.Records
+    stale:ui.Records
     if !project_records(t,&p,STALE_ID,&stale) {return}
     inspector:=Ui_Inspector{allocator=context.allocator,id=STALE_ID}
     defer author.bind_types_free(&inspector.bind_types)
-    stale_data:=author.records_data(&stale)
+    stale_data:=ui.records_data(&stale)
     assets:=author.assets_of(&p.assets)
     why:=inspector_binding_error(&inspector,assets,&info,stale_data,nil)
     testing.expect(t,strings.contains(why,"Status.fuel"),why)

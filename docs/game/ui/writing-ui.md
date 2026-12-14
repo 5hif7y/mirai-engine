@@ -1,10 +1,9 @@
 # Writing a .ui
 
-A `.ui` is the source of an interface and it has one route: you write a document, nested and by
-name, and the editor keeps it in the file. `ui.inspect` gives back the same document, and the
-visual editor edits the same `.ui`; nothing regenerates over what either did. Names stay named:
-`ui.write(ui.inspect(x))` changes nothing; names are unique in a file (a second `icon` is refused
-with both paths). Add `ui_inspector` to the `plugins` of `project.mirai` (a new game has it).
+A `.ui` is a UTF-8 JSON file. `ui.inspect` reads the document directly. The visual editor and
+`ui.write` save to that same file. Keep the top-level `id` when editing by hand. `ui.write` can
+supply it for you. Node names are unique within a file. Add `ui_inspector` to the `plugins` of
+`project.mirai` for the editor commands. New games include it.
 
 ## A working document
 
@@ -77,10 +76,10 @@ A document only sees its own `styles` and those of what it lists in `use`.
 
 Changing a single piece: `ui.write` with `node=<name>` declares that node and what it holds, and
 nothing else of the file changes; a document with only `styles` or `animations` changes those it
-names. Paths: `ui.paths` lists what a binding of a node can take. `ui.write` refuses a path the
-built game lacks and says what the game has there: declare the component or the field and build
-before binding it. A path that starts with `@` is of a widget and is checked where it is used.
-`ui.check` says what the game lacks in every `.ui`. `ui.capture` draws one alone.
+names. Use `mirai ui write` or `mirai ui patch` to edit bindings before building the game.
+Run `mirai build editor .` and `mirai ui check` to validate them. The editor checks bindings
+against the loaded game. A path starting with `@` belongs to a widget and is checked where it
+is used. `ui.paths` lists choices for a binding and `ui.capture` draws one interface alone.
 
 ## Migrating an older menu
 
@@ -93,7 +92,7 @@ and an editable field needs a writable byte buffer with room for the terminator.
 ## Without an editor
 
 Use [the CLI and patch examples](../assets/text-sources.md#small-edits) to read a subtree,
-look up a type, search for references and edit named nodes in a binary `.ui`.
+look up a type, search for references and edit named nodes in a `.ui` source.
 
 ## Controls
 

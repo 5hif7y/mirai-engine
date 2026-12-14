@@ -20,6 +20,7 @@ import "mirai:std/serial"
 // when an import is missing, does not load or has more than one root, or
 // memory runs out.
 tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_allocator) -> (linked:Tree_Data,ok:bool) {
+    if !tree_strings_valid(data) {return {},false}
     widgets:=false
     for component in data.components {widgets|=component.widget!={}}
     if !widgets {return data,true}
@@ -105,14 +106,18 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
     for &component,row in components {
         if component.widget=={} {continue}
         widget:=imports[row]
+        expanded:[]Tree_Node
+        if used[row] {
+            nodes,pool,ok:=tree_expand(widget,allocator)
+            if !ok || len(nodes)==0 || nodes[0].parent!=-1 {return {},false}
+            expanded,widget.text=nodes,pool[:]
+        }
         at,joined_ok:=join(&widget,component.widget,&joined,&styles,&variants,&images,&fonts,&anims,&tracks,&keys,&parts,&anim_sets,&grid_tracks,&text)
         if !joined_ok {return {},false}
         if !used[row] {
             component.widget={}
             continue
         }
-        expanded,expanded_ok:=tree_expand(widget,allocator)
-        if !expanded_ok || len(expanded)==0 || expanded[0].parent!=-1 {return {},false}
         for node in expanded[1:] {if node.parent<0 {return {},false}}
         first:=u32(len(component_nodes))
         for node in expanded {
@@ -125,7 +130,7 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
             if moved.anims!=0 {moved.anims+=at.set}
             if moved.layout.row_tracks!=0 {moved.layout.row_tracks+=at.tracks}
             if moved.layout.tracks!=0 {moved.layout.tracks+=at.tracks}
-            moved.text.offset+=at.text
+            for ref in tree_string_refs(&moved) {if ref.length!=0 {ref.offset+=at.text} else {ref^={}}}
             _,error:=append(&component_nodes,moved);ok&=error==nil
         }
         if !ok {return {},false}

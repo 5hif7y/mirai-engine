@@ -1,11 +1,9 @@
 package author
 
-import "base:runtime"
-import "core:fmt"
 import "mirai:asset"
+import "mirai:host/uitree"
 import "mirai:host"
 import "mirai:std/base"
-import "mirai:std/serial"
 import "mirai:ui"
 
 // What an agent authors an interface or a scene with: the nested documents
@@ -26,56 +24,11 @@ assets_of :: proc(a:^host.Assets) -> Assets {
     return {&a.registry,&a.types}
 }
 
-// One reading of a document: the scratch its texts live in and, once it
-// fails, what is wrong with it.
-Reading :: struct {
-    allocator:runtime.Allocator,
-    raw:string,                // the text a malformed place is told in
-    assets:serial.Text_Assets, // how a document names an asset by its path
-    problem:string,
-    failed:bool,
-    internal:bool,             // what failed is not of the document: memory, the types of the build
-}
-
-// What a reading says when its allocator has no room left for what failed.
-READING_MEMORY :: "the document could not be read: memory ran out"
-
-reading_fail :: proc(reading:^Reading,message:string) {
-    reading_failf(reading,"%s",message)
-}
-reading_failf :: proc(reading:^Reading,format:string,args:..any) {
-    reading.failed,reading.internal=true,false
-    reading.problem=fmt.aprintf(format,..args,allocator=reading.allocator)
-    if reading.problem=="" {reading.problem,reading.internal=READING_MEMORY,true}
-}
-reading_broke :: proc(reading:^Reading,message:string) {
-    reading_fail(reading,message)
-    reading.internal=true
-}
-reading_brokef :: proc(reading:^Reading,format:string,args:..any) {
-    reading_failf(reading,format,..args)
-    reading.internal=true
-}
-
-// A reader of text of a document: asset fields take a path as well as an id.
-reading_reader :: proc(reading:^Reading,r:^serial.Text_Reader,text:string) {
-    serial.text_reader_init(r,text,reading.allocator)
-    r.loose_names=true
-    r.assets=reading.assets
-}
-
-// How a reading names assets with nothing but the registry of a project.
-registry_assets :: proc(registry:^asset.Registry) -> serial.Text_Assets {
-    return {user=registry,resolve=proc(user:rawptr,name,kinds:string) -> (id:base.Asset_Id,problem:string) {
-        return asset.registry_resolve((^asset.Registry)(user),name,kinds)
-    }}
-}
-
 // The records of the widgets the components of a tree name, as
 // host.ui_tree_imports gives them.
-tree_imports :: proc(a:Assets,data:ui.Tree_Data,files:^[dynamic]host.Content_Stamp=nil,allocator:=context.temp_allocator) -> (imports:[]ui.Tree_Data,ok:bool) {
+tree_imports :: proc(a:Assets,data:ui.Tree_Data,files:^[dynamic]uitree.Stamp=nil,allocator:=context.temp_allocator) -> (imports:[]ui.Tree_Data,ok:bool) {
     if a.registry==nil {return nil,false}
-    return host.ui_tree_imports_in(a.registry,a.types,data,files,allocator)
+    return uitree.load_imports(a.registry,a.types,data,files,allocator)
 }
 
 // The name of a file of the assets as people read it; missing for one the

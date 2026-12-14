@@ -7,7 +7,7 @@ import "mirai:ui"
 
 // hud(0) > title(1), bar(2) > fuel(3); menu(4); list(5) > slot(6)
 @(private="file")
-ux_sample :: proc(t:^testing.T,r:^Records) -> bool {
+ux_sample :: proc(t:^testing.T,r:^ui.Records) -> bool {
     texts:=make([dynamic]u8,context.temp_allocator)
     nodes:=[]ui.Tree_Node{
         ui.tree_node_record(&texts,-1,{kind=.Box,name="hud"}),
@@ -18,13 +18,13 @@ ux_sample :: proc(t:^testing.T,r:^Records) -> bool {
         ui.tree_node_record(&texts,-1,{kind=.List,name="list"}),
         ui.tree_node_record(&texts,5,{kind=.Text,name="slot"}),
     }
-    return testing.expect(t,records_load(r,{text=texts[:],nodes=nodes,styles={{}}},context.allocator))
+    return testing.expect(t,ui.records_load(r,{text=texts[:],nodes=nodes,styles={{}}},context.allocator))
 }
 
 @(private="file")
-ux_loads :: proc(r:^Records) -> bool {
+ux_loads :: proc(r:^ui.Records) -> bool {
     tree:ui.Widget_Tree
-    if !ui.tree_load(&tree,records_data(r),{textures=make([]u32,len(r.images),context.temp_allocator),fonts=make([]u8,len(r.fonts),context.temp_allocator)}) {return false}
+    if !ui.tree_load(&tree,ui.records_data(r),{textures=make([]u32,len(r.images),context.temp_allocator),fonts=make([]u8,len(r.fonts),context.temp_allocator)}) {return false}
     ui.tree_destroy(&tree)
     return true
 }
@@ -38,9 +38,9 @@ ux_names :: proc(nodes:[]ui.Tree_Node) -> []string {
 
 @(test)
 nodes_chosen_together_are_their_roots_once :: proc(t:^testing.T) {
-    r:Records
+    r:ui.Records
     if !ux_sample(t,&r) {return}
-    defer records_destroy(&r)
+    defer ui.records_destroy(&r)
     roots:=selection_roots(r.nodes[:],{3,0,4,0,9})
     testing.expect_value(t,len(roots),2)
     testing.expect(t,roots[0]==0 && roots[1]==4)
@@ -48,9 +48,9 @@ nodes_chosen_together_are_their_roots_once :: proc(t:^testing.T) {
 
 @(test)
 nodes_chosen_together_are_deleted_and_duplicated_together :: proc(t:^testing.T) {
-    r:Records
+    r:ui.Records
     if !ux_sample(t,&r) {return}
-    defer records_destroy(&r)
+    defer ui.records_destroy(&r)
     copies:=records_duplicate_rows(&r,{2,4})
     testing.expect_value(t,len(copies),2)
     names:=ux_names(r.nodes[:])
@@ -69,9 +69,9 @@ nodes_chosen_together_are_deleted_and_duplicated_together :: proc(t:^testing.T) 
 
 @(test)
 nodes_chosen_together_are_copied_pasted_and_moved_as_blocks :: proc(t:^testing.T) {
-    r:Records
+    r:ui.Records
     if !ux_sample(t,&r) {return}
-    defer records_destroy(&r)
+    defer ui.records_destroy(&r)
     clip:Clip_Nodes
     records_copy_rows(&r,{2,1},&clip)
     defer clip_destroy(&clip)
@@ -107,20 +107,20 @@ nodes_chosen_together_are_copied_pasted_and_moved_as_blocks :: proc(t:^testing.T
 
 @(test)
 a_grid_has_columns_of_its_own_until_they_are_the_same_again :: proc(t:^testing.T) {
-    r:Records
+    r:ui.Records
     if !ux_sample(t,&r) {return}
-    defer records_destroy(&r)
+    defer ui.records_destroy(&r)
     r.nodes[0].layout.direction,r.nodes[0].layout.columns=.Grid,3
-    at:=records_grid_tracks(&r,&r.nodes[0])
+    at:=ui.records_grid_tracks(&r,&r.nodes[0])
     testing.expect_value(t,at,0)
     testing.expect_value(t,r.nodes[0].layout.tracks,u16(1))
     testing.expect_value(t,r.grid_tracks[0].count,u8(3))
     testing.expect_value(t,r.grid_tracks[0].columns[2].kind,ui.Size_Kind.Grow)
-    testing.expect_value(t,records_grid_tracks(&r,&r.nodes[0]),0) // its own: the same row
+    testing.expect_value(t,ui.records_grid_tracks(&r,&r.nodes[0]),0) // its own: the same row
     testing.expect(t,ux_loads(&r))
     // A grid that shares the row gets a copy when it changes it.
     r.nodes[2].layout=r.nodes[0].layout
-    copy:=records_grid_tracks(&r,&r.nodes[2])
+    copy:=ui.records_grid_tracks(&r,&r.nodes[2])
     testing.expect_value(t,copy,1)
     testing.expect_value(t,r.nodes[2].layout.tracks,u16(2))
     records_grid_tracks_count(&r,copy,5)
@@ -129,11 +129,11 @@ a_grid_has_columns_of_its_own_until_they_are_the_same_again :: proc(t:^testing.T
     records_grid_tracks_count(&r,copy,1)
     testing.expect(t,r.grid_tracks[copy].count==1 && r.grid_tracks[copy].columns[1]=={})
     // The first goes back to the same widths: its row goes and the other moves up.
-    records_grid_tracks_drop(&r,&r.nodes[0])
+    ui.records_grid_tracks_drop(&r,&r.nodes[0])
     testing.expect_value(t,len(r.grid_tracks),1)
     testing.expect_value(t,r.nodes[0].layout.tracks,u16(0))
     testing.expect_value(t,r.nodes[2].layout.tracks,u16(1))
-    row:=records_grid_tracks(&r,&r.nodes[0],true)
+    row:=ui.records_grid_tracks(&r,&r.nodes[0],true)
     testing.expect_value(t,r.grid_tracks[row].count,u8(1))
     testing.expect_value(t,r.grid_tracks[row].columns[0],ui.FIT)
     testing.expect(t,ux_loads(&r))
@@ -141,9 +141,9 @@ a_grid_has_columns_of_its_own_until_they_are_the_same_again :: proc(t:^testing.T
 
 @(test)
 parts_and_animations_go_and_come_in_any_order_of_the_table :: proc(t:^testing.T) {
-    r:Records
+    r:ui.Records
     if !ux_sample(t,&r) {return}
-    defer records_destroy(&r)
+    defer ui.records_destroy(&r)
     fade:=records_clip(&r,"fade",.Opacity,{0,0,0,0},{1,0,0,0},0.2)
     grow:=records_clip(&r,"grow",.Scale,{0.5,0.5,0,0},{1,1,0,0},0.2)
     append(&r.anims,ui.Tree_Anim{kind=.Sequence,first=u32(len(r.parts))})
@@ -158,10 +158,10 @@ parts_and_animations_go_and_come_in_any_order_of_the_table :: proc(t:^testing.T)
     testing.expect_value(t,r.parts[r.anims[first].first+1],ui.Anim(grow+1))
     testing.expect_value(t,r.parts[r.anims[second].first],ui.Anim(grow+1))
     testing.expect(t,ux_loads(&r))
-    set:=records_anim_set(&r,&r.nodes[0])
+    set:=ui.records_anim_set(&r,&r.nodes[0])
     r.anim_sets[set].shown,r.anim_sets[set].hidden,r.anim_sets[set].clicked=ui.Anim(fade+1),ui.Anim(grow+1),ui.Anim(second+1)
     // Fade goes: the groups lose it, the rows after it move up.
-    records_anim_remove(&r,fade)
+    ui.records_anim_remove(&r,fade)
     testing.expect_value(t,len(r.anims),3)
     testing.expect_value(t,len(r.tracks),1)
     testing.expect_value(t,r.anims[0].first,u32(0))
@@ -171,7 +171,7 @@ parts_and_animations_go_and_come_in_any_order_of_the_table :: proc(t:^testing.T)
     testing.expect_value(t,r.anim_sets[set].hidden,ui.Anim(1))
     testing.expect_value(t,r.anim_sets[set].clicked,ui.Anim(second))
     testing.expect(t,ux_loads(&r))
-    records_part_remove(&r,first-1,0)
+    ui.records_part_remove(&r,first-1,0)
     testing.expect_value(t,r.anims[first-1].count,u32(0))
     testing.expect(t,ux_loads(&r))
 }

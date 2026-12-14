@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
+import "mirai:host/uitree"
 import importer "mirai:cook/import"
 import "mirai:host"
 import "mirai:std/base"
@@ -262,12 +263,12 @@ texts_uses :: proc(a:Assets) -> []Texts_Use {
     for &record in a.registry.files {
         switch record.kind {
         case asset.KIND_UI:
-            records:Records
+            records:ui.Records
             if !records_read(a,record.id,&records,context.temp_allocator) {continue}
-            data:=records_data(&records)
-            imports,imported:=host.ui_tree_imports_in(a.registry,a.types,data)
+            data:=ui.records_data(&records)
+            imports,imported:=uitree.load_imports(a.registry,a.types,data)
             linked,is_linked:=ui.tree_link(data,imports,context.temp_allocator)
-            nodes,expanded:=ui.tree_expand(linked,context.temp_allocator)
+            nodes,_,expanded:=ui.tree_expand(linked,context.temp_allocator)
             if !imported || !is_linked || !expanded {continue}
             for &n,row in nodes {
                 if .Localized not_in n.flags || n.kind==.Component || n.text.length==0 {continue}

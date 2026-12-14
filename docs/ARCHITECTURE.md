@@ -34,11 +34,10 @@ serves people and agents, with no second API that replicates the functionality.
 A project's game is a library (`game/`) and, for its own tools, an `editor/` package. The engine
 is libraries (`engine/*`) and an editor that is the engine's editor part.
 
-The attributes belong to the compiler (`-custom-attribute`): `component`, `storage`, `step`,
-`loops`, `stage`, `after`, `before`, `server`, `shared`, `locks`, `host`, `by_world`, `copy`,
-`swap`, `free`, `replicated`, `setting`, `single`, `description`, `queue`, `keep`,
-`persist`, `reset`, `net_message`, `from`, `reliable`, `params`. The CLI and `cook/build` pass them
-on their own; a manual build needs the flag with `build.CUSTOM_ATTRIBUTES`.
+The CLI and `cook/build` pass the attributes in `build.CUSTOM_ATTRIBUTES` to Odin through
+`-custom-attribute`. Manual builds need the same flag. The
+[generator reference](../.agents/skills/mirai-core/references/generator.md#attributes)
+lists each declaration and its options.
 
 ## The generated world
 
@@ -105,14 +104,17 @@ The field of each type is its `snake_case` name, with the package in front if tw
 - `@(net_message)`: a struct the network sends as a message (`from="client"`, `reliable`).
 - `@(storage)`: a value in `World`; a single library writes it.
 - `@(storage, queue)`: a queue of requests; many functions push and the owning library takes.
-- `@(storage, events)`: what a library reports on each tick; the others read it.
-- `@(storage, shared)`: several libraries write it, in loop order.
-- Clearing a world (loading a scene or a save, opening a document) returns to their start the
-  storages derived from its entities (by default; `@(storage, reset="f")` gives the procedure)
-  and leaves the `@(storage, keep)` ones, run state, and the settings. What a save must keep goes
-  in a component: it is saved and its `Entity` values are remapped.
-- `@(storage, persist)`: a `keep` that is player progress, not of a save; the `save` library
-  stores it in the player profile.
+- A storage reports occurrences through `core.Events(T)` fields.
+- `@(storage, shared)` admits several writers in loop order.
+- A plain storage is copied and swapped with the world. Opening a scene, save or document
+  resets it. Choose at most one of these lifetimes for a world storage without a setting.
+  - `keep` preserves run state across a clear.
+  - `persist` also stores plain player progress in the profile. Queues and events cannot persist.
+  - `transient` stays in its original world across clear, copy, swap and rollback. Frame input
+    and world identity use it.
+- `derived` applies to components. It excludes runtime rows from authored documents, undo and
+  saves. Such rows can still replicate. The field tag `mirai:"transient"` independently skips
+  serialization of that field.
 - `@(storage, host)`: a value in `Shared`.
 - `@(storage, host, by_world)`: a value in `Shared` for each `World`, in a `core.By_World`.
   Functions receive it like any storage (`^S`, `core.Ref(S)`) and get that of their world; the
@@ -121,11 +123,17 @@ The field of each type is its `snake_case` name, with the package in front if tw
   is created and the editor shows it. With `setting="machine"`, a machine setting, which the
   engine's file also stores on this machine
   ([settings](../.agents/skills/mirai-projects/references/projects.md#project-settings)).
-- `@(storage, copy="f")`, `@(storage, free="f")`: package procedures that copy (`-> bool`, `false`
-  without memory) or free what the storage contains, instead of `core.value_copy` and
-  `core.value_free` (which reach dynamic arrays and slices, but not maps or pointers).
-  `@(storage, swap="f")` swaps the contents of two worlds without allocating, instead of their
-  bytes. `@(storage, copy=false)`: the storage is neither copied nor swapped.
+  An application setting may use `host,setting`. A setting survives clear and cannot use
+  `by_world`.
+
+**Storage hooks.** The generator looks in the declaring package for public procedures named
+after the storage in snake case. For `Physics_State`, for example, `physics_state_copy` copies
+the simulation and `physics_state_copy_kept` copies only what rollback history needs.
+The remaining suffixes are `_swap`, `_diff`, `_free`, `_reset` and `_save_prepare`.
+The generator checks
+[signatures](../.agents/skills/mirai-core/references/generator.md#storage-hooks) and rejects hooks
+that cannot run for that lifetime. Without a hook, `core` copies and frees dynamic arrays and slices
+by reflection, swaps bytes, and clears by freeing and restoring defaults.
 
 **Initial values.**
 
@@ -194,7 +202,7 @@ The generator rejects with a message:
 - The game loop runs `input`, then `fixed` zero or more times (fixed step; network rollback runs
   it again with `core.Time.resimulating` and it may only touch `World`), and then `frame`, `late`,
   `ui` and `render`. The clock of each world is its `core.Time`, which is copied with it; what
-  belongs to the frame (`core.Frame_Time`, `core.Frame_Input`) is `copy=false` and a copy does not
+  belongs to the frame (`core.Frame_Time`, `core.Frame_Input`) is `transient` and a copy does not
   overwrite it.
 - The editor loop runs the same with `fixed` once per frame and `dt` 0.
 - A dedicated server (`--dedicated`) runs neither `ui` nor `render`, which belong to whoever
@@ -204,6 +212,10 @@ The generator rejects with a message:
 - A tool that advances only a part of a world (a preview's physics, the animation of a copy) runs
   the functions of some libraries in a phase with `core.world_run`, with the loop's binding and
   settle; nobody binds parameters by hand.
+
+AI uses the same steps as other game logic. A fixed server step receives a `@(params)` group
+and calls `behavior.minds_tick` with its name, enum-indexed actions and think procedure.
+The behavior plugin registers the name for the editor.
 
 **Between libraries.**
 

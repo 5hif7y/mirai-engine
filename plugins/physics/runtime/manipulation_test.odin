@@ -123,8 +123,8 @@ followed_dynamic_bodies_restore_mass_gravity_and_copy_their_manipulation_state :
     manipulation_target(&f.requests,box,{1,3,0},follow=true)
     physics_test_step(&f)
     copied:Physics_State
-    state_copy(&copied,&f.state)
-    defer state_destroy(&copied)
+    physics_state_copy(&copied,&f.state)
+    defer physics_state_free(&copied)
     held:=held_of(&copied,box)
     testing.expect(t,held!=nil && .Manipulation in held.by && held.pull=={})
     testing.expect_value(t,sim.body_type(&copied.world,body),Body_Type.Kinematic)
@@ -180,8 +180,8 @@ a_dragged_dynamic_body_collides_and_pushes_with_a_bounded_force :: proc(t:^testi
             testing.expectf(t,moved<0.05,"%s: the far box was pushed %v m",c.name,moved)
         }
         copied:Physics_State
-        state_copy(&copied,&f.state)
-        defer state_destroy(&copied)
+        physics_state_copy(&copied,&f.state)
+        defer physics_state_free(&copied)
         held:=held_of(&copied,box)
         testing.expectf(t,held!=nil && sim.joint_valid(&copied.world,held.pull),"%s: the copy lost the spring",c.name)
         testing.expect_value(t,f.problems.count,0)

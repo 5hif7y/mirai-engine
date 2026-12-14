@@ -240,9 +240,9 @@ Action_State :: struct {
     seen:u64,
     retry:bool,
 }
-@(storage,free="actions_runtime_free")
+@(storage)
 Action_Runtime :: struct {plans:[dynamic]Action_Plan,states:[dynamic]Action_State,rows:[dynamic]i32,frame:u64,animations_seen:core.Seen}
-actions_runtime_free :: proc(runtime:^Action_Runtime) {
+action_runtime_free :: proc(runtime:^Action_Runtime) {
     // A snapshot owns its cloned profile slices through the plans array (core.array_copy).
     for &plan in runtime.plans {action_plan_free(&plan,runtime.plans.allocator)}
     for &state in runtime.states {action_state_free(&state)}

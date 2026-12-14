@@ -94,7 +94,7 @@ Emitter_Shown :: struct {
 // is told only of the emitters that changed since the last frame, from what
 // the tables say changed and from their clocks, and of those whose frames
 // give something every time.
-@(storage,host,by_world,free="particle_sync_free")
+@(storage,host,by_world)
 Particle_Sync :: struct {
     shown:core.Entity_Map(Emitter_Shown),
     layers:[dynamic]core.Entity_Map(Emitter_Shown),

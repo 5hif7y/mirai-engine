@@ -56,7 +56,7 @@ Outliner :: struct {
     scope:core.Entity,       // the root of the prefab instance or section shown alone as a tree; NONE: the whole scene
 }
 
-outliner_reset :: proc(o:^Outliner) {
+outliner_clear :: proc(o:^Outliner) {
     clear(&o.expanded)
     o.expanded_serial+=1
     o.world=nil

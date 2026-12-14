@@ -183,7 +183,7 @@ Place_Result :: struct {
 @(private)
 register :: proc(s:^editor.Session) {
     query_defaults:=Query_Params{inner=2,outer=8,rings=3,per_ring=12,spacing=1,keep=5}
-    editor.api_method_register(s,{name="behavior.minds",summary="The minds the game declares (@(mind)): their names, their actions and how many Mind_Agents of the shown world run each.",flags={.Read_Only},result=type_info_of(Minds_Result),run=minds})
+    editor.api_method_register(s,{name="behavior.minds",summary="Lists registered minds, their actions and the number of Mind_Agents running each in the shown world.",flags={.Read_Only},result=type_info_of(Minds_Result),run=minds})
     editor.api_method_register(s,{name="behavior.inspect",summary="Why a mind acts and moves as it does. Shows its action, step, proposals, exits, perception, navigation and wall contact. Give a subject to check sight and memory. See behavior.history for earlier decisions and routes.",params=type_info_of(Perception_Params),flags={.Read_Only},result=type_info_of(Inspect_Result),run=inspect})
     history_register(s)
     editor.api_method_register(s,{name="behavior.perception",summary="What a Perceiver remembers: each subject it saw or heard, where, by which senses this tick, how sure it still is, and the seconds since it first and last perceived it. With subject, also why it sees that one or not now: out of range, out of its cone or within aware, a team it does not notice, or the entity that hides it.",params=type_info_of(Perception_Params),flags={.Read_Only},result=type_info_of(Perception_Result),run=perception})
@@ -309,7 +309,7 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     entry:=behavior.mind_of(minds_of(s),agent.owner if agent.owner!=none else agent.mind)
     r.mind=name_text(agent.mind)
     if entry==nil {
-        r.note="no mind is registered by this name: the game declares it with @(mind=\"name\") on its think procedure, and it registers when the world plays"
+        r.note="No mind has registered this name. Check the name passed to behavior.minds_tick when the world plays."
         return
     }
     m:=&agent.state

@@ -297,13 +297,13 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game on
   Each takes `tag:u64` (default 0) that its `Result.tag` echoes, also on a refusal (`Busy`,
   invalid, `Unavailable`): async saves and checkpoints correlate by tag; autosaves carry 0.
 - **Format & thumbnails:** header + PNG thumbnail + `scene.capture` (IDed entities, non-transient
-  fields, `save_prepare` hook; storages not saved—persist in components) + borrowed ids. An entity
-  with `core.Transient` (on or off) is left out with its subtree and lent no id; fields naming it
-  save empty (`capture` passes it as `temporary_ids` 0, the one filter). Hooks run
-  on a partial snapshot copying only entities and their own library's tables (hooks may only write
+  fields, `<snake>_save_prepare` hook; storages not saved—persist in components) + borrowed ids. An
+  entity with `core.Transient` (on or off) is left out with its subtree and lent no id; fields
+  naming it save empty (`capture` passes it as `temporary_ids` 0, the one filter). Hooks run on a
+  partial snapshot copying only entities and their own library's tables (hooks may only write
   components of their own library; unsettled worlds still copy whole). Captures immediately; waits
-  up to `THUMBNAIL_WAIT` frames for view thumbnail then compresses (MDC2) and writes atomically in
-  a job. `thumbnail_texture` / `thumbnail_release` display slot thumbnails in `.ui`
+  up to `THUMBNAIL_WAIT` frames for view thumbnail then compresses (MDC2) and writes atomically in a
+  job. `thumbnail_texture` / `thumbnail_release` display slot thumbnails in `.ui`
   (`THUMBNAIL_TEXTURES` cap).
 - **Autosave & load:** `Save_Settings` rotates `autosave 1..N` on interval, scene change or `Manual`
   section activation (server/singleplayer only, never when `Save_Game` is off). Loading swaps world

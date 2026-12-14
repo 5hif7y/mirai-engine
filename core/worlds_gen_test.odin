@@ -61,7 +61,7 @@ default_test_world_transform :: proc(dst:rawptr) {(cast(^Transform)dst)^=TRANSFO
 default_test_world_own_pace :: proc(dst:rawptr) {(cast(^Own_Pace)dst)^=OWN_PACE_DEFAULT}
 @(rodata) fields_test_world_own_pace:=[1]Field_Description{{"rate","its seconds per second of the frames; 1: as if the clock did not scale"}}
 @(rodata) fields_test_world_parent:=[1]Field_Description{{"order","among its siblings"}}
-reset_test_world_hierarchy :: proc(value:rawptr) {hierarchy_clear(cast(^Hierarchy)value)}
+reset_test_world_hierarchy :: proc(value:rawptr) {hierarchy_reset(cast(^Hierarchy)value)}
 default_test_world_after_spin :: proc(dst:rawptr) {(cast(^After_Spin)dst)^=AFTER_SPIN_DEFAULT}
 default_test_world_after_score :: proc(dst:rawptr) {(cast(^After_Score)dst)^=AFTER_SCORE_DEFAULT}
 default_test_world_frame_time :: proc(dst:rawptr) {(cast(^Frame_Time)dst)^=FRAME_TIME_DEFAULT}

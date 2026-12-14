@@ -93,7 +93,7 @@ fixture_destroy :: proc(f: ^Fixture) {
 	if f.has_world {
 		for skin in f.skins[:f.skin_count] {erender.posed_release_skin(&f.poses, f.renderer, skin.e, skin.pose)}
 		cloth_release(&f.state, f.renderer, &f.poses, f.id)
-		erender.posed_free(&f.poses)
+		erender.posed_meshes_free(&f.poses)
 		test_world_destroy(&f.w)
 	}
 	if f.has_assets {host.assets_destroy(&f.assets)}

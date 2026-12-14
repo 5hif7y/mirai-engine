@@ -121,7 +121,7 @@ VIEWPORT_PREFERENCES_DEFAULT :: Viewport_Preferences{fly_speed=VIEW_FLY_SPEED,gr
 
 // Each document has its own; the one shown keeps the preferences when
 // another document is shown (document_tab_exchange).
-@(storage,free="viewport_free")
+@(storage)
 Viewport :: struct {
     orbit:Orbit,
     using preferences:Viewport_Preferences,

@@ -46,14 +46,14 @@ panel_test_init :: proc(t:^testing.T,f:^Panel_Test_Fixture) -> bool {
     }
     test_world_settle(&f.world)
     f.session=Session{info=test_world_info(&f.world),edit_world=&f.world,edits=&f.edits,selection=&f.selection,panels=&f.panels,viewport=&f.viewport}
-    history.edits_reset(&f.edits,edited_world(&f.session))
+    history.edits_rebase(&f.edits,edited_world(&f.session))
     return true
 }
 
 @(private="file")
 panel_test_free :: proc(f:^Panel_Test_Fixture) {
     history.edits_free(&f.edits)
-    panels_free(&f.panels)
+    project_panels_free(&f.panels)
     delete(f.selection.entities)
     test_world_destroy(&f.world)
 }
@@ -243,7 +243,7 @@ panels_are_kept_in_the_project_and_deleted_with_their_file :: proc(t:^testing.T)
     if folder=="" {return}
     s:=&f.session
     s.project_root=project.path(folder,"game",allocator=context.temp_allocator)
-    panels:Project_Panels;defer panels_free(&panels)
+    panels:Project_Panels;defer project_panels_free(&panels)
     panels_sync(s,&panels)
     testing.expect_value(t,len(panels.list),0)
     p,_:=panel_test_parse(t,PANEL_TEST_TEXT)

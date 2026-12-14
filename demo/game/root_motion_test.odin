@@ -58,9 +58,9 @@ animation_input_fixture_init_app :: proc(t:^testing.T,f:^Animation_Input_Fixture
 @(private)
 animation_input_fixture_destroy :: proc(f:^Animation_Input_Fixture) {
     if f.app!=nil {host.app_content_destroy(f.app);free(f.app)}
-    phys.state_destroy(&f.physics);phys.collider_meshes_destroy(&f.collider_meshes);host.assets_destroy(&f.assets)
+    phys.physics_state_free(&f.physics);phys.collider_meshes_free(&f.collider_meshes);host.assets_destroy(&f.assets)
     anim.playback_free(&f.playback);anim.skeleton_assets_free(&f.skeletons)
-    anim.actions_runtime_free(&f.actions);anim.motion_runtime_free(&f.motion);anim.source_assets_free(&f.content_sources);anim.rig_poses_free(&f.poses)
+    anim.action_runtime_free(&f.actions);anim.motion_runtime_free(&f.motion);anim.source_assets_free(&f.content_sources);anim.rig_poses_free(&f.poses)
     core.value_free(f,type_info_of(Animation_Input_Fixture))
 }
 

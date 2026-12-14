@@ -134,7 +134,7 @@ places_drop :: proc(places:^Places,problems:^Problems) {
 }
 
 // What transforms_propagate keeps between passes.
-@(storage,copy=false)
+@(storage,transient)
 Propagation :: struct {
     worlds:[dynamic]mm.Transform, // by entity index: the world of its last pass
     computed:[dynamic]u32,        // by entity index: the pass that computed it last

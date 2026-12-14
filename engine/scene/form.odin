@@ -342,7 +342,7 @@ Prefab_Form :: struct {
 // one places: when a file of them is another, it is read again. It is of this
 // World and stays in it: a copy of the World (Play, a rollback) starts
 // without them and prepares what it spawns.
-@(storage,copy=false,free="prefab_forms_free")
+@(storage,transient)
 Prefab_Forms :: struct {
     items:[dynamic]Prefab_Form,
     entities:[dynamic]core.Entity, // of the rows of the prefab being placed: room for the largest one prepared

@@ -57,7 +57,7 @@ shared_terrain_chunks_remain_visible_after_duplicate_copy_and_preview_retirement
     posts:core.Table(render.View_Volume);defer core.table_destroy(&posts)
     highlights:core.Table(render.Highlight);defer core.table_destroy(&highlights)
     offsets:core.Table(render.Draw_Offset);defer core.table_destroy(&offsets)
-    sync:render.Render_Sync;defer render.sync_free(&sync)
+    sync:render.Render_Sync;defer render.render_sync_free(&sync)
     view:=core.VIEW_DEFAULT
     view.position,view.rotation,view.size={12,15,18},mm.quat_look({-12,-15,-18},{0,1,0}),{160,120}
     view.fov=50*mm.RAD_PER_DEG
@@ -356,7 +356,7 @@ terrain_test_world_init :: proc(t:^testing.T,w:^Terrain_Test_World) -> bool {ret
 @(private)
 terrain_test_world_free :: proc(w:^Terrain_Test_World) {
     test_world_destroy(&w.w)
-    phys.collider_meshes_destroy(&w.collision_meshes)
+    phys.collider_meshes_free(&w.collision_meshes)
 }
 
 @(private)

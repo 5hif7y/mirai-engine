@@ -85,11 +85,10 @@ A game is a struct in memory and a list of functions that transform it
    (`SPIN_DEFAULT :: Spin{...}`); a literal of the type that leaves out a field it sets is a
    generator error ([initial values](references/generator.md#initial-values)).
 4. A loop function is a `proc` without a result with `@(step="<phases>")`; each parameter says what
-   it touches ([parameters](references/generator.md#parameters)). The think procedure of a mind
-   and its actions are bound the same way (`@(mind)`, `@(act)`:
-   [minds](references/generator.md#minds)). What is received together in
-   several functions goes in a `@(params)` struct that the function receives by value and passes
-   whole to its helpers ([groups](references/generator.md#parameter-groups)).
+   it touches ([parameters](references/generator.md#parameters)). A mind runs in a fixed server
+   step that calls `behavior.minds_tick` ([minds](../mirai-world/references/behavior.md#minds)).
+   Group shared parameters in a `@(params)` struct and pass it to helpers by value
+   ([groups](references/generator.md#parameter-groups)).
 5. A table that is not `@(component,shared)` and a storage have a single library that writes them,
    its functions in the order of the loop; the others send a request through a `@(storage,queue)`
    storage with `core.Queue(T)` and read what it reports in the `core.Events(T)` of its storages.
@@ -215,33 +214,31 @@ A game is a struct in memory and a list of functions that transform it
   from `core.Time`, and what a row starts with is set when `core.added(t, row)` says it is new: no
   field says that a row was set up ([new rows](references/core.md#tables)).
 - **What belongs to the frame is not simulation and is not copied.** `core.Frame_Time` and
-  `core.Frame_Input` are `copy=false`: a Play, a correction and opening a document do not overwrite
+  `core.Frame_Input` are `transient`: a Play, a correction and opening a document do not overwrite
   them, and nobody saves them or restores them by hand. A function reads `Time` to simulate and
   `Frame_Time` to present.
 - **The engine walks world data through `^runtime.Type_Info`, never through `typeid`**: the types of
   the project live in its library. `Table_Info.info`, `Storage_Info.info`, `raw_*`, `value_copy`,
   `value_free` and `serial.schema_add_type_info` receive that pointer; `serial.schema_add($T)` is
   for types the engine knows.
-- **Copying a world can fail.** `core.world_init`, `world_copy` and every `copy="f"` return
+- **Copying a world can fail.** `core.world_init`, `world_copy` and every `<snake>_copy` hook return
   `bool`; a world that is shown or simulated is replaced with `host.app_world_replace` (separate
   copy and swap without allocating), never with `world_clear` and `world_copy` on top.
 - **A copy that is kept copies only what changed.** `core.world_copy_changed` serves a destination
   that is a copy of the same world (the rollback history and the Play one); it relies on the
   stamps of the rows and on the revisions of the storages: a world into which another one of a
   different origin was copied is copied whole ([tables](references/core.md#tables)). That
-  destination is only copied back with `world_copy`, it never runs: the storages with `copy_kept`
-  keep there only what that return trip needs ([attributes](references/generator.md#attributes)).
+  destination is only copied back with `world_copy`, it never runs: storages with
+  `<snake>_copy_kept` keep there only what that return trip needs
+  ([attributes](references/generator.md#attributes)).
 - **A storage of a `World` is written by whoever received it with `^S` or asked `core` for it**
   (`world_storage*`): that moves its revision, and a copy of what changed takes it again. Reaching
   one by its offset, or writing through a `core.Ref`, leaves a rollback with the value of another
   tick ([reflection](references/core.md#world-reflection)).
-- **Clearing a world takes its derived storages to their start.** Loading a scene or a save and
-  opening a document call `core.world_clear`; what remains is only what `@(storage,keep)` says
-  (engine run state and state only an interface shows), the settings and what is not copied. What
-  a save must keep goes in a component, never in a storage
-  ([classes](references/generator.md#attributes)); the state of a run that crosses a scene change
-  (a score, an inventory) is components on a `core.Keep` root, which passes, is saved and
-  replicates as any entity: the seat of a player is one.
+- **Clearing a world resets plain storages.** `keep`, `persist`, `transient` and settings survive
+  a clear. See [lifetimes and hooks](references/generator.md#storage-hooks) for copy and rollback
+  rules. Put saved run state such as a score or inventory in components on a `core.Keep` root.
+  It survives scene changes and can replicate like any entity.
 - **`World` is plain data copied in blocks.** What the application stores for each world that is
   not copied with it (sockets, pointers, mirrors of its state: voices, interfaces, derived meshes,
   its problems) is `@(storage,host,by_world)`: each function receives the value of its world (nil in

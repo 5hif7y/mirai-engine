@@ -136,7 +136,7 @@ journal_cancel_and_undo_put_the_world_back_in_the_room_they_reserved :: proc(t:^
     lamp,moved,gone,parent:=test_journal_entity(f,3),test_journal_entity(f,4),test_journal_entity(f,5),test_journal_entity(f,6)
     core.disable(&f.world.lamps,gone)
     test_world_settle(&f.world)
-    edits_reset(&f.edits,w)
+    edits_rebase(&f.edits,w)
     // A gesture that turns, writes, removes off rows, destroys, reuses and
     // makes more entities than it reserved.
     testing.expect(t,edits_begin(&f.edits,&f.selection,"Everything"))

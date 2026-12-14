@@ -178,7 +178,7 @@ caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.
     return
 }
 
-@(storage,host,free="water_gpu_free")
+@(storage,host)
 Water_Gpu :: struct {
     surface:base.Asset_Id, // the generated grid of the planes
     made:bool,             // surface was asked for

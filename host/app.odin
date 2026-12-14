@@ -562,7 +562,7 @@ world_unregister :: proc(app:^App,data:rawptr) {
 // Makes the World dst a copy of src, all of it or nothing: src is copied into
 // a World of the application, which then trades its contents with dst
 // without allocating. False when memory ran out: dst stays as it was. What
-// the World does not copy (copy=false) stays in dst. The traded contents wait
+// the World does not copy (transient) stays in dst. The traded contents wait
 // in that World for the next replacement, which copies over them without
 // allocating when they fit. marks: when src is a copy core.world_copy_changed
 // keeps of dst, its marks: only what dst changed since that copy is copied

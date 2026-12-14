@@ -213,7 +213,7 @@ Outgoing_Part :: struct {
 
 // Not copied with the world: a correction that brings back an older copy
 // keeps what waits to be sent.
-@(storage,queue,copy=false)
+@(storage,queue,transient)
 Net_Outbox :: struct {
     queue:core.Queue(Outgoing),
     bytes:[dynamic]u8,
@@ -227,7 +227,7 @@ Net_Outbox :: struct {
 // the server: the earliest goes back and runs again in the same frame
 // (net_rewind), when the history and the budget allow it. Not copied with the
 // world: a correction does not take back what was asked.
-@(storage,queue,copy=false)
+@(storage,queue,transient)
 Net_Rewinds :: struct {queue:core.Queue(u32)}
 
 rewind :: proc(rewinds:^Net_Rewinds,tick:u32) {core.push(&rewinds.queue,tick)}

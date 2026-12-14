@@ -53,7 +53,7 @@ live_end_init :: proc(t:^testing.T,e:^Live_End,name:string) -> bool {
     remote.team_close(&team)
     w:=edited_world(&e.s)
     core.world_settle(w)
-    history.edits_reset(&e.edits,w)
+    history.edits_rebase(&e.edits,w)
     return true
 }
 
@@ -709,7 +709,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
         core.add(&host.world.transforms,e,core.Transform{{f32(i),0,0},1,{1,1,1}})
     }
     core.world_settle(edited_world(&host.s))
-    history.edits_reset(&host.edits,edited_world(&host.s))
+    history.edits_rebase(&host.edits,edited_world(&host.s))
     hs,gs:=collab_state(&host.s),collab_state(&guest.s)
     for st in ([2]^Collab_State{hs,gs}) {
         st.link^={}

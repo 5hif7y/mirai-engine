@@ -61,7 +61,7 @@ Test_Physics_Host :: struct {
 }
 
 // A simulation alone, with the capacities of settings: where the test of a library that makes its bodies itself
-// makes them, and steps them with simulate. state_destroy frees it.
+// makes them, and steps them with simulate. physics_state_free frees it.
 test_state_make :: proc(state:^Physics_State,settings:=Physics_Settings{}) -> bool {
     settings:=settings
     job_system:jobs.Job_System
@@ -97,7 +97,7 @@ test_slice :: proc(state:^Physics_State,h:Breakable_Handle,point,normal:[3]f32) 
 test_body_end :: proc(state:^Physics_State,body:Body_Handle) {sim.body_destroy(&state.world,body)}
 
 test_host_destroy :: proc(h:^Test_Physics_Host) {
-    collider_meshes_destroy(&h.meshes)
+    collider_meshes_free(&h.meshes)
 }
 
 // physics_step alone, on the rows as they are and as the loop calls it.

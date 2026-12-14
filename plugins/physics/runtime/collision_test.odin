@@ -427,7 +427,7 @@ query_channels_report_sensors_separately_and_ignore_the_same_body_in_every_query
 overlap_capacity_counts_entities_once_even_with_many_shapes :: proc(t:^testing.T) {
     state:Physics_State
     if !testing.expect(t,test_state_make(&state,{bodies=4,shapes=300,contacts=16})) {return}
-    defer state_destroy(&state)
+    defer physics_state_free(&state)
     w:=&state.world
     entity:=core.Entity(1)
     body:=sim.body_create(w,{type=.Static,user_data=u64(entity)})

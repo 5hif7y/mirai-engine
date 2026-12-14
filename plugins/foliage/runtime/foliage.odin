@@ -169,7 +169,7 @@ band_scale :: proc "contextless" (band:u8) -> f32 {
 
 // The batches of the cells of each Foliage, kept by world: each world
 // publishes its own and takes them with it when it is freed.
-@(storage,host,by_world,free="foliage_resident_free")
+@(storage,host,by_world)
 Foliage_Resident :: struct {
     app:^host.App,
     world:core.World_Id, // the world it publishes in

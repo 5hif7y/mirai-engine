@@ -52,7 +52,7 @@ Kind_Key :: struct {
 }
 
 // The far forms the worlds of the application show.
-@(storage,host,free="foliage_kinds_free")
+@(storage,host)
 Foliage_Kinds :: struct {
     app:^host.App,
     kinds:[dynamic]^Resident_Kind,

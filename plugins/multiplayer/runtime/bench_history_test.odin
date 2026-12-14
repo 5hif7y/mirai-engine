@@ -193,7 +193,7 @@ cost_of_the_history_of_a_client :: proc(t:^testing.T) {
     if !described {return}
     defer test_info_destroy(&info)
     shared:=Net_Test_Shared{info=&info}
-    defer phys.collider_meshes_destroy(&shared.colliders)
+    defer phys.collider_meshes_free(&shared.colliders)
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"history"),capacity=64})) {return}
     defer host.assets_destroy(&assets)
@@ -217,7 +217,7 @@ cost_of_the_history_of_a_client :: proc(t:^testing.T) {
         marks[i]=make([]core.Copy_Mark,core.copy_marks_count(&info))
     }
     defer for i in 0..<HISTORY_BENCH_SLOTS {core.world_destroy(&info,.World,&whole[i]);core.world_destroy(&info,.World,&changed[i]);delete(marks[i])}
-    defer for &state in physics {phys.state_destroy(&state)}
+    defer for &state in physics {phys.physics_state_free(&state)}
     // Each tick copies its world whole to one ring and what changed to another, in turns.
     copies :: proc(t:^testing.T,info:^core.World_Info,world:^History_Bench_World,whole,changed:^History_Bench_World,marks:[]core.Copy_Mark,tick:int,measured:bool,full,part:^History_Bench_Cost) {
         for turn in 0..<2 {
@@ -251,7 +251,7 @@ cost_of_the_history_of_a_client :: proc(t:^testing.T) {
         slot:=tick%HISTORY_BENCH_SLOTS
         copies(t,&info,world,&whole[slot],&changed[slot],marks[slot],tick,tick>=2*HISTORY_BENCH_SLOTS,&steady_whole,&steady_changed)
         started:=time.tick_now()
-        testing.expect(t,phys.state_copy(&physics[slot],&world.state))
+        testing.expect(t,phys.physics_state_copy(&physics[slot],&world.state))
         if tick>=2*HISTORY_BENCH_SLOTS {history_bench_add(&physics_cost,started)}
         net_test_physics(world,&shared,&app)
         bodies=int(world.state.world.state.body_high)
@@ -282,7 +282,7 @@ rows_and_bytes_of_a_rollback :: proc(t:^testing.T) {
     if !described {return}
     defer test_info_destroy(&info)
     shared:=Net_Test_Shared{info=&info}
-    defer phys.collider_meshes_destroy(&shared.colliders)
+    defer phys.collider_meshes_free(&shared.colliders)
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"rollback"),capacity=64})) {return}
     defer host.assets_destroy(&assets)

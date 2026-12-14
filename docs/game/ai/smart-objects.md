@@ -21,12 +21,14 @@ to an entity in a scene. Give each independently reservable position its own off
 
 ## Going to use it
 
-`think` proposes the trip only if one is open; the action does the whole trip (take the nearest,
-claim it, walk to `enter` and then to `at`, face `yaw`, wait) with `offer_act` and applies the
-effect. It walks after an object that moves, and fails if the offer is gone or closed before it is
-used. `Smart_User.priority` is the priority of its claims (the game declares its levels as
-constants): a higher one takes an offer from a user still walking to it, whose `offer_act` then
-fails; once a user is using it (`offer_act` facing it, or `ai.claim_use`) nobody takes it:
+In the [mind step](mind.md), use an `Agent_World` parameter group with
+`world:behavior.Mind_World` first. Add `uses:^behavior.Smart_Uses` for consumable offers and
+`places:behavior.Place_World` for cover queries.
+
+`think` proposes a trip to an open offer. `offer_act` claims it, follows the object through
+`enter` and `at`, faces `yaw` and waits. It fails if the offer disappears or closes before use.
+Higher `Smart_User.priority` can take a claim from a walking user until that user faces the
+object or calls `ai.claim_use`:
 
 ```odin
 user := behavior.Smart_User{entity=behavior.agent(t), team=TEAM_ENEMY}
@@ -34,8 +36,8 @@ if _, open := behavior.smart_nearest(behavior.mind_smart_view(t), USE_AMMO, here
     ai.propose(t, .Get_Ammo, 0.85)
 }
 
-@(act="Get_Ammo")
-get_ammo :: proc(a:^ai.Act(Act), uses:^behavior.Smart_Uses) -> ai.Status {
+get_ammo :: proc(a:^ai.Act(Act)) -> ai.Status {
+    uses := (^Agent_World)(a.user).uses
     user := behavior.Smart_User{entity=behavior.agent(a), team=TEAM_ENEMY}
     status, found := behavior.offer_act(a, USE_AMMO, user, 60, 1) // radius, wait s
     if a.phase == .Enter {ai.commit(a, 0.8)} // a trip is not left half done
@@ -62,7 +64,6 @@ moved by a pose target, call `nav.nav_crossing_done` once it reaches the other e
 if p, ok := behavior.agent_path(t); ok && p.state == .Crossing && p.manual && p.kind == LINK_VAULT {
     ai.propose(t, .Vault, 1)
 }
-@(act="Vault")
 vault :: proc(a:^ai.Act(Act)) -> ai.Status {
     if ai.entering(a) {ai.commit(a, 1)}
     user := behavior.Smart_User{entity=behavior.agent(a), team=TEAM_ENEMY}
@@ -72,8 +73,7 @@ vault :: proc(a:^ai.Act(Act)) -> ai.Status {
 
 ## Choosing a place (cover, flank)
 
-Bind `behavior.Place_World` to run `place_pick` in an action. It returns `Waiting` when the
-tick's `Behavior_Settings.queries` are spent or its navmesh still builds. Ask again next tick.
+`place_pick` returns `Waiting` while the navmesh builds or the tick has spent its budget. Retry.
 A fixed step submits `place_query` through `^behavior.Place_Requests` and reads the answer from
 `^core.Table(behavior.Place_Result,.Read)`. Try layouts and tests with `behavior.query`.
 `Remembered` uses last known positions of enemies of the chosen teams and anonymous noises.
@@ -86,8 +86,8 @@ cover scores, set `Behavior_Settings.influence_enabled` in project settings. Pla
 Cover needs room for nine rays per cell. Disabling the map clears both influence and cover.
 
 ```odin
-@(act="Take_Cover")
-cover :: proc(a:^ai.Act(Act), places:behavior.Place_World) -> ai.Status {
+cover :: proc(a:^ai.Act(Act)) -> ai.Status {
+    places := (^Agent_World)(a.user).places
     if ai.stage(a) == 0 {
         q := behavior.Place_Query{center=.Querier, layout=.Offers, use=USE_COVER, outer=14, keep=1}
         falling := ai.Response{kind=.Linear, slope=-1, shift_y=1}

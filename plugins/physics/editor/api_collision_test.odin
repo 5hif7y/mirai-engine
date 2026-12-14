@@ -45,7 +45,7 @@ collision_is_read_and_written_by_the_names_the_code_declares :: proc(t:^testing.
     viewport:editor.Viewport;gui:editor.Editor_Ui;edits:history.Edits;defer history.edits_free(&edits)
     tools:Collision_Test_Editor
     session:=editor.Session{info=&info,edit_world=&world,editor_world=&tools,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits}
-    history.edits_reset(&edits,editor.edited_world(&session))
+    history.edits_rebase(&edits,editor.edited_world(&session))
     api_opened,api_problem:=editor.api_open(&session,0,true)
     if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return};defer editor.api_close(&session)
     state:=editor.api_state(&session);state.poll_temp=context.temp_allocator

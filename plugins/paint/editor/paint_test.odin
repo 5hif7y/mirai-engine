@@ -56,7 +56,7 @@ paint_test_open :: proc(t:^testing.T,f:^Paint_Test,name:string) -> bool {
     core.add(&w.meshes,f.cube,erender.Mesh_Renderer{shape=.Cube})
     core.world_settle(f.ref)
     f.app={allocator=context.allocator,assets=&f.assets}
-    history.edits_reset(&f.edits,f.ref)
+    history.edits_rebase(&f.edits,f.ref)
     f.session={app=&f.app,info=test_world_info(w),edit_world=&f.world,assets_root=f.root,headless=true,selection=&f.selection,edits=&f.edits,viewport=&f.viewport,gui=&f.gui,document=&f.document}
     return true
 }

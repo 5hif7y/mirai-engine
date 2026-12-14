@@ -17,7 +17,7 @@ a_cut_slices_its_piece_once_and_keeps_both_halves :: proc(t:^testing.T) {
     for order in ([2][2]phys.Piece_Info{{front,back},{back,front}}) {
         cache:Destruct_Cache
         if !testing.expect(t,cache_make(&cache,{pieces=8,bodies=4})) {return}
-        defer cache_free(&cache)
+        defer destruct_cache_free(&cache)
         entry:Entry
         entry.slots=2
         defer {
@@ -69,7 +69,7 @@ a_visual_another_piece_takes_releases_the_mesh_of_the_piece_before :: proc(t:^te
     defer host.assets_destroy(&assets)
     cache:Destruct_Cache
     if !testing.expect(t,cache_make(&cache,{pieces=8,bodies=4})) {return}
-    defer cache_free(&cache)
+    defer destruct_cache_free(&cache)
     entry:Entry
     entry.slots=1
     defer entry_free(&entry)
@@ -92,7 +92,7 @@ a_visual_another_piece_takes_releases_the_mesh_of_the_piece_before :: proc(t:^te
 a_half_of_a_piece_cut_again_otherwise_is_sliced_from_its_new_geometry :: proc(t:^testing.T) {
     cache:Destruct_Cache
     if !testing.expect(t,cache_make(&cache,{pieces=8,bodies=4})) {return}
-    defer cache_free(&cache)
+    defer destruct_cache_free(&cache)
     entry:Entry
     entry.slots=2
     defer entry_free(&entry)

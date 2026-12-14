@@ -28,7 +28,7 @@ turning_off_and_disabling_are_undone_and_keep_the_values :: proc(t:^testing.T) {
     core.world_settle(ref)
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
 
     core.disable(&w.points,bulb)
     core.world_settle(ref)

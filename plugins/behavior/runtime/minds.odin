@@ -11,12 +11,9 @@ import nav "plugins:navigation/runtime"
 
 // The minds of a game and the agents that run them. A mind is an enum of
 // actions, a procedure for each and a think procedure that proposes them
-// (ai.mind_tick). The game declares its think with @(mind="name") and each
-// action with @(act="Value"), and the world generator ticks the agents of each
-// mind in a fixed, server step named after its think: it binds what the
-// procedures of the mind receive, as for any step, and calls minds_tick,
-// which registers the mind by name the first time it ticks in a world and
-// gives the agents far from the players their tick. The registry is the same
+// (ai.mind_tick). A fixed server step calls minds_tick with the action
+// table and think procedure. It registers the mind by name on its first
+// tick in a world and gives distant agents their tick. The registry is the same
 // for every world; the state of each agent is plain data in its Mind_Agent and
 // copies with the world, and each world keeps the rows of each mind
 // (Mind_Rows), so that a mind visits only its own agents. A replay runs
@@ -37,7 +34,7 @@ Mind_Entry :: struct {
 // The minds registered, by name, as many as the game declares: each one is
 // added the first time it ticks. Shared: every library that runs minds
 // registers its own.
-@(storage,host,shared,free="minds_free")
+@(storage,host,shared)
 Minds :: struct {
     entries:[dynamic]Mind_Entry,
 }
@@ -68,7 +65,7 @@ MIND_KEEP :: f32(0.05) // the margin of the running action of an agent over the 
 // changed its mind: its old mind finds another name in its row, or a row of
 // no mind found the name of one, at the first tick after. Shared: every
 // library that runs minds keeps those of its own.
-@(storage,host,by_world,shared,free="mind_rows_free")
+@(storage,host,by_world,shared)
 Mind_Rows :: struct {
     names:[dynamic]Mind_Name,
     actions:[dynamic]typeid,    // each was registered with
@@ -207,10 +204,8 @@ mind_name :: proc "contextless" (name:string) -> Mind_Name {
 }
 
 // What every mind reads and asks for: its agents, how they walk,
-// the smart objects and the claims. The generated step of a mind binds it
-// first in the context of the mind, which the procedures of the mind reach
-// through their ai.Mind_Context: the helpers of behavior take only the
-// action or the think.
+// the smart objects and the claims. Place it first in a step's params so
+// both the helpers and the game's callbacks can read ai.Mind_Context.user.
 @(params)
 Mind_World :: struct {
     minds:^Minds,
@@ -250,7 +245,11 @@ Mind_World :: struct {
 // history of the editor, since a client, which corrects its prediction, runs
 // no server step. Without Mind_Rows it looks at every row.
 minds_tick :: proc(w:^Mind_World,name:string,acts:^[$A]$P,think:proc(t:^ai.Think(A))) {
-    key:=mind_name(name)
+    key,valid:=name_make(name)
+    if !valid {
+        core.report(w.problems,core.NONE,"behavior.mind","Choose a mind name of 1 to %d bytes for minds_tick",MIND_NAME-1)
+        return
+    }
     time:=w.time
     slot,registered:=mind_slot(w,name,key,A,time.tick)
     if !registered {
@@ -434,7 +433,7 @@ minds_unknown :: proc(minds:core.Ref(Minds),agents:^core.Table(Mind_Agent,.Read)
         name:=agents.values[row].mind
         if mind_of(minds.ptr,name)!=nil {continue}
         text:=base.text_get(name[:])
-        core.report(problems,core.entity_at(agents,row),"behavior.mind","No mind is declared as %q: give the think procedure of a mind @(mind=%q), or fix the name of its Mind_Agent",text,text)
+        core.report(problems,core.entity_at(agents,row),"behavior.mind","No mind registered as %q. Call behavior.minds_tick in a fixed server step or correct Mind_Agent.mind",text)
     }
 }
 

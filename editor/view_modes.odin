@@ -81,7 +81,7 @@ View_Mode_Declared :: struct {
 }
 
 // The modes the plugins declared in this frame.
-@(storage,free="view_modes_free")
+@(storage)
 View_Modes :: struct {
 	declared:  [VIEW_MODE_PLUGIN_CAPACITY]View_Mode_Declared,
 	count:     int,

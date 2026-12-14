@@ -152,7 +152,7 @@ timing_destroy :: proc(x:^Timing) {
     for &share in x.shares {
         core.value_free(&share.propagation,type_info_of(core.Propagation))
         core.value_free(&share.jumps,type_info_of(core.Jumps))
-        phys.collider_meshes_destroy(&share.colliders)
+        phys.collider_meshes_free(&share.colliders)
     }
     for &app in x.apps {host.app_world_scratch_free(&app);delete(app.worlds)}
     core.value_free(&x.outbox,type_info_of(Net_Outbox))
@@ -335,7 +335,7 @@ an_interpolated_body_is_kinematic_until_this_client_simulates_it :: proc(t:^test
     e:=net_test_body(&world,&info,1)
     world.values.values[0].force=0
     shared:=Net_Test_Shared{info=&info}
-    defer phys.collider_meshes_destroy(&shared.colliders)
+    defer phys.collider_meshes_free(&shared.colliders)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)
@@ -395,7 +395,7 @@ an_interpolated_body_follows_the_server_over_a_manipulation_of_the_game_and_give
     e:=net_test_body(&world,&info,1)
     world.values.values[0].force=0
     shared:=Net_Test_Shared{info=&info}
-    defer phys.collider_meshes_destroy(&shared.colliders)
+    defer phys.collider_meshes_free(&shared.colliders)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)

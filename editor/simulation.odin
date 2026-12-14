@@ -130,7 +130,7 @@ settle_begin :: proc(s:^Session,moving:[]core.Entity) -> (world:rawptr,at:int,pr
         if !core.alive(core.world_entities(w),e) || !entity_has(w,e,core.Transform) || api_entity_id(w,e)==0 {return nil,i,"is not an entity of the document: it was destroyed or never made"}
         for previous in moving[:i] {if previous==e {return nil,i,"is given twice"}}
     }
-    world=document_copy(s)
+    world=document_world_copy(s)
     if world==nil {return nil,-1,"The document could not be copied: there is no memory for another world"}
     if at,problem=p.simulation.limit(host.app_world_ref(s.app,world),s.app,moving);problem!="" {
         host.app_world_free(s.app,world)

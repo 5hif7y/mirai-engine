@@ -8,16 +8,16 @@ reservations) belongs to
 
 ## Minds
 
-- A mind is an enum of actions, a procedure per value and a `think` that proposes them. The game
-  marks its `think` with `@(mind="name")` and each action with `@(act="Value ...")`: the
-  generator makes a `fixed`, `server` step named after the `think` that ticks every `Mind_Agent`
-  of that name with `minds_tick` ([generator](../../mirai-core/references/generator.md#minds)).
-  What a procedure receives after its `ai.Think` or `ai.Act` is bound as for a step; the step
-  holds each datum once, after `Mind_World`. A world that does not play does not decide; a tick
-  the editor replays from a copy (`Time.resimulating`) decides again, as the first time. A client
-  never runs it, so a network correction does not repeat what minds did.
-- The generator checks a mind when it builds (every value has one action, the shapes and the
-  name); `minds_tick` registers it by name in `Minds` (application storage, shared, as many as the
+- A mind uses an enum, a typed action table indexed by that enum and a think procedure.
+  A `@(step="fixed",server)` function receives a
+  [parameter group](../../mirai-core/references/generator.md#parameter-groups) with
+  `behavior.Mind_World` first. It copies the group to a local variable and calls
+  `behavior.minds_tick(&w.world,"guard",&acts,guard_propose)`. The callbacks can cast
+  `t.user` or `a.user` to a pointer to the group during the call. See the
+  [game example](../../../../docs/game/ai/mind.md).
+  A world that does not play does not decide. Editor history replays decisions, and clients
+  skip the server step.
+- `minds_tick` registers the mind by name in `Minds` (application storage, shared, as many as the
   game declares) the first time it ticks in a world, which keeps the action names as bytes for
   the editor, which does not know the game's enum. `Mind_Rows` (by world, shared) keeps the rows
   of each mind, so a mind visits only its own agents; it groups them again when the rows move, a
@@ -36,7 +36,7 @@ reservations) belongs to
   (`agent(a)`). So the helpers take only the action or the think: `move_act`, `chase_act` (follows
   its target and the new one when it changes), `patrol_act`, `path_status`, `agent_path`,
   `offer_act`, `cross_act`. An action shows what it does with
-  `anim.play` and `anim.look`, taking `^anim.Animation_Requests` as any other parameter.
+  `anim.play` and `anim.look`, using `^anim.Animation_Requests` from its parameter group.
 - An agent thinks less often the farther it is from the
   [simulation sources](../../mirai-gameplay/references/libraries.md#sources-and-residency) (the
   bodies the seats drive, each `Streaming_Source`, never the view): once every
@@ -305,8 +305,8 @@ what it perceives; `think` only reads and proposes, and the actions write.
   `mirai test plugins/multiplayer/runtime
   a_mind_decides_on_the_server_and_the_client_plays_what_it_plays`: a mind in a session, the
   action it plays played on the client within the delay it shows the server by, and the snapshot
-  of the server world. The wiring of `@(mind)` and its
-  errors: `mirai test cook/build` (`minds_test.odin`).
+  of the server world. `mirai test cook/build minds_test.odin` checks that only the
+  server step is bound.
 - `crowd_test.odin` checks local and far crowds under a saturated ray budget at 60 and 30 Hz
   tick-for-tick with zero steady allocations, save/restore parity for far groups, and full-scan
   equivalence on team switches.

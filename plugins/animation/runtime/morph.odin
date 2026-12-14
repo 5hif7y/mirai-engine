@@ -82,7 +82,7 @@ Morph_Playing :: struct {
 // The curves of a rig that curve_rows were found among.
 Morph_Curves :: struct {asset:base.Asset_Id,generation:u32,count:int,found:bool}
 
-@(storage,copy="morph_playback_copy",swap="morph_playback_swap",free="morph_playback_free")
+@(storage)
 Morph_Playback :: struct {
     states:[dynamic]Morph_Playing,
     rows:[dynamic]i32, // 1 + the state of each entity index; 0: none

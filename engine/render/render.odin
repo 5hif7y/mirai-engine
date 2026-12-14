@@ -498,7 +498,7 @@ SPOT_MAX :: 89*mm.RAD_PER_DEG
 // those of drawn, at the same index, then the visual instances of the frame.
 // One per application: a world shown in place of another gives the renderer
 // everything again, as changes of every row.
-@(storage,host,free="sync_free")
+@(storage,host)
 Render_Sync :: struct {
     draw_roots:[dynamic]core.Entity, // presentation placements used by the last sync
     world:core.World_Id, // the one the scene of the renderer holds
@@ -561,7 +561,7 @@ Posed_Mesh :: struct {
 
 // The posed meshes of a world, by entity. render_sync attaches each Pose_Handle
 // to the entity's instance while keeping its source Mesh_Handle shared.
-@(storage,host,by_world,shared,free="posed_free")
+@(storage,host,by_world,shared)
 Posed_Meshes :: struct {
     poses:core.Entity_Map(Posed_Mesh),
     changed:[dynamic]core.Entity, // given, changed or taken since render_sync looked
@@ -711,7 +711,7 @@ posed_release_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,fa
     if renderer!=nil && pose!=0 {gpu.pose_remove(renderer,pose)}
 }
 
-posed_free :: proc(p:^Posed_Meshes) {core.value_free(p,type_info_of(Posed_Meshes))}
+posed_meshes_free :: proc(p:^Posed_Meshes) {core.value_free(p,type_info_of(Posed_Meshes))}
 
 // Where a view is drawn from and its lens, when a library composes it.
 View_Pose :: struct {
@@ -2125,7 +2125,7 @@ render_release :: proc(sync:^Render_Sync,id:core.World_Id,renderer:^Renderer) {
     }
 }
 
-sync_free :: proc(sync:^Render_Sync) {
+render_sync_free :: proc(sync:^Render_Sync) {
     for _,users in sync.mesh_users {delete(users)}
     delete(sync.mesh_users)
     for _,waiting in sync.arriving {delete(waiting)}

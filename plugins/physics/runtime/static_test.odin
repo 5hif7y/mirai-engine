@@ -98,7 +98,7 @@ static_triangles_and_changes_come_from_the_static_colliders_of_the_world :: proc
     testing.expect(t,count==0 && !overflow)
 
     // A simulation made again leaves the cursors of the last one behind.
-    state_reset(&f.state)
+    physics_state_reset(&f.state)
     next,_,_:=static_changes(physics,cursor,boxes[:])
     testing.expect_value(t,next,cursor)
     physics_test_step(&f,0)

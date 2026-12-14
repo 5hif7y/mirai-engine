@@ -65,7 +65,7 @@ navigation_scratch_without_memory_reports_it_and_leaves_its_part :: proc(t:^test
         }
         testing.expectf(t,done && refused,"%v: reported without memory, and with it it goes through",call)
         delete(builds.seen)
-        agents_free(&agents)
+        navigation_agents_free(&agents)
         test_world_destroy(&w)
     }
 }

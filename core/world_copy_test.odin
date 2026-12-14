@@ -639,7 +639,7 @@ a_rollback_gives_the_readers_of_each_table_the_rows_it_brought_back :: proc(t:^t
     testing.expect(t,rollbacks>20 && read_whole>0 && rows_back>0 && added_back>0,"the sequence did not cover a rollback by rows, one read whole and one that brings back added rows")
 }
 
-@(private) @(storage,copy="false") Roll_Reader :: struct {cursor:u64}
+@(private) @(storage,transient) Roll_Reader :: struct {cursor:u64}
 
 @(private)
 @(test_world)

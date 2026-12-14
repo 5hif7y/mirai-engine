@@ -76,7 +76,7 @@ pair_destroy :: proc(p:^Pair) {
     wire.sim_network_destroy(&p.network)
     for &world in p.worlds {core.world_destroy(&p.info,.World,&world)}
     for &app in p.apps {host.app_world_scratch_free(&app);delete(app.worlds)}
-    for &share in p.shares {phys.collider_meshes_destroy(&share.colliders)}
+    for &share in p.shares {phys.collider_meshes_free(&share.colliders)}
     delete(p.info.messages)
     test_info_destroy(&p.info)
 }

@@ -57,7 +57,7 @@ Terrain_Settings :: struct {
 }
 TERRAIN_SETTINGS_DEFAULT :: Terrain_Settings{sources=16,chunks=4096,samples=8*1024*1024,requests=256,displacement_distance=32,displacement_detail=3}
 
-@(storage,copy="terrain_data_copy",swap="terrain_data_swap",free="terrain_data_free",reset="terrain_data_reset")
+@(storage)
 Terrain_Data :: struct {
     entries:[dynamic]Data_Source,
     settings:Terrain_Settings,
@@ -258,7 +258,7 @@ dig_push :: proc(digs:^Terrain_Digs,owner:core.Entity,entry:^Data_Source,worlds:
 // own. Each terrain keeps a mesh per chunk and node of the quadtree of its
 // source (Resident_Source), at the levels its views ask for; the data of a
 // source is one for every terrain that shows it.
-@(storage,host,by_world,free="terrain_resident_free")
+@(storage,host,by_world)
 Terrain_Resident :: struct {
     called:u64, // the frame of its last call, plus one
     epoch:u32,

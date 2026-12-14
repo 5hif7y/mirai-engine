@@ -632,7 +632,7 @@ profile_cost_leaves_the_camera_flying :: proc(t:^testing.T) {
     gui:Editor_Ui
     app:host.App
     s:=Session{info=test_world_info(&world),edit_world=&world,edits=&edits,selection=&selection,viewport=&viewport,gui=&gui,app=&app}
-    history.edits_reset(&edits,edited_world(&s))
+    history.edits_rebase(&edits,edited_world(&s))
     defer history.edits_free(&edits)
     defer delete(selection.entities)
     commands:Api

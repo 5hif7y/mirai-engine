@@ -115,13 +115,13 @@ Save_Requests :: struct {queue:core.Queue(Request)}
 Save_Results :: struct {using queue:core.Events(Result)}
 
 // Where the slots are kept: the folder set, or <user data>/Mirai/<project>/saves.
-@(storage,host,free="state_free")
+@(storage,host)
 Save_State :: struct {
     folder:string,
     resolved:bool,
 }
 
-state_free :: proc(state:^Save_State) {
+save_state_free :: proc(state:^Save_State) {
     delete(state.folder)
     state^={}
 }

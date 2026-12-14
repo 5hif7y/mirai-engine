@@ -98,21 +98,20 @@ Storage_Info :: struct {
     keep:bool,    // @(storage,keep): the state of the run, which clearing the World leaves
     plugin:string, // the plugin whose package declares it; empty for the engine and the project
     game:bool,     // the game of the project declares it, not the engine or a plugin
-    local:bool,    // @(storage,copy=false): no copy, swap or clear of the World touches it
+    local:bool,    // @(storage,transient): no copy, swap or clear of the World touches it
     procs:Storage_Procs,
     flat:bool,     // as that of Table_Info
 }
 
-// The procedures the attributes of a storage name, in place of what core
-// does with its value by reflection; nil without one.
+// Hooks from the storage's package. A nil hook leaves the operation to core.
 Storage_Procs :: struct {
-    copy:proc(dst,src:rawptr) -> bool,      // copy="f"
-    copy_kept:proc(dst,src:rawptr) -> bool, // copy_kept="f": into the copy a history keeps
-    swap:proc(a,b:rawptr),                  // swap="f"
-    diff:proc(a,b:rawptr,buf:[]byte) -> string, // diff="f": where two values differ, written into buf; empty when they do not
-    free:proc(value:rawptr),                // free="f"
+    copy:proc(dst,src:rawptr) -> bool,
+    copy_kept:proc(dst,src:rawptr) -> bool, // into the copy a history keeps
+    swap:proc(a,b:rawptr),
+    diff:proc(a,b:rawptr,buf:[]byte) -> string, // where two values differ, written into buf; empty when they do not
+    free:proc(value:rawptr),
     save_prepare:proc(value:rawptr,world:World_Ref) -> bool,
-    reset:proc(value:rawptr),               // reset="f": what clearing the World does to it
+    reset:proc(value:rawptr),               // what clearing the World does to it
 }
 
 Step_Info :: struct {
@@ -343,7 +342,7 @@ by_world_release :: proc(b:^By_World($T),value:^T) {
 // keeps by this id and gives back in the release phase. The application sets
 // it when it makes the World; copying or swapping Worlds leaves it in place.
 // Zero for a World the application did not make.
-@(storage,copy=false)
+@(storage,transient)
 World_Id :: struct {
     index:u32 `mirai:"readonly"`,
     generation:u32 `mirai:"readonly"`,

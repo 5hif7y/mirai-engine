@@ -17,7 +17,7 @@ release_steps_run_from_the_game_loop_with_the_id_of_the_world :: proc(t:^testing
     }
     source:=`package core
 import "mirai:host"
-@(storage,copy=false) World_Id :: struct {index,generation:u32}
+@(storage,transient) World_Id :: struct {index,generation:u32}
 @(storage,host) Pools :: struct {count:u32}
 @(step="release")
 pools_release :: proc(pools:^Pools,id:World_Id,app:^host.App) {}

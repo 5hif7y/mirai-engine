@@ -32,8 +32,23 @@ seen :: proc(w:Senses, e:core.Entity) -> (subject:core.Entity, at:[3]f32, sure:f
     return core.Entity(best.subject), best.position, best.confidence, here
 }
 
-@(mind="zombie") // the name its agents say in Mind_Agent.mind
-zombie_think :: proc(t:^ai.Think(Zombie_Act), w:Senses) { // only reads and proposes
+@(params)
+Zombie_World :: struct {
+    world:behavior.Mind_World,
+    senses:Senses,
+}
+
+@(step="fixed", server, stale="Nav_Far Nav_Path Smart_State World_Transform")
+zombie_think :: proc(params:Zombie_World) {
+    w := params
+    acts := [Zombie_Act]proc(a:^ai.Act(Zombie_Act)) -> ai.Status{
+        .Patrol=zombie_patrol, .Chase=zombie_chase, .Bite=zombie_bite,
+    }
+    behavior.minds_tick(&w.world, "zombie", &acts, zombie_propose)
+}
+
+zombie_propose :: proc(t:^ai.Think(Zombie_Act)) {
+    w := (^Zombie_World)(t.user).senses
     ai.propose(t, .Patrol, 0.1)
     subject, at, sure, here := seen(w, behavior.agent(t))
     if subject == core.NONE || sure < 0.2 {return}
@@ -43,17 +58,16 @@ zombie_think :: proc(t:^ai.Think(Zombie_Act), w:Senses) { // only reads and prop
     }
 }
 
-@(act="Patrol")
 zombie_patrol :: proc(a:^ai.Act(Zombie_Act)) -> ai.Status {return behavior.patrol_act(a)}
 
-@(act="Chase")
-zombie_chase :: proc(a:^ai.Act(Zombie_Act), w:Senses) -> ai.Status {
+zombie_chase :: proc(a:^ai.Act(Zombie_Act)) -> ai.Status {
+    w := (^Zombie_World)(a.user).senses
     subject, _, _, _ := seen(w, behavior.agent(a))
     return behavior.chase_act(a, subject, 1.2) // follows a new subject; Exit stops the agent
 }
 
-@(act="Bite")
-zombie_bite :: proc(a:^ai.Act(Zombie_Act), w:Senses) -> ai.Status {
+zombie_bite :: proc(a:^ai.Act(Zombie_Act)) -> ai.Status {
+    w := (^Zombie_World)(a.user).senses
     if a.phase == .Enter {
         subject, _, _, _ := seen(w, behavior.agent(a))
         if !ai.token_take(a, u64(subject), BITERS) {return .Failure} // released on Exit
@@ -62,11 +76,12 @@ zombie_bite :: proc(a:^ai.Act(Zombie_Act), w:Senses) -> ai.Status {
 }
 ```
 
-- The engine runs the mind on the server in a `fixed` step named after its `think`
-  (`zombie_think`), only while the world plays; other steps order against it with `after` and
-  `before`. What each procedure receives after its first parameter is bound as for a step.
-- Every value of the enum has one `@(act)`; one procedure may run several (`@(act="Chase
-  Circle")`, then `a.action` says which). The build fails with what to write otherwise.
+- The fixed server step calls `behavior.minds_tick` once per tick. Its name argument matches
+  `Mind_Agent.mind`. Order other steps against `zombie_think` with `after` and `before`.
+- Put `behavior.Mind_World` first in the parameter group. Its address is also the group's
+  address, available to callbacks as `t.user` and `a.user` only during this call.
+- Give every enum value a procedure in `acts`. Several values can share one procedure and use
+  `a.action` to tell which one is running.
 - `behavior.agent(a)` is the agent; the helpers of `behavior` (`move_act`, `chase_act`,
   `patrol_act`, `path_status`, `agent_path`) read their mind through `a` or `t`. An action shows
   what it does with `anim.play` and `anim.look` ([animation](../animation.md)).

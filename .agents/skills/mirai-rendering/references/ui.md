@@ -98,7 +98,7 @@ a `Begin_Layer`/`End_Layer` that delimits an isolated group.
 
 `engine/render/billboards.odin`: quads and ribbons a game gives each frame from a step of the
 frame (`billboard_add(b, Billboard{...})`, `ribbon_add(b, points, Ribbon_Look{...})` into the
-`Billboards` storage, `shared`, `copy=false`), lit by nothing and blended over the lit image of
+`Billboards` storage, `shared`, `transient`), lit by nothing and blended over the lit image of
 each view in its `Blend` stage, before TAA (unlike debug lines). What the game holds is all
 there is: time stop, rewind and replays show what it gives.
 

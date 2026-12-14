@@ -21,7 +21,7 @@ import phys "plugins:physics/runtime"
 // move them. A copy of the world has the ground of the one it copies, and what
 // read it there: its views wait without a source for the first update, which
 // announces only what differs.
-@(storage,copy="ground_copy",free="ground_free")
+@(storage)
 Terrain_Ground :: struct {
     views:[dynamic]Ground_View,
     spacing:f32,
@@ -33,7 +33,7 @@ Terrain_Ground :: struct {
     copied:bool `mirai:"transient"`, // its views are those of the world it was copied from
 }
 
-ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
+terrain_ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
     if dst==src {return true}
     if reserve(&dst.views,len(src.views))!=nil || reserve(&dst.unloaded,len(src.unloaded))!=nil {return false}
     clear(&dst.views)
@@ -46,7 +46,7 @@ ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
     return true
 }
 
-ground_free :: proc(g:^Terrain_Ground) {
+terrain_ground_free :: proc(g:^Terrain_Ground) {
     delete(g.views)
     delete(g.unloaded)
     g^={}

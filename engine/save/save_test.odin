@@ -25,10 +25,10 @@ Capture_Value :: struct {value:u32}
 
 Capture_Op :: enum u8 {Add,Edit,Remove}
 
-@(storage,save_prepare="capture_value_prepare")
+@(storage)
 Capture_Source :: struct {entity:core.Entity,value:u32,reject:bool,op:Capture_Op}
 
-capture_value_prepare :: proc(source:^Capture_Source,world:core.World_Ref) -> bool {
+capture_source_save_prepare :: proc(source:^Capture_Source,world:core.World_Ref) -> bool {
     if source.reject {return false}
     if source.entity==core.NONE {return true}
     table:=core.world_table_of(world,Capture_Value)
@@ -45,7 +45,7 @@ capture_value_prepare :: proc(source:^Capture_Source,world:core.World_Ref) -> bo
 }
 
 // Counts the copies of the World it is in.
-@(storage,copy="copy_counter_copy")
+@(storage)
 Copy_Counter :: struct {copies:^int}
 
 copy_counter_copy :: proc(dst,src:^Copy_Counter) -> bool {
@@ -426,7 +426,7 @@ serve_init :: proc(t:^testing.T,f:^Save_Test,s:^Serve) -> bool {
 @(private="file")
 serve_destroy :: proc(f:^Save_Test,s:^Serve) {
     saves_release(core.world_read(host.app_world_ref(&f.app,f.w)),&s.work,&s.thumbnails,&f.app,&s.state,s.problems)
-    work_free(&s.work)
+    save_work_free(&s.work)
     delete(s.state.folder,f.app.allocator)
     delete(s.requests.queue.items)
     delete(s.results.queue.items)
@@ -1064,7 +1064,7 @@ a_slot_without_memory_is_refused_and_leaves_nothing :: proc(t:^testing.T) {
                 f.app.allocator=owner
                 done=error==.None
                 if done {
-                    work_free(&s.work)
+                    save_work_free(&s.work)
                 } else {
                     testing.expect_value(t,error,Error.Failed)
                     testing.expect_value(t,len(s.work.writes),0)

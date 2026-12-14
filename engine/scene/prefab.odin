@@ -70,7 +70,7 @@ Prefab_Warm :: struct {
 
 // The prefabs read in jobs for the spawns that wait for them, of every World
 // of the application.
-@(storage,host,free="prefab_warms_free")
+@(storage,host)
 Prefab_Warms :: struct {
     items:[dynamic]Prefab_Warm,
     ended:u64, // reads that ended

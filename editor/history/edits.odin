@@ -91,7 +91,7 @@ Edits :: struct {
     order:u64,                // the last given to an undo
     serial:u64,               // the last state given out
     initial:u64,              // the state of the World before the first step kept
-    epoch:u64,                // changes only when edits_reset takes a World: another document, not a shorter history
+    epoch:u64,                // changes only when edits_rebase takes a World: another document, not a shorter history
     resolved:u64,             // scene.Unresolved_References.written the image last took (sections_resolved)
     turns:u64,                // counts the steps recorded and swapped: what changed the World
     label:[EDIT_LABEL_BYTES]u8,
@@ -326,7 +326,7 @@ redo_label :: proc(edits:^Edits) -> string {
 }
 
 // Forgets the history and takes the World again: after it was replaced.
-edits_reset :: proc(edits:^Edits,w:core.World_Ref) {
+edits_rebase :: proc(edits:^Edits,w:core.World_Ref) {
     for &step in edits.steps {step_free(&step)}
     clear(&edits.steps)
     for &step in edits.selections {selection_step_free(&step)}

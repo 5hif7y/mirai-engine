@@ -82,7 +82,7 @@ journal_memory_of_a_large_scene :: proc(t:^testing.T) {
     reset_ms,commit_ms,undo_ms,tick_ms:f64
     {
         start:=time.tick_now()
-        history.edits_reset(&edits,w)
+        history.edits_rebase(&edits,w)
         reset_ms=time.duration_milliseconds(time.tick_since(start))
         image=tracking.current_memory_allocated-world_bytes
         base:=tracking.current_memory_allocated

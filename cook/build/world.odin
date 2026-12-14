@@ -24,18 +24,17 @@ import "mirai:std/serial"
 //   @(component,replicated="object")
 //   @(storage) @(storage,host) @(storage,setting) @(storage,setting="machine")
 //   @(storage,queue) @(storage,shared) @(storage,keep)
-//   @(storage,copy="state_copy") @(storage,free="state_free") @(storage,reset="state_reset")
+//   @(storage,persist) @(storage,transient)
 //   @(step="fixed late",loops="game editor",stage="end",after="a b",before="c",server)
 //   @(net_message) @(net_message,from="client",reliable) @(net_message,from="owner")
 //   @(params) @(names) @(name_bits="T") @(name="...") @(actions)
 //   @(draw="minimap") @(ui="picker")
-//   @(mind="zombie") on a think procedure, @(act="Chase Circle") on an action of its enum
 //
 // The engine's libraries (core, engine/*), the runtime/ of the active plugins
 // and the game/ of the project go into World and Shared; the editor and the
 // editor/ of plugins and of the project into Editor_World.
 
-CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,require,requires,server,shared,locks,host,by_world,copy,copy_kept,swap,diff,free,replicated,setting,description,queue,keep,persist,save_prepare,single,far,derived,reset,net_message,from,reliable,params,names,name_bits,name,name_requires,with,stale,steps,record,actions,draw,ui,mind,act,was,test_world,editor"
+CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,require,requires,server,shared,locks,host,by_world,replicated,setting,description,queue,keep,persist,transient,single,far,derived,net_message,from,reliable,params,names,name_bits,name,name_requires,with,stale,steps,record,actions,draw,ui,was,test_world,editor"
 
 PHASES :: [7]string{"input","fixed","frame","late","ui","render","release"}
 UI_PHASE :: 4 // where the interfaces are built: the engine and the editor draw in it, a game shows .ui documents
@@ -57,12 +56,17 @@ Package :: struct {
     plugin:int,    // into the plugins of the project; -1: not of a plugin
     used:bool,     // declares a type or a step
     files:[]^ast.File,
-    names:map[string]bool, // what the package declares: where the defaults of its components are found
+    names:map[string]Declaration, // package declarations, including defaults and storage hooks
 }
+
+@(private="file")
+Declaration :: struct {file:^ast.File,decl:^ast.Value_Decl}
 
 @(private="file")
 Kind :: enum u8 {Component,Storage}
 
+@(private="file")
+Storage_Hook :: enum {copy,copy_kept,swap,free,reset,diff,save_prepare}
 
 @(private)
 Type :: struct {
@@ -71,6 +75,7 @@ Type :: struct {
     pkg:^Package,
     kind:Kind,
     using declared:core.Declared,
+    hooks:[Storage_Hook]string,
     fields:[dynamic]core.Field_Description, // a component: the comments on the lines of its fields
     companion_of:string, // key of the source component named by with
     locks:[dynamic]string, // keys, resolved later
@@ -230,35 +235,6 @@ Step :: struct {
     source:^ast.File,
     literal:^ast.Proc_Lit,
     line:int,
-    mind:^Mind_Step, // the step of a mind: it ticks the agents of the mind instead of calling a procedure
-}
-
-// A @(mind="name") think procedure or a @(act="Value ...") action, as read.
-@(private="file")
-Mind_Decl :: struct {
-    stale:string,
-    name,text,where_:string, // text: the name of the mind, or the values the action runs
-    file:^ast.File,
-    literal:^ast.Proc_Lit, // nil: not a procedure
-    line:int,
-    private:bool,
-}
-
-// A mind: its step ticks its agents with behavior.minds_tick, in a context
-// that begins with Mind_World (arg 0) and holds each other arg of the step.
-@(private="file")
-Mind_Step :: struct {
-    name,enum_name:string, // enum_name: of its actions, in the package of the step
-    runner:^Bundle,        // Mind_World
-    think:Mind_Proc,
-    acts:[dynamic]Mind_Proc, // in the order of the enum
-}
-
-// A procedure of a mind and the args of the step it receives after its first parameter.
-@(private="file")
-Mind_Proc :: struct {
-    ident,value:string, // value: the member of the enum an action runs
-    args:[dynamic]int,
 }
 
 // A named game callback for layout (@(ui)) or painting (@(draw)).
@@ -287,7 +263,6 @@ Generator :: struct {
     records:[dynamic]^Record_Type,
     record_by_key:map[string]^Record_Type,
     steps:[dynamic]^Step,
-    mind_names:map[string]string, // the think procedure of each mind, by its name
     draws:[dynamic]Draw_Proc,
     rollback:[dynamic]string,
     errors:[dynamic]string,
@@ -606,10 +581,12 @@ sources_parse :: proc(folder:string,errors:^[dynamic]string,allocator:=context.a
 @(private)
 package_sources :: proc(g:^Generator,pkg:^Package,tests:bool) -> (ok:bool) {
     pkg.name,pkg.files=sources_read(pkg.folder,&g.errors,tests=tests,parsed=g.parsed) or_return
-    pkg.names=make(map[string]bool)
+    pkg.names=make(map[string]Declaration)
     for file in pkg.files {
         for stmt in file.decls {
-            if decl,is_value:=stmt.derived.(^ast.Value_Decl);is_value && len(decl.names)==1 && len(decl.values)==1 {pkg.names[ident_name(decl.names[0])]=true}
+            if decl,is_value:=stmt.derived.(^ast.Value_Decl);is_value && len(decl.names)==1 && len(decl.values)==1 {
+                pkg.names[ident_name(decl.names[0])]={file,decl}
+            }
         }
     }
     return true
@@ -773,27 +750,100 @@ type_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,decl:^ast.Value_Decl,
         append(&g.errors,fmt.aprintf("%s: %s is by_world: a storage of the application with a value for each World is @(storage,host,by_world) in a library, and is not a setting",t.where_,name))
         return nil
     }
-    if t.persist && (t.kind!=.Storage || t.place!=.World || t.queue || len(t.logs)>0 || t.setting!=.None || t.copy=="false" || t.reset!="") {
-        append(&g.errors,fmt.aprintf("%s: %s says persist: the progress of the player is a plain @(storage,persist) of a library; not a component, a storage of the application, a queue, events, a setting, nor one that resets or is not copied",t.where_,name))
+    if is_component && is_storage {
+        append(&g.errors,fmt.aprintf("%s: %s must be either a component or a storage",t.where_,name))
         return nil
     }
-    if t.save_prepare!="" && (t.kind!=.Storage || t.place!=.World || t.queue || t.setting!=.None) {
-        append(&g.errors,fmt.aprintf("%s: %s says save_prepare: declare it on a state storage of the World",t.where_,name))
+    if t.derived && is_storage {
+        append(&g.errors,fmt.aprintf("%s: %s says derived: only components use derived. A plain @(storage) already resets on clear",t.where_,name))
         return nil
     }
-    if (t.copy_kept!="" || t.diff!="") && (t.kind!=.Storage || t.place!=.World || t.copy=="false") {
-        append(&g.errors,fmt.aprintf("%s: %s says copy_kept or diff, which are of a storage of the World and its copies: write it on a @(storage) of a library that is copied",t.where_,name))
+    if t.host && (is_component || editor) {
+        append(&g.errors,fmt.aprintf("%s: %s says host: use @(storage,host) in a runtime library",t.where_,name))
         return nil
     }
-    if (t.keep || t.reset!="") && (t.kind!=.Storage || t.place!=.World) {
-        append(&g.errors,fmt.aprintf("%s: %s says keep or reset, which are of a storage of the World: clearing a World resets its storages, and the others have no World to follow",t.where_,name))
+    lifetime:=""
+    for option in ([?]string{"keep","persist","transient"}) {
+        if option not_in options {continue}
+        if lifetime!="" || is_component || t.place!=.World || t.setting!=.None {
+            append(&g.errors,fmt.aprintf("%s: %s says %s: choose at most one of keep, persist or transient on a World storage without host or setting",t.where_,name,option))
+            return nil
+        }
+        lifetime=option
+    }
+    if t.persist && (t.queue || len(t.logs)>0) {
+        append(&g.errors,fmt.aprintf("%s: %s says persist: player progress cannot be a queue or hold events",t.where_,name))
         return nil
     }
-    if (t.keep || t.reset!="") && (t.setting!=.None || t.copy=="false") || t.keep && t.reset!="" {
-        append(&g.errors,fmt.aprintf("%s: %s says keep or reset and survives clearing the World already as a setting or with copy=false, or says both: a storage that the World resets says reset=\"proc\" when it needs more than its default, one that survives says keep",t.where_,name))
-        return nil
-    }
+    if is_storage {storage_hooks_read(g,t)}
     return t
+}
+
+@(private="file")
+storage_hooks_read :: proc(g:^Generator,t:^Type) {
+    prefix:=snake(t.name)
+    for hook in Storage_Hook {
+        name:=fmt.tprintf("%s_%v",prefix,hook)
+        d,found:=t.pkg.names[name]
+        if !found {continue}
+        where_:=fmt.tprintf("%s(%d): %s",d.file.fullpath,d.decl.pos.line,name)
+        copied:=t.place==.World && !t.transient
+        switch {
+        case hook!=.free && !copied:
+            append(&g.errors,fmt.aprintf("%s needs a copied World storage. Only _free applies to %s",where_,t.name))
+        case hook==.reset && (t.keep || t.setting!=.None):
+            append(&g.errors,fmt.aprintf("%s cannot reset %s because it survives world_clear",where_,t.name))
+        case hook==.save_prepare && (t.queue || t.setting!=.None):
+            append(&g.errors,fmt.aprintf("%s needs a state storage without queue or setting",where_))
+        case:
+            if problem:=hook_problem(g,t,d,hook);problem!="" {
+                append(&g.errors,fmt.aprintf("%s must be a public %s",where_,problem))
+            } else {t.hooks[hook]=name}
+        }
+    }
+}
+
+// Normalize grouped parameters and imported World_Ref names before comparing signatures.
+@(private="file")
+hook_problem :: proc(g:^Generator,t:^Type,d:Declaration,hook:Storage_Hook) -> string {
+    ptr:=fmt.tprintf("^%s",t.name)
+    args:=[3]string{ptr,"",""}
+    result:=""
+    switch hook {
+    case .copy,.copy_kept: args[1],result=ptr,"bool"
+    case .swap: args[1]=ptr
+    case .free,.reset:
+    case .diff: args[1],args[2],result=ptr,"[]byte","string"
+    case .save_prepare: args[1],result="core.World_Ref","bool"
+    }
+    n:=1
+    for n<len(args) && args[n]!="" {n+=1}
+    expected:=fmt.tprintf("proc(%s)%s",strings.join(args[:n],",",context.temp_allocator),result==""?"":fmt.tprintf(" -> %s",result))
+    literal,ok:=d.decl.values[0].derived.(^ast.Proc_Lit)
+    if !ok || d.decl.is_mutable || literal.body==nil || literal.type.params==nil ||
+       "private" in attributes_read(d.decl.attributes[:]) {return expected}
+    i:=0
+    for field in literal.type.params.list {
+        if field.type==nil || field.default_value!=nil {return expected}
+        actual:=""
+        #partial switch v in field.type.derived {
+        case ^ast.Pointer_Type:
+            if ident_name(v.elem)==t.name {actual=ptr}
+        case ^ast.Array_Type:
+            if elem:=ident_name(v.elem);v.len==nil && (elem=="byte" || elem=="u8") {actual="[]byte"}
+        case ^ast.Ident,^ast.Selector_Expr:
+            if type_key(g,d.file,t.pkg,field.type)=="mirai:core.World_Ref" {actual="core.World_Ref"}
+        }
+        for _ in 0..<max(1,len(field.names)) {
+            if i>=n || actual!=args[i] {return expected}
+            i+=1
+        }
+    }
+    if i!=n {return expected}
+    results:=literal.type.results
+    if results==nil || len(results.list)==0 {return result==""?"":expected}
+    if len(results.list)!=1 || len(results.list[0].names)>1 || ident_name(results.list[0].type)!=result || result=="" {return expected}
+    return ""
 }
 
 @(private="file")
@@ -1337,33 +1387,16 @@ steps_read :: proc(g:^Generator,pkg:^Package,selected:map[string]bool=nil) {
     phases:=PHASES
     loops:=LOOPS
     stages:=STAGES
-    minds,acts:=make([dynamic]Mind_Decl,context.temp_allocator),make([dynamic]Mind_Decl,context.temp_allocator)
     for file in pkg.files {
         for stmt in file.decls {
             decl,is_value:=stmt.derived.(^ast.Value_Decl)
             if !is_value || len(decl.names)!=1 || len(decl.values)!=1 {continue}
             options:=attributes_read(decl.attributes[:])
             phase_text,is_step:=options["step"]
-            mind_name,is_mind:=options["mind"]
-            act_values,is_act:=options["act"]
+            if !is_step {continue}
             name:=ident_name(decl.names[0])
             where_:=fmt.aprintf("%s(%d)",file.fullpath,decl.pos.line)
-            if selected!=nil && (!is_step || fmt.tprintf("%s.%s",pkg.path,name) not_in selected) {continue}
-            if is_mind || is_act {
-                literal,_:=decl.values[0].derived.(^ast.Proc_Lit)
-                d:=Mind_Decl{stale=options["stale"] or_else "",name=name,text=is_mind?mind_name:act_values,where_=where_,file=file,literal=literal,line=decl.pos.line}
-                _,d.private=options["private"]
-                switch {
-                case is_step:
-                    append(&g.errors,fmt.aprintf("%s: %s is a @(step) and a %s: the generator makes the step of a mind from its think procedure; take @(step) out",where_,name,is_mind?"@(mind)":"@(act)"))
-                case is_mind && is_act:
-                    append(&g.errors,fmt.aprintf("%s: %s says @(mind) and @(act): the think procedure of a mind proposes and its actions run; give each its own procedure",where_,name))
-                case is_mind: append(&minds,d)
-                case: append(&acts,d)
-                }
-                continue
-            }
-            if !is_step {continue}
+            if selected!=nil && fmt.tprintf("%s.%s",pkg.path,name) not_in selected {continue}
             literal,is_proc:=decl.values[0].derived.(^ast.Proc_Lit)
             if !is_proc {
                 append(&g.errors,fmt.aprintf("%s: @(step) on %s, which is not a procedure",where_,name))
@@ -1443,7 +1476,6 @@ steps_read :: proc(g:^Generator,pkg:^Package,selected:map[string]bool=nil) {
             append(&g.steps,s)
         }
     }
-    minds_read(g,pkg,minds[:],acts[:])
 }
 
 // Binds the parameters of a procedure the generator calls, each as its
@@ -1513,186 +1545,6 @@ params_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,where_,name:string,
             arg+=1
         }
     }
-}
-
-// The minds of a package: each @(mind) think procedure becomes a step of
-// fixed, server, whose context begins with Mind_World and holds what its
-// think and its actions receive after their first parameter, each once.
-@(private="file")
-minds_read :: proc(g:^Generator,pkg:^Package,minds,acts:[]Mind_Decl) {
-    act_enums:=make([]string,len(acts),context.temp_allocator)
-    for a,i in acts {
-        enum_name,members:=mind_proc_check(g,pkg,a,"act","Act","mirai:std/ai.Status")
-        act_enums[i]=enum_name
-        if enum_name=="" {continue}
-        if strings.trim_space(a.text)=="" {
-            append(&g.errors,fmt.aprintf("%s: %s has @(act) without values: write @(act=\"Value\") with the values of %s it runs",a.where_,a.name,enum_name))
-        }
-        for value in strings.fields(a.text) {
-            known:=false
-            for member in members {known||=member==value}
-            if !known {append(&g.errors,fmt.aprintf("%s: %s runs %q, which is no value of %s: name values of the enum in @(act), separated by spaces",a.where_,a.name,value,enum_name))}
-        }
-    }
-    thought:=make(map[string]bool,context.temp_allocator)
-    for d in minds {
-        enum_name,members:=mind_proc_check(g,pkg,d,"mind","Think","")
-        if enum_name=="" {continue}
-        thought[enum_name]=true
-        if d.text=="" {
-            append(&g.errors,fmt.aprintf("%s: %s has @(mind) without a name: write @(mind=\"name\"), the name its agents say in Mind_Agent.mind",d.where_,d.name))
-            continue
-        }
-        if other,taken:=g.mind_names[d.text];taken {
-            append(&g.errors,fmt.aprintf("%s: the mind %q of %s is also the one of %s: a name has one mind; give one of them another",d.where_,d.text,d.name,other))
-            continue
-        }
-        runner:^Bundle
-        for b in g.bundle_list {
-            if b.name=="Mind_World" {runner=b;break}
-        }
-        if runner==nil || !runner.valid {
-            append(&g.errors,fmt.aprintf("%s: %s is the think procedure of a mind, and the world has no behavior plugin, whose Mind_World every mind reads: add behavior to the plugins of project.mirai",d.where_,d.name))
-            continue
-        }
-        g.mind_names[d.text]=d.name
-        s:=new(Step)
-        s.name,s.pkg,s.where_=d.name,pkg,d.where_
-        s.source=d.file
-        s.file,s.line=slashes(d.file.fullpath,context.allocator),d.line
-        s.rank=len(g.steps)
-        s.phases[FIXED_PHASE],s.loops[0],s.stage,s.server=true,true,STAGE_DEFAULT,true
-        m:=new(Mind_Step)
-        m.name,m.enum_name,m.runner=d.text,enum_name,runner
-        s.mind=m
-        for param in runner.fields {
-            append(&s.params,param)
-            for nested in param.path {nested.bundle.pkg.used=true}
-        }
-        runner.pkg.used=true
-        pkg.used=true
-        m.think=mind_proc_bind(g,pkg,s,d)
-        for member in members {
-            found:=false
-            for a,i in acts {
-                if act_enums[i]!=enum_name || !mind_acts(a,member) {continue}
-                if found {
-                    append(&g.errors,fmt.aprintf("%s: %s runs %s.%s, which another action already runs: a value of the enum has one action; take it out of one @(act)",a.where_,a.name,enum_name,member))
-                    continue
-                }
-                found=true
-                bound:=mind_proc_bind(g,pkg,s,a)
-                bound.value=member
-                append(&m.acts,bound)
-            }
-            if !found {
-                append(&g.errors,fmt.aprintf("%s: %s.%s has no action: give a procedure proc(a:^ai.Act(%s), ...) -> ai.Status the attribute @(act=%q), or take the value out of the enum",d.where_,enum_name,member,enum_name,member))
-            }
-        }
-        stale_read(g,s,d.stale)
-        append(&g.steps,s)
-    }
-    for a,i in acts {
-        if act_enums[i]=="" || thought[act_enums[i]] {continue}
-        append(&g.errors,fmt.aprintf("%s: %s is an action of %s, and no think procedure of this package proposes them: give one, proc(t:^ai.Think(%s), ...), the attribute @(mind=\"name\")",a.where_,a.name,act_enums[i],act_enums[i]))
-    }
-}
-
-// Whether an action runs a value of the enum.
-@(private="file")
-mind_acts :: proc(a:Mind_Decl,member:string) -> bool {
-    for value in strings.fields(a.text) {
-        if value==member {return true}
-    }
-    return false
-}
-
-// The enum of a procedure of a mind, whose first parameter is ^ai.<form>(E)
-// with E an enum of the package, and its members; "" after an error.
-@(private="file")
-mind_proc_check :: proc(g:^Generator,pkg:^Package,d:Mind_Decl,attribute,form,result:string) -> (enum_name:string,members:[dynamic]string) {
-    shape:=fmt.tprintf("proc(%s:^ai.%s(Actions), ...)%s",form=="Think"?"t":"a",form,result!=""?" -> ai.Status":"")
-    switch {
-    case d.literal==nil:
-        append(&g.errors,fmt.aprintf("%s: @(%s) on %s, which is not a procedure; it goes on a %s",d.where_,attribute,d.name,shape))
-        return
-    case pkg.editor:
-        append(&g.errors,fmt.aprintf("%s: %s is a @(%s) of an editor package: minds decide in the game; declare it in a library or in game/",d.where_,d.name,attribute))
-        return
-    case d.private:
-        append(&g.errors,fmt.aprintf("%s: %s is @(private), and the generated world calls it: take @(private) out",d.where_,d.name))
-        return
-    }
-    params,results:=d.literal.type.params,d.literal.type.results
-    returns:=""
-    if results!=nil && len(results.list)==1 && len(results.list[0].names)<=1 {returns=type_key(g,d.file,pkg,results.list[0].type)}
-    else if results!=nil && len(results.list)>0 {returns="?"}
-    shaped:=params!=nil && len(params.list)>0 && len(params.list[0].names)==1 && returns==result
-    if shaped {
-        shaped=false
-        if pointer,is_pointer:=params.list[0].type.derived.(^ast.Pointer_Type);is_pointer {
-            if call,is_call:=pointer.elem.derived.(^ast.Call_Expr);is_call && len(call.args)==1 && type_key(g,d.file,pkg,call.expr)==fmt.tprintf("mirai:std/ai.%s",form) {
-                enum_name=ident_name(call.args[0])
-                shaped=enum_name!=""
-            }
-        }
-    }
-    if !shaped {
-        append(&g.errors,fmt.aprintf("%s: %s is a @(%s) and is not a %s: its first parameter is the %s of an enum of actions of this package, and the generator binds the others as those of a step",d.where_,d.name,attribute,shape,form=="Think"?"decision":"call"))
-        enum_name=""
-        return
-    }
-    e:^ast.Enum_Type
-    if _,value,found:=type_decl(pkg,enum_name);found {e,_=value.derived.(^ast.Enum_Type)}
-    if e==nil {
-        append(&g.errors,fmt.aprintf("%s: %s runs for %s, which is not an enum of this package: declare the actions of a mind as %s :: enum u8 {{...}} beside it",d.where_,d.name,enum_name,enum_name))
-        enum_name=""
-        return
-    }
-    members=make([dynamic]string,context.temp_allocator)
-    for field in e.fields {
-        member:=ident_name(field)
-        if fv,valued:=field.derived.(^ast.Field_Value);valued {member=ident_name(fv.field)}
-        append(&members,member)
-    }
-    return
-}
-
-// Binds what a procedure of a mind receives after its first parameter into
-// the step of the mind: a datum another procedure already receives the same
-// way keeps its arg, so the context holds it once.
-@(private="file")
-mind_proc_bind :: proc(g:^Generator,pkg:^Package,s:^Step,d:Mind_Decl) -> (bound:Mind_Proc) {
-    bound.ident=d.name
-    params:=d.literal.type.params
-    if params==nil || len(params.list)<2 {return}
-    local:=make([dynamic]Param,context.temp_allocator)
-    params_read(g,d.file,pkg,d.where_,d.name,params.list[1:],&local)
-    last:=-1
-    for param,i in local {
-        if param.arg==last {continue}
-        last=param.arg
-        if param.kind==.App_Part || param.kind==.App {
-            append(&g.errors,fmt.aprintf("%s: %s receives %s, a part of the application: a mind decides from the world; read it in a step and write what the mind needs into a component or a storage",d.where_,d.name,param.name))
-            continue
-        }
-        arg:=-1
-        for other in s.params {
-            same:=param.bundle!=nil ? other.bundle==param.bundle && other.actions==param.actions : other.bundle==nil && other.kind==param.kind && other.type==param.type && other.record==param.record && other.message==param.message
-            if same {arg=other.arg;break}
-        }
-        if arg<0 {
-            arg=s.params[len(s.params)-1].arg+1
-            for p in local[i:] {
-                if p.arg!=param.arg {break}
-                q:=p
-                q.arg=arg
-                append(&s.params,q)
-            }
-        }
-        append(&bound.args,arg)
-    }
-    return
 }
 
 @(private="file")
@@ -2615,12 +2467,6 @@ world_write :: proc(g:^Generator,editor:bool) -> string {
             break
         }
     }
-    for s in g.steps {
-        if s.mind!=nil {
-            fmt.sbprint(w,"import gen_ai \"mirai:std/ai\"\n")
-            break
-        }
-    }
     fmt.sbprint(w,"\n")
 
     setup,storage_index,cursors,companions:=runner_write(g,w,editor,fmt.tprintf("%s.",core_alias),host_alias)
@@ -2945,43 +2791,6 @@ runner_write :: proc(g:^Generator,w:^strings.Builder,editor:bool,core_alias,host
             append(&values,strings.to_string(args))
         }
         call:=fmt.tprintf("%s(%s)",ref(step.pkg,step.name),strings.join(values[:],",",context.temp_allocator))
-        // A mind ticks its agents in a context that holds each arg once, which
-        // its think and its actions receive through ai.Mind_Context.user.
-        mind_decls:=""
-        if m:=step.mind;m!=nil {
-            ctx_type:=fmt.tprintf("Mind_%s",step.name)
-            enum_type:=fmt.tprintf("%s.%s",step.pkg.alias,m.enum_name)
-            fmt.sbprintf(w,"%s :: struct {{world:%s.%s",ctx_type,m.runner.pkg.alias,m.runner.name)
-            fields:=strings.builder_make(context.temp_allocator)
-            fmt.sbprintf(&fields,"world=%s",values[0])
-            last:=0
-            for param in step.params {
-                if param.arg==last {continue}
-                last=param.arg
-                fmt.sbprintf(w,",a%d:%s",param.arg,param_type(g,param,strings.trim_suffix(core_alias,".")))
-                fmt.sbprintf(&fields,",a%d=%s",param.arg,values[param.arg])
-            }
-            fmt.sbprint(w,"}\n")
-            fmt.sbprintf(w,"#assert(len(%q)<%s.MIND_NAME,%q)\n\n",m.name,m.runner.pkg.alias,fmt.tprintf("%s: the name of the mind %q is longer than a Mind_Agent holds: shorten it",step.where_,m.name))
-            mind_call :: proc(step:^Step,ctx_type:string,p:Mind_Proc,first,returns:string) -> string {
-                text:=strings.builder_make(context.temp_allocator)
-                if len(p.args)>0 {fmt.sbprintf(&text,"c:=cast(^%s)%s.user;",ctx_type,first)}
-                fmt.sbprintf(&text,"%s%s.%s(%s",returns,step.pkg.alias,p.ident,first)
-                for arg in p.args {fmt.sbprintf(&text,",c.a%d",arg)}
-                strings.write_string(&text,")")
-                return strings.to_string(text)
-            }
-            decls:=strings.builder_make(context.temp_allocator)
-            fmt.sbprintf(&decls,"    ctx:=%s{{%s}}\n",ctx_type,strings.to_string(fields))
-            fmt.sbprintf(&decls,"    think:=proc(t:^gen_ai.Think(%s)) {{%s}}\n",enum_type,mind_call(step,ctx_type,m.think,"t",""))
-            fmt.sbprintf(&decls,"    acts:=[%s]proc(a:^gen_ai.Act(%s)) -> gen_ai.Status{{",enum_type,enum_type)
-            for act,i in m.acts {
-                fmt.sbprintf(&decls,"%s\n        .%s=proc(a:^gen_ai.Act(%s)) -> gen_ai.Status {{%s}}",i>0?",":"",act.value,enum_type,mind_call(step,ctx_type,act,"a","return "))
-            }
-            fmt.sbprint(&decls,"}\n")
-            mind_decls=strings.to_string(decls)
-            call=fmt.tprintf("%s.minds_tick(&ctx.world,%q,&acts,think)",m.runner.pkg.alias,m.name)
-        }
         checks:=strings.builder_make(context.temp_allocator)
         for param in step.params {
             if param.kind!=.Table_Write {continue}
@@ -3034,7 +2843,7 @@ runner_write :: proc(g:^Generator,w:^strings.Builder,editor:bool,core_alias,host
         storage_written:=make(map[^Type]bool,context.temp_allocator)
         for param in step.params {
             t:=param.type
-            if param.kind!=.Storage_Write || t.place!=.World || t.copy=="false" || t in storage_written {
+            if param.kind!=.Storage_Write || t.place!=.World || t.transient || t in storage_written {
                 continue
             }
             storage_written[t]=true
@@ -3052,7 +2861,6 @@ runner_write :: proc(g:^Generator,w:^strings.Builder,editor:bool,core_alias,host
             fmt.sbprintf(&queue_checks," {{w.storage_revisions[%d]+=1}}\n",index)
         }
         strings.write_string(w,strings.to_string(binding_decls))
-        fmt.sbprint(w,mind_decls)
         if test==nil {fmt.sbprintf(w,"    started:=gen_time.tick_now()\n    zone:=%s.profile_step_begin(app,%d)\n",host_alias,si)}
         if strings.builder_len(checks)>0 {
             fmt.sbprintf(w,"    when %sCHECK_WRITES {{checks:=[?]%sWrite_Check{{%s}}}}\n",
@@ -3179,7 +2987,7 @@ type_text :: proc(t:^Type) -> string {return t.pkg==nil?t.key:ref(t.pkg,t.name)}
 
 // Writes the procedures the World_Info being written calls for a type, as
 // core calls them, and keeps their names in it: what gives its default, its
-// default on a GPU and what its attributes name. Of a component, the
+// default on a GPU and its storage hooks. Of a component, the
 // descriptions of its fields too. c: how the file says core, with its dot.
 @(private="file")
 type_procs_write :: proc(w:^strings.Builder,t:^Type,c:string) {
@@ -3200,26 +3008,23 @@ type_procs_write :: proc(w:^strings.Builder,t:^Type,c:string) {
         t.for_device=fmt.aprintf("for_device_%s",t.field)
         fmt.sbprintf(w,"%s :: proc(dst:rawptr,device:rawptr) {{(cast(^%s)dst)^=%s((cast(^gen_rhi.Device_Info)device)^)}}\n",t.for_device,type,maker)
     }
-    Named :: struct {option,name:string,pair,result:bool}
-    named:=[5]Named{{"copy",t.copy=="false"?"":t.copy,true,true},{"copy_kept",t.copy_kept,true,true},{"swap",t.swap,true,false},{"free",t.free,false,false},{"reset",t.reset,false,false}}
     list:=strings.builder_make()
-    for n in named {
-        if n.name=="" {continue}
-        if n.pair {
-            fmt.sbprintf(w,"%s_%s :: proc(a,b:rawptr)%s {{%s%s(cast(^%s)a,cast(^%s)b)}}\n",n.option,t.field,n.result?" -> bool":"",n.result?"return ":"",ref(t.pkg,n.name),type,type)
-        } else {
-            fmt.sbprintf(w,"%s_%s :: proc(value:rawptr) {{%s(cast(^%s)value)}}\n",n.option,t.field,ref(t.pkg,n.name),type)
+    for name,hook in t.hooks {
+        if name=="" {continue}
+        wrapper:=fmt.tprintf("%v_%s",hook,t.field)
+        target:=ref(t.pkg,name)
+        switch hook {
+        case .copy,.copy_kept,.swap:
+            returns:=hook!=.swap
+            fmt.sbprintf(w,"%s :: proc(a,b:rawptr)%s {{%s%s(cast(^%s)a,cast(^%s)b)}}\n",wrapper,returns?" -> bool":"",returns?"return ":"",target,type,type)
+        case .free,.reset:
+            fmt.sbprintf(w,"%s :: proc(value:rawptr) {{%s(cast(^%s)value)}}\n",wrapper,target,type)
+        case .diff:
+            fmt.sbprintf(w,"%s :: proc(a,b:rawptr,buf:[]byte) -> string {{return %s(cast(^%s)a,cast(^%s)b,buf)}}\n",wrapper,target,type,type)
+        case .save_prepare:
+            fmt.sbprintf(w,"%s :: proc(value:rawptr,world:%sWorld_Ref) -> bool {{return %s(cast(^%s)value,world)}}\n",wrapper,c,target,type)
         }
-        fmt.sbprintf(&list,"%s%s=%s_%s",strings.builder_len(list)>0?",":"",n.option,n.option,t.field)
-    }
-    if t.diff!="" {
-        fmt.sbprintf(w,"diff_%s :: proc(a,b:rawptr,buf:[]byte) -> string {{return %s(cast(^%s)a,cast(^%s)b,buf)}}\n",t.field,ref(t.pkg,t.diff),type,type)
-        fmt.sbprintf(&list,"%sdiff=diff_%s",strings.builder_len(list)>0?",":"",t.field)
-    }
-    if t.save_prepare!="" {
-        fmt.sbprintf(w,"save_prepare_%s :: proc(value:rawptr,world:%sWorld_Ref) -> bool {{return %s(cast(^%s)value,world)}}\n",
-            t.field,c,ref(t.pkg,t.save_prepare),type)
-        fmt.sbprintf(&list,"%ssave_prepare=save_prepare_%s",strings.builder_len(list)>0?",":"",t.field)
+        fmt.sbprintf(&list,"%s%v=%s",strings.builder_len(list)>0?",":"",hook,wrapper)
     }
     t.procs=strings.to_string(list)
 }
@@ -3254,7 +3059,7 @@ table_row :: proc(w:^strings.Builder,index:int,t:^Type,name,offset:string,place:
 storage_row :: proc(w:^strings.Builder,index:int,t:^Type,name,offset:string,place:core.Place,game:bool,named:=false) {
     type:=type_text(t)
     NAMED :: "    storages[%d]={{name=%q,library=%q,type=typeid_of(%s),info=type_info_of(%s),offset=%s,place=.%v,setting=.%v,default=%s,by_world=%v,for_device=%s,persist=%v,keep=%v,plugin=%q,game=%v,local=%v,procs={{%s}}}}\n"
-    fmt.sbprintf(w,named?NAMED:"    storages[%d]={{%q,%q,typeid_of(%s),type_info_of(%s),%s,.%v,.%v,%s,%v,%s,%v,%v,%q,%v,%v,{{%s}},false}}\n",index,name,t.pkg!=nil?t.pkg.name:"",type,type,offset,place,t.setting,t.default,t.by_world,t.for_device,t.persist,t.keep,t.pkg!=nil?project.import_plugin(t.pkg.path):"",game || of_game(t),t.copy=="false",t.procs)
+    fmt.sbprintf(w,named?NAMED:"    storages[%d]={{%q,%q,typeid_of(%s),type_info_of(%s),%s,.%v,.%v,%s,%v,%s,%v,%v,%q,%v,%v,{{%s}},false}}\n",index,name,t.pkg!=nil?t.pkg.name:"",type,type,offset,place,t.setting,t.default,t.by_world,t.for_device,t.persist,t.keep,t.pkg!=nil?project.import_plugin(t.pkg.path):"",game || of_game(t),t.transient,t.procs)
 }
 
 // The file mirai writes in the folder of a package whose tests declare a
@@ -3412,13 +3217,9 @@ test_package :: proc(g:^Generator,path:string) -> ^Package {
 @(private="file")
 decl_find :: proc(pkg:^Package,name:string) -> (file:^ast.File,decl:^ast.Value_Decl,found:bool) {
     if pkg==nil {return}
-    for f in pkg.files {
-        for stmt in f.decls {
-            d,is_value:=stmt.derived.(^ast.Value_Decl)
-            if is_value && !d.is_mutable && len(d.names)==1 && len(d.values)==1 && ident_name(d.names[0])==name {return f,d,true}
-        }
-    }
-    return
+    d,ok:=pkg.names[name]
+    if !ok || d.decl.is_mutable {return}
+    return d.file,d.decl,true
 }
 
 // The structs @(test_world) the test files of a package declare, each with
@@ -3853,31 +3654,6 @@ test_world_clear :: proc(w:^$W) -> bool {return C.world_clear(&w.made_of,w)}
 
 `
 
-// The type of an arg of a step as the generated world writes it; "" for a
-// part of the application, which a mind does not receive.
-@(private="file")
-param_type :: proc(g:^Generator,param:Param,core_alias:string) -> string {
-    if b:=param.bundle;b!=nil {
-        if param.actions!=nil {return fmt.tprintf("%s.%s(%s.%s)",b.pkg.alias,b.name,param.actions.pkg.alias,param.actions.name)}
-        return fmt.tprintf("%s.%s",b.pkg.alias,b.name)
-    }
-    #partial switch param.kind {
-    case .Table_Write: return fmt.tprintf("^%s.Table(%s.%s)",core_alias,param.type.pkg.alias,param.type.name)
-    case .Table_Read: return fmt.tprintf("^%s.Table(%s.%s,.Read)",core_alias,param.type.pkg.alias,param.type.name)
-    case .Storage_Write: return fmt.tprintf("^%s.%s",param.type.pkg.alias,param.type.name)
-    case .Storage_Ref: return fmt.tprintf("%s.Ref(%s.%s)",core_alias,param.type.pkg.alias,param.type.name)
-    case .Storage_Value: return fmt.tprintf("%s.%s",param.type.pkg.alias,param.type.name)
-    case .Storage_Stamp: return fmt.tprintf("%s.Stamp(%s.%s)",core_alias,param.type.pkg.alias,param.type.name)
-    case .Entities_Read: return fmt.tprintf("%s.Ref(%s.Entities)",core_alias,core_alias)
-    case .Commands: return fmt.tprintf("%s.Commands",core_alias)
-    case .World_Ref: return fmt.tprintf("%s.World_Ref",core_alias)
-    case .World_Read: return fmt.tprintf("%s.World_Read",core_alias)
-    case .Records: return fmt.tprintf("%s.Records(%s.%s)",core_alias,param.record.pkg.alias,param.record.name)
-    case .Inbox: return fmt.tprintf("%s.Inbox(%s.%s)",core_alias,g.messages[param.message].pkg.alias,g.messages[param.message].name)
-    }
-    return ""
-}
-
 @(private="file")
 alias_of :: proc(g:^Generator,path:string) -> string {
     for pkg in g.packages {
@@ -3909,8 +3685,8 @@ default_value :: proc(t:^Type) -> (value:string,found:bool) {
     buffer:[512]u8
     constant,maker,_:=core.default_names(t.name,buffer[:])
     switch {
-    case t.pkg.names[constant]: return ref(t.pkg,constant),true
-    case t.pkg.names[maker]:    return fmt.aprintf("%s()",ref(t.pkg,maker)),true
+    case constant in t.pkg.names: return ref(t.pkg,constant),true
+    case maker in t.pkg.names:    return fmt.aprintf("%s()",ref(t.pkg,maker)),true
     }
     return "",false
 }
@@ -3929,8 +3705,8 @@ actions_defaults_value :: proc(a:^Action_Enum) -> (value:string,found:bool) {
     constant,maker,_:=core.default_names(a.name,buffer[:])
     constant,maker=fmt.tprintf("%sS",constant),fmt.tprintf("%ss",maker)
     switch {
-    case a.pkg.names[constant]: return fmt.aprintf("%s.%s",a.pkg.alias,constant),true
-    case a.pkg.names[maker]:    return fmt.aprintf("%s.%s()",a.pkg.alias,maker),true
+    case constant in a.pkg.names: return fmt.aprintf("%s.%s",a.pkg.alias,constant),true
+    case maker in a.pkg.names:    return fmt.aprintf("%s.%s()",a.pkg.alias,maker),true
     }
     return "",false
 }
@@ -3940,7 +3716,7 @@ actions_defaults_value :: proc(a:^Action_Enum) -> (value:string,found:bool) {
 for_device_value :: proc(t:^Type) -> string {
     buffer:[512]u8
     _,_,maker:=core.default_names(t.name,buffer[:])
-    return t.pkg.names[maker]?ref(t.pkg,maker):""
+    return maker in t.pkg.names?ref(t.pkg,maker):""
 }
 
 // The options of the attributes of a declaration: name, or name="value", or name=number.
@@ -4062,14 +3838,9 @@ persist_unkept :: proc(g:^Generator,file:^ast.File,pkg:^Package,expr:^ast.Expr,p
 // The value of the constant declaration of a name in a package.
 @(private)
 type_decl :: proc(pkg:^Package,name:string) -> (file:^ast.File,value:^ast.Expr,found:bool) {
-    for f in pkg.files {
-        for stmt in f.decls {
-            decl,is_value:=stmt.derived.(^ast.Value_Decl)
-            if !is_value || decl.is_mutable || len(decl.names)!=1 || len(decl.values)!=1 || ident_name(decl.names[0])!=name {continue}
-            return f,decl.values[0],true
-        }
-    }
-    return
+    f,d,ok:=decl_find(pkg,name)
+    if !ok {return}
+    return f,d.values[0],true
 }
 
 @(private)
@@ -4138,7 +3909,7 @@ defaults_check :: proc(g:^Generator) {
         buffer:[512]u8
         constant,maker,_:=core.default_names(name,buffer[:])
         switch {
-        case pkg.names[constant]:
+        case constant in pkg.names:
             d.default,d.decl=strings.clone(constant,context.temp_allocator),strings.clone(constant,context.temp_allocator)
             d.set=order[:]
             // TRANSFORM_DEFAULT :: TRANSFORM_IDENTITY is built where that one is.
@@ -4152,7 +3923,7 @@ defaults_check :: proc(g:^Generator) {
                 if lit,is_lit:=built.derived.(^ast.Comp_Lit);is_lit {d.set=literal_fields(lit,order[:],zero=false)}
                 break
             }
-        case pkg.names[maker]:
+        case maker in pkg.names:
             // A maker takes nothing: inspect_default(s,...) of a type Inspect is something else.
             _,built,found:=type_decl(pkg,maker)
             if !found {return}

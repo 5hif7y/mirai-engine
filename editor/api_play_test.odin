@@ -1395,7 +1395,7 @@ probe_drive :: proc(f:^Probe) {
         world.view=core.View{rotation=1,fov=90*math.RAD_PER_DEG,near=0.1,size={800,600}}
         core.settle(&f.info,world,nil)
     }
-    history.edits_reset(&f.edits,edited_world(&f.s))
+    history.edits_rebase(&f.edits,edited_world(&f.s))
     api_state(&f.s).step_frame=probe_frame
 }
 

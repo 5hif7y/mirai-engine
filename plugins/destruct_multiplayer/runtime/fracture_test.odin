@@ -64,7 +64,7 @@ end_destroy :: proc(f:^End) {
     outbox_forget(f);delete(f.outbox.parts);f.outbox.parts=nil
     test_world_destroy(&f.w)
     host.assets_destroy(&f.assets)
-    net_free(&f.net)
+    destruct_net_free(&f.net)
 }
 
 // A tick: the simulation, what this library asks of destruct, destruct, and what it sends.

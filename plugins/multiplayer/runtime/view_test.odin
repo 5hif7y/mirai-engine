@@ -119,7 +119,7 @@ a_free_orbit_turned_by_its_player_moves_the_body_alike_on_both_ends :: proc(t:^t
     }
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
-    defer for &share in shares {phys.collider_meshes_destroy(&share.colliders)}
+    defer for &share in shares {phys.collider_meshes_free(&share.colliders)}
     network:wire.Sim_Network
     if !testing.expect(t,wire.sim_network_init(&network,{seed=77,endpoints=2,packets=1024})) {return}
     defer wire.sim_network_destroy(&network)

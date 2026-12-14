@@ -90,7 +90,7 @@ Motion_Instance :: struct {
     remaining_error:f32,
     error:Motion_Error,
 }
-@(storage,free="motion_runtime_free")
+@(storage)
 Motion_Runtime :: struct {instances:[dynamic]Motion_Instance,rows:[dynamic]i32,frame:u64,animations_seen:core.Seen}
 motion_runtime_free :: proc(runtime:^Motion_Runtime) {if runtime!=nil {for &instance in runtime.instances {motion_instance_free(&instance)};delete(runtime.instances);delete(runtime.rows);runtime^={}}}
 @(private)

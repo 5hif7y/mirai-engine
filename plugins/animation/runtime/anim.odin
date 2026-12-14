@@ -105,7 +105,7 @@ Animation_Progress :: struct {
 }
 
 // Everything a game asks of the animation of its entities: one storage for every rig.
-@(storage,queue,copy="animation_requests_copy")
+@(storage,queue)
 Animation_Requests :: struct {
     preview:bool, // requests in the editing world belong to that world
     timeline:core.Queue(Animation_Command), // timeline.odin
@@ -309,7 +309,7 @@ Stats :: struct {
 // shared: the steps between animation_sample and animation_constraints edit the local poses of
 // its rigs (rig_local_pose), and those between animation_constraints and animation_place their
 // world poses (rig_world_set).
-@(storage,shared,copy="playback_copy",swap="playback_swap",free="playback_free",save_prepare="playback_save_prepare")
+@(storage,shared)
 Playback :: struct {
     states:[dynamic]Playing,
     events_from:int, // the events the log held when the tick began: the room of a tick is past them

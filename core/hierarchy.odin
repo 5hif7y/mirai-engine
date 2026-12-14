@@ -16,7 +16,7 @@ import mm "mirai:std/math"
 // leaves it a root. What hangs from an entity destroyed goes with it at the
 // settle (hierarchy_doom): a child to keep is taken out first. A rider
 // (Carried) is: it stays where it was, hanging from nothing.
-@(storage,reset="hierarchy_clear")
+@(storage)
 Hierarchy :: struct {
     parent:[dynamic]Entity,
     first_child,last_child:[dynamic]Entity,
@@ -33,7 +33,7 @@ Hierarchy :: struct {
 
 HIERARCHY_MOVED :: 1024 // the links moved holds
 
-hierarchy_clear :: proc(h:^Hierarchy) {
+hierarchy_reset :: proc(h:^Hierarchy) {
     clear(&h.parent);clear(&h.first_child);clear(&h.last_child);clear(&h.next_sibling);clear(&h.previous_sibling);clear(&h.cut)
     h.seen={}
     h.version+=1

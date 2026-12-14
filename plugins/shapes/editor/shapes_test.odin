@@ -47,7 +47,7 @@ shapes_test_open :: proc(t:^testing.T,f:^Shapes_Test) -> bool {
     f.ref=test_world_ref(&f.world)
     f.app={allocator=context.allocator}
     f.document={previous=&f.previous}
-    history.edits_reset(&f.edits,f.ref)
+    history.edits_rebase(&f.edits,f.ref)
     f.session={app=&f.app,info=f.ref.info,edit_world=&f.world,headless=true,selection=&f.selection,edits=&f.edits,viewport=&f.viewport,gui=&f.gui,document=&f.document,id_state=101}
     return true
 }
@@ -69,7 +69,7 @@ shapes_test_shape :: proc(f:^Shapes_Test,shape:shapes.Shape) -> core.Entity {
     core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
     core.add(&w.shapes,e,shape)
     test_world_settle(w)
-    history.edits_reset(&f.edits,f.ref)
+    history.edits_rebase(&f.edits,f.ref)
     return e
 }
 
@@ -355,7 +355,7 @@ shapes_api_edits_the_points_of_a_spline_from_above :: proc(t:^testing.T) {
     path.points[1].width,path.points[1].height=5,1
     core.add(&w.splines,e,path)
     test_world_settle(w)
-    history.edits_reset(&f.edits,f.ref)
+    history.edits_rebase(&f.edits,f.ref)
     run :: proc(s:^editor.Session,params:Corner_Params) -> (corner:u32,failed:bool) {
         method:=api.Method{params_id=Corner_Params,result_id=Corner_Result}
         params:=params

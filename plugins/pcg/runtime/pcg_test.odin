@@ -701,7 +701,7 @@ hills_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
 // the world it came from, places on its first frame what the world placed,
 // without reading the ground again. A world without it reads the whole ground
 // again over frames, its cells standing meanwhile on the coarse tiles of
-// cells not read yet: what excluding it from the copy (copy=false) would cost.
+// cells not read yet: what excluding it from the copy (transient) would cost.
 @(test)
 the_ground_cache_copies_with_the_world_and_spares_reading_it_again :: proc(t:^testing.T) {
     Case :: struct {name:string,rollback,without:bool}

@@ -33,7 +33,7 @@ Physics_Settings :: struct {
 // and never copies (sim.Geometry_Share): the hulls, the meshes with their
 // trees and the heightfields live until the last world that names them lets
 // go, so a copy kept still has those its world dropped since.
-@(storage,copy="state_copy",copy_kept="state_copy_kept",swap="state_swap",diff="state_diff",free="state_destroy",shared,reset="state_reset")
+@(storage,shared)
 Physics_State :: struct {
     ready:bool,
     world:sim.World,
@@ -624,11 +624,11 @@ overlap :: proc(physics:core.Ref(Physics_State),geometry:sim.Geometry,transform:
 }
 
 // Makes dst the world of src: the same bodies, geometry and links.
-state_copy :: proc(dst,src:^Physics_State) -> bool {_,ok:=state_copy_as(dst,src,false);return ok}
+physics_state_copy :: proc(dst,src:^Physics_State) -> bool {_,ok:=state_copy_as(dst,src,false);return ok}
 
 // The copy a history keeps to copy back later: the pools of its simulation
 // only as large as those of src are used, not as their capacities.
-state_copy_kept :: proc(dst,src:^Physics_State) -> bool {_,ok:=state_copy_as(dst,src,true);return ok}
+physics_state_copy_kept :: proc(dst,src:^Physics_State) -> bool {_,ok:=state_copy_as(dst,src,true);return ok}
 
 // Returns the bytes it wrote of the simulation and of the links, the geometry sources and the owned bodies:
 // those of the chunks written since the copy dst holds, or all of them from another timeline.
@@ -721,7 +721,7 @@ slot_stamp :: proc(state:^Physics_State,stamps:[]u64,slot:int) {
     if k:=slot>>base.CHUNK_BITS;slot>=0 && k<len(stamps) {stamps[k]=state.world.revision}
 }
 
-state_swap :: proc(a,b:^Physics_State) {
+physics_state_swap :: proc(a,b:^Physics_State) {
     if a==b {return}
     epoch:=max(a.epoch,b.epoch)+1;if epoch==0 {epoch=1}
     previous:=a^
@@ -737,14 +737,14 @@ state_swap :: proc(a,b:^Physics_State) {
 
 // Where the simulations of two states differ: the slot of the body (or of
 // what else), the field and both values, written into buf.
-state_diff :: proc(a,b:^Physics_State,buf:[]byte) -> string {
+physics_state_diff :: proc(a,b:^Physics_State,buf:[]byte) -> string {
     diff,differ:=sim.world_diff(&a.world,&b.world,buf[:len(buf)/2])
     if !differ {return ""}
     return fmt.bprintf(buf[len(buf)/2:],"%v %d%s is %v, and %v in the other",diff.type,diff.slot,diff.field,diff.a,diff.b)
 }
 
 // Frees the simulation of a world.
-state_destroy :: proc(state:^Physics_State) {
+physics_state_free :: proc(state:^Physics_State) {
     if state.ready {sim.world_destroy(&state.world)}
     core.entity_map_destroy(&state.links);core.entity_map_destroy(&state.joints);core.entity_map_destroy(&state.fluids);delete(state.sources);delete(state.pieces)
     delete(state.sealed);delete(state.proxies);delete(state.touched);delete(state.owned);core.entity_map_destroy(&state.held);delete(state.visited)
@@ -754,7 +754,7 @@ state_destroy :: proc(state:^Physics_State) {
 }
 
 // Forgets the simulation of a world whose entities were all replaced, as loading a game does: the next step makes it again from the rows.
-state_reset :: proc(state:^Physics_State) {
+physics_state_reset :: proc(state:^Physics_State) {
     if state.ready {sim.world_destroy(&state.world)}
     state.ready=false
     clear(&state.sources);clear(&state.source_stamps)

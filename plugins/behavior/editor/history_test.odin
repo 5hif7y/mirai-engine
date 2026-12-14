@@ -44,7 +44,7 @@ guard_think :: proc(t:^ai.Think(Guard_Action)) {
     if t.tick>=HISTORY_RUN_FROM {ai.propose(t,Guard_Action.Run,2)}
 }
 
-// The step the generator makes of the mind of the guard.
+// The fixed server step for the guard.
 @(private="file")
 history_test_tick :: proc(data,shared,editor_data,app_data:rawptr) {
     w:=(^History_Test_World)(data)
@@ -110,7 +110,7 @@ history_test_open :: proc(t:^testing.T,f:^History_Test) -> bool {
     s.app,s.assets_root,s.mode=&f.app,f.root,.Edit
     s.info,s.edit_world,s.editor_world=&f.info,f.data,&f.tools
     s.edits,s.selection,s.viewport,s.gui,s.document,s.build,s.play_history=&f.edits,&f.selection,&f.viewport,&f.gui,&f.document,&f.build,&f.settings
-    history.edits_reset(&f.edits,editor.edited_world(s))
+    history.edits_rebase(&f.edits,editor.edited_world(s))
     opened,problem:=editor.api_open(s,0,true,listen=false)
     if !testing.expectf(t,opened==.None,"%v: %s",opened,problem) {return false}
     editor.api_state(s).poll_temp=context.temp_allocator

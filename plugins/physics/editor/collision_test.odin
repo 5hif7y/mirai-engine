@@ -113,7 +113,7 @@ the_inspector_shows_presets_and_masks_by_name :: proc(t:^testing.T) {
     core.settle(&f.info,world,nil)
     session:=&f.session
     history.selection_set(&f.selection,{a})
-    history.edits_reset(&f.edits,editor.edited_world(session))
+    history.edits_rebase(&f.edits,editor.edited_world(session))
     for _ in 0..<3 {collision_inspector_frame(t,session,{size={800,600},pointer_absent=true},phys.Collider)}
     _,preset:=ui.widget_rect(&f.ctx,ui.id(&f.ctx,"collider_preset",1))
     testing.expect(t,preset,"the preset is a list of names")
@@ -149,7 +149,7 @@ choosing_custom_keeps_what_the_preset_was_and_undoes_as_one_action :: proc(t:^te
     core.settle(&f.info,world,nil)
     history.selection_set(&f.selection,{b,a})
     session:=&f.session
-    history.edits_reset(&f.edits,editor.edited_world(session))
+    history.edits_rebase(&f.edits,editor.edited_world(session))
     w:=editor.edited_world(session)
     table:=&f.info.tables[1]
     collision_preset_apply(session,table,core.world_table_at(w,table),f.selection.entities[:],phys.PRESET_CUSTOM,&world.settings)

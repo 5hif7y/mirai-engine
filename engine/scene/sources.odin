@@ -41,7 +41,7 @@ Source :: struct {
 
 // Destinations of local players whose bodies will appear on the first tick.
 // They stream like seats until the actual bodies take over.
-@(storage,copy=false)
+@(storage,transient)
 Opening_Sources :: struct {
     positions:[input.LOCAL_CAPACITY][3]f32,
     count:int,

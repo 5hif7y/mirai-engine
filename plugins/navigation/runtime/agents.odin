@@ -204,7 +204,7 @@ Nav_Crossings :: struct {
 
 // What the application keeps to move the agents of a world: the search under
 // way and the order of those that wait, and the scratch of the neighbors.
-@(storage,host,by_world,free="agents_free")
+@(storage,host,by_world)
 Navigation_Agents :: struct {
     query:ai.Nav_Query,
     volume_query:ai.Nav_Volume_Query,
@@ -268,7 +268,7 @@ Near :: struct {
     excluded:Nav_Areas, // the areas an agent that walks keeps out of
 }
 
-agents_free :: proc(a:^Navigation_Agents) {
+navigation_agents_free :: proc(a:^Navigation_Agents) {
     ai.nav_query_destroy(&a.query)
     ai.nav_volume_query_destroy(&a.volume_query)
     ai.nav_medium_query_destroy(&a.medium_query)

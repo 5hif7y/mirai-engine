@@ -43,7 +43,7 @@ NAV_BUILD_TICKS :: 4
 
 // What the application keeps to build the meshes of a world: the jobs and
 // what the build tracks of the world. None of it is the state of the world.
-@(storage,host,by_world,free="builds_free")
+@(storage,host,by_world)
 Navigation_Builds :: struct {
     builds:[dynamic]^Build,
     carve:Build,
@@ -270,7 +270,7 @@ Build :: struct {
     low,high:f32,
 }
 
-builds_free :: proc(b:^Navigation_Builds) {
+navigation_builds_free :: proc(b:^Navigation_Builds) {
     for build in b.builds {
         // A job may still write it.
         if jobs.pending(&build.counter) {jobs.wait(b.jobs,jobs.OWNER,&build.counter)}
@@ -390,7 +390,7 @@ filters_same :: proc "contextless" (n:^Navigation,collision:^phys.Collision_Sett
 // the bounds marked, each made of what blocks its agents under collision
 // (nil: the defaults). False without memory.
 @(private)
-navigation_reset :: proc(n:^Navigation,settings:^Navigation_Settings,collision:^phys.Collision_Settings,problems:^core.Problems) -> bool {
+navigation_configure :: proc(n:^Navigation,settings:^Navigation_Settings,collision:^phys.Collision_Settings,problems:^core.Problems) -> bool {
     // The revision goes on from where it was: with the uid it says whose meshes a copy holds (navigation_copy_kept).
     uid,revision,made:=n.uid,n.revision,n.made+1
     navigation_free(n)
@@ -626,7 +626,7 @@ navigation_build :: proc(
     // A class is made again when it changes, or when what blocks its agents does (Collision_Settings).
     collision:=&physics.ptr.collision
     if !n.ready || !settings_same(&n.settings,settings.ptr) || !filters_same(n,collision) {
-        if !navigation_reset(n,settings.ptr,collision,problems) {
+        if !navigation_configure(n,settings.ptr,collision,problems) {
             core.report(problems,core.NONE,"navigation.memory","No memory for the navigation meshes of Navigation_Settings: lower max_tiles or max_links")
             return
         }

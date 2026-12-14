@@ -131,7 +131,7 @@ steps). Bounds checks stay active; `MIRAI_CHECK_WRITES` catches unrequested row 
 - **Procedures:** `edits_begin`/`edits_end`/`edits_flush` (in `editor_end`); `edits_commit` =
   `edits_prepare` + `edits_commit_prepared` (`Stale` on mismatch, `No_Change` normal,
   `external_change` for prefab/file steps); `edits_cancel_prepare`/`edits_cancel`; `undo`/`redo` vs
-  `history_undo`/`history_redo` (`History_Move`); `edits_reset`, `edits_sync_initial`,
+  `history_undo`/`history_redo` (`History_Move`); `edits_rebase`, `edits_sync_initial`,
   `edits_state`; `edit_open`/`edit_close`.
 - **Project files (`editor/history/files.odin`):** `file_write(s, path, bytes, label, remove=false)`
   buffers assets in registry until flush (`.slang` immediate), keeping before/after up to

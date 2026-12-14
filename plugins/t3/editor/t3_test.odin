@@ -51,7 +51,7 @@ idle_and_hidden_chats_do_not_start_processes :: proc(t:^testing.T) {
     app.allocator=context.allocator
     s:=editor.Session{app=app,ai=m,has_project=true}
     x:Transport
-    defer t3_free(&x)
+    defer transport_free(&x)
     c:=&m.external
     c.active,m.chat_open=true,true
     w:=&app.platform.input.frame.window

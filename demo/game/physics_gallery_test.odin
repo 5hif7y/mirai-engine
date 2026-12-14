@@ -72,7 +72,7 @@ gallery_internal_strain_holds_then_releases_a_suspended_collection_without_launc
     defer core.table_destroy(&views);defer core.table_destroy(&stations);defer core.table_destroy(&states);defer core.table_destroy(&groups);defer core.table_destroy(&force_fields);defer core.table_destroy(&strain_fields)
     seats:core.Table(inp.Seat);seat_state:inp.Seats;requests:destruct.Destruct_Requests;bodies:phys.Body_Requests;caches:cache.Geometry_Requests;ragdolls:Ragdoll_Gallery_Requests
     defer delete(requests.queue.items);defer delete(requests.waiting.items);defer delete(bodies.queue.items);defer delete(caches.queue.items);defer delete(ragdolls.queue.items)
-    physics:phys.Physics_State;defer phys.state_destroy(&physics)
+    physics:phys.Physics_State;defer phys.physics_state_free(&physics)
     settings:=phys.Physics_Settings{bodies=8,shapes=32,contacts=32,joints=1,hulls=16,breakables=1,pieces=32,bonds=64}
     if !testing.expect(t,gallery_physics_make(&physics,settings)) {return}
     cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube);geom.cube_build(&cube)
@@ -127,7 +127,7 @@ gallery_keeps_initial_trigger_until_ready_and_slices_through_a_live_piece_center
     defer core.table_destroy(&views);defer core.table_destroy(&stations);defer core.table_destroy(&states);defer core.table_destroy(&groups);defer core.table_destroy(&force_fields);defer core.table_destroy(&strain_fields)
     seats:core.Table(inp.Seat);seat_state:inp.Seats;requests:destruct.Destruct_Requests;bodies:phys.Body_Requests;caches:cache.Geometry_Requests;ragdolls:Ragdoll_Gallery_Requests
     defer delete(requests.queue.items);defer delete(requests.waiting.items);defer delete(bodies.queue.items);defer delete(caches.queue.items);defer delete(ragdolls.queue.items)
-    physics:phys.Physics_State;defer phys.state_destroy(&physics)
+    physics:phys.Physics_State;defer phys.physics_state_free(&physics)
     view:=core.create(&entities);station:=core.create(&entities);target:=core.create(&entities)
     core.add(&views,view,PHYSICS_GALLERY_VIEW_DEFAULT)
     core.add(&stations,station,Physics_Gallery{station=2,target=target,trigger=1,origin={3,1,5}})

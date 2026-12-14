@@ -21,7 +21,7 @@ import mm "mirai:std/math"
 GENERATE_POINTS :: 1 << 18 // candidate points a frame builds, at least one cell
 CELL_COST_MIN :: 64        // points a cell counts for, however few it scatters
 
-@(storage,host,by_world,free="pcg_generated_free")
+@(storage,host,by_world)
 Pcg_Generated :: struct {
     graphs:[dynamic]Generated_Graph,
     workers:[dynamic]Pcg_Scratch, // by job worker

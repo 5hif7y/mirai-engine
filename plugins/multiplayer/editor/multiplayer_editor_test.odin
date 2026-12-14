@@ -313,7 +313,7 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     s:=new(editor.Session);defer free(s)
     s^={app=&app,info=&info,edit_world=data,editor_world=tools,edits=&edits,selection=&selection,
         viewport=&viewport,gui=gui,document=&document,build=build,play_players=&players}
-    history.edits_reset(&edits,editor.edited_world(s))
+    history.edits_rebase(&edits,editor.edited_world(s))
     defer delete(s.edit_selection.entities)
     defer editor.runs_stop(s)
     n:=&tools.play

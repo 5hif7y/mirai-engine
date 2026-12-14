@@ -38,7 +38,7 @@ heights_and_weightmaps_go_out_and_come_back_in_each_format :: proc(t:^testing.T)
     core.world_settle(ref)
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     app:=host.App{allocator=context.allocator,assets=&assets}
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits}
     tool:Terrain_Tool;tool_ready(&tool);defer terrain_tool_free(&tool)

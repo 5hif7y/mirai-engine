@@ -30,10 +30,10 @@ a_test_world_gets_the_world_info_the_declarations_of_its_types_give_a_game :: pr
 }
 TRANSFORM_DEFAULT :: Transform{}
 @(component,locks="Transform") Body :: struct {mass:f32}
-@(storage,reset="clock_reset") Clock :: struct {scale:f32}
+@(storage) Clock :: struct {scale:f32}
 clock_default :: proc() -> Clock {return {scale=1}}
 clock_reset :: proc(c:^Clock) {}
-@(storage,host,by_world,free="problems_free") Problems :: struct {count:int}
+@(storage,host,by_world) Problems :: struct {count:int}
 problems_free :: proc(p:^Problems) {}
 @(storage,host,setting="machine") Quality :: struct {level:int}
 quality_for_device :: proc(device:int) -> Quality {return {}}

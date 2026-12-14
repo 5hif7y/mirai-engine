@@ -66,7 +66,7 @@ mesh_test_init :: proc(t:^testing.T,f:^Mesh_Test) -> bool {
 @(private="file")
 mesh_test_destroy :: proc(f:^Mesh_Test) {
     places_free(&f.places)
-    nav.builds_free(&f.builds)
+    nav.navigation_builds_free(&f.builds)
     phys.test_host_destroy(&f.host)
     test_world_destroy(&f.w)
     jobs.system_destroy(&f.app.jobs)

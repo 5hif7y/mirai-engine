@@ -107,7 +107,7 @@ net_test_late_reference :: proc(t:^testing.T,body:bool) {
         if body {net_test_physics(&world,&shares[index],&apps[index])}
     }
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
-    defer for &share in shares {phys.collider_meshes_destroy(&share.colliders)}
+    defer for &share in shares {phys.collider_meshes_free(&share.colliders)}
     network:wire.Sim_Network
     if !testing.expect(t,wire.sim_network_init(&network,{seed=72,endpoints=2,packets=1024})) {return}
     defer wire.sim_network_destroy(&network)
@@ -227,7 +227,7 @@ a_body_replicates_the_collision_and_contact_rules_of_its_collider :: proc(t:^tes
         apps[index]={allocator=context.allocator,tick_dt=1.0/60,shared=&shares[index]}
     }
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
-    defer for &share in shares {phys.collider_meshes_destroy(&share.colliders)}
+    defer for &share in shares {phys.collider_meshes_free(&share.colliders)}
     network:wire.Sim_Network
     if !testing.expect(t,wire.sim_network_init(&network,{seed=74,endpoints=2,packets=1024})) {return}
     defer wire.sim_network_destroy(&network)

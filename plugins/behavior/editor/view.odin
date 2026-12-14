@@ -25,7 +25,7 @@ AWARE_COLOR :: mm.Vec4{0.4,0.9,1,0.8}
 SEEN_COLOR :: mm.Vec4{1,0.35,0.25,1}
 HEARD_COLOR :: mm.Vec4{0.5,0.6,1,1}
 
-@(storage,free="perception_view_free")
+@(storage)
 Perception_View :: struct {
     vertices:[dynamic]erender.Debug_Vertex, // made the first time the mode is shown
     shown:bool,

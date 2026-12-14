@@ -172,9 +172,9 @@ agents_that_appear_late_walk_the_collision_as_it_is_and_only_what_changed_builds
     core.remove(&f.paths,second)
     nav_test_settle(&f)
     navigation_free(&f.nav)
-    builds_free(&f.builds)
+    navigation_builds_free(&f.builds)
     f.builds={}
-    agents_free(&f.run)
+    navigation_agents_free(&f.run)
     f.run={}
     core.edit(&f.transforms,second).position={-8,0,0}
     _,arrived=demand_walk(&f,second,{-2,0,4})

@@ -311,7 +311,7 @@ Action_Name :: struct {hash:u64,action:inp.Action}
 // their widgets and their events apart. Shared: the editor part of a plugin
 // may draw in the context of the window between gui_frame_begin and
 // gui_frame_end.
-@(storage,host,by_world,free="gui_free",shared)
+@(storage,host,by_world,shared)
 Gui :: struct {
     surfaces:[CONTEXT_CAPACITY]Surface, // 0: the window; n: local player n
     views:[CONTEXT_CAPACITY]Player_View, // the camera and the part of each context, for its world panels

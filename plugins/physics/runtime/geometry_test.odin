@@ -105,15 +105,15 @@ generated_heightfield_colliders_preserve_origin_scale_and_the_render_diagonal ::
         testing.expectf(t,abs(hit.point.y-point.y)<1e-4,"heightfield ray at %v returned %v",point,hit.point)
     }
     snapshot:Physics_State
-    defer state_destroy(&snapshot)
-    state_copy(&snapshot,&g.state)
+    defer physics_state_free(&snapshot)
+    physics_state_copy(&snapshot,&g.state)
     core.remove(&g.colliders,e)
     geometry_test_step(&g)
     testing.expect(t,host.assets_mesh_release(&g.assets,mesh))
     hit,hit_ok:=raycast({&snapshot},{12,30,24},{0,-1,0})
     testing.expect(t,hit_ok && abs(hit.point.y-13)<1e-4)
     testing.expect(t,l.heightfield=={})
-    state_copy(&g.state,&snapshot)
+    physics_state_copy(&g.state,&snapshot)
     core.add(&g.colliders,e,collider)
     geometry_test_step(&g)
     hit,hit_ok=raycast({&g.state},{12,30,24},{0,-1,0})
@@ -340,7 +340,7 @@ an_auto_collider_is_the_triangles_of_a_still_mesh_and_the_pieces_of_a_moving_one
 @(test)
 copying_physics_replaces_divergent_meshes_and_heightfields_with_equal_generations :: proc(t:^testing.T) {
     worlds:[2]Physics_State
-    defer for &state in worlds {state_destroy(&state)}
+    defer for &state in worlds {physics_state_free(&state)}
     desc:=sim.world_desc_default()
     desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=4,4,8,0
     desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.character_capacity=0,1,1,0
@@ -364,8 +364,8 @@ copying_physics_replaces_divergent_meshes_and_heightfields_with_equal_generation
         shape.geometry=mesh
         sim.shape_create(&state.world,body,shape)
     }
-    state_copy(&worlds[1],&worlds[0])
-    state_destroy(&worlds[0])
+    physics_state_copy(&worlds[1],&worlds[0])
+    physics_state_free(&worlds[0])
     for point in ([2][3]f32{{0.25,0,0.25},{10.25,4,0.25}}) {
         hit,ok:=raycast({&worlds[1]},{point.x,10,point.z},{0,-1,0})
         testing.expect(t,ok && abs(hit.point.y-point.y)<1e-4)
@@ -399,7 +399,7 @@ a_collider_of_one_material_per_cell_names_it_in_hits_and_takes_its_collision_sur
 @(test)
 copying_physics_gives_the_copy_its_own_heightfield_holes :: proc(t:^testing.T) {
     worlds:[2]Physics_State
-    defer for &state in worlds {state_destroy(&state)}
+    defer for &state in worlds {physics_state_free(&state)}
     desc:=sim.world_desc_default()
     desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=4,4,8,0
     desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.character_capacity=0,0,1,0
@@ -419,8 +419,8 @@ copying_physics_gives_the_copy_its_own_heightfield_holes :: proc(t:^testing.T) {
         shape.geometry=field
         sim.shape_create(&state.world,sim.body_create(&state.world,body_desc),shape)
     }
-    state_copy(&worlds[1],&worlds[0])
-    state_destroy(&worlds[0])
+    physics_state_copy(&worlds[1],&worlds[0])
+    physics_state_free(&worlds[0])
     _,in_hole:=raycast({&worlds[1]},{0.5,10,0.5},{0,-1,0})
     hit,beside:=raycast({&worlds[1]},{1.5,10,0.5},{0,-1,0})
     testing.expect(t,!in_hole && beside && hit.material==base.Asset_Id{2,0},"the copy takes the surfaces of its source")
@@ -504,8 +504,8 @@ volume_mesh_replacement_excavation_empty_chunks_and_parent_motion_keep_collision
     before,before_ok:=raycast({&g.state},{7,10,-5},{0,-1,0})
     testing.expect(t,before_ok && abs(before.point.y-1.65)<1e-4)
     saved:Physics_State
-    defer state_destroy(&saved)
-    state_copy(&saved,&g.state)
+    defer physics_state_free(&saved)
+    physics_state_copy(&saved,&g.state)
     for z in 0..<5 {for y in 0..<5 {for x in 0..<5 {
         p:=[3]f32{f32(x)-2,f32(y)-2,f32(z)-2}
         sphere:=linalg.length(p-[3]f32{0,-0.35,0})-1.1
@@ -688,7 +688,7 @@ sliding_across_resident_heightfield_chunk_boundaries_keeps_horizontal_velocity :
 @(test)
 physics_copy_replaces_border_metadata_when_heights_vertices_and_generations_match :: proc(t:^testing.T) {
     worlds:[2]Physics_State
-    defer for &state in worlds {state_destroy(&state)}
+    defer for &state in worlds {physics_state_free(&state)}
     desc:=sim.world_desc_default()
     desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=1,1,4,0
     desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.character_capacity=0,1,1,0
@@ -704,10 +704,10 @@ physics_copy_replaces_border_metadata_when_heights_vertices_and_generations_matc
         _,mesh_ok:=sim.mesh_create(&state.world,{vertices=vertices[:],indices=indices[:],disabled_edges=masks[index][:]})
         testing.expect(t,mesh_ok)
     }
-    state_copy(&worlds[1],&worlds[0])
+    physics_state_copy(&worlds[1],&worlds[0])
     testing.expect(t,sliced_equal(worlds[1].world.heightfields[0].field.disabled_borders,borders[0][:]))
     testing.expect_value(t,worlds[1].world.meshes[0].mesh.flags[0],u8(6))
-    state_destroy(&worlds[0])
+    physics_state_free(&worlds[0])
     testing.expect(t,sliced_equal(worlds[1].world.heightfields[0].field.disabled_borders,borders[0][:]))
 }
 
@@ -736,8 +736,8 @@ identical_generated_replacements_preserve_contact_warmstart_and_resimulation :: 
         for _ in 0..<90 {sim.world_step(&g.state.world,1.0/60)}
         testing.expect(t,sim.world_stats(&g.state.world).contacts>0)
         saved:Physics_State
-        defer state_destroy(&saved)
-        state_copy(&saved,&g.state)
+        defer physics_state_free(&saved)
+        physics_state_copy(&saved,&g.state)
         handle:=link_find(&g.state,e).shape
         original:=sim.world_hash(&g.state.world)
         replacement,replacement_ok:=geometry_test_mesh(&g,values,origin,{4,1,4})
@@ -893,8 +893,8 @@ colliders_of_the_same_mesh_share_one_slot_of_geometry :: proc(t:^testing.T) {
 
     // The copy of the world for Play or a rollback shares the same, and a snapshot of the solver keeps it.
     copy:Physics_State
-    defer state_destroy(&copy)
-    testing.expect(t,state_copy(&copy,&g.state))
+    defer physics_state_free(&copy)
+    testing.expect(t,physics_state_copy(&copy,&g.state))
     // What links the entities to the simulation is plain data: its copy is a copy of its bytes.
     testing.expect(t,core.value_flat(type_info_of(Link)) && core.value_flat(type_info_of(Joint_Link)) && core.value_flat(type_info_of(Fluid_Link)))
     for wall in walls {testing.expect(t,link_find(&copy,wall)!=nil && link_find(&copy,wall)^==link_find(&g.state,wall)^)}
@@ -922,7 +922,7 @@ colliders_of_the_same_mesh_share_one_slot_of_geometry :: proc(t:^testing.T) {
 
     // Back from the copy, the shared slots are there again with their colliders gone from the rows: the next
     // step lets them go.
-    testing.expect(t,state_copy(&g.state,&copy))
+    testing.expect(t,physics_state_copy(&g.state,&copy))
     hulls,_=geometry_budget({&g.state},.Hull)
     testing.expect_value(t,hulls,1)
     geometry_test_step(&g)
@@ -1198,8 +1198,8 @@ the_pieces_of_a_hull_follow_their_mesh_copies_and_budgets :: proc(t:^testing.T) 
     testing.expect_value(t,sim.body_shapes(w,body_of({&f.state},e),shapes[:]),2)
 
     copy:Physics_State
-    defer state_destroy(&copy)
-    testing.expect(t,state_copy(&copy,&f.state))
+    defer physics_state_free(&copy)
+    testing.expect(t,physics_state_copy(&copy,&f.state))
 
     core.edit(&f.statics,e).mesh=step_mesh
     physics_test_step(&f,0)
@@ -1229,7 +1229,7 @@ the_pieces_of_a_hull_follow_their_mesh_copies_and_budgets :: proc(t:^testing.T) 
     testing.expect_value(t,hulls_used(&f),0)
     for piece in f.state.pieces {testing.expect_value(t,piece,Piece{})}
     testing.expect_value(t,f.state.stats.shapes_created,f.state.stats.shapes_destroyed)
-    testing.expect(t,state_copy(&f.state,&copy))
+    testing.expect(t,physics_state_copy(&f.state,&copy))
     testing.expect_value(t,hulls_used(&f),2)
     hit,hit_ok=raycast({&f.state},{1.5,5,0},{0,-1,0})
     testing.expect(t,hit_ok && hit.entity==e && abs(hit.point.y-1)<1e-3)

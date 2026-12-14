@@ -81,7 +81,7 @@ fixture_open :: proc(t:^testing.T,f:^Fixture,name:string) -> bool {
     if !test_world_init(t,&f.world) {host.assets_destroy(&f.assets);return false}
     ref:=test_world_ref(&f.world)
     f.world.network.role=.Server
-    history.edits_reset(&f.edits,ref)
+    history.edits_rebase(&f.edits,ref)
     f.app=host.App{allocator=context.allocator,assets=&f.assets,info=ref.info,shared=&f.shared}
     append(&f.app.worlds,host.World_Slot{data=&f.world,generation=TEST_WORLD_ID.generation})
     testing.expect(t,core.by_world_attach(&f.shared.generated,TEST_WORLD_ID,pcg.Pcg_Generated{},context.allocator))

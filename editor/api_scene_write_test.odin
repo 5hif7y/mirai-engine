@@ -105,7 +105,7 @@ a_write_matches_by_id_name_and_place_and_inspect_gives_back_what_it_wrote :: pro
     core.add(&f.world.lamps,a,Prefab_Test_Lamp{intensity=2,range=3,uses=7})
     core.add(&f.world.lamps,c,Prefab_Test_Lamp{intensity=1})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     ids:=[4]base.Entity_Id{api_entity_id(w,root),api_entity_id(w,a),api_entity_id(w,b),api_entity_id(w,c)}
     d_id:=api_entity_id(w,d)
     steps:=len(f.edits.steps)
@@ -169,7 +169,7 @@ a_write_turns_off_the_members_of_an_instance_it_leaves_out_and_keeps_their_place
     b:=write_entity(f,"B",root)
     c:=write_entity(f,"C",a)
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id,a_id,b_id,c_id:=api_entity_id(w,root),api_entity_id(w,a),api_entity_id(w,b),api_entity_id(w,c)
     _,created:=prefab_create(s,root,"members")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -221,7 +221,7 @@ a_write_places_a_prefab_as_a_linked_instance_with_what_the_document_says_of_it :
     core.add(&f.world.lamps,write_entity(f,"Lamp",lid),Prefab_Test_Lamp{intensity=2,range=3})
     level:=write_entity(f,"Level")
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     level_id:=api_entity_id(w,level)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -324,7 +324,7 @@ a_write_that_fails_says_where_in_the_document_and_changes_nothing :: proc(t:^tes
     other:=write_entity(f,"Other")
     core.add(&f.world.lamps,a,Prefab_Test_Lamp{intensity=2})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id,other_id:=api_entity_id(w,root),api_entity_id(w,other)
     alive,steps:=core.world_entities(w).alive,len(f.edits.steps)
     at:=fmt.tprintf(`"root":"0x%016x"`,u64(root_id))
@@ -379,7 +379,7 @@ a_write_that_fails_says_where_in_the_document_and_changes_nothing :: proc(t:^tes
     // A name two siblings have names neither: the write fails with both ids.
     b,twin:=entity_children(w,root)[1],write_entity(f,"B",root)
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     _,failure,ok:=write_scene(f,`{"root":"Root","entities":[{"children":[{"name":"B","position":[1,0,0]}]}]}`)
     testing.expectf(t,!ok && strings.has_prefix(failure,"entities[0].children[0]: 2 children are named B"),"%s",failure)
     for e in ([]core.Entity{b,twin}) {
@@ -408,7 +408,7 @@ a_merge_changes_what_the_document_names_and_leaves_the_rest :: proc(t:^testing.T
     other:=write_entity(f,"Other")
     core.add(&f.world.lamps,a,Prefab_Test_Lamp{intensity=2,range=3})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     a_id:=api_entity_id(w,a)
     lamps,_:=api_component_named(w,"Prefab_Test_Lamp")
     NONE :: [2]f32{-1,-1}
@@ -557,7 +557,7 @@ a_preset_gives_an_entity_of_a_write_the_components_and_place_it_leaves_out :: pr
     defer api_schema_free(&state)
     w:=edited_world(&f.s)
     root:=write_entity(f,"Root")
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id:=api_entity_id(w,root)
     light :: proc(f:^Prefab_Fixture,root:core.Entity,name:string) -> (value:erender.Point_Light,e:core.Entity) {
         w:=edited_world(&f.s)

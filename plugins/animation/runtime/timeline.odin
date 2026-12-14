@@ -485,7 +485,7 @@ Field_Bound :: struct {
 
 // What the "@field" tracks of the playing clips write: derived from Playback, made again when
 // what plays or what it is bound to changes.
-@(storage,free="field_playback_free")
+@(storage)
 Field_Playback :: struct {
     fields:[dynamic]Field_Bound,
     stamp:u64 `mirai:"transient"`,

@@ -101,7 +101,7 @@ Net_Rate :: struct {
 }
 
 // One for each World, never copied.
-@(storage,host,by_world,free="net_free")
+@(storage,host,by_world)
 Terrain_Net :: struct {
     journal:multiplayer.Journal,
     sources:[dynamic]Net_Source, // client
@@ -109,7 +109,7 @@ Terrain_Net :: struct {
     launched:bool, // client of a session the player was launched with: it tells the person how it went
 }
 
-net_free :: proc(n:^Terrain_Net) {
+terrain_net_free :: proc(n:^Terrain_Net) {
     if n.launched {
         s:=n.journal.stats
         fmt.printfln("terrain: %d edits of the server came here, %d of them left another check and asked for their parts; %d parts applied",s.received,s.desyncs,s.parts_applied)

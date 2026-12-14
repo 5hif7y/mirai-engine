@@ -202,7 +202,7 @@ grounding_pose :: proc(physics:^phys.Physics_State,body:phys.Body_Handle) -> mm.
 @(private)
 grounding_fixture_free :: proc(f:^Grounding_Fixture) {
     delete(f.cache.links);anim.playing_free(&f.state);delete(f.world)
-    phys.state_destroy(&f.physics)
+    phys.physics_state_free(&f.physics)
     core.table_destroy(&f.transforms);core.table_destroy(&f.parents);core.table_destroy(&f.configs)
     core.entities_destroy(&f.entities)
 }

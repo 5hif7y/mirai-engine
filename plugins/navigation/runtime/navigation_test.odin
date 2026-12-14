@@ -89,9 +89,9 @@ nav_test_init :: proc(t:^testing.T,f:^Nav_Test,threads:=0) -> bool {
 
 @(private)
 nav_test_destroy :: proc(f:^Nav_Test) {
-    builds_free(&f.builds)
+    navigation_builds_free(&f.builds)
     delete(f.unloaded);delete(f.ground.unloaded.items)
-    agents_free(&f.run)
+    navigation_agents_free(&f.run)
     phys.test_host_destroy(&f.host)
     test_world_destroy(&f.w)
     jobs.system_destroy(&f.app.jobs)
@@ -903,10 +903,10 @@ nav_test_play :: proc(t:^testing.T,f:^Nav_Test) {
     navigation_free(&f.nav)
     f.nav=played
     physics:phys.Physics_State
-    testing.expect(t,phys.state_copy(&physics,&f.state))
-    phys.state_destroy(&f.state)
+    testing.expect(t,phys.physics_state_copy(&physics,&f.state))
+    phys.physics_state_free(&f.state)
     f.state=physics
-    builds_free(&f.builds)
+    navigation_builds_free(&f.builds)
     f.builds={}
     f.time={dt=1.0/60,playing=true}
 }
@@ -1072,7 +1072,7 @@ a_baked_navmesh_reads_back_the_same_tiles_and_links :: proc(t:^testing.T) {
     defer asset.asset_close(&file)
     back:Navigation
     defer navigation_free(&back)
-    testing.expect(t,navigation_reset(&back,&f.nav_settings,&f.collision,&f.problems))
+    testing.expect(t,navigation_configure(&back,&f.nav_settings,&f.collision,&f.problems))
     count,ok:=bake_read(&back,&file,&types)
     tiles,links,generated:=0,0,0
     for &tile in f.nav.classes[0].mesh.tiles {if tile.used {tiles+=1}}
@@ -1097,7 +1097,7 @@ a_baked_navmesh_reads_back_the_same_tiles_and_links :: proc(t:^testing.T) {
     testing.expect_value(t,phys.collision_preset_setting_set(&collision,{preset=phys.Collision_Preset(2),belongs=phys.collision_layers(phys.Collision_Category(2)),collides=phys.COLLISION_LAYERS_ALL}),phys.Collision_Error.None)
     mismatch:Navigation
     defer navigation_free(&mismatch)
-    testing.expect(t,navigation_reset(&mismatch,&other,&collision,&f.problems))
+    testing.expect(t,navigation_configure(&mismatch,&other,&collision,&f.problems))
     _,mismatch_ok:=bake_read(&mismatch,&file,&types)
     testing.expect(t,mismatch_ok)
     for tile in mismatch.classes[0].mesh.tiles {testing.expect(t,!tile.used)}
@@ -1412,7 +1412,7 @@ the_tiles_two_sections_bake_join_at_their_border :: proc(t:^testing.T) {
     testing.expect(t,e1==.None && e2==.None && e3==.None)
     back:Navigation
     defer navigation_free(&back)
-    testing.expect(t,navigation_reset(&back,&f.nav_settings,&f.collision,&f.problems))
+    testing.expect(t,navigation_configure(&back,&f.nav_settings,&f.collision,&f.problems))
     read :: proc(t:^testing.T,n:^Navigation,bytes:[]u8,types:^asset.Types) -> int {
         file:asset.Asset
         testing.expect_value(t,asset.asset_open(&file,bytes),asset.Error.None)

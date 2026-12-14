@@ -10,7 +10,7 @@ re-reads it on code reload (`provided_all`, `provided`) and keeps no stale libra
 
 ## Package rules
 
-- **Data:** flat `@(storage)` (add `free="proc"` if owning heap memory). Editor `@(component)`
+- **Data:** flat `@(storage)` (define `<snake>_free` for custom cleanup). Editor `@(component)`
   lives in `Editor`, not `World`; scene/Play data belongs in `runtime/`.
 - **Steps:** default to `editor` loop, receiving `^editor.Session`, storages, `core.World_Ref`,
   `core.Input`, `core.Time`, `^host.Assets`/`^host.Frame_Extras`/`^host.App`, and tables. Generator

@@ -135,7 +135,7 @@ place_result :: proc "contextless" (
 // What the queries keep between ticks: those that wait, a search for the
 // Path measure and the queries run in the tick. Not the state of the world.
 // Shared: the actions of the minds of every library run their queries.
-@(storage,host,by_world,shared,free="places_free")
+@(storage,host,by_world,shared)
 Places :: struct {
     waiting:[dynamic]Place_Query, // from head on, in order of arrival
     head:int,

@@ -94,9 +94,10 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
 - Static colliders without a `Rigid_Body` attach as shapes on the world static body (`body_of` is
   none; kinematic moves/manipulations/joints promote them to an owned static body).
 - `Physics_Settings` fixes capacities at world creation (`hulls`, `meshes`, `heightfields`,
-  `events`, `breakables`/`pieces`/`bonds`). `Physics_State` (`copy`/`swap`/`free`,
-  `reset="state_reset"`, `shared`) stores `sim.World`, dense `Entity_Map` links, chunk-stamped copy
-  state (`state_copy_kept` for history), and XXH3-hashed shared geometry slots (`Collider_Meshes`
+  `events`, `breakables`/`pieces`/`bonds`). `Physics_State` is a shared storage with
+  `physics_state_copy`, `physics_state_swap`, `physics_state_free`, `physics_state_diff` and
+  `physics_state_reset`. It holds `sim.World`, dense `Entity_Map` links, chunk-stamped copy state
+  (`physics_state_copy_kept` for history) and XXH3-hashed shared geometry slots (`Collider_Meshes`
   caches per-app mesh data).
 - **Zero disk/BVH stalls on ticks:** `.mesh` reads and BVH builds run asynchronously in jobs
   (resimulation waits; bodies wait in reconciliation while load stays busy). A collision-only

@@ -434,7 +434,7 @@ the_selections_of_each_author_and_what_goes_away_stay_out_of_the_undo_of_the_oth
     testing.expect(t,history_move(f,history.EDIT_AUTHOR_USER,false).done)
     testing.expect(t,history_selected(f))
     // Another document starts without them, and its first selection is not a step.
-    history.edits_reset(&f.edits,history_world(f))
+    history.edits_rebase(&f.edits,history_world(f))
     history.selection_set(&f.selection,{history_at(f,1)})
     history.edits_select(&f.edits,history_world(f),&f.selection)
     testing.expect_value(t,len(f.edits.selections),0)

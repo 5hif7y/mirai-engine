@@ -154,7 +154,7 @@ rifle_make :: proc(t:^testing.T,f:^Rifle) -> bool {
 @(private="file")
 rifle_destroy :: proc(f:^Rifle) {
     test_world_destroy(&f.w)
-    phys.state_destroy(&f.physics)
+    phys.physics_state_free(&f.physics)
     core.value_free(&f.cache,type_info_of(Ability_Sheets))
     core.entity_map_destroy(&f.checks.entries)
     delete(f.log)

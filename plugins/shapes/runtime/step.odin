@@ -20,7 +20,7 @@ import "base:runtime"
 // is not copied with the world: a copy (Play, rollback) finds the children of
 // its shapes, makes its own meshes for them and never releases those of
 // another world.
-@(storage,host,by_world,free="shapes_cache_free")
+@(storage,host,by_world)
 Shapes_Cache :: struct {
     entries:core.Entity_Map(Shape_Entry), // by shape, bend or spline entity
     brushes:core.Entity_Map(Brush_Entry), // by brush entity

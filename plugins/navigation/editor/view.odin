@@ -31,7 +31,7 @@ NAV_VIEW_COLLISION_TRIANGLES :: 1<<15         // the most triangles read; the re
 COLLISION_IN_COLOR :: mm.Vec4{1,0.75,0.2,0.9} // blocks the agents of the class: in its mesh
 COLLISION_OUT_COLOR :: mm.Vec4{0.6,0.6,0.7,0.25} // blocks only others: not in its mesh
 
-@(storage,free="nav_view_free")
+@(storage)
 Nav_View :: struct {
     vertices:[dynamic]erender.Debug_Vertex, // made the first time a mode is shown
     world:rawptr,   // what the lines were made from

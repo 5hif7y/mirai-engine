@@ -247,11 +247,12 @@ and per-layer cubic meters/material:
 
 ## Ground
 
-`ground.odin` implements `core.Ground_Queries` via `Terrain_Ground` (`copy=false` view into
-`Terrain_Data`) so foliage/navigation query terrain without importing it: returns highest hit and
-top-4 materials (`layers_dominant`), falling back to Heightfield coarse grid far away (`Unloaded`
-for paged-out Volumes; `Empty` for holes or unconfirmed strokes). Pushes world dirty boxes to
-`changed` (`Ground_Marks`) and tracks `unloaded` uncollided chunk runs.
+`ground.odin` implements `core.Ground_Queries` via `Terrain_Ground` (`terrain_ground_copy`
+clears source pointers in copied views of `Terrain_Data`) so foliage/navigation query terrain
+without importing it: returns highest hit and top-4 materials (`layers_dominant`), falling back to
+Heightfield coarse grid far away (`Unloaded` for paged-out Volumes; `Empty` for holes or unconfirmed
+strokes). Pushes world dirty boxes to `changed` (`Ground_Marks`) and tracks `unloaded` uncollided
+chunk runs.
 
 ## Network
 

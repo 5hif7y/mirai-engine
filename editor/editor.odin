@@ -152,7 +152,7 @@ Options :: struct {
 
 // The editor while it runs. The other storages of the editor are reachable
 // from here for code that works on the whole editor: the API, the restart.
-@(storage,shared,free="session_free")
+@(storage,shared)
 Session :: struct {
     app:^host.App,
     info:^core.World_Info,
@@ -1086,7 +1086,7 @@ run_create :: proc(s:^Session,owner,player,players:int,snapshot:^asset.Asset=nil
         if !history.edits_commit(s.edits,edited_world(s),s.selection) && s.edits.error!=.No_Change {notify(s,history.edits_error_text(s.edits.error));return nil}
         if snapshot==nil {files_flush(s,true)}
     }
-    world:=document_copy(s,snapshot)
+    world:=document_world_copy(s,snapshot)
     if world==nil {return nil}
     ref:=core.world_ref(world,s.info)
     if seats:=core.world_storage_of(ref,input.Run_Players);seats!=nil {seats.count=players}
@@ -1102,7 +1102,7 @@ run_create :: proc(s:^Session,owner,player,players:int,snapshot:^asset.Asset=nil
 
 // A fresh World from the document or a validated scene snapshot.
 @(private)
-document_copy :: proc(s:^Session,snapshot:^asset.Asset=nil) -> rawptr {
+document_world_copy :: proc(s:^Session,snapshot:^asset.Asset=nil) -> rawptr {
     world:=host.app_world_create(s.app)
     if world==nil {return nil}
     if snapshot!=nil {
@@ -1308,8 +1308,8 @@ session_init :: proc(s:^Session,app:^host.App,edit_world,editor_world:rawptr) ->
     if !session_bind(s) {return false}
     viewport_init(s.viewport)
     if !gui_init(s.gui,app) {return false}
-    history.edits_reset(s.edits,edited_world(s))
-    document_reset(s)
+    history.edits_rebase(s.edits,edited_world(s))
+    document_session_reset(s)
     documents_ensure(s)
     return true
 }
@@ -1375,7 +1375,7 @@ session_destroy :: proc(s:^Session) {
     kai_close(s)
     ai_destroy(s)
     thumbnails_destroy(s)
-    gui_destroy(s.gui)
+    editor_ui_free(s.gui)
     document_previous_free(s.document)
     history.edits_free(s.edits)
     delete(s.edit_selection.entities)

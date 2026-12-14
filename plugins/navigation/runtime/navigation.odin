@@ -192,7 +192,7 @@ NAV_LINK_DEFAULT :: Nav_Link{enabled=true,end={0,0,2},kind=LINK_JUMP,area=AREA_W
 LINK_OWNER_GENERATED :: u64(1)<<63
 
 // The navigation meshes of a world, one per class of the settings.
-@(storage,copy="navigation_copy",copy_kept="navigation_copy_kept",free="navigation_free",reset="navigation_free")
+@(storage)
 Navigation :: struct {
     classes:[NAV_CLASS_CAPACITY]Class_Mesh,
     count:int,

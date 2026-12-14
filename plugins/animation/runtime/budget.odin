@@ -34,7 +34,7 @@ ANIMATION_BUDGET_CONFIG_DEFAULT :: Animation_Budget_Config{job_grain=4,parallel=
 Budget_State :: struct {entity:core.Entity,last_update:u64,last_clock:f64}
 // pixels: the height its bounds cover on screen (budget_pixels), which sets an automatic period.
 Budget_Candidate :: struct {entity:core.Entity,slot:u32,policy:Animation_Budget,pixels:f32,force:bool}
-@(storage,free="budget_runtime_free")
+@(storage)
 Budget_Runtime :: struct {
     states:[dynamic]Budget_State,
     selected:[dynamic]bool,

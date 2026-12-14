@@ -65,8 +65,8 @@ fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) 
     testing.expect(t,f.state.world.fluid_count==2 && sample.density==0,"drained, its air is back")
     // A copy of the world takes its fluids.
     copy:Physics_State
-    defer state_destroy(&copy)
-    testing.expect(t,state_copy(&copy,&f.state))
+    defer physics_state_free(&copy)
+    testing.expect(t,physics_state_copy(&copy,&f.state))
     sample,entity,ok=fluid_at({&copy},{10,-1.5,0})
     testing.expect(t,ok && entity==sea && abs(sample.height-(-1))<1e-5)
     // The priority of its Volume is what puts the air over the sea: at that of the sea, the sea is there.

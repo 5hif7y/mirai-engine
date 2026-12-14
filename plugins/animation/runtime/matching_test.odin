@@ -368,7 +368,7 @@ match_fixture_free :: proc(f:^Match_Fixture) {
         set:=&f.graphs.contents[0].set
         delete(set.match.clips);delete(set.match.samples);delete(set.match.spans);delete(set.actions.layers);delete(set.actions.actions);delete(set.spaces);delete(set.space_samples)
     }
-    character_assets_free(&f.graphs);actions_runtime_free(&f.actions);core.table_destroy(&f.played);core.table_destroy(&f.remotes)
+    character_assets_free(&f.graphs);action_runtime_free(&f.actions);core.table_destroy(&f.played);core.table_destroy(&f.remotes)
     delete(f.assets.registry.by_id);delete(f.assets.registry.files)
     delete(f.events.items);delete(f.requests.plays.items);delete(f.requests.values.items)
     free(f.app)
@@ -1364,7 +1364,7 @@ a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^te
     // The snapshot a rollback goes back to, measured as it is taken.
     tracking:mem.Tracking_Allocator;mem.tracking_allocator_init(&tracking,context.allocator);defer mem.tracking_allocator_destroy(&tracking)
     snapshot:Playback;defer playback_free(&snapshot)
-    actions:Action_Runtime;defer actions_runtime_free(&actions)
+    actions:Action_Runtime;defer action_runtime_free(&actions)
     {
         context.allocator=mem.tracking_allocator(&tracking)
         testing.expect(t,playback_copy(&snapshot,&f.playback))
@@ -1423,7 +1423,7 @@ a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^te
         testing.expect(t,playback_copy(&f.playback,&snapshot))
     }
     back:=tracking_back.total_allocation_count;mem.tracking_allocator_destroy(&tracking_back)
-    actions_runtime_free(&f.actions);testing.expect(t,core.value_copy(&f.actions,&actions,type_info_of(Action_Runtime)))
+    action_runtime_free(&f.actions);testing.expect(t,core.value_copy(&f.actions,&actions,type_info_of(Action_Runtime)))
     f.state=state_get(&f.playback,f.rig)
     kept,matched:=animation_match(core.ref(&f.playback),f.rig)
     testing.expect(t,matched && kept.reference==deck,"the frame of the last goal survives rollback")

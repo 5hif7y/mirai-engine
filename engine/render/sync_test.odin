@@ -207,7 +207,7 @@ changes_leave_the_renderer_what_a_world_given_whole_does :: proc(t:^testing.T) {
         whole:Render_Sync
         whole.world,whole.synced,whole.assets_appearance=f.sync.world,true,f.assets.appearance
         world_sync(w,&whole,&f.app,hierarchy=core.ref(&w.hierarchy))
-        sync_free(&whole)
+        render_sync_free(&whole)
         once:=given(t,s)
         same(t,changed,once,"what the changes left")
         testing.expect_value(t,len(s.lights),lights)
@@ -382,7 +382,7 @@ an_entity_whose_mesh_arrives_is_drawn_alone_once_it_arrived :: proc(t:^testing.T
     defer host.extras_free(&f.app.extras)
     if !test_world_init(t,&f.world) {return}
     defer test_world_destroy(&f.world)
-    defer sync_free(&f.sync)
+    defer render_sync_free(&f.sync)
     defer host.app_assets_releases_stop(&f.app)
     defer host.app_textures_stream_stop(&f.app)
     f.assets.arrive=true
@@ -441,7 +441,7 @@ values_an_instance_holds_of_a_row_take_a_mask_that_arrives_later :: proc(t:^test
     defer host.extras_free(&f.app.extras)
     if !test_world_init(t,&f.world) {return}
     defer test_world_destroy(&f.world)
-    defer sync_free(&f.sync)
+    defer render_sync_free(&f.sync)
     defer host.app_assets_releases_stop(&f.app)
     defer host.app_textures_stream_stop(&f.app)
     f.assets.arrive=true

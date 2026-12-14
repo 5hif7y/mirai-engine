@@ -62,14 +62,14 @@ The agent's navigation class is chosen from its capsule; with none that fits, th
   the trip ([smart-objects.md](ai/smart-objects.md)). A need an object meets (ammo, health) is it.
 - **Move requests:** `nav.nav_move_to`, `nav_follow`, `nav_stop`, `nav_look_at`, `nav_look_along`
   on `Nav_Requests`; then `Arrived`, `Arrived_Partial` (end of an incomplete route) or `Failed`.
-- **Show it:** an action with `requests:^anim.Animation_Requests` calls `anim.look` and
-  `anim.play(requests,behavior.agent(a),"Bite")`; clients play what the server played, as far in.
+- **Animation** uses `requests:^anim.Animation_Requests` from the step. Call `anim.look` or
+  `anim.play(requests,behavior.agent(a),"Bite")`. Clients follow the server's playback.
 
 ## Pitfalls that fail silently
 
-- A `Mind_Agent` name that no `@(mind)` declares does nothing; `engine.diagnostics` lists the
-  problem `behavior.mind`. A missing action, a wrong signature or a name too long fail the build
-  with what to write.
+- `behavior.minds_tick` registers a name of 1 to 15 bytes. An agent without a matching
+  registration stays idle. `engine.diagnostics` reports `behavior.mind` for unknown or invalid
+  names. Use a typed action table as in the [mind example](ai/mind.md).
 - `Exit` must release what `Enter` requested. The `behavior` acts stop the agent on abort;
   an action that calls `nav.nav_move_to` itself must `nav_stop` when `a.cause == .Aborted`.
 - `think` only reads and proposes; state changes go in the actions.

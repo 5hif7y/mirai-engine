@@ -34,7 +34,7 @@ ui_create :: proc(s:^editor.Session,kind:asset.Fourcc,id:base.Asset_Id) -> []u8 
 
 Node_Rename :: struct {from,to:[ui.TREE_NAME_CAPACITY]u8}
 
-@(storage,free="ui_inspector_free")
+@(storage)
 Ui_Inspector :: struct {
     allocator:runtime.Allocator,
     id:base.Asset_Id,

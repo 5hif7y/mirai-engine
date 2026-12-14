@@ -135,8 +135,8 @@ the same attributes and no private paths. Declaration and parameter binding:
 ## Invariants
 
 - **Flat data, no dynamic ownership in components.** A storage may have dynamic arrays if it
-  declares `copy`/`free` or if `core.value_copy`/`value_free` suffice (dynamic arrays and slices;
-  not maps or pointers).
+  provides `<snake>_copy` and `<snake>_free` or if `core.value_copy`/`value_free` suffice (dynamic
+  arrays and slices; not maps or pointers).
 - **A library is the only writer of its own data.**
   - `engine/input`: `Seat.body`. `engine/camera`: `render.View_Camera`, `Camera_Follow`, the lens
     derived follow state, the lens and `Transform` of each following camera and the

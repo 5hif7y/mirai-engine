@@ -169,7 +169,7 @@ an_action_another_end_started_plays_once_as_far_into_it_as_that_end_is :: proc(t
     action_test_spans(&content);defer action_test_spans_free(&content)
     playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
     requests:Animation_Requests;defer delete(requests.plays.items)
-    server,client:Action_Runtime;defer {actions_runtime_free(&server);actions_runtime_free(&client)}
+    server,client:Action_Runtime;defer {action_runtime_free(&server);action_runtime_free(&client)}
     // The end that decides it tells the tick it asked for it.
     play(&requests,entity,"attack")
     testing.expect(t,prepare(&server,&requests,&cache,&w.descriptions,&playback,&events,&app,nil,core.read(&w.remotes),&w.played,tick=10))
@@ -179,7 +179,7 @@ an_action_another_end_started_plays_once_as_far_into_it_as_that_end_is :: proc(t
     // Another end, which does not decide it, plays it once from there.
     testing.expect(t,prepare(&client,&requests,&cache,&w.descriptions,&playback,&events,&app,nil,core.read(&w.remotes),&w.played,tick=10))
     core.add(&w.remotes,entity,core.Remote{});test_world_settle(&w)
-    before:Action_Runtime;defer actions_runtime_free(&before)
+    before:Action_Runtime;defer action_runtime_free(&before)
     if !testing.expect(t,stack_make(&state)!=nil) {return}
     core.value_copy(&before,&client,type_info_of(Action_Runtime));layers:[STACK_SLOTS]Layer_Playing;copy(layers[:],state.stack.layers[:])
     // Two ticks: it starts as far in as the server is, once, and plays on.
@@ -196,7 +196,7 @@ an_action_another_end_started_plays_once_as_far_into_it_as_that_end_is :: proc(t
     testing.expectf(t,ok && abs(time-.2)<1e-5 && started==1 && client.states[0].slots[0].active,"a tick late it starts a tick in, once: %v %v",time,started)
     // A rollback to before it was heard plays it the same, and does not start it twice.
     after:=client.states[0].slots[0]
-    actions_runtime_free(&client);core.value_copy(&client,&before,type_info_of(Action_Runtime));copy(state.stack.layers[:],layers[:])
+    action_runtime_free(&client);core.value_copy(&client,&before,type_info_of(Action_Runtime));copy(state.stack.layers[:],layers[:])
     time,started,ok=run(&client,&state,description,&content,&playback,&events,&w,&requests,&cache,&app)
     testing.expect(t,ok && abs(time-.2)<1e-5 && started==1 && client.states[0].slots[0]==after)
 }
@@ -222,7 +222,7 @@ an_action_that_moves_its_body_gives_it_its_share_of_the_root_delta :: proc(t:^te
     action_test_spans(&content);defer action_test_spans_free(&content)
     state:=&playback.states[0];state.entity,state.asset,state.seen=entity,content.id,playback.frame
     content.roots=make([]asset.Animation_Root,3);defer delete(content.roots);base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
-    requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+    requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer action_runtime_free(&actions)
     events:Animation_Events;defer delete(events.items)
     play(&requests,entity,"attack")
     if !testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)) {return}
@@ -249,7 +249,7 @@ actions_segment_sections_and_windows_copy_state_and_obey_cancellation_without_st
     host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
     test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
     playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
-    requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+    requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer action_runtime_free(&actions)
     problems:core.Problems
     play(&requests,entity,"attack")
     initial_request:=requests.plays.items[0];initial_context:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=context.allocator
@@ -271,7 +271,7 @@ actions_segment_sections_and_windows_copy_state_and_obey_cancellation_without_st
         testing.expectf(t,event.kind==kinds[i] && event.name==base.name_hash(names[i]) && event.action==base.name_hash("attack") && event.entity==entity,"event %d is %v '%s' of the attack, not %v",i,kinds[i],names[i],event)
     }
     testing.expect(t,abs(events.items[2].fraction-.25)<1e-5 && abs(events.items[6].fraction-.875)<1e-5)
-    copied:Action_Runtime;core.value_copy(&copied,&actions,type_info_of(Action_Runtime));defer actions_runtime_free(&copied)
+    copied:Action_Runtime;core.value_copy(&copied,&actions,type_info_of(Action_Runtime));defer action_runtime_free(&copied)
     copied.states[0].slots[0].time=7;copied.plans[0].profile.actions[0].priority=99
     testing.expect(t,actions.states[0].slots[0].time!=7 && actions.plans[0].profile.actions[0].priority!=99)
     profile.actions[0].cancel=.Finish_Section;actions.plans[0].profile.actions[0].cancel=.Finish_Section
@@ -315,7 +315,7 @@ a_driven_action_shows_the_time_of_its_driver_played_or_sought :: proc(t:^testing
         host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
         test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
         playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
-        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer action_runtime_free(&actions)
         for value in drives {
             play_at(&requests,entity,"attack",value.at,value.seek)
             testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
@@ -414,7 +414,7 @@ action_root_motion_uses_section_segments_and_its_weight_from_its_start_and_expos
     content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.asset={1,2}
     action_test_spans(&content);defer action_test_spans_free(&content)
     content.roots=make([]asset.Animation_Root,3);defer delete(content.roots);base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
-    actions:=Action_Runtime{};defer actions_runtime_free(&actions)
+    actions:=Action_Runtime{};defer action_runtime_free(&actions)
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place;profile.actions[0].weight=.75
     profile.actions[1].root_motion=.In_Place
     action_test_plan(&actions,Action_Plan{asset={3,4},profile=profile});action_test_add_state(&actions,Action_State{entity=state.entity,plan=0})
@@ -449,7 +449,7 @@ root_actions_can_start_over_an_idle_clip_without_root_channels :: proc(t:^testin
     base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
     state.asset,state.clip={1,2},1
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place
-    actions:=Action_Runtime{};defer actions_runtime_free(&actions)
+    actions:=Action_Runtime{};defer action_runtime_free(&actions)
     action_test_plan(&actions,Action_Plan{profile=profile});action_test_add_state(&actions,{entity=state.entity,plan=0})
     actions.states[0].slots[0]={active=true,starting=true,seeking=true,action=0,section=-1}
     description:=ANIMATION_DEFAULT;description.asset=state.asset;description.root_motion=.In_Place
@@ -464,7 +464,7 @@ action_root_projection_preserves_each_base_and_action_contribution_and_validates
     content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.asset={1,2}
     action_test_spans(&content);defer action_test_spans_free(&content)
     content.roots=make([]asset.Animation_Root,3);defer delete(content.roots);base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
-    actions:=Action_Runtime{};defer actions_runtime_free(&actions)
+    actions:=Action_Runtime{};defer action_runtime_free(&actions)
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place;profile.actions[0].weight=.5;action_test_layered(&profile,1);profile.actions[1].root_motion=.Extract;base.text_set(profile.actions[1].clip[:],"run")
     action_test_plan(&actions,Action_Plan{profile=profile});action_test_add_state(&actions,Action_State{entity=state.entity,plan=0})
     playback:Playback;defer playback_free(&playback);testing.expect(t,tracks_bind(&playback,&state,&content));events:Animation_Events;defer delete(events.items)
@@ -508,7 +508,7 @@ actions_preserve_the_previous_asset_state_when_appending_a_replacement_plan_fail
     test_character_seed(&cache,{3,4},action_test_set(profiles[0]));test_character_seed(&cache,{5,6},action_test_set(profiles[1]))
     host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
     test_character_register(&host_assets,{3,4},{5,6});defer test_registry_free(&host_assets)
-    playback:Playback;defer playback_free(&playback);requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+    playback:Playback;defer playback_free(&playback);requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer action_runtime_free(&actions)
     events:Animation_Events;defer delete(events.items)
     play(&requests,entity,"attack");if !testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)) {return}
     previous:=actions.states[0].slots;previous_plan:=actions.plans[0]
@@ -545,7 +545,7 @@ a_new_actions_asset_or_revision_interrupts_the_playing_action_and_blends_its_lay
         action_test_spans(&content);defer action_test_spans_free(&content)
         state:=&playback.states[0];state.entity,state.asset=entity,content.id
         events:Animation_Events;defer delete(events.items)
-        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer action_runtime_free(&actions)
         tick :: proc(actions:^Action_Runtime,requests:^Animation_Requests,cache:^Character_Assets,descriptions:^core.Table(Animation),playback:^Playback,app:^host.App,content:^host.Content_Animation,events:^Animation_Events,dt:f32) -> bool {
             if !prepare(actions,requests,cache,descriptions,playback,events,app,nil) {return false}
             state:=&playback.states[0];sampled,_:=core.get(descriptions,state.entity)
@@ -577,7 +577,7 @@ actions_discover_changed_components_retry_requests_and_compact_generational_rows
     host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
     test_character_register(&host_assets,{3,4},{5,6});defer test_registry_free(&host_assets)
     playback:Playback;defer playback_free(&playback);requests:Animation_Requests;defer delete(requests.plays.items)
-    actions:Action_Runtime;defer actions_runtime_free(&actions)
+    actions:Action_Runtime;defer action_runtime_free(&actions)
     events:Animation_Events;defer delete(events.items)
     reserve(&events.items,EVENT_BATCH)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
@@ -592,7 +592,7 @@ actions_discover_changed_components_retry_requests_and_compact_generational_rows
     context=saved;app.allocator=saved.allocator
     testing.expect(t,!prepared && len(requests.plays.items)==1 && len(actions.states)==0 && actions.animations_seen==observed)
     testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil) && len(actions.states)==2 && action_state(&actions,first).slots[0].active)
-    copied:Action_Runtime;core.value_copy(&copied,&actions,type_info_of(Action_Runtime));defer actions_runtime_free(&copied)
+    copied:Action_Runtime;core.value_copy(&copied,&actions,type_info_of(Action_Runtime));defer action_runtime_free(&copied)
     first_state:=action_state(&copied,first);first_state.slots[0].time=9
     testing.expect(t,action_state(&actions,first).slots[0].time!=9)
     core.edit(&w.descriptions,first).asset={5,6}
@@ -623,7 +623,7 @@ actions_retry_a_first_fire_when_profile_preparation_has_no_memory :: proc(t:^tes
     cache:Character_Assets;defer character_assets_free(&cache);test_character_seed(&cache,{3,4},action_test_set(profile))
     host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator};playback:Playback;defer playback_free(&playback)
     test_character_register(&host_assets,{3,4});defer test_registry_free(&host_assets)
-    actions:Action_Runtime;defer actions_runtime_free(&actions);requests:Animation_Requests;defer delete(requests.plays.items)
+    actions:Action_Runtime;defer action_runtime_free(&actions);requests:Animation_Requests;defer delete(requests.plays.items)
     events:Animation_Events;defer delete(events.items)
     reserve(&events.items,EVENT_BATCH)
     testing.expect(t,actions_discover(&actions,&w.descriptions,&playback,&events,&host_assets,nil))
@@ -646,7 +646,7 @@ action_playing_answers_while_an_action_plays_and_a_section_asked_of_it_moves_it_
     cache:Character_Assets;defer character_assets_free(&cache);test_character_seed(&cache,{3,4},action_test_set(profile))
     host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator};playback:Playback;defer playback_free(&playback)
     test_character_register(&host_assets,{3,4});defer test_registry_free(&host_assets)
-    actions:Action_Runtime;defer actions_runtime_free(&actions);requests:Animation_Requests;defer delete(requests.plays.items)
+    actions:Action_Runtime;defer action_runtime_free(&actions);requests:Animation_Requests;defer delete(requests.plays.items)
     events:Animation_Events;defer delete(events.items)
     content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.entity,state.asset=entity,content.id
     action_test_spans(&content);defer action_test_spans_free(&content)
@@ -691,7 +691,7 @@ a_world_action_plays_at_its_speed_while_its_entity_is_slowed :: proc(t:^testing.
         host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
         test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
         playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
-        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer action_runtime_free(&actions)
         play(&requests,entity,"attack")
         testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
         // A tick of 0.2 s of the world while the entity runs at half pace: 0.1 s of its own time.
@@ -818,7 +818,7 @@ an_action_ends_loops_or_holds_where_it_would_end_by_its_wrap :: proc(t:^testing.
         host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
         test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
         playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
-        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer action_runtime_free(&actions)
         play(&requests,entity,c.action,c.section)
         if !testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)) {return}
         ended,sections:=0,0
@@ -857,7 +857,7 @@ weighted_action_suppression_fades_under_the_action_and_leaves_other_actions_inta
     first.suppress_layers={.Locomotion,.Layers,.Aim,.Look}
     first.weight,first.fade_in,first.fade_out,first.wrap=.6,.2,.2,.Hold
     actions:Action_Runtime
-    defer actions_runtime_free(&actions)
+    defer action_runtime_free(&actions)
     action_test_plan(&actions,{profile=profile})
     action_test_add_state(&actions,{entity=state.entity,plan=0})
     active:=action_state(&actions,state.entity)
@@ -902,7 +902,7 @@ action_windows_are_sized_from_the_clip_and_copied_for_rollback :: proc(t:^testin
         content.markers[i].name=base.name_hash(fmt.tprintf("window %d",i))
     }
     actions:Action_Runtime
-    defer actions_runtime_free(&actions)
+    defer action_runtime_free(&actions)
     action_test_plan(&actions,{profile=profile})
     action_test_add_state(&actions,{entity=state.entity,plan=0})
     active:=action_state(&actions,state.entity)
@@ -914,7 +914,7 @@ action_windows_are_sized_from_the_clip_and_copied_for_rollback :: proc(t:^testin
     stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.2)
     testing.expect_value(t,count(&events,.Span_Begin),SPANS)
     snapshot:Action_Runtime
-    defer actions_runtime_free(&snapshot)
+    defer action_runtime_free(&snapshot)
     if !testing.expect(t,core.value_copy(&snapshot,&actions,type_info_of(Action_Runtime))) {return}
     clear(&events.items)
     saved:=context
@@ -956,7 +956,7 @@ large_action_profiles_bind_only_the_rows_they_author :: proc(t:^testing.T) {
 @(test)
 action_plans_in_a_keyframe_are_freed_by_the_keyframe :: proc(t:^testing.T) {
     live,saved:Action_Runtime
-    defer actions_runtime_free(&live)
+    defer action_runtime_free(&live)
     append(&live.plans,Action_Plan{profile=action_test_profile()})
     counted:base.Counted
     base.counted_init(&counted,context.allocator)
@@ -965,6 +965,6 @@ action_plans_in_a_keyframe_are_freed_by_the_keyframe :: proc(t:^testing.T) {
         testing.expect(t,core.value_copy(&saved,&live,type_info_of(Action_Runtime)))
     }
     testing.expect(t,base.counted_bytes(&counted)>0)
-    actions_runtime_free(&saved)
+    action_runtime_free(&saved)
     testing.expect_value(t,base.counted_bytes(&counted),i64(0))
 }

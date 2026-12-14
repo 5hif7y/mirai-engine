@@ -55,7 +55,7 @@ time_advance :: proc "contextless" (t:^Time) {
 // after its time so the frames keep a steady count of ticks: the accumulator
 // then goes that far below zero or above one tick, and the shown time
 // (accumulator - lag) stays between the last two ticks.
-@(storage,copy=false)
+@(storage,transient)
 Frame_Time :: struct {
     accumulator:f64, // s
     lag:f64,         // s the shown time trails the accumulator
@@ -194,7 +194,7 @@ Input :: struct {
 
 // Presentation input for this frame, independent of the fixed tick
 // accumulator. Of the frame, like Frame_Time: never copied with the world.
-@(storage,shared,copy=false)
+@(storage,shared,transient)
 Frame_Input :: struct {
     using input:Input,
     view_ready:bool, // the scene has been drawn with the pipelines it needs

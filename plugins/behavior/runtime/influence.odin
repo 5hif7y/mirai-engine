@@ -21,7 +21,7 @@ INFLUENCE_HEIGHT :: f32(40)   // m above influence_center a ray looks down for t
 INFLUENCE_BODY :: f32(1.1)    // m above the ground where cover is measured
 INFLUENCE_AROUND :: 2         // cells on each side of a Perceivable whose cover is measured first
 
-@(storage,host,by_world,free="influence_free")
+@(storage,host,by_world)
 Influence :: struct {
     grid:ai.Influence_Grid,
     center:[3]f32,

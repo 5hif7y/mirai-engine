@@ -41,7 +41,7 @@ The generator builds the protocol catalog identically at both ends (verified by 
   any size). Send with `multiplayer.send(&outbox, val, about?, to?)` (returns `false` during
   `Net_Outbox.replaying`). Read via `core.Inbox(T)` (`core.Message(T)`), filled in
   `net_tick_head`. Client holds entity-targeted messages until the replica reaches that tick
-  (`Server_Object.said`). `Net_Outbox` (`copy=false`) retains queued/backpressured `Full` reliables
+  (`Server_Object.said`). `Net_Outbox` (`transient`) retains queued/backpressured `Full` reliables
   across rollbacks; other failures report `net.event_send`.
 - **Settings (`Net_Settings`, 0 = default):** `max_clients` 32, `max_objects` 1024, `timeout` 10 s,
   `connect_timeout` 5 s, `view_radius` 128 m, `port` (`DEFAULT_PORT`), `absent_seconds` 300 s (<0
@@ -237,7 +237,7 @@ late   100000    host send/receive; status output
   - *Timeline switch (`replica_switch`):* Turning predicted rewinds to newest server state; turning
     interpolated places at display tick; both fade via `Draw_Offset` (`SWITCH_HALF_LIFE`).
 - **Prediction & rollback:** Per-tick incremental `World` ring copy (dirty tables/rows/storages;
-  physics `copy_kept`). Mismatch past `Net_Settings` tolerances replays via
+  `physics_state_copy_kept`). Mismatch past `Net_Settings` tolerances replays via
   `host.app_world_replace` + `host.app_tick_replay` within `max_resimulate` and
   `resimulate_budget` (OOM: `net.rollback`). Too old/over budget calls `replica_place_now`
   (`unverified`) and drops old records. Library rewinds use `multiplayer.rewind(&rewinds, tick)`.

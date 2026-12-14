@@ -188,7 +188,7 @@ inspect_filters_by_name_and_component_and_summarizes_without_values :: proc(t:^t
     document:Document
     editor:Inspect_Editor
     session:=Session{info=&info,edit_world=&world,editor_world=&editor,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits,document=&document}
-    history.edits_reset(&edits,edited_world(&session))
+    history.edits_rebase(&edits,edited_world(&session))
     api_opened,api_problem:=api_open(&session,0,true)
     if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return};defer api_close(&session)
     state:=api_state(&session);state.poll_temp=context.temp_allocator

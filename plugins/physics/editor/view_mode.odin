@@ -19,7 +19,7 @@ import sim "plugins:physics/runtime/sim"
 COLLISION_VIEW_LINES :: 32768 // the most lines drawn; the rest are counted
 COLLISION_VIEW_PREFIX :: "collision."
 
-@(storage,free="collision_view_free")
+@(storage)
 Collision_View :: struct {
     vertices:[dynamic]erender.Debug_Vertex, // made the first time a mode is shown
     scratch:[dynamic]sim.Debug_Line,

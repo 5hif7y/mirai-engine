@@ -15,16 +15,8 @@ Declared :: struct {
     queue:bool,        // a storage of requests that many push and one library takes
     keep:bool,         // a storage of the World that survives clearing it: the state of the run, not of its entities
     persist:bool,      // a keep storage that the save library writes to the profile of the player and reads back
-    presentation:bool, // what comes back from the GPU: it decides nothing a rollback runs again, so no function of fixed reads it
+    transient:bool,    // per World, untouched by copy, swap and clear
     setting:Setting_Kind,
-    // Procedures of its package, by name.
-    copy:string,      // "false": it is not copied
-    copy_kept:string, // of the copy a history keeps, which copy_changed makes; copy otherwise
-    swap:string,
-    diff:string,      // where two values differ, as text
-    free:string,      // releases what the storage holds; value_free otherwise
-    save_prepare:string, // materializes saved components from this storage
-    reset:string,     // gives a storage of the World its start when the World is cleared
     lock_names:string, // the components whose rows a row of this one owns, as written: separated by spaces
     description:string,
     place:Place,
@@ -89,7 +81,7 @@ declared_read :: proc(d:^Declared,options:map[string]string,editor:bool) -> (inv
     _,d.persist=options["persist"]
     _,d.keep=options["keep"]
     d.keep||=d.persist
-    _,d.presentation=options["presentation"]
+    _,d.transient=options["transient"]
     if replicated,has:=options["replicated"];has {
         switch replicated {
         case "":       d.replication=.All
@@ -106,13 +98,6 @@ declared_read :: proc(d:^Declared,options:map[string]string,editor:bool) -> (inv
         case:           if invalid=="" {invalid="setting"}
         }
     }
-    d.copy=options["copy"] or_else ""
-    d.copy_kept=options["copy_kept"] or_else ""
-    d.swap=options["swap"] or_else ""
-    d.diff=options["diff"] or_else ""
-    d.free=options["free"] or_else ""
-    d.reset=options["reset"] or_else ""
-    d.save_prepare=options["save_prepare"] or_else ""
     d.lock_names=options["locks"] or_else ""
     d.description=options["description"] or_else ""
     d.place=editor?.Editor:(d.host?.Shared:.World)

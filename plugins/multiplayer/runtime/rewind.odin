@@ -42,14 +42,14 @@ Rewind_Frame :: struct {
 // Server: the poses of the entities with Rewind, a frame per tick in a ring as
 // deep as the history of the session (session_history) and one more for the
 // tick being written. It is of this end: neither copied with the world nor sent.
-@(storage,host,by_world,free="rewind_free")
+@(storage,host,by_world)
 Rewind_History :: struct {
     frames:[]Rewind_Frame, // by tick modulo its length
     poses:[]Rewind_Pose,   // of every frame
     allocator:runtime.Allocator,
 }
 
-rewind_free :: proc(history:^Rewind_History) {
+rewind_history_free :: proc(history:^Rewind_History) {
     delete(history.frames,history.allocator)
     delete(history.poses,history.allocator)
     history^={}
@@ -58,11 +58,11 @@ rewind_free :: proc(history:^Rewind_History) {
 // The ring of slots ticks, each with room for the poses of entities entities. Made when the session opens, as
 // a load: a stable tick does not allocate. False without memory.
 rewind_make :: proc(history:^Rewind_History,slots,entities:int,allocator:runtime.Allocator) -> bool {
-    rewind_free(history)
+    rewind_history_free(history)
     history.allocator=allocator
     error:runtime.Allocator_Error
     if history.frames,error=make([]Rewind_Frame,slots,allocator);error!=nil {return false}
-    if history.poses,error=make([]Rewind_Pose,slots*entities,allocator);error!=nil {rewind_free(history);return false}
+    if history.poses,error=make([]Rewind_Pose,slots*entities,allocator);error!=nil {rewind_history_free(history);return false}
     for &frame,index in history.frames {frame.poses=history.poses[index*entities:][:entities]}
     return true
 }

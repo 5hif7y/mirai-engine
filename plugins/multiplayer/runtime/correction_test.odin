@@ -142,7 +142,7 @@ correction_run :: proc(t:^testing.T,settings:Net_Settings,link:Correction_Link,s
     net_test_player(&worlds[1],&info)
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
-    defer for &share in shares {phys.collider_meshes_destroy(&share.colliders)}
+    defer for &share in shares {phys.collider_meshes_free(&share.colliders)}
     network:wire.Sim_Network
     if !testing.expect(t,wire.sim_network_init(&network,{seed=seed,endpoints=2,packets=4096})) {return}
     defer wire.sim_network_destroy(&network)
@@ -318,7 +318,7 @@ correction_fixture_destroy :: proc(f:^Correction_Fixture) {
     session_destroy(&f.session)
     wire.sim_network_destroy(&f.network)
     host.app_world_scratch_free(&f.app);delete(f.app.worlds)
-    phys.collider_meshes_destroy(&f.shared.colliders)
+    phys.collider_meshes_free(&f.shared.colliders)
     if f.info.sizes[.World]<=0 {return}
     core.world_destroy(&f.info,.World,&f.world)
     test_info_destroy(&f.info)

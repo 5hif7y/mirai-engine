@@ -69,7 +69,7 @@ remote_follows_the_replicas_a_client_neither_predicts_nor_holds :: proc(t:^testi
     defer core.world_destroy(&info,.World,&world)
     e:=net_test_body(&world,&info,1)
     shared:=Net_Test_Shared{info=&info}
-    defer phys.collider_meshes_destroy(&shared.colliders)
+    defer phys.collider_meshes_free(&shared.colliders)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)

@@ -46,7 +46,7 @@ commands_test_open :: proc(t:^testing.T,f:^Commands_Test) -> bool {
     f.g={ctx=&f.ctx,layout={left_open=true,right_open=true}}
     viewport_init(&f.viewport)
     f.s=Session{info=test_world_info(&f.world),edit_world=&f.world,headless=true,app=&f.app,gui=&f.g,viewport=&f.viewport,selection=&f.selection,inspector=&f.inspector,edits=&f.edits,document=&f.document,build=&f.build,ai=&f.ai,finder=&f.finder,graphics=&f.graphics,materials=&f.materials,content=&f.content}
-    history.edits_reset(&f.edits,edited_world(&f.s))
+    history.edits_rebase(&f.edits,edited_world(&f.s))
     return test_commands_open(t,&f.s,&f.commands)
 }
 

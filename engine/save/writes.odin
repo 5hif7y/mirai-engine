@@ -50,7 +50,7 @@ Write :: struct {
 
 // What the save library keeps of each world and does not copy with it: the
 // slots it writes, the texture of their thumbnails and what the autosaves follow.
-@(storage,host,by_world,free="work_free")
+@(storage,host,by_world)
 Save_Work :: struct {
     writes:[dynamic]^Write,
     frame:u64,     // frames this world served
@@ -67,7 +67,7 @@ Save_Work :: struct {
     kept:[Kept_File]project.Rest,
 }
 
-work_free :: proc(work:^Save_Work) {
+save_work_free :: proc(work:^Save_Work) {
     for w in work.writes {write_free(w)}
     delete(work.writes)
     work.writes=nil

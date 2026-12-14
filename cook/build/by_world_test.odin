@@ -17,8 +17,8 @@ by_world_storages_give_each_function_the_value_of_its_world :: proc(t:^testing.T
     }
     core_file:=project.path(engine,"core","session.odin",allocator=context.temp_allocator)
     source:=`package core
-@(storage,copy=false) World_Id :: struct {index,generation:u32}
-@(storage,host,by_world,free="session_free") Session :: struct {open:bool}
+@(storage,transient) World_Id :: struct {index,generation:u32}
+@(storage,host,by_world) Session :: struct {open:bool}
 session_free :: proc(s:^Session) {}
 @(step="input") session_open :: proc(s:^Session) {}
 @(step="frame") session_look :: proc(s:Ref(Session)) {}
@@ -37,17 +37,17 @@ session_free :: proc(s:^Session) {}
     }
     // A value for each World is of the application, and a function takes it by pointer.
     wrong:=`package core
-@(storage,copy=false) World_Id :: struct {index,generation:u32}
+@(storage,transient) World_Id :: struct {index,generation:u32}
 @(storage,by_world) Local :: struct {}
 @(storage,host,by_world) Session :: struct {open:bool}
-@(step="frame") session_copy :: proc(s:Session) {}
+@(step="frame") session_read :: proc(s:Session) {}
 `
     testing.expect_value(t,os.write_entire_file(core_file,wrong),nil)
     output=world_generate(&p,context.temp_allocator)
     local,by_value:=false,false
     for message in output.errors {
         local||=strings.contains(message,"Local is by_world")
-        by_value||=strings.contains(message,"session_copy receives Session")
+        by_value||=strings.contains(message,"session_read receives Session")
     }
     testing.expect(t,local && by_value)
     testing.expect(t,!strings.contains(CUSTOM_ATTRIBUTES,"presentation"))

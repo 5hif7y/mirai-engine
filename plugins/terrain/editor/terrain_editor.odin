@@ -20,7 +20,7 @@ RING_SEGMENTS :: 64
 SCROLL_GUTTER :: ui.SCROLL_BAR+4 // the bar of the scroll area floats over the right edge of its content
 PREVIEW_OWNER :: u64(0x7465727261696e)
 
-@(storage,free="terrain_tool_free")
+@(storage)
 Terrain_Tool :: struct {
     active,begin,over,ready:bool,
     brush:terrain.Brush_Kind,

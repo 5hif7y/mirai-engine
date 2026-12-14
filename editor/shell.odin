@@ -126,7 +126,7 @@ Named :: struct {id:ui.Id,kind:platform.Window_Region_Kind,clip:ui.Id}
 
 // The UI of the editor. A plugin builds into ctx from the ui phase, between
 // editor_panels and editor_end.
-@(storage,free="gui_destroy")
+@(storage)
 Editor_Ui :: struct {
     ctx:^ui.Context,
     draws:[dynamic]gpu.Ui_Draw,
@@ -233,7 +233,7 @@ gui_init :: proc(g:^Editor_Ui,app:^host.App) -> bool {
     g.bar_height=ui.metric(ctx,"bar_height")
     g.preview.parts=make([dynamic]Placement_Part,app.allocator)
     g.draws=make([dynamic]gpu.Ui_Draw,app.allocator)
-    if resize(&g.draws,len(ctx.draw.commands))!=nil {gui_destroy(g);return false}
+    if resize(&g.draws,len(ctx.draw.commands))!=nil {editor_ui_free(g);return false}
     resize(&g.panels,2*INDICATOR_CAPACITY)
     g.layout=LAYOUT_DEFAULT
     if app.platform!=nil && platform.window_native(app.platform)!=nil {
@@ -243,7 +243,7 @@ gui_init :: proc(g:^Editor_Ui,app:^host.App) -> bool {
 }
 
 // The panels hold views of the frame, which only the arrays own.
-gui_destroy :: proc(g:^Editor_Ui) {
+editor_ui_free :: proc(g:^Editor_Ui) {
     if g.ctx!=nil {
         allocator:=g.ctx.allocator
         ui.context_destroy(g.ctx)

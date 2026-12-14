@@ -7,7 +7,7 @@ import "mirai:editor"
 // the monitors of play.qa.* with their repros, and the bot of play.explore.
 // It only listens to the ticks the API runs (editor.Run_Provider).
 
-@(storage,free="playtest_free")
+@(storage)
 Playtest :: struct {
     runs:[editor.EDITOR_RUNS]Playtest_Run,
 }

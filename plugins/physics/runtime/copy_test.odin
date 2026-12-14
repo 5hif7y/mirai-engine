@@ -42,7 +42,7 @@ physics_copy_fixture :: proc(state:^Physics_State,offset:f32=0) -> bool {
 
 @(test)
 physics_copies_report_every_allocation_failure_keep_the_source_intact_and_retry_destructible_destinations :: proc(t:^testing.T) {
-    source:Physics_State;if !testing.expect(t,physics_copy_fixture(&source)) {return};defer state_destroy(&source)
+    source:Physics_State;if !testing.expect(t,physics_copy_fixture(&source)) {return};defer physics_state_free(&source)
     hash:=sim.world_hash(&source.world)
     original:=context;defer context=original
     failure:=Physics_Copy_Failure{owner=context.allocator}
@@ -51,53 +51,53 @@ physics_copies_report_every_allocation_failure_keep_the_source_intact_and_retry_
     for budget in 0..<256 {
         destination:Physics_State
         failure.remaining=budget;context.allocator=allocator
-        copied:=state_copy(&destination,&source)
+        copied:=physics_state_copy(&destination,&source)
         if copied {
             testing.expect_value(t,sim.world_hash(&destination.world),hash)
-            completed=true;state_destroy(&destination);break
+            completed=true;physics_state_free(&destination);break
         }
         failures+=1
         testing.expect_value(t,sim.world_hash(&source.world),hash)
         failure.remaining=1000
-        testing.expect(t,state_copy(&destination,&source))
+        testing.expect(t,physics_state_copy(&destination,&source))
         testing.expect_value(t,sim.world_hash(&destination.world),hash)
-        state_destroy(&destination)
+        physics_state_free(&destination)
     }
     testing.expect(t,completed && failures>8)
     for budget in 0..<16 {
         destination:Physics_State
         failure.remaining=1000;context.allocator=allocator
-        if !testing.expect(t,physics_copy_fixture(&destination,2)) {state_destroy(&destination);return}
+        if !testing.expect(t,physics_copy_fixture(&destination,2)) {physics_state_free(&destination);return}
         failure.remaining=budget
-        copied:=state_copy(&destination,&source)
+        copied:=physics_state_copy(&destination,&source)
         testing.expect_value(t,sim.world_hash(&source.world),hash)
-        if !copied {failure.remaining=1000;testing.expect(t,state_copy(&destination,&source))}
+        if !copied {failure.remaining=1000;testing.expect(t,physics_state_copy(&destination,&source))}
         testing.expect_value(t,sim.world_hash(&destination.world),hash)
-        state_destroy(&destination)
+        physics_state_free(&destination)
     }
 }
 
 @(test)
 warm_physics_copies_and_swaps_allocate_nothing_keep_custom_modes_and_invalidate_both_host_identities :: proc(t:^testing.T) {
     source,destination:Physics_State
-    if !testing.expect(t,physics_copy_fixture(&source)) {return};defer state_destroy(&source);defer state_destroy(&destination)
+    if !testing.expect(t,physics_copy_fixture(&source)) {return};defer physics_state_free(&source);defer physics_state_free(&destination)
     original:=context;defer context=original
     failure:=Physics_Copy_Failure{owner=context.allocator,remaining=1000}
     allocator:=runtime.Allocator{physics_copy_allocator,&failure};context.allocator=allocator
-    if !testing.expect(t,state_copy(&destination,&source)) {return}
+    if !testing.expect(t,physics_state_copy(&destination,&source)) {return}
     failure.remaining=0;before:=failure.requests
     context.temp_allocator=runtime.nil_allocator()
-    for _ in 0..<16 {testing.expect(t,state_copy(&destination,&source))}
+    for _ in 0..<16 {testing.expect(t,physics_state_copy(&destination,&source))}
     testing.expect_value(t,failure.requests,before)
     testing.expect(t,raw_data(destination.world.meshes[0].mesh.vertices)==raw_data(source.world.meshes[0].mesh.vertices),"a copy holds the geometry of its source")
     source.epoch=1000
     hash:=sim.world_hash(&source.world)
-    state_swap(&source,&destination)
+    physics_state_swap(&source,&destination)
     testing.expect(t,source.epoch==1001 && destination.epoch==1001 && sim.world_hash(&source.world)==hash)
     testing.expect_value(t,failure.requests,before)
-    source.epoch=max(u32);state_swap(&source,&destination)
+    source.epoch=max(u32);physics_state_swap(&source,&destination)
     testing.expect(t,source.epoch==1 && destination.epoch==1)
-    state_swap(&source,&source);testing.expect_value(t,source.epoch,u32(1))
+    physics_state_swap(&source,&source);testing.expect_value(t,source.epoch,u32(1))
 }
 
 @(test)
@@ -112,12 +112,12 @@ physics_world_creation_reports_allocation_failure_and_retries_including_reach_bu
         state:Physics_State
         problems:core.Problems
         failure.remaining=budget
-        if state_make(&state,&settings,&app.jobs,&problems) {completed=true;state_destroy(&state);break}
+        if state_make(&state,&settings,&app.jobs,&problems) {completed=true;physics_state_free(&state);break}
         failures+=1
         testing.expect(t,!state.ready && problems.count==1 && problems.entries[0].entity==core.NONE)
         failure.remaining=1000
         testing.expect(t,state_make(&state,&settings,&app.jobs,&problems))
-        state_destroy(&state)
+        physics_state_free(&state)
     }
     testing.expect(t,completed && failures>3)
 }
@@ -138,10 +138,10 @@ what_a_copy_marks_on_its_source_stays_in_the_allocator_of_the_source :: proc(t:^
     mem.tracking_allocator_init(&tracker,context.allocator);defer mem.tracking_allocator_destroy(&tracker)
     source,kept:Physics_State
     if !testing.expect(t,physics_copy_fixture(&source)) {return}
-    defer state_destroy(&source);defer state_destroy(&kept)
+    defer physics_state_free(&source);defer physics_state_free(&kept)
     {
         context.allocator=mem.tracking_allocator(&tracker)
-        if !testing.expect(t,state_copy_kept(&kept,&source)) {return}
+        if !testing.expect(t,physics_state_copy_kept(&kept,&source)) {return}
     }
     for share in ([3]^sim.Geometry_Share{source.world.hulls[0].hull.share,source.world.meshes[0].mesh.share,source.world.heightfields[0].field.share}) {
         if !testing.expect(t,share!=nil) {return}
@@ -159,22 +159,22 @@ the_copies_of_a_world_hold_its_geometry_past_the_world_that_made_it :: proc(t:^t
     mem.tracking_allocator_init(&kept_tracker,context.allocator);defer mem.tracking_allocator_destroy(&kept_tracker)
     source,kept,back:Physics_State
     if !testing.expect(t,physics_copy_fixture(&source)) {return}
-    defer state_destroy(&back);defer state_destroy(&kept)
+    defer physics_state_free(&back);defer physics_state_free(&kept)
     hash:=sim.world_hash(&source.world)
     mesh,hull,field:=&source.world.meshes[0].mesh,&source.world.hulls[0].hull,&source.world.heightfields[0].field
     vertices,nodes,planes,heights:=raw_data(mesh.vertices),raw_data(mesh.bvh.nodes),raw_data(hull.planes),raw_data(field.heights)
     {
         context.allocator=mem.tracking_allocator(&kept_tracker)
-        if !testing.expect(t,state_copy_kept(&kept,&source)) {return}
+        if !testing.expect(t,physics_state_copy_kept(&kept,&source)) {return}
         geometry:=kept_tracker.current_memory_allocated
-        for _ in 0..<4 {testing.expect(t,state_copy_kept(&kept,&source))}
+        for _ in 0..<4 {testing.expect(t,physics_state_copy_kept(&kept,&source))}
         testing.expect_value(t,kept_tracker.current_memory_allocated,geometry)
     }
     testing.expect(t,raw_data(kept.world.meshes[0].mesh.vertices)==vertices && raw_data(kept.world.meshes[0].mesh.bvh.nodes)==nodes && raw_data(kept.world.hulls[0].hull.planes)==planes && raw_data(kept.world.heightfields[0].field.heights)==heights,"a kept copy clones no geometry")
     testing.expect(t,len(kept.world.manifolds)==0 && len(kept.world.step.bodies)==0 && len(kept.world.step.awake)==0,"a kept world has nothing a step works in")
     // The world that made the geometry goes: the copy still holds it, and a world copied back from it too.
-    state_destroy(&source)
-    if !testing.expect(t,state_copy(&back,&kept)) {return}
+    physics_state_free(&source)
+    if !testing.expect(t,physics_state_copy(&back,&kept)) {return}
     testing.expect_value(t,sim.world_hash(&back.world),hash)
     testing.expect(t,raw_data(back.world.meshes[0].mesh.vertices)==vertices && back.world.meshes[0].mesh.share.holders==2)
     _,hit:=sim.ray_cast_closest(&back.world,{0.2,0.2,5},{0,0,-10})
@@ -189,7 +189,7 @@ a_kept_copy_takes_what_the_simulation_uses_and_copies_back_to_the_same_steps :: 
     source,kept,back:Physics_State
     if !testing.expect(t,sim.world_init(&source.world,sim.world_desc_default())) {return}
     source.ready=true
-    defer state_destroy(&source);defer state_destroy(&kept);defer state_destroy(&back)
+    defer physics_state_free(&source);defer physics_state_free(&kept);defer physics_state_free(&back)
     ground:=sim.body_create(&source.world,{type=.Static,rotation=sim.QUAT_IDENTITY})
     floor:=sim.SHAPE_DESC_DEFAULT;floor.geometry=sim.Box{{20,0.5,20}}
     sim.shape_create(&source.world,ground,floor)
@@ -198,17 +198,17 @@ a_kept_copy_takes_what_the_simulation_uses_and_copies_back_to_the_same_steps :: 
     {
         context.allocator=mem.tracking_allocator(&whole_tracker)
         whole:Physics_State
-        testing.expect(t,state_copy(&whole,&source))
-        state_destroy(&whole)
+        testing.expect(t,physics_state_copy(&whole,&source))
+        physics_state_free(&whole)
     }
     {
         context.allocator=mem.tracking_allocator(&kept_tracker)
-        if !testing.expect(t,state_copy_kept(&kept,&source)) {return}
+        if !testing.expect(t,physics_state_copy_kept(&kept,&source)) {return}
     }
     testing.expectf(t,kept_tracker.current_memory_allocated*20<whole_tracker.peak_memory_allocated,"kept %d bytes, a whole copy %d",kept_tracker.current_memory_allocated,whole_tracker.peak_memory_allocated)
     testing.expect(t,kept.world.kept && kept.world.desc.body_capacity==source.world.desc.body_capacity)
     // Copied back, it steps as the source does.
-    if !testing.expect(t,state_copy(&back,&kept)) {return}
+    if !testing.expect(t,physics_state_copy(&back,&kept)) {return}
     testing.expect(t,!back.world.kept && len(back.world.bodies)==source.world.desc.body_capacity)
     for _ in 0..<30 {
         sim.world_step(&source.world,1.0/60)
@@ -222,11 +222,11 @@ a_kept_copy_takes_what_the_simulation_uses_and_copies_back_to_the_same_steps :: 
     bodies,joints,allocations:=len(kept.world.bodies),raw_data(kept.world.joints),kept_tracker.total_allocation_count
     {
         context.allocator=mem.tracking_allocator(&kept_tracker)
-        testing.expect(t,state_copy_kept(&kept,&source))
+        testing.expect(t,physics_state_copy_kept(&kept,&source))
     }
     testing.expect(t,len(kept.world.bodies)>bodies && raw_data(kept.world.joints)==joints,"the pools that fit stay where they are")
     testing.expectf(t,kept_tracker.total_allocation_count-allocations<24,"%d allocations to grow the pools of a kept world",kept_tracker.total_allocation_count-allocations)
-    testing.expect(t,state_copy(&back,&kept))
+    testing.expect(t,physics_state_copy(&back,&kept))
     testing.expect_value(t,sim.world_hash(&back.world),sim.world_hash(&source.world))
     // A kept world is never stepped.
     before:=sim.world_hash(&kept.world)
@@ -260,7 +260,7 @@ a_history_copy_takes_only_the_links_written_since :: proc(t:^testing.T) {
     core.add(&f.characters,walker,character_default())
     for _ in 0..<600 {physics_test_step(&f)}
     kept:Physics_State
-    defer state_destroy(&kept)
+    defer physics_state_free(&kept)
     first,copied:=state_copy_as(&kept,&f.state,true)
     if !testing.expect(t,copied) {return}
     physics_test_step(&f)
@@ -272,6 +272,6 @@ a_history_copy_takes_only_the_links_written_since :: proc(t:^testing.T) {
     for i in 0..<3 {physics_test_box(&f,{f32(i)*3,3,0},{0.4,0.4,0.4},RIGID_BODY_DYNAMIC)}
     physics_test_step(&f)
     testing.expect(t,len(f.state.links.values)==len(links)+2)
-    if !testing.expect(t,state_copy(&f.state,&kept)) {return}
+    if !testing.expect(t,physics_state_copy(&f.state,&kept)) {return}
     testing.expect(t,len(f.state.links.values)==len(links) && mem.compare(mem.slice_to_bytes(f.state.links.values[:]),mem.slice_to_bytes(links))==0)
 }

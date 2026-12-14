@@ -250,7 +250,7 @@ Character_Content :: struct {
     cues:[]Cue_Ready,
     databases:[dynamic]Match_Built,
 }
-@(storage,host,free="character_assets_free")
+@(storage,host)
 Character_Assets :: struct {allocator:mem.Allocator,contents:[dynamic]Character_Content}
 character_assets_free :: proc(cache:^Character_Assets) {
     if cache.allocator.procedure!=nil {context.allocator=cache.allocator}

@@ -70,7 +70,7 @@ pose_profile_check :: proc(profile:Pose_Profile) -> bool {
 Modifier_Kind :: enum u8 {IK,Look,Grounding,Limit,Twist,Bone_Dynamics,Multi_IK,Spline_IK,Corrective,Follow}
 MODIFIER_TARGETED :: bit_set[Modifier_Kind]{.IK,.Look,.Multi_IK,.Spline_IK,.Follow}
 
-@(storage,free="modifier_runtime_free")
+@(storage)
 Modifier_Runtime :: struct {
     rigs:[dynamic]Modifier_Rig,
     rows:[dynamic]i32,

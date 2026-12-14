@@ -63,7 +63,7 @@ multiple_animation_sources_keep_duplicate_clip_names_curves_markers_root_and_act
     for curve in state.curves {if curve.target==base.name_hash("Smile") {found=abs(curve.value.x-.5)<.001}}
     testing.expect(t,found && len(events.items)==2 && events.items[0].clip==base.name_hash("Walk") && events.items[1].clip==base.name_hash("Walk"))
     testing.expect(t,events.items[0].animation!=events.items[1].animation && events.items[0].fraction>0)
-    actions:Action_Runtime;defer actions_runtime_free(&actions)
+    actions:Action_Runtime;defer action_runtime_free(&actions)
     action_profile:=Action_Profile{actions=make([]Action_Definition,1)}
     action_profile.actions[0]=ACTION_DEFINITION_DEFAULT;definition:=&action_profile.actions[0]
     base.text_set(definition.name[:],"external");base.text_set(definition.clip[:],"Walk");definition.animation=sources[1].id;definition.fade_in=0

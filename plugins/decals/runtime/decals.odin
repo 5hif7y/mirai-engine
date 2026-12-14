@@ -50,7 +50,7 @@ Sorted :: struct {order:i32,entity:core.Entity,row:int}
 
 // What the renderer draws the decals of the frame with: as many as the world
 // has, the lower ones first.
-@(storage,host,free="decals_gpu_free")
+@(storage,host)
 Decals_Gpu :: struct {
     items:[dynamic]Gpu_Decal,
     sorted:[dynamic]Sorted,

@@ -151,7 +151,7 @@ crowd_run :: proc(t:^testing.T,p:^platform.Platform,hz:int,far,reload:bool,trace
     c.settings.rays=8 // saturate the ray budget with 32 observers
     defer {minds_free(&c.minds);mind_rows_free(&c.rows);sight_free(&c.sight)}
     if !testing.expect(t,phys.test_state_make(&c.physics)) {return}
-    defer phys.state_destroy(&c.physics)
+    defer phys.physics_state_free(&c.physics)
     info,ok:=test_info(t,Crowd_World)
     if !ok {return}
     defer test_info_destroy(&info)

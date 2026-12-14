@@ -34,7 +34,7 @@ servers). On failure it returns the `App_Error` and its cause (temporary allocat
   phase, detaches `by_world`, and frees. Helpers: `app_world_id`, `app_world_of`,
   `app_world_count`, `app_world_storage`, `app_world_ref`, `app_editor_create`/`free`.
 - **Atomic replace:** `app_world_replace(app, dst, src, marks) -> bool` copies into
-  `app.scratch` and swaps with `dst` without allocating (`copy=false` stays in `dst`; `false` on
+  `app.scratch` and swaps with `dst` without allocating (`transient` stays in `dst`; `false` on
   OOM leaves `dst` intact; `app_world_scratch_free` releases scratch). With
   `core.world_copy_changed` `marks`, `core.world_restore` restores only delta—flat unchanged-
   layout tables update changed rows in place; layout-changed/pointer tables and written storages

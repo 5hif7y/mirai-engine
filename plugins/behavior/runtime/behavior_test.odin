@@ -94,7 +94,7 @@ sight_world_destroy :: proc(f:^Sight_World) {
 @(private="file")
 Count_Act :: enum u8 {Count}
 
-// The context of a mind, as the generated step of a mind makes it: Mind_World first.
+// Mind_World comes first so the callbacks can read the whole context via user.
 @(private="file")
 Counting :: struct {
     world:Mind_World,
@@ -139,6 +139,12 @@ minds_register_by_name_and_tick_their_agents :: proc(t:^testing.T) {
     for name in ([]string{"counter","","a name far too long for a mind"}) {mind_register(minds,name,Count_Act)}
     testing.expect(t,len(minds.entries)==1 && mind_of(minds,mind_name("counter")).actions==Count_Act && mind_of(minds,mind_name("other"))==nil)
     problems:core.Problems
+    c.world.problems=&problems
+    for name in ([]string{"","a name far too long for a mind"}) {
+        minds_tick(&c.world,name,&COUNTING_ACTS,counting_think)
+    }
+    testing.expect(t,len(minds.entries)==1 && core.problem_find(&problems,core.NONE,"behavior.mind")!=nil)
+    testing.expect(t,core.problem_find(&problems,core.NONE,"behavior.memory")==nil)
     minds_unknown(core.ref(minds),core.read(&world.mind_agents),c.world.time,&problems)
     testing.expect(t,core.problem_find(&problems,lost,"behavior.mind")!=nil && core.problem_find(&problems,a,"behavior.mind")==nil)
 }

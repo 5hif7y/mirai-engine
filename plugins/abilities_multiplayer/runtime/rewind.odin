@@ -33,7 +33,7 @@ Zone_Frame :: struct {
 
 // Server: a frame per tick, by tick modulo its length, as many as Rewind_History has. Of this end:
 // neither copied with the world nor sent.
-@(storage,host,by_world,free="zone_history_free")
+@(storage,host,by_world)
 Zone_History :: struct {
     frames:[]Zone_Frame,
     entries:[]Zone_Rewound,

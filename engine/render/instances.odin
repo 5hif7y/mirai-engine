@@ -129,7 +129,7 @@ instances_place :: proc(world:mm.Transform,local:[]Batch_Instance,out:^[dynamic]
 
 // The batches of the entities with Instances of a world, by entity: each
 // world sets its own and takes them with it when it is freed.
-@(storage,host,by_world,free="instances_drawn_free")
+@(storage,host,by_world)
 Instances_Drawn :: struct {
     renderer:^Renderer, // that holds its batches
     held:core.Entity_Map(Instances_Held),

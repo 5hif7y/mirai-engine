@@ -51,7 +51,7 @@ Attribute_Check :: struct {
     index:int,
 }
 
-@(storage,copy=false)
+@(storage,transient)
 Ability_Attributes :: struct {
     seen:core.Seen,
     shape:core.Shape,

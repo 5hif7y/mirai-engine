@@ -32,7 +32,7 @@ TEXT_FIELD_BYTES :: 4096 // of a text the rows edit; a longer one is edited thro
 MESSAGE_BYTES :: 160
 SCROLL_GUTTER :: ui.SCROLL_BAR+4
 
-@(storage,free="pcg_tool_free")
+@(storage)
 Pcg_Tool :: struct {
     ready,active,over,begin:bool,
     using brush:Brush,

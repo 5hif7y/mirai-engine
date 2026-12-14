@@ -181,10 +181,10 @@ for row in 0..<core.count(fuses) {
 | `Clock` | `keep` | `paused`, `scale` (<= `CLOCK_SCALE_MAX`) via `Clock_Requests` (`pause`/`resume`/`time_scale`); client accepts only `clock_follow` else problem `core.clock_network`. |
 | `Input` | `keep` | Tick input (`*_down`/`pressed`/`released`, mouse, wheel, `window_size`, `device`); queried via `key_down`/`pressed`, `mouse_*`, `axis` ([platform](../../mirai-platform/references/platform.md#input)). |
 | `View` | `keep` | Active camera (`Perspective`/`Orthographic`/`Custom`, `shift`, `clip_plane`, `layers`, `carried`); `view_ray`, `VIEW_DEFAULT`. |
-| `Frame_Time` | `copy=false` | Frame state (`accumulator`, `dt`, `alpha`, `phase`, `dilation` by [network client](../../mirai-networking/references/multiplayer.md#the-tick)); never copied/swapped. |
-| `Frame_Input` | `shared,copy=false` | Current frame `Input` for presentation; does not consume tick deltas/edges. |
-| `World_Id` | `copy=false` | Unique app world handle (index+gen) for `by_world`/`Shared` lookup (never raw addresses); 0 outside app. |
-| `Jumps` / `Hierarchy` / `Propagation` | derived / `copy=false` | Teleport deltas (`jump`), child tree, propagation scratch. |
+| `Frame_Time` | `transient` | Frame state (`accumulator`, `dt`, `alpha`, `phase`, `dilation` by [network client](../../mirai-networking/references/multiplayer.md#the-tick)); never copied/swapped. |
+| `Frame_Input` | `shared,transient` | Current frame `Input` for presentation; does not consume tick deltas/edges. |
+| `World_Id` | `transient` | Unique app world handle (index+gen) for `by_world`/`Shared` lookup (never raw addresses); 0 outside app. |
+| `Jumps` / `Hierarchy` / `Propagation` | `queue` / default / `transient` | Teleport deltas (`jump`), child tree, propagation scratch. |
 
 - **`Time.resimulating`:** true during rollback replay. Non-simulation sinks (`audio_requests`,
   `multiplayer.send`) drop output; tick inputs (including UI events,
@@ -291,7 +291,7 @@ bumping revisions):
   phase order with binding, settle and temporary `Time` (`physics.step_world`,
   `anim.animation_evaluate`).
 - `value_copy`/`value_free` handle dynamic arrays/slices (empty borrowed slices in storage
-  `free`).
+  `<snake>_free`).
 - `raw_*` see enabled and disabled rows; `raw_touch` stamps in-place `raw_find` writes;
   `raw_drop`/`raw_put` mutate immediately without allocating (undo/cancel).
 - `Storage_Info.for_device` binds `<name>_for_device(rhi.Device_Info)` GPU defaults (untyped).
@@ -299,11 +299,12 @@ bumping revisions):
   `world_migration_make` (`Move`/`Convert`/`New`, `table_map`), `place_migrate`,
   `table_values_convert`. `world_info_index` builds type indices and `World_Schema`.
 - Lifecycle: `world_init`, `world_destroy`, `world_copy` (fallible), `world_swap` (zero-alloc,
-  keeps `copy=false`), `world_clear` (resets derived storages,
-  [classes](generator.md#attributes)).
-- `world_copy_changed`: copies changed tables and written storages (via `copy_kept` if present).
-  Storage revisions (`core.Stamp(S)`) bump on `^S`, `world_storage*`, `Hierarchy` settle, copy/
-  swap/clear. `MIRAI_CHECK_WRITES` fails on unbumped storage mutation (e.g. writing via `Ref`).
+  keeps `transient`), `world_clear` (resets plain storages,
+  [lifetimes](generator.md#storage-hooks)).
+- `world_copy_changed`: copies changed tables and written storages (via `<snake>_copy_kept` if
+  present). Storage revisions (`core.Stamp(S)`) bump on `^S`, `world_storage*`, `Hierarchy` settle,
+  copy/swap/clear. `MIRAI_CHECK_WRITES` fails on unbumped storage mutation (e.g. writing via
+  `Ref`).
 - `by_world` values use `world_attach`/`world_detach` and `host.app_world_storage`.
 - `world_state_hash(data,info)` compares settled ticks of one world layout. It includes entity
   generations, free order, enabled and disabled rows, added parity and copied storage contents.

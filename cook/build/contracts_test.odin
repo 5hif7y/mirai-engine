@@ -7,7 +7,7 @@ import "core:testing"
 import "mirai:project"
 import "mirai:std/base"
 
-@(private="file")
+@(private)
 contracts_project :: proc(t:^testing.T,folder,core_source,game_source:string) -> (p:project.Project,ok:bool) {
     engine:=project.path(folder,"engine",allocator=context.temp_allocator)
     game:=project.path(folder,"project",allocator=context.temp_allocator)
@@ -110,18 +110,18 @@ clearing_a_world_resets_its_derived_storages :: proc(t:^testing.T) {
     if folder=="" {return}
     core_source:=`package core
 @(storage) Cache :: struct {values:[dynamic]i32}
-@(storage,free="tally_free") Tally :: struct {count:i32}
+@(storage) Tally :: struct {count:i32}
 tally_free :: proc(t:^Tally) {}
 TALLY_DEFAULT :: Tally{count=1}
 @(component) Paced :: struct {speed:f32}
 PACED_DEFAULT :: Paced{speed=3}
-@(storage,reset="simulation_reset") Simulation :: struct {epoch:u32}
+@(storage) Simulation :: struct {epoch:u32}
 simulation_reset :: proc(s:^Simulation) {}
 @(storage,queue) Requests :: struct {count:i32}
 @(storage,keep) Clock :: struct {tick:u64}
 @(storage,persist) Progress :: struct {level:i32}
 @(storage,setting) Settings :: struct {value:i32}
-@(storage,copy=false) World_Id :: struct {index,generation:u32}
+@(storage,transient) World_Id :: struct {index,generation:u32}
 `
     p,ok:=contracts_project(t,folder,core_source,"package game\n")
     if !ok {return}
@@ -149,18 +149,39 @@ simulation_reset :: proc(s:^Simulation) {}
 @(storage,host,keep) Shared_State :: struct {}
 @(component,keep) Row :: struct {}
 @(storage,setting,keep) Kept_Setting :: struct {}
-@(storage,keep,reset="r") Both :: struct {}
-r :: proc(b:^Both) {}
+@(storage,keep) Both :: struct {}
+both_reset :: proc(b:^Both) {}
+@(storage,keep,persist) Repeated :: struct {}
+@(storage,keep,transient) Local_Run :: struct {}
+@(storage,transient,persist) Local_Profile :: struct {}
+@(storage,host,transient) Local_Host :: struct {}
+@(storage,setting,transient) Local_Setting :: struct {}
+@(storage,derived) Cache :: struct {}
+@(component,host) Shared_Row :: struct {}
+@(component,transient) Local_Row :: struct {}
+@(storage,persist) Progress :: struct {}
+progress_reset :: proc(p:^Progress) {}
+@(storage,transient) Scratch :: struct {}
+scratch_copy :: proc(a,b:^Scratch) -> bool {return true}
+@(storage,host) Session :: struct {}
+session_swap :: proc(a,b:^Session) {}
+@(storage,queue) Requests :: struct {}
+requests_save_prepare :: proc(r:^Requests,w:World_Ref) -> bool {return true}
 @(storage,persist,queue) Asked :: struct {}
 @(component,persist) Saved_Row :: struct {}
 `
     testing.expect(t,os.write_entire_file(project.path(p.engine_root,"core","data.odin",allocator=context.temp_allocator),wrong)==nil)
     output=world_generate(&p,context.temp_allocator)
-    found:[6]bool
-    for message in output.errors {
-        for name,i in ([6]string{"Shared_State says keep","Row says keep","Kept_Setting says keep","Both says keep","Asked says persist","Saved_Row says persist"}) {found[i]||=strings.contains(message,name)}
+    expected:=[?]string{
+        "Shared_State says keep","Row says keep","Kept_Setting says keep","both_reset cannot reset Both",
+        "Asked says persist","Saved_Row says persist","Repeated says persist","Local_Run says transient",
+        "Local_Profile says transient","Local_Host says transient","Local_Setting says transient",
+        "Cache says derived","Shared_Row says host","Local_Row says transient",
+        "progress_reset cannot reset Progress","scratch_copy needs a copied World storage",
+        "session_swap needs a copied World storage","requests_save_prepare needs a state storage",
     }
-    testing.expectf(t,found==[6]bool{true,true,true,true,true,true},"%v",output.errors)
+    for want in expected {testing.expectf(t,errors_have(output.errors,want),"missing %q in %v",want,output.errors)}
+    testing.expect_value(t,len(output.errors),len(expected))
 }
 
 // The profile of the player keeps plain data: a persist storage that holds a

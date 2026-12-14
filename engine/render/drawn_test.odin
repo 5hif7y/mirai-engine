@@ -155,7 +155,7 @@ a_deformer_can_supply_detailed_geometry_without_replacing_the_picked_mesh :: pro
     if !sync_fixture_init(t,f) {return}
     defer sync_fixture_destroy(f)
     poses:Posed_Meshes
-    defer posed_free(&poses)
+    defer posed_meshes_free(&poses)
     w,r:=&f.world,&f.renderer
     e:=core.create(&w.entities)
     core.add(&w.worlds,e,core.World_Transform{mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY})

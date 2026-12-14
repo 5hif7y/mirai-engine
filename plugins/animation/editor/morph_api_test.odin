@@ -60,7 +60,7 @@ morph_api_inspects_named_defaults_final_weights_and_sources_and_controls_instanc
     edits:history.Edits;defer history.edits_free(&edits)
     viewport:editor.Viewport;gui:editor.Editor_Ui
     f.session.info,f.session.edit_world,f.session.selection,f.session.edits,f.session.viewport,f.session.gui=&info,&document,&selection,&edits,&viewport,&gui
-    history.edits_reset(&edits,core.world_ref(&document,&info))
+    history.edits_rebase(&edits,core.world_ref(&document,&info))
     inspect:=Instance_Inspect_Params{parts={.Morphs},limit=256}
     set:=Morph_Set_Params{mode=.Override}
     authoring_test_register(f,t,"inspect",Instance_Inspect_Params,instance_inspect,&inspect)

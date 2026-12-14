@@ -82,7 +82,7 @@ prefab_fixture_init :: proc(t:^testing.T,f:^Prefab_Fixture,name:string) -> bool 
 
 @(private)
 prefab_fixture_destroy :: proc(f:^Prefab_Fixture) {
-    prefabs_free(&f.s)
+    prefabs_free(prefabs_of(&f.s))
     author.recipes_free(f.s.recipes)
     delete(f.s.engine_root)
     test_session_close(&f.edited)
@@ -255,13 +255,13 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     defer core.value_free(&inspector,type_info_of(Inspector))
     defer history.edits_free(&edits)
     defer document_previous_free(&document)
-    defer prefabs_free(s)
+    defer prefabs_free(prefabs_of(s))
     w:=edited_world(s)
     first:=entity_create(s,{name="First",transform={position={2,0,0},rotation=1,scale={1,1,1}}})
     second:=entity_create(s,{name="Second",transform={position={6,0,0},rotation=1,scale={1,1,1}}})
     core.world_settle(w)
     first_id,second_id:=api_entity_id(w,first),api_entity_id(w,second)
-    history.edits_reset(&edits,w)
+    history.edits_rebase(&edits,w)
     history.selection_set(&selection,{first,second})
     testing.expect(t,!prefab_test_off(s,"prefab_create"))
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/blocked",root),[]u8{1})==nil)
@@ -621,7 +621,7 @@ a_prefab_operation_is_one_step_of_the_rows_of_its_instance :: proc(t:^testing.T)
     w:=edited_world(s)
     other:=entity_create(s,{name="Other",named=true})
     crate,_,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
 
     // Creating: the entities stay, linked, and the registry holds the prefab until its step is written.
     id,created:=prefab_create(s,crate,"crate")
@@ -669,7 +669,7 @@ the_overrides_of_an_instance_are_derived_reverted_and_applied_and_the_flush_writ
     s:=&f.s
     w:=edited_world(s)
     crate,_,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     file:=scene_file(s,"crate.prefab")
@@ -729,7 +729,7 @@ unlinking_gives_back_what_a_prefab_placed_and_a_variant_applies_to_its_base :: p
     yard:=entity_create(s,{name="Yard",named=true})
     crate,_,lamp:=prefab_test_crate(f,yard)
     lamp_id:=api_entity_id(w,lamp)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     crate_id,_:=prefab_create(s,crate,"crate")
     yard_id,created:=prefab_create(s,yard,"yard")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -788,7 +788,7 @@ a_scene_opened_after_its_prefab_changed_follows_it_and_keeps_what_its_instances_
     s:=&f.s
     w:=edited_world(s)
     crate,_,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     placed,_:=prefab_instantiate(s,id,{})
@@ -838,7 +838,7 @@ a_refresh_after_a_placed_prefab_changed_leaves_nothing_stale :: proc(t:^testing.
     crate,_,lamp:=prefab_test_crate(f)
     shelf:=entity_create(s,{name="Shelf",named=true})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     crate_id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     on_shelf,placed:=prefab_instantiate(s,crate_id,{parent=shelf})
@@ -881,7 +881,7 @@ an_instance_whose_base_is_not_held_keeps_what_it_has_when_it_is_refreshed :: pro
     s:=&f.s
     w:=edited_world(s)
     crate,_,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     testing.expect(t,files_flush(s,true))
@@ -892,7 +892,7 @@ an_instance_whose_base_is_not_held_keeps_what_it_has_when_it_is_refreshed :: pro
 
     // The file is another, and this editor never held the one the instances were made with.
     if !lamp_file_set(t,f,scene_file(s,"crate.prefab"),api_entity_id(w,lamp),5,8) {return}
-    prefabs_state_free(&f.prefabs)
+    prefabs_free(&f.prefabs)
     _,known:=prefab_overrides_of(s,root)
     testing.expect(t,!known,"nothing says what the instance set")
     report,refreshed:=prefab_refresh(s,{})
@@ -915,7 +915,7 @@ a_copy_of_an_instance_is_another_and_a_member_keeps_its_place :: proc(t:^testing
     s:=&f.s
     w:=edited_world(s)
     crate,lid,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
 
@@ -987,7 +987,7 @@ prefab_instances_add_entities_and_turn_members_off_through_updates_apply_and_rev
     b:=entity_create(s,{name="B",named=true,parent=root})
     c:=entity_create(s,{name="C",named=true,parent=a})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id,a_id,b_id,c_id:=api_entity_id(w,root),api_entity_id(w,a),api_entity_id(w,b),api_entity_id(w,c)
     id,created:=prefab_create(s,root,"places")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -1102,7 +1102,7 @@ prefab_overrides_follow_an_undo_another_author_leaves_taken_back :: proc(t:^test
     root:=entity_create(s,{name="Root",named=true})
     a:=entity_create(s,{name="A",named=true,parent=root})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     a_id:=api_entity_id(w,a)
     _,created:=prefab_create(s,root,"taken-back")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -1132,7 +1132,7 @@ prefab_variants_follow_their_base_and_apply_to_it :: proc(t:^testing.T) {
     root:=entity_create(s,{name="Crate",named=true})
     lid:=entity_create(s,{name="Lid",named=true,parent=root})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id,lid_id:=api_entity_id(w,root),api_entity_id(w,lid)
     crate,created:=prefab_create(s,root,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -1287,7 +1287,7 @@ prefab_apply_writes_fields_the_file_of_the_prefab_did_not_have :: proc(t:^testin
     asset.scene_destroy(&old)
     if !testing.expect_value(t,saved,asset.Error.None) {return}
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,problem:=asset_resolve(s,"lamp",".prefab")
     if !testing.expect_value(t,problem,"") {return}
     placed,placed_error:=prefab_instantiate(s,id,{})
@@ -1319,7 +1319,7 @@ prefab_collab_join :: proc(t:^testing.T,f:^Prefab_Fixture,role:Collab_Role,store
     f.s.store=opened
     w:=edited_world(&f.s)
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     st:=new(Collab_State)
     st.role,st.phase,st.self=role,.Joined,role==.Host?0:1
     st.peers[role==.Host?1:0].used=true
@@ -1423,7 +1423,7 @@ an_asset_is_named_by_its_path_with_or_without_its_extension_or_by_its_id :: proc
     w:=edited_world(s)
     root:=entity_create(s,{name="Crate",named=true})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     crate,created:=prefab_create(s,root,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     _=asset.registry_scan(&f.assets.registry)
@@ -1459,7 +1459,7 @@ the_editor_tells_a_prefab_from_a_scene_by_its_kind :: proc(t:^testing.T) {
     w:=edited_world(s)
     crate,_,_:=prefab_test_crate(f)
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     registry:=&f.assets.registry
@@ -1516,7 +1516,7 @@ prefab_apply_from_an_outer_instance_writes_what_it_changed_of_an_inner_one_into_
     crate,_,lamp:=prefab_test_crate(f)
     shelf:=entity_create(s,{name="Shelf",named=true})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     crate_id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     _,placed:=prefab_instantiate(s,crate_id,{parent=shelf})
@@ -1585,7 +1585,7 @@ prefab_apply_writes_into_a_file_whose_components_have_another_layout :: proc(t:^
     asset.scene_destroy(&old)
     if !testing.expect_value(t,saved,asset.Error.None) {return}
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,problem:=asset_resolve(s,"lamp",".prefab")
     if !testing.expect_value(t,problem,"") {return}
     placed,placed_error:=prefab_instantiate(s,id,{})

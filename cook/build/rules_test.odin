@@ -26,7 +26,7 @@ each_rule_of_the_generator_names_the_declaration_that_breaks_it :: proc(t:^testi
 @(storage,far) Distant :: struct {}
 @(storage,setting="cloud") Cloudy :: struct {}
 @(component,setting) Row_Setting :: struct {}
-@(component,copy_kept="row_copy") Kept_Row :: struct {}
+@(component,storage) Both_Kinds :: struct {}
 @(storage,host,by_world) Session :: struct {}
 @(component) Twice :: struct {}
 @(component) Twice :: struct {}
@@ -91,7 +91,7 @@ import "mirai:ui"
         "Distant says far",
         `Cloudy has setting="cloud", which is not a kind of setting`,
         "Row_Setting is a setting: mark it",
-        "Kept_Row says copy_kept",
+        "Both_Kinds must be either a component or a storage",
         "Session is by_world, and the world has no core.World_Id",
         "Twice is declared twice",
         "Locker locks Plain_Row, which is not @(component,shared)",
@@ -144,7 +144,7 @@ a_step_of_the_game_that_reads_the_input_of_the_tick_outside_fixed_is_refused :: 
     files:=[][2]string{
         {project.path(engine,"core","data.odin",allocator=context.temp_allocator),`package core
 @(storage,keep) Input :: struct {keys:u32}
-@(storage,copy=false) Frame_Input :: struct {using input:Input}
+@(storage,transient) Frame_Input :: struct {using input:Input}
 Ref :: struct($T:typeid) {value:^T}
 `},
         {project.path(engine,"engine","input","input.odin",allocator=context.temp_allocator),`package input

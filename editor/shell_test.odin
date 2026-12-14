@@ -68,7 +68,7 @@ the_editor_shell_keeps_the_compact_create_and_details_panels :: proc(t:^testing.
     defer delete(selection.entities)
     defer core.value_free(&inspector,type_info_of(Inspector))
     defer core.value_free(&content,type_info_of(Content))
-    history.edits_reset(&edits,edited_world(&session))
+    history.edits_rebase(&edits,edited_world(&session))
     defer history.edits_free(&edits)
     commands:Api
     if !test_commands_open(t,&session,&commands) {return}
@@ -337,7 +337,7 @@ the_editor_reuses_a_settled_frame_until_input_data_or_a_deadline_changes_it :: p
     app.ui_input=host.ui_input_from_platform(frame)
     g:Editor_Ui
     if !gui_init(&g,&app) {testing.expect(t,false);return}
-    defer gui_destroy(&g)
+    defer editor_ui_free(&g)
     g.layout.library_tab=.Editor
     v:Viewport
     viewport_init(&v)
@@ -360,7 +360,7 @@ the_editor_reuses_a_settled_frame_until_input_data_or_a_deadline_changes_it :: p
         gui=&g,viewport=&v,selection=&selection,inspector=&inspector,edits=&edits,
         document=&document,build=&build,ai=ai,finder=&finder,graphics=&graphics,
         materials=&materials,content=&content}
-    history.edits_reset(&edits,edited_world(&s))
+    history.edits_rebase(&edits,edited_world(&s))
     defer history.edits_free(&edits)
     commands:Api
     if !test_commands_open(t,&s,&commands) {return}
@@ -399,7 +399,7 @@ the_editor_reuses_a_settled_frame_until_input_data_or_a_deadline_changes_it :: p
         case "gamepad": frame.gamepads[1].connected=true
         case "document": document.path_length=copy(document.path[:],"Another.scene")
         case "selection": history.selection_set(&selection,{entity})
-        case "history": history.edits_reset(&edits,edited_world(&s))
+        case "history": history.edits_rebase(&edits,edited_world(&s))
         case "world": core.edit(&world.names,entity)^=core.name_make("Renamed")
         case "orbit": v.orbit.yaw+=0.1
         case "modal": g.modal=.Shortcuts

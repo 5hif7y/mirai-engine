@@ -28,7 +28,7 @@ import "mirai:std/base"
 // in jobs, those of loaded sections first, and shows once it is read: a
 // loaded section stays as it is until its far mesh is there to take its
 // place (scene.section_stay), and no frame reads it.
-@(storage,host,free="streaming_far_free")
+@(storage,host)
 Streaming_Far :: struct {
     scenes:[dynamic]Far_Mesh,
     index:map[base.Asset_Id]i32,  // by scene: its place in scenes
@@ -58,7 +58,7 @@ Far_Mesh :: struct {
 // What streaming_far keeps of the sections of a World: each reference among
 // those of its scene, with its proxy. It is not copied with the World: a copy
 // (Play, rollback) finds its proxies in its tables.
-@(storage,host,by_world,free="streaming_far_shown_free")
+@(storage,host,by_world)
 Streaming_Far_Shown :: struct {
     sections:core.Entity_Map(Far_Section), // by reference
     owners:core.Entity_Map(core.Entity),   // by proxy: its reference

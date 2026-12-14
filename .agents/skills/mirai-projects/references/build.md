@@ -6,7 +6,9 @@ assets, and assembles shipped games. See [engine binaries](projects.md#engine-bi
 
 ## Targets
 
-`world_write_files(&p)` writes changed generated packages to `.mirai/gen/`.
+`world_write_files(&p)` writes changed generated packages to `.mirai/gen/`. Game, editor and
+test worlds share [storage hook discovery](../../mirai-core/references/generator.md#storage-hooks).
+The declaring package supplies the procedures by name.
 
 - **`Editor`:** Exports `mirai_project_info` over `gen/editor_world` as `-build-mode:dll`
   (`.mirai/editor<ext>`), linking engine `decl/` and

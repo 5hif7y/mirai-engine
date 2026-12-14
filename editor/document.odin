@@ -183,7 +183,7 @@ scene_new :: proc(s:^Session,prefab:=false) {
         entity_make(s,w,{recipe="sun",name="Sun",named=true})
     }
     core.world_settle(w)
-    document_reset(s)
+    document_session_reset(s)
     s.document.prefab=prefab
     document_opened(s)
 }
@@ -308,7 +308,7 @@ document_file_give :: proc(s:^Session,path:string) -> Document_Error {
 }
 
 // Forgets the file: a document without one.
-document_reset :: proc(s:^Session) {
+document_session_reset :: proc(s:^Session) {
     d:=s.document
     document_previous_free(d)
     d.id={}
@@ -504,7 +504,7 @@ stored_log :: proc(s:^Session,stored:[]scene.Stored) {
 document_opened :: proc(s:^Session) {
     panel_forget(s.panels,world=s.edit_world)
     w:=edited_world(s)
-    history.edits_reset(s.edits,w)
+    history.edits_rebase(s.edits,w)
     prefabs_opened(s)
     s.document.written=history.edits_scene_state(s.edits)
     s.document.stale=false
@@ -512,7 +512,7 @@ document_opened :: proc(s:^Session) {
     if views:=core.world_storage_of(w,scene.Section_Views);views!=nil {clear(&views.items)}
     if u:=core.world_storage_of(w,scene.Unresolved_References);u!=nil {s.edits.resolved=u.written}
     history.selection_clear(s.selection)
-    outliner_reset(s.outliner)
+    outliner_clear(s.outliner)
     s.viewport.exposure={}
     if s.viewport.exposure_source==.Camera {s.viewport.exposure_source=.Scene}
     s.view_cut=true

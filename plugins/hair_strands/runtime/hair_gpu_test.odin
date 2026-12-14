@@ -99,7 +99,7 @@ gpu_dense_hair_tracks_skinned_scalp_and_wind_view_independently :: proc(t: ^test
 	state: Hair_Strands_Gpu
 	poses: erender.Posed_Meshes
 	id := core.World_Id{index = 1}
-	defer erender.posed_free(&poses)
+	defer erender.posed_meshes_free(&poses)
 	defer hair_strands_release(&state, renderer, &assets, id)
 
 	scalp_id, scalp_ok := build_scalp_patch_mesh(&assets)
@@ -315,7 +315,7 @@ gpu_hair_strands_collide_with_bone_capsule :: proc(t: ^testing.T) {
 	state: Hair_Strands_Gpu
 	poses: erender.Posed_Meshes
 	id := core.World_Id{index = 1}
-	defer erender.posed_free(&poses)
+	defer erender.posed_meshes_free(&poses)
 	defer hair_strands_release(&state, renderer, &assets, id)
 
 	scalp_id, scalp_ok := build_scalp_patch_mesh(&assets)
@@ -457,7 +457,7 @@ gpu_hair_respects_scalp_pose_gating_and_resets_on_wake :: proc(t: ^testing.T) {
 	state: Hair_Strands_Gpu
 	poses: erender.Posed_Meshes
 	id := core.World_Id{index = 1}
-	defer erender.posed_free(&poses)
+	defer erender.posed_meshes_free(&poses)
 	defer hair_strands_release(&state, renderer, &assets, id)
 
 	scalp_id, scalp_ok := build_scalp_patch_mesh(&assets)

@@ -102,7 +102,7 @@ history_test_open :: proc(t:^testing.T,f:^History_Test,name:string) -> bool {
     s:=&f.authoring.session
     s.info,s.edit_world,s.editor_world=&f.info,f.data,&f.tools
     s.edits,s.selection,s.viewport,s.gui,s.document,s.build,s.play_history=&f.edits,&f.selection,&f.viewport,&f.gui,&f.document,&f.build,&f.settings
-    history.edits_reset(&f.edits,editor.edited_world(s))
+    history.edits_rebase(&f.edits,editor.edited_world(s))
     opened,problem:=editor.api_open(s,0,true,listen=false)
     if !testing.expectf(t,opened==.None,"%v: %s",opened,problem) {return false}
     editor.api_state(s).poll_temp=context.temp_allocator

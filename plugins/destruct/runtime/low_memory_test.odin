@@ -42,7 +42,7 @@ the_scratch_of_the_cache_without_memory_is_refused_and_holds_nothing :: proc(t:^
             testing.expectf(t,!cache.ready && cache.infos==nil && cache.marks==nil && cache.body_of==nil && cache.firsts==nil && cache.visual_of==nil,"%v with %d requests served keeps scratch",capacity,served)
         }
         testing.expectf(t,made && refused && cache.ready && len(cache.infos)==capacity[0] && len(cache.marks)==capacity[1],"%v: refused without memory, and made with it",capacity)
-        cache_free(&cache)
+        destruct_cache_free(&cache)
     }
 }
 
@@ -57,7 +57,7 @@ the_geometry_of_a_piece_without_memory_is_not_noted :: proc(t:^testing.T) {
     limited:=runtime.Allocator{memory_limit_proc,&limit}
     cache:Destruct_Cache
     if !testing.expect(t,cache_make(&cache,{pieces=4,bodies=4})) {return}
-    defer cache_free(&cache)
+    defer destruct_cache_free(&cache)
     entry:Entry
     entry.slots=2
     defer {

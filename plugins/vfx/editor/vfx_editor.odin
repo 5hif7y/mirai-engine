@@ -19,7 +19,7 @@ import "plugins:vfx/runtime/effect"
 PARTICLES_COLOR :: ui.Color{240,160,210,255}
 EFFECT_COLOR :: ui.Color{1,202,252,255}
 
-@(storage,free="vfx_editor_free")
+@(storage)
 Vfx_Editor :: struct {
     ready:bool,
     document:Effect_Document,

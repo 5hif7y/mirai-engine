@@ -77,13 +77,13 @@ tracks_test_open :: proc(f:^Tracks_Fixture,t:^testing.T,name:string) -> bool {
     animation:=anim.ANIMATION_DEFAULT;animation.playing=false
     core.add(&w.animations,f.door,animation)
     core.settle(&f.info,w,nil)
-    history.edits_reset(&f.edits,core.world_ref(w,&f.info))
+    history.edits_rebase(&f.edits,core.world_ref(w,&f.info))
     if result:=tracks_test_call(f,"animation.clip.create",`{"path":"door.anim","name":"open"}`);!testing.expectf(t,result.code==0,"%v",result) {return false}
     id:=authoring_test_id(&f.authoring,"door.anim")
     f.clip=authoring_test_id_text(id)
     core.edit(&w.animations,f.door).asset=id
     core.settle(&f.info,w,nil)
-    history.edits_reset(&f.edits,core.world_ref(w,&f.info))
+    history.edits_rebase(&f.edits,core.world_ref(w,&f.info))
     for track in ([?]string{`"target":"Panel","property":"Position"`,`"target":"Panel","property":"Rotation","keys":[{"time":0,"value":[0,0,0,1]}]`,`"target":"Shot","property":"Position"`,`"target":"@field/Animation.weight","property":"Float"`}) {
         keys:=`,"keys":[{"time":0,"value":[0,0,0,0]}]` if !strings.contains(track,"keys") else ""
         if !testing.expect_value(t,tracks_test_call(f,"animation.track.set",fmt.tprintf(`{{"asset":"%s","clip":"open",%s%s}}`,f.clip,track,keys)).code,0) {return false}

@@ -87,7 +87,7 @@ Micro_Gen :: struct {
     c:[4]f32, // metres across the cell
 }
 
-@(storage,host,by_world,free="foliage_micro_free")
+@(storage,host,by_world)
 Foliage_Micro :: struct {
     app:^host.App,
     world:core.World_Id,

@@ -59,7 +59,7 @@ Pcg_Shape_Part :: struct {
 
 // What the bridge saw of the graphs last, kept by world and never copied with
 // it: a world copied or replaced compares its children again.
-@(storage,host,by_world,free="pcg_shapes_cache_free")
+@(storage,host,by_world)
 Pcg_Shapes_Cache :: struct {
     outputs:[dynamic]Output_Seen,
     seen:[3]core.Seen, // the tables of Pcg_Shapes_Output, Pcg_Shape_Part and Pcg_Graph

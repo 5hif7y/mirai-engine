@@ -76,7 +76,7 @@ t3_show :: proc(m:^editor.Ai,value:json.Value) -> bool {
     return true
 }
 
-@(storage,free="t3_free")
+@(storage)
 Transport :: struct {
     allocator:runtime.Allocator,
     process:subprocess.Process,
@@ -85,7 +85,7 @@ Transport :: struct {
     used,sent:int,
 }
 
-t3_free :: proc(x:^Transport) {
+transport_free :: proc(x:^Transport) {
     subprocess.release(&x.process)
     if x.output!=nil {delete(x.output,x.allocator)}
     x^={}
@@ -111,7 +111,7 @@ t3_begin :: proc(s:^editor.Session,x:^Transport,op:editor.External_Operation) {
     if op!=.Send {subprocess.stdin_close(&x.process)}
     if x.output==nil {
         output,failure:=make([]u8,2<<20,s.app.allocator)
-        if failure!=nil {t3_free(x);c.operation=.Idle;c.error="Not enough memory";return}
+        if failure!=nil {transport_free(x);c.operation=.Idle;c.error="Not enough memory";return}
         x.output=output
     }
 }

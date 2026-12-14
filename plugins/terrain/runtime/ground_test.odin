@@ -239,8 +239,8 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     // The first call after a restore rebinds the views. The same gaps in
     // collision must not announce a second unload to physics.
     previous:Terrain_Ground
-    defer ground_free(&previous)
-    if !testing.expect(t,ground_copy(&previous,&w.terrain_ground)) {return}
+    defer terrain_ground_free(&previous)
+    if !testing.expect(t,terrain_ground_copy(&previous,&w.terrain_ground)) {return}
     previous,w.terrain_ground=w.terrain_ground,previous
     w.data.epoch+=1
     q=ground_step(&w,&resident)

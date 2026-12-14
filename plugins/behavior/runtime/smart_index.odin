@@ -8,7 +8,7 @@ Smart_Entry :: struct {
     offer:u8,
 }
 
-@(storage,host,by_world,free="smart_index_free")
+@(storage,host,by_world)
 Smart_Index :: struct {
     entries:[dynamic]Smart_Entry,
     offsets:[257]int,

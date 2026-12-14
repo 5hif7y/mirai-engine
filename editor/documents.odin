@@ -53,7 +53,7 @@ document_tab_free :: proc(s:^Session,tab:^Document_Tab) {
     host.app_world_free(s.app,tab.world)
     document_previous_free(&tab.document)
     history.edits_free(&tab.edits)
-    prefabs_state_free(&tab.prefabs)
+    prefabs_free(&tab.prefabs)
     core.value_free(&tab.selection,type_info_of(history.Selection))
     viewport_free(&tab.viewport)
     core.value_free(&tab.inspector,type_info_of(Inspector))

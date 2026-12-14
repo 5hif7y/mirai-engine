@@ -23,7 +23,7 @@ tool_previews_confirm_once_or_restore_the_document_and_selection :: proc(t:^test
     app:host.App
     s:=Session{info=test_world_info(&world),edit_world=&world,edits=&edits,selection=&selection,viewport=&viewport,gui=&gui,app=&app}
     w:=edited_world(&s)
-    history.edits_reset(&edits,w)
+    history.edits_rebase(&edits,w)
     defer history.edits_free(&edits)
     defer delete(selection.entities)
     commands:Api
@@ -126,7 +126,7 @@ tool_lent_to_the_gizmo_stays_on :: proc(t:^testing.T) {
     gui:Editor_Ui
     app:host.App
     s:=Session{info=test_world_info(&world),edit_world=&world,edits=&edits,selection=&selection,viewport=&viewport,gui=&gui,app=&app}
-    history.edits_reset(&edits,edited_world(&s))
+    history.edits_rebase(&edits,edited_world(&s))
     defer history.edits_free(&edits)
     defer delete(selection.entities)
     commands:Api

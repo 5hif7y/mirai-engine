@@ -47,7 +47,7 @@ Section_View :: struct {
     state:Section_State,
 }
 
-@(storage,copy=false)
+@(storage,transient)
 Section_Views :: struct {items:[dynamic]Section_View}
 
 // What the section of reference e is to be in this world: what a view of the
@@ -76,7 +76,7 @@ Section_Load :: struct {
 // The sections a World loads apart, which go when it is freed. A scene that
 // replaces the world (Scene_Root.changes) takes those begun before: their
 // entities are of the world that was.
-@(storage,host,by_world,free="section_loads_free")
+@(storage,host,by_world)
 Section_Loads :: struct {
     items:[SECTION_LOADS]Section_Load,
     far:[SECTION_FAR_LOADS]Section_Load, // of the far forms of sections that are not loaded (far_load_begin)

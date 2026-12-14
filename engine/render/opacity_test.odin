@@ -22,7 +22,7 @@ a_fade_is_given_to_its_instance_alone_without_a_row_or_an_allocation :: proc(t:^
     w:Render_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    sync:Render_Sync;defer sync_free(&sync)
+    sync:Render_Sync;defer render_sync_free(&sync)
     w.view.position,w.view.rotation,w.view.size={0,0,5},1,{160,120}
     entities:=[2]core.Entity{core.create(&w.entities),core.create(&w.entities)}
     for e,i in entities {

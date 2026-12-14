@@ -29,7 +29,7 @@ TRACKS_SECONDS :: 2 // the least the ruler shows; past a longer clip it shows a 
 TRACKS_LANES :: 6   // tracks the strip shows at once
 TRACKS_FIELDS :: 64 // values of the selected entity the list of a new track offers
 
-@(storage,free="tracks_free")
+@(storage)
 Tracks :: struct {
     entity:core.Entity, // whose Animation plays the clip shown
     selected:core.Entity, // the first of the selection when the tool last followed it

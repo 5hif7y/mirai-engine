@@ -25,13 +25,9 @@ package).
 | Target | Attributes & semantics |
 |---|---|
 | Component | `@(component)` -> `core.Table(T)` per world. Options: `shared` (multi-writer), `locks="Type ..."` (owns `shared` rows), `replicated` / `="owner"` / `="others"` / `="object"` ([multiplayer](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `single` (at most 1 enabled row at index 0 by turn order; section/prefab/joined rows arrive disabled; `@(storage,scene)` rejected), `far` (stays enabled on section unload: `Terrain`, `Foliage`, [unloaded](../../mirai-gameplay/references/libraries.md#scene-references)), `derived` (runtime-only; skipped by save/Duplicate/undo/doc), `description="..."`. Field line comments populate `Table_Info.fields`. |
-| Storage | `@(storage)` -> single value per world (one writing library unless `shared`/`queue`). Options: `queue` (many push, owner takes), `shared`, `host` (in `Shared`, never copied), `by_world` (with `host`: `core.By_World(S)`, `nil` outside app, by-value is error), `presentation` (with `host,by_world`: GPU readback, forbidden in `fixed`, [readbacks](../../mirai-rendering/references/views.md#extension-stages)), `setting` / `setting="machine"` (`core.Setting_Kind`, `Generated.machine_settings`, forbidden on components/editor, [settings](../../mirai-projects/references/projects.md#project-settings)), `keep` (survives `world_clear`, unsaved), `persist` (`keep` + profile-saved plain data; rejects `Entity`/dynarray/slice/map/ptr/union/string, [profile](../../mirai-gameplay/references/libraries.md#save)), `save_prepare="f"` (`proc(^S, core.World_Ref) -> bool`, materializes before save; false aborts), `reset="p"`, `copy="p"`, `copy_kept="p"` (delta history copy), `copy=false`, `swap="p"`, `diff="p"` (`(a,b:^S,buf:[]byte)->string`), `free="p"`. |
+| Storage | `@(storage)` holds one value. Options include `shared` (multiple writers), `queue` (many push, owner takes), [lifetimes and hooks](#storage-hooks), and [settings](../../mirai-projects/references/projects.md#project-settings). |
 | Step | `@(step="phases")` (`input`, `fixed`, `frame`, `late`, `ui`, `render`, `release`; `release` game-only; `ui` engine/editor-only). Options: `loops="game editor"`, `stage="..."` (default `intent`), `after="..."`, `before="..."`, `require="A B"` (early-return if any table empty), `server` (skipped on `Client` incl. resimulation; never on queue consumers). |
-| Other | `@(net_message)` (`from="client"\|"owner"`, `reliable`, [messages](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `@(draw="name")` and `@(ui="name")` (`proc(^ui.Context, ui.Draw_Node)`, `World_Info.draws`, [gui](../../mirai-gameplay/references/libraries.md#gui)), `@(params)`, `@(names)`/`@(name_bits)`/`@(name)`/`@(name_requires)`/`@(actions)` ([named ids](core.md#named-ids)), `@(mind="name")`/`@(act="V ...")`, `@(record="...")` (`records_gen.odin` only, plain data, [game data](core.md#game-data)). |
-
-- **Storage clear classes (`core.world_clear`):** derived (default, incl. `queue`/`Events`)
-  reset via `reset` or `free` + default; `keep`, `persist`, `setting` and `copy=false` stay
-  untouched.
+| Other | `@(net_message)` (`from="client"\|"owner"`, `reliable`, [messages](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `@(draw="name")` and `@(ui="name")` (`proc(^ui.Context, ui.Draw_Node)`, `World_Info.draws`, [gui](../../mirai-gameplay/references/libraries.md#gui)), `@(params)`, `@(names)`/`@(name_bits)`/`@(name)`/`@(name_requires)`/`@(actions)` ([named ids](core.md#named-ids)), `@(record="...")` (`records_gen.odin` only, plain data, [game data](core.md#game-data)). |
 
 ```odin
 @(component, replicated, description = "Health points.")
@@ -59,6 +55,47 @@ Generic creation and storage init/clear use package-level `NAME_DEFAULT` or `nam
   a type with a default MUST name every field that default sets nonzero, or generation fails.
   Start from the default (`v := phys.WALK_DEFAULT`) and override; use a variable (`none: T`) for
   intentional zeros. Comparisons/field reads are exempt.
+
+### Storage hooks
+
+A plain world storage follows its entities on copy and swap. Clearing the world resets it.
+Choose at most one of `keep`, `persist` and `transient`. Each requires a runtime world storage
+without `host` or `setting`.
+
+| Storage | Copy and swap | Clear | Owner |
+|---|---|---|---|
+| Default | Yes | Reset | World |
+| `keep` | Yes | Keep | Run |
+| `persist` | Yes | Keep | Run and [player profile](../../mirai-gameplay/references/libraries.md#save) |
+| `transient` | No | Keep | Original world, including frame data and identity |
+| `host` | No | Keep | Application, optionally one value per world with `by_world` |
+| `setting` or `setting="machine"` | Yes unless `host` | Keep | Project or machine |
+| Editor package | No | Keep | Editor |
+
+A profile holds plain data. It excludes queues, events, entity handles, dynamic arrays,
+slices, maps, pointers, unions and strings. A `host,by_world` value lives in
+`core.By_World(S)` and can be nil outside an application. Receive it by pointer or reference.
+Settings cannot use `by_world`. Only a component can be `derived` or `replicated`.
+The `transient` field tag controls serialization independently of storage lifetime.
+
+The generator discovers public procedures beside the storage, including in another file of
+its package. Use the type's snake case, independent of any package prefix on the world field.
+For `Nav_Cache` the optional hooks are as follows.
+
+| Name | Signature | Purpose |
+|---|---|---|
+| `nav_cache_copy` | `proc(dst,src:^Nav_Cache) -> bool` | Copy into a world. Return false on allocation failure. |
+| `nav_cache_copy_kept` | `proc(dst,src:^Nav_Cache) -> bool` | Copy into rollback history. Otherwise history uses the ordinary copy. |
+| `nav_cache_swap` | `proc(a,b:^Nav_Cache)` | Exchange state without allocation. |
+| `nav_cache_diff` | `proc(a,b:^Nav_Cache,buf:[]byte) -> string` | Explain a difference in the buffer or return an empty string. |
+| `nav_cache_free` | `proc(value:^Nav_Cache)` | Release owned resources. |
+| `nav_cache_reset` | `proc(value:^Nav_Cache)` | Reset a plain storage while reusing capacity. |
+| `nav_cache_save_prepare` | `proc(value:^Nav_Cache,world:core.World_Ref) -> bool` | Materialize saved components. False aborts the save. |
+
+Only `_free` applies to application, editor and transient storages. Only resettable storages
+can provide `_reset`. Queues and settings cannot provide `_save_prepare`. Without hooks,
+`core.value_copy` and `core.value_free` handle dynamic arrays and slices, swap exchanges bytes,
+and clear frees, zeros and restores the default.
 
 ## Where the data goes
 
@@ -113,16 +150,6 @@ Placer :: struct {
 - Generic `struct($E:typeid)` binds an `@(actions)` enum (`inp.Input_Of(Walk_Action)`), setting
   its `@(names,actions)` field to `E`'s base offset.
 
-### Minds
-
-A `behavior` mind pairs an action enum, `@(mind="name")` (`first param: ^ai.Think(Enum)`), and
-one `@(act="Value ...")` per value (`first param: ^ai.Act(Enum) -> ai.Status`):
-
-- Emits one `fixed` `server` `intent` step receiving `Mind_World` + union of remaining params,
-  running `behavior.minds_tick` with context in `ai.Mind_Context.user`.
-- Rejects missing/duplicate act values, orphan acts, wrong signatures, cross-package enums,
-  duplicate names, app parts/`@(step)`/`@(private)` on mind procs, or missing `behavior` plugin.
-
 ## Rules the generator checks
 
 `mirai generate` lists every error with file, line and fix:
@@ -130,13 +157,13 @@ one `@(act="Value ...")` per value (`first param: ^ai.Act(Enum) -> ai.Status`):
 - Unknown param type, wrong app-part form (e.g. `host.Assets` by value), defaulted param, or
   non-void step return.
 - Multi-library write to non-`shared`, non-`queue` table/storage in same loop (use a `queue`).
-- `queue` on non-storage or storage with `core.Events`; unknown `events` option; `keep`/`reset`
-  on non-`World` storage, `setting`, `copy=false`, or both together.
+- `queue` on non-storage or storage with `core.Events`, unknown `events` option, conflicting
+  storage lifetimes, and an invalid [hook signature](#storage-hooks).
 - `order=` (removed—use `stage` + `after`/`before`), unknown stage/phase/loop, missing `after`/
   `before` target, cross-stage `after` to later stage, dependency cycles, duplicate step/type
   name.
 - `server` without `core.Network`; editor step in `game` loop; `game`/`fixed` step reading
-  editor data; `fixed` step receiving `presentation`; `ui` step in game/plugin runtime;
+  editor data, `ui` step in game/plugin runtime,
   `release` outside `game`.
 - `locks` on non-`shared` component; invalid `@(params)` (empty, pointer param, editor bundle in
   library, duplicate write binding, bad generic); omitted nonzero default field in literal;
@@ -205,7 +232,7 @@ Every phase runs 7 fixed stages (`begin`, `input`, `intent` default, `apply`, `s
 
 ## Changing the generator
 
-- Add new attributes to `CUSTOM_ATTRIBUTES`, `type_read`, `type_procs_write`/`table_row`/
+- Add new attributes to `CUSTOM_ATTRIBUTES`, `type_read`, `table_row`/
   `storage_row` (shared by game and test worlds), and [attributes](#attributes); update all
   consumers together.
 - Generator is syntax-only (compiler computes sizes/aligns). `info` pointers come from

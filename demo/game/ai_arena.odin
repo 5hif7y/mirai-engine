@@ -155,6 +155,7 @@ arena_user :: proc(w:Arena,e:core.Entity) -> behavior.Smart_User {
     return user
 }
 
+// Each params struct starts with Mind_World. The callbacks get its address through user.
 // ---------------------------------------------------------------- zombies
 
 // Wanders until it sees or hears something, chases it, and bites while it is
@@ -162,14 +163,33 @@ arena_user :: proc(w:Arena,e:core.Entity) -> behavior.Smart_User {
 // it until a place frees. Drones and listeners are zombies too.
 Zombie_Act :: enum u8 {Wander,Chase,Circle,Bite}
 
-@(mind="zombie",stale="Nav_Far Nav_Path Smart_State World_Transform")
-zombie_think :: proc(t:^ai.Think(Zombie_Act),w:Arena) {
+@(params)
+Zombie_World :: struct {
+    world:behavior.Mind_World,
+    arena:Arena,
+    flights:^core.Table(locomotion.Fly,.Read),
+    state:^Arena_State,
+    requests:^anim.Animation_Requests,
+}
+
+@(step="fixed",server,stale="Nav_Far Nav_Path Smart_State World_Transform")
+zombie_think :: proc(params:Zombie_World) {
+    w:=params
+    acts:=[Zombie_Act]proc(a:^ai.Act(Zombie_Act)) -> ai.Status{
+        .Wander=zombie_wander,.Chase=zombie_chase,.Circle=zombie_chase,
+        .Bite=zombie_bite,
+    }
+    behavior.minds_tick(&w.world,"zombie",&acts,zombie_propose)
+}
+
+zombie_propose :: proc(t:^ai.Think(Zombie_Act)) {
+    p:=(^Zombie_World)(t.user)
     e:=behavior.agent(t)
-    subject,_,confidence:=arena_seen(w,e)
+    subject,_,confidence:=arena_seen(p.arena,e)
     ai.propose(t,.Wander,0.1)
     if confidence<=0.2 || subject==core.NONE {return}
     ai.propose(t,.Chase,0.5)
-    distance:=linalg.length(arena_position(w,subject)-arena_position(w,e))
+    distance:=linalg.length(arena_position(p.arena,subject)-arena_position(p.arena,e))
     if distance>4 {return}
     // With a place to bite free it keeps chasing until it is near enough: circling keeps it out of reach.
     if !ai.reserve_free(t,subject,ZOMBIE_BITERS) {
@@ -180,16 +200,16 @@ zombie_think :: proc(t:^ai.Think(Zombie_Act),w:Arena) {
 }
 
 // Walks somewhere near for a second or so, then stands a second and a half.
-@(act="Wander")
-zombie_wander :: proc(a:^ai.Act(Zombie_Act),w:Arena,flights:^core.Table(locomotion.Fly,.Read),state:^Arena_State) -> ai.Status {
+zombie_wander :: proc(a:^ai.Act(Zombie_Act)) -> ai.Status {
+    p:=(^Zombie_World)(a.user)
     if ai.stage(a)==0 {
         if a.phase==.Enter {
             e:=behavior.agent(a)
-            angle:=mm.random_range(&state.rng,0,2*math.PI)
+            angle:=mm.random_range(&p.state.rng,0,2*math.PI)
             s,c:=mm.sincos_det(angle)
-            to:=arena_position(w,e)+mm.Vec3{c,0,s}*mm.random_range(&state.rng,3,8)
+            to:=arena_position(p.arena,e)+mm.Vec3{c,0,s}*mm.random_range(&p.state.rng,3,8)
             // A drone wanders up and down too; its goal is where its middle goes.
-            if core.has(flights,e) {to.y+=mm.random_range(&state.rng,-1.5,3)}
+            if core.has(p.flights,e) {to.y+=mm.random_range(&p.state.rng,-1.5,3)}
             return behavior.move_act(a,to)
         }
         status:=behavior.move_act(a,{})
@@ -201,23 +221,23 @@ zombie_wander :: proc(a:^ai.Act(Zombie_Act),w:Arena,flights:^core.Table(locomoti
 }
 
 // Follows what it remembers best: near to chase it, farther to circle it.
-@(act="Chase Circle")
-zombie_chase :: proc(a:^ai.Act(Zombie_Act),w:Arena) -> ai.Status {
-    subject,_,_:=arena_seen(w,behavior.agent(a))
+zombie_chase :: proc(a:^ai.Act(Zombie_Act)) -> ai.Status {
+    p:=(^Zombie_World)(a.user)
+    subject,_,_:=arena_seen(p.arena,behavior.agent(a))
     return behavior.chase_act(a,subject,1.2 if a.action==.Chase else 3.5)
 }
 
 // Bites now and again 0.8 s later, holding one of the places to bite its target.
-@(act="Bite")
-zombie_bite :: proc(a:^ai.Act(Zombie_Act),w:Arena,state:^Arena_State,requests:^anim.Animation_Requests) -> ai.Status {
+zombie_bite :: proc(a:^ai.Act(Zombie_Act)) -> ai.Status {
+    p:=(^Zombie_World)(a.user)
     e:=behavior.agent(a)
-    if a.phase==.Exit {anim.look(requests,e,anim.spatial_point({}),0,"Body");return .Success}
+    if a.phase==.Exit {anim.look(p.requests,e,anim.spatial_point({}),0,"Body");return .Success}
     if a.phase==.Enter {
-        subject,_,_:=arena_seen(w,e)
+        subject,_,_:=arena_seen(p.arena,e)
         if subject==core.NONE || !ai.token_take(a,u64(subject),ZOMBIE_BITERS) {return .Failure}
-        state.bites+=1
-        anim.look(requests,e,anim.spatial_entity(subject),name="Body")
-        anim.play(requests,e,"Bite")
+        p.state.bites+=1
+        anim.look(p.requests,e,anim.spatial_entity(subject),name="Body")
+        anim.play(p.requests,e,"Bite")
     }
     return ai.after(a,0.8)
 }
@@ -238,15 +258,36 @@ SOLDIER_WOUNDED :: f32(40) // health below which it heals and is first to cover
 SOLDIER_FIRST :: u8(1) // claim priority of a wounded soldier: it takes the cover of one still on the way
 SOLDIER_ERRAND :: f32(0.8) // what going for a smart object counts once begun: only healing and fetching ammo interrupt it
 
-@(mind="soldier",stale="Nav_Far Nav_Path Navigation Navigation_Builds Smart_State World_Transform")
-soldier_think :: proc(t:^ai.Think(Soldier_Act),w:Arena,soldiers:^core.Table(Soldier,.Read)) {
+@(params)
+Soldier_World :: struct {
+    world:behavior.Mind_World,
+    arena:Arena,
+    soldiers:^core.Table(Soldier),
+    places:behavior.Place_World,
+    uses:^behavior.Smart_Uses,
+    noises:^behavior.Noises,
+}
+
+@(step="fixed",server,stale="Nav_Far Nav_Path Navigation Navigation_Builds Smart_State World_Transform")
+soldier_think :: proc(params:Soldier_World) {
+    w:=params
+    acts:=[Soldier_Act]proc(a:^ai.Act(Soldier_Act)) -> ai.Status{
+        .Advance=soldier_advance,.Take_Cover=soldier_cover,.Fire=soldier_fire,
+        .Reload=soldier_reload,.Get_Ammo=soldier_supply,.Heal=soldier_supply,
+        .Man_Turret=soldier_turret,.Alarm=soldier_alarm,
+    }
+    behavior.minds_tick(&w.world,"soldier",&acts,soldier_propose)
+}
+
+soldier_propose :: proc(t:^ai.Think(Soldier_Act)) {
+    p:=(^Soldier_World)(t.user)
     e:=behavior.agent(t)
-    s,ok:=core.get(soldiers,e)
+    s,ok:=core.get(p.soldiers,e)
     if !ok {return}
-    user:=arena_user(w,e)
-    here:=arena_position(w,e)
+    user:=arena_user(p.arena,e)
+    here:=arena_position(p.arena,e)
     smart:=behavior.mind_smart_view(t)
-    subject,_,confidence:=arena_seen(w,e)
+    subject,_,confidence:=arena_seen(p.arena,e)
     sees:=confidence>=SOLDIER_SURE && subject!=core.NONE
     if s.health<SOLDIER_WOUNDED {
         if _,open:=behavior.smart_nearest(smart,USE_HEALTH,here,60,user);open {ai.propose(t,.Heal,0.9)}
@@ -267,15 +308,15 @@ soldier_think :: proc(t:^ai.Think(Soldier_Act),w:Arena,soldiers:^core.Table(Sold
 }
 
 // Walks to where it last perceived an enemy, or ahead toward the other squad.
-@(act="Advance")
-soldier_advance :: proc(a:^ai.Act(Soldier_Act),w:Arena,soldiers:^core.Table(Soldier,.Read)) -> ai.Status {
+soldier_advance :: proc(a:^ai.Act(Soldier_Act)) -> ai.Status {
+    p:=(^Soldier_World)(a.user)
     if a.phase!=.Enter {return behavior.move_act(a,{})}
     e:=behavior.agent(a)
-    _,position,confidence:=arena_seen(w,e)
+    _,position,confidence:=arena_seen(p.arena,e)
     if confidence<=0 {
         ahead:=f32(-1)
-        if s,ok:=core.get(soldiers,e);ok && s.ahead!=0 {ahead=s.ahead}
-        position=arena_position(w,e)+{0,0,8*ahead}
+        if s,ok:=core.get(p.soldiers,e);ok && s.ahead!=0 {ahead=s.ahead}
+        position=arena_position(p.arena,e)+{0,0,8*ahead}
     }
     return behavior.move_act(a,position)
 }
@@ -284,30 +325,30 @@ soldier_advance :: proc(a:^ai.Act(Soldier_Act),w:Arena,soldiers:^core.Table(Sold
 // (at the next tick when the queries of places of this one are spent) and
 // claims it, 1 walks there while it holds it, 2 holds it in use. A wounded
 // soldier claims first.
-@(act="Take_Cover")
-soldier_cover :: proc(a:^ai.Act(Soldier_Act),w:Arena,soldiers:^core.Table(Soldier,.Read),places:behavior.Place_World,requests:^nav.Nav_Requests) -> ai.Status {
+soldier_cover :: proc(a:^ai.Act(Soldier_Act)) -> ai.Status {
+    p:=(^Soldier_World)(a.user)
     e:=behavior.agent(a)
     if a.phase==.Exit {
-        if ai.stage(a)==1 {nav.nav_stop(requests,e)}
+        if ai.stage(a)==1 {nav.nav_stop(p.world.requests,e)}
         return .Success
     }
-    user:=arena_user(w,e)
-    if s,ok:=core.get(soldiers,e);ok && s.health<SOLDIER_WOUNDED {user.priority=SOLDIER_FIRST}
+    user:=arena_user(p.arena,e)
+    if s,ok:=core.get(p.soldiers,e);ok && s.health<SOLDIER_WOUNDED {user.priority=SOLDIER_FIRST}
     switch ai.stage(a) {
     case 0:
-        subject,_,_:=arena_seen(w,e)
+        subject,_,_:=arena_seen(p.arena,e)
         q:=behavior.Place_Query{center=.Querier,layout=.Offers,use=USE_COVER,priority=user.priority,outer=14,keep=1}
         falling:=ai.Response{kind=.Linear,slope=-1,shift_y=1}
         q.tests[0]={measure=.Visible,from=.Target if subject!=core.NONE else .Querier,target=subject,min=0,max=1,response=falling}
         q.tests[1]={measure=.Path,from=.Querier,min=0,max=30,response=falling}
         q.tests[2]={measure=.Influence,teams=behavior.Teams(1<<u32(TEAM_RED+TEAM_BLUE-user.team)),min=0,max=2,response={kind=.Linear,slope=-0.5,shift_y=1}}
         q.test_count=3
-        result:=behavior.place_pick(a,places,q)
+        result:=behavior.place_pick(a,p.places,q)
         if result.status==.Waiting {return .Running}
         if result.status!=.Found || result.offers[0]<0 {return .Failure}
         found,open:=behavior.smart_offer_at(behavior.mind_smart_view(a),result.entities[0],int(result.offers[0]),user,USE_COVER)
         if !open || !behavior.smart_claim(a,found,user) {return .Failure}
-        nav.nav_move_to(requests,e,result.points[0])
+        nav.nav_move_to(p.world.requests,e,result.points[0])
         return ai.next_stage(a)
     case 1:
         if !ai.claim_held(a) {return .Failure}
@@ -321,22 +362,22 @@ soldier_cover :: proc(a:^ai.Act(Soldier_Act),w:Arena,soldiers:^core.Table(Soldie
 
 // Fires its magazine at the enemy it sees, a round every 0.4 s, holding one
 // of the tokens to fire at it.
-@(act="Fire")
-soldier_fire :: proc(a:^ai.Act(Soldier_Act),w:Arena,soldiers:^core.Table(Soldier),physics:core.Ref(phys.Physics_State),requests:^nav.Nav_Requests) -> ai.Status {
+soldier_fire :: proc(a:^ai.Act(Soldier_Act)) -> ai.Status {
+    p:=(^Soldier_World)(a.user)
     e:=behavior.agent(a)
-    if a.phase==.Exit {nav.nav_look_along(requests,e);return .Success}
-    s:=core.edit(soldiers,e)
-    subject,position,confidence:=arena_seen(w,e)
+    if a.phase==.Exit {nav.nav_look_along(p.world.requests,e);return .Success}
+    s:=core.edit(p.soldiers,e)
+    subject,position,confidence:=arena_seen(p.arena,e)
     if s==nil || subject==core.NONE || confidence<SOLDIER_SURE {return .Failure}
     if a.phase==.Enter {
         if !ai.token_take(a,u64(subject),SOLDIER_SHOOTERS) {return .Failure}
-        nav.nav_stop(requests,e)
-        nav.nav_look_at(requests,e,position)
+        nav.nav_stop(p.world.requests,e)
+        nav.nav_look_at(p.world.requests,e,position)
         return .Running
     }
     if ai.stage_elapsed(a)<0.4 {return .Running}
     ai.next_stage(a)
-    arena_shot(w,soldiers,physics,e,subject,position)
+    arena_shot(p.arena,p.soldiers,p.places.physics,e,subject,position)
     s.ammo-=1
     return .Success if s.ammo<=0 else .Running
 }
@@ -357,9 +398,9 @@ arena_shot :: proc(w:Arena,soldiers:^core.Table(Soldier),physics:core.Ref(phys.P
     }
 }
 
-@(act="Reload")
-soldier_reload :: proc(a:^ai.Act(Soldier_Act),soldiers:^core.Table(Soldier)) -> ai.Status {
-    s:=core.edit(soldiers,behavior.agent(a))
+soldier_reload :: proc(a:^ai.Act(Soldier_Act)) -> ai.Status {
+    p:=(^Soldier_World)(a.user)
+    s:=core.edit(p.soldiers,behavior.agent(a))
     if a.phase==.Exit {return .Success}
     if s==nil {return .Failure}
     if ai.elapsed(a)<1.5 {return .Running}
@@ -370,53 +411,53 @@ soldier_reload :: proc(a:^ai.Act(Soldier_Act),soldiers:^core.Table(Soldier)) -> 
 }
 
 // Fetches ammo from a crate of its side, or health from a kit.
-@(act="Get_Ammo Heal")
-soldier_supply :: proc(a:^ai.Act(Soldier_Act),w:Arena,soldiers:^core.Table(Soldier),uses:^behavior.Smart_Uses) -> ai.Status {
+soldier_supply :: proc(a:^ai.Act(Soldier_Act)) -> ai.Status {
+    p:=(^Soldier_World)(a.user)
     e:=behavior.agent(a)
     use:=USE_AMMO if a.action==.Get_Ammo else USE_HEALTH
-    status,found:=behavior.offer_act(a,use,arena_user(w,e),60,1 if use==USE_AMMO else 2)
+    status,found:=behavior.offer_act(a,use,arena_user(p.arena,e),60,1 if use==USE_AMMO else 2)
     if a.phase==.Enter {ai.commit(a,SOLDIER_ERRAND)}
     if a.phase==.Exit || status!=.Success {return status}
-    if s:=core.edit(soldiers,e);s!=nil {
+    if s:=core.edit(p.soldiers,e);s!=nil {
         if use==USE_AMMO {s.reserve+=2*SOLDIER_MAG} else {s.health=100}
     }
-    behavior.smart_used(uses,found)
+    behavior.smart_used(p.uses,found)
     return .Success
 }
 
 // Mans the turret of its side near it and fires from it, fast and without
 // using its rounds, while it sees an enemy.
-@(act="Man_Turret")
-soldier_turret :: proc(a:^ai.Act(Soldier_Act),w:Arena,soldiers:^core.Table(Soldier),physics:core.Ref(phys.Physics_State),requests:^nav.Nav_Requests) -> ai.Status {
+soldier_turret :: proc(a:^ai.Act(Soldier_Act)) -> ai.Status {
+    p:=(^Soldier_World)(a.user)
     e:=behavior.agent(a)
     if ai.stage(a)<2 || a.phase==.Enter {
-        status,_:=behavior.offer_act(a,USE_TURRET,arena_user(w,e),15,0.5)
+        status,_:=behavior.offer_act(a,USE_TURRET,arena_user(p.arena,e),15,0.5)
         if a.phase==.Enter {ai.commit(a,SOLDIER_ERRAND)}
         if a.phase==.Exit || status!=.Success {return status}
         // Manned: it stays while it sees an enemy.
         ai.commit(a,0)
         return ai.next_stage(a)
     }
-    if a.phase==.Exit {nav.nav_look_along(requests,e);return .Success}
-    subject,position,confidence:=arena_seen(w,e)
+    if a.phase==.Exit {nav.nav_look_along(p.world.requests,e);return .Success}
+    subject,position,confidence:=arena_seen(p.arena,e)
     if subject==core.NONE || confidence<SOLDIER_SURE {return .Failure}
-    nav.nav_look_at(requests,e,position)
+    nav.nav_look_at(p.world.requests,e,position)
     if ai.stage_elapsed(a)<0.2 {return .Running}
     ai.next_stage(a)
-    arena_shot(w,soldiers,physics,e,subject,position)
+    arena_shot(p.arena,p.soldiers,p.places.physics,e,subject,position)
     return .Running
 }
 
 // Sounds the alarm of its side: everyone within 60 m hears where the enemy it saw is.
-@(act="Alarm")
-soldier_alarm :: proc(a:^ai.Act(Soldier_Act),w:Arena,noises:^behavior.Noises,uses:^behavior.Smart_Uses) -> ai.Status {
+soldier_alarm :: proc(a:^ai.Act(Soldier_Act)) -> ai.Status {
+    p:=(^Soldier_World)(a.user)
     e:=behavior.agent(a)
-    status,found:=behavior.offer_act(a,USE_ALARM,arena_user(w,e),25,1)
+    status,found:=behavior.offer_act(a,USE_ALARM,arena_user(p.arena,e),25,1)
     if a.phase==.Enter {ai.commit(a,SOLDIER_ERRAND)}
     if a.phase==.Exit || status!=.Success {return status}
-    subject,position,_:=arena_seen(w,e)
-    behavior.noise(noises,{position=position,loudness=60,maker=subject})
-    behavior.smart_used(uses,found)
+    subject,position,_:=arena_seen(p.arena,e)
+    behavior.noise(p.noises,{position=position,loudness=60,maker=subject})
+    behavior.smart_used(p.uses,found)
     return .Success
 }
 
@@ -432,14 +473,33 @@ BOSS_PHASE :: 3
 BOSS_STUNNED :: 50
 BOSS_DEAD :: 100
 
-@(mind="boss",stale="Nav_Far Nav_Path Smart_State World_Transform")
-boss_think :: proc(t:^ai.Think(Boss_Act),w:Arena,bosses:^core.Table(Boss,.Read)) {
+@(params)
+Boss_World :: struct {
+    world:behavior.Mind_World,
+    arena:Arena,
+    bosses:^core.Table(Boss),
+    requests:^anim.Animation_Requests,
+}
+
+@(step="fixed",server,stale="Nav_Far Nav_Path Smart_State World_Transform")
+boss_think :: proc(params:Boss_World) {
+    w:=params
+    acts:=[Boss_Act]proc(a:^ai.Act(Boss_Act)) -> ai.Status{
+        .Slam=boss_attack,.Charge=boss_attack,.Summon=boss_attack,
+        .Roar=boss_attack,.Rage=boss_rage,.Stunned=boss_stunned,
+        .Dead=boss_dead,
+    }
+    behavior.minds_tick(&w.world,"boss",&acts,boss_propose)
+}
+
+boss_propose :: proc(t:^ai.Think(Boss_Act)) {
+    p:=(^Boss_World)(t.user)
     e:=behavior.agent(t)
-    b,ok:=core.get(bosses,e)
+    b,ok:=core.get(p.bosses,e)
     if !ok {return}
     alive:=b.health>0
     first:=b.health>BOSS_HEALTH/2
-    near:=f32(1 if linalg.length(arena_position(w,b.hero)-arena_position(w,e))<4 else 0)
+    near:=f32(1 if linalg.length(arena_position(p.arena,b.hero)-arena_position(p.arena,e))<4 else 0)
     ai.propose(t,.Dead,BOSS_DEAD if !alive else 0)
     ai.propose(t,.Stunned,BOSS_STUNNED if alive && b.staggered else 0)
     ai.propose(t,.Rage,BOSS_PHASE if alive && !first else 0)
@@ -450,16 +510,16 @@ boss_think :: proc(t:^ai.Think(Boss_Act),w:Arena,bosses:^core.Table(Boss,.Read))
     }
 }
 
-@(act="Slam Charge Summon Roar")
-boss_attack :: proc(a:^ai.Act(Boss_Act),w:Arena,bosses:^core.Table(Boss),requests:^anim.Animation_Requests) -> ai.Status {
+boss_attack :: proc(a:^ai.Act(Boss_Act)) -> ai.Status {
+    p:=(^Boss_World)(a.user)
     e:=behavior.agent(a)
-    b:=core.edit(bosses,e)
+    b:=core.edit(p.bosses,e)
     if b==nil {return .Failure if a.phase!=.Exit else .Success}
     if a.action==.Charge {
         if a.phase==.Enter {
             b.charges+=1
             ai.commit(a,BOSS_COMMITTED)
-            return behavior.move_act(a,arena_position(w,b.hero))
+            return behavior.move_act(a,arena_position(p.arena,b.hero))
         }
         status:=behavior.move_act(a,{})
         return .Success if status==.Failure else status
@@ -468,9 +528,9 @@ boss_attack :: proc(a:^ai.Act(Boss_Act),w:Arena,bosses:^core.Table(Boss),request
     case .Enter:
         ai.commit(a,BOSS_COMMITTED)
         #partial switch a.action {
-        case .Slam: b.slams+=1;anim.play(requests,e,"Slam")
-        case .Summon: b.summons+=1;anim.play(requests,e,"Summon")
-        case .Roar: b.roars+=1;anim.play(requests,e,"Roar")
+        case .Slam: b.slams+=1;anim.play(p.requests,e,"Slam")
+        case .Summon: b.summons+=1;anim.play(p.requests,e,"Summon")
+        case .Roar: b.roars+=1;anim.play(p.requests,e,"Roar")
         }
         return .Running
     case .Update: return ai.after(a,1)
@@ -479,31 +539,31 @@ boss_attack :: proc(a:^ai.Act(Boss_Act),w:Arena,bosses:^core.Table(Boss),request
     return .Success
 }
 
-@(act="Rage")
-boss_rage :: proc(a:^ai.Act(Boss_Act),w:Arena,bosses:^core.Table(Boss,.Read)) -> ai.Status {
+boss_rage :: proc(a:^ai.Act(Boss_Act)) -> ai.Status {
+    p:=(^Boss_World)(a.user)
     if a.phase==.Exit {return .Success}
     if ai.entering(a) {
         e:=behavior.agent(a)
-        if b,ok:=core.get(bosses,e);ok && linalg.length(arena_position(w,b.hero)-arena_position(w,e))<4 {a.memory[0]=1}
+        if b,ok:=core.get(p.bosses,e);ok && linalg.length(arena_position(p.arena,b.hero)-arena_position(p.arena,e))<4 {a.memory[0]=1}
     }
     if a.memory[0]==1 {return ai.steps(a,.Slam,.Slam,.Roar)}
     return ai.steps(a,.Charge,.Slam)
 }
 
 // The stagger is a flag of the Boss that the fight raises; being stunned takes it down.
-@(act="Stunned")
-boss_stunned :: proc(a:^ai.Act(Boss_Act),bosses:^core.Table(Boss)) -> ai.Status {
+boss_stunned :: proc(a:^ai.Act(Boss_Act)) -> ai.Status {
+    p:=(^Boss_World)(a.user)
     if ai.entering(a) {
         ai.commit(a,BOSS_STUNNED)
-        if b:=core.edit(bosses,behavior.agent(a));b!=nil {b.staggered=false}
+        if b:=core.edit(p.bosses,behavior.agent(a));b!=nil {b.staggered=false}
     }
     return ai.after(a,1.5)
 }
 
-@(act="Dead")
-boss_dead :: proc(a:^ai.Act(Boss_Act),bosses:^core.Table(Boss,.Read)) -> ai.Status {
+boss_dead :: proc(a:^ai.Act(Boss_Act)) -> ai.Status {
+    p:=(^Boss_World)(a.user)
     if ai.entering(a) {ai.commit(a,BOSS_DEAD)}
-    b,ok:=core.get(bosses,behavior.agent(a))
+    b,ok:=core.get(p.bosses,behavior.agent(a))
     return .Success if !ok || b.health>0 else .Running
 }
 
@@ -513,20 +573,33 @@ boss_dead :: proc(a:^ai.Act(Boss_Act),bosses:^core.Table(Boss,.Read)) -> ai.Stat
 // before it to vault, then vaults, and walks on to the same point.
 Guard_Act :: enum u8 {Patrol,Vault}
 
-@(mind="guard",stale="Nav_Far Nav_Path Smart_State World_Transform")
-guard_think :: proc(t:^ai.Think(Guard_Act)) {
+@(params)
+Guard_World :: struct {
+    world:behavior.Mind_World,
+    arena:Arena,
+}
+
+@(step="fixed",server,stale="Nav_Far Nav_Path Smart_State World_Transform")
+guard_think :: proc(params:Guard_World) {
+    w:=params
+    acts:=[Guard_Act]proc(a:^ai.Act(Guard_Act)) -> ai.Status{
+        .Patrol=guard_patrol,.Vault=guard_vault,
+    }
+    behavior.minds_tick(&w.world,"guard",&acts,guard_propose)
+}
+
+guard_propose :: proc(t:^ai.Think(Guard_Act)) {
     if p,ok:=behavior.agent_path(t);ok && p.state==.Crossing && p.manual && p.kind==LINK_VAULT {ai.propose(t,.Vault,1)}
     ai.propose(t,.Patrol,0.1)
 }
 
-@(act="Patrol")
 guard_patrol :: proc(a:^ai.Act(Guard_Act)) -> ai.Status {return behavior.patrol_act(a)}
 
 // Once begun it lasts until navigation takes the guard on from the other side.
-@(act="Vault")
-guard_vault :: proc(a:^ai.Act(Guard_Act),w:Arena) -> ai.Status {
+guard_vault :: proc(a:^ai.Act(Guard_Act)) -> ai.Status {
+    p:=(^Guard_World)(a.user)
     if ai.entering(a) {ai.commit(a,1)}
-    return behavior.cross_act(a,USE_VAULT,arena_user(w,behavior.agent(a)),0.6)
+    return behavior.cross_act(a,USE_VAULT,arena_user(p.arena,behavior.agent(a)),0.6)
 }
 
 // Builds the arenas that have not been built, once the world runs: their

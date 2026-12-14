@@ -10,7 +10,7 @@ import "mirai:std/base"
 a_synced_rig_plays_the_actions_of_its_master_at_its_time_and_ends_the_others :: proc(t:^testing.T) {
     master,slave:=core.entity_make(1,1),core.entity_make(2,1)
     profile:=action_test_profile();defer action_profile_free(&profile)
-    actions:Action_Runtime;defer actions_runtime_free(&actions)
+    actions:Action_Runtime;defer action_runtime_free(&actions)
     action_test_plan(&actions,{profile=profile})
     defer actions.plans[0].profile={}
     playing:=Action_State{entity=master}

@@ -388,7 +388,7 @@ Ability_Shot :: struct {
 // The pellets of a tick: written by abilities_step, resolved by lag compensation where it runs, and
 // applied and emptied by abilities_shots. Nothing lives past the tick, so a copy of the world
 // takes nothing of it.
-@(storage,shared,copy=false)
+@(storage,shared,transient)
 Ability_Shots :: struct {
     items:[SHOTS]Ability_Shot,
     count:int,

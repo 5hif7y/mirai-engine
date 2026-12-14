@@ -60,7 +60,7 @@ skinned_mesh_composes_with_deform_on_one_pose_slot_in_same_frame :: proc(t:^test
     defer test_world_destroy(&w)
     state:Deform_Gpu
     poses:erender.Posed_Meshes
-    defer erender.posed_free(&poses)
+    defer erender.posed_meshes_free(&poses)
     defer deform_release(&state,renderer,&poses)
 
     e:=core.create(&w.entities)

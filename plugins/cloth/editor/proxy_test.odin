@@ -319,7 +319,7 @@ cloth_proxy_generate_writes_the_outer_sheet_of_a_slab_as_a_mesh_beside_it :: pro
 	defer test_world_destroy(&f.world)
 	f.document = new(editor.Document); defer free(f.document)
 	f.session = editor.Session{app = &f.app, assets_root = f.root, mode = .Edit, headless = true, info = test_world_info(&f.world), edit_world = &f.world, selection = &f.selection, edits = &f.edits, viewport = &f.viewport, gui = &f.gui, document = f.document, id_state = 977}
-	history.edits_reset(&f.edits, test_world_ref(&f.world))
+	history.edits_rebase(&f.edits, test_world_ref(&f.world))
 	defer {history.edits_free(&f.edits); delete(f.selection.entities)}
 	if !testing.expect_value(t, api.server_init(&f.server, {max_connections = 1, max_methods = 4}), api.Init_Error.None) {return}
 	defer api.server_destroy(&f.server)
@@ -336,7 +336,7 @@ cloth_proxy_generate_writes_the_outer_sheet_of_a_slab_as_a_mesh_beside_it :: pro
 	if !testing.expect(t, asset.mesh_build({vertices = source.vertices, skin = source.skin, flags = {.Has_Colors}}, source.indices, &desc.geometry, context.temp_allocator)) {return}
 	if !testing.expect_value(t, asset.mesh_save(fmt.tprintf("%s/cape.mesh", f.root), &f.assets.types, desc), asset.Error.None) {return}
 	if !testing.expect(t, host.assets_scan(&f.assets)) {return}
-	history.edits_reset(&f.edits, test_world_ref(&f.world))
+	history.edits_rebase(&f.edits, test_world_ref(&f.world))
 
 	result, text := proxy_test_call(f, `{"mesh":"cape.mesh","edge_length":0.1}`)
 	if !testing.expectf(t, result.code == 0, "%s %s", result.message, result.data) {return}

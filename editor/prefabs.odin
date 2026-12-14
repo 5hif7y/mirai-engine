@@ -126,15 +126,8 @@ prefabs_of :: proc(s:^Session) -> ^Prefabs {
     return core.world_storage_of(core.world_ref(s.editor_world,s.info,.Editor),Prefabs)
 }
 
-@(private)
-prefabs_free :: proc(s:^Session) {
-    p:=prefabs_of(s)
+prefabs_free :: proc(p:^Prefabs) {
     if p==nil {return}
-    prefabs_state_free(p)
-}
-
-@(private)
-prefabs_state_free :: proc(p:^Prefabs) {
     for &b in p.bases {prefab_scene_free(b.scene)}
     delete(p.bases)
     delete(p.stamps)
@@ -158,7 +151,7 @@ prefabs_opened :: proc(s:^Session) {
     p:=prefabs_of(s)
     if p==nil {return}
     serial_before:=p.bases_serial
-    prefabs_state_free(p)
+    prefabs_free(p)
     p.bases_serial=serial_before+1
     if s.app.assets==nil {return}
     w:=edited_world(s)

@@ -47,8 +47,7 @@ Ray_Tracing :: enum u8 {
 }
 // The shadows of the sun and of the local lights. Off: none casts one, with
 // no map of the atlas and no shadow ray. Each step after reaches farther from
-// the eye with those of the sun (GRAPHICS_SUN_DISTANCE) and gives the tiles of
-// the lights more texels (GRAPHICS_SHADOW_TILE_PIXELS).
+// the eye with those of the sun (GRAPHICS_SUN_DISTANCE).
 Shadows :: enum u8 {Off,Low,Medium,High,Ultra}
 // The largest side of a texture: GRAPHICS_TEXTURE_SIZES.
 Textures :: enum u8 {Low,Medium,High,Ultra}
@@ -204,11 +203,6 @@ GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
 // cull distance, so past a few hundred metres a level holds few casters. Off
 // draws no level: it keeps the distance of Low.
 GRAPHICS_SUN_DISTANCE :: [Shadows]f32{.Off=128,.Low=128,.Medium=512,.High=1024,.Ultra=2048}
-// Texels across the tile of a local light for each pixel of the view its
-// sphere spans, by the shadows (gpu.Settings.shadow_tile_pixels): fewer draw
-// smaller tiles, softer and cheaper to draw again when a caster moves. Off
-// draws no tile: it keeps those of Low.
-GRAPHICS_SHADOW_TILE_PIXELS :: [Shadows]f32{.Off=0.375,.Low=0.375,.Medium=0.5,.High=gpu.DEFAULT_SETTINGS.shadow_tile_pixels,.Ultra=1}
 // Of the memory of the device past GRAPHICS_TEXTURE_POOL_RESERVE, what textures
 // take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
@@ -229,7 +223,7 @@ graphics_texture_pool_megabytes :: proc(memory:u64) -> u32 {
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
-    probes,grids,sizes,pixels,winds,suns,tiles:=GRAPHICS_PROBES,GRAPHICS_PROBE_GRIDS,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE,GRAPHICS_SHADOW_TILE_PIXELS
+    probes,grids,sizes,pixels,winds,suns:=GRAPHICS_PROBES,GRAPHICS_PROBE_GRIDS,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
     s.resolution=quality.resolution
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
@@ -242,7 +236,7 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     traces:=[Ray_Tracing]gpu.Trace_Mode{.Auto=.Auto,.Software=.Software if gpu.SOFTWARE_TRACER else .Auto,.Hardware=.Hardware}
     s.trace_mode=traces[quality.ray_tracing] if quality.ray_tracing<=max(Ray_Tracing) else .Auto
     s.sun_shadows,s.local_shadows=quality.shadows!=.Off,quality.shadows!=.Off
-    s.sun_distance,s.shadow_tile_pixels=suns[quality.shadows],tiles[quality.shadows]
+    s.sun_distance=suns[quality.shadows]
     s.contact_shadows=quality.contact_shadows
     s.subsurface,s.subsurface_coarse=quality.subsurface!=.Off,quality.subsurface==.Low
     s.direct_samples=clamp(quality.light_samples,1,GRAPHICS_LIGHT_SAMPLES_MAX)

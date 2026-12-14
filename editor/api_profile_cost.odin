@@ -103,7 +103,7 @@ profile_cost_answer :: proc(a:^host.Assets,w:core.World_Ref,cost:gpu.Cost,top:in
     out.materials=make([]Api_Profile_Cost_Row,min(top,len(materials)))
     for &row,i in out.materials {row=row_of(materials[i].row,materials[i].name)}
     notes:=make([dynamic]string)
-    append(&notes,"One frame of the viewport, as it was drawn: the levels of the sun are drawn every frame and the tiles of the lights only when their casters change, so shadow_* count the levels and the tiles that frame drew again")
+    append(&notes,"One frame of the viewport. The shadow_* counts cover the sun levels drawn in that frame. Local lights trace rays.")
     out.notes=notes[:]
     return
 }

@@ -10,8 +10,8 @@
 // mapped: while the view drew the maps of the sun, which then shadow the sun
 // through what lets light through, with no ray.
 //! constant mapped MIRAI_SUN_MAPPED
-// no_local: while the scene has no local lights (frame.light_nodes == 0), so
-// specialization drops the back-side direct_lighting ray stack completely.
+// no_local: no shadowed local light reaches the view. Shadowless lights
+// still illuminate both sides, and extensions may supply their own light.
 //! constant no_local MIRAI_NO_LOCAL_LIGHTS
 // no_contact: while the contact shadows of the sun are off (Settings.contact_shadows).
 //! constant no_contact MIRAI_NO_CONTACT_SHADOWS
@@ -129,6 +129,9 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
 // points tells.
 float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, float3 open, float part, float sun, float sun_contact) {
     float3 swayed = pixel_rest(p, depth);
+#ifndef MIRAI_HOOK_LIGHTS
+    if (MIRAI_NO_LOCAL_LIGHTS) open = float3(0.0);
+#endif
     float3 reflectance = max(s.diffuse + specular_albedo(s), float3(0.02));
     float3 light = open * reflectance * part;
     // The light that got there, which the lights without shadows err against.
@@ -151,9 +154,6 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
     }
     if (!MIRAI_NO_LIGHT_LISTS) light += light_list_lighting(s, known, light_list_of_pixel(p, depth_distance(depth)));
     float bias = view_bias(pixel.distance);
-#ifdef MIRAI_HOOK_LIGHTS
-    light += direct_lighting(s, bias, 0u, LIGHTS_EXTENSION, float2(-1.0, 0.0), swayed);
-#endif
     // Only a layer lets light through: without layers in sight the pass holds no ray of its own.
     if (!MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s)) {
         if (frame.sun_direction.w > 0.5) {
@@ -174,11 +174,15 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
                 light += transmit * through;
             }
         }
-        // Without local lights nor those of extensions its other side takes none.
+        // Without shadowed lights there is no known local radiance to weigh against.
 #ifdef MIRAI_HOOK_LIGHTS
         light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_LOCAL | LIGHTS_EXTENSION | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
 #else
-        if (!MIRAI_NO_LOCAL_LIGHTS) {
+        if (MIRAI_NO_LOCAL_LIGHTS) {
+            if (!MIRAI_NO_LIGHT_LISTS && shadowless_lights_any()) {
+                light += point_shadowless_lighting(shading_back(s), 0.0, LIGHT_SHARE_ALL);
+            }
+        } else {
             light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_LOCAL | LIGHTS_EXTENSION | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
         }
 #endif

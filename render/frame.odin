@@ -95,6 +95,7 @@ Pass :: struct {
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
 	translucent_drawn: bool,    // their indirect draws are written (translucent_draws_record)
 	glass_material_layers: bool,
+	local_blend_shadows:     bool, // a shadowed light reaches a visible blend or overflow glass
 	forward_material_layers: bool, // a forward blend in sight has material layers
 	forward_additive: bool,        // a forward blend in sight is additive and writes the reactive target
 	glass_rough: bool,          // some visible glass layer may sample blurred mips of scene_copy
@@ -465,14 +466,11 @@ projected_box :: proc(box: mm.Aabb, projection: Mat4, eye: Vec3) -> Vec4 {
 	return {lo.x, lo.y, hi.x, hi.y}
 }
 
-// The maps of the view for a pass that lights hits with MIRAI_LIGHT_MAPS of
-// lighting.slang (SUN_SHADOW_SLOT, SHADOW_DATA_SLOT); the
-// dummies when the view drew none.
+// Forward lighting reads the sun atlas when the view has cascades.
 @(private)
 bind_light_maps :: proc(p: ^Pass, maps: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, r.shadow_buffers.table if maps else r.dummy_buffer)
 }
 
 // Farthest-depth mip chain of the depth target, as it holds it (reverse Z),
@@ -778,7 +776,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     points_read(r,slot)
     pages_update(r,slot)
     base.profile_end(zone)
-    if !frame.ui_only {shadow_changes_give(r)}
     zone=render_zone_begin(r,"readbacks")
     textures_feedback_read(r,slot)
     extension_counters_begin(r,cmd,slot)
@@ -1346,7 +1343,6 @@ Raster_Round_Lists :: struct {
 	state, visible, entries: rhi.Buffer,
 	programs:                rhi.Buffer, // the entries of the round of each slot of a program (raster_programs.comp)
 	shadow:                  ^Shadow_Params,
-	maps:                    rhi.Buffer, // of the maps: the words of the lights and the maps
 }
 
 // The entries of a round that the stages of programs place, listed apart by
@@ -1402,7 +1398,6 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 			params.vertex_capacity, params.triangle_capacity = s.cull_capacity[.Raster_Vertices], s.cull_capacity[.Raster_Triangles]
 			rhi.cmd_bind_pipeline(cmd, pipeline)
 			set_params(cmd, &params)
-			rhi.cmd_bind_buffer(cmd, SLOT_PASS7, l.maps)
 		} else {
 			// A round of a view takes its share of the lists, whatever a round of the
 			// maps grew them to: what finds no room is drawn by the round after, over
@@ -1772,13 +1767,9 @@ DIRECT_TILES_REGIONS  :: abi.DIRECT_TILES_REGIONS
 // blurred over many rays and probes.
 PROBE_LIGHT_BUDGET :: u32(4)
 
-// The direct light of each pixel, the sun and the local lights with their
-// shadows (direct_samples.slang): the grid of the lights in the frame one
-// changed, the maps of the shadows and the light of what they hold at each
-// point, the ray of one point of each square of 2x2 and the samples of each
-// point of the lights no map holds, the window and the spread that filter
-// them, and the pass that takes them to the pixels, where the sun gives its
-// light.
+// The sun levels list the tiles that need samples. Hardware traces each
+// sample inline. Software first gathers likely blockers per 2x2 points.
+// The filter reconstructs light at each pixel from the sampled points.
 @(private)
 pass_direct :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
@@ -1792,7 +1783,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		light_grid_record(r, cmd)
 		s.light_grid_dirty = false
 	}
-	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, pad1, pad2, pad3: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
+	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, pad2, pad3: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	params := Params{
 		every       = 1 if r.direct_every else 0,
@@ -1800,6 +1791,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		samples     = clamp(settings.direct_samples, 1, DIRECT_SAMPLES_MAX),
 		sun_radius  = settings.sun_radius,
 		hard        = clamp(settings.light_budget, 1, LIGHT_CUT_MAX),
+		skip_rays   = 1 if r.hardware_rt else 0,
 		grid_origin = s.light_grid.origin,
 		grid_cell   = s.light_grid.cell,
 		grid_size   = s.light_grid.size,
@@ -1808,113 +1800,97 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
 	grid := or_dummy(r, s.light_grid_buffer)
 	zone := render_zone_begin(r, "shadow maps")
-	mapped := shadow_atlas_pass(p)
+	maps := shadow_atlas_pass(p)
 	base.profile_end(zone)
-	atlas := t.shadow_atlas.depth if mapped else r.dummy_texture
-	table := r.shadow_buffers.table if mapped else r.dummy_buffer
-	unlayered := rhi.Shader_Constants{} if pass_lets_through(p) else {DIRECT_MAPS_COMP_UNLAYERED}
-	#assert(DIRECT_MAPS_COMP_UNLAYERED == DIRECT_SAMPLES_COMP_UNLAYERED && DIRECT_MAPS_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
-	// The light of what the maps hold, while the view drew them: the samples
-	// add the rest where it marks a point (Frame.sun_maps.z, direct_maps.comp),
-	// and the passes after take only the tiles it lists; else all of them.
-	maps := p.frame.sun_maps.z != 0
+	atlas := t.shadow_atlas.depth if maps else r.dummy_texture
+	unlayered := rhi.Shader_Constants{} if pass_lets_through(p) else {DIRECT_SAMPLES_COMP_UNLAYERED}
+	#assert(DIRECT_SAMPLES_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
 	tiles := t.direct_tiles
 	tiles_across := [2]u32{groups(points.x, DIRECT_TILE), groups(points.y, DIRECT_TILE)}
-	// What the samples leave at each point and what the window of the pattern
-	// gives it: while the view draws maps, direct_maps.comp writes the points,
-	// and the window takes only the tiles that take samples, into the other
-	// two, and gives them back.
-	samples, sun := t.direct_samples, t.direct_sun
-	windowed, sun_windowed := t.direct_points, t.direct_sun_points
-	if maps {samples, sun, windowed, sun_windowed = windowed, sun_windowed, samples, sun}
 	if maps {
 		rhi.cmd_timestamp(cmd, "direct tiles")
 		header := [DIRECT_TILES_HEADER]u32{DIRECT_TILES_SAMPLES + 1 = 1, DIRECT_TILES_SAMPLES + 2 = 1, DIRECT_TILES_RAYS + 1 = 1, DIRECT_TILES_RAYS + 2 = 1, DIRECT_TILES_SPREAD + 1 = DIRECT_SPREAD_RUN, DIRECT_TILES_SPREAD + 2 = 1}
 		if !upload_transient(r, cmd, header[:], tiles) {return false}
-		// Whether each tile of rays and each block is listed: the first words
-		// of their regions.
 		region := u64(tiles_across.x * tiles_across.y) * size_of(u32)
-		rays := u64(groups(tiles_across.x, 2) * groups(tiles_across.y, 2)) * size_of(u32)
 		run := u32(DIRECT_SPREAD_RUN / DIRECT_TILE)
-		rhi.cmd_fill_buffer(cmd, tiles, DIRECT_TILES_HEADER * size_of(u32), rays, 0)
+		if !r.hardware_rt {
+			rays := u64(groups(tiles_across.x, 2) * groups(tiles_across.y, 2)) * size_of(u32)
+			rhi.cmd_fill_buffer(cmd, tiles, DIRECT_TILES_HEADER * size_of(u32), rays, 0)
+		}
 		rhi.cmd_fill_buffer(cmd, tiles, DIRECT_TILES_HEADER * size_of(u32) + region, u64(groups(tiles_across.x, run) * groups(tiles_across.y, run)) * size_of(u32), 0)
 		rhi.cmd_timestamp(cmd, "direct maps")
-		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Maps, unlayered, unlayered)^)
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Maps])
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS2, samples)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.direct_depth)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, grid)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS7, sun)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_sun_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, atlas)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS9, table)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.direct_samples)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
 		rhi.cmd_dispatch(cmd, tiles_across.x, tiles_across.y)
 	}
-	rhi.cmd_timestamp(cmd, "direct rays")
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Rays)^)
-	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_blockers)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, grid)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS9, table)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
 	// A thread for each square of 2x2 points, and a group of the samples for
-	// each 4x4 of them (direct_group_pixel), a tile.
+	// each 4x4 of them (direct_group_pixel), a tile. HWRT skips direct_rays.
 	squares := (points.x + 1) / 2
-	if maps {
-		rhi.cmd_dispatch_indirect(cmd, tiles, DIRECT_TILES_RAYS * size_of(u32))
-	} else {
-		rhi.cmd_dispatch(cmd, groups(squares, 8), groups((points.y + 1) / 2, 8))
+	if !r.hardware_rt {
+		rhi.cmd_timestamp(cmd, "direct rays")
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Rays])
+		set_params(cmd, &params)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_blockers)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, grid)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
+		if maps {
+			rhi.cmd_dispatch_indirect(cmd, tiles, DIRECT_TILES_RAYS * size_of(u32))
+		} else {
+			rhi.cmd_dispatch(cmd, groups(squares, 8), groups((points.y + 1) / 2, 8))
+		}
 	}
 	rhi.cmd_timestamp(cmd, "direct samples")
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Samples, unlayered, {DIRECT_SAMPLES_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, samples)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_samples)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
-	rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, t.direct_blockers)
+	if !r.hardware_rt {rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, t.direct_blockers)}
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.direct_depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, grid)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS7, sun)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS8, atlas)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS9, table)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_sun)
 	if maps {
 		rhi.cmd_dispatch_indirect(cmd, tiles, DIRECT_TILES_SAMPLES * size_of(u32))
 	} else {
 		rhi.cmd_dispatch(cmd, groups(squares, 4), groups(points.y, 8))
 	}
-	// What the window of the pattern gives each point.
+	// What the window of the pattern gives each point (single pass, no copy-back).
 	rhi.cmd_timestamp(cmd, "direct points")
-	Window :: struct {scale, samples, back, pad1: u32}
+	Window :: struct {scale, samples, pad0, pad1: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Points])
-	for back in u32(0) ..= (1 if maps else 0) {
-		window := Window{scale = scale, samples = params.samples, back = back}
-		set_params(cmd, &window)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, tiles)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.direct_depth)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS4, windowed if back != 0 else samples)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, sun_windowed if back != 0 else sun)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS6, samples if back != 0 else windowed)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS7, sun if back != 0 else sun_windowed)
-		if maps {
-			rhi.cmd_dispatch_indirect(cmd, tiles, DIRECT_TILES_SAMPLES * size_of(u32))
-		} else {
-			rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
-		}
+	window := Window{scale = scale, samples = params.samples}
+	set_params(cmd, &window)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, tiles)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.direct_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.direct_samples)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.direct_sun)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.direct_points)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_sun_points)
+	if maps {
+		rhi.cmd_dispatch_indirect(cmd, tiles, DIRECT_TILES_SAMPLES * size_of(u32))
+	} else {
+		rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
 	}
 	rhi.cmd_timestamp(cmd, "direct spread")
 	Spread :: struct {axis, scale, samples, even: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Spread])
 	for axis in u32(0) ..< 2 {
-		spread := Spread{axis = axis, scale = scale, samples = params.samples, even = 1 if mapped else 0}
+		spread := Spread{axis = axis, scale = scale, samples = params.samples, even = 1 if maps else 0}
 		set_params(cmd, &spread)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1936,7 +1912,11 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	base.profile_end(zone)
 	if !listed {return false}
 	rhi.cmd_timestamp(cmd, "direct pixels")
-	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED}) + ({} if p.frame.light_nodes != 0 else {DIRECT_FILTER_COMP_NO_LOCAL})
+	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED})
+	// A nested view can see lights outside the main frustum.
+	if p.nested_count == 0 && !shadowed_lights_reach(s.light_tree[:], transmute(mm.Frustum)p.frame.frustum) {
+		filter += {DIRECT_FILTER_COMP_NO_LOCAL}
+	}
 	// What lets the sun through takes its shadow from the maps that hold it, unless it traces the detail (Settings.detail_rays).
 	if maps && pass_lets_through(p) && !r.settings.detail_rays {filter += {DIRECT_FILTER_COMP_MAPPED}}
 	if !r.settings.contact_shadows {filter += {DIRECT_FILTER_COMP_NO_CONTACT}}

@@ -413,12 +413,12 @@ a_batch_set_to_what_it_holds_changes_nothing :: proc(t: ^testing.T) {
 		handle, error := batch_set(r, 0, 0, desc, instances[:], colors[:])
 		if !testing.expect_value(t, error, "") {return}
 		batches_build(r)
-		r.scene.changes, r.scene.shadow_stale = {}, {}
+		r.scene.changes = {}
 		revision, tables := r.scene.batch.revision, r.scene.batch.tables
 		again, refused := batch_set(r, handle, 0, c.desc, c.instances, c.colors)
 		testing.expect(t, refused == "" && again == handle)
 		batches_build(r)
-		changed := r.scene.changes.count > 0 || r.scene.shadow_stale.count > 0 || r.scene.batch.revision != revision || r.scene.batch.tables != tables
+		changed := r.scene.changes.count > 0 || r.scene.batch.revision != revision || r.scene.batch.tables != tables
 		testing.expectf(t, changed == c.changes, "case %d: changed %v", i, changed)
 		testing.expect(t, batch_remove(r, handle))
 	}
@@ -920,7 +920,7 @@ staged_blocks_change_the_world_together_and_only_on_publication :: proc(t: ^test
 	old, problem := batch_set(r, 0, 0, desc, one[:])
 	if !testing.expect_value(t, problem, "") {return}
 	batches_build(r)
-	s.changes, s.occluders, s.shadow_stale = {}, {}, {}
+	s.changes, s.occluders = {}, {}
 	revision, tables := b.revision, b.tables
 	replacement: [3]Batch_Handle
 	for &handle, i in replacement {
@@ -936,7 +936,7 @@ staged_blocks_change_the_world_together_and_only_on_publication :: proc(t: ^test
 		testing.expect(t, replaced != "" && filled != "")
 		batches_build(r)
 		testing.expect(t, len(b.rows) == 1 && len(b.traced) == 1 && b.tables == tables)
-		testing.expect(t, b.revision == revision && s.changes == {} && s.occluders == {} && s.shadow_stale == {})
+		testing.expect(t, b.revision == revision && s.changes == {} && s.occluders == {})
 		_, picked := batch_ray(r, 0, {10, 10, 0}, {0, -1, 0}, 100)
 		testing.expect(t, !picked)
 	}
@@ -953,7 +953,7 @@ staged_blocks_change_the_world_together_and_only_on_publication :: proc(t: ^test
 	testing.expect_value(t, tracker.total_allocation_count, before)
 	testing.expect(t, batch_remove(r, old))
 	batches_build(r)
-	testing.expect(t, s.occluders.count > 0 && s.shadow_stale.count > 0 && s.changes.count > 0)
+	testing.expect(t, s.occluders.count > 0 && s.changes.count > 0)
 	testing.expect(t, b.hooked && len(b.rows) == 3 && len(b.traced) == 3 && b.reserved_rays == 0)
 	testing.expect(t, len(s.pool_dirty[.Node]) == 0)
 	words := u32(0)

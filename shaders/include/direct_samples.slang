@@ -2,12 +2,11 @@
 // (render/frame.odin pass_direct): what direct_rays.comp, direct_samples.comp
 // and direct_filter.comp share.
 //
-// Each pixel weighs the lights of its cell of the grid at its point
-// (direct_grid.slang) and the sun, those no map of the view holds there (the
-// light of the others direct_maps.comp gives, exact, and they take no
-// samples), and spreads its samples over them by those weights, one at each m-th of their sum from the place of the pixel in a 3x3
-// pattern on: a light with a k-th of the weight takes about m/k samples and
-// none is drawn by chance. The cost of a pixel is that of its samples and of
+// Each point weighs its shadowed grid lights, extension lights and any sun
+// outside the view's maps. Samples lie one at each m-th of the total weight,
+// starting at the offset of the pixel in a 3x3 pattern. A light with a k-th
+// of the weight takes about m/k samples and none is drawn by chance.
+// The cost of a pixel is that of its samples and of
 // the lights it weighs, DIRECT_FEW at most, whatever the number of lights.
 #ifndef MIRAI_DIRECT_SAMPLES_SLANG
 #define MIRAI_DIRECT_SAMPLES_SLANG
@@ -44,7 +43,7 @@ uint2 direct_tile_unpack(uint word) { return uint2(word & 0xFFFFu, word >> 16u);
 // The tile a group takes: entry `entry` of the list while the view draws
 // maps, else the one its place in the dispatch gives (`own`).
 uint2 direct_tile(uint list, uint entry, uint2 own, int scale) {
-    if (frame.sun_maps.z == 0u) return own;
+    if (frame.sun_maps.x == 0u) return own;
     return direct_tile_unpack(direct_tiles[direct_tiles_region(list, scale) + entry]);
 }
 #endif
@@ -85,6 +84,11 @@ bool direct_surface(float3 center, float4 normal, float3 point, float3 point_nor
     if (dot(normal.xyz, point_normal) < 0.9) return false;
     return abs(dot(point - center, normal.xyz)) <= 2.0 * normal.w * apart + 1e-4;
 }
+
+// Maximum deterministic stratified rays traced per single light per half-res
+// point; the 3x3 direct_points window (9x strata) and direct_spread smooth
+// penumbrae without tracing 15 rays for a single light.
+#define DIRECT_LIGHT_RAYS_MAX 4u
 
 // The most points a penumbra spreads the part of the light that got there to
 // each side (direct_spread.comp), and that reach over the width of the

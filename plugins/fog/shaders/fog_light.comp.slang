@@ -22,7 +22,6 @@
 // slices past the grid with it, so the rock that hides the sun from the grid
 // hides it past it too.
 #define SUN_SHADOW_SLOT SLOT_PASS5
-#define SHADOW_DATA_SLOT SLOT_PASS6
 #define MIRAI_LIGHT_MAPS
 #include "media.slang"
 #include <extension_hooks.slang>

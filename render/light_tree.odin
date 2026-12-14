@@ -5,6 +5,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:slice"
 import "mirai:render/abi"
+import mm "mirai:std/math"
 
 // The local lights as a binary tree, for a point to add up the far ones by
 // groups and the near ones one by one (lighting.slang). The tree splits the
@@ -120,6 +121,25 @@ LIGHT_WIDTHS_ANY :: [2]u16{32768, 65535}
 // Whether a node holds lights: LIGHT_NODE_NONE does not.
 light_node_holds :: proc "contextless" (n: Gpu_Light_Node) -> bool {
 	return n.flags & GPU_LIGHT_NODE_LEAF != 0 || n.flags >> GPU_LIGHT_NODE_COUNT_SHIFT != 0
+}
+
+// Only the first tree casts shadows. Its nodes are in preorder and a subtree
+// of n lights occupies 2*n-1 nodes, so an entire group can be skipped at once.
+@(private)
+shadowed_lights_reach :: proc "contextless" (nodes: []Gpu_Light_Node, frustum: mm.Frustum, box: ^mm.Aabb = nil) -> bool {
+	if len(nodes) == 0 || !light_node_holds(nodes[0]) {return false}
+	end := 2 * int(nodes[0].flags >> GPU_LIGHT_NODE_COUNT_SHIFT) - 1
+	for i := 0; i < end; {
+		node := &nodes[i]
+		reach := mm.Sphere{node.center_radius.xyz, node.power_reach.w}
+		if !mm.frustum_overlaps_sphere(frustum, reach) || box != nil && !mm.sphere_overlaps_aabb(reach, box^) {
+			i += 2 * int(node.flags >> GPU_LIGHT_NODE_COUNT_SHIFT) - 1
+			continue
+		}
+		if node.flags & GPU_LIGHT_NODE_LEAF != 0 {return true}
+		i += 1
+	}
+	return false
 }
 
 // The root of the tree of the lights that cast no shadows, which follows the

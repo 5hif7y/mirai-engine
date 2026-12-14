@@ -106,8 +106,6 @@ scene_instances_clear :: proc(s: ^Scene_State) {
 	append(&s.tlas_nodes, TLAS_EMPTY)
 	append(&s.tlas_refs, 0)
 	s.tlas_node_count = 1
-	// What the tiles of the lights held of them is stale.
-	if s.has_bounds {occluder_add(&s.shadow_stale, OCCLUDERS_MANY, s.bounds_min, s.bounds_max)}
 	s.has_bounds, s.bounds_stale = false, false
 }
 

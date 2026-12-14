@@ -151,6 +151,13 @@ cost_pixels :: proc(p: ^Pass) {
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 }
 
+// Only shadow-casting lights reaching a visible blend need rays. With no sun or
+// an unshadowed sun the view also needs no fallback ray.
+@(private)
+translucent_no_rays :: proc "contextless" (local: bool, sun: f32, levels: u32) -> bool {
+	return !local && (sun != 1 || levels != 0)
+}
+
 // The stages of the passes of translucent_forward: the filter of the glass
 // beyond the layers and its light, then the forward blends; nil for a pass not
 // drawn. Those of translucent.frag take the constants that spare work:
@@ -162,20 +169,24 @@ translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]T
 	counting := p.cost != 0
 	if counting {rhi.cmd_bind_buffer(p.cmd, SLOT_PASS7, p.cost)}
 	shadowless := lights_listed(p.frame)
-	spared :: proc(r: ^Renderer, id: Pipeline_Id, layered, shadowless: bool) -> Translucent_Stage {
-		fewer := rhi.Shader_Constants{}
+	fewer := rhi.Shader_Constants{}
+	if translucent_no_rays(p.local_blend_shadows, p.frame.sun_direction.w, p.frame.sun_maps.x) {
+		fewer += {TRANSLUCENT_FRAG_NO_RAYS}
+	}
+	if !shadowless {fewer += {TRANSLUCENT_FRAG_UNLISTED}}
+	spared :: proc(r: ^Renderer, id: Pipeline_Id, layered: bool, common: rhi.Shader_Constants) -> Translucent_Stage {
+		fewer := common
 		if !layered {fewer += {TRANSLUCENT_FRAG_UNLAYERED}}
-		if !shadowless {fewer += {TRANSLUCENT_FRAG_UNLISTED}}
 		quiet := fewer + {TRANSLUCENT_FRAG_QUIET}
 		return {pipeline_of(r, id), pipeline_of(r, id, fewer, optional = fewer), pipeline_of(r, id, quiet, optional = quiet)}
 	}
 	if overflow {
 		filter := &r.pipelines[.Glass_Filter]
 		stages[0] = {filter, filter, filter}
-		stages[1] = spared(r, .Glass_Overflow_Cost if counting else .Glass_Overflow, p.glass_material_layers, shadowless)
+		stages[1] = spared(r, .Glass_Overflow_Cost if counting else .Glass_Overflow, p.glass_material_layers, fewer)
 	}
 	if p.draw_forward {
-		stages[2] = spared(r, .Translucent_Cost if counting else .Translucent, p.forward_material_layers, shadowless)
+		stages[2] = spared(r, .Translucent_Cost if counting else .Translucent, p.forward_material_layers, fewer)
 	}
 	return
 }

@@ -1304,6 +1304,12 @@ lit_translucent_mesh_shades_directional_sun_and_local_light :: proc(t: ^testing.
 	lz := read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))
 	testing.expectf(t, lx.x > lz.x * 4 + 0.1, "local light at +X lights +X face (%v) over +Z face (%v)", lx, lz)
 
+	// Between the lamp and the blend, clear of the camera ray to face_x.
+	blocker := Instance_Desc{object_id = 2, mesh = cube, transform = placed({1.25, 0, 0}, {0.2, 1, 0.6}), tint = {1, 1, 1}}
+	testing.expect(t, scene_given(r, {scene_box, blocker}, {light_x}, {}, {}), r.error)
+	blocked := shown(t, &f, camera, face_x, 3)
+	testing.expectf(t, blocked.x < lx.x * 0.25, "the blocker dims the blended face from %v to %v", lx, blocked)
+
 	testing.expect(t, scene_given(r, {scene_box}, {light_z}, {}, {}), r.error)
 	lx = shown(t, &f, camera, face_x, 3)
 	lz = read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))

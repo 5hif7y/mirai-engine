@@ -31,8 +31,7 @@
     none;
   - the texture levels with `texture_max_size` and `texture_pool_megabytes`.
 - `Graphics_Settings.shadows` controls sun and local light shadows together. It sets
-  `sun_distance` (metres, `GRAPHICS_SUN_DISTANCE`) and local shadow tile resolution
-  (`GRAPHICS_SHADOW_TILE_PIXELS`). The distance determines how far
+  `sun_distance` (metres, `GRAPHICS_SUN_DISTANCE`). The distance determines how far
   from the eye the [levels of the sun](lights.md#the-shadow-atlas) reach: they are drawn again
   every frame, so it is read each frame and recreates nothing. Past it the sun casts no shadow.
 - `page_pool_bytes` recreates nothing: it is the most the

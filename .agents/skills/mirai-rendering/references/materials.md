@@ -448,11 +448,11 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   `batch_custom`), time now and before, and `frame` (`mirai_billboard_screen`/`_axial`). A
   non-finite result keeps rest (`vertex_finite`). The vertex hook of the project
   (`//! mirai hook vertex`, wind and billboards of `foliage`) stays and moves the same cluster
-  first; a program then moves its point. Limits: blended and glass rows, light tiles of the shadow
-  atlas (`SHADOW_ENTRY_REST`), sun levels whose half texel exceeds the reach (`shadow_map_moves`:
-  slot 0, box not grown), rays and the rest target see rest; a pixel sends its rays from where it is
-  shown. A single mesh has no view in `frame` (billboards only on batches). Each program adds 2
-  pipelines at startup (view, shadow) and 2 cost variants on demand.
+  first; a program then moves its point. Limits: blended and glass rows, sun levels whose half texel
+  exceeds the reach (`shadow_map_moves`: slot 0, box not grown), rays and the rest target see rest;
+  a pixel sends its rays from where it is shown. A single mesh has no view in `frame` (billboards
+  only on batches). Each program adds 2 pipelines at startup (view, shadow) and 2 cost variants on
+  demand.
 
 ## Program pipelines
 

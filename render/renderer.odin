@@ -64,8 +64,7 @@ Settings :: struct {
 	texture_pool_megabytes: u32,  // GPU memory for textures; past it they load without their largest levels (0: no limit)
 	page_pool_bytes:      u64,    // the most the slots of the vertex pool for the pages of streamed meshes out of their root take as they grow to what the views ask for (pages.odin); 0: they keep their root alone
 	sun_shadows:           bool, // rays go to the sun; off, it lights everything it faces
-	local_shadows:         bool, // the local lights cast shadows, by the tiles of the atlas or by rays; off, each one lights as one without shadows (Light_Desc.shadowless): through the lists of the lights, with no tile and no ray
-	shadow_tile_pixels:    f32,  // texels across the tile of a local light for each pixel of the view its sphere spans, about one where the light is as far as it reaches (shadow_tile_step)
+	local_shadows:         bool, // local lights trace shadows. Off puts them in the shadowless lists.
 	contact_shadows:       bool, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (direct_filter.comp)
 	sun_distance:          f32,  // metres from the eye, across its light, the shadows of the sun reach in a view with its levels (shadow_sun_levels): every level is drawn again each frame, so what they hold is what a frame costs; past them the sun reaches a point whole. 0: as far as the scene and the camera
 	glass_layers:          u32,  // nearest blended surfaces of a pixel lit once per pixel with refraction (1 to GLASS_LAYERS_MAX); the ones behind are drawn forward
@@ -103,7 +102,7 @@ DEFAULT_SETTINGS :: Settings{
 	gi_enabled = true, trace_mode = .Auto, resolution = RESOLUTION_NATIVE, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
 	probe_spacing = 1.0, probe_grid = 16, probe_cascades = 6, probe_rays = 128, probe_budget = 640,
 	gi_max_distance = 1e4, sun_shadows = true, light_budget = 8, direct_samples = 15,
-	local_shadows = true, shadow_tile_pixels = 0.75, contact_shadows = true, contact_occlusion = true, subsurface = true,
+	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
 	texture_max_size = 2048,
 	texture_pool_megabytes = 1024, page_pool_bytes = 256 << 20,
 	glass_layers = 1,
@@ -123,7 +122,7 @@ CPU_DEVICE_SETTINGS :: Settings{
 	gi_enabled = true, trace_mode = .Auto, resolution = 360, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
 	probe_spacing = 1.5, probe_grid = 12, probe_cascades = 3, probe_rays = 64, probe_budget = 64,
 	gi_max_distance = 1e4, sun_shadows = true, light_budget = 4, direct_samples = 7,
-	local_shadows = true, shadow_tile_pixels = 0.75, contact_shadows = true, contact_occlusion = true, subsurface = true,
+	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
 	texture_max_size = 1024,
 	texture_pool_megabytes = 256, page_pool_bytes = 128 << 20,
 	glass_layers = 1,
@@ -317,7 +316,7 @@ Stats :: struct {
 	cpu_end_ms:        f32, // rhi.frame_end: submit and present
 	generated:         bool, // the frame drew an image the window shows before its own (frame generation)
 	shadow:                 Shadow_Stats, // of the frame two frames ago: what the maps of its views drew
-	shadow_rows:            [abi.SHADOW_STAT_ROWS]Shadow_Map_Stats, // and of them what each level of the sun, then each light with tiles, drew in the last view that drew maps
+	shadow_rows:            [abi.SHADOW_SUN_MAPS]Shadow_Map_Stats, // and of them what each level of the sun drew in the last view that drew maps
 	light_lists:            Light_List_Stats, // of the frame two frames ago: the lists of the lights without shadows of its last view
 	ui_vertices_dropped:    u32, // of the last frame: UI vertices beyond the capacity
 	ui_shapes_dropped:      u32,
@@ -759,7 +758,7 @@ Renderer :: struct {
 	texture_view_bytes: u64, // what their targets held of the GPU when the last frame ended (texture_views_count)
 	shared_targets:  [SHARED_TARGET_CAPACITY]Shared_Target, // the targets of a frame of the views (targets_frame)
 	transients:      [TRANSIENT_HEAP_CAPACITY]Transient_Heap, // the heaps of the targets of a frame the stages of the views share (targets.odin)
-	shadow_buffers:  Shadow_Buffers,
+	shadow_state:    rhi.Buffer, // Gpu_Cull_State for the sun levels
 	passes:          [FRAME_PASS_CAPACITY]Frame_Pass, // what extensions record in the next frame
 	pass_count:      int,
 	eye_taken:       Vec3, // frame_eye_medium of the next frame
@@ -945,7 +944,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	for b in r.font_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for b in r.stats_readback {if b != 0 {rhi.buffer_destroy(d, b)}}
 	cost_destroy(r)
-	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_buffers.state, r.shadow_buffers.table}) {if b != 0 {rhi.buffer_destroy(d, b)}}
+	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_state}) {if b != 0 {rhi.buffer_destroy(d, b)}}
 	if r.light_changes != 0 {rhi.buffer_destroy(d, r.light_changes)}
 	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_volume, r.dfg, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
 	air_destroy(r)
@@ -1078,7 +1077,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Light_Grid_Weights, .Light_Grid_Weights_Comp)
 	compute(list, r, .Light_Lists, .Light_Lists_Comp)
 	compute(list, r, .Direct_Maps, .Direct_Maps_Comp)
-	traced(list, r, .Direct_Rays, .Direct_Rays_Comp, .Direct_Rays_Hw_Comp)
+	compute(list, r, .Direct_Rays, .Direct_Rays_Comp, .Software)
 	traced(list, r, .Direct_Samples, .Direct_Samples_Comp, .Direct_Samples_Hw_Comp)
 	compute(list, r, .Direct_Points, .Direct_Points_Comp)
 	compute(list, r, .Direct_Spread, .Direct_Spread_Comp)
@@ -1192,11 +1191,15 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	graphics(list, r, .Glass_Filter, translucent)
 	translucent.vertex, translucent.vertex_constants = &r.shader_codes[.Translucent_Vert], {}
 	for counting in ([]bool{false, true}) {
-		translucent.fragment = &r.shader_codes[.Translucent_Cost_Frag if counting else .Translucent_Frag]
-		translucent.blend = {0 = .Additive, 1 = .Additive}
-		graphics(list, r, .Glass_Overflow_Cost if counting else .Glass_Overflow, translucent, required = !counting)
-		translucent.blend = {0 = .Premultiplied, 1 = .Additive}
-		graphics(list, r, .Translucent_Cost if counting else .Translucent, translucent, required = !counting)
+		shaders := [2]Shader_Id{.Translucent_Frag, .Translucent_Hw_Frag}
+		if counting {shaders = {.Translucent_Cost_Frag, .Translucent_Cost_Hw_Frag}}
+		for rays, index in ([2]Pipeline_Rays{.Software, .Hardware}) {
+			translucent.fragment = &r.shader_codes[shaders[index]]
+			translucent.blend = {0 = .Additive, 1 = .Additive}
+			graphics(list, r, .Glass_Overflow_Cost if counting else .Glass_Overflow, translucent, rays = rays, required = !counting)
+			translucent.blend = {0 = .Premultiplied, 1 = .Additive}
+			graphics(list, r, .Translucent_Cost if counting else .Translucent, translucent, rays = rays, required = !counting)
+		}
 	}
 	compute(list, r, .Decal_Draws, .Decal_Draws_Comp)
 	decal := rhi.Graphics_Pipeline_Desc{
@@ -1965,7 +1968,7 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if settings.probe_spacing <= 0 {return false}
 	if settings.probe_grid < 4 || settings.probe_grid > PROBE_GRID_MAX || settings.probe_grid % 2 != 0 || settings.probe_cascades < 1 || settings.probe_cascades > VOLUME_CASCADES_MAX {return false}
 	if settings.light_budget > LIGHT_CUT_MAX || settings.glass_layers < 1 || settings.glass_layers > GLASS_LAYERS_MAX {return false}
-	if !(settings.wind_distance >= 0) || !(settings.sun_distance >= 0) || !(settings.shadow_tile_pixels > 0) {return false}
+	if !(settings.wind_distance >= 0) || !(settings.sun_distance >= 0) {return false}
 	hardware, made := tracer_settle(r, settings, retry = settings.trace_mode != r.settings.trace_mode)
 	if !made {return false}
 	hardware = geometry_migrate(r, hardware)

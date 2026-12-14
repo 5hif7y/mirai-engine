@@ -146,8 +146,6 @@ area_lights_give_what_their_points_give :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
-// The view from above without the tiles of the lights, which an orthographic
-// view draws none of: every light takes samples.
 @(private)
 area_sampled_camera :: proc(f: ^Area_Fixture) -> Camera {
 	camera := f.camera
@@ -158,7 +156,7 @@ area_sampled_camera :: proc(f: ^Area_Fixture) -> Camera {
 // The surface that shows a rectangle, its face within the clearance before
 // the plane of the light, casts no shadow of it however a ray leans: the
 // floor far to its sides, whose rays graze the plane, is lit as with that
-// face behind the plane. With the tiles of the light and with samples alone.
+// face behind the plane. Both projections must agree.
 @(test)
 the_surface_that_shows_a_rectangle_casts_no_shadow_of_it :: proc(t: ^testing.T) {
 	f: Area_Fixture
@@ -172,7 +170,7 @@ the_surface_that_shows_a_rectangle_casts_no_shadow_of_it :: proc(t: ^testing.T) 
 		return {object_id = 2, mesh = f.cube, transform = m, tint = {1, 1, 1}}
 	}
 	above := f.camera
-	cases := [?]struct {name: string, camera: Camera}{{"with tiles", above}, {"with samples", area_sampled_camera(&f)}}
+	cases := [?]struct {name: string, camera: Camera}{{"perspective", above}, {"orthographic", area_sampled_camera(&f)}}
 	for c in cases {
 		f.camera = c.camera
 		area_scene(&f, []Light_Desc{light}, []Instance_Desc{panel(&f, -0.02)})

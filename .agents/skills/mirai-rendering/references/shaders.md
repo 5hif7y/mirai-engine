@@ -155,6 +155,9 @@ void render(
   `include/ui_programs.slang` (`ui.frag`); per Sky program `include/sky/<Name>/sky_programs.slang`
   (`mirai_sky_program`, no stub). No program alpha include: `alpha_probe` flags
   `coverage` in catalog, and masked materials whose program writes alpha error with `Coverage`.
+- Both Surface probes model `mirai_ground_color` with the given position, explicit gradients
+  and fallback. Ground color alone needs no quad derivatives. A derivative in the fallback
+  still counts.
 - **Dual arithmetic only in programs:** engine stages import the dual types and constructors
   (module `mirai_dual`); `PROGRAM_LIBRARY` (`programs.odin`) imports the operator/intrinsic
   overloads (module `mirai_dual_ops`) in every program header and probe. Slang resolves overloads

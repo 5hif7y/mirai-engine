@@ -28,7 +28,6 @@
 #ifdef MIRAI_RASTER_SHADOW
 #include "shadow_maps.slang"
 #include "shadow_cull.slang"
-[[vk::binding(SLOT_PASS4, 0)]] StructuredBuffer<uint4> shadow_data : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 
 struct Stage_Vertex {
     float4 position : SV_Position;
@@ -53,7 +52,7 @@ Stage_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vulk
 #ifdef MIRAI_RASTER_SHADOW
     Visible_Cluster entry = visible[raster_source_entry(vertex.source)];
     float4 inside;
-    output.position = shadow_atlas_clip(shadow_map_at(shadow_data, params.rows, entry.program & SHADOW_ENTRY_MAP), vertex.world, inside);
+    output.position = shadow_atlas_clip(sun_level(entry.program), vertex.world, inside);
     for (uint i = 0u; i < 4u; i++) output.clip[i] = inside[i];
 #ifdef MIRAI_SHADOW_TESTED
     Instance inst = scene_instance(entry.instance);

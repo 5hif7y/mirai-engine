@@ -44,7 +44,6 @@
 #endif
 #ifdef MIRAI_RASTER_SHADOW
 #include "shadow_cull.slang"
-[[vk::binding(SLOT_PASS7, 0)]] StructuredBuffer<uint4> shadow_data : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 #endif
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
@@ -175,9 +174,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     if (raster_listed_slot(raster_entries[record + RASTER_ENTRY_BIN]) != 0u) return;
 #endif
     Visible_Cluster entry = visible[e];
-#ifdef MIRAI_RASTER_SHADOW
-    bool rest = (entry.program & SHADOW_ENTRY_REST) != 0u;
-#endif
+
     Cluster c = cluster_at(entry.cluster);
     Instance inst = scene_instance(entry.instance);
     // A list is full for good once it is passed: no vertex is placed for a
@@ -189,8 +186,8 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
 #if defined(MIRAI_HOOK_VERTEX) && defined(MIRAI_RASTER_SHADOW)
         // The maps leave the vertex hook of a batch out, but where they draw
         // one that sways as it sways (shadow_map_moves).
-        bool hooked = full == 0u && !rest && instance_batched(entry.instance) && batch_sway(batch_row(batch_of(entry.instance))) > 0.0
-            && shadow_map_moves(shadow_map_at(shadow_data, params.rows, entry.program & SHADOW_ENTRY_MAP), batch_swayed(batch_row(batch_of(entry.instance))));
+        bool hooked = full == 0u && instance_batched(entry.instance) && batch_sway(batch_row(batch_of(entry.instance))) > 0.0
+            && shadow_map_moves(sun_level(entry.program), batch_swayed(batch_row(batch_of(entry.instance))));
         cluster_moved = hooked ? gbuffer_moved(entry.instance, inst, frame.time.x) : float4(0.0);
 #endif
     }
@@ -204,7 +201,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     bool mirrored = instance_mirrored(inst) != view_mirrored();
 #ifdef MIRAI_RASTER_SHADOW
     // The square of its map in the atlas.
-    Shadow_Map map = shadow_map_at(shadow_data, params.rows, entry.program & SHADOW_ENTRY_MAP);
+    Shadow_Map map = sun_level(entry.program);
     float4 window = shadow_atlas_window(map);
     float2 resolution = float2(SHADOW_ATLAS, SHADOW_ATLAS_HEIGHT);
     // The maps draw both faces of every triangle.
@@ -212,7 +209,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     Gbuffer_Cluster k = (Gbuffer_Cluster)0;
     k.posed = INVALID;
     k.first_vertex = 0u;
-    if (!rest && inst.pose_slot != INVALID) {
+    if (inst.pose_slot != INVALID) {
         Pose_Slot p = pose_at(inst.pose_slot);
         k.posed = p.posed_word;
         k.first_vertex = p.first_vertex;
@@ -308,7 +305,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         // Once: a cluster left to the next round is tested again there.
         uint kind = draw_kind(inst);
 #ifdef MIRAI_RASTER_SHADOW
-        uint row = shadow_stat_row(entry.program & SHADOW_ENTRY_MAP) * SHADOW_ROW_WORDS;
+        uint row = entry.program * SHADOW_ROW_WORDS;
         if (listed && triangles != 0u) {
             InterlockedAdd(stats[0].shadow[SHADOW_STATS_RASTERED + kind], triangles);
             InterlockedAdd(stats[0].shadow_rows[row + SHADOW_ROW_RASTERED + kind], triangles);

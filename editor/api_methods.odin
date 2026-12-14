@@ -181,7 +181,7 @@ Api_Light_Lists :: struct {
 }
 
 Api_Shadow_Maps :: struct {
-    maps:int `mirai:"label=Maps drawn: every level of the sun, and the tiles of the lights whose casters changed"`,
+    maps:int `mirai:"label=Levels of the sun drawn across the views"`,
     instances:int `mirai:"label=Instances that handed clusters over, once for each map"`,
     clusters:int `mirai:"label=The clusters the maps drew, once for each map"`,
     clusters_masked:int `mirai:"label=Of them, of masked materials"`,
@@ -192,7 +192,6 @@ Api_Shadow_Maps :: struct {
     rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
     small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, by kind, those whose box spans less than a texel each way"`,
     levels:[gpu.SHADOW_SUN_LEVELS]Api_Shadow_Map `mirai:"label=Of each level of the sun, the finest first, of the last view that drew maps"`,
-    lights:[gpu.SHADOW_LIGHTS]Api_Shadow_Map `mirai:"label=Of the tiles of each light that holds some, by its block, of the last view that drew maps"`,
 }
 
 Api_Shadow_Map :: struct {
@@ -635,7 +634,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
         r.small_triangles=api_kind_counts(stats.small_triangles)
         for row,k in stats.shadow_rows {
             of:=Api_Shadow_Map{api_kind_counts(row.instances),int(row.clusters),api_kind_counts(row.rastered),api_kind_counts(row.small)}
-            if k<gpu.SHADOW_SUN_LEVELS {r.shadow_maps.levels[k]=of} else {r.shadow_maps.lights[k-gpu.SHADOW_SUN_LEVELS]=of}
+            r.shadow_maps.levels[k]=of
         }
         r.textures.bytes,r.textures.view_bytes=stats.texture_bytes,stats.view_target_bytes
         r.textures.pending,r.textures.reduced=int(stats.textures_pending),int(stats.textures_reduced)

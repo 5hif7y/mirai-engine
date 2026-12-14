@@ -41,6 +41,7 @@ the_outputs_of_a_source_are_its_files_found_again_by_kind_and_name :: proc(t:^te
         scene_info:=output_info(&o,"level",0)
         doc:asset.Document
         asset.document_init(&doc,asset.KIND_SCENE,p.scene,context.temp_allocator)
+        doc.kind_version=asset.SCENE_VERSION
         testing.expect_value(t,asset.import_put(&doc,&types,&scene_info),asset.Error.None)
         testing.expect_value(t,asset.document_save(&doc,scene_path),asset.Error.None)
         testing.expect_value(t,output_written(&o,p.scene,"level").code,Error_Code.None)
@@ -350,6 +351,7 @@ followed_assets_release_their_buffers_before_the_batch_ends :: proc(t:^testing.T
             id,path:=output_part(&o,asset.KIND_SCENE,name,0,".scene")
             doc:asset.Document
             asset.document_init(&doc,asset.KIND_SCENE,id)
+            doc.kind_version=asset.SCENE_VERSION
             defer asset.document_destroy(&doc)
             _,put_error:=asset.document_put(&doc,&types,"Payload",payload)
             testing.expect_value(t,put_error,.None)

@@ -54,6 +54,7 @@ doc_place :: proc(row:^Ui_Json,root:^Ui_Json=nil) -> string {
 // styles and animations it uses, in declaration order, including parts of animation groups.
 document_read :: proc(a:Assets,id:base.Asset_Id,node:string,out:^serial.Writer,source:string) -> string {
     file,found:=asset.registry_find(a.registry,id)
+    if why:=asset.registry_version_problem(file);why!="" {return why}
     if !found || !file.ui_source {return "expected an interface source"}
     if node=="" {
         bytes,e:=asset.registry_read(a.registry,file.path,context.temp_allocator)

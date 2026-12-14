@@ -298,6 +298,10 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
         at:=pop(&pending)
         file:=&files[at]
         if file.state!=.Asset {continue}
+        if why:=asset.registry_version_problem(file);why!="" {
+            cook_fail(&report,.Read_Failed,why,allocator)
+            return
+        }
         for id in asset.registry_dependencies(&registry,file) {
             needed,found:=registry.by_id[id]
             if !found {
@@ -606,8 +610,7 @@ COOK_KEYS_VERSION :: 5
 @(private="file")
 Cook_Key :: struct {key:u64,bytes,time:i64,compressed,resolved:bool}
 
-// The content hash starts after the header. An upgrade can change only
-// the version, and authoring can change ownership without touching a chunk.
+// The content hash excludes the header, including the format and ownership.
 @(private="file")
 cook_asset_key :: proc(key:u64,file:^asset.Registry_File) -> u64 {
     version:=u16(asset.UI_VERSION) if file.ui_source else file.kind_version

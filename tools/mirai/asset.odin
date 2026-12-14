@@ -10,7 +10,6 @@ import "core:strings"
 import "mirai:asset"
 import audio "mirai:audio"
 import "mirai:cook/build"
-import "mirai:cook/upgrade"
 import "mirai:editor/api"
 import "mirai:project"
 import "mirai:std/base"
@@ -43,7 +42,6 @@ ASSET_COMMANDS :: [?]Asset_Command{
     {"unpack","unpack <file> <folder>","asset.json and one file per bulk column",asset_unpack},
     {"pack","pack <folder> <file>","The binary file of an unpack folder",asset_pack},
     {"repack","repack <file>...","Rewrites files in the store's canonical asset representation",asset_repack},
-    {"upgrade","upgrade <folder>","Writes the files of a folder an older engine wrote as this build reads them, as opening a project does of its own",asset_upgrade},
 }
 
 cmd_asset :: proc(root:string,args:[]string) -> int {
@@ -160,7 +158,7 @@ rule_text :: proc(rule:asset.Text_Rule) -> string {
 @(private="file")
 load :: proc(command,path:string,doc:^asset.Document) -> bool {
     if error:=asset.document_load(doc,path);error!=.None {
-        failed(command,path,asset.error_text(error))
+        failed(command,path,asset.file_error_text(error,path))
         return false
     }
     return true
@@ -179,7 +177,7 @@ asset_info :: proc(_:string,args:[]string) -> int {
     if code:=positionals("info",args);code!=0 {return code}
     if len(args)!=1 {return misuse("info")}
     a:asset.Asset
-    if error:=asset.asset_load(&a,args[0]);error!=.None {return failed("info",args[0],asset.error_text(error))}
+    if error:=asset.asset_load(&a,args[0]);error!=.None {return failed("info",args[0],asset.file_error_text(error,args[0]))}
     defer asset.asset_close(&a)
     w:serial.Writer;serial.writer_init(&w)
     header:=a.blob.header
@@ -326,7 +324,7 @@ asset_deps :: proc(_:string,args:[]string) -> int {
     }
     if file=="" || (all || users) && folder=="" || all && users {return misuse("deps")}
     a:asset.Asset
-    if error:=asset.asset_load(&a,file);error!=.None {return failed("deps",file,asset.error_text(error))}
+    if error:=asset.asset_load(&a,file);error!=.None {return failed("deps",file,asset.file_error_text(error,file))}
     w:serial.Writer;serial.writer_init(&w)
     if folder=="" {
         for id in a.dependencies {write_id(&w,id);serial.write_u8(&w,'\n')}
@@ -363,7 +361,7 @@ asset_deps :: proc(_:string,args:[]string) -> int {
 @(private)
 verify :: proc(path:string,types:^asset.Types) -> string {
     a:asset.Asset
-    if error:=asset.asset_load(&a,path);error!=.None {return asset.error_text(error)}
+    if error:=asset.asset_load(&a,path);error!=.None {return asset.file_error_text(error,path,types)}
     defer asset.asset_close(&a)
     if reason:=asset.verify(&a,types,path);reason!="" {return reason}
     for table in a.tables {
@@ -625,14 +623,14 @@ asset_rm_scene_row :: proc(doc:^asset.Document,types:^asset.Types,location:asset
 @(private="file")
 asset_rm_file :: proc(file:string) -> int {
     a:asset.Asset
-    if error:=asset.asset_load_front(&a,file);error!=.None {return failed("rm",file,asset.error_text(error))}
+    if error:=asset.asset_load_front(&a,file);error!=.None {return failed("rm",file,asset.file_error_text(error,file))}
     id:=a.blob.header.id
     asset.asset_close(&a)
     root,_:=assets_root_of(os.dir(project.path_absolute(file,context.temp_allocator)))
     r:asset.Registry
     asset.registry_init(&r,root)
     defer asset.registry_destroy(&r)
-    if error:=asset.registry_scan(&r);error!=.None {return failed("rm",file,asset.error_text(error))}
+    if error:=asset.registry_scan(&r);error!=.None {return failed("rm",file,asset.file_error_text(error,file))}
     for at in asset.registry_dependents(&r,id) {
         dependent:=r.files[at].path
         full:=asset.registry_file_path(&r,dependent,context.temp_allocator)
@@ -740,23 +738,6 @@ path_under :: proc(path,under:string) -> bool {
     return under=="" || path==under || strings.has_prefix(path,under) && len(path)>len(under) && path[len(under)]=='/'
 }
 
-// Brings the files of a folder to the versions the build reads (cook/upgrade):
-// what opening a project does of its assets, for a folder that is of none.
-asset_upgrade :: proc(root:string,args:[]string) -> int {
-    if code:=positionals("upgrade",args);code!=0 {return code}
-    if len(args)!=1 {return misuse("upgrade")}
-    r:asset.Registry
-    asset.registry_init(&r,args[0])
-    defer asset.registry_destroy(&r)
-    if error:=asset.registry_scan(&r);error!=.None {return failed("upgrade",args[0],asset.error_text(error))}
-    report:=upgrade.registry(&r,upgrade.steps())
-    defer upgrade.report_destroy(&report)
-    if text:=upgrade.report_text(&report,context.temp_allocator);text!="" {fmt.println(text)}
-    for note in report.notes {fmt.println(note)}
-    for failure in report.failures {fmt.eprintfln("mirai asset upgrade: %s",failure)}
-    return len(report.failures)==0?0:1
-}
-
 // Writes each asset in the store's canonical representation (Codecs.None).
 asset_repack :: proc(root:string,args:[]string) -> int {
     if code:=positionals("repack",args);code!=0 {return code}
@@ -768,7 +749,7 @@ asset_repack :: proc(root:string,args:[]string) -> int {
         repacked:[]u8
         if error==.None {repacked,error=asset.document_written_as(data,.None,context.temp_allocator)}
         if error!=.None {
-            bad+=failed("repack",path,asset.error_text(error))
+            bad+=failed("repack",path,asset.file_error_text(error,path))
             continue
         }
         if string(repacked)==string(data) {continue}

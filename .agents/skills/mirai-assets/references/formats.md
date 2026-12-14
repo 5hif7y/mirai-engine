@@ -115,73 +115,20 @@ reads header + `IMPT` before bulk chunks.
 
 ### Versions
 
-- **Exact version**: every `*_view` calls `kind_check(&a, KIND, VERSION)` (`Invalid` wrong kind,
-  `Version` mismatch). Plugin kinds get `<STEM>_VERSION` from manifest `asset_kinds`
-  ([manifests](../../mirai-projects/references/projects.md#manifests)).
-- **Bump = upgrade or rebuild**: a format/meaning change bumps the version and ships its
-  [upgrade step](#upgrades), or the imported asset is imported again
-  ([reimport](../../mirai-imports/references/imports.md#identity-and-reimport)). `version_message`
-  reports a file no step reaches, with its reimport command (`mirai asset verify`,
-  `asset_errors`).
-- **Schema migration**: game types migrate by field name (`serial.Migration`, missing fields get
-  `default`); asset-kind rows require `whole=true` (missing field -> `Version`); optional tables
-  use `table_rows`. Typed saves stamp current version; generic `Document` preserves file version.
-
-### Upgrades
-
-Opening a project brings binary `.ui` versions 12 through 17 to the v17 schema and then writes
-JSON source version 1. The converter keeps ids, resolves imported widgets, replaces text aliases
-in translations and validates the import graph before writing. Cooked tables are rebuilt.
-
-Asset formats are the one thing that keeps compatibility: a project made with an older engine
-opens. `cook/upgrade` holds it all.
-
-- **A step per version.** `upgrade.steps()` is the one table: `{kind, from, run}`, where `run`
-  takes the `asset.Document` of version `from` and leaves that of `from+1`. A change of what a
-  kind stores adds the step that reads the version before, in the same task as the bump; so does
-  a component of a scene whose layout field names cannot follow (`serial.Migration` pairs fields
-  by name: a field that changes shape, splits or moves to another component is lost), which bumps
-  `SCENE_VERSION`. A step is frozen: it declares the layouts of its two versions itself, with the
-  defaults a field had then, and reads the old one by field names
-  (`scene_5`: `Mesh_Renderer.materials[8]` to `material` + `Material_Slots`).
-  An additive field such as `Interactable.offset` needs no step or version bump. Name migration
-  keeps the other fields and supplies zero for the missing offset, preserving the pivot.
-  `asset.scene_from_document` adopts a scene of the version a step reads.
-- **Opening a project runs them.** `upgrade.project_open` scans the assets of the project, of
-  its plugins and the recipes of both; each file older than the build goes through the steps from
-  its version on, in order, and is written whole over itself (temporary + rename). `mirai build`
-  and all that builds first (`edit`, `play`, `session start`), the editor at its start and
-  `cook/author.project_open` (`mirai scene|ui|records`, content tools) call it before they read
-  an asset. It says what it upgraded by kind on stderr and each file it could not as an error
-  with its path, which stays as it was and fails where it is read: older than the first step of
-  its kind, newer than the build, or with a content hash that does not match. A second pass
-  writes nothing. An imported document a person changed is upgraded and stays changed; the next
-  import follows it as it follows any document.
-- **A step reads the project**, not only its file: `Context.registry` (`mesh_slots`). A file on
-  its own (`upgrade.bytes`, `mirai asset upgrade <folder>` for a folder of no project, as the
-  recipes of the engine) upgrades without it, and a step then keeps what it cannot know as it
-  was stored.
-- **A step says what it leaves out.** What the version it writes has no place for goes, and the
-  step names it in `Context.left` (`upgrade.Left`): the report lists it with the path of the file
-  (`Report.notes`), on stderr beside what was upgraded. The file still upgrades. A scene step
-  hands its document back with `scene_give_back`, which returns the error of the records it
-  could not put.
-- A kind without steps keeps the rule above: another version is `Version` and the file is made
-  again. A plugin's kind names its steps in the same table by its fourcc.
-- **Streams have their step too** (`cook/upgrade/stream.odin`), for every kind at once: a change
-  of `STREAM_VERSION` adds there the decoder of the version before, which no reader of `asset`
-  keeps. The upgrade looks at the first stream of each file (`file_streams_0`); one of version 0
-  (4 MiB pieces and a table of sizes) is decoded (`streams_0`) into a file whose chunks are stored
-  as they are, before any step of its kind, and written with the streams of the build. The blocks
-  of the pages of a `.mesh` are streams inside `page_data` and are decoded and packed again
-  (`mesh_14_blocks`). A file of a kind of the engine without steps and of another version than
-  the build reads is left alone: it is made again anyway. Pieces of a format the compressor no
-  longer decodes (`ZSTD`, before MDC2) fail as `Codec_Missing`.
-- Tests: `the_steps_of_a_kind_reach_the_version_the_build_reads` fails when a version is
-  raised without its step, and `the_step_of_the_streams_leaves_the_version_the_build_reads` when
-  `STREAM_VERSION` is; a step adds its table-driven case of old layouts and its hostile files to
-  `cook/upgrade/upgrade_test.odin`. `cook/upgrade/stream_test.odin` reads files an engine before
-  `STREAM_VERSION` 1 wrote (`streams_0/`) against the hashes that engine gave them.
+- Opening a project leaves older files untouched. Binary asset readers reject a different
+  container version or engine kind version with `Version`. Plugin readers call
+  `kind_check(&a, KIND, VERSION)` for their own kinds using the version from
+  [manifest `asset_kinds`](../../mirai-projects/references/projects.md#manifests).
+- `mirai asset verify` reports expected and actual versions. Header scans and `import_peek`
+  can still identify a stale output and its source for
+  [reimport](../../mirai-imports/references/imports.md#identity-and-reimport).
+- A change to the stored format or meaning raises the kind version. Regenerate affected
+  assets, including those in the demo, templates and tests. Rebuild compressed data when
+  `STREAM_VERSION` changes.
+- Within the current scene version, game types migrate by field name (`serial.Migration`).
+  An added field such as `Interactable.offset` takes its default. Raise `SCENE_VERSION` when
+  field names cannot express the change. Asset-kind rows require every field (`whole=true`).
+  Optional tables use `table_rows`.
 
 ## Registry
 

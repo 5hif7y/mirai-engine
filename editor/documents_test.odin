@@ -226,6 +226,26 @@ the_steps_of_a_document_reach_its_file_once_it_has_one :: proc(t:^testing.T) {
     testing.expect(t,files_flush(s,true) && documents_test_has(f,file,"Oak"))
 }
 
+@(test)
+an_old_scene_reports_its_version_and_leaves_the_open_document_alone :: proc(t:^testing.T) {
+    f:=new(Prefab_Fixture);defer free(f)
+    if !testing.expect(t,prefab_fixture_init(t,f,"document-version")) {return}
+    defer prefab_fixture_destroy(f)
+    s:=&f.s
+    if !testing.expect_value(t,test_document_write(s,"level.scene"),Document_Error.None) {return}
+    file:=scene_file(s,"old.scene")
+    old:asset.Scene
+    if !testing.expect_value(t,asset.scene_init(&old,&f.assets.types,{42,7}),asset.Error.None) {return}
+    defer asset.scene_destroy(&old)
+    old.doc.kind_version=asset.SCENE_VERSION-1
+    if !testing.expect_value(t,asset.scene_save(&old,file),asset.Error.None) {return}
+    error:=scene_open(s,file)
+    testing.expect_value(t,error,Document_Error.Version)
+    expected:=fmt.tprintf("scene version mismatch: expected v%d, got v%d",asset.SCENE_VERSION,old.doc.kind_version)
+    testing.expect_value(t,document_error_text(error,file),expected)
+    testing.expect_value(t,document_path(s.document),"level.scene")
+}
+
 // The file of the document changed outside the editor: the next flush reads
 // it again, with a new history, and writes nothing over it.
 @(test)

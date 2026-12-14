@@ -22,7 +22,7 @@ type_failure_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alig
 asset_rows_retry_cold_types_after_each_metadata_allocation_fails :: proc(t:^testing.T) {
     Sample :: struct {value:f32,temporary:u32 `mirai:"transient"`}
     writer_types:Types;types_init(&writer_types);defer types_destroy(&writer_types)
-    doc:Document;document_init(&doc,KIND_MATERIAL,{1,2});defer document_destroy(&doc)
+    doc:Document;document_init(&doc,fourcc("TEST"),{1,2});defer document_destroy(&doc)
     value:=Sample{7,81}
     _,put_error:=document_put_row(&doc,&writer_types,"sample",&value)
     if !testing.expect_value(t,put_error,Error.None) {return}
@@ -64,7 +64,7 @@ asset_and_document_reads_propagate_migration_hash_allocation_failures :: proc(t:
     Before :: struct {value:i32}
     After :: struct {value:f64}
     types:Types;types_init(&types);defer types_destroy(&types)
-    doc:Document;document_init(&doc,KIND_MATERIAL,{1,2});defer document_destroy(&doc)
+    doc:Document;document_init(&doc,fourcc("TEST"),{1,2});defer document_destroy(&doc)
     value:=Before{42}
     table,put_error:=document_put_row(&doc,&types,"sample",&value)
     if !testing.expect_value(t,put_error,Error.None) {return}

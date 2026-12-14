@@ -11,7 +11,6 @@ import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/author"
 import "mirai:cook/textures"
-import "mirai:cook/upgrade"
 import "mirai:core"
 import "mirai:editor/history"
 import eaudio "mirai:engine/audio"
@@ -417,8 +416,6 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     if p,error:=project.open(root,engine,context.temp_allocator);error.code==.None {
         has_project=true
         if title:=project.window_title(&p.manifest);title!="" {window.title=strings.clone(title,context.temp_allocator)}
-        // Assets an older engine wrote, as this build reads them, before the editor reads any.
-        if !options.launcher && !options.check_api && owner.live==nil {_=upgrade.project_open(&p)}
     }
     // Open the store before host.app_create so virtual guest assets can borrow
     // a stable ^store.Store that outlives host.app_destroy.
@@ -558,7 +555,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
             start_open(s,scene)
         case scene!="":
             if error:=scene_open(s,scene);error!=.None {
-                fmt.eprintfln("mirai: could not open the scene %s: %s",scene,document_error_text(error))
+                fmt.eprintfln("mirai: could not open the scene %s: %s",scene,document_error_text(error,scene_file(s,scene)))
                 if options.scene!="" {
                     close(s)
                     return nil,EDITOR_SCENE
@@ -957,7 +954,7 @@ open_run :: proc(s:^Session) {
     s.open_confirmed=false
     runs_stop(s)
     asset_document_activate(s,-1)
-    if error:=document_open_tab(s,path);error!=.None {notify(s,fmt.tprintf("%s: %s",filepath.base(path),document_error_text(error)))}
+    if error:=document_open_tab(s,path);error!=.None {notify(s,fmt.tprintf("%s: %s",filepath.base(path),document_error_text(error,scene_file(s,path))))}
 }
 
 // The scene of open_path takes the place of the scene open.

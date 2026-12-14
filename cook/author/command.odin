@@ -9,7 +9,6 @@ import "core:strconv"
 import "core:strings"
 import "mirai:asset"
 import "mirai:cook/far"
-import "mirai:cook/upgrade"
 import "mirai:core"
 import "mirai:engine/gui"
 import escene "mirai:engine/scene"
@@ -97,8 +96,6 @@ BUILD_FIX :: "mirai build editor <project> builds it"
 project_open :: proc(p:^Project,root,engine:string,library:=true) -> (problem:string) {
     opened,error:=project.open(root,engine,context.temp_allocator)
     if error.code!=.None {return project.error_text(root,error,context.temp_allocator)}
-    // What it could not upgrade it said, and those files fail as they are read.
-    _=upgrade.project_open(&opened)
     p.root=strings.clone(opened.root)
     p.name=strings.clone(base.text_get(opened.manifest.name[:]))
     p.assets_root=project.folder_path(p.root,.Assets)
@@ -197,6 +194,7 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
         if record,found=asset.registry_find(&p.registry,id);!found {
             return {},fmt.tprintf("asset %s is not a .ui of the project; pass the path of a .ui of the project or its id",named)
         }
+        if why:=asset.registry_version_problem(record);why!="" {return {},why}
         path=strings.clone(record.path,context.temp_allocator)
     }
     texts:=texts_read(p.assets,p.source)

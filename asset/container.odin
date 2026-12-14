@@ -107,7 +107,7 @@ Error :: enum u8 {
     None,
     Truncated,      // shorter than its header says, or than a header
     Not_An_Asset,   // another magic
-    Version,        // a container or kind version this build does not read (kind_check)
+    Version,        // a container, kind or stream version this build does not read
     Corrupt,        // a directory, a chunk or a table that contradicts itself
     Hash,           // the content does not match its hash
     Too_Large,      // more memory than the limit of the caller
@@ -135,6 +135,14 @@ header_read :: proc(data:[]u8) -> (header:Header,error:Error) {
     if header.chunk_count>MAX_CHUNKS || header.directory_offset!=HEADER_SIZE || header.total_size<directory_end {return header,.Corrupt}
     if header.alignment==0 || header.alignment&(header.alignment-1)!=0 || header.alignment>1<<MAX_ALIGNMENT_LOG2 {return header,.Corrupt}
     return header,.None
+}
+
+// Like header_read, returns the header even on a container version mismatch.
+header_load :: proc(path:string) -> (Header,Error) {
+    head:[HEADER_SIZE]u8
+    bytes,_,read:=serial.file_read_head(path,head[:])
+    if read!=.None {return {},.Not_Found if read==.Not_Found else .IO}
+    return header_read(bytes)
 }
 
 // Writes owner into the header of a file held in data. The content and its

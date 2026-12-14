@@ -12,10 +12,18 @@ import "mirai:std/base"
 // looks for nothing. A value against the limits of its schema is the caller's
 // to check, on the columns this leaves decoded.
 verify :: proc(a:^Asset,types:^Types,path:string) -> string {
+    header:=a.blob.header
+    if info,mismatch:=kind_mismatch(header.kind,header.kind_version);mismatch {
+        if path=="" {return version_mismatch(info.name,info.version,header.kind_version)}
+        return version_message(a,types,path,allocator=context.temp_allocator)
+    }
     if !blob_verify_hash(&a.blob) {return error_text(.Hash)}
     for &table in a.tables {
         for _,column in table.columns {
-            if _,error:=asset_column_data(a,&table,column);error!=.None {return fmt.tprintf("table %s: a chunk cannot be decompressed",table.name)}
+            if _,error:=asset_column_data(a,&table,column);error!=.None {
+                if error==.Version {return error_text(error)}
+                return fmt.tprintf("table %s: a chunk cannot be decompressed",table.name)
+            }
         }
     }
     doc:Document
@@ -28,9 +36,6 @@ verify :: proc(a:^Asset,types:^Types,path:string) -> string {
     same:=len(derived)==len(a.dependencies)
     for id,at in derived {same&&=at<len(a.dependencies) && a.dependencies[at]==id}
     if !same {return "the stored dependencies are not the ones its values name"}
-    if known,found:=kind_info(a.blob.header.kind);found && known.version!=0 && a.blob.header.kind_version!=known.version {
-        return path=="" ? error_text(.Version) : version_message(a,types,path,allocator=context.temp_allocator)
-    }
     switch a.blob.header.kind {
     case KIND_MESH:
         view,error:=mesh_view(a,types)
@@ -73,7 +78,7 @@ error_text :: proc(error:Error) -> string {
     case .None: return "no error"
     case .Truncated: return "the file is truncated"
     case .Not_An_Asset: return "not a Mirai asset"
-    case .Version: return "a container or kind version this build does not read"
+    case .Version: return "asset version mismatch: regenerate the asset with this build"
     case .Corrupt: return "the directory, a chunk or a table contradict each other"
     case .Hash: return "the content does not match its hash"
     case .Too_Large: return "needs more memory than the limit"

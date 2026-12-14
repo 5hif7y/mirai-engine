@@ -86,7 +86,7 @@ api_document :: proc(s:^Session,call:^api.Call) {
                 return
             }
         }
-        if error:=document_open_tab(s,path);error!=.None {api_document_fail(call,error,path);return}
+        if error:=document_open_tab(s,path);error!=.None {api_document_fail(call,error,path,scene_file(s,path));return}
         asset_document_activate(s,-1)
     case .Activate:
         asset_document_activate(s,-1)

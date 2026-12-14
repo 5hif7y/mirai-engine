@@ -133,6 +133,7 @@ type_of_file :: proc(file:string,allocator:=context.temp_allocator) -> string {
 load :: proc(registry:^asset.Registry,types:^asset.Types,info:^core.World_Info,id:base.Asset_Id,e:^Edit,allocator:=context.allocator) -> (message:string) {
     record,found:=asset.registry_find(registry,id)
     if !found || record.kind!=asset.KIND_RECORDS {return "It is not a .records of the assets: asset.list with kind Records lists them"}
+    if why:=asset.registry_version_problem(record);why!="" {return why}
     file:asset.Asset
     data,read_error:=asset.registry_read(registry,record.path,context.temp_allocator)
     if read_error!=.None || asset.asset_take(&file,data,context.temp_allocator)!=.None {return fmt.tprintf("%s could not be read",record.path)}

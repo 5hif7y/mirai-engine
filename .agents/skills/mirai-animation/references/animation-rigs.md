@@ -36,8 +36,7 @@ parent, but not scaled, so a rig imported in centimeters at `.01` keeps its pole
 written. The IK default, `{0,1,-1}`, is a meter ahead and a meter up: knees and elbows of a rig
 of human size bend forward. A rig whose entity or a parent of it has no Transform places no pole:
 its IK, and each Multi IK with `use_pole`, does nothing that tick and reports
-`animation.rig_parent`. `.character` 14 held world points; its upgrade keeps them (the same point
-for a rig at the origin facing -Z) and says so.
+`animation.rig_parent`.
 
 ## Operations
 
@@ -69,11 +68,6 @@ for a rig at the origin facing -Z) and says so.
   projection preserves the animated bone length and reports any remaining penetration in meters.
   `cone_limit_deg` bounds the swing half-angle in degrees about each bone's animated direction:
   `0` or `180` leaves the swing unrestricted, and `(0, 180)` clamps to that half-angle.
-  Version 13 upgrades a version 12 path into a root and explicit tip and copies its force and
-  grade. Its spheres were placed in the world, where no bone carries them: they go, and the
-  upgrade says of which file ([upgrades](../../mirai-assets/references/formats.md#upgrades)).
-  Author colliders on bones again, and replace any old per-link bend limits with suitable new
-  rig authoring.
 - **Multi IK**: the one solver of chains past two bones (a reach, a tail, a spine, a body of
   several limbs): a subtree with joints (stiffness, preferred pose, limits about axes) and named
   effectors with independent weights of position and rotation. The root is resolved by name, not
@@ -190,7 +184,7 @@ chain, a topology that is too long or an incompatible target is a bind failure o
 - `multi_ik_and_dynamics_modifiers_reuse_bind_buffers_copy_snapshots_and_retire_controls` (a Multi
   IK without joints, its pole, and its goal without an effector name)
 - `dynamics_test.odin` for branching, leaf rotation, shared capsule and plane contacts, wind,
-  fluid and fast root motion. `cook/upgrade/character_test.odin` covers asset conversion.
+  fluid and fast root motion.
 - `multi_ik_modifiers_accept_named_goals_keep_effectors_independent_and_clone_solver_scratch`
 - `modifier_controls_preserve_targets_and_fade_independently_through_world_copies` and
   `discovery_test.odin` for live rig state across unrelated despawns and spawns.

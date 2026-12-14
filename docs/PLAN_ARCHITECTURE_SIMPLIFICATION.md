@@ -5,8 +5,8 @@ direct source audits of Mirai, UE6 (`ue6-main`) comparisons and three independen
 reviews.
 
 **Status.** Rules updated in [AGENTS.md](../AGENTS.md) and
-[mirai-editor](../.agents/skills/mirai-editor/SKILL.md). No runtime, editor or cook code has been
-changed yet.
+[mirai-editor](../.agents/skills/mirai-editor/SKILL.md). Block 1A item 1 removes automatic
+asset conversion and rejects stale binary versions.
 
 ---
 
@@ -20,7 +20,7 @@ changed yet.
 - **Bounded declarative tables and small POD FSMs are allowed** where strictly the clearest model
   for a subsystem (e.g. animation Chooser tables, ability phases compiled onto `Ability_Window`,
   multi-step POD sequences in `Mind`). Visual node graphs, AnimGraphs and Blueprints remain banned.
-- **Zero backward compatibility during this refactor.** Remove `cook/upgrade/` (-5,035 LOC), update
+- **Zero backward compatibility during this refactor.** Remove legacy converters and update
   in-repo consumers (`demo/`, `templates/`, tests) in the same task, and return a clear
   version-mismatch error on older assets. **Post-simplification policy:** once Wave 2 closes,
   future format version bumps ship a lightweight one-shot migration step that runs once only when
@@ -48,7 +48,7 @@ Workers and orchestrators must **not** introduce any of the following:
 - A second VFX asset format or parallel backend for Stateless particles.
 - Replacing `Mind` with a UE6-style heap/polymorphic `StateTree` (`FStateTreeInstanceStorage`).
 - Splitting `.character` into three separate files on disk (keep one asset, separate CLI views).
-- A global `assets_gen.odin` referencing every file in `assets/` (breaks dead-asset stripping and
+- A generated Odin file referencing every file in `assets/` (breaks dead-asset stripping and
   forces DLL rebuilds on every texture edit).
 - File-watcher live-sync competing with an open editor (destroys undo history).
 - Blind percentage-based test deletion or deleting `Match_Sample` without benchmark evidence.
@@ -59,7 +59,7 @@ Workers and orchestrators must **not** introduce any of the following:
 
 | Wave | Scope | Topology | Parallelism |
 | --- | --- | --- | --- |
-| **Wave 1** | **1A:** Delete `cook/upgrade`, Core & Worldgen fixes.<br>**1B:** Prefabs, Scenes & fast single-writer CLI. | 1 Neon orchestrator + Astra 6.3 workers (blocks 1A then 1B on integration branch). | Sequential foundation (all later tracks depend on it). |
+| **Wave 1** | **1A:** Remove legacy asset conversion, Core & Worldgen fixes.<br>**1B:** Prefabs, Scenes & fast single-writer CLI. | 1 Neon orchestrator + Astra 6.3 workers (blocks 1A then 1B on integration branch). | Sequential foundation (all later tracks depend on it). |
 | **Wave 1.5** | **Gameplay & Save:** Input, `Interactable`, `UI_Bind_Provider`, `abilities`, `locomotion`, `engine/save`. | 1 Neon orchestrator + Astra 6.3 workers on top of Wave 1. | Sequential before Wave 2 so locomotion, abilities and save contracts settle first. |
 | **Wave 2** | **2A:** Animation.<br>**2B:** VFX.<br>**2C:** AI & Navigation. | 3 Neon orchestrators in 3 isolated worktrees, each with Astra 6.3 workers. | Fully parallel across disjoint packages; GPU turns coordinated per machine. |
 
@@ -67,12 +67,12 @@ Workers and orchestrators must **not** introduce any of the following:
 
 ## 4. Wave 1 — Foundations, Prefabs and Fast CLI
 
-### Block 1A: Zero `cook/upgrade`, Core and Worldgen
+### Block 1A: Asset versions, Core and Worldgen
 
-**Owned paths:** `cook/upgrade/` (delete), `core/`, `cook/build/`, callers of `cook/upgrade` in
-`tools/mirai/`, `editor/editor.odin`, `cook/author/command.odin`, `asset/`.
+**Owned paths:** `core/`, `cook/build/`, `tools/mirai/`, `editor/editor.odin`,
+`cook/author/command.odin`, `asset/`.
 
-1. **Remove `cook/upgrade/` completely** (-5,035 LOC). Replace open-time upgrade hooks with a
+1. **Remove legacy asset conversion** (-5,035 LOC). Replace open-time upgrade hooks with a
    clear version-mismatch error (`expected vN, got vM`) when reading older binary assets. Update
    `demo/`, `templates/` and tests if any asset version changes.
 2. **Fix shipped build draw/ui bug** in `cook/build/world.odin:377-385`: call `draws_read(&g, pkg)`

@@ -427,8 +427,8 @@ api_file_result :: proc(s:^Session,call:^api.Call) {
 }
 
 @(private)
-api_document_fail :: proc(call:^api.Call,error:Document_Error,path:string) {
-    api.call_failf(call,api.SERVER_ERROR,"%s: %s",path,document_error_text(error))
+api_document_fail :: proc(call:^api.Call,error:Document_Error,path:string,file:="") {
+    api.call_failf(call,api.SERVER_ERROR,"%s: %s",path,document_error_text(error,file))
 }
 
 @(private)
@@ -448,7 +448,7 @@ api_scene_open :: proc(s:^Session,call:^api.Call) {
     target:=strings.clone(path,call.allocator)
     tools_release(s)
     if error:=scene_open(s,target);error!=.None {
-        api_document_fail(call,error,target)
+        api_document_fail(call,error,target,scene_file(s,target))
         return
     }
     host.load_ready(s.app,.Scene,core.world_entities(edited_world(s)).alive)

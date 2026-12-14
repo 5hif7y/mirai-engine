@@ -36,9 +36,6 @@ profile_streamed :: proc "contextless" (profile:data.Profile) -> data.Profile {r
 //
 // A range of the decoded bytes reads the header, the ends of the pieces it covers and of the one
 // before them, and decodes only those pieces.
-//
-// Only this version is read here. Raising it adds to cook/upgrade/stream.odin the step that reads
-// the version before, which opening a project runs over the files that hold it.
 STREAM_VERSION :: 1
 @(private) STREAM_HEAD :: 9
 STORED :: data.Format(u32('N')|u32('O')<<8|u32('N')<<16|u32('E')<<24)
@@ -229,7 +226,8 @@ unpack :: proc(d:^Stream_Decoder,src,dst:[]u8) -> Error {
 // The header of a stream of total decoded bytes, from its first STREAM_HEAD bytes.
 @(private)
 stream_head_read :: proc "contextless" (head:[]u8,total:int) -> (format:data.Format,count:int,error:Error) {
-    if len(head)<STREAM_HEAD || head[0]!=STREAM_VERSION || total<0 || total>=PACK_MAX {return 0,0,.Corrupt}
+    if len(head)<STREAM_HEAD || total<0 || total>=PACK_MAX {return 0,0,.Corrupt}
+    if head[0]!=STREAM_VERSION {return 0,0,.Version}
     format=data.Format(u32_read(&head[1]))
     count=int(u32_read(&head[5]))
     if count!=(1 if format==STORED else stream_pieces(total)) {return 0,0,.Corrupt}

@@ -308,6 +308,23 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
     expect_run(&cli,1,fmt.tprintf("FAIL %s: font: the file is not a TrueType or OpenType font with the outlines it declares\nFAIL %s: strings: an empty or repeated language or key, or an entry out of order, repeated, or outside the text or the UTF-8\nFAIL %s: prompts: a family or an entry that does not exist, a key too many or too few, a part outside its texture, or a repeated entry\n",file(&cli,"face.font"),file(&cli,"menu.strings"),file(&cli,"pad.prompts")),
         "verify",file(&cli,"face.font"),file(&cli,"menu.strings"),file(&cli,"pad.prompts"))
 
+    mesh:=file(&cli,"plant.mesh")
+    mesh_bytes,read:=os.read_entire_file(mesh,context.temp_allocator)
+    if !testing.expect(t,read==nil && len(mesh_bytes)>=HEADER_SIZE) {return}
+    for offset in ([2]int{10,8}) {
+        mesh_bytes[offset]-=1
+        testing.expect(t,os.write_entire_file(mesh,mesh_bytes)==nil)
+        expected:=fmt.tprintf("mesh version mismatch: expected v%d, got v%d",MESH_VERSION,MESH_VERSION-1)
+        if offset==8 {expected=fmt.tprintf("container version mismatch: expected v%d, got v%d",VERSION,VERSION-1)}
+        result:=expect_run(&cli,1,ANY,"verify",mesh)
+        testing.expect(t,strings.contains(result.out,expected),result.out)
+        result=expect_run(&cli,1,ANY,"info",mesh)
+        testing.expect(t,strings.contains(result.err,expected),result.err)
+        after,_:=os.read_entire_file(mesh,context.temp_allocator)
+        testing.expect(t,mem.compare(mesh_bytes,after)==0)
+        mesh_bytes[offset]+=1
+    }
+
     // Misuse.
     testing.expect_value(t,run(&cli).code,2)
     testing.expect_value(t,run(&cli,"explode").code,2)

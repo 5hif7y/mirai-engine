@@ -34,7 +34,7 @@ import "mirai:std/serial"
 // places in its hierarchy an instance set itself as of that file; updating
 // it from its prefab replaces everything else.
 
-SCENE_VERSION :: 8 // 8: the damage of a Destructible and the strain of a Strain_Field are speeds (cook/upgrade)
+SCENE_VERSION :: 8 // 8: the damage of a Destructible and the strain of a Strain_Field are speeds
 ENTITY_NAME_BYTES :: 64
 OVERRIDE_PATH_BYTES :: 96
 
@@ -546,14 +546,12 @@ scene_save :: proc(scene:^Scene,path:string,sync:=false) -> Error {
     return serial.file_write_atomic(path,data,sync)==.None?.None:.IO
 }
 
-// Takes a document as a scene. The document is the scene's from here on; on
-// failure it is destroyed. version: the one the document is of, another than
-// this build's for a step of cook/upgrade, which reads the one before its own.
-scene_from_document :: proc(scene:^Scene,types:^Types,doc:^Document,version:u16=SCENE_VERSION) -> Error {
+// Takes ownership of doc and destroys it on failure.
+scene_from_document :: proc(scene:^Scene,types:^Types,doc:^Document) -> Error {
     scene^={types=types,doc=doc^}
     doc^={}
     scene_arrays_init(scene)
-    error:=scene_adopt(scene,version)
+    error:=scene_adopt(scene)
     if error!=.None {scene_destroy(scene)}
     return error
 }
@@ -582,10 +580,10 @@ scene_load :: proc(scene:^Scene,types:^Types,path:string,allocator:=context.allo
 }
 
 @(private="file")
-scene_adopt :: proc(scene:^Scene,version:u16) -> Error {
+scene_adopt :: proc(scene:^Scene) -> Error {
     doc,types:=&scene.doc,scene.types
     if doc.kind!=KIND_SCENE {return .Invalid}
-    if doc.kind_version!=version {return .Version}
+    if doc.kind_version!=SCENE_VERSION {return .Version}
     entities,found:=document_table(doc,TABLE_ENTITIES)
     if !found || len(doc.tables[entities].columns)!=4 {return .Corrupt}
     if entities!=0 {

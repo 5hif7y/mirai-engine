@@ -11,7 +11,6 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
-import "mirai:cook/upgrade"
 import "mirai:core"
 import erender "mirai:engine/render"
 import escene "mirai:engine/scene"
@@ -346,7 +345,34 @@ writing_a_widget_follows_its_parameters_in_the_files_that_use_it :: proc(t:^test
     testing.expect(t,problem!="" && slice.equal(file_bytes(&p,"kit/screen.ui"),before))
 }
 
-// An added component field with a zero default migrates by name, without a scene version step.
+@(test)
+opening_a_project_leaves_an_outdated_scene_untouched_and_reports_both_versions_on_read :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"old-scene")
+    if !copied {return}
+    info,described:=test_info(t,Game_World)
+    if !described {return}
+    defer test_info_destroy(&info)
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    scene:asset.Scene
+    if !testing.expect_value(t,asset.scene_init(&scene,&types,{42,7}),asset.Error.None) {return}
+    defer asset.scene_destroy(&scene)
+    scene.doc.kind_version=asset.SCENE_VERSION-1
+    bytes,err:=asset.scene_bytes(&scene,context.temp_allocator)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    path:=project.path(root,"assets/old.scene",allocator=context.temp_allocator)
+    if !testing.expect(t,os.write_entire_file(path,bytes)==nil) {return}
+    p:Project
+    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
+    defer project_close(&p)
+    p.info=&info
+    out:serial.Writer;serial.writer_init(&out,0,context.temp_allocator)
+    problem:=scene_read(&p,"old.scene",&out)
+    expected:=fmt.tprintf("old.scene: scene version mismatch: expected v%d, got v%d",asset.SCENE_VERSION,asset.SCENE_VERSION-1)
+    testing.expect_value(t,problem,expected)
+    testing.expect(t,slice.equal(file_bytes(&p,"old.scene"),bytes))
+}
+
+// An added component field with a zero default migrates by name.
 @(test)
 an_interactable_without_an_offset_keeps_its_pivot :: proc(t:^testing.T) {
     Before :: struct {
@@ -363,9 +389,6 @@ an_interactable_without_an_offset_keeps_its_pivot :: proc(t:^testing.T) {
     testing.expect_value(t,asset.scene_set(&s,1,"Interactable",&old),asset.Error.None)
     data,err:=asset.scene_bytes(&s);defer delete(data)
     if !testing.expect_value(t,err,asset.Error.None) {return}
-    c:=upgrade.Context{types=&types}
-    out,changed,error:=upgrade.bytes(data,&c,upgrade.steps());defer delete(out)
-    testing.expect(t,error==.None && !changed)
     loaded:asset.Scene
     if !testing.expect_value(t,asset.scene_read(&loaded,&types,data),asset.Error.None) {return}
     defer asset.scene_destroy(&loaded)

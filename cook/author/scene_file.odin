@@ -66,6 +66,13 @@ scene_open :: proc(p:^Project,f:^Scene_File,path:string,exists:bool) -> (problem
     if exists {
         bytes,error:=asset.registry_read(&p.registry,path,context.temp_allocator)
         if error==.None {error=asset.scene_read(&f.scene,&p.types,bytes,context.temp_allocator)}
+        if error==.Version {
+            if header,e:=asset.header_read(bytes);e==.None && header.kind_version!=asset.SCENE_VERSION {
+                return fmt.tprintf("%s: %s",path,asset.version_mismatch("scene",asset.SCENE_VERSION,header.kind_version))
+            }
+            full:=asset.registry_file_path(&p.registry,path,context.temp_allocator)
+            return fmt.tprintf("%s: %s",path,asset.file_error_text(error,full))
+        }
         if error!=.None {
             return fmt.tprintf("asset %s is not a scene that loads (%v); mirai asset verify says what its file has",path,error)
         }

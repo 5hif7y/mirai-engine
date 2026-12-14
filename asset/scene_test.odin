@@ -253,7 +253,7 @@ scene_refuses_files_whose_tables_contradict_each_other :: proc(t:^testing.T) {
         table,_:=document_table(doc,TABLE_ENTITIES)
         document_table_remove(doc,table)
     })
-    expect(t,&types,&w,.Invalid,true,proc(doc:^Document) {doc.kind=KIND_MESH})
+    expect(t,&types,&w,.Invalid,true,proc(doc:^Document) {doc.kind=KIND_MESH;doc.kind_version=MESH_VERSION})
     // Entities need not be the first table of the file.
     expect(t,&types,&w,.None,false,proc(doc:^Document) {
         entities:=doc.tables[0]

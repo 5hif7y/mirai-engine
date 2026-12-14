@@ -40,8 +40,7 @@ follow their entity's transform.
   Presets `joint_{fixed,spherical,revolute,prismatic,distance}`. Two static bodies (static
   colliders, or one jointed to the world) are at rest: no solver joint, no capacity, no error; it
   is made from the frames it took once one moves. A joint whose `a` and `b` are one body is
-  `Invalid_Bodies`. Scenes before `SCENE_VERSION` 7 move a parent-relative frame into `a_anchor`
-  (`cook/upgrade/scene_6`).
+  `Invalid_Bodies`.
 - A rider of an `input.Mount` (`core.Carried`), and what hangs from it, has no body or compound
   shape until it gets off; a `core.place` on an entity without a made body writes its `Transform`
   (under its parent), where the body is then made.

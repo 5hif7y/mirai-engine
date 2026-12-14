@@ -33,6 +33,7 @@ Document_Error :: enum u8 {
     No_Assets,   // the application has no assets folder
     Not_Found,
     Not_A_Scene, // unreadable, or not a scene
+    Version,
     Host_Only,
     Rejected,    // the World could not take it
     Write_Failed,
@@ -86,12 +87,13 @@ scene_title :: proc(path:string) -> string {
     return name
 }
 
-document_error_text :: proc(error:Document_Error) -> string {
+document_error_text :: proc(error:Document_Error,file:="") -> string {
     switch error {
     case .None:         return ""
     case .No_Assets:    return "the project has no assets folder"
     case .Not_Found:    return "no such file"
     case .Not_A_Scene:  return "not a scene"
+    case .Version:      return asset.file_error_text(.Version,file)
     case .Host_Only:    return COLLAB_HOST_SCENE
     case .Rejected:     return "the world could not take it"
     case .Write_Failed: return "the file could not be written"
@@ -137,7 +139,7 @@ scene_open :: proc(s:^Session,path:string) -> Document_Error {
     loaded,error:=scene_load_file(s,file)
     if error!=.None {
         if loaded!=nil {asset.scene_destroy(loaded);free(loaded)}
-        host.load_fail(s.app,.Scene,document_error_text(error))
+        host.load_fail(s.app,.Scene,document_error_text(error,file))
         return error
     }
     opening:=host.load_phase_begin(s.app,.Editor)
@@ -417,6 +419,7 @@ scene_load_file :: proc(s:^Session,file:string) -> (loaded:^asset.Scene,error:Do
     #partial switch opened {
     case .None:
     case .Not_Found: return nil,.Not_Found
+    case .Version:   return nil,.Version
     case:            return nil,.Not_A_Scene
     }
     defer asset.asset_close(&source)

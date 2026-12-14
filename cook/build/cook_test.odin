@@ -115,7 +115,7 @@ names :: proc(report:^Cook_Report) -> (kept,dropped:string) {
 }
 
 @(test)
-a_header_only_upgrade_recooks_the_asset_and_its_dependents :: proc(t:^testing.T) {
+a_stale_asset_is_refused_and_a_header_change_recooks_its_dependents :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"cook-header")
     if folder=="" {return}
     assets:=fmt.tprintf("%s/assets",folder)
@@ -128,8 +128,14 @@ a_header_only_upgrade_recooks_the_asset_and_its_dependents :: proc(t:^testing.T)
     defer asset.document_destroy(&mat)
     config:=Cook_Desc{assets=assets,output=fmt.tprintf("%s/out",folder),code_ids={SPARE},
                       keys=fmt.tprintf("%s/keys",folder),quick=true,allocator=context.temp_allocator}
+    mat.kind_version=asset.MATERIAL_VERSION-1
+    testing.expect_value(t,asset.document_save(&mat,fmt.tprintf("%s/wood.mat",assets)),asset.Error.None)
+    stale:=cook_assets(config)
+    testing.expect_value(t,stale.error,Cook_Error.Read_Failed)
+    testing.expect_value(t,stale.detail,fmt.tprintf("wood.mat: material version mismatch: expected v%d, got v%d",asset.MATERIAL_VERSION,mat.kind_version))
+    mat.kind_version=asset.MATERIAL_VERSION
     for reused,i in ([3]int{0,1,3}) {
-        mat.kind_version=asset.MATERIAL_VERSION-u16(i==0)
+        if i==1 {mat.owner=MAIN}
         testing.expect_value(t,asset.document_save(&mat,fmt.tprintf("%s/wood.mat",assets)),asset.Error.None)
         report:=cook_assets(config)
         if !testing.expectf(t,report.error==.None,"%s",report.detail) {return}

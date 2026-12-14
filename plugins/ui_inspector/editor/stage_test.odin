@@ -4,6 +4,7 @@ import "core:testing"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
+import "mirai:cook/author"
 
 @(test)
 handles_resize_and_snap_to_the_edges_near_them :: proc(t:^testing.T) {
@@ -69,6 +70,27 @@ each_interface_keeps_where_it_was_left :: proc(t:^testing.T) {
     u.id=base.Asset_Id{1,1}
     view_take(u)
     testing.expect(t,u.selected==3 && u.nodes_scroll.y==40 && u.stage.zoom==2)
-    testing.expect_value(t,widget_file_name("My Card!"),"My_Card")
-    testing.expect_value(t,widget_file_name("../"),"widget")
+}
+
+@(test)
+the_preview_shows_bound_names_and_floats_inside_the_stage :: proc(t:^testing.T) {
+    texts:=make([dynamic]u8,context.temp_allocator)
+    node:=ui.tree_node_record(&texts,-1,{kind=.Text,name="title",text="HP {health}",float={to=.Safe}})
+    shown:=make([dynamic]u8,context.temp_allocator)
+    preview_node(&node,texts[:],&shown,false,nil)
+    testing.expect_value(t,node.float.to,ui.Float_To.Safe) // the stage is the area it hangs from
+    testing.expect_value(t,ui.tree_string(shown[:],node.text),"HP {{health}}")
+    bound:=ui.tree_node_record(&texts,-1,{kind=.Text,name="trips",bind_text="trips"})
+    preview_node(&bound,texts[:],&shown,false,nil)
+    testing.expect_value(t,ui.tree_string(shown[:],bound.text),"{{trips}}")
+    testing.expect_value(t,ui.tree_string(shown[:],bound.bind_text),"")
+    list:=ui.tree_node_record(&texts,-1,{kind=.List,name="slots",bind_items="slots"})
+    preview_node(&list,texts[:],&shown,false,nil)
+    testing.expect_value(t,list.count,u16(3))
+    // A component counts as the nodes of its template.
+    nodes:=[]ui.Tree_Node{ui.tree_node_record(&texts,-1,{kind=.Box,name="root"}),ui.tree_node_record(&texts,0,{kind=.Component,name="card",component=1})}
+    template:=[]ui.Tree_Node{ui.tree_node_record(&texts,-1,{kind=.Box,name="card"}),ui.tree_node_record(&texts,0,{kind=.Text,name="title"})}
+    components:=[]ui.Tree_Component{ui.tree_component_record("card",0,2)}
+    data:=ui.Tree_Data{text=texts[:],nodes=nodes,component_nodes=template,components=components}
+    testing.expect_value(t,author.tree_node_count(data,nodes[1],0),2)
 }

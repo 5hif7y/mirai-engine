@@ -77,7 +77,8 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
     if info==nil {return {},"build the editor for this project first"}
     r:ui.Records
     if !records_read(assets,id,&r,context.temp_allocator) {return {},"expected a .ui that loads"}
-    row:=ui.document_row_of(&r,node)
+    reading:=ui.Reading{allocator=context.temp_allocator}
+    row:=tree_row(&reading,&r,node,"node")
     if node=="" || row<0 {return {},fmt.tprintf("no node named '%s'",node)}
     binding:=requested
     k:=r.nodes[row].kind
@@ -89,6 +90,7 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
             k=nodes[0].kind
             for &param in params {
                 if serial.text_field(param.name[:])!=requested {continue}
+                if param.field==.Data {binding="Data"}
                 if target,b,ok:=param_binding(nodes[:],&param);ok {k,binding=target,fmt.tprintf("%v",b)}
             }
             // A row widget can pass its data straight to a nested control.

@@ -15,22 +15,10 @@ import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
 
-// The document of a .ui, in a tab next to the scenes: the interface as the
-// game builds it and the properties of the node chosen, with its nodes in
-// the Hierarchy of the left panel.
-// What the document changes goes to the file of the asset as a step of the
-// history of the document once the UI lets go of it (a drag, a typed value,
-// a popup); undo and redo are those of every asset document. The file is
-// read again when it or the history changes and nothing waits to be written:
-// after undo, redo or a change from outside. What waits goes to its document before another comes to the
-// front, Play starts or the API reads a .ui.
-
 SCOPE :: ui.Id(0x75696e73)
-NODE_ROW :: f32(24)
-LABEL_CAPACITY :: 48
-TEXT_EDIT :: 1024 // bytes of a text the document edits in a row or in place
-UI_VIEWS :: 8     // .ui whose node chosen, scrolls and stage the document keeps while another is in front
-UI_RENAMES :: 8   // nodes of the tree renamed before a write, which the .ui that instance it follow
+TEXT_EDIT :: 1024
+UI_VIEWS :: 8
+NODE_DRAG :: f32(4)
 
 @(storage)
 Ui_Documents :: struct {provider:editor.Asset_Document_Provider}
@@ -38,91 +26,67 @@ ui_documents_default :: proc() -> Ui_Documents {
     return {provider={kinds={0=asset.KIND_UI},count=1,hierarchy={0},flat={0},creates={0},create=ui_create}}
 }
 
-// The bytes of the empty .ui Create of the content browser and asset.create make.
 ui_create :: proc(s:^editor.Session,kind:asset.Fourcc,id:base.Asset_Id) -> []u8 {
-    a:=s.app.assets
-    if a==nil || kind!=asset.KIND_UI {return nil}
-    r:ui.Records
-    if !ui.records_load(&r,author.ui_empty_data(),context.temp_allocator) {return nil}
-    bytes,error:=author.records_commit(author.assets_of(a),id,&r,nil)
-    return bytes if error==.None else nil
+    if kind!=asset.KIND_UI || id=={} {return nil}
+    text:=strings.concatenate({`{"id":"`,fmt.tprintf("%016x%016x",id[0],id[1]),`","nodes":[{"name":"root","kind":"Box","width":"grow","height":"grow","float":{"to":"Surface"}}]}`},context.temp_allocator)
+    return author.ui_json_bytes(author.ui_json_parse(text))
 }
 
-Section :: enum u8 {Node,Layout,Floating,Focus,Style,Events,Image,Animations,Component,Parameters,Fonts,Styles}
+Node_Rename :: struct {from,to:[ui.TREE_NAME_CAPACITY]u8}
 
 @(storage,free="ui_inspector_free")
 Ui_Inspector :: struct {
     allocator:runtime.Allocator,
-    id:base.Asset_Id,      // the .ui of the document in front
-    read:bool,             // records hold what its file holds
-    failed:bool,           // the file could not be read
-    stamp:[2]i64,          // size and time of the file when the records were read or written
-    cursor:int,            // of the history of the document then
-    records:ui.Records,
-    pending:bool,          // the records changed and the file does not have it yet
-    label:[LABEL_CAPACITY]u8, // the step of history the change becomes
-    change:u64,            // advances with every change of the records
-    selected:int,          // row of the nodes; -1: none
+    id:base.Asset_Id,
+    read,failed,pending:bool,
+    stamp:[2]i64,
+    cursor:int,
+    revision,change:u64,
+    arena:virtual.Arena,
+    allocated:bool,
+    root:^author.Ui_Json,
+    rows:[]^author.Ui_Json,
+    data:ui.Tree_Data,
+    imports:[]ui.Tree_Data,
+    selected,scrolled:int,
+    folded:[]bool,
+    label:string,
+    rename:Node_Rename,
     preview:Preview,
     stage:Stage,
-    nodes_scroll,properties_scroll,add_scroll:[2]f32,
-    scrolled:int,          // the node properties_scroll is of: another starts at the top
-    views:[UI_VIEWS]Ui_View,
-    view_clock:u64,
-    search:[64]u8,         // of the properties
-    search_length:int,
-    style_rename:bool,     // the name of style_renamed is typed
-    style_renamed:int,
-    style_name:[ui.TREE_NAME_CAPACITY]u8,
-    style_name_length:int,
-    open:[Section]bool,
-    advanced:[Section]bool, // the Advanced fold of each card is open
-    event_open:[8]bool,    // the parts of the card Events open, by happening
-    overrides_closed:bool, // the part Overrides of an instance is closed
-    state_open:[Node_State]bool, // the fold of each state in the Style card is open
-    state_shown:Node_State,      // the state Edit shows the selected node in: the fold opened last
-    variant_rename:bool,   // the name of the variant of the node chosen is typed
-    variant_name:[ui.TREE_NAME_CAPACITY]u8,
-    variant_name_length:int,
-    anim:int,              // the animation the Animations section shows; -1: none
+    gesture:Stage_Gesture,
     editing:Inline_Edit,
     input:Preview_Input,
-    clip:author.Clip_Nodes,       // what Copy copied
-    renames:[UI_RENAMES]Node_Rename,
-    rename_count:int,
-    imports:Imports_Cache, // the widgets the records of the document name
-    drag:Node_Drag,
-    texts:Texts_Edit,      // what the popup of texts of a localized node edits
     languages:Texts_Languages,
-    pick_prefix:[ui.TREE_PATH_CAPACITY]u8, // the path the list of a binding walked so far
-    pick_length:int,
-    pick_scroll:[2]f32,
+    views:[UI_VIEWS]Ui_View,
+    view_clock:u64,
+    nodes_scroll,properties_scroll,add_scroll,pick_scroll:[2]f32,
+    search,filter:[64]u8,
+    buffer:[TEXT_EDIT]u8,
+    search_length,filter_length:int,
+    choices:[]Path_Choice,
+    pick_note,prefix:string,
+    widgets,style_names,token_lines:[]string,
+    bind_keys:[ui.Binding]string,
     bind_types:author.Bind_Types,
-    problems:[dynamic]author.Bind_Problem, // of the .ui of the project, against the game of checked_info
-    checked:[dynamic]Ui_Checked,    // the .ui those problems are of, as they were read
+    problems:[dynamic]author.Bind_Problem,
+    checked:[dynamic]Ui_Checked,
     checked_uses:[dynamic]base.Asset_Id,
     checked_info:^core.World_Info,
     checked_revision:u64,
-    problem:[author.BIND_PROBLEMS]author.Bind_Problem, // of the document in front, for change, problem_assets and problem_info
+    problem:[author.BIND_PROBLEMS]author.Bind_Problem,
     problem_count:int,
-    problem_change,problem_assets:u64,
-    problem_info:^core.World_Info,
-    widget_scope:author.Path_Scope, // where the @ paths of the document start, for widget_scope_id
-    widget_scope_id:base.Asset_Id,
-    widget_scope_revision:u64,
-    widget_scope_info:^core.World_Info,
-    ux:Ux,                 // the hierarchy, the stage and the cards as a person handles them (nodes.odin)
+    info:^core.World_Info,
 }
 
 ui_inspector_free :: proc(u:^Ui_Inspector) {
-    ui.records_destroy(&u.records)
+    if u.allocated {virtual.arena_destroy(&u.arena)}
     preview_free(&u.preview)
-    author.clip_destroy(&u.clip)
-    imports_free(&u.imports)
     delete(u.input.actions)
+    for choice in u.choices {delete(choice.path,u.allocator)}
+    delete(u.choices,u.allocator);delete(u.prefix,u.allocator);delete(u.pick_note,u.allocator)
     author.bind_types_free(&u.bind_types)
     delete(u.problems);delete(u.checked);delete(u.checked_uses)
-    ux_free(&u.ux)
     u^={}
 }
 
@@ -137,25 +101,15 @@ ui_inspector_document :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App,in
     if a==nil {return}
     if u.allocator.procedure==nil {
         u.allocator=app.allocator
-        u.selected,u.anim=-1,-1
-        for open in ([]Section{.Node,.Layout,.Style,.Component}) {u.open[open]=true}
+        u.selected=-1
         u.stage=STAGE_DEFAULT
-        u.drag.row=-1
     }
     inspector_sync(s,u,a,d.id,d.history.cursor)
-    // What it binds that the game does not have, once a gesture ends and after each build.
-    if u.read && !u.pending && app.info!=nil && (u.problem_change!=u.change || u.problem_assets!=a.revision || u.problem_info!=app.info) {
-        u.problem_change,u.problem_assets,u.problem_info=u.change,a.revision,app.info
-        data:=ui.records_data(&u.records)
-        imports,imported:=imports_cached(&u.imports,a,data,u.allocator)
-        u.problem_count=author.bind_check(&u.bind_types,u.allocator,author.assets_of(a),app.info,data,imports,imported,u.problem[:])
-        for &problem in u.problem[:u.problem_count] {problem.asset=u.id}
-    }
     // What the AI is told the user picked: the node chosen, by name, or by kind and row.
     if n:=selected_node(u);n!=nil {
-        labels:=KIND_LABELS
+        kind:=author.ui_json_value(u.rows[u.selected],"kind")
         name:=serial.text_field(n.name[:])
-        editor.asset_document_pick(d,{fmt.tprintf("%s (%s)",name,labels[n.kind]) if name!="" else fmt.tprintf("%s %d",labels[n.kind],u.selected)})
+        editor.asset_document_pick(d,{fmt.tprintf("%s (%s)",name,kind) if name!="" else fmt.tprintf("%s %d",kind,u.selected)})
     } else {editor.asset_document_pick(d,nil)}
     ctx:=g.ctx
     // Auto: the prompts of the device used last, as a game shows them.
@@ -165,7 +119,6 @@ ui_inspector_document :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App,in
     }
     stage_toolbar(s,u)
     hierarchy_build(s,u,a)
-    nodes_actions(s,u,a,d)
     document,details,room:=editor.asset_workspace_details(s)
     id:=ui.id_derive(ctx,SCOPE,"document")
     if ui.panel(ctx,id,document) {
@@ -197,59 +150,64 @@ ui_inspector_document :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App,in
                 properties(s,u,a,details.width.value)
             }
         }
-        // Over the editor, out of the clip of the panels.
-        if n:=selected_node(u);n!=nil {texts_window(s,u,n)}
     }
-    inspector_commit(s,u,a,d)
+    if u.read && u.pending && u.gesture.handle==.None {inspector_write(s,u,a,d)}
 }
 
-// The nodes of the document.
-scope_nodes :: proc(u:^Ui_Inspector) -> []ui.Tree_Node {return u.records.nodes[:]}
-
-// The node chosen; nil for none.
 selected_node :: proc(u:^Ui_Inspector) -> ^ui.Tree_Node {
-    if u.selected<0 || u.selected>=len(u.records.nodes) {return nil}
-    return &u.records.nodes[u.selected]
+    if !u.read || u.selected<0 || u.selected>=len(u.data.nodes) {return nil}
+    return &u.data.nodes[u.selected]
 }
 
-// The records changed: they go to the file once nothing holds them, as a
-// step called label.
 changed :: proc(u:^Ui_Inspector,label:string) {
-    if !u.pending {ui.tree_text_set(u.label[:],label)}
+    if !u.pending {u.label=label}
     u.pending=true
     u.change+=1
 }
 
 @(private)
 inspector_sync :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,id:base.Asset_Id,cursor:int) {
+    stamp:=file_stamp(a,id)
     if u.id!=id {
         view_keep(u)
-        ui.records_destroy(&u.records)
         preview_free(&u.preview)
-        u.id,u.read,u.failed,u.pending,u.rename_count=id,false,false,false,0
-        u.anim=-1
-        u.editing={}
-        u.texts.open=false
+        u.id,u.read,u.failed,u.pending=id,false,false,false
+        u.folded=nil
         view_take(u)
+    } else if u.pending || (u.read || u.failed) && u.stamp==stamp && u.cursor==cursor && u.revision==a.revision && u.info==s.app.info {return}
+    name:string
+    if n:=selected_node(u);n!=nil {name=strings.clone(serial.text_field(n.name[:]),context.temp_allocator)}
+    closed:=make([dynamic]string,context.temp_allocator)
+    for folded,i in u.folded {
+        if folded {append(&closed,strings.clone(author.ui_json_value(u.rows[i],"name"),context.temp_allocator))}
     }
-    // An undo or a redo moves the history, also when the file keeps its stamp.
-    stamp:=file_stamp(a,id)
-    if u.pending || (u.read || u.failed) && u.stamp==stamp && u.cursor==cursor {return}
-    records:ui.Records
-    if !author.records_read(author.assets_of(a),id,&records,u.allocator) {u.failed=true;u.stamp,u.cursor=stamp,cursor;return}
-    first:=!u.read
-    // What an undo or a redo changed is chosen, as in a scene; records read
-    // from the file, as these are, compare byte by byte.
-    if !first {
-        if row:=author.records_changed_row(&u.records,&records,u.selected);row>=0 {u.selected=row}
+    if u.allocated {virtual.arena_destroy(&u.arena)}
+    u.root,u.rows,u.data,u.imports,u.folded=nil,nil,{},nil,nil
+    u.widgets=nil
+    u.read,u.failed,u.stamp,u.cursor,u.revision,u.info=false,true,stamp,cursor,a.revision,s.app.info
+    u.editing,u.gesture,u.rename={},{},{}
+    u.allocated=virtual.arena_init_growing(&u.arena)==nil
+    if !u.allocated {return}
+    alloc:=virtual.arena_allocator(&u.arena)
+    u.root=author.ui_json_read(author.assets_of(a),id,alloc)
+    if u.root==nil {return}
+    why:string
+    u.data,u.imports,why=uitree.read_source(&a.registry,&a.types,id,u.root.raw,alloc)
+    if why!="" {editor.notify(s,why);return}
+    u.rows=author.ui_json_rows(u.root,alloc)
+    if len(u.rows)!=len(u.data.nodes) {return}
+    u.folded=make([]bool,len(u.rows),alloc)
+    if len(u.folded)!=len(u.rows) {return}
+    for name in closed {
+        if name!="" {for row,i in u.rows {if author.ui_json_value(row,"name")==name {u.folded[i]=true;break}}}
     }
-    ui.records_destroy(&u.records)
-    u.records=records
-    u.read,u.failed,u.stamp,u.cursor,u.rename_count=true,false,stamp,cursor,0
+    u.selected=min(max(u.selected,0),len(u.rows)-1)
+    if name!="" {for row,i in u.rows {if author.ui_json_value(row,"name")==name {u.selected=i;break}}}
     u.change+=1
-    if first && u.selected<0 && len(u.records.nodes)>0 {u.selected=0}
-    u.selected=min(u.selected,len(scope_nodes(u))-1)
-    u.anim=min(u.anim,len(u.records.anims)-1)
+    u.read,u.failed=true,false
+    property_choices(u)
+    u.problem_count=author.bind_check(&u.bind_types,u.allocator,author.assets_of(a),s.app.info,u.data,u.imports,true,u.problem[:])
+    for &problem in u.problem[:u.problem_count] {problem.asset=id}
 }
 
 // The size and time of the file of an asset, which change with every write.
@@ -296,17 +254,6 @@ view_take :: proc(u:^Ui_Inspector) {
     u.scrolled=u.selected
 }
 
-// Writes the records into the file once nothing holds them.
-@(private)
-inspector_commit :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,d:^editor.Asset_Document) {
-    if !u.pending || u.id=={} {return}
-    ctx:=s.gui.ctx
-    if ctx.active!=0 || ctx.edit.id!=0 || ctx.popup.count>0 || u.editing.row>=0 && u.editing.open {return}
-    inspector_write(s,u,a,d)
-}
-
-// What the records hold unwritten goes to the document of their .ui, in
-// front or not; it is lost when that document closed.
 inspector_flush :: proc(s:^editor.Session,u:^Ui_Inspector) {
     a:=s.app.assets
     if !u.pending || a==nil {return}
@@ -334,10 +281,7 @@ inspector_binding_error :: proc(u:^Ui_Inspector,a:author.Assets,info:^core.World
     previous:=u.problem[:u.problem_count]
     // The display limit can hide the next failure until the user repairs one.
     if len(previous)==len(u.problem) {
-        saved:ui.Records
-        if author.records_read(a,u.id,&saved,context.temp_allocator) {
-            before:=ui.records_data(&saved)
-            deps,ok:=author.tree_imports(a,before)
+        if before,deps,ok:=uitree.read(a.registry,a.types,u.id);ok {
             for {
                 more,err:=make([]author.Bind_Problem,len(previous)*2,context.temp_allocator)
                 if err!=nil {return "Could not check the previous bindings"}
@@ -348,7 +292,7 @@ inspector_binding_error :: proc(u:^Ui_Inspector,a:author.Assets,info:^core.World
         }
     }
     for &issue in found[:count] {
-        if issue.fault!=.Path {continue}
+        if issue.fault!=.Path && issue.fault!=.Template {continue}
         issue.asset=u.id
         known:=false
         for &old in previous {
@@ -366,241 +310,35 @@ inspector_binding_error :: proc(u:^Ui_Inspector,a:author.Assets,info:^core.World
     return ""
 }
 
-// Writes the records into the file, tidied (keys in order, no row nothing
-// uses), as a step of the history of d. Records that would not load go back
-// to what the file has. The .ui that instance it follow the nodes renamed.
 @(private)
 inspector_write :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,d:^editor.Asset_Document) -> bool {
-    u.pending=false
-    renames,count:=u.renames,u.rename_count
-    u.rename_count=0
-    record,found:=asset.registry_find(&a.registry,u.id)
-    if !found {return false}
-    path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
-    ui.records_tidy(&u.records)
-    params:=author.widget_params(author.assets_of(a),u.id)
-    imports,imported:=imports_cached(&u.imports,a,ui.records_data(&u.records),u.allocator)
-    bytes:[]u8
-    error:=asset.Error.Invalid
-    if imported {bytes,error=author.records_commit(author.assets_of(a),u.id,&u.records,imports)}
-    data:=ui.records_data(&u.records)
-    if error!=.None {
-        why:=author.load_why(author.assets_of(a),data,imports) if imported else author.widget_why(author.assets_of(a),data)
-        editor.notify(s,fmt.tprintf("That change leaves an interface that does not load (%s): it was undone",why) if error==.Invalid else fmt.tprintf("The interface could not be written: %v",error))
-        u.read=false
+    u.pending,u.read=false,false
+    if u.stamp!=file_stamp(a,u.id) || u.cursor!=d.history.cursor {
+        editor.notify(s,"The interface changed during this edit. Reloading the latest version.")
         return false
     }
-    if why:=inspector_binding_error(u,author.assets_of(a),s.app.info,data,imports,renames[:count]);why!="" {
-        editor.notify(s,why)
-        u.read=false
-        return false
-    }
-    label:=string(u.label[:])
-    for c,i in u.label {if c==0 {label=string(u.label[:i]);break}}
-    if !editor.asset_document_write(s,d,path,bytes,label) {u.read=false;return false}
-    u.stamp,u.cursor=file_stamp(a,u.id),d.history.cursor
-    u.change+=1
-    for &rename in renames[:count] {widget_rename_follow(s,u.id,serial.text_field(rename.from[:]),serial.text_field(rename.to[:]))}
-    widget_params_follow(s,a,u.id,author.params_changes(params,author.data_params(data,imports)))
+    if u.gesture.moved && !gesture_store(u) {editor.notify(s,"Could not save the layout");return false}
+    bytes:=author.ui_json_bytes(u.root)
+    if why:=source_write(s,u.id,bytes,u.label,d,u);why!="" {editor.notify(s,why);return false}
     return true
 }
 
-// ---------------------------------------------------------------- widgets
-
-// Whether the document can be a widget: one root, what a use names as its
-// parts and where what it holds goes.
-widget_declares :: proc(u:^Ui_Inspector) -> bool {
-    roots:=0
-    for &n in u.records.nodes {roots+=int(n.parent<0)}
-    return roots==1
-}
-
-// What the uses of a widget gave follows where its parameters go now
-// (author.widget_params_follow): one step of history for each file changed.
-widget_params_follow :: proc(s:^editor.Session,a:^host.Assets,id:base.Asset_Id,changes:[]author.Param_Change) {
-    author.widget_params_follow(author.assets_of(a),id,changes,proc(user:rawptr,id:base.Asset_Id,records:^ui.Records) -> bool {
-        _,written:=records_write((^editor.Session)(user),id,records,"Follow widget")
-        return written
-    },s)
-}
-
-// The widgets the records of the document name, as host.ui_tree_imports read
-// them, while their files keep their stamps: they are read again when one
-// changes or the records name others.
-Imports_Cache :: struct {
-    arena:virtual.Arena,
-    ready:bool,
-    widgets:[dynamic]base.Asset_Id, // by row of components
-    stamps:[dynamic]uitree.Stamp,
-    imports:[]ui.Tree_Data,
-    controls:[][]ui.Tree_Node,
-    ok:bool,
-    revision:u64, // of the assets when they did not read: they are read again when it changes
-}
-
-imports_free :: proc(c:^Imports_Cache) {
-    if c.ready {virtual.arena_destroy(&c.arena)}
-    delete(c.widgets);delete(c.stamps)
-    c^={}
-}
-
-imports_cached :: proc(c:^Imports_Cache,a:^host.Assets,data:ui.Tree_Data,allocator:runtime.Allocator) -> ([]ui.Tree_Data,bool) {
-    same:=c.ready && len(c.widgets)==len(data.components) && (c.ok || c.revision==a.revision)
-    for component,i in data.components {
-        if !same {break}
-        same=component.widget==c.widgets[i]
-    }
-    for stamp in c.stamps {
-        if !same {break}
-        file,found:=asset.registry_find(&a.registry,stamp.id)
-        same=found && file.size==stamp.size && file.time==stamp.time
-    }
-    if same {return c.imports,c.ok}
-    imports_free(c)
-    if virtual.arena_init_growing(&c.arena)!=nil {return host.ui_tree_imports(a,data)}
-    c.ready,c.revision=true,a.revision
-    c.widgets=make([dynamic]base.Asset_Id,0,len(data.components),allocator)
-    c.stamps=make([dynamic]uitree.Stamp,allocator)
-    for component in data.components {append(&c.widgets,component.widget)}
-    c.imports,c.ok=host.ui_tree_imports(a,data,&c.stamps,virtual.arena_allocator(&c.arena))
-    if c.ok {
-        arena:=virtual.arena_allocator(&c.arena)
-        c.controls=make([][]ui.Tree_Node,len(c.imports),arena)
-        for linked,i in c.imports {c.controls[i]=author.widget_nodes(linked,arena)}
-    }
-    return c.imports,c.ok
-}
-
-// The node a path of names ("slot/icon") reaches from nodes of data, as an
-// override names it: a name of nodes, or past the name of an instance the
-// name of a node of its widget, whose root the name of the instance is.
 @(private)
-data_node :: proc(data:ui.Tree_Data,nodes:[]ui.Tree_Node,path:string) -> (node:ui.Tree_Node,ok:bool) {
-    for &n in nodes {
-        name:=serial.text_field(n.name[:])
-        if name=="" || !strings.has_prefix(path,name) || len(path)>len(name) && path[len(name)]!='/' {continue}
-        if n.kind!=.Component {
-            if len(path)==len(name) {return n,true}
-            continue
-        }
-        inner:=author.data_template(data,int(n.component))
-        if len(inner)==0 {return}
-        if len(path)==len(name) {return inner[0],true}
-        rest:=path[len(name)+1:]
-        for &child in inner[1:] {if serial.text_field(child.name[:])==rest {return child,true}}
-        return
-    }
-    return
-}
-
-// The records an instance of the tree is made of, linked, and their nodes
-// its overrides name.
-@(private)
-override_nodes :: proc(u:^Ui_Inspector,a:^host.Assets,instance:int) -> (data:ui.Tree_Data,nodes:[]ui.Tree_Node,ok:bool) {
-    r:=&u.records
-    if instance<0 || instance>=len(r.nodes) || r.nodes[instance].kind!=.Component {return}
-    c:=int(r.nodes[instance].component)-1
-    if c<0 || c>=len(r.components) {return}
-    imports,imported:=imports_cached(&u.imports,a,ui.records_data(r),u.allocator)
-    if !imported || c>=len(imports) {return}
-    return imports[c],imports[c].nodes,true
-}
-
-// The names an override of an instance of the tree can reach: the nodes of
-// its widget and, past an instance of another widget there, the nodes of
-// that one.
-override_targets :: proc(u:^Ui_Inspector,a:^host.Assets,instance:int) -> []string {
-    names:=make([dynamic]string,context.temp_allocator)
-    data,nodes,ok:=override_nodes(u,a,instance)
-    if !ok {return nil}
-    for &n in nodes {
-        name:=serial.text_field(n.name[:])
-        if name=="" {continue}
-        append(&names,name)
-        if n.kind!=.Component {continue}
-        inner:=author.data_template(data,int(n.component))
-        for &child in inner[min(1,len(inner)):] {
-            if child_name:=serial.text_field(child.name[:]);child_name!="" {append(&names,fmt.tprintf("%s/%s",name,child_name))}
-        }
-    }
-    return names[:]
-}
-
-// Turns a field of an override on or off; on, it takes what the node it
-// names has, so it changes nothing until a value changes.
-override_field_set :: proc(u:^Ui_Inspector,a:^host.Assets,override:int,field:ui.Node_Field,on:bool) {
-    r:=&u.records
-    if override<0 || override>=len(r.overrides) {return}
-    o:=&r.overrides[override]
-    data,nodes,ok:=override_nodes(u,a,int(o.instance))
-    node:ui.Tree_Node
-    found:=false
-    if ok {
-        named,named_found:=data_node(data,nodes,serial.text_field(o.node[:]))
-        node=named;found=named_found
-    }
-    if !found {
-        if on {o.fields+={field}} else {o.fields-={field}}
-        return
-    }
-    source:^ui.Records
-    if r.components[int(r.nodes[o.instance].component)-1].widget!={} {
-        source=new(ui.Records,context.temp_allocator)
-        if !ui.records_load(source,data,context.temp_allocator) {return}
-    }
-    ui.records_override_field(r,override,field,on,source,node)
-}
-
-// A node of the tree renamed from one name to another, which the overrides
-// of the .ui that instance it follow.
-Node_Rename :: struct {from,to:[ui.TREE_NAME_CAPACITY]u8}
-
-// The overrides of the .ui of the project that name node from of the .ui id,
-// also through instances of widgets that instance it, name it to: one step
-// of history for each file changed.
-widget_rename_follow :: proc(s:^editor.Session,id:base.Asset_Id,from,to:string) {
+source_write :: proc(s:^editor.Session,id:base.Asset_Id,bytes:[]u8,label:string,document:^editor.Asset_Document=nil,inspector:^Ui_Inspector=nil) -> string {
     a:=s.app.assets
-    if a==nil || from=="" || to=="" {return}
-    for &file in a.registry.files {
-        if file.kind!=asset.KIND_UI || file.id=={} || file.id==id {continue}
-        records:ui.Records
-        if !author.records_read(author.assets_of(a),file.id,&records,context.temp_allocator) {continue}
-        if records_rename_follow(a,&records,id,from,to)>0 {records_write(s,file.id,&records,"Rename node")}
+    file,found:=asset.registry_find(&a.registry,id)
+    if !found {return "the .ui is not in the assets"}
+    data,imports,why:=uitree.read_source(&a.registry,&a.types,id,string(bytes))
+    if why!="" {return why}
+    if uitree.validate(data,imports,context.temp_allocator)!=.None {return author.load_why(author.assets_of(a),data,imports)}
+    if inspector!=nil {
+        if why=inspector_binding_error(inspector,author.assets_of(a),s.app.info,data,imports,{inspector.rename});why!="" {return why}
     }
-}
-
-// Renames from to to in the overrides of records that name node from of
-// the .ui id, as widget_rename_follow does in each file; how many changed.
-@(private)
-records_rename_follow :: proc(a:^host.Assets,records:^ui.Records,id:base.Asset_Id,from,to:string) -> (count:int) {
-    for &o in records.overrides {
-        c:=int(records.nodes[o.instance].component)-1 if int(o.instance)<len(records.nodes) else -1
-        if c<0 || c>=len(records.components) {continue}
-        count+=int(override_rename(a,o.node[:],records.components[c].widget,id,from,to))
+    path:=asset.registry_file_path(&a.registry,file.path,context.temp_allocator)
+    doc:=document
+    if doc==nil {
+        for &open in s.asset_documents {if open.id==id && open.kind==asset.KIND_UI {doc=&open;break}}
     }
-    return
-}
-
-// Renames from in the path of an override of an instance of widget where it
-// names a node of the .ui id: each name past one of an instance is of the
-// widget of that instance.
-@(private)
-override_rename :: proc(a:^host.Assets,field:[]u8,widget,id:base.Asset_Id,from,to:string) -> bool {
-    path:=serial.text_field(field)
-    w,start:=widget,0
-    for depth:=0;w!={} && start<len(path) && depth<ui.TREE_DEPTH;depth+=1 {
-        if w==id {return author.path_part_rename(field,start,from,to)}
-        end:=strings.index_byte(path[start:],'/')
-        end=len(path) if end<0 else start+end
-        records:ui.Records
-        if !author.records_read(author.assets_of(a),w,&records,context.temp_allocator) {return false}
-        next:base.Asset_Id
-        for &n in records.nodes {
-            if serial.text_field(n.name[:])!=path[start:end] || n.kind!=.Component {continue}
-            if c:=int(n.component)-1;c>=0 && c<len(records.components) {next=records.components[c].widget}
-            break
-        }
-        w,start=next,end+1
-    }
-    return false
+    if doc!=nil {return "" if editor.asset_document_write(s,doc,path,bytes,label) else "could not save the document"}
+    return "" if editor.file_write(s,path,bytes,label) else "could not save the interface"
 }

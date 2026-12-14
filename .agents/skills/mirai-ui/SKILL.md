@@ -176,7 +176,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   picker, a stable editor frame without allocating): the tests of `editor/kit`.
 - The document of a `.ui` (`ui.inspect`, `ui.write`, tokens, roundtrip):
   `cook/author/ui_document_test.odin`; widgets (use, params, reach through, slot, cycles):
-  `ui_files_test.odin` in that package; follow and Make widget: `project_files_test.odin` in
+  `ui_files_test.odin` in that package; JSON editing and stage history: `project_files_test.odin` in
   `plugins/ui_inspector/editor`.
 - `.ui` file, in `host`: `ui_check_test.odin` (roundtrip of `host.ui_tree_document` and
   `ui_tree_view`; `asset.ui_check` refuses what `ui.tree_load` refuses) and `ui_asset_test.odin`

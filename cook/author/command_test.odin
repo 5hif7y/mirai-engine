@@ -716,11 +716,9 @@ ui_round_trip :: proc(p:^Project,path:string,id:base.Asset_Id) -> (bytes:[]u8,te
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     if why=ui_read(p,path,&out);why!="" {return}
-    r:ui.Records
-    if !records_read(p.assets,id,&r,context.temp_allocator) {return nil,nil,"it does not read"}
     keys:=texts_read(p.assets,p.source)
     written:Written
-    if bytes,_,why=ui_apply(p,id,&r,string(serial.writer_bytes(&out)),&keys,&written);why!="" {return}
+    if bytes,_,why=ui_apply(p.assets,nil,id,"",string(serial.writer_bytes(&out)),&keys,&written,false,false);why!="" {return}
     texts,why=texts_written(&keys,&p.types,{})
     return
 }

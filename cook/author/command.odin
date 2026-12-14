@@ -188,12 +188,10 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
     path:=asset_path(named)
     record,found:=asset.registry_find_path(&p.registry,path)
     fresh:=!found && strings.has_suffix(path,".ui") && !strings.contains_rune(path,':')
-    r:ui.Records
     id:base.Asset_Id
     if fresh {
         if patch {return {},"patch needs an existing interface"}
         id=asset.content_id(p.name,"ui",path)
-        if !ui.records_load(&r,ui_empty_data(),context.temp_allocator) {return {},"the .ui could not be made: memory ran out"}
     } else {
         unknown:string
         if id,unknown=asset.registry_resolve(&p.registry,path,".ui");unknown!="" {return {},fmt.tprintf("asset: %s",unknown)}
@@ -201,20 +199,18 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
             return {},fmt.tprintf("asset %s is not a .ui of the project; pass the path of a .ui of the project or its id",named)
         }
         path=strings.clone(record.path,context.temp_allocator)
-        if !records_read(p.assets,id,&r,context.temp_allocator) {return {},"the .ui could not be loaded for editing"}
     }
     texts:=texts_read(p.assets,p.source)
     params:=widget_params(p.assets,id)
-    bytes:[]u8
-    imports:[]ui.Tree_Data
-    if bytes,imports,problem=ui_apply(p,id,&r,text,&texts,&written,patch);problem!="" {return {},problem}
+    bytes,after,why:=ui_apply(p.assets,p.info,id,"",text,&texts,&written,fresh,patch)
+    if why!="" {return {},why}
     written.path,written.fresh=path,fresh
     file:=project.path(p.assets_root,path,allocator=context.temp_allocator) if fresh else asset.registry_file_path(&p.registry,path,context.temp_allocator)
     if outside!="" {file,written.path=outside,outside}
     if problem=file_put(p,file,path,bytes,&written);problem!="" {return}
     if problem=texts_put(p,&texts);problem!="" {return}
     // What the files that use this widget gave follows where its parameters go now.
-    written.followed=widget_params_follow(p.assets,id,params_changes(params,data_params(ui.records_data(&r),imports)),proc(user:rawptr,id:base.Asset_Id,records:^ui.Records) -> bool {
+    written.followed=widget_params_follow(p.assets,id,params_changes(params,after),proc(user:rawptr,id:base.Asset_Id,records:^ui.Records) -> bool {
         p:=(^Project)(user)
         record,found:=asset.registry_find(&p.registry,id)
         if !found {return false}
@@ -227,19 +223,29 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
     return
 }
 
-// The bytes of the .ui id once the document text declares it in r, with what
-// its keys say set in texts. problem: why the document is refused.
-@(private)
-ui_apply :: proc(p:^Project,id:base.Asset_Id,r:^ui.Records,text:string,texts:^Texts,written:^Written,patch:=false) -> (bytes:[]u8,imports:[]ui.Tree_Data,problem:string) {
-    reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(&p.registry)}
-    args:=Tree_Args{reading=&reading,types=&p.types,registry=&p.registry,assets=p.assets,info=p.info,asset=id,texts=texts}
-    applied,loads:bool
-    if patch {written.made,written.removed,applied=document_patch(&args,r,text)} else {
-        written.made,written.removed,applied=document_apply(&args,r,-1,text)
+// CLI and RPC share one document transaction, including subtree selection and validation.
+ui_apply :: proc(a:Assets,info:^core.World_Info,id:base.Asset_Id,node,text:string,texts:^Texts,written:^Written,fresh,patch:bool) -> (bytes:[]u8,params:[]ui.Tree_Param,problem:string) {
+    reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(a.registry)}
+    args:=Tree_Args{reading=&reading,types=a.types,registry=a.registry,assets=a,info=info,asset=id,texts=texts}
+    r:ui.Records
+    if fresh {
+        if !ui.records_load(&r,ui_empty_data(),context.temp_allocator) {return nil,nil,ui.READING_MEMORY}
+    } else if !records_read(a,id,&r,context.temp_allocator) {
+        return nil,nil,"the .ui could not be loaded for editing"
+    }
+    root:=-1
+    if node!="" {
+        root=tree_row(&reading,&r,node,"node")
+        if root<0 {return nil,nil,reading.problem}
+    }
+    applied:bool
+    if patch {written.made,written.removed,applied=document_patch(&args,&r,text)} else {
+        written.made,written.removed,applied=document_apply(&args,&r,root,text)
     }
     if !applied {return nil,nil,reading.problem}
-    if bytes,imports,loads=document_bytes(&args,id,r);!loads {return nil,nil,reading.problem}
-    return
+    encoded,imports,ok:=document_bytes(&args,id,&r)
+    if !ok {return nil,nil,reading.problem}
+    return encoded,data_params(ui.records_data(&r),imports),""
 }
 
 // Writes a changed asset and refreshes the registry.

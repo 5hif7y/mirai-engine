@@ -115,6 +115,21 @@ read :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,files:
     return ui_read_file(&loader,id)
 }
 
+// Preview unsaved source with the same import stack and cycle checks as a registered file.
+read_source :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,text:string,allocator:=context.temp_allocator) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
+    loader:=UI_Loader{registry=registry,types=types,allocator=allocator,stack={0=id},depth=1}
+    return source(&loader,id,text)
+}
+
+@(private)
+source :: proc(l:^UI_Loader,id:base.Asset_Id,text:string) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
+    reading:=ui.Reading{allocator=l.allocator,raw=text,assets=asset.registry_assets(l.registry)}
+    ok:bool
+    data,imports,ok=ui.tree_source_read(text,{asset=id,reading=&reading,user=l,load=ui_load_widget},l.allocator)
+    if !ok {problem=reading.problem if reading.problem!="" else "the interface could not be loaded"}
+    return
+}
+
 @(private)
 ui_read_file :: proc(l:^UI_Loader,id:base.Asset_Id) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,ok:bool) {
     if l.depth>=len(l.stack) {return}
@@ -127,9 +142,8 @@ ui_read_file :: proc(l:^UI_Loader,id:base.Asset_Id) -> (data:ui.Tree_Data,import
     bytes,read:=asset.registry_read(l.registry,record.path,l.allocator)
     if read!=.None {return}
     if record.ui_source {
-        text:=strings.trim_space(string(bytes))
-        reading:=ui.Reading{allocator=l.allocator,raw=text,assets=asset.registry_assets(l.registry)}
-        return ui.tree_source_read(text,{asset=id,reading=&reading,user=l,load=ui_load_widget},l.allocator)
+        tree,linked,why:=source(l,id,strings.trim_space(string(bytes)))
+        return tree,linked,why==""
     }
     file:asset.Asset
     if asset.asset_take(&file,bytes,l.allocator)!=.None || file.blob.header.id!=id || !asset.blob_verify_hash(&file.blob) {return}

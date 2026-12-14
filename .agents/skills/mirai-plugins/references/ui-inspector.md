@@ -2,62 +2,44 @@
 
 Editor-only plugin `ui_inspector` (enabled in demo): opens `.ui` assets as editor documents with
 hierarchy, live preview stage, inspector, and API (`plugins/ui_inspector/editor/`:
-`ui_inspector_editor.odin`, `api_tree.odin`). Shared headless authoring lives in `cook/author`
-(`records.odin`, `records_ux.odin`, `ui_document.odin`, `ui_bindings.odin`, `ui_follow.odin`), so
-editor API and [`mirai ui`](../../mirai-agent-api/references/api.md#mirai-ui-and-mirai-scene) run
-identical logic.
+`ui_inspector_editor.odin`, `api_tree.odin`). The editor edits ordered JSON with
+`cook/author/ui_json.odin`. The command line and RPC share `author.ui_apply` for document and patch
+semantics.
 
 ## Document
 
-- `editor.Asset_Document_Provider` registers `.ui` with its own hierarchy. Every edit records to
-  document history (`editor.file_write`); invalid trees (`ui.tree_load` failure) are refused with a
-  reason. Undo/redo reloads and selects the changed row (`records_changed_row`); files reload only
-  when size/mtime or history cursor change.
-- Pending stage gestures flush (`inspector_flush`) on tab switch, Play, and every `.ui` API call.
-- On save, track keys sort by time and unreferenced rows prune (`records_tidy`); named styles,
-  file animations, and named images (`<img=...>`) stay.
-- Transient view state (folds, selection, filter, scroll, stage) lives in `Ui_Inspector.ux`.
-  Selected node is the AI chat context (`editor.asset_document_pick`).
-- **Hierarchy:** **+ Add** offers node kinds and other `.ui` widgets excluding cyclic ancestors
-  (`widget_reaches`). Unfolded instance children are read-only (`Pane.readonly`). **Make widget**
-  extracts a `Box` subtree into a sibling `.ui` with parameters for named texts/bindings.
-  Copy/paste (`Clip_Nodes`, `records_paste_rows`) reuses destination named styles/animations/fonts/
-  widgets by name and copies images/node-anims per node (never self-instancing). **Rename**
-  enforces unique node names and updates focus/ghost refs plus overrides in consumer `.ui`s
-  (`records_rename`, `widget_rename_follow`); delete clears focus/ghost refs.
-- **Preview & Properties:** Builds via `ui.tree_load` + `ui.tree_build` at reference resolution
-  (`Tree_Build_Desc.area`) with `Preview_Samples` (missing paths fall back to `{leaf}` text / 3
-  list items; floats clip via `ui.Box.clip_floats`). Properties show type-relevant cards, reset to
-  `node_default`, grid `grid_tracks`, visibility `Hidden`/`Collapsed`, `{field}` text rows, widget
-  overrides (`slot/icon`, copied on enable via `records_override_field`), file animations, and
-  localized `.strings` keys ([texts](../../mirai-assets/references/kinds.md#texts), ASCII in
-  editor, UTF-8 via `texts.set`; CSV round-trip via `texts.export`/`texts.import`).
+- The asset document provider opens UTF-8 JSON sources. The inspector keeps the ordered object
+  tree and a preview loaded by `uitree.read_source` in a document arena. It reloads on file, asset,
+  build or history changes. Node rows follow preorder in `nodes` and `children`.
+- A change writes indented JSON with the same asset id. The loader resolves imports and checks
+  the result before the editor writes the bytes as one history step. Undo and redo swap the
+  actual file bytes. Invalid edits show a reason and reload the previous source. A pending drag
+  finishes on release, switching tabs, starting Play or a UI API call.
+- Hierarchy filters and folds nodes. **Add** inserts a child of a container or a sibling of a
+  leaf. Picking a widget adds its file to `use`. The arrows reorder siblings. Delete removes a
+  subtree. Edit the selected name in the inspector header. Names must be unique. Local navigation,
+  ghost and widget parameter references follow a rename. Selection supplies the AI chat context.
+- Properties include text, a localized key, image texture and fit, layout and widget parameters.
+  Use a number, `fit`, `grow` or a percentage for sizes. Padding takes a number or a JSON array.
+  Reset removes a property. Edit localized text in the chosen language in the stage or inspector.
+  Translations live in [texts](../../mirai-assets/references/kinds.md#texts).
+- The preview uses game layout at the reference resolution with sample values from game types.
+  When a path cannot resolve, the preview substitutes field names and sample list items.
 
 ### Styles
 
-- Nodes use a named style (`ui.Tree_Style_Info`: name + family `Box`/`Text`/`Control`, ignored by
-  game runtime) or **None** (private look; shared unnamed rows copy on first edit).
-- Per-type defaults live in `Tree_Style_Info.defaults` (at most one style per node type, matching
-  family; not copied on cross-file paste). Without one, first node uses `node_default_look` (boxes
-  stay unstyled).
-- Editing a node with a named style creates an unnamed override (`extends`, marked `*`); **Apply to
-  style** (`records_style_save`) writes it back, **Revert** discards it. Event sounds on shared
-  styles prompt node-override vs style. Unused styles delete (`records_style_remove`; overrides
-  count as uses).
-- Layout never changes per variant/state. State rules store only deltas over base (`look_begin`);
-  renaming a variant updates rules/nodes/templates/overrides (`records_variant_rename`). In Edit,
-  preview shows the selected node in the last opened state fold.
+Choose a named style from this file or a file it uses. Inline fill, text color, radius and font
+size edit the node's `look`. The first local change to a named style retains it in `extends`.
+**Tokens** lists available color and number values. Edit animations, state rules, shared styles
+and widget declarations in JSON or through the API.
 
 ## Paths
 
-`.ui` files name data paths directly ([data tree](../../mirai-ui/references/ui.md#data-tree)); no
-entity-side bindings card exists.
-
-- Pickers filter by `bind_kind`/`type_fits` (existing sources first, then game/engine components
-  and storages; `List` starts at element; widgets use `@` for widget `Data`).
-- `ui_bindings_check` validates `.ui`s against the open build (full on build change, incremental on
-  asset change + consumers, cached widget imports in `imports_cached`), reporting up to
-  `BIND_PROBLEMS` per file.
+The Bindings card shows text fields for the selected control. The link button opens a searchable
+list from `author.ui_paths`. Follow a source or struct to its fields, or select a compatible
+value. A list child starts at its element. Widget data uses `@`. Binding errors are checked
+against the loaded game. Existing broken paths can be repaired one at a time. The project check
+revisits changed files and their consumers, and checks all files after a build.
 
 ## API
 
@@ -74,8 +56,8 @@ Invalid writes change nothing and report location (`nodes[0].children[2]: ...`).
   override). `key` marks `Localized` (`""` auto-derives key from `text` and writes `.strings`;
   [texts](../../../../docs/game/ui/texts.md)). `use` adds/prunes imported `.ui` libraries (fails if
   still referenced). Paths (`bind_*`, `fields`, `data`, widget params) are validated against game
-  types (`document_paths_check`, skipping `@` widget paths). Widget `Tree_Param` changes propagate
-  via `widget_params_follow`.
+  types (`document_paths_check`, skipping `@` widget paths). Widget uses name their parameters in
+  JSON.
 - `ui.capture`: renders `.ui` offscreen at design size × density with `Scene`/`Checker`/`Color`
   background, forced `node` `states`, `variant`, `language`, `family`, and `seconds` elapsed.
 - `ui.describe` lists kinds, widgets and their keys. `ui.paths` offers enum names and write
@@ -127,9 +109,8 @@ Create cards **Interface** (`UI_Screen`), **Panel** (fixed `World_Widget`), and 
 
 ## Verification
 
-- `mirai test cook/author`: `ui_document_test.odin`, `ui_files_test.odin`, `command_test.odin`.
-- `mirai test plugins/ui_inspector/editor`: paste, Make widget, preview, `project_files_test.odin`:
-  - `a_renamed_node_renames_the_overrides_of_the_interfaces_that_use_its_widget`
-  - `the_check_of_interfaces_reads_again_only_what_changed_and_finds_what_the_full_check_finds`
-  - `a_write_refuses_the_paths_the_game_lacks_and_changes_nothing`
-- Live check in demo editor: `editor.document` + `capture`; manual test for drag/inline edit/Try.
+- `mirai test cook/author` covers ordered JSON, documents, widgets, paths and CLI transactions.
+- `mirai test plugins/ui_inspector/editor` covers stage selection, inline text, dragging, history,
+  hierarchy, widget insertion, binding checks, refused writes and API schemas.
+- In a demo sandbox, open `interface/menu.ui` with `editor.document` and capture with `ui=true`.
+  Check Edit, Try, Play, path suggestions and `ui.capture`. Undo a patch and inspect the source.

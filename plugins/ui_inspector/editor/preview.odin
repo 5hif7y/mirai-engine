@@ -60,10 +60,10 @@ STAGE_ZOOM_MAX :: f32(8)
 Preview :: struct {
     tree:ui.Widget_Tree,
     instance:ui.Tree_Instance,
-    change:u64,      // of the records it was made from; 0: none
+    change:u64,      // of the source it was made from; 0: none
     assets:u64,      // revision of the assets its images and programs were resolved at
     info:^core.World_Info, // of the game its samples were made from
-    valid:bool,      // the records load
+    valid:bool,      // the source loads
     sampled:bool,    // its paths read samples; otherwise they were taken out
     origins:[dynamic]int, // by node of the tree: the row of the scope it comes from
     center:[2]f32,   // of the box at the size of the game, as the last frame laid it out
@@ -135,7 +135,7 @@ stage_navigate :: proc(ctx:^ui.Context,u:^Ui_Inspector,room:ui.Rect) {
 // A node as the preview builds it. With samples its paths stay; without,
 // they go: bound texts show their field, templates their text, a localized
 // node what its key says in the language texts are written in, and a bound
-// list three elements. Its text goes to shown, from the texts of the records.
+// list three elements. Its text goes to shown, from the texts of the source.
 @(private)
 preview_node :: proc(n:^ui.Tree_Node,texts:[]u8,shown:^[dynamic]u8,sampled:bool,said:^base.Texts) {
     text:=ui.tree_string(texts,n.text)
@@ -370,7 +370,7 @@ samples_shown :: proc(p:^Preview) {
 
 // ---------------------------------------------------------------- the tree
 
-// Makes the tree again when the records, the assets or the game changed.
+// Makes the tree again when the source, the assets or the game changed.
 @(private)
 preview_update :: proc(u:^Ui_Inspector,app:^host.App,allocator:runtime.Allocator) {
     a:=app.assets
@@ -383,14 +383,11 @@ preview_update :: proc(u:^Ui_Inspector,app:^host.App,allocator:runtime.Allocator
     preview_free(p)
     p.change,p.assets,p.info=u.change,a.revision,app.info
     p.center,p.drawn,p.scale,p.game=center,drawn,scale,game
-    data:=ui.records_data(&u.records)
-    imports,imported:=imports_cached(&u.imports,a,data,u.allocator)
-    if !imported {return}
-    preview_load(p,app,data,imports,allocator)
+    preview_load(p,app,u.data,u.imports,allocator)
     if p.valid && len(states)==len(p.instance.states) {copy(p.instance.states,states)}
 }
 
-// Builds p from the records of an interface and the widgets it imports as the
+// Builds p from the source of an interface and the widgets it imports as the
 // game would: with the samples of the game, and where it does not have a
 // path, without values. False when they do not load.
 @(private)
@@ -533,7 +530,6 @@ preview_game :: proc(u:^Ui_Inspector,app:^host.App,settings:^gui.UI_Settings,sta
 preview_column :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App) {
     ctx:=s.gui.ctx
     a:=app.assets
-    ux_sync(u)
     preview_update(u,app,u.allocator)
     p:=&u.preview
     area:=ui.id(ctx,"stage_area")
@@ -543,8 +539,8 @@ preview_column :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App) {
     if r,found:=ui.widget_rect(ctx,area);found {
         room={r.x+16+under,r.y+16,max(r.w-32-under,64),max(r.h-32,64)}
         // Try takes no gesture of Edit; one that holds the pointer keeps the stage still.
-        if u.stage.trying {u.ux.gesture.handle=.None}
-        if p.valid && u.ux.gesture.handle==.None {stage_navigate(ctx,u,r)}
+        if u.stage.trying {u.gesture.handle=.None}
+        if p.valid && u.gesture.handle==.None {stage_navigate(ctx,u,r)}
     }
     // It clips: the stage it holds is made from its size and must not ask for one.
     area_box:=ui.Box{id=area,width=ui.GROW,height=ui.GROW,padding={16+under,16,16,16},align_x=.Center,align_y=.Center,track=true,clip_x=true,clip_y=true,clip_floats=true,scroll=-u.stage.pan}
@@ -580,12 +576,6 @@ preview_column :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App) {
             if game.w!=reference.x || game.h!=reference.y {game={p.center.x-reference.x*0.5,p.center.y-reference.y*0.5,reference.x,reference.y}}
             ctx.safe=game
             desc:=ui.Tree_Build_Desc{passive=!u.stage.trying,track=true,area=game_box,area_rect=game}
-            // Edit shows the selected node in the state of the fold opened last.
-            if !u.stage.trying {
-                if states:=shown_states(u);states!={} {
-                    if node:=preview_node_of(p,u.selected);node>=0 {desc.shown,desc.shown_states=i32(node)+1,states}
-                }
-            }
             ui.tree_build(ctx,&p.tree,&p.instance,desc)
         }
         ui.animated_end(ctx)
@@ -598,15 +588,6 @@ preview_column :: proc(s:^editor.Session,u:^Ui_Inspector,app:^host.App) {
         } else {preview_edit(s,u,stage,size)}
         ui.id_pop(ctx)
     }
-}
-
-// The states Edit shows the node chosen in: those of the fold of Style opened last.
-@(private)
-shown_states :: proc(u:^Ui_Inspector) -> ui.Style_States {
-    x:=&u.ux
-    if x.combo_shown!={} && x.combo_open[transmute(u8)x.combo_shown] {return x.combo_shown}
-    if u.state_shown!=.Normal && u.state_open[u.state_shown] {return state_rule_states(u.state_shown)}
-    return {}
 }
 
 // A rectangle of the game box as the stage draws it.
@@ -623,7 +604,7 @@ preview_node_of :: proc(p:^Preview,row:int) -> int {
 }
 
 // Plays again what the node chosen and the nodes inside it play when they
-// appear, and the animation the Animations card shows when it has a name.
+// appear.
 @(private)
 preview_play :: proc(u:^Ui_Inspector) {
     p:=&u.preview
@@ -635,11 +616,6 @@ preview_play :: proc(u:^Ui_Inspector) {
         first:=int(instance.slots[i])
         end:=int(instance.slots[i+1]) if i+1<tree.node_count else len(instance.states)
         for slot in first..<min(end,len(instance.states)) {instance.states[slot].started=false}
-    }
-    if u.anim>=0 && u.anim<len(u.records.anims) {
-        if name:=serial.text_field(u.records.anims[u.anim].name[:]);name!="" {
-            ui.tree_play(tree,instance,tree.nodes[node].name,base.name_hash(name))
-        }
     }
 }
 
@@ -767,11 +743,10 @@ snap_targets :: proc(ctx:^ui.Context,p:^Preview,node:int,axis:int) -> []f32 {
 preview_edit :: proc(s:^editor.Session,u:^Ui_Inspector,stage:ui.Id,size:[2]f32) {
     ctx:=s.gui.ctx
     p:=&u.preview
-    g:=&u.ux.gesture
+    g:=&u.gesture
     layer:=ctx.layer+4
-    // The window of texts is over the stage: the stage takes no press under it.
     it:ui.Interaction
-    if !u.texts.open {
+    if !u.editing.open {
         cover:=ui.id(ctx,"cover")
         it=ui.interact(ctx,cover,{})
         if ui.box(ctx,{id=cover,width=ui.fixed(size.x),height=ui.fixed(size.y),float={to=.Parent,layer=layer}}) {}
@@ -785,7 +760,7 @@ preview_edit :: proc(s:^editor.Session,u:^Ui_Inspector,stage:ui.Id,size:[2]f32) 
     drawn:=preview_drawn(p,r)
     if ui.box(ctx,{width=ui.fixed(drawn.w+4),height=ui.fixed(drawn.h+4),float={to=.Surface,offset={drawn.x-2,drawn.y-2},layer=layer},stroke=ui.tone(ctx,"accent"),stroke_width=2,radius=3}) {}
     inline_field(s,u,drawn,layer+2)
-    if u.editing.open || u.texts.open {g.handle=.None;return}
+    if u.editing.open {g.handle=.None;return}
     // What the node lets the pointer change: where it floats, and what it has fixed.
     floats:=n.float.to!=.None && (ui.node_kind_holds(n.kind) || n.kind==.Component)
     wide,high:=n.layout.width.kind==.Fixed,n.layout.height.kind==.Fixed
@@ -834,8 +809,7 @@ stage_pick :: proc(s:^editor.Session,u:^Ui_Inspector,pointer:[2]f32,double:bool)
     point:=p.center+(pointer-p.drawn)/p.scale
     hit:=ui.tree_hit(s.gui.ctx,&p.tree,&p.instance,point)
     row:=p.origins[hit] if hit>=0 && hit<len(p.origins) else -1
-    choose_rows(u,{row} if row>=0 else {})
-    u.ux.peek.instance=-1
+    u.selected=row
     if double && row>=0 {inline_begin(s,u)}
 }
 
@@ -843,7 +817,7 @@ stage_pick :: proc(s:^editor.Session,u:^Ui_Inspector,pointer:[2]f32,double:bool)
 gesture_begin :: proc(ctx:^ui.Context,u:^Ui_Inspector,handle:Stage_Handle,rect:ui.Rect,double:bool) {
     n:=selected_node(u)
     if n==nil {return}
-    u.ux.gesture={handle=handle,row=u.selected,from=ctx.pointer,rect=rect,offset=n.float.offset,size={n.layout.width.value,n.layout.height.value},double=double}
+    u.gesture={handle=handle,row=u.selected,from=ctx.pointer,rect=rect,offset=n.float.offset,size={n.layout.width.value,n.layout.height.value},double=double}
 }
 
 // The node follows the pointer while the gesture holds it; a Move that did
@@ -852,7 +826,7 @@ gesture_begin :: proc(ctx:^ui.Context,u:^Ui_Inspector,handle:Stage_Handle,rect:u
 gesture_update :: proc(s:^editor.Session,u:^Ui_Inspector,node:int) {
     ctx:=s.gui.ctx
     p:=&u.preview
-    g:=&u.ux.gesture
+    g:=&u.gesture
     g.guided={}
     if g.handle==.None {return}
     n:=selected_node(u)
@@ -894,6 +868,20 @@ gesture_update :: proc(s:^editor.Session,u:^Ui_Inspector,node:int) {
     }
 }
 
+// A drag previews transient geometry. Only the final values enter the JSON transaction.
+gesture_store :: proc(u:^Ui_Inspector) -> bool {
+    g:=&u.gesture
+    if g.row<0 || g.row>=len(u.rows) {return false}
+    n,obj:=&u.data.nodes[g.row],u.rows[g.row]
+    if n.float.offset!=g.offset {
+        f:=author.ui_json_ensure(obj,"float")
+        if !author.ui_json_set(f,"offset",fmt.tprintf("[%v,%v]",n.float.offset.x,n.float.offset.y)) {return false}
+    }
+    if n.layout.width.value!=g.size.x && !author.ui_json_set(obj,"width",fmt.tprintf("%v",n.layout.width.value)) {return false}
+    if n.layout.height.value!=g.size.y && !author.ui_json_set(obj,"height",fmt.tprintf("%v",n.layout.height.value)) {return false}
+    return true
+}
+
 // ---------------------------------------------------------------- texts in place
 
 // The text of the node chosen in the language the stage shows, edited over
@@ -902,17 +890,19 @@ gesture_update :: proc(s:^editor.Session,u:^Ui_Inspector,node:int) {
 @(private)
 inline_begin :: proc(s:^editor.Session,u:^Ui_Inspector) {
     n:=selected_node(u)
-    if n==nil || n.kind!=.Text && n.kind!=.Button && n.kind!=.Rich_Text || ui.records_text(&u.records,n.bind_text)!="" {return}
+    if n==nil || n.kind!=.Text && n.kind!=.Button && n.kind!=.Rich_Text || ui.tree_string(u.data.text,n.bind_text)!="" {return}
     source:=texts_languages(s,u)[0]
     shown:=serial.text_field(u.stage.language[:])
     if shown=="" {shown=source}
     if shown!=source && .Localized not_in n.flags {
-        editor.notify(s,fmt.tprintf("This text is the same in every language: it is edited in %s, or localized with its bubble in Properties",source))
+        editor.notify(s,fmt.tprintf("This text is the same in every language: it is edited in %s, or given a key in Properties",source))
         return
     }
+    value:=node_text_in(s,u,n,shown,source)
+    if len(value)>=len(u.editing.buffer) {editor.notify(s,"This text is too long to edit inline");return}
     u.editing={row=u.selected,open=true}
     base.text_set(u.editing.language[:],shown)
-    u.editing.length=copy(u.editing.buffer[:len(u.editing.buffer)-1],node_text_in(s,&u.records,n,shown,source))
+    u.editing.length=copy(u.editing.buffer[:],value)
 }
 
 @(private)
@@ -926,7 +916,7 @@ inline_field :: proc(s:^editor.Session,u:^Ui_Inspector,drawn:ui.Rect,layer:i16) 
         result:=ui.text_field(ctx,field,e.buffer[:len(e.buffer)-1],&e.length,{width=ui.GROW})
         if result.committed || result.cancelled {
             if result.committed {
-                if n:=selected_node(u);n!=nil && node_text_set(s,&u.records,n,serial.text_field(e.language[:]),string(e.buffer[:e.length])) {changed(u,"Text")}
+                if n:=selected_node(u);n!=nil && node_text_set(s,u,n,serial.text_field(e.language[:]),string(e.buffer[:e.length])) {changed(u,"Text")}
             }
             e.open=false
         }

@@ -8,7 +8,6 @@ import "mirai:editor/api"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:ui"
 
 // Agents author interfaces as the document does: ui.inspect gives a .ui, or
 // one of its nodes, as a document and ui.write makes the file say what a
@@ -21,9 +20,6 @@ import "mirai:ui"
 @(storage)
 Ui_Tree_Api :: struct {provider:editor.Api_Provider}
 ui_tree_api_default :: proc() -> Ui_Tree_Api {return {provider={register=tree_api_register}}}
-
-// Bytes of a text of a result that no capacity of its own bounds.
-@(private) RESULT_TEXT_BYTES :: 256*1024
 
 Ui_Ok :: struct {ok:bool}
 
@@ -53,67 +49,18 @@ tree_api_register :: proc(s:^editor.Session) {
     editor.api_method_register(s,{name="ui.write",summary="Makes a .ui, or one of its nodes, say what a document declares, as ui.inspect gives it; a widget is a .ui of its own and another uses it by name through use. Nodes are matched by name, the others are made and those it does not declare go; a node with key shows that key of the .strings of the project, and its text is what the key says in the language texts are written in. A path its nodes bind that the game of this build lacks fails with what the game has there, and changes nothing. One step of history. On the command line document=@file reads it from a file, and a path that does not exist yet makes the .ui.",params=type_info_of(Ui_Write_Params),result=type_info_of(Tree_Write_Answer),run=api_tree_write})
     editor.api_method_register(s,{name="ui.patch",summary="Edits named nodes without replacing siblings or children. All edits validate and save together as one history step.",params=type_info_of(Ui_Patch_Params),result=type_info_of(Tree_Write_Answer),run=api_tree_patch})
     capture_api_register(s)
-    nodes_bind(s)
 }
-
-// ---------------------------------------------------------------- reading params
-
-// What reads the params of a call below the editor; call_read gives the call
-// what it failed with.
-@(private)
-call_reading :: proc(call:^api.Call) -> ui.Reading {
-    reading:=ui.Reading{allocator=call.allocator,raw=call.raw}
-    if call.server!=nil {reading.assets=call.server.assets}
-    return reading
-}
-
-// False after failing the call with what the reading failed with.
-@(private)
-call_read :: proc(call:^api.Call,reading:^ui.Reading) -> bool {
-    if !reading.failed {return true}
-    if !call.failed {api.call_fail(call,api.SERVER_ERROR if reading.internal else api.INVALID_PARAMS,reading.problem)}
-    return false
-}
-
-// texts: those of the project, which a document reads the text of a key from and sets it in.
-@(private)
-tree_args :: proc(s:^editor.Session,reading:^ui.Reading,texts:^author.Texts) -> (args:author.Tree_Args,ok:bool) {
-    texts^=editor.texts_open(s)
-    return author.tree_args(reading,author.assets_of(s.app.assets),s.app.info,texts)
-}
-
-// The records of the .ui the params name.
-@(private)
-tree_open :: proc(s:^editor.Session,call:^api.Call,args:^author.Tree_Args,records:^ui.Records) -> (id:base.Asset_Id,ok:bool) {
-    text,found,read:=ui.tree_arg_string(args,"asset")
-    if !read {return}
-    if !found {api.call_fail(call,api.INVALID_PARAMS,"asset is required: the path of a .ui of the project or its id");return}
-    problem:string
-    if id,problem=editor.asset_resolve(s,tree_asset_path(text),".ui");problem!="" {api.call_failf(call,api.INVALID_PARAMS,"asset: %s",problem);return}
-    if records!=nil && !author.records_read(author.assets_of(s.app.assets),id,records,context.temp_allocator) {
-        api.call_failf(call,api.INVALID_PARAMS,"asset %s is not a .ui that loads; pass the path of a .ui of the project or its id",text)
-        return
-    }
-    args.asset=id
-    return id,true
-}
-
-// ---------------------------------------------------------------- inspect
 
 @(private)
 api_tree_inspect :: proc(s:^editor.Session,call:^api.Call) {
-    reading:=call_reading(call)
-    defer call_read(call,&reading)
-    texts:author.Texts
-    args,args_ok:=tree_args(s,&reading,&texts)
-    if !args_ok {return}
-    id,opened:=tree_open(s,call,&args,nil)
-    if !opened {return}
-    node,_,valid:=ui.tree_arg_string(&args,"node")
-    if !valid {return}
+    api_flush(s)
+    p:=api.call_params(call,Ui_Inspect_Params)
+    id,why:=editor.asset_resolve(s,tree_asset_path(p.asset),".ui")
+    if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
+    texts:=editor.texts_open(s)
     document:serial.Writer
     serial.writer_init(&document,0,call.allocator)
-    if problem:=author.document_read(args.assets,id,node,&document,texts.languages[0]);problem!="" {
+    if problem:=author.document_read(author.assets_of(s.app.assets),id,p.node,&document,texts.languages[0]);problem!="" {
         api.call_fail(call,api.INVALID_PARAMS,problem)
         return
     }
@@ -127,75 +74,42 @@ Tree_Write_Answer :: struct {
 }
 
 @(private)
-api_tree_write :: proc(s:^editor.Session,call:^api.Call) {tree_edit(s,call,false)}
+api_tree_write :: proc(s:^editor.Session,call:^api.Call) {
+    p:=api.call_params(call,Ui_Write_Params)
+    tree_edit(s,call,p.asset,p.node,string(p.document),false)
+}
+
 @(private)
-api_tree_patch :: proc(s:^editor.Session,call:^api.Call) {tree_edit(s,call,true)}
+api_tree_patch :: proc(s:^editor.Session,call:^api.Call) {
+    p:=api.call_params(call,Ui_Patch_Params)
+    tree_edit(s,call,p.asset,"",string(p.patch),true)
+}
+
 @(private)
-tree_edit :: proc(s:^editor.Session,call:^api.Call,patch:bool) {
-    reading:=call_reading(call)
-    defer call_read(call,&reading)
-    texts:author.Texts
-    args,args_ok:=tree_args(s,&reading,&texts)
-    if !args_ok {return}
-    for key in args.keys {
-        if patch {
-            if key!="asset" && key!="patch" {api.call_failf(call,api.INVALID_PARAMS,"ui.patch has no '%s'",key);return}
-            continue
-        }
-        if key!="asset" && key!="node" && key!="document" {api.call_failf(call,api.INVALID_PARAMS,"ui.write has no '%s'; it has asset, node and document",key);return}
-    }
-    text,found:=ui.tree_arg(&args,"patch" if patch else "document")
-    if patch && !found {api.call_fail(call,api.INVALID_PARAMS,"patch is required");return}
-    if !found {api.call_fail(call,api.INVALID_PARAMS,"document is required: as ui.inspect gives it, with what it declares; on the command line document=@file reads it from a file");return}
-    // A path that names nothing yet makes the .ui, once its document reads
-    // and its tree is known to load: a refused one leaves no file.
-    path,fresh,named:=tree_asset_new(s,&args)
-    if !named {return}
-    if patch && fresh {api.call_fail(call,api.INVALID_PARAMS,"patch needs an existing interface");return}
-    r:ui.Records
-    id:base.Asset_Id
-    if fresh {
-        id=editor.asset_id_new(s)
-        if !ui.records_load(&r,author.ui_empty_data(),context.temp_allocator) {api.call_fail(call,api.SERVER_ERROR,"the .ui could not be made: memory ran out");return}
-        args.asset=id
-    } else {
-        opened:bool
-        if id,opened=tree_open(s,call,&args,&r);!opened {return}
-    }
-    root,root_ok:=author.tree_arg_row(&args,&r,"node")
-    if !root_ok {return}
-    made,removed:int
-    applied:bool
-    if patch {made,removed,applied=author.document_patch(&args,&r,text)} else {
-        made,removed,applied=author.document_apply(&args,&r,root,text)
-    }
-    if !applied {return}
-    a:=author.assets_of(s.app.assets)
+tree_edit :: proc(s:^editor.Session,call:^api.Call,named,node,text:string,patch:bool) {
     api_flush(s)
-    params:=author.widget_params(a,id)
-    bytes,imports,loads:=author.document_bytes(&args,id,&r)
-    if !loads {return}
+    a:=s.app.assets
+    if a==nil {api.call_fail(call,api.SERVER_ERROR,"the editor has no assets");return}
+    path:=tree_asset_path(named)
+    host.assets_scan(a)
+    _,exists:=asset.registry_find_path(&a.registry,path)
+    fresh:=!exists && strings.has_suffix(path,".ui") && !strings.contains_rune(path,':')
+    if patch && fresh {api.call_fail(call,api.INVALID_PARAMS,"patch needs an existing interface");return}
+    id:base.Asset_Id
+    if fresh {id=editor.asset_id_new(s)} else {
+        problem:string
+        if id,problem=editor.asset_resolve(s,path,".ui");problem!="" {api.call_fail(call,api.INVALID_PARAMS,problem);return}
+    }
+    texts:=editor.texts_open(s)
+    written:author.Written
+    bytes,_,why:=author.ui_apply(author.assets_of(a),s.app.info,id,node,text,&texts,&written,fresh,patch)
+    if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
     if fresh {
         if problem:=editor.asset_create(s,asset.KIND_UI,path,id);problem!="" {api.call_failf(call,api.INVALID_PARAMS,"asset: %s",problem);return}
     }
-    if problem,written:=records_file_write(s,id,&r,bytes,imports,params,"Write");!written {api.call_failf(call,api.SERVER_ERROR,"%s. Nothing changed",problem);return}
+    if problem:=source_write(s,id,bytes,"Write");problem!="" {api.call_fail(call,api.SERVER_ERROR,problem);return}
     if problem:=editor.texts_write(s,&texts,"Write");problem!="" {api.call_fail(call,api.SERVER_ERROR,problem);return}
-    api.call_result(call,Tree_Write_Answer)^={ok=true,made=made,removed=removed}
-}
-
-// Whether the params name the path of a .ui that does not exist yet: the one
-// the write makes. ok false after failing the call.
-@(private)
-tree_asset_new :: proc(s:^editor.Session,args:^author.Tree_Args) -> (path:string,fresh,ok:bool) {
-    text,_,read:=ui.tree_arg_string(args,"asset")
-    if !read {return}
-    path=tree_asset_path(text)
-    if !strings.has_suffix(path,".ui") || strings.contains_rune(path,':') {return path,false,true}
-    a:=s.app.assets
-    if a==nil {return path,false,true}
-    host.assets_scan(a)
-    _,exists:=asset.registry_find_path(&a.registry,path)
-    return path,!exists,true
+    api.call_result(call,Tree_Write_Answer)^={ok=true,made=written.made,removed=written.removed}
 }
 
 // The path of a .ui as the registry names it: under the folder of the assets.

@@ -17,7 +17,7 @@
 #include "scene.slang"
 #endif
 #include "probe_light.slang"
-// A pass with the maps of the view (SUN_SHADOW_SLOT and SHADOW_DATA_SLOT) that
+// A pass with the sun maps of the view (SUN_SHADOW_SLOT) that
 // takes the shadows of direct_lighting from them where they hold the point,
 // and traces the rays only where they do not.
 #ifdef MIRAI_LIGHT_MAPS
@@ -1286,11 +1286,11 @@ bool lights_changed(float3 position, float3 normal, float bias, uint budget, uin
 }
 #endif
 
-// Whether a point traces shadow rays: one of a stage that does not
-// (MIRAI_NO_SHADOW_RAYS: translucent.frag) takes the shadow of each light from
-// its maps alone, and a light that no map holds there reaches it whole.
+// Extensions may cast shadows even when the scene has only a mapped sun.
 #ifdef MIRAI_NO_SHADOW_RAYS
 static const bool SHADOW_RAYS = false;
+#elif defined(MIRAI_FORWARD_BLEND)
+#define SHADOW_RAYS (!MIRAI_TRANSLUCENT_NO_RAYS)
 #else
 static const bool SHADOW_RAYS = true;
 #endif
@@ -1354,17 +1354,20 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
             if (changes) changed = changed || (frame.moved.z & MOVED_SUN) != 0u || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);
 #endif
 #ifdef MIRAI_LIGHT_MAPS
+#ifdef MIRAI_FORWARD_BLEND
+            mapped = sun_shadow_seen(s.position, s.normal, false);
+#else
             mapped = sun_shadow_seen(s.position, s.normal, SHADOW_RAYS);
+#endif
 #endif
         } else if (item <= local_items) {
             uint entry = point_light_item(item - 1u);
-            uint aimed;
             float distance;
             bool direct_light = (entry & LIGHT_CUT_DIRECT) != 0u;
             Light_Node node = direct_light ? (Light_Node)0 : light_nodes[entry];
             bool leaf = direct_light || (node.flags & LIGHT_NODE_LEAF) != 0u;
             if (leaf) {
-                aimed = direct_light ? (entry & ~LIGHT_CUT_DIRECT) : node.child;
+                uint aimed = direct_light ? (entry & ~LIGHT_CUT_DIRECT) : node.child;
                 Light l = lights[aimed];
                 float shared = direct_light ? (share == LIGHT_SHARE_ALL ? 1.0 : (share == LIGHT_SHARE_BOUNCED ? light_shares(l).x : light_shares(l).y)) : node_share(node, share);
                 radiance = light_radiance(l, s, direction, distance) * shared;
@@ -1379,17 +1382,19 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
                 float doubt;
                 radiance = group_radiance(node, s, doubt) * node_share(node, share);
                 if (luminance(radiance) <= light_cutoff()) continue;
-                aimed = cut_ray(entry, origin, s.normal, share, direction, reach);
+                cut_ray(entry, origin, s.normal, share, direction, reach);
             }
 #ifndef MIRAI_NO_SHADOW_RAYS
             if (changes) changed = changed || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);
 #endif
-#ifdef MIRAI_LIGHT_MAPS
-            mapped = light_shadow_seen(aimed, s.position, s.normal, swayed, SHADOW_RAYS);
-#endif
+
         }
         // The other side of a thin surface: its ray, where the maps hide the light or tell nothing, is that of light_through.
+#ifdef MIRAI_FORWARD_BLEND
+        bool thin = false;
+#else
         bool thin = (which & LIGHTS_THROUGH) != 0u && item <= local_items;
+#endif
 #ifdef MIRAI_HOOK_LIGHTS
         float3 from = origin;
         float3 beyond_origin = float3(0.0), beyond_direction = float3(0.0);
@@ -1409,7 +1414,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         }
         float through = 1.0;
 #ifndef MIRAI_NO_SHADOW_RAYS
-        for (uint segment = 0u; segment < 2u && mapped < 0.0 && !thin && SHADOW_RAYS; segment++) {
+        for (uint segment = 0u; segment < 2u && mapped < 0.0 && !thin && (SHADOW_RAYS || item > local_items); segment++) {
             if (!trace_visible(from, direction, reach, item <= local_items)) through = 0.0;
             if (segment != 0u || beyond_reach <= 0.0 || through <= 0.0) break;
             from = beyond_origin;
@@ -1429,7 +1434,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         float through = mapped >= 0.0 ? mapped : 1.0;
 #endif
 #endif
-#ifndef MIRAI_NO_SHADOW_RAYS
+#if !defined(MIRAI_NO_SHADOW_RAYS) && !defined(MIRAI_FORWARD_BLEND)
         if (thin && through < 1.0 && SHADOW_RAYS) radiance *= light_through(through, mapped >= 0.0, origin, direction, reach, s.diffuse);
         else radiance *= through;
 #else

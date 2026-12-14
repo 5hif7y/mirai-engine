@@ -213,7 +213,7 @@ Api_Profile_Drawn :: struct {
     shadow:Api_Profile_Shadow_Drawn `mirai:"label=What the maps of the shadows of its views drew"`,
 }
 Api_Profile_Shadow_Drawn :: struct {
-    maps:int `mirai:"label=Maps drawn: every level of the sun, and the tiles of the lights whose casters changed"`,
+    maps:int `mirai:"label=Sun shadow levels drawn in this frame"`,
     instances:int `mirai:"label=Instances that handed clusters over, once for each map"`,
     clusters:int `mirai:"label=The clusters the maps drew, once for each map, those of masked materials too"`,
     triangles:int `mirai:"label=Their triangles"`,

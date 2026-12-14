@@ -1481,7 +1481,7 @@ material_mask_draws_only_masked_clusters_with_their_coverage_into_the_maps :: pr
 			if k < 2 {continue}
 			rhi.device_wait_idle(f.device)
 			state: [1]Gpu_Cull_State
-			if !testing.expect(t, rhi.buffer_read_slice(f.device, r.shadow_buffers.state, 0, state[:])) {return}
+			if !testing.expect(t, rhi.buffer_read_slice(f.device, r.shadow_state, 0, state[:])) {return}
 			count := min(state[0].listed[0], s.cull_capacity[.Shadow_Entries])
 			if count == 0 {continue}
 			entries := make([]Gpu_Visible_Cluster, count, context.temp_allocator)

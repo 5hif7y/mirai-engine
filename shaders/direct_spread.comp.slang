@@ -62,10 +62,10 @@ float spread_part(float value) { return value >= 1.5 ? value - 2.0 : value; }
 
 // What a tap d points away, whose part is v, weighs for a center whose part
 // is `part` and whose penumbra reaches `radius` points.
-float spread_weight(float d, float radius, float part, float variance, float v, float n) {
+float spread_weight(float d, float radius, float part, float variance, float v, float n, bool even) {
     if (d > radius) return 0.0;
     float w = 1.0 - d / (radius + 1.0);
-    if (params.even != 0u) return w;
+    if (even) return w;
     float apart = v - part;
     return w * exp(-apart * apart / (2.0 * SPREAD_ALIKE * SPREAD_ALIKE * (variance + spread_variance(v, n))));
 }
@@ -116,7 +116,8 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         bool marked = own.x >= 1.5;
         float2 part = float2(spread_part(own.x), own.y);
         float2 sum = part, total = float2(1.0);
-        float n = SPREAD_WINDOW * float(max(params.samples, 1u));
+        float n = SPREAD_WINDOW * float(min(max(params.samples, 1u), DIRECT_LIGHT_RAYS_MAX));
+        bool sun_even = params.even != 0u && spread_points[center].w < 1.5;
         float2 variance = float2(spread_variance(part.x, n), spread_variance(part.y, n));
         float3 position = spread_points[center].xyz;
         float4 facing = spread_normals[center];
@@ -135,12 +136,12 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                 float2 value = spread_parts[tap];
                 if (value.x >= 0.0 && own.x >= 0.0) {
                     float v = spread_part(value.x);
-                    float w = spread_weight(float(d), reach.x, part.x, variance.x, v, n);
+                    float w = spread_weight(float(d), reach.x, part.x, variance.x, v, n, false);
                     sum.x += w * v;
                     total.x += w;
                 }
                 if (value.y >= 0.0 && own.y >= 0.0) {
-                    float w = spread_weight(float(d), reach.y, part.y, variance.y, value.y, n);
+                    float w = spread_weight(float(d), reach.y, part.y, variance.y, value.y, n, sun_even);
                     sum.y += w * value.y;
                     total.y += w;
                 }

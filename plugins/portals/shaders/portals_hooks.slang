@@ -45,17 +45,6 @@ float portal_share(Portal_Gate gate, float2 at, float2 spread) {
     return smoothstep(-width.x, width.x, inside.x) * smoothstep(-width.y, width.y, inside.y);
 }
 
-// Interleaved gradient noise per pixel, rotated across frames by the R2
-// sequence so 4 stratified quadrants stay high-frequency in space and fill
-// evenly over frames in TAA without striping.
-float2 portal_ign(uint2 px, uint salt, uint frame_index) {
-    float2 p = float2(px);
-    float u = frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
-    float v = frac(52.9829189 * frac(dot(p + float2(17.0, 31.0), float2(0.06711056, 0.00583715))));
-    float step = float((frame_index + salt * 13u) & 1023u);
-    return frac(float2(u, v) + step * float2(0.754877666, 0.569840291));
-}
-
 bool portal_light(uint index, float3 position, float3 normal, float2 point, out Extension_Light light) {
     light = (Extension_Light)0;
     Portal_Light source = frame.portals.lights[index];
@@ -145,14 +134,10 @@ bool portal_light(uint index, float3 position, float3 normal, float2 point, out 
         light.direction = direction;
         return true;
     }
-    // The shadow ray, while it goes through the opening (the share already
-    // softens the edge of the opening): to the point asked for, or, in pixel
-    // shadow passes asked for the center of an area light, four fixed
-    // stratified quadrants with IGN phase so penumbrae stay clean in still
-    // frames and motion with uniform warp work. DDGI probes and non-ray
-    // callers keep the deterministic center ray.
+    // Aim the shadow ray at the requested deterministic point of the light
+    // (from direct_samples.comp or reference passes); probes and non-ray
+    // callers pass point.x < 0 and use the deterministic center ray.
     bool aimed = false;
-#if !defined(MIRAI_TRACE_PROBES) && !defined(MIRAI_NO_SHADOW_RAYS)
     if (point.x >= 0.0) {
         float3 aim;
         float aim_distance = distance;
@@ -178,74 +163,7 @@ bool portal_light(uint index, float3 position, float3 normal, float2 point, out 
             distance = aim_distance;
             aimed = true;
         }
-    } else if ((sun && source.extra.x > 0.0) || (!sun && (light_is_rect(local) || light_is_capsule(local) || local.size.x > 0.0))) {
-        float4 clip = view_clip(position);
-        float2 uv = float2(clip.x * 0.5 + clip.w * 0.5, clip.w * 0.5 - clip.y * 0.5) / max(clip.w, 1e-6);
-        bool in_view = clip.w > 1e-4 && all(uv >= 0.0) && all(uv < 1.0);
-        if (!in_view) {
-            // A surface seen through the exit of this gate lies in the carried
-            // space of the primary view: map it there to recover its pixel.
-            clip = view_clip(transform_point(gate.through, position));
-            uv = float2(clip.x * 0.5 + clip.w * 0.5, clip.w * 0.5 - clip.y * 0.5) / max(clip.w, 1e-6);
-            in_view = clip.w > 1e-4 && all(uv >= 0.0) && all(uv < 1.0);
-        }
-        uint2 px = in_view
-            ? uint2(uv * frame.resolution)
-            : uint2(asuint(int(floor(position.x * 256.0))) ^ asuint(int(floor(position.y * 256.0)) * 73856093),
-                    asuint(int(floor(position.z * 256.0))) ^ asuint(int(floor(position.y * 256.0)) * 19349663));
-        float2 phase = portal_ign(px, index, frame.frame_index);
-        float3 sun_across = float3(0.0), sun_up = float3(0.0);
-        if (sun) make_basis(direction, sun_across, sun_up);
-        float3 rect_h = !sun && light_is_rect(local) ? cross(local.direction_cone.xyz, local.axis.xyz) : float3(0.0);
-        float lit = 0.0, tested = 0.0;
-        for (uint q = 0u; q < 4u; q++) {
-            float2 j = frac(phase + float(q) * float2(0.754877666, 0.569840291));
-            float3 aim;
-            float aim_distance = distance;
-            if (sun) {
-                uint r_stratum = q ^ ((px.x + px.y) & 3u);
-                float r = sqrt((float(r_stratum) + j.x) * 0.25) * source.extra.x;
-                float a = (float(q) + j.y) * (0.5 * PI);
-                aim = normalize(direction + sun_across * (r * cos(a)) + sun_up * (r * sin(a)));
-            } else if (light_is_rect(local)) {
-                float2 inside = (float2(q & 1u, q >> 1u) + j) - 1.0;
-                float3 toward = (local.position_range.xyz - position) + local.axis.xyz * (inside.x * local.size.y) + rect_h * (inside.y * local.size.z);
-                if (dot(normal, toward) <= 0.0) {
-                    inside = -inside;
-                    toward = (local.position_range.xyz - position) + local.axis.xyz * (inside.x * local.size.y) + rect_h * (inside.y * local.size.z);
-                }
-                aim_distance = length(toward);
-                aim = toward / max(aim_distance, 1e-6);
-            } else {
-                float k = float(q) * 4.0 + j.x * 4.0;
-                float3 toward = light_point(local, position, k, j.y * 2.0 * PI);
-                if (dot(normal, toward) <= 0.0 && light_is_capsule(local)) toward = light_point(local, position, 16.0 - k, j.y * 2.0 * PI);
-                aim_distance = length(toward);
-                aim = toward / max(aim_distance, 1e-6);
-            }
-            float aim_approach = dot(gate_n, aim);
-            float aim_reach = aim_approach < -1e-5 ? -height / aim_approach : -1.0;
-            float3 aim_crossing = position + aim * aim_reach;
-            if (!(aim_reach > 0.0 && aim_reach < aim_distance && portal_open(gate, portal_point(gate, aim_crossing)))) continue;
-            tested += 1.0;
-            if (trace_visible(position, aim, aim_reach, false)) {
-                float stop = sun ? aim_distance - 0.02 : light_reach(local, position, aim, aim_distance);
-                float far_reach = max(stop - aim_reach, 0.0);
-                if (far_reach <= 0.0 || trace_visible(transform_point(gate.through, aim_crossing), transform_vector(gate.through, aim), far_reach, false)) {
-                    lit += 1.0;
-                }
-            }
-        }
-        if (tested > 0.0) {
-            float vis = lit / tested;
-            if (vis <= 0.0) return false;
-            light.irradiance = irradiance * (share * vis);
-            light.share = share * vis;
-            light.direction = direction;
-            return true;
-        }
     }
-#endif
     // In the soft fringe of portal_share for a local light where the center ray
     // misses the opening (and retries did not land inside), aim segment 1 into
     // the nearest point of the opening so the wall beside the portal does not

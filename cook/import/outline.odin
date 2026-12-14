@@ -110,9 +110,8 @@ outline_mask_reduce :: proc(width,height:int,data:$T,kept:proc(data:T,x,y:int) -
     return mask,true
 }
 
-// The ladder of a mask that keeps some texel, in allocator. False without
-// one, or without the memory its cut takes. A mask wider than
-// OUTLINE_MASK_SIDE is reduced first.
+// A valid empty mask succeeds with opaque == 0 and no rungs. False on an
+// invalid mask or without the memory to cut it.
 outline_ladder :: proc(mask:Outline_Mask,allocator:=context.allocator) -> (ladder:Outline_Ladder,ok:bool) {
     cells:=mask.width*mask.height
     if mask.width<=0 || mask.height<=0 || len(mask.covered)!=cells || mask.scale>1 && (mask.width>OUTLINE_MASK_SIDE || mask.height>OUTLINE_MASK_SIDE) {return}
@@ -125,6 +124,8 @@ outline_ladder :: proc(mask:Outline_Mask,allocator:=context.allocator) -> (ladde
         return outline_ladder(reduced,allocator)
     }
     scale:=max(mask.scale,1)
+    for cover in mask.covered {if cover {ladder.opaque+=scale*scale}}
+    if ladder.opaque==0 {return ladder,true}
     // Its work, taken once from the allocator of the context and given back as it ends.
     work_bytes:=OUTLINE_WORK_FIXED+OUTLINE_WORK_BYTES*(mask.width+2)*(mask.height+2)
     buffer,taken:=mem.alloc_bytes_non_zeroed(work_bytes,allocator=context.allocator)
@@ -133,8 +134,6 @@ outline_ladder :: proc(mask:Outline_Mask,allocator:=context.allocator) -> (ladde
     arena:mem.Arena
     mem.arena_init(&arena,buffer)
     context.temp_allocator=mem.arena_allocator(&arena)
-    for cover in mask.covered {if cover {ladder.opaque+=scale*scale}}
-    if ladder.opaque==0 {return}
     distance2,no_distance:=make([]u32,cells,context.temp_allocator)
     nearest,no_nearest:=make([]u32,cells,context.temp_allocator)
     if no_distance!=nil || no_nearest!=nil || !geom.grid_nearest(mask.covered,mask.width,mask.height,0,nearest,distance2) {return}

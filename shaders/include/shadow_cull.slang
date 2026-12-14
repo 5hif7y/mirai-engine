@@ -9,39 +9,19 @@
 #define MIRAI_SHADOW_CULL_SLANG
 #include "cut.slang"
 #include "shadow_maps.slang"
-// rows: of the words of the lights in the buffer of the maps; draws,
-// draw_count: the word of that buffer the maps the frame draws start at, a
-// word each, and how many; phase: CULL_PHASE_BATCHES for the pass by batch of
-// shadow_maps.comp; scene_groups: the groups of the instances of the scene a
-// map takes in its pass by instance; group_capacity, chunk_capacity,
-// entry_capacity: of the lists of the groups of the batches, of the chunks
-// and of the clusters (render.Cull_List); round, last, vertex_capacity,
-// triangle_capacity, margin: those of the round of the lists of the raster
-// that draws them (raster_vertices.comp); cull: the eye the tiles of the
-// lights leave out the instances of a batch past its cull distance from,
-// and how much farther than it (render.shadow_cull_eye): a level of the sun
-// leaves them out from the eye of the frame. slot: of the stage of a program
-// with a function vertex, the slot of that program (raster_vertices.comp).
+// Shared with render.Shadow_Params. A draw index is the sun level.
 struct Params_Block {
-    uint rows; uint draws; uint draw_count; uint phase;
+    uint draw_count; uint phase; uint pad0; uint reserved;
     uint scene_groups; uint group_capacity; uint chunk_capacity; uint entry_capacity;
     uint round; uint last; uint vertex_capacity; uint triangle_capacity;
     float margin; uint slot; uint pad1; uint pad2;
-    float4 cull;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-// An entry of the list of the clusters the maps draw is a Visible_Cluster
-// (visibility.slang) whose program word is its map, with SHADOW_ENTRY_REST
-// where it is drawn at rest: an instance of a batch in the tile of a light,
-// without its pose or the vertex hook.
-#define SHADOW_ENTRY_REST 0x80000000u
-#define SHADOW_ENTRY_MAP 0xFFFFu
 // A caster narrower than this many texels of a map, where it comes nearest
 // its light, is not drawn into it: the filter of the map leaves nothing of
 // what it would hide.
 #define SHADOW_CASTER_TEXELS 1.0
 
-uint shadow_word(StructuredBuffer<uint4> data, uint word) { return data[word >> 2u][word & 3u]; }
 
 // Where a point of the world lies in the atlas, clip space: where the map
 // puts it, moved to the square of the map. inside: how far it lies within
@@ -71,9 +51,8 @@ float4 shadow_atlas_window(Shadow_Map m) {
 Detail shadow_map_detail(Shadow_Map m) {
     Detail d;
     float across = (m.span.z - m.span.x) / float(max(m.rect.z, 1u));
-    bool orthographic = shadow_map_orthographic(m);
-    d.eye = float4(m.origin, orthographic ? 0.0 : m.near);
-    d.footprint = orthographic ? float2(across, 0.0) : float2(0.0, across);
+    d.eye = float4(m.origin, 0.0);
+    d.footprint = float2(across, 0.0);
     d.axis = m.forward;
     return d;
 }
@@ -81,8 +60,7 @@ Detail shadow_map_detail(Shadow_Map m) {
 // Whether a box is too small for the texels of a map where it comes nearest
 // its light (SHADOW_CASTER_TEXELS).
 bool shadow_map_unseen(Shadow_Map m, float3 low, float3 high) {
-    float2 span = detail_span(shadow_map_detail(m), low, high);
-    return length(high - low) < SHADOW_CASTER_TEXELS * shadow_map_texel(m, max(span.x, m.near));
+    return length(high - low) < SHADOW_CASTER_TEXELS * shadow_map_texel(m);
 }
 
 // Whether the shadow the sun gives a box falls where the camera cannot see
@@ -119,24 +97,22 @@ bool shadow_level_inside(Shadow_Map m, float3 low, float3 high) {
 // and onto points that take that level.
 bool shadow_map_draws(Shadow_Map m, float3 low, float3 high) {
     if (!shadow_map_reaches(m, low, high) || shadow_map_unseen(m, low, high)) return false;
-    return !shadow_map_sun(m) || !shadow_level_inside(m, low, high) && !shadow_unseen_by_view(low, high, SHADOW_WIDE_MAX * shadow_map_texel(m, 0.0));
+    return !shadow_level_inside(m, low, high) && !shadow_unseen_by_view(low, high, SHADOW_WIDE_MAX * shadow_map_texel(m));
 }
 
 // Whether a map leaves out every instance within a box of a batch whose cull
 // distance is `cull` (0: never), as the view does (render.shadow_culled).
-bool shadow_culled(Shadow_Map m, float3 low, float3 high, float cull) {
-    float4 eye = shadow_map_sun(m) ? float4(frame.camera_position.xyz, 0.0) : params.cull;
-    return cull > 0.0 && length(eye.xyz - clamp(eye.xyz, low, high)) > cull + eye.w;
+bool shadow_culled(float3 low, float3 high, float cull) {
+    float3 eye = frame.camera_position.xyz;
+    return cull > 0.0 && length(eye - clamp(eye, low, high)) > cull;
 }
 
 // Whether a map draws what moves a batch as it moves it: a level of the sun,
 // drawn again every frame, where it moves `metres` at most, enough for its
 // texels to show (the vertex hook as it sways now, batch_swayed, or the
-// function vertex of its programs, batch_programmed_reach); the tile of a
-// light, which is kept, and a level whose texel hides that motion draw it at
-// rest.
+// function vertex of its programs, batch_programmed_reach). Coarser levels draw it at rest.
 bool shadow_map_moves(Shadow_Map m, float metres) {
-    return shadow_map_sun(m) && metres > 0.5 * shadow_map_texel(m, 0.0);
+    return metres > 0.5 * shadow_map_texel(m);
 }
 
 // How far the box of an instance of a batch grows in a map: by what moves it
@@ -147,9 +123,4 @@ float shadow_map_grown(Shadow_Map m, Instance row) {
     return (shadow_map_moves(m, swayed) ? swayed : 0.0) + (shadow_map_moves(m, reach) ? reach : 0.0);
 }
 
-// The row of the counts of a map (Stats_Block.shadow_rows): its level of the
-// sun, or after them the block of the light of its tile.
-uint shadow_stat_row(uint map) {
-    return map < SHADOW_SUN_MAPS ? map : SHADOW_SUN_MAPS + (map - SHADOW_SUN_MAPS) / SHADOW_LIGHT_MAPS;
-}
 #endif

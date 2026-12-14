@@ -19,7 +19,7 @@
 // of the frame counted (cull_stats_fold.comp), which the lists grow from;
 // shadow_need: the most vertices and triangles a round of the maps of the
 // frame would hold in the lists of the raster; shadow_rows: what each level
-// of the sun and each light with tiles drew, of the last view that drew maps
+// of the sun drew in the last view that drew maps
 // (render.Shadow_Map_Stats). All but most, shadow_need and shadow_rows count
 // a view: the next clears them.
 #ifndef MIRAI_CULL_STATS_SLANG
@@ -47,8 +47,8 @@ uint draw_kind(Instance inst) { return min(asuint(inst.bounds_max.w), DRAW_KINDS
 #define SHADOW_STATS_RASTERED 8u
 #define SHADOW_STATS_SMALL (SHADOW_STATS_RASTERED + DRAW_KINDS)
 #define SHADOW_STATS (SHADOW_STATS_SMALL + DRAW_KINDS)
-// And of render.Shadow_Map_Stats, a row for each level of the sun and each
-// light with tiles (shadow_stat_row): by kind its instances, its clusters,
+// And of render.Shadow_Map_Stats, a row for each level of the sun:
+// by kind its instances, its clusters,
 // then by kind its triangles drawn and those narrower than a texel.
 #define SHADOW_ROW_INSTANCES 0u
 #define SHADOW_ROW_CLUSTERS DRAW_KINDS
@@ -64,5 +64,5 @@ uint draw_kind(Instance inst) { return min(asuint(inst.bounds_max.w), DRAW_KINDS
 #define CULL_LIST_RASTER_VERTICES 6u
 #define CULL_LIST_RASTER_TRIANGLES 7u
 #define CULL_LISTS 8u
-struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[3 * DRAW_KINDS]; uint tested[3 * DRAW_KINDS]; uint rastered[DRAW_KINDS]; uint small[DRAW_KINDS]; uint late[3]; uint dropped[CULL_LISTS]; uint raster[3]; uint resolved[3]; uint probe_rays[2]; uint lists[4]; uint raster_need[2]; uint shadow[SHADOW_STATS]; uint probe[2]; uint most_dropped[CULL_LISTS]; uint most_raster_need[2]; uint views_shadow[SHADOW_STATS]; uint shadow_need[2]; uint shadow_rows[SHADOW_STAT_ROWS * SHADOW_ROW_WORDS]; };
+struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[3 * DRAW_KINDS]; uint tested[3 * DRAW_KINDS]; uint rastered[DRAW_KINDS]; uint small[DRAW_KINDS]; uint late[3]; uint dropped[CULL_LISTS]; uint raster[3]; uint resolved[3]; uint probe_rays[2]; uint lists[4]; uint raster_need[2]; uint shadow[SHADOW_STATS]; uint probe[2]; uint most_dropped[CULL_LISTS]; uint most_raster_need[2]; uint views_shadow[SHADOW_STATS]; uint shadow_need[2]; uint shadow_rows[SHADOW_SUN_MAPS * SHADOW_ROW_WORDS]; };
 #endif

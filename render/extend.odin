@@ -788,16 +788,9 @@ pass_surface_read :: proc(s: ^Stage_Pass, slot: u32, source: Surface_Source) {
 	instance := t.instance if t.instance != 0 && s.pass.r.frame_layout.instance_ids else s.pass.r.dummy_uint
 	glass := t.glass[0].depth if s.glass != .All && t.glass[0].depth != 0 else s.pass.r.dummy_texture
 	maps, dummy := s.pass.frame.sun_maps, s.pass.r.dummy_texture
-	shadows := t.shadow_atlas.depth if maps.z != 0 else dummy
+	shadows := t.shadow_atlas.depth if maps.x != 0 else dummy
 	textures := [Surface_Source]rhi.Texture{.Linear_Depth = t.linear_depth, .Motion = t.motion, .Albedo = t.albedo, .Normal = t.normal, .Emission = t.emission, .Instance = instance, .Glass_Depth = glass, .Direct = t.direct, .Shadow_Atlas = shadows, .Depth = t.depth}
 	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, textures[source])}
-}
-
-// Binds the buffer of the maps of the view at SLOT_PASS0 + slot, from which a
-// pass of the Lit stage reads the maps of the local lights (media.slang).
-pass_shadow_data :: proc(s: ^Stage_Pass, slot: u32) {
-	data := s.pass.r.shadow_buffers.table if s.pass.frame.sun_maps.z != 0 else s.pass.r.dummy_buffer
-	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, data)}
 }
 
 pass_end :: proc(s: ^Stage_Pass) {rhi.cmd_end_render_pass(s.pass.cmd)}

@@ -9,7 +9,6 @@
 #define GLASS_LIGHT
 #define MIRAI_LIGHT_MAPS
 #define SUN_SHADOW_SLOT SLOT_PASS5
-#define SHADOW_DATA_SLOT SLOT_PASS8
 #include "glass_pass.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8

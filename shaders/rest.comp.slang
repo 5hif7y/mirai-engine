@@ -36,13 +36,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint e = visibility_entry(own);
     Visible_Cluster entry = visible[e];
     if (!instance_batched(entry.instance) || batch_programmed(entry.instance, entry.material)) return;
+#ifdef MIRAI_HOOK_VERTEX
+    float4 moved_now = visible_moved[e * 2u];
+    if (all(moved_now == 0.0)) {
+        // The target persists. A still pixel may have the same depth as a previous sway.
+        gbuffer_rest_out[p] = uint2(0u);
+        return;
+    }
+#endif
     Instance inst = scene_instance(entry.instance);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster cluster = cluster_at(entry.cluster);
     Cluster_Block block = visible_block(mesh, cluster, entry);
     Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
 #ifdef MIRAI_HOOK_VERTEX
-    k.moved = visible_moved[e * 2u];
+    k.moved = moved_now;
 #endif
     uint corner = visibility_triangle(own) * 3u;
     Gbuffer_Corner a = gbuffer_corner_place(inst, mesh, cluster, block, k, corner);

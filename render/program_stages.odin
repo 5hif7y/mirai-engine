@@ -319,7 +319,7 @@ program_code_same :: proc(codes: []rhi.Shader_Code, code: ^rhi.Shader_Code) -> ^
 
 // The description of a graphics pipeline of the renderer, by where it keeps
 // it: a stage, or a stage with constants (pipeline_of).
-@(private = "file")
+@(private)
 pipeline_desc_of :: proc(r: ^Renderer, target: ^rhi.Pipeline) -> (rhi.Graphics_Pipeline_Desc, bool) {
 	list: Pipeline_List
 	pipelines_list(r, &list)
@@ -327,7 +327,7 @@ pipeline_desc_of :: proc(r: ^Renderer, target: ^rhi.Pipeline) -> (rhi.Graphics_P
 	for item in list.items[:list.count] {
 		if !item.graphics {continue}
 		if item.target == target {return item.desc, true}
-		if v != nil && item.id == v.id && item.target == &r.pipelines[v.id] {
+		if v != nil && item.id == v.id && item.rays == v.rays {
 			desc, _ := pipeline_desc(r, item, v.constants)
 			return desc, true
 		}

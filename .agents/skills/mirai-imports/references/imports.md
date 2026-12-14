@@ -257,7 +257,8 @@ into conservative opaque outlines (supports skinned/morph meshes by interpolatin
 Clean leaves (`<= OUTLINE_TRIANGLES`, `<= 1/OUTLINE_COVERAGE` area, error `<= CUTOUT_LEAF_ERROR`)
 become two-sided opaque geometry (`<name> outline` material slot if mixed, with `alpha_fill`
 bleeding base color into transparent texels); complex clusters keep alpha-tested tight convex
-hulls (<= 8 corners). Empty cards drop.
+hulls (<= 8 corners). Only a successful `outline_ladder` with zero opaque texels drops a card.
+If the ladder runs out of memory, the card keeps its original masked triangles.
 
 ## Collision
 

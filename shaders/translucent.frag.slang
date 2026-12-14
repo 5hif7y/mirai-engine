@@ -1,12 +1,11 @@
 #include "native.slang"
 //! per surface program blend
+//! variant hw MIRAI_HW_RT=1
 //! variant cost MIRAI_COST=1
-// The light of the blended surfaces behind the per-pixel glass layers, added
-// back to front over the scene that glass_filter.frag has filtered: sun and
-// local lights shadowed by the texel of the maps of the view they fall in, at
-// the level or mip of its pixel, in its page or the nearest coarser one drawn,
-// whose pages it marks for the next frame (a light no page holds reaches it
-// whole), and the probe volume for diffuse and specular indirect light.
+//! variant cost_hw MIRAI_COST=1 MIRAI_HW_RT=1
+// Blends and overflow glass take the sun from the view's levels and trace
+// local shadows. With no local light in reach and no need for a sun ray, no_rays
+// removes the grid walk and traversal. Extension lights keep their own rays.
 // [earlydepthstencil] lets hardware reject fragments hidden behind the opaque
 // depth buffer before running lighting or storage-buffer atomics.
 // The target blends premultiplied: an additive surface gives its light with an
@@ -25,10 +24,9 @@
 //! constant unlayered MIRAI_MATERIAL_NO_LAYERS
 //! constant quiet MIRAI_TEXTURE_FEEDBACK_QUIET
 //! constant unlisted MIRAI_TRANSLUCENT_UNLISTED
+//! constant no_rays MIRAI_TRANSLUCENT_NO_RAYS
 #define MIRAI_LIGHT_MAPS
-#define MIRAI_NO_SHADOW_RAYS
 #define SUN_SHADOW_SLOT SLOT_PASS5
-#define SHADOW_DATA_SLOT SLOT_PASS8
 #define MIRAI_TEXTURE_FEEDBACK
 #define MIRAI_LIGHTS_GIVEN
 #define MIRAI_FORWARD_BLEND
@@ -63,6 +61,7 @@ static uint given_instance;
 static float3 given_low, given_high;
 
 uint point_light_cut(float3 position, float3 normal, uint budget, uint share) {
+    if (MIRAI_TRANSLUCENT_NO_RAYS) return 0u;
     budget = min(budget, TRANSLUCENT_LIGHTS);
     if (budget == 0u || params.cells == 0u) return 0u;
     uint4 row = direct_cell(position);

@@ -153,7 +153,8 @@ tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=con
     }
     if start==0 {return text,true}
     if _,err:=append(&output,text[start:]);err!=nil {return "",false}
-    return strings.clone(string(output[:]),allocator),true
+    cloned,err:=strings.clone(string(output[:]),allocator)
+    return cloned,err==nil
 }
 
 @(private)

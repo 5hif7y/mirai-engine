@@ -4,8 +4,8 @@
   "only_files": ["assets/hud/stat.ui", "assets/hud/hud.ui"],
   "checks": [
     {"file": "assets/hud/stat.ui"},
-    {"ui": "hud/stat.ui", "document": {"params": {"label": "name.text", "value": "amount.bind_text"}}, "nodes": {"stat": {"kind": "Box", "parent": ""}, "name": {"kind": "Text", "parent": "stat"}, "amount": {"kind": "Text", "parent": "stat"}}},
-    {"ui": "hud/hud.ui", "nodes": {"hit_stat": {"kind": "stat", "label": "Hits", "value": "Status.hits", "parent": "lines"}, "message": {"kind": "Text", "bind_text": "Status.message", "parent": "lines"}, "hits": {"kind": "Text", "bind_text": "Status.hits", "parent": "count"}, "badge": {"kind": "Image", "parent": "panel"}}},
+    {"ui": "hud/stat.ui", "document": {"params": {"label": "name.text", "value": "amount.text"}}, "nodes": {"stat": {"kind": "Box", "parent": ""}, "name": {"kind": "Text", "parent": "stat"}, "amount": {"kind": "Text", "parent": "stat"}}},
+    {"ui": "hud/hud.ui", "nodes": {"hit_stat": {"kind": "stat", "label": "Hits", "value": "{Status.hits}", "parent": "lines"}, "message": {"kind": "Text", "text": "{Status.message}", "parent": "lines"}, "hits": {"kind": "Text", "text": "{Status.hits}", "parent": "count"}, "badge": {"kind": "Image", "parent": "panel"}}},
     {"unchanged": {}}
   ]
 }

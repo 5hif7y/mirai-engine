@@ -5,8 +5,8 @@
   "only_files": ["game/game.odin", "assets/hud/hud.ui"],
   "checks": [
     {"entity": "Hud", "components": {"Status": {"streak": 0, "hits": 0}}},
-    {"ui": "hud/hud.ui", "nodes": {"streak": {"kind": "Text", "bind_text": "Status.streak", "parent": "count"}, "hits": {"kind": "Text", "bind_text": "Status.hits", "parent": "count"}, "message": {"kind": "Text", "bind_text": "Status.message"}}},
-    {"ui": "arena/sign.ui", "nodes": {"hits": {"bind_text": "Status.hits"}}},
+    {"ui": "hud/hud.ui", "nodes": {"streak": {"kind": "Text", "text": "{Status.streak}", "parent": "count"}, "hits": {"kind": "Text", "text": "{Status.hits}", "parent": "count"}, "message": {"kind": "Text", "text": "{Status.message}"}}},
+    {"ui": "arena/sign.ui", "nodes": {"hits": {"text": "{Status.hits}"}}},
     {"unchanged": {"count": true}}
   ]
 }

@@ -4,8 +4,8 @@
   "only_files": ["assets/hud/score.ui"],
   "checks": [
     {"file": "assets/hud/score.ui"},
-    {"ui": "hud/score.ui", "nodes": {"score": {"kind": "Box"}, "label": {"kind": "Text", "text": "Hits", "parent": "score"}, "value": {"kind": "Text", "bind_text": "Status.hits", "parent": "score"}}},
-    {"ui": "hud/hud.ui", "nodes": {"hits": {"bind_text": "Status.hits"}}},
+    {"ui": "hud/score.ui", "nodes": {"score": {"kind": "Box"}, "label": {"kind": "Text", "text": "Hits", "parent": "score"}, "value": {"kind": "Text", "text": "{Status.hits}", "parent": "score"}}},
+    {"ui": "hud/hud.ui", "nodes": {"hits": {"text": "{Status.hits}"}}},
     {"unchanged": {}}
   ]
 }

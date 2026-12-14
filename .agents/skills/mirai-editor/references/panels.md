@@ -66,7 +66,8 @@ or console; component/field help lives only in [inspector](inspector.md#descript
     CPU ends with **Loads**: the last document, Play and section load with the notes of
     `profile.load`.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
-  plugin tool or open project panel (`tool_panel_shown`, closed by Escape or selection change).
+  plugin tool (closed by Escape or selection change) or an open project panel (`tool_panel_shown`,
+  closed by Escape or its close action; stays open across selection changes).
   **Floating** (default, 8 pt inset) or **Docked** (`Layout` preference, global or per doc type;
   resizable `DOCK_MIN`..40%, stays visible when empty to avoid viewport resize). Hidden during Play
   and entity-picker mode.

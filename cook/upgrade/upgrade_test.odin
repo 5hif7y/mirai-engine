@@ -1227,3 +1227,58 @@ binary_interfaces_become_versioned_sources_with_the_same_id :: proc(t:^testing.T
         }
     }
 }
+
+@(test)
+slider_widget_use_keeps_bind_value_during_binary_ui_upgrade :: proc(t:^testing.T) {
+    Widget_Node :: struct {kind:ui.Node_Kind,parent:i32,name:[64]u8,range:[3]f32}
+    Use_Node :: struct {
+        kind:ui.Node_Kind,parent:i32,name:[64]u8,component:u16,component_fields:ui.Node_Fields,
+        bind_value:[128]u8,range:[3]f32,
+    }
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    widget_id:=base.Asset_Id{0x11,0x22}
+    screen_id:=base.Asset_Id{0x33,0x44}
+    wnode:=[1]Widget_Node{{kind=.Slider,parent=-1,range={0,1,0.1}}}
+    base.text_set(wnode[0].name[:],"slider")
+    wdoc:asset.Document
+    asset.document_init(&wdoc,asset.KIND_UI,widget_id)
+    defer asset.document_destroy(&wdoc)
+    wdoc.kind_version=17
+    _,we:=asset.document_put(&wdoc,&types,asset.UI_TABLE_NODES,wnode[:])
+    if !testing.expect_value(t,we,asset.Error.None) {return}
+    wbytes,werr:=asset.document_bytes(&wdoc)
+    if !testing.expect_value(t,werr,asset.Error.None) {return}
+    defer delete(wbytes)
+
+    reg:asset.Registry
+    testing.expect(t,asset.registry_init(&reg,""))
+    defer asset.registry_destroy(&reg)
+    testing.expect_value(t,asset.registry_memory_set(&reg,"slider.ui",wbytes),asset.Error.None)
+
+    comp:=[1]ui.Tree_Component{{widget=widget_id}}
+    base.text_set(comp[0].name[:],"slider")
+    unode:=[1]Use_Node{{kind=.Component,parent=-1,component=1,component_fields={.Bindings,.Values},range={0,10,1}}}
+    base.text_set(unode[0].name[:],"gain")
+    base.text_set(unode[0].bind_value[:],"Audio.gain")
+    sdoc:asset.Document
+    asset.document_init(&sdoc,asset.KIND_UI,screen_id)
+    defer asset.document_destroy(&sdoc)
+    sdoc.kind_version=17
+    _,ce:=asset.document_put(&sdoc,&types,asset.UI_TABLE_COMPONENTS,comp[:])
+    if !testing.expect_value(t,ce,asset.Error.None) {return}
+    _,ne:=asset.document_put(&sdoc,&types,asset.UI_TABLE_NODES,unode[:])
+    if !testing.expect_value(t,ne,asset.Error.None) {return}
+    sbytes,serr:=asset.document_bytes(&sdoc)
+    if !testing.expect_value(t,serr,asset.Error.None) {return}
+    defer delete(sbytes)
+
+    c:=Context{types=&types,registry=&reg}
+    out,changed,problem:=bytes(sbytes,&c,steps())
+    defer delete(out)
+    if !testing.expect(t,changed && problem==.None) {return}
+    text:=string(out)
+    testing.expectf(t,strings.contains(text,`"bind_value":"Audio.gain"`),"got: %s",text)
+    testing.expectf(t,!strings.contains(text,`"set":`),"got: %s",text)
+}

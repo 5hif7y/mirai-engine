@@ -790,6 +790,7 @@ ui_source :: proc(data:[]u8,c:^Context,allocator:runtime.Allocator) -> (out:[]u8
     r.pages=make([]string,len(r.nodes),context.temp_allocator)
     r.writes=make([]string,len(r.nodes),context.temp_allocator)
     libs:=make([]ui.Doc_Lib,len(r.components),context.temp_allocator)
+    root_kinds:=make([]ui.Node_Kind,len(r.components),context.temp_allocator)
     for &component,i in r.components {
         if c.registry==nil {return nil,.Invalid}
         widget,found:=asset.registry_find(c.registry,component.widget)
@@ -799,11 +800,15 @@ ui_source :: proc(data:[]u8,c:^Context,allocator:runtime.Allocator) -> (out:[]u8
             tree,_,ok:=uitree.read(c.registry,types,component.widget)
             if !ok {return nil,.Invalid}
             libs[i].linked.params=tree.params
+            if len(tree.nodes)>0 {root_kinds[i]=tree.nodes[0].kind}
         } else {
             bytes:=asset.registry_read(c.registry,widget.path,context.temp_allocator) or_return
             input:asset.Asset
             asset.asset_open(&input,bytes,context.temp_allocator) or_return
             libs[i].linked.params=ui_params(&input,types) or_return
+            if wnodes,wn_err:=ui_rows(&input,types,asset.UI_TABLE_NODES,ui.Tree_Node);wn_err==.None && len(wnodes)>0 {
+                root_kinds[i]=wnodes[0].kind
+            }
         }
     }
     for &o,i in r.overrides {
@@ -838,15 +843,19 @@ ui_source :: proc(data:[]u8,c:^Context,allocator:runtime.Allocator) -> (out:[]u8
         }
         target:=""
         value:=""
+        root_kind:=n.kind
+        if n.kind==.Component && n.component>0 && int(n.component)<=len(root_kinds) {
+            root_kind=root_kinds[n.component-1]
+        }
         if old.navigate[0]!=0 {
             for parent:=n.parent;parent>=0;parent=r.nodes[parent].parent {
                 if r.pages[parent]!="" {target=fmt.tprintf("$%s",r.pages[parent]);break}
             }
             if target=="" {return nil,.Invalid}
             value=serial.text_field(old.navigate[:])
-        } else if old.bind_value[0]!=0 && (n.kind==.Radio || n.kind==.Button ||
-                  n.kind==.Component && .Values in n.component_fields) {
-            if n.kind!=.Radio {
+        } else if old.bind_value[0]!=0 && (root_kind==.Radio || root_kind==.Button) &&
+                  (n.kind!=.Component || .Values in n.component_fields) {
+            if root_kind!=.Radio {
                 target=serial.text_field(old.bind_value[:])
                 n.bind_value={}
             }

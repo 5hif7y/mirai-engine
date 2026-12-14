@@ -836,7 +836,9 @@ api_scene_new :: proc(s:^Session,call:^api.Call) {
     if path!="" {
         file:=scene_file(s,path)
         if file=="" {api_document_fail(call,.Bad_Path,path);return}
-        if os.exists(file) || os.exists(strings.concatenate({file,SCENE_EXTENSION},context.temp_allocator)) {api.call_failf(call,api.INVALID_PARAMS,"%s already exists: scene.open opens it",path);return}
+        target,error:=document_new_path(file,params.kind==.Prefab)
+        if error!=.None {api_document_fail(call,error,path);return}
+        if os.exists(target) {api.call_failf(call,api.INVALID_PARAMS,"%s already exists: scene.open opens it",path);return}
     }
     tool_preview_cancel(s)
     runs_stop(s)

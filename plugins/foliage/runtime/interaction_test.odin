@@ -22,7 +22,7 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     prefab:asset.Scene
     if !testing.expect_value(t,asset.scene_init(&prefab,&types,{0xab,0xcd}),asset.Error.None) {return}
     defer asset.scene_destroy(&prefab)
-    prefab.doc.flags+={.Prefab}
+    prefab.doc.kind=asset.KIND_PREFAB
     asset.scene_entity_add(&prefab,1,0,"Mushroom")
     asset.scene_entity_add(&prefab,2,1,"Cap")
     root_item:=scene.Interactable{reach=3,mode=.Proximity,look_angle=30,hold_seconds=0.5,priority=1,sight=false,enabled=true}

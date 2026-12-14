@@ -42,6 +42,7 @@ Prefab_Error :: enum u8 {
     Not_Instance,
     Not_Found,       // no prefab with that path or id
     Exists,
+    Wrong_Extension,
     Outside_Assets,  // a prefab is written inside the assets folder
     Write_Failed,
     Cycle,           // a prefab that contains the document
@@ -62,7 +63,8 @@ prefab_error_text :: proc(error:Prefab_Error) -> string {
     case .No_Id:          return "the entity has no id: it is not an entity of the scene"
     case .Member_Locked:  return "the entity is inside an instance of a prefab: use the root of the instance, or unlink it"
     case .Not_Instance:   return "the entity is not part of an instance of a prefab"
-    case .Not_Found:      return "no prefab, a scene with exactly one root, has that path or id; a scene with several hangs whole from a Scene_Reference"
+    case .Not_Found:      return "no .prefab has that path or id. Place a .scene with a Scene_Reference"
+    case .Wrong_Extension: return "Use a .prefab path to create a prefab"
     case .Exists:         return "a file with that path exists already"
     case .Outside_Assets: return "a prefab is written inside the assets folder"
     case .Write_Failed:   return "the file could not be written"
@@ -877,7 +879,7 @@ prefab_entity_id :: proc(s:^Session,e:core.Entity) -> (id:base.Entity_Id,error:P
 @(private)
 prefab_new_file :: proc(s:^Session,path:string) -> (file:string,error:Prefab_Error) {
     file=scene_file(s,path)
-    if !strings.has_suffix(file,SCENE_EXTENSION) {file=strings.concatenate({file,SCENE_EXTENSION},context.temp_allocator)}
+    if named,problem:=document_new_path(file,true);problem!=.None {return "",.Wrong_Extension} else {file=named}
     inside:=strings.has_prefix(strings.to_lower(file,context.temp_allocator),strings.to_lower(s.assets_root,context.temp_allocator))
     if !inside {return "",.Outside_Assets}
     if file_exists(s,file) {return "",.Exists}
@@ -951,7 +953,7 @@ prefab_create_in :: proc(s:^Session,roots:[]core.Entity,file,label:string) -> (i
     id=asset_id_new(s)
     if _,failed:=scene.capture(w,&sub,&a.types,{root=root,id=id});failed!=.None {return {},.Capture_Failed}
     defer asset.scene_destroy(&sub)
-    sub.doc.flags+={.Prefab}
+    sub.doc.kind=asset.KIND_PREFAB
     // The root stands at the origin, upright, with its scale.
     if placed,has:=asset.scene_get(&sub,root_id,"Transform",core.Transform);has {
         placed.position,placed.rotation=0,1
@@ -989,9 +991,8 @@ prefab_variant_create :: proc(s:^Session,base_id:base.Asset_Id,path:string) -> (
     defer prefab_scene_free(loaded)
     variant:asset.Scene
     id=asset_id_new(s)
-    if asset.scene_init(&variant,&a.types,id)!=.None {return {},.Out_Of_Memory}
+    if asset.scene_init(&variant,&a.types,id,kind=asset.KIND_PREFAB)!=.None {return {},.Out_Of_Memory}
     defer asset.scene_destroy(&variant)
-    variant.doc.flags+={.Prefab}
     root,placed:=asset.scene_instantiate(&variant,loaded,base_id,0)
     if placed!=.None {return {},prefab_place_error(placed)}
     if local,has:=asset.scene_get(&variant,root,asset.INSTANCE_PLACEMENT,core.Transform);has {
@@ -1008,10 +1009,10 @@ prefab_variant_create :: proc(s:^Session,base_id:base.Asset_Id,path:string) -> (
 prefab_variant_path :: proc(s:^Session,base_id:base.Asset_Id) -> string {
     file,_,found:=prefab_file(s,base_id)
     if !found {return "Variant"}
-    stem:=file.path[:len(file.path)-len(SCENE_EXTENSION)] if strings.has_suffix(file.path,SCENE_EXTENSION) else file.path
+    stem:=file.path[:len(file.path)-len(asset.PREFAB_EXTENSION)] if strings.has_suffix(file.path,asset.PREFAB_EXTENSION) else file.path
     for n in 1..<10000 {
         path:=n==1?fmt.tprintf("%s_variant",stem):fmt.tprintf("%s_variant_%d",stem,n)
-        if !file_exists(s,scene_file(s,strings.concatenate({path,SCENE_EXTENSION},context.temp_allocator))) {return path}
+        if !file_exists(s,scene_file(s,strings.concatenate({path,asset.PREFAB_EXTENSION},context.temp_allocator))) {return path}
     }
     return fmt.tprintf("%s_variant",stem)
 }
@@ -1363,7 +1364,7 @@ prefab_name_free :: proc(s:^Session,folder,name:string) -> string {
     }
     for n in 1..<10000 {
         path:=n==1?fmt.tprintf("%s%s",prefix,string(cleaned)):fmt.tprintf("%s%s_%d",prefix,string(cleaned),n)
-        if !file_exists(s,scene_file(s,strings.concatenate({path,SCENE_EXTENSION},context.temp_allocator))) {return path}
+        if !file_exists(s,scene_file(s,strings.concatenate({path,asset.PREFAB_EXTENSION},context.temp_allocator))) {return path}
     }
     return fmt.tprintf("%sPrefab",prefix)
 }

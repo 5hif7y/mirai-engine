@@ -309,7 +309,7 @@ Generated :: struct {
 }
 
 // A string literal of the code of the project that ends in the extension of
-// an asset ("pets/Dog.scene"): the path of an asset of the project, of its
+// an asset ("pets/Dog.prefab"): the path of an asset of the project, of its
 // plugins or of their packages, from the assets folder, and where it is
 // written. Or a literal base.Asset_Id{a,b}: the id of an asset, with no path.
 Asset_Ref :: struct {
@@ -317,6 +317,7 @@ Asset_Ref :: struct {
     id:base.Asset_Id, // when path is "": an id may name no asset (one the code makes for itself)
     file:string,
     line,column:int,
+    spawn:bool, // the path or id argument of scene.spawn
     shipped:bool, // in the code of the game that ships: not of an editor part or of a development plugin
 }
 
@@ -4182,15 +4183,6 @@ defaults_check :: proc(g:^Generator) {
         decl:string,          // the top-level declaration walked
         compared:map[^ast.Node]bool, // literals compared or read a field of, which make no value
     }
-    unwrapped :: proc(expr:^ast.Expr) -> ^ast.Node {
-        e:=expr
-        for e!=nil {
-            paren,is_paren:=e.derived.(^ast.Paren_Expr)
-            if !is_paren {break}
-            e=paren.expr
-        }
-        return e
-    }
     visit :: proc(v:^ast.Visitor,node:^ast.Node) -> ^ast.Visitor {
         if node==nil {return nil}
         w:=(^Walk)(v.data)
@@ -4240,6 +4232,17 @@ defaults_check :: proc(g:^Generator) {
     }
 }
 
+@(private="file")
+unwrapped :: proc(expr:^ast.Expr) -> ^ast.Node {
+    e:=expr
+    for e!=nil {
+        paren,is_paren:=e.derived.(^ast.Paren_Expr)
+        if !is_paren {break}
+        e=paren.expr
+    }
+    return e
+}
+
 // The assets the code of the project names: its string literals that end in
 // the extension of a kind of the engine or of an active plugin, but for text
 // that only looks like one ("spawned %s.scene"), and its base.Asset_Id
@@ -4253,13 +4256,43 @@ asset_refs_collect :: proc(g:^Generator,p:^project.Project) -> []Asset_Ref {
             if extension:=base.text_get(kind.extension[:]);extension!="" {extensions[extension]=true}
         }
     }
-    Walk :: struct {g:^Generator,refs:^[dynamic]Asset_Ref,file:^ast.File,extensions:^map[string]bool,shipped:bool}
+    Walk :: struct {
+        g:^Generator,
+        refs:^[dynamic]Asset_Ref,
+        file:^ast.File,
+        extensions:^map[string]bool,
+        shipped:bool,
+        spawn:map[^ast.Node]bool,
+    }
     visit :: proc(v:^ast.Visitor,node:^ast.Node) -> ^ast.Visitor {
         if node==nil {return nil}
         w:=(^Walk)(v.data)
+        if call,ok:=node.derived.(^ast.Call_Expr);ok {
+            selector,selected:=call.expr.derived.(^ast.Selector_Expr)
+            if !selected || selector.field==nil {return v}
+            name:=selector.field.name
+            if name!="spawn" && node not_in w.spawn {return v}
+            path,imported:=import_path(w.g,w.file,ident_name(selector.expr))
+            if !imported {return v}
+            if path=="core:fmt" && (name=="tprintf" || name=="aprintf") && len(call.args)>0 {
+                w.spawn[unwrapped(call.args[0])]=true
+            }
+            if path!="mirai:engine/scene" || name!="spawn" {return v}
+            for arg,i in call.args {
+                value:=arg
+                if named,has:=arg.derived.(^ast.Field_Value);has {
+                    name:=ident_name(named.field)
+                    if name!="path" && name!="prefab" {continue}
+                    value=named.value
+                } else if i!=1 {continue}
+                w.spawn[unwrapped(value)]=true
+            }
+            return v
+        }
+        spawn:=node in w.spawn
         if comp,is_comp:=node.derived.(^ast.Comp_Lit);is_comp {
             if id,is_id:=asset_id_literal(w.g,w.file,comp);is_id {
-                append(w.refs,Asset_Ref{id=id,file=slashes(w.file.fullpath,context.allocator),line=comp.pos.line,column=comp.pos.column,shipped=w.shipped})
+                append(w.refs,Asset_Ref{id=id,spawn=spawn,file=slashes(w.file.fullpath,context.allocator),line=comp.pos.line,column=comp.pos.column,shipped=w.shipped})
             }
             return v
         }
@@ -4268,16 +4301,20 @@ asset_refs_collect :: proc(g:^Generator,p:^project.Project) -> []Asset_Ref {
         path:=lit.tok.text[1:len(lit.tok.text)-1]
         dot:=strings.last_index_byte(path,'.')
         slash:=strings.last_index_byte(path,'/')
-        if dot<=slash+1 || !w.extensions[path[dot:]] || strings.contains_any(path,"%{}:\\\n") {return v}
-        append(w.refs,Asset_Ref{path=path,file=slashes(w.file.fullpath,context.allocator),line=lit.pos.line,column=lit.pos.column,shipped=w.shipped})
+        if !spawn {
+            if dot<=slash+1 || !w.extensions[path[dot:]] || strings.contains_any(path,"{}:\\\n") {return v}
+            if percent:=strings.index_byte(path,'%');percent>0 && path[percent-1]==' ' && slash<0 {return v}
+        }
+        append(w.refs,Asset_Ref{path=path,spawn=spawn,file=slashes(w.file.fullpath,context.allocator),line=lit.pos.line,column=lit.pos.column,shipped=w.shipped})
         return v
     }
     refs:=make([dynamic]Asset_Ref)
+    spawn:=make(map[^ast.Node]bool,context.temp_allocator)
     for pkg in g.packages {
         if !strings.has_prefix(pkg.path,"project:") {continue}
         shipped:=!pkg.editor && (pkg.plugin<0 || !p.plugins[pkg.plugin].manifest.development)
         for file in pkg.files {
-            w:=Walk{g,&refs,file,&extensions,shipped}
+            w:=Walk{g,&refs,file,&extensions,shipped,spawn}
             visitor:=ast.Visitor{visit=visit,data=&w}
             for stmt in file.decls {ast.walk(&visitor,stmt)}
         }
@@ -4302,22 +4339,68 @@ asset_id_literal :: proc(g:^Generator,file:^ast.File,lit:^ast.Comp_Lit) -> (id:b
     return id,id!={}
 }
 
+// A format path cooks everything below the last complete directory before
+// the first substitution. An empty prefix cannot bound the cook.
+@(private)
+asset_cook_root :: proc(path:string) -> string {
+    percent:=strings.index_byte(path,'%')
+    if percent<0 {return path}
+    return path[:strings.last_index_byte(path[:percent],'/')+1]
+}
+
 // Of the paths of assets the code writes, those that name no asset of the
 // folders (project.asset_folders: the project's first, then those of its
 // plugins), each said where it is written, with the path
-// of the asset of that name when there is one. A project without an assets
-// folder names none. In allocator.
+// of the asset of that name when there is one. Prefabs must exist even if
+// the project has no assets folder. In allocator.
 asset_refs_check :: proc(folders:[]project.Asset_Folder,refs:[]Asset_Ref,allocator:=context.allocator) -> []string {
-    if len(refs)==0 || len(folders)==0 || folders[0].prefix!="" {return nil}
+    if len(refs)==0 {return nil}
     registry:asset.Registry
-    asset.registry_init(&registry,folders[0].path,"",context.temp_allocator)
-    defer asset.registry_destroy(&registry)
-    for folder in folders[1:] {asset.registry_mount(&registry,folder.path,folder.prefix)}
-    if asset.registry_scan(&registry)!=.None {return nil}
     errors:=make([dynamic]string,allocator)
+    available:=len(folders)>0 && folders[0].prefix==""
+    defer if available {asset.registry_destroy(&registry)}
+    if available {
+        asset.registry_init(&registry,folders[0].path,"",context.temp_allocator)
+        for folder in folders[1:] {asset.registry_mount(&registry,folder.path,folder.prefix)}
+        if error:=asset.registry_scan(&registry);error!=.None {
+            append(&errors,fmt.aprintf("%s: cannot check asset paths: %s",folders[0].path,asset.error_text(error),allocator=allocator))
+            return errors[:]
+        }
+    }
     for ref in refs {
-        if ref.path=="" {continue}
-        if _,known:=registry.by_path[ref.path];known {continue}
+        if ref.id!={} {
+            if !ref.spawn {continue}
+            if file,found:=asset.registry_find(&registry,ref.id);!found || !asset.registry_prefab(file) {
+                append(&errors,fmt.aprintf("%s(%d:%d): scene.spawn requires the id of an existing .prefab",ref.file,ref.line,ref.column,allocator=allocator))
+            }
+            continue
+        }
+        prefab:=strings.has_suffix(ref.path,asset.PREFAB_EXTENSION)
+        if ref.spawn && !prefab {
+            append(&errors,fmt.aprintf("%s(%d:%d): scene.spawn requires a .prefab path, got %q",ref.file,ref.line,ref.column,ref.path,allocator=allocator))
+            continue
+        }
+        if root:=asset_cook_root(ref.path);root!=ref.path {
+            if root=="" || root=="/" {
+                append(&errors,fmt.aprintf("%s(%d:%d): %q needs a static folder before the first %% so the cook can include it, e.g. pets/%%s.prefab",ref.file,ref.line,ref.column,ref.path,allocator=allocator))
+                continue
+            }
+            matched:=false
+            for &file in registry.files {
+                if file.state==.Asset && strings.has_prefix(file.path,root) && (!prefab || asset.registry_prefab(&file)) {matched=true;break}
+            }
+            if !matched {
+                append(&errors,fmt.aprintf("%s(%d:%d): %q needs a %s under %q to cook",ref.file,ref.line,ref.column,ref.path,".prefab" if prefab else "project asset",root,allocator=allocator))
+            }
+            continue
+        }
+        if file,known:=asset.registry_find_path(&registry,ref.path);known {
+            if prefab && (!asset.registry_prefab(file) || file.kind_version!=asset.SCENE_VERSION) {
+                append(&errors,fmt.aprintf("%s(%d:%d): %q is not a valid .prefab of this version",ref.file,ref.line,ref.column,ref.path,allocator=allocator))
+            }
+            continue
+        }
+        if !available && !prefab {continue}
         name:=ref.path[strings.last_index_byte(ref.path,'/')+1:]
         like:=""
         for file in registry.files {

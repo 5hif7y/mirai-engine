@@ -245,13 +245,13 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
         append(pending,at)
     }
     for file,at in files {
-        if file.state==.Asset && (file.kind==asset.KIND_SCENE || file.kind==asset.KIND_RECORDS || file.kind==asset.KIND_STRINGS) {root_add(reached,&pending,&report,u32(at))}
+        if file.state==.Asset && (asset.scene_kind(file.kind) || file.kind==asset.KIND_RECORDS || file.kind==asset.KIND_STRINGS) {root_add(reached,&pending,&report,u32(at))}
         // What a plugin brings is for its code, which no scene names.
         for folder in desc.plugins {
             if strings.has_prefix(file.path,folder.prefix) && len(file.path)>len(folder.prefix) && file.path[len(folder.prefix)]=='/' {root_add(reached,&pending,&report,u32(at))}
         }
     }
-    for root in manifest.roots {
+    for root in slice.concatenate([][]string{manifest.roots,desc.code_roots},temp) {
         named:=false
         if id,is_id:=serial.text_parse_asset_id(root);is_id {
             if at,found:=registry.by_id[id];found {
@@ -270,11 +270,6 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
             named=true
         }
         if !named {cook_fail(&report,.Root_Missing,root,allocator);return}
-    }
-    for path in desc.code_roots {
-        at,found:=registry.by_path[path]
-        if !found {cook_fail(&report,.Root_Missing,path,allocator);return}
-        root_add(reached,&pending,&report,at)
     }
     for id in desc.code_ids {
         if at,found:=registry.by_id[id];found {root_add(reached,&pending,&report,at)}
@@ -547,7 +542,7 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
     } else if !entry.compressed && !laid {
         data,read_error:=serial.file_read(asset.registry_file_path(work.registry,file.path,context.temp_allocator),context.temp_allocator)
         if read_error!=.None {return .Read_Failed,work_text(work,"%s",file.path)}
-        if file.state==.Asset && (file.kind==asset.KIND_SCENE) {
+        if file.state==.Asset && asset.scene_kind(file.kind) {
             sync.mutex_lock(&work.resolve)
             resolved,resolve_ok:=scene_cook(&work.resolver,&work.resolver_types,data)
             sync.mutex_unlock(&work.resolve)
@@ -713,7 +708,7 @@ far_meshes_cook :: proc(work:^Cook_Work,reached,left:[]bool,allocator:runtime.Al
     scenes:=make([dynamic]base.Asset_Id,context.temp_allocator)
     types:=work_types(work,0)
     for file,at in work.files {
-        if !reached[at] || left[at] || file.state!=.Asset || file.kind!=asset.KIND_SCENE {continue}
+        if !reached[at] || left[at] || file.state!=.Asset || !asset.scene_kind(file.kind) {continue}
         source:asset.Asset
         if cook_open(work,file.path,&source)!=.None {return nil,.Read_Failed,strings.clone(file.path,allocator)}
         far.far_scenes(&source,types,&scenes)
@@ -951,7 +946,7 @@ pieces_wanted :: proc(registry:^asset.Registry,reached,left:[]bool,allocator:run
     asset.types_init(&types,context.temp_allocator)
     defer asset.types_destroy(&types)
     for file,at in registry.files {
-        if !reached[at] || left[at] || file.state!=.Asset || file.kind!=asset.KIND_SCENE {continue}
+        if !reached[at] || left[at] || file.state!=.Asset || !asset.scene_kind(file.kind) {continue}
         scene:asset.Asset
         if asset.asset_load(&scene,asset.registry_file_path(registry,file.path,context.temp_allocator),context.temp_allocator)!=.None {continue}
         defer asset.asset_close(&scene)
@@ -1036,14 +1031,14 @@ retargets_cook :: proc(work:^Cook_Work,reached,left:[]bool,declared:[][2]base.As
             case asset.KIND_ANIMATION:
                 pair:=Pair{id,skeleton}
                 if pair not_in seen^ {seen[pair]={};append(pairs,pair)}
-            case asset.KIND_SCENE,asset.KIND_MESH,asset.KIND_SKELETON,asset.KIND_MATERIAL,asset.KIND_TEXTURE:
+            case asset.KIND_SCENE,asset.KIND_PREFAB,asset.KIND_MESH,asset.KIND_SKELETON,asset.KIND_MATERIAL,asset.KIND_TEXTURE:
             case: append(&pending,..asset.registry_dependencies(registry,record))
             }
         }
     }
     for pair in declared {add(registry,&pairs,&seen,{pair[0]},pair[1])}
     for file,at in work.files {
-        if !reached[at] || left[at] || file.state!=.Asset || file.kind!=asset.KIND_SCENE {continue}
+        if !reached[at] || left[at] || file.state!=.Asset || !asset.scene_kind(file.kind) {continue}
         scene:asset.Asset
         if cook_open(work,file.path,&scene)!=.None {return nil,nil,.Read_Failed,strings.clone(file.path,allocator)}
         defer asset.asset_close(&scene)

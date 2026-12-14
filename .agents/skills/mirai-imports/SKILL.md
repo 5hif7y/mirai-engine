@@ -55,7 +55,7 @@ the assets.
 
 1. **Importing a file.** `mirai import <file> --project P [--folder F]` writes native compressed
    files (`.mesh`, `.tex`, `.mat`, `.skeleton`, `.anim`, `.sound`, `.font`, `.prompts`, the prefab
-   `.scene`, a plugin's kinds) into the project's `assets/`, and the programs of its materials to
+   `.prefab`, a plugin's kinds) into the project's `assets/`, and the programs of its materials to
    `shaders/<name>.slang`. They are files of the project that [Kai](../mirai-kai/SKILL.md)
    versions like any other. Review them with `mirai asset verify`, `ls` and `info`. The editor,
    the CLI and the content tools import with the same `sources.project_import`: same files,

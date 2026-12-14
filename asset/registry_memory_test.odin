@@ -120,7 +120,7 @@ registry_tells_which_files_place_a_prefab_while_memory_holds_them :: proc(t:^tes
     yard:Scene
     testing.expect_value(t,scene_init(&yard,&types,yard_id),Error.None)
     defer scene_destroy(&yard)
-    yard.doc.flags+={.Prefab}
+    yard.doc.kind=KIND_PREFAB
     scene_entity_add(&yard,1,0,"Yard")
     scene_entity_add(&yard,2,1,"Lamp")
     testing.expect_value(t,scene_instance_set(&yard,2,{prefab=lamp}),Error.None)
@@ -128,10 +128,10 @@ registry_tells_which_files_place_a_prefab_while_memory_holds_them :: proc(t:^tes
     data,encoded:=scene_bytes(&yard,context.temp_allocator)
     testing.expect_value(t,encoded,Error.None)
     testing.expect_value(t,len(registry_dependents(&r,lamp)),0)
-    testing.expect_value(t,registry_memory_set(&r,"yard.scene",data),Error.None)
+    testing.expect_value(t,registry_memory_set(&r,"yard.prefab",data),Error.None)
     placers:=registry_dependents(&r,lamp)
     testing.expect(t,len(placers)==1 && r.files[placers[0]].id==yard_id && registry_prefab(&r.files[placers[0]]))
-    testing.expect_value(t,registry_memory_remove(&r,"yard.scene"),Error.None)
+    testing.expect_value(t,registry_memory_remove(&r,"yard.prefab"),Error.None)
     testing.expect_value(t,len(registry_dependents(&r,lamp)),0)
 }
 
@@ -154,7 +154,7 @@ registry_knows_a_prefab_by_the_kind_its_header_says :: proc(t:^testing.T) {
     held :: proc(t:^testing.T,r:^Registry,lamp:^Scene,id:base.Asset_Id) -> ^Registry_File {
         data,encoded:=scene_bytes(lamp,context.temp_allocator)
         testing.expect_value(t,encoded,Error.None)
-        testing.expect_value(t,registry_memory_set(r,"lamp.scene",data),Error.None)
+        testing.expect_value(t,registry_memory_set(r,"lamp.prefab" if lamp.doc.kind==KIND_PREFAB else "lamp.scene",data),Error.None)
         file,found:=registry_find(r,id)
         testing.expect(t,found)
         return file
@@ -164,19 +164,23 @@ registry_knows_a_prefab_by_the_kind_its_header_says :: proc(t:^testing.T) {
     file:=held(t,&r,&lamp,id)
     testing.expect(t,!registry_prefab(file) && file.kind==KIND_SCENE,"one root makes no prefab of a scene")
     testing.expect_value(t,prefab_refused(&lamp),"")
-    lamp.doc.flags+={.Prefab}
+    for name in ([]string{"lamp.scene","00000000000000090000000000000009"}) {
+        _,problem:=registry_resolve(&r,name,PREFAB_EXTENSION)
+        testing.expectf(t,problem!="","%s resolves to a level",name)
+    }
+    testing.expect_value(t,registry_memory_remove(&r,"lamp.scene"),Error.None)
+    lamp.doc.kind=KIND_PREFAB
     testing.expect(t,registry_prefab(held(t,&r,&lamp,id)))
     scene_entity_add(&lamp,3,0,"Second root")
     testing.expect(t,registry_prefab(held(t,&r,&lamp,id)),"its entities do not change what it is")
     testing.expect(t,prefab_refused(&lamp)!="")
     testing.expect_value(t,scene_entity_reparent(&lamp,3,1,1),Error.None)
     // On disk as in memory, and for a scan that reads the file again.
-    testing.expect_value(t,registry_memory_write(&r,"lamp.scene"),Error.None)
+    testing.expect_value(t,registry_memory_write(&r,"lamp.prefab"),Error.None)
     testing.expect_value(t,registry_scan(&r),Error.None)
     written,found:=registry_find(&r,id)
     testing.expect(t,found && registry_prefab(written))
-    lamp.doc.flags-={.Prefab}
-    testing.expect(t,!registry_prefab(held(t,&r,&lamp,id)))
+    testing.expect_value(t,scene_save(&lamp,fmt.tprintf("%s/lamp.scene",root)),Error.Invalid)
 }
 
 // Memory over a virtual store root has no file to go to: writing it is

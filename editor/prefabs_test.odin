@@ -292,7 +292,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     testing.expect_value(t,entity_parent(w,second),group)
     testing.expect_value(t,entity_world(w,first).position,([3]f32{2,0,0}))
     testing.expect_value(t,entity_world(w,second).position,([3]f32{6,0,0}))
-    file:=fmt.tprintf("%s/pair.scene",root)
+    file:=fmt.tprintf("%s/pair.prefab",root)
     testing.expect(t,file_exists(s,file) && !os.exists(file),"the registry holds the prefab until its step is written")
     testing.expect(t,history.undo(&edits,w,&selection))
     testing.expect(t,!file_exists(s,file) && core.count(&world.instances)==0)
@@ -476,23 +476,23 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     testing.expect_value(t,error,Prefab_Error.None)
     testing.expect_value(t,edits.cursor,before+1)
     testing.expect(t,history.undo(&edits,w,&selection))
-    testing.expect(t,!prefab_linked(s) && !file_exists(s,fmt.tprintf("%s/single.scene",root)))
+    testing.expect(t,!prefab_linked(s) && !file_exists(s,fmt.tprintf("%s/single.prefab",root)))
     testing.expect(t,history.redo(&edits,w,&selection))
     testing.expect(t,prefab_linked(s))
     testing.expect(t,files_flush(s,true))
-    file_open_path(s,"single.scene")
+    file_open_path(s,"single.prefab")
     testing.expect_value(t,g.modal,Modal.None)
     testing.expect(t,.Open in s.requests)
-    testing.expect_value(t,scene_open(s,"single.scene"),Document_Error.None)
+    testing.expect_value(t,scene_open(s,"single.prefab"),Document_Error.None)
     group=api_entity(w,group_id)
     entity_rename(s,group,"Saved prefab")
     history.edits_commit(&edits,w,&selection)
     testing.expect(t,files_flush(s,true))
     saved:asset.Scene
-    testing.expect_value(t,asset.scene_load(&saved,&assets.types,fmt.tprintf("%s/single.scene",root)),asset.Error.None)
+    testing.expect_value(t,asset.scene_load(&saved,&assets.types,fmt.tprintf("%s/single.prefab",root)),asset.Error.None)
     defer asset.scene_destroy(&saved)
     saved_root,rooted:=asset.prefab_root(&saved)
-    testing.expect(t,rooted && saved_root==group_id && .Prefab in saved.doc.flags,"what was written is a prefab with the group as its one root")
+    testing.expect(t,rooted && saved_root==group_id && saved.doc.kind==asset.KIND_PREFAB,"what was written is a prefab with the group as its one root")
     row,_:=asset.scene_entity_find(&saved,group_id)
     testing.expect_value(t,base.text_get(asset.scene_names(&saved)[row][:]),"Saved prefab")
     scene_new(s)
@@ -500,7 +500,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     // frame it was let go in, which draws the World its fixed phase ran on.
     alive:=world.entities.alive
     s.requests={} // the Open above was run by hand
-    placement_commit(s,w,Drag{kind=.Asset,asset_kind=asset.KIND_SCENE,asset_id=id},Pick{},true)
+    placement_commit(s,w,Drag{kind=.Asset,asset_kind=asset.KIND_PREFAB,asset_id=id},Pick{},true)
     testing.expect(t,world.entities.alive>alive)
     testing.expect_value(t,len(selection.entities),1)
     if len(selection.entities)==1 {
@@ -541,7 +541,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     base.text_set(ai.prompt[:],"Scene draft")
     ai.prompt_length=len("Scene draft")
     ai.selected=7
-    testing.expect_value(t,document_open_tab(s,"single.scene"),Document_Error.None)
+    testing.expect_value(t,document_open_tab(s,"single.prefab"),Document_Error.None)
     defer documents_free(s)
     testing.expect_value(t,len(s.documents),2)
     testing.expect_value(t,s.active_document,1)
@@ -572,7 +572,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     testing.expect_value(t,history.selection_active(&selection),plain)
     testing.expect_value(t,string(ai.prompt[:ai.prompt_length]),"Scene draft")
     testing.expect_value(t,ai.selected,7)
-    testing.expect_value(t,document_open_tab(s,"single.scene"),Document_Error.None)
+    testing.expect_value(t,document_open_tab(s,"single.prefab"),Document_Error.None)
     testing.expect_value(t,len(s.documents),2)
     testing.expect_value(t,edits.cursor,prefab_cursor)
     testing.expect_value(t,string(ai.prompt[:ai.prompt_length]),"Scene draft")
@@ -626,7 +626,7 @@ a_prefab_operation_is_one_step_of_the_rows_of_its_instance :: proc(t:^testing.T)
     // Creating: the entities stay, linked, and the registry holds the prefab until its step is written.
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
-    file:=scene_file(s,"crate.scene")
+    file:=scene_file(s,"crate.prefab")
     testing.expect(t,!os.exists(file) && file_exists(s,file),"the prefab is written when its step is")
     of_crate,_:=prefab_link_of(w,crate)
     of_lamp,linked:=prefab_link_of(w,lamp)
@@ -672,7 +672,7 @@ the_overrides_of_an_instance_are_derived_reverted_and_applied_and_the_flush_writ
     history.edits_reset(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
-    file:=scene_file(s,"crate.scene")
+    file:=scene_file(s,"crate.prefab")
     placed,_:=prefab_instantiate(s,id,{})
     root:=api_entity(w,placed)
     copy,lid:=prefab_test_named(f,root,"Lamp"),prefab_test_named(f,root,"Lid")
@@ -760,7 +760,7 @@ unlinking_gives_back_what_a_prefab_placed_and_a_variant_applies_to_its_base :: p
     // A variant of the crate: what an instance of it changes goes through it into the crate.
     variant,made:=prefab_variant_create(s,crate_id,"crate_red")
     chain:=prefab_variant_chain(s,variant)
-    testing.expect(t,made==.None && file_exists(s,scene_file(s,"crate_red.scene")) && len(chain)==1 && chain[0]==crate_id)
+    testing.expect(t,made==.None && file_exists(s,scene_file(s,"crate_red.prefab")) && len(chain)==1 && chain[0]==crate_id)
     placed,instantiated:=prefab_instantiate(s,variant,{})
     root:=api_entity(w,placed)
     if !testing.expect(t,instantiated==.None && root!=core.NONE) {return}
@@ -810,7 +810,7 @@ a_scene_opened_after_its_prefab_changed_follows_it_and_keeps_what_its_instances_
     _,marked:=asset.scene_component(&level,"Prefab_Test_Mark")
     testing.expect(t,!outlined && !derived && marked,"the file keeps the marker and no derived component, the Highlight of the selection either")
 
-    if !lamp_file_set(t,f,scene_file(s,"crate.scene"),lamp_id,5,8) {return}
+    if !lamp_file_set(t,f,scene_file(s,"crate.prefab"),lamp_id,5,8) {return}
     stale:=0
     for state in prefab_instances(s) {stale+=int(state.stale)}
     testing.expect_value(t,stale,2)
@@ -851,7 +851,7 @@ a_refresh_after_a_placed_prefab_changed_leaves_nothing_stale :: proc(t:^testing.
     of_shelf,_:=scene.prefab_instance(w,shelf)
     testing.expect(t,!prefab_stale(s,of_shelf))
 
-    if !lamp_file_set(t,f,scene_file(s,"crate.scene"),api_entity_id(w,lamp),5,8) {return}
+    if !lamp_file_set(t,f,scene_file(s,"crate.prefab"),api_entity_id(w,lamp),5,8) {return}
     of_crate,_:=scene.prefab_instance(w,crate)
     testing.expect(t,prefab_stale(s,of_crate) && prefab_stale(s,of_shelf),"an instance is stale once the registry has the file that changed outside")
     steps:=len(f.edits.steps)
@@ -891,7 +891,7 @@ an_instance_whose_base_is_not_held_keeps_what_it_has_when_it_is_refreshed :: pro
     lamp_set(f,copy,9)
 
     // The file is another, and this editor never held the one the instances were made with.
-    if !lamp_file_set(t,f,scene_file(s,"crate.scene"),api_entity_id(w,lamp),5,8) {return}
+    if !lamp_file_set(t,f,scene_file(s,"crate.prefab"),api_entity_id(w,lamp),5,8) {return}
     prefabs_state_free(&f.prefabs)
     _,known:=prefab_overrides_of(s,root)
     testing.expect(t,!known,"nothing says what the instance set")
@@ -991,7 +991,7 @@ prefab_instances_add_entities_and_turn_members_off_through_updates_apply_and_rev
     root_id,a_id,b_id,c_id:=api_entity_id(w,root),api_entity_id(w,a),api_entity_id(w,b),api_entity_id(w,c)
     id,created:=prefab_create(s,root,"places")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
-    file:=fmt.tprintf("%s/places.scene",f.root)
+    file:=fmt.tprintf("%s/places.prefab",f.root)
     testing.expect_value(t,len(prefab_test_all(f)),0)
     disabled:=u64(0)
     for table in s.info.tables {
@@ -1143,7 +1143,7 @@ prefab_variants_follow_their_base_and_apply_to_it :: proc(t:^testing.T) {
     testing.expect_value(t,path,"crate_variant")
     variant,made:=prefab_variant_create(s,crate,path)
     if !testing.expect_value(t,made,Prefab_Error.None) {return}
-    file:=fmt.tprintf("%s/crate_variant.scene",f.root)
+    file:=fmt.tprintf("%s/crate_variant.prefab",f.root)
     testing.expect(t,file_exists(s,file) && !os.exists(file))
     testing.expect_value(t,prefab_variant_path(s,crate),"crate_variant_2")
     _,taken:=prefab_variant_create(s,crate,path)
@@ -1210,7 +1210,7 @@ prefab_variants_follow_their_base_and_apply_to_it :: proc(t:^testing.T) {
 
     // The base is written and changes on disk: the instance of the variant follows it and keeps the variant's change.
     testing.expect(t,files_flush(s,true))
-    crate_file:=fmt.tprintf("%s/crate.scene",f.root)
+    crate_file:=fmt.tprintf("%s/crate.prefab",f.root)
     edited:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&edited,&f.assets.types,crate_file),asset.Error.None) {return}
     asset.scene_entity_rename(&edited,lid_id,"Lid v2")
@@ -1272,7 +1272,7 @@ prefab_apply_writes_fields_the_file_of_the_prefab_did_not_have :: proc(t:^testin
     Lamp_Without_Range :: struct {intensity:f32}
     old:asset.Scene
     if !testing.expect_value(t,asset.scene_init(&old,&f.assets.types,{1,2}),asset.Error.None) {return}
-    old.doc.flags+={.Prefab}
+    old.doc.kind=asset.KIND_PREFAB
     lamp_id,bulb_id:=base.Entity_Id(0x11),base.Entity_Id(0x12)
     asset.scene_entity_add(&old,lamp_id,0,"Lamp")
     asset.scene_entity_add(&old,bulb_id,lamp_id,"Bulb")
@@ -1282,13 +1282,13 @@ prefab_apply_writes_fields_the_file_of_the_prefab_did_not_have :: proc(t:^testin
         asset.scene_set(&old,id,"Transform",&identity)
         asset.scene_set(&old,id,"Prefab_Test_Lamp",&without)
     }
-    file:=fmt.tprintf("%s/lamp.scene",f.root)
+    file:=fmt.tprintf("%s/lamp.prefab",f.root)
     saved:=asset.scene_save(&old,file)
     asset.scene_destroy(&old)
     if !testing.expect_value(t,saved,asset.Error.None) {return}
     core.world_settle(w)
     history.edits_reset(&f.edits,w)
-    id,problem:=asset_resolve(s,"lamp",".scene")
+    id,problem:=asset_resolve(s,"lamp",".prefab")
     if !testing.expect_value(t,problem,"") {return}
     placed,placed_error:=prefab_instantiate(s,id,{})
     if !testing.expect_value(t,placed_error,Prefab_Error.None) {return}
@@ -1388,7 +1388,7 @@ prefab_instances_travel_a_session_as_rows_and_their_prefab_as_a_held_file :: pro
     prefab_collab_send(host,guest)
     there:=prefab_fixture_find(guest,crate_id)
     link,linked:=prefab_link_of(gw,there)
-    file:=scene_file(&guest.s,"group.scene")
+    file:=scene_file(&guest.s,"group.prefab")
     testing.expect(t,linked && link.root && link.asset==id && core.count(&guest.world.members)==3)
     testing.expect(t,file_exists(&guest.s,file) && !os.exists(file),"the prefab came as a file the registry holds")
     _,known:=prefab_overrides_of(&guest.s,there)
@@ -1431,12 +1431,12 @@ an_asset_is_named_by_its_path_with_or_without_its_extension_or_by_its_id :: proc
     fmt.sbprintf(&b,"%016x%016x",crate[0],crate[1])
     id:=strings.to_string(b)
     cases:=[?]struct{name,kinds,says:string}{
-        {"crate.scene",".scene",""},
-        {"crate",".scene",""},
+        {"crate.prefab",".prefab",""},
+        {"crate",".prefab",""},
         {"crate","",""},
-        {id,".scene",""},
-        {"crat",".scene","crate.scene"},
-        {"prefabs/crat",".scene","crate.scene"},
+        {id,".prefab",""},
+        {"crat",".prefab","crate.prefab"},
+        {"prefabs/crat",".prefab","crate.prefab"},
         {"crate",".mesh","no .mesh"},
     }
     for c in cases {
@@ -1446,7 +1446,7 @@ an_asset_is_named_by_its_path_with_or_without_its_extension_or_by_its_id :: proc
     }
 }
 
-// One kind of file, told apart by what its header says: a prefab to the
+// Two kinds of file, told apart by their headers. A prefab stays one to the
 // browser and to what places it, whatever its roots. Made a scene, nothing
 // places it as an instance or makes a variant of it, and the instance it
 // placed before stays linked.
@@ -1466,27 +1466,33 @@ the_editor_tells_a_prefab_from_a_scene_by_its_kind :: proc(t:^testing.T) {
     shown :: proc(t:^testing.T,s:^Session,registry:^asset.Registry,id:base.Asset_Id,prefab:bool) {
         file,found:=asset.registry_find(registry,id)
         if !testing.expect(t,found) {return}
-        testing.expect_value(t,file.kind,asset.KIND_SCENE)
+        testing.expect_value(t,file.kind,asset.KIND_PREFAB if prefab else asset.KIND_SCENE)
         testing.expect_value(t,content_file_category(file),prefab?Content_Category.Prefab:Content_Category.Scene)
         testing.expect_value(t,path_is_prefab(s,file.path),prefab)
-        testing.expect(t,asset_kind_takes({0=asset.KIND_SCENE},file.kind),"a field of scenes takes a prefab, which is one")
+        testing.expect_value(t,asset_kind_takes({0=asset.KIND_SCENE},file.kind),!prefab)
+        testing.expect_value(t,asset_kind_takes({0=asset.KIND_PREFAB},file.kind),prefab)
         testing.expect(t,(asset_file_color(s,file)==PREFAB_ASSET_COLOR)==prefab && PREFAB_ASSET_COLOR!=asset_color(asset.KIND_SCENE))
     }
     shown(t,s,registry,id,true)
     edit :: proc(t:^testing.T,f:^Prefab_Fixture,change:proc(scene:^asset.Scene)) {
         registry:=&f.assets.registry
-        data,read:=asset.registry_read(registry,"crate.scene",context.temp_allocator)
+        data,read:=asset.registry_read(registry,"crate.prefab",context.temp_allocator)
         edited:asset.Scene
         if !testing.expect(t,read==.None && asset.scene_read(&edited,&f.assets.types,data)==.None) {return}
         defer asset.scene_destroy(&edited)
         change(&edited)
         bytes,encoded:=asset.scene_bytes(&edited,context.temp_allocator)
         testing.expect(t,encoded==.None)
-        testing.expect_value(t,asset.registry_memory_set(registry,"crate.scene",bytes),asset.Error.None)
+        path:="crate.prefab"
+        if edited.doc.kind==asset.KIND_SCENE {
+            testing.expect_value(t,asset.registry_memory_remove(registry,path),asset.Error.None)
+            path="crate.scene"
+        }
+        testing.expect_value(t,asset.registry_memory_set(registry,path,bytes),asset.Error.None)
     }
     edit(t,f,proc(scene:^asset.Scene) {asset.scene_entity_add(scene,asset.scene_new_id(scene),0,"Second root")})
     shown(t,s,registry,id,true)
-    edit(t,f,proc(scene:^asset.Scene) {scene.doc.flags-={.Prefab}})
+    edit(t,f,proc(scene:^asset.Scene) {scene.doc.kind=asset.KIND_SCENE})
     shown(t,s,registry,id,false)
     _,placed:=prefab_instantiate(s,id,{})
     testing.expect_value(t,placed,Prefab_Error.Not_Found)
@@ -1564,7 +1570,7 @@ prefab_apply_writes_into_a_file_whose_components_have_another_layout :: proc(t:^
     Lamp_Before :: struct {range:f32,gone:i32,intensity:f32}
     old:asset.Scene
     if !testing.expect_value(t,asset.scene_init(&old,&f.assets.types,{1,3}),asset.Error.None) {return}
-    old.doc.flags+={.Prefab}
+    old.doc.kind=asset.KIND_PREFAB
     lamp_id,bulb_id:=base.Entity_Id(0x21),base.Entity_Id(0x22)
     asset.scene_entity_add(&old,lamp_id,0,"Lamp")
     asset.scene_entity_add(&old,bulb_id,lamp_id,"Bulb")
@@ -1574,13 +1580,13 @@ prefab_apply_writes_into_a_file_whose_components_have_another_layout :: proc(t:^
         asset.scene_set(&old,id,"Transform",&identity)
         asset.scene_set(&old,id,"Prefab_Test_Lamp",&before)
     }
-    file:=fmt.tprintf("%s/lamp.scene",f.root)
+    file:=fmt.tprintf("%s/lamp.prefab",f.root)
     saved:=asset.scene_save(&old,file)
     asset.scene_destroy(&old)
     if !testing.expect_value(t,saved,asset.Error.None) {return}
     core.world_settle(w)
     history.edits_reset(&f.edits,w)
-    id,problem:=asset_resolve(s,"lamp",".scene")
+    id,problem:=asset_resolve(s,"lamp",".prefab")
     if !testing.expect_value(t,problem,"") {return}
     placed,placed_error:=prefab_instantiate(s,id,{})
     if !testing.expect_value(t,placed_error,Prefab_Error.None) {return}

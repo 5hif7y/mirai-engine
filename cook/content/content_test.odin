@@ -220,7 +220,7 @@ typed_scenes_and_prefabs_round_trip_with_ids_from_their_paths :: proc(t:^testing
     defer asset.registry_destroy(&w.registry)
     build :: proc(w:^Writer,range:f32) -> bool {
         p:Scene_Doc
-        scene_begin(w,&p,"assets/props/crate.scene")
+        scene_begin(w,&p,"assets/props/crate.prefab")
         crate:=entity_add(&p,"Crate")
         entity_component(crate,Build_Lamp{range=0.5})
         entity_component(entity_child(crate,"Lid"),Build_Lamp{range=1})
@@ -229,7 +229,7 @@ typed_scenes_and_prefabs_round_trip_with_ids_from_their_paths :: proc(t:^testing
         scene_begin(w,&d,"arena/room.scene")
         room:=entity_add(&d,"Room")
         entity_component(entity_child(room,"Lamp"),Build_Lamp{range=range,on=true})
-        placed:=entity_prefab(room,"Crate_1","props/crate.scene")
+        placed:=entity_prefab(room,"Crate_1","props/crate.prefab")
         entity_component(placed,Build_Lamp{range=2})
         return scene_save(&d)
     }
@@ -238,8 +238,8 @@ typed_scenes_and_prefabs_round_trip_with_ids_from_their_paths :: proc(t:^testing
     testing.expect(t,build(&w,6))
     testing.expect_value(t,w.unchanged,2)
 
-    crate,listed:=asset.registry_find_path(&w.registry,"props/crate.scene")
-    testing.expect(t,listed && asset.registry_prefab(crate) && crate.id==asset.content_id("content_test","scene","props/crate.scene"))
+    crate,listed:=asset.registry_find_path(&w.registry,"props/crate.prefab")
+    testing.expect(t,listed && asset.registry_prefab(crate) && crate.id==asset.content_id("content_test","scene","props/crate.prefab"))
     scene:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&scene,&w.types,fmt.tprintf("%s/arena/room.scene",w.root),context.temp_allocator),asset.Error.None) {return}
     testing.expect_value(t,asset.scene_entity_count(&scene),4)
@@ -272,14 +272,14 @@ typed_scenes_and_prefabs_round_trip_with_ids_from_their_paths :: proc(t:^testing
     scene_begin(&w,&d,"arena/twins.scene")
     entity_add(&d,"Twin");entity_add(&d,"Twin")
     testing.expect(t,!scene_save(&d))
-    scene_begin(&w,&d,"props/pair.scene")
+    scene_begin(&w,&d,"props/pair.prefab")
     entity_add(&d,"A");entity_add(&d,"B")
     testing.expect(t,!prefab_save(&d))
     scene_begin(&w,&d,"arena/other.scene")
-    testing.expect(t,entity_prefab(entity_add(&d,"Root"),"X","props/none.scene").id==0)
+    testing.expect(t,entity_prefab(entity_add(&d,"Root"),"X","props/none.prefab").id==0)
     testing.expect(t,!entity_component(entity_add(&d,"Odd"),core.Id{}))
     testing.expect(t,!scene_save(&d))
-    testing.expect(t,w.failed && w.written==written && !os.exists(fmt.tprintf("%s/arena/twins.scene",w.root)) && !os.exists(fmt.tprintf("%s/props/pair.scene",w.root)))
+    testing.expect(t,w.failed && w.written==written && !os.exists(fmt.tprintf("%s/arena/twins.scene",w.root)) && !os.exists(fmt.tprintf("%s/props/pair.prefab",w.root)))
 }
 
 // A prefab placed at the root of a scene, and a member of it found by its path under the placed
@@ -292,7 +292,7 @@ a_prefab_placed_at_the_root_has_its_members_found_and_overridden :: proc(t:^test
     defer asset.types_destroy(&w.types)
     defer asset.registry_destroy(&w.registry)
     p:Scene_Doc
-    scene_begin(&w,&p,"props/crate.scene")
+    scene_begin(&w,&p,"props/crate.prefab")
     crate:=entity_add(&p,"Crate")
     lid:=entity_child(crate,"Lid")
     entity_component(lid,Build_Lamp{range=1})
@@ -300,7 +300,7 @@ a_prefab_placed_at_the_root_has_its_members_found_and_overridden :: proc(t:^test
     testing.expect(t,prefab_save(&p))
     d:Scene_Doc
     scene_begin(&w,&d,"arena/yard.scene")
-    placed:=scene_prefab(&d,"Crate_0","props/crate.scene")
+    placed:=scene_prefab(&d,"Crate_0","props/crate.prefab")
     hinge:=entity_find(placed,"Lid/Hinge")
     testing.expect(t,hinge.id!=0 && hinge.path=="Crate_0/Lid/Hinge")
     testing.expect(t,entity_component(hinge,Build_Lamp{range=3,on=true}))
@@ -315,7 +315,7 @@ a_prefab_placed_at_the_root_has_its_members_found_and_overridden :: proc(t:^test
     root,inner,deepest:=names["Crate_0"],names["Lid"],names["Hinge"]
     testing.expect(t,root.id!=0 && root.parent==0 && inner.parent==root.id && deepest.parent==inner.id && deepest.id==hinge.id)
     instance,found:=asset.scene_instance(&scene,root.id)
-    prefab,_:=asset.registry_find_path(&w.registry,"props/crate.scene")
+    prefab,_:=asset.registry_find_path(&w.registry,"props/crate.prefab")
     testing.expect(t,found && instance.prefab==prefab.id)
     value,has:=scene_patch_get(&w,&scene,deepest.id,Build_Lamp)
     testing.expect(t,has && value.range==3 && value.on && asset.scene_overridden(&scene,deepest.id,base.name_hash("Build_Lamp"),""))
@@ -325,7 +325,7 @@ a_prefab_placed_at_the_root_has_its_members_found_and_overridden :: proc(t:^test
     written:=w.written
     for path in ([]string{"Hinge","Lid/","","Lid//Hinge","Lid/Hinge/Pin"}) {
         scene_begin(&w,&d,"arena/odd.scene")
-        testing.expectf(t,entity_find(scene_prefab(&d,"Crate_0","props/crate.scene"),path).id==0,"%q is refused",path)
+        testing.expectf(t,entity_find(scene_prefab(&d,"Crate_0","props/crate.prefab"),path).id==0,"%q is refused",path)
         testing.expect(t,!scene_save(&d))
     }
     testing.expect(t,w.written==written && !os.exists(fmt.tprintf("%s/arena/odd.scene",w.root)))

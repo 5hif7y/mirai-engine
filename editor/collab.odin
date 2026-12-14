@@ -1218,8 +1218,7 @@ collab_snapshot_send :: proc(s:^Session,st:^Collab_State,peer:^Collab_Peer) -> b
     cap:asset.Scene
     if _,error:=scene.capture(w,&cap,&a.types,{previous=d.previous,id=d.id});error!=.None {collab_snapshot_refused(s,st,peer,error);return false}
     defer asset.scene_destroy(&cap)
-    cap.doc.flags-={.Prefab}
-    if d.prefab {cap.doc.flags+={.Prefab}}
+    cap.doc.kind=asset.KIND_PREFAB if d.prefab else asset.KIND_SCENE
     // An asset is built from the start of its own buffer: the message is its kind and those bytes.
     bytes,error:=asset.scene_bytes(&cap,context.temp_allocator)
     if error!=.None {collab_snapshot_refused(s,st,peer,error);return false}

@@ -44,7 +44,7 @@ Scene_Test :: struct {
 @(private="file")
 lamp_write :: proc(t:^testing.T,types:^asset.Types,path:string,range:f32) -> (lamp:asset.Scene) {
     asset.scene_init(&lamp,types,TEST_LAMP)
-    lamp.doc.flags+={.Prefab}
+    lamp.doc.kind=asset.KIND_PREFAB
     asset.scene_entity_add(&lamp,1,0,"Lamp")
     asset.scene_entity_add(&lamp,2,1,"Bulb")
     light:=Scene_Test_Lamp{range,1}
@@ -100,7 +100,7 @@ a_load_brings_instances_up_to_date_with_their_prefabs_unless_the_assets_are_cook
     p:Scene_Test_Project
     if !scene_test_project_open(t,&p,"resolve") {return}
     defer scene_test_project_close(&p)
-    lamp_path:=fmt.tprintf("%s/lamp.scene",p.folder)
+    lamp_path:=fmt.tprintf("%s/lamp.prefab",p.folder)
     lamp:=lamp_write(t,&p.types,lamp_path,1)
     level:asset.Scene;asset.scene_init(&level,&p.types,{0x1a,2});defer asset.scene_destroy(&level)
     _,placed:=asset.scene_instantiate(&level,&lamp,TEST_LAMP,0)
@@ -574,7 +574,7 @@ spawned_prefabs_keep_their_entity_references_inside :: proc(t:^testing.T) {
     if !testing.expect_value(t,capture_error,Error.None) {return}
     testing.expect_value(t,captured.dangling,1)
     defer asset.scene_destroy(&document)
-    document.doc.flags+={.Prefab}
+    document.doc.kind=asset.KIND_PREFAB
     out:serial.Writer;serial.writer_init(&out,0,context.allocator);defer serial.writer_destroy(&out)
     if !testing.expect(t,asset.scene_write(&document,&out)==.None) {return}
     file:asset.Asset
@@ -675,7 +675,7 @@ untrusted_project_open :: proc(t:^testing.T,p:^Scene_Test_Project,name:string) -
     if !scene_test_project_open(t,p,name) {return}
     guest=base.test_folder(t,fmt.tprintf("scene-%s-guest",name))
     if guest=="" {return}
-    lamp:=lamp_write(t,&p.types,fmt.tprintf("%s/lamp.scene",p.folder),1)
+    lamp:=lamp_write(t,&p.types,fmt.tprintf("%s/lamp.prefab",p.folder),1)
     asset.scene_destroy(&lamp)
     for room in ([2]base.Asset_Id{UNTRUSTED_ROOM,UNTRUSTED_GUEST_ROOM}) {
         doc:asset.Scene;asset.scene_init(&doc,&p.types,room);defer asset.scene_destroy(&doc)
@@ -749,7 +749,7 @@ an_untrusted_level_loads_only_what_its_rules_allow :: proc(t:^testing.T) {
         {"an entity outside the level",proc(l:^asset.Scene) {b:=UNTRUSTED_BLOCK;b.link=core.Entity(99);untrusted_block_set(l,b)},{components=allowed},.Unknown_Reference,"Scene_Test_Block","link",.Refused},
         {"an asset the game does not have",proc(l:^asset.Scene) {b:=UNTRUSTED_BLOCK;b.material={0x77,7};untrusted_block_set(l,b)},{components=allowed},.Unknown_Reference,"Scene_Test_Block","material",.Refused},
         {"an instance of a prefab the game does not have",proc(l:^asset.Scene) {
-            other:asset.Scene;asset.scene_init(&other,l.types,{0x77,8});defer asset.scene_destroy(&other)
+            other:asset.Scene;asset.scene_init(&other,l.types,{0x77,8},kind=asset.KIND_PREFAB);defer asset.scene_destroy(&other)
             asset.scene_entity_add(&other,1,0,"Other")
             asset.scene_instantiate(l,&other,{0x77,8},0)
         },{components=allowed},.Unknown_Reference,"","",.None},

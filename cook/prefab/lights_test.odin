@@ -26,7 +26,7 @@ imported_lights_are_the_lights_of_their_entities :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"lights")
     if folder=="" {return}
     source:=fmt.tprintf("%s/lights.gltf",folder)
-    path:=fmt.tprintf("%s/lights.scene",folder)
+    path:=fmt.tprintf("%s/lights.prefab",folder)
     positions:=[9]f32{0,0,0,1,0,0,0,1,0}
     encoded,_:=base64.encode(mem.slice_to_bytes(positions[:]),allocator=context.temp_allocator)
     text:=strings.concatenate({`{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,2,3]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,`,encoded,`"}],
@@ -66,7 +66,7 @@ imported_rectangles_are_rect_lights_sized_by_their_entity :: proc(t:^testing.T) 
     folder:=base.test_folder(t,"rect-lights")
     if folder=="" {return}
     source:=fmt.tprintf("%s/rect-lights.usda",folder)
-    path:=fmt.tprintf("%s/rect-lights.scene",folder)
+    path:=fmt.tprintf("%s/rect-lights.prefab",folder)
     text:=`#usda 1.0
 (
     metersPerUnit = 1
@@ -123,7 +123,7 @@ def Mesh "Floor"
 imported_lights_keep_shadows_multipliers_tube_length_and_hidden :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"light-options")
     if folder=="" {return}
-    path:=fmt.tprintf("%s/light_options.scene",folder)
+    path:=fmt.tprintf("%s/light_options.prefab",folder)
     model:=importer.Imported_Model{
         name="light_options",
         nodes={
@@ -204,7 +204,7 @@ imported_lights_keep_shadows_multipliers_tube_length_and_hidden :: proc(t:^testi
             },
         },
     }
-    bad_path:=fmt.tprintf("%s/hostile_lights.scene",folder)
+    bad_path:=fmt.tprintf("%s/hostile_lights.prefab",folder)
     bad_assets:=importer.Import_Report{allocator=context.allocator}
     defer importer.report_destroy(&bad_assets)
     _,bad_err:=model_prefab(&bad,&bad_assets,&types,import_world(t),{2,4},"hostile_lights",bad_path)
@@ -223,7 +223,7 @@ imported_lights_keep_shadows_multipliers_tube_length_and_hidden :: proc(t:^testi
 
     // USD CylinderLight + inputs:shadow:enable = false flows through import -> prefab.
     usd_source:=fmt.tprintf("%s/tube.usda",folder)
-    usd_path:=fmt.tprintf("%s/tube.scene",folder)
+    usd_path:=fmt.tprintf("%s/tube.prefab",folder)
     usd_text:=`#usda 1.0
 (
     metersPerUnit = 0.01

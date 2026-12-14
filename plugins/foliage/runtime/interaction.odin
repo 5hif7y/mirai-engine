@@ -261,7 +261,7 @@ foliage_interactions_update :: proc(
             if item,overridden:=override_find(fi.overrides[:],e,l.id);overridden {
                 rule.item,rule.active=item,item.enabled && item.reach>0
             } else if assets!=nil && l.asset!={} {
-                if file,found:=asset.registry_find(&assets.registry,l.asset);found && file.kind==asset.KIND_SCENE {
+                if file,found:=asset.registry_find(&assets.registry,l.asset);found && file.kind==asset.KIND_PREFAB {
                     if doc:=host.assets_scene(assets,l.asset);doc!=nil {
                         if item,has:=prefab_interactable(doc,&assets.types);has {
                             rule.item,rule.active=item,item.enabled && item.reach>0

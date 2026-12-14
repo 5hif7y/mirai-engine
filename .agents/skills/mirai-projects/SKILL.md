@@ -63,9 +63,9 @@ description: Mirai projects and plugins - `project` (manifests, plugin discovery
 2. Arrange code and manifests according to the layout; to activate a plugin, follow
    [plugins](../mirai-plugins/SKILL.md).
 3. `mirai generate` to diagnose attributes; `mirai edit` or `mirai play` to build and run.
-4. Run `mirai build game` and check the cooking report. List dynamically constructed paths in
-   `cook.mirai`. Literal paths and `base.Asset_Id{a,b}` are already roots. Use `--release` only
-   on request.
+4. Run `mirai build game` and check the cooking report. Literal paths, folders before the first
+   `%` of format paths and `base.Asset_Id{a,b}` are roots. List other paths in `cook.mirai`. Use
+   `--release` only on request.
 
 ### Measure
 

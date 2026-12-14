@@ -22,7 +22,6 @@ import "mirai:std/base"
 // written when a step ends (document_flush): it is what the editor has.
 // Opening and creating replace the World and start a new history.
 
-SCENE_EXTENSION :: ".scene"
 DOCUMENT_PATH_BYTES :: 1024
 @(private) DIALOG_OPEN :: u32(0x4d4f5045)
 @(private) DIALOG_NEW :: u32(0x4d4e4557)
@@ -39,6 +38,7 @@ Document_Error :: enum u8 {
     Write_Failed,
     Out_Of_Memory, // the World could not be copied out to be written
     Capture_Failed,
+    Wrong_Extension,
     Bad_Path,    // rooted without a drive on Windows: it names no folder
     Importing,   // an import writes assets now
     Not_One_Root, // a prefab with no root or several
@@ -83,7 +83,7 @@ document_title :: proc(d:^Document) -> string {return scene_title(document_path(
 scene_title :: proc(path:string) -> string {
     if path=="" {return "Untitled"}
     name:=filepath.base(path)
-    if strings.has_suffix(name,SCENE_EXTENSION) {name=name[:len(name)-len(SCENE_EXTENSION)]}
+    if asset.scene_path_kind(name)!=0 {return name[:strings.last_index_byte(name,'.')]}
     return name
 }
 
@@ -99,6 +99,7 @@ document_error_text :: proc(error:Document_Error,file:="") -> string {
     case .Write_Failed: return "the file could not be written"
     case .Out_Of_Memory: return "there is not enough memory to copy the scene out of the World; the file was not changed"
     case .Capture_Failed: return "the scene could not be copied out of the World: engine.diagnostics says why; the file was not changed"
+    case .Wrong_Extension: return "Use .scene for a level and .prefab for a prefab"
     case .Bad_Path:     return "the path has a root and no drive, so it names no folder; write it with its drive, as C:/..."
     case .Importing:    return "an import writes assets now; the file is written when it ends (asset.import_status)"
     case .Not_One_Root: return "a prefab has exactly one root: put its entities under one (Group), or make it a scene (File > Make scene)"
@@ -150,7 +151,7 @@ scene_open :: proc(s:^Session,path:string) -> Document_Error {
     document_previous_free(d)
     d.previous=loaded
     d.id=loaded.doc.id
-    d.prefab=.Prefab in loaded.doc.flags
+    d.prefab=loaded.doc.kind==asset.KIND_PREFAB
     document_name(d,scene_path(s,file),file)
     document_opened(s)
     if !document_is_prefab(s) {thumbnail_scene_opened(s,d.id)}
@@ -220,8 +221,7 @@ document_capture :: proc(s:^Session,captured:^asset.Scene,id:base.Asset_Id,alloc
         log.errorf("the scene could not be captured: %s",scene.error_text(error))
         return error==.Out_Of_Memory?.Out_Of_Memory:.Capture_Failed
     }
-    captured.doc.flags-={.Prefab}
-    if s.document.prefab {captured.doc.flags+={.Prefab}}
+    captured.doc.kind=asset.KIND_PREFAB if s.document.prefab else asset.KIND_SCENE
     kept:[]asset.Override
     if previous:=s.document.previous;previous!=nil {kept=previous.overrides[:]}
     if error:=prefab_overrides_put(s,captured,kept);error!=.None {
@@ -255,6 +255,7 @@ document_write :: proc(s:^Session,file:string,as_document:bool) -> Document_Erro
         free(captured)
     }
     if as_document && d.prefab && asset.prefab_refused(captured)!="" {return .Not_One_Root}
+    if !as_document {captured.doc.kind=asset.KIND_SCENE}
     if asset.scene_save(captured,file)!=.None {return .Write_Failed}
     if !as_document {return .None}
     // What was written is what the next write carries from.
@@ -273,14 +274,22 @@ document_previous_free :: proc(d:^Document) {
     d.previous=nil
 }
 
+@(private)
+document_new_path :: proc(file:string,prefab:bool) -> (string,Document_Error) {
+    extension:=asset.PREFAB_EXTENSION if prefab else asset.SCENE_EXTENSION
+    if strings.has_suffix(file,extension) {return file,.None}
+    if asset.scene_path_kind(file)!=0 {return "",.Wrong_Extension}
+    return strings.concatenate({file,extension},context.temp_allocator),.None
+}
+
 // The document in front keeps its file at path from now on, with an id of
 // its own: the next flush writes it there.
 document_file_give :: proc(s:^Session,path:string) -> Document_Error {
     if !collab_can_open(s) {return .Host_Only}
     file:=scene_file(s,path)
     if file=="" {return .Bad_Path}
-    if !strings.has_suffix(file,SCENE_EXTENSION) {file=strings.concatenate({file,SCENE_EXTENSION},context.temp_allocator)}
     d:=s.document
+    file=document_new_path(file,d.prefab) or_return
     d.id=asset_id_new(s)
     document_name(d,scene_path(s,file),file)
     d.stale=true
@@ -360,7 +369,7 @@ confirm_resolve :: proc(s:^Session,go_on:bool) {
 @(private)
 dialog_open :: proc(s:^Session) {
     if !collab_can_open(s) {notify(s,COLLAB_HOST_SCENE);return}
-    filters:=[1]platform.Dialog_Filter{{"Scene","scene"}}
+    filters:=[1]platform.Dialog_Filter{{"Scene or prefab","scene;prefab"}}
     if !platform.dialog_show(s.app.platform,{kind=.Open_File,tag=DIALOG_OPEN,filters=filters[:],location=s.assets_root}) {notify(s,"A file dialog is already open")}
 }
 
@@ -370,6 +379,7 @@ dialog_open :: proc(s:^Session) {
 dialog_new :: proc(s:^Session,current:=false) {
     if !collab_can_open(s) {notify(s,COLLAB_HOST_SCENE);return}
     filters:=[1]platform.Dialog_Filter{{"Scene","scene"}}
+    if (s.document.prefab if current else s.new_prefab) {filters[0]={"Prefab","prefab"}}
     if !platform.dialog_show(s.app.platform,{kind=.Save_File,tag=current?DIALOG_FILE:DIALOG_NEW,filters=filters[:],location=s.assets_root}) {notify(s,"A file dialog is already open")}
 }
 
@@ -424,7 +434,7 @@ scene_load_file :: proc(s:^Session,file:string) -> (loaded:^asset.Scene,error:Do
     }
     defer asset.asset_close(&source)
     kind:=source.blob.header.kind
-    if kind!=asset.KIND_SCENE {return nil,.Not_A_Scene}
+    if !asset.scene_kind(kind) || kind!=asset.scene_path_kind(file) {return nil,.Not_A_Scene}
     loaded=new(asset.Scene)
     if asset.scene_from_asset(loaded,&a.types,&source)!=.None {
         free(loaded)

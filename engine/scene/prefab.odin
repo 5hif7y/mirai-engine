@@ -60,7 +60,7 @@ PREFAB_PRELOADS :: 8 // prefabs a Prefab_Preload names
 // several entities.
 @(component,description="Prefabs the game spawns while it runs, read with the scene, with the prefabs they place, before its first tick: their spawns are whole at once.")
 Prefab_Preload :: struct {
-    prefabs:[PREFAB_PRELOADS]base.Asset_Id `mirai:"kind=.scene"`,
+    prefabs:[PREFAB_PRELOADS]base.Asset_Id `mirai:"kind=.prefab"`,
 }
 
 Prefab_Warm :: struct {

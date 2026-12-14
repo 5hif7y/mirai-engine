@@ -118,7 +118,7 @@ far_take :: proc(b:^Far_Build,id:base.Asset_Id,hash:u64,file:^asset.Asset) {
     append(&b.read,Far_Read{id,hash})
     if file==nil {return}
     switch file.blob.header.kind {
-    case asset.KIND_SCENE:
+    case asset.KIND_SCENE,asset.KIND_PREFAB:
         far_scene_read(b,id,file)
         asset.asset_close(file)
     case asset.KIND_MESH:

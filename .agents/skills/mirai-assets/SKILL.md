@@ -1,6 +1,6 @@
 ---
 name: mirai-assets
-description: Mirai binary assets (.scene, prefabs, .mat, .mesh, .tex, .anim, .sound, .sound_set,
+description: Mirai binary assets (.scene, .prefab, .mat, .mesh, .tex, .anim, .sound, .sound_set,
   .ui, .font, .strings, .prompts, .records and those of plugins, such as .terrain and .pcg),
   their container, the `asset` package, the registry, prefab resolution (`cook/prefab`), the
   compression of assets (MDC2 in `std/compressor/data`),
@@ -38,7 +38,7 @@ instances, registry).
   [records](references/kinds.md#records) and [prompts](references/kinds.md#prompts). A plugin's
   types are its own: `.particle` ([vfx](../mirai-world/references/vfx.md#format)), `.terrain`,
   `.pcg`.
-- Scenes, what makes one a prefab, instances and overrides:
+- Scenes, prefabs, instances and overrides:
   [scene](references/scenes.md#scene), [prefab](references/scenes.md#prefab),
   [prefab instances](references/scenes.md#prefab-instances) and
   [resolution](references/scenes.md#resolution-against-the-current-prefab).
@@ -133,8 +133,8 @@ instances, registry).
   `std/serial` share delete and the rename has POSIX semantics, so a save replaces a file that
   is being read; on Windows it waits a moment for a scanner that holds the file.
 - **A scene is one file**, not one per entity.
-- **The header says Scene or Prefab.** One `.scene` extension and kind; `Header_Flag.Prefab` is
-  what whoever made the file chose, never guessed from its roots, and a prefab has exactly one root
+- **Levels and prefabs share tables.** A `.scene` is a level. A `.prefab` has its own kind and
+  exactly one root. Both keep resolved values, overrides and stamps for merging
   ([prefab](references/scenes.md#prefab)).
 - **An asset kept in the store is an object read by parts**, never a whole file: what a load
   needs reads only its chunks, a part not here is `Not_Here` to its caller, and encoding the same

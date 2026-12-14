@@ -2,6 +2,7 @@ package editor
 
 import "core:fmt"
 import "core:strings"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:std/base"
 import "mirai:ui"
@@ -58,7 +59,7 @@ variant_prompt_build :: proc(s:^Session) {
         }
     }
     if !create {return}
-    name:=strings.trim_suffix(strings.trim_space(string(p.name[:p.length])),SCENE_EXTENSION)
+    name:=strings.trim_suffix(strings.trim_space(string(p.name[:p.length])),asset.PREFAB_EXTENSION)
     if name=="" {return}
     if strings.contains_any(name,"/\\:*?\"<>|") {
         notify(s,"Give the variant a name without / \\ : * ? \" < > or |")

@@ -2369,7 +2369,8 @@ asset_kind_of_field :: proc(s:^Session,name:string) -> asset.Fourcc {
     case strings.contains(lower,"mesh"):     return asset.KIND_MESH
     case strings.contains(lower,"material"): return asset.KIND_MATERIAL
     case strings.contains(lower,"texture"),strings.contains(lower,"image"): return asset.KIND_TEXTURE
-    case strings.contains(lower,"prefab"),strings.contains(lower,"scene"): return asset.KIND_SCENE
+    case strings.contains(lower,"prefab"): return asset.KIND_PREFAB
+    case strings.contains(lower,"scene"): return asset.KIND_SCENE
     case strings.contains(lower,"sound"),strings.contains(lower,"audio"),strings.contains(lower,"clip"): return asset.KIND_SOUND
     case strings.contains(lower,"anim"):     return asset.KIND_ANIMATION
     case strings.contains(lower,"widget"),strings.contains(lower,"interface"): return asset.KIND_UI
@@ -2496,7 +2497,7 @@ list_build :: proc(s:^Session,w:core.World_Ref) {
                 if ids[index]!={} {
                     found:bool
                     file,found=asset.registry_find(&s.app.assets.registry,ids[index])
-                    if found {r.icon,r.icon_color=asset_file_icon(s,file);r.detail=file.path} else {file=nil}
+                    if found {r.icon,r.icon_color=asset_icon(s,file.kind);r.detail=file.path} else {file=nil}
                 }
                 if file!=nil {
                     if _,_,quad:=content_preview(s,file,row_height);quad.kind!=.Solid {r.icon,r.quad=.None,quad}

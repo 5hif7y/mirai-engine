@@ -168,6 +168,7 @@ merge_keeps_the_instances_each_side_placed_and_leaves_none_half_linked :: proc(t
     types:Types;types_init(&types);defer types_destroy(&types)
     origin,ours,theirs,merged:Scene
     origin_scene(t,&types,&origin);defer scene_destroy(&origin)
+    origin.doc.kind=KIND_PREFAB
     // Both start with an instance rooted at A, with B as its member.
     scene_instance_set(&origin,A,{prefab={3,3},stamp=1})
     scene_member_set(&origin,A,A,0x1)
@@ -175,10 +176,10 @@ merge_keeps_the_instances_each_side_placed_and_leaves_none_half_linked :: proc(t
     scene_copy(t,&types,&origin,&ours);defer scene_destroy(&ours)
     scene_copy(t,&types,&origin,&theirs);defer scene_destroy(&theirs)
     R1,R2:=base.Entity_Id(0x71),base.Entity_Id(0x72)
-    scene_entity_add(&ours,R1,0,"Lamp")
+    scene_entity_add(&ours,R1,A,"Lamp")
     scene_instance_set(&ours,R1,{prefab={1,1}})
     scene_member_set(&ours,R1,R1,0x1)
-    scene_entity_add(&theirs,R2,0,"Tree")
+    scene_entity_add(&theirs,R2,A,"Tree")
     scene_instance_set(&theirs,R2,{prefab={2,2}})
     scene_member_set(&theirs,R2,R2,0x1)
     // Each side brought the instance of A up to date with another file.
@@ -188,6 +189,7 @@ merge_keeps_the_instances_each_side_placed_and_leaves_none_half_linked :: proc(t
     m:Merge;defer merge_destroy(&m)
     merged_scene(t,&types,&origin,&ours,&theirs,&merged,&m);defer scene_destroy(&merged)
     testing.expect_value(t,len(m.conflicts),0)
+    testing.expect_value(t,merged.doc.kind,KIND_PREFAB)
     testing.expect_value(t,len(scene_instance_roots(&merged)),3)
     shared,_:=scene_instance(&merged,A)
     testing.expect(t,shared==Prefab_Instance{{3,3},0},"an instance of two files is of none: the next load brings it up to date")

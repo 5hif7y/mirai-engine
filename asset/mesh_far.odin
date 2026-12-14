@@ -50,7 +50,7 @@ far_key :: proc(r:^Registry,scene:base.Asset_Id) -> u64 {
             append(&reads,Read{id,0})
             continue
         }
-        if file.kind!=KIND_SCENE && file.kind!=KIND_MESH && file.kind!=KIND_MATERIAL && file.kind!=KIND_TEXTURE {continue}
+        if !scene_kind(file.kind) && file.kind!=KIND_MESH && file.kind!=KIND_MATERIAL && file.kind!=KIND_TEXTURE {continue}
         append(&reads,Read{id,file.content_hash})
         append(&pending,..registry_dependencies(r,file))
     }

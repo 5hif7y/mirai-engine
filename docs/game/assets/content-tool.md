@@ -28,7 +28,7 @@ main :: proc() {
     content.records_write(&w,"data/weapons.records",[]content.Row(game.Weapon){
         {"pistol",{damage=8,fire=content.action(&w,game.Combat_Action.Fire)}},
     })
-    content.scene_write(&w,"arena/crates.scene",`{"entities":[{"name":"Crate","prefab":"props/crate.scene"}]}`)
+    content.scene_write(&w,"arena/crates.scene",`{"entities":[{"name":"Crate","prefab":"props/crate.prefab"}]}`)
     os.exit(content.close(&w))
 }
 ```

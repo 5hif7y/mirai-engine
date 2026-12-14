@@ -24,7 +24,6 @@ import "mirai:ui"
 // same way.
 
 ASSET_CREATE_FOLDER :: asset.Fourcc(0) // what Create makes that is not an asset
-ASSET_CREATE_PREFAB :: asset.Fourcc(1) // what Create makes as a .scene of kind Prefab
 ASSET_CREATE_NAME :: 64                // bytes of a name Create gives
 
 Api_Asset_Create_Params :: struct {
@@ -42,7 +41,7 @@ Api_Asset_Create_Result :: struct {
 // the kinds plugins create.
 asset_create_kinds :: proc(s:^Session) -> []asset.Fourcc {
     kinds:=make([dynamic]asset.Fourcc,context.temp_allocator)
-    append(&kinds,ASSET_CREATE_FOLDER,asset.KIND_SCENE,ASSET_CREATE_PREFAB,asset.KIND_MATERIAL,asset.KIND_SOUND_SET,asset.KIND_STRINGS,asset.KIND_RECORDS,asset.KIND_FONT)
+    append(&kinds,ASSET_CREATE_FOLDER,asset.KIND_SCENE,asset.KIND_PREFAB,asset.KIND_MATERIAL,asset.KIND_SOUND_SET,asset.KIND_STRINGS,asset.KIND_RECORDS,asset.KIND_FONT)
     if s.info==nil {return kinds[:]}
     p:=providers(s)
     for &provider in p.documents[:p.document_count] {
@@ -60,7 +59,7 @@ asset_create_kinds :: proc(s:^Session) -> []asset.Fourcc {
 @(private)
 asset_create_plugin :: proc(kind:asset.Fourcc) -> bool {
     switch kind {
-    case ASSET_CREATE_FOLDER,asset.KIND_SCENE,ASSET_CREATE_PREFAB,asset.KIND_MATERIAL,asset.KIND_SOUND_SET,asset.KIND_STRINGS,asset.KIND_RECORDS,asset.KIND_FONT: return false
+    case ASSET_CREATE_FOLDER,asset.KIND_SCENE,asset.KIND_PREFAB,asset.KIND_MATERIAL,asset.KIND_SOUND_SET,asset.KIND_STRINGS,asset.KIND_RECORDS,asset.KIND_FONT: return false
     }
     return true
 }
@@ -68,7 +67,6 @@ asset_create_plugin :: proc(kind:asset.Fourcc) -> bool {
 asset_create_label :: proc(s:^Session,kind:asset.Fourcc) -> string {
     switch kind {
     case ASSET_CREATE_FOLDER: return "Folder"
-    case ASSET_CREATE_PREFAB: return "Prefab"
     case asset.KIND_RECORDS:  return "Record"
     }
     return asset_kind_label(s,kind)
@@ -85,7 +83,6 @@ asset_create_default :: proc(s:^Session,kind:asset.Fourcc) -> string {
 }
 
 asset_create_extension :: proc(s:^Session,kind:asset.Fourcc) -> string {
-    if kind==ASSET_CREATE_PREFAB {return SCENE_EXTENSION}
     if declared:=asset_plugin_kind(s,kind);declared!=nil {return declared.extension}
     info,_:=asset.kind_info(kind)
     return info.extension
@@ -95,7 +92,6 @@ asset_create_extension :: proc(s:^Session,kind:asset.Fourcc) -> string {
 // _ for its spaces, or the extension of a kind of a plugin without its dot.
 asset_create_kind_name :: proc(s:^Session,kind:asset.Fourcc) -> string {
     if kind==ASSET_CREATE_FOLDER {return "folder"}
-    if kind==ASSET_CREATE_PREFAB {return "prefab"}
     if declared:=asset_plugin_kind(s,kind);declared!=nil && len(declared.extension)>1 {return declared.extension[1:]}
     info,_:=asset.kind_info(kind)
     name,_:=strings.replace_all(info.name," ","_",context.temp_allocator)
@@ -192,12 +188,12 @@ asset_create :: proc(s:^Session,kind:asset.Fourcc,path:string,id:base.Asset_Id) 
         if os.make_directory_all(file)!=nil && !os.is_dir(file) {return fmt.tprintf("%s could not be made",path)}
         host.assets_scan(a)
         return ""
-    case asset.KIND_SCENE,ASSET_CREATE_PREFAB:
+    case asset.KIND_SCENE,asset.KIND_PREFAB:
         scene:asset.Scene
-        if asset.scene_init(&scene,&a.types,id)!=.None {return "The scene could not be made"}
+        if asset.scene_path_kind(path)!=kind {return "A scene needs .scene and a prefab needs .prefab"}
+        if asset.scene_init(&scene,&a.types,id,kind=kind)!=.None {return "The scene could not be made"}
         defer asset.scene_destroy(&scene)
-        if kind==ASSET_CREATE_PREFAB {
-            scene.doc.flags+={.Prefab}
+        if kind==asset.KIND_PREFAB {
             root:=asset.scene_new_id(&scene)
             place:=core.TRANSFORM_IDENTITY
             if _,added:=asset.scene_entity_add(&scene,root,0,asset_name(path));added!=.None || asset.scene_set(&scene,root,"Transform",&place)!=.None {return "The prefab could not be made"}
@@ -294,7 +290,7 @@ api_asset_create :: proc(s:^Session,call:^api.Call) {
     id:base.Asset_Id
     if kind!=ASSET_CREATE_FOLDER {id=asset_id_new(s)}
     switch {
-    case kind==ASSET_CREATE_FOLDER || kind==asset.KIND_SCENE || kind==ASSET_CREATE_PREFAB:
+    case kind==ASSET_CREATE_FOLDER || asset.scene_kind(kind):
         if problem:=asset_create(s,kind,path,id);problem!="" {
             api.call_fail(call,api.SERVER_ERROR,problem)
             return

@@ -561,8 +561,8 @@ promoting_a_point_suppresses_it_and_spawns_its_prefab_where_it_stood :: proc(t:^
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     crate:asset.Scene;asset.scene_init(&crate,&types,CRATE)
     asset.scene_entity_add(&crate,1,0,"Crate")
-    crate.doc.flags+={.Prefab}
-    testing.expect_value(t,asset.scene_save(&crate,fmt.tprintf("%s/crate.scene",folder)),asset.Error.None)
+    crate.doc.kind=asset.KIND_PREFAB
+    testing.expect_value(t,asset.scene_save(&crate,fmt.tprintf("%s/crate.prefab",folder)),asset.Error.None)
     asset.scene_destroy(&crate)
     s:Pcg_Source
     tree,_,bush:=forest(&s)

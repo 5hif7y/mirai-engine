@@ -202,7 +202,7 @@ editor.entity_reparent(s, e, core.NONE)
 
 ## Recipes
 
-Single-entity `.scene` in engine/plugin `recipes/` (`Recipes` part, `project.recipe_folders`,
+Single-entity `.prefab` in engine/plugin `recipes/` (`Recipes` part, `project.recipe_folders`,
 `author.recipes_read`, `author.recipe_parts`). Placed as a copy (components, default rotation,
 multiplied scale, height-based surface offset; lights face -Z). Authored as data with
 `mirai scene write` and moved into `recipes/`. Disks show only for `entity_marked` entities (not

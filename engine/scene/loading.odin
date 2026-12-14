@@ -359,7 +359,7 @@ load_step :: proc(job:^Load_Job,all:=false) -> bool {
             }
             for id in job.wanted {
                 file,found:=asset.registry_find(&a.registry,id)
-                if !found || file.kind!=asset.KIND_SCENE {continue}
+                if !found || !asset.scene_kind(file.kind) {continue}
                 if source,known:=host.assets_source(a,id,runtime.heap_allocator());known {
                     append(&job.queue,source)
                     job.asked+=1
@@ -397,11 +397,9 @@ load_named :: proc(job:^Load_Job,all:bool) {
 // they load: the documents of prefabs, which a spawn places, then textures,
 // materials, which take them, and meshes, which take materials. Also what
 // the other assets take, as the meshes of a foliage source or of a prefab,
-// but not what a scene of several roots takes, which is a section of its own;
-// with documents, the scenes ids names whatever roots they have.
+// but levels load separately unless documents includes them explicitly.
 @(private)
 assets_unloaded :: proc(a:^host.Assets,ids:[]base.Asset_Id,documents:=false) -> (lists:[4][dynamic]base.Asset_Id) {
-    kinds:=[4]asset.Fourcc{asset.KIND_SCENE,asset.KIND_TEXTURE,asset.KIND_MATERIAL,asset.KIND_MESH}
     for &list in lists {list=make([dynamic]base.Asset_Id,context.temp_allocator)}
     seen:=make(map[base.Asset_Id]bool,context.temp_allocator)
     pending:=make([dynamic]base.Asset_Id,context.temp_allocator)
@@ -411,9 +409,14 @@ assets_unloaded :: proc(a:^host.Assets,ids:[]base.Asset_Id,documents:=false) -> 
         if id in seen {continue}
         seen[id]=true
         file,found:=asset.registry_find(&a.registry,id)
-        if !found || file.kind==asset.KIND_SCENE && !asset.registry_prefab(file) && !(documents && slice.contains(ids,id)) {continue}
+        if !found || file.kind==asset.KIND_SCENE && !(documents && slice.contains(ids,id)) {continue}
         if !host.assets_loaded(a,id) {
-            for kind,at in kinds {if file.kind==kind {append(&lists[at],id)}}
+            switch file.kind {
+            case asset.KIND_SCENE,asset.KIND_PREFAB: append(&lists[0],id)
+            case asset.KIND_TEXTURE: append(&lists[1],id)
+            case asset.KIND_MATERIAL: append(&lists[2],id)
+            case asset.KIND_MESH: append(&lists[3],id)
+            }
         }
         append(&pending,..asset.registry_dependencies(&a.registry,file))
     }
@@ -468,7 +471,7 @@ load_prepare_batch :: proc(job:^Load_Job,all:bool) {
         count,left:=0,i64(host.LOAD_FRAME_BYTES)
         for i:=job.taken;i<len(job.items);i+=1 {
             source:=&job.items[i].prepared.source
-            if source.kind==asset.KIND_SCENE {continue}
+            if asset.scene_kind(source.kind) {continue}
             if source.kind!=asset.KIND_TEXTURE {break}
             size:=host.assets_file_bytes(app.assets,source.id)
             if count==host.ASSET_ARRIVALS || count>0 && size>left {

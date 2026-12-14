@@ -107,7 +107,7 @@ looks_make :: proc(out:^[dynamic]Look,s:^pcg.Pcg_Source,f:Foliage,assets:^host.A
         case .Grammar, .Authored:
         }
         if assets!=nil && l.asset!={} {
-            if file,found:=asset.registry_find(&assets.registry,l.asset);found && file.kind==asset.KIND_SCENE {
+            if file,found:=asset.registry_find(&assets.registry,l.asset);found && file.kind==asset.KIND_PREFAB {
                 look.prefab=true
                 if document:=host.assets_scene(assets,l.asset);document!=nil {
                     if sway,swaying:=prefab_sway(document,&assets.types);swaying {look.wind,look.flutter=sway.wind,sway.flutter}

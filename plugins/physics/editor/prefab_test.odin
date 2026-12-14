@@ -23,7 +23,7 @@ only_a_mesh_with_colliders_of_its_source_gives_its_entity_a_collider :: proc(t:^
     folder:=base.test_folder(t,"prefab-colliders")
     if folder=="" {return}
     source:=fmt.tprintf("%s/props.gltf",folder)
-    path:=fmt.tprintf("%s/props.scene",folder)
+    path:=fmt.tprintf("%s/props.prefab",folder)
     positions:=[9]f32{0,0,0,1,0,0,0,1,0}
     encoded,_:=base64.encode(mem.slice_to_bytes(positions[:]),allocator=context.temp_allocator)
     text:=strings.concatenate({`{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],"meshes":[{"name":"Crate","primitives":[{"attributes":{"POSITION":0}}]},{"name":"Rug","primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,`,encoded,`"}],

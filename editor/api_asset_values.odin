@@ -35,7 +35,7 @@ asset_values_read :: proc(call:^api.Call,text:string,info:^$T) -> bool {
 // extensions it may have, separated by spaces; "": any. problem says what is
 // wrong with the name, with the paths nearest to it; "": found.
 asset_resolve :: proc(s:^Session,name,kinds:string) -> (id:base.Asset_Id,problem:string) {
-    if parsed,is_id:=serial.text_parse_asset_id(name);is_id {return parsed,""}
+    if parsed,is_id:=serial.text_parse_asset_id(name);is_id && kinds=="" {return parsed,""}
     a:=s.app.assets
     if a==nil {return {},"The editor has no assets"}
     host.assets_scan(a)

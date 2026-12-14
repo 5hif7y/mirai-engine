@@ -471,7 +471,7 @@ live_asset_check :: proc(s:^Session,f:Live_Change,old:[]u8,ids:[]base.Asset_Id) 
     defer asset.asset_close(&a)
     h:=a.blob.header
     if h.id=={} {return {},"missing asset id"}
-    if h.flags-{.Cooked,.Prefab}!={} || .Prefab in h.flags && h.kind!=asset.KIND_SCENE {
+    if h.flags-{.Cooked}!={} {
         return {},"invalid asset flags"
     }
     if collab_shared_scene(s,path,h.id) {return {},"the session is editing this scene"}

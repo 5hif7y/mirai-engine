@@ -253,7 +253,7 @@ registry_store_probe :: proc(r:^Registry,entry:Registry_Store_Entry,file:^Regist
         if file.size==0 {file.size=i64(min(store.object_size(&o),u64(max(i64))))}
         return .None
     }
-    if header_error!=.None {return .None}
+    if header_error!=.None || !scene_path_matches(entry.path,header.kind) {return .None}
     count:=int(header.chunk_count)
     groups:=store.object_groups(&o)
     if len(meta)!=HEADER_SIZE+count*CHUNK_ENTRY_SIZE || len(groups)!=count {return .None}
@@ -330,7 +330,7 @@ registry_store_probe_flat :: proc(r:^Registry,o:^store.Object,file:^Registry_Fil
         if file.size==0 {file.size=i64(min(size,u64(max(i64))))}
         return .None
     }
-    if header_error!=.None || header.total_size!=size {return .None}
+    if header_error!=.None || header.total_size!=size || !scene_path_matches(path,header.kind) {return .None}
     count:=int(header.chunk_count)
     dir_size:=HEADER_SIZE+count*CHUNK_ENTRY_SIZE
     if u64(dir_size)>size {return .None}

@@ -31,23 +31,17 @@ type with the component's name, `scene` (`Scene_Info`), those of instances if th
 
 ## Prefab
 
-A prefab is a `.scene` whose header says so (`Header_Flag.Prefab`): the same extension, kind and
-tables as any scene. Its maker chooses it (Create, `scene.new` with `kind`, making a prefab of a
-selection, an import) and `editor.document` `Kind` changes it; nothing derives it from the
-entities. A prefab is placed as a copy by its one root: a linked instance in a document, or a
-spawned copy in a running world
-([running scenes](../../mirai-gameplay/references/libraries.md#scene)); any scene, a prefab too,
-can hang whole under a `Scene_Reference` as a section.
+A `.prefab` (`KIND_PREFAB`, `PREF`) has exactly one root. A `.scene` (`KIND_SCENE`, `SCEN`)
+is a level even when it has one root. The extension must match the header. Both use
+`SCENE_VERSION`, `asset.Scene`, the same columns and the same `scene_merge` rules.
 
-- A prefab has exactly one root. The writers that author files refuse another count with how to
-  fix it (`prefab_refused`: the editor's write of a prefab and Kind, `mirai scene write`) and
-  `mirai asset verify` reports it; a reader does not refuse it.
-- `scene.capture` keeps the kind of `previous`; a new document sets it itself.
-- `registry_prefab(file)` answers from the header the registry read, for a file on disk and for one
-  held in memory alike, so a browser tells a prefab from a scene without opening files;
-  `asset_prefab(a)` asks an open asset and `prefab_root` a `Scene`.
-- A prefab made a scene is no prefab from its next write: a resolver takes it as a missing prefab
-  and its instances stay as they are.
+- `scene_init` takes `kind=KIND_PREFAB` for a prefab. `scene.capture` keeps the kind of
+  `previous`. `prefab_refused` checks the root count before authoring a prefab.
+- `registry_prefab` reads the kind in the registry. `asset_prefab` checks the open asset.
+  `prefab_root` only checks the hierarchy.
+- Place a linked instance in a document or spawn a copy in a running world
+  ([running scenes](../../mirai-gameplay/references/libraries.md#scene)).
+  `Scene_Reference` takes a level.
 
 ## Prefab instances
 

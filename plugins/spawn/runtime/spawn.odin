@@ -29,7 +29,7 @@ SPAWN_RETRY :: 0.5  // s the seats wait after a body could not appear for one
 
 @(component,description="A place where bodies of its prefab appear: with players on, one for each seat that has none, of its prefab or else of the project setting Spawn_Settings.prefab; with it off, those the game asks for with spawn.spawn, such as enemies.")
 Spawn_Point :: struct {
-    prefab:base.Asset_Id, // what appears here; none: the point only places bodies the request or Spawn_Settings.prefab names
+    prefab:base.Asset_Id `mirai:"kind=.prefab"`, // what appears here; none: the point only places bodies the request or Spawn_Settings.prefab names
     players:bool,         // the players' bodies appear here; off: only what the game spawns without a seat
 }
 
@@ -43,7 +43,7 @@ Seat_Body :: struct {
 // How spawn gives bodies to the players. A project setting.
 @(storage,setting)
 Spawn_Settings :: struct {
-    prefab:base.Asset_Id, // the body of a player where the request and the point name none; none and no point with one: the game gives them bodies
+    prefab:base.Asset_Id `mirai:"kind=.prefab"`, // the body of a player where the request and the point name none; none and no point with one: the game gives them bodies
 }
 
 // What this library derives while the world runs.

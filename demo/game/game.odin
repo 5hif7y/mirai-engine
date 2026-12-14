@@ -47,7 +47,7 @@ SWATCH_MATERIALS :: [?]string{
     "surfaces/paint/Lacquer.mat","surfaces/wood/Planks.mat","surfaces/glass/Stained glass.mat","surfaces/neon/Neon sign.mat",
 }
 
-THROWN_CUBE :: "characters/player/Thrown cube.scene"
+THROWN_CUBE :: "characters/player/Thrown cube.prefab"
 
 THROWN_CUBE_SIZE :: f32(0.25) // m, the side of a thrown cube
 

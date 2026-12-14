@@ -50,7 +50,7 @@ capacities_open :: proc(app:^App,path:string) {
     render.renderer_capacity_marks_set(r,{})
     if app.root=="" || app.assets==nil || path=="" {return}
     file,found:=asset.registry_find_path(&app.assets.registry,path)
-    if !found || file.kind!=asset.KIND_SCENE || file.id=={} {return}
+    if !found || !asset.scene_kind(file.kind) || file.id=={} {return}
     stored:=capacities_path(app)
     capacities_take(c,stored)
     at,kept:=capacities_find(c,file.id)

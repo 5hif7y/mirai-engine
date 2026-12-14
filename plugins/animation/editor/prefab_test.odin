@@ -28,7 +28,7 @@ imported_animation_prefab_preserves_targets_and_clip_asset :: proc(t:^testing.T)
     defer importer.model_destroy(&model)
     folder:=base.test_folder(t,"animation-prefab")
     if folder=="" {return}
-    path:=fmt.tprintf("%s/animation-prefab.scene",folder)
+    path:=fmt.tprintf("%s/animation-prefab.prefab",folder)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     animation_id:=base.Asset_Id{17,29}
     assets:=importer.Import_Report{animation_id=animation_id}
@@ -57,7 +57,7 @@ an_animated_source_root_keeps_a_separate_prefab_placement :: proc(t:^testing.T) 
     model:=importer.Imported_Model{nodes=nodes[:]}
     folder:=base.test_folder(t,"animation-placement")
     if folder=="" {return}
-    path:=fmt.tprintf("%s/animation-placement.scene",folder)
+    path:=fmt.tprintf("%s/animation-placement.prefab",folder)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     assets:=importer.Import_Report{animation_id={1,3}}
     report,error:=prefab.model_prefab(&model,&assets,&types,import_world(t),{1,2},"placed",path)
@@ -87,7 +87,7 @@ a_skinned_source_without_clips_keeps_an_untargeted_placement_root :: proc(t:^tes
     defer importer.model_destroy(&model)
     folder:=base.test_folder(t,"skin-placement")
     if folder=="" {return}
-    path:=fmt.tprintf("%s/skin-placement.scene",folder)
+    path:=fmt.tprintf("%s/skin-placement.prefab",folder)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     mesh_ids:=[1]base.Asset_Id{{13,31}}
     skeleton_ids:=[1]base.Asset_Id{{17,37}}
@@ -150,7 +150,7 @@ import_world :: proc(t:^testing.T) -> ^core.World_Info {
 reordered_skinned_nodes_keep_the_rig_mesh_pose_source_and_socket :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"prefab-rig")
     if folder=="" {return}
-    path:=fmt.tprintf("%s/rig.scene",folder)
+    path:=fmt.tprintf("%s/rig.prefab",folder)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     rig:=base.name_hash("Rig")
     model:=importer.Imported_Model{

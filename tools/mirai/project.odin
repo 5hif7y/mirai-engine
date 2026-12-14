@@ -244,7 +244,7 @@ engine_report :: proc(result:build.Engine_Result,root:string,out:=os.stdout) -> 
 }
 
 // mirai generate [project]: writes the generated packages and says what the
-// attributes have wrong. It reads the code alone, not the assets it names.
+// attributes and the asset references of the project have wrong.
 cmd_generate :: proc(root:string,args:[]string) -> int {
     if code:=positionals_only("generate",args);code!=0 {return code}
     if len(args)>1 {return argument_unknown("generate",args[1])}
@@ -256,6 +256,10 @@ cmd_generate :: proc(root:string,args:[]string) -> int {
     }
     defer project.close(&p)
     out,written:=build.world_write_files(&p)
+    if written {
+        out.errors=build.asset_refs_check(project.asset_folders(&p,context.temp_allocator),out.asset_refs,context.temp_allocator)
+        written=len(out.errors)==0
+    }
     for e in out.errors {fmt.eprintln(e)}
     if !written {
         if len(out.errors)==0 {fmt.eprintfln("mirai generate: could not write to %s",build.generated_root(p.root))}

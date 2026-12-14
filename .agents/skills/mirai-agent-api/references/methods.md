@@ -572,7 +572,7 @@ Project saves folder ([save](../../mirai-gameplay/references/libraries.md#save))
 
 ## Prefabs
 
-Prefabs are single-root `Prefab`-kind `.scene` assets (`asset` by path or id). Invalid id,
+Prefabs are single-root `.prefab` assets (`asset` by path or id). Invalid id,
 non-prefab scene, missing override, or non-instance entity -> `-32602`; other failures -> `-32000`
 ([errors](../../mirai-editor/references/prefabs.md#errors)).
 
@@ -595,10 +595,10 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
   other asset writes while running). Importing again writes over the files it wrote, keeping
   their ids and what was changed in its documents. `image` overrides channel use (`color`,
   `data`, `normal`, `normal_green_down`).
-- `asset.detach` (undo): clears `owner` on an import part. `asset.create` (`folder`/`scene` direct
-  to disk; others undo steps). `asset.delete` (no undo, sends to trash with owned parts; rejects
-  open scenes and engine/plugin assets). `asset.move` (`copy:true`
-  clones with fresh ids; no undo). `asset.users` lists dependent files.
+- `asset.detach` (undo): clears `owner` on an import part. `asset.create` (`folder`/`scene`/`prefab`
+  direct to disk; others undo steps). `asset.delete` (no undo, sends to trash with owned parts;
+  rejects open scenes and engine/plugin assets). `asset.move` (`copy:true` clones with fresh ids; no
+  undo). `asset.users` lists dependent files.
 - Sound: `audio.status` (`mixer:false` headless; meters, solos and filters per bus),
   `audio.play`/`stop` (`loop`, set `parameters`), `audio.snapshot` (blend to a snapshot outside
   Play), `sound_set.inspect`/`set`

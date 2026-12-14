@@ -46,7 +46,7 @@ mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many
 
 ## Kinds
 - Engine: `.mesh` `.skeleton` `.mat` `.tex` `.anim` `.sound` `.sound_set` `.ui` `.font` `.strings`
-  `.prompts` `.records` `.scene` (its header says Scene or Prefab).
+  `.prompts` `.records` `.scene` (level) `.prefab` (one spawnable root).
 - Plugins add `.particle`, `.terrain`, `.pcg`, `.navmesh`, `.character` (`animation`),
   `.fracture` (`destruct`), `.physics_cache`.
 - Folders are named after what they hold (`player`, `arena`), never after a kind; the browser
@@ -59,9 +59,9 @@ mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many
 - The API takes an asset by its path under `assets/`, with or without its extension, or its id;
   code, by its path as the file is spelled, and a field it fills by `host.assets_id(assets,path)`.
   A constant id in code is only for assets your own tool writes with `asset.content_id`.
-- Scenes, `.records`, `.strings` and paths or `Asset_Id{a,b}` game code writes ship; a path naming
-  no asset fails `build`, `edit`, `play` and `check`, not `import` or `content`. `cook.mirai` roots
-  by path, folder or id and retargets ([rigs](animation/rigs.md)): `{"roots":["a/"],"retargets":[]}`
+- Levels, prefabs, `.records`, `.strings` and paths or `Asset_Id{a,b}` in game code ship.
+  `skins/hero_%s/body.tex` cooks `skins/`. Give a folder before `%`. List other computed paths
+  in `cook.mirai`, e.g. `{"roots":["a/"],"retargets":[]}` ([rigs](animation/rigs.md)).
 - Texts: every `.strings` is one table of keys, which a node of a `.ui`, a `core.Text` of a row
   and `core.text(texts,"menu.start",language)` show: [texts](ui/texts.md).
 - Game data: a `.records` declares a catalog (items, dialogue, waves): its columns, from which the

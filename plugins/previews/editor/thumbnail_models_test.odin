@@ -58,7 +58,7 @@ test_animation :: proc(t:^testing.T,types:^asset.Types,path:string,id:base.Asset
 @(private="file")
 test_document :: proc(t:^testing.T,types:^asset.Types,path:string,id,animation,mesh,child_mesh:base.Asset_Id) {
     scene:asset.Scene
-    testing.expect_value(t,asset.scene_init(&scene,types,id),asset.Error.None)
+    testing.expect_value(t,asset.scene_init(&scene,types,id,kind=asset.scene_path_kind(path)),asset.Error.None)
     defer asset.scene_destroy(&scene)
     _,error:=asset.scene_entity_add(&scene,1,0,"Player")
     testing.expect_value(t,error,asset.Error.None)
@@ -102,7 +102,7 @@ thumbnails_show_the_model_an_animation_moves :: proc(t:^testing.T) {
     test_animation(t,&types,file(root,"still.anim"),still,{"nobody"})
     level,jelly_prefab:=base.Asset_Id{10,1},base.Asset_Id{10,2}
     test_document(t,&types,file(root,"level.scene"),level,stride,tall,{})
-    test_document(t,&types,file(root,"jelly.scene"),jelly_prefab,blink,{},jelly)
+    test_document(t,&types,file(root,"jelly.prefab"),jelly_prefab,blink,{},jelly)
 
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=16})) {return}

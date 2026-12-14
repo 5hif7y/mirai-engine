@@ -443,7 +443,7 @@ import_poll :: proc(s:^Session) {
             if file,found:=asset.registry_find(&a.registry,entry.id);found {path=file.path}
         }
         if collab_hosting(s) {collab_file_changed(s,path)}
-        if entry.id==report.root && entry.kind==asset.KIND_SCENE {scene=path}
+        if entry.id==report.root && entry.kind==asset.KIND_PREFAB {scene=path}
         append(&s.importer.written,Import_Written{id=entry.id,kind=entry.kind,kept=entry.kept,path=strings.clone(path)})
     }
     switch {

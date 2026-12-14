@@ -207,7 +207,7 @@ live_scene_update :: proc(scene:^Live_Shared_Scene,before,after:[]u8) -> bool {
     saved:asset.Scene
     if asset.scene_read(&saved,&types,after)!=.None {return false}
     defer asset.scene_destroy(&saved)
-    if saved.doc.id!=h.id || saved.doc.flags!=h.flags || saved.doc.owner!=h.owner {return false}
+    if saved.doc.kind!=h.kind || saved.doc.id!=h.id || saved.doc.flags!=h.flags || saved.doc.owner!=h.owner {return false}
     scene.content=saved.stamp
     return scene.content!=0
 }

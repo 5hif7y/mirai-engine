@@ -2,8 +2,8 @@
 
 A `.ui` in `assets/` is UTF-8 JSON. Edit it directly or use the UI commands. Keep the top-level
 `"version": 1` and `id` unchanged so scenes and widgets keep their references. Cooking writes a
-binary copy for the game. A `.scene` stores binary data and the scene commands read and write its
-text representation.
+binary copy for the game. A `.scene` or `.prefab` stores binary data and the scene commands read and
+write its text representation.
 
 ## The loop
 
@@ -47,7 +47,7 @@ one grammar, with or without an editor.
    "components": {"Material_Values": {"color": [0.35, 0.38, 0.42, 1]}, "Collider": {}}},
   {"name": "Lamp", "preset": "point_light", "position": [2, 3, 0],
    "components": {"Point_Light": {"intensity": 7}}},
-  {"name": "Hero", "prefab": "player/Player.scene", "position": [0, 1, 4]},
+  {"name": "Hero", "prefab": "player/Player.prefab", "position": [0, 1, 4]},
   {"name": "Hud", "components": {"UI_Screen": {"asset": "hud/score.ui"}}}
 ]}
 ```
@@ -59,7 +59,7 @@ one grammar, with or without an editor.
   of a plugin (`spawn`, `fog`...): it gives the components, and `components` changes their fields
   or adds others. A field left out starts as its component does. Every component an entity has
   is in its document; one with no field to show, a marker, is `{}`.
-- `prefab` with the path or the id of a `.scene` that has one entity at the top is a linked
+- `prefab` with the path or the id of a `.prefab` is a linked
   instance of it, placed the first time. What the document leaves out of it and of its children
   stays as the prefab gives it; what it says of them, by their names, the instance holds on its own.
 - An asset in a field is its path under `assets/` or its id. An entity in a field is the `id` of
@@ -72,7 +72,7 @@ one grammar, with or without an editor.
   fields it adds or changes, an entity says `"delete": true` to go and a component `null`.
   `"root"` names the one entity the document declares instead of the whole scene, by its name, a
   path `Parent/Child` or its id.
-- A prefab is a scene with one entity at the top: the same document, and no other kind of file.
+- A `.prefab` has one top-level entity. It shares the document layout of a `.scene`.
 
 
 ## Small edits

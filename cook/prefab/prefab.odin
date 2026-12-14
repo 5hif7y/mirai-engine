@@ -41,11 +41,11 @@ Model_Report :: struct {
 model_prefab :: proc(model:^importer.Imported_Model,assets:^importer.Import_Report,types:^asset.Types,info:^core.World_Info,id:base.Asset_Id,name,path:string,source:^asset.Import_Info=nil,allocator:=context.allocator) -> (report:Model_Report,error:Error) {
     count:=len(model.nodes)
     if count==0 {return {},.Empty}
-    if info==nil {return {},.Write}
+    if info==nil || asset.scene_path_kind(path)!=asset.KIND_PREFAB {return {},.Write}
     hooks:=decorators(info) or_return
     ids,roots:=node_ids(model.nodes) or_return
     scene:asset.Scene
-    if asset.scene_init(&scene,types,id,allocator)!=.None {return {},.Write}
+    if asset.scene_init(&scene,types,id,allocator,asset.KIND_PREFAB)!=.None {return {},.Write}
     defer asset.scene_destroy(&scene)
     top:=base.Entity_Id(0)
     animated:=assets.animation_id!={} || len(model.skeletons)>0
@@ -148,7 +148,6 @@ model_prefab :: proc(model:^importer.Imported_Model,assets:^importer.Import_Repo
     // One root, the model's own or the entity that wraps several: the scene is a prefab.
     root,rooted:=asset.prefab_root(&scene)
     if !rooted {return report,.Write}
-    scene.doc.flags+={.Prefab}
     if hooks.animation!=nil {
         source:=Prefab_Animation{model=model,clip=assets.animation_id,root=root,rigs=rig_ids,
             entities=ids,bone_rig=bone_rig,shown_by_rig=shown_by_rig}

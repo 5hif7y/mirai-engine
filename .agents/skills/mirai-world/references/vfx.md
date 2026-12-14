@@ -405,5 +405,5 @@ rows (`particle_mesh_vector_by`).
 - `mirai test plugins/vfx/editor -collection:plugins=<root>/plugins`: `document_test.odin`.
 - `mirai test plugins/vfx_animation/runtime --no-gpu`: `span_test.odin` (duration spans, paired
   markers, action filtering, interruption, source destruction, zero-alloc steady ticks).
-- Demo editor (headless + validation): `physics_gallery/physics_burst.scene` (station 11),
+- Demo editor (headless + validation): `physics_gallery/physics_burst.prefab` (station 11),
   `particle.*`, and `Surface` + `Particle_Bindings` capture.

@@ -72,7 +72,7 @@ decoder_destroy :: proc(d:^Decoder) {
 
 Header_Flag :: enum u32 {
     Cooked,   // built by an importer from a source file: edits belong in the source
-    Prefab,   // a scene placed as instances, with exactly one root: what whoever made it chose, never derived from its entities
+    Prefab,   // reserved, rejected on read and write
 }
 Header_Flags :: bit_set[Header_Flag;u32]
 
@@ -131,6 +131,7 @@ header_read :: proc(data:[]u8) -> (header:Header,error:Error) {
     header=intrinsics.unaligned_load((^Header)(raw_data(data)))
     if header.magic!=MAGIC {return {},.Not_An_Asset}
     if header.version!=VERSION {return header,.Version}
+    if header.flags-{.Cooked}!={} {return header,.Invalid}
     directory_end:=header.directory_offset+u64(header.chunk_count)*CHUNK_ENTRY_SIZE
     if header.chunk_count>MAX_CHUNKS || header.directory_offset!=HEADER_SIZE || header.total_size<directory_end {return header,.Corrupt}
     if header.alignment==0 || header.alignment&(header.alignment-1)!=0 || header.alignment>1<<MAX_ALIGNMENT_LOG2 {return header,.Corrupt}
@@ -272,6 +273,7 @@ blob_build :: proc(w:^serial.Writer,kind:Fourcc,kind_version:u16,id,owner:base.A
     encoder:Stream_Encoder
     if codecs!=.None {stream_encoder_init(&encoder,scratch.allocator if scratch.allocator.procedure!=nil else context.allocator) or_return}
     defer stream_encoder_destroy(&encoder)
+    if flags-{.Cooked}!={} {return .Invalid}
     header:=Header{magic=MAGIC,kind=kind,version=VERSION,kind_version=kind_version,flags=flags,id=id,owner=owner,chunk_count=u32(len(chunks)),alignment=1,directory_offset=HEADER_SIZE}
     serial.write_zeros(w,HEADER_SIZE+len(chunks)*CHUNK_ENTRY_SIZE)
     for chunk,i in chunks {

@@ -611,7 +611,7 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
     // The prefab of the model. For Outputs, a scene of its name, written to the file output_written takes.
     w.owner={}
     if len(model.nodes)>0 {
-        prefab:=[1]Part{{kind=asset.KIND_SCENE,name=name,extension=".scene",only=!w.whole}}
+        prefab:=[1]Part{{kind=asset.KIND_PREFAB,name=name,extension=".prefab",only=!w.whole}}
         parts_plan(w,prefab[:])
         plan.prefab_output=prefab[0].output
         w.owner=prefab[0].id

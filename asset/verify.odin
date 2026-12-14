@@ -17,6 +17,7 @@ verify :: proc(a:^Asset,types:^Types,path:string) -> string {
         if path=="" {return version_mismatch(info.name,info.version,header.kind_version)}
         return version_message(a,types,path,allocator=context.temp_allocator)
     }
+    if path!="" && !scene_path_matches(path,header.kind) {return "expected a .scene for a level or a .prefab for a prefab"}
     if !blob_verify_hash(&a.blob) {return error_text(.Hash)}
     for &table in a.tables {
         for _,column in table.columns {
@@ -45,7 +46,7 @@ verify :: proc(a:^Asset,types:^Types,path:string) -> string {
         if _,error:=texture_view(a,types);error!=.None {return "texture: inconsistent size, format, layers or levels"}
     case KIND_MATERIAL:
         if _,error:=material_view(a,types);error!=.None {return "material: a value out of range or an invalid name"}
-    case KIND_SCENE:
+    case KIND_SCENE,KIND_PREFAB:
         view,error:=scene_view(a,types)
         if error!=.None {return "scene: a component table names rows that do not exist or are out of order"}
         if scene_view_check(view)!=.None {return "scene: repeated ids, missing or cyclic parents, or prefab records without an entity"}

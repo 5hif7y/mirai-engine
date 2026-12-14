@@ -130,7 +130,7 @@ mirai content demo -- --physics-only
 ## Portal game
 
 `portals/portal_chamber.scene`
-([`portals`](../../mirai-plugins/references/render-plugins.md#portals)): `Portal player.scene`
+([`portals`](../../mirai-plugins/references/render-plugins.md#portals)): `Portal player.prefab`
 (`Portal_Gun`, capsule `dominance` 1).
 
 - **Shooting**: `portal_blue`/`portal_orange` trace through 1 open portal onto `Portal_Surface`

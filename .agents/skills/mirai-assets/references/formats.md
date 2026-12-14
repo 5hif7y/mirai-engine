@@ -102,7 +102,8 @@ live in their plugins.
 | `.skeleton` | `SKEL` | `skeleton`, `bones`, `sockets` |
 | `.tex` | `TEX ` | `texture` (`layers` default 1), `mips`, bulk `texels` |
 | `.mat` | `MAT ` | `material`, `imported`, `parameters`, `overlays`, `hidden` |
-| `.scene` | `SCEN` | `entities`, per-component tables, `scene`, `overrides`, `off` (`Header_Flag.Prefab` -> [prefab](scenes.md#prefab)) |
+| `.scene` | `SCEN` | `entities`, per-component tables, `scene`, `overrides`, `off` |
+| `.prefab` | `PREF` | Same columns and version as `.scene`, with one root ([prefab](scenes.md#prefab)) |
 | `.anim` | `ANIM` | `clips`, `tracks`, `keys`, `markers`, bulk `streams` (cooked only) |
 | `.sound` / `.sound_set` | `SND ` / `SSET` | `sound` + bulk `samples`/`file`; `sound_set` |
 | `.ui` / `.records` | `UI  ` / `RCDS` | UTF-8 JSON in source, cooked `ui.Tree_Data` tables (`ui/tree_data.odin`), `records`, `rows` (`id`,`name`,`value`), `texts`, bulk `text` |
@@ -142,7 +143,7 @@ on `REGISTRY_CACHE_VERSION` or container `VERSION` mismatch; player/cook/`mirai 
   borrowed strings must check it. `Registry.removed` tracks vanished ids for
   [previews](../../mirai-editor/references/panels.md#previews); a cached file under a dot mount
   that is not mounted yet is not removed. `registry_prefab` reads
-  `Registry_File.flags`. `registry_dependents` uses a live inverse index (`used_by`).
+  `Registry_File.kind`. `registry_dependents` uses a live inverse index (`used_by`).
 - **Mounts**: `registry_mount` adds plugin folders (`plugins/<name>`); dot prefixes (`.editor`)
   are hidden from `registry_listed`; resolve disk paths with `registry_file_path`.
 - **Guest mounts**: `registry_mount_guest` / `registry_unmount` load runtime user/mod folders;

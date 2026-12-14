@@ -25,10 +25,12 @@ reordering_imported_nodes_preserves_every_id_and_the_overridden_child :: proc(t:
     if !testing.expect(t,len(model.nodes)==3 && model.nodes[1].parent==0) {return}
     folder:=base.test_folder(t,"prefab-reorder")
     if folder=="" {return}
-    path:=fmt.tprintf("%s/model.scene",folder)
+    path:=fmt.tprintf("%s/model.prefab",folder)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     assets:=importer.Import_Report{mesh_ids={{3,4}}}
     world:=import_world(t)
+    _,wrong:=model_prefab(&model,&assets,&types,world,{1,2},"Model",fmt.tprintf("%s/model.scene",folder))
+    testing.expect_value(t,wrong,Error.Write)
     before,after,placed:asset.Scene
     for scene in ([]^asset.Scene{&before,&after}) {
         if scene==&after {
@@ -40,6 +42,7 @@ reordering_imported_nodes_preserves_every_id_and_the_overridden_child :: proc(t:
         _,written:=model_prefab(&model,&assets,&types,world,{1,2},"Model",path)
         if !testing.expect_value(t,written,Error.None) {return}
         if !testing.expect_value(t,asset.scene_load(scene,&types,path),asset.Error.None) {return}
+        testing.expect_value(t,scene.doc.kind,asset.KIND_PREFAB)
     }
     defer asset.scene_destroy(&before)
     defer asset.scene_destroy(&after)
@@ -93,7 +96,7 @@ sibling_ordinals_are_local_to_each_full_path :: proc(t:^testing.T) {
 prefab_decorators_come_from_the_library_and_missing_hooks_fail_before_save :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"prefab-decorators")
     if folder=="" {return}
-    path:=fmt.tprintf("%s/model.scene",folder)
+    path:=fmt.tprintf("%s/model.prefab",folder)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     model:=importer.Imported_Model{
         nodes={{name="Head",path="Head",mesh=0,parent=-1,visible=true,transform=mm.TRANSFORM_IDENTITY}},

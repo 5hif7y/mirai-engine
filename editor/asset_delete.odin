@@ -158,7 +158,7 @@ asset_delete_modal :: proc(s:^Session) {
                 for path in users[:min(len(users),ASSET_DELETE_USERS)] {
                     // An open document never saved is no file: a scene.
                     icon,_:=asset_icon(s,asset.KIND_SCENE)
-                    if user,known:=asset.registry_find_path(r,path);known {icon,_=asset_file_icon(s,user)}
+                    if user,known:=asset.registry_find_path(r,path);known {icon,_=asset_icon(s,user.kind)}
                     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),gap=8,padding={8,0,8,0},align_y=.Center}) {
                         ui.icon(ctx,icon,ui.tone(ctx,"text_muted"),14)
                         ui.label(ctx,filepath.base(path),ui.metric(ctx,"font"),ui.tone(ctx,"text"),0)

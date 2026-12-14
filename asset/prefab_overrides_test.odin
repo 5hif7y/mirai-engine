@@ -8,7 +8,7 @@ import "mirai:std/base"
 
 @(private="file")
 lamp :: proc(prefab:^Scene,types:^Types,range:f32) {
-    scene_init(prefab,types,LAMP)
+    scene_init(prefab,types,LAMP,kind=KIND_PREFAB)
     scene_entity_add(prefab,1,0,"Lamp")
     scene_entity_add(prefab,2,1,"Bulb")
     scene_entity_add(prefab,3,1,"Shade")
@@ -126,7 +126,7 @@ prefab_value_applied_without_memory_leaves_the_prefab_and_can_be_tried_again :: 
     types:Types;types_init(&types);defer types_destroy(&types)
     scene,prefab:Scene
     scene_init(&scene,&types,{1,2});defer scene_destroy(&scene)
-    scene_init(&prefab,&types,{3,4});defer scene_destroy(&prefab)
+    scene_init(&prefab,&types,{3,4},kind=KIND_PREFAB);defer scene_destroy(&prefab)
     scene_entity_add(&scene,1,0,"Source")
     scene_entity_add(&prefab,2,0,"Destination")
     before:=Test_Transform{{1,2,3},1,{1,1,1}}

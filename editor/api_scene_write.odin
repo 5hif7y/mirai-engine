@@ -51,7 +51,7 @@ Api_Scene_Write_Params :: struct {
     select:bool `mirai:"optional,label=true: the entities it made are what the editor has selected after it"`,
     root:string `mirai:"entity,optional,label=by its name, a path Parent/Child or its id, the entity the document declares with what hangs from it: entities holds that one entity. Left out: entities are those at the top of the scene"`,
     replace:bool `mirai:"optional,label=true: the document declares all there is under root, or in the scene without root, and what it leaves out goes: entities, components and fields. Left out: what it leaves out stays as it is, and it names only what it changes or adds"`,
-    kind:Document_Kind `mirai:"optional,label=what the document is from now on, which its file keeps: a scene, shown in its own light, or a prefab, with exactly one root, shown in the studio light and placed as instances. Left out: it stays what it is"`,
+    kind:Document_Kind `mirai:"optional,label=the kind of a new document, fixed once it has a file: a scene, shown in its own light, or a prefab, with exactly one root, shown in the studio light and placed as instances. Left out: it stays what it is"`,
     entities:[]Api_Scene_Write_Entity `mirai:"label=the entities, nesting what hangs from each by children; matched by id, else by name among siblings, else (with replace) by place, and the others are made"`,
 }
 Api_Scene_Write_Entity :: struct {
@@ -130,7 +130,11 @@ api_write_world :: proc(s:^Session,call:^api.Call,a:^Api_Write,world:Api_World,p
 @(private)
 api_scene_write_can :: proc(s:^Session,params:rawptr) -> string {
     p:=(^Api_Scene_Write_Params)(params)
-    if p==nil || len(p.entities)>0 || p.replace || p.root!="" || p.world==.Scene && document_is_prefab(s)!=(p.kind==.Prefab) {return ""}
+    if p==nil || len(p.entities)>0 || p.replace || p.root!="" {return ""}
+    if p.world==.Scene && document_is_prefab(s)!=(p.kind==.Prefab) {
+        if s.document!=nil && document_file(s.document)!="" {return "The file extension fixes the kind. Create a new .scene or .prefab"}
+        return ""
+    }
     return "The document names nothing to change: no entity, and no other kind than the one the scene is"
 }
 
@@ -433,6 +437,7 @@ api_write_target :: proc(a:^Api_Write) -> (target:author.Scene_Target,ok:bool) {
             a:=(^Api_Write)(user)
             d:=a.s.document
             if d.prefab==prefab {return false,""}
+            if document_file(d)!="" {return false,"The file extension fixes the kind. Create a new .scene or .prefab"}
             if !collab_can_open(a.s) {return false,COLLAB_HOST_SCENE}
             if prefab {
                 roots:=0

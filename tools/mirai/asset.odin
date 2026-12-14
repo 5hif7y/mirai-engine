@@ -408,7 +408,7 @@ asset_verify :: proc(root:string,args:[]string) -> int {
             fmt.printfln("FAIL %s: %s",path,reason)
         } else {
             fmt.printfln("ok %s",path)
-            if strings.has_suffix(path,".scene") {append(&scenes,path)}
+            if asset.scene_path_kind(path)!=0 {append(&scenes,path)}
         }
     }
     if len(scenes)>0 {
@@ -583,7 +583,7 @@ asset_rm :: proc(_:string,args:[]string) -> int {
     defer asset.types_destroy(&types)
     bytes:[]u8
     changed:asset.Error
-    if doc.kind==asset.KIND_SCENE {
+    if asset.scene_kind(doc.kind) {
         bytes,changed=asset_rm_scene_row(&doc,&types,location)
     } else {
         changed=asset.document_row_remove(&doc,location.table,location.row)
@@ -659,7 +659,7 @@ asset_diff :: proc(_:string,args:[]string) -> int {
 @(private="file")
 authored_kind :: proc(kind:asset.Fourcc) -> (name:string,authored:bool) {
     switch kind {
-    case asset.KIND_SCENE: return "scene",true
+    case asset.KIND_SCENE,asset.KIND_PREFAB: return "scene",true
     case asset.KIND_UI:    return "ui",true
     }
     return "",false

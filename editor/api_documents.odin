@@ -1,6 +1,5 @@
 package editor
 
-import "core:strings"
 import "mirai:editor/api"
 import "mirai:asset"
 import "mirai:editor/history"
@@ -78,7 +77,7 @@ api_document :: proc(s:^Session,call:^api.Call) {
     case .Open:
         if path=="" {api.call_fail(call,api.INVALID_PARAMS,"An asset path is required");return}
         // An asset that is not a scene opens as an asset document.
-        if !strings.has_suffix(path,".scene") {
+        if asset.scene_path_kind(path)==0 {
             if file,found:=asset_document_file(s,path);found {
                 if !asset_document_opens(s,file.kind) {api.call_failf(call,api.INVALID_PARAMS,"%s opens no document: scenes, materials and the kinds of the plugins do",path);return}
                 asset_document_show(s,file.id)

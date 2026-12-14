@@ -1747,7 +1747,7 @@ modal_row :: proc(ctx:^ui.Context,icon:ui.Icon,name,kind:string) {
 
 @(private)
 modal_asset_row :: proc(s:^Session,ctx:^ui.Context,file:^asset.Registry_File) {
-    icon,_:=asset_file_icon(s,file)
+    icon,_:=asset_icon(s,file.kind)
     kind:="File"
     if info,known:=asset.kind_info(file.kind);known {kind=strings.to_upper_camel_case(info.name,context.temp_allocator)}
     modal_row(ctx,icon,asset_name(file.path),kind)

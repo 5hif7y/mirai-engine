@@ -47,6 +47,10 @@ Write the [UI document](writing-ui.md) and put the screen and its data on one en
   entities already have a key.
 - A screen on a seat or its body appears only in that player's view. Other screens cover the
   full window unless `player` selects a particular view.
+- Set `clip` on a bounded `List` or place it directly in a matching `Scroll`. A `Column` can mix
+  row heights and a `Row` can mix widths. Use `Grid` or equal-width `Wrap` for tiles.
+  After sampling up to 32 items, the list builds visible rows and one neighbour on each side.
+  The scrollbar estimates unvisited rows and updates as they appear.
 
 ## Custom drawing
 
@@ -89,15 +93,10 @@ entity first, so one `.ui` serves every entity that has them.
  "Status":{"message":"Hit the wall"}}}]}}
 ```
 
-`scale` is metres per layout unit; `Status` is what its paths read.
-
-- `facing`: `Billboard` (parallel to the screen), `Billboard_Upright` (turns about up) or `Fixed`
-  (the rotation of the entity: its face shows toward the forward of the entity, -Z, as anything
-  else does, so a panel on a body reads from in front of it with no turn of its own).
-  `sizing=.Screen` keeps a constant size on screen at any distance.
-- `depth_test` hides it behind the scene; `passive` lets the pointer through.
-- A player sees the nearest panels only: use few, and hide the far ones.
-- `preview` shows it in the editor while the world does not play.
+- `scale` is metres per layout unit. Use `sizing=.Screen` for constant size at any distance.
+- `Billboard` faces the screen, `Billboard_Upright` turns about up and `Fixed` faces local -Z.
+- `depth_test` hides panels behind the scene. `passive` lets the pointer through.
+- Players see the nearest panels. Use `preview` to see them outside Play.
 
 ## On a mesh
 
@@ -111,10 +110,9 @@ lit and fogged like the scene: `slot` is the slot, `pixels` the texels per layou
 while the mouse is captured or a gamepad plays) and use its focus, keys and actions while no
 screen of that player takes input. `Passive` receives only the pointer.
 
-## Pitfalls that fail silently
+## Troubleshooting
 
-- The component its paths name is missing on the entity: the widget is not shown, and the reason
-  is a problem `gui.bind` in `engine.diagnostics`.
-- An entity with `Hidden` hides its screen and its panels.
-- A `UI_Screen` set to `Menu` or `Modal` takes the actions of the seats it covers: a HUD is
-  `Passive`.
+- `gui.overflow` in `engine.diagnostics` names a full buffer or limit. Eligible buffers grow
+  between frames. If it persists, reduce nesting or hide unused screens and distant panels.
+- Missing components hide the widget and produce `gui.bind`. `Hidden` hides screens and panels.
+- A `Menu` or `Modal` takes seat actions. Use `Passive` for a HUD.

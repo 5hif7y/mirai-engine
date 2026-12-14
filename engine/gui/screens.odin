@@ -106,7 +106,9 @@ plan_screens :: proc(gui:^Gui,app:^host.App,world:core.World_Read,screens:^core.
         if count>=len(ordered) {
             // The lowest order is the one left out.
             left:=screen.order<=ordered[0].screen.order?e:ordered[0].entity
-            core.report(problems,left,"gui.screens","this UI_Screen is not shown: %d screens are visible, as many as fit, and its order is the lowest of them; hide the screens that are not in use, or raise its UI_Screen.order",SCREEN_CAPACITY)
+            core.report(problems,left,"gui.overflow",
+                        "SCREEN_CAPACITY (%d) reached. Hid the lowest UI_Screen.order. "+
+                        "Hide unused screens or raise this screen's order.",SCREEN_CAPACITY)
             if screen.order<=ordered[0].screen.order {continue}
             copy(ordered[:count-1],ordered[1:count])
             count-=1
@@ -258,7 +260,9 @@ plan_widgets :: proc(gui:^Gui,app:^host.App,drawn:^render.Render_Sync,world:core
     }
     if dropped>0 {
         gui.dropped_widgets+=u64(dropped)
-        core.report(problems,left,"gui.widgets","%d World_Widgets in sight were not built in a frame: a local player sees at most %d at once and %d on meshes, and the nearest win; give fewer entities a World_Widget, or hide those that are far",dropped,WIDGET_CAPACITY,MESH_CAPACITY)
+        core.report(problems,left,"gui.overflow",
+                    "Skipped %d distant World_Widgets. WIDGET_CAPACITY is %d per player and "+
+                    "MESH_CAPACITY is %d. Hide distant panels.",dropped,WIDGET_CAPACITY,MESH_CAPACITY)
     }
 }
 
@@ -398,8 +402,16 @@ instance_get :: proc(gui:^Gui,app:^host.App,world:core.World_Read,e:core.Entity,
     if fresh {
         slots,ok:=core.entity_map_get(&gui.index,e),true
         if slots==nil {slots,ok=core.entity_map_put(&gui.index,e,Instance_Slots{})}
-        if !ok {return -1,nil}
-        append(&gui.instances,Instance{entity=e,world=is_world,slot=slot})
+        if !ok {
+            core.report(problems,e,"gui.overflow",
+                        "UI instance index is full. Show fewer screens and world widgets.")
+            return -1,nil
+        }
+        if _,err:=append(&gui.instances,Instance{entity=e,world=is_world,slot=slot});err!=nil {
+            core.report(problems,e,"gui.overflow",
+                        "Could not allocate a UI instance. Free memory or show fewer screens.")
+            return -1,nil
+        }
         index=len(gui.instances)-1
         slots[slot]=i32(index+1)
     } else {
@@ -419,7 +431,9 @@ instance_get :: proc(gui:^Gui,app:^host.App,world:core.World_Read,e:core.Entity,
             name:=host.assets_name(app.assets,asset,&file)
             switch {
             case failure.capacity:
-                core.report(problems,e,"gui.bind","interface %s of its %s is not shown: its lists need more than %d copies of their nodes, or memory ran out; show fewer elements",name,kind,ui.TREE_SLOTS)
+                core.report(problems,e,"gui.overflow",
+                            "%s on %s exceeded TREE_SLOTS (%d) or ran out of memory. "+
+                            "Reduce list counts or simplify each item.",name,kind,ui.TREE_SLOTS)
             case failure.reason[0]!=0:
                 core.report(problems,e,"gui.bind","interface %s of its %s, node %d: %s",name,kind,failure.node,serial.text_field(failure.reason[:]))
             case failure.node>=0 && failure.node<content.tree.node_count && failure.template:
@@ -635,7 +649,9 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
         core.report(problems,entry.entity,"gui.switcher_page","Switcher at node %d has no child for the value of '%s'. Match the child name or index, or hide the Switcher with bind_visible",at,path)
     }
     if built.dropped>0 {
-        core.report(problems,entry.entity,"gui.events","%d events of the interface of this entity were lost in a frame: its widgets gave more than %d at once; give the interface fewer widgets that change in one frame",built.dropped,EVENT_BATCH)
+        core.report(problems,entry.entity,"gui.overflow",
+                    "Lost %d UI events above EVENT_BATCH (%d). Change fewer widgets per frame.",
+                    built.dropped,EVENT_BATCH)
     }
     bind:=Bind{gui=gui,app=app,world=core.world_read(world),write=world}
     host_of:=bind_host(&bind)

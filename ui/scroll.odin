@@ -355,3 +355,19 @@ rows_end :: proc(ctx:^Context,id:Id,offset:^f32,heights:[]f32,last:int) {
     box_end(ctx,{id=id,clip_y=true})
 }
 
+
+// Find the intersecting rows and keep one neighbour on either side for
+// keyboard navigation. A viewport outside the list keeps its nearest row.
+@(private)
+scroll_window :: proc "contextless" (rows:[]Item_Key,at,room,gap:f32) -> (first,last:int) {
+    lo,hi:=0,len(rows)
+    for lo<hi {
+        mid:=(lo+hi)/2
+        if rows[mid].end-gap<=at {lo=mid+1} else {hi=mid}
+    }
+    first=max(lo-1,0)
+    last=lo
+    for last<len(rows) && (last==0 || rows[last-1].end<at+room) {last+=1}
+    last=min(last+1,len(rows))
+    return
+}

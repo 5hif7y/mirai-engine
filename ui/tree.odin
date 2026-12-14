@@ -384,7 +384,9 @@ Slot :: struct {
     over:bool,          // something dragged that it accepts is over it
     look:Style_Transition, // the colors it shows on the way from one state to another
     plain:Slot_Plain,   // the states and variant it was last built in, when no rule of its style held
-    first,built:i32,    // a List that builds what is in sight: the elements it built
+    first,built:i32,    // the previous window of a List
+    list_count,columns:i32,
+    estimate,gap:f32,   // unvisited row size and row gap
 }
 // What a node was built in when it showed its style as it is: while it stays,
 // no rule is looked at.
@@ -410,7 +412,13 @@ Bar_Entry :: struct {
 // element, the slot the element took in the last build. An item keeps its
 // slot while it is in the list, wherever it moves.
 @(private)
-Item_Key :: struct {key:u64,seen,slot:u32}
+Item_Key :: struct {
+    key:u64,
+    seen,slot:u32,
+    root:Id,      // by element: what to measure before claiming the next order
+    extent:f32,   // by slot: measured size along the scroll axis
+    end:f32,      // by row: prefix including the gap after this row
+}
 
 // What one use of a tree owns: where its nodes read their values and what
 // each of them is playing. A node inside a List has a slot per element of
@@ -450,7 +458,7 @@ Tree_Instance :: struct {
     states:[]Anim_State,      // by slot
     scrolls:[][2]f32,         // by slot: how far a Scroll or a List that clips moved its content, left and up
     slot:[]Slot,              // by slot
-    keys:[]Item_Key,          // by slot, of the node a List with a key holds
+    keys:[]Item_Key,          // by slot of the node a List holds
     builds:u32,               // of tree_build: what tells the items a List found in this build
     kept:[]Kept_Text,         // by slot: the text it formatted, while values do not change
     kept_bytes:[]u8,
@@ -914,7 +922,8 @@ tree_visible :: proc(tree:^Widget_Tree,instance:^Tree_Instance) -> bool {
 // them. copy: which of the slots of the node, from the elements of the lists
 // around it; item: the element of the innermost one.
 @(private)
-tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:int,item:i32) -> int {
+tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:int,item:i32,
+                        measure:^Item_Key=nil) -> int {
     tree,instance:=b.tree,b.instance
     node:=&tree.nodes[index]
     next:=index+int(node.subtree)+1
@@ -923,6 +932,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     state:=&instance.slot[slot]
     state.last_build=instance.build_number
     node_id:=tree_node_id(ctx,node,index)
+    if measure!=nil {measure.root=node_id}
     outer:=b.element
     b.element=node_id
     defer b.element=outer
@@ -1066,12 +1076,12 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     skip:=.Skip in node.flags
     if skip {ctx.unfocusable+=1}
     defer if skip {ctx.unfocusable-=1}
-    defer if node.queried && ctx.layout_started {
+    defer if (node.queried || measure!=nil) && ctx.layout_started {
         if at:=layout_index(&ctx.layout,node_id);at!=0 {ctx.layout.nodes[at].query=u16(ctx.retaining)+1}
     }
     // A Button is a control: what it holds is built inside it (tree_button).
     if node.kind==.Custom || node_kind_holds(node.kind) && node.kind!=.Button {
-        tree_build_container(ctx,b,node,index,next,slot,node_id,values,copy,item,style,image_ref,disabled)
+        tree_build_container(ctx,b,node,index,next,slot,node_id,values,copy,item,style,image_ref,disabled,measure!=nil)
         return next
     }
     content:=tree_node_text(ctx,b,node,index,slot,values)
@@ -1111,7 +1121,7 @@ tree_program :: proc "contextless" (tree:^Widget_Tree,style:u16) -> u32 {
 }
 
 @(private)
-tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,node_id:Id,values:rawptr,copy:int,item:i32,style:^Node_Style,image_ref:Node_Image,disabled:bool) {
+tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,node_id:Id,values:rawptr,copy:int,item:i32,style:^Node_Style,image_ref:Node_Image,disabled,measure:bool) {
     tree:=b.tree
     box:=tree_box(node,style,node_id)
     box.float.layer=i16(clamp(b.floor+int(node.float.layer),int(min(i16)),int(max(i16))))
@@ -1120,7 +1130,7 @@ tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,sl
     // What wraps the focus, holds a float or takes a drop keeps its rectangle, and so does a Radial.
     // Where the keys and the gamepad navigate, a Drop is a stop of the focus that the pointer goes through.
     stop:=.Drop in node.flags && ctx.navigation && !b.desc.passive
-    box.track=(node.queried || b.desc.track || node.kind==.Radial || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
+    box.track=(node.queried || measure || b.desc.track || node.kind==.Radial || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
     if disabled {disabled_begin(ctx)}
     if .Draggable in node.flags {tree_drag_source(ctx,b,node,index,node_id,item)} else if stop {interact(ctx,node_id,{.Focusable,.Passive})}
     around:=b.drop
@@ -1175,7 +1185,7 @@ tree_build_box :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int
         inner.width,inner.height=GROW,GROW if axes==.Horizontal else FIT
     }
     // A List that builds what is in sight lays out its elements in a box of
-    // its own layout, between the room of those before and after them.
+    // its own layout. Padding keeps skipped rows in the transition coordinate system.
     axis,virtual:=tree_list_axis(tree,node)
     items:Layout
     if virtual {
@@ -1236,12 +1246,12 @@ tree_scroll_axes :: proc "contextless" (node:^Node) -> Scroll_Axes {
 
 // The axis a List builds only what is in sight along (0 across, 1 down):
 // the one it scrolls when it clips, or the one the Scroll that holds it
-// scrolls when they go the same way. A wrap or a stack builds all of it.
+// scrolls when they go the same way. A Stack has no scrolling axis.
 @(private)
 tree_list_axis :: proc(tree:^Widget_Tree,node:^Node) -> (axis:int,virtual:bool) {
     if node.kind!=.List {return}
     #partial switch node.layout.direction {
-    case .Column,.Grid: axis=1
+    case .Column,.Grid,.Wrap: axis=1
     case .Row:          axis=0
     case:               return
     }
@@ -1262,35 +1272,51 @@ tree_build_list :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,val
     if items.rows {count=min(count,int(instance.regions[instance.regions[items.region].parent].count))}
     if items.slice {count=min(count,int(instance.regions[items.region].live))}
     if value:=instance.bounds[index].value;value.bound {count=clamp(int(expr_eval(instance,values,value,copy).number),0,count)}
-    keys:[]Item_Key
-    if items.key.bound {keys=tree_list_claim(b,index,values,copy,count)}
+    if node.subtree==0 {return}
+    keys:=instance.keys[int(instance.slots[index+1])+copy*capacity:][:capacity]
     first,last:=0,count
     holder:=id(ctx,"items",index+1)
-    columns,rows:=1,count
-    pitch:f32
+    state:=&instance.slot[slot]
+    layout:=layout
+    changed,reordered:=false,false
+    width:f32
     if virtual {
-        layout:=layout
-        if layout.direction==.Grid {
-            rect,_:=widget_rect(ctx,holder)
-            columns=grid_columns(&ctx.layout,&layout,rect.w)
+        // The previous order still maps each laid out element to its own measurement.
+        for e in int(state.first)..<int(state.first+state.built) {
+            r,found:=widget_rect(ctx,keys[e].root)
+            if !found {continue}
+            if width==0 {width=r.w}
+            place:=int(keys[e].slot) if items.key.bound else e
+            size:=r.h if axis==1 else r.w
+            if size>0 && size!=keys[place].extent {
+                keys[place].extent=size
+                changed=true
+            }
         }
-        rows=(count+columns-1)/columns
-        first,last,pitch=tree_list_window(ctx,b,node,index,slot,values,copy,axis,holder,columns,count,area)
-        tree_list_room(ctx,axis,f32(first/columns)*pitch)
+    }
+    if items.key.bound {
+        reordered=tree_list_claim(b,index,values,copy,count,keys)
+    }
+    if virtual {
+        first,last=tree_list_window(ctx,b,node,index,slot,copy,axis,holder,count,area,
+                                    &layout,keys,width,changed,reordered)
         box_begin(ctx,{id=holder,layout=layout,track=true})
+        if ctx.skipped==0 {
+            t:=&ctx.layout
+            t.nodes[t.open[t.open_len-1]].query=u16(ctx.retaining)+1
+        }
     }
     for element in first..<last {
         at:=values
         if items.bound {at=rawptr(uintptr(values)+uintptr(items.offset)+uintptr(element)*uintptr(items.stride))}
-        place:=int(keys[element].slot) if keys!=nil else element
+        place:=int(keys[element].slot) if items.key.bound else element
         id_push(ctx,id(ctx,"item",int(u32(tree_item_key(&items,values,element)))))
-        tree_build_node(ctx,b,index+1,at,copy*capacity+place,i32(element))
+        tree_build_node(ctx,b,index+1,at,copy*capacity+place,i32(element),
+                        &keys[element] if virtual else nil)
         id_pop(ctx)
     }
     if virtual {
         box_end(ctx,{id=holder})
-        tree_list_room(ctx,axis,f32(rows-(last+columns-1)/columns)*pitch)
-        state:=&instance.slot[slot]
         state.first,state.built=i32(first),i32(last-first)
     }
 }
@@ -1308,13 +1334,12 @@ tree_item_key :: proc(items:^Node_Items,values:rawptr,element:int) -> u64 {
 // Gives each element of a List with a key the slot its item had, found from
 // the hash of the key, or else one no item of this build holds, whose states
 // start again. An item that moved formats its texts again, as the copy tells
-// what changed by place. Returns the keys of the list, by element.
+// what changed by place. Reports whether the order changed.
 @(private)
-tree_list_claim :: proc(b:^Tree_Build,index:int,values:rawptr,copy,count:int) -> []Item_Key {
+tree_list_claim :: proc(b:^Tree_Build,index:int,values:rawptr,copy,count:int,keys:[]Item_Key) -> (changed:bool) {
     instance:=b.instance
     items:=&instance.items[index]
     capacity:=int(max(items.count,1))
-    keys:=instance.keys[int(instance.slots[index+1])+copy*capacity:][:capacity]
     build:=instance.builds
     // The slot of the item with key, or with free any that no item of this build holds.
     find :: proc(keys:[]Item_Key,key:u64,build:u32,free:bool) -> int {
@@ -1328,17 +1353,19 @@ tree_list_claim :: proc(b:^Tree_Build,index:int,values:rawptr,copy,count:int) ->
         s:=find(keys,tree_item_key(items,values,e),build,false)
         if s<0 {keys[e].slot=max(u32);continue}
         keys[s].seen=build
-        if keys[e].slot!=u32(s) {tree_element_reset(b,index,copy*capacity+s,false)}
+        if keys[e].slot!=u32(s) {changed=true;tree_element_reset(b,index,copy*capacity+s,false)}
         keys[e].slot=u32(s)
     }
     for e in 0..<count {
         if keys[e].slot!=max(u32) {continue}
         key:=tree_item_key(items,values,e)
         s:=find(keys,key,build,true)
+        changed=true
+        keys[s].extent=0
         keys[s].key,keys[s].seen,keys[e].slot=key,build,u32(s)
         tree_element_reset(b,index,copy*capacity+s,true)
     }
-    return keys
+    return
 }
 
 // The states of the nodes of an element of the List at index, at copy of the
@@ -1368,19 +1395,12 @@ tree_element_reset :: proc(b:^Tree_Build,index,copy:int,fresh:bool) {
     }
 }
 
+// Row ends include one trailing gap so the difference of any two prefixes
+// is exactly the padding that replaces the intervening rows.
 @(private)
-tree_list_room :: proc(ctx:^Context,axis:int,room:f32) {
-    if room<=0 {return}
-    element_leaf(ctx,{layout={width=fixed(0),height=fixed(room)} if axis==1 else {width=fixed(room),height=fixed(0)}})
-}
-
-// The elements of a List in sight, with a row more on each side that
-// navigation reaches, and the pitch of its rows (a row and its gap): from
-// what the last frame built, and the offset of the area it is seen through
-// now. While it does not know them, the first few. An element the code just
-// gave the focus to, out of sight, is brought into it the next frame.
-@(private)
-tree_list_window :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,values:rawptr,copy,axis:int,holder:Id,columns,count:int,area:Id) -> (first,last:int,pitch:f32) {
+tree_list_window :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot,copy,axis:int,
+                         holder:Id,count:int,area:Id,layout:^Layout,keys:[]Item_Key,
+                         width:f32,changed,reordered:bool) -> (first,last:int) {
     instance:=b.instance
     state:=&instance.slot[slot]
     view_id,scroll:=area,&instance.scrolls[slot]
@@ -1388,44 +1408,81 @@ tree_list_window :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,va
         parent:=int(node.parent)
         view_id,scroll=id(ctx,"scroll",parent+1),&instance.scrolls[int(instance.slots[parent])+copy]
     }
-    offset:=scroll^
     view,seen:=widget_rect(ctx,view_id)
     content,_:=widget_rect(ctx,scroll_content_id(ctx,view_id))
     built,held:=widget_rect(ctx,holder)
-    probe:=min(count,TREE_LIST_PROBE)
-    rows:=(int(state.built)+columns-1)/columns
-    if !seen || !held || rows<=0 {
-        if count>0 {b.animating=true}
-        return 0,probe,0
+    if count==0 {state.list_count=0;return}
+    target:=ctx.reveal
+    if ctx.focus!=0 && (ctx.focus!=ctx.focus_seen || ctx.focus_moved || reordered || state.built==0) {
+        target=ctx.focus
     }
-    pitch=((built.h if axis==1 else built.w)+node.layout.gap)/f32(rows)
-    if pitch<=0 {return 0,probe,0}
-    // Where the first element is, in the content of the area, and what of it is in sight.
-    start:=(built.y-content.y if axis==1 else built.x-content.x)-f32(int(state.first)/columns)*pitch
-    at:=offset[axis]-start
-    room:=view.h if axis==1 else view.w
-    total:=(count+columns-1)/columns
-    top:=clamp(int(math.floor(at/pitch))-1,0,total)
-    bottom:=clamp(int(math.ceil((at+room)/pitch))+1,top,total)
-    if _,shown:=widget_rect(ctx,ctx.focus);ctx.focus!=0 && ctx.focus!=ctx.focus_seen && !shown {
-        // The focus may be on any node of the element, other than those inside a List of its own.
-        nodes:=b.tree.nodes[index+1:][:int(node.subtree)]
-        for element in 0..<count {
-            id_push(ctx,id(ctx,"item",int(u32(tree_item_key(&instance.items[index],values,element)))))
-            focused:=false
-            for at:=0;at<len(nodes) && !focused; {
-                focused=tree_node_id(ctx,&nodes[at],index+1+at)==ctx.focus
-                at+=int(nodes[at].subtree)+1 if nodes[at].kind==.List else 1
+    if !seen || !held || state.built<=0 {
+        b.animating=true
+        state.list_count,state.estimate=0,0
+        if target!=0 {
+            if _,found:=tree_list_target(ctx,b,index,keys,count,target);found {
+                ctx.reveal_next=target
             }
-            id_pop(ctx)
-            if !focused {continue}
-            row:=start+f32(element/columns)*pitch
-            scroll_reveal(&scroll[axis],row,row+pitch-node.layout.gap,room)
-            b.animating=true
-            break
+        }
+        return 0,min(count,TREE_LIST_PROBE)
+    }
+    columns:=1
+    child:=&b.tree.nodes[index+1]
+    gap:=layout.gap
+    if layout.direction==.Grid {
+        tracks:=grid_columns(&ctx.layout,layout,built.w)
+        columns=tracks/clamp(int(child.layout.span),1,tracks)
+    } else if layout.direction==.Wrap {
+        cell:=width
+        if child.layout.width.kind==.Fixed {cell=child.layout.width.value}
+        if cell+gap>0 {
+            columns=int(clamp((built.w+gap+LAYOUT_EPSILON)/(cell+gap),1,f32(count)))
         }
     }
-    return top*columns,min(bottom*columns,count),pitch
+    rows:=(count+columns-1)/columns
+    if state.estimate<=0 {
+        // A stable estimate keeps unseen rows above the viewport from moving
+        // every time a new item comes into view.
+        sample:=(int(state.built)+columns-1)/columns
+        size:=built.h if axis==1 else built.w
+        state.estimate=max((size+gap)/f32(sample)-gap,1)
+    }
+    keyed:=instance.items[index].key.bound
+    if changed || reordered || state.list_count!=i32(count) || state.gap!=gap ||
+       state.columns!=i32(columns) {
+        state.list_count,state.columns,state.gap=i32(count),i32(columns),gap
+        end:f32
+        for row in 0..<rows {
+            extent:f32
+            for e in row*columns..<min((row+1)*columns,count) {
+                place:=int(keys[e].slot) if keyed else e
+                size:=keys[place].extent
+                extent=max(extent,size if size>0 else state.estimate)
+            }
+            end+=extent+gap
+            keys[row].end=end
+        }
+    }
+    start:=built.y-content.y if axis==1 else built.x-content.x
+    room:=view.h if axis==1 else view.w
+    if target!=0 && (reordered || widget_previous(ctx,target)==nil) {
+        if element,found:=tree_list_target(ctx,b,index,keys,count,target);found {
+            row:=element/columns
+            lo:=keys[row-1].end if row>0 else 0
+            scroll_reveal(&scroll[axis],start+lo,start+keys[row].end-gap,room)
+            if at:=layout_index(&ctx.layout,view_id);at!=0 {
+                ctx.layout.nodes[at].scroll[axis]=scroll[axis]
+            }
+            // The actual target can be smaller than its row, or still estimated.
+            if target==ctx.focus {ctx.focus_pending=true}
+            if target!=ctx.reveal {ctx.reveal_next=target}
+            b.animating=true
+        }
+    }
+    top,bottom:=scroll_window(keys[:rows],scroll[axis]-start,room,gap)
+    if top>0 {layout.padding[axis]=keys[top-1].end}
+    layout.padding[axis+2]=keys[rows-1].end-keys[bottom-1].end
+    return top*columns,min(bottom*columns,count)
 }
 
 // The variant a node takes: its own, its bound one or that of the tree.

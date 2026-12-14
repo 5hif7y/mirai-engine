@@ -95,8 +95,9 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   a behavior change that is decided, not a test to fix.
 - **A stable frame does not allocate.** Text, paints, widgets, vertices and commands go to context
   arrays; what does not fit is discarded whole and counted in `Stats.dropped_*`. Only the
-  transactions `tree_load`, `context_init`, `context_set_density`, `anim_library_init`, `tree_init`
-  and `tree_instance_init` allocate.
+  transactions `tree_load`, `context_init`, `context_grow`, `context_set_density`,
+  `anim_library_init`, `tree_init` and `tree_instance_init` allocate. Only grow after consuming the
+  previous frame. See [context and frame](references/ui.md#context-and-frame).
 - **`ui.Vertex` has the renderer's layout** (`#assert` in `types.odin`); `ui` imports neither
   `render` nor `rhi`.
 - **The pointer is tested against the rectangles of the previous frame** (those that were on

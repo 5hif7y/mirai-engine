@@ -1,6 +1,7 @@
 package gui
 
 import "core:mem"
+import "core:reflect"
 import "mirai:std/base"
 import "mirai:core"
 import "mirai:host"
@@ -33,17 +34,45 @@ Surface :: struct {
     source:Source,
     viewed:bool,      // its last frame showed a camera or particles, which are drawn every frame
     animating:bool,   // a tree of its last frame said the next one differs
-    nesting:u32,      // ui.Stats.dropped_nesting of its context when its last frame ended
 }
 
-// Reports what the frame a surface just ended nested deeper than a context holds.
+// The renderer consumes the previous frame's slices until the next build.
+// Grow the conversion tables together with the source command buffer.
 @(private)
-nesting_report :: proc(s:^Surface,problems:^core.Problems) {
-    dropped:=s.ctx.stats.dropped_nesting
-    if dropped>s.nesting {
-        core.report(problems,core.NONE,"gui.nesting","%d id scopes, floating boxes or layers of the interfaces of a frame were nested deeper than a frame holds and were not applied: they share the ids, the layer or the clip of what holds them; nest fewer floating or layered boxes and Lists inside each other",dropped-s.nesting)
+surface_grow :: proc(s:^Surface,problems:^core.Problems) {
+    ctx:=s.ctx
+    if ctx.growth=={} && len(s.draws)>=len(ctx.draw.commands) &&
+       (s.offscreen_draws==nil || len(s.offscreen_draws)>=len(ctx.draw.commands)) {return}
+    ok:=ui.context_grow(ctx)
+    for buf in ([2]^[]gpu.Ui_Draw{&s.draws,&s.offscreen_draws}) {
+        if buf^==nil || len(buf^)>=len(ctx.draw.commands) {continue}
+        next,err:=make([]gpu.Ui_Draw,len(ctx.draw.commands),ctx.allocator)
+        if err!=nil {ok=false;continue}
+        delete(buf^,ctx.allocator)
+        buf^=next
     }
-    s.nesting=dropped
+    if !ok {
+        core.report(problems,core.NONE,"gui.overflow",
+                    "Out of memory growing UI buffers %v. Free memory or show fewer widgets.",
+                    ctx.drops)
+    }
+}
+
+@(private)
+overflow_report :: proc(s:^Surface,problems:^core.Problems) {
+    ctx:=s.ctx
+    if ctx.drops=={} {return}
+    s.animating||=ctx.growth!={}
+    names:[192]u8
+    for bucket in ctx.drops {
+        if names[0]!=0 {base.text_append(names[:],", ")}
+        base.text_append(names[:],reflect.enum_string(bucket))
+    }
+    action:="Eligible buffers double before the next build."
+    if ctx.growth=={} {action="Fixed limit reached."}
+    core.report(problems,core.NONE,"gui.overflow",
+                "UI capacity exceeded for %s. %s Reduce visible widgets, text or nesting.",
+                base.text_get(names[:]),action)
 }
 
 Surface_Key :: struct {

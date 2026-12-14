@@ -40,6 +40,7 @@ composition_begin :: proc(ctx:^Context,bounds:Rect,style:Layer_Style) {
         d.command_count+=1;d.accepted_layers+=1;d.dirty=true
         entry={accepted=true,layer=index,scissor=draw_scissor(d)}
     } else {
+        if valid && d.suppressed==0 && d.command_count+d.accepted_layers+2>len(d.commands) {d.dropped_commands+=1}
         d.dropped_layers+=1;d.suppressed+=1;entry.suppressed=true
     }
     d.composition_stack[d.composition_depth]=entry;d.composition_depth+=1

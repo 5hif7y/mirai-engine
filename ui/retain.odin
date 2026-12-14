@@ -162,7 +162,7 @@ retained_draw :: proc(ctx:^Context,data:u64) {
     for c in r.commands[segment.first_command:][:segment.commands] {
         n:=int(c.count)
         if d.count+n>len(d.vertices) || d.region.data!=nil && !base_region_commit(d,n) || d.command_count>=len(d.commands)-d.accepted_layers {
-            d.dropped_vertices+=u32(n)
+            if d.command_count>=len(d.commands)-d.accepted_layers {d.dropped_commands+=1} else {d.dropped_vertices+=u32(n)}
             at+=n
             continue
         }

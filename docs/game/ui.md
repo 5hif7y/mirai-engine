@@ -73,5 +73,5 @@ focus when the page shows (not inside a `List`), so Enter works without the mous
 
 - A path that names a component or field the game lacks hides the whole screen; the reason is a
   problem `gui.bind` in `engine.diagnostics`. A `.ui` that does not load is `gui.asset`.
-- More screens than fit leave out the lowest `order` (`gui.screens`): hide the unused ones.
+- More screens than fit leave out the lowest `order` (`gui.overflow`): hide the unused ones.
 - An open editor picks up rewritten `.ui` files at its next call.

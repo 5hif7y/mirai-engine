@@ -130,7 +130,7 @@ draw_reserve :: proc(d:^Draw,n:int,counted:=true) -> []Vertex {
         last:=&d.commands[d.command_count-1] if d.command_count>0 else nil
         if last==nil || d.split || last.kind!=.Triangles || last.scissor!=scissor || last.surface!=d.surface {
             if d.command_count>=len(d.commands)-d.accepted_layers {
-                if counted {d.dropped_commands+=1;d.dropped_vertices+=u32(n)}
+                if counted {d.dropped_commands+=1}
                 return nil
             }
             d.commands[d.command_count]={first=u32(d.count),scissor=scissor,surface=d.surface}

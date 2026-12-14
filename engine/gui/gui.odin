@@ -612,7 +612,11 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
             s.shown=false
             continue
         }
-        if s.ctx==nil && !surface_create(args.gui,args.app,p) {continue}
+        if s.ctx==nil && !surface_create(args.gui,args.app,p) {
+            core.report(args.problems,core.NONE,"gui.overflow",
+                        "Could not allocate UI surface %d. Free memory or use fewer local views.",p)
+            continue
+        }
         if s.density!=args.app.density && ui.context_set_density(s.ctx,args.app.density) {s.density=args.app.density}
         keyboard:=!preview && (p==0 || count==1 || args.seat_state.focus==p-1)
         gamepad:=p==0 || count==1?-1:p-1
@@ -632,6 +636,7 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
         s.viewed,s.animating=false,false
         source_bind(&s,args.gui,args.app,p,args.seat_state,args.seat_runtime,args.seats,args.bindings,args.actions,args.cameras,args.exposures,args.view_volumes,args.regions,args.settings,gamepad,args.effects,args.sounds)
         if world_panels && !preview {meshes_aim(args.gui,args.app.renderer,args.drawn.ptr,&s,p,input.ray)}
+        surface_grow(&s,args.problems)
         ui.frame_begin(s.ctx,input)
         s.open=true
     }
@@ -767,7 +772,7 @@ frame_end :: proc(
             s.open=false
             gui.escape_used||=s.ctx.escape_used
             frame:=ui.frame_end(s.ctx)
-            nesting_report(s,problems)
+            if frame.overflow {overflow_report(s,problems)}
             s.pointer,s.keyboard,s.cursor=frame.pointer_consumed,frame.keyboard_consumed,s.ctx.cursor
             // An element on its way to a new layout moves the next frame too: no screen of the context is kept.
             if frame.transitioning {
@@ -779,7 +784,9 @@ frame_end :: proc(
             s.layer,s.draw_count,s.panel_count=converted.layer,converted.draw_count,converted.panel_count
             s.shown=true
             if converted.dropped>0 {
-                core.report(problems,core.NONE,"gui.draws","%d draw commands of the interfaces of a frame were left out: they did not fit what the renderer takes, or a layer was not closed; draw fewer widgets or layers",converted.dropped)
+                core.report(problems,core.NONE,"gui.overflow",
+                            "Renderer skipped %d UI commands. Close open layers and draw fewer "+
+                            "panels or layers.",converted.dropped)
             }
             meshes_draw(gui,&app.extras,s.offscreen[:converted.offscreen_count])
         }

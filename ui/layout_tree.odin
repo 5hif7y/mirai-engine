@@ -189,6 +189,7 @@ Layout_Tree :: struct {
     // The runs of this frame are measured in the first and what earlier
     // frames measured is found in the second: they change places between frames.
     measures:[2]Layout_Measures,
+    uncached_words:u32, // runs measured without room to cache their words
     measured,reused:int, // runs measured anew and found measured, until frame_end reads them
     overflow:bool, // a line or a command did not fit this frame
     tracks:[]Grid_Tracks,track_count:int,
@@ -529,6 +530,7 @@ layout_measure :: proc(t:^Layout_Tree,font:^Font,text:string,size:f32,face:u8,sp
         m=previous.entries[from].measure
         t.reused+=1
         if current.word_count+int(m.words_len)>len(current.words) {
+            t.uncached_words+=1
             m.words_first,m.words_len=-1,0
             return m
         }
@@ -538,7 +540,7 @@ layout_measure :: proc(t:^Layout_Tree,font:^Font,text:string,size:f32,face:u8,sp
     } else {
         m=layout_measure_run(current,font,text,size,int(face),spacing)
         t.measured+=1
-        if m.words_first<0 {return m}
+        if m.words_first<0 {t.uncached_words+=1;return m}
     }
     // What a full generation cannot keep is measured again: slower, never wrong.
     if current.count<int(current.mask) && current.char_count+len(text)<=len(current.chars) {

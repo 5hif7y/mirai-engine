@@ -623,3 +623,22 @@ rich_text :: proc(ctx:^Context,id:Id,content:string,style:Text_Style,layout:Layo
     text_end(ctx,rest,id,reveal)
     return
 }
+
+// An offscreen focus or reveal request can name any descendant of the
+// repeated node. A nested List has its own item scope.
+@(private)
+tree_list_target :: proc(ctx:^Context,b:^Tree_Build,index:int,keys:[]Item_Key,
+                         count:int,target:Id) -> (element:int,found:bool) {
+    nodes:=b.tree.nodes[index+1:][:int(b.tree.nodes[index].subtree)]
+    for item,e in keys[:count] {
+        key:=keys[item.slot].key if b.instance.items[index].key.bound else u64(e+1)
+        id_push(ctx,id(ctx,"item",int(u32(key))))
+        for at:=0;at<len(nodes) && !found; {
+            found=tree_node_id(ctx,&nodes[at],index+1+at)==target
+            at+=int(nodes[at].subtree)+1 if nodes[at].kind==.List else 1
+        }
+        id_pop(ctx)
+        if found {return e,true}
+    }
+    return
+}

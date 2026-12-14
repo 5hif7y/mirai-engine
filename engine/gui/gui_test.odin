@@ -3,6 +3,7 @@ package gui
 import "base:runtime"
 import "core:math"
 import "core:mem"
+import "core:strings"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
@@ -718,9 +719,9 @@ what_a_frame_nests_too_deep_is_a_problem_of_the_frame_that_did_it :: proc(t:^tes
             for _ in 0..=ui.ID_STACK_DEPTH {ui.id_pop(&ctx)}
         }
         ui.frame_end(&ctx)
-        nesting_report(&s,problems)
+        overflow_report(&s,problems)
     }
-    problem:=core.problem_find(problems,core.NONE,"gui.nesting")
+    problem:=core.problem_find(problems,core.NONE,"gui.overflow")
     testing.expect(t,problem!=nil && problem.count==1)
 }
 
@@ -968,4 +969,47 @@ component_edits_use_the_bound_row_and_respect_permissions_and_ranges :: proc(t:^
         from_node=slot,from=base.name_hash("slot"),from_item=0},&h))
     row,_=core.get(&w.rows,remote)
     testing.expect(t,row.gain==3 && row.hand==4 && row.slots=={1,2,3})
+}
+
+@(test)
+a_surface_reports_overflow_and_rebuilds_only_when_it_can_grow :: proc(t:^testing.T) {
+    for limited in ([]bool{true,false}) {
+        ctx:ui.Context
+        desc:=ui.Context_Desc{no_font=true,max_commands=1}
+        if limited {desc.max_text=ui.CONTEXT_LIMIT.max_text}
+        if !testing.expect(t,ui.context_init(&ctx,desc)) {return}
+        defer ui.context_destroy(&ctx)
+        problems:=new(core.Problems,context.temp_allocator)
+        s:=Surface{ctx=&ctx,draws=make([]gpu.Ui_Draw,1),offscreen_draws=make([]gpu.Ui_Draw,1)}
+        defer delete(s.draws)
+        defer delete(s.offscreen_draws)
+        for pass in 0..<2 {
+            surface_grow(&s,problems)
+            s.animating=false
+            ui.frame_begin(&ctx,{size={100,100}})
+            if limited {
+                ui.text_reserve(&ctx,ui.CONTEXT_LIMIT.max_text+1)
+            } else {
+                for i in 1..=2 {
+                    ui.scissor_push(&ctx,{0,0,100,f32(20*i)})
+                    ui.draw_rect(&ctx,{1,1,10,10},{255,255,255,255})
+                    ui.scissor_pop(&ctx)
+                }
+            }
+            frame:=ui.frame_end(&ctx)
+            overflow_report(&s,problems)
+            testing.expect_value(t,frame.overflow,limited || pass==0)
+            testing.expect_value(t,s.animating,!limited && pass==0)
+            if !limited && pass==1 {
+                out:=host.ui_frame_split(frame,s.draws,nil,nil,s.offscreen_draws)
+                testing.expect(t,out.draw_count==2 && out.dropped==0 && len(s.offscreen_draws)==2)
+            }
+        }
+        problem:=core.problem_find(problems,core.NONE,"gui.overflow")
+        if !testing.expect(t,problem!=nil) {return}
+        testing.expect_value(t,problem.count,u64(2 if limited else 1))
+        message:=core.problem_text(problem)
+        testing.expectf(t,strings.contains(message,"Text" if limited else "Commands") &&
+                         strings.contains(message,"Reduce"),"actionable overflow: %s",message)
+    }
 }

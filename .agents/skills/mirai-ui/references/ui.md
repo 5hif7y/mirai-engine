@@ -19,6 +19,17 @@ draw vertices/scissors use points; `widget_rect` returns layout units.
   `pointer_consumed`, `keyboard_consumed` and `overflow` (`ctx.stats`). `Input` holds printable
   ASCII text and `host.ui_stick` axes. Contexts are single-surface, not thread-safe.
 
+`Stats.dropped_*` counters accumulate. `ctx.drops` names the last frame's buckets and
+`ctx.growth` the subset below `CONTEXT_LIMIT`. Fixed-capacity callers need do nothing. To grow,
+consume all frame slices, then call `context_grow(ctx)` before `frame_begin`. It doubles affected
+capacities once per overflow, preserving previous widgets and live transitions. It returns false
+inside a frame or if an allocation failed. A failed group keeps its old storage. A word cache
+miss due to capacity counts in `dropped_text_words` and the text still wraps by walking the run.
+
+`engine/gui` reports `gui.overflow` through `core.report` and rebuilds after growth, including the
+draw conversion buffers. Screen, world widget, layer, nesting and other fixed limits still apply.
+Check `engine.diagnostics` for the affected bucket and remedy.
+
 When data, size and input are unchanged, call `frame_idle(ctx, dt)` before `frame_begin`.
 True advances the UI clock and reuses the previous frame. False leaves the clock for
 `frame_begin` to advance. A widget can call `redraw_at(ctx, deadline)` in seconds on
@@ -210,6 +221,11 @@ and `animating`.
 - **Containers:** `Scroll`, virtualized `List` (`bind_key` preserves per-item focus/hover/
   `layout_transition` slots across reorders), container `Button` (`choice` -> `selected` for tabs +
   `Switcher`), `Popup`, `Modal`, `Radial` (stick/arrow/pointer aim).
+- A clipping `List` or a direct child of a matching `Scroll` samples up to `TREE_LIST_PROBE`
+  items. Its instance caches measured widths in Row, heights in Column and the maximum height of
+  each Grid or uniform Wrap row. Unvisited items start at the sample average. Row prefixes include
+  gaps. Padding reserves skipped rows and a neighbour on either side supports navigation. The
+  item slot follows `bind_key` across reorders. A Stack builds all its overlapping children.
 - **Paths & templates (`tree_bind.odin`):** dotted paths over components/storages/arrays/`Entity`
   hops (`@` for widget `data`), resolved at `tree_instance_init` against `serial.Schema`.
   `tree_values_refresh` copies only stamped/visibly-changed fields (thresholded by decimals/pixels).
@@ -279,7 +295,6 @@ panel when no screen widget captures pointer; `offscreen` panels render to textu
 
 ## Known limits
 
-- Virtualized `List` assumes uniform item height (`Wrap`/`Stack` build all items).
 - Clipboard goes through host callbacks; the cursor is `ctx.cursor` of the frame (a `.ui` style
   sets it with `cursor` while its node is hovered, held, or under the pointer disabled), which
   `host` resolves against the editor's and shows

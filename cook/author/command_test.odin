@@ -593,11 +593,11 @@ the_document_of_a_scene_writes_it_back_and_declares_what_its_file_has :: proc(t:
     scene_file,_:=asset.registry_find_path(&p.registry,"arena/main.scene")
     scene_id:[base.ASSET_ID_TEXT]u8
     cases:=[]struct{document,message:string}{
-        {fmt.tprintf(`{{"entities":[{{"name":"x","prefab":"%s"}}]}}`,base.asset_id_format(scene_file.id,scene_id[:])),"is no prefab of the project; give the path or the id of a .prefab"},
+        {fmt.tprintf(`{{"entities":[{{"name":"x","prefab":"%s"}}]}}`,base.asset_id_format(scene_file.id,scene_id[:])),"expected .prefab"},
         {`{"entities":[{"name":"x","components":{"Nope":{}}}]}`,`entities[0].components.Nope: "Nope" is not a component`},
         {`{"entities":[{"name":"x","preset":"cubes"}]}`,"entities[0].preset: "},
         {`{"entities":[{"name":"x","prefab":"player/Nobody.prefab"}]}`,"entities[0].prefab: "},
-        {`{"entities":[{"name":"x","prefab":"arena/main.scene"}]}`,`entities[0].prefab: "arena/main.scene" is no prefab of the project`},
+        {`{"entities":[{"name":"x","prefab":"arena/main.scene"}]}`,`entities[0].prefab: "arena/main.scene" is no .prefab asset`},
         {`{"entities":[{"name":"x","prefab":{"asset":"player/Player.prefab","size":2}}]}`,"entities[0].prefab has no 'size'"},
         {`{"entities":[{"id":"0x00000000000000ff"}]}`,"entities[0].id: 0x00000000000000ff is no entity of the scene"},
         {`{"entities":[{"name":"x","components":{"Material_Values":{"colour":[1,1,1,1]}}}]}`,"entities[0].components.Material_Values"},
@@ -906,6 +906,7 @@ a_generated_project_with_broken_code_and_no_library_can_patch_in_one_batch :: pr
     root,engine,copied:=template_copy(t,"portable")
     if !copied {return}
     context.allocator=context.temp_allocator
+    _ = os.remove_all(project.path(root,".mirai"))
     game:=project.path(root,"game/game.odin")
     opened,error:=project.open(root,engine,context.allocator)
     if !testing.expect(t,error.code==.None) {return}

@@ -853,7 +853,7 @@ scene_prefab_read :: proc(reading:^ui.Reading,text,path:string) -> (given:Scene_
     word,is_text:=ui.doc_string(reading,named)
     if !is_text || word=="" {ui.reading_failf(reading,"%s.prefab must be the path or the id of a prefab of the project",path);return}
     problem:string
-    if given.asset,problem=reading.assets.resolve(reading.assets.user,asset_path(word),".scene .prefab");problem!="" {ui.reading_failf(reading,"%s.prefab: %s",path,problem);return}
+    if given.asset,problem=reading.assets.resolve(reading.assets.user,asset_path(word),".prefab");problem!="" {ui.reading_failf(reading,"%s.prefab: %s",path,problem);return}
     given.named=word
     return given,true
 }

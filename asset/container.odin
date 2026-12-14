@@ -71,8 +71,7 @@ decoder_destroy :: proc(d:^Decoder) {
 }
 
 Header_Flag :: enum u32 {
-    Cooked,   // built by an importer from a source file: edits belong in the source
-    Prefab,   // reserved, rejected on read and write
+    Cooked, // built by an importer from a source file: edits belong in the source
 }
 Header_Flags :: bit_set[Header_Flag;u32]
 

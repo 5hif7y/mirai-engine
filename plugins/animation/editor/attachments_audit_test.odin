@@ -137,30 +137,40 @@ character_bindings_audit_flags_missing_clips_and_wrong_skeletons :: proc(t:^test
 }
 
 @(test)
-rig_pose_skips_placeholder_rest_pose_while_authored_source_is_pending :: proc(t:^testing.T) {
-    es:core.Entities
-    core.entities_init(&es)
-    defer core.entities_destroy(&es)
-    anims:core.Table(anim.Animation)
-    core.table_init(&anims,"Animation")
-    defer core.table_destroy(&anims)
-    e:=core.create(&es)
-    core.add(&anims,e,anim.Animation{asset=base.Asset_Id{1,2}})
-    core.table_settle(&anims,&es)
-    playback:anim.Playback
-    defer {delete(playback.rows);delete(playback.states)}
-    resize(&playback.rows,int(core.entity_index(e))+2)
-    append(&playback.states,anim.Playing{entity=e,pose_ready=true,asset={}})
-    playback.rows[core.entity_index(e)]=1
-    follower:=core.create(&es)
-    follower_state:=anim.Playing{entity=follower,pose_ready=true,leader=e}
-    testing.expect(t,rig_pose_pending(&playback,&anims,&playback.states[0]))
-    testing.expect(t,rig_pose_pending(&playback,&anims,&follower_state))
-    playback.states[0].asset=base.Asset_Id{1,2}
-    testing.expect(t,!rig_pose_pending(&playback,&anims,&playback.states[0]))
-    testing.expect(t,!rig_pose_pending(&playback,&anims,&follower_state))
-    bare:=core.create(&es)
-    core.add(&anims,bare,anim.Animation{})
-    core.table_settle(&anims,&es)
-    testing.expect(t,!rig_pose_pending(&playback,&anims,&anim.Playing{entity=bare,pose_ready=true,asset={}}))
+rig_audit_keeps_unloaded_poses_and_resets_on_direct_and_inherited_bindings :: proc(t:^testing.T) {
+    w:Preview_Test_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    rig,follower:=core.create(&w.entities),core.create(&w.entities)
+    asset_id:=base.Asset_Id{1,2}
+    core.add(&w.animations,rig,{asset=asset_id})
+    test_world_settle(&w)
+    resize(&w.playback.rows,core.entity_index(follower)+1)
+    for e in ([2]core.Entity{rig,follower}) {
+        state:=anim.Playing{entity=e,pose_ready=true,skeleton={3,4},bound=1}
+        if e==follower {state.leader=rig}
+        state.parents=make([]i32,2)
+        state.parents[0]=-1
+        if !testing.expect(t,anim.playing_pose_resize(&state,2)) {return}
+        for &bone in anim.playing_pose(&state,.Local) {bone=mm.TRANSFORM_IDENTITY}
+        append(&w.playback.states,state)
+        w.playback.rows[core.entity_index(e)]=i32(len(w.playback.states))
+    }
+    session:editor.Session
+    poses:=make([dynamic]editor.Rig_Pose,context.temp_allocator)
+    previous:[2]u64
+    for tick in 0..<4 {
+        // The authored source can fail indefinitely, then bind or reload the same asset.
+        if tick==2 {w.playback.states[0].asset=asset_id}
+        if tick==3 {w.playback.states[0].bound+=1}
+        clear(&poses)
+        rig_poses(&session,test_world_ref(&w),&poses,context.temp_allocator)
+        if !testing.expect_value(t,len(poses),2) {return}
+        for pose,i in poses {
+            testing.expect_value(t,pose.entity,w.playback.states[i].entity)
+            if tick>0 {testing.expectf(t,(pose.source!=previous[i])==(tick>=2),
+                "tick %d, rig %v: source %v -> %v",tick,pose.entity,previous[i],pose.source)}
+            previous[i]=pose.source
+        }
+    }
 }

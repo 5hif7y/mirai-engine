@@ -14,16 +14,16 @@ forward is where it looks.
 
 ### The weapon in view
 
-Hang the weapon and the arms under the camera and put `render.Viewmodel{fov}` on their root (the
-vertical field of view, radians: 55 degrees is `0.96`); nothing else, and a game without one pays
-nothing. A camera under no body that a seat drives draws them as any mesh. The view of that player
-draws them nearer its eye, as wide as that field of view shows them whatever the `fov` of the
-camera, so a wall the body stands against does not reach them; they are lit there as any mesh, by
-the lights and shadows of the world. Mirrors and the views of other players show the body and never
-the weapon, the weapon casts no shadow, and the body keeps its shadow on the ground. Its overlays,
-blends and glass are drawn on it. What is drawn in the world at a point of the weapon, as a flash at
-its muzzle, goes at `render.viewmodel_world_place(view, viewmodel, muzzle)`, where the view shows
-that point.
+Parent the arms and held objects to the camera. Put `render.Viewmodel{fov}` on their root.
+The vertical field of view is in radians (55 degrees is `0.96`). A local player's camera draws
+them closer to avoid walls, with their own field of view, world lighting, overlays and glass.
+Mirrors, shadows and other players see the body alone. A camera outside a seat's body draws
+ordinary meshes. Use `render.viewmodel_world_place(view, viewmodel, point)` to align world effects
+with the point the player sees.
+
+For an animated eye, add `anim.Viewmodel_Eye` on the root. Set `eye` to the descendant with the
+`Bone_Attachment` for that point. Each frame the rig and attachments move together to place the
+interpolated eye at the camera. Gameplay still reads the fixed pose.
 
 ## Third person
 

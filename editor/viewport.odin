@@ -124,6 +124,8 @@ VIEWPORT_PREFERENCES_DEFAULT :: Viewport_Preferences{fly_speed=VIEW_FLY_SPEED,gr
 @(storage)
 Viewport :: struct {
     orbit:Orbit,
+    // Preserve the exact eye, roll and lens while the user is looking in the same direction.
+    paused:struct {orbit:Orbit,position:mm.Vec3,rotation:mm.Quat,fov:f32},
     using preferences:Viewport_Preferences,
     tool:Tool,
     plugin_tool:u64, // the plugin tool that takes left presses on the scene; 0: the gizmo and the selection
@@ -358,14 +360,43 @@ viewport_update :: proc(v:^Viewport,origin,size,window:[2]f32,frame:^platform.In
     viewport_camera(v)
 }
 
+@(private)
+viewport_pause :: proc(s:^Session,game:core.View) {
+    if game.camera==core.NONE {return}
+    v:=s.viewport
+    distance:=v.orbit.distance if v.orbit.distance>0 else ORBIT_DEFAULT.distance
+    orbit,ok:=orbit_of_camera({position=game.position,rotation=game.rotation},{fov=game.fov},distance)
+    if !ok {return}
+    v.orbit=orbit
+    v.paused={orbit,game.position,game.rotation,game.fov}
+    viewport_camera(v)
+}
+
+@(private)
+viewport_pause_pose :: proc(v:^Viewport) -> (position:mm.Vec3,rotation:mm.Quat,fov:f32,ok:bool) {
+    p:=&v.paused
+    if p.fov<=0 || v.orbit.yaw!=p.orbit.yaw || v.orbit.pitch!=p.orbit.pitch {return}
+    position=p.position+(v.orbit.target-p.orbit.target)+orbit_offset(v.orbit)*(v.orbit.distance-p.orbit.distance)
+    fov=p.fov if v.orbit.fov==p.orbit.fov else v.orbit.fov*mm.RAD_PER_DEG
+    return position,p.rotation,fov,true
+}
+
 // The matrices of the camera as the orbit is now: again after the tools moved it.
 @(private)
 viewport_camera :: proc(v:^Viewport) {
     orbit_sanitize(&v.orbit)
-    position:=orbit_position(v.orbit)
-    v.camera={position=position,forward=v.orbit.target-position,up={0,1,0},fov_y=v.orbit.fov,near=VIEW_NEAR}
-    v.view_matrix=mm.look_at(position,v.orbit.target,{0,1,0})
-    v.projection=mm.perspective_infinite(v.orbit.fov*mm.RAD_PER_DEG,v.size.x/v.size.y,VIEW_NEAR)
+    fov:=v.orbit.fov*mm.RAD_PER_DEG
+    if position,rotation,lens,paused:=viewport_pause_pose(v);paused {
+        fov=lens
+        v.camera={position=position,forward=mm.quat_forward(rotation),
+            up=mm.quat_rotate(rotation,{0,1,0}),fov_y=fov*mm.DEG_PER_RAD,near=VIEW_NEAR}
+        v.view_matrix=mm.view_matrix(position,rotation)
+    } else {
+        position:=orbit_position(v.orbit)
+        v.camera={position=position,forward=v.orbit.target-position,up={0,1,0},fov_y=v.orbit.fov,near=VIEW_NEAR}
+        v.view_matrix=mm.look_at(position,v.orbit.target,{0,1,0})
+    }
+    v.projection=mm.perspective_infinite(fov,v.size.x/v.size.y,VIEW_NEAR)
     v.view_projection=v.projection*v.view_matrix
     v.ray=mm.screen_ray(v.pointer-v.origin,v.size,v.view_matrix,v.projection)
 }
@@ -401,9 +432,9 @@ viewport_rect :: proc(v:^Viewport) -> ui.Rect {return {v.origin.x,v.origin.y,v.s
 @(private)
 view_write :: proc(s:^Session,w:core.World_Ref) {
     if s.app!=nil {s.app.detail={}}
-    if s.mode!=.Paused {s.paused_view={}}
     view:=core.world_storage_of(w,core.View)
     if view==nil {return}
+    if s.mode==.Play && s.play_camera_held {s.paused_view=view^}
     if (play_viewed(s) && !s.play_camera_held || s.mode==.Watch || camera_previewing(s)) && view.camera!=core.NONE {return}
     // A replay has no editor loop between the ticks that read this camera.
     defer if r:=run_of_world(s,w.data);r!=nil && r.history!=nil && !r.history.reading {
@@ -418,16 +449,23 @@ view_write :: proc(s:^Session,w:core.World_Ref) {
         return
     }
     if s.mode==.Paused {
-        if view.camera!=core.NONE {s.paused_view=view^}
+        if view.camera!=core.NONE {
+            if !s.play_stepped && s.paused_view.camera==core.NONE {viewport_pause(s,view^)}
+            s.paused_view=view^
+        }
         if s.viewport.game_detail && s.paused_view.camera!=core.NONE && s.app!=nil {
             s.app.detail={camera=host.camera_from_view(s.paused_view),on=true}
         }
     }
     v:=s.viewport
-    forward,_,up:=orbit_basis(v.orbit)
-    view.position=orbit_position(v.orbit)
-    view.rotation=mm.quat_look(forward,up)
-    view.fov=v.orbit.fov*mm.RAD_PER_DEG
+    if position,rotation,fov,paused:=viewport_pause_pose(v);paused {
+        view.position,view.rotation,view.fov=position,rotation,fov
+    } else {
+        forward,_,up:=orbit_basis(v.orbit)
+        view.position=orbit_position(v.orbit)
+        view.rotation=mm.quat_look(forward,up)
+        view.fov=v.orbit.fov*mm.RAD_PER_DEG
+    }
     view.near,view.far=VIEW_NEAR,0
     view.size=host.app_scene_size(s.app)
     view.camera=core.NONE

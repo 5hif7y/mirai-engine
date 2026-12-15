@@ -35,3 +35,38 @@ mirai_new_makes_a_kai_workspace_unless_told_no_kai :: proc(t:^testing.T) {
         testing.expectf(t,kai_assets.project_exists(made)==c.kai,"%s: a Kai workspace is %v",c.name,c.kai)
     }
 }
+
+@(test)
+library_rebuild_starts_only_a_missing_or_stale_shader_generation :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"project-shaders")
+    if root=="" {return}
+    m:=project.manifest_default("Shader Game")
+    file:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
+    if !testing.expect(t,os.write_entire_file(file,project.manifest_text(&m,context.temp_allocator))==nil) {return}
+    p,error:=project.open(root,"")
+    defer project.close(&p)
+    if !testing.expect(t,error.code==.None) {return}
+
+    // With no programs the current output is an absent generation, even for a launch.
+    for launch in ([2]bool{false,true}) {
+        job:=project_shaders_start(&p,launch)
+        testing.expect(t,job==nil)
+        build.shaders_destroy(job)
+    }
+    generation:=project.shader_generation(root,context.temp_allocator)
+    manifest:=project.path(generation,project.SHADERS_MANIFEST,allocator=context.temp_allocator)
+    if !testing.expect(t,os.make_directory_all(generation)==nil && os.write_entire_file(manifest,"{}")==nil) {return}
+    stale:=project_shaders_start(&p,false)
+    if !testing.expect(t,stale!=nil) {return}
+    defer build.shaders_destroy(stale)
+    testing.expect(t,build.shaders_wait(stale).status==.None && !os.exists(manifest))
+
+    // A new source needs a generation. With no engine root its job must report failure.
+    sources:=project.folder_path(root,.Shaders,context.temp_allocator)
+    file=project.path(sources,"pulse.slang",allocator=context.temp_allocator)
+    if !testing.expect(t,os.make_directory_all(sources)==nil && os.write_entire_file(file,"//! mirai surface Pulse\n")==nil) {return}
+    missing:=project_shaders_start(&p,true)
+    if !testing.expect(t,missing!=nil) {return}
+    defer build.shaders_destroy(missing)
+    testing.expect(t,build.shaders_wait(missing).status==.Failed && missing.result.message!="")
+}

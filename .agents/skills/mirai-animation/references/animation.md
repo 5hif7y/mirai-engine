@@ -18,6 +18,7 @@ state machine, animation graph or locomotion blend space
 | `Pose_Source` | Shares finished pose of a same-skeleton rig or [follows another](#following-a-rig-of-another-skeleton); other proportions [retarget clips](#retarget) |
 | `Bone_Attachment` | Attaches entity to bone or `Skeleton_Socket` (local offset after socket TRS); `attach` switches sockets in Play with `blend`; `follow_span` holds on `follow_bone` across an action window then blends back |
 | `Camera_Bone_Driver` | Moves entity (camera/viewmodel) by `bone` delta from rest in rig space (`weight`, `tag_camera`) after `animation_place`; poses its rig in full |
+| `Viewmodel_Eye` | On a camera-carried root, aligns its descendant `eye` (`Bone_Attachment`) to the live camera at draw time before skinning |
 | `Synced_Rig` | Mirrors `master`'s active actions onto this rig's `.character` by name at master time (`play_at` before `animation_sample`) |
 | `Animation_Budget` | Update cadence/LOD ([budget](animation-budget.md)) |
 | `Morph_Weights` | Blendshape weights ([morph targets](#morph-targets)) |

@@ -22,9 +22,9 @@ import "mirai:std/serial"
 //   @(component) @(component,shared) @(component,locks="core.Transform")
 //   @(component,replicated) @(component,replicated="owner") @(component,replicated="others")
 //   @(component,replicated="object")
-//   @(storage) @(storage,host) @(storage,setting) @(storage,setting="machine")
-//   @(storage,queue) @(storage,shared) @(storage,keep)
-//   @(storage,persist) @(storage,transient)
+//   @(storage) @(storage,life="host") @(storage,life="setting") @(storage,life="machine")
+//   @(storage,queue) @(storage,shared) @(storage,life="keep")
+//   @(storage,life="persist") @(storage,life="transient")
 //   @(step="fixed late",loops="game editor",stage="end",after="a b",before="c",server)
 //   @(net_message) @(net_message,from="client",reliable) @(net_message,from="owner")
 //   @(params) @(names) @(name_bits="T") @(name="...") @(actions)
@@ -34,7 +34,7 @@ import "mirai:std/serial"
 // and the game/ of the project go into World and Shared; the editor and the
 // editor/ of plugins and of the project into Editor_World.
 
-CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,requires,server,shared,locks,host,by_world,replay_driver,replicated,setting,description,queue,keep,persist,transient,single,far,derived,save,net_message,from,reliable,params,names,name_bits,name,name_requires,stale,steps,record,actions,draw,ui,was,test_world,editor"
+CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,requires,server,shared,locks,life,replay_driver,replicated,description,queue,single,far,net_message,from,reliable,params,names,name_bits,name,name_requires,stale,steps,record,actions,draw,ui,was,test_world,editor"
 
 PHASES :: [7]string{"input","fixed","frame","late","ui","render","release"}
 UI_PHASE :: 4 // where the interfaces are built: the engine and the editor draw in it, a game shows .ui documents
@@ -282,7 +282,7 @@ Generated :: struct {
     errors:[]string,
     schema:[]u8,
     rollback:[]string, // unguarded fixed writes and mutable calls on host storage
-    machine_settings:[]string, // the names of the @(storage,setting="machine"): the sections the file of the engine gives a shipped game
+    machine_settings:[]string, // the names of the @(storage,life="machine"): the sections the file of the engine gives a shipped game
     asset_refs:[]Asset_Ref,    // the assets the code of the project names, by path (which a build checks: asset_refs_check) or id
 }
 
@@ -679,9 +679,8 @@ components_declared :: proc(folder:string,allocator:=context.allocator) -> []Dec
             decl,is_value:=stmt.derived.(^ast.Value_Decl)
             if !is_value || len(decl.names)!=1 || len(decl.values)!=1 {continue}
             options:=attributes_read(decl.attributes[:])
-            _,derived:=options["derived"]
             _,editor_only:=options["editor"]
-            if _,component:=options["component"];!component || derived || editor_only {continue}
+            if _,component:=options["component"];!component || "life" in options || editor_only {continue}
             append(&out,Declared_Component{strings.clone(ident_name(decl.names[0]),allocator),strings.clone(options["description"],allocator)})
         }
     }
@@ -701,25 +700,28 @@ type_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,decl:^ast.Value_Decl,
     t.where_=fmt.aprintf("%s(%d)",file.fullpath,decl.pos.line)
     t.key=fmt.aprintf("%s.%s",pkg.path,name)
     t.kind=is_component?.Component:.Storage
+    if is_component && is_storage {
+        append(&g.errors,fmt.aprintf("%s: %s must be either a component or a storage",t.where_,name))
+        return nil
+    }
     switch core.declared_read(&t.declared,options,editor) {
     case "replicated":
         append(&g.errors,fmt.aprintf("%s: %s has replicated=%q: write @(component,replicated) for every end that has the entity, replicated=\"owner\" for its owner, replicated=\"others\" for the rest or replicated=\"object\" for every end of an entity it replicates by itself",t.where_,name,options["replicated"]))
         return nil
-    case "setting":
-        append(&g.errors,fmt.aprintf("%s: %s has setting=%q, which is not a kind of setting: write @(storage,setting) for a setting of the project or @(storage,setting=\"machine\") for a preference of whoever uses the engine on this machine",t.where_,name,options["setting"]))
+    case "life":
+        choices:="transient, keep, persist, host, world_host, setting or machine"
+        if is_component {choices="runtime or save"}
+        if editor {choices=is_component?"runtime":"no explicit lifetime"}
+        append(&g.errors,fmt.aprintf("%s: %s has life=%q: omit life or choose one quoted value (%s)",t.where_,name,options["life"],choices))
         return nil
     }
     _,t.replay_driver=options["replay_driver"]
     if t.replay_driver {
         driver:=options["replay_driver"]
-        if !is_storage || !t.host || !(t.by_world && driver=="" || t.shared && !t.by_world && driver=="cache") {
-            append(&g.errors,fmt.aprintf("%s: %s needs @(storage,host,by_world,replay_driver) or a shared cache with @(storage,host,shared,replay_driver=\"cache\")",t.where_,name))
+        if t.place!=.Shared || !(t.by_world && driver=="" || t.shared && !t.by_world && driver=="cache") {
+            append(&g.errors,fmt.aprintf("%s: %s needs @(storage,life=\"world_host\",replay_driver) or a shared cache with @(storage,life=\"host\",shared,replay_driver=\"cache\")",t.where_,name))
             return nil
         }
-    }
-    if t.save && (!is_component || !t.derived || t.place!=.World || options["save"]!="") {
-        append(&g.errors,fmt.aprintf("%s: %s needs @(component,derived,save) in the World",t.where_,name))
-        return nil
     }
     if t.replication!=.None && !is_component {
         append(&g.errors,fmt.aprintf("%s: %s is a storage and says replicated: the network replicates components of entities; make it a @(component,replicated), or send it as a @(net_message)",t.where_,name))
@@ -762,35 +764,6 @@ type_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,decl:^ast.Value_Decl,
     }
     if t.kind==.Component {field_comments(&t.fields,decl.values[0])}
     for lock in strings.fields(t.lock_names) {append(&t.locks,qualified(g,file,pkg,lock))}
-    if t.setting!=.None && (t.kind!=.Storage || t.place==.Editor) {
-        append(&g.errors,fmt.aprintf("%s: %s is a setting: mark it @(storage,setting) or @(storage,setting=\"machine\") in a library",t.where_,name))
-        return nil
-    }
-    if t.by_world && (t.kind!=.Storage || t.place!=.Shared || t.setting!=.None) {
-        append(&g.errors,fmt.aprintf("%s: %s is by_world: a storage of the application with a value for each World is @(storage,host,by_world) in a library, and is not a setting",t.where_,name))
-        return nil
-    }
-    if is_component && is_storage {
-        append(&g.errors,fmt.aprintf("%s: %s must be either a component or a storage",t.where_,name))
-        return nil
-    }
-    if t.derived && is_storage {
-        append(&g.errors,fmt.aprintf("%s: %s says derived: only components use derived. A plain @(storage) already resets on clear",t.where_,name))
-        return nil
-    }
-    if t.host && (is_component || editor) {
-        append(&g.errors,fmt.aprintf("%s: %s says host: use @(storage,host) in a runtime library",t.where_,name))
-        return nil
-    }
-    lifetime:=""
-    for option in ([?]string{"keep","persist","transient"}) {
-        if option not_in options {continue}
-        if lifetime!="" || is_component || t.place!=.World || t.setting!=.None {
-            append(&g.errors,fmt.aprintf("%s: %s says %s: choose at most one of keep, persist or transient on a World storage without host or setting",t.where_,name,option))
-            return nil
-        }
-        lifetime=option
-    }
     if t.persist && (t.queue || len(t.logs)>0) {
         append(&g.errors,fmt.aprintf("%s: %s says persist: player progress cannot be a queue or hold events",t.where_,name))
         return nil
@@ -2098,7 +2071,7 @@ fixed_host_check :: proc(g:^Generator,s:^Step,procs:map[string]Queue_Proc) {
         }
     }
     for p in s.params {
-        if p.kind!=.Storage_Write || !p.type.host || p.type.replay_driver {continue}
+        if p.kind!=.Storage_Write || p.type.place!=.Shared || p.type.replay_driver {continue}
         seen:=make(map[^ast.Proc_Lit]bool,context.temp_allocator)
         seen[s.literal]=true
         data:=Walk{g=g,fn={s.source,s.pkg,s.literal},procs=procs,time=clock,hosts={param_path(p)},seen=&seen}
@@ -2115,15 +2088,21 @@ rules_check :: proc(g:^Generator,subset:=false) {
     procs:=package_procs(g)
     queues_check(g,procs)
     world_read_check(g,procs)
-    seen:=make(map[^ast.Expr]bool,context.temp_allocator)
+    seen:=make(map[Plain_Visit]bool,context.temp_allocator)
     for t in g.types {
         clear(&seen)
         if t.by_world && "mirai:core.World_Id" not_in g.by_key {
-            append(&g.errors,fmt.aprintf("%s: %s is by_world, and the world has no core.World_Id to know whose value a function gets",t.where_,t.name))
+            append(&g.errors,fmt.aprintf("%s: %s uses life=\"world_host\", and the world has no core.World_Id to know whose value a function gets",t.where_,t.name))
         }
         if t.kind==.Component {
-            if field,what,fix:=plain_problem(g,t.file,t.pkg,t.value,t.name,&seen,true);what!="" {
+            if field,what,fix:=plain_problem(g,t.file,t.pkg,t.value,t.name,&seen,.Component);what!="" {
                 append(&g.errors,fmt.aprintf("%s: %s is %s in a component: %s",t.where_,field,what,fix))
+            }
+        }
+        if t.kind==.Storage && t.place==.World && !t.persist {
+            mode:=Plain_Mode.Managed if t.hooks[.copy]!="" && t.hooks[.free]!="" else Plain_Mode.Storage
+            if field,what,fix:=plain_problem(g,t.file,t.pkg,t.value,t.name,&seen,mode);what!="" {
+                append(&g.errors,fmt.aprintf("%s: %s is %s in World storage: %s",t.where_,field,what,fix))
             }
         }
         if !t.persist {continue}
@@ -3444,7 +3423,7 @@ test_worlds_read :: proc(g:^Generator,pkg:^Package) -> []^Test_World {
                 append(&g.errors,fmt.aprintf("%s is a @(test_world) outside a test: declare it in a file _test.odin",where_))
                 continue
             }
-            tw.structs={.World=tw.name,.Shared=options["host"] or_else "",.Editor=options["editor"] or_else ""}
+            tw.structs={.World=tw.name,.Shared=options["shared"] or_else "",.Editor=options["editor"] or_else ""}
             storages:=make([dynamic]Test_Field)
             for place in core.Place {
                 if tw.structs[place]=="" {continue}
@@ -3523,7 +3502,7 @@ test_fields_read :: proc(g:^Generator,tw:^Test_World,storages:^[dynamic]Test_Fie
                 }
             }
             if kind==.Component && place==.Shared || by_world && place!=.Shared {
-                append(&g.errors,fmt.aprintf("%s: a table goes in the World or in the struct editor names, and a core.By_World in the struct host names",where_))
+                append(&g.errors,fmt.aprintf("%s: a table goes in the World or in the struct editor names, and a core.By_World in the struct shared names",where_))
                 continue
             }
             f.type=test_type_read(g,file,pkg,held,kind,where_)
@@ -3540,10 +3519,10 @@ test_fields_read :: proc(g:^Generator,tw:^Test_World,storages:^[dynamic]Test_Fie
                     append(&g.errors,fmt.aprintf("%s: %s is a %s: a test world holds it as %s",where_,t.name,t.kind==.Component?"@(component)":"@(storage)",t.kind==.Component?fmt.tprintf("core.Table(%s)",t.name):"a value"))
                     continue
                 case kind==.Storage && t.by_world!=by_world:
-                    append(&g.errors,fmt.aprintf("%s: %s is %sby_world: the struct host names holds it as %s",where_,t.name,t.by_world?"":"not ",t.by_world?fmt.tprintf("core.By_World(%s)",t.name):"a value"))
+                    append(&g.errors,fmt.aprintf("%s: %s is %sa world_host storage: the struct shared names holds it as %s",where_,t.name,t.by_world?"":"not ",t.by_world?fmt.tprintf("core.By_World(%s)",t.name):"a value"))
                     continue
-                case kind==.Storage && t.host!=(place==.Shared):
-                    append(&g.errors,fmt.aprintf("%s: %s is %s: it goes in %s",where_,t.name,t.host?"@(storage,host)":"not @(storage,host)",t.host?"the struct the world names with host":"the World, or in the struct it names with editor"))
+                case kind==.Storage && (t.place==.Shared)!=(place==.Shared):
+                    append(&g.errors,fmt.aprintf("%s: %s is %s: it goes in %s",where_,t.name,t.place==.Shared?"@(storage,life=\"host\")":"not @(storage,life=\"host\")",t.place==.Shared?"the struct the world names with shared":"the World, or in the struct it names with editor"))
                     continue
                 }
             }
@@ -3916,6 +3895,14 @@ attributes_read :: proc(attributes:[]^ast.Attribute) -> map[string]string {
                 options[v.name]=""
             case ^ast.Field_Value:
                 name:=ident_name(v.field)
+                if name=="life" {
+                    if name in options {options[name]="<repeated>";continue}
+                    options[name]=""
+                    if lit,ok:=v.value.derived.(^ast.Basic_Lit);ok && lit.tok.kind==.String {
+                        options[name],_,_=strconv.unquote_string(lit.tok.text,context.temp_allocator)
+                    }
+                    continue
+                }
                 if lit,is_lit:=v.value.derived.(^ast.Basic_Lit);is_lit {
                     if name=="description" {
                         options[name],_,_=strconv.unquote_string(lit.tok.text,context.temp_allocator)
@@ -3976,54 +3963,89 @@ field_comments :: proc(fields:^[dynamic]core.Field_Description,value:^ast.Expr) 
     }
 }
 
+@(private="file")
+Plain_Mode :: enum {Profile,Component,Storage,Managed,Entry,Asset,Row}
+
+@(private="file")
+Plain_Visit :: struct {expr:^ast.Expr,mode:Plain_Mode}
+
 // Components may reference entities in the same world. Profiles and game
 // records outlive those handles. Unparsed packages are assumed to be plain.
 @(private="file")
-plain_problem :: proc(g:^Generator,file:^ast.File,pkg:^Package,expr:^ast.Expr,path:string,seen:^map[^ast.Expr]bool,component:=false) -> (field,what,fix:string) {
-    if expr==nil || seen[expr] {return}
-    seen[expr]=true
+plain_problem :: proc(g:^Generator,file:^ast.File,pkg:^Package,expr:^ast.Expr,path:string,seen:^map[Plain_Visit]bool,mode:=Plain_Mode.Profile) -> (field,what,fix:string) {
+    at_expr:=Plain_Visit{expr,mode}
+    if expr==nil || seen[at_expr] {return}
+    seen[at_expr]=true
+    world:=mode!=.Profile && mode!=.Component
     LIST :: "give it a fixed array ([N]T) and a count"
     POINTER :: "keep the value it points at, or an id of it"
     #partial switch v in expr.derived {
-    case ^ast.Dynamic_Array_Type: return path,"a dynamic array ([dynamic]T)",LIST
+    case ^ast.Dynamic_Array_Type:
+        if mode==.Row || mode==.Entry {return path,"a dynamic array ([dynamic]T)","store a range into a flat world pool, or a fixed array with a count"}
+        if !world {return path,"a dynamic array ([dynamic]T)",LIST}
+        next:=mode==.Managed?Plain_Mode.Entry:mode==.Asset?Plain_Mode.Asset:Plain_Mode.Row
+        return plain_problem(g,file,pkg,v.elem,path,seen,next)
     case ^ast.Map_Type:           return path,"a map","give it a fixed array of its pairs and a count"
     case ^ast.Union_Type:         return path,"a union","give it an enum of what it holds and the fields of each"
-    case ^ast.Pointer_Type,^ast.Multi_Pointer_Type,^ast.Proc_Type: return path,"a pointer",POINTER
+    case ^ast.Proc_Type: return path,"a procedure pointer",POINTER
+    case ^ast.Pointer_Type,^ast.Multi_Pointer_Type:
+        if world {return}
+        return path,"a pointer",POINTER
     case ^ast.Array_Type:
-        if v.len==nil {return path,"a slice",LIST}
-        return plain_problem(g,file,pkg,v.elem,path,seen,component)
-    case ^ast.Distinct_Type: return plain_problem(g,file,pkg,v.type,path,seen,component)
-    case ^ast.Paren_Expr:    return plain_problem(g,file,pkg,v.expr,path,seen,component)
-    case ^ast.Field_Value:   return plain_problem(g,file,pkg,v.value,path,seen,component)
+        if v.len==nil && !world {return path,"a slice",LIST}
+        if mode==.Storage || mode==.Managed {return plain_problem(g,file,pkg,v.elem,path,seen,.Row)}
+        return plain_problem(g,file,pkg,v.elem,path,seen,mode)
+    case ^ast.Distinct_Type: return plain_problem(g,file,pkg,v.type,path,seen,mode)
+    case ^ast.Paren_Expr:    return plain_problem(g,file,pkg,v.expr,path,seen,mode)
+    case ^ast.Field_Value:   return plain_problem(g,file,pkg,v.value,path,seen,mode)
     case ^ast.Call_Expr:
         // A record handle holds only the table and row ids. Its row is checked separately.
-        if type_key(g,file,pkg,v.expr)=="mirai:core.Record" {return}
+        key:=type_key(g,file,pkg,v.expr)
+        if key=="mirai:core.Record" {return}
+        element:=mode
+        if world && (key=="mirai:core.Queue" || key=="mirai:core.Events" || key=="mirai:core.Pool" || key=="mirai:core.Entity_Map") {element=.Row}
         for arg in v.args {
-            if field,what,fix=plain_problem(g,file,pkg,arg,path,seen,component);what!="" {return}
+            if field,what,fix=plain_problem(g,file,pkg,arg,path,seen,element);what!="" {return}
         }
-        return plain_problem(g,file,pkg,v.expr,path,seen,component)
+        return plain_problem(g,file,pkg,v.expr,path,seen,mode)
     case ^ast.Struct_Type:
         if v.fields==nil {return}
+        // Source assets have their own copy and release hooks. A catalog entry is
+        // keyed by Asset_Id and can own pages, but cannot contain entity handles.
+        fields:=mode
+        if mode==.Entry {
+            fields=.Row
+            for f in v.fields.list {
+                key:=type_key(g,file,pkg,f.type)
+                if key=="mirai:core.Entity" || key=="mirai:std/base.Entity" {fields=.Row;break}
+                if len(f.names)==1 && ident_name(f.names[0])=="id" && key=="mirai:std/base.Asset_Id" {
+                    fields=.Asset
+                }
+            }
+        }
         for f in v.fields.list {
             name:=len(f.names)>0?ident_name(f.names[0]):""
             inner:=path==""?name:fmt.aprintf("%s.%s",path,name)
-            if field,what,fix=plain_problem(g,file,pkg,f.type,inner,seen,component);what!="" {return}
+            if field,what,fix=plain_problem(g,file,pkg,f.type,inner,seen,fields);what!="" {return}
         }
     case ^ast.Ident:
-        switch v.name {
+        if !world {switch v.name {
         case "string","cstring":      return path,"a string","make it a [N]u8 that base.text_set writes"
         case "rawptr","any","typeid": return path,"a pointer",POINTER
-        }
-        if at,value,found:=type_decl(pkg,v.name);found {return plain_problem(g,at,pkg,value,path,seen,component)}
+        }}
+        if at,value,found:=type_decl(pkg,v.name);found {return plain_problem(g,at,pkg,value,path,seen,mode)}
     case ^ast.Selector_Expr:
         imported,found:=import_path(g,file,ident_name(v.expr))
         if !found {return}
-        if !component && v.field.name=="Entity" && (imported=="mirai:std/base" || imported=="mirai:core") {
+        if mode==.Asset && v.field.name=="Entity" && (imported=="mirai:std/base" || imported=="mirai:core") {
+            return path,"an entity in an asset catalog","keep entity state in a separate flat pool"
+        }
+        if mode==.Profile && v.field.name=="Entity" && (imported=="mirai:std/base" || imported=="mirai:core") {
             return path,"an Entity, which names nothing in another run","keep the Entity_Id of what it names (core.id_of)"
         }
         for other in g.packages {
             if other.path!=imported {continue}
-            if at,value,ok:=type_decl(other,v.field.name);ok {return plain_problem(g,at,other,value,path,seen,component)}
+            if at,value,ok:=type_decl(other,v.field.name);ok {return plain_problem(g,at,other,value,path,seen,mode)}
         }
     }
     return

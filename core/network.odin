@@ -11,7 +11,7 @@ Network_Role :: enum u8 {
     Client,
 }
 
-@(storage,keep)
+@(storage,life="keep")
 Network :: struct {
     role:Network_Role,
 }
@@ -20,7 +20,7 @@ Network :: struct {
 // connection holds now and simulates; on a client, a replica it neither
 // predicts nor holds. What the server simulates the server decides, also
 // where a client predicts it.
-@(component,derived,description="Another end of the network session decides what this entity does.")
+@(component,life="runtime",description="Another end of the network session decides what this entity does.")
 Remote :: struct {}
 
 // Whether someone checks that the World runs the same twice (the sync test of
@@ -42,13 +42,13 @@ Simulation_Hash :: struct {
 // those it had.
 @(storage)
 Net_Messages :: struct {
+    blocks:[dynamic]u128,
     types:[dynamic]Net_Arrived, // by the index of the type in World_Info.messages
 }
 
 // The messages of one type, each a Message(T), one after another.
 Net_Arrived :: struct {
-    blocks:[dynamic]u128,
-    count:int,
+    first,count:int,
 }
 
 // What a function receives to read the messages of type T that arrived for its tick.
@@ -71,8 +71,9 @@ message_layout :: proc "contextless" (size,align:int) -> (sender,stride:int) {
 
 // The messages of the type at index of World_Info.messages, of type T.
 inbox :: proc "contextless" (m:^Net_Messages,index:int,$T:typeid) -> Inbox(T) {
-    if index>=len(m.types) {return {}}
-    return {([^]Message(T))(raw_data(m.types[index].blocks))[:m.types[index].count]}
+    if m==nil || index<0 || index>=len(m.types) || m.types[index].count==0 {return {}}
+    span:=m.types[index]
+    return {([^]Message(T))(&m.blocks[span.first])[:span.count]}
 }
 
 // Whether this end decides what an entity does.

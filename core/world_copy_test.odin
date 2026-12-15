@@ -640,7 +640,7 @@ a_rollback_gives_the_readers_of_each_table_the_rows_it_brought_back :: proc(t:^t
     testing.expect(t,rollbacks>20 && read_whole>0 && rows_back>0 && added_back>0,"the sequence did not cover a rollback by rows, one read whole and one that brings back added rows")
 }
 
-@(private) @(storage,transient) Roll_Reader :: struct {cursor:u64}
+@(private) @(storage,life="transient") Roll_Reader :: struct {cursor:u64}
 
 @(private)
 @(test_world)
@@ -707,4 +707,24 @@ value_free_frees_what_a_dynamic_array_holds_with_the_array_allocator :: proc(t:^
     context=saved
     testing.expect_value(t,frees,0)
     testing.expect_value(t,len(tracking.allocation_map),0)
+}
+
+@(test)
+packed_groups_survive_resize_reuse_and_copy_between_worlds :: proc(t:^testing.T) {
+    src,dst:Pool(i32)
+    defer value_free(&src,type_info_of(Pool(i32)))
+    defer value_free(&dst,type_info_of(Pool(i32)))
+    a,b,c:int
+    testing.expect(t,pool_append(&src,&a,11) && pool_append(&src,&b,22) && pool_append(&src,&c,33))
+    testing.expect(t,pool_resize(&src,&a,4) && pool_append(&src,&b,23))
+    testing.expect(t,slice.equal(src.values[:],[]i32{11,0,0,0,22,23,33}))
+    testing.expect(t,pool_resize(&src,&a,1) && pool_resize(&src,&b,0) && b==0)
+    testing.expect(t,value_copy(&dst,&src,type_info_of(Pool(i32))))
+    testing.expect(t,pool_append(&dst,&b,42) && pool_items(&dst,b)[0]==42)
+    other:=a
+    testing.expect(t,pool_resize(&dst,&other,0) && pool_items(&dst,c)[0]==33)
+    testing.expect(t,slice.equal(src.values[:],[]i32{11,33}) && pool_items(&src,b)==nil)
+    bad:= -1
+    testing.expect(t,!pool_resize(&src,&bad,1) && !pool_resize(&src,&a,max(int)))
+    testing.expect(t,pool_items(&src,a)[0]==11 && pool_items(&src,c)[0]==33)
 }

@@ -740,7 +740,7 @@ Played_Host :: struct {
 }
 
 @(private)
-@(test_world,host="Played_Host",steps="animation_requests_serve animation_serials_restore animation_poses_sync animation_prepare animation_sample animation_fields animation_constraints animation_place animation_morph")
+@(test_world,shared="Played_Host",steps="animation_requests_serve animation_serials_restore animation_poses_sync animation_prepare animation_sample animation_fields animation_constraints animation_place animation_morph")
 Played_World :: struct {
     using world:Test_World,
     transforms:core.Table(core.Transform),parents:core.Table(core.Parent),names:core.Table(core.Name),
@@ -1375,7 +1375,7 @@ a_clip_span_fades_grounding_and_all_ik_solvers_out_and_back :: proc(t:^testing.T
     defer character_assets_free(&cache)
     prepared:=test_modifier_profile(&runtime,&cache,rig,
         {ik={ik},multi_ik={multi},spline_ik={spline},grounding=feet})
-    if !testing.expect(t,prepared!=nil && action_ask(&actions,&actions.states[0],0,-1,false,
+    if !testing.expect(t,prepared.row!=nil && action_ask(&actions,&actions.states[0],0,-1,false,
         0,false,&playback,&events,&problems)) {return}
     for want,i in ([?]f32{1,.5,0,0,0,.5,1}) {
         stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.1,&problems)

@@ -52,7 +52,7 @@ Channel_Clock :: struct {
 
 // Pairing a replayed birth with its first presentation needs the history
 // of both runs, even when rollback restores the channel clocks.
-@(storage,host,by_world,replay_driver)
+@(storage,life="world_host",replay_driver)
 Particle_Channels :: struct {
     channels:map[core.Birth_Channel]^Channel_Ring,
     passes:u64,        // calls of channels_step: what a birth a tick pushed again is kept for

@@ -10,7 +10,7 @@ import "mirai:host"
 import "mirai:std/base"
 
 @(private)
-@(test_world,host="Save_Api_Shared")
+@(test_world,shared="Save_Api_Shared")
 Save_Api_World :: struct {using world:Test_World}
 @(private)
 Save_Api_Shared :: struct {state:save.Save_State}

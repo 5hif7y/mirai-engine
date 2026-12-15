@@ -19,7 +19,7 @@ import erender "mirai:engine/render"
 
 TRACY_PENDING :: 2 * host.PROFILE_RING // zones of a thread waiting for the outermost one around them to end
 
-@(storage,host)
+@(storage,life="host")
 Tracy :: struct {
 	started:  bool, // MIRAI_TRACY was read
 	on:       bool,

@@ -56,7 +56,7 @@ Gate :: struct {
     mirror:bool,
 }
 
-@(storage,host)
+@(storage,life="host")
 Portals_Gpu :: struct {
     pipeline:erender.Pipeline, // of the masks, of this frame
     gates:[PORTAL_CAPACITY]Gate, // of this frame, as the gates of constants

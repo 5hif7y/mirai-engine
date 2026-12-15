@@ -35,7 +35,7 @@ Mind_Entry :: struct {
 // The minds registered, by name, as many as the game declares: each one is
 // added the first time it ticks. Shared: every library that runs minds
 // registers its own.
-@(storage,host,shared)
+@(storage,life="host",shared)
 Minds :: struct {
     entries:[dynamic]Mind_Entry,
 }
@@ -61,14 +61,14 @@ Mind_Frame_Entities :: struct {
     reserved:core.Entity,
 }
 
-@(component,derived,save,shared)
+@(component,life="save",shared)
 Mind_State :: struct {
     state:ai.Mind,
     owner:Mind_Name, // whose actions must exit before a different mind takes over
     main,step:Mind_Frame_Entities,
 }
 
-@(storage,host,by_world,shared)
+@(storage,life="world_host",shared)
 Mind_Explain :: struct {
     target:core.Entity,
     mind:Mind_Name,
@@ -147,7 +147,7 @@ MIND_KEEP :: f32(0.05) // the margin of the running action of an agent over the 
 // changed its mind: its old mind finds another name in its row, or a row of
 // no mind found the name of one, at the first tick after. Shared: every
 // library that runs minds keeps those of its own.
-@(storage,host,by_world,shared)
+@(storage,life="world_host",shared)
 Mind_Rows :: struct {
     names:[dynamic]Mind_Name,
     actions:[dynamic]typeid,    // each was registered with

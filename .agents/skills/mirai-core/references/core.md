@@ -177,14 +177,14 @@ for row in 0..<core.count(fuses) {
 
 | Storage | Class | Role |
 |---|---|---|
-| `Time` | `keep` | Sole simulation clock (`tick`, `seconds`, `dt`, `playing`, `resimulating`); `time_advance`. |
-| `Clock` | `keep` | `paused`, `scale` (<= `CLOCK_SCALE_MAX`) via `Clock_Requests` (`pause`/`resume`/`time_scale`); client accepts only `clock_follow` else problem `core.clock_network`. |
-| `Input` | `keep` | Tick input (`*_down`/`pressed`/`released`, mouse, wheel, `window_size`, `device`); queried via `key_down`/`pressed`, `mouse_*`, `axis` ([platform](../../mirai-platform/references/platform.md#input)). |
-| `View` | `keep` | Active camera (`Perspective`/`Orthographic`/`Custom`, `shift`, `clip_plane`, `layers`, `carried`); `view_ray`, `VIEW_DEFAULT`. |
-| `Frame_Time` | `transient` | Frame state (`accumulator`, `dt`, `alpha`, `phase`, `dilation` by [network client](../../mirai-networking/references/multiplayer.md#the-tick)); never copied/swapped. |
-| `Frame_Input` | `shared,transient` | Current frame `Input` for presentation; does not consume tick deltas/edges. |
-| `World_Id` | `transient` | Unique app world handle (index+gen) for `by_world`/`Shared` lookup (never raw addresses); 0 outside app. |
-| `Jumps` / `Hierarchy` / `Propagation` | `queue` / default / `transient` | Teleport deltas (`jump`), child tree, propagation scratch. |
+| `Time` | `life="keep"` | Sole simulation clock (`tick`, `seconds`, `dt`, `playing`, `resimulating`); `time_advance`. |
+| `Clock` | `life="keep"` | `paused`, `scale` (<= `CLOCK_SCALE_MAX`) via `Clock_Requests` (`pause`/`resume`/`time_scale`); client accepts only `clock_follow` else problem `core.clock_network`. |
+| `Input` | `life="keep"` | Tick input (`*_down`/`pressed`/`released`, mouse, wheel, `window_size`, `device`); queried via `key_down`/`pressed`, `mouse_*`, `axis` ([platform](../../mirai-platform/references/platform.md#input)). |
+| `View` | `life="keep"` | Active camera (`Perspective`/`Orthographic`/`Custom`, `shift`, `clip_plane`, `layers`, `carried`); `view_ray`, `VIEW_DEFAULT`. |
+| `Frame_Time` | `life="transient"` | Frame state (`accumulator`, `dt`, `alpha`, `phase`, `dilation` by [network client](../../mirai-networking/references/multiplayer.md#the-tick)); never copied/swapped. |
+| `Frame_Input` | `shared,life="transient"` | Current frame `Input` for presentation; does not consume tick deltas/edges. |
+| `World_Id` | `life="transient"` | Unique app world handle (index+gen) for `life="world_host"`/`Shared` lookup (never raw addresses); 0 outside app. |
+| `Jumps` / `Hierarchy` / `Propagation` | `queue` / default / `life="transient"` | Teleport deltas (`jump`), child tree, propagation scratch. |
 
 - **`Time.resimulating`:** true during rollback replay. Non-simulation sinks (`audio_requests`,
   `multiplayer.send`) drop output; tick inputs (including UI events,
@@ -198,12 +198,11 @@ for row in 0..<core.count(fuses) {
 
 ## Network
 
-- `core/network.odin`: `Network` (`keep`: `Standalone`/`Server`/`Client`), `Remote` tag (entity
-  decided by another end; cleared on role change), `owned(remotes, e)` (false on client
+- `core/network.odin`: `Network` (`life="keep"`: `Standalone`/`Server`/`Client`), `Remote` tag
+  (entity decided by another end; cleared on role change), `owned(remotes, e)` (false on client
   replicas; `save` refuses clients), `Sync_Check`/`Simulation_Hash` (non-table sim hash for sync
-  tests). Only
-  [multiplayer](../../mirai-networking/references/multiplayer.md#authority-and-players) writes
-  `Network` and `Remote`.
+  tests). Only [multiplayer](../../mirai-networking/references/multiplayer.md#authority-and-players)
+  writes `Network` and `Remote`.
 - `core/motion.odin`: `Motion` (velocities, CoM, step group; written by physics), `Vertical`
   (planet-up frame, `vertical_of`), `Pose_Target` (`placed` teleports, `follow` pushes each
   tick; unowned ones handled by `pose_targets_place` in `fixed`).
@@ -300,13 +299,13 @@ bumping revisions):
   `world_migration_make` (`Move`/`Convert`/`New`, `table_map`), `place_migrate`,
   `table_values_convert`. `world_info_index` builds type indices and `World_Schema`.
 - Lifecycle: `world_init`, `world_destroy`, `world_copy` (fallible), `world_swap` (zero-alloc,
-  keeps `transient`), `world_clear` (resets plain storages,
+  keeps `life="transient"`), `world_clear` (resets plain and transient storages,
   [lifetimes](generator.md#storage-hooks)).
 - `world_copy_changed`: copies changed tables and written storages (via `<snake>_copy_kept` if
   present). Storage revisions (`core.Stamp(S)`) bump on `^S`, `world_storage*`, `Hierarchy` settle,
   copy/swap/clear. `MIRAI_CHECK_WRITES` fails on unbumped storage mutation (e.g. writing via
   `Ref`).
-- `by_world` values use `world_attach`/`world_detach` and `host.app_world_storage`.
+- `life="world_host"` values use `world_attach`/`world_detach` and `host.app_world_storage`.
 - `world_state_hash(data,info)` compares settled ticks of one world layout. It includes entity
   generations, free order, enabled and disabled rows, added parity and copied storage contents.
   Copy-local stamps and cursors, host data, addresses and `mirai:"transient"` fields stay out.
@@ -317,7 +316,7 @@ bumping revisions):
 `world_union(dst, src, parent, &entities)` (`world_union.odin`) merges settled `src` into `dst`
 under `parent`, remapping `Entity` fields via `World_Schema` (`NONE` if outside `src`). All-or-
 nothing reservation (no alloc when room exists); `single` rows arrive disabled. `roots` joins
-selected subtrees (used for `Keep`). `world_run_copy(dst, src)` copies `keep` storages and
+selected subtrees (used for `Keep`). `world_run_copy(dst, src)` copies `life="keep"` storages and
 settings with `Entity` fields cleared to `NONE`.
 
 ## Named ids
@@ -362,7 +361,7 @@ if row, ok := core.record(weapons, slot.weapon, problems, e); ok {
 
 ## Problems
 
-`core.Problems` (`@(storage,host,by_world,shared)`) records per-world runtime failures for
+`core.Problems` (`@(storage,life="world_host",shared)`) records per-world runtime failures for
 `engine.diagnostics` ([API](../../mirai-agent-api/references/methods.md#server-and-execution)):
 
 - `core.report(problems, e, "library.cause", fmt, args...)` (`core.NONE` = world-level, asset
@@ -380,9 +379,9 @@ if row, ok := core.record(weapons, slot.weapon, problems, e); ok {
 ## Test worlds
 
 Declare `@(test_world)` in `*_test.odin` (`using world: Test_World`, plus `core.Table(T)`, fixed
-arrays of tables `<T>_<index>`, or storages; optional `host="S"`, `editor="E"` with
-`core.By_World(T)` for `by_world`; field tags `mirai:"game"`, `mirai:"name=..."`). Top-level,
-non-private types only.
+arrays of tables `<T>_<index>`, or storages; optional `shared="S"`, `editor="E"` with
+`core.By_World(T)` for `life="world_host"`; field tags `mirai:"game"`, `mirai:"name=..."`).
+Top-level, non-private types only.
 
 - Generator writes `worlds_gen_test.odin` ([outputs](generator.md#outputs)) with package-local
   `test_world_init`/`destroy`/`settle`/`ref`/`copy` and `test_info`/`destroy`/`index` (auto-run

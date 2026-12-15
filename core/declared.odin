@@ -6,7 +6,7 @@ import "core:fmt"
 // storage: the generator reads it with declared_read, for the world of a game
 // and for those of its tests.
 Declared :: struct {
-    shared,host,by_world:bool,
+    shared,by_world:bool,
     single:bool, // a component the world uses one of at a time: its table keeps one row on
     far:bool,    // a component that draws a far form of its own: its entity stays when its section unloads
     derived:bool, // runtime only, excluded from documents, duplication and undo
@@ -16,7 +16,7 @@ Declared :: struct {
     queue:bool,        // a storage of requests that many push and one library takes
     keep:bool,         // a storage of the World that survives clearing it: the state of the run, not of its entities
     persist:bool,      // a keep storage that the save library writes to the profile of the player and reads back
-    transient:bool,    // per World, untouched by copy, swap and clear
+    transient:bool,    // per World, reset on clear, untouched by copy or swap
     setting:Setting_Kind,
     lock_names:string, // the components whose rows a row of this one owns, as written: separated by spaces
     description:string,
@@ -68,22 +68,14 @@ default_names :: proc(name:string,buffer:[]u8) -> (constant,maker,for_device:str
 
 // options: each attribute of the declaration by its name, with its value or
 // "". editor: its package is of the editor. invalid: the option whose value
-// is not one it takes, "replicated" or "setting"; "" when all are.
+// is not one it takes, "replicated" or "life"; "" when all are.
 declared_read :: proc(d:^Declared,options:map[string]string,editor:bool) -> (invalid:string) {
     d^={}
     _,d.shared=options["shared"]
-    _,d.host=options["host"]
-    _,d.by_world=options["by_world"]
     _,d.single=options["single"]
     _,d.far=options["far"]
-    _,d.derived=options["derived"]
-    _,d.save=options["save"]
     d.was=options["was"] or_else ""
     _,d.queue=options["queue"]
-    _,d.persist=options["persist"]
-    _,d.keep=options["keep"]
-    d.keep||=d.persist
-    _,d.transient=options["transient"]
     if replicated,has:=options["replicated"];has {
         switch replicated {
         case "":       d.replication=.All
@@ -93,15 +85,30 @@ declared_read :: proc(d:^Declared,options:map[string]string,editor:bool) -> (inv
         case:          invalid="replicated"
         }
     }
-    if kind,has:=options["setting"];has {
-        switch kind {
-        case "":        d.setting=.Project
-        case "machine": d.setting=.Machine
-        case:           if invalid=="" {invalid="setting"}
+    d.place=editor?.Editor:.World
+    if life,has:=options["life"];has {
+        if "component" in options {
+            switch life {
+            case "runtime": d.derived=true
+            case "save":    d.derived,d.save=true,true
+            case:            return "life"
+            }
+            if editor && d.save {return "life"}
+        } else {
+            if editor {return "life"}
+            switch life {
+            case "transient":  d.transient=true
+            case "keep":       d.keep=true
+            case "persist":    d.keep,d.persist=true,true
+            case "host":       d.place=.Shared
+            case "world_host": d.place,d.by_world=.Shared,true
+            case "setting":    d.setting=.Project
+            case "machine":    d.setting=.Machine
+            case:              return "life"
+            }
         }
     }
     d.lock_names=options["locks"] or_else ""
     d.description=options["description"] or_else ""
-    d.place=editor?.Editor:(d.host?.Shared:.World)
     return
 }

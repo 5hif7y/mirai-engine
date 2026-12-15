@@ -58,7 +58,7 @@ VEHICLE_DEFAULT :: Vehicle{smoothing=0.15,facing=.Steer,turn_speed=0.8,upright=2
 TURN_RESPONSE :: f32(0.25) // s the yaw rate takes to reach what is asked
 
 // The controls of a vehicle as they close on what its Move_Input asks.
-@(component,derived,description="The controls of a vehicle as they close on what its input asks.")
+@(component,life="runtime",description="The controls of a vehicle as they close on what its input asks.")
 Vehicle_Controls :: struct {
     throttle,steer,rise:f32 `mirai:"transient,readonly"`, // each -1 to 1
 }

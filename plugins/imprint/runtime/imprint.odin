@@ -193,7 +193,7 @@ Displaced :: struct {
 
 // What each world draws displaced: a world keeps its own copies, which go
 // with it (imprint_release).
-@(storage,host,by_world)
+@(storage,life="world_host")
 Imprint_Gpu :: struct {
     world:u64,       // as the renderer names it: its passes write only the copies of that world
     displaced:[GROUND_CAPACITY]Displaced,

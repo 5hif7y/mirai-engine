@@ -15,10 +15,10 @@ import mm "mirai:std/math"
 @(test)
 root_motion_is_carried_into_the_rig_by_the_bones_above_the_root :: proc(t:^testing.T) {
     state:Playing;defer playing_free(&state)
-    append(&state.targets,base.name_hash("Armature"),base.name_hash("Armature/Hips"))
-    append(&state.parents,-1,0)
+    test_binding_add(&state.targets,base.name_hash("Armature"),base.name_hash("Armature/Hips"))
+    test_binding_add(&state.parents,-1,0)
     armature:=mm.Transform{{0,0,0},mm.quat_axis_angle({1,0,0},mm.PI*.5),{.01,.01,.01}}
-    append(&state.rest,armature,mm.TRANSFORM_IDENTITY)
+    test_binding_add(&state.rest,armature,mm.TRANSFORM_IDENTITY)
     turn:=mm.quat_axis_angle({0,0,1},.4)
     moved,turned:=root_motion_to_rig(&state,base.name_hash("Armature/Hips"),{0,-150,0},turn)
     testing.expectf(t,linalg.length(moved-mm.Vec3{0,0,-1.5})<1e-4,"150 cm along the armature's -Y are 1.5 m along -Z, the front: %v",moved)
@@ -33,10 +33,10 @@ root_motion_is_carried_into_the_rig_by_the_bones_above_the_root :: proc(t:^testi
 @(test)
 root_motion_leaves_out_the_transform_the_entity_was_bound_with :: proc(t:^testing.T) {
     state:Playing;defer playing_free(&state)
-    append(&state.targets,0,base.name_hash("Armature"),base.name_hash("Armature/root"))
-    append(&state.parents,-1,0,1)
+    test_binding_add(&state.targets,0,base.name_hash("Armature"),base.name_hash("Armature/root"))
+    test_binding_add(&state.parents,-1,0,1)
     spawned:=mm.Transform{{3,0,5},mm.quat_axis_angle({0,1,0},mm.PI),{1,1,1}}
-    append(&state.rest,spawned,mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY)
+    test_binding_add(&state.rest,spawned,mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY)
     turn:=mm.quat_axis_angle({0,1,0},.3)
     moved,turned:=root_motion_to_rig(&state,base.name_hash("Armature/root"),{0,0,-0.1},turn)
     testing.expectf(t,linalg.length(moved-mm.Vec3{0,0,-0.1})<1e-6,"forward in the clip is forward of the entity: %v",moved)

@@ -26,7 +26,7 @@ Bent :: struct {
 
 // What each world draws bent: a world keeps its own copies, which go with it
 // (shapes_bend_release).
-@(storage,host,by_world)
+@(storage,life="world_host")
 Bend_Gpu :: struct {
     world:u64, // as the renderer names it: its passes write only the copies of that world
     bent:[BEND_CAPACITY]Bent,

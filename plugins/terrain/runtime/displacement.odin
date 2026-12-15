@@ -89,7 +89,7 @@ Gpu_Displace :: struct {
 }
 #assert(size_of(Gpu_Displace)==656)
 
-@(storage,host)
+@(storage,life="host")
 Terrain_Displacement :: struct {
     displaced:[DISPLACED_CAPACITY]Displaced,
     candidates:[2*DISPLACED_CAPACITY]Displace_Candidate,

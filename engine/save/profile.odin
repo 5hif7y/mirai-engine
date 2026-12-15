@@ -11,7 +11,7 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-// The profile of the player: the @(storage,persist) of every library, beside
+// The profile of the player: the @(storage,life="persist") of every library, beside
 // the folder of the slots and apart from them. It belongs to whoever plays on
 // this machine, not to a save game: the world reads it the first time it runs
 // and writes it by itself when it changes. A storage stored with another
@@ -29,7 +29,7 @@ PROFILE :: "profile.save"
 @(private) PROFILE_ID :: base.Asset_Id{0x656c69666f727069,1}
 
 // Whether this world read the profile.
-@(storage,keep)
+@(storage,life="keep")
 Profile_State :: struct {read:bool}
 
 // The files of the player that the library keeps by itself.

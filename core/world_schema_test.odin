@@ -6,7 +6,7 @@ import "mirai:std/base"
 import "mirai:std/serial"
 
 @(private)
-@(test_world,host="Indexed_Shared",editor="Indexed_Editor")
+@(test_world,shared="Indexed_Shared",editor="Indexed_Editor")
 Indexed_World :: struct {
     using world:Test_World,
     parents:Table(Parent),
@@ -24,7 +24,7 @@ Indexed_Editor :: struct {only:Table(Editor_Only)}
 
 @(private) Editor_Only :: struct {}
 
-@(private) @(storage,persist)
+@(private) @(storage,life="persist")
 Progress :: struct {level:f32}
 
 @(test)

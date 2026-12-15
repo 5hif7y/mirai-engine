@@ -7,7 +7,7 @@ import "mirai:core"
 import input "mirai:engine/input"
 
 @(private)
-@(test_world,host="Interaction_Host")
+@(test_world,shared="Interaction_Host")
 Interaction_World :: struct {
     using world:Test_World,
     targets:core.Table(Interactable),

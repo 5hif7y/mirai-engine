@@ -99,7 +99,7 @@ collider_round_fits :: proc "contextless" (collider:Collider,scale:[3]f32) -> bo
 // (collider_tree_give), or one built in that tick.
 // Plain shared data: no world holds it, so a rollback or a copy reads the
 // same; a tick that resimulates waits for the job instead of waiting a tick.
-@(storage,host,shared,replay_driver="cache")
+@(storage,life="host",shared,replay_driver="cache")
 Collider_Meshes :: struct {
     entries:map[Collider_Mesh_Key]^Collider_Mesh,
     files:map[Mesh_File_Key]^Mesh_File,

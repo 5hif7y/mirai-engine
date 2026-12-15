@@ -81,7 +81,7 @@ unknown fields error).
 
 ## Project settings
 
-`@(storage,setting)` stores project settings; `@(storage,setting="machine")` stores machine
+`@(storage,life="setting")` stores project settings; `@(storage,life="machine")` stores machine
 preferences. Layered bottom to top (`SETTINGS_FROM_TOP`: `.Player`, `.Project`, `.Engine`):
 
 1. Code defaults (`NAME_DEFAULT` or GPU `name_for_device` -> `Setting.base`).
@@ -111,7 +111,7 @@ preferences. Layered bottom to top (`SETTINGS_FROM_TOP`: `.Player`, `.Project`, 
   `settings.set`.
 - **Built-in settings:** `Graphics_Settings` (machine), `Display_Settings` (machine),
   `Audio_Output` (machine), `Input_Settings` (machine, keyed), `Particle_Settings`,
-  `Physics_Settings`, `Net_Settings` (`Shared`), `Spawn_Settings`.
+  `Physics_Settings`, `Net_Settings`, `Spawn_Settings`.
 
 ```odin
 import "mirai:project"

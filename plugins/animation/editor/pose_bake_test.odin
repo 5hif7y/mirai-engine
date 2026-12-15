@@ -15,7 +15,7 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 import anim "plugins:animation/runtime"
 
-@(test_world,host="Pose_Bake_Test_Shared")
+@(test_world,shared="Pose_Bake_Test_Shared")
 Pose_Bake_Test_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),transforms:core.Table(core.Transform),parents:core.Table(core.Parent),worlds:core.Table(core.World_Transform),disabled:core.Table(core.Disabled),

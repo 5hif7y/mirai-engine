@@ -86,7 +86,7 @@ attachments_draw :: proc(
     cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
 ) {
     rig:=modifier_rig(modifiers,pose.entity)
-    if !pose.pose_ready || rig==nil || len(rig.attachments)==0 {return}
+    if !pose.pose_ready || rig.row==nil || len(rig.attachments)==0 {return}
     world,placed:=core.get(worlds,pose.entity)
     if !placed {return}
     bones:=draw_bones_room(&poses.draw_bones,pose.pose_count)

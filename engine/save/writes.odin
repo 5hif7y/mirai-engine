@@ -50,7 +50,7 @@ Write :: struct {
 
 // What the save library keeps of each world and does not copy with it: the
 // slots it writes, the texture of their thumbnails and what the autosaves follow.
-@(storage,host,by_world)
+@(storage,life="world_host")
 Save_Work :: struct {
     writes:[dynamic]^Write,
     frame:u64,     // frames this world served

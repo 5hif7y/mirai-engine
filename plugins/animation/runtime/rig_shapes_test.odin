@@ -272,6 +272,7 @@ named_modifier_goals_follow_their_operation_through_a_reordered_profile :: proc(
     if !testing.expect(t,found) {return}
     record.time+=1;assets.revision+=1
     if !testing.expect(t,prepare(&w,&profiles,&skeletons,&app)) {return}
+    prepared=modifier_rig(core.ref(&w.modifiers),rig)
     testing.expect(t,modifier_override(prepared,.Multi_IK,0,1)!=nil && test_modifier_weight(&w.modifiers,rig,.Look,"head")==.25)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     modifier_take(&w.modifiers,core.ref(&profiles),&w.requests,&problems,0)

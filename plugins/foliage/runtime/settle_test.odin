@@ -50,7 +50,7 @@ settle_destroy :: proc(s:^Settle_Fixture) {
 
 @(private="file")
 settle_publish :: proc(s:^Settle_Fixture) -> bool {
-    return owner_publish(&s.resident,&s.owner,s.f,&s.entry,&s.gen,mm.TRANSFORM_IDENTITY,nil,nil,{index=1},&s.app,s.problems)
+    return owner_publish(&s.resident,&s.owner,s.f,&s.entry,&s.gen,mm.TRANSFORM_IDENTITY,{},nil,{index=1},&s.app,s.problems)
 }
 
 @(private="file")

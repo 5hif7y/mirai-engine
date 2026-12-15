@@ -87,7 +87,7 @@ Micro_Gen :: struct {
     c:[4]f32, // metres across the cell
 }
 
-@(storage,host,by_world)
+@(storage,life="world_host")
 Foliage_Micro :: struct {
     app:^host.App,
     world:core.World_Id,
@@ -345,7 +345,7 @@ micro_inputs :: proc(data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Ground,generated:^pcg.P
         gen:=pcg.generated_graph(generated,e)
         owner:=pcg.ground_owner(grounds,e)
         world,placed:=core.get(worlds,e)
-        if gen==nil || owner==nil || !placed {continue}
+        if gen==nil || owner.row==nil || !placed {continue}
         frame:=pcg.graph_frame(graph,world.transform)
         Fixed :: struct {e:core.Entity,f:Foliage,key:u64,revision,ground,cells,loads:u32,epoch:u64,frame:mm.Transform}
         fixed:=Fixed{e,f,gen.key,gen.revision,owner.revision,owner.cells_revision,entry.loads,entry.epoch,frame}
@@ -377,7 +377,7 @@ micro_refresh :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Groun
         gen:=pcg.generated_graph(generated,e)
         owner:=pcg.ground_owner(grounds,e)
         world,placed:=core.get(worlds,e)
-        if gen==nil || owner==nil || !placed {continue}
+        if gen==nil || owner.row==nil || !placed {continue}
         s:=&entry.source
         pose:=pcg.graph_frame(graph,world.transform)
         frame:=mm.transform_matrix(pose)
@@ -411,7 +411,7 @@ micro_refresh :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Groun
             index:=u32(len(m.looks)-1)
             near:=scene.sources_near(sources,frame,look.reach)
             if near.count==0 {continue}
-            for want in owner.cells {
+            for want in pcg.ground_wanted(owner) {
                 low,high:=cell_box(cell_size,want.coord)
                 n:=scene.box_near(&near,low,high)
                 if !scene.resident(n,micro_want_find(m.held[:],{entity=e,layer=l.id,coord=want.coord})>=0) {continue}
@@ -566,7 +566,7 @@ micro_jobs :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Ground,g
         entry:=pcg.data_find(data,graph.source)
         owner:=pcg.ground_owner(grounds,t.entity)
         cell:=pcg.generated_cell(pcg.generated_graph(generated,t.entity),t.coord)
-        if entry==nil || owner==nil || cell==nil {continue}
+        if entry==nil || owner.row==nil || cell==nil {continue}
         s:=&entry.source
         if look.index>=len(s.layers) || s.layers[look.index].id!=t.layer {continue}
         ground,_:=pcg.ground_cell(owner,t.coord)

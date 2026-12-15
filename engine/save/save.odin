@@ -107,15 +107,15 @@ Result :: struct {
 }
 
 // Requests: the games push, this library takes them.
-@(storage,queue,keep)
+@(storage,queue,life="keep")
 Save_Requests :: struct {queue:core.Queue(Request)}
 
 // A result for each request served and each autosave, emitted when it is finished.
-@(storage,keep)
+@(storage,life="keep")
 Save_Results :: struct {using queue:core.Events(Result)}
 
 // Where the slots are kept: the folder set, or <user data>/Mirai/<project>/saves.
-@(storage,host)
+@(storage,life="host")
 Save_State :: struct {
     folder:string,
     resolved:bool,

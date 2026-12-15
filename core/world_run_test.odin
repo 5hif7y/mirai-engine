@@ -51,7 +51,7 @@ world_run_calls_the_functions_of_the_libraries_asked_in_the_order_of_the_loop ::
 }
 
 @(private="file") Run_Seen :: struct {camera:Entity,seen:[dynamic]Entity,pairs:[2]struct {at:Entity,weight:f32},count:i32}
-@(private) @(storage,keep) Run_Kept :: distinct Run_Seen
+@(private) @(storage,life="keep") Run_Kept :: distinct Run_Seen
 @(private) @(storage) Run_Derived :: distinct Run_Seen
 
 @(private)

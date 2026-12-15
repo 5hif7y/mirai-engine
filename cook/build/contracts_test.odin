@@ -102,7 +102,7 @@ import "mirai:core"
 
 // Clearing a World resets the storages derived from its entities: with the
 // reset of their package, or freed and back to their default. Settings, what
-// is not copied and what says keep or persist stay. The World_Info says of
+// says keep or persist and the identity stay. The World_Info says of
 // each storage which it is, for core.world_clear.
 @(test)
 clearing_a_world_resets_its_derived_storages :: proc(t:^testing.T) {
@@ -118,10 +118,10 @@ PACED_DEFAULT :: Paced{speed=3}
 @(storage) Simulation :: struct {epoch:u32}
 simulation_reset :: proc(s:^Simulation) {}
 @(storage,queue) Requests :: struct {count:i32}
-@(storage,keep) Clock :: struct {tick:u64}
-@(storage,persist) Progress :: struct {level:i32}
-@(storage,setting) Settings :: struct {value:i32}
-@(storage,transient) World_Id :: struct {index,generation:u32}
+@(storage,life="keep") Clock :: struct {tick:u64}
+@(storage,life="persist") Progress :: struct {level:i32}
+@(storage,life="setting") Settings :: struct {value:i32}
+@(storage,life="transient") World_Id :: struct {index,generation:u32}
 `
     p,ok:=contracts_project(t,folder,core_source,"package game\n")
     if !ok {return}
@@ -146,37 +146,42 @@ simulation_reset :: proc(s:^Simulation) {}
     testing.expect_value(t,line(text,"world_id"),`.World,.None,nil,false,nil,false,false,"",false,true,{},false}`)
     // keep and reset are of storages of the World that do not survive already.
     wrong:=`package core
-@(storage,host,keep) Shared_State :: struct {}
-@(component,keep) Row :: struct {}
-@(storage,setting,keep) Kept_Setting :: struct {}
-@(storage,keep) Both :: struct {}
+@(storage,life="host",life="keep") Shared_State :: struct {}
+@(component,life="keep") Row :: struct {}
+@(storage,life="setting",life="keep") Kept_Setting :: struct {}
+@(storage,life="keep") Both :: struct {}
 both_reset :: proc(b:^Both) {}
-@(storage,keep,persist) Repeated :: struct {}
-@(storage,keep,transient) Local_Run :: struct {}
-@(storage,transient,persist) Local_Profile :: struct {}
-@(storage,host,transient) Local_Host :: struct {}
-@(storage,setting,transient) Local_Setting :: struct {}
-@(storage,derived) Cache :: struct {}
-@(component,host) Shared_Row :: struct {}
-@(component,transient) Local_Row :: struct {}
-@(storage,persist) Progress :: struct {}
+@(storage,life="keep",life="persist") Repeated :: struct {}
+@(component,life="runtime") @(life="runtime") Duplicate :: struct {}
+@(component,life) Bare :: struct {}
+@(storage,life=keep) Unquoted :: struct {}
+@(storage,life="unknown") Unknown :: struct {}
+@(storage,life="keep",life="transient") Local_Run :: struct {}
+@(storage,life="transient",life="persist") Local_Profile :: struct {}
+@(storage,life="host",life="transient") Local_Host :: struct {}
+@(storage,life="setting",life="transient") Local_Setting :: struct {}
+@(storage,life="runtime") Cache :: struct {}
+@(component,life="host") Shared_Row :: struct {}
+@(component,life="transient") Local_Row :: struct {}
+@(storage,life="persist") Progress :: struct {}
 progress_reset :: proc(p:^Progress) {}
-@(storage,transient) Scratch :: struct {}
+@(storage,life="transient") Scratch :: struct {}
 scratch_copy :: proc(a,b:^Scratch) -> bool {return true}
-@(storage,host) Session :: struct {}
+@(storage,life="host") Session :: struct {}
 session_swap :: proc(a,b:^Session) {}
 @(storage,queue) Requests :: struct {}
 requests_save_prepare :: proc(r:^Requests,w:World_Ref) -> bool {return true}
-@(storage,persist,queue) Asked :: struct {}
-@(component,persist) Saved_Row :: struct {}
+@(storage,life="persist",queue) Asked :: struct {}
+@(component,life="persist") Saved_Row :: struct {}
 `
     testing.expect(t,os.write_entire_file(project.path(p.engine_root,"core","data.odin",allocator=context.temp_allocator),wrong)==nil)
     output=world_generate(&p,context.temp_allocator)
     expected:=[?]string{
-        "Shared_State says keep","Row says keep","Kept_Setting says keep","both_reset cannot reset Both",
-        "Asked says persist","Saved_Row says persist","Repeated says persist","Local_Run says transient",
-        "Local_Profile says transient","Local_Host says transient","Local_Setting says transient",
-        "Cache says derived","Shared_Row says host","Local_Row says transient",
+        "Bare has life=","Unquoted has life=","Unknown has life=","Duplicate has life=",
+        "Shared_State has life=","Row has life=","Kept_Setting has life=","both_reset cannot reset Both",
+        "Asked says persist","Saved_Row has life=","Repeated has life=","Local_Run has life=",
+        "Local_Profile has life=","Local_Host has life=","Local_Setting has life=",
+        "Cache has life=","Shared_Row has life=","Local_Row has life=",
         "progress_reset cannot reset Progress","scratch_copy needs a copied World storage",
         "session_swap needs a copied World storage","requests_save_prepare needs a state storage",
     }
@@ -196,14 +201,14 @@ the_progress_of_the_player_holds_plain_data :: proc(t:^testing.T) {
 import "mirai:std/base"
 Entity :: base.Entity
 Unlock :: struct {name:string}
-@(storage,persist) Plain :: struct {level:i32,best:[4]f32,name:[32]u8,id:base.Entity_Id}
+@(storage,life="persist") Plain :: struct {level:i32,best:[4]f32,name:[32]u8,id:base.Entity_Id}
 `
     game_source:=`package game
 import "mirai:core"
 Slot :: struct {at:core.Entity}
-@(storage,persist) Progress :: struct {levels:[dynamic]i32}
-@(storage,persist) Records :: struct {slots:[4]Slot}
-@(storage,persist) Unlocks :: struct {first:core.Unlock}
+@(storage,life="persist") Progress :: struct {levels:[dynamic]i32}
+@(storage,life="persist") Records :: struct {slots:[4]Slot}
+@(storage,life="persist") Unlocks :: struct {first:core.Unlock}
 `
     p,ok:=contracts_project(t,folder,core_source,game_source)
     if !ok {return}
@@ -312,4 +317,45 @@ import "mirai:engine/render"
     output:=world_generate(&p,context.temp_allocator)
     testing.expectf(t,len(output.errors)==0,"%v",output.errors)
     testing.expect(t,strings.contains(output.game_world,"debug_draw_tick"),"render takes what a tick asks for")
+}
+
+// A storage owns the buffers. Rows keep offsets into them, including rows
+// reached through type aliases, imported types and generic pools.
+@(test)
+world_storage_rejects_dynamic_rows_maps_and_procedures :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"storage")
+    if folder=="" {return}
+    p,ok:=contracts_project(t,folder,`package core
+Pool :: struct($T:typeid) {values:[dynamic]T}
+Nested :: struct {bad:[dynamic]f32}
+`,`package game
+import "mirai:core"
+import "mirai:std/base"
+Flat :: struct {first,count:int}
+Nested :: core.Nested
+Callback :: proc()
+@(storage) Positions :: struct {rows:[dynamic]Flat,points:[dynamic]f32}
+@(storage) Rigs :: struct {scratch:Nested,rows:[dynamic]Nested}
+@(storage,life="keep") Groups :: struct {rows:core.Pool(Nested)}
+@(storage) Pairs :: struct {rows:[2]struct {map_:map[int]int}}
+@(storage,life="transient") Work :: struct {run:Callback}
+@(storage) Queues :: struct {rows:[dynamic][dynamic]int}
+@(storage,life="host") Resources :: struct {rows:[dynamic]Nested,run:Callback}
+@(storage) Catalog :: struct {assets:[dynamic]struct {id:base.Asset_Id,pages:[dynamic]int}}
+catalog_copy :: proc(dst,src:^Catalog) -> bool {return true}
+catalog_free :: proc(c:^Catalog) {}
+@(storage) Handles :: struct {rows:[dynamic]struct {id:base.Asset_Id,owner:core.Entity,points:[dynamic]int}}
+handles_copy :: proc(dst,src:^Handles) -> bool {return true}
+handles_free :: proc(c:^Handles) {}
+@(storage) Callbacks :: struct {assets:[dynamic]struct {id:base.Asset_Id,callback:Callback}}
+callbacks_copy :: proc(dst,src:^Callbacks) -> bool {return true}
+callbacks_free :: proc(c:^Callbacks) {}
+`)
+    if !ok {return}
+    output:=world_generate(&p,context.temp_allocator)
+    expected:=[]string{"Rigs.rows.bad is a dynamic array","Groups.rows.bad is a dynamic array",
+        "Pairs.rows.map_ is a map","Work.run is a procedure pointer","Queues.rows is a dynamic array",
+        "Handles.rows.points is a dynamic array","Callbacks.assets.callback is a procedure pointer"}
+    for want in expected {testing.expectf(t,errors_have(output.errors,want),"missing %q in %v",want,output.errors)}
+    testing.expect_value(t,len(output.errors),len(expected))
 }

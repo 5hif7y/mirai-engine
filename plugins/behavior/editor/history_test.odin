@@ -22,7 +22,7 @@ import phys "plugins:physics/runtime"
 @(private="file") HISTORY_RUN_FROM :: 10
 
 @(private)
-@(test_world,host="History_Test_Shared",editor="History_Test_Editor")
+@(test_world,shared="History_Test_Shared",editor="History_Test_Editor")
 History_Test_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),transforms:core.Table(core.Transform),parents:core.Table(core.Parent),worlds:core.Table(core.World_Transform),

@@ -67,7 +67,7 @@ Fed :: struct {
     seen:u64,
 }
 
-@(storage,host)
+@(storage,life="host")
 Monitors :: struct {
     fed:[FEED_CAPACITY]Fed,
     frame:u64,

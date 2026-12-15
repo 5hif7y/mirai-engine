@@ -25,7 +25,7 @@ Mantle :: struct {
 
 MANTLE_DEFAULT :: Mantle{reach=1,min_height=0.5,max_height=2.5,ground_height=1.2,facing=45*mm.RAD_PER_DEG,time=0.6,delay=0.25}
 
-@(component,derived,save,replicated,description="The climb of a character that mantles.")
+@(component,life="save",replicated,description="The climb of a character that mantles.")
 Mantle_State :: struct {
     from,to:[3]f32 `mirai:"readonly,unit=m"`, // where its feet start and end the climb, in the world: what warps a clip of it
     time:f32 `mirai:"readonly,hidden,unit=s"`,       // of the climb

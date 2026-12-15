@@ -182,7 +182,7 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
             }
         }
     }
-    if rig==nil {return}
+    if rig.row==nil {return}
     // What its bone dynamics and feet kept is of a pose it did not show since: after ticks it was not
     // posed, or once they come back on, they start over from this pose rather than jump to it.
     if !state.lod.plain && (state.bare || state.skipped>0) {lod_restart(rig)}
@@ -293,7 +293,7 @@ attachments_place :: proc(state:^Playing,inputs:Constraint_Inputs,runtime:^Modif
     transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),parent_world:mm.Transform,dt:f32,
     actions:^Action_Runtime=nil) {
     rig:=modifier_rig(core.ref(runtime),state.entity)
-    if rig==nil || len(state.world)!=state.pose_count {return}
+    if rig.row==nil || len(state.world)!=state.pose_count {return}
     problems:=inputs.problems
     skeleton:=playing_skeleton(state)
     for &attachment in rig.attachments {

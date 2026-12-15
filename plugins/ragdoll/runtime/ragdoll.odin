@@ -34,7 +34,7 @@ Ragdoll_Bone :: struct {
 }
 RAGDOLL_BONE_DEFAULT :: Ragdoll_Bone{offset=mm.TRANSFORM_IDENTITY,torque_scale=1,weight=1}
 
-@(component,derived)
+@(component,life="runtime")
 Ragdoll_State :: struct {
     binding:anim.Bone_Handle `mirai:"transient,readonly"`,
     reference:u64 `mirai:"transient"`,
@@ -52,7 +52,7 @@ Ragdoll_Runtime :: struct {
     targets:[dynamic]anim.Bone_World_Target,   // the bones the bodies of a rig set
     read:[dynamic]core.Entity,                 // the rigs this plugin gave Pose_Read
 }
-@(storage,setting)
+@(storage,life="setting")
 Ragdoll_Settings :: struct {max_bones:int `mirai:"advanced"`}
 RAGDOLL_SETTINGS_DEFAULT :: Ragdoll_Settings{max_bones=512}
 

@@ -52,8 +52,8 @@ game_pickups :: proc(pickups:^core.Table(Pickup,.Read),items:core.Records(Item),
 }
 ```
 
-- A type of the code a `type` column holds is plain data like a `persist` storage: no `Entity`,
-  strings, pointers or dynamic arrays.
+- A type of the code a `type` column holds is plain data like a `life="persist"` storage: no
+  `Entity`, strings, pointers or dynamic arrays.
 - `core.record` reports `records.missing` on the entity when the table or row is gone; the zero
   reference names no row and reports nothing. `core.record_get` looks without reporting.
 - Walk every row: `core.records_count(items)` and `core.records_at(items, i)` (value and ref).

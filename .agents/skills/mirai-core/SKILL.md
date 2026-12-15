@@ -128,10 +128,11 @@ A game is a struct in memory and a list of functions that transform it
   forward and the engine resolves the side it shows; a game never adds a half turn. A portal (a
   mirror too) shows its face toward +Z.
 - The generator does not detect mutable package variables: check for them when reading.
-- **Keep runtime rows separate from authored data.** Mark computed rows `@(component,derived)`.
-  For runtime progress that survives a saved game use `@(component,derived,save)`. Both stay
-  out of documents, Add Component, Duplicate and undo. Saved games remap entity references.
-  Component fields must hold plain data even inside other structs and fixed arrays.
+- **Keep runtime rows separate from authored data.** Mark computed rows
+  `@(component,life="runtime")`. For runtime progress that survives a saved game use
+  `@(component,life="save")`. Both stay out of documents, Add Component, Duplicate and undo. Saved
+  games remap entity references. Component fields must hold plain data even inside other structs and
+  fixed arrays.
 - **One table per component, not archetypes.** The world stores a dense table per component, without
   a query engine, and `core.changes` makes each reader process only what changed.
 - **The loop order is named stages, not numbers.** A function says in which part of the tick it runs
@@ -216,9 +217,9 @@ A game is a struct in memory and a list of functions that transform it
   from `core.Time`, and what a row starts with is set when `core.added(t, row)` says it is new: no
   field says that a row was set up ([new rows](references/core.md#tables)).
 - **What belongs to the frame is not simulation and is not copied.** `core.Frame_Time` and
-  `core.Frame_Input` are `transient`: a Play, a correction and opening a document do not overwrite
-  them, and nobody saves them or restores them by hand. A function reads `Time` to simulate and
-  `Frame_Time` to present.
+  `core.Frame_Input` use `life="transient"`. Play, a correction and opening a document do not
+  overwrite them, and nobody saves them or restores them by hand. A function reads `Time` to
+  simulate and `Frame_Time` to present.
 - **The engine walks world data through `^runtime.Type_Info`, never through `typeid`**: the types of
   the project live in its library. `Table_Info.info`, `Storage_Info.info`, `raw_*`, `value_copy`,
   `value_free` and `serial.schema_add_type_info` receive that pointer; `serial.schema_add($T)` is
@@ -237,17 +238,17 @@ A game is a struct in memory and a list of functions that transform it
   (`world_storage*`): that moves its revision, and a copy of what changed takes it again. Reaching
   one by its offset, or writing through a `core.Ref`, leaves a rollback with the value of another
   tick ([reflection](references/core.md#world-reflection)).
-- **Clearing a world resets plain storages.** `keep`, `persist`, `transient` and settings survive
-  a clear. See [lifetimes and hooks](references/generator.md#storage-hooks) for copy and rollback
-  rules. Put saved run state such as a score or inventory in components on a `core.Keep` root.
-  It survives scene changes and can replicate like any entity.
+- **Clearing a world resets plain and transient storages.** `life="keep"`, `life="persist"` and
+  settings survive a clear. See [lifetimes and hooks](references/generator.md#storage-hooks) for
+  copy and rollback rules. Put saved run state such as a score or inventory in components on a
+  `core.Keep` root. It survives scene changes and can replicate like any entity.
 - **`World` is plain data copied in blocks.** What the application stores for each world that is
   not copied with it (sockets, pointers, mirrors of its state: voices, interfaces, derived meshes,
-  its problems) is `@(storage,host,by_world)`: each function receives the value of its world (nil in
-  one the application did not make), several worlds in a frame do not overwrite each other and the
-  value is released in `@(step="release")`. Only what is one per application (the renderer scene,
-  the mixer listener) is a plain `host` storage; it recognizes a world by `core.World_Id`, never by
-  the address of the world or of a table.
+  its problems) is `@(storage,life="world_host")`: each function receives the value of its world
+  (nil in one the application did not make), several worlds in a frame do not overwrite each other
+  and the value is released in `@(step="release")`. Only what is one per application (the renderer
+  scene, the mixer listener) is a `life="host"` storage; it recognizes a world by `core.World_Id`,
+  never by the address of the world or of a table.
 - **A per-entity mirror is a `core.Entity_Map`**: it grows checking memory and releases what left
   with `entity_map_left` over `changes`, without being walked
   ([maps](references/core.md#per-entity-maps)).

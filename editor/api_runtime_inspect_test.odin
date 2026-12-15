@@ -17,7 +17,7 @@ import anim "plugins:animation/runtime"
 Inspect_Config :: struct {speed:f32,compiled:[2]u32 `mirai:"hidden"`,diagnostics:u32 `mirai:"transient,hidden"`}
 @(private)
 Inspect_Runtime :: struct {ticks:u32 `mirai:"transient"`}
-@(component,derived,save)
+@(component,life="save")
 Inspect_Derived :: struct {steps:u32}
 @(private)
 @(test_world,editor="Inspect_Editor")

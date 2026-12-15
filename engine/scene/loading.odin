@@ -43,7 +43,7 @@ Load_Phase :: enum u8 {
 }
 
 // How far the load of a scene is, for a loading screen.
-@(storage,keep)
+@(storage,life="keep")
 Scene_Loading :: struct {
     phase:Load_Phase,
     scene:base.Asset_Id,
@@ -64,7 +64,7 @@ Section_Progress :: struct {
 
 // The scene the world is, and how many times a scene replaced it: what a
 // network session compares and follows.
-@(storage,keep)
+@(storage,life="keep")
 Scene_Root :: struct {
     scene:base.Asset_Id,
     changes:u32,
@@ -77,7 +77,7 @@ root_set :: proc(w:core.World_Ref,id:base.Asset_Id) {
 }
 
 // The load under way of the application: one at a time.
-@(storage,host)
+@(storage,life="host")
 Scene_Loads :: struct {job:^Load_Job}
 
 Load_Job :: struct {
@@ -714,7 +714,7 @@ section_load_end :: proc(job:^Load_Job,w:core.World_Ref,e:core.Entity) -> (repor
         }
     }
     // Records, each with the shapes of its entities as they joined: of each section that loaded with it, and its own.
-    record_fill :: proc(record:^Section_Record,apart:core.World_Ref,section:core.Entity,of,made:[]core.Entity,fresh:[]bool,took:[]core.Entity) -> bool {
+    record_fill :: proc(records:^Section_Records,record:^Section_Record,apart:core.World_Ref,section:core.Entity,of,made:[]core.Entity,fresh:[]bool,took:[]core.Entity) -> bool {
         no_fresh:runtime.Allocator_Error
         if record.fresh,no_fresh=slice.clone(fresh);no_fresh!=nil {return false}
         es:=core.world_entities(apart)
@@ -726,20 +726,23 @@ section_load_end :: proc(job:^Load_Job,w:core.World_Ref,e:core.Entity) -> (repor
             append(&mine,x)
             append(&into,made[index])
         }
-        shapes_take(apart,&record.shapes,mine[:],into[:])
+        if !shapes_take(apart,&record.shapes,mine[:],into[:]) {return false}
         record.shaped=true
-        for x in took {if of[core.entity_index(x)]==section {append(&record.changed,made[core.entity_index(x)])}}
+        for x in took {
+            if of[core.entity_index(x)]==section && !core.pool_append(&records.changes,&record.changed,made[core.entity_index(x)]) {return false}
+        }
         return true
     }
+    records:=core.world_storage_of(w,Section_Records)
     recorded:=true
     if inners:=core.world_storage_of(apart,Section_Records);inners!=nil {
         for &record in inners.items {
             added,listed:=records_add(w,joined(made[:],record.reference),record.locals)
-            recorded&&=listed && (added==nil || record_fill(added,apart,record.reference,of,made[:],fresh,sleepers.took[:]))
+            recorded&&=listed && (added==nil || record_fill(records,added,apart,record.reference,of,made[:],fresh,sleepers.took[:]))
         }
     }
     own,listed:=records_add(w,e,locals)
-    recorded&&=listed && (own==nil || record_fill(own,apart,core.NONE,of,made[:],fresh,sleepers.took[:]))
+    recorded&&=listed && (own==nil || record_fill(records,own,apart,core.NONE,of,made[:],fresh,sleepers.took[:]))
     return job.report,.None if recorded else .Out_Of_Memory
 }
 

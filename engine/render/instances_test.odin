@@ -30,7 +30,7 @@ instances_set_takes_a_list_whole_or_leaves_what_it_had :: proc(t:^testing.T) {
     for c,i in cases {
         revision:=lists.revision
         testing.expectf(t,!instances_set(&lists,e,c.instances,c.colors),"case %d is refused",i)
-        list:=core.entity_map_get(&lists.lists,e)
+        list:=instances_view(&lists,e)
         testing.expectf(t,lists.revision==revision && len(list.instances)==2 && list.instances[1]==two[1] && len(list.colors)==0,"case %d leaves what it had",i)
     }
     testing.expect(t,!instances_set(nil,e,two[:]))
@@ -55,12 +55,12 @@ instances_lists_keep_their_room_and_free_what_goes :: proc(t:^testing.T) {
     testing.expect(t,instances_set(&lists,first,many[:32],colors[:32]) && instances_set(&lists,first,many[:],colors[:]))
     testing.expect_value(t,tracking.total_allocation_count,allocations)
     list:=instances_edit(&lists,first)
-    testing.expect(t,list!=nil && list.revision==lists.revision && len(list.instances)==64)
+    testing.expect(t,list.revision==lists.revision && len(list.instances)==64)
     // The entity of the same index and another generation takes the place of the first.
     second:=core.entity_make(3,2)
     testing.expect(t,core.entity_index(second)==core.entity_index(first) && second!=first)
     testing.expect(t,instances_set(&lists,second,many[:4]))
-    testing.expect(t,core.entity_map_get(&lists.lists,first)==nil && len(core.entity_map_get(&lists.lists,second).instances)==4)
+    testing.expect(t,core.entity_map_get(&lists.lists,first)==nil && len(instances_view(&lists,second).instances)==4)
     testing.expect(t,instances_clear(&lists,second) && !instances_clear(&lists,second))
     core.value_free(&lists,type_info_of(Instance_Lists))
     testing.expect_value(t,len(tracking.allocation_map),0)
@@ -134,7 +134,7 @@ instances_draw_sets_the_batch_only_when_something_changed :: proc(t:^testing.T) 
     testing.expect_value(t,frame(f,&drawn,&problems),revision)
 
     cases:=[?]struct{name:string,change:proc(f:^Sync_Fixture,e:core.Entity),count:int,at:[2]f32}{
-        {"a list given again",proc(f:^Sync_Fixture,e:core.Entity) {list:=instances_edit(&f.world.instance_lists,e);resize(&list.instances,2)},2,{102,0}},
+        {"a list given again",proc(f:^Sync_Fixture,e:core.Entity) {list:=instances_view(&f.world.instance_lists,e);instances_set(&f.world.instance_lists,e,list.instances[:2])},2,{102,0}},
         {"the entity moved",proc(f:^Sync_Fixture,e:core.Entity) {core.edit(&f.world.worlds,e).transform.position.x=200},2,{202,0}},
         {"what it shows",proc(f:^Sync_Fixture,e:core.Entity) {core.add(&f.world.values,e,Material_Values{color={0.5,0.5,0.5,1}})},2,{202,0}},
         {"its fade",proc(f:^Sync_Fixture,e:core.Entity) {core.edit(&f.world.instances,e).cull_distance=50},2,{202,0}},

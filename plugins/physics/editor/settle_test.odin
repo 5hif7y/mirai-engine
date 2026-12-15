@@ -13,7 +13,7 @@ import "mirai:std/base"
 import phys "plugins:physics/runtime"
 
 @(private)
-@(test_world,host="Settle_Test_Shared",editor="Settle_Test_Editor")
+@(test_world,shared="Settle_Test_Shared",editor="Settle_Test_Editor")
 Settle_Test_World :: struct {
     using world:Test_World,
     using physics:phys.Test_Physics,

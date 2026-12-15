@@ -277,12 +277,12 @@ LOOK_FADE :: .25 // seconds
 Action_Plan :: struct {
     asset:base.Asset_Id,revision:u64,profile:Action_Profile,
     animation:base.Asset_Id,           // of the clips of its set
-    slots:[dynamic]u8,                 // by action: the slot it plays in
+    slots:[]u8,                 // by action: the slot it plays in
     layers:[STACK_LAYERS]Layer_Ask,    // by layer: what it asks for by itself, its clips named as its source names them
     layer_names:[STACK_LAYERS]u64,     // base.name_hash of the name of each layer: the parameter that is its weight
-    names:[dynamic]Action_Names, // by action
-    span_suppressions:[dynamic]u64,
-    sections:[dynamic]u64,         // by section of the profile: base.name_hash of its name, the span of its clip
+    names:[]Action_Names, // by action
+    span_suppressions:[]u64,
+    sections:[]u64,         // by section of the profile: base.name_hash of its name, the span of its clip
 }
 // The base.name_hash of the name, the clip and the exit marker (0: none) of an action, made once
 // when its plan binds so that a tick compares names without hashing them.
@@ -381,7 +381,7 @@ action_runtime_copy :: proc(dst,src:^Action_Runtime) -> bool {
 @(private)
 action_plan_free :: proc(plan:^Action_Plan,allocator:=context.allocator) {
     action_profile_free(&plan.profile,allocator)
-    delete(plan.slots);delete(plan.names);delete(plan.sections);delete(plan.span_suppressions)
+    delete(plan.slots,allocator);delete(plan.names,allocator);delete(plan.sections,allocator);delete(plan.span_suppressions,allocator)
     plan^={}
 }
 
@@ -423,7 +423,7 @@ action_window_open :: proc(runtime:^Action_Runtime,slot:^Action_Playing,name:u64
 Action_Started :: struct {action,section,tick,next_clip,serial:u64,stop:bool}
 // What the end that decides an entity asked of its actions, by slot of its stack: the other ends
 // play each from the tick it was asked, so what a mind or a server plays reaches every player.
-@(component,derived,replicated,description="The actions the end that decides this entity started on it, by layer: the others play each from the tick it started.")
+@(component,life="runtime",replicated,description="The actions the end that decides this entity started on it, by layer: the others play each from the tick it started.")
 Animation_Played :: struct {slots:[STACK_SLOTS]Action_Started `mirai:"readonly,hidden"`}
 @(private)
 action_state :: proc(runtime:^Action_Runtime,entity:core.Entity) -> ^Action_State {
@@ -443,10 +443,10 @@ action_plan :: proc(runtime:^Action_Runtime,entity:core.Entity) -> ^Action_Plan 
 // What the layers and the actions of a set resolve to once, when its plan takes it.
 @(private)
 action_plan_bind :: proc(plan:^Action_Plan,set:Character_Set) -> bool {
-    if !program_array_resize(&plan.slots,len(plan.profile.actions)) ||
-        !program_array_resize(&plan.names,len(plan.profile.actions)) ||
-        !program_array_resize(&plan.span_suppressions,len(plan.profile.span_suppressions)) ||
-        !program_array_resize(&plan.sections,len(plan.profile.sections)) {return false}
+    if !binding_size(&plan.slots,len(plan.profile.actions)) ||
+        !binding_size(&plan.names,len(plan.profile.actions)) ||
+        !binding_size(&plan.span_suppressions,len(plan.profile.span_suppressions)) ||
+        !binding_size(&plan.sections,len(plan.profile.sections)) {return false}
     plan.animation=set.info.animation
     plan.layers,plan.layer_names={},{}
     for &layer,i in plan.profile.layers {

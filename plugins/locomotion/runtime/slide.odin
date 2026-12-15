@@ -29,7 +29,7 @@ Slide :: struct {
 
 SLIDE_DEFAULT :: Slide{start_speed=4.5,land_speed=1.5,max_speed=12,min_speed=4,buffer=1.5,time=1.25,friction=0,downhill_angle=10*mm.RAD_PER_DEG,steer_angle=20*mm.RAD_PER_DEG,steer_speed=15*mm.RAD_PER_DEG,cooldown=0.5}
 
-@(component,derived,save,replicated,description="What the slide of a character carries between ticks.")
+@(component,life="save",replicated,description="What the slide of a character carries between ticks.")
 Slide_State :: struct {
     buffer:f32 `mirai:"readonly,hidden,unit=s"`,   // left of a crouch pressed in the air, which slides on landing
     cooldown:f32 `mirai:"readonly,hidden,unit=s"`, // left before crouch starts another slide

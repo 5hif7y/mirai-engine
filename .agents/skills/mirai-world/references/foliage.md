@@ -27,7 +27,7 @@ the foliage keeps no source, ground cache, scatterer or per-instance overrides.
 ## Drawing
 
 - `foliage_render` (`late`, `end`) draws 1 batch/cell/layer/prefab-part/block of at most
-  `BLOCK_INSTANCES`, stored in `Foliage_Resident` (`host, by_world`, freed in `foliage_release`).
+  `BLOCK_INSTANCES`, stored in `Foliage_Resident` (`life="world_host"`, freed in `foliage_release`).
   It rebuilds only on generated cell revision, marks, bands, frame, looks, `batches_epoch` or
   asset change; stable frames prepare nothing. A layer's mesh is resident (`scene.resident`) from
   `RESIDENT_ADMIT` times its reach, so a cell is built while its mesh is still faded out there.
@@ -108,8 +108,8 @@ makes none again; the bake job also finds the light its leaves let through:
 ## Micro scatter on the GPU
 
 `Micro` layers (grass, pebbles, flowers) are never placed on the CPU nor collide: `micro.odin`
-scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, by_world`, freed in
-`foliage_micro_release`). Without a renderer `foliage_micro` returns before any work or memory.
+scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `life="world_host"`, freed
+in `foliage_micro_release`). Without a renderer `foliage_micro` returns before any work or memory.
 
 - **Tiles**: a tile is a cell of the graph and a `Scatter` layer of tier `Micro` placing a `.mesh`
   (a prefab, Cascade or Grammar reports `foliage.micro`), resident (`scene.resident`) by its

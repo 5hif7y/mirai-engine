@@ -18,12 +18,12 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 - **No global state.** State lives in explicit contexts with their received allocator; fixed values
   are constants. Sole exception: `rhi/shared_device` (tests only).
 - **Data and functions.** Generated world (component tables, storages) and loop functions taking
-  only what they read/write; one writer per data, requests via queues, read-only peeks (`core.peek`)
-  and companion components materialized in `settle` where queues would add needless 1-tick lag.
-  Generational handles, plain copyable POD data in `World` (no per-entity `[dynamic]` slices, no
-  classes, inheritance, virtual objects or per-entity Update); `fixed` steps writing `@(storage,
-  host)` must guard on `time.resimulating`. Bounded declarative tables and small POD FSMs/phase
-  sequences are allowed when strictly the clearest model for a subsystem, with one system per job.
+  only what they read/write; one writer per data, requests via queues and read-only peeks
+  (`core.peek`). Generational handles, plain copyable POD data in `World` (no per-entity `[dynamic]`
+  slices, no classes, inheritance, virtual objects or per-entity Update). Guard fixed writes to
+  application storages (`life="host"`) and per-world attachments (`life="world_host"`) on
+  `time.resimulating`. Bounded declarative tables and small POD FSMs/phase sequences are allowed
+  when strictly the clearest model for a subsystem, with one system per job.
 - **Preallocated capacities.** Stable frames/ticks do not allocate. Loads, imports, cooking,
   snapshots and reloads may allocate.
 - **One implementation per algorithm.** No per-OS, API, runtime/editor or client/server copies.

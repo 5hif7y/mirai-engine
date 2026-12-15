@@ -22,8 +22,8 @@ curves_prepare :: proc(state:^Playing,content:^host.Content_Animation) -> bool {
     for curve in next {
         if count==0 || !curve_same(next[count-1],curve) {next[count]=curve;count+=1}
     }
-    base.truncate(&next,count)
-    delete(state.curves);state.curves=next;next=nil;state.curves_ready=true
+    if !binding_size(&state.curves,count) {return false}
+    copy(state.curves,next[:count]);state.curves_ready=true
     return state.stack==nil || stack_scratch_prepare(state)
 }
 

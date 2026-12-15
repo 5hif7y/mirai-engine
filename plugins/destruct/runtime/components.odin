@@ -63,7 +63,7 @@ destructible :: proc "contextless" (pieces:u32=16,anchored:=false,seed:u64=1) ->
 destructible_default :: proc "contextless" () -> Destructible {return destructible()}
 
 // What this library keeps of a destructible. Only it writes it.
-@(component,derived)
+@(component,life="runtime")
 Destructible_State :: struct {
     handle:phys.Breakable_Handle `mirai:"transient,readonly,hidden"`,
     revision:u32 `mirai:"transient,readonly,hidden"`,         // of the simulation destructible that the groups mirror
@@ -80,7 +80,7 @@ Destructible_State :: struct {
 // that body had when it came off, with the axes of the destructible, and is a
 // proxy of that body in physics, which writes its Transform. It has no mesh:
 // the destructible draws its pieces.
-@(component,derived,locks="core.Transform")
+@(component,life="runtime",locks="core.Transform")
 Destructible_Group :: struct {
     owner:core.Entity `mirai:"transient,readonly"`, // the destructible
     group:u32 `mirai:"transient,readonly"`,         // physics.Piece_Info.group: the same on every end of a network session

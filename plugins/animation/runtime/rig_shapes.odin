@@ -121,7 +121,7 @@ rig_shapes_check :: proc(profile:Pose_Profile) -> bool {
 }
 
 @(private)
-rig_shapes_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,$A),root_transform:mm.Transform,playback:^Playback) -> bool {
+rig_shapes_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:Modifier_View,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,$A),root_transform:mm.Transform,playback:^Playback) -> bool {
     valid:=true
     skeleton:=playing_skeleton(state)
     for &config,slot in pose.spline_ik {

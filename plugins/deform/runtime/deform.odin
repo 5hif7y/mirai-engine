@@ -74,7 +74,7 @@ Shaped :: struct {
 
 // What each world deforms: a world keeps its own pose references, which go with it
 // (deform_release).
-@(storage,host,by_world)
+@(storage,life="world_host")
 Deform_Gpu :: struct {
     world:u64, // as the renderer names it: its passes write only the poses of that world
     shaped:[CAPACITY]Shaped,

@@ -76,7 +76,7 @@ Camera_Follow :: struct {
 }
 
 // What a Camera_Follow derives as it runs.
-@(component,derived)
+@(component,life="runtime")
 Camera_Follow_State :: struct {
     looking:[2]f32,       // yaw and pitch it looks with now, radians
     pivot:Follow,

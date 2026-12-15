@@ -39,7 +39,7 @@ sections of the engine file with the project's: the shipped game reads no engine
   `settings.set {"layer":"project","settings":{"Graphics_Settings":{"vsync":true}}}` writes the
   project's file; `"layer":"engine"` takes machine sections only and writes this machine's file.
   A field the project overrides does not change under `engine`.
-- Your own `@(storage,setting)` struct is a project setting: its type name is the section.
+- Your own `@(storage,life="setting")` struct is a project setting: its type name is the section.
 
 ## The window
 

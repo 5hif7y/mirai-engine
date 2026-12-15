@@ -19,7 +19,7 @@ import anim "plugins:animation/runtime"
 // A game whose rig stands until W is held, and then walks: its matching jumps from Idle to Walk
 // in the tick the body starts to move.
 @(private)
-@(test_world,host="Pose_Bake_Test_Shared",editor="History_Test_Editor")
+@(test_world,shared="Pose_Bake_Test_Shared",editor="History_Test_Editor")
 History_Test_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),transforms:core.Table(core.Transform),parents:core.Table(core.Parent),worlds:core.Table(core.World_Transform),

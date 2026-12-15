@@ -98,7 +98,7 @@ World_Widget :: struct {
 WORLD_WIDGET_DEFAULT :: World_Widget{size={200,100},scale=0.01,facing=.Billboard,pivot=.Center,depth_test=true,preview=true}
 
 // How the interfaces of the game are sized and what they read their texts from.
-@(storage,setting)
+@(storage,life="setting")
 UI_Settings :: struct {
     reference:[2]f32 `mirai:"min=0"`, // the size in points the interfaces are designed for: they scale to fit the window, or the part of a player; zero: one unit per point
     // The code of the language its texts are written in ("en"): the first
@@ -116,7 +116,7 @@ UI_PROMPT_IMAGES :: 32
 // What the pointer of the window shows over the game, which writes it: per
 // window, not per seat. The shape is the cursor of the style of the node
 // under it; the editor's bars and a game without the input show the editor's.
-@(storage,setting)
+@(storage,life="setting")
 UI_Cursor :: struct {
     hidden:bool, // for a game that draws its own pointer in a .ui; the relative mouse hides it anyway
     images:[ui.Cursor]ui.Cursor_Image, // in place of the system's; that of Hidden is never shown
@@ -145,7 +145,7 @@ LANGUAGE_CODE :: 16 // bytes of the code of a language, its NUL included, as a .
 // What the player chose for the interfaces: the language they show and a
 // scale over the one that fits them. An option of the player, which the
 // options menu of the game writes and save keeps in the options of the player.
-@(storage,setting="machine")
+@(storage,life="machine")
 UI_Preferences :: struct {
     language:[LANGUAGE_CODE]u8 `mirai:"text"`, // the code of the one the interfaces show; empty: the one their texts are written in
     scale:f32 `mirai:"min=0.25,max=4"`, // over the one that fits the window or the part of a player
@@ -314,7 +314,7 @@ Action_Name :: struct {hash:u64,action:inp.Action}
 // their widgets and their events apart. Shared: the editor part of a plugin
 // may draw in the context of the window between gui_frame_begin and
 // gui_frame_end.
-@(storage,host,by_world,shared)
+@(storage,life="world_host",shared)
 Gui :: struct {
     surfaces:[CONTEXT_CAPACITY]Surface, // 0: the window; n: local player n
     views:[CONTEXT_CAPACITY]Player_View, // the camera and the part of each context, for its world panels

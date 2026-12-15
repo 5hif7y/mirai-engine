@@ -308,7 +308,7 @@ a_server_step_is_skipped_on_a_client :: proc(t:^testing.T) {
     if folder=="" {return}
     core_source:=`package core
 Network_Role :: enum u8 {Standalone,Server,Client}
-@(storage,keep) Network :: struct {role:Network_Role}
+@(storage,life="keep") Network :: struct {role:Network_Role}
 @(storage) Clock :: struct {tick:u64}
 `
     game_source:=`package game
@@ -383,8 +383,8 @@ only_stale_entries_that_cover_an_early_read_are_valid :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"obsolete-stale")
     if folder=="" {return}
     data:=`package core
-@(component,derived) World_Transform :: struct {x:f32}
-@(component,derived,save) Motion :: struct {x:f32}
+@(component,life="runtime") World_Transform :: struct {x:f32}
+@(component,life="save") Motion :: struct {x:f32}
 @(component) Position :: struct {x:f32}
 @(storage) Idle :: struct {x:f32}
 @(step="fixed",stage="intent")

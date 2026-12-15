@@ -56,7 +56,7 @@ RIGHTING_TIME :: 0.12
 // last crossing that turned or moved it other than the portal carried it. Of
 // the host: a world that goes back some ticks does not take what was drawn
 // with it.
-@(storage,host)
+@(storage,life="host")
 Portal_View :: struct {
     eye:[3]f32,
     rotation:mm.Quat,

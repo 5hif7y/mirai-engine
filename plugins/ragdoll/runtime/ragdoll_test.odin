@@ -1,6 +1,7 @@
 package ragdoll
 
 import "core:mem"
+import "core:slice"
 import "core:math"
 import "core:math/linalg"
 import "core:strings"
@@ -89,10 +90,10 @@ ragdoll_fixture_init :: proc(t:^testing.T,f:^Ragdoll_Fixture) -> bool {
     f.settings={bodies=32,shapes=32,contacts=128,joints=8,characters=1}
     f.playback.frame=1
     state:=anim.Playing{entity=f.rig,bound=1,seen=1,pose_ready=true}
-    append(&state.parents,-1,0,1)
-    append(&state.targets,base.name_hash("actor"),base.name_hash("upper"),base.name_hash("lower"))
-    append(&state.aliases,base.name_hash("actor"),base.name_hash("upper"),base.name_hash("lower"))
-    append(&state.rest,mm.TRANSFORM_IDENTITY,mm.Transform{{0,2,0},1,{1,1,1}},mm.Transform{{0,-1,0},1,{1,1,1}})
+    state.parents=slice.clone([]i32{-1,0,1})
+    state.targets=slice.clone([]u64{base.name_hash("actor"),base.name_hash("upper"),base.name_hash("lower")})
+    state.aliases=slice.clone([]u64{base.name_hash("actor"),base.name_hash("upper"),base.name_hash("lower")})
+    state.rest=slice.clone([]mm.Transform{mm.TRANSFORM_IDENTITY,mm.Transform{{0,2,0},1,{1,1,1}},mm.Transform{{0,-1,0},1,{1,1,1}}})
     if !anim.playing_pose_resize(&state,len(state.rest)) {anim.playing_free(&state);return false}
     copy(anim.playing_pose(&state,.Local),state.rest[:])
     copy(anim.playing_pose(&state,.Sampled),state.rest[:])

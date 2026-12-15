@@ -16,7 +16,7 @@ import "mirai:ui"
 
 @(private) Panel_Test_Exposure :: struct {compensation:f32 `mirai:"unit=EV"`,auto:bool}
 @(private) Panel_Test_Look :: struct {sky:[3]f32 `mirai:"color"`,tint:[3]f32 `mirai:"color"`,group:i32,exposure:Panel_Test_Exposure,secret:f32 `mirai:"hidden"`,emission:[4]f32 `mirai:"color"`}
-@(private) @(storage,setting) Panel_Test_Quality :: struct {level:i32 `mirai:"min=0,max=3"`,sharp:bool}
+@(private) @(storage,life="setting") Panel_Test_Quality :: struct {level:i32 `mirai:"min=0,max=3"`,sharp:bool}
 @(private) PANEL_TEST_QUALITY_DEFAULT :: Panel_Test_Quality{level=1}
 @(test_world) @(private) Panel_Test_World :: struct {
     using world:Test_World,

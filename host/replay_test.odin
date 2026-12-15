@@ -3,7 +3,7 @@ package host
 import "core:testing"
 import "mirai:core"
 
-@(test_world,host="Replay_Shared") @(private) Replay_World :: struct {using world:Test_World,time:core.Time,frame:core.Frame_Time,id:core.World_Id,corrected:bool}
+@(test_world,shared="Replay_Shared") @(private) Replay_World :: struct {using world:Test_World,time:core.Time,frame:core.Frame_Time,id:core.World_Id,corrected:bool}
 @(private) Replay_Shared :: struct {problems:core.By_World(core.Problems)}
 
 @(private)

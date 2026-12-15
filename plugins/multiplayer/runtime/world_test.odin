@@ -288,7 +288,7 @@ the_connections_and_the_messages_that_arrive_reach_the_first_tick_after_them :: 
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     s:Net_Session
     // One message of the game, as protocol_build leaves it.
-    received:[1]core.Net_Arrived
+    received:[1]Pending_Messages
     s.received=received[:]
     defer {delete(s.arrived);delete(received[0].blocks)}
     ref:=core.world_ref(&world,&info)

@@ -385,7 +385,7 @@ first_input_keeps_game_requests_events_and_controls_through_rollback :: proc(t:^
     begin(&game,&cache,{playing=true})
     testing.expect_value(t,test_modifier_weight(&edit.modifiers,rig,.Look,"head"),f32(.2))
     testing.expect_value(t,test_modifier_weight(&game.modifiers,rig,.Look,"head"),head.weight)
-    testing.expect(t,!game.modifiers.rigs[0].grounding[0].record.initialized)
+    testing.expect(t,!modifier_view(&game.modifiers,&game.modifiers.rigs[0]).grounding[0].record.initialized)
     testing.expect(t,game.motion.instances[0].warp=={} && len(game.requests.values.items)==0)
     modifier_take(&game.modifiers,core.ref(&cache),&game.requests,nil,0)
     state:=state_get(&game.playback,rig)
@@ -655,7 +655,7 @@ shared_profiles_accept_multiple_goals_at_the_origin_and_evaluate_without_stable_
     testing.expect_value(t,w.playback.states[0].skeleton,skeleton)
     core.remove(&w.animations,rig);rig_test_settle(&w)
     step(&w,&app,cache)
-    testing.expect(t,modifier_rig(core.ref(&w.modifiers),rig)==nil)
+    testing.expect(t,modifier_rig(core.ref(&w.modifiers),rig).row==nil)
 }
 
 @(test)

@@ -21,7 +21,7 @@ import "mirai:std/serial"
 import stbi "vendor:stb/image"
 
 @(private)
-@(component,derived,save)
+@(component,life="save")
 Capture_Value :: struct {value:u32}
 
 Capture_Op :: enum u8 {Add,Edit,Remove}

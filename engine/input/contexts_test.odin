@@ -248,7 +248,7 @@ request_mode :: proc(mode:Switch_Mode,requests:^Context_Requests) {
 Context_Host :: struct {problems:core.By_World(core.Problems)}
 
 @(private)
-@(test_world,host="Context_Host",steps="input_contexts_restore input_contexts input_seats request_mode input_contexts_apply")
+@(test_world,shared="Context_Host",steps="input_contexts_restore input_contexts input_seats request_mode input_contexts_apply")
 Switch_World :: struct {
     using world:Test_World,
     seats:core.Table(Seat),

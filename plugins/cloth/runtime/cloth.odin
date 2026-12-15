@@ -349,7 +349,7 @@ Weight_Override :: struct {
 	version: u32,
 }
 
-@(storage, host, by_world, shared)
+@(storage,life="world_host", shared)
 Cloth_Gpu :: struct {
 	world:            u64,
 	slots:            [CLOTH_CAPACITY]Cloth_Instance,

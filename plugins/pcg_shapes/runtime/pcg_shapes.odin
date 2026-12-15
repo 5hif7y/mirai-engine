@@ -50,7 +50,7 @@ PCG_SHAPES_OUTPUT_DEFAULT :: Pcg_Shapes_Output{modules={0={form=.Shape,size={0.3
 
 // On the child that builds one module. It has no core.Id: a scene never saves
 // it, and the bridge makes it again from the graph.
-@(component,derived,description="The derived child that builds one module a Pcg_Graph places with its Pcg_Shapes_Output: made again from it, never saved.")
+@(component,life="runtime",description="The derived child that builds one module a Pcg_Graph places with its Pcg_Shapes_Output: made again from it, never saved.")
 Pcg_Shape_Part :: struct {
     coord:[2]i32 `mirai:"readonly"`, // the cell of its module
     id:u64 `mirai:"readonly"`,       // the stable id of its module in that cell
@@ -59,7 +59,7 @@ Pcg_Shape_Part :: struct {
 
 // What the bridge saw of the graphs last, kept by world and never copied with
 // it: a world copied or replaced compares its children again.
-@(storage,host,by_world)
+@(storage,life="world_host")
 Pcg_Shapes_Cache :: struct {
     outputs:[dynamic]Output_Seen,
     seen:[3]core.Seen, // the tables of Pcg_Shapes_Output, Pcg_Shape_Part and Pcg_Graph

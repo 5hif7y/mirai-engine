@@ -16,7 +16,7 @@ import "mirai:std/base"
 ACTION_NAME :: 32 // bytes of the name of an action in Input_Settings
 
 // Written by the editor and by the options of a game: shared.
-@(storage,shared,setting="machine")
+@(storage,shared,life="machine")
 Input_Settings :: struct {
     tap_seconds:f32 `mirai:"unit=s"`,  // 0: TAP_SECONDS
     hold_seconds:f32 `mirai:"unit=s"`, // 0: HOLD_SECONDS

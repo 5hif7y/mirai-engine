@@ -83,16 +83,8 @@ Multi_IK_Binding :: struct {
     effectors:[RIG_EFFECTORS]lib.Multi_IK_Effector,
     targets:[RIG_EFFECTORS]Spatial_Target_Binding,
     residuals:[RIG_EFFECTORS]f32,
-    backup:[dynamic]mm.Transform,
-    links:[dynamic]lib.Pose_Link,
 }
 
-@(private)
-rig_binding_free :: proc(binding:^$T) {
-    when T==Dynamics_Binding {delete(binding.nodes);delete(binding.followers)}
-    when T==Multi_IK_Binding {delete(binding.backup);delete(binding.links)}
-    binding^={}
-}
 @(private)
 rig_chain_bind :: proc(state:^Playing,root,end:Bone_Ref,out:[]i32) -> (count:int,ok:bool) {
     first,last:=bone_resolve(state,root),bone_resolve(state,end)
@@ -161,7 +153,7 @@ rig_binding_publish :: proc(binding:^$T,state:^Playing,kind:Modifier_Kind) {
 // its parents has no Transform.
 Rig_Frame :: struct {transform:mm.Transform,placed:bool}
 
-rigs_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,frame:Rig_Frame,dt:f32,playback:^Playback=nil) -> bool {
+rigs_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:Modifier_View,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,frame:Rig_Frame,dt:f32,playback:^Playback=nil) -> bool {
     if state==nil || runtime==nil || !finite(dt) || dt<0 {return false}
     valid:=rigs_chains_apply(state,runtime,rig,pose,inputs,transforms,parents,root_transform,frame,dt,playback)
     dynamics:=dynamics_apply(state,runtime,rig,pose,inputs,root_transform,dt)
@@ -188,7 +180,7 @@ rig_problem :: proc(problems:^core.Problems,rig:core.Entity,kind:Modifier_Kind,v
 }
 
 @(private)
-rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,frame:Rig_Frame,dt:f32,playback:^Playback) -> bool {
+rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:Modifier_View,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,frame:Rig_Frame,dt:f32,playback:^Playback) -> bool {
     if len(pose.multi_ik)+len(pose.twist)==0 {return true}
     skeleton:=playing_skeleton(state);valid:=true
     for &config,slot in pose.multi_ik {
@@ -207,8 +199,10 @@ rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier
             for effector,i in config.effectors {bone:=bone_resolve(state,effector.bone);bound &&=bone>=0;binding.effectors[i].bone=i32(bone)}
             if bound && len(config.joints)==0 {bound=multi_ik_chain_joints(skeleton,binding,len(config.effectors))}
             if !bound {rig_problem(inputs.problems,state.entity,.Multi_IK,&config,.Bind);valid=false;continue}
-            if resize(&binding.backup,len(playing_pose(state,.Local)))!=nil || resize(&binding.links,len(playing_pose(state,.Local)))!=nil {memory_problem(inputs.problems,state.entity,"a Multi IK of its .character");valid=false;continue}
-            if _,linked:=lib.pose_hierarchy_prepare(skeleton.parents,binding.links[:]);!linked {rig_problem(inputs.problems,state.entity,.Multi_IK,&config,.Bind);valid=false;continue}
+            if len(playing_topology(state).links)!=len(skeleton.parents) {
+                rig_problem(inputs.problems,state.entity,.Multi_IK,&config,.Bind)
+                valid=false;continue
+            }
             rig_binding_publish(binding,state,.Multi_IK)
         }
         if !enabled || weight<=0 {continue}
@@ -224,10 +218,14 @@ rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier
             valid=false;continue
         }
         if !targets_valid {modifier_request_rejected(runtime,state.entity,.Missing_Target);rig_problem(inputs.problems,state.entity,.Multi_IK,&config,.Target);valid=false;continue}
-        copy(binding.backup[:],playing_pose(state,.Local));settings:=config.settings;settings.root=binding.root
-        result,solved:=lib.multi_ik(skeleton,{skeleton.parents,binding.links[:]},playing_pose(state,.Local),playing_pose(state,.World),binding.joints[:binding.joint_count],binding.effectors[:len(config.effectors)],settings,binding.residuals[:len(config.effectors)],root_transform)
+        if !program_array_resize(&runtime.backup,len(skeleton.parents)) {
+            memory_problem(inputs.problems,state.entity,"a Multi IK of its .character")
+            valid=false;continue
+        }
+        copy(runtime.backup[:],playing_pose(state,.Local));settings:=config.settings;settings.root=binding.root
+        result,solved:=lib.multi_ik(skeleton,{skeleton.parents,playing_topology(state).links[:]},playing_pose(state,.Local),playing_pose(state,.World),binding.joints[:binding.joint_count],binding.effectors[:len(config.effectors)],settings,binding.residuals[:len(config.effectors)],root_transform)
         if solved && weight!=1 {
-            for &local,i in playing_pose(state,.Local) {local=mm.transform_interpolate(binding.backup[i],local,weight)}
+            for &local,i in playing_pose(state,.Local) {local=mm.transform_interpolate(runtime.backup[i],local,weight)}
             solved=lib.pose_world(skeleton.parents,playing_pose(state,.Local),playing_pose(state,.World),root_transform)
             result.residual,result.angular_error=0,0
             for effector in binding.effectors[:len(config.effectors)] {
@@ -235,7 +233,7 @@ rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier
                 result.angular_error=max(result.angular_error,mm.quat_angle(playing_pose(state,.World)[effector.bone].rotation,effector.rotation)*effector.rotation_weight)
             }
             result.reached=result.residual<=settings.tolerance && result.angular_error<=settings.angular_tolerance
-        } else if !solved {copy(playing_pose(state,.Local),binding.backup[:]);lib.skeleton_world(skeleton,playing_pose(state,.Local),playing_pose(state,.World),root_transform)}
+        } else if !solved {copy(playing_pose(state,.Local),runtime.backup[:]);lib.skeleton_world(skeleton,playing_pose(state,.Local),playing_pose(state,.World),root_transform)}
         binding.diagnostic.residual,binding.diagnostic.iterations,binding.diagnostic.reached,binding.diagnostic.valid=result.residual,result.iterations,result.reached,solved
         binding.diagnostic.angular_error=result.angular_error
         if !solved {rig_problem(inputs.problems,state.entity,.Multi_IK,&config,.Solve)}

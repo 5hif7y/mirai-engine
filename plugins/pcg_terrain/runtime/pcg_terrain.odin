@@ -42,7 +42,7 @@ PCG_TERRAIN_STAMP_DEFAULT :: Pcg_Terrain_Stamp{brush=.Flatten,strength=0.5,radiu
 
 // On the child that conforms the terrain to the Spline of a stamp. It has no
 // core.Id: a scene never saves it, and the bridge makes it again from its parent.
-@(component,derived,description="The derived child that conforms the terrain to the Spline of its parent's Pcg_Terrain_Stamp: made again from it, never saved.")
+@(component,life="runtime",description="The derived child that conforms the terrain to the Spline of its parent's Pcg_Terrain_Stamp: made again from it, never saved.")
 Pcg_Terrain_Bed :: struct {
     hash:u64 `mirai:"readonly"`, // of what it was made from
 }

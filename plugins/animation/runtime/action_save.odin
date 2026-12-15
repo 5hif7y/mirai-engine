@@ -11,7 +11,7 @@ Saved_Action :: struct {
     starting,entering,cancel_pending:bool,
 }
 
-@(component,derived,save,description="The actions to resume when the character set of a saved game loads.")
+@(component,life="save",description="The actions to resume when the character set of a saved game loads.")
 Action_Progress :: struct {
     character:base.Asset_Id `mirai:"readonly,hidden"`,
     slots:[STACK_SLOTS]Saved_Action `mirai:"readonly,hidden"`,

@@ -59,7 +59,7 @@ Source_Set :: struct {
     retargets:u64,                // by source: whether it is the retarget, which the set keeps used
     used:u64,                     // host Content.frame it last marked them used
 }
-@(storage,host,shared,replay_driver="cache")
+@(storage,life="host",shared,replay_driver="cache")
 Source_Assets :: struct {
     allocator:mem.Allocator,
     plans:[dynamic]Source_Plan,

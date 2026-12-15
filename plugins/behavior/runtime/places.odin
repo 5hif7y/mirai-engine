@@ -109,7 +109,7 @@ place_query :: proc(r:^Place_Requests,query:Place_Query) -> u32 {
 Place_Status :: enum u8 {None,Waiting,Found,Empty}
 
 // The answer to the last query of an agent. Behavior is its only writer.
-@(component,derived,description="The best places of the last query of places of this agent, best first, with their scores.")
+@(component,life="runtime",description="The best places of the last query of places of this agent, best first, with their scores.")
 Place_Result :: struct {
     request:u32 `mirai:"readonly,transient"`,
     status:Place_Status `mirai:"readonly,transient"`,
@@ -133,7 +133,7 @@ place_result :: proc "contextless" (
 }
 
 // Search buffers are rebuilt on demand. Queue order and the shared tick budget roll back.
-@(storage,host,by_world,shared,replay_driver)
+@(storage,life="world_host",shared,replay_driver)
 Places :: struct {
     query:ai.Nav_Query,
     volume_query:ai.Nav_Volume_Query,

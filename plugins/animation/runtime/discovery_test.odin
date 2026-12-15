@@ -61,8 +61,10 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     modifier(&requests,{rig=looker,kind=.Follow,target=spatial_point({1,2,3}),weight=1,enabled=true,goal=true},"chest")
     modifier_take(&modifiers,core.ref(&characters),&requests,nil,0)
     testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
+    reserve(&modifiers.dynamics_states.values,4);reserve(&modifiers.follow_states.values,4)
+    rig=modifier_rig(core.ref(&modifiers),looker)
     dynamics_state,follow_state:=raw_data(rig.dynamics_states),raw_data(rig.follow_states)
-    joint,offset:=dynamics_state[0].nodes[1].point,follow_state[0].offset
+    joint,offset:=core.pool_items(&modifiers.nodes,dynamics_state[0].nodes)[1].point,follow_state[0].offset
     testing.expect(t,dynamics_state[0].active && follow_state[0].space_ready)
 
     testing.expect(t,reserve(&modifiers.rigs,4)==nil && reserve(&modifiers.rows,8)==nil)
@@ -72,10 +74,10 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     core.add(&w.animations,born,description);test_world_settle(&w)
     if !testing.expect(t,prepare(&modifiers,&w,&characters,&skeletons,&playback,&app)) {return}
     rig=modifier_rig(core.ref(&modifiers),looker)
-    testing.expect(t,modifier_rig(core.ref(&modifiers),born)!=nil && raw_data(modifiers.rigs)==rigs &&
+    testing.expect(t,modifier_rig(core.ref(&modifiers),born).row!=nil && raw_data(modifiers.rigs)==rigs &&
         raw_data(modifiers.rows)==rows && raw_data(rig.dynamics_states)==dynamics_state &&
         raw_data(rig.follow_states)==follow_state)
-    testing.expect(t,dynamics_state[0].nodes[1].point==joint && follow_state[0].offset==offset)
+    testing.expect(t,core.pool_items(&modifiers.nodes,dynamics_state[0].nodes)[1].point==joint && follow_state[0].offset==offset)
 
     core.destroy(&w.entities,born);test_world_settle(&w)
     allocations:=tracker.total_allocation_count
@@ -83,7 +85,7 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     context.allocator={runtime_failure_allocator,&failure}
     context.temp_allocator=context.allocator;app.allocator=context.allocator
     prepared=prepare(&modifiers,&w,&characters,&skeletons,&playback,&app)
-    preserved:=dynamics_state[0].nodes[1].point==joint && follow_state[0].offset==offset
+    preserved:=core.pool_items(&modifiers.nodes,dynamics_state[0].nodes)[1].point==joint && follow_state[0].offset==offset
     stable:=true
     for _ in 0..<64 {
         copy(playing_pose(&state,.Local),state.rest[:])
@@ -93,20 +95,23 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     context=saved;app.allocator=tracked;characters.allocator=tracked
     testing.expect_value(t,tracker.total_allocation_count,allocations)
     testing.expect(t,prepared && stable && preserved && failure.calls==0 &&
-        modifier_rig(core.ref(&modifiers),born)==nil && raw_data(modifier_rig(core.ref(&modifiers),looker).dynamics_states)==dynamics_state)
+        modifier_rig(core.ref(&modifiers),born).row==nil && raw_data(modifier_rig(core.ref(&modifiers),looker).dynamics_states)==dynamics_state)
 
     look[0].weight=.3;characters.contents[0].revision+=1;host_assets.revision+=1
     if !testing.expect(t,prepare(&modifiers,&w,&characters,&skeletons,&playback,&app)) {return}
     rig=modifier_rig(core.ref(&modifiers),looker)
     testing.expect(t,rig.revision==revision+1 && test_modifier_weight(&modifiers,looker,.Look,"head")==.3)
     copied:Modifier_Runtime;core.value_copy(&copied,&modifiers,type_info_of(Modifier_Runtime));defer modifier_runtime_free(&copied)
-    modifier_rig(core.ref(&copied),looker).revision+=100
+    modifier_row(core.ref(&copied),looker).revision+=100
     testing.expect(t,modifier_rig(core.ref(&copied),looker).revision!=rig.revision)
     inputs:=modifiers.inputs;revision=rig.revision
     look[0].weight=.6;characters.contents[0].revision+=1;host_assets.revision+=1
+    // The first IK binding needs a new pool even if the look pool has spare room.
+    characters.contents[0].set.pose.ik={IK_CONSTRAINT_DEFAULT}
     context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
     prepared=prepare(&modifiers,&w,&characters,&skeletons,&playback,&app)
     context=saved;app.allocator=tracked;characters.allocator=tracked
+    characters.contents[0].set.pose.ik=nil
     testing.expect(t,!prepared && modifiers.inputs==inputs && rig.revision==revision &&
         test_modifier_weight(&modifiers,looker,.Look,"head")==.3)
     testing.expect(t,prepare(&modifiers,&w,&characters,&skeletons,&playback,&app) &&
@@ -116,8 +121,8 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     core.destroy(&w.entities,looker);test_world_settle(&w)
     looker=core.create(&w.entities);core.add(&w.animations,looker,description);test_world_settle(&w)
     testing.expect(t,prepare(&modifiers,&w,&characters,&skeletons,&playback,&app) && looker!=old &&
-        core.entity_index(looker)==index && modifier_rig(core.ref(&modifiers),old)==nil &&
-        modifier_rig(core.ref(&modifiers),looker)!=nil)
+        core.entity_index(looker)==index && modifier_rig(core.ref(&modifiers),old).row==nil &&
+        modifier_rig(core.ref(&modifiers),looker).row!=nil)
 }
 
 

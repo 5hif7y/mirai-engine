@@ -76,11 +76,11 @@ simulation starts. A breakable is a body that can break: its pieces replace the 
     keeps the cut, expired or removed pieces until it is destroyed
     ([limit](destruction.md#known-limits)).
 - A copy of `Physics_State` keeps strain and debris lifetimes with the bodies and their geometry.
-- `Destruct_Cache` is derived (`host,by_world`, not copied): on changing epoch it rebuilds geometry,
-  cuts and meshes without modifying the simulation, reusing the group entities of the restored
-  world. Each entry keeps the visual of every piece (found by `visual_of[piece.id]`, O(1)) with
-  its mesh, made once without levels of detail, and the bodies of the destructible with the group
-  entity of each (`Entry.bodies`): ending or mirroring a destructible never scans the tables.
+- `Destruct_Cache` is derived (`life="world_host"`, not copied): on changing epoch it rebuilds
+  geometry, cuts and meshes without modifying the simulation, reusing the group entities of the
+  restored world. Each entry keeps the visual of every piece (found by `visual_of[piece.id]`, O(1))
+  with its mesh, made once without levels of detail, and the bodies of the destructible with the
+  group entity of each (`Entry.bodies`): ending or mirroring a destructible never scans the tables.
   `destruct_release` releases it when its world is freed. A scene removal also ends the breakable
   whose state component has already disappeared.
 

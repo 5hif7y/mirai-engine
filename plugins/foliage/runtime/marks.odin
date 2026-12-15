@@ -43,7 +43,7 @@ Foliage_Mark :: struct {
 @(storage,queue)
 Foliage_Requests :: struct {marks:core.Queue(Foliage_Mark)}
 
-@(storage,setting)
+@(storage,life="setting")
 Foliage_Settings :: struct {
     marks:u32 `mirai:"advanced"`, // instances a tick can ask to mark; past it they are dropped and reported
 }
@@ -66,27 +66,37 @@ foliage_mark :: proc(requests:^Foliage_Requests,plant:pcg.Pcg_Instance,tint:[3]f
 // again when they or the Foliage change.
 @(storage)
 Foliage_Marks :: struct {
-    owners:[dynamic]Marked_Owner,
+    owners:[dynamic]Marked_Row,
+    items:core.Pool(Marked),
+    pages:core.Pool(pcg.Suppressed_Page),
     seen:[2]core.Seen, // the tables of Foliage_Marked and Foliage it was made from
     made:bool,
 }
 Marked_Owner :: struct {
+    row:^Marked_Row,
+    hash:u64,
+    items:[]Marked,
+    pages:[]pcg.Suppressed_Page,
+}
+Marked_Row :: struct {
     entity:core.Entity,
     hash:u64,                    // of all of them: what is drawn from them compares it
-    items:[dynamic]Marked,       // in the order of their cell, z then x, and their id, each once
-    pages:[dynamic]pcg.Suppressed_Page, // the entities that hold them, in the order of their cell
+    items:int,       // in the order of their cell, z then x, and their id, each once
+    pages:int, // the entities that hold them, in the order of their cell
 }
 Marked :: struct {coord:[2]i32,instance:u64,color:u32}
 
-marked_owner :: proc "contextless" (m:^Foliage_Marks,e:core.Entity) -> ^Marked_Owner {
-    if m==nil {return nil}
-    for &owner in m.owners {if owner.entity==e {return &owner}}
-    return nil
+marked_owner :: proc "contextless" (m:^Foliage_Marks,e:core.Entity) -> Marked_Owner {
+    if m==nil {return {}}
+    for &row in m.owners {
+        if row.entity==e {return {row=&row,hash=row.hash,items=core.pool_items(&m.items,row.items),pages=core.pool_items(&m.pages,row.pages)}}
+    }
+    return {}
 }
 
 // The marks of a cell of a Foliage, in the order of their ids, and a hash of them: 0 for none.
-marked_cell :: proc "contextless" (owner:^Marked_Owner,coord:[2]i32) -> (items:[]Marked,hash:u64) {
-    if owner==nil {return}
+marked_cell :: proc "contextless" (owner:Marked_Owner,coord:[2]i32) -> (items:[]Marked,hash:u64) {
+    if owner.row==nil {return}
     low,high:=0,len(owner.items)
     for low<high {mid:=(low+high)/2;if coord_before(owner.items[mid].coord,coord) {low=mid+1} else {high=mid}}
     end:=low
@@ -105,8 +115,8 @@ marked_color :: proc "contextless" (marks:[]Marked,id:u64) -> u32 {
 
 // The entities that hold the marks of a cell.
 @(private)
-marked_pages :: proc "contextless" (owner:^Marked_Owner,coord:[2]i32) -> []pcg.Suppressed_Page {
-    if owner==nil {return nil}
+marked_pages :: proc "contextless" (owner:Marked_Owner,coord:[2]i32) -> []pcg.Suppressed_Page {
+    if owner.row==nil {return nil}
     low,high:=0,len(owner.pages)
     for low<high {mid:=(low+high)/2;if coord_before(owner.pages[mid].coord,coord) {low=mid+1} else {high=mid}}
     end:=low
@@ -121,42 +131,46 @@ marks_index :: proc(m:^Foliage_Marks,marked:^core.Table(Foliage_Marked,$A),folia
     enough=true
     if !(core.touched(marked,&m.seen[0]) | core.touched(foliages,&m.seen[1])) && m.made {return}
     m.made=true
-    for &owner in m.owners {clear(&owner.items);clear(&owner.pages)}
+    clear(&m.owners)
+    core.pool_clear(&m.items)
+    core.pool_clear(&m.pages)
     for row in 0..<core.count(marked) {
         page:=&marked.values[row]
         e:=core.entity_of(es,page.foliage)
         if e==core.NONE || !core.has(foliages,e) {continue}
-        owner:=marked_owner(m,e)
+        owner:=marked_owner(m,e).row
         if owner==nil {
-            if _,error:=append(&m.owners,Marked_Owner{entity=e});error!=nil {enough=false;continue}
+            if _,error:=append(&m.owners,Marked_Row{entity=e});error!=nil {enough=false;continue}
             owner=&m.owners[len(m.owners)-1]
         }
         // What came from the network is not trusted to fit.
         count:=min(int(page.count),MARKED_PAGE)
-        if _,error:=append(&owner.pages,pcg.Suppressed_Page{page.coord,core.entity_at(marked,row),count});error!=nil {enough=false;continue}
+        if !core.pool_append(&m.pages,&owner.pages,pcg.Suppressed_Page{page.coord,core.entity_at(marked,row),count}) {enough=false;continue}
         for instance in page.instances[:count] {
-            if _,error:=append(&owner.items,Marked{page.coord,instance.id,instance.color});error!=nil {enough=false;break}
+            if !core.pool_append(&m.items,&owner.items,Marked{page.coord,instance.id,instance.color}) {enough=false;break}
         }
     }
     for i:=len(m.owners)-1;i>=0;i-=1 {
         owner:=&m.owners[i]
-        if len(owner.pages)==0 {
-            delete(owner.items);delete(owner.pages)
+        pages:=core.pool_items(&m.pages,owner.pages)
+        items:=core.pool_items(&m.items,owner.items)
+        if len(pages)==0 {
             unordered_remove(&m.owners,i)
             continue
         }
-        slice.sort_by(owner.pages[:],proc(a,b:pcg.Suppressed_Page) -> bool {return coord_before(a.coord,b.coord)})
-        slice.stable_sort_by(owner.items[:],proc(a,b:Marked) -> bool {return coord_before(a.coord,b.coord) || a.coord==b.coord && a.instance<b.instance})
+        slice.sort_by(pages[:],proc(a,b:pcg.Suppressed_Page) -> bool {return coord_before(a.coord,b.coord)})
+        slice.stable_sort_by(items[:],proc(a,b:Marked) -> bool {return coord_before(a.coord,b.coord) || a.coord==b.coord && a.instance<b.instance})
         // The last of an instance named twice wins.
         kept:=0
-        for item in owner.items {
-            if kept>0 && owner.items[kept-1].coord==item.coord && owner.items[kept-1].instance==item.instance {owner.items[kept-1]=item;continue}
-            owner.items[kept]=item
+        for item in items {
+            if kept>0 && items[kept-1].coord==item.coord && items[kept-1].instance==item.instance {items[kept-1]=item;continue}
+            items[kept]=item
             kept+=1
         }
-        base.truncate(&owner.items,kept)
+        core.pool_resize(&m.items,&owner.items,kept)
+        items=items[:kept]
         owner.hash=0
-        for item in owner.items {owner.hash=base.hash_u64(owner.hash~base.hash_u64(u64(u32(item.coord.x))|u64(u32(item.coord.y))<<32)~item.instance~u64(item.color)<<40)}
+        for item in items {owner.hash=base.hash_u64(owner.hash~base.hash_u64(u64(u32(item.coord.x))|u64(u32(item.coord.y))<<32)~item.instance~u64(item.color)<<40)}
     }
     m.made=enough
     return

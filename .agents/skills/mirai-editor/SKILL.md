@@ -151,9 +151,9 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
    step with `file_write` and its bytes; the flush at the end of the step writes it
    ([files](references/document.md#edits-and-undo), [the file is the
    state](references/document.md#the-file-is-the-editors-state)). The world of a Play, components
-   declared `derived` and derived rows without `Id` do not enter the undo; any other component does,
-   by its presence when no field of it is saved. Painting and terrain leave in the undo the
-   reference to a revision of the asset, not the file.
+   with `life="runtime"` or `life="save"` and derived rows without `Id` do not enter the undo; any
+   other component does, by its presence when no field of it is saved. Painting and terrain leave in
+   the undo the reference to a revision of the asset, not the file.
 6. Apply the [tables](../mirai-core/references/core.md#tables) contract from editor tools too.
 7. A change to an API method, a field tag or the scene format updates `editor/api`, plugins, the
    demo and this skill in the same task.

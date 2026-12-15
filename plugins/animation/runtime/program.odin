@@ -29,7 +29,8 @@ Program_Playing :: struct {
     checked:u64,
     kind:aa.Fourcc,  // of its asset
     matched:bool,    // its asset is a .character with locomotion
-    players:[dynamic]Program_Player,
+    players:[PROGRAM_PLAYERS]Program_Player,
+    player_count:int,
     leader:u32,
     frame:u64,
     root:Root_Motion,
@@ -70,7 +71,7 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     direct:=chosen.target==.Clip
     if content==nil || !direct && len(content.set.match.clips)==0 {
         tags:=runtime.match.tags
-        if runtime.matched || len(runtime.players)>0 {program_free(runtime)}
+        if runtime.matched || runtime.player_count>0 {runtime^={}}
         runtime.match.tags,runtime.match.chooser_row=tags,-1
         runtime.kind,runtime.asset,runtime.checked=kind,animation.asset,assets_stamp(app.assets)
         return nil,false,true
@@ -134,7 +135,7 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
         if force || was_direct || swapped {runtime.transition=fade if fade>0 else -1}
     }
     if reset {
-        mem.zero_slice(runtime.players[:])
+        runtime.players,runtime.player_count={},0
         runtime.epoch=0
         // A swapped library enters its clip through the capture match_output asked for.
         if !swapped {runtime.transition=-1}
@@ -146,17 +147,14 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     return
 }
 @(private)
-program_free :: proc(runtime:^Program_Playing) {
-    delete(runtime.players)
-    runtime^={}
-}
-
-@(private)
 program_player_find :: proc(runtime:^Program_Playing,key:u32) -> int {
-    for player,i in runtime.players {if player.seen!=0 && player.key==key {return i}}
-    for player,i in runtime.players {if player.seen==0 {return i}}
+    for player,i in runtime.players[:runtime.player_count] {if player.seen!=0 && player.key==key {return i}}
+    if runtime.player_count<PROGRAM_PLAYERS {
+        runtime.player_count+=1
+        return runtime.player_count-1
+    }
     oldest:=-1
-    for player,i in runtime.players {if player.seen!=runtime.frame && (oldest<0 || player.seen<runtime.players[oldest].seen) {oldest=i}}
+    for player,i in runtime.players[:runtime.player_count] {if player.seen!=runtime.frame && (oldest<0 || player.seen<runtime.players[oldest].seen) {oldest=i}}
     if oldest>=0 {return oldest}
     return -1
 }
@@ -186,10 +184,9 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
         if representative<0 || leaf.weight>leaves[representative].weight {representative=i}
     }
     if representative<0 {representative=leader}
-    if !program_array_resize(&runtime.players,PROGRAM_PLAYERS) {runtime.error=.Out_Of_Memory;return false}
     rising:=animation.playing && !state.was_playing
     previous:lib.Player
-    for slot in runtime.players {
+    for slot in runtime.players[:runtime.player_count] {
         if slot.seen!=0 && slot.key==runtime.leader && slot.key>>16==leaves[0].key>>16 {previous=slot.player;break}
     }
     if rising && previous.done {lib.player_restart(&content.lib,&previous)}
@@ -200,7 +197,7 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
     runtime.root=root
     runtime.has_root=has_root
     for leaf in leaves {
-        for &slot in runtime.players {
+        for &slot in runtime.players[:runtime.player_count] {
             if slot.seen!=0 && slot.key==leaf.key {
                 slot.active_last=slot.seen==runtime.frame-1
                 slot.seen=runtime.frame

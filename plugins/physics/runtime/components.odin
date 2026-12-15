@@ -84,7 +84,7 @@ Collider :: struct {
 // (host.assets_collision_generate), named at run time by whoever owns the
 // ground, as the terrain does for what collides apart from what it draws.
 // Writing it alone makes the shape again, in that tick.
-@(component,derived,description="The heights or triangles a Heightfield or Mesh collider takes when its entity draws no mesh of them. Written by the terrain at run time.")
+@(component,life="runtime",description="The heights or triangles a Heightfield or Mesh collider takes when its entity draws no mesh of them. Written by the terrain at run time.")
 Collider_Field :: struct {
     mesh:base.Asset_Id `mirai:"transient,readonly"`,
 }
@@ -175,7 +175,7 @@ Character_Drive :: sim.Character_Move
 
 // What drives a Character from the next step on: the locomotion plugin or a
 // game writes it, and the step hands it to the simulation.
-@(component,derived,shared,description="How the Character is driven: toward a velocity on the ground and another in the air, with a launch and the yaw it faces.")
+@(component,life="runtime",shared,description="How the Character is driven: toward a velocity on the ground and another in the air, with a launch and the yaw it faces.")
 Character_Move :: struct {
     value:Character_Drive `mirai:"transient,readonly"`,
     // m of the capsule from the feet to the top of the head it asks for: crouching. The step makes it
@@ -189,7 +189,7 @@ Character_Move :: struct {
 // simulation writes it. The body faces the yaw of its Character_Move: whoever
 // writes it adds ground_turn to it on every step, so the body, its walk and
 // the camera turn together on ground that turns.
-@(component,derived,save,description="Whether the character stands, the ground physics found under it and how deep in a fluid it is.")
+@(component,life="save",description="Whether the character stands, the ground physics found under it and how deep in a fluid it is.")
 Character_State :: struct {
     standing:bool `mirai:"readonly"`,
     walkable:bool `mirai:"readonly,hidden"`,      // the ground under it, standing or not

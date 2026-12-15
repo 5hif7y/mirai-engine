@@ -225,7 +225,10 @@ rebuilding only on asset change. Inspect via `animation_playing_content`, `sourc
 
 ### Storages
 
-- `Playback` (derived world storage): clocks, fades, dense poses, curves, root deltas, shared
+- Each program tracks up to `PROGRAM_PLAYERS` players in its row. `Modifier_Runtime` owns
+  the binding pools. A `Modifier_Rig` holds group indices. Reacquire a `Modifier_View` after
+  rebinding or retiring a rig. Grounding and IK read the pose hierarchy built at bind time.
+- `Playback` (world storage): clocks, fades, dense poses, curves, root deltas, shared
   `Track_Map` (blends by bone, never target name). Materializes `Animation_Progress` on save.
 - `action_runtime_save_prepare` saves active actions and their serials in `Action_Progress`.
   `animation_serials_restore` reserves those serials after `animation_requests_serve` clears
@@ -258,7 +261,7 @@ that follow or hang from others) -> hit zones, cues, cinematics.
 
 - **Pose lifetime:** `Playback` keeps only what rollback needs (`Local`, `Sampled`, `Previous`).
   After a restore, `animation_poses_sync` rebuilds bones and sockets in `begin` before `intent`.
-  The world pose of every rig and its sockets live in the by_world storage `Rig_Poses`
+  The world pose of every rig and its sockets live in the life="world_host" storage `Rig_Poses`
   (`poses.odin`), derived each tick and never copied, saved or rolled back; `Playing.world` is a
   view into it that `rig_poses_layout` points (nil in a copy until the next tick). Gameplay reads it
   with `world_slice`, `bone_world` (`rig_bone` handle), `socket_world` (socket, else bone of that

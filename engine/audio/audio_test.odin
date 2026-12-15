@@ -470,7 +470,7 @@ the_sounds_played_stay_out_of_the_copies_of_the_world :: proc(t:^testing.T) {
     testing.expect(t,played.count==1 && played.deduped==1)
 }
 
-@(test_world,host="Played_Shared") @(private) Played_World :: struct {using world:Test_World,sounds:Sound_Requests,id:core.World_Id}
+@(test_world,shared="Played_Shared") @(private) Played_World :: struct {using world:Test_World,sounds:Sound_Requests,id:core.World_Id}
 @(private) Played_Shared :: struct {played:core.By_World(Sounds_Played)}
 
 // A source that plays is heard as its voice says: mixed, fading out, out of

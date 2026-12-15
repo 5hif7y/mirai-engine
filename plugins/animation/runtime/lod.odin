@@ -30,7 +30,7 @@ Lod_Rig :: struct {
 // every tick, at any distance, as are those with Bone_Attachments, Hit_Zone_Sets or a
 // Camera_Bone_Driver. The libraries that read a pose add it to their rig while they do (the
 // ragdoll, before the tick samples); a game adds it to a rig whose bones it reads or edits.
-@(component,shared,derived,description="Poses this rig with all its modifiers in every tick, at any distance: gameplay reads its pose (a ragdoll, a step that reads or edits its bones).")
+@(component,shared,life="runtime",description="Poses this rig with all its modifiers in every tick, at any distance: gameplay reads its pose (a ragdoll, a step that reads or edits its bones).")
 Pose_Read :: struct {}
 
 // Whether someone watches what the world poses: a dedicated server runs its game without the
@@ -70,7 +70,7 @@ lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,
     }
     for &lod,i in lods {
         lod={root=i32(i)}
-        if rig:=modifier_rig(core.ref(runtime),playback.rigs[i].entity);rig!=nil && len(rig.attachments)>0 {lod.read=true}
+        if rig:=modifier_rig(core.ref(runtime),playback.rigs[i].entity);rig.row!=nil && len(rig.attachments)>0 {lod.read=true}
     }
     if reads!=nil {for row in 0..<core.count(reads) {mark(playback,core.entity_at(reads,row))}}
     if drivers!=nil {for row in 0..<core.count(drivers) {if driver:=core.at(drivers,row);driver.enabled {mark(playback,driver.rig)}}}
@@ -136,7 +136,7 @@ lod_settle :: proc(playback:^Playback) {
 
 // Starts the bone dynamics and the grounding of a rig over from its pose.
 @(private)
-lod_restart :: proc "contextless" (rig:^Modifier_Rig) {
+lod_restart :: proc "contextless" (rig:Modifier_View) {
     for &binding in rig.grounding {grounding_reset(&binding.record)}
     for &binding in rig.dynamics_states {binding.active=false}
 }

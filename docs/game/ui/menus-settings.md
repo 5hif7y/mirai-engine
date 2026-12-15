@@ -47,7 +47,7 @@ The Play button uses `"set":{"Shell.page":"Playing"}`. The editor checks that me
 
 One row of the document, no game code: a selector bound to a field of a setting
 (`Graphics_Settings`, `Display_Settings`, `Audio_Volumes`, `UI_Preferences` or your own
-`@(storage,setting)`) writes it, and the engine keeps it for the next run.
+`@(storage,life="setting")`) writes it, and the engine keeps it for the next run.
 
 ```json
 {"name": "settings_light", "kind": "select_row", "label": "Light", "options": "Low=7|High=15",
@@ -85,8 +85,8 @@ display (1080 draws 900, 4K 1440), `render.RESOLUTION_NATIVE` all; TAA or FSR sh
 ## Persist
 
 The machine settings a settings page binds are kept by themselves, and a first run starts at the
-preset the engine gives the machine. Choices that are the game's own go in a `@(storage,persist)`
-struct of plain data ([core](../core/saves.md)).
+preset the engine gives the machine. Choices that are the game's own go in a
+`@(storage,life="persist")` struct of plain data ([core](../core/saves.md)).
 
 ## Pause
 

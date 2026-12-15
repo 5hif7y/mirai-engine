@@ -214,16 +214,23 @@ graph_domain :: proc(at:volume.Where,e:core.Entity,frame_local:mm.Mat4) -> (box:
     return mm.aabb_transform(volume.bounds(v,pose,outline),frame_local),true,region,hash
 }
 
-// The cells a graph wants, into owner.cells in their order: those of its
+// The cells a graph wants, into ground_wanted(owner) in their order: those of its
 // domain resident by the sources, within the reach of its source, the
 // nearest WANTED_MAX; without sources, every cell of a bounded domain.
 @(private)
-graph_wants :: proc(owner:^Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,box:mm.Aabb,bounded:bool,sources:^scene.Streaming_Sources) {
+graph_wants :: proc(owner:Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,box:mm.Aabb,bounded:bool,sources:^scene.Streaming_Sources) {
     cell:=s.info.cell_size
-    was:=slice.clone(owner.cells[:],context.temp_allocator)
-    clear(&owner.cells)
+    was:=ground_wanted(owner)
+    cells:=make([dynamic]Ground_Want,context.temp_allocator)
+    defer {
+        if !slice.equal(ground_wanted(owner),cells[:]) &&
+            core.pool_resize(&owner.ground.wants,&owner.cell_group,len(cells)) {
+            copy(ground_wanted(owner),cells[:])
+            owner.cells_revision+=1
+        }
+    }
     reach:=source_reach(s)
-    if reach<=0 {owner.cells_revision+=1;return}
+    if reach<=0 {return}
     near:=scene.sources_near(sources,frame_world,reach)
     range_of :: proc "contextless" (cell:f32,low,high:[2]f32) -> (first,last:[2]i32) {
         for axis in 0..<2 {
@@ -232,14 +239,12 @@ graph_wants :: proc(owner:^Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,bo
         }
         return
     }
-    add :: proc(owner:^Pcg_Ground_Owner,coord:[2]i32,near:f32) -> bool {
-        if len(owner.cells)>=4*WANTED_MAX {return false}
-        append(&owner.cells,Ground_Want{coord,near})
-        return true
+    add :: proc(cells:^[dynamic]Ground_Want,coord:[2]i32,near:f32) -> bool {
+        if len(cells^)>=4*WANTED_MAX {return false}
+        return append(cells,Ground_Want{coord,near})==1
     }
     if !source_uses_ground(s) {
         if bounded && box.min.x>box.max.x {
-            if len(was)!=0 {owner.cells_revision+=1}
             return
         }
         for &c in s.cells {
@@ -253,17 +258,17 @@ graph_wants :: proc(owner:^Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,bo
                 held:=at<len(was) && was[at].coord==c.coord
                 if !scene.resident(n,held) {continue}
             }
-            if !add(owner,c.coord,n) {break}
+            if !add(&cells,c.coord,n) {break}
         }
     } else if near.count==0 {
         if bounded {
             if box.min.x<=box.max.x {
                 first,last:=range_of(cell,box.min.xz,box.max.xz)
-                all: for z in first.y..=last.y {for x in first.x..=last.x {if !add(owner,{x,z},0) {break all}}}
+                all: for z in first.y..=last.y {for x in first.x..=last.x {if !add(&cells,{x,z},0) {break all}}}
             }
         } else {
             for &c in s.cells {
-                if len(c.points)>0 && !add(owner,c.coord,0) {break}
+                if len(c.points)>0 && !add(&cells,c.coord,0) {break}
             }
         }
     } else {
@@ -280,25 +285,24 @@ graph_wants :: proc(owner:^Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,bo
                     at:=coord_lower(was,{x,z})
                     held:=at<len(was) && was[at].coord==[2]i32{x,z}
                     if !scene.resident(n,held) {continue}
-                    if !add(owner,{x,z},n) {break all_near}
+                    if !add(&cells,{x,z},n) {break all_near}
                 }
             }
         }
     }
-    slice.sort_by(owner.cells[:],proc(a,b:Ground_Want) -> bool {return coord_before(a.coord,b.coord)})
+    slice.sort_by(cells[:],proc(a,b:Ground_Want) -> bool {return coord_before(a.coord,b.coord)})
     kept:=0
-    for c,k in owner.cells {
-        if k>0 && c.coord==owner.cells[kept-1].coord {continue}
-        owner.cells[kept]=c
+    for c,k in cells {
+        if k>0 && c.coord==cells[kept-1].coord {continue}
+        cells[kept]=c
         kept+=1
     }
-    base.truncate(&owner.cells,kept)
-    if len(owner.cells)>WANTED_MAX {
-        slice.sort_by(owner.cells[:],proc(a,b:Ground_Want) -> bool {return a.near<b.near || a.near==b.near && coord_before(a.coord,b.coord)})
-        base.truncate(&owner.cells,WANTED_MAX)
-        slice.sort_by(owner.cells[:],proc(a,b:Ground_Want) -> bool {return coord_before(a.coord,b.coord)})
+    base.truncate(&cells,kept)
+    if len(cells)>WANTED_MAX {
+        slice.sort_by(cells[:],proc(a,b:Ground_Want) -> bool {return a.near<b.near || a.near==b.near && coord_before(a.coord,b.coord)})
+        base.truncate(&cells,WANTED_MAX)
+        slice.sort_by(cells[:],proc(a,b:Ground_Want) -> bool {return coord_before(a.coord,b.coord)})
     }
-    if len(was)!=len(owner.cells) || !slice.equal(was,owner.cells[:]) {owner.cells_revision+=1}
 }
 
 @(step="fixed frame",loops="game editor",stage="simulate",stale="World_Transform")
@@ -333,7 +337,8 @@ pcg_ground :: proc(
     ground.data=data_now
     for i:=len(ground.owners)-1;i>=0;i-=1 {
         if core.has(graphs,ground.owners[i].entity) {continue}
-        ground_owner_destroy(&ground.owners[i])
+        ground_owner_reset({&ground.owners[i],ground},0,0)
+        core.pool_resize(&ground.wants,&ground.owners[i].cell_group,0)
         unordered_remove(&ground.owners,i)
     }
     for row in 0..<core.count(graphs) {
@@ -347,15 +352,15 @@ pcg_ground :: proc(
         frame_local,inverted:=mm.transform_inverse_matrix(frame_pose)
         if !inverted {continue}
         owner:=ground_owner(ground,e)
-        fresh:=owner==nil
+        fresh:=owner.row==nil
         if fresh {
-            if _,error:=append(&ground.owners,Pcg_Ground_Owner{entity=e});error!=nil {
+            if _,error:=append(&ground.owners,Ground_Row{entity=e});error!=nil {
                 // The next call looks at every graph again.
                 ground.data,ground.seen[0]={},{}
                 core.report(problems,e,"pcg.memory","out of memory for the ground under this Pcg_Graph; it is looked at again in the next frame: free memory")
                 continue
             }
-            owner=&ground.owners[len(ground.owners)-1]
+            owner={&ground.owners[len(ground.owners)-1],ground}
         }
         s:=&entry.source
         cell:=s.info.cell_size
@@ -373,19 +378,19 @@ pcg_ground :: proc(
         if fresh || loaded || all || sources_moved || domain!=owner.domain {graph_wants(owner,s,frame_world,box,bounded,sources.ptr)}
         owner.frame,owner.epoch,owner.loads,owner.domain=frame_pose,entry.epoch,entry.loads,domain
         if !uses_ground {
-            if len(owner.tiles)>0 {ground_owner_reset(owner,samples,cell)}
+            if len(ground_tiles(owner))>0 {ground_owner_reset(owner,samples,cell)}
             continue
         }
         // The tiles of cells it no longer wants go.
-        for i:=len(owner.tiles)-1;i>=0;i-=1 {
-            if _,wanted:=ground_wants(owner,owner.tiles[i].coord);!wanted {ground_tile_remove(owner,i)}
+        for i:=len(ground_tiles(owner))-1;i>=0;i-=1 {
+            if _,wanted:=ground_wants(owner,ground_tiles(owner)[i].coord);!wanted {ground_tile_remove(owner,i)}
         }
-        for want in owner.cells {
+        for want in ground_wanted(owner) {
             if ground_tile_find(owner,want.coord)<0 {ground_ask(ground,e,want.coord)}
         }
         // The tiles under a change, of those it has.
-        if !all && len(changes)>0 && len(owner.tiles)>0 {
-            for tile in owner.tiles {
+        if !all && len(changes)>0 && len(ground_tiles(owner))>0 {
+            for tile in ground_tiles(owner) {
                 corner:=cell_corner(cell,tile.coord)
                 column:=mm.aabb_transform({{corner.x,-POSITION_MAX,corner.z},{corner.x+cell,POSITION_MAX,corner.z+cell}},frame_world)
                 for change in changes {
@@ -395,7 +400,7 @@ pcg_ground :: proc(
         }
         // A sparse tile holds the samples around the points of its source: another source asks them again.
         if loaded && !all {
-            for tile in owner.tiles {if tile.pool==SPARSE_POOL {ground_ask(ground,e,tile.coord)}}
+            for tile in ground_tiles(owner) {if tile.samples==0 {ground_ask(ground,e,tile.coord)}}
         }
         for request in asked {
             if request.entity!=e {continue}
@@ -405,8 +410,8 @@ pcg_ground :: proc(
         // A tile goes from whole to sparse, or back, as the sources move.
         if sources_moved || loaded {
             near:=scene.sources_near(sources.ptr,frame_world,fine_reach(s))
-            for tile in owner.tiles {
-                whole:=tile.pool!=SPARSE_POOL
+            for tile in ground_tiles(owner) {
+                whole:=tile.samples!=0
                 if tile_fine(&near,cell,tile.coord,whole)!=whole {ground_ask(ground,e,tile.coord)}
             }
         }
@@ -450,7 +455,7 @@ queue_order :: proc(ground:^Pcg_Ground,data:^Pcg_Data,graphs:^core.Table(Pcg_Gra
             continue
         }
         owner:=ground_owner(ground,task.entity)
-        if owner==nil {continue}
+        if owner.row==nil {continue}
         near,wanted:=ground_wants(owner,task.coord)
         if !wanted {continue}
         next:=task
@@ -626,12 +631,12 @@ ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graph
     // Temporary like the slices it holds: kept in the storage, the world would free them.
     reading:=Reading{q,exclusions,make([dynamic]Tile_Work,context.temp_allocator)}
     keys:=make([dynamic]u16,context.temp_allocator)
-    Owned :: struct {owner:^Pcg_Ground_Owner,entry:^Pcg_Data_Entry,graph:Pcg_Graph,frame_world,frame_local:mm.Mat4,ok:bool}
+    Owned :: struct {owner:Pcg_Ground_Owner,entry:^Pcg_Data_Entry,graph:Pcg_Graph,frame_world,frame_local:mm.Mat4,ok:bool}
     task_owner :: proc(ground:^Pcg_Ground,data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,$A),at:volume.Where,task:Pcg_Ground_Task) -> (o:Owned) {
         o.owner=ground_owner(ground,task.entity)
         world,placed:=core.get(at.worlds,task.entity)
         graph,shown:=core.get(graphs,task.entity)
-        if o.owner==nil || !placed || !shown {return}
+        if o.owner.row==nil || !placed || !shown {return}
         o.graph=graph
         o.entry=data_find(data,graph.source)
         frame:=graph_frame(graph,world.transform)
@@ -649,7 +654,7 @@ ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graph
         s:=&o.entry.source
         near:=scene.sources_near(sources,o.frame_world,fine_reach(s))
         held:=ground_tile_find(o.owner,task.coord)
-        sparse:=!task.fine && !tile_fine(&near,o.owner.cell_size,task.coord,held>=0 && o.owner.tiles[held].pool!=SPARSE_POOL)
+        sparse:=!task.fine && !tile_fine(&near,o.owner.cell_size,task.coord,held>=0 && ground_tiles(o.owner)[held].samples!=0)
         n:=int(o.owner.samples)
         w:=Tile_Work{task=task,frame_world=o.frame_world,frame_local=o.frame_local,cell_size=o.owner.cell_size,samples=n,sparse=sparse,uses_layers=source_uses_ground_layers(s)}
         count:=n*n
@@ -692,7 +697,7 @@ ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graph
     } else {sample(&reading,0,len(reading.work),jobs.OWNER)}
     for &w in reading.work {
         owner:=ground_owner(ground,w.task.entity)
-        if owner==nil || !w.coarse && int(owner.samples)!=w.samples || owner.cell_size!=w.cell_size {continue}
+        if owner.row==nil || !w.coarse && int(owner.samples)!=w.samples || owner.cell_size!=w.cell_size {continue}
         if _,wanted:=ground_wants(owner,w.task.coord);!wanted {continue}
         at:=ground_tile_find(owner,w.task.coord)
         // A coarse tile stands in for one not read yet, and says nothing where it finds no ground.
@@ -712,17 +717,19 @@ ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graph
         if w.uses_layers && (w.layers.over || slice.contains(known[:w.layers.count],false)) {
             core.report(problems,w.task.entity,"pcg.layers","the ground under cell %v of this Pcg_Graph has more terrains with other layers than it keeps apart (%d in a cell, GROUND_LAYERS_MAX in all), so a ground rule takes none of the ground of some of them: give the terrains under it the same layers, or fewer terrains",w.task.coord,TILE_LAYERS)
         }
-        if w.sparse {
-            ground_sparse_write(owner,w.task.coord,w.keys,w.heights,w.weights,w.kept)
-            continue
-        }
-        same:=at>=0 && owner.tiles[at].pool!=SPARSE_POOL && int(ground_tile_samples(owner,w.task.coord))==w.samples
-        heights,weights,kept,tile:=ground_tile(owner,w.task.coord,u32(w.samples))
+        samples:=u32(0) if w.sparse else u32(w.samples)
+        tile:=ground_tile(owner,w.task.coord,samples,len(w.heights))
         if tile==nil {
             core.report(problems,w.task.entity,"pcg.memory","out of memory for the ground under cell %v of this Pcg_Graph; it is read again when it changes: free memory",w.task.coord)
             continue
         }
-        if same && same_heights(heights,w.heights) && slice.equal(weights,w.weights) && slice.equal(kept,w.kept) {continue}
+        heights:=core.pool_items(&ground.heights,tile.heights)
+        weights:=core.pool_items(&ground.weights,tile.weights)
+        kept:=core.pool_items(&ground.kept,tile.kept)
+        keys:=core.pool_items(&ground.keys,tile.keys)
+        if tile.revision!=0 && same_heights(heights,w.heights) && slice.equal(weights,w.weights) &&
+            slice.equal(kept,w.kept) && slice.equal(keys,w.keys) {continue}
+        copy(keys,w.keys)
         copy(heights,w.heights)
         copy(weights,w.weights)
         copy(kept,w.kept)

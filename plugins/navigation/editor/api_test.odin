@@ -17,7 +17,7 @@ import mm "mirai:std/math"
 import nav "plugins:navigation/runtime"
 
 @(private)
-@(test_world,host="Agent_Shared")
+@(test_world,shared="Agent_Shared")
 Agent_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),

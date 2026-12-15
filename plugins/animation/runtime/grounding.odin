@@ -75,7 +75,6 @@ Grounding_Record :: struct {
 
 Grounding_Binding :: struct {
     record:Grounding_Record,
-    links:[dynamic]lib.Pose_Link,
 }
 
 // What the rays of a rig skip: the nearest of it and its parents with a body.
@@ -136,7 +135,7 @@ grounding_config_valid :: proc(config:Foot_Grounding) -> bool {
 @(private)
 grounding_bind :: proc(binding:^Grounding_Binding,state:^Playing,config:Foot_Grounding,problems:^core.Problems) -> bool {
     record:=&binding.record
-    if record.bound==state.bound && record.generation==state.generation && len(binding.links)>0 {return true}
+    if record.bound==state.bound && record.generation==state.generation && record.count>0 {return true}
     if !grounding_config_valid(config) {
         core.report(problems,state.entity,"animation.grounding_config","Foot_Grounding of this rig has a value out of range: count 1 to 16, a nonzero up, distances, times and weights finite and not negative, replant_distance not above release_distance, swing_fraction 0 to 1, and in each leg phase below 1 and max_distance not below step_distance; fix it")
         return false
@@ -173,18 +172,7 @@ grounding_bind :: proc(binding:^Grounding_Binding,state:^Playing,config:Foot_Gro
     body:=part(state,config.body,.Pelvis)
     parents:=playing_topology(state).parents[:]
     if !lib.skeleton_validate(playing_skeleton(state)) {grounding_inconsistent(problems,state.entity);return false}
-    links:=binding.links
-    replace_links:=len(parents)>cap(links)
-    if replace_links {links=nil}
-    if !program_array_resize(&links,len(parents)) {
-        memory_problem(problems,state.entity,"its grounding hierarchy");return false
-    }
-    if _,ok:=lib.pose_hierarchy_prepare(parents,links[:]);!ok {
-        if replace_links {delete(links)}
-        return false
-    }
-    if replace_links {delete(binding.links)}
-    binding.links=links
+    if len(playing_topology(state).links)!=len(parents) {return false}
     record^={}
     record.bones=bones
     record.count,record.body=i32(len(config.legs)),i32(body)
@@ -270,7 +258,7 @@ grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Fo
     record.blocked=0
     count:=len(config.legs)
     if len(playing_pose(state,.World))!=len(playing_pose(state,.Local)) || len(playing_pose(state,.World))==0 {grounding_inconsistent(problems,state.entity);return false}
-    hierarchy:=lib.Pose_Hierarchy{playing_topology(state).parents[:],binding.links[:]}
+    hierarchy:=lib.Pose_Hierarchy{playing_topology(state).parents[:],playing_topology(state).links[:]}
     basis:=mm.TRANSFORM_IDENTITY
     if inputs.parents!=nil {
         if parent,ok:=core.get(inputs.parents,state.entity);ok && parent.entity!=core.NONE {

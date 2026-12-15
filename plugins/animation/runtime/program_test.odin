@@ -94,7 +94,7 @@ a_program_blends_its_clips_with_curves_and_root_motion_under_the_layers_without_
     copied.states[0].stack.inertia.poses[1].position.x=17
     copied.states[0].program.players[0].player.time=17
     testing.expect(t,state.stack.inertia.poses[1].position.x==0 && raw_data(copied.states[0].stack.inertia.poses)!=raw_data(state.stack.inertia.poses))
-    testing.expect(t,state.program.players[0].player.time==before && raw_data(copied.states[0].program.players)!=raw_data(state.program.players))
+    testing.expect(t,state.program.players[0].player.time==before && copied.states[0].program.players[0].player.time==17)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     steady:=true
     for _ in 0..<100 {
@@ -209,7 +209,7 @@ synchronized_program_players_preserve_once_completion_and_leave_independent_samp
     run.key=512;run.sync=false;output.leaves[0]=run
     valid &&=program_players(&state,output,&content,animation,&events,&playback,.1,-1,&problems)
     independent:=abs(state.time-.1)<1e-5 && abs(state.motion.translation.x-.4)<1e-5 && !state.ended
-    for &slot in state.program.players {slot={}}
+    state.program.players,state.program.player_count={},0
     walk.loop=true;output.leaves[0]=walk
     valid &&=program_players(&state,output,&content,animation,&events,&playback,.2,-1,&problems)
     reset_from_empty:=abs(state.time-.2)<1e-5 && abs(state.motion.translation.x-.2)<1e-5
@@ -219,33 +219,31 @@ synchronized_program_players_preserve_once_completion_and_leave_independent_samp
 }
 
 @(test)
-program_players_allocate_only_for_programs_replay_once_clips_and_retire_optional_buffers :: proc(t:^testing.T) {
+program_players_start_without_allocating_replay_once_clips_and_reset :: proc(t:^testing.T) {
     content:host.Content_Animation;defer program_test_content_free(&content)
     state:=program_test_content(t,&content);defer playing_free(&state)
     playback:Playback;defer playback_free(&playback)
     events:Animation_Events;defer delete(events.items)
     built:=program_test_output(program_test_leaf("walk",0));output:=&built
     animation:=ANIMATION_DEFAULT;animation.loop=false
-    testing.expect(t,state.program.players==nil && state.stack==nil)
+    testing.expect(t,state.program.player_count==0 && state.stack==nil)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
-    failed:=program_players(&state,output,&content,animation,&events,&playback,0,-1,nil)
+    started:=program_players(&state,output,&content,animation,&events,&playback,0,-1,nil)
     context=saved
-    testing.expect(t,!failed && len(state.program.players)==0 && state.program.frame==0)
+    testing.expect(t,started && state.program.player_count==1 && state.program.frame==1)
     if !testing.expect(t,program_players(&state,output,&content,animation,&events,&playback,2,-1,nil)) {return}
-    testing.expect(t,len(state.program.players)>0 && state.ended && state.time==2)
+    testing.expect(t,state.program.player_count==1 && state.ended && state.time==2)
     animation.playing=false
     testing.expect(t,program_players(&state,output,&content,animation,&events,&playback,.1,-1,nil))
     testing.expect(t,!state.was_playing && state.ended && state.time==2)
     animation.playing=true
     testing.expect(t,program_players(&state,output,&content,animation,&events,&playback,.5,-1,nil))
     testing.expect(t,state.was_playing && !state.ended && abs(state.time-.5)<1e-5)
-    slots:=raw_data(state.program.players)
     assets:host.Assets
     app:=host.App{assets=&assets,allocator=context.allocator}
     animation.asset={5,6}
     _,programmed,valid:=program_resolve(&state,animation,&app,nil,0)
-    testing.expect(t,valid && !programmed && cap(state.program.players)==0 && !state.program.ready)
-    testing.expect(t,slots!=nil)
+    testing.expect(t,valid && !programmed && state.program.player_count==0 && !state.program.ready)
 }
 
 @(test)

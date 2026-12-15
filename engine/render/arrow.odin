@@ -32,7 +32,7 @@ arrow_draw :: proc(lines:^Debug_Lines,pose:mm.Transform,arrow:Arrow) {
     gpu.debug_arrow_solid(lines,from,from+span,color,length*ARROW_RADIUS)
 }
 
-@(storage,transient)
+@(storage,life="transient")
 Arrows_Drawn :: struct {vertices:[]Debug_Vertex}
 
 // The arrows with in_game on that are not hidden.

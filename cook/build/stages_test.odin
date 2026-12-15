@@ -447,3 +447,27 @@ import "mirai:core"
     errors=world_generate(&p).errors
     testing.expectf(t,len(errors)==1 && errors_have(errors,"watch","Position","move"),"%v",errors)
 }
+
+@(test)
+a_step_cycle_does_not_emit_spurious_unused_stale_errors :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"cycle-stale")
+    if folder=="" {return}
+    data:=`package core
+@(component) A :: struct {x:f32}
+@(component) B :: struct {x:f32}
+@(component) C :: struct {x:f32}
+@(step="fixed",stage="simulate") late_write :: proc(c:^Table(C)) {}
+`
+    game:=`package game
+import "mirai:core"
+@(step="fixed",stage="input",stale="C") reader :: proc(c:^core.Table(core.C,.Read)) {}
+@(step="fixed",stage="intent",after="step_b") step_a :: proc(a:^core.Table(core.A),b:^core.Table(core.B,.Read)) {}
+@(step="fixed",stage="intent",after="step_a") step_b :: proc(b:^core.Table(core.B),a:^core.Table(core.A,.Read)) {}
+`
+    p,ok:=stages_project(t,folder,data,game)
+    if !ok {return}
+    errors:=world_generate(&p).errors
+    testing.expectf(t,len(errors)==1 && errors_have(errors,"wait for each other"),"%v",errors)
+    testing.expectf(t,!errors_have(errors,"stale entry"),"%v",errors)
+}

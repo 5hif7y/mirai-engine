@@ -15,21 +15,27 @@ SYNCED_RIG_DEFAULT :: Synced_Rig{enabled=true}
 
 // Before the tick samples: what the master played until the last tick, one tick on.
 @(step="fixed",loops="game editor",stage="apply",before="animation_sample")
-animation_synced_rigs :: proc(synced:^core.Table(Synced_Rig,.Read),actions:core.Ref(Action_Runtime),requests:^Animation_Requests,time:core.Time) {
+animation_synced_rigs :: proc(
+    synced:^core.Table(Synced_Rig,.Read),playback:core.Ref(Playback),
+    paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,
+    actions:core.Ref(Action_Runtime),requests:^Animation_Requests,time:core.Time,
+) {
     if !time.playing || actions.ptr==nil {return}
     for row in 0..<core.count(synced) {
         sync:=core.at(synced,row)
         if !sync.enabled {continue}
         slave:=core.entity_at(synced,row)
         master:=action_plan(actions.ptr,sync.master)
-        if master==nil {continue}
+        own:=action_plan(actions.ptr,slave)
+        if master==nil || own==nil {continue}
+        playing:=animation_playing(playback,sync.master)
+        step_dt:=time.dt*core.pace_of(clock,paces,sync.master) if playing else 0
         state:=action_state(actions.ptr,sync.master)
         for &slot in state.slots {
             if !synced_slot(master,&slot) {continue}
-            play_at(requests,slave,base.text_get(master.profile.actions[slot.action].name[:]),slot.elapsed+time.dt)
+            if action_named(own,master.names[slot.action].name)<0 {continue}
+            play_at(requests,slave,base.text_get(master.profile.actions[slot.action].name[:]),slot.elapsed+step_dt)
         }
-        own:=action_plan(actions.ptr,slave)
-        if own==nil {continue}
         for &slot in action_state(actions.ptr,slave).slots {
             if !synced_slot(own,&slot) {continue}
             name:=own.names[slot.action].name

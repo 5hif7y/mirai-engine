@@ -981,6 +981,12 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
     scene,shift:=app.scene,app.scene_shift
     app.scene,app.scene_shift={},{}
     defer app.scene,app.scene_shift=scene,shift
+    ui_size:=app.ui_input.size
+    if app.ui_input.size.x<=0 || app.ui_input.size.y<=0 {
+        d:=max(app.density,0.01)
+        app.ui_input.size={f32(app.drawable.x),f32(app.drawable.y)}/d
+    }
+    defer app.ui_input.size=ui_size
     alone:=size!={}
     texture:render.Texture_Handle
     if alone {texture=render.view_texture_add(r,u32(size.x),u32(size.y),"capture") or_return}

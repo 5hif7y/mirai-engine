@@ -80,13 +80,38 @@ rig_source :: proc(state:^anim.Playing,socket:u64) -> (source:u64,time:f32,cut:b
 }
 
 @(private)
+rig_pose_pending :: proc "contextless" (playback:^anim.Playback,animations:^core.Table(anim.Animation),state:^anim.Playing) -> bool {
+    at:=state
+    for _ in 0..<core.HIERARCHY_DEPTH {
+        if at==nil {return false}
+        if !at.pose_ready {return true}
+        if at.asset=={} && animations!=nil {
+            if a,ok:=core.view(animations,at.entity);ok && a.ptr.asset!={} {return true}
+        }
+        if at.leader==core.NONE || at.leader==at.entity {return false}
+        if playback==nil {return false}
+        index:=core.entity_index(at.leader)
+        if index>=len(playback.rows) || playback.rows[index]==0 {return true}
+        row:=int(playback.rows[index])-1
+        if row<0 || row>=len(playback.states) {return true}
+        at=&playback.states[row]
+    }
+    return false
+}
+
+@(private)
 rig_poses :: proc(s:^editor.Session,w:core.World_Ref,out:^[dynamic]editor.Rig_Pose,allocator:runtime.Allocator) {
     playback:=core.world_storage_of(w,anim.Playback)
     if playback==nil {return}
+    animations:=core.world_table_of(w,anim.Animation)
     cache:^anim.Skeleton_Assets
     if s.app!=nil && s.app.shared!=nil {cache=core.world_storage_of(core.world_ref(s.app.shared,s.info,.Shared),anim.Skeleton_Assets)}
     for &state in playback.states {
         if !state.pose_ready || state.skeleton=={} {continue}
+        // Hold off while an authored animation source (or Pose_Source leader) is still
+        // loading/compressing so the initial rest pose is not compared against the first
+        // loaded clip pose as a snap.
+        if rig_pose_pending(playback,animations,&state) {continue}
         pose,posed:=anim.pose_space(core.ref(playback),state.entity,context.temp_allocator)
         if !posed {continue}
         bones,bones_error:=make([][3]f32,len(pose),allocator)

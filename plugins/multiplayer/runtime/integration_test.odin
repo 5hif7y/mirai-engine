@@ -65,6 +65,7 @@ Net_Test_Tables :: struct {
     places:core.Pose_Target_Places,
     body_places:core.Places,
     root:scene.Scene_Root,
+    loading:scene.Scene_Loading,
     scene_requests:scene.Scene_Requests,
     scene_results:scene.Scene_Results,
     connections:Net_Connections,
@@ -176,15 +177,15 @@ net_test_physics :: proc(w:^$W,shared:^Net_Test_Shared,app:^host.App) {
     core.settle(shared.info,w,nil)
     for value,index in w.values.values {
         w.force.total+=value.force
-        phys.apply_force(&w.requests,w.values.entities[index],{value.force,0,0})
+        e:=w.values.entities[index]
+        if core.has(&w.rigids,e) {phys.apply_force(&w.requests,e,{value.force,0,0})}
     }
     phys.physics_places(&w.body_places,&w.requests,core.ref(&w.state),core.read(&w.rigids),core.read(&w.characters))
-    // Its characters have no Character_Move: they stand where they are.
     phys.physics_step(&w.state,core.ref(&w.settings),&w.requests,&w.events,&shared.colliders,app,w.time,
         core.read(&w.rigids),core.read(&w.colliders),core.read(&w.characters),&w.moves,&w.joints,
         core.read(&w.statics),core.read(&w.parents),core.read(&w.names),&w.transforms,&w.bodies,core.read(&w.replicas),
-        &w.character_states,&w.joint_states,{},nil,{},core.ref(&w.sync_check),&w.simulation_hash,nil,nil,
-        core.read(&w.gravities),core.read(&w.volumes),core.read(&w.worlds),{},{},core.ref(&w.hierarchy),{},{},{},{},nil,nil)
+        &w.character_states,&w.joint_states,{},nil,{},core.ref(&w.sync_check),&w.simulation_hash,nil,shared.session!=nil?shared.session.problems:nil,
+        core.read(&w.gravities),core.read(&w.volumes),core.read(&w.worlds),{},{},core.ref(&w.hierarchy),{},{},{},{},core.read(&w.carried),nil)
     core.settle(shared.info,w,nil)
 }
 

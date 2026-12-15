@@ -137,7 +137,7 @@ wet_after :: proc "contextless" (before,share,dt:f32) -> f32 {
     return clamp(max(share,before-dt/WET_SECONDS),0,1)
 }
 
-@(step="fixed",loops="game editor",stage="simulate",after="physics_step",stale="Water")
+@(step="fixed",loops="game editor",stage="simulate",after="physics_step")
 water_bodies :: proc(wet:^Water_Wet,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),births:^core.Births,view:core.View,time:core.Time) {
     if !time.playing || !(time.dt>0) {return}
     found:[WET_CAPACITY]phys.Fluid_Body

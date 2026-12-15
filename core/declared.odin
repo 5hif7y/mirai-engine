@@ -9,7 +9,8 @@ Declared :: struct {
     shared,host,by_world:bool,
     single:bool, // a component the world uses one of at a time: its table keeps one row on
     far:bool,    // a component that draws a far form of its own: its entity stays when its section unloads
-    derived:bool, // a component only code adds and nobody authors: a save, a copy and the undo leave it out
+    derived:bool, // runtime only, excluded from documents, duplication and undo
+    save:bool,    // also keep this derived component in saved games
     was:string,   // a component: the names it had, separated by spaces; a table of a document under one of them is its table
     replication:Replication,
     queue:bool,        // a storage of requests that many push and one library takes
@@ -76,6 +77,7 @@ declared_read :: proc(d:^Declared,options:map[string]string,editor:bool) -> (inv
     _,d.single=options["single"]
     _,d.far=options["far"]
     _,d.derived=options["derived"]
+    _,d.save=options["save"]
     d.was=options["was"] or_else ""
     _,d.queue=options["queue"]
     _,d.persist=options["persist"]

@@ -8,7 +8,7 @@ import "mirai:std/base"
 callbacks_are_package_procedures_and_only_the_step_is_bound :: proc(t:^testing.T) {
     for attribute in strings.split(CUSTOM_ATTRIBUTES,",",context.temp_allocator) {
         switch attribute {
-        case "mind","act","copy","copy_kept","swap","diff","free","reset","save_prepare":
+        case "mind","act","require","with","copy","copy_kept","swap","diff","free","reset","save_prepare":
             testing.expectf(t,false,"%s is not a world attribute",attribute)
         }
     }

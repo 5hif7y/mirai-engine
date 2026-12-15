@@ -37,7 +37,7 @@ Shot_World :: struct {
 // Resolves the pellets of the tick that no one resolved before and applies them: a Shot for each,
 // a Hit for what it reached with the effect its tags pick, where this end decides the user. Nothing
 // runs in a tick without pellets.
-@(step="fixed",loops="game",after="abilities_step",stale="Hit_Zone_Pose")
+@(step="fixed",loops="game",after="abilities_step")
 abilities_shots :: proc(shots:^Ability_Shots,data:Ability_Data,sheets:core.Ref(Ability_Sheets),requests:^Ability_Requests,events:^Ability_Events,w:Shot_World) {
     if shots.count==0 && shots.dropped==0 {return}
     w:=w

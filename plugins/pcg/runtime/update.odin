@@ -193,7 +193,7 @@ build_before :: proc(a,b:Build) -> bool {
     return coord_before(a.input.coord,b.input.coord)
 }
 
-@(step="fixed frame",loops="game editor",stage="simulate",stale="Id World_Transform")
+@(step="fixed frame",loops="game editor",stage="simulate",stale="World_Transform")
 pcg_update :: proc(
     generated:^Pcg_Generated,data:core.Ref(Pcg_Data),grounds:core.Ref(Pcg_Ground),suppressions:core.Ref(Pcg_Suppressions),
     graphs:^core.Table(Pcg_Graph,.Read),zones:^core.Table(Pcg_Zone,.Read),ids:^core.Table(core.Id,.Read),at:volume.Where,

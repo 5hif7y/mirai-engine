@@ -429,7 +429,7 @@ a_capture_leaves_out_what_hangs_from_a_reference :: proc(t:^testing.T) {
     test_world_settle(w)
     for sections in ([2]bool{false,true}) {
         document:asset.Scene
-        _,error:=capture(ref,&document,&types,{id={1,2},sections=sections})
+        _,error:=capture(ref,&document,&types,{id={1,2},saved=sections})
         testing.expect_value(t,error,Error.None)
         testing.expect_value(t,asset.scene_entity_count(&document),sections?2:1)
         _,referenced:=asset.scene_get(&document,1,"Scene_Reference",Scene_Reference)

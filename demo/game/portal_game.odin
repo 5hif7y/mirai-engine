@@ -172,7 +172,7 @@ portal_fit :: proc(wall:mm.Transform,box:Surface_Box,point,normal,up:[3]f32,othe
 }
 
 // The shots, the carried cube and the throws of whoever has a portal gun.
-@(step="fixed",stale="Portal_Cube Vertical World_Transform")
+@(step="fixed",stale="Portal_Cube")
 portal_gun :: proc(
     guns:^core.Table(Portal_Gun),mouths:^core.Table(Portal_Mouth),surfaces:^core.Table(Portal_Surface,.Read),cubes:^core.Table(Portal_Cube,.Read),
     rims:^core.Table(portals.Portal_Rim,.Read),openings:^core.Table(portals.Portal,.Read),
@@ -301,7 +301,7 @@ portal_links :: proc(mouths:^core.Table(Portal_Mouth,.Read),openings:^core.Table
 
 // What the physics of the tick did in the chamber: cubes and players that went through a grill, the
 // buttons that something stands on, and the cubes that fell out.
-@(step="fixed",stage="react",stale="World_Transform")
+@(step="fixed",stage="react")
 portal_chamber :: proc(
     cubes:^core.Table(Portal_Cube),buttons:^core.Table(Floor_Button),grills:^core.Table(Grill,.Read),guns:^core.Table(Portal_Gun,.Read),
     colliders:^core.Table(phys.Collider,.Read),worlds:^core.Table(core.World_Transform,.Read),events:core.Ref(phys.Physics_Events),

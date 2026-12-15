@@ -25,7 +25,7 @@ Water_Lab_State :: struct {
 water_lab :: proc(
     screens:^core.Table(gui.UI_Screen),names:^core.Table(core.Name,.Read),
     waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(water.Water),remotes:^core.Table(core.Remote,.Read),
-    ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),interface:^gui.Gui,state:^Water_Lab_State,
+    ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),interface:^gui.Gui,state:^Water_Lab_State,time:core.Time,
 ) {
     lab:=core.entity_named(names,WATER_LAB)
     screen,found:=core.get(screens,lab)
@@ -49,7 +49,7 @@ water_lab :: proc(
         if state.sea!=screen.entity {
             state.sea,state.atlas,state.strengths=screen.entity,sea.atlas!={},sea.atlas!={}?sea.atlas:WATER_LAB_ATLAS
         }
-        if on,ok:=gui.changed(events,lab,"atlas",interface);ok {
+        if on,ok:=gui.changed(events,lab,"atlas",time.resimulating?nil:interface);ok {
             sea.atlas=on?state.strengths:{}
         }
     }

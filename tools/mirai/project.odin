@@ -256,6 +256,7 @@ cmd_generate :: proc(root:string,args:[]string) -> int {
     }
     defer project.close(&p)
     out,written:=build.world_write_files(&p)
+    build.rollback_report(&out)
     if written {
         out.errors=build.asset_refs_check(project.asset_folders(&p,context.temp_allocator),out.asset_refs,context.temp_allocator)
         written=len(out.errors)==0

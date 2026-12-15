@@ -60,7 +60,7 @@ Capture_Desc :: struct {
     previous:^asset.Scene, // the document the world came from, whose kind the capture keeps
     id:base.Asset_Id,      // zero: the id of previous
     entities:[]core.Entity, // when given, only these, as roots without what is under them; their Entity fields keep the Id of an entity left out
-    sections:bool,          // also what hangs from a Scene_Reference, which its own scene keeps otherwise: a saved game
+    saved:bool,             // a saved game includes loaded sections and runtime progress
     section:core.Entity,    // only what hangs from this Scene_Reference, as its own scene, with the Ids of that scene
     excluded:[]typeid,      // components left out: what a network session keeps on entities, which a saved game does not
     temporary_ids:map[core.Entity]base.Entity_Id, // identities used only in this capture; 0: left out with what is under it, also when it has an Id
@@ -493,11 +493,16 @@ read_default :: proc(info:^core.Table_Info,allocator:=context.temp_allocator) ->
     return default,true
 }
 
+@(private)
+component_stored :: proc(info:^core.Table_Info,saved:bool) -> bool {
+    return !info.derived || saved && info.save
+}
+
 // Writes the document of a world into scene, which it initializes: the
 // entities that have an Id, depth first, with their name, parent and order
 // among their siblings; an entity without Id is left out with everything
 // under it, and what hangs from a Scene_Reference, which its own scene keeps,
-// unless desc.sections. Each component with something to save becomes a
+// unless desc.saved. Each component with something to save becomes a
 // table: transient fields are zero and Entity fields hold the Id of the
 // entity they name.
 capture :: proc(w:core.World_Ref,scene:^asset.Scene,asset_types:^asset.Types,desc:Capture_Desc={},allocator:=context.allocator) -> (report:Report,error:Error) {
@@ -565,7 +570,7 @@ capture :: proc(w:core.World_Ref,scene:^asset.Scene,asset_types:^asset.Types,des
         row:=u32(len(placed))
         append(&placed,visit)
         row_of[visit.entity]=row
-        if !desc.sections && references!=nil && core.has(references,visit.entity) {continue}
+        if !desc.saved && references!=nil && core.has(references,visit.entity) {continue}
         first,order:=len(stack),u32(0)
         for child:=core.first_child(hierarchy,visit.entity);child!=core.NONE;child=core.next_sibling(hierarchy,child) {
             if capture_id(ids,temporary,child)==0 {continue}
@@ -598,8 +603,8 @@ capture :: proc(w:core.World_Ref,scene:^asset.Scene,asset_types:^asset.Types,des
     pending:=unresolved_map(core.world_storage_read_of(core.world_read(w),Unresolved_References))
     for &info,at in w.info.tables {
         value_type:=&types.tables[at]
-        if info.place!=w.place || is_structural(info.type) || info.derived || value_type.type==serial.TYPE_NONE {continue}
-        if info.type==Section_Member && !desc.sections {continue}
+        if info.place!=w.place || is_structural(info.type) || !component_stored(&info,desc.saved) || value_type.type==serial.TYPE_NONE {continue}
+        if info.type==Section_Member && !desc.saved {continue}
         linked:=info.type==Prefab_Instance?core.world_table_of(w,Prefab_Member):nil // a spawned copy has none: no document holds it
         if slice.contains(desc.excluded,info.type) {continue}
         size:=info.info.size

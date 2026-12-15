@@ -112,9 +112,11 @@ The field of each type is its `snake_case` name, with the package in front if tw
   - `persist` also stores plain player progress in the profile. Queues and events cannot persist.
   - `transient` stays in its original world across clear, copy, swap and rollback. Frame input
     and world identity use it.
-- `derived` applies to components. It excludes runtime rows from authored documents, undo and
-  saves. Such rows can still replicate. The field tag `mirai:"transient"` independently skips
-  serialization of that field.
+- `@(component,derived)` marks runtime rows. Documents, Add Component, duplication, undo and
+  ordinary saves omit them. Use `@(component,derived,save)` for runtime progress a saved game
+  must restore. Only saved games include these rows and remap their entity references on load.
+  Both kinds can replicate. The field tag `mirai:"transient"` skips that field independently.
+  Component rows hold plain data, including inside nested structs and fixed arrays.
 - `@(storage, host)`: a value in `Shared`.
 - `@(storage, host, by_world)`: a value in `Shared` for each `World`, in a `core.By_World`.
   Functions receive it like any storage (`^S`, `core.Ref(S)`) and get that of their world; the
@@ -130,7 +132,7 @@ The field of each type is its `snake_case` name, with the package in front if tw
 after the storage in snake case. For `Physics_State`, for example, `physics_state_copy` copies
 the simulation and `physics_state_copy_kept` copies only what rollback history needs.
 The remaining suffixes are `_swap`, `_diff`, `_free`, `_reset` and `_save_prepare`.
-The generator checks
+The generator rejects misspelled hook suffixes, checks
 [signatures](../.agents/skills/mirai-core/references/generator.md#storage-hooks) and rejects hooks
 that cannot run for that lifetime. Without a hook, `core` copies and frees dynamic arrays and slices
 by reflection, swaps bytes, and clears by freeing and restoring defaults.
@@ -164,6 +166,10 @@ door_move :: proc(
   plugins in dependency order and the project's; files and declaration); a function runs after
   those it waits for
   ([order](../.agents/skills/mirai-core/references/generator.md#order)).
+- `requires="A B"` runs the step when each named table has active rows or unseen removals.
+- `stale="A B"` acknowledges reads before a later stage writes those values. Generation
+  rejects redundant entries. The intent stage and late phase can read derived results from the
+  previous pass without an annotation.
 - `@(server)`: only where the rules are decided (a single-player game or a server); a client
   neither runs nor resimulates it.
 - Parameters are bound by type:
@@ -204,6 +210,9 @@ The generator rejects with a message:
   `ui` and `render`. The clock of each world is its `core.Time`, which is copied with it; what
   belongs to the frame (`core.Frame_Time`, `core.Frame_Input`) is `transient` and a copy does not
   overwrite it.
+- Generation and checking warn when a fixed step can write host storage during replay, including
+  calls with a mutable pointer. Guard the write with `!time.resimulating`. Only per-world host
+  storages that implement replay or deduplicate its effects can declare `replay_driver`.
 - The editor loop runs the same with `fixed` once per frame and `dt` 0.
 - A dedicated server (`--dedicated`) runs neither `ui` nor `render`, which belong to whoever
   watches.

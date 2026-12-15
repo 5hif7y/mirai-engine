@@ -130,7 +130,7 @@ game_shots :: proc(shots:core.Ref(abilities.Ability_Events),damage:^destruct.Des
 // The wall is an Interactable and the player an Interactor of the action
 // use: a use held at the wall to its end shatters what is left of it. The
 // server decides it, as a hit.
-@(step="fixed",server,stale="Vertical World_Transform")
+@(step="fixed",server)
 game_shatter :: proc(used:core.Ref(scene.Interaction_Events),aims:inp.Aims,damage:^destruct.Destruct_Requests) {
     for event in used.items {
         if event.kind!=.Completed {continue}
@@ -143,7 +143,7 @@ game_shatter :: proc(used:core.Ref(scene.Interaction_Events),aims:inp.Aims,damag
 
 // A jump at a ledge asks for the ledge jump, which starts with the jump where its sheet allows
 // it. Every end runs it for the characters it decides (abilities applies a use only there).
-@(step="fixed",stale="Character_State")
+@(step="fixed")
 game_ledge_jump :: proc(
     jumpers:^core.Table(Ledge_Jump,.Read),grounds:^core.Table(phys.Character_State,.Read),motions:^core.Table(core.Motion,.Read),
     walk_actions:inp.Input_Of(locomotion.Walk_Action),physics:core.Ref(phys.Physics_State),requests:^abilities.Ability_Requests,

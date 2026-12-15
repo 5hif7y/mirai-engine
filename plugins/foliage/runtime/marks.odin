@@ -166,7 +166,7 @@ marks_index :: proc(m:^Foliage_Marks,marked:^core.Table(Foliage_Marked,$A),folia
 // marked before changes its entry; a new one goes to an entity of its cell
 // with room, and past them to a new one under the Foliage. A client asks
 // nothing; what the server marked arrives.
-@(step="fixed frame",loops="game editor",stage="simulate",stale="Id")
+@(step="fixed frame",loops="game editor",stage="simulate")
 foliage_marks :: proc(
     m:^Foliage_Marks,requests:^Foliage_Requests,marked:^core.Table(Foliage_Marked),foliages:^core.Table(Foliage,.Read),ids:^core.Table(core.Id,.Read),
     authority:core.Ref(core.Network),commands:core.Commands,allocator:runtime.Allocator,problems:^core.Problems,

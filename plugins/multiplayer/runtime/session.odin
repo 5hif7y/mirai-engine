@@ -116,7 +116,7 @@ Session_Request :: struct {
 // The network of a World: each one serves, joins or opens nothing on its own.
 // The application keeps one for each World (by_world), outside it: the
 // sockets do not go with a copy of the World, and it closes when the World is freed.
-@(storage,host,by_world)
+@(storage,host,by_world,replay_driver)
 Net_Session :: struct {
     problems:^core.Problems, // of the World while a step of the network runs, nil outside
     opened:bool,

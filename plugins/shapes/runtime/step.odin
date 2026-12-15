@@ -112,16 +112,16 @@ shapes_release :: proc(cache:^Shapes_Cache,assets:^host.Assets) {
 // Rigid_Body, Collider or Material_Values changed, and the splines that
 // changed, moved or whose ground changed, are built again, all of them in
 // parallel, and their meshes are generated here.
-@(step="fixed frame",loops="game editor",stage="simulate",before="physics_prepare",stale="Drawn_Elsewhere")
+@(step="fixed frame",loops="game editor",stage="simulate",before="physics_prepare")
 shapes_update :: proc(
     cache:^Shapes_Cache,assets:^host.Assets,job_system:^jobs.Job_System,allocator:runtime.Allocator,commands:core.Commands,
     shapes:^core.Table(Shape,.Read),brushes:^core.Table(Shape_Brush,.Read),parts:^core.Table(Shape_Part,.Read),rigids:^core.Table(physics.Rigid_Body,.Read),
     colliders:^core.Table(physics.Collider),meshes:^core.Table(render.Mesh_Renderer),tints:^core.Table(render.Material_Values),
     transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),problems:^core.Problems,
     splines:^core.Table(volume.Spline,.Read),ground:core.Ref(core.Ground_Queries),world:core.World_Ref,
-    bends:^core.Table(Bend,.Read),elsewhere:^core.Table(render.Drawn_Elsewhere,.Read),
+    bends:^core.Table(Bend,.Read),elsewhere:^core.Table(render.Drawn_Elsewhere,.Read),time:core.Time,
 ) {
-    if cache==nil || assets==nil {return}
+    if time.resimulating || cache==nil || assets==nil {return}
     cs:=core.changes(shapes,&cache.shapes_seen)
     cp:=core.changes(splines,&cache.splines_seen)
     cn:=core.changes(bends,&cache.bends_seen)

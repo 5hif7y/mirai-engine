@@ -117,7 +117,7 @@ generate :: proc(t:^testing.T,f:^Shapes_Test,suppressed:[]u64={}) -> bool {
 test_step :: proc(f:^Shapes_Test,cache:^Pcg_Shapes_Cache=nil) {
     w:=&f.w
     c:=cache if cache!=nil else &f.cache
-    pcg_shapes_update(c,core.read(&w.outputs),core.read(&w.parts),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.parents),core.ref(&f.generated),core.ref(&w.data),core.commands(w,test_world_info(w)),context.allocator,&f.problems)
+    pcg_shapes_update(c,core.read(&w.outputs),core.read(&w.parts),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.parents),core.ref(&f.generated),core.ref(&w.data),core.commands(w,test_world_info(w)),context.allocator,&f.problems,{})
     test_world_settle(w)
 }
 
@@ -253,7 +253,7 @@ copies_and_rollbacks_never_duplicate_children :: proc(t:^testing.T) {
     if !testing.expect(t,test_world_copy(&play,&f.w)) {return}
     cache:Pcg_Shapes_Cache
     defer pcg_shapes_cache_free(&cache)
-    pcg_shapes_update(&cache,core.read(&play.outputs),core.read(&play.parts),core.read(&play.graphs),core.read(&play.worlds),core.read(&play.parents),core.ref(&f.generated),core.ref(&play.data),core.commands(&play,test_world_info(&play)),context.allocator,&f.problems)
+    pcg_shapes_update(&cache,core.read(&play.outputs),core.read(&play.parts),core.read(&play.graphs),core.read(&play.worlds),core.read(&play.parents),core.ref(&f.generated),core.ref(&play.data),core.commands(&play,test_world_info(&play)),context.allocator,&f.problems,{})
     test_world_settle(&play)
     testing.expect(t,cache.stats.passes==1 && cache.stats.made==0 && cache.stats.ended==0 && same_keys(kids,children(&play)),"the copy keeps the children it has")
     // A snapshot, then a module suppressed, then the snapshot back.
@@ -295,7 +295,7 @@ a_clean_tick_does_no_work_and_a_world_anchored_graph_follows_its_entity :: proc(
         context.allocator=mem.tracking_allocator(&track)
         context.temp_allocator=context.allocator
         w:=&f.w
-        pcg_shapes_update(&f.cache,core.read(&w.outputs),core.read(&w.parts),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.parents),core.ref(&f.generated),core.ref(&w.data),core.commands(w,test_world_info(w)),context.allocator,&f.problems)
+        pcg_shapes_update(&f.cache,core.read(&w.outputs),core.read(&w.parts),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.parents),core.ref(&f.generated),core.ref(&w.data),core.commands(w,test_world_info(w)),context.allocator,&f.problems,{})
     }
     testing.expect(t,f.cache.stats.passes==passes && track.total_allocation_count==0,"a clean tick compares nothing and allocates nothing")
     // The points of a world-anchored graph are of the world: under its entity at x 100 they sit 100 back.

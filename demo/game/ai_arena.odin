@@ -172,7 +172,7 @@ Zombie_World :: struct {
     requests:^anim.Animation_Requests,
 }
 
-@(step="fixed",server,stale="Nav_Far Nav_Path Smart_State World_Transform")
+@(step="fixed",server,stale="Nav_Far")
 zombie_think :: proc(params:Zombie_World) {
     w:=params
     acts:=[Zombie_Act]proc(a:^ai.Act(Zombie_Act)) -> ai.Status{
@@ -268,7 +268,7 @@ Soldier_World :: struct {
     noises:^behavior.Noises,
 }
 
-@(step="fixed",server,stale="Nav_Far Nav_Path Navigation Navigation_Builds Smart_State World_Transform")
+@(step="fixed",server,stale="Nav_Far Navigation Navigation_Builds")
 soldier_think :: proc(params:Soldier_World) {
     w:=params
     acts:=[Soldier_Act]proc(a:^ai.Act(Soldier_Act)) -> ai.Status{
@@ -481,7 +481,7 @@ Boss_World :: struct {
     requests:^anim.Animation_Requests,
 }
 
-@(step="fixed",server,stale="Nav_Far Nav_Path Smart_State World_Transform")
+@(step="fixed",server,stale="Nav_Far")
 boss_think :: proc(params:Boss_World) {
     w:=params
     acts:=[Boss_Act]proc(a:^ai.Act(Boss_Act)) -> ai.Status{
@@ -579,7 +579,7 @@ Guard_World :: struct {
     arena:Arena,
 }
 
-@(step="fixed",server,stale="Nav_Far Nav_Path Smart_State World_Transform")
+@(step="fixed",server,stale="Nav_Far")
 guard_think :: proc(params:Guard_World) {
     w:=params
     acts:=[Guard_Act]proc(a:^ai.Act(Guard_Act)) -> ai.Status{
@@ -973,7 +973,7 @@ arena_drone :: proc(c:core.Commands,position:mm.Vec3) -> core.Entity {
 }
 
 // The carts drive and park; the bells ring.
-@(step="fixed",server,stale="World_Transform")
+@(step="fixed",server)
 arena_carts :: proc(carts:^core.Table(Arena_Cart,.Read),bodies:^phys.Body_Requests,bells:^core.Table(Arena_Bell,.Read),worlds:^core.Table(core.World_Transform,.Read),noises:^behavior.Noises,time:core.Time) {
     if !time.playing || time.dt<=0 {return}
     // Every cart is at the same point of its cycle.
@@ -1000,7 +1000,7 @@ arena_carts :: proc(carts:^core.Table(Arena_Cart,.Read),bodies:^phys.Body_Reques
 
 // The hero walks around the boss, hurts it while near and staggers it now
 // and then; a fallen boss rises again after a while.
-@(step="fixed",server,stale="World_Transform")
+@(step="fixed",server)
 arena_targets :: proc(
     targets:^core.Table(Arena_Target),bosses:^core.Table(Boss),worlds:^core.Table(core.World_Transform,.Read),
     requests:^nav.Nav_Requests,state:^Arena_State,time:core.Time,

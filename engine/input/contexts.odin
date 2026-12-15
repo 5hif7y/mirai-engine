@@ -40,7 +40,7 @@ Input_Contexts :: struct {
 
 // One row on each owner in the save snapshot. A missing seat reference must
 // not turn a context that was local to one seat into one for every player.
-@(component)
+@(component,derived,save)
 Saved_Input_Context :: struct {
     seat:core.Entity,
     input_context:Input_Context,

@@ -182,7 +182,7 @@ terrain_sync :: proc(s:^editor.Session,tool:^Terrain_Tool,terrains:^core.Table(t
     }
     editor.revision_sync(s,&tool.history,terrains,a,REVISIONS,tool,follow)
 }
-@(step="frame",stale="Terrain Terrain_Chunk")
+@(step="frame",stale="Terrain")
 terrain_sculpt :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref,terrains:^core.Table(terrain.Terrain,.Read),chunks:^core.Table(terrain.Terrain_Chunk,.Read),worlds:^core.Table(core.World_Transform,.Read),assets:^host.Assets,extras:^host.Frame_Extras,job_system:^jobs.Job_System,allocator:runtime.Allocator,input:core.Input,view:core.View,frame:core.Frame_Time) {
     stroke:=&tool.stroke
     defer terrain_focus(s,tool,world,input)

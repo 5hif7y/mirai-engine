@@ -23,8 +23,9 @@ Bridges `asset.Scene` documents (`Entity_Id`, named components) and live `World`
   prefabs they place before tick 0; a scene change stops stale warms (`spawns_forget`). Roots carry
   `Prefab_Instance`; worlds cache `Prefab_Forms`. Project loads resolve stale prefab overrides;
   cooked builds load resolved files directly.
-- `capture` / `save`: serializes IDed entities (depth order; `sections:true` includes section
-  children for saves; preserves unknown components from `previous`; zeroes `transient` fields).
+- `capture` / `save` serializes entities with IDs in depth order. It preserves unknown components
+  from `previous` and zeroes `transient` fields. Only `saved=true` includes loaded section children
+  and [runtime progress](#save).
 - **Scene changes & phased loading (`loading.odin`):** `scene.request` / `request_restart` push
   `Scene_Requests` (`scene_requests` emits `Scene_Results` and `scene.load` problems; first run
   loads `--scene` / `start_scene` or exits `PLAYER_SCENE`). Background workers
@@ -310,6 +311,9 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game on
 - **Autosave & load:** `Save_Settings` rotates `autosave 1..N` on interval, scene change or `Manual`
   section activation (server/singleplayer only, never when `Save_Game` is off). Loading swaps world
   atomically (`scene.replace`, restoring clock; client load/save -> `Unavailable`; handles change).
+- **Runtime progress.** `@(component,derived,save)` keeps character, locomotion, mantle and slide
+  state, saved input contexts and action progress out of authored documents, Inspector and undo.
+  A slot includes these rows and remaps their entity handles on load.
 - **Character state.** `core.Motion` and the character, locomotion, mantle and slide state rows
   carry movement across a load. Animation captures the base clip and active actions separately.
   The next sample binds actions and sections by name after the character set loads. Hooks keep

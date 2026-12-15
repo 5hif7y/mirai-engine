@@ -249,6 +249,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         parsed=&own
     }
     generated,written:=generated_write(p,desc.target,parsed)
+    if desc.package_folder=="" {rollback_report(&generated)}
     if !written {
         if len(generated.errors)>0 {
             job.result.text=strings.join(generated.errors,"\n",a)

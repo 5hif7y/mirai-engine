@@ -376,3 +376,74 @@ look :: proc(t:^core.Table(core.Position,.Read),s:core.Speed,b:core.Board,l:core
     errors=params_errors(t,&p,fmt.tprintf(read,`,stale="Position Wrong"`))
     testing.expect(t,errors_have(errors,"Wrong","does not read"))
 }
+
+@(test)
+only_stale_entries_that_cover_an_early_read_are_valid :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"obsolete-stale")
+    if folder=="" {return}
+    data:=`package core
+@(component,derived) World_Transform :: struct {x:f32}
+@(component,derived,save) Motion :: struct {x:f32}
+@(component) Position :: struct {x:f32}
+@(storage) Idle :: struct {x:f32}
+@(step="fixed",stage="intent")
+plan :: proc(t:^Table(World_Transform,.Read),m:^Table(Motion,.Read)) {}
+@(step="late",stage="input")
+preview :: proc(t:^Table(World_Transform,.Read)) {}
+@(step="fixed late",stage="react")
+move :: proc(t:^Table(World_Transform),m:^Table(Motion),p:^Table(Position)) {}
+`
+    read:=`package game
+import "mirai:core"
+@(step="fixed late"%s)
+look :: proc(t:^core.Table(core.World_Transform,.Read),m:^core.Table(core.Motion,.Read),p:^core.Table(core.Position,.Read),i:core.Idle) {{}}
+@(step="fixed",stage="react"%s)
+react :: proc(t:^core.Table(core.World_Transform,.Read)) {{}}
+`
+    p,ok:=stages_project(t,folder,data,fmt.tprintf(read,`,stale="Position"`,""))
+    if !ok {return}
+    errors:=world_generate(&p).errors
+    testing.expectf(t,len(errors)==0,"%v",errors)
+    errors=params_errors(t,&p,fmt.tprintf(read,`,stale="Position core.Position Motion Idle"`,`,stale="World_Transform"`))
+    testing.expectf(t,len(errors)==4,"%v",errors)
+    for name in ([]string{"Position","Motion","Idle","World_Transform"}) {
+        testing.expectf(t,errors_have(errors,name,"has no effect"),"%s in %v",name,errors)
+    }
+    errors=params_errors(t,&p,fmt.tprintf(read,`,stale="Position"`,`,stale="  "`))
+    testing.expectf(t,len(errors)==1 && errors_have(errors,"react","empty stale"),"%v",errors)
+}
+
+@(test)
+only_a_dependency_can_require_a_library_to_declare_a_stale_read :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"optional-writer")
+    if folder=="" {return}
+    engine,game:=fixture_write(t,folder,{
+        {"engine/core/data.odin",`package core
+@(component) Position :: struct {x:f32}
+@(step="fixed") observe :: proc(p:^Table(Position,.Read)) {}
+`},
+        {"engine/plugins/mover/plugin.mirai",`{"name":"mover","version":"1.0.0","parts":["Runtime"]}`},
+        {"engine/plugins/mover/runtime/move.odin",`package mover
+import "mirai:core"
+@(step="fixed",stage="simulate") move :: proc(p:^core.Table(core.Position)) {}
+`},
+        {"engine/plugins/watcher/plugin.mirai",`{"name":"watcher","version":"1.0.0","parts":["Runtime"]}`},
+        {"engine/plugins/watcher/runtime/watch.odin",`package watcher
+import "mirai:core"
+@(step="fixed") watch :: proc(p:^core.Table(core.Position,.Read)) {}
+`},
+        {"game/project.mirai",`{"name":"Optional","plugins":["mover","watcher"]}`},
+    })
+    p,error:=project.open(game,engine)
+    if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
+    defer project.close(&p)
+    errors:=world_generate(&p).errors
+    testing.expectf(t,len(errors)==0,"%v",errors)
+    watcher,found:=project.plugin_find(p.plugins,"watcher")
+    if !testing.expect(t,found) {return}
+    base.text_set(p.plugins[watcher].manifest.dependencies[0][:],"mover")
+    errors=world_generate(&p).errors
+    testing.expectf(t,len(errors)==1 && errors_have(errors,"watch","Position","move"),"%v",errors)
+}

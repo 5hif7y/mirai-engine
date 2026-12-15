@@ -484,7 +484,7 @@ menu_pressed :: proc(events:core.Ref(UI_Events)) -> bool {return event_asked(eve
 // follows it; a tick that runs again gets those it got.
 @(step="fixed",stage="input")
 gui_events_deliver :: proc(events:^UI_Events,gui:^Gui,time:core.Time) {
-    if !events_follow(events,gui) {return}
+    if !events_follow(events,core.ref(gui)) {return}
     if time.resimulating {
         for i in max(gui.delivered_count-DELIVERED_CAPACITY,0)..<gui.delivered_count {
             if d:=gui.delivered[i%DELIVERED_CAPACITY];d.tick==time.tick {core.push(&events.queue,d.event)}
@@ -503,12 +503,13 @@ gui_events_deliver :: proc(events:^UI_Events,gui:^Gui,time:core.Time) {
 // In a frame no tick ran in, the events of the last frame go in its frame phase.
 @(step="frame",stage="input")
 gui_events_frame :: proc(events:^UI_Events,gui:^Gui) {
-    if events_follow(events,gui) {events_pending(events,gui)}
+    if events_follow(events,core.ref(gui)) {events_pending(events,gui)}
 }
 
 // What the last frame knew of the UI, for the steps that read the events.
 @(private)
-events_follow :: proc(events:^UI_Events,gui:^Gui) -> bool {
+events_follow :: proc(events:^UI_Events,source:core.Ref(Gui)) -> bool {
+    gui:=source.ptr
     events.pointer_consumed=gui!=nil && gui.pointer_consumed
     events.keyboard_consumed=gui!=nil && gui.keyboard_consumed
     if gui==nil {return false}

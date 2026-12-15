@@ -642,7 +642,7 @@ capture :: proc(world:core.World_Ref,assets:^host.Assets,allocator:runtime.Alloc
     // What a network session keeps on entities is of the session, not of the game.
     // A saved game holds no instances: nothing brings it up to date with a prefab.
     excluded:=[]typeid{core.Remote,core.Pose_Target,scene.Prefab_Instance,scene.Prefab_Member}
-    report,error:=scene.capture(w,&document,types,{id=DOCUMENT,sections=true,excluded=excluded,temporary_ids=temporary},allocator)
+    report,error:=scene.capture(w,&document,types,{id=DOCUMENT,saved=true,excluded=excluded,temporary_ids=temporary},allocator)
     if error!=.None {return .Failed}
     defer asset.scene_destroy(&document)
     // slot_file_write compresses the scene whole, in a job: the frame that captures it does not.

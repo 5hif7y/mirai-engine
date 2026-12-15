@@ -15,8 +15,9 @@ import "mirai:std/jobs"
 // each mesh into pieces, the geometry and the generated mesh of every piece,
 // and the bodies each broken one is drawn on. None of it is the state of the
 // world, so none is copied: it is rebuilt from the components and from the
-// simulation, and each world keeps its own.
-@(storage,host,by_world)
+// simulation, and each world keeps its own. Fracture replay needs the prepared
+// pieces and scratch to apply the journal again and remirror a restored body.
+@(storage,host,by_world,replay_driver)
 Destruct_Cache :: struct {
     epoch:u32,                // of the simulation the entries were made for
     ready:bool,

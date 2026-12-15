@@ -1417,7 +1417,7 @@ Sound_Played :: struct {
 // what such a tick can find: not what a frame or the editor asks, nor the
 // asks of a tick that runs again that were found. One per world, never copied
 // with it, so a rollback does not take it back.
-@(storage,host,by_world)
+@(storage,host,by_world,replay_driver)
 Sounds_Played :: struct {
     keys:[SOUNDS_PLAYED_CAPACITY]Sound_Played,
     count:u64,
@@ -1455,7 +1455,8 @@ played_add :: proc "contextless" (played:^Sounds_Played,key:Sound_Played) {
 // hit) plays then. No copy of the world holds a request it played, since
 // copies are made between ticks.
 @(step="fixed late",stage="end",loops="game editor")
-audio_requests :: proc(sounds:^Sound_Requests,time:core.Time,frame:core.Frame_Time,played:^Sounds_Played,listeners:^Mixer_Listeners,app:^host.App,problems:^core.Problems) {
+audio_requests :: proc(sounds:^Sound_Requests,time:core.Time,frame:core.Frame_Time,played:^Sounds_Played,heard:core.Ref(Mixer_Listeners),app:^host.App,problems:^core.Problems) {
+    listeners:=heard.ptr
     requests:=core.take(&sounds.queue)
     // After the requests are read: making room may move them.
     defer core.queue_serve(&sounds.queue,SOUND_REQUESTS,problems,"audio.requests","sound requests","audio.SOUND_REQUESTS")

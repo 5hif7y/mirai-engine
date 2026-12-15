@@ -22,8 +22,11 @@ game_saves :: proc(actions:inp.Frame_Input_Of(Action),saves:^save.Save_Requests,
 
 ## What a save keeps
 
-- The components of every entity, the ones code made too. A `transient` field is not stored and a
-  component stored by an older layout migrates by field name.
+- A save keeps ordinary components, including ones added by code. It skips `transient` fields
+  and migrates older layouts by field name.
+- Use `@(component,derived,save)` for runtime progress that should survive a load. A save remaps
+  entity references in those rows. Scenes, the Inspector and undo omit them. Use
+  `@(component,derived)` for results the simulation recomputes after loading.
 - Never a storage: what must survive is a component, the state of a run on a `core.Keep` root
   ([below](#the-state-of-a-run)). Bodies, caches and voices are rebuilt by their libraries from the
   components.

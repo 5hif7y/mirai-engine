@@ -103,7 +103,7 @@ SWIM_DEFAULT :: Swim{speed=2,acceleration=4,depth=1.2,surface_offset=0.25,turn_s
 // of its moves, and what its mode drove toward in the last tick for its
 // animation (desired to turn_speed, in world axes and time). Only
 // locomotion writes it, starting when the Character first moves by a mode.
-@(component,replicated,description="The mode a locomotion is in and what it carries between ticks.")
+@(component,derived,save,replicated,description="The mode a locomotion is in and what it carries between ticks.")
 Locomotion_State :: struct {
     mode:Locomotion_Mode `mirai:"readonly"`,
     gravity:f32 `mirai:"readonly,hidden"`,           // times the gravity_scale of its Character, set_gravity_scale asked; 0: 1

@@ -38,7 +38,7 @@ Zombie_World :: struct {
     senses:Senses,
 }
 
-@(step="fixed", server, stale="Nav_Far Nav_Path Smart_State World_Transform")
+@(step="fixed", server, stale="Nav_Far")
 zombie_think :: proc(params:Zombie_World) {
     w := params
     acts := [Zombie_Act]proc(a:^ai.Act(Zombie_Act)) -> ai.Status{

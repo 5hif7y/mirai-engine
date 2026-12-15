@@ -182,25 +182,25 @@ a_sound_request_plays_once_and_not_again_when_its_tick_runs_again :: proc(t:^tes
     testing.expect(t,reserve(&copied.items,SOUND_REQUESTS)==nil)
     testing.expect(t,core.value_copy(&copied,&sounds,type_info_of(Sound_Requests)))
     testing.expect(t,len(copied.items)==1 && copied.items[0].sound==STEPS && copied.items[0].placed,"a copy of the world carries what waits")
-    audio_requests(&sounds,tick,fixed,&played,nil,&f.app,&problems)
+    audio_requests(&sounds,tick,fixed,&played,{},&f.app,&problems)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(1))
     testing.expect_value(t,len(sounds.items),0)
-    audio_requests(&sounds,tick,fixed,&played,nil,&f.app,&problems)
+    audio_requests(&sounds,tick,fixed,&played,{},&f.app,&problems)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(1))
     // A rollback brings back the copy, and the tick asks again as it runs again.
     play(&copied,STEPS,at=[3]f32{1,0,0})
-    audio_requests(&copied,replay,fixed,&played,nil,&f.app,&problems)
+    audio_requests(&copied,replay,fixed,&played,{},&f.app,&problems)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(1))
     testing.expect_value(t,len(copied.items),0)
     testing.expect_value(t,problems.count,0)
     play(&sounds,HUM,bus=Audio_Bus(AUDIO_BUS_CAPACITY))
-    audio_requests(&sounds,tick,fixed,&played,nil,&f.app,&problems)
+    audio_requests(&sounds,tick,fixed,&played,{},&f.app,&problems)
     testing.expect(t,mixer.mixer_stats(m).voices_played==1 && core.problem_find(&problems,core.NONE,"audio.bus")!=nil,"a bus over the capacity plays nothing and says so")
     nan,inf:=math.nan_f32(),math.inf_f32(1)
     play(&sounds,HUM,volume=nan)
     play(&sounds,HUM,pitch=-1)
     play(&sounds,HUM,at=[3]f32{0,inf,0})
-    audio_requests(&sounds,tick,fixed,&played,nil,&f.app,&problems)
+    audio_requests(&sounds,tick,fixed,&played,{},&f.app,&problems)
     refused:=core.problem_find(&problems,core.NONE,"audio.request")
     testing.expect(t,mixer.mixer_stats(m).voices_played==1 && refused!=nil && refused.count==3,"what is not a number plays nothing and says so")
 }
@@ -224,7 +224,7 @@ a_sound_plays_by_its_path_in_the_assets :: proc(t:^testing.T) {
         played:=mixer.mixer_stats(f.app.mixer).voices_played
         play(&sounds,c.path)
         play(&sounds,c.path,at=[3]f32{1,0,0})
-        audio_requests(&sounds,tick,{},nil,nil,&f.app,&problems)
+        audio_requests(&sounds,tick,{},nil,{},&f.app,&problems)
         testing.expectf(t,(mixer.mixer_stats(f.app.mixer).voices_played==played+2)==c.plays,"%q plays: %v",c.path,!c.plays)
         testing.expectf(t,(core.problem_find(&problems,core.NONE,"audio.sound")==nil)==c.plays,"%q says why it does not play",c.path)
     }
@@ -275,7 +275,7 @@ a_set_that_plays_all_starts_every_layer_after_its_delay_to_the_sample :: proc(t:
     out:=make([]f32,1100*2,context.temp_allocator)
     mixer.mixer_render(m,out[:200])
     play(&sounds,STEPS)
-    audio_requests(&sounds,core.Time{},{},nil,nil,&f.app,&problems)
+    audio_requests(&sounds,core.Time{},{},nil,{},&f.app,&problems)
     testing.expect_value(t,problems.count,0)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(2))
     // A loaded sound decodes as it plays: here, before every render.
@@ -322,11 +322,11 @@ a_rollback_plays_each_sound_of_a_tick_once_and_what_only_the_correction_asks :: 
     for step in steps {
         for left:=step.noise;left>0;left-=SOUND_REQUESTS/2 {
             for _ in 0..<min(left,SOUND_REQUESTS/2) {play(&sounds,"missing.sound")}
-            audio_requests(&sounds,core.Time{tick=step.tick},core.Frame_Time{phase=.Fixed},&played,nil,&f.app,nil)
+            audio_requests(&sounds,core.Time{tick=step.tick},core.Frame_Time{phase=.Fixed},&played,{},&f.app,nil)
         }
         for ask in step.asks {play(&sounds,ask.sound,at=ask.at,by=ask.by)}
         time:=core.Time{tick=step.tick,dt=1.0/60,playing=!step.editor,resimulating=step.again}
-        audio_requests(&sounds,time,core.Frame_Time{phase=.Fixed},&played,nil,&f.app,nil)
+        audio_requests(&sounds,time,core.Frame_Time{phase=.Fixed},&played,{},&f.app,nil)
         testing.expectf(t,mixer.mixer_stats(m).voices_played==step.played,"%s: %d played, wants %d",step.what,mixer.mixer_stats(m).voices_played,step.played)
         mixer.mixer_update(m)
     }
@@ -361,7 +361,7 @@ a_cue_plays_its_sound_once_per_entity_and_tick_through_a_rollback :: proc(t:^tes
             for ask in run.asks {
                 cue_play(&sounds,&births,cue,channel,mm.Transform{position={ask.x,0,0},rotation=1,scale=1},ask.by)
             }
-            audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true,resimulating=run.again},core.Frame_Time{phase=.Fixed},&played,nil,&f.app,nil)
+            audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true,resimulating=run.again},core.Frame_Time{phase=.Fixed},&played,{},&f.app,nil)
             mixer.mixer_update(f.app.mixer)
         }
         testing.expectf(t,mixer.mixer_stats(f.app.mixer).voices_played==c.played,"%s: %d played, wants %d",c.name,mixer.mixer_stats(f.app.mixer).voices_played,c.played)
@@ -398,11 +398,11 @@ each_sound_request_keeps_what_became_of_it :: proc(t:^testing.T) {
     play(&sounds,HUM,bus=Audio_Bus(AUDIO_BUS_CAPACITY))
     play(&sounds,"missing.sound")
     play(&sounds,base.Asset_Id{9,9},at=[3]f32{0,0,4})
-    audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true},fixed,&played,&listeners,&f.app,nil)
+    audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true},fixed,&played,core.ref(&listeners),&f.app,nil)
     play(&sounds,HUM,by=E)
-    audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true,resimulating=true},fixed,&played,&listeners,&f.app,nil)
+    audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true,resimulating=true},fixed,&played,core.ref(&listeners),&f.app,nil)
     play(&sounds,"hum.sound")
-    audio_requests(&sounds,core.Time{tick=10},{},&played,&listeners,&f.app,nil)
+    audio_requests(&sounds,core.Time{tick=10},{},&played,core.ref(&listeners),&f.app,nil)
     Want :: struct {sound:base.Asset_Id,outcome:One_Shot_Outcome,distance:f32}
     wants:=[]Want{{HUM,.Played,0},{HUM,.Culled_Distance,1000},{HUM,.Rejected_Mixer,0},{{9,9},.Missing_Asset,1}}
     older,newer:=sounds_played(&played)
@@ -458,14 +458,14 @@ the_sounds_played_stay_out_of_the_copies_of_the_world :: proc(t:^testing.T) {
     E:=core.entity_make(5,1)
     fixed:=core.Frame_Time{phase=.Fixed}
     play(&world.sounds,HUM,by=E)
-    audio_requests(&world.sounds,core.Time{tick=4,playing=true},fixed,played,nil,app,nil)
+    audio_requests(&world.sounds,core.Time{tick=4,playing=true},fixed,played,{},app,nil)
     voices:=mixer.mixer_stats(app.mixer).voices_played
     testing.expect_value(t,played.count,u64(1))
     // The rollback restores the World and runs the tick again.
     testing.expect(t,core.world_copy(&info,world,&snapshot))
     testing.expect(t,host.app_world_storage(app,world,Sounds_Played)==played && played.count==1,"the copy brought back no ring")
     play(&world.sounds,HUM,by=E)
-    audio_requests(&world.sounds,core.Time{tick=4,playing=true,resimulating=true},fixed,played,nil,app,nil)
+    audio_requests(&world.sounds,core.Time{tick=4,playing=true,resimulating=true},fixed,played,{},app,nil)
     testing.expect_value(t,mixer.mixer_stats(app.mixer).voices_played,voices)
     testing.expect(t,played.count==1 && played.deduped==1)
 }
@@ -997,7 +997,7 @@ a_placed_request_plays_as_a_source_at_its_place :: proc(t:^testing.T) {
     sounds:Sound_Requests
     defer core.value_free(&sounds,type_info_of(Sound_Requests))
     play(&sounds,HUM,at=at)
-    audio_requests(&sounds,core.Time{},{},nil,nil,&f.app,nil)
+    audio_requests(&sounds,core.Time{},{},nil,{},&f.app,nil)
     requested:=heard(m)
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.spatial=HUM,true
@@ -1194,7 +1194,7 @@ a_request_is_heard_as_its_set_says :: proc(t:^testing.T) {
         sounds:Sound_Requests
         play(&sounds,STEPS,at=[3]f32{0,0,-50})
         play(&sounds,STEPS,at=[3]f32{0,0,-200})
-        audio_requests(&sounds,core.Time{},{},nil,&listener,&f.app,&problems)
+        audio_requests(&sounds,core.Time{},{},nil,core.ref(&listener),&f.app,&problems)
         stats:=mixer.mixer_stats(m)
         testing.expectf(t,stats.voices_played==(2 if c.plays else 0),"within %v m: %d played",c.max_distance,stats.voices_played)
         testing.expect_value(t,problems.count,0)
@@ -1330,7 +1330,7 @@ a_request_near_any_listener_plays_from_the_nearest :: proc(t:^testing.T) {
     defer core.value_free(&sounds,type_info_of(Sound_Requests))
     play(&sounds,STEPS,at=[3]f32{295,0,0})
     play(&sounds,STEPS,at=[3]f32{150,0,0})
-    audio_requests(&sounds,core.Time{},{},nil,&listeners,&f.app,&problems)
+    audio_requests(&sounds,core.Time{},{},nil,core.ref(&listeners),&f.app,&problems)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(1))
     out:[mixer.CHUNK_FRAMES*2]f32
     mixer.mixer_render(m,out[:])

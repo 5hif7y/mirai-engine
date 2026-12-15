@@ -128,10 +128,10 @@ A game is a struct in memory and a list of functions that transform it
   forward and the engine resolves the side it shows; a game never adds a half turn. A portal (a
   mirror too) shows its face toward +Z.
 - The generator does not detect mutable package variables: check for them when reading.
-- **Authored and derived data never share a component.** What a step writes at run time (a pose, a
-  screen, a value a curve moves) lives in a `@(component,derived)` component, which save,
-  Duplicate, undo and documents skip; an authored component holds only what the editor, the API or
-  game code authored.
+- **Keep runtime rows separate from authored data.** Mark computed rows `@(component,derived)`.
+  For runtime progress that survives a saved game use `@(component,derived,save)`. Both stay
+  out of documents, Add Component, Duplicate and undo. Saved games remap entity references.
+  Component fields must hold plain data even inside other structs and fixed arrays.
 - **One table per component, not archetypes.** The world stores a dense table per component, without
   a query engine, and `core.changes` makes each reader process only what changed.
 - **The loop order is named stages, not numbers.** A function says in which part of the tick it runs
@@ -198,7 +198,9 @@ A game is a struct in memory and a list of functions that transform it
   editor. While it is repeated, `core.Time.resimulating` is true: what leaves the simulation is not
   repeated and what enters the tick arrives as the first time, without the game asking. A new sink
   outside the `World` that is reached from `fixed` also respects it
-  ([Time](references/core.md#core-storages)).
+  ([Time](references/core.md#core-storages)). Check generation warnings for unguarded writes
+  and calls that pass mutable host storage. Use `replay_driver` only for per-world host data
+  responsible for replay or deduplication.
 - **The clock of a world is `core.Time`**, the only one: it is copied with it, so a Play and a
   rollback carry it with the copy, and a save stores its tick and its seconds. `core.time_advance`
   advances it after each tick; there is no other per-world clock in `host`.

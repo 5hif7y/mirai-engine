@@ -66,8 +66,8 @@ Toy_World :: struct {
     if !testing.expectf(t,len(errors)==0 && text!="","%v",errors) {return}
     for wanted in ([]string{
         "storage_revisions:[5]u64,",
-        `tables[0]={name="Transform",library="core",type=typeid_of(p_core.Transform),info=type_info_of(p_core.Transform),offset=offset_of(Toy_World,transforms),place=.World,shared=true,replicated=.Owner,game=false,default=default_test_world_p_core_transform,description="Where an entity is.",fields=fields_test_world_p_core_transform[:],single=false,far=false,derived=false,was="",base=true,locks=nil}`,
-        `tables[1]={name="Body",library="core",type=typeid_of(p_core.Body),info=type_info_of(p_core.Body),offset=offset_of(Toy_World,bodies),place=.World,shared=false,replicated=.None,game=false,default=nil,description="",fields=nil,single=false,far=false,derived=false,was="",base=true,locks=locks_1}`,
+        `tables[0]={name="Transform",library="core",type=typeid_of(p_core.Transform),info=type_info_of(p_core.Transform),offset=offset_of(Toy_World,transforms),place=.World,shared=true,replicated=.Owner,game=false,default=default_test_world_p_core_transform,description="Where an entity is.",fields=fields_test_world_p_core_transform[:],single=false,far=false,derived=false,save=false,was="",base=true,locks=nil}`,
+        `tables[1]={name="Body",library="core",type=typeid_of(p_core.Body),info=type_info_of(p_core.Body),offset=offset_of(Toy_World,bodies),place=.World,shared=false,replicated=.None,game=false,default=nil,description="",fields=nil,single=false,far=false,derived=false,save=false,was="",base=true,locks=locks_1}`,
         `locks_1[0]={int(offset_of(Toy_World,transforms))-int(offset_of(Toy_World,bodies)),1,test_world_lock_names_toy_world[:],"Transform"}`,
         `tables[3]={name="Toy_Score_1",library="toy",type=typeid_of(Toy_Score),info=type_info_of(Toy_Score),offset=offset_of(Toy_World,pair)+1*size_of((^Toy_World)(nil).pair[0]),place=.World,shared=false,replicated=.None,game=true,default=default_test_world_toy_score,`,
         `storages[0]={name="Clock",library="core",type=typeid_of(p_core.Clock),info=type_info_of(p_core.Clock),offset=offset_of(Toy_World,clock),place=.World,setting=.None,default=default_test_world_p_core_clock,by_world=false,for_device=nil,persist=false,keep=false,plugin="",game=false,local=false,procs={reset=reset_test_world_p_core_clock}}`,
@@ -115,7 +115,7 @@ Toy_World :: struct {
 }
 
 @(test)
-test_world_runs_ordered_steps_settles_companions_and_consumes_events_while_empty :: proc(t:^testing.T) {
+test_world_runs_ordered_steps_settles_rows_and_consumes_events_while_empty :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=project.path_absolute(#directory+"../..")
     folder:=base.test_folder(t,"world-runner")
@@ -127,7 +127,7 @@ import "core:testing"
 import "mirai:core"
 
 @(component) Source :: struct {n:int}
-@(component,derived,with="Source") Local :: struct {n:int}
+@(component,derived,save) Local :: struct {n:int}
 LOCAL_DEFAULT :: Local{n=7}
 @(storage) Reports :: struct {events:core.Events(int)}
 @(storage) State :: struct {runs,received,value:int}
@@ -142,8 +142,8 @@ consume :: proc(input:Inputs,events:core.Ref(Reports),state:^State) {
 }
 @(storage) Spawn :: struct {entity:core.Entity}
 @(step="fixed")
-spawn :: proc(sources:^core.Table(Source),es:Spawn) {
-    if es.entity!=core.NONE && core.count(sources)==0 {core.add(sources,es.entity,{})}
+spawn :: proc(sources:^core.Table(Source),locals:^core.Table(Local),es:Spawn) {
+    if es.entity!=core.NONE && core.count(sources)==0 {core.add(sources,es.entity,{});core.add(locals,es.entity,LOCAL_DEFAULT)}
 }
 
 @(test_world,steps="consume spawn")
@@ -176,10 +176,7 @@ run_steps :: proc(t:^testing.T) {
     test_world_settle(&w)
     for _ in 0..<3 {info.steps[0].call(&w,nil,nil,nil)}
     testing.expect_value(t,w.state.runs,2)
-    other:=core.entity_create(&w.entities)
-    core.add(&w.sources,other,{})
-    test_world_settle(&w)
-    testing.expect(t,core.has(&w.locals,other))
+    testing.expect(t,info.tables[1].derived && info.tables[1].save)
 }
 `
     if !testing.expect_value(t,os.write_entire_file(project.path(game,"run_test.odin"),source),nil) {return}

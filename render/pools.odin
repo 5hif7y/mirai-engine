@@ -23,6 +23,7 @@ Residency_Budget :: struct {
 	frame, installed: u64,
 	textures:         u64,
 	replacement:      u64, // room for replacements, including pending texture uploads
+	margin:           u64, // between replacement headroom and tight eviction
 	limited, tight:   bool,
 }
 
@@ -37,8 +38,8 @@ residency_upload_bytes :: proc "contextless" (r: ^Renderer) -> (bytes: u64) {
 }
 
 @(private)
-residency_headroom :: proc "contextless" (r: ^Renderer, room: u64 = max(u64)) -> u64 {
-	available := min(room, r.budget.replacement) if r.budget.limited else room
+residency_headroom :: proc "contextless" (r: ^Renderer) -> u64 {
+	available := r.budget.replacement if r.budget.limited else max(u64)
 	return available - min(available, residency_upload_bytes(r))
 }
 
@@ -74,7 +75,8 @@ residency_budget :: proc(r: ^Renderer, used, budget: u64) {
 		if before.limited && b.textures > before.textures && b.textures - before.textures < RESIDENCY_STEP {
 			b.textures = before.textures
 		}
-		b.tight = used >= room if before.tight else used >= budget - reserve * 3 / 4
+		b.margin = reserve / 4
+		b.tight = used >= room if before.tight else used >= budget - reserve / 2 - b.margin
 	}
 	old, limited := texture_pool_room(r)
 	r.budget = b

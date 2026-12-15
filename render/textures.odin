@@ -363,20 +363,33 @@ texture_pool_room :: proc(r: ^Renderer) -> (bytes: u64, limited: bool) {
 	return pool, true
 }
 
-// A shrink can use the device reserve even when the texture pool is full.
 @(private)
-texture_pool_free :: proc(r: ^Renderer, shrinking := false) -> u64 {
+Texture_Room :: struct {
+	pool, over: u64, // bytes free or over the pool after pending promotions
+	device:     u64, // bytes available alongside installed textures
+	idle:       bool,
+}
+
+@(private)
+texture_room :: proc(r: ^Renderer) -> Texture_Room {
 	residency_refresh(r)
-	if shrinking {return residency_headroom(r)}
 	pool, limited := texture_pool_room(r)
-	if !limited {return max(u64)}
-	return residency_headroom(r, pool - min(r.textures.bytes, pool))
+	if !limited {pool = max(u64)}
+	committed := r.textures.bytes
+	idle := true
+	for &upload in r.textures.residency.uploads {
+		if !upload.active {continue}
+		committed += upload.growth
+		if upload.bytes > 0 {idle = false}
+	}
+	return {pool - min(committed, pool), committed - min(committed, pool), residency_headroom(r), idle}
 }
 
 // The levels of data the pool (texture_pool_room) has no room for, the
 // largest, and the bytes of the others.
 texture_pool_first :: proc(r: ^Renderer, data: Texture_Data) -> (first: int, bytes: u64) {
-	room := texture_pool_free(r)
+	available := texture_room(r)
+	room := min(available.pool, available.device)
 	level_bytes :: proc(data: Texture_Data, level: int) -> u64 {
 		if !data.fields {return u64(len(data.levels[level]))}
 		w, h := max(data.width >> uint(level), 1), max(data.height >> uint(level), 1)
@@ -388,20 +401,20 @@ texture_pool_first :: proc(r: ^Renderer, data: Texture_Data) -> (first: int, byt
 	FIXED_MIN_SIDE :: 64
 	streamed := texture_streamable(data)
 	if !streamed && bytes > room {
-		// Streams can give up everything but their last mip on the next retarget.
+		// Only credit levels above the normal streaming tail.
 		// Keep space for one shrink copy alongside its installed texture.
 		credit, shrink: u64
 		for &stream in r.textures.residency.streams[:r.textures.count] {
-			if stream.top + 1 >= stream.levels {continue}
-			credit += stream.chain[stream.top] - stream.chain[stream.levels - 1]
+			if stream.levels == 0 {continue}
+			_, tail := texture_level_range(&stream, max(int))
+			if int(stream.top) >= tail {continue}
+			credit += stream.chain[stream.top] - stream.chain[tail]
 			shrink = max(shrink, stream.chain[stream.top + 1])
 		}
 		// Earlier loads can already have spent some credit before streams shrink.
-		pool, _ := texture_pool_room(r)
-		over := r.textures.bytes - min(r.textures.bytes, pool)
-		credit -= min(credit, over)
+		credit -= min(credit, available.over)
 		if r.budget.limited {
-			headroom := residency_headroom(r)
+			headroom := available.device
 			credit = min(credit, headroom - min(headroom, room + shrink))
 		}
 		room += credit

@@ -499,7 +499,7 @@ Scene_State :: struct {
 	shadow_program_entries: rhi.Buffer, // and of the clusters the maps of the shadows draw
 	cull_capacity:        [Cull_List]u32, // of those lists, in entries
 	raster_share:         [2]u32, // of the vertices and the triangles of the raster, what a round of a view takes: the share of its own need, whatever a round of the maps grew them to
-	raster_shadow_last:   [2]u32, // largest atlas in the latest frame read back
+	raster_shadow_until:  u64, // first frame that can return to one atlas round
 	raster_shadow_wanted: [2]u32, // peak since the capacity marks were set
 	mesh_draws:           rhi.Buffer, // the indices of the meshes drawn whole this frame (mesh_draws_plan), which gbuffer.vert and extensions draw them by
 	mesh_draws_capacity:  u32, // of it, in indices
@@ -3113,7 +3113,7 @@ renderer_capacity_marks :: proc "contextless" (r: ^Renderer) -> Capacity_Marks {
 renderer_capacity_marks_set :: proc "contextless" (r: ^Renderer, marks: Capacity_Marks) {
 	most := CULL_MOST
 	for &wanted, list in r.scene.cull_wanted {wanted = min(marks.cull[list], most[list])}
-	r.scene.raster_shadow_last, r.scene.raster_shadow_wanted = {}, {}
+	r.scene.raster_shadow_until, r.scene.raster_shadow_wanted = 0, {}
 	r.points.wanted = min(marks.points, POINTS_MAX)
 	r.scene.mesh_draws_wanted = min(marks.mesh_draws, CULL_MARK_MAX)
 }

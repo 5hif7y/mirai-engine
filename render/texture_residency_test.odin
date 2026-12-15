@@ -269,7 +269,9 @@ fixed_textures_can_use_streamed_mips_within_device_headroom :: proc(t: ^testing.
 		{true,  true,  held, 0, 0, 2},
 		// Free pool bytes and credit share the same device headroom.
 		{true,  true,  held + half, copy_bytes + full - 1, 0, 1},
-		// An overfull pool still has to fit the stream's last mip.
+		// Fixed loads must leave the stream its 128-texel tail.
+		{true,  false, full + half, 0, 0, 0},
+		{true,  false, full + half - 1, 0, 0, 1},
 		{true,  false, full, 0, 0, 1},
 	}) {
 		r.textures.residency.streams[0] = stream if c.streamed else Texture_Stream{}
@@ -295,6 +297,45 @@ streams_can_shrink_past_the_tail_when_even_the_tails_do_not_fit :: proc(t: ^test
 }
 
 @(test)
+a_promotion_uses_only_its_growth_in_the_pool :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings.texture_pool_megabytes = 1
+	tables := &r.textures.residency
+	defer delete(tables.streams)
+	whole := square_stream(256, 0, 0)
+	append(&tables.streams, whole, whole, square_stream(256, 1, 0))
+	append(&r.textures.textures, 1, 2, 3)
+	defer delete(r.textures.textures)
+	r.textures.count = 3
+	full, tail := tables.streams[0].chain[0], tables.streams[0].chain[1]
+	r.textures.bytes = 2 * full + tail
+	_, tables.pending = texture_targets(tables.streams[:], 256, 1 << 20)
+	testing.expect_value(t, tables.pending, 1)
+	data := Texture_Data{format = .RGBA8_Unorm, source = {256, 256}}
+	append(&data.levels, make([]u8, 256 * 256 * 4, context.temp_allocator))
+	defer delete(data.levels)
+	request := Texture_Request{handle = 3, held = 1}
+	for c in ([]struct {device, views: u64, count: int, result: Texture_Levels_Result}{
+		{full, 0, 1, .Set}, {0, 4, 1, .Set}, {0, 5, 0, .Stale},
+	}) {
+		r.budget = {limited = true, textures = 1 << 20, replacement = c.device}
+		r.texture_view_bytes = c.views
+		out: [3]Texture_Request
+		count := texture_requests(r, out[:], nil)
+		testing.expect_value(t, count, c.count)
+		if count > 0 {testing.expect_value(t, out[0], request)}
+		testing.expect_value(t, texture_levels_queue(r, request, data), c.result)
+		if c.result == .Set {
+			testing.expect(t, texture_upload_pending(r, request))
+			testing.expect_value(t, residency_upload_bytes(r), full)
+			testing.expect_value(t, texture_room(r).pool, 4 - c.views)
+			texture_uploads_cancel(r)
+		}
+	}
+}
+
+@(test)
 a_promotion_reserves_room_once_until_installation :: proc(t: ^testing.T) {
 	r := new(Renderer)
 	defer free(r)
@@ -307,14 +348,19 @@ a_promotion_reserves_room_once_until_installation :: proc(t: ^testing.T) {
 	r.settings.texture_pool_megabytes = 1
 	out: [2]Texture_Request
 	full := tables.streams[0].chain[0]
+	growth := full - tables.streams[0].chain[1]
 	free := (1 << 20) - r.textures.bytes
 	for c in ([]struct {reserved: u64, requests: int}{
-		{0, 2}, {free - 2 * full + 1, 1}, {free - full, 1}, {free - full + 1, 0},
+		{0, 2}, {free - 2 * growth, 2}, {free - 2 * growth + 1, 1},
+		{free - growth, 1}, {free - growth + 1, 0},
 	}) {
-		tables.uploads[0] = {active = true, bytes = c.reserved}
+		tables.uploads[0] = {active = true, bytes = c.reserved + 1, growth = c.reserved}
 		testing.expect_value(t, texture_requests(r, out[:], nil), c.requests)
 	}
-	r.budget = {limited = true, textures = 1 << 20, replacement = 2 * full}
+	r.budget = {limited = true, textures = 1 << 20}
+	tables.uploads[0] = {}
+	testing.expect_value(t, texture_requests(r, out[:], nil), 1)
+	r.budget.replacement = 2 * full
 	tables.uploads[0] = {active = true, bytes = full}
 	testing.expect_value(t, texture_requests(r, out[:], nil), 1)
 	request := out[0]
@@ -335,12 +381,12 @@ device_samples_charge_pending_uploads_once :: proc(t: ^testing.T) {
 	defer free(r)
 	r.textures.bytes = 128 << 20
 	residency_budget(r, 512 << 20, 1024 << 20)
-	r.textures.residency.uploads[0] = {active = true, bytes = 64 << 20}
-	pool, device := texture_pool_free(r), residency_headroom(r)
-	testing.expect_value(t, pool, 320 << 20)
+	r.textures.residency.uploads[0] = {active = true, bytes = 64 << 20, growth = 48 << 20}
+	pool, device := texture_room(r).pool, residency_headroom(r)
+	testing.expect_value(t, pool, 336 << 20)
 	testing.expect_value(t, device, 384 << 20)
 	residency_budget(r, 576 << 20, 1024 << 20)
-	testing.expect_value(t, texture_pool_free(r), pool)
+	testing.expect_value(t, texture_room(r).pool, pool)
 	testing.expect_value(t, residency_headroom(r), device)
 }
 
@@ -350,17 +396,22 @@ shrinks_use_the_replacement_reserve_even_when_the_pool_is_full :: proc(t: ^testi
 	defer free(r)
 	stream := square_stream(256, 0, 1)
 	bytes := stream.chain[1]
-	r.textures.bytes = stream.chain[0]
-	r.budget = {limited = true, replacement = 2 * bytes}
-	r.textures.residency.uploads[0] = {active = true, done = true, bytes = bytes}
-	testing.expect_value(t, texture_pool_free(r), 0)
-	testing.expect_value(t, texture_pool_free(r, shrinking = true), bytes)
-	r.budget.replacement -= 1
-	append(&r.textures.residency.streams, stream)
+	r.textures.bytes = 2 * stream.chain[0]
+	append(&r.textures.residency.streams, stream, stream)
 	defer delete(r.textures.residency.streams)
-	append(&r.textures.textures, 1)
+	append(&r.textures.textures, 1, 2)
 	defer delete(r.textures.textures)
-	r.textures.count = 1
-	result := texture_levels_queue(r, {handle = 1, level = 1, held = 0}, {})
-	testing.expect_value(t, result, Texture_Levels_Result.Stale)
+	r.textures.count = 2
+	for c in ([]struct {replacement: u64, second: Texture_Levels_Result}{
+		{0, .Stale}, {2 * bytes - 1, .Stale}, {2 * bytes, .Set},
+	}) {
+		r.budget = {limited = true, replacement = c.replacement}
+		testing.expect_value(t, residency_upload_bytes(r), 0)
+		first := texture_levels_queue(r, {handle = 1, level = 1}, {})
+		testing.expect_value(t, first, Texture_Levels_Result.Set)
+		testing.expect_value(t, residency_upload_bytes(r), bytes)
+		r.textures.residency.uploads[0].done = c.replacement > 0
+		testing.expect_value(t, texture_levels_queue(r, {handle = 2, level = 1}, {}), c.second)
+		texture_uploads_cancel(r)
+	}
 }

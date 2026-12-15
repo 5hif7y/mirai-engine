@@ -91,3 +91,27 @@ an_indexed_world_info_finds_what_its_lists_hold_and_describes_its_values_once ::
         testing.expect(t,slice.equal(started.schema.schema.types[started.schema.storages[2].type].default,([^]u8)(&want)[:size_of(Progress)]))
     }
 }
+
+@(test)
+world_schema_rejects_invalid_component_metadata :: proc(t:^testing.T) {
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    index,added:=serial.schema_add_type_info(&schema,type_info_of(Progress))
+    if !testing.expect(t,added) {return}
+    for invalid in ([]World_Schema_Entry{
+        {name="Progress",type=index},
+        {library="game",name="Progress",type=index+1},
+        {library="game",name="Progress",type=index,storage=true,derived=true},
+        {library="game",name="Progress",type=index,storage=true,default_unavailable=true},
+        {library="game",name="Progress",type=serial.TYPE_NONE,default_unavailable=true},
+    }) {
+        w:serial.Writer
+        serial.writer_init(&w,0,context.temp_allocator)
+        world_schema_write(&w,&schema,{invalid},42)
+        decoded:serial.Schema
+        rows,_,error:=world_schema_read(serial.writer_bytes(&w),&decoded)
+        if error==.None {serial.schema_destroy(&decoded);delete(rows)}
+        testing.expect_value(t,error,serial.Schema_Error.Invalid_Type)
+    }
+}

@@ -162,3 +162,53 @@ view_mode_menu_groups_its_modes_under_headers_and_families_in_submenus :: proc(t
     testing.expect(t,viewport.studio_light)
     testing.expect_value(t,view_mode_current(&viewport),"collision")
 }
+
+@(test)
+plugin_overlays_compose_with_shading_and_survive_declaration_reordering :: proc(t:^testing.T) {
+    world:View_Modes_Test_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    modes:View_Modes
+    viewport,other:Viewport
+    document:Document
+    app:host.App
+    s:=Session{info=test_world_info(&world),edit_world=&world,app=&app,viewport=&viewport,document=&document,view_modes=&modes}
+    record :: proc(pass:^gpu.Stage_Pass,user:rawptr) {(^int)(user)^+=1}
+    mesh,senses:int
+    layers:=[]View_Mode_Desc{
+        {name="navigation",overlay=true,record=record,user=&mesh},
+        {name="perception",overlay=true,record=record,user=&senses},
+        {name="objects",overlay=true},
+    }
+    base.text_set(viewport.view_mode[:],"depth")
+    for d in layers {
+        testing.expect(t,view_mode_declare(&s,d))
+        testing.expect(t,view_overlay_set(&s,d.name,true) && view_overlay_set(&s,d.name,true))
+    }
+    testing.expect(t,!view_overlay_set(&s,"lit",true) && !view_overlay_set(&s,"missing",true))
+    testing.expect_value(t,viewport.overlay_count,3)
+    view_modes_begin(&modes)
+    #reverse for d in layers {testing.expect(t,view_mode_declare(&s,d))}
+    view_mode_render(&s,&viewport,&modes,&app)
+    for d in layers {testing.expect(t,view_overlay_enabled(&s,d.name))}
+    testing.expect_value(t,app.inspection.mode,gpu.Debug_View.Depth)
+    if !testing.expect(t,app.inspection.record!=nil) {return}
+    app.inspection.record(nil,app.inspection.user)
+    testing.expect(t,mesh==1 && senses==1)
+    s.viewport=&other
+    testing.expect(t,!view_overlay_enabled(&s,"objects"))
+    s.viewport=&viewport
+    entry,found:=view_mode_resolve(nil,&modes,shown_world(&s),"NAVIGATION")
+    testing.expect(t,found && api_view_mode_of(&viewport,entry).active)
+    view_mode_choose(&s,entry,"depth")
+    testing.expect(t,!view_overlay_enabled(&s,"navigation") && view_overlay_enabled(&s,"perception"))
+    testing.expect_value(t,view_mode_current(&viewport),"depth")
+    s.mode=.Play
+    testing.expect(t,!view_overlay_enabled(&s,"perception"))
+    s.mode=.Edit
+    view_modes_begin(&modes)
+    view_mode_declare(&s,layers[1])
+    app.inspection={}
+    view_mode_render(&s,&viewport,&modes,&app)
+    testing.expect(t,viewport.overlay_count==1 && view_overlay_enabled(&s,"perception"))
+}

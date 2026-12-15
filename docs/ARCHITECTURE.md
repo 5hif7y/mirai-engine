@@ -402,7 +402,9 @@ Numbered layers; a package only imports lower layers.
   pull, update, locks) and the source of derived data over the org's cache; the editor and
   `mirai kai` call it alike.
   `cook/author` shares scene and UI documents between the editor and CLI on top of `asset`, `ui`,
-  `core`, `host` and `engine/*`. Offline scene edits use generated `world_schema.bin` layouts.
+  `core`, `host` and `engine/*`. The `core` codec for `world_schema.bin` carries component layouts,
+  constant defaults and a source fingerprint. Offline scene edits check the fingerprint through
+  `cook/workspace` before using generated types.
   The editor and offline author take the same `cook/workspace` lock. When the editor holds it,
   CLI writes go through the editor with an expected revision and one undo step. `cook/records`
   is a table of game data (`.records`) as it is edited and its rows as text, which the editor's

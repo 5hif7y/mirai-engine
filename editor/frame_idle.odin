@@ -35,7 +35,7 @@ editor_ui_input :: proc(s:^Session,f:^platform.Input_Frame,input:ui.Input) -> bo
     last.input,last.drawable,last.density=f^,app.drawable,app.density
     // Tools and plugin inspection modes also submit per-frame meshes and
     // lines in the frame phase, before editor_panels can open the context.
-    if v.plugin_tool!=0 || v.view_mode[0]!=0 && !view_mode_reserved(view_mode_current(v)) ||
+    if v.plugin_tool!=0 || v.overlay_count>0 || v.view_mode[0]!=0 && !view_mode_reserved(view_mode_current(v)) ||
        platform.dialog_result(app.platform).state!=.None {return true}
     if changed || last.settle || ctx.stats.frame==0 || playing(s) || v.capture!=.None ||
        g.drag.kind!=.None || g.placement.active || g.splitter!=.None || ctx.active!=0 ||

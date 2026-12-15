@@ -104,7 +104,9 @@ mirai rpc history.undo '{}'
 - Kai and assets share one recursive project watch. API drains also dispatch to both consumers.
   `document_file_conflict` compares the saved asset id and content hash. Touching an unchanged
   file keeps history. Replacing, editing or deleting the file blocks writes and reports a
-  conflict. The open world and its undo history stay intact. Restore the file or save elsewhere.
+  conflict. The open world and its undo history stay intact. Restore the file or save elsewhere
+  to keep local edits. To accept the disk version, confirm **Mirai > Reload from disk** or call
+  `document.reload`. Reload skips the outgoing save and resets undo only on successful load.
 - Untitled docs prompt once on the first windowed step (`keep_file`/`document_file_give`).
   Collab guests write nothing. Restarts keep only tab metadata. Use a Kai sandbox for tests
   ([verification](../../../../AGENTS.md#verification)).

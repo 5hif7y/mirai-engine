@@ -33,6 +33,7 @@ Scene_File :: struct {
     ws:^core.World_Schema,
     children:map[base.Entity_Id][dynamic]base.Entity_Id, // by parent, 0 the top, in order
     stale:bool, // children is behind what the file holds
+    revision:string,
     fresh:bool, // the file is being made: its entities take the ids the document gives
     scratch:[]u8, // two values of the largest component: what a document gives one, and what it had
 }
@@ -65,7 +66,10 @@ scene_open :: proc(p:^Project,f:^Scene_File,path:string,exists:bool) -> (problem
     if f.scratch,memory=make([]u8,2*largest,context.temp_allocator);memory!=nil {return "the scene could not be read: memory ran out"}
     if exists {
         bytes,error:=asset.registry_read(p.assets.registry,path,context.temp_allocator)
-        if error==.None {error=asset.scene_read(&f.scene,p.assets.types,bytes,context.temp_allocator)}
+        if error==.None {
+            f.revision=fmt.tprintf("disk-%016x",base.hash64(bytes))
+            error=asset.scene_read(&f.scene,p.assets.types,bytes,context.temp_allocator)
+        }
         if error==.Version {
             if header,e:=asset.header_read(bytes);e==.None && header.kind_version!=asset.SCENE_VERSION {
                 return fmt.tprintf("%s: %s",path,asset.version_mismatch("scene",asset.SCENE_VERSION,header.kind_version))
@@ -75,6 +79,14 @@ scene_open :: proc(p:^Project,f:^Scene_File,path:string,exists:bool) -> (problem
         }
         if error!=.None {
             return fmt.tprintf("asset %s is not a scene that loads (%v); mirai asset verify says what its file has",path,error)
+        }
+        for t,i in f.info.tables {
+            v:=&f.ws.tables[i]
+            if !v.default_unavailable {continue}
+            table,found:=asset.scene_component(&f.scene,t.name)
+            if found && f.scene.doc.hashes[f.scene.doc.tables[table].columns[1].type]!=v.hash {
+                return fmt.tprintf("cannot migrate %s.%s without its default. Open it in the editor",t.library,t.name)
+            }
         }
     } else {
         kind:=asset.scene_path_kind(path)
@@ -113,12 +125,16 @@ scene_schema :: proc(f:^Scene_File,t:^core.Table_Info) -> ^core.Value_Schema {
 
 // The value a component of the game starts with, as the file keeps one.
 @(private="file")
-scene_start :: proc(t:^core.Table_Info,v:^core.Value_Schema) -> []u8 {
+scene_start :: proc(f:^Scene_File,t:^core.Table_Info,v:^core.Value_Schema) -> []u8 {
     size:=v.layout.size
-    native:=make([]u8,max(size,1),context.temp_allocator)
-    if t.default!=nil {t.default(raw_data(native))} else {component_default(t.type,native[:size])}
     image:=make([]u8,max(size,1),context.temp_allocator)
-    if size>0 {serial.value_write(&v.layout,image[:size],raw_data(native),1)}
+    if start:=f.ws.schema.types[v.type].default;start!=nil {
+        copy(image,start)
+    } else if t.type!=nil && !v.default_unavailable {
+        native:=make([]u8,size,context.temp_allocator)
+        component_default(t.type,native)
+        serial.value_write(&v.layout,image[:size],raw_data(native),1)
+    }
     for offset in v.entities {(cast(^u64)&image[offset])^=0}
     return image[:size]
 }
@@ -148,7 +164,7 @@ scene_value_set :: proc(f:^Scene_File,t:^core.Table_Info,v:^core.Value_Schema,id
     table,error:=asset.scene_component_add(&f.scene,t.name,&f.ws.schema,v.type)
     if error!=.None {return false}
     // A table stored with another layout takes the game's first, so no value of the document is lost.
-    if f.scene.doc.hashes[f.scene.doc.tables[table].columns[1].type]!=v.hash && asset.document_column_retype(&f.scene.doc,table,1,&f.ws.schema,v.type,scene_start(t,v))!=.None {return false}
+    if f.scene.doc.hashes[f.scene.doc.tables[table].columns[1].type]!=v.hash && asset.document_column_retype(&f.scene.doc,table,1,&f.ws.schema,v.type,scene_start(f,t,v))!=.None {return false}
     return asset.scene_component_set(&f.scene,table,id,value)==.None
 }
 
@@ -170,7 +186,7 @@ scene_mark :: proc(f:^Scene_File,name:string,id:base.Entity_Id,on:bool) -> bool 
     for &t in f.info.tables {
         if t.place!=.World || t.name!=name {continue}
         v:=scene_schema(f,&t)
-        return v.type!=serial.TYPE_NONE && scene_value_set(f,&t,v,id,scene_start(&t,v))
+        return !v.default_unavailable && v.type!=serial.TYPE_NONE && scene_value_set(f,&t,v,id,scene_start(f,&t,v))
     }
     return false
 }
@@ -193,7 +209,11 @@ scene_overrides :: proc(f:^Scene_File,id:base.Entity_Id,component:u64,kind:asset
 @(private="file")
 scene_component_apply :: proc(f:^Scene_File,reading:^ui.Reading,id:base.Entity_Id,t:^core.Table_Info,text,path:string,from:[]u8,merge:bool) -> (changed,ok:bool) {
     v:=scene_schema(f,t)
-    start:=scene_start(t,v)
+    if v.default_unavailable {
+        ui.reading_failf(reading,"%s: cannot evaluate %s.%s default offline. Apply through the editor",path,t.library,t.name)
+        return
+    }
+    start:=scene_start(f,t,v)
     size:=v.layout.size
     bytes,before:=f.scratch[:size],f.scratch[len(f.scratch)/2:][:size]
     current,has:=scene_value(f,t,v,id,start)
@@ -289,8 +309,12 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
         text=proc(user:rawptr,out:^serial.Writer,node:Node,t:^core.Table_Info) {
             f:=(^Scene_File)(user)
             v:=scene_schema(f,t)
-            start:=scene_start(t,v)
+            start:=scene_start(f,t,v)
             value,found:=scene_value(f,t,v,base.Entity_Id(node),start)
+            if v.default_unavailable {
+                serial.text_write(out,&f.ws.schema,v.type,value,.Line,omit_fields={.Transient,.Hidden})
+                return
+            }
             serial.text_write_changed(out,&f.ws.schema,v.type,value if found else start,start,omit_fields={.Transient,.Hidden})
         },
         // A recipe is placed once on a world of the game, and its components kept as the file keeps them.
@@ -311,7 +335,8 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
                 for &t in f.info.tables {
                     if !component_listed(&t) || !scene_has(&source,t.name,id) {continue}
                     v:=scene_schema(f,&t)
-                    value,ok:=scene_value(&source,&t,v,id,scene_start(&t,v))
+                    if v.default_unavailable {return {},fmt.tprintf("cannot evaluate %s.%s default offline",t.library,t.name)}
+                    value,ok:=scene_value(&source,&t,v,id,scene_start(f,&t,v))
                     if !ok {return {},"could not read the recipe component"}
                     for offset in v.entities {(cast(^u64)&value[offset])^=0}
                     append(&parts,Part{&t,value})
@@ -432,20 +457,27 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
 
 // The document of the scene a path or an id names, on one line.
 // problem: why there is none.
-scene_read :: proc(p:^Project,named:string,out:^serial.Writer) -> (problem:string) {
+scene_read :: proc(p:^Project,named:string,out:^serial.Writer,revision:="") -> (problem:string) {
     path,exists,unknown:=scene_path(p,named)
     if unknown!="" {return unknown}
     if !exists {return fmt.tprintf("asset: %q is no scene of the project",named)}
     f:Scene_File
     if problem=scene_open(p,&f,path,true);problem!="" {return}
     target:=scene_target(&f)
-    serial.text_write_raw(out,`{"kind":"Prefab","entities":[` if f.scene.doc.kind==asset.KIND_PREFAB else `{"entities":[`)
-    for node,i in target.children(&f,0,context.temp_allocator) {
+    scene_document_write(&target,out,f.scene.doc.kind==asset.KIND_PREFAB,revision if revision!="" else f.revision)
+    return ""
+}
+
+scene_document_write :: proc(target:^Scene_Target,out:^serial.Writer,prefab:bool,revision:string) {
+    serial.text_write_raw(out,`{"revision":`)
+    serial.text_write_string(out,revision)
+    if prefab {serial.json_text(out,"kind","Prefab")}
+    serial.text_write_raw(out,`,"entities":[`)
+    for node,i in target.children(target.user,0,context.temp_allocator) {
         if i>0 {serial.write_u8(out,',')}
-        scene_entity_write(&target,out,node,target.tables)
+        scene_entity_write(target,out,node,target.tables)
     }
     serial.text_write_raw(out,"]}")
-    return ""
 }
 
 @(private="file")
@@ -453,7 +485,7 @@ scene_file_apply :: proc(f:^Scene_File,text:string,replace:=true) -> (applied:Sc
     reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(f.p.assets.registry)}
     target:=scene_target(f)
     ok:bool
-    if applied,ok=scene_apply(&target,&reading,text,replace);!ok {problem=reading.problem}
+    if applied,ok=scene_apply(&target,&reading,text,replace,{"revision"});!ok {problem=reading.problem}
     return
 }
 
@@ -495,6 +527,9 @@ scene_write :: proc(p:^Project,named,text:string,patch:=false) -> (written:Writt
     if unknown!="" {return {},unknown}
     f:Scene_File
     if problem=scene_open(p,&f,path,exists);problem!="" {return}
+    if p.expected!="" && p.expected!=f.revision {
+        return {},"the scene revision changed. Read it again before applying the edit"
+    }
     applied:Scene_Applied
     if patch && !exists {return {},"patch needs an existing scene"}
     if applied,problem=scene_file_apply(&f,text,!patch);problem!="" {return}

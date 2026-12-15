@@ -111,6 +111,23 @@ document_file_conflict :: proc(s:^Session) -> bool {
     return false
 }
 
+// Only an explicit reload can discard a conflict. Never flush the old world
+// over the replacement. scene_open rebases history only after a successful load.
+document_reload :: proc(s:^Session) -> Document_Error {
+    d:=s.document
+    if d==nil || document_file(d)=="" {return .Not_Found}
+    if s.app.assets==nil {return .No_Assets}
+    file,error:=strings.clone(document_file(d),context.temp_allocator)
+    if error!=nil {return .Out_Of_Memory}
+    if path,inside:=asset.registry_relative(&s.app.assets.registry,file);inside {
+        if _,held:=asset.registry_memory_find(&s.app.assets.registry,path);held {return .Write_Failed}
+        if !host.assets_refresh(s.app.assets,{path}) {return .Not_Found}
+    }
+    scene_open(s,file) or_return
+    s.flush.told=.None
+    return .None
+}
+
 // Opens a scene, or brings its tab. One scene is open at a time, beside any
 // number of prefabs: another scene takes the tab of the one open.
 document_open_tab :: proc(s:^Session,path:string) -> Document_Error {
@@ -392,6 +409,7 @@ document_is_prefab :: proc(s:^Session) -> bool {
 // Who loses what they do when the scene changes, for the question that asks
 // first; empty when nobody does.
 scene_switch_others :: proc(s:^Session,pending:Pending) -> string {
+    if pending==.Reload {return "Reloading from disk discards local edits and the undo history of this tab."}
     if pending!=.Open_Scene && pending!=.New {return ""}
     st:=collab_state(s)
     if st!=nil && st.role==.Guest && st.phase!=.Ended {return "You leave the shared session: the other scene is yours alone."}

@@ -1,6 +1,9 @@
 package workspace
 
+import "core:os"
+import "core:strings"
 import "mirai:project"
+import "mirai:std/serial"
 
 // Each working copy owns its edits, independent of the checkout's shared build locks.
 writer_path :: proc(root:string) -> string {
@@ -29,4 +32,29 @@ author_stride :: proc(verb:string) -> int {
     case "set": return 3
     }
     return 0
+}
+
+// One explicit precondition for the entire operation. The caller keeps the
+// original arguments when passing the command on to the offline writer.
+author_revision_take :: proc(kind:string,args:[]string) -> (revision:string,rest:[]string,ok:bool) {
+    rest=args
+    for arg,i in args {
+        if arg!="--revision" && arg!="--if-revision" {continue}
+        if kind!="scene" || i==0 || (args[0]!="write" && args[0]!="patch") ||
+           revision!="" || i+1>=len(args) || args[i+1]=="" || strings.has_prefix(args[i+1],"-") {return}
+        revision=args[i+1]
+        trimmed,error:=make([]string,len(args)-2,context.temp_allocator)
+        if error!=nil {return}
+        copy(trimmed,args[:i])
+        copy(trimmed[i:],args[i+2:])
+        rest=trimmed
+    }
+    return revision,rest,true
+}
+
+author_text_put :: proc(file,text:string) -> bool {
+    forward,_:=strings.replace_all(file,"\\","/",context.temp_allocator)
+    if slash:=strings.last_index_byte(forward,'/');slash>0 {os.make_directory_all(forward[:slash])}
+    line:=strings.concatenate({text,"\n"},context.temp_allocator)
+    return serial.file_write_atomic(forward,transmute([]u8)line)==.None
 }

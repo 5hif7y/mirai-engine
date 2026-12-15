@@ -11,6 +11,7 @@ import "mirai:editor/history"
 import "mirai:host"
 import "mirai:platform"
 import "mirai:std/base"
+import "mirai:std/serial"
 import "mirai:ui"
 
 @(private)
@@ -287,6 +288,22 @@ external_changes_keep_the_document_gestures_and_undo_history :: proc(t:^testing.
     testing.expect_value(t,entity_name(w,api_entity(w,id)),"Rock")
     testing.expect_value(t,len(f.edits.steps),steps)
     testing.expect(t,documents_test_has(f,file,"Boulder"))
+    replacement,read:=os.read_entire_file(file,context.temp_allocator)
+    if !testing.expect(t,read==nil && os.write_entire_file(file,"broken")==nil) {return}
+    testing.expect(t,document_reload(s)!=.None)
+    testing.expect_value(t,entity_name(w,api_entity(w,id)),"Rock")
+    testing.expect_value(t,len(f.edits.steps),steps)
+    if !testing.expect(t,os.write_entire_file(file,replacement)==nil) {return}
+    method:=api.Method{result_id=Api_File_Result}
+    result:Api_File_Result
+    call:=api.Call{method=&method,result=&result,allocator=context.temp_allocator}
+    api_document_reload(s,&call)
+    if !testing.expect(t,!call.failed,call.error.message) {return}
+    testing.expect_value(t,entity_name(edited_world(s),api_entity(edited_world(s),id)),"Boulder")
+    testing.expect_value(t,len(f.edits.steps),0)
+    testing.expect(t,!s.document.stale && !document_file_conflict(s) && files_flush(s,true))
+    testing.expect_value(t,s.flush.told,Document_Error.None)
+    testing.expect(t,documents_test_has(f,file,"Boulder"))
 }
 
 // A scene asked to open, by a person or by the start of a window, shows its
@@ -351,7 +368,14 @@ author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t
     if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/project.mirai",f.root),`{"name":"Proof"}`)==nil) {return}
     if !testing.expect_value(t,test_document_write(s,"level.scene"),Document_Error.None) {return}
     w:=edited_world(s)
-    request:=api.Author_Apply{kind="scene",verb="patch",expected=author_revision(s),edits={
+    read_method:=api.Method{params_id=api.Author_Read,result_id=api.Author_Read_Result}
+    params:=api.Author_Read{"level.scene"}
+    result:api.Author_Read_Result
+    read:=api.Call{method=&read_method,params=&params,result=&result,allocator=context.temp_allocator}
+    api_author_read(s,&read)
+    snapshot:struct {revision:string}
+    if !testing.expect(t,!read.failed && serial.text_decode(string(result.document),&snapshot,context.temp_allocator,skip_unknown=true)=="" && snapshot.revision==author_revision(s),read.error.message) {return}
+    request:=api.Author_Apply{kind="scene",verb="patch",expected=snapshot.revision,edits={
         {asset="level.scene",text=`{"entities":[{"name":"First"}]}`},
         {asset="level.scene",text=`{"entities":[{"name":"Second"}]}`},
     }}

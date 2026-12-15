@@ -156,7 +156,8 @@ Orbit camera (`Orbit`); `editor_tools` writes `core.View` (Play uses its own cam
 (texture views, Play and prefabs stay lit). Includes core `VIEW_MODES` (`Debug_View`), plugin modes
 ([extensions](extensions.md#an-inspection-mode)), and `physics` `collision` / `collision.<category>`
 (lines cached until physics/layer change; excluded from `capture` without `ui`). API:
-`editor.view_mode.list`/`set`.
+`editor.view_mode.list`/`set`. Plugin overlays are named toggles on the same menu. Any number
+within the declaration capacity can be checked alongside the per-tab mode.
 
 ### Studio light
 

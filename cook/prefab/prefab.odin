@@ -49,7 +49,6 @@ model_prefab :: proc(model:^importer.Imported_Model,assets:^importer.Import_Repo
     defer asset.scene_destroy(&scene)
     top:=base.Entity_Id(0)
     animated:=assets.animation_id!={} || len(model.skeletons)>0
-    has_paths:=false
     if roots!=1 || animated {
         top=base.Entity_Id(base.name_hash("prefab placement"))
         if !entity_add(&scene,top,0,name,core.TRANSFORM_IDENTITY,&report) {return report,.Write}
@@ -80,7 +79,6 @@ model_prefab :: proc(model:^importer.Imported_Model,assets:^importer.Import_Repo
     bone_rig,bone_error:=make([]int,count,context.temp_allocator)
     if shown_error!=nil || bone_error!=nil {return report,.Write}
     for node,i in model.nodes {
-        has_paths||=node.path!=""
         bone_rig[i]=-1
         for skeleton,s in model.skeletons {
             for bone in skeleton.bones {if bone.target==node.target {bone_rig[i]=s;break}}
@@ -96,12 +94,7 @@ model_prefab :: proc(model:^importer.Imported_Model,assets:^importer.Import_Repo
             }
         } else if bone_rig[i]>=0 && !light {ids[i]=0}
     }
-    if hooks.animation==nil {
-        _,targets:=core.world_table_index_of_hash(
-            core.world_ref(nil,info),base.name_hash("Animation_Target"),
-        )
-        if animated || has_paths && targets {return report,.Missing_Animation_Decorator}
-    }
+    if animated && hooks.animation==nil {return report,.Missing_Animation_Decorator}
     for node,i in model.nodes {
         own:=ids[i]
         if own==0 {continue}
@@ -149,7 +142,7 @@ model_prefab :: proc(model:^importer.Imported_Model,assets:^importer.Import_Repo
     root,rooted:=asset.prefab_root(&scene)
     if !rooted {return report,.Write}
     if hooks.animation!=nil {
-        source:=Prefab_Animation{model=model,clip=assets.animation_id,root=root,rigs=rig_ids,
+        source:=Prefab_Animation{info=info,model=model,clip=assets.animation_id,root=root,rigs=rig_ids,
             entities=ids,bone_rig=bone_rig,shown_by_rig=shown_by_rig}
         if hooks.animation(&scene,&source)!=.None {return report,.Write}
     }

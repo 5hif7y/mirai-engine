@@ -1326,9 +1326,7 @@ scenario_run_omits_passing_step_results_by_default_and_keeps_failures_and_captur
     testing.expect_value(t,string(scenario_step_result("play.check",`{"passed":false,"failure":"nope"}`,false,true,false,context.temp_allocator)),`{"passed":false,"failure":"nope"}`)
     testing.expect_value(t,string(scenario_step_result("play.check","",false,false,false,context.temp_allocator)),"null")
 
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     api_state(&f.s).step_frame=probe_frame
     error,_:=probe_call(f,"play.stop",`{}`)
     testing.expect_value(t,error.code,0)

@@ -192,6 +192,7 @@ source_member_expr :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^as
         }
         break
     }
+    if owner_val==nil {return}
     lit,is_lit:=owner_val.derived.(^ast.Comp_Lit)
     if !is_lit {return}
     field_name:=sel.field.name

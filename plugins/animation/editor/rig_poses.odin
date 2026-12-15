@@ -3,6 +3,7 @@ package animation_editor
 import "base:runtime"
 import "core:slice"
 import "core:strings"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:std/base"
@@ -14,7 +15,17 @@ import anim "plugins:animation/runtime"
 @(storage)
 Rig_Poses :: struct {provider:editor.Rig_Provider}
 
-RIG_POSES_DEFAULT :: Rig_Poses{provider={poses=rig_poses}}
+RIG_POSES_DEFAULT :: Rig_Poses{provider={poses=rig_poses,clip=rig_clip}}
+
+@(private)
+rig_clip :: proc(s:^editor.Session,w:core.World_Ref,e:core.Entity) ->
+    (library:base.Asset_Id,name:[asset.ANIMATION_NAME_CAPACITY]u8,ok:bool) {
+    playback:=core.world_storage_of(w,anim.Playback)
+    if playback==nil || s.app==nil || s.app.shared==nil {return}
+    shared:=core.world_ref(s.app.shared,w.info,.Shared)
+    sources:=core.world_storage_of(shared,anim.Source_Assets)
+    return anim.animation_clip_identity(core.ref(playback),core.ref(sources),s.app,e)
+}
 
 // A socket can turn under a bone that stays fixed to its carrier. Walk through
 // any socket proxies, stopping at the last carrier, not at a scene folder.

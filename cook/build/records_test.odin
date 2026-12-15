@@ -379,6 +379,10 @@ ESCAPED :: "a\nb"
 RAW :: ` + "`xyz`" + `
 Base_Cfg :: struct {weight:f32,step:i32}
 BASE_CFG_DEFAULT :: Base_Cfg{weight=2.5,step=4}
+UNKNOWN_CFG :: MISSING_CFG
+@(component)
+Unknown_Owner :: struct {step:i32}
+UNKNOWN_OWNER_DEFAULT :: Unknown_Owner{step=UNKNOWN_CFG.step}
 @(names="CODE_") Code :: distinct u8
 RAW_CODE :: u8(7)
 CODE_OK :: Code(RAW_CODE)
@@ -429,8 +433,9 @@ CONST_EVAL_DEFAULT :: Const_Eval{
     roots,_,err:=core.world_schema_read(out.schema,&schema)
     if !testing.expect_value(t,err,serial.Schema_Error.None) {return}
     defer serial.schema_destroy(&schema)
-    found:=false
+    found,unavailable:=false,false
     for e in roots {
+        if e.name=="Unknown_Owner" {unavailable=e.default_unavailable}
         if e.name!="Const_Eval" {continue}
         found=true
         if !testing.expect(t,!e.default_unavailable && e.type!=serial.TYPE_NONE,"Const_Eval default evaluated offline") {return}
@@ -462,4 +467,5 @@ CONST_EVAL_DEFAULT :: Const_Eval{
         }
     }
     testing.expect(t,found,"Const_Eval found in schema")
+    testing.expect(t,unavailable,"selector through an unknown alias has no offline default")
 }

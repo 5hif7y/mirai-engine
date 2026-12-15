@@ -1,9 +1,7 @@
 # Styles, tokens and shared components
 
-A [UI document](writing-ui.md) resolves named styles and tokens at load time.
-[Responsive rules](layout.md) adjust layout and appearance as the available space changes.
-The template's `assets/menu/theme.ui` is the example of tokens and styles, and its `panel.ui`,
-`select_row.ui`, `check_row.ui` and `button.ui` of widgets: read them with `ui.inspect`.
+A [UI document](writing-ui.md) resolves styles at load time. Inspect `assets/menu/theme.ui`
+or start with [three complete looks](look.md). [Responsive rules](layout.md) adapt to the space.
 
 ## Tokens and styles
 
@@ -14,21 +12,25 @@ The template's `assets/menu/theme.ui` is the example of tokens and styles, and i
     "base": {"font": "semibold", "size": 22, "color": "text", "italic": true},
     "button": {"extends": "base", "fill": "glass", "program": "Ui_Slant",
       "program_values": [0.32, 0, 0, 0], "transition": 0.08, "width": 360, "height": 56,
-      "text_x": "center", "text_y": "center",
-      "hover": {"fill": "accent"},
+      "text_x": "center", "text_y": "center", "hover": {"fill": "accent"},
       "focus": {"extends": "hover", "move_x": 4}, "pressed": {"scale": 0.97},
       "disabled": {"fill": "#ffffff0d", "color": "#ffffff59"}},
-    "dim": {"fill": "#0e0e10e6", "fill2": "#0e0e1040", "gradient": "right", "blur": 4}
+    "dim": {"fill": "#0e0e10e6", "fill2": "#0e0e1040", "gradient_angle": 1.5708, "blur": 4}
   }
 }
 ```
 
 - `extends` inherits omitted fields from a local or imported style. Edits reach all its uses.
 - Colors take `#rrggbb` or `#rrggbbaa`, sizes take numbers and both accept token names.
+- `radius` rounds corners. `chamfer` cuts them at 45 degrees. Give either a length, a numeric token
+  or four lengths clockwise from top left. A positive cut replaces rounding on that corner.
+  The fill, stroke, shadow and pointer follow the cut. Lengths stop at half the shorter side.
+- For a glow, center a colored shadow on the shape, for example
+  `"shadow":{"color":"#58edff66","blur":9,"x":0,"y":0}`. Leave room around it inside a clip.
 - `shadow` casts a box (`color`, `blur`, `x`, `y`). For glyphs use `text_shadow` (`color`, `x`,
   `y`). `mirai ui check` warns when a `Text` has a box shadow with transparent fills and stroke.
 - `fill2` makes the fill a gradient from `fill`, downward, or toward the right with
-  `"gradient": "right"`. `"italic": true` draws the text in the italic of its font; `color2`
+  `"gradient_angle": 1.5708`. `"italic": true` draws the text in the italic of its font; `color2`
   takes its glyphs down to that color (gold).
 - `program` names a UI program that colors the fill instead (an image too: a hexagon portrait),
   and `program_values` are its first four parameters, without their defaults. The engine ones:
@@ -41,21 +43,20 @@ The template's `assets/menu/theme.ui` is the example of tokens and styles, and i
   `over`, `pressed` and `disabled`. A state can inherit with `"focus":{"extends":"hover"}`.
   If `selected` sets `fill` and `color`, a later fill keeps that color. `mirai ui check` warns
   about the contrast risk. Set both colors in the later state or use a stroke for focus.
-- `move_x`, `move_y` and `scale` draw the node somewhere else without moving the layout or the
-  pointer; with `transition` they animate. `rotate` (radians, clockwise) and `skew` (right per unit
-  up) turn and lean it for good, a slanted banner, and the pointer finds it where it is drawn.
-  `layout_transition` carries the node to a new place or size when the layout changes (an item
-  inserted above it in a `List` with `bind_key`, a panel that grows), over its own seconds: change
-  its size in the layout, never with an animation. `blur` blurs what is behind the node, for a
-  pause screen; `cursor` is what the pointer shows over it ([cursor](cursor.md)).
+- `move_x`, `move_y` and `scale` animate with `transition`. Layout and hit areas stay in place.
+  The pointer follows `rotate` (radians clockwise) and `skew` (right per unit up).
+  Use `layout_transition` in seconds to animate layout changes, including keyed list reorders.
+  `blur` softens the backdrop. Set the [cursor](cursor.md) with `cursor`.
 - Layout goes in a style too: `width`, `height`, `direction`, `gap`, `padding`, `align_x`,
   `align_y`, `justify` and `z_order`. A node only needs to specify what differs.
   Set `responsive` on a style or a node to match a surface or container breakpoint.
-- A `Text` or a `Rich_Text` with `"wrap": "words"` breaks at whatever width it ends with (`"grow"`,
-  `"50%"`, a number, or `"fit"` inside something narrower) and is as high as its lines.
-  `"align_y": "baseline"` on a row puts texts of different sizes on one baseline.
+- `"wrap":"words"` wraps `Text` or `Rich_Text` to its final width and grows its height.
+  `"align_y":"baseline"` on a row aligns texts of different sizes.
 - `variants`: `"variants": {"gold": {"fill": "#ffd700"}}` is a look a node picks with `variant` or
   `bind_variant`.
+- Use `font` with `regular`, `medium`, `semibold`, `mono` (JetBrains Mono) or a
+  [display face](bars-images.md#display-fonts) such as `plugins/fonts/space_grotesk.font`.
+  `letter_spacing` is in em. At size 20, `0.1` adds two units per character.
 
 ## Share across files
 
@@ -64,9 +65,8 @@ special. A node that takes a style of it follows the changes of that file when i
 
 ## Widgets
 
-A component is a widget: a `.ui` of its own, made and edited like any other, one root and what a
-use says by name. `use` it and name it by its file, without an extension. This is
-`assets/menu/select_row.ui`:
+A widget has one root. Import its file and use the filename without its extension as the kind.
+For example, save this as `assets/menu/select_row.ui`.
 
 ```json
 {"use": ["menu/theme.ui"],
@@ -114,7 +114,5 @@ the engine) and `interpolation` (`Linear`, `Step`, `Cubic`).
 
 ## Pitfalls that fail silently
 
-- A name that resolves to nothing fails `ui.write` with what to fix, and `ui.check` says it for
-  every `.ui` of the project (a style renamed in the theme after a screen named it; a parameter
-  whose node is gone; a file that uses another that uses it back or is missing).
+- `ui.write` and `ui.check` report missing names, files, broken parameters and cyclic imports.
 - A `.ui` that uses another needs that file at runtime: keep it in `assets/`.

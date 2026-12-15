@@ -58,7 +58,11 @@ raster_distance :: proc(p:[2]f32,shape:Shape) -> f32 {
         return length<1e-4 ? -min(half.x,half.y) : (length-1)*length/max(math.sqrt(d.x*d.x+d.y*d.y),1e-4)
     }
     radius:=q.y<0 ? (q.x<0 ? shape.radii.x : shape.radii.y) : (q.x<0 ? shape.radii.w : shape.radii.z)
-    radius=clamp(radius,0,min(half.x,half.y))
+    if radius<0 {
+        dx,dy:=abs(q.x)-half.x,abs(q.y)-half.y
+        return max(dx,dy,(dx+dy-radius)*0.70710678)
+    }
+    radius=min(radius,min(half.x,half.y))
     d:=[2]f32{abs(q.x)-half.x+radius,abs(q.y)-half.y+radius}
     positive:=[2]f32{max(d.x,0),max(d.y,0)}
     return math.sqrt(positive.x*positive.x+positive.y*positive.y)+min(max(d.x,d.y),0)-radius
@@ -84,13 +88,12 @@ raster_shadow :: proc(p:[2]f32,shape:Shape) -> f32 {
         y:=top+(f32(i)+0.5)*step
         left,right:=shape.bounds.x,shape.bounds.x+shape.bounds.z
         radii:=shape.radii
-        for &radius in radii {radius=clamp(radius,0,min(shape.bounds.z,shape.bounds.w)*0.5)}
         lr:=y<shape.bounds.y+shape.bounds.w*0.5 ? radii.x : radii.w
         rr:=y<shape.bounds.y+shape.bounds.w*0.5 ? radii.y : radii.z
         edge:=min(y-shape.bounds.y,shape.bounds.y+shape.bounds.w-y)
-        ld,rd:=max(lr-edge,0),max(rr-edge,0)
-        left+=lr-math.sqrt(max(lr*lr-ld*ld,0))
-        right-=rr-math.sqrt(max(rr*rr-rd*rd,0))
+        ld,rd:=max(abs(lr)-edge,0),max(abs(rr)-edge,0)
+        left+=ld if lr<0 else lr-math.sqrt(max(lr*lr-ld*ld,0))
+        right-=rd if rr<0 else rr-math.sqrt(max(rr*rr-rd*rd,0))
         integral:=0.5*(raster_erf((right-p.x)*0.70710678118/sigma)-raster_erf((left-p.x)*0.70710678118/sigma))
         dy:=(y-p.y)/sigma
         coverage+=integral*math.exp(-0.5*dy*dy)*step/(2.50662827463*sigma)

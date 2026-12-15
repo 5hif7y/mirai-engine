@@ -79,6 +79,7 @@ Widget :: struct {
     group:Id,    // navigation stays among the widgets of the group of the one with the focus
     rect:Rect,   // as laid out
     piece_of:i32,// of a piece of a text after the first of its span: the widget of that one, plus one
+    cuts:[4]f32, // chamfer legs in layout units, clockwise from top left
     area:Rect,   // the part of rect the pointer reaches
     scissor:Rect, // clip rows belong to one frame, widgets can be replayed
     text_overflow:bool,
@@ -689,6 +690,9 @@ frame_end :: proc(ctx:^Context) -> (result:Frame) {
         for &w in ctx.widgets[:ctx.widget_count] {
             if index:=layout_index(t,w.id);index!=0 {
                 w.rect=t.nodes[index].box
+                if p:=(^Paint)(t.nodes[index].custom);p!=nil && p.kind!=.Slider && min(p.corners.x,p.corners.y,p.corners.z,p.corners.w)<0 {
+                    for cut,i in shape_corners(w.rect,p.corners) {w.cuts[i]=max(-cut,0)}
+                }
                 w.paint_order=t.nodes[index].paint_order
                 w.text_overflow=t.nodes[index].text_overflow
                 if q:=t.nodes[index].query;q!=0 {

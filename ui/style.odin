@@ -27,6 +27,7 @@ Style_Field :: enum u8 {
     Rotate,       // Node_Style.rotate, around its center
     Skew,         // Node_Style.skew
     Text_Spacing, // Text_Style.letter_spacing
+    Chamfer,
     Gradient,     // how fill goes through its colors: gradient, gradient_angle, fill3, fill4 and stops
 }
 Style_Fields :: bit_set[Style_Field; u32]
@@ -56,6 +57,7 @@ style_patch :: proc "contextless" (style:^Node_Style,patch:^Style_Patch) {
     if .Track in patch.fields {style.track=v.track}
     if .Knob in patch.fields {style.knob=v.knob}
     if .Mark in patch.fields {style.mark=v.mark}
+    if .Chamfer in patch.fields {style.chamfer=v.chamfer}
     if .Radius in patch.fields {style.radius=v.radius}
     if .Stroke_Width in patch.fields {style.stroke_width=v.stroke_width}
     if .Shadow in patch.fields {style.shadow=v.shadow;style.shadow_color=v.shadow_color;style.shadow_blur=v.shadow_blur;style.shadow_offset=v.shadow_offset}

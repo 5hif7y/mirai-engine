@@ -391,3 +391,30 @@ an_image_tint_is_drawn_literally_transparent_when_zero :: proc(t:^testing.T) {
         }
     }
 }
+
+@(test)
+progress_segments_fill_whole_cells_with_clear_gaps :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    for c in ([?]struct{mode:Progress_Fill,first:int}{
+        {.Right,0},{.Left,2},{.Center,1},{.Up,2},{.Down,0},
+    }) {
+        vertical:=c.mode==.Up || c.mode==.Down
+        w,h:=62,8
+        if vertical {w,h=h,w}
+        frame_begin(&ctx,test_input())
+        progress(&ctx,{value=0.62,segments=4,fill_mode=c.mode,width=fixed(f32(w)),height=fixed(f32(h)),
+            fill=WHITE,track={96,96,96,255}})
+        frame:=frame_end(&ctx)
+        testing.expect_value(t,len(frame.shapes),6)
+        raster:=test_raster(&ctx,frame,w,h,1,{0,0,0,255})
+        defer test_image_destroy(&raster)
+        for i in 0..<62 {
+            x,y:=i,4
+            if vertical {x,y=y,x}
+            want:=0 if i%16>=14 else 255 if i/16>=c.first && i/16<c.first+2 else 96
+            testing.expect_value(t,test_pixel(&raster,x,y).r,u8(want))
+        }
+    }
+}

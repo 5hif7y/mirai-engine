@@ -68,7 +68,7 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     if .Values in fields {
         node.locals[.Values]=v.locals[.Values]
         node.set_first,node.set_count=v.set_first,v.set_count;node.index,node.count,node.value,node.range,node.limit,node.delay,node.particle,node.draw=v.index,v.count,v.value,v.range,v.limit,v.delay,v.particle,v.draw
-        node.back=v.back
+        node.back,node.segments=v.back,v.segments
     }
     if .Action in fields {node.action=v.action;node.hold=v.hold}
     if .Focus in fields {node.nav=v.nav;node.order=v.order;node.flags=v.flags}

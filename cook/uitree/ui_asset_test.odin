@@ -39,7 +39,7 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
     r.text=make([dynamic]u8,context.temp_allocator)
     t:=&r.text
     r.styles={{},{text={font=ui.FONT_TREE,size=24,color={255,255,255,255},letter_spacing=0.05},rotate=0.25},
-        {fill={40,40,40,255},fill2={90,0,0,255},gradient=.Radial,gradient_angle=0.5,fill3={0,90,0,255},fill4={0,0,90,128},stops={0,0.3,0.6,1},radius={4,4,4,4},text={size=14}}}
+        {fill={40,40,40,255},fill2={90,0,0,255},gradient=.Radial,gradient_angle=0.5,fill3={0,90,0,255},fill4={0,0,90,128},stops={0,0.3,0.6,1},radius={4,4,4,4},chamfer={2,0,2,0},segments=8,text={size=14,font=ui.FONT_MONO}}}
     ui.tree_text_set(r.style_infos[1].name[:],"Title");r.style_infos[1].family=.Text
     ui.tree_text_set(r.style_infos[2].name[:],"Button");r.style_infos[2].family=.Control
     r.variants={ui.tree_variant_record(2,"big",{.Hovered},{fields={.Fill},values={fill={90,90,90,255}}})}
@@ -61,7 +61,7 @@ roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
         ui.tree_node_record(t,-1,{kind=.Box,name="hud",layout={width=ui.GROW,height=ui.GROW,direction=.Column,gap=4},anims=1}),
         ui.tree_node_record(t,0,{kind=.Text,name="title",text="hud.score",style=1,flags={.Localized}}),
         ui.tree_node_record(t,0,{kind=.Image,name="coin",image=1}),
-        ui.tree_node_record(t,0,{kind=.Progress,name="health",bind_value="Game.health",layout={width=ui.fixed(120),height=ui.fixed(8)}}),
+        ui.tree_node_record(t,0,{kind=.Progress,name="health",segments=6,bind_value="Game.health",layout={width=ui.fixed(120),height=ui.fixed(8)}}),
         ui.tree_node_record(t,0,{kind=.Button,name="play",text="Play",style=2,variant="big",action="Confirm",nav={2="grid"}}),
         ui.tree_node_record(t,0,{kind=.Box,name="grid",layout={direction=.Grid,columns=2,tracks=1}}),
         ui.tree_node_record(t,5,{kind=.Checkbox,name="mute",bind_value="Game.muted"}),

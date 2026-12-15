@@ -2,6 +2,7 @@ package ui
 
 import "base:runtime"
 import "core:c"
+import uf "mirai:std/ui_format"
 import "core:math"
 import "core:mem"
 import "core:slice"
@@ -34,10 +35,10 @@ FONT_INTER_SEMIBOLD_ITALIC :: #load("../assets/fonts/Inter-SemiBoldItalic.ttf")
 // JetBrains Mono 2.304 (SIL OFL, assets/fonts): code.
 FONT_JETBRAINS_MONO :: #load("../assets/fonts/JetBrainsMono-Regular.ttf")
 // The fonts of a context created without fonts of its own, by index.
-FONT_REGULAR  :: 0
-FONT_MEDIUM   :: 1
-FONT_SEMIBOLD :: 2
-FONT_MONO     :: 3
+FONT_REGULAR  :: uf.FONT_REGULAR
+FONT_MEDIUM   :: uf.FONT_MEDIUM
+FONT_SEMIBOLD :: uf.FONT_SEMIBOLD
+FONT_MONO     :: uf.FONT_MONO
 FONT_ITALIC          :: 4
 FONT_MEDIUM_ITALIC   :: 5
 FONT_SEMIBOLD_ITALIC :: 6

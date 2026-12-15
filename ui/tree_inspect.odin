@@ -64,7 +64,7 @@ Tree_Inspection :: struct {
     variant:string,
     matched:[]Tree_Match `mirai:"optional,label=In application order. Later matches win for the fields they set"`,
     fill,color:Color,
-    radius:[4]f32,
+    radius,chamfer:[4]f32,
     font_size:f32,
     bindings:[]Tree_Binding_Value `mirai:"optional"`,
     state:[]Tree_Local_Value `mirai:"optional"`,
@@ -129,7 +129,7 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
         look:=style_look_mix(slot.look.from,slot.look.to,min(elapsed/style.transition,1))
         style.fill,style.text.color=look.fill,look.text
     }
-    r.matched,r.fill,r.color,r.font_size,r.radius=matches[:],style.fill,style.text.color,style.text.size,style.radius
+    r.matched,r.fill,r.color,r.font_size,r.radius,r.chamfer=matches[:],style.fill,style.text.color,style.text.size,style.radius,style.chamfer
     r.bindings=inspect_bindings(tree,inst,index,c.values,copy,language)
     locals:=make([dynamic]Tree_Local_Value,context.temp_allocator)
     scope:=node.locals[.Bindings]

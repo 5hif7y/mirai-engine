@@ -24,8 +24,8 @@ A link can contain bold, italic and code spans that share its click target.
 
 ## Vector images
 
-Give an `Image` a `vector` in place of a texture. The path accepts absolute and relative
-`M L H V Q T C S A Z` commands. The view box defaults to `[24,24]` and takes either width and height
+For device hints use [prompts](bars-images.md#action-prompts). An `Image` can take a `vector`
+with absolute or relative `M L H V Q T C S A Z`. The view takes width and height (default `[24,24]`)
 or an origin followed by width and height. The image centers the view and keeps its proportions.
 Use the style's fill as the tint. A positive stroke width uses view units and turns off the
 interior unless you set `"fill":true`. Set a separate stroke color in the style if needed.

@@ -9,15 +9,6 @@ Bit_CStream :: struct {
     start_ptr,ptr,end_ptr:[^]u8,
 }
 
-@(rodata,private="file") BIT_Encode_Mask:=[32]u32{
-    0,1,3,7,0xF,0x1F,
-    0x3F,0x7F,0xFF,0x1FF,0x3FF,0x7FF,
-    0xFFF,0x1FFF,0x3FFF,0x7FFF,0xFFFF,0x1FFFF,
-    0x3FFFF,0x7FFFF,0xFFFFF,0x1FFFFF,0x3FFFFF,0x7FFFFF,
-    0xFFFFFF,0x1FFFFFF,0x3FFFFFF,0x7FFFFFF,0xFFFFFFF,0x1FFFFFFF,
-    0x3FFFFFFF,0x7FFFFFFF,
-}
-
 bit_init_cstream :: proc "contextless" (bit_c:^Bit_CStream,start_ptr:[^]u8,
     dst_capacity:int) -> (size:int,err:Huff_Error) {
     bit_c.bit_container=0
@@ -32,7 +23,7 @@ bit_init_cstream :: proc "contextless" (bit_c:^Bit_CStream,start_ptr:[^]u8,
 // At most 31 bits, and the register must have room for them.
 bit_add_bits :: #force_inline proc "contextless" (bit_c:^Bit_CStream,value:u64,
     nb_bits:u32) #no_bounds_check {
-    bit_c.bit_container|=(value&u64(BIT_Encode_Mask[nb_bits]))<<bit_c.bit_pos
+    bit_c.bit_container|=(value&((u64(1)<<nb_bits)-1))<<bit_c.bit_pos
     bit_c.bit_pos+=nb_bits
 }
 

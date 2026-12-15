@@ -65,17 +65,14 @@ fse_flush_cstate :: #force_inline proc "contextless" (bit_c:^Bit_CStream,state_p
 fse_build_ctable_wksp :: proc "contextless" (ct:[^]u32,normalized_counter:[^]i16,max_symbol_value,
     table_log:u32,workspace:[^]u8,wksp_size:int) -> (size:int,err:Huff_Error) {
     table_size:=u32(1)<<table_log
-    table_mask:=table_size-1
     header:=([^]u16)(ct)
     table_u16:=header[2:]
     symbol_tt:=([^]Fse_Symbol_Compression_Transform)(ct[1+(table_log!=0 ? table_size>>1 : 1):])
-    step:=fse_table_step(table_size)
     max_sv1:=max_symbol_value+1
 
     cumul:=([^]u16)(workspace)
     table_symbol:=([^]u8)(cumul[max_sv1+1:])
 
-    high_threshold:=table_size-1
 
     if fse_build_ctable_workspace_size(max_symbol_value,table_log)>wksp_size {return 0,
         .Table_Log_Too_Large}
@@ -84,48 +81,10 @@ fse_build_ctable_wksp :: proc "contextless" (ct:[^]u32,normalized_counter:[^]i16
 
     cumul[0]=0
     for u:=u32(1);u<=max_sv1;u+=1 {
-        if normalized_counter[u-1]==-1 {
-            cumul[u]=cumul[u-1]+1
-            table_symbol[high_threshold]=u8(u-1)
-            high_threshold-=1
-        } else {
-            cumul[u]=cumul[u-1]+u16(normalized_counter[u-1])
-        }
+        cumul[u]=cumul[u-1]+u16(abs(normalized_counter[u-1]))
     }
-    cumul[max_sv1]=u16(table_size+1)
-
-    if high_threshold==table_size-1 {
-        spread:=table_symbol[table_size:]
-        add:=u64(0x0101010101010101)
-        pos:=0
-        sv:=u64(0)
-        for s:=u32(0);s<max_sv1;s+=1 {
-            n:=int(normalized_counter[s])
-            write64(spread[pos:],sv)
-            for i:=8;i<n;i+=8 {write64(spread[pos+i:],sv)}
-            pos+=n
-            sv+=add
-        }
-        position:=uint(0)
-        unroll:=uint(2)
-        for s:=uint(0);s<uint(table_size);s+=unroll {
-            for u:=uint(0);u<unroll;u+=1 {
-                u_position:=(position+(u*uint(step)))&uint(table_mask)
-                table_symbol[u_position]=spread[s+u]
-            }
-            position=(position+(unroll*uint(step)))&uint(table_mask)
-        }
-    } else {
-        position:=u32(0)
-        for symbol:=u32(0);symbol<max_sv1;symbol+=1 {
-            freq:=int(normalized_counter[symbol])
-            for nb_occurrences:=0;nb_occurrences<freq;nb_occurrences+=1 {
-                table_symbol[position]=u8(symbol)
-                position=(position+step)&table_mask
-                for position>high_threshold {position=(position+step)&table_mask}
-            }
-        }
-    }
+    if cumul[max_sv1]!=u16(table_size) {return 0,.Generic}
+    fse_spread(normalized_counter[:max_sv1],table_symbol[:table_size])
 
     for u:=u32(0);u<table_size;u+=1 {
         s:=table_symbol[u]
@@ -363,7 +322,7 @@ fse_normalize_m2 :: proc "contextless" (norm:[^]i16,table_log:u32,count:[^]u32,t
     return .None
 }
 
-@(rodata,private="file") FSE_Rest_To_Beat:=[8]u32{0,473195,504333,520860,550000,700000,750000,
+@(private="file") FSE_Rest_To_Beat :: [8]u32{0,473195,504333,520860,550000,700000,750000,
     830000}
 
 // Returns the table log, 0 if there is a single symbol.
@@ -396,7 +355,8 @@ fse_normalize_count :: proc "contextless" (normalized_counter:[^]i16,table_log_i
             scaled:=u64(count[s])*step
             proba:=i16(scaled>>scale)
             if proba<8 {
-                rest_to_beat:=v_step*u64(FSE_Rest_To_Beat[proba])
+                thresholds:=FSE_Rest_To_Beat
+                rest_to_beat:=v_step*u64(thresholds[proba])
                 if scaled-u64(proba)<<scale>rest_to_beat {proba+=1}
             }
             if proba>largest_p {largest_p=proba;largest=s}

@@ -42,7 +42,10 @@ encoder_init :: proc(e:^Encoder,allocator:=context.allocator) -> Error {
 
 encoder_destroy :: proc(e:^Encoder) {
     if e.mdc!=nil {
-        delete(e.mdc.paths,e.allocator)
+        delete(e.mdc.scratch,e.allocator)
+        delete(e.mdc.head,e.allocator)
+        delete(e.mdc.sequences,e.allocator)
+        delete(e.mdc.decisions,e.allocator)
         delete(e.mdc.long_previous,e.allocator)
         delete(e.mdc.previous,e.allocator)
         delete(e.mdc.offset_counts,e.allocator)

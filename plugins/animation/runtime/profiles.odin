@@ -322,32 +322,67 @@ animation_prepare :: proc(animations:^core.Table(Animation,.Read),
         app.assets,app.allocator,problems)
 }
 
+@(params)
+Animation_Sample_Tables :: struct {
+    animations:^core.Table(Animation,.Read),
+    attachments:^core.Table(Bone_Attachment,.Read),
+    progress:^core.Table(Animation_Progress,.Read),
+    saved_actions:^core.Table(Action_Progress),
+    played:^core.Table(Animation_Played),
+    transforms:^core.Table(core.Transform),
+    parents:^core.Table(core.Parent,.Read),
+    hierarchy:core.Ref(core.Hierarchy),
+    names:^core.Table(core.Name,.Read),
+    targets:^core.Table(Animation_Target,.Read),
+    remotes:^core.Table(core.Remote,.Read),
+    paces:^core.Table(core.Own_Pace,.Read),
+}
+
+@(params)
+Animation_Sample_Runtime :: struct {
+    requests:^Animation_Requests,
+    events:^Animation_Events,
+    modifiers:^Modifier_Runtime,
+    playback:^Playback,
+    characters:^Character_Assets,
+    skeletons:^Skeleton_Assets,
+    actions:^Action_Runtime,
+    motion:^Motion_Runtime,
+    content_sources:^Source_Assets,
+}
+
+@(params)
+Animation_Sample_Lod :: struct {
+    budget:Animation_Budget_Config,
+    sources:core.Ref(scene.Simulation_Sources),
+    fields:core.Ref(Field_Playback),
+    zone_sets:^core.Table(Hit_Zone_Set,.Read),
+    reads:^core.Table(Pose_Read,.Read),
+    drivers:^core.Table(Camera_Bone_Driver,.Read),
+}
+
 @(step="fixed",loops="game editor",stage="simulate")
-animation_sample :: proc(animations:^core.Table(Animation,.Read),attachments:^core.Table(Bone_Attachment,.Read),
-    progress:^core.Table(Animation_Progress,.Read),saved_actions:^core.Table(Action_Progress),
-    played:^core.Table(Animation_Played),transforms:^core.Table(core.Transform),
-    parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),
-    names:^core.Table(core.Name,.Read),targets:^core.Table(Animation_Target,.Read),
-    remotes:^core.Table(core.Remote,.Read),requests:^Animation_Requests,events:^Animation_Events,
-    runtime:^Modifier_Runtime,playback:^Playback,characters:^Character_Assets,
-    skeletons:^Skeleton_Assets,app:^host.App,time:core.Time,frame:core.Frame_Time,
-    problems:^core.Problems,actions:^Action_Runtime,motion:^Motion_Runtime,
-    content_sources:^Source_Assets,paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,
-    budget:Animation_Budget_Config,sources:core.Ref(scene.Simulation_Sources),fields:core.Ref(Field_Playback),
-    zone_sets:^core.Table(Hit_Zone_Set,.Read),reads:^core.Table(Pose_Read,.Read),drivers:^core.Table(Camera_Bone_Driver,.Read)) {
+animation_sample :: proc(
+    tables:Animation_Sample_Tables,run:Animation_Sample_Runtime,lod:Animation_Sample_Lod,
+    app:^host.App,time:core.Time,frame:core.Frame_Time,clock:core.Clock,problems:^core.Problems,
+) {
+    playback:=run.playback
     if !playback.prepared {playback.frame+=1;return}
-    // The rig is prepared before physics. A socket requested since then must
-    // already carry the prop on the first sample of its new clip.
-    serial:=runtime.attach_serial
-    attaches_take(runtime,requests,problems)
-    if serial!=runtime.attach_serial {
-        playback.prepared=modifier_prepare(runtime,animations,attachments,characters,skeletons,playback,
-            app.assets,app.allocator,problems)
+    // A socket requested since preparation must already carry the prop on its first sample.
+    serial:=run.modifiers.attach_serial
+    attaches_take(run.modifiers,run.requests,problems)
+    if serial!=run.modifiers.attach_serial {
+        playback.prepared=modifier_prepare(run.modifiers,tables.animations,tables.attachments,
+            run.characters,run.skeletons,playback,app.assets,app.allocator,problems)
         if !playback.prepared {playback.frame+=1;return}
     }
-    modifier_take(runtime,characters,requests,problems,0)
-    lod_decide(playback,runtime,fields.ptr,zone_sets,reads,drivers,sources.ptr,transforms,parents,budget,time,lod_presented(app),problems)
-    animation_tick(animations,transforms,parents,hierarchy,names,requests,events,targets,playback,app,time,frame,skeletons,problems,characters,actions,motion,content_sources,remotes,played,paces,clock,budget,progress,saved_actions)
+    modifier_take(run.modifiers,core.ref(run.characters),run.requests,problems,0)
+    lod_decide(playback,run.modifiers,lod.fields.ptr,lod.zone_sets,lod.reads,lod.drivers,
+        lod.sources.ptr,tables.transforms,tables.parents,lod.budget,time,lod_presented(app),problems)
+    animation_tick(tables.animations,tables.transforms,tables.parents,tables.hierarchy,tables.names,
+        run.requests,run.events,tables.targets,playback,app,time,frame,run.skeletons,problems,
+        run.characters,run.actions,run.motion,run.content_sources,tables.remotes,tables.played,
+        tables.paces,clock,lod.budget,tables.progress,tables.saved_actions)
 }
 
 // In the snapshot of a save, which owns only the tables of this library: it reads Playback and
@@ -383,7 +418,7 @@ progress_write :: proc(progress:^core.Table(Animation_Progress),animations:^core
 // clips gave (rig_local_pose); between this step and animation_place, the world poses the
 // modifiers finished (rig_world_set): a ragdoll, a procedural reaction.
 @(step="fixed",loops="game editor",stage="react",after="animation_sample animation_fields")
-animation_constraints :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),requests:^Animation_Requests,runtime:^Modifier_Runtime,playback:^Playback,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) {
+animation_constraints :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),requests:^Animation_Requests,runtime:^Modifier_Runtime,playback:^Playback,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:core.Ref(Character_Assets),verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,zones:volume.Where,winds:^core.Table(volume.Wind,.Read)) {
     if !playback.prepared {return}
     modifier_take(runtime,characters,requests,problems,time.dt)
     animation_constrain(playback,finish_inputs(transforms,parents,worlds,runtime,poses,world,queries,time,problems,motion,characters,verticals,paces,clock,nil,zones,winds,nil))
@@ -393,13 +428,13 @@ animation_constraints :: proc(transforms:^core.Table(core.Transform),parents:^co
 // bound entities to their transforms and the sockets to Rig_Poses; then finishes the rigs that
 // follow another or are attached to one, after it.
 @(step="fixed",loops="game editor",stage="react",after="animation_constraints")
-animation_place :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,playback:^Playback,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read),actions:core.Ref(Action_Runtime)) {
+animation_place :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,playback:^Playback,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:core.Ref(Character_Assets),verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read),actions:core.Ref(Action_Runtime)) {
     if !playback.prepared || poses==nil {return}
     animation_place_poses(playback,finish_inputs(transforms,parents,worlds,runtime,poses,world,queries,time,problems,motion,characters,verticals,paces,clock,places,zones,winds,actions.ptr))
 }
 
 @(private)
-finish_inputs :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:^Character_Assets,verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read),actions:^Action_Runtime) -> Finish_Inputs {
+finish_inputs :: proc(transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),runtime:^Modifier_Runtime,poses:^Rig_Poses,world:core.World_Read,queries:core.Ref(core.World_Queries),time:core.Time,problems:^core.Problems,motion:^Motion_Runtime,characters:core.Ref(Character_Assets),verticals:^core.Table(core.Vertical,.Read),paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,places:^core.Places,zones:volume.Where,winds:^core.Table(volume.Wind,.Read),actions:^Action_Runtime) -> Finish_Inputs {
     query:=core.world_query_read(world,queries)
     return {
         inputs={worlds=worlds,problems=problems,dynamics={winds,zones,query,time.seconds}},

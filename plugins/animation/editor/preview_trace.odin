@@ -27,6 +27,7 @@ Preview_Match_Result :: struct {
     available:bool `mirai:"optional,label=false when the entity plays no locomotion of a .character"`,
     clip:[64]u8 `mirai:"text,optional"`,mode:[32]u8 `mirai:"text,optional"`,forced:bool `mirai:"optional"`,
     time:f32 `mirai:"optional,unit=s"`,rate:f32 `mirai:"optional"`,speed:f32 `mirai:"optional,unit=m/s"`,cost:f32 `mirai:"optional"`,
+    chooser_row:i32 `mirai:"label=Zero-based row when available, -1 for default matching"`,
     searches,jumps:u32 `mirai:"optional"`,
     velocity:mm.Vec3 `mirai:"optional,unit=m/s,label=Of the body it follows, with that of the lag of its root; world axes"`,
     lag:mm.Vec3 `mirai:"optional,unit=m,label=Of the root of the pose from the body; world axes"`,
@@ -134,7 +135,7 @@ preview_match :: proc(world:core.World_Ref,app:^host.App,entity:core.Entity) -> 
     m.searched=searched
     modes:=anim.locomotion_modes(world.info)
     result:=&m.result
-    result^={available=true,forced=value.forced,time=value.time,rate=value.rate,speed=value.speed,
+    result^={available=true,chooser_row=value.chooser_row,forced=value.forced,time=value.time,rate=value.rate,speed=value.speed,
         cost=value.cost,searches=value.searches,jumps=value.jumps,velocity=value.velocity,
         lag=value.lag,travel=value.travel,phase=state.program.match.phase,mode=mode_label(modes,value.mode),
         outcome=searched.outcome}

@@ -89,11 +89,8 @@ Multi_IK_Binding :: struct {
 
 @(private)
 rig_binding_free :: proc(binding:^$T) {
-    when T==Follow_Binding || T==IK_Binding || T==Look_Binding {delete(binding.target.path)}
-    when T==Look_Binding {delete(binding.previous.path)}
-    when T==Spline_IK_Binding {for target in binding.targets {delete(target.path)}}
     when T==Dynamics_Binding {delete(binding.nodes);delete(binding.followers)}
-    when T==Multi_IK_Binding {for target in binding.targets {delete(target.path)};delete(binding.backup);delete(binding.links)}
+    when T==Multi_IK_Binding {delete(binding.backup);delete(binding.links)}
     binding^={}
 }
 @(private)
@@ -196,6 +193,7 @@ rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier
     skeleton:=playing_skeleton(state);valid:=true
     for &config,slot in pose.multi_ik {
         weight,enabled:=modifier_weight(&modifier_states(rig,.Multi_IK)[slot],runtime.time)
+        weight*=suppression_share(state,.IK)
         binding:=&rig.multi_states[slot]
         binding.diagnostic.valid=false
         if len(config.joints)>RIG_CHAIN_BONES || len(config.effectors)==0 || len(config.effectors)>RIG_EFFECTORS {rig_problem(inputs.problems,state.entity,.Multi_IK,&config,.Bind);valid=false;continue}

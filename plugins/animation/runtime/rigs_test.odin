@@ -81,7 +81,7 @@ rig_operations_preserve_named_operations_generations_and_copied_per_rig_state ::
     modifier(&requests,{rig=rig,kind=.Multi_IK,target=spatial_point({.3,1,0}),weight=.75,enabled=true,goal=true},"first")
     modifier(&requests,{rig=rig,kind=.Multi_IK,target=spatial_point({.4,1,0}),weight=.5,enabled=true,goal=true},"second","hand")
     modifier(&requests,{rig=rig,kind=.Bone_Dynamics,position={1,0,0},weight=.5,enabled=true,goal=true},"second")
-    modifier_take(&modifiers,&characters,&requests,&problems,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,&problems,0)
     prepared:=modifier_rig(core.ref(&modifiers),rig)
     // A goal that names no effector is for the one effector of its operation.
     testing.expect_value(t,modifier_override(prepared,.Multi_IK,0).target.position,mm.Vec3{.3,1,0})
@@ -100,7 +100,7 @@ rig_operations_preserve_named_operations_generations_and_copied_per_rig_state ::
     context=saved;testing.expect(t,stable && problems.count==0)
     for local,i in playing_pose(&states[1],.Local) {testing.expect_value(t,local,playing_pose(&copied_state,.Local)[i])}
     modifier(&requests,{rig=rig,kind=.Bone_Dynamics,enabled=false},"second")
-    modifier_take(&modifiers,&characters,&requests,&problems,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,&problems,0)
     testing.expect(t,prepared.dynamics_states[1].active)
     testing.expect(t,test_rigs_apply(&states[1],&modifiers,&characters,{problems=&problems},nil,{},mm.TRANSFORM_IDENTITY,0))
     testing.expect(t,!prepared.dynamics_states[1].active)
@@ -182,7 +182,7 @@ profile_reload_allocation_failure_preserves_dynamics_state_controls_and_recovers
     if !testing.expect(t,modifier_prepare(&w.modifiers,core.read(&w.animations),core.read(&w.attachments),&profiles,&skeletons,&w.playback,app.assets,app.allocator,nil)) {return}
     if !testing.expect(t,test_rigs_apply(&w.playback.states[0],&w.modifiers,&profiles,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60)) {return}
     modifier(&w.requests,{rig=entity,kind=.Bone_Dynamics,weight=.4,enabled=true},"tail")
-    modifier_take(&w.modifiers,&profiles,&w.requests,nil,.1)
+    modifier_take(&w.modifiers,core.ref(&profiles),&w.requests,nil,.1)
     current:=modifier_rig(core.ref(&w.modifiers),entity)
     revision,inputs:=current.revision,w.modifiers.inputs
     control,joint:=modifier_states(current,.Bone_Dynamics)[0],current.dynamics_states[0].nodes[2].point
@@ -266,13 +266,13 @@ named_modifier_controls_preserve_full_bone_paths_and_reject_ambiguous_references
     modifier(&requests,{rig=rig,kind=.Look,weight=.5,enabled=true},modifier_operation_name(&left))
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     modifier(&requests,{rig=rig,kind=.Look,weight=.8,enabled=true},modifier_operation_name(&right))
-    modifier_take(&modifiers,&characters,&requests,nil,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,nil,0)
     context=saved
     testing.expect_value(t,modifier_states(prepared,.Look)[1].target,f32(.5))
     testing.expect_value(t,modifier_states(prepared,.Look)[0].target,f32(.8))
     test_modifier_profile(&modifiers,&characters,rig,{look={right,left,left}})
     modifier(&requests,{rig=rig,kind=.Look,weight=1,enabled=true},modifier_operation_name(&left))
-    modifier_take(&modifiers,&characters,&requests,nil,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,nil,0)
     testing.expect_value(t,modifier_request_error(&modifiers,rig),Modifier_Request_Error.Missing_Operation)
 }
 
@@ -300,7 +300,7 @@ multi_ik_and_dynamics_modifiers_reuse_bind_buffers_copy_snapshots_and_retire_con
     copied_state:Playing;playing_copy(&copied_state,&state);test_state_world(&copied_state);defer playing_free(&copied_state)
     requests:Animation_Requests;defer delete(requests.modifiers.items)
     modifier(&requests,{rig=rig,kind=.Multi_IK,weight=.2,enabled=true},"arm")
-    modifier_take(&modifiers,&characters,&requests,&problems,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,&problems,0)
     testing.expect_value(t,modifier_states(prepared,.Multi_IK)[0].target,f32(.2))
     modifier_states(prepared,.Multi_IK)[0].base_enabled=false
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
@@ -340,7 +340,7 @@ rig_goal_persistence_keeps_independent_effectors :: proc(t:^testing.T) {
     prepared:=modifier_rig(core.ref(&w.modifiers),body)
     modifier(&w.requests,{rig=body,kind=.Multi_IK,target=spatial_point({1,2,3}),weight=1,enabled=true,goal=true},"hands","left")
     modifier(&w.requests,{rig=body,kind=.Multi_IK,target=spatial_point({4,5,6}),weight=1,enabled=true,goal=true},"hands","right")
-    modifier_take(&w.modifiers,&characters,&w.requests,&problems,0)
+    modifier_take(&w.modifiers,core.ref(&characters),&w.requests,&problems,0)
     testing.expect_value(t,len(prepared.overrides),2)
     testing.expect_value(t,modifier_override(prepared,.Multi_IK,0,0).target.position,mm.Vec3{1,2,3})
     testing.expect_value(t,modifier_override(prepared,.Multi_IK,0,1).target.position,mm.Vec3{4,5,6})
@@ -348,7 +348,7 @@ rig_goal_persistence_keeps_independent_effectors :: proc(t:^testing.T) {
     stable:=true
     for _ in 0..<64 {
         modifier(&w.requests,{rig=body,kind=.Multi_IK,target=spatial_point({7,8,9}),weight=1,enabled=true,goal=true},"hands","left")
-        modifier_take(&w.modifiers,&characters,&w.requests,&problems,0)
+        modifier_take(&w.modifiers,core.ref(&characters),&w.requests,&problems,0)
         stable &&=len(prepared.overrides)==2 && modifier_override(prepared,.Multi_IK,0,1).target.position==mm.Vec3{4,5,6}
     }
     context=saved;testing.expect(t,stable && problems.count==0)
@@ -368,7 +368,7 @@ multi_ik_modifiers_accept_named_goals_keep_effectors_independent_and_clone_solve
     diagnostic,found:=animation_rig_diagnostic(core.ref(&modifiers),rig,.Multi_IK,base.name_hash("body"));testing.expect(t,found && diagnostic.valid && diagnostic.reached)
     requests:Animation_Requests;defer delete(requests.modifiers.items)
     modifier(&requests,{rig=rig,kind=.Multi_IK,target=spatial_point({.5,1.8,0}),weight=1,enabled=true,goal=true},"body","hand")
-    modifier_take(&modifiers,&characters,&requests,nil,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,nil,0)
     testing.expect_value(t,modifier_override(modifier_rig(core.ref(&modifiers),rig),.Multi_IK,0).target.position,mm.Vec3{.5,1.8,0})
     copy(playing_pose(&state,.Local),state.rest[:]);testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
     copied:Modifier_Runtime;core.value_copy(&copied,&modifiers,type_info_of(Modifier_Runtime));defer modifier_runtime_free(&copied)
@@ -405,7 +405,7 @@ look_and_ik_publish_their_residual_and_whether_they_reach_in_the_constraints_of_
     prepared:=test_modifier_profile(&cache,&characters,rig,{ik={near,far},look=looks[:]})
     core.add(&transforms,rig,core.from_math(mm.TRANSFORM_IDENTITY));core.table_settle(&transforms,&entities)
     inputs:=Constraint_Inputs{problems=&problems}
-    constraints_apply(&state,&playback,inputs,&cache,&transforms,{},0,characters=&characters)
+    constraints_apply(&state,&playback,inputs,&cache,&transforms,{},0,characters=core.ref(&characters))
     testing.expect_value(t,problems.count,0)
     reached,found:=animation_rig_diagnostic(core.ref(&cache),rig,.IK,base.name_hash("near"))
     testing.expect(t,found && reached.rig==rig && reached.kind==.IK && reached.valid && reached.reached && reached.residual<.001)
@@ -417,15 +417,15 @@ look_and_ik_publish_their_residual_and_whether_they_reach_in_the_constraints_of_
     testing.expect(t,!beyond && !elsewhere)
     // With an offset (eyes above the bone) the ray from the offset passes through the target.
     looks[0].offset={0,.2,-.1}
-    copy(playing_pose(&state,.Local),state.rest[:]);constraints_apply(&state,&playback,inputs,&cache,&transforms,{},0,characters=&characters)
+    copy(playing_pose(&state,.Local),state.rest[:]);constraints_apply(&state,&playback,inputs,&cache,&transforms,{},0,characters=core.ref(&characters))
     aimed,_=animation_rig_diagnostic(core.ref(&cache),rig,.Look,base.name_hash("joint3"))
     testing.expect(t,problems.count==0 && aimed.valid && aimed.reached && aimed.residual<1e-3,"the eyes aim at the target")
     looks[0].target=spatial_definition_point({5,1,0});looks[0].max_angle=.2
-    copy(playing_pose(&state,.Local),state.rest[:]);constraints_apply(&state,&playback,inputs,&cache,&transforms,{},0,characters=&characters)
+    copy(playing_pose(&state,.Local),state.rest[:]);constraints_apply(&state,&playback,inputs,&cache,&transforms,{},0,characters=core.ref(&characters))
     aimed,_=animation_rig_diagnostic(core.ref(&cache),rig,.Look,base.name_hash("joint3"))
     testing.expect(t,problems.count==0 && aimed.valid && !aimed.reached && aimed.angular_error>1 && aimed.residual>1,"a look held by max_angle says how far it misses")
     modifier_states(prepared,.Look)[0].base_enabled=false
-    copy(playing_pose(&state,.Local),state.rest[:]);constraints_apply(&state,&playback,inputs,&cache,&transforms,{},0,characters=&characters)
+    copy(playing_pose(&state,.Local),state.rest[:]);constraints_apply(&state,&playback,inputs,&cache,&transforms,{},0,characters=core.ref(&characters))
     aimed,_=animation_rig_diagnostic(core.ref(&cache),rig,.Look,base.name_hash("joint3"))
     testing.expect(t,!aimed.valid)
 }
@@ -451,7 +451,7 @@ the_sampled_pose_of_a_rig_is_the_one_before_its_rig_operations :: proc(t:^testin
     tick :: proc(playback:^Playback,state:^Playing,inputs:Constraint_Inputs,characters:^Character_Assets,transforms:^core.Table(core.Transform),modifiers:^Modifier_Runtime) {
         playing_pose(state,.Sampled)[2].rotation=mm.quat_axis_angle({0,0,1},.3)
         copy(playing_pose(state,.Local),playing_pose(state,.Sampled))
-        constraints_apply(state,playback,inputs,modifiers,transforms,{},1.0/60,characters=characters)
+        constraints_apply(state,playback,inputs,modifiers,transforms,{},1.0/60,characters=core.ref(characters))
         state.pose_ready=true
     }
     same :: proc(a,b:[]mm.Transform) -> bool {

@@ -346,3 +346,67 @@ joined_sources_relocate_delta_bases_and_stream_loop_variants :: proc(t:^testing.
     }
     testing.expect(t,lib.clip_sample(joined,6,.3,values[:]) && abs(values[0].x-1.09)<=lib.COMPRESS_DEFAULT.precision)
 }
+
+@(test)
+chooser_only_rig_joins_explicit_clip_sources_and_keeps_only_persistent_tags :: proc(t:^testing.T) {
+    w:Source_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    id:=base.Asset_Id{301,3}
+    assets:host.Assets
+    test_character_register(&assets,id)
+    defer test_registry_free(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    content:=host.app_content(&app)
+    rows:=[2]Chooser_Row{}
+    for &row,i in rows {
+        row=CHOOSER_ROW_DEFAULT
+        row.target,row.library=.Clip,{301,u64(i+1)}
+        base.text_set(row.clip[:],"Walk")
+        append(&content.animations,sources_test_content(t,row.library,1,1,.5))
+        content.index[row.library]={kind=.Animation,index=u32(i)}
+    }
+    rows[0].priority=-1
+    rows[1].tags=3
+    set:=character_set_make({})
+    set.chooser=rows[:]
+    testing.expect(t,character_check(set))
+    missing:=rows[0]
+    missing.library={}
+    invalid:=set
+    invalid.chooser={missing}
+    testing.expect(t,!character_check(invalid))
+    extra:Test_Storages
+    defer test_storages_free(&extra)
+    test_character_seed(&extra.characters,id,set)
+    actor,hip:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.transforms,actor,core.TRANSFORM_IDENTITY)
+    core.add(&w.transforms,hip,core.TRANSFORM_IDENTITY)
+    core.add(&w.parents,hip,{entity=actor})
+    name:core.Name
+    base.text_set(name.text[:],"hip")
+    core.add(&w.names,hip,name)
+    animation:=ANIMATION_DEFAULT
+    animation.asset=id
+    core.add(&w.animations,actor,animation)
+    test_world_settle(&w)
+    core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
+    skeletons:Skeleton_Assets
+    defer skeleton_assets_free(&skeletons)
+    problems:core.Problems
+    chooser_tags(&w.requests,actor,1)
+    for want,i in ([4]i32{1,0,1,0}) {
+        if i==3 {chooser_tags(&w.requests,actor,0)}
+        if i!=1 {match_goal(&w.requests,{rig=actor,tags=2})}
+        test_tick(core.read(&w.animations),&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),
+            core.read(&w.names),&w.requests,&w.events,core.read(&w.targets),&w.playback,
+            &app,{dt=.1,playing=true},{},&skeletons,&problems,&extra)
+        match,playing:=animation_match(core.ref(&w.playback),actor)
+        if !testing.expect(t,playing && match.chooser_row==want) {return}
+        state:=constraint_playing(core.ref(&w.playback),actor)
+        testing.expect(t,state.program.library==rows[want].library)
+        testing.expect(t,len(source_ids(core.ref(&extra.sources),state))==2)
+    }
+    testing.expect_value(t,problems.count,0)
+}

@@ -21,8 +21,18 @@ import phys "plugins:physics/runtime"
 // are in the .character. An animated entity that no body of the physics moves but that has a
 // core.Motion (an agent of navigation without a Character, a walker of a crowd) walks in the
 // matching by its Motion (motion_goal).
-@(step="fixed",stage="simulate",after="physics_step",before="animation_sample",stale="World_Transform")
-animation_locomotion :: proc(states:^core.Table(locomotion.Locomotion_State,.Read),found:^core.Table(phys.Character_State,.Read),animations:^core.Table(anim.Animation,.Read),motions:^core.Table(core.Motion,.Read),mantles:^core.Table(locomotion.Mantle_State,.Read),worlds:^core.Table(core.World_Transform,.Read),verticals:^core.Table(core.Vertical,.Read),characters:^core.Table(phys.Character,.Read),rigids:^core.Table(phys.Rigid_Body,.Read),walks:^core.Table(locomotion.Walk,.Read),playback:core.Ref(anim.Playback),physics:core.Ref(phys.Physics_State),requests:^anim.Animation_Requests,sets:core.Ref(anim.Character_Assets),app:^host.App) {
+@(step="fixed",stage="simulate",after="physics_step",before="animation_sample")
+animation_locomotion :: proc(
+    states:^core.Table(locomotion.Locomotion_State,.Read),found:^core.Table(phys.Character_State,.Read),
+    animations:^core.Table(anim.Animation,.Read),motions:^core.Table(core.Motion,.Read),
+    mantles:^core.Table(locomotion.Mantle_State,.Read),
+    transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
+    verticals:^core.Table(core.Vertical,.Read),characters:^core.Table(phys.Character,.Read),
+    rigids:^core.Table(phys.Rigid_Body,.Read),walks:^core.Table(locomotion.Walk,.Read),
+    playback:core.Ref(anim.Playback),physics:core.Ref(phys.Physics_State),
+    requests:^anim.Animation_Requests,sets:core.Ref(anim.Character_Assets),
+    motion:core.Ref(anim.Motion_Runtime),app:^host.App,
+) {
     if app==nil || app.assets==nil {return}
     for row in 0..<core.count(states) {
         entity:=core.entity_at(states,row)
@@ -30,10 +40,17 @@ animation_locomotion :: proc(states:^core.Table(locomotion.Locomotion_State,.Rea
         if !animated {continue}
         id:=anim.animation_character(app.assets,animation)
         set:=anim.character_cached(sets,id)
-        if set==nil || len(set.set.match.clips)==0 {continue}
         character:=core.at(states,row)
+        placed,positioned:=core.world_of(transforms,parents,entity)
+        // The first mantle sample can precede settle and the first matching search.
+        if climb,has:=core.peek(mantles,entity);has && positioned &&
+            character.mode==locomotion.MODE_MANTLING && anim.motion_has_window(set,MANTLE_WINDOW) {
+            anim.motion_target(requests,entity,MANTLE_WINDOW,mantle_target(climb,placed.rotation))
+        } else if anim.motion_target_enabled(motion,entity,MANTLE_WINDOW) {
+            anim.motion_target(requests,entity,MANTLE_WINDOW,anim.SPATIAL_TARGET_DEFAULT,false)
+        }
+        if set==nil || len(set.set.match.clips)==0 && len(set.set.chooser)==0 {continue}
         going,_:=core.get(motions,entity)
-        placed,_:=core.get(worlds,entity)
         state,_:=core.get(found,entity)
         playing,matching:=anim.animation_match(playback,entity)
         goal:=locomotion_goal(entity,character,going.linear,state.wall_normal)
@@ -54,10 +71,6 @@ animation_locomotion :: proc(states:^core.Table(locomotion.Locomotion_State,.Rea
         if matching && character.mode==locomotion.MODE_FALLING && playing.landing_modes&(1<<u32(locomotion.MODE_FALLING))!=0 {
             if time,_,lands:=phys.character_landing(physics,entity);lands {goal.time_to_land=time}
         }
-        // The clip of the climb warps onto where it ends (root_motion.odin).
-        if character.mode==locomotion.MODE_MANTLING && matching {
-            if climb,climbing:=core.get(mantles,entity);climbing {anim.motion_target(requests,entity,MANTLE_WINDOW,mantle_target(climb,placed.rotation))}
-        }
         anim.match_goal(requests,goal)
         if !matching {continue}
         locomotion_warp(requests,entity,playing,goal.velocity,placed.rotation,core.vertical_of(verticals,entity),walking)
@@ -67,8 +80,8 @@ animation_locomotion :: proc(states:^core.Table(locomotion.Locomotion_State,.Rea
         going,moves:=core.get(motions,entity)
         if !moves || core.has(states,entity) || core.has(characters,entity) || core.has(rigids,entity) {continue}
         set:=anim.character_cached(sets,anim.animation_character(app.assets,core.at(animations,row)))
-        if set==nil || len(set.set.match.clips)==0 {continue}
-        placed,_:=core.get(worlds,entity)
+        if set==nil || len(set.set.match.clips)==0 && len(set.set.chooser)==0 {continue}
+        placed,_:=core.world_of(transforms,parents,entity)
         walk,_:=core.get(walks,entity)
         anim.match_goal(requests,motion_goal(entity,going,placed.rotation,walk))
         if playing,matching:=anim.animation_match(playback,entity);matching {

@@ -2,6 +2,7 @@ package anim
 
 import cmath "core:math"
 import "core:mem"
+import "core:math/linalg"
 import aa "mirai:asset"
 import "mirai:core"
 import "mirai:host"
@@ -56,8 +57,21 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     }
     content:^Character_Content
     if kind==CHARACTER_KIND {content=character_content(characters,app.assets,app.allocator,animation.asset);if content==nil {runtime.error=.Invalid_Asset;return nil,true,false}}
-    if content==nil || len(content.set.match.clips)==0 {
+    goal:=Match_Goal{mode=runtime.match.mode}
+    has_goal:=len(goals)>0
+    if has_goal {goal=goals[len(goals)-1]}
+    index:=-1
+    chosen:Chooser_Row
+    if content!=nil && len(content.set.chooser)>0 {
+        query:=chooser_query(goal,runtime.match.tags,facing)
+        if !has_goal {query.speed=linalg.length(runtime.match.body)}
+        index,chosen,_=chooser_select(content.set.chooser,query)
+    }
+    direct:=chosen.target==.Clip
+    if content==nil || !direct && len(content.set.match.clips)==0 {
+        tags:=runtime.match.tags
         if runtime.matched || len(runtime.players)>0 {program_free(runtime)}
+        runtime.match.tags,runtime.match.chooser_row=tags,-1
         runtime.kind,runtime.asset,runtime.checked=kind,animation.asset,assets_stamp(app.assets)
         return nil,false,true
     }
@@ -68,12 +82,57 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
         if !found || record.kind!=aa.KIND_ANIMATION {runtime.error=.Invalid_Asset;return nil,true,false}
     }
     output=&runtime.output
-    source:=animation.library if animation.library!={} else content.set.info.animation
+    source:=character_primary(content.set,animation.library)
+    if chosen.library!={} {source=chosen.library}
     revision:=content.revision
-    reset:=runtime.asset!=animation.asset || runtime.revision!=revision || runtime.library!=source || !runtime.ready
-    swapped:=reset && runtime.ready && runtime.asset==animation.asset && runtime.revision==revision
-    if reset {runtime.match=match_swapped(runtime.match) if swapped else MATCH_PLAYING_DEFAULT}
-    ok=match_output(state,output,content,prepared if prepared!=nil else host.content_animation(app,source),source,dt,goals,facing,app.assets,app.allocator,problems,playback_searched(playback,state))
+    m:=&runtime.match
+    previous:=m.chooser_row
+    same_set:=runtime.ready && runtime.asset==animation.asset && runtime.revision==revision
+    was_direct:=same_set && previous>=0 && int(previous)<len(content.set.chooser) &&
+        content.set.chooser[previous].target==.Clip
+    force:=same_set && previous!=i32(index) && chosen.interrupt==.Force
+    // A continuing clip keeps its database's range, blends and mirror until the next search.
+    keep:=same_set && !direct && !was_direct && chosen.interrupt==.Keep_Current &&
+        source!=runtime.library && m.range>=0 && !state.ended && goal.mode==m.mode &&
+        prepared!=nil && lib.clip_find(&prepared.lib,m.clip)!=0 &&
+        (previous!=i32(index) || state.lod.wait || m.timer>dt || m.since+dt<content.set.match.info.hold)
+    if keep {source=runtime.library}
+    swapped:=same_set && runtime.library!=source
+    reset:=!same_set || swapped
+    if reset || !direct && (was_direct || force) {
+        tags:=m.tags
+        m^=match_swapped(m^) if same_set else MATCH_PLAYING_DEFAULT
+        m.tags=tags
+    }
+    m.chooser_row=i32(index)
+    library:=prepared if prepared!=nil else host.content_animation(app,source)
+    if library==nil {runtime.error=.Invalid_Asset;return nil,true,false}
+    fade:=chosen.fade if index>=0 && chosen.fade>=0 else content.set.match.info.blend
+    noted:=playback_searched(playback,state)
+    if direct {
+        if noted!=nil {noted^={}}
+        clip:=source_clip_name(library.id,source,base.name_hash(base.text_get(chosen.clip[:])))
+        runtime.transition=0
+        start:=f32(0)
+        if reset || !was_direct || force || m.clip!=clip {
+            runtime.epoch+=1
+            runtime.transition=fade if m.clip!=0 && fade>0 else -1
+        } else if m.loop!=chosen.loop {start=state.time}
+        m.clip,m.mode,m.range,m.loop=clip,goal.mode,-1,chosen.loop
+        m.rate,m.speed,m.cost,m.phase=chosen.speed,0,0,.Matching
+        if has_goal {m.reference,m.body=goal.reference,{goal.velocity.x,0,goal.velocity.z}}
+        m.travel,m.lag,m.lag_velocity={},{},{}
+        output^={count=1}
+        output.leaves[0]={clip=clip,weight=1,speed=chosen.speed,loop=chosen.loop,start=start}
+        ok=true
+    } else {
+        // The joined library also contains the old source's clips. A failed search
+        // must fall back to a clip from the selected source.
+        if force || was_direct || swapped && len(content.set.chooser)>0 {m.clip=0}
+        ok=match_output(state,output,content,library,source,dt,facing,app.assets,app.allocator,
+            problems,noted,goal,has_goal,fade,keep)
+        if force || was_direct || swapped {runtime.transition=fade if fade>0 else -1}
+    }
     if reset {
         mem.zero_slice(runtime.players[:])
         runtime.epoch=0

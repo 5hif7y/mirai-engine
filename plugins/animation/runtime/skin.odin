@@ -248,6 +248,13 @@ skin_morph_weights :: proc(instance:^Skin_Instance,rig:^Skin_Rig,morphs:^Morph_P
     return
 }
 
+@(private)
+skin_rig_find :: proc(cache:core.Ref(Skin_Runtime),mesh:base.Asset_Id) -> u32 {
+    if index,found:=cache.rig_rows[mesh];found && int(index)<len(cache.rigs) &&
+        cache.rigs[index].checked!=0 {return index}
+    return max(u32)
+}
+
 // The rig of a mesh, read again when its file changes; max(u32) without
 // memory for it. What makes it unreadable is a problem of entity e, which
 // shows the mesh: a mesh made at runtime has no rig, nor does one the

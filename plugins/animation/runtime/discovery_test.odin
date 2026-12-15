@@ -59,7 +59,7 @@ modifier_preparation_ignores_unrelated_writes_reloads_only_changed_definitions_a
     requests:Animation_Requests;defer delete(requests.modifiers.items)
     modifier(&requests,{rig=looker,kind=.Bone_Dynamics,position={1,0,0},weight=1,enabled=true,goal=true},"tail")
     modifier(&requests,{rig=looker,kind=.Follow,target=spatial_point({1,2,3}),weight=1,enabled=true,goal=true},"chest")
-    modifier_take(&modifiers,&characters,&requests,nil,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,nil,0)
     testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
     dynamics_state,follow_state:=raw_data(rig.dynamics_states),raw_data(rig.follow_states)
     joint,offset:=dynamics_state[0].nodes[1].point,follow_state[0].offset

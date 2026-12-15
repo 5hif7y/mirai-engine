@@ -25,11 +25,11 @@ OVERLAY_SLOTS :: 4
 STACK_CAPACITY :: STACK_SLOTS+OVERLAY_SLOTS
 STACK_PARAMETERS :: STACK_LAYERS*3 // a weight and two axes per authored layer
 
-Suppressed_Layer :: enum u8 {Locomotion,Layers,Aim,Look}
+Suppressed_Layer :: enum u8 {Locomotion,Layers,Aim,Look,Grounding,IK}
 Layer_Suppression :: bit_set[Suppressed_Layer;u8]
-SUPPRESSIBLE_LAYERS :: Layer_Suppression{.Locomotion,.Layers,.Aim,.Look}
+SUPPRESSIBLE_LAYERS :: Layer_Suppression{.Locomotion,.Layers,.Aim,.Look,.Grounding,.IK}
 @(private)
-NO_SUPPRESSION :: [Suppressed_Layer]f32{.Locomotion=1,.Layers=1,.Aim=1,.Look=1}
+NO_SUPPRESSION :: [Suppressed_Layer]f32{.Locomotion=1,.Layers=1,.Aim=1,.Look=1,.Grounding=1,.IK=1}
 
 Layer_Mode :: enum u8 {Override,Additive}
 Action_Cancel_Policy :: enum u8 {Allow,Finish_Section,Deny}
@@ -100,7 +100,17 @@ Action_Definition :: struct {
 ACTION_DEFINITION_DEFAULT :: Action_Definition{weight=1,speed=1,fade_in=.1,fade_out=.1,exit=1}
 // A section of an action: the span of its clip of that name; next, the section it goes on to.
 Action_Section :: struct {action:u16,name:[64]u8 `mirai:"text"`,next:i16}
-Action_Profile :: struct {layers:[]Stack_Layer,actions:[]Action_Definition,sections:[]Action_Section}
+Action_Span_Suppression :: struct {
+    action:u16,
+    span:[64]u8 `mirai:"text"`,
+    suppress_layers:Layer_Suppression,
+}
+Action_Profile :: struct {
+    layers:[]Stack_Layer,
+    actions:[]Action_Definition,
+    sections:[]Action_Section,
+    span_suppressions:[]Action_Span_Suppression,
+}
 
 // The layer of the set an action plays in: its index, -1 for the whole body, and false for a
 // name the set does not have.
@@ -112,6 +122,14 @@ action_layer_find :: proc(profile:Action_Profile,name:[64]u8) -> (index:int,ok:b
 
 action_profile_check :: proc(profile:Action_Profile) -> bool {
     if len(profile.actions)>ACTION_CAPACITY || len(profile.layers)>STACK_LAYERS || len(profile.sections)>ACTION_ROWS {return false}
+    if len(profile.span_suppressions)>ACTION_ROWS {return false}
+    for &rule,i in profile.span_suppressions {
+        if int(rule.action)>=len(profile.actions) || !blend_text_valid(rule.span[:],false) ||
+            rule.suppress_layers=={} || rule.suppress_layers-SUPPRESSIBLE_LAYERS!={} {return false}
+        for prior in profile.span_suppressions[:i] {
+            if prior.action==rule.action && prior.span==rule.span {return false}
+        }
+    }
     for &layer,i in profile.layers {
         if !blend_text_valid(layer.name[:],false) || !blend_text_valid(layer.clip[:],true) || !blend_text_valid(layer.reference_clip[:],true) || !blend_text_valid(layer.space[:],true) || layer.mode>max(Layer_Mode) || layer.curves>max(Curve_Blend) || !profile_weight(layer.weight) {return false}
         for branch in layer.over {if !profile_bone(branch.bone) {return false}}
@@ -141,18 +159,21 @@ layer_over :: proc(over:[LAYER_BRANCHES]Layer_Branch) -> (hashed:Layer_Over) {
     for branch,i in over {if hash:=bone_ref_hash(branch.bone);hash!=0 {hashed[i]={hash,branch.depth}}}
     return
 }
-action_profile_free :: proc(profile:^Action_Profile,allocator:=context.allocator) {delete(profile.layers,allocator);delete(profile.actions,allocator);delete(profile.sections,allocator);profile^={}}
+action_profile_free :: proc(profile:^Action_Profile,allocator:=context.allocator) {delete(profile.layers,allocator);delete(profile.actions,allocator);delete(profile.sections,allocator);delete(profile.span_suppressions,allocator);profile^={}}
 @(private)
 action_profile_clone :: proc(source:Action_Profile,allocator:mem.Allocator) -> (profile:Action_Profile,ok:bool) {
     profile.layers,ok=rows_clone(source.layers,allocator);if !ok {action_profile_free(&profile,allocator);return {},false}
     profile.actions,ok=rows_clone(source.actions,allocator);if !ok {action_profile_free(&profile,allocator);return {},false}
     profile.sections,ok=rows_clone(source.sections,allocator);if !ok {action_profile_free(&profile,allocator);return {},false}
+    profile.span_suppressions,ok=rows_clone(source.span_suppressions,allocator)
+    if !ok {action_profile_free(&profile,allocator);return {},false}
     return profile,true
 }
 // What play, play_at, stop and set ask of the animation of an entity; animation_sample serves them.
 // driven: at is the seconds since the action started that play_at gives, gone to without telling
 // what it passes with seek.
-Play_Request :: struct {entity:core.Entity,stop,driven,seek:bool,at:f32,action,section:[64]u8 `mirai:"text"`,next_clip:u64}
+Play_Request :: struct {entity:core.Entity,serial:u64,stop,driven,seek:bool,at:f32,action,section:[64]u8 `mirai:"text"`,next_clip:u64}
+Action_Identity :: struct {entity:core.Entity,name,serial:u64,slot:u8}
 Value_Request :: struct {entity:core.Entity,name:u64,value:f32}
 
 // Plays the action named name of the .character of entity, from section when
@@ -161,27 +182,81 @@ Value_Request :: struct {entity:core.Entity,name:u64,value:f32}
 // priority and its cancel policy allows it; otherwise the request is refused with a problem of
 // the entity. Naming a section of the action while it plays moves it there instead. What happens
 // to it arrives in Animation_Events.
-play :: proc(requests:^Animation_Requests,entity:core.Entity,name:string,section:string="",next_clip:string="") {
-    if requests==nil {return}
-    if entity==core.NONE || name=="" || len(name)>=64 || len(section)>=64 || len(next_clip)>=CLIP_CAPACITY {core.refuse(&requests.plays);return}
-    value:=Play_Request{entity=entity,next_clip=base.name_hash(next_clip) if next_clip!="" else 0};base.text_set(value.action[:],name);base.text_set(value.section[:],section);core.offer(&requests.plays,value)
+play :: proc(requests:^Animation_Requests,entity:core.Entity,name:string,section:string="",
+    next_clip:string="") -> (serial:u64) {
+    if requests==nil {return 0}
+    if entity==core.NONE || name=="" || len(name)>=64 || len(section)>=64 ||
+        len(next_clip)>=CLIP_CAPACITY {core.refuse(&requests.plays);return 0}
+    value:=Play_Request{entity=entity,next_clip=base.name_hash(next_clip) if next_clip!="" else 0}
+    base.text_set(value.action[:],name)
+    base.text_set(value.section[:],section)
+    if section!="" {value.serial=play_current(requests,value,name)}
+    return play_offer(requests,value)
 }
+
+@(private)
+play_offer :: proc(requests:^Animation_Requests,request:Play_Request) -> u64 {
+    value:=request
+    if value.serial==0 {
+        if requests.play_serial==max(u64) {core.refuse(&requests.plays);return 0}
+        requests.play_serial+=1
+        value.serial=requests.play_serial
+    }
+    count:=len(requests.plays.items)
+    core.offer(&requests.plays,value)
+    return value.serial if len(requests.plays.items)>count else 0
+}
+
+@(private)
+action_requested_serial :: proc(requests:^Animation_Requests,entity:core.Entity,name:u64) -> u64 {
+    for active in requests.playing {
+        if active.entity==entity && active.name==name {return active.serial}
+    }
+    return 0
+}
+
 // Plays the action named name of the .character of entity where a timeline drives it: seconds after
 // it started, at its speed. Asked on every tick it follows that time instead of its own clock, so a
 // cutscene that pauses, seeks or is scrubbed shows the pose of its time; one that does not play
 // starts there, from its start whatever its entry. seek goes there without telling what it passes,
 // as a seek of a clip does; going back is a seek. While it is not asked it plays on by itself.
-play_at :: proc(requests:^Animation_Requests,entity:core.Entity,name:string,seconds:f32,seek:=false) {
-    if requests==nil {return}
-    if entity==core.NONE || name=="" || len(name)>=64 || !finite(seconds) || seconds<0 {core.refuse(&requests.plays);return}
-    value:=Play_Request{entity=entity,driven=true,seek=seek,at=seconds};base.text_set(value.action[:],name);core.offer(&requests.plays,value)
+play_at :: proc(requests:^Animation_Requests,entity:core.Entity,name:string,seconds:f32,
+    seek:=false) -> (serial:u64) {
+    if requests==nil {return 0}
+    if entity==core.NONE || name=="" || len(name)>=64 || !finite(seconds) || seconds<0 {
+        core.refuse(&requests.plays)
+        return 0
+    }
+    value:=Play_Request{entity=entity,driven=true,seek=seek,at=seconds}
+    base.text_set(value.action[:],name)
+    value.serial=play_current(requests,value,name)
+    return play_offer(requests,value)
 }
-// Ends the action named name on entity as its cancel policy says: at once, at the end of its
-// section, or not at all.
-stop :: proc(requests:^Animation_Requests,entity:core.Entity,name:string) {
+
+@(private)
+play_current :: proc(requests:^Animation_Requests,request:Play_Request,name:string) -> u64 {
+    value:=request
+    value.serial=action_requested_serial(requests,value.entity,base.name_hash(name))
+    for &queued in requests.plays.items {
+        if queued.entity!=value.entity {continue}
+        if queued.stop {
+            if (queued.serial==0 || queued.serial==value.serial) &&
+                (queued.action[0]==0 || queued.action==value.action) {value.serial=0}
+        } else if queued.action==value.action {value.serial=queued.serial}
+    }
+    return value.serial
+}
+
+// With a serial, an action that ended or was replaced is already stopped.
+stop :: proc(requests:^Animation_Requests,entity:core.Entity,name:string="",serial:u64=0) {
     if requests==nil {return}
-    if entity==core.NONE || name=="" || len(name)>=64 {core.refuse(&requests.plays);return}
-    value:=Play_Request{entity=entity,stop=true};base.text_set(value.action[:],name);core.offer(&requests.plays,value)
+    if entity==core.NONE || len(name)>=64 || serial==0 && name=="" {
+        core.refuse(&requests.plays)
+        return
+    }
+    value:=Play_Request{entity=entity,stop=true,serial=serial}
+    base.text_set(value.action[:],name)
+    core.offer(&requests.plays,value)
 }
 // Sets the parameter named name of the .character of entity: the weight of the layer of that name,
 // from 0 to 1, or the place on the axis of that name of the space of a layer (an aim yaw). It
@@ -206,12 +281,15 @@ Action_Plan :: struct {
     layers:[STACK_LAYERS]Layer_Ask,    // by layer: what it asks for by itself, its clips named as its source names them
     layer_names:[STACK_LAYERS]u64,     // base.name_hash of the name of each layer: the parameter that is its weight
     names:[dynamic]Action_Names, // by action
+    span_suppressions:[dynamic]u64,
     sections:[dynamic]u64,         // by section of the profile: base.name_hash of its name, the span of its clip
 }
 // The base.name_hash of the name, the clip and the exit marker (0: none) of an action, made once
 // when its plan binds so that a tick compares names without hashing them.
 Action_Names :: struct {name,clip,exit_marker:u64}
 Action_Playing :: struct {
+    serial:u64,
+    window_start,window_count:int,
     next_clip:u64,
     source:base.Asset_Id,
     action,section:i16,
@@ -235,36 +313,114 @@ Action_State :: struct {
     entity:core.Entity,
     plan,content:i32,
     slots:[STACK_SLOTS]Action_Playing,
-    windows:[STACK_SLOTS][dynamic]u64, // open spans by slot; 0: free
-    heard:[STACK_SLOTS]u64,
+    heard,heard_serial,heard_section:[STACK_SLOTS]u64,
+    heard_stop:[STACK_SLOTS]bool,
     seen:u64,
     retry:bool,
 }
+Action_Window :: struct {entity:core.Entity,slot:u8,name:u64} // zero name reserves a closed span
 @(storage)
-Action_Runtime :: struct {plans:[dynamic]Action_Plan,states:[dynamic]Action_State,rows:[dynamic]i32,frame:u64,animations_seen:core.Seen}
+Action_Runtime :: struct {
+    plans:[dynamic]Action_Plan,
+    states:[dynamic]Action_State,
+    windows:[dynamic]Action_Window,
+    rows:[dynamic]i32,
+    frame,serial:u64,
+    animations_seen:core.Seen,
+}
 action_runtime_free :: proc(runtime:^Action_Runtime) {
-    // A snapshot owns its cloned profile slices through the plans array (core.array_copy).
     for &plan in runtime.plans {action_plan_free(&plan,runtime.plans.allocator)}
-    for &state in runtime.states {action_state_free(&state)}
-    delete(runtime.plans);delete(runtime.states);delete(runtime.rows);runtime^={}
+    delete(runtime.plans);delete(runtime.states);delete(runtime.windows);delete(runtime.rows)
+    runtime^={}
+}
+
+// Plans are immutable for an asset revision. A history slot owns its own copies.
+action_runtime_copy :: proc(dst,src:^Action_Runtime) -> bool {
+    if dst==src {return true}
+    if !program_array_reserve(&dst.states,len(src.states)) ||
+        !program_array_reserve(&dst.windows,len(src.windows)) ||
+        !program_array_reserve(&dst.rows,len(src.rows)) {return false}
+    context.allocator=dst.plans.allocator if dst.plans.allocator.procedure!=nil else context.allocator
+    find :: proc(plans:[]Action_Plan,plan:^Action_Plan,index:int) -> int {
+        if index<len(plans) && plans[index].asset==plan.asset &&
+            plans[index].revision==plan.revision {return index}
+        for &known,i in plans {
+            if known.asset==plan.asset && known.revision==plan.revision {return i}
+        }
+        return -1
+    }
+    // Stage all missing revisions before retiring or reordering any live plan.
+    kept:=len(dst.plans)
+    for &plan,i in src.plans {
+        if find(dst.plans[:kept],&plan,i)>=0 {continue}
+        next:Action_Plan
+        if !core.value_copy(&next,&plan,type_info_of(Action_Plan)) ||
+            append(&dst.plans,next)!=1 {
+            action_plan_free(&next)
+            for &added in dst.plans[kept:] {action_plan_free(&added)}
+            base.truncate(&dst.plans,kept)
+            return false
+        }
+    }
+    for &plan,i in src.plans {
+        found:=find(dst.plans[:],&plan,i)
+        if found!=i {dst.plans[i],dst.plans[found]=dst.plans[found],dst.plans[i]}
+    }
+    for &old in dst.plans[len(src.plans):] {action_plan_free(&old)}
+    base.truncate(&dst.plans,len(src.plans))
+    resize(&dst.states,len(src.states))
+    resize(&dst.windows,len(src.windows))
+    resize(&dst.rows,len(src.rows))
+    copy(dst.states[:],src.states[:])
+    copy(dst.windows[:],src.windows[:])
+    copy(dst.rows[:],src.rows[:])
+    dst.frame,dst.serial,dst.animations_seen=src.frame,src.serial,src.animations_seen
+    return true
 }
 
 @(private)
 action_plan_free :: proc(plan:^Action_Plan,allocator:=context.allocator) {
     action_profile_free(&plan.profile,allocator)
-    delete(plan.slots);delete(plan.names);delete(plan.sections)
+    delete(plan.slots);delete(plan.names);delete(plan.sections);delete(plan.span_suppressions)
     plan^={}
 }
 
+// A slot reserves its clip's spans together, so crossings never grow the pool.
 @(private)
-action_state_free :: proc(state:^Action_State) {
-    for windows in state.windows {delete(windows)}
-    state^={}
+action_windows_size :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_Playing,
+    count:int) -> bool {
+    old:=slot.window_count
+    if old==count {return true}
+    end:=len(runtime.windows)
+    at:=slot.window_start if old>0 else end
+    size:=end-old+count
+    if size>end && !program_array_resize(&runtime.windows,size) {return false}
+    copy(runtime.windows[at+count:size],runtime.windows[at+old:end])
+    if size<end {base.truncate(&runtime.windows,size)}
+    for i:=at+count;i<size; {
+        moved:=runtime.windows[i]
+        owner:=&action_state(runtime,moved.entity).slots[moved.slot]
+        owner.window_start=i
+        i+=owner.window_count
+    }
+    slot.window_start,slot.window_count=at if count>0 else 0,count
+    index:=u8(mem.ptr_sub(slot,&state.slots[0]))
+    for i in old..<count {runtime.windows[at+i]={entity=state.entity,slot=index}}
+    return true
+}
+
+@(private)
+action_window_open :: proc(runtime:^Action_Runtime,slot:^Action_Playing,name:u64) -> bool {
+    if slot.window_count==0 {return false}
+    for &window in runtime.windows[slot.window_start:][:slot.window_count] {
+        if window.name==name {return true}
+    }
+    return false
 }
 
 // An action started, stopped or moved to a section by the end that decides its entity: base.name_hash
 // of its name and section, and the tick it was asked at.
-Action_Started :: struct {action,section,tick,next_clip:u64,stop:bool}
+Action_Started :: struct {action,section,tick,next_clip,serial:u64,stop:bool}
 // What the end that decides an entity asked of its actions, by slot of its stack: the other ends
 // play each from the tick it was asked, so what a mind or a server plays reaches every player.
 @(component,derived,replicated,description="The actions the end that decides this entity started on it, by layer: the others play each from the tick it started.")
@@ -289,6 +445,7 @@ action_plan :: proc(runtime:^Action_Runtime,entity:core.Entity) -> ^Action_Plan 
 action_plan_bind :: proc(plan:^Action_Plan,set:Character_Set) -> bool {
     if !program_array_resize(&plan.slots,len(plan.profile.actions)) ||
         !program_array_resize(&plan.names,len(plan.profile.actions)) ||
+        !program_array_resize(&plan.span_suppressions,len(plan.profile.span_suppressions)) ||
         !program_array_resize(&plan.sections,len(plan.profile.sections)) {return false}
     plan.animation=set.info.animation
     plan.layers,plan.layer_names={},{}
@@ -303,6 +460,9 @@ action_plan_bind :: proc(plan:^Action_Plan,set:Character_Set) -> bool {
         if layer,found:=action_layer_find(plan.profile,value.layer);found {plan.slots[i]=u8(layer+1)}
         plan.names[i]={name=base.name_hash(base.text_get(value.name[:])),clip=base.name_hash(base.text_get(value.clip[:]))}
         if value.exit_marker[0]!=0 {plan.names[i].exit_marker=base.name_hash(base.text_get(value.exit_marker[:]))}
+    }
+    for &rule,i in plan.profile.span_suppressions {
+        plan.span_suppressions[i]=base.name_hash(base.text_get(rule.span[:]))
     }
     for &section,i in plan.profile.sections {plan.sections[i]=base.name_hash(base.text_get(section.name[:]))}
     return true
@@ -348,6 +508,17 @@ stack_parameters :: proc(runtime:core.Ref(Action_Runtime),characters:core.Ref(Ch
     return
 }
 
+action_serial :: proc(runtime:core.Ref(Action_Runtime),entity:core.Entity,name:string) ->
+    (serial:u64,ok:bool) {
+    plan:=action_plan(runtime.ptr,entity)
+    if plan==nil || name=="" {return}
+    index:=action_named(plan,base.name_hash(name))
+    if index<0 {return}
+    slot:=&action_state(runtime.ptr,entity).slots[plan.slots[index]]
+    if !slot.active || slot.finishing || int(slot.action)!=index {return}
+    return slot.serial,slot.serial!=0
+}
+
 // Whether the action named name plays on the entity, from the tick it is asked for until it ends or is
 // interrupted: its time in its clip, in seconds, and the base.name_hash of its
 // section (0 without sections), as Animation_Event gives them.
@@ -385,7 +556,7 @@ action_emit :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_Pla
     if slot.action<0 || int(slot.action)>=len(profile.actions) {return}
     value:=profile.actions[slot.action];named:=plan.names[slot.action];name:=span
     if span==0 && slot.section>=0 && int(slot.section)<len(profile.sections) {name=plan.sections[slot.section]}
-    if !event_push(playback,events,Animation_Event{entity=state.entity,kind=kind,action=named.name,name=name,
+    if !event_push(playback,events,Animation_Event{entity=state.entity,kind=kind,serial=slot.serial,action=named.name,name=name,
         clip=named.clip,animation=slot.source,time=time,weight=value.weight}) {
         core.report(problems,state.entity,"animation.events_lost","a %v event of action '%s' was lost: memory ran out, or the animations of the world gave more events in this tick than fit in Animation_Events; free memory, or play fewer actions in one tick, with fewer windows and sections",kind,base.text_get(value.name[:]))
     }
@@ -394,9 +565,14 @@ action_emit :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_Pla
 // end between from and to, in the clip handle of content. leave ends those it is inside of.
 @(private)
 action_windows :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_Playing,content:^host.Content_Animation,handle:lib.Clip,from,to:f32,playback:^Playback,events:^Animation_Events,problems:^core.Problems,enter:bool=false,leave:bool=false) {
-    windows:=state.windows[mem.ptr_sub(slot,&state.slots[0])][:]
+    if slot.window_count==0 {return}
+    windows:=runtime.windows[slot.window_start:][:slot.window_count]
     if leave {
-        for &name in windows {if name!=0 {action_emit(runtime,state,slot,.Span_End,to,playback,events,problems,name);name=0}}
+        for &window in windows {
+            if window.name==0 {continue}
+            action_emit(runtime,state,slot,.Span_End,to,playback,events,problems,window.name)
+            window.name=0
+        }
         return
     }
     if content==nil || !lib.clip_valid(&content.lib,handle) {return}
@@ -407,22 +583,27 @@ action_windows :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_
         if action_section_named(plan,slot.action,name) {continue}
         start,end:=marker.time,marker.time+marker.duration
         open:=-1;free:=-1
-        for value,k in windows {if value==name {open=k};if value==0 && free<0 {free=k}}
+        for value,k in windows {if value.name==name {open=k};if value.name==0 && free<0 {free=k}}
         if open<0 && free>=0 && (enter && from>=start && from<end || start>from && start<=to || enter && start==from) {
-            windows[free]=name;open=free;action_emit(runtime,state,slot,.Span_Begin,max(from,start),playback,events,problems,name)
+            windows[free].name=name;open=free;action_emit(runtime,state,slot,.Span_Begin,max(from,start),playback,events,problems,name)
         }
-        if open>=0 && to>=end {windows[open]=0;action_emit(runtime,state,slot,.Span_End,min(to,end),playback,events,problems,name)}
+        if open>=0 && to>=end {windows[open].name=0;action_emit(runtime,state,slot,.Span_End,min(to,end),playback,events,problems,name)}
     }
 }
 // Ends the action of a slot; one that has not started playing yet ends without a word.
 @(private)
 action_end :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_Playing,interrupted:bool,playback:^Playback,events:^Animation_Events,problems:^core.Problems) {
     if !(slot.entering && slot.starting) {action_windows(runtime,state,slot,nil,0,slot.time,slot.time,playback,events,problems,leave=true);action_emit(runtime,state,slot,.Interrupted if interrupted else .Ended,slot.time,playback,events,problems)}
+    action_windows_size(runtime,state,slot,0)
     slot.finishing=true;slot.cancel_pending=false
 }
 @(private)
 actions_interrupt :: proc(runtime:^Action_Runtime,state:^Action_State,playback:^Playback,events:^Animation_Events,problems:^core.Problems) {
-    for &slot in state.slots {if slot.active && !slot.finishing {action_end(runtime,state,&slot,true,playback,events,problems)}}
+    for &slot in state.slots {
+        if slot.active && !slot.finishing {
+            action_end(runtime,state,&slot,true,playback,events,problems)
+        } else if slot.window_count>0 {action_windows_size(runtime,state,&slot,0)}
+    }
 }
 
 @(private)
@@ -447,7 +628,6 @@ actions_discover :: proc(runtime:^Action_Runtime,animations:^core.Table(Animatio
         if slot>=0 && slot<len(runtime.states) && core.entity_index(runtime.states[slot].entity)==index {
             if runtime.states[slot].entity==entity {continue}
             state:=&runtime.states[slot];actions_interrupt(runtime,state,playback,events,problems)
-            action_state_free(state)
             state^=Action_State{entity=entity,plan=-1}
         } else {slot=len(runtime.states);append(&runtime.states,Action_State{entity=entity,plan=-1})}
         runtime.rows[index]=i32(slot+1)
@@ -460,12 +640,13 @@ actions_discover :: proc(runtime:^Action_Runtime,animations:^core.Table(Animatio
 // what its slot plays, unless forced: another end decided it. late: seconds of its clip it starts
 // past its section. False, with a problem of the entity, when it is refused.
 @(private)
-action_ask :: proc(runtime:^Action_Runtime,state:^Action_State,index,section:int,stop:bool,late:f32,forced:bool,playback:^Playback,events:^Animation_Events,problems:^core.Problems) -> bool {
+action_ask :: proc(runtime:^Action_Runtime,state:^Action_State,index,section:int,stop:bool,late:f32,forced:bool,playback:^Playback,events:^Animation_Events,problems:^core.Problems,serial:u64=0) -> bool {
     plan:=&runtime.plans[state.plan];profile:=plan.profile
     definition:=profile.actions[index];slot:=&state.slots[plan.slots[index]]
     name:=base.text_get(definition.name[:])
     playing:=slot.active && !slot.finishing && int(slot.action)==index
     if stop {
+        if serial!=0 && (!playing || slot.serial!=serial) {return false}
         if !playing {
             if !forced {core.report(problems,state.entity,"animation.action_idle","a stop of action '%s' was refused: it is not playing",name)}
             return false
@@ -479,10 +660,15 @@ action_ask :: proc(runtime:^Action_Runtime,state:^Action_State,index,section:int
     }
     // A section asked of the action while it plays moves it there: its span starts it in the
     // next sample, which tells the section and the windows it enters.
-    if playing && section>=0 {
+    if playing && section>=0 && (!forced || serial==0 || serial==slot.serial) {
         action_windows(runtime,state,slot,nil,0,slot.time,slot.time,playback,events,problems,leave=true)
         slot.section,slot.seeking,slot.entering,slot.late=i16(section),true,true,late
         return true
+    }
+    serial:=serial
+    if serial==0 {
+        if runtime.serial==max(u64) {return false}
+        serial=runtime.serial+1
     }
     if slot.active && !slot.finishing {
         current:=profile.actions[slot.action]
@@ -494,14 +680,15 @@ action_ask :: proc(runtime:^Action_Runtime,state:^Action_State,index,section:int
     }
     section:=section
     if section<0 {for value,i in profile.sections {if int(value.action)==index {section=i;break}}}
-    slot^=Action_Playing{active=true,starting=true,seeking=true,entering=true,late=late,action=i16(index),section=i16(section),speed=definition.speed,fade_out=definition.fade_out}
+    runtime.serial=max(runtime.serial,serial)
+    slot^=Action_Playing{serial=serial,active=true,starting=true,seeking=true,entering=true,late=late,action=i16(index),section=i16(section),speed=definition.speed,fade_out=definition.fade_out}
     return true
 }
 
 @(private)
 actions_sources_pending :: proc(state:^Action_State,description:Animation,playback:^Playback,
     sources:^Source_Assets,app:^host.App,characters:^Character_Assets,
-    problems:^core.Problems) -> bool {
+    problems:^core.Problems,resimulating:bool) -> bool {
     if state.retry || sources==nil {return state.retry}
     playing:=state_get(playback,state.entity)
     if playing==nil {
@@ -511,7 +698,7 @@ actions_sources_pending :: proc(state:^Action_State,description:Animation,playba
     }
     prior:=playing.source_plan
     if row:=rig_find(playback,state.entity);row>=0 {playing.rig=playback.rigs[row].skeleton}
-    _,error:=animation_content(sources,app,playing,description,characters)
+    _,error:=animation_content(sources,app,playing,description,characters,resimulating=resimulating)
     playing.source_plan=prior
     state.retry=error==.Pending
     return state.retry
@@ -539,12 +726,15 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
         plan:=int(state.plan)
         if plan<0 || plan>=len(runtime.plans) || runtime.plans[plan].asset!=content.id {plan=-1;for value,j in runtime.plans {if value.asset==content.id {plan=j;break}}}
         if plan<0 || runtime.plans[plan].revision!=content.revision {
+            plan_allocator:=runtime.plans.allocator
+            if plan_allocator.procedure==nil {plan_allocator=allocator}
+            context.allocator=plan_allocator
             next:=Action_Plan{asset=content.id,revision=content.revision}
-            copy,ok:=action_profile_clone(content.set.actions,allocator)
+            copy,ok:=action_profile_clone(content.set.actions,plan_allocator)
             next.profile=copy
             if !ok || !action_plan_bind(&next,content.set) ||
                 plan<0 && append(&runtime.plans,next)!=1 {
-                action_plan_free(&next,allocator)
+                action_plan_free(&next,plan_allocator)
                 memory_problem(problems,state.entity,"its actions");state.retry=true;continue
             }
             if plan<0 {
@@ -553,13 +743,17 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
                 for &previous in runtime.states {
                     if int(previous.plan)==plan {actions_interrupt(runtime,&previous,playback,events,problems)}
                 }
-                action_plan_free(&runtime.plans[plan],allocator)
+                action_plan_free(&runtime.plans[plan],plan_allocator)
                 runtime.plans[plan]=next
             }
         }
         if state.plan!=i32(plan) {actions_interrupt(runtime,&state,playback,events,problems);state.plan=i32(plan)}
     }
-    if time.playing && saved!=nil {action_progress_resume(runtime,saved,animations,problems)}
+    if time.playing && saved!=nil {
+        runtime.serial=max(runtime.serial,requests.play_serial,action_saved_serial(core.read(saved)))
+        action_progress_resume(runtime,saved,animations,problems)
+    }
+    requests.play_serial=max(requests.play_serial,runtime.serial)
     pending:=0
     for request in requests.plays.items {
         request:=request
@@ -568,9 +762,31 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
         if state!=nil && state.retry {requests.plays.items[pending]=request;pending+=1;continue}
         row:=core.row_of(animations,request.entity)
         if row>=0 && !request.driven && animation_character(app.assets,animations.values[row])=={} {
-            // A plain .anim (a prop, a weapon): its clip of that name plays once from its start.
-            if request.stop {animation_command(requests,request.entity,.Stop)} else {play_clip(requests,request.entity,name,loop=false,restart=true)}
+            // Check the serial when the command runs, after earlier and pending plays.
+            command:=Animation_Command{entity=request.entity,serial=request.serial,fade=-1,weight=1}
+            if request.stop {
+                command.command=.Stop
+                if name!="" && request.serial!=0 {command.clip=base.name_hash(name)}
+            } else {
+                command.command,command.clip,command.restart=.Play,base.name_hash(name),true
+                command.speed,command.loop=1,false
+            }
+            core.offer(&requests.timeline,command)
             continue
+        }
+        if request.stop && request.serial!=0 {
+            plan:=action_plan(runtime,request.entity)
+            if row<0 || plan==nil {continue}
+            matched:=false
+            for &slot in state.slots {
+                if !slot.active || slot.finishing || slot.serial!=request.serial {continue}
+                actual:=plan.profile.actions[slot.action].name
+                if request.action[0]!=0 && request.action!=actual {continue}
+                request.action=actual
+                matched=true
+                break
+            }
+            if !matched {continue}
         }
         if row<0 || animation_character(app.assets,animations.values[row])=={} {
             core.report(problems,request.entity,"animation.action_owner","a %s of action '%s' was asked of this entity, and it has no Animation that plays a .character; set Animation.asset to one, or ask the entity that has it",verb,name)
@@ -581,7 +797,7 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
             continue
         }
         if actions_sources_pending(state,animations.values[row],playback,sources,app,characters,
-            problems) {requests.plays.items[pending]=request;pending+=1;continue}
+            problems,time.resimulating) {requests.plays.items[pending]=request;pending+=1;continue}
         plan:=&runtime.plans[state.plan];profile:=plan.profile;index:=-1
         for value,i in profile.actions {if value.name==request.action {index=i;break}}
         if index<0 {
@@ -591,7 +807,7 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
         // A driven play is each end's own: its driver runs on every end.
         if request.driven {
             slot:=&state.slots[plan.slots[index]]
-            if (!slot.active || slot.finishing || int(slot.action)!=index) && !action_ask(runtime,state,index,-1,false,0,false,playback,events,problems) {continue}
+            if (!slot.active || slot.finishing || int(slot.action)!=index) && !action_ask(runtime,state,index,-1,false,0,false,playback,events,problems,request.serial) {continue}
             slot.driven,slot.drive_seek,slot.drive=true,request.seek,request.at
             continue
         }
@@ -603,13 +819,23 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
                 continue
             }
         }
-        if !action_ask(runtime,state,index,section,request.stop,0,false,playback,events,problems) {continue}
+        if !action_ask(runtime,state,index,section,request.stop,0,false,playback,events,problems,request.serial) {continue}
         if !request.stop {state.slots[plan.slots[index]].next_clip=request.next_clip}
         if !time.playing || !core.owned(remotes,request.entity) {continue}
         // What the end that decides the entity asks, the others play from the same tick.
-        record,_:=core.get(played,request.entity)
-        record.slots[plan.slots[index]]={action=plan.names[index].name,section=plan.sections[section] if section>=0 else 0,tick=time.tick,stop=request.stop,next_clip=request.next_clip}
-        if at:=core.row_of(played,request.entity);at>=0 {core.edit_at(played,at)^=record} else {core.add(played,request.entity,record)}
+        layer:=plan.slots[index]
+        started:=Action_Started{action=plan.names[index].name,tick=time.tick,stop=request.stop,
+            serial=state.slots[layer].serial,next_clip=request.next_clip,
+            section=plan.sections[section] if section>=0 else 0}
+        if record:=core.staged(played,request.entity);record!=nil {
+            record.slots[layer]=started
+        } else {
+            initial:Animation_Played
+            initial.slots[layer]=started
+            if !core.add(played,request.entity,initial) {
+                memory_problem(problems,request.entity,"its replicated action")
+            }
+        }
     }
     // An entity another end decides plays what that end asked, as far into it as that end is.
     for &state in runtime.states {
@@ -617,29 +843,43 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
         record,found:=core.get(played,state.entity);if !found {continue}
         plan:=&runtime.plans[state.plan]
         for started,slot in record.slots {
-            if started.tick==state.heard[slot] {continue}
+            if started.tick==state.heard[slot] && started.serial==state.heard_serial[slot] &&
+                started.section==state.heard_section[slot] && started.stop==state.heard_stop[slot] {continue}
             description,exists:=core.get(animations,state.entity)
             if !exists || actions_sources_pending(&state,description,playback,sources,app,characters,
-                problems) {break}
-            state.heard[slot]=started.tick
+                problems,time.resimulating) {break}
+            state.heard[slot],state.heard_section[slot]=started.tick,started.section
+            state.heard_serial[slot],state.heard_stop[slot]=started.serial,started.stop
             index:=action_named(plan,started.action)
             section:=action_section_index(plan,index,started.section)
-            if index<0 {continue}
+            if index<0 || int(plan.slots[index])!=slot {continue}
             if action_ask(runtime,&state,index,section,started.stop,
                 f32(time.tick-started.tick)*time.dt if time.tick>started.tick else 0,
-                true,playback,events,problems) && !started.stop {
+                true,playback,events,problems,started.serial) && !started.stop {
                 state.slots[slot].next_clip=started.next_clip
             }
         }
     }
+    requests.play_serial=max(requests.play_serial,runtime.serial)
+    clear(&requests.playing)
     kept:=0
     for &state,i in runtime.states {
         index:=core.entity_index(state.entity)
         if state.seen!=runtime.frame {
             actions_interrupt(runtime,&state,playback,events,problems)
-            action_state_free(&state)
             if index<len(runtime.rows) && runtime.rows[index]==i32(i+1) {runtime.rows[index]=0}
             continue
+        }
+        if state.plan>=0 {
+            plan:=&runtime.plans[state.plan]
+            for &slot,k in state.slots {
+                if !slot.active || slot.finishing {continue}
+                identity:=Action_Identity{state.entity,plan.names[slot.action].name,slot.serial,u8(k)}
+                if append(&requests.playing,identity)!=1 {
+                    memory_problem(problems,state.entity,"its active action serials")
+                    break
+                }
+            }
         }
         if kept!=i {runtime.states[kept]=state};runtime.rows[index]=i32(kept+1);kept+=1
     }
@@ -765,17 +1005,36 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
             action_hand_back(stack,i,&slot,definition.fade_out)
             continue
         }
-        if slot.starting || slot.player.clip!=handle || slot.generation!=content.generation {
-            windows:=&active.windows[i]
-            count:=0
-            for marker in lib.clip_markers(&content.lib,handle) {if marker.duration>0 {count+=1}}
-            if !program_array_resize(windows,count) {
+        count:=0
+        for marker in lib.clip_markers(&content.lib,handle) {if marker.duration>0 {count+=1}}
+        if slot.starting || slot.player.clip!=handle || slot.generation!=content.generation ||
+            slot.window_count!=count {
+            // Keep surviving names together so a smaller span table cannot drop an open window.
+            windows:=runtime.windows[slot.window_start:][:slot.window_count]
+            kept:=0
+            for &window in windows {
+                if window.name==0 {continue}
+                name:=window.name
+                window.name=0
+                if start,end,exists:=clip_span(content,handle,name);
+                    exists && start<=slot.time && slot.time<end {
+                    windows[kept].name=name
+                    kept+=1
+                } else {
+                    action_emit(runtime,active,&slot,.Span_End,slot.time,playback,events,problems,name)
+                }
+            }
+            if !action_windows_size(runtime,active,&slot,count) {
                 memory_problem(problems,state.entity,"the open spans of its action")
                 action_end(runtime,active,&slot,true,playback,events,problems)
                 action_hand_back(stack,i,&slot,definition.fade_out)
                 continue
             }
             slot.generation=content.generation
+            if !slot.seeking {
+                action_windows(runtime,active,&slot,content,handle,slot.time,slot.time,
+                    playback,events,problems,enter=true)
+            }
         }
         layer.root_motion,layer.body,layer.body_vertical=definition.root_motion,definition.body_move,definition.body_vertical
         if slot.starting && slot.section<0 && !driven {
@@ -832,7 +1091,7 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
             from:=slot.time;current.time=from;current.speed=speed;current.done=false
             batch:[EVENT_BATCH]lib.Event;written,dropped:=lib.player_advance(&content.lib,current,step,batch[:])
             for &event in batch[:written] {event.fraction=mm.saturate((event_elapsed+event.fraction*step)/event_span) if event_span>0 else 0}
-            emit_events(playback,events,state.entity,content,batch[:written],dropped,problems,event_weight,u32(i+1),0,animation,action_name)
+            emit_events(playback,events,state.entity,content,batch[:written],dropped,problems,event_weight,u32(i+1),0,animation,action_name,slot.serial)
             slot.time=current.time;action_windows(runtime,active,&slot,content,handle,from,slot.time,playback,events,problems)
             remaining-=step
             event_elapsed+=step
@@ -892,6 +1151,21 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         // One that ends in this tick plays its last part at its weight, and hands its layer back in the next.
         current.speed=0
         slot.to=slot.time
+        for &rule,k in profile.span_suppressions {
+            if rule.action!=u16(slot.action) {continue}
+            name:=plan.span_suppressions[k]
+            suppress:=slot.section>=0 && plan.sections[slot.section]==name ||
+                action_window_open(runtime,&slot,name)
+            // The last sample owns the endpoint even though action_end closed its windows.
+            if slot.finishing && !suppress {
+                start,end,exists:=clip_span(content,handle,name)
+                suppress=exists && !action_section_named(plan,slot.action,name) &&
+                    start<=slot.time && slot.time<=end
+            }
+            if suppress {
+                asked.suppress_layers|=rule.suppress_layers
+            }
+        }
         stack.asked[i]=asked
     }
 }
@@ -971,7 +1245,7 @@ actions_finish :: proc(runtime:^Action_Runtime,playback:^Playback,dt:f32) {
         for &slot,i in active.slots {
             if !slot.active || !slot.finishing {continue}
             layer:=state.stack.layers[i] if state.stack!=nil else Layer_Playing{}
-            if !(layer.weight>0 && layer.player.clip==slot.player.clip) {slot={};clear(&active.windows[i])}
+            if !(layer.weight>0 && layer.player.clip==slot.player.clip) {slot={}}
         }
     }
 }

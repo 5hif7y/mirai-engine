@@ -34,20 +34,16 @@ For secondary motion on hair, tails, ribbons and capes, see [Bone dynamics](bone
 
 ## Feet on the ground
 
-Grounding adapts the pose to the ground that physics queries; it needs the `physics` plugin and a
-set with a grounding row. Turn it off in the air:
-
-```odin
-anim.modifier(requests,{rig=e,kind=.Grounding,weight=1 if state.standing else 0,
-    enabled=true,goal=true},"grounding")
-// state:phys.Character_State of the entity
-```
+With a grounding row, `animation_physics` follows `Character_State.standing`. Takeoff, swimming
+and flight release feet and pelvis over 0.05 s or a shorter positive `blend_time`. At zero weight
+grounding clears anchors and pelvis corrections and stops probing. Landing restores both feet
+and pelvis over `blend_time` (default 0.1 s), preserving `global_contact`.
+Use [span suppression](actions.md#suppress-layers-during-a-span) to release feet or IK briefly.
 
 ## Warp a move to a target
 
-A warp window of the set warps the root motion over the span of its name on the clip that plays
-(a marker with a duration, written once on the clip). Give a window a target and the move ends
-there, by stretching the stride and the root delta:
+A warp window bends root motion toward a target over a clip span of the same name. Orientation
+warping treats turns over 90 degrees as backward steps to avoid twisting the pelvis.
 
 ```odin
 anim.motion_target(requests,e,"Reach",anim.spatial_point(spot))  // a warp window of the set
@@ -56,7 +52,13 @@ anim.play_clip(requests,e,"stride",.2,loop=false)
 
 - The body moves by the warped delta (`body_move` on a `Character`, or the root-motion recipe in
   [props.md](props.md#root-motion)); a collision can stop it short of the target.
-- A goal persists until replaced. A warp corrects what a clip nearly covers: far targets slide.
+- A manual goal persists until replaced or disabled. A distant target can make the feet slide.
+
+For a physics mantle, keep the root motion and a span named `mantle` in the clip and add a
+`mantle` warp window to the set. With `Mantle_State` and `Locomotion_State`, the bridge targets
+the ledge at `Mantle_State.to` with the character's world rotation from the first mantling tick.
+It works for actions and chooser clips even without match clips. Leaving `MODE_MANTLING`,
+removing the mantle state or switching to a set without that window disables the target.
 
 ## Bones, sockets and held objects
 

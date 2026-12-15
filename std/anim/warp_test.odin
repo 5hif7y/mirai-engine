@@ -17,6 +17,13 @@ root_warp_reaches_rotated_scaled_targets_and_preserves_disabled_axes :: proc(t:^
     settings:=ROOT_WARP_DEFAULT;settings.axes[1]=false
     out,ok=root_motion_warp(actor,delta,delta,target,1,settings)
     testing.expect(t,ok && out.position.y==delta.position.y)
+    settings.max_scale=1.5
+    out,ok=root_motion_warp(actor,delta,delta,target,1,settings)
+    testing.expect(t,ok && out.position.y==delta.position.y &&
+        abs(linalg.length(math.Vec3{out.position.x,0,out.position.z})-1.5)<1e-5)
+    settings.max_scale=-1
+    _,ok=root_motion_warp(actor,delta,delta,target,1,settings)
+    testing.expect(t,!ok)
     out,ok=root_motion_warp(actor,delta,delta,target,0);testing.expect(t,ok && out==delta)
     // The correction goes with the motion of the clip, not with the time: a tick that stands still
     // moves nothing, and one that covers half of what is left carries half of the correction.
@@ -31,6 +38,18 @@ root_warp_reaches_rotated_scaled_targets_and_preserves_disabled_axes :: proc(t:^
     actor.scale.y=0;_,ok=root_motion_warp(actor,delta,delta,target,1);testing.expect(t,!ok)
 }
 
+
+@(test)
+orientation_can_follow_backwards_travel_without_turning_the_pelvis_around :: proc(t:^testing.T) {
+    for side in ([2]f32{-1,1}) {
+        for yaw in ([3]f32{math.PI/2,math.PI*.75,math.PI}) {
+            desired:=math.quat_rotate(math.quat_axis_angle({0,1,0},side*yaw),math.FORWARD)
+            angle,ok:=orientation_warp_angle(math.FORWARD,desired,{0,1,0},math.PI,true)
+            want:=side*(yaw-math.PI if yaw>math.PI/2 else yaw)
+            testing.expect(t,ok && abs(angle-want)<1e-5)
+        }
+    }
+}
 
 @(test)
 pose_warp_compensates_spine_preserves_limb_lengths_and_runs_without_allocations :: proc(t:^testing.T) {

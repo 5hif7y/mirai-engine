@@ -70,8 +70,13 @@ The actions of a set are layers, definitions and sections over the `.anim` of th
 
 - An action's `suppress_layers` fades with its action weight, `fade_in` and `fade_out`. It can
   attenuate `Locomotion` (the base pose, curves and root motion), `Layers` (authored clips),
-  `Aim` (authored spaces) and `Look` constraints. It leaves other playing actions and command
-  clips at their own weights. Suppression from concurrent actions combines multiplicatively.
+  `Aim` (authored spaces), `Look`, `Grounding` and `IK` (two-bone, multi and spline). Other
+  playing actions and command clips retain their weights. Concurrent suppressions multiply.
+- `animation.action.set` replaces the profile including `span_suppressions`. Each row names an
+  `action`, a duration `span` on its clip and a nonempty `suppress_layers` list. The runtime adds
+  those flags to the action's own flags while that section or window is open. Influence fades
+  back when it closes. A window ending with the action releases over `fade_out`. An open
+  window removed from a reloaded clip emits `Span_End` once.
 - `play_overlay(requests, entity, slot, clip)` uses slots 0 through 3 above the authored stack,
   in slot order. It takes a clip from the entity's library or the `animation` asset given, with
   optional `mask` (a bone branch or body region) and `additive` (relative to the clip's start).
@@ -83,14 +88,21 @@ The actions of a set are layers, definitions and sections over the `.anim` of th
 `play`, `play_at`, `stop`, `set` and `look` write to `Animation_Requests`; the equivalent API asks
 for Play/Simulation. `animation_sample` serves them. On an entity whose `Animation` plays a plain
 `.anim` (a prop, a weapon), `play` plays its clip of that name once from its start and `stop`
-stops it, in the same tick.
+stops it in the same tick. A prop stop can also name the serial returned by `play`.
+A replacement or natural end retires that serial.
 
+- `serial := play(requests, e, "Climb")` returns a nonzero serial when queued, zero on failure.
+  Priority and cancellation still apply when served. Use `stop(requests, e, serial = serial)`
+  only for a nonzero serial. A supplied name must also match. Stale serials are silent.
+  `action_serial(runtime, e, "Climb")` and action events identify the playing occurrence.
+  `Action_Progress` keeps its serial across save and load. New plays advance beyond restored IDs.
 - **One priority rule.** `play` takes the slot of its action if nothing plays there, or if its
   priority reaches the one playing and that one allows it: Allow gives way at once, Finish_Section
   defers until its section ends and Deny refuses. `stop` ends an action by the same policy. The
   slots are independent: an action in a layer plays whatever the whole body does.
 - `play` with a section of an action that plays moves it there, closing and reopening windows,
-  without starting it again. `next_clip` plays a clip of the same source in the action’s slot on
+  and returns the same serial. Replication tracks the section alongside tick and serial.
+  `next_clip` plays a clip of the same source in the action’s slot on
   the tick after the action reaches its natural end.
 - **Driven.** `play_at` puts the action the seconds since its start its driver gives (a timeline):
   forward it plays there, through its sections, telling what it crosses; sought or back it starts

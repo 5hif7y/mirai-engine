@@ -35,7 +35,7 @@ Lod_Test :: struct {
     poses:Rig_Poses,
 }
 
-@(private="file")
+@(private)
 Lod_Assets :: struct {
     assets:host.Assets,
     app:host.App,
@@ -45,8 +45,8 @@ Lod_Assets :: struct {
 // A column of three bones (upper, lower, foot) in two skeletons of the same names, a mesh bound
 // to each, and a looping walk that turns the upper bone, carries it forward as root motion and
 // crosses two markers a second.
-@(private="file")
-lod_assets :: proc(t:^testing.T,a:^Lod_Assets,name:string) -> bool {
+@(private)
+lod_assets :: proc(t:^testing.T,a:^Lod_Assets,name:string,spans:[]asset.Animation_Marker_Desc=nil) -> bool {
     directory:=base.test_folder(t,name)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     bones:=[3]asset.Skeleton_Bone{{parent=-1,translation={0,2,0},rotation=1,scale={1,1,1}},{parent=0,translation={0,-1,0},rotation=1,scale={1,1,1}},{parent=1,translation={0,-1,0},rotation=1,scale={1,1,1}}}
@@ -64,6 +64,7 @@ lod_assets :: proc(t:^testing.T,a:^Lod_Assets,name:string) -> bool {
     markers:=[2]asset.Animation_Marker_Desc{{time=.25,name="step"},{time=.75,name="step"}}
     tracks:=[2]asset.Animation_Track_Desc{{target="upper",property=.Rotation,keys=turn[:]},{target="upper",property=.Position,keys=ahead[:]}}
     clip:=asset.Animation_Clip_Desc{name="walk",tracks=tracks[:],markers=markers[:]}
+    if spans!=nil {clip.markers=spans}
     base.text_set(clip.root.bone[:],"upper");clip.root.translation=true
     sole:=asset.Skeleton_Socket{offset=LOD_SOLE}
     base.text_set(sole.name[:],"sole");base.text_set(sole.bone[:],"upper/lower/foot")
@@ -78,7 +79,7 @@ lod_assets :: proc(t:^testing.T,a:^Lod_Assets,name:string) -> bool {
     return testing.expect(t,host.content_animation_wait(&a.app,a.walk)!=nil)
 }
 
-@(private="file")
+@(private)
 lod_assets_destroy :: proc(a:^Lod_Assets) {host.app_content_destroy(&a.app);host.assets_destroy(&a.assets)}
 
 @(private="file")
@@ -130,9 +131,17 @@ lod_step :: proc(f:^Lod_Test,app:^host.App,tick:u64,resimulating:=false) {
     }
     f.playback.prepared=true
     clear(&f.events.items)
-    animation_sample(core.read(&f.animations),core.read(&f.attachments),core.read(&f.progress),nil,&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets),core.read(&f.reads),core.read(&f.drivers))
-    animation_constraints(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,{},nil)
-    animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
+    animation_sample(
+        {core.read(&f.animations),core.read(&f.attachments),core.read(&f.progress),nil,
+            &f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),
+            core.read(&f.targets),core.read(&f.remotes),{}},
+        {&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,&f.actions,
+            &f.motion,&f.sources},
+        {f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets),
+            core.read(&f.reads),core.read(&f.drivers)},
+        app,time,{},core.CLOCK_DEFAULT,&f.problems)
+    animation_constraints(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,core.ref(&f.characters),{},{},core.CLOCK_DEFAULT,{},nil)
+    animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,core.ref(&f.characters),{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
 }
 
 // Fails the test with each problem the world reported.

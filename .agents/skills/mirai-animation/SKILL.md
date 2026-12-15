@@ -3,7 +3,7 @@ name: mirai-animation
 description: Mirai animation - the `animation` plugin (`plugins/animation/runtime` and
   `plugins/animation/editor`) and the `animation_physics` bridge, with `.anim` clips and their
   markers and spans, skeletons, skinning, the one character animation set `.character` (locomotion
-  by motion matching with `match_goal` and inertialization, the layers over the matched pose and the
+  by motion matching with `match_goal`, declarative chooser rows, inertialization, layers and the
   actions of `play`, `stop`, `set`, `look`, aim offsets and additive spaces, warping, IK, look,
   grounding and rigs), root motion, retarget, mirroring, morph targets, budget, clips that move
   props, fields and visibility, hit zones, authoring by intent and by API, and the auto-rig of a
@@ -31,7 +31,7 @@ automatic plugin `animation_physics` feeds the locomotion of each `Character`.
 - Building a character (locomotion, jumps, actions) or replacing what used to be a state machine:
   [workflow](#character-workflow) and
   [what replaces the FSM](references/animation.md#what-replaces-the-state-machine).
-- Motion matching (the locomotion of the `.character`, modes, entry clips, `match_goal`):
+- Chooser rows, motion matching, modes, entry clips and `match_goal` in one `.character`:
   [locomotion](references/animation.md#locomotion-by-motion-matching), a jump that lands on time
   by its marker: [landing](references/animation.md#landing); its search and features:
   [anim-motion](../mirai-std/references/anim-motion.md#motion-matching-matchingodin).
@@ -63,10 +63,12 @@ automatic plugin `animation_physics` feeds the locomotion of each `Character`.
 - Placing, moving and easing keys by hand in the editor, keying from the gizmo, a track for a
   field of an entity: [Tracks tool](references/animation-authoring.md#tracks-tool).
 - `animation.*` and `skeleton.*` methods and their common errors:
-  [methods](references/animation-api.md#animation-api-methods) and
+  [methods](references/animation-api.md#animation-api-methods),
+  [character views](references/animation-api.md#character-views) and
   [common errors](references/animation-api.md#common-errors).
 - Actions (`play`, `stop`, sections, windows, priority, cancellation, the event queue):
-  [profile and authoring](references/animation-actions.md#profile-and-authoring) and
+  [profile and authoring](references/animation-actions.md#profile-and-authoring),
+  [span suppression](references/animation-actions.md#suppression-and-overlay-slots) and
   [requests and lifecycle](references/animation-actions.md#requests-and-lifecycle); warping:
   [definitions](references/animation-motion.md#definitions-and-state),
   [requests and order](references/animation-motion.md#requests-and-order) and
@@ -158,9 +160,10 @@ automatic plugin `animation_physics` feeds the locomotion of each `Character`.
    locomotion heads to (published on `Locomotion_State`: `desired`, rates, `facing`, `turn_speed`,
    across the up of its `core.Vertical`): the game writes nothing. Without a body but with a
    `core.Motion` (a bodyless `Nav_Agent`), it walks by that Motion and its `Walk` rates
-   (`motion_goal`). Otherwise the game calls `match_goal`. Its feet ground only while its
-   `Character_State` stands (`animation_grounding`), and a `Root_Motion_Body` makes the root motion
-   of its whole animation walk and turn it.
+   (`motion_goal`). Otherwise the game calls `match_goal`. Use `animation.chooser.set` to select a
+   database or a clip by mode, tags, speed and signed angle. Feet and pelvis fade out on takeoff,
+   swim and flight and blend back on standing. The bridge owns the `mantle` warp target.
+   A `Root_Motion_Body` moves and turns the character by the root motion of its whole animation.
 3. **Few clips:** idle and walk are enough; a run or jog widens the range. The rate of a clip
    (`min_rate`..`max_rate` of the set, or of its source: a crouch authored slower than it is
    played, a jog kept below the sprint) covers the velocities between those of its clips and the
@@ -171,8 +174,8 @@ automatic plugin `animation_physics` feeds the locomotion of each `Character`.
    to the locomotion (waving, reloading, hitting with the torso) names a layer of the set; what
    takes the whole body (vault, hit received, death, emote) names none and takes the pose from
    the base while the matching goes on under it. Each has its priority, cancellation, entry
-   and exit; its sections and windows are spans of its clip. The game reacts to
-   `Animation_Events`, not to a state.
+   and exit. Name clip spans for sections, windows and `span_suppressions` such as `Grounding`
+   and `IK`. Keep the `play` serial to stop that occurrence and follow its `Animation_Events`.
 5. **On top of the pose:** the layers of the set, over the matched pose: an aim offset is an
    Additive layer over a space of the set, moved with `set` by the name of its axis; `look`, IK
    and grounding are modifiers of the set.
@@ -204,9 +207,10 @@ Adapt the source's data to these features instead of rebuilding its runtime:
 
 ## Invariants
 
-- **Locomotion is motion matching, without a state machine.** The clips of the set are searched
-  in the mode that physics writes; there is no state machine, animation graph or locomotion blend
-  space.
+- **One locomotion goal.** The optional chooser selects a database or a direct clip. Unmatched
+  goals use the default search when configured. Highest priority wins, then first row. Inspect
+  one file through `animation.asset.inspect` sections `Locomotion`, `Chooser`, `Actions`, `Rig`.
+  `Chooser` reports only selection rows. `Actions` reports the stack, suppressions, spaces and cues.
 - **Two authored kinds.** A character animates from `.anim` clips and one `.character` set, shared
   by every character of its body. Limbs and pelvis are named once, in the `.skeleton` body; a table
   names a bone only to override it. A timed span of a clip (a section, a window, a warp window, a
@@ -221,8 +225,9 @@ Adapt the source's data to these features instead of rebuilding its runtime:
   share that moves the body. Every layer that moves the root moves the root bone of the base.
 - **What `play` starts replicates by itself:** the end that decides an entity records each action
   it asks in `Animation_Played`, and the others play it from the tick it started.
-- Saves keep active actions in `Action_Progress`. Bind them by name before serving plays and
-  stops. Resume open windows without emitting a second start or replaying earlier markers.
+- Saves keep active actions and their serials in `Action_Progress`. Seed the serial counter before
+  new plays and ignore stale stops. Moving sections keeps the serial. Plain clip props also
+  accept serial stops. Resume open windows without repeating starts or markers.
 - The `Animation` clip and playback fields give the initial clip and clock. The clip request
   queue owns those settings in Play and retains requests while their sources load.
 - The runtime does not allocate in a stable frame; the buffers of the program are reserved at load
@@ -286,6 +291,8 @@ Adapt the source's data to these features instead of rebuilding its runtime:
   runtime (the
   demo's Mirai: skating, pose jumps, response and cost), `character_test.odin` (the set) and
   `std/anim/matching_test.odin`.
+- Check chooser filters, serials, span suppression and fixed-loop replay in the runtime tests.
+  The editor suite verifies the keys of every character view and round-trips chooser rows.
 - API methods: generate and compile the demo editor and check them with `mirai rpc describe` and a
   real call.
 - What is visual (skinning, morphs, rigs, locomotion) is checked with a real Play `capture`

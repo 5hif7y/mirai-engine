@@ -172,7 +172,7 @@ Match_Span_Fault :: struct {kind:enum u8 {None,Unknown,Whole},span,clip:i32}
 // none known), which the landing marker of the .character plays toward. World axes, m/s. The rig faces
 // -Z of its transform. reference is the velocity of the frame both velocities are relative to,
 // kept for the next goal even when the source of that frame is out of reach.
-Match_Goal :: struct {rig:core.Entity,mode:u16,velocity,desired,facing,wall,reference:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
+Match_Goal :: struct {rig:core.Entity,mode:u16,tags:u64,velocity,desired,facing,wall,reference:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
 
 // Tells the matching of a rig what its body does in this tick.
 match_goal :: proc(requests:^Animation_Requests,goal:Match_Goal) {
@@ -190,7 +190,7 @@ match_goal :: proc(requests:^Animation_Requests,goal:Match_Goal) {
 // axes. landing_modes: bit m for each mode m whose clips play toward the landing marker, which
 // match_goal.time_to_land times.
 // travel: the direction its clip moves in, rig axes (unit; zero for one that stands or that an action plays).
-Animation_Match :: struct {clip:u64,time,rate,speed,cost:f32,mode:u16,forced:bool,searches,jumps:u32,velocity,lag,travel,reference:mm.Vec3,landing_modes:u32}
+Animation_Match :: struct {clip:u64,chooser_row:i32,time,rate,speed,cost:f32,mode:u16,forced:bool,searches,jumps:u32,velocity,lag,travel,reference:mm.Vec3,landing_modes:u32}
 // Whether a whole-body action covers the pose of a rig.
 @(private)
 match_covered :: proc "contextless" (state:^Playing) -> bool {return stack_slots(state)>0 && state.stack.layers[0].weight>0}
@@ -207,9 +207,12 @@ travel_turn :: proc "contextless" (from,to:mm.Vec3,remaining:f32) -> mm.Vec3 {
 // False for an entity that plays no locomotion of a .character.
 animation_match :: proc(playback:core.Ref(Playback),entity:core.Entity) -> (value:Animation_Match,ok:bool) {
     state:=constraint_playing(playback,entity)
-    if state==nil || !state.program.matched || !state.program.ready {return}
+    if state==nil || !state.program.matched || !state.program.ready {
+        value.chooser_row=-1
+        return
+    }
     m:=state.program.match
-    return {clip=m.clip,time=state.time,rate=m.rate,speed=m.speed*m.rate,cost=m.cost,mode=m.mode,forced=match_covered(state),searches=m.searches,jumps=m.jumps,velocity=m.body+m.lag_velocity,lag=m.lag,travel=m.travel,reference=m.reference,landing_modes=m.landing_modes},true
+    return {clip=m.clip,chooser_row=m.chooser_row,time=state.time,rate=m.rate,speed=m.speed*m.rate,cost=m.cost,mode=m.mode,forced=match_covered(state),searches=m.searches,jumps=m.jumps,velocity=m.body+m.lag_velocity,lag=m.lag,travel=m.travel,reference=m.reference,landing_modes=m.landing_modes},true
 }
 
 // What the clip of a rig plays for: matching; one toward its landing marker, at the rate that
@@ -219,6 +222,8 @@ Match_Phase :: enum u8 {Matching,Landing,Landed}
 
 // The matching of a rig between ticks.
 Match_Playing :: struct {
+    tags:u64,
+    chooser_row:i32, // -1 when no chooser rule matched
     range:i32,     // of the database its clip is; -1: none
     clip:u64,      // name in the library of the clip it plays; 0: none yet
     loop:bool,
@@ -243,7 +248,7 @@ Match_Playing :: struct {
     covered:bool,            // a whole-body action covered its pose in the last tick
     // The skeleton and its revision (plus one) the databases of the libraries of its set were
     // built ahead for; zero: none yet.
-    prebuilt:[3]u64,
+    prebuilt:[6]u64 `mirai:"transient"`,
 }
 // The last search of matching, as it made it: its request, the row that played, whether its clip
 // was left whole, the reselect span and the rows the rig had left, and which of searches it was.
@@ -265,7 +270,7 @@ match_searched_candidates :: proc "contextless" (db:^lib.Match_Database,searched
     lib.match_search(db,searched.request,int(searched.row),searched.whole,searched.span,&recent,&candidates)
     return
 }
-MATCH_PLAYING_DEFAULT :: Match_Playing{range=-1,rate=1,since=max(f32)}
+MATCH_PLAYING_DEFAULT :: Match_Playing{chooser_row=-1,range=-1,rate=1,since=max(f32)}
 
 // The matching of a rig whose Animation.library swaps the clips of its .character (a weapon's set): it
 // keeps the body it follows, its root lag and its mode, and the name of the clip it played, so the
@@ -274,6 +279,7 @@ MATCH_PLAYING_DEFAULT :: Match_Playing{range=-1,rate=1,since=max(f32)}
 @(private)
 match_swapped :: proc "contextless" (kept:Match_Playing) -> Match_Playing {
     m:=MATCH_PLAYING_DEFAULT
+    m.tags,m.chooser_row=kept.tags,kept.chooser_row
     m.clip,m.mode,m.loop=kept.clip,kept.mode,kept.loop
     m.trail,m.body,m.lag,m.lag_velocity,m.told=kept.trail,kept.body,kept.lag,kept.lag_velocity,kept.told
     m.searches,m.jumps,m.covered,m.prebuilt=kept.searches,kept.jumps,kept.covered,kept.prebuilt
@@ -282,10 +288,10 @@ match_swapped :: proc "contextless" (kept:Match_Playing) -> Match_Playing {
 }
 
 @(private)
-match_database_key :: proc(library:^host.Content_Animation,state:^Playing,source:base.Asset_Id) -> [7]u64 {
+match_database_key :: proc(library:^host.Content_Animation,state:^Playing,source:base.Asset_Id) -> [8]u64 {
     shape:=state.skeleton
     if shape=={} {for target in playing_topology(state).targets {shape[0]=base.hash_combine(shape[0],target)}}
-    return {library.id[0],library.id[1],u64(library.generation),shape[0],shape[1],state.skeleton_revision,source[0]~source[1]}
+    return {library.id[0],library.id[1],u64(library.generation),shape[0],shape[1],state.skeleton_revision,source[0],source[1]}
 }
 
 // The database the matching of a rig searches, of library, what it plays: nil for a rig that
@@ -295,6 +301,8 @@ animation_match_database :: proc(matches:core.Ref(Character_Assets),library:^hos
     key:=match_database_key(library,state,state.program.library)
     for &content in matches.contents {
         if content.id!=state.program.asset || content.revision!=state.program.revision || !content.valid {continue}
+        row:=state.program.match.chooser_row
+        if row>=0 && int(row)<len(content.set.chooser) && content.set.chooser[row].target==.Clip {return nil}
         for &built in content.databases {if built.key==key && built.error==.None {return &built.database}}
     }
     return nil
@@ -310,7 +318,7 @@ match_database :: proc(content:^Character_Content,library:^host.Content_Animatio
     for &built in content.databases {if built.key==key {return &built.database if built.error==.None else nil,built.error,built.fault,built.span,&built.turned}}
     // Of the same library, skeleton and source: the key without generation and revision.
     #reverse for &built,i in content.databases {
-        if built.key[0]==key[0] && built.key[1]==key[1] && built.key[3]==key[3] && built.key[4]==key[4] && built.key[6]==key[6] {
+        if built.key[0]==key[0] && built.key[1]==key[1] && built.key[3]==key[3] && built.key[4]==key[4] && built.key[6]==key[6] && built.key[7]==key[7] {
             lib.match_database_free(&built.database);unordered_remove(&content.databases,i)
         }
     }
@@ -338,7 +346,7 @@ match_database :: proc(content:^Character_Content,library:^host.Content_Animatio
         names,members:=match_source_clips(&clip)
         handles:[MATCH_BLEND]lib.Clip
         for name,k in names[:members] {
-            handle:=lib.clip_find(&library.lib,source_clip_name(source,source_effective(clip.animation,animation,source),base.name_hash(name)))
+            handle:=lib.clip_find(&library.lib,source_clip_name(library.id,source_effective(clip.animation,animation,source),base.name_hash(name)))
             if handle==0 || int(handle)>library.clip_count {
                 found=false
                 if members>1 {built.fault={kind=.Missing,source=i32(i),member=i32(k)}}
@@ -434,10 +442,8 @@ match_lag_apply :: proc(state:^Playing,placed:mm.Transform) {
 // Chooses the clip and time the rig plays in this tick and writes them as a program of one clip.
 // facing is the -Z of the rig in the world.
 @(private)
-match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Content,library:^host.Content_Animation,source:base.Asset_Id,dt:f32,goals:[]Match_Goal,facing:mm.Vec3,assets:^host.Assets,allocator:runtime.Allocator,problems:^core.Problems,noted:^Match_Searched=nil) -> bool {
+match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Content,library:^host.Content_Animation,source:base.Asset_Id,dt:f32,facing:mm.Vec3,assets:^host.Assets,allocator:runtime.Allocator,problems:^core.Problems,noted:^Match_Searched,goal:Match_Goal,has_goal:bool,fade:f32,keep:bool) -> bool {
     runtime:=&state.program;m:=&runtime.match;info:=content.set.match.info
-    goal:Match_Goal;has_goal:=len(goals)>0
-    if has_goal {goal=goals[len(goals)-1]}
     m.reference=goal.reference
     mode:=goal.mode if has_goal else m.mode
     db,built,fault,span_fault,turned:=match_database(content,library,state,source,allocator)
@@ -486,7 +492,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
     }
     if noted!=nil && (db==nil || m.searches==0 || m.swapped) {noted^={}}
     previous:=m.clip
-    start:=f32(-1);fade:=info.blend
+    start:=f32(-1)
     // The root of the pose follows the body by a spring: a change of velocity the body makes at
     // once the root takes in over the half-life, never farther from the body than lag nor into
     // what blocks it. It closes on the body only while the pose walks, by at most MATCH_LAG_CLOSE
@@ -580,7 +586,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
         excluded,kept:=.Exclude in flags,.Keep in flags
         forced:=current<0 || entering || ending || incompatible || left || excluded
         // A rig far from the sources searches on the ticks of its cadence (Rig_Lod.wait).
-        if forced || !kept && (returned || !state.lod.wait && m.timer<=0 && m.since>=info.hold) {
+        if forced || !keep && !kept && (returned || !state.lod.wait && m.timer<=0 && m.since>=info.hold) {
             m.timer=info.interval
             request:=lib.Match_Request{modes=bit,min_rate=info.min_rate,max_rate=info.max_rate,rate=m.rate,entry=entering}
             if row>=0 && !returned {
@@ -669,7 +675,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
     if m.clip==0 {
         if len(content.set.match.clips)==0 {return false}
         first:=content.set.match.clips[0]
-        m.clip,m.loop,m.mode,m.range=source_clip_name(source,source_effective(first.animation,content.set.info.animation,source),base.name_hash(base.text_get(first.clip[:]))),first.loop,mode,-1
+        m.clip,m.loop,m.mode,m.range=source_clip_name(library.id,source_effective(first.animation,content.set.info.animation,source),base.name_hash(base.text_get(first.clip[:]))),first.loop,mode,-1
         start=0
     }
     m.rate=1
@@ -717,12 +723,26 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
 // or skeleton changes. extras: those of the sources of what it plays (animation_content). A library
 // of clips of another skeleton is built over its retarget onto the rig (Playing.rig), which waits
 // for it as for a library that loads.
-match_prebuild :: proc(state:^Playing,animation:Animation,app:^host.App,characters:^Character_Assets,sources:^Source_Assets,extras:Source_Extras) {
+match_prebuild :: proc(state:^Playing,animation:Animation,app:^host.App,characters:^Character_Assets,sources:^Source_Assets,extras:Source_Extras,joined:^host.Content_Animation=nil) {
     m:=&state.program.match
-    shape:=[3]u64{state.skeleton[0],state.skeleton[1],state.skeleton_revision+1}
+    shape:=[6]u64{state.skeleton[0],state.skeleton[1],state.skeleton_revision+1,0,0,0}
+    if joined!=nil {shape[3],shape[4],shape[5]=joined.id[0],joined.id[1],u64(joined.generation)}
     if m.prebuilt==shape || !state.program.matched || !state.program.ready || app.assets==nil {return}
     content:=character_content(characters,app.assets,app.allocator,animation.asset)
-    if content==nil {return}
+    if content==nil || len(content.set.match.clips)==0 {return}
+    if len(content.set.chooser)>0 {
+        library:=joined
+        if library==nil {library,_=animation_content(sources,app,state,animation,characters,extras)}
+        if library==nil {return}
+        // All chooser sources share this join, including the default after a direct clip.
+        primary:=character_primary(content.set,animation.library)
+        match_database(content,library,state,primary,app.allocator)
+        for &row in content.set.chooser {
+            if row.target==.Database && row.library!={} && row.library!=primary {
+                match_database(content,library,state,row.library,app.allocator)
+            }
+        }
+    }
     plan:=state.source_plan;defer state.source_plan=plan
     done:=true
     for entry in content.set.match.libraries {

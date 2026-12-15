@@ -81,8 +81,8 @@ Motion_Instance :: struct {
     legs:[16]lib.Pose_Warp_Limb,
     spine_count,leg_count:u8,
     window_names:[MOTION_WINDOWS]u64, // base.name_hash of each warp window of its .character, the span of a clip it warps
-    targets:[dynamic]Motion_Target, // at most MOTION_WINDOWS
-    bindings:[dynamic]Spatial_Target_Binding, // of each target; never fewer
+    target_start:int,
+    target_count:u8,
     locomotion:Motion_Locomotion,
     source_velocity:mm.Vec3,
     warp,warping:[2]f32, // the turn of the legs (radians) and the stride scale less 1, and their rates per second
@@ -90,13 +90,62 @@ Motion_Instance :: struct {
     remaining_error:f32,
     error:Motion_Error,
 }
+Motion_Target_Entry :: struct {
+    entity:core.Entity,
+    target:Motion_Target,
+    binding:Spatial_Target_Binding,
+}
 @(storage)
-Motion_Runtime :: struct {instances:[dynamic]Motion_Instance,rows:[dynamic]i32,frame:u64,animations_seen:core.Seen}
-motion_runtime_free :: proc(runtime:^Motion_Runtime) {if runtime!=nil {for &instance in runtime.instances {motion_instance_free(&instance)};delete(runtime.instances);delete(runtime.rows);runtime^={}}}
+Motion_Runtime :: struct {
+    instances:[dynamic]Motion_Instance,
+    targets:[dynamic]Motion_Target_Entry,
+    rows:[dynamic]i32,
+    frame:u64,
+    animations_seen:core.Seen,
+}
+motion_runtime_free :: proc(runtime:^Motion_Runtime) {
+    if runtime==nil {return}
+    delete(runtime.targets);delete(runtime.instances);delete(runtime.rows)
+    runtime^={}
+}
+
+motion_targets_of :: proc(runtime:core.Ref(Motion_Runtime),entity:core.Entity) -> []Motion_Target_Entry {
+    instance:=motion_instance(runtime.ptr,entity)
+    if instance==nil || instance.target_count==0 {return nil}
+    return runtime.targets[instance.target_start:][:instance.target_count]
+}
+
+motion_has_window :: proc(set:^Character_Content,name:string) -> bool {
+    if set==nil || name=="" {return false}
+    for &window in set.set.motion.windows {
+        if base.text_get(window.name[:])==name {return true}
+    }
+    return false
+}
+
+motion_target_enabled :: proc(runtime:core.Ref(Motion_Runtime),entity:core.Entity,name:string) -> bool {
+    for &entry in motion_targets_of(runtime,entity) {
+        if base.text_get(entry.target.name[:])==name {return entry.target.enabled}
+    }
+    return false
+}
+
+motion_target_count :: proc(runtime:core.Ref(Motion_Runtime),entity:core.Entity) -> int {
+    return len(motion_targets_of(runtime,entity))
+}
+
+// Keep each rig's targets contiguous. Only inserting or retiring a name moves other rigs.
 @(private)
-motion_instance_free :: proc(instance:^Motion_Instance) {
-    for binding in instance.bindings {delete(binding.path)}
-    delete(instance.bindings);delete(instance.targets);instance^={}
+motion_targets_remove :: proc(runtime:^Motion_Runtime,instance:^Motion_Instance) {
+    count:=int(instance.target_count)
+    if count==0 {return}
+    at:=instance.target_start
+    copy(runtime.targets[at:],runtime.targets[at+count:])
+    base.truncate(&runtime.targets,len(runtime.targets)-count)
+    for &other in runtime.instances {
+        if other.target_count>0 && other.target_start>at {other.target_start-=count}
+    }
+    instance.target_start,instance.target_count=0,0
 }
 motion_instance :: proc(runtime:^Motion_Runtime,entity:core.Entity) -> ^Motion_Instance {
     if runtime==nil || entity==core.NONE {return nil}
@@ -164,15 +213,33 @@ motion_take_requests :: proc(runtime:^Motion_Runtime,requests:^Animation_Request
             core.report(problems,request.rig,"animation.motion_owner","a motion target was given for this entity, and its Animation plays no .character; set Animation.asset to one, or give it to the entity that has one")
             continue
         }
-        found:=-1
-        for &target,i in instance.targets {if target.name==request.target.name {found=i;break}}
-        if found<0 {
-            if len(instance.targets)>=MOTION_WINDOWS {instance.error=.Capacity;motion_problem(problems,request.rig,.Capacity);continue}
-            if !program_array_reserve(&instance.targets,len(instance.targets)+1) || len(instance.bindings)<=len(instance.targets) && !program_array_resize(&instance.bindings,len(instance.targets)+1) {instance.error=.Out_Of_Memory;motion_problem(problems,request.rig,.Out_Of_Memory);continue}
-            found=len(instance.targets)
-            if append(&instance.targets,request.target)!=1 {instance.error=.Out_Of_Memory;motion_problem(problems,request.rig,.Out_Of_Memory);continue}
-        } else {instance.targets[found]=request.target}
-        target:=&instance.targets[found]
+        target:^Motion_Target
+        for &entry in motion_targets_of(core.ref(runtime),request.rig) {
+            if entry.target.name==request.target.name {target=&entry.target;break}
+        }
+        if target==nil {
+            if instance.target_count>=MOTION_WINDOWS {
+                instance.error=.Capacity;motion_problem(problems,request.rig,.Capacity);continue
+            }
+            at:=len(runtime.targets)
+            if append(&runtime.targets,Motion_Target_Entry{})!=1 {
+                instance.error=.Out_Of_Memory
+                motion_problem(problems,request.rig,.Out_Of_Memory)
+                continue
+            }
+            if instance.target_count==0 {instance.target_start=at}
+            end:=instance.target_start+int(instance.target_count)
+            if end<at {
+                copy(runtime.targets[end+1:],runtime.targets[end:at])
+                for &other in runtime.instances {
+                    if other.target_count>0 && other.target_start>=end {other.target_start+=1}
+                }
+            }
+            runtime.targets[end]={entity=request.rig}
+            instance.target_count+=1
+            target=&runtime.targets[end].target
+        }
+        target^=request.target
         target.resolved=target.target.kind==.World
         target.world=spatial_offset(target.target)
     }
@@ -183,12 +250,6 @@ motion_take_requests :: proc(runtime:^Motion_Runtime,requests:^Animation_Request
             core.report(problems,request.rig,"animation.motion_owner","a motion locomotion was given for this entity, and its Animation plays no .character; set Animation.asset to one, or give it to the entity that has one")
         }
     }
-}
-
-@(private)
-motion_restart :: proc(instance:^Motion_Instance,entity:core.Entity) {
-    clear(&instance.targets)
-    instance^={entity=entity,window=-1,targets=instance.targets,bindings=instance.bindings}
 }
 
 @(private)
@@ -213,7 +274,8 @@ motion_discover :: proc(runtime:^Motion_Runtime,animations:^core.Table(Animation
             slot=len(runtime.instances)
             if append(&runtime.instances,Motion_Instance{entity=entity,window=-1})!=1 {memory_problem(problems,core.NONE,"the entities whose .character warps, so none applies");return false}
         } else if runtime.instances[slot].entity!=entity {
-            motion_restart(&runtime.instances[slot],entity)
+            motion_targets_remove(runtime,&runtime.instances[slot])
+            runtime.instances[slot]={entity=entity,window=-1}
         }
         runtime.rows[index]=i32(slot+1)
     }
@@ -230,7 +292,7 @@ motion_prepare :: proc(runtime:^Motion_Runtime,requests:^Animation_Requests,anim
     for &instance,i in runtime.instances {
         row:=core.row_of(animations,instance.entity);index:=core.entity_index(instance.entity)
         id:=animation_character(loaded,animations.values[row]) if row>=0 else {}
-        if id=={} {if index<len(runtime.rows) && runtime.rows[index]==i32(i+1) {runtime.rows[index]=0};motion_instance_free(&instance);continue}
+        if id=={} {if index<len(runtime.rows) && runtime.rows[index]==i32(i+1) {runtime.rows[index]=0};motion_targets_remove(runtime,&instance);continue}
         instance.seen=runtime.frame
         state:=constraint_playing(core.ref(playback),instance.entity)
         content:=character_content(characters,loaded,allocator,id,&instance.content)
@@ -250,13 +312,19 @@ motion_prepare :: proc(runtime:^Motion_Runtime,requests:^Animation_Requests,anim
 motion_resolve_targets :: proc(runtime:^Motion_Runtime,playback:^Playback,transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read)) {
     if runtime==nil {return}
     previous:=playback.frame-1 if playback!=nil && playback.frame>1 else 0
-    for &instance in runtime.instances {for &target,i in instance.targets {
+    for &entry in runtime.targets {
+        target:=&entry.target
         if target.target.kind==.World || !target.enabled {continue}
-        value,ok:=spatial_target_sample(target.target,&instance.bindings[i],playback,transforms,parents,worlds,previous)
+        value,ok:=spatial_target_sample(target.target,&entry.binding,playback,transforms,parents,worlds,previous)
         target.resolved=ok
-        if !ok {instance.error=.Missing_Target;continue}
+        if !ok {
+            if instance:=motion_instance(runtime,entry.entity);instance!=nil {
+                instance.error=.Missing_Target
+            }
+            continue
+        }
         target.world=value
-    }}
+    }
 }
 
 motion_apply_root :: proc(runtime:^Motion_Runtime,characters:^Character_Assets,loaded:^host.Assets,allocator:mem.Allocator,state:^Playing,profile:base.Asset_Id,content:^host.Content_Animation,actor:mm.Transform,dt:f32,seeking:bool=false,clock:Motion_Clock={},base_weight:f32=1) -> bool {
@@ -312,7 +380,10 @@ motion_apply_root :: proc(runtime:^Motion_Runtime,characters:^Character_Assets,l
     for span in spans[:span_count] {
         w:=int(span.window);window:=&definition.set.motion.windows[w];a,b,end:=span.from,span.to,span.end
         target:^Motion_Target
-        for &value in instance.targets {if value.name==window.name && value.enabled && value.resolved {target=&value;break}}
+        for &entry in motion_targets_of(core.ref(runtime),instance.entity) {
+            value:=&entry.target
+            if value.name==window.name && value.enabled && value.resolved {target=value;break}
+        }
         if target==nil {instance.error=.Missing_Target;continue}
         prefix,prefix_turn:=motion_root_sample(content,state,clock.mirror,player.clip,root_target,from,a)
         prefix+=state.motion.translation-original.translation
@@ -343,10 +414,10 @@ motion_root_sample :: proc(content:^host.Content_Animation,state:^Playing,mirror
     return
 }
 
-motion_apply_pose :: proc(runtime:^Motion_Runtime,state:^Playing,profile:base.Asset_Id,actor,root_transform:mm.Transform,characters:^Character_Assets,problems:^core.Problems,dt:f32) -> bool {
+motion_apply_pose :: proc(runtime:^Motion_Runtime,state:^Playing,profile:base.Asset_Id,actor,root_transform:mm.Transform,characters:core.Ref(Character_Assets),problems:^core.Problems,dt:f32) -> bool {
     if state==nil || profile=={} {return true}
     instance:=motion_instance(runtime,state.entity);if instance==nil {return false}
-    content:=character_cached(core.ref(characters),profile,&instance.content)
+    content:=character_cached(characters,profile,&instance.content)
     if content==nil {instance.error=.Missing_Profile;return false}
     if !motion_bind(instance,state,content) {motion_problem(problems,state.entity,instance.error);return false}
     config:=content.set.motion.warp
@@ -364,7 +435,7 @@ motion_apply_pose :: proc(runtime:^Motion_Runtime,state:^Playing,profile:base.As
     fade=fade*fade*(3-2*fade)
     up:=mm.quat_rotate(actor.rotation,{0,1,0})
     angle:f32;stride:f32=1
-    if config.orientation {value,ok:=lib.orientation_warp_angle(source,goal.velocity,up,config.max_angle);if !ok {instance.error=.Invalid;motion_problem(problems,state.entity,.Invalid);return false};angle=value}
+    if config.orientation {value,ok:=lib.orientation_warp_angle(source,goal.velocity,up,config.max_angle,flip_backwards=true);if !ok {instance.error=.Invalid;motion_problem(problems,state.entity,.Invalid);return false};angle=value}
     if config.stride {value,ok:=lib.stride_warp_scale(source_speed,speed,config.min_stride,config.max_stride);if !ok {instance.error=.Invalid;motion_problem(problems,state.entity,.Invalid);return false};stride=value}
     weight:=config.weight*goal.weight*fade
     // The legs follow the turn and the stride asked by a spring: a body that starts or turns at

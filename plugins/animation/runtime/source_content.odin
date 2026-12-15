@@ -59,7 +59,7 @@ Source_Set :: struct {
     retargets:u64,                // by source: whether it is the retarget, which the set keeps used
     used:u64,                     // host Content.frame it last marked them used
 }
-@(storage,host)
+@(storage,host,shared,replay_driver="cache")
 Source_Assets :: struct {
     allocator:mem.Allocator,
     plans:[dynamic]Source_Plan,
@@ -80,6 +80,14 @@ source_assets_free :: proc(cache:^Source_Assets) {
 source_effective :: proc "contextless" (explicit,inherited,override:base.Asset_Id) -> base.Asset_Id {
     if explicit!={} {return explicit}
     return override if override!={} else inherited
+}
+
+// A set consisting only of explicit chooser sources has no inherited library.
+@(private)
+character_primary :: proc(set:Character_Set,override:base.Asset_Id) -> base.Asset_Id {
+    primary:=source_effective({},set.info.animation,override)
+    if primary=={} && len(set.chooser)>0 {primary=set.chooser[0].library}
+    return primary
 }
 
 // The name of clip `name` of `source` in a library whose primary source is `primary`.
@@ -141,7 +149,7 @@ source_fault_report :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,pr
 
 // The library an Animation plays, joining the sources of its .character when there are several. A
 // tick whose assets did not change reuses the plan without reading them.
-animation_content :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,description:Animation,characters:^Character_Assets=nil,extras:Source_Extras={}) -> (content:^host.Content_Animation,error:Program_Error) {
+animation_content :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,description:Animation,characters:^Character_Assets=nil,extras:Source_Extras={},resimulating:=false) -> (content:^host.Content_Animation,error:Program_Error) {
     if app.assets==nil || state==nil {return nil,.Invalid_Asset}
     description:=description
     extras:=extras
@@ -154,7 +162,7 @@ animation_content :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,desc
             error:=content_error(characters.contents[:],character) if characters!=nil else asset.Error.Not_Found
             return nil,.Pending if error==.Not_Here else .Invalid_Asset
         }
-        if description.library=={} && set.set.info.animation=={} && extras=={} {
+        if description.library=={} && set.set.info.animation=={} && len(set.set.chooser)==0 && extras=={} {
             state.source_plan=0
             return nil,.None
         }
@@ -163,7 +171,7 @@ animation_content :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,desc
         primary:=description.asset
         if character:=animation_character(app.assets,description);character!={} {
             set:=character_content(characters,app.assets,app.allocator,character);if set==nil {return nil,.Invalid_Asset}
-            primary=source_effective({},set.set.info.animation,description.library)
+            primary=character_primary(set.set,description.library)
         }
         state.source_plan=0
         return source_single(app,primary)
@@ -182,7 +190,7 @@ animation_content :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,desc
     content_generation:=app.content.generations if app.content!=nil else 0
     if plan.valid && plan.checked==assets_stamp(app.assets) && plan.content_generation==content_generation {
         state.source_plan=u32(at+1)
-        return source_plan_content(cache,app,plan)
+        return source_plan_content(cache,app,plan,resimulating)
     }
     plan.fault,plan.faulted={},{}
     changed:=!plan.valid
@@ -202,7 +210,7 @@ animation_content :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,desc
         if allocation!=nil {return nil,.Out_Of_Memory}
         copy(copied,dependencies[:dependency_count])
     }
-    set,retarget,prepared:=source_set_prepare(cache,app,primary,ids[:count],key.skeleton,plan)
+    set,retarget,prepared:=source_set_prepare(cache,app,primary,ids[:count],key.skeleton,plan,resimulating)
     if prepared==.Retarget {
         // Asked again in the next tick: the retarget may be made by then, or find room.
         if changed {delete(plan.dependencies,cache.allocator);plan.dependencies=copied}
@@ -215,17 +223,17 @@ animation_content :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,desc
     plan.primary,plan.set,plan.checked,plan.valid,plan.content_generation=primary,set,assets_stamp(app.assets),true,content_generation
     plan.retarget=retarget
     state.source_plan=u32(at+1)
-    return source_plan_content(cache,app,plan)
+    return source_plan_content(cache,app,plan,resimulating)
 }
 
 // While a source of what an Animation now names still has its first load under way, the library
 // of the plan it played before, with the asset and library that plan was made for. None when it
 // played nothing, or its asset changed: a new .character names clips of the new sources.
-source_previous :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,description:Animation) -> (content:^host.Content_Animation,played,library:base.Asset_Id,kept:bool) {
+source_previous :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,description:Animation,resimulating:=false) -> (content:^host.Content_Animation,played,library:base.Asset_Id,kept:bool) {
     if cache==nil || app==nil || state==nil || state.source_plan==0 || int(state.source_plan)>len(cache.plans) {return}
     plan:=&cache.plans[state.source_plan-1]
     if !plan.valid || plan.fault.failure!=.None || plan.key.asset!=description.asset || plan.key.library==description.library {return}
-    found,error:=source_plan_content(cache,app,plan)
+    found,error:=source_plan_content(cache,app,plan,resimulating)
     if error!=.None || found==nil {return}
     return found,plan.key.asset,plan.key.library,true
 }
@@ -367,23 +375,31 @@ source_playing_set :: proc "contextless" (cache:^Source_Assets,state:^Playing) -
 // What a valid plan plays. A set marks the retargets it joined used once a frame, so the content
 // does not evict them while the set plays (host.CONTENT_RETARGET_IDLE).
 @(private)
-source_plan_content :: proc(cache:^Source_Assets,app:^host.App,plan:^Source_Plan) -> (^host.Content_Animation,Program_Error) {
+source_plan_content :: proc(cache:^Source_Assets,app:^host.App,plan:^Source_Plan,resimulating:bool) -> (^host.Content_Animation,Program_Error) {
     if plan.fault.failure!=.None {return nil,.Retarget}
-    if plan.set==0 {return source_single(app,plan.primary,plan.key.skeleton if plan.retarget else {})}
+    if plan.set==0 {return source_single(app,plan.primary,plan.key.skeleton if plan.retarget else {},resimulating)}
     set:=&cache.sets[plan.set-1]
-    if set.retargets!=0 && app.content!=nil && set.used!=app.content.frame {
+    if !resimulating && set.retargets!=0 && app.content!=nil && set.used!=app.content.frame {
         set.used=app.content.frame
         for id,i in set.ids {if set.retargets&(1<<u64(i))!=0 {_,_,_=host.content_animation_retarget(app,id,set.skeleton)}}
     }
     return &set.content,.None
 }
 
+@(private)
+source_retarget :: proc(app:^host.App,id,skeleton:base.Asset_Id,resimulating:bool) ->
+    (^host.Content_Animation,bool,host.Content_Retarget_Fault) {
+    if !resimulating {return host.content_animation_retarget(app,id,skeleton)}
+    content:=host.content_animation_retargeted(app,id,skeleton)
+    return content,content==nil,{}
+}
+
 // The library of one .anim, retargeted onto skeleton when that is not {}; Pending while its
 // first load compresses or its retarget is made.
 @(private)
-source_single :: proc(app:^host.App,id:base.Asset_Id,skeleton:=base.Asset_Id{}) -> (^host.Content_Animation,Program_Error) {
+source_single :: proc(app:^host.App,id:base.Asset_Id,skeleton:=base.Asset_Id{},resimulating:=false) -> (^host.Content_Animation,Program_Error) {
     if skeleton!={} {
-        content,pending,fault:=host.content_animation_retarget(app,id,skeleton)
+        content,pending,fault:=source_retarget(app,id,skeleton,resimulating)
         if fault.failure!=.None {return nil,.Retarget}
         return content,.Pending if pending else .None
     }
@@ -433,6 +449,29 @@ source_extras_key :: proc "contextless" (extras:Source_Extras) -> (key:Source_Ex
 }
 
 @(private)
+character_sources_add :: proc(set:Character_Set,library:base.Asset_Id,
+    ids:^[ANIMATION_SOURCES]base.Asset_Id,count:^int) -> bool {
+    animation:=set.info.animation
+    for &row in set.chooser {
+        if row.library!={} && !source_id_add(ids,count,row.library) {return false}
+    }
+    for clip in set.match.clips {
+        if !source_id_add(ids,count,source_effective(clip.animation,animation,library)) {return false}
+    }
+    for action in set.actions.actions {
+        if !source_id_add(ids,count,source_effective(action.animation,animation,library)) {return false}
+    }
+    for layer in set.actions.layers {
+        if (layer.clip[0]!=0 || layer.reference_clip[0]!=0) &&
+            !source_id_add(ids,count,source_effective(layer.animation,animation,library)) {return false}
+    }
+    for sample in set.space_samples {
+        if !source_id_add(ids,count,source_effective(sample.animation,animation,library)) {return false}
+    }
+    return true
+}
+
+@(private)
 source_collect :: proc(assets:^host.Assets,allocator:runtime.Allocator,description:Animation,characters:^Character_Assets,extras:Source_Extras,ids:^[ANIMATION_SOURCES]base.Asset_Id,count:^int,dependencies:^[SOURCE_DEPENDENCIES]Source_Dependency,dependency_count:^int) -> (primary:base.Asset_Id,ok:bool) {
     if !source_dependency_add(assets,dependencies,dependency_count,description.asset) {return}
     record,present:=asset.registry_find(&assets.registry,description.asset)
@@ -441,14 +480,11 @@ source_collect :: proc(assets:^host.Assets,allocator:runtime.Allocator,descripti
     switch kind {
     case CHARACTER_KIND:
         content:=character_content(characters,assets,allocator,description.asset);if content==nil {return}
-        set:=content.set;animation:=set.info.animation;library:=description.library
-        primary=source_effective({},animation,library)
+        set:=content.set;library:=description.library
+        primary=character_primary(set,library)
         if primary=={} {primary=source_extras_primary(extras)}
         if !source_id_add(ids,count,primary) {return}
-        for clip in set.match.clips {if !source_id_add(ids,count,source_effective(clip.animation,animation,library)) {return}}
-        for action in set.actions.actions {if !source_id_add(ids,count,source_effective(action.animation,animation,library)) {return}}
-        for layer in set.actions.layers {if (layer.clip[0]!=0 || layer.reference_clip[0]!=0) && !source_id_add(ids,count,source_effective(layer.animation,animation,library)) {return}}
-        for sample in set.space_samples {if !source_id_add(ids,count,source_effective(sample.animation,animation,library)) {return}}
+        if !character_sources_add(set,library,ids,count) {return}
     case asset.KIND_ANIMATION:
         if description.library!={} || !source_id_add(ids,count,primary) {return}
     case: return
@@ -477,7 +513,7 @@ source_set_find :: proc(cache:^Source_Assets,primary:base.Asset_Id,ids:[]base.As
 // it has clips of another skeleton; retarget: the one alone is. Retarget, with the fault on plan,
 // when a source cannot be retargeted.
 @(private)
-source_set_prepare :: proc(cache:^Source_Assets,app:^host.App,primary:base.Asset_Id,ids:[]base.Asset_Id,skeleton:base.Asset_Id,plan:^Source_Plan) -> (set:u32,retarget:bool,error:Program_Error) {
+source_set_prepare :: proc(cache:^Source_Assets,app:^host.App,primary:base.Asset_Id,ids:[]base.Asset_Id,skeleton:base.Asset_Id,plan:^Source_Plan,resimulating:bool) -> (set:u32,retarget:bool,error:Program_Error) {
     sources:[ANIMATION_SOURCES]host.Content_Animation
     pending:=false
     retargets:u64
@@ -491,7 +527,7 @@ source_set_prepare :: proc(cache:^Source_Assets,app:^host.App,primary:base.Asset
         if skeleton!={} && asset.animation_retarget_needed(content.skeletons[:min(content.clip_count,len(content.skeletons))],skeleton) {
             waiting:bool
             fault:host.Content_Retarget_Fault
-            content,waiting,fault=host.content_animation_retarget(app,id,skeleton)
+            content,waiting,fault=source_retarget(app,id,skeleton,resimulating)
             if fault.failure!=.None {plan.fault,plan.faulted=fault,id;return 0,false,.Retarget}
             if waiting {pending=true;continue}
             if content.retarget.skeleton!={} {retargets|=1<<u64(i)}

@@ -70,7 +70,7 @@ recreated_skeletons_get_distinct_bindings_and_replace_constraint_and_grounding_b
     characters:Character_Assets;defer character_assets_free(&characters)
     prepared:=test_modifier_profile(&w.modifiers,&characters,rig,{ik={leg}})
     testing.expect(t,rig_poses_layout(&poses,&playback))
-    constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=&characters)
+    constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=core.ref(&characters))
     testing.expect_value(t,prepared.ik_states[0].bones,[3]int{1,2,3})
     playing_free(state)
     state.entity=rig
@@ -84,7 +84,7 @@ recreated_skeletons_get_distinct_bindings_and_replace_constraint_and_grounding_b
     testing.expect(t,grounding_bind(&grounding,state,config,nil))
     testing.expect_value(t,grounding.record.bones[0],[3]int{2,3,4})
     testing.expect(t,rig_poses_layout(&poses,&playback))
-    constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=&characters)
+    constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=core.ref(&characters))
     testing.expect_value(t,prepared.ik_states[0].bones,[3]int{2,3,4})
     testing.expect_value(t,len(playing_pose(state,.Previous)),len(playing_pose(state,.Local)))
 }

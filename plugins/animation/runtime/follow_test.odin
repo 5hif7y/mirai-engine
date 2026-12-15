@@ -92,7 +92,7 @@ a_head_of_its_own_skeleton_follows_the_body_and_its_curves_pose_its_face_without
         playback.frame+=1
         for &state in playback.states {state.seen=playback.frame}
         copy(playing_pose(constraint_playing(core.ref(playback),head),.Local),sampled)
-        animation_finish(playback,{inputs={problems=problems},runtime=modifiers,transforms=transforms,parents=core.read(parents),dt=1.0/60,characters=characters,poses=poses})
+        animation_finish(playback,{inputs={problems=problems},runtime=modifiers,transforms=transforms,parents=core.read(parents),dt=1.0/60,characters=core.ref(characters),poses=poses})
     }
     check :: proc(t:^testing.T,playback:^Playback,body,head:core.Entity,body_place,holder_place:mm.Transform,jaw:mm.Quat) -> bool {
         leader,follower:=constraint_playing(core.ref(playback),body),constraint_playing(core.ref(playback),head)

@@ -48,6 +48,7 @@ authoring_test_register :: proc(f:^Authoring_Test,t:^testing.T,name:string,$T:ty
         {authoring_key_set,Authoring_Write_Result},{authoring_marker_set,Authoring_Write_Result},{authoring_motion_set,Authoring_Write_Result},
         {authoring_profile_set,Authoring_Write_Result},{authoring_retarget_bake,Authoring_Write_Result},
         {authoring_skeleton_create,Authoring_Write_Result},{authoring_bone_set,Authoring_Write_Result},{authoring_socket_set,Authoring_Write_Result},
+        {authoring_chooser_set,Authoring_Write_Result},
         {authoring_action_set,Authoring_Write_Result},{authoring_pose_bake,Authoring_Write_Result},{program_blend_set,Authoring_Write_Result},
         {authoring_profile_poses,Profile_Poses_Result},{body_detect,Body_Result},{body_set,Body_Result},{clip_edit,Clip_Edit_Result},{clip_analyze,Metrics_Result},
         {authoring_bone_add,Skeleton_Bone_Add_Result},{program_blend_sample,Blend_Sample_Result},{setup,Setup_Result},{request,Request_Result},{asset_inspect,Asset_Inspect_Result},{instance_inspect,Instance_Inspect_Result},{preview,Preview_Result},

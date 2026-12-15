@@ -13,13 +13,12 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 import anim "plugins:animation/runtime"
 
-// Parts of a definition: Default is the whole of it (the clip of an .anim, the
-// bones and sockets of a .skeleton), Track the keys of one track and Body the
-// body of a skeleton.
-Asset_Section :: enum u8 {Default,Track,Body}
+// Default is the full definition. Track and Body select .anim and .skeleton data.
+// Locomotion, Chooser, Actions and Rig are views of the same .character.
+Asset_Section :: enum u8 {Default,Track,Body,Locomotion,Chooser,Actions,Rig}
 Asset_Inspect_Params :: struct {
     asset:base.Asset_Id,
-    section:Asset_Section `mirai:"optional,label=Track: the keys of a track of an .anim; Body: the body parts of a .skeleton"`,
+    section:Asset_Section `mirai:"optional,label=Track for .anim, Body for .skeleton or Locomotion, Chooser, Actions and Rig for .character"`,
     clip:[64]u8 `mirai:"text,optional,label=.anim: the clip; empty is the first"`,
     target:[aa.NODE_PATH_CAPACITY]u8 `mirai:"text,optional,label=.anim with section Track: the bone path or curve of the track of the clip"`,
     property:lib.Property `mirai:"optional,label=.anim with section Track: its property"`,
@@ -45,7 +44,7 @@ Instance_Inspect_Params :: struct {
 }
 
 Asset_Inspect_Result :: struct {
-    asset:base.Asset_Id,
+    asset:base.Asset_Id `mirai:"optional"`,
     path:[1024]u8 `mirai:"text"`,
     clips:[]Asset_Clip_Name `mirai:"optional,label=.anim: every clip"`,
     clip:[aa.ANIMATION_NAME_CAPACITY]u8 `mirai:"text,optional,label=.anim: the clip read"`,
@@ -76,6 +75,9 @@ Asset_Inspect_Result :: struct {
     match_spans:[]anim.Match_Span `mirai:"optional,label=.character: the rules over the rows of its locomotion clips inside the spans of each name"`,
     match_libraries:[]anim.Match_Library `mirai:"optional,label=.character: the .anim Animation.library swaps in, built ahead, and whether each mirrors"`,
     databases:[]Asset_Match_Database `mirai:"optional,label=.character: the database built for each skeleton a rig played it on"`,
+    chooser_total,span_suppressions_total:u32 `mirai:"optional"`,
+    chooser:[]Authoring_Page(Asset_Chooser_Row) `mirai:"optional"`,
+    span_suppressions:[]Authoring_Page(Action_Span_Suppression_Params) `mirai:"optional"`,
     layers_total,actions_total,sections_total:u32 `mirai:"optional,label=.character"`,
     layers:[]Authoring_Page(anim.Stack_Layer) `mirai:"optional,label=.character: its stack over the base, in order"`,
     actions:[]Authoring_Page(anim.Action_Definition) `mirai:"optional"`,
@@ -297,6 +299,13 @@ asset_inspect :: proc(s:^editor.Session,call:^api.Call) {
     record,found:=aa.registry_find(&s.app.assets.registry,p.asset)
     if !found {authoring_failure(call,"asset","Missing_Asset","an animation asset of the registry",fmt.tprintf("%v",p.asset),"The asset does not exist");return}
     r:=api.call_result(call,Asset_Inspect_Result)
+    if p.section>=.Locomotion && record.kind!=anim.CHARACTER_KIND ||
+        p.section==.Track && record.kind!=aa.KIND_ANIMATION ||
+        p.section==.Body && record.kind!=aa.KIND_SKELETON {
+        authoring_failure(call,"section","Invalid_Section","a section of this asset kind",
+            fmt.tprint(p.section),"Use Track for .anim, Body for .skeleton or a character view for .character")
+        return
+    }
     r.asset=p.asset
     page:=p^
     if record.kind!=aa.KIND_ANIMATION || p.section!=.Track {page.limit=min(p.limit,256)}

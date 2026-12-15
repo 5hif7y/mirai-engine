@@ -60,13 +60,14 @@ Morph_Error :: enum u8 {
 Morph_Playing :: struct {
     entity,source:core.Entity,
     mesh:base.Asset_Id,
-    rig:u32,     // row of Skin_Runtime.rigs
+    rig:u32 `mirai:"transient"`, // row of Skin_Runtime.rigs
     revision:u64,  // of that rig when it was bound
-    stamp:u64,     // of the row of Morph_Weights it was bound to; 0: none
+    stamp:u64 `mirai:"transient"`, // stamp of the bound Morph_Weights row or zero
     path:u64,      // base.name_hash of the path of its curves
-    named,named_stamp:u64, // base.name_hash of Morph_Weights.path, and the stamp of the row it was hashed from plus 1
+    named:u64, // base.name_hash of Morph_Weights.path
+    named_stamp:u64 `mirai:"transient"`, // stamp of the row it was hashed from plus one
     by_name:bool,  // without a path: each target takes the curve of its name
-    seen:u64,
+    seen:u64 `mirai:"transient"`, // last mesh discovery pass
     changed:u64,   // Morph_Playback.frame of the last tick it was bound in or its weights moved
     settled:bool,  // composed without curves to read and unmoved: it holds until it binds again
     error:Morph_Error,
@@ -219,7 +220,7 @@ morph_source :: proc(entity:core.Entity,config:Morph_Weights,animations:^core.Ta
 // Binds the targets of a rig to the entries of Morph_Weights and to the
 // names of their curves; weights start at the mesh's when its rig changed.
 @(private)
-morph_bind :: proc(state:^Morph_Playing,rig:^Skin_Rig,config:Morph_Weights,path_hash:u64,stamp:u64) -> bool {
+morph_bind :: proc(state:^Morph_Playing,rig:Skin_Rig,config:Morph_Weights,path_hash:u64,stamp:u64) -> bool {
     config:=config
     count:=len(rig.morphs)
     fresh:=len(state.current)!=count || state.mesh!=rig.id || state.revision!=rig.revision
@@ -258,7 +259,7 @@ animation_morph :: proc(
 ) {
     if app.assets==nil {return}
     context.allocator=app.allocator
-    cache.allocator=app.allocator
+    if !time.resimulating {cache.allocator=app.allocator}
     state.frame+=1
     inputs:=[3]u64{core.layout(meshes),core.version(meshes),assets_stamp(app.assets)}
     if state.inputs!=inputs {
@@ -267,7 +268,12 @@ animation_morph :: proc(
             entity:=core.entity_at(meshes,row)
             mesh:=core.at(meshes,row).mesh
             if mesh=={} {continue}
-            index:=skin_rig_load(cache,app.assets,app.allocator,mesh,problems,entity)
+            index:u32
+            if !time.resimulating {
+                index=skin_rig_load(cache,app.assets,app.allocator,mesh,problems,entity)
+            } else {
+                index=skin_rig_find(core.ref(cache),mesh)
+            }
             if index==max(u32) {found=false;continue}
             if len(cache.rigs[index].morphs)==0 {continue}
             playing:=morph_playing(state,entity)
@@ -283,7 +289,11 @@ animation_morph :: proc(
         kept:=0
         for &playing,i in state.states {
             index:=core.entity_index(playing.entity)
-            if playing.seen!=state.frame && found {state.rows[index]=0;morph_playing_free(&playing);continue}
+            if playing.seen!=state.frame && (found || !core.has(meshes,playing.entity)) {
+                state.rows[index]=0
+                morph_playing_free(&playing)
+                continue
+            }
             if kept!=i {state.states[kept]=playing}
             state.rows[index]=i32(kept+1)
             kept+=1
@@ -293,7 +303,7 @@ animation_morph :: proc(
     }
     for &playing in state.states {
         if int(playing.rig)>=len(cache.rigs) {continue}
-        rig:=&cache.rigs[playing.rig]
+        rig:=cache.rigs[playing.rig]
         config:Morph_Weights
         stamp:u64
         if row:=core.row_of(configs,playing.entity);row>=0 {config=core.at(configs,row);stamp=core.stamp(configs,row)+1}
@@ -344,7 +354,7 @@ morph_curve_row :: proc(playing:^Morph_Playing,t:int,curves:[]Curve_Output,conte
 
 // leader: the rig source follows, whose curves weigh a target its own do not play.
 @(private)
-morph_compose :: proc(playing:^Morph_Playing,rig:^Skin_Rig,config:Morph_Weights,source:^Playing,content:^host.Content_Animation=nil,leader:^Playing=nil,followed:^host.Content_Animation=nil) -> bool {
+morph_compose :: proc(playing:^Morph_Playing,rig:Skin_Rig,config:Morph_Weights,source:^Playing,content:^host.Content_Animation=nil,leader:^Playing=nil,followed:^host.Content_Animation=nil) -> bool {
     players:=[2]^Playing{source,leader}
     contents:=[2]^host.Content_Animation{content,followed}
     for player,side in players {

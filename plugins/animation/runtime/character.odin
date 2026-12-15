@@ -22,7 +22,8 @@ Character_Info :: struct {animation:base.Asset_Id} // the .anim of its clips; em
 // space_samples, in the order of the spaces.
 Character_Set :: struct {
     info:Character_Info,
-    match:Match_Profile, // without clips it has no locomotion: its base is Animation.clip
+    match:Match_Profile,
+    chooser:[]Chooser_Row,
     actions:Action_Profile,
     spaces:[]Blend_Info,
     space_samples:[]Blend_Sample,
@@ -37,6 +38,17 @@ character_set_make :: proc(animation:base.Asset_Id) -> Character_Set {
 
 character_check :: proc(set:Character_Set) -> bool {
     clipless:=len(set.match.clips)+len(set.actions.actions)+len(set.actions.layers)+len(set.spaces)==0
+    if !chooser_check(set.chooser) {return false}
+    if len(set.chooser)>0 {
+        for &row in set.chooser {
+            if row.library=={} && set.info.animation=={} ||
+                row.target==.Database && len(set.match.clips)==0 {return false}
+        }
+        ids:[ANIMATION_SOURCES]base.Asset_Id
+        count:=0
+        if !source_id_add(&ids,&count,character_primary(set,{})) ||
+            !character_sources_add(set,{},&ids,&count) {return false}
+    }
     if set.info.animation=={} && !clipless || !match_check(set.match) || !action_profile_check(set.actions) || !motion_profile_check(set.motion) || !pose_profile_check(set.pose) || !marker_cues_check(set.cues) {return false}
     if len(set.spaces)>STACK_LAYERS || len(set.space_samples)>lib.BLEND_MAX_SAMPLES*len(set.spaces) {return false}
     for &space,i in set.spaces {
@@ -81,6 +93,10 @@ character_tables :: proc(doc:^asset.Document,types:^asset.Types,set:Character_Se
     asset.document_put(doc,types,"samples",set.match.samples) or_return
     asset.document_put(doc,types,"spans",set.match.spans) or_return
     asset.document_put(doc,types,"libraries",set.match.libraries) or_return
+    if len(set.chooser)>0 {asset.document_put(doc,types,"chooser",set.chooser) or_return}
+    if len(set.actions.span_suppressions)>0 {
+        asset.document_put(doc,types,"span_suppressions",set.actions.span_suppressions) or_return
+    }
     asset.document_put(doc,types,"layers",set.actions.layers) or_return
     asset.document_put(doc,types,"actions",set.actions.actions) or_return
     asset.document_put(doc,types,"sections",set.actions.sections) or_return
@@ -201,6 +217,13 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
     set.match.samples=asset.asset_rows(file,types,"samples","",Match_Sample) or_return
     set.match.spans=asset.asset_rows(file,types,"spans","",Match_Span) or_return
     set.match.libraries=asset.asset_rows(file,types,"libraries","",Match_Library) or_return
+    if _,found:=asset.asset_table(file,"chooser");found {
+        set.chooser=asset.asset_rows(file,types,"chooser","",Chooser_Row) or_return
+    }
+    if _,found:=asset.asset_table(file,"span_suppressions");found {
+        set.actions.span_suppressions=asset.asset_rows(file,types,"span_suppressions","",
+            Action_Span_Suppression) or_return
+    }
     set.actions.layers=asset.asset_rows(file,types,"layers","",Stack_Layer) or_return
     set.actions.actions=asset.asset_rows(file,types,"actions","",Action_Definition) or_return
     set.actions.sections=asset.asset_rows(file,types,"sections","",Action_Section) or_return
@@ -234,7 +257,7 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
 Space_Ready :: struct {space:lib.Blend_Space,first:int,names:[]u64,axis_names:[2]u64}
 // A database built for a library and a skeleton, with its turned clips.
 @(private)
-Match_Built :: struct {key:[7]u64,database:lib.Match_Database,error:lib.Match_Build_Error,fault:Match_Fault,span:Match_Span_Fault,turned:Match_Turned}
+Match_Built :: struct {key:[8]u64,database:lib.Match_Database,error:lib.Match_Build_Error,fault:Match_Fault,span:Match_Span_Fault,turned:Match_Turned}
 MATCH_TURNED :: 8
 // The names of the turned clips of a database (lib.Match_Range), once each: count of them in names,
 // and more when others did not fit.
@@ -250,10 +273,10 @@ Character_Content :: struct {
     cues:[]Cue_Ready,
     databases:[dynamic]Match_Built,
 }
-@(storage,host)
+@(storage,host,shared,replay_driver="cache")
 Character_Assets :: struct {allocator:mem.Allocator,contents:[dynamic]Character_Content}
 character_assets_free :: proc(cache:^Character_Assets) {
-    if cache.allocator.procedure!=nil {context.allocator=cache.allocator}
+    context.allocator=cache.allocator if cache.allocator.procedure!=nil else context.allocator
     for &content in cache.contents {character_content_release(&content)}
     delete(cache.contents);cache^={}
 }
@@ -272,7 +295,8 @@ character_content_release :: proc(content:^Character_Content) {
 // says why). hint: where it was found the last time, kept by the caller.
 character_content :: proc(cache:^Character_Assets,assets:^host.Assets,allocator:runtime.Allocator,id:base.Asset_Id,hint:^i32=nil) -> ^Character_Content {
     if cache==nil || assets==nil || id=={} {return nil}
-    context.allocator=allocator;cache.allocator=allocator
+    if cache.allocator.procedure==nil {cache.allocator=allocator}
+    context.allocator=cache.allocator
     row:=int(hint^)-1 if hint!=nil else -1
     if row<0 || row>=len(cache.contents) || cache.contents[row].id!=id {row=-1;for &content,i in cache.contents {if content.id==id {row=i;break}}}
     if row<0 {row=len(cache.contents);if !program_array_reserve(&cache.contents,row+1) || append(&cache.contents,Character_Content{id=id})!=1 {return nil}}
@@ -286,7 +310,7 @@ character_content :: proc(cache:^Character_Assets,assets:^host.Assets,allocator:
     // Without memory for the new version the old one stays, and the next call reads it again.
     next:=Character_Content{id=id}
     error:=asset.Error.Not_Found
-    if found {error=character_read(&next,assets,allocator,id)}
+    if found {error=character_read(&next,assets,cache.allocator,id)}
     if error!=.None {character_content_release(&next)}
     if error==.Out_Of_Memory || error==.Not_Here {content.error,content.checked=error,0;return nil}
     revision:=content.revision

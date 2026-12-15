@@ -192,7 +192,7 @@ modifier_weight :: proc(control:^Modifier_Control_State,now:f64) -> (weight:f32,
     return control.base_weight*alpha,control.base_enabled && (control.enabled || alpha>0)
 }
 
-modifier_take :: proc(runtime:^Modifier_Runtime,characters:^Character_Assets,requests:^Animation_Requests,problems:^core.Problems,dt:f32) {
+modifier_take :: proc(runtime:^Modifier_Runtime,characters:core.Ref(Character_Assets),requests:^Animation_Requests,problems:^core.Problems,dt:f32) {
     if runtime==nil || requests==nil {return}
     defer if finite(dt) && dt>0 {runtime.time+=f64(dt)}
     for request in core.take(&requests.modifiers) {
@@ -203,7 +203,7 @@ modifier_take :: proc(runtime:^Modifier_Runtime,characters:^Character_Assets,req
         effector:=0
         if slot<0 {error=.Missing_Operation}
         else if request.goal {
-            pose:=modifier_pose(rig,characters)
+            pose:=modifier_pose(rig,characters.ptr)
             effector=modifier_effector_slot(pose^,request.kind,slot,request.effector) if pose!=nil else -1
             if effector<0 {error=.Missing_Effector}
         }
@@ -223,7 +223,7 @@ modifier_take :: proc(runtime:^Modifier_Runtime,characters:^Character_Assets,req
                 if entry^==request {continue}
             }
             if request.kind==.Look && request.fade>0 && request.enabled && start>0 && control.base_enabled {
-                pose:=modifier_pose(rig,characters)
+                pose:=modifier_pose(rig,characters.ptr)
                 if pose!=nil {
                     previous:=modifier_target(rig,.Look,slot,&pose.look[slot].target)
                     if previous!=request.target {rig.look_states[slot].from=previous;turning=true}

@@ -255,6 +255,7 @@ GROUNDING_DEPTH :: 16
 grounding_reset :: proc "contextless" (record:^Grounding_Record) {
     record.blocked=0;record.initialized=false;record.legs={};record.placements={};record.alignment={}
     record.previous={};record.targets={};record.rotations={}
+    record.body_offset,record.body_turn={},mm.QUAT_IDENTITY
 }
 
 grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Foot_Grounding,inputs:Grounding_Inputs,dt:f32) -> bool {
@@ -262,7 +263,7 @@ grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Fo
     problems:=inputs.problems
     record:=&binding.record
     config:=definition^
-    if !config.enabled {grounding_reset(record);return true}
+    if !config.enabled || config.weight<=0 {grounding_reset(record);return true}
     ground:=inputs.ground
     if ground.probe==nil {record.blocked=0;return true}
     if !grounding_bind(binding,state,config,problems) {return false}
@@ -395,8 +396,9 @@ grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Fo
             }
         }
     }
+    // pelvis_offset already weighs its input contacts. Apply the global fade once, after clamping.
+    resting:=record.targets
     for &target in record.targets[:count] {target.weight*=config.weight}
-    if config.weight<=0 {record.root_position=root.position;record.initialized=true;return true}
     skeleton:=playing_skeleton(state)
     body_weights:[GROUNDING_LEGS]f32
     if config.adjust_body && record.body>0 {
@@ -405,11 +407,10 @@ grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Fo
         ok:=true
         if config.mode==.Animated {
             offset:mm.Vec3
-            resting:=record.targets
             for &foot,i in resting[:count] {
                 foot.weight*=record.placements[i].weight
                 if !record.placements[i].anchor.active {foot.weight=0}
-                body_weights[i]=foot.weight
+                body_weights[i]=foot.weight*config.weight
             }
             offset,ok=lib.pelvis_offset(animated[:count],resting[:count],up,config.max_drop,config.max_rise)
             target.position+=offset
@@ -424,6 +425,10 @@ grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Fo
         if !ok {return grounding_unsolved(problems,state.entity,"the place of the body")}
         offset:=target.position-playing_pose(state,.World)[body].position
         turn:=target.rotation*conj(playing_pose(state,.World)[body].rotation)
+        if config.mode==.Animated {
+            offset*=config.weight
+            turn=mm.quat_slerp(1,turn,config.weight)
+        }
         alpha:=dt/(config.blend_time+dt) if config.blend_time>0 && dt>0 else f32(1)
         if !record.initialized || linalg.dot(record.body_turn,record.body_turn)<0.5 {record.body_offset=offset;record.body_turn=turn}
         record.body_offset+=(offset-record.body_offset)*alpha

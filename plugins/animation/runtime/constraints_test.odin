@@ -33,10 +33,10 @@ rotation_limits_blend_from_the_input_pose_and_leave_zero_weight_unchanged :: pro
     prepared:=test_modifier_profile(&w.modifiers,&characters,rig,{limits={limit}})
     playback:Playback
     problems:core.Problems
-    constraints_apply(&state,&playback,{problems=&problems},&w.modifiers,&w.transforms,core.read(&w.parents),0,characters=&characters)
+    constraints_apply(&state,&playback,{problems=&problems},&w.modifiers,&w.transforms,core.read(&w.parents),0,characters=core.ref(&characters))
     testing.expect(t,abs(mm.quat_angle(playing_pose(&state,.Local)[1].rotation,mm.QUAT_IDENTITY)-.6)<.001)
     playing_pose(&state,.Local)[1]=pose[1];modifier_states(prepared,.Limit)[0].base_weight=0
-    constraints_apply(&state,&playback,{problems=&problems},&w.modifiers,&w.transforms,core.read(&w.parents),0,characters=&characters)
+    constraints_apply(&state,&playback,{problems=&problems},&w.modifiers,&w.transforms,core.read(&w.parents),0,characters=core.ref(&characters))
     testing.expect_value(t,playing_pose(&state,.Local)[1],pose[1])
     testing.expect_value(t,problems.count,0)
 }
@@ -125,7 +125,7 @@ bone_constraints_solve_world_targets_under_rotated_uneven_parents_and_respect_so
     playback:Playback;defer playback_free(&playback)
     problems:core.Problems
     inputs:=Constraint_Inputs{problems=&problems}
-    parent_world,_:=constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+    parent_world,_:=constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=core.ref(&characters))
     attachments_place(&state,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),parent_world,0.1)
     testing.expect_value(t,problems.count,0)
     testing.expect(t,linalg.length(playing_pose(&state,.World)[2].position-target)<0.001)
@@ -134,7 +134,7 @@ bone_constraints_solve_world_targets_under_rotated_uneven_parents_and_respect_so
     testing.expect(t,linalg.length(attached.position-expected.position)<0.001)
     testing.expect(t,core.owner_set(&w.transforms,socket,1))
     values[0].target.position+=mm.Vec3{0.2,0,0}
-    parent_world,_=constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+    parent_world,_=constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=core.ref(&characters))
     attachments_place(&state,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),parent_world,0.1)
     locked,_:=core.get(&w.transforms,socket)
     testing.expect_value(t,locked,attached)
@@ -142,7 +142,7 @@ bone_constraints_solve_world_targets_under_rotated_uneven_parents_and_respect_so
     testing.expect(t,core.owner_set(&w.transforms,socket,0))
     stable_context:=context
     context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
-    parent_world,_=constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+    parent_world,_=constraints_apply(&state,&playback,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),0.1,characters=core.ref(&characters))
     attachments_place(&state,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),parent_world,0.1)
     context=stable_context
     testing.expect_value(t,problems.count,1)
@@ -200,7 +200,7 @@ ik_poles_are_points_of_the_rig_whatever_its_place_parent_and_scale :: proc(t:^te
             test_modifier_profile(&modifiers,&characters,rig,profile)
             playback:Playback;defer playback_free(&playback)
             problems:core.Problems
-            constraints_apply(&state,&playback,{problems=&problems},&modifiers,&w.transforms,core.read(&w.parents),.1,characters=&characters)
+            constraints_apply(&state,&playback,{problems=&problems},&modifiers,&w.transforms,core.read(&w.parents),.1,characters=core.ref(&characters))
             back:=mm.quat_rotate(frame.rotation,{0,0,1})
             elbow:=playing_pose(&state,.World)[2].position-playing_pose(&state,.World)[1].position
             hand:=linalg.length(playing_pose(&state,.World)[3].position-target.position)
@@ -218,6 +218,6 @@ ik_poles_are_points_of_the_rig_whatever_its_place_parent_and_scale :: proc(t:^te
     playback:Playback;defer playback_free(&playback)
     problems:core.Problems
     before:=playing_pose(&state,.Local)[1]
-    constraints_apply(&state,&playback,{problems=&problems},&modifiers,&w.transforms,core.read(&w.parents),.1,characters=&characters)
+    constraints_apply(&state,&playback,{problems=&problems},&modifiers,&w.transforms,core.read(&w.parents),.1,characters=core.ref(&characters))
     testing.expect(t,problems.count==1 && playing_pose(&state,.Local)[1]==before,"a rig with no Transform places no pole and says so")
 }

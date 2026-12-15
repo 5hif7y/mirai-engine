@@ -110,7 +110,10 @@ Animation_Requests :: struct {
     preview:bool, // requests in the editing world belong to that world
     timeline:core.Queue(Animation_Command), // timeline.odin
     match_goals:core.Queue(Match_Goal),
+    chooser_tags:core.Queue(Chooser_Tags_Request),
     plays:core.Queue(Play_Request),
+    play_serial:u64,
+    playing:[dynamic]Action_Identity, // active handles for play_at between samples
     values:core.Queue(Value_Request),
     modifiers:core.Queue(Modifier_Request),
     warps:core.Queue(Motion_Target_Request),
@@ -133,6 +136,7 @@ Animation_Event_Kind :: enum u8 {Marker,Started,Ended,Interrupted,Section,Span_B
 Animation_Event :: struct {
     entity:core.Entity,
     kind:Animation_Event_Kind,
+    serial:u64,
     action:u64, // base.name_hash of the name of the action; 0 for an unnamed clip
     name:u64,   // of the marker or of the span; otherwise of the section the action is in (0: none)
     clip:u64,   // name hash in the original clip library
@@ -253,6 +257,7 @@ Playing :: struct {
     selection:Clip_Selection,
     fading_asset:base.Asset_Id,
     clip_event:Animation_Event,
+    clip_serial:u64,
     restore_time:Maybe(f32),
     was_playing:bool,
     previewed:bool,            // played in the editor in the last tick
@@ -412,6 +417,7 @@ animation_tick :: proc(
     zone:=host.profile_part(app,"animation.clocks")
     defer {base.profile_end(zone)}
     if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,time,problems,sources,saved_actions) {return}
+    chooser_tags_take(requests,animations,playback,problems)
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)
         if state==nil && (core.has(animations,value.entity) || rig_find(playback,value.entity)>=0) {state=state_get(playback,value.entity)}
@@ -463,15 +469,15 @@ animation_tick :: proc(
         if time.playing && state.seen==0 && !state.started && progress!=nil {
             if value,ok:=core.get(progress,e);ok {kept=value}
         }
-        edit:=clip_control(state,&animation,entity_requests(commands,e),time.playing,app,sources,characters,actions,problems,kept)
+        edit:=clip_control(state,&animation,entity_requests(commands,e),time.playing,app,sources,characters,actions,problems,kept,time.resimulating)
         extras:=playing_extras(state)
-        content,source_error:=animation_content(sources,app,state,animation,characters,extras)
+        content,source_error:=animation_content(sources,app,state,animation,characters,extras,time.resimulating)
         source_pending:=source_error==.Pending
         // Until its sources load it plays on what it played (a weapon's set swapped into library
         // takes over once loaded), or, having played nothing, as an Animation without asset: a rig
         // holds its rest pose.
         if source_error==.Pending {
-            previous,played,library,kept:=source_previous(sources,app,state,animation)
+            previous,played,library,kept:=source_previous(sources,app,state,animation,time.resimulating)
             if kept {content,animation.asset,animation.library,source_error=previous,played,library,.None} else {animation.asset,animation.library,source_error={},{},.None}
         }
         // A rig whose clips cannot be retargeted onto it holds its rest pose, never plays them as
@@ -510,7 +516,10 @@ animation_tick :: proc(
         }
         program,programmed,program_valid:=program_resolve(state,animation,app,characters,dt,events,playback,content,problems,rig_goals,facing)
         if !program_valid {program_problem(problems,e,app.assets,animation,state.program.error);continue}
-        if programmed {match_prebuild(state,animation,app,characters,sources,extras)}
+        if programmed && !time.resimulating {
+            match_prebuild(state,animation,app,characters,sources,extras,content)
+        }
+        if programmed {state.clip_serial=0}
         if programmed && state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
@@ -674,12 +683,26 @@ animation_tick :: proc(
     clear(&playback.work.rows);clear(&playback.work.contents);clear(&playback.work.lods)
     for &state in playback.states {
         if state.seen==playback.frame {continue}
+        state.clip_serial=0
         if state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
         clips_interrupt(playback,events,&state,problems,false)
     }
     actions_finish(actions,playback,tick_dt)
+    #reverse for &identity,i in requests.playing {
+        active:=action_state(actions,identity.entity)
+        if active==nil || !active.slots[identity.slot].active || active.slots[identity.slot].finishing {
+            unordered_remove(&requests.playing,i)
+        }
+    }
+    for &state in playback.states {
+        if state.clip_serial==0 {continue}
+        identity:=Action_Identity{state.entity,state.selection.clip,state.clip_serial,0}
+        if append(&requests.playing,identity)!=1 {
+            memory_problem(problems,state.entity,"its active clip serial")
+        }
+    }
 }
 
 // The place in Playback.work_contents of what a row plays, kept there the first time a row of the
@@ -884,6 +907,7 @@ advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animatio
         if state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
+        state.clip_serial=0
         state.fader,state.clip={},-1
         state.time,state.duration,state.ended=0,0,false
         return
@@ -918,16 +942,17 @@ advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animatio
     state.prev_fader=state.fader
     if animation.playing {
         if state.clip_event.clip==0 && !current.done {
-            state.clip_event={entity=state.entity,
+            state.clip_event={entity=state.entity,serial=state.clip_serial,
                 clip=chosen.clip if chosen.clip!=0 else lib.clip_data(library,current.clip).name,
                 animation=chosen.asset if chosen.asset!={} else content.id,weight=animation.weight}
             clip_lifecycle(playback,events,&state.clip_event,.Started,current.time,problems)
         }
         batch:[EVENT_BATCH]lib.Event
         written,dropped:=lib.fader_advance(library,&state.fader,dt,batch[:])
-        fader_emit(playback,events,state.entity,content,batch[:written],dropped,state.fader,mm.saturate(animation.weight),0,animation,problems)
+        fader_emit(playback,events,state.entity,content,batch[:written],dropped,state.fader,mm.saturate(animation.weight),0,animation,problems,state.clip_serial)
         state.ended=!animation.loop && current.done
         state.clip_event.time=current.time
+        if state.ended {state.clip_serial=0}
         if state.ended && state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Ended,current.time,problems)
         }
@@ -1373,7 +1398,7 @@ pose_write :: proc(playback:^Playback,state:^Playing,transforms:^core.Table(core
 }
 
 // action: base.name_hash of the name of the action that plays the clip; 0: none.
-emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,problems:^core.Problems,weight:f32=1,source:u32=0,group:u16=0,animation:Animation=ANIMATION_DEFAULT,action:u64=0) {
+emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,problems:^core.Problems,weight:f32=1,source:u32=0,group:u16=0,animation:Animation=ANIMATION_DEFAULT,action:u64=0,serial:u64=0) {
     if weight<=0 || animation.event_policy==.Weighted && weight<animation.event_threshold {return}
     for event in batch {
         if int(event.id)>=len(content.markers) {
@@ -1381,7 +1406,7 @@ emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Enti
             core.report(problems,entity,"animation.marker_name","a marker of a clip of animation %s has no name in the asset, which is damaged; import it again",base.asset_id_format(content.id,name[:]))
             continue
         }
-        if !event_push(playback,events,Animation_Event{entity=entity,kind=.Marker,action=action,name=content.markers[event.id].name,clip=lib.clip_data(&content.lib,event.clip).name,time=event.time,fraction=event.fraction,weight=weight,source=source,group=group,animation=content.id}) {
+        if !event_push(playback,events,Animation_Event{entity=entity,kind=.Marker,action=action,serial=serial,name=content.markers[event.id].name,clip=lib.clip_data(&content.lib,event.clip).name,time=event.time,fraction=event.fraction,weight=weight,source=source,group=group,animation=content.id}) {
             markers_lost(problems,entity,1,"memory ran out, or the events of the world in this tick passed the room of Animation_Events; free memory, or space the markers of the clips")
         }
     }
@@ -1515,7 +1540,7 @@ playing_start :: proc(state:^Playing) {
 // played while the world did not play is its preview (a scrubbed timeline, the actions it drove):
 // on the first tick that plays, as in the copy Play starts from, the clips start again from their
 // components, no action plays and what the editor asked is dropped, so none of it reaches the game.
-@(step="input fixed",loops="game editor",stage="begin",stale="Character_Assets")
+@(step="input fixed",loops="game editor",stage="begin")
 animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation_Settings,
     problems:^core.Problems,playback:^Playback,actions:^Action_Runtime,time:core.Time,
     events:^Animation_Events,modifiers:^Modifier_Runtime,characters:core.Ref(Character_Assets),
@@ -1529,16 +1554,16 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
         }
         for &state in playback.states {playing_start(&state)}
         clear(&playback.searches)
-        for &state in actions.states {
-            state.slots={}
-            for &windows in state.windows {clear(&windows)}
-        }
+        clear(&actions.windows)
+        for &state in actions.states {state.slots={}}
         // Only the events aged at the end of the editor frame belong to the preview.
         core.log_drop(&events.log,events.kept)
         events.kept=0
-        for &instance in motion.instances {motion_restart(&instance,instance.entity)}
+        clear(&motion.targets)
+        for &instance in motion.instances {instance={entity=instance.entity,window=-1}}
         modifiers_start(modifiers,characters.ptr,problems)
     }
+    requests.play_serial=max(requests.play_serial,actions.serial)
     playback.previewed,requests.preview=!time.playing,!time.playing
     code,capacity,setting:="animation.requests",int(settings.requests),"Animation_Settings.requests"
     if !program_array_reserve(&playback.work.request_order,max(capacity,int(settings.match_goals))) {
@@ -1546,6 +1571,8 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
     }
     core.queue_serve(&requests.timeline,capacity,problems,code,"timeline commands",setting,"it names an entity, a command, a finite time and a finite speed")
     core.queue_serve(&requests.match_goals,int(settings.match_goals),problems,code,"motion matching goals","Animation_Settings.match_goals","it names a rig and a mode up to 31, with finite values and rates of 0 or more")
+    core.queue_serve(&requests.chooser_tags,capacity,problems,code,"chooser tags",setting,
+        "the request names a rig")
     core.queue_serve(&requests.plays,capacity,problems,code,"plays and stops of actions",setting,"it names an entity, an action of under 64 bytes and a section of under 64 bytes or none")
     core.queue_serve(&requests.values,capacity,problems,code,"animation parameters",setting,"it names an entity and a parameter of under 64 bytes, with a finite value")
     core.queue_serve(&requests.modifiers,capacity,problems,code,"pose modifiers",setting,"it names a rig and an operation, with a valid spatial target, weight and fade")
@@ -1782,7 +1809,7 @@ Finish_Inputs :: struct {
     dt:f32,
     ground:Grounding_Inputs,
     motion:^Motion_Runtime,
-    characters:^Character_Assets,
+    characters:core.Ref(Character_Assets),
     paces:^core.Table(core.Own_Pace,.Read),
     clock:core.Clock,
     places:^core.Places,
@@ -1807,11 +1834,8 @@ animation_constrain :: proc(playback:^Playback,f:Finish_Inputs) -> bool {
         core.report(f.inputs.problems,core.NONE,"animation.rig_poses","the rigs of this world are not posed: it is not a world of the application, which keeps their Rig_Poses; animate a world the host made (host.app_world_create)")
         return false
     }
-    if !rig_poses_layout(f.poses,playback) {memory_problem(f.inputs.problems,core.NONE,"the world poses of the rigs, so none is posed in this tick");return false}
-    if f.poses.restore!=playback.restore {
-        rig_poses_derive(playback,f)
-        f.poses.restore=playback.restore
-    }
+    if !rig_poses_sync(f.poses,playback,core.read(f.transforms),f.parents,f.inputs.worlds,
+        f.inputs.problems) {return false}
     for &state in playback.states {
         if state.seen!=playback.frame || !finishes_first(playback,&state) {continue}
         finish_constrain(&state,playback,f)
@@ -1819,31 +1843,56 @@ animation_constrain :: proc(playback:^Playback,f:Finish_Inputs) -> bool {
     return true
 }
 
+// Intent readers need the restored sockets before this tick samples any new pose.
+@(step="fixed",loops="game editor",stage="begin",after="animation_requests_serve")
+animation_poses_sync :: proc(transforms:^core.Table(core.Transform,.Read),
+    parents:^core.Table(core.Parent,.Read),playback:^Playback,poses:^Rig_Poses,
+    problems:^core.Problems) {
+    if poses!=nil && poses.restore!=playback.restore {
+        rig_poses_sync(poses,playback,transforms,parents,nil,problems)
+    }
+}
+
 // The world pose and the sockets of every rig from the Local pose its state holds: what its last
 // tick finished, with its entity where it is now. After a copy, a swap or a rollback, playback
 // simulates other states than those the Rig_Poses of its world were finished from (restore), and
 // a rig its level of detail leaves out of the ticks that follow is finished by none of them.
 @(private)
-rig_poses_derive :: proc(playback:^Playback,f:Finish_Inputs) {
+rig_poses_sync :: proc(poses:^Rig_Poses,playback:^Playback,
+    transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
+    worlds:^core.Table(core.World_Transform,.Read),problems:^core.Problems) -> bool {
+    if !rig_poses_layout(poses,playback) {
+        memory_problem(problems,core.NONE,"the world poses of the rigs")
+        return false
+    }
+    if poses.restore==playback.restore {return true}
+    poses.restore=playback.restore
     for &state in playback.states {
-        at:=rig_pose_find(f.poses,state.entity)
+        at:=rig_pose_find(poses,state.entity)
         if at<0 || len(state.world)!=state.pose_count {continue}
-        pose:=&f.poses.rigs[at]
+        pose:=&poses.rigs[at]
         pose.tick=0
         if !state.pose_ready {continue}
         local:=playing_pose(&state,.Local)
-        if state.skeleton!={} {if root,ok:=core.get(f.transforms,state.entity);ok {local[0]=core.to_math(root)}}
         parent_world:=mm.TRANSFORM_IDENTITY
-        if f.parents!=nil {
-            if parent,ok:=core.get(f.parents,state.entity);ok && parent.entity!=core.NONE {
-                parent_world,ok=constraint_world(f.transforms,f.parents,f.inputs.worlds,parent.entity)
+        if parents!=nil {
+            if parent,ok:=core.get(parents,state.entity);ok && parent.entity!=core.NONE {
+                parent_world,ok=constraint_world(transforms,parents,worlds,parent.entity)
                 if !ok {continue}
             }
         }
-        if !lib.pose_world(playing_skeleton(&state).parents,local,state.world,parent_world) {continue}
+        origin,placed:=parent_world,false
+        if state.skeleton!={} && transforms!=nil {
+            if root,ok:=core.get(transforms,state.entity);ok {
+                origin,placed=mm.transform_compose(parent_world,core.to_math(root)),true
+            }
+        }
+        if !lib.pose_world(playing_skeleton(&state).parents,local,state.world,origin,
+            placed_root=placed) {continue}
         pose.parent,pose.bound,pose.tick=parent_world,state.bound,state.finished
-        rig_sockets_place(f.poses,&state)
+        rig_sockets_place(poses,&state)
     }
+    return true
 }
 
 // The poses of the tick taken where they go, in the order rigs hang from each other: the
@@ -1929,7 +1978,7 @@ finish_place :: proc(state:^Playing,playback:^Playback,f:Finish_Inputs) {
 }
 
 @(private)
-fader_emit :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,fader:lib.Fader,weight:f32,group:u16,animation:Animation,problems:^core.Problems) {
+fader_emit :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,fader:lib.Fader,weight:f32,group:u16,animation:Animation,problems:^core.Problems,serial:u64) {
     fader:=fader
     leading:=fader.current.clip;best:=lib.fader_current_weight(fader)
     for outgoing in fader.outgoing[:fader.outgoing_count] {if share:=lib.fade_out_weight(outgoing);share>best {leading,best=outgoing.player.clip,share}}
@@ -1937,7 +1986,7 @@ fader_emit :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entit
         if animation.event_policy==.Dominant && event.clip!=leading {continue}
         share:=lib.fader_current_weight(fader) if event.clip==fader.current.clip else f32(0)
         for outgoing in fader.outgoing[:fader.outgoing_count] {if outgoing.player.clip==event.clip {share+=lib.fade_out_weight(outgoing)}}
-        emit_events(playback,events,entity,content,([]lib.Event{event}),0,problems,weight*share,u32(event.clip),group,animation)
+        emit_events(playback,events,entity,content,([]lib.Event{event}),0,problems,weight*share,u32(event.clip),group,animation,serial=serial if event.clip==fader.current.clip else 0)
     }
     markers_lost(problems,entity,dropped,MARKERS_PAST_BATCH)
 }

@@ -126,6 +126,7 @@ rig_shapes_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_
     skeleton:=playing_skeleton(state)
     for &config,slot in pose.spline_ik {
         weight,enabled:=modifier_weight(&modifier_states(rig,.Spline_IK)[slot],runtime.time)
+        weight*=suppression_share(state,.IK)
         binding:=&rig.spline_states[slot]
         binding.diagnostic.valid,binding.diagnostic.reached=false,false
         if !rig_binding_current(binding,state) {

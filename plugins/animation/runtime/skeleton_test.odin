@@ -89,7 +89,7 @@ rig_test_sample :: proc(f:^Rig_Test,app:^host.App,time:core.Time,frame:core.Fram
 
 @(private="file")
 rig_test_inputs :: proc(f:^Rig_Test,time:core.Time) -> Finish_Inputs {
-    return {inputs={worlds=core.read(&f.worlds),problems=&f.problems},runtime=&f.modifiers,transforms=&f.transforms,parents=core.read(&f.parents),dt=time.dt,characters=&f.characters,poses=&f.poses,actions=&f.actions}
+    return {inputs={worlds=core.read(&f.worlds),problems=&f.problems},runtime=&f.modifiers,transforms=&f.transforms,parents=core.read(&f.parents),dt=time.dt,characters=core.ref(&f.characters),poses=&f.poses,actions=&f.actions}
 }
 
 // A tick whose step between the modifiers and the places sets world bones of rig.
@@ -370,7 +370,7 @@ first_input_keeps_game_requests_events_and_controls_through_rollback :: proc(t:^
     prepared.grounding[0].record.initialized=true
     begin(&edit,&cache,{})
     modifier(&edit.requests,{rig=rig,kind=.Look,weight=.2,enabled=true},"head")
-    modifier_take(&edit.modifiers,&cache,&edit.requests,nil,0)
+    modifier_take(&edit.modifiers,core.ref(&cache),&edit.requests,nil,0)
     animation_command(&edit.requests,rig,.Seek,.5)
     play_at(&edit.requests,rig,"scrub",.5,true)
     set(&edit.requests,rig,"axis",.25)
@@ -387,7 +387,7 @@ first_input_keeps_game_requests_events_and_controls_through_rollback :: proc(t:^
     testing.expect_value(t,test_modifier_weight(&game.modifiers,rig,.Look,"head"),head.weight)
     testing.expect(t,!game.modifiers.rigs[0].grounding[0].record.initialized)
     testing.expect(t,game.motion.instances[0].warp=={} && len(game.requests.values.items)==0)
-    modifier_take(&game.modifiers,&cache,&game.requests,nil,0)
+    modifier_take(&game.modifiers,core.ref(&cache),&game.requests,nil,0)
     state:=state_get(&game.playback,rig)
     state.time,state.started=.25,true
     state.program.match.searches=7
@@ -608,9 +608,16 @@ shared_profiles_accept_multiple_goals_at_the_origin_and_evaluate_without_stable_
     cache:=&w.characters
     step :: proc(w:^Rig_Test,app:^host.App,cache:^Character_Assets) {
         animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,cache,&w.cache,app,&w.problems)
-        animation_sample(core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,cache,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
-        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,cache,{},{},core.CLOCK_DEFAULT,{},nil)
-        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,cache,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
+        animation_sample(
+            {core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,
+                &w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),
+                core.read(&w.targets),core.read(&w.remotes),{}},
+            {&w.requests,&w.events,&w.modifiers,&w.playback,cache,&w.cache,&w.actions,&w.motion,
+                &w.sources},
+            {ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil},
+            app,{dt=1.0/60,playing=true},{},core.CLOCK_DEFAULT,&w.problems)
+        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,core.ref(cache),{},{},core.CLOCK_DEFAULT,{},nil)
+        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,core.ref(cache),{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     }
     modifier(&w.requests,{rig=rig,kind=.Look,target=spatial_point({}),weight=1,enabled=true,goal=true},"foot")
     modifier(&w.requests,{rig=rig,kind=.IK,target=spatial_point({.75,.2,0}),weight=1,enabled=true,goal=true},"reach")
@@ -976,9 +983,16 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
     }
     step :: proc(w:^Rig_Test,app:^host.App,budget:Animation_Budget_Config) {
         animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,app,&w.problems)
-        animation_sample(core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,app,{dt=1.0/60,playing=true},{},&w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,budget,{},{},nil,nil,nil)
-        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,{},nil)
-        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
+        animation_sample(
+            {core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,
+                &w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),
+                core.read(&w.targets),core.read(&w.remotes),{}},
+            {&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,&w.actions,
+                &w.motion,&w.sources},
+            {budget,{},{},nil,nil,nil},
+            app,{dt=1.0/60,playing=true},{},core.CLOCK_DEFAULT,&w.problems)
+        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,core.ref(&w.characters),{},{},core.CLOCK_DEFAULT,{},nil)
+        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,core.ref(&w.characters),{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     }
     // Record the last three batches under the same tag, including the two ticks without
     // allocators. Every range writes its own worker ring, even when the owner helps.
@@ -1130,11 +1144,14 @@ attach_switches_the_socket_of_a_bone_attachment_at_once_or_over_a_blend :: proc(
             core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,&app,&w.problems)
         if i>0 {attach(&w.requests,target,s.socket,s.blend)}
         time:=core.Time{dt=.1,playing=true,tick=u64(i)}
-        animation_sample(core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,&w.played,&w.transforms,
-            core.read(&w.parents),{},core.read(&w.labels),core.read(&w.targets),core.read(&w.remotes),
-            &w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,&app,time,{},
-            &w.problems,&w.actions,&w.motion,&w.sources,{},core.CLOCK_DEFAULT,
-            ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
+        animation_sample(
+            {core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,
+                &w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),
+                core.read(&w.targets),core.read(&w.remotes),{}},
+            {&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,&w.actions,
+                &w.motion,&w.sources},
+            {ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil},
+            &app,time,{},core.CLOCK_DEFAULT,&w.problems)
         animation_finish(&w.playback,rig_test_inputs(&w,time))
         placed,_:=core.get(&w.transforms,held)
         testing.expectf(t,linalg.length(placed.position-s.at)<1e-4,"%s: at %v, not %v",s.what,placed.position,s.at)
@@ -1202,9 +1219,10 @@ bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: p
             if len(w.actions.rows)<=int(core.entity_index(rig)) {resize(&w.actions.rows,int(core.entity_index(rig))+1)}
             if len(w.actions.states)==0 {append(&w.actions.states,Action_State{entity=rig,plan=-1})}
             w.actions.rows[core.entity_index(rig)]=1
-            windows:=&w.actions.states[0].windows[0]
-            if len(windows^)==0 {append(windows,span)} else {windows^[0]=span}
-        } else if len(w.actions.states)>0 {w.actions.states[0].windows[0][0]=0}
+            active:=&w.actions.states[0]
+            action_windows_size(&w.actions,active,&active.slots[0],1)
+            w.actions.windows[active.slots[0].window_start].name=span
+        } else if len(w.actions.windows)>0 {w.actions.windows[0].name=0}
         testing.expect_value(t,in_span(core.ref(&w.actions),rig,"LockScabbardOnHip"),s.span)
         animation_finish(&w.playback,rig_test_inputs(&w,time))
         placed,_:=core.get(&w.transforms,held)

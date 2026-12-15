@@ -162,13 +162,21 @@ Body:
   is limited by the reach of each leg (the vertical of its hip against a sphere of the length of the
   leg at its target) and by `max_drop`/`max_rise`. If the limits are incompatible, an infeasible
   target keeps its residual: weights are not lowered to hide it.
-- The animated pole keeps the flexion of the pose recomposed after the body adjustment
-  ([`two_bone_pole_from_pose`](../../mirai-std/references/anim.md#adaptation-ikodin-retargetodin-followodin)):
-  raising the foot does not invert the plane when passing near the source knee.
+- After body adjustment, `two_bone_pole_from_pose` keeps the flexion of the recomposed pose.
+  Raising the foot near the source knee preserves the bend plane. See
+  [IK adaptation](../../mirai-std/references/anim.md#adaptation-ikodin-retargetodin-followodin).
 - It is geometric adaptation, not physical balance or full-body IK; the game moves the actor.
 
 ## Execution and state
 
+- `animation_physics` drives influence with `goal=false`, leaving `global_contact` intact.
+  `Character_State.standing` enables support unless `Locomotion_State` says swimming or flying.
+  Takeoff, swim and flight fade feet and pelvis out over 0.05 s or a shorter positive
+  `blend_time`. At zero weight or when disabled, grounding clears anchors and pelvis corrections,
+  preserves gait phase and skips all probes. Landing or emerging restores the authored weight
+  over `blend_time` seconds, or 0.1 s when unset. Repeated requests keep the fade clock.
+- Actions can [suppress grounding or IK](animation-actions.md#suppression-and-overlay-slots)
+  across the action or only during a named span.
 - It runs after physics; within animation, after the removal of root motion from
   the pose and before the manual constraints and the sockets. Chain: supports, foot height, body,
   support corrections, two-segment IK and foot orientation.

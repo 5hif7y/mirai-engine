@@ -218,9 +218,17 @@ retarget_step :: proc(f:^Retarget_Test,app:^host.App,tick:u64) {
     rigs_update(&f.playback,core.read(&f.meshes),core.read(&f.skins),app.assets,core.read(&f.attachments))
     f.playback.prepared=true
     clear(&f.events.items)
-    animation_sample(core.read(&f.animations),core.read(&f.attachments),core.read(&f.progress),nil,&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,core.ref(&f.simulation),core.ref(&f.fields),nil,nil,nil)
-    animation_constraints(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,{},nil)
-    animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
+    animation_sample(
+        {core.read(&f.animations),core.read(&f.attachments),core.read(&f.progress),nil,
+            &f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),
+            core.read(&f.targets),core.read(&f.remotes),{}},
+        {&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,&f.actions,
+            &f.motion,&f.sources},
+        {ANIMATION_BUDGET_CONFIG_DEFAULT,core.ref(&f.simulation),core.ref(&f.fields),nil,nil,
+            nil},
+        app,time,{},core.CLOCK_DEFAULT,&f.problems)
+    animation_constraints(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,core.ref(&f.characters),{},{},core.CLOCK_DEFAULT,{},nil)
+    animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,core.ref(&f.characters),{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     for event in f.events.items {if event.kind==.Marker && event.name==base.name_hash("hit") && (event.animation==RETARGET_MOVES || event.animation==RETARGET_KICK) {f.markers+=1}}
 }
 
@@ -287,6 +295,12 @@ rigs_of_a_skeleton_share_one_retarget_of_a_library_made_on_another :: proc(t:^te
     testing.expect(t,one.generation==library.generation && other.generation==library.generation)
     testing.expect(t,one.tracks!=0 && one.tracks==other.tracks,"both rigs bind the same tracks")
     testing.expect(t,animation_playing_content(core.ref(&f.sources),&a.app,one)==library)
+    used:=library.retarget.used
+    a.app.content.frame+=1
+    plan:=&f.sources.plans[one.source_plan-1]
+    replay,error:=source_plan_content(&f.sources,&a.app,plan,true)
+    testing.expect(t,plan.set==0 && plan.retarget && error==.None && replay==library &&
+        library.retarget.used==used)
     for rig in ([2]core.Entity{first,second}) {
         bend:=retarget_bend(&f,rig,RETARGET_CALF)
         testing.expectf(t,abs(bend-.8)<.02,"the knee of the target bends %v at half a second",bend)

@@ -23,6 +23,7 @@ Clip_Selection :: struct {
 Animation_Command :: struct {
     entity:core.Entity,
     command:Timeline_Command,
+    serial:u64, // play and stop of a plain .anim
     time,speed:Maybe(f32),
     clip,layer,next_clip,mask:u64,
     overlay:u8, // 1 + the overlay slot; 0 for the base or an authored slot
@@ -205,7 +206,8 @@ clip_command_apply :: proc "contextless" (asked:Animation_Command,selection:^Cli
 @(private)
 clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Command,
     running:bool,app:^host.App,sources:^Source_Assets,characters:^Character_Assets,
-    actions:^Action_Runtime,problems:^core.Problems,kept:Maybe(Animation_Progress)=nil) -> (edit:Clip_Edit) {
+    actions:^Action_Runtime,problems:^core.Problems,kept:Maybe(Animation_Progress)=nil,
+    resimulating:=false) -> (edit:Clip_Edit) {
     edit.seek=-1
     if !running || !state.started {
         state.playing,state.speed=animation.playing,animation.speed
@@ -236,11 +238,18 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             continue
         }
         if !running && asked.command!=.Seek {asked.handled=true;continue}
+        if asked.command==.Stop && asked.serial!=0 {
+            if state.clip_serial!=asked.serial || asked.clip!=0 && asked.clip!=state.selection.clip {
+                asked.handled=true
+                continue
+            }
+            asked.clip=0
+        }
         matching:=false
         if asked.clip!=0 {
             id:=animation_character(app.assets,animation^)
             if character:=character_content(characters,app.assets,app.allocator,id);character!=nil {
-                matching=len(character.set.match.clips)>0
+                matching=len(character.set.match.clips)>0 || len(character.set.chooser)>0
             }
         }
         // The slot it plays a clip in or controls; -1: the base; -2: a layer the set lacks.
@@ -259,7 +268,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
         }
         if slot>=0 {
             targets=u16(1)<<u16(slot)
-        } else if slot==-1 && asked.clip==0 && running {
+        } else if slot==-1 && asked.clip==0 && running && asked.serial==0 {
             targets=playing_clips&((u16(1)<<STACK_SLOTS)-1)
         }
         slotted:=slot!=-1 || targets!=0
@@ -282,7 +291,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             extras[0],extras[SOURCE_EXTRAS-1]=selection.asset,fading
         } else if slot>=0 {extras[1+slot]=selection.asset}
         prior:=state.source_plan
-        content,error:=animation_content(sources,app,state,animation^,characters,extras)
+        content,error:=animation_content(sources,app,state,animation^,characters,extras,resimulating)
         if error==.Pending {asked.pending=true;pending=true;continue}
         if slot==-2 {
             core.report(problems,state.entity,"animation.clip_layer",
@@ -321,7 +330,8 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             state.selection=selection
             state.fading_asset=fading
             state.playing,state.speed=playing,speed
-            if asked.command==.Stop {edit.stop=true}
+            if asked.command==.Play && (asked.clip!=0 || restart) {state.clip_serial=asked.serial}
+            if asked.command==.Stop {edit.stop=true;state.clip_serial=0}
             if seek>=0 || restart {edit.seek=seek}
             edit.restart ||= restart
             continue

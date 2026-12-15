@@ -2,6 +2,8 @@ package anim
 
 import "base:runtime"
 import "core:testing"
+import "core:fmt"
+import "core:mem"
 import "core:math/linalg"
 import "mirai:asset"
 import "mirai:core"
@@ -68,7 +70,7 @@ motion_targets_queued_before_the_first_tick_bind_and_warp_the_same_interval :: p
     testing.expect_value(t,len(requests.warps.items),1)
     test_tick(core.read(&animations),&transforms,core.read(&parents),core.ref(&hierarchy),core.read(&names),&requests,&events,core.read(&targets),&playback,&app,{dt=.25,playing=true},{},&skeletons,&problems,&extra,characters=&characters,motion=&motion)
     instance:=motion_instance(&motion,actor)
-    testing.expect(t,instance!=nil && len(instance.targets)==1 && instance.error==.None && instance.targets[0].world==target && problems.count==0 && len(requests.warps.items)==0)
+    testing.expect(t,instance!=nil && motion_target_count(core.ref(&motion),actor)==1 && instance.error==.None && motion_targets_of(core.ref(&motion),actor)[0].target.world==target && problems.count==0 && len(requests.warps.items)==0)
     testing.expect(t,len(playback.states)==1 && abs(playback.states[0].motion.translation.x-1)<1e-5)
 }
 
@@ -141,9 +143,11 @@ root_warp_targets_reach_the_window_endpoint_copy_and_update_without_stable_alloc
     motion_target(&requests,entity,"ledge",spatial_world(target));motion_take_requests(&motion,&requests,nil)
     testing.expect(t,motion_bind(&motion.instances[0],&state,&cache.contents[0]))
     state.was_playing,state.root_enabled=true,true
-    copied:Motion_Runtime;core.value_copy(&copied,&motion,type_info_of(Motion_Runtime));defer motion_runtime_free(&copied)
-    copied.instances[0].targets[0].world.position.x=7
-    testing.expect(t,motion.instances[0].targets[0].world.position.x==4)
+    copied:Motion_Runtime
+    defer motion_runtime_free(&copied)
+    if !testing.expect(t,core.value_copy(&copied,&motion,type_info_of(Motion_Runtime))) {return}
+    motion_targets_of(core.ref(&copied),state.entity)[0].target.world.position.x=7
+    testing.expect(t,motion_targets_of(core.ref(&motion),state.entity)[0].target.world.position.x==4)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=context.allocator
     ok:=true
     for tick in 0..<4 {
@@ -165,7 +169,7 @@ root_warp_targets_reach_the_window_endpoint_copy_and_update_without_stable_alloc
     motion_take_requests(&motion,&requests,nil)
     context=saved;cache.allocator=saved.allocator
     testing.expect(t,ok && abs(endpoint.position.x-4)<1e-5 && seek_delta==before && zero_speed && reverse_error==.Unsupported_Clock)
-    testing.expect(t,motion.instances[0].targets[0].world.position.x==5)
+    testing.expect(t,motion_targets_of(core.ref(&motion),state.entity)[0].target.world.position.x==5)
 }
 
 @(test)
@@ -180,7 +184,7 @@ motion_requests_reject_invalid_values_and_missing_entity_targets_never_use_stale
     append(&motion.instances,Motion_Instance{entity=entity});resize(&motion.rows,2);motion.rows[1]=1
     motion_target(&requests,entity,"ledge",spatial_entity(target_entity))
     motion_take_requests(&motion,&requests,nil);motion_resolve_targets(&motion,nil,nil,{},{})
-    testing.expect(t,!motion.instances[0].targets[0].resolved && motion.instances[0].error==.Missing_Target)
+    testing.expect(t,!motion_targets_of(core.ref(&motion),entity)[0].target.resolved && motion.instances[0].error==.Missing_Target)
     for _ in 0..=cap(requests.warps.items) {motion_target(&requests,entity,"ledge",spatial_world(mm.TRANSFORM_IDENTITY))}
     testing.expect_value(t,requests.warps.dropped,1)
 }
@@ -246,24 +250,27 @@ pose_warp_runtime_binds_the_bones_of_the_body_preserves_source_knee_planes_reuse
     ok:=true
     source:=motion.instances[0].locomotion.source_velocity
     motion.instances[0].locomotion.velocity=source
-    copy(playing_pose(&state,.Local),rest[:]);ok &&=motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,&cache,nil,1.0/60)
+    copy(playing_pose(&state,.Local),rest[:]);ok &&=motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,core.ref(&cache),nil,1.0/60)
     identity:=true;for bone,i in playing_pose(&state,.Local) {identity &&=bone==rest[i]}
+    motion.instances[0].locomotion.velocity=-source
+    ok &&=motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,core.ref(&cache),nil,1.0/60)
+    identity &&=abs(motion.instances[0].warp[0])<1e-6 && playing_pose(&state,.Local)[1]==rest[1]
     motion.instances[0].locomotion.velocity=goal.velocity
-    for _ in 0..<120 {copy(playing_pose(&state,.Local),rest[:]);ok &&=motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,&cache,nil,1.0/60)}
+    for _ in 0..<120 {copy(playing_pose(&state,.Local),rest[:]);ok &&=motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,core.ref(&cache),nil,1.0/60)}
     final:=playing_pose(&state,.Local)[1];spine:=playing_pose(&state,.World)[5];upper:=linalg.length(playing_pose(&state,.World)[3].position-playing_pose(&state,.World)[2].position);lower:=linalg.length(playing_pose(&state,.World)[4].position-playing_pose(&state,.World)[3].position)
-    motion.instances[0].locomotion.weight=0;copy(playing_pose(&state,.Local),rest[:]);ok &&=motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,&cache,nil,1.0/60)
+    motion.instances[0].locomotion.weight=0;copy(playing_pose(&state,.Local),rest[:]);ok &&=motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,core.ref(&cache),nil,1.0/60)
     unwarped:=playing_pose(&state,.Local)[1]==rest[1]
     // A body that nearly stops leaves the pose nearly as the clip has it, as one that stops does:
     // the warp fades out with the speed instead of shrinking the stride to its minimum.
     motion.instances[0].locomotion.weight=1;motion.instances[0].locomotion.velocity=goal.velocity*.003
-    copy(playing_pose(&state,.Local),rest[:]);ok &&=motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,&cache,nil,1.0/60)
+    copy(playing_pose(&state,.Local),rest[:]);ok &&=motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,core.ref(&cache),nil,1.0/60)
     nearly:=true;for bone,i in playing_pose(&state,.Local) {nearly &&=mm.quat_angle(bone.rotation,rest[i].rotation)<1e-2 && linalg.length(bone.position-rest[i].position)<1e-2}
     context=saved
     testing.expect(t,nearly,"a body at 5 mm/s keeps the pose of the clip")
     testing.expect(t,ok && identity && final.rotation!=rest[1].rotation && mm.quat_angle(spine.rotation,actor.rotation)<1e-5 && unwarped)
     testing.expect(t,abs(upper-linalg.length(rest[3].position))<1e-5 && abs(lower-linalg.length(rest[4].position))<1e-5)
     state.body[.Foot_L]=0;state.bound+=1
-    testing.expect(t,!motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,&cache,nil,1.0/60) && motion.instances[0].error==.Unbound_Bone)
+    testing.expect(t,!motion_apply_pose(&motion,&state,{3,4},actor,mm.TRANSFORM_IDENTITY,core.ref(&cache),nil,1.0/60) && motion.instances[0].error==.Unbound_Bone)
 }
 
 @(test)
@@ -314,7 +321,7 @@ motion_runtime_reuses_generational_entity_slots_and_retires_only_the_mapping_it_
     motion_target(&requests,entity,"ledge",spatial_world(target))
     ok &&=motion_prepare(&motion,&requests,core.read(&w.animations),&playback,&cache,app.assets,app.allocator,&problems)
     current:=motion_instance(&motion,entity);old_instance:=motion_instance(&motion,old)
-    preserved:=current!=nil && len(current.targets)==1 && current.targets[0].world==target && len(motion.instances)==1 && old_instance==nil
+    preserved:=current!=nil && motion_target_count(core.ref(&motion),entity)==1 && motion_targets_of(core.ref(&motion),entity)[0].target.world==target && len(motion.instances)==1 && old_instance==nil
     context=saved
     testing.expect(t,ok && preserved && problems.count==0)
     core.remove(&w.animations,entity);test_world_settle(&w)
@@ -375,16 +382,37 @@ motion_discovers_changed_profiles_retries_first_targets_and_compacts_instances_i
     prepared=motion_prepare(&motion,&requests,core.read(&w.animations),&playback,&cache,app.assets,app.allocator,nil)
     context=saved;app.allocator=saved.allocator
     testing.expect(t,!prepared && len(motion.instances)==0 && len(requests.warps.items)==1 && motion.animations_seen==observed)
-    testing.expect(t,motion_prepare(&motion,&requests,core.read(&w.animations),&playback,&cache,app.assets,app.allocator,nil) && len(motion.instances)==2 && motion_instance(&motion,first).targets[0].world==target && len(requests.warps.items)==0)
-    copied:Motion_Runtime;core.value_copy(&copied,&motion,type_info_of(Motion_Runtime));defer motion_runtime_free(&copied)
-    motion_instance(&copied,first).targets[0].world.position.x=9
-    testing.expect(t,motion_instance(&motion,first).targets[0].world.position.x==4)
+    testing.expect(t,motion_prepare(&motion,&requests,core.read(&w.animations),&playback,&cache,app.assets,app.allocator,nil) && len(motion.instances)==2 && motion_targets_of(core.ref(&motion),first)[0].target.world==target && len(requests.warps.items)==0)
+    motion_target(&requests,second,"step",spatial_world(mm.TRANSFORM_IDENTITY))
+    motion_target(&requests,first,"step",spatial_world(target))
+    motion_take_requests(&motion,&requests,nil)
+    testing.expect_value(t,motion_target_count(core.ref(&motion),first),2)
+    testing.expect_value(t,motion_target_count(core.ref(&motion),second),1)
+    testing.expect(t,motion_targets_of(core.ref(&motion),second)[0].target.world==mm.TRANSFORM_IDENTITY)
+    copied:Motion_Runtime
+    defer motion_runtime_free(&copied)
+    testing.expect(t,core.value_copy(&copied,&motion,type_info_of(Motion_Runtime)))
+    motion_targets_of(core.ref(&copied),first)[0].target.world.position.x=9
+    testing.expect(t,motion_targets_of(core.ref(&motion),first)[0].target.world.position.x==4)
     core.edit(&w.animations,first).asset={3,5};core.edit(&w.animations,second).asset={};core.edit(&w.animations,plain).weight=.3
     context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
     prepared=motion_prepare(&motion,&requests,core.read(&w.animations),&playback,&cache,app.assets,app.allocator,nil)
     context=saved;app.allocator=saved.allocator;cache.allocator=saved.allocator
-    testing.expect(t,prepared && len(motion.instances)==1 && motion_instance(&motion,second)==nil && motion_instance(&motion,first).profile==base.Asset_Id{3,5} && motion_instance(&motion,first).targets[0].world==target)
+    testing.expect(t,prepared && len(motion.instances)==1 && motion_instance(&motion,second)==nil && motion_instance(&motion,first).profile==base.Asset_Id{3,5} && motion_targets_of(core.ref(&motion),first)[0].target.world==target)
     testing.expect(t,len(copied.instances)==2 && motion_instance(&copied,second)!=nil)
+    testing.expect(t,len(copied.targets)==3 && len(motion.targets)==2)
+    for i in 2..=MOTION_WINDOWS {
+        motion_target(&requests,first,fmt.tprintf("reach%d",i),spatial_world(target))
+    }
+    problems:core.Problems
+    motion_take_requests(&copied,&requests,&problems)
+    testing.expect_value(t,motion_target_count(core.ref(&copied),first),MOTION_WINDOWS)
+    testing.expect_value(t,motion_target_count(core.ref(&copied),second),1)
+    testing.expect(t,problems.count==1 && motion_instance(&copied,first).error==.Capacity)
+    motion_target(&requests,first,"ledge",spatial_world(mm.TRANSFORM_IDENTITY))
+    motion_take_requests(&copied,&requests,&problems)
+    testing.expect(t,problems.count==1 &&
+        motion_targets_of(core.ref(&copied),first)[0].target.world==mm.TRANSFORM_IDENTITY)
     core.remove(&w.animations,first);test_world_settle(&w)
     testing.expect(t,motion_prepare(&motion,&requests,core.read(&w.animations),&playback,&cache,app.assets,app.allocator,nil) && len(motion.instances)==0 && motion_instance(&motion,first)==nil)
 }
@@ -410,22 +438,42 @@ root_warp_reaches_a_bone_or_socket_of_another_rig_from_the_pose_it_sampled_in_th
     skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
     requests:Animation_Requests;defer delete(requests.warps.items);defer delete(requests.locomotion.items)
     motion_target(&requests,state.entity,"ledge",spatial_bone(other,"joint3"));motion_take_requests(&motion,&requests,nil)
-    testing.expect(t,!motion.instances[0].targets[0].resolved,"a bone is found before the rigs sample, not when it is asked")
+    testing.expect(t,!motion_targets_of(core.ref(&motion),state.entity)[0].target.resolved,"a bone is found before the rigs sample, not when it is asked")
     motion_resolve_targets(&motion,&playback,nil,{},core.read(&w.worlds))
-    target:=motion.instances[0].targets[0]
+    target:=motion_targets_of(core.ref(&motion),state.entity)[0].target
     testing.expect(t,target.resolved && linalg.length(target.world.position-mm.Vec3{10,1,0})<1e-5)
+    testing.expect(t,motion.targets[0].binding.ready && motion.targets[0].binding.bone==3)
+    testing.expect(t,core.value_flat(type_info_of(Motion_Instance)))
+    testing.expect(t,core.value_flat(type_info_of(Motion_Target_Entry)))
+    testing.expect(t,core.value_flat(type_info_of(Spatial_Target_Binding)))
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    copied:Motion_Runtime
+    defer motion_runtime_free(&copied)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        if !testing.expect(t,core.value_copy(&copied,&motion,type_info_of(Motion_Runtime))) {return}
+        before:=tracking.total_allocation_count
+        for _ in 0..<8 {
+            copied.targets[0].binding={}
+            testing.expect(t,core.value_copy(&copied,&motion,type_info_of(Motion_Runtime)))
+        }
+        testing.expect_value(t,tracking.total_allocation_count,before)
+    }
+    testing.expect(t,core.value_equal(&copied,&motion,type_info_of(Motion_Runtime)))
     state.root_enabled,state.was_playing=true,true;state.fader.current=lib.player_make(1);state.fader.current.time=2;state.prev_fader.current=lib.player_make(1)
     state.motion={translation={2,0,0},rotation=1}
     testing.expect(t,motion_apply_root(&motion,&cache,app.assets,app.allocator,&state,{1,2},&content,mm.TRANSFORM_IDENTITY,2) && linalg.length(state.motion.translation-mm.Vec3{10,1,0})<1e-4 && motion.instances[0].remaining_error<1e-4)
     motion_target(&requests,state.entity,"ledge",spatial_socket(other,"grip"));motion_take_requests(&motion,&requests,nil)
     motion_resolve_targets(&motion,&playback,nil,{},core.read(&w.worlds))
-    testing.expect(t,len(motion.instances[0].targets)==1 && motion.instances[0].targets[0].resolved && linalg.length(motion.instances[0].targets[0].world.position-mm.Vec3{10,1.2,0})<1e-5)
+    testing.expect(t,motion_target_count(core.ref(&motion),state.entity)==1 && motion_targets_of(core.ref(&motion),state.entity)[0].target.resolved && linalg.length(motion_targets_of(core.ref(&motion),state.entity)[0].target.world.position-mm.Vec3{10,1.2,0})<1e-5)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     stable:=true
-    for _ in 0..<8 {motion_resolve_targets(&motion,&playback,nil,{},core.read(&w.worlds));stable &&=motion.instances[0].targets[0].resolved}
+    for _ in 0..<8 {motion_resolve_targets(&motion,&playback,nil,{},core.read(&w.worlds));stable &&=motion_targets_of(core.ref(&motion),state.entity)[0].target.resolved}
     context=saved
     testing.expect(t,stable)
     sampled.seen=5
     motion_resolve_targets(&motion,&playback,nil,{},core.read(&w.worlds))
-    testing.expect(t,!motion.instances[0].targets[0].resolved && motion.instances[0].error==.Missing_Target,"a rig not sampled in the previous tick names no place")
+    testing.expect(t,!motion_targets_of(core.ref(&motion),state.entity)[0].target.resolved && motion.instances[0].error==.Missing_Target,"a rig not sampled in the previous tick names no place")
 }

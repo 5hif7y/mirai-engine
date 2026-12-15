@@ -110,7 +110,7 @@ Skeleton_Content :: struct {
     error:asset.Error, // of the last read; Invalid: no bones
 }
 
-@(storage,host)
+@(storage,host,shared,replay_driver="cache")
 Skeleton_Assets :: struct {
     allocator:mem.Allocator,
     contents:[dynamic]Skeleton_Content,

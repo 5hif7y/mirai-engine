@@ -13,7 +13,8 @@ plus requests queued from a `fixed` step; what is invalid or full shows in `engi
 
 ## Map
 
-- [Locomotion](#locomotion) and [clip selection](animation/actions.md#inspect-locomotion).
+- [Locomotion](#locomotion), [chooser](animation/chooser.md) and
+  [clip selection](animation/actions.md#inspect-locomotion).
 - Vault, hit, death, reload, wave, aim, look, and reacting to them: [Four calls](#four-calls)
   and [One event loop](#one-event-loop). Sound and particles at a marker: [cues](audio/cues.md).
 - The layers and actions of the set, sections and windows: [actions.md](animation/actions.md).
@@ -24,13 +25,11 @@ plus requests queued from a `fixed` step; what is invalid or full shows in `engi
 
 ## Locomotion
 
-A character animates from the `.anim` of its clips and one `.character` set: its locomotion,
-layers, actions, aim spaces, warping, IK, look and feet. With `Character`, a skinned mesh and
-`Animation.asset` set to its `.character` it walks, jumps and swims with no game code.
-`animation.character.setup` (editor API) writes the set from the clip names (idle, walk, run,
-sprint, fall, jump, land, swim) and the skeleton body, which names the legs. The game sets how
-fast the body goes (`Walk.max_speed`), never which clip plays. Without a `Character` (a scripted
-walker) a `fixed` step tells the set what the body does (world axes, m/s; the model faces -Z):
+Set `Animation.asset` to one `.character` built from the `.anim` clips and skeleton body by
+`animation.character.setup`. With a skinned mesh and `Character`, physics supplies motion and
+the set chooses clips. Use `Walk.max_speed` for pace and an optional [chooser](animation/chooser.md)
+for tags or library changes. A scripted walker without a body supplies its own goal in a `fixed`
+step using world axes and m/s. The model faces -Z.
 
 ```odin
 anim.match_goal(requests,{rig=e,mode=u16(locomotion.MODE_WALKING), // ^anim.Animation_Requests
@@ -39,17 +38,16 @@ anim.match_goal(requests,{rig=e,mode=u16(locomotion.MODE_WALKING), // ^anim.Anim
 
 ## Four calls
 
-Everything a character does over its locomotion goes through `^anim.Animation_Requests`, by the
-names its `.character` gives its actions and layers. There are no states, transitions, triggers,
-graphs or locomotion blend spaces.
+Use `^anim.Animation_Requests` and the names of actions and layers in the set.
 
 ```odin
-anim.play(requests,e,"Vault")              // an action: a clip once, in its layer or whole body
+serial := anim.play(requests,e,"Vault")    // keep this serial to stop just this play
 anim.stop(requests,e,"Reload")             // ends it early, as its cancel policy allows
 anim.set(requests,e,"aim_yaw",yaw)         // an axis of an aim space, or the weight of a layer
 anim.look(requests,e,anim.spatial_entity(target))   // the head fades to it; weight 0 lets go
 ```
 
+- [Stop a specific play](animation/actions.md#stop-a-specific-play) with its nonzero serial.
 - An action without a layer takes the whole body, in any mode; one in a layer, a part of it. It
   shows at once, blending from the pose it replaces over its `fade_in`; with `root_motion` and
   `body_move` it moves the `Character` (a lunge). Every client plays what the server plays.

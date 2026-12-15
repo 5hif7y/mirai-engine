@@ -95,7 +95,7 @@ in_span :: proc(actions:core.Ref(Action_Runtime),rig:core.Entity,name:string) ->
 span_open :: proc(actions:^Action_Runtime,rig:core.Entity,name:u64) -> bool {
     state:=action_state(actions,rig)
     if state==nil || name==0 {return false}
-    for &windows in state.windows {for window in windows {if window==name {return true}}}
+    for &slot in state.slots {if action_window_open(actions,&slot,name) {return true}}
     return false
 }
 

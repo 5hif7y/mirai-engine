@@ -612,6 +612,56 @@ grounding_zero_weight_preserves_the_input_pose_after_body_corrections :: proc(t:
 }
 
 @(test)
+grounding_releases_on_a_slope_and_blends_the_pelvis_and_feet_onto_flat_ground :: proc(t:^testing.T) {
+    for disabled in ([2]bool{false,true}) {
+        f:Grounding_Fixture
+        grounding_fixture_init(&f,t)
+        defer grounding_fixture_free(&f)
+        config:=core.edit(&f.configs,f.rig)
+        record:=&f.cache.record
+        testing.expect(t,grounding_fixture_apply(&f.state,&f.cache,&f,.016))
+        testing.expect(t,record.body_offset.y<0 && record.placements[0].anchor.active)
+        reset :: proc(f:^Grounding_Fixture) -> bool {
+            local:=anim.playing_pose(&f.state,.Local)
+            copy(local,f.state.rest[:])
+            return lib.skeleton_world(anim.playing_skeleton(&f.state),local,
+                anim.playing_pose(&f.state,.World))
+        }
+        if !testing.expect(t,reset(&f)) {return}
+        config.enabled=!disabled
+        config.weight=1 if disabled else 0
+        probes:=0
+        inputs:=grounding_fixture_inputs(&f)
+        inputs.ground={user=&probes,probe=proc(user:rawptr,origin,direction:[3]f32,
+            length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
+            (cast(^int)user)^+=1
+            return {},false
+        }}
+        record.body_turn=mm.quat_axis_angle({0,0,1},.2)
+        testing.expect(t,anim.grounding_apply(&f.state,&f.cache,config,inputs,.016))
+        testing.expect(t,probes==0 && !record.initialized && record.body_offset=={} &&
+            record.body_turn==mm.QUAT_IDENTITY && record.targets=={} && record.placements=={})
+        config.enabled=true
+        phys.owned_body_place(&f.physics,f.platform,{0,-.38,0},1)
+        for weight in ([4]f32{.25,.5,.75,1}) {
+            config.weight=weight
+            if !testing.expect(t,reset(&f) && grounding_fixture_apply(&f.state,&f.cache,&f,.016)) {return}
+            world:=anim.playing_pose(&f.state,.World)
+            testing.expectf(t,abs(record.body_offset.y-.12*weight)<.001 &&
+                abs(world[1].position.y-1.7-.12*weight)<.001,"weight %v, pelvis %v",
+                weight,record.body_offset)
+            for foot,i in record.targets[:2] {
+                testing.expect(t,foot.weight==weight && record.placements[i].anchor.active)
+                height:=world[record.bones[i][2]].position.y
+                testing.expectf(t,height>.1 && height<=.221 &&
+                    (weight<1 || abs(height-.22)<.001),"weight %v, foot %v",weight,height)
+            }
+        }
+        testing.expect_value(t,f.problems.count,0)
+    }
+}
+
+@(test)
 grounding_queries_real_slopes_places_both_feet_and_releases_when_jumping :: proc(t:^testing.T) {
     fixture:Grounding_Fixture;grounding_fixture_init(&fixture,t);defer grounding_fixture_free(&fixture)
     f:=&fixture

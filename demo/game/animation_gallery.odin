@@ -190,7 +190,7 @@ gallery_direct_clips :: proc(gallery:^core.Table(Animation_Gallery,.Read),animat
 // The matching station is told the speed it walks at and now and then plays a wave over its whole
 // body, faded in and out over it; the additive, greeting and synchronized stations set
 // their parameter; the actions station greets and steps; the warp station strides to its goal.
-@(step="fixed",stale="Animation_Gallery World_Transform")
+@(step="fixed",stale="Animation_Gallery")
 gallery_animate :: proc(gallery:^core.Table(Animation_Gallery,.Read),animations:^core.Table(anim.Animation,.Read),worlds:^core.Table(core.World_Transform,.Read),time:core.Time,requests:^anim.Animation_Requests,playback:core.Ref(anim.Playback),ui_events:core.Ref(gui.UI_Events),names:^core.Table(core.Name,.Read),panel:core.Ref(Gallery_UI),morphs:^core.Table(Morph_Playground,.Read),morph_weights:^core.Table(anim.Morph_Weights)) {
     if morphs!=nil && morph_weights!=nil {morph_playground_animate(morphs,requests,morph_weights,time)}
     for event in ui_events.items {

@@ -148,3 +148,30 @@ other_save_prepare :: proc(s:^Other,w:c.World_Ref) -> bool {return true}
     }
     testing.expect_value(t,len(output.errors),len(expected))
 }
+
+@(test)
+a_near_miss_of_a_storage_hook_names_the_expected_procedure :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"hook-typos")
+    if folder=="" {return}
+    p,ok:=contracts_project(t,folder,"package core\n",`package game
+@(storage) UI_State :: struct {}
+ui_state_cop :: proc() {}
+ui_state_copykept :: proc() {}
+ui_state_swaap :: proc() {}
+ui_state_dif :: proc() {}
+ui_state_fre :: proc() {}
+ui_state_reste :: proc() {}
+ui_state_save_preapre :: proc() {}
+ui_staet_free :: proc(s:^UI_State) {}
+ui_stage_free :: proc(s:^Other) {}
+ui_state_prepare :: proc() {}
+ui_state_copy_buffer :: proc() {}
+`)
+    if !ok {return}
+    errors:=world_generate(&p,context.temp_allocator).errors
+    for suffix in ([]string{"copy","copy_kept","swap","diff","free","reset","save_prepare"}) {
+        testing.expectf(t,errors_have(errors,"misspelled",fmt.tprintf("use ui_state_%s ",suffix)),"%s in %v",suffix,errors)
+    }
+    testing.expect(t,errors_have(errors,"ui_staet_free","use ui_state_free"))
+    testing.expectf(t,len(errors)==8,"%v",errors)
+}

@@ -80,7 +80,7 @@ bench_save_capture_of_animated_characters :: proc(t:^testing.T) {
             asset.types_init(&types)
             document:asset.Scene
             start=time.tick_now()
-            _,capture_error:=scene.capture(ref,&document,&types,{sections=true})
+            _,capture_error:=scene.capture(ref,&document,&types,{saved=true})
             best_document=min(best_document,time.tick_since(start))
             body:serial.Writer
             serial.writer_init(&body)

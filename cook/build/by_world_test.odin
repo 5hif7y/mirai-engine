@@ -53,7 +53,33 @@ session_free :: proc(s:^Session) {}
     testing.expect(t,!strings.contains(CUSTOM_ATTRIBUTES,"presentation"))
     guarded:=`package core
 @(storage) Time :: struct {resimulating:bool}
-@(storage,host) Hits :: struct {count:int}
+@(storage,host) Hits :: struct {count:int,items:[dynamic]int}
+@(storage,transient) World_Id :: struct {index,generation:u32}
+@(storage,host,by_world,replay_driver) History :: struct {count:int}
+@(step="fixed") replay :: proc(h:^History) {h.count+=1}
+@(params) Outputs :: struct {hits:^Hits,time:Time}
+apply :: proc(out:^Hits) {out.count+=1}
+update :: proc(out:^Hits,time:Time) {if !time.resimulating {apply(out)}}
+@(step="fixed") guarded :: proc(out:Outputs) {update(out.hits,out.time)}
+@(step="fixed") check :: proc(out:Outputs) {
+    if out.time.resimulating {return}
+    append(&out.hits.items,42)
+}
+@(step="fixed") pass :: proc(out:Outputs) {apply(out.hits)}
+forward :: proc(group:Outputs) {apply(group.hits)}
+@(step="fixed") bundle :: proc(out:Outputs) {forward(out)}
+write_live :: proc(group:Outputs) {if group.time.resimulating {return};apply(group.hits)}
+@(step="fixed") bundle_live :: proc(out:Outputs) {write_live(out)}
+@(step="fixed") grow :: proc(h:^Hits) {append((&h.items),1)}
+@(step="fixed") ref_guard :: proc(h:^Hits,t:Ref(Time)) {if t.ptr.resimulating {return};apply(h)}
+snapshot :: proc(value:Hits) {}
+@(step="fixed") value :: proc(h:^Hits) {snapshot(h^)}
+@(step="fixed") set :: proc(h:^Hits) {h.items[0]=7}
+@(step="fixed") named :: proc(h:^Hits) {apply(out=h)}
+@(step="fixed") branch :: proc(h:^Hits,t:Time) {
+    if t.resimulating && h.count>0 {return}
+    h.count=0
+}
 @(step="frame") show :: proc(h:^Hits) {h.count+=1}
 @(step="fixed") skip :: proc(h:^Hits,clock:Time) {if clock.resimulating {return};h.count+=1}
 @(step="fixed") count :: proc(h:^Hits,time:Time) {if !time.resimulating {h.count+=1}}
@@ -66,11 +92,32 @@ session_free :: proc(s:^Session) {}
     testing.expect_value(t,os.write_entire_file(core_file,guarded),nil)
     output=world_generate(&p,context.temp_allocator)
     testing.expectf(t,len(output.errors)==0,"%v",output.errors)
-    testing.expectf(t,len(output.rollback)==1 && errors_have(output.rollback,"leak","Hits","time.resimulating"),"%v",output.rollback)
+    bad:=[]string{"leak","pass","grow","set","named","branch","bundle"}
+    testing.expectf(t,len(output.rollback)==len(bad),"%v",output.rollback)
+    for name in bad {
+        testing.expectf(t,errors_have(output.rollback,name,"Hits","time.resimulating"),"%s in %v",name,output.rollback)
+    }
     testing.expect_value(t,os.write_entire_file(core_file,`package core
 @(component) Bag :: struct {items:[dynamic]int}
+Cell :: struct {items:[dynamic]int}
+Cells :: [4]Cell
+@(component) Pack :: struct {contents:Cells}
+@(component) Slots :: struct {outer:struct {inner:struct {keys:[]u32}}}
+Index :: map[int]int
+Box :: struct($T:typeid) {value:T}
+@(component) Boxed :: struct {value:Box([]u8)}
+@(component,derived,save) Saved :: struct {by_id:Index}
+@(component) Rows :: struct {count:int,items:[4]int}
+@(component,save) Unneeded :: struct {}
+@(storage,save) Storage :: struct {}
+@(storage,host,replay_driver) Global :: struct {}
 @(storage) Pool :: struct {items:[dynamic]int}
 `),nil)
     output=world_generate(&p,context.temp_allocator)
-    testing.expectf(t,len(output.errors)==1 && errors_have(output.errors,"Bag.items","[dynamic]"),"%v",output.errors)
+    invalid:=[][2]string{
+        {"Bag.items","[dynamic]"},{"Pack.contents.items","[dynamic]"},{"Slots.outer.inner.keys","slice"},
+        {"Boxed.value","slice"},{"Saved.by_id","map"},{"Unneeded","derived,save"},{"Storage","derived,save"},{"Global","by_world"},
+    }
+    testing.expectf(t,len(output.errors)==len(invalid),"%v",output.errors)
+    for item in invalid {testing.expectf(t,errors_have(output.errors,item[0],item[1]),"%v in %v",item,output.errors)}
 }

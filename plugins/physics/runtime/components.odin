@@ -189,7 +189,7 @@ Character_Move :: struct {
 // simulation writes it. The body faces the yaw of its Character_Move: whoever
 // writes it adds ground_turn to it on every step, so the body, its walk and
 // the camera turn together on ground that turns.
-@(component,description="Whether the character stands, the ground physics found under it and how deep in a fluid it is.")
+@(component,derived,save,description="Whether the character stands, the ground physics found under it and how deep in a fluid it is.")
 Character_State :: struct {
     standing:bool `mirai:"readonly"`,
     walkable:bool `mirai:"readonly,hidden"`,      // the ground under it, standing or not

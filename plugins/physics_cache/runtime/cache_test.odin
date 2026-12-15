@@ -207,7 +207,9 @@ cache_content_reloads_releases_old_geometry_and_obeys_public_player_requests :: 
     record_frame(&record,3,samples[:])
     testing.expect_value(t,cache_save(path,&types,id,record_view(&record)),asset.Error.None)
     testing.expect_value(t,asset.registry_scan(&assets.registry),asset.Error.None)
-    view:=cache_content(&library,app.assets,app.allocator,id)
+    replay:=cache_content(&library,app.assets,app.allocator,id,{resimulating=true})
+    testing.expect(t,replay!=nil && replay.info.duration==2)
+    view:=cache_content(&library,app.assets,app.allocator,id,{})
     if !testing.expect(t,view!=nil) {return}
     testing.expect(t,view.info.duration==3 && len(view.tracks)==2)
     testing.expect(t,!host.assets_mesh_generated(&assets,prior_mesh))

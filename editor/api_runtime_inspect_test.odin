@@ -15,8 +15,8 @@ import "mirai:std/serial"
 Inspect_Config :: struct {speed:f32,compiled:[2]u32 `mirai:"hidden"`,diagnostics:u32 `mirai:"transient,hidden"`}
 @(private)
 Inspect_Runtime :: struct {ticks:u32 `mirai:"transient"`}
-@(component,derived)
-Inspect_Derived :: struct {steps:u32 `mirai:"transient"`}
+@(component,derived,save)
+Inspect_Derived :: struct {steps:u32}
 @(private)
 @(test_world,editor="Inspect_Editor")
 Inspect_World :: struct {
@@ -84,6 +84,8 @@ api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: p
     testing.expect(t,inspector_listed(&session,&tables[3]) && api_component_listed(&session,&tables[3]))
     testing.expect(t,api_component_listed(&session,&tables[3],true))
     testing.expect(t,!api_component_listed(&session,&tables[1],true))
+    testing.expect(t,tables[4].derived && tables[4].save && !inspector_listed(&session,&tables[4]))
+    testing.expect(t,!api_component_listed(&session,&tables[4]) && api_component_listed(&session,&tables[4],true))
     out:serial.Writer;serial.writer_init(&out);defer serial.writer_destroy(&out)
     scratch:=make([]u8,state.largest);defer delete(scratch)
     w:=edited_world(&session)
@@ -146,6 +148,20 @@ api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: p
     testing.expect_value(t,world.config.version,version)
     config,_=core.get(&world.config,entity)
     testing.expect_value(t,config.diagnostics,u32(13))
+
+    selection:history.Selection
+    defer delete(selection.entities)
+    history.edits_rebase(&edits,w)
+    defer history.edits_free(&edits)
+    testing.expect(t,history.edits_begin(&edits,&selection,"Change speed"))
+    core.edit(&world.config,entity).speed=3
+    core.edit(&world.derived,entity).steps=6
+    history.edits_end(&edits)
+    testing.expect(t,history.edits_commit(&edits,w,&selection))
+    testing.expect(t,history.undo(&edits,w,&selection))
+    config,_=core.get(&world.config,entity)
+    progress,found:=core.get(&world.derived,entity)
+    testing.expect(t,config.speed==2 && found && progress.steps==6)
 }
 
 @(private)
@@ -154,6 +170,7 @@ Filter_World :: struct {
     using world:Test_World,
     using scene_tables:Test_Scene,
     cameras:core.Table(erender.Camera),
+    progress:core.Table(Inspect_Derived),
 }
 
 @(private="file")
@@ -258,6 +275,9 @@ inspect_filters_by_name_and_component_and_summarizes_without_values :: proc(t:^t
     testing.expect_value(t,number(result["shown"]),API_INSPECT_DEFAULT)
     _,result,text=inspect(state,&out,"component.list",`{}`)
     testing.expectf(t,strings.contains(text,`"name": "Camera"`) && !strings.contains(text,`"fields"`) && strings.contains(text,`"left_out"`),"the index of the components: %s",text)
+    testing.expect(t,!strings.contains(text,"Inspect_Derived"))
+    _,result,text=inspect(state,&out,"component.list",`{"include_runtime":true}`)
+    testing.expect(t,strings.contains(text,"Inspect_Derived"))
     _,result,text=inspect(state,&out,"component.list",`{"name":"Camera"}`)
     testing.expectf(t,strings.contains(text,`"default"`) && strings.contains(text,`"fields"`) && !strings.contains(text,`"left_out"`),"one whole: %s",text)
     _,result,text=inspect(state,&out,"component.list",`{"names":["Camera","Transform"]}`)

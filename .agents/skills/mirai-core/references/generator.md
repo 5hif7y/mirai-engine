@@ -24,9 +24,9 @@ package).
 
 | Target | Attributes & semantics |
 |---|---|
-| Component | `@(component)` -> `core.Table(T)` per world. Options: `shared` (multi-writer), `locks="Type ..."` (owns `shared` rows), `replicated` / `="owner"` / `="others"` / `="object"` ([multiplayer](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `single` (at most 1 enabled row at index 0 by turn order; section/prefab/joined rows arrive disabled; `@(storage,scene)` rejected), `far` (stays enabled on section unload: `Terrain`, `Foliage`, [unloaded](../../mirai-gameplay/references/libraries.md#scene-references)), `derived` (runtime-only; skipped by save/Duplicate/undo/doc), `description="..."`. Field line comments populate `Table_Info.fields`. |
+| Component | `@(component)` -> `core.Table(T)` per world. Options: `shared` (multi-writer), `locks="Type ..."` (owns `shared` rows), `replicated` / `="owner"` / `="others"` / `="object"` ([multiplayer](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `single` (at most 1 enabled row at index 0 by turn order; section/prefab/joined rows arrive disabled; `@(storage,scene)` rejected), `far` (stays enabled on section unload: `Terrain`, `Foliage`, [unloaded](../../mirai-gameplay/references/libraries.md#scene-references)), `derived` (runtime only), `derived,save` (runtime progress in saved games), `description="..."`. Field line comments populate `Table_Info.fields`. |
 | Storage | `@(storage)` holds one value. Options include `shared` (multiple writers), `queue` (many push, owner takes), [lifetimes and hooks](#storage-hooks), and [settings](../../mirai-projects/references/projects.md#project-settings). |
-| Step | `@(step="phases")` (`input`, `fixed`, `frame`, `late`, `ui`, `render`, `release`; `release` game-only; `ui` engine/editor-only). Options: `loops="game editor"`, `stage="..."` (default `intent`), `after="..."`, `before="..."`, `require="A B"` (early-return if any table empty), `server` (skipped on `Client` incl. resimulation; never on queue consumers). |
+| Step | `@(step="phases")` (`input`, `fixed`, `frame`, `late`, `ui`, `render`, `release`; `release` game-only; `ui` engine/editor-only). Options: `loops="game editor"`, `stage="..."` (default `intent`), `after="..."`, `before="..."`, `requires="A B"` (each table needs active rows or unseen removals), `server` (skipped on `Client` incl. resimulation; never on queue consumers). |
 | Other | `@(net_message)` (`from="client"\|"owner"`, `reliable`, [messages](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `@(draw="name")` and `@(ui="name")` (`proc(^ui.Context, ui.Draw_Node)`, `World_Info.draws`, [gui](../../mirai-gameplay/references/libraries.md#gui)), `@(params)`, `@(names)`/`@(name_bits)`/`@(name)`/`@(name_requires)`/`@(actions)` ([named ids](core.md#named-ids)), `@(record="...")` (`records_gen.odin` only, plain data, [game data](core.md#game-data)). |
 
 ```odin
@@ -37,7 +37,7 @@ HEALTH_DEFAULT :: Health{current = 100, max = 100}
 @(storage, queue)
 Damage_Requests :: struct { queue: core.Queue(Damage_Event) }
 
-@(step = "fixed", stage = "react", server, require = "Health")
+@(step = "fixed", stage = "react", server, requires = "Health")
 damage_apply :: proc(reqs: ^Damage_Requests, healths: ^core.Table(Health)) {
     for d in core.take(&reqs.queue) {
         if h := core.edit(healths, d.target); h != nil { h.current -= d.amount }
@@ -78,9 +78,21 @@ slices, maps, pointers, unions and strings. A `host,by_world` value lives in
 Settings cannot use `by_world`. Only a component can be `derived` or `replicated`.
 The `transient` field tag controls serialization independently of storage lifetime.
 
+A component can hold entity handles. Its nested structs and fixed arrays must also be plain.
+Generation rejects dynamic arrays, slices, maps, pointers, unions and strings in component rows.
+Documents, Add Component, Duplicate and undo omit all `derived` rows. A saved game includes
+`@(component,derived,save)` rows and remaps their entity handles on load.
+
+`mirai generate` and `mirai check` warn about unguarded fixed writes to host storage, including
+mutable call arguments. Pass read-only inputs by `core.Ref` and guard writes with
+`!time.resimulating`. Reserve `@(storage,host,by_world,replay_driver)` for network or rollback
+state that handles replay itself, such as a journal that deduplicates repeated events.
+
 The generator discovers public procedures beside the storage, including in another file of
 its package. Use the type's snake case, independent of any package prefix on the world field.
-For `Nav_Cache` the optional hooks are as follows.
+Generation rejects a suffix one edit or adjacent transposition away from a hook, including
+`_copykept` and `_save_preapre`. It also checks the prefix when the first parameter points to
+the storage. For `Nav_Cache` the optional hooks are as follows.
 
 | Name | Signature | Purpose |
 |---|---|---|
@@ -200,6 +212,11 @@ Every phase runs 7 fixed stages (`begin`, `input`, `intent` default, `apply`, `s
 `simulate` (locomotion, ragdolls, fields, terrain, places, physics step) -> `react`
 (destruction, post-physics anim, contacts) -> `end` (transforms, particles, net publish).
 
+- Use `stale="A B"` only for reads before the first writer in a later stage of the same
+  phase and loop. The intent stage and late phase may read derived rows from the previous pass.
+  Shared data, logs and explicit ordering need no annotation. A library only accounts for
+  writers in its own code and dependencies. A game sees all active writers. Generation rejects
+  empty, duplicate and ineffective entries in a complete schedule.
 - **Within a stage:** library order, respecting: (1) `after`/`before` names, (2) `queue` push
   before owner take, (3) write before read. Priority: **name > request > read** (cycles are
   errors resolved by one explicit name).

@@ -86,7 +86,7 @@ physics_prepare :: proc(state:^Physics_State,settings:core.Ref(Physics_Settings)
     queries.ready=state_make(state,settings.ptr,job_system,problems)
 }
 
-@(step="fixed",loops="game editor",stage="simulate",after="places_drop",stale="Fluid_Waves World_Transform")
+@(step="fixed",loops="game editor",stage="simulate",after="places_drop",stale="World_Transform")
 physics_step :: proc(
     state:^Physics_State,settings:core.Ref(Physics_Settings),requests:^Body_Requests,events:^Physics_Events,meshes:^Collider_Meshes,
     app:^host.App,time:core.Time,
@@ -181,7 +181,7 @@ physics_step :: proc(
     if whole {
         scope:=host.profile_part(app,"physics full sync")
         defer base.profile_end(scope)
-        collider_meshes_prune(meshes,app.assets)
+        if !time.resimulating {collider_meshes_prune(meshes,app.assets)}
         state.touched_all=true
         #reverse for &link,at in state.links.values {
             e:=state.links.entities[at]

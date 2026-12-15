@@ -195,6 +195,13 @@ a_cook_that_cannot_be_what_was_asked_says_why :: proc(t:^testing.T) {
     testing.expect(t,halfway.error==.Write_Failed && halfway.detail=="scenes/main.scene" && !os.exists(fmt.tprintf("%s/%s",output,asset.REGISTRY_INDEX)),halfway.detail)
 }
 
+@(private)
+keep_textures_manifest :: proc(t:^testing.T,folder:string) -> string {
+    manifest:=fmt.tprintf("%s/project/%s",folder,COOK_FILE)
+    testing.expect_value(t,os.write_entire_file(manifest,`{"textures":"keep"}`),nil)
+    return manifest
+}
+
 @(test)
 a_cook_ships_every_asset_of_an_active_plugin_under_its_prefix :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
@@ -208,7 +215,8 @@ a_cook_ships_every_asset_of_an_active_plugin_under_its_prefix :: proc(t:^testing
     material_write(t,&types,fmt.tprintf("%s/brushes/soft.mat",plugin),BRUSH,WOOD_COLOR,{})
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/readme.txt",plugin),"for the code of the plugin")==nil)
 
-    report:=cook_assets({assets=assets,output=output,plugins={{path=plugin,prefix="plugins/probe"}},allocator=context.temp_allocator})
+    report:=cook_assets({assets=assets,output=output,manifest=keep_textures_manifest(t,folder),
+        plugins={{path=plugin,prefix="plugins/probe"}},allocator=context.temp_allocator})
     if !testing.expectf(t,report.error==.None,"%v: %s",report.error,report.detail) {return}
     kept,_:=names(&report)
     testing.expect_value(t,kept,"materials/wood.mat models/crate.mesh plugins/probe/brushes/soft.mat plugins/probe/readme.txt prefabs/prop.prefab scenes/main.scene textures/wood_color.tex textures/wood_normal.tex ")
@@ -242,6 +250,7 @@ a_cook_ships_the_assets_the_code_of_the_game_names :: proc(t:^testing.T) {
     if folder=="" {return}
     assets,output:=fmt.tprintf("%s/project/assets",folder),fmt.tprintf("%s/ship/assets",folder)
     project_write(t,&types,assets)
+    manifest:=keep_textures_manifest(t,folder)
     SCENES :: "materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene textures/wood_color.tex textures/wood_normal.tex "
     Case :: struct {roots:[]string,server:bool,error:Cook_Error,kept:string,left:[]string,ids:[]base.Asset_Id}
     cases:=[]Case{
@@ -253,7 +262,8 @@ a_cook_ships_the_assets_the_code_of_the_game_names :: proc(t:^testing.T) {
         {nil,false,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene textures/blocks.tex textures/wood_color.tex textures/wood_normal.tex ",nil,{SPARE,{0x6e6f6e65,1},SPARE}},
     }
     for c in cases {
-        report:=cook_assets({assets=assets,output=output,code_roots=c.roots,code_ids=c.ids,server=c.server,allocator=context.temp_allocator})
+        report:=cook_assets({assets=assets,output=output,manifest=manifest,
+            code_roots=c.roots,code_ids=c.ids,server=c.server,allocator=context.temp_allocator})
         if !testing.expectf(t,report.error==c.error,"%v: %v %s",c.roots,report.error,report.detail) {continue}
         if c.error!=.None {
             testing.expect_value(t,report.detail,"materials/gone.mat")

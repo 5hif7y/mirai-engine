@@ -101,7 +101,7 @@ Net_Rate :: struct {
 }
 
 // One for each World, never copied.
-@(storage,host,by_world)
+@(storage,host,by_world,replay_driver)
 Terrain_Net :: struct {
     journal:multiplayer.Journal,
     sources:[dynamic]Net_Source, // client

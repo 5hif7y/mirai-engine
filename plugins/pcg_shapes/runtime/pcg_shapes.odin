@@ -213,9 +213,9 @@ output_seen :: proc "contextless" (cache:^Pcg_Shapes_Cache,e:core.Entity) -> ^Ou
 pcg_shapes_update :: proc(
     cache:^Pcg_Shapes_Cache,outputs:^core.Table(Pcg_Shapes_Output,.Read),parts:^core.Table(Pcg_Shape_Part,.Read),
     graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),
-    generated:core.Ref(pcg.Pcg_Generated),data:core.Ref(pcg.Pcg_Data),commands:core.Commands,allocator:runtime.Allocator,problems:^core.Problems,
+    generated:core.Ref(pcg.Pcg_Generated),data:core.Ref(pcg.Pcg_Data),commands:core.Commands,allocator:runtime.Allocator,problems:^core.Problems,time:core.Time,
 ) {
-    if cache==nil {return}
+    if time.resimulating || cache==nil {return}
     all:=core.touched(outputs,&cache.seen[0]) | core.touched(parts,&cache.seen[1]) | core.touched(graphs,&cache.seen[2])
     dirty:=all
     for row in 0..<core.count(outputs) {

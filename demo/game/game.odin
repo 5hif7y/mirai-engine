@@ -137,7 +137,7 @@ Action :: enum u8 {
 @(name="interface") INTERFACE_CONTEXT : inp.Input_Context : 3
 
 // A scene owns the bindings it borrows from the common player controls.
-@(step="fixed",stage="begin",before="input_contexts",stale="Input_Contexts Portal_Gun Interface_Demo")
+@(step="fixed",stage="begin",before="input_contexts",stale="Portal_Gun Interface_Demo")
 demo_contexts :: proc(
     control:^core.Table(Control_Demo,.Read),guns:^core.Table(Portal_Gun,.Read),
     interfaces:^core.Table(Interface_Demo,.Read),contexts:core.Ref(inp.Input_Contexts),
@@ -204,7 +204,7 @@ Demo_Controls :: struct {
 }
 
 // A cube that the seat of a body throws where it aims.
-@(step="fixed",stale="Vertical World_Transform")
+@(step="fixed")
 game_throw :: proc(players:^core.Table(Player),controls:Demo_Controls,spawner:scene.Spawner) {
     for row in 0..<core.count(players) {
         e:=core.entity_at(players,row)
@@ -217,7 +217,7 @@ game_throw :: proc(players:^core.Table(Player),controls:Demo_Controls,spawner:sc
 
 // A door used opens or closes. Doors slide towards where they are, or a button pressed for them,
 // says, at a constant speed; one that is a body as a kinematic request.
-@(step="fixed",stale="Floor_Button World_Transform")
+@(step="fixed",stale="Floor_Button")
 game_doors :: proc(
     doors:^core.Table(Door),buttons:^core.Table(Floor_Button,.Read),used:core.Ref(scene.Interaction_Events),
     transforms:^core.Table(core.Transform),worlds:^core.Table(core.World_Transform,.Read),bodies:^phys.Body_Requests,
@@ -268,7 +268,7 @@ game_swatches :: proc(meshes:^core.Table(render.Mesh_Renderer),swatches:^core.Ta
 
 // The pose of a body belongs to the simulation: a spinning or bobbing body gets
 // it as one kinematic request with both motions, the rest is written in place.
-@(step="fixed",stale="World_Transform")
+@(step="fixed")
 game_animate :: proc(
     spins:^core.Table(Spin),bobs:^core.Table(Bob),transforms:^core.Table(core.Transform),
     worlds:^core.Table(core.World_Transform,.Read),bodies:^phys.Body_Requests,time:core.Time,

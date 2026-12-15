@@ -246,6 +246,7 @@ form_place :: proc(w:core.World_Ref,form:^Form,asset_types:^asset.Types,desc:Ins
     for &c in form.components {
         if copied && c.membership {continue}
         info:=&w.info.tables[c.table]
+        if !component_stored(info,desc.saved) {continue}
         table:=core.world_table_at(w,info)
         report.components+=len(c.rows)
         named:=0

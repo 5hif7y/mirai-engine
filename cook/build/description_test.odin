@@ -59,6 +59,8 @@ Module :: struct {}
 Port :: struct {sealed:bool}
 @(component,derived)
 Port_State :: struct {open:bool}
+@(component,derived,save)
+Port_History :: struct {ticks:u32}
 @(storage)
 Hulls :: struct {seen:u64}
 Plain :: struct {value:f32}

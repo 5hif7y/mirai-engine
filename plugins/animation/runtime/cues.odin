@@ -104,7 +104,7 @@ marker_cue_before :: proc(a,b:Marker_Cue_Ready) -> bool {
 // Plays the cue of each marker an entity crossed in the tick, through
 // audio.cue_play by that entity: the row of its .character for that name or,
 // without a .character, its Marker_Cue rows of that marker.
-@(step="fixed",stage="react",loops="game",after="animation_place",stale="World_Transform")
+@(step="fixed",stage="react",loops="game",after="animation_place")
 animation_cues :: proc(
     animations:^core.Table(Animation,.Read),events:core.Ref(Animation_Events),poses:core.Ref(Rig_Poses),
     characters:core.Ref(Character_Assets),

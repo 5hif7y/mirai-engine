@@ -95,7 +95,7 @@ game_seats :: proc(
 }
 
 // Each person gets a dog behind it.
-@(step="fixed",server,stale="World_Transform")
+@(step="fixed",server)
 game_dogs :: proc(
     spawner:scene.Spawner,follows:^core.Table(Follow,.Read),players:^core.Table(Player,.Read),
     seats:^core.Table(inp.Seat,.Read),demos:^core.Table(Control_Demo,.Read),worlds:^core.Table(core.World_Transform,.Read),
@@ -127,7 +127,7 @@ companion_of :: proc(follows:^core.Table(Follow,$A),leader:core.Entity) -> core.
 
 // A follower no seat drives walks toward the body of its leader, facing it,
 // until it is near, where this end decides what it does.
-@(step="fixed",stale="World_Transform")
+@(step="fixed")
 game_follow :: proc(
     follows:^core.Table(Follow,.Read),seat_state:core.Ref(inp.Seats),moves:^core.Table(inp.Move_Input),walks:^core.Table(locomotion.Walk,.Read),
     worlds:^core.Table(core.World_Transform,.Read),remotes:^core.Table(core.Remote,.Read),

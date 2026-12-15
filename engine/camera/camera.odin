@@ -379,7 +379,7 @@ Follow_View :: struct {
     verticals:^core.Table(core.Vertical,.Read),
 }
 
-@(step="late",stale="Propagation World_Transform")
+@(step="late",stale="Propagation")
 camera_follow :: proc(
     follows:^core.Table(Camera_Follow),states:^core.Table(Camera_Follow_State),
     cameras:^core.Table(render.Camera),transforms:^core.Table(core.Transform),

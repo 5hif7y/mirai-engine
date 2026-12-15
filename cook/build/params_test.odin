@@ -47,7 +47,7 @@ a_params_struct_binds_each_field_as_its_parameter :: proc(t:^testing.T) {
 import "mirai:core"
 @(params) Outer :: struct {look:core.Looker,spots:^core.Table(core.Spot,.Read)}
 @(params) Middle :: struct {outer:Outer}
-@(step="fixed",require="core.Spot") game_look :: proc(marks:^core.Table(core.Mark),group:Middle,world:core.World_Read) {}
+@(step="fixed",requires="core.Spot") game_look :: proc(marks:^core.Table(core.Mark),group:Middle,world:core.World_Read) {}
 @(step="fixed") game_move :: proc(move:core.Mover,asks:^core.Asks,clock:core.Clock) {}
 `
     p,ok:=params_project(t,folder,PARAMS_CORE,game_source)

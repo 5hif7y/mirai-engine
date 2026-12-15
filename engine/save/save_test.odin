@@ -12,6 +12,7 @@ import "core:slice"
 import "core:time"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:engine/input"
 import "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/base"
@@ -20,7 +21,7 @@ import "mirai:std/serial"
 import stbi "vendor:stb/image"
 
 @(private)
-@(component)
+@(component,derived,save)
 Capture_Value :: struct {value:u32}
 
 Capture_Op :: enum u8 {Add,Edit,Remove}
@@ -72,6 +73,8 @@ Save_Test_World :: struct {
     time:core.Time,
     capture_source:Capture_Source,
     capture_values:core.Table(Capture_Value),
+    contexts:core.Table(input.Saved_Input_Context),
+    verticals:core.Table(core.Vertical),
     copy_counter:Copy_Counter,
 }
 
@@ -102,6 +105,53 @@ save_test_destroy :: proc(f:^Save_Test) {
     host.app_world_free(&f.app,f.w)
     delete(f.app.worlds)
     test_info_destroy(&f.info)
+}
+
+@(test)
+a_saved_runtime_row_remaps_entities_and_never_enters_a_scene :: proc(t:^testing.T) {
+    f:Save_Test
+    if !save_test_init(t,&f) {return}
+    defer save_test_destroy(&f)
+    w:=f.w
+    ref:=host.app_world_ref(&f.app,w)
+    // Saving omits the first entity, so the restored handle cannot equal the original.
+    omitted,owner,target:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.transients,omitted,{})
+    core.add(&w.ids,owner,{1})
+    core.add(&w.ids,target,{2})
+    core.add(&w.contexts,owner,{seat=target,order=42})
+    core.add(&w.verticals,owner,{})
+    core.world_settle(ref)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    document:asset.Scene
+    _,error:=scene.capture(ref,&document,&types,{id={1,2}})
+    if !testing.expect_value(t,error,scene.Error.None) {return}
+    defer asset.scene_destroy(&document)
+    _,listed:=asset.scene_component(&document,"Saved_Input_Context")
+    testing.expect(t,!listed && asset.scene_entity_count(&document)==2)
+    out:serial.Writer
+    serial.writer_init(&out)
+    defer serial.writer_destroy(&out)
+    if !testing.expect_value(t,capture(ref,nil,context.allocator,&out),Error.None) {return}
+    if !testing.expect_value(t,restore(ref,&f.app,serial.writer_bytes(&out)),Error.None) {return}
+    saved,ok:=core.get(&w.contexts,core.entity_of(&w.entities,1))
+    testing.expect(t,ok && saved.order==42 && saved.seat!=target && saved.seat==core.entity_of(&w.entities,2))
+    testing.expect_value(t,core.count(&w.verticals),0)
+
+    // A document that names the runtime table still cannot create its rows.
+    if !testing.expect_value(t,asset.scene_set(&document,1,"Saved_Input_Context",
+        &input.Saved_Input_Context{order=7}),asset.Error.None) {return}
+    out.count=0
+    if !testing.expect_value(t,asset.scene_write(&document,&out),asset.Error.None) {return}
+    file:asset.Asset
+    if !testing.expect_value(t,asset.asset_open(&file,serial.writer_bytes(&out)),asset.Error.None) {return}
+    defer asset.asset_close(&file)
+    _,placed:=scene.instantiate(ref,&file,&types,{fresh=true})
+    if !testing.expect_value(t,placed,scene.Error.None) {return}
+    core.world_settle(ref)
+    testing.expect_value(t,core.count(&w.contexts),1)
 }
 
 // An entity without an Id, as a transient copy, travels with one it is lent

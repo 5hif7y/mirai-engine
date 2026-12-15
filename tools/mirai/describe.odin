@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 import "mirai:cook/build"
 import "mirai:editor/api"
+import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
@@ -12,11 +13,21 @@ import "mirai:std/subprocess"
 // of the project (built first when it is not current), and answers
 // engine.describe, or a search by words (editor.describe_command).
 
-// engine.describe of the editor of the project, or of no editor when the
-// project has none open.
+describe_live :: proc(connection:Connection,offline:bool) -> bool {
+    return !offline && connection_editor(connection).port!=0
+}
+
 describe_call :: proc(connection:Connection,params:string) -> (result:string,err:api.Error,called:bool) {
-    if connection.project=="" || connection_editor(connection).port!=0 {return rpc_call_waiting(connection,"engine.describe",params,1)}
-    return describe_offline(connection,{"--params",params})
+    if !describe_live(connection,false) {return describe_offline(connection,{"--params",params})}
+    return describe_rpc(connection,params)
+}
+
+@(private="file")
+describe_rpc :: proc(connection:Connection,params:string) -> (result:string,err:api.Error,called:bool) {
+    // If the session closed after discovery, never start another one just to read its index.
+    target:=connection
+    target.named=false
+    return rpc_call_waiting(target,"engine.describe",params,1)
 }
 
 // What the import program answers of the project of connection, with no
@@ -43,17 +54,64 @@ describe_offline :: proc(connection:Connection,args:[]string) -> (result:string,
     return string(stdout),{},true
 }
 
-// mirai rpc describe --search <word>...: the methods that do what the words
-// say, and the components, record types, named values, actions and presets
-// that say them.
+// Search the live index with the same word ranking as offline describe.
+describe_search_text :: proc(listing,query:string) -> string {
+    d:=rpc_describe_read(listing)
+    methods:=make([dynamic]api.Method,context.temp_allocator)
+    for &brief in d.core {
+        append(&methods,api.Method{name=base.text_get(brief.name[:]),summary=base.text_get(brief.summary[:]),flags={.Core}})
+    }
+    for &group in d.others {
+        for name in strings.fields(base.text_get(group.methods[:]),context.temp_allocator) {
+            append(&methods,api.Method{name=name,plugin=base.text_get(group.plugin[:])})
+        }
+    }
+    index:=api.Server{methods=methods[:],method_count=len(methods)}
+    b:=strings.builder_make(context.temp_allocator)
+    for method in api.methods_doing(&index,query,12,context.temp_allocator) {
+        if method.summary!="" {fmt.sbprintfln(&b,"  %s: %s",method.name,method.summary)}
+        else {fmt.sbprintfln(&b,"  %s (%s)",method.name,method.plugin)}
+    }
+    words:=strings.fields(strings.to_lower(query,context.temp_allocator),context.temp_allocator)
+    for active in ([]bool{true,false}) {
+        for &name in (active?d.active_plugins:d.other_plugins) {
+            plugin:=base.text_get(name[:])
+            lower:=strings.to_lower(plugin,context.temp_allocator)
+            for word in words {
+                if strings.contains(lower,word) {
+                    fmt.sbprintfln(&b,"  %s (%s plugin)",plugin,active?"active":"inactive")
+                    break
+                }
+            }
+        }
+    }
+    return strings.to_string(b)
+}
+
 describe_search :: proc(connection:Connection,words:[]string) -> int {
-    if len(words)==0 {
+    args:=make([dynamic]string,context.temp_allocator)
+    append(&args,"--search")
+    offline:=false
+    for word in words {
+        if word=="--offline" {offline=true;continue}
+        append(&args,word)
+    }
+    if len(args)==1 {
         fmt.eprintln("mirai rpc describe --search: give words of what you look for, as spawn enemy")
         return 2
     }
-    args:=make([dynamic]string,context.temp_allocator)
-    append(&args,"--search")
-    append(&args,..words)
+    if describe_live(connection,offline) {
+        listing,err,called:=describe_rpc(connection,"{}")
+        if !called {return rpc_fail(err)}
+        query:=strings.join(args[1:]," ",context.temp_allocator)
+        text:=describe_search_text(listing,query)
+        if text=="" {
+            fmt.eprintfln("No live methods match %q. Use describe --search %s --offline to search project types and presets too.",query,query)
+            return 1
+        }
+        fmt.print(text)
+        return 0
+    }
     text,err,called:=describe_offline(connection,args[:])
     if !called {return rpc_fail(err)}
     fmt.print(text)

@@ -77,8 +77,10 @@ AUDIT_FLAGS :: 64
 
 Audit_World :: enum u8 {Auto,Document,Game}
 
+Audit_Severity :: enum u8 {Error,Warn,Info}
+
 Audit_Flag :: struct {
-    severity:editor.Audit_Severity,
+    severity:Audit_Severity,
     area:editor.Audit_Area,
     code:string `mirai:"label=The cause as <area>.<cause>, or the code of a core.report problem"`,
     entity:string `mirai:"optional,label=The name of the entity it is about; absent when it is about the world"`,
@@ -120,7 +122,10 @@ Api_Play_Audit_Params :: struct {
 Api_Audit :: struct {
     passed:bool `mirai:"label=No flag of severity Error"`,
     flags:[]Audit_Flag `mirai:"label=Errors first"`,
-    flags_more:int `mirai:"optional,label=Flags that did not fit"`,
+    total_errors:int,
+    total_warnings:int,
+    total_info:int,
+    truncated:int `mirai:"optional,label=Findings omitted from flags but included in the totals"`,
     summary:Audit_Summary,
 }
 
@@ -138,7 +143,7 @@ Audit :: struct {
     w:core.World_Ref,
     allocator:runtime.Allocator,
     flags:[dynamic]Audit_Flag,
-    more:int,
+    totals:[Audit_Severity]int,
     summary:Audit_Summary,
 }
 
@@ -157,8 +162,17 @@ Audit_Status :: struct {
 
 @(private)
 audit_add :: proc(a:^Audit,f:Audit_Flag) {
-    if len(a.flags)>=AUDIT_FLAGS {a.more+=1;return}
-    append(&a.flags,f)
+    a.totals[f.severity]+=1
+    // Keep the first findings of each severity, dropping the least severe tail.
+    if len(a.flags)<AUDIT_FLAGS {
+        if _,err:=append(&a.flags,f);err!=nil {return}
+    } else if f.severity>=a.flags[AUDIT_FLAGS-1].severity {return}
+    at:=len(a.flags)-1
+    for at>0 && a.flags[at-1].severity>f.severity {
+        a.flags[at]=a.flags[at-1]
+        at-=1
+    }
+    a.flags[at]=f
 }
 
 @(private)
@@ -220,7 +234,7 @@ audit_provided :: proc(a:^Audit) {
         if provider.audit!=nil {provider.audit(a.s,a.w,&findings,a.allocator)}
     }
     for f in findings {
-        flag:=Audit_Flag{severity=f.severity,area=f.area,code=f.code,message=f.message,fix=f.fix}
+        flag:=Audit_Flag{severity=f.severity==.Error?.Error:.Warn,area=f.area,code=f.code,message=f.message,fix=f.fix}
         if f.entity!=core.NONE {flag.entity=audit_entity(a,f.entity)}
         audit_add(a,flag)
     }
@@ -497,7 +511,7 @@ audit_shadow_lights :: proc(a:^Audit) {
 }
 
 @(private)
-audit_vram_severity :: proc "contextless" (mem:editor.Api_Gpu_Memory) -> (flagged:bool,severity:editor.Audit_Severity) {
+audit_vram_severity :: proc "contextless" (mem:editor.Api_Gpu_Memory) -> (flagged:bool,severity:Audit_Severity) {
     if mem.host_memory>0 {return true,.Error}
     if mem.budget_mb>0 && mem.used_mb>=AUDIT_VRAM_WARN_SHARE*mem.budget_mb {return true,.Warn}
     return false,.Warn
@@ -749,7 +763,7 @@ audit_ui :: proc(a:^Audit,r:^editor.Run) {
 }
 
 @(private)
-audit_frame_severity :: proc "contextless" (frame_ms,budget:f32) -> (flagged:bool,severity:editor.Audit_Severity) {
+audit_frame_severity :: proc "contextless" (frame_ms,budget:f32) -> (flagged:bool,severity:Audit_Severity) {
     if budget<=0 || frame_ms<=budget {return false,.Warn}
     return true,.Error if frame_ms>2*budget else .Warn
 }
@@ -774,13 +788,13 @@ audit_frame :: proc(a:^Audit,frame_ms,budget:f32,status:^Audit_Status) {
 }
 
 @(private)
-audit_finish :: proc(a:^Audit) -> (result:Api_Audit) {
-    slice.stable_sort_by(a.flags[:],proc(x,y:Audit_Flag) -> bool {return x.severity<y.severity})
-    result={passed=true,flags=a.flags[:],flags_more=a.more,summary=a.summary}
-    for &f in a.flags {
-        if f.severity==.Error {result.passed=false}
+audit_finish :: proc(a:^Audit) -> Api_Audit {
+    n:=a.totals
+    return {
+        passed=n[.Error]==0,flags=a.flags[:],summary=a.summary,
+        total_errors=n[.Error],total_warnings=n[.Warn],total_info=n[.Info],
+        truncated=n[.Error]+n[.Warn]+n[.Info]-len(a.flags),
     }
-    return
 }
 
 @(private)

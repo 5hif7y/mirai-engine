@@ -70,12 +70,16 @@ editor. Use `mirai rpc` with an open editor for visual VFX (`.particle`) and ani
 1. Open headless with `mirai session start [project] --sandbox` (Kai sandbox by default; `stop`
    restores files without publishing; `stop --orphans` cleans dead runs). `mirai rpc --project <p>`
    and `mirai mcp` auto-start a headless session on an ephemeral port.
-2. Discover schemas with `mirai rpc describe [plugin|method...]`. Filter outputs with `--select`
-   (`_select` in MCP) and wait with `--wait-until` (`_wait_until`).
+2. Discover schemas with `mirai rpc describe [plugin|method...]`. Use `describe --search WORD` for
+   the live index or add `--offline` to include project types and presets. Filter outputs with
+   `--select` (`_select` in MCP) and wait with `--wait-until` (`_wait_until`). Capture filmstrips
+   advance Play ticks and cannot be polled.
 3. Edit entities with `scene.write` (partial patch by default; `replace:true` for full subtree under
-   `root`). Wrap multi-method atomic edits in `batch` with `transaction:true`.
-4. Verify with `scene.inspect`, `scene.audit`, `render.inspect_entity`, `play.audit` or `capture`;
-   undo with `history.undo`. Failed calls change nothing.
+   `root`). With `transaction:true`, `batch` undoes in-memory scene and document edits on failure.
+   Files already written by `asset.*` or offline multi-document commands persist. Use a Kai
+   sandbox (`--sandbox`) to roll back disk edits when the session stops.
+4. Verify with `scene.inspect`, `scene.audit`, `render.inspect_entity`, `play.audit` or `capture`.
+   Use `history.undo` for the last undo step.
 5. After project Odin changes, `build.start` (or `play.start`) compiles and hot-reloads in place.
    After engine/shader edits, `mirai build editor` updates or restarts the open session.
 6. Close with `engine.shutdown` or `mirai session stop` (edits are already flushed to disk).

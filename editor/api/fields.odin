@@ -342,7 +342,7 @@ Call_Options :: struct {
 // The params without the reserved ones and what those ask for. Params that are
 // not an object are left for the reader of the method to refuse.
 @(private)
-call_options_take :: proc(s:^Server,params:string) -> (rest:string,options:Call_Options,err:Error,ok:bool) {
+call_options_take :: proc(s:^Server,method:^Method,params:string) -> (rest:string,options:Call_Options,err:Error,ok:bool) {
     rest=params
     if !strings.contains(params,`"_`) {return rest,{},{},true}
     allocator:=base.arena_allocator(&s.scratch)
@@ -375,6 +375,14 @@ call_options_take :: proc(s:^Server,params:string) -> (rest:string,options:Call_
             options.wait_seconds=seconds
         case:
             append(&kept,member)
+        }
+    }
+    // Every filmstrip needs count or segments. Frames alone settle one image.
+    if options.waits && method.name=="capture" {
+        for member in kept {
+            if base.name_same(member.name,"count") || base.name_same(member.name,"segments") {
+                return rest,{},{INVALID_PARAMS,"A capture filmstrip advances Play ticks. Call it once without _wait_until, or wait on a single image without count or segments.",""},false
+            }
         }
     }
     if len(kept)==len(members) {return rest,{},{},true}
@@ -423,7 +431,7 @@ fields_select :: proc(allocator:runtime.Allocator,result:string,select:[]Json_Pa
 // that the result does not have.
 method_call :: proc(s:^Server,method:^Method,params:string,out:^serial.Writer) -> (err:Error,ok:bool,selected,note:string) {
     allocator:=base.arena_allocator(&s.scratch)
-    rest,options,problem,read:=call_options_take(s,params)
+    rest,options,problem,read:=call_options_take(s,method,params)
     if !read {return problem,false,"",""}
     if (options.waits || options.wait_seconds>0) && .Read_Only not_in method.flags {
         return {INVALID_PARAMS,format_text(allocator,"%s changes things, and %s would call it again until its condition holds: call it once without %s and %s, then wait on a read-only method, such as its status method (build.status after build.start)",method.name,PARAM_WAIT_UNTIL,PARAM_WAIT_UNTIL,PARAM_WAIT_SECONDS),""},false,"",""

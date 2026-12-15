@@ -68,6 +68,32 @@ select_keeps_the_fields_it_names_and_tools_keep_the_whole_structured_result :: p
     }
 }
 
+@(test)
+capture_waits_only_on_single_images :: proc(t:^testing.T) {
+    f:Fixture
+    if !fixture_start(&f,t) {return}
+    defer fixture_finish(&f)
+    Params :: struct {frames,every,count:int `mirai:"optional"`,segments:[]int `mirai:"optional"`}
+    calls:=0
+    testing.expect_value(t,method_register(&f.server,{
+        name="capture",flags={.Read_Only},params=type_info_of(Params),result=type_info_of(Count_Result),
+        handler=count_handler,user=&calls,
+    }),Register_Error.None)
+    for fields in ([]string{`"every":1,"count":2`,`"every":2,"segments":[3]`,`"Count":3,"Segments":[4]`}) {
+        reply:=rpc(t,&f,strings.concatenate({
+            `{"jsonrpc":"2.0","id":1,"method":"capture","params":{`,fields,`,"_wait_until":"value>0"}}`,
+        },context.temp_allocator))
+        testing.expect_value(t,integer(at(reply,"error","code")),INVALID_PARAMS)
+        testing.expect(t,strings.contains(string_of(at(reply,"error","message")),"filmstrip"))
+    }
+    testing.expect_value(t,calls,0)
+    reply:=rpc(t,&f,`{"jsonrpc":"2.0","id":2,"method":"capture","params":{"frames":1,"_wait_until":"value=2"}}`)
+    testing.expect_value(t,integer(at(reply,"result","value")),2)
+    testing.expect_value(t,calls,2)
+    once:=rpc(t,&f,`{"jsonrpc":"2.0","id":3,"method":"capture","params":{"every":1,"count":2}}`)
+    testing.expect_value(t,integer(at(once,"result","value")),3)
+}
+
 // A request that waits for its condition while another one arrives, and what it was answered.
 @(private="file")
 Waiter :: struct {

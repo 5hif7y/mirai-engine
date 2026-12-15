@@ -9,6 +9,8 @@ import "core:strings"
 import "core:testing"
 import stbi "vendor:stb/image"
 import "mirai:asset"
+import "mirai:cook/workspace"
+import "mirai:editor/api"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -426,4 +428,94 @@ asset_export_decodes_rgba8_bc1_bc7_and_rejects_hostile_inputs :: proc(t:^testing
         testing.expectf(t,asset_export("",entry.args)==entry.want,"%s: expected exit %d",entry.name,entry.want)
     }
     testing.expect(t,!os.exists(bad_out),"hostile export calls must not create output PNG")
+}
+
+@(test)
+asset_set_and_remove_respect_project_ownership :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"asset-writer")
+    if root=="" {return}
+    os.make_directory_all(project.path(root,"assets","nested"))
+    testing.expect_value(t,os.write_entire_file(project.path(root,project.PROJECT_FILE),"{}"),nil)
+    file:=project.path(root,"assets","nested","a.mat")
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    if !testing.expect_value(t,asset.material_save(file,&types,{id={1,1},info=asset.MATERIAL_DEFAULTS}),asset.Error.None) {return}
+    before,_:=os.read_entire_file(file,context.allocator)
+    guard,taken:=asset_writer("set",file)
+    if !testing.expect(t,taken) {return}
+    duplicate,second,_,_:=workspace.lock_take(workspace.writer_path(root),"other writer")
+    testing.expect(t,!second)
+    workspace.lock_release(&duplicate)
+    workspace.lock_release(&guard)
+    port:=project.path(root,".mirai",api.PORT_FILE)
+    for editor in ([]bool{false,true}) {
+        lock:workspace.Lock
+        if editor {
+            data,_:=serial.text_encode(api.Port_File{project=root,pid=os.get_pid(),port=8000},.Line,context.allocator)
+            testing.expect_value(t,os.write_entire_file(port,data),nil)
+        } else {
+            taken:bool
+            lock,taken,_,_=workspace.lock_take(workspace.writer_path(root),"other writer")
+            if !testing.expect(t,taken) {return}
+        }
+        testing.expect_value(t,asset_set("",{file,"material.alpha_mode=Blend"}),1)
+        testing.expect_value(t,asset_rm("",{file}),1)
+        after,err:=os.read_entire_file(file,context.allocator)
+        testing.expect(t,err==nil && string(before)==string(after))
+        if editor {os.remove(port)} else {workspace.lock_release(&lock)}
+    }
+    testing.expect_value(t,asset_set("",{file,"material.alpha_mode=Blend"}),0)
+    testing.expect_value(t,asset_rm("",{file}),0)
+}
+
+@(test)
+asset_audit_counts_a_diamond_once_and_finds_shortest_chains :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"audit-graph")
+    if folder=="" {return}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    files:=[]struct{path:string,kind:asset.Fourcc,refs:[]base.Asset_Id}{
+        {"a.scene",asset.KIND_SCENE,{{1,3},{1,4}}},
+        {"b.ui",asset.KIND_UI,{{1,5}}},
+        {"left.mat",asset.KIND_MATERIAL,{{1,4},{1,5}}},
+        {"right.mat",asset.KIND_MATERIAL,{{1,5}}},
+        {"leaf.tex",asset.KIND_TEXTURE,nil},
+    }
+    sizes:[5]i64
+    for file,i in files {
+        doc:asset.Document
+        asset.document_init(&doc,file.kind,{1,u64(i+1)})
+        defer asset.document_destroy(&doc)
+        if len(file.refs)>0 {
+            _,err:=asset.document_put(&doc,&types,"refs",file.refs)
+            testing.expect_value(t,err,asset.Error.None)
+        }
+        path:=project.path(folder,file.path)
+        testing.expect_value(t,asset.document_save(&doc,path),asset.Error.None)
+        data,_:=os.read_entire_file(path,context.allocator)
+        sizes[i]=i64(len(data))
+    }
+    r:asset.Registry
+    asset.registry_init(&r,folder)
+    defer asset.registry_destroy(&r)
+    if !testing.expect_value(t,asset.registry_scan(&r),asset.Error.None) {return}
+    rows:=audit_roots(&r,"",2)
+    if !testing.expect_value(t,len(rows),2) {return}
+    a:=sizes[0]+sizes[2]+sizes[3]
+    testing.expect_value(t,rows[0],Audit_Root{"a.scene",a+sizes[4],a,sizes[4],4})
+    testing.expect_value(t,rows[1],Audit_Root{"b.ui",sizes[1]+sizes[4],sizes[1],sizes[4],2})
+    testing.expect_value(t,audit_roots(&r,"",1)[0],rows[0])
+    at,found:=r.by_id[{1,5}]
+    if !testing.expect(t,found) {return}
+    chains:=audit_why(&r,"",at,2)
+    if !testing.expect_value(t,len(chains),2) {return}
+    testing.expect(t,slice.equal(chains[0],[]string{"b.ui","leaf.tex"}))
+    testing.expect(t,slice.equal(chains[1],[]string{"a.scene","left.mat","leaf.tex"}))
+    testing.expect_value(t,asset_audit("",{folder,"--why","00000000000000010000000000000005","--top","1","--json"}),0)
+    testing.expect_value(t,asset_audit("",{folder,"--roots","--json"}),0)
+    testing.expect_value(t,asset_audit("",{folder,"--why","leaf.tex","--roots"}),2)
 }

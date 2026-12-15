@@ -53,7 +53,7 @@ COMMAND_USAGE :: `Usage: mirai ui describe [Kind] | paths <asset> <node> <bindin
        mirai ui read <asset> [--node N] [--out <file>]
        mirai scene read <scene|prefab> [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>]
        mirai ui|scene write|patch <asset> <document file | -> [...]
-       mirai scene write|patch <asset> <document file | -> [--revision R | --if-revision R]
+       mirai scene write|patch <asset> <document file | -> [--revision R] [--dry-run (patch only)]
        mirai ui|scene check [<asset>...]
        mirai texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv>
        mirai records create <table> [<document>] | read <table> [--out <file>] | write|patch <table> <document> | check [<table>...]`
@@ -84,6 +84,7 @@ Project :: struct {
     assets:Assets,
     library:host.Project_Library,
     portable:core.World_Info,
+    dry_run:bool,
     expected:string, // offline scene revision, checked under the writer lock
     info:^core.World_Info, // generated layouts or compiled game types
     source:string,         // the code of the language its texts are written in (UI_Settings.source)
@@ -343,9 +344,9 @@ command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate,i
     }
     if len(rest)<2 || rest[0]!="asset" && rest[0]!="ui" && rest[0]!="scene" && rest[0]!="texts" && rest[0]!="records" {fmt.wprintln(errors,COMMAND_USAGE);return 2}
     kind:=Document_Kind.Ui if rest[0]=="ui" else Document_Kind.Scene
-    expected,trimmed,valid:=workspace.author_revision_take(rest[0],rest[1:])
+    expected,dry_run,trimmed,valid:=workspace.author_options_take(rest[0],rest[1:])
     if !valid || expected!="" && len(trimmed)!=3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
-    if expected!="" {
+    if expected!="" || dry_run {
         copy(rest[1:],trimmed)
         resize(&rest,1+len(trimmed))
     }
@@ -369,7 +370,7 @@ command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate,i
     }
     if len(roots)==0 {append(&roots,".")}
     root:=project_choose(roots[:],engine,rest[2] if len(rest)>2 else "")
-    p:=Project{expected=expected}
+    p:=Project{expected=expected,dry_run=dry_run}
     writer:workspace.Lock
     defer workspace.lock_release(&writer)
     if workspace.author_writes(rest[0],verb) {
@@ -658,7 +659,13 @@ command_write :: proc(run:^Run,args:[]string) -> int {
             if _,under:=asset.registry_relative(&run.p.registry,absolute);!under {outside=absolute}
         }
         written,problem=ui_write(run.p,path,string(text),outside,run.verb=="patch")
-    case .Scene: written,problem=scene_write(run.p,path,string(text),run.verb=="patch")
+    case .Scene:
+        if run.p.dry_run {
+            preview:Apply_Result
+            _,problem=scene_write(run.p,path,string(text),true,&preview)
+            return query_print(preview,problem,run.output,run.errors)
+        }
+        written,problem=scene_write(run.p,path,string(text),run.verb=="patch")
     }
     if problem!="" {run_fail(run,args[0],problem);return 1}
     state:="unchanged" if written.same else "made" if written.fresh else "written"

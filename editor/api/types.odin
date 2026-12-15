@@ -369,6 +369,7 @@ Author_Edit :: struct {
 }
 
 Author_Apply :: struct {
+    dry_run:bool `mirai:"optional,label=Validate and preview a scene patch without applying it"`,
     expected:string `mirai:"label=Revision returned by author.read or author.revision"`,
     kind:string `mirai:"label=scene, ui, records or texts"`,
     verb:string `mirai:"label=write, patch, create, import or set"`,

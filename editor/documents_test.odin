@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:cook/author"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
@@ -370,17 +371,48 @@ author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t
         {asset="level.scene",text=`{"entities":[{"name":"Second"}]}`},
     }}
     apply :: proc(s:^Session,request:^api.Author_Apply) -> string {
-        method:=api.Method{params_id=api.Author_Apply,result_id=Author_Result}
-        result:Author_Result
+        method:=api.Method{params_id=api.Author_Apply,result_id=author.Apply_Result}
+        result:author.Apply_Result
         call:=api.Call{method=&method,params=request,result=&result,allocator=context.temp_allocator}
         api_author_apply(s,&call)
         return call.error.message if call.failed else ""
     }
     steps:=len(f.edits.steps)
     before:=len(core.world_table_of(w,core.Id).entities)
+    request.dry_run=true
+    method:=api.Method{name="author.apply",params_id=api.Author_Apply,result_id=author.Apply_Result}
+    preview:author.Apply_Result
+    trial:=api.Call{method=&method,params=&request,result=&preview,allocator=context.temp_allocator}
+    testing.expect(t,!api_call_edits(&trial))
+    seed,cursor:=s.id_state,f.edits.cursor
+    api_author_apply(s,&trial)
+    if !testing.expect(t,!trial.failed && preview.dry_run && preview.revision==snapshot.revision,trial.error.message) {return}
+    testing.expect(t,len(preview.created)==2 && preview.created[0].path=="First" && preview.created[1].path=="Second")
+    testing.expect(t,len(preview.updated)==0 && len(preview.deleted)==0)
+    testing.expect_value(t,s.id_state,seed)
+    testing.expect_value(t,f.edits.cursor,cursor)
+    testing.expect_value(t,len(f.edits.steps),steps)
+    testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before)
+    testing.expect_value(t,author_revision(s),snapshot.revision)
+    invalid:=api.Author_Apply{kind="scene",verb="patch",expected=snapshot.revision,dry_run=true,
+        edits={{asset="level.scene",text=`{"entities":[{"name":"New"},{"name":"Bad","components":{"Missing":{}}}]}`}}}
+    testing.expect(t,strings.contains(apply(s,&invalid),"Missing"))
+    testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before)
+    testing.expect_value(t,author_revision(s),snapshot.revision)
+    request.dry_run=false
     if !testing.expect_value(t,apply(s,&request),"") {return}
     testing.expect_value(t,len(f.edits.steps),steps+1)
     testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before+2)
+    update:=api.Author_Apply{kind="scene",verb="patch",expected=author_revision(s),dry_run=true,
+        edits={{asset="level.scene",text=`{"entities":[{"name":"First","position":[1,2,3]},{"name":"Second","delete":true}]}`}}}
+    trial.params=&update
+    api_author_apply(s,&trial)
+    testing.expect(t,!trial.failed && len(preview.updated)==1 && preview.updated[0].path=="First" &&
+        len(preview.deleted)==1 && preview.deleted[0].path=="Second" &&
+        len(preview.components_changed)==1 && preview.components_changed[0]=="Transform",trial.error.message)
+    testing.expect_value(t,len(f.edits.steps),steps+1)
+    testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before+2)
+    testing.expect_value(t,author_revision(s),update.expected)
     live:Live_Open
     s.live=&live
     testing.expect(t,strings.contains(apply(s,&request),"Live"))

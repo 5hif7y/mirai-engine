@@ -965,12 +965,19 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     snapshot:=author_run("--project",root,"--engine",engine,"scene","read",scene)
     guard:struct {revision:string}
     if !testing.expect(t,snapshot.code==0 && serial.text_decode(snapshot.out,&guard,context.allocator,skip_unknown=true)=="" && guard.revision!="",snapshot.err) {return}
-    testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[3,4,8]}]}`)==nil)
+    dry:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one,"--dry-run")
+    preview:Apply_Result
+    testing.expect(t,dry.code==0 && serial.text_decode(dry.out,&preview,context.temp_allocator)=="" &&
+        len(preview.updated)==0 && len(preview.created)==0 && len(preview.deleted)==0,dry.out)
+    testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[3,4,8],"components":{"Status":{"hits":21}}}]}`)==nil)
+    dry=author_run("--project",root,"--engine",engine,"scene","patch",scene,two,"--dry-run")
+    testing.expect(t,dry.code==0 && serial.text_decode(dry.out,&preview,context.temp_allocator)=="" &&
+        len(preview.updated)==1 && slice.equal(preview.components_changed,[]string{"Status","Transform"}),dry.out)
     current:=author_run("--project",root,"--engine",engine,"scene","patch",scene,two,"--revision",guard.revision)
     testing.expect(t,current.code==0,current.err)
     before,read:=os.read_entire_file(disk,context.allocator)
     for verb in ([]string{"patch","write"}) {
-        conflict:=author_run("--project",root,"--engine",engine,"scene",verb,"--if-revision",guard.revision,scene,one)
+        conflict:=author_run("--project",root,"--engine",engine,"scene",verb,"--revision",guard.revision,scene,one)
         testing.expect(t,conflict.code!=0 && strings.contains(conflict.err,"revision changed"),conflict.err)
     }
     after,again:=os.read_entire_file(disk,context.allocator)
@@ -1142,6 +1149,17 @@ scene_read_filters_and_round_trips_subtrees :: proc(t:^testing.T) {
             testing.expectf(t,!strings.contains(res.out,nope),"%s: unexpected %q in:\n%s",c.label,nope,res.out)
         }
     }
+    for filter in ([][]string{{"--name","*lamp*"},{"--component","Point_Light"},{"--entity","Yard/Lamp_North"}}) {
+        flat:=on(&p,"arena/filter.scene",filter[0],filter[1])
+        testing.expect(t,flat.code==0 && strings.contains(flat.out,`"filtered": true`),flat.err)
+        _,refusal:=scene_write(&p,"arena/filter.scene",flat.out)
+        testing.expect_value(t,refusal,"filtered scene read cannot be passed to scene write (use scene patch, or read a subtree with --root)")
+        _,accepted:=scene_write(&p,"arena/filter.scene",flat.out,true)
+        testing.expect_value(t,accepted,"")
+        testing.expect(t,strings.contains(on(&p,"arena/filter.scene").out,"Bulb_Top"))
+    }
+    _,unsafe:=scene_write(&p,"arena/filter.scene",`{"filtered":true,"replace":true,"entities":[]}`,true)
+    testing.expect(t,strings.contains(unsafe,"filtered scene read"))
     // Round-trip --root output directly into scene patch and scene write without disturbing siblings.
     subtree:=on(&p,"arena/filter.scene","--root","Yard")
     if !testing.expect(t,subtree.code==0,subtree.err) {return}
@@ -1182,13 +1200,26 @@ scene_and_ui_write_and_patch_accept_stdin_dash :: proc(t:^testing.T) {
         return run_stdin(stdin_text,..all[:])
     }
     // scene write - creates a new scene from stdin.
-    made:=call(base_args,`{"entities":[{"name":"FromStdin","position":[1,2,3]}]}`,
+    made:=call(base_args,`{"entities":[{"name":"FromStdin","position":[1,2,3]},{"name":"Gone","children":[{"name":"Child"}]}]}`,
         "scene","write","arena/from_stdin.scene","-")
     if !testing.expectf(t,made.code==0 && strings.contains(made.out,"made"),"%d %s %s",made.code,made.out,made.err) {return}
     // scene read + scene patch - --revision updates it via stdin.
     snap:=call(base_args,"","scene","read","arena/from_stdin.scene")
     guard:struct {revision:string}
     if !testing.expect(t,snap.code==0 && serial.text_decode(snap.out,&guard,context.temp_allocator,skip_unknown=true)=="" && guard.revision!="",snap.err) {return}
+    dry:=call(base_args,`{"entities":[{"name":"FromStdin","position":[4,5,6]},
+        {"name":"Gone","delete":true},{"name":"New"}]}`,
+        "scene","patch","--dry-run","arena/from_stdin.scene","-","--revision",guard.revision)
+    preview:Apply_Result
+    if !testing.expect(t,dry.code==0 && serial.text_decode(dry.out,&preview,context.temp_allocator)=="",fmt.tprintf("%s %s",dry.err,dry.out)) {return}
+    testing.expect(t,preview.dry_run && preview.revision==guard.revision)
+    testing.expect(t,len(preview.created)==1 && preview.created[0].path=="New" && preview.created[0].id!="")
+    testing.expect(t,len(preview.updated)==1 && preview.updated[0].path=="FromStdin" && slice.contains(preview.components_changed,"Transform"))
+    testing.expect(t,len(preview.deleted)==2 && preview.deleted[1].path=="Gone/Child")
+    invalid:=call(base_args,`{"entities":[{"name":"New"},{"name":"FromStdin","components":{"Bogus":{}}}]}`,
+        "scene","patch","arena/from_stdin.scene","-","--dry-run")
+    testing.expect(t,invalid.code==1 && strings.contains(invalid.err,"Bogus"),invalid.err)
+    testing.expect_value(t,call(base_args,"","scene","read","arena/from_stdin.scene").out,snap.out)
     patched:=call(base_args,`{"entities":[{"name":"FromStdin","position":[4,5,6]}]}`,
         "scene","patch","arena/from_stdin.scene","-","--revision",guard.revision)
     if !testing.expectf(t,patched.code==0,"%d %s %s",patched.code,patched.out,patched.err) {return}

@@ -142,7 +142,7 @@ Locomotion_State :: struct {
     braking:f32 `mirai:"readonly,hidden,unit=m/s2"`,      // at which it stops without a move
     facing:[3]f32 `mirai:"readonly,hidden"`,              // where it turns to: the look of its input across its up
     turn_speed:f32 `mirai:"readonly,hidden,angle,unit=deg/s"`, // at which it turns there; 0: at once
-    told:u32 `mirai:"local,readonly,hidden"`, // 1 + the last mode seen by locomotion_events
+    told:u32 `mirai:"local,readonly,hidden"`, // 1 + the last settled mode
 }
 
 Locomotion_Request_Kind :: enum u8 {
@@ -181,7 +181,7 @@ Locomotion_Event :: struct {
 }
 
 // The mode changes of the characters (a landing, a jump, a slide that starts), appended by
-// locomotion_events on every end (a replica's from the modes the network gives) and aged by the
+// locomotion_settle on every end (a replica's from the modes the network gives) and aged by the
 // world: what reacts to them (a cost, a sound, an ability) reads them instead of keeping the
 // modes it saw.
 @(storage)
@@ -505,26 +505,59 @@ locomotion_step :: proc(
     }
 }
 
-// The mode changes of this tick, once its modes are decided: within the room of the ticks of a frame
-// and the one before (what the log holds until it ages), which it keeps for the characters there
-// are, so a stable tick does not allocate. A Character seen for the first time has none.
-@(step="fixed",stage="simulate",after="locomotion_step",before="physics_prepare")
-locomotion_events :: proc(states:^core.Table(Locomotion_State),events:^Locomotion_Events,app:^host.App,problems:^core.Problems) {
-    if events==nil || core.count(states)==0 {return}
+// The first probe establishes the mode silently. The log keeps room for this frame and the last.
+@(step="fixed",stage="simulate",after="physics_step")
+locomotion_settle :: proc(
+    states:^core.Table(Locomotion_State),characters:^core.Table(phys.Character,.Read),
+    walks:^core.Table(Walk,.Read),swims:^core.Table(Swim,.Read),
+    found:^core.Table(phys.Character_State,.Read),remotes:^core.Table(core.Remote,.Read),
+    events:^Locomotion_Events,time:core.Time,app:^host.App,problems:^core.Problems,
+) {
+    if !time.playing || time.dt<=0 || core.count(states)==0 {return}
     log:=&events.queue
     room:=2*max(app.max_ticks if app!=nil else 1,1)*core.count(states)
     if cap(log.items)<room && reserve(&log.items,room)!=nil {
         core.report(problems,core.NONE,"locomotion.events","out of memory for room for %d locomotion events",room)
     }
     for row in 0..<core.count(states) {
-        c:=core.at(states,row)
+        e:=core.entity_at(states,row)
+        c:=core.edit_at(states,row)
+        if c.suspended {continue}
+        if core.owned(remotes,e) && c.mode<=MODE_ENGINE_LAST && c.mode!=MODE_FLYING {
+            ground,stepped:=core.get(found,e)
+            if !stepped {continue}
+            walk,walks_here:=core.get(walks,e)
+            if swim,swims_here:=core.get(swims,e);swims_here && !c.overridden {
+                body,_:=core.get(characters,e)
+                wet:=.In_Fluid in ground.fluid
+                deep:=water_depth(body,ground)>swim.depth
+                within:=ground.walkable && ground.ground_distance<=body.step_height
+                if wet && deep {
+                    c.mode=MODE_SWIMMING
+                    c.jumped,c.coyote,c.jump_rise,c.crouched=false,0,0,false
+                } else if c.mode==MODE_SWIMMING && walks_here && (!wet || within) {
+                    c.mode=MODE_FALLING
+                }
+            }
+            if walks_here && c.mode!=MODE_SWIMMING {
+                if ground.standing {
+                    c.mode=MODE_CROUCHING if c.crouch_on || ground.cramped else MODE_WALKING
+                    c.jumped,c.coyote,c.jump_rise=false,0,0
+                } else {
+                    if (c.mode==MODE_WALKING || c.mode==MODE_CROUCHING) && !c.jumped {
+                        c.coyote=walk.coyote_time
+                    } else {c.coyote=max(c.coyote-time.dt*c.pace,0)}
+                    c.mode=MODE_FALLING
+                }
+            }
+        }
         if c.told==u32(c.mode)+1 {continue}
         if c.told!=0 {
             if len(log.items)<cap(log.items) {
-                core.events_push(log,Locomotion_Event{core.entity_at(states,row),Locomotion_Mode(c.told-1),c.mode})
+                core.events_push(log,Locomotion_Event{e,Locomotion_Mode(c.told-1),c.mode})
             } else {log.lost+=1}
         }
-        core.edit_at(states,row).told=u32(c.mode)+1
+        c.told=u32(c.mode)+1
     }
 }
 
@@ -667,7 +700,7 @@ move_forward :: proc "contextless" (move_input:input.Move_Input) -> f32 {
 locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe(Walk),fly:Fly,swim:Maybe(Swim),ground:phys.Character_State,frame:mm.Quat,move_input:input.Move_Input,jump,sprint,crouch:input.Action,velocity,gravity:[3]f32,dt:f32,pace:f32=1,scale:f32=1,jump_scale:f32=1,acceleration_scale:f32=1) -> (move:phys.Character_Drive) {
     up:=mm.quat_rotate(frame,{0,1,0})
     across :: proc "contextless" (v,up:[3]f32) -> [3]f32 {return v-up*linalg.dot(v,up)}
-    walk,walks:=walking.?
+    walk,_:=walking.?
     walk.max_speed*=scale
     walk.sprint_speed*=scale
     walk.crouch_speed*=scale
@@ -682,17 +715,6 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
     v:=velocity-additive_delivered(velocity,loco.added,loco.driven)
     // Its direction; how far it asks is a share of the top speed of each mode.
     wish:=move_wish(move_input,frame,walk.max_speed)
-    // Into the water and out of it by the depth of the water over the ground, the same both ways; never in
-    // the middle of a move that overrides the locomotion, as climbing out.
-    if swim,swims:=swim.?;swims && loco.mode!=MODE_FLYING && !layered_override(loco^) {
-        within:=ground.walkable && ground.ground_distance<=body.step_height
-        deep:=water_depth(body,ground)>swim.depth
-        if loco.mode==MODE_SWIMMING {
-            if walks && .In_Fluid not_in ground.fluid {
-                loco.mode=MODE_FALLING
-            } else if walks && within && !deep {loco.mode=MODE_WALKING}
-        } else if .In_Fluid in ground.fluid && deep {loco.mode=MODE_SWIMMING}
-    }
     if swim,swims:=swim.?;swims && loco.mode==MODE_SWIMMING {
         loco.jumped,loco.coyote,loco.crouched=false,0,false
         swim:=swim
@@ -750,10 +772,7 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
         } else {
             loco.crouch_on=crouch_down && !loco.crouch_lock
         }
-        was:=loco.mode
-        if ground.standing {
-            loco.jumped,loco.coyote,loco.jump_rise=false,0,0
-        } else {
+        if !ground.standing {
             // A jump held keeps its speed up for up to jump_rise, until it is let go or something stops the rise.
             if loco.jump_rise>0 {
                 rising:=linalg.dot(v,up)
@@ -765,9 +784,6 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
             if released && loco.jumped && walk.jump_cut>0 && walk.jump_cut<1 {
                 if rising:=linalg.dot(v,up);rising>0 {move.launch-=up*rising*(1-walk.jump_cut)}
             }
-            if (was==MODE_WALKING || was==MODE_CROUCHING) && !loco.jumped {
-                loco.coyote=walk.coyote_time
-            } else {loco.coyote=max(loco.coyote-dt,0)}
         }
 
         n:=ground.ground_normal
@@ -775,8 +791,7 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
         relative:=v-ground.ground_velocity
         current:=relative-n*linalg.dot(relative,n)
         crouching:=ground.standing && (loco.crouch_on || ground.cramped)
-        loco.mode=ground.standing?(crouching?MODE_CROUCHING:MODE_WALKING):MODE_FALLING
-        speed:=walk_speed(walk,move_input,sprint_held,loco.mode==MODE_CROUCHING)
+        speed:=walk_speed(walk,move_input,sprint_held,crouching)
         desired:[3]f32
         if share:=move_wish(move_input,frame,speed);share!={} {
             along:=share-up*(linalg.dot(share,n)/linalg.dot(n,up))
@@ -805,6 +820,7 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
             base:=linalg.dot(ground.standing?v-ground.ground_velocity:v,up)
             rise:=walk_jump_speed(walk,linalg.length(gravity))*jump_scale
             move.launch+=up*(rise-base)
+            move.flags+={.Airborne}
             if ground.standing {move.air={velocity=across(v,up)+across(move.launch,up)}}
             loco.mode,loco.jumped,loco.coyote,loco.crouched,loco.crouch_on=MODE_FALLING,true,0,false,false
             loco.jump_speed,loco.jump_rise=rise,walk.jump_rise

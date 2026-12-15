@@ -4,9 +4,8 @@ Active execution plan distilled from real game ports (Subnautica, BO3 Origins, F
 direct source audits of Mirai, UE6 (`ue6-main`) comparisons and three independent adversarial
 reviews.
 
-**Status.** Rules updated in [AGENTS.md](../AGENTS.md) and
-[mirai-editor](../.agents/skills/mirai-editor/SKILL.md). Block 1A item 1 removes automatic
-asset conversion and rejects stale binary versions.
+**Status.** Wave 1, Wave 1.5, Pre-Wave 2 Gate and Wave 2 (Tracks 2A Animation, 2B VFX, 2C AI and
+Navigation) are integrated on `integration/arch-simplification` with zero replay warnings.
 
 ---
 
@@ -221,8 +220,8 @@ regression test.
 
 **Owned paths:** `plugins/vfx/`.
 
-1. **Remove duplicate reflection and authoring bloat:** delete
-   `plugins/vfx/runtime/effect/fields.odin` (255 LOC) and route editing through
+1. **Remove duplicate reflection and authoring bloat:** delete the manual `fields.odin` reflection
+   file under `plugins/vfx/runtime/effect/` (255 LOC) and route editing through
    `asset.value_leaves` / `serial.value_slice`; simplify `plugins/vfx/editor/api.odin`.
 2. **Standard data-driven modules in the uber-shader:** add 6-8 common composable behaviors
    (vortex, orbit, curl noise, radial burst, ribbon fade/taper, velocity align, drag/damping,

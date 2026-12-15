@@ -83,9 +83,11 @@ session, loads scene, sets camera, runs `capture` (`of:"Scene"`), reads `engine.
 prints JSON (`validation`, `console`, `stats`, `diff` via [`mirai image`](image.md)). Exits 1 on
 validation errors or SSIM < `--threshold`.
 
-- Resets window clock (`seconds=0`) for determinism; `--repeat` reloads and compares against
-  `REPEAT_SSIM`; `--view` sets/restores `editor.view_mode.list` (`collision` has no lines);
-  `--frames 0` waits for texture streaming.
+- `mirai capture demo --of Game --out hud.png` needs active Play. It uses the game's camera
+  and includes its HUD. RPC `ui:true` captures the entire editor window.
+- The default `--of Scene` resets the window clock (`seconds=0`). `--repeat` reloads and compares
+  against `REPEAT_SSIM`. `--view` sets and restores `editor.view_mode.list` (`collision` has no
+  lines). `--frames 0` waits for texture streaming.
 - **Named cameras (`captures.mirai`)**: `--camera NAME` uses view's scene/pose/plan size & frames.
   `--plan` captures all views (`--views`, `--references` default `bin/references`, `--write`,
   `--repeat`); exits 1 on validation error, missing ref, or SSIM below view `threshold`.
@@ -134,7 +136,8 @@ The [text commands](../../../../docs/game/assets/text-sources.md) use `cook/auth
 - `scene patch` merges by default. `scene write` replaces by default. Both use `scene_apply`
   and preserve existing ids. New files receive path-derived ids.
 - `ui describe [Kind]` lists kinds or properties. `ui paths <asset> <node> <binding> [prefix]`
-  queries game types. `ui read` accepts `--node N`. `ui patch <asset> <file>` edits named nodes.
+  queries game types. `ui read` accepts `--node N`. For `ui write` and `ui patch`, follow the asset
+  with a path, `--file path`, inline JSON or `-` for stdin.
 - **Checks and library**. CLI UI read, describe, write and patch work without a current editor
   library. Build the editor for `ui paths`, `ui check`, `records check` and `scene check`.
   `ui check` validates binding paths and `@(draw)` procs (node names checked at runtime via

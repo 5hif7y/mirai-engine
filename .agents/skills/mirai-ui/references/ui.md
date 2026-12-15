@@ -138,7 +138,8 @@ times text opacity on both light and dark backgrounds.
 (pointer capture), `ctx.focus` (`clicked` on press or release with `release_activates`). With
 `navigation`: Tab/`order`, directional arrows/gamepad, `Focus_Link`, `Focus_Group`, `nav_group`,
 `unfocusable`, popup/modal layer lock, and click-outside hiding only the focus ring (editor clears
-focus). `escape(ctx)` fires once if no field/popup consumed Escape/`Pad.Cancel`.
+focus). Among equally distant facing widgets, arrows favor the nearest center across the
+direction of travel. `escape(ctx)` fires once if no field/popup consumed Escape/`Pad.Cancel`.
 
 ## Widgets
 
@@ -303,7 +304,9 @@ and `layout_transition` (`Cubic_Out` rect glide, `Frame.transitioning`); rules a
 transitions also carry `rotate`/`skew` (radians about the center: shape, shadow, clip and hit test
 turn together), the gradient and `letter_spacing`. `tree_settle`
 (`tree_names.odin`) resolves tokens/`extends`/layout inheritance at load/link time (`STYLE_KEYS`);
-per-node style overrides are unnamed styles with `extends`.
+per-node style overrides are unnamed styles with `extends`. `mirai ui check` warns about
+box shadows on transparent `Text` and state fills that keep a selected text color.
+See [styles](../../../../docs/game/ui/styles.md#tokens-and-styles).
 
 ### Widget files
 

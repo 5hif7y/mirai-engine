@@ -11,9 +11,10 @@ references stay valid. Cooking writes a binary copy. `mirai scene` converts bina
 mirai scene read arena/main.scene --out main.json # the document of the scene
 mirai scene write arena/main.scene main.json      # the scene says the document
 mirai scene patch arena/main.scene delta.json     # merge changes into an existing scene
-mirai ui write hud/score.ui score.json            # an asset that does not exist is made
+mirai ui write hud/score.ui --file score.json     # create or replace the interface
 ```
 
+- `ui write` and `ui patch` take a path, `--file path`, inline JSON or `-` for stdin.
 - Repeat assets for `read`, asset/document pairs for `write` or `patch`, and key/language/text
   triples for `texts set`. An open editor records a batch as one undo step. Offline writes are
   atomic per file and stop on error. See [workspace ownership](whole-scene.md#as-a-file-of-text).

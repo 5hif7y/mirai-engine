@@ -297,6 +297,41 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     testing.expect_value(t,now.id,old.id)
     nobody:=on(&p,.Ui,"write","0123456789abcdef0123456789abcdef",fresh)
     testing.expectf(t,nobody.code==1 && strings.contains(nobody.err,"is not a .ui of the project"),"%d %s%s",nobody.code,nobody.out,nobody.err)
+    // Style warnings follow resolved styles and leave a valid file usable.
+    for c in ([]struct{kind,style,own,warning:string}{
+        {"Text","","shadow","text_shadow"},
+        {"Text",`"shadow":{"color":"#000000cc","y":1}`,"","text_shadow"},
+        {"Text",`"shadow":{"color":"#00000000","y":1}`,"",""},
+        {"Text",`"hover":{"shadow":{"color":"#000000cc","y":1}}`,"","text_shadow"},
+        {"Text",`"fill":"#112233"`,"shadow",""},
+        {"Text",`"fill2":"#112233"`,"shadow",""},
+        {"Text",`"stroke":"#112233"`,"shadow",""},
+        {"Text","","text_shadow",""},
+        {"Box","","shadow",""},
+        {"Button",`"selected":{"fill":"#ffffff","color":"#111111"},"focus":{"fill":"#222222"}`,"","focus overrides selected"},
+        {"Button",`"selected":{"fill":"#ffffff","color":"#111111"},"hover":{"fill":"#222222"}`,"","hover overrides selected"},
+        {"Button",`"selected":{"fill":"#ffffff","color":"#111111"},"focus":{"fill":"#222222","color":"#ffffff"}`,"",""},
+        {"Button",`"selected":{"fill":"#ffffff"},"focus":{"fill":"#222222"}`,"",""},
+    }) {
+        own:=`"style":"look"`
+        if c.own!="" {
+            own=strings.concatenate({`"look":{"extends":"look","`,c.own,`":{"color":"#000000cc","y":1}}`},context.temp_allocator)
+        }
+        doc:=strings.concatenate({`{"styles":{"look":{`,c.style,`}},"nodes":[{"kind":"`,c.kind,
+            `","name":"score",`,own,`}]}`},context.temp_allocator)
+        put:=on(&p,.Ui,"write","hud/score.ui",doc)
+        if !testing.expect(t,put.code==0,put.err) {continue}
+        result:=on(&p,.Ui,"check","hud/score.ui")
+        testing.expectf(t,result.code==0 && (result.err=="" if c.warning=="" else
+            strings.contains(result.err,"hud/score.ui: node 'score': warning:") && strings.contains(result.err,c.warning)),
+            "%s: %v",doc,result)
+    }
+    theme:=`{"styles":{"tab":{"selected":{"fill":"#ffffff","color":"#111111"},"focus":{"fill":"#222222"}}}}`
+    put_theme:=on(&p,.Ui,"write","hud/theme.ui",theme)
+    testing.expect(t,put_theme.code==0,put_theme.err)
+    checked_theme:=on(&p,.Ui,"check","hud/theme.ui")
+    testing.expect(t,checked_theme.code==0 && strings.contains(checked_theme.err,
+        "hud/theme.ui: style 'tab': warning: focus overrides selected"),checked_theme.err)
     // A check reports what the game would not load and exits non-zero.
     testing.expect(t,os.remove(project.path(root,"assets/menu/theme.ui",allocator=context.temp_allocator))==nil)
     testing.expect_value(t,asset.registry_refresh(&p.registry,{"menu/theme.ui"}),asset.Error.None)
@@ -1237,6 +1272,16 @@ scene_and_ui_write_and_patch_accept_stdin_dash :: proc(t:^testing.T) {
     if !testing.expectf(t,ui_patched.code==0,"%d %s %s",ui_patched.code,ui_patched.out,ui_patched.err) {return}
     ui_read_res:=call(base_args,"","ui","read","hud/stdin.ui")
     testing.expectf(t,ui_read_res.code==0 && strings.contains(ui_read_res.out,`"text": "After"`),"%s %s",ui_read_res.out,ui_read_res.err)
+    file:=project.path(root,"document.json",allocator=context.temp_allocator)
+    for c in ([]struct{verb,doc:string}{
+        {"write",`{"nodes":[{"name":"title","kind":"Text","text":"First"}]}`},
+        {"patch",`[{"node":"title","set":{"text":"Last"}}]`},
+    }) {
+        testing.expect(t,os.write_entire_file(file,transmute([]u8)c.doc)==nil)
+        result:=call(base_args,"","ui",c.verb,"hud/file.ui","--file",file)
+        testing.expect(t,result.code==0,result.err)
+    }
+    testing.expect(t,strings.contains(call(base_args,"","ui","read","hud/file.ui").out,`"text": "Last"`))
     // Duplicate '-' in one batch is refused cleanly.
     dup:=call(base_args,`{"entities":[]}`,"scene","patch","arena/from_stdin.scene","-","arena/from_stdin.scene","-")
     testing.expectf(t,dup.code==2 && strings.contains(dup.err,"stdin '-' can only be used once"),"%d %s",dup.code,dup.err)

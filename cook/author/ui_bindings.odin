@@ -2,6 +2,7 @@ package author
 
 import "base:runtime"
 import "core:fmt"
+import "core:io"
 import "core:strconv"
 import "core:strings"
 import "mirai:asset"
@@ -488,7 +489,7 @@ Bind_Problem :: struct {
 // Checks the records of a .ui, linked with the widgets they use (imports, as
 // host.ui_tree_imports gives them): what fails goes to out, each binding the
 // game does not have once. Returns how many.
-bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,imported:bool,out:[]Bind_Problem,id:base.Asset_Id={}) -> (count:int) {
+bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,imported:bool,out:[]Bind_Problem,id:base.Asset_Id={},warnings:io.Writer={}) -> (count:int) {
     if len(out)==0 {return}
     fail :: proc(out:[]Bind_Problem,fault:Bind_Fault,why:string) -> int {
         out[0]={row=-1,use=-1,node=-1,fault=fault}
@@ -505,6 +506,7 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
     fonts:=make([]u8,len(linked.fonts),context.temp_allocator)
     if !ui.tree_load(&tree,linked,{textures=textures,fonts=fonts},context.temp_allocator) {return fail(out,.Load,load_why(a,data,imports))}
     defer ui.tree_destroy(&tree)
+    if warnings.procedure!=nil {style_warnings(warnings,doc_path(a,id),data.style_infos,linked,&tree)}
     host_of:=bind_types_host(types,info,allocator)
     local:=Bind_Rows{assets=a}
     previous:=types.rows
@@ -635,14 +637,50 @@ bind_problem_text :: proc(a:Assets,problem:^Bind_Problem) -> string {
     return fmt.tprintf("%s: node '%s' cannot bind '%s' for %v; expected %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.path[:]),problem.binding,takes[problem.takes])
 }
 
+@(private)
+style_warnings :: proc(out:io.Writer,file:string,styles:[]ui.Tree_Style_Info,linked:ui.Tree_Data,tree:^ui.Widget_Tree) {
+    contrast :: proc(out:io.Writer,file,kind,name:string,unpaired:ui.Style_States) {
+        for state in ui.DOC_STATES {
+            if state.states&unpaired!={} {
+                fmt.wprintfln(out,"%s: %s '%s': warning: %s overrides selected fill but keeps selected color. Set color in %s to preserve contrast.",file,kind,name,state.key,state.key)
+            }
+        }
+    }
+    seen,err:=make([]bool,len(styles),context.temp_allocator)
+    if err!=nil {fmt.wprintfln(out,"%s: could not check styles (out of memory)",file);return}
+    at:=0
+    for n,row in linked.nodes {
+        end:=at+tree_node_count(linked,n,0)
+        for ;at<end && at<tree.node_count;at+=1 {
+            node:=&tree.nodes[at]
+            shadow,unpaired:=ui.tree_style_warnings(tree,node.style,node.variant,node.kind==.Text)
+            if int(node.style)<len(seen) {seen[node.style]=true}
+            if !shadow && unpaired=={} {continue}
+            problem:Bind_Problem
+            bind_problem_name(&problem,linked,row,node.name)
+            name:=serial.text_field(problem.name[:])
+            if shadow {
+                fmt.wprintfln(out,"%s: node '%s': warning: shadow draws a box behind transparent Text. Use text_shadow for glyphs.",file,name)
+            }
+            contrast(out,file,"node",name,unpaired)
+        }
+    }
+    // A shared theme can declare styles without any nodes of its own.
+    for &info,i in styles {
+        if seen[i] || info.from!=0 || info.name[0]==0 {continue}
+        _,unpaired:=ui.tree_style_warnings(tree,u16(i),0,false)
+        contrast(out,file,"style",serial.text_field(info.name[:]),unpaired)
+    }
+}
+
 // Checks one .ui of the project: its problems go to problems.
-bind_check_file :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,id:base.Asset_Id) {
+bind_check_file :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,id:base.Asset_Id,warnings:io.Writer={}) {
     found:[BIND_PROBLEMS]Bind_Problem
     count:int
     data,imports,why:=uitree.read_checked(a.registry,a.types,id,host.ui_bind_roots(info))
     if why=="" {
         count=draw_names_check(info,&data,found[:])
-        count+=bind_check(types,allocator,a,info,data,imports,true,found[count:],id)
+        count+=bind_check(types,allocator,a,info,data,imports,true,found[count:],id,warnings)
     } else {
         found[0]={row=-1,use=-1,node=-1,fault=.Load}
         ui.tree_text_set(found[0].path[:],why)
@@ -654,14 +692,14 @@ bind_check_file :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,alloca
     }
 }
 
-bind_check_all :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info) {
+bind_check_all :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,warnings:io.Writer={}) {
     clear(problems)
     catalog:=Bind_Rows{assets=a}
     if a.registry!=nil && a.types!=nil {types.rows=&catalog}
     defer types.rows=nil
     for &file in a.registry.files {
         if file.kind!=asset.KIND_UI || file.id=={} {continue}
-        bind_check_file(problems,types,allocator,a,info,file.id)
+        bind_check_file(problems,types,allocator,a,info,file.id,warnings)
     }
 }
 

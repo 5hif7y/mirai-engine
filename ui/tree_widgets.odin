@@ -11,13 +11,18 @@ import "mirai:std/base"
 // controls are those of the package, with the style the node resolves to as
 // their look.
 
+@(private)
+style_has_box :: proc "contextless" (style:^Node_Style) -> bool {
+    return style.fill[3]!=0 || style.fill2[3]!=0 || style.stroke[3]!=0
+}
+
 // A Text: what its style fills, strokes or shades goes behind it as on a Box, a
 // box of the size of the node with its padding around the text.
 @(private)
 tree_build_text :: proc(ctx:^Context,node:^Node,style:^Node_Style,node_id:Id,content:string,reveal:f32) {
     selectable:=.Selectable in node.flags
     width,height:=node.layout.width,node.layout.height
-    if style.fill[3]==0 && style.fill2[3]==0 && style.stroke[3]==0 && !style.shadow {
+    if !style_has_box(style) && !style.shadow {
         text(ctx,content,style.text,width,height,node_id,reveal,selectable)
         return
     }

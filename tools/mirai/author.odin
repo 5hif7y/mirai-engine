@@ -9,7 +9,7 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <document | -> [...] | check [<asset>...] [--project P]"
+UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <[--file] path | JSON | -> [...] | check [<asset>...] [--project P]"
 TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> [...] | export <file.csv> | import <file.csv>... [--project P]"
 SCENE_USAGE :: "scene read <scene|prefab>... [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>] | write|patch <asset> <document | -> [...] [--revision R] [--dry-run (patch only)] | check [<asset>...] [--project P]"
 RECORDS_USAGE :: "records create <table> [<document>] | read <table>... [--out <file>] | write|patch <table> <document> [...] | check [<table>...] [--project P]"
@@ -167,8 +167,8 @@ author_route :: proc(root,owner,kind:string,args:[]string,file:api.Port_File,exp
             edit.text=string(data)
             continue
         }
-        data,read:=os.read_entire_file(source,context.temp_allocator)
-        if read!=nil {fmt.eprintfln("mirai: cannot read %s",source);return 1}
+        data,read:=workspace.author_document_read(kind,source)
+        if !read {fmt.eprintfln("mirai: cannot read %s",source);return 1}
         edit.text=string(data)
     }
     params,encoded:=serial.text_encode(request,.Line,context.temp_allocator)

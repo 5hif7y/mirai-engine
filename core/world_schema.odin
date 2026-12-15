@@ -31,6 +31,7 @@ Value_Schema :: struct {
     hash:u64,               // of its layout: a value stored with another migrates by field names
     layout:serial.Layout,   // the bytes of a value that are saved: no transient field
     entities:[]u32,         // offsets of its Entity fields
+    default_unavailable:bool, // the source declared a default that needs compiled code
     held:[2]i32,            // the ops of World_Schema.memory of what it holds behind pointers
 }
 
@@ -366,4 +367,72 @@ entity_offsets :: proc(s:^serial.Schema,index:serial.Type_Index,offset:u32,out:^
         for field in s.fields[type.first:][:type.count] {entity_offsets(s,field.type,offset+field.offset,out) or_return}
     }
     return true
+}
+
+WORLD_SCHEMA_FILE :: "world_schema.bin"
+@(private="file") WORLD_SCHEMA_VERSION :: 2
+
+// A root in the serial.Schema. TYPE_NONE marks a type without a portable
+// binary layout, e.g. a queue or a storage containing pointers.
+World_Schema_Entry :: struct {
+    library,name:string,
+    type:serial.Type_Index,
+    place:Place,
+    storage,derived,default_unavailable:bool,
+}
+
+world_schema_write :: proc(w:^serial.Writer,schema:^serial.Schema,entries:[]World_Schema_Entry,sources:u64) {
+    serial.schema_write(w,schema)
+    serial.write_varint(w,WORLD_SCHEMA_VERSION)
+    serial.write_u64(w,sources)
+    serial.write_varint(w,u64(len(entries)))
+    for e in entries {
+        serial.write_u16(w,u16(e.type))
+        serial.write_u8(w,u8(e.place)|u8(e.storage)<<2|u8(e.derived)<<3|u8(e.default_unavailable)<<4)
+        serial.write_string(w,e.library)
+        serial.write_string(w,e.name)
+    }
+}
+
+// Entries borrow their strings from data. The caller owns the returned
+// slice and destroys the schema with serial.schema_destroy on success.
+world_schema_read :: proc(data:[]u8,schema:^serial.Schema,allocator:=context.allocator) ->
+    (entries:[]World_Schema_Entry,sources:u64,error:serial.Schema_Error) {
+    if schema==nil {return nil,0,.Invalid_Type}
+    r:=serial.reader_init(data)
+    if error=serial.schema_read(&r,schema,allocator);error!=.None {return}
+    defer if error!=.None {
+        serial.schema_destroy(schema)
+        delete(entries,allocator)
+        entries=nil
+    }
+    version:=serial.read_varint(&r)
+    if r.failed {return nil,0,.Truncated}
+    if version!=WORLD_SCHEMA_VERSION {return nil,0,.Version}
+    sources=serial.read_u64(&r)
+    count:=serial.read_count(&r,5)
+    if r.failed {return nil,0,.Truncated}
+    rows,failed:=make([]World_Schema_Entry,count,allocator)
+    if failed!=nil {return nil,0,.Out_Of_Memory}
+    entries=rows
+    for &e in entries {
+        e.type=serial.Type_Index(serial.read_u16(&r))
+        flags:=serial.read_u8(&r)
+        e.library,e.name=serial.read_string(&r),serial.read_string(&r)
+        if r.failed {error=.Truncated;return}
+        if flags>=32 || flags&12==12 || flags&3>u8(Place.Editor) || e.library=="" || e.name=="" ||
+           e.type!=serial.TYPE_NONE && !serial.type_valid(schema,e.type) {
+            error=.Invalid_Type
+            return
+        }
+        e.default_unavailable=flags&16!=0
+        e.place,e.storage,e.derived=Place(flags&3),flags&4!=0,flags&8!=0
+        if e.default_unavailable && (e.place!=.World || e.storage || e.derived ||
+           e.type==serial.TYPE_NONE || schema.types[e.type].default!=nil) {
+            error=.Invalid_Type
+            return
+        }
+    }
+    if serial.reader_remaining(&r)!=0 {error=.Invalid_Type}
+    return
 }

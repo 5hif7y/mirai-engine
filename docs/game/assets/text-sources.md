@@ -7,7 +7,7 @@ binary copy for the game. Scene commands convert binary `.scene` and `.prefab` f
 ## The loop
 
 ```sh
-mirai generate .                                  # once, and after component layouts change
+mirai generate .                                  # once, and after source changes
 mirai scene read arena/main.scene --out main.json # the document of the scene
 mirai scene write arena/main.scene main.json      # the scene says the document
 mirai scene patch arena/main.scene delta.json     # merge changes into an existing scene
@@ -17,8 +17,10 @@ mirai ui write hud/score.ui score.json            # an asset that does not exist
 - Repeat assets for `read`, asset/document pairs for `write` or `patch`, and key/language/text
   triples for `texts set`. An open editor records a batch as one undo step. Offline writes are
   atomic per file and stop on error. See [workspace ownership](whole-scene.md#as-a-file-of-text).
-- Offline edits use generated layouts and stored schemas even if the game fails to compile.
-  Supply game-code defaults explicitly for new components or use a preset.
+- To guard an edit, copy the `revision` from `scene read` and pass it as `--revision R` or
+  `--if-revision R` on `scene write` or `scene patch`. The JSON field alone leaves it unguarded.
+- Offline edits use generated layouts and constant defaults even if the game fails to compile.
+  Regenerate if the sources changed. Use the editor when a default requires compiled code.
 - Run `mirai build editor .` for `scene check`, `ui check`, `records check` or `ui paths`.
 
 ## An interface

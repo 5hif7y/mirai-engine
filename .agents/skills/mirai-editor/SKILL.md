@@ -43,7 +43,7 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
 - **World panel** (map of the sections from above and from the side, turning them on and off in
   the view, traveling, cost per section): [world](references/panels.md#world); what belongs to the
   view and does not edit: [section view](references/document.md#section-view).
-- **Viewport inspection modes** (menu, Collision, mode per tab, Lit in Play):
+- **Viewport inspection modes and overlays** (menu, Collision, mode per tab, Lit in Play):
   [inspection mode](references/panels.md#inspection-mode).
 - **Project panels** (interfaces the chat agent builds, `panels/`, Tools menu):
   [project panels](references/panels.md#project-panels).

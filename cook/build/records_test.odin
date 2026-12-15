@@ -231,7 +231,7 @@ broken :: proc() {missing()}
     bytes,read:=os.read_entire_file(project.path(generated_root(f.p.root),WORLD_SCHEMA_FILE),context.temp_allocator)
     if !testing.expect(t,read==nil && len(bytes)>0) {return}
     schema:serial.Schema
-    roots,err:=world_schema_read(bytes,&schema)
+    roots,_,err:=core.world_schema_read(bytes,&schema)
     if !testing.expect_value(t,err,serial.Schema_Error.None) {return}
     defer serial.schema_destroy(&schema)
     if !testing.expect_value(t,len(roots),4) {return}
@@ -253,7 +253,7 @@ broken :: proc() {missing()}
     testing.expect(t,bits.named==.Bits && bits.count==1 && schema.choices[bits.first]==serial.Choice{"lead",2})
     for cut in ([]int{0,1,len(bytes)/2,len(bytes)-1}) {
         partial:serial.Schema
-        _,problem:=world_schema_read(bytes[:cut],&partial)
+        _,_,problem:=core.world_schema_read(bytes[:cut],&partial)
         testing.expect(t,problem!=.None)
     }
 }
@@ -268,7 +268,7 @@ demo_component_schemas_and_core_layouts_match_the_runtime :: proc(t:^testing.T) 
     out:=world_generate(&p,shipped=true,schema=true)
     if !testing.expectf(t,len(out.errors)==0,"%v",out.errors) {return}
     schema,expected:serial.Schema
-    roots,err:=world_schema_read(out.schema,&schema)
+    roots,_,err:=core.world_schema_read(out.schema,&schema)
     if !testing.expect_value(t,err,serial.Schema_Error.None) {return}
     defer serial.schema_destroy(&schema)
     serial.schema_init(&expected)

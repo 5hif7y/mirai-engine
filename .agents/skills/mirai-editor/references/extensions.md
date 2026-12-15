@@ -175,6 +175,11 @@ Declare each frame in `frame` before `ui` with `editor.view_mode_declare(s, View
 - `record` runs in [`Inspect`](../../mirai-rendering/references/views.md#extension-stages) over the
   lit image; lines-only modes check `editor.view_mode_current` with a no-op `record`. Example:
   `plugins/portals/editor/view_mode.odin`.
+- Set `overlay = true` for an independent per-tab toggle. After declaring it, query
+  `editor.view_overlay_enabled(s, name)` before submitting debug geometry, or supply a `record`
+  for the Inspect stage. Active overlay passes run in declaration order after the selected mode.
+  `editor.view_overlay_set(s, name, enabled)` changes only that overlay. A reason suspends it,
+  a missing declaration drops its selection and Play suppresses all overlays.
 
 ```odin
 @(step="frame")

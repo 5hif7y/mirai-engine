@@ -53,6 +53,7 @@ COMMAND_USAGE :: `Usage: mirai ui describe [Kind] | paths <asset> <node> <bindin
        mirai ui read <asset> [--node N] | patch <asset> <file>
        mirai ui|scene read <asset> [--out <file>]
        mirai ui|scene write|patch <asset> <document file> [...]
+       mirai scene write|patch <asset> <document file> [--revision R | --if-revision R]
        mirai ui|scene check [<asset>...]
        mirai texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv>
        mirai records create <table> [<document>] | read <table> [--out <file>] | write|patch <table> <document> | check [<table>...]`
@@ -83,6 +84,7 @@ Project :: struct {
     assets:Assets,
     library:host.Project_Library,
     portable:core.World_Info,
+    expected:string, // offline scene revision, checked under the writer lock
     info:^core.World_Info, // generated layouts or compiled game types
     source:string,         // the code of the language its texts are written in (UI_Settings.source)
     untyped:string,        // why it has none, with what gives them
@@ -98,9 +100,10 @@ BUILD_FIX :: "mirai build editor <project> builds it"
 
 // Opens the project at root with the assets of its plugins. library false
 // leaves the types of its game out. problem: why it does not open.
-project_open :: proc(p:^Project,root,engine:string,library:=true,lazy_recipes:=false) -> (problem:string) {
+project_open :: proc(p:^Project,root,engine:string,library:=true,lazy_recipes:=false,portable:=false) -> (problem:string) {
     opened,error:=project.open(root,engine,context.temp_allocator)
     if error.code!=.None {return project.error_text(root,error,context.temp_allocator)}
+    if portable {if why:=scene_types(p,&opened);why!="" {return why}}
     p.root=strings.clone(opened.root)
     p.name=strings.clone(base.text_get(opened.manifest.name[:]))
     p.assets_root=project.folder_path(p.root,.Assets)
@@ -339,6 +342,12 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
     }
     if len(rest)<2 || rest[0]!="asset" && rest[0]!="ui" && rest[0]!="scene" && rest[0]!="texts" && rest[0]!="records" {fmt.wprintln(errors,COMMAND_USAGE);return 2}
     kind:=Document_Kind.Ui if rest[0]=="ui" else Document_Kind.Scene
+    expected,trimmed,valid:=workspace.author_revision_take(rest[0],rest[1:])
+    if !valid || expected!="" && len(trimmed)!=3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
+    if expected!="" {
+        copy(rest[1:],trimmed)
+        resize(&rest,1+len(trimmed))
+    }
     verb:=rest[1]
     if kind==.Ui && verb=="describe" {
         if len(rest)>3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
@@ -359,7 +368,7 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
     }
     if len(roots)==0 {append(&roots,".")}
     root:=project_choose(roots[:],engine,rest[2] if len(rest)>2 else "")
-    p:Project
+    p:=Project{expected=expected}
     writer:workspace.Lock
     defer workspace.lock_release(&writer)
     if workspace.author_writes(rest[0],verb) {
@@ -374,7 +383,7 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
 command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]string,output,errors:io.Writer) -> int {
     verb:=rest[1]
     library:=workspace.author_runtime(rest[0],verb)
-    if problem:=project_open(p,root,engine,library,lazy_recipes=rest[0]!="scene" || !library);problem!="" {
+    if problem:=project_open(p,root,engine,library,lazy_recipes=rest[0]!="scene" || !library,portable=rest[0]=="scene" && !library);problem!="" {
         fmt.wprintfln(errors,"mirai %s %s: %s",rest[0],verb,problem)
         return 1
     }
@@ -382,9 +391,6 @@ command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]
     if library && p.info==nil {
         fmt.wprintfln(errors,"mirai %s %s: %s",rest[0],verb,p.untyped)
         return 1
-    }
-    if rest[0]=="scene" && !library {
-        if why:=scene_types(p);why!="" {fmt.wprintln(errors,why);return 1}
     }
     if rest[0]=="asset" {
         usage :: "mirai asset search <query> [--kind K] [--field F] [--offset N]"
@@ -551,17 +557,9 @@ command_read :: proc(run:^Run,args:[]string) -> int {
         fmt.wprintln(run.output,text)
         return 0
     }
-    if !text_put(out,text) {run_fail(run,named,fmt.tprintf("%s could not be written",out));return 1}
+    if !workspace.author_text_put(out,text) {run_fail(run,named,fmt.tprintf("%s could not be written",out));return 1}
     fmt.wprintfln(run.output,"%s: read to %s",named,out)
     return 0
-}
-
-@(private="file")
-text_put :: proc(file,text:string) -> bool {
-    forward,_:=strings.replace_all(file,"\\","/",context.temp_allocator)
-    if slash:=strings.last_index_byte(forward,'/');slash>0 {os.make_directory_all(forward[:slash])}
-    line:=strings.concatenate({text,"\n"},context.temp_allocator)
-    return serial.file_write_atomic(forward,transmute([]u8)line)==.None
 }
 
 @(private="file")

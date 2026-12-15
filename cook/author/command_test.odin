@@ -230,7 +230,15 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
             outside_read:=on(&q,named.kind,"read",outside,"--out",document)
             outside_write:=on(&q,named.kind,"write",outside,document)
             again:=on(&q,named.kind,"read",outside)
-            testing.expectf(t,outside_read.code==0 && outside_write.code==0 && again.code==0 && again.out==of_file.out,"%s%s%s",outside_write.out,outside_write.err,again.err)
+            expected:=of_file.out
+            if named.kind==.Scene {
+                old,current:struct {revision:string}
+                testing.expect_value(t,serial.text_decode(expected,&old,context.temp_allocator,skip_unknown=true),"")
+                testing.expect_value(t,serial.text_decode(again.out,&current,context.temp_allocator,skip_unknown=true),"")
+                testing.expect(t,old.revision!="" && current.revision!="" && old.revision!=current.revision)
+                expected,_=strings.replace(expected,old.revision,current.revision,1,context.temp_allocator)
+            }
+            testing.expectf(t,outside_read.code==0 && outside_write.code==0 && again.code==0 && again.out==expected,"%s%s%s",outside_write.out,outside_write.err,again.err)
 
         }
         // A file under the assets that does not exist yet is made there.
@@ -908,12 +916,17 @@ a_generated_project_with_broken_code_and_no_library_can_patch_in_one_batch :: pr
     context.allocator=context.temp_allocator
     _ = os.remove_all(project.path(root,".mirai"))
     game:=project.path(root,"game/game.odin")
+    broken:=project.path(root,"game/broken.odin")
+    testing.expect(t,os.write_entire_file(broken,`package game
+broken :: proc() {missing()}
+@(component) Unresolved :: struct {number:i32}
+unresolved_default :: proc() -> Unresolved {return {42}}
+`)==nil)
     opened,error:=project.open(root,engine,context.allocator)
     if !testing.expect(t,error.code==.None) {return}
     if _,ok:=build.generated_write(&opened,.Editor);!testing.expect(t,ok) {return}
-    testing.expect(t,os.write_entire_file(game,"package game\ninvalid :: proc( {")==nil)
     one,two:=project.path(root,"one.json"),project.path(root,"two.json")
-    testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Status":{"hits":17}}}]}`)==nil)
+    testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Status":{"hits":17},"Interactable":{},"Camera":{},"Exposure":{}}}]}`)==nil)
     testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[2,4,8]}]}`)==nil)
     scene:="arena/main.scene"
     {
@@ -925,8 +938,42 @@ a_generated_project_with_broken_code_and_no_library_can_patch_in_one_batch :: pr
     }
     changed:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one,scene,two)
     if !testing.expect(t,changed.code==0,changed.err) {return}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    saved:asset.Scene
+    disk:=project.path(root,"assets",scene)
+    if !testing.expect_value(t,asset.scene_load(&saved,&types,disk),asset.Error.None) {return}
+    defer asset.scene_destroy(&saved)
+    found:=false
+    for id,i in asset.scene_ids(&saved) {
+        if asset.scene_entity(&saved,i).name!="Proof" {continue}
+        v,has:=asset.scene_get(&saved,id,"Interactable",escene.Interactable)
+        found=has && v==escene.INTERACTABLE_DEFAULT && v.enabled
+        camera,view:=asset.scene_get(&saved,id,"Camera",erender.Camera)
+        exposure,light:=asset.scene_get(&saved,id,"Exposure",erender.Exposure)
+        testing.expect(t,view && camera==erender.CAMERA_DEFAULT)
+        testing.expect(t,light && exposure==erender.EXPOSURE_DEFAULT)
+    }
+    testing.expect(t,found,"the saved Interactable has the runtime default")
+    testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","components":{"Unresolved":{}}}]}`)==nil)
+    rejected:=author_run("--project",root,"--engine",engine,"scene","patch",scene,two)
+    testing.expect(t,rejected.code!=0 && strings.contains(rejected.err,"Unresolved default offline"),rejected.err)
     got:=author_run("--project",root,"--engine",engine,"scene","read",scene,scene)
     testing.expect(t,got.code==0 && strings.count(got.out,`"hits": 17`)==2 && strings.count(got.out,`"Proof"`)==2,got.err)
+    snapshot:=author_run("--project",root,"--engine",engine,"scene","read",scene)
+    guard:struct {revision:string}
+    if !testing.expect(t,snapshot.code==0 && serial.text_decode(snapshot.out,&guard,context.allocator,skip_unknown=true)=="" && guard.revision!="",snapshot.err) {return}
+    testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[3,4,8]}]}`)==nil)
+    current:=author_run("--project",root,"--engine",engine,"scene","patch",scene,two,"--revision",guard.revision)
+    testing.expect(t,current.code==0,current.err)
+    before,read:=os.read_entire_file(disk,context.allocator)
+    for verb in ([]string{"patch","write"}) {
+        conflict:=author_run("--project",root,"--engine",engine,"scene",verb,"--if-revision",guard.revision,scene,one)
+        testing.expect(t,conflict.code!=0 && strings.contains(conflict.err,"revision changed"),conflict.err)
+    }
+    after,again:=os.read_entire_file(disk,context.allocator)
+    testing.expect(t,read==nil && again==nil && slice.equal(before,after))
     prefab:=author_run("--project",root,"--engine",engine,"scene","read","player/Player.prefab")
     testing.expect(t,prefab.code==0 && strings.contains(prefab.out,`"kind": "Prefab"`),prefab.err)
     testing.expect(t,os.is_file(project.path(root,".mirai/registry.idx")) && !os.is_file(project.project_library(root,"editor")))
@@ -944,9 +991,60 @@ a_generated_project_with_broken_code_and_no_library_can_patch_in_one_batch :: pr
         testing.expect_value(t,found,i==1 || i==2)
         testing.expect(t,p.registry.stats.reused>0 && p.registry.stats.opened==int(found))
     }
+    testing.expect(t,os.write_entire_file(game,"package game\ninvalid :: proc( {")==nil)
+    stale:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one)
+    testing.expect(t,stale.code!=0 && strings.contains(stale.err,"stale") && strings.contains(stale.err,"mirai generate"),stale.err)
     schema:=file_bytes_at(root,".mirai/gen/world_schema.bin")
     for cut in ([]int{0,len(schema)/2,len(schema)-1}) {
         p:Project
-        testing.expect(t,!scene_tables(&p,schema[:cut]))
+        _,problem:=scene_tables(&p,schema[:cut])
+        testing.expect_value(t,problem,serial.Schema_Error.Truncated)
+    }
+    decoded:serial.Schema
+    entries,_,problem:=core.world_schema_read(schema,&decoded)
+    if !testing.expect_value(t,problem,serial.Schema_Error.None) {return}
+    defaults:=0
+    for e in entries {
+        if e.library=="render" && (e.name=="Camera" || e.name=="Exposure") ||
+           e.library=="scene" && e.name=="Interactable" {
+            testing.expectf(t,!e.default_unavailable && len(decoded.types[e.type].default)>0,"%s",e.name)
+            defaults+=1
+        }
+    }
+    testing.expect_value(t,defaults,3)
+    old:serial.Writer
+    serial.writer_init(&old)
+    serial.schema_write(&old,&decoded)
+    serial.write_varint(&old,1)
+    testing.expect(t,os.write_entire_file(project.path(root,".mirai/gen/world_schema.bin"),serial.writer_bytes(&old))==nil)
+    mismatch:=author_run("--project",root,"--engine",engine,"scene","read",scene)
+    testing.expect(t,mismatch.code!=0 && strings.contains(mismatch.err,"version mismatch"),mismatch.err)
+}
+
+@(test)
+portable_engine_types_match_both_the_library_and_the_name :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    entries:=make([dynamic]core.World_Schema_Entry)
+    names:=[]string{"Camera","Exposure","Hidden"}
+    ids:=[]typeid{erender.Camera,erender.Exposure,erender.Hidden}
+    for id,i in ids {
+        index,ok:=serial.schema_add_type_info(&schema,type_info_of(id))
+        if !testing.expect(t,ok) {return}
+        name:=names[i]
+        for library in ([]string{"game","render"}) {
+            append(&entries,core.World_Schema_Entry{library=library,name=name,type=index})
+        }
+    }
+    w:serial.Writer
+    serial.writer_init(&w)
+    core.world_schema_write(&w,&schema,entries[:],123)
+    p:Project
+    stamp,error:=scene_tables(&p,serial.writer_bytes(&w))
+    if !testing.expect(t,error==.None && stamp==123 && len(p.info.tables)==len(entries)) {return}
+    for id,i in ids {
+        testing.expect(t,p.info.tables[2*i].type==nil && component_listed(&p.info.tables[2*i]))
+        testing.expect(t,p.info.tables[2*i+1].type==id)
     }
 }

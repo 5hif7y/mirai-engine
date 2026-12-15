@@ -1662,13 +1662,13 @@ modal_build :: proc(s:^Session) {
             working,waiting:=ai_working_count(s),ai_review_waiting_count(s)
             agents:=working==1?"An agent is working":fmt.tprintf("%d agents are working",working)
             others:=scene_switch_others(s,g.pending)
-            ui.label(ctx,others!=""?"Change the scene?":agents,ui.metric(ctx,"font_title"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+            ui.label(ctx,g.pending==.Reload?"Reload from disk?":others!=""?"Change the scene?":agents,ui.metric(ctx,"font_title"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
             if others!="" {ui.text(ctx,others,ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted")))}
             ui.label(ctx,document_title(s.document),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
             if others!="" && working>0 {ui.label(ctx,fmt.tprintf("%s: %s",agents,working==1?"it stops":"they stop"),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
             if waiting>0 {ui.label(ctx,fmt.tprintf("%d agent %s waiting for review",waiting,waiting==1?"change":"changes"),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=8,align_x=.End,align_y=.Center}) {
-                labels:=[Pending]string{.None="Continue",.New="New",.Quit="Quit",.Open_Scene="Open"}
+                labels:=[Pending]string{.None="Continue",.New="New",.Quit="Quit",.Open_Scene="Open",.Reload="Reload"}
                 if ui.button(ctx,shell_id(g,"confirm_choice",2),{label=labels[g.pending],variant="accent",width=92,height=28,center=true}).clicked {confirm_resolve(s,true)}
                 if ui.button(ctx,shell_id(g,"confirm_choice",3),{label="Cancel",variant="field",width=92,height=28,center=true}).clicked {confirm_resolve(s,false)}
             }

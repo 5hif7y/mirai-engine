@@ -43,9 +43,11 @@ mirai rpc --project . batch --file island.json
 
 `mirai scene` reads and writes a nested document. Offline edits use the last component layouts
 from `mirai generate .`. An open editor applies edits to its own workspace in one undo step.
-Finish gestures, stop Play and leave Live before editing. If the workspace changes during the
-request, read it again before retrying. If an external edit blocks saving, restore the original
-file or save the open document elsewhere to keep both versions.
+Finish gestures, stop Play and leave Live before editing. Pass the `revision` from the read
+to the next write or patch with `--revision R`. It covers the editor workspace or one offline
+file. Read again before retrying a rejected edit. If an external edit blocks saving, save the
+open document elsewhere to keep both versions. **Mirai > Reload from disk** or `document.reload`
+accepts the disk version and clears local undo history on success.
 
 With the editor closed, a batch holds the workspace lock. Each file is written atomically.
 A failure stops the batch and leaves earlier successful writes in place.

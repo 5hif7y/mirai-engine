@@ -19,6 +19,9 @@ author_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="author.revision",flags={.Read_Only},
         summary="Returns the workspace and revision to pass to author.apply.",
         result=type_info_of(api.Author_Revision),run=api_author_revision})
+    api_register(s,st,{name="author.read",flags={.Read_Only},
+        summary="Reads a scene or prefab and its workspace revision together.",
+        params=type_info_of(api.Author_Read),result=type_info_of(api.Author_Read_Result),run=api_author_read})
     api_register(s,st,{name="author.apply",flags={.Destructive},
         summary="Applies CLI documents to this workspace at the expected revision in one undo step.",
         params=type_info_of(api.Author_Apply),result=type_info_of(Author_Result),run=api_author_apply})
@@ -50,6 +53,36 @@ author_busy :: proc(s:^Session,before_sync:=false) -> string {
 api_author_revision :: proc(s:^Session,call:^api.Call) {
     if why:=author_busy(s);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
     api.call_result(call,api.Author_Revision)^={s.project_root,os.get_pid(),author_revision(s)}
+}
+
+@(private)
+api_author_read :: proc(s:^Session,call:^api.Call) {
+    if why:=author_busy(s);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
+    path:=author.asset_path(api.call_params(call,api.Author_Read).asset)
+    if !live_stage_path_valid(path) {api.call_fail(call,api.INVALID_PARAMS,"Expected a project asset path or id");return}
+    p:=author.Project{info=s.info,assets=author.assets_of(s.app.assets)}
+    named,exists,why:=author.scene_path(&p,path)
+    if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
+    file:=asset.registry_file_path(p.assets.registry,named,context.temp_allocator)
+    out:serial.Writer
+    serial.writer_init(&out,0,call.allocator)
+    revision:=author_revision(s)
+    if project.path_same(file,document_file(s.document)) {
+        a:=Api_Write{s=s,call=call,w=edited_world(s)}
+        target,ready:=api_write_target(&a)
+        if !ready {return}
+        author.scene_document_write(&target,&out,s.document.prefab,revision)
+    } else {
+        if exists && document_holds_file(s,file) {api.call_fail(call,api.NOT_NOW,"Activate that document first");return}
+        if problem:=author.scene_read(&p,named,&out,revision);problem!="" {
+            api.call_fail(call,api.INVALID_PARAMS,problem)
+            return
+        }
+    }
+    if out.overflow!=0 {api.call_fail(call,api.SERVER_ERROR,"The scene exceeds the reply limit");return}
+    api.call_result(call,api.Author_Read_Result)^={
+        owner={s.project_root,os.get_pid(),revision},document=serial.Json(string(serial.writer_bytes(&out))),
+    }
 }
 
 @(private)
@@ -110,7 +143,7 @@ author_change :: proc(s:^Session,call:^api.Call,p:^author.Project,request:^api.A
             target,ready:=api_write_target(&a)
             if !ready {return "The scene is not writable"}
             reading:=ui.Reading{allocator=call.allocator,raw=edit.text,assets={s,asset_text_resolve}}
-            _,ok:=author.scene_apply(&target,&reading,edit.text,!patch)
+            _,ok:=author.scene_apply(&target,&reading,edit.text,!patch,{"revision"})
             core.world_settle(a.w)
             if !ok {return reading.problem}
             return ""

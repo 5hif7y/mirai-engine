@@ -13,6 +13,7 @@ Prefab_Decorator :: struct {
 }
 
 Prefab_Animation :: struct {
+    info:^core.World_Info,
     model:^importer.Imported_Model,
     clip:base.Asset_Id,
     root:base.Entity_Id,

@@ -59,13 +59,13 @@ VIEW_MODES :: [?]Core_View_Mode{
 // what editor.view_mode.set takes; group and submenu place it in the menu, under
 // the header of a group of the core when it names one. record draws it over
 // the lit image of the view that shows it, in its Inspect stage
-// (engine/render); one that draws lines over the image draws them itself while
-// it is the mode shown, with a record that does nothing. title is what the
-// toolbar shows while it is shown; empty: label.
+// (engine/render). Overlays compose with that mode and each other. A plugin
+// submitting its own debug geometry can omit record and query view_overlay_enabled.
 View_Mode_Desc :: struct {
 	name, label, group, submenu, title: string,
 	icon:   ui.Icon,
 	reason: string, // why the viewport cannot show it now; empty while it can
+	overlay: bool,
 	record: gpu.Stage_Proc,
 	user:   rawptr,
 }
@@ -76,6 +76,7 @@ View_Mode_Declared :: struct {
 	label, group, submenu, title: [VIEW_MODE_LABEL_BYTES]u8,
 	reason:          [VIEW_MODE_REASON_BYTES]u8,
 	icon:            ui.Icon,
+	overlay:         bool,
 	record:          gpu.Stage_Proc,
 	user:            rawptr,
 }
@@ -86,6 +87,8 @@ View_Modes :: struct {
 	declared:  [VIEW_MODE_PLUGIN_CAPACITY]View_Mode_Declared,
 	count:     int,
 	dropped:   u64, // declarations without room
+	passes:     [VIEW_MODE_PLUGIN_CAPACITY]int, // exclusive plugin first, then overlays
+	pass_count: int,
 }
 
 view_modes_free :: proc(modes: ^View_Modes) {
@@ -93,16 +96,15 @@ view_modes_free :: proc(modes: ^View_Modes) {
 	modes^ = {}
 }
 
-// Declares a mode of a plugin for this frame. False without room, without a
-// record, or with a name of the core, one declared already or one longer than
-// VIEW_MODE_NAME_BYTES.
+// Names are unique across core and plugins for a frame. Exclusive modes need
+// a record. An overlay may instead submit geometry from its own frame step.
 view_mode_declare :: proc(s: ^Session, desc: View_Mode_Desc) -> bool {
 	modes := s.view_modes
-	if modes == nil || desc.record == nil || desc.name == "" || len(desc.name) >= VIEW_MODE_NAME_BYTES {return false}
+	if modes == nil || !desc.overlay && desc.record == nil || desc.name == "" || len(desc.name) >= VIEW_MODE_NAME_BYTES {return false}
 	if view_mode_reserved(desc.name) || view_mode_declared(modes, desc.name) >= 0 {return false}
 	if modes.count >= len(modes.declared) {modes.dropped += 1; return false}
 	d := &modes.declared[modes.count]
-	d^ = {icon = desc.icon, record = desc.record, user = desc.user}
+	d^ = {icon = desc.icon, record = desc.record, user = desc.user, overlay = desc.overlay}
 	base.text_set(d.name[:], desc.name)
 	base.text_set(d.label[:], desc.label if desc.label != "" else desc.name)
 	base.text_set(d.group[:], desc.group if desc.group != "" else "Plugins")
@@ -119,6 +121,49 @@ view_mode_current :: proc(v: ^Viewport) -> string {
 	return name if name != "" else "lit"
 }
 
+// Per-tab choices use names because declaration order can change between frames.
+@(private)
+view_overlay_index :: proc(v: ^Viewport, name: string) -> int {
+	for &stored, i in v.overlays[:v.overlay_count] {
+		if strings.equal_fold(base.text_get(stored[:]), name) {return i}
+	}
+	return -1
+}
+
+view_overlay_enabled :: proc(s: ^Session, name: string) -> bool {
+	if s == nil || s.mode == .Play || s.viewport == nil || view_overlay_index(s.viewport, name) < 0 {return false}
+	i := view_mode_declared(s.view_modes, name)
+	return i >= 0 && s.view_modes.declared[i].overlay && s.view_modes.declared[i].reason[0] == 0
+}
+
+view_overlay_set :: proc(s: ^Session, name: string, enabled: bool) -> bool {
+	if s == nil {return false}
+	v := s.viewport
+	i := view_mode_declared(s.view_modes, name)
+	if v == nil || i < 0 {return false}
+	d := &s.view_modes.declared[i]
+	if !d.overlay || enabled && d.reason[0] != 0 {return false}
+	at := view_overlay_index(v, name)
+	if at < 0 && enabled {
+		if v.overlay_count == len(v.overlays) {return false}
+		v.overlays[v.overlay_count] = d.name
+		v.overlay_count += 1
+	} else if at >= 0 && !enabled {
+		v.overlay_count -= 1
+		v.overlays[at] = v.overlays[v.overlay_count]
+	}
+	return true
+}
+
+@(private)
+view_overlay_record :: proc(pass: ^gpu.Stage_Pass, user: rawptr) {
+	modes := (^View_Modes)(user)
+	for index in modes.passes[:modes.pass_count] {
+		d := &modes.declared[index]
+		d.record(pass, d.user)
+	}
+}
+
 // The declarations of a frame begin empty.
 @(step="input",stage="begin")
 view_modes_begin :: proc(modes: ^View_Modes) {modes.count = 0}
@@ -132,13 +177,33 @@ view_mode_render :: proc(s: ^Session, v: ^Viewport, modes: ^View_Modes, app: ^ho
 	if s.mode == .Play {return}
 	w := shown_world(s)
 	entry, found := view_mode_resolve(app.renderer, modes, w, view_mode_current(v))
-	if !found {
+	modes.pass_count = 0
+	app.inspection.mode, app.inspection.record, app.inspection.user = .None, nil, nil
+	if !found || entry.overlay {
 		base.text_clear(v.view_mode[:])
-		return
+	} else if entry.kind == .Render {
+		app.inspection.mode = entry.render
+	} else if entry.available {
+		modes.passes[0], modes.pass_count = entry.plugin, 1
 	}
-	switch entry.kind {
-	case .Render:    app.inspection = {mode = entry.render}
-	case .Plugin:    if entry.available {app.inspection = {record = modes.declared[entry.plugin].record, user = modes.declared[entry.plugin].user}}
+	kept := 0
+	for &name in v.overlays[:v.overlay_count] {
+		i := view_mode_declared(modes, base.text_get(name[:]))
+		if i < 0 || !modes.declared[i].overlay {continue}
+		v.overlays[kept] = name
+		kept += 1
+	}
+	v.overlay_count = kept
+	for &d, i in modes.declared[:modes.count] {
+		if !d.overlay || d.record == nil || d.reason[0] != 0 || view_overlay_index(v, base.text_get(d.name[:])) < 0 {continue}
+		modes.passes[modes.pass_count] = i
+		modes.pass_count += 1
+	}
+	if modes.pass_count == 1 {
+		d := &modes.declared[modes.passes[0]]
+		app.inspection.record, app.inspection.user = d.record, d.user
+	} else if modes.pass_count > 1 {
+		app.inspection.record, app.inspection.user = view_overlay_record, modes
 	}
 }
 
@@ -151,6 +216,7 @@ View_Mode_Entry :: struct {
 	render:    gpu.Debug_View,
 	plugin:    int, // Plugin: of View_Modes.declared
 	available: bool,
+	overlay:   bool,
 	reason:    string,
 }
 
@@ -190,7 +256,7 @@ view_mode_plugin_entry :: proc(modes: ^View_Modes, index: int) -> View_Mode_Entr
 	reason := base.text_get(d.reason[:])
 	return {
 		name = base.text_get(d.name[:]), label = base.text_get(d.label[:]), group = base.text_get(d.group[:]), submenu = base.text_get(d.submenu[:]),
-		title = base.text_get(d.title[:]), icon = d.icon, kind = .Plugin, plugin = index, available = reason == "", reason = reason,
+		title = base.text_get(d.title[:]), icon = d.icon, kind = .Plugin, plugin = index, overlay = d.overlay, available = reason == "", reason = reason,
 	}
 }
 
@@ -258,8 +324,8 @@ view_mode_build :: proc(s: ^Session) {
 			holds, any_available := false, false
 			for other in entries[i:] {
 				if other.group != entry.group {continue}
-				holds ||= other.name == current
-				any_available ||= other.available
+				holds ||= view_mode_checked(s.viewport, other, current)
+				any_available ||= other.available || other.overlay && view_mode_checked(s.viewport, other, current)
 			}
 			if ui.submenu(ctx, ui.id(ctx, entry.group, 2), entry.group, {icon = entry.icon, checked = holds, disabled = !any_available}) {
 				view_mode_group_build(s, entries, entry.group, current)
@@ -316,8 +382,8 @@ view_mode_group_build :: proc(s: ^Session, entries: []View_Mode_Entry, group, cu
 		holds, any_available := false, false
 		for other in entries[i:] {
 			if other.group != group || other.submenu != entry.submenu {continue}
-			holds ||= other.name == current
-			any_available ||= other.available
+			holds ||= view_mode_checked(s.viewport, other, current)
+			any_available ||= other.available || other.overlay && view_mode_checked(s.viewport, other, current)
 		}
 		// The family is also its first mode: a click on it shows that one.
 		chosen := false
@@ -326,21 +392,35 @@ view_mode_group_build :: proc(s: ^Session, entries: []View_Mode_Entry, group, cu
 				if other.group == group && other.submenu == entry.submenu {view_mode_item(s, other, current)}
 			}
 		}
-		if chosen {base.text_set(s.viewport.view_mode[:], entry.name)}
+		if chosen {view_mode_choose(s, entry, current)}
 	}
+}
+
+@(private)
+view_mode_checked :: proc(v: ^Viewport, entry: View_Mode_Entry, current: string) -> bool {
+	return view_overlay_index(v, entry.name) >= 0 if entry.overlay else entry.name == current
+}
+
+@(private)
+view_mode_choose :: proc(s: ^Session, entry: View_Mode_Entry, current: string) {
+	if entry.overlay {view_overlay_set(s, entry.name, !view_mode_checked(s.viewport, entry, current))}
+	else {base.text_set(s.viewport.view_mode[:], entry.name)}
 }
 
 @(private)
 view_mode_item :: proc(s: ^Session, entry: View_Mode_Entry, current: string) {
 	ctx := s.gui.ctx
-	if ui.menu_item(ctx, ui.id(ctx, entry.name), entry.label, {icon = entry.icon, checked = entry.name == current, disabled = !entry.available}) {
-		base.text_set(s.viewport.view_mode[:], entry.name)
+	checked := view_mode_checked(s.viewport, entry, current)
+	disabled := !entry.available && !(entry.overlay && checked)
+	if ui.menu_item(ctx, ui.id(ctx, entry.name), entry.label, {icon = entry.icon, checked = checked, disabled = disabled}) {
+		view_mode_choose(s, entry, current)
 	}
 }
 
 // ---------------------------------------------------------------- API
 
 Api_View_Mode_Params :: struct {
+	enabled: bool `mirai:"optional,label=Overlay only. Enable by default or pass false to hide it."`,
 	mode: [VIEW_MODE_NAME_BYTES]u8 `mirai:"text,label=A mode that editor.view_mode.list lists: lit or base_color or direct or shadows... or one of a plugin such as collision or collision.<layer>"`,
 }
 
@@ -351,6 +431,7 @@ Api_View_Mode :: struct {
 	mode, label, group, submenu: string,
 	available:                   bool,
 	reason:                      string,
+	overlay, active:             bool,
 }
 Api_View_Modes :: struct {
 	current: string,
@@ -358,8 +439,8 @@ Api_View_Modes :: struct {
 }
 
 @(private)
-api_view_mode_of :: proc(entry: View_Mode_Entry) -> Api_View_Mode {
-	return {entry.name, entry.label, entry.group, entry.submenu, entry.available, entry.reason}
+api_view_mode_of :: proc(v: ^Viewport, entry: View_Mode_Entry) -> Api_View_Mode {
+	return {entry.name, entry.label, entry.group, entry.submenu, entry.available, entry.reason, entry.overlay, view_mode_checked(v, entry, view_mode_current(v))}
 }
 
 @(private)
@@ -371,23 +452,30 @@ api_view_modes :: proc(s: ^Session, call: ^api.Call) {
 	result := api.call_result(call, Api_View_Modes)
 	result.current = view_mode_current(s.viewport)
 	result.modes = make([]Api_View_Mode, len(entries), call.allocator)
-	for entry, i in entries {result.modes[i] = api_view_mode_of(entry)}
+	for entry, i in entries {result.modes[i] = api_view_mode_of(s.viewport, entry)}
 }
 
 @(private)
 api_view_mode :: proc(s: ^Session, call: ^api.Call) {
 	r := s.app.renderer
 	if r == nil {api.call_fail(call, api.SERVER_ERROR, "The editor has no renderer: it runs without a GPU"); return}
-	name := base.text_get(api.call_params(call, Api_View_Mode_Params).mode[:])
+	params := api.call_params(call, Api_View_Mode_Params)
+	name := base.text_get(params.mode[:])
 	entry, found := view_mode_resolve(r, s.view_modes, shown_world(s), name)
 	if !found {api.call_failf(call, api.INVALID_PARAMS, "%q is not a view mode; editor.view_mode.list lists them", name); return}
-	if !entry.available {api.call_failf(call, api.INVALID_PARAMS, "%s cannot be shown now: %s", entry.name, entry.reason); return}
-	base.text_set(s.viewport.view_mode[:], entry.name)
-	api.call_result(call, Api_View_Mode)^ = api_view_mode_of(entry)
+	if !entry.available && (!entry.overlay || params.enabled) {api.call_failf(call, api.INVALID_PARAMS, "%s cannot be shown now: %s", entry.name, entry.reason); return}
+	if entry.overlay {
+		if !view_overlay_set(s, name, params.enabled) {api.call_fail(call, api.NOT_NOW, "No room for another overlay"); return}
+	} else {
+		if !params.enabled {api.call_fail(call, api.INVALID_PARAMS, "Choose lit to leave an exclusive mode"); return}
+		base.text_set(s.viewport.view_mode[:], entry.name)
+	}
+	api.call_result(call, Api_View_Mode)^ = api_view_mode_of(s.viewport, entry)
 }
 
 @(private)
 view_modes_api_register :: proc(s: ^Session, st: ^Api_State) {
 	api_register(s, st, {name = "editor.view_mode.list", summary = "The modes of inspection of the viewport, of the core and of the plugins: where the menu shows each, the one shown and why one cannot be shown now.",result=type_info_of(Api_View_Modes), flags = {.Read_Only}, run = api_view_modes})
-	api_register(s, st, {name = "editor.view_mode.set", summary = "Shows a mode of inspection in the viewport instead of the lit image. A Play shows the lit image of its game.", params=type_info_of(Api_View_Mode_Params),result=type_info_of(Api_View_Mode), flags = {.Idempotent}, run = api_view_mode})
+	defaults := Api_View_Mode_Params{enabled = true}
+	api_register(s, st, {name = "editor.view_mode.set", defaults=&defaults, summary = "Selects one inspection mode or independently enables or disables an overlay. Play shows the lit game.", params=type_info_of(Api_View_Mode_Params),result=type_info_of(Api_View_Mode), flags = {.Idempotent}, run = api_view_mode})
 }

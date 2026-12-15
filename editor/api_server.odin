@@ -507,7 +507,8 @@ api_trampoline :: proc(call:^api.Call) {
         st.last_call_wall=time.now()
     }
     // A CLI edit must not finish or cancel the person's gesture on its way to the handler.
-    if call.method.name=="author.apply" || call.method.name=="author.revision" {
+    switch call.method.name {
+    case "author.read","author.apply","author.revision","document.reload":
         if why:=author_busy(entry.session,before_sync=true);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
     }
     task:^Ai_Task

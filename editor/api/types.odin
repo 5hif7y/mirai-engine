@@ -349,6 +349,12 @@ Author_Revision :: struct {
     revision:string,
 }
 
+Author_Read :: struct {asset:string}
+Author_Read_Result :: struct {
+    owner:Author_Revision,
+    document:serial.Json,
+}
+
 Author_Edit :: struct {
     asset:string `mirai:"optional,label=Asset path or id, or a translation key"`,
     language:string `mirai:"optional,label=Language code for texts set"`,
@@ -356,7 +362,7 @@ Author_Edit :: struct {
 }
 
 Author_Apply :: struct {
-    expected:string `mirai:"label=Revision returned by author.revision"`,
+    expected:string `mirai:"label=Revision returned by author.read or author.revision"`,
     kind:string `mirai:"label=scene, ui, records or texts"`,
     verb:string `mirai:"label=write, patch, create, import or set"`,
     edits:[]Author_Edit `mirai:"label=Ordered changes in one undo step"`,

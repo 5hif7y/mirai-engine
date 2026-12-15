@@ -15,11 +15,13 @@ ANIMATION_PREFAB_DEFAULT :: Animation_Prefab{provider={animation=prefab_animatio
 @(private)
 prefab_animation :: proc(scene:^asset.Scene,source:^prefab.Prefab_Animation) -> asset.Error {
     model:=source.model
+    _,targets:=core.world_table(core.world_ref(nil,source.info),anim.Animation_Target)
     for node,i in model.nodes {
         id:=source.entities[i]
         if id==0 {continue}
         target:=node.path!="" && source.bone_rig[i]<0 && !source.shown_by_rig[i]
         if target {
+            if targets==nil {return .Invalid}
             value:anim.Animation_Target
             if len(node.path)<len(value.path) {base.text_set(value.path[:],node.path)}
             else {
@@ -28,7 +30,7 @@ prefab_animation :: proc(scene:^asset.Scene,source:^prefab.Prefab_Animation) -> 
                 value.path_id=base.name_hash(node.path)
                 asset.scene_set(scene,id,"Animation_Path",&path) or_return
             }
-            asset.scene_set(scene,id,"Animation_Target",&value) or_return
+            asset.scene_set(scene,id,targets.name,&value) or_return
         }
         if node.mesh>=0 {
             mesh:=&model.meshes[node.mesh]

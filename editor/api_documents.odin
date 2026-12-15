@@ -30,8 +30,23 @@ Api_Asset_Document_Tab :: struct {
 }
 
 documents_api_register :: proc(s:^Session,st:^Api_State) {
+    api_register(s,st,{name="document.reload",flags={.Destructive},
+        summary="Reload the active scene or prefab from disk, discarding local changes and its undo history.",
+        result=type_info_of(Api_File_Result),run=api_document_reload})
     api_register(s,st,{name="editor.documents",summary="The open documents: the tabs of scenes and prefabs and the asset documents next to them.",result=type_info_of(Api_Documents_Result),flags={.Read_Only},run=api_documents})
     api_register(s,st,{name="editor.document",summary="Opens, activates or closes a document, or turns the preview sun of a prefab on or off.",params=type_info_of(Api_Document_Params),result=type_info_of(Api_Documents_Result),run=api_document})
+}
+
+@(private)
+api_document_reload :: proc(s:^Session,call:^api.Call) {
+    if api_turn_refused(s,call,"replace the document and its history") {return}
+    if why:=author_busy(s,before_sync=true);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
+    if error:=document_reload(s);error!=.None {
+        api_document_fail(call,error,document_path(s.document),document_file(s.document))
+        return
+    }
+    api_streamed_settle(s)
+    api_file_result(s,call)
 }
 
 api_documents :: proc(s:^Session,call:^api.Call) {

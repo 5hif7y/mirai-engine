@@ -1,59 +1,18 @@
 package build
 
+import "core:math"
 import "core:mem"
 import "core:odin/ast"
+import "core:os"
 import "core:strconv"
 import "core:strings"
+import "mirai:cook/workspace"
 import "mirai:core"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-WORLD_SCHEMA_FILE :: "world_schema.bin"
-@(private="file") WORLD_SCHEMA_VERSION :: 1
-
-// A root in the serial.Schema. TYPE_NONE marks a type without a portable
-// binary layout, e.g. a queue or a storage containing pointers.
-World_Schema_Entry :: struct {
-    library,name:string,
-    type:serial.Type_Index,
-    place:core.Place,
-    storage,derived:bool,
-}
-
-// Entries borrow their strings from data. The caller owns the returned
-// slice and destroys the schema with serial.schema_destroy on success.
-world_schema_read :: proc(data:[]u8,schema:^serial.Schema,allocator:=context.allocator) ->
-    (entries:[]World_Schema_Entry,error:serial.Schema_Error) {
-    if schema==nil {return nil,.Invalid_Type}
-    r:=serial.reader_init(data)
-    if error=serial.schema_read(&r,schema,allocator);error!=.None {return}
-    defer if error!=.None {
-        serial.schema_destroy(schema)
-        delete(entries,allocator)
-        entries=nil
-    }
-    if serial.read_varint(&r)!=WORLD_SCHEMA_VERSION {return nil,.Version}
-    count:=serial.read_count(&r,5)
-    if r.failed {return nil,.Truncated}
-    rows,failed:=make([]World_Schema_Entry,count,allocator)
-    if failed!=nil {return nil,.Out_Of_Memory}
-    entries=rows
-    for &e in entries {
-        e.type=serial.Type_Index(serial.read_u16(&r))
-        flags:=serial.read_u8(&r)
-        e.library,e.name=serial.read_string(&r),serial.read_string(&r)
-        if r.failed {error=.Truncated;return}
-        if flags>11 || flags&3>u8(core.Place.Editor) || e.library=="" || e.name=="" ||
-           e.type!=serial.TYPE_NONE && !serial.type_valid(schema,e.type) {
-            error=.Invalid_Type
-            return
-        }
-        e.place,e.storage,e.derived=core.Place(flags&3),flags&4!=0,flags&8!=0
-    }
-    if serial.reader_remaining(&r)!=0 {error=.Invalid_Type}
-    return
-}
+WORLD_SCHEMA_FILE :: core.WORLD_SCHEMA_FILE
 
 @(private="file")
 Schema_Source :: struct {
@@ -72,25 +31,33 @@ world_schema_bytes :: proc(g:^Generator,defines:[]string) -> []u8 {
     b:=Schema_Source{g=g,defines=defines,packages=make(map[string]^Package),types=make(map[string]serial.Type_Index)}
     for pkg in g.packages {b.packages[pkg.path]=pkg}
     serial.schema_init(&b.schema)
-    roots:=make([dynamic]serial.Type_Index)
-    for t in g.types {
+    roots,no_roots:=make([]core.World_Schema_Entry,len(g.types))
+    if no_roots!=nil {return nil}
+    for t,n in g.types {
         i:=source_named(&b,t.key,0)
         if i!=serial.TYPE_NONE && t.was!="" {b.schema.types[i].was=strings.clone(t.was)}
-        append(&roots,i)
+        roots[n]={library=t.pkg.name,name=t.name,type=i,place=t.place,storage=t.kind==.Storage,derived=t.derived}
+        if !roots[n].storage && !t.derived && t.place==.World && i!=serial.TYPE_NONE {
+            roots[n].default_unavailable=!source_default(&b,t,i)
+        }
     }
     if b.failed || len(b.schema.types)>=int(serial.TYPE_NONE) || !source_names(&b) ||
        serial.schema_validate(&b.schema)!=.None {return nil}
     w:serial.Writer
     serial.writer_init(&w)
-    serial.schema_write(&w,&b.schema)
-    serial.write_varint(&w,WORLD_SCHEMA_VERSION)
-    serial.write_varint(&w,u64(len(roots)))
-    for t,i in g.types {
-        serial.write_u16(&w,u16(roots[i]))
-        serial.write_u8(&w,u8(t.place)|u8(t.kind==.Storage)<<2|u8(t.derived)<<3)
-        serial.write_string(&w,t.pkg.name)
-        serial.write_string(&w,t.name)
+    p:=project.Project{root=g.root,engine_root=g.engine_root}
+    if os.is_file(project.path(g.root,project.PROJECT_FILE,allocator=context.temp_allocator)) {
+        error:project.Error
+        p,error=project.open(g.root,g.engine_root,context.temp_allocator)
+        if error.code!=.None {return nil}
     }
+    parsed:=make(map[string]string,context.temp_allocator)
+    for _,pkg in b.packages {
+        for file in pkg.files {parsed[slashes(file.fullpath,context.temp_allocator)]=file.src}
+    }
+    sources,ok:=workspace.schema_fingerprint(&p,parsed)
+    if !ok {return nil}
+    core.world_schema_write(&w,&b.schema,roots,sources)
     if w.overflow>0 {return nil}
     return serial.writer_take(&w)
 }
@@ -342,4 +309,138 @@ source_builtin :: proc(name:string) -> typeid {
     case "mirai:std/base.Asset_Id": return base.Asset_Id
     }
     return nil
+}
+
+// Only fold constants. A maker or an expression we cannot represent makes
+// the whole default unavailable.
+@(private="file")
+source_default :: proc(b:^Schema_Source,t:^Type,index:serial.Type_Index) -> bool {
+    buffer:[512]u8
+    constant,maker,_:=core.default_names(t.name,buffer[:])
+    if constant=="" {return false}
+    if constant not_in t.pkg.names {return maker not_in t.pkg.names}
+    file,expr,found:=type_decl(t.pkg,constant)
+    if !found {return false}
+    size:=int(b.schema.types[index].size)
+    value,error:=make([]u8,size,context.temp_allocator)
+    if error!=nil {b.failed=true;return false}
+    if !source_value(b,t.pkg,file,expr,index,value,0) {return false}
+    if !serial.schema_default_set(&b.schema,index,value) {b.failed=true;return false}
+    return true
+}
+
+// Keep untyped constants at full precision until the field conversion. Integer
+// division has different semantics and must not be folded as a float.
+@(private="file")
+source_number :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr,depth:int) ->
+    (value:f64,floating,ok:bool) {
+    if expr==nil || depth>serial.SCHEMA_MAX_DEPTH {return}
+    #partial switch e in expr.derived {
+    case ^ast.Basic_Lit:
+        value,ok=strconv.parse_f64(e.tok.text)
+        floating=e.tok.kind==.Float
+    case ^ast.Paren_Expr: return source_number(b,pkg,file,e.expr,depth+1)
+    case ^ast.Unary_Expr:
+        if e.op.text!="-" {return}
+        value,floating,ok=source_number(b,pkg,file,e.expr,depth+1)
+        value = -value
+    case ^ast.Binary_Expr:
+        a,fa,first:=source_number(b,pkg,file,e.left,depth+1)
+        if !first {return}
+        c,fc,second:=source_number(b,pkg,file,e.right,depth+1)
+        if !second {return}
+        switch e.op.text {
+        case "*": return a*c,fa || fc,true
+        case "/": if (fa || fc) && c!=0 {return a/c,true,true}
+        }
+    case ^ast.Ident,^ast.Selector_Expr:
+        key:=type_key(b.g,file,pkg,expr)
+        switch key {
+        case "core:math.PI": return math.PI,true,true
+        case "core:math.RAD_PER_DEG": return math.RAD_PER_DEG,true,true
+        }
+        from,at,v:=source_decl(b,key)
+        return source_number(b,from,at,v,depth+1)
+    }
+    return
+}
+
+@(private="file")
+source_value :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr,
+                     index:serial.Type_Index,dst:[]u8,depth:int) -> bool {
+    if expr==nil || depth>serial.SCHEMA_MAX_DEPTH {return false}
+    s:=&b.schema
+    t:=s.types[index]
+    #partial switch e in expr.derived {
+    case ^ast.Paren_Expr:
+        return source_value(b,pkg,file,e.expr,index,dst,depth+1)
+    case ^ast.Ident,^ast.Selector_Expr:
+        if name:=ident_name(expr);name=="true" || name=="false" {
+            return serial.value_set(s,index,dst,"",name=="true")==.None
+        }
+        from,at,v:=source_decl(b,type_key(b.g,file,pkg,expr))
+        return source_value(b,from,at,v,index,dst,depth+1)
+    case ^ast.Call_Expr:
+        op:=ident_name(e.expr)
+        if len(e.args)!=1 {return false}
+        if op!="min" && op!="max" {
+            if t.kind!=.Uint && t.kind!=.Int && t.kind!=.Float {return false}
+            if source_type(b,pkg,file,e.expr,depth+1)!=index {return false}
+            return source_value(b,pkg,file,e.args[0],index,dst,depth+1)
+        }
+        if source_type(b,pkg,file,e.args[0],depth+1)!=index {return false}
+        bits:=uint(t.size*8)
+        if t.kind==.Uint && bits<=64 {
+            return serial.value_set(s,index,dst,"",max(u64)>>(64-bits) if op=="max" else u64(0))==.None
+        }
+        if t.kind!=.Int || bits>64 {return false}
+        bound:=max(i64)>>(64-bits)
+        return serial.value_set(s,index,dst,"",bound if op=="max" else ~bound)==.None
+    case ^ast.Implicit_Selector_Expr:
+        return serial.value_set(s,index,dst,"",e.field.name)==.None
+    case ^ast.Index_Expr:
+        i,valid:=source_integer(b,pkg,file,e.index,depth+1)
+        from,at,v:=source_decl(b,type_key(b.g,file,pkg,e.expr))
+        if !valid || v==nil {return false}
+        array,literal:=v.derived.(^ast.Comp_Lit)
+        if !literal || i<0 || i>=len(array.elems) {return false}
+        for elem in array.elems {if _,keyed:=elem.derived.(^ast.Field_Value);keyed {return false}}
+        return source_value(b,from,at,array.elems[i],index,dst,depth+1)
+    case ^ast.Comp_Lit:
+        for elem,n in e.elems {
+            value:=elem
+            child:serial.Type_Index
+            offset:u32
+            #partial switch t.kind {
+            case .Struct:
+                fields:=serial.schema_fields(s,index)
+                if n>=len(fields) {return false}
+                field:=&fields[n]
+                if pair,named:=elem.derived.(^ast.Field_Value);named {
+                    field=serial.schema_field(s,index,base.name_hash(ident_name(pair.field)))
+                    if field==nil {return false}
+                    value=pair.value
+                }
+                if .Transient in field.flags {continue}
+                child,offset=field.type,field.offset
+            case .Array:
+                if n>=int(t.count) {return false}
+                child,offset=t.elem,u32(n)*s.types[t.elem].size
+            case: return false
+            }
+            if !source_value(b,pkg,file,value,child,dst[offset:][:s.types[child].size],depth+1) {return false}
+        }
+        return true
+    case ^ast.Basic_Lit,^ast.Unary_Expr,^ast.Binary_Expr:
+        if t.kind==.Float {
+            v,_,parsed:=source_number(b,pkg,file,expr,depth)
+            return parsed && serial.value_set(s,index,dst,"",v)==.None
+        }
+        if t.id==quaternion128 {
+            return source_value(b,pkg,file,expr,t.elem,dst[3*size_of(f32):],depth+1)
+        }
+        v,parsed:=source_integer(b,pkg,file,expr,depth)
+        return parsed && serial.value_set(s,index,dst,"",i64(v))==.None
+    }
+    return false
 }

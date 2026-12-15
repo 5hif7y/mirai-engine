@@ -113,12 +113,19 @@ The [text commands](../../../../docs/game/assets/text-sources.md) use `cook/auth
 [`scene.inspect`/`scene.write`](methods.md#scene) documents.
 
 - Offline `scene read|write|patch` uses `.mirai/gen/world_schema.bin` from `mirai generate`.
+  The file holds layouts, constant defaults and a source fingerprint. Regenerate after changing
+  project, plugin or engine sources. An edit that needs an unevaluated default requires the editor.
   UI, records and texts carry their own schemas. The asset scan reuses `.mirai/registry.idx`
   entries with matching path, size and modification time. Batch reads and edits open once.
-- The editor holds `.mirai/writer.lock`. The CLI checks the workspace and PID returned by
-  `author.revision` and sends all edits to `author.apply` with that revision. One request gives
-  one undo step. A stale revision, conflict, busy or unreachable editor fails the edit. With no
-  session the offline writer takes the same lock for the entire batch.
+- `scene read` returns an opaque `revision`. Pass it to `scene patch` or `scene write` with
+  `--revision R` or `--if-revision R` to protect the interval since that read. The JSON field
+  alone is metadata.
+  Reread and reapply your changes if the revision expired.
+- The editor holds `.mirai/writer.lock`. `author.read` returns the document and workspace revision
+  together. The CLI verifies the workspace and PID and sends edits to `author.apply` for one
+  undo step. Without an explicit revision it uses a fresh `author.revision`. A stale revision,
+  disk conflict, busy or unreachable editor fails the edit. Offline the same lock covers the
+  batch and an explicit revision guards one scene or prefab by file contents.
 - `scene patch` merges by default. `scene write` replaces by default. Both use `scene_apply`
   and preserve existing ids. New files receive path-derived ids.
 - `ui describe [Kind]` lists kinds or properties. `ui paths <asset> <node> <binding> [prefix]`

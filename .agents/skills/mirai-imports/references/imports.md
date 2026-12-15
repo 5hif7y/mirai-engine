@@ -393,7 +393,8 @@ Does not write scenes (whole-source plugins do), USD blend shapes/cameras/USDZ, 
 `cook/prefab.model_prefab` builds prefabs via `author.scene_file_bytes` keeping rigid
 `Animation_Target.path`, `Mesh_Renderer`, `Pose_Source.rig`, `Bone_Attachment` (`bone.<hash>`
 sockets), `Animation`, and `Hidden`. A plugin provides `prefab.Prefab_Decorator` as the only
-field of an Editor storage, through its default. The import reads these from the project's
+field of an Editor storage, through its default. The host diagnoses extra fields or a missing
+default and names the offending storage. The import reads providers from the project's
 `World_Info` even offline. Source colliders require the physics hook. Clips, skeletons and morphs
-require the animation hook, which also binds rigid paths in projects with animation. A missing
-required hook fails the import before the prefab is saved.
+require the animation hook. The animation decorator checks the typed target table and binds
+rigid paths. A missing required hook fails the import before the prefab is saved.

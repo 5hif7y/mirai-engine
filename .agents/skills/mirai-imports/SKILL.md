@@ -31,6 +31,7 @@ the assets.
   [texture cache](references/imports.md#texture-cache) and
   [mesh cache](references/imports.md#mesh-cache); mips, BC format, green of normal maps and
   heightmaps: [Textures](references/imports.md#textures-cooktextures).
+- [Model prefab decorators](references/imports.md#what-it-does-not-do) and provider diagnostics.
 - Importing in parallel (`Import_Options.worker`) and `mirai import --profile`:
   [in parallel](references/imports.md#in-parallel).
 - A character or an animal without a rig (`rig=Humanoid`, `Fox`, `Spider`..., `cook/rig`):

@@ -174,6 +174,8 @@ Viewport :: struct {
     exposure_source:Viewport_Exposure,
     exposure:core.View_Exposure,    // Camera: of the Camera of the scene camera.set looks through, until the scene changes
     ev100:f32 `mirai:"unit=EV"`,    // Manual: the exposure value at ISO 100
+    overlays:[VIEW_MODE_PLUGIN_CAPACITY][VIEW_MODE_NAME_BYTES]u8,
+    overlay_count:int,
     view_mode:[VIEW_MODE_NAME_BYTES]u8 `mirai:"text"`, // the mode of inspection it shows (view_modes.odin); empty: lit
 }
 

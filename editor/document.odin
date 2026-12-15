@@ -98,7 +98,7 @@ document_error_text :: proc(error:Document_Error,file:="") -> string {
     case .Version:      return asset.file_error_text(.Version,file)
     case .Host_Only:    return COLLAB_HOST_SCENE
     case .Rejected:     return "the world could not take it"
-    case .External_Change: return "the file changed outside the editor. Restore the original file or save the open scene to another path before reopening"
+    case .External_Change: return "the file changed outside the editor. Mirai > Reload from disk (document.reload) discards local changes and undo history"
     case .Write_Failed: return "the file could not be written"
     case .Out_Of_Memory: return "there is not enough memory to copy the scene out of the World; the file was not changed"
     case .Capture_Failed: return "the scene could not be copied out of the World: engine.diagnostics says why; the file was not changed"
@@ -323,7 +323,7 @@ document_session_reset :: proc(s:^Session) {
 // What waits for the answer of a question: changing the scene while others
 // lose what they do in it (a shared session, agents at work), or quitting
 // while agents work.
-Pending :: enum u8 {None,New,Quit,Open_Scene}
+Pending :: enum u8 {None,New,Quit,Open_Scene,Reload}
 
 // A new document: its file is asked for first.
 file_new :: proc(s:^Session,prefab:=false) {
@@ -370,6 +370,7 @@ confirm_resolve :: proc(s:^Session,go_on:bool) {
     switch pending {
     case .None:
     case .New:  s.requests+={.New}
+    case .Reload: command_call(s,"document.reload","{}")
     case .Quit: documents_quit(s,true)
     case .Open_Scene:
         s.open_confirmed=true

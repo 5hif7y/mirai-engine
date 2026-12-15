@@ -22,12 +22,18 @@ subcommands with their usage.
   the `assets`, `broken`, `duplicates` and `missing` arrays and still exits 1 for problems.
   `dump` omits the data of `Bulk` tables ([JSON shape](formats.md#text)).
 - **A scene and a `.ui` have one text: their document**, the one `mirai scene read` and
-  `mirai ui read` give and `scene.write`/`ui.write` take. `dump` of one prints
-  that document, read by the author program of the engine against the project the file is of: the
-  one it is in, else the one of the current folder, else, from a folder with several (a checkout
-  of the engine), the one whose assets have its id. A file outside the assets (another version of
-  one) reads as the asset with its id. `unpack`, `pack` and `dump --schema`
-  refuse them.
+  `mirai ui read` give and `scene.write`/`ui.write` take. `dump` of one prints that document, read
+  by the author program of the engine against its project (the enclosing one, else the current
+  folder's, else the one whose assets hold its id). A file outside `assets/` reads as the asset
+  with its id. `unpack`, `pack` and `dump --schema` refuse them.
+  - `mirai scene read` accepts `--root <path|id>`, `--entity <path|id>`, `--name <glob>`,
+    `--component <Name>` and `--summary` (both offline and live `author.read`).
+  - `mirai scene|ui write|patch <asset> -` reads document JSON from stdin (`-`).
+- **`audit <folder> [--top N] [--json]`** reports total size by kind, largest assets, unreferenced
+  non-root assets, uncompressed or non-streamable textures, and duplicate texture payloads with
+  wasted bytes.
+- **`export <file.tex> <out.png> [--mip N] [--layer L]`** decodes a `.tex` mip/layer to PNG and
+  reports alpha bounds.
 - **`repack`** writes each file in the store's canonical form (`Codecs.None`). It leaves a file
   that already has that representation untouched.
 - **`verify`** checks container, hash, decompression, schema, tables, derived dependencies and

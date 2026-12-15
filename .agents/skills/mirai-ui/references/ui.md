@@ -14,10 +14,15 @@ draw vertices/scissors use points; `widget_rect` returns layout units.
 ## Context and frame
 
 - `context_init` allocates fixed capacities (`Context_Desc` `max_*` in `context.odin`), fonts,
-  optional [sheet](#sheet), navigation and callbacks (`clipboard`, `draw_user`).
+  optional [sheet](#sheet), navigation and callbacks (`clipboard`, `draw_user`). Only
+  `context_init`, `context_grow`, `context_set_density`, `anim_library_init`, `tree_init`,
+  `tree_instance_init` and `tree_load` allocate; stable frames never allocate.
 - `frame_begin(ctx, input)` .. `frame_end` emits draw slices valid until next `frame_begin`, plus
   `pointer_consumed`, `keyboard_consumed` and `overflow` (`ctx.stats`). `Input` holds printable
-  ASCII text and `host.ui_stick` axes. Contexts are single-surface, not thread-safe.
+  ASCII text and `host.ui_stick` axes. Contexts are single-surface, not thread-safe. Overflowed
+  clips (`max_clips`), nesting (`LAYOUT_DEPTH`), floats or mismatched begins/ends never crash:
+  extras are discarded (`dropped_clips`, `dropped_elements`, `dropped_nesting`) and `frame_end`
+  closes unclosed scopes (`layout_errors`).
 
 `Stats.dropped_*` counters accumulate. `ctx.drops` names the last frame's buckets and
 `ctx.growth` the subset below `CONTEXT_LIMIT`. Fixed-capacity callers need do nothing. To grow,
@@ -45,8 +50,11 @@ transformed, or world-panel). `engine/gui` uses this per unchanged screen.
 
 ## Ids and layout
 
-- `id` / `id_push` / `id_derive` generate non-zero `Id`s; `widget_rect` reads last frame's rect
-  for interactive widgets and `track`/`block` boxes.
+- `id` / `id_push` / `id_derive` generate non-zero `Id`s (duplicates report `Stats.layout_errors`).
+  Layout opens lazily on the first element; id/measure tables clear by generation, and `frame_end`
+  indexes last frame's widget rectangles by id (`widget_rect` is O(1)). Between frames, layout
+  retains only cached text measurements (`Stats.text_measured`/`text_reused`) and active
+  `layout_transition` rects (`Context_Desc.max_transitions`, game nodes only).
 - `Box` (`layout.odin`): `Row`/`Column`, `Grid` (equal columns or `grid_tracks_add`, `span`,
   `row_span`, `row_tracks`, `auto_fit_min`, overflow -> `Stats.dropped_tracks`), `Wrap`, `Stack`,
   `GROW`, `aspect`, `self_x`/`self_y` (`Stretch`), `align_y=.Baseline`.
@@ -60,7 +68,8 @@ transformed, or world-panel). `engine/gui` uses this per unchanged screen.
 
 ### How it resolves
 
-Modified Odin port of Clay v0.14 (`layout_tree.odin`), resolved in `frame_end`:
+Resolved in `frame_end` (`layout_tree.odin`; `ui/layout_test.odin` locks boxes, lines and draw
+order):
 1. Bottom-up content sizing (clipped axes ask 0).
 2. Width distribution (`percent`, weighted `GROW` smallest-first, shrink largest-first to min).
 3. `aspect` heights, text line-wrapping, bottom-up height, then height distribution.
@@ -247,7 +256,10 @@ Keep formatting and diagnostic traversal out of the frame loop.
   item slot follows `bind_key` across reorders. A Stack builds all its overlapping children.
 - **Paths & templates (`tree_bind.odin`):** dotted paths over components/storages/arrays/`Entity`
   hops (`@` for widget `data`), resolved at `tree_instance_init` against `serial.Schema`.
-  Pass the registered provider roots when linking widgets, including nested imports.
+  Pass the registered provider roots when linking widgets, including nested imports. Plugins
+  register read namespaces via the default of a `@(storage,life="host")` whose sole field is
+  `host.UI_Bind_Provider` (supplying `resolve` and `paths`); `engine/gui` caches typed reads
+  outside the world and refreshes named rows on record generation changes.
   `@stats.hp` follows widget data unless `stats` is registered. Quote record leaves with spaces
   or hyphens, as in `@inventory.count.'Green Tea-II'`. The provider lists paths for the picker,
   and the offline check rejects missing or ambiguous rows when project records are available.
@@ -269,7 +281,9 @@ Keep formatting and diagnostic traversal out of the frame loop.
   retain those slots across moves. A `set` writes locals directly and other fields through the
   normal event commit. Compile each RHS once, accepting matching expressions and color arrays.
   A Switcher bound to `$page` restores its previous value and focus on Back or Cancel.
-  At its first page the request passes to the enclosing Switcher with history.
+  At its first page the request passes to the enclosing Switcher with history. `tree_pages_focus`
+  marks the first control of each page to take focus on first show (outside `List`), unless a node
+  explicitly sets `Focus_First`.
 - A `Field` edits `bind_value`. A `Radio` writes its scalar `value`. Use `{expr:fmt}` directly
   in `text` and translations. A table list captures each row entity at refresh. Commit through
   the host to check ownership of the captured row or the destination of an entity hop.
@@ -285,10 +299,11 @@ Keep formatting and diagnostic traversal out of the frame loop.
 
 `Style_Patch` overrides per field; `Style_Variant` matches `(variant, states)` (named beats
 wildcard, last wins; `Focused` is nav focus only). Supports `transition` (colors/shadow/move/scale)
-and `layout_transition` (Clay-style `Cubic_Out` rect glide, `Frame.transitioning`); rules and
+and `layout_transition` (`Cubic_Out` rect glide, `Frame.transitioning`); rules and
 transitions also carry `rotate`/`skew` (radians about the center: shape, shadow, clip and hit test
 turn together), the gradient and `letter_spacing`. `tree_settle`
-(`tree_names.odin`) resolves tokens/`extends`/layout inheritance at load/link time (`STYLE_KEYS`).
+(`tree_names.odin`) resolves tokens/`extends`/layout inheritance at load/link time (`STYLE_KEYS`);
+per-node style overrides are unnamed styles with `extends`.
 
 ### Widget files
 
@@ -308,8 +323,9 @@ The assets-only `ui_controls` plugin mounts `tabs`, `collapsible`, `table` and `
 label/index records. The game orders rows and supplies visible tree rows with depth and open
 state. See [controls](../../../../docs/game/ui/controls.md#reusable-widgets).
 
-Component `.ui` files expand statically at `tree_link`/`tree_load` into flat arrays (no runtime
-virtuals; validates cycles/paths/`TREE_EXPANDED_NODES`). Uses namespace child names (`menu/action`),
+Component `.ui` files expand statically at `tree_link`/`tree_load` into flat arrays (no local
+component form, no runtime virtuals; validates cycles/paths/`TREE_EXPANDED_NODES`; one component
+row per referenced file stays in `use` until removed). Uses namespace child names (`menu/action`),
 bind `@` to `data`, pass `params` as overrides, and insert children into `Slot`. A single
 empty Box accepts children directly. A parameter can name a control for its primary input.
 Use `ui.describe` to discover widgets and `ui.paths` for their binding parameters.
@@ -328,8 +344,6 @@ sizes are immediate. Other sizes use the previous measurement and invalidate ret
 on change. Apply style then node in array order before state variants. A derived style inherits
 the array unless it supplies one.
 
-The v15 to v16 step defaults missing row settings by field name.
-The v17 style key set holds 128 bits. The typed reader maps older sets by member name.
 Use `ui.binding_accepts` for field compatibility in both the path picker and runtime.
 
 ### World panels

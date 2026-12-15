@@ -252,8 +252,9 @@ textures.
   Format paths cook the directory before the first `%` recursively. For example,
   `skins/hero_%s/body.tex` roots `skins/`. A missing prefix is a build error.
   Errors: `Root_Missing`, `Manifest_Invalid`, `Duplicate_Id`, `Resolve_Failed`.
-- **Scope & transforms:** Transitive dependencies (`dropped` / `missing` reported); parallel worker
-  cook (deterministic order; `Balanced` in dev `quick`, `Ultra` in release).
+- **Scope & transforms:** Transitive dependencies (`missing` reported; `mirai build game` excludes
+  unreached `dropped` assets silently unless `--verbose` is passed); parallel worker cook
+  (deterministic order; `Balanced` in dev `quick`, `Ultra` in release).
   - *Textures:* `"blocks"` (default) BCn-encodes RGBA8 (UI-only copied), cached by `content_hash`;
     `"keep"` copies raw.
   - *Animations:* Pre-compressed via `asset.animation_compress`. Each `.anim` a scene or prefab

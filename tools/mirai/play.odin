@@ -2,13 +2,14 @@ package main
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strconv"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
 
-PLAY_AUDIT_USAGE :: "play audit [project] [--copy] [--ticks n] [--explore] [--timeout S] [--release] [--store folder]"
+PLAY_AUDIT_USAGE :: "play audit [project] [--copy] [--ticks n] [--budget-ms MS] [--explore] [--timeout S] [--release] [--store folder]"
 PLAY_AUDIT_TICKS :: 300 // the most play.audit runs before its checks
 
 Play_Timeout :: struct {startup,rpc_ms:int}
@@ -32,8 +33,9 @@ play_timeout_take :: proc(args:[]string) -> (rest:[]string,timeout:Play_Timeout,
 
 Play_Audit_Options :: struct {
     folder:string,
-    copy,explore:bool,
+    copy,explore,budget_set:bool,
     ticks:int,
+    budget_ms:f64,
 }
 
 // What play audit takes besides the build mode and the store; problem says
@@ -46,6 +48,12 @@ play_audit_options :: proc(args:[]string) -> (options:Play_Audit_Options,problem
             ticks,number:=strconv.parse_int(value,10)
             if !ok || !number || ticks<0 || ticks>PLAY_AUDIT_TICKS {return {},fmt.tprintf("--ticks is a number of ticks from 0 to %d",PLAY_AUDIT_TICKS)}
             options.ticks=ticks
+            continue
+        }
+        if value,matched,ok:=option_value(args,&i,"--budget-ms");matched {
+            ms,number:=strconv.parse_f64(value)
+            if !ok || !number || math.is_nan(ms) || math.is_inf(ms,0) || ms<0 {return {},"--budget-ms is a non-negative number of milliseconds (0 turns it off)"}
+            options.budget_ms,options.budget_set=ms,true
             continue
         }
         switch args[i] {
@@ -141,10 +149,20 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
         }
         for repro in explored.repros {fmt.printfln("  repro: %s",repro)}
     }
-    text,ok:=session_call("play audit",port,"play.audit",struct {ticks:int}{options.ticks},timeout_ms)
+    text:string
+    ok:bool
+    if options.budget_set {
+        text,ok=session_call("play audit",port,"play.audit",struct {ticks:int,frame_ms_budget:f64}{options.ticks,options.budget_ms},timeout_ms)
+    } else {
+        text,ok=session_call("play audit",port,"play.audit",struct {ticks:int}{options.ticks},timeout_ms)
+    }
     if !ok {return 2}
     Flag :: struct {severity,area,code,entity,message,fix:string}
-    Summary :: struct {entities,mesh_entities,blend_entities,textures_pending,problems,ui_buttons_visible,rigs:int,mouse_captured,keyboard_consumed:bool,frame_luma:f32}
+    Summary :: struct {
+        entities,mesh_entities,blend_entities,textures_pending,problems,ui_buttons_visible,rigs,host_memory:int,
+        mouse_captured,keyboard_consumed:bool,
+        frame_luma,gpu_ms,gpu_used_mb,gpu_budget_mb:f32,
+    }
     audit:struct {passed:bool,flags:[]Flag,flags_more:int,summary:Summary}
     if json.unmarshal_string(text,&audit,allocator=context.temp_allocator)!=nil {fmt.eprintfln("mirai play audit: play.audit answered %s",text);return 2}
     for f in audit.flags {
@@ -162,7 +180,13 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
         }
     }
     s:=audit.summary
-    fmt.printfln("%s %s: %d errors, %d warnings; %d entities, %d meshes (%d blended), %d rigs watched, %d problems, %d textures pending, %d buttons on screen, mouse %s, frame luminance %.3f",
-        errors>0?"FAIL":"PASS",folder,errors,warnings,s.entities,s.mesh_entities,s.blend_entities,s.rigs,s.problems,s.textures_pending,s.ui_buttons_visible,s.mouse_captured?"held":"free",s.frame_luma)
+    gpu_text:=fmt.tprintf(", gpu %.2f ms",s.gpu_ms) if s.gpu_ms>0 else ""
+    vram_text:=""
+    if s.gpu_used_mb>0 || s.gpu_budget_mb>0 || s.host_memory>0 {
+        spill:=fmt.tprintf(" (%d spilled)",s.host_memory) if s.host_memory>0 else ""
+        vram_text=fmt.tprintf(", vram %.0f/%.0f MB%s",s.gpu_used_mb,s.gpu_budget_mb,spill)
+    }
+    fmt.printfln("%s %s: %d errors, %d warnings; %d entities, %d meshes (%d blended), %d rigs watched, %d problems, %d textures pending, %d buttons on screen, mouse %s, frame luminance %.3f%s%s",
+        errors>0?"FAIL":"PASS",folder,errors,warnings,s.entities,s.mesh_entities,s.blend_entities,s.rigs,s.problems,s.textures_pending,s.ui_buttons_visible,s.mouse_captured?"held":"free",s.frame_luma,gpu_text,vram_text)
     return errors>0?1:0
 }

@@ -2,6 +2,7 @@ package editor
 
 import "core:strings"
 import "mirai:editor/api"
+import gpu "mirai:render"
 import "mirai:rhi"
 
 Api_Profile_Gpu_Memory_Params :: struct {
@@ -19,6 +20,7 @@ Api_Profile_Gpu_Memory_Total :: struct {count:int,bytes,host_bytes:u64}
 Api_Profile_Gpu_Memory :: struct {
     driver_bytes:u64 `mirai:"label=What the driver says the editor holds of the memory of the GPU; 0 when it does not say"`,
     budget_bytes:u64 `mirai:"label=What the system lets it hold before it pages some out; 0 when the driver does not say"`,
+    host_memory:int `mirai:"label=GPU-local resources spilled to system RAM because VRAM was full"`,
     held_bytes:u64 `mirai:"label=What the device took of that memory: resource_bytes, free_bytes and deleting_bytes"`,
     outside_bytes:u64 `mirai:"label=What the driver holds past held_bytes: its own objects (pipelines, descriptors, the images of the window) and what the device does not ask for; 0 when the driver does not say"`,
     resource_bytes:u64 `mirai:"label=What the buffers, textures and acceleration structures hold: the groups summed"`,
@@ -41,6 +43,10 @@ api_profile_gpu_memory :: proc(s:^Session,call:^api.Call) {
     if !ok {api.call_fail(call,api.SERVER_ERROR,"Out of memory for the report of the GPU memory");return}
     out:Api_Profile_Gpu_Memory
     out.driver_bytes,out.budget_bytes,out.held_bytes=report.driver_bytes,report.budget_bytes,report.held_bytes
+    out.host_memory=rhi.device_stats(d).host_memory
+    if s.app.renderer!=nil {
+        if hm:=gpu.renderer_stats(s.app.renderer).host_memory;hm>out.host_memory {out.host_memory=hm}
+    }
     if report.driver_bytes>report.held_bytes {out.outside_bytes=report.driver_bytes-report.held_bytes}
     out.resource_bytes,out.free_bytes,out.deleting_bytes,out.unnamed_bytes=report.resource_bytes,report.free_bytes,report.deleting_bytes,report.unnamed_bytes
     total::proc(t:rhi.Memory_Kind_Total) -> Api_Profile_Gpu_Memory_Total {return {t.count,t.bytes,t.host_bytes}}

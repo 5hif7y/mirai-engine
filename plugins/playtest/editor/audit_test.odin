@@ -3,6 +3,7 @@ package playtest_editor
 import "core:testing"
 import "mirai:asset"
 import img "mirai:cook/image"
+import "mirai:editor"
 import mm "mirai:std/math"
 
 // What the audit flags is a trap and not what a game means: a black that no
@@ -138,5 +139,58 @@ a_mesh_drawn_far_from_its_size_is_flagged :: proc(t:^testing.T) {
     }) {
         _,odd:=mm.scale_beyond({c.ratio,c.ratio,c.ratio},AUDIT_SCALE_KIN)
         testing.expectf(t,odd==c.odd,"%s: odd %v",c.what,!c.odd)
+    }
+}
+
+@(test)
+audit_vram_frame_and_placeholder_name_rules :: proc(t:^testing.T) {
+    Vram_Case :: struct {mem:editor.Api_Gpu_Memory,flagged:bool,severity:editor.Audit_Severity,what:string}
+    for c in ([]Vram_Case{
+        {{0,0,0},false,.Warn,"no driver data"},
+        {{4000,8000,0},false,.Warn,"healthy usage"},
+        {{7199,8000,0},false,.Warn,"just under 90%"},
+        {{7200,8000,0},true,.Warn,"at 90% budget"},
+        {{7800,8000,0},true,.Warn,"near budget"},
+        {{4000,8000,1},true,.Error,"spilled to host memory"},
+        {{0,0,2},true,.Error,"spilled without budget"},
+    }) {
+        flagged,sev:=audit_vram_severity(c.mem)
+        testing.expectf(t,flagged==c.flagged && (!flagged || sev==c.severity),"%s: got (%v,%v)",c.what,flagged,sev)
+    }
+
+    Frame_Case :: struct {ms,budget:f32,flagged:bool,severity:editor.Audit_Severity,what:string}
+    for c in ([]Frame_Case{
+        {20,0,false,.Warn,"budget off"},
+        {33.3,33.3,false,.Warn,"at budget"},
+        {40,33.3,true,.Warn,"over budget under 2x"},
+        {66.6,33.3,true,.Warn,"exactly 2x budget"},
+        {66.7,33.3,true,.Error,"over 2x budget"},
+    }) {
+        flagged,sev:=audit_frame_severity(c.ms,c.budget)
+        testing.expectf(t,flagged==c.flagged && (!flagged || sev==c.severity),"%s: got (%v,%v)",c.what,flagged,sev)
+    }
+
+    Name_Case :: struct {name:string,placeholder:bool}
+    for c in ([]Name_Case{
+        {"",false},
+        {"Cube",false},
+        {"Cube_01",false},
+        {"Floor",false},
+        {"Wall",false},
+        {"Wall_North_02",false},
+        {"South wall west, inner",false},
+        {"Thrown cube",false},
+        {"Ground",false},
+        {"Platform",false},
+        {"Box",false},
+        {"Pillar",false},
+        {"Ramp",false},
+        {"Hero",true},
+        {"TreasureChest",true},
+        {"Merchant",true},
+        {"Door",true},
+        {"Placeholder_Prop",true},
+    }) {
+        testing.expectf(t,audit_placeholder_name(c.name)==c.placeholder,"%q: got %v want %v",c.name,!c.placeholder,c.placeholder)
     }
 }

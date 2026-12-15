@@ -208,8 +208,12 @@ an_invalid_params_error_says_what_the_method_takes_and_only_it_does :: proc(t:^t
     testing.expect(t,is_text,"the data of the error has usage")
     unknown,_:=json_string(json_member(err.data,"unknown_field"))
     testing.expect_value(t,unknown,"bogus")
-    testing.expectf(t,strings.contains(usage,"count: integer 1..9, required\n") && strings.contains(usage,"example: mirai rpc small count=1\n"),"%s",usage)
-    testing.expectf(t,!strings.contains(usage,"Count") && !strings.contains(usage,"unit"),"the labels stay out: %s",usage)
+    testing.expectf(t,strings.contains(usage,"count: integer 1..9, required\n") && strings.contains(usage,"example: mirai rpc small count=1\n") && strings.contains(usage,"run mirai rpc describe small\n"),"%s",usage)
+    testing.expectf(t,!strings.contains(usage,"Count") && !strings.contains(usage,"unit") && !strings.contains(usage,"ratio:"),"unrelated optional fields and labels stay out: %s",usage)
+    err,ran=run(&s,"small",`{"count":1,"ratio":"bad"}`,buffer)
+    testing.expect(t,!ran)
+    ratio_usage,_:=json_string(json_member(err.data,"usage"))
+    testing.expectf(t,strings.contains(ratio_usage,"count: integer 1..9, required\n") && strings.contains(ratio_usage,"ratio: number 0..1 m\n"),"offending optional field is shown: %s",ratio_usage)
     failures:=[]struct{method,params,data:string}{
         {"small",`{"count":"x"}`,"usage"},
         {"small",`{"ratio":1}`,"usage"},
@@ -239,4 +243,55 @@ an_invalid_params_error_says_what_the_method_takes_and_only_it_does :: proc(t:^t
     err,_=run(&s,"small",`{"bogus":2}`,buffer)
     s.out.count=full
     testing.expect_value(t,err.data,`{"unknown_field":"bogus"}`)
+}
+
+@(private="file")
+Wide_Optional_Params :: struct {
+    target:[64]u8 `mirai:"text"`,
+    f00,f01,f02,f03,f04,f05,f06,f07,f08,f09,f10,f11,f12,f13,f14,f15,f16,f17,f18,f19,f20,f21,f22,f23,f24,f25,f26,f27,f28,f29:int `mirai:"optional"`,
+}
+
+@(private="file")
+Wide_Required_Params :: struct {
+    r00,r01,r02,r03,r04,r05,r06,r07,r08,r09,r10,r11,r12,r13,r14,r15,r16,r17,r18,r19,r20,r21,r22,r23,r24,r25,r26,r27,r28,r29,r30,r31,r32,r33,r34,r35,r36,r37,r38,r39:int,
+}
+
+@(test)
+error_payloads_stay_compact_on_bad_params_and_unknown_methods :: proc(t:^testing.T) {
+    s,ok:=test_server(t);if !ok {return}
+    defer server_destroy(&s)
+    testing.expect_value(t,USAGE_BYTES,1024)
+    testing.expect_value(t,SIMILAR_NAMES,5)
+    testing.expect_value(t,method_register(&s,{name="wide.opt",summary="Writes wide optional params.",params=type_info_of(Wide_Optional_Params),handler=noop}),Register_Error.None)
+    testing.expect_value(t,method_register(&s,{name="wide.req",summary="Requires many integers.",params=type_info_of(Wide_Required_Params),handler=noop}),Register_Error.None)
+    for i in 0..<12 {
+        name:=fmt.tprintf("scene.op%02d",i)
+        summary:=i==0?"Creates entities in the scene with many options. More detail after the first sentence.":"Operates on the scene."
+        testing.expect_value(t,method_register(&s,{name=name,summary=summary,params=type_info_of(Wide_Optional_Params),handler=noop}),Register_Error.None)
+    }
+    // 1. Bad optional param on a wide struct: only required + offending field + example + describe hint, < 1.5 KB.
+    serial.writer_reset(&s.out)
+    testing.expect(t,process(&s,`{"jsonrpc":"2.0","id":1,"method":"wide.opt","params":{"target":"Hero","f17":"bad"}}`,.Rpc))
+    bad_opt:=string(serial.writer_bytes(&s.out))
+    testing.expectf(t,len(bad_opt)<1536,"bad optional param error too large: %d bytes: %s",len(bad_opt),bad_opt)
+    usage,_:=json_string(json_member(json_member(json_member(bad_opt,"error"),"data"),"usage"))
+    testing.expectf(t,len(usage)<=USAGE_BYTES && strings.contains(usage,"target: string up to 64, required\n") && strings.contains(usage,"f17: integer\n") && !strings.contains(usage,"f00:") && !strings.contains(usage,"f29:") && strings.contains(usage,"example: mirai rpc wide.opt") && strings.contains(usage,"run mirai rpc describe wide.opt"),"%s",usage)
+
+    // 2. Method with 40 required fields: usage stays bounded at USAGE_BYTES and envelope stays < 1.5 KB.
+    serial.writer_reset(&s.out)
+    testing.expect(t,process(&s,`{"jsonrpc":"2.0","id":2,"method":"wide.req","params":{"r00":"bad"}}`,.Rpc))
+    bad_req:=string(serial.writer_bytes(&s.out))
+    testing.expectf(t,len(bad_req)<1536,"wide required error too large: %d bytes: %s",len(bad_req),bad_req)
+    usage,_=json_string(json_member(json_member(json_member(bad_req,"error"),"data"),"usage"))
+    testing.expectf(t,len(usage)<=USAGE_BYTES && strings.contains(usage,"run mirai rpc describe wide.req"),"%d: %s",len(usage),usage)
+
+    // 3. Unknown method: concise message + at most 5 similar names + top-1 guessed summary, NO data.usage dump.
+    serial.writer_reset(&s.out)
+    testing.expect(t,process(&s,`{"jsonrpc":"2.0","id":3,"method":"scene.create"}`,.Rpc))
+    unknown:=string(serial.writer_bytes(&s.out))
+    testing.expectf(t,len(unknown)<1536,"unknown method error too large: %d bytes: %s",len(unknown),unknown)
+    testing.expectf(t,json_member(json_member(unknown,"error"),"data")=="","unknown method must not dump data.usage: %s",unknown)
+    msg,_:=json_string(json_member(json_member(unknown,"error"),"message"))
+    testing.expectf(t,strings.contains(msg,"done by scene.op00 (") && strings.contains(msg,"similar: scene.op00, scene.op01, scene.op02, scene.op03, scene.op04 and 7 more"),"%s",msg)
+    testing.expectf(t,!strings.contains(msg,"scene.op05"),"at most 5 similar names: %s",msg)
 }

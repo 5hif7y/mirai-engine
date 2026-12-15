@@ -47,9 +47,17 @@ Api_Component_Field :: struct {
     description:string `mirai:"optional"`,
 }
 
+Api_Asset_Sort :: enum u8 {
+    Path,
+    Size,
+    Used_By,
+}
+
 Api_Asset_Params :: struct {
     kind:[32]u8 `mirai:"text,optional,label=Only the assets of this kind as the results name it (mesh; material; sound set or one of a plugin); empty or all: every kind"`,
     folder:[256]u8 `mirai:"text,optional,label=Only the assets under this folder"`,
+    name:[256]u8 `mirai:"text,optional,label=Only assets whose path or filename matches this case-insensitive glob (* for any run of characters)"`,
+    sort:Api_Asset_Sort `mirai:"optional,label=Order of results: Path (ascending), Size (largest first), Used_By (fewest/unused first)"`,
     offset:int `mirai:"optional,min=0,max=1000000"`,
     limit:int `mirai:"optional,min=1,max=1024,clamp"`,
 }
@@ -90,10 +98,10 @@ Api_Asset_Delete_Result :: struct {
 
 @(private)
 api_assets_register :: proc(s:^Session,st:^Api_State) {
-    assets:=Api_Asset_Params{limit=256}
+    assets:=Api_Asset_Params{limit=64}
     api_register(s,st,{name="component.list",summary="The components a scene can hold, with their defaults and their fields as scene.write takes them.",params=type_info_of(Api_Component_Params),result=type_info_of(Api_Component_List),flags={.Core,.Read_Only},run=api_component_list})
     api_register(s,st,{name="asset.search",summary="Search project asset paths, keys and values for a case-sensitive substring, excluding bulk payloads. Returns up to 256 hits.",params=type_info_of(Api_Search_Params),result=type_info_of(author.Search_Result),flags={.Read_Only},run=api_asset_search})
-    api_register(s,st,{name="asset.list",summary="The assets of the registry by kind and folder, with a count of its broken files, duplicated ids and missing dependencies.",params=type_info_of(Api_Asset_Params),result=type_info_of(Api_Asset_List),defaults=&assets,flags={.Core,.Read_Only},run=api_asset_list})
+    api_register(s,st,{name="asset.list",summary="The assets of the registry filtered by kind, folder and case-insensitive name glob, sorted by Path, Size or Used_By, with counts of broken files, duplicated ids and missing dependencies.",params=type_info_of(Api_Asset_Params),result=type_info_of(Api_Asset_List),defaults=&assets,flags={.Core,.Read_Only},run=api_asset_list})
     api_register(s,st,{name="asset.detach",summary="Takes a part of an import out of the asset that owns it so it shows on its own; the import still writes it and leaves it out of the owner.",params=type_info_of(Api_Detach_Params),result=type_info_of(Api_Detach_Result),run=api_asset_detach})
     api_register(s,st,{name="asset.create",summary="Makes an empty asset in a folder of the assets as Create of the content browser does; material.set, particle.set and the like fill it.",params=type_info_of(Api_Asset_Create_Params),result=type_info_of(Api_Asset_Create_Result),run=api_asset_create})
     api_register(s,st,{name="asset.users",summary="The files that use an asset or a part it owns, as the Delete modal of the content browser lists them.",params=type_info_of(Api_Asset_Users_Params),result=type_info_of(Api_Asset_Users_Result),flags={.Read_Only},run=api_asset_users})
@@ -234,6 +242,47 @@ api_asset_search :: proc(s:^Session,call:^api.Call) {
     api.call_result(call,author.Search_Result)^=result
 }
 
+// Case-insensitive glob matching (* stands for any run of characters), matching
+// scene.inspect's api_name_match syntax.
+@(private)
+api_asset_glob_match :: proc "contextless" (pattern,text:string) -> bool {
+    lower :: #force_inline proc "contextless" (c:u8) -> u8 {return c>='A' && c<='Z'?c+32:c}
+    p,n:=0,0
+    star,resume:=-1,0
+    for n<len(text) {
+        switch {
+        case p<len(pattern) && pattern[p]=='*':
+            star,resume=p,n
+            p+=1
+        case p<len(pattern) && lower(pattern[p])==lower(text[n]):
+            p+=1;n+=1
+        case star>=0:
+            resume+=1
+            p,n=star+1,resume
+        case:
+            return false
+        }
+    }
+    for p<len(pattern) && pattern[p]=='*' {p+=1}
+    return p==len(pattern)
+}
+
+// Whether an asset path matches the case-insensitive glob filter.
+// Patterns without '/' match either the full path or the filename.
+@(private)
+api_asset_name_matches :: proc "contextless" (pattern,path:string) -> bool {
+    if pattern=="" {return true}
+    if api_asset_glob_match(pattern,path) {return true}
+    for i in 0..<len(pattern) {
+        if pattern[i]=='/' {return false}
+    }
+    slash:=-1
+    for i:=len(path)-1;i>=0;i-=1 {
+        if path[i]=='/' {slash=i;break}
+    }
+    return slash>=0 && api_asset_glob_match(pattern,path[slash+1:])
+}
+
 @(private)
 api_asset_list :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Asset_Params)
@@ -245,18 +294,34 @@ api_asset_list :: proc(s:^Session,call:^api.Call) {
     host.assets_scan(a)
     registry:=&a.registry
     folder:=base.text_get(params.folder[:])
+    kind:=base.text_get(params.kind[:])
+    name:=base.text_get(params.name[:])
     r:=api.call_result(call,Api_Asset_List)
     entries:=make([dynamic]Api_Asset_Entry,call.allocator)
     for &file in registry.files {
         if file.state==.Broken {r.broken+=1}
-        if file.state!=.Asset || !asset.registry_listed(&file) || !api_asset_kind_matches(s,base.text_get(params.kind[:]),file.kind) {continue}
+        if file.state!=.Asset || !asset.registry_listed(&file) || !api_asset_kind_matches(s,kind,file.kind) {continue}
         if folder!="" && !strings.has_prefix(file.path,folder) {continue}
+        if !api_asset_name_matches(name,file.path) {continue}
         r.total+=1
-        if r.total<=params.offset || len(entries)>=params.limit {continue}
+        if params.sort==.Path && (r.total<=params.offset || len(entries)>=params.limit) {continue}
         append(&entries,Api_Asset_Entry{file.path,file.id,api_asset_kind_name(s,file.kind),int(file.size),int(file.dependency_count),len(asset.registry_dependents(registry,file.id)),file.owner})
+    }
+    shown:=entries[:]
+    if params.sort!=.Path {
+        switch params.sort {
+        case .Path:
+        case .Size:
+            slice.sort_by(shown,proc(a,b:Api_Asset_Entry) -> bool {return a.size>b.size || a.size==b.size && a.path<b.path})
+        case .Used_By:
+            slice.sort_by(shown,proc(a,b:Api_Asset_Entry) -> bool {return a.used_by<b.used_by || a.used_by==b.used_by && a.path<b.path})
+        }
+        start:=min(params.offset,len(shown))
+        end:=min(start+params.limit,len(shown))
+        shown=shown[start:end]
     }
     missing:=make([dynamic]asset.Registry_Missing,context.temp_allocator)
     asset.registry_missing(registry,&missing)
-    r.root,r.assets,r.offset,r.shown=registry.root,entries[:],params.offset,len(entries)
+    r.root,r.assets,r.offset,r.shown=registry.root,shown,params.offset,len(shown)
     r.duplicates,r.missing=len(registry.duplicates)+len(registry.reassigned),len(missing)
 }

@@ -37,6 +37,7 @@ API_SCENARIO_TEXT :: 512
 Api_Play_Scenario_Params :: struct {
     path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=A scenario file or a folder of them (its .mirai files) absolute or under the project; empty: tests/scenarios"`,
     rollback:bool `mirai:"optional,label=Restore and replay each standalone fixed tick and fail on the first different World state"`,
+    include_step_results:bool `mirai:"optional,label=Include full method results for passing steps; false omits them (keeping capture paths and full failing step results)"`,
 }
 
 // What play.scenario.run writes.
@@ -59,7 +60,7 @@ Api_Scenario_Report :: struct {
 Api_Scenario_Step :: struct {
     name:string `mirai:"optional,label=The name the file gives it"`,
     method:string,
-    result:serial.Json `mirai:"label=What the method answered as it answers a call; null when the call failed"`,
+    result:serial.Json `mirai:"optional,label=What the method answered as it answers a call; omitted for passing steps unless include_step_results is true (capture keeps its path); always present for failing steps (null when the call failed)"`,
     passed:bool,
     tick:u64 `mirai:"label=The tick of the game after it"`,
     error:string `mirai:"label=Why the call failed; empty when it answered"`,
@@ -79,7 +80,7 @@ Scenario_Step :: struct {
 
 @(private)
 api_play_scenario_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="play.scenario.run",summary="Plays the scenarios of the project, gameplay tests written as files: each plays its scene from the first tick, runs its steps (calls of play.input, play.step, play.check, capture, the other play methods, and scene.write and scene.inspect with world Game) and stops; says per step whether it passed, at which tick and what its method answered.",params=type_info_of(Api_Play_Scenario_Params),result=type_info_of(Api_Play_Scenario_Result),run=api_play_scenario_run})
+    api_register(s,st,{name="play.scenario.run",summary="Plays the scenarios of the project, gameplay tests written as files: each plays its scene from the first tick, runs its steps (calls of play.input, play.step, play.check, capture, the other play methods, and scene.write and scene.inspect with world Game) and stops; says per step whether it passed, at which tick and (on failure, capture path, or with include_step_results) what its method answered.",params=type_info_of(Api_Play_Scenario_Params),result=type_info_of(Api_Play_Scenario_Result),run=api_play_scenario_run})
 }
 
 
@@ -174,7 +175,7 @@ api_play_scenario_run :: proc(s:^Session,call:^api.Call) {
     result:=api.call_result(call,Api_Play_Scenario_Result)
     result.scenarios=make([]Api_Scenario_Report,len(files),call.allocator)
     for file,i in files {
-        result.scenarios[i]=api_scenario_play(s,call,file,params.rollback)
+        result.scenarios[i]=api_scenario_play(s,call,file,params.rollback,params.include_step_results)
         if !result.scenarios[i].passed {result.failed+=1}
     }
     result.passed,result.total=result.failed==0,len(files)
@@ -182,7 +183,7 @@ api_play_scenario_run :: proc(s:^Session,call:^api.Call) {
 
 // Plays one scenario file; its report.
 @(private)
-api_scenario_play :: proc(s:^Session,call:^api.Call,file:string,rollback:bool) -> (report:Api_Scenario_Report) {
+api_scenario_play :: proc(s:^Session,call:^api.Call,file:string,rollback:bool,include_step_results:=false) -> (report:Api_Scenario_Report) {
     server:=call.server
     report.path=file
     if root:=s.project_root;root!="" && strings.has_prefix(file,root) && len(file)>len(root) && file[len(root)]=='/' {report.path=file[len(root)+1:]}
@@ -199,7 +200,7 @@ api_scenario_play :: proc(s:^Session,call:^api.Call,file:string,rollback:bool) -
     report.scene,report.steps=sc.scene,len(sc.steps)
     if report.failure=="" {
         check:host.Rollback_Check
-        report.ran,report.failure,report.tick=api_scenario_steps(s,call,&sc,rollback?&check:nil)
+        report.ran,report.failure,report.tick=api_scenario_steps(s,call,&sc,rollback?&check:nil,include_step_results)
         report.rollback_ticks=check.checked
         if check.snapshot!=nil {host.rollback_check_destroy(s.app,&check)}
     }
@@ -243,10 +244,25 @@ scenario_step_held :: proc(params,answer:string) -> (held:bool,why:string) {
     return true,""
 }
 
+// Result kept for a scenario step: full when asked or when it failed,
+// {"path":...} for a passing capture, and omitted ("") for other passing steps.
+@(private)
+scenario_step_result :: proc(method,answer:string,passed,answered,include_step_results:bool,allocator:=context.allocator) -> serial.Json {
+    if !answered {return "null"}
+    if include_step_results || !passed {return serial.Json(strings.clone(answer,allocator))}
+    if method=="capture" {
+        path:[1]string
+        if api.object_values(context.temp_allocator,answer,{"path"},path[:]) && path[0]!="" {
+            return serial.Json(fmt.aprintf(`{{"path":%s}}`,path[0],allocator=allocator))
+        }
+    }
+    return ""
+}
+
 // Plays the scene of a scenario and its steps, writing a report per step to
 // out, and stops the game; the first failure, in buffer, and the last tick.
 @(private)
-api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Rollback_Check) -> (ran:[]Api_Scenario_Step,failure:string,tick:u64) {
+api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Rollback_Check,include_step_results:=false) -> (ran:[]Api_Scenario_Step,failure:string,tick:u64) {
     server:=call.server
     owner:=ai_task_of_call(s,call)
     answer_buffer:[4096]u8
@@ -312,8 +328,14 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Ro
             label:=step.name!=""?step.name:step.method
             failure=fail(call,"steps[%d] %s (tick %d): %s",i,label,tick,why)
         }
-        report:=Api_Scenario_Step{name=step.name,method=step.method,result="null",passed=held,tick=tick}
-        if answered {report.result=serial.Json(strings.clone(string(serial.writer_bytes(&answer)),call.allocator))} else {report.error=strings.clone(why,call.allocator)}
+        report:=Api_Scenario_Step{
+            name=step.name,
+            method=step.method,
+            result=scenario_step_result(step.method,string(serial.writer_bytes(&answer)),held,answered,include_step_results,call.allocator),
+            passed=held,
+            tick=tick,
+        }
+        if !answered {report.error=strings.clone(why,call.allocator)}
         append(&steps,report)
         if !held {break}
     }

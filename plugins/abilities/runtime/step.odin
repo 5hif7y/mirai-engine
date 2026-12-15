@@ -225,7 +225,7 @@ local_follow :: proc(t:^Tick,e:core.Entity,u:^Actor) {
 
 @(private)
 local_run :: proc(l:^Ability_Local,run:u64,own:f32) {
-    l.run,l.own,l.action_serial=run,own,0
+    l.run,l.own,l.action_serial,l.action_refused=run,own,0,false
     l.span_open,l.span_start,l.end_since=0,{},0
     l.hit_count,l.targets,l.windows=0,{},{}
 }
@@ -887,7 +887,10 @@ ability_start :: proc(t:^Tick,e:core.Entity,u:^Actor,ref:core.Record(Ability),a:
     state.ability,state.start=ref,t.tick
     local_run(l,t.tick+1,0)
     event_push(t,{kind=.Started,entity=e,ability=ref,window=-1})
-    if name:=ability_name_text(&a.action);name!="" {l.action_serial=anim.play(t.w.animations,u.animated,name)}
+    if name:=ability_name_text(&a.action);name!="" {
+        l.action_serial=anim.play(t.w.animations,u.animated,name)
+        l.action_refused=l.action_serial==0
+    }
 }
 
 // Ends the running ability at at: its open windows close, their moves stop and its animation
@@ -903,9 +906,9 @@ ability_end :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability,at:Ability_Time,ki
             event_push(t,{kind=.Window_End,entity=e,ability=ref,window=i8(i),cue=w.cue})
             if w.move.velocity!={} {locomotion.remove_moves(t.w.moves,u.driver,MOVE_ID+u32(i))}
         }
-        if u.local.action_serial!=0 && (kind!=.Completed || a.hold) {
+        if !u.local.action_refused && (kind!=.Completed || a.hold) {
             name:=ability_name_text(&a.action)
-            if next==nil || ability_name_text(&next.action)!=name {
+            if name!="" && (next==nil || ability_name_text(&next.action)!=name) {
                 anim.stop(t.w.animations,u.animated,name,serial=u.local.action_serial)
             }
         }
@@ -935,7 +938,7 @@ time_advance :: proc(t:^Tick,e:core.Entity,u:^Actor) -> (before:Ability_Time) {
 // A locally requested play owns its spans. Replicas follow the action by name.
 @(private)
 span_advance :: proc(t:^Tick,u:^Actor,cached:^Ability_Span_Cache,at_local:i64) {
-    if !cached.any || t.w.anim_events.ptr==nil || len(t.w.anim_events.items)==0 {return}
+    if !cached.any || u.local.action_refused || t.w.anim_events.ptr==nil || len(t.w.anim_events.items)==0 {return}
     spans:=u.local.span_open
     for ev in t.w.anim_events.items {
         if ev.entity!=u.animated || (ev.kind!=.Span_Begin && ev.kind!=.Span_End) {continue}

@@ -35,9 +35,8 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 - **No legacy or backward compatibility.** Version formats, APIs and protocols, update in-repo
   consumers (`demo/`, `templates/`, tests) in the same task, and reject older asset versions with a
   clear version-mismatch error. Deleted items leave no alias, flag or fallback. Decide defaults on
-  merit. Once the active architectural simplification completes, future format bumps ship a
-  one-shot migration script that runs once only when an older version is detected (never on every
-  normal open or CLI call).
+  merit. Register binary asset version steps in `cook/migrate`. Only `mirai migrate <project>`
+  runs them, replacing each outdated file once under the workspace writer lock.
 - **Generic components & simple surface.** Identity, transform and hierarchy are base; presets are
   recipes ([core](.agents/skills/mirai-core/SKILL.md)), type rules live in generator attributes.
   Keep complexity inside the engine (`core`, `host`, `engine/*`, `std`, `ui`, `asset`), with no game

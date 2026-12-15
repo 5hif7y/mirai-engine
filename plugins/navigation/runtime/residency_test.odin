@@ -2,9 +2,12 @@ package navigation
 
 import "core:math/linalg"
 import "core:testing"
+import "mirai:asset"
 import "mirai:core"
 import scene "mirai:engine/scene"
+import "mirai:host"
 import "mirai:std/ai"
+import "mirai:std/base"
 import mm "mirai:std/math"
 
 // In a run, the tiles build only within the reach of the sources of the
@@ -75,8 +78,11 @@ tiles_build_in_a_run_only_within_the_reach_of_the_sources_of_the_navigation :: p
             for count,i in near {testing.expectf(t,count>0,"%s: no tile built near %v",c.name,c.reaches[i].position)}
             // Still, the marks out of reach are not looked at again; a source that moves builds where it goes.
             looked:=f.builds.looked
-            nav_test_step(f,8)
-            testing.expectf(t,f.builds.looked==looked,"%s: %d marks looked at while nothing moved",c.name,f.builds.looked-looked)
+            for _ in 0..<8 {
+                if len(c.simulation)>0 {f.sources.items[0].position.x+=0.001}
+                nav_test_step(f)
+            }
+            testing.expectf(t,f.builds.looked==looked,"%s: %d marks looked at within the movement deadband",c.name,f.builds.looked-looked)
             if len(c.simulation)>0 && c.resident>0 {
                 f.sources.items[0].position={0,0,0}
                 nav_test_step(f,100)
@@ -112,6 +118,56 @@ only_a_loaded_tile_stays_between_the_load_and_removal_radii :: proc(t:^testing.T
             testing.expect(t,(tile.salt==salt)==(f.nav.stats.dropped==0))
         }
         testing.expect(t,f.nav.stats.dropped==1 && f.nav.stats.built==2 && f.problems.count==0)
+    }
+}
+
+@(test)
+trimmed_tiles_return_from_the_bake_on_the_same_tick_in_replay :: proc(t:^testing.T) {
+    for by_path in ([2]bool{false,true}) {
+        f:=nav_fixture(t)
+        nav_test_box(f,{3,-0.5,3},{2,0.5,2})
+        nav_test_settled(t,f)
+        assets:host.Assets
+        if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"nav-residency"),capacity=8})) {return}
+        defer host.assets_destroy(&assets)
+        f.root.scene={3,4}
+        bytes,err:=bake_bytes(&f.nav,navmesh_id(f.root.scene),&assets.types,allocator=context.temp_allocator)
+        if !testing.expect_value(t,err,asset.Error.None) {return}
+        if !testing.expect_value(t,asset.registry_memory_set(&assets.registry,"root.navmesh",bytes),asset.Error.None) {return}
+        navigation_free(&f.nav)
+        f.app.assets=&assets
+        f.time.playing=true
+        f.sources.count=1
+        nav_test_settled(t,f)
+        testing.expect(t,nav_test_tiles(&f.nav)==1 && f.nav.stats.built==0)
+        f.sources.items[0].position={-161,0,3}
+        nav_test_step(f)
+        f.sources.items[0].position={-129,0,3}
+        nav_test_step(f)
+        testing.expect(t,nav_test_tiles(&f.nav)==0 && f.nav.stats.dropped==1)
+        if by_path {
+            walker:=core.create(&f.entities)
+            core.add(&f.worlds,walker,core.World_Transform{transform={position={2,0,3},rotation=1,scale=1}})
+            core.add(&f.paths,walker,Nav_Path{goal={4,0,3},state=.Waiting})
+        } else {f.sources.items[0].position={-127,0,3}}
+        nav_test_settle(f)
+        f.sync_check.on=true
+        snapshot:=new(Nav_World)
+        defer free(snapshot)
+        if !test_world_init(t,snapshot) {return}
+        defer test_world_destroy(snapshot)
+        if !testing.expect(t,test_world_copy(snapshot,&f.w)) {return}
+        live:u64
+        for replay in ([2]bool{false,true}) {
+            if replay && !testing.expect(t,test_world_copy(&f.w,snapshot)) {return}
+            f.time.resimulating=replay
+            nav_test_step(f)
+            testing.expect(t,nav_test_tiles(&f.nav)==1 && f.nav.classes[0].pending==0)
+            testing.expect_value(t,f.nav.stats.built,0)
+            hash:=core.world_state_hash(&f.w,test_world_info(&f.w))
+            if replay {testing.expect_value(t,hash,live)} else {live=hash}
+        }
+        testing.expect_value(t,f.problems.count,0)
     }
 }
 

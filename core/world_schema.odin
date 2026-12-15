@@ -327,18 +327,16 @@ value_schema_init :: proc(ws:^World_Schema,v:^Value_Schema,index:serial.Type_Ind
     if !serial.type_valid(&ws.schema,index) {return false}
     v.type=index
     v.hash=serial.schema_layout_hash(&ws.schema,index)
-    v.stored_hash=v.hash
     stored:serial.Schema
-    remap:=make([dynamic]serial.Type_Index,context.temp_allocator)
-    changed:=make([dynamic]bool,context.temp_allocator)
-    if serial.schema_persistent(&stored,&ws.schema,{index},&remap,&changed,context.temp_allocator)==.None {
-        defer serial.schema_destroy(&stored)
-        if int(index)<len(changed) && changed[index] {
-            if mapped:=remap[index];mapped!=serial.TYPE_NONE {
-                v.stored_hash=serial.schema_layout_hash(&stored,mapped)
-            }
-        }
+    remap,no_remap:=make([dynamic]serial.Type_Index,context.temp_allocator)
+    changed,no_changed:=make([dynamic]bool,context.temp_allocator)
+    defer {delete(remap);delete(changed)}
+    if no_remap!=nil || no_changed!=nil ||
+       serial.schema_persistent(&stored,&ws.schema,{index},&remap,&changed,context.temp_allocator)!=.None {
+        return false
     }
+    defer serial.schema_destroy(&stored)
+    v.stored_hash=serial.schema_layout_hash(&stored,remap[index]) if changed[index] else v.hash
     serial.layout_init(&v.layout,&ws.schema,index,ws.allocator)
     // What a value of it starts as goes with the type, saved as a value is: a
     // document written with it fills by it the fields an older one lacks.
@@ -352,8 +350,8 @@ value_schema_init :: proc(ws:^World_Schema,v:^Value_Schema,index:serial.Type_Ind
         serial.value_write(&v.layout,image,raw_data(value),1)
         if !serial.schema_default_set(&ws.schema,index,image) {return false}
     }
-    offsets:=make([dynamic]u32,ws.allocator)
-    if !entity_offsets(&ws.schema,index,0,&offsets) {
+    offsets,no_offsets:=make([dynamic]u32,ws.allocator)
+    if no_offsets!=nil || !entity_offsets(&ws.schema,index,0,&offsets) {
         delete(offsets)
         return false
     }

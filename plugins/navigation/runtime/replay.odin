@@ -152,6 +152,7 @@ tracking_copy :: proc(dst,src:^Build_Tracking) -> bool {
     if !replay_array(&d.items,s.items) || !replay_array(&d.away,s.away) ||
        !replay_array(&d.away_keys,s.away_keys) || !replay_array(&d.here,s.here) {return false}
     for &from,i in src.paged {
+        if !replay_array(&dst.evicted[i],src.evicted[i]) {return false}
         to:=&dst.paged[i]
         if to.capacity!=from.capacity {
             base.hash_map_destroy(to)

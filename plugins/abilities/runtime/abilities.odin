@@ -308,6 +308,7 @@ Ability_Local :: struct {
     buffer:[USER_BUFFER]Ability_Buffered `mirai:"readonly,hidden"`,
     run:u64 `mirai:"readonly,hidden"`, // start+1 of the run the fields below follow; 0: none
     action_serial:u64 `mirai:"readonly,hidden"`, // occurrence requested by this run, zero if none
+    action_refused:bool `mirai:"readonly,hidden"`, // a failed local play owns no action by name
     own:f32 `mirai:"readonly,hidden"`, // ticks on the user's own clock
     span_open:u16 `mirai:"readonly,hidden"`, // bit i: clip-span-bound window i is open
     held_at:bool `mirai:"readonly,hidden"`,     // it was asked to the socket of a window

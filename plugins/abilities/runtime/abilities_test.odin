@@ -379,6 +379,22 @@ cancel_stops_only_the_play_queued_by_this_ability :: proc(t:^testing.T) {
     }
 }
 
+@(test)
+cancel_stops_the_action_of_an_adopted_run_by_name :: proc(t:^testing.T) {
+    f:=fixture_make(t)
+    if f==nil {return}
+    state:=core.edit(&f.states,f.player)
+    state.ability,state.start=ref(SLASH_1),f.time.tick
+    playing:=anim.play(&f.animations,f.player,"slash_1")
+    step(f)
+    adopted:=user(f,f.player)
+    testing.expect(t,playing!=0 && adopted.run==adopted.start+1 && adopted.action_serial==0)
+    ability_cancel(&f.requests,f.player)
+    step(f)
+    testing.expect_value(t,logged(f,.Canceled,f.player,SLASH_1),1)
+    testing.expect(t,anim.play_at(&f.animations,f.player,"slash_1",0)>playing)
+}
+
 // Holding charges; letting go dashes with a layered move along where the user faces and costs a
 // charge; holding the whole charge dashes by itself (next). Without charges the charge does not
 // start, and the charges come back over time.

@@ -214,9 +214,10 @@ reports for each ability of the kit.
   end that decides the user). VFX, sound and camera shake are the game's answer to cues.
 - Give the user's `.character` a cancellable animation named by `action`. The ability owns its
   timing. `Ability_Local.action_serial` records the play accepted by `anim.play`. Only that play
-  drives its clip spans. Replicas follow the action by name. On interruption,
-  cancellation or completion of a held ability, `anim.stop` targets only that play. A refused
-  play has no serial to stop. A successor playing the same action takes over directly.
+  drives its clip spans. On interruption, cancellation or completion of a held ability,
+  `anim.stop` targets that play. A run adopted from replicated state follows the action by
+  name and its owner stops it by name. A refused local play owns no spans and stops nothing.
+  A successor playing the same action takes over directly.
 - Movement uses `locomotion.add_move` with the window's velocity, mix, priority and finish
   policy. A World window counts fixed ticks even when the character changes pace.
   Closing an Own or clip window removes its move. Ending the ability early also removes

@@ -1,5 +1,6 @@
 package core
 
+import "base:runtime"
 import "core:slice"
 import "core:testing"
 import "mirai:std/base"
@@ -100,6 +101,14 @@ an_indexed_world_info_finds_what_its_lists_hold_and_describes_its_values_once ::
     if testing.expect(t,mix_ws!=nil) {
         v:=mix_ws.tables[0]
         testing.expect(t,v.stored_hash!=0 && v.stored_hash!=v.hash,"transient fields change the persistent layout hash")
+        failed:Value_Schema
+        ok:bool
+        {
+            context.temp_allocator=runtime.nil_allocator()
+            ok=value_schema_init(mix_ws,&failed,v.type)
+        }
+        defer serial.layout_destroy(&failed.layout)
+        testing.expect(t,!ok,"a missing persistent schema must not substitute the in-memory hash")
     }
 }
 

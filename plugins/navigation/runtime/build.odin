@@ -2,7 +2,6 @@ package navigation
 
 import "core:math"
 import "core:mem"
-import "core:slice"
 import "core:math/linalg"
 import "core:time"
 import "mirai:asset"
@@ -83,6 +82,7 @@ Build_Tracking :: struct {
     // By class, the tiles and zones that went in a run where the terrain is not loaded, with the
     // hash of the one each had (0: none), to read again from the bakes.
     paged:[NAV_CLASS_CAPACITY]base.Hash_Map(u64),
+    evicted:[NAV_CLASS_CAPACITY][dynamic]u64, // marks outside the removal radius with a bake to try
 }
 
 @(private)
@@ -321,6 +321,7 @@ tracking_free :: proc(b:^Build_Tracking) {
     core.entity_map_destroy(&b.obstacles)
     delete(b.bakes)
     for &paged in b.paged {base.hash_map_destroy(&paged)}
+    for &keys in b.evicted {delete(keys)}
     ai.nav_query_destroy(&b.query)
     ai.nav_volume_query_destroy(&b.volume_query)
     ai.nav_coarse_build_destroy(&b.region)
@@ -670,8 +671,6 @@ navigation_build :: proc(
             core.report(problems,core.NONE,"navigation.memory","No memory for the navigation meshes of Navigation_Settings: lower max_tiles or max_links")
             return
         }
-        clear(&b.bakes)
-        b.bakes_seen={}
         if !b.replaying {fields_clear(b)}
         fresh,reset=true,true
     }
@@ -709,12 +708,15 @@ navigation_build :: proc(
         b.demand_shapes,b.demand_agents={},{}
         if !b.replaying {fields_clear(b)}
         b.region_busy=false
-        if !adopt {clear(&b.bakes)}
-        b.bakes_seen={}
         fresh=true
         if copied {copied=static_resume(n,b,physics)}
         if !copied {b.asked_until,b.tools_until,b.demand={},0,{}}
     }
+    if fresh && !adopt {
+        clear(&b.bakes)
+        for &keys in b.evicted {clear(&keys)}
+    }
+    if fresh {b.bakes_seen={}}
     bakes_update(n,b,root,references,app,problems,fresh,adopt)
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])
     limits:=bounds_update(n,b,bounds,volumes,splines,transforms,parents,physics,gone,fresh,count>0 || overflow,problems)
@@ -761,12 +763,13 @@ navigation_build :: proc(
     if !time.resimulating && published>0 {host.load_phase_add(app,.Nav_Tiles,spent,published)}
     reach:scene.Simulation_Sources
     residency_gather(&reach,settings.ptr,sources.ptr,nav_sources,worlds,time.playing,problems)
-    moved:=!slice.equal(b.resident.items[:b.resident.count],reach.items[:reach.count])
+    moved:=scene.sources_moved(b.resident.items[:b.resident.count],reach.items[:reach.count])
     if moved {b.resident=reach;b.idle.looked=false}
     trim:=reach.count>0 && (fresh || moved || b.trimmed.revision!=n.revision ||
         b.trimmed.remove!=settings.resident_remove || b.trimmed.held && core.touched(paths,&b.trimmed.paths))
-    marks_wanted(n,b,paths,worlds,trim)
-    if trim {residency_trim(n,b,&reach)}
+    wanted:=marks_wanted(n,b,paths,worlds,trim)
+    if moved || trim || wanted {residency_restore(n,b,app,problems)}
+    if trim {residency_trim(n,b,problems)}
     // A look that found nothing to build saw only the classes asked for then.
     if demand_update(b,requested,agents,characters,walks,flights,swims,nav_sources,bounds,areas,links,obstacles) {b.idle.looked=false}
     instant,carve_ns:=builds_start(n,b,physics,limits,gone,time.playing,sources.ptr,
@@ -1043,7 +1046,8 @@ drop_geometry :: proc(n:^Navigation,i:int,key:u64,volume:bool) {
 
 // Dropping a tile invalidates its input hash. Its mark stays queued for the return journey.
 @(private)
-residency_trim :: proc(n:^Navigation,b:^Navigation_Builds,outer:^scene.Simulation_Sources) {
+residency_trim :: proc(n:^Navigation,b:^Navigation_Builds,problems:^core.Problems) {
+    outer:=b.resident
     remove:=n.settings.resident_remove
     for &source in outer.items[:outer.count] {
         reach:=source.distance
@@ -1058,15 +1062,51 @@ residency_trim :: proc(n:^Navigation,b:^Navigation_Builds,outer:^scene.Simulatio
             held:=mark.on_path
             mark.on_path=false
             b.looked+=1
-            if !mark_present(c,key,volume) || mark_distance(c,key,volume,outer)==0 {continue}
+            if !mark_present(c,key,volume) || mark_distance(c,key,volume,&outer)==0 {continue}
             if held {b.trimmed.held=true;continue}
             drop_geometry(n,i,key,volume)
+            if len(b.bakes)>0 {
+                if _,err:=append(&b.evicted[i],key);err!=nil {
+                    core.report(problems,core.NONE,"navigation.memory","No memory to track a trimmed tile for bake restoration")
+                }
+            }
             next:=marked(mark^,true)
             next.links,next.instant,next.wanted=false,false,false
             mark_set(c,key,mark,next)
         }
     }
     b.trimmed.revision,b.trimmed.remove=n.revision,remove
+}
+
+// An unloaded section or a terrain page may have taken over a mark while it was away.
+@(private)
+residency_restore :: proc(n:^Navigation,b:^Navigation_Builds,app:^host.App,problems:^core.Problems) {
+    back:[NAV_CLASS_CAPACITY]base.Hash_Map(u64)
+    returning:=false
+    for &keys,i in b.evicted[:n.count] {
+        c:=&n.classes[i]
+        volume:=class_in_volume(n,i)
+        kept:=0
+        b.looked+=u64(len(keys))
+        for key in keys {
+            mark:=base.hash_map_ptr(&c.marks,key)
+            if mark==nil {continue}
+            if !mark_in_reach(c,key,volume,mark,&b.resident) {
+                keys[kept]=key
+                kept+=1
+                continue
+            }
+            if mark_present(c,key,volume) {continue}
+            if back[i].capacity==0 && !base.hash_map_init(&back[i],len(keys),context.temp_allocator) {
+                core.report(problems,core.NONE,"navigation.memory","No memory to restore trimmed tiles from a bake")
+                continue
+            }
+            base.hash_map_set(&back[i],key,0)
+            returning=true
+        }
+        base.truncate(&keys,kept)
+    }
+    if returning {bakes_restore(n,b,&back,app,problems)}
 }
 
 // Gathers, hashes and starts the builds of marked tiles, up to the free jobs:
@@ -1189,7 +1229,7 @@ near_before :: #force_inline proc "contextless" (a,b:Build_Near) -> bool {
 // for a path, or walks one cut short, from where it stands straight to its
 // goal: it finds no way, or one cut short, until they are built.
 @(private)
-marks_wanted :: proc(n:^Navigation,b:^Navigation_Builds,paths:^core.Table(Nav_Path,.Read),worlds:^core.Table(core.World_Transform,.Read),trim:bool) {
+marks_wanted :: proc(n:^Navigation,b:^Navigation_Builds,paths:^core.Table(Nav_Path,.Read),worlds:^core.Table(core.World_Transform,.Read),trim:bool) -> (wanted:bool) {
     ready:=0
     for &c in n.classes[:n.count] {ready+=c.ready}
     if ready==0 && !trim {return}
@@ -1224,8 +1264,10 @@ marks_wanted :: proc(n:^Navigation,b:^Navigation_Builds,paths:^core.Table(Nav_Pa
             next:=mark^
             next.wanted=true
             mark_set(c,key,mark,next)
+            wanted=true
         }
     }
+    return
 }
 
 // m from a tile, or a zone, to the nearest simulation source.
@@ -1835,16 +1877,21 @@ paging_restore :: proc(n:^Navigation,b:^Navigation_Builds,boxes:[]mm.Aabb,app:^h
         for key in base.hash_map_iterate(&it) {base.hash_map_remove(paged,key)}
         restored||=back[i].count>0
     }
-    if !restored {return}
-    for id in b.bakes {bake_load(n,id,app,problems,b.replaying,&back)}
+    if restored {bakes_restore(n,b,&back,app,problems)}
+}
+
+@(private)
+bakes_restore :: proc(n:^Navigation,b:^Navigation_Builds,back:Bake_Keys,app:^host.App,problems:^core.Problems) {
+    for id in b.bakes {bake_load(n,id,app,problems,b.replaying,back)}
     for i in 0..<n.count {
         c:=&n.classes[i]
         volume:=class_in_volume(n,i)
         it:=base.hash_map_iterator(&back[i])
         for key in base.hash_map_iterate(&it) {
-            if mark,_:=base.hash_map_insert(&c.marks,key);mark!=nil {mark_set(c,key,mark,marked(mark^,false))}
+            restored:=mark_present(c,key,volume)
+            if mark,_:=base.hash_map_insert(&c.marks,key);mark!=nil {mark_set(c,key,mark,marked(mark^,!restored))}
             // The links of the neighbours that reach into one that came back are made again.
-            if !volume && ai.nav_mesh_tile_at(&c.mesh,coord_of_key(key))!=nil {links_mark(n,i,coord_of_key(key))}
+            if !volume && restored {links_mark(n,i,coord_of_key(key))}
         }
     }
 }

@@ -4,6 +4,7 @@ import "core:math"
 import "core:mem"
 import "core:math/linalg"
 import "core:time"
+import "mirai:asset"
 import "mirai:core"
 import scene "mirai:engine/scene"
 import volume "mirai:engine/volume"
@@ -22,7 +23,7 @@ import phys "plugins:physics/runtime"
 // published in a later tick if nothing marked the tile again meanwhile. The
 // zones of the classes of the air go the same way, from the collision and
 // the bounds of the air. Where only sections that are away are, the tiles and
-// zones go; each Navigation_Bake that comes with a section puts back those of
+// zones go; each section that loads puts back the tiles and zones of
 // its .navmesh, and those still missing build. In a run, those that read only
 // where the terrain is not loaded go too, and come back from the bakes of the
 // world when it loads. The coarse graph of a section here is made again once
@@ -43,36 +44,61 @@ NAV_BUILD_TICKS :: 4
 
 // What the application keeps to build the meshes of a world: the jobs and
 // what the build tracks of the world. None of it is the state of the world.
-@(storage,host,by_world)
+@(storage,host,by_world,replay_driver)
 Navigation_Builds :: struct {
+    using tracking:Build_Tracking,
+    replay:^Build_Replay,
+    replaying,recording:bool,
     builds:[dynamic]^Build,
     carve:Build,
     jobs:^jobs.Job_System, // the one the builds ran on
-    uid:u64,          // of the Navigation the builds and the tracking below are for
-    next_uid:u64,
-    cursor:phys.Static_Cursor,
+    boxes:[NAV_CHANGES_PER_READ]mm.Aabb,
+    seen:[dynamic]bool,   // scratch of the looks: the entries still there
+    fields:[dynamic]Tile_Field, // the heightfields kept, at most NAV_FIELDS: the one unused longest gives its place
+    fields_clock:u64,
+    // Each build is published in its due tick whatever the threads: one whose job is not done
+    // then is waited for, which runs it on the calling thread when it is still queued. For
+    // the tests that compare runs with and without threads. Off, as the editor and the game
+    // have it, the tick never waits for a build: one not done is published in the first tick
+    // after its job ends.
+    lockstep:bool,
+}
+
+Build_Tracking :: struct {
+    using state:Build_State,
     areas:core.Entity_Map(Area_Seen), // each Nav_Area as it was at the last look
     links:core.Entity_Map(Link_Seen), // each Nav_Link as it was put in the meshes
     obstacles:core.Entity_Map(Area_Seen), // each Nav_Obstacle as it was at the last look
     bounds:[dynamic]mm.Aabb,         // of the Nav_Bounds at the last look; empty: the static collision
-    bounds_held:bool,                // they are of the static collision
     air:[dynamic]mm.Aabb,            // of the Nav_Bounds of the air at the last look
     water:[dynamic]mm.Aabb,          // of the water of the Fluid rows at the last look, a plane within the bounds
     dry:[dynamic]mm.Aabb,            // of their dry boxes
-    boxes:[NAV_CHANGES_PER_READ]mm.Aabb,
     sections:Nav_Sections,           // of this tick
+    away:[dynamic]mm.Aabb,           // the boxes away at the last look
+    bakes:[dynamic]base.Asset_Id, // sidecars of the root and active sections
+    query:ai.Nav_Query,                  // that finds the ways of the coarse graph
+    volume_query:ai.Nav_Volume_Query,    // through the volumes
+    region:ai.Nav_Coarse_Build,          // the region of the coarse graph on its way
+    // By class, the tiles and zones that went in a run where the terrain is not loaded, with the
+    // hash of the one each had (0: none), to read again from the bakes.
+    paged:[NAV_CLASS_CAPACITY]base.Hash_Map(u64),
+}
+
+@(private)
+Build_State :: struct {
+    uid:u64,          // of the Navigation the builds and the tracking below are for
+    next_uid:u64,
+    cursor:phys.Static_Cursor,
+    bounds_held:bool,                // they are of the static collision
     resident:scene.Simulation_Sources, // in a run, the sources of the navigation with their reach: empty, everything builds (residency_gather)
     // A look of the marks with a reach that found none to build, which is not made again while the
     // reach, the marks (Class_Mesh.marked) and what the ground holds back stay: the marks out of the reach wait.
     idle:struct {looked:bool,marked:u64,reach:scene.Simulation_Sources},
-    away:[dynamic]mm.Aabb,           // the boxes away at the last look
     sections_seen:u64,               // the hash of the sections at the last look
-    bakes:core.Entity_Map(base.Asset_Id), // each Navigation_Bake put in the meshes, with the asset it named
+    bake_root:base.Asset_Id,
+    bake_registry:u64,
     bakes_seen:core.Seen,
     coarse_revision,coarse_sections:u64, // what the coarse graph was last checked against
-    query:ai.Nav_Query,                  // that finds the ways of the coarse graph
-    volume_query:ai.Nav_Volume_Query,    // through the volumes
-    region:ai.Nav_Coarse_Build,          // the region of the coarse graph on its way
     region_busy:bool,
     region_class:int,
     region_sections:u64,                 // the hash of the sections it began with
@@ -83,14 +109,8 @@ Navigation_Builds :: struct {
     settling:int,         // obstacles that are not blocking yet
     unloaded:u64,         // advances with each tick the unloaded ground changed in (core.Ground_Queries.unloaded)
     unloaded_seen:u64,    // Unloaded.revision the marks waiting for it were last looked at with
-    // By class, the tiles and zones that went in a run where the terrain is not loaded, with the
-    // hash of the one each had (0: none), to read again from the bakes.
-    paged:[NAV_CLASS_CAPACITY]base.Hash_Map(u64),
     paged_seen:u64,       // the revision of the unloaded ground and whether the world ran when they were last looked at
-    seen:[dynamic]bool,   // scratch of the looks: the entries still there
     sections_tables:[3]core.Seen, // what the sections were last gathered from
-    fields:[dynamic]Tile_Field, // the heightfields kept, at most NAV_FIELDS: the one unused longest gives its place
-    fields_clock:u64,
     looked:u64,           // rows, marks and builds the build went through so far: a tick with nothing to do adds none
     // Who asks for the meshes of each space (demand_update): the classes of a space nothing asks
     // for keep their marks and start no build, and what they have built stays.
@@ -101,12 +121,6 @@ Navigation_Builds :: struct {
     tools_until:u64,                     // in ticks: the tools (builds_want) ask until then
     tools:bool,                          // a tool asked since the last tick
     ticks:u64,            // that published: the clock of Build.due
-    // Each build is published in its due tick whatever the threads: one whose job is not done
-    // then is waited for, which runs it on the calling thread when it is still queued. For
-    // the tests that compare runs with and without threads. Off, as the editor and the game
-    // have it, the tick never waits for a build: one not done is published in the first tick
-    // after its job ends.
-    lockstep:bool,
 }
 
 // The heightfield a tile was last built from, with what it was made of: a
@@ -240,34 +254,39 @@ Build :: struct {
     counter:jobs.Counter,
     busy:bool,
     due:u64, // earliest tick that can publish it
-    class:int,
-    coord:[2]i32,
-    stamp:u32,
-    uid:u64,
-    hash:u64,
+    using outcome:Build_Outcome,
     config:ai.Nav_Build_Config,
     vertices:[dynamic]mm.Vec3,
     indices:[dynamic]u32,
     volumes:[dynamic]ai.Nav_Area_Volume,
     scratch:ai.Nav_Build_Scratch,
     scratch_ready:bool,
-    result:ai.Nav_Tile_Data,
-    status:ai.Nav_Build_Status,
     // A zone of the air, instead of a tile.
-    air:bool,
-    zone:[3]i32,
     volume_config:ai.Nav_Volume_Config,
     spaces:[dynamic]mm.Aabb,
     holes:[dynamic]mm.Aabb,
     volume_scratch:ai.Nav_Volume_Scratch,
     volume_scratch_ready:bool,
-    zone_result:ai.Nav_Volume_Data,
     ns:i64, // what its job took
     // The heightfield of the tile: kept by a build from the collision, or the one it builds from.
     field:ai.Nav_Tile_Field,
-    from_field:bool,
     geometry:u64,
     low,high:f32,
+}
+
+@(private)
+Build_Outcome :: struct {
+    class:int,
+    coord:[2]i32,
+    stamp:u32,
+    uid:u64,
+    hash:u64,
+    result:ai.Nav_Tile_Data,
+    status:ai.Nav_Build_Status,
+    air:bool,
+    zone:[3]i32,
+    zone_result:ai.Nav_Volume_Data,
+    from_field:bool,
 }
 
 navigation_builds_free :: proc(b:^Navigation_Builds) {
@@ -279,10 +298,26 @@ navigation_builds_free :: proc(b:^Navigation_Builds) {
     }
     delete(b.builds)
     build_release(&b.carve)
+    tracking_free(&b.tracking)
+    if b.replay!=nil {
+        replay_clear(b.replay)
+        delete(b.replay.published)
+        tracking_free(&b.replay.before)
+        build_release(&b.replay.gather)
+        free(b.replay)
+    }
+    delete(b.seen)
+    fields_clear(b)
+    delete(b.fields)
+    b^={}
+}
+
+@(private)
+tracking_free :: proc(b:^Build_Tracking) {
     core.entity_map_destroy(&b.areas)
     core.entity_map_destroy(&b.links)
     core.entity_map_destroy(&b.obstacles)
-    core.entity_map_destroy(&b.bakes)
+    delete(b.bakes)
     for &paged in b.paged {base.hash_map_destroy(&paged)}
     ai.nav_query_destroy(&b.query)
     ai.nav_volume_query_destroy(&b.volume_query)
@@ -290,10 +325,7 @@ navigation_builds_free :: proc(b:^Navigation_Builds) {
     delete(b.bounds)
     sections_free(&b.sections)
     delete(b.away)
-    delete(b.air);delete(b.water);delete(b.dry);delete(b.seen)
-    fields_clear(b)
-    delete(b.fields)
-    b^={}
+    delete(b.air);delete(b.water);delete(b.dry)
 }
 
 @(private)
@@ -392,9 +424,9 @@ filters_same :: proc "contextless" (n:^Navigation,collision:^phys.Collision_Sett
 @(private)
 navigation_configure :: proc(n:^Navigation,settings:^Navigation_Settings,collision:^phys.Collision_Settings,problems:^core.Problems) -> bool {
     // The revision goes on from where it was: with the uid it says whose meshes a copy holds (navigation_copy_kept).
-    uid,revision,made:=n.uid,n.revision,n.made+1
+    uid,revision,made,tick:=n.uid,n.revision,n.made+1,n.build_tick
     navigation_free(n)
-    n.uid,n.revision,n.made=uid,revision,made
+    n.uid,n.revision,n.made,n.build_tick=uid,revision,made,tick
     n.settings=settings^
     tiles:=int(settings.max_tiles) if settings.max_tiles>0 else 1024
     links:=int(settings.max_links) if settings.max_links>=0 else 0
@@ -416,7 +448,7 @@ navigation_configure :: proc(n:^Navigation,settings:^Navigation_Settings,collisi
             c.volume_config=volume_config(class)
             if !ai.nav_volume_init(&c.volume,{voxel=c.volume_config.voxel,layers=c.volume_config.layers,max_zones=min(tiles,ai.NAV_VOLUME_SLOT_MAX)}) || !class_marks_init(c,tiles) {
                 navigation_free(n)
-                n.uid,n.revision,n.made=uid,revision+1,made
+                n.uid,n.revision,n.made,n.build_tick=uid,revision+1,made,tick
                 return false
             }
             n.count+=1
@@ -433,7 +465,7 @@ navigation_configure :: proc(n:^Navigation,settings:^Navigation_Settings,collisi
         width:=f32(c.config.tile_size)*c.config.cell_size
         if !ai.nav_mesh_init(&c.mesh,{tile_width=width,climb=class.climb,max_tiles=tiles,max_links=links}) || !class_marks_init(c,tiles) {
             navigation_free(n)
-            n.uid,n.revision,n.made=uid,revision+1,made
+            n.uid,n.revision,n.made,n.build_tick=uid,revision+1,made,tick
             return false
         }
         n.count+=1
@@ -524,7 +556,7 @@ tile_inside :: proc "contextless" (c:^Class_Mesh,coord:[2]i32,limits:[]mm.Aabb) 
 // Who asks for the meshes of a space. Agents: a Nav_Agent that moves in it, on or off (one far,
 // one disabled). Authored: a Nav_Bounds, Nav_Area, Nav_Link or Nav_Obstacle, with which a scene
 // is made for agents that come later (a horde it spawns). Sources: a Nav_Source, which says so
-// where nothing else does. Bakes: a Navigation_Bake, whose file follows the meshes. Asked: the
+// where nothing else does. Bakes: a sidecar of an active scene. Asked: the
 // game, with nav_want or nav_rebuild. Tools: the editor, with a view of the meshes or a method
 // that reads or builds them.
 Nav_Demand :: enum u8 {Agents,Authored,Sources,Bakes,Asked,Tools}
@@ -540,7 +572,7 @@ builds_want :: proc "contextless" (b:^Navigation_Builds) {if b!=nil {b.tools=tru
 // Whether a tile or zone of class is within the resident reach of the builds
 // (or there is no reach limit): the same gate navigation_build applies before
 // starting a dirty mark.
-builds_in_reach :: proc "contextless" (n:^Navigation,b:^Navigation_Builds,class:int,key:u64) -> bool {
+builds_in_reach :: proc "contextless" (n:^Navigation,b:^Build_Tracking,class:int,key:u64) -> bool {
     if b==nil || b.resident.count==0 {return true}
     c:=&n.classes[class]
     mark:=base.hash_map_ptr(&c.marks,key)
@@ -557,7 +589,7 @@ builds_in_reach :: proc "contextless" (n:^Navigation,b:^Navigation_Builds,class:
 demand_update :: proc(
     b:^Navigation_Builds,asked:Nav_Spaces,agents:^core.Table(Nav_Agent,.Read),characters:^core.Table(phys.Character,.Read),
     walks:^core.Table(locomotion.Walk,.Read),flights:^core.Table(locomotion.Fly,.Read),swims:^core.Table(locomotion.Swim,.Read),
-    nav_sources:^core.Table(Nav_Source,.Read),bakes:^core.Table(Navigation_Bake,.Read),
+    nav_sources:^core.Table(Nav_Source,.Read),
     bounds:^core.Table(Nav_Bounds,.Read),areas:^core.Table(Nav_Area,.Read),links:^core.Table(Nav_Link,.Read),obstacles:^core.Table(Nav_Obstacle,.Read),
 ) -> (gained:bool) {
     reshaped:=core.reshaped(agents,&b.demand_shapes[0])
@@ -580,15 +612,15 @@ demand_update :: proc(
             if !flies && !swims || core.raw_row(core.raw(walks),e)>=0 {b.demand_agents+={.Surface}}
         }
     }
-    building:=false
-    for build in b.builds {building||=build.busy}
+    building:=builds_busy(b)
+    if b.recording {b.replay.busy=building}
     for space in asked {b.asked_until[space]=b.ticks+NAV_WANT_TICKS}
     if b.tools {b.tools_until=b.ticks+NAV_WANT_TICKS}
     b.tools=false
     everywhere:Nav_Demands
     if core.count(bounds)+core.count(areas)+core.count(links)+core.count(obstacles)>0 {everywhere+={.Authored}}
     if core.count(nav_sources)>0 {everywhere+={.Sources}}
-    if core.count(bakes)>0 {everywhere+={.Bakes}}
+    if len(b.bakes)>0 {everywhere+={.Bakes}}
     if b.ticks<b.tools_until {
         everywhere+={.Tools}
         if building {b.tools_until=b.ticks+NAV_WANT_TICKS}
@@ -608,13 +640,20 @@ demand_update :: proc(
 
 @(step="fixed",loops="game editor",stage="react",server)
 navigation_build :: proc(
-    n:^Navigation,b:^Navigation_Builds,settings:core.Ref(Navigation_Settings),bakes:^core.Table(Navigation_Bake,.Read),physics:core.Ref(phys.Physics_State),requests:^Nav_Build_Requests,
+    n:^Navigation,b:^Navigation_Builds,settings:core.Ref(Navigation_Settings),root:core.Ref(scene.Scene_Root),physics:core.Ref(phys.Physics_State),requests:^Nav_Build_Requests,
     bounds:^core.Table(Nav_Bounds,.Read),areas:^core.Table(Nav_Area,.Read),links:^core.Table(Nav_Link,.Read),obstacles:^core.Table(Nav_Obstacle,.Read),colliders:^core.Table(phys.Collider,.Read),volumes:^core.Table(volume.Volume,.Read),splines:^core.Table(volume.Spline,.Read),time:core.Time,transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     ground:core.Ref(core.Ground_Queries),sources:core.Ref(scene.Simulation_Sources),nav_sources:^core.Table(Nav_Source,.Read),paths:^core.Table(Nav_Path,.Read),world:core.World_Ref,references:^core.Table(scene.Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),ids:^core.Table(core.Id,.Read),app:^host.App,problems:^core.Problems,
     agents:^core.Table(Nav_Agent,.Read),characters:^core.Table(phys.Character,.Read),walks:^core.Table(locomotion.Walk,.Read),flights:^core.Table(locomotion.Fly,.Read),swims:^core.Table(locomotion.Swim,.Read),
+    sync_check:core.Ref(core.Sync_Check),
 ) {
+    defer {b.recording,b.replaying=false,false}
+    if !builds_begin(b,n,time,sync_check,problems) {return}
     if ground.ptr!=nil && len(ground.unloaded.items)>0 {b.unloaded+=1}
     if physics.ptr==nil || !physics.ready || settings.ptr==nil {return}
+    if n.uid==0 && b.uid!=0 && n.kept[0]==b.uid && n.build_tick==b.ticks {
+        n.uid=b.uid
+        if !static_resume(n,b,physics) {b.cursor=n.cursor}
+    }
     // A section away is not loaded: like the terrain that is not, its tiles wait for it.
     if core.touched(references,&b.sections_tables[0]) | core.touched(worlds,&b.sections_tables[1]) | core.touched(ids,&b.sections_tables[2]) || !n.ready {
         sections_gather(&b.sections,references,worlds,ids,problems)
@@ -630,38 +669,52 @@ navigation_build :: proc(
             core.report(problems,core.NONE,"navigation.memory","No memory for the navigation meshes of Navigation_Settings: lower max_tiles or max_links")
             return
         }
-        core.entity_map_clear(&b.bakes)
+        clear(&b.bakes)
         b.bakes_seen={}
-        fields_clear(b)
+        if !b.replaying {fields_clear(b)}
         fresh,reset=true,true
     }
     // What changes no mesh (area costs, budgets) takes effect at once.
     if n.settings!=settings.ptr^ {n.settings=settings.ptr^}
     // A copy that holds the meshes it came with (navigation_copy): they are those of the collision it was
     // copied with, and its marks those of what was still to build there. Only what changed since marks more.
+    // A partial restore can keep the uid but rewind the publication clock.
+    rewound:=n.uid==b.uid && b.ticks!=n.build_tick && !b.replaying
+    adopt:=!reset && (n.uid==0 || rewound) && meshes_of(n)[0]!=0
     copied:=false
-    if n.uid==0 || n.uid!=b.uid {
-        copied=!reset && n.uid==0 && meshes_of(n)[0]!=0
+    if n.uid==0 || n.uid!=b.uid || rewound {
+        copied=adopt
         // Another copy of the world, or the first look: what is building was for another.
         b.next_uid+=1
-        n.uid=b.next_uid
+        if b.next_uid==n.kept[0] {b.next_uid+=1}
+        n.uid,n.kept=b.next_uid,{}
+        for &c in n.classes[:n.count] {
+            it:=base.hash_map_iterator(&c.marks)
+            for key,mark in base.hash_map_iterate(&it) {
+                if !mark.building {continue}
+                next:=mark^
+                next.dirty,next.building=true,false
+                mark_set(&c,key,mark,next)
+            }
+        }
         b.uid=n.uid
         core.entity_map_clear(&b.areas)
         core.entity_map_clear(&b.links)
         core.entity_map_clear(&b.obstacles)
-        for build in b.builds {if build.busy {build.uid=0}}
+        if !b.replaying {
+            for build in b.builds {if build.busy {build.uid=0}}
+        }
         b.idle.looked=false
         b.demand_shapes,b.demand_agents={},{}
-        fields_clear(b)
+        if !b.replaying {fields_clear(b)}
         b.region_busy=false
-        // A copy has the meshes of the bakes of its world already.
-        if !reset {core.entity_map_clear(&b.bakes)}
+        if !adopt {clear(&b.bakes)}
         b.bakes_seen={}
         fresh=true
         if copied {copied=static_resume(n,b,physics)}
         if !copied {b.asked_until,b.tools_until,b.demand={},0,{}}
     }
-    bakes_update(n,b,bakes,app,problems,fresh && !reset)
+    bakes_update(n,b,root,references,app,problems,fresh,adopt)
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])
     limits:=bounds_update(n,b,bounds,volumes,splines,transforms,parents,physics,gone,fresh,count>0 || overflow,problems)
     // A world the builds did not see is built everywhere, but for a copy whose meshes are of its collision.
@@ -699,21 +752,20 @@ navigation_build :: proc(
     n.cursor=b.cursor
     sections_update(n,b,limits,fresh)
     paging_update(n,b,q.unloaded,time.playing,fresh,reset,app,problems)
-    b.ticks+=1
+    n.build_tick+=1
+    b.ticks=n.build_tick
     // No tick waits for a job of the builds, in the editor as in a run: a wait runs the job on
     // this thread when it is still queued, a whole tile in the frame.
     published,spent:=builds_publish(n,b,problems,wait=b.lockstep)
-    if published>0 {host.load_phase_add(app,.Nav_Tiles,spent,published)}
+    if !time.resimulating && published>0 {host.load_phase_add(app,.Nav_Tiles,spent,published)}
     residency_gather(b,settings.ptr,sources.ptr,nav_sources,worlds,time.playing,problems)
     // A look that found nothing to build saw only the classes asked for then.
-    if demand_update(b,requested,agents,characters,walks,flights,swims,nav_sources,bakes,bounds,areas,links,obstacles) {b.idle.looked=false}
+    if demand_update(b,requested,agents,characters,walks,flights,swims,nav_sources,bounds,areas,links,obstacles) {b.idle.looked=false}
     instant,carve_ns:=builds_start(n,b,physics,limits,gone,time.playing,sources.ptr,
                                        paths,worlds,&app.jobs,problems)
-    if instant>0 {host.load_phase_add(app,.Nav_Tiles,carve_ns,instant)}
+    if !time.resimulating && instant>0 {host.load_phase_add(app,.Nav_Tiles,carve_ns,instant)}
     // Tiles building keep a load from being resident.
-    building:=false
-    for build in b.builds {building||=build.busy}
-    host.load_report(app,.Navigation,building)
+    if !time.resimulating {host.load_report(app,.Navigation,builds_busy(b))}
     links_update(n,b,links,transforms,parents,physics,changed,fresh,problems)
     links_generate(n,physics,problems)
     coarse_update(n,b,problems)
@@ -966,10 +1018,14 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
     for demand in b.demand {asked+=demand}
     if asked=={} {return}
     per_tick:=int(n.settings.builds) if n.settings.builds>0 else 4
-    for len(b.builds)<per_tick*NAV_BUILD_TICKS {
+    for !b.replaying && len(b.builds)<per_tick*NAV_BUILD_TICKS {
         build,error:=new(Build)
         if error!=nil {break}
         append(&b.builds,build)
+    }
+    if b.recording {
+        b.replay.slots=0
+        for build in b.builds {if !build.busy {b.replay.slots+=1}}
     }
     start:=Build_Start{n=n,b=b,physics=physics,limits=limits,jobs=job_system,problems=problems,per_tick=per_tick,due=b.ticks+NAV_BUILD_TICKS}
     if build_free(&start)==nil {
@@ -1124,6 +1180,10 @@ mark_distance :: proc "contextless" (c:^Class_Mesh,key:u64,volume:bool,sources:^
 // tick started as many as it may.
 @(private)
 build_free :: proc "contextless" (s:^Build_Start) -> (free:^Build) {
+    if s.b.replaying {
+        r:=s.b.replay
+        return &r.gather if r.launched<min(r.slots,s.per_tick) else nil
+    }
     started:=0
     for build in s.b.builds {
         if !build.busy {free=build} else if build.due==s.due {started+=1}
@@ -1186,7 +1246,7 @@ build_start :: proc(s:^Build_Start,i:int,key:u64,mark:^Tile_Mark) -> bool {
         free.volume_config=c.volume_config
         next.building=true
         mark_set(c,key,mark,next)
-        build_launch(free,s.jobs,s.due)
+        build_launch(s,free,key)
         return true
     }
     coord:=coord_of_key(key)
@@ -1226,7 +1286,7 @@ build_start :: proc(s:^Build_Start,i:int,key:u64,mark:^Tile_Mark) -> bool {
     }
     // No collision here: nothing to build, and a bake keeps no tile of it, so every load asks.
     if !free.from_field && len(free.indices)==0 && len(free.volumes)==0 {
-        field_drop(b,i,coord)
+        if !b.replaying {field_drop(b,i,coord)}
         if ai.nav_mesh_remove_tile(&c.mesh,coord) {n.revision+=1;links_mark(n,i,coord)}
         mark.hash=free.hash
         n.stats.emptied+=1
@@ -1241,7 +1301,7 @@ build_start :: proc(s:^Build_Start,i:int,key:u64,mark:^Tile_Mark) -> bool {
         publish_build(n,b,free,problems)
         s.carved+=1
         s.carve_ns+=free.ns
-    } else {build_launch(free,s.jobs,s.due)}
+    } else {build_launch(s,free,key)}
     return true
 }
 
@@ -1259,8 +1319,23 @@ mark_box_of :: proc "contextless" (c:^Class_Mesh,key:u64,air:bool) -> mm.Aabb {
 }
 
 @(private)
-build_launch :: proc(build:^Build,job_system:^jobs.Job_System,due:u64) {
-    build.due=due
+build_launch :: proc(s:^Build_Start,build:^Build,key:u64) {
+    r:=s.b.replay
+    start:=Build_Launch{build.class,build.air,key,build.stamp}
+    if s.b.replaying {
+        if r.launched>=r.count || r.started[r.launched]!=start {
+            core.report(s.problems,core.NONE,"navigation.replay","Tile launch differs at tick %d",r.tick)
+        }
+        r.launched+=1
+        ai.nav_tile_field_free(&build.field)
+        return
+    }
+    if s.b.recording {
+        r.started[r.count]=start
+        r.count+=1
+    }
+    job_system:=s.jobs
+    build.due=s.due
     if jobs.worker_count(job_system)<=1 {
         build_job(build,0)
         return
@@ -1332,8 +1407,7 @@ gather :: proc(build:^Build,class:int,c:^Class_Mesh,b:^Navigation_Builds,physics
     build.from_field,build.low,build.high=false,box.min.y,box.max.y
     if kept:=field_find(b,class,coord,box.min.y,box.max.y);kept!=nil && !collision {
         if field,ok:=ai.nav_tile_field_clone(&kept.field);ok {
-            b.fields_clock+=1
-            kept.used=b.fields_clock
+            if !b.replaying {b.fields_clock+=1;kept.used=b.fields_clock}
             build.field=field
             build.from_field,build.geometry=true,kept.geometry
             clear(&build.vertices)
@@ -1411,11 +1485,30 @@ build_job :: proc(build:^Build,worker:int) {
 // took.
 @(private)
 builds_publish :: proc(n:^Navigation,b:^Navigation_Builds,problems:^core.Problems,wait:=false) -> (ended:int,ns:i64) {
+    if b.replaying {
+        for &item in b.replay.published {
+            build:Build
+            if !publication_hold(&build.outcome,&item) {
+                core.report(problems,core.NONE,"navigation.memory","No memory to replay a tile")
+                continue
+            }
+            publish_build(n,b,&build,problems)
+            ended+=1
+        }
+        return
+    }
     for build in b.builds {
-        if !build.busy || build.due>b.ticks {continue}
+        if !build.busy || build.uid!=0 && build.due>b.ticks {continue}
         if jobs.pending(&build.counter) {
             if !wait {continue}
             jobs.wait(b.jobs,jobs.OWNER,&build.counter)
+        }
+        if b.recording {
+            item:Build_Outcome
+            if !publication_hold(&item,&build.outcome) {
+                b.replay.valid=false
+                core.report(problems,core.NONE,"navigation.memory","No memory to retain a tile for replay")
+            } else {append(&b.replay.published,item)}
         }
         ended+=1
         ns+=build.ns
@@ -1439,7 +1532,7 @@ publish_build :: proc(n:^Navigation,b:^Navigation_Builds,build:^Build,problems:^
     }
     // The heightfield of a build from the collision is that of what it read, whoever marked the
     // tile meanwhile: a mark of the collision since has the next build read it again.
-    if !build.from_field {
+    if !build.from_field && !b.replaying {
         if (build.status==.Built || build.status==.Empty) && build.field.block!=nil {field_keep(b,build)} else {field_drop(b,build.class,build.coord)}
     }
     key:=coord_key(build.coord)
@@ -1452,7 +1545,7 @@ publish_build :: proc(n:^Navigation,b:^Navigation_Builds,build:^Build,problems:^
     switch build.status {
     case .Built:
         build.result.hash=build.hash
-        if ai.nav_mesh_add_tile(&c.mesh,build.result) {
+        if tile_publish(&c.mesh,build.result) {
             build.result={}
             mark.hash=build.hash
             n.stats.built+=1
@@ -1693,7 +1786,7 @@ paging_restore :: proc(n:^Navigation,b:^Navigation_Builds,boxes:[]mm.Aabb,app:^h
         restored||=back[i].count>0
     }
     if !restored {return}
-    for id in b.bakes.values {bake_load(n,{asset=id},app,problems,&back)}
+    for id in b.bakes {bake_load(n,id,app,problems,b.replaying,&back)}
     for i in 0..<n.count {
         c:=&n.classes[i]
         volume:=class_in_volume(n,i)
@@ -1720,25 +1813,45 @@ paged_put :: proc(paged:^base.Hash_Map(u64),key,hash:u64) -> bool {
     return true
 }
 
-// Each Navigation_Bake that comes, with the scene or with a section that
-// loads, puts in the meshes what its .navmesh has that they do not. adopt:
-// the meshes have them already (a copy of the world).
+// Keep active sidecars in traversal order, moving each existing id into the
+// prefix once. A missing sidecar is a scene that builds from collision.
 @(private)
-bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,bakes:^core.Table(Navigation_Bake,.Read),app:^host.App,problems:^core.Problems,adopt:bool) {
-    if !core.touched(bakes,&b.bakes_seen) {return}
-    kept:=make([]bool,len(b.bakes.values),context.temp_allocator)
-    for row in 0..<core.count(bakes) {
-        e:=core.entity_at(bakes,row)
-        bake:=core.at(bakes,row)
-        at:=core.entity_map_index(&b.bakes,e)
-        if at<0 || b.bakes.values[at]!=bake.asset {
-            if !adopt {bake_load(n,bake,app,problems)}
-            core.entity_map_put(&b.bakes,e,bake.asset)
-            at=core.entity_map_index(&b.bakes,e)
+bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,root:core.Ref(scene.Scene_Root),
+    references:^core.Table(scene.Scene_Reference,.Read),app:^host.App,problems:^core.Problems,
+    fresh,adopt:bool,
+) {
+    if app.assets==nil {clear(&b.bakes);b.bakes_seen={};return}
+    registry:=&app.assets.registry
+    scene_id:=root.scene if root.ptr!=nil else base.Asset_Id{}
+    if !core.touched(references,&b.bakes_seen) && b.bake_root==scene_id &&
+       b.bake_registry==registry.revision && !fresh {return}
+    b.bake_root,b.bake_registry=scene_id,registry.revision
+    kept:=0
+    for row in -1..<core.count(references) {
+        owner:=scene_id
+        if row>=0 {
+            reference:=core.at(references,row)
+            if scene.section_state(reference)!=.Active {continue}
+            owner=reference.loaded
         }
-        if at>=0 && at<len(kept) {kept[at]=true}
+        if owner=={} {continue}
+        id:=navmesh_id(owner)
+        if file,ok:=asset.registry_find(registry,id);!ok || file.kind!=NAVMESH_KIND {continue}
+        at:=0
+        for at<len(b.bakes) && b.bakes[at]!=id {at+=1}
+        if at<kept {continue}
+        if at==len(b.bakes) {
+            if _,err:=append(&b.bakes,id);err!=nil {
+                b.bakes_seen={}
+                core.report(problems,core.NONE,"navigation.memory","No memory to track scene bakes")
+                return
+            }
+            if !adopt {bake_load(n,id,app,problems,b.replaying)}
+        }
+        b.bakes[kept],b.bakes[at]=b.bakes[at],b.bakes[kept]
+        kept+=1
     }
-    for at:=len(kept)-1;at>=0;at-=1 {if !kept[at] {core.entity_map_remove_at(&b.bakes,at)}}
+    base.truncate(&b.bakes,kept)
 }
 
 // The hash of the tiles of a class over a box, those that went in a run with

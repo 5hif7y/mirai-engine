@@ -20,6 +20,10 @@ MIND_WORDS :: #config(MIRAI_MIND_WORDS,4)      // memory of an action, zero on E
 MIND_ACTIONS :: #config(MIRAI_MIND_ACTIONS,32) // values of the enum of actions: from 0 to below this
 MIND_TRACE :: 4                                // exits a mind remembers
 MIND_PROPOSALS :: 4                            // best proposals of its last decision it remembers
+MIND_SEQUENCE :: 8
+MIND_EXPLAIN_FACTORS :: 8
+MIND_EXPLAIN_PROPOSALS :: 8
+MIND_EXPLAIN_NAME :: 32
 MIND_NONE :: u16(0xFFFF)
 
 // At most the bits of `exited`; each value costs a Mind 8 bytes (`ended`).
@@ -39,6 +43,7 @@ Reservation_Key :: struct {target:u64,what:u16}
 Act_Frame :: struct {
     action:u16,         // the action plus one; 0 when nothing runs
     stage:u16,          // the stage of the action, or the step it runs
+    gen:u32,            // unique within the mind until the counter wraps; zero when idle
     entered,staged:u64, // the ticks the action and its stage started at
     reserved:Reservation_Key, // what it holds until it exits; target 0 for nothing
     memory:[MIND_WORDS]u64,
@@ -54,8 +59,36 @@ Mind_Exit :: struct {
 
 Mind_Proposal :: struct {action:u16,score:f32}
 
+Mind_Sequence :: struct {
+    steps:[MIND_SEQUENCE]u16,
+    count,index:u8,
+}
+
+Mind_Factor :: struct {
+    name:[MIND_EXPLAIN_NAME]u8,
+    input,score:f32,
+}
+
+Mind_Proposal_Explain :: struct {
+    action:u16,
+    score:f32,
+    factors:[MIND_EXPLAIN_FACTORS]Mind_Factor,
+    count:u8,
+}
+
+Mind_Decision_Explain :: struct {
+    tick:u64,
+    chosen:u16,
+    standing,keep_margin,commit,threshold:f32,
+    interrupted,written:bool,
+    proposals:[MIND_EXPLAIN_PROPOSALS]Mind_Proposal_Explain,
+    count:u8,
+}
+
 Mind :: struct {
     main,step:Act_Frame,
+    frame_gen:u32,
+    sequence:Mind_Sequence,
     ended:[MIND_ACTIONS]u64, // the tick each action last exited at
     exited:u32,              // bit a: the action a has exited once
     commit:f32,              // the running action counts at least this until it exits; 0 for none
@@ -81,8 +114,58 @@ Think :: struct($A:typeid) {
 // Proposes an action with its score; a score of 0 or less does not propose it.
 // The first of equal scores wins.
 propose :: proc "contextless" (t:^Think($A),action:A,score:f32) {
+    propose_factors(t,action,score)
+}
+
+factor :: proc "contextless" (name:string,input,score:f32) -> (f:Mind_Factor) {
+    base.text_set(f.name[:],name)
+    f.input,f.score=input,score
+    return
+}
+
+propose_considerations :: proc "contextless" (
+    t:^Think($A),action:A,weight:f32,names:[]string,considerations:[]Consideration,inputs:[]f32,
+) -> f32 {
+    score:=score_considerations(considerations,weight,inputs)
+    if t!=nil && t.ctx!=nil && t.ctx.explain!=nil {
+        factors:[MIND_EXPLAIN_FACTORS]Mind_Factor
+        count:=min(len(considerations),len(factors))
+        for c,i in considerations[:count] {
+            name:=names[i] if i<len(names) else ""
+            input:=inputs[c.input] if int(c.input)<len(inputs) else 0
+            factors[i]=factor(name,input,consideration_score(c,inputs))
+        }
+        propose_factors(t,action,score,..factors[:count])
+    } else {
+        propose(t,action,score)
+    }
+    return score
+}
+
+propose_factors :: proc "contextless" (t:^Think($A),action:A,score:f32,factors:..Mind_Factor) {
     a:=int(action)
-    if !(score>0) || score>max(f32) || !mind_valid(A,a) {return}
+    if t==nil {return}
+    x:^Mind_Decision_Explain
+    if t.ctx!=nil {x=t.explain}
+    if !(score>0 || score==0 && x!=nil && len(factors)>0) || score>max(f32) || !mind_valid(A,a) {return}
+    if x!=nil {
+        index:=int(x.count)
+        if index<len(x.proposals) {
+            x.count+=1
+        } else {
+            lowest:=0
+            for &p,i in x.proposals {
+                if p.score<=x.proposals[lowest].score {lowest=i}
+            }
+            if score>x.proposals[lowest].score {index=lowest}
+        }
+        if index<len(x.proposals) {
+            p:=&x.proposals[index]
+            p.action,p.score=u16(a),score
+            p.count=u8(copy(p.factors[:],factors))
+        }
+    }
+    if score==0 {return}
     if a==t.running {
         if score>t.standing {t.standing=score}
     } else if a!=t.excluded && score>t.score {
@@ -101,6 +184,8 @@ propose :: proc "contextless" (t:^Think($A),action:A,score:f32) {
 // What the game hands a tick.
 Mind_Context :: struct {
     user:rawptr,
+    state:rawptr, // optional companion state of the caller
+    explain:^Mind_Decision_Explain,
     tick:u64,     // the tick: the mind counts its waits and the leases of reservations in ticks
     dt:f32,       // seconds of a tick
     keep:f32,     // the margin of the running action over the others
@@ -109,16 +194,47 @@ Mind_Context :: struct {
     lease:u32,    // ticks a reservation lasts after its holder last ran; 0 is 1
 }
 
+// The dispatch table only lives on the stack, shared by an action and its steps.
+Action_Set :: struct($A:typeid) {
+    table:rawptr,
+    invoke:proc(a:^Act(A)) -> Status,
+}
+
 // One call of an action.
 Act :: struct($A:typeid) {
     using ctx:^Mind_Context,
     mind:^Mind,
-    acts:^[A]proc(a:^Act(A)) -> Status,
+    acts:Action_Set(A),
     frame:^Act_Frame,
     action:A,
     phase:Phase,
     cause:Exit_Cause, // on Exit
     memory:[]u64,
+}
+
+act_memory :: proc "contextless" (a:^Act($A),$T:typeid) -> ^T {
+    #assert(T!=base.Entity && T!=rawptr && !intrinsics.type_is_pointer(T))
+    #assert(!intrinsics.type_is_multi_pointer(T) && !intrinsics.type_is_proc(T))
+    #assert(!intrinsics.type_is_slice(T) && !intrinsics.type_is_dynamic_array(T))
+    #assert(!intrinsics.type_is_map(T) && !intrinsics.type_is_string(T))
+    #assert(!intrinsics.type_is_cstring(T) && !intrinsics.type_is_any(T))
+    #assert(size_of(T)<=MIND_WORDS*size_of(u64))
+    #assert(align_of(T)<=align_of(u64))
+    if a==nil || a.frame==nil {return nil}
+    return (^T)(&a.frame.memory)
+}
+
+@(private)
+action_set :: proc(acts:^[$A]$P,$U:typeid) -> Action_Set(A) {
+    return {acts,proc(a:^Act(A)) -> Status {
+        callback:=(^[A]P)(a.acts.table)[a.action]
+        if callback==nil {return .Failure}
+        when (P==proc(a:^Act(A)) -> Status) {
+            return callback(a)
+        } else {
+            return callback((^U)(a.user),a)
+        }
+    }}
 }
 
 // Decides and runs one tick. `think` proposes; the running action keeps its
@@ -130,9 +246,37 @@ Act :: struct($A:typeid) {
 // action runs its tick, and `think` is asked only when it ends, or never when
 // nothing runs. Returns what runs after the tick.
 mind_tick :: proc(m:^Mind,acts:^[$A]$P,think:proc(t:^Think(A)),ctx:^Mind_Context,decide:=true) -> (doing:A,running:bool) {
-    #assert(intrinsics.type_is_enum(A) && int(min(A))>=0 && int(max(A))<MIND_ACTIONS)
     #assert(P==proc(a:^Act(A)) -> Status)
-    if m==nil || acts==nil || think==nil || ctx==nil {return}
+    return mind_decide(m,action_set(acts,u8),think,ctx,decide,u8)
+}
+
+mind_tick_with :: proc(
+    m:^Mind,user:^$U,acts:^[$A]$P,think:proc(u:^U,t:^Think(A)),
+    ctx:^Mind_Context,decide:=true,
+) -> (doing:A,running:bool) {
+    if ctx==nil || user==nil {return}
+    #assert(P==proc(u:^U,a:^Act(A)) -> Status)
+    local:=ctx^
+    local.user=user
+    return mind_decide(m,action_set(acts,U),think,&local,decide,U)
+}
+
+@(private)
+mind_proposals :: proc(t:^Think($A),think:$P,$U:typeid) {
+    if t.explain!=nil {
+        t.explain^={tick=t.tick,chosen=MIND_NONE,commit=t.mind.commit,written=true}
+    }
+    when (P==proc(t:^Think(A))) {think(t)} else {think((^U)(t.user),t)}
+    t.mind.proposals=t.top
+    if t.explain!=nil && t.best>=0 {t.explain.chosen=u16(t.best)}
+}
+
+@(private)
+mind_decide :: proc(
+    m:^Mind,acts:Action_Set($A),think:$P,ctx:^Mind_Context,decide:bool,$U:typeid,
+) -> (doing:A,running:bool) {
+    #assert(intrinsics.type_is_enum(A) && int(min(A))>=0 && int(max(A))<MIND_ACTIONS)
+    if m==nil || acts.table==nil || think==nil || ctx==nil {return}
     m.ticks+=1
     if ctx.reservations!=nil {
         lease:=u64(max(ctx.lease,1))
@@ -144,22 +288,26 @@ mind_tick :: proc(m:^Mind,acts:^[$A]$P,think:proc(t:^Think(A)),ctx:^Mind_Context
     if m.step.action!=0 && (current<0 || !mind_valid(A,int(m.step.action)-1)) {m.step={}}
     if current<0 && !decide {return}
     t:=Think(A){ctx=ctx,mind=m,best=-1,running=current,excluded=-1}
-    if decide {
-        think(&t)
-        m.proposals=t.top
-    }
+    if decide {mind_proposals(&t,think,U)}
     if current>=0 {
         standing:f32
-        if t.standing>0 {standing=t.standing+(ctx.keep if ctx.keep>0 && ctx.keep<=max(f32) else 0)}
+        margin:=ctx.keep if t.standing>0 && ctx.keep>0 && ctx.keep<=max(f32) else 0
+        standing=t.standing+margin
         if m.commit>standing {standing=m.commit}
-        if !decide || standing>0 && !(t.score>standing) {
+        keep:=!decide || standing>0 && !(t.score>standing)
+        if decide && ctx.explain!=nil {
+            x:=ctx.explain
+            x.standing,x.keep_margin,x.threshold=t.standing,margin,standing
+            x.interrupted=!keep
+            if keep {x.chosen=u16(current)}
+        }
+        if keep {
             if decide {m.score=standing}
             r:=act_call(m,acts,ctx,&m.main,.Update,.Success)
             if r==.Running {return A(current),true}
             mind_exit(m,acts,ctx,exit_cause(r),MIND_NONE)
             t=Think(A){ctx=ctx,mind=m,best=-1,running=-1,excluded=current if r==.Failure else -1}
-            think(&t)
-            m.proposals=t.top
+            mind_proposals(&t,think,U)
         } else {
             mind_exit(m,acts,ctx,.Aborted,u16(t.best) if t.best>=0 else MIND_NONE)
         }
@@ -172,8 +320,17 @@ mind_tick :: proc(m:^Mind,acts:^[$A]$P,think:proc(t:^Think(A)),ctx:^Mind_Context
 
 // Exits what runs with Aborted, the step first.
 mind_stop :: proc(m:^Mind,acts:^[$A]$P,ctx:^Mind_Context) {
+    #assert(P==proc(a:^Act(A)) -> Status)
     if m==nil || acts==nil || ctx==nil || m.main.action==0 {return}
-    mind_exit(m,acts,ctx,.Aborted,MIND_NONE)
+    mind_exit(m,action_set(acts,u8),ctx,.Aborted,MIND_NONE)
+}
+
+mind_stop_with :: proc(m:^Mind,user:^$U,acts:^[$A]$P,ctx:^Mind_Context) {
+    if m==nil || user==nil || acts==nil || ctx==nil || m.main.action==0 {return}
+    #assert(P==proc(u:^U,a:^Act(A)) -> Status)
+    local:=ctx^
+    local.user=user
+    mind_exit(m,action_set(acts,U),&local,.Aborted,MIND_NONE)
 }
 
 // Forgets what runs and what the mind remembers without calling a procedure,
@@ -249,6 +406,11 @@ after :: #force_inline proc "contextless" (a:^Act($A),seconds:f64) -> Status {
     return .Success if waited(a.tick,a.frame.entered,a.dt,seconds) else .Running
 }
 
+stage_after :: proc "contextless" (a:^Act($A),seconds:f64) -> Status {
+    if a==nil || a.ctx==nil || a.frame==nil || !(seconds>=0 && seconds<=max(f64)) {return .Failure}
+    return .Success if waited(a.tick,a.frame.staged,a.dt,seconds) else .Running
+}
+
 stage :: #force_inline proc "contextless" (a:^Act($A)) -> int {return int(a.frame.stage)}
 
 // Goes to the next stage now; returns Running.
@@ -269,23 +431,74 @@ commit :: proc "contextless" (a:^Act($A),score:f32) {
 // first that fails. A step cannot run steps. The list is the same on every
 // tick; a different action at the current stage is interrupted for the new one.
 steps :: proc(a:^Act($A),list:..A) -> Status {
-    if a.frame!=&a.mind.main || a.phase==.Exit {return .Failure}
-    m:=a.mind
-    for _ in 0..=len(list) {
-        i:=int(a.frame.stage)
-        if i>=len(list) {return .Success}
-        r:Status
-        if m.step.action!=0 && int(m.step.action)-1!=int(list[i]) {step_exit(a,.Aborted)}
-        if m.step.action==0 {
-            r=act_enter(m,a.acts,a.ctx,&m.step,int(list[i]))
-        } else {
-            r=act_call(m,a.acts,a.ctx,&m.step,.Update,.Success)
-            if r!=.Running {step_exit(a,exit_cause(r))}
-        }
+    if !can_step(a) || len(list)>int(max(u16)) {return .Failure}
+    for int(a.frame.stage)<len(list) {
+        r:=run_step(a,int(list[a.frame.stage]))
         if r!=.Success {return r}
         next_stage(a)
     }
-    return .Running
+    return .Success
+}
+
+@(private)
+can_step :: proc "contextless" (a:^Act($A)) -> bool {
+    return a!=nil && a.ctx!=nil && a.mind!=nil && a.frame==&a.mind.main && a.phase!=.Exit
+}
+
+@(private)
+run_step :: proc(a:^Act($A),action:int) -> Status {
+    if !mind_valid(A,action) || a.acts.table==nil || a.acts.invoke==nil {return .Failure}
+    m:=a.mind
+    if m.step.action!=0 && int(m.step.action)-1!=action {step_exit(a,.Aborted)}
+    if m.step.action==0 {return act_enter(m,a.acts,a.ctx,&m.step,action)}
+    r:=act_call(m,a.acts,a.ctx,&m.step,.Update,.Success)
+    if r!=.Running {step_exit(a,exit_cause(r))}
+    return r
+}
+
+// A rejected replacement leaves the running step and the rest of the plan intact.
+sequence_set :: proc(a:^Act($A),list:..A) -> bool {
+    if !can_step(a) || len(list)>MIND_SEQUENCE {return false}
+    for action in list {if !mind_valid(A,int(action)) {return false}}
+    sequence_clear(a)
+    for action,i in list {a.mind.sequence.steps[i]=u16(action)}
+    a.mind.sequence.count=u8(len(list))
+    return true
+}
+
+sequence_push :: proc "contextless" (a:^Act($A),action:A) -> bool {
+    if !can_step(a) || !mind_valid(A,int(action)) {return false}
+    s:=&a.mind.sequence
+    if s.count>=MIND_SEQUENCE || s.index>s.count {return false}
+    s.steps[s.count]=u16(action)
+    s.count+=1
+    return true
+}
+
+sequence_clear :: proc(a:^Act($A)) {
+    if !can_step(a) {return}
+    if a.mind.step.action!=0 {step_exit(a,.Aborted)}
+    a.mind.sequence={}
+}
+
+sequence_index :: proc "contextless" (a:^Act($A)) -> int {
+    return int(a.mind.sequence.index) if can_step(a) else 0
+}
+
+sequence_count :: proc "contextless" (a:^Act($A)) -> int {
+    return int(a.mind.sequence.count) if can_step(a) else 0
+}
+
+sequence_run :: proc(a:^Act($A)) -> Status {
+    if !can_step(a) {return .Failure}
+    s:=&a.mind.sequence
+    if s.count>MIND_SEQUENCE || s.index>s.count {return .Failure}
+    for s.index<s.count {
+        r:=run_step(a,int(s.steps[s.index]))
+        if r!=.Success {return r}
+        s.index+=1
+    }
+    return .Success
 }
 
 // Takes one of the `limit` attack tokens of `target` for the action (or step)
@@ -321,23 +534,34 @@ claim_held :: proc "contextless" (a:^Act($A)) -> bool {
 
 @(private)
 mind_valid :: #force_inline proc "contextless" ($A:typeid,action:int) -> bool {
-    return action>=0 && action<MIND_ACTIONS && action>=int(min(A)) && action<=int(max(A))
+    if action<0 || action>=MIND_ACTIONS || action<int(min(A)) || action>int(max(A)) {return false}
+    when !intrinsics.type_enum_is_contiguous(A) {
+        #unroll for v in A {if int(v)==action {return true}}
+        return false
+    } else {
+        return true
+    }
 }
 
 @(private)
-act_call :: proc(m:^Mind,acts:^[$A]$P,ctx:^Mind_Context,frame:^Act_Frame,phase:Phase,cause:Exit_Cause) -> Status {
+act_call :: proc(
+    m:^Mind,acts:Action_Set($A),ctx:^Mind_Context,frame:^Act_Frame,phase:Phase,cause:Exit_Cause,
+) -> Status {
     if !mind_valid(A,int(frame.action)-1) {return .Failure}
     action:=A(frame.action-1)
-    procedure:=acts[action]
-    if procedure==nil {return .Failure}
+    if acts.table==nil || acts.invoke==nil {return .Failure}
     a:=Act(A){ctx=ctx,mind=m,acts=acts,frame=frame,action=action,phase=phase,cause=cause,memory=frame.memory[:]}
-    r:=procedure(&a)
+    r:=acts.invoke(&a)
     return r if r==.Running || r==.Success else .Failure
 }
 
 @(private)
-act_enter :: proc(m:^Mind,acts:^[$A]$P,ctx:^Mind_Context,frame:^Act_Frame,action:int) -> Status {
-    frame^={action=u16(action+1),entered=ctx.tick,staged=ctx.tick}
+act_enter :: proc(
+    m:^Mind,acts:Action_Set($A),ctx:^Mind_Context,frame:^Act_Frame,action:int,
+) -> Status {
+    m.frame_gen+=1
+    if m.frame_gen==0 {m.frame_gen=1}
+    frame^={action=u16(action+1),gen=m.frame_gen,entered=ctx.tick,staged=ctx.tick}
     r:=act_call(m,acts,ctx,frame,.Enter,.Success)
     if r!=.Running {
         if frame==&m.main {mind_exit(m,acts,ctx,exit_cause(r),MIND_NONE)} else {frame_exit(m,acts,ctx,frame,exit_cause(r),MIND_NONE)}
@@ -346,7 +570,9 @@ act_enter :: proc(m:^Mind,acts:^[$A]$P,ctx:^Mind_Context,frame:^Act_Frame,action
 }
 
 @(private)
-frame_exit :: proc(m:^Mind,acts:^[$A]$P,ctx:^Mind_Context,frame:^Act_Frame,cause:Exit_Cause,by:u16) {
+frame_exit :: proc(
+    m:^Mind,acts:Action_Set($A),ctx:^Mind_Context,frame:^Act_Frame,cause:Exit_Cause,by:u16,
+) {
     if frame.action==0 {return}
     if !mind_valid(A,int(frame.action)-1) {frame^={};return}
     action:=int(frame.action)-1
@@ -363,10 +589,11 @@ frame_exit :: proc(m:^Mind,acts:^[$A]$P,ctx:^Mind_Context,frame:^Act_Frame,cause
 step_exit :: #force_inline proc(a:^Act($A),cause:Exit_Cause) {frame_exit(a.mind,a.acts,a.ctx,&a.mind.step,cause,MIND_NONE)}
 
 @(private)
-mind_exit :: proc(m:^Mind,acts:^[$A]$P,ctx:^Mind_Context,cause:Exit_Cause,by:u16) {
+mind_exit :: proc(m:^Mind,acts:Action_Set($A),ctx:^Mind_Context,cause:Exit_Cause,by:u16) {
     frame_exit(m,acts,ctx,&m.step,.Aborted,by)
     frame_exit(m,acts,ctx,&m.main,cause,by)
     m.commit=0
+    m.sequence={}
 }
 
 // Reservations: how many agents hold a target at once, for an attack token
@@ -386,7 +613,7 @@ Reservation_Slot :: struct {
     key:Reservation_Key,
     holders:[RESERVATION_HOLDERS]u64,
     until:[RESERVATION_HOLDERS]u64, // the last tick of each lease
-    priority:[RESERVATION_HOLDERS]u8,
+    limit,priority:[RESERVATION_HOLDERS]u8,
     used:[RESERVATION_HOLDERS]bool, // in use: no taker displaces it
 }
 Reservations :: struct {
@@ -470,11 +697,20 @@ reserve_displaced :: proc "contextless" (s:^Reservation_Slot,tick:u64,priority:u
 
 // Holders of `key` whose lease is live.
 reserve_count :: proc "contextless" (r:^Reservations,key:Reservation_Key,tick:u64) -> int {
+    return reserve_counts(r,key,tick,false)
+}
+
+reserve_used_count :: proc "contextless" (r:^Reservations,key:Reservation_Key,tick:u64) -> int {
+    return reserve_counts(r,key,tick,true)
+}
+
+@(private)
+reserve_counts :: proc "contextless" (r:^Reservations,key:Reservation_Key,tick:u64,used:bool) -> int {
     if r==nil || key.target==0 {return 0}
     s:=reserve_slot(r,key)
     if s==nil {return 0}
     count:=0
-    for k in 0..<RESERVATION_HOLDERS {if reserve_live(s,k,tick) {count+=1}}
+    for k in 0..<RESERVATION_HOLDERS {if reserve_live(s,k,tick) && (!used || s.used[k]) {count+=1}}
     return count
 }
 
@@ -506,11 +742,22 @@ reserve_open :: proc "contextless" (r:^Reservations,key:Reservation_Key,holder:u
 
 // Whether `holder` holds `key` now.
 reserve_holds :: proc "contextless" (r:^Reservations,key:Reservation_Key,holder:u64,tick:u64) -> bool {
-    if r==nil || key.target==0 || holder==0 {return false}
+    _,_,_,held:=reserve_details(r,key,holder,tick)
+    return held
+}
+
+reserve_details :: proc "contextless" (
+    r:^Reservations,key:Reservation_Key,holder:u64,tick:u64,
+) -> (limit,priority:u8,used,held:bool) {
+    if r==nil || key.target==0 || holder==0 {return}
     s:=reserve_slot(r,key)
-    if s==nil {return false}
-    for k in 0..<RESERVATION_HOLDERS {if s.holders[k]==holder && reserve_live(s,k,tick) {return true}}
-    return false
+    if s==nil {return}
+    for k in 0..<RESERVATION_HOLDERS {
+        if s.holders[k]==holder && reserve_live(s,k,tick) {
+            return s.limit[k],s.priority[k],s.used[k],true
+        }
+    }
+    return
 }
 
 // Takes `key` for `holder` as one of `limit` at `priority`, displacing a
@@ -555,6 +802,7 @@ reserve_take :: proc "contextless" (r:^Reservations,key:Reservation_Key,holder:u
             return false
         }
     }
+    s.limit[place]=u8(min(limit,int(max(u8))))
     s.holders[place],s.until[place],s.priority[place],s.used[place]=holder,tick+lease,priority,false
     return true
 }

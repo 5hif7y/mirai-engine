@@ -21,7 +21,7 @@ INFLUENCE_HEIGHT :: f32(40)   // m above influence_center a ray looks down for t
 INFLUENCE_BODY :: f32(1.1)    // m above the ground where cover is measured
 INFLUENCE_AROUND :: 2         // cells on each side of a Perceivable whose cover is measured first
 
-@(storage,host,by_world)
+@(storage)
 Influence :: struct {
     grid:ai.Influence_Grid,
     center:[3]f32,
@@ -36,6 +36,30 @@ influence_free :: proc(i:^Influence) {
     ai.influence_destroy(&i.grid)
     i^={}
 }
+
+influence_copy :: proc(dst,src:^Influence) -> bool {
+    if dst==src {return true}
+    d,s:=&dst.grid,&src.grid
+    if s.width==0 || s.height==0 {
+        if d.width!=0 {influence_free(dst)}
+        return true
+    }
+    if d.width!=s.width || d.height!=s.height || d.layers!=s.layers {
+        if !ai.influence_init(d,s.origin,s.cell,s.width,s.height,s.layers) {return false}
+    }
+    grid:=d^
+    dst^=src^
+    d^=grid
+    d.origin,d.cell,d.cursor,d.passes=s.origin,s.cell,s.cursor,s.passes
+    copy(d.values,s.values)
+    copy(d.next,s.next)
+    copy(d.sources,s.sources)
+    copy(d.known,s.known)
+    copy(d.cover,s.cover)
+    return true
+}
+
+influence_copy_kept :: proc(dst,src:^Influence) -> bool {return influence_copy(dst,src)}
 
 @(step="fixed",stage="input",server,stale="World_Transform")
 influence_update :: proc(

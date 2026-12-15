@@ -204,37 +204,48 @@ Nav_Crossings :: struct {
 
 // What the application keeps to move the agents of a world: the search under
 // way and the order of those that wait, and the scratch of the neighbors.
-@(storage,host,by_world)
+@(storage,host,by_world,replay_driver)
 Navigation_Agents :: struct {
-    query:ai.Nav_Query,
-    volume_query:ai.Nav_Volume_Query,
-    medium_query:ai.Nav_Medium_Query,
+    using tracking:Agent_Tracking,
+    replay:^Agent_Replay,
     space_links:[dynamic]ai.Nav_Space_Link,
-    searching:core.Entity, // the agent whose path a query searches
-    searching_air:bool,    // in the volume query
-    searching_medium:bool, // in the query over a mesh and a volume, for its agent of searching_class
-    searching_class:i8,
-    searching_tree:u8,     // index+1 of the search toward a target it reads its path from; 0: its own
-    trees:[NAV_FOLLOW_TREES]Follow_Tree,
-    uid:u64,               // of the Navigation the search is in
-    made:u32,              // and which of its meshes
-    revision:u64,          // of the meshes the agents last looked at: partial paths plan again when it grows
     coarse:ai.Search,      // over the portals of a coarse graph
     route:[NAV_FAR_POINTS]mm.Vec3,
-    far_sections:u64,      // the sections the far simulation last looked at
-    routes:core.Entity_Map(Nav_Route),
-    reservations:core.Entity_Map(u32), // active crossings per authored link
-    waiting:[]core.Entity, // ring in order of arrival
-    head,waiting_count:int,
-    places_read:int,
-    shapes:[4]core.Shape,  // agents, paths, authored links and characters
-    agents_seen:core.Seen, // of the Nav_Agents the routes last looked up their named class in
     refs:[dynamic]ai.Nav_Ref,
     grid:spatial.Grid,     // the agents and obstacles of the tick (near) by where they stand on the ground
     avoid_scratch:[]Avoid_Scratch,
     near:[dynamic]Near,
     widest_ground:f32,     // m, the widest radius of the agents of the tick that crowd others (held_ahead)
     widest_still:f32,      // m, and of what never steps aside: the other characters and the obstacles
+}
+
+@(private)
+Agent_Tracking :: struct {
+    using state:Agent_State,
+    query:ai.Nav_Query,
+    volume_query:ai.Nav_Volume_Query,
+    medium_query:ai.Nav_Medium_Query,
+    trees:[NAV_FOLLOW_TREES]Follow_Tree,
+    routes:core.Entity_Map(Nav_Route),
+    reservations:core.Entity_Map(u32), // active crossings per authored link
+    waiting:[dynamic]core.Entity, // ring in order of arrival
+}
+
+@(private)
+Agent_State :: struct {
+    searching:core.Entity, // the agent whose path a query searches
+    searching_air:bool,    // in the volume query
+    searching_medium:bool, // in the query over a mesh and a volume, for its agent of searching_class
+    searching_class:i8,
+    searching_tree:u8,     // index+1 of the search toward a target it reads its path from; 0: its own
+    uid:u64,               // of the Navigation the search is in
+    made:u32,              // and which of its meshes
+    revision:u64,          // of the meshes the agents last looked at: partial paths plan again when it grows
+    far_sections:u64,      // the sections the far simulation last looked at
+    head,waiting_count:int,
+    places_read:int,
+    shapes:[4]core.Shape,  // agents, paths, authored links and characters
+    agents_seen:core.Seen, // of the Nav_Agents the routes last looked up their named class in
 }
 
 // The search toward a point or a target shared by walkers of one class
@@ -268,16 +279,25 @@ Near :: struct {
     excluded:Nav_Areas, // the areas an agent that walks keeps out of
 }
 
-navigation_agents_free :: proc(a:^Navigation_Agents) {
+@(private)
+agent_tracking_free :: proc(a:^Agent_Tracking) {
     ai.nav_query_destroy(&a.query)
     ai.nav_volume_query_destroy(&a.volume_query)
     ai.nav_medium_query_destroy(&a.medium_query)
     for &tree in a.trees {ai.nav_query_destroy(&tree.query)}
-    ai.search_destroy(&a.coarse)
-    delete(a.space_links)
     core.entity_map_destroy(&a.routes)
     core.entity_map_destroy(&a.reservations)
     delete(a.waiting)
+}
+
+navigation_agents_free :: proc(a:^Navigation_Agents) {
+    agent_tracking_free(&a.tracking)
+    if a.replay!=nil {
+        agent_tracking_free(&a.replay.before)
+        free(a.replay)
+    }
+    ai.search_destroy(&a.coarse)
+    delete(a.space_links)
     delete(a.refs)
     spatial.grid_destroy(&a.grid)
     for &scratch in a.avoid_scratch {
@@ -386,11 +406,15 @@ navigation_agents :: proc(
     obstacles:^core.Table(Nav_Obstacle,.Read),volumes:^core.Table(volume.Volume,.Read),splines:^core.Table(volume.Spline,.Read),loco:^locomotion.Locomotion_Requests,physics:core.Ref(phys.Physics_State),builds:core.Ref(Navigation_Builds),fars:^core.Table(Nav_Far),
     roamings:^core.Table(scene.Roaming),disabled:^core.Table(core.Disabled),placer:core.Placer,bodies:^phys.Body_Requests,crossings:^Nav_Crossings,
     sources:core.Ref(scene.Simulation_Sources),time:core.Time,job_system:^jobs.Job_System,problems:^core.Problems,
+    sync_check:core.Ref(core.Sync_Check),
 ) {
+    if !agents_begin(a,time,sync_check,problems) {return}
     a.places_read=0
     if !agents_sync(a,agents,characters,paths,links,moves,seat_state,fars,roamings,disabled,loco,problems) {return}
-    if n.ptr!=nil && (a.uid!=n.uid || a.made!=n.made) {
-        a.uid,a.made=n.uid,n.made
+    uid:=u64(0)
+    if n.ptr!=nil {uid=n.uid if n.uid!=0 else n.kept[0]}
+    if n.ptr!=nil && (a.uid!=uid || a.made!=n.made) {
+        a.uid,a.made=uid,n.made
         a.searching,a.searching_tree=core.NONE,0
         for &tree in a.trees {tree.first,tree.built=core.NONE,false}
         a.head,a.waiting_count=0,0
@@ -671,10 +695,15 @@ navigation_agents :: proc(
         motion,_:=core.get(motions,e)
         append(&a.near,Near{entity=e,position=(box.min+box.max)*0.5,velocity=motion.linear,radius=linalg.length(mm.Vec2{half.x,half.z}),height=half.y*2})
     }
-    sections:=&builds.ptr.sections if builds.ptr!=nil else nil
+    // Apply reads the previous React step, including during a replay.
+    sections:^Nav_Sections
+    authored:[]Link_Seen
+    if tracked:=builds_tracking(builds.ptr,time);tracked!=nil {
+        sections,authored=&tracked.sections,tracked.links.values[:]
+    }
     base.profile_end(zone)
     zone=agents_zone(job_system,"navigation.search")
-    agents_search(n.ptr,a,builds.ptr,paths,agents,characters,grounds,colliders,walks,swims,worlds,physics,sections,budget,time.dt,events,problems)
+    agents_search(n.ptr,a,authored,paths,agents,characters,grounds,colliders,walks,swims,worlds,physics,sections,budget,time.dt,events,problems)
     base.profile_end(zone)
     zone=agents_zone(job_system,"navigation.avoid")
     agents_avoid(n.ptr,a,paths,sources.ptr,time.dt,problems,job_system)
@@ -685,7 +714,7 @@ navigation_agents :: proc(
     agents_walk(n.ptr,a,paths,walks,motions,placer,physics,characters,time.dt,events)
     base.profile_end(zone)
     zone=agents_zone(job_system,"navigation.far")
-    agents_far(n,builds,a,agents,paths,moves,seat_state,fars,roamings,disabled,walks,flights,swims,colliders,worlds,placer,bodies,events,time)
+    agents_far(n,sections,a,agents,paths,moves,seat_state,fars,roamings,disabled,walks,flights,swims,colliders,worlds,placer,bodies,events,time)
     base.profile_end(zone)
     // A far agent wakes with a fresh route before requesting its own place.
     if placer.places!=nil {a.places_read=len(placer.places.queue.items)}
@@ -777,7 +806,7 @@ agents_sync :: proc(
         }
         a.waiting_count=count
         if capacity:=len(agents.entities);capacity>len(a.waiting) {
-            waiting,err:=make([]core.Entity,max(capacity,2*len(a.waiting)))
+            waiting,err:=make([dynamic]core.Entity,max(capacity,2*len(a.waiting)))
             if err!=nil {
                 a.shapes[0]={}
                 core.report(problems,core.NONE,"navigation.memory","No memory for the path search queue")
@@ -1072,7 +1101,7 @@ jump_launch :: proc "contextless" (from,to:mm.Vec3,kind:Nav_Link_Kind,gravity:f3
 
 // Searches the paths of the agents that wait, in order, within the budget.
 @(private)
-agents_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,paths:^core.Table(Nav_Path),agents:^core.Table(Nav_Agent,$A),characters:^core.Table(phys.Character,$B),grounds:^core.Table(phys.Character_State,$C),colliders:^core.Table(phys.Collider,$D),walks:^core.Table(locomotion.Walk,$E),swims:^core.Table(locomotion.Swim,$F),worlds:^core.Table(core.World_Transform,$G),physics:core.Ref(phys.Physics_State),sections:^Nav_Sections,budget:int,dt:f32,events:^Nav_Events,problems:^core.Problems) {
+agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,paths:^core.Table(Nav_Path),agents:^core.Table(Nav_Agent,$A),characters:^core.Table(phys.Character,$B),grounds:^core.Table(phys.Character_State,$C),colliders:^core.Table(phys.Collider,$D),walks:^core.Table(locomotion.Walk,$E),swims:^core.Table(locomotion.Swim,$F),worlds:^core.Table(core.World_Transform,$G),physics:core.Ref(phys.Physics_State),sections:^Nav_Sections,budget:int,dt:f32,events:^Nav_Events,problems:^core.Problems) {
     for &tree,i in a.trees {
         if tree.first==core.NONE {continue}
         tree.age+=dt
@@ -1096,7 +1125,7 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,pa
             if p==nil || r==nil || r.placed || !ok || !placed || p.state!=.Waiting || p.class<0 || int(p.class)>=n.count {continue}
             class:=n.classes[p.class].class
             r.medium,r.edge=false,false
-            if r.partner>=0 && int(r.partner)<n.count && agent_medium_begin_search(n,a,b,p,r,e,agent,pose,characters,colliders,walks,swims,physics,sections) {continue}
+            if r.partner>=0 && int(r.partner)<n.count && agent_medium_begin_search(n,a,authored,p,r,e,agent,pose,characters,colliders,walks,swims,physics,sections) {continue}
             if class_in_volume(n,int(p.class)) {
                 volume:=&n.classes[p.class].volume
                 extents:=mm.Vec3{class.radius*2+0.5,class.height,class.radius*2+0.5}
@@ -1367,7 +1396,7 @@ follow_tree :: proc(a:^Navigation_Agents,p:^Nav_Path,e:core.Entity,agent:Nav_Age
 // around a way from `from` to `to`: the shores of the water near it, or every
 // take-off of the air (the Nav_Link rows of LINK_FLY).
 @(private)
-agent_space_links :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,mesh_class,volume_class:int,from,to:mm.Vec3) -> []ai.Nav_Space_Link {
+agent_space_links :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,mesh_class,volume_class:int,from,to:mm.Vec3) -> []ai.Nav_Space_Link {
     count:=0
     c:=n.classes[volume_class].class
     switch c.space {
@@ -1376,8 +1405,7 @@ agent_space_links :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Build
         box={box.min-NAV_SHORE_MARGIN,box.max+NAV_SHORE_MARGIN}
         count=ai.nav_shore_links(&n.classes[mesh_class].mesh,box,u8(AREA_WATER),c.radius*2,c.height*0.5+0.1,NAV_SHORE_SPACING,u8(LINK_SWIM),a.space_links[:])
     case .Air:
-        if b==nil {break}
-        for seen in b.links.values {
+        for seen in authored {
             if !seen.link.enabled || seen.link.kind!=LINK_FLY {continue}
             if count==len(a.space_links) {break}
             a.space_links[count]={surface=seen.start,space=seen.end,two_way=seen.link.two_way,cost=seen.link.cost,kind=u8(LINK_FLY)}
@@ -1394,7 +1422,7 @@ agent_space_links :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Build
 // its own space, which says what is missing. A way toward a section away
 // stays in its own space.
 @(private)
-agent_medium_begin_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,p:^Nav_Path,r:^Nav_Route,e:core.Entity,agent:Nav_Agent,pose:core.World_Transform,characters:^core.Table(phys.Character,$A),colliders:^core.Table(phys.Collider,$B),walks:^core.Table(locomotion.Walk,$C),swims:^core.Table(locomotion.Swim,$D),physics:core.Ref(phys.Physics_State),sections:^Nav_Sections) -> bool {
+agent_medium_begin_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,p:^Nav_Path,r:^Nav_Route,e:core.Entity,agent:Nav_Agent,pose:core.World_Transform,characters:^core.Table(phys.Character,$A),colliders:^core.Table(phys.Collider,$B),walks:^core.Table(locomotion.Walk,$C),swims:^core.Table(locomotion.Swim,$D),physics:core.Ref(phys.Physics_State),sections:^Nav_Sections) -> bool {
     if sections!=nil && len(sections.away)>0 && sections_away(sections,p.goal) {return false}
     in_volume:=class_in_volume(n,int(p.class))
     if in_volume==class_in_volume(n,int(r.partner)) {return false}
@@ -1423,7 +1451,7 @@ agent_medium_begin_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigati
     if !found_goal {to,end,found_goal=find(mesh,volume,&filter,in_volume,p.goal,extents*4)}
     if !found_goal {return false}
     if len(a.space_links)==0 && resize(&a.space_links,ai.NAV_QUERY_SPACE_LINKS)!=nil {return false}
-    links:=agent_space_links(n,a,b,mesh_class,volume_class,start,end)
+    links:=agent_space_links(n,a,authored,mesh_class,volume_class,start,end)
     if len(links)==0 {return false}
     if len(a.medium_query.points)==0 && !ai.nav_medium_query_init(&a.medium_query,1<<15) {return false}
     reach:=mm.Vec3{1,2,1}*max(n.classes[volume_class].class.radius*2+0.5,1)
@@ -1882,7 +1910,9 @@ navigation_crossing :: proc(
     characters:^core.Table(phys.Character,.Read),
     walks:^core.Table(locomotion.Walk,.Read),motions:^core.Table(core.Motion,.Read),worlds:^core.Table(core.World_Transform,.Read),
     physics:core.Ref(phys.Physics_State),crossings:core.Ref(Nav_Crossings),time:core.Time,
+    sync_check:core.Ref(core.Sync_Check),problems:^core.Problems,
 ) {
+    if !agents_begin(a,time,sync_check,problems) {return}
     agents_places(a,paths,inputs,seat_state,places.ptr,loco)
     if !time.playing || time.dt<=0 || crossings.ptr==nil || crossings.count==0 {return}
     for row in 0..<core.count(paths) {

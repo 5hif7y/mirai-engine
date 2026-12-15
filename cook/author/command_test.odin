@@ -575,9 +575,8 @@ the_document_of_a_scene_writes_it_back_and_declares_what_its_file_has :: proc(t:
     testing.expect(t,taken_why=="" && !taken.same,taken_why)
     stripped:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&stripped,&p.types,file,context.temp_allocator),asset.Error.None) {return}
-    gone,_:=asset.scene_component(&stripped,"Collider")
-    _,still:=asset.scene_component_get(&stripped,gone,floor)
-    testing.expect(t,!still,"a document that keeps the rest takes it off by name")
+    _,still:=asset.scene_component(&stripped,"Collider")
+    testing.expect(t,!still,"forgetting the last Collider removes its unknown table too")
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     testing.expect_value(t,scene_read(&p,"arena/main.scene",&out),"")

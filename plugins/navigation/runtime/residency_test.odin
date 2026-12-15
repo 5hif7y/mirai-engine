@@ -26,7 +26,12 @@ tiles_build_in_a_run_only_within_the_reach_of_the_sources_of_the_navigation :: p
     corner:=[]Mark{{{-26,0,-26},0}}
     other:=[]Mark{{{26,0,26},10}}
     other_resident:=[]Mark{{{26,0,26},0}}
+    radius:=NAVIGATION_SETTINGS_DEFAULT.resident
+    testing.expect(t,radius==128)
+    edge:=[]Mark{{{-radius,0,0},0}}
     cases:=[]Case{
+        {"bounded by default",radius,edge,nil,true,{{{-radius,0,0},radius}}},
+        {"default without a source",radius,nil,nil,true,nil},
         {"no reach: everywhere",0,corner,nil,true,nil},
         {"resident around the simulation source",10,corner,nil,true,{{{-26,0,-26},10}}},
         {"a Nav_Source with a distance of its own",0,corner,other,true,{{{26,0,26},10}}},

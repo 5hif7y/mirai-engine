@@ -9,8 +9,15 @@ depends on `physics`). Core algorithms live in
 - One navmesh per `Navigation_Settings` class (`radius`, `height`, `climb`, `max_slope`,
   `jump_up`, `jump_across`, `drop`, `collision` preset under `Collision_Settings`). Custom or sensor
   presets block nothing and report `navigation.class`. Changing class/build sizes rebuilds all.
-- `Navigation` (world storage) copies with the world (`uid`, `revision`, `navigation_copy_kept`);
-  `Navigation_Builds` (host, per-world) discards jobs for stale `uid`.
+- World snapshots preserve the mesh revision, build clock, queue order and in-flight tile marks.
+  A new world requeues those tiles and adopts existing bakes without undoing cuts. On a rewind,
+  orphaned workers discard their results as soon as they finish, regardless of their due tick.
+  Only live Play with `core.Sync_Check.on` records a single tick. The matching replay uses
+  recorded launches and publications without touching worker jobs. Agents and place queries
+  read the pre-build demand, reach and links via `builds_tracking`. The first agent or crossing
+  step restores routes, sliced searches, waiting order and crossing reservations once.
+  Normal Play skips journal allocation and copies. History, seek and rollback without a matching
+  journal execute both agent steps and builds normally.
 - `navigation_build` (`fixed`, `react`, game+editor, `server`):
   - **Bounds & input**: upright prism of bounded `Nav_Bounds` `Volume` (missing/unbounded reports
     `navigation.volume`), else static blocking collision AABB, whose sides hold still while the
@@ -20,15 +27,16 @@ depends on `physics`). Core algorithms live in
   - **Dirtying & residency**: marks tiles on `phys.static_changes`, `Nav_Area`, `Nav_Obstacle`,
     bounds, or `nav_rebuild` (log overflow marks all). Tiles overlapping
     `core.Ground_Query.unloaded` or far sections stay `unloaded` (keep existing/baked data). In
-    Play, fully covered columns/zones drop (`dropped`) and reload from `Navigation_Bake` `.navmesh`
-    in one read when back; editor keeps all tiles.
+    Play, fully covered columns/zones drop (`dropped`) and reload from the active scenes' sidecars
+    when back. The editor keeps all tiles.
   - **Demand** (`Navigation_Builds.demand`, by `Nav_Space`, inferred, no setting): the classes of
     a space build only while something asks for its meshes. `Agents`: a `Nav_Agent` that moves in
     it, on or off (far, disabled): surface without a `Character`, with a `Walk`, or with neither
     `Fly` nor `Swim`; air with `Fly`; water with `Swim`; read again only when the rows of those
     tables change. `Authored`: any `Nav_Bounds`, `Nav_Area`, `Nav_Link` or `Nav_Obstacle`, with
     which a scene is made for agents that come later (a horde it spawns). `Sources`: any
-    `Nav_Source`, which says so where nothing else does. `Bakes`: any `Navigation_Bake`. `Asked`:
+    `Nav_Source`, which says so where nothing else does. `Bakes` comes from a registered sidecar
+    of the root scene or an active section. `Asked` comes from
     the game, with `nav_want` or `nav_rebuild`, and the [place queries](behavior.md#places) of a
     class none of the former asks for. `Tools`: `builds_want`, called by the view
     modes, `nav.inspect`, `nav.path`, `nav.bake`, the debug capture overlay and the `play.step`
@@ -42,11 +50,11 @@ depends on `physics`). Core algorithms live in
   - **Jobs & carving**: order-independent triangle hash skips unchanged tiles; empty tiles skip
     jobs. Queue priority: cached gate carves > waiting agents > nearest [simulation sources][src],
     `NAV_TICK_TRIANGLES` of input a tick.
-  - **Navmesh reach** (Play only): with `Navigation_Settings.resident > 0` (around each simulation
-    source) or any `Nav_Source` (its own `distance`, 0 takes `resident`), tiles no agent wants wait
-    until a source comes within reach; built tiles stay. No reach, a `Nav_Source` reaching
-    everywhere (both 0), or the editor: everything builds, so bakes stay whole. Tiles on the
-    straight way of a waiting or partial agent build anywhere.
+  - **Navmesh reach** defaults to 128 m around each simulation source in Play. Set
+    `Navigation_Settings.resident = 0` for unbounded simulation sources. Each `Nav_Source` uses its
+    own `distance` or inherits `resident` when zero. Without sources, and in the editor, all tiles
+    can build. Otherwise distant tiles wait until a source comes within reach. Built tiles stay,
+    and tiles on the straight way of a waiting or partial agent build anywhere.
     Cached heightfields (`NAV_FIELDS`) let `Nav_Area`/`Nav_Obstacle`-only dirty tiles recarve
     without revoxelizing (`Build_Stats.carved`). Clean ticks skip all work.
 - **Areas & obstacles**: `Nav_Area_Kind` (`AREA_BLOCKED`, `AREA_WALKABLE`, `AREA_WATER`, + game
@@ -173,15 +181,25 @@ zeroed velocity (`phys.set_velocity`). Fully deterministic in fixed-step table o
 
 ## Baking
 
-`Navigation_Bake` names a `.navmesh` (tiles, hashes, generated links, volumes, coarse graph).
-Section bakes store overlapping tiles; parent scene stores remainder + full coarse graph. `nav.bake`
-creates the component+file (1 undo step) and auto-rewrites on settle. Version mismatch or
-corruption reports `navigation.bake` and rebuilds whole.
+`nav.bake` writes `<stem>.navmesh` beside the edited `<stem>.scene` in one undo step. When editing a
+section, its scene owns the file. The sidecar has kind `NAVM` and ID `navmesh_id(scene_id)`. It
+needs no entity. Section bakes store overlapping tiles, hashes, links and volumes. The root keeps
+the remainder and the full coarse graph. The editor refreshes existing sidecars when meshes settle.
+
+Cooking follows `navmesh_id(scene_id)` even after a rename. A matching filename with another
+ID is unrelated. The root and active sections use their registered sidecars. A missing sidecar
+builds from collision. Bake results count filtered surface tiles and volume zones separately.
+`nav.bake_mismatch` identifies a missing class or changed space, collision filter or build settings.
+Compatible classes still load. Paging skips repeat warnings. Run `nav.bake` to refresh stale data.
+A damaged file or unsupported version reports `navigation.bake`.
 
 ## Editor and API
 
-- Inspection modes: `navigation`, `navigation.<class>`, `navigation.<class>.collision` (within
-  `NAV_VIEW_COLLISION_REACH`).
+- Combine `navigation`, `navigation.<class>` and `navigation.<class>.collision` overlays with
+  `navigation.paths` under Advanced > Navigation. Collision draws within
+  `NAV_VIEW_COLLISION_REACH`. The Paths overlay draws corridors, goals and crossings once for
+  selected agents, or for all active agents when the selection has no `Nav_Path`. The Play view
+  hides these overlays.
 - API: `nav.status`, `nav.build`, `nav.bake`, `nav.inspect`, `nav.path`, `nav.agent`, `nav.move`.
   `play.step` `drive` routes through `editor.Route_Provider`. `nav.status` only observes: each
   class lists its `demand` (empty: its `waiting` tiles build when something asks). `nav.inspect`
@@ -211,5 +229,9 @@ mirai rpc nav.agent '{"entity":"Guard_1"}'
   return of the game's and the tools' demand, reload and fresh-scene reset.
 - `navigation_test.odin`: includes deterministic crowd sharing (`Own_Point`, `Same_Point`, `Follow`)
   across job thread counts with zero steady allocations and shared-slot invalidation on tile expiry.
-- `mirai test plugins/navigation/editor`: far `nav.agent` and `play.step` `drive`.
+- `replay_test.odin` compares live and replayed world hashes over worker launches, publication,
+  carving, sliced searches, agent movement and crossings.
+- `mirai test plugins/navigation/editor` checks root and section file history, automatic refresh,
+  overlay composition, far `nav.agent` and `play.step` `drive`.
+- `mirai test cook/build cook_test.odin --no-gpu` checks scene sidecar reachability.
 - Demo session: `nav.status` settled, `nav.path`, Play `nav.agent`, and `Swarm` air arena.

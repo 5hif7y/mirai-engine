@@ -86,7 +86,7 @@ A game is a struct in memory and a list of functions that transform it
    generator error ([initial values](references/generator.md#initial-values)).
 4. A loop function is a `proc` without a result with `@(step="<phases>")`; each parameter says what
    it touches ([parameters](references/generator.md#parameters)). A mind runs in a fixed server
-   step that calls `behavior.minds_tick` ([minds](../mirai-world/references/behavior.md#minds)).
+   step that calls `behavior.minds_run` ([minds](../mirai-world/references/behavior.md#minds)).
    Group shared parameters in a `@(params)` struct and pass it to helpers by value
    ([groups](references/generator.md#parameter-groups)).
 5. A table that is not `@(component,shared)` and a storage have a single library that writes them,

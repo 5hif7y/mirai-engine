@@ -11,26 +11,35 @@ reservations) belongs to
 - A mind uses an enum, a typed action table indexed by that enum and a think procedure.
   A `@(step="fixed",server)` function receives a
   [parameter group](../../mirai-core/references/generator.md#parameter-groups) with
-  `behavior.Mind_World` first. It copies the group to a local variable and calls
-  `behavior.minds_tick(&w.world,"guard",&acts,guard_propose)`. The callbacks can cast
-  `t.user` or `a.user` to a pointer to the group during the call. See the
+  `world:behavior.Mind_World` first and calls
+  `behavior.minds_run(params,"guard",&acts,guard_propose)`. Think and action callbacks receive
+  the typed pointer to that group as their first argument. It lasts for the call. See the
   [game example](../../../../docs/game/ai/mind.md).
   A world that does not play does not decide. Editor history replays decisions, and clients
   skip the server step.
-- `minds_tick` registers the mind by name in `Minds` (application storage, shared, as many as the
+- `minds_run` registers the mind by name in `Minds` (application storage, shared, as many as the
   game declares) the first time it ticks in a world, which keeps the action names as bytes for
   the editor, which does not know the game's enum. `Mind_Rows` (by world, shared) keeps the rows
   of each mind, so a mind visits only its own agents; it groups them again when the rows move, a
   mind ticks there first, or an agent changed its mind (seen at the first tick after).
-- `Mind_Agent.owner` is the mind whose actions its `state` is of. When the game changes
+- `Mind_State.owner` is the mind whose actions its `state` is of. When the game changes
   `Mind_Agent.mind` (a boss's next phase), the row stays with the owner, which exits what runs
   (`Aborted`, releasing its claims) and forgets the state, whose exits and cooldowns are of its
   enum; the new mind ticks the agent in that tick if it ticks after the old one, else at the
   next. A state of a mind that does not tick in the world is forgotten without its `Exit`.
   `minds_unknown` (`fixed`, `apply`, `server`) reports the agents of a name no mind declares with
   the `behavior.mind` problem.
-- `Mind_Agent` carries the name and the `ai.Mind` of the agent, which is copied with the world. It
-  is shared: the step of each mind writes those of its agents.
+- Scenes author only `Mind_Agent.mind`. The derived, saved `Mind_State` carries the running
+  `ai.Mind`, its owner and frame references. `minds_wake` syncs rows when the tables reshape.
+  Direct calls also create missing rows. On replay `minds_run` scans agents in table order and
+  leaves host data unchanged. Before row grouping begins, registered owners can still exit.
+- Use `act_entity_set(a,slot,e)` and `act_entity(a,slot)` for four remappable references per
+  action or step. Slot zero is the default read and holds the target of `chase_act` or
+  `offer_act`. Frame generations distinguish repeated entries in one tick. Reservation targets
+  also have typed slots. A target missing after load clears that frame's reservation key.
+  After loading, a frame reclaims its target with the saved limit, priority and use state or
+  clears the key on failure. Chase and offer actions request missing or idle paths again.
+  Keep scalar progress in `ai.act_memory`. Offers store the index, approach flag and retry distance.
 - `Mind_World` is what every mind reads (its agents, paths, smart objects, claims, time); the
   procedures of a mind reach it through `ai.Mind_Context.user`, and `ctx.holder` is the agent
   (`agent(a)`). So the helpers take only the action or the think: `move_act`, `chase_act` (follows
@@ -51,7 +60,7 @@ reservations) belongs to
   before and those the game asks for with `wake` (`^Mind_Wakes`, a queue): damage, an order. A far
   agent decides at the steps of what is far, woken or not.
 - What those actions request goes on when the agent's section unloads
-  ([the far field](navigation.md#the-far-field)): `minds_tick` also runs the agents with
+  ([the far field](navigation.md#the-far-field)): `minds_run` also runs the agents with
   `Nav_Far`, on the tick after each far step (`nav.nav_far_decide`), and what they reserve lasts
   until their next decision (`ctx.lease`). Their movement actions read their disabled `Nav_Path`;
   the rest of the agent is disabled. One asleep in a section that sleeps does not decide.
@@ -94,6 +103,8 @@ what it perceives; `think` only reads and proposes, and the actions write.
 
 ## Smart objects
 
+- `Smart_Index` caches the object table for spatial searches. A change to the table, including
+  a rollback restore, invalidates the index. Replay can rebuild it from the restored objects.
 - `Smart_Object` publishes up to `SMART_OFFERS` offers: the use (`Smart_Use`, ids that the game
   declares as `USE_*`), where the one who uses it stands (in the object's frame), which way it
   faces there (a yaw: a seat cannot pitch or roll), where it comes from (`enter`, from `at`), how
@@ -115,6 +126,8 @@ what it perceives; `think` only reads and proposes, and the actions write.
   offer is gone, closed to it or taken before; whoever spends it says so with `smart_used`, and
   `smart_update` (`fixed`, `react`, `server`), sole writer of `Smart_State`, counts the use and
   starts the cooldown.
+- On path failure, `offer_act` releases the unreachable claim and tries the next farther open
+  offer within the radius. `ai.reserve_used_count` counts only holders already using the offer.
 - A link that the game crosses (a kind of its own or one of `Nav_Agent.manual`) with an offer on
   its entity: navigation starts a crossing only within `Nav_Link.capacity` and the agent waits
   at its start in `Crossing`; `cross_act` reads the offer on `Nav_Path.link_entity`, waits while
@@ -126,6 +139,9 @@ what it perceives; `think` only reads and proposes, and the actions write.
 
 ## Influence maps
 
+- `Influence` is world storage. Snapshots copy the active grid, including pending sources,
+  spread progress, measured cover and ray cursors. Replay runs `influence_update` normally.
+  A disabled map has no grid to allocate or copy.
 - Set `Behavior_Settings.influence_enabled` to use influence and cover maps. Disabling it frees
   the grid and skips cover rays. Its center, size and cell width define a fixed footprint. Place
   it over the areas queries need, including both groups if they can be far apart. The map stays
@@ -149,6 +165,7 @@ what it perceives; `think` only reads and proposes, and the actions write.
   forgetting time, the radius within which it sees all around (`aware`) and the teams (`Team`,
   named id) that it notices, for sight and for noises alike. `Perceivable`: its team and
   the height of the point that is looked at.
+- `Sight` is spatial scratch rebuilt from `Perceivable` on both live and replay ticks.
 - `perception_update` (`fixed`, `input`, `server`) adds `Perception` to each `Perceiver` and is
   its sole writer. Sight sees what is in its cone, around the perceiver's -Z (its front), if a
   physics ray from the eyes does not hit something else first; the rays of a tick
@@ -207,25 +224,27 @@ what it perceives; `think` only reads and proposes, and the actions write.
 - `places_run` (`fixed`, `react`, `server`, after `navigation_build`) resolves in arrival order
   and is the sole writer of `Place_Result`. An action that needs its places now runs its query
   itself with `place_pick` (`Place_World`): the two share `Behavior_Settings.queries` per tick
-  (`Places.spent`), and a pick past them answers `Waiting`, to ask again at the next tick.
+  (`Place_Pending.spent`). Retry a `Waiting` pick next tick. The waiting queue, cursor, budget
+  and mesh demand belong to `Place_Pending` and roll back together. `Places` holds only search
+  buffers. A pick uses the mind's clock and Smart Object view. The queue step binds
+  `Smart_Offers` for the same inputs.
 - **Meshes on demand** (`place_waits`, inferred, no setting): a query needs no `Nav_Agent`, and
   the meshes it reads build only on [demand](navigation.md#meshes). With no lasting asker of
   the space of its class (`Agents`, `Authored`, `Sources`, `Bakes`) the query asks:
-  `Places.want`, which `places_run` turns into one `nav.nav_want` a tick (`Asked`, every space,
-  taken by the next build) and `behavior.query` into `nav.builds_want` (`Tools`). An agent
-  already served asks for nothing. The query is `Waiting`, with nothing measured, while a tile
-  or zone it reads builds or waits for a build that comes; a `place_query` then goes behind
-  those that arrived after it, so each waiting one takes one of the tick's queries and holds
-  back none. With a lasting asker the meshes are kept current: only a tile never built under
-  the center or the origins of the `Path` tests is waited for (a late agent, as its path
-  waits), a tile built before is read while it builds again, as agents walk it, and candidates
-  on tiles still to come are off the mesh as before. With none, what is marked may have waited
-  for long (a second query after the 600 ticks of `NAV_WANT_TICKS` and a change): every tile
-  read, also under the candidates (for `Mesh`, within `outer`, at most `PLACE_MESH_TILES` each
-  way), is read once built again, so `Empty` means no place: off the mesh, vetoed or no path.
-  Tiles that wait for their collision to load hold no query, nor do, in a run with a navmesh
-  reach, those past it: there a query waits only while builds run. Without
-  `navigation.ready` (no physics) candidates stay unfiltered as before.
+  `Place_Pending.want`, which `places_run` turns into one `nav.nav_want` a tick (`Asked`, every
+  space, taken by the next build) and `behavior.query` into `nav.builds_want` (`Tools`). An agent
+  already served asks for nothing. The query is `Waiting`, with nothing measured, while a tile or
+  zone it reads builds or waits for a build that comes; a `place_query` then goes behind those that
+  arrived after it, so each waiting one takes one of the tick's queries and holds back none. With a
+  lasting asker the meshes are kept current: only a tile never built under the center or the origins
+  of the `Path` tests is waited for (a late agent, as its path waits), a tile built before is read
+  while it builds again, as agents walk it, and candidates on tiles still to come are off the mesh
+  as before. With none, what is marked may have waited for long (a second query after the 600 ticks
+  of `NAV_WANT_TICKS` and a change): every tile read, also under the candidates (for `Mesh`, within
+  `outer`, at most `PLACE_MESH_TILES` each way), is read once built again, so `Empty` means no
+  place: off the mesh, vetoed or no path. Tiles that wait for their collision to load hold no query,
+  nor do, in a run with a navmesh reach, those past it: there a query waits only while builds run.
+  Without `navigation.ready` (no physics) candidates stay unfiltered as before.
 
 ## Game steps
 
@@ -250,6 +269,13 @@ what it perceives; `think` only reads and proposes, and the actions write.
 
 ## API
 
+- `behavior.inspect {"entity":"Guard","explain":true}` watches one agent per world. Repeat it
+  after a live decision to read the proposals, factors, running score, keep margin, commit,
+  threshold and interruption. Switching targets clears the previous decision. `Mind_Explain`
+  lives on the host, outside rollback. Inspect and history show active sequence progress.
+  The inspector watches a single running or simulated agent. On any decision, including after
+  off-cadence completion, the watch captures zero-score vetoes and keeps the top eight proposals.
+  Non-thinking ticks preserve the decision. Removing the agent invalidates it.
 - Start with `behavior.inspect {"entity":"Guard","subject":"Visitor"}`. Compare what the guard
   remembers and why it sees the visitor with the action it chose and the alternatives it scored.
   Without a subject it still lists the memories. A mind can act without a perceiver.
@@ -272,16 +298,22 @@ what it perceives; `think` only reads and proposes, and the actions write.
   candidate with each test's input and response, its fate and the vetoing test, the first that
   scored 0 (`place_run` fills a `Place_Explain` only when given one). What was decided at an
   earlier tick is asked after `play.seek`.
-- The viewport mode `behavior.perception` draws, for the selected `Perceiver`s, the cone, the
-  reach within which it keeps what it saw, `aware` and a line to each subject it remembers, as
-  bright as its confidence; only while the mode is on.
+- The viewport overlays compose and turn off in Play. `behavior.perception` draws sight,
+  retention, awareness and memory for selected perceivers, or all active ones when none are
+  selected. `behavior.smart_objects` shows approach, stand and facing in green (free), amber
+  (claimed), blue (occupied) or red (spent or cooling). `behavior.targets` draws raised arrows
+  from selected minds to targets and reservations, or from all minds when none are selected.
+  The three overlays have separate line limits and share one debug submission.
 - There is no method that sends events: an event is a field of a game component, written like any
   other.
 - The entities that the game creates at runtime need a `core.Id` for the API to name them.
 
 ## Verification
 
-- `mirai test plugins/behavior/runtime`: registration by name and unknown names, twenty minds
+- `mirai test plugins/behavior/editor --no-gpu` checks watch results through the API and
+  simultaneous overlay geometry, selection and Play suppression.
+- `mirai test plugins/behavior/runtime`: saved reference remapping, clean scene capture,
+  replay of pending places and agent state, registration by name and unknown names, twenty minds
   (`twenty_minds_register_and_tick_their_own_agents`), agent tick without allocating, the wake of a
   far agent by perception, navigation and the game
   (`a_woken_mind_thinks_at_once_whatever_its_cadence`), the old mind's `Exit` on a change of mind

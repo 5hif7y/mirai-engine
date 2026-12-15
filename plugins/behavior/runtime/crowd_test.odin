@@ -29,6 +29,7 @@ Crowd_World :: struct {
     time:core.Time,
     frame:core.Frame_Time,
     agents:core.Table(Mind_Agent),
+    mind_states:core.Table(Mind_State),
     fars:core.Table(nav.Nav_Far),
     observers:core.Table(Perceiver),
     targets:core.Table(Perceivable),
@@ -97,13 +98,15 @@ crowd_tick :: proc(world,shared,_,app:rawptr) {
     core.settle((^host.App)(app).info,w,nil)
     view:=w.events
     core.events_read(&view.queue,&c.cursor)
-    minds_wake(&w.woken,&w.wakes,core.ref(&view),{},core.ref(&w.entities),&c.problems)
-    c.world={minds=&c.minds,agents=&w.agents,rows=&c.rows,worlds=core.read(&w.worlds),
+    minds_wake(&w.woken,&w.wakes,core.ref(&view),{},core.ref(&w.entities),&c.problems,
+        core.read(&w.agents),&w.mind_states)
+    core.settle((^host.App)(app).info,w,nil)
+    c.world={minds=&c.minds,agents=&w.agents,mind_states=&w.mind_states,rows=&c.rows,worlds=core.read(&w.worlds),
         fars=core.read(&w.fars),woken=core.ref(&w.woken),sources=core.ref(&w.sources),
         settings=core.ref(&c.settings),problems=&c.problems,time=w.time}
     run :: proc(a:^ai.Act(Crowd_Action)) -> ai.Status {return .Running}
     acts:=[Crowd_Action]proc(a:^ai.Act(Crowd_Action))->ai.Status{.First=run,.Second=run}
-    minds_tick(&c.world,"crowd",&acts,crowd_think)
+    minds_run(c,"crowd",&acts,crowd_think)
     core.settle((^host.App)(app).info,w,nil)
     if (tick-1)%120>=8 {c.stable+=c.tracker.total_allocation_count-before}
     h:=u64(w.turns.next)
@@ -111,7 +114,7 @@ crowd_tick :: proc(world,shared,_,app:rawptr) {
     target:=(tick-1)/120
     for e,row in w.agents.entities {
         i:=int(core.id_of(&w.ids,e))-1
-        m:=&w.agents.values[row].state
+        m:=&w.mind_states.values[core.raw_row(core.raw(&w.mind_states),e)].state
         if int(m.main.action)==target+1 && !c.served[target][i] {
             c.wait=max(c.wait,tick-1-120*target)
             c.served[target][i]=true
@@ -220,7 +223,7 @@ crowd_run :: proc(t:^testing.T,p:^platform.Platform,hz:int,far,reload:bool,trace
     testing.expect_value(t,c.problems.count,0)
     testing.expect_value(t,c.stable,i64(0))
     testing.expect(t,c.gap<=30 && c.sight_gap<=30 && c.wait<30)
-    for agent in w.agents.values {testing.expect_value(t,int(agent.state.main.action),2)}
+    for agent in w.mind_states.values {testing.expect_value(t,int(agent.state.main.action),2)}
     if hz==60 && !reload {trace^=c.trace} else if !reload {testing.expect(t,trace^==c.trace,"decision or sight changed with frame cadence")}
     if far {
         if !reload {continuous^=c.actions}

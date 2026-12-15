@@ -158,7 +158,7 @@ SIGHT_KEEP :: f32(1.1) // times its sight and angle within which a perceiver kee
 
 // The Perceivables of a tick by the point a ray aims at, for each
 // perceiver to find those around it. Not the state of the world.
-@(storage,host,by_world)
+@(storage,host,by_world,replay_driver)
 Sight :: struct {
     grid:spatial.Grid,
     rows:[]u32,

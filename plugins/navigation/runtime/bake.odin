@@ -1,5 +1,6 @@
 package navigation
 
+import "core:fmt"
 import "core:time"
 import "mirai:asset"
 import "mirai:core"
@@ -20,12 +21,9 @@ import phys "plugins:physics/runtime"
 // meshes of the edited scene change (nav.bake makes it the first time), and
 // saving the scene saves it.
 
-// The navigation meshes the scene saves, on an entity of the scene; none:
-// built when it loads. Each one in the world, of the scene or of a section,
-// puts in the meshes what they do not have when it comes.
-@(component,description="Names the .navmesh the scene saves its navigation meshes in: a world that loads the scene starts with them and builds only the tiles whose collision changed. nav.bake writes it.")
-Navigation_Bake :: struct {
-    asset:base.Asset_Id `mirai:"owned,readonly,kind=.navmesh"`,
+navmesh_id :: proc "contextless" (scene:base.Asset_Id) -> base.Asset_Id {
+    SALT :: 0x6e61766d65736800 // "navmesh"
+    return {base.hash_combine(scene[0],SALT),base.hash_combine(scene[1],SALT)}
 }
 
 Bake_Class :: struct {
@@ -92,8 +90,10 @@ Bake_Link :: struct {
     owner:u64,
 }
 
+Bake_Counts :: struct {tiles,zones:int}
+
 // The meshes as a .navmesh with that id, what the filter takes of them.
-bake_bytes :: proc(n:^Navigation,id:base.Asset_Id,types:^asset.Types,filter:=BAKE_ALL,allocator:=context.allocator) -> (data:[]u8,error:asset.Error) {
+bake_bytes :: proc(n:^Navigation,id:base.Asset_Id,types:^asset.Types,filter:=BAKE_ALL,allocator:=context.allocator,counts:^Bake_Counts=nil) -> (data:[]u8,error:asset.Error) {
     classes:=make([dynamic]Bake_Class,context.temp_allocator)
     tiles:=make([dynamic]Bake_Tile,context.temp_allocator)
     links:=make([dynamic]Bake_Link,context.temp_allocator)
@@ -179,17 +179,20 @@ bake_bytes :: proc(n:^Navigation,id:base.Asset_Id,types:^asset.Types,filter:=BAK
     asset.document_put(&document,types,"portals",portals[:]) or_return
     asset.document_put(&document,types,"ways",ways[:]) or_return
     asset.document_put(&document,types,"corners",corners[:],{.Bulk}) or_return
+    if counts!=nil {counts^={len(tiles),len(zones)}}
     return asset.document_bytes(&document,allocator)
 }
 
 // Tile or zone keys by class of the meshes, with any value.
 Bake_Keys :: ^[NAV_CLASS_CAPACITY]base.Hash_Map(u64)
 
+Bake_Read_Status :: enum u8 {Ok,Mismatch,Invalid}
+
 @(private)
-bake_rows :: proc(file:^asset.Asset,types:^asset.Types,name:string,$T:typeid) -> (rows:[]T,ok:bool) {
+bake_rows :: proc(file:^asset.Asset,types:^asset.Types,name:string,$T:typeid) -> (rows:[]T,status:Bake_Read_Status) {
     found,error:=asset.asset_rows(file,types,name,"",T)
-    if error==.Not_Found {return nil,true}
-    return found,error==.None
+    if error==.Not_Found {return nil,.Ok}
+    return found,.Ok if error==.None else .Invalid
 }
 
 // Puts in the meshes of n, for the classes whose name and build are the same,
@@ -197,9 +200,11 @@ bake_rows :: proc(file:^asset.Asset,types:^asset.Types,name:string,$T:typeid) ->
 // hash each was built from, the links generated from those tiles, and the
 // regions of the coarse graph. With only, just the tiles and zones whose key
 // it holds for their class of n, and no coarse graph. How many tiles and
-// zones; false when the file is not one this version reads, leaving the
+// zones. A mismatch skips only the affected classes. Invalid files leave the
 // meshes as they were.
-bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_Keys=nil) -> (count:int,ok:bool) {
+bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_Keys=nil,
+                 problems:^core.Problems=nil) -> (count:int,status:Bake_Read_Status) {
+    status=.Invalid
     if asset.kind_check(file,NAVMESH_KIND,NAVMESH_VERSION)!=.None {return}
     classes:=bake_rows(file,types,"classes",Bake_Class) or_return
     tiles:=bake_rows(file,types,"tiles",Bake_Tile) or_return
@@ -229,14 +234,35 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
         if !within(tile.vertex_first,tile.vertex_count,len(vertices)) || !within(tile.poly_first,tile.poly_count,len(polys)) || !within(tile.poly_first,tile.poly_count,len(details)) ||
             !within(tile.detail_vertex_first,tile.detail_vertex_count,len(detail_vertices)) || !within(tile.detail_triangle_first,tile.detail_triangle_count,len(triangles)) || !within(tile.bv_first,tile.bv_count,len(bv)) {return}
     }
+    status=.Ok
+    merged:=false
+    names,mismatches:="",""
     for &class in classes {
-        at:=class_find(n,base.text_get(class.name[:]))
-        if at<0 || n.classes[at].class.space!=class.space {continue}
-        c:=&n.classes[at]
-        if !bake_filter_same(class,c.filter) {continue}
+        if class.tile_count==0 && class.zone_count==0 && class.region_count==0 {continue}
+        name:=base.text_get(class.name[:])
+        at:=class_find(n,name)
+        reason:=""
+        switch {
+        case at<0: reason="class is missing"
+        case n.classes[at].class.space!=class.space: reason="navigation space changed"
+        case !bake_filter_same(class,n.classes[at].filter): reason="collision filter changed"
+        case class.space==.Surface && n.classes[at].config!=class.config:
+            reason="surface build settings changed"
+        case class.space!=.Surface && n.classes[at].volume_config!=class.volume_config:
+            reason="volume settings changed"
+        }
+        if reason!="" {
+            status=.Mismatch
+            if only==nil && problems!=nil && len(names)<core.PROBLEM_TEXT {
+                sep:=", " if names!="" else ""
+                names=fmt.tprintf("%s%s%q",names,sep,name)
+                mismatches=fmt.tprintf("%s%s%q (%s)",mismatches,sep,name,reason)
+            }
+            continue
+        }
         if only!=nil && only[at].count==0 {continue}
+        c:=&n.classes[at]
         if class.space!=.Surface {
-            if c.volume_config!=class.volume_config {continue}
             for zone in zones[class.zone_first:][:class.zone_count] {
                 if ai.nav_volume_zone_at(&c.volume,zone.coord)!=nil || only!=nil && !base.hash_map_contains(&only[at],zone_key(zone.coord)) {continue}
                 data,made:=ai.nav_volume_data_alloc(int(zone.node_count),int(zone.voxel_count))
@@ -250,7 +276,6 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
             }
             continue
         }
-        if c.config!=class.config {continue}
         added:=make(map[u64]bool,context.temp_allocator)
         for tile in tiles[class.tile_first:][:class.tile_count] {
             if ai.nav_mesh_tile_at(&c.mesh,tile.coord)!=nil || only!=nil && !base.hash_map_contains(&only[at],coord_key(tile.coord)) {continue}
@@ -263,7 +288,7 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
             for v,k in detail_vertices[tile.detail_vertex_first:][:tile.detail_vertex_count] {data.detail_vertices[k]=v}
             copy(data.detail_triangles,triangles[tile.detail_triangle_first:][:tile.detail_triangle_count])
             copy(data.bv,bv[tile.bv_first:][:tile.bv_count])
-            if !ai.nav_mesh_add_tile(&c.mesh,data) {ai.nav_tile_data_free(&data);continue}
+            if !tile_publish(&c.mesh,data) {ai.nav_tile_data_free(&data);continue}
             if mark,_:=base.hash_map_insert(&c.marks,coord_key(tile.coord));mark!=nil {mark.hash=tile.hash}
             added[generated_owner(tile.coord)]=true
             count+=1
@@ -283,30 +308,39 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
             append(&graph.portals,..portals[class.portal_first:][:class.portal_count])
             append(&graph.edges,..ways[class.way_first:][:class.way_count])
             for corner in corners[class.corner_first:][:class.corner_count] {append(&graph.corners,corner)}
-            ai.nav_coarse_merge(&c.coarse,&graph)
+            previous:=len(c.coarse.regions)
+            if !ai.nav_coarse_merge(&c.coarse,&graph) {coarse_no_memory(c,problems)}
+            merged|=len(c.coarse.regions)!=previous
         }
     }
-    n.revision+=1
-    return count,true
+    if mismatches!="" {
+        PREFIX :: "Run nav.bake to rebuild skipped classes "
+        if len(PREFIX)+len(mismatches)+1>=core.PROBLEM_TEXT {mismatches=names}
+        core.report(problems,core.NONE,"nav.bake_mismatch",PREFIX+"%s.",mismatches)
+    }
+    if count>0 || merged {n.revision+=1}
+    return count,status
 }
 
-// Puts in the meshes what the .navmesh of a Navigation_Bake has and they do
-// not; with only, just the tiles and zones of those keys.
+// With only, restore just the paged tiles and zones of those keys.
 @(private)
-bake_load :: proc(n:^Navigation,bake:Navigation_Bake,app:^host.App,problems:^core.Problems,only:Bake_Keys=nil) {
-    if bake.asset=={} || app.assets==nil {return}
+bake_load :: proc(n:^Navigation,id:base.Asset_Id,app:^host.App,problems:^core.Problems,
+                  replaying:bool,only:Bake_Keys=nil) {
+    if id=={} || app.assets==nil {return}
     started:=time.tick_now()
     file:asset.Asset
-    if host.assets_file(app.assets,bake.asset,NAVMESH_KIND,&file)!=.None {
-        core.report(problems,core.NONE,"navigation.bake","The .navmesh of the scene (Navigation_Bake) cannot be read: the meshes are built from the collision; bake it again with nav.bake")
+    if host.assets_file(app.assets,id,NAVMESH_KIND,&file)!=.None {
+        core.report(problems,core.NONE,"navigation.bake","The .navmesh of the scene cannot be read: the meshes are built from the collision; bake it again with nav.bake")
         return
     }
     defer asset.asset_close(&file)
-    count,ok:=bake_read(n,&file,&app.assets.types,only)
+    count,status:=bake_read(n,&file,&app.assets.types,only,problems)
     // Read once a section or the scene that has it comes: a load counts it.
-    host.load_asset_done(&app.load_profile,bake.asset,.Plugin,host.assets_file_bytes(app.assets,bake.asset),time.duration_nanoseconds(time.tick_since(started)),0,!ok,phase=.Nav_Bake)
-    host.load_phase_add(app,.Nav_Bake,0,count)
-    if !ok {
+    if !replaying {
+        host.load_asset_done(&app.load_profile,id,.Plugin,host.assets_file_bytes(app.assets,id),time.duration_nanoseconds(time.tick_since(started)),0,status!=.Ok,phase=.Nav_Bake)
+        host.load_phase_add(app,.Nav_Bake,0,count)
+    }
+    if status==.Invalid {
         core.report(problems,core.NONE,"navigation.bake","The .navmesh of the scene is of another version or damaged: the meshes are built from the collision; bake it again with nav.bake")
     }
 }

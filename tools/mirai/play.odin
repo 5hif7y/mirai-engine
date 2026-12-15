@@ -161,7 +161,7 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
     Summary :: struct {
         entities,mesh_entities,blend_entities,textures_pending,problems,ui_buttons_visible,rigs,host_memory:int,
         mouse_captured,keyboard_consumed:bool,
-        frame_luma,gpu_ms,gpu_used_mb,gpu_budget_mb:f32,
+        frame_luma,gpu_ms,gpu_used_mb,gpu_budget_mb,camera_player_distance:f32,
     }
     audit:struct {passed:bool,flags:[]Flag,flags_more:int,summary:Summary}
     if json.unmarshal_string(text,&audit,allocator=context.temp_allocator)!=nil {fmt.eprintfln("mirai play audit: play.audit answered %s",text);return 2}
@@ -186,7 +186,8 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
         spill:=fmt.tprintf(" (%d spilled)",s.host_memory) if s.host_memory>0 else ""
         vram_text=fmt.tprintf(", vram %.0f/%.0f MB%s",s.gpu_used_mb,s.gpu_budget_mb,spill)
     }
-    fmt.printfln("%s %s: %d errors, %d warnings; %d entities, %d meshes (%d blended), %d rigs watched, %d problems, %d textures pending, %d buttons on screen, mouse %s, frame luminance %.3f%s%s",
-        errors>0?"FAIL":"PASS",folder,errors,warnings,s.entities,s.mesh_entities,s.blend_entities,s.rigs,s.problems,s.textures_pending,s.ui_buttons_visible,s.mouse_captured?"held":"free",s.frame_luma,gpu_text,vram_text)
+    cam_text:=fmt.tprintf(", cam %.2f m",s.camera_player_distance) if s.camera_player_distance>0 else ""
+    fmt.printfln("%s %s: %d errors, %d warnings; %d entities, %d meshes (%d blended), %d rigs watched, %d problems, %d textures pending, %d buttons on screen, mouse %s, frame luminance %.3f%s%s%s",
+        errors>0?"FAIL":"PASS",folder,errors,warnings,s.entities,s.mesh_entities,s.blend_entities,s.rigs,s.problems,s.textures_pending,s.ui_buttons_visible,s.mouse_captured?"held":"free",s.frame_luma,gpu_text,vram_text,cam_text)
     return errors>0?1:0
 }

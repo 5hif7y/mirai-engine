@@ -1,10 +1,20 @@
 package playtest_editor
 
+import "core:fmt"
+import "core:math"
+import "core:os"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import img "mirai:cook/image"
+import "mirai:core"
 import "mirai:editor"
+import input "mirai:engine/input"
+import "mirai:host"
+import anim "mirai:std/anim"
+import "mirai:std/base"
 import mm "mirai:std/math"
+import "mirai:std/serial"
 
 // What the audit flags is a trap and not what a game means: a black that no
 // texture, light or metal changes, a scene nearly all blended, a cursor hidden
@@ -193,4 +203,193 @@ audit_vram_frame_and_placeholder_name_rules :: proc(t:^testing.T) {
     }) {
         testing.expectf(t,audit_placeholder_name(c.name)==c.placeholder,"%q: got %v want %v",c.name,!c.placeholder,c.placeholder)
     }
+}
+
+@(test)
+static_clip_playing_is_distinct_from_rig_frozen :: proc(t:^testing.T) {
+    q_id:=mm.Vec4{0,0,0,1}
+    q_neg:=mm.Vec4{0,0,0,-1}
+    q_turn:=mm.Vec4{0,0.70710677,0,0.70710677}
+    Clip_Case :: struct {
+        what:string,
+        property:anim.Property,
+        encoding:anim.Key_Encoding,
+        keys:[]anim.Keyframe,
+        static:bool,
+    }
+    for c in ([]Clip_Case{
+        {"zero keys",.Position,.Raw,nil,true},
+        {"single keyframe",.Position,.Raw,{{time=0,value={1,2,3,0}}},true},
+        {"two identical position keys",.Position,.Raw,{{time=0,value={1,2,3,0}},{time=1,value={1,2,3,0}}},true},
+        {"two identical rotation keys",.Rotation,.Raw,{{time=0,value=q_id},{time=1,value=q_id}},true},
+        {"two double-cover identical rotation keys",.Rotation,.Raw,{{time=0,value=q_id},{time=1,value=q_neg}},true},
+        {"two moving position keys",.Position,.Raw,{{time=0,value={0,0,0,0}},{time=1,value={0,0.5,0,0}}},false},
+        {"two moving rotation keys",.Rotation,.Raw,{{time=0,value=q_id},{time=1,value=q_turn}},false},
+        {"constant keys with non-zero cubic slope",.Position,.Raw,{{time=0,value={0,0,0,0},interpolation=.Cubic,tangents=true,out_slope={1,0,0,0}},{time=1,value={0,0,0,0},interpolation=.Cubic,tangents=true}},false},
+        {"sampled stream track",.Position,.Sampled,nil,false},
+    }) {
+        tracks:=[1]asset.Animation_Track{{property=c.property,encoding=c.encoding,first_key=0,key_count=u32(len(c.keys))}}
+        clips:=[1]asset.Animation_Clip{{first_track=0,track_count=1}}
+        view:=asset.Animation_View{clips=clips[:],tracks=tracks[:],keys=c.keys}
+        testing.expectf(t,audit_clip_static(view,0)==c.static,"%s: got %v want %v",c.what,!c.static,c.static)
+    }
+
+    Status_Case :: struct {played:int,moved:f32,static_clip:bool,want:Audit_Rig_Status,what:string}
+    for c in ([]Status_Case{
+        {10,0.05,false,.Moving,"moving animated rig"},
+        {10,0.05,true,.Moving,"moving rig even if clip flagged static"},
+        {2,0,false,.Moving,"under frozen tick threshold"},
+        {5,0,true,.Static_Clip,"static 1-key clip playing=true"},
+        {5,0,false,.Frozen,"animated clip with stuck rig"},
+    }) {
+        testing.expectf(t,audit_rig_status(c.played,c.moved,c.static_clip)==c.want,"%s: got %v want %v",c.what,audit_rig_status(c.played,c.moved,c.static_clip),c.want)
+    }
+
+    // End-to-end audit_rigs check against real .anim files in a registry.
+    folder:=base.test_folder(t,"audit-static-clip")
+    if folder=="" {return}
+    assets_dir:=fmt.tprintf("%s/assets",folder)
+    testing.expect(t,os.make_directory_all(assets_dir)==nil || os.is_dir(assets_dir))
+
+    assets:host.Assets
+    asset.types_init(&assets.types)
+    defer asset.types_destroy(&assets.types)
+    STATIC_ANIM_ID :: base.Asset_Id{0x601,1}
+    MOVING_ANIM_ID :: base.Asset_Id{0x602,1}
+    {
+        doc:asset.Document
+        err:=asset.animation_document(&doc,&assets.types,{
+            id=STATIC_ANIM_ID,
+            clips={{name="pose",tracks={{target="Root",property=.Position,keys={{time=0,value={0,1,0,0}}}}}}},
+        },context.temp_allocator)
+        testing.expect_value(t,err,asset.Error.None)
+        defer asset.document_destroy(&doc)
+        testing.expect_value(t,asset.document_save(&doc,fmt.tprintf("%s/static.anim",assets_dir)),asset.Error.None)
+    }
+    {
+        doc:asset.Document
+        err:=asset.animation_document(&doc,&assets.types,{
+            id=MOVING_ANIM_ID,
+            clips={{name="walk",tracks={{target="Root",property=.Position,keys={{time=0,value={0,0,0,0}},{time=1,value={0,1,0,0}}}}}}},
+        },context.temp_allocator)
+        testing.expect_value(t,err,asset.Error.None)
+        defer asset.document_destroy(&doc)
+        testing.expect_value(t,asset.document_save(&doc,fmt.tprintf("%s/moving.anim",assets_dir)),asset.Error.None)
+    }
+    testing.expect(t,asset.registry_init(&assets.registry,assets_dir,""))
+    defer asset.registry_destroy(&assets.registry)
+    testing.expect_value(t,asset.registry_scan(&assets.registry),asset.Error.None)
+
+    Test_Anim :: struct {asset:base.Asset_Id,library:base.Asset_Id,clip:[64]u8}
+    Test_Rig_World :: struct {
+        entities:core.Entities,
+        names:core.Table(core.Name),
+        animations:core.Table(Test_Anim),
+    }
+    w:Test_Rig_World
+    core.entities_init(&w.entities);defer core.entities_destroy(&w.entities)
+    core.table_init(&w.names,"Name");defer core.table_destroy(&w.names)
+    core.table_init(&w.animations,"Animation");defer core.table_destroy(&w.animations)
+    e_static:=core.create(&w.entities)
+    e_frozen:=core.create(&w.entities)
+    core.add(&w.names,e_static,core.name_make("LifepodProp"))
+    core.add(&w.names,e_frozen,core.name_make("StuckHero"))
+    core.add(&w.animations,e_static,Test_Anim{asset=STATIC_ANIM_ID})
+    core.add(&w.animations,e_frozen,Test_Anim{asset=MOVING_ANIM_ID})
+    core.table_settle(&w.names,&w.entities)
+    core.table_settle(&w.animations,&w.entities)
+
+    tables:=[2]core.Table_Info{
+        {name="Name",place=.World,type=core.Name,info=type_info_of(core.Name),offset=offset_of(Test_Rig_World,names)},
+        {name="Animation",place=.World,type=Test_Anim,info=type_info_of(Test_Anim),offset=offset_of(Test_Rig_World,animations)},
+    }
+    info:=core.World_Info{entities=offset_of(Test_Rig_World,entities),tables=tables[:]}
+    app:=host.App{assets=&assets}
+    session:=editor.Session{app=&app}
+    audit:=Audit{s=&session,w=core.world_ref(&w,&info),allocator=context.temp_allocator}
+    audit.flags=make([dynamic]Audit_Flag,context.temp_allocator)
+    bones:=[2][3]f32{{0,0,0},{0,1,0}}
+    rigs:=[2]Audit_Rig{
+        {entity=e_static,bones=bones[:],played=5,moved=0,jump_bone=-1},
+        {entity=e_frozen,bones=bones[:],played=5,moved=0,jump_bone=-1},
+    }
+    audit_rigs(&audit,rigs[:])
+    testing.expect_value(t,len(audit.flags),2)
+    if len(audit.flags)==2 {
+        testing.expect_value(t,audit.flags[0].code,"animation.static_clip_playing")
+        testing.expect_value(t,audit.flags[0].entity,"LifepodProp")
+        testing.expect_value(t,audit.flags[1].code,"animation.rig_frozen")
+        testing.expect_value(t,audit.flags[1].entity,"StuckHero")
+    }
+}
+
+@(test)
+camera_player_distance_reports_distance_when_present_and_omits_when_absent :: proc(t:^testing.T) {
+    Test_Cam_World :: struct {
+        entities:core.Entities,
+        revisions:[2]u64,
+        transforms:core.Table(core.Transform),
+        parents:core.Table(core.Parent),
+        seats:core.Table(input.Seat),
+        players:input.Seats,
+        view:core.View,
+    }
+    tables:=[3]core.Table_Info{
+        {name="Transform",place=.World,type=core.Transform,info=type_info_of(core.Transform),offset=offset_of(Test_Cam_World,transforms)},
+        {name="Parent",place=.World,type=core.Parent,info=type_info_of(core.Parent),offset=offset_of(Test_Cam_World,parents)},
+        {name="Seat",place=.World,type=input.Seat,info=type_info_of(input.Seat),offset=offset_of(Test_Cam_World,seats)},
+    }
+    storages:=[2]core.Storage_Info{
+        {name="Seats",place=.World,type=input.Seats,info=type_info_of(input.Seats),offset=offset_of(Test_Cam_World,players)},
+        {name="View",place=.World,type=core.View,info=type_info_of(core.View),offset=offset_of(Test_Cam_World,view)},
+    }
+    info:=core.World_Info{entities=offset_of(Test_Cam_World,entities),revisions=offset_of(Test_Cam_World,revisions),tables=tables[:],storages=storages[:]}
+
+    Case :: struct {
+        what:string,
+        has_camera,has_player:bool,
+        cam_pos,player_pos:[3]f32,
+        want_ok:bool,
+        want_dist:f32,
+    }
+    for c in ([]Case{
+        {"third-person camera behind player",true,true,{0,2,5},{0,2,0},true,5},
+        {"diagonal 3-4-0 offset",true,true,{4,3,0},{1,-1,0},true,5},
+        {"no active camera",false,true,{0,2,5},{0,2,0},false,0},
+        {"no focused player body",true,false,{0,2,5},{0,2,0},false,0},
+        {"neither camera nor player",false,false,{0,0,0},{0,0,0},false,0},
+        {"non-finite camera position",true,true,{math.nan_f32(),0,0},{0,0,0},false,0},
+    }) {
+        w:Test_Cam_World
+        core.entities_init(&w.entities);defer core.entities_destroy(&w.entities)
+        core.table_init(&w.transforms,"Transform");defer core.table_destroy(&w.transforms)
+        core.table_init(&w.parents,"Parent");defer core.table_destroy(&w.parents)
+        core.table_init(&w.seats,"Seat");defer core.table_destroy(&w.seats)
+        w.players.local_count=1
+        seat:=core.create(&w.entities)
+        player:=core.NONE
+        if c.has_player {
+            player=core.create(&w.entities)
+            core.add(&w.transforms,player,core.Transform{position=c.player_pos,rotation=1,scale={1,1,1}})
+        }
+        core.add(&w.seats,seat,input.Seat{body=player})
+        cam:=core.NONE
+        if c.has_camera {cam=core.create(&w.entities)}
+        w.view=core.View{camera=cam,position=c.cam_pos,rotation=1}
+        core.table_settle(&w.transforms,&w.entities)
+        core.table_settle(&w.parents,&w.entities)
+        core.table_settle(&w.seats,&w.entities)
+
+        dist,ok:=audit_camera_player_distance(core.world_ref(&w,&info))
+        testing.expectf(t,ok==c.want_ok,"%s: ok=%v want %v",c.what,ok,c.want_ok)
+        if c.want_ok {
+            testing.expectf(t,abs(dist-c.want_dist)<1e-4,"%s: dist=%v want %v",c.what,dist,c.want_dist)
+        }
+    }
+
+    // Sparse JSON serialization keeps camera_player_distance when set and omits it when absent (0).
+    present_bytes,present_ok:=serial.text_encode(Audit_Summary{camera_player_distance=4.5},.Line,context.temp_allocator,sparse=true)
+    testing.expect(t,present_ok && strings.contains(string(present_bytes),`"camera_player_distance":4.5`),string(present_bytes))
+    absent_bytes,absent_ok:=serial.text_encode(Audit_Summary{},.Line,context.temp_allocator,sparse=true)
+    testing.expect(t,absent_ok && !strings.contains(string(absent_bytes),"camera_player_distance"),string(absent_bytes))
 }

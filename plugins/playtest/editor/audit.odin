@@ -102,6 +102,7 @@ Audit_Summary :: struct {
     host_memory:int `mirai:"optional,label=GPU-local resources spilled to system RAM because VRAM was full"`,
     effects_measured:int `mirai:"optional,label=Effects in view whose pixels the audit counted, each by a frame without it"`,
     rigs:int `mirai:"optional,label=Rigs whose bones the ticks watched"`,
+    camera_player_distance:f32 `mirai:"optional,unit=m,label=Euclidean distance in meters from the active camera to the focused player body; absent when no player body or camera exists"`,
 }
 
 Api_Scene_Audit_Params :: struct {
@@ -190,6 +191,24 @@ audit_world :: proc(a:^Audit,blend_ratio:f32) {
     audit_scales(a)
     audit_animations(a)
     audit_provided(a)
+    if distance,ok:=audit_camera_player_distance(a.w);ok {a.summary.camera_player_distance=distance}
+}
+
+// Euclidean distance in meters from the active camera to the focused player
+// body; false when no camera or focused player body exists or either position
+// is non-finite.
+@(private)
+audit_camera_player_distance :: proc(w:core.World_Ref) -> (distance:f32,ok:bool) {
+    seen:=core.world_storage_of(w,core.View)
+    if seen==nil {return}
+    entities:=core.world_entities(w)
+    if !core.alive(entities,seen.camera) {return}
+    _,body:=editor.play_focused(w)
+    if !core.alive(entities,body) {return}
+    cam:=seen.position
+    player:=editor.entity_world(w,body).position
+    if !qa_finite(cam[:]) || !qa_finite(player[:]) {return}
+    return linalg.length(cam-player),true
 }
 
 // What the plugins check of what they simulate.
@@ -963,6 +982,118 @@ audit_bones_moved :: proc(before,after:[][3]f32,from,to:mm.Transform) -> (most:f
     return
 }
 
+// The offset and byte size of a fixed text array field in a struct, by name.
+@(private)
+audit_text_field :: proc(type:^runtime.Type_Info,name:string) -> (offset:uintptr,size:int,found:bool) {
+    if type==nil {return}
+    s,is_struct:=runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
+    if !is_struct {return}
+    for i in 0..<int(s.field_count) {
+        if s.names[i]!=name {continue}
+        arr,is_arr:=runtime.type_info_base(s.types[i]).variant.(^runtime.Type_Info_Array)
+        if is_arr && arr.elem.id==u8 && arr.count>0 {return s.offsets[i],arr.count,true}
+    }
+    return
+}
+
+// Whether every track of clip clip_index has at most one keyframe or stays
+// constant across all its keyframes (zero motion over its duration).
+@(private)
+audit_clip_static :: proc(view:asset.Animation_View,clip_index:int) -> bool {
+    if clip_index<0 || clip_index>=len(view.clips) {return false}
+    clip:=view.clips[clip_index]
+    if u64(clip.first_track)+u64(clip.track_count)>u64(len(view.tracks)) {return false}
+    tracks:=view.tracks[clip.first_track:][:clip.track_count]
+    for &track in tracks {
+        if track.encoding==.Sampled {return false}
+        if track.key_count<=1 {continue}
+        if u64(track.first_key)+u64(track.key_count)>u64(len(view.keys)) {return false}
+        keys:=view.keys[track.first_key:][:track.key_count]
+        first:=keys[0].value
+        for &k in keys[1:] {
+            if track.property==.Rotation {
+                dot:=first.x*k.value.x+first.y*k.value.y+first.z*k.value.z+first.w*k.value.w
+                if abs(dot)<1-1e-5 {return false}
+            } else {
+                d:=k.value-first
+                if max(abs(d.x),abs(d.y),abs(d.z),abs(d.w))>AUDIT_STILL {return false}
+            }
+        }
+        if track.property!=.Rotation {
+            for &k in keys {
+                if (k.interpolation==.Cubic || k.interpolation==.Cubic_Spline) && k.tangents {
+                    if max(abs(k.in_slope.x),abs(k.in_slope.y),abs(k.in_slope.z),abs(k.in_slope.w))>AUDIT_STILL ||
+                        max(abs(k.out_slope.x),abs(k.out_slope.y),abs(k.out_slope.z),abs(k.out_slope.w))>AUDIT_STILL {return false}
+                }
+            }
+        }
+    }
+    return true
+}
+
+@(private)
+Audit_Rig_Status :: enum u8 {Moving,Static_Clip,Frozen}
+
+// Classifies a rig watched across ticks: moving, playing a static/1-key clip,
+// or genuinely frozen on a clip that has keyframe motion.
+@(private)
+audit_rig_status :: proc "contextless" (played:int,moved:f32,static_clip:bool) -> Audit_Rig_Status {
+    if !audit_rig_frozen(played,moved) {return .Moving}
+    return .Static_Clip if static_clip else .Frozen
+}
+
+// Whether entity e's Animation component points to a static (<=1 key or
+// constant) clip in its .anim asset, returning the clip name when known.
+@(private)
+audit_rig_clip_static :: proc(a:^Audit,e:core.Entity) -> (static:bool,clip_name:string) {
+    if a==nil || a.s==nil || a.s.app==nil || a.s.app.assets==nil {return}
+    table,info:=core.world_table_named(a.w,"Animation")
+    if table==nil || info==nil {return}
+    row:=core.raw_row(table,e)
+    if row<0 || core.raw_off(table,row) {return}
+    source,has_source:=audit_asset_field(info.info,"asset")
+    if !has_source {return}
+    value:=uintptr(core.raw_value(table,info.info,row))
+    id:=(cast(^base.Asset_Id)(value+source))^
+    if id=={} {return}
+    clip_filter:string
+    if clip_off,clip_size,has_clip:=audit_text_field(info.info,"clip");has_clip {
+        clip_filter=base.text_get((cast([^]u8)(value+clip_off))[:clip_size])
+    }
+    registry:=&a.s.app.assets.registry
+    record,found:=asset.registry_find(registry,id)
+    if !found || record.state!=.Asset {return}
+    if record.kind!=asset.KIND_ANIMATION {
+        // For a .character with an explicit library override and clip name, inspect that clip.
+        if lib_off,has_lib:=audit_asset_field(info.info,"library");has_lib && clip_filter!="" {
+            lib_id:=(cast(^base.Asset_Id)(value+lib_off))^
+            if lib_id!={} {
+                if lib_rec,lib_found:=asset.registry_find(registry,lib_id);lib_found && lib_rec.state==.Asset && lib_rec.kind==asset.KIND_ANIMATION {
+                    record=lib_rec
+                } else {return}
+            } else {return}
+        } else {return}
+    }
+    bytes,read_err:=asset.registry_read(registry,record.path,context.temp_allocator)
+    if read_err!=.None {return}
+    file:asset.Asset
+    if asset.asset_open(&file,bytes,context.temp_allocator)!=.None {return}
+    defer asset.asset_close(&file)
+    view,view_err:=asset.animation_view(&file,&a.s.app.assets.types)
+    if view_err!=.None || len(view.clips)==0 {return}
+    idx:=-1
+    if clip_filter!="" {
+        for &c,i in view.clips {
+            if base.text_get(c.name[:])==clip_filter {idx=i;break}
+        }
+    } else {
+        idx=0
+    }
+    if idx<0 {return}
+    name:=strings.clone(base.text_get(view.clips[idx].name[:]),context.temp_allocator)
+    return audit_clip_static(view,idx),name
+}
+
 // Whether a rig that played that many ticks with none of its bones moving
 // more than moved shows one pose while it should move.
 @(private)
@@ -1052,9 +1183,19 @@ audit_rigs :: proc(a:^Audit,rigs:[]Audit_Rig) {
                 fix="Compare animation.history and animation.inspect with the source motion. Check for a loop with root motion, an unblended cut or a sudden change of socket."})
         }
         if audit_rig_frozen(rig.played,rig.moved) {
-            audit_add(a,{severity=.Warn,area=.Animation,code="animation.rig_frozen",entity=audit_entity(a,rig.entity),
-                message=fmt.aprintf("It played an animation for %d ticks and none of its %d bones moved: it shows one pose",rig.played,max(len(rig.bones)-1,0),allocator=a.allocator),
-                fix="animation.inspect says what it plays and animation.analyze whether its tracks reach the bones of its skeleton: a clip of one key, a time that does not advance, or tracks bound to no bone"})
+            static_clip,clip_name:=audit_rig_clip_static(a,rig.entity)
+            switch audit_rig_status(rig.played,rig.moved,static_clip) {
+            case .Moving:
+            case .Static_Clip:
+                named:=fmt.tprintf(" '%s'",clip_name) if clip_name!="" else ""
+                audit_add(a,{severity=.Warn,area=.Animation,code="animation.static_clip_playing",entity=audit_entity(a,rig.entity),
+                    message=fmt.aprintf("It has playing=true on clip%s, which is a static/1-key pose with zero motion across its duration (%d ticks watched)",named,rig.played,allocator=a.allocator),
+                    fix="Set Animation.playing to false if a static pose is intended, or assign a clip with keyframe motion if it should animate"})
+            case .Frozen:
+                audit_add(a,{severity=.Warn,area=.Animation,code="animation.rig_frozen",entity=audit_entity(a,rig.entity),
+                    message=fmt.aprintf("It played an animation for %d ticks and none of its %d bones moved: it shows one pose",rig.played,max(len(rig.bones)-1,0),allocator=a.allocator),
+                    fix="animation.inspect says what it plays and animation.analyze whether its tracks reach the bones of its skeleton: a time that does not advance, or tracks bound to no bone"})
+            }
         }
     }
 }

@@ -87,11 +87,9 @@ duplicate_binding_problem :: proc(info:^core.World_Info,m:^Input_Map) -> string 
             if a.input_context!=b.input_context {continue}
             for &x in action_bindings(&a) {
                 for &y in action_bindings(&b) {
-                    if x.inputs!=y.inputs {continue}
-                    if x.chord!=y.chord && x.chord!=([CHORD_CAPACITY]Input_Code{y.chord[1],y.chord[0]}) {continue}
+                    if x.inputs!=y.inputs || !same_chord(&x,&y) {continue}
                     if x.gamepad!=0 && y.gamepad!=0 && x.gamepad!=y.gamepad {
                         _,_,pad,_:=binding_uses(a.kind,x)
-                        for code in chord_inputs(&x) {pad||=code>=.South}
                         if pad {continue}
                     }
                     first,_:=core.name_of(info,Action,i64(j))

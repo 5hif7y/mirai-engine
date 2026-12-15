@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:log"
+import "core:slice"
 import "core:strings"
 import "mirai:core"
 import "mirai:host"
@@ -181,6 +182,7 @@ Input_Binding :: struct {
 Action_Bindings :: struct {
     kind:Action_Kind,
     input_context:Input_Context `mirai:"name=context"`,
+    pass_through:bool, // leave shared controls available to lower contexts
     bindings:[ACTION_BINDINGS]Input_Binding `mirai:"trim"`,
 }
 
@@ -482,6 +484,7 @@ input_map_make :: proc(m:^Input_Map,info:^core.World_Info,settings:^Input_Settin
                 }
                 input_map_action(&result,action,d.kind)
                 result.actions[action].input_context=d.input_context
+                result.actions[action].pass_through=d.pass_through
                 for binding,i in action_bindings(&d) {
                     if !input_map_bind(&result,action,binding) {
                         input_report(problems,"input.default_binding","the default binding %d of the action %q is not one its kind %v takes: %s",i,name,d.kind,kind_takes(d.kind))
@@ -615,7 +618,7 @@ action_code :: proc "contextless" (code:Input_Code,pad:u8) -> u16 {
     return 0
 }
 
-// The highest layer whose bindings read each code and axis, as si.Input numbers them.
+// Contexts that consume each code and axis without a chord, as si.Input numbers them.
 @(private)
 Taken :: struct {
     codes:[ACTION_CODES]u16,
@@ -647,7 +650,39 @@ inputs_take :: proc "contextless" (taken:^Taken,binding:^Input_Binding,mask:u16)
     }
     pad:=binding_pad(binding)
     for code in binding_inputs(binding) {take(taken,code,pad,mask)}
-    for code in chord_inputs(binding) {take(taken,code,pad,mask)}
+}
+
+@(private)
+same_chord :: proc "contextless" (a,b:^Input_Binding) -> bool {
+    if a.chord!=b.chord && a.chord!=([CHORD_CAPACITY]Input_Code{b.chord[1],b.chord[0]}) {
+        return false
+    }
+    if a.gamepad!=0 && b.gamepad!=0 && a.gamepad!=b.gamepad {
+        for code in chord_inputs(a) {if code>=.South {return false}}
+    }
+    return true
+}
+
+// std/input resolves shorter chords when a longer one is held. Only equal
+// chords on overlapping controls need a tie broken by context.
+@(private)
+chord_clashes :: proc "contextless" (m:^Input_Map,b:^Input_Binding) -> (mask:u16) {
+    for &a in m.actions[:action_end(m)] {
+        if a.pass_through || int(a.input_context)>=CONTEXT_CAPACITY {continue}
+        for &other in action_bindings(&a) {
+            if !same_chord(b,&other) || !binding_suits(a.kind,other) {continue}
+            for code in binding_inputs(b) {
+                if code>=.South && b.gamepad!=0 && other.gamepad!=0 && b.gamepad!=other.gamepad {
+                    continue
+                }
+                if slice.contains(other.inputs[:],code) {
+                    mask|=u16(1)<<u8(a.input_context)
+                    break
+                }
+            }
+        }
+    }
+    return
 }
 
 @(private)
@@ -660,7 +695,8 @@ Compiled_Map :: struct {
     base_enabled:[COMPILED_CAPACITY/64]u64,
     kinds:[ACTION_CAPACITY]Action_Kind,
     count:int,
-    chorded:bool,
+    chorded:bool, // at least one consuming chord
+    observers:Action_Mask, // actions with pass-through chords
     motion:Action_Mask,
 }
 
@@ -670,9 +706,11 @@ input_map_compile :: proc "contextless" (m:^Input_Map) {
     compiled^={}
     taken:Taken
     for &a in m.actions[:action_end(m)] {
-        if int(a.input_context)>=CONTEXT_CAPACITY {continue}
+        if a.pass_through || int(a.input_context)>=CONTEXT_CAPACITY {continue}
         for &b in action_bindings(&a) {
-            if binding_suits(a.kind,b) {inputs_take(&taken,&b,u16(1)<<u8(a.input_context))}
+            if len(chord_inputs(&b))==0 && binding_suits(a.kind,b) {
+                inputs_take(&taken,&b,u16(1)<<u8(a.input_context))
+            }
         }
     }
     for &a,i in m.actions[:action_end(m)] {
@@ -701,7 +739,11 @@ input_map_compile :: proc "contextless" (m:^Input_Map) {
             if a.input_context==CONTEXT_BASE || a.input_context==CONTEXT_ALWAYS {
                 base.bits_set(compiled.base_enabled[:],n)
             }
-            compiled.chorded||=dst.chord_count>0
+            if dst.chord_count>0 {
+                compiled.clashes[n]|=chord_clashes(m,&b)
+                if a.pass_through {compiled.observers|=action_bit(Action(i))}
+                else {compiled.chorded=true}
+            }
             compiled.count+=1
         }
     }
@@ -784,9 +826,38 @@ actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,co
 
     if ignored!=nil && (previous!=nil || ignored.codes!={}) {
         context_buttons_update(&state,m,input,dt,enabled,ignored,previous)
-    } else {si.input_update(&state,dt,enabled)}
+    } else {bindings_update(&state,dt,enabled,compiled.observers)}
     for i in count..<int(actions.count) {actions.states[i]={}}
     actions.count=u32(count)
+}
+
+// std/input checks modifiers on every binding, but takes controls for all
+// chords together. Only a mixed map needs a separate sample for observers.
+@(private)
+bindings_update :: proc(state:^si.Input,dt:f32,enabled:[]u64,observers:Action_Mask) {
+    if !state.chorded || observers==0 {si.input_update(state,dt,enabled);return}
+    consume,observe:[COMPILED_CAPACITY/64]u64
+    for b,i in state.bindings {
+        if !base.bits_test(enabled,i) {continue}
+        if observers&action_bit(Action(b.action))!=0 {base.bits_set(observe[:],i)}
+        else {base.bits_set(consume[:],i)}
+    }
+    if observe=={} {si.input_update(state,dt,enabled);return}
+    // Each sample starts with the same edges, synthetic holds and action history.
+    latched:[ACTION_CODES/64]u64
+    accum:[ACTION_CAPACITY]si.Accum
+    states:[ACTION_CAPACITY]Action_State
+    copy(latched[:],state.latched_down)
+    copy(accum[:],state.accum)
+    copy(states[:],state.states)
+    sample:=state^
+    sample.latched_down,sample.accum,sample.states=latched[:],accum[:],states[:]
+    sample.chorded=false
+    si.input_update(&sample,dt,observe[:])
+    si.input_update(state,dt,consume[:])
+    for &result,i in state.states {
+        if observers&action_bit(Action(i))!=0 {result=states[i]}
+    }
 }
 
 // The state of an action of the world this tick, as data names it; released

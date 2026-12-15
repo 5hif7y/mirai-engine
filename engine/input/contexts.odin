@@ -8,10 +8,10 @@ import si "mirai:std/input"
 // default or Input_Settings name another), and a seat takes the actions of a
 // context only while it is in it. Every seat is always in the base context;
 // something (a menu, a vehicle) puts seats in others until its owner takes
-// them out, and the one entered last is on top. A context on top takes from
-// those under it the keys, buttons and axes its actions read; a modal one
-// leaves them nothing. So a menu binds South to its own confirm while jump,
-// bound to South too, waits under it. Requests apply before device sampling
+// them out. Higher priority wins, then the most recent entry. A context
+// takes shared controls from those below unless the action passes them
+// through. A modal one hides the layers below. A menu can confirm on South
+// while jump waits under it. Requests apply before device sampling
 // and again after game intent, before the consumers in apply.
 
 CONTEXT_LAYERS :: 8          // contexts a seat is in at once, over the base one
@@ -29,8 +29,9 @@ Context_Entry :: struct {
     owner,seat:core.Entity, // seat none: every local seat
     input_context:Input_Context,
     modal,ignore_held_until_release:bool,
-    order:u32,              // when it was entered: a later one is higher
     active:bool,
+    priority:i16,
+    order:u32,
 }
 
 // The contexts something put seats in, until its owner takes them out.
@@ -48,6 +49,7 @@ Saved_Input_Context :: struct {
     seat:core.Entity,
     input_context:Input_Context,
     modal,all_local,anonymous,ignore_held_until_release:bool,
+    priority:i16,
     order:u32,
 }
 
@@ -64,7 +66,7 @@ input_contexts_save_prepare :: proc(state:^Input_Contexts,world:core.World_Ref) 
         } else if !core.alive(es,owner) {continue}
         if !core.add(saved,owner,Saved_Input_Context{
             seat=entry.seat,input_context=entry.input_context,modal=entry.modal,
-            ignore_held_until_release=entry.ignore_held_until_release,
+            priority=entry.priority,ignore_held_until_release=entry.ignore_held_until_release,
             all_local=entry.seat==core.NONE,anonymous=entry.owner==core.NONE,order=entry.order,
         }) {return false}
     }
@@ -88,7 +90,7 @@ input_contexts_restore :: proc(
         if !value.all_local && value.seat==core.NONE {continue}
         context_request_apply(es.entities,seats,state,{
             owner=owner,seat=value.seat,input_context=value.input_context,modal=value.modal,
-            ignore_held_until_release=value.ignore_held_until_release,
+            priority=value.priority,ignore_held_until_release=value.ignore_held_until_release,
         },problems,value.order)
     }
 }
@@ -98,6 +100,7 @@ Context_Request :: struct {
     input_context:Input_Context,
     modal,ignore_held_until_release:bool,
     leave:bool,
+    priority:i16,
 }
 
 @(storage,queue)
@@ -108,9 +111,9 @@ Context_Requests :: struct {
 // Puts a seat (none: every local seat) in a context until owner leaves it.
 // An owner has one context: entering another replaces it.
 input_context_enter :: proc(r:^Context_Requests,owner,seat:core.Entity,input_context:Input_Context,
-    modal:=false,ignore_held_until_release:=false) {
+    modal:=false,ignore_held_until_release:=false,priority:i16=0) {
     core.offer(&r.queue,Context_Request{owner=owner,seat=seat,input_context=input_context,
-        modal=modal,ignore_held_until_release=ignore_held_until_release})
+        modal=modal,ignore_held_until_release=ignore_held_until_release,priority=priority})
 }
 input_context_leave :: proc(r:^Context_Requests,owner:core.Entity) {
     core.offer(&r.queue,Context_Request{owner=owner,leave=true})
@@ -215,7 +218,8 @@ context_request_apply :: proc(es:^core.Entities,seats:^core.Table(Seat,.Read),st
         core.report(problems,r.owner,"input.context_seat","entity 0x%016x was asked to enter an input context and is not a live Seat; ask with the seat of a player (local_seat), or none for every local seat",u64(r.seat))
         return
     }
-    if own!=nil && own.seat==r.seat && own.input_context==r.input_context && own.modal==r.modal &&
+    if own!=nil && own.seat==r.seat && own.input_context==r.input_context &&
+        own.modal==r.modal && own.priority==r.priority &&
         own.ignore_held_until_release==r.ignore_held_until_release {return}
     deep:=0
     free:=own
@@ -234,10 +238,10 @@ context_request_apply :: proc(es:^core.Entities,seats:^core.Table(Seat,.Read),st
     state.order=max(state.order,entered)
     state.changed=true
     free^={owner=r.owner,seat=r.seat,input_context=r.input_context,modal=r.modal,order=entered,
-        ignore_held_until_release=r.ignore_held_until_release,active=true}
+        priority=r.priority,ignore_held_until_release=r.ignore_held_until_release,active=true}
 }
 
-// The contexts of a seat, the one entered last on top.
+// The contexts of a seat, from lowest priority to highest, oldest first on ties.
 @(private)
 context_stack :: proc "contextless" (state:^Input_Contexts,seat:core.Entity,local:bool) -> (stack:Context_Stack) {
     sorted:[CONTEXT_LAYERS]^Context_Entry
@@ -245,8 +249,11 @@ context_stack :: proc "contextless" (state:^Input_Contexts,seat:core.Entity,loca
     for &entry in state.entries {
         if !entry.active || !(entry.seat==seat || entry.seat==core.NONE && local) || count>=CONTEXT_LAYERS {continue}
         at:=count
-        for at>0 && sorted[at-1].order>entry.order {
-            sorted[at]=sorted[at-1]
+        for at>0 {
+            prev:=sorted[at-1]
+            if prev.priority<entry.priority ||
+                prev.priority==entry.priority && prev.order<=entry.order {break}
+            sorted[at]=prev
             at-=1
         }
         sorted[at]=&entry
@@ -351,7 +358,7 @@ context_buttons_update :: proc(state:^si.Input,m:^Input_Map,device:^core.Input,d
     ignored^=next
     local:=state^
     local.bindings=filtered[:state.binding_count]
-    si.input_update(&local,dt,enabled)
+    bindings_update(&local,dt,enabled,m.compiled.observers)
 }
 
 // A suppressed button may outlive the owner that closed the menu.

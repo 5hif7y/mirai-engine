@@ -34,6 +34,7 @@ Span_Fixture :: struct {
     using w:Span_World,
     births_cursor:u64,
     sync:vfx.Particle_Sync,
+    channels:vfx.Particle_Channels,
     sources:scene.Simulation_Sources,
     problems:core.Problems,
 }
@@ -44,6 +45,7 @@ span_fixture_init :: proc(t:^testing.T,f:^Span_Fixture) -> bool {return test_wor
 @(private="file")
 span_fixture_destroy :: proc(f:^Span_Fixture) {
     vfx.particle_sync_free(&f.sync)
+    vfx.particle_channels_free(&f.channels)
     test_world_destroy(&f.w)
 }
 
@@ -54,7 +56,7 @@ span_fixture_tick :: proc(f:^Span_Fixture,time:core.Time) {
     births:=f.births
     core.events_read(&births.log,&f.births_cursor)
     vfx.particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),
-        core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.requests,core.ref(&births),
+        core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),
         core.read(&f.listeners),time,{dt=time.dt,alpha=1},nil,&f.problems,core.ref(&f.sources))
     core.events_age(&f.births.log)
     test_world_settle(&f.w)

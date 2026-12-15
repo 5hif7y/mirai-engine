@@ -56,16 +56,18 @@ a_channel_without_memory_waits_with_its_births :: proc(t:^testing.T) {
     clock.name=core.birth_channel("impacts")
     sync:Particle_Sync
     defer particle_sync_free(&sync)
+    channels:Particle_Channels
+    defer particle_channels_free(&channels)
     // As channels_step keeps it when the channel is listened to.
     ring:=new(Channel_Ring)
-    if !testing.expect(t,map_insert(&sync.channels,clock.name,ring)!=nil) {free(ring);return}
-    channel_record(&sync,clock.name,{},0,0)
+    if !testing.expect(t,map_insert(&channels.channels,clock.name,ring)!=nil) {free(ring);return}
+    channel_record(&channels,clock.name,{},0,0)
     problems:core.Problems
     given,waited:=false,false
     for served:=0;!given && served<8;served+=1 {
         limit.remaining=served
         context.allocator={memory_limit_proc,&limit}
-        channels_sync(&sync,&clocks,0,&problems)
+        channels_sync(&sync,&channels,&clocks,0,&problems)
         context.allocator=owner
         limit.remaining=max(int)
         given=len(sync.births)==1 && len(sync.regions)==1

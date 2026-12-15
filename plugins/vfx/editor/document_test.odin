@@ -6,6 +6,7 @@ import "core:reflect"
 import "core:testing"
 import "mirai:core"
 import "mirai:editor"
+import "mirai:editor/api"
 import "mirai:editor/kit"
 import "mirai:host"
 import "mirai:project"
@@ -192,4 +193,59 @@ the_preview_of_a_document_shows_what_its_rows_hold_and_frames_where_its_particle
     low,high:=effect_reach(nil,&info)
     testing.expect(t,high.y>0.3 && low.y<-6,"it goes up and falls")
     testing.expect(t,low.x<0 && high.x>0 && low.z<0 && high.z>0)
+    info={lifetime={1,1},velocity={{8,0,0},{8,0,0}},orbit_speed=1,orbit_radius=3}
+    low,high=effect_reach(nil,&info)
+    testing.expect(t,low.z<=-11 && high.x>=11)
+    info.radial_speed,info.vortex_pull,info.vortex_strength=-2,4,-1
+    info.stretch,info.velocity_align=1,1
+    low,high=effect_reach(nil,&info)
+    testing.expect(t,low.z<=-20 && high.x>=20)
+}
+
+@(test)
+particle_api_and_preview_keep_independent_layer_edits_on_reload :: proc(t:^testing.T) {
+    call:=api.Call{raw=`{"layers":[{}],"hidden":["rate"]}`,allocator=context.temp_allocator}
+    params:=Particle_Inspect_Params{values=`{"rate":25}`,hidden=[]string{"rate"},
+        layers=[]Particle_Layer_Params{{values=`{"rate":2,"sort":true}`}}}
+    file:=particle_file_of({info=effect.PARTICLE_DEFAULTS})
+    if !testing.expect(t,particle_params_apply(nil,&call,&params,&file)) {return}
+    testing.expect(t,file.info.rate==25 && file.layer_count==1 && file.layers[0].rate==2 && file.hidden_count==1)
+    mode,reason:=asset_layer_mode(&file.layers[0])
+    testing.expect(t,mode=="stateful" && reason=="depth_sort" && !preview_stateless(&file.info,file.layers[:1]))
+    file.info.lit,file.layers[0].lit=false,false
+    held,now:=file,file
+    held.layers[0].sort=false
+    held.layers[0].bursts[1].count=7
+    now.layers[0].bursts[1].time=0.2
+    now.layers[0].rate=5
+    effect_merge(&held,&file,&now)
+    testing.expect(t,held.layers[0].rate==5 && held.layers[0].bursts[1].count==7 &&
+        held.layers[0].bursts[1].time==0.2 && preview_stateless(&held.info,held.layers[:1]))
+    orbit:=held.info
+    orbit.orbit_speed,orbit.acceleration=2,{1,0,0}
+    testing.expect(t,!preview_stateless(&orbit,held.layers[:1]))
+    override:=preview_values(&held,&now)
+    testing.expect(t,override.count==2 && override.layers[0]==2 && override.layers[1]==2)
+}
+
+@(test)
+an_analytical_preview_seeks_every_clock_even_after_its_last_birth :: proc(t:^testing.T) {
+    p:=Effect_Preview{emitter=core.Entity(3),stateless=true}
+    clocks:vfx.Particle_Clocks
+    resize(&clocks.layers,1)
+    defer delete(clocks.layers)
+    primary,_:=core.entity_map_put(&clocks.clocks,p.emitter,vfx.Emitter_Clock{layers=1})
+    other,_:=core.entity_map_put(&clocks.layers[0],p.emitter,vfx.Emitter_Clock{done=true})
+    defer core.entity_map_destroy(&clocks.clocks)
+    defer core.entity_map_destroy(&clocks.layers[0])
+    primary.emission={duration=1,rate=4,longest=1,prewarm=true}
+    other.emission={duration=1,longest=1,bursts={0={count=2}}}
+    for time,i in ([]f32{300,0.25,0,12.5}) {
+        testing.expect(t,preview_seek(&p,&clocks,time))
+        testing.expect(t,primary.emitted==4+u64(time*4) && other.emitted>=2)
+        testing.expect(t,p.time==time && primary.time==f64(time) && other.time==f64(time))
+        testing.expect(t,primary.generation==u32(i+1) && primary.generation==other.generation && !other.done)
+    }
+    p.stateless=false
+    testing.expect(t,!preview_seek(&p,&clocks,0) && primary.time==12.5 && other.time==12.5)
 }

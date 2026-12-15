@@ -15,67 +15,6 @@
 struct Params_Block { uint mode; uint emitters; uint count; uint parity; uint step; uint last; uint pad0; uint pad1; uint program; uint first; uint emitter_first; uint fields; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
-float3 random_direction(inout uint seed) {
-    float z = random01(seed) * 2.0 - 1.0;
-    float a = random01(seed) * 2.0 * PI;
-    float s = sqrt(max(1.0 - z * z, 0.0));
-    return float3(s * cos(a), z, s * sin(a));
-}
-
-// A point of the shape and the direction a particle leaves it in, local to the emitter.
-void shape_sample(uint slot, inout uint seed, out float3 position, out float3 direction) {
-    float3 size = particle_emitters[slot].shape.xyz;
-    float shell = particle_emitters[slot].spin.z;
-    float reach = lerp(pow(random01(seed), 1.0 / 3.0), 1.0, shell);
-    position = float3(0.0);
-    direction = float3(0.0, 1.0, 0.0);
-    switch (particle_emitters[slot].kinds.x) {
-    case PARTICLE_SHAPE_POINT:
-        direction = random_direction(seed);
-        break;
-    case PARTICLE_SHAPE_SPHERE:
-    case PARTICLE_SHAPE_HEMISPHERE:
-        direction = random_direction(seed);
-        if (particle_emitters[slot].kinds.x == PARTICLE_SHAPE_HEMISPHERE) direction.y = abs(direction.y);
-        position = direction * size.x * reach;
-        break;
-    case PARTICLE_SHAPE_CONE: {
-        float a = random01(seed) * 2.0 * PI;
-        float across = lerp(sqrt(random01(seed)), 1.0, shell);
-        float2 radial = float2(cos(a), sin(a));
-        position = float3(radial.x, 0.0, radial.y) * size.x * across;
-        float tilt = particle_emitters[slot].shape.w * across;
-        direction = float3(radial.x * sin(tilt), cos(tilt), radial.y * sin(tilt));
-        break;
-    }
-    case PARTICLE_SHAPE_BOX: {
-        float3 u = float3(random01(seed), random01(seed), random01(seed)) * 2.0 - 1.0;
-        if (random01(seed) < shell) {
-            uint axis = min(uint(random01(seed) * 3.0), 2u);
-            u[axis] = u[axis] < 0.0 ? -1.0 : 1.0;
-        }
-        position = u * size;
-        break;
-    }
-    case PARTICLE_SHAPE_CIRCLE: {
-        float a = random01(seed) * 2.0 * PI;
-        float across = lerp(sqrt(random01(seed)), 1.0, shell);
-        direction = float3(cos(a), 0.0, sin(a));
-        position = direction * size.x * across;
-        break;
-    }
-    case PARTICLE_SHAPE_LINE:
-        position = float3((random01(seed) * 2.0 - 1.0) * size.x, 0.0, 0.0);
-        break;
-    case PARTICLE_SHAPE_SURFACE:
-        // An event of a surface starts its particles where it was, every way.
-        direction = random_direction(seed);
-        break;
-    default:
-        break;
-    }
-}
-
 // How fast the emitter at slot moves in the frame.
 float3 emitter_velocity(uint slot, float frame_dt) {
     float4 w[3] = particle_emitters[slot].world, b[3] = particle_emitters[slot].previous;
@@ -130,9 +69,13 @@ bool particle_start(uint slot, uint seed, uint birth, float3 world_position, flo
     v.mesh = particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH ? particle_mesh_pick(slot, random01(seed)) : 0u;
     if (lived > 0.0) {
         float3 acceleration = particle_emitters[slot].acceleration.xyz + particle_fields(slot, params.fields, v.position);
-        v.position += v.velocity * lived + 0.5 * acceleration * lived * lived;
-        v.velocity += acceleration * lived;
-        v.rotation += v.spin * lived;
+        acceleration += particle_flow(slot, v.position, time);
+        float drag = particle_emitters[slot].acceleration.w;
+        float2 response = particle_response(lived, drag);
+        v.position += v.velocity * response.x + acceleration * response.y;
+        v.velocity = v.velocity * exp(-drag * lived) + acceleration * response.x;
+        particle_orbit(slot, lived, v.position, v.velocity);
+        particle_spin(slot, lived, v.rotation, v.spin);
     }
     particle_program_initialize(slot, index, birth, time, values, v);
     Particle p;
@@ -189,7 +132,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         uint slot = emitter;
 
         if (particle_emitters[slot].program.x != params.program) return;
-        if ((particle_emitters[slot].range.w & (PARTICLE_FLAG_ACTIVE | FLAG_DRAIN)) != PARTICLE_FLAG_ACTIVE) return;
+        if ((particle_emitters[slot].range.w & (PARTICLE_FLAG_ACTIVE | FLAG_DRAIN | FLAG_STATELESS)) != PARTICLE_FLAG_ACTIVE) return;
         uint birth, ribbon;
         float age;
         if (!particle_spawn(slot, params.step, ordinal, birth, age, ribbon)) return;
@@ -200,15 +143,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         uint seed = hash_u32(particle_emitters[slot].random.x * 9781u + birth * 26699u);
         float3 moved = emitter_velocity(slot, frame_dt);
         float t = frame_dt > 0.0 ? saturate(born / frame_dt) : 1.0;
-        float3 position, velocity;
+        float3 position, along, inherited;
         if (particle_emitters[slot].kinds.x == PARTICLE_SHAPE_SURFACE) {
             Mirai_Vfx_Surface s = particle_surface_sample(particle_resource(slot, 0u), seed, frame_dt);
             if (!s.valid) return;
             // The surface moved with its velocity since the birth.
             position = s.position - s.velocity * since_birth;
-            float speed = lerp(particle_emitters[slot].lifetime_speed.z, particle_emitters[slot].lifetime_speed.w, random01(seed));
-            float3 local_velocity = lerp(particle_emitters[slot].velocity_a.xyz, particle_emitters[slot].velocity_b.xyz, float3(random01(seed), random01(seed), random01(seed)));
-            velocity = s.normal * speed + transform_vector(particle_emitters[slot].world, local_velocity) + particle_inherited(slot, s.velocity, moved);
+            along = s.normal;
+            inherited = particle_inherited(slot, s.velocity, moved);
         } else {
             float3 local, direction;
             shape_sample(slot, seed, local, direction);
@@ -216,11 +158,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
             if (!local_space) {
                 position = lerp(transform_point(particle_emitters[slot].previous, local), position, t);
             }
-            float speed = lerp(particle_emitters[slot].lifetime_speed.z, particle_emitters[slot].lifetime_speed.w, random01(seed));
-            float3 local_velocity = lerp(particle_emitters[slot].velocity_a.xyz, particle_emitters[slot].velocity_b.xyz, float3(random01(seed), random01(seed), random01(seed)));
-            velocity = particle_unit(transform_vector(particle_emitters[slot].world, direction), direction) * speed + transform_vector(particle_emitters[slot].world, local_velocity);
-            velocity += particle_inherited(slot, moved, moved);
+            along = particle_unit(transform_vector(particle_emitters[slot].world, direction), direction);
+            inherited = particle_inherited(slot, moved, moved);
         }
+        float3 center = particle_center(slot) - moved * since_birth;
+        float3 velocity = particle_launch(slot, seed, position - center, along, inherited, position);
         // Born at `born` in the frame: the rest of its step moves it. Born before the frame, it lived the time before.
         float start = float(params.step) * h;
         particle_start(slot, seed, birth, position, velocity, born >= 0.0 ? start - born : 0.0, max(-born, 0.0), frame_step.w - age, particle_birth_pose(slot, t), float4(1.0), 1.0, float4(0.0), ribbon);
@@ -242,8 +184,6 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         for (uint k = 0u; k < b.count; k++) {
             float3 local, direction;
             shape_sample(slot, seed, local, direction);
-            float speed = lerp(particle_emitters[slot].lifetime_speed.z, particle_emitters[slot].lifetime_speed.w, random01(seed));
-            float3 local_velocity = lerp(particle_emitters[slot].velocity_a.xyz, particle_emitters[slot].velocity_b.xyz, float3(random01(seed), random01(seed), random01(seed)));
             float3 offset = transform_vector(particle_emitters[slot].world, local);
             float3 along = transform_vector(particle_emitters[slot].world, direction);
             float normal_scale = max(abs(b.normal.x), max(abs(b.normal.y), abs(b.normal.z)));
@@ -257,8 +197,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
                 // Turned as the cone it leaves: its +Y along the normal of the birth.
                 pose = particle_pose_of_world(slot, particle_quat_of(side, up, front));
             }
-            float3 velocity = particle_unit(along, direction) * speed + transform_vector(particle_emitters[slot].world, local_velocity) + b.velocity;
-            if (!particle_start(slot, seed, INVALID, b.position + offset, velocity, born >= 0.0 ? start - born : 0.0, max(-born, 0.0), frame_step.w - b.age, pose, b.color, b.size, b.values, ribbon)) break;
+            float3 position = b.position + offset;
+            along = particle_unit(along, direction);
+            float3 velocity = particle_launch(slot, seed, offset, along, b.velocity, position);
+            if (!particle_start(slot, seed, INVALID, position, velocity, born >= 0.0 ? start - born : 0.0, max(-born, 0.0), frame_step.w - b.age, pose, b.color, b.size, b.values, ribbon)) break;
         }
         return;
     }
@@ -273,17 +215,17 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
     if (slot >= params.emitters) return;
 
     if (particle_emitters[slot].program.x != params.program) return;
-    if ((particle_emitters[slot].range.w & (PARTICLE_FLAG_ACTIVE | FLAG_DRAIN)) != PARTICLE_FLAG_ACTIVE) return;
+    if ((particle_emitters[slot].range.w & (PARTICLE_FLAG_ACTIVE | FLAG_DRAIN | FLAG_STATELESS)) != PARTICLE_FLAG_ACTIVE) return;
     // The frame too: the events of one step are numbered from 0 in every frame.
     uint seed = hash_u32(particle_emitters[slot].random.x * 7907u + (params.step + (late ? 1u : 0u)) * 3203u + id.x * 104729u + ev.color + frame.frame_index * 2654435761u);
     for (uint k = 0u; k < count; k++) {
         float3 local, direction;
         shape_sample(slot, seed, local, direction);
         float3 offset = transform_vector(particle_emitters[slot].world, local);
-        float speed = lerp(particle_emitters[slot].lifetime_speed.z, particle_emitters[slot].lifetime_speed.w, random01(seed));
-        float3 local_velocity = lerp(particle_emitters[slot].velocity_a.xyz, particle_emitters[slot].velocity_b.xyz, float3(random01(seed), random01(seed), random01(seed)));
-        float3 velocity = particle_unit(transform_vector(particle_emitters[slot].world, direction), direction) * speed + transform_vector(particle_emitters[slot].world, local_velocity);
-        velocity += particle_inherited(slot, ev.velocity, emitter_velocity(slot, frame_step.x));
-        if (!particle_start(slot, seed, INVALID, ev.position + offset, velocity, 0.0, 0.0, late ? frame_step.w : frame_step.w - frame_step.x + float(params.step) * frame_step.y, particle_birth_pose(slot, 1.0), float4(1.0), 1.0, float4(0.0), ev.ribbon, leader, late)) break;
+        float3 position = ev.position + offset;
+        float3 along = particle_unit(transform_vector(particle_emitters[slot].world, direction), direction);
+        float3 inherited = particle_inherited(slot, ev.velocity, emitter_velocity(slot, frame_step.x));
+        float3 velocity = particle_launch(slot, seed, offset, along, inherited, position);
+        if (!particle_start(slot, seed, INVALID, position, velocity, 0.0, 0.0, late ? frame_step.w : frame_step.w - frame_step.x + float(params.step) * frame_step.y, particle_birth_pose(slot, 1.0), float4(1.0), 1.0, float4(0.0), ev.ribbon, leader, late)) break;
     }
 }

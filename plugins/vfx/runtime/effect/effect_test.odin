@@ -2,6 +2,9 @@ package effect
 
 import "core:fmt"
 import "core:math"
+import "core:mem"
+import "core:os"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
@@ -18,6 +21,9 @@ particle_effects_keep_their_values_parameters_hidden_fields_and_assets :: proc(t
     info.light={color={1,0.5,0.2},intensity=400,range=8,radius=0.1,fraction=0.5,max_lights=12,indirect=1,scattering=0.5}
     info.blend,info.distortion=.Distort,0.12
     info.flipbook_motion,info.flipbook_motion_scale={11,12},0.5
+    info.vortex_strength,info.vortex_pull,info.orbit_speed,info.orbit_radius=-4,3,-1.5,2
+    info.noise_octaves,info.radial_speed,info.spin_drag=3,-5,2
+    info.ribbon_taper,info.ribbon_fade,info.velocity_align,info.flipbook_mode=0.2,0.7,1,.Clamp
     info.cutout_count=4
     info.cutout[0],info.cutout[1],info.cutout[2],info.cutout[3]={0.5,0},{1,0.5},{0.5,1},{0,0.5}
     base.text_set(info.program[:],"Swirl")
@@ -63,7 +69,7 @@ particle_effects_keep_their_values_parameters_hidden_fields_and_assets :: proc(t
     b:asset.Asset
     if testing.expect_value(t,asset.asset_load(&b,old_path),asset.Error.None) {
         _,old_error:=particle_view(&b,&types)
-        testing.expect(t,old_error!=.None,"a v11 effect is refused")
+        testing.expect_value(t,old_error,asset.Error.Version)
         asset.asset_close(&b)
     }
 
@@ -98,6 +104,27 @@ particle_effects_keep_their_values_parameters_hidden_fields_and_assets :: proc(t
     }
     testing.expect(t,particle_parameters_validate(crowd[:PARTICLE_EFFECT_PARAMETERS],PARTICLE_LAYERS).message=="")
     testing.expect(t,particle_parameters_validate(crowd[:],PARTICLE_LAYERS).message!="")
+}
+
+@(test)
+demo_particle_effects_load_at_the_current_version :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    testing.expect_value(t,PARTICLE_VERSION,16)
+    walker:=os.walker_create(#directory+"/../../../../demo/assets")
+    defer os.walker_destroy(&walker)
+    count:=0
+    for file in os.walker_walk(&walker) {
+        if file.type!=.Regular || !strings.has_suffix(file.name,PARTICLE_EXTENSION) {continue}
+        a:asset.Asset
+        if !testing.expect_value(t,asset.asset_load(&a,file.fullpath),asset.Error.None) {return}
+        defer asset.asset_close(&a)
+        _,err:=particle_view(&a,&types)
+        testing.expectf(t,err==.None,"%s failed to load (%v)",file.fullpath,err)
+        count+=1
+    }
+    testing.expect(t,count>=14)
 }
 
 @(test)
@@ -138,6 +165,17 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
         {proc(p:^Particle_Info) {p.distortion=math.inf_f32(1)},"distortion"},
         {proc(p:^Particle_Info) {p.flipbook_motion_scale=-1},"flipbook_motion_scale"},
         {proc(p:^Particle_Info) {p.flipbook_motion_scale=math.nan_f32()},"flipbook_motion_scale"},
+        {proc(p:^Particle_Info) {p.vortex_strength=math.nan_f32()},"vortex_strength"},
+        {proc(p:^Particle_Info) {p.vortex_pull=math.inf_f32(1)},"vortex_pull"},
+        {proc(p:^Particle_Info) {p.orbit_speed=math.nan_f32()},"orbit_speed"},
+        {proc(p:^Particle_Info) {p.orbit_radius=-1},"orbit_radius"},
+        {proc(p:^Particle_Info) {p.noise_octaves=4},"noise_octaves"},
+        {proc(p:^Particle_Info) {p.radial_speed=math.inf_f32(-1)},"radial_speed"},
+        {proc(p:^Particle_Info) {p.spin_drag=-1},"spin_drag"},
+        {proc(p:^Particle_Info) {p.ribbon_taper=1.01},"ribbon_taper"},
+        {proc(p:^Particle_Info) {p.ribbon_fade=-0.1},"ribbon_fade"},
+        {proc(p:^Particle_Info) {p.velocity_align=2},"velocity_align"},
+        {proc(p:^Particle_Info) {p.flipbook_mode=Particle_Flipbook_Mode(5)},"flipbook_mode"},
         {proc(p:^Particle_Info) {p.ribbon_axis=Particle_Ribbon_Axis(2)},"ribbon_axis"},
         {proc(p:^Particle_Info) {p.scale.y=-1},"scale"},
         {proc(p:^Particle_Info) {p.ribbon_tile=-0.5},"ribbon_tile"},
@@ -166,6 +204,20 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
     }
     info:=PARTICLE_DEFAULTS
     testing.expect_value(t,particle_validate({info=info}).message,"")
+    for render in Particle_Render {
+        info.render=render
+        for field in ([]string{"ribbon_taper","ribbon_fade"}) {
+            testing.expect_value(t,particle_field_applies(&info,field),render==.Ribbon)
+        }
+        testing.expect_value(t,particle_field_applies(&info,"flipbook_mode"),
+            render!=.Light && render!=.Mesh)
+        for facing in Particle_Facing {
+            info.facing=facing
+            testing.expect_value(t,particle_field_applies(&info,"velocity_align"),
+                render==.Billboard || render==.Horizontal || render==.Mesh && facing==.Tumble)
+        }
+    }
+    info=PARTICLE_DEFAULTS
     // A scale left at 0 on an axis keeps that axis.
     info.scale={0,2,0}
     testing.expect_value(t,particle_scale(&info),[3]f32{1,2,1})
@@ -240,7 +292,34 @@ particle_values_are_named_by_their_paths :: proc(t:^testing.T) {
     testing.expect(t,has_at && at.offset==count.offset && at.path=="bursts.2.count")
     _,unknown:=particle_value_at("bursts.9.count")
     testing.expect(t,!unknown)
-    for value in particle_fields() {testing.expect(t,value.size<=PARTICLE_VALUE_BYTES)}
+    for path in ([]string{"program","program.0","bogus","colors[1]","cutout.8","flipbook.0"}) {
+        _,ok:=particle_value_at(path)
+        testing.expectf(t,!ok,"%s is not an override path",path)
+    }
+}
+
+@(test)
+particle_lookup_and_validation_allocate_no_heap_memory :: proc(t:^testing.T) {
+    info:=PARTICLE_DEFAULTS
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    valid:=true
+    {
+        context.allocator=mem.tracking_allocator(&tracker)
+        context.temp_allocator=context.allocator
+        for _ in 0..<16 {
+            cutout,ok:=particle_value_at("cutout.0")
+            valid&&=ok && cutout.offset==offset_of(Particle_Info,cutout) && cutout.size==8
+            for name in ([]string{"cutout_count","vortex_strength","orbit_speed","flipbook_mode"}) {
+                value,found:=particle_value_find(base.name_hash(name))
+                valid&&=found && value.top==name && value.size==4
+            }
+            valid&&=particle_check({info=info})
+        }
+    }
+    testing.expect(t,valid)
+    testing.expect_value(t,tracker.total_allocation_count,i64(0))
 }
 
 @(test)
@@ -265,4 +344,26 @@ starter_presets_have_valid_motion_and_look :: proc(t:^testing.T) {
     }
     beam:=particle_preset(.Beam)
     testing.expect(t,beam.render==.Beam && beam.beam_end!={} && beam.beam_arc!=0)
+}
+
+@(test)
+particle_schema_and_direct_lookup_agree_on_every_leaf :: proc(t:^testing.T) {
+    schema:serial.Schema
+    serial.schema_init(&schema,context.temp_allocator)
+    fields:=particle_fields(&schema)
+    testing.expect(t,len(fields)>100)
+    for field in fields {
+        direct,ok:=particle_lookup(base.name_hash(field.path),field.path)
+        testing.expectf(t,ok && direct==field,"schema mismatch for %s",field.path)
+        by_name,named:=particle_value_at(field.path)
+        by_hash,hashed:=particle_value_find(base.name_hash(field.path))
+        by_hash.path=field.path
+        testing.expectf(t,named && hashed && by_name==field && by_hash==field,"%s",field.path)
+        if field.kind==.Float {
+            data:=PARTICLE_DEFAULTS
+            (^f32)(uintptr(&data)+field.offset+uintptr(field.size-4))^=math.nan_f32()
+            top,finite:=particle_finite(&data)
+            testing.expectf(t,!finite && top==field.top,"nonfinite %s",field.path)
+        }
+    }
 }

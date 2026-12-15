@@ -16,34 +16,6 @@
 struct Params_Block { uint mode; uint emitters; uint count; uint parity; uint step; uint last; uint pad0; uint pad1; uint program; uint first; uint emitter_first; uint fields; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
-float lattice(int3 i) {
-    uint h = hash_u32(uint(i.x) * 73856093u ^ uint(i.y) * 19349663u ^ uint(i.z) * 83492791u);
-    return float(h >> 8) * (2.0 / 16777216.0) - 1.0;
-}
-
-// Value noise and its gradient at base + x, base a lattice point: x value, yzw
-// derivatives.
-float4 noise_gradient(int3 base, float3 x) {
-    int3 i = base + int3(floor(x));
-    float3 w = frac(x);
-    float3 u = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
-    float3 du = 30.0 * w * w * (w * (w - 2.0) + 1.0);
-    float a = lattice(i), b = lattice(i + int3(1, 0, 0)), c = lattice(i + int3(0, 1, 0)), d = lattice(i + int3(1, 1, 0));
-    float e = lattice(i + int3(0, 0, 1)), f = lattice(i + int3(1, 0, 1)), g = lattice(i + int3(0, 1, 1)), h = lattice(i + int3(1, 1, 1));
-    float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + f, k7 = -a + b + c - d + e - f - g + h;
-    float value = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
-    float3 gradient = du * float3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z, k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x, k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
-    return float4(value, gradient);
-}
-
-// A flow without sources or sinks: the curl of three noise fields, at base + p.
-float3 curl_noise(int3 base, float3 p) {
-    float3 x = noise_gradient(base, p).yzw;
-    float3 y = noise_gradient(base, p + float3(31.416, -47.853, 12.679)).yzw;
-    float3 z = noise_gradient(base, p + float3(-233.145, 113.29, 71.27)).yzw;
-    return float3(z.y - y.z, x.z - z.x, y.x - x.y);
-}
-
 void event_push(uint slot, uint trigger, float3 position, float3 velocity, uint color, uint seed, uint leader = 0u) {
     uint2 target = particle_emitters[slot].random.yz;
     if (target.x == 0u || particle_emitters[slot].kinds.w != trigger || target.y == 0u) return;
@@ -163,22 +135,17 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     if (h > 0.0 && !moved) {
         float4 drag = particle_emitters[slot].acceleration;
         float3 acceleration = drag.xyz + particle_fields(slot, params.fields, v.position);
-        float4 noise = particle_emitters[slot].noise;
-        if (noise.x != 0.0) {
-            // On the lattice of the world: where the origin is on it.
-            int3 whole;
-            float3 part;
-            origin_lattice(particle_origin(slot), float3(noise.y), whole, part);
-            acceleration += curl_noise(whole, part + v.position * noise.y + float3(0.0, time * noise.z, 0.0)) * noise.x;
-        }
+        acceleration += particle_flow(slot, v.position, time);
         float4 attractor = particle_emitters[slot].attractor;
         if (attractor.w != 0.0) {
             float3 toward = transform_point(particle_emitters[slot].world, attractor.xyz) - v.position;
             float distance = length(toward);
             if (distance > 1e-4) acceleration += toward / distance * attractor.w * min(distance, 1.0);
         }
-        float3 velocity = (v.velocity + acceleration * h) / (1.0 + drag.w * h);
-        float3 next = v.position + velocity * h;
+        float2 response = particle_response(h, drag.w);
+        float3 velocity = v.velocity * exp(-drag.w * h) + acceleration * response.x;
+        float3 next = v.position + v.velocity * response.x + acceleration * response.y;
+        particle_orbit(slot, h, next, velocity);
         float radius = v.size * 0.5;
         bool hit = false;
         float3 normal = float3(0.0, 1.0, 0.0);
@@ -204,7 +171,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
             v.age += collide.z * v.lifetime;
             event_push(slot, PARTICLE_EVENT_COLLISION, next, velocity, p.color, v.seed);
         }
-        v.rotation += v.spin * h;
+        particle_spin(slot, h, v.rotation, v.spin);
         v.position = next;
         v.velocity = velocity;
     }
@@ -217,8 +184,10 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         return;
     }
     particle_program_store(slot, v, program.x != 0u, p);
-    if (particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH && particle_emitters[slot].mesh.y == PARTICLE_FACING_VELOCITY && length(v.velocity) > PARTICLE_MESH_FACING_SPEED) {
-        p.flags = (p.flags & ((1u << RIBBON_SHIFT) - 1u)) | particle_heading_pack(normalize(v.velocity));
+    if (particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH && particle_emitters[slot].mesh.y == PARTICLE_FACING_VELOCITY) {
+        float3 heading = particle_world_vector(slot, particle_draw_velocity(slot, p));
+        if (length(heading) > PARTICLE_MESH_FACING_SPEED)
+            p.flags = (p.flags & ((1u << RIBBON_SHIFT) - 1u)) | particle_heading_pack(normalize(heading));
     }
     // A trail: an event each time its age passes a period, where it is now, and
     // at the end of the frame one whose point leads it to where its head is.

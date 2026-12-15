@@ -19,7 +19,7 @@ sends requests. Imports: `plugins:vfx/runtime` as `vfx`,
 - Many hits per tick, each with its place and velocity: [channels](vfx/channels.md); at a marker
   or an ability, with a sound: [cues](audio/cues.md). Far apart: [culling](vfx/culling.md).
 - A trail behind each spark: [trails](#trails); a sword trail or slash: [weapons](vfx/weapons.md).
-- Write or tune an effect: [authoring](#author-an-effect).
+- [Author an effect](#author-an-effect) or check its [modules and mode](vfx/layers.md).
 
 ## One-shot effect
 
@@ -29,16 +29,13 @@ forget](core/prefabs.md#spawn-and-forget), with `transient=true`, which keeps it
 
 ## Control an emitter
 
-`vfx.Particle_Requests` is applied in the next fixed step, in order; a rollback draws none twice:
-```odin
-// inside a fixed function, with requests:^vfx.Particle_Requests
-vfx.start(requests, e); vfx.stop(requests, e) // set or clear active; live particles finish
-vfx.burst(requests, e, 30) // every layer; layer=1: the second alone
-```
-
-`start` and `stop` change `active`. Also `restart`, `pause`, `resume`. `vfx.status(clocks,
-emitter, e)` is of the whole effect (`Playing` while a layer plays, `Done` once all are); with
-`layer=N`, of that layer.
+The next fixed step applies `vfx.Particle_Requests` in order. Rollback draws each birth once.
+Use `vfx.stop(requests, e)` to let particles finish. A later `vfx.start(requests, e)` resumes
+without filling the gap. `vfx.burst(requests, e, 30)` works in either mode for every layer
+or just the second with `layer=1`. Use `pause` and `resume` to freeze and continue live particles.
+Use `restart` for a new generation. `vfx.run_tree(requests, root)` starts and unpauses a subtree
+including the root, preserving tails unless `restart_live=true`. `vfx.status(clocks, emitter, e)`
+reports the whole effect or just one layer with `layer=N`.
 
 ## Values of one instance
 
@@ -56,9 +53,8 @@ tick allocates nothing.
 
 ## Author an effect
 
-Editor: the `.particle` document. Agent: `particle.set`, `particle.inspect`. Debris: `Mesh` with
-up to four `meshes` and `mesh_weights`, `facing` `Velocity` for shards that point where they fly.
-Content tool, over the defaults ([assets](assets.md)):
+Edit the `.particle` v16 document or use `particle.set` and `particle.inspect`. For debris, use
+`Mesh` with up to four weighted meshes and `Velocity` facing. See [assets](assets.md).
 
 ```odin
 fx:=effect.PARTICLE_DEFAULTS
@@ -76,5 +72,6 @@ first with `trigger` `Trail`, `sub_count` 1; a program may set `particle.ribbon`
 - Nothing draws without `"vfx"` in `plugins` of `project.mirai`. Bad requests report
   `vfx.request`, a full pool `vfx.capacity` (`engine.diagnostics`).
 - `destroy_when_done` never fires with `loop` on, unless the emitter is stopped.
+- `render.particle_zombie_layer` identifies an active layer with no births or visible pixels.
 - An emitter that does not show: `particle.instance.inspect` gives `why`; NaN or Inf in its
   particles report `vfx.nan`, naming the fields of its program that hold them.

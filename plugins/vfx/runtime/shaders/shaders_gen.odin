@@ -115,8 +115,11 @@ Particle_Emitter :: struct {
     light_reach:[4]f32,
     light_limit:[4]u32,
     cutout:[4][4]f32,
+    swirl:[4]f32,
+    style:[4]f32,
+    modes:[4]u32,
 }
-#assert(size_of(Particle_Emitter)==1088)
+#assert(size_of(Particle_Emitter)==1136)
 #assert(offset_of(Particle_Emitter,world)==0)
 #assert(offset_of(Particle_Emitter,previous)==48)
 #assert(offset_of(Particle_Emitter,range)==96)
@@ -159,6 +162,9 @@ Particle_Emitter :: struct {
 #assert(offset_of(Particle_Emitter,light_reach)==992)
 #assert(offset_of(Particle_Emitter,light_limit)==1008)
 #assert(offset_of(Particle_Emitter,cutout)==1024)
+#assert(offset_of(Particle_Emitter,swirl)==1088)
+#assert(offset_of(Particle_Emitter,style)==1104)
+#assert(offset_of(Particle_Emitter,modes)==1120)
 
 Params_Block :: struct {
     mode:u32,
@@ -295,25 +301,25 @@ Particle_Finish_Params :: struct {
 Particle_Mesh_Params :: struct {
     emitter:u32,
     program:u32,
-    mesh:u32,
+    choice:u32,
     pad1:u32,
 }
 #assert(size_of(Particle_Mesh_Params)==16)
 #assert(offset_of(Particle_Mesh_Params,emitter)==0)
 #assert(offset_of(Particle_Mesh_Params,program)==4)
-#assert(offset_of(Particle_Mesh_Params,mesh)==8)
+#assert(offset_of(Particle_Mesh_Params,choice)==8)
 #assert(offset_of(Particle_Mesh_Params,pad1)==12)
 
 Particle_Mesh_Blend_Params :: struct {
     emitter:u32,
     pass:u32,
-    mesh:u32,
+    choice:u32,
     pad1:u32,
 }
 #assert(size_of(Particle_Mesh_Blend_Params)==16)
 #assert(offset_of(Particle_Mesh_Blend_Params,emitter)==0)
 #assert(offset_of(Particle_Mesh_Blend_Params,pass)==4)
-#assert(offset_of(Particle_Mesh_Blend_Params,mesh)==8)
+#assert(offset_of(Particle_Mesh_Blend_Params,choice)==8)
 #assert(offset_of(Particle_Mesh_Blend_Params,pad1)==12)
 
 Particle_Mesh_Draws_Params :: struct {

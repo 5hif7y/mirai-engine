@@ -261,9 +261,6 @@ uint particle_attributes(uint slot, uint index) {
     return data.x + (index - particle_emitters[slot].range.x) * data.y;
 }
 
-// The seed of the particle an emitter starts as its birth-th.
-uint particle_birth_seed(uint slot, uint birth) { return hash_u32(hash_u32(particle_emitters[slot].random.x * 9781u + birth * 26699u) ^ 0x9E3779B9u); }
-
 // What the program of an emitter keeps of it between its prepare and the rest of the frame.
 uint mirai_vfx_state_load(Mirai_Vfx_Context ctx, uint word) {
     return word * 4u < PARTICLE_STATE_BYTES ? particle_data.Load(PARTICLE_STATES_AT + ctx.emitter * PARTICLE_STATE_BYTES + word * 4u) : 0u;
@@ -591,10 +588,28 @@ Particle_Look particle_draw_look(uint slot, uint index) {
 // of the particle along each axis: that of its effect by that of its program.
 bool particle_look_turned(Particle_Look look) { return dot(look.orientation, look.orientation) > 0.0; }
 float3 particle_look_scale(uint slot, Particle_Look look) { return particle_scale(slot) * look.scale; }
-// The rotation of a Mesh particle: the turn its program gives, else as its effect faces it.
-float3x3 particle_look_rotation(uint slot, uint index, Particle p, Particle_Look look) {
-    if (particle_look_turned(look)) return particle_quat_matrix(look.orientation);
-    return particle_mesh_rotation(slot, p, particle_pose(slot, index));
+// Every vertex path consumes the same particle and draw look.
+bool particle_vertex(uint slot, uint instance, out Particle p, out Particle_Look look,
+                     out float4 pose, out Particle launch) {
+    launch = (Particle)0;
+    if ((particle_emitters[slot].range.w & FLAG_STATELESS) != 0u)
+        return particle_stateless_eval(slot, instance, p, look, pose, launch);
+    uint index = particle_drawn(slot, instance);
+    p = particles[index];
+    p.velocity = particle_draw_velocity(slot, p);
+    look = particle_draw_look(slot, index);
+    pose = particle_pose(slot, index);
+    return true;
+}
+
+bool particle_mesh_vertex(uint slot, uint instance, out Particle p, out Particle_Look look,
+                          out float3x3 rotation, out Particle launch) {
+    rotation = (float3x3)0;
+    float4 pose;
+    if (!particle_vertex(slot, instance, p, look, pose, launch)) return false;
+    rotation = particle_look_turned(look) ? particle_quat_matrix(look.orientation)
+                                         : particle_mesh_rotation(slot, p, pose);
+    return true;
 }
 #ifdef PARTICLES_WRITABLE
 void particle_draw_look_store(uint slot, uint index, Particle_Look look) {

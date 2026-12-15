@@ -7,6 +7,14 @@ import "plugins:vfx/runtime/effect"
 Effect_Stamp :: struct {inputs:u64,users:int}
 
 @(private)
+Clock_Effects :: struct {
+    assets:^host.Assets,
+    shaders:u64,
+    cache:^map[base.Asset_Id]Effect_Stamp, // live ticks can fill missing stamps
+    replay:map[base.Asset_Id]Effect_Stamp, // read-only, only for the same asset revision
+}
+
+@(private)
 effects_read :: proc(sync:^Particle_Sync,assets:^host.Assets) {
     if assets==nil || sync.effects_revision==assets.revision {return}
     sync.effects_revision=assets.revision
@@ -14,11 +22,14 @@ effects_read :: proc(sync:^Particle_Sync,assets:^host.Assets) {
 }
 
 @(private)
-effect_stamp :: proc(sync:^Particle_Sync,assets:^host.Assets,id:base.Asset_Id) -> u64 {
+effect_stamp :: proc(cache:^map[base.Asset_Id]Effect_Stamp,assets:^host.Assets,
+    id:base.Asset_Id,replay:map[base.Asset_Id]Effect_Stamp=nil,
+) -> u64 {
     if assets==nil || id=={} {return 0}
-    if stamp,kept:=sync.effects[id];kept {return stamp.inputs}
+    stamps:=cache!=nil?cache^:replay
+    if stamp,kept:=stamps[id];kept {return stamp.inputs}
     inputs:=effect_inputs(assets,id)
-    if _,err:=map_insert(&sync.effects,id,Effect_Stamp{inputs=inputs});err!=nil {return inputs}
+    if cache!=nil {map_insert(cache,id,Effect_Stamp{inputs=inputs})}
     return inputs
 }
 

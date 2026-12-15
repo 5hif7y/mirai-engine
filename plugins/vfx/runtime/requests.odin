@@ -1,7 +1,6 @@
 package vfx
 
 import "mirai:core"
-import "mirai:host"
 import "mirai:std/base"
 import "plugins:vfx/runtime/effect"
 
@@ -42,8 +41,7 @@ restart :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.
 pause :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.queue,Particle_Request{entity=e,command=.Pause})}
 resume :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.queue,Particle_Request{entity=e,command=.Resume})}
 // Triggers every Particle_Emitter in root's subtree (root and descendants) in
-// one call. Inactive or finished emitters start from t=0; with restart_live,
-// already-active emitters also restart their generation.
+// one call. As Start, unpausing each one. With restart_live, begin new generations.
 run_tree :: proc(requests:^Particle_Requests,root:core.Entity,restart_live:=false) {
     core.push(&requests.queue,Particle_Request{entity=root,command=.Run_Tree,count=1 if restart_live else 0})
 }
@@ -73,12 +71,21 @@ request_value_remove :: proc(requests:^Particle_Requests,e:core.Entity,name:stri
 }
 request_values_clear :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.queue,Particle_Request{entity=e,command=.Values_Clear})}
 
+@(private)
+clock_start :: proc(c:^Emitter_Clock,looping:bool) {
+    if !c.done && (looping || c.time<f64(c.emission.duration)) {return}
+    // Keep any finishing tail at its actual age across a cycle reset.
+    for &b in c.births[:c.birth_count] {b.time-=c.time}
+    c.last-=c.time
+    c.time,c.pending,c.done,c.program_until,c.emitting=0,0,false,0,false
+}
+
 // The requests since the last step, applied in order.
 @(private)
 requests_apply :: proc(
     requests:^Particle_Requests,emitters:^core.Table(Particle_Emitter),overrides:^core.Table(Particle_Override),
-    clocks:^Particle_Clocks,sync:^Particle_Sync,problems:^core.Problems,assets:^host.Assets=nil,playing:=true,
-    hierarchy:core.Ref(core.Hierarchy)={},
+    clocks:^Particle_Clocks,effects:Clock_Effects,problems:^core.Problems,playing:bool,
+    hierarchy:core.Ref(core.Hierarchy),
 ) {
     for &request in core.take(&requests.queue) {
         if request.command==.Run_Tree {
@@ -87,9 +94,8 @@ requests_apply :: proc(
             for e:=request.entity;e!=core.NONE;e=core.subtree_next(hierarchy,request.entity,e) {
                 if !core.has(emitters,e) {continue}
                 emitter:=core.edit(emitters,e)
-                clock:=clocks_resolve(clocks,sync,overrides,assets,e,emitter^)
+                clock:=clocks_resolve(clocks,effects,overrides,e,emitter^)
                 if clock==nil {continue}
-                was_active:=emitter.active if playing else emitter.preview
                 if playing {emitter.active=true} else {emitter.preview=true}
                 for layer in 0..=int(clock.layers) {
                     c:=clock_find(clocks,e,layer)
@@ -97,9 +103,7 @@ requests_apply :: proc(
                     c.paused=false
                     if restart_live {
                         clock_restart(c)
-                    } else if !was_active || c.done || !emitter.loop && c.time>=f64(c.emission.duration) {
-                        c.time,c.pending,c.done,c.program_until=0,0,false,0
-                    }
+                    } else {clock_start(c,emitter.loop)}
                 }
                 matched+=1
             }
@@ -113,7 +117,7 @@ requests_apply :: proc(
         clock:^Emitter_Clock
         if error==.None {
             emitter,_:=core.get(emitters,request.entity)
-            if clock=clocks_resolve(clocks,sync,overrides,assets,request.entity,emitter);clock==nil {error=.Invalid_Entity}
+            if clock=clocks_resolve(clocks,effects,overrides,request.entity,emitter);clock==nil {error=.Invalid_Entity}
         }
         if error==.None {
             #partial switch request.command {
@@ -124,9 +128,7 @@ requests_apply :: proc(
                 if active {
                     for layer in 0..=int(clock.layers) {
                         c:=clock_find(clocks,request.entity,layer)
-                        if c!=nil && (c.done || !emitter.loop && c.time>=f64(c.emission.duration)) {
-                            c.time,c.pending,c.done,c.program_until=0,0,false,0
-                        }
+                        if c!=nil {clock_start(c,emitter.loop)}
                     }
                 }
             case .Restart,.Pause,.Resume,.Burst:
@@ -140,7 +142,7 @@ requests_apply :: proc(
                     case .Pause: c.paused=true
                     case .Resume: c.paused=false
                     case .Burst:
-                        if !c.paused {
+                        if !c.paused && request.count>0 {
                             births_add(c,c.time,request.count,request.count,0)
                             c.done=false
                         }
@@ -155,7 +157,7 @@ requests_apply :: proc(
                     emitter,_:=core.get(emitters,request.entity)
                     layer:=max(request.layer,1)-1
                     if int(layer)>int(clock.layers) {error=.Unknown_Field;break}
-                    info:=particle_resolve(assets,emitter.particle,&override,emitter.preset,layer)
+                    info:=particle_resolve(effects.assets,emitter.particle,&override,emitter.preset,layer)
                     error=value_put(&override,request.name,request.value[:],&info,request.layer)
                 case .Value_Remove: value_drop(&override,request.name,request.layer)
                 case .Values_Clear: override={}

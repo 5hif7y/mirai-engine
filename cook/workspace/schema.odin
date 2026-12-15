@@ -1,64 +1,68 @@
 package workspace
 
 import "core:os"
-import "core:slice"
 import "core:strings"
+import "core:thread"
+import "core:time"
 import "mirai:project"
 import "mirai:std/base"
 
-// Include additions and removals, and hash the bytes the generator actually parsed.
-// A checkout can move. Only names relative to a source root enter the digest.
-schema_fingerprint :: proc(p:^project.Project,parsed:map[string]string=nil) -> (hash:u64,ok:bool) {
+@(private)
+schema_skip :: proc(name:string) -> bool {return name[0]=='.' || name=="testdata"}
+
+@(private)
+schema_source :: proc(name:string) -> bool {
+    return strings.has_suffix(name,".odin") && !strings.has_suffix(name,"_test.odin")
+}
+
+@(private)
+schema_child :: proc(folder,name:string,key:u64,total:^u64,depth:=0) -> bool {
+    if depth>128 {return false} // symlink cycle
+    path,error:=strings.concatenate({folder,"/",name})
+    return error==nil && schema_tree(path,base.name_hash("/",base.name_hash(name,key)),total,depth)
+}
+
+@(private)
+schema_stamp :: proc(key:u64,name:string,size,modified:i64) -> u64 {
+    return base.hash_mix(base.hash_mix(base.name_hash(name,key),u64(size)),u64(modified))
+}
+
+// A local cache key. Mix each relative path before adding its stamp so that
+// directory enumeration order is immaterial, including after a rename.
+schema_fingerprint :: proc(p:^project.Project) -> (hash:u64,ok:bool) {
+    if p==nil || p.root=="" {return}
     context.allocator=context.temp_allocator
-    tree :: proc(folder:string,h:^u64,parsed:map[string]string,depth:=0) -> bool {
-        if depth>128 {return false} // symlink cycle
-        entries,error:=os.read_all_directory_by_path(folder,context.allocator)
-        if error!=nil {return false}
-        slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
-        for e in entries {
-            if strings.has_prefix(e.name,".") || e.name=="testdata" {continue}
-            path:=project.path(folder,e.name)
-            if e.type==.Directory || e.type==.Symlink && os.is_dir(path) {
-                child:=u64(0)
-                if !tree(path,&child,parsed,depth+1) {return false}
-                if child!=0 {h^=base.hash_combine(h^,base.hash_combine(base.name_hash(e.name),child))}
-                continue
-            }
-            if !strings.has_suffix(e.name,".odin") || strings.has_suffix(e.name,"_test.odin") {continue}
-            source,held:=parsed[path]
-            if !held {
-                data,read:=os.read_entire_file(path,context.allocator)
-                if read!=nil {return false}
-                source=string(data)
-            }
-            h^=base.hash_combine(base.hash_combine(h^,base.name_hash(e.name)),base.hash64(transmute([]u8)source))
+    Engine :: struct {root:string,hash:u64,ok:bool}
+    engine:=Engine{root=p.engine_root}
+    scan :: proc(e:^Engine) {
+        context.allocator=context.temp_allocator
+        if e.root=="" {e.ok=true;return}
+        for folder in ([]string{"core","asset","engine","editor","std","render","host","ui","audio","rhi","platform"}) {
+            if !schema_child(e.root,folder,base.HASH_SEED,&e.hash) {return}
         }
-        return true
+        e.ok=true
     }
-    folders:=[]string{"core","asset","engine","editor","std","render","host","ui","audio","rhi","platform"}
-    roots,failed:=make([dynamic]string,0,len(folders)+2+2*len(p.active))
-    if failed!=nil {return 0,false}
-    for folder in folders {
-        append(&roots,project.path(p.engine_root,folder))
+    worker:=thread.create_and_start_with_poly_data(&engine,scan) if len(p.active)>0 else nil
+    if worker==nil {scan(&engine)}
+    defer {
+        if worker!=nil {thread.join(worker);thread.destroy(worker)}
+        hash=base.hash_mix(hash,engine.hash)
+        ok&&=engine.ok
     }
-    append(&roots,project.folder_path(p.root,.Game),project.folder_path(p.root,.Editor))
+    if manifest,err:=os.stat(project.path(p.root,project.PROJECT_FILE),context.allocator);err==nil {
+        hash=schema_stamp(base.HASH_SEED,manifest.name,manifest.size,time.to_unix_nanoseconds(manifest.modification_time))
+    } else if err!=.Not_Exist {return 0,false}
+    for folder in ([]project.Folder{.Game,.Editor}) {
+        if !schema_tree(project.folder_path(p.root,folder),base.hash_mix(base.HASH_SEED,u64(folder)),&hash) {return 0,false}
+    }
     parts:=project.PART_NAMES
     for index in p.active {
         plugin:=&p.plugins[index]
-        hash=base.hash_combine(hash,base.name_hash(base.text_get(plugin.manifest.name[:])))
+        name:=base.name_hash(base.text_get(plugin.manifest.name[:]))
+        hash=base.hash_mix(hash,name)
         for part in ([]project.Plugin_Part{.Runtime,.Editor}) {
-            append(&roots,project.path(plugin.folder,parts[part]))
+            if part in plugin.manifest.parts && !schema_child(plugin.folder,parts[part],name,&hash) {return 0,false}
         }
-    }
-    manifest:=project.path(p.root,project.PROJECT_FILE)
-    if os.is_file(manifest) {
-        data,error:=os.read_entire_file(manifest,context.allocator)
-        if error!=nil {return 0,false}
-        hash=base.hash_combine(hash,base.hash64(data))
-    }
-    for root,i in roots {
-        hash=base.hash_combine(hash,u64(i))
-        if os.is_dir(root) && !tree(root,&hash,parsed) {return 0,false}
     }
     return hash,true
 }

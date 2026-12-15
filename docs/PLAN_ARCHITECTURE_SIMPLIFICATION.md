@@ -21,9 +21,9 @@ Navigation) are integrated on `integration/arch-simplification` with zero replay
   multi-step POD sequences in `Mind`). Visual node graphs, AnimGraphs and Blueprints remain banned.
 - **Zero backward compatibility during this refactor.** Remove legacy converters and update
   in-repo consumers (`demo/`, `templates/`, tests) in the same task, and return a clear
-  version-mismatch error on older assets. **Post-simplification policy:** once Wave 2 closes,
-  future format version bumps ship a lightweight one-shot migration step that runs once only when
-  an older version is detected (never on every normal open or CLI call).
+  version-mismatch error on older assets. **Post-simplification policy.** Future kind version
+  bumps ship a one-shot step in `cook/migrate`. Only `mirai migrate <project>` runs these steps
+  for outdated assets. Ordinary opens and CLI commands never run a migration pass.
 - **Single writer per workspace.** Offline CLI writes directly under a workspace lock only when no
   editor holds the project; when an editor session is open, mutations route through RPC with
   expected revision so undo history and Kai Live stay intact.
@@ -126,9 +126,11 @@ and zero `World_Transform` lag after `simulate`.
    `Prefab_Decorator` hooks from `plugins/*/editor` via `World_Info`/`author` and report missing
    decorators explicitly instead of silently omitting plugin data.
 5. **Fast zero-DLL offline CLI + single-writer routing:**
-   - Emit a compact `world_schema.bin` during `mirai generate` and cache the registry index in
-     `.mirai/registry.idx` so `mirai scene|prefab|vfx|anim|records query/patch` executes batch
-     operations without loading the game DLL (even while game `.odin` code does not compile).
+   - `mirai scene` (including `.prefab`), `ui`, `records` and `texts` support offline authoring
+     without an editor. Scene reads and edits refresh missing or stale `world_schema.bin` from
+     source without compiling the game. Source metadata and `.mirai/registry.idx` let batches
+     reuse unchanged layouts and asset entries. Unrelated syntax errors do not block edits.
+     Use `mirai rpc` with an open editor for visual VFX (`.particle`) and animation (`.character`).
    - Enforce single writer per workspace: if an editor session holds the project, CLI mutations
      route through RPC with expected revision (entering undo history as one step); otherwise CLI
      acquires a workspace lock and writes offline.
@@ -280,6 +282,7 @@ plugins/navigation/runtime --no-gpu`, prefab/save entity-remapping test for `Min
    packages `--no-gpu`, `mirai play test`, `mirai scene check`).
 2. Run one clean GPU validation pass (`mirai render check --fast` + VFX `Stateless` vs `Stateful`
    `mirai bench` numbers + `demo` live play audit).
-3. Establish the **post-simplification baseline** for future format changes: add the minimal
-   one-shot migration runner hook triggered **only** when an older asset version is encountered and
-   executed once.
+3. **Post-simplification baseline.** The `cook/migrate` registry starts empty. With the editor
+   closed, `mirai migrate <project>` takes the writer lock and scans project assets once. It
+   applies each older file's ordered steps in memory and writes only the final version. Tests
+   cover an ordered v1 to v3 chain, a repeat pass with zero rewrites and version mismatches.

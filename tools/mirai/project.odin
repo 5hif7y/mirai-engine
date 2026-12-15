@@ -11,6 +11,7 @@ import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/install"
 import kai_assets "mirai:cook/kai"
+import "mirai:cook/migrate"
 import "mirai:cook/workspace"
 import vcs "mirai:kai"
 import "mirai:project"
@@ -24,6 +25,7 @@ BUILD_USAGE :: "build tools|kai [--target linux_arm64] [--debug]"
 BUILD_ENGINE_USAGE :: "build engine [--release] [--force]"
 BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--release] [--out folder] [--store folder]"
 GENERATE_USAGE :: "generate [project]"
+MIGRATE_USAGE :: "migrate <project>"
 EDIT_USAGE :: "edit [project] [--release] [--store folder] [editor arguments]"
 PLAY_USAGE :: "play [project] [--release] [player arguments]"
 
@@ -241,6 +243,21 @@ engine_report :: proc(result:build.Engine_Result,root:string,out:=os.stdout) -> 
     if result.failure==.Out_Of_Memory {fmt.eprintln(out_of_memory_text("mirai build engine"))}
     fmt.eprintfln("mirai build engine: %s failed (%v).",result.step,result.failure)
     return 1
+}
+
+cmd_migrate :: proc(root:string,args:[]string) -> int {
+    if code:=positionals_only("migrate",args);code!=0 {return code}
+    if len(args)!=1 {fmt.eprintfln("Usage: mirai %s",MIGRATE_USAGE);return 2}
+    p,error:=project.open(args[0],root)
+    if error.code!=.None {
+        fmt.eprintfln("mirai migrate: %s",project_error_text(args[0],error))
+        return 1
+    }
+    defer project.close(&p)
+    rewritten,problem:=migrate.run(&p)
+    if problem!="" {fmt.eprintfln("mirai migrate: %s",problem);return 1}
+    fmt.printfln("%d assets migrated.",rewritten)
+    return 0
 }
 
 // mirai generate [project]: writes the generated packages and says what the

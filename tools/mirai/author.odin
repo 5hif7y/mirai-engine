@@ -11,10 +11,10 @@ import "mirai:project"
 
 UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <document> [...] | check [<asset>...] [--project P]"
 TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> [...] | export <file.csv> | import <file.csv>... [--project P]"
-SCENE_USAGE :: "scene read <asset>... [--out <file>] | write|patch <asset> <document> [...] [--revision R | --if-revision R] | check [<asset>...] [--project P]"
+SCENE_USAGE :: "scene read <scene|prefab>... [--out <file>] | write|patch <asset> <document> [...] [--revision R | --if-revision R] | check [<asset>...] [--project P]"
 RECORDS_USAGE :: "records create <table> [<document>] | read <table>... [--out <file>] | write|patch <table> <document> [...] | check [<table>...] [--project P]"
 
-// The offline program uses engine libraries. Only checks and UI binding paths
+// The offline program refreshes scene layouts from source. Only checks and UI binding paths
 // need reflection from the project library. An editor takes writes before
 // any build checks, including when the game sources would fail to compile.
 

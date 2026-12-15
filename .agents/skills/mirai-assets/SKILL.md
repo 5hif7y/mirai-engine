@@ -4,8 +4,8 @@ description: Mirai binary assets (.scene, .prefab, .mat, .mesh, .tex, .anim, .so
   .ui, .font, .strings, .prompts, .records and those of plugins, such as .terrain and .pcg),
   their container, the `asset` package, the registry, prefab resolution (`cook/prefab`), the
   compression of assets (MDC2 in `std/compressor/data`),
-  `std/serial` and the `mirai asset` tool. Use when reading, creating or editing an asset, adding
-  an asset type or a serialized component, compressing or decoding asset data, or when an asset
+  `std/serial`, `mirai asset` and `mirai migrate`. Use when reading, creating or editing an asset,
+  adding an asset type or serialized component, compressing or decoding asset data, or when an asset
   does not load.
 ---
 
@@ -47,6 +47,9 @@ instances, registry).
 
 1. **Look before touching.** Inspect with the [CLI](references/cli.md); the file's schema allows
    reading any type.
+   Offline, `mirai scene` refreshes layouts for `.scene` and `.prefab` automatically.
+   `mirai ui`, `mirai records` and `mirai texts` also work without an editor. For visual VFX
+   (`.particle`) and animation (`.character`) edits, use `mirai rpc` with an open editor.
 2. **Editing an existing asset.** `mirai asset set` or `unpack`/`pack`; a scene or a `.ui`, by
    its document (`mirai scene|ui read` and `write`), its only text: `dump`
    prints it ([CLI](references/cli.md)). From code: `asset.Document`, or `asset.Scene` for
@@ -72,7 +75,8 @@ instances, registry).
      field.
    - Raise the kind's `*_VERSION` when its stored fields or their meaning change. Raise
      `SCENE_VERSION` when field names cannot describe a component change, such as splitting
-     a field. Regenerate affected files ([versions](references/formats.md#versions)).
+     a field. Register a one-shot step in `cook/migrate` and update affected files with
+     `mirai migrate <project>` ([versions](references/formats.md#versions)).
 4. **Adding an asset type.** Choose a fourcc and extension, declare the flat structs of its tables,
    write them with `document_put`/`document_put_row` and read them with `asset_rows`/`asset_row`.
    Minimal example: `asset/texture.odin` (description, `*_document`, `*_view`, `*_check`).
@@ -158,7 +162,8 @@ instances, registry).
     `std/base/texts_test.odin` and `host/content_interface_test.odin`; the tools of the texts
     (keys, CSV, what is missing): `cook/author/texts_test.odin`; game data tables:
     `asset/records_test.odin`;
-  - versions: `asset/versions_test.odin` and `asset/cli_test.odin` check stale files,
+  - versions: `mirai test cook/migrate --no-gpu` checks ordered steps and unchanged files.
+    `asset/versions_test.odin` and `asset/cli_test.odin` check stale files,
     `cook/author/command_test.odin` checks project open and scene reads. For a
     renamed field and what a load reports it loses:
     `a_renamed_field_keeps_its_value_through_each_name_it_had` of `std/serial` and

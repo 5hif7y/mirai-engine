@@ -41,8 +41,8 @@ mirai rpc --project . batch --file island.json
 
 ## As a file of text
 
-`mirai scene` reads and writes a nested document. Offline edits use the last component layouts
-from `mirai generate .`. An open editor applies edits to its own workspace in one undo step.
+`mirai scene` reads and writes nested scene and prefab documents. Offline edits refresh component
+layouts automatically. An open editor applies edits to its own workspace in one undo step.
 Finish gestures, stop Play and leave Live before editing. Pass the `revision` from the read
 to the next write or patch with `--revision R`. It covers the editor workspace or one offline
 file. Read again before retrying a rejected edit. If an external edit blocks saving, save the

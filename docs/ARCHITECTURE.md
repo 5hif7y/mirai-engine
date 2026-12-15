@@ -414,8 +414,11 @@ Numbered layers; a package only imports lower layers.
   `mirai kai` call it alike.
   `cook/author` shares scene and UI documents between the editor and CLI on top of `asset`, `ui`,
   `core`, `host` and `engine/*`. The `core` codec for `world_schema.bin` carries component layouts,
-  constant defaults and a source fingerprint. Offline scene edits check the fingerprint through
-  `cook/workspace` before using generated types.
+  constant defaults and a source fingerprint. Offline scene and prefab commands check source
+  metadata through `cook/workspace`. The author program supplies the `cook/build` generator
+  to refresh missing or stale layouts without compiling the game.
+  `cook/migrate` owns the version steps for binary assets. Only `mirai migrate <project>`
+  runs the pass under the workspace writer lock, replacing each outdated file once.
   The editor and offline author take the same `cook/workspace` lock. When the editor holds it,
   CLI writes go through the editor with an expected revision and one undo step. `cook/records`
   is a table of game data (`.records`) as it is edited and its rows as text, which the editor's

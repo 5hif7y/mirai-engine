@@ -41,7 +41,7 @@ import "mirai:std/serial"
 //   texts import <file.csv>       makes the keys of a CSV say its texts
 //
 // UI documents are the project files. Only explicit checks and path queries need game types.
-// Scene documents use the last generated layouts. Checks use the compiled game.
+// Scene documents refresh their generated layouts on demand. Checks use the compiled game.
 
 // The asset may also be a file outside the assets of the project: that file
 // read in place of the asset with its id (another version of it, as git
@@ -100,10 +100,10 @@ BUILD_FIX :: "mirai build editor <project> builds it"
 
 // Opens the project at root with the assets of its plugins. library false
 // leaves the types of its game out. problem: why it does not open.
-project_open :: proc(p:^Project,root,engine:string,library:=true,lazy_recipes:=false,portable:=false) -> (problem:string) {
+project_open :: proc(p:^Project,root,engine:string,library:=true,lazy_recipes:=false,generate:Schema_Generate=nil) -> (problem:string) {
     opened,error:=project.open(root,engine,context.temp_allocator)
     if error.code!=.None {return project.error_text(root,error,context.temp_allocator)}
-    if portable {if why:=scene_types(p,&opened);why!="" {return why}}
+    if generate!=nil {if why:=scene_types(p,&opened,generate);why!="" {return why}}
     p.root=strings.clone(opened.root)
     p.name=strings.clone(base.text_get(opened.manifest.name[:]))
     p.assets_root=project.folder_path(p.root,.Assets)
@@ -324,7 +324,7 @@ query_print :: proc(result:$T,problem:string,output,errors:io.Writer) -> int {
     return 0
 }
 
-command :: proc(args:[]string,output,errors:io.Writer) -> int {
+command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate) -> int {
     engine:string
     roots:=make([dynamic]string,context.temp_allocator)
     rest:=make([dynamic]string,context.temp_allocator)
@@ -376,14 +376,15 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
         if !taken {fmt.wprintfln(errors,"mirai %s: cannot take the workspace lock in %s (%s)",rest[0],root,holder);return 1}
         writer=lock
     }
-    return command_project(&p,root,engine,kind,rest[:],output,errors)
+    return command_project(&p,root,engine,kind,rest[:],output,errors,generate)
 }
 
 @(private="file")
-command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]string,output,errors:io.Writer) -> int {
+command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]string,output,errors:io.Writer,generate:Schema_Generate) -> int {
     verb:=rest[1]
     library:=workspace.author_runtime(rest[0],verb)
-    if problem:=project_open(p,root,engine,library,lazy_recipes=rest[0]!="scene" || !library,portable=rest[0]=="scene" && !library);problem!="" {
+    portable:=rest[0]=="scene" && !library
+    if problem:=project_open(p,root,engine,library,lazy_recipes=rest[0]!="scene" || !library,generate=generate if portable else nil);problem!="" {
         fmt.wprintfln(errors,"mirai %s %s: %s",rest[0],verb,problem)
         return 1
     }

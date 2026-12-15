@@ -112,9 +112,13 @@ The [text commands](../../../../docs/game/assets/text-sources.md) use `cook/auth
 [`ui.inspect`/`ui.write`](../../mirai-plugins/references/ui-inspector.md#api) and
 [`scene.inspect`/`scene.write`](methods.md#scene) documents.
 
-- Offline `scene read|write|patch` uses `.mirai/gen/world_schema.bin` from `mirai generate`.
-  The file holds layouts, constant defaults and a source fingerprint. Regenerate after changing
-  project, plugin or engine sources. An edit that needs an unevaluated default requires the editor.
+- `mirai scene` (including `.prefab`), `ui`, `records` and `texts` support offline authoring without
+  an editor. Use `mirai rpc` with an open editor for visual VFX (`.particle`) and animation
+  (`.character`) authoring.
+- `scene read|write|patch` refreshes `.mirai/gen/world_schema.bin` from source when missing or
+  stale. It checks source paths, sizes and modification times and uses portable layouts and
+  constant defaults without compiling the game. Fix syntax errors in files that declare
+  components. An edit that needs an unevaluated default requires the editor.
   UI, records and texts carry their own schemas. The asset scan reuses `.mirai/registry.idx`
   entries with matching path, size and modification time. Batch reads and edits open once.
 - `scene read` returns an opaque `revision`. Pass it to `scene patch` or `scene write` with

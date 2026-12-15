@@ -33,7 +33,7 @@ rules.
   [Play](references/methods.md#play) and
   [editor and viewport](references/methods.md#editor-and-viewport).
 - Botless navigation (`drive`, `look_at`): [drive](../../../docs/game/testing/scenario.md#drive).
-- UI files (`ui.write`, `ui.inspect`) and offline CLI (`mirai ui`, `mirai scene`):
+- UI files (`ui.write`, `ui.inspect`) and offline CLI (`scene`, `ui`, `records`, `texts`):
   [writing-ui](../../../docs/game/ui/writing-ui.md) and
   [`mirai ui` and `mirai scene`](references/api.md#mirai-ui-and-mirai-scene).
 - Player-like testing, scenarios and assertions: [testing like a player](#testing-like-a-player),
@@ -208,6 +208,10 @@ mirai rpc --port 17940 engine.diagnostics '{}' --select problems
   and a job only with `eco kill` of its own id.
 
 ## Workflow
+
+`mirai scene`, `mirai ui`, `mirai records` and `mirai texts` support offline edits without an
+editor. Scene commands refresh layouts automatically for both `.scene` and `.prefab`. Use
+`mirai rpc` with an open editor for visual VFX (`.particle`) and animation (`.character`) edits.
 
 ### Driving an open editor
 

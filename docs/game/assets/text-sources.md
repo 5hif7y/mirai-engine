@@ -1,13 +1,13 @@
 # Interfaces and scenes as text
 
-A `.ui` in `assets/` is UTF-8 JSON. Edit it directly or use the UI commands. Keep the top-level
-`"version": 1` and `id` unchanged so scenes and widgets keep their references. Cooking writes a
-binary copy for the game. Scene commands convert binary `.scene` and `.prefab` files to text.
+Edit UTF-8 JSON `.ui` files directly or with `mirai ui`. Preserve `"version": 1` and `id` so
+references stay valid. Cooking writes a binary copy. `mirai scene` converts binary `.scene` and
+`.prefab` files to text. These commands work offline, as do `mirai records` and `mirai texts`. Use
+`mirai rpc` with an open editor for visual VFX (`.particle`) and animation (`.character`) edits.
 
 ## The loop
 
 ```sh
-mirai generate .                                  # once, and after source changes
 mirai scene read arena/main.scene --out main.json # the document of the scene
 mirai scene write arena/main.scene main.json      # the scene says the document
 mirai scene patch arena/main.scene delta.json     # merge changes into an existing scene
@@ -19,8 +19,9 @@ mirai ui write hud/score.ui score.json            # an asset that does not exist
   atomic per file and stop on error. See [workspace ownership](whole-scene.md#as-a-file-of-text).
 - To guard an edit, copy the `revision` from `scene read` and pass it as `--revision R` or
   `--if-revision R` on `scene write` or `scene patch`. The JSON field alone leaves it unguarded.
-- Offline edits use generated layouts and constant defaults even if the game fails to compile.
-  Regenerate if the sources changed. Use the editor when a default requires compiled code.
+- Scene commands refresh layouts and constant defaults automatically, even if unrelated code
+  fails to compile. Fix syntax errors in files that declare components. Use the editor when a
+  default requires compiled code.
 - Run `mirai build editor .` for `scene check`, `ui check`, `records check` or `ui paths`.
 
 ## An interface
@@ -37,9 +38,8 @@ A widget is a file of its own, named in `use` by its path under `assets/`. Writi
 
 ## A scene
 
-The entities at the top of the scene, nesting by `children`. It is the document `scene.write` of
-the editor takes and the `tree` of `scene.inspect` with `root` gives:
-one grammar, with or without an editor.
+Entities nest under `children`. The editor's `scene.write` takes the same document that
+`scene.inspect` with `root` returns in `tree`.
 
 ```json
 {"entities": [
@@ -74,7 +74,6 @@ one grammar, with or without an editor.
   `"root"` names the one entity the document declares instead of the whole scene, by its name, a
   path `Parent/Child` or its id.
 - A `.prefab` has one top-level entity. It shares the document layout of a `.scene`.
-
 
 ## Small edits
 

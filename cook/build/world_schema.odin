@@ -1,8 +1,10 @@
 package build
 
+import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:odin/ast"
+import "core:odin/tokenizer"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -13,6 +15,58 @@ import "mirai:std/base"
 import "mirai:std/serial"
 
 WORLD_SCHEMA_FILE :: core.WORLD_SCHEMA_FILE
+
+// Reuse the generator's package cache, omitting broken implementation files
+// only for offline authoring. Never feed a partial component to the layout writer.
+world_schema_generate :: proc(p:^project.Project) -> (data:[]u8,problem:string) {
+    if p==nil || p.root=="" {return nil,"missing project root"}
+    context.allocator=context.temp_allocator
+    parsed:=parsed_make()
+    for lib in plugin_libraries(p,true,parsed=&parsed) {
+        for path in lib.packages {
+            folder:=project.path(lib.root,path)
+            errors:=make([dynamic]string)
+            name,files,_:=sources_read(folder,&errors,parsed=&parsed)
+            n:=0
+            for file in files {
+                if file.syntax_error_count==0 {
+                    if file.pkg_name!=name && len(errors)>0 {return nil,errors[0]}
+                    files[n]=file
+                    n+=1
+                    continue
+                }
+                if why:=schema_syntax_problem(file);why!="" {return nil,why}
+            }
+            if n==len(files) {continue}
+            parsed.packages[{slashes(folder,context.allocator),false}]={name=name,files=files[:n],ok=true}
+        }
+    }
+    out:=world_generate(p,parsed=&parsed,schema=true)
+    if len(out.errors)>0 {return nil,strings.join(out.errors,"\n")}
+    return out.schema,""
+}
+
+// Failed parses can lack the declaration node itself. Look for the attribute
+// in the tokens, ignoring mentions in comments and string literals.
+@(private="file")
+schema_syntax_problem :: proc(file:^ast.File) -> string {
+    t:tokenizer.Tokenizer
+    tokenizer.init(&t,file.src,file.fullpath,nil)
+    attribute:=false
+    for {
+        token:=tokenizer.scan(&t)
+        if token.kind==.EOF {return ""}
+        switch token.text {
+        case "@": attribute=true
+        case ")": attribute=false
+        case "component":
+            if attribute {
+                return fmt.tprintf("%s(%d:%d): syntax error in component declaration file",
+                                   file.fullpath,token.pos.line,token.pos.column)
+            }
+        }
+    }
+}
 
 @(private="file")
 Schema_Source :: struct {
@@ -29,7 +83,13 @@ Schema_Source :: struct {
 @(private)
 world_schema_bytes :: proc(g:^Generator,defines:[]string) -> []u8 {
     b:=Schema_Source{g=g,defines=defines,packages=make(map[string]^Package),types=make(map[string]serial.Type_Index)}
-    for pkg in g.packages {b.packages[pkg.path]=pkg}
+    for pkg in g.packages {
+        for file in pkg.files {
+            if file.syntax_error_count==0 {continue}
+            if why:=schema_syntax_problem(file);why!="" {append(&g.errors,why);return nil}
+        }
+        b.packages[pkg.path]=pkg
+    }
     serial.schema_init(&b.schema)
     roots,no_roots:=make([]core.World_Schema_Entry,len(g.types))
     if no_roots!=nil {return nil}
@@ -51,11 +111,7 @@ world_schema_bytes :: proc(g:^Generator,defines:[]string) -> []u8 {
         p,error=project.open(g.root,g.engine_root,context.temp_allocator)
         if error.code!=.None {return nil}
     }
-    parsed:=make(map[string]string,context.temp_allocator)
-    for _,pkg in b.packages {
-        for file in pkg.files {parsed[slashes(file.fullpath,context.temp_allocator)]=file.src}
-    }
-    sources,ok:=workspace.schema_fingerprint(&p,parsed)
+    sources,ok:=workspace.schema_fingerprint(&p)
     if !ok {return nil}
     core.world_schema_write(&w,&b.schema,roots,sources)
     if w.overflow>0 {return nil}

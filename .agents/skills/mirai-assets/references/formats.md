@@ -123,9 +123,15 @@ reads header + `IMPT` before bulk chunks.
 - `mirai asset verify` reports expected and actual versions. Header scans and `import_peek`
   can still identify a stale output and its source for
   [reimport](../../mirai-imports/references/imports.md#identity-and-reimport).
-- A change to the stored format or meaning raises the kind version. Regenerate affected
-  assets, including those in the demo, templates and tests. Rebuild compressed data when
+- A change to the stored format or meaning raises the kind version. Register the kind's
+  vN to vN+1 step in `cook/migrate` and update affected assets in the demo, templates and tests.
+  The simplification baseline has no legacy steps. Rebuild compressed data when
   `STREAM_VERSION` changes.
+- Close the editor and run `mirai migrate <project>` explicitly. It locks the workspace, scans
+  the project's `assets/` once and applies the registered steps in memory to older binary assets.
+  Each successful chain preserves identity and replaces its file atomically once. Current files
+  stay untouched. A missing step or newer version stops the run with a version mismatch. Earlier
+  successful rewrites stand. Ordinary opens and commands never run this pass.
 - Within the current scene version, game types migrate by field name (`serial.Migration`).
   An added field such as `Interactable.offset` takes its default. Raise `SCENE_VERSION` when
   field names cannot express the change. Asset-kind rows require every field (`whole=true`).

@@ -30,7 +30,7 @@ Run_Result :: struct {code:int,out,err:string}
 @(private="file")
 author_run :: proc(args:..string) -> Run_Result {
     output,errors:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
-    code:=command(args,strings.to_writer(&output),strings.to_writer(&errors))
+    code:=command(args,strings.to_writer(&output),strings.to_writer(&errors),build.world_schema_generate)
     return {code,strings.to_string(output),strings.to_string(errors)}
 }
 
@@ -178,13 +178,20 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     text,error:=os.read_entire_file(hud,context.temp_allocator)
     if !testing.expect(t,error==nil && strings.has_prefix(string(text),"{\n"),"the document is a file of text") {return}
     testing.expect_value(t,run(base_args,"ui","read","--sources").code,2)
-    // Writing source needs no library. Checking paths and reading scenes still need the types.
+    // Round trips use source alone. Explicit checks still need the game library.
     testing.expect_value(t,run(base_args,"ui","write","hud/hud.ui",hud).code,0)
     before:=file_bytes_at(root,"assets/hud/hud.ui")
-    for args in ([][]string{{"ui","check"},{"scene","read","arena/main.scene"},{"scene","write","arena/main.scene",hud},{"scene","check"}}) {
+    scene:=project.path(root,"scene.json",allocator=context.temp_allocator)
+    testing.expect(t,os.write_entire_file(scene,`{"replace":false,"entities":[{"name":"Offline"}]}`)==nil)
+    wrong:=run(base_args,"scene","write","arena/main.scene",hud)
+    testing.expect(t,wrong.code==1 && strings.contains(wrong.err,"document has no 'version'"),wrong.err)
+    saved:=run(base_args,"scene","write","arena/main.scene",scene)
+    testing.expect(t,saved.code==0,saved.err)
+    exported:=run(base_args,"scene","read","arena/main.scene")
+    testing.expect(t,exported.code==0 && strings.contains(exported.out,`"name": "Offline"`),exported.err)
+    for args in ([][]string{{"ui","check"},{"scene","check"}}) {
         refused:=run(base_args,..args)
-        fix:="mirai generate" if args[0]=="scene" && args[1]!="check" else "mirai build editor"
-        testing.expectf(t,refused.code==1 && refused.out=="" && strings.contains(refused.err,fix),"%v: %d %s%s",args,refused.code,refused.out,refused.err)
+        testing.expectf(t,refused.code==1 && refused.out=="" && strings.contains(refused.err,"mirai build editor"),"%v: %d %s%s",args,refused.code,refused.out,refused.err)
     }
     testing.expect(t,slice.equal(file_bytes_at(root,"assets/hud/hud.ui"),before))
 
@@ -914,16 +921,17 @@ a_generated_project_with_broken_code_and_no_library_can_patch_in_one_batch :: pr
     if !copied {return}
     context.allocator=context.temp_allocator
     _ = os.remove_all(project.path(root,".mirai"))
-    game:=project.path(root,"game/game.odin")
+    game:=project.path(root,"game/score.odin")
     broken:=project.path(root,"game/broken.odin")
     testing.expect(t,os.write_entire_file(broken,`package game
 broken :: proc() {missing()}
 @(component) Unresolved :: struct {number:i32}
 unresolved_default :: proc() -> Unresolved {return {42}}
 `)==nil)
-    opened,error:=project.open(root,engine,context.allocator)
-    if !testing.expect(t,error.code==.None) {return}
-    if _,ok:=build.generated_write(&opened,.Editor);!testing.expect(t,ok) {return}
+    testing.expect(t,os.write_entire_file(project.path(root,"game/unrelated.odin"),"package game\ninvalid :: proc( {")==nil)
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Score :: struct {points:i32}")==nil)
+    cache:=project.path(root,".mirai/gen/world_schema.bin")
+    testing.expect(t,!os.exists(cache))
     one,two:=project.path(root,"one.json"),project.path(root,"two.json")
     testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Status":{"hits":17},"Interactable":{},"Camera":{},"Exposure":{}}}]}`)==nil)
     testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[2,4,8]}]}`)==nil)
@@ -937,6 +945,15 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     }
     changed:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one,scene,two)
     if !testing.expect(t,changed.code==0,changed.err) {return}
+    first:=file_bytes_at(root,".mirai/gen/world_schema.bin")
+    if !testing.expect(t,len(first)>0) {return}
+    opened,error:=project.open(root,engine,context.allocator)
+    if !testing.expect(t,error.code==.None) {return}
+    unused:Project
+    warm:=scene_types(&unused,&opened,proc(_: ^project.Project) -> ([]u8,string) {
+        return nil,"a warm read ran the generator"
+    })
+    testing.expect(t,warm=="",warm)
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
@@ -990,10 +1007,22 @@ unresolved_default :: proc() -> Unresolved {return {42}}
         testing.expect_value(t,found,i==1 || i==2)
         testing.expect(t,p.registry.stats.reused>0 && p.registry.stats.opened==int(found))
     }
-    testing.expect(t,os.write_entire_file(game,"package game\ninvalid :: proc( {")==nil)
-    stale:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one)
-    testing.expect(t,stale.code!=0 && strings.contains(stale.err,"stale") && strings.contains(stale.err,"mirai generate"),stale.err)
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Score :: struct {points:i32,rank:i32}")==nil)
+    testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Score":{"rank":42}}}]}`)==nil)
+    refreshed:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one)
+    if !testing.expect(t,refreshed.code==0,refreshed.err) {return}
     schema:=file_bytes_at(root,".mirai/gen/world_schema.bin")
+    testing.expect(t,!slice.equal(schema,first))
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Score :: struct {rank: }")==nil)
+    saved_before_error:=file_bytes_at(root,"assets/arena/main.scene")
+    invalid:=author_run("--project",root,"--engine",engine,"scene","patch",scene,two)
+    testing.expect(t,invalid.code!=0 && strings.contains(invalid.err,"score.odin") &&
+                   strings.contains(invalid.err,"syntax error") && strings.contains(invalid.err,"component"),invalid.err)
+    testing.expect(t,slice.equal(saved_before_error,file_bytes_at(root,"assets/arena/main.scene")))
+    failed,written:=build.generated_write(&opened,.Editor)
+    testing.expect(t,!written && len(failed.errors)>0 && strings.contains(failed.errors[0],"score.odin"))
+    testing.expect(t,slice.equal(schema,file_bytes_at(root,".mirai/gen/world_schema.bin")))
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Score :: struct {points:i32,rank:i32}")==nil)
     for cut in ([]int{0,len(schema)/2,len(schema)-1}) {
         p:Project
         _,problem:=scene_tables(&p,schema[:cut])
@@ -1015,9 +1044,10 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     serial.writer_init(&old)
     serial.schema_write(&old,&decoded)
     serial.write_varint(&old,1)
-    testing.expect(t,os.write_entire_file(project.path(root,".mirai/gen/world_schema.bin"),serial.writer_bytes(&old))==nil)
+    testing.expect(t,os.write_entire_file(cache,serial.writer_bytes(&old))==nil)
     mismatch:=author_run("--project",root,"--engine",engine,"scene","read",scene)
-    testing.expect(t,mismatch.code!=0 && strings.contains(mismatch.err,"version mismatch"),mismatch.err)
+    testing.expect(t,mismatch.code==0 && strings.contains(mismatch.out,`"rank": 42`),mismatch.err)
+    testing.expect(t,!os.is_file(project.project_library(root,"editor")))
 }
 
 @(test)

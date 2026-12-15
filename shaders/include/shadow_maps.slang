@@ -50,19 +50,6 @@ float4 shadow_map_clip(Shadow_Map m, float3 local) {
 float shadow_map_distance(Shadow_Map m, float depth) { return m.far - depth * (m.far - m.near); }
 float shadow_map_texel(Shadow_Map m) { return (m.span.z - m.span.x) / float(m.rect.z); }
 
-// Whether a box of the world reaches into the volume of a map.
-bool shadow_map_reaches(Shadow_Map m, float3 low, float3 high) {
-    // The box on the axes of the map, about its center.
-    float3 center = 0.5 * (low + high) - m.origin;
-    float3 half = 0.5 * (high - low);
-    float3 c = float3(dot(center, m.right), dot(center, m.up), dot(center, m.forward));
-    float3 e = float3(dot(half, abs(m.right)), dot(half, abs(m.up)), dot(half, abs(m.forward)));
-    float3 lo = c - e, hi = c + e;
-    if (lo.z > m.far) return false;
-    // What lies nearer the sun than a level of it hides its points too.
-    return hi.x >= m.span.x && lo.x <= m.span.z && hi.y >= m.span.y && lo.y <= m.span.w;
-}
-
 // The filter spans the angle of the sun at SHADOW_SUN_SOFT metres.
 #define SHADOW_TAPS 12u
 #define SHADOW_SUN_SOFT 4.0
@@ -210,6 +197,11 @@ bool sun_map_covers(bool nested) {
     return !nested && sun_levels() != 0u;
 }
 
+// At most two normal offsets, the widest tap and half a texel on both axes.
+float shadow_filter_reach(Shadow_Map m) {
+    return (2.0 * SHADOW_NORMAL_OFFSET + SHADOW_WIDE_MAX + 1.0) * shadow_map_texel(m);
+}
+
 // The half width of the square around the eye, across the light, within
 // which no point takes level m of the sun or reads a texel of it: the points
 // there take the finer levels, up to where they blend into this one
@@ -219,7 +211,7 @@ float sun_level_inner(Shadow_Map m) {
     Shadow_Map first = sun_level(0u);
     float radius = 0.5 * (m.span.z - m.span.x), finest = 0.5 * (first.span.z - first.span.x);
     if (radius < 1.5 * finest) return 0.0;
-    return 0.5 * radius * (1.0 - SHADOW_LEVEL_EDGE) * (1.0 - SHADOW_LEVEL_BAND) - SHADOW_WIDE_MAX * shadow_map_texel(m);
+    return 0.5 * radius * (1.0 - SHADOW_LEVEL_EDGE) * (1.0 - SHADOW_LEVEL_BAND) - shadow_filter_reach(m);
 }
 
 #ifdef SUN_SHADOW_SLOT

@@ -172,3 +172,64 @@ a_stream_forgets_its_texture_with_a_new_stamp :: proc(t: ^testing.T) {
 	testing.expect(t, state.residency.streams[0].levels == 0 && state.residency.streams[0].stamp == stamp + 1)
 	testing.expect(t, state.residency.retarget)
 }
+
+@(test)
+texture_budget_reclaims_only_installed_bytes_and_leaves_space_for_replacements :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	for c in ([]struct {
+		used, budget, held, views, pool, room: u64,
+		limited, tight: bool,
+	}{
+		{0, 0, 0, 0, 0, 0, false, false},
+		{0, 0, 0, 100, 1024, 924, true, false},
+		{5000, 8192, 128, 100, 1024, 924, true, false},
+		{7500, 8192, 1024, 100, 1024, 692, true, true},
+		{7500, 8192, 1024, 100, 0, 692, true, true},
+		{8200, 8192, 100, 0, 1024, 0, true, true},
+		{1900, 2048, 200, 0, 0, 92, true, true},
+	}) {
+		r.budget = {}
+		r.textures.bytes, r.texture_view_bytes = c.held << 20, c.views << 20
+		r.settings.texture_pool_megabytes = u32(c.pool)
+		residency_budget(r, c.used << 20, c.budget << 20)
+		bytes, limited := texture_pool_room(r)
+		testing.expectf(t, bytes == c.room << 20 && limited == c.limited && r.budget.tight == c.tight,
+			"budget %v, got %d bytes, limited %v, tight %v", c, bytes, limited, r.budget.tight)
+	}
+	r.textures.residency.retarget = false
+	residency_budget(r, 1880 << 20, 2048 << 20)
+	testing.expect(t, !r.textures.residency.retarget && r.budget.tight)
+	residency_budget(r, 1700 << 20, 2048 << 20)
+	testing.expect(t, r.textures.residency.retarget && !r.budget.tight)
+}
+
+@(test)
+streams_can_shrink_past_the_tail_when_even_the_tails_do_not_fit :: proc(t: ^testing.T) {
+	for room in ([]u64{0, 8, 128, 8192, 65536, 100000}) {
+		streams := []Texture_Stream{square_stream(1024, 0, -1), square_stream(1024, 0, 0, false)}
+		reduced, pending := texture_targets(streams, 4096, room)
+		bytes := streams[0].chain[streams[0].target] + streams[1].chain[streams[1].target]
+		testing.expectf(t, bytes <= max(room, 8) && pending == 2 && reduced == 1,
+			"%d bytes in %d with two required last mips", bytes, room)
+		testing.expect_value(t, streams[1].target, 10)
+	}
+}
+
+@(test)
+a_promotion_reserves_room_once_until_installation :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	tables := &r.textures.residency
+	defer delete(tables.streams)
+	for _ in 0 ..< 2 {append(&tables.streams, square_stream(256, 1, 0))}
+	for &s in tables.streams {s.target = 0}
+	tables.pending, r.textures.count = 2, 2
+	r.textures.bytes = 2 * tables.streams[0].chain[1]
+	r.settings.texture_pool_megabytes = 1
+	out: [2]Texture_Request
+	for c in ([]struct {growth: u64, requests: int}{{0, 2}, {512 << 10, 1}, {768 << 10, 0}}) {
+		tables.uploads[0] = {active = true, growth = c.growth}
+		testing.expect_value(t, texture_requests(r, out[:], nil), c.requests)
+	}
+}

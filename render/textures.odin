@@ -352,18 +352,32 @@ texture_add_data :: proc(r: ^Renderer, data: Texture_Data, name: string, key:u64
 	return Texture_Handle(index + 1), true
 }
 
-// The bytes the textures may take, and whether they have such a limit: the
-// pool of the settings (texture_pool_megabytes) less what the targets of the
-// views drawn into textures hold.
+// The setting includes texture views. The device allowance already accounts
+// for those targets through the heap usage.
 texture_pool_room :: proc(r: ^Renderer) -> (bytes: u64, limited: bool) {
 	pool := u64(r.settings.texture_pool_megabytes) * 1024 * 1024
-	return pool - min(r.texture_view_bytes, pool), pool > 0
+	if pool == 0 {return r.budget.textures, r.budget.limited}
+	pool -= min(r.texture_view_bytes, pool)
+	if r.budget.limited {pool = min(pool, r.budget.textures)}
+	return pool, true
+}
+
+// Reserve growth while a replacement is being filled. A shrink only gives
+// bytes back once it takes the old texture's entry.
+@(private)
+texture_pool_free :: proc(r: ^Renderer) -> u64 {
+	residency_refresh(r)
+	pool, limited := texture_pool_room(r)
+	if !limited {return max(u64)}
+	held := r.textures.bytes
+	for upload in r.textures.residency.uploads {if upload.active {held += upload.growth}}
+	return pool - min(held, pool)
 }
 
 // The levels of data the pool (texture_pool_room) has no room for, the
 // largest, and the bytes of the others.
 texture_pool_first :: proc(r: ^Renderer, data: Texture_Data) -> (first: int, bytes: u64) {
-	pool, limited := texture_pool_room(r)
+	room := texture_pool_free(r)
 	level_bytes :: proc(data: Texture_Data, level: int) -> u64 {
 		if !data.fields {return u64(len(data.levels[level]))}
 		w, h := max(data.width >> uint(level), 1), max(data.height >> uint(level), 1)
@@ -371,8 +385,8 @@ texture_pool_first :: proc(r: ^Renderer, data: Texture_Data) -> (first: int, byt
 		return row * rows
 	}
 	for _, i in data.levels {bytes += level_bytes(data, i)}
-	// Never below 64 texels: a pool that small is a setting to fix, not a texture to erase.
-	for limited && r.textures.bytes + bytes > pool && first + 1 < len(data.levels) && max(data.width >> uint(first + 1), data.height >> uint(first + 1)) >= 64 {
+	// Every texture needs at least its final mip.
+	for bytes > room && first + 1 < len(data.levels) {
 		bytes -= level_bytes(data, first)
 		first += 1
 	}

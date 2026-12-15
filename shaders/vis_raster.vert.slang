@@ -50,9 +50,14 @@ Stage_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vulk
     Stage_Vertex output = (Stage_Vertex)0;
     Raster_Vertex vertex = raster_vertices[vertex_id];
 #ifdef MIRAI_RASTER_SHADOW
+#ifdef MIRAI_SHADOW_TESTED
     Visible_Cluster entry = visible[raster_source_entry(vertex.source)];
+    uint level = entry.program;
+#else
+    uint level = vertex.source;
+#endif
     float4 inside;
-    output.position = shadow_atlas_clip(sun_level(entry.program), vertex.world, inside);
+    output.position = shadow_atlas_clip(sun_level(level), float4(vertex.position, 1.0), inside);
     for (uint i = 0u; i < 4u; i++) output.clip[i] = inside[i];
 #ifdef MIRAI_SHADOW_TESTED
     Instance inst = scene_instance(entry.instance);
@@ -72,9 +77,9 @@ Stage_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vulk
     output.out_fade = uint(saturate(instance_fade(entry.instance, inst)) * 65535.0 + 0.5);
     output.out_uv = block_uv_at(mesh, c, visible_block(mesh, c, entry), raster_source_local(vertex.source), mask_uv_set(entry.material));
 #endif
-    output.position = view_clip(vertex.world);
+    output.position = view_clip(vertex.position);
 #ifdef MIRAI_CLIP_PLANE
-    output.clip = dot(frame.clip_plane.xyz, vertex.world) + frame.clip_plane.w;
+    output.clip = dot(frame.clip_plane.xyz, vertex.position) + frame.clip_plane.w;
 #endif
     output.out_first = instance_id;
     return output;

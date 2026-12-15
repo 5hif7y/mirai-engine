@@ -567,7 +567,7 @@ Gpu_Cull_Stats :: struct {
 	most_dropped:     [Cull_List]u32,
 	most_raster_need: [2]u32,
 	views_shadow:     Shadow_Stats,
-	shadow_need:      [2]u32, // the most vertices and triangles a round of the maps of the frame would hold in the lists of the raster
+	shadow_need:      [2]u32, // most vertices and triangles across the rounds of one shadow atlas
 	shadow_rows:      [abi.SHADOW_SUN_MAPS]Shadow_Map_Stats, // of each level of the sun, of the last view that drew maps
 }
 #assert(len(Cull_List) == 8)
@@ -629,10 +629,8 @@ gbuffer_normal_decode :: proc "contextless" (texel: Vec4) -> (normal: Vec3, roug
 // They hold a round, not a frame: a cluster that finds no room in them is
 // listed and drawn in the round after, so a view shows a hole only when it
 // needs more than abi.RASTER_ROUNDS times what they hold, and they ask for
-// what all the rounds of a frame wrote, to hold it in one. A round of the maps
-// draws through them too, after the rounds of its view, and asks for what it
-// wrote and left out (Gpu_Cull_Stats.shadow_need): it is the only one of its
-// cull.
+// a share of what all the rounds drew or left out. The maps reuse the
+// same lists after the view.
 Cull_List :: enum {Chunks, Visible, Candidates, Shadow_Groups, Shadow_Chunks, Shadow_Entries, Raster_Vertices, Raster_Triangles}
 CULL_START :: [Cull_List]u32{.Chunks = 1 << 16, .Visible = 1 << 18, .Candidates = 1 << 16, .Shadow_Groups = 1 << 14, .Shadow_Chunks = 1 << 16, .Shadow_Entries = 1 << 18, .Raster_Vertices = 1 << 20, .Raster_Triangles = 1 << 20}
 // The most entries a list holds, its slack included: what a mark or a frame
@@ -646,6 +644,12 @@ CULL_MOST :: [Cull_List]u32{.Chunks = CULL_MARK_MAX, .Visible = CULL_MARK_MAX, .
 RASTER_LIST_SHARE :: 3
 RASTER_LIST_SLACK :: 8
 #assert(abi.RASTER_ROUNDS > RASTER_LIST_SHARE)
+
+@(private)
+raster_round_share :: proc "contextless" (need: u32) -> u32 {
+	return min(need / RASTER_LIST_SHARE + u32(need % RASTER_LIST_SHARE != 0), CULL_MARK_MAX)
+}
+
 // The indices of the meshes drawn whole (Scene_State.mesh_draws) at first: 8 MB,
 // 5,461 clusters, all the levels of a mesh of about 250,000 triangles, or as
 // many glass, overlaid, highlighted and particle meshes as a frame draws.

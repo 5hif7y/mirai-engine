@@ -20,7 +20,7 @@ SHADOW_MAP_ROWS :: abi.SHADOW_MAP_ROWS
 // the first whose square holds it by how far from the eye it lies across the
 // light (sun_pick of shadow_maps.slang). What lies wholly within the square
 // of a level is drawn into none of the coarser ones, whose points lie past it
-// (shadow_level_inside of shadow_cull.slang): a caster is drawn into the
+// (shadow_map_draws of shadow_cull.slang): a caster is drawn into the
 // level or two around where it stands, not into every one that holds it.
 SHADOW_SUN_FIRST :: f32(4)
 // Metres along the light a level of the sun holds past the scene, each way.
@@ -88,7 +88,10 @@ shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec
 			extent = max(extent, linalg.length(corner - eye))
 			low, high = min(low, linalg.dot(corner, axis)), max(high, linalg.dot(corner, axis))
 		}
-		near, far = max(near, low - SHADOW_SUN_MARGIN), min(far, high + SHADOW_SUN_MARGIN)
+		// A scene wholly outside the depth interval can still cast into it.
+		if low - SHADOW_SUN_MARGIN < far && high + SHADOW_SUN_MARGIN > near {
+			near, far = max(near, low - SHADOW_SUN_MARGIN), min(far, high + SHADOW_SUN_MARGIN)
+		}
 	}
 	if camera_far > 0 {extent = min(extent, camera_far)}
 	if distance > 0 {extent = min(extent, distance)}
@@ -107,15 +110,41 @@ shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec
 	return
 }
 
+// Extrude the view toward the sun. A plane facing away is replaced by the
+// planes through its silhouette edges parallel to the light. Adjacent faces
+// are all pairs except the opposing sides of each axis (Frustum_Plane).
+// With n retained faces there are at most n + n*(6-n) planes.
+@(private)
+shadow_caster_planes :: proc "contextless" (frustum: [6]Vec4, toward: Vec3, planes: ^[12]Vec4) -> (count: u32) {
+	for a, i in frustum {
+		da := linalg.dot(a.xyz, toward)
+		if !(da >= 0) {continue}
+		planes[count] = a
+		count += 1
+		if da == 0 {continue}
+		for b, j in frustum {
+			db := linalg.dot(b.xyz, toward)
+			if i / 2 == j / 2 || !(db < 0) {continue}
+			side := b * da - a * db
+			width := linalg.length(side.xyz)
+			if width < 1e-6 {continue}
+			planes[count] = side / width
+			count += 1
+		}
+	}
+	return
+}
+
 // shadow_cull.slang Params_Block.
 @(private)
 Shadow_Params :: struct {
-	draw_count, phase, pad0, pad1:                              u32,
+	draw_count, phase, plane_count, pad1:                       u32,
 	scene_groups, group_capacity, chunk_capacity, entry_capacity: u32,
 	round, last, vertex_capacity, triangle_capacity:             u32,
 	margin:                                                      f32,
 	slot:                                                        u32, // of the stage of a program with a function vertex, the slot of that program (raster_vertices.comp)
 	pad:                                                         [2]u32,
+	planes:                                                      [12]Vec4,
 }
 
 // The maps of the view this frame, drawn into its atlas; false while the
@@ -147,8 +176,8 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	constants.sun_maps = p.frame.sun_maps
 	constants.sun_map_rows = p.frame.sun_map_rows
 	// The cull of the maps the frame draws: by batch, by instance, by cluster,
-	// then the only round of the lists of the raster, which places the
-	// vertices of the clusters and keeps the triangles that cover a texel.
+	// then the rounds of the lists of the raster, which place the
+	// vertices of the clusters and keep the triangles that cover a texel.
 	scene_groups := (u32(len(s.instances)) + abi.BATCH_GROUP - 1) / abi.BATCH_GROUP
 	fixed := scene_groups * a.levels
 	start, start_at := rhi.frame_alloc_typed(r.device, Gpu_Cull_State, 1)
@@ -164,6 +193,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 		draw_count = a.levels, scene_groups = scene_groups,
 		group_capacity = s.cull_capacity[.Shadow_Groups], chunk_capacity = s.cull_capacity[.Shadow_Chunks], entry_capacity = s.cull_capacity[.Shadow_Entries],
 	}
+	params.plane_count = shadow_caster_planes(p.frame.frustum, sun.direction, &params.planes)
 	rhi.cmd_timestamp(cmd, "shadow cull")
 	bind :: proc(p: ^Pass, pipeline: Pipeline_Id, params: ^Shadow_Params) {
 		r, cmd := p.r, p.cmd
@@ -190,29 +220,33 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.shadow_raster_entries)
 	if p.cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, p.cost)}
 	rhi.cmd_dispatch_indirect(cmd, r.shadow_state, u64(offset_of(Gpu_Cull_State, chunk_dispatch)))
-	// What finds no room in the lists of the raster is left out and counted.
-	rhi.cmd_timestamp(cmd, "shadow lists")
-	lists := Raster_Round_Lists{state = r.shadow_state, visible = s.shadow_entries, entries = s.shadow_raster_entries, programs = s.shadow_program_entries, shadow = &params}
-	raster_round_record(r, cmd, 0, true, r.stats_buffer, &lists, p.cost)
-	// The depth of the maps drawn: their squares of the atlas cleared, then a
-	// draw of each raster bin the cull lists into, both faces of every triangle.
-	rhi.cmd_timestamp(cmd, "shadow raster")
-	pass := rhi.Render_Pass_Desc{name = "shadow atlas"}
-	pass.depth = {texture = a.depth, load = .Load, store = .Store}
-	rhi.cmd_begin_render_pass(cmd, &pass)
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Shadow_Map_Clear])
-	set_params(cmd, &params)
-	rhi.cmd_draw(cmd, 6, a.levels)
-	for pipeline, i in ([2]Pipeline_Id{.Shadow_Map, .Shadow_Map_Tested}) {
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[pipeline])
-		set_params(cmd, &params)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.shadow_entries)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.raster_vertices)
-		rhi.cmd_bind_index_buffer(cmd, s.raster_indices)
-		bin := RASTER_BIN_TWO_SIDED | (RASTER_BIN_TESTED if i == 1 else 0)
-		rhi.cmd_draw_indexed_indirect(cmd, r.shadow_state, u64(offset_of(Gpu_Cull_State, draws)) + u64(bin) * size_of(rhi.Draw_Indexed_Indirect), 1)
+	// Only large shadow draws need extra rounds. Each consumes the entries
+	// the preceding one left pending, preserving the depth it drew.
+	lists := Raster_Round_Lists{state = r.shadow_state, visible = s.shadow_entries,
+		entries = s.shadow_raster_entries, programs = s.shadow_program_entries, shadow = &params}
+	rounds := u32(1)
+	if s.raster_shadow_wanted.x > s.cull_capacity[.Raster_Vertices] ||
+	   s.raster_shadow_wanted.y > s.cull_capacity[.Raster_Triangles] {rounds = abi.RASTER_ROUNDS}
+	for round in u32(0) ..< rounds {
+		rhi.cmd_timestamp(cmd, "shadow lists")
+		raster_round_record(r, cmd, round, round + 1 == rounds, r.stats_buffer, &lists, p.cost)
+		rhi.cmd_timestamp(cmd, "shadow raster")
+		pass := rhi.Render_Pass_Desc{name = "shadow atlas"}
+		pass.depth = {texture = a.depth, load = .Clear if round == 0 else .Load, store = .Store, clear = 0}
+		rhi.cmd_begin_render_pass(cmd, &pass)
+		for pipeline, i in ([2]Pipeline_Id{.Shadow_Map, .Shadow_Map_Tested}) {
+			rhi.cmd_bind_pipeline(cmd, r.pipelines[pipeline])
+			set_params(cmd, &params)
+			rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.shadow_entries)
+			rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.raster_vertices)
+			rhi.cmd_bind_index_buffer(cmd, s.raster_indices)
+			bin := RASTER_BIN_TWO_SIDED | (RASTER_BIN_TESTED if i == 1 else 0)
+			draw := round * RASTER_BINS + u32(bin)
+			offset := u64(offset_of(Gpu_Cull_State, draws)) + u64(draw) * size_of(rhi.Draw_Indexed_Indirect)
+			rhi.cmd_draw_indexed_indirect(cmd, r.shadow_state, offset, 1)
+		}
+		rhi.cmd_end_render_pass(cmd)
 	}
-	rhi.cmd_end_render_pass(cmd)
 	return true
 }
 

@@ -11,7 +11,6 @@
 #define MIRAI_DIRECT_GRID_SLANG
 #include "light_weight.slang"
 
-#define DIRECT_FEW 64u
 // The item that stands for the table of a cell with more than DIRECT_FEW lights.
 #define DIRECT_CELL_TABLE 0xFFFFFFFDu
 

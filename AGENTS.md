@@ -100,9 +100,9 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   through RPC when an editor session is open. Drive open editors via `mirai session start`, `mirai
   rpc`/`capture`, `mirai session stop` (never hand-launch `mirai-editor`, write HTTP clients, or
   wrap `rpc` in `json.load`/`sleep` — use `--select`/`--wait-until`).
-- Remote Windows PC: Git Bash only via the
-  [eco recipe](.agents/skills/mirai-agent-api/SKILL.md#5-remote-windows-sessions-eco). Search with
-  Grep or `rg pattern <dir>` (never `grep -r` from root; close `$(...)` with `/dev/null` or
+- Remote sessions (optional, when driving another machine) follow the
+  [remote-session notes](.agents/skills/mirai-agent-api/references/api.md#remote-sessions). Search
+  with Grep or `rg pattern <dir>` (never `grep -r` from root; close `$(...)` with `/dev/null` or
   `xargs -r rg`).
 
 ## Verification
@@ -133,9 +133,11 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   at hand-off, and land shared contracts first. Integrate in batches of 3–5; fix <=20-line fallout
   in place, send larger defects back. Research subagents never edit versioned files.
 - **Machines & processes.** One agent uses a machine's GPU at a time
-  ([turns](.agents/skills/mirai-projects/references/build.md#turns-between-processes)): Windows PC
-  for Vulkan/captures/timings (`eco`), Mac for Metal. Never kill processes you did not start or by
-  name (`pkill`, `killall`, `taskkill //IM`); use `mirai session stop --orphans`.
+  ([turns](.agents/skills/mirai-projects/references/build.md#turns-between-processes)): run local
+  GPU verification directly on the active machine (Linux/Windows for Vulkan, macOS ARM64 for
+  Metal); remote sessions are optional when a separate machine is used. Never kill processes you
+  did not start or by name (`pkill`, `killall`, `taskkill //IM`); use `mirai session stop
+  --orphans`.
 - **Waits & reports.** Wait in foreground up to 15 min; run longer jobs in background and read on
   completion (never poll with `sleep`/`until`/`tail -f`). Never end a turn while work runs. Briefs
   state taste, simplest form first, deliverable, done criteria and proving test. Delegate reports

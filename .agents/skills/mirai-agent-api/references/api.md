@@ -126,19 +126,19 @@ The [text commands](../../../../docs/game/assets/text-sources.md) use `cook/auth
   alone is metadata.
   Reread and reapply your changes if the revision expired.
 - The editor holds `.mirai/writer.lock`. `author.read` returns the document and workspace revision
-  together. The CLI verifies the workspace and PID and sends edits to `author.apply` for one
-  undo step. Without an explicit revision it uses a fresh `author.revision`. A stale revision,
-  disk conflict, busy or unreachable editor fails the edit. Offline the same lock covers the
-  batch and an explicit revision guards one scene or prefab by file contents.
+  together (supports `root`, `entity`, `name`, `component` and `summary` filters for scenes). The
+  CLI verifies the workspace and PID and sends edits to `author.apply` for one undo step. Without
+  an explicit revision it uses a fresh `author.revision`. A stale revision, disk conflict, busy or
+  unreachable editor fails the edit. Offline the same lock covers the batch and an explicit
+  revision guards one scene or prefab by file contents.
 - `scene patch` merges by default. `scene write` replaces by default. Both use `scene_apply`
   and preserve existing ids. New files receive path-derived ids.
 - `ui describe [Kind]` lists kinds or properties. `ui paths <asset> <node> <binding> [prefix]`
   queries game types. `ui read` accepts `--node N`. `ui patch <asset> <file>` edits named nodes.
 - **Checks and library**. CLI UI read, describe, write and patch work without a current editor
   library. Build the editor for `ui paths`, `ui check`, `records check` and `scene check`.
-  `ui check` validates binding paths and `@(draw)` procs (node names checked at
-  runtime via `gui.names`). `scene check` verifies lossless round-trip (tracked assets verified by
-  `the_documents_of_the_tracked_assets_write_back_the_files_they_were_read_from`).
+  `ui check` validates binding paths and `@(draw)` procs (node names checked at runtime via
+  `gui.names`). `scene check` verifies lossless round-trip of tracked assets.
 - **Scene doc**: `{"entities": [...]}` supports `preset`, `prefab` (`asset.scene_instantiate`,
   path/id alone or `{asset, root}`), overrides, and preserves unknown components.
 
@@ -183,7 +183,7 @@ A handler whose work runs off the frames (a thread that asks a server) never wai
 and calls the handler again every `api.WAIT_WORK_PAUSE` with `retry` and what it kept, until it
 answers or fails; other clients are answered meanwhile. `api.kept_waits` says whether the request
 of a ticket still waits. Without `can_wait` (a batch, a scenario step) the handler fails the call
-(`a_handler_that_waits_for_work_is_called_again_with_what_it_kept`, `editor/api/fields_test.odin`).
+(`editor/api/fields_test.odin`).
 
 ### `mirai rpc describe`
 
@@ -206,9 +206,10 @@ A name no method starts with -> the word search below.
   and those alike in names and summaries), then components, record types, named values, input
   actions and presets that say the words, then the inactive plugins whose name or declared
   components do.
-- **Unknown method** (RPC, MCP, `batch`): the message names the method that does what the name
-  asks (`entity.create` -> `scene.write`) and `error.data.usage` carries its params with an
-  example; bad params carry their own `usage` the same way.
+- **Unknown method & bad params** (RPC, MCP, `batch`): unknown-method errors name the closest
+  method (`entity.create` -> `scene.write`) and up to 5 similar names without dumping usage.
+  Invalid params include compact `error.data.usage` (<= 1024 bytes: required fields, offending
+  field, 1-line example, and a `mirai rpc describe <method>` hint).
 
 ## `mirai mcp`
 
@@ -279,3 +280,10 @@ Plugins register via [API providers](../../mirai-editor/references/extensions.md
 - During Play/Simulate, edits target the document/assets (written on stop); viewport tools and
   `physics.settle` wait for Edit; `simulation.apply` commits transforms in one undo
   ([methods](methods.md#simulation)).
+
+## Remote sessions
+
+When driving an editor on another machine, start a headless session there (`mirai session start`),
+forward a free local loopback port to the remote ephemeral port reported in `api.json`, and target
+it with `mirai rpc --port <local-port>` (since `--project` resolves only local projects). Stop the
+remote session with `mirai session stop` when finished so its GPU turn and lock are released.

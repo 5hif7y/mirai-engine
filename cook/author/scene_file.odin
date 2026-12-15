@@ -576,6 +576,7 @@ scene_document_write :: proc(target:^Scene_Target,out:^serial.Writer,prefab:bool
     serial.text_write_raw(out,`{"revision":`)
     serial.text_write_string(out,revision)
     if prefab {serial.json_text(out,"kind","Prefab")}
+    serial.text_write_raw(out,`,"filtered":true`)
     if filter.root!="" && filter.summary {serial.json_text(out,"root",filter.root)}
     serial.text_write_raw(out,`,"entities":[`)
     emitted:=0
@@ -657,7 +658,7 @@ scene_retype_stored :: proc(f:^Scene_File,relaid:^[dynamic]escene.Stored) -> boo
 // Makes the scene a path names say what a document declares, and
 // writes its file: one that does not exist yet is made. A document it
 // refuses leaves the file as it was. problem: why.
-scene_write :: proc(p:^Project,named,text:string,patch:=false) -> (written:Written,problem:string) {
+scene_write :: proc(p:^Project,named,text:string,patch:=false,preview:^Apply_Result=nil) -> (written:Written,problem:string) {
     path,exists,unknown:=scene_path(p,named)
     if unknown!="" {return {},unknown}
     f:Scene_File
@@ -667,6 +668,12 @@ scene_write :: proc(p:^Project,named,text:string,patch:=false) -> (written:Writt
     }
     applied:Scene_Applied
     if patch && !exists {return {},"patch needs an existing scene"}
+    before:Scene_Snapshot
+    if preview!=nil {
+        target:=scene_target(&f)
+        ok:bool
+        if before,ok=scene_snapshot(&target);!ok {return {},"cannot snapshot the scene"}
+    }
     if applied,problem=scene_file_apply(&f,text,!patch);problem!="" {return}
     written={path=path,fresh=!exists,made=applied.made,removed=applied.removed}
     relaid:=make([dynamic]escene.Stored,context.temp_allocator)
@@ -690,6 +697,13 @@ scene_write :: proc(p:^Project,named,text:string,patch:=false) -> (written:Writt
             return {},fmt.tprintf("cannot encode scene: %v",error)
         }
     } else if bytes,problem=scene_file_bytes(&f.scene,p.assets.types,p.info,&p.scratch);problem!="" {return {},problem}
+    if preview!=nil {
+        target:=scene_target(&f)
+        after,ok:=scene_snapshot(&target)
+        if !ok {return {},"cannot snapshot the patched scene"}
+        preview^=scene_diff(before,after,f.revision,context.temp_allocator)
+        return
+    }
     file:=asset.registry_file_path(p.assets.registry,path,context.temp_allocator) if exists else fmt.tprintf("%s/%s",p.assets_root,path)
     problem=file_put(p,file,path,bytes,&written)
     return

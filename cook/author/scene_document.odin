@@ -329,6 +329,7 @@ Scene_Apply :: struct {
 scene_apply :: proc(target:^Scene_Target,reading:^ui.Reading,text:string,replace:=false,also:[]string=nil) -> (applied:Scene_Applied,ok:bool) {
     keys,values:=ui.tree_object(reading,text,"document") or_return
     a:=Scene_Apply{target=target,reading=reading,replace=replace}
+    filtered:=false
     root,entities,kind:="","",""
     for key,i in keys {
         switch key {
@@ -339,6 +340,9 @@ scene_apply :: proc(target:^Scene_Target,reading:^ui.Reading,text:string,replace
             if strings.trim_space(values[i])=="null" {break}
             is_text:bool
             if root,is_text=ui.doc_string(reading,values[i]);!is_text || root=="" {ui.reading_fail(reading,"root must be an entity: its name, a path Parent/Child or its id");return}
+        case "filtered":
+            known:bool
+            if filtered,known=ui.doc_bool(values[i]);!known {ui.reading_fail(reading,"filtered must be true or false");return}
         case "replace":
             known:bool
             if a.replace,known=ui.doc_bool(values[i]);!known {ui.reading_fail(reading,"replace must be true or false");return}
@@ -348,6 +352,10 @@ scene_apply :: proc(target:^Scene_Target,reading:^ui.Reading,text:string,replace
             ui.reading_failf(reading,"document has no '%s'; it has root, replace, kind and entities: the entities at the top of the scene, or root alone, nesting what hangs from them by children. What it leaves out stays, unless replace is true",key)
             return
         }
+    }
+    if filtered && a.replace {
+        ui.reading_fail(reading,"filtered scene read cannot be passed to scene write (use scene patch, or read a subtree with --root)")
+        return
     }
     if entities=="" {ui.reading_fail(reading,"entities is required: the entities at the top of the scene, or root alone, as the tree of scene.inspect with root and mirai scene read give them");return}
     read:=make([dynamic]Scene_Entity,reading.allocator)
@@ -954,4 +962,92 @@ scene_prefab_open :: proc(reading:^ui.Reading,a:Assets,given:Scene_Prefab,path:s
         return false
     }
     return true
+}
+
+Apply_Result :: struct {
+    applied:int,
+    dry_run:bool,
+    revision:string,
+    created,updated,deleted:[]Preview_Entity,
+    components_changed:[]string,
+}
+
+Preview_Entity :: struct {id,path:string,components:[]string}
+
+// Snapshot the document view, so descendants created by a prefab or removed with a
+// parent participate in the same diff as explicitly named entities.
+Scene_Snapshot :: struct {
+    order:[dynamic]base.Entity_Id,
+    rows:map[base.Entity_Id]Snapshot_Row,
+}
+
+Snapshot_Row :: struct {
+    info:Node_Info,
+    path:string,
+    parts:map[string]string,
+}
+
+scene_snapshot :: proc(target:^Scene_Target) -> (snapshot:Scene_Snapshot,ok:bool) {
+    context.allocator=context.temp_allocator
+    snapshot.order=make([dynamic]base.Entity_Id)
+    snapshot.rows=make(map[base.Entity_Id]Snapshot_Row)
+    out:serial.Writer
+    serial.writer_init(&out)
+    visit :: proc(s:^Scene_Snapshot,target:^Scene_Target,out:^serial.Writer,parent:Node,path:string) -> bool {
+        for node in target.children(target.user,parent,context.allocator) {
+            info:=target.entity(target.user,node)
+            if info.id in s.rows {return false}
+            info.name=strings.clone(info.name)
+            row:=Snapshot_Row{info=info,path=info.name,parts=make(map[string]string)}
+            if parent!=0 {row.path=fmt.tprintf("%s/%s",path,info.name)}
+            for t in target.tables {
+                has,off:=target.has(target.user,node,t)
+                if !has {continue}
+                serial.writer_reset(out)
+                serial.write_u8(out,u8(off))
+                target.text(target.user,out,node,t)
+                if out.overflow!=0 {return false}
+                row.parts[t.name]=strings.clone(string(serial.writer_bytes(out)))
+            }
+            s.rows[info.id]=row
+            if _,err:=append(&s.order,info.id);err!=nil {return false}
+            visit(s,target,out,node,row.path) or_return
+        }
+        return true
+    }
+    ok=visit(&snapshot,target,&out,0,"")
+    return
+}
+
+scene_diff :: proc(before,after:Scene_Snapshot,revision:string,allocator:runtime.Allocator) -> Apply_Result {
+    context.allocator=allocator
+    created,updated,deleted:=make([dynamic]Preview_Entity),make([dynamic]Preview_Entity),make([dynamic]Preview_Entity)
+    names:=make([dynamic]string)
+    for id in after.order {
+        old,exists:=before.rows[id]
+        row:=after.rows[id]
+        parts:=make([dynamic]string)
+        if exists {
+            if old.info.name!=row.info.name {append(&parts,"Name")}
+            if old.info.parent!=row.info.parent || old.info.order!=row.info.order {append(&parts,"Parent")}
+            if old.info.local!=row.info.local {append(&parts,"Transform")}
+            if old.info.hidden!=row.info.hidden {append(&parts,"Hidden")}
+            if old.info.disabled!=row.info.disabled {append(&parts,"Disabled")}
+            for key in old.parts {if key not_in row.parts {append(&parts,key)}}
+        }
+        for key,value in row.parts {if old.parts[key]!=value {append(&parts,key)}}
+        if exists && len(parts)==0 {continue}
+        slice.sort(parts[:])
+        for name in parts {if !slice.contains(names[:],name) {append(&names,name)}}
+        entry:=Preview_Entity{fmt.aprintf("0x%016x",u64(id)),strings.clone(row.path),parts[:]}
+        if exists {append(&updated,entry)} else {append(&created,entry)}
+    }
+    for id in before.order {
+        if id not_in after.rows {
+            append(&deleted,Preview_Entity{id=fmt.aprintf("0x%016x",u64(id)),path=strings.clone(before.rows[id].path)})
+        }
+    }
+    slice.sort(names[:])
+    return {dry_run=true,revision=strings.clone(revision),created=created[:],updated=updated[:],
+        deleted=deleted[:],components_changed=names[:]}
 }

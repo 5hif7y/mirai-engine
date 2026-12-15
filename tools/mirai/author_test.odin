@@ -41,19 +41,19 @@ author_reflection_is_limited_to_runtime_checks_and_binding_queries :: proc(t:^te
 @(test)
 author_revision_is_one_explicit_condition_on_a_scene_edit :: proc(t:^testing.T) {
     for verb in ([]string{"write","patch"}) {
-        for flag in ([]string{"--revision","--if-revision"}) {
-            token,rest,ok:=workspace.author_revision_take("scene",{verb,"a.scene",flag,"r1","a.json"})
-            testing.expect(t,ok && token=="r1" && slice.equal(rest,[]string{verb,"a.scene","a.json"}))
-        }
+        token,dry,rest,ok:=workspace.author_options_take("scene",{verb,"a.scene","--revision","r1","a.json"})
+        testing.expect(t,ok && !dry && token=="r1" && slice.equal(rest,[]string{verb,"a.scene","a.json"}))
     }
+    token,dry,rest,valid:=workspace.author_options_take("scene",{"patch","--dry-run","a.scene","--revision","r1","-"})
+    testing.expect(t,valid && dry && token=="r1" && slice.equal(rest,[]string{"patch","a.scene","-"}))
     for args in ([][]string{
         {"read","--revision","r1"},{"patch","--revision"},{"write","--revision",""},
         {"write","--revision","r1","--revision","r2"},{"patch","--revision","--out"},
-        {"patch","--if-revision","r1","--revision","r2"},{"patch","--if-revision"},
+        {"write","--dry-run"},{"patch","--dry-run","--dry-run"},
     }) {
-        _,_,ok:=workspace.author_revision_take("scene",args)
+        _,_,_,ok:=workspace.author_options_take("scene",args)
         testing.expect(t,!ok)
     }
-    _,_,ok:=workspace.author_revision_take("ui",{"write","--revision","r1"})
+    _,_,_,ok:=workspace.author_options_take("ui",{"write","--revision","r1"})
     testing.expect(t,!ok)
 }

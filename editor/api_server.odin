@@ -608,6 +608,7 @@ api_measured_wait :: proc(s:^Session,st:^Api_State,call:^api.Call) -> bool {
 // or selection, or ends a turn. Its flags say so.
 @(private)
 api_call_edits :: proc(call:^api.Call) -> bool {
+    if call.method.name=="author.apply" && api.call_params(call,api.Author_Apply).dry_run {return false}
     return call.method.flags&{.Read_Only,.View}=={} && !api_call_as_user(call)
 }
 

@@ -1,6 +1,7 @@
 package editor
 
 import "core:fmt"
+import "core:mem"
 import vmem "core:mem/virtual"
 import "core:os"
 import "core:strings"
@@ -1185,4 +1186,51 @@ profile_summary_slims_default_payload_and_always_exposes_gpu_memory :: proc(t:^t
     if testing.expect_value(t,len(detailed.gpu),1) {
         testing.expect_value(t,detailed.gpu[0].commands,rhi.Pass_Commands{dispatches=4,pipeline_binds=2})
     }
+}
+
+@(test)
+profile_memory_snapshots_diff_all_groups_and_tracked_sites :: proc(t:^testing.T) {
+    app:host.App
+    s:=Session{app=&app}
+    method:=api.Method{params_id=Api_Profile_Gpu_Memory_Params,result_id=Api_Profile_Gpu_Memory}
+    params:=Api_Profile_Gpu_Memory_Params{baseline="diff",top=1}
+    result:Api_Profile_Gpu_Memory
+    call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
+    api_profile_gpu_memory(&s,&call)
+    testing.expect(t,call.failed && strings.contains(call.error.message,"No memory baseline"))
+
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    app.counter.inner=mem.tracking_allocator(&tracker)
+    defer profiles_destroy(&s)
+    old:=rhi.Memory_Report{driver_bytes=1000,held_bytes=800,resource_bytes=600,groups={
+        {kind=.Buffer,name="same",bytes=300},{kind=.Texture,name="same",bytes=200},
+        {kind=.Accel,name="gone",bytes=90},{name="unchanged",bytes=10},
+    }}
+    now:=rhi.Memory_Report{driver_bytes=1050,held_bytes=700,resource_bytes=570,groups={
+        {kind=.Buffer,name="same",bytes=200},{kind=.Texture,name="same",bytes=340},
+        {kind=.Buffer,name="new",bytes=20},{name="unchanged",bytes=10},
+    }}
+    s.profiles.baseline=profile_snapshot(&s,&old,3)
+    data:=make([]u8,123,app.counter.inner)
+    defer delete(data,app.counter.inner)
+    current:=profile_snapshot(&s,&now,1)
+    defer profile_snapshot_free(current)
+    if !testing.expect(t,current!=nil && s.profiles.baseline!=nil) {return}
+    profile_memory_diff(&result,s.profiles.baseline,current,4,context.temp_allocator)
+    testing.expect_value(t,result.delta_driver_bytes,i64(50))
+    testing.expect_value(t,result.delta_held_bytes,i64(-100))
+    testing.expect_value(t,result.delta_resource_bytes,i64(-30))
+    testing.expect_value(t,result.delta_host_memory,-2)
+    testing.expect_value(t,result.delta_cpu_bytes,i64(123))
+    testing.expect(t,len(result.cpu_growth)==1 && result.cpu_growth[0].delta_bytes==123 &&
+        strings.contains(result.cpu_growth[0].site,"profile_test.odin"))
+    if !testing.expect(t,len(result.growing)==2 && len(result.shrinking)==2) {return}
+    testing.expect_value(t,result.growing[0],Api_Profile_Memory_Change{"same",.Texture,140})
+    testing.expect_value(t,result.growing[1],Api_Profile_Memory_Change{"new",.Buffer,20})
+    testing.expect_value(t,result.shrinking[0],Api_Profile_Memory_Change{"same",.Buffer,-100})
+    testing.expect_value(t,result.shrinking[1],Api_Profile_Memory_Change{"gone",.Accel,-90})
+    profile_memory_diff(&result,s.profiles.baseline,current,1,context.temp_allocator)
+    testing.expect(t,len(result.growing)==1 && len(result.shrinking)==1)
 }

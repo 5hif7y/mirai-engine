@@ -159,6 +159,7 @@ Profile_Capture :: struct {
 Profile_Sample :: struct {end:time.Tick,ms,gpu_ms:f32} // a frame the API ran
 
 Profiles :: struct {
+    baseline:^Profile_Memory_Snapshot,
     captures:[PROFILE_CAPTURES]Profile_Capture,
     next_id:int,
     recording:int, // id of the capture being recorded; 0: none
@@ -167,6 +168,7 @@ Profiles :: struct {
 }
 
 profiles_destroy :: proc(s:^Session) {
+    profile_snapshot_free(s.profiles.baseline)
     for &c in s.profiles.captures {profile_capture_free(&c)}
     s.profiles={}
 }

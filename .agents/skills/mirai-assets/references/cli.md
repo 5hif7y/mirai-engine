@@ -28,10 +28,21 @@ subcommands with their usage.
   with its id. `unpack`, `pack` and `dump --schema` refuse them.
   - `mirai scene read` accepts `--root <path|id>`, `--entity <path|id>`, `--name <glob>`,
     `--component <Name>` and `--summary` (both offline and live `author.read`).
+    Flattened reads carry `filtered: true`. Patch them by ID. For a replacement, read the whole
+    scene or use `--root` alone to keep the subtree hierarchy. Summaries are for inspection.
+  - `mirai scene patch <asset> <document | -> --dry-run` validates and reports the revision,
+    created, updated and deleted entities and changed components without saving or adding undo.
+    Live requests use `author.apply` with `dry_run: true`. Pass `--revision R` from a read or
+    preview to guard a subsequent patch or write.
   - `mirai scene|ui write|patch <asset> -` reads document JSON from stdin (`-`).
 - **`audit <folder> [--top N] [--json]`** reports total size by kind, largest assets, unreferenced
   non-root assets, uncompressed or non-streamable textures, and duplicate texture payloads with
   wasted bytes.
+  - `--roots` ranks roots by bytes on disk, including the root itself and each dependency once.
+    Exclusive bytes belong to a single root across the registry. Shared bytes cover the rest.
+    Scenes, prefabs, UI, records and strings are roots.
+  - `--why <path|id>` gives one shortest reference chain per root, shortest first.
+    Both modes accept `--top N` and `--json`. A subfolder limits the roots shown.
 - **`export <file.tex> <out.png> [--mip N] [--layer L]`** decodes a `.tex` mip/layer to PNG and
   reports alpha bounds.
 - **`repack`** writes each file in the store's canonical form (`Codecs.None`). It leaves a file
@@ -51,6 +62,8 @@ subcommands with their usage.
   those whose key (the types of the game, the scene and its prefabs) moved since the last check
   of all of them. `mirai build editor` ends with one line when that check finds problems, and
   runs it only when a scene, a recipe or a library changed; it changes no scene.
+- Inside a project, `set` and `rm` hold its writer lock and refuse an open editor. Use RPC
+  `asset.delete`, `scene.write` or `author.apply` there, or close the session first.
 - **`rm <file>`** removes a native asset after checking for dependents in its assets folder.
   **`rm <file> <table>[row]`** removes one row by index or `[@key]` and updates later row
   indices. A row referenced by another row is refused. Removing a scene entity also removes

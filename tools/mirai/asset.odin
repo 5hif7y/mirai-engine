@@ -1,5 +1,6 @@
 package main
 
+import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
@@ -541,16 +542,33 @@ value_json :: proc(doc:^asset.Document,location:asset.Location,value:string) -> 
 }
 
 @(private)
-asset_writer :: proc(command,file:string) -> (workspace.Lock,bool) {
+Asset_Writer :: struct {root:string,lock:workspace.Lock}
+
+@(private)
+asset_writer :: proc(command,file:string,writers:^[dynamic]Asset_Writer=nil) -> (workspace.Lock,bool) {
     owner:=project_of(os.dir(file),context.temp_allocator)
     if owner=="" {return {},true}
+    if writers!=nil {
+        for writer in writers^ {if project.path_same(owner,writer.root) {return {},true}}
+    }
     if _,open:=session_find(owner);open {
         failed(command,file,"an editor owns %s. Use RPC asset.delete, scene.write or author.apply, or close the session",owner)
         return {},false
     }
     lock,taken,holder,_:=workspace.lock_take(workspace.writer_path(owner),fmt.tprintf("mirai asset %s pid %d",command,os.get_pid()))
-    if !taken {failed(command,file,"cannot take the workspace lock in %s (%s)",owner,holder)}
-    return lock,taken
+    if !taken {
+        failed(command,file,"cannot take the workspace lock in %s (%s)",owner,holder)
+        return {},false
+    }
+    if writers!=nil {
+        if _,err:=append(writers,Asset_Writer{owner,lock});err!=nil {
+            workspace.lock_release(&lock)
+            failed(command,file,"cannot allocate the workspace lock list")
+            return {},false
+        }
+        return {},true
+    }
+    return lock,true
 }
 
 asset_set :: proc(_:string,args:[]string) -> int {
@@ -721,6 +739,9 @@ asset_unpack :: proc(_:string,args:[]string) -> int {
 asset_pack :: proc(_:string,args:[]string) -> int {
     if code:=positionals("pack",args);code!=0 {return code}
     if len(args)!=2 {return misuse("pack")}
+    writer,taken:=asset_writer("pack",args[1])
+    if !taken {return 1}
+    defer workspace.lock_release(&writer)
     manifest:=join(args[0],MANIFEST)
     text,read_error:=serial.file_read(manifest)
     if read_error!=.None {return failed("pack",manifest,read_error==.Not_Found?"does not exist":"could not be read")}
@@ -768,9 +789,14 @@ path_under :: proc(path,under:string) -> bool {
 asset_repack :: proc(root:string,args:[]string) -> int {
     if code:=positionals("repack",args);code!=0 {return code}
     if len(args)==0 {return misuse("repack")}
+    writers:=make([dynamic]Asset_Writer,context.temp_allocator)
+    defer {for &writer in writers {workspace.lock_release(&writer.lock)}}
+    for path in args {
+        if _,taken:=asset_writer("repack",path,&writers);!taken {return 1}
+    }
     bad,written:=0,0
     for path in args {
-        defer free_all(context.temp_allocator)
+        runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
         data,error:=asset.asset_file_read(path,context.temp_allocator)
         repacked:[]u8
         if error==.None {repacked,error=asset.document_written_as(data,.None,context.temp_allocator)}

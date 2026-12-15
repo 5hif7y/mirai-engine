@@ -345,8 +345,12 @@ command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate,i
     if len(rest)<2 || rest[0]!="asset" && rest[0]!="ui" && rest[0]!="scene" && rest[0]!="texts" && rest[0]!="records" {fmt.wprintln(errors,COMMAND_USAGE);return 2}
     kind:=Document_Kind.Ui if rest[0]=="ui" else Document_Kind.Scene
     expected,dry_run,trimmed,valid:=workspace.author_options_take(rest[0],rest[1:])
-    if !valid || expected!="" && len(trimmed)!=3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
+    if !valid {fmt.wprintln(errors,COMMAND_USAGE);return 2}
     if expected!="" || dry_run {
+        if len(trimmed)!=3 {
+            fmt.wprintln(errors,"--revision and --dry-run require exactly one scene and document pair")
+            return 2
+        }
         copy(rest[1:],trimmed)
         resize(&rest,1+len(trimmed))
     }

@@ -1,6 +1,7 @@
 package editor
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "mirai:asset"
 import "mirai:cook/author"
@@ -180,7 +181,8 @@ author_change :: proc(s:^Session,call:^api.Call,p:^author.Project,request:^api.A
 
 @(private)
 author_apply_scene :: proc(a:^Api_Write,target:^author.Scene_Target,text:string,replace:bool) -> string {
-    reading:=ui.Reading{allocator=a.call.allocator,raw=text,assets={a.s,asset_text_resolve}}
+    // Resolve against the checked revision. A rescan would advance it even during a preview.
+    reading:=ui.Reading{allocator=a.call.allocator,raw=text,assets=asset.registry_assets(target.assets.registry)}
     _,ok:=author.scene_apply(target,&reading,text,replace,{"revision"})
     core.world_settle(a.w)
     return "" if ok else reading.problem
@@ -199,8 +201,7 @@ author_preview :: proc(s:^Session,call:^api.Call,p:^author.Project,request:^api.
         if len(request.edits)!=1 {return "Preview one scene patch at a time"}
         if exists && document_holds_file(s,file) {return "Activate that document first"}
         p.recipes=recipes(s)
-        _,problem:=author.scene_write(p,named,edit.text,true,result)
-        result.revision=request.expected
+        _,problem:=author.scene_write(p,named,edit.text,true,result,call.allocator,request.expected)
         return problem
     }
 
@@ -210,6 +211,13 @@ author_preview :: proc(s:^Session,call:^api.Call,p:^author.Project,request:^api.
     if !made {return "Cannot allocate the preview world"}
     defer author.scratch_world_free(&scratch)
     if !core.world_copy(s.info,scratch.w.data,s.edit_world) {return "Cannot copy the edited world"}
+    // Placing a prefab refreshes its bases and stamps in the editor world.
+    editor,allocation:=mem.alloc(s.info.sizes[.Editor],max(s.info.aligns[.Editor],1))
+    if allocation!=nil {return "Cannot allocate the preview editor world"}
+    defer {core.world_destroy(s.info,.Editor,editor);mem.free(editor)}
+    if !core.world_init(s.info,.Editor,editor,context.allocator) {
+        return "Cannot initialize the preview editor world"
+    }
     preview,err:=new(Session,context.temp_allocator)
     if err!=nil {return "Cannot allocate the preview session"}
     document:=s.document^
@@ -217,10 +225,11 @@ author_preview :: proc(s:^Session,call:^api.Call,p:^author.Project,request:^api.
     selection:history.Selection
     defer delete(selection.entities)
     catalog:=recipes(s)
-    preview^=Session{app=s.app,info=s.info,api=api_of(s),editor_world=s.editor_world,
+    preview^=Session{app=s.app,info=s.info,api=api_of(s),editor_world=editor,
         edit_world=scratch.w.data,document=&document,edits=&edits,selection=&selection,
         id_state=s.id_state,providers=s.providers,recipes=catalog,recipes_library=s.recipes_library,
         library_generation=s.library_generation,assets_root=s.assets_root,project_root=s.project_root}
+    defer prefabs_free(prefabs_of(preview))
     a:=Api_Write{s=preview,call=call,w=scratch.w}
     target,ready:=api_write_target(&a)
     if !ready {return "The scene is not writable"}

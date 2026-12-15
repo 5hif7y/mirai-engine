@@ -658,7 +658,8 @@ scene_retype_stored :: proc(f:^Scene_File,relaid:^[dynamic]escene.Stored) -> boo
 // Makes the scene a path names say what a document declares, and
 // writes its file: one that does not exist yet is made. A document it
 // refuses leaves the file as it was. problem: why.
-scene_write :: proc(p:^Project,named,text:string,patch:=false,preview:^Apply_Result=nil) -> (written:Written,problem:string) {
+scene_write :: proc(p:^Project,named,text:string,patch:=false,preview:^Apply_Result=nil,
+                    preview_allocator:=context.temp_allocator,preview_revision:="") -> (written:Written,problem:string) {
     path,exists,unknown:=scene_path(p,named)
     if unknown!="" {return {},unknown}
     f:Scene_File
@@ -701,7 +702,8 @@ scene_write :: proc(p:^Project,named,text:string,patch:=false,preview:^Apply_Res
         target:=scene_target(&f)
         after,ok:=scene_snapshot(&target)
         if !ok {return {},"cannot snapshot the patched scene"}
-        preview^=scene_diff(before,after,f.revision,context.temp_allocator)
+        revision:=preview_revision if preview_revision!="" else f.revision
+        preview^=scene_diff(before,after,revision,preview_allocator)
         return
     }
     file:=asset.registry_file_path(p.assets.registry,path,context.temp_allocator) if exists else fmt.tprintf("%s/%s",p.assets_root,path)

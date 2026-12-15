@@ -357,6 +357,13 @@ author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t
     defer api_schema_free(&state)
     s.project_root=f.root
     if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/project.mirai",f.root),`{"name":"Proof"}`)==nil) {return}
+    prefab:asset.Scene
+    if !testing.expect(t,asset.scene_init(&prefab,&f.assets.types,{42,7},kind=asset.KIND_PREFAB)==.None) {return}
+    defer asset.scene_destroy(&prefab)
+    asset.scene_entity_add(&prefab,1,0,"Crate")
+    asset.scene_entity_add(&prefab,2,1,"Lid")
+    if !testing.expect(t,asset.scene_save(&prefab,scene_file(s,"crate.prefab"))==.None) {return}
+    if !testing.expect(t,asset.registry_scan(&f.assets.registry)==.None) {return}
     if !testing.expect_value(t,test_document_write(s,"level.scene"),Document_Error.None) {return}
     w:=edited_world(s)
     read_method:=api.Method{params_id=api.Author_Read,result_id=api.Author_Read_Result}
@@ -389,6 +396,32 @@ author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t
     if !testing.expect(t,!trial.failed && preview.dry_run && preview.revision==snapshot.revision,trial.error.message) {return}
     testing.expect(t,len(preview.created)==2 && preview.created[0].path=="First" && preview.created[1].path=="Second")
     testing.expect(t,len(preview.updated)==0 && len(preview.deleted)==0)
+    cache:=prefabs_of(s)
+    bases,stamps,serial_before:=len(cache.bases),len(cache.stamps),cache.bases_serial
+    place:=api.Author_Apply{kind="scene",verb="patch",expected=snapshot.revision,dry_run=true,
+        edits={{asset="level.scene",text=`{"entities":[{"name":"Box","prefab":"crate.prefab"}]}`}}}
+    trial.params=&place
+    api_author_apply(s,&trial)
+    testing.expect(t,!trial.failed && preview.dry_run && len(preview.created)==2 &&
+        preview.created[1].path=="Box/Lid",trial.error.message)
+    testing.expect_value(t,cache.bases_serial,serial_before)
+    testing.expect_value(t,len(cache.bases),bases)
+    testing.expect_value(t,len(cache.stamps),stamps)
+    arena:base.Arena
+    if !testing.expect(t,base.arena_init(&arena,64<<10)) {return}
+    defer base.arena_destroy(&arena)
+    inactive:=api.Author_Apply{kind="scene",verb="patch",expected=snapshot.revision,dry_run=true,
+        edits={{asset="crate.prefab",text=`{"entities":[{"name":"Crate","position":[2,0,0]}]}`}}}
+    other:=api.Call{method=&method,params=&inactive,result=&preview,allocator=base.arena_allocator(&arena)}
+    api_author_apply(s,&other)
+    if !testing.expect(t,!other.failed && len(preview.updated)==1,other.error.message) {return}
+    start:=uintptr(raw_data(arena.arena.data))
+    testing.expect(t,uintptr(raw_data(preview.updated))-start<uintptr(base.arena_mark(&arena)))
+    testing.expect(t,uintptr(raw_data(preview.revision))-start<uintptr(base.arena_mark(&arena)))
+    testing.expect_value(t,preview.revision,snapshot.revision)
+    original:=result.document
+    api_author_read(s,&read)
+    testing.expect(t,!read.failed && result.document==original,read.error.message)
     testing.expect_value(t,s.id_state,seed)
     testing.expect_value(t,f.edits.cursor,cursor)
     testing.expect_value(t,len(f.edits.steps),steps)

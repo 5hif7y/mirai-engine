@@ -1207,10 +1207,12 @@ profile_memory_snapshots_diff_all_groups_and_tracked_sites :: proc(t:^testing.T)
     old:=rhi.Memory_Report{driver_bytes=1000,held_bytes=800,resource_bytes=600,groups={
         {kind=.Buffer,name="same",bytes=300},{kind=.Texture,name="same",bytes=200},
         {kind=.Accel,name="gone",bytes=90},{name="unchanged",bytes=10},
+        {kind=.Buffer,name="staging",host_bytes=50},{kind=.Buffer,name="upload",host_bytes=80},
     }}
     now:=rhi.Memory_Report{driver_bytes=1050,held_bytes=700,resource_bytes=570,groups={
         {kind=.Buffer,name="same",bytes=200},{kind=.Texture,name="same",bytes=340},
         {kind=.Buffer,name="new",bytes=20},{name="unchanged",bytes=10},
+        {kind=.Buffer,name="staging",host_bytes=60},{kind=.Buffer,name="upload",host_bytes=40},
     }}
     s.profiles.baseline=profile_snapshot(&s,&old,3)
     data:=make([]u8,123,app.counter.inner)
@@ -1223,14 +1225,67 @@ profile_memory_snapshots_diff_all_groups_and_tracked_sites :: proc(t:^testing.T)
     testing.expect_value(t,result.delta_held_bytes,i64(-100))
     testing.expect_value(t,result.delta_resource_bytes,i64(-30))
     testing.expect_value(t,result.delta_host_memory,-2)
+    testing.expect(t,current.cpu_source=="tracked_live" && result.cpu_comparable)
     testing.expect_value(t,result.delta_cpu_bytes,i64(123))
     testing.expect(t,len(result.cpu_growth)==1 && result.cpu_growth[0].delta_bytes==123 &&
         strings.contains(result.cpu_growth[0].site,"profile_test.odin"))
-    if !testing.expect(t,len(result.growing)==2 && len(result.shrinking)==2) {return}
+    if !testing.expect(t,len(result.growing)==3 && len(result.shrinking)==3) {return}
     testing.expect_value(t,result.growing[0],Api_Profile_Memory_Change{"same",.Texture,140})
     testing.expect_value(t,result.growing[1],Api_Profile_Memory_Change{"new",.Buffer,20})
+    testing.expect_value(t,result.growing[2],Api_Profile_Memory_Change{"staging",.Buffer,10})
     testing.expect_value(t,result.shrinking[0],Api_Profile_Memory_Change{"same",.Buffer,-100})
     testing.expect_value(t,result.shrinking[1],Api_Profile_Memory_Change{"gone",.Accel,-90})
+    testing.expect_value(t,result.shrinking[2],Api_Profile_Memory_Change{"upload",.Buffer,-40})
     profile_memory_diff(&result,s.profiles.baseline,current,1,context.temp_allocator)
     testing.expect(t,len(result.growing)==1 && len(result.shrinking)==1)
+}
+
+@(test)
+profile_memory_compares_only_matching_cpu_measures_per_frame :: proc(t:^testing.T) {
+    app:host.App
+    s:=Session{app=&app}
+    report:=rhi.Memory_Report{driver_bytes=100,group_count=1,groups={{name="mesh",bytes=40}}}
+    method:=api.Method{params_id=Api_Profile_Gpu_Memory_Params,result_id=Api_Profile_Gpu_Memory}
+    params:=Api_Profile_Gpu_Memory_Params{top=1,baseline="save"}
+    result:Api_Profile_Gpu_Memory
+    call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
+    capture:=&s.profiles.captures[0]
+    capture.id,capture.state=1,.Done
+    frames:=make([]Profile_Frame_Record,120,context.temp_allocator)
+    for &frame in frames {frame.sources={{operation="load",bytes=24},{operation="load",bytes=8}}}
+    capture.frames=frames[:30]
+    profile_memory_report(&s,&call,&report,0)
+    defer profile_snapshot_free(s.profiles.baseline)
+    if !testing.expect(t,!call.failed && s.profiles.baseline!=nil,call.error.message) {return}
+    testing.expect_value(t,result.cpu_source,"profile.capture_per_frame")
+    testing.expect_value(t,result.cpu_bytes,i64(32))
+    capture.frames=frames
+    params.baseline="diff"
+    profile_memory_report(&s,&call,&report,0)
+    testing.expect(t,result.cpu_comparable && result.cpu_bytes==32 && result.delta_cpu_bytes==0)
+    testing.expect_value(t,len(result.cpu_growth),0)
+
+    for source in ([]string{"tracked_live","unavailable"}) {
+        s.profiles.baseline.cpu_source=source
+        s.profiles.baseline.cpu_bytes=0
+        clear(&s.profiles.baseline.cpu)
+        profile_memory_report(&s,&call,&report,0)
+        testing.expect(t,!result.cpu_comparable && result.delta_cpu_bytes==0 && len(result.cpu_growth)==0)
+        text,ok:=serial.text_encode(result,.Line,context.temp_allocator,sparse=true)
+        testing.expect(t,ok && api.json_member(string(text),"delta_cpu_bytes")=="" &&
+            api.json_member(string(text),"cpu_growth")=="",string(text))
+    }
+    capture.frames=nil
+    profile_memory_report(&s,&call,&report,0)
+    testing.expect(t,result.cpu_source=="unavailable" && !result.cpu_comparable)
+
+    params.baseline=""
+    profile_memory_report(&s,&call,&report,0)
+    text,ok:=serial.text_encode(result,.Line,context.temp_allocator,sparse=true)
+    if !testing.expect(t,ok && api.json_member(string(text),"driver_bytes")=="100",string(text)) {return}
+    for field in ([]string{"baseline","delta_driver_bytes","delta_held_bytes","delta_resource_bytes",
+        "delta_host_memory","growing","shrinking","cpu_source","cpu_comparable","cpu_bytes",
+        "delta_cpu_bytes","cpu_growth"}) {
+        testing.expect_value(t,api.json_member(string(text),field),"")
+    }
 }

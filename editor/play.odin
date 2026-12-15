@@ -1,5 +1,6 @@
 package editor
 
+import "mirai:core"
 import "mirai:host"
 import "mirai:platform"
 import "mirai:ui"
@@ -99,10 +100,15 @@ play_tab_take :: proc(s:^Session) {
 
 // Resuming plays on from the newest frame the game played; with here, from
 // the frame its history went back to, dropping the frames after it. stepped:
-// the pause is that of play.step, which keeps the view of the game; any other
-// pause or resume gives the viewport back to the editor's camera and ends a
-// view held by camera.set.
+// play.step keeps the game view. A user pause starts the free camera there once,
+// even when switching from play.step or a view held by camera.set.
 play_pause :: proc(s:^Session,paused:bool,here:=false,stepped:=false) {
+    if paused && !stepped && play_viewed(s) {
+        if game:=core.world_storage_of(shown_world(s),core.View);game!=nil && game.camera!=core.NONE {
+            s.paused_view=game^
+        }
+        viewport_pause(s,s.paused_view)
+    }
     s.play_stepped=paused && stepped
     // A pause or resume of the user gives the view back to the game: no camera.set holds it past them.
     if !stepped {s.play_camera_held=false}
@@ -113,6 +119,8 @@ play_pause :: proc(s:^Session,paused:bool,here:=false,stepped:=false) {
         s.mode=simulating(s)?.Simulation_Paused:.Paused
         if r!=nil && r.history!=nil {r.history.held=true}
     } else if !paused && play_paused(s) {
+        s.viewport.paused={}
+        s.paused_view={}
         play_chat_set(s,false)
         if r!=nil {history_resume(s,r,here)}
         s.mode=simulating(s)?.Simulate:.Play

@@ -1,23 +1,13 @@
 #include "native.slang"
-//! variant scan MIRAI_LIGHT_GRID_SCAN=1
 //! variant fill MIRAI_LIGHT_GRID_FILL=1
 //! variant weights MIRAI_LIGHT_GRID_WEIGHTS=1
-// The grid of the local lights (render/light_grid.odin), in three passes over
-// its cells: this one counts the lights whose range reaches each cell, down
-// the tree of the lights; with MIRAI_LIGHT_GRID_SCAN one group adds the counts
-// up into the row of the first entry of each cell; with MIRAI_LIGHT_GRID_FILL
-// each cell puts its lights there, each as likely as what it could give the
-// cell, in an alias table (Vose) built in place. With
-// MIRAI_LIGHT_GRID_WEIGHTS, a pass over the lights writes the record each is
-// weighed by (light_weight.slang) after the rows of the cells.
+// Count and reserve the rows of each wave, then fill the lists. Only dense
+// cells draw from an alias table (Vose). The weights pass initializes the
+// allocation cursor after the records of the lights.
 #include "scene.slang"
 #include "lighting.slang"
 #include "light_weight.slang"
-#ifdef MIRAI_LIGHT_GRID_SCAN
-#define MIRAI_GROUP_X 1024
-#else
 #define MIRAI_GROUP_X 64
-#endif
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
@@ -39,39 +29,19 @@ struct Params_Block { float3 origin; float cell; uint3 size; uint cells; uint li
 // not there (direct_grid.slang).
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<uint4> light_grid : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 
+uint light_cursor() { return params.cells + LIGHT_WEIGHT_ROWS * params.lights; }
+
 #if defined(MIRAI_LIGHT_GRID_WEIGHTS)
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint light = dispatch_id.x;
     if (light >= params.lights) return;
+    if (light == 0u) light_grid[light_cursor()] = uint4(light_cursor() + 1u, 0u, 0u, 0u);
     uint4 center, shape;
     light_weight_rows(lights[light], center, shape);
     light_grid[params.cells + LIGHT_WEIGHT_ROWS * light] = center;
     light_grid[params.cells + LIGHT_WEIGHT_ROWS * light + 1u] = shape;
-}
-#elif defined(MIRAI_LIGHT_GRID_SCAN)
-groupshared uint scan_sums[MIRAI_GROUP_X];
-
-[shader("compute")]
-[numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint index : SV_GroupIndex) {
-    uint carry = 0u;
-    for (uint base = 0u; base < params.cells; base += MIRAI_GROUP_X) {
-        uint cell = base + index;
-        uint count = cell < params.cells ? light_grid[cell].y : 0u;
-        scan_sums[index] = count;
-        GroupMemoryBarrierWithGroupSync();
-        for (uint step = 1u; step < MIRAI_GROUP_X; step <<= 1u) {
-            uint add = index >= step ? scan_sums[index - step] : 0u;
-            GroupMemoryBarrierWithGroupSync();
-            scan_sums[index] += add;
-            GroupMemoryBarrierWithGroupSync();
-        }
-        if (cell < params.cells) light_grid[cell].x = params.cells + LIGHT_WEIGHT_ROWS * params.lights + carry + scan_sums[index] - count;
-        carry += scan_sums[MIRAI_GROUP_X - 1u];
-        GroupMemoryBarrierWithGroupSync();
-    }
 }
 #else
 // With params.grow, a cell takes the lights that reach it grown by half a
@@ -129,35 +99,30 @@ uint light_grid_walk(float3 low, uint first, uint room, out float total, out uin
     if (frame.light_nodes == 0u) return 0u;
     float grown = params.grow != 0u ? 0.5 * params.cell : 0.0;
     float3 grown_low = low - grown, grown_high = low + params.cell + grown;
-    uint pending[LIGHT_TREE_DEPTH];
-    uint depth = 0u;
-    uint at = 0u;
+    // The shadow tree is in preorder. A rejected subtree of n leaves
+    // occupies exactly 2*n-1 consecutive nodes (shadowed_lights_reach).
+    uint end = frame.shadowless_lights != 0u ? frame.shadowless_lights : frame.light_nodes;
     [loop]
-    while (true) {
+    for (uint at = 0u; at < end; ) {
         Light_Node node = light_nodes[at];
         float3 away = clamp(node.center_radius.xyz, grown_low, grown_high) - node.center_radius.xyz;
-        if (dot(away, away) < node.power_reach.w * node.power_reach.w) {
-            if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
-                bool edged;
-                float weight = light_grid_weight(lights[node.child], low, edged);
-                if (weight > 0.0 && edged && apart < LIGHT_GRID_APART) {
-                    if (room > 0u) light_grid[first + room - 1u - apart] = uint4(node.child, 0u, 0u, asuint(weight));
-                    apart++;
-                } else if (weight > 0.0) {
-                    if (count < room) light_grid[first + count] = uint4(node.child, count, 0u, asuint(weight));
-                    total += weight;
-                    count++;
-                }
-            } else if (depth < LIGHT_TREE_DEPTH) {
-                pending[depth] = node.child;
-                depth++;
-                at++;
-                continue;
+        if (dot(away, away) >= node.power_reach.w * node.power_reach.w) {
+            at += 2u * max(node.flags >> LIGHT_NODE_COUNT_SHIFT, 1u) - 1u;
+            continue;
+        }
+        at++;
+        if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
+            bool edged;
+            float weight = light_grid_weight(lights[node.child], low, edged);
+            if (weight > 0.0 && edged && apart < LIGHT_GRID_APART) {
+                if (room > 0u) light_grid[first + room - 1u - apart] = uint4(node.child, 0u, 0u, asuint(weight));
+                apart++;
+            } else if (weight > 0.0) {
+                if (count < room) light_grid[first + count] = uint4(node.child, count, 0u, asuint(weight));
+                total += weight;
+                count++;
             }
         }
-        if (depth == 0u) break;
-        depth--;
-        at = pending[depth];
     }
     return count + apart;
 }
@@ -192,6 +157,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint apart;
     uint n = min(light_grid_walk(low, first, row.y, total, apart), row.y) - apart;
     light_grid[cell] = uint4(first, n, apart, asuint(total));
+    if (n + apart <= DIRECT_FEW) return;
     // In .z the draws of each entry out of n, to be shared by the alias
     // table; in .w the chance of drawing its light.
     for (uint i = 0u; i < n; i++) {
@@ -237,7 +203,11 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     }
 #else
     uint apart;
-    light_grid[cell] = uint4(0u, light_grid_walk(low, 0u, 0u, total, apart), 0u, 0u);
+    uint count = light_grid_walk(low, 0u, 0u, total, apart);
+    uint rows = WaveActiveSum(count);
+    uint base = 0u;
+    if (WaveIsFirstLane() && rows != 0u) InterlockedAdd(light_grid[light_cursor()].x, rows, base);
+    light_grid[cell] = uint4(WaveReadLaneFirst(base) + WavePrefixSum(count), count, 0u, 0u);
 #endif
 }
 #endif

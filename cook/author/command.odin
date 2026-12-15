@@ -52,8 +52,8 @@ import "mirai:std/serial"
 COMMAND_USAGE :: `Usage: mirai ui describe [Kind] | paths <asset> <node> <binding> [prefix]
        mirai ui read <asset> [--node N] [--out <file>]
        mirai scene read <scene|prefab> [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>]
-       mirai ui|scene write|patch <asset> <document file | -> [...]
-       mirai scene write|patch <asset> <document file | -> [--revision R] [--dry-run (patch only)]
+       mirai ui write|patch <asset> <[--file] path | JSON | -> [...]
+       mirai scene write|patch <asset> <document file | -> [...] [--revision R] [--dry-run (patch only)]
        mirai ui|scene check [<asset>...]
        mirai texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv>
        mirai records create <table> [<document>] | read <table> [--out <file>] | write|patch <table> <document> | check [<table>...]`
@@ -289,13 +289,13 @@ texts_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> int {
 // Checks the .ui of the project, or those of ids, against the types of the
 // game: what does not load, the names that resolve to nothing, the paths
 // they bind that it lacks and the procedures their Draw nodes name.
-ui_check :: proc(p:^Project,ids:[]base.Asset_Id,problems:^[dynamic]Bind_Problem) {
+ui_check :: proc(p:^Project,ids:[]base.Asset_Id,problems:^[dynamic]Bind_Problem,warnings:io.Writer) {
     types:Bind_Types
     defer bind_types_free(&types)
     if len(ids)==0 {
-        bind_check_all(problems,&types,context.allocator,p.assets,p.info)
+        bind_check_all(problems,&types,context.allocator,p.assets,p.info,warnings)
     } else {
-        for id in ids {bind_check_file(problems,&types,context.allocator,p.assets,p.info,id)}
+        for id in ids {bind_check_file(problems,&types,context.allocator,p.assets,p.info,id,warnings)}
     }
 }
 
@@ -346,11 +346,11 @@ command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate,i
     kind:=Document_Kind.Ui if rest[0]=="ui" else Document_Kind.Scene
     expected,dry_run,trimmed,valid:=workspace.author_options_take(rest[0],rest[1:])
     if !valid {fmt.wprintln(errors,COMMAND_USAGE);return 2}
-    if expected!="" || dry_run {
-        if len(trimmed)!=3 {
-            fmt.wprintln(errors,"--revision and --dry-run require exactly one scene and document pair")
-            return 2
-        }
+    if (expected!="" || dry_run) && len(trimmed)!=3 {
+        fmt.wprintln(errors,"--revision and --dry-run require exactly one scene and document pair")
+        return 2
+    }
+    if len(trimmed)!=len(rest)-1 {
         copy(rest[1:],trimmed)
         resize(&rest,1+len(trimmed))
     }
@@ -620,8 +620,7 @@ path_mounted :: proc(r:^asset.Registry,path:string) -> bool {
 @(private="file")
 document_input_read :: proc(run:^Run,source:string) -> ([]u8,bool) {
     if source!="-" {
-        data,error:=os.read_entire_file(source,context.temp_allocator)
-        return data,error==nil
+        return workspace.author_document_read(kind_name(run.kind),source)
     }
     data:=make([dynamic]u8,context.temp_allocator)
     chunk:[4096]u8
@@ -703,7 +702,7 @@ command_check :: proc(run:^Run,args:[]string) -> int {
         }
         if run.failed {return 1}
         problems:=make([dynamic]Bind_Problem,context.temp_allocator)
-        ui_check(run.p,ids[:],&problems)
+        ui_check(run.p,ids[:],&problems,run.errors)
         for &problem in problems {fmt.wprintln(run.output,bind_problem_text(run.p.assets,&problem))}
         count=len(problems)
     case .Scene:
@@ -713,7 +712,7 @@ command_check :: proc(run:^Run,args:[]string) -> int {
         fmt.wprintfln(run.errors,"mirai %s check: %d problems",kind_name(run.kind),count)
         return 1
     }
-    if !run.failed {fmt.wprintln(run.output,"no problems")}
+    if !run.failed {fmt.wprintln(run.output,"no errors" if run.kind==.Ui else "no problems")}
     return 0
 }
 

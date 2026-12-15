@@ -115,6 +115,7 @@ Piece_Run :: struct {first,count:u32}
 @(private)
 Link :: struct {
     kind:Link_Kind,
+    pending:bool, // creation waits for geometry or a slot in the next batch
     body:sim.Body_Handle,
     shape:sim.Shape_Handle,
     hull:sim.Hull_Handle,
@@ -328,7 +329,7 @@ gravity :: proc(physics:core.Ref(Physics_State)) -> [3]f32 {
     return physics.world.gravity
 }
 
-// The body of an entity that has a Rigid_Body, a Collider or a Character; zero until the tick after they appear.
+// Zero until physics_step creates the body of the entity.
 body_of :: proc(physics:core.Ref(Physics_State),e:core.Entity) -> sim.Body_Handle {
     link:=link_find(physics.ptr,e)
     if link==nil || link.kind==.Compound && link.owner==core.NONE {return {}}

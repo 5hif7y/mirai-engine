@@ -5,6 +5,7 @@ import "mirai:core"
 import "mirai:editor/history"
 import "mirai:host"
 import "mirai:platform"
+import mm "mirai:std/math"
 
 @(test_world)
 Play_Test_World :: struct {
@@ -13,6 +14,7 @@ Play_Test_World :: struct {
     time:core.Time,
     frame:core.Frame_Time,
     input:core.Input,
+    view:core.View,
     ticks:Play_Test_Ticks,
 }
 
@@ -184,6 +186,64 @@ the_user_and_agents_play_their_own_runs_at_once :: proc(t:^testing.T) {
 @(private) @(test_world) Detail_World :: struct {using world:Test_World,view:core.View}
 
 @(test)
+pausing_takes_the_game_eye_once_and_stop_restores_the_document_camera :: proc(t:^testing.T) {
+    f:=play_test_open(t);if f==nil {return}
+    s,v:=&f.s,&f.viewport
+    v.size={1280,720}
+    v.orbit.target={30,5,-1}
+    edit:=v.orbit
+    if !testing.expect(t,play_start(s)) {return}
+    w:=shown_world(s)
+    view:=core.world_storage_of(w,core.View)
+    game:=core.View{camera=f.original,position={.017,3.42,-5.2},fov=1.371,
+        rotation=mm.quat_axis_angle({0,1,0},.72)*mm.quat_axis_angle({1,0,0},-.4)*
+                 mm.quat_axis_angle({0,0,1},.13)}
+    for stepped in ([2]bool{false,true}) {
+        game.position.x+=1
+        view^=game
+        if stepped {
+            play_pause(s,true,stepped=true)
+            view_write(s,w)
+            testing.expect(t,view^==game && s.play_stepped)
+            s.play_camera_held=true
+            view_write(s,w)
+            testing.expect(t,view.camera==core.NONE)
+        }
+        play_pause(s,true)
+        testing.expect(t,!s.play_camera_held && !s.play_stepped)
+        for _ in 0..<2 {
+            viewport_camera(v)
+            view_write(s,w)
+            testing.expect(t,view.camera==core.NONE && view.position==game.position &&
+                view.rotation==game.rotation && view.fov==game.fov)
+            testing.expect(t,v.camera.position==game.position && v.camera.forward==mm.quat_forward(game.rotation))
+            testing.expect(t,abs(v.orbit.yaw-.72)<1e-5 && abs(v.orbit.pitch-.4)<1e-5)
+        }
+        orbit_fly(&v.orbit,{0,0,1},.1,4,false)
+        view_write(s,w)
+        testing.expect(t,view.position!=game.position && view.rotation==game.rotation && view.fov==game.fov)
+        orbit_look(&v.orbit,{30,20})
+        orbit_fly(&v.orbit,{0,0,1},.1,4,false)
+        moved:=v.orbit
+        play_pause(s,true)
+        view_write(s,w)
+        testing.expect(t,view.position==orbit_position(moved) && view.position!=game.position &&
+            view.rotation!=game.rotation && s.paused_view==game)
+        // A manual step updates the game's detail camera without taking the controls back.
+        view^=game
+        view.position.z+=1
+        view_write(s,w)
+        testing.expect(t,v.orbit==moved && s.paused_view.position.z==game.position.z+1)
+        if !stepped {
+            play_pause(s,false)
+            testing.expect(t,s.mode==.Play && v.orbit==moved)
+        }
+    }
+    play_stop(s)
+    testing.expect(t,s.mode==.Edit && v.orbit==edit && v.camera.position==orbit_position(edit))
+}
+
+@(test)
 a_paused_play_draws_the_detail_its_camera_saw_while_the_editor_looks_elsewhere :: proc(t:^testing.T) {
     world:Detail_World
     if !test_world_init(t,&world) {return}
@@ -204,7 +264,10 @@ a_paused_play_draws_the_detail_its_camera_saw_while_the_editor_looks_elsewhere :
         view_write(&s,ref)
         testing.expectf(t,app.detail.on==c.detail,"case %d: detail of the game camera %v",i,c.detail)
         if c.detail {testing.expectf(t,app.detail.camera.position==game,"case %d: from where the game camera was",i)}
-        if c.mode==.Paused {testing.expect(t,world.view.camera==core.NONE && world.view.position!=game,"The editor looks from its own camera")}
+        if c.mode==.Paused {
+            testing.expect(t,world.view.camera==core.NONE && (world.view.position==game)==(i==0))
+            v.orbit.target.x+=1
+        }
     }
 }
 

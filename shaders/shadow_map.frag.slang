@@ -1,8 +1,7 @@
 #include "native.slang"
 //! variant tested MIRAI_SHADOW_TESTED=1
 // The depth alone of the maps of the shadows: of the clusters of a map
-// (vis_raster.vert shadow), and of the squares that clear it in the atlas
-// (shadow_map.vert). tested: of a masked material, only where its mask map
+// (vis_raster.vert shadow). tested: of a masked material, only where its mask map
 // covers, as a shadow ray reads it; a blended one none; of an instance that
 // fades, the texels whose threshold its fade does not reach, fixed so that
 // the maps keep them, and their filter softens them.

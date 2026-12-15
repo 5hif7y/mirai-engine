@@ -85,8 +85,8 @@ ai_scene_figures_render_as_transient_geometry_and_reuse_descriptors :: proc(t:^t
         }
     }
     other:Presence
-    other_color:=agent_color(1)
-    testing.expect(t,presence_prepare(&session,&other,figure.at+{0.75,0,0},math.PI,other_color,agent_level(1),100))
+    other_color:=agent_color(4)
+    testing.expect(t,presence_prepare(&session,&other,figure.at+{0.75,0,0},math.PI,other_color,agent_level(4),100))
     testing.expect(t,other.instance.material_values!=instance.material_values,"different figures retain different colors")
 
     host.assets_commit(app.assets)

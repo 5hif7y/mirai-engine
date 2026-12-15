@@ -34,31 +34,47 @@ author_stride :: proc(verb:string) -> int {
     return 0
 }
 
-// One explicit precondition for the entire operation. The caller keeps the
-// original arguments when passing the command on to the offline writer.
+// The caller keeps the original arguments for the offline writer.
 author_options_take :: proc(kind:string,args:[]string) -> (revision:string,dry_run:bool,rest:[]string,ok:bool) {
-    rest=args
-    for at:=0;at<len(rest); {
-        flag:=rest[at]
-        if flag!="--revision" && flag!="--dry-run" {at+=1;continue}
-        if kind!="scene" || at==0 {return}
-        count:=1
-        if flag=="--dry-run" {
-            if rest[0]!="patch" || dry_run {return}
+    trimmed,error:=make([]string,len(args),context.temp_allocator)
+    if error!=nil {return}
+    n:=0
+    for at:=0;at<len(args);at+=1 {
+        flag:=args[at]
+        switch flag {
+        case "--dry-run":
+            if kind!="scene" || args[0]!="patch" || dry_run {return}
             dry_run=true
-        } else {
-            if rest[0]!="write" && rest[0]!="patch" || revision!="" || at+1>=len(rest) ||
-               rest[at+1]=="" || strings.has_prefix(rest[at+1],"-") {return}
-            revision=rest[at+1]
-            count=2
+        case "--file","--revision":
+            at+=1
+            if at>=len(args) || args[at]=="" || strings.has_prefix(args[at],"-") || !author_writes(kind,args[0]) {return}
+            if flag=="--revision" {
+                if kind!="scene" || revision!="" {return}
+                revision=args[at]
+                continue
+            }
+            if kind!="ui" || n%2!=0 {return}
+            // An explicit file may itself start with '[' or '{'.
+            trimmed[n]=project.path_absolute(args[at],context.temp_allocator)
+            if trimmed[n]=="" {return}
+            n+=1
+        case:
+            trimmed[n]=flag
+            n+=1
         }
-        trimmed,error:=make([]string,len(rest)-count,context.temp_allocator)
-        if error!=nil {return}
-        copy(trimmed,rest[:at])
-        copy(trimmed[at:],rest[at+count:])
-        rest=trimmed
     }
+    rest=trimmed[:n]
     return revision,dry_run,rest,true
+}
+
+// Whole UI documents are objects and patches may also be arrays.
+author_document_read :: proc(kind,source:string) -> ([]u8,bool) {
+    if kind=="ui" {
+        text:=strings.trim_space(source)
+        if len(text)>0 && (text[0]=='{' || text[0]=='[') {return transmute([]u8)source,true}
+    }
+    data,err:=os.read_entire_file(source,context.temp_allocator)
+    return data,err==nil
 }
 
 author_text_put :: proc(file,text:string) -> bool {

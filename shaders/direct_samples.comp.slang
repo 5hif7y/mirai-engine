@@ -6,7 +6,7 @@
 // Unified RT direct-light sampling pass (direct_samples.slang): evaluates all
 // local shadowed lights, extension/portal lights, and (when sun CSM does not
 // cover the point) the sun using deterministic 3x3-stratified rays capped at
-// DIRECT_LIGHT_RAYS_MAX per light. Under HWRT, traces directly without
+// params.rays per light. Under HWRT, traces directly without
 // direct_rays.comp or the blockers texture. Under SWRT, tests blockers gathered
 // by direct_rays.comp in shared memory.
 #define GBUFFER_ALBEDO SLOT_PASS3
@@ -21,7 +21,7 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint skip_rays; uint pad2; uint pad3; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
+struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint skip_rays; uint rays; uint pad3; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_samples : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -205,9 +205,12 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float sun = sun_given ? 0.0 : direct_sun_weight(pixel.position, normal);
     float sun_part = -1.0, sun_wide = 0.0;
     float total = sun;
+    float least = 3.402823e38;
     for (uint i = 0u; i < count; i++) {
-        float w = direct_item_weight(row, direct_item(row, i), pixel.position, normal);
+        uint item = direct_item(row, i);
+        float w = direct_item_weight(row, item, pixel.position, normal);
         uint bits = asuint(w) >> 16u;
+        if (bits != 0u) least = min(least, item == DIRECT_CELL_TABLE ? 0.0 : asfloat(bits << 16u));
         if ((i & 1u) == 0u) samples_weights[(i >> 1u) * GROUP_SIZE + index] = bits;
         else samples_weights[(i >> 1u) * GROUP_SIZE + index] |= bits << 16u;
         total += w;
@@ -224,10 +227,8 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         uint traced = direct_traced(p, m);
 #endif
         float step = total / float(m);
-        for (uint j = 0u; j < count; j++) {
-            float w = samples_weight(j, index);
-            if (w > 0.0 && (w < step || direct_item(row, j) == DIRECT_CELL_TABLE)) rare = true;
-        }
+        rare = least < step;
+        float cutoff = light_cutoff() / float(m);
         float next = direct_start(place) * step;
         float upto = 0.0;
         uint k = 0u, i = 0u;
@@ -264,14 +265,14 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                     far = length(toward);
                     axis = toward / max(far, 1e-6);
                     spread = light_extent(chosen) / max(far, 1e-4);
-                    if (!(luminance(radiance) > 0.0)) continue;
                 }
                 float3 share = radiance * (whole ? 1.0 : float(k - first) * factor);
+                if (!of_sun && !(luminance(share) > cutoff)) continue;
                 open += share;
                 if (changes && !of_sun && light_moved(item)) marked = true;
                 if (changes && !marked) marked = occluder_changed_in_cone(origin, axis, far, spread);
                 uint run = k - first;
-                uint rays = min(run, DIRECT_LIGHT_RAYS_MAX);
+                uint rays = min(run, params.rays);
                 bool traced_here = traced >= first && traced < k;
                 uint traced_j = traced_here ? ((traced - first) * rays) / run : INVALID;
 #ifdef MIRAI_HW_RT
@@ -324,7 +325,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                     float3 direction, toward;
                     float reach, distance;
                     float3 add = light_radiance(lights[light], s, toward, distance) * (factor / max(chance, 1e-6));
-                    if (!(luminance(add) > 0.0)) continue;
+                    if (!(luminance(add) > cutoff)) continue;
                     open += add;
                     direct_ray(light, origin, direct_point(place, m, q), spin, params.sun_radius, direction, reach);
                     if (changes && !marked) marked = light_moved(light) || (q != traced && occluder_changed(origin, direction, reach, INVALID, reach));
@@ -343,7 +344,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     // Extension/portal lights sampled deterministically at half-res with the
     // same 3x3 pattern, 2-segment portal rays, and zero per-frame jitter.
     uint ext_count = mirai_extension_light_count();
-    uint ext_rays = min(m, DIRECT_LIGHT_RAYS_MAX);
+    uint ext_rays = min(m, params.rays);
     for (uint ei = 0u; ei < ext_count; ei++) {
         Extension_Light ext;
         if (!mirai_extension_light(ei, origin, normal, float2(-1.0, 0.0), ext)) continue;

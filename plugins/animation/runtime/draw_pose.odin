@@ -136,3 +136,50 @@ attachment_draw_transform :: proc(before,now:Attachment_Sample,bones,previous:[]
     }
     return mm.transform_compose(bones[now.bone],offset)
 }
+
+// The eye is a Bone_Attachment inside the viewmodel, sampled with its skin.
+@(component,description="Centers a camera-carried rig on a descendant Bone_Attachment at draw time.")
+Viewmodel_Eye :: struct {
+    eye:core.Entity,
+}
+
+// The fixed pose still drives gameplay. The drawn root and every absolute socket below
+// it move together, relative to the live camera, before skinning and instance placement.
+@(step="late",loops="game editor",stage="end",after="animation_draw_poses",before="camera_blend camera_view")
+animation_viewmodel_eyes :: proc(
+    eyes:^core.Table(Viewmodel_Eye,.Read),attachments:^core.Table(Bone_Attachment,.Read),
+    transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
+    worlds:^core.Table(core.World_Transform,.Read),hierarchy:core.Ref(core.Hierarchy),
+    cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
+    draws:^erender.Draw_Transforms,frame:core.Frame_Time,problems:^core.Problems,
+) {
+    for row in 0..<core.count(eyes) {
+        root:=core.entity_at(eyes,row)
+        eye:=core.at(eyes,row).eye
+        if eye==root || !core.is_under(parents,eye,root) || !core.has(attachments,eye) {
+            core.report(problems,root,"animation.viewmodel_eye",
+                "Viewmodel_Eye needs a Bone_Attachment below this entity as its eye")
+            continue
+        }
+        sampled:=core.entity_map_get(&draws.roots,eye)
+        if sampled==nil || sampled.local {continue}
+        anchor,shown,ok:=erender.camera_carried(frame,offsets,parents,worlds,transforms,
+            cameras,root,core.ref(draws))
+        if !ok {
+            core.report(problems,root,"animation.viewmodel_camera",
+                "place the Viewmodel_Eye root under a Camera without a Draw_Offset")
+            continue
+        }
+        delta:=(anchor-sampled.anchor)-sampled.transform.position
+        shown.position+=delta
+        if _,kept:=core.entity_map_put(&draws.roots,root,{transform=shown,anchor=anchor});!kept {
+            memory_problem(problems,root,"its viewmodel draw transform")
+            continue
+        }
+        for e:=core.subtree_next(hierarchy,root,root);e!=core.NONE;e=core.subtree_next(hierarchy,root,e) {
+            if draw:=core.entity_map_get(&draws.roots,e);draw!=nil && !draw.local {
+                draw.transform.position+=delta
+            }
+        }
+    }
+}

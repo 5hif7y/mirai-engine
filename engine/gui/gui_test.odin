@@ -458,6 +458,12 @@ the_reference_scales_the_interfaces_with_the_scale_of_the_player :: proc(t:^test
             testing.expect_value(t,input.pointer,app.ui_input.pointer)
         }
     }
+    // Before the first window frame populates ui_input.size (headless offscreen audit), fall back to drawable/density.
+    app.scene={}
+    app.ui_input.size={}
+    rect:=surface_rect(app,0,1)
+    testing.expect_value(t,rect,[4]f32{0,0,960,540})
+    testing.expect_value(t,surface_scale(rect.zw,settings,1),f32(0.5))
 }
 
 @(test)

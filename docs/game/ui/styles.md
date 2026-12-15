@@ -23,11 +23,10 @@ The template's `assets/menu/theme.ui` is the example of tokens and styles, and i
 }
 ```
 
-- A style says only what it sets; `extends` names another one, here or in a file it uses, and takes
-  the rest. Changing a token or a style reaches everything that names it.
-- Values: a color is `#rrggbb` or `#rrggbbaa`, a size a number; the name of a token instead of
-  either. `shadow` and `text_shadow` are `{color, blur, x, y}` and a state lists only the parts it
-  changes. A hard shadow has no blur: it is an edge of the shape.
+- `extends` inherits omitted fields from a local or imported style. Edits reach all its uses.
+- Colors take `#rrggbb` or `#rrggbbaa`, sizes take numbers and both accept token names.
+- `shadow` casts a box (`color`, `blur`, `x`, `y`). For glyphs use `text_shadow` (`color`, `x`,
+  `y`). `mirai ui check` warns when a `Text` has a box shadow with transparent fills and stroke.
 - `fill2` makes the fill a gradient from `fill`, downward, or toward the right with
   `"gradient": "right"`. `"italic": true` draws the text in the italic of its font; `color2`
   takes its glyphs down to that color (gold).
@@ -38,9 +37,10 @@ The template's `assets/menu/theme.ui` is the example of tokens and styles, and i
   (`count`, `turn`, `speed`, `fade`), `Ui_Shine`, `Ui_Gradient_Sweep`, `Ui_Dissolve` and
   `Ui_Radial_Wipe`. An `Image` takes `shadow`, `radius`, `stroke` and `program` as a `Box` does. A
   `Scroll` draws its bar `bar` wide, `knob` (`mark` under the pointer) over `track`, with `radius`.
-- States: `hover`, `focus`, `pressed`, `disabled`, `selected`, `over`. Each lists what differs;
-  `extends` makes one start from another (`"focus": {"extends": "hover", ...}`). `focus` is the
-  ring of keys and gamepad: give it a look that is not `hover`.
+- States merge per field in order from `selected` through `hover`, `focus` (keys or gamepad),
+  `over`, `pressed` and `disabled`. A state can inherit with `"focus":{"extends":"hover"}`.
+  If `selected` sets `fill` and `color`, a later fill keeps that color. `mirai ui check` warns
+  about the contrast risk. Set both colors in the later state or use a stroke for focus.
 - `move_x`, `move_y` and `scale` draw the node somewhere else without moving the layout or the
   pointer; with `transition` they animate. `rotate` (radians, clockwise) and `skew` (right per unit
   up) turn and lean it for good, a slanted banner, and the pointer finds it where it is drawn.

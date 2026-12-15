@@ -98,3 +98,82 @@ attachment_and_camera_sample_the_same_draw_pose_as_skinning :: proc(t:^testing.T
     }
     testing.expect_value(t,problems.count,0)
 }
+
+@(test)
+a_viewmodel_keeps_its_animated_eye_on_the_live_camera_between_ticks :: proc(t:^testing.T) {
+    w:Rig_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    poses:Rig_Poses;defer rig_poses_free(&poses)
+    draws:erender.Draw_Transforms;defer erender.draw_transforms_free(&draws)
+    hierarchy:core.Hierarchy;defer core.value_free(&hierarchy,type_info_of(core.Hierarchy))
+    eyes:core.Table(Viewmodel_Eye);defer core.table_destroy(&eyes)
+    cameras:core.Table(erender.Camera);defer core.table_destroy(&cameras)
+    camera,root:=core.create(&w.entities),core.create(&w.entities)
+    rig,hands,eye:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    core.table_append(&cameras,camera,erender.CAMERA_DEFAULT)
+    core.table_append(&eyes,root,{eye=eye})
+    core.add(&w.parents,root,{entity=camera})
+    for e in ([3]core.Entity{rig,hands,eye}) {core.add(&w.parents,e,{entity=root})}
+    for e in ([5]core.Entity{camera,root,rig,hands,eye}) {
+        core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
+        core.add(&w.worlds,e,{transform=mm.TRANSFORM_IDENTITY,previous=mm.TRANSFORM_IDENTITY})
+    }
+    append(&w.playback.rigs,Rig{entity=rig})
+    pose:=state_get(&w.playback,rig)
+    pose^=rig_test_state(rig,2,1)
+    test_state_sockets(pose)
+    pose.pose_ready=true
+    w.playback.frame,pose.changed=2,2
+    if !testing.expect(t,rig_poses_layout(&poses,&w.playback)) {return}
+    playing_pose(pose,.Local)[1].rotation=mm.quat_axis_angle({0,0,1},.8)
+    playing_pose(pose,.Local)[2].position.y=1.3
+    attachment:=BONE_ATTACHMENT_DEFAULT
+    attachment.rig,attachment.bone=rig,bone_ref("joint2")
+    attachment.offset.position={.1,.02,0}
+    core.add(&w.attachments,eye,attachment)
+    test_world_settle(&w)
+    if !testing.expect(t,core.hierarchy_settle(&hierarchy,&w.parents,&w.entities)) {return}
+    binding:=modifier_rig_add(&w.modifiers,rig)
+    attachment_add(&w.modifiers,binding,Attachment_Binding{entity=eye,
+        bone=base.name_hash("joint2"),offset=attachment.offset,index=-1})
+    problems:core.Problems
+    if !testing.expect(t,rig_draw_bones(pose,mm.TRANSFORM_IDENTITY,1,pose.world[:])) {return}
+    parents,locals,worlds:=core.read(&w.parents),core.read(&w.transforms),core.read(&w.worlds)
+    attachments_place(pose,{problems=&problems},&w.modifiers,&w.transforms,parents,
+        mm.TRANSFORM_IDENTITY,.1)
+    // Even when the tick centered its finished pose, the drawn bones are between ticks.
+    centered:=core.TRANSFORM_IDENTITY
+    centered.position=-mm.transform_point(pose.world[2],attachment.offset.position)
+    core.edit(&w.transforms,root)^=centered
+    test_world_settle(&w)
+    for alpha,i in ([4]f32{0,.25,.75,1}) {
+        frame:=core.Frame_Time{alpha=alpha}
+        live:=mm.Transform{position={16000+f32(i)*.08,1.6,3},
+            rotation=mm.quat_axis_angle({0,1,0},.15*f32(i)),scale=1}
+        core.edit(&w.worlds,camera).transform=live
+        test_world_settle(&w)
+        animation_draw_poses(&poses,core.ref(&w.playback),core.ref(&w.modifiers),
+            core.read(&w.drivers),core.read(&w.attachments),locals,parents,worlds,
+            &draws,frame,&problems,{playing=true},core.read(&cameras),nil)
+        animation_viewmodel_eyes(core.read(&eyes),core.read(&w.attachments),locals,parents,
+            worlds,core.ref(&hierarchy),core.read(&cameras),nil,&draws,frame,&problems)
+        socket:=core.entity_map_get(&draws.roots,eye)
+        if !testing.expect(t,socket!=nil && socket.anchor==live.position) {return}
+        testing.expect_value(t,socket.transform.position,mm.Vec3{})
+        for e in ([2]core.Entity{rig,hands}) {
+            world,_:=core.get(worlds,e)
+            anchor,basis:=erender.mesh_draw_transform(world,frame,
+                (^core.Table(erender.Draw_Offset,.Read))(nil),parents,worlds,locals,
+                core.read(&cameras),e,core.ref(&draws))
+            bones:[3]mm.Transform
+            if !testing.expect(t,rig_draw_bones(pose,basis,alpha,bones[:])) {return}
+            at:=mm.transform_point(bones[2],attachment.offset.position)
+            testing.expectf(t,anchor==live.position && basis.rotation==live.rotation &&
+                linalg.length(at)<1e-5,"alpha %v: drawn eye %v from camera",alpha,at)
+        }
+        fixed,_:=core.get(locals,root)
+        testing.expect_value(t,fixed,centered)
+    }
+    testing.expect_value(t,problems.count,0)
+}

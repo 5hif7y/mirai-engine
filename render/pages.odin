@@ -175,14 +175,28 @@ pages_slots_most :: proc "contextless" (r: ^Renderer, more: u32 = 0) -> u32 {
 // power of two that holds them too, within pages_slots_most.
 @(private)
 pages_region_need :: proc(r: ^Renderer) {
-	st := &r.scene.pages
+	s := &r.scene
+	st := &s.pages
 	short := st.short
 	st.short = 0
-	if short == 0 || st.slot_count == 0 || st.refused {return}
+	if short == 0 || st.slot_count == 0 || st.refused || r.budget.tight {return}
 	most := pages_slots_most(r)
 	slots := st.slot_count
 	for slots < most && slots < st.slot_count + short {slots *= 2}
-	pages_region_grow(r, min(slots, most))
+	slots = min(slots, most)
+	if slots <= st.slot_count {return}
+	// Growing the page region can replace the entire vertex pool. Both
+	// buffers live until the GPU has copied the previous one.
+	if r.budget.limited {
+		words := slots * PAGE_SLOT_WORDS
+		for available in s.pool_free[.Vertex] {
+			if available.count >= words {words = 0;break}
+		}
+		needed := (u64(len(s.vertices)) + u64(words)) * size_of(u32)
+		if pool_capacity(needed) > r.budget.replacement &&
+		   (s.vertex_buffer == 0 || needed > rhi.buffer_size(r.device, s.vertex_buffer)) {return}
+	}
+	pages_region_grow(r, slots)
 }
 
 // The region with room for slots pages in place of the one there is: a range

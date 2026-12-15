@@ -2281,7 +2281,7 @@ rules_check :: proc(g:^Generator,subset:=false) {
             append(&g.errors,fmt.aprintf("%s: steps of the stage %s of %s in the %s loop wait for each other: %s. %s",o.cycle[0].where_,stages[o.cycle[0].stage],phases[phase],loops[loop],text,fix))
         }
     }
-    if !subset {
+    if !subset && len(reported)==0 {
         for s in g.steps {
             for t in s.stale {
                 if !early[Early_Read{s,t}] {

@@ -113,6 +113,6 @@ a_drawn_sphere_meets_each_body_at_its_own_sample :: proc(t:^testing.T) {
         testing.expect_value(t,hit,x==29)
     }
     tick,hit:=q.probe(q.user,{25.148777,0,0},{0,0,1},3.8,0.2,core.NONE,~u32(0))
-    testing.expect(t,hit && tick.entity==cabin && tick.distance==0)
+    testing.expect(t,hit && tick.entity==cabin && tick.collider==wall && tick.distance==0)
     testing.expect_value(t,sim.world_hash(&f.state.world),before)
 }

@@ -249,7 +249,7 @@ focus_neighbor :: proc(ctx:^Context,from_id:Id,direction:[2]f32) -> Id {
         }
     }
     origin:=rect_center(from.rect)
-    best:^Widget;best_score:=max(f32)
+    best:^Widget;best_score,best_across:=max(f32),max(f32)
     for &w in ctx.previous[:ctx.previous_count] {
         if &w==from || w.surface!=from.surface || w.group!=from.group || !navigation_candidate(ctx,&w) {continue}
         delta:=rect_center(w.rect)-origin
@@ -261,7 +261,10 @@ focus_neighbor :: proc(ctx:^Context,from_id:Id,direction:[2]f32) -> Id {
         facing:=min(from.rect.y+from.rect.h,w.rect.y+w.rect.h)>max(from.rect.y,w.rect.y) if direction.y==0 else min(from.rect.x+from.rect.w,w.rect.x+w.rect.w)>max(from.rect.x,w.rect.x)
         if !facing && across>along*2 {continue}
         score:=along if facing else 1e6+along+across*2
-        if score<best_score {best,best_score=&w,score}
+        // An offset row can overlap two columns. Follow the nearer center.
+        if score<best_score || score==best_score && across<best_across {
+            best,best_score,best_across=&w,score,across
+        }
     }
     if best==nil {best=focus_wrap(ctx,from,direction)}
     if best==nil {return 0}

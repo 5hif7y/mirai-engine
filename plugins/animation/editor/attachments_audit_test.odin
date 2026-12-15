@@ -135,3 +135,32 @@ character_bindings_audit_flags_missing_clips_and_wrong_skeletons :: proc(t:^test
         }
     }
 }
+
+@(test)
+rig_pose_skips_placeholder_rest_pose_while_authored_source_is_pending :: proc(t:^testing.T) {
+    es:core.Entities
+    core.entities_init(&es)
+    defer core.entities_destroy(&es)
+    anims:core.Table(anim.Animation)
+    core.table_init(&anims,"Animation")
+    defer core.table_destroy(&anims)
+    e:=core.create(&es)
+    core.add(&anims,e,anim.Animation{asset=base.Asset_Id{1,2}})
+    core.table_settle(&anims,&es)
+    playback:anim.Playback
+    defer {delete(playback.rows);delete(playback.states)}
+    resize(&playback.rows,int(core.entity_index(e))+2)
+    append(&playback.states,anim.Playing{entity=e,pose_ready=true,asset={}})
+    playback.rows[core.entity_index(e)]=1
+    follower:=core.create(&es)
+    follower_state:=anim.Playing{entity=follower,pose_ready=true,leader=e}
+    testing.expect(t,rig_pose_pending(&playback,&anims,&playback.states[0]))
+    testing.expect(t,rig_pose_pending(&playback,&anims,&follower_state))
+    playback.states[0].asset=base.Asset_Id{1,2}
+    testing.expect(t,!rig_pose_pending(&playback,&anims,&playback.states[0]))
+    testing.expect(t,!rig_pose_pending(&playback,&anims,&follower_state))
+    bare:=core.create(&es)
+    core.add(&anims,bare,anim.Animation{})
+    core.table_settle(&anims,&es)
+    testing.expect(t,!rig_pose_pending(&playback,&anims,&anim.Playing{entity=bare,pose_ready=true,asset={}}))
+}

@@ -678,3 +678,46 @@ a_focus_request_on_the_probe_frame_reaches_an_unbuilt_row :: proc(t:^testing.T) 
     testing.expect_value(t,s.instance.scrolls[0].y,f32(2480))
     testing.expect_value(t,test_rect(t,&ctx,ctx.focus).y,f32(60))
 }
+
+@(test)
+arrows_keep_the_nearest_column_or_row_between_a_grid_and_floating_lists :: proc(t:^testing.T) {
+    ctx:Context
+    desc:=TEST_SMALL
+    desc.navigation=true
+    testing.expect(t,test_context_init(&ctx,desc))
+    defer context_destroy(&ctx)
+    s:Test_Containers
+    test_containers_init(t,&s)
+    defer test_containers_destroy(&s)
+    grid:=tree_node(&s.tree,-1,{kind=.List,name="bag",count=6,
+        layout={width=fixed(158),height=FIT,direction=.Grid,columns=3,gap=4}})
+    tree_node(&s.tree,grid,{kind=.Button,name="cell",layout={width=GROW,height=fixed(30)}})
+    bar:=tree_node(&s.tree,-1,{kind=.List,name="bar",count=3,float={to=.Surface,offset={8,72}},
+        layout={width=fixed(158),height=fixed(30),direction=.Row,gap=4}})
+    tree_node(&s.tree,bar,{kind=.Button,name="slot",layout={width=fixed(50),height=fixed(30)}})
+    side:=tree_node(&s.tree,-1,{kind=.List,name="side",count=2,float={to=.Surface,offset={170,0}},
+        layout={width=fixed(50),height=fixed(64),direction=.Column,gap=4}})
+    tree_node(&s.tree,side,{kind=.Button,name="tool",layout={width=fixed(50),height=fixed(30)}})
+    testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host))
+    input:=test_input()
+    input.pointer_absent=true
+    for offset in ([]f32{-8,0,8}) {
+        s.tree.nodes[bar].float.offset.x=offset
+        s.tree.nodes[side].float.offset.y=offset
+        test_frame(&ctx,&input,test_containers_build,&s)
+        for c in ([]struct{cell,item:int,name:string,out,back:Key}{
+            {3,0,"slot",.Down,.Up},{4,1,"slot",.Down,.Up},{5,2,"slot",.Down,.Up},
+            {2,0,"tool",.Right,.Left},{5,1,"tool",.Right,.Left},
+        }) {
+            cell:=test_item_id(&ctx,c.cell,"cell")
+            item:=test_item_id(&ctx,c.item,c.name)
+            for key in ([]Key{c.out,c.back}) {
+                focus_set(&ctx,cell if key==c.out else item)
+                test_key(&input,key)
+                test_frame(&ctx,&input,test_containers_build,&s)
+                testing.expectf(t,ctx.focus==(item if key==c.out else cell),
+                    "%v between cell %d and %s %d with offset %v",key,c.cell,c.name,c.item,offset)
+            }
+        }
+    }
+}

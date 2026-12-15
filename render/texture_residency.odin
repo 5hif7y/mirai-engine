@@ -24,7 +24,7 @@ import "mirai:rhi"
 // of levels is a transaction: a texture of its own replaces the entry, whose
 // handle stays.
 
-// Texels of side of the levels a streamed texture holds whatever it shows:
+// Normal lower bound on the side of a streamed texture, in texels:
 // what a load brings first (assets of a section). A .tex stores them so that
 // they decode alone.
 TEXTURE_TAIL :: asset.TEXTURE_TAIL
@@ -104,6 +104,7 @@ TEXTURE_UPLOADS :: 8 // streamed textures that take their levels over frames at 
 Texture_Upload :: struct {
 	request: Texture_Request,
 	start:   Transfer_Start,
+	growth:  u64, // bytes reserved until the replacement is installed
 	texture: rhi.Texture,
 	levels:  [][]u8, // new levels; the others come from the texture it replaces
 	planes:  []Texture_Plane_Mip,
@@ -261,6 +262,7 @@ textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32) {
 // textures whose levels are not their target, and one more while the
 // feedback of a frame that saw other views or textures has not come back.
 textures_update :: proc(r: ^Renderer) -> int {
+	residency_refresh(r)
 	t := &r.textures.residency
 	if len(t.streams) == 0 {return 0}
 	if t.retarget {
@@ -291,38 +293,47 @@ textures_update :: proc(r: ^Renderer) -> int {
 // reduced: those shown held coarser than the frames sample; pending: those
 // whose levels are not their target.
 texture_targets :: proc(streams: []Texture_Stream, max_size: int, room: u64) -> (reduced, pending: int) {
-	total :: proc(streams: []Texture_Stream, max_size: int, shown, unseen: f32) -> (bytes: u64) {
+	total :: proc(streams: []Texture_Stream, max_size: int, shown, unseen: f32, emergency: bool) -> (bytes: u64) {
 		for &stream in streams {
-			if stream.levels > 0 {bytes += stream.chain[texture_target(&stream, max_size, shown if stream.shown else unseen)]}
+			if stream.levels > 0 {bytes += stream.chain[texture_target(&stream, max_size, shown if stream.shown else unseen, emergency)]}
 		}
 		return
 	}
 	// Bytes fall as a bias grows: the least that fits, to a fraction of a level.
-	least :: proc(streams: []Texture_Stream, max_size: int, room: u64, unseen: f32, shown: bool) -> f32 {
-		low, high := f32(0), f32(rhi.MAX_TEXTURE_MIPS)
+	least :: proc(streams: []Texture_Stream, max_size: int, room: u64, unseen: f32, shown, emergency: bool) -> f32 {
+		low, high := f32(0), f32(rhi.MAX_TEXTURE_MIPS + 2)
 		for _ in 0 ..< 16 {
 			middle := (low + high) * 0.5
-			if total(streams, max_size, middle if shown else 0, unseen if shown else middle) > room {low = middle} else {high = middle}
+			if total(streams, max_size, middle if shown else 0, unseen if shown else middle, emergency) > room {low = middle} else {high = middle}
 		}
 		return high
 	}
 	shown, unseen: f32
-	if total(streams, max_size, 0, 0) > room {
-		unseen = f32(rhi.MAX_TEXTURE_MIPS)
-		if total(streams, max_size, 0, unseen) > room {shown = least(streams, max_size, room, unseen, true)} else {unseen = least(streams, max_size, room, 0, false)}
+	emergency := false
+	if total(streams, max_size, 0, 0, false) > room {
+		unseen = f32(rhi.MAX_TEXTURE_MIPS + 2)
+		// Only when even the tails overflow may streams use their last mip.
+		emergency = total(streams, max_size, unseen, unseen, false) > room
+		if total(streams, max_size, 0, unseen, emergency) > room {
+			shown = least(streams, max_size, room, unseen, true, emergency)
+		} else {
+			unseen = least(streams, max_size, room, 0, false, emergency)
+		}
 	}
 	for &stream in streams {
 		if stream.levels == 0 {continue}
-		stream.target = texture_target(&stream, max_size, shown if stream.shown else unseen)
+		stream.target = texture_target(&stream, max_size, shown if stream.shown else unseen, emergency)
 		if stream.target != stream.top {pending += 1}
-		if stream.shown && shown > 0 && stream.target > texture_target(&stream, max_size, 0) {reduced += 1}
+		if stream.shown && (shown > 0 || emergency) && stream.target > texture_target(&stream, max_size, 0) {reduced += 1}
 	}
 	return
 }
 
 // The first level a streamed texture should have, with a bias of levels.
-texture_target :: proc "contextless" (stream: ^Texture_Stream, max_size: int, bias: f32) -> u8 {
+texture_target :: proc "contextless" (stream: ^Texture_Stream, max_size: int, bias: f32, emergency := false) -> u8 {
 	first, last := texture_level_range(stream, max_size)
+	if emergency {last = int(stream.levels) - 1}
+	if !stream.shown {last = max(last, int(stream.top))}
 	asked := clamp(stream.lod, -1, 64) if stream.shown else f32(stream.top)
 	level := int(stream.top)
 	if grow := int(math.floor(asked + bias)); grow < level {
@@ -353,13 +364,15 @@ texture_level_range :: proc "contextless" (stream: ^Texture_Stream, max_size: in
 texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_Handle) -> int {
 	t := &r.textures.residency
 	if t.pending == 0 || len(out) == 0 {return 0}
-	if pool, limited := texture_pool_room(r); limited && r.textures.bytes > pool {return 0}
+	room := texture_pool_free(r)
+	if room == 0 {return 0}
 	priority :: proc "contextless" (stream: ^Texture_Stream) -> u32 {
 		return u32(stream.top - stream.target) + stream.missed / TEXTURE_UPLOADS
 	}
 	count := 0
 	each: for &stream, index in t.streams[:r.textures.count] {
 		if stream.levels == 0 || stream.target >= stream.top {stream.missed = 0;continue}
+		if stream.chain[stream.target] - stream.chain[stream.top] > room {continue}
 		handle := Texture_Handle(index + 1)
 		for held in busy {if held == handle {continue each}}
 		stream.missed = min(max(u32) - 1, stream.missed) + 1
@@ -371,8 +384,17 @@ texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_H
 		out[at] = {handle = handle, level = int(stream.target),
 			held = int(stream.top), stamp = stream.stamp}
 	}
-	for request in out[:count] {t.streams[request.handle - 1].missed = 0}
-	return count
+	kept := 0
+	for request in out[:count] {
+		stream := &t.streams[request.handle - 1]
+		growth := stream.chain[request.level] - stream.chain[request.held]
+		if growth > room {continue}
+		room -= growth
+		stream.missed = 0
+		out[kept] = request
+		kept += 1
+	}
+	return kept
 }
 
 // The streamed textures that should hold fewer levels take them over the
@@ -460,6 +482,8 @@ texture_levels_queue :: proc(r: ^Renderer, request: Texture_Request, data: Textu
 			}
 		}
 	}
+	growth := stream.chain[request.level] - stream.chain[request.level + fresh]
+	if growth > 0 && growth > texture_pool_free(r) {return .Stale}
 	texture := rhi.texture_create(r.device, {width = width, height = height, mip_levels = u32(int(stream.levels) - request.level), format = stream.format, usage = {.Sampled}, name = "streamed texture"})
 	if texture == 0 {
 		set_error(r, "texture levels: %s", rhi.device_error(r.device))
@@ -478,9 +502,8 @@ texture_levels_queue :: proc(r: ^Renderer, request: Texture_Request, data: Textu
 		}
 	}
 	t.uploads[slot] = {request = request, texture = texture, levels = data.levels[:fresh],
-		planes = planes, active = true, start = transfer_start(r)}
-	bytes := stream.chain[request.level] - stream.chain[request.level + fresh]
-	transfer_event(r, .Levels_Queued, u32(request.handle), bytes, u64(request.stamp), caller = caller)
+		planes = planes, active = true, growth = growth, start = transfer_start(r)}
+	transfer_event(r, .Levels_Queued, u32(request.handle), growth, u64(request.stamp), caller = caller)
 	return .Set
 }
 

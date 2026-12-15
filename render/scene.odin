@@ -499,7 +499,7 @@ Scene_State :: struct {
 	shadow_program_entries: rhi.Buffer, // and of the clusters the maps of the shadows draw
 	cull_capacity:        [Cull_List]u32, // of those lists, in entries
 	raster_share:         [2]u32, // of the vertices and the triangles of the raster, what a round of a view takes: the share of its own need, whatever a round of the maps grew them to
-	raster_shadow_wanted: [2]u32, // the most a round of the maps asked them for (Gpu_Cull_Stats.shadow_need)
+	raster_shadow_wanted: [2]u32, // peak demand across all rounds of one atlas (Gpu_Cull_Stats.shadow_need)
 	mesh_draws:           rhi.Buffer, // the indices of the meshes drawn whole this frame (mesh_draws_plan), which gbuffer.vert and extensions draw them by
 	mesh_draws_capacity:  u32, // of it, in indices
 	mesh_draws_wanted:    u32, // the most a frame asked for since the marks were set: it grows to it
@@ -2937,6 +2937,7 @@ scene_light_update :: proc(r: ^Renderer, index: u32, desc: Light_Desc) -> bool {
 @(private = "file")
 light_refit :: proc(s: ^Scene_State, index: u32) {
 	if s.lights_stale {return}
+	s.light_grid_stale ||= !s.light_shadowless[index]
 	s.light_refits += 1
 	if s.light_refits > LIGHT_REFITS_MAX {s.lights_dirty = true;return}
 	if !s.lights_dirty {range_add(&s.light_ranges, {index, 1})}
@@ -3202,11 +3203,11 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 	for list in Cull_List {
 		buffer := [Cull_List]^rhi.Buffer{.Chunks = &s.chunk_buffer, .Visible = &s.visible_buffer, .Candidates = &s.cluster_candidate_buffer, .Shadow_Groups = &s.shadow_groups, .Shadow_Chunks = &s.shadow_chunks, .Shadow_Entries = &s.shadow_entries, .Raster_Vertices = &s.raster_vertices, .Raster_Triangles = &s.raster_indices}[list]
 		wanted := s.cull_wanted[list]
-		// The raster holds the share of a view and, at once, a round of the maps.
+		// The same lists hold a round of the view or a round of the maps.
 		if list >= .Raster_Vertices {
 			k := int(list) - int(Cull_List.Raster_Vertices)
 			if s.raster_share[k] == 0 || wanted > s.raster_share[k] {s.raster_share[k] = max(wanted + wanted / RASTER_LIST_SLACK, start[list], s.raster_share[k])}
-			shadow := s.raster_shadow_wanted[k]
+			shadow := raster_round_share(s.raster_shadow_wanted[k])
 			wanted = max(s.raster_share[k], shadow + shadow / RASTER_LIST_SLACK)
 		}
 		wanted = min(wanted, most[list])
@@ -3446,7 +3447,7 @@ upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) ->
 			} else {ok = false}
 		}
 	}
-	if s.lights_dirty || len(s.light_ranges) > 0 {s.light_grid_stale = true}
+	if s.lights_dirty {s.light_grid_stale = true}
 	if s.lights_dirty {
 		if upload_transient(r, cmd, s.lights[:], s.light_buffer) && upload_transient(r, cmd, s.light_tree[:], s.light_tree_buffer) {
 			s.lights_dirty = false

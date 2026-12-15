@@ -82,8 +82,10 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     entry.triangles = b.triangles;
     entry.page = cluster_page_word(mesh, c);
     entry.along = cluster_along(detail, inst, instance_scale(inst), mesh, c, frame.cut.x);
-    uint slot;
-    InterlockedAdd(shadow_state[CULL_LISTED], 1u, slot);
+    uint base = 0u;
+    uint listed = WaveActiveCountBits(true);
+    if (WaveIsFirstLane()) InterlockedAdd(shadow_state[CULL_LISTED], listed, base);
+    uint slot = WaveReadLaneFirst(base) + WavePrefixCountBits(true);
     if (slot >= params.entry_capacity) {
         InterlockedAdd(stats[0].dropped[CULL_LIST_SHADOW_ENTRIES], 1u);
         InterlockedAdd(stats[0].shadow[SHADOW_STATS_LEFT], 1u);
@@ -95,12 +97,22 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     // elsewhere, where that motion is under half a texel.
     float reach = instance_batched(instance) ? batch_programmed_reach(batch_row(batch_of(instance))) : 0.0;
     uint programmed = shadow_map_moves(m, reach) ? batch_program_slot(instance, entry.material) : 0u;
-    raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(cull_listed_word(RASTER_BIN_TWO_SIDED | (tested ? RASTER_BIN_TESTED : 0u), 0u), programmed);
+    float depth = dot(0.5 * (low + high) - m.origin, m.forward);
+    float distance = saturate((depth - m.near) / (m.far - m.near));
+    uint bucket = tested ? uint(distance * float(RASTER_DEPTH_BUCKETS - 1u)) : 0u;
+    raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(cull_listed_word(RASTER_BIN_TWO_SIDED | (tested ? RASTER_BIN_TESTED : 0u), bucket), programmed);
     raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_ROUND] = 0u;
-    InterlockedMax(shadow_state[CULL_RASTER_PENDING + 1u], slot + 1u);
-    InterlockedAdd(stats[0].shadow[tested ? SHADOW_STATS_MASKED : SHADOW_STATS_CLUSTERS], 1u);
-    InterlockedAdd(stats[0].shadow[SHADOW_STATS_TRIANGLES], cluster_triangle_count(c));
-    InterlockedAdd(stats[0].shadow_rows[map * SHADOW_ROW_WORDS + SHADOW_ROW_CLUSTERS], 1u);
+    // One chunk and sun level per group.
+    uint last = WaveActiveMax(slot);
+    uint kept = WaveActiveCountBits(true), masked = WaveActiveCountBits(tested);
+    uint triangles = WaveActiveSum(cluster_triangle_count(c));
+    if (WaveIsFirstLane()) {
+        InterlockedMax(shadow_state[CULL_RASTER_PENDING + 1u], last + 1u);
+        if (masked > 0u) InterlockedAdd(stats[0].shadow[SHADOW_STATS_MASKED], masked);
+        if (kept > masked) InterlockedAdd(stats[0].shadow[SHADOW_STATS_CLUSTERS], kept - masked);
+        InterlockedAdd(stats[0].shadow[SHADOW_STATS_TRIANGLES], triangles);
+        InterlockedAdd(stats[0].shadow_rows[map * SHADOW_ROW_WORDS + SHADOW_ROW_CLUSTERS], kept);
+    }
 #ifdef MIRAI_COST
     cost_add(instance_mesh(inst), entry.material, COST_SHADOW_CLUSTERS, 1u);
 #endif

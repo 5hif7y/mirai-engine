@@ -33,9 +33,10 @@ body that uses it is a `scene.Interactor` that names the action of the game that
 with no call from the game.
 
 - For `Look`, one ray follows the player's aim (`inp.aim`) or the body's forward direction.
-  The first collider can belong to the target or a child. The engine walks up `Parent` to the
-  nearest `Interactable` and checks `reach` at the hit surface, even for a distant pivot.
-  When the ray misses a target, its point can still qualify within `look_angle` of the aim.
+  The engine walks up `Parent` from the first blocking `Collider` to the nearest `Interactable`.
+  A panel can have its own target even when it shares a rigid body with a wall.
+  A direct hit checks `reach` at the surface, so the edges work even with a narrow `look_angle`.
+  If the ray misses or the target has no collider, its point can still qualify within that angle.
   With a third-person camera the point or surface must also be in front of the actor.
 - Set `offset` in local meters for a point such as a door handle. It defaults to the pivot.
   Set `sight` to require a clear line from the eye to the point. With `sight` off a wall does

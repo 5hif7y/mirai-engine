@@ -178,7 +178,8 @@ physics_step :: proc(
     if ran {syncing=host.load_phase_begin(app,.Physics,host.LOAD_NO_ZONE)}
     // Replay can consume the asset change before the next live sync.
     if !time.resimulating {collider_meshes_prune(meshes,app)}
-    whole:=ran && !changed_sync(&s)
+    asked:=core.take(&requests.queue)
+    whole:=ran && !changed_sync(&s,asked)
     if ran && !whole {synced=!s.waiting}
     if whole {
         scope:=host.profile_part(app,"physics full sync")
@@ -201,7 +202,8 @@ physics_step :: proc(
         // Without room for their links the bodies wait for the next tick.
         if synced=links_reserve(&s);synced {
             creating:=full_body_scope(app,s.reason)
-            // What does not move first: a body waits for the ground it would fall through.
+            requested_bodies_sync(&s,asked)
+            // Of the rest, make the ground before the bodies that would fall through it.
             for row in 0..<core.count(colliders) {
                 if e:=core.entity_at(colliders,row);!core.has(rigids,e) && !core.has(characters,e) {entity_sync(&s,e)}
             }
@@ -252,8 +254,11 @@ physics_step :: proc(
         }
     }
 
-    asked:=core.take(&requests.queue)
-    requests_apply(&s,asked)
+    later:=requests_apply(&s,asked)
+    // The queue's buffer also holds the strains until the solver has stepped.
+    defer for request in later {
+        if request.kind!=.Area_Strain {core.push(&requests.queue,request)}
+    }
     places_apply(&s,core.take(&requests.pending_places))
     if s.playing {joints_sync(&s,joints,joint_states)}
     joint_requests_apply(&s,joints,joint_states,joint_requests)
@@ -305,7 +310,7 @@ physics_step :: proc(
             if active && scene.ready_at(sections,worlds,at,allow_failed=false) {app.load_profile.colliding=body}
         }
     }
-    strains_apply(w,asked)
+    strains_apply(w,later)
     step_followed(state)
     // A manipulation that asked to let go does once its body reaches the pose.
     for &h,at in state.held.values {
@@ -453,7 +458,7 @@ full_body_scope :: proc "contextless" (app:^host.App,reason:Full_Sync_Reason) ->
 // changes of a table or of the assets were not kept, or what it let go left
 // room for a body a whole sync left unmade; a whole sync goes on from there.
 @(private)
-changed_sync :: proc(s:^Sync) -> bool {
+changed_sync :: proc(s:^Sync,asked:[]Body_Request) -> bool {
     state:=s.state
     h:=s.hierarchy
     if state.sealed_key==0 {return require_full_sync(s,state.pass==1?.Initial:.Retry)}
@@ -486,7 +491,7 @@ changed_sync :: proc(s:^Sync) -> bool {
     clear(&state.sealed)
     if state.pending_links {
         for &link,i in state.links.values {
-            if link.kind==.None {changed_add(s,state.links.entities[i],false) or_return}
+            if link.pending {changed_add(s,state.links.entities[i],false) or_return}
         }
     }
     changed_rows(s,s.rigids,s.changes[0],true) or_return
@@ -548,6 +553,7 @@ changed_sync :: proc(s:^Sync) -> bool {
         s.waiting,s.retry_all=true,true
         return true
     }
+    requested_bodies_sync(s,asked)
     for body in state.sealed {
         if body.order<SEALED_GONE {entity_sync(s,body.entity)}
     }
@@ -763,6 +769,31 @@ foreign_write :: proc(s:^Sync,e:core.Entity,component:string,pose:sim.Transform,
     return true
 }
 
+// Give new request targets a turn before a large section consumes the creation budget.
+// The regular pass skips them by the same visit stamp as a compound's owner.
+@(private)
+requested_bodies_sync :: proc(s:^Sync,asked:[]Body_Request) {
+    for request in asked {
+        if s.budget==0 {break}
+        #partial switch request.kind {
+        case .Area_Force,.Area_Impulse,.Area_Strain,.Ripple: continue
+        }
+        e:=request.entity
+        if l:=link_find(s.state,e);l!=nil && l.kind!=.None {continue}
+        if core.has(s.rigids,e) || core.has(s.characters,e) || core.has(s.colliders,e) {
+            entity_sync(s,e)
+        }
+    }
+}
+
+// A new link can retry on its own. An edit needs the original row stamps on retry.
+@(private)
+link_wait :: proc(s:^Sync,l:^Link) {
+    l.pending=l.kind==.None
+    s.retry_all||=!l.pending
+    s.waiting=true
+}
+
 @(private)
 entity_sync :: proc(s:^Sync,e:core.Entity) {
     state:=s.state
@@ -771,10 +802,13 @@ entity_sync :: proc(s:^Sync,e:core.Entity) {
     if l==nil || l.kind==.Proxy {return}
     at:=link_index(state,l)
     if at>=len(state.visited) && resize(&state.visited,len(state.links.values))!=nil || state.visited[at]==state.pass {return}
+    was:=l^
+    defer if l^!=was {slot_stamp(state,state.link_stamps[:],at)}
+    l.pending=false
     charged:=l.kind==.None
     if charged {
         if s.budget==0 {
-            s.waiting=true
+            link_wait(s,l)
             return
         }
         s.budget-=1
@@ -783,8 +817,6 @@ entity_sync :: proc(s:^Sync,e:core.Entity) {
     defer if charged && l.kind==.None {s.budget+=1}
     state.visited[at]=state.pass
     link_touch(state,l)
-    was:=l^
-    defer if l^!=was {slot_stamp(state,state.link_stamps[:],at)}
     if world:=world_pose(s,e);!sim.finite(world.position,world.scale) || !sim.finite(world.rotation) {
         core.report(s.problems,e,"physics.transform","its world Transform is not finite (position %v, rotation %v, scale %v), so the simulation keeps its body as it was: write finite values to its Transform and to those of its parents",world.position,world.rotation,world.scale)
         return
@@ -807,8 +839,7 @@ entity_sync :: proc(s:^Sync,e:core.Entity) {
         if held,on:=core.get(s.rigids,owner);owner!=core.NONE && on {moving=held.type!=.Static}
         kind,waiting:=auto_kind(s,e,moving)
         if waiting {
-            s.retry_all||=l.kind!=.None
-            s.waiting=true
+            link_wait(s,l)
             return
         }
         collider.kind=kind
@@ -869,8 +900,7 @@ body_sync :: proc(s:^Sync,e:core.Entity,l:^Link,rigid:Rigid_Body,has_rigid,rigid
     scale:=world.scale
     // Its shape waits for its geometry: the body stays as it is until then.
     if has_collider && collider_geometry_waits(s,e,collider,scale) {
-        s.retry_all||=l.kind!=.None
-        s.waiting=true
+        link_wait(s,l)
         return
     }
     type:=has_rigid?rigid.type:Body_Type.Static
@@ -1050,8 +1080,7 @@ compound_sync :: proc(s:^Sync,e:core.Entity,l:^Link,collider:Collider,owner:core
     relative,sheared:=compound_relative(s,e,owner)
     scale:=relative.scale
     if collider_geometry_waits(s,e,collider,scale) {
-        s.retry_all||=l.kind!=.None
-        s.waiting=true
+        link_wait(s,l)
         return
     }
     shown:=shown_of(s,e,collider)
@@ -1552,12 +1581,20 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
     }
 }
 
+// Keep only post-step strains and requests for a pending creation, in queue order.
 @(private)
-requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
+requests_apply :: proc(s:^Sync,requests:[]Body_Request) -> []Body_Request {
     state:=s.state
     w:=&state.world
+    kept:=0
     for request in requests {
-        if area_apply(s,request) {continue}
+        if area_apply(s,request) {
+            if request.kind==.Area_Strain {
+                requests[kept]=request
+                kept+=1
+            }
+            continue
+        }
         e:=request.entity
         if request.kind==.Ripple {
             l:=core.entity_map_get(&state.fluids,e)
@@ -1571,6 +1608,11 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             continue
         }
         l:=link_find(state,e)
+        if l!=nil && l.pending {
+            requests[kept]=request
+            kept+=1
+            continue
+        }
         if l!=nil && l.kind==.Compound && l.owner==core.NONE {
             // A body that does not move takes no velocity, impulse or force.
             if request.kind!=.Kinematic && request.kind!=.Manipulate {continue}
@@ -1667,6 +1709,7 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             }
         }
     }
+    return requests[:kept]
 }
 
 // Takes a Collider off the static body of the world, as a kinematic move, a manipulation or a joint does:

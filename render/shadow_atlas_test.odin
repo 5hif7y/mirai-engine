@@ -135,3 +135,43 @@ forward_program_variants_keep_their_tracer_and_shadow_constants :: proc(t: ^test
 		testing.expect(t, TRANSLUCENT_FRAG_NO_RAYS in desc.fragment_constants)
 	}
 }
+
+@(test)
+the_extruded_view_retains_offscreen_casters_only_along_the_sun :: proc(t: ^testing.T) {
+	box := [6]Vec4{{1,0,0,1}, {-1,0,0,1}, {0,1,0,1}, {0,-1,0,1}, {0,0,1,1}, {0,0,-1,1}}
+	for c in ([]struct {sun, point: Vec3, casts: bool}{
+		{{1,1,0}, {0,0,0}, true},
+		{{1,1,0}, {30,30,0}, true},
+		{{1,1,0}, {30,28,0}, true},
+		{{1,1,0}, {30,27,0}, false},
+		{{1,1,0}, {-2,-2,0}, false},
+		{{0,0,-1}, {0,0,-50}, true},
+		{{0,0,-1}, {2,0,-50}, false},
+		{{1,-1,1}, {20,-20,20}, true},
+		{{1,-1,1}, {20,-20,4}, false},
+	}) {
+		planes: [12]Vec4
+		count := shadow_caster_planes(box, c.sun, &planes)
+		inside := true
+		for p in planes[:count] {inside &&= linalg.dot(p.xyz, c.point) + p.w >= -1e-5}
+		testing.expectf(t, inside == c.casts, "caster %v with %d planes", c, count)
+	}
+}
+
+@(test)
+sun_levels_have_ordered_depth_even_outside_the_camera_interval :: proc(t: ^testing.T) {
+	maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map
+	for z in ([]f32{-100, -5, 0, 5, 100}) {
+		n := shadow_sun_levels(maps[:], {0,0,1}, {}, {}, 10, 0, {-1,-1,z}, {1,1,z+1}, true)
+		for m in maps[:n] {testing.expect(t, m.near < m.far && m.near >= -10 && m.far <= 10)}
+	}
+}
+
+@(test)
+a_raster_round_holds_its_share_of_the_whole_draw :: proc(t: ^testing.T) {
+	for c in ([]struct {need, share: u32}{
+		{0, 0}, {1, 1}, {3, 1}, {4, 2}, {12_000_000, 4_000_000}, {max(u32), CULL_MARK_MAX},
+	}) {
+		testing.expect_value(t, raster_round_share(c.need), c.share)
+	}
+}

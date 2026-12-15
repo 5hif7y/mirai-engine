@@ -85,11 +85,6 @@ bool direct_surface(float3 center, float4 normal, float3 point, float3 point_nor
     return abs(dot(point - center, normal.xyz)) <= 2.0 * normal.w * apart + 1e-4;
 }
 
-// Maximum deterministic stratified rays traced per single light per half-res
-// point; the 3x3 direct_points window (9x strata) and direct_spread smooth
-// penumbrae without tracing 15 rays for a single light.
-#define DIRECT_LIGHT_RAYS_MAX 4u
-
 // The most points a penumbra spreads the part of the light that got there to
 // each side (direct_spread.comp), and that reach over the width of the
 // penumbra: the weights of the spread fall off to nothing at it, and so wide

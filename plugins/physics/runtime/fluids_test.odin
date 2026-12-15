@@ -181,6 +181,57 @@ a_fluid_that_cannot_be_made_or_meets_another_of_its_priority_is_a_problem :: pro
 }
 
 @(test)
+a_scaled_sphere_displaces_its_volume_even_with_an_explicit_mass :: proc(t:^testing.T) {
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    f.gravity={0,-9.81,0}
+    f.settings.substeps=1 // From rest the first substep has no drag.
+    sea:=core.create(&f.entities)
+    core.add(&f.fluids,sea,FLUID_DEFAULT)
+    core.add(&f.volumes,sea,volume.plane())
+    core.add(&f.transforms,sea,core.Transform{{},1,{1,1,1}})
+
+    Case :: struct {scale:[3]f32,mass:f32}
+    cases:=[?]Case{
+        {{0.36,0.261,0.324},1.8},
+        {{0.36,0.261,0.324},0},
+        {{0.261,-0.36,0.324},45},
+    }
+    balls:[len(cases)]core.Entity
+    for c,i in cases {
+        e:=core.create(&f.entities)
+        balls[i]=e
+        rigid:=RIGID_BODY_DYNAMIC
+        rigid.mass=c.mass
+        core.add(&f.rigids,e,rigid)
+        core.add(&f.colliders,e,collider_sphere(0.53525))
+        core.add(&f.transforms,e,core.Transform{{f32(i),-2,0},1,c.scale})
+    }
+    dt:f32=1.0/60
+    physics_test_step(f,dt)
+    testing.expect_value(t,f.problems.count,0)
+    wet:[len(cases)]Fluid_Body
+    testing.expect_value(t,fluid_bodies({&f.state},wet[:]),len(cases))
+    radius :: 0.53525*0.36
+    displaced:f32=4.0/3*mm.PI*radius*radius*radius
+    water:=FLUID_DEFAULT.density*displaced
+    for e,i in balls {
+        info,ok:=body_info({&f.state},body_of({&f.state},e))
+        if !testing.expect(t,ok) {continue}
+        mass:=cases[i].mass>0?cases[i].mass:water
+        testing.expect(t,abs(info.mass-mass)<1e-4)
+        expected:=dt*f.gravity.y*(1-water/mass)
+        testing.expectf(t,abs(info.linear.y-expected)<1e-5,
+            "sphere of %v kg moved at %v m/s, expected %v",mass,info.linear.y,expected)
+    }
+    for b in wet {
+        testing.expect(t,abs(b.whole-displaced)<1e-6 && abs(b.volume-displaced)<1e-6)
+    }
+}
+
+@(test)
 a_body_floats_on_a_fluid_of_the_world :: proc(t:^testing.T) {
     f:=new(Physics_Test)
     defer free(f)

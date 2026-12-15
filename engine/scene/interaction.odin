@@ -225,7 +225,7 @@ interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candid
     }
     if !direct && item.sight && best.query.probe!=nil && along>0 {
         if hit,blocked:=best.query.probe(best.query.user,best.eye,ray/along,along,0,best.actor,~u32(0));blocked &&
-            (candidate.entity==core.NONE || !core.is_under(best.parents,hit.entity,candidate.entity)) {return}
+            !core.is_under(best.parents,hit.collider,candidate.entity) {return}
     }
     best.target,best.instance,best.item,best.distance=candidate.entity,candidate.instance,item,distance
     best.direct=direct
@@ -256,9 +256,9 @@ interaction_target :: proc(
         length:=max_reach+linalg.length(eye-reach)
         if hit,ok:=query.probe(query.user,eye,forward,length,0,actor,~u32(0));ok &&
            hit.distance>=0 && hit.distance<=length {
-            e:=core.ancestor_with(view.parents,interactables,hit.entity)
+            e:=core.ancestor_with(view.parents,interactables,hit.collider)
             if value,found:=core.get(interactables,e);found && value.mode==.Look {
-                interaction_consider(&best,{entity=e,position=eye+forward*hit.distance,item=value},direct=true)
+                interaction_consider(&best,{entity=e,position=hit.point,item=value},direct=true)
             }
         }
     }

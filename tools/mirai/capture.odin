@@ -8,17 +8,17 @@ import "mirai:cook/image"
 import "mirai:project"
 import "mirai:std/serial"
 
-CAPTURE_USAGE :: "capture [project] [--out x.png] [--camera NAME | --scene S [--camera-entity NAME | --position x,y,z --target x,y,z] [--fov F]] [--size WxH] [--frames N] [--view MODE] [--reference ref.png] [--threshold SSIM] [--repeat] [--release]\n       capture [project] --plan [--views a,b] [--references DIR] [--write] [--repeat] [--release]"
+CAPTURE_USAGE :: "capture [project] [--of Scene|Game] [--out x.png] [--camera NAME | --scene S [--camera-entity NAME | --position x,y,z --target x,y,z] [--fov F]] [--size WxH] [--frames N] [--view MODE] [--reference ref.png] [--threshold SSIM] [--repeat] [--release]\n       --of Game captures active Play through its camera with the HUD and game UI. Scene (default) uses the editor viewport.\n       capture [project] --plan [--views a,b] [--references DIR] [--write] [--repeat] [--release]"
 
 // mirai capture: one image of the world of a project as the editor draws it,
-// without its UI, from a camera of the scene or a pose, with the validation
+// through the game camera or a scene camera or pose, with the validation
 // errors and the console of the editor, and the statistics of the image
 // against a reference when there is one. --camera takes a view of
 // CAPTURE_PLAN_FILE by its name: its scene, its camera, and the size and the
 // frames of the plan unless given. It uses the session of the project
 // (mirai session), or opens one for the capture and closes it. Exit 1 with
 // validation errors or when the image does not reach --threshold (SSIM).
-// Each capture starts the clock of the window at zero, so a scene loaded and
+// A Scene capture starts the clock of the window at zero, so a scene loaded and
 // captured again draws the same frames. --repeat loads the scene again and
 // captures the same view as the first, and says how much the two differ: what
 // is left is what two renderers do not share (the order in which the GI picks
@@ -51,9 +51,17 @@ Capture_View :: struct {
     fov:f64,
     threshold:f64,         // SSIM against the reference under which the view fails: under what two captures of it give
 }
+
+Capture_Request :: struct {path,of:string,width,height,frames:int,seconds:f64}
+
+capture_request :: proc(of,path:string,width,height,frames:int) -> Capture_Request {
+    return {path,of,width,height,frames,-1 if of=="Game" else 0}
+}
+
 cmd_capture :: proc(root:string,args:[]string) -> int {
     mode,args:=build_mode_take(args)
     folder,out,scene,entity,view,reference,named:=".","","","","","",""
+    of:="Scene"
     position,target:string
     fov,threshold:f64=0,-1
     width,height,frames:=0,0,64
@@ -63,6 +71,9 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
     for i:=0;i<len(args);i+=1 {
         ok:=true
         switch args[i] {
+        case "--of":
+            of,ok=option_next(args,&i)
+            ok&&=of=="Scene" || of=="Game"
         case "--out":           out,ok=option_next(args,&i)
         case "--scene":         scene,ok=option_next(args,&i)
         case "--camera":        named,ok=option_next(args,&i)
@@ -76,6 +87,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
             text,ok=option_next(args,&i)
             number,valid:=strconv.parse_f64(text)
             ok&&=valid
+            if !ok {return usage()}
             if args[i-1]=="--fov" {fov=number} else {threshold=number}
         case "--frames":
             text:string
@@ -97,6 +109,14 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
             folder=args[i]
         }
         if !ok {return usage()}
+    }
+    if of=="Game" {
+        if plan || repeat || write || views!="" || references!="" || scene!="" || named!="" ||
+           entity!="" || position!="" || target!="" || fov!=0 || view!="" {
+            fmt.eprintln("mirai capture: --of Game uses the running game camera. Leave out scene, camera, view, plan and repeat options.")
+            return 2
+        }
+        if !frames_given {frames=0}
     }
     if plan {
         if out!="" || scene!="" || named!="" || entity!="" || position!="" || reference!="" || view!="" {fmt.eprintln("mirai capture: --plan takes its views from captures.mirai: leave out --out, --scene, the camera, --view and --reference");return 2}
@@ -124,6 +144,22 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
     }
     out=out!=""?project.path_absolute(out):project.path(folder,".mirai/captures/capture.png")
 
+    request:=capture_request(of,out,width,height,frames)
+    if of=="Game" {
+        file,alive:=session_find(folder)
+        if !alive {
+            fmt.eprintln("mirai capture: --of Game needs active Play. Start it with mirai rpc --project <project> play.start")
+            return 1
+        }
+        // Play belongs to the caller in the existing editor, including a windowed one.
+        connection:=Connection{root=root,near=folder,port=file.port,timeout_ms=600000,
+            agent=agent_environment(),client=client_environment()}
+        params,encoded:=serial.text_encode(request,.Line,context.temp_allocator)
+        if !encoded {fmt.eprintln("mirai capture: cannot encode the request");return 1}
+        captured,err,ok:=rpc_call_waiting(connection,"capture",string(params),1)
+        if !ok {return rpc_fail(err)}
+        return capture_report(file.port,captured,out,frames,reference,threshold)
+    }
     file,reused,code:=session_borrow(root,folder,mode,"capture")
     if code!=0 {return code}
     defer if !reused {session_close(folder,file,true)}
@@ -173,8 +209,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
         }
         if _,ok:=capture_call(file.port,"editor.view_mode.set",struct{mode:string}{view});!ok {return 1}
     }
-    Capture :: struct {path,of:string,ui:bool,width,height,frames:int,seconds:f64}
-    captured,captured_ok:=capture_call(file.port,"capture",Capture{out,"Scene",false,width,height,frames,0})
+    captured,captured_ok:=capture_call(file.port,"capture",request)
     again:=""
     if captured_ok && repeat {
         again=fmt.tprintf("%s.repeat.png",strings.trim_suffix(out,".png"))
@@ -184,17 +219,22 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
         } else {
             fmt.eprintln("mirai capture: the document has no file: the second capture goes on from the first, with what the GI gathered since")
         }
-        if captured_ok {_,captured_ok=capture_call(file.port,"capture",Capture{again,"Scene",false,width,height,frames,0})}
+        request.path=again
+        if captured_ok {_,captured_ok=capture_call(file.port,"capture",request)}
     }
     if view!="" && reused {_,_=capture_call(file.port,"editor.view_mode.set",struct{mode:string}{shown.current})}
     if !captured_ok {return 1}
+    return capture_report(file.port,captured,out,frames,reference,threshold,again)
+}
 
+@(private="file")
+capture_report :: proc(port:int,captured,out:string,frames:int,reference:string,threshold:f64,again:="") -> int {
     Validation :: struct {errors,loader_errors:int,messages:[]string}
     Entry :: struct {level,text:string}
     Console :: struct {entries:[]Entry}
     Diagnostics :: struct {validation:Validation,console:Console}
     diagnostics:Diagnostics
-    if text,ok:=capture_call(file.port,"engine.diagnostics",struct{min_level:string,limit:int}{"Warning",20});ok {
+    if text,ok:=capture_call(port,"engine.diagnostics",struct{min_level:string,limit:int}{"Warning",20});ok {
         serial.text_decode(text,&diagnostics,context.temp_allocator,skip_unknown=true)
     }
     Size :: struct {width,height:int,textures_pending,instances_drawn,instances_culled,instances_occluded:int,settling:bool}
@@ -231,7 +271,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
         report.diff=diff
         if threshold>=0 && diff.ssim<threshold {passed=false}
     }
-    if repeat {
+    if again!="" {
         second,second_error:=image.image_load(again)
         if second_error!=nil {fmt.eprintfln("mirai capture: could not read %s: %s",again,image.error_message(second_error));return 1}
         diff,diff_error:=image.image_diff(picture,second,{})
@@ -350,8 +390,7 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
             pose:=Camera_Pose{{v.position[0],v.position[1],v.position[2]},{v.target[0],v.target[1],v.target[2]},v.fov}
             if _,ok:=capture_call(port,"camera.set",pose);!ok {return false}
         }
-        Capture :: struct {path,of:string,ui:bool,width,height,frames:int,seconds:f64}
-        text,ok:=capture_call(port,"capture",Capture{out,"Scene",false,plan.size.x,plan.size.y,max(plan.frames,1),0})
+        text,ok:=capture_call(port,"capture",capture_request("Scene",out,plan.size.x,plan.size.y,max(plan.frames,1)))
         if ok && counted!=nil {serial.text_decode(text,counted,context.temp_allocator,skip_unknown=true)}
         return ok
     }

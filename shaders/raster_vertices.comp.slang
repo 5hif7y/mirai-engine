@@ -24,9 +24,7 @@
 // as its map draws it (at rest or as its pose and the vertex hook have it,
 // with its islands as the cut of its map sees them), and a triangle kept
 // where it covers a texel center of the square of its map, both faces; the
-// round is the last of its cull, a cluster it leaves out is counted, and
-// what the round would hold is what the lists grow to
-// (Stats_Block.shadow_need).
+// rounds share the same lists as the view (Stats_Block.shadow_need).
 // The stage itself leaves out a cluster whose entry names the slot of a
 // program (raster_listed_slot: of an instance of a batch that the function
 // vertex of that program moves, batch_program_slot): the stage of that
@@ -120,15 +118,17 @@ void raster_need(uint vertices, uint triangles) {
 // A cluster that found no room in a list: the next round takes it, or, with
 // none to follow, it is left out and what it lacked of each list is counted.
 void cluster_left(uint e, uint vertices, uint triangles) {
-#ifdef MIRAI_RASTER_SHADOW
-    InterlockedAdd(stats[0].shadow[SHADOW_STATS_LEFT], 1u);
-#else
     if (params.last == 0u) {
         InterlockedMin(cull_state[CULL_RASTER_PENDING], e);
         InterlockedMax(cull_state[CULL_RASTER_PENDING + 1u], e + 1u);
+#ifndef MIRAI_RASTER_SHADOW
         InterlockedAdd(stats[0].raster[2], 1u);
+#endif
         return;
     }
+#ifdef MIRAI_RASTER_SHADOW
+    InterlockedAdd(stats[0].shadow[SHADOW_STATS_LEFT], 1u);
+#else
     if (vertices != 0u) {
         InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_RASTER_VERTICES], vertices);
         InterlockedAdd(stats[0].dropped[CULL_LIST_RASTER_VERTICES], vertices);
@@ -233,17 +233,19 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
 #endif
 #endif
 
-    float3 worlds[VERTEX_TURNS];
+    float3 positions[VERTEX_TURNS];
     for (uint turn = 0u; turn < VERTEX_TURNS; turn++) {
         uint local = lane.x + turn * MIRAI_GROUP_X;
-        worlds[turn] = float3(0.0);
+        positions[turn] = float3(0.0);
         if (local >= vertex_count) continue;
-        worlds[turn] = gbuffer_local_place(inst, mesh, c, b, k, local).world;
+        positions[turn] = gbuffer_local_place(inst, mesh, c, b, k, local).world;
 #ifdef MIRAI_RASTER_SHADOW
         float4 inside;
-        clips[local] = shadow_atlas_clip(map, worlds[turn], inside);
+        float4 projected = shadow_map_clip(map, shadow_map_local(map, positions[turn]));
+        positions[turn] = projected.xyz;
+        clips[local] = shadow_atlas_clip(map, projected, inside);
 #else
-        clips[local] = view_clip(worlds[turn]);
+        clips[local] = view_clip(positions[turn]);
 #endif
     }
     if (lane.x < USED_WORDS) used[lane.x] = 0u;
@@ -336,8 +338,11 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         uint place = first_vertex;
         for (uint word = 0u; word < USED_WORDS; word++) place += countbits(raster_bits_before(used[word], word, local));
         Raster_Vertex v;
-        v.world = worlds[turn];
+        v.position = positions[turn];
         v.source = raster_source(e, local);
+#ifdef MIRAI_RASTER_SHADOW
+        if ((bin & RASTER_BIN_TESTED) == 0u) v.source = entry.program;
+#endif
         raster_vertices[place] = v;
     }
 }

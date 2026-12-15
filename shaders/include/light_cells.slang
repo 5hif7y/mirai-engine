@@ -40,9 +40,10 @@ struct Span {
 };
 
 Span cell_span(Light_Node node) {
-    Span span;
+    Span span = (Span)0;
     float3 center = node.center_radius.xyz;
     span.near = length(clamp(center, cell.low, cell.high) - center);
+    if (span.near >= node.power_reach.w) return span;
     span.far = length(max(abs(center - cell.low), abs(center - cell.high)));
     float3 from = center - cell.high, to = center - cell.low;
     float3 a = from * cell.normal_low, b = from * cell.normal_high, c = to * cell.normal_low, d = to * cell.normal_high;

@@ -14,7 +14,7 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint skip_rays; uint pad2; uint pad3; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
+struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint skip_rays; uint rays; uint pad3; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("r32ui")]] RWTexture2D<uint> out_blockers : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -89,7 +89,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         pt = direct_point(place, m, traced);
     } else {
         uint run = k - first;
-        uint rays = min(run, DIRECT_LIGHT_RAYS_MAX);
+        uint rays = min(run, params.rays);
         uint j = ((traced - first) * rays) / run;
         pt = direct_point(place, rays, j);
     }

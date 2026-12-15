@@ -204,7 +204,7 @@ inspector_sync :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,id:base.
     u.root=author.ui_json_read(author.assets_of(a),id,alloc)
     if u.root==nil {return}
     why:string
-    u.data,u.imports,why=uitree.read_source(&a.registry,&a.types,id,u.root.raw,alloc)
+    u.data,u.imports,why=uitree.read_source(&a.registry,&a.types,id,u.root.raw,alloc,roots=host.ui_bind_roots(u.info,alloc))
     if why!="" {editor.notify(s,why);return}
     u.rows=author.ui_json_rows(u.root,alloc)
     if len(u.rows)!=len(u.data.nodes) {return}
@@ -218,7 +218,7 @@ inspector_sync :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,id:base.
     u.change+=1
     u.read,u.failed=true,false
     property_choices(u)
-    u.problem_count=author.bind_check(&u.bind_types,u.allocator,author.assets_of(a),s.app.info,u.data,u.imports,true,u.problem[:])
+    u.problem_count=author.bind_check(&u.bind_types,u.allocator,author.assets_of(a),s.app.info,u.data,u.imports,true,u.problem[:],u.id)
     for &problem in u.problem[:u.problem_count] {problem.asset=id}
 }
 
@@ -289,15 +289,15 @@ api_flush :: proc(s:^editor.Session) {
 inspector_binding_error :: proc(u:^Ui_Inspector,a:author.Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,renames:[]Node_Rename=nil) -> string {
     if info==nil {return ""}
     found:[author.BIND_PROBLEMS]author.Bind_Problem
-    count:=author.bind_check(&u.bind_types,u.allocator,a,info,data,imports,true,found[:])
+    count:=author.bind_check(&u.bind_types,u.allocator,a,info,data,imports,true,found[:],u.id)
     previous:=u.problem[:u.problem_count]
     // The display limit can hide the next failure until the user repairs one.
     if len(previous)==len(u.problem) {
-        if before,deps,ok:=uitree.read(a.registry,a.types,u.id);ok {
+        if before,deps,ok:=uitree.read(a.registry,a.types,u.id,roots=host.ui_bind_roots(info));ok {
             for {
                 more,err:=make([]author.Bind_Problem,len(previous)*2,context.temp_allocator)
                 if err!=nil {return "Could not check the previous bindings"}
-                n:=author.bind_check(&u.bind_types,u.allocator,a,info,before,deps,ok,more)
+                n:=author.bind_check(&u.bind_types,u.allocator,a,info,before,deps,ok,more,u.id)
                 previous=more[:n]
                 if n<len(more) {break}
             }
@@ -340,7 +340,7 @@ source_write :: proc(s:^editor.Session,id:base.Asset_Id,bytes:[]u8,label:string,
     a:=s.app.assets
     file,found:=asset.registry_find(&a.registry,id)
     if !found {return "the .ui is not in the assets"}
-    data,imports,why:=uitree.read_source(&a.registry,&a.types,id,string(bytes))
+    data,imports,why:=uitree.read_source(&a.registry,&a.types,id,string(bytes),roots=host.ui_bind_roots(s.app.info))
     if why!="" {return why}
     if ui_cook.validate(data,imports,context.temp_allocator)!=.None {
         return author.load_why(author.assets_of(a),data,imports)

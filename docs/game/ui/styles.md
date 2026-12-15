@@ -90,8 +90,8 @@ And a screen that uses it:
   parameter. Reading returns the full target.
 - A lone Box accepts children. Otherwise put `"slot":true` on the last container whose
   subtree ends the file. `data` supplies `@` itself, fields such as `@hp` and nested fields
-  such as `@.stats.hp`. [Plugin values](bars-images.md#plugin-values) such as `@ability.health`
-  still read the screen entity.
+  such as `@stats.hp`. Registered [plugin values](bars-images.md#plugin-values) such as
+  `@ability.health` read the screen entity. Use `@.ability.health` for a local field of that name.
 - In the editor, Make widget exposes named texts and bindings as parameters. Edit them on
   the root's Parameters card. Each use gets a Widget card with typed pickers. Advanced holds
   data and overrides. Values follow a parameter moved or renamed.

@@ -7,9 +7,8 @@ import input "mirai:engine/input"
 import mm "mirai:std/math"
 
 // Targets a body can use (a door, a lever, a shop, or a spatial-provider
-// instance such as interactable foliage): a Look hit in reach takes focus.
-// Otherwise proximity and collider-less targets compete by priority,
-// distance, entity and instance key. The player uses it
+// instance such as interactable foliage): priority first, then a direct Look
+// hit, then distance, entity and instance key. The player uses it
 // with the action the Interactor names, read from its seat on every end: a
 // press starts a hold of hold_seconds, letting go or losing the focus cancels
 // it, and its end completes it; one more press starts it again. Every change
@@ -31,11 +30,11 @@ Interactable :: struct {
     mode:Interaction_Mode,
     look_angle:f32 `mirai:"unit=deg,min=0,max=180,mode=Look"`, // half the cone the aim keeps it in
     hold_seconds:f32 `mirai:"unit=s,min=0"`,            // 0: a press uses it
-    priority:i16,                                        // highest wins among point targets
+    priority:i16,                                        // highest wins across all targets
     sight:bool,                                          // it needs a clear line from the eye
     enabled:bool,
     exclusive:bool, // one actor at a time, through the tick of completion
-    offset:[3]f32 `mirai:"unit=m"`, // local point for Proximity and Look without colliders
+    offset:[3]f32 `mirai:"unit=m"`, // local point for Proximity and the Look cone
 }
 
 INTERACTABLE_DEFAULT :: Interactable{reach=2,look_angle=30,sight=true,enabled=true}
@@ -120,7 +119,6 @@ interaction_provider_register :: proc(providers:^Interaction_Providers,provider:
 Interaction_View :: struct {
     aims:input.Aims,
     parents:^core.Table(core.Parent,.Read),
-    hierarchy:core.Ref(core.Hierarchy),
     world:core.World_Read,
     queries:core.Ref(core.World_Queries),
     providers:core.Ref(Interaction_Providers),
@@ -199,10 +197,10 @@ interaction_occupied :: proc(
 
 @(private)
 Interaction_Best :: struct {
-    reach,eye,forward:[3]f32,
+    reach,eye,forward,body:[3]f32,
+    direct:bool,
     actor:core.Entity,
     parents:^core.Table(core.Parent,.Read),
-    hierarchy:core.Ref(core.Hierarchy),
     query:core.World_Query,
     target:core.Entity,
     instance:u64,
@@ -211,7 +209,7 @@ Interaction_Best :: struct {
 }
 
 @(private)
-interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candidate) {
+interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candidate,direct:=false) {
     item:=candidate.item
     if !item.enabled || !(item.reach>0) {return}
     if candidate.instance==0 && (candidate.entity==core.NONE || candidate.entity==best.actor) {return}
@@ -221,31 +219,22 @@ interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candid
     if best.target!=core.NONE || best.instance!=0 {
         if item.priority<best.item.priority {return}
         if item.priority==best.item.priority {
-            if distance>best.distance {return}
+            if best.direct || distance>best.distance {return}
             if distance==best.distance && (candidate.entity>best.target || candidate.entity==best.target && candidate.instance>=best.instance) {return}
         }
     }
     ray:=candidate.position-best.eye
     along:=linalg.length(ray)
     if item.mode==.Look {
-        if along>0 && !(linalg.dot(ray/along,best.forward)>=math.cos(item.look_angle*mm.RAD_PER_DEG)) {return}
-        if candidate.instance==0 && interaction_solid(best,candidate.entity) {return}
+        if best.eye!=best.body && linalg.dot(candidate.position-best.body,best.forward)<=0 {return}
+        if !direct && along>0 && !(linalg.dot(ray/along,best.forward)>=math.cos(item.look_angle*mm.RAD_PER_DEG)) {return}
     }
-    if item.sight && best.query.probe!=nil && along>0 {
+    if !direct && item.sight && best.query.probe!=nil && along>0 {
         if hit,blocked:=best.query.probe(best.query.user,best.eye,ray/along,along,0,best.actor,~u32(0));blocked &&
             (candidate.entity==core.NONE || !core.is_under(best.parents,hit.entity,candidate.entity)) {return}
     }
     best.target,best.instance,best.item,best.distance=candidate.entity,candidate.instance,item,distance
-}
-
-@(private)
-interaction_solid :: proc(best:^Interaction_Best,entity:core.Entity) -> bool {
-    query:=best.query
-    if query.probe==nil || query.solid==nil {return false}
-    for at:=entity;at!=core.NONE;at=core.subtree_next(best.hierarchy,entity,at) {
-        if query.solid(query.user,at) {return true}
-    }
-    return false
+    best.direct=direct
 }
 
 @(private)
@@ -260,26 +249,26 @@ interaction_target :: proc(
         if camera,direction,_,aimed:=input.aim(view.aims,actor);aimed {eye,forward=camera,direction}
     }
     reach:=eye if origin==.Camera else body.position
-    if max_reach>0 {
-        // A third-person eye may be behind the body's reach sphere.
+    best:=Interaction_Best{
+        reach=reach,eye=eye,forward=forward,body=body.position,
+        actor=actor,parents=view.parents,query=query,
+    }
+    surface:=core.NONE
+    if max_reach>0 && query.probe!=nil {
         length:=max_reach+linalg.length(eye-reach)
-        if hit,ok:=query.probe(query.user,eye,forward,length,0,actor,~u32(0));ok {
+        if hit,ok:=query.probe(query.user,eye,forward,length,0,actor,~u32(0));ok &&
+           hit.distance>=0 && hit.distance<=length {
             e:=core.ancestor_with(view.parents,interactables,hit.entity)
-            if value,found:=core.get(interactables,e);found && e!=actor && value.enabled &&
-               value.mode==.Look && value.reach>0 && hit.distance>=0 && hit.distance<=length &&
-               linalg.length(eye+forward*hit.distance-reach)<=value.reach {
-                return e,0,value
+            if value,found:=core.get(interactables,e);found && value.mode==.Look {
+                surface=e
+                interaction_consider(&best,{entity=e,position=eye+forward*hit.distance,item=value},direct=true)
             }
         }
-    }
-    best:=Interaction_Best{
-        reach=reach,eye=eye,forward=forward,
-        actor=actor,parents=view.parents,hierarchy=view.hierarchy,query=query,
     }
     for row in 0..<core.count(interactables) {
         entity:=core.entity_at(interactables,row)
         item:=core.at(interactables,row)
-        if !item.enabled {continue}
+        if !item.enabled || entity==surface {continue}
         pose,exists:=core.get(view.aims.worlds,entity)
         if !exists {continue}
         point:=mm.transform_point(pose.transform,item.offset)

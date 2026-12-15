@@ -47,12 +47,13 @@ view :: proc(a:^asset.Asset,types:^asset.Types) -> (data:ui.Tree_Data,error:asse
 // imports for whoever has the registry of a project and the types of
 // its assets without the assets of an application.
 load_imports :: proc(registry:^asset.Registry,types:^asset.Types,data:ui.Tree_Data,files:^[dynamic]Stamp=nil,allocator:=context.temp_allocator) -> (imports:[]ui.Tree_Data,ok:bool) {
-    loader:=UI_Loader{registry=registry,types=types,files=files,allocator=allocator}
+    loader:=UI_Loader{roots=data.provider_roots,registry=registry,types=types,files=files,allocator=allocator}
     return ui_imports(&loader,data)
 }
 
 @(private)
 UI_Loader :: struct {
+    roots:[]string,
     registry:^asset.Registry,
     types:^asset.Types,
     files:^[dynamic]Stamp,
@@ -65,14 +66,14 @@ UI_Loader :: struct {
 }
 
 // Source and cooked trees borrow the caller's load arena, including every imported widget.
-read :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,files:^[dynamic]Stamp=nil,allocator:=context.temp_allocator) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,ok:bool) {
-    loader:=UI_Loader{registry=registry,types=types,files=files,allocator=allocator}
+read :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,files:^[dynamic]Stamp=nil,allocator:=context.temp_allocator,roots:[]string=nil) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,ok:bool) {
+    loader:=UI_Loader{roots=roots,registry=registry,types=types,files=files,allocator=allocator}
     return ui_read_file(&loader,id)
 }
 
 // Keep the full source diagnostic for checks, including the import chain.
-read_checked :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
-    loader:=UI_Loader{registry=registry,types=types,allocator=context.temp_allocator}
+read_checked :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,roots:[]string=nil) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
+    loader:=UI_Loader{roots=roots,registry=registry,types=types,allocator=context.temp_allocator}
     ok:bool
     data,imports,ok=ui_read_file(&loader,id)
     if !ok {problem=loader.problem if loader.problem!="" else "its file cannot be read"}
@@ -80,8 +81,8 @@ read_checked :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_I
 }
 
 // Preview unsaved source with the same import stack and cycle checks as a registered file.
-read_source :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,text:string,allocator:=context.temp_allocator,sources:map[base.Asset_Id]string=nil) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
-    loader:=UI_Loader{registry=registry,types=types,allocator=allocator,stack={0=id},depth=1,sources=sources}
+read_source :: proc(registry:^asset.Registry,types:^asset.Types,id:base.Asset_Id,text:string,allocator:=context.temp_allocator,sources:map[base.Asset_Id]string=nil,roots:[]string=nil) -> (data:ui.Tree_Data,imports:[]ui.Tree_Data,problem:string) {
+    loader:=UI_Loader{roots=roots,registry=registry,types=types,allocator=allocator,stack={0=id},depth=1,sources=sources}
     return source(&loader,id,text)
 }
 
@@ -90,6 +91,7 @@ source :: proc(l:^UI_Loader,id:base.Asset_Id,text:string) -> (data:ui.Tree_Data,
     reading:=ui.Reading{allocator=l.allocator,raw=text,assets=asset.registry_assets(l.registry)}
     ok:bool
     data,imports,ok=ui.tree_source_read(&reading,{asset=id,user=l,load=ui_load_widget})
+    data.provider_roots=l.roots
     if !ok {problem=reading.problem if reading.problem!="" else "the interface could not be loaded"}
     return
 }
@@ -124,6 +126,7 @@ ui_read_file :: proc(l:^UI_Loader,id:base.Asset_Id) -> (data:ui.Tree_Data,import
     if asset.asset_take(&file,bytes,l.allocator)!=.None || file.blob.header.id!=id || !asset.blob_verify_hash(&file.blob) {return}
     error:asset.Error
     data,error=view(&file,l.types)
+    data.provider_roots=l.roots
     if error!=.None || !ui.tree_strings_valid(data) {return}
     imports,ok=ui_imports(l,data)
     return

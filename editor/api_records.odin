@@ -140,7 +140,7 @@ Api_Records_Set_Params :: struct {
 }
 Api_Records_Add_Params :: struct {
     records:string `mirai:"label=A table of game data: its path under the assets folder, with or without .records, or its id; records.types lists them"`,
-    name:string `mirai:"label=The name of the new row: a word of ASCII letters, digits and _, unique in the table"`,
+    name:string `mirai:"label=A unique row name of 1 to 63 ASCII letters, digits, underscores, hyphens or internal spaces"`,
     values:serial.Json `mirai:"optional,label=Fields of the row, as records.inspect shows them, or paths of a part of one ('stats.speed', 'windows[2].to'); each is set whole: an object or a list leaves what it does not give at the default of the type, and what no key names keeps its value. A core.Record field also takes the name of a row ('sword') or its table and name ('data/weapons/sword'); a core.Text field is the key of the texts of the game it shows, as {'key':'item.sword'}: texts.set writes what the key says"`,
     after:string `mirai:"optional,label=The row it goes after; without it, at the end"`,
 }

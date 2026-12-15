@@ -1075,6 +1075,50 @@ a_layer_finishes_after_its_last_tick_or_on_removal :: proc(t:^testing.T) {
 }
 
 @(test)
+only_explicit_finishes_compete_and_an_override_takes_the_whole_next_drive :: proc(t:^testing.T) {
+    Case :: struct {policy:Finish_Velocity,remove,chain:bool}
+    for c in ([]Case{{.Zero,false,false},{.Clamp,false,false},{.Zero,true,false},
+        {.Clamp,true,false},{.Zero,false,true},{.Clamp,true,true}}) {
+        f:=new(Loco_Test);defer free(f)
+        if !loco_test_init(t,f,{0,5,0},false) {return}
+        defer loco_test_destroy(f)
+        core.add(&f.flights,f.e,Fly{speed=8})
+        set_mode(&f.loco_requests,f.e,MODE_FLYING)
+        loco_test_tick(f,{})
+        ticks:=u32(2) if c.remove else 1
+        add_move(&f.loco_requests,f.e,{velocity={10,0,0},ticks=ticks,id=1,
+            mix=.Override,finish_velocity=c.policy,finish_speed=3})
+        add_move(&f.loco_requests,f.e,{velocity={0,1,0},ticks=ticks,id=2,priority=8})
+        loco_test_tick(f,{})
+        if c.remove {
+            remove_moves(&f.loco_requests,f.e,1)
+            remove_moves(&f.loco_requests,f.e,2)
+        }
+        want:=[3]f32{3,0,0} if c.policy==.Clamp else [3]f32{}
+        if c.chain {
+            want={0,0,-7}
+            add_move(&f.loco_requests,f.e,{velocity=want,ticks=1,mix=.Override})
+        }
+        loco_test_tick(f,{})
+        testing.expectf(t,linalg.length(loco_velocity(f)-want)<.01,"%v: %v",c,loco_velocity(f))
+        testing.expect_value(t,loco_state(f).finish_velocity,Finish_Velocity.Preserve)
+    }
+    for c in ([]struct{priority:i16,policy,want:Finish_Velocity}{
+        {2,.Zero,.Clamp},{3,.Zero,.Zero},{3,.Clamp,.Clamp},
+    }) {
+        for order in ([]bool{true,false}) {
+            state:Locomotion_State
+            move_insert(&state,{id=1,priority=3,ticks=1,finish_velocity=.Clamp,finish_speed=4})
+            move_insert(&state,{id=2,priority=c.priority,ticks=1,finish_velocity=c.policy,finish_speed=2})
+            moves_remove(&state,1 if order else 2)
+            moves_remove(&state,2 if order else 1)
+            testing.expect_value(t,state.finish_velocity,c.want)
+            if c.want==.Clamp {testing.expect_value(t,state.finish_speed,4 if c.priority==2 else 2)}
+        }
+    }
+}
+
+@(test)
 a_saved_character_continues_its_mode_and_layers_when_physics_rebuilds :: proc(t:^testing.T) {
     for mode in ([?]Locomotion_Mode{MODE_WALKING,MODE_SWIMMING,MODE_MANTLING,MODE_SLIDING,MODE_FLYING}) {
         f:=new(Loco_Test)

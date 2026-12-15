@@ -34,13 +34,14 @@ with no call from the game.
 
 - For `Look`, one ray follows the player's aim (`inp.aim`) or the body's forward direction.
   The first collider can belong to the target or a child. The engine walks up `Parent` to the
-  nearest `Interactable`. An enabled `Look` target wins if its hit surface is within `reach`,
-  even when its pivot is far away. A collider that the ray misses cannot win by its pivot.
-- Otherwise `Proximity` targets and `Look` targets without colliders compete by `priority`,
-  then distance, then lowest entity and instance key. Set `offset` in local meters for a point
-  such as a door handle. It defaults to the pivot. `Look` requires that point to be within
-  `look_angle` of the aim. Set `sight` to require a clear line from the eye to the point.
-  Without physics all targets use these point tests and nothing blocks sight.
+  nearest `Interactable` and checks `reach` at the hit surface, even for a distant pivot.
+  When the ray misses a target, its point can still qualify within `look_angle` of the aim.
+  With a third-person camera the point or surface must also be in front of the actor.
+- Set `offset` in local meters for a point such as a door handle. It defaults to the pivot.
+  Set `sight` to require a clear line from the eye to the point. With `sight` off a wall does
+  not block the point. Without physics every target uses its point and sight is clear.
+- `Look`, `Proximity` and spatial targets compete by highest `priority`. A direct hit wins ties,
+  followed by the nearest point, then the lowest entity and instance key.
 - **Origin:** `Interactor.origin` defaults to `Aim` (reach and distance from the body, cone and
   sight from the camera). Choose `Body` or `Camera` to use that origin for all four checks. Without
   a camera the body supplies the aim and origin.

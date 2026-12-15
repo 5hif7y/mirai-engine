@@ -399,7 +399,7 @@ preview_update :: proc(u:^Ui_Inspector,app:^host.App,allocator:runtime.Allocator
     if u.color_popup!=0 && u.pending {
         // Only the draft has the new inline style. Shared styles stay untouched.
         why:string
-        data,imports,why=uitree.read_source(&a.registry,&a.types,u.id,string(author.ui_json_bytes(u.root)))
+        data,imports,why=uitree.read_source(&a.registry,&a.types,u.id,string(author.ui_json_bytes(u.root)),roots=host.ui_bind_roots(app.info))
         if why!="" {return}
     }
     preview_load(p,app,data,imports,allocator)

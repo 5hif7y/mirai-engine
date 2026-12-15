@@ -89,7 +89,6 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
     view:=Interaction_View{
         aims={core.ref(&f.w.seat_state),core.ref(&f.w.runtime),core.read(&f.w.worlds),nil},
         parents=core.read(&f.w.parents),
-        hierarchy=core.ref(&f.w.hierarchy),
         world={data=f,info=test_world_info(&f.w),place=.World},
         queries=core.ref(&f.w.queries),
         providers=core.ref(&f.providers),
@@ -158,9 +157,62 @@ look_probes_once_and_follows_the_hit_to_its_interactable :: proc(t:^testing.T) {
         if miss {f.walls=nil}
         interaction_tick(f,u64(2+i))
         state,_=core.get(&f.w.states,f.actor)
-        testing.expect(t,state.target==point,"a missed or out-of-reach collider cannot win by pivot")
-        testing.expect_value(t,f.probes,1)
+        testing.expect_value(t,state.target,door if miss else point)
+        testing.expect_value(t,f.probes,2 if miss else 1)
     }
+}
+
+@(test)
+look_cone_sight_priority_and_third_person_reach_apply_to_solid_targets :: proc(t:^testing.T) {
+    f:=new(Interaction_Test);defer free(f)
+    if !interaction_test_init(t,f) {return}
+    defer test_world_destroy(&f.w)
+    item:=INTERACTABLE_DEFAULT
+    item.mode=.Look
+    f.solid=interaction_target_add(f,{0.4,0,-1},item)
+    wall:=core.create(&f.w.entities)
+    interaction_tick(f,1)
+    focused :: proc(f:^Interaction_Test) -> core.Entity {
+        state,_:=core.get(&f.w.states,f.actor)
+        return state.target
+    }
+    testing.expect_value(t,focused(f),f.solid)
+    core.edit(&f.w.targets,f.solid).look_angle=10
+    interaction_tick(f,2)
+    testing.expect_value(t,focused(f),core.NONE)
+    core.edit(&f.w.targets,f.solid).look_angle=30
+    f.walls=[]core.Entity{wall}
+    interaction_tick(f,3)
+    testing.expect_value(t,focused(f),core.NONE)
+    core.edit(&f.w.targets,f.solid).sight=false
+    interaction_tick(f,4)
+    testing.expect_value(t,focused(f),f.solid)
+    f.walls=[]core.Entity{f.solid}
+    f.hit_distance=1
+    item.mode,item.sight,item.priority=.Proximity,false,1
+    nearby:=interaction_target_add(f,{1.5,0,0},item)
+    interaction_tick(f,5)
+    testing.expect_value(t,focused(f),nearby)
+    item.mode,item.priority=.Look,2
+    f.candidates=[]Interaction_Candidate{{entity=wall,instance=2,position={0,0,-1.9},item=item}}
+    interaction_provider_register(&f.providers,{query=proc(w:core.World_Read,_:core.Entity,_:[3]f32,
+        visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr) {
+        for c in (^Interaction_Test)(w.data).candidates {visit(user,c)}
+    }})
+    interaction_tick(f,6)
+    testing.expect_value(t,focused(f),wall)
+    f.candidates=nil
+    core.edit(&f.w.targets,nearby).enabled=false
+    input.seat_runtime_edit(&f.w.runtime,f.seat).view={kind=.Apart,eye={0,0,2}}
+    core.edit(&f.w.worlds,f.solid).position={0,0,1}
+    interaction_tick(f,7)
+    testing.expect_value(t,focused(f),core.NONE)
+    f.walls=nil
+    interaction_tick(f,8)
+    testing.expect_value(t,focused(f),core.NONE)
+    core.edit(&f.w.worlds,f.solid).position={0,0,-1}
+    interaction_tick(f,9)
+    testing.expect_value(t,focused(f),f.solid)
 }
 
 @(private="file")

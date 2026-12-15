@@ -154,7 +154,12 @@ the same attributes and no private paths. Declaration and parameter binding:
   the mouse are the engine's too (`UI_Screen.pause`, `input=.Modal`), never game code.
 - **Expose inventory counts through the plugin.** `Inventory_UI` resolves `@inventory.0` and
   `@inventory.count.<item>` for the bound entity. Include equipment in totals. Resolve item
-  records again when their generation changes. Keep the GUI independent of the slot layout.
+  records again when their generation changes. The game supplies labels and icons separately.
+- **Rank interaction candidates together.** Compare direct Look hits, cone points, Proximity
+  and spatial providers by priority. Prefer a direct hit on ties. Check sight only if requested
+  and keep third-person Look targets in front of the actor.
+- **Finish contributing layers deterministically.** Use the highest priority explicit finish,
+  then Zero, then the tighter Clamp. Drop that finish if an override drives the next tick.
 - **Seats and movement.** A player is a seat (`inp.Seat`), of this machine or of a connection,
   without telling them apart; it carries its actions and the one link to what it drives
   (`Seat.body`); any entity can be driven, and the camera of a body is the active one under it,
@@ -209,7 +214,8 @@ the same attributes and no private paths. Declaration and parameter binding:
   of a slot; the rotation and triggers of autosave; the checkpoint; the slot that waits for its
   thumbnail). The real thumbnail is seen in Play in an editor session.
 - For active characters, `mirai test plugins/locomotion/runtime plugins/animation/runtime --no-gpu`
-  checks the next drive after load and resuming an action inside an open window.
+  checks the next drive after load, concurrent finishes, chained overrides and resuming an action
+  inside an open window.
 - `engine/volume`: `mirai test engine/volume` (order, edge, add and replace); its values, with the
   tests of `engine/audio` (reverb), `plugins/physics/runtime` (`gravity_test.odin`),
   `plugins/vfx/runtime` (`fields_test.odin`) and the capture of `church` (fog).
@@ -221,8 +227,8 @@ the same attributes and no private paths. Declaration and parameter binding:
   a fake query and the reverb of the volumes. The per-voice filter and the reverb tail:
   `mirai test audio`.
 - Interaction, tags and game-step debug lines: `mirai test engine/scene engine/render --no-gpu`
-  (collider hits through parents, point focus, host providers, sight, seat holds, tag names and
-  draw expiry). For aim use `mirai test engine/input` and `view_test.odin` of
+  (collider hits through parents, cone fallback, priority, third-person reach, sight, seat holds,
+  tag names and draw expiry). For aim use `mirai test engine/input` and `view_test.odin` of
   `plugins/multiplayer/runtime`.
 - Extraction and visual meshes of `engine/render`: [GPU
   validation](../mirai-rendering/SKILL.md#verification).

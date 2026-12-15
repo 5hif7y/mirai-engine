@@ -48,11 +48,12 @@ writes its rows in tables of its own (`records.create` with `rows_of`).
 - What the game decides about the world (a ledge ahead, a target in sight) is not a condition: a
   step of the game asks its query (`locomotion.ledge_ahead`) and uses the ability
   (`ability_use`), or gives the user a status the ability `requires` with an effect.
-- `duration` in seconds. A phase chain supplies the duration. `hold` ends it on input release.
-- For consecutive sections, set `clock=Phase` and give each length in `to` (positive seconds).
-  Leave `from` and `span` empty. In array order each phase begins where the previous one ends,
-  starting at zero. The compiler infers the duration from their sum and keeps the same window
-  indices. Other windows can overlap the chain and do not advance it. See the
+- `duration` gives the minimum world seconds for normal completion. `hold` ends on release.
+- For consecutive sections, give each length in `phase` (positive seconds). Leave `from`, `to`
+  and `span` empty. In array order each phase begins at the previous end on its own clock,
+  starting at zero. The compiler preserves indices and the authored duration. It caches the
+  later of that duration and the World total, plus the Own total. Completion waits for both.
+  Other windows can overlap either sequence and do not advance it. See the
   [example](../../../../docs/game/character/abilities.md).
 - `action` names an action of the user's `.character` (of its wielder's, for a weapon without an
   `Animation`): in its layer over locomotion, or over the whole body when it names no layer; on a
@@ -123,7 +124,7 @@ windows count `Ability_Local.own`, the ticks of the user's own time since the st
 Each tick, for a user its end decides:
 
 1. The running ability advances to `local = tick - start`: windows that open or close at `local`
-   emit their events, a window with a move asks for it on opening; at the duration it completes
+   emit their events, a window with a move asks for it on opening. When both clocks finish it ends
    and `next` becomes a candidate; a `hold` ability whose input is up, one in its `cancel_modes`
    or past its `end_grace`, and one whose `per_second` costs cannot pay complete. Then statuses and
    values are derived (below) with its windows of this tick, and one whose maintained condition no
@@ -216,9 +217,10 @@ reports for each ability of the kit.
   cancellation: the ability decides the timing and the animation follows. An ability interrupted
   or cancelled stops its action unless the one that follows plays the same action: in another
   layer nothing else would end it, and a looping section would play on.
-- Movement: `locomotion.add_move` with the window's velocity and length, `remove_moves` when the
-  ability ends before the window closes; knockback is a move of the target. The dash is a layered
-  move, not a teleport.
+- Movement uses `locomotion.add_move` with the window's velocity, mix, priority and finish
+  policy. A World window counts fixed ticks even when the character changes pace.
+  Closing an Own or clip window removes its move. Ending the ability early also removes
+  open moves. See [layered moves](../../../../docs/game/character/layered-moves.md).
 - Hitboxes: `phys.overlap_box`, `overlap_sphere` and `overlap_capsule` at the user's
   `World_Transform` (and between it and its `previous`, above), against the physics of the tick
   before. They keep what moves and, of static bodies, only `Ability_User`s (a training dummy):
@@ -239,6 +241,8 @@ reports for each ability of the kit.
   those rows, its input and its animation, and its run fields start again when another run arrives
   (a replica takes `own` as its pace times the ticks since the start). A rollback copies the rows
   and the queues with the world and repeats the ticks; the sheets are the same rows in every world.
+- Saves and the world hash include `Ability_Local`. Restore the accumulated pace, span state
+  and per-window hits so that resuming a window cannot apply its effects twice.
 - Only the end that decides a user (`core.owned`) applies requests to it, starts, ends and hits:
   a client predicts its own character, the server decides the rest. A replica derives its
   statuses and the window events from the ability and start tick the network gives it, and casts

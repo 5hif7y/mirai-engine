@@ -203,12 +203,14 @@ inventory_bindings_read_slots_and_match_named_stacks_across_reload :: proc(t:^te
     world:=core.world_read(test_world_ref(&w))
     set:=catalog().items.set
     base.text_set(set.rows[0].name[:],"tea")
+    base.text_set(set.rows[1].name[:],"Green Tea-II")
     info:=core.World_Info{storages=[]core.Storage_Info{{
         place=.Shared,info=type_info_of(Inventory_UI),
         default=proc(dst:rawptr) {(^Inventory_UI)(dst)^=INVENTORY_UI_DEFAULT},
     }}}
     for c in ([]struct{path:string,count:i64}{
-        {"@inventory.0",2},{"@inventory.64",1},{"@inventory.71",0},{"@inventory.count.tea",3},
+        {"@inventory.0",2},{"@inventory.64",1},{"@inventory.71",0},
+        {"@inventory.count.Green Tea-II",3},{"@inventory.count.tea",3},
     }) {
         binding,ok:=host.ui_bind_resolve(&info,c.path)
         if !testing.expect(t,ok,c.path) {continue}

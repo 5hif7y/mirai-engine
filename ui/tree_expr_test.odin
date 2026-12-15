@@ -326,7 +326,7 @@ renaming_a_path_only_changes_expression_operands :: proc(t:^testing.T) {
         result,ok:=tree_expression_replace(c.input,"Old","New",c.template)
         testing.expectf(t,ok && result==c.want,"%s",result)
     }
-    result,ok:=tree_expression_replace("{@hp + @.stats.hp + @ability.health}","@","Hero",true)
+    result,ok:=tree_expression_replace("{@hp + @stats.hp + @ability.health}","@","Hero",true,roots={"ability"})
     testing.expect(t,ok && result=="{Hero.hp + Hero.stats.hp + @ability.health}")
 }
 

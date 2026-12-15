@@ -206,9 +206,10 @@ Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`
   body instead of its look while it lasts; bad request -> `locomotion.request`). The body's velocity
   is `core.Motion.linear` (`Character_State` has no copy). Slots keep ascending `priority` and
   insertion order on ties. The last override masks earlier velocity, turn and finish policies.
-  All layers spend ticks, including masked ones. The last contributing layer to expire together
-  or be removed by id sets `finish_velocity` before the next drive. `Preserve` leaves velocity
-  alone, `Zero` clears it and `Clamp` caps its magnitude at `finish_speed` in own-time m/s.
+  All layers spend ticks, including masked ones. They count the character's own time unless
+  `world_ticks` is set. When contributing layers end together, the highest priority explicit
+  finish wins. Ties favor `Zero`, then the lowest `Clamp` speed in own-time m/s. `Preserve`
+  leaves any pending finish alone. An active override discards the finish before the next drive.
   A save or rollback keeps the slot order, fractional ticks, and any finish still to apply.
 - **Resuming movement.** Saves keep the mode, suspension, scales, jump and crouch edges, last
   drive, slide and climb progress. The first drive reads the saved support and water sample

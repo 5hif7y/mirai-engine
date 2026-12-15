@@ -6,6 +6,10 @@ rows from the columns; designers and agents edit columns and rows, code reads th
 read-only at run time and are not part of the world: a save keeps only the components that name
 them.
 
+Row names take 1 to 63 ASCII letters, digits, underscores, hyphens or spaces. Keep spaces
+inside the name. Names used by [UI providers](../ui/bars-images.md#plugin-values) must be
+unique across all tables of that record type.
+
 ## Declare the type
 
 A `.records` that declares its type is the one declaration of it: one file, one table, one type.

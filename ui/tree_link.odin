@@ -127,6 +127,7 @@ tree_link :: proc(data:Tree_Data,imports:[]Tree_Data,allocator:=context.temp_all
     for &component,row in components {
         if component.widget=={} {continue}
         widget:=imports[row]
+        widget.provider_roots=data.provider_roots
         expanded:[]Tree_Node
         if used[row] {
             nodes,pool,ok:=tree_expand(widget,allocator)

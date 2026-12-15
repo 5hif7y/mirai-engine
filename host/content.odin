@@ -318,7 +318,7 @@ content_ui_load :: proc(app:^App,id:base.Asset_Id,entry:^Content_Ui) -> bool {
     if !found {return false}
     entry.size,entry.time=record.size,record.time
     read:=make([dynamic]uitree.Stamp,context.temp_allocator)
-    records,imports,imported:=uitree.read(&a.registry,&a.types,id,&read)
+    records,imports,imported:=uitree.read(&a.registry,&a.types,id,&read,roots=ui_bind_roots(app.info))
     if !imported {return false}
     data,linked:=ui.tree_link(records,imports)
     if !linked {return false}

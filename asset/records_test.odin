@@ -79,10 +79,13 @@ records_refuse_repeated_or_empty_ids_and_names :: proc(t:^testing.T) {
         {{1,1},{records_name("a"),records_name("b")},1},
         {{0,2},{records_name("a"),records_name("b")},0},
         {{1,2},{records_name("a"),records_name("a")},1},
-        {{1,2},{records_name("a"),records_name("has space")},1},
+        {{1,2},{records_name("a"),records_name("has space ")},1},
         {{1,2},{records_name("a"),records_name("")},1},
     }
     info:=records_info("Weapon",false)
+    for name in ([]string{"Green Tea","Tea-Leaf","Green Tea-II"}) {
+        testing.expect(t,records_name_valid(name) && !records_identifier(name))
+    }
     for c in cases {
         row,message:=records_problem({info=&info,ids=c.ids,names=c.names})
         testing.expect(t,row==c.row && message!="")

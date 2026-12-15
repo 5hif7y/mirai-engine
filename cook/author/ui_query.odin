@@ -7,6 +7,7 @@ import "core:strings"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:host/uitree"
+import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
 import uf "mirai:std/ui_format"
@@ -63,7 +64,7 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
     if info==nil {return {},"build the editor for this project first"}
     root:=ui_json_read(assets,id)
     if root==nil {return {},"expected a .ui that loads"}
-    r,imports,why:=uitree.read_source(assets.registry,assets.types,id,root.raw)
+    r,imports,why:=uitree.read_source(assets.registry,assets.types,id,root.raw,roots=host.ui_bind_roots(info))
     if why!="" {return {},why}
     row:=doc_row(ui_json_rows(root),node)
     if node=="" || row<0 || row>=len(r.nodes) {return {},fmt.tprintf("no node named '%s'",node)}
@@ -111,7 +112,9 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
     direct:=false
     scope,rooted:=node_scope(info,r.nodes[:],r.text[:],row+1 if kind==.Key else row,widget,&direct)
     if !rooted {return {},"bind Items of the surrounding List first"}
-    if prefix!="" {
+    if scope.kind==.Sources && strings.has_prefix(prefix,"@") && slice.contains(r.provider_roots,prefix[1:]) {
+        scope={kind=.Provider,namespace=prefix[1:]}
+    } else if prefix!="" {
         next,_,walked:=path_walk(info,scope,prefix,widget,direct=&direct)
         if !walked || next.kind==.Sources {return {},fmt.tprintf("'%s' is not a source, struct or entity",prefix)}
         scope=next
@@ -133,12 +136,16 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
             append(&entries,Ui_Path_Entry{name=name,path=name,type=fmt.tprintf("%v",s.value.kind),fits=true,write="Direct" if control else ""})
         }
     }
-    for &e in path_entries(info,scope,kind) {
+    for &e in path_entries(info,scope,kind,assets) {
         if !e.navigable && !e.fits {continue}
+        if e.next.kind==.Provider {
+            append(&entries,Ui_Path_Entry{name=e.name,path=e.name,navigable=true,type="Provider"})
+            continue
+        }
         entry:=Ui_Path_Entry{name=e.name,path=path_join(prefix,e.name),type=fmt.tprintf("%v",e.info),fits=e.fits,navigable=e.navigable,storage=e.storage}
         if named,ok:=e.info.variant.(^runtime.Type_Info_Named);ok {entry.type=named.name}
         if v,ok:=runtime.type_info_base(e.info).variant.(^runtime.Type_Info_Enum);ok {entry.choices=v.names}
-        if control && e.fits {
+        if control && e.fits && scope.kind!=.Provider {
             entry.write="Direct" if direct && !e.readonly else "Changed"
             if strings.has_prefix(prefix,"@") {entry.write="Instance"}
         }

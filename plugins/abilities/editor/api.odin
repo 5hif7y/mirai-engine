@@ -33,6 +33,7 @@ Inspect_Result :: struct {
     seconds:f32 `mirai:"optional,unit=s,label=Since the running ability started"`,
     own_seconds:f32 `mirai:"optional,unit=s,label=On the clock of the running ability"`,
     duration:f32 `mirai:"optional,unit=s"`,
+    own_duration:f32 `mirai:"optional,unit=s"`,
     windows:[]Window_Result `mirai:"optional,label=The windows of the running ability open now"`,
     statuses:[]string,
     attributes:[]Attribute_Result,
@@ -166,7 +167,19 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
         api.call_failf(call,api.INVALID_PARAMS,"%s is not an entity with an Ability_User in the shown world: add one, or pick another entity",base.text_get(p.entity[:]))
         return
     }
-    u,_:=core.get(users,e)
+    data:=sets(s)
+    sheets:=sheet_cache(s,data)
+    if sheets==nil {
+        api.call_failf(call,api.SERVER_ERROR,"out of memory for ability validation")
+        return
+    }
+    u,_:=core.view(users,e)
+    inspect_user(s,call,world,e,u.ptr,data,sheets)
+}
+
+@(private)
+inspect_user :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,e:core.Entity,
+    u:^ab.Ability_User,data:ab.Ability_Data,sheets:^ab.Ability_Sheets) {
     state:ab.Ability_State
     track:ab.Ability_Tracking
     local:ab.Ability_Local
@@ -174,29 +187,26 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     if rows:=core.world_table_of(world,ab.Ability_State);rows!=nil {state,state_found=core.get(rows,e)}
     if rows:=core.world_table_of(world,ab.Ability_Tracking);rows!=nil {track,_=core.get(rows,e)}
     if rows:=core.world_table_of(world,ab.Ability_Local);rows!=nil {local,local_found=core.get(rows,e)}
-    data:=sets(s)
     abilities,kits:=data.abilities,data.kits
     time,dt:=world_clock(world)
     if !local_found {
         for entry,i in u.attributes {
             if entry.attribute==ab.ATTRIBUTE_NONE {continue}
-            if state_found {local.values[i]=ab.ability_base(&u,&state,i,time.tick,dt)} else {
-                local.values[i],_=ab.ability_value(&u,nil,entry.attribute)
+            if state_found {local.values[i]=ab.ability_base(u,&state,i,time.tick,dt)} else {
+                local.values[i],_=ab.ability_value(u,nil,entry.attribute)
             }
         }
     }
     r:=api.call_result(call,Inspect_Result)
     if u.kit!={} {r.kit=core.record_name(kits,u.kit) if core.record_name(kits,u.kit)!="" else "missing row"}
     r.ability=row_name(abilities,state.ability)
-    sheets:=sheet_cache(s,data)
-    if sheets==nil {
-        api.call_failf(call,api.SERVER_ERROR,"out of memory for ability validation")
-        return
-    }
-    active:=ab.ability_sheet(sheets,abilities,ab.record_row(abilities,state.ability))
+    active_row:=ab.record_row(abilities,state.ability)
+    active:=ab.ability_sheet(sheets,abilities,active_row)
     at:=running_at(time,&state,&local)
     if active!=nil {
-        r.seconds,r.own_seconds,r.duration=f32(at.local)*dt,at.own*dt,active.duration
+        duration:=sheets.ability_spans[active_row].duration
+        r.duration,r.own_duration=duration[.World],duration[.Own]
+        r.seconds,r.own_seconds=f32(at.local)*dt,at.own*dt
         windows:=make([dynamic]Window_Result,call.allocator)
         for &win,i in active.windows {
             if !ab.ability_window_open(win,dt,at,i) {continue}
@@ -213,7 +223,7 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     attributes:=make([dynamic]Attribute_Result,call.allocator)
     for entry,i in u.attributes {
         if entry.attribute==ab.ATTRIBUTE_NONE {continue}
-        now:=ab.ability_base(&u,&state,i,time.tick,dt) if state_found else entry.base
+        now:=ab.ability_base(u,&state,i,time.tick,dt) if state_found else entry.base
         append(&attributes,Attribute_Result{value_name(s,ab.Ability_Attribute,i64(entry.attribute)),now,local.values[i],entry.max})
     }
     r.attributes=attributes[:]
@@ -249,14 +259,14 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
         for ref in kit.abilities {
             if ref=={} {continue}
             row:=ab.record_row(abilities,ref)
-            a:=ab.record_at(abilities,row)
+            a:=ab.ability_sheet(sheets,abilities,row)
             blocked:="its row is missing"
             if a!=nil {
                 if problem:=base.text_get(sheets.abilities[row][:]);problem!="" {
                     blocked=fmt.tprintf("its sheet is not valid: %s",problem)
                 } else {
-                    block,index:=ab.start_block(&params,time.tick,dt,e,&u,&local,&track,local.statuses,kit,active,at,a,ref)
-                    blocked=block_text(s,block,index,a,&u,&local,&track,time.tick,dt)
+                    block,index:=ab.start_block(&params,time.tick,dt,e,u,&local,&track,local.statuses,kit,active,at,a,ref)
+                    blocked=block_text(s,block,index,a,u,&local,&track,time.tick,dt)
                 }
             }
             append(&candidates,Candidate_Result{row_name(abilities,ref),blocked})

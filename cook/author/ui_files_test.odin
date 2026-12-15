@@ -1,6 +1,7 @@
 package author
 
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
@@ -388,4 +389,83 @@ semantic_paths_are_checked_before_widget_data_is_supplied :: proc(t:^testing.T) 
     info.storages=[]core.Storage_Info{storage,storage}
     _,_,duplicate:=path_walk(&info,{},"@stats.health")
     testing.expect(t,!duplicate)
+}
+
+@(test)
+widget_fields_and_named_provider_rows_share_the_same_project_check :: proc(t:^testing.T) {
+    Stats :: struct {hp:f32}
+    Hero :: struct {stats:Stats}
+    Item :: struct {value:i32}
+    Provider :: struct {provider:host.UI_Bind_Provider}
+    info:=core.World_Info{
+        tables={{name="Hero",type=Hero,info=type_info_of(Hero)}},
+        records={{name="Item",type=Item,ref=core.Record(Item),info=type_info_of(Item)}},
+        storages={{place=.Shared,info=type_info_of(Provider),default=proc(dst:rawptr) {
+            (^Provider)(dst).provider={namespace="inventory",
+                paths=proc(_:^core.World_Info) -> []host.UI_Bind_Path {
+                    paths:=make([]host.UI_Bind_Path,1,context.temp_allocator)
+                    paths[0]={"count",core.Record(Item)}
+                    return paths
+                },
+                resolve=proc(_:^core.World_Info,path:string) -> (host.UI_Bind,bool) {
+                    if !strings.has_prefix(path,"count.") {return {},false}
+                    return {record=core.Record(Item),name=base.name_hash(path[6:]),
+                        read=proc(_:core.World_Read,_:core.Entity,_:int,_:^core.Record_Set) -> (host.UI_Bind_Value,bool) {
+                            return {},true
+                        },
+                    },true
+                },
+            }
+        }}},
+    }
+    p:Project
+    if !project_init(t,&p,"provider-rows") {return}
+    defer project_destroy(&p)
+    schema:serial.Schema
+    serial.schema_init(&schema,context.temp_allocator)
+    defer serial.schema_destroy(&schema)
+    index,_:=serial.schema_add(&schema,Item)
+    rows:=[1]Item{{1}}
+    desc:=asset.Records_Desc{id={5,6},ids={7},names={{}},schema=&schema,value_type=index,
+        images=mem.slice_to_bytes(rows[:])}
+    base.text_set(desc.info.type[:],"Item")
+    base.text_set(desc.names[0][:],"Green Tea-II")
+    bytes,error:=asset.records_bytes(&p.types,desc,context.temp_allocator)
+    if !testing.expect_value(t,error,asset.Error.None) {return}
+    if !testing.expect_value(t,asset.registry_memory_set(&p.registry,"items.records",bytes),asset.Error.None) {return}
+    if _,ok:=project_doc(t,&p,"ui/card.ui",ROW_ID,`{"params":{"source":"data"},"nodes":[
+        {"kind":"Text","name":"label","text":"{@stats.hp} {@inventory.count.'Green Tea-II'}"}]}`);!ok {return}
+    if _,ok:=project_doc(t,&p,"ui/plain.ui",THEME_FILE_ID,`{"nodes":[
+        {"kind":"Text","name":"hp","text":"{@stats.hp}"}]}`);!ok {return}
+    if _,ok:=project_doc(t,&p,"ui/screen.ui",SCREEN_FILE_ID,`{"use":["ui/card.ui","ui/plain.ui"],"nodes":[
+        {"kind":"card","name":"stats","source":"Hero"},{"kind":"plain","name":"health","data":"Hero"},
+        {"kind":"Text","name":"amount"}]}`);!ok {return}
+    _,leaf,walked:=path_walk(&info,{},"@stats.hp",{kind=.Struct,info=type_info_of(Hero)})
+    testing.expect(t,walked && leaf==type_info_of(f32))
+    for c in ([]struct{prefix,path:string,more:bool}{
+        {"","@inventory",true},{"@inventory","@inventory.count.'Green Tea-II'",false},
+    }) {
+        result,why:=ui_paths(p.assets,&info,SCREEN_FILE_ID,"amount","Text",c.prefix)
+        found:=false
+        for e in result.entries {found||=e.path==c.path && e.navigable==c.more && e.fits!=c.more}
+        testing.expectf(t,found,"%s: %s",c.path,why)
+    }
+    types:Bind_Types
+    defer bind_types_free(&types)
+    problems:=make([dynamic]Bind_Problem,context.temp_allocator)
+    bind_check_all(&problems,&types,context.allocator,p.assets,&info)
+    if len(problems)>0 {testing.expect(t,false,bind_problem_text(p.assets,&problems[0]));return}
+    if _,ok:=project_doc(t,&p,"ui/typo.ui",OUTER_ID,`{"nodes":[
+        {"kind":"Text","name":"typo","text":"{@inventory.count.'Green Tea-III'}"}]}`);!ok {return}
+    bind_check_all(&problems,&types,context.allocator,p.assets,&info)
+    if testing.expect_value(t,len(problems),1) {
+        testing.expect(t,strings.contains(bind_problem_text(p.assets,&problems[0]),"Green Tea-III"))
+    }
+    desc.id={6,7}
+    bytes,error=asset.records_bytes(&p.types,desc,context.temp_allocator)
+    if !testing.expect_value(t,error,asset.Error.None) {return}
+    asset.registry_memory_set(&p.registry,"duplicates.records",bytes)
+    clear(&problems)
+    bind_check_file(&problems,&types,context.allocator,p.assets,&info,SCREEN_FILE_ID)
+    testing.expect_value(t,len(problems),1)
 }

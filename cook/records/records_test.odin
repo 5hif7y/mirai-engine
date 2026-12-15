@@ -45,7 +45,7 @@ rows_keep_their_ids_and_a_copy_shows_the_same_text :: proc(t:^testing.T) {
     testing.expect(t,number(&e,sword,"damage")==7 && number(&e,bow,"damage")==7)
     _,taken:=row_add(&e,&ids,"sword")
     testing.expect(t,taken!="" && row_count(&e)==2,"a second row of a name is refused")
-    testing.expect(t,row_rename(&e,bow,"sword")!="" && row_rename(&e,bow,"long bow")!="" && row_rename(&e,bow,"longbow")=="")
+    testing.expect(t,row_rename(&e,bow,"sword")!="" && row_rename(&e,bow,"long bow")=="" && row_rename(&e,bow,"long-bow")=="" && row_rename(&e,bow,"longbow")=="")
 
     base.text_set(cell(&e,sword,"title"),"item.sword")
     (^i32)(raw_data(cell(&e,sword,"damage")))^=9

@@ -55,6 +55,7 @@ Layered_Move :: struct {
     priority:i16,                       // higher drives last, newest last on a tie
     finish_speed:f32 `mirai:"min=0,unit=m/s"`, // Clamp, in the character's own time
     id:u32,                             // meaning given by the game
+    world_ticks:bool,                   // count fixed ticks even when the character has its own pace
 }
 
 @(component,replicated,description="The character can walk, jump, fall and crouch (modes walking, falling and crouching of its Character).")
@@ -119,6 +120,7 @@ Locomotion_State :: struct {
     move_count:u32 `mirai:"readonly,hidden"`,
     moves:[LAYERED_MOVE_CAPACITY]Layered_Move `mirai:"readonly,hidden"`,
     finish_velocity:Finish_Velocity `mirai:"readonly,hidden"`,
+    finish_priority:i16 `mirai:"readonly,hidden"`,
     finish_speed:f32 `mirai:"readonly,hidden,unit=m/s"`,
     overridden:bool `mirai:"readonly,hidden"`, // an Override layered move drove its last tick
     launch:Layered_Move `mirai:"readonly,hidden"`, // launch asked for its next tick when its ticks are 1
@@ -448,7 +450,7 @@ locomotion_step :: proc(
         // Finish the velocity left after the last full tick, collisions and the
         // usual removal of additive motion. The solver takes the change as a launch.
         finish:[3]f32
-        if c.finish_velocity!=.Preserve {
+        if c.finish_velocity!=.Preserve && !layered_override(c^) {
             previous:=motion.linear
             if c.finish_velocity==.Zero {motion.linear={}}
             else {
@@ -459,8 +461,8 @@ locomotion_step :: proc(
             }
             finish=motion.linear-previous
             c.added={}
-            c.finish_velocity,c.finish_speed=.Preserve,0
         }
+        c.finish_velocity,c.finish_speed,c.finish_priority=.Preserve,0,0
         if missing:=mode_missing(c.mode,e,walks,flights,swims);missing!="" {
             core.report(problems,e,"locomotion.mode_component","its Character is in the mode %s and it has no %s; give it a %s, which holds the parameters of that mode, or ask for another mode",mode_label(c.mode),missing,missing)
             // It falls when it can, and otherwise stands.
@@ -871,6 +873,19 @@ layers_first :: proc "contextless" (loco:^Locomotion_State) -> u32 {
     return 0
 }
 
+// Only explicit policies compete. Ties stop before clamping, then take the tighter limit.
+@(private)
+move_finish :: proc(loco:^Locomotion_State,move:Layered_Move) {
+    if move.finish_velocity==.Preserve {return}
+    if loco.finish_velocity!=.Preserve {
+        if move.priority<loco.finish_priority {return}
+        if move.priority==loco.finish_priority && (loco.finish_velocity==.Zero ||
+            move.finish_velocity==.Clamp && move.finish_speed>=loco.finish_speed) {return}
+    }
+    loco.finish_priority=move.priority
+    loco.finish_velocity,loco.finish_speed=move.finish_velocity,move.finish_speed
+}
+
 // The layered moves of a locomotion on top of a move, each for pace more
 // ticks of its own time. locomotion_step applies them to the move of a mode of
 // the game.
@@ -898,12 +913,12 @@ layers_apply :: proc(loco:^Locomotion_State,move:^phys.Character_Drive,traction:
             move.flags+={.Airborne,.Drive_Vertical,.No_Gravity}
             move.flags-={.Float}
         }
-        layered.ticks-=min(spent,layered.ticks)
+        layered.ticks-=min(1 if layered.world_ticks else spent,layered.ticks)
         if layered.ticks>0 {
             loco.moves[kept]=layered
             kept+=1
         } else if i>=first {
-            loco.finish_velocity,loco.finish_speed=layered.finish_velocity,layered.finish_speed
+            move_finish(loco,layered)
         }
     }
     for i in kept..<count {loco.moves[i]={}}
@@ -1021,7 +1036,7 @@ moves_remove :: proc(loco:^Locomotion_State,id:u32) {
     for i in 0..<count {
         if loco.moves[i].id==id {
             if i>=first {
-                loco.finish_velocity,loco.finish_speed=loco.moves[i].finish_velocity,loco.moves[i].finish_speed
+                move_finish(loco,loco.moves[i])
             }
             continue
         }

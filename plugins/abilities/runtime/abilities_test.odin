@@ -10,6 +10,8 @@ import inp "mirai:engine/input"
 import audio "mirai:engine/audio"
 import scene "mirai:engine/scene"
 import "mirai:std/base"
+import "mirai:std/serial"
+import "mirai:engine/save"
 import mm "mirai:std/math"
 import anim "plugins:animation/runtime"
 import locomotion "plugins:locomotion/runtime"
@@ -54,6 +56,7 @@ ref :: proc(i:int) -> core.Record(Ability) {return {ABILITY_TABLE,core.Record_Id
 @(test_world)
 Abilities_World :: struct {
     using world:Test_World,
+    ids:core.Table(core.Id),
     users:core.Table(Ability_User),
     states:core.Table(Ability_State),
     tracking:core.Table(Ability_Tracking),
@@ -444,6 +447,8 @@ a_copy_of_the_state_halfway_runs_the_same_future_and_a_cancel_leaves_nothing :: 
     for e,i in a.log {if i<len(b.log) {testing.expect_value(t,b.log[i],e)}}
     ua,ub:=user(a,a.player),user(b,b.player)
     testing.expect_value(t,ua,ub)
+    wa,wb:=test_world_ref(&a.w),test_world_ref(&b.w)
+    testing.expect_value(t,core.world_state_hash(wa.data,wa.info),core.world_state_hash(wb.data,wb.info))
     // A cancel inside the dash's move window closes it and removes its move.
     a.down={false,false}
     step(a,seconds(1))
@@ -485,6 +490,8 @@ invalid_sheets_and_requests_are_problems_and_never_run :: proc(t:^testing.T) {
         {proc(f:^Fixture,nan:f32) {f.hitboxes[0].effect.knockback.x=nan},"knockback"},
         {proc(f:^Fixture,nan:f32) {f.hitboxes[0].effect.knockback_seconds=0},"knockback for 0 seconds"},
         {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[1].modify={attribute=HEALTH,more=-2}},"more"},
+        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[1].move.finish_velocity=locomotion.Finish_Velocity(255)},"finish_velocity"},
+        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[1].move.finish_speed=nan},"finish_speed"},
         {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[1].move.velocity.z=nan},"move.velocity"},
         {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[5].cue=SLASH},"to is 0"},
         {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].costs[1]={attribute=ATTRIBUTE_NONE,amount=4}},"costs[1]"},
@@ -495,10 +502,10 @@ invalid_sheets_and_requests_are_problems_and_never_run :: proc(t:^testing.T) {
         {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].input.after=-0.1},"input.after"},
         {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].input.wait=Ability_Wait(7)},"input.wait"},
         {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[1].clock=Ability_Clock(5)},"clock"},
-        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[0].clock=.Phase},"phase"},
-        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[0]={clock=.Phase,to=nan}},"phase"},
-        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[0]={clock=.Phase,to=-1}},"phase"},
-        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[0]={clock=.Phase}},"phase"},
+        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[0].phase=1},"phase"},
+        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[0]={phase=nan}},"phase"},
+        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[0]={phase=-1}},"phase"},
+        {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[0]={phase=1,span={0=65}}},"phase"},
     }
     for c in cases {
         f:=new(Fixture)
@@ -780,8 +787,8 @@ authored_rows_and_frequently_written_state_stay_compact :: proc(t:^testing.T) {
     testing.expectf(t,size_of(Ability_User)<=192,"user setup is %d B",size_of(Ability_User))
     testing.expectf(t,size_of(Ability_State)<=112,"replicated state is %d B",size_of(Ability_State))
     // A window holds the cue it plays (audio.Cue) rather than a reference to a row of another table.
-    testing.expectf(t,size_of(Ability_Window)<=176,"window is %d B",size_of(Ability_Window))
-    testing.expectf(t,size_of(Ability)<=3096,"ability is %d B",size_of(Ability))
+    testing.expectf(t,size_of(Ability_Window)<=184,"window is %d B",size_of(Ability_Window))
+    testing.expectf(t,size_of(Ability)<=3224,"ability is %d B",size_of(Ability))
     replicated:=size_of(Ability_User)+size_of(Ability_State)+size_of(Ability_Tracking)
     testing.expectf(t,replicated<=1136,"replicated user state is %d B",replicated)
     testing.expectf(t,size_of(Ability_Local)<=456,"local user state is %d B",size_of(Ability_Local))
@@ -1499,10 +1506,15 @@ ability_bindings_follow_the_user_and_the_named_sheet :: proc(t:^testing.T) {
             default=proc(dst:rawptr) {(^Ability_UI)(dst)^=ABILITY_UI_DEFAULT}}},
     }
     base.text_set(f.sheet_rows[DASH_STRIKE].name[:],"dash")
+    base.text_set(f.sheet_rows[SLASH_1].name[:],"Quick Step-II")
+    f.sheets[DASH_STRIKE].cooldown=1
+    core.edit(&f.users,f.player).attributes[0].max=120
     core.edit(&f.states,f.player).ability=ref(DASH_STRIKE)
     core.edit(&f.tracking,f.player).cooldowns[4]={ref(DASH_STRIKE),f.time.tick+30}
     for c in ([]struct{path:string,want:f32}{
         {"@ability.health",100},{"@ability.attr.health",100},{"@ability.charges.dash",3},
+        {"@ability.max.health",120},{"@ability.cooldown_total.dash",1},
+        {"@ability.cooldown_ratio.dash",0.5},{"@ability.cooldown_ratio.Quick Step-II",0},
         {"@ability.cooldown.dash",0.5},{"@ability.active.dash",1},
     }) {
         binding,ok:=host.ui_bind_resolve(&info,c.path)
@@ -1551,19 +1563,20 @@ phases_compile_into_the_windows_that_open_and_allow_a_follow_up :: proc(t:^testi
     source:=&f.sheets[SLASH_1]
     source.duration=0
     source.windows={
-        0={clock=.Phase,to=0.1},
-        1={clock=.Phase,to=0.1,statuses=status_bit(CHARGING)},
-        2={clock=.Phase,to=0.1},
-        3={clock=.Phase,to=0.1,cancel_into=tag_bit(FOLLOW)},
+        0={phase=0.1},
+        1={phase=0.1,statuses=status_bit(CHARGING)},
+        2={phase=0.1},
+        3={phase=0.1,cancel_into=tag_bit(FOLLOW)},
         4={from=0.1,to=0.3,attach=true},
     }
     f.down[0]=true
     step(f)
     a:=ability_sheet(&f.cache,data_of(f).abilities,SLASH_1)
-    if !testing.expect(t,a!=nil && a!=source && a.duration==0.4 && source.duration==0) {return}
+    if !testing.expect(t,a!=nil && a!=source && a.duration==0 && source.duration==0) {return}
+    testing.expect_value(t,f.cache.ability_spans[SLASH_1].duration[.World],0.4)
     for i in 0..<4 {
         window:=a.windows[i]
-        testing.expect(t,window.clock==.World && source.windows[i].clock==.Phase)
+        testing.expect(t,window.clock==.World && source.windows[i].phase==0.1 && window.phase==0)
         for tick in 0..<25 {
             open:=ability_window_open(window,f.time.dt,{local=i64(tick)})
             testing.expect_value(t,open,tick/6==i)
@@ -1580,7 +1593,7 @@ phases_compile_into_the_windows_that_open_and_allow_a_follow_up :: proc(t:^testi
     step(f)
     testing.expect_value(t,user(f,f.player).ability,ref(SLASH_2))
     testing.expect_value(t,logged(f,.Interrupted,f.player,SLASH_1),1)
-    source.windows[0].to=0.2
+    source.windows[0].phase=0.2
     f.sheet_set.generation+=1
     f.time.resimulating=true
     step(f)
@@ -1588,5 +1601,128 @@ phases_compile_into_the_windows_that_open_and_allow_a_follow_up :: proc(t:^testi
     f.time.resimulating=false
     testing.expect(t,sheets_refresh(&f.cache,data_of(f)))
     a=ability_sheet(&f.cache,data_of(f).abilities,SLASH_1)
-    testing.expect(t,a!=nil && a.duration==0.5 && a.windows[1].from==0.2)
+    testing.expect(t,a!=nil && a.duration==0 && a.windows[1].from==0.2)
+    testing.expect_value(t,f.cache.ability_spans[SLASH_1].duration[.World],0.5)
+}
+
+@(test)
+phase_chains_wait_for_each_clock_and_keep_absolute_windows :: proc(t:^testing.T) {
+    f:=new(Fixture);defer free(f)
+    if !fixture_make(t,f) {return}
+    defer fixture_destroy(f)
+    source:=&f.sheets[SLASH_1]
+    source.duration=0.3
+    source.windows={
+        0={phase=0.1},
+        1={phase=0.1,clock=.Own},
+        2={phase=0.1},
+        3={phase=0.1,clock=.Own,statuses=status_bit(CHARGING),
+            move={velocity={0,0,-4},mix=.Override,priority=3,finish_velocity=.Clamp,finish_speed=2}},
+        4={from=0.2,to=0.3,attach=true},
+    }
+    core.add(&f.paces,f.player,core.Own_Pace{rate=0.5})
+    test_world_settle(&f.w)
+    f.down[0]=true
+    step(f,12)
+    a:=ability_sheet(&f.cache,data_of(f).abilities,SLASH_1)
+    if !testing.expect(t,a!=nil && a!=source && a.duration==0.3) {return}
+    testing.expect(t,a.windows[2].from==0.1 && a.windows[3].from==0.1)
+    testing.expect(t,!ability_has(user(f,f.player),CHARGING))
+    step(f)
+    testing.expect(t,ability_has(user(f,f.player),CHARGING))
+    found:=false
+    for m in f.moves.queue.items {
+        if m.kind!=.Add_Move {continue}
+        found=m.move.ticks==6 && m.move.priority==3 && m.move.finish_velocity==.Clamp && m.move.finish_speed==2
+    }
+    testing.expect(t,found)
+    step(f,11)
+    testing.expect(t,ability_has(user(f,f.player),CHARGING))
+    step(f)
+    testing.expect_value(t,logged(f,.Completed,f.player,SLASH_1),1)
+    testing.expect_value(t,f.problems.count,0)
+}
+
+@(test)
+world_phase_moves_follow_the_window_when_the_user_changes_pace :: proc(t:^testing.T) {
+    f:=new(Fixture);defer free(f)
+    if !fixture_make(t,f) {return}
+    defer fixture_destroy(f)
+    source:=&f.sheets[SLASH_1]
+    source.duration=0.05
+    source.windows={0={phase=0.1,move={velocity={0,0,-4},mix=.Override}}}
+    core.add(&f.paces,f.player,core.Own_Pace{rate=0.5})
+    test_world_settle(&f.w)
+    f.down[0]=true
+    loco:locomotion.Locomotion_State
+    for pace,tick in ([?]f32{0.5,0.5,4,4,1,1}) {
+        core.edit(&f.paces,f.player).rate=pace
+        step(f)
+        if tick==0 {
+            a:=ability_sheet(&f.cache,data_of(f).abilities,SLASH_1)
+            testing.expect(t,a!=nil && a.duration==source.duration)
+            for m in f.moves.queue.items {
+                if m.kind==.Add_Move {loco.moves[0],loco.move_count=m.move,1}
+            }
+        }
+        drive:phys.Character_Drive
+        locomotion.layers_apply(&loco,&drive,800,pace)
+        testing.expectf(t,loco.overridden,"no drive at world tick %d",tick)
+        testing.expect_value(t,user(f,f.player).ability,ref(SLASH_1))
+    }
+    testing.expect_value(t,loco.move_count,0)
+    step(f)
+    testing.expect_value(t,logged(f,.Completed,f.player,SLASH_1),1)
+}
+
+@(test)
+saving_an_open_window_preserves_its_impacts_and_elapsed_own_time :: proc(t:^testing.T) {
+    f:=new(Fixture);defer free(f)
+    if !fixture_make(t,f) {return}
+    defer fixture_destroy(f)
+    core.add(&f.ids,f.player,{7})
+    core.add(&f.ids,f.seat,{8})
+    core.add(&f.ids,f.dummy,{9})
+    core.add(&f.paces,f.player,core.Own_Pace{rate=0.5})
+    test_world_settle(&f.w)
+    f.sheets[SLASH_1].windows={0={phase=0.5,clock=.Own,hitbox={HITBOX_TABLE,1}}}
+    f.sheets[SLASH_1].duration=0
+    f.down[0]=true
+    step(f,5)
+    core.edit(&f.paces,f.player).rate=1
+    step(f,2)
+    testing.expect_value(t,user(f,f.dummy).now[0],65)
+    testing.expect_value(t,logged(f,.Hit,f.player,SLASH_1),1)
+    clear(&f.log)
+    w:=test_world_ref(&f.w)
+    hash:=core.world_state_hash(w.data,w.info)
+    local:=core.edit(&f.locals,f.player)
+    testing.expect_value(t,local.hit_count,1)
+    local.own+=1
+    testing.expect(t,core.world_state_hash(w.data,w.info)!=hash)
+    local.own-=1
+    local.hit_count=0
+    testing.expect(t,core.world_state_hash(w.data,w.info)!=hash)
+    local.hit_count=1
+    testing.expect_value(t,core.world_state_hash(w.data,w.info),hash)
+    out:serial.Writer
+    serial.writer_init(&out)
+    defer serial.writer_destroy(&out)
+    if !testing.expect_value(t,save.capture(w,nil,context.allocator,&out),save.Error.None) {return}
+    app:=host.App{info=w.info,allocator=context.allocator}
+    defer delete(app.worlds)
+    if !testing.expect_value(t,save.restore(w,&app,serial.writer_bytes(&out)),save.Error.None) {return}
+    f.player,f.seat,f.dummy=core.entity_of(&f.entities,7),core.entity_of(&f.entities,8),core.entity_of(&f.entities,9)
+    f.time.dt=1.0/RATE
+    restored:=user(f,f.player)
+    testing.expect(t,restored.own==4 && restored.hit_count==1 && restored.targets[0]==f.dummy)
+    // World transforms are derived from the poses before the next tick.
+    core.add(&f.worlds,f.player,core.World_Transform{transform={rotation=1,scale=1}})
+    core.add(&f.worlds,f.dummy,core.World_Transform{transform={position={0,0,-1.5},rotation=1,scale=1}})
+    test_world_settle(&f.w)
+    ability_room(&f.events,16*EVENT_CAPACITY,&f.problems)
+    step(f,2)
+    testing.expect_value(t,user(f,f.player).own,6)
+    testing.expect_value(t,user(f,f.dummy).now[0],65)
+    testing.expect_value(t,logged(f,.Hit,f.player,SLASH_1),0)
 }

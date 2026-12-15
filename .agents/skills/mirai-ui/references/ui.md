@@ -247,6 +247,10 @@ Keep formatting and diagnostic traversal out of the frame loop.
   item slot follows `bind_key` across reorders. A Stack builds all its overlapping children.
 - **Paths & templates (`tree_bind.odin`):** dotted paths over components/storages/arrays/`Entity`
   hops (`@` for widget `data`), resolved at `tree_instance_init` against `serial.Schema`.
+  Pass the registered provider roots when linking widgets, including nested imports.
+  `@stats.hp` follows widget data unless `stats` is registered. Quote record leaves with spaces
+  or hyphens, as in `@inventory.count.'Green Tea-II'`. The provider lists paths for the picker,
+  and the offline check rejects missing or ambiguous rows when project records are available.
   `tree_values_refresh` copies only stamped/visibly-changed fields (thresholded by decimals/pixels).
   Supports locale numbers, times, CLDR plurals, `Localized` `.strings` keys, `Collapsed`/
   `Invisible`, action `Button`s, `Action_Bar`, `Prompt`, `Rich_Text` tags, and `ui.Game_Source`.

@@ -1,5 +1,6 @@
 package inventory
 
+import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "mirai:core"
@@ -8,7 +9,16 @@ import "mirai:std/base"
 
 @(storage,host)
 Inventory_UI :: struct {provider:host.UI_Bind_Provider}
-INVENTORY_UI_DEFAULT :: Inventory_UI{provider={namespace="inventory",resolve=inventory_bind}}
+INVENTORY_UI_DEFAULT :: Inventory_UI{provider={namespace="inventory",resolve=inventory_bind,paths=inventory_paths}}
+
+@(private)
+inventory_paths :: proc(_:^core.World_Info) -> []host.UI_Bind_Path {
+    paths,err:=make([]host.UI_Bind_Path,CELLS+EQUIPMENT+1,context.temp_allocator)
+    if err!=nil {return nil}
+    for i in 0..<CELLS+EQUIPMENT {paths[i].path=fmt.tprintf("%d",i)}
+    paths[CELLS+EQUIPMENT]={"count",core.Record(Inventory_Item)}
+    return paths
+}
 
 @(private)
 inventory_bind :: proc(_: ^core.World_Info,path:string) -> (b:host.UI_Bind,ok:bool) {

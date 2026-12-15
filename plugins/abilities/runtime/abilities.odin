@@ -192,13 +192,15 @@ Ability_Ray :: struct {
 Ability_Move :: struct {
     velocity:[3]f32 `mirai:"unit=m/s"`, // in the axes of the user when the window opens; zero: no move
     mix:locomotion.Move_Mix,
+    finish_velocity:locomotion.Finish_Velocity,
+    priority:i16,
+    finish_speed:f32 `mirai:"min=0,unit=m/s"`,
 }
 
 // What the seconds of a window count.
 Ability_Clock :: enum u8 {
     World, // the fixed step of the world
     Own,   // the user's own time (core.Own_Pace), as its animation counts it: a window that follows a clip played in slow motion
-    Phase, // to counts from the end of the previous phase, compiled to World at load
 }
 
 // A span of the timeline of an ability, either in seconds from its start (open while
@@ -212,6 +214,7 @@ Ability_Window :: struct {
     on_begin:audio.Cue, // played at the user when it opens: a window from 0 plays at the start
     modify:Ability_Modifier,
     move:Ability_Move,
+    phase:f32 `mirai:"min=0,unit=s"`, // length after the preceding phase on this clock
     cue:Ability_Cue,
     clock:Ability_Clock,
     attach:bool, // while it is open the Ability_Held of the user is at its socket
@@ -298,21 +301,21 @@ Ability_Tracking :: struct {
 // What each end works out itself from the replicated rows, its input and its animation, and never
 // sends: a client predicts it for its own character and a rollback runs it again. The fields of
 // the run go back to their start when the ability and start tick of Ability_State change (run).
-@(component,derived,description="The statuses, current values, input buffer and hits an ability user works out each tick.")
+@(component,description="The statuses, current values, input buffer and hits an ability user works out each tick.")
 Ability_Local :: struct {
-    statuses:Ability_Statuses `mirai:"transient,readonly"`,
-    values:[ATTRIBUTE_ENTRIES]f32 `mirai:"transient,readonly"`,
-    buffer:[USER_BUFFER]Ability_Buffered `mirai:"transient,readonly,hidden"`,
-    run:u64 `mirai:"transient,readonly,hidden"`, // start+1 of the run the fields below follow; 0: none
-    own:f32 `mirai:"transient,readonly,hidden"`, // ticks on the user's own clock
-    span_open:u16 `mirai:"transient,readonly,hidden"`, // bit i: clip-span-bound window i is open
-    span_start:[ABILITY_WINDOWS]u32 `mirai:"transient,readonly,hidden"`, // local tick offset when span-bound window i opened
-    end_since:u64 `mirai:"transient,readonly,hidden"`, // tick from which its Character has been in an end_modes of the running ability; 0: not in one
-    targets:[USER_HITS]core.Entity `mirai:"transient,readonly,hidden"`,
-    windows:[USER_HITS]u8 `mirai:"transient,readonly,hidden"`,
-    hit_count:u8 `mirai:"transient,readonly,hidden"`,
-    held:core.Entity `mirai:"transient,readonly,hidden"`, // the Ability_Held entity last asked where to be
-    held_at:bool `mirai:"transient,readonly,hidden"`,     // it was asked to the socket of a window
+    statuses:Ability_Statuses `mirai:"readonly"`,
+    values:[ATTRIBUTE_ENTRIES]f32 `mirai:"readonly"`,
+    buffer:[USER_BUFFER]Ability_Buffered `mirai:"readonly,hidden"`,
+    run:u64 `mirai:"readonly,hidden"`, // start+1 of the run the fields below follow; 0: none
+    own:f32 `mirai:"readonly,hidden"`, // ticks on the user's own clock
+    span_open:u16 `mirai:"readonly,hidden"`, // bit i: clip-span-bound window i is open
+    span_start:[ABILITY_WINDOWS]u32 `mirai:"readonly,hidden"`, // local tick offset when span-bound window i opened
+    end_since:u64 `mirai:"readonly,hidden"`, // tick from which its Character has been in an end_modes of the running ability; 0: not in one
+    targets:[USER_HITS]core.Entity `mirai:"readonly,hidden"`,
+    windows:[USER_HITS]u8 `mirai:"readonly,hidden"`,
+    hit_count:u8 `mirai:"readonly,hidden"`,
+    held:core.Entity `mirai:"readonly,hidden"`, // the Ability_Held entity last asked where to be
+    held_at:bool `mirai:"readonly,hidden"`,     // it was asked to the socket of a window
 }
 
 Ability_Request_Kind :: enum u8 {Use,Cancel,Effect,Kit,Wield}

@@ -30,6 +30,7 @@ Kit_Cache :: struct {
 
 Ability_Span_Cache :: struct {
     compiled:int, // one-based in phased, zero for an already absolute sheet
+    duration:[Ability_Clock]f32, // earliest completion on each clock, in seconds
     action:u64,
     windows:[ABILITY_WINDOWS]u64,
     channels:[ABILITY_WINDOWS]core.Birth_Channel, // of the on_begin of each window
@@ -109,7 +110,7 @@ sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
         if a!=nil {
             sheet:=a^
             phased:bool
-            message=sheet_compile(&sheet,text[:],&phased)
+            message=sheet_compile(&sheet,text[:],&spans.duration,&phased)
             if message=="" && phased {
                 if _,err:=append(&cache.phased,sheet);err!=nil {return false}
                 spans.compiled=len(cache.phased)
@@ -127,6 +128,7 @@ sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
         if message=="" {message=ability_links(a,data,cache,text[:])}
         base.text_set(problem[:],message)
     }
+    cache.generation,cache.ready=generation,true
     for &cached,i in cache.kits {
         cached={}
         cached.invalid_ability=-1
@@ -136,7 +138,7 @@ sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
             for ref,j in k.abilities {
                 if ref=={} {continue}
                 row:=record_row(data.abilities,ref)
-                a:=record_at(data.abilities,row)
+                a:=ability_sheet(cache,data.abilities,row)
                 if a==nil {
                     message=fmt.bprintf(text[:],"abilities[%d] names a missing Ability row: pick another row or none",j)
                     break
@@ -154,7 +156,6 @@ sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
         }
         base.text_set(cached.problem[:],message)
     }
-    cache.generation,cache.ready=generation,true
     return true
 }
 

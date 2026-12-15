@@ -1,5 +1,6 @@
 #include "native.slang"
 #define MIRAI_NO_INSTANCES
+#define MIRAI_TEXTURE_FEEDBACK
 //! per surface program preview
 // world: a panel placed in the scene, which the scene may hide.
 //! constant world MIRAI_UI_WORLD
@@ -135,6 +136,8 @@ Stage_Output main(Stage_Input input) {
         c *= 0.25;
         output.out_color = float4(c.a > 0.0 ? c.rgb / c.a : float3(0.0), c.a) * input.in_color;
     } else if ((input.in_material & 0x80000000u) != 0u) {
+        // Studio thumbnails do not drive residency of the scene's materials.
+        texture_feedback_quiet = true;
         output.out_color = material_preview(input.in_material & 0x7fffffffu, input.in_uv) * input.in_color;
     } else if ((input.in_material & 0x40000000u) != 0u) {
         // An image of the texture table, filtered over the pixel and shown as

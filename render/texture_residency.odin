@@ -10,7 +10,7 @@ import "mirai:rhi"
 // whose levels its loader can read again (Texture_Data.source) is streamed: it
 // holds the levels of its source from the one the frames sample. The passes
 // that shade surfaces (the G-buffer, the glass layers, the probe rays, the
-// material points of programs) write, for each texture they sample, the finest
+// material points of programs) and UI write, for each texture they sample, the finest
 // minimum (texture_feedback in scene.slang), which comes back to the CPU as
 // the page requests do. A raster sample reports the level its footprint and
 // bias read; a ray the level its cone at the hit reads; a program, every
@@ -57,6 +57,7 @@ Texture_Stream :: struct {
 	window: f32,  // the finest level sampled in the frames of the window under way; max(f32): none
 	missed: u32,  // read opportunities since the last request
 	stamp:  u32,  // grows with each texture that takes its entry and each range of levels it gets
+	ui_turn: u64, // last feedback turn with a UI draw of this texture, zero if none
 }
 
 // A promotion needs the levels of the source in [level,held).
@@ -155,19 +156,26 @@ textures_feedback_begin :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Fra
 	t := &r.textures.residency
 	if t.feedback == 0 {return true}
 	room := min(r.textures.count, t.room)
-	t.recording = !frame.ui_only && (!frame.offscreen || frame.streamed) && room > 0
-	t.whole = frame.offscreen
+	t.recording = (!frame.offscreen || frame.streamed) && room > 0
 	count := [1]u32{u32(room) if t.recording else 0}
 	if !upload_transient(r, cmd, count[:], t.feedback) {return false}
 	if t.recording {
 		rhi.cmd_fill_buffer(cmd, t.feedback, TEXTURE_FEEDBACK_FIRST * 4, u64(room) * 4, 0xff)
-		t.turn += 1
-		views := feedback_views(frame)
-		if views != t.views || t.added {t.changed = t.turn + (0 if t.whole else TEXTURE_FEEDBACK_TURNS - 1)}
-		t.views, t.added = views, false
+		textures_feedback_frame(t, frame)
 	}
 	rhi.cmd_barrier_buffer(cmd, t.feedback, .Shader_Write)
 	return true
+}
+
+@(private)
+textures_feedback_frame :: proc(t: ^Texture_Residency, frame: Frame_Desc) {
+	t.turn += 1
+	t.whole = frame.offscreen || frame.ui_only
+	views := feedback_views(frame)
+	if views != t.views || t.added {t.changed = t.turn + (0 if t.whole else TEXTURE_FEEDBACK_TURNS - 1)}
+	// A capture samples every program, even midway through a window's rotation.
+	if frame.offscreen {t.changed = min(t.changed, t.turn)}
+	t.views, t.added = views, false
 }
 
 // A key of the cameras a frame sees the scene from: another one is another
@@ -368,8 +376,8 @@ texture_fits :: proc "contextless" (room: Texture_Room, growth, bytes: u64) -> b
 	return growth <= room.pool && (room.idle || bytes <= room.device)
 }
 
-// Streamed textures to read more levels of, the farthest from their target
-// first, crediting one level per TEXTURE_UPLOADS missed opportunities.
+// Read UI images first. Within each class prefer the farthest from target,
+// crediting one level per TEXTURE_UPLOADS missed opportunities.
 // None while the textures take more than the pool, until the renderer
 // gave levels up (textures_shrink). busy: textures whose levels are being
 // read. Between frames, after textures_update.
@@ -379,8 +387,10 @@ texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_H
 	room := texture_room(r)
 	if len(busy) > 0 {room.idle = false}
 	if room.pool == 0 {return 0}
-	priority :: proc "contextless" (stream: ^Texture_Stream) -> u32 {
-		return u32(stream.top - stream.target) + stream.missed / TEXTURE_UPLOADS
+	priority :: proc "contextless" (stream: ^Texture_Stream, turn: u64) -> u64 {
+		ui := turn != 0 && stream.ui_turn == turn
+		score := u32(stream.top - stream.target) + stream.missed / TEXTURE_UPLOADS
+		return u64(ui) << 32 | u64(score)
 	}
 	count := 0
 	each: for &stream, index in t.streams[:r.textures.count] {
@@ -391,7 +401,8 @@ texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_H
 		for held in busy {if held == handle {continue each}}
 		stream.missed = min(max(u32) - 1, stream.missed) + 1
 		at := count
-		for at > 0 && priority(&t.streams[out[at - 1].handle - 1]) < priority(&stream) {at -= 1}
+		score := priority(&stream, t.turn)
+		for at > 0 && priority(&t.streams[out[at - 1].handle - 1], t.turn) < score {at -= 1}
 		if at >= len(out) {continue}
 		if count < len(out) {count += 1}
 		copy(out[at + 1:count], out[at:count - 1])

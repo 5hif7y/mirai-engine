@@ -38,7 +38,7 @@ including `spawn`, `cinematics`, `physics`, `destruct`, `multiplayer`, `paint`, 
 | `dig` | Grass/earth/rock `Volume` + ore, `Terrain_Dust`, `terrain_debris`, `Use` digs |
 | `physics` / `vfx` | 23 physics stations; 5 `vfx` exhibits (`shaders/smoke_plume.slang`; `fluids` is external `tomaszbk/mirai-fluids`) |
 | `raft_oceanography` / `ocean` | Buoyant raft/boxes, `Swimmer` (`Walk`/`Swim`/`Diver`), [`water`](../../mirai-world/references/water.md); water shader |
-| `animation` | Mirai [animation gallery](animation-gallery.md) (clips, motion matching, IK, [rigs](../../mirai-animation/references/animation-rigs.md), [morphs](../../mirai-animation/references/animation-morphs.md), budget) |
+| `animation` | Mirai [animation gallery](animation-gallery.md) (clips, motion matching, IK, [rigs](../../mirai-animation/references/animation-rigs.md), [morphs](../../mirai-animation/references/animation.md#morph-targets), budget) |
 | `lights`, `night` | Many point lights without sun; no spawn points (viewed from scene camera) |
 | `church`, `church_fog` | Volumetric `fog` + stained [glass in rays](../../mirai-rendering/references/materials.md#glass-in-rays) (static vs moving wisps) |
 | `portal_chamber` | [Portal game](#portal-game) |

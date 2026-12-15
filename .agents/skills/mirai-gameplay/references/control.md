@@ -282,15 +282,3 @@ the one carrying the target, can shorten either leg.
   `seat_receive`); bindings stay client-local; other peers receive only `Move_Input`.
 - Disconnected seats wait disabled; on timeout they are removed and `spawn` destroys `Seat_Body`.
   Rollback restores `Seats`, `Seat`, `Seat_States` with the world.
-
-## Verification
-
-- `mirai test engine/input` (`input_test.odin`, `seats_test.odin`, `holds_test.odin`,
-  `remote_test.odin`, `mounts_test.odin`); mounts over the network:
-  `a_client_enters_drives_and_leaves_a_boat_alike_on_both_ends` in `plugins/multiplayer/runtime`.
-- `mirai test editor renaming_an_action_follows_the_code_in_input_settings
-  the_bindings_are_set_as_settings_and_refused_with_the_fix`.
-- `mirai test plugins/spawn/runtime` and `mirai test engine/camera` (`rigs_test.odin`,
-  `drive_test.odin` with the look holds, `reticle_test.odin`).
-- Integration: [control scene](demo.md#control) headless with input script, and dedicated server +
-  client.

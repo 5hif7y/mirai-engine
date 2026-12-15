@@ -40,7 +40,9 @@ state machine, animation graph or locomotion blend space
   `animation_place_viewmodel_eyes` centers the root and updates world bones and sockets.
   `animation_viewmodel_eyes` uses the interpolated pose and moves absolute attachment draws by
   the same residual as the drawn root. Keep `Draw_Offset` off the camera-to-rig path.
-- `Synced_Rig` uses `play_at` before `animation_sample` for actions in its own `.character`.
+- `Synced_Rig` follows the master's resolved plays and stops in `animation_sample`, before either
+  rig samples. The master supplies elapsed seconds on its action clock. Each rig uses its own
+  `.character` and clip speed.
 - `Skin_Part` with `own_hidden` leaves shadows and reflections whole
   ([own body](../../mirai-gameplay/references/control.md#following-cameras)).
 - **Rigs:** an entity with a skinned `Mesh_Renderer` and no same-skeleton `Pose_Source` owns its

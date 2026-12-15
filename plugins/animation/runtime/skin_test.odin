@@ -418,7 +418,7 @@ the_automatic_period_leaves_the_simulation_as_it_is :: proc(t:^testing.T) {
             time:=core.Time{tick=w.playback.frame,dt=1.0/60,playing=true}
             animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,characters,skeletons,app,problems)
             animation_sample(
-                {core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,
+                {core.read(&w.animations),nil,core.read(&w.attachments),core.read(&w.progress),nil,
                     &w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),
                     core.read(&w.targets),core.read(&w.remotes),{}},
                 {&w.requests,&w.events,&w.modifiers,&w.playback,characters,skeletons,&w.actions,

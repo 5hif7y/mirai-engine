@@ -33,12 +33,14 @@ Played_Fixture :: struct {
 }
 
 @(private)
-played_fixture :: proc(t:^testing.T,f:^Played_Fixture,name:string) -> bool {
+played_fixture :: proc(t:^testing.T,f:^Played_Fixture,name:string,clock:Action_Clock=.Own,
+    second_action:=false) -> bool {
     if !test_world_init(t,&f.w) || !lod_assets(t,&f.data,name,
         {{name="ledge",duration=1},{name="reach",time=.05,duration=.5}}) {return false}
     if !played_attach(t,&f.w,&f.shared,&f.app) {return false}
     character:=base.Asset_Id{3,4}
     definition:=ACTION_DEFINITION_DEFAULT
+    definition.clock=clock
     base.text_set(definition.name[:],"Climb")
     base.text_set(definition.clip[:],"walk")
     definition.root_motion=.Extract
@@ -54,6 +56,10 @@ played_fixture :: proc(t:^testing.T,f:^Played_Fixture,name:string) -> bool {
     set.match.clips={source}
     set.chooser={chooser}
     set.actions.actions={definition}
+    reach:=definition
+    base.text_set(reach.name[:],"Reach")
+    reach.speed=1.5
+    if second_action {set.actions.actions={definition,reach}}
     set.motion.windows={window}
     if !test_character_save(t,f.app.assets.registry.root,"climber",&f.app.assets.types,character,set) ||
         !testing.expect(t,host.assets_scan(f.app.assets)) {return false}

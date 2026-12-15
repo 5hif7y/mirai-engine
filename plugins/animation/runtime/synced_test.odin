@@ -21,19 +21,49 @@ synced_rigs_follow_the_master_clock_and_stop_only_the_old_occurrence :: proc(t:^
         core.edit(&f.synced,slave).enabled=true
         master:=play(&f.requests,f.rig,"Climb")
         played_tick(&f.w,&f.app)
-        stop(&f.requests,f.rig,serial=master)
-        played_tick(&f.w,&f.app)
         old,active:=action_serial(core.ref(&f.actions),slave,"Climb")
         if !testing.expect(t,active && old!=master) {return}
         elapsed,_,_:=action_playing(core.ref(&f.actions),slave,"Climb")
-        testing.expect(t,abs(elapsed-2*f.time.dt)<1e-5)
+        testing.expect(t,abs(elapsed-f.time.dt)<1e-5)
         core.edit(&f.synced,slave).enabled=c.enabled
+        stop(&f.requests,f.rig,serial=master)
         want:=u64(0) if c.enabled else old
         if c.replace {want=play(&f.requests,slave,"Climb")}
         played_tick(&f.w,&f.app)
         current,playing:=action_serial(core.ref(&f.actions),slave,"Climb")
         testing.expect(t,playing==(want!=0) && current==want)
         if playing {stop(&f.requests,slave,serial=current);played_tick(&f.w,&f.app)}
+    }
+}
+
+@(test)
+synced_rigs_switch_restart_and_seek_in_the_tick_of_the_master :: proc(t:^testing.T) {
+    f:=new(Played_Fixture)
+    defer free(f)
+    defer played_fixture_free(f)
+    if !played_fixture(t,f,"synced-switch",second_action=true) {return}
+    follower:=core.create(&f.entities)
+    core.add(&f.transforms,follower,core.TRANSFORM_IDENTITY)
+    core.add(&f.meshes,follower,{mesh=f.mesh})
+    core.add(&f.animations,follower,core.at(&f.animations,0))
+    core.add(&f.synced,follower,{master=f.rig,enabled=true})
+    test_world_settle(&f.w)
+    prior:u64
+    for c in ([]struct{name:string,at:f32}{
+        {"Climb",-1},{"Reach",-1},{"Reach",.32},{"Reach",.1},{"Reach",-1},
+    }) {
+        if c.at<0 {play(&f.requests,f.rig,c.name)}
+        else {play_at(&f.requests,f.rig,c.name,c.at,seek=true)}
+        played_tick(&f.w,&f.app)
+        runtime:=core.ref(&f.actions)
+        master,_,active:=action_playing(runtime,f.rig,c.name)
+        slave,_,following:=action_playing(runtime,follower,c.name)
+        serial,ok:=action_serial(runtime,follower,c.name)
+        testing.expectf(t,active && following && abs(master-slave)<1e-5,
+            "%v: master %v, follower %v",c,master,slave)
+        testing.expectf(t,ok && (serial!=prior)==(c.at<0),
+            "%v: previous serial %v, follower %v",c,prior,serial)
+        prior=serial
     }
 }
 
@@ -96,6 +126,39 @@ synced_rigs_skip_unsupported_actions_and_respect_master_pace :: proc(t:^testing.
 }
 
 @(test)
+synced_rigs_keep_world_seconds_when_either_pace_changes :: proc(t:^testing.T) {
+    f:=new(Played_Fixture)
+    defer free(f)
+    defer played_fixture_free(f)
+    if !played_fixture(t,f,"synced-world",.World) {return}
+    follower:=core.create(&f.entities)
+    core.add(&f.transforms,follower,core.TRANSFORM_IDENTITY)
+    core.add(&f.meshes,follower,{mesh=f.mesh})
+    core.add(&f.animations,follower,core.at(&f.animations,0))
+    core.add(&f.synced,follower,{master=f.rig,enabled=true})
+    core.add(&f.paces,f.rig,{rate=.6})
+    core.add(&f.paces,follower,{rate=1})
+    test_world_settle(&f.w)
+    play(&f.requests,f.rig,"Climb")
+    played_tick(&f.w,&f.app)
+    want:=f.time.dt
+    for c in ([]struct{master,slave:f32,command:Timeline_Command}{
+        {.6,1,.Resume},{1.5,.5,.Resume},{1,2,.Pause},{.25,2,.Resume},
+    }) {
+        core.edit(&f.paces,f.rig).rate=c.master
+        core.edit(&f.paces,follower).rate=c.slave
+        animation_command(&f.requests,f.rig,c.command)
+        played_tick(&f.w,&f.app)
+        if c.command!=.Pause {want+=f.time.dt}
+        for e in ([2]core.Entity{f.rig,follower}) {
+            now,_,active:=action_playing(core.ref(&f.actions),e,"Climb")
+            testing.expectf(t,active && abs(now-want)<1e-5,
+                "pace %v, rig %v at %v, expected %v",c,e,now,want)
+        }
+    }
+}
+
+@(test)
 synced_rig_holds_an_initially_paused_master_until_resume :: proc(t:^testing.T) {
     f:=new(Played_Fixture)
     defer free(f)
@@ -110,9 +173,10 @@ synced_rig_holds_an_initially_paused_master_until_resume :: proc(t:^testing.T) {
     test_world_settle(&f.w)
     play(&f.requests,f.rig,"Climb")
     played_tick(&f.w,&f.app)
-    for resume in ([2]bool{false,true}) {
+    for tick in 0..<3 {
+        resume:=tick==2
         if resume {animation_command(&f.requests,f.rig,.Resume)}
-        played_tick(&f.w,&f.app)
+        if tick!=0 {played_tick(&f.w,&f.app)}
         for e in ([2]core.Entity{f.rig,follower}) {
             now,_,active:=action_playing(core.ref(&f.actions),e,"Climb")
             want:=f.time.dt if resume else 0

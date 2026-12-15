@@ -1122,7 +1122,7 @@ attach_switches_the_socket_of_a_bone_attachment_at_once_or_over_a_blend :: proc(
         if i>0 {attach(&w.requests,target,s.socket,s.blend)}
         time:=core.Time{dt=.1,playing=true,tick=u64(i)}
         animation_sample(
-            {core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,
+            {core.read(&w.animations),nil,core.read(&w.attachments),core.read(&w.progress),nil,
                 &w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),
                 core.read(&w.targets),core.read(&w.remotes),{}},
             {&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,&w.actions,

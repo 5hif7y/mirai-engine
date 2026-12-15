@@ -36,7 +36,7 @@ mirai_matching_selects_a_walking_clip :: proc(t:^testing.T) {
         anim.match_goal(&f.requests,{rig=entity,mode=u16(mode),velocity={0,0,-speed},desired={0,0,-speed},facing={0,0,-1},acceleration=20,braking=20})
         anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,graphs,&f.skeletons,f.app,problems)
         anim.animation_sample(
-            {core.read(&f.animations),core.read(&f.attachments),core.read(progress),nil,
+            {core.read(&f.animations),nil,core.read(&f.attachments),core.read(progress),nil,
                 &f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),
                 core.read(&f.names),core.read(&f.targets),core.read(&f.remotes),{}},
             {&f.requests,&f.events,&f.modifiers,&f.playback,graphs,&f.skeletons,&f.actions,
@@ -130,7 +130,7 @@ mirai_starting_to_its_side_turns_no_bone_faster_than_its_walk :: proc(t:^testing
         anim.motion_locomotion(&f.requests,{rig=actor,velocity={playing.velocity.x,0,playing.velocity.z},source_velocity=mm.quat_rotate(rotation,along*playing.speed),weight=1,enabled=matching && !playing.forced && playing.speed>0})
         anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,graphs,&f.skeletons,f.app,problems)
         anim.animation_sample(
-            {core.read(&f.animations),core.read(&f.attachments),core.read(progress),nil,
+            {core.read(&f.animations),nil,core.read(&f.attachments),core.read(progress),nil,
                 &f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),
                 core.read(&f.names),core.read(&f.targets),core.read(&f.remotes),{}},
             {&f.requests,&f.events,&f.modifiers,&f.playback,graphs,&f.skeletons,&f.actions,

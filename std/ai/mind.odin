@@ -212,12 +212,52 @@ Act :: struct($A:typeid) {
     memory:[]u64,
 }
 
+// Frame bytes have no schema. Check every member before reinterpreting them.
+@(private)
+memory_check :: proc "contextless" ($T:typeid,$variant:int) {
+    #assert(T!=base.Entity,"Keep entity references in behavior.act_entity_set")
+    when intrinsics.type_is_struct(T) {
+        #assert(intrinsics.type_struct_field_count(T)<=32)
+        when intrinsics.type_struct_field_count(T)>0 {
+            memory_fields(expand_values(T{}),expand_values([32]bool{}))
+        }
+    } else when intrinsics.type_is_union(T) {
+        when variant<intrinsics.type_union_variant_count(T) {
+            memory_check(intrinsics.type_variant_type_of(T,variant),0)
+            memory_check(T,variant+1)
+        }
+    } else when intrinsics.type_is_array(T) || intrinsics.type_is_enumerated_array(T) ||
+                intrinsics.type_is_matrix(T) || intrinsics.type_is_simd_vector(T) {
+        memory_check(intrinsics.type_elem_type(T),0)
+    } else {
+        #assert(intrinsics.type_is_numeric(T) || intrinsics.type_is_boolean(T) ||
+                intrinsics.type_is_enum(T) || intrinsics.type_is_bit_set(T))
+    }
+}
+
+// Odin exposes struct field types by name only. Expand the fields positionally,
+// padding unused parameters with bool for up to one field per frame byte.
+@(private)
+memory_fields :: proc "contextless" (
+    _:$F0,_:$F1,_:$F2,_:$F3,_:$F4,_:$F5,_:$F6,_:$F7,
+    _:$F8,_:$F9,_:$F10,_:$F11,_:$F12,_:$F13,_:$F14,_:$F15,
+    _:$F16,_:$F17,_:$F18,_:$F19,_:$F20,_:$F21,_:$F22,_:$F23,
+    _:$F24,_:$F25,_:$F26,_:$F27,_:$F28,_:$F29,_:$F30,_:$F31,
+    _:..bool,
+) {
+    memory_check(F0,0);memory_check(F1,0);memory_check(F2,0);memory_check(F3,0)
+    memory_check(F4,0);memory_check(F5,0);memory_check(F6,0);memory_check(F7,0)
+    memory_check(F8,0);memory_check(F9,0);memory_check(F10,0);memory_check(F11,0)
+    memory_check(F12,0);memory_check(F13,0);memory_check(F14,0);memory_check(F15,0)
+    memory_check(F16,0);memory_check(F17,0);memory_check(F18,0);memory_check(F19,0)
+    memory_check(F20,0);memory_check(F21,0);memory_check(F22,0);memory_check(F23,0)
+    memory_check(F24,0);memory_check(F25,0);memory_check(F26,0);memory_check(F27,0)
+    memory_check(F28,0);memory_check(F29,0);memory_check(F30,0);memory_check(F31,0)
+}
+
 act_memory :: proc "contextless" (a:^Act($A),$T:typeid) -> ^T {
-    #assert(T!=base.Entity && T!=rawptr && !intrinsics.type_is_pointer(T))
-    #assert(!intrinsics.type_is_multi_pointer(T) && !intrinsics.type_is_proc(T))
-    #assert(!intrinsics.type_is_slice(T) && !intrinsics.type_is_dynamic_array(T))
-    #assert(!intrinsics.type_is_map(T) && !intrinsics.type_is_string(T))
-    #assert(!intrinsics.type_is_cstring(T) && !intrinsics.type_is_any(T))
+    // Type-check the specialization without constructing any of its values at runtime.
+    if false {memory_check(T,0)}
     #assert(size_of(T)<=MIND_WORDS*size_of(u64))
     #assert(align_of(T)<=align_of(u64))
     if a==nil || a.frame==nil {return nil}

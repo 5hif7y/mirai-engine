@@ -2,6 +2,7 @@ package navigation
 
 import "core:math"
 import "core:mem"
+import "core:slice"
 import "core:math/linalg"
 import "core:time"
 import "mirai:asset"
@@ -93,7 +94,8 @@ Build_State :: struct {
     resident:scene.Simulation_Sources, // in a run, the sources of the navigation with their reach: empty, everything builds (residency_gather)
     // A look of the marks with a reach that found none to build, which is not made again while the
     // reach, the marks (Class_Mesh.marked) and what the ground holds back stay: the marks out of the reach wait.
-    idle:struct {looked:bool,marked:u64,reach:scene.Simulation_Sources},
+    idle:struct {looked:bool,marked:u64},
+    trimmed:struct {revision:u64,remove:f32,held:bool,paths:core.Seen},
     sections_seen:u64,               // the hash of the sections at the last look
     bake_root:base.Asset_Id,
     bake_registry:u64,
@@ -576,8 +578,7 @@ builds_in_reach :: proc "contextless" (n:^Navigation,b:^Build_Tracking,class:int
     if b==nil || b.resident.count==0 {return true}
     c:=&n.classes[class]
     mark:=base.hash_map_ptr(&c.marks,key)
-    if mark!=nil && (mark.wanted || mark.instant) {return true}
-    return mark_distance(c,key,class_in_volume(n,class),&b.resident)==0
+    return mark_in_reach(c,key,class_in_volume(n,class),mark,&b.resident)
 }
 
 // Who asks for the meshes of each space now. The agents are read again only when the rows of
@@ -758,11 +759,18 @@ navigation_build :: proc(
     // this thread when it is still queued, a whole tile in the frame.
     published,spent:=builds_publish(n,b,problems,wait=b.lockstep)
     if !time.resimulating && published>0 {host.load_phase_add(app,.Nav_Tiles,spent,published)}
-    residency_gather(b,settings.ptr,sources.ptr,nav_sources,worlds,time.playing,problems)
+    reach:scene.Simulation_Sources
+    residency_gather(&reach,settings.ptr,sources.ptr,nav_sources,worlds,time.playing,problems)
+    moved:=!slice.equal(b.resident.items[:b.resident.count],reach.items[:reach.count])
+    if moved {b.resident=reach;b.idle.looked=false}
+    trim:=reach.count>0 && (fresh || moved || b.trimmed.revision!=n.revision ||
+        b.trimmed.remove!=settings.resident_remove || b.trimmed.held && core.touched(paths,&b.trimmed.paths))
+    marks_wanted(n,b,paths,worlds,trim)
+    if trim {residency_trim(n,b,&reach)}
     // A look that found nothing to build saw only the classes asked for then.
     if demand_update(b,requested,agents,characters,walks,flights,swims,nav_sources,bounds,areas,links,obstacles) {b.idle.looked=false}
     instant,carve_ns:=builds_start(n,b,physics,limits,gone,time.playing,sources.ptr,
-                                       paths,worlds,&app.jobs,problems)
+                                       &app.jobs,problems)
     if !time.resimulating && instant>0 {host.load_phase_add(app,.Nav_Tiles,carve_ns,instant)}
     // Tiles building keep a load from being resident.
     if !time.resimulating {host.load_report(app,.Navigation,builds_busy(b))}
@@ -978,8 +986,7 @@ areas_update :: proc(n:^Navigation,b:^Navigation_Builds,areas:^core.Table(Nav_Ar
 // distance. None when one reaches everywhere, outside a run, or when none
 // has a reach: everything builds then.
 @(private)
-residency_gather :: proc(b:^Navigation_Builds,settings:^Navigation_Settings,sources:^scene.Simulation_Sources,marks:^core.Table(Nav_Source,.Read),worlds:^core.Table(core.World_Transform,.Read),playing:bool,problems:^core.Problems) {
-    r:=&b.resident
+residency_gather :: proc(r:^scene.Simulation_Sources,settings:^Navigation_Settings,sources:^scene.Simulation_Sources,marks:^core.Table(Nav_Source,.Read),worlds:^core.Table(core.World_Transform,.Read),playing:bool,problems:^core.Problems) {
     r.count=0
     if !playing {return}
     if settings.resident>0 && sources!=nil {
@@ -1004,6 +1011,64 @@ residency_gather :: proc(b:^Navigation_Builds,settings:^Navigation_Settings,sour
     }
 }
 
+// Keep existing geometry current in the band, but start new tiles only at the inner radius.
+@(private)
+mark_in_reach :: proc "contextless" (
+    c:^Class_Mesh,key:u64,volume:bool,mark:^Tile_Mark,reach:^scene.Simulation_Sources,
+) -> bool {
+    return reach.count==0 || mark!=nil && mark.wanted ||
+           mark_distance(c,key,volume,reach)==0 || mark_present(c,key,volume)
+}
+
+@(private)
+mark_present :: proc "contextless" (c:^Class_Mesh,key:u64,volume:bool) -> bool {
+    if volume {return ai.nav_volume_zone_at(&c.volume,zone_of_key(key))!=nil}
+    return ai.nav_mesh_tile_at(&c.mesh,coord_of_key(key))!=nil
+}
+
+@(private)
+drop_geometry :: proc(n:^Navigation,i:int,key:u64,volume:bool) {
+    c:=&n.classes[i]
+    if volume {
+        ai.nav_volume_remove_zone(&c.volume,zone_of_key(key))
+    } else {
+        coord:=coord_of_key(key)
+        ai.nav_mesh_remove_tile(&c.mesh,coord)
+        ai.nav_mesh_remove_links_of(&c.mesh,generated_owner(coord))
+        links_mark(n,i,coord)
+    }
+    n.stats.dropped+=1
+    n.revision+=1
+}
+
+// Dropping a tile invalidates its input hash. Its mark stays queued for the return journey.
+@(private)
+residency_trim :: proc(n:^Navigation,b:^Navigation_Builds,outer:^scene.Simulation_Sources) {
+    remove:=n.settings.resident_remove
+    for &source in outer.items[:outer.count] {
+        reach:=source.distance
+        source.distance=remove if remove>reach && remove<=max(f32) else min(reach*1.25,max(f32))
+    }
+    b.trimmed.held=false
+    for i in 0..<n.count {
+        c:=&n.classes[i]
+        volume:=class_in_volume(n,i)
+        it:=base.hash_map_iterator(&c.marks)
+        for key,mark in base.hash_map_iterate(&it) {
+            held:=mark.on_path
+            mark.on_path=false
+            b.looked+=1
+            if !mark_present(c,key,volume) || mark_distance(c,key,volume,outer)==0 {continue}
+            if held {b.trimmed.held=true;continue}
+            drop_geometry(n,i,key,volume)
+            next:=marked(mark^,true)
+            next.links,next.instant,next.wanted=false,false,false
+            mark_set(c,key,mark,next)
+        }
+    }
+    b.trimmed.revision,b.trimmed.remove=n.revision,remove
+}
+
 // Gathers, hashes and starts the builds of marked tiles, up to the free jobs:
 // first those a waiting agent stands on or goes to, as it finds no way until
 // they are built; then those nearest the simulation sources, in metres past
@@ -1012,7 +1077,7 @@ residency_gather :: proc(b:^Navigation_Builds,settings:^Navigation_Settings,sour
 // agent wants waits until one comes within its reach. With no build free it
 // looks at no mark.
 @(private)
-builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Physics_State),limits:Limits,unloaded:Unloaded,playing:bool,sources:^scene.Simulation_Sources,paths:^core.Table(Nav_Path,.Read),worlds:^core.Table(core.World_Transform,.Read),job_system:^jobs.Job_System,problems:^core.Problems) -> (carved:int,ns:i64) {
+builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Physics_State),limits:Limits,unloaded:Unloaded,playing:bool,sources:^scene.Simulation_Sources,job_system:^jobs.Job_System,problems:^core.Problems) -> (carved:int,ns:i64) {
     b.jobs=job_system
     asked:Nav_Demands
     for demand in b.demand {asked+=demand}
@@ -1037,7 +1102,6 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
         carved=start.carved
         ns=start.carve_ns
     }
-    marks_wanted(n,b,paths,worlds)
     // The marks nearest the sources, nearest first: no tick gathers more than NAV_CHECKS_PER_TICK.
     nearest:[NAV_CHECKS_PER_TICK]Build_Near
     count:=0
@@ -1050,7 +1114,7 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
     marked:u64
     for &c in n.classes[:n.count] {marked+=u64(c.marked)}
     r:=&b.resident
-    if b.idle.looked && !loaded && marked==b.idle.marked && r.count>0 && !scene.sources_moved(b.idle.reach.items[:b.idle.reach.count],r.items[:r.count]) {return}
+    if b.idle.looked && !loaded && marked==b.idle.marked && r.count>0 {return}
     paging:=unloaded.ground if playing else nil
     for i in 0..<n.count {
         c:=&n.classes[i]
@@ -1066,7 +1130,7 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
             b.looked+=1
             mark:=base.hash_map_ptr(&c.marks,key)
             if mark.loaded!=look && !build_mark_load(n,b,i,key,volume,unloaded,paging,look) {continue}
-            if !mark.wanted && !mark.instant && b.resident.count>0 && mark_distance(c,key,volume,&b.resident)>0 {continue}
+            if !mark_in_reach(c,key,volume,mark,r) {continue}
             // Kept in order, the last of a full list giving its place.
             at:=Build_Near{mark_distance(c,key,volume,sources),mark.instant,mark.wanted,i,key}
             slot:=count
@@ -1080,10 +1144,7 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
     }
     b.unloaded_seen=revision
     b.idle.looked=r.count>0 && count==0
-    if b.idle.looked {
-        b.idle.marked=marked
-        b.idle.reach=r^
-    }
+    if b.idle.looked {b.idle.marked=marked}
     for entry in nearest[:count] {
         mark:=base.hash_map_ptr(&n.classes[entry.class].marks,entry.key)
         if mark!=nil && !build_start(&start,entry.class,entry.key,mark) {return}
@@ -1104,9 +1165,7 @@ build_mark_load :: proc(
     next.unloaded=waits
     next.loaded=0 if waits else look
     if waits {
-        kept:=ai.nav_volume_zone_at(&c.volume,zone_of_key(key))!=nil if volume else
-              ai.nav_mesh_tile_at(&c.mesh,coord_of_key(key))!=nil
-        if !kept && (sections_covered(&b.sections,box,!volume) ||
+        if !mark_present(c,key,volume) && (sections_covered(&b.sections,box,!volume) ||
                      boxes_cover(paging,box,!volume) && paged_put(&b.paged[class],key,0)) {
             next.dirty,next.unloaded,next.wanted=false,false,false
         }
@@ -1130,17 +1189,19 @@ near_before :: #force_inline proc "contextless" (a,b:Build_Near) -> bool {
 // for a path, or walks one cut short, from where it stands straight to its
 // goal: it finds no way, or one cut short, until they are built.
 @(private)
-marks_wanted :: proc(n:^Navigation,b:^Navigation_Builds,paths:^core.Table(Nav_Path,.Read),worlds:^core.Table(core.World_Transform,.Read)) {
+marks_wanted :: proc(n:^Navigation,b:^Navigation_Builds,paths:^core.Table(Nav_Path,.Read),worlds:^core.Table(core.World_Transform,.Read),trim:bool) {
     ready:=0
     for &c in n.classes[:n.count] {ready+=c.ready}
-    if ready==0 {return}
+    if ready==0 && !trim {return}
     b.looked+=u64(core.count(paths))
     for row in 0..<core.count(paths) {
         p:=core.at(paths,row)
         cut:=p.partial && (p.state==.Moving || p.state==.Arrived_Partial)
-        if p.state!=.Waiting && !cut || p.class<0 || int(p.class)>=n.count {continue}
+        wants:=p.state==.Waiting || cut
+        if !wants && !(trim && (p.state==.Moving || p.state==.Crossing)) {continue}
+        if p.class<0 || int(p.class)>=n.count {continue}
         c:=&n.classes[p.class]
-        if c.ready==0 {continue}
+        if c.ready==0 && !trim {continue}
         pose,placed:=core.get(worlds,core.entity_at(paths,row))
         if !placed {continue}
         air:=class_in_volume(n,int(p.class))
@@ -1157,7 +1218,9 @@ marks_wanted :: proc(n:^Navigation,b:^Navigation_Builds,paths:^core.Table(Nav_Pa
             if key==last {continue}
             last=key
             mark:=base.hash_map_ptr(&c.marks,key)
-            if mark==nil || !mark.dirty || mark.building || mark.wanted {continue}
+            if mark==nil {continue}
+            if trim {mark.on_path=true}
+            if !wants || !mark.dirty || mark.building || mark.wanted {continue}
             next:=mark^
             next.wanted=true
             mark_set(c,key,mark,next)
@@ -1680,22 +1743,16 @@ sections_update :: proc(n:^Navigation,b:^Navigation_Builds,limits:Limits,fresh:b
         if volume {
             for &zone in c.volume.zones {
                 if !zone.used || !sections_covered(s,ai.nav_volume_zone_box(&c.volume,zone.data.coord)) {continue}
-                coord:=zone.data.coord
-                ai.nav_volume_remove_zone(&c.volume,coord)
-                mark_remove(c,zone_key(coord))
-                n.stats.dropped+=1
-                n.revision+=1
+                key:=zone_key(zone.data.coord)
+                drop_geometry(n,i,key,volume)
+                mark_remove(c,key)
             }
         } else {
             for &tile in c.mesh.tiles {
                 if !tile.used || !sections_covered(s,tile.data.bounds) {continue}
-                coord:=tile.data.coord
-                ai.nav_mesh_remove_tile(&c.mesh,coord)
-                ai.nav_mesh_remove_links_of(&c.mesh,generated_owner(coord))
-                mark_remove(c,coord_key(coord))
-                links_mark(n,i,coord)
-                n.stats.dropped+=1
-                n.revision+=1
+                key:=coord_key(tile.data.coord)
+                drop_geometry(n,i,key,volume)
+                mark_remove(c,key)
             }
         }
         // Marks with nothing to keep there wait for nothing.
@@ -1703,8 +1760,7 @@ sections_update :: proc(n:^Navigation,b:^Navigation_Builds,limits:Limits,fresh:b
         it:=base.hash_map_iterator(&c.marks)
         for key,mark in base.hash_map_iterate(&it) {
             if mark.building {continue}
-            kept:=ai.nav_volume_zone_at(&c.volume,zone_of_key(key))!=nil if volume else ai.nav_mesh_tile_at(&c.mesh,coord_of_key(key))!=nil
-            if !kept && sections_covered(s,mark_box_of(c,key,volume),!volume) {append(&gone,key)}
+            if !mark_present(c,key,volume) && sections_covered(s,mark_box_of(c,key,volume),!volume) {append(&gone,key)}
         }
         for key in gone {mark_remove(c,key)}
     }
@@ -1736,10 +1792,8 @@ paging_update :: proc(n:^Navigation,b:^Navigation_Builds,unloaded:[]mm.Aabb,play
                 coord:=zone.data.coord
                 key:=zone_key(coord)
                 if !boxes_cover(boxes,mark_box_of(c,key,true)) || !paged_put(paged,key,zone.data.hash) {continue}
-                ai.nav_volume_remove_zone(&c.volume,coord)
+                drop_geometry(n,i,key,volume)
                 mark_remove(c,key)
-                n.stats.dropped+=1
-                n.revision+=1
             }
         } else {
             for &tile in c.mesh.tiles {
@@ -1747,12 +1801,8 @@ paging_update :: proc(n:^Navigation,b:^Navigation_Builds,unloaded:[]mm.Aabb,play
                 coord:=tile.data.coord
                 key:=coord_key(coord)
                 if !boxes_cover(boxes,mark_box_of(c,key,false),true) || !paged_put(paged,key,tile.data.hash) {continue}
-                ai.nav_mesh_remove_tile(&c.mesh,coord)
-                ai.nav_mesh_remove_links_of(&c.mesh,generated_owner(coord))
+                drop_geometry(n,i,key,volume)
                 mark_remove(c,key)
-                links_mark(n,i,coord)
-                n.stats.dropped+=1
-                n.revision+=1
             }
         }
         // Marks with nothing to keep there wait for nothing.

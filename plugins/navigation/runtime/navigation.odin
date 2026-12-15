@@ -112,6 +112,7 @@ Navigation_Settings :: struct {
     max_links:i32 `mirai:"min=0,advanced"`,                // of each class, given and generated
     builds:i32 `mirai:"min=1,max=64,advanced"`,            // tiles a tick starts building
     resident:f32 `mirai:"min=0,unit=m,advanced"`,          // in a run, tiles build only this near a simulation source (Nav_Source sets its own); 0: everywhere
+    resident_remove:f32 `mirai:"min=0,unit=m,advanced"`, // 0 or below reach uses 125% of it
     areas:[NAV_AREA_CAPACITY]Nav_Area_Cost `mirai:"trim"`,
     path_iterations:i32 `mirai:"min=1,section=Agents,advanced"`, // polygons the searches of all agents expand in a tick
     avoidance_reach:f32 `mirai:"min=0,unit=m,advanced"`, // agents step aside this near a source; 0: everywhere
@@ -133,8 +134,8 @@ NAVIGATION_SETTINGS_DEFAULT :: Navigation_Settings{
 // Streaming_Source entities) with Navigation_Settings.resident, and each
 // Nav_Source with its own distance. Those an agent waits for, or that lie on
 // the way to its goal, build wherever they are. With none of those reaches,
-// everything builds, as in the editor, whose bakes have every tile. A tile
-// built stays when the sources go: it is not built again.
+// everything builds, as in the editor, whose bakes have every tile.
+// Built tiles stay until every source is beyond its removal distance.
 @(component,description="In a run, navigation meshes build around it this far, apart from what the streaming keeps loaded: the body of a player, a camera, a place agents will go.")
 Nav_Source :: struct {
     distance:f32 `mirai:"min=0,unit=m"`, // of meshes built around it; 0: Navigation_Settings.resident, or everywhere when that is 0 too
@@ -237,6 +238,7 @@ Tile_Mark :: struct {
     unloaded:bool, // dirty, it waits for the collision it reads to load: it keeps what it has
     collision:bool, // dirty, the collision under it may have changed, not only its areas and obstacles: its build reads it again
     wanted:bool,    // dirty, an agent waits for it to find its way: it builds before the others
+    on_path:bool `mirai:"transient"`, // protected during this residency check
     loaded:u64 `mirai:"transient"`, // last loaded check, includes the uid of this copy
 }
 

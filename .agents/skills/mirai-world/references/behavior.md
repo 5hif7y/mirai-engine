@@ -33,10 +33,11 @@ reservations) belongs to
   `ai.Mind`, its owner and frame references. `minds_wake` syncs rows when the tables reshape.
   Direct calls also create missing rows. On replay `minds_run` scans agents in table order and
   leaves host data unchanged. Before row grouping begins, registered owners can still exit.
-- Use `act_entity_set(a,slot,e)` and `act_entity(a,slot)` for four remappable references per
-  action or step. Slot zero is the default read and holds the target of `chase_act` or
-  `offer_act`. Frame generations distinguish repeated entries in one tick. Reservation targets
-  also have typed slots. A target missing after load clears that frame's reservation key.
+- Use `act_entity_set(a,name,e)` and `act_entity(a,name)` for four remappable references per
+  action or step. Names take 1 to 15 bytes without NUL. Set `core.NONE` to release a name.
+  `chase_act` uses `"target"` and `offer_act` uses `"object"`. Frame generations distinguish
+  repeated entries in one tick. Reservation targets have their own typed references.
+  A target missing after load clears that frame's reservation key.
   After loading, a frame reclaims its target with the saved limit, priority and use state or
   clears the key on failure. Chase and offer actions request missing or idle paths again.
   Keep scalar progress in `ai.act_memory`. Offers store the index, approach flag and retry distance.
@@ -271,8 +272,10 @@ what it perceives; `think` only reads and proposes, and the actions write.
 
 - `behavior.inspect {"entity":"Guard","explain":true}` watches one agent per world. Repeat it
   after a live decision to read the proposals, factors, running score, keep margin, commit,
-  threshold and interruption. Switching targets clears the previous decision. `Mind_Explain`
-  lives on the host, outside rollback. Inspect and history show active sequence progress.
+  threshold and interruption. Host-only `Mind_Explain` holds the full latest decision and
+  eight summaries outside rollback. `mind_explain_recent(watch,e,0)` reads the newest. The
+  inspector and `explain.recent` show them newest first. Switching targets clears the watch.
+  Inspect and history show active sequence progress.
   The inspector watches a single running or simulated agent. On any decision, including after
   off-cadence completion, the watch captures zero-score vetoes and keeps the top eight proposals.
   Non-thinking ticks preserve the decision. Removing the agent invalidates it.

@@ -33,6 +33,9 @@ Arena_World :: struct {
     mind_states:core.Table(behavior.Mind_State),
     animations:core.Table(anim.Animation),
     zombies:core.Table(Zombie),
+    soldiers:core.Table(Soldier),
+    perceptions:core.Table(behavior.Perception),
+    nav_requests:nav.Nav_Requests,
     bosses:core.Table(Boss),
     requests:anim.Animation_Requests,
 }
@@ -135,4 +138,35 @@ the_boss_keeps_its_chosen_combo_until_interrupted :: proc(t:^testing.T) {
     progress,_=core.get(&w.mind_states,boss)
     testing.expect(t,progress.state.sequence=={} && progress.state.step=={})
     testing.expect(t,watch.decision.interrupted && watch.decision.chosen==u16(Boss_Act.Stunned))
+}
+
+@(test)
+a_soldier_cannot_reuse_a_claim_when_the_seen_target_changes :: proc(t:^testing.T) {
+    w:=new(Arena_World)
+    defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    e,first,other:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.soldiers,e,{health=100,ammo=3})
+    core.add(&w.worlds,e,{})
+    core.add(&w.perceptions,e,{})
+    test_world_settle(w)
+    p:=Soldier_World{soldiers=&w.soldiers,world={requests=&w.nav_requests},
+        arena={perceptions=core.read(&w.perceptions),worlds=core.read(&w.worlds)}}
+    acts:[Soldier_Act]proc(p:^Soldier_World,a:^ai.Act(Soldier_Act)) -> ai.Status
+    acts[.Fire]=soldier_fire
+    think :: proc(p:^Soldier_World,t:^ai.Think(Soldier_Act)) {ai.propose(t,.Fire,1)}
+    state:behavior.Mind_State
+    claims:ai.Reservations
+    ctx:=ai.Mind_Context{holder=u64(e),dt=0.1,state=&state,reservations=&claims}
+    for subject,i in ([3]core.Entity{first,first,other}) {
+        memory:=&core.edit(&w.perceptions,e).memory
+        memory^={}
+        ai.memory_perceive(memory,u64(subject),{},.Sight,1,0)
+        test_world_settle(w)
+        ctx.tick=u64(i+1)
+        _,running:=ai.mind_tick_with(&state.state,&p,&acts,think,&ctx)
+        testing.expect(t,running==(subject==first))
+    }
+    testing.expect(t,ai.reserve_count(&claims,{u64(first),0},ctx.tick)==0)
 }

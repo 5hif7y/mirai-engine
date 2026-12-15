@@ -48,34 +48,32 @@ bodyless_surface :: proc(f:^Nav_Test,at:mm.Vec3) -> (height,off:f32,found:bool) 
 // and a core.Motion that is how it moved, and faces the way it goes.
 @(test)
 a_bodyless_agent_walks_stairs_and_a_ramp_on_the_detail_of_the_mesh :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{12,0.5,4})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{12,0.5,4})
     for k in 0..<8 {
         rise:=0.1*f32(k+1)
-        nav_test_box(&f,{-4+0.5*f32(k)+0.25,rise,0},{0.25,rise,3})
+        nav_test_box(f,{-4+0.5*f32(k)+0.25,rise,0},{0.25,rise,3})
     }
-    nav_test_box(&f,{2,0.8,0},{2,0.8,3})
+    nav_test_box(f,{2,0.8,0},{2,0.8,3})
     slope:=f32(-0.2606) // rad about +Z: down 1.6 m over 6 m toward +X
     ramp:=core.create(&f.entities)
     core.add(&f.transforms,ramp,core.Transform{{6.936,0.5585,0},mm.quat_axis_angle({0,0,1},slope),{1,1,1}})
     core.add(&f.colliders,ramp,phys.collider_box({3.2,0.25,3}))
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
 
-    e:=bodyless_walker(&f,{-10,0,0})
-    nav_test_settle(&f)
+    e:=bodyless_walker(f,{-10,0,0})
+    nav_test_settle(f)
     nav_move_to(&f.nav_requests,e,{11,0,0})
     previous:=mm.Vec3{-10,0,0}
     top,climbed,descended,arrived:=f32(0),false,false,false
     for tick in 0..<60*20 {
-        agents_test_step(&f)
+        agents_test_step(f)
         transform,_:=core.get(&f.transforms,e)
         at:=transform.position
         motion,moves:=core.get(&f.bodies,e)
         // From its first step on, it is on the mesh.
         if motion.linear!={} {
-            height,off,found:=bodyless_surface(&f,at)
+            height,off,found:=bodyless_surface(f,at)
             testing.expectf(t,found && off<1e-3 && abs(at.y-height)<0.02,"tick %d at %v: surface %v, %v m across",tick,at,height,off)
             testing.expectf(t,moves && linalg.length(motion.linear-(at-previous)*60)<1e-2,"tick %d: motion %v, moved %v",tick,motion.linear,(at-previous)*60)
         }
@@ -92,7 +90,7 @@ a_bodyless_agent_walks_stairs_and_a_ramp_on_the_detail_of_the_mesh :: proc(t:^te
     testing.expectf(t,climbed && descended && top>1.5,"it went up %v to %v m and down %v",climbed,top,descended)
     testing.expect(t,linalg.dot(mm.quat_forward(transform.rotation),mm.Vec3{1,0,0})>0.9,"it faces the way it walked")
     testing.expect(t,!core.has(&f.inputs,e) && !core.has(&f.loco_states,e),"nothing asks a locomotion it has not")
-    bodyless_no_problems(t,&f)
+    bodyless_no_problems(t,f)
 }
 
 // A player that navigation does not move stands in the way of an agent
@@ -101,20 +99,18 @@ a_bodyless_agent_walks_stairs_and_a_ramp_on_the_detail_of_the_mesh :: proc(t:^te
 // them, all near each other, steps aside from two players.
 @(test)
 bodyless_agents_step_aside_from_players_in_a_crowd_of_any_size :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{20,0.5,20})
-    nav_test_settled(t,&f)
-    player:=bodyless_player(&f,{0,0,0.1})
-    e:=bodyless_walker(&f,{-5,0,0})
-    nav_test_settle(&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{20,0.5,20})
+    nav_test_settled(t,f)
+    player:=bodyless_player(f,{0,0,0.1})
+    e:=bodyless_walker(f,{-5,0,0})
+    nav_test_settle(f)
     nav_move_to(&f.nav_requests,e,{5,0,0})
     clearance:=f32(0.3+0.3)
     closest:=f32(100)
     arrived:=false
     for _ in 0..<60*10 {
-        agents_test_step(&f)
+        agents_test_step(f)
         at,_:=core.get(&f.transforms,e)
         held,_:=core.get(&f.transforms,player)
         closest=min(closest,linalg.length(at.position.xz-held.position.xz))
@@ -125,18 +121,18 @@ bodyless_agents_step_aside_from_players_in_a_crowd_of_any_size :: proc(t:^testin
 
     crowd:[100]core.Entity
     for &walker,i in crowd {
-        walker=bodyless_walker(&f,{-15+f32(i%10),0,-5+f32(i/10)})
+        walker=bodyless_walker(f,{-15+f32(i%10),0,-5+f32(i/10)})
     }
-    other:=bodyless_player(&f,{0,0,3})
-    nav_test_settle(&f)
+    other:=bodyless_player(f,{0,0,3})
+    nav_test_settle(f)
     // A new agent gets its Nav_Path in one tick and is near the others from the next.
-    agents_test_step(&f)
+    agents_test_step(f)
     for walker,i in crowd {nav_move_to(&f.nav_requests,walker,{6+f32(i%10),0,-5+f32(i/10)})}
-    agents_test_step(&f)
+    agents_test_step(f)
     testing.expect_value(t,len(f.run.near),len(crowd)+3)
     overlaps:=0
     for _ in 0..<60*15 {
-        agents_test_step(&f)
+        agents_test_step(f)
         for walker in crowd {
             at,_:=core.get(&f.transforms,walker)
             for standing in ([2]core.Entity{player,other}) {
@@ -151,7 +147,7 @@ bodyless_agents_step_aside_from_players_in_a_crowd_of_any_size :: proc(t:^testin
         if p.state==.Arrived {arrivals+=1}
     }
     testing.expectf(t,overlaps==0 && arrivals>=95,"%d ticks inside a player, %d of %d arrived",overlaps,arrivals,len(crowd))
-    bodyless_no_problems(t,&f)
+    bodyless_no_problems(t,f)
 }
 
 // Across a gap to a higher platform by a jump link: an agent without a body
@@ -160,20 +156,18 @@ bodyless_agents_step_aside_from_players_in_a_crowd_of_any_size :: proc(t:^testin
 // until the game skips it across.
 @(test)
 a_bodyless_agent_jumps_a_link_along_its_arc :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     f.nav_settings.classes[0].jump_up,f.nav_settings.classes[0].jump_across,f.nav_settings.classes[0].drop=0,0,0
-    nav_test_box(&f,{-4,-0.5,0},{2.5,0.5,3})
-    nav_test_box(&f,{4,0,0},{2.5,0.5,3})
+    nav_test_box(f,{-4,-0.5,0},{2.5,0.5,3})
+    nav_test_box(f,{4,0,0},{2.5,0.5,3})
     jump:=core.create(&f.entities)
     core.add(&f.transforms,jump,core.Transform{{-2,0,0},1,{1,1,1}})
     core.add(&f.links,jump,Nav_Link{enabled=true,end={4,0.5,0},kind=LINK_JUMP,two_way=true,area=AREA_WALKABLE})
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
 
     for manual in ([2]bool{false,true}) {
-        e:=bodyless_walker(&f,{-5,0,0})
-        nav_test_settle(&f)
+        e:=bodyless_walker(f,{-5,0,0})
+        nav_test_settle(f)
         // It drops from the top of the arc onto the higher end.
         core.edit(&f.agents,e).drop=1
         if manual {core.edit(&f.agents,e).manual=Nav_Link_Kinds(1<<u32(LINK_JUMP))}
@@ -182,7 +176,7 @@ a_bodyless_agent_jumps_a_link_along_its_arc :: proc(t:^testing.T) {
         from,to:mm.Vec3
         began,landed,arrived:=false,false,false
         for _ in 0..<60*15 {
-            agents_test_step(&f)
+            agents_test_step(f)
             at,_:=core.get(&f.transforms,e)
             for event in f.nav_events.queue.items {
                 if event.entity!=e {continue}
@@ -211,9 +205,9 @@ a_bodyless_agent_jumps_a_link_along_its_arc :: proc(t:^testing.T) {
             testing.expectf(t,rising && apex>max(from.y,to.y)+0.3,"on its arc it rises %v to %v over ends at %v and %v",rising,apex,from.y,to.y)
         }
         core.destroy(&f.entities,e)
-        nav_test_settle(&f)
+        nav_test_settle(f)
     }
-    bodyless_no_problems(t,&f)
+    bodyless_no_problems(t,f)
 }
 
 @(private="file")

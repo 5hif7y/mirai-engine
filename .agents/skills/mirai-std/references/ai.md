@@ -160,11 +160,12 @@ the same stack-local dispatch and handle `Enter`, `Update` and `Exit`.
 
 - `act_memory(a,T)` overlays the frame's zeroed words with a plain value. Its size must fit
   `MIND_WORDS` words and its alignment must fit a `u64`. The pointer lasts for this call.
-  Direct pointer, slice, map, dynamic array, string and entity types fail at compile time.
-  Struct members must also be plain data. Associate separate state through `Mind_Context.state`.
-  Compare the frame's
-  nonzero `gen` to distinguish entries in one tick. The behavior plugin uses this for entity
-  references that remap on load.
+  Compile-time checks descend through structs (up to 32 fields each), arrays and unions.
+  Leaves must be numeric, Boolean, enums or bit sets. Entity handles fail even when nested.
+  `mirai test std/ai mind_test.odin --no-gpu -define:AI_TEST_HIDDEN_ENTITY=true` must fail
+  at the entity assertion. Associate separate state through `Mind_Context.state`. Compare
+  the frame's nonzero `gen` to distinguish entries in one tick. The behavior plugin uses this
+  for named entity references that remap on load.
 - `sequence_set(a,..list)` replaces a plan of up to eight actions. `sequence_push` appends one.
   Invalid edits leave the plan intact. `sequence_run` advances the zero-based `sequence_index`
   up to `sequence_count`, starting the next step immediately on success. Failure ends the run.

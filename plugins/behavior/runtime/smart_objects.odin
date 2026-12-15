@@ -246,8 +246,8 @@ offer_take :: proc(
     pose,placed:=core.get(v.worlds,e)
     if !placed {return .Failure,{}}
     found,ok:=smart_nearest(v,use,pose.position,radius,user,memory.beyond)
-    if !ok || !act_entity_set(a,0,found.object) || !smart_claim(a,found,user) {
-        act_entity_set(a,0,core.NONE)
+    if !ok || !act_entity_set(a,"object",found.object) || !smart_claim(a,found,user) {
+        act_entity_set(a,"object",core.NONE)
         return .Failure,{}
     }
     memory.offer,memory.entered=i32(found.offer),false
@@ -262,7 +262,7 @@ offer_take :: proc(
 // 1), and succeeds with the offer, whose effect the caller applies, with
 // smart_used when it spends it. It fails when the offer is gone or closed to
 // it (the object destroyed, disabled or spent) or a claim of a higher priority
-// took it before it started to use it. The object lives in entity slot zero.
+// took it before it started to use it.
 offer_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,radius:f32,seconds:f64) -> (status:ai.Status,found:Smart_Found) {
     w,e,v:=world_of(a),agent(a),mind_smart_view(a)
     memory:=ai.act_memory(a,Offer_Memory)
@@ -285,7 +285,7 @@ offer_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,radius:f32,seconds
             case .Failure:
                 ai.reserve_release(a.reservations,a.frame.reserved,a.holder)
                 a.frame.reserved={}
-                act_entity_set(a,0,core.NONE)
+                act_entity_set(a,"object",core.NONE)
                 pose,placed:=core.get(v.worlds,e)
                 if !placed {return .Failure,{}}
                 distance:=linalg.distance(pose.position,mm.Vec3(found.at))
@@ -315,7 +315,7 @@ offer_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,radius:f32,seconds
 // ready for its user; offer -1 when not.
 @(private)
 offer_held :: proc(v:Smart_View,a:^ai.Act($A),user:Smart_User) -> (found:Smart_Found) {
-    object:=act_entity(a)
+    object:=act_entity(a,"object")
     offer:=int(ai.act_memory(a,Offer_Memory).offer)
     if !ai.claim_held(a) {return {offer=-1}}
     data,ok:=smart_offer_read(v,object,offer,user)

@@ -75,9 +75,11 @@ Nav_Test :: struct {
     unasked:bool,   // no tool asks for the meshes: only what the world holds does
 }
 
-@(private)
-nav_test_init :: proc(t:^testing.T,f:^Nav_Test,threads:=0) -> bool {
-    if !test_world_init(t,&f.w) {return false}
+@(private,deferred_out=nav_test_destroy)
+nav_fixture :: proc(t:^testing.T,threads:=0,loc:=#caller_location) -> ^Nav_Test {
+    f,err:=new(Nav_Test)
+    if err!=nil {testing.fail_now(t,"No memory for the navigation fixture",loc)}
+    if !test_world_init(t,&f.w,loc=loc) {free(f);testing.fail_now(t,"No test world",loc)}
     f.settings={bodies=64,shapes=64,contacts=256,joints=4,characters=8}
     f.nav_settings.tile_cells=48
     jobs.system_init(&f.app.jobs,{threads=threads})
@@ -85,7 +87,7 @@ nav_test_init :: proc(t:^testing.T,f:^Nav_Test,threads:=0) -> bool {
         f:=cast(^Nav_Test)w.data
         return {unloaded=f.unloaded[:]},true
     }
-    return true
+    return f
 }
 
 @(private)
@@ -96,6 +98,7 @@ nav_test_destroy :: proc(f:^Nav_Test) {
     phys.test_host_destroy(&f.host)
     test_world_destroy(&f.w)
     jobs.system_destroy(&f.app.jobs)
+    free(f)
 }
 
 @(private)
@@ -153,14 +156,16 @@ nav_test_box :: proc(f:^Nav_Test,position,half:[3]f32) -> core.Entity {
 @(private)
 Test_Corners :: struct {items:[64]ai.Nav_Corner,count:int}
 
-nav_test_path :: proc(t:^testing.T,f:^Nav_Test,from,to:mm.Vec3,can:=ai.NAV_CAN_ALL,avoid:=Nav_Areas{}) -> (corners:Test_Corners,status:ai.Search_Status) {
-    mesh:=&f.nav.classes[0].mesh
+@(private)
+nav_test_path :: proc(f:^Nav_Test,from,to:mm.Vec3,can:=ai.NAV_CAN_ALL,avoid:=Nav_Areas{},
+                      other:^Navigation=nil) -> (corners:Test_Corners,status:ai.Search_Status) {
+    mesh:=&f.nav.classes[0].mesh if other==nil else &other.classes[0].mesh
     filter:=filter_make(&f.nav_settings,avoid,can)
     a,start,ok:=ai.nav_find_nearest(mesh,from,{1,2,1},&filter)
     b,end,ok2:=ai.nav_find_nearest(mesh,to,{1,2,1},&filter)
     if !ok || !ok2 {return {},.Invalid}
     q:ai.Nav_Query
-    ai.nav_query_init(&q,4096)
+    if !ai.nav_query_init(&q,4096) {return {},.Invalid}
     defer ai.nav_query_destroy(&q)
     refs:[1024]ai.Nav_Ref
     count:int
@@ -181,12 +186,10 @@ corners_length :: proc(corners:[]ai.Nav_Corner) -> (length:f32) {
 // bounds made from it: the tiles away from it stay built.
 @(test)
 what_floats_at_the_border_marks_the_tiles_around_it_alone :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    buoy:=nav_test_box(&f,{8,6,8},{0.5,0.5,0.5})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    buoy:=nav_test_box(f,{8,6,8},{0.5,0.5,0.5})
+    nav_test_settled(t,f)
     if !testing.expect_value(t,len(f.builds.bounds),1) {return}
     bounds:=f.builds.bounds[0]
     mesh,marks:=&f.nav.classes[0].mesh,&f.nav.classes[0].marks
@@ -194,21 +197,19 @@ what_floats_at_the_border_marks_the_tiles_around_it_alone :: proc(t:^testing.T) 
     if !testing.expect(t,far!=nil && !far.dirty) {return}
     for k in 1..<6 {
         core.edit(&f.transforms,buoy).position.y=6-0.1*f32(k%3+1)
-        nav_test_step(&f)
+        nav_test_step(f)
         testing.expect_value(t,f.builds.bounds[0],bounds)
         testing.expect(t,!far.dirty && !far.building)
     }
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
 }
 
 @(test)
 a_class_is_made_of_the_collision_that_blocks_its_agents :: proc(t:^testing.T) {
     PLAYER,ZOMBIE,CLIP :: phys.Collision_Category(1),phys.Collision_Category(2),phys.Collision_Category(3)
     PRESET_ZOMBIE :: phys.Collision_Preset(2)
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
     // A clip that blocks zombies alone, across the way.
     wall:=core.create(&f.entities)
     core.add(&f.transforms,wall,core.Transform{{0,1,0},1,{1,1,1}})
@@ -219,38 +220,36 @@ a_class_is_made_of_the_collision_that_blocks_its_agents :: proc(t:^testing.T) {
     testing.expect_value(t,phys.collision_preset_setting_set(&f.collision,zombie),phys.Collision_Error.None)
     length :: proc(t:^testing.T,f:^Nav_Test) -> f32 {
         nav_test_settled(t,f)
-        path,status:=nav_test_path(t,f,{-5,0,0},{5,0,0})
+        path,status:=nav_test_path(f,{-5,0,0},{5,0,0})
         testing.expect_value(t,status,ai.Search_Status.Found)
         return corners_length(path.items[:path.count])
     }
     // The Default preset: the clip does not block it.
-    testing.expect(t,length(t,&f)<10.5)
+    testing.expect(t,length(t,f)<10.5)
     // The zombies' preset: the mesh goes around the clip.
     f.nav_settings.classes[0].collision=PRESET_ZOMBIE
-    testing.expect(t,length(t,&f)>11)
+    testing.expect(t,length(t,f)>11)
     // What the preset is changes in Collision_Settings: the class is made again, through the clip.
     zombie.belongs=phys.collision_layers(PLAYER)
     testing.expect_value(t,phys.collision_preset_setting_set(&f.collision,zombie),phys.Collision_Error.None)
-    testing.expect(t,length(t,&f)<10.5)
+    testing.expect(t,length(t,f)<10.5)
     // A preset that blocks nothing makes no mesh and says why.
     name:=base.text_get(f.nav_settings.classes[0].name[:])
     f.nav_settings.classes[0].collision=phys.PRESET_TRIGGER
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,class_find(&f.nav,name)<0,"the class has no mesh")
     testing.expect(t,core.problem_find(&f.problems,core.NONE,"navigation.class")!=nil,"the class says why it has no mesh")
 }
 
 @(test)
 a_floor_with_a_box_gets_a_mesh_that_goes_around_the_box :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    nav_test_box(&f,{0,1,0},{1,1,4})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    nav_test_box(f,{0,1,0},{1,1,4})
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.ready && f.nav.count==3 && f.nav.stats.built>0)
     testing.expect_value(t,f.problems.count,0)
-    corners,status:=nav_test_path(t,&f,{-5,0,0},{5,0,0})
+    corners,status:=nav_test_path(f,{-5,0,0},{5,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
     // Around the box: past one of its ends, farther than straight through it.
     length:=corners_length(corners.items[:corners.count])
@@ -263,9 +262,7 @@ a_tile_is_published_a_fixed_number_of_ticks_after_its_build_whatever_the_threads
     TICKS :: 24
     Run :: struct {built:[TICKS]u64,started:int}
     run :: proc(t:^testing.T,threads:int,blocked:bool) -> (r:Run) {
-        f:Nav_Test
-        if !nav_test_init(t,&f,threads) {return}
-        defer nav_test_destroy(&f)
+        f:=nav_fixture(t,threads)
         f.builds.lockstep=true
         // A worker busy with a long job: the builds are not done by their tick, which waits for them.
         busy:jobs.Counter
@@ -278,11 +275,11 @@ a_tile_is_published_a_fixed_number_of_ticks_after_its_build_whatever_the_threads
             },&running,&busy)
             for !intrinsics.atomic_load(&running) {thread.yield()}
         }
-        nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-        nav_test_box(&f,{0,1,0},{1,1,4})
+        nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+        nav_test_box(f,{0,1,0},{1,1,4})
         r.started=-1
         for &built,tick in r.built {
-            nav_test_step(&f)
+            nav_test_step(f)
             built=f.nav.stats.built
             for build in f.builds.builds {if build.busy && r.started<0 {r.started=tick}}
         }
@@ -307,9 +304,7 @@ a_tile_is_published_a_fixed_number_of_ticks_after_its_build_whatever_the_threads
 // published in the first tick after a worker ends it.
 @(test)
 the_editor_does_not_wait_for_a_build_its_worker_has_not_done :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f,1) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t,1)
     // The one thread is held by a job until the test lets it go (or 2 s pass, so a tick that
     // waits fails instead of hanging): no build can run there meanwhile.
     Hold :: struct {running,release:bool}
@@ -324,14 +319,14 @@ the_editor_does_not_wait_for_a_build_its_worker_has_not_done :: proc(t:^testing.
     for !intrinsics.atomic_load(&hold.running) {thread.yield()}
     released:=false
     defer if !released {intrinsics.atomic_store(&hold.release,true);jobs.wait(&f.app.jobs,jobs.OWNER,&busy)}
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    nav_test_box(&f,{0,1,0},{1,1,4})
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    nav_test_box(f,{0,1,0},{1,1,4})
     testing.expect(t,!f.time.playing)
     started:=-1
     TICKS :: 3*NAV_BUILD_TICKS
     stepping:=time.tick_now()
     for tick in 0..<TICKS {
-        nav_test_step(&f)
+        nav_test_step(f)
         for build in f.builds.builds {if build.busy && started<0 {started=tick}}
     }
     testing.expectf(t,time.tick_since(stepping)<time.Second,"the ticks took %v: they waited for the builds",time.tick_since(stepping))
@@ -346,14 +341,14 @@ the_editor_does_not_wait_for_a_build_its_worker_has_not_done :: proc(t:^testing.
     jobs.wait(&f.app.jobs,jobs.OWNER,&busy)
     released=true
     for _ in 0..<5000 {
-        nav_test_step(&f)
+        nav_test_step(f)
         waiting:=false
         for build in f.builds.builds {waiting||=build.busy}
         for i in 0..<f.nav.count {waiting||=f.nav.classes[i].pending>0}
         if !waiting {break}
         time.sleep(time.Millisecond)
     }
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.stats.built>0)
     testing.expect_value(t,f.problems.count,0)
 }
@@ -363,10 +358,8 @@ the_editor_does_not_wait_for_a_build_its_worker_has_not_done :: proc(t:^testing.
 // published farther from them than one published after.
 @(test)
 tiles_build_nearest_the_streaming_sources_first :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{30,0.5,30})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{30,0.5,30})
     f.nav_settings.builds=1
     f.sources.items[0]={position={-26,0,-26}}
     f.sources.items[1]={position={40,0,40},distance=20}
@@ -375,7 +368,7 @@ tiles_build_nearest_the_streaming_sources_first :: proc(t:^testing.T) {
     count:=0
     farthest:=f32(0)
     for _ in 0..<400 {
-        nav_test_step(&f)
+        nav_test_step(f)
         c:=&f.nav.classes[0]
         for &tile in c.mesh.tiles {
             if !tile.used || slice.contains(published[:count],tile.data.coord) || count==len(published) {continue}
@@ -401,19 +394,17 @@ tiles_build_nearest_the_streaming_sources_first :: proc(t:^testing.T) {
 // of the floor still waits for its build.
 @(test)
 the_tiles_a_waiting_agent_needs_build_before_those_nearer_the_sources :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{30,0.5,30})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{30,0.5,30})
     f.nav_settings.builds=1
     f.sources.items[0]={position={-26,0,-26}}
     f.sources.count=1
-    e:=agents_test_walker(&f,{26,0,26})
-    nav_test_settle(&f)
+    e:=agents_test_walker(f,{26,0,26})
+    nav_test_settle(f)
     nav_move_to(&f.nav_requests,e,{22,0,22})
     left:=-1
     for _ in 0..<400 {
-        agents_test_step(&f)
+        agents_test_step(f)
         p,_:=core.get(&f.paths,e)
         if f.nav.count>0 && p.state!=.Waiting {left=f.nav.classes[0].pending;break}
     }
@@ -426,23 +417,21 @@ the_tiles_a_waiting_agent_needs_build_before_those_nearer_the_sources :: proc(t:
 // goes on to its goal once the tile is built.
 @(test)
 an_agent_cut_short_by_a_tile_not_built_yet_goes_on_once_it_is :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,1.5},{18,0.5,1.5})
-    wall:=nav_test_box(&f,{4.8,1,1.5},{0.3,1,2})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,1.5},{18,0.5,1.5})
+    wall:=nav_test_box(f,{4.8,1,1.5},{0.3,1,2})
+    nav_test_settled(t,f)
     // The wall goes where the collision is not loaded: its tile waits, keeping the wall.
     append(&f.unloaded,mm.Aabb{{1,-1,-1},{8.6,3,4}})
     core.push(&f.ground.unloaded,mm.Aabb{})
     core.destroy(&f.entities,wall)
     to:=mm.Vec3{14,0,1.5}
-    e:=agents_test_walker(&f,{-14,0,1.5})
-    nav_test_settle(&f)
+    e:=agents_test_walker(f,{-14,0,1.5})
+    nav_test_settle(f)
     nav_move_to(&f.nav_requests,e,to)
     arrived:=false
     for _ in 0..<600 {
-        agents_test_step(&f)
+        agents_test_step(f)
         clear(&f.ground.unloaded.items)
         for event in f.nav_events.queue.items {arrived|=event.entity==e && event.kind==.Arrived}
     }
@@ -452,7 +441,7 @@ an_agent_cut_short_by_a_tile_not_built_yet_goes_on_once_it_is :: proc(t:^testing
     clear(&f.unloaded)
     core.push(&f.ground.unloaded,mm.Aabb{})
     for _ in 0..<600 {
-        agents_test_step(&f)
+        agents_test_step(f)
         clear(&f.ground.unloaded.items)
         if p,_=core.get(&f.paths,e);p.state==.Arrived {break}
     }
@@ -463,25 +452,23 @@ an_agent_cut_short_by_a_tile_not_built_yet_goes_on_once_it_is :: proc(t:^testing
 
 @(test)
 moving_collision_builds_again_only_the_tiles_it_touches :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
     region:=core.create(&f.entities)
     core.add(&f.transforms,region,core.Transform{{0,0,0},1,{1,1,1}})
     core.add(&f.bounds,region,Nav_Bounds{})
     core.add(&f.volumes,region,volume.box({10,4,10}))
-    wall:=nav_test_box(&f,{0,1,0},{0.5,1,10})
-    nav_test_settled(t,&f)
-    _,status:=nav_test_path(t,&f,{-5,0,0},{5,0,0})
+    wall:=nav_test_box(f,{0,1,0},{0.5,1,10})
+    nav_test_settled(t,f)
+    _,status:=nav_test_path(f,{-5,0,0},{5,0,0})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
     built:=f.nav.stats.built
     tiles:=0
     for &tile in f.nav.classes[0].mesh.tiles {if tile.used {tiles+=1}}
     // The wall slides away to the side: the way opens.
     core.add(&f.transforms,wall,core.Transform{{0,1,14},1,{1,1,1}})
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
     rebuilt:=f.nav.stats.built+f.nav.stats.emptied-built
     testing.expect(t,rebuilt>0 && rebuilt<u64(tiles))
@@ -489,25 +476,23 @@ moving_collision_builds_again_only_the_tiles_it_touches :: proc(t:^testing.T) {
 
 @(test)
 tiles_where_the_collision_is_not_loaded_keep_what_they_have_until_it_loads :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
     region:=core.create(&f.entities)
     core.add(&f.transforms,region,core.Transform{{0,0,0},1,{1,1,1}})
     core.add(&f.bounds,region,Nav_Bounds{})
     core.add(&f.volumes,region,volume.box({10,4,10}))
-    wall:=nav_test_box(&f,{0,1,0},{0.5,1,10})
-    nav_test_settled(t,&f)
-    _,status:=nav_test_path(t,&f,{-5,0,0},{5,0,0})
+    wall:=nav_test_box(f,{0,1,0},{0.5,1,10})
+    nav_test_settled(t,f)
+    _,status:=nav_test_path(f,{-5,0,0},{5,0,0})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
     built:=f.nav.stats.built+f.nav.stats.emptied
     // The wall leaves where a paging library says the collision is not loaded: nothing is built there.
     append(&f.unloaded,mm.Aabb{{-2,-1,-12},{2,3,12}})
     core.push(&f.ground.unloaded,mm.Aabb{})
     core.destroy(&f.entities,wall)
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
     testing.expect_value(t,f.nav.stats.built+f.nav.stats.emptied,built)
     unloaded:=0
@@ -517,8 +502,8 @@ tiles_where_the_collision_is_not_loaded_keep_what_they_have_until_it_loads :: pr
     // It loads: the tiles build from what is there now.
     clear(&f.unloaded)
     core.push(&f.ground.unloaded,mm.Aabb{})
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
     testing.expect(t,f.nav.stats.built+f.nav.stats.emptied>built)
 }
@@ -541,15 +526,13 @@ the_hash_of_triangles_does_not_depend_on_their_order :: proc(t:^testing.T) {
 // scene with their hashes and the build finds them unchanged.
 @(test)
 the_tiles_where_the_terrain_is_not_loaded_go_in_a_run_and_come_back_from_the_bake :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
     region:=core.create(&f.entities)
     core.add(&f.transforms,region,core.Transform{{0,0,0},1,{1,1,1}})
     core.add(&f.bounds,region,Nav_Bounds{})
     core.add(&f.volumes,region,volume.box({10,4,10}))
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     root:=base.test_folder(t,"nav-paging")
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=8})) {return}
@@ -562,10 +545,10 @@ the_tiles_where_the_terrain_is_not_loaded_go_in_a_run_and_come_back_from_the_bak
     baked:=nav_test_tiles(&f.nav)
     navigation_free(&f.nav)
     f.app.assets=&assets
-    nav_test_step(&f)
+    nav_test_step(f)
     testing.expect(t,len(f.builds.bakes)==1 && f.builds.bakes[0]==id)
     testing.expect(t,baked>0 && nav_test_tiles(&f.nav)==baked && f.nav.stats.built==0)
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect_value(t,f.problems.count,0)
     mesh:=&f.nav.classes[0].mesh
     marks:=&f.nav.classes[0].marks
@@ -577,31 +560,31 @@ the_tiles_where_the_terrain_is_not_loaded_go_in_a_run_and_come_back_from_the_bak
     // The terrain west of x=0 is not loaded: the edited world keeps its tiles.
     append(&f.unloaded,mm.Aabb{{-40,-1e4,-40},{0,1e4,40}})
     core.push(&f.ground.unloaded,mm.Aabb{})
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect_value(t,nav_test_tiles(&f.nav),before)
     testing.expect_value(t,f.nav.stats.dropped,0)
     // In a run, the tiles that read only there go.
     f.time.playing=true
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.stats.dropped>0 && nav_test_tiles(&f.nav)==before-int(f.nav.stats.dropped))
     testing.expect(t,ai.nav_mesh_tile_at(mesh,far)==nil && base.hash_map_ptr(marks,coord_key(far))==nil)
     // Marked, the one that reads across x=0 waits for the terrain and keeps what it has.
     mark_box(&f.nav,{{-4,-1,-1},{-3,1,1}},{f.builds.bounds[:],f.builds.air[:],f.builds.water[:],f.builds.dry[:]})
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     waiting:=base.hash_map_ptr(marks,coord_key(near))
     testing.expect(t,ai.nav_mesh_tile_at(mesh,near)!=nil && waiting!=nil && waiting.dirty && waiting.unloaded)
     // Loaded: they come back from the bake as they were, and none is built.
     unchanged:=f.nav.stats.unchanged
     clear(&f.unloaded)
     core.push(&f.ground.unloaded,mm.Aabb{})
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect_value(t,nav_test_tiles(&f.nav),before)
     testing.expect_value(t,f.nav.stats.built+f.nav.stats.emptied,built)
     testing.expect(t,f.nav.stats.unchanged>unchanged)
     back:=ai.nav_mesh_tile_at(mesh,far)
     mark:=base.hash_map_ptr(marks,coord_key(far))
     testing.expect(t,back!=nil && back.data.hash==hash && mark!=nil && mark.hash==hash)
-    _,status:=nav_test_path(t,&f,{-9,0,0},{9,0,0})
+    _,status:=nav_test_path(f,{-9,0,0},{9,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
     testing.expect_value(t,f.problems.count,0)
 }
@@ -610,30 +593,28 @@ the_tiles_where_the_terrain_is_not_loaded_go_in_a_run_and_come_back_from_the_bak
 // that is not loaded; on again, they build from what it has.
 @(test)
 the_tiles_of_a_section_that_streams_wait_for_it_to_be_on :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
     region:=core.create(&f.entities)
     core.add(&f.transforms,region,core.Transform{{0,0,0},1,{1,1,1}})
     core.add(&f.bounds,region,Nav_Bounds{})
     core.add(&f.volumes,region,volume.box({10,4,10}))
-    wall:=nav_test_box(&f,{0,1,0},{0.5,1,10})
+    wall:=nav_test_box(f,{0,1,0},{0.5,1,10})
     section:=core.create(&f.entities)
     core.add(&f.references,section,scene.Scene_Reference{scene={1,1},extents={2,3,12},rule=.Spatial,state=.Active,loaded={1,1}})
     core.add(&f.worlds,section,core.World_Transform{transform={rotation=1,scale=1}})
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     built:=f.nav.stats.built+f.nav.stats.emptied
     // It goes off and its wall with it: nothing is built there.
     core.edit(&f.references,section).streamed=.Loaded
     core.destroy(&f.entities,wall)
-    nav_test_settled(t,&f)
-    _,status:=nav_test_path(t,&f,{-5,0,0},{5,0,0})
+    nav_test_settled(t,f)
+    _,status:=nav_test_path(f,{-5,0,0},{5,0,0})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
     testing.expect_value(t,f.nav.stats.built+f.nav.stats.emptied,built)
     core.edit(&f.references,section).streamed=.Active
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
 }
 
@@ -641,20 +622,18 @@ the_tiles_of_a_section_that_streams_wait_for_it_to_be_on :: proc(t:^testing.T) {
 // terrain that lets its colliders go does not take the tiles with it.
 @(test)
 the_bounds_of_the_collision_keep_the_tiles_where_it_is_not_loaded :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{-6,-0.5,0},{6,0.5,6})
-    far:=nav_test_box(&f,{6,-0.5,0},{6,0.5,6})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{-6,-0.5,0},{6,0.5,6})
+    far:=nav_test_box(f,{6,-0.5,0},{6,0.5,6})
+    nav_test_settled(t,f)
     tiles :: proc(f:^Nav_Test) -> (count:int) {for &tile in f.nav.classes[0].mesh.tiles {if tile.used {count+=1}};return}
-    before:=tiles(&f)
+    before:=tiles(f)
     append(&f.unloaded,mm.Aabb{{0.5,-1e4,-7},{13,1e4,7}})
     core.push(&f.ground.unloaded,mm.Aabb{})
     core.destroy(&f.entities,far)
-    nav_test_settled(t,&f)
-    testing.expect_value(t,tiles(&f),before)
-    _,status:=nav_test_path(t,&f,{-8,0,0},{8,0,0})
+    nav_test_settled(t,f)
+    testing.expect_value(t,tiles(f),before)
+    _,status:=nav_test_path(f,{-8,0,0},{8,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
 }
 
@@ -662,54 +641,52 @@ the_bounds_of_the_collision_keep_the_tiles_where_it_is_not_loaded :: proc(t:^tes
 // an area whose entity has no box Volume blocks nothing and says so.
 @(test)
 a_blocked_area_takes_the_surface_under_the_volume_of_its_entity :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     f.nav_settings.classes[0].jump_across=4
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
     zone:=core.create(&f.entities)
     core.add(&f.transforms,zone,core.Transform{{0,0,0},1,{1,1,1}})
     core.add(&f.areas,zone,Nav_Area{area=AREA_BLOCKED})
     core.add(&f.volumes,zone,volume.box({1,2,10}))
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     // An agent that cannot jump: one that can jumps over the strip, by the links generated across it.
-    _,status:=nav_test_path(t,&f,{-5,0,0},{5,0,0},{})
+    _,status:=nav_test_path(f,{-5,0,0},{5,0,0},{})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0})
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
     // A strip that leaves a way round its end.
     core.edit(&f.volumes,zone).extents={1,2,4}
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0},{})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0},{})
     testing.expect_value(t,status,ai.Search_Status.Found)
     core.edit(&f.volumes,zone).extents={1,2,10}
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0},{})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0},{})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
     // An outline blocks by its loop: an L across the floor whose notch, inside its box, keeps its floor.
     core.edit(&f.volumes,zone)^=volume.outline(4)
     core.add(&f.splines,zone,volume.Spline{count=6,points={0={position={-1,0,-10}},1={position={1,0,-10}},2={position={1,0,8}},3={position={6,0,8}},4={position={6,0,10}},5={position={-1,0,10}}}})
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0},{})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0},{})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
-    _,status=nav_test_path(t,&f,{3,0,0},{5,0,0},{})
+    _,status=nav_test_path(f,{3,0,0},{5,0,0},{})
     testing.expect_value(t,status,ai.Search_Status.Found)
     for shapeless in ([2]bool{false,true}) {
 
         if shapeless {core.remove(&f.volumes,zone)} else {core.edit(&f.volumes,zone)^=volume.plane()}
-        nav_test_settled(t,&f)
-        _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0},{})
+        nav_test_settled(t,f)
+        _,status=nav_test_path(f,{-5,0,0},{5,0,0},{})
         testing.expect_value(t,status,ai.Search_Status.Found)
         testing.expect(t,core.problem_find(&f.problems,zone,"navigation.volume")!=nil)
     }
     // A sphere blocks by the octagon around it: this one leaves no floor where the path starts.
     core.add(&f.volumes,zone,volume.sphere(10))
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0},{})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0},{})
     testing.expect_value(t,status,ai.Search_Status.Invalid)
     core.remove(&f.areas,zone)
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0},{})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0},{})
     testing.expect_value(t,status,ai.Search_Status.Found)
 }
 
@@ -718,18 +695,16 @@ a_blocked_area_takes_the_surface_under_the_volume_of_its_entity :: proc(t:^testi
 // the street, nor jump back up to the higher roof.
 @(test)
 links_are_generated_between_roofs_for_what_the_class_can_do :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-6.5,0},{12,0.5,12})
-    nav_test_box(&f,{-4,-3,0},{2.75,3,3})
-    nav_test_box(&f,{4,-2.5,0},{2.75,3.5,3})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-6.5,0},{12,0.5,12})
+    nav_test_box(f,{-4,-3,0},{2.75,3,3})
+    nav_test_box(f,{4,-2.5,0},{2.75,3.5,3})
+    nav_test_settled(t,f)
     for link in f.nav.classes[0].mesh.links {
         testing.expect(t,!link.used,"the default class generates no links")
     }
     f.nav_settings.classes[0].jump_up,f.nav_settings.classes[0].jump_across,f.nav_settings.classes[0].drop=1.2,4,4
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     mesh:=&f.nav.classes[0].mesh
     across,down:=0,0
     for &link in mesh.links {
@@ -739,22 +714,22 @@ links_are_generated_between_roofs_for_what_the_class_can_do :: proc(t:^testing.T
     }
     testing.expect(t,across>=2 && down==0)
     can:=ai.Nav_Need{up=1.2,across=4,down=4}
-    corners,status:=nav_test_path(t,&f,{-5,0,0},{5,1,0},can)
+    corners,status:=nav_test_path(f,{-5,0,0},{5,1,0},can)
     testing.expect_value(t,status,ai.Search_Status.Found)
     jumped:=false
     for c in corners.items[:corners.count] {jumped|=.Link in c.flags}
     testing.expect(t,jumped)
     // One that cannot jump stays on its roof.
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,1,0},{})
+    _,status=nav_test_path(f,{-5,0,0},{5,1,0},{})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
     // An agent jumps as far as its gravity lets it: under four times the gravity
     // (Character.gravity_scale) the gap is too wide, and it stays on its roof.
     for scale in ([?]f32{1,4}) {
-        e:=agents_test_walker(&f,{-5,0,0})
-        nav_test_settle(&f)
+        e:=agents_test_walker(f,{-5,0,0})
+        nav_test_settle(f)
         core.edit(&f.characters,e).gravity_scale=scale
         nav_move_to(&f.nav_requests,e,{5,1,0})
-        arrived,_,crossed,_:=agents_test_travel(&f,e,8)
+        arrived,_,crossed,_:=agents_test_travel(f,e,8)
         pose,_:=core.get(&f.worlds,e)
         if scale==1 {
             testing.expectf(t,arrived && len(crossed)==1 && crossed[0]==LINK_JUMP,"it arrives %v by the links %v",arrived,crossed)
@@ -768,8 +743,8 @@ links_are_generated_between_roofs_for_what_the_class_can_do :: proc(t:^testing.T
         core.destroy(&f.entities,e)
     }
     // A wall between the roofs closes the arc: the links go.
-    nav_test_box(&f,{0,0,0},{0.25,6,6})
-    nav_test_settled(t,&f)
+    nav_test_box(f,{0,0,0},{0.25,6,6})
+    nav_test_settled(t,f)
     for &link in mesh.links {
         if !link.used || link.desc.owner&LINK_OWNER_GENERATED==0 {continue}
         testing.expect(t,(link.desc.start.x<0)==(link.desc.end.x<0) || link.desc.start.y< -1 || link.desc.end.y< -1)
@@ -781,13 +756,11 @@ links_are_generated_between_roofs_for_what_the_class_can_do :: proc(t:^testing.T
 // floor takes one.
 @(test)
 a_platform_gets_drop_links_off_its_edges :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    nav_test_box(&f,{0,1.75,0},{3,1.75,3})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    nav_test_box(f,{0,1.75,0},{3,1.75,3})
     f.nav_settings.classes[0].drop=4
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     drops:=0
     for &link in f.nav.classes[0].mesh.links {
         if link.used && link.desc.kind==u8(LINK_DROP) {
@@ -796,7 +769,7 @@ a_platform_gets_drop_links_off_its_edges :: proc(t:^testing.T) {
         }
     }
     testing.expect(t,drops>=4)
-    corners,status:=nav_test_path(t,&f,{0,3.5,0},{0,0,8},{down=4})
+    corners,status:=nav_test_path(f,{0,3.5,0},{0,0,8},{down=4})
     testing.expect_value(t,status,ai.Search_Status.Found)
     dropped:=false
     for c in corners.items[:corners.count] {dropped|=.Link in c.flags}
@@ -805,22 +778,20 @@ a_platform_gets_drop_links_off_its_edges :: proc(t:^testing.T) {
 
 @(test)
 a_link_component_joins_what_the_mesh_does_not :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     f.nav_settings.classes[0].jump_up,f.nav_settings.classes[0].jump_across,f.nav_settings.classes[0].drop=0,0,0
-    nav_test_box(&f,{-4,-0.5,0},{2.5,0.5,3})
-    nav_test_box(&f,{4,1.5,0},{2.5,0.5,3})
+    nav_test_box(f,{-4,-0.5,0},{2.5,0.5,3})
+    nav_test_box(f,{4,1.5,0},{2.5,0.5,3})
     ladder:=core.create(&f.entities)
     core.add(&f.transforms,ladder,core.Transform{{-2,0,0},1,{1,1,1}})
     core.add(&f.links,ladder,Nav_Link{enabled=true,end={4,2,0},kind=LINK_LADDER,two_way=true,area=AREA_WALKABLE})
-    nav_test_settled(t,&f)
-    _,status:=nav_test_path(t,&f,{-5,0,0},{5,2,0},{})
+    nav_test_settled(t,f)
+    _,status:=nav_test_path(f,{-5,0,0},{5,2,0},{})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
     climber:=ai.Nav_Need{abilities=1<<u32(ABILITY_LADDER)}
-    corners,found:=nav_test_path(t,&f,{-5,0,0},{5,2,0},climber)
+    corners,found:=nav_test_path(f,{-5,0,0},{5,2,0},climber)
     testing.expect_value(t,found,ai.Search_Status.Found)
-    _,status=nav_test_path(t,&f,{5,2,0},{-5,0,0},climber)
+    _,status=nav_test_path(f,{5,2,0},{-5,0,0},climber)
     testing.expect_value(t,status,ai.Search_Status.Found)
     at:=core.entity_map_index(&f.builds.links,ladder)
     ref:=f.builds.links.values[at].refs[0]
@@ -828,16 +799,16 @@ a_link_component_joins_what_the_mesh_does_not :: proc(t:^testing.T) {
     stats:=f.nav.stats
     for enabled in ([2]bool{false,true}) {
         core.edit(&f.links,ladder).enabled=enabled
-        nav_test_step(&f)
+        nav_test_step(f)
         link:=ai.nav_link_of(mesh,ref)
         testing.expect(t,link!=nil && link.enabled==enabled && link.desc.owner==u64(ladder))
         testing.expect(t,f.nav.stats==stats && f.nav.classes[0].pending==0)
-        _,status=nav_test_path(t,&f,{-5,0,0},{5,2,0},climber)
+        _,status=nav_test_path(f,{-5,0,0},{5,2,0},climber)
         testing.expect_value(t,status,ai.Search_Status.Found if enabled else ai.Search_Status.No_Path)
     }
     core.remove(&f.links,ladder)
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,2,0},climber)
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,2,0},climber)
     testing.expect_value(t,status,ai.Search_Status.No_Path)
 }
 
@@ -846,44 +817,40 @@ a_link_component_joins_what_the_mesh_does_not :: proc(t:^testing.T) {
 // wall that comes where it lands takes it out again.
 @(test)
 the_arc_of_a_link_component_is_checked_against_the_collision :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     f.nav_settings.classes[0].jump_up,f.nav_settings.classes[0].jump_across,f.nav_settings.classes[0].drop=0,0,0
-    nav_test_box(&f,{-4,-0.5,0},{2.5,0.5,3})
-    nav_test_box(&f,{4,-0.5,0},{2.5,0.5,3})
-    ceiling:=nav_test_box(&f,{0,0.9,0},{1.6,0.2,3})
+    nav_test_box(f,{-4,-0.5,0},{2.5,0.5,3})
+    nav_test_box(f,{4,-0.5,0},{2.5,0.5,3})
+    ceiling:=nav_test_box(f,{0,0.9,0},{1.6,0.2,3})
     jump:=core.create(&f.entities)
     core.add(&f.transforms,jump,core.Transform{{-2,0,0},1,{1,1,1}})
     core.add(&f.links,jump,Nav_Link{enabled=true,end={4,0,0},kind=LINK_JUMP,two_way=true,area=AREA_WALKABLE})
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     jumper:=ai.Nav_Need{up=1,down=1,across=5}
-    _,status:=nav_test_path(t,&f,{-5,0,0},{5,0,0},jumper)
+    _,status:=nav_test_path(f,{-5,0,0},{5,0,0},jumper)
     testing.expect_value(t,status,ai.Search_Status.No_Path)
     testing.expect(t,core.problem_find(&f.problems,jump,"navigation.link_arc")!=nil,"the blocked arc is a problem of the link")
     core.destroy(&f.entities,ceiling)
-    nav_test_settled(t,&f)
-    corners,found:=nav_test_path(t,&f,{-5,0,0},{5,0,0},jumper)
+    nav_test_settled(t,f)
+    corners,found:=nav_test_path(f,{-5,0,0},{5,0,0},jumper)
     testing.expect_value(t,found,ai.Search_Status.Found)
     crossed:=false
     for c in corners.items[:corners.count] {crossed|=.Link in c.flags}
     testing.expect(t,crossed)
-    _,status=nav_test_path(t,&f,{5,0,0},{-5,0,0},jumper)
+    _,status=nav_test_path(f,{5,0,0},{-5,0,0},jumper)
     testing.expect_value(t,status,ai.Search_Status.Found)
     // A wall where it lands takes it out again.
-    nav_test_box(&f,{2.3,1.8,0},{0.3,1,3})
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-5,0,0},{5,0,0},jumper)
+    nav_test_box(f,{2.3,1.8,0},{0.3,1,3})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-5,0,0},{5,0,0},jumper)
     testing.expect_value(t,status,ai.Search_Status.No_Path)
 }
 
 @(test)
 a_copied_navigation_keeps_its_meshes_and_builds_again_only_what_changed :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    nav_test_settled(t,f)
     copied:Navigation
     testing.expect(t,navigation_copy(&copied,&f.nav))
     defer navigation_free(&copied)
@@ -894,7 +861,7 @@ a_copied_navigation_keeps_its_meshes_and_builds_again_only_what_changed :: proc(
     navigation_free(&f.nav)
     f.nav=copied
     copied={}
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.uid!=0 && f.nav.stats.built==stats.built && f.nav.stats.unchanged==stats.unchanged)
 }
 
@@ -926,45 +893,43 @@ nav_test_checked :: proc(n:^Navigation) -> u64 {return n.stats.built+n.stats.emp
 // after: an obstacle that comes or moves, the static collision, the settings.
 @(test)
 a_run_copied_from_a_settled_world_builds_no_tile_again :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{20,0.5,20})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{20,0.5,20})
+    nav_test_settled(t,f)
     tiles:=nav_test_tiles(&f.nav)
     testing.expect(t,tiles>=9)
     checked,built:=nav_test_checked(&f.nav),f.nav.stats.built
-    nav_test_play(t,&f)
-    nav_test_settled(t,&f)
+    nav_test_play(t,f)
+    nav_test_settled(t,f)
     testing.expect_value(t,nav_test_checked(&f.nav),checked)
     testing.expect_value(t,f.nav.stats.built,built)
     testing.expect_value(t,nav_test_tiles(&f.nav),tiles)
-    _,found:=nav_test_path(t,&f,{-15,0,-15},{15,0,15})
+    _,found:=nav_test_path(f,{-15,0,-15},{15,0,15})
     testing.expect_value(t,found,ai.Search_Status.Found)
     // An obstacle that comes to rest carves the tiles under it, and those only.
     obstacle:=core.create(&f.entities)
     core.add(&f.transforms,obstacle,core.Transform{{5,0.5,5},1,{1,1,1}})
     core.add(&f.obstacles,obstacle,Nav_Obstacle{})
     core.add(&f.volumes,obstacle,volume.box({0.5,0.5,0.5}))
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     carved:=f.nav.stats.built-built
     testing.expect(t,carved>0 && carved<u64(tiles),"the tiles under the obstacle are built, not the others")
     // It moves: where it was and where it is are built again.
     built=f.nav.stats.built
     core.edit(&f.transforms,obstacle).position={-5,0.5,-5}
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.stats.built>built && f.nav.stats.built-built<u64(tiles))
     // A wall across the floor in the run: its tiles build, and no way crosses it.
     built=f.nav.stats.built
-    nav_test_box(&f,{0,1,0},{0.3,1,20.5})
-    nav_test_settled(t,&f)
+    nav_test_box(f,{0,1,0},{0.3,1,20.5})
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.stats.built>built && f.nav.stats.built-built<u64(tiles))
-    _,found=nav_test_path(t,&f,{-15,0,-15},{15,0,15})
+    _,found=nav_test_path(f,{-15,0,-15},{15,0,15})
     testing.expect_value(t,found,ai.Search_Status.No_Path)
     // Other settings make every mesh again.
     built=f.nav.stats.built
     f.nav_settings.classes[0].radius+=0.1
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.stats.built-built>=u64(tiles))
 }
 
@@ -972,24 +937,22 @@ a_run_copied_from_a_settled_world_builds_no_tile_again :: proc(t:^testing.T) {
 // them in the run, and only them: the copy keeps their marks.
 @(test)
 a_run_copied_before_its_tiles_settled_builds_those_that_waited :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{20,0.5,20})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{20,0.5,20})
+    nav_test_settled(t,f)
     tiles:=nav_test_tiles(&f.nav)
-    _,found:=nav_test_path(t,&f,{-15,0,-15},{15,0,15})
+    _,found:=nav_test_path(f,{-15,0,-15},{15,0,15})
     testing.expect_value(t,found,ai.Search_Status.Found)
     built:=f.nav.stats.built
     // A wall across the floor marks its tiles; one tick starts some of them, and the run is copied then.
-    nav_test_box(&f,{0,1,0},{0.3,1,20.5})
-    nav_test_step(&f)
+    nav_test_box(f,{0,1,0},{0.3,1,20.5})
+    nav_test_step(f)
     pending:=0
     for i in 0..<f.nav.count {pending+=f.nav.classes[i].pending}
     testing.expect(t,pending>0,"tiles wait for a build when the run is copied")
-    nav_test_play(t,&f)
-    nav_test_settled(t,&f)
-    _,found=nav_test_path(t,&f,{-15,0,-15},{15,0,15})
+    nav_test_play(t,f)
+    nav_test_settled(t,f)
+    _,found=nav_test_path(f,{-15,0,-15},{15,0,15})
     testing.expect_value(t,found,ai.Search_Status.No_Path)
     testing.expect(t,f.nav.stats.built>built && f.nav.stats.built-built<u64(tiles),"the tiles of the wall build, not the others")
 }
@@ -1059,14 +1022,12 @@ a_jump_launch_lands_on_the_end_of_its_link :: proc(t:^testing.T) {
 
 @(test)
 a_baked_navmesh_reads_back_the_same_tiles_and_links :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     f.nav_settings.classes[0].jump_up,f.nav_settings.classes[0].jump_across=1.2,4
-    nav_test_box(&f,{0,-6.5,0},{12,0.5,12})
-    nav_test_box(&f,{-4,-3,0},{2.75,3,3})
-    nav_test_box(&f,{4,-2.5,0},{2.75,3.5,3})
-    nav_test_settled(t,&f)
+    nav_test_box(f,{0,-6.5,0},{12,0.5,12})
+    nav_test_box(f,{-4,-3,0},{2.75,3,3})
+    nav_test_box(f,{4,-2.5,0},{2.75,3.5,3})
+    nav_test_settled(t,f)
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
@@ -1113,21 +1074,25 @@ a_baked_navmesh_reads_back_the_same_tiles_and_links :: proc(t:^testing.T) {
     testing.expect(t,status==.Invalid)
 }
 
-// A flying character: a capsule with Walk and Fly that navigation moves.
 @(private)
-agents_test_flier :: proc(f:^Nav_Test,feet:[3]f32) -> core.Entity {
+volume_agent :: proc(f:^Nav_Test,feet:[3]f32,space:Nav_Space,amphibian:=false) -> core.Entity {
     e:=core.create(&f.entities)
     core.add(&f.transforms,e,core.Transform{feet,1,{1,1,1}})
     core.add(&f.colliders,e,phys.collider_character(0.25,0.8))
     character:=phys.character_default()
+    if amphibian || space==.Water {character.density=1000}
     core.add(&f.characters,e,character)
     core.add(&f.moves,e,phys.Character_Move{})
     core.add(&f.bodies,e,core.Motion{})
-    core.add(&f.walks,e,locomotion.WALK_DEFAULT)
-    core.add(&f.flights,e,locomotion.Fly{speed=3,acceleration=20})
+    if amphibian || space==.Air {core.add(&f.walks,e,locomotion.WALK_DEFAULT)}
+    if space==.Air {
+        core.add(&f.flights,e,locomotion.Fly{speed=3,acceleration=20})
+        if !amphibian {locomotion.set_mode(&f.loco,e,locomotion.MODE_FLYING)}
+    } else {
+        core.add(&f.swims,e,locomotion.Swim{speed=2,acceleration=8,depth=1.2,surface_offset=0.25})
+    }
     core.add(&f.inputs,e,input.Move_Input{})
     core.add(&f.agents,e,NAV_AGENT_DEFAULT)
-    locomotion.set_mode(&f.loco,e,locomotion.MODE_FLYING)
     return e
 }
 
@@ -1184,20 +1149,18 @@ agents_test_step :: proc(f:^Nav_Test,late:Maybe(core.Place_Request)=nil,replay:=
 // searches and no gathering of what agents step aside from, until one comes.
 @(test)
 a_world_without_agents_prepares_no_search :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{5,-0.5,2},{8,0.5,4})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{5,-0.5,2},{8,0.5,4})
+    nav_test_settled(t,f)
     obstacle:=core.create(&f.entities)
     core.add(&f.transforms,obstacle,core.Transform{{5,0.5,2},1,{1,1,1}})
     core.add(&f.obstacles,obstacle,Nav_Obstacle{})
     core.add(&f.volumes,obstacle,volume.box({0.5,0.5,0.5}))
-    for _ in 0..<3 {agents_test_step(&f)}
+    for _ in 0..<3 {agents_test_step(f)}
     testing.expect(t,f.nav.ready && f.nav.count>0)
     testing.expect(t,len(f.run.query.points)==0 && len(f.run.refs)==0 && len(f.run.near)==0)
-    agents_test_walker(&f,{2,0,2})
-    for _ in 0..<3 {agents_test_step(&f)}
+    agents_test_walker(f,{2,0,2})
+    for _ in 0..<3 {agents_test_step(f)}
     testing.expect(t,len(f.run.query.points)>0 && len(f.run.near)>0)
     testing.expect(t,len(f.run.volume_query.points)==0 && len(f.run.medium_query.points)==0)
     testing.expect(t,len(f.run.coarse.g)==0)
@@ -1205,149 +1168,88 @@ a_world_without_agents_prepares_no_search :: proc(t:^testing.T) {
 }
 
 @(test)
-fliers_leave_a_u_shaped_cave_under_its_wall_and_step_aside_from_each_other :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    f.nav_settings.classes[1]={name={0='B',1='i',2='r',3='d'},space=.Air,radius=0.3,height=0.9}
-    // A floor, and a wall from above that leaves a gap under it; the air between them, closed on z by its bounds.
-    nav_test_box(&f,{5,-0.5,2},{8,0.5,4})
-    nav_test_box(&f,{5,6.25,2},{0.5,3.75,3})
-    bounds:=core.create(&f.entities)
-    core.add(&f.transforms,bounds,core.Transform{{5,5,2},1,{1,1,1}})
-    core.add(&f.bounds,bounds,Nav_Bounds{air=true})
-    core.add(&f.volumes,bounds,volume.box({5,5,2}))
-    nav_test_settled(t,&f)
-    testing.expect(t,f.nav.count==3 && class_in_volume(&f.nav,1))
-    volume:=&f.nav.classes[1].volume
-    zones:=0
-    for &zone in volume.zones {if zone.used {zones+=1}}
-    testing.expect(t,zones>0)
-    a:=agents_test_flier(&f,{2,6,2})
-    b:=agents_test_flier(&f,{8,6,2})
-    nav_move_to(&f.nav_requests,a,{8,6,2})
-    nav_move_to(&f.nav_requests,b,{2,6,2})
-    least:=f32(1e9)
-    lowest:=f32(1e9)
-    arrived:[2]bool
-    for _ in 0..<60*30 {
-        agents_test_step(&f)
-        pa,_:=core.get(&f.worlds,a)
-        pb,_:=core.get(&f.worlds,b)
-        least=min(least,linalg.distance(pa.position,pb.position))
-        lowest=min(lowest,pa.position.y,pb.position.y)
-        // Never through the wall.
-        for p in ([2]mm.Vec3{pa.position,pb.position}) {
-            testing.expect(t,!(p.x>4.5-0.2 && p.x<5.5+0.2 && p.y+0.8>2.55))
+agents_pass_each_other_under_a_cave_wall_in_air_and_water :: proc(t:^testing.T) {
+    for space in ([]Nav_Space{.Air,.Water}) {
+        f:=nav_fixture(t)
+        f.nav_settings.classes[1].space=space
+        f.nav_settings.classes[1].height=0.9
+        nav_test_box(f,{5,-0.5,2},{8,0.5,4})
+        nav_test_box(f,{5,6.25,2},{0.5,3.75,3})
+        bounds:=core.create(&f.entities)
+        core.add(&f.transforms,bounds,core.Transform{{5,5,2},1,{1,1,1}})
+        core.add(&f.volumes,bounds,volume.box({5,5,2}))
+        if space==.Air {
+            core.add(&f.bounds,bounds,Nav_Bounds{air=true})
+        } else {
+            core.add(&f.fluids,bounds,phys.FLUID_DEFAULT)
+            dry:=core.create(&f.entities)
+            core.add(&f.transforms,dry,core.Transform{{8.5,2,2},1,{1,1,1}})
+            core.add(&f.fluids,dry,phys.Fluid{priority=1})
+            core.add(&f.volumes,dry,volume.box({1.5,1.5,2}))
+            nav_test_step(f)
         }
-        for e,i in ([2]core.Entity{a,b}) {
-            if p,ok:=core.get(&f.paths,e);ok {
-                testing.expect(t,p.state!=.Failed)
-                if p.state==.Arrived {arrived[i]=true}
+        nav_test_settled(t,f)
+        testing.expect(t,f.nav.count==3 && class_in_volume(&f.nav,1))
+        v:=&f.nav.classes[1].volume
+        _,_,inside:=ai.nav_volume_find_nearest(v,{2,6,2},{0.1,0.1,0.1})
+        testing.expect(t,inside)
+        if space==.Water {
+            _,_,in_dry:=ai.nav_volume_find_nearest(v,{8.5,2,2},{0.1,0.1,0.1})
+            testing.expect(t,!in_dry)
+        }
+        a:=volume_agent(f,{2,6,2},space)
+        b:=volume_agent(f,{8,6,2},space)
+        nav_move_to(&f.nav_requests,a,{8,6,2})
+        nav_move_to(&f.nav_requests,b,{2,6,2})
+        least,lowest:=f32(1e9),f32(1e9)
+        arrived:[2]bool
+        seconds:=30 if space==.Air else 40
+        for _ in 0..<60*seconds {
+            agents_test_step(f)
+            pa,_:=core.get(&f.worlds,a)
+            pb,_:=core.get(&f.worlds,b)
+            least=min(least,linalg.distance(pa.position,pb.position))
+            lowest=min(lowest,pa.position.y,pb.position.y)
+            for p in ([2]mm.Vec3{pa.position,pb.position}) {
+                testing.expect(t,!(p.x>4.3 && p.x<5.7 && p.y+0.8>2.55))
+                if space==.Water {testing.expect(t,!(p.x>7.2 && p.y+0.4<3.3 && p.y+0.4>0.7))}
             }
-        }
-        if arrived[0] && arrived[1] {break}
-    }
-    testing.expectf(t,arrived[0] && arrived[1],"arrived %v",arrived)
-    testing.expectf(t,lowest<1.6,"the lowest feet %v: under the wall",lowest)
-    testing.expectf(t,least>0.5,"the nearest the two came %v",least)
-    pa,_:=core.get(&f.worlds,a)
-    // A flier takes its goal for the center of its capsule.
-    testing.expectf(t,linalg.distance(pa.position+{0,0.4,0},mm.Vec3{8,6,2})<0.5,"a ends at %v",pa.position)
-}
-
-// A swimmer: a capsule with a Swim alone, which navigation moves through the water.
-@(private)
-agents_test_swimmer :: proc(f:^Nav_Test,feet:[3]f32) -> core.Entity {
-    e:=core.create(&f.entities)
-    core.add(&f.transforms,e,core.Transform{feet,1,{1,1,1}})
-    core.add(&f.colliders,e,phys.collider_character(0.25,0.8))
-    character:=phys.character_default()
-    character.density=1000
-    core.add(&f.characters,e,character)
-    core.add(&f.moves,e,phys.Character_Move{})
-    core.add(&f.bodies,e,core.Motion{})
-    core.add(&f.swims,e,locomotion.Swim{speed=2,acceleration=8,depth=1.2,surface_offset=0.25})
-    core.add(&f.inputs,e,input.Move_Input{})
-    core.add(&f.agents,e,NAV_AGENT_DEFAULT)
-    return e
-}
-
-@(test)
-swimmers_leave_a_u_shaped_cave_under_its_wall_and_keep_out_of_a_dry_box :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    f.nav_settings.classes[1]={name={0='F',1='i',2='s',3='h'},space=.Water,radius=0.3,height=0.9}
-    // A floor, and a wall from above that leaves a gap under it, in a pool closed on z by its sides; a dry box over the far side.
-    nav_test_box(&f,{5,-0.5,2},{8,0.5,4})
-    nav_test_box(&f,{5,6.25,2},{0.5,3.75,3})
-    pool:=core.create(&f.entities)
-    core.add(&f.transforms,pool,core.Transform{{5,5,2},1,{1,1,1}})
-    core.add(&f.fluids,pool,phys.FLUID_DEFAULT)
-    core.add(&f.volumes,pool,volume.box({5,5,2}))
-    dry:=core.create(&f.entities)
-    core.add(&f.transforms,dry,core.Transform{{8.5,2,2},1,{1,1,1}})
-    core.add(&f.fluids,dry,phys.Fluid{priority=1})
-    core.add(&f.volumes,dry,volume.box({1.5,1.5,2}))
-    nav_test_step(&f)
-    nav_test_settled(t,&f)
-    testing.expect(t,f.nav.count>=2 && class_in_volume(&f.nav,1))
-    volume:=&f.nav.classes[1].volume
-    _,_,in_dry:=ai.nav_volume_find_nearest(volume,{8.5,2,2},{0.1,0.1,0.1})
-    testing.expect(t,!in_dry)
-    _,_,in_water:=ai.nav_volume_find_nearest(volume,{2,6,2},{0.1,0.1,0.1})
-    testing.expect(t,in_water)
-    a:=agents_test_swimmer(&f,{2,6,2})
-    b:=agents_test_swimmer(&f,{8,6,2})
-    nav_move_to(&f.nav_requests,a,{8,6,2})
-    nav_move_to(&f.nav_requests,b,{2,6,2})
-    least,lowest:=f32(1e9),f32(1e9)
-    arrived:[2]bool
-    for _ in 0..<60*40 {
-        agents_test_step(&f)
-        pa,_:=core.get(&f.worlds,a)
-        pb,_:=core.get(&f.worlds,b)
-        least=min(least,linalg.distance(pa.position,pb.position))
-        lowest=min(lowest,pa.position.y,pb.position.y)
-        for p in ([2]mm.Vec3{pa.position,pb.position}) {
-            testing.expect(t,!(p.x>4.5-0.2 && p.x<5.5+0.2 && p.y+0.8>2.55))
-            testing.expect(t,!(p.x>7.2 && p.y+0.4<3.3 && p.y+0.4>0.7))
-        }
-        for e,i in ([2]core.Entity{a,b}) {
-            if p,ok:=core.get(&f.paths,e);ok {
-                testing.expect(t,p.state!=.Failed)
-                if p.state==.Arrived {arrived[i]=true}
+            for e,i in ([2]core.Entity{a,b}) {
+                if p,ok:=core.get(&f.paths,e);ok {
+                    testing.expect(t,p.state!=.Failed)
+                    arrived[i]|=p.state==.Arrived
+                }
             }
+            if arrived[0] && arrived[1] {break}
         }
-        if arrived[0] && arrived[1] {break}
+        testing.expectf(t,arrived[0] && arrived[1],"%v arrived %v",space,arrived)
+        testing.expectf(t,lowest<1.6 && least>0.5,"%v lowest %v, separation %v",space,lowest,least)
+        if space==.Air {
+            pa,_:=core.get(&f.worlds,a)
+            testing.expectf(t,linalg.distance(pa.position+{0,0.4,0},mm.Vec3{8,6,2})<0.5,"a ends at %v",pa.position)
+        }
     }
-    testing.expectf(t,arrived[0] && arrived[1],"arrived %v",arrived)
-    testing.expectf(t,lowest<1.6,"the lowest feet %v: under the wall",lowest)
-    testing.expectf(t,least>0.5,"the nearest the two came %v",least)
 }
 
 @(test)
 the_ground_under_deep_water_is_of_the_water_and_only_swimmers_cross_it :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     // A floor across a pool three metres deep over its far half, with a strip of shallows around it.
-    nav_test_box(&f,{8,-0.5,4},{8,0.5,4})
+    nav_test_box(f,{8,-0.5,4},{8,0.5,4})
     pool:=core.create(&f.entities)
     core.add(&f.transforms,pool,core.Transform{{8,1.5,4},1,{1,1,1}})
     core.add(&f.fluids,pool,phys.FLUID_DEFAULT)
     core.add(&f.volumes,pool,volume.box({3,1.5,4.5}))
-    nav_test_step(&f)
-    nav_test_settled(t,&f)
+    nav_test_step(f)
+    nav_test_settled(t,f)
     walker:=agent_avoids(NAV_AGENT_DEFAULT,false)
     testing.expect(t,walker&Nav_Areas(1<<u64(AREA_WATER))!=0 && agent_avoids(NAV_AGENT_DEFAULT,true)==NAV_AGENT_DEFAULT.avoid)
-    _,status:=nav_test_path(t,&f,{1,0,4},{8,0,4})
+    _,status:=nav_test_path(f,{1,0,4},{8,0,4})
     testing.expect_value(t,status,ai.Search_Status.Found)
     // The middle of the pool is its deep ground: a walker that cannot swim does not get there.
-    _,status=nav_test_path(t,&f,{1,0,4},{8,0,4},avoid=walker)
+    _,status=nav_test_path(f,{1,0,4},{8,0,4},avoid=walker)
     testing.expect(t,status!=.Found)
-    _,status=nav_test_path(t,&f,{1,0,4},{15,0,4},avoid=walker)
+    _,status=nav_test_path(f,{1,0,4},{15,0,4},avoid=walker)
     testing.expect(t,status!=.Found)
 }
 
@@ -1386,35 +1288,14 @@ nav_test_tiles :: proc(n:^Navigation) -> (count:int) {
     return
 }
 
-@(private)
-nav_test_path_on :: proc(n:^Navigation,settings:^Navigation_Settings,from,to:mm.Vec3) -> (corners:Test_Corners,status:ai.Search_Status) {
-    mesh:=&n.classes[0].mesh
-    filter:=filter_make(settings,{},ai.NAV_CAN_ALL)
-    a,start,ok:=ai.nav_find_nearest(mesh,from,{1,2,1},&filter)
-    b,end,ok2:=ai.nav_find_nearest(mesh,to,{1,2,1},&filter)
-    if !ok || !ok2 {return {},.Invalid}
-    q:ai.Nav_Query
-    ai.nav_query_init(&q,4096)
-    defer ai.nav_query_destroy(&q)
-    refs:[1024]ai.Nav_Ref
-    count:int
-    partial:bool
-    count,status,partial=ai.nav_find_path(&q,mesh,a,b,start,end,&filter,refs[:])
-    if partial {status=.No_Path}
-    corners.count,_=ai.nav_straight_path(mesh,start,end,refs[:count],corners.items[:])
-    return
-}
-
 // Each section bakes the tiles over its box; a world that reads the two
 // bakes has one mesh across their border, and the scene that holds them
 // keeps only the coarse graph of both.
 @(test)
 the_tiles_two_sections_bake_join_at_their_border :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    s:=nav_test_sections(&f,2)
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    s:=nav_test_sections(f,2)
+    nav_test_settled(t,f)
     testing.expect_value(t,len(f.nav.classes[0].coarse.regions),2)
     types:asset.Types
     asset.types_init(&types)
@@ -1441,13 +1322,13 @@ the_tiles_two_sections_bake_join_at_their_border :: proc(t:^testing.T) {
     testing.expect_value(t,read(t,&back,root,&types),0)
     testing.expect_value(t,len(back.classes[0].coarse.regions),2)
     a:=read(t,&back,first,&types)
-    _,status:=nav_test_path_on(&back,&f.nav_settings,{-25,0,0},{5,0,0})
+    _,status:=nav_test_path(f,{-25,0,0},{5,0,0},other=&back)
     testing.expect(t,a>0 && status!=.Found)
     // The tiles on the border are in both bakes and read once.
     b:=read(t,&back,second,&types)
     testing.expect_value(t,a+b,nav_test_tiles(&f.nav))
     testing.expect_value(t,nav_test_tiles(&back),nav_test_tiles(&f.nav))
-    corners,found:=nav_test_path_on(&back,&f.nav_settings,{-25,0,0},{5,0,0})
+    corners,found:=nav_test_path(f,{-25,0,0},{5,0,0},other=&back)
     testing.expect_value(t,found,ai.Search_Status.Found)
     testing.expect(t,corners.count>=2 && abs(corners_length(corners.items[:corners.count])-30)<1)
 }
@@ -1457,11 +1338,9 @@ the_tiles_two_sections_bake_join_at_their_border :: proc(t:^testing.T) {
 // they are built, and the tiles are what they were.
 @(test)
 the_tiles_of_a_section_go_with_it_and_come_back_with_its_bake :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    s:=nav_test_sections(&f,3)
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    s:=nav_test_sections(f,3)
+    nav_test_settled(t,f)
     before:=nav_test_tiles(&f.nav)
     types:asset.Types
     asset.types_init(&types)
@@ -1471,8 +1350,8 @@ the_tiles_of_a_section_go_with_it_and_come_back_with_its_bake :: proc(t:^testing
     testing.expect_value(t,error,asset.Error.None)
     mesh:=&f.nav.classes[0].mesh
     middle,border:=ai.nav_mesh_coord(mesh,{1,0,1}),ai.nav_mesh_coord(mesh,{-9,0,1})
-    nav_test_drop(&f,&s,1)
-    nav_test_settled(t,&f)
+    nav_test_drop(f,&s,1)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.stats.dropped>0 && nav_test_tiles(&f.nav)<before)
     testing.expect(t,ai.nav_mesh_tile_at(mesh,middle)==nil && ai.nav_mesh_tile_at(mesh,border)!=nil)
     // Its part of the coarse graph stays.
@@ -1482,17 +1361,17 @@ the_tiles_of_a_section_go_with_it_and_come_back_with_its_bake :: proc(t:^testing
     defer host.assets_destroy(&assets)
     f.app.assets=&assets
     testing.expect_value(t,asset.registry_memory_set(&assets.registry,"middle.navmesh",bytes),asset.Error.None)
-    nav_test_step(&f)
+    nav_test_step(f)
     testing.expect_value(t,len(f.builds.bakes),0)
     reference:=core.edit(&f.references,s.references[1])
     reference.loaded,reference.state={1,2},.Active
-    s.floors[1]=nav_test_box(&f,{0,-0.5,0},{10,0.5,6})
-    nav_test_step(&f)
+    s.floors[1]=nav_test_box(f,{0,-0.5,0},{10,0.5,6})
+    nav_test_step(f)
     testing.expect(t,len(f.builds.bakes)==1 && f.builds.bakes[0]==navmesh_id(reference.loaded))
     testing.expect(t,ai.nav_mesh_tile_at(mesh,middle)!=nil)
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect_value(t,nav_test_tiles(&f.nav),before)
-    _,status:=nav_test_path(t,&f,{-25,0,0},{25,0,0})
+    _,status:=nav_test_path(f,{-25,0,0},{25,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
 
     // A copied mesh can intentionally lack a tile present in the original section bake.
@@ -1503,7 +1382,7 @@ the_tiles_of_a_section_go_with_it_and_come_back_with_its_bake :: proc(t:^testing
     navigation_builds_free(&f.builds)
     f.builds={}
     testing.expect(t,ai.nav_mesh_remove_tile(&f.nav.classes[0].mesh,middle))
-    nav_test_step(&f)
+    nav_test_step(f)
     testing.expect(t,len(f.builds.bakes)==1 && ai.nav_mesh_tile_at(&f.nav.classes[0].mesh,middle)==nil)
 }
 
@@ -1511,10 +1390,8 @@ the_tiles_of_a_section_go_with_it_and_come_back_with_its_bake :: proc(t:^testing
 // drop and make nothing, and look at nothing.
 @(test)
 nothing_changes_while_nothing_does :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    s:=nav_test_sections(&f,3)
+    f:=nav_fixture(t)
+    s:=nav_test_sections(f,3)
     // An obstacle, a link and an agent's path, each a row the build reads.
     obstacle:=core.create(&f.entities)
     core.add(&f.transforms,obstacle,core.Transform{{-20,0.5,0},1,{1,1,1}})
@@ -1526,13 +1403,13 @@ nothing_changes_while_nothing_does :: proc(t:^testing.T) {
     walker:=core.create(&f.entities)
     core.add(&f.worlds,walker,core.World_Transform{transform={position={-15,0,0},rotation=1,scale=1}})
     core.add(&f.paths,walker,Nav_Path{goal={-25,0,0},state=.Waiting})
-    nav_test_settled(t,&f)
-    nav_test_drop(&f,&s,1)
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
+    nav_test_drop(f,&s,1)
+    nav_test_settled(t,f)
     revision,stats,coarse:=f.nav.revision,f.nav.stats,f.builds.coarse_revision
-    nav_test_step(&f)
+    nav_test_step(f)
     looked:=f.builds.looked
-    nav_test_step(&f,120)
+    nav_test_step(f,120)
     testing.expect_value(t,f.nav.revision,revision)
     testing.expect_value(t,f.nav.stats,stats)
     testing.expect_value(t,f.builds.coarse_revision,coarse)
@@ -1567,12 +1444,10 @@ nav_test_well :: proc(f:^Nav_Test) -> (w:Well_Sections) {
 // again, the upper section keeps the portal down the well.
 @(test)
 the_tiles_over_a_section_away_build_from_what_is_here :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     f.nav_settings.classes[0].drop=4
-    w:=nav_test_well(&f)
-    nav_test_settled(t,&f)
+    w:=nav_test_well(f)
+    nav_test_settled(t,f)
     down :: proc(c:^ai.Nav_Coarse,w:Well_Sections) -> bool {
         region:=ai.nav_coarse_region(c,w.keys[0])
         if region==nil {return false}
@@ -1583,12 +1458,12 @@ the_tiles_over_a_section_away_build_from_what_is_here :: proc(t:^testing.T) {
     reference:=core.edit(&f.references,w.lower)
     reference.loaded,reference.state={},.Unloaded
     core.destroy(&f.entities,w.ground)
-    nav_test_settled(t,&f)
-    _,status:=nav_test_path(t,&f,{-8,0,0},{2,0,0})
+    nav_test_settled(t,f)
+    _,status:=nav_test_path(f,{-8,0,0},{2,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
-    nav_test_box(&f,{-3,1,0},{0.5,1,7})
-    nav_test_settled(t,&f)
-    _,status=nav_test_path(t,&f,{-8,0,0},{2,0,0})
+    nav_test_box(f,{-3,1,0},{0.5,1,7})
+    nav_test_settled(t,f)
+    _,status=nav_test_path(f,{-8,0,0},{2,0,0})
     testing.expect_value(t,status,ai.Search_Status.No_Path)
     testing.expect(t,down(&f.nav.classes[0].coarse,w))
 }
@@ -1596,12 +1471,7 @@ the_tiles_over_a_section_away_build_from_what_is_here :: proc(t:^testing.T) {
 // A walking character that navigation moves.
 @(private)
 agents_test_walker :: proc(f:^Nav_Test,feet:[3]f32) -> core.Entity {
-    e:=core.create(&f.entities)
-    core.add(&f.transforms,e,core.Transform{feet,1,{1,1,1}})
-    core.add(&f.colliders,e,phys.collider_character())
-    core.add(&f.characters,e,phys.character_default())
-    core.add(&f.moves,e,phys.Character_Move{})
-    core.add(&f.bodies,e,core.Motion{})
+    e:=bodyless_player(f,feet)
     core.add(&f.walks,e,locomotion.WALK_DEFAULT)
     core.add(&f.inputs,e,input.Move_Input{})
     core.add(&f.agents,e,NAV_AGENT_DEFAULT)
@@ -1613,11 +1483,9 @@ agents_test_walker :: proc(f:^Nav_Test,feet:[3]f32) -> core.Entity {
 // and comes out on the mesh of the third, where it walks to its goal.
 @(test)
 an_agent_crosses_a_section_that_is_not_loaded_and_comes_out_in_the_next :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    s:=nav_test_sections(&f,3)
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    s:=nav_test_sections(f,3)
+    nav_test_settled(t,f)
     coarse:=&f.nav.classes[0].coarse
     middle:=ai.nav_coarse_region(coarse,s.keys[1])
     testing.expect(t,len(coarse.regions)==3 && middle!=nil && middle.portal_count>=2)
@@ -1629,16 +1497,16 @@ an_agent_crosses_a_section_that_is_not_loaded_and_comes_out_in_the_next :: proc(
         sides[1]|=p.outside==s.keys[2]
     }
     testing.expect(t,sides=={true,true})
-    nav_test_drop(&f,&s,1)
-    nav_test_settled(t,&f)
-    walker:=agents_test_walker(&f,{-25,0,0})
+    nav_test_drop(f,&s,1)
+    nav_test_settled(t,f)
+    walker:=agents_test_walker(f,{-25,0,0})
     goal:=mm.Vec3{25,0,0}
     nav_move_to(&f.nav_requests,walker,goal)
     far,roamed,arrived,through:=false,false,false,false
     entries:=0
     lowest:=f32(1e9)
     for _ in 0..<60*40 {
-        agents_test_step(&f)
+        agents_test_step(f)
         pose,_:=core.get(&f.worlds,walker)
         lowest=min(lowest,pose.position.y)
         now:=core.raw_row(core.raw(&f.fars),walker)>=0
@@ -1658,7 +1526,7 @@ an_agent_crosses_a_section_that_is_not_loaded_and_comes_out_in_the_next :: proc(
     testing.expectf(t,lowest>-1,"it fell to %v",lowest)
     pose,_:=core.get(&f.worlds,walker)
     testing.expectf(t,linalg.length(mm.Vec3{pose.position.x-goal.x,0,pose.position.z-goal.z})<1,"it ends at %v",pose.position)
-    agents_test_step(&f)
+    agents_test_step(f)
     testing.expect(t,!core.entity_off(&f.entities,walker) && core.raw_row(core.raw(&f.fars),walker)<0 && !core.has(&f.roamings,walker))
 }
 
@@ -1680,27 +1548,25 @@ agents_test_far_arrival :: proc(t:^testing.T,f:^Nav_Test,e:core.Entity) -> bool 
 // off; when the section loads where it is, it is put on its mesh, arrived.
 @(test)
 an_agent_that_arrives_far_appears_when_its_section_loads :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    s:=nav_test_sections(&f,3)
-    nav_test_settled(t,&f)
-    nav_test_drop(&f,&s,1)
-    nav_test_settled(t,&f)
-    walker:=agents_test_walker(&f,{-25,0,0})
+    f:=nav_fixture(t)
+    s:=nav_test_sections(f,3)
+    nav_test_settled(t,f)
+    nav_test_drop(f,&s,1)
+    nav_test_settled(t,f)
+    walker:=agents_test_walker(f,{-25,0,0})
     nav_move_to(&f.nav_requests,walker,{2,0,1})
-    testing.expect(t,agents_test_far_arrival(t,&f,walker))
+    testing.expect(t,agents_test_far_arrival(t,f,walker))
     pose,_:=core.get(&f.worlds,walker)
     testing.expectf(t,linalg.length(pose.position-mm.Vec3{2,0,1})<0.5,"it got to %v",pose.position)
     // It stays where it got while its section is away.
-    for _ in 0..<60 {agents_test_step(&f)}
+    for _ in 0..<60 {agents_test_step(f)}
     testing.expect(t,core.entity_off(&f.entities,walker))
     reference:=core.edit(&f.references,s.references[1])
     reference.loaded,reference.state={1,2},.Active
-    s.floors[1]=nav_test_box(&f,{0,-0.5,0},{10,0.5,6})
+    s.floors[1]=nav_test_box(f,{0,-0.5,0},{10,0.5,6})
     told:=false
     for _ in 0..<60*10 {
-        agents_test_step(&f)
+        agents_test_step(f)
         for event in f.nav_events.queue.items {told|=event.kind==.Arrived && event.entity==walker}
         if !core.entity_off(&f.entities,walker) {break}
     }
@@ -1709,7 +1575,7 @@ an_agent_that_arrives_far_appears_when_its_section_loads :: proc(t:^testing.T) {
     p,ok:=core.get(&f.paths,walker)
     testing.expect(t,ok && p.state==.Arrived && core.raw_row(core.raw(&f.fars),walker)<0)
     // On the mesh, and it stands there.
-    for _ in 0..<30 {agents_test_step(&f)}
+    for _ in 0..<30 {agents_test_step(f)}
     pose,_=core.get(&f.worlds,walker)
     testing.expectf(t,linalg.length(mm.Vec3{pose.position.x-2,0,pose.position.z-1})<0.5 && abs(pose.position.y)<0.5,"it stands at %v",pose.position)
     mesh:=&f.nav.classes[0].mesh
@@ -1722,21 +1588,19 @@ an_agent_that_arrives_far_appears_when_its_section_loads :: proc(t:^testing.T) {
 // is not loaded and on to its goal.
 @(test)
 an_agent_far_takes_the_requests_of_the_game :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    s:=nav_test_sections(&f,3)
-    nav_test_settled(t,&f)
-    nav_test_drop(&f,&s,1)
-    nav_test_settled(t,&f)
-    walker:=agents_test_walker(&f,{-25,0,0})
+    f:=nav_fixture(t)
+    s:=nav_test_sections(f,3)
+    nav_test_settled(t,f)
+    nav_test_drop(f,&s,1)
+    nav_test_settled(t,f)
+    walker:=agents_test_walker(f,{-25,0,0})
     nav_move_to(&f.nav_requests,walker,{0,0,0})
-    testing.expect(t,agents_test_far_arrival(t,&f,walker))
+    testing.expect(t,agents_test_far_arrival(t,f,walker))
     back:=mm.Vec3{-25,0,2}
     nav_move_to(&f.nav_requests,walker,back)
     arrived:=false
     for _ in 0..<60*30 {
-        agents_test_step(&f)
+        agents_test_step(f)
         if p,ok:=core.get(&f.paths,walker);ok && p.state==.Arrived {arrived=true;break}
     }
     pose,_:=core.get(&f.worlds,walker)
@@ -1751,21 +1615,19 @@ an_agent_far_takes_the_requests_of_the_game :: proc(t:^testing.T) {
 // by the way its coarse graph has, under where the wall was, not straight.
 @(test)
 a_flier_far_takes_the_way_through_the_air_of_the_section_away :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     f.nav_settings.classes[1]={name={0='B',1='i',2='r',3='d'},space=.Air,radius=0.3,height=0.9}
     references,floors:[3]core.Entity
     for i in 0..<3 {
         x:=f32(i-1)*20
-        floors[i]=nav_test_box(&f,{x,-0.5,0},{10,0.5,6})
+        floors[i]=nav_test_box(f,{x,-0.5,0},{10,0.5,6})
         e:=core.create(&f.entities)
         core.add(&f.references,e,scene.Scene_Reference{scene={1,u64(i+1)},extents={10,8,6},rule=.Spatial,state=.Active,loaded={1,u64(i+1)}})
         core.add(&f.worlds,e,core.World_Transform{transform={position={x,5,0},rotation=1,scale=1}})
         core.add(&f.ids,e,core.Id{base.Entity_Id(300+i)})
         references[i]=e
     }
-    wall:=nav_test_box(&f,{0,6.25,0},{0.5,3.75,6})
+    wall:=nav_test_box(f,{0,6.25,0},{0.5,3.75,6})
     air:=core.create(&f.entities)
     core.add(&f.transforms,air,core.Transform{{0,5,0},1,{1,1,1}})
     core.add(&f.bounds,air,Nav_Bounds{air=true})
@@ -1773,12 +1635,12 @@ a_flier_far_takes_the_way_through_the_air_of_the_section_away :: proc(t:^testing
     // The ways of a region of the air are searched over ticks.
     on_its_way:=0
     for _ in 0..<400 {
-        nav_test_step(&f)
+        nav_test_step(f)
         if f.builds.region_busy && f.builds.region_class==1 {on_its_way+=1}
         if ai.nav_coarse_region(&f.nav.classes[1].coarse,301)!=nil {break}
     }
     testing.expectf(t,on_its_way>1,"the region was on its way %d ticks",on_its_way)
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     coarse:=&f.nav.classes[1].coarse
     middle:=ai.nav_coarse_region(coarse,301)
     testing.expect(t,middle!=nil && middle.portal_count>=2)
@@ -1786,15 +1648,15 @@ a_flier_far_takes_the_way_through_the_air_of_the_section_away :: proc(t:^testing
     reference.loaded,reference.state={},.Unloaded
     core.destroy(&f.entities,floors[1])
     core.destroy(&f.entities,wall)
-    nav_test_settled(t,&f)
-    flier:=agents_test_flier(&f,{-25,6,0})
+    nav_test_settled(t,f)
+    flier:=volume_agent(f,{-25,6,0},.Air)
     goal:=mm.Vec3{25,6,0}
     nav_move_to(&f.nav_requests,flier,goal)
     far,arrived,under:=false,false,false
     entries:=0
     highest:=f32(-1e9)
     for _ in 0..<60*60 {
-        agents_test_step(&f)
+        agents_test_step(f)
         pose,_:=core.get(&f.worlds,flier)
         now:=core.raw_row(core.raw(&f.fars),flier)>=0
         if now {
@@ -1818,24 +1680,6 @@ a_flier_far_takes_the_way_through_the_air_of_the_section_away :: proc(t:^testing
     testing.expect_value(t,f.problems.count,0)
 }
 
-// A character that walks and swims, or walks and flies: navigation moves it in either space.
-@(private)
-agents_test_amphibian :: proc(f:^Nav_Test,feet:[3]f32,flies:bool) -> core.Entity {
-    e:=core.create(&f.entities)
-    core.add(&f.transforms,e,core.Transform{feet,1,{1,1,1}})
-    core.add(&f.colliders,e,phys.collider_character(0.25,0.8))
-    character:=phys.character_default()
-    character.density=1000
-    core.add(&f.characters,e,character)
-    core.add(&f.moves,e,phys.Character_Move{})
-    core.add(&f.bodies,e,core.Motion{})
-    core.add(&f.walks,e,locomotion.WALK_DEFAULT)
-    if flies {core.add(&f.flights,e,locomotion.Fly{speed=3,acceleration=20})} else {core.add(&f.swims,e,locomotion.Swim{speed=2,acceleration=8,depth=1.2,surface_offset=0.25})}
-    core.add(&f.inputs,e,input.Move_Input{})
-    core.add(&f.agents,e,NAV_AGENT_DEFAULT)
-    return e
-}
-
 // Steps until the agent arrives, and tells what modes the physics gave it and what it crossed.
 @(private)
 agents_test_travel :: proc(f:^Nav_Test,e:core.Entity,seconds:int) -> (arrived:bool,modes:bit_set[0..<16],crossed:[dynamic]Nav_Link_Kind,failed:bool) {
@@ -1857,26 +1701,24 @@ agents_test_travel :: proc(f:^Nav_Test,e:core.Entity,seconds:int) -> (arrived:bo
 // and out on the far side, where it walks to its goal.
 @(test)
 an_amphibian_walks_into_the_water_at_the_shore_swims_across_and_walks_out :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{12,-0.5,4},{12,0.5,4})
+    f:=nav_fixture(t)
+    nav_test_box(f,{12,-0.5,4},{12,0.5,4})
     pool:=core.create(&f.entities)
     core.add(&f.transforms,pool,core.Transform{{12,1.5,4},1,{1,1,1}})
     core.add(&f.fluids,pool,phys.FLUID_DEFAULT)
     core.add(&f.volumes,pool,volume.box({4,1.5,4}))
-    nav_test_step(&f)
-    nav_test_settled(t,&f)
-    e:=agents_test_amphibian(&f,{2,0,4},false)
+    nav_test_step(f)
+    nav_test_settled(t,f)
+    e:=volume_agent(f,{2,0,4},.Water,amphibian=true)
     nav_move_to(&f.nav_requests,e,{22,0,4})
     for _ in 0..<30 {
-        agents_test_step(&f)
+        agents_test_step(f)
         if p,_:=core.get(&f.paths,e);p.state==.Moving {break}
     }
     p,_:=core.get(&f.paths,e)
     route:=agent_route(&f.run,e)
     testing.expectf(t,route!=nil && p.state==.Moving && route.medium && p.kind==LINK_SWIM && route.to.x>route.from.x,"its plan crosses into the water: %v %v %v",p.state,route!=nil && route.medium,p.kind)
-    arrived,modes,crossed,failed:=agents_test_travel(&f,e,60)
+    arrived,modes,crossed,failed:=agents_test_travel(f,e,60)
     testing.expect(t,arrived && !failed,"it walks out on the far side to its goal")
     testing.expect(t,int(locomotion.MODE_SWIMMING) in modes,"it swims")
     testing.expectf(t,len(crossed)>=2 && crossed[0]==LINK_SWIM && crossed[len(crossed)-1]==LINK_SWIM,"in and out by the shores: %v",crossed)
@@ -1889,12 +1731,10 @@ an_amphibian_walks_into_the_water_at_the_shore_swims_across_and_walks_out :: pro
 // lands there by that link the other way.
 @(test)
 an_agent_that_walks_and_flies_takes_off_and_lands_by_links_of_the_air :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     f.nav_settings.classes[0].jump_up,f.nav_settings.classes[0].jump_across,f.nav_settings.classes[0].drop=0,0,0
-    nav_test_box(&f,{12,-0.5,4},{12,0.5,4})
-    nav_test_box(&f,{20,2,4},{3,2,4})
+    nav_test_box(f,{12,-0.5,4},{12,0.5,4})
+    nav_test_box(f,{20,2,4},{3,2,4})
     sky:=core.create(&f.entities)
     core.add(&f.transforms,sky,core.Transform{{12,5,4},1,{1,1,1}})
     core.add(&f.bounds,sky,Nav_Bounds{air=true})
@@ -1905,17 +1745,17 @@ an_agent_that_walks_and_flies_takes_off_and_lands_by_links_of_the_air :: proc(t:
     land:=core.create(&f.entities)
     core.add(&f.transforms,land,core.Transform{{19,4,4},1,{1,1,1}})
     core.add(&f.links,land,Nav_Link{enabled=true,end={0,2.5,0},kind=LINK_FLY,two_way=true,area=AREA_WALKABLE})
-    nav_test_step(&f)
-    nav_test_settled(t,&f)
+    nav_test_step(f)
+    nav_test_settled(t,f)
     for &link in f.nav.classes[0].mesh.links {testing.expect(t,!link.used || link.desc.kind!=u8(LINK_FLY),"a take-off is no link of the mesh")}
-    e:=agents_test_amphibian(&f,{1,0,4},true)
+    e:=volume_agent(f,{1,0,4},.Air,amphibian=true)
     nav_move_to(&f.nav_requests,e,{21,4,4})
-    arrived,modes,crossed,failed:=agents_test_travel(&f,e,60)
+    arrived,modes,crossed,failed:=agents_test_travel(f,e,60)
     testing.expect(t,arrived && !failed,"it gets onto the platform")
     testing.expect(t,int(locomotion.MODE_FLYING) in modes,"it flies")
     testing.expectf(t,len(crossed)>=2 && crossed[0]==LINK_FLY && crossed[len(crossed)-1]==LINK_FLY,"off and down by the links of the air: %v",crossed)
     // It may arrive still falling onto the platform: there it stands.
-    for _ in 0..<60 {agents_test_step(&f)}
+    for _ in 0..<60 {agents_test_step(f)}
     at,_:=core.get(&f.worlds,e)
     testing.expectf(t,abs(at.position.y-4)<0.1 && at.position.x>17 && at.position.x<23,"on the platform, at %v",at.position)
 }
@@ -1924,9 +1764,7 @@ an_agent_that_walks_and_flies_takes_off_and_lands_by_links_of_the_air :: proc(t:
 // any other that cannot get there.
 @(test)
 an_agent_no_class_holds_fails_and_says_so_once :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     e:=core.create(&f.entities)
     core.add(&f.transforms,e,core.Transform{{2,0,2},1,{1,1,1}})
     core.add(&f.colliders,e,phys.collider_character(2,4))
@@ -1939,7 +1777,7 @@ an_agent_no_class_holds_fails_and_says_so_once :: proc(t:^testing.T) {
     nav_move_to(&f.nav_requests,e,{4,0,2})
     failed:=0
     for _ in 0..<3 {
-        agents_test_step(&f)
+        agents_test_step(f)
         for event in f.nav_events.queue.items {if event.entity==e && event.kind==.Failed {failed+=1}}
     }
     p,_:=core.get(&f.paths,e)
@@ -1949,27 +1787,25 @@ an_agent_no_class_holds_fails_and_says_so_once :: proc(t:^testing.T) {
 // One seated body opts into navigation and keeps its buttons. The other stays under its seat.
 @(test)
 a_seated_agent_walks_where_it_is_asked_while_its_seat_drives_it :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    nav_test_settled(t,f)
     walkers:[2]core.Entity
     for &e,i in walkers {
-        e=agents_test_walker(&f,{-6,0,f32(i)*4-2})
+        e=agents_test_walker(f,{-6,0,f32(i)*4-2})
         core.add(&f.seats,core.create(&f.entities),input.Seat{body=e})
     }
-    nav_test_settle(&f)
+    nav_test_settle(f)
     core.edit(&f.agents,walkers[0]).seated=true
     held:=input.action_bit(2) // a button the seat holds
     core.edit(&f.inputs,walkers[0]).buttons=held
     for e,i in walkers {nav_move_to(&f.nav_requests,e,{6,0,f32(i)*4-2})}
-    for _ in 0..<30 {agents_test_step(&f)}
+    for _ in 0..<30 {agents_test_step(f)}
     seated,_:=core.get(&f.inputs,walkers[0])
     left,_:=core.get(&f.inputs,walkers[1])
     testing.expect(t,seated.world_velocity && seated.move!={} && seated.buttons==held,"it steers and the seat keeps its buttons")
     testing.expect_value(t,left.move,[3]f32{})
-    arrived,_,_,failed:=agents_test_travel(&f,walkers[0],10)
+    arrived,_,_,failed:=agents_test_travel(f,walkers[0],10)
     testing.expect(t,arrived && !failed,"the seated agent arrives")
     pose,_:=core.get(&f.worlds,walkers[0])
     stayed,_:=core.get(&f.worlds,walkers[1])
@@ -1983,17 +1819,15 @@ a_seated_agent_walks_where_it_is_asked_while_its_seat_drives_it :: proc(t:^testi
 // takes up to the top speed it has.
 @(test)
 an_agent_goes_at_the_speed_of_its_path_under_its_top_speed :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    nav_test_settled(t,&f)
-    e:=agents_test_walker(&f,{-6,0,0})
-    nav_test_settle(&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    nav_test_settled(t,f)
+    e:=agents_test_walker(f,{-6,0,0})
+    nav_test_settle(f)
     core.edit(&f.walks,e).max_speed=2
     core.edit(&f.inputs,e).buttons=input.action_bit(input.Action(locomotion.Walk_Action.Crouch)) // its actions start at 0
     nav_move_to(&f.nav_requests,e,{6,0,0})
-    for _ in 0..<120 {agents_test_step(&f)}
+    for _ in 0..<120 {agents_test_step(f)}
     motion,_:=core.get(&f.bodies,e)
     state,_:=core.get(&f.loco_states,e)
     testing.expect_value(t,state.mode,locomotion.MODE_CROUCHING)
@@ -2004,25 +1838,23 @@ an_agent_goes_at_the_speed_of_its_path_under_its_top_speed :: proc(t:^testing.T)
 // it is stopped again.
 @(test)
 an_agent_that_stands_turns_to_what_it_looks_at :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    nav_test_settled(t,&f)
-    e:=agents_test_walker(&f,{0,0,0})
-    for _ in 0..<5 {agents_test_step(&f)}
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    nav_test_settled(t,f)
+    e:=agents_test_walker(f,{0,0,0})
+    for _ in 0..<5 {agents_test_step(f)}
     nav_stop(&f.nav_requests,e)
     nav_look_at(&f.nav_requests,e,{0,0,5})
-    for _ in 0..<90 {agents_test_step(&f)}
+    for _ in 0..<90 {agents_test_step(f)}
     pose,_:=core.get(&f.worlds,e)
     forward:=mm.quat_forward(pose.rotation)
     testing.expectf(t,forward.z>0.95,"it faces %v",forward)
     testing.expectf(t,linalg.length(pose.position.xz)<0.1,"it stayed, at %v",pose.position)
     // Stopped again, it looks no more: where the game turns it, it stays turned.
     nav_stop(&f.nav_requests,e)
-    agents_test_step(&f)
+    agents_test_step(f)
     testing.expect(t,input.move_set(&f.inputs,core.ref(&f.seat_state),e,{look_yaw=mm.yaw_of_direction({1,0,0})}))
-    for _ in 0..<90 {agents_test_step(&f)}
+    for _ in 0..<90 {agents_test_step(f)}
     pose,_=core.get(&f.worlds,e)
     forward=mm.quat_forward(pose.rotation)
     testing.expectf(t,forward.x>0.95,"it faces %v",forward)
@@ -2036,9 +1868,7 @@ an_agent_that_stands_turns_to_what_it_looks_at :: proc(t:^testing.T) {
 // the middle of a drop does once it lands.
 @(test)
 walkers_that_crowd_at_the_start_of_a_link_keep_to_the_mesh :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     VAULT :: Nav_Link_Kind(7)
     ladder_user :: proc(f:^Nav_Test,feet:[3]f32) -> core.Entity {
         e:=agents_test_walker(f,feet)
@@ -2046,10 +1876,10 @@ walkers_that_crowd_at_the_start_of_a_link_keep_to_the_mesh :: proc(t:^testing.T)
         core.edit(&f.agents,e).abilities=Nav_Abilities(1<<u32(ABILITY_LADDER))
         return e
     }
-    nav_test_box(&f,{0,-0.5,0},{20,0.5,15})
-    nav_test_box(&f,{11,0.9,0},{0.15,0.9,16})
-    nav_test_box(&f,{-8,1.75,0},{3,1.75,3})
-    nav_test_box(&f,{-8,1.75,8.5},{3,1.75,3})
+    nav_test_box(f,{0,-0.5,0},{20,0.5,15})
+    nav_test_box(f,{11,0.9,0},{0.15,0.9,16})
+    nav_test_box(f,{-8,1.75,0},{3,1.75,3})
+    nav_test_box(f,{-8,1.75,8.5},{3,1.75,3})
     ladder:=core.create(&f.entities)
     core.add(&f.transforms,ladder,core.Transform{{-11.8,0,0},1,{1,1,1}})
     core.add(&f.links,ladder,Nav_Link{enabled=true,end={1.4,3.5,0},kind=LINK_LADDER,two_way=true,area=AREA_WALKABLE,abilities=Nav_Abilities(1<<u32(ABILITY_LADDER))})
@@ -2061,19 +1891,19 @@ walkers_that_crowd_at_the_start_of_a_link_keep_to_the_mesh :: proc(t:^testing.T)
     core.add(&f.areas,zone,Nav_Area{area=AREA_BLOCKED})
     core.add(&f.volumes,zone,volume.box({3,1.02,6}))
     f.nav_settings.classes[0].jump_up,f.nav_settings.classes[0].jump_across,f.nav_settings.classes[0].drop=1.2,4,4
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     points:=[4]mm.Vec3{{-15,0,-10},{-7,3.5,1},{17,0,10},{17,0,-10}}
     walkers:[6]core.Entity
     next,reached,crossing:[6]int
     heights,drops:[6]f32
     for &e,i in walkers {
-        e=ladder_user(&f,{-15+f32(i%4)*1.5,0,-12+f32(i/4)*1.5})
+        e=ladder_user(f,{-15+f32(i%4)*1.5,0,-12+f32(i/4)*1.5})
         next[i]=i%4
         nav_move_to(&f.nav_requests,e,points[next[i]])
     }
     fell:=0
     for _ in 0..<60*120 {
-        agents_test_step(&f)
+        agents_test_step(f)
         for e,i in walkers {
             p,_:=core.get(&f.paths,e)
             pose,_:=core.get(&f.worlds,e)
@@ -2102,22 +1932,22 @@ walkers_that_crowd_at_the_start_of_a_link_keep_to_the_mesh :: proc(t:^testing.T)
         testing.expectf(t,reached[i]>=4,"walker %d reached %d points, at %v, %v",i,reached[i],pose.position,p.state)
     }
     // Put down off the platform as it walks on it, it climbs back by the ladder.
-    e:=ladder_user(&f,{-10,3.5,-2})
+    e:=ladder_user(f,{-10,3.5,-2})
     nav_move_to(&f.nav_requests,e,{-6,3.5,2})
-    for _ in 0..<10 {agents_test_step(&f)}
+    for _ in 0..<10 {agents_test_step(f)}
     core.place({&f.transforms,core.read(&f.parents),&f.places,nil},e,{-9,0,-5})
-    arrived,_,crossed,_:=agents_test_travel(&f,e,30)
+    arrived,_,crossed,_:=agents_test_travel(f,e,30)
     testing.expectf(t,arrived && len(crossed)>0 && crossed[0]==LINK_LADDER,"it arrives %v by the links %v",arrived,crossed)
     // Asked elsewhere as it jumps to the roof beside, out of reach of any mesh.
     nav_move_to(&f.nav_requests,e,{-8,3.5,9})
     for _ in 0..<60*10 {
-        agents_test_step(&f)
+        agents_test_step(f)
         p,_:=core.get(&f.paths,e)
         pose,_:=core.get(&f.worlds,e)
         if p.state==.Crossing && p.kind==LINK_JUMP && abs(pose.position.z-4.25)<0.3 {break}
     }
     nav_move_to(&f.nav_requests,e,{-2,0,-8})
-    arrived,_,_,_=agents_test_travel(&f,e,30)
+    arrived,_,_,_=agents_test_travel(f,e,30)
     testing.expect(t,arrived,"it goes on from where it lands")
     testing.expect_value(t,f.problems.count,0)
 }
@@ -2150,11 +1980,9 @@ a_kept_navigation_copies_its_meshes_again_only_when_a_build_changed_them :: proc
     defer mem.tracking_allocator_destroy(&tracking)
     kept,whole,first:Navigation
     defer {navigation_free(&kept);navigation_free(&whole);navigation_free(&first)}
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    nav_test_settled(t,f)
     // How many allocations the copy a history keeps makes of the world as it is, and whether it is what a whole copy holds.
     copies :: proc(t:^testing.T,f:^Nav_Test,tracking:^mem.Tracking_Allocator,kept,whole:^Navigation,what:string) -> (allocations:i64) {
         {
@@ -2168,22 +1996,22 @@ a_kept_navigation_copies_its_meshes_again_only_when_a_build_changed_them :: proc
         return
     }
     testing.expect(t,navigation_copy(&first,&f.nav))
-    testing.expect(t,copies(t,&f,&tracking,&kept,&whole,"the first copy")>0)
+    testing.expect(t,copies(t,f,&tracking,&kept,&whole,"the first copy")>0)
     testing.expect_value(t,kept.uid,u64(0))
     // Another copy a history keeps, of the same tick as first.
     early,early_whole:Navigation
     defer {navigation_free(&early);navigation_free(&early_whole)}
-    testing.expect(t,copies(t,&f,&tracking,&early,&early_whole,"another copy")>0)
-    nav_test_step(&f,3)
-    testing.expect_value(t,copies(t,&f,&tracking,&kept,&whole,"ticks that build nothing"),0)
+    testing.expect(t,copies(t,f,&tracking,&early,&early_whole,"another copy")>0)
+    nav_test_step(f,3)
+    testing.expect_value(t,copies(t,f,&tracking,&kept,&whole,"ticks that build nothing"),0)
     // A wall marks its tiles before any is built: the marks come with the copy, the meshes stay.
     revision:=f.nav.revision
-    nav_test_box(&f,{2,1,0},{0.3,1,3})
-    nav_test_step(&f)
-    copies(t,&f,&tracking,&kept,&whole,"tiles marked")
-    nav_test_settled(t,&f)
+    nav_test_box(f,{2,1,0},{0.3,1,3})
+    nav_test_step(f)
+    copies(t,f,&tracking,&kept,&whole,"tiles marked")
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.revision>revision)
-    built:=copies(t,&f,&tracking,&kept,&whole,"tiles built")
+    built:=copies(t,f,&tracking,&kept,&whole,"tiles built")
     // The tiles are held with the world, none copied: the copy takes links of its own for those that changed.
     tiles,held:=0,0
     for &tile,i in f.nav.classes[0].mesh.tiles {
@@ -2193,27 +2021,27 @@ a_kept_navigation_copies_its_meshes_again_only_when_a_build_changed_them :: proc
         if other.used && raw_data(other.data.block)==raw_data(tile.data.block) && other.links_own && raw_data(other.links)!=raw_data(tile.links) {held+=1}
     }
     testing.expectf(t,tiles>0 && held==tiles && built>0 && int(built)<=tiles,"%d of %d tiles held, %d allocations",held,tiles,built)
-    testing.expect_value(t,copies(t,&f,&tracking,&kept,&whole,"the same tiles"),0)
+    testing.expect_value(t,copies(t,f,&tracking,&kept,&whole,"the same tiles"),0)
     // Other settings make every mesh again, for the same uid: the revision goes on, and the copy takes them.
     f.nav_settings.classes[0].radius+=0.1
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.uid==kept.kept[0] && f.nav.revision>kept.kept[1])
-    testing.expect(t,copies(t,&f,&tracking,&kept,&whole,"meshes of other settings")>0)
+    testing.expect(t,copies(t,f,&tracking,&kept,&whole,"meshes of other settings")>0)
     // The world goes back to its first copy, before any build looks at it: the copy of that tick
     // holds its meshes already, and the one of the last tick takes them.
     built_revision:=f.nav.revision
     f.nav_settings.classes[0].radius-=0.1
     testing.expect(t,navigation_copy(&f.nav,&first))
     testing.expect_value(t,f.nav.uid,u64(0))
-    testing.expect_value(t,copies(t,&f,&tracking,&early,&early_whole,"the copy of the tick it went back to"),0)
-    testing.expect(t,copies(t,&f,&tracking,&kept,&whole,"a later copy of a world that went back")>0)
-    testing.expect_value(t,copies(t,&f,&tracking,&kept,&whole,"the same meshes"),0)
+    testing.expect_value(t,copies(t,f,&tracking,&early,&early_whole,"the copy of the tick it went back to"),0)
+    testing.expect(t,copies(t,f,&tracking,&kept,&whole,"a later copy of a world that went back")>0)
+    testing.expect_value(t,copies(t,f,&tracking,&kept,&whole,"the same meshes"),0)
     // From there it builds the wall again, under another uid: other meshes, whatever the revision.
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.uid!=0 && f.nav.uid!=first.kept[0] && f.nav.revision!=first.revision)
     f.nav.revision=built_revision
-    testing.expect(t,copies(t,&f,&tracking,&kept,&whole,"other meshes at the same revision")>0)
-    testing.expect(t,copies(t,&f,&tracking,&early,&early_whole,"other meshes than those of the first tick")>0)
+    testing.expect(t,copies(t,f,&tracking,&kept,&whole,"other meshes at the same revision")>0)
+    testing.expect(t,copies(t,f,&tracking,&early,&early_whole,"other meshes than those of the first tick")>0)
 }
 
 // Eight walkers follow a runner around a wall: the first plans its own way
@@ -2222,29 +2050,27 @@ a_kept_navigation_copies_its_meshes_again_only_when_a_build_changed_them :: proc
 // stops while it plans again.
 @(test)
 followers_of_one_target_share_one_search_toward_it :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{20,0.5,12})
-    nav_test_box(&f,{0,1,-3},{0.3,1,9})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{20,0.5,12})
+    nav_test_box(f,{0,1,-3},{0.3,1,9})
     // A yard 100 m away, where a crate moves.
-    nav_test_box(&f,{100,-0.5,0},{5,0.5,5})
-    crate:=nav_test_box(&f,{100,0.5,0},{0.5,0.5,0.5})
-    nav_test_settled(t,&f)
+    nav_test_box(f,{100,-0.5,0},{5,0.5,5})
+    crate:=nav_test_box(f,{100,0.5,0},{0.5,0.5,0.5})
+    nav_test_settled(t,f)
     runner:=core.create(&f.entities)
     core.add(&f.transforms,runner,core.Transform{{14,0,-8},1,{1,1,1}})
     walkers:[8]core.Entity
     for &e,i in walkers {
-        e=agents_test_walker(&f,{-16+f32(i%4)*1.2,0,-6+f32(i/4)*1.2})
+        e=agents_test_walker(f,{-16+f32(i%4)*1.2,0,-6+f32(i/4)*1.2})
         nav_follow(&f.nav_requests,e,runner,1)
     }
-    nav_test_settle(&f)
+    nav_test_settle(f)
     SECONDS :: 12
     halts,moved:=0,[8]bool{}
     for tick in 0..<60*SECONDS {
         // It runs along the far side for a while, then waits for them.
         core.edit(&f.transforms,runner).position.z=-8+min(f32(tick)/60,6)*2
-        agents_test_step(&f)
+        agents_test_step(f)
         at,_:=core.get(&f.worlds,runner)
         for e,i in walkers {
             mi,_:=core.get(&f.inputs,e)
@@ -2277,11 +2103,11 @@ followers_of_one_target_share_one_search_toward_it :: proc(t:^testing.T) {
         return searches+f.run.query.search.stats.searches
     }
     // It steps 2 m aside: the ends of their corridors slide after it, with no search and no wait.
-    before:=searched(&f)
+    before:=searched(f)
     waited:=0
     for tick in 0..<60*3 {
         core.edit(&f.transforms,runner).position.x=14-min(f32(tick)/30,1)*2
-        agents_test_step(&f)
+        agents_test_step(f)
         for e in walkers {
             p,_:=core.get(&f.paths,e)
             if p.state==.Waiting {waited+=1}
@@ -2292,19 +2118,19 @@ followers_of_one_target_share_one_search_toward_it :: proc(t:^testing.T) {
         pose,_:=core.get(&f.worlds,e)
         testing.expectf(t,linalg.distance(pose.position,at.position)<4,"walker %d is at %v, the runner at %v",i,pose.position,at.position)
     }
-    testing.expectf(t,waited==0 && searched(&f)==before,"they waited %d ticks and searched %d times",waited,searched(&f)-before)
+    testing.expectf(t,waited==0 && searched(f)==before,"they waited %d ticks and searched %d times",waited,searched(f)-before)
     // Asked again, they begin the search where it stands; a tile built again 100 m away
     // does not begin it again for those asked after.
     for e in walkers {nav_follow(&f.nav_requests,e,runner,1)}
-    for _ in 0..<60 {agents_test_step(&f)}
+    for _ in 0..<60 {agents_test_step(f)}
     begun=0
     for &tree in f.run.trees {begun+=tree.query.search.stats.searches}
     built:=f.nav.stats.built
     core.edit(&f.transforms,crate).position.x=102
-    for _ in 0..<60 {agents_test_step(&f)}
+    for _ in 0..<60 {agents_test_step(f)}
     testing.expect(t,f.nav.stats.built>built)
     for e in walkers {nav_follow(&f.nav_requests,e,runner,1)}
-    for _ in 0..<30 {agents_test_step(&f)}
+    for _ in 0..<30 {agents_test_step(f)}
     again:=u64(0)
     for &tree in f.run.trees {again+=tree.query.search.stats.searches}
     testing.expectf(t,again==begun,"the shared search began %d more times",again-begun)
@@ -2315,10 +2141,7 @@ followers_of_one_target_share_one_search_toward_it :: proc(t:^testing.T) {
 // point on the same polygon keep their own. All of them get a turn on a small budget.
 @(test)
 walkers_share_a_search_only_to_the_same_point_with_the_same_filter :: proc(t:^testing.T) {
-    f:=new(Nav_Test)
-    defer free(f)
-    if !nav_test_init(t,f) {return}
-    defer nav_test_destroy(f)
+    f:=nav_fixture(t)
     f.nav_settings.path_iterations=8
     nav_test_box(f,{0,-0.5,0},{20,0.5,12})
     nav_test_box(f,{0,1,-3},{0.3,1,9})
@@ -2367,10 +2190,7 @@ walkers_share_a_search_only_to_the_same_point_with_the_same_filter :: proc(t:^te
 // A tile at the destination changes while the shared search spans several ticks.
 @(test)
 a_shared_point_is_projected_again_when_its_tile_expires :: proc(t:^testing.T) {
-    f:=new(Nav_Test)
-    defer free(f)
-    if !nav_test_init(t,f) {return}
-    defer nav_test_destroy(f)
+    f:=nav_fixture(t)
     f.nav_settings.path_iterations=2
     nav_test_box(f,{0,-0.5,0},{20,0.5,12})
     nav_test_settled(t,f)
@@ -2417,9 +2237,7 @@ crowds_share_goals_deterministically_without_steady_allocations :: proc(t:^testi
             context.allocator=mem.tracking_allocator(&tracker)
         }
         defer if threads==0 {mem.tracking_allocator_destroy(&tracker)}
-        f:=new(Nav_Test);defer free(f)
-        if !nav_test_init(t,f,threads) {return 0,false}
-        defer nav_test_destroy(f)
+        f:=nav_fixture(t,threads)
         f.builds.lockstep=true
         nav_test_box(f,{0,-0.5,0},{20,0.5,12})
         nav_test_box(f,{0,1,-3},{0.3,1,9})
@@ -2476,27 +2294,25 @@ crowds_share_goals_deterministically_without_steady_allocations :: proc(t:^testi
 // the last way it began, and every follower gets its own within the ticks that takes.
 @(test)
 the_ways_read_from_a_shared_search_are_paid_from_the_budget_of_the_tick :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     BUDGET :: 24
     f.nav_settings.path_iterations=BUDGET
-    nav_test_box(&f,{0,-0.5,0},{20,0.5,12})
-    nav_test_box(&f,{0,1,-3},{0.3,1,9})
-    nav_test_settled(t,&f)
+    nav_test_box(f,{0,-0.5,0},{20,0.5,12})
+    nav_test_box(f,{0,1,-3},{0.3,1,9})
+    nav_test_settled(t,f)
     runner:=core.create(&f.entities)
     core.add(&f.transforms,runner,core.Transform{{14,0,-8},1,{1,1,1}})
     walkers:[48]core.Entity
     for &e,i in walkers {
-        e=bodyless_walker(&f,{-16+f32(i%8)*0.9,0,-8+f32(i/8)*0.9})
+        e=bodyless_walker(f,{-16+f32(i%8)*0.9,0,-8+f32(i/8)*0.9})
         nav_follow(&f.nav_requests,e,runner,1)
     }
-    nav_test_settle(&f)
+    nav_test_settle(f)
     served:[48]bool
     refs:[256]ai.Nav_Ref
     most,ticks:=0,0
     for tick in 0..<60*4 {
-        agents_test_step(&f)
+        agents_test_step(f)
         read,longest,left:=0,0,0
         for e,i in walkers {
             p,_:=core.get(&f.paths,e)
@@ -2524,30 +2340,28 @@ the_ways_read_from_a_shared_search_are_paid_from_the_budget_of_the_tick :: proc(
 // before the end of the part it holds, and arrives once, at its goal.
 @(test)
 an_agent_arrives_once_at_the_end_of_a_way_longer_than_its_corridor :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{42,0.5,3})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{42,0.5,3})
     // Pillars on either side in turn cut the floor into many polygons.
-    for i in 0..<32 {nav_test_box(&f,{-39+f32(i)*2.5,1,1.5 if i%2==0 else -1.5},{0.3,1,0.3})}
+    for i in 0..<32 {nav_test_box(f,{-39+f32(i)*2.5,1,1.5 if i%2==0 else -1.5},{0.3,1,0.3})}
     f.nav_settings.tile_cells=16
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     from,to:=mm.Vec3{-41,0,0},mm.Vec3{41,0,0}
     mesh:=&f.nav.classes[0].mesh
     filter:=filter_make(&f.nav_settings,{},ai.NAV_CAN_ALL)
     a,start,_:=ai.nav_find_nearest(mesh,from,{1,2,1},&filter)
     b,end,_:=ai.nav_find_nearest(mesh,to,{1,2,1},&filter)
     q:ai.Nav_Query
-    ai.nav_query_init(&q,4096)
+    if !testing.expect(t,ai.nav_query_init(&q,4096)) {return}
     defer ai.nav_query_destroy(&q)
     refs:[1024]ai.Nav_Ref
     count,_,_:=ai.nav_find_path(&q,mesh,a,b,start,end,&filter,refs[:])
     testing.expectf(t,count>ai.NAV_CORRIDOR_CAPACITY,"the way has only %d polygons",count)
-    e:=agents_test_walker(&f,from)
+    e:=agents_test_walker(f,from)
     nav_move_to(&f.nav_requests,e,to)
     arrivals:=0
     for _ in 0..<60*25 {
-        agents_test_step(&f)
+        agents_test_step(f)
         for event in f.nav_events.queue.items {if event.entity==e && event.kind==.Arrived {arrivals+=1}}
     }
     pose,_:=core.get(&f.worlds,e)
@@ -2560,18 +2374,16 @@ an_agent_arrives_once_at_the_end_of_a_way_longer_than_its_corridor :: proc(t:^te
 // plans once more and then fails, and says why.
 @(test)
 an_agent_that_walks_in_place_against_a_body_fails :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,1})
-    nav_test_box(&f,{0,1,1.3},{10,1,0.3})
-    nav_test_box(&f,{0,1,-1.3},{10,1,0.3})
-    nav_test_settled(t,&f)
-    crate:=nav_test_box(&f,{0,0.6,0},{0.5,0.6,1})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,1})
+    nav_test_box(f,{0,1,1.3},{10,1,0.3})
+    nav_test_box(f,{0,1,-1.3},{10,1,0.3})
+    nav_test_settled(t,f)
+    crate:=nav_test_box(f,{0,0.6,0},{0.5,0.6,1})
     core.add(&f.rigids,crate,phys.RIGID_BODY_KINEMATIC)
-    e:=agents_test_walker(&f,{-3,0,0})
+    e:=agents_test_walker(f,{-3,0,0})
     nav_move_to(&f.nav_requests,e,{6,0,0})
-    arrived,_,_,failed:=agents_test_travel(&f,e,5)
+    arrived,_,_,failed:=agents_test_travel(f,e,5)
     p,_:=core.get(&f.paths,e)
     route:=agent_route(&f.run,e)
     testing.expectf(t,!arrived && failed && p.state==.Failed && route.replans>=1,"it is %v after %d plans",p.state,route.replans)
@@ -2583,22 +2395,20 @@ an_agent_that_walks_in_place_against_a_body_fails :: proc(t:^testing.T) {
 // turn taken wide would, with nothing to clamp its body to the mesh).
 @(test)
 an_agent_takes_a_narrow_turn_within_its_mesh :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
     // A corridor a metre wide along x that turns along z at x=0.
-    nav_test_box(&f,{0,1,-1},{10,1,0.5})
-    nav_test_box(&f,{1,1,4},{0.5,1,5.5})
-    nav_test_box(&f,{-5.25,1,5.25},{4.75,1,4.75})
-    nav_test_settled(t,&f)
-    e:=agents_test_walker(&f,{-8,0,0})
+    nav_test_box(f,{0,1,-1},{10,1,0.5})
+    nav_test_box(f,{1,1,4},{0.5,1,5.5})
+    nav_test_box(f,{-5.25,1,5.25},{4.75,1,4.75})
+    nav_test_settled(t,f)
+    e:=agents_test_walker(f,{-8,0,0})
     nav_move_to(&f.nav_requests,e,{0,0,8})
     mesh:=&f.nav.classes[0].mesh
     filter:=filter_make(&f.nav_settings,{},ai.NAV_CAN_ALL)
     off,worst:=0,f32(0)
     for _ in 0..<60*8 {
-        agents_test_step(&f)
+        agents_test_step(f)
         pose,_:=core.get(&f.worlds,e)
         _,on,found:=ai.nav_find_nearest(mesh,pose.position,{1,2,1},&filter)
         away:=linalg.length(pose.position.xz-on.xz) if found else 1
@@ -2616,15 +2426,13 @@ an_agent_takes_a_narrow_turn_within_its_mesh :: proc(t:^testing.T) {
 // one crossing: with none, the crossing of links looks at no path.
 @(test)
 the_crossing_of_links_looks_at_no_path_while_none_crosses :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    e:=agents_test_walker(&f,{0,0,0})
-    nav_test_settle(&f)
+    f:=nav_fixture(t)
+    e:=agents_test_walker(f,{0,0,0})
+    nav_test_settle(f)
     core.add(&f.worlds,e,core.World_Transform{transform={rotation=1,scale=1}})
     core.add(&f.paths,e,Nav_Path{state=.Crossing,kind=LINK_LADDER,class=0})
     core.entity_map_put(&f.run.routes,e,Nav_Route{to={0,3,0},partner=-1})
-    nav_test_settle(&f)
+    nav_test_settle(f)
     time:=core.Time{tick=1,seconds=1,dt=1.0/60,playing=true}
     claimed :: proc(f:^Nav_Test,e:core.Entity) -> (move:phys.Character_Move,found:bool) {
         for r in f.loco.queue.items {
@@ -2632,19 +2440,19 @@ the_crossing_of_links_looks_at_no_path_while_none_crosses :: proc(t:^testing.T) 
         }
         return
     }
-    nav_test_cross(&f,time)
-    _,looked:=claimed(&f,e)
+    nav_test_cross(f,time)
+    _,looked:=claimed(f,e)
     testing.expect(t,!looked,"With no crossing counted, the path was looked at")
     f.nav_crossings.count=1
-    nav_test_cross(&f,time)
-    move,found:=claimed(&f,e)
+    nav_test_cross(f,time)
+    move,found:=claimed(f,e)
     testing.expect(t,found && .No_Gravity in move.value.flags,"With a crossing counted, the ladder is not climbed")
     // Navigation counts those that cross as it steers them, and none once they are done.
     core.edit(&f.paths,e).state=.Idle
     f.nav_crossings.count=7
-    nav_test_box(&f,{0,-0.5,0},{4,0.5,4})
-    nav_test_settled(t,&f)
-    agents_test_step(&f)
+    nav_test_box(f,{0,-0.5,0},{4,0.5,4})
+    nav_test_settled(t,f)
+    agents_test_step(f)
     testing.expect_value(t,f.nav_crossings.count,0)
 }
 
@@ -2675,12 +2483,10 @@ nav_test_tile_bytes :: proc(f:^Nav_Test,allocator:=context.allocator) -> (bytes:
 // gives. Collision that changes under a tile has it read again.
 @(test)
 a_tile_that_an_area_or_an_obstacle_changes_is_built_again_from_its_heightfield :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
-    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-    crate:=nav_test_box(&f,{-4,0.5,3},{0.5,0.5,0.5})
-    nav_test_settled(t,&f)
+    f:=nav_fixture(t)
+    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
+    crate:=nav_test_box(f,{-4,0.5,3},{0.5,0.5,0.5})
+    nav_test_settled(t,f)
     testing.expect(t,len(f.builds.fields)>0 && len(f.builds.fields)<=NAV_FIELDS && f.nav.stats.carved==0)
     // What the tiles are when everything is built from the collision.
     whole :: proc(t:^testing.T,f:^Nav_Test,what:string) {
@@ -2723,24 +2529,24 @@ a_tile_that_an_area_or_an_obstacle_changes_is_built_again_from_its_heightfield :
             block=core.NONE
         }
         before:=f.nav.stats
-        nav_test_settled(t,&f)
+        nav_test_settled(t,f)
         built:=f.nav.stats.built-before.built
         testing.expectf(t,built>0 && f.nav.stats.carved-before.carved==built,"%s: %d tiles built, %d of them from their heightfields",step.what,built,f.nav.stats.carved-before.carved)
-        whole(t,&f,step.what)
+        whole(t,f,step.what)
     }
     // The crate slides: its tiles read the collision again, and their heightfields are kept anew.
     core.add(&f.transforms,crate,core.Transform{{-4,0.5,-2},1,{1,1,1}})
     before:=f.nav.stats
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.stats.built>before.built && f.nav.stats.carved==before.carved)
     zone=core.create(&f.entities)
     core.add(&f.transforms,zone,core.Transform{{-4,0,-2},1,{1,1,1}})
     core.add(&f.areas,zone,Nav_Area{area=AREA_BLOCKED})
     core.add(&f.volumes,zone,volume.box({2,2,2}))
     before=f.nav.stats
-    nav_test_settled(t,&f)
+    nav_test_settled(t,f)
     testing.expect(t,f.nav.stats.carved>before.carved)
-    whole(t,&f,"an area where the crate went")
+    whole(t,f,"an area where the crate went")
     testing.expect_value(t,f.problems.count,0)
 }
 
@@ -2750,9 +2556,7 @@ a_tile_that_an_area_or_an_obstacle_changes_is_built_again_from_its_heightfield :
 // aside, and the other steps aside from it as it goes.
 @(test)
 agents_step_aside_from_those_they_meet_within_the_horizon :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     a,b:=core.create(&f.entities),core.create(&f.entities)
     Case :: struct {apart:f32,reach:f32,a_turns,b_turns:bool}
     // The source stands by a: b, 9 m away, is out of a reach of 5 m.
@@ -2762,7 +2566,7 @@ agents_step_aside_from_those_they_meet_within_the_horizon :: proc(t:^testing.T) 
         f.nav.settings.avoidance_reach=c.reach
         core.add(&f.paths,a,Nav_Path{state=.Moving,velocity={4,0,0},class=-1})
         core.add(&f.paths,b,Nav_Path{state=.Moving,velocity={-4,0,0},class=-1})
-        nav_test_settle(&f)
+        nav_test_settle(f)
         clear(&f.run.near)
         append(&f.run.near,Near{entity=a,position={0,1,0.05},velocity={4,0,0},radius=0.4,height=2,avoids=true})
         append(&f.run.near,Near{entity=b,position={c.apart,1,0},velocity={-4,0,0},radius=0.4,height=2,avoids=true})
@@ -2782,9 +2586,7 @@ agents_step_aside_from_those_they_meet_within_the_horizon :: proc(t:^testing.T) 
 // numbers or are huge.
 @(test)
 agents_gather_the_nearest_neighbors_they_may_meet :: proc(t:^testing.T) {
-    f:Nav_Test
-    if !nav_test_init(t,&f) {return}
-    defer nav_test_destroy(&f)
+    f:=nav_fixture(t)
     Case :: enum {Crowd,Apart,Floors,Air,Obstacle,Hostile}
     rng:=mm.rng_make(3)
     for c in Case {
@@ -2793,25 +2595,25 @@ agents_gather_the_nearest_neighbors_they_may_meet :: proc(t:^testing.T) {
         walker :: proc(f:^Nav_Test,position,velocity:mm.Vec3) {append(&f.run.near,Near{entity=core.Entity(len(f.run.near)+1),position=position,velocity=velocity,radius=0.4,height=1.8,avoids=true})}
         switch c {
         case .Crowd:
-            for i in 0..<240 {walker(&f,mm.Vec3{f32(i%20)*0.7,1,f32(i/20)*0.7}+jitter(&rng),{1,0,0})}
+            for i in 0..<240 {walker(f,mm.Vec3{f32(i%20)*0.7,1,f32(i/20)*0.7}+jitter(&rng),{1,0,0})}
         case .Apart:
-            for d in ([?]f32{0,3,7,11,15,30,70}) {walker(&f,{d,1,0}+jitter(&rng),{-2,0,0})}
+            for d in ([?]f32{0,3,7,11,15,30,70}) {walker(f,{d,1,0}+jitter(&rng),{-2,0,0})}
         case .Floors:
-            for i in 0..<40 {walker(&f,mm.Vec3{f32(i%10),1+f32(i/20)*4,f32(i/10%2)}+jitter(&rng),{0,0,1})}
+            for i in 0..<40 {walker(f,mm.Vec3{f32(i%10),1+f32(i/20)*4,f32(i/10%2)}+jitter(&rng),{0,0,1})}
         case .Air:
             for i in 0..<60 {
                 position:=mm.Vec3{f32(i%5)*1.5,2+f32(i/5%4)*1.2,f32(i/20)*1.5}+jitter(&rng)
                 append(&f.run.near,Near{entity=core.Entity(i+1),position=position,velocity={0,1,0},radius=0.3,height=0.8,avoids=true,flies=true})
             }
         case .Obstacle:
-            for i in 0..<12 {walker(&f,mm.Vec3{f32(i)*0.9,1,0}+jitter(&rng),{3,0,0})}
+            for i in 0..<12 {walker(f,mm.Vec3{f32(i)*0.9,1,0}+jitter(&rng),{3,0,0})}
             append(&f.run.near,Near{entity=100,position={4,1,1},velocity={5,0,0},radius=1.5,height=2})
         case .Hostile:
             nan:=math.nan_f32()
-            for i in 0..<10 {walker(&f,{f32(i),1,0},{1,0,0})}
-            walker(&f,{nan,1,0},{1,0,0})
-            walker(&f,{1e30,1,-1e30},{1,0,0})
-            walker(&f,{2,1,nan},{nan,0,0})
+            for i in 0..<10 {walker(f,{f32(i),1,0},{1,0,0})}
+            walker(f,{nan,1,0},{1,0,0})
+            walker(f,{1e30,1,-1e30},{1,0,0})
+            walker(f,{2,1,nan},{nan,0,0})
         }
         // Without a path that moves nobody steps aside: the tick only fills the grid.
         agents_avoid(&f.nav,&f.run,&f.paths,&f.sources,1.0/60,&f.problems)
@@ -2860,10 +2662,7 @@ agents_gather_the_nearest_neighbors_they_may_meet :: proc(t:^testing.T) {
 
 @(test)
 baked_classes_report_why_their_content_was_rejected :: proc(t:^testing.T) {
-    f:=new(Nav_Test)
-    defer free(f)
-    if !nav_test_init(t,f) {return}
-    defer nav_test_destroy(f)
+    f:=nav_fixture(t)
     nav_test_box(f,{0,-0.5,0},{5,0.5,5})
     air:=core.create(&f.entities)
     core.add(&f.transforms,air,core.Transform{{0,4,0},1,{1,1,1}})

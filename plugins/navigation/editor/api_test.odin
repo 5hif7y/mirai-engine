@@ -36,13 +36,16 @@ Agent_Shared :: struct {run:core.By_World(nav.Navigation_Agents),problems:core.B
 @(private)
 Agent_App :: struct {app:host.App,shared:Agent_Shared,run:nav.Navigation_Agents,problems:core.Problems,builds:nav.Navigation_Builds}
 
-@(private)
-agent_app_open :: proc(a:^Agent_App,world:^Agent_World) {
+@(private,deferred_out=agent_app_close)
+agent_app_open :: proc(t:^testing.T,world:^Agent_World) -> ^Agent_App {
+    a,err:=new(Agent_App)
+    if err!=nil {testing.fail_now(t,"No memory for the agent application")}
     a.app={info=test_world_info(world),shared=&a.shared,allocator=context.allocator}
     append(&a.app.worlds,host.World_Slot{data=world,generation=1})
     append(&a.shared.run.entries,core.By_World_Entry(nav.Navigation_Agents){world={0,1},value=&a.run})
     append(&a.shared.problems.entries,core.By_World_Entry(core.Problems){world={0,1},value=&a.problems})
     append(&a.shared.builds.entries,core.By_World_Entry(nav.Navigation_Builds){world={0,1},value=&a.builds})
+    return a
 }
 
 @(private)
@@ -52,6 +55,18 @@ agent_app_close :: proc(a:^Agent_App) {
     delete(a.shared.problems.entries)
     delete(a.shared.builds.entries)
     delete(a.app.worlds)
+    free(a)
+}
+
+@(private)
+agent_read :: proc(t:^testing.T,session:^editor.Session,id:string) -> (result:Nav_Agent_Result) {
+    params:Agent_Params
+    copy(params.entity[:],id)
+    method:=api.Method{params_id=Agent_Params,result_id=Nav_Agent_Result}
+    call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
+    agent(session,&call)
+    testing.expect(t,!call.failed,call.error.message)
+    return
 }
 
 // nav.status tells who asks for the meshes of each class and asks for nothing itself; a method
@@ -61,9 +76,7 @@ nav_status_lists_who_asks_and_reading_the_meshes_asks_for_them :: proc(t:^testin
     world:Agent_World
     if !test_world_init(t,&world) {return}
     defer test_world_destroy(&world)
-    a:=new(Agent_App);defer free(a)
-    agent_app_open(a,&world)
-    defer agent_app_close(a)
+    a:=agent_app_open(t,&world)
     session:=editor.Session{info=test_world_info(&world),edit_world=&world,app=&a.app}
     world.navigation.ready,world.navigation.count=true,2
     world.navigation.classes[0].class=nav.NAVIGATION_SETTINGS_DEFAULT.classes[0]
@@ -112,12 +125,7 @@ nav_agent_tells_what_a_far_agent_does :: proc(t:^testing.T) {
     core.disable(&world.agents,e);core.disable(&world.paths,e);core.disable(&world.fars,e)
     test_world_settle(&world)
     testing.expect(t,!core.has(&world.agents,e))
-    params:Agent_Params;copy(params.entity[:],"0000000000000007")
-    result:Nav_Agent_Result
-    method:=api.Method{params_id=Agent_Params,result_id=Nav_Agent_Result}
-    call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
-    agent(&session,&call)
-    testing.expect(t,!call.failed,call.error.message)
+    result:=agent_read(t,&session,"0000000000000007")
     testing.expectf(t,result.state=="Moving" && result.far,"%v",result)
     testing.expectf(t,len(result.corners)==1 && result.corners[0].position=={30,0,0},"%v",result.corners)
 }
@@ -143,9 +151,7 @@ nav_agent_notes_the_problems_of_a_failed_agent :: proc(t:^testing.T) {
     world:Agent_World
     if !test_world_init(t,&world) {return}
     defer test_world_destroy(&world)
-    a:=new(Agent_App);defer free(a)
-    agent_app_open(a,&world)
-    defer agent_app_close(a)
+    a:=agent_app_open(t,&world)
     session:=editor.Session{info=test_world_info(&world),edit_world=&world,app=&a.app}
     failed,walking,other,short:=core.create(&world.entities),core.create(&world.entities),core.create(&world.entities),core.create(&world.entities)
     for e,i in ([]core.Entity{failed,walking,other,short}) {
@@ -161,19 +167,10 @@ nav_agent_notes_the_problems_of_a_failed_agent :: proc(t:^testing.T) {
     core.report(&a.problems,failed,"physics.other","Not of navigation")
     core.report(&a.problems,other,"navigation.off_mesh","Not this agent")
     core.report(&a.problems,walking,"navigation.blocked","Blocked once, walks now")
-    note :: proc(t:^testing.T,session:^editor.Session,id:string) -> string {
-        params:Agent_Params;copy(params.entity[:],id)
-        result:Nav_Agent_Result
-        method:=api.Method{params_id=Agent_Params,result_id=Nav_Agent_Result}
-        call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
-        agent(session,&call)
-        testing.expect(t,!call.failed,call.error.message)
-        return result.note
-    }
-    text:=note(t,&session,"0000000000000001")
+    text:=agent_read(t,&session,"0000000000000001").note
     testing.expectf(t,strings.has_prefix(text,"no path toward the goal") && strings.has_suffix(text,"; navigation.goal_off_mesh: The goal is not near the mesh"),"failed: %q",text)
-    testing.expect_value(t,note(t,&session,"0000000000000002"),"")
-    short_note:=note(t,&session,"0000000000000004")
+    testing.expect_value(t,agent_read(t,&session,"0000000000000002").note,"")
+    short_note:=agent_read(t,&session,"0000000000000004").note
     testing.expectf(t,strings.has_prefix(short_note,"its path ends short of the goal") && !strings.contains(short_note,"navigation."),"partial: %q",short_note)
 }
 
@@ -183,9 +180,7 @@ the_navigation_overlay_draws_the_mesh_and_the_paths_of_the_agents :: proc(t:^tes
     world:Agent_World
     if !test_world_init(t,&world) {return}
     defer test_world_destroy(&world)
-    a:=new(Agent_App);defer free(a)
-    agent_app_open(a,&world)
-    defer agent_app_close(a)
+    a:=agent_app_open(t,&world)
     session:=editor.Session{info=test_world_info(&world),edit_world=&world,app=&a.app}
     testing.expect_value(t,NAVIGATION_CAPTURE_DEFAULT.provider.name,"navigation")
     n:=&world.navigation
@@ -284,10 +279,7 @@ baking_writes_and_maintains_sidecars_without_adding_entities :: proc(t:^testing.
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=8})) {return}
     defer host.assets_destroy(&assets)
-    a:=new(Agent_App)
-    defer free(a)
-    agent_app_open(a,&world)
-    defer agent_app_close(a)
+    a:=agent_app_open(t,&world)
     a.app.assets=&assets
     selection:history.Selection
     defer delete(selection.entities)

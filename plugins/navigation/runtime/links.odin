@@ -177,6 +177,8 @@ links_mark :: proc(n:^Navigation,class:int,coord:[2]i32) {
         for x in coord.x-tiles..=coord.x+tiles {
             key:=coord_key({x,z})
             if mark:=base.hash_map_ptr(&c.marks,key);mark!=nil && !mark.links {
+                // Only the changed tile can have old links after its geometry goes.
+                if (coord.x!=x || coord.y!=z) && ai.nav_mesh_tile_at(&c.mesh,{x,z})==nil {continue}
                 next:=mark^
                 next.links=true
                 mark_set(c,key,mark,next)

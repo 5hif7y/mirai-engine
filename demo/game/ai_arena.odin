@@ -360,11 +360,14 @@ soldier_fire :: proc(p:^Soldier_World,a:^ai.Act(Soldier_Act)) -> ai.Status {
     subject,position,confidence:=arena_seen(p.arena,e)
     if s==nil || subject==core.NONE || confidence<SOLDIER_SURE {return .Failure}
     if a.phase==.Enter {
-        if !ai.token_take(a,u64(subject),SOLDIER_SHOOTERS) {return .Failure}
+        if !behavior.act_entity_set(a,"target",subject) ||
+           !ai.token_take(a,u64(subject),SOLDIER_SHOOTERS) {return .Failure}
         nav.nav_stop(p.world.requests,e)
         nav.nav_look_at(p.world.requests,e,position)
         return .Running
     }
+    // The token belongs to the target chosen on entry.
+    if behavior.act_entity(a,"target")!=subject || !ai.claim_held(a) {return .Failure}
     if ai.stage_elapsed(a)<0.4 {return .Running}
     ai.next_stage(a)
     arena_shot(p.arena,p.soldiers,p.places.physics,e,subject,position)

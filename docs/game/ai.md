@@ -29,7 +29,8 @@ The capsule selects the navigation class. `navigation.agent_class` reports missi
   that blocks ways is a `Nav_Obstacle`, a costlier or forbidden zone a `Nav_Area`: each a `Box` or
   `Sphere` `Volume` on its entity ([regions](world/regions.md)). Jumps, ladders, doors: `Nav_Link`s.
 - `Navigation_Settings.resident` defaults to 128 m per simulation source in Play. Zero or no
-  sources allows all tiles. A baked `.navmesh` follows the scene ID across renames.
+  sources allows all tiles. Loaded tiles stay out to 160 m by default. Set `resident_remove`
+  above the load distance to change that limit. A baked `.navmesh` follows the scene ID.
 - Perception: `Perceiver.notices` is a `Teams` mask; the subject has a `Perceivable` with a team
   and a collider, so the sight ray reaches it. Sight is a cone along the body's -Z.
 
@@ -43,7 +44,7 @@ The capsule selects the navigation class. `navigation.agent_class` reports missi
   `behavior.chase_act(a, target, distance)` to move. Wait with `ai.after(a, seconds)`.
   Run a fixed list with `ai.steps(a, .A, .B)` or choose one on entry with `ai.sequence_set`.
 - Keep numbers and flags in `ai.act_memory(a, My_Data)`, zeroed on entry. Store targets with
-  `behavior.act_entity_set(a, slot, target)` so saved games can resolve them on load.
+  `behavior.act_entity_set(a, "target", target)` so saved games can resolve them on load.
   Scenes hold the mind name. The engine creates the saved `Mind_State` automatically.
 - **Events** (damage, stun): a field of your component, written by whoever causes it; `think`
   proposes the reaction above the rest and the action clears the field on `Enter`.
@@ -72,9 +73,8 @@ The capsule selects the navigation class. `navigation.agent_class` reports missi
 - Agents that appear while playing: [at spawn points](core/prefabs.md#at-spawn-points).
 - The navmesh builds while agents, a `Nav_*` component, a bake or a place query ask for it: an
   early path or query is `Waiting`. `Failed`: `engine.diagnostics` (`navigation.off_mesh`).
-- Call `behavior.inspect` with `explain=true` and repeat after the agent thinks.
-  See [decision details](ai/decisions.md#inspect-a-decision) and `behavior.history`.
-- In paused Play or Simulate, combine Perception, Smart Objects and Mind targets overlays.
-  Select a mind to narrow the target arrows.
+- Watch with `behavior.inspect` and `explain=true`. Repeat for the last eight decisions in
+  [`explain.recent`](ai/decisions.md#inspect-a-decision). See also `behavior.history`.
+- In paused Play or Simulate, select a mind to narrow the Mind targets overlay's arrows.
 - History and seek run navigation and influence updates as the world advances. Only a live
   `core.Sync_Check` records a one-tick navigation journal to verify replay.

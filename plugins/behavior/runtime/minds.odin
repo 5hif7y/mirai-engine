@@ -52,12 +52,17 @@ Mind_Agent :: struct {
 
 MIND_ENTITIES :: 4
 
+Mind_Entity :: struct {
+    name:Mind_Name `mirai:"text"`,
+    entity:core.Entity,
+}
+
 // Entity references stay visible to the scene schema, including reservation targets.
 Mind_Frame_Entities :: struct {
     gen:u32,
     reserved_limit,reserved_priority:u8,
     reserved_used:bool,
-    entities:[MIND_ENTITIES]core.Entity,
+    entities:[MIND_ENTITIES]Mind_Entity,
     reserved:core.Entity,
 }
 
@@ -68,13 +73,23 @@ Mind_State :: struct {
     main,step:Mind_Frame_Entities,
 }
 
+MIND_EXPLAIN_HISTORY :: 8
+
+Mind_Decision :: struct {
+    tick:u64,
+    chosen:u16,
+    interrupted:bool,
+    score,threshold:f32,
+    alternative:ai.Mind_Proposal, // strongest other proposal, zero score if none
+}
+
 @(storage,life="world_host",shared)
 Mind_Explain :: struct {
     target:core.Entity,
     mind:Mind_Name,
-    tick:u64,
-    valid:bool,
     decision:ai.Mind_Decision_Explain,
+    recent:[MIND_EXPLAIN_HISTORY]Mind_Decision,
+    next,count:int,
 }
 
 mind_explain_watch :: proc "contextless" (explain:^Mind_Explain,e:core.Entity) {
@@ -84,8 +99,33 @@ mind_explain_watch :: proc "contextless" (explain:^Mind_Explain,e:core.Entity) {
 mind_explain_read :: proc "contextless" (
     explain:^Mind_Explain,e:core.Entity,
 ) -> (ai.Mind_Decision_Explain,bool) {
-    if explain==nil || e==core.NONE || explain.target!=e || !explain.valid {return {},false}
+    if explain==nil || e==core.NONE || explain.target!=e || explain.count==0 {return {},false}
     return explain.decision,true
+}
+
+// Back zero is the most recent live decision of the watched agent.
+mind_explain_recent :: proc "contextless" (
+    x:^Mind_Explain,e:core.Entity,back:int,
+) -> (Mind_Decision,bool) {
+    if x==nil || e==core.NONE || x.target!=e || back<0 || back>=x.count {return {},false}
+    return x.recent[(x.next+len(x.recent)-1-back)%len(x.recent)],true
+}
+
+@(private)
+mind_explain_record :: proc "contextless" (x:^Mind_Explain,key:Mind_Name,m:^ai.Mind) {
+    d:=&x.decision
+    if last,ok:=mind_explain_recent(x,x.target,0);ok && (key!=x.mind || d.tick<=last.tick) {
+        x.next,x.count=0,0
+    }
+    row:=Mind_Decision{tick=d.tick,chosen=d.chosen,threshold=d.threshold,interrupted=d.interrupted}
+    if d.chosen!=ai.MIND_NONE {row.score=m.score}
+    for p in m.proposals {
+        if p.action!=d.chosen {row.alternative=p;break}
+    }
+    x.recent[x.next]=row
+    x.next=(x.next+1)%len(x.recent)
+    x.count=min(x.count+1,len(x.recent))
+    x.mind=key
 }
 
 @(private)
@@ -98,17 +138,32 @@ frame_entities :: proc "contextless" (a:^ai.Act($A)) -> ^Mind_Frame_Entities {
     return fe
 }
 
-act_entity :: proc "contextless" (a:^ai.Act($A),slot:=0) -> core.Entity {
-    if slot<0 || slot>=MIND_ENTITIES {return core.NONE}
-    fe:=frame_entities(a)
-    return fe.entities[slot] if fe!=nil else core.NONE
+act_entity :: proc "contextless" (a:^ai.Act($A),name:string) -> core.Entity {
+    key,ok:=name_make(name)
+    if !ok {return core.NONE}
+    if fe:=frame_entities(a);fe!=nil {
+        for ref in fe.entities {if ref.name==key {return ref.entity}}
+    }
+    return core.NONE
 }
 
-act_entity_set :: proc "contextless" (a:^ai.Act($A),slot:int,e:core.Entity) -> bool {
-    if slot<0 || slot>=MIND_ENTITIES {return false}
+// A missing target after remapping also frees its place.
+act_entity_set :: proc "contextless" (a:^ai.Act($A),name:string,e:core.Entity) -> bool {
+    key,ok:=name_make(name)
+    if !ok {return false}
     fe:=frame_entities(a)
     if fe==nil {return false}
-    fe.entities[slot]=e
+    free:^Mind_Entity
+    for &ref in fe.entities {
+        if ref.name==key {
+            if e==core.NONE {ref={}} else {ref.entity=e}
+            return true
+        }
+        if free==nil && ref.entity==core.NONE {free=&ref}
+    }
+    if e==core.NONE {return true}
+    if free==nil {return false}
+    free^={key,e}
     return true
 }
 
@@ -361,9 +416,9 @@ minds_loop :: proc(w:Mind_World,user:rawptr,name:string,acts:^[$A]$P,think:$T,$W
     rows:[]i32
     grouped:=false
     if !w.time.resimulating {
-        if x:=w.explain;x!=nil && x.valid &&
+        if x:=w.explain;x!=nil && x.count>0 &&
            (w.agents==nil || core.raw_row(core.raw(w.agents),x.target)<0) {
-            x.valid=false
+            x^={target=x.target}
         }
         slot,registered:=mind_slot(w,name,key,A,w.time.tick)
         if !registered {
@@ -425,6 +480,9 @@ minds_loop :: proc(w:Mind_World,user:rawptr,name:string,acts:^[$A]$P,think:$T,$W
             else {ai.mind_stop_with(m,(^W)(ctx.user),acts,&ctx)}
         }
         if state.owner!=key || turn==.Stop {
+            if !w.time.resimulating && w.explain!=nil && w.explain.target==e {
+                w.explain^={target=e}
+            }
             if state.owner!={} {ai.mind_clear(m,ctx.reservations,ctx.holder)}
             state^={}
             if turn==.Stop {continue}
@@ -450,7 +508,7 @@ minds_loop :: proc(w:Mind_World,user:rawptr,name:string,acts:^[$A]$P,think:$T,$W
         store_entities(&m.main,&state.main,&ctx)
         store_entities(&m.step,&state.step,&ctx)
         if !w.time.resimulating && ctx.explain!=nil && ctx.explain.written {
-            w.explain.tick,w.explain.mind,w.explain.valid=w.time.tick,key,true
+            mind_explain_record(w.explain,key,m)
         }
     }
 }
@@ -629,7 +687,7 @@ move_act :: proc(a:^ai.Act($A),goal:[3]f32) -> ai.Status {
 
 // Follows `target`, keeping `distance`, and follows the new one when the
 // target changes: Running while it follows, Failure without a target or when
-// navigation cannot; it stops the agent on Exit. It keeps the target in entity slot zero.
+// navigation cannot; it stops the agent on Exit.
 chase_act :: proc(a:^ai.Act($A),target:core.Entity,distance:f32) -> ai.Status {
     w,e:=world_of(a),agent(a)
     if a.phase==.Exit {
@@ -638,8 +696,8 @@ chase_act :: proc(a:^ai.Act($A),target:core.Entity,distance:f32) -> ai.Status {
     }
     if target==core.NONE {return .Failure}
     p,ok:=agent_path(a)
-    if a.phase==.Enter || target!=act_entity(a) || !ok || p.state==.Idle || p.target!=target {
-        if !act_entity_set(a,0,target) {return .Failure}
+    if a.phase==.Enter || target!=act_entity(a,"target") || !ok || p.state==.Idle || p.target!=target {
+        if !act_entity_set(a,"target",target) {return .Failure}
         nav.nav_follow(w.requests,e,target,distance)
         return .Running
     }
@@ -661,6 +719,6 @@ path_status :: proc(a:^$T) -> ai.Status {
 // A name for a mind: false when it is empty or longer than a Mind_Name holds.
 name_make :: proc "contextless" (text:string) -> (name:Mind_Name,ok:bool) {
     if len(text)==0 || len(text)>=MIND_NAME {return}
-    base.text_set(name[:],text)
+    if !base.text_set(name[:],text) {return {},false}
     return name,true
 }

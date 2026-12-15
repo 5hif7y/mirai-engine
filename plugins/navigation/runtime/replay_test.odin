@@ -10,10 +10,7 @@ import "mirai:std/ai"
 // must remain in flight, then publish on the same tick on both paths.
 @(test)
 navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing.T) {
-    f:=new(Nav_Test)
-    defer free(f)
-    if !nav_test_init(t,f,2) {return}
-    defer nav_test_destroy(f)
+    f:=nav_fixture(t,2)
     f.unasked=true
     f.nav_settings.max_tiles,f.nav_settings.max_links,f.nav_settings.builds=64,16,2
     f.nav_settings.path_iterations=1
@@ -63,6 +60,10 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
             core.add(&f.volumes,air,volume.box({3,3,3}))
             core.add(&f.bounds,air,Nav_Bounds{air=true})
         }
+        if crossing && moving && tick>48 {
+            f.sources.count=1
+            f.sources.items[0].position={1000,0,0}
+        }
         nav_test_settle(f)
         // The hand-stepped fixture writes its storages without generated call wrappers.
         for &revision in f.storage_revisions {revision+=1}
@@ -99,20 +100,17 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
             testing.expectf(t,found && live_path==path && replayed!=nil && replayed^==route,
                             "tick %d changed the jumping agent",tick)
         }
-        if crossing && moving && tick>48 {break}
+        if f.sources.count>0 {break}
     }
     testing.expect(t,launched && published)
     testing.expect(t,moving && crossing)
-    testing.expect(t,carved && zone)
+    testing.expect(t,carved && zone && f.nav.stats.dropped>0)
     testing.expect_value(t,f.problems.count,0)
 }
 
 @(test)
 crossing_first_replays_the_jump_launch_and_place_queue_once :: proc(t:^testing.T) {
-    f:=new(Nav_Test)
-    defer free(f)
-    if !nav_test_init(t,f) {return}
-    defer nav_test_destroy(f)
+    f:=nav_fixture(t)
     f.sync_check.on=true
     jumper,placed:=agents_test_walker(f,{}),agents_test_walker(f,{4,0,0})
     for e in ([]core.Entity{jumper,placed}) {
@@ -152,10 +150,7 @@ crossing_first_replays_the_jump_launch_and_place_queue_once :: proc(t:^testing.T
 @(test)
 normal_play_and_unrecorded_resimulation_build_and_move_without_a_journal :: proc(t:^testing.T) {
     for replay in ([2]bool{false,true}) {
-        f:=new(Nav_Test)
-        defer free(f)
-        if !nav_test_init(t,f) {return}
-        defer nav_test_destroy(f)
+        f:=nav_fixture(t)
         f.nav_settings.max_tiles,f.nav_settings.max_links=32,8
         nav_test_box(f,{4,-0.5,0},{8,0.5,4})
         e:=bodyless_walker(f,{0,0,0})
@@ -181,10 +176,7 @@ replay_query_reallocates_for_changes_of_search_capacity :: proc(t:^testing.T) {
 
 @(test)
 a_partial_rewind_retires_workers_from_the_future :: proc(t:^testing.T) {
-    f:=new(Nav_Test)
-    defer free(f)
-    if !nav_test_init(t,f) {return}
-    defer nav_test_destroy(f)
+    f:=nav_fixture(t)
     f.nav_settings.max_tiles,f.nav_settings.max_links,f.nav_settings.builds=64,16,1
     nav_test_box(f,{4,-0.5,0},{8,0.5,4})
     nav_test_step(f,2)

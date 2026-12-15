@@ -2,6 +2,7 @@ package ai
 
 import "base:runtime"
 import "core:testing"
+import "mirai:std/base"
 
 // The zombie, the boss and a tactical bot of the demo as minds, over a
 // simulated world that a script drives: the tests check what they decide, and
@@ -73,9 +74,8 @@ expect_enters :: proc(t:^testing.T,log:^Mind_Log,agent:u8,want:[]Mind_Enter,loc:
 
 Zombie_World :: struct {
     using log:Mind_Log,
-    time:f64,
     sees,near,lost:bool, // lost: its path to what it chases fails
-    bites,nav:int,       // nav: requests to navigation not stopped
+    nav:int,       // nav: requests to navigation not stopped
 }
 
 Zombie_Act :: enum u16 {Wander,Chase,Bite}
@@ -87,13 +87,14 @@ zombie_think :: proc(t:^Think(Zombie_Act)) {
     propose(t,.Wander,0.1)
 }
 
-// Walks a second, then waits a second and a half.
-zombie_wander :: proc(a:^Act(Zombie_Act)) -> Status {
+zombie_act :: proc(a:^Act(Zombie_Act)) -> Status {
     w:=(^Zombie_World)(a.user)
     mind_log(w,int(a.action),a.phase,a.cause)
+    if a.action==.Bite {return after(a,0.8)}
     switch a.phase {
     case .Enter: w.nav+=1
     case .Update:
+        if a.action==.Chase {return .Failure if w.lost else .Running}
         if stage(a)==0 {
             if elapsed(a)<1 {return .Running}
             w.nav-=1
@@ -105,37 +106,6 @@ zombie_wander :: proc(a:^Act(Zombie_Act)) -> Status {
     return .Running
 }
 
-zombie_chase :: proc(a:^Act(Zombie_Act)) -> Status {
-    w:=(^Zombie_World)(a.user)
-    mind_log(w,int(a.action),a.phase,a.cause)
-    switch a.phase {
-    case .Enter: w.nav+=1
-    case .Update: if w.lost {return .Failure}
-    case .Exit: w.nav-=1
-    }
-    return .Running
-}
-
-zombie_bite :: proc(a:^Act(Zombie_Act)) -> Status {
-    w:=(^Zombie_World)(a.user)
-    mind_log(w,int(a.action),a.phase,a.cause)
-    if entering(a) {w.bites+=1}
-    return after(a,0.8)
-}
-
-ZOMBIE_ACTS := [Zombie_Act]proc(a:^Act(Zombie_Act)) -> Status{.Wander=zombie_wander,.Chase=zombie_chase,.Bite=zombie_bite}
-
-// Unseen for 2 s, seen, reached at 3 s, out of reach at 5 s, its path lost
-// for a tick at 6 s and unseen from 7 s.
-zombie_script :: proc(w:^Zombie_World,tick:int) {
-    s:=f64(tick)/MIND_HZ
-    w.time=s
-    w.tick=u32(tick)
-    w.sees=s>=2 && s<7
-    w.near=s>=3 && s<5
-    w.lost=tick==6*MIND_HZ
-}
-
 // It wanders, chases what it sees and bites again once 0.8 s passed while
 // it is near (24 ticks, as many at any tick rate); a chase that fails wanders in the same tick and chases again on the
 // next, and what stops being proposed stops at once.
@@ -143,16 +113,25 @@ zombie_script :: proc(w:^Zombie_World,tick:int) {
 the_zombie_chases_bites_and_wanders :: proc(t:^testing.T) {
     w:Zombie_World
     mind:Mind
-    ctx:=Mind_Context{user=&w,keep=0.05}
-    for tick in 0..<9*MIND_HZ {
-        zombie_script(&w,tick)
-        ctx.tick,ctx.dt=u64(w.tick),1.0/MIND_HZ
-        mind_tick(&mind,&ZOMBIE_ACTS,zombie_think,&ctx)
-    }
-    mind_stop(&mind,&ZOMBIE_ACTS,&ctx)
+    ctx:=Mind_Context{user=&w,keep=0.05,dt=1.0/MIND_HZ}
+    acts:=[Zombie_Act]proc(a:^Act(Zombie_Act)) -> Status{.Wander=zombie_act,.Chase=zombie_act,.Bite=zombie_act}
     W,C,B:=u16(Zombie_Act.Wander),u16(Zombie_Act.Chase),u16(Zombie_Act.Bite)
+    for tick in 0..<9*MIND_HZ {
+        ctx.tick,w.tick=u64(tick),u32(tick)
+        w.sees=tick>=2*MIND_HZ && tick<7*MIND_HZ
+        w.near=tick>=3*MIND_HZ && tick<5*MIND_HZ
+        w.lost=tick==6*MIND_HZ
+        mind_tick(&mind,&acts,zombie_think,&ctx)
+        if tick==2*MIND_HZ {
+            testing.expect(t,mind.proposals=={0={C,0.5},1={W,0.1}})
+            exit,ok:=mind_exit_trace(&mind,0)
+            testing.expect(t,ok && exit=={tick=ctx.tick,action=W,cause=.Aborted,by=C})
+            action,step:=mind_running(&mind)
+            testing.expect(t,action==C && step==MIND_NONE)
+        }
+    }
+    mind_stop(&mind,&acts,&ctx)
     expect_enters(t,&w,0,{{0,W},{60,C},{90,B},{114,B},{138,B},{150,C},{180,W},{181,C},{210,W}})
-    testing.expect_value(t,w.bites,3)
     testing.expect_value(t,w.nav,0)
     testing.expect(t,mind_balanced(&w))
 }
@@ -161,7 +140,6 @@ the_zombie_chases_bites_and_wanders :: proc(t:^testing.T) {
 
 Boss_World :: struct {
     using log:Mind_Log,
-    time:f64,
     health:i32, // percent
     near,stagger:bool,
     summoned:i32,
@@ -241,7 +219,6 @@ BOSS_ACTS := [Boss_Act]proc(a:^Act(Boss_Act)) -> Status{
 // comes back at 15 s.
 boss_script :: proc(w:^Boss_World,tick:int) {
     s:=f64(tick)/MIND_HZ
-    w.time=s
     w.tick=u32(tick)
     w.near=!(s>=2.5 && s<3.6) && !(s>=9 && s<10)
     w.stagger=tick==int(4.2*MIND_HZ)
@@ -295,8 +272,6 @@ Bot :: struct {
 }
 Bot_World :: struct {
     using log:Mind_Log,
-    time:f64,
-    tick64:u64,
     bots:[2]Bot,
     sees:bool,
     reservations:Reservations,
@@ -401,9 +376,7 @@ BOT_ACTS := [Bot_Act]proc(a:^Act(Bot_Act)) -> Status{
 // hurt at 1 s, while it shoots; the second runs out of rounds and fetches more
 // from the crate; at 9 s the first runs out too and waits for the crate.
 bot_script :: proc(w:^Bot_World,tick:int) {
-    w.time=f64(tick)/MIND_HZ
     w.tick=u32(tick)
-    w.tick64=u64(tick)
     w.sees=true
     if tick==0 {
         w.bots[0]={health=100,mag=6,reserve=6,medkits=1}
@@ -418,7 +391,7 @@ bot_run :: proc(w:^Bot_World,minds:^[2]Mind,from,to:int,handover:^int=nil) {
         bot_script(w,tick)
         for k in 0..<2 {
             w.agent=u8(k)
-            ctx.tick,ctx.dt,ctx.holder=w.tick64,1.0/MIND_HZ,u64(k)+1
+            ctx.tick,ctx.dt,ctx.holder=u64(w.tick),1.0/MIND_HZ,u64(k)+1
             before:=w.count
             mind_tick(&minds[k],&BOT_ACTS,bot_think,&ctx)
             if handover==nil {continue}
@@ -427,7 +400,7 @@ bot_run :: proc(w:^Bot_World,minds:^[2]Mind,from,to:int,handover:^int=nil) {
                 if k==1 && handover^==tick && c.action==u16(Bot_Act.Fire) && c.phase==.Enter {handover^=-2}
             }
         }
-        w.most_holders=max(w.most_holders,reserve_count(&w.reservations,{BOT_TARGET,0},w.tick64))
+        w.most_holders=max(w.most_holders,reserve_count(&w.reservations,{BOT_TARGET,0},u64(w.tick)))
         w.most_at_crate=max(w.most_at_crate,int(w.bots[0].at_crate)+int(w.bots[1].at_crate))
     }
 }
@@ -439,7 +412,7 @@ the_tactical_bot_shares_its_target_and_its_crate :: proc(t:^testing.T) {
     minds:[2]Mind
     handover:=-1
     bot_run(w,&minds,0,20*MIND_HZ,&handover)
-    ctx:=Mind_Context{user=w,reservations=&w.reservations,tick=w.tick64}
+    ctx:=Mind_Context{user=w,reservations=&w.reservations,tick=u64(w.tick)}
     for k in 0..<2 {
         w.agent=u8(k)
         ctx.holder=u64(k)+1
@@ -448,8 +421,8 @@ the_tactical_bot_shares_its_target_and_its_crate :: proc(t:^testing.T) {
     testing.expect_value(t,handover,-2) // the token the first one releases, interrupted to heal, goes to the second in the same tick
     testing.expect_value(t,w.most_holders,1)
     testing.expect_value(t,w.most_at_crate,1)
-    testing.expect_value(t,reserve_count(&w.reservations,{BOT_TARGET,0},w.tick64),0)
-    testing.expect_value(t,reserve_count(&w.reservations,{BOT_CRATE,BOT_CRATE_OFFER},w.tick64),0)
+    testing.expect_value(t,reserve_count(&w.reservations,{BOT_TARGET,0},u64(w.tick)),0)
+    testing.expect_value(t,reserve_count(&w.reservations,{BOT_CRATE,BOT_CRATE_OFFER},u64(w.tick)),0)
     testing.expect(t,w.bots[0].picked>=1 && w.bots[1].picked>=1)
     testing.expect_value(t,w.bots[0].medkits,0)
     for k in 0..<2 {testing.expect_value(t,w.bots[k].nav,0)}
@@ -481,46 +454,21 @@ near_scores_do_not_oscillate :: proc(t:^testing.T) {
     }
 }
 
-// The trace keeps the best proposals of the last decision, best first, and
-// which action interrupted the one that exited.
-@(test)
-the_trace_says_why_a_mind_changed :: proc(t:^testing.T) {
-    w:Zombie_World
-    mind:Mind
-    ctx:=Mind_Context{user=&w,keep=0.05}
-    exited_at:u64
-    for tick in 0..=60 {
-        zombie_script(&w,tick)
-        ctx.tick,ctx.dt=u64(w.tick),1.0/MIND_HZ
-        seen:=mind.exits_seen
-        mind_tick(&mind,&ZOMBIE_ACTS,zombie_think,&ctx)
-        if mind.exits_seen!=seen {exited_at=ctx.tick}
-    }
-    testing.expect(t,mind.proposals[0]==Mind_Proposal{u16(Zombie_Act.Chase),0.5} && mind.proposals[1]==Mind_Proposal{u16(Zombie_Act.Wander),0.1} && mind.proposals[2].score==0)
-    exit,ok:=mind_exit_trace(&mind,0)
-    testing.expect(t,ok && exit.action==u16(Zombie_Act.Wander) && exit.cause==.Aborted && exit.by==u16(Zombie_Act.Chase))
-    testing.expectf(t,exit.tick==exited_at && exited_at>0,"the exit says tick %d, it happened at %d",exit.tick,exited_at)
-    action,step:=mind_running(&mind)
-    testing.expect(t,action==u16(Zombie_Act.Chase) && step==MIND_NONE)
-}
-
 // A reservation lasts `lease` ticks after its holder last ran: one that stops
 // ticking loses it then, and another takes it.
 @(test)
 a_reservation_outlives_its_holder_by_its_lease :: proc(t:^testing.T) {
-    r:Reservations
     key:=Reservation_Key{5,2}
-    cases:=[?]struct{lease:u64}{{1},{8}}
-    for c in cases {
-        r={}
-        testing.expect(t,reserve_take(&r,key,1,1,100,c.lease))
-        testing.expect(t,!reserve_take(&r,key,2,1,100+c.lease,c.lease))
-        testing.expect(t,reserve_holds(&r,key,1,100+c.lease))
-        testing.expect(t,reserve_take(&r,key,2,1,101+c.lease,c.lease))
-        testing.expect(t,!reserve_holds(&r,key,1,101+c.lease))
-        testing.expect_value(t,reserve_count(&r,key,101+c.lease),1)
+    for lease in ([]u64{1,8}) {
+        r:Reservations
+        testing.expect(t,reserve_take(&r,key,1,1,100,lease))
+        testing.expect(t,!reserve_take(&r,key,2,1,100+lease,lease))
+        testing.expect(t,reserve_holds(&r,key,1,100+lease))
+        testing.expect(t,reserve_take(&r,key,2,1,101+lease,lease))
+        testing.expect(t,!reserve_holds(&r,key,1,101+lease))
+        testing.expect_value(t,reserve_count(&r,key,101+lease),1)
         reserve_release(&r,key,2)
-        testing.expect_value(t,reserve_count(&r,key,101+c.lease),0)
+        testing.expect_value(t,reserve_count(&r,key,101+lease),0)
     }
 }
 
@@ -776,7 +724,11 @@ a_mind_of_many_actions_runs_its_last_one :: proc(t:^testing.T) {
 typed_actions_keep_step_memory_until_exit_and_reject_invalid_sequences :: proc(t:^testing.T) {
     Task :: enum u8 {Plan,First,Wait}
     Data :: struct {value:u64,flag:bool}
-    #assert(size_of(Data)<=MIND_WORDS*size_of(u64))
+    // Compile-fail probe. The same nested shape with scalar data must compile.
+    when #config(AI_TEST_HIDDEN_ENTITY,false) {Value :: base.Entity} else {Value :: u64}
+    Nested :: struct {detail:union {bool,[1]struct {id:Value}}}
+    probe:Act(Task)
+    testing.expect(t,act_memory(&probe,Nested)==nil)
     User :: struct {t:^testing.T,entered,exited:int,fail:bool}
     think :: proc(u:^User,t:^Think(Task)) {propose(t,.Plan,1)}
     act :: proc(u:^User,a:^Act(Task)) -> Status {

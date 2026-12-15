@@ -43,7 +43,7 @@ depends on `physics`). Core algorithms live in
     `drive`. `Asked` and `Tools` last `NAV_WANT_TICKS` (600) past the last request and the last
     build. With nothing asking, changes still mark tiles (none is lost) but nothing is gathered,
     hashed or built (120 m bench world, no agents: 76 tiles and 15 ms worst tick before, none
-    after); built tiles stay, and whoever asks next builds only what is marked. The first agent
+    after). Whoever asks next builds only what is marked. The first agent
     of a scene with none of those waits for the tiles on its way (62 ticks for 100 agents at 4
     builds a tick, 5 more than with the tiles near the player begun before). Prefabs still to
     spawn are not read.
@@ -53,8 +53,10 @@ depends on `physics`). Core algorithms live in
   - **Navmesh reach** defaults to 128 m around each simulation source in Play. Set
     `Navigation_Settings.resident = 0` for unbounded simulation sources. Each `Nav_Source` uses its
     own `distance` or inherits `resident` when zero. Without sources, and in the editor, all tiles
-    can build. Otherwise distant tiles wait until a source comes within reach. Built tiles stay,
-    and tiles on the straight way of a waiting or partial agent build anywhere.
+    can build. Loaded tiles and zones stay until outside every source's `resident_remove` radius.
+    A value at or below the source's reach uses 125% of that reach (160 m by default).
+    Unloaded tiles wait for the inner radius. A waiting or partial agent can still request tiles
+    along the straight line to its goal, and active paths keep those tiles resident.
     Cached heightfields (`NAV_FIELDS`) let `Nav_Area`/`Nav_Obstacle`-only dirty tiles recarve
     without revoxelizing (`Build_Stats.carved`). Clean ticks skip all work.
 - **Areas & obstacles**: `Nav_Area_Kind` (`AREA_BLOCKED`, `AREA_WALKABLE`, `AREA_WATER`, + game

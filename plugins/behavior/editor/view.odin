@@ -217,7 +217,8 @@ draw_targets :: proc(
             frame:=&state.state.main if step==0 else &state.state.step
             refs:=&state.main if step==0 else &state.step
             if frame.action==0 || refs.gen!=frame.gen {continue}
-            for target in refs.entities {
+            for ref in refs.entities {
+                target:=ref.entity
                 if target==core.NONE || target==refs.reserved {continue}
                 if to,ok:=core.get(worlds,target);ok {
                     erender.debug_arrow(lines,pose.position+lift,to.position+lift,AWARE_COLOR)

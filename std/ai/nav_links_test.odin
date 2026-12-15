@@ -25,46 +25,6 @@ jumps_and_drops_are_found_from_ledges_within_what_a_class_can_do :: proc(t:^test
     rooftops(t,&mesh)
     defer nav_mesh_destroy(&mesh)
     links:[64]Nav_Jump_Link
-    jump:=Nav_Jump{up=1.2,across=3,down=6,radius=0.3,climb=0.3,step=0.25}
-    count,complete:=nav_jump_links(&mesh,{0,0},jump,links[:])
-    testing.expect(t,complete)
-    up,back,drop,street:=0,0,0,0
-    for link in links[:count] {
-        switch {
-        case link.kind==.Jump && link.start.x<5 && link.end.x>5: up+=1;testing.expect(t,abs(link.need.up-1)<1e-3 && link.need.across<=3)
-        case link.kind==.Jump && link.start.x>5 && link.end.x<5: back+=1
-        case link.kind==.Drop && link.start.x>9 && link.end.x>10: drop+=1;testing.expect(t,abs(link.need.down-5)<1e-3)
-        case link.end.y< -3: street+=1
-        }
-    }
-    // One link per ledge that faces the other roof; the street is a drop from the higher roof only.
-    testing.expect(t,up==1 && back==1 && drop==1 && street==0)
-
-    // Without the height to jump up, only the way down is a jump.
-    low:=jump
-    low.up=0.5
-    count,_=nav_jump_links(&mesh,{0,0},low,links[:])
-    up,back=0,0
-    for link in links[:count] {
-        if link.kind==.Jump && link.start.x<5 && link.end.x>5 {up+=1}
-        if link.kind==.Jump && link.start.x>5 && link.end.x<5 {back+=1}
-    }
-    testing.expect(t,up==0 && back==1)
-
-    // A drop deeper than the class drops is no link.
-    shallow:=jump
-    shallow.down=2
-    count,_=nav_jump_links(&mesh,{0,0},shallow,links[:])
-    for link in links[:count] {testing.expect(t,link.kind!=.Drop)}
-}
-
-@(test)
-an_arc_that_is_not_clear_makes_no_link :: proc(t:^testing.T) {
-    mesh:Nav_Mesh
-    rooftops(t,&mesh)
-    defer nav_mesh_destroy(&mesh)
-    links:[64]Nav_Jump_Link
-    jump:=Nav_Jump{up=1.2,across=3,down=6,radius=0.3,climb=0.3,step=0.25}
     // A wall across the gap, up to 5 m.
     walled :: proc(user:rawptr,link:Nav_Jump_Link) -> bool {
         for i in 0..<16 {
@@ -73,8 +33,28 @@ an_arc_that_is_not_clear_makes_no_link :: proc(t:^testing.T) {
         }
         return true
     }
-    count,_:=nav_jump_links(&mesh,{0,0},jump,links[:],walled)
-    for link in links[:count] {testing.expect(t,!(link.kind==.Jump && (link.start.x<5)!=(link.end.x<5)))}
+    for c in ([]struct {up,down:f32,wall:bool,want:[3]int}{
+        {1.2,6,false,{1,1,1}}, {0.5,6,false,{0,1,1}}, {1.2,2,false,{1,1,0}},
+        {1.2,6,true,{0,0,1}},
+    }) {
+        jump:=Nav_Jump{up=c.up,across=3,down=c.down,radius=0.3,climb=0.3,step=0.25}
+        count,complete:=nav_jump_links(&mesh,{0,0},jump,links[:],walled if c.wall else nil)
+        testing.expect(t,complete)
+        found:[3]int
+        for link in links[:count] {
+            switch {
+            case link.kind==.Jump && link.start.x<5 && link.end.x>5:
+                found[0]+=1
+                testing.expect(t,abs(link.need.up-1)<1e-3 && link.need.across<=3)
+            case link.kind==.Jump && link.start.x>5 && link.end.x<5: found[1]+=1
+            case link.kind==.Drop && link.start.x>9 && link.end.x>10:
+                found[2]+=1
+                testing.expect(t,abs(link.need.down-5)<1e-3)
+            case: testing.expect(t,link.end.y>=-3 && link.kind!=.Drop)
+            }
+        }
+        testing.expectf(t,found==c.want,"%v: jumps up, back and drops %v",c,found)
+    }
     // The arc rises above the higher end and lands on the other.
     link:=Nav_Jump_Link{start={4,0,4},end={6,1,4},kind=.Jump}
     top:=f32(-1)

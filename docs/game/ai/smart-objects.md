@@ -49,8 +49,8 @@ get_ammo :: proc(w:^Agent_World, a:^ai.Act(Act)) -> ai.Status {
 }
 ```
 
-The helper keeps the object in entity slot 0. It stores the offer index, approach flag and retry
-distance in the frame words. Use another slot for a second entity or a separate step for memory.
+Read `behavior.act_entity(a, "object")`. The frame words hold the offer index, approach flag
+and retry distance. Use another name for a second entity or a separate step for memory.
 
 ## A fence or door the game crosses
 

@@ -30,7 +30,7 @@ Perception_Params :: struct {
 Inspect_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity"`,
     subject:editor.Api_Entity_Text `mirai:"text,entity,optional,label=Check sight and memory"`,
-    explain:bool `mirai:"optional,label=Watch this agent and read its latest live decision"`,
+    explain:bool `mirai:"optional,label=Watch this agent and read recent live decisions"`,
 }
 
 Query_Params :: struct {
@@ -110,6 +110,14 @@ Decision_Explain_Result :: struct {
     standing,keep_margin,commit,threshold:f32,
     interrupted:bool,
     proposals:[]Decision_Proposal_Result,
+    recent:[]Recent_Decision `mirai:"label=Live decisions, newest first"`,
+}
+Recent_Decision :: struct {
+    tick:u64,
+    chosen:string,
+    score,threshold:f32,
+    interrupted:bool,
+    alternative:Proposal_Result `mirai:"optional"`,
 }
 Decision_Proposal_Result :: struct {
     action:string,
@@ -339,9 +347,8 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     if p.explain && s.app!=nil {
         watch:=host.app_world_storage(s.app,world.data,behavior.Mind_Explain)
         behavior.mind_explain_watch(watch,e)
-        decision,ok:=behavior.mind_explain_read(watch,e)
-        if ok && entry!=nil && watch.mind==entry.name {
-            r.explain=decision_result(entry,&decision,call.allocator)
+        if watch!=nil && watch.count>0 && entry!=nil && watch.mind==entry.name {
+            r.explain=decision_result(entry,watch,call.allocator)
         } else {
             r.note="Waiting for a live decision. Repeat with explain after the agent thinks."
         }
@@ -387,8 +394,17 @@ sequence_result :: proc(
 
 @(private)
 decision_result :: proc(
-    entry:^behavior.Mind_Entry,d:^ai.Mind_Decision_Explain,allocator:=context.temp_allocator,
+    entry:^behavior.Mind_Entry,watch:^behavior.Mind_Explain,allocator:=context.temp_allocator,
 ) -> (r:Decision_Explain_Result) {
+    d:=&watch.decision
+    r.recent=make([]Recent_Decision,watch.count,allocator)
+    for &row,back in r.recent {
+        past,_:=behavior.mind_explain_recent(watch,watch.target,back)
+        row.tick,row.interrupted=past.tick,past.interrupted
+        row.score,row.threshold=past.score,past.threshold
+        if past.chosen!=ai.MIND_NONE {row.chosen=action_name(entry,past.chosen)}
+        if p:=past.alternative;p.score>0 {row.alternative={action_name(entry,p.action),p.score}}
+    }
     r.tick,r.interrupted=d.tick,d.interrupted
     if d.chosen!=ai.MIND_NONE {r.chosen=action_name(entry,d.chosen)}
     r.standing,r.keep_margin,r.commit,r.threshold=d.standing,d.keep_margin,d.commit,d.threshold

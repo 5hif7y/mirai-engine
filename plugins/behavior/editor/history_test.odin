@@ -276,6 +276,14 @@ inspection_follows_the_guard_from_a_wall_to_a_pending_route_in_the_far_field :: 
 }
 
 @(test)
+the_step_counter_only_appears_for_a_plan :: proc(t:^testing.T) {
+    buffer:[48]u8
+    for c in ([]struct {plan:ai.Mind_Sequence,want:string}{
+        {{},"Walk"},{{index=1,count=3},"2/3  Walk"},{{index=2,count=2},"Walk"},
+    }) {testing.expect_value(t,step_text(buffer[:],"Walk",c.plan),c.want)}
+}
+
+@(test)
 inspect_watches_the_next_live_decision_and_reads_its_factors :: proc(t:^testing.T) {
     f:=new(History_Test);defer free(f)
     defer history_test_close(f)
@@ -297,6 +305,19 @@ inspect_watches_the_next_live_decision_and_reads_its_factors :: proc(t:^testing.
     testing.expect(t,x.chosen=="Walk" && !x.interrupted && x.threshold==1+behavior.MIND_KEEP)
     p:=x.proposals[0]
     testing.expect(t,p.action=="Walk" && p.score==1 && len(p.factors)==1 && p.factors[0]=={"pace",2,0.5})
+    _,error=history_test_call(f,"play.step",`{"for":10}`)
+    if !testing.expect_value(t,error.code,0) {return}
+    text,error=history_test_call(f,"behavior.inspect",params)
+    if !testing.expect_value(t,error.code,0) {return}
+    problem=serial.text_decode(text,&out,context.temp_allocator,skip_unknown=true)
+    recent:=out.explain.recent
+    if !testing.expect(t,problem=="" && len(recent)==behavior.MIND_EXPLAIN_HISTORY) {return}
+    for row,i in recent {
+        testing.expect_value(t,row.tick,11-u64(i))
+        testing.expect_value(t,row.interrupted,row.tick==HISTORY_RUN_FROM)
+    }
+    testing.expect(t,recent[1].chosen=="Run" && recent[1].score==2 && recent[1].threshold==1+behavior.MIND_KEEP)
+    testing.expect(t,recent[1].alternative=={"Walk",1} && recent[2].chosen=="Walk")
 }
 
 @(test)
@@ -318,7 +339,7 @@ behavior_overlays_share_a_view_and_stay_off_during_play :: proc(t:^testing.T) {
     core.add(&w.states,target,{})
     core.add(&w.mind_states,e,{
         state={main={action=1,gen=1},sequence={steps={1=1},count=2,index=1}},
-        main={gen=1,entities={0=target}},
+        main={gen=1,entities={0={behavior.mind_name("target"),target}}},
     })
     core.settle(&f.info,f.data,nil)
     text,error:=history_test_call(f,"behavior.inspect",`{"entity":"Guard"}`)
@@ -330,7 +351,7 @@ behavior_overlays_share_a_view_and_stay_off_during_play :: proc(t:^testing.T) {
     testing.expect(t,out.sequence.steps[0]=="Walk" && out.sequence.steps[1]=="Run")
     core.add(&w.agents,target,{mind=behavior.mind_name("guard")})
     core.add(&w.mind_states,target,{
-        state={main={action=1,gen=2}},main={gen=2,entities={0=e}},
+        state={main={action=1,gen=2}},main={gen=2,entities={0={behavior.mind_name("target"),e}}},
     })
     core.settle(&f.info,f.data,nil)
     behavior_overlays(s)

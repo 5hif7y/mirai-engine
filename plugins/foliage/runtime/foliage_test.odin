@@ -437,16 +437,17 @@ a_pick_names_the_instance_its_batch_draws :: proc(t:^testing.T) {
 // layer alone: the batch of the other stays as it was and changes no light.
 @(test)
 a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
-    renderer:gpu.Renderer
+    renderer:=new(gpu.Renderer)
+    defer free(renderer)
     renderer.allocator=context.allocator
-    if !testing.expect(t,gpu.scene_init(&renderer)) {return}
-    defer gpu.scene_destroy(&renderer)
+    if !testing.expect(t,gpu.scene_init(renderer)) {return}
+    defer gpu.scene_destroy(renderer)
     corners:=[3]gpu.Mesh_Vertex{{position={0,0,0},normal={0,1,0}},{position={1,0,0},normal={0,1,0}},{position={0,0,1},normal={0,1,0}}}
-    mesh,added:=gpu.mesh_add(&renderer,corners[:],{0,1,2})
+    mesh,added:=gpu.mesh_add(renderer,corners[:],{0,1,2})
     if !testing.expect(t,added) {return}
-    app:=host.App{allocator=context.allocator,renderer=&renderer}
+    app:=host.App{allocator=context.allocator,renderer=renderer}
     id:=core.World_Id{index=1}
-    gpu.scene_world(&renderer,render.world_key(id))
+    gpu.scene_world(renderer,render.world_key(id))
     resident:=Foliage_Resident{app=&app,world=id,detail={1,1}}
     defer {build_work_destroy(&resident.work);impostor_draw_destroy(&resident.impostors)}
     owner:=Resident_Owner{transform=mm.TRANSFORM_IDENTITY}

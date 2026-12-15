@@ -72,9 +72,10 @@ cursor_problem :: proc(problems:^core.Problems) -> string {
 // the system's.
 @(test)
 a_cursor_image_takes_a_color_tex_with_a_level_at_its_size :: proc(t:^testing.T) {
-    f:Cursor_Fixture
-    if !cursor_fixture(t,&f,"host-cursor-images") {return}
-    defer cursor_fixture_destroy(&f)
+    f:=new(Cursor_Fixture)
+    defer free(f)
+    if !cursor_fixture(t,f,"host-cursor-images") {return}
+    defer cursor_fixture_destroy(f)
     Saved :: struct {path:string,desc:asset.Texture_Desc}
     files:=[]Saved{
         {"arrow.tex",{id={1,1},width=64,height=64,format=.RGBA8,flags={.Srgb}}},
@@ -89,7 +90,7 @@ a_cursor_image_takes_a_color_tex_with_a_level_at_its_size :: proc(t:^testing.T) 
         {"huge.tex",{id={1,10},width=512,height=512,format=.RGBA8,flags={.Srgb}}},
     }
     for file in files {
-        if !cursor_texture_save(t,&f,file.path,file.desc) {return}
+        if !cursor_texture_save(t,f,file.path,file.desc) {return}
     }
     if !testing.expect(t,assets_init(&f.assets,{root=f.root,capacity=8})) {return}
     Image_Case :: struct {name:string,image:ui.Cursor_Image,fix:string}
@@ -113,9 +114,9 @@ a_cursor_image_takes_a_color_tex_with_a_level_at_its_size :: proc(t:^testing.T) 
         {"no such asset",{texture={9,9}},"a .tex of the project"},
     }
     for c in cases {
-        cursor_declare(&f,{},nil)
+        cursor_declare(f,{},nil)
         problems:core.Problems
-        cursor_declare(&f,c.image,&problems)
+        cursor_declare(f,c.image,&problems)
         text:=cursor_problem(&problems)
         if c.fix=="" {
             testing.expectf(t,text=="","%s: %s",c.name,text)
@@ -126,7 +127,7 @@ a_cursor_image_takes_a_color_tex_with_a_level_at_its_size :: proc(t:^testing.T) 
         // Told once: the next frame asks for the same and reads nothing.
         loads:=f.assets.stats.loads
         again:core.Problems
-        cursor_declare(&f,c.image,&again)
+        cursor_declare(f,c.image,&again)
         testing.expectf(t,again.count==0 && f.assets.stats.loads==loads,"%s: an unchanged frame reads nothing and tells nothing",c.name)
     }
 }
@@ -135,42 +136,44 @@ a_cursor_image_takes_a_color_tex_with_a_level_at_its_size :: proc(t:^testing.T) 
 // loaded it, and not when another file does.
 @(test)
 a_cursor_image_follows_its_file :: proc(t:^testing.T) {
-    f:Cursor_Fixture
-    if !cursor_fixture(t,&f,"host-cursor-reload") {return}
-    defer cursor_fixture_destroy(&f)
-    if !cursor_texture_save(t,&f,"arrow.tex",{id={2,1},width=32,height=32,format=.RGBA8,flags={.Srgb}}) {return}
-    if !cursor_texture_save(t,&f,"other.tex",{id={2,2},width=8,height=8,format=.RGBA8,flags={.Srgb}}) {return}
+    f:=new(Cursor_Fixture)
+    defer free(f)
+    if !cursor_fixture(t,f,"host-cursor-reload") {return}
+    defer cursor_fixture_destroy(f)
+    if !cursor_texture_save(t,f,"arrow.tex",{id={2,1},width=32,height=32,format=.RGBA8,flags={.Srgb}}) {return}
+    if !cursor_texture_save(t,f,"other.tex",{id={2,2},width=8,height=8,format=.RGBA8,flags={.Srgb}}) {return}
     if !testing.expect(t,assets_init(&f.assets,{root=f.root,capacity=8})) {return}
     image:=ui.Cursor_Image{texture={2,1}}
     problems:core.Problems
-    cursor_declare(&f,image,&problems)
+    cursor_declare(f,image,&problems)
     testing.expect(t,platform.Cursor.Pointer in f.app.platform.window.imaged && problems.count==0)
 
-    if !cursor_texture_save(t,&f,"other.tex",{id={2,2},width=16,height=16,format=.RGBA8,flags={.Srgb}}) {return}
+    if !cursor_texture_save(t,f,"other.tex",{id={2,2},width=16,height=16,format=.RGBA8,flags={.Srgb}}) {return}
     testing.expect(t,assets_refresh(&f.assets,{"other.tex"}))
     loads:=f.assets.stats.loads
-    cursor_declare(&f,image,&problems)
+    cursor_declare(f,image,&problems)
     testing.expect(t,f.assets.stats.loads==loads,"another file changing reads nothing")
 
-    if !cursor_texture_save(t,&f,"arrow.tex",{id={2,1},width=32,height=32,format=.RGBA8}) {return}
+    if !cursor_texture_save(t,f,"arrow.tex",{id={2,1},width=32,height=32,format=.RGBA8}) {return}
     testing.expect(t,assets_refresh(&f.assets,{"arrow.tex"}))
-    cursor_declare(&f,image,&problems)
+    cursor_declare(f,image,&problems)
     testing.expect(t,strings.contains(cursor_problem(&problems),"import it as color"),"the new content is read and refused")
     testing.expect(t,platform.Cursor.Pointer not_in f.app.platform.window.imaged)
 
     f.app.density=1
     loads=f.assets.stats.loads
-    cursor_declare(&f,image,&problems)
+    cursor_declare(f,image,&problems)
     testing.expect(t,f.assets.stats.loads==loads+1,"another density reads it again")
 }
 
 // What the window shows from what the game and the editor declare.
 @(test)
 the_cursor_of_the_window_is_the_one_that_holds_the_pointer :: proc(t:^testing.T) {
-    f:Cursor_Fixture
-    if !cursor_fixture(t,&f,"host-cursor-precedence") {return}
-    defer cursor_fixture_destroy(&f)
-    if !cursor_texture_save(t,&f,"arrow.tex",{id={3,1},width=32,height=32,format=.RGBA8,flags={.Srgb}}) {return}
+    f:=new(Cursor_Fixture)
+    defer free(f)
+    if !cursor_fixture(t,f,"host-cursor-precedence") {return}
+    defer cursor_fixture_destroy(f)
+    if !cursor_texture_save(t,f,"arrow.tex",{id={3,1},width=32,height=32,format=.RGBA8,flags={.Srgb}}) {return}
     if !testing.expect(t,assets_init(&f.assets,{root=f.root,capacity=8})) {return}
     Precedence_Case :: struct {
         name:string,

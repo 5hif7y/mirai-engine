@@ -31,7 +31,8 @@ cache_test_step :: proc(w:^Cache_Test_World,h:^destruct.Test_Destruct_Host,tick:
 destructible_geometry_and_detached_group_poses_play_after_the_source_world_is_destroyed :: proc(t:^testing.T) {
     root:=base.test_folder(t,"cache-assets")
     if root=="" {return}
-    h:destruct.Test_Destruct_Host
+    h:=new(destruct.Test_Destruct_Host)
+    defer free(h)
     if !testing.expect(t,host.assets_init(&h.assets,{root=root,capacity=32})) {return}
     defer host.assets_destroy(&h.assets)
     h.app={allocator=context.allocator,assets=&h.assets}
@@ -47,7 +48,7 @@ destructible_geometry_and_detached_group_poses_play_after_the_source_world_is_de
     core.add(&world.meshes,owner,render.Mesh_Renderer{shape=.Cube})
     core.add(&world.configs,owner,destruct.destructible(pieces=4,seed=55))
     test_world_settle(&world)
-    for tick in 0..<4 {cache_test_step(&world,&h,u64(tick))}
+    for tick in 0..<4 {cache_test_step(&world,h,u64(tick))}
     state,has:=core.get(&world.states,owner)
     if !testing.expect(t,has && phys.breakable_valid(core.ref(&world.physics),state.handle)) {return}
     testing.expect_value(t,phys.body_of(core.ref(&world.physics),owner),phys.breakable_body(core.ref(&world.physics),state.handle))
@@ -61,7 +62,7 @@ destructible_geometry_and_detached_group_poses_play_after_the_source_world_is_de
     testing.expect_value(t,capture(&record,&world,&h.cache,source[:],0),cache.Cache_Error.None)
     testing.expect_value(t,len(record.tracks),4)
     destruct.damage(&world.requests,owner,{3,2,-4},4,1e6,{2,4,1})
-    cache_test_step(&world,&h,4)
+    cache_test_step(&world,h,4)
     groups:[16]destruct.Group_Info
     count:=destruct.groups(destruct.Destruct_View{core.ref(&world.physics),core.read(&world.states),core.read(&world.groups),core.ref(&h.cache)},owner,groups[:])
     testing.expect(t,count>1)
@@ -72,7 +73,7 @@ destructible_geometry_and_detached_group_poses_play_after_the_source_world_is_de
     testing.expect(t,phys.simulate(&world.physics,nil,&h.app.jobs,1.0/60))
     testing.expect_value(t,capture(&record,&world,&h.cache,source[:],1.0/60),cache.Cache_Error.None)
     destruct.slice(&world.requests,owner,{3,2,-4},{1,0,0})
-    cache_test_step(&world,&h,5)
+    cache_test_step(&world,h,5)
     testing.expect(t,phys.simulate(&world.physics,nil,&h.app.jobs,1.0/60))
     testing.expect_value(t,capture(&record,&world,&h.cache,source[:],2.0/60),cache.Cache_Error.None)
     testing.expect(t,len(record.tracks)>4)

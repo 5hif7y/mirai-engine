@@ -16,8 +16,10 @@ visibility_replicates_an_entity_only_to_the_connections_whose_seat_shares_a_bit 
     if !described {return}
     defer test_info_destroy(&info)
     worlds:[2]Net_Test_World
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     for &world,index in worlds {net_test_init(&world,&info);apps[index]={allocator=context.allocator,tick_dt=1.0/60}}
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}

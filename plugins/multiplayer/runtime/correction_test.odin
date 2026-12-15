@@ -130,8 +130,10 @@ correction_run :: proc(t:^testing.T,settings:Net_Settings,link:Correction_Link,s
     info.loops[.Game][.Fixed]=correction_fixed
     worlds:[2]Net_Test_World
     shares:[2]Correction_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     bodies:[2][CORRECTION_BODIES]core.Entity
     for &world,index in worlds {
         bodies[index]=correction_world(&world,&info)
@@ -350,20 +352,21 @@ correction_fixture_position :: proc(f:^Correction_Fixture) -> [3]f32 {
 @(test)
 a_correction_holds_its_window_at_every_tick_rate :: proc(t:^testing.T) {
     for rate in ([]int{60,240,480}) {
-        f:Correction_Fixture
-        defer correction_fixture_destroy(&f)
-        if !correction_fixture_init(t,&f,.Predicted,{max_objects=8,predicted_capacity=8},rate) {return}
+        f:=new(Correction_Fixture)
+        defer free(f)
+        defer correction_fixture_destroy(f)
+        if !correction_fixture_init(t,f,.Predicted,{max_objects=8,predicted_capacity=8},rate) {return}
         s:=&f.session
         c:=&s.client
         depth:=int(wire.HISTORY_SECONDS*f32(rate))
         window:=int(0.3*f32(rate)+0.5)
         testing.expectf(t,c.history==depth+1,"%d Hz: a history of %d slots, not %d",rate,c.history,depth+1)
-        for tick in 11..=depth+10 {correction_fixture_tick(&f,u32(tick))}
+        for tick in 11..=depth+10 {correction_fixture_tick(f,u32(tick))}
         newest:=c.newest
         _,kept:=record_of(c,&s.desc,&c.replicas[1],newest-u32(depth))
         _,gone:=record_of(c,&s.desc,&c.replicas[1],newest-u32(depth)-1)
         testing.expectf(t,kept && !gone,"%d Hz: the history reaches %d ticks back",rate,depth)
-        correction_fixture_state(&f,newest-u32(window),{0,0.1,0})
+        correction_fixture_state(f,newest-u32(window),{0,0.1,0})
         client_reconcile(s,core.world_ref(&f.world,&f.info),&f.app,1/f32(rate))
         testing.expectf(t,s.stats.corrected==1 && s.stats.deferred==0,"%d Hz: a state %d ticks old runs again (corrected %d, deferred %d)",rate,window,s.stats.corrected,s.stats.deferred)
     }
@@ -376,8 +379,10 @@ a_client_keeps_the_history_of_its_server :: proc(t:^testing.T) {
     if !described {return}
     defer test_info_destroy(&info)
     worlds:[2]Net_Test_World
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     for &world,index in worlds {net_test_init(&world,&info);apps[index]={info=&info,allocator=context.allocator,tick_dt=1.0/240}}
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
@@ -413,22 +418,23 @@ a_client_keeps_the_history_of_its_server :: proc(t:^testing.T) {
 // and the ticks predicted before are not compared again.
 @(test)
 an_error_too_deep_for_the_frame_puts_the_replica_where_the_server_carries_it :: proc(t:^testing.T) {
-    f:Correction_Fixture
-    defer correction_fixture_destroy(&f)
-    if !correction_fixture_init(t,&f,.Predicted,{max_objects=8,predicted_capacity=8,replication={history_seconds=0.5},max_resimulate=4}) {return}
+    f:=new(Correction_Fixture)
+    defer free(f)
+    defer correction_fixture_destroy(f)
+    if !correction_fixture_init(t,f,.Predicted,{max_objects=8,predicted_capacity=8,replication={history_seconds=0.5},max_resimulate=4}) {return}
     s:=&f.session
     r:=&s.client.replicas[1]
     ref:=core.world_ref(&f.world,&f.info)
     third,_:=record_of(&s.client,&s.desc,r,3)
     before,_:=replica_now(s,net_tables(ref),r)
     wanted:=before.position+{0,0.1,0}
-    correction_fixture_state(&f,3,{0,0.1,0})
+    correction_fixture_state(f,3,{0,0.1,0})
     client_reconcile(s,ref,&f.app,1.0/60)
     testing.expect(t,s.stats.corrected==0 && s.stats.deferred==1 && s.stats.placed==1)
     now,_:=replica_now(s,net_tables(ref),r)
     testing.expectf(t,linalg.length(now.position-wanted)<0.002,"the replica is at %v, and the server carries it to %v",now.position,wanted)
     testing.expectf(t,linalg.length(now.position+r.smoothing.offset-before.position)<1e-4,"it is drawn at %v, and was at %v",now.position+r.smoothing.offset,before.position)
-    correction_fixture_send(&f,8,{id=1,position=wanted+{0,0.3,0},rotation=1,scale={1,1,1}},{})
+    correction_fixture_send(f,8,{id=1,position=wanted+{0,0.3,0},rotation=1,scale={1,1,1}},{})
     client_reconcile(s,ref,&f.app,1.0/60)
     testing.expect(t,s.stats.corrected==0 && s.stats.placed==1,"a tick predicted before it was placed is not compared")
     for _ in 0..<60 {client_frame(s,ref,1.0/60)}
@@ -440,17 +446,18 @@ an_error_too_deep_for_the_frame_puts_the_replica_where_the_server_carries_it :: 
 // with, and the replica goes where the server had it, carried to the present.
 @(test)
 a_state_older_than_the_history_puts_the_replica_where_the_server_had_it :: proc(t:^testing.T) {
-    f:Correction_Fixture
-    defer correction_fixture_destroy(&f)
-    if !correction_fixture_init(t,&f,.Predicted,{max_objects=8,predicted_capacity=8,replication={history_seconds=7.0/60}}) {return}
+    f:=new(Correction_Fixture)
+    defer free(f)
+    defer correction_fixture_destroy(f)
+    if !correction_fixture_init(t,f,.Predicted,{max_objects=8,predicted_capacity=8,replication={history_seconds=7.0/60}}) {return}
     c:=&f.session.client
     _,kept:=record_of(c,&f.session.desc,&c.replicas[1],1)
     testing.expect(t,!kept,"tick 1 is out of a history of 8 ticks at tick 10")
-    before:=correction_fixture_position(&f)
+    before:=correction_fixture_position(f)
     unverified:=f.session.stats.unverified
     there:=before+{0,0,2}
     velocity:=[3]f32{1,0,0}
-    correction_fixture_send(&f,1,{id=1,position=there,rotation=quaternion(w=1,x=0,y=0,z=0),scale={1,1,1}},{linear=velocity})
+    correction_fixture_send(f,1,{id=1,position=there,rotation=quaternion(w=1,x=0,y=0,z=0),scale={1,1,1}},{linear=velocity})
     client_reconcile(&f.session,core.world_ref(&f.world,&f.info),&f.app,1.0/60)
     // The state the replica was made with is older still: both go uncompared, and only the newest places it.
     testing.expectf(t,f.session.stats.unverified-unverified>=1,"%d states uncompared",f.session.stats.unverified-unverified)
@@ -506,9 +513,10 @@ authoritative_states_are_found_by_their_tick_and_the_newest_before_it :: proc(t:
 // restores the World keeps them, and a warm correction notes without allocating.
 @(test)
 a_correction_notes_its_tick_entity_field_and_magnitude_outside_the_world :: proc(t:^testing.T) {
-    f:Correction_Fixture
-    defer correction_fixture_destroy(&f)
-    if !correction_fixture_init(t,&f,.Predicted,{max_objects=8,predicted_capacity=8,max_resimulate=6}) {return}
+    f:=new(Correction_Fixture)
+    defer free(f)
+    defer correction_fixture_destroy(f)
+    if !correction_fixture_init(t,f,.Predicted,{max_objects=8,predicted_capacity=8,max_resimulate=6}) {return}
     s:=&f.session
     d:=&s.diagnostics
     ref:=core.world_ref(&f.world,&f.info)
@@ -526,7 +534,7 @@ a_correction_notes_its_tick_entity_field_and_magnitude_outside_the_world :: proc
         // A tick ahead each time, so that every state is newer than what was compared before.
         for _ in 0..<c.back {
             tick+=1
-            correction_fixture_tick(&f,tick)
+            correction_fixture_tick(f,tick)
         }
         at:=s.client.newest-c.back
         record,_:=record_of(&s.client,&s.desc,&s.client.replicas[1],at)

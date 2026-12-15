@@ -97,9 +97,10 @@ scene_test_ranges :: proc(f:^Scene_Test) -> []f32 {
 
 @(test)
 a_load_brings_instances_up_to_date_with_their_prefabs_unless_the_assets_are_cooked :: proc(t:^testing.T) {
-    p:Scene_Test_Project
-    if !scene_test_project_open(t,&p,"resolve") {return}
-    defer scene_test_project_close(&p)
+    p:=new(Scene_Test_Project)
+    defer free(p)
+    if !scene_test_project_open(t,p,"resolve") {return}
+    defer scene_test_project_close(p)
     lamp_path:=fmt.tprintf("%s/lamp.prefab",p.folder)
     lamp:=lamp_write(t,&p.types,lamp_path,1)
     level:asset.Scene;asset.scene_init(&level,&p.types,{0x1a,2});defer asset.scene_destroy(&level)
@@ -133,9 +134,10 @@ a_load_brings_instances_up_to_date_with_their_prefabs_unless_the_assets_are_cook
 // scene and the component, as is a component the world does not have.
 @(test)
 a_scene_saved_with_another_layout_of_a_component_loads_it_by_field_names :: proc(t:^testing.T) {
-    p:Scene_Test_Project
-    if !scene_test_project_open(t,&p,"migrate") {return}
-    defer scene_test_project_close(&p)
+    p:=new(Scene_Test_Project)
+    defer free(p)
+    if !scene_test_project_open(t,p,"migrate") {return}
+    defer scene_test_project_close(p)
     old:asset.Scene;asset.scene_init(&old,&p.types,{0x3a,1});defer asset.scene_destroy(&old)
     asset.scene_entity_add(&old,1,0,"Lamp")
     testing.expect_value(t,asset.scene_set(&old,1,"Scene_Test_Lamp",&Scene_Test_Old_Lamp{power=4,flicker=7}),asset.Error.None)
@@ -168,9 +170,10 @@ a_scene_saved_with_another_layout_of_a_component_loads_it_by_field_names :: proc
 // scene do not load, and a reference to a scene that is not there is counted.
 @(test)
 a_referenced_scene_hangs_from_each_reference_with_its_own_ids :: proc(t:^testing.T) {
-    p:Scene_Test_Project
-    if !scene_test_project_open(t,&p,"reference") {return}
-    defer scene_test_project_close(&p)
+    p:=new(Scene_Test_Project)
+    defer free(p)
+    if !scene_test_project_open(t,p,"reference") {return}
+    defer scene_test_project_close(p)
     ROOM :: base.Asset_Id{0x2a,1}
     LEVEL :: base.Asset_Id{0x2a,2}
     room:asset.Scene;asset.scene_init(&room,&p.types,ROOM);defer asset.scene_destroy(&room)
@@ -264,9 +267,10 @@ a_referenced_scene_hangs_from_each_reference_with_its_own_ids :: proc(t:^testing
 // wait, and what the run holds (its requests) goes on in the World loaded.
 @(test)
 a_scene_loads_in_phases_and_replaces_the_world_at_its_end :: proc(t:^testing.T) {
-    p:Scene_Test_Project
-    if !scene_test_project_open(t,&p,"phases") {return}
-    defer scene_test_project_close(&p)
+    p:=new(Scene_Test_Project)
+    defer free(p)
+    if !scene_test_project_open(t,p,"phases") {return}
+    defer scene_test_project_close(p)
     LEVEL :: base.Asset_Id{0x3a,1}
     level:asset.Scene;asset.scene_init(&level,&p.types,LEVEL);defer asset.scene_destroy(&level)
     light:=Scene_Test_Lamp{7,1}
@@ -326,9 +330,10 @@ scene_test_lamps :: proc(t:^testing.T,types:^asset.Types,id:base.Asset_Id,count:
 // as it was, and one that works replaces it.
 @(test)
 a_load_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^testing.T) {
-    p:Scene_Test_Project
-    if !scene_test_project_open(t,&p,"halfway") {return}
-    defer scene_test_project_close(&p)
+    p:=new(Scene_Test_Project)
+    defer free(p)
+    if !scene_test_project_open(t,p,"halfway") {return}
+    defer scene_test_project_close(p)
     Level :: struct {name:string,id:base.Asset_Id,range:f32,broken:bool}
     levels:=[3]Level{{"first.scene",{0x1b,1},2,false},{"broken.scene",{0x1b,2},3,true},{"second.scene",{0x1b,3},4,false}}
     for level in levels {
@@ -713,9 +718,10 @@ untrusted_block_set :: proc(level:^asset.Scene,block:Scene_Test_Block) {
 // there; anything else fails saying what failed, and leaves the world as it was.
 @(test)
 an_untrusted_level_loads_only_what_its_rules_allow :: proc(t:^testing.T) {
-    p:Scene_Test_Project
-    guest,ok:=untrusted_project_open(t,&p,"untrusted")
-    defer scene_test_project_close(&p)
+    p:=new(Scene_Test_Project)
+    defer free(p)
+    guest,ok:=untrusted_project_open(t,p,"untrusted")
+    defer scene_test_project_close(p)
     if !ok {return}
     allowed:=[]typeid{Scene_Test_Block,Scene_Test_Lamp}
     referencing:=[]typeid{Scene_Test_Block,Scene_Test_Lamp,Scene_Reference}
@@ -787,9 +793,10 @@ an_untrusted_level_loads_only_what_its_rules_allow :: proc(t:^testing.T) {
 // returns: it fails leaving the world as it was or loads, and frees all it took.
 @(test)
 an_untrusted_level_of_random_bytes_or_values_never_crashes :: proc(t:^testing.T) {
-    p:Scene_Test_Project
-    guest,ok:=untrusted_project_open(t,&p,"hostile")
-    defer scene_test_project_close(&p)
+    p:=new(Scene_Test_Project)
+    defer free(p)
+    guest,ok:=untrusted_project_open(t,p,"hostile")
+    defer scene_test_project_close(p)
     if !ok {return}
     allowed:=[]typeid{Scene_Test_Block,Scene_Test_Lamp,Scene_Reference}
     w:=host.app_world_ref(&p.app,p.world)

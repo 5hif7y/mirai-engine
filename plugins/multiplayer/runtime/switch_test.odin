@@ -12,9 +12,10 @@ import wire "mirai:net"
 // twice its steady step in a tick, while its place jumps half a meter each time.
 @(test)
 a_replica_changes_between_interpolated_and_predicted_without_a_jump_in_what_is_drawn :: proc(t:^testing.T) {
-    f:Correction_Fixture
-    defer correction_fixture_destroy(&f)
-    if !correction_fixture_init(t,&f,.Shown,{max_objects=8,predicted_capacity=8,replication={history_seconds=0.5}}) {return}
+    f:=new(Correction_Fixture)
+    defer free(f)
+    defer correction_fixture_destroy(f)
+    if !correction_fixture_init(t,f,.Shown,{max_objects=8,predicted_capacity=8,replication={history_seconds=0.5}}) {return}
     s:=&f.session
     c:=&s.client
     r:=&c.replicas[1]
@@ -34,7 +35,7 @@ a_replica_changes_between_interpolated_and_predicted_without_a_jump_in_what_is_d
         // From tick 60 to 100 it shares a group of the simulation with what this client drives.
         if tick>=60 && tick<=100 {r.touched,r.touched_set=c.newest,true}
         client_reconcile(s,ref,&f.app,1.0/60)
-        correction_fixture_tick(&f,tick)
+        correction_fixture_tick(f,tick)
         client_frame(s,ref,1.0/60)
         if seen==0 || modes[seen-1]!=r.mode {
             if !testing.expect(t,seen<len(modes),"it changed timeline more than twice") {return}
@@ -68,9 +69,10 @@ a_replica_changes_between_interpolated_and_predicted_without_a_jump_in_what_is_d
 // outlives its replica; without a replica only its mark goes.
 @(test)
 a_predicted_spawn_is_taken_by_its_replica_once_across_a_loss_and_a_correction :: proc(t:^testing.T) {
-    f:Correction_Fixture
-    defer correction_fixture_destroy(&f)
-    if !correction_fixture_init(t,&f,.Predicted,{max_objects=8,predicted_capacity=8,replication={history_seconds=0.5}}) {return}
+    f:=new(Correction_Fixture)
+    defer free(f)
+    defer correction_fixture_destroy(f)
+    if !correction_fixture_init(t,f,.Predicted,{max_objects=8,predicted_capacity=8,replication={history_seconds=0.5}}) {return}
     s:=&f.session
     c:=&s.client
     ref:=core.world_ref(&f.world,&f.info)
@@ -87,11 +89,11 @@ a_predicted_spawn_is_taken_by_its_replica_once_across_a_loss_and_a_correction ::
         core.settle(&f.info,&f.world,nil)
         return kind
     }
-    bullet,grenade:=kind_of(&f,false),kind_of(&f,true)
+    bullet,grenade:=kind_of(f,false),kind_of(f,true)
     ids:=[2]base.Entity_Id{spawn_id(7,12,bullet,0),spawn_id(7,12,bullet,1)}
     testing.expect(t,ids[0]!=0 && ids[0]!=ids[1] && ids[0]!=spawn_id(7,13,bullet,0) && ids[0]!=spawn_id(8,12,bullet,0) && ids[0]!=spawn_id(7,12,grenade,0))
     f.shared.spawn_at,f.shared.spawns=12,2
-    for tick in u32(11)..=14 {correction_fixture_tick(&f,tick)}
+    for tick in u32(11)..=14 {correction_fixture_tick(f,tick)}
     made:[2]core.Entity
     for id,k in ids {
         made[k]=core.entity_of(&f.world.entities,id)
@@ -119,50 +121,50 @@ a_predicted_spawn_is_taken_by_its_replica_once_across_a_loss_and_a_correction ::
         testing.expectf(t,e!=core.NONE && r.entity==e && linked && link.object==r.object && !core.has(&f.world.spawns,e) && core.count(&f.world.transforms)==entities,
             "%s: the replica has entity %v, the Id is of %v (linked %v), and the world has %d entities of %d",what,r.entity,e,linked,core.count(&f.world.transforms),entities)
     }
-    first:=create(&f,ref,type,words,Object(2),ids[0])
-    taken(t,&f,first,ids[0],entities,"as its creation arrives")
+    first:=create(f,ref,type,words,Object(2),ids[0])
+    taken(t,f,first,ids[0],entities,"as its creation arrives")
     testing.expect(t,first.entity==made[0] && first.mode==.Predicted && !first.adopted,"the one the client made, predicted, and the replica's own")
-    for tick in u32(15)..=17 {correction_fixture_tick(&f,tick)}
+    for tick in u32(15)..=17 {correction_fixture_tick(f,tick)}
     testing.expect(t,core.has(&f.world.spawns,made[1]),"the second waits for its replica")
-    second:=create(&f,ref,type,words,Object(3),ids[1])
-    taken(t,&f,second,ids[1],entities,"as its lost creation arrives")
+    second:=create(f,ref,type,words,Object(3),ids[1])
+    taken(t,f,second,ids[1],entities,"as its lost creation arrives")
     testing.expect(t,second.entity==made[1] && second.mode==.Predicted,"the second the client made")
 
     // The server corrects the body of the client at a tick before the spawn: the tick of the spawn runs again.
-    correction_fixture_state(&f,11,{0,0.2,0})
+    correction_fixture_state(f,11,{0,0.2,0})
     client_reconcile(s,ref,&f.app,1.0/60)
     testing.expect_value(t,s.stats.corrected,u64(1))
-    taken(t,&f,first,ids[0],entities,"the first, after the tick of the spawn ran again")
-    taken(t,&f,second,ids[1],entities,"the second, after the tick of the spawn ran again")
+    taken(t,f,first,ids[0],entities,"the first, after the tick of the spawn ran again")
+    taken(t,f,second,ids[1],entities,"the second, after the tick of the spawn ran again")
     testing.expect_value(t,f.shared.sent,1) // the tick that ran again sent nothing
 
     // The ticks that run again no longer make them, and the server did: each replica makes its entity.
     f.shared.spawn_at=0
-    correction_fixture_state(&f,11,{0,0.4,0})
+    correction_fixture_state(f,11,{0,0.4,0})
     client_reconcile(s,ref,&f.app,1.0/60)
     testing.expect(t,s.stats.corrected==2 && core.alive(&f.world.entities,first.entity) && core.alive(&f.world.entities,second.entity) && core.count(&f.world.transforms)==entities)
 
     // One the server never makes goes once the history is past.
     f.shared.spawn_at,f.shared.spawns=u64(c.newest+1),1
     alone:=spawn_id(7,f.shared.spawn_at,bullet,0)
-    correction_fixture_tick(&f,c.newest+1)
+    correction_fixture_tick(f,c.newest+1)
     testing.expect(t,core.entity_of(&f.world.entities,alone)!=core.NONE)
-    for _ in 0..<c.history+1 {correction_fixture_tick(&f,c.newest+1)}
+    for _ in 0..<c.history+1 {correction_fixture_tick(f,c.newest+1)}
     testing.expect(t,core.entity_of(&f.world.entities,alone)==core.NONE,"nothing confirmed it within the history")
 
     // A bullet and a grenade in a tick, and the server, out of ammo, makes only the grenade: its only spawn of that kind.
     f.shared.spawn_at,f.shared.spawns,f.shared.late=u64(c.newest+1),2,true
     shot:=spawn_id(7,f.shared.spawn_at,bullet,0)
     thrown:=spawn_id(7,f.shared.spawn_at,grenade,0)
-    correction_fixture_tick(&f,c.newest+1)
+    correction_fixture_tick(f,c.newest+1)
     f.shared.spawn_at,f.shared.late=0,false
     made[0],made[1]=core.entity_of(&f.world.entities,shot),core.entity_of(&f.world.entities,thrown)
     if !testing.expect(t,made[0]!=core.NONE && made[1]!=core.NONE && core.has(&f.world.lates,made[1]),"the client made both, each with the Id of its kind") {return}
     entities=core.count(&f.world.transforms)
-    throw:=create(&f,ref,net_test_type(s,ref,made[1]),words,Object(5),thrown)
-    taken(t,&f,throw,thrown,entities,"the grenade")
+    throw:=create(f,ref,net_test_type(s,ref,made[1]),words,Object(5),thrown)
+    taken(t,f,throw,thrown,entities,"the grenade")
     testing.expect(t,throw.entity==made[1] && core.has(&f.world.spawns,made[0]),"the grenade takes the grenade; the bullet waits")
-    for _ in 0..<c.history+1 {correction_fixture_tick(&f,c.newest+1)}
+    for _ in 0..<c.history+1 {correction_fixture_tick(f,c.newest+1)}
     testing.expect(t,!core.alive(&f.world.entities,made[0]) && throw.entity==made[1],"the bullet nothing confirmed goes")
 
     // What a library makes with the Id both ends draw and keeps (the piece of a fracture).
@@ -175,12 +177,12 @@ a_predicted_spawn_is_taken_by_its_replica_once_across_a_loss_and_a_correction ::
         correction_fixture_tick(f,f.session.client.newest+1)
         return e
     }
-    piece:=kept(&f,98)
-    held:=create(&f,ref,type,words,Object(4),98)
+    piece:=kept(f,98)
+    held:=create(f,ref,type,words,Object(4),98)
     testing.expect(t,held.entity==piece && held.adopted && !core.has(&f.world.spawns,piece),"a replica takes what a library keeps, which outlives it")
-    lone:=kept(&f,99)
+    lone:=kept(f,99)
     testing.expect(t,core.has(&f.world.spawns,lone))
-    for _ in 0..<c.history+1 {correction_fixture_tick(&f,c.newest+1)}
+    for _ in 0..<c.history+1 {correction_fixture_tick(f,c.newest+1)}
     core.settle(&f.info,&f.world,nil)
     testing.expect(t,core.alive(&f.world.entities,lone) && !core.has(&f.world.spawns,lone),"what a library keeps stays; without a replica only its mark goes")
 }

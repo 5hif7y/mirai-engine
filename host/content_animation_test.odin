@@ -108,14 +108,15 @@ animation_samples :: proc(content:^Content_Animation) -> []mm.Vec4 {
 // same samples, until the .anim or its skeleton change; a damaged one is compressed and written again.
 @(test)
 a_compressed_animation_is_kept_in_the_cache_by_what_it_is_made_from :: proc(t:^testing.T) {
-    f:Animation_Fixture
-    if !animation_fixture(t,&f,"animation-cache") {return}
-    defer animation_fixture_destroy(&f)
+    f:=new(Animation_Fixture)
+    defer free(f)
+    if !animation_fixture(t,f,"animation-cache") {return}
+    defer animation_fixture_destroy(f)
     app:=&f.app
     content:=content_animation(app,ANIMATION_ID)
     if !testing.expect(t,content!=nil && app.content.stats.compressed==1) {return}
     compressed:=animation_samples(content)
-    files:=animation_cache_files(&f)
+    files:=animation_cache_files(f)
     if !testing.expect_value(t,len(files),1) {return}
     testing.expect(t,len(compressed)>0)
 
@@ -129,17 +130,17 @@ a_compressed_animation_is_kept_in_the_cache_by_what_it_is_made_from :: proc(t:^t
     }
 
     // The .anim changes: the load compresses it again, and the old compression goes.
-    testing.expect(t,animation_fixture_write(t,&f,2) && assets_refresh(&f.assets,{"walk.anim"}))
+    testing.expect(t,animation_fixture_write(t,f,2) && assets_refresh(&f.assets,{"walk.anim"}))
     testing.expect_value(t,content_refresh(app),1)
     testing.expect_value(t,app.content.stats.compressed,1)
-    after:=animation_cache_files(&f)
+    after:=animation_cache_files(f)
     testing.expect(t,len(after)==1 && after[0]!=files[0],"one compression per asset")
 
     // So does the skeleton it is measured on.
-    testing.expect(t,animation_fixture_skeleton(t,&f,.5) && assets_refresh(&f.assets,{"rig.skeleton"}))
+    testing.expect(t,animation_fixture_skeleton(t,f,.5) && assets_refresh(&f.assets,{"rig.skeleton"}))
     app_content_destroy(app)
     testing.expect(t,content_animation(app,ANIMATION_ID)!=nil && app.content.stats.compressed==1)
-    files=animation_cache_files(&f)
+    files=animation_cache_files(f)
     if !testing.expect_value(t,len(files),1) {return}
 
     // A damaged compression is not trusted: the load compresses and writes it whole.
@@ -154,7 +155,7 @@ a_compressed_animation_is_kept_in_the_cache_by_what_it_is_made_from :: proc(t:^t
 
     // Neither is one another build left under the same name whose clips are not those of the
     // .anim: it reads whole, and the load compresses the .anim and writes the cache again.
-    files=animation_cache_files(&f)
+    files=animation_cache_files(f)
     if !testing.expect_value(t,len(files),1) {return}
     path=fmt.tprintf("%s/%s",f.cache,files[0])
     stale:asset.Document
@@ -177,18 +178,19 @@ a_compressed_animation_is_kept_in_the_cache_by_what_it_is_made_from :: proc(t:^t
 // reload keeps the library it had meanwhile. Once loaded, asking for it allocates nothing.
 @(test)
 an_animation_compresses_in_a_job_and_keeps_what_it_had_until_it_ends :: proc(t:^testing.T) {
-    f:Animation_Fixture
-    if !animation_fixture(t,&f,"animation-jobs",threads=2) {return}
-    defer animation_fixture_destroy(&f)
+    f:=new(Animation_Fixture)
+    defer free(f)
+    if !animation_fixture(t,f,"animation-jobs",threads=2) {return}
+    defer animation_fixture_destroy(f)
     app:=&f.app
     if !testing.expect(t,content_animation(app,ANIMATION_ID)==nil && content_animation_pending(app,ANIMATION_ID),"it is pending, not failed") {return}
     content:=content_animation_wait(app,ANIMATION_ID)
     if !testing.expect(t,content!=nil && !content_animation_pending(app,ANIMATION_ID) && app.content.stats.compressed==1) {return}
-    testing.expect_value(t,len(animation_cache_files(&f)),1)
+    testing.expect_value(t,len(animation_cache_files(f)),1)
     generation:=content.generation
     before:=animation_samples(content)
 
-    testing.expect(t,animation_fixture_write(t,&f,2) && assets_refresh(&f.assets,{"walk.anim"}))
+    testing.expect(t,animation_fixture_write(t,f,2) && assets_refresh(&f.assets,{"walk.anim"}))
     content_refresh(app)
     entry:=&app.content.animations[app.content.index[ANIMATION_ID].index]
     if !testing.expect(t,entry.load!=nil) {return}
@@ -207,17 +209,18 @@ an_animation_compresses_in_a_job_and_keeps_what_it_had_until_it_ends :: proc(t:^
 
 @(test)
 starting_a_world_takes_its_recompressed_clips_and_leaves_other_jobs_for_the_next_frame :: proc(t:^testing.T) {
-    f:Animation_Fixture
-    if !animation_fixture(t,&f,"animation-play",threads=2) {return}
-    defer animation_fixture_destroy(&f)
+    f:=new(Animation_Fixture)
+    defer free(f)
+    if !animation_fixture(t,f,"animation-play",threads=2) {return}
+    defer animation_fixture_destroy(f)
     app:=&f.app
     OTHER :: base.Asset_Id{0xa1,2}
-    if !animation_fixture_write(t,&f,1,OTHER,"other.anim") || !testing.expect(t,assets_refresh(&f.assets,{"other.anim"})) {return}
+    if !animation_fixture_write(t,f,1,OTHER,"other.anim") || !testing.expect(t,assets_refresh(&f.assets,{"other.anim"})) {return}
     content:=content_animation_wait(app,ANIMATION_ID)
     if !testing.expect(t,content!=nil) {return}
     before:=animation_samples(content)
     generation:=content.generation
-    if !animation_fixture_write(t,&f,2) || !testing.expect(t,assets_refresh(&f.assets,{"walk.anim"})) {return}
+    if !animation_fixture_write(t,f,2) || !testing.expect(t,assets_refresh(&f.assets,{"walk.anim"})) {return}
     content_refresh(app)
     testing.expect(t,content_animation(app,ANIMATION_ID)==content && content.generation==generation)
     if !testing.expect(t,content_animation(app,OTHER)==nil && content_animation_pending(app,OTHER)) {return}
@@ -248,9 +251,10 @@ content_frame_fixed :: proc(world,shared,editor,app:rawptr) {
 // reload, which says that it replaced what those frames read.
 @(test)
 a_frame_played_again_finds_the_content_it_found_when_it_played :: proc(t:^testing.T) {
-    f:Animation_Fixture
-    if !animation_fixture(t,&f,"animation-frames",threads=2) {return}
-    defer animation_fixture_destroy(&f)
+    f:=new(Animation_Fixture)
+    defer free(f)
+    if !animation_fixture(t,f,"animation-frames",threads=2) {return}
+    defer animation_fixture_destroy(f)
     p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
     if !testing.expect_value(t,error,platform.Error.None) {return}
     defer platform.destroy(p)
@@ -296,7 +300,7 @@ a_frame_played_again_finds_the_content_it_found_when_it_played :: proc(t:^testin
     testing.expect(t,content_animation(app,ANIMATION_ID)!=nil && !pending,"outside a replay it is")
 
     testing.expect(t,!content_reloaded_after(app,records[2].content))
-    testing.expect(t,animation_fixture_write(t,&f,2) && assets_refresh(&f.assets,{"walk.anim"}))
+    testing.expect(t,animation_fixture_write(t,f,2) && assets_refresh(&f.assets,{"walk.anim"}))
     content_refresh(app)
     if !testing.expect(t,entry.load!=nil) {return}
     jobs.wait(&app.jobs,jobs.OWNER,&entry.load.counter)

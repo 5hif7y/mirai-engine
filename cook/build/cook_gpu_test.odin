@@ -81,7 +81,9 @@ a_cook_ships_what_the_scenes_and_the_roots_reach_as_the_runtime_loads_it :: proc
     blocks,_:=cooked_format(t,&types,fmt.tprintf("%s/textures/blocks.tex",output))
     testing.expect(t,icon==.RGBA8 && blocks==.BC1 && report.textures_compressed==2)
     summary:=cook_summary(&report,context.temp_allocator)
-    testing.expect(t,strings.contains(summary,"assets: 12 of 14 files from 6 roots") && strings.contains(summary,"2 textures compressed") && strings.contains(summary,"  textures/unused.tex (") && strings.contains(summary,"missing: materials/lost.mat depends on 00000000000000090000000000000009"),summary)
+    testing.expect(t,strings.contains(summary,"assets: 12 of 14 files from 6 roots") && strings.contains(summary,"2 textures compressed") && !strings.contains(summary,"left out") && !strings.contains(summary,"textures/unused.tex") && strings.contains(summary,"missing: materials/lost.mat depends on 00000000000000090000000000000009"),summary)
+    verbose_summary:=cook_summary(&report,context.temp_allocator,verbose=true)
+    testing.expect(t,strings.contains(verbose_summary,"  textures/unused.tex ("),verbose_summary)
 
     // A root that is no longer one: its files leave the output.
     testing.expect(t,os.write_entire_file(manifest,`{"roots":["ui/hud.ui"],"textures":"keep"}`)==nil)
@@ -105,7 +107,9 @@ a_cook_ships_what_the_scenes_and_the_roots_reach_as_the_runtime_loads_it :: proc
     testing.expect(t,len(report.missing)==1 && report.missing[0].id==ABSENT,"a texture a material names is not missing on a server")
     testing.expect(t,!os.exists(fmt.tprintf("%s/textures",server)) && !os.exists(fmt.tprintf("%s/ui",server)))
     summary=cook_summary(&report,context.temp_allocator)
-    testing.expect(t,strings.contains(summary,"only shown or heard, which a dedicated server does not ship:\n  textures/blocks.tex") && strings.contains(summary,"that nothing reaches:\n  materials/lonely.mat"),summary)
+    testing.expect(t,!strings.contains(summary,"left out") && !strings.contains(summary,"textures/blocks.tex") && !strings.contains(summary,"materials/lonely.mat"),summary)
+    verbose_summary=cook_summary(&report,context.temp_allocator,verbose=true)
+    testing.expect(t,strings.contains(verbose_summary,"only shown or heard, which a dedicated server does not ship:\n  textures/blocks.tex") && strings.contains(verbose_summary,"that nothing reaches:\n  materials/lonely.mat"),verbose_summary)
 }
 
 // Files cooked at once on many workers are the files and the report of a

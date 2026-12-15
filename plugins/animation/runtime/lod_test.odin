@@ -131,14 +131,14 @@ lod_foot_offset :: proc(state:^Playing) -> f32 {
 // as those of the same rig in a world without sources; a stable tick takes no memory.
 @(test)
 rigs_are_posed_by_their_distance_to_the_simulation_sources :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-distance") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-distance") {return};defer lod_assets_destroy(a)
     Case :: struct {x:f32,period:u32,plain:bool}
     cases:=[3]Case{{x=5,period=1},{x=30,period=1,plain=true},{x=100,period=5,plain=true}}
     lodded,full:Clip_Test
     if !clip_test_init(t,&lodded,&a.app) || !clip_test_init(t,&full,&a.app) {return}
     defer {clip_test_destroy(&lodded);clip_test_destroy(&full)}
     rigs:[3]core.Entity
-    for c,i in cases {rigs[i]=lod_rig(&lodded,&a,c.x,dynamics=true);lod_rig(&full,&a,c.x,dynamics=true)}
+    for c,i in cases {rigs[i]=lod_rig(&lodded,a,c.x,dynamics=true);lod_rig(&full,a,c.x,dynamics=true)}
     lod_source(&lodded,{})
     TICKS :: 40
     posed,markers:[3]int
@@ -177,13 +177,13 @@ rigs_are_posed_by_their_distance_to_the_simulation_sources :: proc(t:^testing.T)
 // modifiers in every tick, from the tick the component is on: none waits for a tick.
 @(test)
 a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-read") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-read") {return};defer lod_assets_destroy(a)
     Read :: enum {Pose_Read,Attachment,Zones,Camera}
     for read in Read {
         f:Clip_Test
         if !clip_test_init(t,&f,&a.app) {return}
         defer clip_test_destroy(&f)
-        rig:=lod_rig(&f,&a,100,dynamics=true)
+        rig:=lod_rig(&f,a,100,dynamics=true)
         lod_source(&f,{})
         if read==.Attachment {
             hitbox:=core.create(&f.entities)
@@ -214,13 +214,13 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
 // its own distance: it never misses its pose.
 @(test)
 a_follower_is_posed_on_the_ticks_of_its_leader :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-follow") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-follow") {return};defer lod_assets_destroy(a)
     f:Clip_Test
     if !clip_test_init(t,&f,&a.app) {return}
     defer clip_test_destroy(&f)
-    leader:=lod_rig(&f,&a,100)
+    leader:=lod_rig(&f,a,100)
     // A finished pose of the same skeleton is shared without a rig: this one is of another.
-    follower:=lod_rig(&f,&a,5,mesh=a.other_mesh,animated=false)
+    follower:=lod_rig(&f,a,5,mesh=a.other_mesh,animated=false)
     core.add(&f.sources,follower,{rig=leader})
     lod_source(&f,{})
     posed:=0
@@ -240,11 +240,11 @@ a_follower_is_posed_on_the_ticks_of_its_leader :: proc(t:^testing.T) {
 // it from there to Local, as they draw its entity: neither back and forth nor a tick ahead.
 @(test)
 a_rig_between_its_poses_holds_its_pose_and_moves_with_its_entity :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-hold") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-hold") {return};defer lod_assets_destroy(a)
     f:Clip_Test
     if !clip_test_init(t,&f,&a.app) {return}
     defer clip_test_destroy(&f)
-    rig:=lod_rig(&f,&a,100)
+    rig:=lod_rig(&f,a,100)
     lod_source(&f,{})
     skipped:=0
     held:[4]mm.Transform
@@ -270,11 +270,11 @@ a_rig_between_its_poses_holds_its_pose_and_moves_with_its_entity :: proc(t:^test
 // else poses again.
 @(test)
 a_rollback_leaves_a_skipped_rig_at_the_world_pose_it_went_back_to :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-rollback") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-rollback") {return};defer lod_assets_destroy(a)
     f:Clip_Test
     if !clip_test_init(t,&f,&a.app) {return}
     defer clip_test_destroy(&f)
-    rig:=lod_rig(&f,&a,100)
+    rig:=lod_rig(&f,a,100)
     lod_source(&f,{})
     // A snapshot before a tick the rig, posed before, is left out of.
     snapshot:Playback;defer playback_free(&snapshot)
@@ -320,7 +320,7 @@ a_rollback_leaves_a_skipped_rig_at_the_world_pose_it_went_back_to :: proc(t:^tes
 // swing carried over from a pose it did not show, while it walked on.
 @(test)
 a_rig_that_comes_back_near_starts_its_bone_dynamics_over :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-return") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-return") {return};defer lod_assets_destroy(a)
     // Off past cosmetic_distance, posed in every tick or on the ticks of its cadence; on, but
     // posed on the ticks of a slow cadence. away: how far the source goes.
     Case :: struct {cosmetic,slowest,away:f32}
@@ -331,7 +331,7 @@ a_rig_that_comes_back_near_starts_its_bone_dynamics_over :: proc(t:^testing.T) {
         defer {clip_test_destroy(&f);clip_test_destroy(&near)}
         f.budget.cosmetic_distance,f.budget.cadence_slowest=c.cosmetic,c.slowest
         near.budget=f.budget
-        rig:=lod_rig(&f,&a,0,dynamics=true);lod_rig(&near,&a,0,dynamics=true)
+        rig:=lod_rig(&f,a,0,dynamics=true);lod_rig(&near,a,0,dynamics=true)
         worst,steady:f32
         for tick in 0..<u64(80) {
             // It walks sideways, which swings its tail; from tick 20 to 50 the source is away.
@@ -359,11 +359,11 @@ a_rig_that_comes_back_near_starts_its_bone_dynamics_over :: proc(t:^testing.T) {
 // as it did: their level of detail is decided from the simulation alone.
 @(test)
 a_rig_resimulated_after_a_rollback_takes_the_same_poses :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-rollback") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-rollback") {return};defer lod_assets_destroy(a)
     f,snapshot:Clip_Test
     if !clip_test_init(t,&f,&a.app) || !clip_test_init(t,&snapshot,&a.app) {return}
     defer {clip_test_destroy(&f);clip_test_destroy(&snapshot)}
-    rigs:=[3]core.Entity{lod_rig(&f,&a,5,dynamics=true),lod_rig(&f,&a,60,dynamics=true),lod_rig(&f,&a,100)}
+    rigs:=[3]core.Entity{lod_rig(&f,a,5,dynamics=true),lod_rig(&f,a,60,dynamics=true),lod_rig(&f,a,100)}
     lod_source(&f,{})
     for tick in 0..<u64(7) {lod_step(&f,tick)}
     if !testing.expect(t,test_world_copy(&snapshot.w,&f.w)) {return}
@@ -381,9 +381,9 @@ a_rig_resimulated_after_a_rollback_takes_the_same_poses :: proc(t:^testing.T) {
         }
         return
     }
-    played:=run(t,&f,&a,rigs,false)
+    played:=run(t,&f,a,rigs,false)
     if !testing.expect(t,test_world_copy(&f.w,&snapshot.w)) {return}
-    replayed:=run(t,&f,&a,rigs,true)
+    replayed:=run(t,&f,a,rigs,true)
     for tick,i in played {testing.expectf(t,tick==replayed[i],"tick %d replays as it played",i)}
     skipped:=false
     for tick in played {skipped ||= tick.lod[2].skip}
@@ -394,13 +394,13 @@ a_rig_resimulated_after_a_rollback_takes_the_same_poses :: proc(t:^testing.T) {
 // gameplay reads it; its clock, markers and root motion run as where it is drawn.
 @(test)
 a_dedicated_server_poses_only_what_gameplay_reads :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-server") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-server") {return};defer lod_assets_destroy(a)
     a.app.played[0]={phases=core.Phases{.Input,.Fixed,.Frame,.Late,.Release}}
     f,drawn:Clip_Test
     if !clip_test_init(t,&f,&a.app) || !clip_test_init(t,&drawn,&a.app) {return}
     defer {clip_test_destroy(&f);clip_test_destroy(&drawn)}
-    shown,read:=lod_rig(&f,&a,5,dynamics=true),lod_rig(&f,&a,5,dynamics=true)
-    lod_rig(&drawn,&a,5,dynamics=true);lod_rig(&drawn,&a,5,dynamics=true)
+    shown,read:=lod_rig(&f,a,5,dynamics=true),lod_rig(&f,a,5,dynamics=true)
+    lod_rig(&drawn,a,5,dynamics=true);lod_rig(&drawn,a,5,dynamics=true)
     core.add(&f.reads,read,Pose_Read{});core.add(&drawn.reads,read,Pose_Read{})
     markers:=0
     for tick in 0..<u64(30) {
@@ -426,7 +426,7 @@ a_dedicated_server_poses_only_what_gameplay_reads :: proc(t:^testing.T) {
 // nearest one with its tags, thickened by its radius; a world without zones does no work.
 @(test)
 hit_zones_follow_their_bones_and_a_ray_meets_the_nearest :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-zones") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-zones") {return};defer lod_assets_destroy(a)
     f:Clip_Test
     if !clip_test_init(t,&f,&a.app) {return}
     defer clip_test_destroy(&f)
@@ -443,7 +443,7 @@ hit_zones_follow_their_bones_and_a_ray_meets_the_nearest :: proc(t:^testing.T) {
     // No zones: the step leaves its table alone.
     animation_hit_zones(core.read(&f.zone_sets),&f.zone_poses,records,core.ref(f.poses),f.problems)
     testing.expect_value(t,f.zone_poses.version,0)
-    rig:=lod_rig(&f,&a,0)
+    rig:=lod_rig(&f,a,0)
     core.add(&f.zone_sets,rig,Hit_Zone_Set{zones={TABLE,1}})
     lod_source(&f,{})
     for tick in 0..<u64(12) {
@@ -474,12 +474,12 @@ hit_zones_follow_their_bones_and_a_ray_meets_the_nearest :: proc(t:^testing.T) {
 
 @(test)
 a_second_source_returns_a_distant_rig_to_the_current_pose_on_arrival :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-return") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-return") {return};defer lod_assets_destroy(a)
     f,full:Clip_Test
     if !clip_test_init(t,&f,&a.app) || !clip_test_init(t,&full,&a.app) {return}
     defer {clip_test_destroy(&f);clip_test_destroy(&full)}
-    rig:=lod_rig(&f,&a,100)
-    lod_rig(&full,&a,100)
+    rig:=lod_rig(&f,a,100)
+    lod_rig(&full,a,100)
     lod_source(&f,{})
     f.simulation.count=2
     held,markers:=0,0
@@ -513,9 +513,9 @@ a_second_source_returns_a_distant_rig_to_the_current_pose_on_arrival :: proc(t:^
 // space is much higher than the speed at which a swinging foot should let go.
 @(test)
 a_planted_foot_follows_the_translation_and_rotation_of_a_fast_support :: proc(t:^testing.T) {
-    a:Lod_Assets;if !lod_assets(t,&a,"lod-cabin") {return};defer lod_assets_destroy(&a)
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-cabin") {return};defer lod_assets_destroy(a)
     f:Clip_Test;if !clip_test_init(t,&f,&a.app) {return};defer clip_test_destroy(&f)
-    rig:=lod_rig(&f,&a,0,animated=false)
+    rig:=lod_rig(&f,a,0,animated=false)
     binding:Grounding_Binding
     leg:=GROUNDED_LEG_DEFAULT
     leg.hip,leg.knee,leg.foot=bone_ref("upper"),bone_ref("lower"),bone_ref("foot")

@@ -93,14 +93,15 @@ wheeled_test_car :: proc(f:^Wheeled_Test,pos:[3]f32,rot:mm.Quat=1,vehicle:=WHEEL
 
 @(test)
 wheeled_vehicle_suspension_settles_and_climbs_bump_via_shape_cast :: proc(t:^testing.T) {
-    f:Wheeled_Test
-    if !wheeled_test_init(t,&f) {return}
-    defer wheeled_test_destroy(&f)
-    wheeled_test_ground(&f,{0,-0.5,0},{50,0.5,50})
+    f:=new(Wheeled_Test)
+    defer free(f)
+    if !wheeled_test_init(t,f) {return}
+    defer wheeled_test_destroy(f)
+    wheeled_test_ground(f,{0,-0.5,0},{50,0.5,50})
     // A 10 cm tall raised step ahead of the car (-Z).
-    wheeled_test_ground(&f,{0,0.05,-10},{10,0.05,4})
-    chassis,wheels:=wheeled_test_car(&f,{0,0.75,0})
-    for _ in 0..<90 {wheeled_test_tick(&f)}
+    wheeled_test_ground(f,{0,0.05,-10},{10,0.05,4})
+    chassis,wheels:=wheeled_test_car(f,{0,0.75,0})
+    for _ in 0..<90 {wheeled_test_tick(f)}
     vs,_:=core.get(&f.wheeled_states,chassis)
     testing.expect_value(t,vs.grounded_wheels,4)
     rest_tf,_:=core.get(&f.transforms,chassis)
@@ -109,7 +110,7 @@ wheeled_vehicle_suspension_settles_and_climbs_bump_via_shape_cast :: proc(t:^tes
     core.edit(&f.inputs,chassis).move={0,0,-0.7}
     climbed:=false
     for _ in 0..<180 {
-        wheeled_test_tick(&f)
+        wheeled_test_tick(f)
         tf,_:=core.get(&f.transforms,chassis)
         if tf.position.z< -7.5 && tf.position.z> -12.5 && tf.position.y>rest_tf.position.y+0.06 {climbed=true}
     }
@@ -124,19 +125,20 @@ wheeled_vehicle_suspension_settles_and_climbs_bump_via_shape_cast :: proc(t:^tes
 
 @(test)
 wheeled_vehicle_slope_parking_holds_zero_creep :: proc(t:^testing.T) {
-    f:Wheeled_Test
-    if !wheeled_test_init(t,&f) {return}
-    defer wheeled_test_destroy(&f)
+    f:=new(Wheeled_Test)
+    defer free(f)
+    if !wheeled_test_init(t,f) {return}
+    defer wheeled_test_destroy(f)
     slope:=f32(15.0*math.PI/180.0)
     q:=mm.quat_axis_angle({1,0,0},slope)
-    wheeled_test_ground(&f,{0,0,0},{30,0.5,30},q)
-    chassis,_:=wheeled_test_car(&f,mm.quat_rotate(q,{0,1.2,0}),q)
+    wheeled_test_ground(f,{0,0,0},{30,0.5,30},q)
+    chassis,_:=wheeled_test_car(f,mm.quat_rotate(q,{0,1.2,0}),q)
     test_world_settle(&f.w)
     // Engage handbrake (move.y = +1).
     core.edit(&f.inputs,chassis).move={0,1,0}
-    for _ in 0..<90 {wheeled_test_tick(&f)}
+    for _ in 0..<90 {wheeled_test_tick(f)}
     p0:=core.at(&f.transforms,core.row_of(&f.transforms,chassis)).position
-    for _ in 0..<180 {wheeled_test_tick(&f)}
+    for _ in 0..<180 {wheeled_test_tick(f)}
     p1:=core.at(&f.transforms,core.row_of(&f.transforms,chassis)).position
     drift:=linalg.length(p1-p0)
     testing.expectf(t,drift<2e-3,"handbraked car crept %v m on 15 deg ramp",drift)
@@ -144,16 +146,17 @@ wheeled_vehicle_slope_parking_holds_zero_creep :: proc(t:^testing.T) {
 
 @(test)
 wheeled_vehicle_drive_brake_and_seamless_ground_swap :: proc(t:^testing.T) {
-    f:Wheeled_Test
-    if !wheeled_test_init(t,&f) {return}
-    defer wheeled_test_destroy(&f)
+    f:=new(Wheeled_Test)
+    defer free(f)
+    if !wheeled_test_init(t,f) {return}
+    defer wheeled_test_destroy(f)
     // Two distinct ground bodies meeting at z = -6.
-    tile_a:=wheeled_test_ground(&f,{0,-0.5,4},{20,0.5,10})
+    tile_a:=wheeled_test_ground(f,{0,-0.5,4},{20,0.5,10})
     core.add(&f.rigids,tile_a,phys.Rigid_Body{type=.Kinematic})
-    tile_b:=wheeled_test_ground(&f,{0,-0.5,-56},{20,0.5,50})
+    tile_b:=wheeled_test_ground(f,{0,-0.5,-56},{20,0.5,50})
     core.add(&f.rigids,tile_b,phys.Rigid_Body{type=.Kinematic})
-    chassis,wheels:=wheeled_test_car(&f,{0,0.70,0})
-    for _ in 0..<60 {wheeled_test_tick(&f)}
+    chassis,wheels:=wheeled_test_car(f,{0,0.70,0})
+    for _ in 0..<60 {wheeled_test_tick(f)}
     body_a:=phys.body_of(core.ref(&f.state),tile_a)
     body_b:=phys.body_of(core.ref(&f.state),tile_b)
     // Accelerate across the seam between tile_a and tile_b.
@@ -161,7 +164,7 @@ wheeled_vehicle_drive_brake_and_seamless_ground_swap :: proc(t:^testing.T) {
     swapped:=false
     min_y:=f32(10)
     for _ in 0..<150 {
-        wheeled_test_tick(&f)
+        wheeled_test_tick(f)
         tf,_:=core.get(&f.transforms,chassis)
         min_y=min(min_y,tf.position.y)
         ws,_:=core.get(&f.wheel_states,wheels[0])
@@ -173,7 +176,7 @@ wheeled_vehicle_drive_brake_and_seamless_ground_swap :: proc(t:^testing.T) {
     testing.expectf(t,vs.forward_speed>6,"car should accelerate past 6 m/s, got %v",vs.forward_speed)
     // Brake to a clean stop with handbrake so it does not shift into reverse.
     core.edit(&f.inputs,chassis).move={0,1,0}
-    for _ in 0..<180 {wheeled_test_tick(&f)}
+    for _ in 0..<180 {wheeled_test_tick(f)}
     vs,_=core.get(&f.wheeled_states,chassis)
     testing.expectf(t,abs(vs.forward_speed)<0.1,"car should brake cleanly to a stop, speed=%v",vs.forward_speed)
 }
@@ -193,14 +196,15 @@ wheeled_vehicle_speed_sensitive_ackermann_steering :: proc(t:^testing.T) {
     testing.expectf(t,high_lim<low_lim*0.3,"speed steer limit should shrink: low=%v high=%v",low_lim,high_lim)
 
     // Simulated driving turn arcs right (+X) when steering right (+1).
-    f:Wheeled_Test
-    if !wheeled_test_init(t,&f) {return}
-    defer wheeled_test_destroy(&f)
-    wheeled_test_ground(&f,{0,-0.5,0},{80,0.5,80})
-    chassis,wheels:=wheeled_test_car(&f,{0,0.7,0})
-    for _ in 0..<45 {wheeled_test_tick(&f)}
+    f:=new(Wheeled_Test)
+    defer free(f)
+    if !wheeled_test_init(t,f) {return}
+    defer wheeled_test_destroy(f)
+    wheeled_test_ground(f,{0,-0.5,0},{80,0.5,80})
+    chassis,wheels:=wheeled_test_car(f,{0,0.7,0})
+    for _ in 0..<45 {wheeled_test_tick(f)}
     core.edit(&f.inputs,chassis).move={1,0,-0.8}
-    for _ in 0..<120 {wheeled_test_tick(&f)}
+    for _ in 0..<120 {wheeled_test_tick(f)}
     tf,_:=core.get(&f.transforms,chassis)
     fl,_:=core.get(&f.wheel_states,wheels[0])
     fr,_:=core.get(&f.wheel_states,wheels[1])
@@ -212,19 +216,20 @@ wheeled_vehicle_speed_sensitive_ackermann_steering :: proc(t:^testing.T) {
 wheeled_vehicle_anti_roll_bar_and_roll_stabilizer :: proc(t:^testing.T) {
     // Anti-roll bar measurably reduces roll angle under asymmetric lateral load.
     measure_roll :: proc(t:^testing.T,arb_stiffness:f32) -> f32 {
-        f:Wheeled_Test
-        if !wheeled_test_init(t,&f) {return 0}
-        defer wheeled_test_destroy(&f)
-        wheeled_test_ground(&f,{0,-0.5,0},{50,0.5,50})
+        f:=new(Wheeled_Test)
+        defer free(f)
+        if !wheeled_test_init(t,f) {return 0}
+        defer wheeled_test_destroy(f)
+        wheeled_test_ground(f,{0,-0.5,0},{50,0.5,50})
         v:=WHEELED_VEHICLE_DEFAULT
         v.roll_hertz=0 // isolate Anti_Roll_Bar effect
-        chassis,_:=wheeled_test_car(&f,{0,0.7,0},1,v,arb_stiffness)
-        for _ in 0..<45 {wheeled_test_tick(&f)}
+        chassis,_:=wheeled_test_car(f,{0,0.7,0},1,v,arb_stiffness)
+        for _ in 0..<45 {wheeled_test_tick(f)}
         // Apply sustained roll torque on chassis to test anti-roll resistance.
         max_roll:f32
         for _ in 0..<60 {
             phys.apply_torque(&f.requests,chassis,{0,0,4000})
-            wheeled_test_tick(&f)
+            wheeled_test_tick(f)
             tf,_:=core.get(&f.transforms,chassis)
             up:=mm.quat_rotate(tf.rotation,{0,1,0})
             max_roll=max(max_roll,abs(up.x))
@@ -237,18 +242,19 @@ wheeled_vehicle_anti_roll_bar_and_roll_stabilizer :: proc(t:^testing.T) {
 
     // Ground-normal roll stabilizer aligns roll to ground normal without fighting pitch.
     measure_banked :: proc(t:^testing.T,roll_hertz:f32) -> f32 {
-        f:Wheeled_Test
-        if !wheeled_test_init(t,&f) {return 0}
-        defer wheeled_test_destroy(&f)
-        wheeled_test_ground(&f,{0,-0.5,0},{50,0.5,50})
+        f:=new(Wheeled_Test)
+        defer free(f)
+        if !wheeled_test_init(t,f) {return 0}
+        defer wheeled_test_destroy(f)
+        wheeled_test_ground(f,{0,-0.5,0},{50,0.5,50})
         v:=WHEELED_VEHICLE_DEFAULT
         v.roll_hertz=roll_hertz
-        chassis,_:=wheeled_test_car(&f,{0,0.7,0},1,v,0)
-        for _ in 0..<45 {wheeled_test_tick(&f)}
+        chassis,_:=wheeled_test_car(f,{0,0.7,0},1,v,0)
+        for _ in 0..<45 {wheeled_test_tick(f)}
         max_roll:f32
         for _ in 0..<45 {
             phys.apply_torque(&f.requests,chassis,{0,0,3000})
-            wheeled_test_tick(&f)
+            wheeled_test_tick(f)
             tf,_:=core.get(&f.transforms,chassis)
             up:=mm.quat_rotate(tf.rotation,{0,1,0})
             max_roll=max(max_roll,abs(up.x))
@@ -262,39 +268,41 @@ wheeled_vehicle_anti_roll_bar_and_roll_stabilizer :: proc(t:^testing.T) {
 
 @(test)
 wheeled_vehicle_steady_ticks_do_not_allocate :: proc(t:^testing.T) {
-    f:Wheeled_Test
-    if !wheeled_test_init(t,&f) {return}
-    defer wheeled_test_destroy(&f)
-    wheeled_test_ground(&f,{0,-0.5,0},{50,0.5,50})
-    chassis,_:=wheeled_test_car(&f,{0,0.7,0},1,WHEELED_VEHICLE_DEFAULT,12000)
+    f:=new(Wheeled_Test)
+    defer free(f)
+    if !wheeled_test_init(t,f) {return}
+    defer wheeled_test_destroy(f)
+    wheeled_test_ground(f,{0,-0.5,0},{50,0.5,50})
+    chassis,_:=wheeled_test_car(f,{0,0.7,0},1,WHEELED_VEHICLE_DEFAULT,12000)
     test_world_settle(&f.w)
     core.edit(&f.inputs,chassis).move={0.3,0,-0.8}
     // Warm up rows & tire joints.
-    for _ in 0..<5 {wheeled_test_tick(&f)}
+    for _ in 0..<5 {wheeled_test_tick(f)}
     track:mem.Tracking_Allocator
     mem.tracking_allocator_init(&track,context.allocator)
     defer mem.tracking_allocator_destroy(&track)
     saved:=context.allocator
     context.allocator=mem.tracking_allocator(&track)
     defer context.allocator=saved
-    for _ in 0..<30 {wheeled_test_tick(&f)}
+    for _ in 0..<30 {wheeled_test_tick(f)}
     testing.expect_value(t,track.total_allocation_count,0)
 }
 
 @(test)
 a_fast_car_keeps_all_contacts_as_the_next_road_arrives_and_the_last_one_leaves :: proc(t:^testing.T) {
-    f:Wheeled_Test
-    if !wheeled_test_init(t,&f) {return}
-    defer wheeled_test_destroy(&f)
+    f:=new(Wheeled_Test)
+    defer free(f)
+    if !wheeled_test_init(t,f) {return}
+    defer wheeled_test_destroy(f)
     // The seam is 24 m ahead. At 42 m/s the next tile arrives 0.24 s before the crossing.
-    first:=wheeled_test_ground(&f,{0,-0.5,0},{8,0.5,24})
-    chassis,wheels:=wheeled_test_car(&f,{0,0.70,0})
-    for _ in 0..<90 {wheeled_test_tick(&f)}
+    first:=wheeled_test_ground(f,{0,-0.5,0},{8,0.5,24})
+    chassis,wheels:=wheeled_test_car(f,{0,0.70,0})
+    for _ in 0..<90 {wheeled_test_tick(f)}
     phys.set_velocity(&f.requests,chassis,{0,0,-42})
     crossed,removed:=false,false
     for tick in 0..<90 {
-        if tick==20 {wheeled_test_ground(&f,{0,-0.5,-64},{8,0.5,40})}
-        wheeled_test_tick(&f)
+        if tick==20 {wheeled_test_ground(f,{0,-0.5,-64},{8,0.5,40})}
+        wheeled_test_tick(f)
         car,_:=core.get(&f.wheeled_states,chassis)
         if !testing.expectf(t,car.grounded_wheels==4,"tick %d: %d wheels grounded",tick,car.grounded_wheels) {return}
         front,_:=core.get(&f.wheel_states,wheels[0])

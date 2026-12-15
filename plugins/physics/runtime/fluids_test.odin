@@ -8,9 +8,10 @@ import mm "mirai:std/math"
 
 @(test)
 fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     sea:=core.create(&f.entities)
     core.add(&f.fluids,sea,Fluid{density=1025,current={1,0,0}})
     core.add(&f.volumes,sea,volume.plane())
@@ -19,7 +20,7 @@ fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) 
     core.add(&f.fluids,room,Fluid{priority=1})
     core.add(&f.volumes,room,volume.box({1,1,1}))
     core.add(&f.transforms,room,core.Transform{{10,0,0},1,{2,3,4}})
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     testing.expect_value(t,f.problems.count,0)
     testing.expect_value(t,f.state.world.fluid_count,2)
     sample,entity,ok:=fluid_at({&f.state},{0,-1,0})
@@ -47,20 +48,20 @@ fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) 
     testing.expect(t,fluid_holds({&f.state},found[0].fluid,{10,-2,0}) && !fluid_holds({&f.state},found[0].fluid,{0,3,0}))
     // The room floods: the floor of its air rises.
     core.edit(&f.transforms,room).position.y=2
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     sample,_,_=fluid_at({&f.state},{10,-1.5,0})
     testing.expect(t,abs(sample.height-(-1))<1e-5 && sample.density==1025)
     // Or its fill rises: its air ends that share of its height over its floor, and at 1 the sea is whole.
     core.edit(&f.fluids,room).fill=0.5
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     sample,_,_=fluid_at({&f.state},{10,1.5,0})
     testing.expect(t,abs(sample.height-2)<1e-5 && sample.density==1025,"half flooded, the sea reaches the middle of the room")
     core.edit(&f.fluids,room).fill=1
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     testing.expect_value(t,f.state.world.fluid_count,1)
     testing.expect_value(t,f.problems.count,0)
     core.edit(&f.fluids,room).fill=0
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     sample,_,_=fluid_at({&f.state},{10,1.5,0})
     testing.expect(t,f.state.world.fluid_count==2 && sample.density==0,"drained, its air is back")
     // A copy of the world takes its fluids.
@@ -73,17 +74,17 @@ fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) 
     sample,_,_=fluid_at({&f.state},{10,0,0})
     testing.expect_value(t,sample.density,f32(0))
     core.edit(&f.fluids,room).priority=0
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     sample,_,_=fluid_at({&f.state},{10,0,0})
     testing.expect(t,sample.density==1025 && f.state.world.fluid_count==2)
     core.remove(&f.fluids,room)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     testing.expect_value(t,f.state.world.fluid_count,1)
     // A Spline makes its Fluid water along it, as deep as the height of its points, flowing at their speed.
     river:=core.create(&f.entities)
     core.add(&f.fluids,river,Fluid{density=1000,current={0.5,0,0}})
     core.add(&f.splines,river,volume.Spline{count=2,points={0={{100,4,0},3,1,1.5},1={{88,3,0},3,1,1.5}}})
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     sample,entity,ok=fluid_at({&f.state},{94,4,0})
     testing.expect(t,ok && entity==river && abs(sample.height-4.5)<0.05 && sample.density==1000)
     testing.expectf(t,abs(sample.current.x+1.5)<0.05 && abs(sample.current.z+0.5)<0.01,"it flows down its path and across to its right: %v",sample.current)
@@ -93,7 +94,7 @@ fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) 
     along:=core.create(&f.entities)
     core.add(&f.fluids,along,Fluid{density=1000,current={0,0,-1}})
     core.add(&f.splines,along,volume.Spline{count=2,points={0={{200,4,0},3,1,0},1={{188,3,0},3,1,0}}})
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     for e in ([2]core.Entity{river,along}) {
         testing.expectf(t,core.problem_find(&f.problems,e,"physics.fluid_path")!=nil,"a point without width, or a current along the path, is a problem: %v",e)
     }
@@ -104,9 +105,10 @@ fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) 
 // without size it is not made, and says why. Two fluids that meet are a problem only at the same priority.
 @(test)
 a_fluid_that_cannot_be_made_or_meets_another_of_its_priority_is_a_problem :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     Case :: struct {fluid:Fluid,region:Maybe(volume.Volume),made:bool}
     cases:=[?]Case{
         {Fluid{density=1000},nil,false},
@@ -131,7 +133,7 @@ a_fluid_that_cannot_be_made_or_meets_another_of_its_priority_is_a_problem :: pro
         core.add(&f.volumes,e,volume.box({2,1,2}))
         core.add(&f.transforms,e,core.Transform{{-100+f32(i)*3,0,0},1,{1,1,1}})
     }
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     for e,i in refused {
         if !cases[i].made {testing.expectf(t,core.problem_find(&f.problems,e,"physics.fluid")!=nil,"case %d says nothing",i)}
     }
@@ -171,7 +173,7 @@ a_fluid_that_cannot_be_made_or_meets_another_of_its_priority_is_a_problem :: pro
         core.add(&f.transforms,river,core.Transform{at,1,{1,1,1}})
         pairs[i]={lake,river}
     }
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     for m,i in meetings {
         reported:=core.problem_find(&f.problems,pairs[i][0],"physics.fluid_overlap")!=nil || core.problem_find(&f.problems,pairs[i][1],"physics.fluid_overlap")!=nil
         testing.expectf(t,reported==m.meets,"a river that %s: reported %v",m.name,reported)
@@ -180,9 +182,10 @@ a_fluid_that_cannot_be_made_or_meets_another_of_its_priority_is_a_problem :: pro
 
 @(test)
 a_body_floats_on_a_fluid_of_the_world :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.gravity={0,-9.81,0}
     sea:=core.create(&f.entities)
     core.add(&f.fluids,sea,FLUID_DEFAULT)
@@ -194,7 +197,7 @@ a_body_floats_on_a_fluid_of_the_world :: proc(t:^testing.T) {
     core.add(&f.rigids,raft,RIGID_BODY_DYNAMIC)
     core.add(&f.colliders,raft,collider)
     core.add(&f.transforms,raft,core.Transform{{0,1,0},1,{1,1,1}})
-    for _ in 0..<600 {physics_test_step(&f)}
+    for _ in 0..<600 {physics_test_step(f)}
     placed,_:=core.get(&f.transforms,raft)
     // Half its thickness under the surface.
     testing.expectf(t,abs(placed.position.y)<0.002,"floats at %v",placed.position.y)
@@ -202,9 +205,10 @@ a_body_floats_on_a_fluid_of_the_world :: proc(t:^testing.T) {
 
 @(test)
 fluids_in_lists_more_fluids_than_one_batch :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.settings.fluids=100
     for i in 0..<80 {
         pool:=core.create(&f.entities)
@@ -212,7 +216,7 @@ fluids_in_lists_more_fluids_than_one_batch :: proc(t:^testing.T) {
         core.add(&f.volumes,pool,volume.box({0.4,0.4,0.4}))
         core.add(&f.transforms,pool,core.Transform{{f32(i),0,0},1,{1,1,1}})
     }
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     testing.expect_value(t,f.state.world.fluid_count,80)
     found:[100]Fluid_Info
     testing.expect_value(t,fluids_in({&f.state},{{-1,-1,-1},{100,1,1}},found[:]),80)

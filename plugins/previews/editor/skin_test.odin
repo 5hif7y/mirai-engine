@@ -23,13 +23,14 @@ Skin_World :: struct {
 preview_samples_compact_bones_and_frames_the_clip_without_changing_authored_poses :: proc(t:^testing.T) {
     device:=shared_device.take_or_skip(t,hardware_rt=false)
     if device==nil {return}
-    renderer:gpu.Renderer
+    renderer:=new(gpu.Renderer)
+    defer free(renderer)
     settings:=gpu.DEFAULT_SETTINGS;settings.gi_enabled=false
-    if !testing.expect(t,gpu.renderer_init(&renderer,{device=device,width=64,height=64,settings=settings}),renderer.error) {return}
-    defer gpu.renderer_destroy(&renderer)
+    if !testing.expect(t,gpu.renderer_init(renderer,{device=device,width=64,height=64,settings=settings}),renderer.error) {return}
+    defer gpu.renderer_destroy(renderer)
     p:Animation
     defer animation_destroy(&p,context.allocator)
-    p.subject.renderer=&renderer
+    p.subject.renderer=renderer
     if !testing.expect(t,anim.library_init(&p.lib,{max_clips=1,max_tracks=1,max_keys=2})) {return}
     target:=base.name_hash("root/foot")
     clip,_:=anim.clip_add(&p.lib,{tracks={{target=target,property=.Position,keys={{time=0,value={0,1,0,0}},{time=1,value={0,2,0,0}}}}}})
@@ -57,7 +58,7 @@ preview_samples_compact_bones_and_frames_the_clip_without_changing_authored_pose
     skin.parents[0],skin.parents[1]=-1,0;skin.names[0],skin.names[1]=base.name_hash("root"),target
     skin.rest[0],skin.rest[1]=mm.TRANSFORM_IDENTITY,{position={0,1,0},rotation=1,scale={1,1,1}}
     append(&sub.skins,skin)
-    if !testing.expect(t,gpu.skin_preview_init(&renderer,&sub.skins[0].buffers,skin_geometry_level(&sub.skins[0].geometry),skin.geometry.influences,1)) {return}
+    if !testing.expect(t,gpu.skin_preview_init(renderer,&sub.skins[0].buffers,skin_geometry_level(&sub.skins[0].geometry),skin.geometry.influences,1)) {return}
     for index in indices {append(&sub.locals,gpu.Thumbnail_Vertex{position=points[index].position,normal={0,0,1}})}
     resize(&sub.posed,len(sub.locals))
     authored:=sub.parts

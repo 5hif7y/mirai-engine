@@ -158,9 +158,10 @@ categories_and_presets_take_the_names_the_code_declares_in_text :: proc(t:^testi
 // that say how to fix them; its number still works.
 @(test)
 a_setting_or_a_collider_of_an_undeclared_value_is_a_problem :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     names,types,bits:=collision_test_names()
     info:=core.World_Info{names=names[:],named_types=types[:],name_bits=bits[:]}
     f.app.info=&info
@@ -177,7 +178,7 @@ a_setting_or_a_collider_of_an_undeclared_value_is_a_problem :: proc(t:^testing.T
     collider:=collider_box({1,1,1})
     collider.preset=Collision_Preset(12)
     core.add(&f.colliders,e,collider)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     settings_problem,collider_problem:=false,false
     for &p in f.problems.entries[:f.problems.count] {
         text:=base.text_get(p.text[:])
@@ -190,9 +191,10 @@ a_setting_or_a_collider_of_an_undeclared_value_is_a_problem :: proc(t:^testing.T
 
 @(test)
 a_wall_blocks_the_player_reports_a_sensor_and_a_new_collision_keeps_the_shape :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.collision=collision_test_settings()
     wall:=core.create(&f.entities)
     core.add(&f.transforms,wall,core.Transform{{0,0,0},1,{1,1,1}})
@@ -208,11 +210,11 @@ a_wall_blocks_the_player_reports_a_sensor_and_a_new_collision_keeps_the_shape ::
         core.add(&f.colliders,movers[i],collider)
         core.add(&f.rigids,movers[i],RIGID_BODY_DYNAMIC)
     }
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     for mover in movers {set_velocity(&f.requests,mover,{3,0,0})}
     entered:=0
     for _ in 0..<80 {
-        physics_test_step(&f)
+        physics_test_step(f)
         for event in f.events.overlap_begin.items {
             testing.expect(t,event.entity==wall && event.other==movers[1] || event.entity==movers[1] && event.other==wall)
             testing.expect(t,event.collider==event.entity)
@@ -220,32 +222,33 @@ a_wall_blocks_the_player_reports_a_sensor_and_a_new_collision_keeps_the_shape ::
         }
     }
     testing.expect_value(t,entered,2)
-    testing.expect(t,physics_test_pose(&f,movers[0]).position.x<-0.4)
-    testing.expect(t,physics_test_pose(&f,movers[1]).position.x>1)
+    testing.expect(t,physics_test_pose(f,movers[0]).position.x<-0.4)
+    testing.expect(t,physics_test_pose(f,movers[1]).position.x>1)
     created:=f.state.stats.shapes_created
-    physics_test_place(&f,movers[1],{-2,1,0})
+    physics_test_place(f,movers[1],{-2,1,0})
     core.edit(&f.colliders,movers[1]).sensor=false
-    physics_test_step(&f)
+    physics_test_step(f)
     set_velocity(&f.requests,movers[1],{3,0,0})
-    for _ in 0..<60 {physics_test_step(&f)}
+    for _ in 0..<60 {physics_test_step(f)}
     testing.expect_value(t,f.state.stats.shapes_created,created)
-    testing.expect(t,physics_test_pose(&f,movers[1]).position.x<-0.4)
+    testing.expect(t,physics_test_pose(f,movers[1]).position.x<-0.4)
     // The wall stops colliding with players: both cross it.
     collision_preset_setting_set(&f.collision,{preset=TEST_WALL,belongs=collision_layers(TEST_WORLD),collides=COLLISION_LAYERS_ALL&~collision_layers(TEST_PLAYER,TEST_PROJECTILE)})
-    for i in 0..<2 {physics_test_place(&f,movers[i],{-2,f32(i)*2-1,0})}
-    physics_test_step(&f)
+    for i in 0..<2 {physics_test_place(f,movers[i],{-2,f32(i)*2-1,0})}
+    physics_test_step(f)
     for mover in movers {set_velocity(&f.requests,mover,{3,0,0})}
-    for _ in 0..<80 {physics_test_step(&f)}
+    for _ in 0..<80 {physics_test_step(f)}
     testing.expect_value(t,f.state.stats.shapes_created,created)
-    testing.expect(t,physics_test_pose(&f,movers[0]).position.x>1)
+    testing.expect(t,physics_test_pose(f,movers[0]).position.x>1)
     testing.expect_value(t,f.problems.count,0)
 }
 
 @(test)
 a_character_takes_its_capsule_and_its_collision_from_its_collider :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.collision=collision_test_settings()
     e:=core.create(&f.entities)
     core.add(&f.transforms,e,core.Transform{{0,1,0},1,{1,1,1}})
@@ -255,7 +258,7 @@ a_character_takes_its_capsule_and_its_collision_from_its_collider :: proc(t:^tes
     config:=character_default()
     config.mass=0
     core.add(&f.characters,e,config)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     l:=link_find(&f.state,e)
     testing.expect(t,l!=nil && l.kind==.Character)
     desc:=sim.character_desc(&f.state.world,l.character)
@@ -265,51 +268,52 @@ a_character_takes_its_capsule_and_its_collision_from_its_collider :: proc(t:^tes
     created:=f.state.stats.characters_created
     core.edit(&f.colliders,e).collides=COLLISION_LAYERS_ALL
     // A change of its collision filters it again, without making it again.
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     testing.expect_value(t,f.state.stats.characters_created,created)
     current,_:=core.get(&f.colliders,e)
     testing.expect_value(t,sim.character_desc(&f.state.world,link_find(&f.state,e).character).filter,collision_filter(&f.collision,current))
     core.edit(&f.colliders,e).size.x=0.3
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     testing.expect_value(t,f.state.stats.characters_created,created+1)
 }
 
 @(test)
 contact_rules_of_a_collider_reach_its_shape_without_making_it_again :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.gravity={0,-9.81,0}
     belt:=core.create(&f.entities)
     core.add(&f.transforms,belt,core.Transform{{0,-0.5,0},1,{1,1,1}})
     floor:=collider_box({10,0.5,10})
     floor.surface_speed={2,0,0}
     core.add(&f.colliders,belt,floor)
-    box:=physics_test_box(&f,{0,0.25,0},{0.25,0.25,0.25},RIGID_BODY_DYNAMIC)
+    box:=physics_test_box(f,{0,0.25,0},{0.25,0.25,0.25},RIGID_BODY_DYNAMIC)
     walker:=core.create(&f.entities)
     core.add(&f.transforms,walker,core.Transform{{4,0,4},1,{1,1,1}})
     capsule:=collider_character()
     capsule.dominance=3
     core.add(&f.colliders,walker,capsule)
     core.add(&f.characters,walker,character_default())
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     w:=&f.state.world
     _,_,dominance:=sim.shape_surface(w,sim.character_shape(w,link_find(&f.state,walker).character))
     testing.expect_value(t,dominance,i8(3))
-    for _ in 0..<90 {physics_test_step(&f)}
+    for _ in 0..<90 {physics_test_step(f)}
     v:=sim.body_linear_velocity(w,link_find(&f.state,box).body)
     testing.expectf(t,abs(v.x-2)<0.05,"carried at %v",v)
     created:=f.state.stats.shapes_created
     core.edit(&f.colliders,belt).surface_speed={}
     core.edit(&f.colliders,belt).one_way=true
-    for _ in 0..<60 {physics_test_step(&f)}
+    for _ in 0..<60 {physics_test_step(f)}
     testing.expect_value(t,f.state.stats.shapes_created,created)
     speed,one_way,_:=sim.shape_surface(w,link_find(&f.state,belt).shape)
     testing.expect(t,speed=={} && one_way)
     v=sim.body_linear_velocity(w,link_find(&f.state,box).body)
     testing.expectf(t,abs(v.x)<0.05,"stopped at %v",v)
     // The floor blocks from its +Y side: the box still rests on it.
-    testing.expect(t,abs(physics_test_pose(&f,box).position.y-0.25)<0.03)
+    testing.expect(t,abs(physics_test_pose(f,box).position.y-0.25)<0.03)
 }
 
 // A box, a sphere or an outline Volume without a Collider of its own reports the bodies that go in and out
@@ -317,9 +321,10 @@ contact_rules_of_a_collider_reach_its_shape_without_making_it_again :: proc(t:^t
 // body that crosses the notch of an L, inside its box, is never in it.
 @(test)
 a_volume_reports_the_bodies_that_go_in_and_out :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     zones:=[2]core.Entity{core.create(&f.entities),core.create(&f.entities)}
     core.add(&f.transforms,zones[0],core.Transform{{0,0,0},1,{1,1,1}})
     core.add(&f.volumes,zones[0],volume.box({1,5,5}))
@@ -340,14 +345,14 @@ a_volume_reports_the_bodies_that_go_in_and_out :: proc(t:^testing.T) {
         core.add(&f.colliders,e,collider_sphere(0.25))
         core.add(&f.rigids,e,RIGID_BODY_DYNAMIC)
     }
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     set_velocity(&f.requests,mover,{6,0,0})
     set_velocity(&f.requests,notch,{9,0,0})
     set_velocity(&f.requests,foot,{9,0,0})
     began,ended,plane:=0,0,0
     in_l:[2][2]int // of the notch and the foot: begun and ended
     for _ in 0..<60 {
-        physics_test_step(&f)
+        physics_test_step(f)
         for event in f.events.overlap_begin.items {
             if event.collider==zones[0] && event.other==mover {began+=1}
             if event.collider==zones[1] || event.other==zones[1] {plane+=1}
@@ -360,15 +365,16 @@ a_volume_reports_the_bodies_that_go_in_and_out :: proc(t:^testing.T) {
     }
     testing.expect(t,began==1 && ended==1 && plane==0)
     testing.expectf(t,in_l=={{0,0},{1,1}},"the L reports the body across its foot and not the one across its notch: %v",in_l)
-    testing.expect(t,physics_test_pose(&f,mover).position.x>1.5,"the volume blocks nothing")
+    testing.expect(t,physics_test_pose(f,mover).position.x>1.5,"the volume blocks nothing")
 }
 
 @(test)
 default_character_contacts_yield_and_the_cap_is_configurable :: proc(t:^testing.T) {
     for soft in ([2]bool{true,false}) {
-        f:Physics_Test
-        if !physics_test_init(t,&f) {return}
-        defer physics_test_destroy(&f)
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
         f.collision=COLLISION_SETTINGS_DEFAULT
         if !soft {f.collision.character_push_force=0}
         pair:[2]core.Entity
@@ -378,26 +384,27 @@ default_character_contacts_yield_and_the_cap_is_configurable :: proc(t:^testing.
             core.add(&f.colliders,e,collider_character())
             core.add(&f.characters,e,character_default())
         }
-        physics_test_step(&f)
+        physics_test_step(f)
         set_velocity(&f.requests,pair[0],{8,0,0})
         set_velocity(&f.requests,pair[1],{-8,0,0})
-        for _ in 0..<12 {physics_test_step(&f)}
-        crossed:=physics_test_pose(&f,pair[0]).position.x>physics_test_pose(&f,pair[1]).position.x
+        for _ in 0..<12 {physics_test_step(f)}
+        crossed:=physics_test_pose(f,pair[0]).position.x>physics_test_pose(f,pair[1]).position.x
         testing.expect_value(t,crossed,soft)
     }
 }
 
 @(test)
 query_channels_report_sensors_separately_and_ignore_the_same_body_in_every_query :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.collision=COLLISION_SETTINGS_DEFAULT
-    sensor:=physics_test_box(&f,{2,0,0},{.4,.4,.4})
-    solid:=physics_test_box(&f,{4,0,0},{.4,.4,.4})
-    physics_test_settle(&f)
+    sensor:=physics_test_box(f,{2,0,0},{.4,.4,.4})
+    solid:=physics_test_box(f,{4,0,0},{.4,.4,.4})
+    physics_test_settle(f)
     collision_custom(core.edit(&f.colliders,sensor),collision_layers(TEST_PLAYER),COLLISION_LAYERS_ALL,sensor=true)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     physics:=core.ref(&f.state)
     cases:=[?]struct{filter:Query_Filter,count:int,first:core.Entity}{
         {QUERY_FILTER_DEFAULT,1,solid},

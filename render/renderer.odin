@@ -879,6 +879,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 		set_error(r, "dispatch start: %s", rhi.device_error(device))
 		return false
 	}
+	@(static, rodata)
 	white := [4]u8{255, 255, 255, 255}
 	if !renderer_set_font(r, white[:], 1, 1) {return false}
 	if !extension_counters_init(r) || !ui_offscreen_init(r) {return false}

@@ -12,7 +12,7 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-TEST_USAGE :: "test <package> [test|file.odin...] [<package>...] [--no-gpu] [--failed] [--quiet] [--timeout S] [--release] [-flag...]"
+TEST_USAGE :: "test <package> [test|file.odin...] [<package>...] [--no-gpu] [--failed] [--verbose] [--quiet] [--timeout S] [--release] [-flag...]"
 TEST_LIST_USAGE :: "test <package> [file.odin...] --list [--no-gpu]"
 
 // A package of a call to mirai test and what is asked of it: tests by their
@@ -46,7 +46,7 @@ Test_Times :: struct {build,turn,run:time.Duration,built,current:int}
 cmd_test :: proc(root:string,args:[]string) -> int {
     packages:=make([dynamic]Test_Package)
     flags:=make([dynamic]string)
-    release,list,failed_only,quiet,no_gpu:=false,false,false,false,false
+    release,list,failed_only,verbose,quiet,no_gpu:=false,false,false,false,false,false
     timeout:=build.TEST_TIMEOUT
     timeout_given:=false
     for i:=0;i<len(args);i+=1 {
@@ -55,7 +55,8 @@ cmd_test :: proc(root:string,args:[]string) -> int {
         case arg=="--release":  release=true
         case arg=="--list":   list=true
         case arg=="--failed": failed_only=true
-        case arg=="--quiet":  quiet=true
+        case arg=="--verbose": verbose,quiet=true,false
+        case arg=="--quiet":  quiet,verbose=true,false
         case arg=="--no-gpu": no_gpu=true
         case arg=="--timeout":
             seconds,parsed:=strconv.parse_f64(i+1<len(args)?args[i+1]:"")
@@ -131,11 +132,13 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     test_builds_run(root,packages[:],builds,&times)
     times.build+=time.tick_since(prepared)
     layers_isolate(root)
+    stream:=verbose || benchmark
+    multi:=len(packages)>1
     failed:=make([dynamic]string)
     for &p,i in packages {
         if p.nothing {continue}
-        if len(packages)>1 {fmt.printfln("== %s",p.path)}
-        options:=build.Test_Options{names=p.names[:],timeout=timeout,quiet=quiet}
+        if stream && multi {fmt.printfln("== %s",p.path)}
+        options:=build.Test_Options{names=p.names[:],timeout=timeout,quiet=quiet && !stream}
         // The GPU first and the measurement after it: what holds the
         // measurement never waits for room on the GPU, and while this waits
         // for the measurement its turn says it is idle (workspace.measure_try).
@@ -152,9 +155,9 @@ cmd_test :: proc(root:string,args:[]string) -> int {
         ok:bool
         names:[]string
         if p.owner!="" {
-            ok,names=test_project_run(root,p,release,flags[:],options,&times)
+            ok,names=test_project_run(root,p,release,flags[:],options,stream,multi,&times)
         } else if test_build_say(p.path,builds[i]) {
-            ok,names=test_execute(root,p.path,&builds[i],options)
+            ok,names=test_execute(root,p.path,&builds[i],options,stream,multi)
         } else {
             workspace.lock_release(&turn)
             test_measure_end(&lock,measuring,p.path)
@@ -237,18 +240,31 @@ test_measure_end :: proc(lock:^workspace.Lock,measuring:bool,path:string) {
     workspace.lock_release(lock)
 }
 
-// Runs a test executable of the engine and shows what it says as it comes.
+// Runs a test executable of the engine. With stream, prints lines as they
+// come; otherwise prints a single summary line on a clean pass and the full
+// buffered output on any failure, warning or leak.
 // failed: the tests that failed, without their package.
 @(private="file")
-test_execute :: proc(root,path:string,b:^build.Test_Build,options:build.Test_Options) -> (ok:bool,failed:[]string) {
+test_execute :: proc(root,path:string,b:^build.Test_Build,options:build.Test_Options,stream,multi:bool) -> (ok:bool,failed:[]string) {
     r:build.Test_Run
+    started:=time.tick_now()
     if !build.test_run_start(&r,b,path,options) {
+        if !stream && multi {fmt.eprintfln("== %s",path)}
         test_lines_show(&r)
         return
     }
-    for !build.test_run_poll(&r,50*time.Millisecond) {test_lines_show(&r)}
-    test_lines_show(&r)
-    _,ok=build.test_run_report(&r,context.temp_allocator)
+    for !build.test_run_poll(&r,50*time.Millisecond) {
+        if stream {test_lines_show(&r)}
+    }
+    report:build.Test_Report
+    report,ok=build.test_run_report(&r,context.temp_allocator)
+    if stream || !ok || test_output_has_issue(r.lines[:]) {
+        if !stream && multi {fmt.eprintfln("== %s",path)}
+        test_lines_show(&r)
+    } else {
+        fmt.println(test_pass_summary(path,r.lines[:],report,time.tick_since(started)))
+        clear(&r.lines)
+    }
     return ok,test_failed_bare(r.output.failed[:])
 }
 
@@ -256,6 +272,36 @@ test_execute :: proc(root,path:string,b:^build.Test_Build,options:build.Test_Opt
 test_lines_show :: proc(r:^build.Test_Run) {
     for line in r.lines {fmt.eprintln(line)}
     clear(&r.lines)
+}
+
+@(private)
+test_output_has_issue :: proc(lines:[]string) -> bool {
+    for line in lines {
+        switch {
+        case strings.has_prefix(line,"[ERROR]"),
+             strings.has_prefix(line,"[FATAL]"),
+             strings.has_prefix(line,"No test"),
+             strings.contains(line,"+++ leak"),
+             strings.contains(line,"+++ bad free"),
+             strings.contains(line,".odin("):
+            return true
+        }
+    }
+    return false
+}
+
+@(private)
+test_pass_summary :: proc(path:string,lines:[]string,report:build.Test_Report,elapsed:time.Duration,allocator:=context.temp_allocator) -> string {
+    finished:string
+    batches:=0
+    for line in lines {
+        if strings.has_prefix(line,"Finished ") {
+            finished=line
+            batches+=1
+        }
+    }
+    if batches==1 {return fmt.aprintf("%s: %s",path,finished,allocator=allocator)}
+    return fmt.aprintf("%s: Finished %d test%s in %.2fs. All tests were successful.",path,report.total,"" if report.total==1 else "s",time.duration_seconds(elapsed),allocator=allocator)
 }
 
 @(private)
@@ -271,7 +317,7 @@ test_failed_bare :: proc(names:[]string) -> []string {
 // editor links, after the binaries of the engine when their sources changed.
 // The turn of the compilations is held until the executable runs.
 @(private="file")
-test_project_run :: proc(root:string,p:Test_Package,release:bool,flags:[]string,options:build.Test_Options,times:^Test_Times) -> (ok:bool,failed:[]string) {
+test_project_run :: proc(root:string,p:Test_Package,release:bool,flags:[]string,options:build.Test_Options,stream,multi:bool,times:^Test_Times) -> (ok:bool,failed:[]string) {
     mode:=Build_Mode.Release if release else .Dev
     opened,error:=project.open(p.owner,root)
     if error.code!=.None {
@@ -287,18 +333,27 @@ test_project_run :: proc(root:string,p:Test_Package,release:bool,flags:[]string,
     times.turn+=time.tick_since(asked)
     job:=build.job_start({project=&opened,target=.Editor,action=.Test,package_folder=p.folder,test=options,flags=flags,dev=!release,engine=mode})
     defer build.job_destroy(job)
+    started:=time.tick_now()
     for !build.job_poll(job) {
-        test_lines_show(&job.test_run)
+        if stream {test_lines_show(&job.test_run)}
         if locked && job.test_run.running {
             workspace.lock_release(&lock)
             locked=false
         }
         time.sleep(10*time.Millisecond)
     }
-    test_lines_show(&job.test_run)
     result:=&job.result
     if job.testing {
         if len(job.test_build.command)>0 {times.built+=1} else {times.current+=1}
+    }
+    report,_:=build.test_run_report(&job.test_run,context.temp_allocator)
+    passed:=result.status==.Built
+    if stream || !passed || test_output_has_issue(job.test_run.lines[:]) {
+        if !stream && multi && len(job.test_run.lines)>0 {fmt.eprintfln("== %s",p.path)}
+        test_lines_show(&job.test_run)
+    } else if job.testing {
+        fmt.println(test_pass_summary(p.path,job.test_run.lines[:],report,time.tick_since(started)))
+        clear(&job.test_run.lines)
     }
     if compiled:=result.plugins_built-result.plugins_restored-result.plugins_relinked;compiled>0 {fmt.eprintfln("%s: %d plugin libraries built.",build.plugins_libraries_folder(opened.root),compiled)}
     for d in result.diagnostics {fmt.eprintfln("%s(%d:%d) %v: %s",d.file,d.line,d.column,d.severity,d.message)}

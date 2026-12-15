@@ -187,7 +187,8 @@ a_manual_editor_closes_after_idle_monotonic_or_wall_time :: proc(t:^testing.T) {
     if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return}
     defer api_close(&session)
     st:=api_state(&session)
-    dummy_device:rhi.Device
+    dummy_device:=new(rhi.Device)
+    defer free(dummy_device)
     app:host.App
     session.app=&app
     Case :: struct {
@@ -207,7 +208,7 @@ a_manual_editor_closes_after_idle_monotonic_or_wall_time :: proc(t:^testing.T) {
     }
     for c in cases {
         session.quit=false
-        app.device=&dummy_device if c.device else nil
+        app.device=dummy_device if c.device else nil
         st.manual=c.manual
         st.in_call=1 if c.in_call else 0
         now_tick:=time.tick_now()

@@ -1920,14 +1920,14 @@ text_row :: proc(c:^Inspect,label:string,offset:uintptr,count:int,key:u64) {
 @(private)
 hex_row :: proc(c:^Inspect,label:string,offset:uintptr) {
     value:=(cast(^u64)&c.value[offset])^
-    buffer:[18]u8
+    buffer:=make([]u8,18,context.temp_allocator)
     buffer[0],buffer[1]='0','x'
     digits:="0123456789abcdef"
     for i in 0..<16 {buffer[i+2]=digits[(value>>u32((15-i)*4))&15]}
     length:=len(buffer)
     ctx:=c.s.gui.ctx
     if kit.property(ctx,label) {
-        if ui.text_field(ctx,ui.id(ctx,"hex",int(offset)+1),buffer[:],&length).changed {
+        if ui.text_field(ctx,ui.id(ctx,"hex",int(offset)+1),buffer,&length).changed {
             parsed,ok:=serial.text_parse_hex(string(buffer[:length]))
             if ok {inspect_write(c,int(offset),mem.ptr_to_bytes(&parsed))}
         }

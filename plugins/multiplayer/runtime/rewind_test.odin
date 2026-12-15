@@ -86,7 +86,8 @@ rewind_tick_is_what_the_client_showed_within_the_limit :: proc(t:^testing.T) {
 @(test)
 what_a_client_does_not_drive_is_shown_in_the_past_unless_it_is_asked_to_predict_it :: proc(t:^testing.T) {
     for case_ in ([3]struct{predict:bool,role:Role,mode:Mode}{{false,.Shown,.Interpolated},{true,.Shown,.Predicted},{false,.Predicted,.Predicted}}) {
-        f:Correction_Fixture
+        f:=new(Correction_Fixture)
+        defer free(f)
         described:bool
         f.info,described=net_test_info(t)
         if !described {return}
@@ -103,6 +104,6 @@ what_a_client_does_not_drive_is_shown_in_the_past_unless_it_is_asked_to_predict_
             replica_classify(&f.session,core.world_ref(&f.world,&f.info),r)
             testing.expectf(t,r.mode==case_.mode,"Replicate.predict %v, role %v: %v, not %v",case_.predict,case_.role,r.mode,case_.mode)
         }
-        correction_fixture_destroy(&f)
+        correction_fixture_destroy(f)
     }
 }

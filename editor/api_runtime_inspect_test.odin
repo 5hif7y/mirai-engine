@@ -10,8 +10,6 @@ import "mirai:editor/history"
 import erender "mirai:engine/render"
 import "mirai:std/base"
 import "mirai:std/serial"
-import ab "plugins:abilities/runtime"
-import anim "plugins:animation/runtime"
 
 @(private)
 Inspect_Config :: struct {speed:f32,compiled:[2]u32 `mirai:"hidden"`,diagnostics:u32 `mirai:"transient,hidden"`}
@@ -19,6 +17,8 @@ Inspect_Config :: struct {speed:f32,compiled:[2]u32 `mirai:"hidden"`,diagnostics
 Inspect_Runtime :: struct {ticks:u32 `mirai:"transient"`}
 @(component,life="save")
 Inspect_Derived :: struct {steps:u32}
+@(component,life="save")
+Saved_Runtime :: struct {run:u32}
 @(private)
 @(test_world,editor="Inspect_Editor")
 Inspect_World :: struct {
@@ -28,10 +28,7 @@ Inspect_World :: struct {
     config:core.Table(Inspect_Config),
     state:core.Table(Inspect_Runtime),
     derived:core.Table(Inspect_Derived),
-    locals:core.Table(ab.Ability_Local),
-    abilities:core.Table(ab.Ability_State),
-    tracking:core.Table(ab.Ability_Tracking),
-    clips:core.Table(anim.Animation_Progress),
+    saved:core.Table(Saved_Runtime),
 }
 @(private) Inspect_Editor :: struct {api:Api}
 
@@ -84,7 +81,7 @@ api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: p
     core.add(&world.config,entity,Inspect_Config{speed=2,compiled={8,9},diagnostics=13})
     core.add(&world.state,entity,Inspect_Runtime{ticks=21})
     core.add(&world.derived,entity,Inspect_Derived{steps=5})
-    core.add(&world.locals,entity,ab.Ability_Local{run=7})
+    core.add(&world.saved,entity,Saved_Runtime{run=7})
     test_world_settle(&world)
     // A component with no saved field is data by its presence: listed, its values are not.
     testing.expect(t,inspector_listed(&session,&tables[3]) && api_component_listed(&session,&tables[3]))
@@ -101,13 +98,13 @@ api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: p
     version:=world.config.version
     api_entity_write(&session,w,&out,entity,true,scratch,true)
     text:=string(serial.writer_bytes(&out))
-    testing.expect(t,!strings.contains(text,"Ability_Local"),text)
+    testing.expect(t,!strings.contains(text,"Saved_Runtime"),text)
     testing.expect(t,strings.contains(text,`"Inspect_Config": {"speed": 2}`))
     testing.expect(t,!strings.contains(text,"compiled") && !strings.contains(text,"diagnostics") && strings.contains(text,`"Inspect_Runtime": {}`) && !strings.contains(text,"Inspect_Derived"),text)
     out.count=0
     api_entity_write(&session,w,&out,entity,true,scratch,true,true)
     text=string(serial.writer_bytes(&out))
-    testing.expect(t,strings.contains(text,`"Ability_Local":`) && strings.contains(text,`"run": 7`),text)
+    testing.expect(t,strings.contains(text,`"Saved_Runtime":`) && strings.contains(text,`"run": 7`),text)
     testing.expect(t,strings.contains(text,`"diagnostics": 13`))
     testing.expect(t,strings.contains(text,`"compiled": [8, 9]`))
     testing.expect(t,strings.contains(text,`"Inspect_Runtime": {"ticks": 21}`) && strings.contains(text,`"Inspect_Derived": {"steps": 5}`),text)
@@ -120,8 +117,8 @@ api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: p
     text=api_fields_text(&state.schema,state.types[2],true)
     testing.expect(t,strings.contains(text,"compiled") && strings.contains(text,"diagnostics"))
     testing.expect(t,test_world_copy(&running,&world))
-    local,copied:=core.get(&running.locals,entity)
-    testing.expect(t,copied && local.run==7)
+    saved,copied:=core.get(&running.saved,entity)
+    testing.expect(t,copied && saved.run==7)
     core.edit(&running.transforms,entity).position.x=8
     core.edit(&running.config,entity).diagnostics=99
     core.edit(&running.state,entity).ticks=42
@@ -169,15 +166,15 @@ api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: p
     testing.expect(t,history.edits_begin(&edits,&selection,"Change speed"))
     core.edit(&world.config,entity).speed=3
     core.edit(&world.derived,entity).steps=6
-    core.edit(&world.locals,entity).run=8
+    core.edit(&world.saved,entity).run=8
     history.edits_end(&edits)
     testing.expect(t,history.edits_commit(&edits,w,&selection))
     testing.expect(t,history.undo(&edits,w,&selection))
     config,_=core.get(&world.config,entity)
     progress,found:=core.get(&world.derived,entity)
     testing.expect(t,config.speed==2 && found && progress.steps==6)
-    local,found=core.get(&world.locals,entity)
-    testing.expect(t,found && local.run==8)
+    saved,found=core.get(&world.saved,entity)
+    testing.expect(t,found && saved.run==8)
 }
 
 @(private)

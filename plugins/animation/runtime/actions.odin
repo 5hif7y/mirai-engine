@@ -368,9 +368,9 @@ action_runtime_copy :: proc(dst,src:^Action_Runtime) -> bool {
     }
     for &old in dst.plans[len(src.plans):] {action_plan_free(&old)}
     base.truncate(&dst.plans,len(src.plans))
-    resize(&dst.states,len(src.states))
-    resize(&dst.windows,len(src.windows))
-    resize(&dst.rows,len(src.rows))
+    if resize(&dst.states,len(src.states))!=nil ||
+       resize(&dst.windows,len(src.windows))!=nil ||
+       resize(&dst.rows,len(src.rows))!=nil {return false}
     copy(dst.states[:],src.states[:])
     copy(dst.windows[:],src.windows[:])
     copy(dst.rows[:],src.rows[:])

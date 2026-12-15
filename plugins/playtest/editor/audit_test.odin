@@ -389,7 +389,7 @@ camera_player_distance_reports_distance_when_present_and_omits_when_absent :: pr
 
     // Sparse JSON serialization keeps camera_player_distance when set and omits it when absent (0).
     present_bytes,present_ok:=serial.text_encode(Audit_Summary{camera_player_distance=4.5},.Line,context.temp_allocator,sparse=true)
-    testing.expect(t,present_ok && strings.contains(string(present_bytes),`"camera_player_distance":4.5`),string(present_bytes))
+    testing.expect(t,present_ok && strings.contains(string(present_bytes),`"camera_player_distance": 4.5`),string(present_bytes))
     absent_bytes,absent_ok:=serial.text_encode(Audit_Summary{},.Line,context.temp_allocator,sparse=true)
     testing.expect(t,absent_ok && !strings.contains(string(absent_bytes),"camera_player_distance"),string(absent_bytes))
 }

@@ -25,6 +25,7 @@ Api_Play_Seek_Params :: struct {
 }
 
 Api_Play_Seek_Result :: struct {
+    events:[]Api_Play_History_Event `mirai:"optional,label=Up to 16 events at the reached tick"`,
     tick:u64 `mirai:"label=The tick reached"`,
     seconds:f64,
     paused:bool,
@@ -33,11 +34,55 @@ Api_Play_Seek_Result :: struct {
 }
 
 Api_Play_History_Params :: struct {
+    events:bool `mirai:"optional,label=Problems and changes in the living entity count"`,
+    max_events:int `mirai:"optional,max=256,clamp,label=Latest matches in time order (1 to 256)"`,
     player:int `mirai:"optional,min=0,max=3,label=The run of that player of a game a turn plays on the network"`,
     from:[api.DURATION_TEXT]u8 `mirai:"optional,text,label=The first read or checked: a number is a tick and a text ending in s is a game time as 240 or 3.2s; the oldest kept when omitted"`,
     to:[api.DURATION_TEXT]u8 `mirai:"optional,text,label=The last read or checked in the form of from; the newest kept when omitted or past it"`,
     trace:Api_Play_Trace `mirai:"optional,label=Values of a few entities or of a storage as play.step traces them, at the ticks the run played from from to to every every ticks: the trace of the result"`,
     verify:bool `mirai:"optional,label=Plays the kept frames from from to to again and compares what they leave with what they left when they played: verify says where they first differ"`,
+}
+
+Api_Play_History_Event :: struct {
+    tick:u64,
+    kind:string `mirai:"label=problem or entities"`,
+    code:string,
+    entity:core.Entity `mirai:"optional"`,
+    name:string `mirai:"optional"`,
+    message:string,
+    position:[]f32 `mirai:"optional,label=World position in meters at this tick (x y z)"`,
+}
+
+@(private)
+api_history_event :: proc(e:^History_Event,a:runtime.Allocator) -> (out:Api_Play_History_Event) {
+    out.tick=e.tick
+    if e.delta!=0 {
+        out.kind,out.code="entities","entities.alive"
+        out.message=fmt.aprintf("Living entities changed by %+d",e.delta,allocator=a)
+        return
+    }
+    out.kind,out.entity="problem",e.entity
+    out.name=strings.clone(api_text_whole(base.text_get(e.label[:])),a)
+    out.code=strings.clone(base.text_get(e.code[:]),a)
+    out.message=strings.clone(api_text_whole(base.text_get(e.message[:])),a)
+    if e.placed {out.position=slice.clone(e.position[:],a)}
+    return
+}
+
+@(private)
+api_history_events :: proc(h:^Run_History,from,to:u64,limit:int,a:runtime.Allocator) -> (
+    events:[]Api_Play_History_Event,total:int,
+) {
+    if h==nil {return}
+    end:=h.event_count
+    for end>0 && history_event_at(h,end-1).tick>to {end-=1}
+    for total<end && history_event_at(h,end-1-total).tick>=from {total+=1}
+    if total==0 {return}
+    events=make([]Api_Play_History_Event,min(total,limit),a)
+    for &event,i in events {
+        event=api_history_event(history_event_at(h,end-len(events)+i),a)
+    }
+    return
 }
 
 // Where playing the past again first differs from what played.
@@ -61,6 +106,9 @@ Api_Play_History_Result :: struct {
     trace:Api_Play_Trace_Table `mirai:"optional,label=With trace: the values it read"`,
 }
 Api_Play_History_Info :: struct {
+    events:[]Api_Play_History_Event `mirai:"optional,label=Matches among the last 512 events"`,
+    events_total:int `mirai:"optional,label=Matching events before max_events"`,
+    events_truncated:bool `mirai:"optional,label=More events matched than max_events"`,
     playing:bool `mirai:"label=A game of the caller plays; false with stopped its last Play, and without both the rest is empty"`,
     on:bool `mirai:"label=The run keeps its past"`,
     stopped:bool `mirai:"label=It is the last Play of the user, kept after it stopped until the next Play: play.seek opens it again, paused"`,
@@ -80,7 +128,7 @@ Api_Play_History_Info :: struct {
 @(private)
 api_play_history_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="play.seek",summary="Takes the game of the caller, or the last Play of the user after it stopped, to a tick it played, paused, to look at it and play on from there: the copy of the World before it and the frames between played again.",params=type_info_of(Api_Play_Seek_Params),result=type_info_of(Api_Play_Seek_Result),run=api_play_seek})
-    history_default:=Api_Play_History_Params{trace={every=1}}
+    history_default:=Api_Play_History_Params{trace={every=1},max_events=64}
     api_register(s,st,{name="play.history",summary="The ticks the game of the caller, or the last Play of the user after it stopped, keeps to go back to and what they take; with trace, values of entities at those ticks, and with verify, whether playing them again repeats them: the game stays as it is.",params=type_info_of(Api_Play_History_Params),result=type_info_of(Api_Play_History_Result),defaults=&history_default,flags={.Read_Only},run=api_play_history})
 }
 
@@ -107,6 +155,7 @@ api_play_seek :: proc(s:^Session,call:^api.Call) {
     if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {result.tick,result.seconds=t.tick,t.seconds}
     result.paused=r.owner!=0 || play_paused(s)
     result.replayed,result.matches=seek.replayed,seek.matches
+    result.events,_=api_history_events(r.history,result.tick,result.tick,16,call.allocator)
 }
 
 // The run a call on the past acts on: that of the caller, or else the last
@@ -175,8 +224,9 @@ api_play_history :: proc(s:^Session,call:^api.Call) {
     info.on=true
     info.oldest,info.newest,info.oldest_seconds,info.newest_seconds,_=history_span(h)
     info.frames,info.keyframes,info.capacity,info.interval=h.frame_count,h.count,h.limit,h.interval
-    info.megabytes=f32(f64(history_bytes(h)+i64(len(h.frames)*size_of(History_Frame)))/(1024*1024))
-    if !looks {api_play_history_write(s,call,&info,nil);return}
+    fixed:=len(h.frames)*size_of(History_Frame)+size_of(h.events)
+    info.megabytes=f32(f64(history_bytes(h)+i64(fixed))/(1024*1024))
+    if !looks && !p.events {api_play_history_write(s,call,&info,nil);return}
     from_tick,_:=api_history_tick(call,h,p.from[:],"from")
     to_tick,_:=api_history_tick(call,h,p.to[:],"to")
     if call.failed {return}
@@ -184,6 +234,12 @@ api_play_history :: proc(s:^Session,call:^api.Call) {
     to:=to_tick!=0?min(to_tick,info.newest):info.newest
     if from>to {api.call_failf(call,api.INVALID_PARAMS,"from %d is after to %d: give from at or before to; the history keeps ticks %d to %d",from,to,info.oldest,info.newest);return}
     if history_frame_for(h,from)==0 {api_history_older(call,h,from);return}
+    if p.events {
+        limit:=max(p.max_events,1)
+        info.events,info.events_total=api_history_events(h,from,to,limit,call.allocator)
+        info.events_truncated=info.events_total>len(info.events)
+        if !looks {api_play_history_write(s,call,&info,nil);return}
+    }
     saved,copied:=history_save(s,r)
     if !copied {api.call_fail(call,api.SERVER_ERROR,"No memory for a copy of the World to play its past on; the game stays as it is");return}
     problem:string

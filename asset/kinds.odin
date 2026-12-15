@@ -141,13 +141,17 @@ version_message :: proc(a:^Asset,types:^Types,path:string,current:u16=0,allocato
     stale:=fmt.tprintf("%s: unsupported %s version v%d",path,kind,version)
     if current!=0 && version!=current {
         stale=fmt.tprintf("%s: %s",path,version_mismatch(kind,current,version))
-        if version>current {return fmt.aprintf("%s: open it with a newer engine",stale,allocator=allocator)}
+        if version>current {
+            text,err:=strings.clone(fmt.tprintf("%s: open it with a newer engine",stale),allocator)
+            return text if err==.None else ""
+        }
     } else if current!=0 {
         stale=fmt.tprintf("%s is a %s of version %d that does not store every field of that version",path,kind,version)
     }
     if a.lacking[1]!="" {stale=fmt.tprintf("%s is a %s whose table %s does not store the field %s of version %d",path,kind,a.lacking[0],a.lacking[1],version)}
     info,_:=import_info(a,types)
-    return strings.clone(reimport_message(stale,path,info),allocator) or_else ""
+    text,err:=strings.clone(reimport_message(stale,path,info),allocator)
+    return text if err==.None else ""
 }
 
 @(private)

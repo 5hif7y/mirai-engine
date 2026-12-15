@@ -6,6 +6,27 @@ import "core:testing"
 import "mirai:render/abi"
 import mm "mirai:std/math"
 
+@(test)
+shadow_rounds_follow_the_latest_atlas_even_after_a_peak :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	s := &r.scene
+	s.cull_capacity[.Raster_Vertices], s.cull_capacity[.Raster_Triangles] = 100, 50
+	s.raster_shadow_wanted = {300, 150}
+	for c in ([]struct {need: [2]u32, rounds: u32}{
+		{{300, 150}, abi.RASTER_ROUNDS},
+		{{100, 50}, 1},
+		{{101, 0}, abi.RASTER_ROUNDS},
+		{{0, 51}, abi.RASTER_ROUNDS},
+		{{25, 20}, 1},
+	}) {
+		s.raster_shadow_last = c.need
+		testing.expect_value(t, shadow_atlas_rounds(s), c.rounds)
+	}
+	renderer_capacity_marks_set(r, {})
+	testing.expect(t, s.raster_shadow_wanted == {} && s.raster_shadow_last == {})
+}
+
 // The levels of the sun, as the frame plans them around an eye.
 @(private = "file")
 levels_around :: proc(toward, eye, origin: Vec3, far: f32 = 0, distance: f32 = 0) -> (maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map, levels: int) {

@@ -147,6 +147,13 @@ Shadow_Params :: struct {
 	planes:                                                      [12]Vec4,
 }
 
+@(private)
+shadow_atlas_rounds :: proc "contextless" (s: ^Scene_State) -> u32 {
+	if s.raster_shadow_last.x > s.cull_capacity[.Raster_Vertices] ||
+	   s.raster_shadow_last.y > s.cull_capacity[.Raster_Triangles] {return abi.RASTER_ROUNDS}
+	return 1
+}
+
 // The maps of the view this frame, drawn into its atlas; false while the
 // view has none. What the passes after read of them is in the constants of
 // the view (Gpu_Frame.sun_maps and Gpu_Frame.sun_map_rows).
@@ -224,9 +231,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	// the preceding one left pending, preserving the depth it drew.
 	lists := Raster_Round_Lists{state = r.shadow_state, visible = s.shadow_entries,
 		entries = s.shadow_raster_entries, programs = s.shadow_program_entries, shadow = &params}
-	rounds := u32(1)
-	if s.raster_shadow_wanted.x > s.cull_capacity[.Raster_Vertices] ||
-	   s.raster_shadow_wanted.y > s.cull_capacity[.Raster_Triangles] {rounds = abi.RASTER_ROUNDS}
+	rounds := shadow_atlas_rounds(s)
 	for round in u32(0) ..< rounds {
 		rhi.cmd_timestamp(cmd, "shadow lists")
 		raster_round_record(r, cmd, round, round + 1 == rounds, r.stats_buffer, &lists, p.cost)

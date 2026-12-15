@@ -193,7 +193,7 @@ pages_region_need :: proc(r: ^Renderer) {
 			if available.count >= words {words = 0;break}
 		}
 		needed := (u64(len(s.vertices)) + u64(words)) * size_of(u32)
-		if pool_capacity(needed) > r.budget.replacement &&
+		if pool_capacity(needed) > residency_headroom(r) &&
 		   (s.vertex_buffer == 0 || needed > rhi.buffer_size(r.device, s.vertex_buffer)) {return}
 	}
 	pages_region_grow(r, slots)

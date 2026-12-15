@@ -348,6 +348,7 @@ texture_add_data :: proc(r: ^Renderer, data: Texture_Data, name: string, key:u64
 	if state.partial[index] {state.reduced += 1}
 	state.count = max(state.count, index + 1)
 	state.bytes += bytes
+	residency_spend(r, bytes)
 	texture_uploaded(r, Texture_Handle(index + 1), bytes, caller)
 	return Texture_Handle(index + 1), true
 }
@@ -362,16 +363,14 @@ texture_pool_room :: proc(r: ^Renderer) -> (bytes: u64, limited: bool) {
 	return pool, true
 }
 
-// Reserve growth while a replacement is being filled. A shrink only gives
-// bytes back once it takes the old texture's entry.
+// A shrink can use the device reserve even when the texture pool is full.
 @(private)
-texture_pool_free :: proc(r: ^Renderer) -> u64 {
+texture_pool_free :: proc(r: ^Renderer, shrinking := false) -> u64 {
 	residency_refresh(r)
+	if shrinking {return residency_headroom(r)}
 	pool, limited := texture_pool_room(r)
 	if !limited {return max(u64)}
-	held := r.textures.bytes
-	for upload in r.textures.residency.uploads {if upload.active {held += upload.growth}}
-	return pool - min(held, pool)
+	return residency_headroom(r, pool - min(r.textures.bytes, pool))
 }
 
 // The levels of data the pool (texture_pool_room) has no room for, the
@@ -385,8 +384,11 @@ texture_pool_first :: proc(r: ^Renderer, data: Texture_Data) -> (first: int, byt
 		return row * rows
 	}
 	for _, i in data.levels {bytes += level_bytes(data, i)}
-	// Every texture needs at least its final mip.
+	// A permanent reduction keeps at least this many texels on the long side.
+	FIXED_MIN_SIDE :: 64
+	streamed := texture_streamable(data)
 	for bytes > room && first + 1 < len(data.levels) {
+		if !streamed && max(data.width, data.height) >> uint(first + 1) < FIXED_MIN_SIDE {break}
 		bytes -= level_bytes(data, first)
 		first += 1
 	}

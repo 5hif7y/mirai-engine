@@ -205,6 +205,41 @@ texture_budget_reclaims_only_installed_bytes_and_leaves_space_for_replacements :
 }
 
 @(test)
+only_streams_can_drop_below_64_texels_when_the_pool_is_full :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.budget = {limited = true}
+	pixels := make([]u8, 256 * 256 * 4)
+	defer delete(pixels)
+	for c in ([]struct {
+		side: int,
+		source: [2]int,
+		layers: int,
+		cube: bool,
+		level, kept: int,
+	}{
+		{256, {}, 1, false, 0, 64},
+		{96, {}, 1, false, 0, 96},
+		{32, {}, 1, false, 0, 32},
+		{256, {256, 256}, 2, false, 0, 64},
+		{256, {256, 256}, 1, true, 0, 64},
+		{256, {256, 256}, 1, false, rhi.MAX_TEXTURE_MIPS, 64},
+		{256, {256, 256}, 1, false, 0, 1},
+	}) {
+		data := Texture_Data{width = c.side, height = c.side, format = .RGBA8_Unorm,
+			source = c.source, cube = c.cube, layers = c.layers, level = c.level}
+		defer delete(data.levels)
+		for side := c.side; side > 0; side /= 2 {append(&data.levels, pixels[:side * side * 4])}
+		first, bytes := texture_pool_first(r, data)
+		testing.expect_value(t, c.side >> uint(first), c.kept)
+		stream: Texture_Stream
+		texture_stream_set(&stream, data, first)
+		testing.expect_value(t, stream.levels > 0, c.kept == 1)
+		if stream.levels > 0 {testing.expect_value(t, bytes, stream.chain[stream.top])}
+	}
+}
+
+@(test)
 streams_can_shrink_past_the_tail_when_even_the_tails_do_not_fit :: proc(t: ^testing.T) {
 	for room in ([]u64{0, 8, 128, 8192, 65536, 100000}) {
 		streams := []Texture_Stream{square_stream(1024, 0, -1), square_stream(1024, 0, 0, false)}
@@ -228,8 +263,61 @@ a_promotion_reserves_room_once_until_installation :: proc(t: ^testing.T) {
 	r.textures.bytes = 2 * tables.streams[0].chain[1]
 	r.settings.texture_pool_megabytes = 1
 	out: [2]Texture_Request
-	for c in ([]struct {growth: u64, requests: int}{{0, 2}, {512 << 10, 1}, {768 << 10, 0}}) {
-		tables.uploads[0] = {active = true, growth = c.growth}
+	full := tables.streams[0].chain[0]
+	free := (1 << 20) - r.textures.bytes
+	for c in ([]struct {reserved: u64, requests: int}{
+		{0, 2}, {free - 2 * full + 1, 1}, {free - full, 1}, {free - full + 1, 0},
+	}) {
+		tables.uploads[0] = {active = true, bytes = c.reserved}
 		testing.expect_value(t, texture_requests(r, out[:], nil), c.requests)
 	}
+	r.budget = {limited = true, textures = 1 << 20, replacement = 2 * full}
+	tables.uploads[0] = {active = true, bytes = full}
+	testing.expect_value(t, texture_requests(r, out[:], nil), 1)
+	request := out[0]
+	tables.uploads[0].bytes += 1
+	testing.expect_value(t, texture_requests(r, out[:], nil), 0)
+	// A read started with room, but another upload has since taken one byte too many.
+	append(&r.textures.textures, 1, 2)
+	defer delete(r.textures.textures)
+	data := Texture_Data{format = .RGBA8_Unorm, source = {256, 256}}
+	append(&data.levels, make([]u8, 256 * 256 * 4, context.temp_allocator))
+	defer delete(data.levels)
+	testing.expect_value(t, texture_levels_queue(r, request, data), Texture_Levels_Result.Stale)
+}
+
+@(test)
+device_samples_charge_pending_uploads_once :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.textures.bytes = 128 << 20
+	residency_budget(r, 512 << 20, 1024 << 20)
+	r.textures.residency.uploads[0] = {active = true, bytes = 64 << 20}
+	pool, device := texture_pool_free(r), residency_headroom(r)
+	testing.expect_value(t, pool, 320 << 20)
+	testing.expect_value(t, device, 384 << 20)
+	residency_budget(r, 576 << 20, 1024 << 20)
+	testing.expect_value(t, texture_pool_free(r), pool)
+	testing.expect_value(t, residency_headroom(r), device)
+}
+
+@(test)
+shrinks_use_the_replacement_reserve_even_when_the_pool_is_full :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	stream := square_stream(256, 0, 1)
+	bytes := stream.chain[1]
+	r.textures.bytes = stream.chain[0]
+	r.budget = {limited = true, replacement = 2 * bytes}
+	r.textures.residency.uploads[0] = {active = true, done = true, bytes = bytes}
+	testing.expect_value(t, texture_pool_free(r), 0)
+	testing.expect_value(t, texture_pool_free(r, shrinking = true), bytes)
+	r.budget.replacement -= 1
+	append(&r.textures.residency.streams, stream)
+	defer delete(r.textures.residency.streams)
+	append(&r.textures.textures, 1)
+	defer delete(r.textures.textures)
+	r.textures.count = 1
+	result := texture_levels_queue(r, {handle = 1, level = 1, held = 0}, {})
+	testing.expect_value(t, result, Texture_Levels_Result.Stale)
 }

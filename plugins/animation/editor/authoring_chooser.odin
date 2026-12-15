@@ -15,7 +15,7 @@ Chooser_Row_Params :: struct {
     tags,exclude_tags:u64 `mirai:"optional"`,
     min_speed,max_speed:f32 `mirai:"optional,min=0,unit=m/s"`,
     min_angle,max_angle:f32 `mirai:"optional,angle"`,
-    filters:[anim.CHOOSER_FILTERS]anim.Chooser_Filter `mirai:"optional,trim"`,
+    filters:[anim.CHOOSER_FILTERS]anim.Chooser_Filter `mirai:"optional,trim,label=All named ranges must match. Use min_open to ignore min or max_open to ignore max"`,
     priority:i16 `mirai:"optional,label=Highest wins with ties in row order"`,
     target:anim.Chooser_Target `mirai:"optional"`,
     interrupt:anim.Chooser_Interrupt `mirai:"optional"`,
@@ -113,7 +113,7 @@ authoring_chooser_set :: proc(s:^editor.Session,call:^api.Call) {
         path:=fmt.tprintf("rows[%d]",i)
         first:=0 if row.fallback else i
         if !anim.chooser_check(set.chooser[first:i+1]) {
-            authoring_failure(call,path,"Invalid_Row","disjoint tags, ordered speeds and parameter ranges, yaw within +/- pi and a valid target",
+            authoring_failure(call,path,"Invalid_Row","disjoint tags, ordered speeds and parameter ranges with at most one open end, yaw within +/- pi and a valid target",
                 "invalid row","Check the filters, clip name, rate and fade. Use at most one fallback, without filters")
             return
         }

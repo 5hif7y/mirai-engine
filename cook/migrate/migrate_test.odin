@@ -118,10 +118,16 @@ character_17_preserves_chooser_rows_and_adds_empty_filters :: proc(t:^testing.T)
     if !testing.expect_value(t,asset.asset_load(&file,path),asset.Error.None) {return}
     testing.expect(t,file.blob.header.kind_version==17 && file.blob.header.owner==doc.owner &&
         file.blob.header.id==doc.id && asset.blob_verify_hash(&file.blob))
+    Filters :: [4]struct {name:[32]u8 `mirai:"text"`,min,max:f32,min_open,max_open:bool}
     Updated :: struct {
         row:Row `mirai:"inline"`,
-        filters:[2]struct {name:[32]u8 `mirai:"text"`,min,max:f32},
+        filters:Filters,
     }
+    chooser,found:=asset.asset_table(&file,"chooser")
+    if !testing.expect(t,found && len(chooser.columns)==1) {return}
+    filters:=serial.schema_field(&file.schema,chooser.columns[0].type,base.name_hash("filters"))
+    expected,known:=asset.types_index(&types,Filters)
+    testing.expect(t,known && filters!=nil && file.hashes[filters.type]==types.hashes[expected])
     migrated,read:=asset.asset_rows(&file,&types,"chooser","",Updated,whole=true)
     if !testing.expect(t,read==.None && len(migrated)==len(rows)) {return}
     for row,i in migrated {testing.expect(t,row.row==rows[i] && row.filters=={})}

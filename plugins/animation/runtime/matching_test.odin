@@ -1930,19 +1930,24 @@ chooser_parameters_persist_until_set_even_when_an_earlier_row_wins :: proc(t:^te
     rows:=[3]Chooser_Row{{tags=1},CHOOSER_ROW_DEFAULT,{fallback=true}}
     rows[1].target=.Clip
     base.text_set(rows[1].clip[:],"vault")
-    filter:=&rows[1].filters[0]
-    base.text_set(filter.name[:],"weapon")
-    filter.min,filter.max=2,2
+    filters:=&rows[1].filters
+    filters[0],filters[3]={min=2,max=2},{min=2,max_open=true}
+    base.text_set(filters[0].name[:],"stance")
+    base.text_set(filters[3].name[:],"distance")
     f.graphs.contents[0].set.chooser=rows[:]
-    for expected,i in ([5]i32{2,1,0,1,2}) {
-        if i==1 {set(&f.requests,f.rig,"weapon",2)}
-        if i==4 {set(&f.requests,f.rig,"weapon",1)}
+    set(&f.requests,f.rig,"stance",2)
+    for expected,i in ([6]i32{2,1,0,1,2,2}) {
+        if i==1 {set(&f.requests,f.rig,"distance",3)}
+        if i==4 {set(&f.requests,f.rig,"distance",1)}
+        if i==5 {set(&f.requests,f.rig,"stance",1);set(&f.requests,f.rig,"distance",2)}
         if !testing.expect(t,match_step(&f,.05,GROUND,tags=1 if i==2 else 0)) {return}
         testing.expect_value(t,f.state.program.match.chooser_row,expected)
         testing.expect(t,core.problem_find(&f.problems,f.rig,"animation.parameter")==nil)
     }
     // match_step clears used after checking. A fresh selection must set it again on rejection.
     program_resolve(f.state,f.animation,f.app,&f.graphs,.05,prepared=&f.content)
-    testing.expect(t,f.state.stack.parameters[0].name==base.name_hash("weapon") &&
-        f.state.stack.parameters[0].used)
+    for name,i in ([2]string{"stance","distance"}) {
+        param:=f.state.stack.parameters[i]
+        testing.expect(t,param.name==base.name_hash(name) && param.used)
+    }
 }

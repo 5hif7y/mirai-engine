@@ -125,8 +125,9 @@ editor. Use `mirai rpc` with an open editor for visual VFX (`.particle`) and ani
 - Each scene edit is one atomic per-author undo transaction (`history.undo` only undoes the caller's
   steps; AI turns isolate via `X-Mirai-Ai-Task`). CLI edits guard concurrency via `author.read` /
   `author.apply` revisions.
-- Schemas are generated solely from Odin types. MCP exposes `Core` methods plus `call`
-  (`X-Mirai-Plugins` expands listed plugin schemas).
+- Schemas are generated solely from Odin types. External MCP defaults to `docs`, `engine_describe`
+  and `call` (`X-Mirai-Plugins` expands `core`, plugin names or `*`; tagged editor turns keep
+  their `Core` tools).
 - Server request/response buffers are preallocated at open; oversized payloads fail cleanly.
 - Collision and animation are edited by project names, never raw indices or bitmasks.
 

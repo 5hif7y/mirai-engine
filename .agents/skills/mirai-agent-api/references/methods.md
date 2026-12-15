@@ -78,7 +78,8 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
 - **Compact default:** `profile.capture` and `profile.summary` default to `top=8` zones/GPU passes,
   top 5 `allocation_sources`, and always include `gpu_memory` (with `host_memory`). Pass
   `details:true` for per-pass GPU `commands` and uncapped `allocation_sources`. `profile.gpu_memory`
-  reports per-name buffer/texture/BLAS breakdown plus `host_memory` without advancing a frame.
+  reports per-name buffer/texture/BLAS breakdown plus `host_memory` without advancing a frame, and
+  supports `baseline:"save"` / `baseline:"diff"` for GPU + CPU allocation leak diffs.
 - **Measurement hygiene:** `advance:true` acquires `measure.lock` up to `wait`, waits for `pending`
   to clear, warms GPU clocks and records. `advance:false` in a manual editor is never comparable
   (`Cold` loss when inter-frame gaps exceed `PROFILE_SETTLE_GAP`). Validation, VSync or frame
@@ -157,12 +158,15 @@ isolated from the user's Play.
     `material.blend_heavy`, `material.black_dielectric`, UI layout/overlap/clip/overflow/focus
     issues, and stuck player.
 - `play.scenario.run`: defaults compact (`include_step_results:false` omits passing step results
-  while always returning capture paths and full failing step results).
+  while always returning capture paths and full failing step results). Failed scenarios attach an
+  `evidence` bundle (tick, problems, recent history events, state, and `capture_path` when
+  `capture_on_fail:true`).
 - `play.ui`: `rect` is in window points for screens (draw a window frame after an offscreen capture
   before clicking those coordinates); `node=<name>` implies `detail:true`.
-- `play.history` & `play.seek`: non-networked runs (or last stopped user Play). `trace` and
-  `verify` (first nondeterministic tick/field, ignoring `core.Seen`/`core.Shape`) do not mutate
-  current Play state.
+- `play.history` & `play.seek`: non-networked runs (or last stopped user Play). `trace`,
+  `events:true` (`max_events`, ring-buffered per-tick problems/positions), and `verify` (first
+  nondeterministic tick/field, ignoring `core.Seen`/`core.Shape`) do not mutate current Play state;
+  `play.seek` includes up to 16 events at the reached tick.
 - `scene.write {world:"Game"}` (partial patch, hex handles, atomic rollback) and `play.push` (queues
   into `core.Queue` storages) mutate live Play state.
 - `play.record` (GPU): fixed-fps PNG/EXR + float `audio.wav` + `manifest.json` + contact sheet;

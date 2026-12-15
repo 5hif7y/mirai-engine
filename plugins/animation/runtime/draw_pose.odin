@@ -137,40 +137,126 @@ attachment_draw_transform :: proc(before,now:Attachment_Sample,bones,previous:[]
     return mm.transform_compose(bones[now.bone],offset)
 }
 
-// The eye is a Bone_Attachment inside the viewmodel, sampled with its skin.
-@(component,description="Centers a camera-carried rig on a descendant Bone_Attachment at draw time.")
+@(component,description="Centers a camera-carried root on a bone of its rig, at the tick and between ticks.")
 Viewmodel_Eye :: struct {
-    eye:core.Entity,
+    rig:core.Entity,
+    bone:Bone_Ref,
+    offset:mm.Transform, // eye point in the bone's space
+    enabled:bool,
+}
+VIEWMODEL_EYE_DEFAULT :: Viewmodel_Eye{offset=mm.TRANSFORM_IDENTITY,enabled=true}
+
+@(private)
+viewmodel_eye_delta :: proc(root:core.Entity,eye:Viewmodel_Eye,pose:^Playing,bones:[]mm.Transform,
+    camera:mm.Vec3,transforms:^core.Table(core.Transform,$A),parents:^core.Table(core.Parent,.Read),
+    problems:^core.Problems) -> (delta:mm.Vec3,ok:bool) {
+    if !core.has(transforms,root) || core.owner(transforms,root)!=0 {
+        core.report(problems,root,"animation.viewmodel_eye_owner",
+            "give the Viewmodel_Eye root a Transform that no other component owns")
+        return
+    }
+    bone:=bone_resolve(pose,eye.bone)
+    if !core.is_under(parents,eye.rig,root) || bone<=0 || bone>=len(bones) ||
+        !profile_vector(eye.offset.position) {
+        core.report(problems,root,"animation.viewmodel_eye",
+            "name a bone on a rig at or under the Viewmodel_Eye root and a finite eye offset")
+        return
+    }
+    delta=camera-mm.transform_point(bones[bone],eye.offset.position)
+    return delta,profile_vector(delta)
 }
 
-// The fixed pose still drives gameplay. The drawn root and every absolute socket below
-// it move together, relative to the live camera, before skinning and instance placement.
+// A camera driver can move the whole hierarchy after animation_place. Rebase the
+// finished bones and sockets too, so a query in this tick sees the new placement.
+@(private)
+viewmodel_pose_place :: proc(poses:^Rig_Poses,pose:^Playing,transforms:^core.Table(core.Transform),
+    parents:^core.Table(core.Parent,.Read)) {
+    if pose==nil || !pose.pose_ready || pose.shared_topology==nil {return}
+    bones,_,_,placed:=world_slice(core.ref(poses),pose.entity)
+    if !placed || len(bones)==0 {return}
+    basis,ok:=core.world_of(transforms,parents,pose.entity)
+    if !ok || basis==bones[0] {return}
+    if basis.rotation==bones[0].rotation && basis.scale==bones[0].scale {
+        delta:=basis.position-bones[0].position
+        for &bone in bones {bone.position+=delta}
+    } else if !rig_draw_bones(pose,basis,1,bones) {return}
+    rig_sockets_place(poses,pose)
+}
+
+@(step="fixed",loops="game",stage="react",after="animation_place animation_camera_bones",before="animation_cues animation_hit_zones")
+animation_place_viewmodel_eyes :: proc(
+    eyes:^core.Table(Viewmodel_Eye,.Read),playback:core.Ref(Playback),poses:^Rig_Poses,
+    transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),
+    hierarchy:core.Ref(core.Hierarchy),cameras:^core.Table(erender.Camera,.Read),problems:^core.Problems,
+) {
+    for row in 0..<core.count(eyes) {
+        eye:=core.at(eyes,row)
+        if !eye.enabled {continue}
+        root:=core.entity_at(eyes,row)
+        pose:=constraint_playing(playback,eye.rig)
+        if pose==nil || !pose.pose_ready || pose.shared_topology==nil {continue}
+        bones,_,tick,posed:=world_slice(core.ref(poses),eye.rig)
+        if !posed || tick!=playback.frame {continue}
+        parent:=core.parent_of(hierarchy,root)
+        camera:=core.ancestor_with(parents,cameras,parent)
+        target,placed:=core.world_of(transforms,parents,camera)
+        above,found:=core.world_of(transforms,parents,parent)
+        if !placed || !found {
+            core.report(problems,root,"animation.viewmodel_camera",
+                "place the Viewmodel_Eye root under a Camera with a Transform")
+            continue
+        }
+        viewmodel_pose_place(poses,pose,transforms,parents)
+        delta,ok:=viewmodel_eye_delta(root,eye,pose,bones,target.position,transforms,parents,problems)
+        if !ok {continue}
+        if abs(above.scale.x)<1e-8 || abs(above.scale.y)<1e-8 || abs(above.scale.z)<1e-8 {
+            core.report(problems,root,"animation.viewmodel_scale",
+                "give every parent of the Viewmodel_Eye root a nonzero scale")
+            continue
+        }
+        if delta!={} {core.free(transforms,root).position+=mm.transform_inverse_vector(above,delta)}
+        for e:=root;e!=core.NONE;e=core.subtree_next(hierarchy,root,e) {
+            viewmodel_pose_place(poses,constraint_playing(playback,e),transforms,parents)
+        }
+    }
+}
+
+// Camera-carried draws already include the fixed root. Only the residual from
+// interpolation moves the drawn root and the absolute attachment draws below it.
 @(step="late",loops="game editor",stage="end",after="animation_draw_poses",before="camera_blend camera_view")
 animation_viewmodel_eyes :: proc(
-    eyes:^core.Table(Viewmodel_Eye,.Read),attachments:^core.Table(Bone_Attachment,.Read),
+    eyes:^core.Table(Viewmodel_Eye,.Read),playback:core.Ref(Playback),poses:^Rig_Poses,
     transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     worlds:^core.Table(core.World_Transform,.Read),hierarchy:core.Ref(core.Hierarchy),
     cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
     draws:^erender.Draw_Transforms,frame:core.Frame_Time,problems:^core.Problems,
 ) {
+    if poses==nil || draws==nil {return}
+    if poses.allocator.procedure!=nil {context.allocator=poses.allocator}
     for row in 0..<core.count(eyes) {
+        eye:=core.at(eyes,row)
+        if !eye.enabled {continue}
         root:=core.entity_at(eyes,row)
-        eye:=core.at(eyes,row).eye
-        if eye==root || !core.is_under(parents,eye,root) || !core.has(attachments,eye) {
-            core.report(problems,root,"animation.viewmodel_eye",
-                "Viewmodel_Eye needs a Bone_Attachment below this entity as its eye")
-            continue
-        }
-        sampled:=core.entity_map_get(&draws.roots,eye)
-        if sampled==nil || sampled.local {continue}
+        pose:=constraint_playing(playback,eye.rig)
+        if pose==nil || !pose.pose_ready || pose.shared_topology==nil {continue}
         anchor,shown,ok:=erender.camera_carried(frame,offsets,parents,worlds,transforms,
             cameras,root,core.ref(draws))
-        if !ok {
+        origin,basis,carried:=erender.camera_carried(frame,offsets,parents,worlds,transforms,
+            cameras,eye.rig,core.ref(draws))
+        if !ok || !carried {
             core.report(problems,root,"animation.viewmodel_camera",
-                "place the Viewmodel_Eye root under a Camera without a Draw_Offset")
+                "place the Viewmodel_Eye root and rig under a Camera without a Draw_Offset")
             continue
         }
-        delta:=(anchor-sampled.anchor)-sampled.transform.position
+        bones:=draw_bones_room(&poses.draw_bones,pose.pose_count)
+        if bones==nil {memory_problem(problems,root,"the draw pose of its viewmodel");continue}
+        if !rig_draw_bones(pose,basis,rig_draw_alpha(pose,playback.frame,frame.alpha),bones) {continue}
+        delta,valid:=viewmodel_eye_delta(root,eye,pose,bones,anchor-origin,transforms,parents,problems)
+        if !valid {continue}
+        if _,kept:=core.entity_map_put(&poses.draw_rigs,eye.rig,true);!kept {
+            memory_problem(problems,root,"its viewmodel rig draw pose")
+            continue
+        }
         shown.position+=delta
         if _,kept:=core.entity_map_put(&draws.roots,root,{transform=shown,anchor=anchor});!kept {
             memory_problem(problems,root,"its viewmodel draw transform")

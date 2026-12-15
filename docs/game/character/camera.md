@@ -14,16 +14,16 @@ forward is where it looks.
 
 ### The weapon in view
 
-Parent the arms and held objects to the camera. Put `render.Viewmodel{fov}` on their root.
-The vertical field of view is in radians (55 degrees is `0.96`). A local player's camera draws
-them closer to avoid walls, with their own field of view, world lighting, overlays and glass.
-Mirrors, shadows and other players see the body alone. A camera outside a seat's body draws
-ordinary meshes. Use `render.viewmodel_world_place(view, viewmodel, point)` to align world effects
-with the point the player sees.
+Parent arms and held objects to the camera. Put `render.Viewmodel{fov}` on their root with a
+vertical field of view in radians (55 degrees is `0.96`). The local camera draws them closer to
+avoid walls, with world lighting, overlays and glass. Mirrors, shadows and other players see the
+body alone. A camera outside a seat's body draws ordinary meshes.
 
-For an animated eye, add `anim.Viewmodel_Eye` on the root. Set `eye` to the descendant with the
-`Bone_Attachment` for that point. Each frame the rig and attachments move together to place the
-interpolated eye at the camera. Gameplay still reads the fixed pose.
+Add `anim.Viewmodel_Eye` to a root with a free `Transform`. Start with `anim.VIEWMODEL_EYE_DEFAULT`.
+Set `rig` to the root or a rig below it, `bone` to the eye bone and `offset.position` in bone space.
+Each tick the root moves to center the eye. After `animation_place_viewmodel_eyes`, pass the
+point from `anim.socket_world` to `render.viewmodel_world_place(view, viewmodel, point)` to align
+world effects. Between ticks the rig and attachments follow the interpolated eye correction.
 
 ## Third person
 

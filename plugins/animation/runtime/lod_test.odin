@@ -173,12 +173,12 @@ rigs_are_posed_by_their_distance_to_the_simulation_sources :: proc(t:^testing.T)
     lod_problems(t,&lodded)
 }
 
-// A far rig that gameplay reads (Pose_Read, a Bone_Attachment, hit zones, a Camera_Bone_Driver) is posed with all its
+// A far rig that gameplay reads (Pose_Read, a Bone_Attachment, hit zones, a camera or eye bone) is posed with all its
 // modifiers in every tick, from the tick the component is on: none waits for a tick.
 @(test)
 a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
     a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-read") {return};defer lod_assets_destroy(a)
-    Read :: enum {Pose_Read,Attachment,Zones,Camera}
+    Read :: enum {Pose_Read,Attachment,Zones,Camera,Eye}
     for read in Read {
         f:Clip_Test
         if !clip_test_init(t,&f,&a.app) {return}
@@ -198,6 +198,11 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
             core.add(&f.transforms,camera,core.TRANSFORM_IDENTITY)
             driver:=CAMERA_BONE_DRIVER_DEFAULT;driver.rig,driver.bone=rig,bone_ref("foot")
             core.add(&f.drivers,camera,driver)
+        }
+        if read==.Eye {
+            eye:=VIEWMODEL_EYE_DEFAULT
+            eye.rig,eye.bone=rig,bone_ref("foot")
+            core.add(&f.eyes,rig,eye)
         }
         for tick in 0..<u64(20) {
             lod_step(&f,tick)

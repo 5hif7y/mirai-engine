@@ -762,6 +762,7 @@ Played_World :: struct {
     zone_poses:core.Table(Hit_Zone_Pose),
     reads:core.Table(Pose_Read),
     drivers:core.Table(Camera_Bone_Driver),
+    eyes:core.Table(Viewmodel_Eye),
     winds:core.Table(volume.Wind),
     volumes:core.Table(volume.Volume),
     sections:core.Table(scene.Scene_Reference),

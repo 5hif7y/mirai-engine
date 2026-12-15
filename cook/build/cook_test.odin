@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:project"
 import anim "mirai:std/anim"
 import mm "mirai:std/math"
 import "mirai:std/base"
@@ -203,7 +204,7 @@ keep_textures_manifest :: proc(t:^testing.T,folder:string) -> string {
 }
 
 @(test)
-a_cook_ships_every_asset_of_an_active_plugin_under_its_prefix :: proc(t:^testing.T) {
+a_cook_ships_every_file_of_a_runtime_plugin_under_its_prefix :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     folder:=base.test_folder(t,"cook-plugins")
     if folder=="" {return}
@@ -216,7 +217,7 @@ a_cook_ships_every_asset_of_an_active_plugin_under_its_prefix :: proc(t:^testing
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/readme.txt",plugin),"for the code of the plugin")==nil)
 
     report:=cook_assets({assets=assets,output=output,manifest=keep_textures_manifest(t,folder),
-        plugins={{path=plugin,prefix="plugins/probe"}},allocator=context.temp_allocator})
+        plugins={{folder={path=plugin,prefix="plugins/probe"},runtime=true}},allocator=context.temp_allocator})
     if !testing.expectf(t,report.error==.None,"%v: %s",report.error,report.detail) {return}
     kept,_:=names(&report)
     testing.expect_value(t,kept,"materials/wood.mat models/crate.mesh plugins/probe/brushes/soft.mat plugins/probe/readme.txt prefabs/prop.prefab scenes/main.scene textures/wood_color.tex textures/wood_normal.tex ")
@@ -701,4 +702,61 @@ cook_summary_omits_dropped_assets_unless_verbose :: proc(t:^testing.T) {
     full:=cook_summary(&report,context.temp_allocator,verbose=true)
     testing.expect(t,strings.contains(full,"that nothing reaches:\n  textures/unused.tex (4096 bytes)\n  notes.txt (128 bytes, not an asset)"),full)
     testing.expect(t,strings.contains(full,"only shown or heard, which a dedicated server does not ship:\n  textures/ui.tex (2048 bytes)"),full)
+}
+
+@(test)
+asset_only_plugins_ship_reachable_controls_fonts_and_selected_prompts :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"cook-assets-only")
+    if folder=="" {return}
+    engine,root:=fixture_write(t,folder,[][2]string{
+        {"game/project.mirai",`{"name":"Menus","plugins":["fonts","ui_controls","prompts_kenney"]}`},
+        {"game/assets/menu.ui",`{"version":1,"id":"00000000000000010000000000000010",
+            "use":["plugins/ui_controls/theme.ui"],"nodes":[{"kind":"Text","text":"Play","style":"title"}]}`},
+        {"engine/plugins/ui_controls/assets/theme.ui",`{"version":1,"id":"00000000000000010000000000000011",
+            "styles":{"title":{"font":"plugins/fonts/title.font","size":18}}}`},
+        {"engine/plugins/ui_controls/assets/spare.ui",`{"version":1,"id":"00000000000000010000000000000012","nodes":[]}`},
+    })
+    for name in ([]string{"fonts","ui_controls","prompts_kenney"}) {
+        dir:=project.path(engine,"plugins",name)
+        testing.expect(t,base.make_directory_all(project.path(dir,"assets"))==nil)
+        manifest:=strings.concatenate({`{"name":"`,name,`","version":"0.1.0","parts":["Assets"]}`})
+        testing.expect(t,os.write_entire_file(project.path(dir,"plugin.mirai"),manifest)==nil)
+    }
+    p,opened:=project.open(root,engine)
+    if !testing.expectf(t,opened.code==.None,"%v",opened) {return}
+    defer project.close(&p)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    FACE :: #load("../../assets/fixtures/cff.otf")
+    for name,i in ([]string{"title.font","unused.font"}) {
+        path:=project.path(engine,"plugins/fonts/assets",name)
+        testing.expect_value(t,asset.font_save(path,&types,{id={2,u64(i+1)},file=FACE}),asset.Error.None)
+    }
+    prompts:=project.path(engine,"plugins/prompts_kenney/assets")
+    texture_write(t,&types,project.path(prompts,"pad.tex"),ICON,{.Srgb})
+    images:=[1]asset.Prompt_Image{{input=1,texture=ICON,uv={0,0,1,1},aspect=1}}
+    for name,i in ([]string{"pad.prompts","other.prompts"}) {
+        testing.expect_value(t,asset.prompts_save(project.path(prompts,name),&types,
+            {id={3,u64(i+1)},images=images[:]}),asset.Error.None)
+    }
+    desc:=Cook_Desc{
+        assets=project.path(root,"assets"),output=project.path(folder,"out"),
+        plugins=cook_plugins(&p,project.asset_folders(&p)[1:],context.allocator),
+        settings=`{"UI_Settings":{"prompts":"00000000000000030000000000000001"}}`,
+        quick=true,
+    }
+    for menu in ([]bool{true,false}) {
+        if menu {desc.code_roots={"menu.ui"}} else {desc.code_roots=nil;desc.settings="{}"}
+        report:=cook_assets(desc)
+        if !testing.expectf(t,report.error==.None,"%v: %s",report.error,report.detail) {return}
+        kept,_:=names(&report)
+        expected:="menu.ui plugins/fonts/title.font plugins/prompts_kenney/pad.prompts "+
+                  "plugins/prompts_kenney/pad.tex plugins/ui_controls/theme.ui " if menu else ""
+        testing.expect_value(t,kept,expected)
+        testing.expect_value(t,len(report.missing),0)
+        testing.expect(t,!os.exists(project.path(desc.output,"plugins/fonts/unused.font")))
+        testing.expect_value(t,os.is_file(project.path(desc.output,"plugins/fonts/title.font")),menu)
+    }
 }

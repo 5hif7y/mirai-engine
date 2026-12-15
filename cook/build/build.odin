@@ -12,6 +12,7 @@ import "mirai:asset"
 import "mirai:cook/cache"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:store"
 
@@ -290,7 +291,12 @@ job_start :: proc(desc:Desc) -> ^Job {
             if p.plugins[index].manifest.development {append(&job.development,strings.clone(p.plugins[index].folder,a))}
         }
         if assets:=project.folder_path(p.root,.Assets,a);os.is_dir(assets) {
-            job.cook={assets=assets,output=project.folder_path(folder,.Assets,a),manifest=project.path(p.root,COOK_FILE,allocator=a),collision_cache=project.content_cache_path(p.root,project.COLLISION_CACHE,allocator=a),server=desc.server,quick=desc.dev,keys=project.path(job.work,fmt.tprintf("%s.cook",name),allocator=a),allocator=a}
+            job.cook={
+                assets=assets,output=project.folder_path(folder,.Assets,a),
+                manifest=project.path(p.root,COOK_FILE,allocator=a),settings=job.settings,
+                collision_cache=project.content_cache_path(p.root,project.COLLISION_CACHE,allocator=a),
+                server=desc.server,quick=desc.dev,allocator=a,
+            }
             job.cook.codecs=asset.project_codecs(p.root)
             if job.store_root!="" {
                 if opened,error:=store.open(job.store_root,a);error==.None {
@@ -299,7 +305,7 @@ job_start :: proc(desc:Desc) -> ^Job {
                 }
             }
             // The project's own folder comes first.
-            job.cook.plugins=job.asset_folders[1:]
+            job.cook.plugins=cook_plugins(p,job.asset_folders[1:],a)
             roots:=make([dynamic]string,0,len(job.asset_refs),a)
             ids:=make([dynamic]base.Asset_Id,0,len(job.asset_refs),a)
             for ref in job.asset_refs {
@@ -597,6 +603,32 @@ job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
     return true
 }
 
+// The shared compile record identifies a candidate to copy. Each destination
+// certifies only its own executable, without recording an absolute path.
+@(private)
+game_stamp :: proc(binary:string,hash:u64) -> string {
+    info,error:=os.stat(binary,context.temp_allocator)
+    if error!=nil || info.type!=.Regular {return ""}
+    return fmt.tprintf("%x %d %d %s",hash,info.size,time.to_unix_nanoseconds(info.modification_time),os.base(binary))
+}
+
+@(private)
+game_current :: proc(binary:string,hash:u64) -> bool {
+    expected:=game_stamp(binary,hash)
+    if expected=="" {return false}
+    file:=project.cache_path(os.dir(binary),"game.stamp",allocator=context.temp_allocator)
+    data,error:=serial.file_read(file,context.temp_allocator,limit=i64(len(expected)))
+    return error==.None && string(data)==expected
+}
+
+@(private)
+game_stamp_write :: proc(binary:string,hash:u64) {
+    file:=project.cache_path(os.dir(binary),"game.stamp",allocator=context.temp_allocator)
+    stamp:=game_stamp(binary,hash)
+    if stamp=="" || base.make_directory_all(os.dir(file))!=nil ||
+       serial.file_write_atomic(file,transmute([]u8)stamp)!=.None {_=os.remove(file)}
+}
+
 // The library of the project, unless what its last build read is as it was.
 @(private)
 job_project_start :: proc(job:^Job) -> ^Job {
@@ -608,12 +640,12 @@ job_project_start :: proc(job:^Job) -> ^Job {
             sources:[]string
             if sources,listed=dependencies_read(job.sources_file,context.temp_allocator);listed {
                 current,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,masked=job.masked,masked_hash=&masked,project_folder=job.root,against=job.against)
-                present:=current==saved && os.is_file(job.published)
-                // The game built for another folder is the same executable.
-                if current==saved && !present && job.target==.Game && built!="" && !project.path_same(built,job.published) && os.is_file(built) {
-                    folder:=job.published[:strings.last_index_byte(job.published,'/')]
-                    present=(os.make_directory_all(folder)==nil || os.is_dir(folder)) &&
-                        cached_binary_publish(job.published,built)
+                present:=game_current(job.published,current) if job.target==.Game else current==saved && os.is_file(job.published)
+                if job.target==.Game && !present && current==saved && built!="" &&
+                   !project.path_same(built,job.published) && game_current(built,current) &&
+                   base.make_directory_all(os.dir(job.published))==nil && cached_binary_publish(job.published,built) {
+                    game_stamp_write(job.published,current)
+                    return job_target_done(job,.Built)
                 }
                 if present && len(job.compiles)>0 {
                     job.project_stands=true
@@ -958,7 +990,9 @@ target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,en
     sources,listed:=dependencies_read(project.path(work,fmt.tprintf("%s.sources.json",names[target]),allocator=temp),temp)
     if !stamped || !listed {return .Stale}
     hash,_:=fingerprint(p.engine_root,slashes(found,temp),target_flags(p,target,nil,temp,dev,engine),sources,project_folder=p.root)
-    if hash!=saved {return .Stale}
+    if target==.Game {
+        if !game_current(published,hash) {return .Stale}
+    } else if hash!=saved {return .Stale}
     local:Parsed
     parsed:=parsed
     if parsed==nil {
@@ -1009,6 +1043,7 @@ job_run :: proc(desc:Desc) -> ^Job {
 job_target_done :: proc(job:^Job,compiled:Status) -> ^Job {
     if !job_asset_refs_check(job) {return job}
     if job.target==.Game {
+        job.cook.keys=project.cache_path(os.dir(job.published),"game.cook",allocator=virtual.arena_allocator(&job.arena))
         if failure:=job_ship(job);failure!=.None {return job_fail(job,failure)}
     }
     job.result.status=compiled
@@ -1131,7 +1166,10 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
         }
     }
     // What another folder with these sources takes instead of building.
-    if hash,_,read:=stamp_read(job.stamp_file);stamped && read {target_cache_store(job,hash,sources)}
+    if hash,_,read:=stamp_read(job.stamp_file);stamped && read {
+        if job.target==.Game {game_stamp_write(job.published,hash)}
+        else {target_cache_store(job,hash,sources)}
+    }
     job.compiled_status=.Built
     job_files_remove(job)
     objects_sweep(job.root,link_records(job.root))

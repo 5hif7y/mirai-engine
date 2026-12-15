@@ -88,6 +88,33 @@ the_commands_of_a_panel_that_follow_each_other_are_one_panel :: proc(t:^testing.
 }
 
 @(test)
+split_screen_reports_each_missing_local_camera_once :: proc(t:^testing.T) {
+    info,ok:=test_info(t,Replay_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    shared:Replay_Shared
+    if !testing.expect(t,core.world_init(&info,.Shared,&shared,context.allocator)) {return}
+    defer core.world_destroy(&info,.Shared,&shared)
+    app:=App{info=&info,allocator=context.allocator,shared=&shared}
+    defer delete(app.worlds)
+    app.world=app_world_create(&app)
+    if !testing.expect(t,app.world!=nil) {return}
+    defer app_world_free(&app,app.world)
+    problems:=app_world_storage(&app,app.world,core.Problems)
+    views:=[2]core.View{{slot=1},{slot=2,camera=1}}
+    rects:=[2][4]i32{{0,0,640,720},{640,0,640,720}}
+    app_views_set(&app,views[:1],rects[:1],0)
+    testing.expect_value(t,problems.count,0)
+    for _ in 0..<3 {app_views_set(&app,views[:],rects[:],0)}
+    testing.expect(t,app.views[0].disabled && !app.views[1].disabled)
+    missing:=core.problem_find(problems,core.NONE,"camera.missing_slot_0")
+    testing.expect(t,problems.count==1 && missing!=nil && missing.count==1)
+    views[1].camera=core.NONE
+    app_views_set(&app,views[:],rects[:],0)
+    testing.expect(t,core.problem_find(problems,core.NONE,"camera.missing_slot_1")!=nil)
+}
+
+@(test)
 split_view_pointer_uses_content_scale_independently_of_native_density :: proc(t:^testing.T) {
     cases:=[?]struct {density,pixel_density:f32,drawable:[2]i32}{
         {1,1,{1280,720}},

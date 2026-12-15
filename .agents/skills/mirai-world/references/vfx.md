@@ -52,10 +52,10 @@ velocity with `drag` and `spin_drag`, and set `flipbook_mode` to `Life`, `Loop`,
   layer `N` (`value_layer`; `Particle_Override.layers` keeps `N+1`). `particle_validate` /
   `particle_check` report the first error; `particle_view` rejects invalid files
   (`host.assets_document_refuse`).
-  `particle_fields` uses `asset.value_leaves` and `serial.value_slice` on the schema. It expands
-  arrays too large for a single override. Lookup and finite checks walk `Particle_Info` type
-  information directly. Lookup uses a 96-byte name buffer and returns only stable type names
-  and the caller's path. Neither operation allocates.
+  One `particle_walk` reads `Particle_Info` type information for listing and lookup. It expands
+  arrays too large for a single override. Listing owns temporary paths and can register the
+  serialization schema. Lookup builds names in 96 stack bytes and returns stable type names
+  and the caller's path. Lookup and finite checks allocate nothing.
 
 [vol]: ../../mirai-gameplay/references/libraries.md#volume
 
@@ -292,8 +292,9 @@ fade), and drops unrequested effects.
 
 ### Automatic layer mode
 
-`effect.particle_layer_static_mode` checks the asset. Collision, restricted medium, attractors,
-vortex pull or strength, ribbons, sub-emitters, Vfx programs, surface shapes, distance emission,
+Default sprites are unlit and start in `Stateless`. The `Smoke` preset enables lighting and
+sorting. `effect.particle_layer_static_mode` checks the asset. Collision, restricted media,
+attractors, vortices, ribbons, sub-emitters, Vfx programs, surface shapes, distance emission,
 depth sorting, particle lights and multiple meshes require `Stateful`. So do lit sprites and
 blended meshes that need traced sun shadows. Opaque meshes use deferred lighting.
 `emitter_layer_mode` also checks resolved mesh materials, non-silent listeners, motion of
@@ -311,10 +312,17 @@ receives the live windows once, pre-aged. Later frames use `births_since`.
 `stateless_spawns_from_clock` subtracts the live interval in f64 and keeps the newest births
 across rate and burst windows up to `emitter_capacity`. `particle_stateless_eval` and its CPU
 mirror `stateless_eval` evaluate launch, exponential drag with uniform gravity, orbit and spin
-at two ages for velocity. Carried particles use local axes. The first analytical noise layer
+at two ages for velocity. Carried particles use local axes. The first noisy layer in either mode
 builds 32 bounded, cyclic curl paths of 64 samples in `Particle_Sync`. The 24 KiB table follows
 the fields in the world buffer and uploads once per buffer. Four samples interpolate between
-paths and steps. Simulated noise samples the spatial curl field at the particle.
+paths by seed and between steps by age. Each octave doubles the rate and halves the displacement.
+`particle_advance` adds the change in curl displacement since the previous age in the rotating
+orbit frame. Direct evaluation and pre-aged births start at age zero. Substeps retain the free
+velocity so drag never damps the curl displacement.
+
+In `demo/assets/vfx_gallery`, embers and flames use standard motion and life curves. Surface
+sparks, vortex wisps and colliding impact sparks also use the standard shader. `Smoke_Plume`
+updates a 3D grid. `Dissolve` supplies age and per-particle hue to the `Sprite_Dissolve` surface.
 
 Both modes share emitter rows and draw shaders. A `FLAG_STATELESS` slot has zero simulation
 and attribute ranges. Sprites draw directly and meshes use the indirect queue by choice index.
@@ -330,7 +338,8 @@ preparation, grid clears, volume lighting and world texture updates run without 
   stable frames; arena growth preserves GPU state. Per-frame walks go over `pool.order` (live
   slots), never `0..<slot_end`.
 - `emitter_bounds` boxes an emitter analytically: shape and size plus `(speed + inherited speed +
-  a·life)·life`, `a` from acceleration, noise, attractor, `gravity` × the strongest gravity and
+  a·life)·life` plus bounded curl displacement. Acceleration includes vortices, the attractor,
+  `gravity` × the strongest gravity and
   `drag` × the strongest wind of the world (`fields_reach`, `pool.gravity_reach`/`wind_reach`;
   boxes are found again when they change). Drag and collisions only slow particles. Unbounded:
   Vfx programs, `Surface`, channel births and event targets.
@@ -374,7 +383,7 @@ preparation, grid clears, volume lighting and world texture updates run without 
 
 | Stage | Pass | Role |
 | --- | --- | --- |
-| `Simulate` (step) | `begin` / `emit` / `stage` / `simulate` | Reset/init ranges; spawn step+channel+event births; run program stages & grid swaps; forces, noise rotor, attractor, drag, `World` `trace_ray` (Coulomb friction, rest-speed hit gate), events, half-rate `lit` RGBE |
+| `Simulate` (step) | `begin` / `emit` / `stage` / `simulate` | Reset/init ranges; spawn step+channel+event births; run program stages & grid swaps; forces, curl displacement, attractor, drag, `World` `trace_ray` (Coulomb friction, rest-speed hit gate), events, half-rate `lit` RGBE |
 | `Simulate` (frame) | `surface` / `stage` clear / `volume light` / `finish` | Build new surface CDFs; clear entered grid cells; light volumes (`_hw`); indirect draws & tiled sort (ribbons, mesh runs) |
 | `Blend` (view) | `volumes` / `sprites` / `distortion` | Raymarch volumes; draw sorted sprites (`Billboard`/`Velocity`/`Horizontal`/`Beam`/`Ribbon`) & blended `Mesh` (`particle_mesh_blend.vert`, mesh normal), Surface program or flipbook/disc, `soft`, `Additive`/`Alpha`/`Multiply` (unlit, `FLAG_MULTIPLY`), `.Glass_Depth` split; then `Distort` emitters into the distortion target (`particle_distort.frag`) |
 | `Effect` / `Gbuffer` | `effects` / `meshes` | UI effect views; opaque/masked `Mesh` particles |

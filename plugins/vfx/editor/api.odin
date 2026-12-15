@@ -248,27 +248,14 @@ particle_parameters_read :: proc(s:^editor.Session,call:^api.Call,text:string,in
             if declared==nil {return fail(call,"parameters: %s has no parameter %q; particle.programs lists them",program.name,name)}
             parameter:=effect.Particle_Parameter{kind=asset.Parameter_Kind(declared.kind),components=declared.components,layer=layer}
             base.text_set(parameter.name[:],name)
-            switch {
-            case declared.kind==.Texture:
+            if declared.kind==.Texture {
                 path,read:=serial.text_string(&r)
                 if !read {return fail(call,"parameters: %s takes a texture by its path or id",name)}
                 texture,found:=editor.asset_named(s,call,path,asset.KIND_TEXTURE,".tex","a texture")
                 if !found {return false}
                 parameter.texture=texture
-            case serial.text_accept(&r,'['):
-                count:=0
-                for !serial.text_accept(&r,']') {
-                    value,ok:=parameter_number(&r)
-                    if !ok || count>=4 {return fail(call,"parameters: %s takes %d number%s",name,declared.components,declared.components>1?"s":"")}
-                    parameter.value[count]=value
-                    count+=1
-                    serial.text_accept(&r,',')
-                }
-                if count!=int(declared.components) {return fail(call,"parameters: %s takes %d number%s",name,declared.components,declared.components>1?"s":"")}
-            case:
-                value,ok:=parameter_number(&r)
-                if !ok || declared.components!=1 {return fail(call,"parameters: %s takes %d number%s",name,declared.components,declared.components>1?"s":"")}
-                parameter.value[0]=value
+            } else if !parameter_numbers(&r,parameter.value[:],int(declared.components)) {
+                return fail(call,"parameters: %s takes %d number%s",name,declared.components,declared.components>1?"s":"")
             }
             if problem:=effect.particle_parameter_validate(&parameter);problem.message!="" {return fail(call,"parameters: %s",problem.message)}
             if !effect_parameter_store(file,parameter) {return fail(call,"parameters: give at most %d",len(file.parameters))}
@@ -279,30 +266,37 @@ particle_parameters_read :: proc(s:^editor.Session,call:^api.Call,text:string,in
     }
 }
 
-// A number, or true and false as 1 and 0.
+// Accept a scalar or the declared number of components. Booleans encode 1 and 0.
 @(private="file")
-parameter_number :: proc(r:^serial.Text_Reader) -> (value:f64,ok:bool) {
-    serial.text_space(r)
-    if serial.text_keyword(r,"true") {return 1,true}
-    if serial.text_keyword(r,"false") {return 0,true}
-    token:=serial.text_number(r) or_return
-    return strconv.parse_f64(token)
+parameter_numbers :: proc(r:^serial.Text_Reader,values:[]f64,count:int) -> bool {
+    array:=serial.text_accept(r,'[')
+    if count<1 || count>len(values) || !array && count!=1 {return false}
+    for &value in values[:count] {
+        serial.text_space(r)
+        switch {
+        case serial.text_keyword(r,"true"): value=1
+        case serial.text_keyword(r,"false"): value=0
+        case:
+            token:=serial.text_number(r) or_return
+            value=strconv.parse_f64(token) or_return
+        }
+        if array {serial.text_accept(r,',')}
+    }
+    return !array || serial.text_accept(r,']')
 }
 
 // The parameters of a list as the object particle.set takes, by name.
 @(private)
 particle_parameters_json :: proc(call:^api.Call,list:[]effect.Particle_Parameter,layer:u8=0) -> serial.Json {
-    w:serial.Writer
-    serial.writer_init(&w,256,call.allocator)
-    out:=&w
+    if len(list)==0 {return "{}"}
+    out:=&serial.Writer{}
+    serial.writer_init(out,256,call.allocator)
     serial.write_u8(out,'{')
     first:=true
     for &parameter in list {
         if parameter.layer!=layer {continue}
-        if !first {serial.write_u8(out,',')}
+        api.write_key(out,base.text_get(parameter.name[:]),first)
         first=false
-        serial.text_write_string(out,base.text_get(parameter.name[:]))
-        serial.write_u8(out,':')
         if parameter.kind==.Texture {
             serial.write_u8(out,'"')
             serial.text_write_asset_id(out,parameter.texture)
@@ -471,13 +465,14 @@ api_particle_programs :: proc(s:^editor.Session,call:^api.Call) {
 
 // The world an instance method acts on: the document, or the Play of the caller.
 @(private)
-particle_world :: proc(s:^editor.Session,call:^api.Call,world:Particle_World) -> (w:core.World_Ref,ok:bool) {
+particle_world :: proc(s:^editor.Session,call:^api.Call,world:Particle_World,control:=false) -> (w:core.World_Ref,ok:bool) {
     if world==.Edit {return editor.edited_world(s),true}
-    r,_:=editor.api_play_run(s,call)
+    r,own:=editor.api_play_run(s,call)
     if r==nil {
         editor.api_no_game(call,"or address the emitters of world Edit")
         return
     }
+    if control && !own {editor.api_play_refused(call);return}
     return editor.run_ref(s,r),true
 }
 
@@ -496,9 +491,9 @@ particle_entity :: proc(w:core.World_Ref,call:^api.Call,named:[]u8) -> (e:core.E
 // path, layers.N. before it for a layer it names.
 @(private)
 particle_overrides_json :: proc(call:^api.Call,override:^vfx.Particle_Override) -> serial.Json {
-    w:serial.Writer
-    serial.writer_init(&w,256,call.allocator)
-    out:=&w
+    if override.count==0 {return "{}"}
+    out:=&serial.Writer{}
+    serial.writer_init(out,256,call.allocator)
     serial.write_u8(out,'{')
     schema:serial.Schema
     serial.schema_init(&schema,context.temp_allocator)
@@ -508,12 +503,10 @@ particle_overrides_json :: proc(call:^api.Call,override:^vfx.Particle_Override) 
         hash:=base.name_hash(field.path)
         for name,i in override.names[:min(override.count,vfx.PARTICLE_OVERRIDE_CAPACITY)] {
             if name!=hash {continue}
-            if !first {serial.write_u8(out,',')}
-            first=false
             path:=field.path
             if layer:=override.layers[i];layer>0 {path=fmt.tprintf("%s%d.%s",vfx.PARTICLE_LAYER_PATH,layer-1,field.path)}
-            serial.text_write_string(out,path)
-            serial.write_u8(out,':')
+            api.write_key(out,path,first)
+            first=false
             serial.text_write(out,&schema,schema.lookup[field.info.id],override.values[i][:field.size],.Line)
         }
     }
@@ -546,10 +539,8 @@ particle_instance_write :: proc(s:^editor.Session,call:^api.Call,w:core.World_Re
     }
     info:effect.Particle_Info
     error:=vfx.particle_resolve_checked(a,emitter.particle,&override,&info,emitter.preset,u8(layer))
-    given:=particle_file(s,emitter.particle)
-    given.info=vfx.particle_resolve(a,emitter.particle,&override,emitter.preset)
-    given.parameter_count=0
-    instance_parameters(s,&override,&given,emitter.particle,emitter.preset)
+    given:Particle_File
+    instance_parameters(s,&override,&given,&info,u8(layer))
     r:=api.call_result(call,Instance_Result)
     r.id,r.world,r.particle=editor.api_entity_id(w,e),fmt.tprint(world),emitter.particle
     r.layer,r.layers=u8(layer),u8(layers)
@@ -596,8 +587,7 @@ particle_instance_write :: proc(s:^editor.Session,call:^api.Call,w:core.World_Re
             }
         }
     }
-    names:=WHY_NAMES
-    r.why=names[instance_why(facts)]
+    r.why=instance_why(facts)
 }
 
 @(private)
@@ -698,30 +688,21 @@ Why_Facts :: struct {
     gbuffer:bool,    // its opaque Mesh particles are drawn in the G-buffer
 }
 
-@(private)
-Why :: enum u8 {Unresolved,Invalid_Program,Hidden,Culled,Pool_Full,Missing_Resource,Zero_Alive,Gbuffer,Blend}
-
-@(private)
-WHY_NAMES :: [Why]string{
-    .Unresolved="unresolved",.Invalid_Program="invalid_program",.Hidden="hidden",.Culled="culled",
-    .Pool_Full="pool_full",.Missing_Resource="missing_resource",.Zero_Alive="zero_alive",.Gbuffer="gbuffer",.Blend="blend",
-}
-
 // The first link that keeps an emitter from being seen, or the pass that
 // draws it when none does.
 @(private)
-instance_why :: proc(f:Why_Facts) -> Why {
+instance_why :: proc(f:Why_Facts) -> string {
     switch {
-    case f.unresolved || !f.told: return .Unresolved
-    case f.program: return .Invalid_Program
-    case f.hidden: return .Hidden
-    case f.culled: return .Culled
-    case !f.pooled: return .Pool_Full
-    case f.missing: return .Missing_Resource
-    case f.alive==0: return .Zero_Alive
-    case f.gbuffer: return .Gbuffer
+    case f.unresolved || !f.told: return "unresolved"
+    case f.program: return "invalid_program"
+    case f.hidden: return "hidden"
+    case f.culled: return "culled"
+    case !f.pooled: return "pool_full"
+    case f.missing: return "missing_resource"
+    case f.alive==0: return "zero_alive"
+    case f.gbuffer: return "gbuffer"
     }
-    return .Blend
+    return "blend"
 }
 
 @(private)
@@ -744,12 +725,10 @@ api_particle_instance_set :: proc(s:^editor.Session,call:^api.Call) {
     w:=editor.edited_world(s)
     e,found:=particle_entity(w,call,p.entity[:])
     if !found {return}
-    emitter,_:=editor.entity_get(w,e,vfx.Particle_Emitter)
-    override,_:=editor.entity_get(w,e,vfx.Particle_Override)
-    file:=particle_file(s,emitter.particle)
-    if emitter.particle=={} {file.info=effect.particle_preset(emitter.preset)}
-    // The values it shows, with those given over them; what differs from the effect is its own.
-    shown:=vfx.particle_resolve(s.app.assets,emitter.particle,&override,emitter.preset)
+    f,_:=effect_read(s,w,e)
+    file:=particle_file(s,f.particle)
+    if f.particle=={} {file.info=effect.particle_preset(f.preset)}
+    shown,override:=f.shown,&f.override
     if !editor.asset_values_read(call,values,&shown) {return}
     if problem:=effect.particle_validate({info=shown});problem.message!="" {
         api.call_failf(call,api.INVALID_PARAMS,"values: %s: %s",problem.field,problem.message)
@@ -779,8 +758,7 @@ api_particle_instance_set :: proc(s:^editor.Session,call:^api.Call) {
         }
     }
     given:Particle_File
-    given.info=file.info
-    instance_parameters(s,&override,&given)
+    instance_parameters(s,override,&given,&file.info)
     if !particle_parameters_read(s,call,parameters,&file.info,&given) {return}
     for &parameter in given.parameters[:given.parameter_count] {
         value:=vfx.parameter_value(&parameter)
@@ -795,12 +773,7 @@ api_particle_instance_set :: proc(s:^editor.Session,call:^api.Call) {
         return
     }
     if !editor.api_edit_begin(s,call,"Particle values") {return}
-    w=editor.edited_world(s)
-    values_table:=core.world_table_of(w,vfx.Particle_Override)
-    if values_table==nil {editor.api_edit_end(s,call,false);return}
-    if next.count>0 {core.add(values_table,e,next)} else if core.has(values_table,e) {core.remove(values_table,e)}
-    if !editor.api_edit_end(s,call,true) {return}
-    particle_instance_write(s,call,editor.edited_world(s),e,.Edit)
+    instance_finish(s,call,e,next)
 }
 
 @(private)
@@ -810,35 +783,33 @@ api_particle_instance_revert :: proc(s:^editor.Session,call:^api.Call) {
     e,found:=particle_entity(w,call,p.entity[:])
     if !found {return}
     if !editor.api_edit_begin(s,call,"Revert particle") {return}
-    instance_clear(editor.edited_world(s),e)
-    if !editor.api_edit_end(s,call,true) {return}
-    particle_instance_write(s,call,editor.edited_world(s),e,.Edit)
+    instance_finish(s,call,e,{})
 }
 
-// Takes from the entity its values for its effect.
 @(private)
-instance_clear :: proc(w:core.World_Ref,e:core.Entity) {
-    if table:=core.world_table_of(w,vfx.Particle_Override);table!=nil && core.has(table,e) {core.remove(table,e)}
+instance_finish :: proc(s:^editor.Session,call:^api.Call,e:core.Entity,next:vfx.Particle_Override) {
+    table:=core.world_table_of(editor.edited_world(s),vfx.Particle_Override)
+    if table!=nil {
+        if next.count>0 {core.add(table,e,next)} else if core.has(table,e) {core.remove(table,e)}
+    }
+    if editor.api_edit_end(s,call,table!=nil || next.count==0) {
+        particle_instance_write(s,call,editor.edited_world(s),e,.Edit)
+    }
 }
 
-// Puts what an instance gives each layer of the file over its own: the
-// values of the layers past the primary, resolved again from its effect
-// (particle: none leaves them), and the parameters of every layer as the
-// program of each declares them, a parameter of no layer in each that
-// declares it; what none declares is left out.
+// Untargeted parameters apply to each layer declaring them.
 @(private)
-instance_parameters :: proc(s:^editor.Session,override:^vfx.Particle_Override,file:^Particle_File,particle:base.Asset_Id={},preset:=effect.Particle_Preset.Default) {
-    for layer in 0..=file.layer_count {
-        info:=&file.info if layer==0 else &file.layers[layer-1]
-        if layer>0 && particle!={} {info^=vfx.particle_resolve(s.app.assets,particle,override,preset,u8(layer))}
-        program,_:=particle_program_of(s,info)
-        if program==nil {continue}
-        for name,at in override.names[:min(override.count,vfx.PARTICLE_OVERRIDE_CAPACITY)] {
-            if named:=override.layers[at];named!=0 && int(named)!=layer+1 {continue}
-            if parameter,declared:=vfx.value_parameter(program,name,override.values[at]);declared {
-                parameter.layer=u8(layer)
-                effect_parameter_store(file,parameter)
-            }
+instance_parameters :: proc(s:^editor.Session,override:^vfx.Particle_Override,file:^Particle_File,
+    info:^effect.Particle_Info,layer:u8=0,
+) {
+    if override.count==0 {return}
+    program,_:=particle_program_of(s,info)
+    if program==nil {return}
+    for name,at in override.names[:min(override.count,vfx.PARTICLE_OVERRIDE_CAPACITY)] {
+        if named:=override.layers[at];named!=0 && named!=layer+1 {continue}
+        if parameter,declared:=vfx.value_parameter(program,name,override.values[at]);declared {
+            parameter.layer=layer
+            effect_parameter_store(file,parameter)
         }
     }
 }
@@ -849,27 +820,23 @@ api_particle_instance_apply :: proc(s:^editor.Session,call:^api.Call) {
     w:=editor.edited_world(s)
     e,found:=particle_entity(w,call,p.entity[:])
     if !found {return}
-    emitter,_:=editor.entity_get(w,e,vfx.Particle_Emitter)
-    if emitter.particle=={} {
+    f,_:=effect_read(s,w,e)
+    if f.particle=={} {
         api.call_fail(call,api.INVALID_PARAMS,"The entity shows the default effect, which has no file: give it one made with particle.set and path")
         return
     }
-    override,_:=editor.entity_get(w,e,vfx.Particle_Override)
-    file:=particle_file(s,emitter.particle)
-    file.info=vfx.particle_resolve(s.app.assets,emitter.particle,&override,emitter.preset)
-    instance_parameters(s,&override,&file,emitter.particle,emitter.preset)
+    file:=instance_file(s,&f)
     a:=s.app.assets
-    record,_:=asset.registry_find(&a.registry,emitter.particle)
+    record,_:=asset.registry_find(&a.registry,f.particle)
     // The file and the entity in one step.
     if !editor.api_edit_begin(s,call,"Apply to particle") {return}
-    problem:=particle_publish(s,emitter.particle,asset.registry_file_path(&a.registry,record.path,context.temp_allocator),&file,"Apply to particle")
+    problem:=particle_publish(s,f.particle,asset.registry_file_path(&a.registry,record.path,context.temp_allocator),&file,"Apply to particle")
     if problem!="" {
         api.call_fail(call,api.SERVER_ERROR,problem)
-    } else {
-        instance_clear(editor.edited_world(s),e)
+        editor.api_edit_end(s,call,false)
+        return
     }
-    if !editor.api_edit_end(s,call,problem=="") {return}
-    particle_instance_write(s,call,editor.edited_world(s),e,.Edit)
+    instance_finish(s,call,e,{})
 }
 
 @(private)
@@ -879,11 +846,8 @@ api_particle_instance_control :: proc(s:^editor.Session,call:^api.Call) {
         api.call_fail(call,api.INVALID_PARAMS,"Burst takes count: the particles it starts")
         return
     }
-    w,ok:=particle_world(s,call,p.world)
+    w,ok:=particle_world(s,call,p.world,control=true)
     if !ok {return}
-    if p.world==.Play {
-        if _,own:=editor.api_play_run(s,call);!own {editor.api_play_refused(call);return}
-    }
     e,found:=particle_entity(w,call,p.entity[:])
     if !found {return}
     requests:=core.world_storage_of(w,vfx.Particle_Requests)

@@ -153,7 +153,7 @@ Gpu_Emitter :: struct {
     color_a,color_b:[4]f32,
     velocity_a,velocity_b:[4]f32,
     acceleration:[4]f32, // w drag
-    noise:[4]f32,       // strength, frequency, speed; w the share of the gravity of where a particle is
+    noise:[4]f32,       // curl amplitude and steps/s, unused, gravity scale
     collide:[4]f32,     // bounce, friction, life lost; w metres a Distort sprite shifts what is behind it
     look:[4]f32,        // stretch, soft, intensity, flipbook speed
     attractor:[4]f32,
@@ -832,7 +832,11 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
         if d.program.births && !s.draining {flags|=FLAG_BIRTHS}
         if d.program.prepare && !s.draining {flags|=FLAG_PREPARE}
         if s.draining {flags|=FLAG_DRAIN}
-        if s.look_dirty {emitter_row(g,s,pool.capacity)}
+        if s.look_dirty {
+            // Event-only emitters have no clock to prepare their table.
+            if d.info.noise!=0 {d.curl=curl_table(sync)}
+            emitter_row(g,s,pool.capacity)
+        }
         spawn,groups:=u32(0),u32(0)
         for group in d.spawns {
             if group.count==0 {continue}
@@ -997,14 +1001,14 @@ emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     g.velocity_a={m.velocity[0].x,m.velocity[0].y,m.velocity[0].z,0}
     g.velocity_b={m.velocity[1].x,m.velocity[1].y,m.velocity[1].z,0}
     g.acceleration={m.acceleration.x,m.acceleration.y,m.acceleration.z,max(m.drag,0)}
-    g.noise={m.noise,max(m.noise_frequency,0),m.noise_speed,m.gravity}
+    g.noise={m.noise,0,0,m.gravity}
     g.swirl={m.vortex_strength,m.vortex_pull,m.orbit_speed,max(m.orbit_radius,0)}
     g.style={mm.saturate(m.ribbon_taper),mm.saturate(m.ribbon_fade),mm.saturate(m.velocity_align),max(m.spin_drag,0)}
     g.modes={min(m.noise_octaves,3),u32(m.flipbook_mode),transmute(u32)m.radial_speed,0}
     // The particles of an effect view are of no place: they fall with GRAVITY.
     if d.view!=0 || s.stateless {g.acceleration.xyz+=GRAVITY*m.gravity;g.noise.w=0}
-    if s.stateless && m.noise!=0 {
-        g.noise.y=curl_rate(m)
+    if m.noise!=0 {
+        g.noise.y=effect.particle_curl_rate(m)
         g.modes.w=size_of(Gpu_Fields)
     }
     g.collide={clamp(m.bounce,0,1),clamp(m.friction,0,1),clamp(m.collision_life,0,1),max(m.distortion,0) if emitter_distorts(d) else 0}
@@ -1495,7 +1499,7 @@ particles_shift :: proc(pass:^erender.Pass,user:rawptr) {
 groups :: proc "contextless" (size,group:u32) -> u32 {return (size+group-1)/group}
 
 @(private)
-emitter_reach :: proc(d:^Emitter_Desc,analytical:bool,gravity,wind,motion:f32) -> f32 {
+emitter_reach :: proc(d:^Emitter_Desc,gravity,wind,motion:f32) -> f32 {
     m:=&d.info
     life:=max(m.lifetime.x,m.lifetime.y,0.001)
     scale:=f32(1)
@@ -1508,13 +1512,10 @@ emitter_reach :: proc(d:^Emitter_Desc,analytical:bool,gravity,wind,motion:f32) -
     speed+=linalg.length(linalg.max(linalg.abs(m.velocity[0]),linalg.abs(m.velocity[1])))*scale
     speed+=abs(m.inherit_velocity)*motion
     acceleration:=linalg.length(m.acceleration)+abs(m.gravity)*gravity
-    noise,drift:=f32(0),f32(0)
-    if analytical {
-        noise=abs(m.noise)*carried
-        drift=noise*curl_rate(m)/8
-    } else {
-        acceleration+=effect.particle_flow_bound(m)+abs(m.attractor_strength)+max(m.drag,0)*wind
-    }
+    acceleration+=abs(m.vortex_strength)+abs(m.vortex_pull)+abs(m.attractor_strength)+max(m.drag,0)*wind
+    noise,drift:=effect.particle_curl_bounds(m)
+    noise*=carried
+    drift*=carried
     curve:=f32(1)
     for value in m.size_over_life.values {curve=max(curve,value)}
     scaled:=effect.particle_scale(m)
@@ -1557,7 +1558,7 @@ emitter_bounds :: proc(pool:^Pool,s:^Pool_Slot) {
     if m.orbit_speed!=0 && !m.local_space && now!=prev {s.unbounded=true;return}
     motion:=linalg.length(now-prev)/max(pool.dt,1e-5)
     gravity:=max(pool.gravity_reach,linalg.length(GRAVITY))
-    radius:=emitter_reach(d,s.stateless,gravity,pool.wind_reach,motion)
+    radius:=emitter_reach(d,gravity,pool.wind_reach,motion)
     if !(radius<=1e30) {s.unbounded=true;return}
     for axis in 0..<3 {
         low,high:=min(now[axis],prev[axis])-radius,max(now[axis],prev[axis])+radius

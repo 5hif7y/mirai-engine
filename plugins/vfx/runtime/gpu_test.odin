@@ -31,6 +31,9 @@ ROOT :: #directory + "/../../.."
 
 @(private = "file")
 Gpu_Fixture :: struct {
+	t:          ^testing.T,
+	reader:     Test_Read,
+	ranges:     Range_Read,
 	device:     ^rhi.Device,
 	renderer:   gpu.Renderer,
 	assets:     host.Assets,
@@ -41,35 +44,43 @@ Gpu_Fixture :: struct {
 	folder:     string,
 }
 
-@(private = "file")
-gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture, width, height: u32, settings: gpu.Settings) -> bool {
+@(private = "file", deferred_out = gpu_fixture_destroy)
+gpu_fixture :: proc(t: ^testing.T, width, height: u32, taa := gpu.DEFAULT_SETTINGS.taa,
+                    gi := gpu.DEFAULT_SETTINGS.gi_enabled) -> (f: ^Gpu_Fixture, ok: bool) {
+	settings := gpu.DEFAULT_SETTINGS
+	settings.taa, settings.gi_enabled = taa, gi
+	settings.probe_budget, settings.probe_rays = 4096, 64
+	settings.probe_grid, settings.probe_cascades, settings.probe_spacing = 8, 2, 1.5
 	root, _ := filepath.clean(ROOT, context.temp_allocator)
 	// mirai test generates them: cook is not shipped, and the game compiles its test files.
 	output := fmt.tprintf("%s/.mirai/test-shaders/vfx", root)
 	loaded, problem := gpu.shader_assets_load(output)
-	if !testing.expect(t, problem == "", problem) {return false}
+	if !testing.expect(t, problem == "", problem) {return}
 	device := shared_device.take_or_skip(t)
 	if device == nil {
 		gpu.shader_assets_destroy(&loaded)
-		return false
+		return
 	}
-	f.device = device
-	if !testing.expect(t, gpu.renderer_init(&f.renderer, {device = device, width = width, height = height, settings = settings, shaders = &loaded}), f.renderer.error) {return false}
+	f = new(Gpu_Fixture)
+	f.t, f.device = t, device
+	if !testing.expect(t, gpu.renderer_init(&f.renderer, {device = device, width = width, height = height, settings = settings, shaders = &loaded}), f.renderer.error) {return}
 	f.folder = base.test_folder(t, "vfx-gpu")
-	if !testing.expect(t, host.assets_init(&f.assets, {root = f.folder, renderer = &f.renderer})) {return false}
+	if !testing.expect(t, host.assets_init(&f.assets, {root = f.folder, renderer = &f.renderer})) {return}
 	f.app = host.App{allocator = context.allocator, renderer = &f.renderer, assets = &f.assets, device = device}
 	cube := host.assets_shape(&f.assets, .Cube)
-	if !testing.expect(t, cube != nil) {return false}
+	if !testing.expect(t, cube != nil) {return}
 	f.cube = cube.handle
 	f.cube_primitives, _ = erender.mesh_primitive_count(f.app.renderer, f.cube)
 	f.sync.world = 1
 	gpu.scene_world(&f.renderer, f.sync.world)
-	return true
+	return f, true
 }
 
 @(private = "file")
-gpu_fixture_destroy :: proc(f: ^Gpu_Fixture) {
-	if f.device == nil {return}
+gpu_fixture_destroy :: proc(f: ^Gpu_Fixture, ok: bool) {
+	if f == nil {return}
+	defer free(f)
+	if ok {expect_clean(f.t, f.device)}
 	particle_sync_free(&f.sync)
 	host.assets_destroy(&f.assets)
 	gpu.renderer_destroy(&f.renderer)
@@ -113,21 +124,28 @@ test_resources :: proc(sync: ^Particle_Sync, rows: ..Resource_Desc) -> u32 {
 GRADIENT_WHITE :: effect.Particle_Gradient{colors = {{1, 1, 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 1}}, times = {0, 1, 1, 1, 1, 1, 1, 1}}
 
 @(private = "file")
-test_settings :: proc() -> gpu.Settings {
-	s := gpu.DEFAULT_SETTINGS
-	s.probe_budget = 4096
-	s.probe_rays = 64
-	s.probe_grid, s.probe_cascades = 8, 2
-	s.probe_spacing = 1.5
-	return s
-}
-
-@(private = "file")
 trs :: proc(position, scale: [3]f32) -> matrix[4, 4]f32 {
 	m: matrix[4, 4]f32 = 1
 	m[0, 0], m[1, 1], m[2, 2] = scale.x, scale.y, scale.z
 	m[0, 3], m[1, 3], m[2, 3] = position.x, position.y, position.z
 	return m
+}
+
+@(private = "file")
+test_camera :: proc(position: [3]f32, forward: [3]f32 = {0, 0, -1}, fov := f32(60)) -> gpu.Camera {
+	return {position = position, forward = forward, up = {0, 1, 0}, fov_y = fov,
+		near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+}
+
+@(private = "file", deferred_out = release_pixels)
+capture_pixels :: proc(t: ^testing.T, r: ^gpu.Renderer, loc := #caller_location) -> ([]u8, int, bool) {
+	pixels, w, _, ok := gpu.renderer_capture(r)
+	return pixels, w, testing.expect(t, ok, r.error, loc = loc)
+}
+
+@(private = "file")
+release_pixels :: proc(pixels: []u8, w: int, ok: bool) {
+	if ok {delete(pixels)}
 }
 
 @(private = "file")
@@ -167,16 +185,12 @@ test_emitter :: proc(id: u64, position: [3]f32) -> Emitter_Desc {
 
 @(test)
 particles_start_glow_and_die_on_the_gpu :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.05, 0.05, 0.05}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -0.6, 0}, {12, 0.2, 12}), tint = {0.2, 0.2, 0.2}}},true)
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.5, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.5, -4})
 	emitter := test_emitter(7, {0, 0.5, 0})
 	DT :: f32(1.0 / 60)
 	seconds: f32
@@ -188,13 +202,10 @@ particles_start_glow_and_die_on_the_gpu :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(32))
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		glow := pixel(pixels, w, project(r, camera, {0, 0.5, 0}))
 		around := pixel(pixels, w, project(r, camera, {1.6, 0.5, 0}))
 		testing.expectf(t, glow[0] > around[0] + 60, "the particles %v must glow over the scene around them %v", glow, around)
-		delete(pixels)
 	}
 	emitter.spawns = {}
 	for _ in 0 ..< 40 {
@@ -203,15 +214,12 @@ particles_start_glow_and_die_on_the_gpu :: proc(t: ^testing.T) {
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = seconds}), r.error)
 	}
 	testing.expect_value(t, particles_alive(f), u32(0))
-	expect_clean(t, f.device)
 }
 
 @(test)
 particles_of_every_kind_draw_around_glass_without_validation_errors :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 96, 64, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.materials_set(r, {{base_color = {0.8, 0.9, 1}, opacity = 0.25, alpha_mode = .Blend, roughness = 0.1, ior = 1.5}})
 	gpu.scene_light_update(r,0,{position = {1, 2, 1}, color = {1, 0.8, 0.6}, intensity = 8 * math.PI, range = 10, indirect = 1, scattering = 1})
@@ -220,7 +228,7 @@ particles_of_every_kind_draw_around_glass_without_validation_errors :: proc(t: ^
 		{object_id = 1, mesh = f.cube, transform = trs({0, -0.6, 0}, {12, 0.2, 12}), tint = {0.6, 0.6, 0.6}},
 		{object_id = 2, mesh = f.cube, transform = trs({0, 0.5, 1.2}, {3, 2, 0.05}), material = 1},
 	},true)
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	smoke := test_emitter(1, {0, 0, 0})
 	smoke.info.blend, smoke.info.lit, smoke.info.sort, smoke.info.collision = .Alpha, true, true, .World
 	smoke.info.speed, smoke.info.shape, smoke.info.shape_angle, smoke.info.acceleration = {1, 2}, .Cone, 0.4, {0, -4, 0}
@@ -270,19 +278,16 @@ particles_of_every_kind_draw_around_glass_without_validation_errors :: proc(t: ^
 	testing.expect(t, frame_emitters(f, &f.sync, {smoke, sparks, pieces, ripples, behind, before}, DT))
 	testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = seconds + DT}), r.error)
 	testing.expect_value(t, u32(f.sync.pool.order_count), u32(6))
-	expect_clean(t, f.device)
 }
 
 @(test)
 particles_keep_steady_frames_allocation_free :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.2, 0.3, 0.5}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -0.6, 0}, {12, 0.2, 12})}},true)
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	emitters := [2]Emitter_Desc{test_emitter(1, {0, 0, 0}), test_emitter(2, {1, 0, 0})}
 	emitters[1].info.blend, emitters[1].info.sort, emitters[1].info.lit = .Alpha, true, true
 	for &e in emitters {e.spawns = test_rate(3, 1.0 / 60)}
@@ -301,7 +306,6 @@ particles_keep_steady_frames_allocation_free :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, tracker.total_allocation_count, i64(0))
-	expect_clean(t, f.device)
 }
 
 // The GPU keeps the rows of the emitters of a world that did not change: a
@@ -310,10 +314,8 @@ particles_keep_steady_frames_allocation_free :: proc(t: ^testing.T) {
 // particles; frames that change nothing allocate nothing.
 @(test)
 particle_rows_go_to_the_gpu_only_when_their_emitter_changes :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	w := new(Emitters_World)
 	defer free(w)
 	if !test_world_init(t, w) {return}
@@ -321,13 +323,13 @@ particle_rows_go_to_the_gpu_only_when_their_emitter_changes :: proc(t: ^testing.
 	w.settings = PARTICLE_SETTINGS_DEFAULT
 	r := &f.renderer
 	gpu.scene_set_environment(r, {}, {sky = {0.2, 0.3, 0.5}})
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	emitters: [3]core.Entity
 	for &e, i in emitters {
 		e = core.create(&w.entities)
 		place := mm.TRANSFORM_IDENTITY
 		place.position = {f32(i) - 1, 0, 0}
-		core.add(&w.emitters, e, Particle_Emitter{active = true, loop = true})
+		core.add(&w.emitters, e, Particle_Emitter{active = true, loop = true, preset = .Smoke})
 		core.add(&w.worlds, e, core.World_Transform{place, place})
 		// A burst of 8 that the clock started; no tick starts more.
 		births_add(clock_of(&w.clocks, e), 0, 8, 8, 0)
@@ -370,21 +372,16 @@ particle_rows_go_to_the_gpu_only_when_their_emitter_changes :: proc(t: ^testing.
 	testing.expect_value(t, tracker.total_allocation_count, i64(0))
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(len(emitters) * 8))
-	expect_clean(t, f.device)
 }
 
 @(test)
 ribbon_lays_a_band_along_the_path_of_its_emitter :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.1, 0.1, 0.1}}},true)
-	camera := gpu.Camera{position = {0, 0, 5}, forward = {0, 0, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 0, 5}, {0, 0, -5})
 	trail := test_emitter(1, {-2, 0, 0})
 	trail.info.render, trail.info.lifetime, trail.info.size, trail.info.soft = .Ribbon, {2, 2}, {0.3, 0.3}, 0
 	DT :: f32(1.0 / 60)
@@ -396,14 +393,11 @@ ribbon_lays_a_band_along_the_path_of_its_emitter :: proc(t: ^testing.T) {
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	band := pixel(pixels, w, project(r, camera, {0, 0, 0}))
 	above := pixel(pixels, w, project(r, camera, {0, 0.6, 0}))
 	testing.expectf(t, band[0] > above[0] + 60, "the ribbon %v must cover its path, unlike what is above it %v", band, above)
-	expect_clean(t, f.device)
 }
 
 // Two heads leave a trail each, one ribbon of the trail emitter per head:
@@ -411,15 +405,11 @@ ribbon_lays_a_band_along_the_path_of_its_emitter :: proc(t: ^testing.T) {
 // those behind them leave no gap.
 @(test)
 trails_of_two_heads_lay_two_bands_and_close_over_their_dead :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 192, 128, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 192, 128, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
-	camera := gpu.Camera{position = {0, 0, 4}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 0, 4})
 	heads := test_emitter(1, {-2.5, 0.6, 0})
 	heads.info.lifetime, heads.info.velocity, heads.info.size, heads.info.intensity = {5, 5}, {{3, 0, 0}, {3, 0, 0}}, {0.01, 0.01}, 0
 	heads.info.trigger, heads.info.sub_count, heads.event_target = .Trail, 1, 2
@@ -441,17 +431,14 @@ trails_of_two_heads_lay_two_bands_and_close_over_their_dead :: proc(t: ^testing.
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	for x in ([]f32{-2, -1.5, -1, -0.5}) {
 		upper := pixel(pixels, w, project(r, camera, {x, 0.6, 0}))
 		lower := pixel(pixels, w, project(r, camera, {x, -0.6, 0}))
 		between := pixel(pixels, w, project(r, camera, {x, 0, 0}))
 		testing.expectf(t, upper[0] > between[0] + 60 && lower[0] > between[0] + 60, "at x %v each trail %v %v must cover its path, and nothing between them %v", x, upper, lower, between)
 	}
-	expect_clean(t, f.device)
 }
 
 // The points of a quarter circle, every 45 degrees from -45 to 135, one a
@@ -473,15 +460,11 @@ quarter_circle :: proc(t: ^testing.T, f: ^Gpu_Fixture, trail: ^Emitter_Desc, cam
 // them, where straight pieces would cut inside it.
 @(test)
 a_ribbon_follows_the_curve_through_its_points :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 256, 256, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 256, 256, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
-	camera := gpu.Camera{position = {0.75, 0.75, 3.5}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0.75, 0.75, 3.5})
 	RADIUS :: f32(1.5)
 	trail := test_emitter(1, {0, 0, 0})
 	trail.info.render, trail.info.soft, trail.info.size, trail.info.lifetime = .Ribbon, 0, {0.06, 0.06}, {10, 10}
@@ -491,10 +474,8 @@ a_ribbon_follows_the_curve_through_its_points :: proc(t: ^testing.T) {
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(5 + i) / 60}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	for degrees in ([]f32{22.5, 67.5}) {
 		angle := math.to_radians(degrees)
 		on := pixel(pixels, w, project(r, camera, {RADIUS * math.cos(angle), RADIUS * math.sin(angle), 0}))
@@ -502,7 +483,6 @@ a_ribbon_follows_the_curve_through_its_points :: proc(t: ^testing.T) {
 		chord := pixel(pixels, w, project(r, camera, {RADIUS * math.cos(f32(math.PI / 8)) * math.cos(angle), RADIUS * math.cos(f32(math.PI / 8)) * math.sin(angle), 0}))
 		testing.expectf(t, on[0] > chord[0] + 60, "the ribbon %v must lie on the circle at %v degrees, not on the chord between its points %v", on, degrees, chord)
 	}
-	expect_clean(t, f.device)
 }
 
 // Each segment of a ribbon takes the pieces its own turn asks for (those at
@@ -510,10 +490,8 @@ a_ribbon_follows_the_curve_through_its_points :: proc(t: ^testing.T) {
 // frame where the curve asks for fewer.
 @(test)
 ribbon_pieces_follow_each_segment_rise_at_once_and_come_down_a_frame_at_a_time :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 64, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 64)
+	if !initialized {return}
 	near := gpu.Camera{position = {0, 0, 3.5}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}
 	far := near
 	far.position.z = 1000
@@ -538,17 +516,14 @@ ribbon_pieces_follow_each_segment_rise_at_once_and_come_down_a_frame_at_a_time :
 	}
 	again, _ := pieces(t, f, trail, near)
 	testing.expect_value(t, again, most)
-	expect_clean(t, f.device)
 }
 
 // The newest point of a trail is where its head is in the frame, however fast it goes.
 @(test)
 a_trail_reaches_its_head :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 64, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
-	camera := gpu.Camera{position = {0, 0, 6}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	f, initialized := gpu_fixture(t, 64, 64)
+	if !initialized {return}
+	camera := test_camera({0, 0, 6})
 	heads := test_emitter(1, {-3, 0, 0})
 	heads.info.lifetime, heads.info.velocity = {5, 5}, {{30, 0, 0}, {30, 0, 0}}
 	heads.info.trigger, heads.info.sub_count, heads.event_target = .Trail, 1, 2
@@ -573,16 +548,13 @@ a_trail_reaches_its_head :: proc(t: ^testing.T) {
 		if p.lifetime > 0 && p.age < youngest {newest, youngest = p.position, p.age}
 	}
 	testing.expectf(t, linalg.length(newest - head) < 0.05, "the newest point %v of the trail is at its head %v", newest, head)
-	expect_clean(t, f.device)
 }
 
 @(test)
 ribbon_lists_sort_by_ribbon_then_age :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 64, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
-	camera := gpu.Camera{position = {0, 0, 6}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	f, initialized := gpu_fixture(t, 64, 64)
+	if !initialized {return}
+	camera := test_camera({0, 0, 6})
 	PER :: 900
 	ribbons := test_emitter(1, {0, 0, 0})
 	ribbons.capacity = 3 * PER
@@ -612,17 +584,12 @@ ribbon_lists_sort_by_ribbon_then_age :: proc(t: ^testing.T) {
 		if !testing.expectf(t, ra < rb || ra == rb && (a.age < b.age || a.age == b.age && drawn[k - 1] < drawn[k]), "in order at %d: (%d, %v) then (%d, %v)", k, ra, a.age, rb, b.age) {break}
 	}
 	testing.expect_value(t, boundaries, 1)
-	expect_clean(t, f.device)
 }
 
 @(test)
 a_builtin_beam_arcs_between_its_endpoints :: proc(t:^testing.T) {
-    f:=new(Gpu_Fixture)
-    defer free(f)
-    settings:=test_settings()
-    settings.taa=false
-    if !gpu_fixture_init(t,f,96,96,settings) {return}
-    defer gpu_fixture_destroy(f)
+    f, initialized := gpu_fixture(t, 96, 96, taa = false)
+    if !initialized {return}
     camera:=gpu.Camera{position={0,0,4},forward={0,0,-1},up={0,1,0},fov_y=55,
         near=0.05,far=100,exposure=gpu.UNIT_EXPOSURE}
     beam:=test_emitter(1,{-1,0,0})
@@ -640,18 +607,15 @@ a_builtin_beam_arcs_between_its_endpoints :: proc(t:^testing.T) {
     arc:=pixel(pixels,w,project(&f.renderer,camera,{0,0.8,0}))
     chord:=pixel(pixels,w,project(&f.renderer,camera,{}))
     testing.expectf(t,arc.r>chord.r+60,"arc %v and chord %v",arc,chord)
-    expect_clean(t,f.device)
 }
 
 // Mesh particles pick among the meshes of their effect by weight, once, and
 // each mesh draws a run of the list of those that show it.
 @(test)
 mesh_particles_pick_their_meshes_by_weight :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 64, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
-	camera := gpu.Camera{position = {0, 0, 4}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	f, initialized := gpu_fixture(t, 64, 64)
+	if !initialized {return}
+	camera := test_camera({0, 0, 4})
 	sphere := host.assets_shape(&f.assets, .Sphere)
 	if !testing.expect(t, sphere != nil) {return}
 	COUNT :: 800
@@ -682,7 +646,6 @@ mesh_particles_pick_their_meshes_by_weight :: proc(t: ^testing.T) {
 	testing.expectf(t, draws == first, "each mesh draws those that show it: %v of %v", draws, first)
 	again, _ := picked(t, f, pieces, camera)
 	testing.expect_value(t, again, first)
-	expect_clean(t, f.device)
 }
 
 // A long box along -Z of its mesh, which a particle that faces its velocity
@@ -706,17 +669,13 @@ stick_mesh :: proc(r: ^gpu.Renderer) -> (gpu.Mesh_Handle, bool) {
 
 @(test)
 mesh_particles_face_their_velocity :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 128, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 128, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{direction = {0.2, 0.4, 1}, color = {1, 1, 1}, illuminance = 4 * math.PI, enabled = true, indirect = 1, scattering = 1},{sky = {0.02, 0.02, 0.02}})
 	stick, added := stick_mesh(r)
 	if !testing.expect(t, added) {return}
-	camera := gpu.Camera{position = {0, 0, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 0, 3})
 	for _ in 0 ..< 3 {testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)}
 	sticks := test_emitter(1, {0, 0, 0})
 	sticks.info.render, sticks.info.lifetime, sticks.info.size, sticks.info.lit = .Mesh, {30, 30}, {1, 1}, true
@@ -729,10 +688,8 @@ mesh_particles_face_their_velocity :: proc(t: ^testing.T) {
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) / 60}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	sky := pixel(pixels, w, project(r, camera, {0, 0.8, 0}))
 	read := test_frame_read(t, f, {sticks}, 1.0 / 60, camera, 1, {pool_buffer(&f.sync.pool, .Particles), {}})
 	if read[0] == nil {return}
@@ -744,24 +701,19 @@ mesh_particles_face_their_velocity :: proc(t: ^testing.T) {
 	}
 	above := pixel(pixels, w, project(r, camera, at + {0, 0.35, 0}))
 	testing.expectf(t, abs(above[0] - sky[0]) < 10, "and not across it: %v, the sky %v", above, sky)
-	expect_clean(t, f.device)
 }
 
 @(test)
 mesh_particles_of_a_blending_material_cover_by_their_alpha :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	red := gpu.DEFAULT_MATERIAL
 	red.base_color, red.alpha_mode = {1, 0.05, 0.05}, .Blend
 	gpu.materials_set(r, {red})
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, 0, -2}, {12, 12, 0.2}), tint = {0.1, 0.1, 0.1}}},true)
-	camera := gpu.Camera{position = {0, 0, 5}, forward = {0, 0, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 0, 5}, {0, 0, -5})
 	// Two cubes of the material: one with full alpha, one whose curve takes its alpha to zero.
 	shown := test_emitter(1, {-1.2, 0, 0})
 	shown.info.render, shown.material, shown.blended, shown.info.blend = .Mesh, 1, true, .Alpha
@@ -781,16 +733,13 @@ mesh_particles_of_a_blending_material_cover_by_their_alpha :: proc(t: ^testing.T
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, f.sync.pool.meshes, false)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	cover := pixel(pixels, w, project(r, camera, {-1.2, 0, 0.5}))
 	clear := pixel(pixels, w, project(r, camera, {1.2, 0, 0.5}))
 	wall := pixel(pixels, w, project(r, camera, {0, 1.5, 0}))
 	testing.expectf(t, cover[0] > wall[0] + 80 && cover[0] > cover[1] + 60, "the cube of full alpha %v must show its red over the wall %v", cover, wall)
 	testing.expectf(t, abs(clear[0] - wall[0]) < 12 && abs(clear[1] - wall[1]) < 12, "the cube of no alpha %v must leave the wall %v as it is", clear, wall)
-	expect_clean(t, f.device)
 }
 
 // Two faces 1 across that meet in a ridge toward +z, one turned to -x and one
@@ -812,99 +761,62 @@ ridge_mesh :: proc(r: ^gpu.Renderer) -> (gpu.Mesh_Handle, bool) {
 	return gpu.mesh_add(r, vertices[:], indices[:])
 }
 
-// A lit Mesh particle of a blending material shades the sun by its normal, as
-// the scene shades a surface: its face toward the sun is the brighter, and the
-// other face when the sun goes round.
-@(test)
-lit_mesh_particles_of_a_blending_material_shade_the_sun_by_their_normal :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 128, settings) {return}
-	defer gpu_fixture_destroy(f)
+@(private = "file")
+lit_ridge :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun: bool) {
 	r := &f.renderer
 	shard := gpu.DEFAULT_MATERIAL
-	shard.base_color, shard.alpha_mode, shard.opacity, shard.roughness = {0.2, 0.15, 0.6}, .Blend, 0.9, 0.6
+	shard.base_color = {0.8, 0.8, 0.8}
+	if sun {shard.base_color = {0.2, 0.15, 0.6}}
+	shard.alpha_mode, shard.opacity, shard.roughness = .Blend, 0.9, 0.6
 	gpu.materials_set(r, {shard})
 	ridge, added := ridge_mesh(r)
 	if !testing.expect(t, added) {return}
-	camera := gpu.Camera{position = {0, 0, 4}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	shown := test_emitter(1, {0, 0, 0})
+	shown := test_emitter(1, {})
 	shown.info.render, shown.material, shown.blended, shown.info.blend, shown.info.lit = .Mesh, 1, true, .Alpha, true
 	if !testing.expect(t, mesh_choices(&shown, f.app.renderer, {ridge}, {1})) {return}
 	shown.info.lifetime, shown.info.size, shown.info.soft, shown.info.facing = {30, 30}, {1.6, 1.6}, 0, .Emitter
 	DT :: f32(1.0 / 60)
-	faces :: proc(t: ^testing.T, f: ^Gpu_Fixture, shown: ^Emitter_Desc, camera: gpu.Camera, sun: [3]f32, first: bool) -> (left, right: f32) {
-		r := &f.renderer
-		gpu.scene_set_environment(r, {direction = sun, color = {1, 0.9, 0.7}, illuminance = 6 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.01, 0.01, 0.01}})
+	shown.spawns = test_burst(1)
+	for side in ([2]f32{1, -1}) {
+		if sun {
+			direction := linalg.normalize([3]f32{side, 0.3, 0.6})
+			gpu.scene_set_environment(r, {direction = direction, color = {1, 0.9, 0.7},
+				illuminance = 6 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.01, 0.01, 0.01}})
+		} else {
+			gpu.scene_set_environment(r, {}, {sky = {0.005, 0.005, 0.005}})
+			gpu.scene_light_update(r, 0, {position = {2 * side, 0.2, 0.8}, color = {1, 0.95, 0.85},
+				intensity = 24, range = 10, indirect = 1, scattering = 1})
+		}
 		for i in 0 ..< 8 {
-			shown.spawns = test_burst(1) if first && i == 0 else {}
-			testing.expect(t, frame_emitters(f, &f.sync, {shown^}, DT))
+			testing.expect(t, frame_emitters(f, &f.sync, {shown}, DT))
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
+			shown.spawns = {}
 		}
 		rhi.device_wait_idle(f.device)
-		pixels, w, _, ok := gpu.renderer_capture(r)
-		if !testing.expect(t, ok, r.error) {return}
-		defer delete(pixels)
-		a, b := pixel(pixels, w, project(r, camera, {-0.4, 0, 0.4})), pixel(pixels, w, project(r, camera, {0.4, 0, 0.4}))
-		return a[0] + a[1] + a[2], b[0] + b[1] + b[2]
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
+		lit := pixel(pixels, w, project(r, camera, {0.4 * side, 0, 0.4}))
+		dark := pixel(pixels, w, project(r, camera, {-0.4 * side, 0, 0.4}))
+		contrast := lit - dark
+		testing.expectf(t, contrast.x + contrast.y + contrast.z > (60 if sun else 50),
+			"ridge toward light on side %v, lit %v, dark %v", side, lit, dark)
 	}
-	left, right := faces(t, f, &shown, camera, linalg.normalize([3]f32{1, 0.3, 0.6}), true)
-	testing.expectf(t, right > left + 60, "the sun on the right lights the right face %v over the left %v", right, left)
-	left, right = faces(t, f, &shown, camera, linalg.normalize([3]f32{-1, 0.3, 0.6}), false)
-	testing.expectf(t, left > right + 60, "the sun on the left lights the left face %v over the right %v", left, right)
-	expect_clean(t, f.device)
 }
 
-// Lit translucent particles (blended Mesh shards and unmapped Ribbons) respond
-// directionally to local lights and the sun instead of omnidirectional light.
+@(test)
+lit_mesh_particles_of_a_blending_material_shade_the_sun_by_their_normal :: proc(t: ^testing.T) {
+	f, initialized := gpu_fixture(t, 128, 128, taa = false)
+	if initialized {lit_ridge(t, f, test_camera({0, 0, 4}, fov = 50), sun = true)}
+}
+
 @(test)
 lit_translucent_particles_shade_directional_sun_and_local_lights :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	settings.gi_enabled = false
-	if !gpu_fixture_init(t, f, 128, 128, settings) {return}
-	defer gpu_fixture_destroy(f)
-	r := &f.renderer
-	shard := gpu.DEFAULT_MATERIAL
-	shard.base_color, shard.alpha_mode, shard.opacity, shard.roughness = {0.8, 0.8, 0.8}, .Blend, 0.9, 0.6
-	gpu.materials_set(r, {shard})
-	ridge, added := ridge_mesh(r)
-	if !testing.expect(t, added) {return}
-	camera := gpu.Camera{position = {0, 0, 4}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	shown := test_emitter(1, {0, 0, 0})
-	shown.info.render, shown.material, shown.blended, shown.info.blend, shown.info.lit = .Mesh, 1, true, .Alpha, true
-	if !testing.expect(t, mesh_choices(&shown, f.app.renderer, {ridge}, {1})) {return}
-	shown.info.lifetime, shown.info.size, shown.info.soft, shown.info.facing = {30, 30}, {1.6, 1.6}, 0, .Emitter
+	f, initialized := gpu_fixture(t, 128, 128, taa = false, gi = false)
+	if !initialized {return}
+	camera := test_camera({0, 0, 4}, fov = 50)
+	lit_ridge(t, f, camera, sun = false)
+	gpu.scene_light_remove(&f.renderer, 0)
 	DT :: f32(1.0 / 60)
-
-	// Part 1: Local point light (sun off) lights only the face oriented toward the light.
-	mesh_local :: proc(t: ^testing.T, f: ^Gpu_Fixture, shown: ^Emitter_Desc, camera: gpu.Camera, light_pos: [3]f32, first: bool) -> (left, right: f32) {
-		r := &f.renderer
-		gpu.scene_set_environment(r, {}, {sky = {0.005, 0.005, 0.005}})
-		gpu.scene_light_update(r, 0, {position = light_pos, color = {1, 0.95, 0.85}, intensity = 24, range = 10, indirect = 1, scattering = 1})
-		for i in 0 ..< 8 {
-			shown.spawns = test_burst(1) if first && i == 0 else {}
-			testing.expect(t, frame_emitters(f, &f.sync, {shown^}, DT))
-			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
-		}
-		rhi.device_wait_idle(f.device)
-		pixels, w, _, ok := gpu.renderer_capture(r)
-		if !testing.expect(t, ok, r.error) {return}
-		defer delete(pixels)
-		a, b := pixel(pixels, w, project(r, camera, {-0.4, 0, 0.4})), pixel(pixels, w, project(r, camera, {0.4, 0, 0.4}))
-		return a[0] + a[1] + a[2], b[0] + b[1] + b[2]
-	}
-	left, right := mesh_local(t, f, &shown, camera, {2.0, 0.2, 0.8}, true)
-	testing.expectf(t, right > left + 50, "local light on right lights right face (%v) over left (%v)", right, left)
-	left, right = mesh_local(t, f, &shown, camera, {-2.0, 0.2, 0.8}, false)
-	testing.expectf(t, left > right + 50, "local light on left lights left face (%v) over right (%v)", left, right)
-
-	// Part 2: Lit Ribbon (no normal map) responds directionally to sun front vs back.
-	gpu.scene_light_remove(r, 0)
 	ribbon_sun :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun_dir: [3]f32) -> f32 {
 		r := &f.renderer
 		gpu.scene_set_environment(r, {direction = sun_dir, color = {1, 1, 1}, illuminance = 6 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.005, 0.005, 0.005}})
@@ -919,26 +831,22 @@ lit_translucent_particles_shade_directional_sun_and_local_lights :: proc(t: ^tes
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
 		}
 		rhi.device_wait_idle(f.device)
-		pixels, w, _, ok := gpu.renderer_capture(r)
-		if !testing.expect(t, ok, r.error) {return 0}
-		defer delete(pixels)
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return 0}
 		c := pixel(pixels, w, project(r, camera, {0, 0, 0}))
 		return c[0] + c[1] + c[2]
 	}
 	front := ribbon_sun(t, f, camera, linalg.normalize([3]f32{0, 0.1, 1}))
 	back := ribbon_sun(t, f, camera, linalg.normalize([3]f32{0, 0.1, -1}))
 	testing.expectf(t, front > back + 80, "lit ribbon is brighter front-lit (%v) than backlit (%v)", front, back)
-	expect_clean(t, f.device)
 }
 
 @(test)
 particle_lists_given_between_frames_add_up :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	r := &f.renderer
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	emitter := test_emitter(9, {0, 0, 0})
 	emitter.info.lifetime = {5, 5}
 	for i in 0 ..< 3 {
@@ -953,17 +861,14 @@ particle_lists_given_between_frames_add_up :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(30))
-	expect_clean(t, f.device)
 }
 
 @(test)
 particle_pool_keeps_its_size_when_the_device_refuses_another :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	r := &f.renderer
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	emitter := test_emitter(4, {0, 0, 0})
 	emitter.info.lifetime = {5, 5}
 	emitter.spawns = test_burst(10)
@@ -985,18 +890,15 @@ particle_pool_keeps_its_size_when_the_device_refuses_another :: proc(t: ^testing
 	testing.expect_value(t, particles_alive(f), u32(10))
 	testing.expect(t, frame_emitters(f, &f.sync, {emitter}, 1.0 / 60, 4096))
 	testing.expect_value(t, f.sync.pool.capacity, u32(4096))
-	expect_clean(t, f.device)
 }
 
 // Each event starts its particles once, though the lists come two by two between frames.
 @(test)
 particle_events_start_once_when_lists_come_between_frames :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	r := &f.renderer
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	flash := test_emitter(1, {0, 0, 0})
 	flash.info.lifetime = {0.02, 0.02}
 	flash.info.trigger, flash.event_target, flash.info.sub_count = .Death, 2, 3
@@ -1012,7 +914,6 @@ particle_events_start_once_when_lists_come_between_frames :: proc(t: ^testing.T)
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(24))
-	expect_clean(t, f.device)
 }
 
 // A burst starts at one instant: its particles die together. Births spread
@@ -1020,12 +921,10 @@ particle_events_start_once_when_lists_come_between_frames :: proc(t: ^testing.T)
 // prewarm) start as far into their life as they got.
 @(test)
 particle_births_start_at_their_instant :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	r := &f.renderer
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	DT :: f32(1.0 / 60)
 	burst := test_emitter(1, {0, 0, 0})
 	burst.info.lifetime = {0.1, 0.1}
@@ -1060,19 +959,16 @@ particle_births_start_at_their_instant :: proc(t: ^testing.T) {
 	testing.expect_value(t, alive_after(t, f, camera, emitters[:], 4), u32(20 + 14))
 	// Ten: the burst, 0.167 s old, gone at once; six spread ones gone.
 	testing.expect_value(t, alive_after(t, f, camera, emitters[:], 6), u32(10))
-	expect_clean(t, f.device)
 }
 
 // A long frame is simulated in steps: births and deaths inside it keep
 // their times.
 @(test)
 particle_long_frames_take_several_steps :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	r := &f.renderer
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	emitter := test_emitter(1, {0, 0, 0})
 	emitter.info.lifetime = {0.115, 0.115}
 	// Twenty-five births 0.01 s apart over a frame of 0.25 s: those born in its last 0.115 s live.
@@ -1087,19 +983,16 @@ particle_long_frames_take_several_steps :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(12))
-	expect_clean(t, f.device)
 }
 
 // Another generation of an emitter starts it empty; a paused one keeps its
 // particles as they are.
 @(test)
 particle_generations_restart_and_pauses_hold :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	r := &f.renderer
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	DT :: f32(1.0 / 60)
 	held := test_emitter(1, {0, 0, 0})
 	held.info.lifetime = {0.1, 0.1}
@@ -1119,19 +1012,16 @@ particle_generations_restart_and_pauses_hold :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(10))
-	expect_clean(t, f.device)
 }
 
 // Each world keeps its particles while another one is drawn, and loses them
 // when it goes.
 @(test)
 particle_worlds_keep_their_own_pools :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	r := &f.renderer
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	DT :: f32(1.0 / 60)
 	edit := test_emitter(5, {0, 0, 0})
 	edit.info.lifetime = {5, 5}
@@ -1165,23 +1055,18 @@ particle_worlds_keep_their_own_pools :: proc(t: ^testing.T) {
 	for _ in 0 ..< 3 {draw(t, f, &f.sync, edit, camera)}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(0))
-	expect_clean(t, f.device)
 }
 
 // The Vfx program Orbit of the plugin keeps the particles it starts on their circle, where
 // the gravity of their effect would take them down.
 @(test)
 particle_programs_move_and_keep_their_particles :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1.6, 0}, {12, 0.2, 12}), tint = {0.1, 0.1, 0.1}}},true)
-	camera := gpu.Camera{position = {0, 3, 3}, forward = {0, -3, -3}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 3, 3}, {0, -3, -3})
 	program := erender.program_find(&f.assets, "Orbit", .Vfx)
 	testing.expect(t, program != nil, "the plugin has the Vfx program Orbit")
 	if program == nil {return}
@@ -1208,15 +1093,11 @@ particle_programs_move_and_keep_their_particles :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(200))
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		on := pixel(pixels, w, project(r, camera, {1, 0, 0}))
 		below := pixel(pixels, w, project(r, camera, {1, -1.2, 0}))
 		testing.expectf(t, on[0] > below[0] + 60, "the ring %v stays where gravity would have left it %v", on, below)
-		delete(pixels)
 	}
-	expect_clean(t, f.device)
 }
 
 
@@ -1224,16 +1105,12 @@ particle_programs_move_and_keep_their_particles :: proc(t: ^testing.T) {
 // wherever the emitter is.
 @(test)
 particle_surface_shape_starts_particles_on_its_mesh :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	shell := test_emitter(1, {-2.5, 2, 0})
 	shell.capacity, shell.info.lifetime, shell.info.size = 512, {5, 5}, {0.12, 0.12}
 	shell.info.shape = .Surface
@@ -1247,31 +1124,23 @@ particle_surface_shape_starts_particles_on_its_mesh :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(400))
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		on := pixel(pixels, w, project(r, camera, {1.2, 0.9, 0.4}))
 		emitter := pixel(pixels, w, project(r, camera, {-2.5, 2, 0}))
 		testing.expectf(t, on[0] > emitter[0] + 60, "the box %v glows with its particles, the emitter %v does not", on, emitter)
-		delete(pixels)
 	}
-	expect_clean(t, f.device)
 }
 
 // A program keeps its particles on the triangles of a surface it reads as the
 // surface moves (testdata/stick.slang).
 @(test)
 particle_programs_follow_a_surface_that_moves :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	program := erender.program_find(&f.assets, "Stick", .Vfx)
 	if !testing.expect(t, program != nil && len(program.resources) == 1 && program.resources[0].kind == .Surface, "testdata has the Vfx program Stick, which reads a surface") {return}
 	sticky := test_emitter(1, {0, 3, 0})
@@ -1290,31 +1159,23 @@ particle_programs_follow_a_surface_that_moves :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(300))
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		now := pixel(pixels, w, project(r, camera, {1.5, 0.5, 0.31}))
 		before := pixel(pixels, w, project(r, camera, {-1.5, 0.5, 0.31}))
 		testing.expectf(t, now[0] > before[0] + 60, "the particles %v went with the surface, away from where it started %v", now, before)
-		delete(pixels)
 	}
-	expect_clean(t, f.device)
 }
 
 // An emitter of a channel starts particles of its effect where each birth a
 // game gives the channel is, as many as it asks for.
 @(test)
 particle_channel_births_start_where_the_game_says :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	impacts := test_emitter(1, {0, 3, 0})
 	impacts.capacity, impacts.info.lifetime, impacts.info.size = 512, {5, 5}, {0.15, 0.15}
 	impacts.info.shape, impacts.info.shape_size = .Sphere, {0.1, 0.1, 0.1}
@@ -1331,28 +1192,20 @@ particle_channel_births_start_where_the_game_says :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(100))
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		left := pixel(pixels, w, project(r, camera, {-1.5, 0.5, 0}))
 		right := pixel(pixels, w, project(r, camera, {1.5, 0.5, 0}))
 		emitter := pixel(pixels, w, project(r, camera, {0, 3, 0}))
 		testing.expectf(t, left[0] > emitter[0] + 60 && right[0] > emitter[0] + 60, "the births %v %v glow, the emitter %v does not", left, right, emitter)
-		delete(pixels)
 	}
-	expect_clean(t, f.device)
 }
 
 // The Surface shape of a skin starts its particles on its triangles as the
 // renderer poses them, not where its file places them.
 @(test)
 particle_surface_shape_starts_particles_on_the_posed_skin :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	identity: matrix[4, 4]f32 = 1
 	// Posed: the skin one metre up.
@@ -1365,7 +1218,7 @@ particle_surface_shape_starts_particles_on_the_posed_skin :: proc(t: ^testing.T)
 	testing.expect(t, erender.skin_update(f.app.renderer, posed, {up, up}, reset_motion = true))
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	onto := test_emitter(2, {2.5, 2, 0})
 	onto.capacity, onto.info.lifetime, onto.info.size = 512, {5, 5}, {0.12, 0.12}
 	onto.info.shape = .Surface
@@ -1379,16 +1232,12 @@ particle_surface_shape_starts_particles_on_the_posed_skin :: proc(t: ^testing.T)
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(400))
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		skin := pixel(pixels, w, project(r, camera, {0, 1, 0.5}))
 		unposed := pixel(pixels, w, project(r, camera, {0, -0.2, 0.5}))
 		beside := pixel(pixels, w, project(r, camera, {2.5, 2, 0}))
 		testing.expectf(t, skin[0] > beside[0] + 60 && skin[0] > unposed[0] + 60, "the posed skin %v glows with its particles, its bind pose %v and the emitter %v do not", skin, unposed, beside)
-		delete(pixels)
 	}
-	expect_clean(t, f.device)
 }
 
 // A program reads the bones a resource binds directly from the renderer's
@@ -1397,14 +1246,10 @@ particle_surface_shape_starts_particles_on_the_posed_skin :: proc(t: ^testing.T)
 // once; past the bones, or with none bound, it reads none (testdata/bone_probe.slang).
 @(test)
 particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	program := erender.program_find(&f.assets, "Bone_Probe", .Vfx)
 	if !testing.expect(t, program != nil && len(program.resources) == 1 && program.resources[0].kind == .Bones, "testdata has the Vfx program Bone_Probe, which reads bones") {return}
 	cube := host.assets_shape(&f.assets, .Cube)
@@ -1496,7 +1341,6 @@ particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
 	testing.expect_value(t, missing, 3)
 	testing.expectf(t, linalg.length(unpacked[2].velocity - {0, 4, 0}) < 1e-3, "hand velocity %v", unpacked[2].velocity)
 	testing.expectf(t, linalg.length(unpacked[1].angular - {0, 0, 1}) < 1e-3 && linalg.length(unpacked[2].angular) < 1e-4, "the spine turns at %v rad/s, the hand at %v", unpacked[1].angular, unpacked[2].angular)
-	expect_clean(t, f.device)
 }
 
 // A program reads a transform resource directly and interpolated at t in [0, 1]
@@ -1505,14 +1349,10 @@ particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
 // and X lies along +Z or -Z (testdata/transform_probe.slang).
 @(test)
 particle_programs_read_transform_resources_and_degenerate_turns :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	program := erender.program_find(&f.assets, "Transform_Probe", .Vfx)
 	if !testing.expect(t, program != nil && len(program.resources) == 1 && program.resources[0].kind == .Transform, "testdata has the Vfx program Transform_Probe, which reads a transform") {return}
 	probe_emitter :: proc(t: ^testing.T, f: ^Gpu_Fixture, id: u64, at: [3]f32) -> (desc: Emitter_Desc, ok: bool) {
@@ -1592,7 +1432,6 @@ particle_programs_read_transform_resources_and_degenerate_turns :: proc(t: ^test
 	testing.expect_value(t, seen_interp, [5]bool{true, true, true, true, true})
 	testing.expect_value(t, seen_degen, [5]bool{true, true, true, true, true})
 	testing.expect_value(t, seen_unbound, 2)
-	expect_clean(t, f.device)
 }
 
 @(private = "file")
@@ -1628,8 +1467,8 @@ test_read_pass :: proc(pass: ^erender.Pass, user: rawptr) {
 test_frame_read :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, dt: f32, camera: gpu.Camera, time: f32, buffers: [2]erender.Buffer_Desc) -> (read: [2][]u8) {
 	r := &f.renderer
 	testing.expect(t, frame_emitters(f, &f.sync, emitters, dt))
-	reader := Test_Read{sync = &f.sync, buffers = buffers}
-	erender.frame_pass(f.app.renderer, .Simulate, test_read_pass, &reader)
+	f.reader = {sync = &f.sync, buffers = buffers}
+	erender.frame_pass(f.app.renderer, .Simulate, test_read_pass, &f.reader)
 	testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = time}), r.error)
 	for i in 0 ..< rhi.MAX_FRAMES_IN_FLIGHT + 1 {
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = time}), r.error)
@@ -1688,13 +1527,9 @@ test_grid_values :: proc(f: ^Gpu_Fixture, world: []u8, grid: u32) -> []f32 {
 // five of them add five to every cell a step.
 @(test)
 particle_grid_stages_iterate_over_what_the_one_before_left :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
-	defer gpu_fixture_destroy(f)
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	f, initialized := gpu_fixture(t, 64, 48, taa = false)
+	if !initialized {return}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	grid := test_grid(f, "counts", {4, 1, 3}, 0.5, 1, {-2, 0, -1})
 	tally := test_emitter(1, {0, 0.5, 0})
 	if !test_program(t, f, &tally, "Tally", Resource_Desc{kind = .Grid, first = grid}) {return}
@@ -1713,20 +1548,15 @@ particle_grid_stages_iterate_over_what_the_one_before_left :: proc(t: ^testing.T
 	for value, at in test_grid_values(f, world, grid) {
 		testing.expectf(t, value == 5 * FRAMES, "cell %d holds %v after %d steps of five iterations", at, value, FRAMES)
 	}
-	expect_clean(t, f.device)
 }
 
 // Particles splat into a grid, a stage over its cells keeps what they splat,
 // and they sample it back where they are.
 @(test)
 particle_splats_go_into_a_grid_that_particles_sample :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
-	defer gpu_fixture_destroy(f)
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	f, initialized := gpu_fixture(t, 64, 48, taa = false)
+	if !initialized {return}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	// Cells of half a metre; the middle of cell (1, 0, 0) is at x 0.75.
 	grid := test_grid(f, "heat", {4, 1, 1}, 0.5, 1, {-2, 0, 0})
 	hot := test_emitter(1, {0.75, 0.25, 0.25})
@@ -1752,15 +1582,12 @@ particle_splats_go_into_a_grid_that_particles_sample :: proc(t: ^testing.T) {
 		want: f32 = 10 * FRAMES if at == 1 else 0
 		testing.expectf(t, abs(value - want) < 1e-3, "cell %d holds %v, not %v", at, value, want)
 	}
-	expect_clean(t, f.device)
 }
 
 @(test)
 despawned_world_particles_drain_before_releasing_their_slot :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	pool := &f.sync.pool
 	emitter := test_emitter(1, {0, 0, 0})
 	emitter.info.lifetime = {0.4, 0.4}
@@ -1782,22 +1609,17 @@ despawned_world_particles_drain_before_releasing_their_slot :: proc(t: ^testing.
 		}
 	}
 	testing.expect_value(t, pool_slot_find(pool, emitter.id), -1)
-	expect_clean(t, f.device)
 }
 
 // A grid drawn as a volume: a ball of density that glows, over the scene.
 @(test)
 particle_volumes_draw_the_medium_of_a_grid :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	// Two metres of cells of an eighth around (0, 0.5, 0).
 	smoke := test_grid(f, "smoke", {16, 16, 16}, 0.125, 1, {-8, -4, -8}, Particle_Volume{density = 6, albedo = {0.5, 0.5, 0.5}, emission = {4, 1.6, 0.4}})
 	puff := test_emitter(1, {0, 0.5, 0})
@@ -1809,15 +1631,11 @@ particle_volumes_draw_the_medium_of_a_grid :: proc(t: ^testing.T) {
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		ball := pixel(pixels, w, project(r, camera, {0, 0.5, 0}))
 		empty := pixel(pixels, w, project(r, camera, {0.85, 1.35, 0}))
 		testing.expectf(t, ball[0] > empty[0] + 60 && ball[0] > ball[2], "the ball %v glows orange, the region around it %v does not", ball, empty)
-		delete(pixels)
 	}
-	expect_clean(t, f.device)
 }
 
 // A still volume lit by three lamps, with shadows and without: from the
@@ -1826,15 +1644,11 @@ particle_volumes_draw_the_medium_of_a_grid :: proc(t: ^testing.T) {
 // it from frame to frame, with no light that comes and goes.
 @(test)
 particle_volumes_take_what_each_light_gives_and_hold_it :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r, {}, {})
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	// Two metres of cells of a quarter around the origin, all of them dense.
 	smoke := test_grid(f, "smoke", {8, 8, 8}, 0.25, 1, {-4, -4, -4}, Particle_Volume{density = 2, albedo = {1, 1, 1}})
 	puff := test_emitter(1, {0, 0, 0})
@@ -1898,24 +1712,19 @@ particle_volumes_take_what_each_light_gives_and_hold_it :: proc(t: ^testing.T) {
 		testing.expectf(t, flicker < 0.01, "%s: a cell keeps its light from frame to frame, %.4f apart at most", what, flicker)
 		free_all(context.temp_allocator)
 	}
-	expect_clean(t, f.device)
 }
 
 // A stage traces the scene: from outside a cube, the face it meets and how
 // far; from inside, the back of the far face; past it, nothing.
 @(test)
 particle_stages_trace_the_scene :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	// A cube from x 1 to 2, around the middles of the cells.
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({1.5, 0.25, 0.25}, {1, 1, 1})}},true)
-	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 5}, {0, -0.5, -5})
 	// Cells of half a metre from x -1 to 3, their middles at y and z 0.25.
 	first := [3]i32{-2, 0, 0}
 	seen := test_grid(f, "seen", {8, 1, 1}, 0.5, 1, first)
@@ -1945,7 +1754,6 @@ particle_stages_trace_the_scene :: proc(t: ^testing.T) {
 		got := (cast(^[4]f32)&world[base + entry.offset + (parity * 8 + at) * 16])^
 		testing.expectf(t, abs(got.x - want.distance) < 1e-3 && got.y == want.inside && abs(got.z - want.normal) < 1e-3, "the cell from x %v met %v, not %v", f32(first.x + i32(along)) * 0.5, got.xyz, want)
 	}
-	expect_clean(t, f.device)
 }
 
 // A layer of a grid with a texture of the world reaches the materials: the
@@ -1953,12 +1761,8 @@ particle_stages_trace_the_scene :: proc(t: ^testing.T) {
 // the region it does not.
 @(test)
 particle_world_textures_reach_the_materials :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	program := gpu.program_find(r, "Count_Ground", .Surface)
 	if !testing.expect(t, program != nil, "testdata has the Surface program Count_Ground") {return}
@@ -1968,7 +1772,7 @@ particle_world_textures_reach_the_materials :: proc(t: ^testing.T) {
 	gpu.materials_set(r, {material})
 	gpu.scene_set_environment(r,{},{})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {12, 0.2, 12}), material = 1, tint = {1, 1, 1}}},true)
-	camera := gpu.Camera{position = {0, 6, 0.01}, forward = {0, -6, -0.01}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 6, 0.01}, {0, -6, -0.01})
 	// Another grid with a texture before it: their texels lie one after the other.
 	other := test_grid(f, "other", {4, 1, 4}, 0.25, 1, {10, 0, 10})
 	f.sync.grids.entries[other].has_texture, f.sync.grids.entries[other].texture_name = true, world_texture_name("other")
@@ -1990,15 +1794,11 @@ particle_world_textures_reach_the_materials :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect(t, f.sync.world_shown.names[1] == world_texture_name("counts"), "the views show the texture of counts after that of other")
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		inside := pixel(pixels, w, project(r, camera, {0.25, 0, 0.25}))
 		outside := pixel(pixels, w, project(r, camera, {2.5, 0, 0}))
 		testing.expectf(t, inside[0] > outside[0] + 20, "the floor over the grid %v glows, past it %v does not", inside, outside)
-		delete(pixels)
 	}
-	expect_clean(t, f.device)
 }
 
 // A grid whose cells change size gets its texture of the world made again of
@@ -2006,10 +1806,8 @@ particle_world_textures_reach_the_materials :: proc(t: ^testing.T) {
 // the slot, and so the index, of the one it replaced.
 @(test)
 particle_world_texture_made_again_is_written_again :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 32, 32, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 32, 32)
+	if !initialized {return}
 	grid := test_grid(f, "resized", {4, 1, 4}, 0.5, 1, {0, 0, 0})
 	entry := &f.sync.grids.entries[grid]
 	entry.has_texture, entry.texture_name = true, world_texture_name("resized")
@@ -2025,7 +1823,6 @@ particle_world_texture_made_again_is_written_again :: proc(t: ^testing.T) {
 	testing.expect_value(t, erender.texture_size(f.app.renderer, f.sync.world_texture_handles[0]), [2]u32{8, 8})
 	testing.expect_value(t, entry.texture_index, before)
 	testing.expect(t, entry.texture_dirty, "the texture made again in the same slot is written again")
-	expect_clean(t, f.device)
 }
 
 // Particles that collide with the traced scene land on the floor they fall
@@ -2033,16 +1830,12 @@ particle_world_texture_made_again_is_written_again :: proc(t: ^testing.T) {
 // slide on along it.
 @(test)
 particle_collisions_land_on_the_scene_and_slide_by_their_friction :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -0.6, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
-	camera := gpu.Camera{position = {0, 0.6, 4}, forward = {0, -0.3, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 0.6, 4}, {0, -0.3, -4})
 	// Thrown at 2 m/s along x from half a metre over the floor: they land 0.64 m on.
 	stops := test_emitter(1, {-1.5, 0, 0})
 	slides := test_emitter(2, {-1.5, 0, -1})
@@ -2060,9 +1853,7 @@ particle_collisions_land_on_the_scene_and_slide_by_their_friction :: proc(t: ^te
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(8))
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		floor := pixel(pixels, w, project(r, camera, {0, -0.35, 0.5}))
 		landed := pixel(pixels, w, project(r, camera, {-0.86, -0.35, 0}))
 		slid := pixel(pixels, w, project(r, camera, {1.5, -0.35, -1}))
@@ -2070,9 +1861,7 @@ particle_collisions_land_on_the_scene_and_slide_by_their_friction :: proc(t: ^te
 		testing.expectf(t, landed[0] > floor[0] + 60, "those that stop %v rest where they landed, over the floor %v", landed, floor)
 		testing.expectf(t, slid[0] > floor[0] + 60, "those that slide %v went on along the floor", slid)
 		testing.expectf(t, left[0] < floor[0] + 30, "those that slide are no longer where they landed %v", left)
-		delete(pixels)
 	}
-	expect_clean(t, f.device)
 }
 
 // Particles dropped on a floor bounce and then rest on it: slower than the
@@ -2081,13 +1870,11 @@ particle_collisions_land_on_the_scene_and_slide_by_their_friction :: proc(t: ^te
 @(test)
 particles_that_land_rest_at_any_frame_rate :: proc(t: ^testing.T) {
 	for dt in ([]f32{1.0 / 30, 1.0 / 144}) {
-		f := new(Gpu_Fixture)
-		defer free(f)
-		if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-		defer gpu_fixture_destroy(f)
+		f, initialized := gpu_fixture(t, 64, 48)
+		if !initialized {return}
 		r := &f.renderer
 		gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -0.6, 0}, {12, 0.2, 12})}},true)
-		camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+		camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 		// From 0.45 m over the floor they land at 3 m/s, bounce once at 0.9 m/s and then rest.
 		drop := test_emitter(1, {0, 0, 0})
 		drop.capacity, drop.info.lifetime, drop.info.size, drop.info.acceleration = 128, {5, 5}, {0.1, 0.1}, {0, -9.8, 0}
@@ -2098,7 +1885,6 @@ particles_that_land_rest_at_any_frame_rate :: proc(t: ^testing.T) {
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
 		}
 		testing.expectf(t, particles_alive(f) == 100, "at steps of %v s all 100 are alive, not %d", dt, particles_alive(f))
-		expect_clean(t, f.device)
 	}
 }
 
@@ -2107,12 +1893,8 @@ particles_that_land_rest_at_any_frame_rate :: proc(t: ^testing.T) {
 // that gives none leaves the material to its own.
 @(test)
 particle_sprites_hand_their_data_to_the_program_of_their_material :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	surface := gpu.program_find(r, "Particle_Data", .Surface)
 	if !testing.expect(t, surface != nil, "testdata has the Surface program Particle_Data") {return}
@@ -2121,7 +1903,7 @@ particle_sprites_hand_their_data_to_the_program_of_their_material :: proc(t: ^te
 	gpu.materials_set(r, {material})
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
-	camera := gpu.Camera{position = {0, 0, 4}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 0, 4})
 	given := test_emitter(1, {-1, 0, 0})
 	plain := test_emitter(2, {1, 0, 0})
 	given.material, given.info.lifetime = 1, {5, 5}
@@ -2138,28 +1920,20 @@ particle_sprites_hand_their_data_to_the_program_of_their_material :: proc(t: ^te
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
-	if ok {
+	if pixels, w, ok := capture_pixels(t, r); ok {
 		blue := pixel(pixels, w, project(r, camera, {-1, 0, 0}))
 		green := pixel(pixels, w, project(r, camera, {1, 0, 0}))
 		testing.expectf(t, blue[2] > blue[1] + 60 && blue[2] > blue[0] + 60, "the sprite whose particle gives blue, its random value and its size %v shows it", blue)
 		testing.expectf(t, green[1] > green[2] + 60 && green[1] > green[0] + 60, "the sprite whose particle gives nothing %v shows the green of its material", green)
-		delete(pixels)
 	}
-	expect_clean(t, f.device)
 }
 
 // A Surface program sees the color of the vertices of its mesh as data and
 // the object of its point (testdata/surface_probe.slang).
 @(test)
 programs_see_the_vertex_colors_and_the_object_of_their_point :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	program := gpu.program_find(r, "Surface_Probe", .Surface)
 	if !testing.expect(t, program != nil, "testdata has the Surface program Surface_Probe") {return}
@@ -2184,9 +1958,8 @@ programs_see_the_vertex_colors_and_the_object_of_their_point :: proc(t: ^testing
 		r := &f.renderer
 		for _ in 0 ..< 3 {testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)}
 		rhi.device_wait_idle(f.device)
-		pixels, w, _, ok := gpu.renderer_capture(r)
-		if !testing.expect(t, ok, r.error) {return}
-		defer delete(pixels)
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
 		for p, i in points {out[i] = pixel(pixels, w, project(r, camera, p))}
 		return
 	}
@@ -2196,7 +1969,6 @@ programs_see_the_vertex_colors_and_the_object_of_their_point :: proc(t: ^testing
 	testing.expectf(t, left.r > left.b + 40 && right.r > 40, "drawn, the probe glows with the red of its vertices: %v %v", left, right)
 	testing.expectf(t, left.g > 20 && left.g < left.r, "drawn, the scale of its object along y: %v", left)
 	testing.expectf(t, right.b > left.b + 40, "drawn, its +x side of the object: %v against %v", right, left)
-	expect_clean(t, f.device)
 }
 
 // Particles go behind the media of the view: a fog box between the eye and a
@@ -2205,19 +1977,15 @@ programs_see_the_vertex_colors_and_the_object_of_their_point :: proc(t: ^testing
 // past a thinner box, the sprite is dimmed by it once, as without the pane.
 @(test)
 particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 192, 128, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 192, 128, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -20}, {40, 40, 0.2}), tint = {0.02, 0.02, 0.02}}
 	pane := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({-0.8, 0, -8}, {3, 3, 0.05}), material = 1, tint = {1, 1, 1}}
 	gpu.materials_set(r, {{base_color = {1, 1, 1}, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5}})
 	gpu.scene_update(r,0,{wall},true)
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
-	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 0, 0})
 	BEHIND :: [3]f32{-0.8, 0, -9}
 	FRONT :: [3]f32{0.8, 0, -3}
 	behind := test_emitter(1, BEHIND)
@@ -2263,7 +2031,6 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	testing.expectf(t, misty[0].r < open[0].r * 0.3, "the sprite behind the fog %v is dimmed by it, from %v", misty[0], open[0])
 	testing.expectf(t, abs(misty[1].r - open[1].r) <= 0.1 * open[1].r + 2, "the sprite in front of the fog %v shows as without it %v", misty[1], open[1])
 	testing.expectf(t, hazy[0].r > misty[0].r + 10 && abs(glazed[0].r - hazy[0].r) <= 0.15 * hazy[0].r + 2, "the sprite behind the pane %v is dimmed by the fog once, as without it %v", glazed[0], hazy[0])
-	expect_clean(t, f.device)
 }
 
 // What a test reads back of the ranges of one emitter (emitter_ranges), in
@@ -2294,14 +2061,14 @@ range_read_pass :: proc(pass: ^erender.Pass, user: rawptr) {
 // what came back of them: its particles, their Attributes and its counters.
 @(private = "file")
 range_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, id: u64, count: u32) -> (particles: []Gpu_Particle, words: []u32, state: Gpu_State) {
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	read := Range_Read{sync = &f.sync, id = id, count = count}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
+	f.ranges = {sync = &f.sync, id = id, count = count}
 	list := make([]Emitter_Desc, len(emitters), context.temp_allocator)
 	copy(list, emitters)
 	for i in 0 ..< 3 + rhi.MAX_FRAMES_IN_FLIGHT {
 		testing.expect(t, frame_emitters(f, &f.sync, list, 1.0 / 60))
 		for &e in list {e.spawns = {}}
-		erender.frame_pass(f.app.renderer, .Simulate, range_read_pass, &read)
+		erender.frame_pass(f.app.renderer, .Simulate, range_read_pass, &f.ranges)
 		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, time = f32(i) / 60}), f.renderer.error)
 	}
 	names := RANGE_NAMES
@@ -2313,10 +2080,8 @@ range_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, i
 
 @(test)
 custom_attributes_rebase_once_even_while_paused_and_the_arena_grows :: proc(t:^testing.T) {
-    f:=new(Gpu_Fixture)
-    defer free(f)
-    if !gpu_fixture_init(t,f,64,48,test_settings()) {return}
-    defer gpu_fixture_destroy(f)
+    f, initialized := gpu_fixture(t, 64, 48)
+    if !initialized {return}
     camera:=gpu.Camera{position={0,0,4},forward={0,0,-1},up={0,1,0},fov_y=60,
         near=0.05,far=14000,exposure=gpu.UNIT_EXPOSURE}
     emitter:=test_emitter(1,{0.25,0.5,0})
@@ -2354,15 +2119,12 @@ custom_attributes_rebase_once_even_while_paused_and_the_arena_grows :: proc(t:^t
         testing.expect_value(t,point+f.sync.pool.origin,[3]f32{0.25,0.5,0})
     }
     testing.expect(t,seen)
-    expect_clean(t,f.device)
 }
 
 @(test)
 a_channel_birth_aligns_the_cone_with_its_surface_normal :: proc(t:^testing.T) {
-    f:=new(Gpu_Fixture)
-    defer free(f)
-    if !gpu_fixture_init(t,f,64,48,test_settings()) {return}
-    defer gpu_fixture_destroy(f)
+    f, initialized := gpu_fixture(t, 64, 48)
+    if !initialized {return}
     camera:=gpu.Camera{position={0,0,4},forward={0,0,-1},up={0,1,0},fov_y=60,
         near=0.05,far=100,exposure=gpu.UNIT_EXPOSURE}
     emitter:=test_emitter(1,{})
@@ -2386,19 +2148,16 @@ a_channel_birth_aligns_the_cone_with_its_surface_normal :: proc(t:^testing.T) {
         testing.expect_value(t,p.velocity,[3]f32{0,0,2})
     }
     testing.expect_value(t,alive,1)
-    expect_clean(t,f.device)
 }
 
 // Each pass of the particles marks the interval the profiler lists by its name.
 @(test)
 particle_passes_mark_the_intervals_the_profiler_lists :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	rhi.timestamps_want(f.device, true)
 	defer rhi.timestamps_want(f.device, false)
-	camera := gpu.Camera{position = {0, 1, 4}, forward = {0, -0.7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	emitter := test_emitter(1, {0, 0, 0})
 	emitter.info.lifetime = {5, 5}
 	seen: map[string]int
@@ -2420,17 +2179,14 @@ particle_passes_mark_the_intervals_the_profiler_lists :: proc(t: ^testing.T) {
 	for name in ([]string{"particle begin", "particle emit", "particle simulate", "particle steps", "particle finish", "particle sprites"}) {
 		testing.expectf(t, seen[name] == 1, "the profiler lists %q once a frame: %v", name, seen)
 	}
-	expect_clean(t, f.device)
 }
 
 // The ranges of each emitter point at its rows and its counters: as many
 // alive as its rows hold, and the bytes it holds of the pool.
 @(test)
 particle_ranges_point_at_the_rows_and_counters_of_each_emitter :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	a, b := test_emitter(1, {0, 0, 0}), test_emitter(2, {1, 0, 0})
 	a.info.lifetime, b.info.lifetime = {5, 5}, {5, 5}
 	b.capacity = 32
@@ -2448,17 +2204,14 @@ particle_ranges_point_at_the_rows_and_counters_of_each_emitter :: proc(t: ^testi
 	}
 	_, missing := emitter_ranges(&f.sync.pool, 99, 1)
 	testing.expect(t, !missing, "no ranges for an emitter the pool does not hold")
-	expect_clean(t, f.device)
 }
 
 // The catalog names the Attributes of a program where its particles keep
 // them: a program that writes NaN into heat and 1 into calm.
 @(test)
 particle_attributes_are_where_the_catalog_names_them :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, 64, 48, test_settings()) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48)
+	if !initialized {return}
 	emitter := test_emitter(1, {0, 0, 0})
 	emitter.info.lifetime = {5, 5}
 	base.text_set(emitter.info.program[:], "Glitch")
@@ -2480,7 +2233,6 @@ particle_attributes_are_where_the_catalog_names_them :: proc(t: ^testing.T) {
 		testing.expect_value(t, transmute(f32)words[slot * stride + int(calm.offset / 4)], f32(1))
 	}
 	testing.expect_value(t, held, 5)
-	expect_clean(t, f.device)
 }
 
 // A wall lit from the front, behind what the camera at z 5 sees around the origin.
@@ -2510,12 +2262,8 @@ frames_of_one :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, 
 // G-buffer.
 @(test)
 mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	glow := gpu.DEFAULT_MATERIAL
 	glow.base_color, glow.alpha_mode = {0.3, 0, 0}, .Additive
@@ -2532,10 +2280,8 @@ mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	emitters := [2]Emitter_Desc{added, opaque}
 	frames_of_one(t, f, emitters[:], 8, FRONT)
 	testing.expect(t, f.sync.pool.meshes && f.sync.pool.sprites, "the opaque mesh goes into the G-buffer and the additive one over it")
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	glowing := pixel(pixels, w, project(r, FRONT, {-1.2, 0, 0.5}))
 	solid := pixel(pixels, w, project(r, FRONT, {1.2, 0, 0.5}))
 	wall := pixel(pixels, w, project(r, FRONT, {0, 1.5, 0}))
@@ -2543,18 +2289,13 @@ mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	testing.expectf(t, glowing[0] > wall[0] + 40, "the additive cube %v adds its red to the wall %v", glowing, wall)
 	testing.expectf(t, glowing[1] > wall[1] - 8 && glowing[2] > wall[2] - 8, "and darkens nothing of it: %v over %v", glowing, wall)
 	testing.expectf(t, abs(solid[0] - solid[1]) < 12 && abs(solid[0] - wall[0]) > 8, "the opaque cube %v is drawn as a gray surface, not as the wall %v", solid, wall)
-	expect_clean(t, f.device)
 }
 
 // A sprite that multiplies darkens what is behind it by its color and adds nothing.
 @(test)
 particle_sprites_that_multiply_darken_what_is_behind :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	lit_wall(f)
 	filter := test_emitter(1, {0, 0, 0})
@@ -2562,28 +2303,21 @@ particle_sprites_that_multiply_darken_what_is_behind :: proc(t: ^testing.T) {
 	filter.info.colors = {{0.1, 1, 1, 1}, {0.1, 1, 1, 1}}
 	emitters := [1]Emitter_Desc{filter}
 	frames_of_one(t, f, emitters[:], 6, FRONT)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	under := pixel(pixels, w, project(r, FRONT, {0, 0, 0}))
 	wall := pixel(pixels, w, project(r, FRONT, {0, 1.5, 0}))
 	testing.expectf(t, wall[0] > 40, "the wall %v is lit", wall)
 	testing.expectf(t, under[0] < wall[0] * 0.75, "the sprite takes red from the wall: %v over %v", under, wall)
 	testing.expectf(t, abs(under[1] - wall[1]) < 12 && abs(under[2] - wall[2]) < 12, "and keeps what its color lets through: %v over %v", under, wall)
-	expect_clean(t, f.device)
 }
 
 // A sprite far thinner than a pixel is drawn two pixels thick with the light
 // of what it covers, so the hairline shows along its length.
 @(test)
 particle_sprites_thinner_than_a_pixel_show_as_a_line :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r, {}, {sky = {0.02, 0.02, 0.02}})
 	line := test_emitter(1, {0, 0, 0})
@@ -2591,10 +2325,8 @@ particle_sprites_thinner_than_a_pixel_show_as_a_line :: proc(t: ^testing.T) {
 	line.info.scale = {1, 0.005, 1}
 	emitters := [1]Emitter_Desc{line}
 	frames_of_one(t, f, emitters[:], 6, FRONT)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	brightest :: proc(pixels: []u8, w: int, at: [2]int) -> int {
 		best := 0
 		for dy in -1 ..= 1 {best = max(best, int(pixel(pixels, w, {at.x, at.y + dy})[0]))}
@@ -2605,19 +2337,14 @@ particle_sprites_thinner_than_a_pixel_show_as_a_line :: proc(t: ^testing.T) {
 		on := brightest(pixels, w, project(r, FRONT, {x, 0, 0}))
 		testing.expectf(t, on > sky + 40, "the line shows at x=%v: %v over the sky %v", x, on, sky)
 	}
-	expect_clean(t, f.device)
 }
 
 // A sprite with a UV cutout polygon draws only inside that polygon, leaving
 // the corners of its quad untouched.
 @(test)
 particle_sprites_with_cutout_polygon_clip_their_corners :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r, {}, {sky = {0.02, 0.02, 0.02}})
 	diamond := test_emitter(1, {0, 0, 0})
@@ -2629,28 +2356,21 @@ particle_sprites_with_cutout_polygon_clip_their_corners :: proc(t: ^testing.T) {
 	diamond.info.cutout[3] = {0.0, 0.5}
 	emitters := [1]Emitter_Desc{diamond}
 	frames_of_one(t, f, emitters[:], 6, FRONT)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	sky := int(pixel(pixels, w, project(r, FRONT, {0, 1.5, 0}))[0])
 	center := int(pixel(pixels, w, project(r, FRONT, {0, 0, 0}))[0])
 	corner := int(pixel(pixels, w, project(r, FRONT, {0.75, 0.75, 0}))[0])
 	testing.expectf(t, center > sky + 40, "the cutout diamond lights its centre: %v over %v", center, sky)
 	testing.expectf(t, corner <= sky + 10, "the quad corner outside the cutout stays dark: %v over %v", corner, sky)
-	expect_clean(t, f.device)
 }
 
 // A trail that stops and starts again lays two ribbons: nothing between where
 // the first ended and where the second began.
 @(test)
 ribbons_of_two_stretches_of_emission_do_not_join :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r, {}, {sky = {0.02, 0.02, 0.02}})
 	trail := test_emitter(1, {-2, 0, 0})
@@ -2670,17 +2390,14 @@ ribbons_of_two_stretches_of_emission_do_not_join :: proc(t: ^testing.T) {
 		testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = f32(i) * DT}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	first := pixel(pixels, w, project(r, FRONT, {-1.3, 0, 0}))
 	gap := pixel(pixels, w, project(r, FRONT, {0, 0, 0}))
 	second := pixel(pixels, w, project(r, FRONT, {1.3, 0, 0}))
 	above := pixel(pixels, w, project(r, FRONT, {0, 0.6, 0}))
 	testing.expectf(t, first[0] > above[0] + 60 && second[0] > above[0] + 60, "both stretches lay a band: %v and %v over %v", first, second, above)
 	testing.expectf(t, abs(gap[0] - above[0]) < 10, "and nothing joins them: %v, the sky %v", gap, above)
-	expect_clean(t, f.device)
 }
 
 // A ribbon wide along the up of its emitter stands on edge seen from above,
@@ -2688,12 +2405,8 @@ ribbons_of_two_stretches_of_emission_do_not_join :: proc(t: ^testing.T) {
 // ribbon_tile metres from its head (testdata/trail_stripes.slang).
 @(test)
 ribbons_lie_along_the_up_of_their_emitter_and_tile_by_their_length :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 128, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 128, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	surface := gpu.program_find(r, "Trail_Stripes", .Surface)
 	if !testing.expect(t, surface != nil, "testdata has the Surface program Trail_Stripes") {return}
@@ -2726,10 +2439,8 @@ ribbons_lie_along_the_up_of_their_emitter_and_tile_by_their_length :: proc(t: ^t
 		testing.expect(t, gpu.renderer_frame(r, {camera = above, time = f32(i) * DT}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	sky := pixel(pixels, w, project(r, above, {0, 0, 0}))
 	beside_flat := pixel(pixels, w, project(r, above, {0, 0, -1 + 0.1}))
 	beside_upright := pixel(pixels, w, project(r, above, {0, 0, 1 + 0.1}))
@@ -2741,24 +2452,19 @@ ribbons_lie_along_the_up_of_their_emitter_and_tile_by_their_length :: proc(t: ^t
 		white := k % 2 == 0
 		testing.expectf(t, white == (shown[0] > sky[0] + 60), "at x %v, %v metres from its head, the stripes show %v", x, 2 - x, shown)
 	}
-	expect_clean(t, f.device)
 }
 
 // A Mesh particle that faces as its emitter turns as the emitter was when it
 // was born, and the scale of its effect stretches it along each axis.
 @(test)
 mesh_particles_turn_as_their_emitter_was_and_scale_by_axis :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 128, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 128, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r, {direction = {0.2, 0.4, 1}, color = {1, 1, 1}, illuminance = 4 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.02, 0.02, 0.02}})
 	stick, added := stick_mesh(r)
 	if !testing.expect(t, added) {return}
-	camera := gpu.Camera{position = {0, 0, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 0, 3})
 	for _ in 0 ..< 3 {testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)}
 	// Born turned a quarter about y, its z along the x of the world; then the emitter turns back.
 	turned: matrix[4, 4]f32 = 1
@@ -2776,10 +2482,8 @@ mesh_particles_turn_as_their_emitter_was_and_scale_by_axis :: proc(t: ^testing.T
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) / 60}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	sky := pixel(pixels, w, project(r, camera, {0, 0.6, 0}))
 	for x in ([]f32{-0.35, 0.35}) {
 		along := pixel(pixels, w, project(r, camera, {x, 0, 0}))
@@ -2789,7 +2493,6 @@ mesh_particles_turn_as_their_emitter_was_and_scale_by_axis :: proc(t: ^testing.T
 	testing.expectf(t, thick[0] > sky[0] + 30, "three times as thick along y: %v, the sky %v", thick, sky)
 	beyond := pixel(pixels, w, project(r, camera, {0.2, 0.3, 0}))
 	testing.expectf(t, abs(beyond[0] - sky[0]) < 10, "and no more: %v, the sky %v", beyond, sky)
-	expect_clean(t, f.device)
 }
 
 // Particles that move with their emitter take nothing more of its motion by
@@ -2797,12 +2500,8 @@ mesh_particles_turn_as_their_emitter_was_and_scale_by_axis :: proc(t: ^testing.T
 // was the frame before (motion vectors).
 @(test)
 local_particles_move_with_their_emitter_once :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r, {direction = {0.2, 0.4, 1}, color = {1, 1, 1}, illuminance = 4 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.02, 0.02, 0.02}})
 	ridden := test_emitter(1, {-1, 0, 0})
@@ -2846,7 +2545,6 @@ local_particles_move_with_their_emitter_once :: proc(t: ^testing.T) {
 		testing.expectf(t, linalg.length(p.position) < 0.01 && linalg.length(p.velocity) < 0.01, "it stays where its emitter is: at %v going %v of its emitter", p.position, p.velocity)
 	}
 	testing.expect(t, found)
-	expect_clean(t, f.device)
 }
 
 // In daylight (EV 15 under a noon sun) an unlit particle shows its emission in
@@ -2855,12 +2553,8 @@ local_particles_move_with_their_emitter_once :: proc(t: ^testing.T) {
 // for the half floats of the image saturate to white instead of going black.
 @(test)
 unlit_particles_show_their_emission_in_their_own_units_in_daylight :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = true
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = true)
+	if !initialized {return}
 	r := &f.renderer
 	surface := gpu.program_find(r, "Particle_Data", .Surface)
 	if !testing.expect(t, surface != nil, "testdata has the Surface program Particle_Data") {return}
@@ -2880,15 +2574,12 @@ unlit_particles_show_their_emission_in_their_own_units_in_daylight :: proc(t: ^t
 	again.id = 3
 	emitters := [3]Emitter_Desc{program, bright, again}
 	frames_of_one(t, f, emitters[:], 6, daylight)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	green := pixel(pixels, w, project(r, daylight, {-1, 0, 0}))
 	white := pixel(pixels, w, project(r, daylight, {1, 0, 0}))
 	testing.expectf(t, green[1] > 100 && green[1] > green[0] + 60, "the relative emission of its Surface program shows: %v", green)
 	testing.expectf(t, min(white[0], white[1], white[2]) > 200, "an emission past what the image holds saturates to white: %v", white)
-	expect_clean(t, f.device)
 }
 
 // A program that gives the births of its emitter starts none while the clock
@@ -2897,12 +2588,8 @@ unlit_particles_show_their_emission_in_their_own_units_in_daylight :: proc(t: ^t
 // them once it emits (testdata/sprinkle.slang).
 @(test)
 program_births_wait_for_their_emitter_to_emit :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	program := erender.program_find(&f.assets, "Sprinkle", .Vfx)
 	if !testing.expect(t, program != nil && program.births, "testdata has the Vfx program Sprinkle, which gives its births") {return}
@@ -2929,7 +2616,6 @@ program_births_wait_for_their_emitter_to_emit :: proc(t: ^testing.T) {
 	testing.expect_value(t, particles_alive(f), u32(0))
 	frames(t, f, &waiting, &age, 6, true)
 	testing.expect(t, particles_alive(f) > 0, "once its emitter emits, its program starts particles")
-	expect_clean(t, f.device)
 }
 
 // A Mesh particle takes the turn in the world and the scale along each axis
@@ -2937,12 +2623,8 @@ program_births_wait_for_their_emitter_to_emit :: proc(t: ^testing.T) {
 // and blended over it (testdata/lay_across.slang).
 @(test)
 mesh_particles_take_the_turn_and_the_scale_of_their_program :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 128, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 128, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	gpu.scene_set_environment(r, {direction = {0.2, 0.4, 1}, color = {1, 1, 1}, illuminance = 4 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.02, 0.02, 0.02}})
 	glow := gpu.DEFAULT_MATERIAL
@@ -2952,7 +2634,7 @@ mesh_particles_take_the_turn_and_the_scale_of_their_program :: proc(t: ^testing.
 	if !testing.expect(t, added) {return}
 	program := erender.program_find(&f.assets, "Lay_Across", .Vfx)
 	if !testing.expect(t, program != nil, "testdata has the Vfx program Lay_Across") {return}
-	camera := gpu.Camera{position = {0, 0, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	camera := test_camera({0, 0, 3})
 	for _ in 0 ..< 3 {testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)}
 	// The opaque one above, the additive one below; neither turns by its effect.
 	heights := [2]f32{0.7, -0.7}
@@ -2966,10 +2648,8 @@ mesh_particles_take_the_turn_and_the_scale_of_their_program :: proc(t: ^testing.
 		if !testing.expect(t, mesh_choices(&e, f.app.renderer, {stick}, {1})) {return}
 	}
 	frames_of_one(t, f, sticks[:], 12, camera)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	sky := pixel(pixels, w, project(r, camera, {0, 0, 0}))
 	for y, i in heights {
 		name := "blended" if i == 1 else "opaque"
@@ -2982,7 +2662,6 @@ mesh_particles_take_the_turn_and_the_scale_of_their_program :: proc(t: ^testing.
 		beyond := pixel(pixels, w, project(r, camera, {0.2, y + 0.3, 0}))
 		testing.expectf(t, abs(beyond[0] - sky[0]) < 10, "and no more: %v, the sky %v", beyond, sky)
 	}
-	expect_clean(t, f.device)
 }
 
 // The Surface program of the material of a particle reads the share of its
@@ -2990,12 +2669,8 @@ mesh_particles_take_the_turn_and_the_scale_of_their_program :: proc(t: ^testing.
 // quad) and where the eye of the view is (testdata/particle_seen.slang).
 @(test)
 particle_programs_see_the_life_and_the_color_of_their_particle_apart_from_its_mesh :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	surface := gpu.program_find(r, "Particle_Seen", .Surface)
 	if !testing.expect(t, surface != nil && surface.reads >= {.Particle, .View}, "testdata has the Surface program Particle_Seen, which reads its particle and the view") {return}
@@ -3043,17 +2718,14 @@ particle_programs_see_the_life_and_the_color_of_their_particle_apart_from_its_me
 		testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = f32(i) * DT}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	testing.expect(t, ok, r.error)
+	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
-	defer delete(pixels)
 	for c in cases {
 		got := pixel(pixels, w, project(r, FRONT, {c.x, 0, 0}))
 		for shows, channel in c.shows {
 			testing.expectf(t, (got[channel] > 100) == shows && (got[channel] < 80) != shows, "%s shows %v of red (its life), green (the color of its particle) and blue (the life left by the color of its mesh): %v", c.name, c.shows, got)
 		}
 	}
-	expect_clean(t, f.device)
 }
 
 // What the particles of a world wrote of their lights in a frame, read back
@@ -3123,12 +2795,8 @@ light_emitter :: proc(id: u64, position, velocity: [3]f32, intensity, range: f32
 // CPU is not built again for them. Without the lights, the same frame is dark.
 @(test)
 particle_lights_light_opaque_and_translucent_surfaces_where_they_fly :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	panel := gpu.DEFAULT_MATERIAL
 	panel.opacity, panel.alpha_mode, panel.roughness = 0.9, .Blend, 0.8
@@ -3174,7 +2842,6 @@ particle_lights_light_opaque_and_translucent_surfaces_where_they_fly :: proc(t: 
 		if c.lit {testing.expectf(t, on.x > off.x + 30, "%s is lit: %v over %v", c.what, on, off)}
 		else {testing.expectf(t, abs(on.x - off.x) <= 4, "%s is not: %v and %v", c.what, on, off)}
 	}
-	expect_clean(t, f.device)
 }
 
 // A Light layer draws no sprite of its particles, red as they are, and gives
@@ -3182,12 +2849,8 @@ particle_lights_light_opaque_and_translucent_surfaces_where_they_fly :: proc(t: 
 // young, then blue.
 @(test)
 particle_lights_of_a_light_layer_come_from_its_program_and_draw_nothing :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	program := erender.program_find(&f.assets, "Beacon", .Vfx)
 	if !testing.expect(t, program != nil, "testdata has the Vfx program Beacon") {return}
@@ -3206,14 +2869,12 @@ particle_lights_of_a_light_layer_come_from_its_program_and_draw_nothing :: proc(
 	if len(shown) == 1 {
 		testing.expectf(t, shown[0].color_intensity.z > shown[0].color_intensity.x * 5 && shown[0].position_range.w == 2, "blue, as far as its program says: %v", shown[0])
 	}
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	if !testing.expect(t, ok, r.error) {return}
-	defer delete(pixels)
+	pixels, w, ok := capture_pixels(t, r)
+	if !ok {return}
 	at := pixel(pixels, w, project(r, FRONT, {0, 0, -0.4}))
 	near := pixel(pixels, w, project(r, FRONT, {0.5, 0.3, -0.9}))
 	testing.expectf(t, at.z > at.x + 30, "no red sprite where the particle is, the wall lit blue behind it: %v", at)
 	testing.expectf(t, near.z > near.x + 20, "the wall around it lit blue: %v", near)
-	expect_clean(t, f.device)
 }
 
 // Past the most lights a world shows, those of a Light layer stay and the
@@ -3222,12 +2883,8 @@ particle_lights_of_a_light_layer_come_from_its_program_and_draw_nothing :: proc(
 // emitter holds.
 @(test)
 particle_lights_keep_light_layers_first_within_the_most_the_world_shows :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48, taa = false)
+	if !initialized {return}
 	gpu.scene_set_environment(&f.renderer, {}, {sky = {0.001, 0.001, 0.001}})
 	sparks := light_emitter(1, {2, 0, 0}, {}, 1, 0.5, 300)
 	sparks.info.render, sparks.info.shape, sparks.info.shape_size = .Velocity, .Sphere, {0.3, 0.3, 0.3}
@@ -3269,7 +2926,6 @@ particle_lights_keep_light_layers_first_within_the_most_the_world_shows :: proc(
 	fews := [1]Emitter_Desc{few}
 	few_given, _, _ := lights_frames(t, f, fews[:], 6, FRONT, &read2)
 	testing.expect_value(t, few_given, u32(5))
-	expect_clean(t, f.device)
 }
 
 // Paused, the lights of particles stay where they are in every frame; once
@@ -3277,12 +2933,8 @@ particle_lights_keep_light_layers_first_within_the_most_the_world_shows :: proc(
 // relative to it.
 @(test)
 particle_lights_hold_while_paused_and_follow_an_origin_jump :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48, taa = false)
+	if !initialized {return}
 	camera := FRONT
 	camera.far = 14000
 	moving := light_emitter(1, {0, 0, 0}, {1, 0, 0}, 2, 1)
@@ -3303,7 +2955,6 @@ particle_lights_hold_while_paused_and_follow_an_origin_jump :: proc(t: ^testing.
 	if !testing.expect(t, len(jumped) == 1 && len(particles) == 1) {return}
 	testing.expectf(t, linalg.length(jumped[0].position_range.xyz + origin - world) < 1e-2, "the light stays where it was in the world: %v + %v, was %v", jumped[0].position_range.xyz, origin, world)
 	testing.expectf(t, linalg.length(jumped[0].position_range.xyz - particles[0].position) < 1e-4, "and where its particle is: %v", particles[0].position)
-	expect_clean(t, f.device)
 }
 
 // A texture of one color, made while running.
@@ -3335,12 +2986,8 @@ display_texel :: proc(t: ^testing.T, f: ^Gpu_Fixture, p: [2]int) -> [4]f32 {
 // and the view keeps no target for it once it is gone.
 @(test)
 particle_distortion_shifts_what_is_behind_once_by_what_overlaps :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	// Opaque white, and a normal map leaning along u: each quad shifts what is behind it uniformly.
 	lens := gpu.DEFAULT_MATERIAL
@@ -3369,9 +3016,8 @@ particle_distortion_shifts_what_is_behind_once_by_what_overlaps :: proc(t: ^test
 	shown := proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, row, post_row, behind_row: int) -> (s: Shown) {
 		r := &f.renderer
 		frames_of_one(t, f, emitters, 6, FRONT)
-		pixels, w, _, ok := gpu.renderer_capture(r)
-		if !testing.expect(t, ok, r.error) {return}
-		defer delete(pixels)
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
 		// The first bright pixel along the row, and those neither dark nor bright: a double image.
 		dark, bright := pixel(pixels, w, {1, row})[1], pixel(pixels, w, {w - 2, row})[1]
 		testing.expectf(t, bright > dark + 60, "the wall is dark %f on the left and bright %f on the right", dark, bright)
@@ -3407,7 +3053,6 @@ particle_distortion_shifts_what_is_behind_once_by_what_overlaps :: proc(t: ^test
 	testing.expect(t, r.targets.distortion != 0 && r.targets.scene_copy != 0)
 	frames_of_one(t, f, {}, 2, FRONT)
 	testing.expect_value(t, [2]rhi.Texture{r.targets.distortion, r.targets.scene_copy}, [2]rhi.Texture{0, 0})
-	expect_clean(t, f.device)
 }
 
 // A lit sprite, horizontal quad or ribbon whose material has a normal map
@@ -3416,12 +3061,8 @@ particle_distortion_shifts_what_is_behind_once_by_what_overlaps :: proc(t: ^test
 // behind it, unlike one that does not.
 @(test)
 lit_particles_shade_the_sun_by_their_normal_map_and_transmit_it_from_behind :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	white := solid_texture(t, r, {255, 255, 255, 255}, 4, 4)
 	toward, away := gpu.DEFAULT_MATERIAL, gpu.DEFAULT_MATERIAL
@@ -3465,7 +3106,6 @@ lit_particles_shade_the_sun_by_their_normal_map_and_transmit_it_from_behind :: p
 		dark := display_texel(t, f, project(r, c.camera, {-1.5, c.at, 0}))
 		testing.expectf(t, lit[1] > dark[1] * 1.5 + 0.02, "%s: %v the brighter by the sun than %v", c.name, lit, dark)
 	}
-	expect_clean(t, f.device)
 }
 
 // A lit sprite of a stylized material, shaded by its normal map, takes the
@@ -3474,12 +3114,8 @@ lit_particles_shade_the_sun_by_their_normal_map_and_transmit_it_from_behind :: p
 // same sprite of a plain material shows.
 @(test)
 stylized_lit_particles_take_the_light_around_them_by_their_shade :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	plain := gpu.DEFAULT_MATERIAL
 	plain.textures[.Base_Color] = solid_texture(t, r, {255, 255, 255, 255}, 4, 4)
@@ -3500,7 +3136,6 @@ stylized_lit_particles_take_the_light_around_them_by_their_shade :: proc(t: ^tes
 	shaded := display_texel(t, f, project(r, FRONT, {1.5, 0, 0}))
 	ratio := shaded[1] / max(whole[1], 1e-6)
 	testing.expectf(t, whole[1] > 0.02 && ratio > 0.18 && ratio < 0.32, "the stylized sprite %v shows a quarter of the plain one %v under the sky: %f", shaded, whole, ratio)
-	expect_clean(t, f.device)
 }
 
 // The two frames of a flipbook move along its motion texture before its
@@ -3509,12 +3144,8 @@ stylized_lit_particles_take_the_light_around_them_by_their_shade :: proc(t: ^tes
 // frames (testdata/flip_probe.slang).
 @(test)
 flipbook_frames_move_along_their_motion_inside_their_tile :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	probe := gpu.program_find(r, "Flip_Probe", .Surface)
 	if !testing.expect(t, probe != nil && .Particle in probe.reads, "testdata has the Surface program Flip_Probe, which reads its particle") {return}
@@ -3548,7 +3179,6 @@ flipbook_frames_move_along_their_motion_inside_their_tile :: proc(t: ^testing.T)
 		testing.expectf(t, across >= c.across[0] && across <= c.across[1], "%s: uv0 at %f across its tile, not in %v", c.name, across, c.across)
 	}
 	testing.expectf(t, between[0] > 0.2 && between[0] < 0.7 && abs(between[1] - between[0]) < 0.01 && abs(between[2] - between[0]) < 0.01, "each is as far between its frames: %v", between)
-	expect_clean(t, f.device)
 }
 
 // PARTICLE_FLAG_RESET (bumping generation) clears both live particles and all
@@ -3556,12 +3186,8 @@ flipbook_frames_move_along_their_motion_inside_their_tile :: proc(t: ^testing.T)
 // neither ghost particles nor stale program state survive a reset.
 @(test)
 particle_reset_clears_live_particles_and_program_state :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	program := erender.program_find(&f.assets, "State_Probe", .Vfx)
 	if !testing.expect(t, program != nil && program.prepare, "testdata has the Vfx program State_Probe with prepare") {return}
@@ -3616,7 +3242,6 @@ particle_reset_clears_live_particles_and_program_state :: proc(t: ^testing.T) {
 	for w, wi in state_words {
 		if !testing.expectf(t, w == 0, "state word %d after reset is %x, want 0", wi, w) {break}
 	}
-	expect_clean(t, f.device)
 }
 
 // Mesh particles with blend == .Distort bypass the G-buffer and refract what is
@@ -3624,12 +3249,8 @@ particle_reset_clears_live_particles_and_program_state :: proc(t: ^testing.T) {
 // mesh surface normals when no normal map is bound.
 @(test)
 mesh_particles_distort_what_is_behind :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 128, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 128, 64, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	mapped := gpu.DEFAULT_MATERIAL
 	mapped.textures[.Base_Color] = solid_texture(t, r, {255, 255, 255, 255}, 4, 4)
@@ -3649,9 +3270,8 @@ mesh_particles_distort_what_is_behind :: proc(t: ^testing.T) {
 	measure :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, row, post_row: int) -> (edge, red: int) {
 		r := &f.renderer
 		frames_of_one(t, f, emitters, 6, FRONT)
-		pixels, w, _, ok := gpu.renderer_capture(r)
-		if !testing.expect(t, ok, r.error) {return -1, 0}
-		defer delete(pixels)
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return -1, 0}
 		dark, bright := pixel(pixels, w, {1, row})[1], pixel(pixels, w, {w - 2, row})[1]
 		edge = -1
 		for x in 0 ..< w {
@@ -3683,7 +3303,6 @@ mesh_particles_distort_what_is_behind :: proc(t: ^testing.T) {
 	geo_edge, geo_red := measure(t, f, {geo}, row, post_row)
 	testing.expectf(t, geo_edge > 0 && abs(geo_edge - none_edge) >= 2, "geometric-normal mesh shifts edge from %d to %d", none_edge, geo_edge)
 	testing.expect_value(t, geo_red, none_red)
-	expect_clean(t, f.device)
 }
 
 // Declarative Particle_Medium (.Fluid / .Air) rejects out-of-medium births,
@@ -3691,12 +3310,8 @@ mesh_particles_distort_what_is_behind :: proc(t: ^testing.T) {
 // boxes, and fires .Collision events when .Air particles enter fluid.
 @(test)
 fluid_medium_culls_air_and_fluid_particles_at_surface :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 64, 48, settings) {return}
-	defer gpu_fixture_destroy(f)
+	f, initialized := gpu_fixture(t, 64, 48, taa = false)
+	if !initialized {return}
 	r := &f.renderer
 	regions := []core.World_Fluid_Region{
 		{plane = true, position = {0, 0, 0}, rotation = 1, priority = 0},
@@ -3770,5 +3385,4 @@ fluid_medium_culls_air_and_fluid_particles_at_surface :: proc(t: ^testing.T) {
 	testing.expect_value(t, count_by_id(&f.sync, late[0], 4), 0)
 	testing.expect_value(t, count_by_id(&f.sync, late[0], 6), 8)
 	testing.expect_value(t, count_by_id(&f.sync, late[0], 7), 4)
-	expect_clean(t, f.device)
 }

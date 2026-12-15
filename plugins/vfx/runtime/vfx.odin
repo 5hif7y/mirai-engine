@@ -80,6 +80,7 @@ Emitter_Shown :: struct {
     resource_placed:[RESOURCE_ROWS]bool,
     problem:[192]u8,             // why its program does not run, as text; empty when it does or there is none
     started:u64,                 // births of its clock started on the GPU
+    sampled:f64,                 // clock time used to pack the live windows
     layer_count:u8,
     generation:u32,
     moved_in_generation:bool,
@@ -502,17 +503,19 @@ sync_gather :: proc(f:^Sync_Frame,hierarchy:core.Ref(core.Hierarchy)) {
     }
     subtree(sync,hierarchy,f.hidden,&sync.seen_hidden)
     subtree(sync,hierarchy,f.parents,&sync.seen_parents)
-    // The clocks are written every tick, as their time goes: those that
-    // started births, restarted or paused since they were told.
+    // Only a change of clock time ages an analytical window. Several frames
+    // can display the same tick, including a stationary editor preview.
+    changed :: proc(clocks:^Particle_Clocks,e:core.Entity,c:^Emitter_Clock,shown:^Emitter_Shown) -> bool {
+        return shown==nil || c.emitted!=shown.started || c.generation!=shown.generation ||
+            clock_held(clocks,e,c)!=shown.paused ||
+            shown.desc.stateless && shown.desc.spawns[0].count!=0 && c.time!=shown.sampled
+    }
     if clocks:=f.clocks;clocks!=nil {
         for &clock,i in clocks.clocks.values {
             e:=clocks.clocks.entities[i]
-            if shown:=core.entity_map_get(&sync.shown,e);shown!=nil && (clock.emitted!=shown.started || clock.generation!=shown.generation || clock_held(clocks,e,&clock)!=shown.paused) {sync_queue(sync,e,shown)}
+            if changed(clocks,e,&clock,shown_find(sync,e,0)) {sync_queue_entity(sync,e);continue}
             for &secondary,k in core.pool_items(&clocks.layers,clock.layer_group) {
-                shown:^Emitter_Shown
-                if k<len(sync.layers) {shown=core.entity_map_get(&sync.layers[k],e)}
-                if shown==nil || secondary.emitted!=shown.started || secondary.generation!=shown.generation ||
-                    clock_held(clocks,e,&secondary)!=shown.paused {sync_queue_entity(sync,e)}
+                if changed(clocks,e,&secondary,shown_find(sync,e,k+1)) {sync_queue_entity(sync,e);break}
             }
         }
     }
@@ -637,6 +640,7 @@ layer_tell :: proc(f:^Sync_Frame,e:core.Entity,emitter:Particle_Emitter,world:^c
             shown.moved_in_generation=false
         }
         if clock.emitted<shown.started {shown.started=clock.emitted}
+        shown.sampled=clock.time
         shown.paused=clock_held(f.clocks,e,clock)
         if primary:=clock_find(f.clocks,e);primary!=nil {shown.culled=primary.culled}
         if clock.emission.program_births {desc.birth_limit=f32(clock.program_until)}
@@ -648,8 +652,7 @@ layer_tell :: proc(f:^Sync_Frame,e:core.Entity,emitter:Particle_Emitter,world:^c
     listens&&=!listener.silent
     desc.transform,desc.previous=transform,previous
     emitter_schedule(desc,clock,sync,listens,shown.moved_in_generation,&shown.started)
-    aging:=!shown.paused && desc.stateless && desc.spawns[0].count>0
-    again^||=shown.resolved==0 || world.previous!=world.transform || shown.every || listens || aging
+    again^||=shown.resolved==0 || world.previous!=world.transform || shown.every || listens
     if !f.pooled {return}
     if erender.is_hidden(f.hidden,f.parents,e) {
         pool_remove(&sync.pool,shown.desc.id)

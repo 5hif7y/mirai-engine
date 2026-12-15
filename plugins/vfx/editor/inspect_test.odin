@@ -7,31 +7,33 @@ import "mirai:core"
 import "mirai:editor"
 import erender "mirai:engine/render"
 import "mirai:std/base"
+import "mirai:std/serial"
 import vfx "plugins:vfx/runtime"
 import "plugins:vfx/runtime/effect"
 
-// The Attributes of a particle go by the names of their fields, a value that
-// is not finite as null; a scan of rows counts the living particles that
-// hold one, a lifetime that is not a number among them as the passes count
-// it, and the vfx.nan problem names only the fields that hold one.
 @(test)
 rows_name_their_attributes_and_report_the_fields_that_are_not_finite :: proc(t:^testing.T) {
-    fields:=[]erender.Program_Attribute{{"heat",.Float,1,0},{"calm",.Float,1,4}}
-    particles:=[3]vfx.Gpu_Particle{{position={1,2,3},lifetime=4,seed=11},{},{position={-1,0,0},lifetime=2,seed=22}}
-    words:=[6]u32{transmute(u32)f32(0.5),transmute(u32)f32(1),0,0,transmute(u32)f32(2),transmute(u32)f32(1)}
-    rows:=Emitter_Rows{stride=8,particles=particles[:],words=words[:]}
-    testing.expect_value(t,attributes_text(words[:2],fields),`{"heat":0.5,"calm":1}`)
+    fields:=[]erender.Program_Attribute{{"heat",.Float,1,0},{"home",.Float,3,4}}
+    particles:=[3]vfx.Gpu_Particle{{position={1,2,3},lifetime=4,seed=11},{},{lifetime=2,seed=22}}
+    words:=[12]u32{}
+    for x,i in ([4]f32{0.5,1,2,3}) {words[i]=transmute(u32)x}
+    rows:=Emitter_Rows{pose={origin={10,0,0}},stride=16,particles=particles[:],words=words[:]}
+    shown:=gpu_particle(&rows,0,fields)
+    value:struct{heat:f32,home:[3]f32}
+    testing.expect_value(t,serial.text_decode(string(shown.attributes),&value,context.temp_allocator),"")
+    testing.expect(t,value.heat==0.5 && value.home==[3]f32{1,2,3})
+    testing.expect(t,shown.position==[3]f32{11,2,3} && shown.seed==11)
     testing.expect_value(t,rows_scan(&rows,fields).particles,0)
     words[0]=transmute(u32)f32(math.nan_f32())
     particles[1].lifetime=math.nan_f32()
     testing.expect(t,particle_live(particles[1]) && !particle_live({}))
-    testing.expect_value(t,attributes_text(words[:2],fields),`{"heat":null,"calm":1}`)
+    testing.expect_value(t,string(gpu_particle(&rows,0,fields).attributes),`{"heat":null,"home":[1,2,3]}`)
     scan:=rows_scan(&rows,fields)
     testing.expect(t,scan.particles==2 && scan.count==2 && scan.names[0]=="heat" && scan.names[1]=="age")
     problems:core.Problems
     rows_report(&problems,core.Entity(1),scan,"Glitch")
     text:=base.text_get(problems.entries[0].text[:])
-    testing.expectf(t,problems.count==1 && base.text_get(problems.entries[0].code[:])=="vfx.nan" && strings.contains(text,"heat") && strings.contains(text,"Glitch") && !strings.contains(text,"calm"),"%s",text)
+    testing.expectf(t,problems.count==1 && base.text_get(problems.entries[0].code[:])=="vfx.nan" && strings.contains(text,"heat") && strings.contains(text,"Glitch") && !strings.contains(text,"home"),"%s",text)
 }
 
 // particle.instance.inspect names the first link that keeps an emitter from
@@ -39,26 +41,21 @@ rows_name_their_attributes_and_report_the_fields_that_are_not_finite :: proc(t:^
 // draws it.
 @(test)
 why_names_the_first_broken_link :: proc(t:^testing.T) {
-    seen:=Why_Facts{told=true,pooled=true,alive=3}
     Case :: struct {facts:Why_Facts,why:string}
-    with :: proc(f:Why_Facts,change:proc(f:^Why_Facts)) -> Why_Facts {f:=f;change(&f);return f}
     cases:=[]Case{
-        {with(seen,proc(f:^Why_Facts) {f.unresolved=true;f.program=true}),"unresolved"},
-        {with(seen,proc(f:^Why_Facts) {f.told=false}),"unresolved"},
-        {with(seen,proc(f:^Why_Facts) {f.program=true;f.hidden=true}),"invalid_program"},
-        {with(seen,proc(f:^Why_Facts) {f.hidden=true;f.culled=true;f.pooled=false}),"hidden"},
-        {with(seen,proc(f:^Why_Facts) {f.culled=true;f.alive=0}),"culled"},
-        {with(seen,proc(f:^Why_Facts) {f.pooled=false;f.missing=true}),"pool_full"},
-        {with(seen,proc(f:^Why_Facts) {f.missing=true;f.alive=0}),"missing_resource"},
-        {with(seen,proc(f:^Why_Facts) {f.alive=0;f.gbuffer=true}),"zero_alive"},
-        {with(seen,proc(f:^Why_Facts) {f.gbuffer=true}),"gbuffer"},
-        {seen,"blend"},
-        {with(seen,proc(f:^Why_Facts) {f.alive=-1}),"blend"},
+        {{told=true,unresolved=true,program=true},"unresolved"},
+        {{},"unresolved"},
+        {{told=true,program=true,hidden=true},"invalid_program"},
+        {{told=true,hidden=true,culled=true},"hidden"},
+        {{told=true,culled=true,pooled=true},"culled"},
+        {{told=true,missing=true},"pool_full"},
+        {{told=true,pooled=true,missing=true},"missing_resource"},
+        {{told=true,pooled=true,gbuffer=true},"zero_alive"},
+        {{told=true,pooled=true,alive=3,gbuffer=true},"gbuffer"},
+        {{told=true,pooled=true,alive=3},"blend"},
+        {{told=true,pooled=true,alive=-1},"blend"},
     }
-    names:=WHY_NAMES
-    for c,i in cases {
-        testing.expectf(t,names[instance_why(c.facts)]==c.why,"case %d: %s, not %s",i,names[instance_why(c.facts)],c.why)
-    }
+    for c in cases {testing.expect_value(t,instance_why(c.facts),c.why)}
 }
 
 // The particles of an emitter whose particles move with it come back in the
@@ -216,7 +213,6 @@ audit_horizontal_particle_crossing_the_eye_keeps_its_visible_part :: proc(t:^tes
 stateless_inspection_and_audit_use_the_same_live_instances :: proc(t:^testing.T) {
     spec:=vfx.Emitter_Info{info=effect.PARTICLE_DEFAULTS}
     info:=&spec.info
-    info.lit=false
     info.shape,info.speed,info.rate,info.lifetime,info.size=.Point,{},0,{1,1},{1,1}
     info.bursts={}
     info.bursts[0]={count=2}

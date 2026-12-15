@@ -139,8 +139,8 @@ Particle_Info :: struct {
     vortex_pull:f32 `mirai:"unit=m/s²"`,     // toward that axis, negative outward
     orbit_speed:f32 `mirai:"unit=rad/s"`,    // rigid rotation around emitter +Y
     orbit_radius:f32 `mirai:"min=0,unit=m"`, // extra distance from the axis at birth
-    noise:f32 `mirai:"unit=m/s²"`,            // strength of a turbulent flow
-    noise_frequency:f32 `mirai:"min=0,unit=1/m"`,
+    noise:f32 `mirai:"unit=m"`,               // first octave of curl displacement
+    noise_frequency:f32 `mirai:"min=0,unit=1/s"`,
     noise_speed:f32 `mirai:"unit=1/s"`,
     noise_octaves:u32 `mirai:"min=0,max=3"`, // 0 or 1 samples a single octave
     attractor:[3]f32 `mirai:"unit=m"`,        // a point of the entity that pulls the particles
@@ -191,7 +191,7 @@ PARTICLE_DEFAULTS :: Particle_Info{
     duration=2,rate=20,
     shape=.Cone,shape_size={0.1,0.1,0.1},shape_angle=0.35,
     lifetime={1.5,2},speed={1,2},size={0.2,0.35},colors={{1,1,1,1},{1,1,1,1}},intensity=1,emission_mode=.Relative,
-    blend=.Alpha,distortion=0.05,lit=true,scale={1,1,1},soft=0.3,flipbook={1,1},flipbook_motion_scale=1,
+    blend=.Alpha,distortion=0.05,lit=false,scale={1,1,1},soft=0.3,flipbook={1,1},flipbook_motion_scale=1,
     size_over_life={values={0.5,1,1,1,1,1,1,1},times={0,0.3,1,1,1,1,1,1}},
     color_over_life={
         colors={{1,1,1,0},{1,1,1,1},{1,1,1,1},{1,1,1,0},{1,1,1,0},{1,1,1,0},{1,1,1,0},{1,1,1,0}},
@@ -381,13 +381,17 @@ particle_scale :: proc "contextless" (info:^Particle_Info) -> [3]f32 {
     return scale
 }
 
-// One derivative of quintic value noise is bounded by 2 * 1.875.
-// A curl has three differences of two derivatives, at most 13 in length.
-particle_flow_bound :: proc "contextless" (info:^Particle_Info) -> f32 {
-    gain:=f32(1)
-    if info.noise_octaves>=2 {gain+=0.5}
-    if info.noise_octaves>=3 {gain+=0.25}
-    return 13*gain*abs(info.noise)+abs(info.vortex_strength)+abs(info.vortex_pull)
+particle_curl_rate :: proc "contextless" (info:^Particle_Info) -> f32 {
+    return 4*(1+max(info.noise_frequency,0)+abs(info.noise_speed))
+}
+
+// Each octave doubles the rate and halves the displacement. Table samples
+// stay within a unit sphere and travel at most 1/8 unit per step.
+particle_curl_bounds :: proc "contextless" (info:^Particle_Info) -> (reach,speed:f32) {
+    if info.noise==0 {return}
+    n:=clamp(info.noise_octaves,1,3)
+    gain:=[3]f32{1,1.5,1.75}
+    return abs(info.noise)*gain[n-1],abs(info.noise)*particle_curl_rate(info)*f32(n)/8
 }
 
 // Whether a field of Particle_Info means anything to what the effect draws:
@@ -530,142 +534,99 @@ Particle_Value :: struct {
     info:^runtime.Type_Info,
 }
 
-// Keep vectors whole. A larger array contributes one value per element,
-// with dot indices for overrides and bracket indices for the schema.
+// Listing owns its paths in temporary memory. A lookup only borrows the
+// caller's path or leaves it empty for a hash-only query.
 @(private="file")
-particle_members :: proc(schema:^serial.Schema,index:serial.Type_Index,data:[]u8,
-    origin:uintptr,path,top:string,out:^[dynamic]Particle_Value,
-) -> bool {
-    t:=schema.types[index]
-    if t.kind==.Struct {
-        leaves,err:=make([dynamic]asset.Value_Leaf,0,len(schema.fields),context.temp_allocator)
-        if err!=nil {return false}
-        asset.value_leaves(schema,index,&leaves)
-        for leaf in leaves {
-            part,bytes,err:=serial.value_slice(schema,index,data,leaf.path)
-            if err!=.None {return false}
-            if serial.type_is_bytes(schema,part) {
-                target,_,_:=serial.path_resolve(schema,index,leaf.path)
-                if target.text {continue}
-            }
-            name:=leaf.path
-            if path!="" {name=strings.concatenate({path,".",name},context.temp_allocator)}
-            root:=top
-            if root=="" {
-                root=name
-                if dot:=strings.index_byte(name,'.');dot>=0 {root=name[:dot]}
-            }
-            particle_members(schema,part,bytes,origin,name,root,out) or_return
-        }
-        return true
-    }
-    if t.kind==.Array && len(data)>PARTICLE_VALUE_BYTES {
-        for i in 0..<t.count {
-            part,bytes,err:=serial.value_slice(schema,index,data,fmt.tprintf("[%d]",i))
-            if err!=.None {return false}
-            particle_members(schema,part,bytes,origin,fmt.tprintf("%s.%d",path,i),top,out) or_return
-        }
-        return true
-    }
-    if len(data)>PARTICLE_VALUE_BYTES {return false}
-    kind:Particle_Value_Kind
-    scalar:=t.kind==.Array?schema.types[t.elem].kind:t.kind
-    #partial switch scalar {
-    case .Float: kind=.Float
-    case .Uint,.Int: kind=.Integer
-    case .Bool: kind=.Bool
-    case .Enum: kind=.Enum
-    case .Asset: kind=.Asset
-    case: return false
-    }
-    offset:=uintptr(raw_data(data))-origin
-    _,err:=append(out,Particle_Value{path,top,offset,len(data),kind,type_info_of(t.id)})
-    return err==nil
+Particle_Query :: struct {
+    name:[96]u8,
+    list:^[dynamic]Particle_Value,
+    hash:u64,
+    value:Particle_Value,
 }
 
 particle_fields :: proc(schema:^serial.Schema=nil) -> []Particle_Value {
-    local:serial.Schema
-    schema:=schema
-    if schema==nil {
-        serial.schema_init(&local,context.temp_allocator)
-        schema=&local
+    if schema!=nil {
+        if _,ok:=serial.schema_add(schema,Particle_Info);!ok {return nil}
     }
-    index,ok:=serial.schema_add(schema,Particle_Info)
-    if !ok {return nil}
-    info:Particle_Info
-    values,err:=make([dynamic]Particle_Value,0,2*len(schema.fields),context.temp_allocator)
-    if err!=nil || !particle_members(schema,index,mem.ptr_to_bytes(&info),uintptr(&info),"","",&values) {
-        return nil
-    }
-    return values[:]
+    fields: [dynamic]Particle_Value
+    fields.allocator=context.temp_allocator
+    q:=Particle_Query{list=&fields}
+    if !particle_walk(&q,type_info_of(Particle_Info),0,0,"") {return nil}
+    return fields[:]
 }
 
-particle_value_at :: proc(path:string) -> (value:Particle_Value,ok:bool) {
-    return particle_lookup(base.name_hash(path),path)
+particle_value_at :: proc(path:string) -> (Particle_Value,bool) {
+    return particle_query(base.name_hash(path),path)
 }
 
-particle_value_find :: proc(path_hash:u64) -> (value:Particle_Value,ok:bool) {
-    return particle_lookup(path_hash,"")
+particle_value_find :: proc(path_hash:u64) -> (Particle_Value,bool) {
+    return particle_query(path_hash,"")
 }
 
-@(private)
-particle_lookup :: proc(hash:u64,path:string) -> (Particle_Value,bool) {
-    root:=runtime.type_info_base(type_info_of(Particle_Info)).variant.(^runtime.Type_Info_Struct)
-    name:[96]u8=---
-    for i in 0..<int(root.field_count) {
-        top:=root.names[i]
-        if path!="" && !strings.has_prefix(path,top) {continue}
-        n:=copy(name[:],top)
-        value:=Particle_Value{path=path,top=top}
-        if particle_member(root.types[i],root.offsets[i],hash,name[:],n,&value) {
-            return value,true
-        }
-    }
-    return {},false
-}
-
-// The override name borrows the caller's string. A hash-only query returns no path.
 @(private="file")
-particle_member :: proc (info:^runtime.Type_Info,offset:uintptr,hash:u64,
-    name:[]u8,n:int,value:^Particle_Value,
-) -> bool {
+particle_query :: proc(path_hash:u64,path:string) -> (Particle_Value,bool) {
+    q:=Particle_Query{hash=path_hash,value={path=path}}
+    particle_walk(&q,type_info_of(Particle_Info),0,0,"")
+    if q.value.info==nil {return {},false}
+    return q.value,true
+}
+
+// Stop on the first match or a failed list allocation. Keep vectors whole,
+// split larger arrays at dot indices and leave program text to the asset.
+@(private="file")
+particle_walk :: proc(q:^Particle_Query,info:^runtime.Type_Info,offset:uintptr,n:int,top:string) -> bool {
     scalar:=info
     #partial switch t in runtime.type_info_base(info).variant {
     case ^runtime.Type_Info_Struct:
-        name[n]='.'
+        start:=n
+        if n>0 {q.name[n]='.';start+=1}
         for i in 0..<int(t.field_count) {
-            end:=n+1+copy(name[n+1:],t.names[i])
-            if particle_member(t.types[i],offset+t.offsets[i],hash,name,end,value) {return true}
-        }
-        return false
-    case ^runtime.Type_Info_Array:
-        if info.id!=base.Asset_Id && info.size>PARTICLE_VALUE_BYTES {
-            if t.elem.id==u8 {return false} // program text
-            name[n]='.'
-            for i in 0..<t.count {
-                index:=strconv.write_int(name[n+1:],i64(i),10)
-                end:=n+1+copy(name[n+1:],index)
-                at:=offset+uintptr(i*t.elem.size)
-                if particle_member(t.elem,at,hash,name,end,value) {return true}
+            root:=top
+            if n==0 {
+                root=t.names[i]
+                if q.value.path!="" && !strings.has_prefix(q.value.path,root) {continue}
             }
-            return false
+            end:=start+copy(q.name[start:],t.names[i])
+            particle_walk(q,t.types[i],offset+t.offsets[i],end,root) or_return
+        }
+        return true
+    case ^runtime.Type_Info_Array:
+        if t.elem.id==u8 {return true}
+        if info.size>PARTICLE_VALUE_BYTES {
+            q.name[n]='.'
+            for i in 0..<t.count {
+                index:=strconv.write_int(q.name[n+1:],i64(i),10)
+                end:=n+1+copy(q.name[n+1:],index)
+                particle_walk(q,t.elem,offset+uintptr(i*t.elem.size),end,top) or_return
+            }
+            return true
         }
         scalar=t.elem
     }
-    path:=string(name[:n])
-    if hash!=base.name_hash(path) || value.path!="" && value.path!=path {return false}
+    path:=string(q.name[:n])
+    if q.list==nil && (q.hash!=base.name_hash(path) || q.value.path!="" && q.value.path!=path) {
+        return true
+    }
+    value:=Particle_Value{q.value.path,top,offset,info.size,.Float,info}
     if info.id==base.Asset_Id {value.kind=.Asset}
     else {
         #partial switch _ in runtime.type_info_base(scalar).variant {
-        case ^runtime.Type_Info_Float: value.kind=.Float
+        case ^runtime.Type_Info_Float:
         case ^runtime.Type_Info_Integer: value.kind=.Integer
         case ^runtime.Type_Info_Boolean: value.kind=.Bool
         case ^runtime.Type_Info_Enum: value.kind=.Enum
         case: return false
         }
     }
-    value.info,value.offset,value.size=info,offset,info.size
-    return true
+    if q.list==nil {q.value=value;return false}
+    value.path=top
+    if len(path)!=len(top) {
+        owned,err:=strings.clone(path,context.temp_allocator)
+        if err!=nil {return false}
+        value.path=owned
+    }
+    _,err:=append(q.list,value)
+    return err==nil
 }
 
 // Whether a field of Particle_Info is hidden from the instances.

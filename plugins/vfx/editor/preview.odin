@@ -223,11 +223,12 @@ effect_reach :: proc(a:^host.Assets,info:^effect.Particle_Info) -> (low,high:[3]
         radius:=linalg.length(linalg.max(linalg.abs(low.xz),linalg.abs(high.xz)))
         low.xz,high.xz=-radius,radius
     }
-    flow:=effect.particle_flow_bound(info)
-    size+=info.orbit_radius+flow*life*life
+    flow:=abs(info.vortex_strength)+abs(info.vortex_pull)
+    noise,drift:=effect.particle_curl_bounds(info)
+    size+=info.orbit_radius+noise+flow*life*life
     if info.render==.Velocity || info.velocity_align>0 {
         extent:=linalg.max(linalg.abs(info.velocity[0]),linalg.abs(info.velocity[1]))
-        size+=(speed+linalg.length(extent)+(linalg.length(pull)+flow)*life)*info.stretch*0.5
+        size+=(speed+drift+linalg.length(extent)+(linalg.length(pull)+flow)*life)*info.stretch*0.5
     }
     low=linalg.clamp(low-size,-PREVIEW_REACH,PREVIEW_REACH)
     high=linalg.clamp(high+size,-PREVIEW_REACH,PREVIEW_REACH)

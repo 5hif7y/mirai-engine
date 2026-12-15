@@ -103,7 +103,7 @@ channels_step :: proc(clocks:^Particle_Clocks,log:^Particle_Channels,pushed:[]co
             clocks.channels[n]=clock
             n+=1
         }
-        resize(&clocks.channels,n)
+        base.truncate(&clocks.channels,n)
         if !time.resimulating {
             stale: [dynamic]core.Birth_Channel
             stale.allocator=context.temp_allocator

@@ -95,10 +95,7 @@ emitter_schedule :: proc(d:^Emitter_Desc,clock:^Emitter_Clock,sync:^Particle_Syn
     mode,reason:=emitter_layer_mode(d,fields,listens,moved,clock!=nil && clock.windows_full)
     previous:=d.stateless
     d.stateless,d.stateful_reason=mode==.Stateless,reason
-    if d.stateless && d.info.noise!=0 && sync!=nil {
-        if !sync.curl_ready {curl_build(&sync.curl);sync.curl_ready=true}
-        d.curl=&sync.curl
-    }
+    if d.info.noise!=0 && sync!=nil {d.curl=curl_table(sync)}
     d.spawns={}
     if clock==nil {return}
     d.age,d.born=f32(clock.time),u32(started^)
@@ -178,7 +175,13 @@ CURL_STEPS :: 64
 EVAL_HZ :: 60
 Curl_Table :: [CURL_PATHS][CURL_STEPS][3]f32
 
-// The same quintic lattice as curl_noise. Only table construction samples the lattice.
+@(private)
+curl_table :: proc(sync:^Particle_Sync) -> ^Curl_Table {
+    if !sync.curl_ready {curl_build(&sync.curl);sync.curl_ready=true}
+    return &sync.curl
+}
+
+// Only table construction samples the quintic lattice.
 @(private)
 curl_gradient :: proc(x:[3]f32) -> [3]f32 {
     i:[3]u32
@@ -228,11 +231,6 @@ curl_build :: proc(table:^Curl_Table) {
 }
 
 @(private)
-curl_rate :: proc "contextless" (m:^effect.Particle_Info) -> f32 {
-    return 4*(1+max(m.noise_frequency,0)+abs(m.noise_speed))*f32(clamp(m.noise_octaves,1,3))
-}
-
-@(private)
 curl_sample :: proc(table:^Curl_Table,seed:u32,step:f32) -> [3]f32 {
     row:=int(seed%CURL_PATHS)
     next:=(row+1)%CURL_PATHS
@@ -269,7 +267,11 @@ stateless_position_rotation :: proc(d:^Emitter_Desc,birth:Gpu_Particle,age:f32,
     first,second:=stateless_response(age,m.drag)
     position=birth.position+birth.velocity*first+stateless_acceleration(d)*second
     if m.noise!=0 && d.curl!=nil {
-        position+=curl_sample(d.curl,birth.seed,age*curl_rate(m))*m.noise
+        step:=age*effect.particle_curl_rate(m)
+        for i in 0..<clamp(m.noise_octaves,1,3) {
+            frequency:=f32(u32(1)<<i)
+            position+=curl_sample(d.curl,birth.seed+i,step*frequency)*(m.noise/frequency)
+        }
     }
     if m.orbit_speed!=0 {
         axis:=[3]f32{0,1,0}

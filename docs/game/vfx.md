@@ -56,6 +56,9 @@ tick allocates nothing.
 Edit the `.particle` v16 document or use `particle.set` and `particle.inspect`. For debris, use
 `Mesh` with up to four weighted meshes and `Velocity` facing. See [assets](assets.md).
 
+Sprites start unlit and `stateless`. For scene shadows, use `lit=true` or the `Smoke` preset.
+Both switch to `stateful` and keep the same curl path for each birth seed and age.
+
 ```odin
 fx:=effect.PARTICLE_DEFAULTS
 fx.duration, fx.rate, fx.bursts[0] = .05, 0, {count=50, cycles=1}

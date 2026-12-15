@@ -166,7 +166,7 @@ game_ledge_jump :: proc(
 game_prompt :: proc(statuses:^core.Table(Status),used:core.Ref(scene.Interaction_Events)) {
     for event in used.items {
         #partial switch event.kind {
-        case .Focused:   status_show(statuses,"Hold E to shatter the wall")
+        case .Focused:   status_show(statuses,"Hold <prompt=use> to shatter")
         case .Cancelled: status_show(statuses,"Let go too soon")
         case .Completed: status_show(statuses,"Shattered!")
         }

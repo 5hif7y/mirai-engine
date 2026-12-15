@@ -12,21 +12,37 @@ state machine, animation graph or locomotion blend space
 
 | Component | Role |
 | --- | --- |
-| `Animation` | Plays `.anim` (clip) or `.character` set; `library` override, `mirror`, `root_motion` |
+| `Animation` | Plays `.anim` or `.character` with `library` override, `mirror` and `root_motion` |
 | `Animation_Progress` | Saved clip clock/selection materialized by `Playback` on slot capture |
-| `Action_Progress` | Active actions by name, section, clocks and pending cancellation at slot capture |
-| `Pose_Source` | Shares finished pose of a same-skeleton rig or [follows another](#following-a-rig-of-another-skeleton); other proportions [retarget clips](#retarget) |
-| `Bone_Attachment` | Attaches entity to bone or `Skeleton_Socket` (local offset after socket TRS); `attach` switches sockets in Play with `blend`; `follow_span` holds on `follow_bone` across an action window then blends back |
-| `Camera_Bone_Driver` | Moves entity (camera/viewmodel) by `bone` delta from rest in rig space (`weight`, `tag_camera`) after `animation_place`; poses its rig in full |
-| `Viewmodel_Eye` | On a camera-carried root, aligns its descendant `eye` (`Bone_Attachment`) to the live camera at draw time before skinning |
-| `Synced_Rig` | Mirrors `master`'s active actions onto this rig's `.character` by name at master time (`play_at` before `animation_sample`) |
+| `Action_Progress` | Saves active action names, sections, clocks and pending cancellations |
+| `Pose_Source` | Shares a finished pose or follows a different skeleton by bone name |
+| `Bone_Attachment` | Places an entity on a bone or `Skeleton_Socket` with a local offset |
+| `Camera_Bone_Driver` | Moves a camera by a weighted bone delta from rest in rig space |
+| `Viewmodel_Eye` | Centers a camera-carried root on a bone of its rig at fixed and draw time |
+| `Synced_Rig` | Mirrors the `master` rig's actions by name at its clock, including pauses |
 | `Animation_Budget` | Update cadence/LOD ([budget](animation-budget.md)) |
 | `Morph_Weights` | Blendshape weights ([morph targets](#morph-targets)) |
 | `Animation_Target` | Hidden imported rigid-target identity; survives entity renames |
-| `Skin_Part` | Collapses bone + subtree onto bone when camera excludes its layers (`own_hidden`); shadows/reflections stay whole ([own body](../../mirai-gameplay/references/control.md#following-cameras)) |
-| `Hit_Zone_Set` | Names a `Hit_Zones` row (`assets/hit_zones.records`): up to 16 bone-local capsules/spheres/boxes with `scene.Tags` |
+| `Skin_Part` | Collapses a bone and its subtree when the camera excludes its layers |
+| `Hit_Zone_Set` | Names a `Hit_Zones` row with up to 16 bone-local shapes and `scene.Tags` |
 | `Hit_Zone_Pose` | Derived world-space hit zones updated each tick by `animation_hit_zones` |
 
+- A `Pose_Source` shares bones on the same skeleton or
+  [follows another rig](#following-a-rig-of-another-skeleton). For other proportions,
+  [retarget clips](#retarget).
+- `Bone_Attachment` applies its offset after the socket transform. In Play, `attach` changes
+  sockets with `blend`. During an action window, `follow_span` holds on `follow_bone` and then
+  blends back.
+- `Camera_Bone_Driver` applies `weight` to motion such as `tag_camera` after `animation_place`.
+  Both camera drivers and enabled eyes keep their rigs fully posed at any distance.
+- Start with `VIEWMODEL_EYE_DEFAULT` on a camera-carried root with a free `Transform`. Set `rig`
+  to that root or a descendant, `bone` to a `Bone_Ref` and `offset.position` in bone space.
+  `animation_place_viewmodel_eyes` centers the root and updates world bones and sockets.
+  `animation_viewmodel_eyes` uses the interpolated pose and moves absolute attachment draws by
+  the same residual as the drawn root. Keep `Draw_Offset` off the camera-to-rig path.
+- `Synced_Rig` uses `play_at` before `animation_sample` for actions in its own `.character`.
+- `Skin_Part` with `own_hidden` leaves shadows and reflections whole
+  ([own body](../../mirai-gameplay/references/control.md#following-cameras)).
 - **Rigs:** an entity with a skinned `Mesh_Renderer` and no same-skeleton `Pose_Source` owns its
   pose (procedural poses need no `Animation`; prefabs create no bone entities). `rigs_update`
   reads the mesh's skeleton dependency during fixed preparation so clocks, events and poses start
@@ -42,8 +58,9 @@ state machine, animation graph or locomotion blend space
   Contacts are IK rows with world [`Spatial_Target`][spatial]; Look aims from `offset`. Modifiers
   are driven via `Animation_Requests` ([rigs][rig-req]); deactivating fades to zero then disables
   without restarting fade on repeated controls.
-- **Hit zones:** analytic shapes tested after physics raycasts via `hit_zones_ray` (or `zones_ray`
-  on rewound poses for lag compensation). Rigs with zones are gameplay-read (never skipped by LOD).
+- **Hit zones:** `assets/hit_zones.records` holds capsules, spheres and boxes. Test after
+  physics raycasts via `hit_zones_ray` (or `zones_ray` on rewound poses for lag compensation).
+  Rigs with zones are gameplay-read (never skipped by LOD).
   Zero cost when unused. See
   [rays and weapons](../../mirai-abilities/references/abilities.md#rays-and-weapons).
 - **Asset/memory contract:** skeletons, skins and sets load via `host.assets_file` (sees unflushed
@@ -74,6 +91,12 @@ The optional `chooser` of a `.character` runs before `Match_Profile` search (aut
 - `min_speed`/`max_speed` bound horizontal speed (0 max = unbounded); `min_angle`/`max_angle`
   bound inclusive signed yaw in `[-pi, pi]` from facing to desired travel (falling back to actual
   velocity; `min > max` wraps across `+/-pi`; both 0 = any). Missing goal uses last body speed.
+- A row can require up to four named `filters`. All must match the raw values from `anim.set`
+  (0 when unset). Names use up to 31 bytes and are hashed when the character loads. An empty
+  name disables that slot. A rejection appears as `Filter` in `chooser_trace`.
+- By default, `[min, max]` includes both endpoints and requires `min <= max`. Equal bounds match
+  one value. Set `min_open=true` for `value <= max` or `max_open=true` for `value >= min`.
+  Only one end may be open. The chooser ignores that bound. Active bounds must be finite.
 - `Database` picks a matching library; `Clip` plays a named clip at `speed`/`loop` (row `library`
   overrides `Animation.library`). `fade` defaults to `-1` (matching blend; `0` cuts).
   `Chooser_Interrupt`: `On_Change` keeps clock across matching source/clip, `Keep_Current` lets a
@@ -124,7 +147,7 @@ markers. Buffers reserve on bind/reload, copy per world, and keep previous outpu
 
 | Legacy concept | Mirai equivalent |
 | --- | --- |
-| Locomotion states / transitions | Optional chooser, then clip or mode search (`entry` for jump/land) |
+| Locomotion transitions | Optional chooser, then clip or mode search (`entry` for jump/land) |
 | Whole-body / upper-body states | `play` action without layer / in a stack layer |
 | Locomotion blend space | `Match_Source` clips + `Match_Sample` blends |
 | Aim offset / breathing / mood blend | Additive layer (`space` or clip) + `set` parameter |
@@ -162,7 +185,8 @@ Small clip sets work with `skeleton.body.detect` + `animation.character.setup` (
   `animation_fields` (`simulate`) -> [window: `rig_local_pose`] -> `animation_constraints` (`react`:
   root removal, warping, grounding, IK/Look, rigs, limits) -> [window: `rig_world_set`,
   [Ragdoll][ragdoll], `rig_pose_ops`] -> `animation_place` (attachments, `Rig_Poses`, sockets,
-  followers) -> hit zones, cues, cinematics.
+  followers) -> camera bones and viewmodel eyes -> hit zones and cues. Cinematics also read
+  the placed pose.
 - **Pose lifetime:** `Playback` keeps only `Local`, `Sampled`, `Previous` for rollback
   (`animation_poses_sync` rebuilds bones/sockets in `begin` after restore). World poses/sockets
   live in `life="world_host"` `Rig_Poses` (derived each tick, never copied/saved; read via

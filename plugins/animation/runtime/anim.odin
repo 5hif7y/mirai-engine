@@ -187,7 +187,7 @@ Layer_Playing :: struct {
     body:Action_Body_Move,          // as root_motion
     body_vertical:bool,
 }
-Stack_Parameter :: struct {name:u64,value:f32,used:bool} // used: a layer or an axis read it in this tick
+Stack_Parameter :: struct {name:u64,value:f32,used:bool} // used by a layer, axis or chooser this tick
 // What the slots of the stack changed in a tick: an action started, ended or was interrupted, or a
 // layer changed what it plays. Those slots show their new pose at once and the pose blends from
 // the one shown by inertia, each bone over the shortest time the slots that move it ask; a slot
@@ -422,7 +422,7 @@ animation_tick :: proc(
         state:=constraint_playing(core.ref(playback),value.entity)
         if state==nil && (core.has(animations,value.entity) || rig_find(playback,value.entity)>=0) {state=state_get(playback,value.entity)}
         if state==nil || !stack_parameter_set(state,value.name,value.value) {
-            core.report(problems,value.entity,"animation.parameter","a parameter was set on this entity, which has no Animation, or on which more than %d names are set; set the weights of layers and the axes of spaces on the entity whose Animation plays the .character",STACK_PARAMETERS)
+            core.report(problems,value.entity,"animation.parameter","a parameter was set on this entity, which has no Animation, or on which more than %d names are set; set layer weights, space axes or chooser parameters on the entity playing the .character",STACK_PARAMETERS)
         }
     }
     if !motion_prepare(motion,requests,animations,playback,characters,app.assets,app.allocator,problems) {return}
@@ -982,9 +982,14 @@ animation_progress_now :: proc(playback:core.Ref(Playback),entity:core.Entity) -
 
 // The value set gave a parameter of an entity; false when none was set.
 @(private)
-stack_parameter :: proc "contextless" (stack:^Stack_Playing,name:u64) -> (value:f32,given:bool) {
-    if name==0 || stack==nil {return}
-    for &parameter in stack.parameters {if parameter.name==name {parameter.used=true;return parameter.value,true}}
+stack_parameter :: proc "contextless" (params:[]Stack_Parameter,name:u64,mark_used:=true) ->
+    (value:f32,given:bool) {
+    if name==0 {return}
+    for &parameter in params {
+        if parameter.name!=name {continue}
+        if mark_used {parameter.used=true}
+        return parameter.value,true
+    }
     return
 }
 // False when the parameters of the entity are full, or memory ran out for its stack.
@@ -1001,14 +1006,14 @@ stack_parameter_set :: proc(state:^Playing,name:u64,value:f32) -> bool {
     stack.parameters[free]={name=name,value=value}
     return true
 }
-// A parameter no layer or axis of the stack read in this tick names nothing: it is dropped.
+// A parameter no layer, axis or chooser read in this tick names nothing: it is dropped.
 @(private)
 stack_parameters_check :: proc(state:^Playing,problems:^core.Problems) {
     if state.stack==nil {return}
     for &parameter in state.stack.parameters {
         if parameter.name==0 {continue}
         if !parameter.used {
-            core.report(problems,state.entity,"animation.parameter","a parameter was set on this entity that names no layer of its .character and no axis of the space of one, or it plays no .character; set the name of a layer (its weight) or of an axis of a space of its set (animation.inspect lists them)")
+            core.report(problems,state.entity,"animation.parameter","the parameter names no layer, space axis or chooser filter of the playing .character; check animation.inspect and animation.asset.inspect (Chooser)")
             parameter={};continue
         }
         parameter.used=false
@@ -1051,8 +1056,8 @@ layer_space_advance :: proc(state:^Playing,layer:^Layer_Playing,asked:Layer_Ask,
     if set==nil || index<0 || index>=len(set.spaces) {layer^={};return false}
     info:=set.set.spaces[index];ready:=&set.spaces[index]
     position:mm.Vec2
-    x,_:=stack_parameter(state.stack,ready.axis_names[0]);position.x=clamp(x,info.x.min,info.x.max)
-    if info.dimension==.Two {y,_:=stack_parameter(state.stack,ready.axis_names[1]);position.y=clamp(y,info.y.min,info.y.max)}
+    x,_:=stack_parameter(state.stack.parameters[:],ready.axis_names[0]);position.x=clamp(x,info.x.min,info.x.max)
+    if info.dimension==.Two {y,_:=stack_parameter(state.stack.parameters[:],ready.axis_names[1]);position.y=clamp(y,info.y.min,info.y.max)}
     weights,sampled:=space_sample(info,ready,position)
     if !sampled {layer^={};return false}
     if layer.space!=asked.space {layer^={space=asked.space}}

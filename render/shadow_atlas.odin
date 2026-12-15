@@ -147,6 +147,24 @@ Shadow_Params :: struct {
 	planes:                                                      [12]Vec4,
 }
 
+// Bridge two readback intervals after a spike. Multiple views and captures
+// of the same frame share the deadline.
+@(private)
+shadow_atlas_feedback :: proc "contextless" (r: ^Renderer, need: [2]u32) {
+	s := &r.scene
+	for list, k in ([2]Cull_List{.Raster_Vertices, .Raster_Triangles}) {
+		s.raster_shadow_wanted[k] = max(s.raster_shadow_wanted[k], need[k])
+		if need[k] > s.cull_capacity[list] {
+			s.raster_shadow_until = r.frame + 1 + 2 * rhi.MAX_FRAMES_IN_FLIGHT
+		}
+	}
+}
+
+@(private)
+shadow_atlas_rounds :: proc "contextless" (r: ^Renderer) -> u32 {
+	return abi.RASTER_ROUNDS if r.frame < r.scene.raster_shadow_until else 1
+}
+
 // The maps of the view this frame, drawn into its atlas; false while the
 // view has none. What the passes after read of them is in the constants of
 // the view (Gpu_Frame.sun_maps and Gpu_Frame.sun_map_rows).
@@ -224,9 +242,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	// the preceding one left pending, preserving the depth it drew.
 	lists := Raster_Round_Lists{state = r.shadow_state, visible = s.shadow_entries,
 		entries = s.shadow_raster_entries, programs = s.shadow_program_entries, shadow = &params}
-	rounds := u32(1)
-	if s.raster_shadow_wanted.x > s.cull_capacity[.Raster_Vertices] ||
-	   s.raster_shadow_wanted.y > s.cull_capacity[.Raster_Triangles] {rounds = abi.RASTER_ROUNDS}
+	rounds := shadow_atlas_rounds(r)
 	for round in u32(0) ..< rounds {
 		rhi.cmd_timestamp(cmd, "shadow lists")
 		raster_round_record(r, cmd, round, round + 1 == rounds, r.stats_buffer, &lists, p.cost)

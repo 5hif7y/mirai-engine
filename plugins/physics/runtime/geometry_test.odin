@@ -324,7 +324,8 @@ an_auto_collider_is_the_triangles_of_a_still_mesh_and_the_pieces_of_a_moving_one
     }
     for tick:=0;tick<8 && !(made(g,still) && made(g,moving) && made(g,other));tick+=1 {
         geometry_test_step(g)
-        if tick==0 {testing.expect_value(t,len(g.requests.queue.items),2)}
+        testing.expect_value(t,len(g.requests.queue.items),0)
+        if tick==0 {testing.expect_value(t,len(g.state.deferred),2)}
         for jobs.pending(&g.meshes.counter) {jobs.wait(&g.app.jobs,jobs.OWNER,&g.meshes.counter)}
     }
     testing.expect_value(t,g.state.stats.bodies_created,u64(2))
@@ -333,7 +334,7 @@ an_auto_collider_is_the_triangles_of_a_still_mesh_and_the_pieces_of_a_moving_one
     testing.expect(t,l!=nil && l.mesh!={} && l.hull=={} && l.pieces.count==0,"a still body collides with the triangles of its mesh")
     a,b:=link_find(&g.state,moving),link_find(&g.state,other)
     if !testing.expect(t,a!=nil && b!=nil && a.hull!={} && a.mesh=={} && a.pieces.count>=1,"a moving one with two convex pieces or more") {return}
-    testing.expect_value(t,len(g.requests.queue.items),0)
+    testing.expect_value(t,len(g.state.deferred),0)
     testing.expect_value(t,sim.body_linear_velocity(&g.state.world,a.body).x,f32(3))
     testing.expect(t,b.hull==a.hull && b.pieces.count==a.pieces.count,"the pieces of the same mesh are made once and shared")
     decomposed:=0

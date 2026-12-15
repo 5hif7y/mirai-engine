@@ -119,7 +119,6 @@ play_pause :: proc(s:^Session,paused:bool,here:=false,stepped:=false) {
         s.mode=simulating(s)?.Simulation_Paused:.Paused
         if r!=nil && r.history!=nil {r.history.held=true}
     } else if !paused && play_paused(s) {
-        s.viewport.paused={}
         s.paused_view={}
         play_chat_set(s,false)
         if r!=nil {history_resume(s,r,here)}

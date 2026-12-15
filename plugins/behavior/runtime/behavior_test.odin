@@ -1640,6 +1640,10 @@ offer_act_comes_in_by_its_way_faces_it_and_yields_only_before_using :: proc(t:^t
     walk.phase=.Update
     status,_=offer_act(&walk,USE_SIT,sits,10,1)
     testing.expect_value(t,status,ai.Status.Running)
+    core.edit(&world.objects,seat).offers[0].use=2
+    status,_=offer_act(&walk,USE_SIT,sits,10,1)
+    testing.expect(t,status==.Failure && ai.claim_held(&walk),"the held slot changed use")
+    core.edit(&world.objects,seat).offers[0].use=USE_SIT
     _,ok=smart_offer(mind_smart_view(&looks),seat,USE_SIT,{entity=guard})
     testing.expect(t,!ok,"held by one of the same priority")
     taken,open:=smart_offer(mind_smart_view(&looks),seat,USE_SIT,guards)

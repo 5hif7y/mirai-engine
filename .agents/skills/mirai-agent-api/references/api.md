@@ -136,8 +136,9 @@ The [text commands](../../../../docs/game/assets/text-sources.md) use `cook/auth
 - `scene patch` merges by default. `scene write` replaces by default. Both use `scene_apply`
   and preserve existing ids. New files receive path-derived ids.
 - `ui describe [Kind]` lists kinds or properties. `ui paths <asset> <node> <binding> [prefix]`
-  queries game types. `ui read` accepts `--node N`. For `ui write` and `ui patch`, follow the asset
-  with a path, `--file path`, inline JSON or `-` for stdin.
+  queries game types. `ui read` accepts `--node N`.
+- For `scene`, `ui` and `records` writes and patches, follow each asset with a path, `--file path`,
+  inline JSON or `-` for stdin (once per batch).
 - **Checks and library**. CLI UI read, describe, write and patch work without a current editor
   library. Build the editor for `ui paths`, `ui check`, `records check` and `scene check`.
   `ui check` validates binding paths and `@(draw)` procs (node names checked at runtime via

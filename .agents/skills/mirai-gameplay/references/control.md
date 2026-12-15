@@ -94,20 +94,26 @@ reserved) groups bindings via `action_default_in` or `"context"` in `Input_Setti
   remain usable. The default keeps the usual button re-arming and immediate axis response.
   The seat sample carries held controls through replay. `Saved_Context_Buttons` restores them
   before sampling, even after the context owner has left.
-- Each owner has one entry. The latest is on top. Dead owners leave automatically.
-  `input_contexts_save_prepare` stores `Saved_Input_Context` rows in the snapshot. At `begin`,
+- Each owner has one entry. Dead owners leave automatically. Higher `priority` wins, with the
+  latest entry on top for ties. Pass `priority=10` to `input_context_enter` to rank above the
+  default of zero. Even negative priorities stay above the base context.
+  `Saved_Input_Context` preserves priority and entry order in the snapshot. At `begin`,
   `input_contexts_restore` rebuilds the stack with remapped owners and seats before sampling.
   A seat lost across a load drops its entry. Only an explicit `NONE` seat means all local seats.
-- **Capture**: higher contexts steal matching codes (gamepad-specific matches all-gamepads);
-  `modal` steals all inputs below. `Frame_Actions` follow seat contexts without re-arming.
+- Higher contexts take matching controls by default. A specific pad overlaps an any-pad binding.
+  Set `Action_Bindings.pass_through=true` to let lower contexts read the same controls.
+  A modal context still hides lower layers. `Frame_Actions` follow seat contexts without re-arming.
 - `UI_Screen` with `input_context` enters while active (`Modal` enters modal instead of full
   block; see [gui](libraries.md#gui)). Evaluated only where devices live.
 
 ### Chords
 
 `inp.binding_chord(binding, inp.code_key(.Left_Control))` (JSON `"chord": ["Left_Control"]`, up to
-`CHORD_CAPACITY`) requires chord modifiers held; active longer chords capture inputs from shorter
-or unchorded bindings.
+`CHORD_CAPACITY`) requires the modifiers to be held. While active, a longer chord takes its
+modifiers from shorter chords and latches consumed trigger buttons until release, so releasing a
+modifier first never leaks a shorter binding while keeping shared modifiers usable for shorter
+chords once the longer chord ends. A non-modal menu binding Ctrl+S leaves S and WASD available
+until Ctrl+S is pressed. For matching modifier sets on a shared control, the higher context wins.
 
 ## Driving
 

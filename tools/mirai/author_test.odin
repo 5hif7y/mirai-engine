@@ -60,16 +60,18 @@ author_revision_is_one_explicit_condition_on_a_scene_edit :: proc(t:^testing.T) 
 }
 
 @(test)
-ui_documents_accept_file_options_in_each_pair :: proc(t:^testing.T) {
+author_documents_accept_file_options_in_each_pair :: proc(t:^testing.T) {
     for verb in ([]string{"write","patch"}) {
-        _,_,args,ok:=workspace.author_options_take("ui",
-            {verb,"menu.ui","--file","menu.json","a.ui","-","b.ui","--file","b.json"})
-        testing.expect(t,ok && slice.equal(args,[]string{verb,"menu.ui",project.path_absolute("menu.json",context.temp_allocator),
-            "a.ui","-","b.ui",project.path_absolute("b.json",context.temp_allocator)}))
-        for source in ([]string{` {"nodes":[]}`,`[{"node":"n","set":{"text":"go"}}]`}) {
-            text,read:=workspace.author_document_read("ui",source)
-            testing.expect(t,read && string(text)==source)
+        for kind in ([]string{"ui","scene","records"}) {
+            _,_,args,ok:=workspace.author_options_take(kind,
+                {verb,"menu","--file","menu.json","a","-","b","--file","b.json"})
+            testing.expect(t,ok && slice.equal(args,[]string{verb,"menu",project.path_absolute("menu.json",context.temp_allocator),
+                "a","-","b",project.path_absolute("b.json",context.temp_allocator)}))
         }
+    }
+    for source in ([]string{` {"nodes":[]}`,`[{"node":"n","set":{"text":"go"}}]`,`{"entities":[]}`,`{"rows":[]}`}) {
+        text,read:=workspace.author_document_read(source)
+        testing.expect(t,read && string(text)==source)
     }
     for args in ([][]string{
         {"write","a.ui","--file"},{"patch","--file","a.json"},

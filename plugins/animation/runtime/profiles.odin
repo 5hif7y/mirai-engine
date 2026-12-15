@@ -437,13 +437,19 @@ Animation_Sample_Runtime :: struct {
 }
 
 @(params)
+Animation_Lod_Outputs :: struct {
+    fields:core.Ref(Field_Playback),
+    zone_sets:^core.Table(Hit_Zone_Set,.Read),
+}
+
+@(params)
 Animation_Sample_Lod :: struct {
     budget:Animation_Budget_Config,
     sources:core.Ref(scene.Simulation_Sources),
-    fields:core.Ref(Field_Playback),
-    zone_sets:^core.Table(Hit_Zone_Set,.Read),
+    outputs:Animation_Lod_Outputs,
     reads:^core.Table(Pose_Read,.Read),
     drivers:^core.Table(Camera_Bone_Driver,.Read),
+    eyes:^core.Table(Viewmodel_Eye,.Read),
 }
 
 @(step="fixed",loops="game editor",stage="simulate")
@@ -462,8 +468,7 @@ animation_sample :: proc(
         if !playback.prepared {playback.frame+=1;return}
     }
     modifier_take(run.modifiers,core.ref(run.characters),run.requests,problems,0)
-    lod_decide(playback,run.modifiers,lod.fields.ptr,lod.zone_sets,lod.reads,lod.drivers,
-        lod.sources.ptr,tables.transforms,tables.parents,lod.budget,time,lod_presented(app),problems)
+    lod_decide(playback,run.modifiers,lod,tables.transforms,tables.parents,time,lod_presented(app),problems)
     animation_tick(tables.animations,tables.transforms,tables.parents,tables.hierarchy,tables.names,
         run.requests,run.events,tables.targets,playback,app,time,frame,run.skeletons,problems,
         run.characters,run.actions,run.motion,run.content_sources,tables.remotes,tables.played,

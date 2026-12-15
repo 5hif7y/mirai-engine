@@ -13,8 +13,24 @@ Synced_Rig :: struct {
 }
 SYNCED_RIG_DEFAULT :: Synced_Rig{enabled=true}
 
-// Before the tick samples: what the master played until the last tick, one tick on.
-@(step="fixed",loops="game editor",stage="apply",before="animation_sample")
+// An unqualified clock command controls active stack clips first. Otherwise it
+// changes the base clock that advances actions, in the order the requests arrived.
+@(private)
+synced_playing :: proc(playback:core.Ref(Playback),master:core.Entity,commands:[]Animation_Command) -> bool {
+    state:=constraint_playing(playback,master)
+    if state==nil || state.seen!=playback.frame {return false}
+    playing:=state.playing
+    if len(commands)==0 || active_clip_mask(state)&((u16(1)<<STACK_SLOTS)-1)!=0 {return playing}
+    selection,speed:=state.selection,state.speed
+    for asked in commands {
+        if asked.entity!=master || asked.clip!=0 || asked.layer!=0 || asked.overlay!=0 ||
+            asked.serial!=0 {continue}
+        clip_command_apply(asked,&selection,&playing,&speed)
+    }
+    return playing
+}
+
+@(step="fixed",loops="game editor",stage="simulate",before="animation_sample")
 animation_synced_rigs :: proc(
     synced:^core.Table(Synced_Rig,.Read),playback:core.Ref(Playback),
     paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,
@@ -28,7 +44,7 @@ animation_synced_rigs :: proc(
         master:=action_plan(actions.ptr,sync.master)
         own:=action_plan(actions.ptr,slave)
         if master==nil || own==nil {continue}
-        playing:=animation_playing(playback,sync.master)
+        playing:=synced_playing(playback,sync.master,requests.timeline.items[:])
         step_dt:=time.dt*core.pace_of(clock,paces,sync.master) if playing else 0
         state:=action_state(actions.ptr,sync.master)
         for &slot in state.slots {

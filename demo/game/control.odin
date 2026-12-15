@@ -25,8 +25,6 @@ DOG_BEHIND :: [3]f32{-1.2,0,1.5} // m from its person, in the frame of the perso
 OVERHEAD_BLEND :: cam.Camera_Blend{seconds=0.8,ease=.Cubic_In_Out}
 CAMERA_CYCLE :: [cam.Camera_Preset]cam.Camera_Preset{.Third_Person=.First_Person,.First_Person=.Isometric,.Isometric=.Top_Down,.Top_Down=.Side,.Side=.Third_Person,.Aim=.Third_Person}
 
-DOG_PREFAB :: "control/Dog.prefab"
-
 // An AI that walks its body after the body of its leader while no seat drives it.
 @(component,description="An AI walks this body after the leader body while no player drives it.")
 Follow :: struct {
@@ -108,7 +106,8 @@ game_dogs :: proc(
         placed,found:=core.get(worlds,body)
         if !found {continue}
         at:=core.Transform{placed.position+mm.quat_rotate(placed.rotation,DOG_BEHIND),placed.rotation,{1,1,1}}
-        dog:=dog_prefab!={}?scene.spawn(spawner,dog_prefab,at):scene.spawn(spawner,DOG_PREFAB,at)
+        dog:=scene.spawn(spawner,dog_prefab,at) if dog_prefab!={} else
+             scene.spawn(spawner,"control/Dog.prefab",at)
         if dog!=core.NONE {
             follow:=FOLLOW_DEFAULT
             follow.leader=body

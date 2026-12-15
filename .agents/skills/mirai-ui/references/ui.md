@@ -138,8 +138,12 @@ times text opacity on both light and dark backgrounds.
 (pointer capture), `ctx.focus` (`clicked` on press or release with `release_activates`). With
 `navigation`: Tab/`order`, directional arrows/gamepad, `Focus_Link`, `Focus_Group`, `nav_group`,
 `unfocusable`, popup/modal layer lock, and click-outside hiding only the focus ring (editor clears
-focus). Among equally distant facing widgets, arrows favor the nearest center across the
-direction of travel. `escape(ctx)` fires once if no field/popup consumed Escape/`Pad.Cancel`.
+focus). Arrows prefer widgets that face the current one, then candidates in a forward cone.
+Arrows allow edge overlap up to a quarter of the smaller widget's size along the travel axis.
+They rank by forward gap plus twice the distance from the current center to the candidate's
+cross-axis span, with center alignment breaking close ties. Wrapping starts at the opposite
+group edge with the same cross-axis alignment.
+`escape(ctx)` fires once if no field/popup consumed Escape/`Pad.Cancel`.
 
 ## Widgets
 

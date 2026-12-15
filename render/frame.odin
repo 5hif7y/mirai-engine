@@ -202,9 +202,9 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		// Those of the raster, which a view writes again in each of its rounds,
 		// ask for a third of what the view that needs most would hold: it is
 		// drawn in up to RASTER_ROUNDS of them.
+		shadow_atlas_feedback(r, stats.shadow_need)
 		for list, k in ([2]Cull_List{.Raster_Vertices, .Raster_Triangles}) {
 			r.scene.cull_wanted[list] = max(r.scene.cull_wanted[list], raster_round_share(stats.most_raster_need[k]))
-			r.scene.raster_shadow_wanted[k] = max(r.scene.raster_shadow_wanted[k], stats.shadow_need[k])
 		}
 		r.stats.culled_instances = stats.culled_instances
 		r.stats.occluded_instances = stats.occluded_instances

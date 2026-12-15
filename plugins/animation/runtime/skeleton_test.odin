@@ -599,6 +599,7 @@ shared_profiles_accept_multiple_goals_at_the_origin_and_evaluate_without_stable_
     app:host.App;app.allocator=context.allocator
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return};defer host.assets_destroy(&assets);app.assets=&assets
+    defer host.app_content_destroy(&app)
     w:Clip_Test
     defer clip_test_destroy(&w)
     if !clip_test_init(t,&w,&app) {return}

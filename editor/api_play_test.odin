@@ -1788,7 +1788,7 @@ editor_input_batch_flies_camera_smoothly_and_deterministically :: proc(t:^testin
     testing.expect(t,f.gui.rects.bar.h>0 && !platform.input_frame(f.p).mouse_inside)
 
     // 1) Batched RMB + W without mouse_position on a fresh session flies all 10 frames.
-    f.viewport.orbit={target={0,2,0},yaw=0,pitch=0,distance=5,fov=VIEW_FOV}
+    f.viewport.orbit={target={0,2,0},yaw=0,pitch=0,distance=5,fov=ORBIT_DEFAULT.fov}
     start_pos:=orbit_position(f.viewport.orbit)
     forward,_,_:=orbit_basis(f.viewport.orbit)
     dt:=f32(0.05)

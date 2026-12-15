@@ -22,11 +22,32 @@ import "mirai:std/base"
 Residency_Budget :: struct {
 	frame, installed: u64,
 	textures:         u64,
-	replacement:      u64, // room for one new pool while the old one is in use
+	replacement:      u64, // room for replacements, including pending texture uploads
+	margin:           u64, // between replacement headroom and tight eviction
 	limited, tight:   bool,
 }
 
 RESIDENCY_STEP :: u64(64) << 20
+
+@(private)
+residency_upload_bytes :: proc "contextless" (r: ^Renderer) -> (bytes: u64) {
+	for &upload in r.textures.residency.uploads {
+		if upload.active {bytes += upload.bytes}
+	}
+	return
+}
+
+@(private)
+residency_headroom :: proc "contextless" (r: ^Renderer) -> u64 {
+	available := r.budget.replacement if r.budget.limited else max(u64)
+	return available - min(available, residency_upload_bytes(r))
+}
+
+// New allocations not yet reflected in the device sample.
+@(private)
+residency_spend :: proc "contextless" (r: ^Renderer, bytes: u64) {
+	r.budget.replacement -= min(r.budget.replacement, bytes)
+}
 
 @(private)
 residency_refresh :: proc(r: ^Renderer) {
@@ -42,9 +63,11 @@ residency_budget :: proc(r: ^Renderer, used, budget: u64) {
 	b := Residency_Budget{frame = r.frame + 1, installed = r.textures.bytes, limited = budget > 0}
 	if b.limited {
 		reserve := min(budget / 8, 1 << 30)
-		other := used - min(used, b.installed)
+		// The device already sees pending uploads. Charge them once, at admission.
+		resident := used - min(used, residency_upload_bytes(r))
+		other := resident - min(resident, b.installed)
 		room := budget - reserve
-		free := budget - min(used, budget)
+		free := budget - min(resident, budget)
 		b.replacement = free - min(free, reserve / 2)
 		b.textures = room - min(other, room)
 		// Shrink immediately. Let a block of headroom accumulate before
@@ -52,7 +75,8 @@ residency_budget :: proc(r: ^Renderer, used, budget: u64) {
 		if before.limited && b.textures > before.textures && b.textures - before.textures < RESIDENCY_STEP {
 			b.textures = before.textures
 		}
-		b.tight = used >= room if before.tight else used >= budget - reserve * 3 / 4
+		b.margin = reserve / 4
+		b.tight = used >= room if before.tight else used >= budget - reserve / 2 - b.margin
 	}
 	old, limited := texture_pool_room(r)
 	r.budget = b
@@ -152,8 +176,10 @@ pool_room :: proc(r: ^Renderer, pool: Mesh_Pool, more: int) -> bool {
 		clear(&s.pool_dirty[pool])
 		range_add(&s.pool_dirty[pool], {0, u32(count)})
 	}
+	bytes := rhi.buffer_size(r.device, grown)
+	residency_spend(r, bytes)
 	if t := r.transfers; t != nil {
-		change := rhi.buffer_size(r.device, grown) - held
+		change := bytes - held
 		t.growth_bytes += change
 		transfer_event(r, .Growth, u32(pool), change)
 	}

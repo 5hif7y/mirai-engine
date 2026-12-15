@@ -499,7 +499,8 @@ Scene_State :: struct {
 	shadow_program_entries: rhi.Buffer, // and of the clusters the maps of the shadows draw
 	cull_capacity:        [Cull_List]u32, // of those lists, in entries
 	raster_share:         [2]u32, // of the vertices and the triangles of the raster, what a round of a view takes: the share of its own need, whatever a round of the maps grew them to
-	raster_shadow_wanted: [2]u32, // peak demand across all rounds of one atlas (Gpu_Cull_Stats.shadow_need)
+	raster_shadow_until:  u64, // first frame that can return to one atlas round
+	raster_shadow_wanted: [2]u32, // peak since the capacity marks were set
 	mesh_draws:           rhi.Buffer, // the indices of the meshes drawn whole this frame (mesh_draws_plan), which gbuffer.vert and extensions draw them by
 	mesh_draws_capacity:  u32, // of it, in indices
 	mesh_draws_wanted:    u32, // the most a frame asked for since the marks were set: it grows to it
@@ -1601,10 +1602,13 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> b
 	changed = false
 	for &m, index in s.meshes {
 		if m.vertex_count == 0 || inputs_queued(s, u32(index)) {continue}
-		for &ray in m.rays[:m.ray_count] {
+		for &ray, k in m.rays[:m.ray_count] {
 			if ray.blas != 0 || ray.input_indices == 0 || m.blas_retry > s.released {continue}
+			// Inputs may have taken several frames to arrive.
+			if !ray_cut_wanted(r, m, k) {blas_input_free(s, &ray);continue}
+			bytes := u64(ray.table_count) * BLAS_TRIANGLE_BYTES
 			blas: rhi.Accel
-			if s.pool_bytes_max == 0 || u64(ray.table_count) * BLAS_TRIANGLE_BYTES <= s.pool_bytes_max {
+			if s.pool_bytes_max == 0 || bytes <= s.pool_bytes_max {
 				blas = rhi.blas_create(r.device, blas_desc(r, m, ray))
 			}
 			if blas == 0 {
@@ -1617,6 +1621,7 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> b
 				return false
 			}
 			ray.blas = blas
+			residency_spend(r, bytes)
 			transfer_event(r, .Blas, u32(index), u64(ray.input_indices + ray.input_vertices) * 4)
 			s.ray_cuts_stale = true
 		}
@@ -3108,6 +3113,7 @@ renderer_capacity_marks :: proc "contextless" (r: ^Renderer) -> Capacity_Marks {
 renderer_capacity_marks_set :: proc "contextless" (r: ^Renderer, marks: Capacity_Marks) {
 	most := CULL_MOST
 	for &wanted, list in r.scene.cull_wanted {wanted = min(marks.cull[list], most[list])}
+	r.scene.raster_shadow_until, r.scene.raster_shadow_wanted = 0, {}
 	r.points.wanted = min(marks.points, POINTS_MAX)
 	r.scene.mesh_draws_wanted = min(marks.mesh_draws, CULL_MARK_MAX)
 }

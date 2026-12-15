@@ -457,7 +457,12 @@ the_page_slots_grow_from_what_the_views_ask_for_and_nothing_placed_moves :: proc
 		testing.expect(t, st.slot_count == first && !st.refused)
 		st.short = short
 	}
-	r.budget = {limited = true, replacement = max(u64)}
+	r.budget = {limited = true, replacement = 256 << 20}
+	r.textures.residency.uploads[0] = {active = true, bytes = r.budget.replacement}
+	pages_region_need(r)
+	testing.expect(t, st.slot_count == first && !st.refused)
+	st.short = short
+	r.textures.residency.uploads[0] = {}
 	pages_region_need(r)
 	testing.expectf(t, st.slot_count > first && st.slot_count <= pages_slots_most(r) && st.short == 0, "the region grew from %d to %d slots, within %d", first, st.slot_count, pages_slots_most(r))
 	for page, block in kept {
@@ -483,9 +488,23 @@ device_pressure_keeps_the_mandatory_blas_and_active_cuts :: proc(t: ^testing.T) 
 	m := Mesh_Record{ray_count = 3}
 	m.rays[1].wanted, m.rays[2].wanted = 10, 11
 	m.rays[1].traced, m.rays[2].traced = 10, 11
-	for tight in ([]bool{false, true}) {
-		r.budget.tight = tight
-		for want, k in ([3]bool{true, !tight, true}) {
+	m.rays[1].table_count, m.rays[2].table_count = 10, 10
+	bytes := u64(10 * BLAS_TRIANGLE_BYTES)
+	// At 1 GiB the reserve is 128 MiB and tight begins at 96 MiB free.
+	budget :: u64(1 << 30)
+	tight_free :: u64(96 << 20)
+	for c in ([]struct {free, held: u64, tight, optional: bool}{
+		{tight_free + 2 * bytes + 1, bytes, false, true},
+		{tight_free + 2 * bytes, bytes, false, false},
+		{tight_free + bytes - 1, 0, false, false},
+		{tight_free, 0, true, false},
+	}) {
+		r.budget = {}
+		r.textures.residency.uploads[0] = {}
+		residency_budget(r, budget - c.free, budget)
+		testing.expect_value(t, r.budget.tight, c.tight)
+		r.textures.residency.uploads[0] = {active = true, bytes = c.held}
+		for want, k in ([3]bool{true, c.optional, true}) {
 			testing.expect_value(t, ray_cut_wanted(r, m, k), want)
 		}
 	}

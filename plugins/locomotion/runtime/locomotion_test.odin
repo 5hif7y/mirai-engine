@@ -251,19 +251,21 @@ a_walker_placed_at_rest_stops_and_starts_its_locomotion_over :: proc(t:^testing.
 
 @(test)
 coyote_time_allows_a_jump_just_after_walking_off_a_ledge :: proc(t:^testing.T) {
-    for wait,i in ([2]int{2,20}) {
+    Case :: struct {wait:int,window:f32,jumps:bool}
+    for c in ([?]Case{{0,1.0/60,true},{2,WALK_DEFAULT.coyote_time,true},{20,WALK_DEFAULT.coyote_time,false}}) {
         f:=new(Loco_Test)
         defer free(f)
         if !loco_test_init(t,f,{0,0,-1},false) {return}
         defer loco_test_destroy(f)
         loco_test_box(f,{2,1,2},{0,-1,0})
         loco_test_tick(f,{},30)
+        core.edit(&f.walks,f.e).coyote_time=c.window
         for tick:=0;tick<300 && loco_state(f).mode==MODE_WALKING;tick+=1 {loco_test_tick(f,{0,0,-1})}
-        testing.expect(t,loco_state(f).coyote>0)
-        loco_test_tick(f,{0,0,-1},wait)
+        testing.expect_value(t,loco_state(f).coyote,c.window)
+        loco_test_tick(f,{0,0,-1},c.wait)
         loco_test_tick(f,{0,0,-1},1,JUMP)
         loco_test_tick(f,{0,0,-1},1)
-        if i==0 {
+        if c.jumps {
             testing.expect(t,loco_state(f).jumped && loco_velocity(f).y>4)
         } else {
             testing.expect(t,!loco_state(f).jumped && loco_velocity(f).y< -2)
@@ -413,7 +415,7 @@ a_character_starts_in_the_mode_of_its_components_and_a_mode_needs_its_component 
     turned:=loco_test_walker(f,{0,0,6},mm.quat_axis_angle({0,1,0},2.5))
     loco_test_tick(f,{})
     Start :: struct {e:core.Entity,mode:Locomotion_Mode}
-    for start in ([?]Start{{f.e,MODE_FALLING},{flier,MODE_FALLING},{swimmer,MODE_SWIMMING},{bird,MODE_FLYING}}) {
+    for start in ([?]Start{{f.e,MODE_WALKING},{flier,MODE_WALKING},{swimmer,MODE_SWIMMING},{bird,MODE_FLYING}}) {
         testing.expectf(t,core.has(&f.loco_states,start.e) && loco_state(f,start.e).mode==start.mode,"%v starts in %v, not %v",start.e,start.mode,loco_state(f,start.e).mode)
     }
     testing.expect(t,!core.has(&f.loco_states,statue) && !core.has(&f.inputs,statue) && !core.has(&f.moves,statue),"without a mode locomotion leaves it to whoever writes its Character_Move")
@@ -495,6 +497,10 @@ a_swimmer_walks_in_swims_dives_surfaces_and_climbs_out_onto_a_ledge :: proc(t:^t
     testing.expectf(t,near(head(f),1-1.8,0.02),"head %v",head(f))
     for i:=0;i<300 && loco_state(f).mode!=MODE_SWIMMING;i+=1 {loco_test_tick(f,{0,0,-1})}
     testing.expect_value(t,loco_state(f).mode,MODE_SWIMMING)
+    testing.expect(t,.In_Fluid in loco_found(f).fluid)
+    if testing.expect_value(t,len(f.loco_events.queue.items),1) {
+        testing.expect_value(t,f.loco_events.queue.items[0].to,MODE_SWIMMING)
+    }
     loco_test_tick(f,{},300)
     testing.expectf(t,near(head(f),-SWIM_DEFAULT.surface_offset,0.03),"on the surface the head is %v under it",head(f))
     testing.expect(t,abs(loco_velocity(f).y)<0.05)
@@ -950,6 +956,42 @@ a_launch_throws_a_walker_that_keeps_its_velocity_and_cannot_coyote_jump :: proc(
     }
 }
 
+@(test)
+a_walker_settles_on_the_first_probe_and_reports_only_real_landings :: proc(t:^testing.T) {
+    Case :: struct {height:f32,first:Locomotion_Mode}
+    for c in ([?]Case{{0,MODE_WALKING},{2,MODE_FALLING}}) {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !loco_test_init(t,f,{0,c.height,0}) {return}
+        defer loco_test_destroy(f)
+        loco_test_tick(f,{})
+        testing.expect_value(t,loco_state(f).mode,c.first)
+        testing.expect_value(t,loco_found(f).standing,c.first==MODE_WALKING)
+        testing.expect_value(t,len(f.loco_events.queue.items),0)
+        for tick:=2;tick<=90 && !loco_found(f).standing;tick+=1 {
+            loco_test_tick(f,{})
+            changes:=f.loco_events.queue.items[:]
+            if loco_found(f).standing {
+                testing.expect_value(t,loco_state(f).mode,MODE_WALKING)
+                if testing.expect_value(t,len(changes),1) {
+                    testing.expect_value(t,changes[0],Locomotion_Event{f.e,MODE_FALLING,MODE_WALKING})
+                }
+            } else {
+                testing.expect_value(t,loco_state(f).mode,MODE_FALLING)
+                testing.expect_value(t,len(changes),0)
+            }
+        }
+        testing.expect(t,loco_found(f).standing)
+        loco_test_tick(f,{})
+        testing.expect_value(t,len(f.loco_events.queue.items),0)
+        loco_test_tick(f,{},1,JUMP)
+        testing.expect(t,loco_state(f).jumped && !loco_found(f).standing)
+        if testing.expect_value(t,len(f.loco_events.queue.items),1) {
+            testing.expect_value(t,f.loco_events.queue.items[0],Locomotion_Event{f.e,MODE_WALKING,MODE_FALLING})
+        }
+    }
+}
+
 // Every change of the mode of a Character is one Locomotion_Event from the mode it left, on the tick
 // it changes and only then: its first sight is none, and the room of the log, kept for the ticks of
 // a frame and the characters there are, does not grow in stable ticks.
@@ -959,8 +1001,7 @@ each_mode_change_is_one_locomotion_event_from_the_mode_it_left :: proc(t:^testin
     defer free(f)
     if !loco_test_init(t,f,{0,0.5,0}) {return}
     defer loco_test_destroy(f)
-    events:Locomotion_Events
-    defer delete(events.queue.items)
+    events:=&f.loco_events
     Phase :: struct {name:string,ticks:int,buttons:input.Action_Mask,changes:[][2]Locomotion_Mode}
     room:=-1
     for p in ([]Phase{
@@ -974,13 +1015,10 @@ each_mode_change_is_one_locomotion_event_from_the_mode_it_left :: proc(t:^testin
         defer delete(seen)
         for _ in 0..<p.ticks {
             loco_test_tick(f,{},1,p.buttons)
-            from:=len(events.queue.items)
-            locomotion_events(&f.loco_states,&events,nil,&f.problems)
-            for e in events.queue.items[from:] {
+            for e in events.queue.items {
                 testing.expectf(t,e.entity==f.e,"%s: an event of %v",p.name,e.entity)
                 append(&seen,[2]Locomotion_Mode{e.from,e.to})
             }
-            core.events_age(&events.queue)
             if room<0 {room=cap(events.queue.items)}
         }
         testing.expectf(t,len(seen)==len(p.changes),"%s: %v, not %v",p.name,seen[:],p.changes)
@@ -1125,7 +1163,7 @@ only_explicit_finishes_compete_and_an_override_takes_the_whole_next_drive :: pro
 
 @(test)
 a_saved_character_continues_its_mode_and_layers_when_physics_rebuilds :: proc(t:^testing.T) {
-    for mode in ([?]Locomotion_Mode{MODE_WALKING,MODE_SWIMMING,MODE_MANTLING,MODE_SLIDING,MODE_FLYING}) {
+    for mode in ([?]Locomotion_Mode{MODE_WALKING,MODE_FALLING,MODE_SWIMMING,MODE_MANTLING,MODE_SLIDING,MODE_FLYING}) {
         f:=new(Loco_Test)
         defer free(f)
         if !loco_test_init(t,f,{},mode!=MODE_SWIMMING) {return}
@@ -1153,11 +1191,12 @@ a_saved_character_continues_its_mode_and_layers_when_physics_rebuilds :: proc(t:
             mount:=core.create(&f.entities)
             core.add(&f.ids,mount,{8})
             core.add(&f.mounts,mount,{rider=f.e})
-        case MODE_WALKING: loco_test_tick(f,{},20)
+        case MODE_WALKING,MODE_FALLING: loco_test_tick(f,{},20)
         }
         set_gravity_scale(&f.loco_requests,f.e,.75)
         set_speed_scale(&f.loco_requests,f.e,.5)
-        if mode==MODE_WALKING || mode==MODE_FLYING {
+        // An override drives the walker airborne on its first tick.
+        if mode==MODE_FALLING || mode==MODE_FLYING {
             add_move(&f.loco_requests,f.e,{velocity={7,0,0},ticks=4,id=9,priority=5,
                 mix=.Override,finish_velocity=.Zero})
         }
@@ -1187,7 +1226,7 @@ a_saved_character_continues_its_mode_and_layers_when_physics_rebuilds :: proc(t:
         loco_test_tick(f,{})
         testing.expect_value(t,loco_state(f),next)
         switch mode {
-        case MODE_WALKING:
+        case MODE_FALLING:
             testing.expect_value(t,loco_state(f).moves[0].ticks,u32(2))
             loco_test_tick(f,{},3)
             testing.expect(t,abs(loco_velocity(f).x)<.01)

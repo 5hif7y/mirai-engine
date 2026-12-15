@@ -104,7 +104,8 @@ TEXTURE_UPLOADS :: 8 // streamed textures that take their levels over frames at 
 Texture_Upload :: struct {
 	request: Texture_Request,
 	start:   Transfer_Start,
-	growth:  u64, // bytes reserved until the replacement is installed
+	bytes:   u64, // full replacement alongside the installed texture
+	growth:  u64, // additional pool bytes when installed
 	texture: rhi.Texture,
 	levels:  [][]u8, // new levels; the others come from the texture it replaces
 	planes:  []Texture_Plane_Mip,
@@ -355,6 +356,17 @@ texture_level_range :: proc "contextless" (stream: ^Texture_Stream, max_size: in
 	return
 }
 
+@(private)
+texture_growth :: proc "contextless" (stream: ^Texture_Stream, level: int) -> u64 {
+	if level >= int(stream.top) {return 0}
+	return stream.chain[level] - stream.chain[stream.top]
+}
+
+// One replacement can make progress even when the device reserve is exhausted.
+@(private)
+texture_fits :: proc "contextless" (room: Texture_Room, growth, bytes: u64) -> bool {
+	return growth <= room.pool && (room.idle || bytes <= room.device)
+}
 
 // Streamed textures to read more levels of, the farthest from their target
 // first, crediting one level per TEXTURE_UPLOADS missed opportunities.
@@ -364,15 +376,17 @@ texture_level_range :: proc "contextless" (stream: ^Texture_Stream, max_size: in
 texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_Handle) -> int {
 	t := &r.textures.residency
 	if t.pending == 0 || len(out) == 0 {return 0}
-	room := texture_pool_free(r)
-	if room == 0 {return 0}
+	room := texture_room(r)
+	if len(busy) > 0 {room.idle = false}
+	if room.pool == 0 {return 0}
 	priority :: proc "contextless" (stream: ^Texture_Stream) -> u32 {
 		return u32(stream.top - stream.target) + stream.missed / TEXTURE_UPLOADS
 	}
 	count := 0
 	each: for &stream, index in t.streams[:r.textures.count] {
 		if stream.levels == 0 || stream.target >= stream.top {stream.missed = 0;continue}
-		if stream.chain[stream.target] - stream.chain[stream.top] > room {continue}
+		growth := texture_growth(&stream, int(stream.target))
+		if !texture_fits(room, growth, stream.chain[stream.target]) {continue}
 		handle := Texture_Handle(index + 1)
 		for held in busy {if held == handle {continue each}}
 		stream.missed = min(max(u32) - 1, stream.missed) + 1
@@ -387,9 +401,11 @@ texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_H
 	kept := 0
 	for request in out[:count] {
 		stream := &t.streams[request.handle - 1]
-		growth := stream.chain[request.level] - stream.chain[request.held]
-		if growth > room {continue}
-		room -= growth
+		growth, bytes := texture_growth(stream, request.level), stream.chain[request.level]
+		if !texture_fits(room, growth, bytes) {continue}
+		room.pool -= growth
+		room.device -= min(room.device, bytes)
+		room.idle = false
 		stream.missed = 0
 		out[kept] = request
 		kept += 1
@@ -482,28 +498,34 @@ texture_levels_queue :: proc(r: ^Renderer, request: Texture_Request, data: Textu
 			}
 		}
 	}
-	growth := stream.chain[request.level] - stream.chain[request.level + fresh]
-	if growth > 0 && growth > texture_pool_free(r) {return .Stale}
-	texture := rhi.texture_create(r.device, {width = width, height = height, mip_levels = u32(int(stream.levels) - request.level), format = stream.format, usage = {.Sampled}, name = "streamed texture"})
-	if texture == 0 {
-		set_error(r, "texture levels: %s", rhi.device_error(r.device))
-		return .Failed
+	growth, bytes := texture_growth(stream, request.level), stream.chain[request.level]
+	if !texture_fits(texture_room(r), growth, bytes) {return .Stale}
+	texture: rhi.Texture
+	if r.device != nil {
+		texture = rhi.texture_create(r.device, {width = width, height = height,
+			mip_levels = u32(int(stream.levels) - request.level), format = stream.format,
+			usage = {.Sampled}, name = "streamed texture"})
+		if texture == 0 {
+			set_error(r, "texture levels: %s", rhi.device_error(r.device))
+			return .Failed
+		}
 	}
 	planes: []Texture_Plane_Mip
 	if fresh > 0 && data.fields {
 		ok: bool
 		planes, ok = texture_plane_mips(r, texture_field_format(stream.format), width,
 			height, data.levels[:fresh])
-		if !ok || !texture_bc_scratch(r) {
+		if !ok || r.device != nil && !texture_bc_scratch(r) {
 			set_error(r, "texture fields: invalid mip planes or no upload memory")
 			texture_plane_mips_free(r, planes)
-			rhi.texture_destroy(r.device, texture)
+			if texture != 0 {rhi.texture_destroy(r.device, texture)}
 			return .Failed
 		}
 	}
 	t.uploads[slot] = {request = request, texture = texture, levels = data.levels[:fresh],
-		planes = planes, active = true, growth = growth, start = transfer_start(r)}
-	transfer_event(r, .Levels_Queued, u32(request.handle), growth, u64(request.stamp), caller = caller)
+		planes = planes, active = true, bytes = bytes, growth = growth,
+		start = transfer_start(r)}
+	transfer_event(r, .Levels_Queued, u32(request.handle), bytes, u64(request.stamp), caller = caller)
 	return .Set
 }
 
@@ -518,7 +540,7 @@ texture_upload_room :: proc(r: ^Renderer) -> bool {
 // or less. 0 when no level is larger, or when its loader cannot read the
 // levels again (no source): then it goes whole.
 texture_tail_first :: proc "contextless" (data: Texture_Data) -> int {
-	if data.source.x <= 0 || data.source.y <= 0 || data.layers > 1 || data.cube {return 0}
+	if !texture_streamable(data) {return 0}
 	for level in 0 ..< len(data.levels) {
 		if max(data.width >> uint(level), data.height >> uint(level)) <= TEXTURE_TAIL {return level}
 	}
@@ -577,9 +599,10 @@ texture_uploads_cancel :: proc(r: ^Renderer) {
 @(private)
 texture_upload_drop :: proc(r: ^Renderer, upload: ^Texture_Upload) {
 	transfer_event(r, .Levels_Cancelled, u32(upload.request.handle), 0, u64(upload.request.stamp), upload.start)
-	rhi.texture_destroy(r.device, upload.texture)
+	if upload.texture != 0 {rhi.texture_destroy(r.device, upload.texture)}
 	texture_plane_mips_free(r, upload.planes)
 	upload^ = {}
+	r.budget.frame = 0
 }
 
 // Rows of the levels that go, their part of UPLOAD_FRAME_BYTES
@@ -676,6 +699,7 @@ texture_uploads_install :: proc(r: ^Renderer) {
 			u32(upload.request.handle), 0, u64(upload.request.stamp), upload.start)
 		texture_plane_mips_free(r, upload.planes)
 		upload = {}
+		r.budget.frame = 0
 	}
 }
 
@@ -687,12 +711,18 @@ texture_stream_stop :: proc(r: ^Renderer, request: Texture_Request) {
 	texture_stream_forget(&r.textures, index)
 }
 
+@(private)
+texture_streamable :: proc "contextless" (data: Texture_Data) -> bool {
+	return data.source.x > 0 && data.source.y > 0 && data.layers <= 1 && !data.cube &&
+	       data.level >= 0 && data.level <= rhi.MAX_TEXTURE_MIPS - len(data.levels)
+}
+
 // The stream of a texture given data, of which it holds the levels from
 // `dropped` on: none for one not streamed, as an array or a cube. What shows it is not known yet.
 @(private)
 texture_stream_set :: proc(stream: ^Texture_Stream, data: Texture_Data, dropped: int) {
 	stream^ = {stamp = stream.stamp + 1}
-	if data.source.x <= 0 || data.source.y <= 0 || data.layers > 1 || data.cube || data.level + len(data.levels) > rhi.MAX_TEXTURE_MIPS {return}
+	if !texture_streamable(data) {return}
 	stream.size = {u32(data.source.x), u32(data.source.y)}
 	stream.width = math.log2(f32(stream.size.x))
 	stream.window = max(f32)

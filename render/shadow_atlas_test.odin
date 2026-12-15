@@ -6,6 +6,34 @@ import "core:testing"
 import "mirai:render/abi"
 import mm "mirai:std/math"
 
+@(test)
+shadow_rounds_hold_across_readbacks_after_a_spike :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	s := &r.scene
+	s.cull_capacity[.Raster_Vertices], s.cull_capacity[.Raster_Triangles] = 100, 50
+	for c in ([]struct {frame: u64, need: [2]u32, rounds: u32}{
+		{0, {100, 50}, 1},
+		{1, {300, 0}, abi.RASTER_ROUNDS},
+		{2, {100, 50}, abi.RASTER_ROUNDS},
+		{2, {}, abi.RASTER_ROUNDS},
+		{5, {25, 20}, abi.RASTER_ROUNDS},
+		{6, {100, 50}, 1},
+		{7, {0, 51}, abi.RASTER_ROUNDS},
+		{9, {101, 0}, abi.RASTER_ROUNDS},
+		{13, {}, abi.RASTER_ROUNDS},
+		{14, {}, 1},
+		{15, {300, 150}, abi.RASTER_ROUNDS},
+	}) {
+		r.frame = c.frame
+		shadow_atlas_feedback(r, c.need)
+		testing.expect_value(t, shadow_atlas_rounds(r), c.rounds)
+	}
+	testing.expect_value(t, s.raster_shadow_wanted, [2]u32{300, 150})
+	renderer_capacity_marks_set(r, {})
+	testing.expect(t, s.raster_shadow_wanted == {} && shadow_atlas_rounds(r) == 1)
+}
+
 // The levels of the sun, as the frame plans them around an eye.
 @(private = "file")
 levels_around :: proc(toward, eye, origin: Vec3, far: f32 = 0, distance: f32 = 0) -> (maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map, levels: int) {

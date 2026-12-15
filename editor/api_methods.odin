@@ -20,6 +20,7 @@ import "mirai:project"
 import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:std/serial"
 import "mirai:ui"
 
@@ -848,7 +849,7 @@ api_editor_inspect_value :: proc(s:^Session,allocator:=context.temp_allocator) -
     mode,_:=reflect.enum_name_from_value(s.mode)
     r.mode=api_lower(mode)
     r.document={document_path(s.document),core.world_entities(world).alive,history.edits_undo_count(s.edits),history.edits_redo_count(s.edits)}
-    r.camera={orbit_position(v.orbit),v.orbit.target,v.orbit.yaw,v.orbit.pitch,v.orbit.distance,v.orbit.fov}
+    r.camera={orbit_position(v.orbit),v.orbit.target,v.orbit.yaw,v.orbit.pitch,v.orbit.distance,orbit_fov_degrees(v.orbit)}
     capture,_:=reflect.enum_name_from_value(v.capture)
     modal,_:=reflect.enum_name_from_value(g.modal)
     r.interactions={"" if v.capture==.None else api_lower(capture),"" if g.modal==.None else api_lower(modal),g.ctx.popup.count,g.ctx.edit.id!=0,platform.dialog_pending(s.app.platform),v.hovered}
@@ -1042,7 +1043,7 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
         }
         if s.play_camera_held {s.view_cut=true}
         s.play_camera_held=false
-        api.call_result(call,Api_Camera_Result)^={orbit_position(v.orbit),v.orbit.target,v.orbit.yaw,v.orbit.pitch,v.orbit.distance,v.orbit.fov,v.exposure_source,v.ev100}
+        api.call_result(call,Api_Camera_Result)^={orbit_position(v.orbit),v.orbit.target,v.orbit.yaw,v.orbit.pitch,v.orbit.distance,orbit_fov_degrees(v.orbit),v.exposure_source,v.ev100}
         return
     }
     if has_entity {
@@ -1110,7 +1111,7 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
         }
         orbit=placed
     }
-    if has_fov {orbit.fov=fov}
+    if has_fov {orbit.fov=f32(f64(fov)*mm.RAD_PER_DEG)}
     orbit_sanitize(&orbit)
     v.orbit=orbit
     // While the game is viewed, a camera placed shows it, held until Play stops, the user pauses or resumes, or
@@ -1119,7 +1120,7 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
     v.exposure,v.exposure_source,v.ev100=exposure,source,ev100
     viewport_camera(v)
     s.view_cut=true
-    api.call_result(call,Api_Camera_Result)^={orbit_position(orbit),orbit.target,orbit.yaw,orbit.pitch,orbit.distance,orbit.fov,source,ev100}
+    api.call_result(call,Api_Camera_Result)^={orbit_position(orbit),orbit.target,orbit.yaw,orbit.pitch,orbit.distance,orbit_fov_degrees(orbit),source,ev100}
 }
 
 // Writes pixels of the allocator of the application as the PNG at file, of

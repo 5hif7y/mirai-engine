@@ -269,6 +269,7 @@ Character_Content :: struct {
     id:base.Asset_Id,checked,revision:u64,stamp:[2]i64,valid:bool,error:asset.Error,
     file:asset.Asset,
     set:Character_Set,
+    filter_names:[]Chooser_Filter_Names,
     spaces:[]Space_Ready,
     cues:[]Cue_Ready,
     databases:[dynamic]Match_Built,
@@ -285,10 +286,12 @@ character_content_release :: proc(content:^Character_Content) {
     for &ready in content.spaces {lib.blend_space_destroy(&ready.space);delete(ready.names)}
     delete(content.spaces)
     delete(content.cues)
+    delete(content.filter_names)
     for &built in content.databases {lib.match_database_free(&built.database)}
     delete(content.databases)
     asset.asset_close(&content.file)
     content.file,content.set,content.spaces,content.cues,content.databases={},{},nil,nil,nil
+    content.filter_names=nil
 }
 
 // The set id names, read again when its file changes; nil while it cannot be read (content_error
@@ -325,6 +328,14 @@ character_read :: proc(content:^Character_Content,assets:^host.Assets,allocator:
     host.assets_file(assets,id,CHARACTER_KIND,&content.file) or_return
     content.set=character_view(&content.file,&assets.types) or_return
     set:=content.set
+    filter_names,names_error:=make([]Chooser_Filter_Names,len(set.chooser),allocator)
+    if names_error!=nil {return .Out_Of_Memory}
+    content.filter_names=filter_names
+    for &row,i in set.chooser {
+        for &filter,j in row.filters {
+            if filter.name[0]!=0 {filter_names[i][j]=base.name_hash(base.text_get(filter.name[:]))}
+        }
+    }
     spaces,error:=make([]Space_Ready,len(set.spaces),allocator)
     if error!=nil {return .Out_Of_Memory}
     content.spaces=spaces

@@ -53,10 +53,10 @@ COMMAND_USAGE :: `Usage: mirai ui describe [Kind] | paths <asset> <node> <bindin
        mirai ui read <asset> [--node N] [--out <file>]
        mirai scene read <scene|prefab> [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>]
        mirai ui write|patch <asset> <[--file] path | JSON | -> [...]
-       mirai scene write|patch <asset> <document file | -> [...] [--revision R] [--dry-run (patch only)]
+       mirai scene write|patch <asset> <[--file] path | JSON | -> [...] [--revision R] [--dry-run (patch only)]
        mirai ui|scene check [<asset>...]
        mirai texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv>
-       mirai records create <table> [<document>] | read <table> [--out <file>] | write|patch <table> <document> | check [<table>...]`
+       mirai records create <table> [<document>] | read <table> [--out <file>] | write|patch <table> <[--file] path | JSON | -> [...] | check [<table>...]`
 
 // What a command reads and writes: the interfaces, or the scenes.
 Document_Kind :: enum u8 {Ui,Scene}
@@ -431,7 +431,7 @@ command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]
         slice.contains(rest,"--root") || slice.contains(rest,"--entity") ||
         slice.contains(rest,"--name") || slice.contains(rest,"--component") ||
         slice.contains(rest,"--summary")) {stride=0}
-    if (rest[0]=="scene" || rest[0]=="ui") && (verb=="write" || verb=="patch") {
+    if stride==2 {
         stdin_count:=0
         for i:=3;i<len(rest);i+=2 {
             if rest[i]=="-" {stdin_count+=1}
@@ -457,7 +457,7 @@ command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]
 @(private="file")
 command_one :: proc(p:^Project,domain:string,kind:Document_Kind,args:[]string,input:io.Reader,output,errors:io.Writer) -> int {
     if domain=="texts" {return texts_command(p,args,output,errors)}
-    if domain=="records" {return records_command(p,args,output,errors)}
+    if domain=="records" {return records_command(p,args,input,output,errors)}
     return project_run(p,kind,args[0],args[1:],output,errors,input)
 }
 
@@ -618,38 +618,9 @@ path_mounted :: proc(r:^asset.Registry,path:string) -> bool {
 }
 
 @(private="file")
-document_input_read :: proc(run:^Run,source:string) -> ([]u8,bool) {
-    if source!="-" {
-        return workspace.author_document_read(kind_name(run.kind),source)
-    }
-    data:=make([dynamic]u8,context.temp_allocator)
-    chunk:[4096]u8
-    if run.input.procedure!=nil {
-        for {
-            n,err:=io.read(run.input,chunk[:])
-            if n>0 {
-                if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
-            }
-            if err==.EOF {break}
-            if err!=.None {return nil,false}
-        }
-        return data[:],true
-    }
-    for {
-        n,err:=os.read(os.stdin,chunk[:])
-        if n>0 {
-            if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
-        }
-        if err==.EOF || (err==nil && n==0) {break}
-        if err!=nil {return nil,false}
-    }
-    return data[:],true
-}
-
-@(private="file")
 command_write :: proc(run:^Run,args:[]string) -> int {
     if len(args)!=2 {fmt.wprintln(run.errors,COMMAND_USAGE);return 2}
-    text,ok:=document_input_read(run,args[1])
+    text,ok:=workspace.author_document_read(args[1],run.input)
     if !ok {run_fail(run,args[0],fmt.tprintf("%s could not be read",args[1]));return 1}
     path,problem:=asset_named(run.p,args[0],run.kind,true)
     if problem!="" {run_fail(run,args[0],problem);return 1}

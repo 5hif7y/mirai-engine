@@ -60,6 +60,7 @@ Nav_World :: struct {
     sources:scene.Simulation_Sources,
     nav_sources:core.Table(Nav_Source),
     loco:locomotion.Locomotion_Requests,
+    loco_events:locomotion.Locomotion_Events,
 }
 
 @(private)
@@ -1110,6 +1111,7 @@ nav_test_agents :: proc(f:^Nav_Test,time:core.Time) {
 @(private)
 agents_test_step :: proc(f:^Nav_Test,late:Maybe(core.Place_Request)=nil,replay:=false) {
     clear(&f.nav_events.queue.items) // the log of a tick, as its readers are handed it
+    clear(&f.loco_events.queue.items)
     time:=core.Time{tick=f.tick,seconds=f64(f.tick)/60,dt=1.0/60,playing=true,resimulating=replay}
     f.tick+=1
     nav_test_settle(f)
@@ -1141,6 +1143,10 @@ agents_test_step :: proc(f:^Nav_Test,late:Maybe(core.Place_Request)=nil,replay:=
         &f.joints,core.read(&f.statics),core.read(&f.parents),core.read(&f.names),
         &f.transforms,&f.bodies,core.read(&f.replicas),&f.character_states,&f.joint_states,core.read(&f.fluids),&f.joint_requests,core.ref(&f.collision),core.ref(&f.sync_check),&f.simulation_hash,nil,&f.problems,{},core.read(&f.volumes),{},{},{},core.ref(&f.hierarchy),{},{},{},{},nil,nil,
     )
+    nav_test_settle(f)
+    locomotion.locomotion_settle(&f.loco_states,core.read(&f.characters),core.read(&f.walks),
+        core.read(&f.swims),core.read(&f.character_states),core.read(&f.remotes),
+        &f.loco_events,time,&f.app,&f.problems)
     if !f.unasked {builds_want(&f.builds)}
     navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),test_world_ref(&f.w),core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.ref(&f.sync_check))
 }
@@ -1542,6 +1548,32 @@ agents_test_far_arrival :: proc(t:^testing.T,f:^Nav_Test,e:core.Entity) -> bool 
         }
     }
     return false
+}
+
+@(test)
+far_progress_survives_snapshots_and_saves_but_is_not_authored :: proc(t:^testing.T) {
+    f:=nav_fixture(t)
+    e:=core.create(&f.entities)
+    core.add(&f.ids,e,{value=1})
+    core.add(&f.disabled,e,{})
+    core.add(&f.fars,e,{arrived=true,spare=0.25})
+    test_world_settle(&f.w)
+    snapshot:=new(Nav_World)
+    defer free(snapshot)
+    if !test_world_init(t,snapshot) {return}
+    defer test_world_destroy(snapshot)
+    if !testing.expect(t,test_world_copy(snapshot,&f.w)) {return}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for saved in ([2]bool{false,true}) {
+        doc:asset.Scene
+        _,err:=scene.capture(test_world_ref(snapshot),&doc,&types,{id={1,2},root=e,saved=saved})
+        if !testing.expect_value(t,err,scene.Error.None) {return}
+        defer asset.scene_destroy(&doc)
+        far,found:=asset.scene_get(&doc,1,"Nav_Far",Nav_Far)
+        testing.expect(t,found==saved && (!saved || far.arrived && far.spare==0.25))
+    }
 }
 
 // An agent whose goal is in a section that is not loaded gets there far and

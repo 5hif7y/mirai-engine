@@ -147,6 +147,12 @@ a_cold_spawn_reports_that_its_prefab_is_pending :: proc(t:^testing.T) {
     w:=host.app_world_ref(&p.app,p.kept)
     problems:core.Problems
     spawner:=Spawner{core.commands_of(w),&p.assets,&problems}
+    file,found:=asset.registry_find(&p.assets.registry,SPAWN_BULB)
+    if !testing.expect(t,found) {return}
+    file.kind_version=asset.SCENE_VERSION-1
+    testing.expect_value(t,spawn(spawner,SPAWN_BULB),core.NONE)
+    testing.expect_value(t,spawn(spawner,"bulb.prefab"),core.NONE)
+    file.kind_version=asset.SCENE_VERSION
     cold:=spawn(spawner,SPAWN_BULB)
     core.world_settle(w)
     testing.expect(t,cold!=core.NONE && core.has(&p.kept.pendings,cold) && !core.has(&p.kept.lights,cold))

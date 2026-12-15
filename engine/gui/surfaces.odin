@@ -119,14 +119,9 @@ surface_create :: proc(gui:^Gui,app:^host.App,p:int) -> bool {
 // of it but what the editor keeps around the view.
 @(private)
 surface_rect :: proc(app:^host.App,p,count:int) -> [4]f32 {
-    size:=app.ui_input.size
     if p==0 {
         if scene:=host.app_scene_points(app);scene.z>0 && scene.w>0 {return scene}
-        if size.x>0 && size.y>0 {return {0,0,size.x,size.y}}
-        if app.drawable.x>0 && app.drawable.y>0 {
-            d:=max(app.density,0.01)
-            return {0,0,f32(app.drawable.x)/d,f32(app.drawable.y)/d}
-        }
+        size:=host.app_ui_size(app)
         return {0,0,size.x,size.y}
     }
     r:=host.app_player_rect(app,p-1,count)

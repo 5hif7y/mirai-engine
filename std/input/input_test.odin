@@ -298,10 +298,43 @@ a_held_chord_takes_its_codes_from_the_shorter_bindings :: proc(t:^testing.T) {
     step(&in_,{KEY_S},false)
     step(&in_,{KEY_CTRL},true)
     testing.expect(t,action_pressed(&in_,crouch) && !action_down(&in_,save),"Ctrl alone crouches")
+    Tick :: struct {ctrl,s,save,back:bool}
+    for tick,i in ([?]Tick{
+        {true,true,true,false},
+        {false,true,false,false},
+        {false,true,false,false},
+        {false,false,false,false},
+        {false,true,false,true},
+        {true,true,true,false},
+        {true,false,false,false},
+        {true,true,true,false},
+        {true,false,false,false},
+        {false,true,false,true},
+    }) {
+        input_set_code(&in_,KEY_CTRL,tick.ctrl)
+        input_set_code(&in_,KEY_S,tick.s)
+        input_update(&in_,TEST_DT)
+        testing.expect_value(t,action_pressed(&in_,save),tick.save)
+        testing.expect_value(t,action_down(&in_,save),tick.save)
+        testing.expect_value(t,action_pressed(&in_,back),tick.back)
+        testing.expect_value(t,action_down(&in_,back),tick.back)
+        testing.expect(t,!action_down(&in_,crouch))
+        if i==0 {testing.expect(t,action_released(&in_,crouch))}
+        if i==1 {testing.expect(t,action_released(&in_,save))}
+    }
+    step(&in_,{KEY_CTRL},true)
+    input_set_code(&in_,KEY_CTRL,false)
+    input_set_code(&in_,KEY_S,false)
     step(&in_,{KEY_S},true)
-    testing.expect(t,action_pressed(&in_,save) && !action_down(&in_,back) && action_released(&in_,crouch),"Ctrl+S saves and nothing else")
-    step(&in_,{KEY_CTRL},false)
-    testing.expect(t,action_released(&in_,save) && action_pressed(&in_,back),"S, still held, steps back once the chord lets go")
+    testing.expect(t,action_pressed(&in_,back),"release and re-press between samples")
+    input_release_all(&in_)
+    step(&in_,{KEY_CTRL},true)
+    input_set_code(&in_,KEY_S,true)
+    step(&in_,{KEY_S},false)
+    testing.expect(t,action_tapped(&in_,save) && !action_pressed(&in_,back))
+    input_set_code(&in_,KEY_CTRL,false)
+    step(&in_,{KEY_S},true)
+    testing.expect(t,action_pressed(&in_,back),"a chord tap has already released S")
 
     // The wheel scrolls, and with Shift held zooms instead.
     KEY_SHIFT :: Input_Code(16)
@@ -317,6 +350,47 @@ a_held_chord_takes_its_codes_from_the_shorter_bindings :: proc(t:^testing.T) {
     input_set_code(&wheel,KEY_SHIFT,true)
     input_update(&wheel,TEST_DT)
     testing.expect(t,action_value(&wheel,scroll)==0 && action_value(&wheel,zoom)==2)
+
+    // Two chord levels sharing Ctrl: releasing Shift+Z while keeping Ctrl lets
+    // a new Z fire Ctrl+Z, while releasing Shift alone keeps Ctrl+S latched.
+    KEY_Z :: Input_Code(26)
+    two:Input
+    testing.expect(t,input_init(&two,{max_actions=6,max_bindings=6}))
+    defer input_destroy(&two)
+    plain_z:=input_add_action(&two,.Button)
+    plain_s:=input_add_action(&two,.Button)
+    undo:=input_add_action(&two,.Button)
+    redo:=input_add_action(&two,.Button)
+    save2:=input_add_action(&two,.Button)
+    save_as:=input_add_action(&two,.Button)
+    testing.expect(t,input_bind_code(&two,plain_z,KEY_Z) && input_bind_code(&two,plain_s,KEY_S))
+    testing.expect(t,input_bind_code(&two,undo,KEY_Z) && input_chord(&two,KEY_CTRL))
+    testing.expect(t,input_bind_code(&two,redo,KEY_Z) && input_chord(&two,KEY_CTRL,KEY_SHIFT))
+    testing.expect(t,input_bind_code(&two,save2,KEY_S) && input_chord(&two,KEY_CTRL))
+    testing.expect(t,input_bind_code(&two,save_as,KEY_S) && input_chord(&two,KEY_CTRL,KEY_SHIFT))
+    Two_Tick :: struct {ctrl,shift,z,s,redo,undo,save_as,save,plain_z,plain_s:bool}
+    for tick in ([?]Two_Tick{
+        {true,true,true,false,   true,false,false,false,false,false},  // Ctrl+Shift+Z -> redo
+        {true,false,false,false, false,false,false,false,false,false}, // release Shift+Z, keep Ctrl
+        {true,false,true,false,  false,true,false,false,false,false},  // press Z with Ctrl -> undo
+        {true,false,false,false, false,false,false,false,false,false}, // release Z
+        {true,true,false,true,   false,false,true,false,false,false},  // Ctrl+Shift+S -> save_as
+        {true,false,false,true,  false,false,false,false,false,false}, // release Shift only -> S stays latched
+        {true,false,false,false, false,false,false,false,false,false}, // release S, keep Ctrl
+        {true,false,false,true,  false,false,false,true,false,false},  // press S with Ctrl -> save
+    }) {
+        input_set_code(&two,KEY_CTRL,tick.ctrl)
+        input_set_code(&two,KEY_SHIFT,tick.shift)
+        input_set_code(&two,KEY_Z,tick.z)
+        input_set_code(&two,KEY_S,tick.s)
+        input_update(&two,TEST_DT)
+        testing.expect_value(t,action_down(&two,redo),tick.redo)
+        testing.expect_value(t,action_down(&two,undo),tick.undo)
+        testing.expect_value(t,action_down(&two,save_as),tick.save_as)
+        testing.expect_value(t,action_down(&two,save2),tick.save)
+        testing.expect_value(t,action_down(&two,plain_z),tick.plain_z)
+        testing.expect_value(t,action_down(&two,plain_s),tick.plain_s)
+    }
 }
 
 @(test)

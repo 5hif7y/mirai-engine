@@ -301,7 +301,7 @@ ai_context_write :: proc(s:^Session,task:^Ai_Task,entities:[]Ai_Entity) -> bool 
     context_value:=Ai_Context{
         task=base.text_get(task.name[:]),mode=task.play?"play":"edit",instructions=ai_instructions_read(s),
         region={rect={task.region.x,task.region.y,task.region.w,task.region.h},window=task.window},
-        camera={position=orbit_position(o),target=o.target,yaw=o.yaw,pitch=o.pitch,distance=o.distance,fov_deg=o.fov},
+        camera={position=orbit_position(o),target=o.target,yaw=o.yaw,pitch=o.pitch,distance=o.distance,fov_deg=orbit_fov_degrees(o)},
         selection=selection[:],document=document,
         project={root="." if collab_active(s) || live_guest(s) else s.project_root,name=name},
         api={port=port,rpc=fmt.tprintf("http://127.0.0.1:%d/rpc",port),mcp=fmt.tprintf("http://127.0.0.1:%d/mcp",port),client=ai_client_path(s.engine_root)},

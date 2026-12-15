@@ -1580,13 +1580,13 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
     }
 }
 
-// Forces and torques belong to this step. A new target goes after any intervening release.
+// Forces and torques belong to this step. New sets follow intervening impulses and releases.
 @(private)
 request_defer :: proc(s:^Sync,request:Body_Request) {
     state:=s.state
     #partial switch request.kind {
     case .Force: return
-    case .Kinematic,.Manipulate:
+    case .Velocity,.Kinematic,.Manipulate:
         for &old,i in state.deferred {
             if old.request.entity==request.entity && old.request.kind==request.kind {
                 ordered_remove(&state.deferred,i)
@@ -1611,14 +1611,14 @@ requests_resume :: proc(s:^Sync) {
         request:=pending.request
         l:=link_find(state,request.entity)
         if l==nil {continue}
-        if state.pass-pending.pass>REQUEST_WAIT_TICKS {
+        if !l.pending {
+            requests_apply(s,{request})
+        } else if state.pass-pending.pass>REQUEST_WAIT_TICKS {
             request_problem(s,request.entity,request.kind,"physics.request_expired",
                 "its body took too long to load","wait for its collider before sending the request")
-        } else if l.pending {
+        } else {
             state.deferred[kept]=pending
             kept+=1
-        } else {
-            requests_apply(s,{request})
         }
     }
     base.truncate(&state.deferred,kept)

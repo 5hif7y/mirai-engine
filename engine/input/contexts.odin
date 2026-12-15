@@ -327,16 +327,11 @@ context_button :: proc(state:^si.Input,held:[]u64,next:^Context_Buttons,i:int,co
 }
 
 @(private)
-context_buttons_update :: proc(state:^si.Input,m:^Input_Map,device:^core.Input,dt:f32,enabled:[]u64,
+context_buttons_update :: proc(state:^si.Input,m:^Input_Map,dt:f32,enabled:[]u64,
     ignored:^Context_Buttons,previous:^Context_Stack) {
     old,above:=context_levels(previous)
     // A release and a new press can both arrive in the same tick.
-    for &word,i in ignored.codes {word&=state.down[i]}
-    for key in device.keys_released {base.bits_clear(ignored.codes[:],int(si.CODE_KEYBOARD)+int(key))}
-    for b in device.mouse_released {base.bits_clear(ignored.codes[:],int(si.CODE_MOUSE)+int(b))}
-    for &pad,p in device.gamepads {
-        for b in pad.released {base.bits_clear(ignored.codes[:],int(si.code_gamepad(u16(p),u16(b))))}
-    }
+    for &word,i in ignored.codes {word&=state.down[i]&~state.latched_up[i]}
     // Redirect only held controls, leaving alternate bindings and fresh directions available.
     next:Context_Buttons
     filtered:[COMPILED_CAPACITY]si.Binding

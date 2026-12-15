@@ -214,7 +214,7 @@ matching_and_stride_follow_motion_relative_to_the_support :: proc(t:^testing.T) 
         {locomotion.MODE_FALLING,false,false,true,deck+rise,step,rise,false},
         {locomotion.MODE_FALLING,false,false,true,deck+step,air,step,false},
         // Physics has landed on another support. The wish still came from air control.
-        {locomotion.MODE_FALLING,true,false,true,landing,air,{},false},
+        {locomotion.MODE_WALKING,true,false,false,landing,air,{},true},
         {locomotion.MODE_WALKING,true,false,false,deck,step,{},true},
         {locomotion.MODE_CROUCHING,true,false,false,deck+step,step,step,true},
         {locomotion.MODE_WALKING,true,true,false,deck+step,step,step,true},
@@ -225,7 +225,7 @@ matching_and_stride_follow_motion_relative_to_the_support :: proc(t:^testing.T) 
         ground:=core.edit(&b.tables.found,b.actor)
         ground.standing=c.standing
         ground.ground_velocity=deck if c.standing else {}
-        if c.jumped && c.standing {ground.ground_velocity=landing}
+        if c.motion==landing {ground.ground_velocity=landing}
         ground.fluid={.In_Fluid} if c.wet else {}
         state:=core.edit(&b.tables.states,b.actor)
         state.mode,state.desired,state.jumped=c.mode,c.desired,c.jumped
@@ -304,31 +304,25 @@ mantle_targets_the_first_sample_and_releases_once_with_or_without_matching :: pr
 }
 
 @(test)
-grounded_or_unstepped_walker_avoids_initial_falling_match :: proc(t:^testing.T) {
-    Case :: struct {
-        name:     string,
-        state:    locomotion.Locomotion_State,
-        ground:   phys.Character_State,
-        has_walk: bool,
-        want:     locomotion.Locomotion_Mode,
-    }
-    cases:=[?]Case{
-        {"unstepped walker before physics probe",{mode=locomotion.MODE_FALLING},{},true,locomotion.MODE_WALKING},
-        {"walker already grounded by physics_step",{mode=locomotion.MODE_FALLING},{standing=true,height=1.8},true,locomotion.MODE_WALKING},
-        {"genuinely airborne walker keeps falling",{mode=locomotion.MODE_FALLING},{standing=false,height=1.8},true,locomotion.MODE_FALLING},
-        {"jumping walker keeps falling even on takeoff tick",{mode=locomotion.MODE_FALLING,jumped=true},{standing=true,height=1.8},true,locomotion.MODE_FALLING},
-        {"non-walker keeps falling",{mode=locomotion.MODE_FALLING},{standing=true,height=1.8},false,locomotion.MODE_FALLING},
-    }
-    for c in cases {
-        b:Bridge
-        bridge_init(&b,c.state,{},mm.QUAT_IDENTITY)
-        defer bridge_destroy(&b)
-        if c.has_walk {core.add(&b.tables.walks,b.actor,locomotion.WALK_DEFAULT);core.table_settle(&b.tables.walks,&b.entities)}
-        core.add(&b.tables.found,b.actor,c.ground)
-        core.table_settle(&b.tables.found,&b.entities)
+matching_waits_for_the_first_probe_and_obeys_the_settled_mode :: proc(t:^testing.T) {
+    b:Bridge
+    bridge_init(&b,{mode=locomotion.MODE_FALLING},{},mm.QUAT_IDENTITY)
+    defer bridge_destroy(&b)
+    core.add(&b.tables.walks,b.actor,locomotion.WALK_DEFAULT)
+    core.add(&b.tables.characters,b.actor,phys.character_default())
+    core.table_settle(&b.tables.walks,&b.entities)
+    core.table_settle(&b.tables.characters,&b.entities)
+    bridge_tick(&b)
+    testing.expect_value(t,len(b.requests.match_goals.items),0)
+    core.add(&b.tables.found,b.actor,{standing=true})
+    core.table_settle(&b.tables.found,&b.entities)
+    for mode in ([?]locomotion.Locomotion_Mode{
+        locomotion.MODE_WALKING,locomotion.MODE_CROUCHING,locomotion.MODE_FALLING,
+    }) {
+        core.edit(&b.tables.states,b.actor).mode=mode
         bridge_tick(&b)
-        if testing.expectf(t,len(b.requests.match_goals.items)==1,"%s",c.name) {
-            testing.expectf(t,b.requests.match_goals.items[0].mode==u16(c.want),"%s: got %v want %v",c.name,b.requests.match_goals.items[0].mode,c.want)
+        if testing.expect_value(t,len(b.requests.match_goals.items),1) {
+            testing.expect_value(t,b.requests.match_goals.items[0].mode,u16(mode))
         }
     }
 }

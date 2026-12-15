@@ -47,6 +47,7 @@ Slide_State :: struct {
 @(step="fixed",stage="simulate",before="locomotion_prepare")
 slide_step :: proc(
     slides:^core.Table(Slide,.Read),states:^core.Table(Slide_State),locos:^core.Table(Locomotion_State,.Read),
+    events:core.Ref(Locomotion_Events),
     walks:^core.Table(Walk,.Read),characters:^core.Table(phys.Character,.Read),colliders:^core.Table(phys.Collider,.Read),
     found:^core.Table(phys.Character_State,.Read),motions:^core.Table(core.Motion,.Read),inputs:^core.Table(input.Move_Input,.Read),
     requests:^Locomotion_Requests,physics:core.Ref(phys.Physics_State),
@@ -108,11 +109,16 @@ slide_step :: proc(
             // Whether its walk crouches with this input: what slides at a run.
             on:=crouch_down && !loco.crouch_lock
             if walk.crouch_toggle {on=!loco.crouch_on if crouch_pressed else loco.crouch_on}
-            landing:=loco.mode==MODE_FALLING && (s.buffer>0 || !walk.crouch_toggle && crouch_down)
             speed:=linalg.length(current)
             walks_now:=loco.mode==MODE_WALKING || loco.mode==MODE_CROUCHING || loco.mode==MODE_FALLING
             if !walks_now || !crouches || !ground.standing || s.cooldown>0 || loco.crouch_lock && crouch_down {continue}
-            if !(crouch_pressed && on && speed>=slide.start_speed || landing && speed>=slide.land_speed) {continue}
+            landing:=false
+            if speed>=slide.land_speed && (s.buffer>0 || !walk.crouch_toggle && crouch_down) {
+                for change in events.queue.items {
+                    if change.entity==e && change.from==MODE_FALLING {landing=true;break}
+                }
+            }
+            if !(crouch_pressed && on && speed>=slide.start_speed || landing) {continue}
             s.buffer=0
             slide_start(s,current,up)
         }

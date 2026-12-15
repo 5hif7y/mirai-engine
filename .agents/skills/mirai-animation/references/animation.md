@@ -91,6 +91,10 @@ The optional `chooser` of a `.character` runs before `Match_Profile` search (aut
 - `min_speed`/`max_speed` bound horizontal speed (0 max = unbounded); `min_angle`/`max_angle`
   bound inclusive signed yaw in `[-pi, pi]` from facing to desired travel (falling back to actual
   velocity; `min > max` wraps across `+/-pi`; both 0 = any). Missing goal uses last body speed.
+- A row can require up to two named `filters`. Both must match. Each reads the raw value from
+  `anim.set` (0 when unset) and includes both endpoints of `[min, max]`. Equal bounds match an
+  exact value, such as `stance` in `[2, 2]`. An empty name disables that slot. Use up to 31 bytes
+  per name and finite ordered bounds. A rejection appears as `Filter` in `chooser_trace`.
 - `Database` picks a matching library; `Clip` plays a named clip at `speed`/`loop` (row `library`
   overrides `Animation.library`). `fade` defaults to `-1` (matching blend; `0` cuts).
   `Chooser_Interrupt`: `On_Change` keeps clock across matching source/clip, `Keep_Current` lets a

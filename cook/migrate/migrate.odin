@@ -1,6 +1,7 @@
 package migrate
 
 import "core:fmt"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "mirai:asset"
@@ -16,7 +17,56 @@ Step :: struct {
     migrate:proc(old:^asset.Blob) -> ([]u8,asset.Error),
 }
 
-STEPS :: [?]Step{}
+STEPS :: [?]Step{
+    {asset.Fourcc(u32('C')|u32('H')<<8|u32('A')<<16|u32('R')<<24),16,17,character_17},
+}
+
+// Extend the stored row schema without importing the animation plugin into the CLI.
+@(private)
+character_17 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
+    file:asset.Asset
+    asset.asset_open(&file,old.data) or_return
+    defer asset.asset_close(&file)
+    doc:asset.Document
+    asset.document_from_asset(&doc,&file) or_return
+    defer asset.document_destroy(&doc)
+    doc.kind_version=17
+    if table,found:=asset.document_table(&doc,"chooser");found {
+        chooser:=&doc.tables[table]
+        if len(chooser.columns)!=1 || chooser.columns[0].name!="" || chooser.rows>128 {
+            return nil,.Invalid
+        }
+        s:=&file.schema
+        index:=chooser.columns[0].type
+        row:=s.types[index]
+        if row.kind!=.Struct || row.count==0 || row.default!=nil ||
+            serial.schema_field(s,index,base.name_hash("filters"))!=nil {return nil,.Invalid}
+        name,ok:=serial.schema_add(s,[32]u8)
+        if !ok {return nil,.Out_Of_Memory}
+        number,added:=serial.schema_add(s,f32)
+        if !added {return nil,.Out_Of_Memory}
+        filter,defined:=serial.schema_type_add(s,{name="Chooser_Filter",kind=.Struct,size=40,align=4},
+            {{name="name",type=name,flags={.Text}},{name="min",type=number,offset=32},
+             {name="max",type=number,offset=36}})
+        if !defined {return nil,.Out_Of_Memory}
+        filters,listed:=serial.schema_type_add(s,{kind=.Array,elem=filter,count=2,size=80,align=4})
+        if !listed {return nil,.Out_Of_Memory}
+        fields,err:=make([]serial.Field,int(row.count)+1)
+        if err!=nil {return nil,.Out_Of_Memory}
+        defer delete(fields)
+        copy(fields,serial.schema_fields(s,index))
+        last:=fields[row.count-1]
+        layout:=s.types[filters]
+        at:=mem.align_forward_int(int(last.offset+s.types[last.type].size),int(layout.align))
+        fields[row.count]={name="filters",type=filters,offset=u32(at)}
+        row.align=max(row.align,layout.align)
+        row.size=u32(mem.align_forward_int(at+int(layout.size),int(row.align)))
+        next,extended:=serial.schema_type_add(s,row,fields)
+        if !extended {return nil,.Out_Of_Memory}
+        asset.document_column_retype(&doc,table,0,s,next) or_return
+    }
+    return asset.document_bytes(&doc)
+}
 
 // Only the project's own files are writable. Plugin manifests supply the
 // current versions of plugin kinds without loading their libraries.

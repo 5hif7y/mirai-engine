@@ -9,6 +9,13 @@ import mm "mirai:std/math"
 Chooser_Target :: enum u8 {Database,Clip}
 Chooser_Interrupt :: enum u8 {On_Change,Keep_Current,Force}
 CHOOSER_CAPACITY :: 128
+CHOOSER_FILTERS :: 2
+
+// A named parameter in the inclusive range [min,max]. Equal bounds match one value.
+Chooser_Filter :: struct {
+    name:[32]u8 `mirai:"text,optional"`,
+    min,max:f32 `mirai:"optional"`,
+}
 
 Chooser_Row :: struct {
     fallback:bool `mirai:"optional"`, // only when no regular row matched
@@ -24,6 +31,7 @@ Chooser_Row :: struct {
     interrupt:Chooser_Interrupt `mirai:"optional"`,
     fade:f32 `mirai:"optional,min=-1,unit=s"`,
     priority:i16 `mirai:"optional"`,
+    filters:[CHOOSER_FILTERS]Chooser_Filter `mirai:"optional"`,
 }
 CHOOSER_ROW_DEFAULT :: Chooser_Row{loop=true,speed=1,fade=-1}
 Chooser_Query :: struct {mode:u16,tags:u64,speed,angle:f32}
@@ -52,9 +60,14 @@ chooser_check :: proc(rows:[]Chooser_Row) -> bool {
     fallback:=false
     for &row in rows {
         if row.fallback {
-            if fallback || row.modes!=0 || row.tags!=0 || row.exclude_tags!=0 ||
+            if fallback || row.filters!={} || row.modes!=0 || row.tags!=0 || row.exclude_tags!=0 ||
                 row.min_speed!=0 || row.max_speed!=0 || row.min_angle!=0 || row.max_angle!=0 {return false}
             fallback=true
+        }
+        for &f in row.filters {
+            if f.name[0]==0 {continue}
+            if !blend_text_valid(f.name[:],false) || !finite(f.min) || !finite(f.max) ||
+                f.min>f.max {return false}
         }
         if row.target>max(Chooser_Target) || row.interrupt>max(Chooser_Interrupt) ||
             row.tags&row.exclude_tags!=0 ||
@@ -71,7 +84,8 @@ chooser_check :: proc(rows:[]Chooser_Row) -> bool {
 }
 
 Chooser_Result :: enum u8 {
-    Selected, Mode, Tags, Exclude_Tags, Min_Speed, Max_Speed, Angle, Priority, Earlier_Row, Normal_Match,
+    Selected, Mode, Tags, Exclude_Tags, Min_Speed, Max_Speed, Angle, Filter,
+    Priority, Earlier_Row, Normal_Match,
 }
 
 Chooser_Trace :: struct {
@@ -95,7 +109,9 @@ chooser_condition :: proc(row:^Chooser_Row,q:Chooser_Query) -> Chooser_Result {
 }
 
 // Equal priorities keep the first matching row in authoring order.
-chooser_select :: proc(rows:[]Chooser_Row,query:Chooser_Query,trace:^Chooser_Trace=nil) ->
+// Tracing replays selection without changing the live parameter diagnostics.
+chooser_select :: proc(rows:[]Chooser_Row,query:Chooser_Query,params:[]Stack_Parameter=nil,
+    trace:^Chooser_Trace=nil) ->
     (index:int,row:Chooser_Row,ok:bool) {
     index=-1
     if trace!=nil {trace^={winner=-1}}
@@ -104,8 +120,17 @@ chooser_select :: proc(rows:[]Chooser_Row,query:Chooser_Query,trace:^Chooser_Tra
     fallback:=-1
     for &candidate,i in rows {
         if candidate.fallback {fallback=i;continue}
+        // A set value must persist even while mode, priority or another filter rules out its row.
+        matches:=true
+        for &f in candidate.filters {
+            if f.name[0]==0 {continue}
+            name:=base.name_hash(base.text_get(f.name[:]))
+            value,_:=stack_parameter(params,name,mark_used=trace==nil)
+            if !(value>=f.min && value<=f.max) {matches=false}
+        }
         if trace==nil && index>=0 && candidate.priority<=rows[index].priority {continue}
         result:=chooser_condition(&candidate,query)
+        if result==.Selected && !matches {result=.Filter}
         if trace!=nil {trace.rows[i]=result}
         if result==.Selected && (index<0 || candidate.priority>rows[index].priority) {index=i}
     }

@@ -18,8 +18,10 @@ slot plays; `layers_advance`, `pose_layers` and curves read only that):
   independent of parent lean and Additive aim offsets turn around rig axes). `sync` phase-locks to
   base via markers.
 - **Parameters:** layer names act as `0..1` weights (fading over `fade`), and space axis names
-  drive sample coordinates (clamped). `set` persists in world state (copied, not saved); unknown
-  names emit `animation.parameter`.
+  drive sample coordinates (clamped). [Chooser filters](animation.md#locomotion-by-motion-matching)
+  read the same parameters before clamping. Values from `set` persist in world state even when a
+  different row wins. They are copied with the world and omitted from saves. Unknown names emit
+  `animation.parameter`.
 - Slot 0 is whole-body actions (under all layers, over matched/clip base); slot `n` is layer
   `n - 1`. Invalid layer refs emit `animation.layer_{clip,bone,reference,space}`.
 

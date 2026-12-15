@@ -258,9 +258,8 @@ stop :: proc(requests:^Animation_Requests,entity:core.Entity,name:string="",seri
     base.text_set(value.action[:],name)
     core.offer(&requests.plays,value)
 }
-// Sets the parameter named name of the .character of entity: the weight of the layer of that name,
-// from 0 to 1, or the place on the axis of that name of the space of a layer (an aim yaw). It
-// stays until set again; a value past the range of its axis is the end of the range.
+// A .character parameter stays until set again. Chooser filters read the raw value.
+// Layers clamp weights to 0..1 and spaces clamp coordinates to their axis ranges.
 set :: proc(requests:^Animation_Requests,entity:core.Entity,name:string,value:f32) {
     if requests==nil {return}
     if entity==core.NONE || name=="" || len(name)>=64 || !finite(value) {core.refuse(&requests.values);return}
@@ -490,7 +489,9 @@ stack_parameters :: proc(runtime:core.Ref(Action_Runtime),characters:core.Ref(Ch
     if characters.ptr!=nil {for &value in characters.contents {if value.id==plan.asset && value.valid {content=&value}}}
     state:=constraint_playing(playback,entity)
     value_of :: proc(state:^Playing,name:u64,fallback:f32) -> f32 {
-        if state!=nil && state.stack!=nil {for parameter in state.stack.parameters {if parameter.name==name && name!=0 {return parameter.value}}}
+        if state!=nil && state.stack!=nil {
+            if value,given:=stack_parameter(state.stack.parameters[:],name,mark_used=false);given {return value}
+        }
         return fallback
     }
     for &layer,i in plan.profile.layers {
@@ -919,7 +920,7 @@ stack_asks :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animation,co
     if plan==nil || content==nil {return true}
     for &layer,i in plan.profile.layers {
         ask:=plan.layers[i]
-        if value,given:=stack_parameter(stack,plan.layer_names[i]);given {ask.weight=mm.saturate(value)}
+        if value,given:=stack_parameter(stack.parameters[:],plan.layer_names[i]);given {ask.weight=mm.saturate(value)}
         source:=source_effective(layer.animation,plan.animation,animation.library)
         if ask.clip!=0 {ask.clip=source_clip_name(content.id,source,ask.clip)}
         if ask.reference_clip!=0 {ask.reference_clip=source_clip_name(content.id,source,ask.reference_clip)}

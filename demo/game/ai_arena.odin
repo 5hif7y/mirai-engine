@@ -172,7 +172,7 @@ Zombie_World :: struct {
     requests:^anim.Animation_Requests,
 }
 
-@(step="fixed",server,stale="Nav_Far")
+@(step="fixed",server)
 zombie_think :: proc(params:Zombie_World) {
     acts:=[Zombie_Act]proc(p:^Zombie_World,a:^ai.Act(Zombie_Act)) -> ai.Status{
         .Wander=zombie_wander,.Chase=zombie_chase,.Circle=zombie_chase,
@@ -263,7 +263,7 @@ Soldier_World :: struct {
     noises:^behavior.Noises,
 }
 
-@(step="fixed",server,stale="Nav_Far Navigation Navigation_Builds")
+@(step="fixed",server)
 soldier_think :: proc(params:Soldier_World) {
     acts:=[Soldier_Act]proc(p:^Soldier_World,a:^ai.Act(Soldier_Act)) -> ai.Status{
         .Advance=soldier_advance,.Take_Cover=soldier_cover,.Fire=soldier_fire,
@@ -470,7 +470,7 @@ Boss_World :: struct {
     requests:^anim.Animation_Requests,
 }
 
-@(step="fixed",server,stale="Nav_Far")
+@(step="fixed",server)
 boss_think :: proc(params:Boss_World) {
     acts:=[Boss_Act]proc(p:^Boss_World,a:^ai.Act(Boss_Act)) -> ai.Status{
         .Slam=boss_attack,.Charge=boss_attack,.Summon=boss_attack,
@@ -565,7 +565,7 @@ Guard_World :: struct {
     arena:Arena,
 }
 
-@(step="fixed",server,stale="Nav_Far")
+@(step="fixed",server)
 guard_think :: proc(params:Guard_World) {
     acts:=[Guard_Act]proc(p:^Guard_World,a:^ai.Act(Guard_Act)) -> ai.Status{
         .Patrol=guard_patrol,.Vault=guard_vault,

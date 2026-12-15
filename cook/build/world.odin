@@ -2332,7 +2332,10 @@ stale_check :: proc(g:^Generator,ordered:[]^Step,phase:int,early:^map[Early_Read
         for p in s.params {
             if p.kind!=.Storage_Ref && p.kind!=.Storage_Value && p.kind!=.Table_Read {continue}
             writer:=first[p.type]
-            if p.type.derived && (phase==LATE_PHASE || s.stage==STAGE_DEFAULT) {continue}
+            if phase==LATE_PHASE || s.stage==STAGE_DEFAULT {
+                if p.type.derived {continue}
+                if p.type.kind==.Storage && game_package(s.pkg) && !of_game(p.type) {continue}
+            }
             if writer==nil || writer.stage<=s.stage ||
                slice.contains(s.before[:],writer.name) || slice.contains(writer.after[:],s.name) {continue}
             // Adding an optional writer cannot require changing an upstream library.
@@ -4355,14 +4358,8 @@ asset_refs_check :: proc(folders:[]project.Asset_Folder,refs:[]Asset_Ref,allocat
         }
     }
     for ref in refs {
-        if ref.id!={} {
-            if !ref.spawn {continue}
-            if file,found:=asset.registry_find(&registry,ref.id);!found || !asset.registry_prefab(file) {
-                append(&errors,fmt.aprintf("%s(%d:%d): scene.spawn requires the id of an existing .prefab",ref.file,ref.line,ref.column,allocator=allocator))
-            }
-            continue
-        }
-        prefab:=strings.has_suffix(ref.path,asset.PREFAB_EXTENSION)
+        if ref.id!={} && !ref.spawn {continue}
+        prefab:=ref.id!={} || strings.has_suffix(ref.path,asset.PREFAB_EXTENSION)
         if ref.spawn && !prefab {
             append(&errors,fmt.aprintf("%s(%d:%d): scene.spawn requires a .prefab path, got %q",ref.file,ref.line,ref.column,ref.path,allocator=allocator))
             continue
@@ -4374,16 +4371,30 @@ asset_refs_check :: proc(folders:[]project.Asset_Folder,refs:[]Asset_Ref,allocat
             }
             matched:=false
             for &file in registry.files {
-                if file.state==.Asset && strings.has_prefix(file.path,root) && (!prefab || asset.registry_prefab(&file)) {matched=true;break}
+                if file.state!=.Asset || !strings.has_prefix(file.path,root) {continue}
+                if prefab && (!asset.registry_prefab(&file) ||
+                              file.kind_version!=asset.SCENE_VERSION) {continue}
+                matched=true
+                break
             }
             if !matched {
                 append(&errors,fmt.aprintf("%s(%d:%d): %q needs a %s under %q to cook",ref.file,ref.line,ref.column,ref.path,".prefab" if prefab else "project asset",root,allocator=allocator))
             }
             continue
         }
-        if file,known:=asset.registry_find_path(&registry,ref.path);known {
-            if prefab && (!asset.registry_prefab(file) || file.kind_version!=asset.SCENE_VERSION) {
-                append(&errors,fmt.aprintf("%s(%d:%d): %q is not a valid .prefab of this version",ref.file,ref.line,ref.column,ref.path,allocator=allocator))
+        file:^asset.Registry_File
+        if ref.id!={} {file,_=asset.registry_find(&registry,ref.id)}
+        else {file,_=asset.registry_find_path(&registry,ref.path)}
+        if file!=nil || ref.id!={} {
+            if !prefab {continue}
+            why:string
+            if file==nil || !asset.registry_prefab(file) {
+                why="scene.spawn requires the id of an existing .prefab" if ref.id!={} else
+                    fmt.tprintf("%q is not a valid .prefab",ref.path)
+            } else {why=asset.registry_version_problem(file)}
+            if why!="" {
+                append(&errors,fmt.aprintf("%s(%d:%d): %s",ref.file,ref.line,ref.column,why,
+                                          allocator=allocator))
             }
             continue
         }

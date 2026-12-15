@@ -271,8 +271,10 @@ offer_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,radius:f32,seconds
     case .Enter:
         return offer_take(a,v,use,user,radius,memory)
     case .Update:
-        found=offer_held(v,a,user)
-        if found.offer<0 {return .Failure,{}}
+        if !ai.claim_held(a) {return .Failure,{}}
+        ok:bool
+        found,ok=smart_offer_at(v,act_entity(a,"object"),int(memory.offer),user,expected=use)
+        if !ok {return .Failure,{}}
         if ai.stage(a)==0 {
             goal:=found.enter if !memory.entered else found.at
             if p,ok:=agent_path(a);!ok || p.state==.Idle ||
@@ -309,17 +311,4 @@ offer_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,radius:f32,seconds
         if ai.stage(a)==1 {nav.nav_look_along(w.requests,e)}
     }
     return .Success,{}
-}
-
-// The offer an offer_act holds, while it still holds it and the offer is
-// ready for its user; offer -1 when not.
-@(private)
-offer_held :: proc(v:Smart_View,a:^ai.Act($A),user:Smart_User) -> (found:Smart_Found) {
-    object:=act_entity(a,"object")
-    offer:=int(ai.act_memory(a,Offer_Memory).offer)
-    if !ai.claim_held(a) {return {offer=-1}}
-    data,ok:=smart_offer_read(v,object,offer,user)
-    pose,placed:=core.get(v.worlds,object)
-    if !ok || !placed {return {offer=-1}}
-    return offer_found(object,offer,data,pose.transform)
 }

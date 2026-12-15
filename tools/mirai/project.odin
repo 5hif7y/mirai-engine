@@ -686,11 +686,25 @@ shipped_report :: proc(job:^build.Job,verbose:=false) -> bool {
         types:asset.Types
         asset.types_init(&types)
         defer asset.types_destroy(&types)
+        reg:asset.Registry
+        defer asset.registry_destroy(&reg)
+        if !asset.registry_init(&reg,job.cook.output) {
+            fmt.eprintln("mirai build: out of memory indexing cooked assets")
+            return false
+        }
+        if err:=asset.registry_scan(&reg);err!=.None {
+            fmt.eprintfln("mirai build: cannot scan %s: %s",job.cook.output,asset.error_text(err))
+            return false
+        }
+        scratch:virtual.Arena
+        defer virtual.arena_destroy(&scratch)
         verified:=0
         for file in result.cook.files {
             if file.id=={} {continue}
+            context.temp_allocator=virtual.arena_allocator(&scratch)
+            defer free_all(context.temp_allocator)
             path:=fmt.tprintf("%s/%s",job.cook.output,file.path)
-            if reason:=verify(path,&types);reason!="" {
+            if reason:=verify(path,&types,registry=&reg);reason!="" {
                 bad+=1
                 fmt.eprintfln("FAIL %s: %s",path,reason)
             } else {

@@ -366,11 +366,11 @@ asset_deps :: proc(_:string,args:[]string) -> int {
 // the rules of its kind (asset.verify), then what the editor checks of a
 // value against its schema and the sample rate the mixer plays.
 @(private)
-verify :: proc(path:string,types:^asset.Types) -> string {
+verify :: proc(path:string,types:^asset.Types,registry:^asset.Registry=nil) -> string {
     a:asset.Asset
     if error:=asset.asset_load(&a,path);error!=.None {return asset.file_error_text(error,path,types)}
     defer asset.asset_close(&a)
-    if reason:=asset.verify(&a,types,path);reason!="" {return reason}
+    if reason:=asset.verify(&a,types,path,registry=registry);reason!="" {return reason}
     for table in a.tables {
         for column in table.columns {
             if !schema_limits(&a.schema,column.type) {continue}

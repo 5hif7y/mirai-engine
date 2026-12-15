@@ -295,7 +295,7 @@ def frames_alone(b: Bench, table: dict) -> tuple[list[float], dict]:
     for _ in range(30):
         time.sleep(0.04)
         step(b, 1)
-        status = rpc(b, "engine.status")
+        status = rpc(b, "engine.status", {"detail": True})
         alone.append(cpu_field(status, "app_ms"))
         parts_add(table, status)
     return alone, status
@@ -316,7 +316,7 @@ def measure_view(b: Bench, prefix: str, metrics: dict, passes: dict, parts: dict
     gpu, table = [], {}
     for _ in range(8):
         step(b, 30)
-        status = rpc(b, "engine.status")
+        status = rpc(b, "engine.status", {"detail": True})
         gpu.append(number(status.get("gpu_ms")))
         passes_add(table, status)
     cpu_table = {}
@@ -351,7 +351,7 @@ def measure_move(b: Bench, prefix: str, entity, position, metrics: dict, passes:
         rpc(b, "scene.write", move_params(entity, position, 0.01 * i))
         edits.append((time.perf_counter() - started) * 1000)
         step(b, 1)
-        status = rpc(b, "engine.status")
+        status = rpc(b, "engine.status", {"detail": True})
         alone.append(cpu_field(status, "app_ms"))
         parts_add(cpu_table, status)
     gpu, table = [], {}
@@ -362,7 +362,7 @@ def measure_move(b: Bench, prefix: str, entity, position, metrics: dict, passes:
         rpc(b, "scene.write", move_params(entity, position, 0.4 - 0.002 * i))
         step(b, 1)
         if i % 30 == 0:
-            status = rpc(b, "engine.status")
+            status = rpc(b, "engine.status", {"detail": True})
             gpu.append(number(status.get("gpu_ms")))
             passes_add(table, status)
     wall = (time.perf_counter() - started) * 1000
@@ -432,7 +432,7 @@ def scenario_playgpu(b: Bench):
             table, gpu, cpu_table, status = {}, [], {}, {}
             for _ in range(8):
                 step(b, 30)
-                status = rpc(b, "engine.status")
+                status = rpc(b, "engine.status", {"detail": True})
                 gpu.append(number(status.get("gpu_ms")))
                 passes_add(table, status)
                 parts_add(cpu_table, status)
@@ -485,7 +485,7 @@ def scenario_particles(b: Bench):
                                for entry in summary.get("gpu") or [] if entry.get("name")}
             parts[variant] = {entry["name"]: rounded(number(entry.get("self_ms")), 4)
                               for entry in summary.get("zones") or [] if entry.get("name")}
-            status = rpc(b, "engine.status")
+            status = rpc(b, "engine.status", {"detail": True})
             alive = status.get("particles")
             for counter in status.get("counters") or []:
                 if counter.get("name") == "particles":
@@ -555,7 +555,7 @@ def scenario_probe(b: Bench):
             print(entity["id"], entity.get("name"), ",".join(num(v) for v in entity.get("position") or []))
         rpc(b, "editor.input", CLICK)
         print("selected: " + json.dumps(rpc(b, "editor.inspect").get("selection"), separators=(",", ":")))
-        status = rpc(b, "engine.status")
+        status = rpc(b, "engine.status", {"detail": True})
         print(f"instances {status.get('instances')}, visible {status.get('visible_instances')}")
     finally:
         engine_stop(b)
@@ -584,7 +584,7 @@ def scenario_terrain(b: Bench):
             started = time.perf_counter()
             step(b, 30)
             walls.append((time.perf_counter() - started) * 1000 / 30)
-            status = rpc(b, "engine.status")
+            status = rpc(b, "engine.status", {"detail": True})
             gpu.append(number(status.get("gpu_ms")))
             passes_add(table, status)
         used = b.clock.now()
@@ -610,7 +610,7 @@ def scenario_presentation(b: Bench):
     args = b.args
     if args.samples < 2 or args.sample_interval_ms < 100:
         raise BenchError("presentation needs at least two samples and a 100 ms interval")
-    status = rpc(b, "engine.status")
+    status = rpc(b, "engine.status", {"detail": True})
     if status.get("headless") or status.get("manual"):
         raise BenchError("presentation needs a windowed editor")
     window = rpc(b, "editor.inspect")["window"]
@@ -623,7 +623,7 @@ def scenario_presentation(b: Bench):
     values, parts = {}, {}
     for _ in range(args.samples):
         time.sleep(args.sample_interval_ms / 1000)
-        status = rpc(b, "engine.status")
+        status = rpc(b, "engine.status", {"detail": True})
         for key in ("fps", "gpu_ms", "render_width", "render_height"):
             values.setdefault(key, []).append(number(status.get(key)))
         parts_add(parts, status)
@@ -801,7 +801,7 @@ def scenario_simulation(b: Bench):
                 if phase == "moving":
                     rpc(b, "simulation.move", {"id": wall["id"], "position": [-2 + i / 30, 1, 0]})
                 rpc(b, "play.step", {"for": 1})
-                status = rpc(b, "engine.status")
+                status = rpc(b, "engine.status", {"detail": True})
                 frames.append(cpu_field(status, "app_ms"))
                 game.append(cpu_field(status, "game_ms"))
                 gpu.append(number(status.get("gpu_ms")))
@@ -890,13 +890,13 @@ def scenario_fade(b: Bench):
         step(b, 120)
         for phase in ("idle", "fade"):
             frames, game, gpu, sync, functions, cpu, timings, status = [], [], [], [], {}, {}, {}, {}
-            rpc(b, "engine.status")
+            rpc(b, "engine.status", {"detail": True})
             for i in range(args.samples + 16):
                 if phase == "fade":
                     alpha = 0.25 if i % 2 == 0 else 0.75
                     rpc(b, "scene.write", merge({"id": entity, "components": {"Material_Values": {"color": [0.7, 0.7, 0.7, alpha]}}}))
                 step(b, 1)
-                status = rpc(b, "engine.status")
+                status = rpc(b, "engine.status", {"detail": True})
                 if i < 16:
                     continue
                 frames.append(cpu_field(status, "app_ms"))

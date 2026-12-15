@@ -135,6 +135,7 @@ locomotion automatically.
 | Runtime CPU | `mirai test plugins/animation/runtime [file_test.odin] --no-gpu` (`character_test`, `matching_test`, `actions_test`, `motion_warp_test`, `rig_shapes_test`, `dynamics_test`, `lod_test`, `budget_test`, `retarget_test`, `follow_test`, `runtime_test`, `skeleton_test`, `source_content_test`) |
 | Physics bridge & grounding | `mirai test plugins/animation_physics/runtime --no-gpu` and `mirai test demo/game grounding_physics_test.odin --no-gpu` |
 | Editor & API | `mirai test plugins/animation/editor --no-gpu -collection:plugins=plugins` + `mirai rpc describe animation.` on built demo editor |
+| Offline asset bindings | `mirai asset verify <project>` (checks `.character` clip existence and `.anim`/`.skeleton` bone bindings offline) |
 | Auto-rig | `mirai test cook/rig` and `mirai test cook/import/gltf --no-gpu` |
 | GPU skinning & morphs | `mirai test plugins/animation/runtime skin_test.odin` and `mirai test render` with validation |
 | Visual / live locomotion | Play `capture` filmstrip (`debug: ["skeleton","match","bounds","collision","trajectory"]`) + `render.inspect_entity` (`skinned`, `skin_updated`) + `animation.inspect` (`Match`/`Pose`) |

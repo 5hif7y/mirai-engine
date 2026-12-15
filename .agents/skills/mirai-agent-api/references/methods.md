@@ -143,15 +143,17 @@ isolated from the user's Play.
   conditions, `trace` with `every`, `drive`/`look_at`).
 - `play.audit` / `scene.audit` & `mirai play audit [--ticks N] [--budget-ms MS] [--explore]
   [--copy]`:
-  - Summary includes `gpu_ms`, `gpu_used_mb`, `gpu_budget_mb` and `host_memory`.
+  - Summary includes `gpu_ms`, `gpu_used_mb`, `gpu_budget_mb`, `host_memory` and optional
+    `camera_player_distance`.
   - `Error` flags fail `passed:false`: `render.vram_spilled` (`host_memory > 0`; `Warn` at
     `>= 90%` VRAM budget), `performance.frame_over_budget` when `max(frame_ms, gpu_ms) > 2 * budget`
     (`Warn` above `budget`), `core.report` problems, non-finite transforms, missing shader programs,
-    broken/missing animations, cursor hidden over clickable UI, crushed/clipped frames, adapting
-    window exposure, unseen effects, and `animation.bone_snap`.
+    broken/missing animations (`animation.character_binding`), cursor hidden over clickable UI,
+    crushed/clipped frames, adapting window exposure, unseen effects, and `animation.bone_snap`.
   - Key `Warn` flags include `render.placeholder_mesh`, `interaction.look_without_collider`,
-    `render.shadow_lights_many`, `animation.rig_frozen`, `material.blend_heavy`,
-    `material.black_dielectric`, UI layout/overlap/clip/overflow/focus issues, and stuck player.
+    `render.shadow_lights_many`, `animation.rig_frozen`, `animation.static_clip_playing`,
+    `material.blend_heavy`, `material.black_dielectric`, UI layout/overlap/clip/overflow/focus
+    issues, and stuck player.
 - `play.scenario.run`: defaults compact (`include_step_results:false` omits passing step results
   while always returning capture paths and full failing step results).
 - `play.ui`: `rect` is in window points for screens (draw a window frame after an offscreen capture

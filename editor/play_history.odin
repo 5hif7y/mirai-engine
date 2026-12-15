@@ -46,6 +46,7 @@ Run_History :: struct {
     events:[512]History_Event,
     event_first,event_count:int,
     problem_serial:u64, // Problems lives outside the World and does not rewind
+    problem_ticks:[core.PROBLEM_CAPACITY]struct {first,last_tick:u64},
     alive:int,
     frames:[]History_Frame,
     frame_first,frame_count:int, // the oldest frame kept and how many are
@@ -120,8 +121,14 @@ history_events_record :: proc(h:^Run_History,w:core.World_Ref,log:^core.Problems
         h.alive=alive
     }
     if log==nil || log.serial==h.problem_serial {return}
-    for &p in core.problems_list(log) {
-        if p.last>h.problem_serial {history_event_add(h,history_problem(w,&p,tick))}
+    for &p,i in core.problems_list(log) {
+        if p.last<=h.problem_serial {continue}
+        // A slot keeps its code, entity and first message until a new first serial replaces it.
+        seen:=&h.problem_ticks[i]
+        if seen.first!=p.first || tick<seen.last_tick || tick-seen.last_tick>1 {
+            history_event_add(h,history_problem(w,&p,tick))
+        }
+        seen.first,seen.last_tick=p.first,tick
     }
     h.problem_serial=log.serial
 }
@@ -298,6 +305,7 @@ history_branch :: proc(h:^Run_History) {
     if h.at>=h.serial {return}
     h.frame_count-=int(h.serial-h.at)
     h.serial=h.at
+    h.problem_ticks={}
     for h.event_count>0 && history_event_at(h,h.event_count-1).frame>h.at {h.event_count-=1}
     for h.count>0 && history_at(h,h.count-1).frame>h.at {h.count-=1}
 }

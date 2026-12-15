@@ -54,36 +54,11 @@ describe_offline :: proc(connection:Connection,args:[]string) -> (result:string,
     return string(stdout),{},true
 }
 
-// Search the live index with the same word ranking as offline describe.
-describe_search_text :: proc(listing,query:string) -> string {
+describe_search_text :: proc(listing:string) -> string {
     d:=rpc_describe_read(listing)
-    methods:=make([dynamic]api.Method,context.temp_allocator)
-    for &brief in d.core {
-        append(&methods,api.Method{name=base.text_get(brief.name[:]),summary=base.text_get(brief.summary[:]),flags={.Core}})
-    }
-    for &group in d.others {
-        for name in strings.fields(base.text_get(group.methods[:]),context.temp_allocator) {
-            append(&methods,api.Method{name=name,plugin=base.text_get(group.plugin[:])})
-        }
-    }
-    index:=api.Server{methods=methods[:],method_count=len(methods)}
     b:=strings.builder_make(context.temp_allocator)
-    for method in api.methods_doing(&index,query,12,context.temp_allocator) {
-        if method.summary!="" {fmt.sbprintfln(&b,"  %s: %s",method.name,method.summary)}
-        else {fmt.sbprintfln(&b,"  %s (%s)",method.name,method.plugin)}
-    }
-    words:=strings.fields(strings.to_lower(query,context.temp_allocator),context.temp_allocator)
-    for active in ([]bool{true,false}) {
-        for &name in (active?d.active_plugins:d.other_plugins) {
-            plugin:=base.text_get(name[:])
-            lower:=strings.to_lower(plugin,context.temp_allocator)
-            for word in words {
-                if strings.contains(lower,word) {
-                    fmt.sbprintfln(&b,"  %s (%s plugin)",plugin,active?"active":"inactive")
-                    break
-                }
-            }
-        }
+    for &method in d.methods {
+        fmt.sbprintfln(&b,"  %s: %s",base.text_get(method.name[:]),base.text_get(method.summary[:]))
     }
     return strings.to_string(b)
 }
@@ -101,15 +76,18 @@ describe_search :: proc(connection:Connection,words:[]string) -> int {
         return 2
     }
     if describe_live(connection,offline) {
-        listing,err,called:=describe_rpc(connection,"{}")
-        if !called {return rpc_fail(err)}
         query:=strings.join(args[1:]," ",context.temp_allocator)
-        text:=describe_search_text(listing,query)
+        params:=fmt.tprintf(`{{"search":%s}}`,serial.text_quote(query))
+        listing,err,called:=describe_rpc(connection,params)
+        if !called {return rpc_fail(err)}
+        text:=describe_search_text(listing)
+        NOTE :: "(live methods only; pass --offline to also search components, records and presets)"
         if text=="" {
-            fmt.eprintfln("No live methods match %q. Use describe --search %s --offline to search project types and presets too.",query,query)
+            fmt.eprintfln("No live methods match %q.\n%s",query,NOTE)
             return 1
         }
         fmt.print(text)
+        fmt.println(NOTE)
         return 0
     }
     text,err,called:=describe_offline(connection,args[:])

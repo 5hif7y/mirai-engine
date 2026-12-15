@@ -1090,13 +1090,33 @@ history_records_problem_updates_at_their_positions_and_discards_a_branch :: proc
 }
 
 @(test)
+history_records_only_the_start_of_each_problem_streak :: proc(t:^testing.T) {
+    f:=probe_open(t,with_history=true);if f==nil {return}
+    f.info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
+        probe_tick(data,shared,editor,app)
+        w:=cast(^Probe_World)data
+        if w.time.tick==20 {return}
+        log:=host.app_world_storage(cast(^host.App)app,data,core.Problems)
+        core.report(log,core.NONE,"probe.repeat","Repeated")
+    }
+    if !testing.expect(t,probe_steps(f,20)) {return}
+    h:=run_find(&f.s,0).history
+    testing.expect_value(t,h.event_count,1)
+    testing.expect_value(t,history_event_at(h,0).tick,u64(1))
+    testing.expect(t,probe_steps(f,3))
+    testing.expect_value(t,h.event_count,2)
+    testing.expect_value(t,history_event_at(h,1).tick,u64(22))
+}
+
+@(test)
 history_wraps_its_event_ring_without_allocating :: proc(t:^testing.T) {
     f:=probe_open(t,with_history=true);if f==nil {return}
     f.info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
         probe_tick(data,shared,editor,app)
         w:=cast(^Probe_World)data
         log:=host.app_world_storage(cast(^host.App)app,data,core.Problems)
-        core.report(log,core.entity_at(&w.ids,0),"probe.repeat","Repeated")
+        entity:=core.entity_at(&w.ids,0) if w.time.tick%2==0 else core.NONE
+        core.report(log,entity,"probe.repeat","Repeated")
     }
     testing.expect(t,probe_steps(f,1))
     r:=run_find(&f.s,0)
@@ -1562,6 +1582,7 @@ scenario_evidence_limits_active_problems_and_recent_events_independently :: proc
         testing.expect_value(t,e.tick,u64(row.tick))
         testing.expect_value(t,len(e.player_position),0)
         testing.expect(t,len(e.problems)==16 && e.problems[0].code=="probe.20")
+        for event,i in e.problems {testing.expect_value(t,event.tick,u64(20-i))}
         testing.expect_value(t,len(e.recent_events),row.count)
         for event,i in e.recent_events {testing.expect_value(t,event.tick,u64(row.first+i))}
     }

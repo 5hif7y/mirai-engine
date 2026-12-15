@@ -276,6 +276,20 @@ scenario_step_result :: proc(method,answer:string,passed,answered,include_step_r
     return ""
 }
 
+@(private)
+scenario_problem :: proc(
+    h:^Run_History,w:core.World_Ref,p:^core.Problem,tick:u64,
+) -> History_Event {
+    if h!=nil {
+        for i:=h.event_count-1;i>=0;i-=1 {
+            e:=history_event_at(h,i)
+            if e.tick<=tick && e.delta==0 && e.entity==p.entity && e.code==p.code &&
+               e.message==p.text {return e^}
+        }
+    }
+    return history_problem(w,p,tick)
+}
+
 // The run can be freed as soon as the step returns. Keep no references to it.
 @(private)
 api_scenario_evidence :: proc(s:^Session,call:^api.Call,r:^Run,step:^Api_Scenario_Step,
@@ -298,7 +312,7 @@ api_scenario_evidence :: proc(s:^Session,call:^api.Call,r:^Run,step:^Api_Scenari
     slice.sort_by(problems,proc(a,b:core.Problem) -> bool {return a.last>b.last})
     out.problems=make([]Api_Play_History_Event,min(len(problems),16),a)
     for &event,i in out.problems {
-        problem:=history_problem(w,&problems[i],tick)
+        problem:=scenario_problem(r.history,w,&problems[i],tick)
         event=api_history_event(&problem,a)
     }
     out.recent_events,_=api_history_events(r.history,tick-min(tick,59),tick,16,a)

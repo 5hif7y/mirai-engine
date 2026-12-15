@@ -175,7 +175,8 @@ Server reserved params (sent by `--select` and `--wait-until`):
   `_wait_seconds` (max `api.WAIT_UNTIL_SECONDS`): read-only methods only (`-32602` on mutating or
   in batch); polls per connection without blocking other clients; cancelled via
   `notifications/cancelled` (`-32094`); survives `-32096` restarts; timeout returns `-32097` with
-  `data:{field,value}`.
+  `data:{field,value}`. A `capture` filmstrip (`count` or `segments`) advances Play and rejects
+  `_wait_until` even though single captures can be polled.
 
 A handler whose work runs off the frames (a thread that asks a server) never waits for it: when
 `Call.can_wait` (the request is alone in its body) it starts the work, keeps a ticket in
@@ -197,15 +198,18 @@ A name no method starts with -> the word search below.
   runtime (`build.components_declared`) with their rows in the open scene; its presets (recipes);
   with an editor, the cost of its loop functions (`Step_Info.plugin`, `App.step_ns`) and its
   problems (`core.report` codes `<plugin>.`). Derived on each call: no list to keep. GPU passes
-  carry no plugin: read them by name in `engine.status` `gpu_timings`.
+  carry no plugin. Read them by name in `engine.status`. Pass `detail:true` for the full
+  `gpu_timings`, `counters`, `functions` and `shadow_maps` breakdowns.
 
 - **No editor running:** with a project (`--project` or the current folder) and no open editor,
   the import program registers the methods over the project's library (built first if stale) and
   answers the same (`editor.describe_command`); nothing starts a session.
-- **`--search <word>...`:** methods by what they do (`api.methods_doing`: the words of the query
-  and those alike in names and summaries), then components, record types, named values, input
-  actions and presets that say the words, then the inactive plugins whose name or declared
-  components do.
+- **`mirai rpc describe --search WORD`** uses the live session by default. It sends
+  `{"search":"WORD"}` to `engine.describe` and matches the joined query as a case-insensitive
+  substring of each registered method's name, full summary or plugin name.
+  With `--offline` or no running session, the project search ranks methods by related words
+  (`api.methods_doing`) and also searches components, record types, named values, input actions,
+  presets and inactive plugins.
 - **Unknown method & bad params** (RPC, MCP, `batch`): unknown-method errors name the closest
   method (`entity.create` -> `scene.write`) and up to 5 similar names without dumping usage.
   Invalid params include compact `error.data.usage` (<= 1024 bytes: required fields, offending

@@ -1,6 +1,7 @@
 package api
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:net"
 import "core:os"
 import "core:path/filepath"
@@ -10,6 +11,7 @@ import "core:thread"
 import "core:time"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/serial"
 import "mirai:std/subprocess"
 
 Tool :: struct {
@@ -223,6 +225,31 @@ rpc_batch_cases :: proc(t:^testing.T,tool:Tool,f:^Fixture,port:string) {
     testing.expect(t,code==1 && strings.contains(err,"transaction is of a server that edits a scene"),err)
 }
 
+@(test)
+describe_search_matches_full_summaries_names_and_plugins :: proc(t:^testing.T) {
+    f:Fixture;if !fixture_start(&f,t) {return}
+    defer fixture_finish(&f)
+    fixture_plugins(t,&f)
+    for row in ([]struct {query,name,summary:string}{
+        {"STEP OF UNDO","batch",BATCH_SUMMARY},
+        {"IM.PL","anim.play","Plays a clip."},
+        {"NiMaTiOn","anim.play","Plays a clip."},
+        {"two INT","test.add","Adds two integers."},
+        {"no such substring","",""},
+    }) {
+        body:=fmt.tprintf(`{{"jsonrpc":"2.0","id":1,"method":"engine.describe",`+
+            `"params":{{"search":%s}}}}`,serial.text_quote(row.query))
+        reply:=rpc(t,&f,body)
+        methods,ok:=at(reply,"result","methods").(json.Array)
+        if !testing.expect(t,ok,row.query) {continue}
+        if row.name=="" {testing.expect_value(t,len(methods),0);continue}
+        if !testing.expect_value(t,len(methods),1) {continue}
+        testing.expect_value(t,string_of(at(methods[0],"name")),row.name)
+        testing.expect_value(t,string_of(at(methods[0],"summary")),row.summary)
+        testing.expect(t,at(methods[0],"params")==nil)
+    }
+}
+
 // --select, --wait-until, describe and the hints of the errors.
 rpc_result_cases :: proc(t:^testing.T,tool:Tool,port:string) {
     code,out,err:=run_tool(tool,"","rpc","test.add",`{"a":2,"b":3}`,"--port",port,"--select","sum")
@@ -261,6 +288,10 @@ rpc_result_cases :: proc(t:^testing.T,tool:Tool,port:string) {
     testing.expectf(t,code==0 && strings.contains(out,"test.echo (core)\n") && strings.contains(out,"example: mirai rpc test.add"),"%d %s %s",code,out,err)
     code,out,_=run_tool(tool,"","rpc","describe","--port",port)
     testing.expectf(t,code==0 && strings.contains(out,"Adds two integers") && !strings.contains(out,"example"),"%d %s",code,out)
+    code,out,err=run_tool(tool,"","rpc","describe","--search","STEP","of","UNDO","--port",port)
+    testing.expectf(t,code==0 && strings.contains(out,BATCH_SUMMARY) && strings.has_suffix(out,
+        "(live methods only; pass --offline to also search components, records and presets)\n"),
+        "%d %s %s",code,out,err)
     code,_,err=run_tool(tool,"","rpc","describe","scene.","--port",port)
     testing.expect_value(t,code,1)
     testing.expect(t,strings.contains(err,"no method starts with 'scene.'"),err)

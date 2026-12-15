@@ -62,8 +62,9 @@ subcommands with their usage.
   those whose key (the types of the game, the scene and its prefabs) moved since the last check
   of all of them. `mirai build editor` ends with one line when that check finds problems, and
   runs it only when a scene, a recipe or a library changed; it changes no scene.
-- Inside a project, `set` and `rm` hold its writer lock and refuse an open editor. Use RPC
-  `asset.delete`, `scene.write` or `author.apply` there, or close the session first.
+- Inside a project, `asset set`, `asset rm`, `asset pack` and `asset repack` take the project
+  writer lock and refuse an open editor. Close the session first or use an applicable RPC
+  method such as `asset.delete`, `scene.write` or `author.apply`.
 - **`rm <file>`** removes a native asset after checking for dependents in its assets folder.
   **`rm <file> <table>[row]`** removes one row by index or `[@key]` and updates later row
   indices. A row referenced by another row is refused. Removing a scene entity also removes

@@ -88,8 +88,8 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   line 1 (`name` = folder, trigger-rich `description`, Map, workflow, invariants, focal
   verification; no changelogs or duplicated parameter lists; one owning skill per concept).
 - `docs/game` (`mirai docs`) never links outside `docs/game`. `docs/` holds
-  [architecture](docs/ARCHITECTURE.md), [workarounds](docs/ODIN_WORKAROUNDS.md), `game/` and active
-  `PLAN_*.md`.
+  [architecture](docs/ARCHITECTURE.md), [workarounds](docs/ODIN_WORKAROUNDS.md), `game/`,
+  `oceanography/` and active `PLAN_*.md`.
 
 ## Common commands
 

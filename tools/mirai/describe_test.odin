@@ -9,23 +9,17 @@ import "mirai:std/base"
 import "mirai:std/serial"
 
 @(test)
-describe_search_matches_live_core_summaries_and_plugin_methods :: proc(t:^testing.T) {
-    listing:=`{
-        "core":[{"name":"scene.write","summary":"Creates entities and attaches components"}],
-        "active_plugins":["playtest"],"other_plugins":["water"],
-        "others":[{"plugin":"playtest","methods":"play.audit play.explore"},
-                  {"plugin":"editor","methods":"scene.inspect"}]
-    }`
-    testing.expect_value(t,describe_search_text(listing,"unknownword"),"")
-    for c in ([]struct {query,match,absent:string}{
-        {"COMPONENT","scene.write: Creates entities","play.audit"},
-        {"spawn","scene.write","scene.inspect"},
-        {"play.audit","play.audit (playtest)","scene.write"},
-        {"WATER","water (inactive plugin)","play.audit"},
-    }) {
-        text:=describe_search_text(listing,c.query)
-        testing.expect(t,strings.contains(text,c.match) && !strings.contains(text,c.absent),text)
-    }
+describe_search_prints_the_full_live_matches :: proc(t:^testing.T) {
+    summary:=strings.repeat("Detail. ",20,context.temp_allocator)
+    listing:=strings.concatenate({
+        `{"server":{"name":"mirai","version":"1"},"methods":[`,
+        `{"name":"play.audit","plugin":"playtest","summary":`,serial.text_quote(summary),
+        `},{"name":"scene.inspect","plugin":"editor","summary":"Reads the scene."}]}`,
+    },context.temp_allocator)
+    testing.expect_value(t,describe_search_text(listing),strings.concatenate({
+        "  play.audit: ",summary,"\n  scene.inspect: Reads the scene.\n",
+    },context.temp_allocator))
+    testing.expect_value(t,describe_search_text(`{"methods":[]}`),"")
 }
 
 @(test)

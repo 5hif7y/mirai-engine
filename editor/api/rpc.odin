@@ -233,12 +233,6 @@ methods_similar :: proc(s:^Server,name:string) -> string {
     return format_text(allocator,"%s%s",doing,similar!=""?format_text(allocator,"; similar: %s",similar):"")
 }
 
-// Unknown-method errors name the top match in the message without dumping usage.
-@(private)
-methods_doing_usage :: proc(s:^Server,name:string) -> string {
-    return ""
-}
-
 // Words a method name or a query may use for what a summary says otherwise:
 // the words of a set are the same thing.
 WORDS_ALIKE :: [?][]string{
@@ -515,7 +509,9 @@ string_value :: proc(allocator:runtime.Allocator,text:string) -> (value:string,o
 describe_register :: proc(s:^Server) -> bool {
     return method_register(s,{
         name="engine.describe",
-        summary="A short index of the methods and the plugins of the project; methods gives the JSON Schema of the params and the result of those it names, plugin or prefix the summaries of an area; plugin also says, of a plugin active or not, what it gives a scene, why it is active or what activates it, what it costs and its problems.",
+        summary="Index of project methods and plugins. Search names, summaries and plugins "+
+            "with search. Request schemas with methods or area summaries with prefix or plugin. "+
+            "Plugin also explains activation, scene features, costs and problems.",
         params=type_info_of(Describe_Params),result=type_info_of(Describe_Result),writes_result=true,handler=describe_handler,flags={.Read_Only,.Idempotent,.Core},
     })==.None
 }
@@ -527,14 +523,15 @@ DESCRIBE_EDITOR :: "editor"
 DESCRIBE_METHODS :: 32
 
 Describe_Params :: struct {
-    methods:[DESCRIBE_METHODS][MAX_NAME]u8 `mirai:"text,optional,label=Only these methods by name; without prefix or plugin"`,
+    methods:[DESCRIBE_METHODS][MAX_NAME]u8 `mirai:"text,optional,label=Exact names only"`,
+    search:string `mirai:"optional,label=Case-insensitive substring of name, summary or plugin"`,
     prefix:[MAX_NAME]u8 `mirai:"text,optional,label=Only the methods whose name starts with it (such as scene.)"`,
     plugin:[MAX_NAME]u8 `mirai:"text,optional,label=Only the methods of this plugin; editor names those of the editor"`,
 }
 
 Describe_Result :: struct {
     server:struct {name,version:[MAX_NAME]u8 `mirai:"text"`},
-    methods:[]Describe_Method `mirai:"optional,label=With methods; prefix or plugin"`,
+    methods:[]Describe_Method `mirai:"optional,label=With methods, prefix, plugin or search"`,
     card:[][2048]u8 `mirai:"text,optional,label=With plugin, a line each: whether it is active and why or how it becomes so, the components it gives with their rows in the scene, its presets, what its functions cost and its problems"`,
     guides:[][8192]u8 `mirai:"text,optional,label=How to use the methods given: read before using them"`,
     core:[]Describe_Brief `mirai:"optional,label=Without params: the methods used most and what each is for"`,
@@ -611,19 +608,32 @@ describe_handler :: proc(call:^Call) {
     names:=names_buffer[:count]
     prefix:=base.text_get(p.prefix[:])
     plugin:=base.text_get(p.plugin[:])
-    if count>0 && (prefix!="" || plugin!="") {call_fail(call,INVALID_PARAMS,"methods names the methods: pass them without prefix and plugin");return}
+    if count>0 && (prefix!="" || plugin!="" || p.search!="") {
+        call_fail(call,INVALID_PARAMS,"pass methods without prefix, plugin or search")
+        return
+    }
     if strings.builder_len(unknown)>0 {call_failf(call,INVALID_PARAMS,"unknown methods %s; engine.describe without params lists them all",strings.to_string(unknown));return}
     card:[]string
     if plugin!="" && s.plugin_card!=nil {card=s.plugin_card(s,plugin,call.allocator)}
     if plugin!="" && len(card)==0 && !describe_plugin_known(s,plugin) {describe_plugin_fail(call,plugin);return}
-    matched:=0
-    for &method in s.methods[:s.method_count] {
-        if describe_listed(&method,names,prefix,plugin) {matched+=1}
+    schemas:=false
+    if p.search=="" {
+        if count==0 && prefix=="" && plugin=="" {describe_index_write(call);return}
+        matched:=0
+        for &method in s.methods[:s.method_count] {
+            if describe_listed(&method,names,prefix,plugin) {matched+=1}
+        }
+        if matched==0 && plugin!="" && (prefix!="" || len(card)==0) {
+            call_failf(call,INVALID_PARAMS,"no method of plugin %q starts with %q",plugin,prefix)
+            return
+        }
+        if matched==0 && len(card)==0 {
+            call_failf(call,INVALID_PARAMS,
+                "no method starts with %q; engine.describe without params lists them all",prefix)
+            return
+        }
+        schemas=count>0 || matched==1
     }
-    if matched==0 && plugin!="" && (prefix!="" || len(card)==0) {call_failf(call,INVALID_PARAMS,"no method of plugin %q starts with %q",plugin,prefix);return}
-    if matched==0 && len(card)==0 {call_failf(call,INVALID_PARAMS,"no method starts with %q; engine.describe without params lists them all",prefix);return}
-    if count==0 && prefix=="" && plugin=="" {describe_index_write(call);return}
-    schemas:=count>0 || matched==1
     raw(w,`{"server":{"name":`);serial.text_write_string(w,s.name)
     raw(w,`,"version":`);serial.text_write_string(w,s.version)
     raw(w,`},"methods":[`)
@@ -631,6 +641,9 @@ describe_handler :: proc(call:^Call) {
     buffer:[MAX_NAME]u8
     for &method in s.methods[:s.method_count] {
         if !describe_listed(&method,names,prefix,plugin) {continue}
+        if p.search!="" && !base.contains_fold(method.name,p.search) &&
+           !base.contains_fold(method.summary,p.search) &&
+           !base.contains_fold(method_plugin(&method),p.search) {continue}
         if !first {raw(w,",")}
         first=false
         raw(w,`{"name":`);serial.text_write_string(w,method.name)
@@ -653,6 +666,7 @@ describe_handler :: proc(call:^Call) {
         serial.text_write_string(w,line)
     }
     if len(card)>0 {raw(w,"]")}
+    if p.search!="" {raw(w,"}");return}
     listed:=false
     for &guide in s.guides {
         about:=guide.topic==plugin
@@ -737,7 +751,8 @@ describe_index_write :: proc(call:^Call) {
         }
         raw(w,"]")
     }
-    raw(w,`,"more":"methods (a list of names) gives their params and results; prefix or plugin the summaries and guides of an area"}`)
+    raw(w,`,"more":"Use methods for schemas, search for names, summaries and plugins, `+
+        `or prefix or plugin for area summaries and guides."}`)
 }
 
 // The plugin engine.describe names for a method.

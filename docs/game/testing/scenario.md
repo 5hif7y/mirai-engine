@@ -1,9 +1,7 @@
 # Scenarios: gameplay tests as files
 
-A scenario is a gameplay test written once as a file, `tests/scenarios/<name>.mirai`. It plays a
-scene from its first tick, runs its steps in order as calls of `play.*` methods with their params,
-and stops the game. Only its steps advance the game, so the same file plays the same ticks every
-time. The first step that fails ends it.
+Save a scenario in `tests/scenarios/<name>.mirai`. It starts a scene at tick zero. Only the
+steps advance the game, in order, until the first failure or the end of the file.
 
 ## Write one
 
@@ -96,18 +94,23 @@ Use `rollback:true` in `play.scenario.run` for the same check.
 A `play.step` with `"draw": true` draws the game after each tick, including hidden runs,
 without reading back pixels. Set it on the step to draw all segments or on individual segments.
 
-One line per file, `PASS` or `FAIL` with the step and what its method answered; the exit code is 0
-only when all passed. `play.scenario.run` (`path`: a file or a folder) answers every step with its
-tick and result; a file its methods would not take fails whole before the game starts, and it fails
-while a game of the caller already plays or when the game does not build. Outside a turn it opens
-the scene of the scenario if the document is another; in a turn the document must be that scene. A
-long trace or filmstrip goes in a run of its own: the response buffer bounds the results of its
-steps.
+`mirai play test` prints `PASS` or `FAIL` per file and exits with 0 only if all pass.
+`play.scenario.run` takes a file or folder in `path`. The compact default
+(`include_step_results:false`) keeps each step's tick, capture paths and full failing results.
+Set `include_step_results:true` for passing results too. Run long traces or filmstrips separately
+to fit the response buffer.
+
+A failed step returns `evidence` with step index, name, method, tick, seconds, entity count and
+available player and camera positions. It lists up to 16 active `problems` with recorded ticks
+and 16 `recent_events` from the last 60 ticks. Set `capture_on_fail:true` to save a game image
+and get `evidence.capture_path` when capture succeeds.
+
+The run fails if a game is already playing for the caller or the build fails. Outside a turn
+the editor opens the scenario scene as needed. In a turn that scene must already be open.
 
 ## Monitors
 
-A step `play.qa.start` arms the monitors and a step `play.qa.report`, the last, fails the scenario
-on any violation, which is how a repro ends ([explore-qa.md](explore-qa.md#qa)).
+Use `play.qa.start` to arm [monitors](explore-qa.md#qa) and `play.qa.report` to fail on violations.
 
 ## Pitfalls that fail silently
 

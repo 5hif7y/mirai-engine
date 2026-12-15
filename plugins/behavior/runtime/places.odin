@@ -132,16 +132,18 @@ place_result :: proc "contextless" (
     return result,true
 }
 
-// What the queries keep between ticks: those that wait, a search for the
-// Path measure and the queries run in the tick. Not the state of the world.
-// Shared: the actions of the minds of every library run their queries.
-@(storage,host,by_world,shared)
+// Search buffers are rebuilt on demand. Queue order and the shared tick budget roll back.
+@(storage,host,by_world,shared,replay_driver)
 Places :: struct {
-    waiting:[dynamic]Place_Query, // from head on, in order of arrival
-    head:int,
     query:ai.Nav_Query,
     volume_query:ai.Nav_Volume_Query,
     refs:[dynamic]ai.Nav_Ref,
+}
+
+@(storage,shared)
+Place_Pending :: struct {
+    waiting:[dynamic]Place_Query, // from head on, in order of arrival
+    head:int,
     tick:u64,                     // of spent
     spent:int,                    // queries run in that tick
     want:nav.Nav_Spaces,          // spaces whose meshes a query read while nothing lasting asks for them
@@ -152,6 +154,7 @@ Places :: struct {
 @(params)
 Place_World :: struct {
     places:^Places,
+    pending:^Place_Pending,
     settings:core.Ref(Behavior_Settings),
     worlds:^core.Table(core.World_Transform,.Read),
     perceivers:^core.Table(Perceiver,.Read),
@@ -165,13 +168,11 @@ Place_World :: struct {
     navigation:core.Ref(nav.Navigation),
     builds:core.Ref(nav.Navigation_Builds),
     physics:core.Ref(phys.Physics_State),
-    offers:Smart_Offers,
     influence:core.Ref(Influence),
-    time:core.Time,
 }
 
 places_free :: proc(p:^Places) {
-    delete(p.waiting);delete(p.refs)
+    delete(p.refs)
     ai.nav_query_destroy(&p.query)
     ai.nav_volume_query_destroy(&p.volume_query)
     p^={}
@@ -182,17 +183,19 @@ places_free :: proc(p:^Places) {
 @(step="fixed",stage="react",server,after="navigation_build")
 places_run :: proc(
     requests:^Place_Requests,results:^core.Table(Place_Result),w:Place_World,
-    claims:core.Ref(Claims),wants:^nav.Nav_Build_Requests,problems:^core.Problems,
+    offers:Smart_Offers,claims:core.Ref(Claims),wants:^nav.Nav_Build_Requests,
+    problems:^core.Problems,
 ) {
-    places:=w.places
+    pending:=w.pending
+    if pending==nil {return}
     // What the queries of the tick, these and those of the actions, read that nothing else asks for.
-    defer if places.want!={} && wants!=nil {
-        nav.nav_want(wants,places.want)
-        places.want={}
+    defer if pending.want!={} && wants!=nil {
+        nav.nav_want(wants,pending.want)
+        pending.want={}
     }
-    if len(requests.queue.items)==0 && len(places.waiting)==0 {return}
+    if len(requests.queue.items)==0 && len(pending.waiting)==0 {return}
     for query in core.take(&requests.queue) {
-        if _,err:=append(&places.waiting,query);err!=nil {
+        if _,err:=append(&pending.waiting,query);err!=nil {
             core.report(problems,query.querier,"behavior.memory","No memory to queue a place query; free memory")
             continue
         }
@@ -202,39 +205,39 @@ places_run :: proc(
         } else {result^={request=query.request,status=.Waiting}}
     }
     // One that waits for its meshes goes behind those that came after it: each is looked at once a tick.
-    arrived:=len(places.waiting)
-    for places.head<arrived {
-        query:=places.waiting[places.head]
+    arrived:=len(pending.waiting)
+    for pending.head<arrived {
+        query:=pending.waiting[pending.head]
         // A querier destroyed while it waited gets no answer.
         if _,alive:=core.get(w.worlds,query.querier);!alive {
-            places.head+=1
+            pending.head+=1
             continue
         }
         // Only the last query of a querier is answered: one asked after it waits in its row.
         row:=core.staged(results,query.querier)
         if row!=nil && row.request!=query.request {
-            places.head+=1
+            pending.head+=1
             continue
         }
-        if !place_spend(w) {break}
-        places.head+=1
-        result:=place_answer(w,claims,query,problems)
+        if !place_spend(w,offers.time.tick) {break}
+        pending.head+=1
+        result:=place_answer(w,{offers=offers,claims=claims},query,problems)
         if result.status==.Waiting {
             // Waiting for meshes did not run candidate tests: keep the tick budget for ready queries.
-            places.spent=max(places.spent-1,0)
-            if _,err:=append(&places.waiting,query);err==nil {continue}
+            pending.spent=max(pending.spent-1,0)
+            if _,err:=append(&pending.waiting,query);err==nil {continue}
             core.report(problems,query.querier,"behavior.memory","No memory to keep a place query that waits for its navigation meshes: it finds no places; free memory")
             result.status=.Empty
         }
         if row!=nil {row^=result}
     }
-    if places.head==len(places.waiting) {
-        clear(&places.waiting)
-        places.head=0
-    } else if places.head>=64 && places.head*2>=len(places.waiting) {
-        copy(places.waiting[:],places.waiting[places.head:])
-        base.truncate(&places.waiting,len(places.waiting)-places.head)
-        places.head=0
+    if pending.head==len(pending.waiting) {
+        clear(&pending.waiting)
+        pending.head=0
+    } else if pending.head>=64 && pending.head*2>=len(pending.waiting) {
+        copy(pending.waiting[:],pending.waiting[pending.head:])
+        base.truncate(&pending.waiting,len(pending.waiting)-pending.head)
+        pending.head=0
     }
 }
 
@@ -244,35 +247,42 @@ places_run :: proc(
 // are, or while the meshes it reads are still to come: it asks again at the
 // next tick. The querier is the agent.
 place_pick :: proc(a:^$T,w:Place_World,query:Place_Query) -> (result:Place_Result) {
-    if !place_spend(w) {
+    smart:=mind_smart_view(a)
+    if !place_spend(w,smart.time.tick) {
         result.status,result.offers=.Waiting,-1
         return
     }
     query:=query
     query.querier,query.request=agent(a),0
-    world:=world_of(a)
-    result=place_answer(w,core.ref(world.claims),query,world.problems)
-    if result.status==.Waiting && w.places.spent>0 {w.places.spent-=1}
+    result=place_answer(w,smart,query,world_of(a).problems)
+    if result.status==.Waiting && w.pending.spent>0 {w.pending.spent-=1}
     return
 }
 
 // Takes one of the queries of the tick; false when they are spent.
 @(private)
-place_spend :: proc "contextless" (w:Place_World) -> bool {
-    places:=w.places
-    if places.tick!=w.time.tick {places.tick,places.spent=w.time.tick,0}
+place_spend :: proc "contextless" (w:Place_World,tick:u64) -> bool {
+    pending:=w.pending
+    if pending==nil {return false}
+    if pending.tick!=tick {pending.tick,pending.spent=tick,0}
     budget:=int(w.settings.ptr.queries) if w.settings.ptr!=nil else 4
-    if places.spent>=budget {return false}
-    places.spent+=1
+    if pending.spent>=budget {return false}
+    pending.spent+=1
     return true
 }
 
 // The answer to a query, as the querier walks and with the claims given.
 @(private)
-place_answer :: proc(w:Place_World,claims:core.Ref(Claims),query:Place_Query,problems:^core.Problems) -> (result:Place_Result) {
+place_answer :: proc(
+    w:Place_World,smart:Smart_View,query:Place_Query,problems:^core.Problems,
+) -> (result:Place_Result) {
     filter:=place_filter(w.navigation,query.querier,w.paths,w.agents,w.characters,w.walks,w.swims,w.physics)
-    smart:=Smart_View{offers=w.offers,claims=claims}
-    if _,memory:=place_run(w.places,query,&result,w.worlds,w.perceivers,w.perceptions,w.perceivables,w.paths,w.navigation,w.physics,&filter,smart,w.agents,w.influence.ptr,builds=w.builds);!memory {
+    _,memory:=place_run(
+        w.places,query,&result,w.worlds,w.perceivers,w.perceptions,w.perceivables,
+        w.paths,w.navigation,w.physics,&filter,smart,w.agents,w.influence.ptr,
+        builds=w.builds,pending=w.pending,
+    )
+    if !memory {
         core.report(problems,query.querier,"behavior.memory","no memory for the path search of a place query: its Path tests find no path to any place; free memory")
     }
     return
@@ -331,9 +341,17 @@ Place_Candidates :: struct {
 // Runs one query into a result; evals counts the rays and searches it took.
 // With explain, every candidate goes there too, with what became of it.
 // Waiting, with nothing measured, while the meshes it reads are still to come
-// (place_waits, with the builds of the world); places.want when it reads
+// (place_waits, with the builds of the world); pending.want when it reads
 // meshes the caller is to ask navigation for.
-place_run :: proc(places:^Places,query:Place_Query,result:^Place_Result,worlds:^core.Table(core.World_Transform,$A),perceivers:^core.Table(Perceiver,$B),perceptions:^core.Table(Perception,$F),perceivables:^core.Table(Perceivable,$C),paths:^core.Table(nav.Nav_Path,$D),navigation:core.Ref(nav.Navigation),physics:core.Ref(phys.Physics_State),filter:^ai.Nav_Filter,smart:Smart_View,agents:^core.Table(nav.Nav_Agent,$E),influence:^Influence,explain:^Place_Explain=nil,builds:core.Ref(nav.Navigation_Builds)={}) -> (evals:int,memory:bool) {
+place_run :: proc(
+    places:^Places,query:Place_Query,result:^Place_Result,
+    worlds:^core.Table(core.World_Transform,$A),perceivers:^core.Table(Perceiver,$B),
+    perceptions:^core.Table(Perception,$F),perceivables:^core.Table(Perceivable,$C),
+    paths:^core.Table(nav.Nav_Path,$D),navigation:core.Ref(nav.Navigation),
+    physics:core.Ref(phys.Physics_State),filter:^ai.Nav_Filter,smart:Smart_View,
+    agents:^core.Table(nav.Nav_Agent,$E),influence:^Influence,explain:^Place_Explain=nil,
+    builds:core.Ref(nav.Navigation_Builds)={},pending:^Place_Pending=nil,
+) -> (evals:int,memory:bool) {
     query:=query
     memory=true
     result^={request=query.request,status=.Empty,offers=-1}
@@ -420,7 +438,8 @@ place_run :: proc(places:^Places,query:Place_Query,result:^Place_Result,worlds:^
             reads+=1
         }
         around:=query.outer if query.layout==.Mesh && mesh!=nil else 0
-        if place_waits(places,navigation.ptr,builds.ptr,class,origins[:reads],around,c.points[:c.count]) {
+        if place_waits(pending,navigation.ptr,builds.ptr,class,origins[:reads],
+            around,c.points[:c.count]) {
             result.status=.Waiting
             return
         }
@@ -536,18 +555,21 @@ PLACE_MESH_TILES :: 8
 // its center or the origins of its Path tests (origins), as the path of an agent there waits;
 // one built before is read while it builds again, as agents walk it, and a candidate on a tile
 // still to come is off the mesh. With none of those the query asks for the meshes itself
-// (places.want), and what is marked may have waited for long: every tile it reads, those of
+// (pending.want), and what is marked may have waited for long: every tile it reads, those of
 // its candidates and, with around, those within that many metres of the center (whose points
 // are its candidates), is read once built again. Without the builds of a world nothing is
 // known to come.
 @(private)
-place_waits :: proc(places:^Places,n:^nav.Navigation,b:^nav.Navigation_Builds,class:int,origins:[]mm.Vec3,around:f32,candidates:[]mm.Vec3) -> bool {
+place_waits :: proc(
+    pending:^Place_Pending,n:^nav.Navigation,b:^nav.Navigation_Builds,class:int,
+    origins:[]mm.Vec3,around:f32,candidates:[]mm.Vec3,
+) -> bool {
     if b==nil {return false}
     c:=&n.classes[class]
     demand:=b.demand[c.class.space]
     kept:=demand&{.Agents,.Authored,.Sources,.Bakes}!={}
     candidates,around:=candidates,around
-    if kept {candidates,around=nil,0} else {places.want+={c.class.space}}
+    if kept {candidates,around=nil,0} else if pending!=nil {pending.want+={c.class.space}}
     // None of its tiles builds or can start a build: those marked wait for their collision to load.
     if c.pending==c.loading {return false}
     coming :: proc "contextless" (n:^nav.Navigation,b:^nav.Navigation_Builds,class:int,key:u64,built,kept:bool) -> bool {

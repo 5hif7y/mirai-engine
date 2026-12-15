@@ -27,6 +27,12 @@ Perception_Params :: struct {
     subject:editor.Api_Entity_Text `mirai:"text,entity,optional,label=A Perceivable to tell why it sees it or not now"`,
 }
 
+Inspect_Params :: struct {
+    entity:editor.Api_Entity_Text `mirai:"text,entity"`,
+    subject:editor.Api_Entity_Text `mirai:"text,entity,optional,label=Check sight and memory"`,
+    explain:bool `mirai:"optional,label=Watch this agent and read its latest live decision"`,
+}
+
 Query_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity,label=The querier"`,
     layout:behavior.Place_Layout `mirai:"optional"`,
@@ -82,6 +88,8 @@ Inspect_Result :: struct {
     navigation:Navigation_Result `mirai:"optional"`,
     perception:Perception_Result `mirai:"optional"`,
     perceiver:bool,
+    sequence:Sequence_Result `mirai:"optional"`,
+    explain:Decision_Explain_Result `mirai:"optional"`,
     mind:string,
     note:string `mirai:"optional,label=Why nothing else is told"`,
     ticks:u64 `mirai:"optional"`,
@@ -90,6 +98,27 @@ Inspect_Result :: struct {
     score,commit:f32 `mirai:"optional"`,
     proposals:[]Proposal_Result `mirai:"optional,label=The best of its last decision"`,
     exits:[]Exit_Result `mirai:"optional,label=Its last exits, the most recent first"`,
+}
+Sequence_Result :: struct {
+    index:int `mirai:"label=Current step, starting at zero"`,
+    count:int,
+    steps:[]string,
+}
+Decision_Explain_Result :: struct {
+    tick:u64,
+    chosen:string,
+    standing,keep_margin,commit,threshold:f32,
+    interrupted:bool,
+    proposals:[]Decision_Proposal_Result,
+}
+Decision_Proposal_Result :: struct {
+    action:string,
+    score:f32,
+    factors:[]Factor_Result,
+}
+Factor_Result :: struct {
+    name:string,
+    input,score:f32,
 }
 Frame_Result :: struct {
     action:string,
@@ -184,7 +213,14 @@ Place_Result :: struct {
 register :: proc(s:^editor.Session) {
     query_defaults:=Query_Params{inner=2,outer=8,rings=3,per_ring=12,spacing=1,keep=5}
     editor.api_method_register(s,{name="behavior.minds",summary="Lists registered minds, their actions and the number of Mind_Agents running each in the shown world.",flags={.Read_Only},result=type_info_of(Minds_Result),run=minds})
-    editor.api_method_register(s,{name="behavior.inspect",summary="Why a mind acts and moves as it does. Shows its action, step, proposals, exits, perception, navigation and wall contact. Give a subject to check sight and memory. See behavior.history for earlier decisions and routes.",params=type_info_of(Perception_Params),flags={.Read_Only},result=type_info_of(Inspect_Result),run=inspect})
+    editor.api_method_register(s,{
+        name="behavior.inspect",params=type_info_of(Inspect_Params),flags={.Read_Only},
+        result=type_info_of(Inspect_Result),run=inspect,
+        summary="Shows a mind's action, sequence, proposals, exits, perception, navigation "+
+            "and wall contact. Give a subject to check sight and memory. Set explain to watch "+
+            "the next live decision and read its factors. See behavior.history for earlier "+
+            "decisions and routes.",
+    })
     history_register(s)
     editor.api_method_register(s,{name="behavior.perception",summary="What a Perceiver remembers: each subject it saw or heard, where, by which senses this tick, how sure it still is, and the seconds since it first and last perceived it. With subject, also why it sees that one or not now: out of range, out of its cone or within aware, a team it does not notice, or the entity that hides it.",params=type_info_of(Perception_Params),flags={.Read_Only},result=type_info_of(Perception_Result),run=perception})
     editor.api_method_register(s,{name="behavior.offers",summary="The offers of a Smart_Object: each use, where its user stands, who may take it, how many at once, how many times and how often, how many times it was used, when it is offered again and who holds it now.",params=type_info_of(Entity_Params),flags={.Read_Only},result=type_info_of(Offers_Result),run=offers})
@@ -291,7 +327,7 @@ navigation :: proc(w:core.World_Ref,e:core.Entity) -> (r:Navigation_Result) {
 
 @(private)
 inspect :: proc(s:^editor.Session,call:^api.Call) {
-    p:=api.call_params(call,Perception_Params)
+    p:=api.call_params(call,Inspect_Params)
     world:=editor.shown_world(s)
     e,ok:=editor.api_call_entity(call,world,p.entity[:],game=s.mode!=.Edit)
     if !ok {return}
@@ -301,38 +337,98 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     r.navigation=navigation(world,e)
     r.perceiver=observed(world,e,behavior.Perceiver)!=nil
     if r.perceiver {
-        perception_read(s,call,world,e,p,&r.perception)
+        perception_read(s,call,world,e,p.subject[:],&r.perception)
         if call.failed {return}
     }
-    // Its state is of the mind that owns it, the old one until that exits what it ran.
-    none:behavior.Mind_Name
-    entry:=behavior.mind_of(minds_of(s),agent.owner if agent.owner!=none else agent.mind)
+    state:=observed(world,e,behavior.Mind_State)
+    entry:=mind_entry(s,agent,state)
     r.mind=name_text(agent.mind)
+    if p.explain && s.app!=nil {
+        watch:=host.app_world_storage(s.app,world.data,behavior.Mind_Explain)
+        behavior.mind_explain_watch(watch,e)
+        decision,ok:=behavior.mind_explain_read(watch,e)
+        if ok && entry!=nil && watch.mind==entry.name {
+            r.explain=decision_result(entry,&decision,call.allocator)
+        } else {
+            r.note="Waiting for a live decision. Repeat with explain after the agent thinks."
+        }
+    }
     if entry==nil {
-        r.note="No mind has registered this name. Check the name passed to behavior.minds_tick when the world plays."
+        r.note="No mind has registered this name. Check the name passed to behavior.minds_run."
         return
     }
-    m:=&agent.state
+    if state==nil {return}
+    m:=&state.state
+    r.sequence=sequence_result(entry,&m.sequence,call.allocator)
     now:core.Time
     if t:=core.world_storage_read_of(core.world_read(world),core.Time).ptr;t!=nil {now=t^}
     r.ticks=u64(m.ticks)
-    r.running,r.step=mind_frames(world,entry,m,now)
+    r.running,r.step=mind_frames(world,entry,state,now)
     r.score,r.commit=m.score,m.commit
     r.proposals=mind_proposals(entry,m,call.allocator)
     r.exits=mind_exits(entry,m,now,0,call.allocator)
 }
 
+// During a handoff the old owner still names the actions and steps.
+@(private)
+mind_entry :: proc(
+    s:^editor.Session,agent:^behavior.Mind_Agent,state:^behavior.Mind_State,
+) -> ^behavior.Mind_Entry {
+    name:=agent.mind
+    if state!=nil && state.owner!={} {name=state.owner}
+    return behavior.mind_of(minds_of(s),name)
+}
+
+@(private)
+sequence_result :: proc(
+    entry:^behavior.Mind_Entry,s:^ai.Mind_Sequence,allocator:=context.temp_allocator,
+) -> (r:Sequence_Result) {
+    if s.count>ai.MIND_SEQUENCE || s.index>=s.count {return}
+    r.index,r.count=int(s.index),int(s.count)
+    steps,err:=make([]string,r.count,allocator)
+    if err!=nil {return {}}
+    r.steps=steps
+    for action,i in s.steps[:s.count] {r.steps[i]=action_name(entry,action)}
+    return
+}
+
+@(private)
+decision_result :: proc(
+    entry:^behavior.Mind_Entry,d:^ai.Mind_Decision_Explain,allocator:=context.temp_allocator,
+) -> (r:Decision_Explain_Result) {
+    r.tick,r.interrupted=d.tick,d.interrupted
+    if d.chosen!=ai.MIND_NONE {r.chosen=action_name(entry,d.chosen)}
+    r.standing,r.keep_margin,r.commit,r.threshold=d.standing,d.keep_margin,d.commit,d.threshold
+    r.proposals=make([]Decision_Proposal_Result,min(int(d.count),len(d.proposals)),allocator)
+    for &p,i in d.proposals[:len(r.proposals)] {
+        out:=&r.proposals[i]
+        out.action,out.score=action_name(entry,p.action),p.score
+        out.factors=make([]Factor_Result,min(int(p.count),len(p.factors)),allocator)
+        for &f,k in p.factors[:len(out.factors)] {
+            out.factors[k]={fmt.tprint(base.text_get(f.name[:])),f.input,f.score}
+        }
+    }
+    return
+}
+
 // The action a mind runs and the step of it, each empty without one.
 @(private)
-mind_frames :: proc(world:core.World_Ref,entry:^behavior.Mind_Entry,m:^ai.Mind,now:core.Time) -> (running,step:Frame_Result) {
-    frame_of :: proc(world:core.World_Ref,entry:^behavior.Mind_Entry,action:u16,frame:^ai.Act_Frame,now:core.Time) -> (shown:Frame_Result) {
+mind_frames :: proc(
+    world:core.World_Ref,entry:^behavior.Mind_Entry,state:^behavior.Mind_State,now:core.Time,
+) -> (running,step:Frame_Result) {
+    m:=&state.state
+    frame_of :: proc(
+        world:core.World_Ref,entry:^behavior.Mind_Entry,action:u16,frame:^ai.Act_Frame,
+        reserved:core.Entity,now:core.Time,
+    ) -> (shown:Frame_Result) {
         if action==ai.MIND_NONE {return}
         shown={action=action_name(entry,action),stage=int(frame.stage),seconds=core.elapsed(now,frame.entered),stage_seconds=core.elapsed(now,frame.staged)}
-        if frame.reserved.target!=0 {shown.holds={id_of(world,core.Entity(frame.reserved.target)),int(frame.reserved.what)}}
+        if reserved!=core.NONE {shown.holds={id_of(world,reserved),int(frame.reserved.what)}}
         return
     }
     action,stepping:=ai.mind_running(m)
-    return frame_of(world,entry,action,&m.main,now),frame_of(world,entry,stepping,&m.step,now)
+    return frame_of(world,entry,action,&m.main,state.main.reserved,now),
+           frame_of(world,entry,stepping,&m.step,state.step.reserved,now)
 }
 
 // The best proposals of the last decision of a mind, best first.
@@ -365,16 +461,20 @@ perception :: proc(s:^editor.Session,call:^api.Call) {
     e,ok:=editor.api_call_entity(call,world,p.entity[:],game=s.mode!=.Edit)
     if !ok {return}
     if observed(world,e,behavior.Perceiver)==nil {api.call_fail(call,api.INVALID_PARAMS,"The entity has no active Perceiver");return}
-    perception_read(s,call,world,e,p,api.call_result(call,Perception_Result))
+    perception_read(s,call,world,e,p.subject[:],api.call_result(call,Perception_Result))
 }
 
 @(private)
-perception_read :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,e:core.Entity,p:^Perception_Params,r:^Perception_Result) {
+perception_read :: proc(
+    s:^editor.Session,call:^api.Call,world:core.World_Ref,e:core.Entity,subject_text:[]u8,
+    r:^Perception_Result,
+) {
     perceivers:=core.world_table_of(world,behavior.Perceiver)
     subject:=core.NONE
-    if p.subject[0]!=0 {
+    if len(subject_text)>0 && subject_text[0]!=0 {
         named:bool
-        if subject,named=editor.api_call_entity(call,world,p.subject[:],"subject",s.mode!=.Edit);!named {return}
+        subject,named=editor.api_call_entity(call,world,subject_text,"subject",s.mode!=.Edit)
+        if !named {return}
     }
     now:core.Time
     if t:=core.world_storage_read_of(core.world_read(world),core.Time).ptr;t!=nil {now=t^}
@@ -537,9 +637,16 @@ query :: proc(s:^editor.Session,call:^api.Call) {
     }
     builds:^nav.Navigation_Builds
     if s.app!=nil && world.data!=nil {builds=host.app_world_storage(s.app,world.data,nav.Navigation_Builds)}
-    evals,memory:=behavior.place_run(&places,q,&result,worlds,perceivers if perceivers!=nil else &empty_perceivers,perceptions if perceptions!=nil else &empty_perceptions,perceivables if perceivables!=nil else &empty_perceivables,paths_read,core.ref(navigation),core.ref(physics),&filter,smart,agents_read,influence_of(s,world),explain,core.ref(builds))
+    pending:behavior.Place_Pending
+    evals,memory:=behavior.place_run(
+        &places,q,&result,worlds,perceivers if perceivers!=nil else &empty_perceivers,
+        perceptions if perceptions!=nil else &empty_perceptions,
+        perceivables if perceivables!=nil else &empty_perceivables,
+        paths_read,core.ref(navigation),core.ref(physics),&filter,smart,agents_read,
+        influence_of(s,world),explain,core.ref(builds),&pending,
+    )
     // Nothing that lasts asks for the meshes it read: as a tool that reads them, it does.
-    if places.want!={} {nav.builds_want(builds)}
+    if pending.want!={} {nav.builds_want(builds)}
     if !memory {api.call_fail(call,api.SERVER_ERROR,"no memory for the path search of the query: free memory and ask again");return}
     found:=make([]Place_Result,int(result.count),call.allocator)
     for &place,i in found {

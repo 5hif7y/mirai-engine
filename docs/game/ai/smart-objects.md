@@ -19,11 +19,14 @@ object's front; `enter` is where it comes to `at` from, relative to `at` (zero: 
 `uses` 0 is unlimited; `teams` none is open to anyone. `Smart_Object` is also a component to add
 to an entity in a scene. Give each independently reservable position its own offer.
 
+The Smart Objects viewport overlay draws a circle at the stand point, an arrow for facing and
+a line from the approach point. Green means open, amber means claimed and red means spent or
+cooling down. The Mind targets overlay shows who holds a reservation.
+
 ## Going to use it
 
-In the [mind step](mind.md), use an `Agent_World` parameter group with
-`world:behavior.Mind_World` first. Add `uses:^behavior.Smart_Uses` for consumable offers and
-`places:behavior.Place_World` for cover queries.
+In the [mind step](mind.md), put `world:behavior.Mind_World` first in `Agent_World`. Add
+`uses:^behavior.Smart_Uses` for consumables and `places:behavior.Place_World` for cover.
 
 `think` proposes a trip to an open offer. `offer_act` claims it, follows the object through
 `enter` and `at`, faces `yaw` and waits. It fails if the offer disappears or closes before use.
@@ -36,35 +39,35 @@ if _, open := behavior.smart_nearest(behavior.mind_smart_view(t), USE_AMMO, here
     ai.propose(t, .Get_Ammo, 0.85)
 }
 
-get_ammo :: proc(a:^ai.Act(Act)) -> ai.Status {
-    uses := (^Agent_World)(a.user).uses
+get_ammo :: proc(w:^Agent_World, a:^ai.Act(Act)) -> ai.Status {
     user := behavior.Smart_User{entity=behavior.agent(a), team=TEAM_ENEMY}
     status, found := behavior.offer_act(a, USE_AMMO, user, 60, 1) // radius, wait s
     if a.phase == .Enter {ai.commit(a, 0.8)} // a trip is not left half done
     if a.phase == .Exit || status != .Success {return status}
     // ...refill the agent's own component here...
-    behavior.smart_used(uses, found) // counts the use and starts the cooldown
+    behavior.smart_used(w.uses, found) // counts the use and starts the cooldown
     return .Success
 }
 ```
 
+The helper keeps the object in entity slot 0 and the offer index and approach flag in the
+frame words. Use a different slot for another entity or a separate step for your own memory.
+
 ## A fence or door the game crosses
 
-A `nav.Nav_Link` whose kind the game declares (`LINK_VAULT :: nav.Nav_Link_Kind(7)`; the agent
-lists it in `Nav_Agent.manual`) plus a `Smart_Object` offer on the same entity. When the agent
-reaches it, its `Nav_Path` is `Crossing` with `manual` and names the link entity. Only the link's
-`capacity` says how many cross at once (one: exclusive); the offer's `users` does not count.
-`cross_act` waits while the offer is closed to the agent (spent, cooling down), takes the time it
-says and calls `nav.nav_crossing_skip`, which puts the agent at the end of the link, or leaves it
-where a clip warped onto `nav.nav_crossing_target` (`anim.motion_target`) took it. A `passthrough`
-link lets it through its geometry while rays still hit it (bullets hit a zombie on a barricade);
-moved by a pose target, call `nav.nav_crossing_done` once it reaches the other end.
+Put a `Smart_Object` on a `nav.Nav_Link` with a game-defined kind such as
+`LINK_VAULT :: nav.Nav_Link_Kind(7)`. List the kind in `Nav_Agent.manual`. On approach,
+`Nav_Path` enters `Crossing` and names the link. The link's `capacity` limits concurrent users.
+`cross_act` waits for an open offer, then calls `nav.nav_crossing_skip` after its duration.
+That moves the agent to the end or leaves it where a clip warped onto
+`nav.nav_crossing_target` (`anim.motion_target`). A `passthrough` link lets agents walk through
+geometry that still blocks rays. For pose targets call `nav.nav_crossing_done` at the end.
 
 ```odin
 if p, ok := behavior.agent_path(t); ok && p.state == .Crossing && p.manual && p.kind == LINK_VAULT {
     ai.propose(t, .Vault, 1)
 }
-vault :: proc(a:^ai.Act(Act)) -> ai.Status {
+vault :: proc(w:^Agent_World, a:^ai.Act(Act)) -> ai.Status {
     if ai.entering(a) {ai.commit(a, 1)}
     user := behavior.Smart_User{entity=behavior.agent(a), team=TEAM_ENEMY}
     return behavior.cross_act(a, USE_VAULT, user, 0.6)
@@ -74,27 +77,27 @@ vault :: proc(a:^ai.Act(Act)) -> ai.Status {
 ## Choosing a place (cover, flank)
 
 `place_pick` returns `Waiting` while the navmesh builds or the tick has spent its budget. Retry.
-A fixed step submits `place_query` through `^behavior.Place_Requests` and reads the answer from
-`^core.Table(behavior.Place_Result,.Read)`. Try layouts and tests with `behavior.query`.
-`Remembered` uses last known positions of enemies of the chosen teams and anonymous noises.
-`arc` limits `Rings` to a span in radians around the center's facing direction.
-Order tests freely. Rays and path searches run only where they can change the answer.
-Set `Place_Test.sight_layers` to choose the blockers for a visibility test. For influence or
-cover scores, set `Behavior_Settings.influence_enabled` in project settings. Place
-`influence_center` between the groups you want to sample. The grid spans
-`influence_size * influence_cell` meters on each side. It also serves queries without NPCs.
-Cover needs room for nine rays per cell. Disabling the map clears both influence and cover.
+Immediate and queued queries share the per-tick budget. Rollback restores the queue, budget
+and mesh requests together. A fixed step submits `place_query` through `^behavior.Place_Requests`
+and reads the answer from `^core.Table(behavior.Place_Result,.Read)`. Try layouts and tests with
+`behavior.query`. `Remembered` uses last known positions of enemies of the chosen teams and
+anonymous noises. `arc` limits `Rings` to a span in radians around the center's facing direction.
+Order tests freely. Rays and path searches run only where they can change the answer. Set
+`Place_Test.sight_layers` to choose the blockers for a visibility test. For influence or cover
+scores, set `Behavior_Settings.influence_enabled` in project settings. Place `influence_center`
+between the groups you want to sample. The grid spans `influence_size * influence_cell` meters on
+each side. It also serves queries without NPCs. Cover needs room for nine rays per cell. Disabling
+the map clears both influence and cover.
 
 ```odin
-cover :: proc(a:^ai.Act(Act)) -> ai.Status {
-    places := (^Agent_World)(a.user).places
+cover :: proc(w:^Agent_World, a:^ai.Act(Act)) -> ai.Status {
     if ai.stage(a) == 0 {
         q := behavior.Place_Query{center=.Querier, layout=.Offers, use=USE_COVER, outer=14, keep=1}
         falling := ai.Response{kind=.Linear, slope=-1, shift_y=1}
         q.tests[0] = {measure=.Visible, from=.Target, target=enemy, min=0, max=1, response=falling}
         q.tests[1] = {measure=.Path, from=.Querier, min=0, max=30, response=falling}
         q.test_count = 2
-        r := behavior.place_pick(a, places, q) // the querier is the agent
+        r := behavior.place_pick(a, w.places, q) // the querier is the agent
         if r.status == .Waiting {return .Running}
         if r.status != .Found {return .Failure}
         // r.points[0] is the best place; r.entities[0] and r.offers[0] name its object and offer
@@ -102,19 +105,16 @@ cover :: proc(a:^ai.Act(Act)) -> ai.Status {
 }
 ```
 
-Set the query's `priority` to the querier's `Smart_User.priority`. With the answer, use
-`smart_offer_at` with the returned entity and offer index to check whether it can still be taken.
-Claim it with `smart_claim` and walk to the result point. Check `ai.claim_held(a)` while walking
-and call `ai.claim_use(a)` when the agent starts using it.
+Set `priority` to `Smart_User.priority`. Recheck the returned entity and offer index with
+`smart_offer_at`, then call `smart_claim`. Check `ai.claim_held(a)` while walking and call
+`ai.claim_use(a)` when use begins.
 
 ## Perception and reservations from a step
 
-Add `behavior.Perceiver` to an observer and `behavior.Perceivable` to subjects it can see.
-Set `Perceiver.sight_layers` for the collision layers that should block sight. Read observations
-through `behavior.perceived` or `behavior.perception_best`. Observations carry the senses that
-detected the subject and a confidence that decays as the observation ages.
+Give observers a `behavior.Perceiver` and subjects a `behavior.Perceivable`. Set
+`Perceiver.sight_layers` for blockers. Read senses and decaying confidence with
+`behavior.perceived` or `behavior.perception_best`.
 
-A fixed server step can bind `^behavior.Claims` and take a slot with `claim_take`.
-Use `attack_token(target)` for an attack slot or `smart_key(found)` for an offer. Check with
-`claim_open` or `claim_held`. Renew each tick while the holder needs its slot and release it with
-`claim_release` when it is done. Call `claim_use` to protect a holder once it starts using a slot.
+Bind `^behavior.Claims` on the server. Call `claim_take` with `attack_token(target)` or
+`smart_key(found)`. Check `claim_open` or `claim_held`. Renew each tick, call `claim_use` when
+use begins to protect the holder and `claim_release` when done.

@@ -42,6 +42,7 @@ influence_update :: proc(
     influence:^Influence,settings:core.Ref(Behavior_Settings),perceivables:^core.Table(Perceivable,.Read),
     worlds:^core.Table(core.World_Transform,.Read),physics:core.Ref(phys.Physics_State),time:core.Time,root:scene.Scene_Root,
 ) {
+    if time.resimulating {return}
     // An enabled map can have readers even in a scene with no minds or perceivers.
     if influence.grid.width>0 && influence.scene_changes!=root.changes {influence_free(influence)}
     if settings.ptr==nil || !settings.influence_enabled {

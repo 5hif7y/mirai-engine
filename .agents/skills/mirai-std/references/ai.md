@@ -152,9 +152,28 @@ next_vel := ai.avoid_velocity(self, desired_vel, max_speed, neighbors, 2.0, dt, 
 
 ## Decisions: minds (`mind.odin`)
 
-Every tick `think` proposes actions with scores (`propose(t, action, score)`; `<= 0` or non-finite
-ignored; ties keep first); highest wins. Each action is a `proc(^Act(Enum)) -> Status` handling
-`Enter`, `Update`, and `Exit`.
+Each decision chooses the highest positive finite proposal. Ties keep the first.
+`mind_tick_with(m,user,&acts,think,&ctx)` passes `user:^U` to both `think` and the actions.
+`mind_stop_with(m,user,&acts,&ctx)` aborts through the same typed actions. The untyped
+`mind_tick` and `mind_stop` use callbacks taking just the think or act pointer. Both share
+the same stack-local dispatch and handle `Enter`, `Update` and `Exit`.
+
+- `act_memory(a,T)` overlays the frame's zeroed words with a plain value. Its size must fit
+  `MIND_WORDS` words and its alignment must fit a `u64`. The pointer lasts for this call.
+  The caller can associate separate state through `Mind_Context.state`. Compare the frame's
+  nonzero `gen` to distinguish entries in one tick. The behavior plugin uses this for entity
+  references that remap on load.
+- `sequence_set(a,..list)` replaces a plan of up to eight actions. `sequence_push` appends one.
+  Invalid edits leave the plan intact. `sequence_run` advances the zero-based `sequence_index`
+  up to `sequence_count`, starting the next step immediately on success. Failure ends the run.
+  `sequence_clear` aborts a live step. Main exit and `mind_clear` erase the plan. Only the main
+  action may manage a sequence, during Enter or Update. Use `stage_after` to wait from the last
+  `next_stage` or entry.
+- To record one decision, supply a `Mind_Decision_Explain` through `Mind_Context.explain`.
+  The buffer holds up to eight proposals in call order and eight factors each. `propose_factors`
+  adds named inputs and scores. `propose_considerations` returns and proposes the compensated
+  score, pairing names with considerations in order. Only an observed decision expands
+  individual responses. A second decision in the tick replaces the first.
 
 - **Hysteresis & commit:** Running action scores `proposal + keep` or `commit(a, score)` (max of
   both). Higher scores abort it same tick (`Aborted`); unproposed + uncommitted aborts. Exiting
@@ -203,7 +222,7 @@ act_attack :: proc(a: ^ai.Act(Bot_Act)) -> ai.Status {
 | FSM state / transitions | Proposed action / scores + `keep` hysteresis |
 | Interrupt event (hit/stun) | Component field read by `think` at higher score, consumed on `Enter` |
 | Boss phases / HFSM | Health/state shifts proposed action scores |
-| `Sequence` / `Selector` | `steps` or `stage`s / ordered scores |
+| `Sequence` / `Selector` | `steps` for fixed lists, `sequence_run` for stored plans / ordered scores |
 | `Parallel` / `Repeat` | Action does both in `Update` (or service) / re-proposed on exit |
 | Cooldown / Blackboard | `mind_ready` + `commit` / game components |
 | HTN / GOAP / Utility | `steps` chosen on `Enter` / smart-object claim / `consideration.odin` |

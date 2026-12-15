@@ -11,10 +11,10 @@ import nav "plugins:navigation/runtime"
 
 // The minds of a game and the agents that run them. A mind is an enum of
 // actions, a procedure for each and a think procedure that proposes them
-// (ai.mind_tick). A fixed server step calls minds_tick with the action
+// (ai.mind_tick). A fixed server step calls minds_run with the action
 // table and think procedure. It registers the mind by name on its first
 // tick in a world and gives distant agents their tick. The registry is the same
-// for every world; the state of each agent is plain data in its Mind_Agent and
+// for every world; the state of each agent is plain data in its Mind_State and
 // copies with the world, and each world keeps the rows of each mind
 // (Mind_Rows), so that a mind visits only its own agents. A replay runs
 // the same decisions. What an action plays (anim.play, anim.look) reaches
@@ -44,16 +44,81 @@ minds_free :: proc(minds:^Minds) {
     minds^={}
 }
 
-// An agent that decides with a mind: the name the game registered it by and
-// what it runs, which the game's tick advances. Shared: every library that
-// runs minds writes the agents of its own.
-@(component,shared,description="Decides with the mind registered by this name: every tick its think procedure proposes actions with scores and the best runs.")
+@(component,shared,description="Decides with the mind registered by this name.")
 Mind_Agent :: struct {
     mind:Mind_Name `mirai:"text"`,
-    state:ai.Mind `mirai:"hidden"`,
-    // The mind whose actions `state` is of: when `mind` names another, this
-    // one exits what runs before the new one ticks the agent.
-    owner:Mind_Name `mirai:"hidden"`,
+}
+
+MIND_ENTITIES :: 4
+
+// Entity references stay visible to the scene schema, including reservation targets.
+Mind_Frame_Entities :: struct {
+    gen:u32,
+    entities:[MIND_ENTITIES]core.Entity,
+    reserved:core.Entity,
+}
+
+@(component,derived,save,shared)
+Mind_State :: struct {
+    state:ai.Mind,
+    owner:Mind_Name, // whose actions must exit before a different mind takes over
+    main,step:Mind_Frame_Entities,
+}
+
+@(storage,host,by_world,shared)
+Mind_Explain :: struct {
+    target:core.Entity,
+    mind:Mind_Name,
+    tick:u64,
+    valid:bool,
+    decision:ai.Mind_Decision_Explain,
+}
+
+mind_explain_watch :: proc "contextless" (explain:^Mind_Explain,e:core.Entity) {
+    if explain!=nil && explain.target!=e {explain^={target=e}}
+}
+
+mind_explain_read :: proc "contextless" (
+    explain:^Mind_Explain,e:core.Entity,
+) -> (ai.Mind_Decision_Explain,bool) {
+    if explain==nil || e==core.NONE || explain.target!=e || !explain.valid {return {},false}
+    return explain.decision,true
+}
+
+@(private)
+frame_entities :: proc "contextless" (a:^ai.Act($A)) -> ^Mind_Frame_Entities {
+    if a==nil || a.frame==nil || a.ctx==nil || a.state==nil || a.mind==nil {return nil}
+    state:=(^Mind_State)(a.state)
+    fe:=&state.main
+    if a.frame==&a.mind.step {fe=&state.step} else if a.frame!=&a.mind.main {return nil}
+    if fe.gen!=a.frame.gen {fe^={gen=a.frame.gen}}
+    return fe
+}
+
+act_entity :: proc "contextless" (a:^ai.Act($A),slot:=0) -> core.Entity {
+    if slot<0 || slot>=MIND_ENTITIES {return core.NONE}
+    fe:=frame_entities(a)
+    return fe.entities[slot] if fe!=nil else core.NONE
+}
+
+act_entity_set :: proc "contextless" (a:^ai.Act($A),slot:int,e:core.Entity) -> bool {
+    if slot<0 || slot>=MIND_ENTITIES {return false}
+    fe:=frame_entities(a)
+    if fe==nil {return false}
+    fe.entities[slot]=e
+    return true
+}
+
+@(private)
+restore_reservation :: proc "contextless" (frame:^ai.Act_Frame,fe:^Mind_Frame_Entities) {
+    if fe.gen!=frame.gen || fe.reserved==core.NONE {frame.reserved={}}
+    else {frame.reserved.target=u64(fe.reserved)}
+}
+
+@(private)
+store_entities :: proc "contextless" (frame:^ai.Act_Frame,fe:^Mind_Frame_Entities) {
+    if fe.gen!=frame.gen {fe^={gen=frame.gen}}
+    fe.reserved=core.Entity(frame.reserved.target)
 }
 
 MIND_KEEP :: f32(0.05) // the margin of the running action of an agent over the others
@@ -104,6 +169,7 @@ wake :: proc(wakes:^Mind_Wakes,e:core.Entity) {
 // minds tick and clears them at the next tick.
 @(storage)
 Mind_Woken :: struct {
+    shapes:[2]core.Shape,
     bits:[dynamic]u64,
     any:bool,
 }
@@ -115,7 +181,11 @@ Mind_Woken :: struct {
 minds_wake :: proc(
     woken:^Mind_Woken,wakes:^Mind_Wakes,noticed:core.Ref(Perception_Events),paths:core.Ref(nav.Nav_Events),
     entities:core.Ref(core.Entities),problems:^core.Problems,
+    agents:^core.Table(Mind_Agent,.Read),states:^core.Table(Mind_State),
 ) {
+    if core.reshaped(agents,&woken.shapes[0]) | core.reshaped(states,&woken.shapes[1]) {
+        mind_states_sync(agents,states,problems)
+    }
     if woken.any {
         for &word in woken.bits {word=0}
         woken.any=false
@@ -131,6 +201,23 @@ minds_wake :: proc(
     }
     if paths.ptr!=nil {
         for event in paths.items {mind_wake(woken,event.entity)}
+    }
+}
+
+@(private)
+mind_states_sync :: proc(
+    agents:^core.Table(Mind_Agent,$Access),states:^core.Table(Mind_State),problems:^core.Problems,
+) {
+    staged:=len(states.added)!=0
+    for e in agents.entities {
+        if core.raw_row(core.raw(states),e)>=0 {continue}
+        if staged && core.raw_added(core.raw(states),type_info_of(Mind_State),e)!=nil {continue}
+        if !core.add(states,e,Mind_State{}) {
+            core.report(problems,e,"behavior.memory","No memory for a mind state")
+        }
+    }
+    for e in states.entities {
+        if core.raw_row(core.raw(agents),e)<0 {core.remove(states,e)}
     }
 }
 
@@ -210,6 +297,8 @@ mind_name :: proc "contextless" (name:string) -> Mind_Name {
 Mind_World :: struct {
     minds:^Minds,
     agents:^core.Table(Mind_Agent),
+    mind_states:^core.Table(Mind_State),
+    explain:^Mind_Explain,
     rows:^Mind_Rows,
     requests:^nav.Nav_Requests,
     paths:^core.Table(nav.Nav_Path,.Read),
@@ -228,90 +317,116 @@ Mind_World :: struct {
     time:core.Time,
 }
 
-// Ticks every agent of a mind, registered the first time it ticks in the
-// world: ctx.holder is the agent, as the holder of what it claims, and
-// ctx.user is w, the start of the context of the mind. An agent thinks less
-// often the farther it is from the simulation sources (the bodies the seats
-// drive, each Streaming_Source): once every ai.cadence_period ticks of
-// Behavior_Settings.think_near, each on the ticks of its own phase; its
-// running action runs every tick, and it thinks too when that action ends or
-// when it is woken (Mind_Woken). An agent far from the players (nav.Nav_Far)
-// is off and decides on: its mind ticks once every step of what is far
-// (nav.nav_far_decide), and what it claims lasts until its next tick. An
-// agent whose Mind_Agent.mind changed is ticked by its new mind once the old
-// one exited what it ran (Aborted) and forgot its state. Only a world that
-// plays decides. A tick that runs again (time.resimulating) decides again, as
-// the copy it runs from holds the minds as they were: it is a replay of the
-// history of the editor, since a client, which corrects its prediction, runs
-// no server step. Without Mind_Rows it looks at every row.
+// Callbacks receive the same parameter group as the step. Helpers read its first field.
+minds_run :: proc(w:$W,name:string,acts:^[$A]$P,think:proc(w:^W,t:^ai.Think(A))) {
+    #assert(offset_of(W,world)==0)
+    #assert(P==proc(w:^W,a:^ai.Act(A)) -> ai.Status)
+    params:=w
+    minds_loop(w.world,&params,name,acts,think,W)
+}
+
 minds_tick :: proc(w:^Mind_World,name:string,acts:^[$A]$P,think:proc(t:^ai.Think(A))) {
+    if w!=nil {minds_loop(w^,w,name,acts,think,Mind_World)}
+}
+
+// Live row groups preserve table order. Replay scans that same order without changing host data.
+@(private)
+minds_loop :: proc(w:Mind_World,user:rawptr,name:string,acts:^[$A]$P,think:$T,$W:typeid) {
     key,valid:=name_make(name)
     if !valid {
-        core.report(w.problems,core.NONE,"behavior.mind","Choose a mind name of 1 to %d bytes for minds_tick",MIND_NAME-1)
+        core.report(w.problems,core.NONE,"behavior.mind",
+            "Choose a mind name of 1 to %d bytes",MIND_NAME-1)
         return
     }
-    time:=w.time
-    slot,registered:=mind_slot(w,name,key,A,time.tick)
-    if !registered {
-        core.report(w.problems,core.NONE,"behavior.memory","No memory to register the mind %q; free memory",name)
-        return
-    }
-    if !time.playing || time.dt<=0 {return}
-    agents:=w.agents
-    on:=core.count(agents)
-    total:=len(agents.entities)
     rows:[]i32
-    if slot>=0 {
-        if !mind_rows_group(w.rows,agents,time.tick) {
-            core.report(w.problems,core.NONE,"behavior.memory","No memory to group the agents of the minds; free memory")
+    grouped:=false
+    if !w.time.resimulating {
+        slot,registered:=mind_slot(w,name,key,A,w.time.tick)
+        if !registered {
+            core.report(w.problems,core.NONE,"behavior.memory",
+                "No memory to register the mind %q",name)
             return
         }
-        rows=w.rows.rows[slot][:]
-        total=len(rows)
-    }
-    near:=w.settings.ptr.think_near if w.settings.ptr!=nil else 0
-    slowest:=core.ticks_of(time,w.settings.ptr.think_slowest) if w.settings.ptr!=nil else 0
-    ctx:=ai.Mind_Context{user=w,tick=time.tick,dt=time.dt,keep=MIND_KEEP,lease=1}
-    if w.claims!=nil {ctx.reservations=&w.claims.reservations}
-    // The rows after those on are off: of them, the agents far.
-    off:=total
-    for i in 0..<total {
-        row:=i
-        if slot>=0 {row=int(rows[i])}
-        if row>=on {off=i;break}
-        turn:=mind_turn(w,&agents.values[row],key,time.tick)
-        if turn==.Skip {continue}
-        e:=core.entity_at(agents,row)
-        // Every run advances state.ticks, and a stop clears its owner.
-        agent:=core.edit_dirty_at(agents,row)
-        if turn==.Stop {
-            mind_halt(w,e,agent,acts,&ctx)
-            continue
+        if slot>=0 && w.agents!=nil && w.mind_states!=nil {
+            if !mind_rows_group(w.rows,w.agents,w.mind_states,w.time.tick) {
+                core.report(w.problems,core.NONE,"behavior.memory","No memory to group mind agents")
+                return
+            }
+            rows,grouped=w.rows.rows[slot][:],true
         }
-        decide:=mind_woken(w.woken.ptr,e)
-        if !decide {
+    }
+    agents,states:=w.agents,w.mind_states
+    if !w.time.playing || w.time.dt<=0 || agents==nil || states==nil || acts==nil || think==nil {
+        return
+    }
+    // Direct callers and agents created since the wake step may still need their companion.
+    if len(states.entities)+len(states.added)<len(agents.entities) {
+        mind_states_sync(agents,states,w.problems)
+    }
+    total:=len(rows) if grouped else len(agents.entities)
+    on:=core.count(agents)
+    near:=w.settings.ptr.think_near if w.settings.ptr!=nil else 0
+    slowest:=core.ticks_of(w.time,w.settings.ptr.think_slowest) if w.settings.ptr!=nil else 0
+    far_tick:=w.fars!=nil && nav.nav_far_decide(w.time)
+    for i in 0..<total {
+        row:=int(rows[i]) if grouped else i
+        far:=row>=on
+        if far && !far_tick {break}
+        e:=agents.entities[row]
+        if far && !far_of(w.fars,e) {continue}
+        owner:=mind_owner(states,e)
+        turn:=mind_turn(core.ref(w.minds),core.ref(w.rows),agents.values[row].mind,
+            owner,key,w.time.tick)
+        if !w.time.resimulating && w.rows!=nil && turn!=.Run {w.rows.stale=true}
+        if turn==.Skip {continue}
+        state:=(^Mind_State)(core.raw_staged(core.raw(states),type_info_of(Mind_State),e))
+        if state==nil {
+            if !core.add(states,e,Mind_State{}) {
+                core.report(w.problems,e,"behavior.memory","No memory for a mind state")
+                continue
+            }
+            state=core.staged(states,e)
+        }
+        ctx:=ai.Mind_Context{
+            tick=w.time.tick,dt=w.time.dt,keep=MIND_KEEP,lease=1,holder=u64(e),state=state,
+        }
+        ctx.user=user
+        if w.claims!=nil {ctx.reservations=&w.claims.reservations}
+        m:=&state.state
+        restore_reservation(&m.main,&state.main)
+        restore_reservation(&m.step,&state.step)
+        if turn==.Stop {
+            when W==Mind_World {ai.mind_stop(m,acts,&ctx)}
+            else {ai.mind_stop_with(m,(^W)(ctx.user),acts,&ctx)}
+        }
+        if state.owner!=key || turn==.Stop {
+            if state.owner!={} {ai.mind_clear(m,ctx.reservations,ctx.holder)}
+            state^={}
+            if turn==.Stop {continue}
+            state.owner=key
+        }
+        decide:=far || mind_woken(w.woken.ptr,e)
+        if far {
+            ctx.lease=u32(nav.NAV_FAR_PERIOD/max(w.time.dt,1e-6)+0.5)+1
+        } else if !decide {
             period:=u64(1)
             if near>0 && w.worlds!=nil {
-                if at,ok:=core.get(w.worlds,e);ok {period=ai.cadence_period(scene.sources_distance(w.sources.ptr,at.position,at.position),near,slowest)}
+                if at,ok:=core.get(w.worlds,e);ok {
+                    distance:=scene.sources_distance(w.sources.ptr,at.position,at.position)
+                    period=ai.cadence_period(distance,near,slowest)
+                }
             }
-            decide=ai.cadence_due(time.tick,u64(core.entity_index(e)),period)
+            decide=ai.cadence_due(w.time.tick,u64(core.entity_index(e)),period)
         }
-        mind_run(e,agent,key,acts,think,&ctx,decide)
-    }
-    if w.fars==nil || !nav.nav_far_decide(time) {return}
-    // Until its next tick, once every step of what is far.
-    ctx.lease=u32(nav.NAV_FAR_PERIOD/max(time.dt,1e-6)+0.5)+1
-    for i in off..<total {
-        row:=i
-        if slot>=0 {row=int(rows[i])}
-        e:=agents.entities[row]
-        if !far_of(w.fars,e) {continue}
-        // edit_at reaches only the rows on: an off row is written in place.
-        far:=cast(^Mind_Agent)core.raw_edit(core.raw(agents),type_info_of(Mind_Agent),e)
-        switch mind_turn(w,far,key,time.tick) {
-        case .Skip:
-        case .Stop: mind_halt(w,e,far,acts,&ctx)
-        case .Run: mind_run(e,far,key,acts,think,&ctx)
+        if !w.time.resimulating && w.explain!=nil && w.explain.target==e && decide {
+            ctx.explain=&w.explain.decision
+        }
+        when W==Mind_World {ai.mind_tick(m,acts,think,&ctx,decide)}
+        else {ai.mind_tick_with(m,(^W)(ctx.user),acts,think,&ctx,decide)}
+        store_entities(&m.main,&state.main)
+        store_entities(&m.step,&state.step)
+        if !w.time.resimulating && w.explain!=nil && w.explain.target==e && decide {
+            w.explain.tick,w.explain.mind,w.explain.valid=w.time.tick,key,true
         }
     }
 }
@@ -321,7 +436,7 @@ minds_tick :: proc(w:^Mind_World,name:string,acts:^[$A]$P,think:proc(t:^ai.Think
 // binary; -1 without Mind_Rows, registering it every tick. False without
 // memory.
 @(private)
-mind_slot :: proc(w:^Mind_World,name:string,key:Mind_Name,$A:typeid,tick:u64) -> (int,bool) {
+mind_slot :: proc(w:Mind_World,name:string,key:Mind_Name,$A:typeid,tick:u64) -> (int,bool) {
     g:=w.rows
     if g==nil {return -1,mind_register(w.minds,name,A)}
     if !g.begun {g.begun,g.first=true,tick}
@@ -361,39 +476,41 @@ Mind_Turn :: enum u8 {
 // mind waits for any registered owner. A row in the group of another mind
 // groups them again.
 @(private)
-mind_turn :: proc "contextless" (w:^Mind_World,agent:^Mind_Agent,key:Mind_Name,tick:u64) -> Mind_Turn {
-    none:Mind_Name
-    if agent.mind==key && (agent.owner==key || agent.owner==none) {return .Run}
-    if agent.owner==key {return .Stop}
-    if agent.mind==key {
-        waits:=mind_of(w.minds,agent.owner)!=nil
-        if g:=w.rows;g!=nil {waits=mind_rows_index(g,agent.owner)>=0 || g.first==tick}
+mind_turn :: proc "contextless" (
+    minds:core.Ref(Minds),rows:core.Ref(Mind_Rows),name,owner,key:Mind_Name,tick:u64,
+) -> Mind_Turn {
+    if name==key && (owner==key || owner=={}) {return .Run}
+    if owner==key {return .Stop}
+    if name==key {
+        waits:=mind_of(minds.ptr,owner)!=nil
+        if g:=rows.ptr;g!=nil {waits=mind_rows_index(g,owner)>=0 || g.first==tick}
         if !waits {return .Run}
     }
-    if w.rows!=nil {w.rows.stale=true}
     return .Skip
 }
 
-// Exits what the agent runs with Aborted, with the procedures of the mind
-// that owns its state, and forgets that state: its exits and cooldowns are
-// of values of this mind's enum.
 @(private)
-mind_halt :: proc(w:^Mind_World,e:core.Entity,agent:^Mind_Agent,acts:^[$A]$P,ctx:^ai.Mind_Context) {
-    ctx.holder=u64(e)
-    ai.mind_stop(&agent.state,acts,ctx)
-    ai.mind_clear(&agent.state,ctx.reservations,ctx.holder)
-    agent.owner={}
-    if w.rows!=nil {w.rows.stale=true}
+mind_owner :: proc "contextless" (states:^core.Table(Mind_State),e:core.Entity) -> Mind_Name {
+    if row:=core.raw_row(core.raw(states),e);row>=0 {return states.values[row].owner}
+    if v:=core.raw_added(core.raw(states),type_info_of(Mind_State),e);v!=nil {
+        return (^Mind_State)(v).owner
+    }
+    return {}
 }
 
 // Groups the rows by mind again when they moved or went stale. False without memory.
 @(private)
-mind_rows_group :: proc(g:^Mind_Rows,agents:^core.Table(Mind_Agent),tick:u64) -> bool {
+mind_rows_group :: proc(
+    g:^Mind_Rows,agents:^core.Table(Mind_Agent),states:^core.Table(Mind_State),tick:u64,
+) -> bool {
     moved:=core.reshaped(agents,&g.shape)
     if g.tick!=tick {
         g.tick=tick
         for row in g.loose {
-            if int(row)<len(agents.entities) && mind_rows_index(g,mind_row_name(g,&agents.values[row]))>=0 {g.stale=true;break}
+            if int(row)<len(agents.entities) && mind_row_group(g,agents,states,int(row))>=0 {
+                g.stale=true
+                break
+            }
         }
     }
     if !moved && !g.stale {return true}
@@ -401,7 +518,7 @@ mind_rows_group :: proc(g:^Mind_Rows,agents:^core.Table(Mind_Agent),tick:u64) ->
     for &rows in g.rows {clear(&rows)}
     clear(&g.loose)
     for row in 0..<len(agents.entities) {
-        i:=mind_rows_index(g,mind_row_name(g,&agents.values[row]))
+        i:=mind_row_group(g,agents,states,row)
         if _,err:=append(&g.loose if i<0 else &g.rows[i],i32(row));err!=nil {return false}
     }
     g.stale=false
@@ -411,10 +528,15 @@ mind_rows_group :: proc(g:^Mind_Rows,agents:^core.Table(Mind_Agent),tick:u64) ->
 // The mind a row is grouped with: its owner while that ticks in the world and
 // has to exit its action, else its mind.
 @(private)
-mind_row_name :: proc "contextless" (g:^Mind_Rows,agent:^Mind_Agent) -> Mind_Name {
-    none:Mind_Name
-    if agent.owner!=none && agent.owner!=agent.mind && mind_rows_index(g,agent.owner)>=0 {return agent.owner}
-    return agent.mind
+mind_row_group :: proc "contextless" (
+    g:^Mind_Rows,agents:^core.Table(Mind_Agent),states:^core.Table(Mind_State),row:int,
+) -> int {
+    name:=agents.values[row].mind
+    owner:=mind_owner(states,agents.entities[row])
+    if owner!={} && owner!=name {
+        if i:=mind_rows_index(g,owner);i>=0 {return i}
+    }
+    return mind_rows_index(g,name)
 }
 
 @(private)
@@ -433,21 +555,10 @@ minds_unknown :: proc(minds:core.Ref(Minds),agents:^core.Table(Mind_Agent,.Read)
         name:=agents.values[row].mind
         if mind_of(minds.ptr,name)!=nil {continue}
         text:=base.text_get(name[:])
-        core.report(problems,core.entity_at(agents,row),"behavior.mind","No mind registered as %q. Call behavior.minds_tick in a fixed server step or correct Mind_Agent.mind",text)
+        core.report(problems,core.entity_at(agents,row),"behavior.mind",
+            "No mind registered as %q. Call behavior.minds_run in a fixed server step "+
+            "or correct Mind_Agent.mind",text)
     }
-}
-
-// Ticks the agent with the mind `key`, which owns its state from now on: a
-// state of a mind that cannot exit it is forgotten first.
-@(private)
-mind_run :: proc(e:core.Entity,agent:^Mind_Agent,key:Mind_Name,acts:^[$A]$P,think:proc(t:^ai.Think(A)),ctx:^ai.Mind_Context,decide:=true) {
-    ctx.holder=u64(e)
-    if agent.owner!=key {
-        none:Mind_Name
-        if agent.owner!=none {ai.mind_clear(&agent.state,ctx.reservations,ctx.holder)}
-        agent.owner=key
-    }
-    ai.mind_tick(&agent.state,acts,think,ctx,decide)
 }
 
 // The agent a procedure of a mind runs for: of its ai.Act or its ai.Think.
@@ -494,8 +605,7 @@ move_act :: proc(a:^ai.Act($A),goal:[3]f32) -> ai.Status {
 
 // Follows `target`, keeping `distance`, and follows the new one when the
 // target changes: Running while it follows, Failure without a target or when
-// navigation cannot; it stops the agent on Exit. It keeps the target in the
-// first word of its memory.
+// navigation cannot; it stops the agent on Exit. It keeps the target in entity slot zero.
 chase_act :: proc(a:^ai.Act($A),target:core.Entity,distance:f32) -> ai.Status {
     w,e:=world_of(a),agent(a)
     if a.phase==.Exit {
@@ -503,8 +613,8 @@ chase_act :: proc(a:^ai.Act($A),target:core.Entity,distance:f32) -> ai.Status {
         return .Success
     }
     if target==core.NONE {return .Failure}
-    if a.phase==.Enter || u64(target)!=a.memory[0] {
-        a.memory[0]=u64(target)
+    if a.phase==.Enter || target!=act_entity(a) {
+        if !act_entity_set(a,0,target) {return .Failure}
         nav.nav_follow(w.requests,e,target,distance)
         return .Running
     }

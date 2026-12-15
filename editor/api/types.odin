@@ -349,7 +349,14 @@ Author_Revision :: struct {
     revision:string,
 }
 
-Author_Read :: struct {asset:string}
+Author_Read :: struct {
+    asset:string,
+    root:string      `mirai:"optional,label=Subtree root by path or id"`,
+    entity:string    `mirai:"optional,label=Single entity by path or id"`,
+    name:string      `mirai:"optional,label=Case-insensitive glob matching entity names"`,
+    component:string `mirai:"optional,label=Only entities carrying this component"`,
+    summary:bool     `mirai:"optional,label=Emit compact index without component values"`,
+}
 Author_Read_Result :: struct {
     owner:Author_Revision,
     document:serial.Json,

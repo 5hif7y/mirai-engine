@@ -32,6 +32,7 @@ Span_World :: struct {
 @(private="file")
 Span_Fixture :: struct {
     using w:Span_World,
+    time:core.Time,
     births_cursor:u64,
     sync:vfx.Particle_Sync,
     channels:vfx.Particle_Channels,
@@ -40,17 +41,34 @@ Span_Fixture :: struct {
 }
 
 @(private="file")
-span_fixture_init :: proc(t:^testing.T,f:^Span_Fixture) -> bool {return test_world_init(t,&f.w)}
+@(deferred_out=span_fixture_destroy)
+span_fixture :: proc(t:^testing.T) -> (f:^Span_Fixture,ok:bool) {
+    f=new(Span_Fixture)
+    f.time={playing=true,dt=1.0/60}
+    return f,test_world_init(t,&f.w)
+}
 
 @(private="file")
-span_fixture_destroy :: proc(f:^Span_Fixture) {
+span_fixture_destroy :: proc(f:^Span_Fixture,ok:bool) {
+    defer free(f)
+    if !ok {return}
     vfx.particle_sync_free(&f.sync)
     vfx.particle_channels_free(&f.channels)
     test_world_destroy(&f.w)
 }
 
 @(private="file")
-span_fixture_tick :: proc(f:^Span_Fixture,time:core.Time) {
+span_fixture_tick :: proc(f:^Span_Fixture,source:=core.NONE,kind:=anim.Animation_Event_Kind.Span_Begin,
+    name:="",action:="",clip:="",
+) {
+    test_world_settle(&f.w)
+    if source!=core.NONE {
+        key :: proc(text:string) -> u64 {return base.name_hash(text) if text!="" else 0}
+        append(&f.events.items,anim.Animation_Event{entity=source,kind=kind,
+            name=key(name),action=key(action),clip=key(clip)})
+    }
+    time:=f.time
+    f.time.seconds+=f64(time.dt)
     vfx_animation_spans(core.read(&f.spans),core.read(&f.emitters),core.read(&f.animations),
         core.read(&f.parents),core.ref(&f.entities),core.ref(&f.events),&f.span_state,&f.requests,time)
     births:=f.births
@@ -59,7 +77,6 @@ span_fixture_tick :: proc(f:^Span_Fixture,time:core.Time) {
         core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),
         core.read(&f.listeners),time,{dt=time.dt,alpha=1},nil,&f.problems,core.ref(&f.sources))
     core.events_age(&f.births.log)
-    test_world_settle(&f.w)
     clear(&f.events.items)
 }
 
@@ -73,262 +90,149 @@ make_span_config :: proc(span:string,end_marker:string="",action:string="",sourc
     return
 }
 
-// Table-driven check covering duration spans (.Span_Begin/.Span_End), paired
-// point markers (e.g. FortMeleeAnimTrails_On/Off), action filtering, ancestor
-// and explicit source resolution, overlapping spans, and interruption cleanup.
+@(private="file")
+span_emitter :: proc(f:^Span_Fixture,e:core.Entity,cfg:Particle_Animation_Span) {
+    core.add(&f.worlds,e,core.World_Transform{mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY})
+    core.add(&f.emitters,e,vfx.Particle_Emitter{loop=true})
+    core.add(&f.spans,e,cfg)
+}
+
 @(test)
-animation_spans_and_paired_markers_start_and_stop_emitters :: proc(t:^testing.T) {
-    Step_Event :: struct {
+animation_spans_follow_sources_markers_actions_and_clips :: proc(t:^testing.T) {
+    Step :: struct {
         kind:anim.Animation_Event_Kind,
-        name:string,
-        action:string,
-        want_active:bool,
+        name,action,clip:string,
+        source:enum {First,Second,Reparent},
+        active:bool,
     }
     Case :: struct {
-        name:string,
         hierarchy:enum {Self,Child,Explicit},
         span,end_marker,action:string,
         restart:bool,
-        steps:[]Step_Event,
+        steps:[]Step,
     }
-
-    duration_steps:=[?]Step_Event{
-        {.Span_Begin,"other_span","slash",false},
-        {.Span_Begin,"melee_trail","slash",true},
-        {.Span_End,"melee_trail","slash",false},
-    }
-    paired_steps:=[?]Step_Event{
-        {.Marker,"FortMeleeAnimTrails_On","swing",true},
-        {.Marker,"other_marker","swing",true},
-        {.Marker,"FortMeleeAnimTrails_Off","swing",false},
-    }
-    action_filtered_steps:=[?]Step_Event{
-        {.Span_Begin,"melee_trail","light_attack",false},
-        {.Span_Begin,"melee_trail","heavy_attack",true},
-        {.Interrupted,"","light_attack",true},
-        {.Interrupted,"","heavy_attack",false},
-    }
-    overlap_steps:=[?]Step_Event{
-        {.Span_Begin,"melee_trail","combo",true},
-        {.Span_Begin,"melee_trail","combo",true},
-        {.Span_End,"melee_trail","combo",true},
-        {.Span_End,"melee_trail","combo",false},
-    }
-    interrupt_paired_steps:=[?]Step_Event{
-        {.Marker,"FortMeleeAnimTrails_On","swing",true},
-        {.Interrupted,"","",true},          // unrelated unnamed clip end must NOT stop named-action trail
-        {.Ended,"","other_action",true},    // unrelated other action end must NOT stop trail
-        {.Interrupted,"","swing",false},
-        {.Marker,"FortMeleeAnimTrails_On","swing",true},
-        {.Ended,"","swing",false},
-        {.Marker,"FortMeleeAnimTrails_On","",true},
-        {.Ended,"","other_action",true},    // named action end must NOT stop unnamed-clip trail
-        {.Ended,"","",false},
-    }
-
-    cases:=[?]Case{
-        {"duration span on same entity",.Self,"melee_trail","","",false,duration_steps[:]},
-        {"paired markers on child weapon entity",.Child,"FortMeleeAnimTrails_On","FortMeleeAnimTrails_Off","",false,paired_steps[:]},
-        {"action filter ignores other actions",.Explicit,"melee_trail","","heavy_attack",true,action_filtered_steps[:]},
-        {"overlapping duration spans use depth counting",.Child,"melee_trail","","",false,overlap_steps[:]},
-        {"interruption and end stop paired marker emitters",.Child,"FortMeleeAnimTrails_On","FortMeleeAnimTrails_Off","",false,interrupt_paired_steps[:]},
-    }
-
-    for c in cases {
-        f:=new(Span_Fixture)
-        defer free(f)
-        if !span_fixture_init(t,f) {return}
-        defer span_fixture_destroy(f)
-
-        rig:=core.create(&f.entities)
-        core.add(&f.animations,rig,anim.ANIMATION_DEFAULT)
-        emitter_entity:=rig
-        explicit:=core.NONE
-        switch c.hierarchy {
-        case .Self:
-        case .Child:
-            emitter_entity=core.create(&f.entities)
-            core.add(&f.parents,emitter_entity,core.Parent{entity=rig})
-        case .Explicit:
-            emitter_entity=core.create(&f.entities)
-            explicit=rig
-        }
-        core.add(&f.worlds,emitter_entity,core.World_Transform{mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY})
-        core.add(&f.emitters,emitter_entity,vfx.Particle_Emitter{active=false,loop=true})
-        core.add(&f.spans,emitter_entity,make_span_config(c.span,c.end_marker,c.action,explicit,c.restart))
-        test_world_settle(&f.w)
-
-        now:=core.Time{playing=true,dt=1.0/60}
-        for s,idx in c.steps {
-            ev:=anim.Animation_Event{
-                entity=rig,
-                kind=s.kind,
-                name=base.name_hash(s.name) if s.name!="" else 0,
-                action=base.name_hash(s.action) if s.action!="" else 0,
+    for c in ([]Case{
+        {.Self,"trail","","",false,{
+            {.Span_Begin,"other","slash","",.First,false},
+            {.Span_Begin,"trail","slash","",.First,true},
+            {.Span_End,"trail","slash","",.First,false},
+        }},
+        {.Explicit,"trail","","heavy",true,{
+            {.Span_Begin,"trail","light","",.First,false},
+            {.Span_Begin,"trail","heavy","",.First,true},
+            {.Interrupted,"","light","",.First,true},
+            {.Interrupted,"","heavy","",.First,false},
+        }},
+        {.Child,"trail","","",false,{
+            {.Span_Begin,"trail","combo","",.First,true},
+            {.Span_Begin,"trail","combo","",.First,true},
+            {.Span_End,"trail","combo","",.First,true},
+            {.Span_End,"trail","combo","",.First,false},
+        }},
+        {.Child,"on","off","",false,{
+            {.Marker,"on","swing","",.First,true},
+            {.Marker,"other","swing","",.First,true},
+            {.Marker,"off","swing","",.First,false},
+            {.Marker,"on","swing","",.First,true},
+            {.Interrupted,"","","",.First,true},
+            {.Ended,"","other","",.First,true},
+            {.Interrupted,"","swing","",.First,false},
+            {.Marker,"on","swing","",.First,true},
+            {.Ended,"","swing","",.First,false},
+            {.Marker,"on","","",.First,true},
+            {.Ended,"","other","",.First,true},
+            {.Ended,"","","",.First,false},
+        }},
+        {.Child,"on","off","",false,{
+            {.Marker,"on","","walk",.First,true},
+            {.Ended,"","","idle",.First,true},
+            {.Interrupted,"","","run",.First,true},
+            {.Ended,"","","walk",.First,false},
+            {.Marker,"on","","walk",.First,true},
+            {.Marker,"","","",.Reparent,false},
+            {.Marker,"on","","walk",.First,false},
+            {.Marker,"on","","walk",.Second,true},
+            {.Marker,"off","","walk",.Second,false},
+        }},
+    }) {
+        f,ok:=span_fixture(t)
+        if !ok {return}
+        first:=core.create(&f.entities)
+        core.add(&f.animations,first,anim.ANIMATION_DEFAULT)
+        emitter,source,explicit:=first,first,core.NONE
+        if c.hierarchy!=.Self {emitter=core.create(&f.entities)}
+        if c.hierarchy==.Child {core.add(&f.parents,emitter,core.Parent{entity=first})}
+        if c.hierarchy==.Explicit {explicit=first}
+        span_emitter(f,emitter,make_span_config(c.span,c.end_marker,c.action,explicit,c.restart))
+        for step,i in c.steps {
+            if step.source==.Reparent {
+                source=core.create(&f.entities)
+                core.add(&f.animations,source,anim.ANIMATION_DEFAULT)
+                core.edit(&f.parents,emitter).entity=source
+                span_fixture_tick(f)
+            } else {
+                from:=source if step.source==.Second else first
+                span_fixture_tick(f,from,step.kind,step.name,step.action,step.clip)
             }
-            append(&f.events.items,ev)
-            span_fixture_tick(f,now)
-            now.seconds+=f64(now.dt)
-            em,has:=core.get(&f.emitters,emitter_entity)
-            testing.expectf(t,has && em.active==s.want_active,"%s step %d (%v %s): active=%v want=%v",c.name,idx,s.kind,s.name,em.active,s.want_active)
+            em,has:=core.get(&f.emitters,emitter)
+            testing.expectf(t,has && em.active==step.active,"%v step %d %v",c.hierarchy,i,step)
+            entry:=core.entity_map_get(&f.span_state.entries,emitter)
+            testing.expectf(t,entry!=nil && entry.resolved==source,"source at %v step %d",c.hierarchy,i)
         }
         if c.restart {
-            status,ok:=vfx.status(&f.clocks,core.at(&f.emitters,0),emitter_entity)
-            testing.expectf(t,ok && status.generation>0,"%s: restart_on_begin incremented generation",c.name)
+            status,found:=vfx.status(&f.clocks,core.at(&f.emitters,0),emitter)
+            testing.expect(t,found && status.generation>0)
         }
     }
 }
 
-// The end of an unnamed clip stops only the emitter that clip opened, told apart by its clip; an
-// emitter re-parented to another animated entity follows it, its source found again when the
-// parents change and kept across steady ticks.
-@(test)
-animation_spans_tell_unnamed_clips_apart_and_follow_a_new_parent :: proc(t:^testing.T) {
-    Step :: struct {kind:anim.Animation_Event_Kind,name,clip:string,from_second,reparent:bool,want_active:bool}
-    Case :: struct {name:string,steps:[]Step}
-    cases:=[?]Case{
-        {"the end of another unnamed clip leaves it on",{
-            {.Marker,"trail_on","walk",false,false,true},
-            {.Ended,"","idle",false,false,true},
-            {.Interrupted,"","run",false,false,true},
-            {.Ended,"","walk",false,false,false},
-        }},
-        {"a re-parented emitter follows its new parent",{
-            {.Marker,"trail_on","walk",false,false,true},
-            {.Marker,"","",false,true,false},
-            {.Marker,"trail_on","walk",false,false,false},
-            {.Marker,"trail_on","walk",true,false,true},
-            {.Marker,"trail_off","walk",true,false,false},
-        }},
-    }
-    for c in cases {
-        f:=new(Span_Fixture)
-        defer free(f)
-        if !span_fixture_init(t,f) {return}
-        defer span_fixture_destroy(f)
-        first,second:=core.create(&f.entities),core.create(&f.entities)
-        core.add(&f.animations,first,anim.ANIMATION_DEFAULT)
-        core.add(&f.animations,second,anim.ANIMATION_DEFAULT)
-        emitter:=core.create(&f.entities)
-        core.add(&f.parents,emitter,core.Parent{entity=first})
-        core.add(&f.worlds,emitter,core.World_Transform{mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY})
-        core.add(&f.emitters,emitter,vfx.Particle_Emitter{active=false,loop=true})
-        core.add(&f.spans,emitter,make_span_config("trail_on","trail_off"))
-        test_world_settle(&f.w)
-        now:=core.Time{playing=true,dt=1.0/60}
-        for s,i in c.steps {
-            if s.reparent {
-                core.edit(&f.parents,emitter).entity=second
-                test_world_settle(&f.w)
-            } else {
-                append(&f.events.items,anim.Animation_Event{entity=second if s.from_second else first,kind=s.kind,
-                    name=base.name_hash(s.name) if s.name!="" else 0,clip=base.name_hash(s.clip) if s.clip!="" else 0})
-            }
-            span_fixture_tick(f,now)
-            now.seconds+=f64(now.dt)
-            em,has:=core.get(&f.emitters,emitter)
-            testing.expectf(t,has && em.active==s.want_active,"%s step %d: active=%v want=%v",c.name,i,em.active,s.want_active)
-            entry:=core.entity_map_get(&f.span_state.entries,emitter)
-            want:=second if i>=1 && c.steps[1].reparent else first
-            testing.expectf(t,entry!=nil && entry.resolved==want,"%s step %d: the source found is %v, not %v",c.name,i,entry.resolved if entry!=nil else core.NONE,want)
-        }
-    }
-}
-
-// Source entity destruction, span component removal and emitter destruction
-// never leave trails stuck on or produce stale requests; steady ticks allocate
-// zero memory.
 @(test)
 animation_span_handles_destruction_removal_and_zero_stable_allocations :: proc(t:^testing.T) {
-    f:=new(Span_Fixture)
-    defer free(f)
-    if !span_fixture_init(t,f) {return}
-    defer span_fixture_destroy(f)
-
-    // 1. Source entity destroyed mid-span stops an explicit-source emitter.
+    f,ok:=span_fixture(t)
+    if !ok {return}
     rig:=core.create(&f.entities)
     core.add(&f.animations,rig,anim.ANIMATION_DEFAULT)
     emitter:=core.create(&f.entities)
-    core.add(&f.worlds,emitter,core.World_Transform{mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY})
-    core.add(&f.emitters,emitter,vfx.Particle_Emitter{active=false,loop=true})
-    core.add(&f.spans,emitter,make_span_config("swing_trail","","",rig))
-    test_world_settle(&f.w)
-
-    now:=core.Time{playing=true,dt=1.0/60}
-    append(&f.events.items,anim.Animation_Event{entity=rig,kind=.Span_Begin,name=base.name_hash("swing_trail")})
-    span_fixture_tick(f,now)
-    now.seconds+=f64(now.dt)
-    em,_:=core.get(&f.emitters,emitter)
-    testing.expect(t,em.active,"emitter started on Span_Begin")
-
+    span_emitter(f,emitter,make_span_config("trail",source=rig))
+    span_fixture_tick(f,rig,.Span_Begin,"trail")
+    testing.expect(t,core.at(&f.emitters,0).active)
     core.destroy(&f.entities,rig)
-    test_world_settle(&f.w)
-    span_fixture_tick(f,now)
-    now.seconds+=f64(now.dt)
-    em,_=core.get(&f.emitters,emitter)
-    testing.expect(t,!em.active,"destroying animated source stops emitter")
+    span_fixture_tick(f)
+    testing.expect(t,!core.at(&f.emitters,0).active,"destroying the source stops its emitter")
 
-    // 2. Removing Particle_Animation_Span mid-span stops the emitter cleanly.
-    rig2:=core.create(&f.entities)
-    core.add(&f.animations,rig2,anim.ANIMATION_DEFAULT)
-    core.edit(&f.spans,emitter).source=rig2
-    test_world_settle(&f.w)
-
-    append(&f.events.items,anim.Animation_Event{entity=rig2,kind=.Span_Begin,name=base.name_hash("swing_trail")})
-    span_fixture_tick(f,now)
-    now.seconds+=f64(now.dt)
-    em,_=core.get(&f.emitters,emitter)
-    testing.expect(t,em.active)
-
+    rig=core.create(&f.entities)
+    core.add(&f.animations,rig,anim.ANIMATION_DEFAULT)
+    core.edit(&f.spans,emitter).source=rig
+    span_fixture_tick(f,rig,.Span_Begin,"trail")
+    testing.expect(t,core.at(&f.emitters,0).active)
     core.remove(&f.spans,emitter)
-    test_world_settle(&f.w)
-    span_fixture_tick(f,now)
-    now.seconds+=f64(now.dt)
-    em,_=core.get(&f.emitters,emitter)
-    testing.expect(t,!em.active,"removing Particle_Animation_Span stops active emitter")
+    span_fixture_tick(f)
+    testing.expect(t,!core.at(&f.emitters,0).active,"removing a span stops its emitter")
     testing.expect_value(t,len(f.span_state.entries.values),0)
 
-    // 3. Re-add span, sync once (no events), then verify zero allocations even on the very first
-    //    Span_Begin and across steady begin/end cycles.
-    core.add(&f.spans,emitter,make_span_config("swing_trail","","",rig2))
-    test_world_settle(&f.w)
-    span_fixture_tick(f,now)
-    now.seconds+=f64(now.dt)
-
+    core.add(&f.spans,emitter,make_span_config("trail",source=rig))
+    span_fixture_tick(f)
     tracker:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracker,context.allocator)
     defer mem.tracking_allocator_destroy(&tracker)
     {
         context.allocator=mem.tracking_allocator(&tracker)
         for _ in 0..<4 {
-            append(&f.events.items,anim.Animation_Event{entity=rig2,kind=.Span_Begin,name=base.name_hash("swing_trail")})
-            span_fixture_tick(f,now)
-            now.seconds+=f64(now.dt)
-            append(&f.events.items,anim.Animation_Event{entity=rig2,kind=.Span_End,name=base.name_hash("swing_trail")})
-            span_fixture_tick(f,now)
-            now.seconds+=f64(now.dt)
+            span_fixture_tick(f,rig,.Span_Begin,"trail")
+            span_fixture_tick(f,rig,.Span_End,"trail")
         }
     }
     testing.expect_value(t,tracker.total_allocation_count,i64(0))
 
-    // 4. World copy round-trip preserves active span state and cached hashes without losing stop.
-    append(&f.events.items,anim.Animation_Event{entity=rig2,kind=.Span_Begin,name=base.name_hash("swing_trail"),action=base.name_hash("slash")})
-    span_fixture_tick(f,now)
-    now.seconds+=f64(now.dt)
-    copied:=new(Span_Fixture)
-    defer free(copied)
-    if !span_fixture_init(t,copied) {return}
-    defer span_fixture_destroy(copied)
+    span_fixture_tick(f,rig,.Span_Begin,"trail","slash")
+    copied,ready:=span_fixture(t)
+    if !ready {return}
     testing.expect(t,test_world_copy(&copied.w,&f.w))
-    append(&copied.events.items,anim.Animation_Event{entity=rig2,kind=.Span_End,name=base.name_hash("swing_trail"),action=base.name_hash("slash")})
-    span_fixture_tick(copied,now)
-    em_copied,_:=core.get(&copied.emitters,emitter)
-    testing.expect(t,!em_copied.active,"copied world closes active span cleanly")
-
-    // 5. Destroying the emitter entity mid-span prunes state and leaves no problems.
+    copied.time=f.time
+    span_fixture_tick(copied,rig,.Span_End,"trail","slash")
+    testing.expect(t,!core.at(&copied.emitters,0).active && core.at(&f.emitters,0).active)
     core.destroy(&f.entities,emitter)
-    test_world_settle(&f.w)
-    span_fixture_tick(f,now)
+    span_fixture_tick(f)
     testing.expect_value(t,len(f.span_state.entries.values),0)
     testing.expect_value(t,f.problems.count,0)
 }

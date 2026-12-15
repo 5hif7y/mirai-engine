@@ -39,8 +39,8 @@ is written ([files in the history](../../mirai-editor/references/document.md#edi
 The `.particle` v16 layer bar reports the automatic mode and the first static reason. The
 [standard modules](vfx.md#format) share the same rows and controls in either mode. The API
 reads `Particle_Inspect_Params` directly. `particle_differences` compares the fields returned by
-`effect.particle_fields` (`asset.value_leaves` and `serial.value_slice`). Document merges,
-instance edits, API updates and preview overrides use the same paths for nested fields.
+`effect.particle_fields`. The same type walker resolves names and hashes for overrides. Document
+merges, instance edits, API updates and preview overrides use the same paths for nested fields.
 
 ## Particle_Emitter section
 
@@ -190,7 +190,6 @@ without `file`) it is the default effect. They are stored in `.mirai/thumbs` lik
   `the_preview_of_a_document_shows_what_its_rows_hold_and_frames_where_its_particles_reach`
   (unwritten values like those of an instance, framing). The rows that write through `write`:
   `curves_show_as_keys_and_held_values_take_what_a_popup_chose` (`editor`). Debugging:
-  `instance_inspect_names_the_attributes_of_its_program`,
   `rows_name_their_attributes_and_report_the_fields_that_are_not_finite`,
   `why_names_the_first_broken_link` and `particles_read_back_in_the_world`.
 - In an open editor with `vfx` enabled (the demo): `editor.document` with `Open` and the path of a

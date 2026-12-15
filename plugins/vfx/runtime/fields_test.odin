@@ -136,16 +136,12 @@ fluid_planes_boxes_and_dry_boxes_upload_to_gpu_fields :: proc(t:^testing.T) {
     testing.expect_value(t,fields.fluid.count.x,u32(3))
     // Sorted ascending by priority: plane(0), pool(1), dry(2).
     testing.expect(t,fields.fluid.flags[0].x==0 && fields.fluid.flags[1].x==0 && fields.fluid.flags[2].x==1)
-    // Underwater outside dry box -> wet.
-    testing.expect(t,fields_in_fluid(fields,{5,-2,0}),"underwater in sea plane")
-    // Above sea plane outside pool -> dry.
-    testing.expect(t,!fields_in_fluid(fields,{5,2,0}),"above sea plane")
-    // Inside underwater dry box -> dry (higher priority overrides sea plane).
-    testing.expect(t,!fields_in_fluid(fields,{0,-5,0}),"dry box carves out sea plane")
-    // Inside elevated pool box -> wet.
-    testing.expect(t,fields_in_fluid(fields,{10,5,0}),"elevated pool box is wet")
-    // Above elevated pool box -> dry.
-    testing.expect(t,!fields_in_fluid(fields,{10,8,0}),"above pool box is dry")
+    Case :: struct {point:[3]f32,wet:bool}
+    for c in ([]Case{
+        {{5,-2,0},true},{{5,2,0},false},{{0,-5,0},false},{{10,5,0},true},{{10,8,0},false},
+    }) {
+        testing.expectf(t,fields_in_fluid(fields,c.point)==c.wet,"at %v",c.point)
+    }
 }
 
 @(test)

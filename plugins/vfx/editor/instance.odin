@@ -169,15 +169,25 @@ particle_revert :: proc(s:^editor.Session,e:core.Entity) -> bool {
     return true
 }
 
+@(private)
+instance_file :: proc(s:^editor.Session,f:^Effect) -> (file:Particle_File) {
+    file=particle_file(s,f.particle)
+    file.info=f.shown
+    instance_parameters(s,&f.override,&file,&file.info)
+    for &info,i in file.layers[:file.layer_count] {
+        info=vfx.particle_resolve(s.app.assets,f.particle,&f.override,f.preset,u8(i+1))
+        instance_parameters(s,&f.override,&file,&info,u8(i+1))
+    }
+    return
+}
+
 // Writes the values and program parameters the entity shows into its
 // effect, for every entity that shows it.
 @(private)
 particle_apply :: proc(s:^editor.Session,e:core.Entity) -> bool {
     w:=editor.shown_world(s)
     f:=effect_read(s,w,e) or_return
-    file:=particle_file(s,f.particle)
-    file.info=f.shown
-    instance_parameters(s,&f.override,&file,f.particle,f.preset)
+    file:=instance_file(s,&f)
     opened,edit_ready:=editor.edit_open(s,"Apply to particle")
     if !edit_ready {return false}
     defer editor.edit_close(s,opened)

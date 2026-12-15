@@ -54,11 +54,16 @@ Emitters_Fixture :: struct {
     problems:core.Problems,
 }
 
-@(private="file")
-fixture_init :: proc(t:^testing.T,f:^Emitters_Fixture) -> bool {return test_world_init(t,&f.w)}
+@(private="file",deferred_out=fixture_destroy)
+emitters_fixture :: proc(t:^testing.T) -> (f:^Emitters_Fixture,ok:bool) {
+    f=new(Emitters_Fixture)
+    return f,test_world_init(t,&f.w)
+}
 
 @(private="file")
-fixture_destroy :: proc(f:^Emitters_Fixture) {
+fixture_destroy :: proc(f:^Emitters_Fixture,ok:bool) {
+    defer free(f)
+    if !ok {return}
     particle_sync_free(&f.sync)
     particle_channels_free(&f.channels)
     test_world_destroy(&f.w)
@@ -79,6 +84,23 @@ fixture_emitter :: proc(f:^Emitters_Fixture,emitter:Particle_Emitter,position:[3
 }
 
 @(private="file")
+fixture_impacts :: proc(f:^Emitters_Fixture) {
+    e:=fixture_emitter(f,Particle_Emitter{})
+    listener:Particle_Channel
+    base.text_set(listener.name[:],"impacts")
+    core.add(&f.listeners,e,listener)
+    fixture_settle(f)
+}
+
+@(private="file")
+expect_births :: proc(t:^testing.T,f:^Emitters_Fixture,name:string,expected:[]f32) {
+    got:=make([]f32,len(f.sync.births),context.temp_allocator)
+    for b,i in f.sync.births {got[i]=b.position.x}
+    slice.sort(got)
+    testing.expectf(t,slice.equal(got,expected),"%s gave %v, expected %v",name,got,expected)
+}
+
+@(private="file")
 fixture_tick :: proc(f:^Emitters_Fixture,time:core.Time,frame:=FRAME) {
     births:=f.births
     core.events_read(&births.log,&f.births_cursor)
@@ -93,21 +115,14 @@ fixture_sync :: proc(f:^Emitters_Fixture,id:core.World_Id,time:core.Time,frame:=
 }
 
 @(private="file")
-sync_shown :: proc(sync:^Particle_Sync,e:core.Entity) -> ^Emitter_Shown {
-    return core.entity_map_get(&sync.shown,e)
-}
-
-@(private="file")
 TICK :: core.Time{playing=true,dt=1.0/60}
 @(private="file")
 FRAME :: core.Frame_Time{dt=1.0/60,alpha=1}
 
 @(test)
 new_emitters_start_at_the_current_pose_then_interpolate_motion :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     e:=fixture_emitter(f,Particle_Emitter{active=true},{8,2,-16})
     current:=mm.TRANSFORM_IDENTITY;current.position={8,2,-16}
     time,frame:=core.Time{playing=true},core.Frame_Time{dt=1.0/60}
@@ -127,10 +142,8 @@ new_emitters_start_at_the_current_pose_then_interpolate_motion :: proc(t:^testin
 // as started, and only what comes after starts.
 @(test)
 a_rollback_does_not_start_the_same_burst_twice :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     e:=fixture_emitter(f,Particle_Emitter{active=true,loop=true})
     // The effect: a burst of 7 at the start of each cycle of half a second, nothing else.
     clock_of(&f.clocks,e)
@@ -145,15 +158,13 @@ a_rollback_does_not_start_the_same_burst_twice :: proc(t:^testing.T) {
         if at==10 {burst(&f.requests,e,50)}
         fixture_tick(f,TICK)
     }
-    // Keep the resolved emission: there are no assets in the test.
-    f.app.assets=nil
     for at in 0..<5 {tick(f,e,at)}
     saved:Particle_Clocks
     defer core.value_free(&saved,type_info_of(Particle_Clocks))
     testing.expect(t,core.value_copy(&saved,&f.clocks,type_info_of(Particle_Clocks)))
     for at in 5..<20 {tick(f,e,at)}
     fixture_sync(f,id,TICK)
-    shown:=sync_shown(&f.sync,e)
+    shown:=shown_find(&f.sync,e,0)
     // 0.333 s: the burst of the first cycle, 7, and the one asked, 50.
     testing.expect_value(t,shown.started,u64(57))
     // The rollback: the clocks of five ticks in, and the ticks again with the same request.
@@ -161,15 +172,15 @@ a_rollback_does_not_start_the_same_burst_twice :: proc(t:^testing.T) {
     for at in 5..<20 {tick(f,e,at)}
     clock=clock_find(&f.clocks,e)
     testing.expect_value(t,clock.emitted,u64(57))
-    started_before:=sync_shown(&f.sync,e).started
+    started_before:=shown_find(&f.sync,e,0).started
     spawns:=births_since(clock,&started_before)
     for s in spawns {testing.expect_value(t,s.count,u32(0))}
     fixture_sync(f,id,TICK)
-    testing.expect_value(t,sync_shown(&f.sync,e).started,u64(57))
+    testing.expect_value(t,shown_find(&f.sync,e,0).started,u64(57))
     // The second cycle starts its burst once.
     for at in 20..<31 {tick(f,e,at)}
     clock=clock_find(&f.clocks,e)
-    started:=sync_shown(&f.sync,e).started
+    started:=shown_find(&f.sync,e,0).started
     fresh:=births_since(clock,&started)
     total:u32
     for s in fresh {total+=s.count}
@@ -179,16 +190,13 @@ a_rollback_does_not_start_the_same_burst_twice :: proc(t:^testing.T) {
 
 @(test)
 a_frame_that_sees_an_older_copy_starts_only_what_comes_after_it :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     e:=fixture_emitter(f,Particle_Emitter{active=true,loop=true})
     for _ in 0..<2 {fixture_tick(f,TICK)}
     clock:=clock_find(&f.clocks,e)
     clock.resolved=emission_key({},0)
     clock.emission={duration=1,rate=60,longest=1,tail=1}
-    f.app.assets=nil
     for _ in 0..<30 {fixture_tick(f,TICK)}
     saved:Particle_Clocks
     defer core.value_free(&saved,type_info_of(Particle_Clocks))
@@ -196,21 +204,19 @@ a_frame_that_sees_an_older_copy_starts_only_what_comes_after_it :: proc(t:^testi
     first:=clock_find(&f.clocks,e).emitted
     for _ in 0..<10 {fixture_tick(f,TICK)}
     fixture_sync(f,{0,1},TICK)
-    ahead:=sync_shown(&f.sync,e).started
+    ahead:=shown_find(&f.sync,e,0).started
     testing.expect(t,ahead>first)
     testing.expect(t,core.value_copy(&f.clocks,&saved,type_info_of(Particle_Clocks)))
     fixture_sync(f,{0,1},TICK)
-    testing.expect_value(t,sync_shown(&f.sync,e).started,first)
+    testing.expect_value(t,shown_find(&f.sync,e,0).started,first)
 }
 
 // The clock of an emitter and what the renderer was told of it go when its
 // emitter or its place goes, from what the tables say changed.
 @(test)
 the_clock_and_the_shown_of_an_emitter_that_goes_are_dropped :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     kept:=fixture_emitter(f,Particle_Emitter{active=true,loop=true})
     gone:=fixture_emitter(f,Particle_Emitter{active=true,loop=true},{1,0,0})
     unplaced:=fixture_emitter(f,Particle_Emitter{active=true,loop=true},{2,0,0})
@@ -223,7 +229,7 @@ the_clock_and_the_shown_of_an_emitter_that_goes_are_dropped :: proc(t:^testing.T
     fixture_tick(f,TICK)
     fixture_sync(f,{0,1},TICK)
     testing.expect(t,clock_find(&f.clocks,kept)!=nil && clock_find(&f.clocks,gone)==nil && clock_find(&f.clocks,unplaced)==nil)
-    testing.expect(t,sync_shown(&f.sync,kept)!=nil && sync_shown(&f.sync,gone)==nil && sync_shown(&f.sync,unplaced)==nil)
+    testing.expect(t,shown_find(&f.sync,kept,0)!=nil && shown_find(&f.sync,gone,0)==nil && shown_find(&f.sync,unplaced,0)==nil)
 }
 
 // A frame tells the GPU only of the emitters that changed: none when nothing
@@ -233,10 +239,8 @@ the_clock_and_the_shown_of_an_emitter_that_goes_are_dropped :: proc(t:^testing.T
 // values changed. Frames that change nothing allocate nothing.
 @(test)
 a_frame_tells_only_the_emitters_that_changed :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     folder:=base.test_folder(t,"vfx-told")
     types:asset.Types
     asset.types_init(&types)
@@ -256,6 +260,8 @@ a_frame_tells_only_the_emitters_that_changed :: proc(t:^testing.T) {
     testing.expect(t,made)
     emitters:[5]core.Entity
     for &e,i in emitters {e=fixture_emitter(f,Particle_Emitter{active=true,loop=true},{f32(i),0,0})}
+    // A simulated burst needs one upload even as its clock advances.
+    core.edit(&f.emitters,emitters[4]).preset=.Smoke
     EDITOR :: core.Time{}
     frame :: proc(f:^Emitters_Fixture) {
         fixture_tick(f,EDITOR)
@@ -306,6 +312,16 @@ a_frame_tells_only_the_emitters_that_changed :: proc(t:^testing.T) {
             clock.emission.rate=SEEN
         }
     }
+    // The same analytical burst only needs another row when its age changes.
+    e:=emitters[3]
+    births_add(clock_of(&f.clocks,e),0,4,4,0)
+    frame(f)
+    before:=shown_find(&f.sync,e,0).desc.spawns[0]
+    fixture_sync(f,{0,1},EDITOR)
+    testing.expect(t,len(f.sync.told)==0 && before.count==4)
+    frame(f)
+    testing.expect(t,len(f.sync.told)==1 && f.sync.told[0]==e &&
+        shown_find(&f.sync,e,0).desc.spawns[0].age>before.age)
     tracker:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracker,context.allocator)
     defer mem.tracking_allocator_destroy(&tracker)
@@ -318,10 +334,8 @@ a_frame_tells_only_the_emitters_that_changed :: proc(t:^testing.T) {
 
 @(test)
 an_effects_layers_keep_independent_clocks_and_share_resolved_values :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     folder:=base.test_folder(t,"vfx-layers")
     path:=strings.concatenate({folder,"/torch.particle"},context.temp_allocator)
     types:asset.Types
@@ -359,7 +373,7 @@ an_effects_layers_keep_independent_clocks_and_share_resolved_values :: proc(t:^t
     }
     whole,_:=status(&f.clocks,PARTICLE_EMITTER_DEFAULT,first)
     testing.expect_value(t,whole.layers,u8(1+len(layers)))
-    flame_a,flame_b:=sync_shown(&f.sync,first),sync_shown(&f.sync,second)
+    flame_a,flame_b:=shown_find(&f.sync,first,0),shown_find(&f.sync,second,0)
     if testing.expect(t,flame_a!=nil && flame_b!=nil) {
         testing.expect(t,flame_a.desc.spec!=nil && flame_a.desc.spec==flame_b.desc.spec)
     }
@@ -377,10 +391,8 @@ an_effects_layers_keep_independent_clocks_and_share_resolved_values :: proc(t:^t
 
 @(test)
 the_edit_controls_use_the_preview_flag_and_respect_single_cycles :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     emitter:=fixture_emitter(f,Particle_Emitter{active=true,preset=.Muzzle_Flash})
     start(&f.requests,emitter)
     fixture_tick(f,{}, {dt=0.1})
@@ -442,11 +454,9 @@ emission_follows_rate_bursts_and_distance :: proc(t:^testing.T) {
 @(test)
 curves_read_on_the_cpu_as_the_shader_reads_them :: proc(t:^testing.T) {
     c:=effect.Particle_Curve{values={2,4,8,6,6,6,6,6},times={0.25,0.5,0.500002,1,1,1,1,1}}
-    testing.expect_value(t,keys_at(c.times[:],c.values[:],-1),2)
-    testing.expect_value(t,keys_at(c.times[:],c.values[:],0.25),2)
-    testing.expect_value(t,keys_at(c.times[:],c.values[:],0.375),3)
-    testing.expect_value(t,keys_at(c.times[:],c.values[:],0.5),4)
-    testing.expect_value(t,keys_at(c.times[:],c.values[:],2),6)
+    for point in ([][2]f32{{-1,2},{0.25,2},{0.375,3},{0.5,4},{2,6}}) {
+        testing.expect_value(t,keys_at(c.times[:],c.values[:],point.x),point.y)
+    }
     // Two microseconds apart, the shader ramps over ten: a tenth of the way.
     near:=keys_at(c.times[:],c.values[:],0.500001)
     testing.expectf(t,abs(near-4.4)<0.05,"between keys closer than 1e-5: %v",near)
@@ -676,10 +686,8 @@ program_parameters_of_an_instance_come_back_as_their_program_declares_them :: pr
 
 @(test)
 requests_control_an_emitter_from_the_next_step :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     e:=fixture_emitter(f,Particle_Emitter{loop=true})
     fixture_tick(f,TICK)
     clock:=clock_find(&f.clocks,e)
@@ -709,7 +717,7 @@ requests_control_an_emitter_from_the_next_step :: proc(t:^testing.T) {
     testing.expect_value(t,clock.first,emitted)
     // The renderer starts the new generation from its first birth.
     fixture_sync(f,{0,1},TICK)
-    testing.expect_value(t,sync_shown(&f.sync,e).generation,generation+1)
+    testing.expect_value(t,shown_find(&f.sync,e,0).generation,generation+1)
     stop(&f.requests,e)
     fixture_tick(f,TICK)
     testing.expect(t,!core.at(&f.emitters,0).active)
@@ -740,10 +748,8 @@ large_sorted_effects_keep_their_requested_capacity :: proc(t:^testing.T) {
 
 @(test)
 requests_change_the_values_of_an_instance :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     e:=fixture_emitter(f,PARTICLE_EMITTER_DEFAULT)
     testing.expect_value(t,request_value(&f.requests,e,"rate",f32(80)),Error.None)
     testing.expect_value(t,request_value(&f.requests,e,"rate",f32(-1)),Error.Invalid_Value)
@@ -769,10 +775,8 @@ requests_change_the_values_of_an_instance :: proc(t:^testing.T) {
 // Play: the copy of the world starts its clocks over.
 @(test)
 a_play_starts_the_clocks_of_the_preview_over :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     e:=fixture_emitter(f,PARTICLE_EMITTER_DEFAULT)
     editor:=core.Time{playing=false,dt=0}
     for _ in 0..<5 {fixture_tick(f,editor,{dt=0.1,alpha=1})}
@@ -785,26 +789,21 @@ a_play_starts_the_clocks_of_the_preview_over :: proc(t:^testing.T) {
 
 @(test)
 done_effects_take_their_entity_with_them :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     e:=fixture_emitter(f,Particle_Emitter{active=true,destroy_when_done=true})
     fixture_tick(f,TICK)
     clock:=clock_find(&f.clocks,e)
     clock.resolved=emission_key({},0)
     clock.emission={duration=0.1,rate=30,longest=0.1,tail=0.1}
-    f.app.assets=nil
     for _ in 0..<20 {fixture_tick(f,TICK)}
     testing.expect(t,!core.alive(&f.entities,e))
 }
 
 @(test)
 replaying_requests_and_culling_changes_only_clocks_and_birth_pairing :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     folder:=base.test_folder(t,"vfx-replay")
     id:=base.Asset_Id{0x766678,1}
     layers:=[2]effect.Particle_Info{layer_of("",120),layer_of("",60)}
@@ -887,16 +886,10 @@ channel_births_start_once_through_a_rollback :: proc(t:^testing.T) {
         {"a birth the correction moves a metre is the same",{1,1,1,1},{1,2,1,1},true,nil},
     }
     for c in cases {
-        f:=new(Emitters_Fixture)
-        defer free(f)
-        if !fixture_init(t,f) {return}
-        e:=fixture_emitter(f,Particle_Emitter{})
+        f,initialized:=emitters_fixture(t)
+        if !initialized {return}
         IMPACTS,NOBODY:=core.birth_channel("impacts"),core.birth_channel("nobody")
-        listener:Particle_Channel
-        base.text_set(listener.name[:],"impacts")
-        core.add(&f.listeners,e,listener)
-        fixture_settle(f)
-        f.app.assets=nil
+        fixture_impacts(f)
         id:=core.World_Id{0,1}
         tick :: proc(f:^Emitters_Fixture,at:int,slots:u8,again:bool,impacts,nobody:core.Birth_Channel) {
             for i in 0..<8 {
@@ -918,23 +911,17 @@ channel_births_start_once_through_a_rollback :: proc(t:^testing.T) {
         core.value_free(&saved,type_info_of(Particle_Clocks))
         for at in 4..<8 {tick(f,at,c.corrected[at-4],true,IMPACTS,NOBODY)}
         fixture_sync(f,id,TICK)
-        got:=make([dynamic]f32,context.temp_allocator)
-        for b in f.sync.births {append(&got,b.position.x)}
-        slice.sort(got[:])
-        testing.expectf(t,slice.equal(got[:],c.expected),"%s: the GPU starts %v, not %v",c.name,got[:],c.expected)
+        expect_births(t,f,c.name,c.expected)
         tick(f,8,1,false,IMPACTS,NOBODY)
         fixture_sync(f,id,TICK)
         testing.expectf(t,len(f.sync.births)==1 && f.sync.births[0].position.x==80,"%s: the birth after the rollback starts once at its place, not %v",c.name,f.sync.births[:])
-        fixture_destroy(f)
     }
 }
 
 @(test)
 a_channel_added_inside_rollback_retains_its_started_ring :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     e:=fixture_emitter(f,PARTICLE_EMITTER_DEFAULT)
     channel:=core.birth_channel("late")
     listener:Particle_Channel
@@ -993,15 +980,9 @@ channel_births_pair_by_what_causes_them :: proc(t:^testing.T) {
     mem.tracking_allocator_init(&tracker,context.allocator)
     defer mem.tracking_allocator_destroy(&tracker)
     for c in cases {
-        f:=new(Emitters_Fixture)
-        defer free(f)
-        if !fixture_init(t,f) {return}
-        e:=fixture_emitter(f,Particle_Emitter{})
-        listener:Particle_Channel
-        base.text_set(listener.name[:],"impacts")
-        core.add(&f.listeners,e,listener)
-        fixture_settle(f)
-        f.app.assets=nil
+        f,initialized:=emitters_fixture(t)
+        if !initialized {return}
+        fixture_impacts(f)
         by:=[3]core.Entity{core.NONE,core.create(&f.entities),core.create(&f.entities)}
         Tick :: struct {f:^Emitters_Fixture,by:[3]core.Entity,tracker:^mem.Tracking_Allocator}
         tick :: proc(k:Tick,at:u64,pushed:[]Pushed,again:bool) {
@@ -1030,11 +1011,7 @@ channel_births_pair_by_what_causes_them :: proc(t:^testing.T) {
         tick(k,1,c.corrected,true)
         testing.expectf(t,tracker.total_allocation_count==0,"%s: the ticks allocated %d times",c.name,tracker.total_allocation_count)
         fixture_sync(f,id,TICK)
-        got:=make([dynamic]f32,context.temp_allocator)
-        for b in f.sync.births {append(&got,b.position.x)}
-        slice.sort(got[:])
-        testing.expectf(t,slice.equal(got[:],c.expected),"%s: the GPU starts %v, not %v",c.name,got[:],c.expected)
-        fixture_destroy(f)
+        expect_births(t,f,c.name,c.expected)
     }
 }
 
@@ -1050,15 +1027,9 @@ births_without_room_are_reported :: proc(t:^testing.T) {
         {"past the room of the log",core.BIRTHS_CAPACITY+3,"3 births were lost"},
     }
     for c in cases {
-        f:=new(Emitters_Fixture)
-        defer free(f)
-        if !fixture_init(t,f) {return}
-        e:=fixture_emitter(f,Particle_Emitter{})
-        listener:Particle_Channel
-        base.text_set(listener.name[:],"impacts")
-        core.add(&f.listeners,e,listener)
-        fixture_settle(f)
-        f.app.assets=nil
+        f,initialized:=emitters_fixture(t)
+        if !initialized {return}
+        fixture_impacts(f)
         for i in 0..<c.pushed {core.birth(&f.births,core.Birth{channel=core.birth_channel("impacts"),position={f32(i),0,0}})}
         fixture_tick(f,TICK)
         fixture_sync(f,core.World_Id{0,1},TICK)
@@ -1068,7 +1039,6 @@ births_without_room_are_reported :: proc(t:^testing.T) {
         } else {
             testing.expectf(t,problem!=nil && strings.contains(base.text_get(problem.text[:]),c.want),"%s: no problem says %q",c.name,c.want)
         }
-        fixture_destroy(f)
     }
 }
 
@@ -1208,10 +1178,8 @@ layer_of :: proc(program:string,rate:f32) -> (info:effect.Particle_Info) {
 // programs.
 @(test)
 an_animated_value_allocates_nothing_and_keeps_the_pool_grouped :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     folder:=base.test_folder(t,"vfx-animated")
     id:=base.Asset_Id{0x616e696d,1}
     layers:=[2]effect.Particle_Info{layer_of("Heat",10),layer_of("Heat",5)}
@@ -1272,10 +1240,8 @@ an_animated_value_allocates_nothing_and_keeps_the_pool_grouped :: proc(t:^testin
 // resolved resolve it again, with whether their program gives the births.
 @(test)
 program_births_follow_the_clock_of_their_emitter :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     folder:=base.test_folder(t,"vfx-program-births")
     id:=base.Asset_Id{0x62697274,1}
     layers:=[1]effect.Particle_Info{layer_of("Sprinkle",0)}
@@ -1335,10 +1301,8 @@ a_program_that_gives_births_needs_max_particles :: proc(t:^testing.T) {
 // and the status name a layer or take all of them.
 @(test)
 layer_paths_change_their_layer_and_parameters_every_layer_that_declares_them :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     folder:=base.test_folder(t,"vfx-layer-paths")
     id:=base.Asset_Id{0x6c617972,1}
     layers:=[3]effect.Particle_Info{layer_of("Heat",10),layer_of("Heat",5),layer_of("Cold",2)}
@@ -1450,10 +1414,8 @@ emitter_bounds_hold_what_forces_and_motion_reach :: proc(t:^testing.T) {
 // that wait keep their clock and are not drawn; no step allocates once warm.
 @(test)
 emitters_past_their_cull_distance_or_max_instances_wait :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     folder:=base.test_folder(t,"vfx-cull")
     types:asset.Types
     asset.types_init(&types)
@@ -1491,7 +1453,7 @@ emitters_past_their_cull_distance_or_max_instances_wait :: proc(t:^testing.T) {
         step(f,c.source)
         for e,i in all {
             clock:=clock_find(&f.clocks,e)
-            shown:=sync_shown(&f.sync,e)
+            shown:=shown_find(&f.sync,e,0)
             if !testing.expect(t,clock!=nil && shown!=nil) {return}
             testing.expectf(t,clock.culled==c.waiting[i] && shown.culled==c.waiting[i] && shown.paused==c.waiting[i],"source at %v: emitter %d waits %v",c.source,i,clock.culled)
             s,_:=status(&f.clocks,PARTICLE_EMITTER_DEFAULT,e)
@@ -1597,10 +1559,8 @@ mesh_particles_blend_as_the_alpha_mode_of_their_material :: proc(t:^testing.T) {
 // steady frames.
 @(test)
 transform_resources_track_previous_frame_and_handle_unbound :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     em:=Particle_Emitter{active=true}
     target:=core.create(&f.entities)
     t0:=mm.Transform{position={1,2,3},rotation=1,scale={1,1,1}}
@@ -1654,10 +1614,8 @@ transform_resources_track_previous_frame_and_handle_unbound :: proc(t:^testing.T
 // child entities, updates/clears slots cleanly, and reports duplicate names.
 @(test)
 inline_multi_slot_bindings_resolve_multiple_targets_and_report_duplicates :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     a:=core.create(&f.entities)
     b:=core.create(&f.entities)
     ta:=mm.Transform{position={1,0,0},rotation=1,scale={1,1,1}}
@@ -1699,10 +1657,8 @@ inline_multi_slot_bindings_resolve_multiple_targets_and_report_duplicates :: pro
 // restarts active generations cleanly.
 @(test)
 run_tree_triggers_all_emitters_in_subtree :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
 
     root:=core.create(&f.entities)
     child_a:=fixture_emitter(f,Particle_Emitter{active=false,loop=false})
@@ -1756,7 +1712,8 @@ each_layer_uses_history_only_when_an_input_requires_it :: proc(t:^testing.T) {
         gravity,wind,listener,moved,blended,overflow:bool,
     }
     for &c in ([]Case{
-        {info=effect.PARTICLE_DEFAULTS,reason=.Lit_Shadows},
+        {info=effect.PARTICLE_DEFAULTS},
+        {info={lit=true},reason=.Lit_Shadows},
         {info={lit=true,render=.Mesh}},
         {info={lit=true,render=.Mesh},blended=true,reason=.Lit_Shadows},
         {info={render=.Mesh,meshes={0={1,2},1={1,2}}},reason=.Multi_Mesh},
@@ -1803,10 +1760,8 @@ each_layer_uses_history_only_when_an_input_requires_it :: proc(t:^testing.T) {
 
 @(test)
 automatic_mode_preserves_live_births_on_promotion_and_latches_motion :: proc(t:^testing.T) {
-    f:=new(Emitters_Fixture)
-    defer free(f)
-    if !fixture_init(t,f) {return}
-    defer fixture_destroy(f)
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
     emitter:=PARTICLE_EMITTER_DEFAULT
     emitter.preset=.Sparks
     e:=fixture_emitter(f,emitter)
@@ -1815,27 +1770,27 @@ automatic_mode_preserves_live_births_on_promotion_and_latches_motion :: proc(t:^
     step :: proc(t:^testing.T,f:^Emitters_Fixture,e:core.Entity,reason:effect.Particle_Stateful_Reason) {
         fixture_tick(f,TICK)
         fixture_sync(f,{0,1},TICK)
-        d:=&sync_shown(&f.sync,e).desc
+        d:=&shown_find(&f.sync,e,0).desc
         testing.expect_value(t,d.stateful_reason,reason)
         testing.expect_value(t,d.stateless,reason==.None)
     }
     step(t,f,e,.None)
-    testing.expect_value(t,sync_shown(&f.sync,moving).desc.stateful_reason,.World_Space_Moving)
-    before:=sync_shown(&f.sync,e).desc.spawns[0]
+    testing.expect_value(t,shown_find(&f.sync,moving,0).desc.stateful_reason,.World_Space_Moving)
+    before:=shown_find(&f.sync,e,0).desc.spawns[0]
     testing.expect_value(t,before.count,u32(36))
     core.edit(&f.worlds,e).transform.position.x=3
     step(t,f,e,.World_Space_Moving)
-    carried:=sync_shown(&f.sync,e).desc.spawns[0]
+    carried:=shown_find(&f.sync,e,0).desc.spawns[0]
     testing.expect(t,carried.birth==before.birth && carried.count==before.count &&
         carried.age==before.age+TICK.dt)
     step(t,f,e,.World_Space_Moving)
-    testing.expect(t,sync_shown(&f.sync,e).desc.spawns=={})
+    testing.expect(t,shown_find(&f.sync,e,0).desc.spawns=={})
     core.edit(&f.worlds,e).previous.position.x=3
     restart(&f.requests,e)
     step(t,f,e,.None)
     burst(&f.requests,e,4)
     step(t,f,e,.None)
-    manual:=sync_shown(&f.sync,e).desc.spawns[1]
+    manual:=shown_find(&f.sync,e,0).desc.spawns[1]
     testing.expect(t,manual.count==4 && manual.birth==72 && manual.age==TICK.dt)
     step(t,f,e,.None)
     restart(&f.requests,e)
@@ -1858,7 +1813,7 @@ automatic_mode_preserves_live_births_on_promotion_and_latches_motion :: proc(t:^
     testing.expect(t,!clock.emitting && end<clock.time)
     for _ in 0..<130 {fixture_tick(f,TICK)}
     fixture_sync(f,{0,1},TICK)
-    testing.expect(t,clock.done && clock.last==end && sync_shown(&f.sync,e).desc.spawns=={})
+    testing.expect(t,clock.done && clock.last==end && shown_find(&f.sync,e,0).desc.spawns=={})
 }
 
 @(test)
@@ -1932,10 +1887,8 @@ rate_windows_coalesce_without_repeating_and_overflow_only_while_alive :: proc(t:
 @(test)
 start_and_run_tree_preserve_the_finishing_tail_without_births_in_the_gap :: proc(t:^testing.T) {
     for tree in ([]bool{false,true}) {
-        f:=new(Emitters_Fixture)
-        defer free(f)
-        if !fixture_init(t,f) {return}
-        defer fixture_destroy(f)
+        f,initialized:=emitters_fixture(t)
+        if !initialized {return}
         em:=PARTICLE_EMITTER_DEFAULT
         em.preset=.Fire
         e:=fixture_emitter(f,em)
@@ -1950,7 +1903,7 @@ start_and_run_tree_preserve_the_finishing_tail_without_births_in_the_gap :: proc
         fixture_tick(f,tick)
         fixture_sync(f,{0,1},tick)
         clock:=clock_find(&f.clocks,e)
-        d:=&sync_shown(&f.sync,e).desc
+        d:=&shown_find(&f.sync,e,0).desc
         testing.expect(t,d.stateless && clock.time==0.5 && clock.emitted==12 &&
             clock.birth_count==2 && clock.births[0].segment!=clock.births[1].segment)
         testing.expect(t,d.spawns[0].count==6 && d.spawns[1].count==6 &&
@@ -1962,7 +1915,6 @@ start_and_run_tree_preserve_the_finishing_tail_without_births_in_the_gap :: proc
 stateless_scrubbing_replays_the_same_birth_and_differentiates_its_motion :: proc(t:^testing.T) {
     spec:=Emitter_Info{info=effect.PARTICLE_DEFAULTS}
     m:=&spec.info
-    m.lit=false
     m.rate,m.lifetime,m.gravity,m.drag=0,{4,4},0.25,1.5
     m.bursts[0]={count=3}
     m.speed,m.radial_speed,m.velocity={},2,{{1,0,0},{1,0,0}}
@@ -2009,7 +1961,6 @@ stateless_scrubbing_replays_the_same_birth_and_differentiates_its_motion :: proc
         testing.expect_value(t,look.frame,want)
     }
     m^=effect.PARTICLE_DEFAULTS
-    m.lit=false
     m.rate,m.bursts[0],m.speed=0,{count=2},{}
     m.drag,m.velocity,m.acceleration=2,{{1,0,0},{1,0,0}},{0,-4,0}
     m.shape=.Point
@@ -2098,12 +2049,12 @@ world_passes_survive_without_simulated_particles :: proc(t:^testing.T) {
 curl_streamlines_are_bounded_curved_and_repeatable :: proc(t:^testing.T) {
     #assert(size_of(Curl_Table)==24*1024)
     sync:Particle_Sync
-    spec:=Emitter_Info{info=effect.particle_preset(.Fire)}
+    spec:=Emitter_Info{info=effect.particle_preset(.Smoke)}
     spec.info.noise_speed,spec.info.stretch=1,1
     d:=Emitter_Desc{spec=&spec,transform=1,previous=1}
     started:u64
     emitter_schedule(&d,nil,&sync,false,false,&started)
-    if !testing.expect(t,d.stateless && sync.curl_ready && d.curl==&sync.curl) {return}
+    if !testing.expect(t,!d.stateless && sync.curl_ready && d.curl==&sync.curl) {return}
     again:Curl_Table
     curl_build(&again)
     testing.expect_value(t,again==sync.curl,true)
@@ -2116,37 +2067,81 @@ curl_streamlines_are_bounded_curved_and_repeatable :: proc(t:^testing.T) {
     }
     a,b:=curl_sample(d.curl,22,5.5),curl_sample(d.curl,22,21.25)
     testing.expect(t,linalg.length(linalg.cross(a,b))>1e-4)
-    slot:=Pool_Slot{desc=d,stateless=true,fresh=true}
+    slot:=Pool_Slot{desc=d,fresh=true}
     emitter_bounds(&sync.pool,&slot)
     row:Gpu_Emitter
     emitter_row(&row,&slot,16)
     testing.expect(t,!slot.unbounded && row.modes.w==size_of(Gpu_Fields) &&
-        row.noise.y==curl_rate(&spec.info))
+        row.noise.y==effect.particle_curl_rate(&spec.info))
 }
 
 @(test)
-analytical_motion_matches_integrated_drag_orbit_and_carried_axes :: proc(t:^testing.T) {
-    spec:=Emitter_Info{info={drag=1.25,orbit_speed=2,spin_drag=0.75,gravity=0.25}}
-    d:=Emitter_Desc{spec=&spec,transform=1}
-    birth:=Gpu_Particle{position={2,0,1},velocity={1,2,0},rotation=0.2,spin=3}
+analytical_motion_matches_integrated_curl_drag_orbit_and_carried_axes :: proc(t:^testing.T) {
+    spec:=Emitter_Info{info={drag=1.25,orbit_speed=2,spin_drag=0.75,gravity=0.25,
+        noise=0.65,noise_frequency=15,noise_octaves=3,lifetime={2,2},
+        velocity={{1,2,0},{1,2,0}},spin={3,3},rotation={0.2,0.2}}}
+    sync:Particle_Sync
+    started:u64
+    clock:=Emitter_Clock{time=0.23,emitted=33}
+    births_add(&clock,0,1,1,0)
+    d:=Emitter_Desc{id=7,spec=&spec,transform=1,previous=1,view=1}
+    emitter_schedule(&d,&clock,&sync,false,false,&started)
+    before,_,born:=stateless_eval(&d,0)
+    if !testing.expect(t,born && sync.curl_ready && d.curl==&sync.curl) {return}
+    stored,analytical:Gpu_Emitter
+    emitter_row(&analytical,&Pool_Slot{desc=d,stateless=d.stateless},16)
+    spec.info.lit=true
+    emitter_schedule(&d,&clock,&sync,false,false,&started)
+    emitter_row(&stored,&Pool_Slot{desc=d,stateless=d.stateless},16)
+    if !testing.expect(t,!d.stateless && d.curl==&sync.curl && stored.noise==analytical.noise &&
+        stored.modes==analytical.modes && stored.modes.w==size_of(Gpu_Fields)) {return}
+
+    // Read adjacent float3s with the shader's byte stride, including the last-to-first row.
+    sample :: proc(g:^Gpu_Emitter,table:^Curl_Table,seed:u32,age:f32) -> (offset:[3]f32) {
+        cells:=(^[CURL_PATHS*CURL_STEPS][3]f32)(rawptr(table))
+        for i in 0..<g.modes.x {
+            frequency:=f32(u32(1)<<i)
+            x:=math.mod(age*g.noise.y*frequency,f32(CURL_STEPS-1))
+            k:=int(x)
+            row:=int((seed+i)%CURL_PATHS)
+            a,b:=row*CURL_STEPS+k,((row+1)%CURL_PATHS)*CURL_STEPS+k
+            u:=math.lerp(cells[a],cells[a+1],x-f32(k))
+            v:=math.lerp(cells[b],cells[b+1],x-f32(k))
+            offset+=math.lerp(u,v,f32((seed+i)>>8)*(1.0/16777216))*(g.noise.x/frequency)
+        }
+        return
+    }
+    spawn:=d.spawns[0]
+    seed:=particle_hash(particle_hash(stored.random.x*9781+spawn.birth*26699)~0x9e3779b9)
+    testing.expect(t,spawn.count==1 && seed==before.seed && spawn.age==before.age)
+    a,drag,spin:=stored.acceleration.xyz,stored.acceleration.w,stored.style.w
+    travel,pull:=stateless_response(spawn.age,drag)
+    offset:=stored.velocity_a.xyz*travel+a*pull+sample(&stored,&sync.curl,seed,spawn.age)
+    promoted:=mm.quat_rotate(mm.quat_axis_angle({0,1,0},stored.swirl.z*spawn.age),offset)
+    testing.expect(t,linalg.length(promoted-before.position)<1e-5)
+
+    birth:=Gpu_Particle{position={2,0,1},velocity={1,2,0},rotation=0.2,spin=3,seed=seed}
     integrated:=birth
     h:=f32(1.0/EVAL_HZ)
-    turn:=mm.quat_axis_angle({0,1,0},spec.info.orbit_speed*h)
-    a:=GRAVITY*spec.info.gravity
-    drag,spin:=spec.info.drag,spec.info.spin_drag
+    turn:=mm.quat_axis_angle({0,1,0},stored.swirl.z*h)
     first,second:=stateless_response(h,drag)
-    previous:=[3]f32{}
-    for _ in 0..<EVAL_HZ {
-        previous=integrated.position
-        integrated.position=mm.quat_rotate(turn,previous+integrated.velocity*first+a*second)
+    prior:=birth.position
+    for frame in 0..<EVAL_HZ {
+        age:=f32(frame+1)*h
+        previous:=integrated.position
+        delta:=sample(&stored,&sync.curl,birth.seed,age)-sample(&stored,&sync.curl,birth.seed,age-h)
+        delta=mm.quat_rotate(mm.quat_axis_angle({0,1,0},stored.swirl.z*(age-h)),delta)
+        integrated.position=mm.quat_rotate(turn,previous+integrated.velocity*first+a*second+delta)
         integrated.velocity=mm.quat_rotate(turn,integrated.velocity*math.exp(-drag*h)+a*first)
         integrated.rotation+=integrated.spin*(1-math.exp(-spin*h))/spin
         integrated.spin*=math.exp(-spin*h)
+        now,rotation:=stateless_position_rotation(&d,birth,age)
+        testing.expectf(t,linalg.length(now-integrated.position)<1e-4 &&
+            abs(rotation-integrated.rotation)<1e-4,"position and spin at %v",age)
+        testing.expectf(t,linalg.length((now-prior)/h-(integrated.position-previous)/h)<1e-3,
+            "velocity at %v",age)
+        prior=now
     }
-    now,rotation:=stateless_position_rotation(&d,birth,1)
-    prior,_:=stateless_position_rotation(&d,birth,1-h)
-    testing.expect(t,linalg.length(now-integrated.position)<1e-4 && abs(rotation-integrated.rotation)<1e-4)
-    testing.expect(t,linalg.length((now-prior)/h-(integrated.position-previous)/h)<1e-3)
     spec.info={local_space=true,lifetime={2,2},acceleration={0,2,0},
         velocity={{1,0,0},{1,0,0}}}
     d.stateless=true

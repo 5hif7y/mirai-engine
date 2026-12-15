@@ -110,6 +110,29 @@ particle_document_parameters_take_the_kind_the_program_declares_and_go_back_to_t
 }
 
 @(test)
+particle_api_round_trips_typed_parameters_per_layer :: proc(t:^testing.T) {
+    renderer:=new(gpu.Renderer,context.temp_allocator)
+    renderer.programs={loaded=true,programs={{id=1,name="Test",domain=.Vfx,parameters={
+        {name="tint",kind=.Float,components=3},{name="on",kind=.Bool,components=1},
+    }}}}
+    s:=new(editor.Session,context.temp_allocator)
+    s.app=&host.App{renderer=renderer,assets=&host.Assets{renderer=renderer}}
+    file:Particle_File
+    base.text_set(file.info.program[:],"Test")
+    call:=api.Call{allocator=context.temp_allocator}
+    text::`{"tint":[0.25,0.5,1],"on":true}`
+    testing.expect(t,particle_parameters_read(s,&call,text,&file.info,&file,1))
+    params:=file.parameters[:file.parameter_count]
+    testing.expect_value(t,string(particle_parameters_json(&call,params,1)),text)
+    testing.expect_value(t,string(particle_parameters_json(&call,params)),"{}")
+    for invalid in ([]string{`{"tint":1}`,`{"tint":[1,2]}`,`{"tint":[1,2,3,4]}`,`{"on":[2]}`}) {
+        call={allocator=context.temp_allocator}
+        testing.expect(t,!particle_parameters_read(s,&call,invalid,&file.info,&file) &&
+            call.error.code==api.INVALID_PARAMS)
+    }
+}
+
+@(test)
 particle_document_builds_the_rows_of_every_field_and_its_eyes_hide_them :: proc(t:^testing.T) {
     ctx:ui.Context
     if !testing.expect(t,ui.context_init(&ctx,{}) && kit.theme_set(&ctx)) {return}
@@ -212,7 +235,6 @@ particle_api_and_preview_keep_independent_layer_edits_on_reload :: proc(t:^testi
     testing.expect(t,file.info.rate==25 && file.layer_count==1 && file.layers[0].rate==2 && file.hidden_count==1)
     mode,reason:=asset_layer_mode(&file.layers[0])
     testing.expect(t,mode=="stateful" && reason=="depth_sort" && !preview_stateless(&file.info,file.layers[:1]))
-    file.info.lit,file.layers[0].lit=false,false
     held,now:=file,file
     held.layers[0].sort=false
     held.layers[0].bursts[1].count=7
@@ -225,19 +247,20 @@ particle_api_and_preview_keep_independent_layer_edits_on_reload :: proc(t:^testi
     orbit.orbit_speed,orbit.acceleration=2,{1,0,0}
     testing.expect(t,!preview_stateless(&orbit,held.layers[:1]))
     override:=preview_values(&held,&now)
-    testing.expect(t,override.count==2 && override.layers[0]==2 && override.layers[1]==2)
+    testing.expect_value(t,string(particle_overrides_json(&call,&override)),
+        `{"layers.1.bursts.1.count":7,"layers.1.sort":false}`)
+    testing.expect_value(t,string(particle_overrides_json(&call,&vfx.Particle_Override{})),"{}")
 }
 
 @(test)
 an_analytical_preview_seeks_every_clock_even_after_its_last_birth :: proc(t:^testing.T) {
     p:=Effect_Preview{emitter=core.Entity(3),stateless=true}
     clocks:vfx.Particle_Clocks
-    resize(&clocks.layers,1)
-    defer delete(clocks.layers)
+    defer core.value_free(&clocks,type_info_of(vfx.Particle_Clocks))
     primary,_:=core.entity_map_put(&clocks.clocks,p.emitter,vfx.Emitter_Clock{layers=1})
-    other,_:=core.entity_map_put(&clocks.layers[0],p.emitter,vfx.Emitter_Clock{done=true})
-    defer core.entity_map_destroy(&clocks.clocks)
-    defer core.entity_map_destroy(&clocks.layers[0])
+    if !testing.expect(t,core.pool_resize(&clocks.layers,&primary.layer_group,1)) {return}
+    other:=vfx.clock_find(&clocks,p.emitter,1)
+    other.done=true
     primary.emission={duration=1,rate=4,longest=1,prewarm=true}
     other.emission={duration=1,longest=1,bursts={0={count=2}}}
     for time,i in ([]f32{300,0.25,0,12.5}) {

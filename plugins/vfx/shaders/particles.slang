@@ -58,7 +58,7 @@ struct Particle_Emitter {
     float4 velocity_a;
     float4 velocity_b;
     float4 acceleration;  // w drag
-    float4 noise;         // strength, frequency, speed; w the share of the gravity of where a particle is
+    float4 noise;         // curl amplitude and steps/s, unused, gravity scale
     float4 collide;       // bounce, friction, life lost; w metres a Distort sprite shifts what is behind it (Particle_Info.distortion)
     float4 look;          // stretch, soft, intensity, flipbook speed
     float4 attractor;
@@ -689,40 +689,6 @@ float4 particle_gradient(uint slot, float x) {
     return previous;
 }
 
-// What the places of the particles of an emitter are relative to: the origin of the frame, in steps,
-// or nothing for those of an effect view. Only for what needs the place of the world (origin.slang).
-int3 particle_origin(uint slot) {
-    return (particle_emitters[slot].range.w & PARTICLE_FLAG_VIEW) != 0u ? int3(0) : frame.origin.xyz;
-}
-
-float lattice(int3 i) {
-    uint h = hash_u32(uint(i.x) * 73856093u ^ uint(i.y) * 19349663u ^ uint(i.z) * 83492791u);
-    return float(h >> 8) * (2.0 / 16777216.0) - 1.0;
-}
-
-// Value noise and its gradient at base + x, base a lattice point: x value, yzw
-// derivatives.
-float4 noise_gradient(int3 base, float3 x) {
-    int3 i = base + int3(floor(x));
-    float3 w = frac(x);
-    float3 u = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
-    float3 du = 30.0 * w * w * (w * (w - 2.0) + 1.0);
-    float a = lattice(i), b = lattice(i + int3(1, 0, 0)), c = lattice(i + int3(0, 1, 0)), d = lattice(i + int3(1, 1, 0));
-    float e = lattice(i + int3(0, 0, 1)), f = lattice(i + int3(1, 0, 1)), g = lattice(i + int3(0, 1, 1)), h = lattice(i + int3(1, 1, 1));
-    float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + f, k7 = -a + b + c - d + e - f - g + h;
-    float value = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
-    float3 gradient = du * float3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z, k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x, k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
-    return float4(value, gradient);
-}
-
-// A flow without sources or sinks: the curl of three noise fields, at base + p.
-float3 curl_noise(int3 base, float3 p) {
-    float3 x = noise_gradient(base, p).yzw;
-    float3 y = noise_gradient(base, p + float3(31.416, -47.853, 12.679)).yzw;
-    float3 z = noise_gradient(base, p + float3(-233.145, 113.29, 71.27)).yzw;
-    return float3(z.y - y.z, x.z - z.x, y.x - x.y);
-}
-
 float3 particle_center(uint slot) {
     return transform_point(particle_emitters[slot].world, float3(0.0));
 }
@@ -802,7 +768,7 @@ void shape_sample(uint slot, inout uint seed, out float3 position, out float3 di
 
 uint particle_birth_seed(uint slot, uint birth) { return hash_u32(hash_u32(particle_emitters[slot].random.x * 9781u + birth * 26699u) ^ 0x9E3779B9u); }
 
-// Offset from the birth origin, in world axes. A point uses the launch direction.
+// Offset from the birth origin. A point uses the launch direction.
 float3 particle_launch(uint slot, inout uint seed, float3 offset, float3 direction,
                        float3 inherited, inout float3 position, bool local_space = false) {
     float2 speed = particle_emitters[slot].lifetime_speed.zw;
@@ -825,69 +791,35 @@ float3 particle_launch(uint slot, inout uint seed, float3 offset, float3 directi
     return velocity;
 }
 
-float3 particle_flow(uint slot, float3 position, float time) {
-    float3 flow = float3(0.0);
+// The two modes launch in the same axes before adding the birth center.
+// Interpolating vectors keeps radial impulses independent of world translation.
+float3 particle_shape_launch(uint slot, inout uint seed, out float3 position,
+                             float t = 1.0, float3 inherited = float3(0.0)) {
+    float3 local, direction;
+    shape_sample(slot, seed, local, direction);
+    bool carried = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u;
+    float3 offset = local;
+    if (!carried) {
+        offset = transform_vector(particle_emitters[slot].world, local);
+        if (t < 1.0) offset = lerp(transform_vector(particle_emitters[slot].previous, local), offset, t);
+        direction = particle_unit(transform_vector(particle_emitters[slot].world, direction), direction);
+    }
+    position = offset;
+    return particle_launch(slot, seed, offset, direction, inherited, position, carried);
+}
+
+float3 particle_vortex(uint slot, float3 position) {
     float2 vortex = particle_emitters[slot].swirl.xy;
-    if (any(vortex != 0.0)) {
-        float3 axis = particle_axis(slot);
-        float3 radial = position - particle_center(slot);
-        radial -= axis * dot(radial, axis);
-        radial /= length(radial) + 0.25;
-        flow = cross(axis, radial) * vortex.x - radial * vortex.y;
-    }
-    float4 noise = particle_emitters[slot].noise;
-    if (noise.x != 0.0) {
-        uint octaves = clamp(particle_emitters[slot].modes.x, 1u, 3u);
-        float3 drift = float3(0.0, time * noise.z, 0.0);
-        for (uint i = 0u; i < octaves; i++) {
-            int3 whole;
-            float3 part;
-            float frequency = float(1u << i);
-            float scale = noise.y * frequency;
-            origin_lattice(particle_origin(slot), float3(scale), whole, part);
-            flow += curl_noise(whole, part + position * scale + drift * frequency) * (noise.x / frequency);
-        }
-    }
-    return flow;
+    if (!any(vortex != 0.0)) return float3(0.0);
+    float3 axis = particle_axis(slot);
+    float3 radial = position - particle_center(slot);
+    radial -= axis * dot(radial, axis);
+    radial /= length(radial) + 0.25;
+    return cross(axis, radial) * vortex.x - radial * vortex.y;
 }
 
 float3x3 orbit_turn(float3 axis, float angle) {
     return particle_quat_matrix(float4(axis * sin(0.5 * angle), cos(0.5 * angle)));
-}
-
-// Keep the free velocity in storage. Rendering also sees the displacement of the orbit.
-float3 particle_draw_velocity(uint slot, Particle p) {
-    float speed = particle_emitters[slot].swirl.z;
-    if (speed == 0.0) return p.velocity;
-    bool local = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u;
-    float3 axis = local ? float3(0, 1, 0) : particle_axis(slot);
-    float3 offset = local ? p.position : p.position - particle_center(slot);
-    float h = min(max(p.age, 0.0), 1.0 / float(EVAL_HZ));
-    float3 previous = mul(orbit_turn(axis, -speed * h), offset - p.velocity * h);
-    return (offset - previous) / max(h, 1e-4);
-}
-
-// Rotate both the offset and the free velocity, preserving their lengths.
-void particle_orbit(uint slot, float dt, inout float3 position, inout float3 velocity) {
-    float angle = particle_emitters[slot].swirl.z * dt;
-    if (angle == 0.0) return;
-    float3 center = particle_center(slot);
-    float3x3 turn = orbit_turn(particle_axis(slot), angle);
-    position = center + mul(turn, position - center);
-    velocity = mul(turn, velocity);
-}
-
-// Integrate exponential damping over the interval, including prewarmed births.
-void particle_spin(uint slot, float dt, inout float rotation, inout float spin) {
-    float drag = particle_emitters[slot].style.w;
-    if (drag == 0.0) {
-        rotation += spin * dt;
-        return;
-    }
-    float x = drag * dt;
-    float decay = exp(-x);
-    rotation += spin * (x < 0.001 ? dt * (1.0 - 0.5 * x) : (1.0 - decay) / drag);
-    spin *= decay;
 }
 
 // Where a particle is in the world, relative to the origin of the frame.
@@ -1053,18 +985,92 @@ float3 particle_streamline(uint slot, uint seed, float step) {
     return lerp(u, v, float(seed >> 8u) * (1.0 / 16777216.0));
 }
 
+// Curl is a displacement in the orbit's rotating frame, never a force.
+float3 particle_curl(uint slot, uint seed, float age) {
+    float2 noise = particle_emitters[slot].noise.xy;
+    float3 offset = float3(0.0);
+    uint octaves = clamp(particle_emitters[slot].modes.x, 1u, 3u);
+    for (uint i = 0u; i < octaves; i++) {
+        float frequency = float(1u << i);
+        offset += particle_streamline(slot, seed + i, age * noise.y * frequency) * (noise.x / frequency);
+    }
+    return offset;
+}
+
+float3 particle_orbit_axis(uint slot) {
+    return (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u
+        ? float3(0, 1, 0) : particle_axis(slot);
+}
+
+// The prior offset is already in the position. Advance only the difference,
+// turned to the same axes as the free velocity at the start of the interval.
+float3 particle_curl_delta(uint slot, uint seed, float age, float h) {
+    if (particle_emitters[slot].noise.x == 0.0) return float3(0.0);
+    float3 delta = particle_curl(slot, seed, age);
+    float before = age - h;
+    if (before <= 0.0) return delta;
+    delta -= particle_curl(slot, seed, before);
+    float angle = particle_emitters[slot].swirl.z * before;
+    return angle == 0.0 ? delta : mul(orbit_turn(particle_orbit_axis(slot), angle), delta);
+}
+
+// In storage axes, relative to the orbit center. Analytical evaluation and
+// pre-aged births both take one interval from birth. Simulation takes substeps.
+void particle_advance(uint slot, uint seed, float age, float h, float3 acceleration,
+                      inout float3 offset, inout float3 velocity) {
+    float drag = particle_emitters[slot].acceleration.w;
+    float2 response = particle_response(h, drag);
+    offset += velocity * response.x + acceleration * response.y;
+    velocity = velocity * exp(-drag * h) + acceleration * response.x;
+    offset += particle_curl_delta(slot, seed, age, h);
+    float angle = particle_emitters[slot].swirl.z * h;
+    if (angle != 0.0) {
+        float3x3 turn = orbit_turn(particle_orbit_axis(slot), angle);
+        offset = mul(turn, offset);
+        velocity = mul(turn, velocity);
+    }
+}
+
+// Programs, world forces and collision queries work in world coordinates.
+void particle_integrate(uint slot, uint seed, float age, float h, float3 acceleration,
+                        inout float3 position, inout float3 velocity,
+                        inout float rotation, inout float spin) {
+    bool orbit = particle_emitters[slot].swirl.z != 0.0;
+    bool local = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u
+              && (orbit || particle_emitters[slot].noise.x != 0.0);
+    float3 center = orbit ? particle_center(slot) : float3(0.0);
+    if (local) {
+        position = transform_point(particle_emitters[slot].from_world, position);
+        velocity = transform_vector(particle_emitters[slot].from_world, velocity);
+        acceleration = transform_vector(particle_emitters[slot].from_world, acceleration);
+    } else position -= center;
+    particle_advance(slot, seed, age, h, acceleration, position, velocity);
+    if (local) {
+        position = transform_point(particle_emitters[slot].world, position);
+        velocity = transform_vector(particle_emitters[slot].world, velocity);
+    } else position += center;
+    float drag = particle_emitters[slot].style.w;
+    rotation += spin * particle_response(h, drag).x;
+    spin *= exp(-drag * h);
+}
+
+// Keep the free velocity in storage. Facing and stretch also see orbit and curl.
+float3 particle_draw_velocity(uint slot, Particle p) {
+    float speed = particle_emitters[slot].swirl.z;
+    if (speed == 0.0 && particle_emitters[slot].noise.x == 0.0) return p.velocity;
+    float h = min(max(p.age, 0.0), 1.0 / float(EVAL_HZ));
+    float3 delta = particle_curl_delta(slot, p.seed, p.age, h);
+    if (speed == 0.0) return p.velocity + delta / max(h, 1e-4);
+    bool local = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u;
+    float3 offset = local ? p.position : p.position - particle_center(slot);
+    float3 previous = mul(orbit_turn(particle_orbit_axis(slot), -speed * h), offset - p.velocity * h);
+    return (offset - previous + delta) / max(h, 1e-4);
+}
+
 // Offsets relative to the birth center preserve precision during differencing.
 float4 stateless_position_rotation(uint slot, Particle birth, float age) {
-    float4 force = particle_emitters[slot].acceleration;
-    float2 response = particle_response(age, force.w);
-    float3 offset = birth.position + birth.velocity * response.x + force.xyz * response.y;
-    float2 noise = particle_emitters[slot].noise.xy;
-    if (noise.x != 0.0) offset += particle_streamline(slot, birth.seed, age * noise.y) * noise.x;
-    float angle = particle_emitters[slot].swirl.z * age;
-    if (angle != 0.0) {
-        bool local = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u;
-        offset = mul(orbit_turn(local ? float3(0, 1, 0) : particle_axis(slot), angle), offset);
-    }
+    float3 offset = birth.position, velocity = birth.velocity;
+    particle_advance(slot, birth.seed, age, age, particle_emitters[slot].acceleration.xyz, offset, velocity);
     float rotation = birth.rotation + birth.spin * particle_response(age, particle_emitters[slot].style.w).x;
     return float4(offset, rotation);
 }
@@ -1104,13 +1110,7 @@ bool particle_stateless_eval(uint slot, uint instance_id, out Particle p, out Pa
     float age = max(0.0, asfloat(spawn.w) - float(instant) * spacing);
     uint birth = spawn.z + instance_id;
     uint seed = hash_u32(particle_emitters[slot].random.x * 9781u + birth * 26699u);
-    float3 local, direction;
-    shape_sample(slot, seed, local, direction);
-    bool carried = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u;
-    float3 offset = carried ? local : transform_vector(particle_emitters[slot].world, local);
-    float3 along = carried ? direction : particle_unit(transform_vector(particle_emitters[slot].world, direction), direction);
-    p.position = offset;
-    p.velocity = particle_launch(slot, seed, offset, along, float3(0.0), p.position, carried);
+    p.velocity = particle_shape_launch(slot, seed, p.position);
     float2 life = particle_emitters[slot].lifetime_speed.xy;
     p.lifetime = lerp(life.x, life.y, random01(seed));
     if (age >= p.lifetime) return false;

@@ -133,19 +133,16 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     // Its age before a hit takes life from it: what its trail counts.
     float lived = v.age;
     if (h > 0.0 && !moved) {
-        float4 drag = particle_emitters[slot].acceleration;
-        float3 acceleration = drag.xyz + particle_fields(slot, params.fields, v.position);
-        acceleration += particle_flow(slot, v.position, time);
+        float3 acceleration = particle_emitters[slot].acceleration.xyz + particle_fields(slot, params.fields, v.position);
+        acceleration += particle_vortex(slot, v.position);
         float4 attractor = particle_emitters[slot].attractor;
         if (attractor.w != 0.0) {
             float3 toward = transform_point(particle_emitters[slot].world, attractor.xyz) - v.position;
             float distance = length(toward);
             if (distance > 1e-4) acceleration += toward / distance * attractor.w * min(distance, 1.0);
         }
-        float2 response = particle_response(h, drag.w);
-        float3 velocity = v.velocity * exp(-drag.w * h) + acceleration * response.x;
-        float3 next = v.position + v.velocity * response.x + acceleration * response.y;
-        particle_orbit(slot, h, next, velocity);
+        float3 next = v.position, velocity = v.velocity;
+        particle_integrate(slot, v.seed, v.age, h, acceleration, next, velocity, v.rotation, v.spin);
         float radius = v.size * 0.5;
         bool hit = false;
         float3 normal = float3(0.0, 1.0, 0.0);
@@ -171,7 +168,6 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
             v.age += collide.z * v.lifetime;
             event_push(slot, PARTICLE_EVENT_COLLISION, next, velocity, p.color, v.seed);
         }
-        particle_spin(slot, h, v.rotation, v.spin);
         v.position = next;
         v.velocity = velocity;
     }

@@ -69,13 +69,8 @@ bool particle_start(uint slot, uint seed, uint birth, float3 world_position, flo
     v.mesh = particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH ? particle_mesh_pick(slot, random01(seed)) : 0u;
     if (lived > 0.0) {
         float3 acceleration = particle_emitters[slot].acceleration.xyz + particle_fields(slot, params.fields, v.position);
-        acceleration += particle_flow(slot, v.position, time);
-        float drag = particle_emitters[slot].acceleration.w;
-        float2 response = particle_response(lived, drag);
-        v.position += v.velocity * response.x + acceleration * response.y;
-        v.velocity = v.velocity * exp(-drag * lived) + acceleration * response.x;
-        particle_orbit(slot, lived, v.position, v.velocity);
-        particle_spin(slot, lived, v.rotation, v.spin);
+        acceleration += particle_vortex(slot, v.position);
+        particle_integrate(slot, v.seed, lived, lived, acceleration, v.position, v.velocity, v.rotation, v.spin);
     }
     particle_program_initialize(slot, index, birth, time, values, v);
     Particle p;
@@ -143,26 +138,19 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         uint seed = hash_u32(particle_emitters[slot].random.x * 9781u + birth * 26699u);
         float3 moved = emitter_velocity(slot, frame_dt);
         float t = frame_dt > 0.0 ? saturate(born / frame_dt) : 1.0;
-        float3 position, along, inherited;
+        float3 center = particle_center(slot) - moved * since_birth;
+        float3 position, velocity;
         if (particle_emitters[slot].kinds.x == PARTICLE_SHAPE_SURFACE) {
             Mirai_Vfx_Surface s = particle_surface_sample(particle_resource(slot, 0u), seed, frame_dt);
             if (!s.valid) return;
-            // The surface moved with its velocity since the birth.
             position = s.position - s.velocity * since_birth;
-            along = s.normal;
-            inherited = particle_inherited(slot, s.velocity, moved);
+            velocity = particle_launch(slot, seed, position - center, s.normal,
+                                       particle_inherited(slot, s.velocity, moved), position);
         } else {
-            float3 local, direction;
-            shape_sample(slot, seed, local, direction);
-            position = transform_point(particle_emitters[slot].world, local);
-            if (!local_space) {
-                position = lerp(transform_point(particle_emitters[slot].previous, local), position, t);
-            }
-            along = particle_unit(transform_vector(particle_emitters[slot].world, direction), direction);
-            inherited = particle_inherited(slot, moved, moved);
+            velocity = particle_shape_launch(slot, seed, position, t, particle_inherited(slot, moved, moved));
+            position = local_space ? particle_world(slot, position) : center + position;
+            velocity = particle_world_vector(slot, velocity);
         }
-        float3 center = particle_center(slot) - moved * since_birth;
-        float3 velocity = particle_launch(slot, seed, position - center, along, inherited, position);
         // Born at `born` in the frame: the rest of its step moves it. Born before the frame, it lived the time before.
         float start = float(params.step) * h;
         particle_start(slot, seed, birth, position, velocity, born >= 0.0 ? start - born : 0.0, max(-born, 0.0), frame_step.w - age, particle_birth_pose(slot, t), float4(1.0), 1.0, float4(0.0), ribbon);

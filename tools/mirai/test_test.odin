@@ -294,6 +294,8 @@ test_subtrees_select_each_package_once_in_folder_order :: proc(t:^testing.T) {
         if !testing.expectf(t,problem=="" && len(packages)==len(c.want),"%v: %s %v",c.args,problem,packages) {continue}
         for p,i in packages {testing.expect_value(t,p.folder,project.path(root,c.want[i]))}
     }
+    source:="package example\n@(test)\nchosen :: proc(t:^testing.T) {}\n"
+    testing.expect(t,os.write_entire_file(project.path(root,"src/a/a_test.odin"),source)==nil)
     for failed_only in ([]bool{false,true}) {
         asked:=make([dynamic]Test_Package)
         testing.expect(t,test_package_take(root,"src/a",&asked))
@@ -301,7 +303,24 @@ test_subtrees_select_each_package_once_in_folder_order :: proc(t:^testing.T) {
         testing.expect(t,test_package_take(root,"src/a/...",&asked))
         packages,problem:=test_packages_expand(root,project.path(root,"empty"),asked,failed_only)
         if testing.expect(t,problem=="" && len(packages)==2) {
+            testing.expect(t,test_names_check(root,packages[:],failed_only,false))
             testing.expect_value(t,len(packages[0].names),failed_only?1:0)
+        }
+    }
+    testing.expect(t,os.write_entire_file(project.path(root,"src/a/empty_test.odin"),"package example\n")==nil)
+    for filter in ([]string{"missing_test","a_test.odin","empty_test.odin","missing_test.odin"}) {
+        for subtree_first in ([]bool{false,true}) {
+            asked:=make([dynamic]Test_Package)
+            if subtree_first {testing.expect(t,test_package_take(root,"src/...",&asked))}
+            testing.expect(t,test_package_take(root,"src/a",&asked))
+            explicit:=&asked[len(asked)-1]
+            if strings.has_suffix(filter,".odin") {append(&explicit.files,filter)} else {append(&explicit.names,filter)}
+            if !subtree_first {testing.expect(t,test_package_take(root,"src/...",&asked))}
+            packages,problem:=test_packages_expand(root,root,asked,false)
+            if !testing.expect(t,problem=="" && len(packages)==len(src)) {continue}
+            valid:=test_names_check(root,packages[:],false,false)
+            testing.expectf(t,valid==(filter=="a_test.odin"),"%s, subtree first %v",filter,subtree_first)
+            if valid {testing.expect(t,len(packages[0].names)==0 && !packages[0].nothing)}
         }
     }
 }

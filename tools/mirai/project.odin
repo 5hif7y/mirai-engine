@@ -507,7 +507,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
             engine=engine.mode,store_root=store_root,asset_skip=library_only,org_cache=kai_assets.org_cache_open,parsed=parsed})
         workspace.lock_release(&engine_writes)
         defer build.job_destroy(job)
-        if shaders_wanted && job.result.status!=.Failed {generation=project_shaders_start(p,launch!=nil)}
+        if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p,launch=launch!=nil)}
         build.job_wait(job)
         result:=&job.result
         for file in result.bindings {fmt.fprintfln(log,"%s written: the Odin bindings of the shaders.",file)}
@@ -566,13 +566,6 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     }
     if target==.Editor && rebuilt && !editor_methods_register(root,p.root,engine) {return 1,"",shaders_failed}
     return 0,output,shaders_failed
-}
-
-// A library rebuild can leave the entire published shader generation current.
-@(private)
-project_shaders_start :: proc(p:^project.Project,launch:bool) -> ^build.Shaders_Job {
-    if build.shaders_current(p) {return nil}
-    return build.shaders_start(p,launch=launch)
 }
 
 // Waits for a generation of the shaders of a project, saying it compiles

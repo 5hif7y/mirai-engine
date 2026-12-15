@@ -1219,7 +1219,7 @@ scene_read_filters_and_round_trips_subtrees :: proc(t:^testing.T) {
 }
 
 @(test)
-scene_and_ui_write_and_patch_accept_stdin_dash :: proc(t:^testing.T) {
+author_writes_and_patches_accept_stdin_files_and_inline_json :: proc(t:^testing.T) {
     root,engine,copied:=template_copy(t,"stdin-dash")
     if !copied {return}
     run_stdin :: proc(stdin_text:string,args:..string) -> Run_Result {
@@ -1282,6 +1282,31 @@ scene_and_ui_write_and_patch_accept_stdin_dash :: proc(t:^testing.T) {
         testing.expect(t,result.code==0,result.err)
     }
     testing.expect(t,strings.contains(call(base_args,"","ui","read","hud/file.ui").out,`"text": "Last"`))
+    scene_file:="arena/file.scene"
+    testing.expect(t,os.write_entire_file(file,`{"entities":[{"name":"Before"}]}`)==nil)
+    scene_made:=call(base_args,"","scene","write",scene_file,"--file",file)
+    testing.expect(t,scene_made.code==0,scene_made.err)
+    added:=call(base_args,"","scene","patch",scene_file,`{"entities":[{"name":"Added"}]}`)
+    testing.expect(t,added.code==0,added.err)
+    scene_text:=call(base_args,"","scene","read",scene_file)
+    testing.expect(t,strings.contains(scene_text.out,"Added") && strings.contains(scene_text.out,"Before"),scene_text.err)
+
+    table:="data/fruit.records"
+    testing.expect(t,os.write_entire_file(file,`{"columns":[{"name":"cost","kind":"int"}]}`)==nil)
+    created:=call(base_args,"","records","create",table,file)
+    if !testing.expect(t,created.code==0,created.err) {return}
+    rows:=call(base_args,"","records","write",table,`{"rows":[{"name":"Pear","values":{"cost":4}}]}`)
+    testing.expect(t,rows.code==0,rows.err)
+    testing.expect(t,os.write_entire_file(file,`{"rows":[{"name":"Pear","values":{"cost":7}}]}`)==nil)
+    changed:=call(base_args,"","records","patch",table,"--file",file)
+    testing.expect(t,changed.code==0,changed.err)
+    read:=call(base_args,"","records","read",table)
+    fruit:struct {rows:[]struct {values:struct {cost:int}}}
+    testing.expect(t,read.code==0 && serial.text_decode(read.out,&fruit,context.temp_allocator,skip_unknown=true)=="" &&
+        len(fruit.rows)==1 && fruit.rows[0].values.cost==7,read.out)
+    from_pipe:=call(base_args,`{"rows":[]}`,"records","write",table,"-")
+    testing.expect(t,from_pipe.code==0,from_pipe.err)
+
     // Duplicate '-' in one batch is refused cleanly.
     dup:=call(base_args,`{"entities":[]}`,"scene","patch","arena/from_stdin.scene","-","arena/from_stdin.scene","-")
     testing.expectf(t,dup.code==2 && strings.contains(dup.err,"stdin '-' can only be used once"),"%d %s",dup.code,dup.err)

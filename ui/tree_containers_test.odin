@@ -721,3 +721,45 @@ arrows_keep_the_nearest_column_or_row_between_a_grid_and_floating_lists :: proc(
         }
     }
 }
+
+@(test)
+arrows_align_facing_edges_across_fractional_rows_and_wraps :: proc(t:^testing.T) {
+    ctx:Context
+    desc:=TEST_SMALL
+    desc.navigation=true
+    if !testing.expect(t,test_context_init(&ctx,desc)) {return}
+    defer context_destroy(&ctx)
+    s:Test_Containers
+    test_containers_init(t,&s)
+    defer test_containers_destroy(&s)
+    grid:=tree_node(&s.tree,-1,{kind=.Box,name="grid",flags={.Wrap_X,.Wrap_Y},
+        layout={width=fixed(160),height=fixed(160),direction=.Grid,columns=2}})
+    for name in ([]string{"first","aligned","from"}) {
+        tree_node(&s.tree,grid,{kind=.Button,name=name,layout={width=fixed(40),height=fixed(40)}})
+    }
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host)) {return}
+    input:=test_input()
+    test_frame(&ctx,&input,test_containers_build,&s)
+    first:=widget_previous(&ctx,tree_element_id(&ctx,"first"))
+    aligned:=widget_previous(&ctx,tree_element_id(&ctx,"aligned"))
+    from:=widget_previous(&ctx,tree_element_id(&ctx,"from"))
+    if !testing.expect(t,first!=nil && aligned!=nil && from!=nil) {return}
+    for offset in ([]f32{0,.0001,.001,.5}) {
+        from.rect={40,100,40,40}
+        first.rect={10,0,40,40}
+        aligned.rect={50,offset,40,40}
+        testing.expect_value(t,focus_neighbor(&ctx,from.id,{0,1}),aligned.id)
+        aligned.rect.y=-offset
+        testing.expect_value(t,focus_neighbor(&ctx,from.id,{0,-1}),aligned.id)
+        from.rect={100,40,40,40}
+        first.rect={0,10,40,40}
+        aligned.rect={offset,50,40,40}
+        testing.expect_value(t,focus_neighbor(&ctx,from.id,{1,0}),aligned.id)
+        aligned.rect.x=-offset
+        testing.expect_value(t,focus_neighbor(&ctx,from.id,{-1,0}),aligned.id)
+    }
+    // The longer widget has the farther center but its incoming edge is nearer.
+    first.rect={40,40,20,40}
+    aligned.rect={0,40,90,40}
+    testing.expect_value(t,focus_neighbor(&ctx,from.id,{-1,0}),aligned.id)
+}

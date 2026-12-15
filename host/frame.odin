@@ -861,6 +861,13 @@ app_player_rect :: proc "contextless" (app:^App,slot,count:int) -> [4]i32 {
     return rect
 }
 
+// Window size in points, also before the first frame supplies UI input.
+app_ui_size :: proc "contextless" (app:^App) -> [2]f32 {
+    size:=app.ui_input.size
+    if size.x>0 && size.y>0 {return size}
+    return {f32(app.drawable.x),f32(app.drawable.y)}/max(app.density,0.01)
+}
+
 // The size in pixels of what the camera draws: its part of the drawable.
 app_scene_size :: proc "contextless" (app:^App) -> [2]f32 {
     if app.scene.z>0 && app.scene.w>0 {return {f32(app.scene.z),f32(app.scene.w)}}
@@ -982,10 +989,7 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
     app.scene,app.scene_shift={},{}
     defer app.scene,app.scene_shift=scene,shift
     ui_size:=app.ui_input.size
-    if app.ui_input.size.x<=0 || app.ui_input.size.y<=0 {
-        d:=max(app.density,0.01)
-        app.ui_input.size={f32(app.drawable.x),f32(app.drawable.y)}/d
-    }
+    app.ui_input.size=app_ui_size(app)
     defer app.ui_input.size=ui_size
     alone:=size!={}
     texture:render.Texture_Handle

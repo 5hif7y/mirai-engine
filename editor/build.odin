@@ -248,7 +248,7 @@ build_run :: proc(r:^Build_Run) {
         free_all(context.temp_allocator)
         time.sleep(10*time.Millisecond)
     }
-    if r.shaders==nil {return}
+    if r.shaders==nil || build.shaders_poll(r.shaders) {return}
     if r.job.result.status==.Failed {
         shaders_stop(r)
         return

@@ -37,7 +37,7 @@ mirai_new_makes_a_kai_workspace_unless_told_no_kai :: proc(t:^testing.T) {
 }
 
 @(test)
-library_rebuild_starts_only_a_missing_or_stale_shader_generation :: proc(t:^testing.T) {
+library_rebuild_collects_completed_shader_jobs_even_on_launch :: proc(t:^testing.T) {
     root:=base.test_folder(t,"project-shaders")
     if root=="" {return}
     m:=project.manifest_default("Shader Game")
@@ -49,14 +49,14 @@ library_rebuild_starts_only_a_missing_or_stale_shader_generation :: proc(t:^test
 
     // With no programs the current output is an absent generation, even for a launch.
     for launch in ([2]bool{false,true}) {
-        job:=project_shaders_start(&p,launch)
-        testing.expect(t,job==nil)
+        job:=build.shaders_start(&p,launch=launch)
+        testing.expect(t,job.worker==nil && build.shaders_poll(job) && job.result.status==.Up_To_Date)
         build.shaders_destroy(job)
     }
     generation:=project.shader_generation(root,context.temp_allocator)
     manifest:=project.path(generation,project.SHADERS_MANIFEST,allocator=context.temp_allocator)
     if !testing.expect(t,os.make_directory_all(generation)==nil && os.write_entire_file(manifest,"{}")==nil) {return}
-    stale:=project_shaders_start(&p,false)
+    stale:=build.shaders_start(&p)
     if !testing.expect(t,stale!=nil) {return}
     defer build.shaders_destroy(stale)
     testing.expect(t,build.shaders_wait(stale).status==.None && !os.exists(manifest))
@@ -65,7 +65,7 @@ library_rebuild_starts_only_a_missing_or_stale_shader_generation :: proc(t:^test
     sources:=project.folder_path(root,.Shaders,context.temp_allocator)
     file=project.path(sources,"pulse.slang",allocator=context.temp_allocator)
     if !testing.expect(t,os.make_directory_all(sources)==nil && os.write_entire_file(file,"//! mirai surface Pulse\n")==nil) {return}
-    missing:=project_shaders_start(&p,true)
+    missing:=build.shaders_start(&p,launch=true)
     if !testing.expect(t,missing!=nil) {return}
     defer build.shaders_destroy(missing)
     testing.expect(t,build.shaders_wait(missing).status==.Failed && missing.result.message!="")

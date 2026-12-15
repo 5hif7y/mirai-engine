@@ -1,5 +1,6 @@
 package editor
 
+import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
 import "mirai:editor/history"
@@ -191,6 +192,7 @@ pausing_takes_the_game_eye_once_and_stop_restores_the_document_camera :: proc(t:
     s,v:=&f.s,&f.viewport
     v.size={1280,720}
     v.orbit.target={30,5,-1}
+    v.orbit.roll=-.3
     edit:=v.orbit
     if !testing.expect(t,play_start(s)) {return}
     w:=shown_world(s)
@@ -200,6 +202,7 @@ pausing_takes_the_game_eye_once_and_stop_restores_the_document_camera :: proc(t:
                  mm.quat_axis_angle({0,0,1},.13)}
     for stepped in ([2]bool{false,true}) {
         game.position.x+=1
+        if stepped {game.fov=175*mm.RAD_PER_DEG}
         view^=game
         if stepped {
             play_pause(s,true,stepped=true)
@@ -214,14 +217,26 @@ pausing_takes_the_game_eye_once_and_stop_restores_the_document_camera :: proc(t:
         for _ in 0..<2 {
             viewport_camera(v)
             view_write(s,w)
-            testing.expect(t,view.camera==core.NONE && view.position==game.position &&
-                view.rotation==game.rotation && view.fov==game.fov)
-            testing.expect(t,v.camera.position==game.position && v.camera.forward==mm.quat_forward(game.rotation))
-            testing.expect(t,abs(v.orbit.yaw-.72)<1e-5 && abs(v.orbit.pitch-.4)<1e-5)
+            testing.expect(t,view.camera==core.NONE && linalg.distance(view.position,game.position)<1e-5 &&
+                mm.quat_angle(view.rotation,game.rotation)<1e-5 && view.fov==game.fov)
+            testing.expect(t,v.camera.position==view.position &&
+                linalg.distance(v.camera.forward,mm.quat_forward(game.rotation))<1e-5 &&
+                linalg.distance(v.camera.up,mm.quat_rotate(game.rotation,{0,1,0}))<1e-5)
+            testing.expect(t,abs(v.orbit.yaw-.72)<1e-5 && abs(v.orbit.pitch-.4)<1e-5 &&
+                abs(v.orbit.roll-.13)<1e-5)
         }
+        initial:=view^
         orbit_fly(&v.orbit,{0,0,1},.1,4,false)
         view_write(s,w)
-        testing.expect(t,view.position!=game.position && view.rotation==game.rotation && view.fov==game.fov)
+        testing.expect(t,linalg.distance(view.position,game.position+mm.quat_forward(game.rotation)*.4)<1e-5 &&
+            view.rotation==initial.rotation && view.fov==initial.fov)
+        eye:=view.position
+        orbit_look(&v.orbit,{1,0})
+        viewport_camera(v)
+        view_write(s,w)
+        testing.expect(t,linalg.distance(view.position,eye)<1e-5 && view.fov==initial.fov &&
+            abs(mm.quat_angle(view.rotation,game.rotation)-VIEW_LOOK_SPEED)<1e-5 &&
+            abs(v.orbit.roll-.13)<1e-5)
         orbit_look(&v.orbit,{30,20})
         orbit_fly(&v.orbit,{0,0,1},.1,4,false)
         moved:=v.orbit

@@ -1,5 +1,6 @@
 package behavior
 
+import "base:intrinsics"
 import "base:runtime"
 import "mirai:core"
 import "mirai:std/ai"
@@ -54,6 +55,8 @@ MIND_ENTITIES :: 4
 // Entity references stay visible to the scene schema, including reservation targets.
 Mind_Frame_Entities :: struct {
     gen:u32,
+    reserved_limit,reserved_priority:u8,
+    reserved_used:bool,
     entities:[MIND_ENTITIES]core.Entity,
     reserved:core.Entity,
 }
@@ -110,15 +113,29 @@ act_entity_set :: proc "contextless" (a:^ai.Act($A),slot:int,e:core.Entity) -> b
 }
 
 @(private)
-restore_reservation :: proc "contextless" (frame:^ai.Act_Frame,fe:^Mind_Frame_Entities) {
-    if fe.gen!=frame.gen || fe.reserved==core.NONE {frame.reserved={}}
-    else {frame.reserved.target=u64(fe.reserved)}
+restore_reservation :: proc "contextless" (
+    frame:^ai.Act_Frame,fe:^Mind_Frame_Entities,ctx:^ai.Mind_Context,
+) {
+    if fe.gen!=frame.gen || fe.reserved==core.NONE {frame.reserved={};return}
+    frame.reserved.target=u64(fe.reserved)
+    r,key:=ctx.reservations,frame.reserved
+    if r==nil || ai.reserve_holds(r,key,ctx.holder,ctx.tick) {return}
+    if !ai.reserve_take(r,key,ctx.holder,max(int(fe.reserved_limit),1),ctx.tick,
+                        u64(max(ctx.lease,1)),fe.reserved_priority) {
+        frame.reserved={}
+    } else if fe.reserved_used {
+        ai.reserve_use(r,key,ctx.holder)
+    }
 }
 
 @(private)
-store_entities :: proc "contextless" (frame:^ai.Act_Frame,fe:^Mind_Frame_Entities) {
+store_entities :: proc "contextless" (
+    frame:^ai.Act_Frame,fe:^Mind_Frame_Entities,ctx:^ai.Mind_Context,
+) {
     if fe.gen!=frame.gen {fe^={gen=frame.gen}}
     fe.reserved=core.Entity(frame.reserved.target)
+    fe.reserved_limit,fe.reserved_priority,fe.reserved_used,_=
+        ai.reserve_details(ctx.reservations,frame.reserved,ctx.holder,ctx.tick)
 }
 
 MIND_KEEP :: f32(0.05) // the margin of the running action of an agent over the others
@@ -318,15 +335,18 @@ Mind_World :: struct {
 }
 
 // Callbacks receive the same parameter group as the step. Helpers read its first field.
-minds_run :: proc(w:$W,name:string,acts:^[$A]$P,think:proc(w:^W,t:^ai.Think(A))) {
-    #assert(offset_of(W,world)==0)
-    #assert(P==proc(w:^W,a:^ai.Act(A)) -> ai.Status)
+minds_run :: proc(w:$W,name:string,acts:^[$A]$P,think:$T) {
     params:=w
-    minds_loop(w.world,&params,name,acts,think,W)
-}
-
-minds_tick :: proc(w:^Mind_World,name:string,acts:^[$A]$P,think:proc(t:^ai.Think(A))) {
-    if w!=nil {minds_loop(w^,w,name,acts,think,Mind_World)}
+    when (P==proc(a:^ai.Act(A)) -> ai.Status) {
+        #assert(T==proc(t:^ai.Think(A)))
+        #assert(offset_of(intrinsics.type_elem_type(W),world)==0)
+        if w!=nil {minds_loop(w.world,params,name,acts,think,Mind_World)}
+    } else {
+        #assert(offset_of(W,world)==0)
+        #assert(P==proc(w:^W,a:^ai.Act(A)) -> ai.Status)
+        #assert(T==proc(w:^W,t:^ai.Think(A)))
+        minds_loop(w.world,&params,name,acts,think,W)
+    }
 }
 
 // Live row groups preserve table order. Replay scans that same order without changing host data.
@@ -341,6 +361,10 @@ minds_loop :: proc(w:Mind_World,user:rawptr,name:string,acts:^[$A]$P,think:$T,$W
     rows:[]i32
     grouped:=false
     if !w.time.resimulating {
+        if x:=w.explain;x!=nil && x.valid &&
+           (w.agents==nil || core.raw_row(core.raw(w.agents),x.target)<0) {
+            x.valid=false
+        }
         slot,registered:=mind_slot(w,name,key,A,w.time.tick)
         if !registered {
             core.report(w.problems,core.NONE,"behavior.memory",
@@ -393,8 +417,9 @@ minds_loop :: proc(w:Mind_World,user:rawptr,name:string,acts:^[$A]$P,think:$T,$W
         ctx.user=user
         if w.claims!=nil {ctx.reservations=&w.claims.reservations}
         m:=&state.state
-        restore_reservation(&m.main,&state.main)
-        restore_reservation(&m.step,&state.step)
+        if far {ctx.lease=u32(nav.NAV_FAR_PERIOD/max(w.time.dt,1e-6)+0.5)+1}
+        restore_reservation(&m.main,&state.main,&ctx)
+        restore_reservation(&m.step,&state.step,&ctx)
         if turn==.Stop {
             when W==Mind_World {ai.mind_stop(m,acts,&ctx)}
             else {ai.mind_stop_with(m,(^W)(ctx.user),acts,&ctx)}
@@ -406,9 +431,7 @@ minds_loop :: proc(w:Mind_World,user:rawptr,name:string,acts:^[$A]$P,think:$T,$W
             state.owner=key
         }
         decide:=far || mind_woken(w.woken.ptr,e)
-        if far {
-            ctx.lease=u32(nav.NAV_FAR_PERIOD/max(w.time.dt,1e-6)+0.5)+1
-        } else if !decide {
+        if !decide {
             period:=u64(1)
             if near>0 && w.worlds!=nil {
                 if at,ok:=core.get(w.worlds,e);ok {
@@ -418,14 +441,15 @@ minds_loop :: proc(w:Mind_World,user:rawptr,name:string,acts:^[$A]$P,think:$T,$W
             }
             decide=ai.cadence_due(w.time.tick,u64(core.entity_index(e)),period)
         }
-        if !w.time.resimulating && w.explain!=nil && w.explain.target==e && decide {
+        if !w.time.resimulating && w.explain!=nil && w.explain.target==e {
             ctx.explain=&w.explain.decision
+            ctx.explain.written=false
         }
         when W==Mind_World {ai.mind_tick(m,acts,think,&ctx,decide)}
         else {ai.mind_tick_with(m,(^W)(ctx.user),acts,think,&ctx,decide)}
-        store_entities(&m.main,&state.main)
-        store_entities(&m.step,&state.step)
-        if !w.time.resimulating && w.explain!=nil && w.explain.target==e && decide {
+        store_entities(&m.main,&state.main,&ctx)
+        store_entities(&m.step,&state.step,&ctx)
+        if !w.time.resimulating && ctx.explain!=nil && ctx.explain.written {
             w.explain.tick,w.explain.mind,w.explain.valid=w.time.tick,key,true
         }
     }
@@ -483,7 +507,7 @@ mind_turn :: proc "contextless" (
     if owner==key {return .Stop}
     if name==key {
         waits:=mind_of(minds.ptr,owner)!=nil
-        if g:=rows.ptr;g!=nil {waits=mind_rows_index(g,owner)>=0 || g.first==tick}
+        if g:=rows.ptr;g!=nil && g.begun {waits=mind_rows_index(g,owner)>=0 || g.first==tick}
         if !waits {return .Run}
     }
     return .Skip
@@ -613,13 +637,13 @@ chase_act :: proc(a:^ai.Act($A),target:core.Entity,distance:f32) -> ai.Status {
         return .Success
     }
     if target==core.NONE {return .Failure}
-    if a.phase==.Enter || target!=act_entity(a) {
+    p,ok:=agent_path(a)
+    if a.phase==.Enter || target!=act_entity(a) || !ok || p.state==.Idle || p.target!=target {
         if !act_entity_set(a,0,target) {return .Failure}
         nav.nav_follow(w.requests,e,target,distance)
         return .Running
     }
-    p,ok:=agent_path(a)
-    return .Failure if ok && p.state==.Failed else .Running
+    return .Failure if p.state==.Failed else .Running
 }
 
 // Running while the agent walks or waits for its path, Success once there

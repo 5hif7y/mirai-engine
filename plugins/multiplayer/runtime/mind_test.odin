@@ -72,7 +72,7 @@ MIND_NET_CHARACTER :: base.Asset_Id{0x5e7,0xc4a}
 mind_net_decide :: proc(w:^Mind_Net_World,info:^core.World_Info,minds:^behavior.Minds,characters:^anim.Character_Assets,app:^host.App,tick:u64,problems:^core.Problems) {
     time:=core.Time{tick=tick,dt=1.0/60,seconds=f64(tick)/60,playing=true}
     c:=Mind_Net_Tick{world={minds=minds,agents=&w.agents,mind_states=&w.mind_states,time=time},requests=&w.animation_requests}
-    behavior.minds_tick(&c.world,"walker",&MIND_NET_ACTS,mind_net_think)
+    behavior.minds_run(&c,"walker",&MIND_NET_ACTS,mind_net_think)
     mind_net_animate(w,info,characters,app,time,problems)
 }
 

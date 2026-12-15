@@ -225,7 +225,7 @@ The generator rejects with a message:
   settle; nobody binds parameters by hand.
 
 AI uses the same steps as other game logic. A fixed server step receives a `@(params)` group
-and calls `behavior.minds_tick` with its name, enum-indexed actions and think procedure.
+and calls `behavior.minds_run` with its name, enum-indexed actions and think procedure.
 The behavior plugin registers the name for the editor.
 
 **Between libraries.**

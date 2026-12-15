@@ -29,7 +29,7 @@ guard_patrol :: proc(a:^ai.Act(Guard_Act)) -> ai.Status {return .Success}
 guard_think :: proc(params:Guard_World) {
     w:=params
     acts:=[Guard_Act]proc(a:^ai.Act(Guard_Act)) -> ai.Status{.Patrol=guard_patrol}
-    core.minds_tick(&w.world,"guard",&acts,guard_propose)
+    core.minds_run(&w,"guard",&acts,guard_propose)
 }
 `)
     if !ok {return}
@@ -40,7 +40,7 @@ guard_think :: proc(params:Guard_World) {
         testing.expect(t,strings.contains(text,"p_game.guard_think(p_game.Guard_World{world=p_core.Mind_World{agents=&w.mind_agent}})"))
         testing.expect(t,strings.contains(text,"p_core.table_settle(&w.mind_agent,&w.entities)"))
         testing.expect(t,strings.contains(step_written(text,"guard_think"),"call=call_guard_think"))
-        for name in ([]string{"gen_ai","minds_tick","guard_propose","guard_patrol"}) {
+        for name in ([]string{"gen_ai","minds_run","guard_propose","guard_patrol"}) {
             testing.expectf(t,!strings.contains(text,name),"world generation bound %s",name)
         }
     }

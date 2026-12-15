@@ -10,10 +10,14 @@ depends on `physics`). Core algorithms live in
   `jump_up`, `jump_across`, `drop`, `collision` preset under `Collision_Settings`). Custom or sensor
   presets block nothing and report `navigation.class`. Changing class/build sizes rebuilds all.
 - World snapshots preserve the mesh revision, build clock, queue order and in-flight tile marks.
-  A new world requeues those tiles. For a one-tick rollback, `Navigation_Builds` reuses the live
-  timeline and replays the recorded launches and publications without touching worker jobs.
-  `Navigation_Agents` restores routes, search progress, waiting order and crossing reservations
-  from the same tick. Both host stores reuse their buffers.
+  A new world requeues those tiles and adopts existing bakes without undoing cuts. On a rewind,
+  orphaned workers discard their results as soon as they finish, regardless of their due tick.
+  Only live Play with `core.Sync_Check.on` records a single tick. The matching replay uses
+  recorded launches and publications without touching worker jobs. Agents and place queries
+  read the pre-build demand, reach and links via `builds_tracking`. The first agent or crossing
+  step restores routes, sliced searches, waiting order and crossing reservations once.
+  Normal Play skips journal allocation and copies. History, seek and rollback without a matching
+  journal execute both agent steps and builds normally.
 - `navigation_build` (`fixed`, `react`, game+editor, `server`):
   - **Bounds & input**: upright prism of bounded `Nav_Bounds` `Volume` (missing/unbounded reports
     `navigation.volume`), else static blocking collision AABB, whose sides hold still while the
@@ -182,11 +186,12 @@ section, its scene owns the file. The sidecar has kind `NAVM` and ID `navmesh_id
 needs no entity. Section bakes store overlapping tiles, hashes, links and volumes. The root keeps
 the remainder and the full coarse graph. The editor refreshes existing sidecars when meshes settle.
 
-Cooking includes the sidecar of each reached scene. At runtime the root and active loaded sections
-use their registered sidecars. A missing sidecar is normal and tiles build from collision.
+Cooking follows `navmesh_id(scene_id)` even after a rename. A matching filename with another
+ID is unrelated. The root and active sections use their registered sidecars. A missing sidecar
+builds from collision. Bake results count filtered surface tiles and volume zones separately.
 `nav.bake_mismatch` identifies a missing class or changed space, collision filter or build settings.
-Compatible classes still load. Run `nav.bake` again to refresh stale data. A damaged file or
-unsupported version reports `navigation.bake`.
+Compatible classes still load. Paging skips repeat warnings. Run `nav.bake` to refresh stale data.
+A damaged file or unsupported version reports `navigation.bake`.
 
 ## Editor and API
 

@@ -90,7 +90,7 @@ mesh_test_step :: proc(f:^Mesh_Test,ticks:=1) {
         test_world_settle(&f.w)
         phys.test_step(&f.physics,&f.host,0)
         test_world_settle(&f.w)
-        nav.navigation_build(&f.navigation,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),f.time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),{data=f},core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims))
+        nav.navigation_build(&f.navigation,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),f.time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),{data=f},core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.ref(&f.sync_check))
         f.tick+=1
         places_run(&f.place_requests,&f.results,mesh_place_world(f),{time={tick=f.tick}},core.ref(&f.claims),&f.build_requests,&f.problems)
         test_world_settle(&f.w)

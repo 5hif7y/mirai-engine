@@ -406,8 +406,9 @@ navigation_agents :: proc(
     obstacles:^core.Table(Nav_Obstacle,.Read),volumes:^core.Table(volume.Volume,.Read),splines:^core.Table(volume.Spline,.Read),loco:^locomotion.Locomotion_Requests,physics:core.Ref(phys.Physics_State),builds:core.Ref(Navigation_Builds),fars:^core.Table(Nav_Far),
     roamings:^core.Table(scene.Roaming),disabled:^core.Table(core.Disabled),placer:core.Placer,bodies:^phys.Body_Requests,crossings:^Nav_Crossings,
     sources:core.Ref(scene.Simulation_Sources),time:core.Time,job_system:^jobs.Job_System,problems:^core.Problems,
+    sync_check:core.Ref(core.Sync_Check),
 ) {
-    if !agents_begin(a,time,problems) {return}
+    if !agents_begin(a,time,sync_check,problems) {return}
     a.places_read=0
     if !agents_sync(a,agents,characters,paths,links,moves,seat_state,fars,roamings,disabled,loco,problems) {return}
     uid:=u64(0)
@@ -697,10 +698,7 @@ navigation_agents :: proc(
     // Apply reads the previous React step, including during a replay.
     sections:^Nav_Sections
     authored:[]Link_Seen
-    if builds.ptr!=nil {
-        tracked:=&builds.ptr.tracking
-        r:=builds.ptr.replay
-        if time.resimulating && r!=nil && r.valid && r.tick==time.tick {tracked=&r.before}
+    if tracked:=builds_tracking(builds.ptr,time);tracked!=nil {
         sections,authored=&tracked.sections,tracked.links.values[:]
     }
     base.profile_end(zone)
@@ -1912,8 +1910,9 @@ navigation_crossing :: proc(
     characters:^core.Table(phys.Character,.Read),
     walks:^core.Table(locomotion.Walk,.Read),motions:^core.Table(core.Motion,.Read),worlds:^core.Table(core.World_Transform,.Read),
     physics:core.Ref(phys.Physics_State),crossings:core.Ref(Nav_Crossings),time:core.Time,
+    sync_check:core.Ref(core.Sync_Check),problems:^core.Problems,
 ) {
-    if time.resimulating && (a.replay==nil || !a.replay.valid || a.replay.tick!=time.tick) {return}
+    if !agents_begin(a,time,sync_check,problems) {return}
     agents_places(a,paths,inputs,seat_state,places.ptr,loco)
     if !time.playing || time.dt<=0 || crossings.ptr==nil || crossings.count==0 {return}
     for row in 0..<core.count(paths) {

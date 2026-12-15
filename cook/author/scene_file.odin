@@ -424,7 +424,12 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
         forget=proc(user:rawptr,node:Node,name:string) -> bool {
             f:=(^Scene_File)(user)
             table,found:=asset.scene_component(&f.scene,name)
-            return found && asset.scene_component_remove(&f.scene,table,base.Entity_Id(node))
+            if !found {return false}
+            removed:=asset.scene_component_remove(&f.scene,table,base.Entity_Id(node))
+            // The portable writer preserves unknown tables, including empty ones.
+            if f.scene.doc.tables[table].rows!=0 {return removed}
+            asset.document_table_remove(&f.scene.doc,table)
+            return true
         },
         drop=proc(user:rawptr,node:Node,t:^core.Table_Info) {
             f:=(^Scene_File)(user)

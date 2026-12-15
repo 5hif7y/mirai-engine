@@ -106,7 +106,7 @@ crowd_tick :: proc(world,shared,_,app:rawptr) {
         settings=core.ref(&c.settings),problems=&c.problems,time=w.time}
     run :: proc(a:^ai.Act(Crowd_Action)) -> ai.Status {return .Running}
     acts:=[Crowd_Action]proc(a:^ai.Act(Crowd_Action))->ai.Status{.First=run,.Second=run}
-    minds_tick(&c.world,"crowd",&acts,crowd_think)
+    minds_run(c,"crowd",&acts,crowd_think)
     core.settle((^host.App)(app).info,w,nil)
     if (tick-1)%120>=8 {c.stable+=c.tracker.total_allocation_count-before}
     h:=u64(w.turns.next)

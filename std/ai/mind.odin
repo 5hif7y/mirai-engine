@@ -80,7 +80,7 @@ Mind_Decision_Explain :: struct {
     tick:u64,
     chosen:u16,
     standing,keep_margin,commit,threshold:f32,
-    interrupted:bool,
+    interrupted,written:bool,
     proposals:[MIND_EXPLAIN_PROPOSALS]Mind_Proposal_Explain,
     count:u8,
 }
@@ -144,13 +144,28 @@ propose_considerations :: proc "contextless" (
 
 propose_factors :: proc "contextless" (t:^Think($A),action:A,score:f32,factors:..Mind_Factor) {
     a:=int(action)
-    if t==nil || !(score>0) || score>max(f32) || !mind_valid(A,a) {return}
-    if t.ctx!=nil && t.explain!=nil && t.explain.count<MIND_EXPLAIN_PROPOSALS {
-        p:=&t.explain.proposals[t.explain.count]
-        p.action,p.score=u16(a),score
-        p.count=u8(copy(p.factors[:],factors))
-        t.explain.count+=1
+    if t==nil {return}
+    x:^Mind_Decision_Explain
+    if t.ctx!=nil {x=t.explain}
+    if !(score>0 || score==0 && x!=nil && len(factors)>0) || score>max(f32) || !mind_valid(A,a) {return}
+    if x!=nil {
+        index:=int(x.count)
+        if index<len(x.proposals) {
+            x.count+=1
+        } else {
+            lowest:=0
+            for &p,i in x.proposals {
+                if p.score<=x.proposals[lowest].score {lowest=i}
+            }
+            if score>x.proposals[lowest].score {index=lowest}
+        }
+        if index<len(x.proposals) {
+            p:=&x.proposals[index]
+            p.action,p.score=u16(a),score
+            p.count=u8(copy(p.factors[:],factors))
+        }
     }
+    if score==0 {return}
     if a==t.running {
         if score>t.standing {t.standing=score}
     } else if a!=t.excluded && score>t.score {
@@ -198,6 +213,11 @@ Act :: struct($A:typeid) {
 }
 
 act_memory :: proc "contextless" (a:^Act($A),$T:typeid) -> ^T {
+    #assert(T!=base.Entity && T!=rawptr && !intrinsics.type_is_pointer(T))
+    #assert(!intrinsics.type_is_multi_pointer(T) && !intrinsics.type_is_proc(T))
+    #assert(!intrinsics.type_is_slice(T) && !intrinsics.type_is_dynamic_array(T))
+    #assert(!intrinsics.type_is_map(T) && !intrinsics.type_is_string(T))
+    #assert(!intrinsics.type_is_cstring(T) && !intrinsics.type_is_any(T))
     #assert(size_of(T)<=MIND_WORDS*size_of(u64))
     #assert(align_of(T)<=align_of(u64))
     if a==nil || a.frame==nil {return nil}
@@ -244,7 +264,7 @@ mind_tick_with :: proc(
 @(private)
 mind_proposals :: proc(t:^Think($A),think:$P,$U:typeid) {
     if t.explain!=nil {
-        t.explain^={tick=t.tick,chosen=MIND_NONE,commit=t.mind.commit}
+        t.explain^={tick=t.tick,chosen=MIND_NONE,commit=t.mind.commit,written=true}
     }
     when (P==proc(t:^Think(A))) {think(t)} else {think((^U)(t.user),t)}
     t.mind.proposals=t.top
@@ -593,7 +613,7 @@ Reservation_Slot :: struct {
     key:Reservation_Key,
     holders:[RESERVATION_HOLDERS]u64,
     until:[RESERVATION_HOLDERS]u64, // the last tick of each lease
-    priority:[RESERVATION_HOLDERS]u8,
+    limit,priority:[RESERVATION_HOLDERS]u8,
     used:[RESERVATION_HOLDERS]bool, // in use: no taker displaces it
 }
 Reservations :: struct {
@@ -677,11 +697,20 @@ reserve_displaced :: proc "contextless" (s:^Reservation_Slot,tick:u64,priority:u
 
 // Holders of `key` whose lease is live.
 reserve_count :: proc "contextless" (r:^Reservations,key:Reservation_Key,tick:u64) -> int {
+    return reserve_counts(r,key,tick,false)
+}
+
+reserve_used_count :: proc "contextless" (r:^Reservations,key:Reservation_Key,tick:u64) -> int {
+    return reserve_counts(r,key,tick,true)
+}
+
+@(private)
+reserve_counts :: proc "contextless" (r:^Reservations,key:Reservation_Key,tick:u64,used:bool) -> int {
     if r==nil || key.target==0 {return 0}
     s:=reserve_slot(r,key)
     if s==nil {return 0}
     count:=0
-    for k in 0..<RESERVATION_HOLDERS {if reserve_live(s,k,tick) {count+=1}}
+    for k in 0..<RESERVATION_HOLDERS {if reserve_live(s,k,tick) && (!used || s.used[k]) {count+=1}}
     return count
 }
 
@@ -713,11 +742,22 @@ reserve_open :: proc "contextless" (r:^Reservations,key:Reservation_Key,holder:u
 
 // Whether `holder` holds `key` now.
 reserve_holds :: proc "contextless" (r:^Reservations,key:Reservation_Key,holder:u64,tick:u64) -> bool {
-    if r==nil || key.target==0 || holder==0 {return false}
+    _,_,_,held:=reserve_details(r,key,holder,tick)
+    return held
+}
+
+reserve_details :: proc "contextless" (
+    r:^Reservations,key:Reservation_Key,holder:u64,tick:u64,
+) -> (limit,priority:u8,used,held:bool) {
+    if r==nil || key.target==0 || holder==0 {return}
     s:=reserve_slot(r,key)
-    if s==nil {return false}
-    for k in 0..<RESERVATION_HOLDERS {if s.holders[k]==holder && reserve_live(s,k,tick) {return true}}
-    return false
+    if s==nil {return}
+    for k in 0..<RESERVATION_HOLDERS {
+        if s.holders[k]==holder && reserve_live(s,k,tick) {
+            return s.limit[k],s.priority[k],s.used[k],true
+        }
+    }
+    return
 }
 
 // Takes `key` for `holder` as one of `limit` at `priority`, displacing a
@@ -762,6 +802,7 @@ reserve_take :: proc "contextless" (r:^Reservations,key:Reservation_Key,holder:u
             return false
         }
     }
+    s.limit[place]=u8(min(limit,int(max(u8))))
     s.holders[place],s.until[place],s.priority[place],s.used[place]=holder,tick+lease,priority,false
     return true
 }

@@ -169,13 +169,13 @@ offer_found :: proc(object:core.Entity,i:int,offer:Smart_Offer,pose:mm.Transform
 }
 
 // The nearest open offer of use within radius.
-smart_nearest :: proc(v:Smart_View,use:Smart_Use,from:[3]f32,radius:f32,user:Smart_User) -> (found:Smart_Found,ok:bool) {
+smart_nearest :: proc(v:Smart_View,use:Smart_Use,from:[3]f32,radius:f32,user:Smart_User,beyond:f32=0) -> (found:Smart_Found,ok:bool) {
     best:=radius
     for entry in smart_entries(v.index.ptr,use) {
         candidate,open:=smart_offer_at(v,entry.object,int(entry.offer),user,use)
         if !open {continue}
         d:=linalg.length(mm.Vec3(candidate.at)-mm.Vec3(from))
-        if !(d<=best) {continue}
+        if !(d>=beyond && d<=best) {continue}
         best,found,ok=d,candidate,true
     }
     return
@@ -236,7 +236,24 @@ cross_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,seconds:f64) -> ai
 }
 
 @(private)
-Offer_Memory :: struct {offer:i32,entered:bool}
+Offer_Memory :: struct {offer:i32,entered:bool,beyond:f32}
+
+@(private)
+offer_take :: proc(
+    a:^ai.Act($A),v:Smart_View,use:Smart_Use,user:Smart_User,radius:f32,memory:^Offer_Memory,
+) -> (ai.Status,Smart_Found) {
+    e:=agent(a)
+    pose,placed:=core.get(v.worlds,e)
+    if !placed {return .Failure,{}}
+    found,ok:=smart_nearest(v,use,pose.position,radius,user,memory.beyond)
+    if !ok || !act_entity_set(a,0,found.object) || !smart_claim(a,found,user) {
+        act_entity_set(a,0,core.NONE)
+        return .Failure,{}
+    }
+    memory.offer,memory.entered=i32(found.offer),false
+    nav.nav_move_to(world_of(a).requests,e,found.enter)
+    return .Running,found
+}
 
 // Goes for an offer of `use` and uses it: on Enter it takes the nearest one
 // `user` can take within `radius` of the agent and claims it, or fails; it
@@ -252,27 +269,28 @@ offer_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,radius:f32,seconds
     if memory==nil {return .Failure,{}}
     switch a.phase {
     case .Enter:
-        pose,placed:=core.get(v.worlds,e)
-        ok:bool
-        if placed {found,ok=smart_nearest(v,use,pose.position,radius,user)}
-        if !ok || !act_entity_set(a,0,found.object) || !smart_claim(a,found,user) {
-            return .Failure,{}
-        }
-        memory^={offer=i32(found.offer)}
-        nav.nav_move_to(w.requests,e,found.enter)
-        return .Running,found
+        return offer_take(a,v,use,user,radius,memory)
     case .Update:
         found=offer_held(v,a,user)
         if found.offer<0 {return .Failure,{}}
         if ai.stage(a)==0 {
             goal:=found.enter if !memory.entered else found.at
-            if p,ok:=agent_path(a);ok && linalg.length(mm.Vec3(goal)-mm.Vec3(p.goal))>SMART_MOVED {
+            if p,ok:=agent_path(a);!ok || p.state==.Idle ||
+               linalg.length(mm.Vec3(goal)-mm.Vec3(p.goal))>SMART_MOVED {
                 nav.nav_move_to(w.requests,e,goal)
                 return .Running,found
             }
             #partial switch path_status(a) {
             case .Running: return .Running,found
-            case .Failure: return .Failure,found
+            case .Failure:
+                ai.reserve_release(a.reservations,a.frame.reserved,a.holder)
+                a.frame.reserved={}
+                act_entity_set(a,0,core.NONE)
+                pose,placed:=core.get(v.worlds,e)
+                if !placed {return .Failure,{}}
+                distance:=linalg.distance(pose.position,mm.Vec3(found.at))
+                memory.beyond=max(memory.beyond,distance)+1e-4
+                return offer_take(a,v,use,user,radius,memory)
             }
             if !memory.entered && found.enter!=found.at {
                 memory.entered=true

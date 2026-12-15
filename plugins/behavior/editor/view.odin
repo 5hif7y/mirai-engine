@@ -23,17 +23,18 @@ AWARE_COLOR :: mm.Vec4{0.4,0.9,1,0.8}
 SEEN_COLOR :: mm.Vec4{1,0.35,0.25,1}
 HEARD_COLOR :: mm.Vec4{0.5,0.6,1,1}
 
-OPEN_COLOR :: mm.Vec4{0.25,1,0.45,1}
+FREE_COLOR :: mm.Vec4{0.25,1,0.45,1}
 CLAIMED_COLOR :: mm.Vec4{1,0.65,0.15,1}
+OCCUPIED_COLOR :: mm.Vec4{0.45,0.65,1,1}
 CLOSED_COLOR :: mm.Vec4{0.9,0.25,0.25,0.8}
 
 @(storage)
 Behavior_View :: struct {
-    vertices:[Overlay][dynamic]erender.Debug_Vertex,
+    vertices:[dynamic]erender.Debug_Vertex,
 }
 
 behavior_view_free :: proc(v:^Behavior_View) {
-    for &vertices in v.vertices {delete(vertices)}
+    delete(v.vertices)
     v^={}
 }
 
@@ -67,24 +68,28 @@ behavior_overlays :: proc(s:^editor.Session) {
 
 @(step="render",after="render_sync")
 behavior_view_lines :: proc(s:^editor.Session,view:^Behavior_View,extras:^host.Frame_Extras) {
+    selected:[]core.Entity
+    if s.selection!=nil {selected=s.selection.entities[:]}
+    combined:erender.Debug_Lines
     for name,kind in OVERLAYS {
         if !editor.view_overlay_enabled(s,name) {continue}
         w:=editor.shown_world(s)
         worlds:=core.world_table_of(w,core.World_Transform)
         if worlds==nil {return}
-        vertices:=&view.vertices[kind]
-        if len(vertices)==0 && resize(vertices,2*OVERLAY_LINES)!=nil {continue}
-        lines:=erender.debug_lines_make(vertices[:],depth_test=false)
-        switch kind {
-        case .Perception:
-            selected:[]core.Entity
-            if s.selection!=nil {selected=s.selection.entities[:]}
-            draw_perception(&lines,w,worlds,selected)
-        case .Objects: draw_objects(&lines,w,worlds)
-        case .Targets: draw_targets(&lines,w,worlds)
+        if len(combined.vertices)==0 {
+            if len(view.vertices)==0 && resize(&view.vertices,len(OVERLAYS)*2*OVERLAY_LINES)!=nil {return}
+            combined=erender.debug_lines_make(view.vertices[:],depth_test=false)
         }
-        if lines.count>0 {host.extras_debug_lines_add(extras,lines)}
+        lines:=erender.debug_lines_make(combined.vertices[combined.count:][:2*OVERLAY_LINES])
+        switch kind {
+        case .Perception: draw_perception(&lines,w,worlds,selected)
+        case .Objects: draw_objects(&lines,w,worlds)
+        case .Targets: draw_targets(&lines,w,worlds,selected)
+        }
+        combined.count+=lines.count
+        combined.dropped+=lines.dropped
     }
+    if combined.count>0 {host.extras_debug_lines_add(extras,combined)}
 }
 
 @(private)
@@ -169,12 +174,16 @@ draw_objects :: proc(
         for offer,i in objects.values[row].offers {
             if offer.use==behavior.USE_NONE {continue}
             found:=behavior.offer_found(e,i,offer,pose.transform)
-            color:=OPEN_COLOR
+            color:=FREE_COLOR
             if !behavior.offer_ready(offer,&state,i,now) {
                 color=CLOSED_COLOR
-            } else if claims!=nil &&
-                ai.reserve_count(&claims.reservations,behavior.smart_key(found),now.tick)>0 {
-                color=CLAIMED_COLOR
+            } else if claims!=nil {
+                key:=behavior.smart_key(found)
+                if ai.reserve_used_count(&claims.reservations,key,now.tick)>0 {
+                    color=OCCUPIED_COLOR
+                } else if ai.reserve_count(&claims.reservations,key,now.tick)>0 {
+                    color=CLAIMED_COLOR
+                }
             }
             at:=mm.Vec3(found.at)
             sine,cosine:=math.sincos(found.yaw)
@@ -188,11 +197,18 @@ draw_objects :: proc(
 @(private)
 draw_targets :: proc(
     lines:^erender.Debug_Lines,w:core.World_Ref,worlds:^core.Table(core.World_Transform),
+    selected:[]core.Entity,
 ) {
     agents:=core.world_table_of(w,behavior.Mind_Agent)
     states:=core.world_table_of(w,behavior.Mind_State)
     if agents==nil || states==nil {return}
-    for e in agents.entities[:core.count(agents)] {
+    show:=agents.entities[:core.count(agents)]
+    for e in selected {
+        if core.has(agents,e) {show=selected;break}
+    }
+    lift:=mm.Vec3{0,0.5,0}
+    for e in show {
+        if !core.has(agents,e) {continue}
         row:=core.row_of(states,e)
         pose,placed:=core.get(worlds,e)
         if !placed || row<0 {continue}
@@ -204,12 +220,12 @@ draw_targets :: proc(
             for target in refs.entities {
                 if target==core.NONE || target==refs.reserved {continue}
                 if to,ok:=core.get(worlds,target);ok {
-                    erender.debug_line(lines,pose.position,to.position,AWARE_COLOR)
+                    erender.debug_arrow(lines,pose.position+lift,to.position+lift,AWARE_COLOR)
                 }
             }
             if refs.reserved!=core.NONE {
                 if to,ok:=core.get(worlds,refs.reserved);ok {
-                    erender.debug_line(lines,pose.position,to.position,CLAIMED_COLOR)
+                    erender.debug_arrow(lines,pose.position+lift,to.position+lift,CLAIMED_COLOR)
                 }
             }
         }

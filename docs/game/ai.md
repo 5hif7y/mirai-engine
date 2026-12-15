@@ -13,16 +13,14 @@ actions with scores. The highest score wins, subject to the running action's com
 ## Map
 
 - [Write a mind and patrol](ai/mind.md) and [remember targets and plans](ai/decisions.md).
-- [Smart objects, fences and place queries](ai/smart-objects.md).
-- [Animation](animation.md) and [networking](networking.md).
+- [Smart objects](ai/smart-objects.md), [animation](animation.md), [networking](networking.md).
 
 ## What an enemy is
 
 Components on one entity: `core.Transform`, a physics `Character` with a capsule collider and a
 `Walk` (or `Fly`, `Swim`), `nav.Nav_Agent`, `behavior.Perceiver`, `behavior.Perceivable` (its
 team), `behavior.Mind_Agent{mind=behavior.mind_name("zombie")}` and an `anim.Animation` to be seen.
-The agent's navigation class is chosen from its capsule; with none that fits, the problem
-`navigation.agent_class` says what size is missing.
+The capsule selects the navigation class. `navigation.agent_class` reports missing sizes.
 
 - A crowd walker is a `nav.Nav_Agent` with a `Walk` and no `Character`: navigation moves it on the
   navmesh around players and agents, across links, and writes its `core.Motion`, which motion
@@ -30,6 +28,8 @@ The agent's navigation class is chosen from its capsule; with none that fits, th
 - The navmesh builds itself from the world's static collision (a `Nav_Bounds` limits it). A mover
   that blocks ways is a `Nav_Obstacle`, a costlier or forbidden zone a `Nav_Area`: each a `Box` or
   `Sphere` `Volume` on its entity ([regions](world/regions.md)). Jumps, ladders, doors: `Nav_Link`s.
+- `Navigation_Settings.resident` defaults to 128 m per simulation source in Play. Zero or no
+  sources allows all tiles. A baked `.navmesh` follows the scene ID across renames.
 - Perception: `Perceiver.notices` is a `Teams` mask; the subject has a `Perceivable` with a team
   and a collider, so the sight ray reaches it. Sight is a cone along the body's -Z.
 
@@ -72,8 +72,9 @@ The agent's navigation class is chosen from its capsule; with none that fits, th
 - Agents that appear while playing: [at spawn points](core/prefabs.md#at-spawn-points).
 - The navmesh builds while agents, a `Nav_*` component, a bake or a place query ask for it: an
   early path or query is `Waiting`. `Failed`: `engine.diagnostics` (`navigation.off_mesh`).
-- To see why an agent chose an action, call `behavior.inspect` with `explain=true` and repeat
-  after it thinks. See [decision details](ai/decisions.md#inspect-a-decision) and
-  `behavior.history`.
-- Combine the Perception, Smart Objects and Mind targets overlays in the viewport. Pause Play
-  or use Simulate to see them while debugging a run.
+- Call `behavior.inspect` with `explain=true` and repeat after the agent thinks.
+  See [decision details](ai/decisions.md#inspect-a-decision) and `behavior.history`.
+- In paused Play or Simulate, combine Perception, Smart Objects and Mind targets overlays.
+  Select a mind to narrow the target arrows.
+- History and seek run navigation and influence updates as the world advances. Only a live
+  `core.Sync_Check` records a one-tick navigation journal to verify replay.

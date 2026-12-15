@@ -658,9 +658,12 @@ a_reached_scene_brings_its_navigation_sidecar :: proc(t:^testing.T) {
     asset.types_init(&types)
     defer asset.types_destroy(&types)
     scene_write(t,&types,fmt.tprintf("%s/map.scene",assets),MAIN,{})
-    for name,i in ([]string{"map","unrelated"}) {
+    SALT :: 0x6e61766d65736800
+    nav_id:=base.Asset_Id{base.hash_combine(MAIN[0],SALT),base.hash_combine(MAIN[1],SALT)}
+    for name,i in ([]string{"map","original"}) {
         doc:asset.Document
-        asset.document_init(&doc,asset.fourcc("NAVM"),{3,u64(i+1)})
+        id:=nav_id if i==1 else base.Asset_Id{3,1}
+        asset.document_init(&doc,asset.fourcc("NAVM"),id)
         defer asset.document_destroy(&doc)
         doc.kind_version=3
         path:=fmt.tprintf("%s/%s.navmesh",assets,name)
@@ -670,6 +673,6 @@ a_reached_scene_brings_its_navigation_sidecar :: proc(t:^testing.T) {
                          allocator=context.temp_allocator})
     if !testing.expectf(t,report.error==.None,"%s",report.detail) {return}
     kept,dropped:=names(&report)
-    testing.expect_value(t,kept,"map.navmesh map.scene ")
-    testing.expect_value(t,dropped,"unrelated.navmesh ")
+    testing.expect_value(t,kept,"map.scene original.navmesh ")
+    testing.expect_value(t,dropped,"map.navmesh ")
 }

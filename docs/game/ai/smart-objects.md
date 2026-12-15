@@ -19,19 +19,19 @@ object's front; `enter` is where it comes to `at` from, relative to `at` (zero: 
 `uses` 0 is unlimited; `teams` none is open to anyone. `Smart_Object` is also a component to add
 to an entity in a scene. Give each independently reservable position its own offer.
 
-The Smart Objects viewport overlay draws a circle at the stand point, an arrow for facing and
-a line from the approach point. Green means open, amber means claimed and red means spent or
-cooling down. The Mind targets overlay shows who holds a reservation.
+The Smart Objects overlay shows the stand point, facing and approach. Green means free,
+amber claimed, blue occupied and red spent or cooling down. Mind targets draws arrows to
+targets and reservations for selected minds, or all minds if none are selected.
 
 ## Going to use it
 
 In the [mind step](mind.md), put `world:behavior.Mind_World` first in `Agent_World`. Add
 `uses:^behavior.Smart_Uses` for consumables and `places:behavior.Place_World` for cover.
 
-`think` proposes a trip to an open offer. `offer_act` claims it, follows the object through
-`enter` and `at`, faces `yaw` and waits. It fails if the offer disappears or closes before use.
-Higher `Smart_User.priority` can take a claim from a walking user until that user faces the
-object or calls `ai.claim_use`:
+`offer_act` claims an offer, follows it through `enter` and `at`, faces `yaw` and waits. If a path
+fails, it releases the claim and tries the next farther open offer within range. It fails
+when none remain or the offer closes or disappears. Higher `Smart_User.priority` can take
+the claim until the user faces the object or calls `ai.claim_use`.
 
 ```odin
 user := behavior.Smart_User{entity=behavior.agent(t), team=TEAM_ENEMY}
@@ -44,24 +44,22 @@ get_ammo :: proc(w:^Agent_World, a:^ai.Act(Act)) -> ai.Status {
     status, found := behavior.offer_act(a, USE_AMMO, user, 60, 1) // radius, wait s
     if a.phase == .Enter {ai.commit(a, 0.8)} // a trip is not left half done
     if a.phase == .Exit || status != .Success {return status}
-    // ...refill the agent's own component here...
     behavior.smart_used(w.uses, found) // counts the use and starts the cooldown
     return .Success
 }
 ```
 
-The helper keeps the object in entity slot 0 and the offer index and approach flag in the
-frame words. Use a different slot for another entity or a separate step for your own memory.
+The helper keeps the object in entity slot 0. It stores the offer index, approach flag and retry
+distance in the frame words. Use another slot for a second entity or a separate step for memory.
 
 ## A fence or door the game crosses
 
-Put a `Smart_Object` on a `nav.Nav_Link` with a game-defined kind such as
-`LINK_VAULT :: nav.Nav_Link_Kind(7)`. List the kind in `Nav_Agent.manual`. On approach,
-`Nav_Path` enters `Crossing` and names the link. The link's `capacity` limits concurrent users.
-`cross_act` waits for an open offer, then calls `nav.nav_crossing_skip` after its duration.
-That moves the agent to the end or leaves it where a clip warped onto
-`nav.nav_crossing_target` (`anim.motion_target`). A `passthrough` link lets agents walk through
-geometry that still blocks rays. For pose targets call `nav.nav_crossing_done` at the end.
+Put a `Smart_Object` on a `nav.Nav_Link` with a kind like `LINK_VAULT :: nav.Nav_Link_Kind(7)`.
+List it in `Nav_Agent.manual`. At the link, `Nav_Path` enters `Crossing` and names the link.
+Its `capacity` limits concurrent users. `cross_act` waits for an open offer, then calls
+`nav.nav_crossing_skip` after its duration to move to the end or leave the agent where a clip
+warped onto `nav.nav_crossing_target` (`anim.motion_target`). A `passthrough` link crosses geometry
+that still blocks rays. For pose targets call `nav.nav_crossing_done` at the end.
 
 ```odin
 if p, ok := behavior.agent_path(t); ok && p.state == .Crossing && p.manual && p.kind == LINK_VAULT {
@@ -87,7 +85,8 @@ Order tests freely. Rays and path searches run only where they can change the an
 scores, set `Behavior_Settings.influence_enabled` in project settings. Place `influence_center`
 between the groups you want to sample. The grid spans `influence_size * influence_cell` meters on
 each side. It also serves queries without NPCs. Cover needs room for nine rays per cell. Disabling
-the map clears both influence and cover.
+the map clears both influence and cover. World snapshots keep the current spread and cover
+progress so replay continues from the same cell.
 
 ```odin
 cover :: proc(w:^Agent_World, a:^ai.Act(Act)) -> ai.Status {
@@ -116,5 +115,6 @@ Give observers a `behavior.Perceiver` and subjects a `behavior.Perceivable`. Set
 `behavior.perceived` or `behavior.perception_best`.
 
 Bind `^behavior.Claims` on the server. Call `claim_take` with `attack_token(target)` or
-`smart_key(found)`. Check `claim_open` or `claim_held`. Renew each tick, call `claim_use` when
-use begins to protect the holder and `claim_release` when done.
+`smart_key(found)`. Check `claim_open` or `claim_held`. Renew each tick, call `claim_use` on use
+and `claim_release` when done. Use `ai.reserve_count(&claims.reservations, key, time.tick)` for
+all holders and `ai.reserve_used_count(&claims.reservations, key, time.tick)` for active users.

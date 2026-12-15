@@ -297,10 +297,10 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
             cook_fail(&report,.Read_Failed,why,allocator)
             return
         }
-        if file.kind==asset.KIND_SCENE && strings.has_suffix(file.path,asset.SCENE_EXTENSION) {
-            stem:=strings.trim_suffix(file.path,asset.SCENE_EXTENSION)
-            path:=fmt.tprintf("%s.navmesh",stem)
-            if sidecar,ok:=registry.by_path[path];ok && !reached[sidecar] &&
+        if file.kind==asset.KIND_SCENE {
+            SALT :: 0x6e61766d65736800 // navigation.navmesh_id
+            nav_id:=base.Asset_Id{base.hash_combine(file.id[0],SALT),base.hash_combine(file.id[1],SALT)}
+            if sidecar,ok:=registry.by_id[nav_id];ok && !reached[sidecar] &&
                files[sidecar].state==.Asset && files[sidecar].kind==asset.fourcc("NAVM") {
                 reached[sidecar]=true
                 append(&pending,sidecar)

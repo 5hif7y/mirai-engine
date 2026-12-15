@@ -76,7 +76,7 @@ Nav_Build_Result :: struct {
 Nav_Bake_Result :: struct {
     asset:base.Asset_Id,
     path:string,
-    tiles:int,
+    tiles,zones:int,
     settled:bool,
 }
 

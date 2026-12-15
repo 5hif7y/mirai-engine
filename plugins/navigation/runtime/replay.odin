@@ -24,7 +24,7 @@ Build_Launch :: struct {class:int,air:bool,key:u64,stamp:u32}
 Agent_Replay :: struct {
     before:Agent_Tracking,
     tick:u64,
-    valid:bool,
+    valid,restored:bool,
 }
 
 @(private)
@@ -57,8 +57,23 @@ builds_busy :: proc(b:^Navigation_Builds) -> bool {
 }
 
 @(private)
-builds_begin :: proc(b:^Navigation_Builds,n:^Navigation,time:core.Time,problems:^core.Problems) -> bool {
-    b.replaying,b.recording=time.resimulating,time.playing && !time.resimulating
+build_journal :: proc "contextless" (r:^Build_Replay,time:core.Time) -> bool {
+    return time.resimulating && r!=nil && r.valid && r.tick==time.tick
+}
+
+// Intent and Apply read the previous React step, even after React ran live.
+builds_tracking :: proc "contextless" (b:^Navigation_Builds,time:core.Time) -> ^Build_Tracking {
+    if b==nil {return nil}
+    if build_journal(b.replay,time) {return &b.replay.before}
+    return &b.tracking
+}
+
+@(private)
+builds_begin :: proc(b:^Navigation_Builds,n:^Navigation,time:core.Time,
+    sync_check:core.Ref(core.Sync_Check),problems:^core.Problems,
+) -> bool {
+    b.replaying=build_journal(b.replay,time)
+    b.recording=time.playing && !time.resimulating && sync_check.ptr!=nil && sync_check.on
     if !b.replaying && b.replay!=nil {replay_clear(b.replay)}
     if !b.recording && !b.replaying {return true}
     if b.recording && b.replay==nil {
@@ -66,12 +81,12 @@ builds_begin :: proc(b:^Navigation_Builds,n:^Navigation,time:core.Time,problems:
     }
     r:=b.replay
     if b.replaying {
-        if r==nil || !r.valid || r.tick!=time.tick {return false}
         r.launched=0
         if tracking_copy(&b.tracking,&r.before) {
             b.cursor=n.cursor
             return true
         }
+        b.uid=0
     } else if r!=nil && reserve(&r.published,len(b.builds))==nil &&
               tracking_copy(&r.before,&b.tracking) {
         r.tick,r.valid=time.tick,true
@@ -83,18 +98,34 @@ builds_begin :: proc(b:^Navigation_Builds,n:^Navigation,time:core.Time,problems:
 }
 
 @(private)
-agents_begin :: proc(a:^Navigation_Agents,time:core.Time,problems:^core.Problems) -> bool {
-    if !time.playing {return true}
-    if !time.resimulating && a.replay==nil {
-        if buffer,err:=new(Agent_Replay);err==nil {a.replay=buffer}
-    }
+agents_begin :: proc(a:^Navigation_Agents,time:core.Time,
+    sync_check:core.Ref(core.Sync_Check),problems:^core.Problems,
+) -> bool {
     r:=a.replay
     if time.resimulating {
-        if r==nil || !r.valid || r.tick!=time.tick {return false}
-        if agent_tracking_copy(&a.tracking,&r.before) {return true}
-    } else if r!=nil {
-        r.tick,r.valid=time.tick,agent_tracking_copy(&r.before,&a.tracking)
-        if r.valid {return true}
+        if r==nil || !r.valid || r.tick!=time.tick {
+            if r!=nil {r.valid=false}
+            return true
+        }
+        if r.restored {return true}
+        if agent_tracking_copy(&a.tracking,&r.before) {
+            r.restored=true
+            return true
+        }
+        a.uid=0
+    } else {
+        if !time.playing || sync_check.ptr==nil || !sync_check.on {
+            if r!=nil {r.valid=false}
+            return true
+        }
+        if r==nil {
+            if buffer,err:=new(Agent_Replay);err==nil {r,a.replay=buffer,buffer}
+        }
+        if r!=nil {
+            if r.valid && r.tick==time.tick && !r.restored {return true}
+            r.tick,r.restored,r.valid=time.tick,false,agent_tracking_copy(&r.before,&a.tracking)
+            if r.valid {return true}
+        }
     }
     core.report(problems,core.NONE,"navigation.memory","No memory for navigation agent replay")
     return !time.resimulating
@@ -164,8 +195,11 @@ agent_tracking_copy :: proc(dst,src:^Agent_Tracking) -> bool {
 @(private)
 query_copy :: proc(dst,src:^$Q) -> bool {
     size:=len(src.points)
-    if size==0 {return true}
-    if len(dst.points)==0 {
+    if len(dst.points)!=size {
+        when Q==ai.Nav_Query {ai.nav_query_destroy(dst)}
+        else when Q==ai.Nav_Volume_Query {ai.nav_volume_query_destroy(dst)}
+        else {ai.nav_medium_query_destroy(dst)}
+        if size==0 {return true}
         when Q==ai.Nav_Query {
             if !ai.nav_query_init(dst,size) {return false}
         } else when Q==ai.Nav_Volume_Query {
@@ -174,6 +208,7 @@ query_copy :: proc(dst,src:^$Q) -> bool {
             if !ai.nav_medium_query_init(dst,size) {return false}
         }
     }
+    if size==0 {return true}
     search,points:=dst.search,dst.points
     dst^=src^
     dst.search,dst.points=search,points

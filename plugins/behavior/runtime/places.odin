@@ -438,7 +438,7 @@ place_run :: proc(
             reads+=1
         }
         around:=query.outer if query.layout==.Mesh && mesh!=nil else 0
-        if place_waits(pending,navigation.ptr,builds.ptr,class,origins[:reads],
+        if place_waits(pending,navigation.ptr,nav.builds_tracking(builds.ptr,smart.time),class,origins[:reads],
             around,c.points[:c.count]) {
             result.status=.Waiting
             return
@@ -561,7 +561,7 @@ PLACE_MESH_TILES :: 8
 // known to come.
 @(private)
 place_waits :: proc(
-    pending:^Place_Pending,n:^nav.Navigation,b:^nav.Navigation_Builds,class:int,
+    pending:^Place_Pending,n:^nav.Navigation,b:^nav.Build_Tracking,class:int,
     origins:[]mm.Vec3,around:f32,candidates:[]mm.Vec3,
 ) -> bool {
     if b==nil {return false}
@@ -572,7 +572,7 @@ place_waits :: proc(
     if kept {candidates,around=nil,0} else if pending!=nil {pending.want+={c.class.space}}
     // None of its tiles builds or can start a build: those marked wait for their collision to load.
     if c.pending==c.loading {return false}
-    coming :: proc "contextless" (n:^nav.Navigation,b:^nav.Navigation_Builds,class:int,key:u64,built,kept:bool) -> bool {
+    coming :: proc "contextless" (n:^nav.Navigation,b:^nav.Build_Tracking,class:int,key:u64,built,kept:bool) -> bool {
         c:=&n.classes[class]
         mark:=base.hash_map_ptr(&c.marks,key)
         if mark==nil || built && kept {return false}

@@ -160,7 +160,9 @@ the same stack-local dispatch and handle `Enter`, `Update` and `Exit`.
 
 - `act_memory(a,T)` overlays the frame's zeroed words with a plain value. Its size must fit
   `MIND_WORDS` words and its alignment must fit a `u64`. The pointer lasts for this call.
-  The caller can associate separate state through `Mind_Context.state`. Compare the frame's
+  Direct pointer, slice, map, dynamic array, string and entity types fail at compile time.
+  Struct members must also be plain data. Associate separate state through `Mind_Context.state`.
+  Compare the frame's
   nonzero `gen` to distinguish entries in one tick. The behavior plugin uses this for entity
   references that remap on load.
 - `sequence_set(a,..list)` replaces a plan of up to eight actions. `sequence_push` appends one.
@@ -170,7 +172,10 @@ the same stack-local dispatch and handle `Enter`, `Update` and `Exit`.
   action may manage a sequence, during Enter or Update. Use `stage_after` to wait from the last
   `next_stage` or entry.
 - To record one decision, supply a `Mind_Decision_Explain` through `Mind_Context.explain`.
-  The buffer holds up to eight proposals in call order and eight factors each. `propose_factors`
+  The buffer holds up to eight proposals with eight factors each. A stronger proposal replaces
+  the lowest score when full. A vetoed proposal can show its zero score and factors without
+  entering the competition. `written` marks a decision, including one triggered by an action
+  finishing between scheduled decisions. `propose_factors`
   adds named inputs and scores. `propose_considerations` returns and proposes the compensated
   score, pairing names with considerations in order. Only an observed decision expands
   individual responses. A second decision in the tick replaces the first.
@@ -190,7 +195,9 @@ the same stack-local dispatch and handle `Enter`, `Update` and `Exit`.
   `token_take` / `claim(a, target, which, limit, priority)`. One reservation per frame, renewed
   every tick (`lease` expiry), auto-released on `Exit`. Higher priority displaces lowest unused
   holder (`claim_use`/`reserve_use` locks against displacement; check `reserve_holds`/`claim_held`;
-  read in `think` via `reserve_free`).
+  read in `think` via `reserve_free`). `reserve_count` counts live holders. `reserve_used_count`
+  counts the subset in use. `reserve_details` returns a holder's limit, priority and use flag
+  for saving a frame.
 - **Trace:** `Mind.proposals` (top scores), `mind_exit_trace`, `mind_running`, `mind_doing`.
 
 ```odin

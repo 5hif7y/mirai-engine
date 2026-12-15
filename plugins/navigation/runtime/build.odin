@@ -64,7 +64,6 @@ Navigation_Builds :: struct {
     lockstep:bool,
 }
 
-@(private)
 Build_Tracking :: struct {
     using state:Build_State,
     areas:core.Entity_Map(Area_Seen), // each Nav_Area as it was at the last look
@@ -573,7 +572,7 @@ builds_want :: proc "contextless" (b:^Navigation_Builds) {if b!=nil {b.tools=tru
 // Whether a tile or zone of class is within the resident reach of the builds
 // (or there is no reach limit): the same gate navigation_build applies before
 // starting a dirty mark.
-builds_in_reach :: proc "contextless" (n:^Navigation,b:^Navigation_Builds,class:int,key:u64) -> bool {
+builds_in_reach :: proc "contextless" (n:^Navigation,b:^Build_Tracking,class:int,key:u64) -> bool {
     if b==nil || b.resident.count==0 {return true}
     c:=&n.classes[class]
     mark:=base.hash_map_ptr(&c.marks,key)
@@ -645,9 +644,10 @@ navigation_build :: proc(
     bounds:^core.Table(Nav_Bounds,.Read),areas:^core.Table(Nav_Area,.Read),links:^core.Table(Nav_Link,.Read),obstacles:^core.Table(Nav_Obstacle,.Read),colliders:^core.Table(phys.Collider,.Read),volumes:^core.Table(volume.Volume,.Read),splines:^core.Table(volume.Spline,.Read),time:core.Time,transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     ground:core.Ref(core.Ground_Queries),sources:core.Ref(scene.Simulation_Sources),nav_sources:^core.Table(Nav_Source,.Read),paths:^core.Table(Nav_Path,.Read),world:core.World_Ref,references:^core.Table(scene.Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),ids:^core.Table(core.Id,.Read),app:^host.App,problems:^core.Problems,
     agents:^core.Table(Nav_Agent,.Read),characters:^core.Table(phys.Character,.Read),walks:^core.Table(locomotion.Walk,.Read),flights:^core.Table(locomotion.Fly,.Read),swims:^core.Table(locomotion.Swim,.Read),
+    sync_check:core.Ref(core.Sync_Check),
 ) {
     defer {b.recording,b.replaying=false,false}
-    if !builds_begin(b,n,time,problems) {return}
+    if !builds_begin(b,n,time,sync_check,problems) {return}
     if ground.ptr!=nil && len(ground.unloaded.items)>0 {b.unloaded+=1}
     if physics.ptr==nil || !physics.ready || settings.ptr==nil {return}
     if n.uid==0 && b.uid!=0 && n.kept[0]==b.uid && n.build_tick==b.ticks {
@@ -671,16 +671,19 @@ navigation_build :: proc(
         }
         clear(&b.bakes)
         b.bakes_seen={}
-        if !time.resimulating {fields_clear(b)}
+        if !b.replaying {fields_clear(b)}
         fresh,reset=true,true
     }
     // What changes no mesh (area costs, budgets) takes effect at once.
     if n.settings!=settings.ptr^ {n.settings=settings.ptr^}
     // A copy that holds the meshes it came with (navigation_copy): they are those of the collision it was
     // copied with, and its marks those of what was still to build there. Only what changed since marks more.
+    // A partial restore can keep the uid but rewind the publication clock.
+    rewound:=n.uid==b.uid && b.ticks!=n.build_tick && !b.replaying
+    adopt:=!reset && (n.uid==0 || rewound) && meshes_of(n)[0]!=0
     copied:=false
-    if n.uid==0 || n.uid!=b.uid {
-        copied=!reset && n.uid==0 && meshes_of(n)[0]!=0
+    if n.uid==0 || n.uid!=b.uid || rewound {
+        copied=adopt
         // Another copy of the world, or the first look: what is building was for another.
         b.next_uid+=1
         if b.next_uid==n.kept[0] {b.next_uid+=1}
@@ -698,20 +701,20 @@ navigation_build :: proc(
         core.entity_map_clear(&b.areas)
         core.entity_map_clear(&b.links)
         core.entity_map_clear(&b.obstacles)
-        if !time.resimulating {
+        if !b.replaying {
             for build in b.builds {if build.busy {build.uid=0}}
         }
         b.idle.looked=false
         b.demand_shapes,b.demand_agents={},{}
-        if !time.resimulating {fields_clear(b)}
+        if !b.replaying {fields_clear(b)}
         b.region_busy=false
-        clear(&b.bakes)
+        if !adopt {clear(&b.bakes)}
         b.bakes_seen={}
         fresh=true
         if copied {copied=static_resume(n,b,physics)}
         if !copied {b.asked_until,b.tools_until,b.demand={},0,{}}
     }
-    bakes_update(n,b,root,references,app,problems,fresh)
+    bakes_update(n,b,root,references,app,problems,fresh,adopt)
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])
     limits:=bounds_update(n,b,bounds,volumes,splines,transforms,parents,physics,gone,fresh,count>0 || overflow,problems)
     // A world the builds did not see is built everywhere, but for a copy whose meshes are of its collision.
@@ -1495,7 +1498,7 @@ builds_publish :: proc(n:^Navigation,b:^Navigation_Builds,problems:^core.Problem
         return
     }
     for build in b.builds {
-        if !build.busy || build.due>b.ticks {continue}
+        if !build.busy || build.uid!=0 && build.due>b.ticks {continue}
         if jobs.pending(&build.counter) {
             if !wait {continue}
             jobs.wait(b.jobs,jobs.OWNER,&build.counter)
@@ -1815,7 +1818,7 @@ paged_put :: proc(paged:^base.Hash_Map(u64),key,hash:u64) -> bool {
 @(private)
 bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,root:core.Ref(scene.Scene_Root),
     references:^core.Table(scene.Scene_Reference,.Read),app:^host.App,problems:^core.Problems,
-    fresh:bool,
+    fresh,adopt:bool,
 ) {
     if app.assets==nil {clear(&b.bakes);b.bakes_seen={};return}
     registry:=&app.assets.registry
@@ -1843,7 +1846,7 @@ bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,root:core.Ref(scene.Scen
                 core.report(problems,core.NONE,"navigation.memory","No memory to track scene bakes")
                 return
             }
-            bake_load(n,id,app,problems,b.replaying)
+            if !adopt {bake_load(n,id,app,problems,b.replaying)}
         }
         b.bakes[kept],b.bakes[at]=b.bakes[at],b.bakes[kept]
         kept+=1

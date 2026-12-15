@@ -120,12 +120,11 @@ bake_call :: proc(s:^editor.Session,call:^api.Call) {
     id,path,file:=bake_path(s,section)
     if file=="" {api.call_fail(call,api.SERVER_ERROR,"There is no asset registry to write the .navmesh to, or the scene of the section is not in it");return}
     filter:=bake_filter(w,section)
-    bytes,error:=nav.bake_bytes(n,id,&s.app.assets.types,filter,context.temp_allocator)
+    counts:nav.Bake_Counts
+    bytes,error:=nav.bake_bytes(n,id,&s.app.assets.types,filter,context.temp_allocator,&counts)
     if error!=.None {api.call_failf(call,api.SERVER_ERROR,"The meshes cannot be written: %v",error);return}
     if !editor.api_edit_begin(s,call,"Bake navigation") {return}
     written:=editor.file_write(s,file,bytes,"Bake navigation")
     if !editor.api_edit_end(s,call,written) {return}
-    tiles:=0
-    for i in 0..<n.count {for &tile in n.classes[i].mesh.tiles {if tile.used && (!filter.within || mm.aabb_overlaps(filter.inside,tile.data.bounds)) {tiles+=1}}}
-    api.call_result(call,Nav_Bake_Result)^={id,path,tiles,settled(n)}
+    api.call_result(call,Nav_Bake_Result)^={id,path,counts.tiles,counts.zones,settled(n)}
 }

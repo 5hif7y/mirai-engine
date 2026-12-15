@@ -1,5 +1,6 @@
 package navigation
 
+import "core:fmt"
 import "core:time"
 import "mirai:asset"
 import "mirai:core"
@@ -89,8 +90,10 @@ Bake_Link :: struct {
     owner:u64,
 }
 
+Bake_Counts :: struct {tiles,zones:int}
+
 // The meshes as a .navmesh with that id, what the filter takes of them.
-bake_bytes :: proc(n:^Navigation,id:base.Asset_Id,types:^asset.Types,filter:=BAKE_ALL,allocator:=context.allocator) -> (data:[]u8,error:asset.Error) {
+bake_bytes :: proc(n:^Navigation,id:base.Asset_Id,types:^asset.Types,filter:=BAKE_ALL,allocator:=context.allocator,counts:^Bake_Counts=nil) -> (data:[]u8,error:asset.Error) {
     classes:=make([dynamic]Bake_Class,context.temp_allocator)
     tiles:=make([dynamic]Bake_Tile,context.temp_allocator)
     links:=make([dynamic]Bake_Link,context.temp_allocator)
@@ -176,6 +179,7 @@ bake_bytes :: proc(n:^Navigation,id:base.Asset_Id,types:^asset.Types,filter:=BAK
     asset.document_put(&document,types,"portals",portals[:]) or_return
     asset.document_put(&document,types,"ways",ways[:]) or_return
     asset.document_put(&document,types,"corners",corners[:],{.Bulk}) or_return
+    if counts!=nil {counts^={len(tiles),len(zones)}}
     return asset.document_bytes(&document,allocator)
 }
 
@@ -231,6 +235,8 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
             !within(tile.detail_vertex_first,tile.detail_vertex_count,len(detail_vertices)) || !within(tile.detail_triangle_first,tile.detail_triangle_count,len(triangles)) || !within(tile.bv_first,tile.bv_count,len(bv)) {return}
     }
     status=.Ok
+    merged:=false
+    names,mismatches:="",""
     for &class in classes {
         if class.tile_count==0 && class.zone_count==0 && class.region_count==0 {continue}
         name:=base.text_get(class.name[:])
@@ -247,8 +253,11 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
         }
         if reason!="" {
             status=.Mismatch
-            core.report(problems,core.NONE,"nav.bake_mismatch",
-                "Skipped baked class %q because its %s. Run nav.bake to rebuild it.",name,reason)
+            if only==nil && problems!=nil && len(names)<core.PROBLEM_TEXT {
+                sep:=", " if names!="" else ""
+                names=fmt.tprintf("%s%s%q",names,sep,name)
+                mismatches=fmt.tprintf("%s%s%q (%s)",mismatches,sep,name,reason)
+            }
             continue
         }
         if only!=nil && only[at].count==0 {continue}
@@ -299,10 +308,17 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
             append(&graph.portals,..portals[class.portal_first:][:class.portal_count])
             append(&graph.edges,..ways[class.way_first:][:class.way_count])
             for corner in corners[class.corner_first:][:class.corner_count] {append(&graph.corners,corner)}
-            ai.nav_coarse_merge(&c.coarse,&graph)
+            previous:=len(c.coarse.regions)
+            if !ai.nav_coarse_merge(&c.coarse,&graph) {coarse_no_memory(c,problems)}
+            merged|=len(c.coarse.regions)!=previous
         }
     }
-    n.revision+=1
+    if mismatches!="" {
+        PREFIX :: "Run nav.bake to rebuild skipped classes "
+        if len(PREFIX)+len(mismatches)+1>=core.PROBLEM_TEXT {mismatches=names}
+        core.report(problems,core.NONE,"nav.bake_mismatch",PREFIX+"%s.",mismatches)
+    }
+    if count>0 || merged {n.revision+=1}
     return count,status
 }
 

@@ -93,6 +93,7 @@ navigation_view_modes :: proc(s:^editor.Session,view:^Nav_View) {
 
 @(step="render",after="render_sync")
 navigation_view_lines :: proc(s:^editor.Session,view:^Nav_View,extras:^host.Frame_Extras) {
+    if s.mode==.Play || s.viewport==nil {return}
     if view.shown=={} && !view.paths {return}
     w:=editor.shown_world(s)
     n:=core.world_storage_of(w,nav.Navigation)
@@ -273,9 +274,9 @@ draw_volume :: proc(lines:^erender.Debug_Lines,volume:^ai.Nav_Volume) {
 draw_collision :: proc(lines:^erender.Debug_Lines,view:^Nav_View,physics:^phys.Physics_State,c:^nav.Class_Mesh,center:mm.Vec3) {
     if physics==nil {return}
     if len(view.owners)==0 {
-        resize(&view.triangles,3*NAV_VIEW_COLLISION_TRIANGLES)
-        resize(&view.indices,3*NAV_VIEW_COLLISION_TRIANGLES)
-        resize(&view.owners,NAV_VIEW_COLLISION_TRIANGLES)
+        if resize(&view.triangles,3*NAV_VIEW_COLLISION_TRIANGLES)!=nil ||
+           resize(&view.indices,3*NAV_VIEW_COLLISION_TRIANGLES)!=nil ||
+           resize(&view.owners,NAV_VIEW_COLLISION_TRIANGLES)!=nil {return}
     }
     box:=mm.Aabb{center-NAV_VIEW_COLLISION_REACH,center+NAV_VIEW_COLLISION_REACH}
     // The colliders in the mesh first, then every static one: both lists name the collider of each triangle.

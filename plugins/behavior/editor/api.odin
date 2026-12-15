@@ -239,13 +239,6 @@ minds_of :: proc(s:^editor.Session) -> ^behavior.Minds {
     return nil
 }
 
-// The Influence of a world: by world, in the Shared.
-@(private)
-influence_of :: proc(s:^editor.Session,world:core.World_Ref) -> ^behavior.Influence {
-    if s.app==nil {return nil}
-    return host.app_world_storage(s.app,world.data,behavior.Influence)
-}
-
 @(private)
 entity_of :: proc(s:^editor.Session,call:^api.Call,named:[]u8,$T:typeid,what:string) -> (w:core.World_Ref,e:core.Entity,table:^core.Table(T),ok:bool) {
     w=editor.shown_world(s)
@@ -419,16 +412,18 @@ mind_frames :: proc(
     m:=&state.state
     frame_of :: proc(
         world:core.World_Ref,entry:^behavior.Mind_Entry,action:u16,frame:^ai.Act_Frame,
-        reserved:core.Entity,now:core.Time,
+        refs:^behavior.Mind_Frame_Entities,now:core.Time,
     ) -> (shown:Frame_Result) {
         if action==ai.MIND_NONE {return}
         shown={action=action_name(entry,action),stage=int(frame.stage),seconds=core.elapsed(now,frame.entered),stage_seconds=core.elapsed(now,frame.staged)}
-        if reserved!=core.NONE {shown.holds={id_of(world,reserved),int(frame.reserved.what)}}
+        if refs.gen==frame.gen && refs.reserved!=core.NONE {
+            shown.holds={id_of(world,refs.reserved),int(frame.reserved.what)}
+        }
         return
     }
     action,stepping:=ai.mind_running(m)
-    return frame_of(world,entry,action,&m.main,state.main.reserved,now),
-           frame_of(world,entry,stepping,&m.step,state.step.reserved,now)
+    return frame_of(world,entry,action,&m.main,&state.main,now),
+           frame_of(world,entry,stepping,&m.step,&state.step,now)
 }
 
 // The best proposals of the last decision of a mind, best first.
@@ -529,7 +524,7 @@ offers :: proc(s:^editor.Session,call:^api.Call) {
 influence :: proc(s:^editor.Session,call:^api.Call) {
     p:=api.call_params(call,Influence_Params)
     world:=editor.shown_world(s)
-    maps:=influence_of(s,world)
+    maps:=core.world_storage_read_of(core.world_read(world),behavior.Influence).ptr
     r:=api.call_result(call,Influence_Result)
     if maps==nil || !ai.influence_ready(&maps.grid) {
         r.note="no influence maps: they are made in Play or Simulate, when Behavior_Settings.influence_enabled is on and influence_cell is above 0"
@@ -643,7 +638,7 @@ query :: proc(s:^editor.Session,call:^api.Call) {
         perceptions if perceptions!=nil else &empty_perceptions,
         perceivables if perceivables!=nil else &empty_perceivables,
         paths_read,core.ref(navigation),core.ref(physics),&filter,smart,agents_read,
-        influence_of(s,world),explain,core.ref(builds),&pending,
+        core.world_storage_read_of(core.world_read(world),behavior.Influence).ptr,explain,core.ref(builds),&pending,
     )
     // Nothing that lasts asks for the meshes it read: as a tool that reads them, it does.
     if pending.want!={} {nav.builds_want(builds)}

@@ -114,7 +114,7 @@ nav_test_step :: proc(f:^Nav_Test,ticks:=1) {
         )
         nav_test_settle(f)
         if !f.unasked {builds_want(&f.builds)}
-        navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),f.time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),test_world_ref(&f.w),core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims))
+        navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),f.time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),test_world_ref(&f.w),core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.ref(&f.sync_check))
         clear(&f.ground.unloaded.items)
     }
 }
@@ -1132,6 +1132,17 @@ agents_test_flier :: proc(f:^Nav_Test,feet:[3]f32) -> core.Entity {
 }
 
 @(private)
+nav_test_cross :: proc(f:^Nav_Test,time:core.Time) {
+    navigation_crossing(&f.run,&f.paths,&f.inputs,core.ref(&f.seat_state),core.ref(&f.places),&f.loco,core.read(&f.moves),core.read(&f.characters),core.read(&f.walks),core.read(&f.bodies),core.read(&f.worlds),core.ref(&f.state),core.ref(&f.nav_crossings),time,core.ref(&f.sync_check),&f.problems)
+}
+
+@(private)
+nav_test_agents :: proc(f:^Nav_Test,time:core.Time) {
+    navigation_agents(core.ref(&f.nav),&f.run,core.read(&f.agents),&f.paths,&f.nav_requests,&f.nav_events,&f.inputs,core.read(&f.links),core.read(&f.seats),core.ref(&f.seat_state),core.read(&f.characters),core.read(&f.loco_states),core.read(&f.colliders),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.read(&f.character_states),&f.bodies,core.read(&f.worlds),core.read(&f.obstacles),core.read(&f.volumes),core.read(&f.splines),&f.loco,core.ref(&f.state),core.ref(&f.builds),&f.fars,
+        &f.roamings,&f.disabled,{&f.transforms,core.read(&f.parents),&f.places,&f.jumps},&f.requests,&f.nav_crossings,core.ref(&f.sources),time,&f.app.jobs,&f.problems,core.ref(&f.sync_check))
+}
+
+@(private)
 agents_test_step :: proc(f:^Nav_Test,late:Maybe(core.Place_Request)=nil,replay:=false) {
     clear(&f.nav_events.queue.items) // the log of a tick, as its readers are handed it
     time:=core.Time{tick=f.tick,seconds=f64(f.tick)/60,dt=1.0/60,playing=true,resimulating=replay}
@@ -1146,14 +1157,13 @@ agents_test_step :: proc(f:^Nav_Test,late:Maybe(core.Place_Request)=nil,replay:=
         if w:=core.edit(&f.worlds,e);w!=nil {w.transform=t} else {core.add(&f.worlds,e,core.World_Transform{transform=t})}
     }
     nav_test_settle(f)
-    navigation_agents(core.ref(&f.nav),&f.run,core.read(&f.agents),&f.paths,&f.nav_requests,&f.nav_events,&f.inputs,core.read(&f.links),core.read(&f.seats),core.ref(&f.seat_state),core.read(&f.characters),core.read(&f.loco_states),core.read(&f.colliders),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.read(&f.character_states),&f.bodies,core.read(&f.worlds),core.read(&f.obstacles),core.read(&f.volumes),core.read(&f.splines),&f.loco,core.ref(&f.state),core.ref(&f.builds),&f.fars,
-        &f.roamings,&f.disabled,{&f.transforms,core.read(&f.parents),&f.places,&f.jumps},&f.requests,&f.nav_crossings,core.ref(&f.sources),time,&f.app.jobs,&f.problems)
+    nav_test_agents(f,time)
     nav_test_settle(f)
     if asked,ok:=late.(core.Place_Request);ok {
         core.place({&f.transforms,core.read(&f.parents),&f.places,&f.jumps},
                    asked.entity,asked.position,asked.rotation,at_rest=asked.at_rest)
     }
-    navigation_crossing(&f.run,&f.paths,&f.inputs,core.ref(&f.seat_state),core.ref(&f.places),&f.loco,core.read(&f.moves),core.read(&f.characters),core.read(&f.walks),core.read(&f.bodies),core.read(&f.worlds),core.ref(&f.state),core.ref(&f.nav_crossings),time)
+    nav_test_cross(f,time)
     locomotion.locomotion_prepare(core.read(&f.characters),core.read(&f.colliders),&f.loco_states,&f.moves,core.read(&f.remotes),
         core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),&f.loco,time,&f.problems)
     nav_test_settle(f)
@@ -1167,7 +1177,7 @@ agents_test_step :: proc(f:^Nav_Test,late:Maybe(core.Place_Request)=nil,replay:=
         &f.transforms,&f.bodies,core.read(&f.replicas),&f.character_states,&f.joint_states,core.read(&f.fluids),&f.joint_requests,core.ref(&f.collision),core.ref(&f.sync_check),&f.simulation_hash,nil,&f.problems,{},core.read(&f.volumes),{},{},{},core.ref(&f.hierarchy),{},{},{},{},nil,nil,
     )
     if !f.unasked {builds_want(&f.builds)}
-    navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),test_world_ref(&f.w),core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims))
+    navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),test_world_ref(&f.w),core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.ref(&f.sync_check))
 }
 
 // A world with meshes and no agent spends nothing on them: no memory for the
@@ -1484,6 +1494,17 @@ the_tiles_of_a_section_go_with_it_and_come_back_with_its_bake :: proc(t:^testing
     testing.expect_value(t,nav_test_tiles(&f.nav),before)
     _,status:=nav_test_path(t,&f,{-25,0,0},{25,0,0})
     testing.expect_value(t,status,ai.Search_Status.Found)
+
+    // A copied mesh can intentionally lack a tile present in the original section bake.
+    restored:Navigation
+    if !testing.expect(t,navigation_copy(&restored,&f.nav)) {return}
+    navigation_free(&f.nav)
+    f.nav=restored
+    navigation_builds_free(&f.builds)
+    f.builds={}
+    testing.expect(t,ai.nav_mesh_remove_tile(&f.nav.classes[0].mesh,middle))
+    nav_test_step(&f)
+    testing.expect(t,len(f.builds.bakes)==1 && ai.nav_mesh_tile_at(&f.nav.classes[0].mesh,middle)==nil)
 }
 
 // Settled with sections here and away, ticks that change nothing build,
@@ -2605,20 +2626,17 @@ the_crossing_of_links_looks_at_no_path_while_none_crosses :: proc(t:^testing.T) 
     core.entity_map_put(&f.run.routes,e,Nav_Route{to={0,3,0},partner=-1})
     nav_test_settle(&f)
     time:=core.Time{tick=1,seconds=1,dt=1.0/60,playing=true}
-    cross :: proc(f:^Nav_Test,time:core.Time) {
-        navigation_crossing(&f.run,&f.paths,&f.inputs,core.ref(&f.seat_state),core.ref(&f.places),&f.loco,core.read(&f.moves),core.read(&f.characters),core.read(&f.walks),core.read(&f.bodies),core.read(&f.worlds),core.ref(&f.state),core.ref(&f.nav_crossings),time)
-    }
     claimed :: proc(f:^Nav_Test,e:core.Entity) -> (move:phys.Character_Move,found:bool) {
         for r in f.loco.queue.items {
             if r.kind==.Claim_Mode && r.entity==e && r.mode==MODE_NAV_LINK {move,found=r.claim,true}
         }
         return
     }
-    cross(&f,time)
+    nav_test_cross(&f,time)
     _,looked:=claimed(&f,e)
     testing.expect(t,!looked,"With no crossing counted, the path was looked at")
     f.nav_crossings.count=1
-    cross(&f,time)
+    nav_test_cross(&f,time)
     move,found:=claimed(&f,e)
     testing.expect(t,found && .No_Gravity in move.value.flags,"With a crossing counted, the ladder is not climbed")
     // Navigation counts those that cross as it steers them, and none once they are done.
@@ -2855,12 +2873,28 @@ baked_classes_report_why_their_content_was_rejected :: proc(t:^testing.T) {
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
-    bytes,err:=bake_bytes(&f.nav,navmesh_id({1,2}),&types)
+    counts:Bake_Counts
+    bytes,err:=bake_bytes(&f.nav,navmesh_id({1,2}),&types,counts=&counts)
+    testing.expect(t,counts.tiles>0 && counts.zones>0)
     defer delete(bytes)
     if !testing.expect(t,err==.None) {return}
     file:asset.Asset
     if !testing.expect(t,asset.asset_open(&file,bytes)==.None) {return}
     defer asset.asset_close(&file)
+    revision:=f.nav.revision
+    added,_:=bake_read(&f.nav,&file,&types)
+    testing.expect(t,added==0 && revision==f.nav.revision)
+    f.nav.classes[0].config.cell_size*=2
+    f.nav.classes[1].volume_config.voxel*=2
+    only:[NAV_CLASS_CAPACITY]base.Hash_Map(u64)
+    bake_read(&f.nav,&file,&types,&only,&f.problems)
+    testing.expect_value(t,f.problems.count,0)
+    bake_read(&f.nav,&file,&types,problems=&f.problems)
+    if problem:=core.problem_find(&f.problems,core.NONE,"nav.bake_mismatch");problem!=nil {
+        msg:=core.problem_text(problem)
+        testing.expect(t,problem.count==1 && strings.contains(msg,"Human") && strings.contains(msg,"Flier"))
+    } else {testing.expect(t,false)}
+    testing.expect_value(t,revision,f.nav.revision)
     for reason in ([]string{"surface build settings","collision filter","volume settings",
                             "class is missing","navigation space"}) {
         n:Navigation

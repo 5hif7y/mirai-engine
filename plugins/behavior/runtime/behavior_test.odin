@@ -72,6 +72,7 @@ Behavior_World :: struct {
     noises:Noises,
     events:Perception_Events,
     settings:Behavior_Settings,
+    influence:Influence,
     requests:Place_Requests,
     uses:Smart_Uses,
     claims:Claims,
@@ -138,14 +139,14 @@ minds_register_by_name_and_tick_their_agents :: proc(t:^testing.T) {
     core.add(&world.mind_agents,lost,Mind_Agent{mind=mind_name("nobody")})
     test_world_settle(&world)
     c:=Counting{world={minds=minds,agents=&world.mind_agents,mind_states=&world.mind_states,time={tick=1,dt=1.0/60,playing=true}}}
-    minds_tick(&c.world,"counter",&COUNTING_ACTS,counting_think)
+    minds_run(&c,"counter",&COUNTING_ACTS,counting_think)
     testing.expect_value(t,c.entered,2)
     for name in ([]string{"counter","","a name far too long for a mind"}) {mind_register(minds,name,Count_Act)}
     testing.expect(t,len(minds.entries)==1 && mind_of(minds,mind_name("counter")).actions==Count_Act && mind_of(minds,mind_name("other"))==nil)
     problems:core.Problems
     c.world.problems=&problems
     for name in ([]string{"","a name far too long for a mind"}) {
-        minds_tick(&c.world,name,&COUNTING_ACTS,counting_think)
+        minds_run(&c,name,&COUNTING_ACTS,counting_think)
     }
     testing.expect(t,len(minds.entries)==1 && core.problem_find(&problems,core.NONE,"behavior.mind")!=nil)
     testing.expect(t,core.problem_find(&problems,core.NONE,"behavior.memory")==nil)
@@ -172,7 +173,7 @@ a_mind_visits_its_own_rows_and_follows_a_change_of_mind :: proc(t:^testing.T) {
     test_world_settle(&world)
     row :: proc(world:^Behavior_World,e:core.Entity) -> i32 {return i32(core.row_of(&world.mind_agents,e))}
     c:=Counting{world={minds=minds,agents=&world.mind_agents,mind_states=&world.mind_states,rows=&rows,time={tick=1,dt=1.0/60,playing=true}}}
-    minds_tick(&c.world,"counter",&COUNTING_ACTS,counting_think)
+    minds_run(&c,"counter",&COUNTING_ACTS,counting_think)
     testing.expect_value(t,c.entered,2)
     testing.expect(t,len(minds.entries)==1 && len(rows.names)==1 && !rows.stale)
     testing.expect(t,slice.equal(rows.rows[0][:],[]i32{row(&world,a),row(&world,b)}))
@@ -183,14 +184,14 @@ a_mind_visits_its_own_rows_and_follows_a_change_of_mind :: proc(t:^testing.T) {
     core.edit(&world.mind_agents,a).mind=mind_name("other")
     test_world_settle(&world)
     c.world.time.tick=2
-    minds_tick(&c.world,"counter",&COUNTING_ACTS,counting_think)
+    minds_run(&c,"counter",&COUNTING_ACTS,counting_think)
     testing.expect_value(t,len(minds.entries),0)
     testing.expect(t,slice.equal(rows.rows[0][:],[]i32{row(&world,a),row(&world,other),row(&world,b)}))
     none:Mind_Name
     testing.expect(t,world.mind_states.values[core.row_of(&world.mind_states,a)].owner==none && rows.stale,"its old mind exited what it ran")
     test_world_settle(&world)
     c.world.time.tick=3
-    minds_tick(&c.world,"counter",&COUNTING_ACTS,counting_think)
+    minds_run(&c,"counter",&COUNTING_ACTS,counting_think)
     testing.expect(t,slice.equal(rows.rows[0][:],[]i32{row(&world,other),row(&world,b)}))
     testing.expect(t,slice.equal(rows.loose[:],[]i32{row(&world,a)}) && !rows.stale)
 }
@@ -209,26 +210,26 @@ the_mind_of_an_agent_decides_again_in_a_resimulation :: proc(t:^testing.T) {
     core.add(&world.mind_agents,e,Mind_Agent{mind=mind_name("hunter")})
     test_world_settle(&world)
     c:=Counting{world={minds=minds,agents=&world.mind_agents,mind_states=&world.mind_states,time={tick=1,dt=1.0/60,playing=true}}}
-    minds_tick(&c.world,"hunter",&COUNTING_ACTS,counting_think)
+    minds_run(&c,"hunter",&COUNTING_ACTS,counting_think)
     test_world_settle(&world)
     testing.expect(t,c.entered==1)
     // It ends and enters again.
     c.world.time.tick=2
-    minds_tick(&c.world,"hunter",&COUNTING_ACTS,counting_think)
+    minds_run(&c,"hunter",&COUNTING_ACTS,counting_think)
     testing.expect_value(t,c.entered,2)
     kept:=world.mind_states.values[0].state
     c.world.time={tick=3,dt=1.0/60}
-    minds_tick(&c.world,"hunter",&COUNTING_ACTS,counting_think)
+    minds_run(&c,"hunter",&COUNTING_ACTS,counting_think)
     testing.expect_value(t,world.mind_states.values[0].state.ticks,kept.ticks)
     testing.expect_value(t,c.entered,2)
     c.world.time.playing=true
-    minds_tick(&c.world,"hunter",&COUNTING_ACTS,counting_think)
+    minds_run(&c,"hunter",&COUNTING_ACTS,counting_think)
     first,entered:=world.mind_states.values[0].state,c.entered
     testing.expect(t,first.ticks>kept.ticks)
     core.edit_at(&world.mind_states,0).state=kept
     c.entered=2
     c.world.time.resimulating=true
-    minds_tick(&c.world,"hunter",&COUNTING_ACTS,counting_think)
+    minds_run(&c,"hunter",&COUNTING_ACTS,counting_think)
     testing.expect_value(t,world.mind_states.values[0].state.ticks,first.ticks)
     testing.expect_value(t,c.entered,entered)
 }
@@ -261,7 +262,7 @@ the_mind_of_an_agent_far_ticks_at_the_steps_of_what_is_far :: proc(t:^testing.T)
         saved:=context.allocator
         if tick>0 {context.allocator=refusing_allocator(&calls)}
         c.world.time={tick=tick,dt=1.0/60,seconds=f64(tick)/60,playing=true}
-        minds_tick(&c.world,"counter",&COUNTING_ACTS,counting_think)
+        minds_run(&c,"counter",&COUNTING_ACTS,counting_think)
         if tick==0 {test_world_settle(&world)}
         context.allocator=saved
     }
@@ -337,7 +338,7 @@ a_mind_decides_less_often_far_from_the_sources :: proc(t:^testing.T) {
             saved:=context.allocator
             if tick>from {context.allocator=refusing_allocator(&calls)}
             c.world.time={tick=tick,dt=1.0/60,playing=true}
-            minds_tick(&c.world,"holder",&HOLDING_ACTS,holding_think)
+            minds_run(&c,"holder",&HOLDING_ACTS,holding_think)
             if tick==from {test_world_settle(w)}
             context.allocator=saved
         }
@@ -456,7 +457,7 @@ a_woken_mind_thinks_at_once_whatever_its_cadence :: proc(t:^testing.T) {
             minds_wake(&woken,&wakes,core.ref(&noticed),core.ref(&paths),core.ref(&world.entities),nil,core.read(&world.mind_agents),&world.mind_states)
             c.world.time={tick=tick,dt=1.0/60,playing=true}
             before:=c.thinks
-            minds_tick(&c.world,"alarmed",&ALARMED_ACTS,alarmed_think)
+            minds_run(&c,"alarmed",&ALARMED_ACTS,alarmed_think)
             context.allocator=saved
             if tick>=at-1 && tick<=at+1 {thinks[tick-(at-1)]=c.thinks-before}
             if tick>at+1 {later+=c.thinks-before}
@@ -537,9 +538,9 @@ a_mind_change_exits_the_old_action_before_the_new_mind_runs :: proc(t:^testing.T
                 test_world_settle(&world)
             }
             c.world.time={tick=tick,dt=1.0/60,playing=true}
-            if k.second_first {minds_tick(&c.world,"second",&SECOND_ACTS,hand_think)}
-            minds_tick(&c.world,"first",&FIRST_ACTS,hand_think)
-            if !k.second_first {minds_tick(&c.world,"second",&SECOND_ACTS,hand_think)}
+            if k.second_first {minds_run(&c,"second",&SECOND_ACTS,hand_think)}
+            minds_run(&c,"first",&FIRST_ACTS,hand_think)
+            if !k.second_first {minds_run(&c,"second",&SECOND_ACTS,hand_think)}
         }
         want:=[]Hand_Call{
             {0,.Hold,.Enter,.Success,1},{0,.Hold,.Update,.Success,2},
@@ -575,7 +576,7 @@ a_mind_change_exits_the_old_action_before_the_new_mind_runs :: proc(t:^testing.T
     defer delete(c.log)
     for tick in u64(1)..=2 {
         c.world.time={tick=tick,dt=1.0/60,playing=true}
-        minds_tick(&c.world,"second",&SECOND_ACTS,hand_think)
+        minds_run(&c,"second",&SECOND_ACTS,hand_think)
     }
     testing.expect(t,len(c.log)==1 && c.log[0]=={1,.Hold,.Enter,.Success,2},"it waits a tick for every mind to tick, then forgets")
     testing.expect(t,ai.reserve_count(&world.claims.reservations,{900,1},2)==0)
@@ -607,7 +608,7 @@ twenty_minds_register_and_tick_their_own_agents :: proc(t:^testing.T) {
         saved:=context.allocator
         if tick>1 {context.allocator=refusing_allocator(&calls)}
         c.world.time={tick=tick,dt=1.0/60,playing=true}
-        for name in names {minds_tick(&c.world,name,&COUNTING_ACTS,counting_think)}
+        for name in names {minds_run(&c,name,&COUNTING_ACTS,counting_think)}
         if tick==1 {test_world_settle(&world)}
         context.allocator=saved
     }
@@ -682,6 +683,7 @@ move_actions_ask_navigation_and_read_where_the_agent_got :: proc(t:^testing.T) {
         }
         asked=len(world.moves.queue.items)
         testing.expect(t,last(&world).kind==c.kind && (c.of==core.NONE || last(&world).target==c.of))
+        if c.kind==.Follow {core.edit(&world.paths,e).target=c.of}
     }
     core.edit(&world.paths,e).state=.Failed
     a.phase=.Update
@@ -1774,12 +1776,11 @@ influence_maps_follow_the_teams :: proc(t:^testing.T) {
         core.read(&world.worlds),core.ref(&world.physics),{tick=1,dt=1.0/60,playing=true},{})
     testing.expect(t,ai.influence_ready(&influence.grid) && influence.sweep>0)
     testing.expect(t,influence.grid.known[0]==1,"the enabled cover pass measured the grid")
-    sweep:=influence.sweep
     world.settings.influence_enabled=false
     influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),
         core.read(&world.worlds),core.ref(&world.physics),
         {tick=2,dt=1.0/60,playing=true,resimulating=true},{})
-    testing.expect(t,ai.influence_ready(&influence.grid) && influence.sweep==sweep)
+    testing.expect(t,!ai.influence_ready(&influence.grid) && influence.sweep==0)
     world.settings.influence_enabled=true
     world.settings.influence_rays=0
     red,blue:=core.create(&world.entities),core.create(&world.entities)
@@ -2307,7 +2308,10 @@ Mind_Save_World :: struct {
     parents:core.Table(core.Parent),
     worlds:core.Table(core.World_Transform),
     hierarchy:core.Hierarchy,
+    disabled:core.Table(core.Disabled),
+    propagation:core.Propagation,
     agents:core.Table(Mind_Agent),
+    paths:core.Table(nav.Nav_Path),
     states:core.Table(Mind_State),
     objects:core.Table(Smart_Object),
     moves:nav.Nav_Requests,
@@ -2322,13 +2326,12 @@ saved_minds_remap_chases_offers_and_custom_entities_inside_each_instance :: proc
     think :: proc(p:^Params,t:^ai.Think(Task)) {ai.propose(t,.Plan,1)}
     act :: proc(p:^Params,a:^ai.Act(Task)) -> ai.Status {
         if a.phase==.Exit {return .Success}
-        if a.phase==.Update {
-            if a.action==.Plan {
-                testing.expect(p.t,act_entity(a)==p.target && act_entity(a,3)==p.target)
-                testing.expect(p.t,a.mind.step.reserved.target==u64(p.target))
-                testing.expect(p.t,a.frame.reserved=={})
-            }
-            return .Running
+        if a.phase==.Update && a.action==.Plan {
+            testing.expect(p.t,act_entity(a)==p.target && act_entity(a,3)==p.target)
+            testing.expect(p.t,a.mind.step.reserved.target==u64(p.target))
+            testing.expect(p.t,a.frame.reserved=={})
+            testing.expect(p.t,chase_act(a,p.target,1)==.Running)
+            return ai.sequence_run(a)
         }
         switch a.action {
         case .Plan:
@@ -2343,7 +2346,9 @@ saved_minds_remap_chases_offers_and_custom_entities_inside_each_instance :: proc
             return .Success
         case .Use:
             testing.expect(p.t,act_entity(a,3)==core.NONE)
-            status,_:=offer_act(a,1,{entity=agent(a)},10,1)
+            if a.phase==.Update {testing.expect(p.t,ai.claim_held(a))}
+            status,found:=offer_act(a,1,{entity=agent(a),priority=5},10,1)
+            testing.expect(p.t,status==.Running && found.object==p.target)
             return status
         }
         return .Failure
@@ -2362,7 +2367,7 @@ saved_minds_remap_chases_offers_and_custom_entities_inside_each_instance :: proc
         core.add(&w.worlds,e,{transform={rotation=1,scale=1}})
     }
     core.add(&w.agents,root,{mind=mind_name("plan")})
-    core.add(&w.objects,target,{offers={2={use=1}}})
+    core.add(&w.objects,target,{offers={2={use=1,users=2,at={0.2,0,0}}}})
     test_world_settle(&w)
     index:Smart_Index
     defer smart_index_free(&index)
@@ -2399,23 +2404,41 @@ saved_minds_remap_chases_offers_and_custom_entities_inside_each_instance :: proc
         file:asset.Asset
         if !testing.expect(t,asset.asset_open(&file,serial.writer_bytes(&buffer),context.allocator)==.None) {return}
         defer asset.asset_close(&file)
+        loaded:Mind_Save_World
+        if !test_world_init(t,&loaded) {return}
+        defer test_world_destroy(&loaded)
+        core.create(&loaded.entities)
         made:[2]core.Entity
-        _,placed:=scene.instantiate(ref,&file,&types,{saved=true,transient=true,entities=made[:]})
+        _,placed:=scene.instantiate(test_world_ref(&loaded),&file,&types,
+                                    {saved=true,transient=true,entities=made[:]})
         if !testing.expect_value(t,placed,scene.Error.None) {return}
-        test_world_settle(&w)
-        copy,ok:=core.get(&w.states,made[0])
+        core.add(&loaded.paths,made[0],{})
+        test_world_settle(&loaded)
+        core.transforms_propagate(core.read(&loaded.transforms),core.ref(&loaded.hierarchy),
+                                  &loaded.worlds,&loaded.propagation,nil,{phase=.Late})
+        test_world_settle(&loaded)
+        copy,ok:=core.get(&loaded.states,made[0])
         if !testing.expect(t,ok && made[0]!=root && made[1]!=target) {return}
+        if !testing.expect(t,made[1]!=core.NONE && core.has(&loaded.worlds,made[1])) {return}
         testing.expect(t,copy.main.entities[0]==made[1] && copy.main.entities[3]==made[1])
         testing.expect(t,copy.step.entities[0]==made[1] && copy.step.reserved==made[1])
         testing.expect(t,copy.main.reserved==core.NONE && copy.state.sequence.index==1)
         step:=ai.Act(Task){frame=&copy.state.step}
         testing.expect(t,copy.state.main.memory=={} && ai.act_memory(&step,Offer_Memory).offer==2)
-        core.disable(&w.agents,root)
-        test_world_settle(&w)
+        testing.expect(t,loaded.claims.count==0 && copy.step.reserved_limit==2 &&
+                         copy.step.reserved_priority==5 && !copy.step.reserved_used)
         params.target=made[1]
-        params.world.time.tick+=1
+        params.world={agents=&loaded.agents,mind_states=&loaded.states,minds=&minds,
+            objects=core.read(&loaded.objects),worlds=core.read(&loaded.worlds),
+            paths=core.read(&loaded.paths),claims=&loaded.claims,requests=&loaded.moves,
+            time={playing=true,tick=2,dt=1.0/60}}
         minds_run(params,"plan",&acts,think)
-        resumed,_:=core.get(&w.states,made[0])
+        requests:=loaded.moves.queue.items[:]
+        if !testing.expect_value(t,len(requests),2) {return}
+        testing.expect(t,requests[0].kind==.Follow && requests[0].target==made[1])
+        testing.expect(t,requests[1].kind==.Move_To && requests[1].point=={0.2,0,0})
+        testing.expect(t,claim_held(&loaded.claims,{u64(made[1]),3},made[0],params.world.time))
+        resumed,_:=core.get(&loaded.states,made[0])
         testing.expect(t,resumed.state.ticks==2 && resumed.state.step.reserved.target==u64(made[1]))
         testing.expect(t,resumed.state.main.reserved=={})
     }
@@ -2485,4 +2508,126 @@ replay_preserves_mind_state_and_order_without_updating_the_host :: proc(t:^testi
     mind_explain_watch(&watch,w.mind_agents.entities[0])
     _,valid:=mind_explain_read(&watch,target)
     testing.expect(t,!valid && !watch.valid)
+}
+
+@(test)
+influence_resumes_a_partial_pass_from_a_world_snapshot :: proc(t:^testing.T) {
+    w,snapshot:Behavior_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    if !test_world_init(t,&snapshot) {return}
+    defer test_world_destroy(&snapshot)
+    w.settings.influence_enabled=true
+    w.settings.influence_size,w.settings.influence_cells,w.settings.influence_rays=8,64,0
+    e:=placed(&w,{})
+    core.add(&w.perceivables,e,{team=1})
+    test_world_settle(&w)
+    tick :: proc(w:^Behavior_World,i:u64,replay:bool) {
+        influence_update(&w.influence,core.ref(&w.settings),core.read(&w.perceivables),
+            core.read(&w.worlds),{},{tick=i,dt=1.0/60,playing=true,resimulating=replay},{})
+    }
+    tick(&w,1,false)
+    ai.influence_cover_set(&w.influence.grid,{0,0},3)
+    info:=test_world_info(&w)
+    marks:=make([]core.Copy_Mark,core.copy_marks_count(info),context.temp_allocator)
+    if !testing.expect(t,core.world_copy_changed(info,&snapshot,&w,marks)) {return}
+    if !testing.expect(t,snapshot.influence.grid.cursor==64) {return}
+    live:Influence
+    defer influence_free(&live)
+    for i in u64(2)..=5 {tick(&w,i,false)}
+    testing.expect(t,influence_at(&w.influence,{},2)>0)
+    if !testing.expect(t,influence_copy(&live,&w.influence)) {return}
+    ai.influence_cover_set(&w.influence.grid,{0,0},0)
+    if !testing.expect(t,test_world_copy(&w,&snapshot)) {return}
+    for i in u64(2)..=5 {tick(&w,i,true)}
+    a,b:=&w.influence.grid,&live.grid
+    testing.expect(t,a.passes==b.passes && a.cursor==b.cursor && a.passes>0)
+    testing.expect(t,slice.equal(a.values,b.values) && slice.equal(a.next,b.next) &&
+                     slice.equal(a.sources,b.sources) && slice.equal(a.cover,b.cover) &&
+                     slice.equal(a.known,b.known) && a.cover[0]==3)
+    testing.expect(t,snapshot.influence.grid.passes==0 && snapshot.influence.grid.cursor==64)
+}
+
+@(test)
+a_fresh_replay_waits_for_a_registered_owner_to_exit :: proc(t:^testing.T) {
+    minds:Minds
+    defer minds_free(&minds)
+    rows:Mind_Rows
+    first,second:=mind_name("first"),mind_name("second")
+    testing.expect(t,mind_register(&minds,"first",Hand_Act))
+    testing.expect_value(t,mind_turn(core.ref(&minds),core.ref(&rows),second,first,second,9),
+                         Mind_Turn.Skip)
+    testing.expect_value(t,mind_turn(core.ref(&minds),core.ref(&rows),second,first,first,9),
+                         Mind_Turn.Stop)
+}
+
+@(test)
+a_watched_mind_keeps_its_last_decision_until_an_off_cadence_completion :: proc(t:^testing.T) {
+    w:Behavior_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e:=placed(&w,{0,0,45})
+    core.add(&w.mind_agents,e,{mind=mind_name("watch")})
+    test_world_settle(&w)
+    w.settings.think_near,w.settings.think_slowest=10,6.0/60
+    w.sources.count=1
+    minds:Minds
+    defer minds_free(&minds)
+    watch:=Mind_Explain{target=e}
+    start:=4-u64(core.entity_index(e))%4
+    Params :: struct {world:Mind_World,done:u64}
+    p:=Params{world={minds=&minds,agents=&w.mind_agents,mind_states=&w.mind_states,
+        worlds=core.read(&w.worlds),sources=core.ref(&w.sources),settings=core.ref(&w.settings),
+        explain=&watch,time={dt=1.0/60,playing=true}},done=start+2}
+    think :: proc(p:^Params,t:^ai.Think(Hold_Act)) {ai.propose(t,.Hold,f32(t.tick))}
+    act :: proc(p:^Params,a:^ai.Act(Hold_Act)) -> ai.Status {
+        return .Success if a.phase==.Update && a.tick==p.done else .Running
+    }
+    acts:=[Hold_Act]proc(p:^Params,a:^ai.Act(Hold_Act)) -> ai.Status{.Hold=act}
+    for i in start..=start+2 {
+        p.world.time.tick=i
+        minds_run(p,"watch",&acts,think)
+        test_world_settle(&w)
+        expected:=start if i<start+2 else i
+        testing.expect(t,watch.valid && watch.tick==expected &&
+                         watch.decision.proposals[0].score==f32(expected))
+    }
+    core.remove(&w.mind_agents,e)
+    test_world_settle(&w)
+    minds_run(p,"watch",&acts,think)
+    testing.expect(t,!watch.valid)
+}
+
+@(test)
+an_unreachable_offer_releases_its_claim_and_tries_a_farther_one :: proc(t:^testing.T) {
+    w:Behavior_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e,near,far:=placed(&w,{}),placed(&w,{1,0,0}),placed(&w,{4,0,0})
+    for object in ([2]core.Entity{near,far}) {
+        core.add(&w.objects,object,{offers={0={use=1}}})
+    }
+    core.add(&w.paths,e,{})
+    test_world_settle(&w)
+    index:Smart_Index
+    defer smart_index_free(&index)
+    if !testing.expect(t,smart_index_update(&index,core.read(&w.objects))) {return}
+    v:=Mind_World{objects=core.read(&w.objects),smart_index=core.ref(&index),
+        worlds=core.read(&w.worlds),claims=&w.claims,requests=&w.moves,paths=core.read(&w.paths)}
+    state:Mind_State
+    ctx:=ai.Mind_Context{user=&v,state=&state,holder=u64(e),reservations=&w.claims.reservations}
+    a:=ai.Act(Smart_Act){ctx=&ctx,mind=&state.state,frame=&state.state.main,phase=.Enter}
+    status,first:=offer_act(&a,1,{entity=e},10,0)
+    testing.expect(t,status==.Running && first.object==near && ai.claim_held(&a))
+    core.edit(&w.paths,e)^={state=.Failed,goal=first.at}
+    a.phase=.Update
+    second:Smart_Found
+    status,second=offer_act(&a,1,{entity=e},10,0)
+    testing.expect(t,status==.Running && second.object==far && act_entity(&a)==far)
+    testing.expect(t,ai.claim_held(&a) && !claim_held(&w.claims,smart_key(first),e,{}))
+    if !testing.expect_value(t,len(w.moves.queue.items),2) {return}
+    testing.expect(t,w.moves.queue.items[1].point==second.at)
+    core.edit(&w.paths,e)^={state=.Arrived,goal=second.at}
+    status,_=offer_act(&a,1,{entity=e},10,0)
+    testing.expect(t,status==.Success && ai.reserve_used_count(ctx.reservations,smart_key(second),0)==1)
 }

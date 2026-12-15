@@ -31,13 +31,15 @@ reservations) belongs to
   the `behavior.mind` problem.
 - Scenes author only `Mind_Agent.mind`. The derived, saved `Mind_State` carries the running
   `ai.Mind`, its owner and frame references. `minds_wake` syncs rows when the tables reshape.
-  Direct calls also create missing rows. Both `minds_run` and the untyped `minds_tick` scan
-  agents in table order on replay, leaving the host registry, groups and watch unchanged.
+  Direct calls also create missing rows. On replay `minds_run` scans agents in table order and
+  leaves host data unchanged. Before row grouping begins, registered owners can still exit.
 - Use `act_entity_set(a,slot,e)` and `act_entity(a,slot)` for four remappable references per
   action or step. Slot zero is the default read and holds the target of `chase_act` or
   `offer_act`. Frame generations distinguish repeated entries in one tick. Reservation targets
   also have typed slots. A target missing after load clears that frame's reservation key.
-  Keep scalar progress in `ai.act_memory`. The offer index and approach flag use it.
+  After loading, a frame reclaims its target with the saved limit, priority and use state or
+  clears the key on failure. Chase and offer actions request missing or idle paths again.
+  Keep scalar progress in `ai.act_memory`. Offers store the index, approach flag and retry distance.
 - `Mind_World` is what every mind reads (its agents, paths, smart objects, claims, time); the
   procedures of a mind reach it through `ai.Mind_Context.user`, and `ctx.holder` is the agent
   (`agent(a)`). So the helpers take only the action or the think: `move_act`, `chase_act` (follows
@@ -124,6 +126,8 @@ what it perceives; `think` only reads and proposes, and the actions write.
   offer is gone, closed to it or taken before; whoever spends it says so with `smart_used`, and
   `smart_update` (`fixed`, `react`, `server`), sole writer of `Smart_State`, counts the use and
   starts the cooldown.
+- On path failure, `offer_act` releases the unreachable claim and tries the next farther open
+  offer within the radius. `ai.reserve_used_count` counts only holders already using the offer.
 - A link that the game crosses (a kind of its own or one of `Nav_Agent.manual`) with an offer on
   its entity: navigation starts a crossing only within `Nav_Link.capacity` and the agent waits
   at its start in `Crossing`; `cross_act` reads the offer on `Nav_Path.link_entity`, waits while
@@ -135,7 +139,9 @@ what it perceives; `think` only reads and proposes, and the actions write.
 
 ## Influence maps
 
-- `influence_update` skips resimulation. The host map advances only during live ticks.
+- `Influence` is world storage. Snapshots copy the active grid, including pending sources,
+  spread progress, measured cover and ray cursors. Replay runs `influence_update` normally.
+  A disabled map has no grid to allocate or copy.
 - Set `Behavior_Settings.influence_enabled` to use influence and cover maps. Disabling it frees
   the grid and skips cover rays. Its center, size and cell width define a fixed footprint. Place
   it over the areas queries need, including both groups if they can be far apart. The map stays
@@ -267,6 +273,9 @@ what it perceives; `think` only reads and proposes, and the actions write.
   after a live decision to read the proposals, factors, running score, keep margin, commit,
   threshold and interruption. Switching targets clears the previous decision. `Mind_Explain`
   lives on the host, outside rollback. Inspect and history show active sequence progress.
+  The inspector watches a single running or simulated agent. On any decision, including after
+  off-cadence completion, the watch captures zero-score vetoes and keeps the top eight proposals.
+  Non-thinking ticks preserve the decision. Removing the agent invalidates it.
 - Start with `behavior.inspect {"entity":"Guard","subject":"Visitor"}`. Compare what the guard
   remembers and why it sees the visitor with the action it chose and the alternatives it scored.
   Without a subject it still lists the memories. A mind can act without a perceiver.
@@ -291,9 +300,10 @@ what it perceives; `think` only reads and proposes, and the actions write.
   earlier tick is asked after `play.seek`.
 - The viewport overlays compose and turn off in Play. `behavior.perception` draws sight,
   retention, awareness and memory for selected perceivers, or all active ones when none are
-  selected. `behavior.smart_objects` shows approach, stand and facing in green (open), amber
-  (claimed) or red (spent or cooling). `behavior.targets` links agents to action and step
-  targets and reservations.
+  selected. `behavior.smart_objects` shows approach, stand and facing in green (free), amber
+  (claimed), blue (occupied) or red (spent or cooling). `behavior.targets` draws raised arrows
+  from selected minds to targets and reservations, or from all minds when none are selected.
+  The three overlays have separate line limits and share one debug submission.
 - There is no method that sends events: an event is a field of a game component, written like any
   other.
 - The entities that the game creates at runtime need a `core.Id` for the API to name them.

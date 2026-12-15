@@ -872,3 +872,26 @@ explanation_tracks_the_last_decision_without_changing_the_mind :: proc(t:^testin
     testing.expect(t,decision.proposals[1].factors[0]==factor("range",5,0.5))
     testing.expect(t,decision.proposals[2].factors[0]==factor("urgency",3,2))
 }
+
+@(test)
+explanation_shows_vetoes_and_keeps_the_winner_beyond_capacity :: proc(t:^testing.T) {
+    Task :: enum u8 {Wait,Run}
+    decision:Mind_Decision_Explain
+    ctx:=Mind_Context{explain=&decision}
+    proposals:=Think(Task){ctx=&ctx,best=-1,running=-1,excluded=-1}
+    propose(&proposals,.Wait,0)
+    propose_factors(&proposals,.Run,0,factor("blocked",1,0))
+    propose_considerations(&proposals,.Run,1,[]string{"ready"},
+        []Consideration{{max=1,response={slope=1}}},[]f32{0})
+    testing.expect(t,proposals.best<0 && decision.count==2)
+    testing.expect(t,decision.proposals[0].factors[0]==factor("blocked",1,0))
+    testing.expect(t,decision.proposals[1].factors[0]==factor("ready",0,0))
+    for i in 0..<MIND_EXPLAIN_PROPOSALS {propose(&proposals,.Wait,1)}
+    propose_factors(&proposals,.Run,3,factor("late",1,3))
+    testing.expect(t,decision.count==MIND_EXPLAIN_PROPOSALS && proposals.best==int(Task.Run))
+    winners:=0
+    for p in decision.proposals {
+        if p.action==u16(Task.Run) && p.score==3 && p.factors[0]==factor("late",1,3) {winners+=1}
+    }
+    testing.expect_value(t,winners,1)
+}

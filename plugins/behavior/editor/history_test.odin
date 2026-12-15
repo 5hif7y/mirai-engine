@@ -57,13 +57,13 @@ history_test_tick :: proc(data,shared,editor_data,app_data:rawptr) {
     w:=(^History_Test_World)(data)
     acts:=[Guard_Action]proc(a:^ai.Act(Guard_Action)) -> ai.Status{.Walk=guard_act,.Run=guard_act}
     host_data:=(^History_Test_Shared)(shared)
-    minds:=Mind_World_Test{minds=&host_data.minds,agents=&w.agents,mind_states=&w.mind_states,
-        explain=core.by_world_get(&host_data.explain,w.world_id),time=w.time}
-    behavior.minds_tick(&minds,"guard",&acts,guard_think)
+    minds:=Mind_World_Test{world={minds=&host_data.minds,agents=&w.agents,mind_states=&w.mind_states,
+        explain=core.by_world_get(&host_data.explain,w.world_id),time=w.time}}
+    behavior.minds_run(&minds,"guard",&acts,guard_think)
     core.settle((^host.App)(app_data).info,w,nil)
 }
 
-@(private="file") Mind_World_Test :: behavior.Mind_World
+@(private="file") Mind_World_Test :: struct {world:behavior.Mind_World}
 
 // An editor without a window over a world with the guard, whose Play keeps its past.
 @(private="file")
@@ -328,6 +328,11 @@ behavior_overlays_share_a_view_and_stay_off_during_play :: proc(t:^testing.T) {
     if !testing.expectf(t,problem=="" && len(out.sequence.steps)==2,"%s %s",problem,text) {return}
     testing.expect(t,out.sequence.index==1 && out.sequence.count==2)
     testing.expect(t,out.sequence.steps[0]=="Walk" && out.sequence.steps[1]=="Run")
+    core.add(&w.agents,target,{mind=behavior.mind_name("guard")})
+    core.add(&w.mind_states,target,{
+        state={main={action=1,gen=2}},main={gen=2,entities={0=e}},
+    })
+    core.settle(&f.info,f.data,nil)
     behavior_overlays(s)
     for name in OVERLAYS {testing.expect(t,editor.view_overlay_set(s,name,true))}
     for mode in ([]editor.Mode{.Edit,.Paused,.Simulate,.Play,.Edit}) {
@@ -338,21 +343,27 @@ behavior_overlays_share_a_view_and_stay_off_during_play :: proc(t:^testing.T) {
     defer behavior_view_free(&view)
     extras:=new(host.Frame_Extras);defer free(extras)
     behavior_view_lines(s,&view,extras)
-    if !testing.expect_value(t,extras.debug_count,3) {return}
+    if !testing.expect_value(t,extras.debug_count,1) {return}
     all:=extras.debug[0].count
-    testing.expect(t,all>0 && extras.debug[1].count>2 && extras.debug[2].count==2)
-    testing.expect(t,extras.debug[2].vertices[1].position=={3,0,0})
-    testing.expect(t,extras.debug[1].vertices[0].color==mm.rgba8_pack(OPEN_COLOR))
-    testing.expect(t,ai.reserve_take(&w.claims.reservations,{u64(target),1},u64(e),1,0))
+    // Each arrow has one shaft and four lines at its head.
+    v:=extras.debug[0].vertices
+    if !testing.expect(t,all>20 && v[all-19].position=={3,0.5,0} &&
+                         v[all-9].position=={0,0.5,0}) {return}
+    object_count:=2*PERCEPTION_VIEW_ARC+10+2
+    testing.expect(t,v[all-20-object_count].color==mm.rgba8_pack(FREE_COLOR))
+    key:=ai.Reservation_Key{u64(target),1}
+    testing.expect(t,ai.reserve_take(&w.claims.reservations,key,u64(e),1,0))
     append(&s.selection.entities,e)
-    extras.debug_count=0
-    behavior_view_lines(s,&view,extras)
-    testing.expect(t,extras.debug_count==3 && 2*extras.debug[0].count==all)
-    testing.expect(t,extras.debug[1].vertices[0].color==mm.rgba8_pack(CLAIMED_COLOR))
-    core.edit(&w.states,target).used[0]=1
-    extras.debug_count=0
-    behavior_view_lines(s,&view,extras)
-    testing.expect(t,extras.debug[1].vertices[0].color==mm.rgba8_pack(CLOSED_COLOR))
+    for color,i in ([3]mm.Vec4{CLAIMED_COLOR,OCCUPIED_COLOR,CLOSED_COLOR}) {
+        if i==1 {ai.reserve_use(&w.claims.reservations,key,u64(e))}
+        if i==2 {core.edit(&w.states,target).used[0]=1}
+        extras.debug_count=0
+        behavior_view_lines(s,&view,extras)
+        count:=extras.debug[0].count
+        if !testing.expect(t,extras.debug_count==1 && 2*count==all+object_count) {return}
+        testing.expect(t,v[count-10-object_count].color==mm.rgba8_pack(color))
+        testing.expect(t,v[count-10].position=={0,0.5,0} && v[count-9].position=={3,0.5,0})
+    }
     s.mode=.Play
     extras.debug_count=0
     behavior_view_lines(s,&view,extras)

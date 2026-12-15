@@ -17,8 +17,8 @@ mirai ui write hud/score.ui score.json            # an asset that does not exist
 - Repeat assets for `read`, asset/document pairs for `write` or `patch`, and key/language/text
   triples for `texts set`. An open editor records a batch as one undo step. Offline writes are
   atomic per file and stop on error. See [workspace ownership](whole-scene.md#as-a-file-of-text).
-- To guard an edit, copy the `revision` from `scene read` and pass it as `--revision R` or
-  `--if-revision R` on `scene write` or `scene patch`. The JSON field alone leaves it unguarded.
+- To guard an edit, copy the `revision` from `scene read` and pass it as `--revision R`
+  on `scene write` or `scene patch`. The JSON field alone leaves it unguarded.
 - Scene commands refresh layouts and constant defaults automatically, even if unrelated code
   fails to compile. Fix syntax errors in files that declare components. Use the editor when a
   default requires compiled code.

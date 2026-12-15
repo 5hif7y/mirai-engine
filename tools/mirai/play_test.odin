@@ -134,3 +134,17 @@ play_commands_share_timeout_parsing :: proc(t:^testing.T) {
         testing.expect(t,problem!="")
     }
 }
+
+@(test)
+play_audit_uses_the_report_verdict_and_uncapped_counts :: proc(t:^testing.T) {
+    report:Play_Audit_Report
+    text:=`{"passed":false,"flags":[{"severity":"Warn"}],"total_errors":1,"total_warnings":70,"truncated":7}`
+    if !testing.expect(t,json.unmarshal_string(text,&report,allocator=context.temp_allocator)==nil) {return}
+    summary,passed:=play_audit_summary(&report,"demo",0,0)
+    testing.expect(t,!passed && strings.has_prefix(summary,"FAIL demo: 1 error, 70 warnings (+7 truncated)"),summary)
+    report={passed=true,total_warnings=2}
+    summary,passed=play_audit_summary(&report,"demo",0,1)
+    testing.expect(t,passed && strings.has_prefix(summary,"PASS demo: 0 errors, 3 warnings;"),summary)
+    summary,passed=play_audit_summary(&report,"demo",1,0)
+    testing.expect(t,!passed && strings.has_prefix(summary,"FAIL demo: 1 error, 2 warnings;"),summary)
+}

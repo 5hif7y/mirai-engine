@@ -227,12 +227,18 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
         },
     }
 
+    reg:Registry
+    testing.expect(t,registry_init(&reg,assets_dir,""))
+    defer registry_destroy(&reg)
+    testing.expect_value(t,registry_scan(&reg),Error.None)
+    revision:=reg.revision
     for c,i in cases {
         char_path:=fmt.tprintf("%s/case_%d.character",assets_dir,i)
         testing.expect_value(t,write_test_character(char_path,&types,c.spec),Error.None)
         file:Asset
         testing.expect_value(t,asset_load(&file,char_path),Error.None)
         reason:=verify(&file,&types,char_path)
+        testing.expect_value(t,verify(&file,&types,"",registry=&reg),reason)
         asset_close(&file)
         if c.want_error=="" {
             testing.expectf(t,reason=="","%s: unexpected verify error %q",c.name,reason)
@@ -242,10 +248,6 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
     }
 
     // Explicit target skeleton mismatch via verify_character_bindings directly.
-    reg:Registry
-    testing.expect(t,registry_init(&reg,assets_dir,""))
-    defer registry_destroy(&reg)
-    testing.expect_value(t,registry_scan(&reg),Error.None)
     good_char_path:=fmt.tprintf("%s/case_0.character",assets_dir)
     good_file:Asset
     testing.expect_value(t,asset_load(&good_file,good_char_path),Error.None)
@@ -258,6 +260,9 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
     bad_anim:Asset
     testing.expect_value(t,asset_load(&bad_anim,mismatch_anim_path),Error.None)
     defer asset_close(&bad_anim)
+    testing.expect_value(t,verify(&bad_anim,&types,""),"")
     bad_anim_reason:=verify(&bad_anim,&types,mismatch_anim_path)
+    testing.expect_value(t,verify(&bad_anim,&types,"",registry=&reg),bad_anim_reason)
+    testing.expect_value(t,reg.revision,revision)
     testing.expectf(t,strings.contains(bad_anim_reason,"no bone tracks matching skeleton"),"bad .anim: got %q",bad_anim_reason)
 }

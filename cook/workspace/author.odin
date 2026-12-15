@@ -36,20 +36,29 @@ author_stride :: proc(verb:string) -> int {
 
 // One explicit precondition for the entire operation. The caller keeps the
 // original arguments when passing the command on to the offline writer.
-author_revision_take :: proc(kind:string,args:[]string) -> (revision:string,rest:[]string,ok:bool) {
+author_options_take :: proc(kind:string,args:[]string) -> (revision:string,dry_run:bool,rest:[]string,ok:bool) {
     rest=args
-    for arg,i in args {
-        if arg!="--revision" && arg!="--if-revision" {continue}
-        if kind!="scene" || i==0 || (args[0]!="write" && args[0]!="patch") ||
-           revision!="" || i+1>=len(args) || args[i+1]=="" || strings.has_prefix(args[i+1],"-") {return}
-        revision=args[i+1]
-        trimmed,error:=make([]string,len(args)-2,context.temp_allocator)
+    for at:=0;at<len(rest); {
+        flag:=rest[at]
+        if flag!="--revision" && flag!="--dry-run" {at+=1;continue}
+        if kind!="scene" || at==0 {return}
+        count:=1
+        if flag=="--dry-run" {
+            if rest[0]!="patch" || dry_run {return}
+            dry_run=true
+        } else {
+            if rest[0]!="write" && rest[0]!="patch" || revision!="" || at+1>=len(rest) ||
+               rest[at+1]=="" || strings.has_prefix(rest[at+1],"-") {return}
+            revision=rest[at+1]
+            count=2
+        }
+        trimmed,error:=make([]string,len(rest)-count,context.temp_allocator)
         if error!=nil {return}
-        copy(trimmed,args[:i])
-        copy(trimmed[i:],args[i+2:])
+        copy(trimmed,rest[:at])
+        copy(trimmed[at:],rest[at+count:])
         rest=trimmed
     }
-    return revision,rest,true
+    return revision,dry_run,rest,true
 }
 
 author_text_put :: proc(file,text:string) -> bool {

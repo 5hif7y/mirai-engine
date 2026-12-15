@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:cook/author"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
@@ -356,6 +357,13 @@ author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t
     defer api_schema_free(&state)
     s.project_root=f.root
     if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/project.mirai",f.root),`{"name":"Proof"}`)==nil) {return}
+    prefab:asset.Scene
+    if !testing.expect(t,asset.scene_init(&prefab,&f.assets.types,{42,7},kind=asset.KIND_PREFAB)==.None) {return}
+    defer asset.scene_destroy(&prefab)
+    asset.scene_entity_add(&prefab,1,0,"Crate")
+    asset.scene_entity_add(&prefab,2,1,"Lid")
+    if !testing.expect(t,asset.scene_save(&prefab,scene_file(s,"crate.prefab"))==.None) {return}
+    if !testing.expect(t,asset.registry_scan(&f.assets.registry)==.None) {return}
     if !testing.expect_value(t,test_document_write(s,"level.scene"),Document_Error.None) {return}
     w:=edited_world(s)
     read_method:=api.Method{params_id=api.Author_Read,result_id=api.Author_Read_Result}
@@ -370,17 +378,74 @@ author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t
         {asset="level.scene",text=`{"entities":[{"name":"Second"}]}`},
     }}
     apply :: proc(s:^Session,request:^api.Author_Apply) -> string {
-        method:=api.Method{params_id=api.Author_Apply,result_id=Author_Result}
-        result:Author_Result
+        method:=api.Method{params_id=api.Author_Apply,result_id=author.Apply_Result}
+        result:author.Apply_Result
         call:=api.Call{method=&method,params=request,result=&result,allocator=context.temp_allocator}
         api_author_apply(s,&call)
         return call.error.message if call.failed else ""
     }
     steps:=len(f.edits.steps)
     before:=len(core.world_table_of(w,core.Id).entities)
+    request.dry_run=true
+    method:=api.Method{name="author.apply",params_id=api.Author_Apply,result_id=author.Apply_Result}
+    preview:author.Apply_Result
+    trial:=api.Call{method=&method,params=&request,result=&preview,allocator=context.temp_allocator}
+    testing.expect(t,!api_call_edits(&trial))
+    seed,cursor:=s.id_state,f.edits.cursor
+    api_author_apply(s,&trial)
+    if !testing.expect(t,!trial.failed && preview.dry_run && preview.revision==snapshot.revision,trial.error.message) {return}
+    testing.expect(t,len(preview.created)==2 && preview.created[0].path=="First" && preview.created[1].path=="Second")
+    testing.expect(t,len(preview.updated)==0 && len(preview.deleted)==0)
+    cache:=prefabs_of(s)
+    bases,stamps,serial_before:=len(cache.bases),len(cache.stamps),cache.bases_serial
+    place:=api.Author_Apply{kind="scene",verb="patch",expected=snapshot.revision,dry_run=true,
+        edits={{asset="level.scene",text=`{"entities":[{"name":"Box","prefab":"crate.prefab"}]}`}}}
+    trial.params=&place
+    api_author_apply(s,&trial)
+    testing.expect(t,!trial.failed && preview.dry_run && len(preview.created)==2 &&
+        preview.created[1].path=="Box/Lid",trial.error.message)
+    testing.expect_value(t,cache.bases_serial,serial_before)
+    testing.expect_value(t,len(cache.bases),bases)
+    testing.expect_value(t,len(cache.stamps),stamps)
+    arena:base.Arena
+    if !testing.expect(t,base.arena_init(&arena,64<<10)) {return}
+    defer base.arena_destroy(&arena)
+    inactive:=api.Author_Apply{kind="scene",verb="patch",expected=snapshot.revision,dry_run=true,
+        edits={{asset="crate.prefab",text=`{"entities":[{"name":"Crate","position":[2,0,0]}]}`}}}
+    other:=api.Call{method=&method,params=&inactive,result=&preview,allocator=base.arena_allocator(&arena)}
+    api_author_apply(s,&other)
+    if !testing.expect(t,!other.failed && len(preview.updated)==1,other.error.message) {return}
+    start:=uintptr(raw_data(arena.arena.data))
+    testing.expect(t,uintptr(raw_data(preview.updated))-start<uintptr(base.arena_mark(&arena)))
+    testing.expect(t,uintptr(raw_data(preview.revision))-start<uintptr(base.arena_mark(&arena)))
+    testing.expect_value(t,preview.revision,snapshot.revision)
+    original:=result.document
+    api_author_read(s,&read)
+    testing.expect(t,!read.failed && result.document==original,read.error.message)
+    testing.expect_value(t,s.id_state,seed)
+    testing.expect_value(t,f.edits.cursor,cursor)
+    testing.expect_value(t,len(f.edits.steps),steps)
+    testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before)
+    testing.expect_value(t,author_revision(s),snapshot.revision)
+    invalid:=api.Author_Apply{kind="scene",verb="patch",expected=snapshot.revision,dry_run=true,
+        edits={{asset="level.scene",text=`{"entities":[{"name":"New"},{"name":"Bad","components":{"Missing":{}}}]}`}}}
+    testing.expect(t,strings.contains(apply(s,&invalid),"Missing"))
+    testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before)
+    testing.expect_value(t,author_revision(s),snapshot.revision)
+    request.dry_run=false
     if !testing.expect_value(t,apply(s,&request),"") {return}
     testing.expect_value(t,len(f.edits.steps),steps+1)
     testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before+2)
+    update:=api.Author_Apply{kind="scene",verb="patch",expected=author_revision(s),dry_run=true,
+        edits={{asset="level.scene",text=`{"entities":[{"name":"First","position":[1,2,3]},{"name":"Second","delete":true}]}`}}}
+    trial.params=&update
+    api_author_apply(s,&trial)
+    testing.expect(t,!trial.failed && len(preview.updated)==1 && preview.updated[0].path=="First" &&
+        len(preview.deleted)==1 && preview.deleted[0].path=="Second" &&
+        len(preview.components_changed)==1 && preview.components_changed[0]=="Transform",trial.error.message)
+    testing.expect_value(t,len(f.edits.steps),steps+1)
+    testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before+2)
+    testing.expect_value(t,author_revision(s),update.expected)
     live:Live_Open
     s.live=&live
     testing.expect(t,strings.contains(apply(s,&request),"Live"))

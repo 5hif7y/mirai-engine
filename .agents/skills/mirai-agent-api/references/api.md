@@ -26,9 +26,10 @@ parts, and `tools/mirai/rpc.odin`, `mcp.odin`, `session.odin`, `capture.odin`.
 - Editor sets `MIRAI_AI_TASK` + `MIRAI_API_PORT` (`api.*_VARIABLE`); `mirai rpc`/`mcp`/`texts`
   forward the task only to that port.
 - Turn must be Running on the active document (else `-32000`). After `finish`, reads succeed and
-  writes fail. `finish` and `agent.spawn` (`Method_Flag.Turn`) are listed only when tagged
-  (`agent.spawn` requires main chat). Turns cannot call `engine.shutdown`, `scene.open`,
-  `scene.new`. Tagged writes close user gestures and attribute new transactions to the turn
+  writes fail. Tagged turns list core tools by default, including `Turn` methods such as
+  `finish`, `agent.spawn` (main chat only), `chat.note`, `memory.save` and `view.viewport`.
+  Turns cannot call `engine.shutdown`, `scene.open` or `scene.new`. Tagged writes close user
+  gestures and attribute new transactions to the turn
   ([change review](../../mirai-editor/references/ai-review.md)).
 - `X-Mirai-Client` -> `Call.client_name` (`< api.CLIENT_NAME_BYTES`, omitted when tagged):
   `--client` > `MIRAI_CLIENT` > `CLAUDECODE=1` (`claude-code`); `mirai mcp` takes `clientInfo.name`
@@ -122,8 +123,7 @@ The [text commands](../../../../docs/game/assets/text-sources.md) use `cook/auth
   UI, records and texts carry their own schemas. The asset scan reuses `.mirai/registry.idx`
   entries with matching path, size and modification time. Batch reads and edits open once.
 - `scene read` returns an opaque `revision`. Pass it to `scene patch` or `scene write` with
-  `--revision R` or `--if-revision R` to protect the interval since that read. The JSON field
-  alone is metadata.
+  `--revision R` to protect the interval since that read. The JSON field alone is metadata.
   Reread and reapply your changes if the revision expired.
 - The editor holds `.mirai/writer.lock`. `author.read` returns the document and workspace revision
   together (supports `root`, `entity`, `name`, `component` and `summary` filters for scenes). The
@@ -175,7 +175,8 @@ Server reserved params (sent by `--select` and `--wait-until`):
   `_wait_seconds` (max `api.WAIT_UNTIL_SECONDS`): read-only methods only (`-32602` on mutating or
   in batch); polls per connection without blocking other clients; cancelled via
   `notifications/cancelled` (`-32094`); survives `-32096` restarts; timeout returns `-32097` with
-  `data:{field,value}`.
+  `data:{field,value}`. A `capture` filmstrip (`count` or `segments`) advances Play and rejects
+  `_wait_until` even though single captures can be polled.
 
 A handler whose work runs off the frames (a thread that asks a server) never waits for it: when
 `Call.can_wait` (the request is alone in its body) it starts the work, keeps a ticket in
@@ -197,15 +198,18 @@ A name no method starts with -> the word search below.
   runtime (`build.components_declared`) with their rows in the open scene; its presets (recipes);
   with an editor, the cost of its loop functions (`Step_Info.plugin`, `App.step_ns`) and its
   problems (`core.report` codes `<plugin>.`). Derived on each call: no list to keep. GPU passes
-  carry no plugin: read them by name in `engine.status` `gpu_timings`.
+  carry no plugin. Read them by name in `engine.status`. Pass `detail:true` for the full
+  `gpu_timings`, `counters`, `functions` and `shadow_maps` breakdowns.
 
 - **No editor running:** with a project (`--project` or the current folder) and no open editor,
   the import program registers the methods over the project's library (built first if stale) and
   answers the same (`editor.describe_command`); nothing starts a session.
-- **`--search <word>...`:** methods by what they do (`api.methods_doing`: the words of the query
-  and those alike in names and summaries), then components, record types, named values, input
-  actions and presets that say the words, then the inactive plugins whose name or declared
-  components do.
+- **`mirai rpc describe --search WORD`** uses the live session by default. It sends
+  `{"search":"WORD"}` to `engine.describe` and matches the joined query as a case-insensitive
+  substring of each registered method's name, full summary or plugin name.
+  With `--offline` or no running session, the project search ranks methods by related words
+  (`api.methods_doing`) and also searches components, record types, named values, input actions,
+  presets and inactive plugins.
 - **Unknown method & bad params** (RPC, MCP, `batch`): unknown-method errors name the closest
   method (`entity.create` -> `scene.write`) and up to 5 similar names without dumping usage.
   Invalid params include compact `error.data.usage` (<= 1024 bytes: required fields, offending
@@ -213,12 +217,19 @@ A name no method starts with -> the word search below.
 
 ## `mirai mcp`
 
-`mirai mcp [--project P|--port N] [--timeout S] [--plugins A,B|*] [--client NAME]` bridges stdio
-JSON lines (<= `MCP_MAX_LINE`) to `POST /mcp` (`X-Mirai-Plugins` selects plugin tools, `*` = all;
-default = core + `call`).
+`mirai mcp [--project P|--port N] [--timeout S] [--plugins core|A,B|*] [--client NAME]` bridges
+stdio JSON lines (<= `MCP_MAX_LINE`) to `POST /mcp`.
 
+With an editor running, external clients get three tools by default. `docs` reads game docs
+(omitted without a docs root), `engine_describe` discovers methods, and `call` runs any method,
+including `batch`. Pass `methods` to `engine_describe` for JSON schemas, or `prefix` or `plugin`
+for summaries and guides. Put `_select` and `_wait_until` inside `call`'s `params` object.
+
+- `--plugins` sets `X-Mirai-Plugins`. Use `core` for common editor methods, `animation` for just
+  that plugin, `core,animation` for both, or `'*'` for every external method. Even `*` omits
+  `Turn` methods outside [editor turns](#ai-turn-context).
 - With `--project`, re-reads `api.json` per message; without an editor, answers `initialize`
-  (`listChanged:true`), `docs`, and placeholder tool, auto-starting on first call and sending
+  (`listChanged:true`), `docs`, and a placeholder `call` that starts the session, sending
   `notifications/tools/list_changed` when an editor appears. Without `--project`, retries every
   `BRIDGE_RETRY` s.
 - `.mcp.json`: `bin/mirai mcp` in engine repo; `mirai mcp` in projects (`mirai setup path`).
@@ -232,9 +243,10 @@ default = core + `call`).
   streams `notifications/progress` then final answer. `notifications/cancelled` cancels waiting
   calls (`-32094`; aborts pending `play.start` while builds continue).
 - **`initialize`**: `_meta` gives `engine_version`, `process_id`, `project`, `project_folder`.
-- **`tools/list`**: `docs`, `Core` methods (dots -> `_`), `X-Mirai-Plugins` methods, and `call`
-  (`tools/call` accepts unlisted tools too). `engine.describe` attaches `guides`
-  (`api.server_guides_set`) and paginates (`nextCursor`). No `outputSchema`.
+- **`tools/list`** follows the [stdio defaults](#mirai-mcp). Send the same `X-Mirai-Plugins`
+  on every page and pass `nextCursor` back as `cursor`. Direct tool names replace dots with
+  underscores. There is no `outputSchema`. Unlisted methods remain callable by direct tool name
+  or through `call` with the dotted method name. Each method still checks its own preconditions.
 - **`tools/call`**: result as JSON text only (`isError:true` on error). `api.call_image` appends
   PNG (`capture`, `view.viewport`) or falls back to path. Malformed JSON -> `-32603`, overflow ->
   `-32000`.

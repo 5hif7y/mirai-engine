@@ -35,6 +35,7 @@ Vk_Memory :: struct {
 	block:  u32,
 	pool:   u8, // the pool of the block + 1; 0: an allocation of its own
 	type:   u8, // the memory type
+	spilled: bool, // a GPU resource in host memory until its deferred release
 }
 
 @(private)
@@ -397,7 +398,7 @@ vk_memory_bind :: proc(d: ^Device, buffer: vk.Buffer, image: vk.Image, kind: Mem
 		vk_memory_give(&d.memory, source, memory)
 		return {}, nil, false
 	}
-	if kind == .GPU && .DEVICE_LOCAL not_in d.memory_properties.memoryTypes[memory.type].propertyFlags {sync.atomic_add(&d.stats.host_memory, 1)}
+	vk_memory_track(d, &memory, kind)
 	return memory, mapped, true
 }
 
@@ -416,7 +417,16 @@ vk_memory_heap :: proc(d: ^Device, size: u64, bits: u32, name: string) -> (memor
 		set_error(d, "heap %s: no memory for %d bytes (%v, vkAllocateMemory said %v), with %d bytes held in %d of the %d allocations the driver gives, %d of them in use", name, size, problem, said, held, d.memory.count, d.memory.limit, used)
 		return {}, false
 	}
+	vk_memory_track(d, &memory, .GPU)
 	return memory, true
+}
+
+// Count each resource once, including a heap shared by several textures.
+@(private)
+vk_memory_track :: proc(d: ^Device, memory: ^Vk_Memory, kind: Memory) {
+	memory.spilled = kind == .GPU &&
+		.DEVICE_LOCAL not_in d.memory_properties.memoryTypes[memory.type].propertyFlags
+	if memory.spilled {sync.atomic_add(&d.stats.host_memory, 1)}
 }
 
 // Gives back the memory of a buffer or of an image already destroyed.
@@ -424,6 +434,14 @@ vk_memory_heap :: proc(d: ^Device, size: u64, bits: u32, name: string) -> (memor
 vk_memory_unbind :: proc(d: ^Device, memory: Vk_Memory) {
 	ask := Vk_Memory_Ask{d = d}
 	vk_memory_give(&d.memory, vk_memory_source(&ask), memory)
+	if memory.spilled {
+		count := sync.atomic_load(&d.stats.host_memory)
+		for count > 0 {
+			ok: bool
+			count, ok = sync.atomic_compare_exchange_strong(&d.stats.host_memory, count, count - 1)
+			if ok {break}
+		}
+	}
 }
 
 @(private)

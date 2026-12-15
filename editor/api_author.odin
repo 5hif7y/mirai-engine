@@ -1,6 +1,7 @@
 package editor
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "mirai:asset"
 import "mirai:cook/author"
@@ -23,11 +24,9 @@ author_register :: proc(s:^Session,st:^Api_State) {
         summary="Reads a scene or prefab and its workspace revision together.",
         params=type_info_of(api.Author_Read),result=type_info_of(api.Author_Read_Result),run=api_author_read})
     api_register(s,st,{name="author.apply",flags={.Destructive},
-        summary="Applies CLI documents to this workspace at the expected revision in one undo step.",
-        params=type_info_of(api.Author_Apply),result=type_info_of(Author_Result),run=api_author_apply})
+        summary="Applies CLI documents in one undo step or previews a scene patch at the expected revision.",
+        params=type_info_of(api.Author_Apply),result=type_info_of(author.Apply_Result),run=api_author_apply})
 }
-
-Author_Result :: struct {applied:int}
 
 // Include the document and the lifetime of the editor. A tab switch, undo,
 // reload or external asset change between the two calls invalidates the edit.
@@ -113,6 +112,14 @@ api_author_apply :: proc(s:^Session,call:^api.Call) {
     p:=author.Project{root=s.project_root,name=base.text_get(manifest.name[:]),assets_root=s.assets_root,
         info=s.info,assets=author.assets_of(s.app.assets),user=s,put=author_put}
     defer author.scratch_world_free(&p.scratch)
+    if request.dry_run {
+        if request.kind!="scene" || request.verb!="patch" {
+            api.call_fail(call,api.INVALID_PARAMS,"dry_run requires scene patch")
+            return
+        }
+        if why:=author_preview(s,call,&p,request);why!="" {api.call_fail(call,api.INVALID_PARAMS,why)}
+        return
+    }
     settings:=gui.UI_SETTINGS_DEFAULT
     if value:=cast(^gui.UI_Settings)setting_value(s,gui.UI_Settings);value!=nil {settings=value^}
     p.source=serial.text_field(settings.source[:])
@@ -124,7 +131,7 @@ api_author_apply :: proc(s:^Session,call:^api.Call) {
         if call.failed {break}
     }
     if !api_edit_end(s,call,!call.failed) {return}
-    api.call_result(call,Author_Result).applied=len(request.edits)
+    api.call_result(call,author.Apply_Result).applied=len(request.edits)
 }
 
 @(private)
@@ -153,11 +160,7 @@ author_change :: proc(s:^Session,call:^api.Call,p:^author.Project,request:^api.A
             a:=Api_Write{s=s,call=call,w=edited_world(s)}
             target,ready:=api_write_target(&a)
             if !ready {return "The scene is not writable"}
-            reading:=ui.Reading{allocator=call.allocator,raw=edit.text,assets={s,asset_text_resolve}}
-            _,ok:=author.scene_apply(&target,&reading,edit.text,!patch,{"revision"})
-            core.world_settle(a.w)
-            if !ok {return reading.problem}
-            return ""
+            return author_apply_scene(&a,&target,edit.text,!patch)
         }
         if exists && document_holds_file(s,file) {return "Activate that document first"}
         p.recipes=recipes(s)
@@ -174,4 +177,70 @@ author_change :: proc(s:^Session,call:^api.Call,p:^author.Project,request:^api.A
         if problem=="" {problem=author.texts_put(p,&texts)}
     }
     return problem
+}
+
+@(private)
+author_apply_scene :: proc(a:^Api_Write,target:^author.Scene_Target,text:string,replace:bool) -> string {
+    // Resolve against the checked revision. A rescan would advance it even during a preview.
+    reading:=ui.Reading{allocator=a.call.allocator,raw=text,assets=asset.registry_assets(target.assets.registry)}
+    _,ok:=author.scene_apply(target,&reading,text,replace,{"revision"})
+    core.world_settle(a.w)
+    return "" if ok else reading.problem
+}
+
+@(private)
+author_preview :: proc(s:^Session,call:^api.Call,p:^author.Project,request:^api.Author_Apply) -> string {
+    result:=api.call_result(call,author.Apply_Result)
+    edit:=request.edits[0]
+    path:=author.asset_path(edit.asset)
+    if !live_stage_path_valid(path) {return "Expected a project asset path or id"}
+    named,exists,why:=author.scene_path(p,path)
+    if why!="" {return why}
+    file:=asset.registry_file_path(p.assets.registry,named,context.temp_allocator)
+    if !project.path_same(file,document_file(s.document)) {
+        if len(request.edits)!=1 {return "Preview one scene patch at a time"}
+        if exists && document_holds_file(s,file) {return "Activate that document first"}
+        p.recipes=recipes(s)
+        _,problem:=author.scene_write(p,named,edit.text,true,result,call.allocator,request.expected)
+        return problem
+    }
+
+    // Use the editor target (including copy, group and section rules) with its own
+    // world, id generator, document, selection and already-open scratch gesture.
+    scratch,made:=author.scratch_world_make(s.info)
+    if !made {return "Cannot allocate the preview world"}
+    defer author.scratch_world_free(&scratch)
+    if !core.world_copy(s.info,scratch.w.data,s.edit_world) {return "Cannot copy the edited world"}
+    // Placing a prefab refreshes its bases and stamps in the editor world.
+    editor,allocation:=mem.alloc(s.info.sizes[.Editor],max(s.info.aligns[.Editor],1))
+    if allocation!=nil {return "Cannot allocate the preview editor world"}
+    defer {core.world_destroy(s.info,.Editor,editor);mem.free(editor)}
+    if !core.world_init(s.info,.Editor,editor,context.allocator) {
+        return "Cannot initialize the preview editor world"
+    }
+    preview,err:=new(Session,context.temp_allocator)
+    if err!=nil {return "Cannot allocate the preview session"}
+    document:=s.document^
+    edits:=history.Edits{world=scratch.w.data,open=true,cancel_ready=true}
+    selection:history.Selection
+    defer delete(selection.entities)
+    catalog:=recipes(s)
+    preview^=Session{app=s.app,info=s.info,api=api_of(s),editor_world=editor,
+        edit_world=scratch.w.data,document=&document,edits=&edits,selection=&selection,
+        id_state=s.id_state,providers=s.providers,recipes=catalog,recipes_library=s.recipes_library,
+        library_generation=s.library_generation,assets_root=s.assets_root,project_root=s.project_root}
+    defer prefabs_free(prefabs_of(preview))
+    a:=Api_Write{s=preview,call=call,w=scratch.w}
+    target,ready:=api_write_target(&a)
+    if !ready {return "The scene is not writable"}
+    before,ok:=author.scene_snapshot(&target)
+    if !ok {return "Cannot snapshot the scene"}
+    for item in request.edits {
+        if item.asset!=edit.asset {return "Preview one scene at a time"}
+        if problem:=author_apply_scene(&a,&target,item.text,false);problem!="" {return problem}
+    }
+    after,captured:=author.scene_snapshot(&target)
+    if !captured {return "Cannot snapshot the patched scene"}
+    result^=author.scene_diff(before,after,request.expected,call.allocator)
+    return ""
 }

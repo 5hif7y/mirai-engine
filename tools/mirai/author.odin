@@ -11,7 +11,7 @@ import "mirai:project"
 
 UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <document | -> [...] | check [<asset>...] [--project P]"
 TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> [...] | export <file.csv> | import <file.csv>... [--project P]"
-SCENE_USAGE :: "scene read <scene|prefab>... [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>] | write|patch <asset> <document | -> [...] [--revision R | --if-revision R] | check [<asset>...] [--project P]"
+SCENE_USAGE :: "scene read <scene|prefab>... [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>] | write|patch <asset> <document | -> [...] [--revision R] [--dry-run (patch only)] | check [<asset>...] [--project P]"
 RECORDS_USAGE :: "records create <table> [<document>] | read <table>... [--out <file>] | write|patch <table> <document> [...] | check [<table>...] [--project P]"
 
 // The offline program refreshes scene layouts from source. Only checks and UI binding paths
@@ -84,7 +84,7 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
         fmt.eprintfln("Usage: mirai %s",usage)
         return 2
     }
-    expected,clean,valid:=workspace.author_revision_take(kind,rest)
+    expected,dry_run,clean,valid:=workspace.author_options_take(kind,rest)
     if !valid {fmt.eprintfln("Usage: mirai %s",usage);return 2}
     for at:=0;at<len(clean);at+=1 {
         if kind=="asset" && (clean[at]=="--kind" || clean[at]=="--field" || clean[at]=="--offset") ||
@@ -106,7 +106,7 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
         return 1
     }
     if workspace.author_writes(kind,rest[0]) || kind=="scene" && rest[0]=="read" {
-        if file,open:=session_find(owner);open {return author_route(root,owner,kind,clean,file,expected)}
+        if file,open:=session_find(owner);open {return author_route(root,owner,kind,clean,file,expected,dry_run)}
     }
     mode=build.engine_mode_resolve(root,mode)
     if code:=author_engine(root,kind,mode);code!=0 {return code}
@@ -129,7 +129,7 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
 // The session identified by api.json is the only possible destination. A
 // stale revision, busy editor or lost reply must never retry on disk.
 @(private="file")
-author_route :: proc(root,owner,kind:string,args:[]string,file:api.Port_File,expected:string) -> int {
+author_route :: proc(root,owner,kind:string,args:[]string,file:api.Port_File,expected:string,dry_run:bool) -> int {
     connection:=Connection{root=root,near=owner,port=file.port,timeout_ms=60000,agent=agent_environment(),client=client_environment()}
     if args[0]=="read" {return author_read(connection,owner,file,args[1:])}
     current,err,called:=rpc_call_waiting(connection,"author.revision","{}",1)
@@ -146,7 +146,7 @@ author_route :: proc(root,owner,kind:string,args:[]string,file:api.Port_File,exp
         fmt.eprintfln("mirai %s %s: incomplete arguments",kind,verb)
         return 2
     }
-    request:=api.Author_Apply{expected=expected if expected!="" else revision.revision,kind=kind,verb=verb}
+    request:=api.Author_Apply{dry_run=dry_run,expected=expected if expected!="" else revision.revision,kind=kind,verb=verb}
     request.edits=make([]api.Author_Edit,(len(args)-1)/stride,context.temp_allocator)
     assets:=project.folder_path(owner,.Assets,context.temp_allocator)
     stdin_used:=false

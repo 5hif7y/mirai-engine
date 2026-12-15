@@ -13,7 +13,7 @@ BRIDGE_RETRY :: 10 // seconds between attempts to reach the editor after an empt
 BRIDGE_LIST_CHANGED :: `{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`
 
 // The line to write to stdout; ok is false when no answer is due.
-// plugins: the plugins whose tools are listed besides those of the editor.
+// plugins: X-Mirai-Plugins selectors for tools/list (core, plugin names or *).
 // client: the name of the MCP client, sent as X-Mirai-Client. failed: why the
 // message did not reach the editor.
 bridge_handle :: proc(port,timeout_ms:int,message:string,allocator:runtime.Allocator,task:string="",plugins:string="",client:string="",watch:=Client_Watch{},events:=Client_Events{}) -> (reply:string,ok:bool,failed:Error) {

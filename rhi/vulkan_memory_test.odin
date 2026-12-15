@@ -318,6 +318,34 @@ vk_memory_for_the_gpu_falls_back_to_system_memory :: proc(t: ^testing.T) {
 	testing.expect(t, driver.room[FAKE_SMALL_TYPE] == FAKE_SMALL_HEAP, "the small heap gave nothing")
 }
 
+@(test)
+vk_memory_spills_count_live_ranges_even_if_the_block_stays :: proc(t: ^testing.T) {
+	driver: Fake_Driver
+	defer fake_destroy(&driver)
+	d := new(Device)
+	defer free(d)
+	fake_pools(&d.memory, &driver, 64, 1)
+	source := fake_source(&driver)
+	defer vk_memory_destroy(&d.memory, source, true)
+	d.memory_properties.memoryTypes[0].propertyFlags = {.DEVICE_LOCAL}
+	driver.room[0] = 0
+	request := Vk_Memory_Request{size = 4096, align = 256, types = {0, 2}, local = 1}
+	ranges: [3]Vk_Memory
+	for &memory, i in ranges {
+		problem: Vk_Memory_Problem
+		request.mapped = i == 1
+		memory, _, problem, _ = vk_memory_take(&d.memory, source, request)
+		if !testing.expect(t, problem == .None && memory.type == 2 && memory.pool != 0) {return}
+		vk_memory_track(d, &memory, .Upload if request.mapped else .GPU)
+	}
+	testing.expect_value(t, device_stats(d).host_memory, 2)
+	for memory, i in ranges {
+		vk_memory_unbind(d, memory)
+		testing.expect_value(t, device_stats(d).host_memory, 1 if i < 2 else 0)
+	}
+	testing.expect_value(t, driver.alive, 1)
+}
+
 // Device memory full but for an empty block another pool keeps (one of images
 // while a buffer asks): that block goes and the resource takes device memory,
 // instead of system memory the GPU reads over the bus. Without device memory

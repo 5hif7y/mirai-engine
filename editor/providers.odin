@@ -160,6 +160,9 @@ Body_Measure :: struct {
 // component. poses appends one a rig posed in its last tick, in allocator.
 Rig_Provider :: struct {
     poses:proc(s:^Session,w:core.World_Ref,out:^[dynamic]Rig_Pose,allocator:runtime.Allocator),
+    // Source of the sampled base clip, queried only when a rig appears frozen.
+    clip:proc(s:^Session,w:core.World_Ref,e:core.Entity) ->
+        (library:base.Asset_Id,name:[asset.ANIMATION_NAME_CAPACITY]u8,ok:bool),
 }
 
 Rig_Pose :: struct {

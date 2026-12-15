@@ -1,7 +1,17 @@
 package animation_editor
 
+import "core:fmt"
+import "core:os"
+import "core:strings"
 import "core:testing"
+import "mirai:asset"
+import "mirai:core"
+import "mirai:editor"
+import "mirai:host"
+import lib "mirai:std/anim"
+import "mirai:std/base"
 import mm "mirai:std/math"
+import anim "plugins:animation/runtime"
 
 // What is attached touches its bone, or another part drawn of its model; a
 // guessed offset or a pivot far from the triangles leaves it floating, by more
@@ -27,5 +37,101 @@ an_attachment_far_from_its_bone_floats :: proc(t:^testing.T) {
     }) {
         distance,tolerance,far:=attachment_far(c.bone,c.low,c.high,c.parts)
         testing.expectf(t,far==c.far,"%s: far %v (%.2f m, allows %.2f m)",c.what,far,distance,tolerance)
+    }
+}
+
+@(test)
+character_bindings_audit_flags_missing_clips_and_wrong_skeletons :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"character-audit")
+    if folder=="" {return}
+    assets_dir:=fmt.tprintf("%s/assets",folder)
+    testing.expect(t,os.make_directory_all(assets_dir)==nil || os.is_dir(assets_dir))
+
+    assets:host.Assets
+    asset.types_init(&assets.types)
+    defer asset.types_destroy(&assets.types)
+
+    SKEL_ID :: base.Asset_Id{0x701,1}
+    ANIM_OK_ID :: base.Asset_Id{0x702,1}
+    ANIM_BAD_SKEL_ID :: base.Asset_Id{0x703,1}
+    CHAR_OK_ID :: base.Asset_Id{0x704,1}
+    CHAR_MISSING_CLIP_ID :: base.Asset_Id{0x705,1}
+    CHAR_BAD_SKEL_ID :: base.Asset_Id{0x706,1}
+
+    // Skeleton with one bone "Armature/Hips".
+    {
+        bone:=asset.Skeleton_Bone{parent=-1,rotation=1,scale={1,1,1},target=base.name_hash("Armature/Hips")}
+        base.text_set(bone.name[:],"Hips")
+        base.text_set(bone.path[:],"Armature/Hips")
+        doc:asset.Document
+        testing.expect_value(t,asset.skeleton_document(&doc,&assets.types,{id=SKEL_ID,bones={bone}},context.temp_allocator),asset.Error.None)
+        defer asset.document_destroy(&doc)
+        testing.expect_value(t,asset.document_save(&doc,fmt.tprintf("%s/hero.skeleton",assets_dir)),asset.Error.None)
+    }
+    keys:=[]lib.Keyframe{{time=0,value={0,0,0,0}},{time=1,value={0,1,0,0}}}
+    {
+        doc:asset.Document
+        testing.expect_value(t,asset.animation_document(&doc,&assets.types,{
+            id=ANIM_OK_ID,
+            clips={{name="idle",skeleton=SKEL_ID,tracks={{target="Armature/Hips",property=.Position,keys=keys}}}},
+        },context.temp_allocator),asset.Error.None)
+        defer asset.document_destroy(&doc)
+        testing.expect_value(t,asset.document_save(&doc,fmt.tprintf("%s/ok.anim",assets_dir)),asset.Error.None)
+    }
+    {
+        doc:asset.Document
+        testing.expect_value(t,asset.animation_document(&doc,&assets.types,{
+            id=ANIM_BAD_SKEL_ID,
+            clips={{name="idle",skeleton=SKEL_ID,tracks={{target="OtherRig/Pelvis",property=.Position,keys=keys}}}},
+        },context.temp_allocator),asset.Error.None)
+        defer asset.document_destroy(&doc)
+        testing.expect_value(t,asset.document_save(&doc,fmt.tprintf("%s/bad.anim",assets_dir)),asset.Error.None)
+    }
+    save_char :: proc(t:^testing.T,path:string,types:^asset.Types,id,anim_id:base.Asset_Id,clip_name:string) {
+        set:=anim.character_set_make(anim_id)
+        clip:=anim.Match_Source{modes=1,loop=true}
+        base.text_set(clip.clip[:],clip_name)
+        set.match.clips={clip}
+        testing.expect_value(t,anim.character_save(path,types,id,set,context.temp_allocator),asset.Error.None)
+    }
+    save_char(t,fmt.tprintf("%s/ok.character",assets_dir),&assets.types,CHAR_OK_ID,ANIM_OK_ID,"idle")
+    save_char(t,fmt.tprintf("%s/missing.character",assets_dir),&assets.types,CHAR_MISSING_CLIP_ID,ANIM_OK_ID,"missing_clip")
+    save_char(t,fmt.tprintf("%s/bad_skel.character",assets_dir),&assets.types,CHAR_BAD_SKEL_ID,ANIM_BAD_SKEL_ID,"idle")
+
+    testing.expect(t,asset.registry_init(&assets.registry,assets_dir,""))
+    defer asset.registry_destroy(&assets.registry)
+    testing.expect_value(t,asset.registry_scan(&assets.registry),asset.Error.None)
+
+    Audit_Test_World :: struct {
+        entities:core.Entities,
+        animations:core.Table(anim.Animation),
+    }
+    tables:=[1]core.Table_Info{{name="Animation",place=.World,type=anim.Animation,info=type_info_of(anim.Animation),offset=offset_of(Audit_Test_World,animations)}}
+    info:=core.World_Info{entities=offset_of(Audit_Test_World,entities),tables=tables[:]}
+    app:=host.App{assets=&assets}
+    session:=editor.Session{app=&app}
+
+    Case :: struct {what:string,char_id:base.Asset_Id,want_count:int,want_sub:string}
+    for c in ([]Case{
+        {"valid character passes",CHAR_OK_ID,0,""},
+        {"missing clip flagged",CHAR_MISSING_CLIP_ID,1,"missing_clip"},
+        {"mismatched skeleton flagged",CHAR_BAD_SKEL_ID,1,"no bone tracks matching skeleton"},
+    }) {
+        w:Audit_Test_World
+        core.entities_init(&w.entities);defer core.entities_destroy(&w.entities)
+        core.table_init(&w.animations,"Animation");defer core.table_destroy(&w.animations)
+        e:=core.create(&w.entities)
+        a:=anim.ANIMATION_DEFAULT
+        a.asset=c.char_id
+        core.add(&w.animations,e,a)
+        core.table_settle(&w.animations,&w.entities)
+        findings:=make([dynamic]editor.Audit_Finding,context.temp_allocator)
+        character_bindings_audit(&session,core.world_ref(&w,&info),&findings,context.temp_allocator)
+        testing.expectf(t,len(findings)==c.want_count,"%s: got %d findings want %d",c.what,len(findings),c.want_count)
+        if c.want_count>0 && len(findings)>0 {
+            testing.expect_value(t,findings[0].code,"animation.character_binding")
+            testing.expect_value(t,findings[0].entity,e)
+            testing.expectf(t,strings.contains(findings[0].message,c.want_sub),"%s: got %q want %q",c.what,findings[0].message,c.want_sub)
+        }
     }
 }

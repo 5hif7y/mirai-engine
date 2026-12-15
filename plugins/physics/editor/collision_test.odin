@@ -103,9 +103,10 @@ collision_inspector_destroy :: proc(f:^Collision_Inspector) {
 // checkboxes of the categories the code declares.
 @(test)
 the_inspector_shows_presets_and_masks_by_name :: proc(t:^testing.T) {
-    f:Collision_Inspector
-    if !testing.expect(t,collision_inspector_init(t,&f)) {return}
-    defer collision_inspector_destroy(&f)
+    f:=new(Collision_Inspector)
+    defer free(f)
+    if !testing.expect(t,collision_inspector_init(t,f)) {return}
+    defer collision_inspector_destroy(f)
     world:=&f.world
     a,b:=core.create(&world.entities),core.create(&world.entities)
     core.add(&world.colliders,a,phys.COLLIDER_DEFAULT)
@@ -136,9 +137,10 @@ the_inspector_shows_presets_and_masks_by_name :: proc(t:^testing.T) {
 
 @(test)
 choosing_custom_keeps_what_the_preset_was_and_undoes_as_one_action :: proc(t:^testing.T) {
-    f:Collision_Inspector
-    if !testing.expect(t,collision_inspector_init(t,&f)) {return}
-    defer collision_inspector_destroy(&f)
+    f:=new(Collision_Inspector)
+    defer free(f)
+    if !testing.expect(t,collision_inspector_init(t,f)) {return}
+    defer collision_inspector_destroy(f)
     world:=&f.world
     trigger,custom:=phys.COLLIDER_DEFAULT,phys.COLLIDER_DEFAULT
     trigger.preset=phys.PRESET_TRIGGER
@@ -173,9 +175,10 @@ choosing_custom_keeps_what_the_preset_was_and_undoes_as_one_action :: proc(t:^te
 // no entry and remove an entry for a value the code does not declare.
 @(test)
 collision_settings_show_declared_values_and_remove_undeclared_entries :: proc(t:^testing.T) {
-    f:Collision_Inspector
-    if !testing.expect(t,collision_inspector_init(t,&f)) {return}
-    defer collision_inspector_destroy(&f)
+    f:=new(Collision_Inspector)
+    defer free(f)
+    if !testing.expect(t,collision_inspector_init(t,f)) {return}
+    defer collision_inspector_destroy(f)
     world:=&f.world
     world.settings.presets[7]={preset=phys.Collision_Preset(9),belongs=1}
     defaults:=phys.COLLISION_SETTINGS_DEFAULT
@@ -187,7 +190,7 @@ collision_settings_show_declared_values_and_remove_undeclared_entries :: proc(t:
         output:=ui.frame_end(&f.ctx)
         testing.expect(t,!output.overflow && f.ctx.stats.layout_errors==0)
     }
-    for _ in 0..<3 {frame(t,&f,&c,{size={800,2400},pointer_absent=true})}
+    for _ in 0..<3 {frame(t,f,&c,{size={800,2400},pointer_absent=true})}
     for id in ([5]ui.Id{ui.id(&f.ctx,"preset_sensor",1),ui.id(&f.ctx,"preset_sensor",2),ui.id(&f.ctx,"remove_preset",8),ui.id(&f.ctx,"declare_category",1),ui.id(&f.ctx,"declare_preset",1)}) {
         _,shown:=ui.widget_rect(&f.ctx,id)
         testing.expect(t,shown)
@@ -212,7 +215,7 @@ collision_settings_show_declared_values_and_remove_undeclared_entries :: proc(t:
         input:=ui.Input{size={800,2400},pointer=ui.rect_center(rect)}
         if phase==1 {input.down,input.pressed={.Left},{.Left}}
         if phase==2 {input.released={.Left}}
-        frame(t,&f,&c,input)
+        frame(t,f,&c,input)
     }
     testing.expect_value(t,world.settings.presets[7],phys.Collision_Preset_Setting{})
 }

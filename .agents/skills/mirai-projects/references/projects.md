@@ -247,7 +247,7 @@ explicitly when working across projects. Builds default to
 | --- | --- |
 | New worktree | `mirai worktree new <name> [--from <branch>]` |
 | Edit / Play | `mirai edit\|play [project] [--release] [--store dir] [args]` |
-| Build targets | `mirai build editor\|game\|server\|engine\|kai [project] [--target linux_arm64] [--release] [--out dir] [--store dir] [--force]` |
+| Build targets | `mirai build editor\|game\|server\|engine\|kai [project] [--target linux_arm64] [--release] [--verbose] [--out dir] [--store dir] [--force]` |
 | Generate / Content | `mirai generate [project]` / `mirai content [project] [-- args]` |
 | Migrate older assets | [`mirai migrate <project>`](../../mirai-assets/references/formats.md#versions) with the editor closed |
 | Import | `mirai import <file>... [--project P] [--folder F] [--rebuild]` |
@@ -256,7 +256,7 @@ explicitly when working across projects. Builds default to
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
 | Typecheck + lints | `mirai check [<pkg> [-flag...]]` (alloc lint `tools/mirai/alloc_lint.odin`; solver/render lint `tools/mirai/solver_lint.odin`) |
 | Gameplay | `mirai play test [project] [scenario...]` or `mirai play audit [project] --ticks 60` |
-| Run tests | `mirai test [<pkg>] [test\|file.odin...] [--list\|--failed\|--no-gpu\|--quiet] [-flag...]` |
+| Run tests | `mirai test [<pkg>] [test\|file.odin...] [--list\|--failed\|--no-gpu\|--verbose\|--quiet] [-flag...]` |
 | Editor session | `mirai session start\|restart\|stop\|status [project] [--release] [--sandbox] [--store dir]` |
 | RPC / Capture | `mirai rpc --project P <method> [k=v\|json] [--select c] [--wait-until c=v]` / `mirai capture [P] --out x.png [--camera N] [--reference r.png]` |
 | Perf / Images | `mirai render check` / `mirai bench compare --base main` / `mirai bench flight\|pipelines` / `mirai image ...` |
@@ -272,8 +272,8 @@ explicitly when working across projects. Builds default to
 
 - Do not pass `-thread-count` (shared turns handle concurrency;
   [turns](build.md#turns-between-processes)).
-- Handing commands to the user: pre-build first so it prints "unchanged"; separate `cd` with `;`
-  for PowerShell 5.1. Remove worktrees with `git worktree remove`, other folders with `rm -rf`.
+- Pre-build before handing commands to the user so it prints "unchanged". Remove worktrees with
+  `git worktree remove`, other folders with `rm -rf`.
 
 ## Project
 
@@ -307,10 +307,11 @@ attributes, generating engine shaders first (`check` sets `-define:MIRAI_TEST_SH
   (`TEST_STACK_FLAG`), cached by [fingerprint](build.md#fingerprint) (including `_test.odin`). GPU
   tests share `<main>/.mirai/cache/tests/gpu-test-pipelines.bin` across all worktrees.
 - **Selection & flags:** Validates `@(test)` names and `.odin` files before compiling (exit 2 on
-  unknown); passes `-tests:` without recompiling. `--no-gpu` skips files touching
-  `rhi/shared_device` or `rhi.device_create`; `--list` previews; `--failed` re-runs failures;
-  `--timeout` (`TEST_TIMEOUT`, via `ODIN_TEST_LOG_STATE_CHANGES`) kills hung runs. Runs at
-  `-o:minimal`, low priority during measurements.
+  unknown); passes `-tests:` without recompiling. Prints a 1-line summary per passing package by
+  default (`--verbose` for full runner output). `--no-gpu` skips files touching `rhi/shared_device`
+  or `rhi.device_create`; `--list` previews; `--failed` re-runs failures; `--timeout`
+  (`TEST_TIMEOUT`, via `ODIN_TEST_LOG_STATE_CHANGES`) kills hung runs. Runs at `-o:minimal`, low
+  priority during measurements.
 - **CPU suites & CI:** `.github/workflows/checks.yml` runs on PRs to `main` (Windows,
   `MIRAI_ALLOW_GPU_SKIP=1`), executing `mirai check` on all non-`third_party`/`templates` packages
   and listed CPU `mirai test` suites (`core`, `cook/build`, `engine/*`, `std/*`, `plugins/*`,

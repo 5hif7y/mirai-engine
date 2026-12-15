@@ -860,7 +860,8 @@ scene_cook :: proc(resolver:^asset.Prefab_Resolver,types:^asset.Types,data:[]u8)
 }
 
 // "kept 61 of 83 files, 5.1 of 7.1 MB": the lines a build prints of a cook.
-cook_summary :: proc(report:^Cook_Report,allocator:=context.allocator) -> string {
+// With verbose, lists the files left out of the cook.
+cook_summary :: proc(report:^Cook_Report,allocator:=context.allocator,verbose:=false) -> string {
     b:=strings.builder_make(allocator)
     megabytes :: proc(bytes:i64) -> f64 {return f64(bytes)/(1<<20)}
     fmt.sbprintf(&b,"assets: %d of %d files from %d roots, %.2f MB (the folder has %.2f MB)",len(report.files),len(report.files)+len(report.dropped),report.roots,megabytes(report.output_bytes),megabytes(report.source_bytes))
@@ -873,17 +874,19 @@ cook_summary :: proc(report:^Cook_Report,allocator:=context.allocator) -> string
     if report.reused>0 {fmt.sbprintf(&b,", %d files kept from an earlier cook: what they are made of did not change",report.reused)}
     if report.org_cache {fmt.sbprintf(&b,", kai: %d results taken from the org's cache, %d given to it",report.org_taken,report.org_given)}
     strings.write_byte(&b,'\n')
-    for shown in ([2]bool{false,true}) {
-        bytes,count:=i64(0),0
-        for file in report.dropped {
-            if file.shown!=shown {continue}
-            bytes+=file.bytes
-            count+=1
-        }
-        if count==0 {continue}
-        fmt.sbprintf(&b,shown?"left out, %.2f MB only shown or heard, which a dedicated server does not ship:\n":"left out, %.2f MB that nothing reaches:\n",megabytes(bytes))
-        for file in report.dropped {
-            if file.shown==shown {fmt.sbprintf(&b,"  %s (%d bytes%s)\n",file.path,file.bytes,file.asset?"":", not an asset")}
+    if verbose {
+        for shown in ([2]bool{false,true}) {
+            bytes,count:=i64(0),0
+            for file in report.dropped {
+                if file.shown!=shown {continue}
+                bytes+=file.bytes
+                count+=1
+            }
+            if count==0 {continue}
+            fmt.sbprintf(&b,shown?"left out, %.2f MB only shown or heard, which a dedicated server does not ship:\n":"left out, %.2f MB that nothing reaches:\n",megabytes(bytes))
+            for file in report.dropped {
+                if file.shown==shown {fmt.sbprintf(&b,"  %s (%d bytes%s)\n",file.path,file.bytes,file.asset?"":", not an asset")}
+            }
         }
     }
     buffer:[32]u8

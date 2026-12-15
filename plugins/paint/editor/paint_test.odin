@@ -86,9 +86,10 @@ paint_test_stroke :: proc(t:^testing.T,tool:^Paint_Tool,app:^host.App,e:core.Ent
 
 @(test)
 painted_colors_reach_the_disk_at_the_flush_and_go_with_undo_and_cancel :: proc(t:^testing.T) {
-    f:Paint_Test
-    if !paint_test_open(t,&f,"paint") {return}
-    defer paint_test_close(&f)
+    f:=new(Paint_Test)
+    defer free(f)
+    if !paint_test_open(t,f,"paint") {return}
+    defer paint_test_close(f)
     root,ref,e,s,world:=f.root,f.ref,f.cube,&f.session,&f.world
     app,edits,selection:=&f.app,&f.edits,&f.selection
     cube:=erender.Mesh_Renderer{shape=.Cube}
@@ -134,9 +135,10 @@ painted_colors_reach_the_disk_at_the_flush_and_go_with_undo_and_cancel :: proc(t
 
 @(test)
 paint_api_strokes_along_points_and_clears_as_steps_of_undo :: proc(t:^testing.T) {
-    f:Paint_Test
-    if !paint_test_open(t,&f,"paint-api") {return}
-    defer paint_test_close(&f)
+    f:=new(Paint_Test)
+    defer free(f)
+    if !paint_test_open(t,f,"paint-api") {return}
+    defer paint_test_close(f)
     s,e:=&f.session,f.cube
     stroke_method:=api.Method{params_id=Stroke_Params,result_id=Stroke_Result}
     clear_method:=api.Method{params_id=Clear_Params,result_id=Clear_Result}
@@ -193,9 +195,10 @@ paint_api_strokes_along_points_and_clears_as_steps_of_undo :: proc(t:^testing.T)
 // keeps the colors of the mesh.
 @(test)
 a_stroke_paints_every_level_of_a_mesh_two_entities_share :: proc(t:^testing.T) {
-    f:Paint_Test
-    if !paint_test_open(t,&f,"paint-levels") {return}
-    defer paint_test_close(&f)
+    f:=new(Paint_Test)
+    defer free(f)
+    if !paint_test_open(t,f,"paint-levels") {return}
+    defer paint_test_close(f)
     CELLS :: 24
     vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
     indices:=make([dynamic]u32,context.temp_allocator)
@@ -271,9 +274,10 @@ paint_grid_save :: proc(path:string,types:^asset.Types,id:base.Asset_Id,backward
 // colors on the same places: the editor fits the .paint to it and writes it.
 @(test)
 paint_follows_its_mesh_imported_again_with_its_vertices_in_another_order :: proc(t:^testing.T) {
-    f:Paint_Test
-    if !paint_test_open(t,&f,"paint-fit") {return}
-    defer paint_test_close(&f)
+    f:=new(Paint_Test)
+    defer free(f)
+    if !paint_test_open(t,f,"paint-fit") {return}
+    defer paint_test_close(f)
     w,a:=&f.world,&f.assets
     mesh:=base.Asset_Id{0x67726964,0x6669}
     first:=fmt.tprintf("%s/grid.mesh",f.root)

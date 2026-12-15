@@ -1315,6 +1315,73 @@ a_scenario_plays_its_steps_in_order_from_the_first_tick_and_ends_at_the_first_th
     testing.expect(t,run_find(&f.s,0)==nil)
 }
 
+@(test)
+scenario_run_omits_passing_step_results_by_default_and_keeps_failures_and_capture_paths :: proc(t:^testing.T) {
+    // Capture keeps only its output path when compact; failing and verbose steps keep full results.
+    capture_answer:=`{"path":"/tmp/shot.png","width":1280,"height":720,"instances_drawn":42}`
+    testing.expect_value(t,string(scenario_step_result("capture",capture_answer,true,true,false,context.temp_allocator)),`{"path":"/tmp/shot.png"}`)
+    testing.expect_value(t,string(scenario_step_result("capture",capture_answer,true,true,true,context.temp_allocator)),capture_answer)
+    testing.expect_value(t,string(scenario_step_result("play.step",`{"ran":5}`,true,true,false,context.temp_allocator)),"")
+    testing.expect_value(t,string(scenario_step_result("play.step",`{"ran":5}`,true,true,true,context.temp_allocator)),`{"ran":5}`)
+    testing.expect_value(t,string(scenario_step_result("play.check",`{"passed":false,"failure":"nope"}`,false,true,false,context.temp_allocator)),`{"passed":false,"failure":"nope"}`)
+    testing.expect_value(t,string(scenario_step_result("play.check","",false,false,false,context.temp_allocator)),"null")
+
+    f:=probe_open(t);if f==nil {return}
+    api_state(&f.s).step_frame=probe_frame
+    error,_:=probe_call(f,"play.stop",`{}`)
+    testing.expect_value(t,error.code,0)
+    folder:=base.test_folder(t,"scenarios-compact")
+    if folder=="" {return}
+    write :: proc(folder,name,text:string) -> string {
+        path:=fmt.tprintf("%s/%s",folder,name)
+        _=os.write_entire_file(path,transmute([]u8)text)
+        return path
+    }
+    write(folder,"a_pass.mirai",`{"steps":[`+
+        `{"name":"step_walk","method":"play.step","params":{"for":3}},`+
+        `{"name":"check_score","method":"play.check","params":{"conditions":[{"storage":"Probe_Score","field":"points","compare":"Equal","number":3}]}}]}`)
+    write(folder,"b_fail.mirai",`{"steps":[`+
+        `{"name":"ok_step","method":"play.step","params":{"for":1}},`+
+        `{"name":"bad_check","method":"play.check","params":{"conditions":[{"storage":"Probe_Score","field":"points","compare":"Equal","number":99}]}}]}`)
+
+    // Default (include_step_results=false): passing steps omit result; failing step keeps full result.
+    compact_text:string
+    error,compact_text=probe_call(f,"play.scenario.run",strings.concatenate({`{"path":"`,folder,`"}`},context.temp_allocator))
+    testing.expectf(t,error.code==0,"%v",error)
+    api_result_shape_expect(t,compact_text,Api_Play_Scenario_Result)
+    parsed,parse_err:=json.parse(transmute([]u8)compact_text,parse_integers=true,allocator=context.temp_allocator)
+    if !testing.expect_value(t,parse_err,json.Error.None) {return}
+    scenarios:=parsed.(json.Object)["scenarios"].(json.Array)
+    pass_ran:=scenarios[0].(json.Object)["ran"].(json.Array)
+    testing.expect_value(t,len(pass_ran),2)
+    for step_val in pass_ran {
+        step_obj:=step_val.(json.Object)
+        _,has_result:=step_obj["result"]
+        testing.expectf(t,!has_result,"passing step must omit result by default: %v",step_obj)
+    }
+    fail_ran:=scenarios[1].(json.Object)["ran"].(json.Array)
+    testing.expect_value(t,len(fail_ran),2)
+    _,ok_has_result:=fail_ran[0].(json.Object)["result"]
+    testing.expect(t,!ok_has_result,"passing step before failure omits result")
+    fail_result,fail_has_obj:=fail_ran[1].(json.Object)["result"].(json.Object)
+    testing.expectf(t,fail_has_obj && len(fail_result["results"].(json.Array))==1,"failing step keeps full result: %s",compact_text)
+
+    // include_step_results=true: all steps include their full result and payload is larger.
+    full_text:string
+    error,full_text=probe_call(f,"play.scenario.run",strings.concatenate({`{"path":"`,folder,`","include_step_results":true}`},context.temp_allocator))
+    testing.expectf(t,error.code==0,"%v",error)
+    api_result_shape_expect(t,full_text,Api_Play_Scenario_Result)
+    parsed,parse_err=json.parse(transmute([]u8)full_text,parse_integers=true,allocator=context.temp_allocator)
+    if !testing.expect_value(t,parse_err,json.Error.None) {return}
+    scenarios=parsed.(json.Object)["scenarios"].(json.Array)
+    pass_ran=scenarios[0].(json.Object)["ran"].(json.Array)
+    for step_val in pass_ran {
+        _,has_obj:=step_val.(json.Object)["result"].(json.Object)
+        testing.expectf(t,has_obj,"include_step_results=true keeps passing step result: %v",step_val)
+    }
+    testing.expectf(t,len(compact_text)<len(full_text),"compact (%d) should be smaller than full (%d)",len(compact_text),len(full_text))
+}
+
 // The hero becomes the body of the seat, in the document and in the game
 // that plays, and the ticks of a step run without a window.
 @(private="file")

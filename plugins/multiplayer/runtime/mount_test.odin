@@ -86,8 +86,10 @@ a_client_enters_drives_and_leaves_a_boat_alike_on_both_ends :: proc(t:^testing.T
     worlds:=new([2]Mount_Net_World)
     defer free(worlds)
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     divers,hulls,hatches:[2]core.Entity
     for &world,index in worlds {
         net_test_init(&world,&info)

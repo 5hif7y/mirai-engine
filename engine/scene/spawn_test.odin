@@ -135,9 +135,10 @@ spawn_test_same :: proc(t:^testing.T,p:^Spawn_Test,loc:=#caller_location) {
 
 @(test)
 a_cold_spawn_reports_that_its_prefab_is_pending :: proc(t:^testing.T) {
-    p:Spawn_Test
-    if !spawn_test_open(t,&p,"pending") {return}
-    defer spawn_test_close(&p)
+    p:=new(Spawn_Test)
+    defer free(p)
+    if !spawn_test_open(t,p,"pending") {return}
+    defer spawn_test_close(p)
     bulb:asset.Scene
     spawn_test_bulb(&bulb,&p.types,2)
     defer asset.scene_destroy(&bulb)
@@ -181,9 +182,10 @@ spawn_test_count :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:
 // read from changes, and stays in its World when the World is copied.
 @(test)
 a_prefab_spawned_again_is_placed_as_read_anew_from_the_form_its_world_keeps :: proc(t:^testing.T) {
-    p:Spawn_Test
-    if !spawn_test_open(t,&p,"forms") {return}
-    defer spawn_test_close(&p)
+    p:=new(Spawn_Test)
+    defer free(p)
+    if !spawn_test_open(t,p,"forms") {return}
+    defer spawn_test_close(p)
     bulb,lamp:asset.Scene
     spawn_test_bulb(&bulb,&p.types,1)
     testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder)),asset.Error.None)
@@ -202,12 +204,12 @@ a_prefab_spawned_again_is_placed_as_read_anew_from_the_form_its_world_keeps :: p
     forms:=&p.kept.forms
     at:=core.Transform{position={1,2,3},rotation=1,scale={1,1,1}}
 
-    first:=spawn_test_both(t,&p,{prefab=SPAWN_LAMP,transform=at})
+    first:=spawn_test_both(t,p,{prefab=SPAWN_LAMP,transform=at})
     testing.expect_value(t,forms.prepared,1)
-    spawn_test_both(t,&p,{prefab=SPAWN_LAMP,transient=true})
-    spawn_test_same(t,&p)
-    spawn_test_both(t,&p,{prefab=SPAWN_LAMP,parent=first,transform=at})
-    spawn_test_same(t,&p)
+    spawn_test_both(t,p,{prefab=SPAWN_LAMP,transient=true})
+    spawn_test_same(t,p)
+    spawn_test_both(t,p,{prefab=SPAWN_LAMP,parent=first,transform=at})
+    spawn_test_same(t,p)
     testing.expect_value(t,forms.prepared,1)
     testing.expect_value(t,len(forms.items),1)
     testing.expect_value(t,len(forms.items[0].sources),2)
@@ -219,7 +221,7 @@ a_prefab_spawned_again_is_placed_as_read_anew_from_the_form_its_world_keeps :: p
     _,kept_error:=spawn_placed(core.commands_of(host.app_world_ref(&p.app,p.kept)),&p.assets,{prefab=SPAWN_LAMP},forms)
     testing.expect_value(t,kept_error,Error.None)
     testing.expect_value(t,counted.count+counted_temp.count-before,0)
-    spawn_test_same(t,&p)
+    spawn_test_same(t,p)
 
     // The copy is no instance of a document and holds what the prefab does: the bulb at its intensity, named by the lamp
     // and by its glass. Its root alone says the prefab it is of; the bulb the lamp places is of no prefab here.
@@ -242,8 +244,8 @@ a_prefab_spawned_again_is_placed_as_read_anew_from_the_form_its_world_keeps :: p
     asset.scene_destroy(&bulb)
     testing.expect(t,host.assets_reload(&p.assets,SPAWN_BULB))
     for _ in 0..<2 {
-        changed:=spawn_test_both(t,&p,{prefab=SPAWN_LAMP})
-        spawn_test_same(t,&p)
+        changed:=spawn_test_both(t,p,{prefab=SPAWN_LAMP})
+        spawn_test_same(t,p)
         lit,_=core.get(&w.links,changed)
         light,_=core.get(&w.lights,lit.target)
         testing.expect(t,light.range==5 && light.intensity==4)
@@ -263,8 +265,8 @@ a_prefab_spawned_again_is_placed_as_read_anew_from_the_form_its_world_keeps :: p
     testing.expect(t,core.world_copy(&p.info,p.kept,other))
     testing.expect(t,core.world_copy(&p.info,p.read,other))
     testing.expect_value(t,len(forms.items),1)
-    spawn_test_both(t,&p,{prefab=SPAWN_LAMP})
-    spawn_test_same(t,&p)
+    spawn_test_both(t,p,{prefab=SPAWN_LAMP})
+    spawn_test_same(t,p)
     testing.expect_value(t,forms.prepared,2)
 }
 
@@ -272,9 +274,10 @@ a_prefab_spawned_again_is_placed_as_read_anew_from_the_form_its_world_keeps :: p
 // gives its place, and is read again when it is spawned.
 @(test)
 the_forms_a_world_keeps_are_bounded_and_the_one_spawned_longest_ago_goes :: proc(t:^testing.T) {
-    p:Spawn_Test
-    if !spawn_test_open(t,&p,"bound") {return}
-    defer spawn_test_close(&p)
+    p:=new(Spawn_Test)
+    defer free(p)
+    if !spawn_test_open(t,p,"bound") {return}
+    defer spawn_test_close(p)
     for at in 0..=PREFAB_FORMS {
         crate:asset.Scene
         asset.scene_init(&crate,&p.types,{0x5c,u64(at)+1})
@@ -338,9 +341,10 @@ a_scene_that_preloads_a_prefab_reads_it_and_the_prefabs_it_places_before_its_fir
     SCENE_PRELOADS :: base.Asset_Id{0x5d,1}
     SCENE_PLAIN :: base.Asset_Id{0x5d,2}
     for preload in ([2]bool{true,false}) {
-        p:Spawn_Test
-        if !spawn_test_open(t,&p,preload?"preload":"plain") {return}
-        defer spawn_test_close(&p)
+        p:=new(Spawn_Test)
+        defer free(p)
+        if !spawn_test_open(t,p,preload?"preload":"plain") {return}
+        defer spawn_test_close(p)
         bulb,lamp:asset.Scene
         spawn_test_bulb(&bulb,&p.types,1)
         testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder)),asset.Error.None)
@@ -349,13 +353,13 @@ a_scene_that_preloads_a_prefab_reads_it_and_the_prefabs_it_places_before_its_fir
         asset.scene_destroy(&bulb)
         asset.scene_destroy(&lamp)
         id:=preload?SCENE_PRELOADS:SCENE_PLAIN
-        spawn_test_scene(t,&p,id,preload?{SPAWN_LAMP}:nil)
+        spawn_test_scene(t,p,id,preload?{SPAWN_LAMP}:nil)
         testing.expect(t,host.assets_scan(&p.assets))
         warms:Prefab_Warms
         defer prefab_warms_free(&warms)
         problems:core.Problems
         w:=host.app_world_ref(&p.app,p.kept)
-        spawn_test_load(t,&p,w,id,&warms,&problems)
+        spawn_test_load(t,p,w,id,&warms,&problems)
         testing.expect_value(t,host.assets_loaded(&p.assets,SPAWN_LAMP),preload)
         testing.expect_value(t,host.assets_loaded(&p.assets,SPAWN_BULB),preload)
 
@@ -383,14 +387,15 @@ a_scene_that_preloads_a_prefab_reads_it_and_the_prefabs_it_places_before_its_fir
 @(test)
 spawns_that_wait_for_a_prefab_report_it_once_and_another_scene_stops_their_reads :: proc(t:^testing.T) {
     SCENE :: base.Asset_Id{0x5d,3}
-    p:Spawn_Test
-    if !spawn_test_open(t,&p,"pending-once") {return}
-    defer spawn_test_close(&p)
+    p:=new(Spawn_Test)
+    defer free(p)
+    if !spawn_test_open(t,p,"pending-once") {return}
+    defer spawn_test_close(p)
     bulb:asset.Scene
     spawn_test_bulb(&bulb,&p.types,2)
     testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder)),asset.Error.None)
     asset.scene_destroy(&bulb)
-    spawn_test_scene(t,&p,SCENE,nil)
+    spawn_test_scene(t,p,SCENE,nil)
     testing.expect(t,host.assets_scan(&p.assets))
     w:=host.app_world_ref(&p.app,p.kept)
     warms:Prefab_Warms
@@ -409,7 +414,7 @@ spawns_that_wait_for_a_prefab_report_it_once_and_another_scene_stops_their_reads
     spawns_fill(w,&p.app,&warms,&problems)
     testing.expect_value(t,len(warms.items),1)
     ended:=warms.ended
-    spawn_test_load(t,&p,w,SCENE,&warms,&problems)
+    spawn_test_load(t,p,w,SCENE,&warms,&problems)
     testing.expect_value(t,len(warms.items),0)
     testing.expect(t,warms.ended>ended)
     testing.expect_value(t,core.count(&p.kept.pendings),0)

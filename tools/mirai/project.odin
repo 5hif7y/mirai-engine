@@ -23,7 +23,7 @@ import "mirai:store"
 NEW_USAGE :: "new <folder> [--name N] [--template T] [--store S] [--no-kai] | new --list"
 BUILD_USAGE :: "build tools|kai [--target linux_arm64] [--debug]"
 BUILD_ENGINE_USAGE :: "build engine [--release] [--force]"
-BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--release] [--out folder] [--store folder]"
+BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--release] [--out folder] [--store folder] [--verbose]"
 GENERATE_USAGE :: "generate [project]"
 MIGRATE_USAGE :: "migrate <project>"
 EDIT_USAGE :: "edit [project] [--release] [--store folder] [editor arguments]"
@@ -402,11 +402,14 @@ play_arguments :: proc(args:[]string) -> []string {
 // stages that go on compiling is left there, for shaders_launched_finish.
 build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_Mode,server:=false,store_root:="",library_only:=false,shaders:=true,launch:^^build.Shaders_Job=nil) -> (code:int,output:string,shaders_failed:bool) {
     folder,out:=".",""
-    named:=false
+    named,verbose:=false,false
     for i:=0;i<len(args);i+=1 {
         if value,matched,ok:=option_value(args,&i,"--out");matched {
             if !ok || value=="" || target!=.Game {fmt.eprintfln("Usage: mirai %s",BUILD_PROJECT_USAGE);return 2,"",false}
             out=value
+        } else if args[i]=="--verbose" {
+            if target!=.Game {fmt.eprintfln("Usage: mirai %s",BUILD_PROJECT_USAGE);return 2,"",false}
+            verbose=true
         } else if !positional(args[i]) || named {
             return argument_unknown("build",args[i]),"",false
         } else {
@@ -459,14 +462,14 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     }
     if !engine_current {engine_release(p.root,paths.folder,"build")}
     code,output,shaders_failed=build_project_run(root,&p,target,out,mode,paths,engine_current,
-        server,store_root,library_only,shaders,launch,&parsed)
+        server,store_root,library_only,shaders,verbose,launch,&parsed)
     if code==0 && target==.Editor && !library_only {session_take(p.root,paths)}
     return
 }
 
 // What build_project does once it has to compile, in its turn.
 @(private="file")
-build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders:bool,launch:^^build.Shaders_Job,parsed:^build.Parsed) -> (code:int,output:string,shaders_failed:bool) {
+build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders,verbose:bool,launch:^^build.Shaders_Job,parsed:^build.Parsed) -> (code:int,output:string,shaders_failed:bool) {
     log:=os.stderr if library_only else os.stdout
     // The libraries of a project are built against the binaries of the engine,
     // made first in a turn that holds the engine; the game, against its sources.
@@ -546,7 +549,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
             if result.failure==.Compile {fmt.eprintfln("mirai build: could not build %s",result.output)}
             return 1,"",shaders_failed
         }
-        if target==.Game && !shipped_report(job) {return 1,"",shaders_failed}
+        if target==.Game && !shipped_report(job,verbose) {return 1,"",shaders_failed}
         output=strings.clone(result.output)
         rebuilt=result.status==.Built
     }
@@ -674,12 +677,12 @@ project_error_text :: proc(folder:string,error:project.Error) -> string {return 
 // What a game ships: the report of its cook, every cooked asset verified and
 // the size of its folder. False when an asset of the output is not valid.
 @(private="file")
-shipped_report :: proc(job:^build.Job) -> bool {
+shipped_report :: proc(job:^build.Job,verbose:=false) -> bool {
     result:=&job.result
     folder:=result.output[:max(strings.last_index_byte(result.output,'/'),0)]
     bad:=0
     if job.cook.assets!="" {
-        fmt.print(build.cook_summary(&result.cook,context.temp_allocator))
+        fmt.print(build.cook_summary(&result.cook,context.temp_allocator,verbose=verbose))
         types:asset.Types
         asset.types_init(&types)
         defer asset.types_destroy(&types)

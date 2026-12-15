@@ -97,8 +97,10 @@ a_mind_decides_on_the_server_and_the_client_plays_what_it_plays :: proc(t:^testi
     info.loops[.Game][.Fixed]=net_test_fixed
     worlds:[2]Mind_Net_World
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     assets:host.Assets;defer {delete(assets.registry.by_id);delete(assets.registry.files)}
     assets.registry.by_id=make(map[base.Asset_Id]u32);append(&assets.registry.files,asset.Registry_File{id=MIND_NET_CHARACTER,kind=anim.CHARACTER_KIND,state=.Asset});assets.registry.by_id[MIND_NET_CHARACTER]=0
     for &world,index in worlds {

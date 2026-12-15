@@ -1062,7 +1062,8 @@ gi_reference :: proc(t: ^testing.T, f: ^Gi_Fixture, c: Gi_Case, at: f32, frames:
 	settings.taa = false
 	if !c.direct {settings.gi_enabled = true}
 	which := Reference_Set{.Lights} if c.direct else {.Gi}
-	gi: Reference_Gi
+	gi := new(Reference_Gi)
+	defer free(gi)
 	if !testing.expect(t, renderer_apply_settings(r, settings)) {return false}
 	gi_restart(r)
 	gi_setup(f, c.kind)
@@ -1076,7 +1077,7 @@ gi_reference :: proc(t: ^testing.T, f: ^Gi_Fixture, c: Gi_Case, at: f32, frames:
 	defer gi_image_delete(frame)
 	for &v in out.rgb {v = {}}
 	for i in 0 ..< frames {
-		if !reference_frame(r, {camera = f.camera, camera_cut = i == 0, time = at, inspection = {mode = .Direct if c.direct else .Indirect}}, which, &gi) {
+		if !reference_frame(r, {camera = f.camera, camera_cut = i == 0, time = at, inspection = {mode = .Direct if c.direct else .Indirect}}, which, gi) {
 			failure, text := rhi.device_failure(f.device)
 			testing.expectf(t, false, "the reference of %s at %.2f s stops at frame %d of %d: %s %v %s", c.name, at, i, frames, r.error, failure, text)
 			return false

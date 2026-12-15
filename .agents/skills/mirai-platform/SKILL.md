@@ -69,38 +69,18 @@ SDL; `platform/audio_device.odin` is the only thing that joins the two.
 
 ## Verification
 
-- `mirai test platform` and `mirai test audio` depending on the change; `platform` types with
-  `-vet` and, for its macOS sources, `-target:darwin_arm64` (running `window_darwin.odin` needs a
-  Mac).
-- Windows: the test executable needs `SDL3.dll` from Odin's `vendor/sdl3` next to it
-  (`bin/tests/`) or in `PATH`. Linux: `scripts/setup_linux_deps.py` builds SDL3 and Odin's stb and
-  cgltf libraries in `.deps/linux-amd64`, which `mirai` finds by itself.
-- Scale or coordinates: `platform/dpi_test.odin`.
-- Everything that touches SDL video, events, gamepads or audio runs inside a single test,
-  `windowed_platform_works_through_sdl` (those subsystems belong to the process and the tests run
-  on several threads). A new check that uses them is added there, as a private procedure.
-- Windows only: `platform/window_native_test.odin` (a real hidden window, regions with
-  `WM_NCHITTEST`, and a visible window veiled until a presented frame; it never reaches the
-  screen).
-- Vulkan surface, on request: `-define:PLATFORM_TEST_VULKAN=true` with `VK_DRIVER_FILES` pointing
-  to the driver (lavapipe avoids the GPU).
-- Filters, solo, meters, the low-pass of a voice and batches: `audio/filter_test.odin`; bus
-  effects: `bus_effects_run_in_order_and_free_their_state_once_let_go` (`audio/bus_test.odin`).
-- Audio: the tests render to memory and compare samples; `audio/testdata/*.ogg` are tones
-  generated once and not regenerated. Mixers of tests have no decoder thread, so the output is
-  exact; a test that uses one decodes with `mixer_decode` before each render.
-- Feeds: `audio/feed_test.odin` (memory held, a voice against the whole decode of its file with
-  loop, seek and pitch 2, a storm of starts at their scheduled samples from the primed frames, a
-  start from an offset, a storm against the whole decode summed apart
-  (`audio/reference_test.odin`), the same mix rendered
-  twice with and without a lagging decoder thread, a dry ring, refused files, and the audio and
-  game threads sharing a mixer with the decoder thread) and `audio/lossless_test.odin`
-  (lossless voices and offsets, damaged input).
-- Benchmarks, when the owner asks for them:
-  `mirai test audio benchmark_mixing_ten_milliseconds --release -define:AUDIO_BENCHMARK=true`,
-  `mirai test cook/import bench_sounds_in_the_mixer -define:COOK_BENCH=true` (the sounds of the
-  demo and the template as imported: memory, start, render and decode per 10 ms, a minute of
-  storms) and
-  `mirai test platform benchmark_watch_pass --release -define:PLATFORM_BENCHMARK=true`.
-- Native dialogs, dragging and resizing the window with the mouse, maximizing and full screen are
-  tested by a person.
+- `mirai test platform --no-gpu` and `mirai test audio --no-gpu`; check macOS sources with
+  `mirai check platform -vet -target:darwin_arm64` (`window_darwin.odin` runtime needs a Mac).
+  Windows needs `SDL3.dll` from Odin `vendor/sdl3` in `bin/tests/` or `PATH`; Linux uses
+  `scripts/setup_linux_deps.py` into `.deps/linux-amd64`.
+- SDL video, events, gamepads and audio are process-global while tests run concurrently, so all SDL
+  checks live as private procs inside `windowed_platform_works_through_sdl` (`platform`).
+- Platform extras: `platform/dpi_test.odin` (scale/coordinates), Windows-only
+  `platform/window_native_test.odin` (hidden window, `WM_NCHITTEST`, veiling), and
+  `-define:PLATFORM_TEST_VULKAN=true` with `VK_DRIVER_FILES` (lavapipe avoids GPU) for Vulkan
+  surfaces. Native dialogs, drag/resize, maximize and fullscreen require manual testing.
+- Audio tests render to memory deterministically without a decoder thread (call `mixer_decode`
+  before each render); `audio/testdata/*.ogg` are fixed fixtures.
+- Benchmarks (on request): `mirai test audio --release -define:AUDIO_BENCHMARK=true`,
+  `mirai test platform --release -define:PLATFORM_BENCHMARK=true`, and
+  `mirai test cook/import -define:COOK_BENCH=true`.

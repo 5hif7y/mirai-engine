@@ -105,13 +105,14 @@ settle_test_box :: proc(f:^Settle_Test,name:string,position,scale:[3]f32,collide
 // a dynamic body in the air and the document's components stay as they were.
 @(test)
 settle_drops_only_the_given_entities_to_rest_as_one_undo_step :: proc(t:^testing.T) {
-    f:Settle_Test
-    if !settle_test_open(t,&f) {return}
-    defer settle_test_close(&f)
-    floor:=settle_test_box(&f,"Floor",{0,-0.5,0},{20,1,20},true,phys.RIGID_BODY_DYNAMIC)
-    hanging:=settle_test_box(&f,"Hanging",{5,4,0},{1,1,1},true,phys.RIGID_BODY_DYNAMIC)
-    low:=settle_test_box(&f,"Low",{0,1,0},{1,1,1},true)
-    high:=settle_test_box(&f,"High",{0.1,3,0},{1,1,1},true,phys.RIGID_BODY_STATIC)
+    f:=new(Settle_Test)
+    defer free(f)
+    if !settle_test_open(t,f) {return}
+    defer settle_test_close(f)
+    floor:=settle_test_box(f,"Floor",{0,-0.5,0},{20,1,20},true,phys.RIGID_BODY_DYNAMIC)
+    hanging:=settle_test_box(f,"Hanging",{5,4,0},{1,1,1},true,phys.RIGID_BODY_DYNAMIC)
+    low:=settle_test_box(f,"Low",{0,1,0},{1,1,1},true)
+    high:=settle_test_box(f,"High",{0.1,3,0},{1,1,1},true,phys.RIGID_BODY_STATIC)
     w:=editor.edited_world(&f.session)
     history.edits_rebase(&f.edits,w)
     before_low,before_high:=editor.entity_world(w,low),editor.entity_world(w,high)
@@ -141,16 +142,17 @@ settle_drops_only_the_given_entities_to_rest_as_one_undo_step :: proc(t:^testing
 // a tick limit ends a fall before it rests and says why.
 @(test)
 settle_refuses_what_cannot_fall_and_says_why_a_fall_did_not_rest :: proc(t:^testing.T) {
-    f:Settle_Test
-    if !settle_test_open(t,&f) {return}
-    defer settle_test_close(&f)
-    _=settle_test_box(&f,"Floor",{0,-0.5,0},{20,1,20},true)
-    falling:=settle_test_box(&f,"Falling",{0,5,0},{1,1,1},true)
-    bare:=settle_test_box(&f,"Bare",{2,5,0},{1,1,1},false)
-    flat:=settle_test_box(&f,"Flat",{4,5,0},{1,1,1},false)
+    f:=new(Settle_Test)
+    defer free(f)
+    if !settle_test_open(t,f) {return}
+    defer settle_test_close(f)
+    _=settle_test_box(f,"Floor",{0,-0.5,0},{20,1,20},true)
+    falling:=settle_test_box(f,"Falling",{0,5,0},{1,1,1},true)
+    bare:=settle_test_box(f,"Bare",{2,5,0},{1,1,1},false)
+    flat:=settle_test_box(f,"Flat",{4,5,0},{1,1,1},false)
     mesh:=phys.COLLIDER_DEFAULT;mesh.kind=.Mesh
     core.add(&f.world.colliders,flat,mesh)
-    gone:=settle_test_box(&f,"Gone",{6,5,0},{1,1,1},true)
+    gone:=settle_test_box(f,"Gone",{6,5,0},{1,1,1},true)
     core.destroy(&f.world.entities,gone)
     core.settle(&f.info,&f.world,nil)
     w:=editor.edited_world(&f.session)

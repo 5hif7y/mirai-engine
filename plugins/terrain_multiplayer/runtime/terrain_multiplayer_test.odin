@@ -285,21 +285,22 @@ brush_at :: proc(e:^End,kind:terrain.Brush_Kind,x,z:int,radius,amount:f32,target
 @(test)
 an_edit_a_client_asks_for_is_applied_by_the_server_and_seen_by_another_client :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    f:Fixture
-    if !testing.expect(t,fixture_init(t,&f,"seen")) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !testing.expect(t,fixture_init(t,f,"seen")) {return}
+    defer fixture_destroy(f)
     s,a,b:End
     defer end_destroy(&s);defer end_destroy(&a);defer end_destroy(&b)
-    if !end_init(t,&s,&f,.Server) || !end_init(t,&a,&f,.Client,1) || !end_init(t,&b,&f,.Client,2) {return}
+    if !end_init(t,&s,f,.Server) || !end_init(t,&a,f,.Client,1) || !end_init(t,&b,f,.Client,2) {return}
     end_seat(&s,1);end_seat(&s,2)
     terrain.dig(&a.terrain_requests,brush_at(&a,.Raise,40,40,4,1),a.owner)
     // The client predicts at once: its ground rises in its tick.
-    end_tick(&a,&f)
+    end_tick(&a,f)
     testing.expect(t,height(&a,40,40)>0.5,"the prediction is applied in the tick it was asked")
     testing.expect_value(t,u32(len(a.net.journal.predictions)),u32(1))
     s.tick,b.tick=a.tick-1,a.tick-1
-    end_tick(&b,&f)
-    round(&f,&s,&a,&b)
+    end_tick(&b,f)
+    round(f,&s,&a,&b)
     testing.expect_value(t,s.net.journal.stats.sent,u64(1))
     testing.expect(t,height(&s,40,40)>0.5,"the server applies what the client asked")
     for e in ([]^End{&a,&b}) {
@@ -317,31 +318,32 @@ an_edit_a_client_asks_for_is_applied_by_the_server_and_seen_by_another_client ::
 @(test)
 two_edits_of_one_region_end_in_the_order_of_the_server_on_every_client :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    f:Fixture
-    if !testing.expect(t,fixture_init(t,&f,"concurrent")) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !testing.expect(t,fixture_init(t,f,"concurrent")) {return}
+    defer fixture_destroy(f)
     s,a,b:End
     defer end_destroy(&s);defer end_destroy(&a);defer end_destroy(&b)
-    if !end_init(t,&s,&f,.Server) || !end_init(t,&a,&f,.Client,1) || !end_init(t,&b,&f,.Client,2) {return}
+    if !end_init(t,&s,f,.Server) || !end_init(t,&a,f,.Client,1) || !end_init(t,&b,f,.Client,2) {return}
     end_seat(&s,1);end_seat(&s,2)
     // Each predicts its own over the same samples: a flattens to 2, b raises by 1. Their order changes what is left.
     terrain.dig(&a.terrain_requests,brush_at(&a,.Flatten,30,30,6,1,2),a.owner)
     terrain.dig(&b.terrain_requests,brush_at(&b,.Raise,32,30,6,1),b.owner)
-    end_tick(&a,&f);end_tick(&b,&f)
+    end_tick(&a,f);end_tick(&b,f)
     s.tick=a.tick-1
     // The server hears b first.
     client_deliver(&b,&s);client_deliver(&a,&s)
     end_receive(&s)
-    end_tick(&s,&f)
+    end_tick(&s,f)
     testing.expect_value(t,s.net.journal.stats.sent,u64(2))
     server_deliver(&s,&a,&b)
     end_receive(&a);end_receive(&b)
     // An edit of another over what a client predicts, for a tick it simulated, asks to go back to that tick.
     testing.expect_value(t,len(a.rewinds.queue.items),1)
     if len(a.rewinds.queue.items)==1 {testing.expect_value(t,a.rewinds.queue.items[0],u32(s.tick))}
-    end_tick(&a,&f);end_tick(&b,&f)
+    end_tick(&a,f);end_tick(&b,f)
     // Without going back the order here was not the server's: what differs asks for the pages, and converges.
-    for _ in 0..<8 {round(&f,&s,&a,&b)}
+    for _ in 0..<8 {round(f,&s,&a,&b)}
     for e in ([]^End{&a,&b}) {
         same,differ:=same_ground(e,&s)
         testing.expectf(t,same,"a client holds the ground of the server: %d samples differ",differ)
@@ -354,18 +356,19 @@ two_edits_of_one_region_end_in_the_order_of_the_server_on_every_client :: proc(t
 @(test)
 edits_that_arrive_out_of_order_wait_for_their_turn_and_a_lost_one_brings_a_base :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    f:Fixture
-    if !testing.expect(t,fixture_init(t,&f,"order")) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !testing.expect(t,fixture_init(t,f,"order")) {return}
+    defer fixture_destroy(f)
     s,a,b:End
     defer end_destroy(&s);defer end_destroy(&a);defer end_destroy(&b)
-    if !end_init(t,&s,&f,.Server) || !end_init(t,&a,&f,.Client,1) || !end_init(t,&b,&f,.Client,2) {return}
+    if !end_init(t,&s,f,.Server) || !end_init(t,&a,f,.Client,1) || !end_init(t,&b,f,.Client,2) {return}
     // Three edits of the server's game, one a tick, over one region.
     sent:[3][dynamic]multiplayer.Outgoing
     defer for &items in sent {delete(items)}
     for i in 0..<3 {
         terrain.dig(&s.terrain_requests,brush_at(&s,i==1?.Smooth:.Raise,50+i,50,5,0.7),s.owner)
-        end_tick(&s,&f)
+        end_tick(&s,f)
         append(&sent[i],..s.outbox.queue.items[:])
         clear(&s.outbox.queue.items)
     }
@@ -375,10 +378,10 @@ edits_that_arrive_out_of_order_wait_for_their_turn_and_a_lost_one_brings_a_base 
     }
     // a hears the second and the third first: it waits for the first.
     deliver(&a,&s,sent[1][:]);deliver(&a,&s,sent[2][:])
-    end_receive(&a);end_tick(&a,&f)
+    end_receive(&a);end_tick(&a,f)
     testing.expect_value(t,applied(&a),u32(0))
     deliver(&a,&s,sent[0][:])
-    end_receive(&a);end_tick(&a,&f)
+    end_receive(&a);end_tick(&a,f)
     testing.expect_value(t,applied(&a),u32(3))
     same,differ:=same_ground(&a,&s)
     testing.expectf(t,same,"edits applied in their order leave the ground of the server: %d samples differ",differ)
@@ -386,12 +389,12 @@ edits_that_arrive_out_of_order_wait_for_their_turn_and_a_lost_one_brings_a_base 
     // b never hears the second: after a while it asks for a base, and the pages bring it.
     deliver(&b,&s,sent[0][:]);deliver(&b,&s,sent[2][:])
     end_receive(&b)
-    for _ in 0..<multiplayer.JOURNAL_ASK_TICKS+2 {end_tick(&b,&f)}
+    for _ in 0..<multiplayer.JOURNAL_ASK_TICKS+2 {end_tick(&b,f)}
     testing.expect_value(t,applied(&b),u32(1))
     // The base it asks for as it loads the source, and one for the lost edit.
     testing.expect_value(t,b.net.journal.stats.resyncs,u64(2))
     s.tick=b.tick
-    for _ in 0..<8 {round(&f,&s,&b)}
+    for _ in 0..<8 {round(f,&s,&b)}
     same,differ=same_ground(&b,&s)
     testing.expectf(t,same,"a base after a lost edit leaves the ground of the server: %d samples differ",differ)
     testing.expect_value(t,applied(&b),u32(3))
@@ -400,23 +403,24 @@ edits_that_arrive_out_of_order_wait_for_their_turn_and_a_lost_one_brings_a_base 
 @(test)
 a_client_that_enters_late_gets_the_pages_the_edits_touched_and_converges :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    f:Fixture
-    if !testing.expect(t,fixture_init(t,&f,"late")) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !testing.expect(t,fixture_init(t,f,"late")) {return}
+    defer fixture_destroy(f)
     s,c:End
     defer end_destroy(&s);defer end_destroy(&c)
-    if !end_init(t,&s,&f,.Server) || !end_init(t,&c,&f,.Client,3) {return}
+    if !end_init(t,&s,f,.Server) || !end_init(t,&c,f,.Client,3) {return}
     for i in 0..<6 {
         terrain.dig(&s.terrain_requests,brush_at(&s,.Raise,10+i*15,20+i*12,6,1.5),s.owner)
-        end_tick(&s,&f)
+        end_tick(&s,f)
     }
     clear(&s.outbox.queue.items)
     // It enters the world of the server: a base of the source, without the history.
     core.push(&s.connections.events,multiplayer.Connection_Event{kind=.Entered,connection=3})
     c.tick=s.tick
-    round(&f,&s,&c)
+    round(f,&s,&c)
     clear(&s.connections.events.items)
-    for _ in 0..<16 {round(&f,&s,&c)}
+    for _ in 0..<16 {round(f,&s,&c)}
     same,differ:=same_ground(&c,&s)
     testing.expectf(t,same,"a client that came late holds the ground of the server: %d samples differ",differ)
     testing.expect_value(t,applied(&c),u32(6))
@@ -425,7 +429,7 @@ a_client_that_enters_late_gets_the_pages_the_edits_touched_and_converges :: proc
     testing.expect(t,s.net.journal.stats.parts_sent>2 && s.net.journal.stats.parts_sent<=2+4,"only the pages the edits touched travel")
     // An edit after it comes as any other.
     terrain.dig(&s.terrain_requests,brush_at(&s,.Lower,70,70,4,1),s.owner)
-    round(&f,&s,&c);round(&f,&s,&c)
+    round(f,&s,&c);round(f,&s,&c)
     same,differ=same_ground(&c,&s)
     testing.expectf(t,same,"an edit after the base: %d samples differ",differ)
     testing.expect_value(t,c.net.journal.stats.desyncs,u64(0))
@@ -434,12 +438,13 @@ a_client_that_enters_late_gets_the_pages_the_edits_touched_and_converges :: proc
 @(test)
 an_edit_the_server_does_not_allow_is_refused_with_what_failed_and_taken_back :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    f:Fixture
-    if !testing.expect(t,fixture_init(t,&f,"refused")) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !testing.expect(t,fixture_init(t,f,"refused")) {return}
+    defer fixture_destroy(f)
     s,a,b:End
     defer end_destroy(&s);defer end_destroy(&a);defer end_destroy(&b)
-    if !end_init(t,&s,&f,.Server) || !end_init(t,&a,&f,.Client,1) || !end_init(t,&b,&f,.Client,2) {return}
+    if !end_init(t,&s,f,.Server) || !end_init(t,&a,f,.Client,1) || !end_init(t,&b,f,.Client,2) {return}
     // a has a seat; b does not.
     end_seat(&s,1)
     s.net_settings.radius=3
@@ -448,10 +453,10 @@ an_edit_the_server_does_not_allow_is_refused_with_what_failed_and_taken_back :: 
     wide.shape,wide.extent=.Box,{20,2,20}
     testing.expect_value(t,terrain.dig(&a.terrain_requests,wide,a.owner),terrain.Edit_Error.None)
     terrain.dig(&b.terrain_requests,brush_at(&b,.Raise,60,60,2,1),b.owner)
-    end_tick(&a,&f);end_tick(&b,&f)
+    end_tick(&a,f);end_tick(&b,f)
     testing.expect(t,height(&a,40,40)>0.5 && height(&b,60,60)>0.5,"each predicts its edit")
     s.tick=a.tick-1
-    for _ in 0..<6 {round(&f,&s,&a,&b)}
+    for _ in 0..<6 {round(f,&s,&a,&b)}
     testing.expect_value(t,s.net.journal.stats.sent,u64(0))
     testing.expect_value(t,s.net.journal.stats.refused,u64(2))
     expect_refusal :: proc(t:^testing.T,e:^End,words:string) {
@@ -510,12 +515,13 @@ end_restore :: proc(e:^End,saved:^Saved) -> bool {
 @(test)
 a_correction_that_goes_back_applies_the_edits_of_the_server_and_the_predictions_again_at_their_ticks :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    f:Fixture
-    if !testing.expect(t,fixture_init(t,&f,"again")) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !testing.expect(t,fixture_init(t,f,"again")) {return}
+    defer fixture_destroy(f)
     s,a:End
     defer end_destroy(&s);defer end_destroy(&a)
-    if !end_init(t,&s,&f,.Server) || !end_init(t,&a,&f,.Client,1) {return}
+    if !end_init(t,&s,f,.Server) || !end_init(t,&a,f,.Client,1) {return}
     end_seat(&s,1)
     saved:Saved
     defer terrain.terrain_data_free(&saved.data)
@@ -526,7 +532,7 @@ a_correction_that_goes_back_applies_the_edits_of_the_server_and_the_predictions_
     asked:=a.tick+3
     for _ in 0..<8 {
         if a.tick+1==asked {terrain.dig(&a.terrain_requests,own,a.owner)}
-        round(&f,&s,&a)
+        round(f,&s,&a)
     }
     same,differ:=same_ground(&a,&s)
     testing.expectf(t,same,"the client holds the ground of the server: %d samples differ",differ)
@@ -537,7 +543,7 @@ a_correction_that_goes_back_applies_the_edits_of_the_server_and_the_predictions_
     testing.expect(t,end_restore(&a,&saved))
     for a.tick<end {
         if a.tick+1==asked {terrain.dig(&a.terrain_requests,own,a.owner)}
-        end_tick(&a,&f,true)
+        end_tick(&a,f,true)
     }
     same,differ=same_ground(&a,&s)
     testing.expectf(t,same,"after going back the client holds the ground of the server: %d samples differ",differ)
@@ -589,15 +595,16 @@ same_layers :: proc(a,b:^End) -> bool {
 @(test)
 a_volume_dig_that_differs_on_a_client_comes_back_as_its_blocks_and_a_late_client_gets_them :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    f:Fixture
-    if !testing.expect(t,fixture_init(t,&f,"volume",.Volume)) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !testing.expect(t,fixture_init(t,f,"volume",.Volume)) {return}
+    defer fixture_destroy(f)
     s,a,c:End
     defer end_destroy(&s);defer end_destroy(&a);defer end_destroy(&c)
-    if !end_init(t,&s,&f,.Server) || !end_init(t,&a,&f,.Client,1) {return}
+    if !end_init(t,&s,f,.Server) || !end_init(t,&a,f,.Client,1) {return}
     a.tick=s.tick
     // The base of the client as it loads the source comes and ends first.
-    for _ in 0..<4 {round(&f,&s,&a)}
+    for _ in 0..<4 {round(f,&s,&a)}
     // Where the server digs, the client holds other ground, as another architecture could leave it.
     // The top of the ground of a new Volume is the middle of its box.
     // A pocket beside the dig of the server, inside the box it changes and out of its ball.
@@ -606,16 +613,16 @@ a_volume_dig_that_differs_on_a_client_comes_back_as_its_blocks_and_a_late_client
     testing.expect(t,terrain.source_region_read(terrain.terrain_source(core.ref(&a.data),SOURCE),{32,8,32},{46,24,46}))
     testing.expect_value(t,terrain.source_edit(terrain.terrain_source(core.ref(&a.data),SOURCE),other).error,terrain.Edit_Error.None)
     testing.expect_value(t,terrain.dig(&s.terrain_requests,dig,s.owner),terrain.Edit_Error.None)
-    for _ in 0..<60 {round(&f,&s,&a)}
+    for _ in 0..<60 {round(f,&s,&a)}
     testing.expect(t,a.net.journal.stats.desyncs>0,"the dig of the server left other ground on the client")
     dug:=terrain.terrain_source(core.ref(&s.data),SOURCE)
     testing.expect(t,(terrain.source_value(dug,{32,14,32}) or_else 0)>0 && (terrain.source_value(dug,{32,8,32}) or_else 0)<0,"the server dug a bowl under its surface")
     same,differ:=same_ground(&a,&s)
     testing.expectf(t,same,"the blocks of the server repair the client: %d samples differ",differ)
     // One that comes late gets the blocks the server changed.
-    if !end_init(t,&c,&f,.Client,3) {return}
+    if !end_init(t,&c,f,.Client,3) {return}
     c.tick=s.tick
-    for _ in 0..<60 {round(&f,&s,&a,&c)}
+    for _ in 0..<60 {round(f,&s,&a,&c)}
     same,differ=same_ground(&c,&s)
     testing.expectf(t,same,"a client that came late holds the ground of the server: %d samples differ",differ)
 }
@@ -623,15 +630,16 @@ a_volume_dig_that_differs_on_a_client_comes_back_as_its_blocks_and_a_late_client
 @(test)
 layer_changes_travel_in_the_order_of_the_edits_and_a_paint_of_them_lands_the_same :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    f:Fixture
-    if !testing.expect(t,fixture_init(t,&f,"layers")) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !testing.expect(t,fixture_init(t,f,"layers")) {return}
+    defer fixture_destroy(f)
     s,a:End
     defer end_destroy(&s);defer end_destroy(&a)
-    if !end_init(t,&s,&f,.Server) || !end_init(t,&a,&f,.Client,1) {return}
+    if !end_init(t,&s,f,.Server) || !end_init(t,&a,f,.Client,1) {return}
     end_seat(&s,1)
     a.tick=s.tick
-    round(&f,&s,&a)
+    round(f,&s,&a)
     rock,grass,sand:=terrain.LAYER_DEFAULT,terrain.LAYER_DEFAULT,terrain.LAYER_DEFAULT
     rock.tiling,grass.tiling,sand.tiling=2,3,5
     // The server adds two layers and paints the second in one tick.
@@ -639,22 +647,22 @@ layer_changes_travel_in_the_order_of_the_edits_and_a_paint_of_them_lands_the_sam
     terrain.request_layer(&s.terrain_requests,s.owner,1,grass)
     paint:=brush_at(&s,.Paint,30,30,8,0.6);paint.layer=1
     terrain.dig(&s.terrain_requests,paint,s.owner)
-    for _ in 0..<4 {round(&f,&s,&a)}
+    for _ in 0..<4 {round(f,&s,&a)}
     testing.expect_value(t,terrain.terrain_source(core.ref(&a.data),SOURCE).layer_count,u32(2))
     testing.expect(t,same_layers(&a,&s),"the layers and the paint of the server reach the client")
     // The client asks for a third: it is applied when the server sends it back, and a paint of it after.
     terrain.request_layer(&a.terrain_requests,a.owner,2,sand)
-    end_tick(&a,&f)
+    end_tick(&a,f)
     testing.expect_value(t,terrain.terrain_source(core.ref(&a.data),SOURCE).layer_count,u32(2))
     s.tick=a.tick-1
-    for _ in 0..<4 {round(&f,&s,&a)}
+    for _ in 0..<4 {round(f,&s,&a)}
     testing.expect_value(t,terrain.terrain_source(core.ref(&s.data),SOURCE).layer_count,u32(3))
     testing.expect_value(t,terrain.terrain_source(core.ref(&a.data),SOURCE).layer_count,u32(3))
     paint=brush_at(&a,.Paint,50,50,8,0.8);paint.layer=2
     terrain.dig(&a.terrain_requests,paint,a.owner)
     // The server takes the first away: every weight is rewritten, in its order with the paint.
     terrain.request_layer_remove(&s.terrain_requests,s.owner,0)
-    for _ in 0..<8 {round(&f,&s,&a)}
+    for _ in 0..<8 {round(f,&s,&a)}
     testing.expect_value(t,terrain.terrain_source(core.ref(&a.data),SOURCE).layer_count,u32(2))
     testing.expect(t,same_layers(&a,&s),"after a layer taken away the client holds the layers and weights of the server")
     testing.expect_value(t,s.net.journal.stats.refused,u64(0))
@@ -708,14 +716,15 @@ traffic_of_a_long_stroke :: proc(t:^testing.T) {
     when !TERRAIN_NET_BENCHMARK {return}
     STROKE :: 240
     defer free_all(context.temp_allocator)
-    f:Fixture
-    if !testing.expect(t,fixture_init(t,&f,"stroke")) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !testing.expect(t,fixture_init(t,f,"stroke")) {return}
+    defer fixture_destroy(f)
     for differs in ([]bool{false,true}) {
         s,c:End
-        if !end_init(t,&s,&f,.Server) || !end_init(t,&c,&f,.Client,1) {end_destroy(&s);end_destroy(&c);return}
+        if !end_init(t,&s,f,.Server) || !end_init(t,&c,f,.Client,1) {end_destroy(&s);end_destroy(&c);return}
         c.tick=s.tick
-        for _ in 0..<4 {round(&f,&s,&c)}
+        for _ in 0..<4 {round(f,&s,&c)}
         base_sent,base_bytes:=s.net.journal.stats.parts_sent,s.net.journal.stats.bytes_sent
         for i in 0..<STROKE {
             x:=8+f32(i)*0.33
@@ -724,9 +733,9 @@ traffic_of_a_long_stroke :: proc(t:^testing.T) {
                 source:=terrain.terrain_source(core.ref(&c.data),SOURCE)
                 terrain.source_edit(source,brush_at(&c,.Raise,int(x),48,1,0.001))
             }
-            round(&f,&s,&c)
+            round(f,&s,&c)
         }
-        for _ in 0..<120 {round(&f,&s,&c)}
+        for _ in 0..<120 {round(f,&s,&c)}
         same,differ:=same_ground(&c,&s)
         testing.expectf(t,same,"the client holds the ground of the server after the stroke: %d samples differ",differ)
         log.infof("stroke of %d touches, the client %s: %d edits sent of %d bytes each; %d parts (%d LZ bytes) after the base; %d resyncs; %d desyncs",

@@ -121,9 +121,10 @@ mesh_of :: proc(w:^Step_Test,child:core.Entity) -> base.Asset_Id {
 @(test)
 a_shape_shows_and_collides_through_one_unsaved_child :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    a:App
-    if !testing.expect(t,app_init(&a)) {return}
-    defer app_destroy(&a)
+    a:=new(App)
+    defer free(a)
+    if !testing.expect(t,app_init(a)) {return}
+    defer app_destroy(a)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
@@ -178,9 +179,10 @@ a_shape_shows_and_collides_through_one_unsaved_child :: proc(t:^testing.T) {
 @(test)
 a_change_builds_again_and_releases_only_what_the_world_made :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    a:App
-    if !testing.expect(t,app_init(&a)) {return}
-    defer app_destroy(&a)
+    a:=new(App)
+    defer free(a)
+    if !testing.expect(t,app_init(a)) {return}
+    defer app_destroy(a)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
@@ -275,9 +277,10 @@ reported :: proc(w:^Step_Test,e:core.Entity,code:string) -> bool {
 @(test)
 a_solid_is_made_of_its_brush_children_and_follows_their_changes :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    a:App
-    if !testing.expect(t,app_init(&a)) {return}
-    defer app_destroy(&a)
+    a:=new(App)
+    defer free(a)
+    if !testing.expect(t,app_init(a)) {return}
+    defer app_destroy(a)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
@@ -297,7 +300,7 @@ a_solid_is_made_of_its_brush_children_and_follows_their_changes :: proc(t:^testi
     }
     first:=mesh_of(&w,child)
     // The box of 8 m3 without the eighth of the sphere at its corner.
-    testing.expectf(t,abs(volume_of(&a,first)-7.73)<0.05,"volume %v",volume_of(&a,first))
+    testing.expectf(t,abs(volume_of(a,first)-7.73)<0.05,"volume %v",volume_of(a,first))
 
     // Moving a brush builds once, on the tick that sees it.
     core.edit(&w.transforms,cut).position={1,1,0.9}
@@ -313,27 +316,28 @@ a_solid_is_made_of_its_brush_children_and_follows_their_changes :: proc(t:^testi
     world_step(&w)
     reordered:=mesh_of(&w,child)
     testing.expect(t,reordered!=moved)
-    testing.expectf(t,abs(volume_of(&a,reordered)-8)<1e-3,"volume %v",volume_of(&a,reordered))
+    testing.expectf(t,abs(volume_of(a,reordered)-8)<1e-3,"volume %v",volume_of(a,reordered))
     testing.expect(t,reported(&w,solid,"shapes.first_brush"))
     core.edit(&w.parents,box).order=0
     world_step(&w)
     back:=mesh_of(&w,child)
-    testing.expect(t,back!=reordered && volume_of(&a,back)<7.9)
+    testing.expect(t,back!=reordered && volume_of(a,back)<7.9)
 
     // Removing the cut builds the whole box again.
     core.remove(&w.brushes,cut)
     world_step(&w)
     removed:=mesh_of(&w,child)
     testing.expect(t,removed!=back)
-    testing.expectf(t,abs(volume_of(&a,removed)-8)<1e-3,"volume %v",volume_of(&a,removed))
+    testing.expectf(t,abs(volume_of(a,removed)-8)<1e-3,"volume %v",volume_of(a,removed))
 }
 
 @(test)
 a_body_of_brushes_that_only_add_has_a_piece_per_brush :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    a:App
-    if !testing.expect(t,app_init(&a)) {return}
-    defer app_destroy(&a)
+    a:=new(App)
+    defer free(a)
+    if !testing.expect(t,app_init(a)) {return}
+    defer app_destroy(a)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
@@ -364,9 +368,10 @@ a_body_of_brushes_that_only_add_has_a_piece_per_brush :: proc(t:^testing.T) {
 @(test)
 polygons_without_brushes_do_no_work_and_allocate_nothing_while_nothing_changes :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    a:App
-    if !testing.expect(t,app_init(&a)) {return}
-    defer app_destroy(&a)
+    a:=new(App)
+    defer free(a)
+    if !testing.expect(t,app_init(a)) {return}
+    defer app_destroy(a)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
@@ -422,9 +427,10 @@ pit_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
 @(test)
 a_spline_with_a_material_lies_on_the_ground_as_a_ribbon :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    a:App
-    if !testing.expect(t,app_init(&a)) {return}
-    defer app_destroy(&a)
+    a:=new(App)
+    defer free(a)
+    if !testing.expect(t,app_init(a)) {return}
+    defer app_destroy(a)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
@@ -471,9 +477,10 @@ a_spline_with_a_material_lies_on_the_ground_as_a_ribbon :: proc(t:^testing.T) {
 @(test)
 a_ribbon_lies_again_only_where_the_ground_changed_under_it :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    a:App
-    if !testing.expect(t,app_init(&a)) {return}
-    defer app_destroy(&a)
+    a:=new(App)
+    defer free(a)
+    if !testing.expect(t,app_init(a)) {return}
+    defer app_destroy(a)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
@@ -514,9 +521,10 @@ a_ribbon_lies_again_only_where_the_ground_changed_under_it :: proc(t:^testing.T)
 @(test)
 a_bend_collides_with_the_mesh_of_its_entity_bent_through_one_child_that_draws_nothing :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    a:App
-    if !testing.expect(t,app_init(&a)) {return}
-    defer app_destroy(&a)
+    a:=new(App)
+    defer free(a)
+    if !testing.expect(t,app_init(a)) {return}
+    defer app_destroy(a)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
@@ -596,9 +604,10 @@ a_bend_bends_its_mesh_again_when_the_file_of_the_mesh_changes :: proc(t:^testing
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     RAIL :: base.Asset_Id{0x7261696c,1}
     if !testing.expect(t,strip_save(fmt.tprintf("%s/rail.mesh",root),&types,RAIL,0.1)) {return}
-    a:App
-    if !testing.expect(t,app_init(&a,root)) {return}
-    defer app_destroy(&a)
+    a:=new(App)
+    defer free(a)
+    if !testing.expect(t,app_init(a,root)) {return}
+    defer app_destroy(a)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
@@ -618,7 +627,7 @@ a_bend_bends_its_mesh_again_when_the_file_of_the_mesh_changes :: proc(t:^testing
         generated:=host.assets_mesh(&a.assets,mesh)
         return generated!=nil?generated.bounds_min.z:0
     }
-    testing.expectf(t,w.problems.count==0 && abs(lowest(&a,first)+2.1)<1e-3,"bent: %v",lowest(&a,first))
+    testing.expectf(t,w.problems.count==0 && abs(lowest(a,first)+2.1)<1e-3,"bent: %v",lowest(a,first))
 
     // Another file changes: the mesh of the bend holds the same, and is not bent again.
     if !testing.expect(t,strip_save(fmt.tprintf("%s/other.mesh",root),&types,{0x6f74686572,1},0.3)) {return}
@@ -631,5 +640,5 @@ a_bend_bends_its_mesh_again_when_the_file_of_the_mesh_changes :: proc(t:^testing
     testing.expect_value(t,asset.registry_refresh(&a.assets.registry,{"rail.mesh"}),asset.Error.None)
     world_step(&w)
     again:=mesh_of(&w,child)
-    testing.expectf(t,again!=first && !host.assets_mesh_generated(&a.assets,first) && abs(lowest(&a,again)+2.4)<1e-3,"bent again: %v",lowest(&a,again))
+    testing.expectf(t,again!=first && !host.assets_mesh_generated(&a.assets,first) && abs(lowest(a,again)+2.4)<1e-3,"bent again: %v",lowest(a,again))
 }

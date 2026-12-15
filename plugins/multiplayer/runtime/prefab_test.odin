@@ -34,8 +34,10 @@ a_replica_of_a_spawned_copy_is_filled_when_its_prefab_arrives :: proc(t:^testing
     worlds:[2]Net_Test_World
     shares:[2]Net_Test_Shared
     assets:[2]host.Assets
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     for &world,index in worlds {
         net_test_init(&world,&info)
         shares[index].info=&info

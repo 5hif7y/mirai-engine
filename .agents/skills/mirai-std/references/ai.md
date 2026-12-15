@@ -12,7 +12,7 @@ Package `ai` (`import "mirai:std/ai"`), depending only on `core`, `std/base`, an
 ## A* search (`search.odin`)
 
 - `Open_Set`: fixed-capacity indexed binary heap (`open_push` inserts/decreases key, `open_pop`,
-  `open_clear`); sized for simultaneous open nodes, not relaxations.
+  `open_clear`), sized for simultaneous open nodes, not relaxations.
 - `Search`: `u64` keys, generation-stamped (no clear between runs), single-threaded, reusable.
   `search_init(&s, {nodes, keyed, open, max_edges, allocator})` fails if `nodes > max(u32)/4` or
   `open > max(i32)`. Dense uses key as slot; `keyed` hash-maps sparse keys (overflow: `Open_Full`).
@@ -21,15 +21,6 @@ Package `ai` (`import "mirai:std/ai"`), depending only on `core`, `std/base`, an
   relaxation wins, before `heuristic`). `edge_add` counts overflow in `dropped`.
 - `Search_Status`: `Found`, `No_Path`, `Open_Full`, `Output_Full`, `Invalid`, `Running`. Read with
   `search_path`, `search_path_to` (partial), `search_cost`, and `search.stats`.
-
-```odin
-s: ai.Search
-assert(ai.search_init(&s, {nodes = 256, keyed = true, max_edges = 16}))
-defer ai.search_destroy(&s)
-status := ai.search_run(&s, start_key, goal_key, &graph, graph_neighbors, graph_heuristic)
-path: [64]u64
-if status == .Found { n, _ := ai.search_path(&s, path[:]); _ = n }
-```
 
 ## Navigation
 
@@ -59,7 +50,7 @@ Tiled navmesh (`nav_build_tile` or `nav_tile_from_triangles`), `+Y` up, CCW poly
   Surface queries: `nav_find_nearest`, `nav_poly_height`, `nav_closest_point_on_poly`,
   `nav_move_along_surface`, `nav_raycast`, `nav_random_point`, `nav_random_point_around`,
   `nav_distance_to_wall`.
-- `Nav_Boundary` (`nav_boundary_update`) caches unwalkable wall edges within 2× reach (surface on
+- `Nav_Boundary` (`nav_boundary_update`) caches unwalkable wall edges within 2x reach (surface on
   right, nearest first) for [avoidance](#avoidance-between-agents-avoidanceodin) until agent leaves
   coverage or a tile rebuilds.
 - **Corridor (`nav_corridor.odin`):** Fixed-capacity `Nav_Corridor` straightens once on
@@ -71,24 +62,9 @@ Tiled navmesh (`nav_build_tile` or `nav_tile_from_triangles`), `+Y` up, CCW poly
   (second pass jumps gaps roof-to-roof), filtered by caller `clear`; `nav_jump_point` evaluates the
   shared ballistic arc (`NAV_JUMP_CLEARANCE`).
 
-```odin
-q: ai.Nav_Query; assert(ai.nav_query_init(&q, 1024)); defer ai.nav_query_destroy(&q)
-filter := ai.Nav_Filter{can = ai.NAV_CAN_ALL}
-refs: [64]ai.Nav_Ref
-n, status, _ := ai.nav_find_path(&q, &mesh, s_ref, e_ref, start, end, &filter, refs[:])
-corridor: ai.Nav_Corridor
-if status == .Found {
-    ai.nav_corridor_reset(&corridor, s_ref, start)
-    ai.nav_corridor_set(&corridor, &mesh, &filter, end, refs[:n])
-    ai.nav_corridor_move(&corridor, &mesh, &filter, agent_pos)
-    corners: [4]ai.Nav_Corner
-    _ = ai.nav_corridor_corners(&corridor, &mesh, corners[:])
-}
-```
-
 ### Volume (`nav_volume*.odin`)
 
-3D sparse octree zones (`NAV_VOLUME_BLOCK * 2^layers` voxels/side; 4×4×4 leaf `u64` bitmasks) for
+3D sparse octree zones (`NAV_VOLUME_BLOCK * 2^layers` voxels/side; 4x4x4 leaf `u64` bitmasks) for
 flying/swimming agents (`Nav_Volume`, `nav_volume_init`, `nav_volume_copy`, zero-alloc zone edits).
 
 - `Nav_Ref` with `NAV_REF_VOLUME` carries zone generation. `nav_volume_build` marks voxels inside
@@ -145,95 +121,52 @@ N-dimensional ORCA (`N = 2` disks, `N = 3` spheres; up to `AVOID_MAX_NEIGHBORS` 
   crossing within `wall_horizon` (hard constraints even when neighbor planes are infeasible).
 - Callers must apply the returned speed as well as direction so neighbor predictions stay valid.
 
-```odin
-self := ai.Avoid_Agent(2){position = pos, velocity = vel, radius = 0.4}
-next_vel := ai.avoid_velocity(self, desired_vel, max_speed, neighbors, 2.0, dt, walls, 0.5)
-```
-
 ## Decisions: minds (`mind.odin`)
 
-Each decision chooses the highest positive finite proposal. Ties keep the first.
-`mind_tick_with(m,user,&acts,think,&ctx)` passes `user:^U` to both `think` and the actions.
-`mind_stop_with(m,user,&acts,&ctx)` aborts through the same typed actions. The untyped
-`mind_tick` and `mind_stop` use callbacks taking just the think or act pointer. Both share
-the same stack-local dispatch and handle `Enter`, `Update` and `Exit`.
+Each decision chooses the highest positive finite proposal; ties keep the first. `mind_tick_with` /
+`mind_stop_with` pass typed `user: ^U` alongside untyped `mind_tick`/`mind_stop`; both share the
+same stack-local `Enter`/`Update`/`Exit` dispatch. Runtime gameplay integration lives in
+[behavior](../../mirai-world/references/behavior.md).
 
-- `act_memory(a,T)` overlays the frame's zeroed words with a plain value. Its size must fit
-  `MIND_WORDS` words and its alignment must fit a `u64`. The pointer lasts for this call.
-  Compile-time checks descend through structs (up to 32 fields each), arrays and unions.
-  Leaves must be numeric, Boolean, enums or bit sets. Entity handles fail even when nested.
-  `mirai test std/ai mind_test.odin --no-gpu -define:AI_TEST_HIDDEN_ENTITY=true` must fail
-  at the entity assertion. Associate separate state through `Mind_Context.state`. Compare
-  the frame's nonzero `gen` to distinguish entries in one tick. The behavior plugin uses this
-  for named entity references that remap on load.
-- `sequence_set(a,..list)` replaces a plan of up to eight actions. `sequence_push` appends one.
-  Invalid edits leave the plan intact. `sequence_run` advances the zero-based `sequence_index`
-  up to `sequence_count`, starting the next step immediately on success. Failure ends the run.
-  `sequence_clear` aborts a live step. Main exit and `mind_clear` erase the plan. Only the main
-  action may manage a sequence, during Enter or Update. Use `stage_after` to wait from the last
-  `next_stage` or entry.
-- To record one decision, supply a `Mind_Decision_Explain` through `Mind_Context.explain`.
-  The buffer holds up to eight proposals with eight factors each. A stronger proposal replaces
-  the lowest score when full. A vetoed proposal can show its zero score and factors without
-  entering the competition. `written` marks a decision, including one triggered by an action
-  finishing between scheduled decisions. `propose_factors`
-  adds named inputs and scores. `propose_considerations` returns and proposes the compensated
-  score, pairing names with considerations in order. Only an observed decision expands
-  individual responses. A second decision in the tick replaces the first.
-
-- **Hysteresis & commit:** Running action scores `proposal + keep` or `commit(a, score)` (max of
-  both). Higher scores abort it same tick (`Aborted`); unproposed + uncommitted aborts. Exiting
-  actions re-run `think` immediately (failed action excluded from immediate re-entry). `decide =
-  false` ticks the running action without re-thinking until it exits.
-- **State & cadence:** `Mind` is layout-identical POD for any enum in `0..<MIRAI_MIND_ACTIONS` (32
-  by default, at most the 32 bits of `exited`; each value costs 8 bytes of `ended`; `a.memory` has
-  `MIRAI_MIND_WORDS` zeroed on `Enter`; `stage`, `next_stage`, `elapsed`, `stage_elapsed`, `after`,
-  `mind_since`, `mind_ready` count in ticks). `steps(a, x, y, z)` runs sub-actions sequentially (no
-  nested steps). Distance throttling uses stateless `cadence_period` / `cadence_due`
-  (`cadence.odin`). `mind_clear` forgets a state without calling its procedures, releasing its
-  frames' reservations (a state of an enum that cannot run its `Exit`).
-- **Reservations:** `Reservations` tracks attack tokens (`what = 0`) and smart-object claims via
-  `token_take` / `claim(a, target, which, limit, priority)`. One reservation per frame, renewed
-  every tick (`lease` expiry), auto-released on `Exit`. Higher priority displaces lowest unused
-  holder (`claim_use`/`reserve_use` locks against displacement; check `reserve_holds`/`claim_held`;
-  read in `think` via `reserve_free`). `reserve_count` counts live holders. `reserve_used_count`
-  counts the subset in use. `reserve_details` returns a holder's limit, priority and use flag
-  for saving a frame.
-- **Trace:** `Mind.proposals` (top scores), `mind_exit_trace`, `mind_running`, `mind_doing`.
-
-```odin
-Bot_Act :: enum u8 { Idle, Attack }
-BOT_ACTS := [Bot_Act]proc(^ai.Act(Bot_Act)) -> ai.Status{
-    .Idle = act_idle, .Attack = act_attack,
-}
-
-bot_think :: proc(t: ^ai.Think(Bot_Act)) {
-    ai.propose(t, .Idle, 0.1)
-    if ai.mind_ready(t.mind, .Attack, t.tick, t.dt, 1.5) &&
-       ai.reserve_free(t, target_id, 2) {
-        ai.propose(t, .Attack, 0.8)
-    }
-}
-act_attack :: proc(a: ^ai.Act(Bot_Act)) -> ai.Status {
-    if a.phase == .Enter {
-        if !ai.token_take(a, target_id, 2) { return .Failure }
-        ai.commit(a, 1.0)
-    }
-    return ai.after(a, 0.6)
-}
-```
+- **Frame memory (`act_memory(a, T)`):** overlays the frame's zeroed `MIND_WORDS` words (`align <=
+  u64`, valid for the call only). Compile-time checks recurse through structs (<= 32 fields), arrays
+  and unions and allow only numeric/bool/enum/bit_set leaves — entity handles fail even when nested
+  (`-define:AI_TEST_HIDDEN_ENTITY=true` guards this). Associate external state via
+  `Mind_Context.state` and distinguish re-entries in one tick via nonzero frame `gen`.
+- **Sequences:** `sequence_set`/`sequence_push` manage up to 8 actions (invalid edits leave plan
+  intact); `sequence_run` advances `sequence_index` immediately on success and ends on failure.
+  Only the main action may manage a sequence during `Enter`/`Update`; main exit or `mind_clear`
+  erases it. Use `stage_after` to wait from the last `next_stage` or entry.
+- **Explain:** supplying `Mind_Context.explain` (`Mind_Decision_Explain`, 8 proposals x 8 factors;
+  stronger replaces lowest; vetoed proposals show score 0 without competing; second decision in a
+  tick replaces first) expands factors via `propose_factors`/`propose_considerations` only when
+  observed.
+- **Hysteresis & commit:** running action scores `max(proposal + keep, commit(a, score))`. Higher
+  scores abort it same tick (`Aborted`); unproposed + uncommitted aborts. Exiting actions re-run
+  `think` immediately (failed action excluded from immediate re-entry). `decide = false` ticks the
+  running action without re-thinking until exit.
+- **State & cadence:** `Mind` is layout-identical POD for any enum in `0..<MIRAI_MIND_ACTIONS`
+  (default 32; `a.memory` zeroed on `Enter`; tick-based `elapsed`/`stage_elapsed`/`mind_since`/
+  `mind_ready`). `steps(a, ...)` runs fixed non-nested sub-actions. `cadence_period`/`cadence_due`
+  (`cadence.odin`) throttle by distance. `mind_clear` drops state without calling `Exit` while
+  releasing its frames' reservations.
+- **Reservations:** `Reservations` tracks attack tokens (`what = 0`) and smart-object claims
+  (`token_take`/`claim`, 1 per frame, renewed each tick via `lease`, auto-released on `Exit`).
+  Higher priority displaces the lowest unused holder unless locked by `claim_use`/`reserve_use`.
+  Query via `reserve_free`, `reserve_holds`, `claim_held`, `reserve_count`, `reserve_used_count`
+  and `reserve_details`.
 
 ### Instead of FSM, trees, HTN and GOAP
 
-| Pattern | Mind equivalent |
-| --- | --- |
-| FSM state / transitions | Proposed action / scores + `keep` hysteresis |
-| Interrupt event (hit/stun) | Component field read by `think` at higher score, consumed on `Enter` |
-| Boss phases / HFSM | Health/state shifts proposed action scores |
-| `Sequence` / `Selector` | `steps` for fixed lists, `sequence_run` for stored plans / ordered scores |
-| `Parallel` / `Repeat` | Action does both in `Update` (or service) / re-proposed on exit |
-| Cooldown / Blackboard | `mind_ready` + `commit` / game components |
-| HTN / GOAP / Utility | `steps` chosen on `Enter` / smart-object claim / `consideration.odin` |
+`std/ai` implements only scored minds (see gameplay recipes in
+[behavior](../../mirai-world/references/behavior.md#enemies-with-minds)):
+
+- **FSM / HFSM / phases:** scored proposals + `keep` hysteresis; health/state components shift
+  scores; interrupts are higher-scoring proposals consumed on `Enter`.
+- **BT `Sequence` / `Selector` / `Parallel` / `Repeat`:** `steps` (fixed) or `sequence_run`
+  (stored plan) / ordered scores / single `Update` / re-propose on exit.
+- **Cooldown / Blackboard / HTN / GOAP:** `mind_ready` + `commit` / game components / `steps`
+  chosen on `Enter` / smart-object claims + `consideration.odin`.
 
 ## Influence maps (`influence.odin`)
 
@@ -245,7 +178,7 @@ cover (`influence_cover_set`): `influence_cover` returns `1` (covered), `0.5` (a
 ## Considerations (`consideration.odin`)
 
 `Consideration` rescales one input through a `Response` curve to `0..1`. `score_considerations`
-multiplies curves with count compensation × weight (0 vetoes; empty = weight); `score_product`
+multiplies curves with count compensation x weight (0 vetoes; empty = weight); `score_product`
 bounds partial evaluations assuming unmeasured inputs = 1. Pure arithmetic (platform-independent).
 
 ## Perception and places (`perception.odin`, `places.odin`)
@@ -255,13 +188,5 @@ bounds partial evaluations assuming unmeasured inputs = 1. Pure arithmetic (plat
   `sight_in_cone` checks FOV/range (caller runs LOS).
 - Candidate generation: `places_rings`, `places_grid`, `places_mesh` (reachable within radius).
   `places_best` scores candidates with considerations and keeps top non-zero results in order.
-
-## Verification
-
-- `mirai test std/ai`: `mind_test.odin`, `influence_test.odin`, `nav_volume_test.odin`,
-  `avoidance_test.odin`, `nav_mesh_test.odin`, `nav_build_test.odin`, `nav_space_link_test.odin`,
-  `nav_coarse_test.odin`.
-- Benchmarks (`-define:MIRAI_BENCH=true`): `bench_minds`, `bench_navmesh`, `bench_nav_build_tile`,
-  `bench_avoidance`.
 
 [notices]: ../../../../THIRD_PARTY_NOTICES.md#adapted-code

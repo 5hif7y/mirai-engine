@@ -32,10 +32,13 @@ conversions, writer, settings, images/sounds/fonts/strings/prompts), format pack
 
 ### The reader
 
-`Reader` accumulates into the model arena, rejects unsafe paths, reports `fail`/`warn`, and builds
-meshes via `Mesh_Builder` (`Corner` defaults missing UV to 0 and `uv1` to `uv`). `builder_morph`
-records sparse engine-space deltas (unsharing flat deformed faces; computing MikkTSpace tangent
-deltas at weight 1). `source_space(r, space)` sets file space before the first triangle.
+`Reader` accumulates into its own arena (leaving the caller's `temp_allocator` free except for
+returned `Error` messages), rejects unsafe paths (control characters, Windows device names like
+`CON`/`NUL`/`COM1`), enforces `MAX_SOURCE_BYTES` and `MAX_DEPTH`, reports `fail`/`warn`, and
+builds meshes via `Mesh_Builder` (`Corner` defaults missing UV to 0 and `uv1` to `uv`).
+`builder_morph` records sparse engine-space deltas (unsharing flat deformed faces; computing
+MikkTSpace tangent deltas at weight 1). `source_space(r, space)` sets file space before the first
+triangle.
 
 ### Source space
 
@@ -171,19 +174,21 @@ mirai import C:/art/walk.glb --project demo --skeleton <skeleton_id>
 
 Workers build and write one mesh or texture at a time into a scratch file, then release its
 buffers. The writer places the files and follows documents in order, holding only transaction
-metadata across models. `output_model_ahead` plans a model's ids at once and builds it in a job
-while the caller reads the next model. One model can be pending. `outputs_settle` writes it and
-releases it before another model is queued.
-`--profile` / `asset.import {profile:true}` reports per-zone timings (`importer.profile_totals`).
+metadata across models, producing identical bytes with or without jobs. Hot loops (payload BLAKE3,
+simplification quadrics) use `#simd[4]` in scalar addition order so dev and release write identical
+bytes for the same settings and quality. `output_model_ahead` plans a model's ids at once and
+builds it in a job while the caller reads the next model (one pending); `outputs_settle` writes
+and releases it before queuing another. `--profile` / `asset.import {profile:true}` reports
+per-zone timings (`importer.profile_totals`).
 
 ### Texture cache
 
-`cook/textures/cache.odin` caches encoded textures in store `cache-textures` (`cook/cache`) keyed
-by `textures.cache_key_build` (the hash of the source bytes/texels + `settings_hash`) or
-`cache_key_blocks` (for RGBA8 cooking). Shared across projects/worktrees; `cache.lookup` batches
-remote `cache.Source` fetches before jobs run (in a project of a Kai org, `cook/kai.org_cache_open`
-takes keyed results from the org's cache on its server and gives it what it built). `--rebuild`
-bypasses reads.
+`cook/textures/cache.odin` caches encoded textures as machine-store refs `(cache-textures,
+<key>-<version>)` via `cook/cache` (never evicting — the store owns space), keyed by
+`textures.cache_key_build` (source bytes/texels hash + `settings_hash`) or `cache_key_blocks` (for
+RGBA8 cooking). Shared across projects/worktrees; `cache.lookup` batches remote `cache.Source`
+fetches before jobs run (in a Kai org project, `cook/kai.org_cache_open` shares results with the
+org cache server). `--rebuild` bypasses reads.
 
 ### Mesh cache
 
@@ -223,16 +228,18 @@ why it was not baked.
 
 `Imported_Model` is engine-agnostic plain data: rigid meshes in node space, skinned meshes in bind
 space, parents before children in engine space, only referenced materials (deduped as `name (n)`).
+Equal vertices are shared; triangles per slot occupy a contiguous index range, and each slot keeps
+its source id (OBJ: `usemtl` order; glTF: primitive index + 1; USD: 1), never inferred from names.
 Clip-only / skin-only files are valid models.
 
 ## What is written
 
-Every output is a file in the target folder (existing ids followed in place) with `Cooked` flag,
-`Import_Info`, BC textures and compressed mesh/texture streams.
-Materials preserve user overrides via `asset.material_follow` (`imported` vs `material` layers,
-program params, `overlays`, `hidden`); skeletons preserve manual body/sockets; clips preserve
-manual roots. Broken model images warn; broken loose images fail. `mirai import` builds engine
-first (stderr) and prints asset report (stdout; exit 0 ok, 1 fail, 2 usage).
+Every output is a native `Cooked` file with `Import_Info`, BC textures and compressed mesh/texture
+streams; identical files are skipped via `serial.file_write_changed`. Materials preserve user
+overrides via `asset.material_follow` (`imported` vs `material` layers, program params, `overlays`,
+`hidden`); skeletons preserve manual body/sockets; clips preserve manual roots. Broken model images
+warn; broken loose images fail. `mirai import` builds the engine first if needed (stderr) and
+prints the asset report (stdout).
 
 ## Template rigs (`cook/rig`)
 
@@ -319,7 +326,9 @@ Uses cgltf (default scene, TRS/decomposed matrix, `NORMAL`/`TANGENT`/`TEXCOORD_0
 Each skinned node writes a unique mesh (`JOINTS_0..1`/`WEIGHTS_0..1`, up to 8 influences, quantized
 to sum 255 via `asset.skin_weights_quantize`, affine invertible inverse binds). One `.skeleton` per
 skin (bones are not prefab entities); auto-detects body map (preserving manual body/sockets on
-reimport) and sets `Animation_Root` to moving pelvis parent (preserving manual root).
+reimport), measures palm sockets `grip_left`/`grip_right` (`cook/import/grip.odin`: X toward
+fingertips, Y across palm, Z out of palm, in meters; source sockets win and unmeasurable skinned
+hands warn), and sets `Animation_Root` to moving pelvis parent (preserving manual root).
 
 ### glTF clip markers
 

@@ -2,7 +2,8 @@
 
 The development plugin reads the CPU zones and GPU passes of the
 [host](../../mirai-core/references/host.md#the-frame). The built-in
-[Profiler](../../mirai-editor/references/panels.md#layout) uses the same source.
+[Profiler](../../mirai-editor/references/panels.md#layout) and
+[`profile.*` RPCs](../../mirai-agent-api/references/methods.md#profiling) use the same source.
 
 ## `tracy` (`Runtime`)
 
@@ -35,9 +36,6 @@ not ship with the engine.
 
 ## Verification
 
-- `mirai test plugins/tracy/runtime`: LZ4 against a decoder that demands the block-end rules, the
-  welcome and the records as server bytes, a fake server over loopback (on-demand session, a
-  server that stops reading does not hold back the frames, a mute connection is cut) and the order
-  of the zone trees.
-- `mirai test host a_request_reserves_the_rings_and_lasts_a_frame`.
-- A session with the real Tracy GUI is tested on a machine with the GUI installed.
+- `mirai test plugins/tracy/runtime --no-gpu` (LZ4 framing, protocol records, loopback server,
+  zone-tree order) and `mirai test host --no-gpu` (`profile_request`). Live GUI capture requires
+  the official Tracy client.

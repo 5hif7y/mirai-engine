@@ -112,8 +112,6 @@ units, so a sheet hangs the same in 200 vertices as in 2,000:
 - **Problems.** A cloth that cannot be simulated says why with `core.report` and stays as its
   mesh: `cloth.slots`, `cloth.transform` (no inverse), `cloth.topology`, `cloth.proxy`,
   `cloth.pool`. Values that are not numbers are taken as their defaults, never passed to the GPU.
-- **Verification.** `mirai test plugins/cloth/runtime` (GPU, `MIRAI_VALIDATION=1`) and
-  `mirai test plugins/cloth/editor --no-gpu`.
 
 ## Hair Strands
 
@@ -151,10 +149,6 @@ left, `uv0.x`) for cards laid out sideways.
 - The program sets no alpha: a `mask` material cuts its cards by `maps.mask` or the alpha of its
   base color ([alpha](../../mirai-rendering/references/materials.md#alpha)) and is drawn by the
   `opaque` use the program declares. A material that names no program pays nothing for it.
-- Focal: `gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards`
-  (`mirai test plugins/hair_strands/runtime hair_gpu_test.odin`) and
-  `hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands`
-  (`mirai test cook/shaders --no-gpu`).
 
 `Hair_Colliders` are given as those of cloth: in the space of their bone of the scalp's mesh, or
 of the scalp. A scalp that moves past `teleport_distance` in a frame starts its strands again.
@@ -291,19 +285,16 @@ and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jit
 
 ## Verification
 
-- Typecheck each `runtime/` and `editor/`, build demo, open scenes `--headless --validation
-  --api-port` (zero validation errors): `decals/decals.scene`, `deform/deform.scene`,
-  `monitors/monitors.scene`, `portals/portals.scene`, `portals/portal_chamber.scene` ([portal
-  game][game]), `portals/portal_lab.scene`, `gallery/main.scene` (mirror), `church/church.scene`
-  (hide `Haze` to isolate fog cost).
-- Lens: `mirai test plugins/lens/runtime`, plus `--reference` and `--repeat` captures on
-  `lights/night.scene` with `Lens_Volume`.
-
-```sh
-mirai rpc scene.write preset=portal
-mirai rpc scene.write entity=Haze visible=false
-mirai capture --project demo --scene lights/night.scene --reference ref.png --repeat 2
-```
+- `mirai check` touched `runtime/` and `editor/` packages; focal tests:
+  - CPU: `mirai test plugins/cloth/editor --no-gpu`, `mirai test plugins/lens/runtime --no-gpu`,
+    `mirai test plugins/portals/runtime --no-gpu`, `mirai test cook/shaders --no-gpu`.
+  - GPU (`MIRAI_VALIDATION=1`): `mirai test plugins/cloth/runtime`,
+    `mirai test plugins/hair_strands/runtime hair_gpu_test.odin`.
+- Live validation-clean captures (integrator/solo) in `demo`: `decals/decals.scene`,
+  `deform/deform.scene`, `monitors/monitors.scene`, `portals/portals.scene`,
+  `portals/portal_chamber.scene` ([portal game][game]), `portals/portal_lab.scene`,
+  `gallery/main.scene` (mirror), `church/church.scene` (hide `Haze` to isolate fog), and
+  `lights/night.scene` (`--reference` / `--repeat 2` for `Lens_Volume`).
 
 [ext]: ../../mirai-rendering/references/views.md#views-cameras-and-extensions
 [stages]: ../../mirai-rendering/references/views.md#extension-stages

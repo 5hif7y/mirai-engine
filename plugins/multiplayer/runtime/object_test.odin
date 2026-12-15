@@ -29,8 +29,10 @@ an_entity_with_a_replicated_object_component_reaches_a_client :: proc(t:^testing
     info.loops[.Game][.Fixed]=net_test_fixed
     worlds:[2]Object_World
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     for &world,index in worlds {
         net_test_init(&world,&info)
         shares[index].info=&info

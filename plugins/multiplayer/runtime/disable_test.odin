@@ -14,8 +14,10 @@ components_turned_off_on_the_server_turn_off_on_the_client :: proc(t:^testing.T)
     defer test_info_destroy(&info)
     worlds:[2]Net_Test_World
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     entities:[2]core.Entity
     for &world,index in worlds {
         net_test_init(&world,&info)

@@ -64,9 +64,10 @@ collider_test_step :: proc(f:^Collider_Test) {phys.test_step(&f.physics,&f.appli
 
 @(test)
 selected_colliders_show_their_physics_shape_even_with_the_grid_hidden :: proc(t:^testing.T) {
-    f:Collider_Test
-    if !collider_test_init(t,&f) {return}
-    defer collider_test_destroy(&f)
+    f:=new(Collider_Test)
+    defer free(f)
+    if !collider_test_init(t,f) {return}
+    defer collider_test_destroy(f)
     desc:=sim.world_desc_default()
     desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=8,8,16,0
     desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=0,0,0,0
@@ -81,8 +82,8 @@ selected_colliders_show_their_physics_shape_even_with_the_grid_hidden :: proc(t:
     core.add(&f.colliders,selected,phys.COLLIDER_DEFAULT)
     core.add(&f.colliders,other,phys.collider_sphere(2))
     core.add(&f.parents,selected,core.Parent{entity=owner})
-    collider_test_settle(&f)
-    collider_test_step(&f)
+    collider_test_settle(f)
+    collider_test_step(f)
     testing.expect_value(t,f.problems.count,0)
     testing.expect(t,phys.body_of({&f.state},selected)==phys.body_of({&f.state},owner))
     history.selection_set(&f.selection,{selected})
@@ -97,7 +98,7 @@ selected_colliders_show_their_physics_shape_even_with_the_grid_hidden :: proc(t:
     }
     f.app.extras.debug_count=0
     core.edit(&f.transforms,selected).position.x=2
-    collider_test_step(&f)
+    collider_test_step(f)
     collider_lines_draw(&f.session,core.world_ref(&f.w,&f.info))
     testing.expect_value(t,f.app.extras.debug_count,2)
     for vertex in f.app.extras.debug[0].vertices[:f.app.extras.debug[0].count] {
@@ -118,9 +119,10 @@ selected_colliders_show_their_physics_shape_even_with_the_grid_hidden :: proc(t:
 
 @(test)
 selected_author_colliders_exclude_derived_geometry_and_never_draw_partial_shapes :: proc(t:^testing.T) {
-    f:Collider_Test
-    if !collider_test_init(t,&f) {return}
-    defer collider_test_destroy(&f)
+    f:=new(Collider_Test)
+    defer free(f)
+    if !collider_test_init(t,f) {return}
+    defer collider_test_destroy(f)
     owner:=core.create(&f.entities)
     core.add(&f.ids,owner,{value=1})
     core.add(&f.transforms,owner,core.TRANSFORM_IDENTITY)
@@ -137,9 +139,9 @@ selected_author_colliders_exclude_derived_geometry_and_never_draw_partial_shapes
     unrelated:=core.create(&f.entities)
     core.add(&f.colliders,unrelated,phys.COLLIDER_DEFAULT)
     core.add(&f.transforms,unrelated,core.Transform{position={9000,0,0},rotation=1,scale={1,1,1}})
-    collider_test_settle(&f)
+    collider_test_settle(f)
     f.settings={bodies=i32(children+1),shapes=i32(children+1),contacts=16,joints=1,characters=1,hulls=1,meshes=1,heightfields=1}
-    collider_test_step(&f)
+    collider_test_step(f)
     testing.expect_value(t,f.problems.count,0)
     history.selection_set(&f.selection,{first})
     collider_lines_draw(&f.session,core.world_ref(&f.w,&f.info))
@@ -155,13 +157,13 @@ selected_author_colliders_exclude_derived_geometry_and_never_draw_partial_shapes
     for vertex in f.app.extras.debug[0].vertices[:f.app.extras.debug[0].count] {testing.expect(t,vertex.position.x<1000)}
     f.app.extras.debug_count=0
     for e in f.colliders.entities {core.remove(&f.ids,e)}
-    collider_test_settle(&f)
+    collider_test_settle(f)
     collider_lines_draw(&f.session,core.world_ref(&f.w,&f.info))
     testing.expect_value(t,f.app.extras.debug_count,0)
     physical:=sim.Debug_Draw{lines=f.tools.preview.scratch[:]}
     testing.expect(t,phys.collider_debug_draw({&f.state},first,&physical))
     testing.expect_value(t,physical.line_count,12)
-    core.add(&f.ids,first,{value=2});collider_test_settle(&f)
+    core.add(&f.ids,first,{value=2});collider_test_settle(f)
     collider_lines_draw(&f.session,core.world_ref(&f.w,&f.info))
     testing.expect_value(t,f.app.extras.debug_count,2)
     testing.expect_value(t,f.app.extras.debug[0].count,24)
@@ -175,9 +177,9 @@ selected_author_colliders_exclude_derived_geometry_and_never_draw_partial_shapes
     geom.plane_build(&geometry,{32,32},32,32)
     mesh,generated:=host.assets_mesh_generate(&assets,geom.mesh_buffer_view(&geometry),options={no_lods=true,collision=true})
     if !testing.expect(t,generated) {return}
-    core.add(&f.statics,first,erender.Mesh_Renderer{mesh=mesh});collider_test_settle(&f)
+    core.add(&f.statics,first,erender.Mesh_Renderer{mesh=mesh});collider_test_settle(f)
     core.edit(&f.colliders,first)^=phys.collider_mesh()
-    collider_test_step(&f)
+    collider_test_step(f)
     collider_lines_draw(&f.session,core.world_ref(&f.w,&f.info))
     if !testing.expect_value(t,f.app.extras.debug_count,2) {return}
     testing.expect_value(t,f.app.extras.debug[0].count,24)

@@ -9,22 +9,23 @@ import mm "mirai:std/math"
 
 @(test)
 a_chain_built_only_from_public_components_stays_connected :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.gravity={0,-9.81,0}
     links:[9]core.Entity
-    links[0]=physics_test_box(&f,{0,10,0},{0.2,0.2,0.2})
+    links[0]=physics_test_box(f,{0,10,0},{0.2,0.2,0.2})
     rigid:=RIGID_BODY_DYNAMIC
     rigid.mass=1
     joints:[len(links)]core.Entity
     for i in 1..<len(links) {
-        links[i]=physics_test_box(&f,{0,10-f32(i)*0.5,0},{0.2,0.2,0.2},rigid)
-        joints[i]=physics_test_joint(&f,links[i],{0,0.25,0},joint_spherical(links[i-1]))
+        links[i]=physics_test_box(f,{0,10-f32(i)*0.5,0},{0.2,0.2,0.2},rigid)
+        joints[i]=physics_test_joint(f,links[i],{0,0.25,0},joint_spherical(links[i-1]))
     }
-    for _ in 0..<360 {physics_test_step(&f)}
+    for _ in 0..<360 {physics_test_step(f)}
     for i in 1..<len(links) {
-        distance:=linalg.length(physics_test_pose(&f,links[i]).position-physics_test_pose(&f,links[i-1]).position)
+        distance:=linalg.length(physics_test_pose(f,links[i]).position-physics_test_pose(f,links[i-1]).position)
         testing.expectf(t,distance<0.55,"link %v distance %v",i,distance)
         state,_:=core.get(&f.joint_states,joints[i])
         testing.expect_value(t,state.error,Joint_Error.None)
@@ -33,31 +34,32 @@ a_chain_built_only_from_public_components_stays_connected :: proc(t:^testing.T) 
 
 @(test)
 joint_requests_drive_disable_repair_and_reject_unsupported_changes :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     rigid:=RIGID_BODY_DYNAMIC
     rigid.mass=1
-    body:=physics_test_box(&f,{},{0.2,0.2,0.2},rigid)
-    joint:=physics_test_joint(&f,body,{},joint_fixed(core.NONE))
-    physics_test_step(&f)
+    body:=physics_test_box(f,{},{0.2,0.2,0.2},rigid)
+    joint:=physics_test_joint(f,body,{},joint_fixed(core.NONE))
+    physics_test_step(f)
     // The drive frees the locked axes it drives: frame b, the world, goes to -1 in the frame of the body.
     set_joint_drive(&f.joint_requests,joint,{-1,0,0},1,5,1,1000,1000)
-    for _ in 0..<180 {physics_test_step(&f)}
-    testing.expectf(t,abs(physics_test_pose(&f,body).position.x-1)<0.01,"at %v",physics_test_pose(&f,body).position)
+    for _ in 0..<180 {physics_test_step(f)}
+    testing.expectf(t,abs(physics_test_pose(f,body).position.x-1)<0.01,"at %v",physics_test_pose(f,body).position)
     held,_:=core.get(&f.joints,joint)
     set_joint_drive_enabled(&f.joint_requests,joint,false)
-    physics_test_step(&f)
+    physics_test_step(f)
     disabled,_:=core.get(&f.joints,joint)
     testing.expect_value(t,disabled.linear[0].position,held.linear[0].position)
     testing.expect(t,.Disabled in disabled.linear[0].drive)
     set_joint_drive_enabled(&f.joint_requests,joint,true)
-    physics_test_step(&f)
+    physics_test_step(f)
     enabled,_:=core.get(&f.joints,joint)
     shared:=[3]Joint_Axis{{motion=.Limited,upper=1},{motion=.Limited,upper=1,drive={.Velocity},velocity=1,max_force=1},{motion=.Limited,upper=1}}
     set_joint_axes(&f.joint_requests,joint,shared,{})
     set_joint_drive(&f.joint_requests,joint,{1,0,0},1,0,0,-1,0)
-    physics_test_step(&f)
+    physics_test_step(f)
     refused:=core.problem_find(&f.problems,joint,"physics.joint_request")
     if testing.expect(t,refused!=nil && refused.count==2,"both changes are refused on the entity of the joint") {
         testing.expect(t,strings.contains(core.problem_text(refused),"request"),core.problem_text(refused))
@@ -67,13 +69,13 @@ joint_requests_drive_disable_repair_and_reject_unsupported_changes :: proc(t:^te
     before.break_force=0.001
     core.add(&f.joints,joint,before)
     apply_impulse(&f.requests,body,{0,100,0})
-    physics_test_step(&f)
+    physics_test_step(f)
     state,_:=core.get(&f.joint_states,joint)
     testing.expect(t,state.broken)
     before.break_force=0
     core.add(&f.joints,joint,before)
     repair_joint(&f.joint_requests,joint)
-    physics_test_step(&f)
+    physics_test_step(f)
     state,_=core.get(&f.joint_states,joint)
     testing.expect(t,!state.broken)
     testing.expect(t,sim.joint_valid(&f.state.world,core.entity_map_get(&f.state.joints,joint).joint))
@@ -81,16 +83,17 @@ joint_requests_drive_disable_repair_and_reject_unsupported_changes :: proc(t:^te
 
 @(test)
 world_rotation_drives_use_recaptured_frames_and_preserve_request_order :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     rigid:=RIGID_BODY_DYNAMIC;rigid.mass=1
-    parent:=physics_test_box(&f,{},{0.2,0.2,0.2})
-    other:=physics_test_box(&f,{2,0,0},{0.2,0.2,0.2})
-    body:=physics_test_box(&f,{0,1,0},{0.2,0.2,0.2},rigid)
-    e:=physics_test_joint(&f,body,{},joint_spherical(parent))
+    parent:=physics_test_box(f,{},{0.2,0.2,0.2})
+    other:=physics_test_box(f,{2,0,0},{0.2,0.2,0.2})
+    body:=physics_test_box(f,{0,1,0},{0.2,0.2,0.2},rigid)
+    e:=physics_test_joint(f,body,{},joint_spherical(parent))
     set_joint_world_rotation(&f.joint_requests,e,1,1,5,1,1000)
-    physics_test_step(&f)
+    physics_test_step(f)
     joint,_:=core.get(&f.joints,e)
     state,_:=core.get(&f.joint_states,e)
     testing.expect(t,state.taken && .Position in joint.angular[0].drive)
@@ -100,18 +103,18 @@ world_rotation_drives_use_recaptured_frames_and_preserve_request_order :: proc(t
         joint.b,joint.a_anchor,joint.a_rotation=b,{0.1,0.15,0},mm.quat_axis_angle({0,0,1},1.2)
         set_joint_configuration(&f.joint_requests,e,joint)
         set_joint_world_rotation(&f.joint_requests,e,1,1,5,1,1000)
-        physics_test_step(&f)
+        physics_test_step(f)
         joint,_=core.get(&f.joints,e)
         testing.expect(t,abs(joint.angular[0].position)+abs(joint.angular[1].position)+abs(joint.angular[2].position)<0.001)
-        testing.expect(t,mm.quat_angle(physics_test_pose(&f,body).rotation,1)<0.001)
+        testing.expect(t,mm.quat_angle(physics_test_pose(f,body).rotation,1)<0.001)
         set_joint_world_rotation(&f.joint_requests,e,1,1,5,1,1000)
         set_joint_drive_enabled(&f.joint_requests,e,false)
-        physics_test_step(&f)
+        physics_test_step(f)
         joint,_=core.get(&f.joints,e)
         testing.expect(t,.Disabled in joint.angular[0].drive)
         set_joint_drive_enabled(&f.joint_requests,e,false)
         set_joint_world_rotation(&f.joint_requests,e,1,1,5,1,1000)
-        physics_test_step(&f)
+        physics_test_step(f)
         joint,_=core.get(&f.joints,e)
         testing.expect(t,.Disabled not_in joint.angular[0].drive)
     }
@@ -120,7 +123,7 @@ world_rotation_drives_use_recaptured_frames_and_preserve_request_order :: proc(t
     set_joint_configuration(&f.joint_requests,e,invalid)
     nan:=transmute(f32)u32(0x7fc00000)
     set_joint_world_rotation(&f.joint_requests,e,quaternion(x=0,y=0,z=0,w=nan),1,5,1,1000)
-    physics_test_step(&f)
+    physics_test_step(f)
     joint,_=core.get(&f.joints,e)
     testing.expect_value(t,joint,before)
     refused:=core.problem_find(&f.problems,e,"physics.joint_request")
@@ -128,14 +131,14 @@ world_rotation_drives_use_recaptured_frames_and_preserve_request_order :: proc(t
     invalid=before;invalid.break_force=0.001
     set_joint_configuration(&f.joint_requests,e,invalid)
     apply_impulse(&f.requests,body,{0,100,0})
-    physics_test_step(&f)
+    physics_test_step(f)
     state,_=core.get(&f.joint_states,e)
     testing.expect(t,state.broken)
     invalid.break_force=0
     set_joint_configuration(&f.joint_requests,e,invalid)
     repair_joint(&f.joint_requests,e)
     set_joint_world_rotation(&f.joint_requests,e,1,1,5,1,1000)
-    physics_test_step(&f)
+    physics_test_step(f)
     state,_=core.get(&f.joint_states,e)
     testing.expect(t,!state.broken && state.taken)
     testing.expect(t,sim.joint_valid(&f.state.world,core.entity_map_get(&f.state.joints,e).joint))
@@ -145,23 +148,24 @@ world_rotation_drives_use_recaptured_frames_and_preserve_request_order :: proc(t
 // A body is joined to as many bodies as it has joints: a plank held at both ends by two joints of its own.
 @(test)
 one_body_owns_two_joints :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.gravity={0,-9.81,0}
-    left:=physics_test_box(&f,{-2,5,0},{0.1,0.1,0.1})
-    right:=physics_test_box(&f,{2,5,0},{0.1,0.1,0.1})
+    left:=physics_test_box(f,{-2,5,0},{0.1,0.1,0.1})
+    right:=physics_test_box(f,{2,5,0},{0.1,0.1,0.1})
     rigid:=RIGID_BODY_DYNAMIC
     rigid.mass=10
-    plank:=physics_test_box(&f,{0,5,0},{1.9,0.05,0.3},rigid)
-    ends:=[2]core.Entity{physics_test_joint(&f,plank,{-1.95,0,0},joint_spherical(left)),physics_test_joint(&f,plank,{1.95,0,0},joint_spherical(right))}
-    for _ in 0..<120 {physics_test_step(&f)}
+    plank:=physics_test_box(f,{0,5,0},{1.9,0.05,0.3},rigid)
+    ends:=[2]core.Entity{physics_test_joint(f,plank,{-1.95,0,0},joint_spherical(left)),physics_test_joint(f,plank,{1.95,0,0},joint_spherical(right))}
+    for _ in 0..<120 {physics_test_step(f)}
     for end in ends {
         state,_:=core.get(&f.joint_states,end)
         testing.expect_value(t,state.error,Joint_Error.None)
         testing.expect(t,sim.joint_valid(&f.state.world,core.entity_map_get(&f.state.joints,end).joint))
     }
-    pose:=physics_test_pose(&f,plank)
+    pose:=physics_test_pose(f,plank)
     testing.expectf(t,linalg.length(pose.position-[3]f32{0,5,0})<0.02,"the plank sagged to %v",pose.position)
 }
 
@@ -169,9 +173,10 @@ one_body_owns_two_joints :: proc(t:^testing.T) {
 // turns dynamic hangs from it at once. A joint of an entity to itself has no two bodies.
 @(test)
 a_joint_between_static_entities_waits_for_one_to_move :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.gravity={0,-9.81,0}
     static:=RIGID_BODY_DYNAMIC
     static.type=.Static
@@ -185,15 +190,15 @@ a_joint_between_static_entities_waits_for_one_to_move :: proc(t:^testing.T) {
     joined:[len(cases)][3]core.Entity
     for c,i in cases {
         x:=f32(i)*10
-        a:=physics_test_box(&f,{x,5,0},{0.2,0.2,0.2},c.rigid)
-        b:=physics_test_box(&f,{x+1,5,0},{0.2,0.2,0.2},c.rigid)
-        joined[i]={a,b,physics_test_joint(&f,a,{0.5,0,0},joint_spherical(b))}
+        a:=physics_test_box(f,{x,5,0},{0.2,0.2,0.2},c.rigid)
+        b:=physics_test_box(f,{x+1,5,0},{0.2,0.2,0.2},c.rigid)
+        joined[i]={a,b,physics_test_joint(f,a,{0.5,0,0},joint_spherical(b))}
     }
-    self:=physics_test_box(&f,{-10,5,0},{0.2,0.2,0.2})
-    looped:=physics_test_joint(&f,self,{},joint_spherical(self))
+    self:=physics_test_box(f,{-10,5,0},{0.2,0.2,0.2})
+    looped:=physics_test_joint(f,self,{},joint_spherical(self))
     // A fixed piece of the level jointed to the world, as a level may have many: at rest too.
-    pinned:=physics_test_joint(&f,physics_test_box(&f,{-20,5,0},{0.2,0.2,0.2}),{},joint_fixed(core.NONE))
-    for _ in 0..<3 {physics_test_step(&f)}
+    pinned:=physics_test_joint(f,physics_test_box(f,{-20,5,0},{0.2,0.2,0.2}),{},joint_fixed(core.NONE))
+    for _ in 0..<3 {physics_test_step(f)}
     // At rest they cost the simulation nothing and say nothing wrong.
     testing.expect_value(t,f.state.world.joint_count,0)
     for c,i in cases {
@@ -205,14 +210,14 @@ a_joint_between_static_entities_waits_for_one_to_move :: proc(t:^testing.T) {
     pinned_state,_:=core.get(&f.joint_states,pinned)
     testing.expect_value(t,pinned_state.error,Joint_Error.None)
     testing.expect(t,core.problem_find(&f.problems,pinned,"physics.joints")==nil)
-    for _ in 0..<120 {physics_test_step(&f)}
+    for _ in 0..<120 {physics_test_step(f)}
     for c,i in cases {
         a,b,joint:=joined[i][0],joined[i][1],joined[i][2]
         state,_:=core.get(&f.joint_states,joint)
         testing.expectf(t,state.error==.None,"%s: error %v",c.name,state.error)
         testing.expectf(t,sim.joint_valid(&f.state.world,core.entity_map_get(&f.state.joints,joint).joint),"%s: no joint",c.name)
         // Each hangs 1 m from the other: the anchor 0.5 m from a, b 0.5 m beyond.
-        distance:=linalg.length(physics_test_pose(&f,b).position-physics_test_pose(&f,a).position)
+        distance:=linalg.length(physics_test_pose(f,b).position-physics_test_pose(f,a).position)
         testing.expectf(t,abs(distance-1)<0.06,"%s: %v m apart",c.name,distance)
         problem:=core.problem_find(&f.problems,joint,"physics.joints")
         testing.expectf(t,problem==nil,"%s: a problem",c.name)
@@ -227,22 +232,23 @@ a_joint_between_static_entities_waits_for_one_to_move :: proc(t:^testing.T) {
 @(test)
 a_joint_on_its_own_body_holds_at_its_anchor_whatever_the_hierarchy :: proc(t:^testing.T) {
     for parented in ([2]bool{false,true}) {
-        f:Physics_Test
-        if !physics_test_init(t,&f) {return}
-        defer physics_test_destroy(&f)
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
         f.gravity={0,-9.81,0}
         rigid:=RIGID_BODY_DYNAMIC;rigid.mass=1
-        bob:=physics_test_box(&f,{0.5,4,0},{0.1,0.1,0.1},rigid)
-        if parented {core.add(&f.parents,bob,core.Parent{entity=physics_test_box(&f,{},{0.2,0.2,0.2})})}
+        bob:=physics_test_box(f,{0.5,4,0},{0.1,0.1,0.1},rigid)
+        if parented {core.add(&f.parents,bob,core.Parent{entity=physics_test_box(f,{},{0.2,0.2,0.2})})}
         joint:=joint_spherical(core.NONE)
         joint.a_anchor={-1,0,0}
         core.add(&f.joints,bob,joint)
-        for _ in 0..<600 {physics_test_step(&f)}
+        for _ in 0..<600 {physics_test_step(f)}
         state,_:=core.get(&f.joint_states,bob)
         testing.expectf(t,state.error==.None && state.taken,"parented %v: error %v",parented,state.error)
         // The pivot, frame b on the world, stays where the anchor started: (-0.5, 4, 0).
         testing.expectf(t,linalg.length(state.b_anchor-[3]f32{-0.5,4,0})<1e-4,"parented %v: pivot %v",parented,state.b_anchor)
-        p:=physics_test_pose(&f,bob).position
+        p:=physics_test_pose(f,bob).position
         testing.expectf(t,abs(linalg.length(p-[3]f32{-0.5,4,0})-1)<0.02,"parented %v: %v from the pivot",parented,linalg.length(p-[3]f32{-0.5,4,0}))
         testing.expectf(t,p.y<3.5,"parented %v: it hangs at %v",parented,p)
     }

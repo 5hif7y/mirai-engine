@@ -58,7 +58,8 @@ api_author_revision :: proc(s:^Session,call:^api.Call) {
 @(private)
 api_author_read :: proc(s:^Session,call:^api.Call) {
     if why:=author_busy(s);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
-    path:=author.asset_path(api.call_params(call,api.Author_Read).asset)
+    params:=api.call_params(call,api.Author_Read)
+    path:=author.asset_path(params.asset)
     if !live_stage_path_valid(path) {api.call_fail(call,api.INVALID_PARAMS,"Expected a project asset path or id");return}
     p:=author.Project{info=s.info,assets=author.assets_of(s.app.assets)}
     named,exists,why:=author.scene_path(&p,path)
@@ -67,14 +68,24 @@ api_author_read :: proc(s:^Session,call:^api.Call) {
     out:serial.Writer
     serial.writer_init(&out,0,call.allocator)
     revision:=author_revision(s)
+    filter:=author.Scene_Read_Filter{
+        root=params.root,
+        entity=params.entity,
+        name=params.name,
+        component=params.component,
+        summary=params.summary,
+    }
     if project.path_same(file,document_file(s.document)) {
         a:=Api_Write{s=s,call=call,w=edited_world(s)}
         target,ready:=api_write_target(&a)
         if !ready {return}
-        author.scene_document_write(&target,&out,s.document.prefab,revision)
+        if problem:=author.scene_document_write(&target,&out,s.document.prefab,revision,filter);problem!="" {
+            api.call_fail(call,api.INVALID_PARAMS,problem)
+            return
+        }
     } else {
         if exists && document_holds_file(s,file) {api.call_fail(call,api.NOT_NOW,"Activate that document first");return}
-        if problem:=author.scene_read(&p,named,&out,revision);problem!="" {
+        if problem:=author.scene_read(&p,named,&out,revision,filter);problem!="" {
             api.call_fail(call,api.INVALID_PARAMS,problem)
             return
         }

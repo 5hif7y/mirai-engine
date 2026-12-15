@@ -135,26 +135,13 @@ frame by `sound_mix_step` outside Play); `audio.snapshot` does the same by code.
 
 ## Verification
 
-- Thumbnails (`plugins/previews/editor`, CPU): `thumbnails_show_the_model_an_animation_moves`;
-  its image, `capture` with the UI and the content browser filtered by Animation.
-- `preview_samples_compact_bones_and_frames_the_clip_without_changing_authored_poses`
-  (`plugins/previews/editor`): bones, mesh index order, inverse bind, framing, rest,
-  `Pose_Source` and authored poses intact.
-- Run it with graphics validation together with
-  `gpu_skin_preview_reuses_compute_and_buffers_without_mutating_the_scene` (`render`): eight
-  influences, normals, buffer reuse and isolation of scene and history.
-  Per backend: [rendering verification][render-verif].
-- With the gallery assets generated:
-  `preview_loads_and_samples_the_imported_mirai_avatar_assets -define:PREVIEW_MIRAI_AVATAR=true`
-  loads from the registry, shares the skeleton cache and advances the `walk` clip, without
-  modifying files or scenes.
-- The rows over a panel's values:
-  `curves_show_as_keys_and_held_values_take_what_a_popup_chose` (`editor`).
-- The documents in an open editor: `editor.document` with `Open` and the asset path, and
-  `capture` with the UI next to the prototype. The sound ones have no prototype:
-  `audio.play` (with `parameters`), `audio.snapshot` and `audio.status` (meters, solos, filters)
-  and `sound_set.inspect` check what they do.
-- `quick_filters_edit_the_band_of_their_kind_or_a_free_one` and
-  `a_set_is_heard_at_its_sliders_and_new_curves_change_nothing` (`plugins/previews/editor`).
+- CPU: `mirai test plugins/previews/editor --no-gpu` (thumbnails, compact bone sampling, audio
+  filters/sliders) and `mirai test editor --no-gpu` (held-value curve rows).
+- GPU validation: `mirai test plugins/previews/editor` and `mirai test render` (preview compute
+  skinning isolation; [GPU environment][render-verif]). Optional avatar gallery test:
+  `-define:PREVIEW_MIRAI_AVATAR=true`.
+- Live editor smoke: open `.anim`/`.sound`/`.sound_set` via `editor.document`, `capture` with UI,
+  and verify sound playback/mixer via `audio.play`, `audio.snapshot`, `audio.status`, and
+  `sound_set.inspect`.
 
 [render-verif]: ../../mirai-rendering/references/verification.md#gpu-environment

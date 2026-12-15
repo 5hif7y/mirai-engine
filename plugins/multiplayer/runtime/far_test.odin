@@ -21,8 +21,10 @@ an_entity_off_on_the_server_stays_off_on_the_clients_and_comes_back_where_it_got
     defer test_info_destroy(&info)
     worlds:[2]Net_Test_World
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     for &world,index in worlds {
         net_test_init(&world,&info)
         // The base of every entity, as the generator makes it: it stays on with its entity off.

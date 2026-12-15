@@ -676,3 +676,29 @@ a_reached_scene_brings_its_navigation_sidecar :: proc(t:^testing.T) {
     testing.expect_value(t,kept,"map.scene original.navmesh ")
     testing.expect_value(t,dropped,"map.navmesh ")
 }
+
+// cook_summary keeps unreached and presentation-only dropped assets out of default output,
+// listing them only when verbose is asked for, while always keeping missing dependencies.
+@(test)
+cook_summary_omits_dropped_assets_unless_verbose :: proc(t:^testing.T) {
+    report:=Cook_Report{
+        roots=2,
+        files={{path="scenes/main.scene",bytes=1024,source_bytes=2048}},
+        dropped={
+            {path="textures/unused.tex",bytes=4096,asset=true,shown=false},
+            {path="textures/ui.tex",bytes=2048,asset=true,shown=true},
+            {path="notes.txt",bytes=128,asset=false,shown=false},
+        },
+        missing={{path="materials/lost.mat",id={0,9}}},
+        source_bytes=8320,
+        output_bytes=1024,
+    }
+    brief:=cook_summary(&report,context.temp_allocator)
+    testing.expect(t,strings.contains(brief,"assets: 1 of 4 files from 2 roots"),brief)
+    testing.expect(t,strings.contains(brief,"missing: materials/lost.mat depends on"),brief)
+    testing.expect(t,!strings.contains(brief,"left out") && !strings.contains(brief,"textures/unused.tex") && !strings.contains(brief,"textures/ui.tex") && !strings.contains(brief,"notes.txt"),brief)
+
+    full:=cook_summary(&report,context.temp_allocator,verbose=true)
+    testing.expect(t,strings.contains(full,"that nothing reaches:\n  textures/unused.tex (4096 bytes)\n  notes.txt (128 bytes, not an asset)"),full)
+    testing.expect(t,strings.contains(full,"only shown or heard, which a dedicated server does not ship:\n  textures/ui.tex (2048 bytes)"),full)
+}

@@ -15,8 +15,10 @@ a_paused_client_whose_server_closes_runs_its_ticks_at_the_pace_of_the_frames :: 
     defer test_info_destroy(&info)
     worlds:[2]Net_Test_World
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     for &world,index in worlds {
         net_test_init(&world,&info)
         shares[index].info=&info

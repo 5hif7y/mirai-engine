@@ -46,10 +46,3 @@ structures, which `grid.odin` and `octree.odin` describe in their headers.
   the enlarged cells of each level and cost quite a bit more than those of the grid.
 - Overlapping pairs, swept queries (`sweep`) and snapshots for rollback: the dynamic AABB tree. The
   grid and the octree have no sweep or snapshot.
-
-## Verification
-
-- `grid_test.odin` compares each structure with a flat list over thousands of random operations with
-  a fixed seed: same items, once each, and `*_validate` accepts every state.
-- Benchmark `benchmark_grids_and_octree_with_ten_thousand_items`: with `--release`,
-  `-define:SPATIAL_BENCH=true` and `-define:ODIN_TEST_THREADS=1`.

@@ -13,6 +13,7 @@ import "mirai:editor/api"
 import egui "mirai:engine/gui"
 import input "mirai:engine/input"
 import erender "mirai:engine/render"
+import scene "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -71,6 +72,8 @@ AUDIT_FLAGS :: 64
 @(private) AUDIT_FROZEN_TICKS :: 3        // ticks a rig plays with no bone moving before it is frozen
 @(private) AUDIT_SNAP_SHARE :: f32(0.5)   // of the size of a rig, a bone moving more in one tick jumps
 @(private) AUDIT_SNAP_LEAST :: f32(0.25)  // m, the least move in one tick that is a jump
+@(private) AUDIT_VRAM_WARN_SHARE :: f32(0.9) // share of driver VRAM budget from which audit warns
+@(private) AUDIT_SHADOW_LIGHTS_WARN :: 16    // shadow-casting Point_Light / Spot_Light entities above which audit warns
 
 Audit_World :: enum u8 {Auto,Document,Game}
 
@@ -93,8 +96,13 @@ Audit_Summary :: struct {
     ui_buttons_visible:int `mirai:"label=Buttons of the top screen of the focused player that show and can be pressed"`,
     keyboard_consumed:bool `mirai:"label=An interface of the game has the keyboard"`,
     frame_luma:f32 `mirai:"optional,label=Mean linear luminance of the frame of the game, 0 to 1; absent without a GPU"`,
+    gpu_ms:f32 `mirai:"optional,label=GPU time of the last viewport frame in ms; absent without a GPU"`,
+    gpu_used_mb:f32 `mirai:"optional,label=GPU memory held by the editor in MB"`,
+    gpu_budget_mb:f32 `mirai:"optional,label=Driver GPU memory budget in MB"`,
+    host_memory:int `mirai:"optional,label=GPU-local resources spilled to system RAM because VRAM was full"`,
     effects_measured:int `mirai:"optional,label=Effects in view whose pixels the audit counted, each by a frame without it"`,
     rigs:int `mirai:"optional,label=Rigs whose bones the ticks watched"`,
+    camera_player_distance:f32 `mirai:"optional,unit=m,label=Euclidean distance in meters from the active camera to the focused player body; absent when no player body or camera exists"`,
 }
 
 Api_Scene_Audit_Params :: struct {
@@ -140,6 +148,8 @@ Audit_Cost :: struct {name:string,ms:f32}
 // What engine.status says that the audit reads.
 @(private)
 Audit_Status :: struct {
+    gpu_ms:f32,
+    gpu_memory:editor.Api_Gpu_Memory,
     textures:struct {pending:int},
     gpu_timings:[]Audit_Cost,
     functions:[]Audit_Cost,
@@ -174,10 +184,31 @@ audit_world :: proc(a:^Audit,blend_ratio:f32) {
     audit_problems(a)
     audit_non_finite(a)
     audit_materials(a,blend_ratio)
+    audit_placeholders(a)
+    audit_interactions(a)
+    audit_shadow_lights(a)
     audit_post_layers(a)
     audit_scales(a)
     audit_animations(a)
     audit_provided(a)
+    if distance,ok:=audit_camera_player_distance(a.w);ok {a.summary.camera_player_distance=distance}
+}
+
+// Euclidean distance in meters from the active camera to the focused player
+// body; false when no camera or focused player body exists or either position
+// is non-finite.
+@(private)
+audit_camera_player_distance :: proc(w:core.World_Ref) -> (distance:f32,ok:bool) {
+    seen:=core.world_storage_of(w,core.View)
+    if seen==nil {return}
+    entities:=core.world_entities(w)
+    if !core.alive(entities,seen.camera) {return}
+    _,body:=editor.play_focused(w)
+    if !core.alive(entities,body) {return}
+    cam:=seen.position
+    player:=editor.entity_world(w,body).position
+    if !qa_finite(cam[:]) || !qa_finite(player[:]) {return}
+    return linalg.length(cam-player),true
 }
 
 // What the plugins check of what they simulate.
@@ -307,6 +338,184 @@ audit_materials :: proc(a:^Audit,blend_ratio:f32) {
             message=fmt.aprintf("%s names the program %s, which the shaders do not have: it draws with its row of values instead (%d entities)",editor.asset_path(a.s,b.id),base.text_get(b.info.program[:]),b.count,allocator=a.allocator),
             fix="material.program.check says why its source does not compile; fix it, or name a Surface program the shaders have"})
     }
+}
+
+// Whether a name reads as a non-primitive gameplay/prop name rather than a
+// whitebox, structural or primitive cube (such as Cube, Floor, Wall, Ground,
+// Platform, Box, Pillar, Ramp).
+@(private)
+audit_placeholder_name :: proc(name:string) -> bool {
+    if name=="" {return false}
+    PRIMITIVE_WORDS :: [?]string{
+        "cube","box","floor","wall","ground","platform","pillar","ramp","block","slab","column",
+        "ceiling","roof","stair","stairs","step","steps","ledge","panel","tile","beam","post",
+        "pedestal","plinth","stand","base","bridge","deck","rail","railing","barrier","blocker",
+        "collider","whitebox","greybox","graybox","blockout","primitive","shape","plane","quad",
+        "bar","frame","border","trim","cover","divider","support","strut","brace","marker","pad",
+        "room","corridor","hall","arch","test","debug","wedge","prism","sphere","cylinder","capsule","cone",
+    }
+    has_alpha:=false
+    lower:=strings.to_lower(name,context.temp_allocator)
+    for i:=0;i<len(lower); {
+        for i<len(lower) && !((lower[i]>='a' && lower[i]<='z') || (lower[i]>='0' && lower[i]<='9')) {i+=1}
+        start:=i
+        for i<len(lower) && ((lower[i]>='a' && lower[i]<='z') || (lower[i]>='0' && lower[i]<='9')) {i+=1}
+        if start==i {continue}
+        word:=lower[start:i]
+        // Split trailing digits (e.g. "wall2", "cube01") so numbered primitives match.
+        alpha_end:=len(word)
+        for alpha_end>0 && word[alpha_end-1]>='0' && word[alpha_end-1]<='9' {alpha_end-=1}
+        if alpha_end==0 {continue}
+        has_alpha=true
+        stem:=word[:alpha_end]
+        for prim in PRIMITIVE_WORDS {
+            if stem==prim {return false}
+        }
+    }
+    return has_alpha
+}
+
+@(private)
+audit_has_gameplay_component :: proc(w:core.World_Ref,e:core.Entity) -> bool {
+    if w.info==nil || w.data==nil {return false}
+    GAMEPLAY_TABLES :: [?]string{
+        "Interactable","Interactor","Character","Mind","Smart_Object","Inventory",
+        "Equipment","Ability_User","Mount","Agent","Spawn_Point",
+    }
+    for &ti in w.info.tables {
+        if ti.place!=.World || ti.derived || ti.base {continue}
+        is_gameplay:=ti.game
+        if !is_gameplay {
+            for known in GAMEPLAY_TABLES {
+                if ti.name==known {is_gameplay=true;break}
+            }
+        }
+        if !is_gameplay {continue}
+        t:=cast(^core.Raw_Table)(uintptr(w.data)+ti.offset)
+        if row:=core.raw_row(t,e);row>=0 && !core.raw_off(t,row) {return true}
+    }
+    return false
+}
+
+// Entities drawing the bare default cube (no mesh, shape Cube, no material and
+// no Material_Slots) that carry gameplay/interaction components or a
+// non-primitive name: likely forgotten placeholder art.
+@(private)
+audit_placeholders :: proc(a:^Audit) {
+    renderers:=core.world_table_of(a.w,erender.Mesh_Renderer)
+    if renderers==nil {return}
+    hidden:=core.world_table_of(a.w,erender.Hidden)
+    names:=core.world_table_of(a.w,core.Name)
+    for &r,row in renderers.values[:core.count(renderers)] {
+        if core.row_off(renderers,row) || r.mesh!={} || r.shape!=.Cube || r.material!={} {continue}
+        e:=renderers.entities[row]
+        if hidden!=nil && core.has(hidden,e) {continue}
+        if slots,has_slots:=editor.entity_get(a.w,e,erender.Material_Slots);has_slots {
+            any_slot:=false
+            for id in slots.materials {if id!={} {any_slot=true;break}}
+            if any_slot {continue}
+        }
+        // Whitebox cubes intentionally styled with Material_Values (tint/emission/overrides) are not placeholders.
+        if mv,has_mv:=editor.entity_get(a.w,e,erender.Material_Values);has_mv {
+            authored:=(mv.color!={} && mv.color!=erender.MATERIAL_VALUES_DEFAULT.color) ||
+                mv.emission!={} || mv.count>0 || mv.texture_count>0 || mv.overlay_count>0
+            if authored {continue}
+        }
+        name:string
+        if names!=nil {
+            if n,ok:=core.get(names,e);ok {name=base.text_get(n.text[:])}
+        }
+        gameplay:=audit_has_gameplay_component(a.w,e)
+        if !gameplay && !audit_placeholder_name(name) {continue}
+        why:="carries gameplay/interaction components" if gameplay else "has a non-primitive name"
+        audit_add(a,{severity=.Warn,area=.Render,code="render.placeholder_mesh",entity=audit_entity(a,e),
+            message=fmt.aprintf("It draws a default untextured Cube (no mesh, no material) and %s: looks like placeholder art",why,allocator=a.allocator),
+            fix="Assign a .mesh asset or an authored .mat material on Mesh_Renderer"})
+    }
+}
+
+@(private)
+audit_subtree_has_table :: proc(w:core.World_Ref,root:core.Entity,table:^core.Raw_Table) -> bool {
+    if table==nil {return false}
+    if row:=core.raw_row(table,root);row>=0 && !core.raw_off(table,row) {return true}
+    h:=editor.entity_hierarchy(w)
+    if h.ptr==nil {return false}
+    stack:=make([dynamic]core.Entity,0,16,context.temp_allocator)
+    for child:=core.first_child(h,root);child!=core.NONE;child=core.next_sibling(h,child) {append(&stack,child)}
+    for len(stack)>0 {
+        node:=pop(&stack)
+        if row:=core.raw_row(table,node);row>=0 && !core.raw_off(table,row) {return true}
+        for child:=core.first_child(h,node);child!=core.NONE;child=core.next_sibling(h,child) {append(&stack,child)}
+    }
+    return false
+}
+
+// Interactables with mode Look and sight enabled whose entity (and descendants)
+// has no Collider, or whose reach is <= 0.
+@(private)
+audit_interactions :: proc(a:^Audit) {
+    interactables:=core.world_table_of(a.w,scene.Interactable)
+    if interactables==nil {return}
+    colliders,_:=core.world_table_named(a.w,"Collider")
+    for &it,row in interactables.values[:core.count(interactables)] {
+        if core.row_off(interactables,row) || it.mode!=.Look || !it.sight {continue}
+        e:=interactables.entities[row]
+        if it.reach<=0 {
+            audit_add(a,{severity=.Warn,area=.Input,code="interaction.look_without_collider",entity=audit_entity(a,e),
+                message=fmt.aprintf("Its Interactable uses Look mode with sight enabled, but reach is %.2f m (<= 0): no player can focus it",it.reach,allocator=a.allocator),
+                fix="Set Interactable.reach to a positive distance in meters (for example 2.0)"})
+            continue
+        }
+        if !audit_subtree_has_table(a.w,e,colliders) {
+            audit_add(a,{severity=.Warn,area=.Input,code="interaction.look_without_collider",entity=audit_entity(a,e),
+                message="Its Interactable uses Look mode with sight enabled, but neither the entity nor its descendants has a Collider",
+                fix="Add a Collider on the entity or a child so look/sight raycasts hit it, or disable sight / switch mode to Proximity"})
+        }
+    }
+}
+
+// Scenes with many shadow-casting Point_Light / Spot_Light entities: each local
+// shadow caster adds shadow map work.
+@(private)
+audit_shadow_lights :: proc(a:^Audit) {
+    hidden:=core.world_table_of(a.w,erender.Hidden)
+    count:=0
+    if points:=core.world_table_of(a.w,erender.Point_Light);points!=nil {
+        for &l,row in points.values[:core.count(points)] {
+            if !core.row_off(points,row) && l.shadows && (hidden==nil || !core.has(hidden,points.entities[row])) {count+=1}
+        }
+    }
+    if spots:=core.world_table_of(a.w,erender.Spot_Light);spots!=nil {
+        for &l,row in spots.values[:core.count(spots)] {
+            if !core.row_off(spots,row) && l.shadows && (hidden==nil || !core.has(hidden,spots.entities[row])) {count+=1}
+        }
+    }
+    if count<=AUDIT_SHADOW_LIGHTS_WARN {return}
+    audit_add(a,{severity=.Warn,area=.Render,code="render.shadow_lights_many",
+        message=fmt.aprintf("%d Point_Light/Spot_Light entities cast shadows (threshold %d): local shadow maps add heavy per-frame GPU cost",count,AUDIT_SHADOW_LIGHTS_WARN,allocator=a.allocator),
+        fix="Disable shadows (shadows: false) on fill and ambient lights; keep shadows on hero key lights"})
+}
+
+@(private)
+audit_vram_severity :: proc "contextless" (mem:editor.Api_Gpu_Memory) -> (flagged:bool,severity:editor.Audit_Severity) {
+    if mem.host_memory>0 {return true,.Error}
+    if mem.budget_mb>0 && mem.used_mb>=AUDIT_VRAM_WARN_SHARE*mem.budget_mb {return true,.Warn}
+    return false,.Warn
+}
+
+@(private)
+audit_vram :: proc(a:^Audit,mem:editor.Api_Gpu_Memory) {
+    flagged,severity:=audit_vram_severity(mem)
+    if !flagged {return}
+    if severity==.Error {
+        audit_add(a,{severity=.Error,area=.Render,code="render.vram_spilled",
+            message=fmt.aprintf("%d GPU-local resources spilled to system RAM (VRAM %.0f / %.0f MB): frames stall paging over PCIe",mem.host_memory,mem.used_mb,mem.budget_mb,allocator=a.allocator),
+            fix="profile.gpu_memory shows the largest allocations; lower texture pool, shadow map or render target budgets"})
+        return
+    }
+    audit_add(a,{severity=.Warn,area=.Render,code="render.vram_spilled",
+        message=fmt.aprintf("GPU memory is near driver budget (%.0f / %.0f MB, %.0f%%): further allocations may spill to system RAM",mem.used_mb,mem.budget_mb,mem.used_mb/mem.budget_mb*100,allocator=a.allocator),
+        fix="profile.gpu_memory shows the largest allocations; trim texture pool or shadow budgets before VRAM spills"})
 }
 
 // Counts one more of what a list holds by its id, or adds it.
@@ -540,16 +749,28 @@ audit_ui :: proc(a:^Audit,r:^editor.Run) {
 }
 
 @(private)
+audit_frame_severity :: proc "contextless" (frame_ms,budget:f32) -> (flagged:bool,severity:editor.Audit_Severity) {
+    if budget<=0 || frame_ms<=budget {return false,.Warn}
+    return true,.Error if frame_ms>2*budget else .Warn
+}
+
+@(private)
 audit_frame :: proc(a:^Audit,frame_ms,budget:f32,status:^Audit_Status) {
-    if budget<=0 || frame_ms<=budget {return}
+    measured:=max(frame_ms,status.gpu_ms)
+    flagged,severity:=audit_frame_severity(measured,budget)
+    if !flagged {return}
     costs:=make([dynamic]Audit_Cost,context.temp_allocator)
     for c in status.functions {append(&costs,Audit_Cost{fmt.tprintf("cpu %s",c.name),c.ms})}
     for c in status.gpu_timings {append(&costs,Audit_Cost{fmt.tprintf("gpu %s",c.name),c.ms})}
     slice.sort_by(costs[:],proc(x,y:Audit_Cost) -> bool {return x.ms>y.ms})
     b:=strings.builder_make(a.allocator)
-    fmt.sbprintf(&b,"The last frame took %.1f ms, over %.1f",frame_ms,budget)
+    if status.gpu_ms>0 {
+        fmt.sbprintf(&b,"The last viewport frame took %.1f ms (GPU %.1f ms), over %.1f ms budget",measured,status.gpu_ms,budget)
+    } else {
+        fmt.sbprintf(&b,"The last frame took %.1f ms, over %.1f",measured,budget)
+    }
     for c,i in costs[:min(len(costs),AUDIT_COSTS)] {fmt.sbprintf(&b,"%s %s %.2f ms",i==0?"; costliest:":",",c.name,c.ms)}
-    audit_add(a,{severity=.Warn,area=.Performance,code="performance.frame_over_budget",message=strings.to_string(b),fix="profile.capture says where the time goes; start with the costliest part"})
+    audit_add(a,{severity=severity,area=.Performance,code="performance.frame_over_budget",message=strings.to_string(b),fix="profile.capture says where the time goes; start with the costliest part"})
 }
 
 @(private)
@@ -572,7 +793,12 @@ api_scene_audit :: proc(s:^editor.Session,call:^api.Call) {
     a:=Audit{s=s,w=editor.run_ref(s,r) if game else editor.edited_world(s),allocator=call.allocator}
     a.flags=make([dynamic]Audit_Flag,call.allocator)
     a.summary.textures_pending=status.textures.pending
+    a.summary.gpu_ms=status.gpu_ms
+    a.summary.gpu_used_mb=status.gpu_memory.used_mb
+    a.summary.gpu_budget_mb=status.gpu_memory.budget_mb
+    a.summary.host_memory=status.gpu_memory.host_memory
     audit_world(&a,p.blend_ratio_warn)
+    audit_vram(&a,status.gpu_memory)
     api.call_result(call,Api_Audit)^=audit_finish(&a)
 }
 
@@ -588,6 +814,8 @@ api_play_audit :: proc(s:^editor.Session,call:^api.Call) {
         if stuck,stepped=audit_step(s,call,r,p.ticks,p.player,&rigs);!stepped {return}
         if r,_=editor.api_play_run(s,call,p.player);r==nil {api.call_failf(call,api.SERVER_ERROR,"The game ended during the %d ticks of the audit",p.ticks);return}
     }
+    // Capture viewport frame_ms and GPU stats BEFORE api_audit_frame renders the 256px thumbnail.
+    viewport_frame_ms:=s.app.stats.frame_ms
     status:=audit_status(call)
     frame,measured:=editor.api_audit_frame(s,call,r,AUDIT_FRAME_SIZE,AUDIT_FRAME_FILE)
     if call.failed {return}
@@ -595,8 +823,13 @@ api_play_audit :: proc(s:^editor.Session,call:^api.Call) {
     a:=Audit{s=s,w=editor.run_ref(s,r),allocator=call.allocator}
     a.flags=make([dynamic]Audit_Flag,call.allocator)
     a.summary.textures_pending=status.textures.pending
+    a.summary.gpu_ms=status.gpu_ms
+    a.summary.gpu_used_mb=status.gpu_memory.used_mb
+    a.summary.gpu_budget_mb=status.gpu_memory.budget_mb
+    a.summary.host_memory=status.gpu_memory.host_memory
     a.summary.rigs=len(rigs)
     audit_world(&a,p.blend_ratio_warn)
+    audit_vram(&a,status.gpu_memory)
     audit_ui(&a,r)
     if status.textures.pending>0 {
         audit_add(&a,{severity=.Warn,area=.Render,code="render.textures_pending",
@@ -610,7 +843,7 @@ api_play_audit :: proc(s:^editor.Session,call:^api.Call) {
             fix="play.observe and capture show what holds it: a collider in the way or the ground it stands on"})
     }
     audit_rigs(&a,rigs[:])
-    audit_frame(&a,s.app.stats.frame_ms,p.frame_ms_budget,&status)
+    audit_frame(&a,viewport_frame_ms,p.frame_ms_budget,&status)
     if measured {
         stats,_:=img.image_stats(frame,{},context.temp_allocator)
         a.summary.frame_luma=stats.mean_luma
@@ -749,6 +982,118 @@ audit_bones_moved :: proc(before,after:[][3]f32,from,to:mm.Transform) -> (most:f
     return
 }
 
+// The offset and byte size of a fixed text array field in a struct, by name.
+@(private)
+audit_text_field :: proc(type:^runtime.Type_Info,name:string) -> (offset:uintptr,size:int,found:bool) {
+    if type==nil {return}
+    s,is_struct:=runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
+    if !is_struct {return}
+    for i in 0..<int(s.field_count) {
+        if s.names[i]!=name {continue}
+        arr,is_arr:=runtime.type_info_base(s.types[i]).variant.(^runtime.Type_Info_Array)
+        if is_arr && arr.elem.id==u8 && arr.count>0 {return s.offsets[i],arr.count,true}
+    }
+    return
+}
+
+// Whether every track of clip clip_index has at most one keyframe or stays
+// constant across all its keyframes (zero motion over its duration).
+@(private)
+audit_clip_static :: proc(view:asset.Animation_View,clip_index:int) -> bool {
+    if clip_index<0 || clip_index>=len(view.clips) {return false}
+    clip:=view.clips[clip_index]
+    if u64(clip.first_track)+u64(clip.track_count)>u64(len(view.tracks)) {return false}
+    tracks:=view.tracks[clip.first_track:][:clip.track_count]
+    for &track in tracks {
+        if track.encoding==.Sampled {return false}
+        if track.key_count<=1 {continue}
+        if u64(track.first_key)+u64(track.key_count)>u64(len(view.keys)) {return false}
+        keys:=view.keys[track.first_key:][:track.key_count]
+        first:=keys[0].value
+        for &k in keys[1:] {
+            if track.property==.Rotation {
+                dot:=first.x*k.value.x+first.y*k.value.y+first.z*k.value.z+first.w*k.value.w
+                if abs(dot)<1-1e-5 {return false}
+            } else {
+                d:=k.value-first
+                if max(abs(d.x),abs(d.y),abs(d.z),abs(d.w))>AUDIT_STILL {return false}
+            }
+        }
+        if track.property!=.Rotation {
+            for &k in keys {
+                if (k.interpolation==.Cubic || k.interpolation==.Cubic_Spline) && k.tangents {
+                    if max(abs(k.in_slope.x),abs(k.in_slope.y),abs(k.in_slope.z),abs(k.in_slope.w))>AUDIT_STILL ||
+                        max(abs(k.out_slope.x),abs(k.out_slope.y),abs(k.out_slope.z),abs(k.out_slope.w))>AUDIT_STILL {return false}
+                }
+            }
+        }
+    }
+    return true
+}
+
+@(private)
+Audit_Rig_Status :: enum u8 {Moving,Static_Clip,Frozen}
+
+// Classifies a rig watched across ticks: moving, playing a static/1-key clip,
+// or genuinely frozen on a clip that has keyframe motion.
+@(private)
+audit_rig_status :: proc "contextless" (played:int,moved:f32,static_clip:bool) -> Audit_Rig_Status {
+    if !audit_rig_frozen(played,moved) {return .Moving}
+    return .Static_Clip if static_clip else .Frozen
+}
+
+// Whether entity e's Animation component points to a static (<=1 key or
+// constant) clip in its .anim asset, returning the clip name when known.
+@(private)
+audit_rig_clip_static :: proc(a:^Audit,e:core.Entity) -> (static:bool,clip_name:string) {
+    if a==nil || a.s==nil || a.s.app==nil || a.s.app.assets==nil {return}
+    table,info:=core.world_table_named(a.w,"Animation")
+    if table==nil || info==nil {return}
+    row:=core.raw_row(table,e)
+    if row<0 || core.raw_off(table,row) {return}
+    source,has_source:=audit_asset_field(info.info,"asset")
+    if !has_source {return}
+    value:=uintptr(core.raw_value(table,info.info,row))
+    id:=(cast(^base.Asset_Id)(value+source))^
+    if id=={} {return}
+    clip_filter:string
+    if clip_off,clip_size,has_clip:=audit_text_field(info.info,"clip");has_clip {
+        clip_filter=base.text_get((cast([^]u8)(value+clip_off))[:clip_size])
+    }
+    registry:=&a.s.app.assets.registry
+    record,found:=asset.registry_find(registry,id)
+    if !found || record.state!=.Asset {return}
+    if record.kind!=asset.KIND_ANIMATION {
+        // For a .character with an explicit library override and clip name, inspect that clip.
+        if lib_off,has_lib:=audit_asset_field(info.info,"library");has_lib && clip_filter!="" {
+            lib_id:=(cast(^base.Asset_Id)(value+lib_off))^
+            if lib_id!={} {
+                if lib_rec,lib_found:=asset.registry_find(registry,lib_id);lib_found && lib_rec.state==.Asset && lib_rec.kind==asset.KIND_ANIMATION {
+                    record=lib_rec
+                } else {return}
+            } else {return}
+        } else {return}
+    }
+    bytes,read_err:=asset.registry_read(registry,record.path,context.temp_allocator)
+    if read_err!=.None {return}
+    file:asset.Asset
+    if asset.asset_open(&file,bytes,context.temp_allocator)!=.None {return}
+    defer asset.asset_close(&file)
+    view,view_err:=asset.animation_view(&file,&a.s.app.assets.types)
+    if view_err!=.None || len(view.clips)==0 {return}
+    idx:=-1
+    if clip_filter!="" {
+        for &c,i in view.clips {
+            if base.text_get(c.name[:])==clip_filter {idx=i;break}
+        }
+    } else {
+        idx=0
+    }
+    if idx<0 {return}
+    name:=strings.clone(base.text_get(view.clips[idx].name[:]),context.temp_allocator)
+    return audit_clip_static(view,idx),name
+}
+
 // Whether a rig that played that many ticks with none of its bones moving
 // more than moved shows one pose while it should move.
 @(private)
@@ -838,9 +1183,19 @@ audit_rigs :: proc(a:^Audit,rigs:[]Audit_Rig) {
                 fix="Compare animation.history and animation.inspect with the source motion. Check for a loop with root motion, an unblended cut or a sudden change of socket."})
         }
         if audit_rig_frozen(rig.played,rig.moved) {
-            audit_add(a,{severity=.Warn,area=.Animation,code="animation.rig_frozen",entity=audit_entity(a,rig.entity),
-                message=fmt.aprintf("It played an animation for %d ticks and none of its %d bones moved: it shows one pose",rig.played,max(len(rig.bones)-1,0),allocator=a.allocator),
-                fix="animation.inspect says what it plays and animation.analyze whether its tracks reach the bones of its skeleton: a clip of one key, a time that does not advance, or tracks bound to no bone"})
+            static_clip,clip_name:=audit_rig_clip_static(a,rig.entity)
+            switch audit_rig_status(rig.played,rig.moved,static_clip) {
+            case .Moving:
+            case .Static_Clip:
+                named:=fmt.tprintf(" '%s'",clip_name) if clip_name!="" else ""
+                audit_add(a,{severity=.Warn,area=.Animation,code="animation.static_clip_playing",entity=audit_entity(a,rig.entity),
+                    message=fmt.aprintf("It has playing=true on clip%s, which is a static/1-key pose with zero motion across its duration (%d ticks watched)",named,rig.played,allocator=a.allocator),
+                    fix="Set Animation.playing to false if a static pose is intended, or assign a clip with keyframe motion if it should animate"})
+            case .Frozen:
+                audit_add(a,{severity=.Warn,area=.Animation,code="animation.rig_frozen",entity=audit_entity(a,rig.entity),
+                    message=fmt.aprintf("It played an animation for %d ticks and none of its %d bones moved: it shows one pose",rig.played,max(len(rig.bones)-1,0),allocator=a.allocator),
+                    fix="animation.inspect says what it plays and animation.analyze whether its tracks reach the bones of its skeleton: a time that does not advance, or tracks bound to no bone"})
+            }
         }
     }
 }

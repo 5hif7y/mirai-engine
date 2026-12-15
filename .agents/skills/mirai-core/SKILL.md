@@ -68,242 +68,94 @@ A game is a struct in memory and a list of functions that transform it
 
 ### Declare data and functions
 
-1. A component is a plain struct with `@(component)`; a storage, one with `@(storage)`. No pointers
-   or dynamic ownership in components. `description="..."` gives an optional description of the
-   component in its metadata, without per-entity data.
-2. The options of each field go in the `mirai:"..."` tag, which `std/serial` alone reads
-   ([tags](../mirai-assets/references/serial.md)): `transient`, `local`, `readonly`, `hidden`,
-   `text`, `hex` (an exact `u64` in the inspector, without going through float), `color`, `angle`,
-   `unit=`, `min=`, `max=`, `precision=`, `bits=`, `section=` (inspector subtitle,
-   [inspector](../mirai-editor/references/inspector.md)), `owned` (an `Asset_Id` that the scene
-   generates and [writes with
-   it](../mirai-editor/references/document.md#the-file-is-the-editors-state)), `advanced` (a field
-   of a setting that sizes a pool or a per-tick budget, or tunes an internal algorithm: the settings
-   dialog shows it under an Advanced fold,
-   [settings](../mirai-editor/references/panels.md#project-settings)).
-3. A nonzero initial value is declared with `NAME_DEFAULT` or `name_default()` in the same package
-   (`SPIN_DEFAULT :: Spin{...}`); a literal of the type that leaves out a field it sets is a
-   generator error ([initial values](references/generator.md#initial-values)).
-4. A loop function is a `proc` without a result with `@(step="<phases>")`; each parameter says what
-   it touches ([parameters](references/generator.md#parameters)). A mind runs in a fixed server
-   step that calls `behavior.minds_run` ([minds](../mirai-world/references/behavior.md#minds)).
-   Group shared parameters in a `@(params)` struct and pass it to helpers by value
-   ([groups](references/generator.md#parameter-groups)).
-5. A table that is not `@(component,shared)` and a storage have a single library that writes them,
-   its functions in the order of the loop; the others send a request through a `@(storage,queue)`
-   storage with `core.Queue(T)` and read what it reports in the `core.Events(T)` of its storages.
-   Ownership is per library, not per function: several `@(step)` functions of the owner may write
-   the same table in the order `after`/`before` give, so split a large step and group what they
-   share in a `@(params)` instead of one step with dozens of parameters.
-6. Create entities with components of another library: `core.Commands`
-   ([commands](references/core.md#creating-with-components-of-other-libraries)), or the service of
-   that library (`scene.spawn`, `spawn.spawn`). What the function created is finished in it with
-   `core.commands_added` or `core.staged`, without `world_settle`. `core.World_Ref` is only for code
-   that does not know the types (scenes, saving, network, editor).
-7. Order: the stage (`stage="react"`; without it, `intent`). Within it the generator orders the
-   functions from what they read, write, push and take; `after="a b"` or `before="c"` say only
-   what the parameters do not ([order](references/generator.md#order)). Function names are unique
-   across the whole world. What only a lone game or a server decides carries `server`.
-8. What waits keeps the tick it waits for: a `core.Cooldown` or `core.Countdown` field of a
-   component, or a request pushed with `core.later` ([waiting](references/core.md#waiting)).
-9. `mirai generate` lists the generator errors; the generated code is read in
-   `<project>/.mirai/gen/` and is never edited.
+1. Declare plain-data structs with `@(component)` or `@(storage)` (no pointers or dynamic
+   ownership in components; optional `description="..."` metadata). Field options live in
+   `mirai:"..."` tags ([tags](../mirai-assets/references/serial.md): `transient`, `local`,
+   `readonly`, `hidden`, `text`, `hex`, `color`, `angle`, `unit=`, `min=`, `max=`, `precision=`,
+   `bits=`, `section=`, `owned`, `advanced`).
+2. Declare nonzero defaults as `NAME_DEFAULT` or `name_default()` in the same package; any literal
+   omitting a nonzero default field is a generator error
+   ([initial values](references/generator.md#initial-values)).
+3. Declare loop steps with `@(step="<phases>")` (no return value); parameters declare exact
+   read/write access ([parameters](references/generator.md#parameters)). Group shared parameters
+   in a by-value `@(params)` struct ([groups](references/generator.md#parameter-groups)). Minds
+   run in a fixed `server` step calling `behavior.minds_run`
+   ([minds](../mirai-world/references/behavior.md#minds)).
+4. Non-`shared` tables and storages have one writing library (multiple steps ordered by
+   `after`/`before`); other libraries send requests via `@(storage,queue)` (`core.Queue(T)`) and
+   read results via `core.Events(T)`.
+5. Create entities with foreign components via `core.Commands`
+   ([commands](references/core.md#creating-with-components-of-other-libraries)) or a library
+   service (`scene.spawn`, `spawn.spawn`), finishing setup with `core.commands_added` or
+   `core.staged` without `world_settle`. Reserve `core.World_Ref` for type-erased engine code.
+6. Order steps with `stage` (default `intent`), letting parameter data flow order within a stage;
+   use `after`/`before` only for non-data edges ([order](references/generator.md#order)). Mark
+   authority-only steps `server`.
+7. Represent waits as target ticks (`core.Cooldown`, `core.Countdown`, or `core.later`), never
+   per-tick countdowns ([waiting](references/core.md#waiting)).
+8. Run `mirai generate` to check errors; inspect generated code in `<project>/.mirai/gen/` (never
+   edit it).
 
 ### Change `core`, the generator or `host`
 
-1. Update the reference and the consumers (`engine/*`, `editor/`, `templates/`, `demo/`) in the
-   same task.
-2. A `core` field or type that changes a layout affects the
-   [reload](../mirai-editor/references/editor.md#build-and-reload).
-3. A new attribute follows [changing the generator](references/generator.md#changing-the-generator).
+1. Update references and all consumers (`engine/*`, `editor/`, `templates/`, `demo/`) together.
+2. Layout changes in `core` affect [editor
+   reload](../mirai-editor/references/editor.md#build-and-reload).
+3. New attributes follow [changing the generator](references/generator.md#changing-the-generator).
 
 ## Invariants
 
-- **A record type is declared by its `.records`**, never by code: its columns are the schema and
-  the build generates the struct (`records_gen.odin`, kept in git); `@(record)` written by hand is
-  a generator error. One declaring file per type; other tables hold rows of it without columns.
-- **One coordinate convention for the whole engine:** right-handed, +Y up, +X right, -Z forward for
-  every entity (bodies, characters, cameras, lights, spawn points, input axes, view space).
-  Models reach it at import. A world panel or screen (`World_Widget`) is placed with that same
-  forward and the engine resolves the side it shows; a game never adds a half turn. A portal (a
-  mirror too) shows its face toward +Z.
-- The generator does not detect mutable package variables: check for them when reading.
-- **Keep runtime rows separate from authored data.** Mark computed rows
-  `@(component,life="runtime")`. For runtime progress that survives a saved game use
-  `@(component,life="save")`. Both stay out of documents, Add Component, Duplicate and undo. Saved
-  games remap entity references. Component fields must hold plain data even inside other structs and
-  fixed arrays.
-- **One table per component, not archetypes.** The world stores a dense table per component, without
-  a query engine, and `core.changes` makes each reader process only what changed.
-- **The loop order is named stages, not numbers.** A function says in which part of the tick it runs
-  (`stage`); `order=` is an error. Between plugins that do not know each other the stage orders
-  ([order](references/generator.md#order)).
-- **Inside a stage the data orders.** Whoever pushes a request runs before the library that takes
-  it, and whoever writes a table or a storage before whoever reads it. `after` and `before` name
-  functions of the engine or of the plugins a library depends on, only for what its parameters do
-  not say; a cycle is a generator error that one name settles.
-- **A wait is a tick.** What waits keeps the tick it is due at in a named field (`core.Cooldown`,
-  `core.Countdown`, made of `core.deadline` and `core.due`), never a numbered slot, or is a request
-  that carries it (`core.later`, `core.take_due`): plain data that a rollback keeps,
-  the same seconds at any tick rate. No countdown written every tick, no count of ticks in code,
-  no coroutines ([waiting](references/core.md#waiting)).
-- **A function touches only what it receives.** Its parameters say what it reads and writes:
-  from them come the settle after it, the revisions of the storages a rollback copies again and
-  the single writer of each datum ([parameters](references/generator.md#parameters)).
-- **Of the application, a function receives the part it reaches** (its assets, its renderer, the
-  extras of the frame, its mixer, its job system, its allocator), in a step and in the helpers it
-  calls; `^host.App` only for the application itself.
-- **Steps run in order; spread work inside a step.** A phase calls its functions one after another
-  on the thread of the loop; what is heavy spreads its own work with `std/jobs`.
-- **What decides the rules is `server`.** A function whose whole body belongs to the server or to a
-  lone game is marked `@(step="fixed",server)` instead of asking `core.Network` and returning: a
-  client neither runs nor resimulates it. One that also does something at every end is split or
-  asks in the body ([attributes](references/generator.md#attributes)).
-- **Structural changes are applied when the function ends.** `core.add`, `core.remove` and
-  `core.destroy` wait in `pending`: no walk or pointer is invalidated inside a function, and what
-  waits is written with `core.staged`. Between functions `core.Entity` is stored,
-  never pointers.
-- **What is disabled does not exist for the loop.** A disabled component (`core.disable`) or one of
-  an entity with `Disabled` keeps its row and its values, but `count`, `get`, `has` and `row_of`
-  do not see it; walking `t.values` whole or outside `0..<count(t)` would include it. To look at or
-  save everything, `raw_*` and `raw_state` ([disabled](references/core.md#disabled-entities)).
-- **The hierarchy is queried in `core`**: downward with the `Hierarchy`, upward with `Parent`, and a
-  world pose is written with `world_set` or `local_under`. Nobody builds their own child index or
-  walks `Parent` by hand ([queries](references/core.md#queries)).
-- **Whoever reads processes what changed** with `core.changes(t, &seen)`: the entities that left
-  and, with `core.each_changed`, the rows stamped since, or every row with `all`. Nobody walks the
-  stamps of a table by hand, and nobody sums `version` and `layout` into a key: what is derived
-  whole asks `core.touched`, or `core.reshaped` when only which rows there are matters
-  ([changes](references/core.md#what-changed-since-the-last-read)).
-- **An `Id` is looked up with `core.entity_of`, that of an entity is read with `core.id_of` and a
-  new one comes from `core.id_new`** (in a document, `asset.scene_new_id`), never by walking the
-  `Id` table or with another generator. An `Id` added before the settle that settles the `Id` table
-  is not found yet ([identity](references/core.md#persistent-identity)).
-- **One handle per table; the access is in the declaration.** A function writes with
-  `^core.Table(C)` and reads with `^core.Table(C,.Read)`; every read procedure takes either, once,
-  and a helper that reads takes `^core.Table(C,$A)`. There is no read wrapper and no read twin.
-- **Reading never stamps; writing is requesting the row.** `get` and `at` give the value. A write
-  asks for the row with `edit`, `edit_at` or `free`, which is written only if its bytes differ when
-  the function ends, or with `writable`, every row; by reflection, `raw_edit` or `raw_touch`. The
-  row takes a stamp and its readers process it ([stamps](references/core.md#tables)). A direct
-  write into `values` is seen by nobody; there is no compare-and-set: what may leave the row as it
-  is asks for it all the same. An edit holds until its table settles: code that can settle (an
-  editor file write, a scene load, `world_settle`) asks for the row after it, where it writes.
-- **A `@(params)` is only a way of writing the signature.** It counts as its loose fields: it gives
-  the same write rights, with one writer per datum, and what the function writes reaches it only
-  once among its parameters and groups.
-- **A `shared` table with several writers uses owners**: `locks="core.Transform"` makes the
-  component the owner of that row; the others write with `core.free`. A lock on something that is
-  not `@(component,shared)` is a generator error.
-- **`fixed` is simulation** and may be repeated by rollback: it touches only `World`, never the
-  editor. While it is repeated, `core.Time.resimulating` is true: what leaves the simulation is not
-  repeated and what enters the tick arrives as the first time, without the game asking. A new sink
-  outside the `World` that is reached from `fixed` also respects it
-  ([Time](references/core.md#core-storages)). Check generation warnings for unguarded writes
-  and calls that pass mutable host storage. Reserve `replay_driver` for per-world replay or
-  deduplication and `replay_driver="cache"` for replay-safe shared caches.
-- **The clock of a world is `core.Time`**, the only one: it is copied with it, so a Play and a
-  rollback carry it with the copy, and a save stores its tick and its seconds. `core.time_advance`
-  advances it after each tick; there is no other per-world clock in `host`.
-- **Outside `fixed` the input of the tick is stale.** In the game loop `core.Input` and `Input_Of`
-  outside `fixed` are generator errors.
-- **State is read by change and occurrences by cursor, and there is no third way.** A table and a
-  storage say what was written (`changes`, `touched`, `added`; a storage with `core.Stamp(S)`);
-  what happened is pushed to a `core.Events(T)` its owner never clears, and each reader gets it
-  once at any cadence ([queues](references/core.md#queues-and-references)).
-- **`core.Commands` is the one parameter that creates or destroys entities**; a function that only
-  asks whether one is alive receives `core.Ref(core.Entities)`.
-- **A stateful object is the phase it is in and the tick it entered it.** What follows is derived
-  from `core.Time`, and what a row starts with is set when `core.added(t, row)` says it is new: no
-  field says that a row was set up ([new rows](references/core.md#tables)).
-- **What belongs to the frame is not simulation and is not copied.** `core.Frame_Time` and
-  `core.Frame_Input` use `life="transient"`. Play, a correction and opening a document do not
-  overwrite them, and nobody saves them or restores them by hand. A function reads `Time` to
-  simulate and `Frame_Time` to present.
-- **The engine walks world data through `^runtime.Type_Info`, never through `typeid`**: the types of
-  the project live in its library. `Table_Info.info`, `Storage_Info.info`, `raw_*`, `value_copy`,
-  `value_free` and `serial.schema_add_type_info` receive that pointer; `serial.schema_add($T)` is
-  for types the engine knows.
-- **Copying a world can fail.** `core.world_init`, `world_copy` and every `<snake>_copy` hook return
-  `bool`; a world that is shown or simulated is replaced with `host.app_world_replace` (separate
-  copy and swap without allocating), never with `world_clear` and `world_copy` on top.
-- **A copy that is kept copies only what changed.** `core.world_copy_changed` serves a destination
-  that is a copy of the same world (the rollback history and the Play one); it relies on the
-  stamps of the rows and on the revisions of the storages: a world into which another one of a
-  different origin was copied is copied whole ([tables](references/core.md#tables)). That
-  destination is only copied back with `world_copy`, it never runs: storages with
-  `<snake>_copy_kept` keep there only what that return trip needs
-  ([attributes](references/generator.md#attributes)).
-- **A storage of a `World` is written by whoever received it with `^S` or asked `core` for it**
-  (`world_storage*`): that moves its revision, and a copy of what changed takes it again. Reaching
-  one by its offset, or writing through a `core.Ref`, leaves a rollback with the value of another
-  tick ([reflection](references/core.md#world-reflection)).
-- **Clearing a world resets plain and transient storages.** `life="keep"`, `life="persist"` and
-  settings survive a clear. See [lifetimes and hooks](references/generator.md#storage-hooks) for
-  copy and rollback rules. Put saved run state such as a score or inventory in components on a
-  `core.Keep` root. It survives scene changes and can replicate like any entity.
-- **`World` is plain data copied in blocks.** What the application stores for each world that is
-  not copied with it (sockets, pointers, mirrors of its state: voices, interfaces, derived meshes,
-  its problems) is `@(storage,life="world_host")`: each function receives the value of its world
-  (nil in one the application did not make), several worlds in a frame do not overwrite each other
-  and the value is released in `@(step="release")`. Only what is one per application (the renderer
-  scene, the mixer listener) is a `life="host"` storage; it recognizes a world by `core.World_Id`,
-  never by the address of the world or of a table.
-- **A per-entity mirror is a `core.Entity_Map`**: it grows checking memory and releases what left
-  with `entity_map_left` over `changes`, without being walked
-  ([maps](references/core.md#per-entity-maps)).
-- **A runtime failure is a problem, not a counter.** The function receives `^core.Problems` and
-  calls `core.report` with the entity, a `library.cause` code and a message that says what failed
-  and how to fix it ([problems](references/core.md#problems)). A counter remains only if it is a
-  statistic.
-- A library does not import one of a higher layer or editor packages.
-- `core.View` is the game view. Several views in a frame: `host.app_views_set`; local split screen:
-  `camera_local_views` of `engine/camera`
-  ([cameras](../mirai-gameplay/references/control.md#cameras)), each player in their part of the
-  drawable (`host.app_player_rect`).
-- The engine does not crash on valid input ([AGENTS.md](../../../AGENTS.md#principles)).
+- **One coordinate convention:** right-handed, +Y up, +X right, -Z forward across all entities,
+  cameras, lights, input axes and `World_Widget`s (the engine picks the shown face; games never
+  add a half turn). Portals and mirrors face +Z.
+- **Dense table per component, plain data only:** components hold plain copyable POD data (no
+  dynamic arrays, slices, maps, pointers, unions or strings). Separate computed rows with
+  `life="runtime"` and saveable runtime progress with `life="save"`. Record schemas are declared
+  only by `.records` files (`records_gen.odin`), never hand-written `@(record)`.
+- **Explicit access and single writer:** steps touch only their parameters (and only the app
+  subsystems they need; `^host.App` is for app code itself) and run serially—fan out heavy work
+  with `std/jobs`. One handle per table (`^core.Table(C)` writes, `^core.Table(C,.Read)` reads);
+  reads never stamp, writes request rows (`edit`/`edit_at`/`free`/`writable`) and hold until
+  settle. The generator does not detect mutable package globals: audit them manually.
+- **Named stages, data-driven order:** order phases with `stage` (`order=` is an error); within a
+  stage, `after`/`before` > `queue` push-before-take > write-before-read. Mark server-only steps
+  `server`.
+- **Deferred structural changes and disabled invisibility:** `add`/`remove`/`destroy` apply at
+  step end (`pending`); store `core.Entity`, never pointers. Disabled rows stay out of
+  `count`/`get`/`has`/`row_of` (use `raw_*` for inspection/serialization).
+- **Two change channels:** state via `core.changes`/`touched`/`reshaped`/`added` (never walk
+  stamps by hand), occurrences via cursor-read `core.Events(T)`. Waits store target ticks
+  (`Cooldown`/`Countdown`/`later`), never per-tick decrements or coroutines.
+- **Simulation vs frame & rollback:** `core.Time` is the sole simulation clock; `fixed` may
+  replay with `Time.resimulating == true` (guard host/external writes; see
+  [storage hooks](references/generator.md#storage-hooks)). `Input`/`Input_Of` outside `fixed` are
+  generator errors. Frame presentation reads `life="transient"` `Frame_Time`/`Frame_Input`.
+- **World data is block-copied POD:** replace live worlds with `host.app_world_replace`
+  (`world_copy` returns `bool`). Per-world non-copyable state (sockets, mirrors, `Problems`) uses
+  `life="world_host"`; app-wide singletons (`life="host"`) key worlds by `core.World_Id`, never
+  addresses. Walk reflected world types via `^runtime.Type_Info`, never `typeid`.
+- **Runtime failures are `core.Problems`:** report via `core.report(problems, e, "lib.cause", ...)`
+  with actionable fixes; reserve storage counters for statistics.
+- **Layering and safety:** never import higher layers or editor packages from runtime; never crash
+  on valid input ([AGENTS.md](../../../AGENTS.md#principles)).
 
 ## Verification
 
-- `mirai check` of the touched package (`core`, `host`, `cook/build`, `engine/<library>`) and of
-  `demo/game` if a contract changes. `mirai test` of the touched one: `core` (tables, stamps,
-  per-entity maps, transforms, hierarchy, `Id` index, problems), `host` (input, UI bridge, assets)
-  or `cook/build` (generator).
-- Hierarchy or propagation: also `mirai test` of `engine/render` (hidden subtrees),
-  `plugins/vfx/runtime`, `plugins/animation/runtime` (child bind) and `editor`.
-- Writes without requesting the row: `"defines": ["MIRAI_CHECK_WRITES=true"]` in the manifest of a
-  project; after each function, `core.fail` names the function, component and entity that changed
-  without being requested, and every settle names a row written since the last one without a
-  request (an edit pointer kept past a settle). It copies tables on every function and settle,
-  and settles every table: it is not for measuring.
-- CPU copies of meshes: `host/assets_geometry_test.odin`, `assets_generated_test.odin`.
-- Fonts, texts and prompts of the content: `host/content_interface_test.odin`.
-- GPU failure: `host/gpu_failure_test.odin` (with GPU).
-- Entity pool: also `mirai test plugins/physics/runtime` (scene reload with physics storage).
-- `Id` index or new `Id`s: also `mirai test engine/save` (borrowed `Id`s),
-  `plugins/multiplayer/runtime` (rollback and adoption), `plugins/destruct/runtime` (groups) and
-  `editor` (API and collaboration).
-- Deadlines, cooldowns and countdowns: `mirai test core` (`deadline_test.odin`) and
-  `engine/save` (a checkpoint brings the clock back).
-- Authority and requested places: `mirai test core` (`place_test.odin`) and
-  `plugins/multiplayer/runtime` (`authority_test.odin`).
-- Indices and schema of the `World_Info`: `mirai test core`; the generated `info()`, with a real
-  build of the demo.
-- What a test world says of its types and the errors of one no World could be:
-  `mirai test cook/build` (`test_worlds_test.odin`).
-- `single` tables: `mirai test core` (`table_test.odin`) and `engine/render` (`sky_test.odin`).
-- Copy, swap or replacement of worlds: `mirai test core`, `host` and `cook/build` (cases without
-  memory), `plugins/multiplayer/runtime` (rollback), `plugins/physics/runtime` and
-  `plugins/terrain/runtime` (their `copy` and `swap`) and `editor` (opening a document and edit
-  transaction). The copy of what changed: `core/world_copy_test.odin` and
-  `plugins/multiplayer/runtime/world_copy_test.odin`.
-- Game data: `mirai test core`, `asset`, `cook/build`, `host` and `cook/records` (their
-  `records_test.odin`) and `editor` (`api_records_test.odin`: CSV, references by name and the
-  columns the API takes); the grid, its columns and `records.*` in a session of the demo.
-- Meshes with UV1 on GPU: `mirai test engine/render` in the
-  [GPU environment](../mirai-rendering/references/verification.md#gpu-environment).
-- Generator or build: [project verification](../mirai-projects/SKILL.md#verification).
-- Order of the functions: `mirai test cook/build` (`stages_test.odin`: stages, the order the data
-  gives, cycles, `after`/`before`, the settle before the next function) and `host`
-  (`steps_test.odin`: a phase in order, with a function that spreads its work with `std/jobs`);
-  also `plugins/multiplayer/runtime` (rollback).
+- `mirai check` on touched packages (`core`, `host`, `cook/build`, `engine/<lib>`, and `demo/game`
+  on contract changes).
+- Focal tests (`--no-gpu` unless GPU changed):
+  - `mirai test core --no-gpu` (or focal `table_test.odin`, `deadline_test.odin`, `place_test.odin`,
+    `world_copy_test.odin`, `records_test.odin`).
+  - `mirai test host --no-gpu` (focal `steps_test.odin`, `assets_geometry_test.odin`,
+    `content_interface_test.odin`; GPU: `mirai test host gpu_failure_test.odin`).
+  - `mirai test cook/build --no-gpu` (focal `stages_test.odin`, `test_worlds_test.odin`,
+    `records_test.odin`), plus `mirai generate` on `templates/empty`, `templates/game`, `demo`.
+- Cross-package ripples when changing contracts:
+  - Hierarchy/propagation: `engine/render`, `plugins/vfx/runtime`, `plugins/animation/runtime`,
+    `editor`.
+  - World copy/rollback/`Id`: `engine/save`, `plugins/multiplayer/runtime`,
+    `plugins/physics/runtime`, `plugins/terrain/runtime`, `plugins/destruct/runtime`, `editor`.
+  - Game data (`.records`): `asset`, `cook/records`, `editor` (`api_records_test.odin`).
+- Catch unstamped writes or stale edit pointers past settle: add
+  `"defines": ["MIRAI_CHECK_WRITES=true"]` to the project manifest (debug only, copies tables
+  every step).

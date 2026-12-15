@@ -2099,11 +2099,11 @@ custom_attributes_rebase_once_even_while_paused_and_the_arena_grows :: proc(t:^t
     large:=test_emitter(2,{})
     large.spec=emitter.spec
     large.capacity=4096
-    read:=Range_Read{sync=&f.sync,id=1,count=emitter.capacity}
+    f.ranges=Range_Read{sync=&f.sync,id=1,count=emitter.capacity}
     camera.position.x=8192
     for i in 0..<rhi.MAX_FRAMES_IN_FLIGHT+2 {
         testing.expect(t,frame_emitters(f,&f.sync,{emitter,large},1.0/60))
-        erender.frame_pass(f.app.renderer,.Simulate,range_read_pass,&read)
+        erender.frame_pass(f.app.renderer,.Simulate,range_read_pass,&f.ranges)
         testing.expect(t,gpu.renderer_frame(&f.renderer,{camera=camera,time=f32(i+1)/60}),f.renderer.error)
     }
     p,_,have_p:=gpu.readback(&f.renderer,f.sync.world,RANGE_NAMES[0])
@@ -2131,10 +2131,10 @@ a_channel_birth_aligns_the_cone_with_its_surface_normal :: proc(t:^testing.T) {
     emitter.info.shape,emitter.info.speed,emitter.info.lifetime=.Cone,{2,2},{5,5}
     append(&f.sync.births,Gpu_Birth{size=1,color={1,1,1,1},normal={0,0,1},count=1})
     emitter.births={0,1}
-    read:=Range_Read{sync=&f.sync,id=1,count=emitter.capacity}
+    f.ranges=Range_Read{sync=&f.sync,id=1,count=emitter.capacity}
     for i in 0..<rhi.MAX_FRAMES_IN_FLIGHT+2 {
         testing.expect(t,frame_emitters(f,&f.sync,{emitter},1.0/60))
-        erender.frame_pass(f.app.renderer,.Simulate,range_read_pass,&read)
+        erender.frame_pass(f.app.renderer,.Simulate,range_read_pass,&f.ranges)
         testing.expect(t,gpu.renderer_frame(&f.renderer,{camera=camera,time=f32(i)/60}),f.renderer.error)
         clear(&f.sync.births)
         emitter.births={}

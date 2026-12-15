@@ -27,8 +27,10 @@ state_and_owner_refused_by_a_full_frame_are_sent_on_the_next_interval :: proc(t:
     defer test_info_destroy(&info)
     worlds:[2]Net_Test_World
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     entities:[2][2]core.Entity // per world: the one moved and the one given an owner while the frame is full
     for &world,index in worlds {
         net_test_init(&world,&info)
@@ -94,8 +96,10 @@ net_test_late_reference :: proc(t:^testing.T,body:bool) {
     defer test_info_destroy(&info)
     worlds:[2]Net_Test_World
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     entities:[2][2]core.Entity
     for &world,index in worlds {
         net_test_init(&world,&info)
@@ -217,8 +221,10 @@ a_body_replicates_the_collision_and_contact_rules_of_its_collider :: proc(t:^tes
     defer test_info_destroy(&info)
     worlds:[2]Net_Test_World
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     entities:[2][2]core.Entity // per world: the body whose collider changes, and the one its group names
     for &world,index in worlds {
         net_test_init(&world,&info)

@@ -22,7 +22,9 @@ Solver (`plugins/physics/runtime/sim`, package `mirai_physics`) depends only on 
   non-finite inputs unchanged. 3x3 inversion uses scale-relative tolerance.
 - `body_apply_force*`/`torque` accumulate until step; impulses apply immediately;
   `body_set_kinematic_target` computes 1-step velocity; `body_set_transform` teleports;
-  `body_set_type` discards contacts.
+  `body_set_type` discards contacts. Callers holding a body kinematic (entity holds, breakable
+  replay) pair `body_hold` on/off: reference-counted holds restore the underlying type when the
+  last releases (`body_set_type` while held sets that underlying type).
 
 ```odin
 w: phys.World
@@ -58,7 +60,9 @@ Radial impulse on characters uses `character_launch`.
 ### Geometry
 
 - `Geometry` union: `Sphere`, `Capsule`/`Cylinder` (local Y), `Box`, `Hull_Handle`,
-  `Mesh_Handle`, `Heightfield_Handle`. `Shape_Type` order picks shape A.
+  `Mesh_Handle`, `Heightfield_Handle`. `Shape_Type` order picks shape A (one narrow-phase routine
+  per unordered pair; manifolds live in shape A's frame with normal A -> B; box/triangle topology
+  tables are `@(rodata)`).
 - `hull_create`: validates CCW closed convex faces, builds half-edges/planes/mass.
 - **Convex radius:** boxes, cylinders (`Shape_Desc.convex_radius` < min half-axis/radius) and
   hulls (`hull_create`, core shrunk inward via `std/geom`, < CoM-to-face distance) collide as
@@ -177,7 +181,7 @@ Analytic water volumes in snapshot (drawn by [`water`](../../mirai-world/referen
 - **Spectral waves (`model = Fourier`, `fluid_spectrum.odin`):** a gaussian field of the Phillips
   spectrum by inverse FFT over `SPECTRUM_CASCADES` patches, with choppy displacement and its
   Jacobian (Tessendorf 2004, eq. 36-47; design and every choice in
-  [oceanography](../../mirai-world/references/oceanography.md)). `spectrum_mode` is the one
+  [oceanography](../../../../docs/oceanography/oceanography.md)). `spectrum_mode` is the one
   generator of the CPU and the GPU; each step (and after a snapshot copy) `fluid_spectra_refresh`
   takes the modes `|n|,|m| < SPECTRUM_CPU_MODES` of every cascade (grids of `SPECTRUM_CPU`) to the
   world time into `World.spectra` (outside snapshots, derived) while a body reaches the waves
@@ -228,8 +232,9 @@ joint := phys.joint_create(&w, jdesc)
 ## Snapshot and determinism
 
 - State = `state_arrays` + both trees + `World_State` (gravity, push/surface rules, twins,
-  cuts). New state arrays go in `state_arrays` + `World_State` counter. `world_hash` hashes all
-  state; `world_diff` pinpoints first field divergence. Worker-count invariant.
+  cuts) in padding-free, pointer-free structs (`#assert(size_of(...))`). New state arrays go in
+  `state_arrays` + `World_State` counter. `world_hash` hashes all state; `world_diff` pinpoints
+  first field divergence. Worker-count invariant.
 - `world_state_copy(&dst, &src)` + `world_kept_init` (trimmed snapshot world, never stepped)
   copy only modified 64-slot chunks (`*_get` stamps, `*_read` read-only) within the same lineage
   (idle step copies 0 bytes). Restore keeps piece hulls and zeros newer slots so generations

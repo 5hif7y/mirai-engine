@@ -12,16 +12,17 @@ import sim "plugins:physics/runtime/sim"
 
 @(test)
 a_teleport_is_a_jump_by_what_takes_the_body_from_where_it_was :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     jumps:core.Jumps
     defer delete(jumps.queue.items)
-    box:=physics_test_box(&f,{1,2,3},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
-    physics_test_step(&f,0)
+    box:=physics_test_box(f,{1,2,3},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+    physics_test_step(f,0)
 
-    physics_test_place(&f,box,{10,2,-4},mm.quat_axis_angle({0,1,0},math.PI/2))
-    physics_test_settle(&f)
+    physics_test_place(f,box,{10,2,-4},mm.quat_axis_angle({0,1,0},math.PI/2))
+    physics_test_settle(f)
     physics_places(&f.body_places,&f.requests,core.ref(&f.state),core.read(&f.rigids),core.read(&f.characters))
     physics_step(
         &f.state,core.ref(&f.settings),&f.requests,&f.events,&f.meshes,&f.app,{},
@@ -29,7 +30,7 @@ a_teleport_is_a_jump_by_what_takes_the_body_from_where_it_was :: proc(t:^testing
         &f.joints,core.read(&f.statics),core.read(&f.parents),core.read(&f.names),
         &f.transforms,&f.bodies,core.read(&f.replicas),&f.character_states,&f.joint_states,{},nil,{},{},nil,&jumps,&f.problems,{},{},{},{},{},core.ref(&f.hierarchy),{},{},{},{},nil,nil,
     )
-    physics_test_settle(&f)
+    physics_test_settle(f)
     testing.expect_value(t,f.state.stats.teleports,u64(1))
     if !testing.expect_value(t,len(jumps.queue.items),1) {return}
     jumped:=jumps.queue.items[0]
@@ -37,11 +38,11 @@ a_teleport_is_a_jump_by_what_takes_the_body_from_where_it_was :: proc(t:^testing
     // Where the body was is taken to where it was put, turned as it was turned.
     testing.expect(t,linalg.length(mm.transform_point(jumped.by,{1,2,3})-[3]f32{10,2,-4})<1e-4)
     testing.expect(t,linalg.length(mm.quat_rotate(jumped.by.rotation,[3]f32{0,0,1})-[3]f32{1,0,0})<1e-4)
-    testing.expect(t,linalg.length(physics_test_pose(&f,box).position-[3]f32{10,2,-4})<1e-4)
+    testing.expect(t,linalg.length(physics_test_pose(f,box).position-[3]f32{10,2,-4})<1e-4)
 
     // Who steps the simulation by hand, without jumps, is asked for none.
-    physics_test_place(&f,box,{0,2,0})
-    physics_test_step(&f,0)
+    physics_test_place(f,box,{0,2,0})
+    physics_test_step(f,0)
     testing.expect_value(t,len(jumps.queue.items),1)
     testing.expect_value(t,f.state.stats.teleports,u64(2))
 }
@@ -50,11 +51,12 @@ a_teleport_is_a_jump_by_what_takes_the_body_from_where_it_was :: proc(t:^testing
 // turned as the place turns the way it was going.
 @(test)
 a_place_at_rest_stops_the_body :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
-    box:=physics_test_box(&f,{1,2,3},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
-    physics_test_step(&f,0)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    box:=physics_test_box(f,{1,2,3},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+    physics_test_step(f,0)
     body:=link_find(&f.state,box).body
     quarter:=mm.quat_axis_angle({0,1,0},math.PI/2)
     cases:=[]struct{at_rest:bool,turn:mm.Quat,velocity,spin:[3]f32}{
@@ -62,12 +64,12 @@ a_place_at_rest_stops_the_body :: proc(t:^testing.T) {
     }
     for c,i in cases {
         set_velocity(&f.requests,box,{5,0,0},{0,0,2})
-        physics_test_step(&f,0)
-        physics_test_place(&f,box,{f32(i),2,0},at_rest=c.at_rest,turn=c.turn)
-        physics_test_step(&f,0)
+        physics_test_step(f,0)
+        physics_test_place(f,box,{f32(i),2,0},at_rest=c.at_rest,turn=c.turn)
+        physics_test_step(f,0)
         testing.expectf(t,linalg.length(sim.body_linear_velocity(&f.state.world,body)-c.velocity)<1e-4,"case %v goes at %v",i,sim.body_linear_velocity(&f.state.world,body))
         testing.expectf(t,linalg.length(sim.body_angular_velocity(&f.state.world,body)-c.spin)<1e-4,"case %v spins at %v",i,sim.body_angular_velocity(&f.state.world,body))
-        testing.expect(t,linalg.length(physics_test_pose(&f,box).position-[3]f32{f32(i),2,0})<1e-4)
+        testing.expect(t,linalg.length(physics_test_pose(f,box).position-[3]f32{f32(i),2,0})<1e-4)
     }
 }
 
@@ -76,17 +78,18 @@ a_place_at_rest_stops_the_body :: proc(t:^testing.T) {
 // no write of another function.
 @(test)
 a_body_that_changes_parent_where_it_is_is_no_teleport :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
-    box:=physics_test_box(&f,{5,0,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
-    physics_test_step(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    box:=physics_test_box(f,{5,0,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+    physics_test_step(f)
     section:=core.create(&f.entities)
     core.add(&f.transforms,section,core.Transform{{10,0,0},1,{1,1,1}})
     core.add(&f.parents,box,core.Parent{entity=section})
     core.edit(&f.transforms,box).position-={10,0,0}
-    physics_test_step(&f)
-    physics_test_step(&f)
+    physics_test_step(f)
+    physics_test_step(f)
     testing.expect_value(t,f.state.stats.teleports,u64(0))
     world,_:=core.world_of(&f.transforms,&f.parents,box)
     testing.expect(t,abs(world.position.x-5)<1e-3,"it stays where it was")
@@ -96,24 +99,25 @@ a_body_that_changes_parent_where_it_is_is_no_teleport :: proc(t:^testing.T) {
 // problem says how to turn it; one that puts it elsewhere is a teleport.
 @(test)
 a_write_that_only_turns_a_character_is_a_problem_that_says_how :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     e:=core.create(&f.entities)
     core.add(&f.transforms,e,core.Transform{{0,1,0},1,{1,1,1}})
     core.add(&f.colliders,e,collider_character())
     core.add(&f.characters,e,character_default())
-    physics_test_step(&f)
-    physics_test_step(&f)
+    physics_test_step(f)
+    physics_test_step(f)
     turned:=mm.quat_axis_angle({0,1,0},math.PI/2)
     core.edit(&f.transforms,e).rotation=turned
-    physics_test_step(&f)
+    physics_test_step(f)
     reported:=false
     for &p in f.problems.entries[:f.problems.count] {
         if base.text_get(p.code[:])=="physics.character_turn" && p.entity==e {reported=strings.contains(base.text_get(p.text[:]),"core.place")}
     }
     testing.expect(t,reported,"the turn that is not taken is reported, with what to do")
-    testing.expect(t,abs(linalg.dot(quaternion_vector(physics_test_pose(&f,e).rotation),quaternion_vector(turned)))<0.999,"the rotation stays that of the simulation")
+    testing.expect(t,abs(linalg.dot(quaternion_vector(physics_test_pose(f,e).rotation),quaternion_vector(turned)))<0.999,"the rotation stays that of the simulation")
 }
 
 @(private="file")
@@ -122,21 +126,22 @@ quaternion_vector :: proc(q:mm.Quat) -> [4]f32 {return {real(q),imag(q),jmag(q),
 // A Transform or a request that is not finite is a problem of its entity, and the body stays where it was.
 @(test)
 values_that_are_not_finite_leave_a_body_where_it_was_with_a_problem :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
-    e:=physics_test_box(&f,{0,2,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
-    physics_test_step(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    e:=physics_test_box(f,{0,2,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+    physics_test_step(f)
     l:=link_find(&f.state,e)
     if !testing.expect(t,l!=nil && l.kind==.Body) {return}
     was:=sim.body_position(&f.state.world,l.body)
     core.edit(&f.transforms,e).position={math.nan_f32(),2,0}
-    physics_test_step(&f)
+    physics_test_step(f)
     testing.expect(t,core.problem_find(&f.problems,e,"physics.transform")!=nil)
     testing.expect_value(t,sim.body_position(&f.state.world,l.body),was)
-    physics_test_place(&f,e,{0,math.inf_f32(1),0})
+    physics_test_place(f,e,{0,math.inf_f32(1),0})
     apply_impulse(&f.requests,e,{math.nan_f32(),0,0})
-    physics_test_step(&f)
+    physics_test_step(f)
     testing.expect(t,core.problem_find(&f.problems,e,"physics.request_value")!=nil)
     testing.expect(t,sim.finite(sim.body_position(&f.state.world,l.body),sim.body_linear_velocity(&f.state.world,l.body)))
     for &tree in f.state.world.trees {testing.expect(t,spatial.dynamic_tree_validate(&tree))}

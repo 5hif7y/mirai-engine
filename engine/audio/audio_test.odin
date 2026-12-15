@@ -117,9 +117,10 @@ world_run :: proc(w:^Heard_World,listener:^Mixer_Listeners,app:^host.App,dt:f32=
 // the other runs.
 @(test)
 each_world_keeps_its_voices_and_freeing_one_stops_only_its_own :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop=HUM,true
@@ -163,9 +164,10 @@ each_world_keeps_its_voices_and_freeing_one_stops_only_its_own :: proc(t:^testin
 // before the end of the tick carries it.
 @(test)
 a_sound_request_plays_once_and_not_again_when_its_tick_runs_again :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     problems:core.Problems
     tick:=core.Time{dt=1.0/60,playing=true}
@@ -209,9 +211,10 @@ a_sound_request_plays_once_and_not_again_when_its_tick_runs_again :: proc(t:^tes
 // assets do not have plays nothing and says so.
 @(test)
 a_sound_plays_by_its_path_in_the_assets :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     testing.expect(t,host.assets_scan(&f.assets))
     tick:=core.Time{dt=1.0/60,playing=true}
     sounds:Sound_Requests
@@ -237,9 +240,10 @@ a_sound_set_plays_its_sounds_by_weight_in_its_ranges_and_not_the_same_twice :: p
     set:=asset.SOUND_SET_DEFAULTS
     set.volume_min,set.volume_max,set.pitch_min,set.pitch_max=0.5,0.75,0.9,1.2
     set.sounds[0]={gain=2,pitch=1.5,delay=0.5}
-    f:Fixture
-    if !fixture_init(t,&f,set) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f,set) {return}
+    defer fixture_destroy(f)
     a,b:=host.content_sound(&f.app,STEP_A),host.content_sound(&f.app,STEP_B)
     last:mixer.Sound
     for _ in 0..<32 {
@@ -265,9 +269,10 @@ a_set_that_plays_all_starts_every_layer_after_its_delay_to_the_sample :: proc(t:
     set.mode=.Layered
     set.sounds[0]={gain=0.5}
     set.sounds[1]={pitch=1.5,delay=f32(DELAY)/mixer.MIXER_RATE}
-    f:Fixture
-    if !fixture_init(t,&f,set) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f,set) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     problems:core.Problems
     sounds:Sound_Requests
@@ -295,9 +300,10 @@ a_set_that_plays_all_starts_every_layer_after_its_delay_to_the_sample :: proc(t:
 // advance, keys nothing; a clock that goes back forgets what it kept.
 @(test)
 a_rollback_plays_each_sound_of_a_tick_once_and_what_only_the_correction_asks :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     E,OTHER:=core.entity_make(5,1),core.entity_make(6,1)
     Ask :: struct {sound:base.Asset_Id,by:core.Entity,at:Maybe([3]f32)}
@@ -352,8 +358,9 @@ a_cue_plays_its_sound_once_per_entity_and_tick_through_a_rollback :: proc(t:^tes
     channel:=cue_channel(cue)
     testing.expect(t,channel==core.birth_channel("dust"))
     for c in cases {
-        f:Fixture
-        if !fixture_init(t,&f) {return}
+        f:=new(Fixture)
+        defer free(f)
+        if !fixture_init(t,f) {return}
         played:Sounds_Played
         sounds:Sound_Requests
         births:core.Births
@@ -371,7 +378,7 @@ a_cue_plays_its_sound_once_per_entity_and_tick_through_a_rollback :: proc(t:^tes
         for b in births.log.items {testing.expect(t,b.channel==channel && b.normal=={0,1,0})}
         core.value_free(&sounds,type_info_of(Sound_Requests))
         core.value_free(&births,type_info_of(core.Births))
-        fixture_destroy(&f)
+        fixture_destroy(f)
     }
 }
 
@@ -382,9 +389,10 @@ a_cue_plays_its_sound_once_per_entity_and_tick_through_a_rollback :: proc(t:^tes
 // assets lack and what the editor loop asks keep nothing.
 @(test)
 each_sound_request_keeps_what_became_of_it :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     testing.expect(t,host.assets_scan(&f.assets))
     E:=core.entity_make(5,1)
     listeners:=Mixer_Listeners{count=1}
@@ -427,9 +435,10 @@ each_sound_request_keeps_what_became_of_it :: proc(t:^testing.T) {
 // so the tick that runs again on the restored copy still finds what it played.
 @(test)
 the_sounds_played_stay_out_of_the_copies_of_the_world :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     info,described:=test_info(t,Played_World)
     if !described {return}
     defer test_info_destroy(&info)
@@ -478,9 +487,10 @@ the_sounds_played_stay_out_of_the_copies_of_the_world :: proc(t:^testing.T) {
 // Its gain is that of its volume, its draw, its bus and its distance.
 @(test)
 a_voice_says_how_it_is_heard_and_at_what_gain :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     sound:=host.content_sound(&f.app,HUM)
     playing:=mixer.voice_play(m,sound,mixer.VOICE_DEFAULT)
@@ -509,9 +519,10 @@ a_voice_says_how_it_is_heard_and_at_what_gain :: proc(t:^testing.T) {
 
 @(test)
 buses_take_their_gain_filter_and_ducking_from_the_settings :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     settings:Audio_Settings
     hall:=Reverb{room_size=0.9,damping=0.3,wet=0.8,width=1}
@@ -559,9 +570,10 @@ buses_take_their_gain_filter_and_ducking_from_the_settings :: proc(t:^testing.T)
 
 @(test)
 without_a_listener_the_view_hears_and_moving_gives_it_a_velocity :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop,source.spatial,source.doppler,source.max_distance=HUM,true,true,1,100
     w:Heard_World
@@ -606,9 +618,10 @@ wall_probe :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:
 
 @(test)
 a_source_behind_a_wall_is_muffled_and_comes_back_over_its_fade :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop,source.spatial=HUM,true,true
     w:Heard_World
@@ -653,9 +666,10 @@ half_wall_probe :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ig
 // and what hides it lets through what its material says.
 @(test)
 a_wide_source_behind_the_edge_of_a_wall_is_partly_hidden :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop,source.spatial=HUM,true,true
     w:Heard_World
@@ -688,9 +702,10 @@ a_wide_source_behind_the_edge_of_a_wall_is_partly_hidden :: proc(t:^testing.T) {
 // a closet of lower priority stays under it.
 @(test)
 the_reverb_is_that_of_the_volumes_the_listener_is_in :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     w:Audio_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
@@ -737,9 +752,10 @@ the_reverb_is_that_of_the_volumes_the_listener_is_in :: proc(t:^testing.T) {
 
 @(test)
 unchanged_bus_stamps_skip_applying_settings_until_a_revision_changes :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     settings:Audio_Settings
     volumes:=AUDIO_VOLUMES_DEFAULT
     revision:=u64(1)
@@ -766,9 +782,10 @@ unchanged_bus_stamps_skip_applying_settings_until_a_revision_changes :: proc(t:^
 // listeners; back in the air, all are those of the settings and the room.
 @(test)
 the_medium_of_each_listener_dulls_the_master_or_its_voices :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     volumes:=AUDIO_VOLUMES_DEFAULT
     water:=Medium{lowpass=700,reverb={room_size=0.3,damping=0.9,wet=0.6,width=0.5},weight=1}
@@ -918,9 +935,10 @@ the_output_follows_the_setting_and_the_default_plays_while_it_is_not_connected :
 a_voice_is_tuned_in_place_and_a_quiet_source_writes_nothing :: proc(t:^testing.T) {
     set:=asset.SOUND_SET_DEFAULTS
     set.volume_min,set.volume_max,set.pitch_min,set.pitch_max=0.5,0.75,0.9,1.2
-    f:Fixture
-    if !fixture_init(t,&f,set) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f,set) {return}
+    defer fixture_destroy(f)
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop,source.volume,source.pitch=STEPS,true,0.8,2
     w:Heard_World
@@ -946,9 +964,10 @@ a_voice_is_tuned_in_place_and_a_quiet_source_writes_nothing :: proc(t:^testing.T
 // plays, and so does one that still plays.
 @(test)
 one_more_play_plays_a_source_again :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound=HUM
@@ -982,9 +1001,10 @@ one_more_play_plays_a_source_again :: proc(t:^testing.T) {
 // sight, both come out sample for sample alike, through the same cheap path.
 @(test)
 a_placed_request_plays_as_a_source_at_its_place :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     testing.expect_value(t,mixer.mixer_output(m),Output_Kind.Speakers)
     at:=[3]f32{0.5,0,-1}
@@ -1024,9 +1044,10 @@ a_placed_request_plays_as_a_source_at_its_place :: proc(t:^testing.T) {
 // one brings it back where its loop would be.
 @(test)
 the_loudest_sources_hold_the_voices_and_the_others_keep_their_time :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     voices:=mixer.voices_free(m)
     listener:Mixer_Listeners
@@ -1097,9 +1118,10 @@ the_loudest_sources_hold_the_voices_and_the_others_keep_their_time :: proc(t:^te
     // muting to virtual and through a clock pause/resume, even across
     // non-chunk-aligned renders.
     {
-        sf:Fixture
-        if !fixture_init(t,&sf) {return}
-        defer fixture_destroy(&sf)
+        sf:=new(Fixture)
+        defer free(sf)
+        if !fixture_init(t,sf) {return}
+        defer fixture_destroy(sf)
         slistener:Mixer_Listeners
         left_src:=AUDIO_SOURCE_DEFAULT;left_src.sound,left_src.loop,left_src.pan=HUM,true,-1
         right_src:=AUDIO_SOURCE_DEFAULT;right_src.sound,right_src.loop,right_src.pan=HUM,true,1
@@ -1152,9 +1174,10 @@ the_loudest_sources_hold_the_voices_and_the_others_keep_their_time :: proc(t:^te
 // nothing and says so.
 @(test)
 a_source_of_hostile_values_is_refused :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     nan:=math.nan_f32()
     Case :: struct {name:string,change:proc(s:^Audio_Source,nan:f32)}
     for c in ([?]Case{
@@ -1186,8 +1209,9 @@ a_request_is_heard_as_its_set_says :: proc(t:^testing.T) {
     for c in ([?]struct{max_distance:f32,plays:bool}{{300,true},{20,false}}) {
         set:=asset.SOUND_SET_DEFAULTS
         set.hearing={attenuation=.Inverse,min_distance=1,max_distance=c.max_distance,rolloff=1,reverb=0.6,priority=7}
-        f:Fixture
-        if !fixture_init(t,&f,set) {return}
+        f:=new(Fixture)
+        defer free(f)
+        if !fixture_init(t,f,set) {return}
         m:=f.app.mixer
         problems:core.Problems
         listener:=Mixer_Listeners{slots={0={rotation=1}},count=1}
@@ -1206,7 +1230,7 @@ a_request_is_heard_as_its_set_says :: proc(t:^testing.T) {
             testing.expect(t,near.reverb==0.6 && m.shadows[0].priority==7 && m.shadows[1].priority==7)
         }
         core.value_free(&sounds,type_info_of(Sound_Requests))
-        fixture_destroy(&f)
+        fixture_destroy(f)
     }
 }
 
@@ -1233,9 +1257,10 @@ listener_add :: proc(w:^Audio_World,position:[3]f32) -> core.Entity {
 // dulls only the voices heard from it.
 @(test)
 each_source_is_heard_from_its_nearest_listener_of_a_split_screen :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     listeners:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop,source.spatial,source.max_distance=HUM,true,true,50
@@ -1319,9 +1344,10 @@ each_source_is_heard_from_its_nearest_listener_of_a_split_screen :: proc(t:^test
 a_request_near_any_listener_plays_from_the_nearest :: proc(t:^testing.T) {
     set:=asset.SOUND_SET_DEFAULTS
     set.hearing={attenuation=.Inverse,min_distance=1,max_distance=20,rolloff=1,priority=1}
-    f:Fixture
-    if !fixture_init(t,&f,set) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f,set) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     problems:core.Problems
     listeners:=Mixer_Listeners{slots={0={rotation=1},1={position={300,0,0},rotation=1}},count=2}
@@ -1349,9 +1375,10 @@ a_layered_set_plays_its_sounds_in_step_shaped_by_its_parameters :: proc(t:^testi
     // The first layer fades out as the intensity rises; both rise in pitch.
     set.curves[0]={parameter=1,target=.Gain,layer=1,count=2,points={0={0,1},1={1,0}}}
     set.curves[1]={parameter=1,target=.Pitch,count=2,points={0={0,1},1={1,1.5}}}
-    f:Fixture
-    if !fixture_init(t,&f,set) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f,set) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop=STEPS,true
@@ -1408,9 +1435,10 @@ a_layered_set_plays_its_sounds_in_step_shaped_by_its_parameters :: proc(t:^testi
 a_source_starts_again_when_its_set_loads_again :: proc(t:^testing.T) {
     set:=asset.SOUND_SET_DEFAULTS
     set.mode=.Layered
-    f:Fixture
-    if !fixture_init(t,&f,set) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f,set) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop=STEPS,true
@@ -1443,9 +1471,10 @@ a_source_starts_again_when_its_set_loads_again :: proc(t:^testing.T) {
 // names counts whole, and once when the medium names the same.
 @(test)
 the_medium_of_the_listeners_blends_the_buses_to_its_snapshot :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     settings:Audio_Settings
     testing.expect(t,audio_bus_setting_set(&settings,{bus=BUS_MUSIC,filters={0={kind=.Lowpass,frequency=8000}}}))
@@ -1510,9 +1539,10 @@ layers_of_other_pitches_and_delays_end_once_each :: proc(t:^testing.T) {
         set:=asset.SOUND_SET_DEFAULTS
         set.mode=.Layered
         set.sounds[0].pitch,set.sounds[1].pitch,set.sounds[1].delay=c.pitches[0],c.pitches[1],c.delay
-        f:Fixture
-        if !fixture_init(t,&f,set) {return}
-        defer fixture_destroy(&f)
+        f:=new(Fixture)
+        defer free(f)
+        if !fixture_init(t,f,set) {return}
+        defer fixture_destroy(f)
         m:=f.app.mixer
         listener:Mixer_Listeners
         source:=AUDIO_SOURCE_DEFAULT;source.sound,source.pitch=STEPS,c.pitch
@@ -1539,9 +1569,10 @@ layers_of_other_pitches_and_delays_end_once_each :: proc(t:^testing.T) {
 // buses are when it is named.
 @(test)
 buses_blend_to_a_snapshot_over_its_seconds :: proc(t:^testing.T) {
-    f:Fixture
-    if !fixture_init(t,&f) {return}
-    defer fixture_destroy(&f)
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
     m:=f.app.mixer
     settings:Audio_Settings
     hall:=Reverb{room_size=0.9,damping=0.3,wet=0.8,width=1}

@@ -285,7 +285,10 @@ At tick end `Jumps` transforms it across the subtree so interpolation starts on 
 
 `core/world.odin`, `core/world_data.odin`: generated `World_Info` drives generic code via
 `World_Ref{data, info, place}` (or `World_Read` for read-only reflection without settling or
-bumping revisions):
+bumping revisions). Walk project types via `^runtime.Type_Info` (`Table_Info.info`,
+`Storage_Info.info`, `raw_*`, `value_copy`, `value_free`, `serial.schema_add_type_info`), never
+`typeid`, because project types live in the dynamic library (`serial.schema_add($T)` is only for
+engine-known types):
 
 - `world_settle` settles a `World` outside loops; `world_run` runs selected library steps in
   phase order with binding, settle and temporary `Time` (`physics.step_world`,

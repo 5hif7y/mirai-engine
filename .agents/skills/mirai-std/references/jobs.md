@@ -54,8 +54,7 @@ run): what a frame waits for and what outlives frames never share a waiter.
   `parallel_for` inside a background task queues background helpers, of the counter it waits for.
 - A wait never runs another task given to `run` (another model of an import, a read of a plugin):
   a lock held across a wait is never taken again on the same thread by an unrelated task, which
-  would wait for itself while every other thread waits for it
-  (`a_wait_never_runs_another_job_given_to_run`).
+  would wait for itself while every other thread waits for it.
 - Background tasks run on all threads but one at once (at least one): frames keep the owner and a
   helper. An idle thread takes a background task first while there is a place, so frames that
   follow each other without a gap do not starve it. A background task whose wait finds nothing it
@@ -65,8 +64,7 @@ run): what a frame waits for and what outlives frames never share a waiter.
 - **Stuck:** when every thread of the system waits with nothing it may run, the job it waits for
   is in the middle of a queue no idle thread drains. Each waiter then runs the last task of its
   own queue (the owner first of all in a wait outside any task, so a frame resolves it), the one
-  way left to progress
-  (`background_jobs_that_wait_for_their_children_complete_with_every_place_taken`).
+  way left to progress.
 - A frame task does not wait for background work: with one thread nobody else could run it.
 
 ## `parallel_for`
@@ -105,10 +103,3 @@ the mode of tests and deterministic runs.
   jobs run during another step's wait. With `nil` the system stops recording.
 - `system_stats` adds the counters of the workers; `temp_peak` is the most that a single task or
   range requested from temporary memory.
-
-## Verification
-
-- After touching deques or waiting, repeat the executable at least 20 times and once with
-  `--release`: `./mirai test std/jobs -keep-executable`.
-- Benchmarks:
-  `./mirai test std/jobs --release -define:MIRAI_BENCH=true -define:ODIN_TEST_THREADS=1`.

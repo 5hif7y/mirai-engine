@@ -7,15 +7,16 @@ import "mirai:core"
 // says whose it is and which, a copy of the simulation knows it too, and only its owner ends it.
 @(test)
 a_library_makes_and_ends_bodies_of_its_own :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.gravity={0,-9.81,0}
-    box:=physics_test_box(&f,{0,2,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+    box:=physics_test_box(f,{0,2,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
     ground:=core.create(&f.entities)
     _,no_simulation:=owned_body_create(&f.state,{7,ground,42},{},1)
     testing.expect_value(t,no_simulation,Owned_Error.Invalid)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     _,no_owner:=owned_body_create(&f.state,{0,ground,42},{},1)
     testing.expect_value(t,no_owner,Owned_Error.Invalid)
     body,error:=owned_body_create(&f.state,{7,ground,42},{0,-1,0},1)
@@ -23,8 +24,8 @@ a_library_makes_and_ends_bodies_of_its_own :: proc(t:^testing.T) {
     shape:=owned_shape_create(&f.state,&f.collision,body,{collider=collider_box({5,0.5,5}),position={0,0.5,0},rotation=1,user=9})
     testing.expect(t,shape!={})
     testing.expect(t,owned_shape_create(&f.state,&f.collision,body,{collider=collider_hull(),rotation=1})=={},"a primitive only")
-    for _ in 0..<120 {physics_test_step(&f)}
-    testing.expect(t,abs(physics_test_pose(&f,box).position.y-0.5)<0.02,"the box rests on it")
+    for _ in 0..<120 {physics_test_step(f)}
+    testing.expect(t,abs(physics_test_pose(f,box).position.y-0.5)<0.02,"the box rests on it")
 
     // Its box is of the bodies made for it, apart from that of a body of its own, which it lacks.
     _,own:=body_bounds(core.ref(&f.state),ground)

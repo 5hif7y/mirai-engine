@@ -10,6 +10,7 @@ import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
 import "mirai:host"
+import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -187,7 +188,8 @@ a_manual_editor_closes_after_idle_monotonic_or_wall_time :: proc(t:^testing.T) {
     if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return}
     defer api_close(&session)
     st:=api_state(&session)
-    dummy_device:rhi.Device
+    dummy_device:=new(rhi.Device)
+    defer free(dummy_device)
     app:host.App
     session.app=&app
     Case :: struct {
@@ -207,7 +209,7 @@ a_manual_editor_closes_after_idle_monotonic_or_wall_time :: proc(t:^testing.T) {
     }
     for c in cases {
         session.quit=false
-        app.device=&dummy_device if c.device else nil
+        app.device=dummy_device if c.device else nil
         st.manual=c.manual
         st.in_call=1 if c.in_call else 0
         now_tick:=time.tick_now()
@@ -219,4 +221,113 @@ a_manual_editor_closes_after_idle_monotonic_or_wall_time :: proc(t:^testing.T) {
         api_idle_close(&session)
         testing.expectf(t,session.quit==c.quits,"%s: quit=%v want %v",c.name,session.quit,c.quits)
     }
+}
+
+@(test)
+editor_engine_status_compact_by_default_and_exposes_host_memory :: proc(t:^testing.T) {
+    world:Api_Diagnostics_Test_Editor
+    edits:history.Edits
+    info:core.World_Info
+    session,described:=api_diagnostics_session(t,&world,&edits,&info)
+    if !described {return}
+    defer test_info_destroy(&info)
+    steps:=[8]core.Step_Info{
+        {name="step0"},{name="step1"},{name="step2"},{name="step3"},
+        {name="step4"},{name="step5"},{name="step6"},{name="step7"},
+    }
+    info.steps=steps[:]
+    app:host.App
+    renderer:=new(gpu.Renderer,context.temp_allocator)
+    app.renderer=renderer
+    step_ns:=[8]u64{1e6,8e6,2e6,7e6,3e6,6e6,4e6,5e6}
+    app.step_ns=step_ns[:]
+    app.stats.frames=10
+    app.stats.fps=60
+    renderer.stats.gpu_ms=4.5
+    renderer.stats.host_memory=3
+    renderer.stats.render_width,renderer.stats.render_height=1280,720
+    renderer.stats.visible_kinds[.Static]={instances=12,clusters=40,triangles=8000}
+    renderer.stats.tested_kinds[.Static]={instances=20,clusters=80,triangles=16000}
+    renderer.stats.rastered_triangles[.Static]=5000
+    renderer.stats.small_triangles[.Static]=120
+    renderer.stats.shadow.maps=2
+    renderer.stats.cull_dropped[.Chunks]=4
+    counter:gpu.Extension_Counter
+    base.text_set(counter.name[:],"custom")
+    counter.values={1,2,3,4}
+    renderer.stats.counters=make([]gpu.Extension_Counter,1,context.temp_allocator)
+    renderer.stats.counters[0]=counter
+    timings:=[8]rhi.Gpu_Timing{
+        {name="pass0",ms=0.2,commands={draws=1}},
+        {name="pass1",ms=3.5,commands={draws=2}},
+        {name="pass2",ms=0.4,commands={draws=3}},
+        {name="pass3",ms=2.8,commands={draws=4}},
+        {name="pass4",ms=1.1,commands={draws=5}},
+        {name="pass5",ms=4.2,commands={draws=6}},
+        {name="pass6",ms=0.9,commands={draws=7}},
+        {name="pass7",ms=1.9,commands={draws=8}},
+    }
+    renderer.stats.timings=timings[:]
+    gui:Editor_Ui
+    edit_world:Api_Diagnostics_Test_World
+    document:Document
+    selection:history.Selection
+    build:Build_State
+    session.app=&app
+    session.gui=&gui
+    session.edit_world=&edit_world
+    session.document=&document
+    session.selection=&selection
+    session.build=&build
+    api_opened,api_problem:=api_open(&session,0,true,listen=false)
+    if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return}
+    defer api_close(&session)
+    state:=api_state(&session)
+    state.poll_temp=context.temp_allocator
+    method:=api.method_find(&state.server,"engine.status")
+    if !testing.expect(t,method!=nil) {return}
+
+    run_status :: proc(t:^testing.T,state:^Api_State,method:^api.Method,params:string) -> json.Object {
+        out:serial.Writer
+        serial.writer_init(&out)
+        defer serial.writer_destroy(&out)
+        base.arena_reset(&state.server.scratch)
+        error,ok:=api.method_execute(&state.server,method,params,&out)
+        testing.expectf(t,ok,"%s: %v",params,error)
+        value,parsed:=json.parse(serial.writer_bytes(&out),allocator=context.temp_allocator)
+        testing.expectf(t,parsed==.None,"%v",parsed)
+        return value.(json.Object)
+    }
+
+    // Default compact payload omits heavy render breakdowns and caps gpu_timings/functions to top 5.
+    compact:=run_status(t,state,method,"{}")
+    testing.expect_value(t,compact["gpu_ms"].(json.Float),4.5)
+    gm:=compact["gpu_memory"].(json.Object)
+    testing.expect_value(t,int(gm["host_memory"].(json.Float)),3)
+    for heavy in ([]string{"tested_kinds","visible_kinds","rastered_triangles","small_triangles","shadow_maps","counters","cull_dropped"}) {
+        testing.expectf(t,heavy not_in compact,"compact engine.status must omit %s",heavy)
+    }
+    compact_gpu:=compact["gpu_timings"].(json.Array)
+    if testing.expect_value(t,len(compact_gpu),API_STATUS_COMPACT_TOP) {
+        testing.expect_value(t,compact_gpu[0].(json.Object)["name"].(json.String),"pass5")
+        testing.expect_value(t,compact_gpu[1].(json.Object)["name"].(json.String),"pass1")
+        testing.expect(t,"commands" not_in compact_gpu[0].(json.Object),"compact gpu_timings omit commands")
+    }
+    compact_fn:=compact["functions"].(json.Array)
+    testing.expect_value(t,len(compact_fn),API_STATUS_COMPACT_TOP)
+
+    // Restore step_ns for detail:true check.
+    for v,i in ([8]u64{1e6,8e6,2e6,7e6,3e6,6e6,4e6,5e6}) {app.step_ns[i]=v}
+    app.stats.frames=20
+    detailed:=run_status(t,state,method,`{"detail":true}`)
+    for heavy in ([]string{"tested_kinds","visible_kinds","rastered_triangles","small_triangles","shadow_maps","counters","cull_dropped"}) {
+        testing.expectf(t,heavy in detailed,"detail engine.status must include %s",heavy)
+    }
+    detailed_gpu:=detailed["gpu_timings"].(json.Array)
+    if testing.expect_value(t,len(detailed_gpu),8) {
+        testing.expect_value(t,detailed_gpu[0].(json.Object)["name"].(json.String),"pass0")
+        testing.expect(t,"commands" in detailed_gpu[0].(json.Object),"detail gpu_timings include commands")
+    }
+    testing.expect_value(t,len(detailed["functions"].(json.Array)),8)
+    testing.expect_value(t,int(detailed["gpu_memory"].(json.Object)["host_memory"].(json.Float)),3)
 }

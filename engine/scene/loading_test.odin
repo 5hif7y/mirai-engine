@@ -137,9 +137,10 @@ loading_frames :: proc(t:^testing.T,p:^Loading_Project,loads:[]^Load_Job,frames:
 // is larger than the byte budget or disappears between the scan and the read.
 @(test)
 blocking_texture_loads_bound_the_reads_and_release_before_the_first_frame :: proc(t:^testing.T) {
-    p:Loading_Project
-    if !loading_open(t,&p,"texture-batches",2) {return}
-    defer loading_close(&p)
+    p:=new(Loading_Project)
+    defer free(p)
+    if !loading_open(t,p,"texture-batches",2) {return}
+    defer loading_close(p)
     ids:[host.ASSET_ARRIVALS+3]base.Asset_Id
     pixels:[8*8*4]u8
     for &id,i in ids {
@@ -188,16 +189,17 @@ blocking_texture_loads_bound_the_reads_and_release_before_the_first_frame :: pro
 // each frame the load has, and the large mesh in a frame of its own.
 @(test)
 a_load_reads_in_jobs_and_a_large_asset_goes_in_a_frame_alone :: proc(t:^testing.T) {
-    p:Loading_Project
-    if !loading_open(t,&p,"jobs",2) {return}
-    defer loading_close(&p)
+    p:=new(Loading_Project)
+    defer free(p)
+    if !loading_open(t,p,"jobs",2) {return}
+    defer loading_close(p)
     BIG :: base.Asset_Id{0x10ad,1}
     SMALL :: base.Asset_Id{0x10ad,2}
     MATERIAL :: base.Asset_Id{0x10ad,3}
     TEXTURE :: base.Asset_Id{0x10ad,4}
     LEVEL :: base.Asset_Id{0x10ad,5}
-    loading_mesh(t,&p,BIG,host.LOAD_FRAME_BYTES+(1<<20))
-    loading_mesh(t,&p,SMALL,host.LOAD_FRAME_BYTES/4,MATERIAL)
+    loading_mesh(t,p,BIG,host.LOAD_FRAME_BYTES+(1<<20))
+    loading_mesh(t,p,SMALL,host.LOAD_FRAME_BYTES/4,MATERIAL)
     pixels:=make([]u8,256*256*4)
     defer delete(pixels)
     mips:=[1][]u8{pixels}
@@ -205,7 +207,7 @@ a_load_reads_in_jobs_and_a_large_asset_goes_in_a_frame_alone :: proc(t:^testing.
     info:=asset.MATERIAL_DEFAULTS
     info.maps.base_color.texture=TEXTURE
     testing.expect_value(t,asset.material_save(fmt.tprintf("%s/stone.mat",p.folder),&p.types,{id=MATERIAL,info=info}),asset.Error.None)
-    loading_scene(t,&p,LEVEL,{SMALL,BIG})
+    loading_scene(t,p,LEVEL,{SMALL,BIG})
     host.assets_scan(&p.assets)
 
     job,error:=load_begin(&p.app,LEVEL)
@@ -223,7 +225,7 @@ a_load_reads_in_jobs_and_a_large_asset_goes_in_a_frame_alone :: proc(t:^testing.
     if testing.expect_value(t,len(job.items),4) {
         for item,i in job.items {testing.expect_value(t,item.prepared.source.kind,kinds[i])}
     }
-    if !loading_frames(t,&p,{job},&frames) {return}
+    if !loading_frames(t,p,{job},&frames) {return}
     for frame in frames {
         testing.expect(t,frame.bytes<=host.LOAD_FRAME_BYTES || frame.taken[0]==1,"past the bytes of a frame only one asset, alone")
     }
@@ -241,23 +243,24 @@ a_load_reads_in_jobs_and_a_large_asset_goes_in_a_frame_alone :: proc(t:^testing.
 // is resident at the end of the first frame with nothing busy.
 @(test)
 a_load_reports_its_phases_and_the_assets_that_finish_after_it :: proc(t:^testing.T) {
-    p:Loading_Project
-    if !loading_open(t,&p,"profile",2) {return}
-    defer loading_close(&p)
+    p:=new(Loading_Project)
+    defer free(p)
+    if !loading_open(t,p,"profile",2) {return}
+    defer loading_close(p)
     p.assets.load_profile=&p.app.load_profile
     defer host.load_profile_destroy(&p.app)
     MESH :: base.Asset_Id{0x10ad,0x21}
     LATER :: base.Asset_Id{0x10ad,0x22}
     LEVEL :: base.Asset_Id{0x10ad,0x23}
-    loading_mesh(t,&p,MESH,host.LOAD_FRAME_BYTES/8)
-    loading_mesh(t,&p,LATER,host.LOAD_FRAME_BYTES/8)
-    loading_scene(t,&p,LEVEL,{MESH})
+    loading_mesh(t,p,MESH,host.LOAD_FRAME_BYTES/8)
+    loading_mesh(t,p,LATER,host.LOAD_FRAME_BYTES/8)
+    loading_scene(t,p,LEVEL,{MESH})
     host.assets_scan(&p.assets)
 
     job,error:=load_begin(&p.app,LEVEL)
     if !testing.expect_value(t,error,Error.None) {return}
     frames:=make([dynamic]Loading_Frame,context.temp_allocator)
-    if !loading_frames(t,&p,{job},&frames) {return}
+    if !loading_frames(t,p,{job},&frames) {return}
     host.load_profile_frame(&p.app,true)
     summary,found:=host.load_summary(&p.app,.Scene,host.LOAD_SLOWEST,context.temp_allocator)
     if !testing.expect(t,found) {return}
@@ -294,9 +297,10 @@ a_load_reports_its_phases_and_the_assets_that_finish_after_it :: proc(t:^testing
 // and a load to its end waits for the compression. Nothing it plays holds a rest pose meanwhile.
 @(test)
 a_load_waits_for_the_animations_its_world_can_play :: proc(t:^testing.T) {
-    p:Loading_Project
-    if !loading_open(t,&p,"animations",2) {return}
-    defer loading_close(&p)
+    p:=new(Loading_Project)
+    defer free(p)
+    if !loading_open(t,p,"animations",2) {return}
+    defer loading_close(p)
     p.app.animation_cache=""
     CLIPS :: base.Asset_Id{0xa111,1}
     PREFAB :: base.Asset_Id{0xa111,2}
@@ -306,8 +310,8 @@ a_load_waits_for_the_animations_its_world_can_play :: proc(t:^testing.T) {
     tracks:=[1]asset.Animation_Track_Desc{{target="hips",property=.Position,keys=keys[:]}}
     clips:=[1]asset.Animation_Clip_Desc{{name="walk",tracks=tracks[:]}}
     testing.expect_value(t,asset.animation_save(fmt.tprintf("%s/walk.anim",p.folder),&p.types,{id=CLIPS,clips=clips[:]}),asset.Error.None)
-    loading_scene(t,&p,PREFAB,{CLIPS},prefab=true)
-    loading_scene(t,&p,LEVEL,{PREFAB})
+    loading_scene(t,p,PREFAB,{CLIPS},prefab=true)
+    loading_scene(t,p,LEVEL,{PREFAB})
     host.assets_scan(&p.assets)
 
     job,error:=load_begin(&p.app,LEVEL)
@@ -331,18 +335,19 @@ a_load_waits_for_the_animations_its_world_can_play :: proc(t:^testing.T) {
 // each frame, and together no more than a frame has.
 @(test)
 loads_under_way_share_every_frame :: proc(t:^testing.T) {
-    p:Loading_Project
-    if !loading_open(t,&p,"share",2) {return}
-    defer loading_close(&p)
+    p:=new(Loading_Project)
+    defer free(p)
+    if !loading_open(t,p,"share",2) {return}
+    defer loading_close(p)
     loads:[3]^Load_Job
     defer {for job in loads {if job!=nil {load_free(job)}}}
     for &job,l in loads {
         meshes:[4]base.Asset_Id
         for &mesh,i in meshes {
             mesh={0x5a,u64(l*4+i+1)}
-            loading_mesh(t,&p,mesh,host.LOAD_FRAME_BYTES/8)
+            loading_mesh(t,p,mesh,host.LOAD_FRAME_BYTES/8)
         }
-        loading_scene(t,&p,{0x5b,u64(l+1)},meshes[:])
+        loading_scene(t,p,{0x5b,u64(l+1)},meshes[:])
     }
     host.assets_scan(&p.assets)
     for &job,l in loads {
@@ -361,7 +366,7 @@ loads_under_way_share_every_frame :: proc(t:^testing.T) {
         jobs.wait(&p.app.jobs,jobs.OWNER,&job.counter)
     }
     frames:=make([dynamic]Loading_Frame,context.temp_allocator)
-    if !loading_frames(t,&p,loads[:],&frames) {return}
+    if !loading_frames(t,p,loads[:],&frames) {return}
     first:=frames[0]
     testing.expect(t,first.taken[0]>0 && first.taken[1]>0 && first.taken[2]>0,"each load takes its part of the first frame")
     for frame in frames {testing.expect(t,frame.bytes<=host.LOAD_FRAME_BYTES,"together no more than a frame")}
@@ -373,17 +378,18 @@ loads_under_way_share_every_frame :: proc(t:^testing.T) {
 // registry.
 @(test)
 a_load_reads_only_the_sections_that_load_with_it :: proc(t:^testing.T) {
-    p:Loading_Project
-    if !loading_open(t,&p,"rule",0) {return}
-    defer loading_close(&p)
+    p:=new(Loading_Project)
+    defer free(p)
+    if !loading_open(t,p,"rule",0) {return}
+    defer loading_close(p)
     WITH :: base.Asset_Id{0x7e,1}
     MANUAL :: base.Asset_Id{0x7e,2}
     LEVEL :: base.Asset_Id{0x7e,3}
     OTHER :: base.Asset_Id{0x7e,4}
-    loading_scene(t,&p,WITH,nil)
-    loading_scene(t,&p,MANUAL,nil)
-    loading_scene(t,&p,OTHER,nil)
-    loading_scene(t,&p,LEVEL,nil,{{scene=WITH},{scene=MANUAL,rule=.Manual}})
+    loading_scene(t,p,WITH,nil)
+    loading_scene(t,p,MANUAL,nil)
+    loading_scene(t,p,OTHER,nil)
+    loading_scene(t,p,LEVEL,nil,{{scene=WITH},{scene=MANUAL,rule=.Manual}})
     host.assets_scan(&p.assets)
     job,error:=load_begin(&p.app,LEVEL)
     if !testing.expect_value(t,error,Error.None) {return}
@@ -400,14 +406,15 @@ a_load_reads_only_the_sections_that_load_with_it :: proc(t:^testing.T) {
 // that loaded is no longer there.
 @(test)
 the_sections_loading_tell_how_far_they_are :: proc(t:^testing.T) {
-    p:Loading_Project
-    if !loading_open(t,&p,"sections",0) {return}
-    defer loading_close(&p)
+    p:=new(Loading_Project)
+    defer free(p)
+    if !loading_open(t,p,"sections",0) {return}
+    defer loading_close(p)
     ROOM :: base.Asset_Id{0x5ec,1}
     LAMP :: base.Asset_Id{0x5ec,2}
     meshes:=[2]base.Asset_Id{{0x5ec,3},{0x5ec,4}}
-    for mesh in meshes {loading_mesh(t,&p,mesh,host.LOAD_FRAME_BYTES*6/10)}
-    loading_scene(t,&p,LAMP,meshes[1:],prefab=true)
+    for mesh in meshes {loading_mesh(t,p,mesh,host.LOAD_FRAME_BYTES*6/10)}
+    loading_scene(t,p,LAMP,meshes[1:],prefab=true)
     {
         lamp:asset.Scene
         file:asset.Asset
@@ -445,7 +452,7 @@ the_sections_loading_tell_how_far_they_are :: proc(t:^testing.T) {
         core.settle(&p.info,w,nil)
     }
     // Its scene is read and asks for the prefab its instance follows.
-    step(&p,world,&requests,&loads,&loading,&problems)
+    step(p,world,&requests,&loads,&loading,&problems)
     if !testing.expect_value(t,loading.count,1) {return}
     item:=loading.items[0]
     testing.expect_value(t,item.entity,e)
@@ -453,12 +460,12 @@ the_sections_loading_tell_how_far_they_are :: proc(t:^testing.T) {
     testing.expect_value(t,item.loading.scene,ROOM)
     testing.expect(t,item.loading.done==1 && item.loading.total==2,"read one of the two documents found")
     // The prefab, for what spawns it, and the first mesh: the second does not fit in the frame.
-    step(&p,world,&requests,&loads,&loading,&problems)
+    step(p,world,&requests,&loads,&loading,&problems)
     if !testing.expect_value(t,loading.count,1) {return}
     item=loading.items[0]
     testing.expect_value(t,item.loading.phase,Load_Phase.Warming)
     testing.expect(t,item.loading.done==2 && item.loading.total==3,"the prefab and one of its two meshes")
-    step(&p,world,&requests,&loads,&loading,&problems)
+    step(p,world,&requests,&loads,&loading,&problems)
     testing.expect_value(t,loading.count,0)
     reference,_:=core.get(&w.references,e)
     testing.expect_value(t,reference.loaded,ROOM)
@@ -494,15 +501,16 @@ a_load_waits_while_a_library_names_what_it_names :: proc(t:^testing.T) {
 // with what they take: a spawn after it is whole in the call.
 @(test)
 a_spawn_of_a_prefab_not_loaded_returns_its_root_and_jobs_fill_it :: proc(t:^testing.T) {
-    p:Loading_Project
-    if !loading_open(t,&p,"spawn",2) {return}
-    defer loading_close(&p)
+    p:=new(Loading_Project)
+    defer free(p)
+    if !loading_open(t,p,"spawn",2) {return}
+    defer loading_close(p)
     MESH :: base.Asset_Id{0x5a,1}
     PREFAB :: base.Asset_Id{0x5a,2}
     LEVEL :: base.Asset_Id{0x5a,3}
-    loading_mesh(t,&p,MESH,host.LOAD_FRAME_BYTES/8)
-    loading_scene(t,&p,PREFAB,{MESH},prefab=true)
-    loading_scene(t,&p,LEVEL,{PREFAB})
+    loading_mesh(t,p,MESH,host.LOAD_FRAME_BYTES/8)
+    loading_scene(t,p,PREFAB,{MESH},prefab=true)
+    loading_scene(t,p,LEVEL,{PREFAB})
     host.assets_scan(&p.assets)
     w:=host.app_world_ref(&p.app,p.world)
     warms:Prefab_Warms
@@ -535,7 +543,7 @@ a_spawn_of_a_prefab_not_loaded_returns_its_root_and_jobs_fill_it :: proc(t:^test
     // A copy of an entity of a section that is not loaded waits the same way, and takes it.
     section:=PREFAB
     section[1]=5
-    loading_scene(t,&p,section,{MESH,MESH})
+    loading_scene(t,p,section,{MESH,MESH})
     host.assets_scan(&p.assets)
     loads:=p.assets.stats.loads
     copied,copy_error:=spawn_member(core.commands_of(w),&p.assets,section,0,2,{position={4,0,0},rotation=1,scale={1,1,1}})
@@ -554,13 +562,13 @@ a_spawn_of_a_prefab_not_loaded_returns_its_root_and_jobs_fill_it :: proc(t:^test
     // A scene whose field names the prefab reads it with what it takes: the next spawn is whole at once.
     other:=PREFAB
     other[1]=4
-    loading_scene(t,&p,other,{MESH},prefab=true)
-    loading_scene(t,&p,LEVEL,{other})
+    loading_scene(t,p,other,{MESH},prefab=true)
+    loading_scene(t,p,LEVEL,{other})
     host.assets_scan(&p.assets)
     job,begun:=load_begin(&p.app,LEVEL)
     if !testing.expect_value(t,begun,Error.None) {return}
     frames:=make([dynamic]Loading_Frame,context.temp_allocator)
-    if !loading_frames(t,&p,{job},&frames) {return}
+    if !loading_frames(t,p,{job},&frames) {return}
     testing.expect(t,host.assets_loaded(&p.assets,other),"the load read the prefab its field names")
     _,error=load_end(job,w)
     testing.expect_value(t,error,Error.None)

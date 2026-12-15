@@ -222,6 +222,7 @@ Input_Map :: struct {
 // What every action of the map is doing this tick, by value of Action.
 Actions :: struct {
     states:[ACTION_CAPACITY]Action_State,
+    taken:[ACTION_CODES]u8, // chord consumption across samples of this seat or frame slot
     count:u32, // the values below it are updated
 }
 
@@ -385,7 +386,7 @@ binding_gamepad_stick :: proc "contextless" (stick:Gamepad_Stick,scale:f32=1,dea
 // The binding, driving its action only while the keys or buttons of chord
 // are held too: binding_chord(binding_key(.S),code_key(.Left_Control)). A held
 // chord in use takes its inputs from the bindings with a shorter chord or
-// none, so Ctrl+S does not also press S. At most CHORD_CAPACITY, and no axis:
+// none, keeping each button until release. At most CHORD_CAPACITY, and no axis:
 // the map refuses more.
 binding_chord :: proc "contextless" (binding:Input_Binding,chord:..Input_Code) -> (b:Input_Binding) {
     b=binding
@@ -780,14 +781,14 @@ actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,co
             if binding_active(m,i,layers,higher) {base.bits_set(enabled,i)}
         }
     }
-    down,latched:[ACTION_CODES/64]u64
+    down,latched,released:[ACTION_CODES/64]u64
     axes:[ACTION_AXES]f32
     accum:[ACTION_CAPACITY]si.Accum
-    taken:[ACTION_CODES]u8
     taken_axes:[ACTION_AXES]u8
+    if !compiled.chorded {actions.taken={}}
     state:=si.Input{
-        down=down[:],latched_down=latched[:],axes=axes[:],accum=accum[:],
-        taken=taken[:],taken_axes=taken_axes[:],states=actions.states[:count],
+        down=down[:],latched_down=latched[:],latched_up=released[:],axes=axes[:],accum=accum[:],
+        taken=actions.taken[:],taken_axes=taken_axes[:],states=actions.states[:count],
         bindings=compiled.bindings[:compiled.count],binding_count=compiled.count,
         kinds=compiled.kinds[:count],action_count=count,chorded=compiled.chorded,
         tap=m.tap_seconds>0?m.tap_seconds:TAP_SECONDS,
@@ -799,9 +800,15 @@ actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,co
     }
     for key in core.Key {feed(&state,u16(si.CODE_KEYBOARD)+u16(key),key in input.keys_down,key in input.keys_pressed)}
     for button in core.Mouse_Button {feed(&state,u16(si.CODE_MOUSE)+u16(button),button in input.mouse_down,button in input.mouse_pressed)}
+    for key in input.keys_released {base.bits_set(released[:],int(si.CODE_KEYBOARD)+int(key))}
+    for b in input.mouse_released {base.bits_set(released[:],int(si.CODE_MOUSE)+int(b))}
     any:[core.Gamepad_Axis]f32
     for &pad,index in input.gamepads {
         if !pad.connected {continue}
+        for b in pad.released {
+            base.bits_set(released[:],int(si.code_gamepad(u16(index),u16(b))))
+            base.bits_set(released[:],int(si.code_gamepad(u16(GAMEPAD_ANY),u16(b))))
+        }
         for button in core.Gamepad_Button {
             down,pressed:=button in pad.down,button in pad.pressed
             feed(&state,u16(si.code_gamepad(u16(index),u16(button))),down,pressed)
@@ -825,7 +832,7 @@ actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,co
     }
 
     if ignored!=nil && (previous!=nil || ignored.codes!={}) {
-        context_buttons_update(&state,m,input,dt,enabled,ignored,previous)
+        context_buttons_update(&state,m,dt,enabled,ignored,previous)
     } else {bindings_update(&state,dt,enabled,compiled.observers)}
     for i in count..<int(actions.count) {actions.states[i]={}}
     actions.count=u32(count)
@@ -852,6 +859,7 @@ bindings_update :: proc(state:^si.Input,dt:f32,enabled:[]u64,observers:Action_Ma
     copy(states[:],state.states)
     sample:=state^
     sample.latched_down,sample.accum,sample.states=latched[:],accum[:],states[:]
+    sample.latched_up=nil
     sample.chorded=false
     si.input_update(&sample,dt,observe[:])
     si.input_update(state,dt,consume[:])

@@ -298,10 +298,43 @@ a_held_chord_takes_its_codes_from_the_shorter_bindings :: proc(t:^testing.T) {
     step(&in_,{KEY_S},false)
     step(&in_,{KEY_CTRL},true)
     testing.expect(t,action_pressed(&in_,crouch) && !action_down(&in_,save),"Ctrl alone crouches")
+    Tick :: struct {ctrl,s,save,back:bool}
+    for tick,i in ([?]Tick{
+        {true,true,true,false},
+        {false,true,false,false},
+        {false,true,false,false},
+        {false,false,false,false},
+        {false,true,false,true},
+        {true,true,true,false},
+        {true,false,false,false},
+        {true,true,true,false},
+        {true,false,false,false},
+        {false,true,false,true},
+    }) {
+        input_set_code(&in_,KEY_CTRL,tick.ctrl)
+        input_set_code(&in_,KEY_S,tick.s)
+        input_update(&in_,TEST_DT)
+        testing.expect_value(t,action_pressed(&in_,save),tick.save)
+        testing.expect_value(t,action_down(&in_,save),tick.save)
+        testing.expect_value(t,action_pressed(&in_,back),tick.back)
+        testing.expect_value(t,action_down(&in_,back),tick.back)
+        testing.expect(t,!action_down(&in_,crouch))
+        if i==0 {testing.expect(t,action_released(&in_,crouch))}
+        if i==1 {testing.expect(t,action_released(&in_,save))}
+    }
+    step(&in_,{KEY_CTRL},true)
+    input_set_code(&in_,KEY_CTRL,false)
+    input_set_code(&in_,KEY_S,false)
     step(&in_,{KEY_S},true)
-    testing.expect(t,action_pressed(&in_,save) && !action_down(&in_,back) && action_released(&in_,crouch),"Ctrl+S saves and nothing else")
-    step(&in_,{KEY_CTRL},false)
-    testing.expect(t,action_released(&in_,save) && action_pressed(&in_,back),"S, still held, steps back once the chord lets go")
+    testing.expect(t,action_pressed(&in_,back),"release and re-press between samples")
+    input_release_all(&in_)
+    step(&in_,{KEY_CTRL},true)
+    input_set_code(&in_,KEY_S,true)
+    step(&in_,{KEY_S},false)
+    testing.expect(t,action_tapped(&in_,save) && !action_pressed(&in_,back))
+    input_set_code(&in_,KEY_CTRL,false)
+    step(&in_,{KEY_S},true)
+    testing.expect(t,action_pressed(&in_,back),"a chord tap has already released S")
 
     // The wheel scrolls, and with Shift held zooms instead.
     KEY_SHIFT :: Input_Code(16)

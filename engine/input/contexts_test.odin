@@ -61,7 +61,7 @@ a_context_takes_shared_controls_and_only_a_modal_one_hides_other_actions :: proc
 }
 
 @(test)
-a_non_modal_chord_takes_controls_only_while_in_use :: proc(t:^testing.T) {
+a_non_modal_chord_keeps_consumed_keys_until_release :: proc(t:^testing.T) {
     m:=menu_bindings()
     input_map_bind(&m,JUMP,binding_key(.S))
     input_map_action(&m,SAVE,.Button)
@@ -77,13 +77,24 @@ a_non_modal_chord_takes_controls_only_while_in_use :: proc(t:^testing.T) {
         testing.expect_value(t,action(&actions,JUMP).pressed,key==.S)
         testing.expect(t,!action(&actions,SAVE).down)
     }
-    device:=core.Input{keys_down={.Left_Control,.S}}
-    actions_update(&actions,&m,&device,1.0/60,&menu)
-    testing.expect(t,action(&actions,SAVE).pressed && action(&actions,JUMP).released)
-    testing.expect(t,!action(&actions,MOVE).down)
-    device.keys_down={.Left_Control,.W}
-    actions_update(&actions,&m,&device,1.0/60,&menu)
-    testing.expect(t,action(&actions,MOVE).down && action(&actions,SAVE).released)
+    for stack in ([2]^Context_Stack{&menu,nil}) {
+        device:=core.Input{keys_down={.Left_Control,.S}}
+        actions_update(&actions,&m,&device,1.0/60,&menu)
+        testing.expect(t,action(&actions,SAVE).pressed && action(&actions,JUMP).released)
+        testing.expect(t,!action(&actions,MOVE).down)
+        device={keys_down={.S},keys_released={.Left_Control}}
+        actions_update(&actions,&m,&device,1.0/60,stack)
+        testing.expect(t,action(&actions,SAVE).released)
+        for a in ([2]Action{JUMP,MOVE}) {
+            testing.expect(t,!action(&actions,a).pressed && !action(&actions,a).down)
+        }
+        device={keys_down={.W},keys_released={.S}}
+        actions_update(&actions,&m,&device,1.0/60,stack)
+        testing.expect(t,action(&actions,MOVE).down)
+        device={keys_down={.S},keys_pressed={.S}}
+        actions_update(&actions,&m,&device,1.0/60,stack)
+        testing.expect(t,action(&actions,JUMP).pressed && action(&actions,MOVE).vector.y<0)
+    }
 }
 
 @(test)
@@ -124,7 +135,7 @@ pass_through_actions_leave_shared_controls_available :: proc(t:^testing.T) {
     m.actions[SAVE].pass_through=true
     menu:=Context_Stack{layers={0=MENU},count=1}
     for mixed in ([2]bool{false,true}) {
-        if mixed {input_map_bind(&m,JUMP,binding_chord(binding_key(.J),.Left_Shift))}
+        if mixed {input_map_bind(&m,JUMP,binding_chord(binding_key(.S),.Left_Shift))}
         input_map_compile(&m)
         device:=core.Input{keys_down={.Space,.S}}
         actions:Actions
@@ -134,6 +145,21 @@ pass_through_actions_leave_shared_controls_available :: proc(t:^testing.T) {
         device.keys_down={.Left_Control,.S}
         actions_update(&actions,&m,&device,1.0/60,&menu)
         testing.expect(t,action(&actions,SAVE).pressed && action(&actions,MOVE).down)
+        device={keys_down={.S},keys_released={.Left_Control}}
+        actions_update(&actions,&m,&device,1.0/60,&menu)
+        testing.expect(t,action(&actions,SAVE).released && action(&actions,MOVE).down)
+        if mixed {
+            device={keys_down={.Left_Shift,.Left_Control,.S}}
+            actions_update(&actions,&m,&device,1.0/60,&menu)
+            testing.expect(t,action(&actions,JUMP).pressed && action(&actions,SAVE).pressed)
+            testing.expect(t,!action(&actions,MOVE).down)
+            device={keys_down={.Left_Control,.S},keys_released={.Left_Shift}}
+            actions_update(&actions,&m,&device,1.0/60,&menu)
+            testing.expect(t,action(&actions,SAVE).down && !action(&actions,MOVE).down)
+            device={keys_down={.S},keys_released={.S,.Left_Control},keys_pressed={.S}}
+            actions_update(&actions,&m,&device,1.0/60,&menu)
+            testing.expect(t,action(&actions,MOVE).pressed)
+        }
     }
 }
 

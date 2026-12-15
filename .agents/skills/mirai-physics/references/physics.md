@@ -181,7 +181,7 @@ Analytic water volumes in snapshot (drawn by [`water`](../../mirai-world/referen
 - **Spectral waves (`model = Fourier`, `fluid_spectrum.odin`):** a gaussian field of the Phillips
   spectrum by inverse FFT over `SPECTRUM_CASCADES` patches, with choppy displacement and its
   Jacobian (Tessendorf 2004, eq. 36-47; design and every choice in
-  [oceanography](../../mirai-world/references/oceanography.md)). `spectrum_mode` is the one
+  [oceanography](../../../../docs/oceanography/oceanography.md)). `spectrum_mode` is the one
   generator of the CPU and the GPU; each step (and after a snapshot copy) `fluid_spectra_refresh`
   takes the modes `|n|,|m| < SPECTRUM_CPU_MODES` of every cascade (grids of `SPECTRUM_CPU`) to the
   world time into `World.spectra` (outside snapshots, derived) while a body reaches the waves

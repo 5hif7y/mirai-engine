@@ -59,10 +59,11 @@ with no call from the game.
 - **Prompt:** the HUD is the game's. Show what the focused target offers from its own components
   (a name, a price) and the binding of the action; the engine keeps no prompt text.
 
-Plugins register a query with `scene.interaction_provider_register` on the host's per-world
-`scene.Interaction_Providers`. Skip registration when `time.resimulating`. Supply the final
-world point in `Interaction_Candidate.position`, including any offset. Use `instance=0` for an
-entity or a stable nonzero key for an instance. Events and state carry `target` and `instance`.
+To supply spatial targets, declare a `@(storage,life="host",shared)` struct with a single
+`scene.Interaction_Provider` field. Set its `query` in the storage default. The scene discovers
+the provider automatically, including during replay. Read the supplied world without allocating.
+Include any offset in the final world point in `Interaction_Candidate.position`. Use `instance=0`
+for an entity or a stable nonzero key for an instance. Events and state carry both keys.
 
 The `templates/game` wall is an example: hold `E` at it to shatter it (`game_shatter`), and the HUD
 says so (`game_prompt`).

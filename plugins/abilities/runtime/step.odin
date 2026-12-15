@@ -220,7 +220,13 @@ local_follow :: proc(t:^Tick,e:core.Entity,u:^Actor) {
     if u.local.run==run {return}
     l:=local_edit(t,u)
     ticks:=f32(t.tick-u.state.start) if run!=0 && t.tick>u.state.start else 0
-    l.run,l.own,l.span_open,l.span_start,l.end_since=run,ticks*pace_tick(t,u.animated),0,{},0
+    local_run(l,run,ticks*pace_tick(t,u.animated))
+}
+
+@(private)
+local_run :: proc(l:^Ability_Local,run:u64,own:f32) {
+    l.run,l.own,l.action_serial=run,own,0
+    l.span_open,l.span_start,l.end_since=0,{},0
     l.hit_count,l.targets,l.windows=0,{},{}
 }
 
@@ -879,10 +885,9 @@ ability_start :: proc(t:^Tick,e:core.Entity,u:^Actor,ref:core.Record(Ability),a:
     }
     state:=core.edit_at(t.states,u.state_row)
     state.ability,state.start=ref,t.tick
-    l.run,l.own,l.span_open,l.span_start,l.end_since=t.tick+1,0,0,{},0
-    l.hit_count,l.targets,l.windows=0,{},{}
+    local_run(l,t.tick+1,0)
     event_push(t,{kind=.Started,entity=e,ability=ref,window=-1})
-    if name:=ability_name_text(&a.action);name!="" {anim.play(t.w.animations,u.animated,name)}
+    if name:=ability_name_text(&a.action);name!="" {l.action_serial=anim.play(t.w.animations,u.animated,name)}
 }
 
 // Ends the running ability at at: its open windows close, their moves stop and its animation
@@ -898,15 +903,17 @@ ability_end :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability,at:Ability_Time,ki
             event_push(t,{kind=.Window_End,entity=e,ability=ref,window=i8(i),cue=w.cue})
             if w.move.velocity!={} {locomotion.remove_moves(t.w.moves,u.driver,MOVE_ID+u32(i))}
         }
-        if kind!=.Completed || a.hold {
-            if name:=ability_name_text(&a.action);name!="" && (next==nil || ability_name_text(&next.action)!=name) {anim.stop(t.w.animations,u.animated,name)}
+        if u.local.action_serial!=0 && (kind!=.Completed || a.hold) {
+            name:=ability_name_text(&a.action)
+            if next==nil || ability_name_text(&next.action)!=name {
+                anim.stop(t.w.animations,u.animated,name,serial=u.local.action_serial)
+            }
         }
     }
     state:=core.edit_at(t.states,u.state_row)
     state.ability,state.start={},0
     l:=local_edit(t,u)
-    l.run,l.own,l.span_open,l.span_start,l.end_since=0,0,0,{},0
-    l.hit_count,l.targets,l.windows=0,{},{}
+    local_run(l,0,0)
     event_push(t,{kind=kind,entity=e,ability=ref,window=-1})
 }
 
@@ -925,9 +932,7 @@ time_advance :: proc(t:^Tick,e:core.Entity,u:^Actor) -> (before:Ability_Time) {
     return
 }
 
-// Updates state.span_open from Animation_Events (.Span_Begin / .Span_End) for clip-span-bound
-// windows of the running ability a of entity e. When a.action is set, only events from that
-// action match (unnamed clips are ignored); when a.action is empty, any action or clip matches.
+// A locally requested play owns its spans. Replicas follow the action by name.
 @(private)
 span_advance :: proc(t:^Tick,u:^Actor,cached:^Ability_Span_Cache,at_local:i64) {
     if !cached.any || t.w.anim_events.ptr==nil || len(t.w.anim_events.items)==0 {return}
@@ -935,6 +940,7 @@ span_advance :: proc(t:^Tick,u:^Actor,cached:^Ability_Span_Cache,at_local:i64) {
     for ev in t.w.anim_events.items {
         if ev.entity!=u.animated || (ev.kind!=.Span_Begin && ev.kind!=.Span_End) {continue}
         if cached.action!=0 && ev.action!=cached.action {continue}
+        if u.local.action_serial!=0 && ev.serial!=u.local.action_serial {continue}
         for hash,i in cached.windows {
             if hash==0 || hash!=ev.name {continue}
             bit:=u16(1)<<u16(i)

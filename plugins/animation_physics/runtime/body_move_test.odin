@@ -162,10 +162,12 @@ feet_fade_out_and_back_without_replacing_contact :: proc(t:^testing.T) {
     append(&runtime.rigs,anim.Modifier_Rig{entity=e,asset=id,character=1})
     rig:=&runtime.rigs[0]
     rig.first[int(anim.Modifier_Kind.Grounding)+1]=1
-    append(&rig.controls,anim.Modifier_Control_State{name=name,start=1,target=1,enabled=true,
-        base_weight=1,base_enabled=true})
+    if !testing.expect(t,core.pool_resize(&runtime.controls,&rig.groups.controls,1) &&
+        core.pool_resize(&runtime.overrides,&rig.groups.overrides,1)) {return}
+    view:=anim.modifier_rig(core.ref(&runtime),e)
+    view.controls[0]={name=name,start=1,target=1,enabled=true,base_weight=1,base_enabled=true}
     contact:=anim.Modifier_Request{rig=e,kind=.Grounding,name=name,enabled=true,goal=true,weight=.4}
-    append(&rig.overrides,contact)
+    view.overrides[0]=contact
     requests:anim.Animation_Requests
     defer delete(requests.modifiers.items)
     Case :: struct {mode:locomotion.Locomotion_Mode,standing:bool,blend:f32}
@@ -183,7 +185,7 @@ feet_fade_out_and_back_without_replacing_contact :: proc(t:^testing.T) {
             anim.modifier_take(&runtime,core.ref(&assets),&requests,nil,duration/2)
             actual,enabled,_,_,_,_,ok:=anim.modifier_influence(core.ref(&runtime),e,.Grounding,name)
             testing.expectf(t,ok && enabled==(weight>0) && abs(actual-weight)<1e-5,"%v step %d: %v",c,i,actual)
-            testing.expect(t,rig.overrides[0]==contact && feet.global_contact==.7)
+            testing.expect(t,view.overrides[0]==contact && feet.global_contact==.7)
         }
     }
 }

@@ -28,6 +28,7 @@ MOTION_WARP_HALF_LIFE :: .1 // seconds the turn and stride of the legs take to c
 Motion_Window :: struct {
     name:[32]u8 `mirai:"text"`,
     translation,rotation:bool `mirai:"optional"`,
+    freeze_target:bool `mirai:"optional,label=Keep the target transform from window entry"`,
     axes:[3]bool `mirai:"optional"`,
     weight:f32 `mirai:"optional,min=0,max=1"`,
 }
@@ -45,7 +46,7 @@ motion_profile_check :: proc(profile:Motion_Profile) -> bool {
     return true
 }
 
-Motion_Clock :: struct {player:lib.Player,from,to:f32,root:Root_Motion,weight:f32,active,mirror:bool} // mirror: the clip moves the rig reflected
+Motion_Clock :: struct {player:lib.Player,serial:u64,from,to:f32,root:Root_Motion,weight:f32,active,mirror:bool} // mirror: the clip moves the rig reflected
 @(private)
 Motion_Window_Span :: struct {window:u8,from,to,end:f32}
 Motion_Error :: enum u8 {None,Invalid,Missing_Profile,Unbound_Bone,Missing_Target,Unsupported_Clock,Capacity,Out_Of_Memory}
@@ -81,6 +82,10 @@ Motion_Instance :: struct {
     legs:[16]lib.Pose_Warp_Limb,
     spine_count,leg_count:u8,
     window_names:[MOTION_WINDOWS]u64, // base.name_hash of each warp window of its .character, the span of a clip it warps
+    frozen:u64, // bit per window continuing into the next interval
+    frozen_clip:lib.Clip,
+    frozen_serial:u64,
+    frozen_to:f32,
     target_start:int,
     target_count:u8,
     locomotion:Motion_Locomotion,
@@ -94,6 +99,7 @@ Motion_Target_Entry :: struct {
     entity:core.Entity,
     target:Motion_Target,
     binding:Spatial_Target_Binding,
+    frozen:mm.Transform,
 }
 @(storage)
 Motion_Runtime :: struct {
@@ -185,6 +191,7 @@ motion_bind :: proc(instance:^Motion_Instance,state:^Playing,content:^Character_
     instance.profile,instance.revision,instance.bound=content.id,content.revision,state.bound
     instance.bound_valid=false
     instance.window_names={}
+    instance.frozen=0
     for &window,w in content.set.motion.windows[:min(len(content.set.motion.windows),MOTION_WINDOWS)] {instance.window_names[w]=base.name_hash(base.text_get(window.name[:]))}
     instance.spine_count,instance.leg_count=0,0
     instance.error=.None;instance.window=-1
@@ -335,7 +342,10 @@ motion_apply_root :: proc(runtime:^Motion_Runtime,characters:^Character_Assets,l
     if !motion_bind(instance,state,definition) {return false}
     instance.window=-1;instance.remaining_error=0;instance.error=.None;instance.source_velocity={}
     if !finite(dt) || dt<0 || !profile_weight(base_weight) || clock.active && !profile_weight(clock.weight) {instance.error=.Invalid;return false}
-    if content==nil || !state.root_enabled || seeking || dt==0 || !state.was_playing {return true}
+    if !seeking && (dt==0 || !state.was_playing) {return true}
+    continuing:=instance.frozen
+    instance.frozen=0
+    if content==nil || !state.root_enabled || seeking {return true}
     if !clock.active && clock.player.clip!=0 {return true}
     player:=state.fader.current
     if clock.active {player=clock.player}
@@ -343,7 +353,7 @@ motion_apply_root :: proc(runtime:^Motion_Runtime,characters:^Character_Assets,l
     instance.source_velocity=mm.transform_vector(actor,state.motion.translation)/dt
     if !profile_vector(instance.source_velocity) {instance.error=.Invalid;return false}
     if !finite(player.speed) {instance.error=.Invalid;return false}
-    if player.speed==0 {return true}
+    if player.speed==0 {instance.frozen=continuing;return true}
     if player.speed<0 {instance.error=.Unsupported_Clock;return true}
     influence:=clock.weight if clock.active else base_weight
     if influence==0 {return true}
@@ -353,7 +363,8 @@ motion_apply_root :: proc(runtime:^Motion_Runtime,characters:^Character_Assets,l
     from:=clock.from if clock.active else state.prev_fader.current.time if state.prev_fader.current.clip==player.clip else max(player.time-span,0)
     to:=clock.to if clock.active else from+span
     if !finite(from) || !finite(to) || to<from {instance.error=.Unsupported_Clock;return true}
-    if lib.clip_data(&content.lib,player.clip).loop==.Once {to=min(to,duration)}
+    loop:=lib.clip_data(&content.lib,player.clip).loop
+    if loop==.Once {to=min(to,duration)}
     root:Root_Motion
     if clock.active {root=clock.root} else if state.program.ready && state.program.has_root {root=state.program.root} else if state.clip>=0 && state.clip<len(content.roots) {
         root=clip_root(content,lib.Clip(state.clip+1))
@@ -376,13 +387,24 @@ motion_apply_root :: proc(runtime:^Motion_Runtime,characters:^Character_Assets,l
         for slot>0 && spans[slot-1].from>a {spans[slot]=spans[slot-1];slot-=1}
         spans[slot]={u8(w),a,b,end};span_count+=1
     }
+    if instance.frozen_clip!=player.clip || instance.frozen_serial!=clock.serial ||
+        abs(instance.frozen_to-from)>1e-5 {continuing=0}
     original:=state.motion
     for span in spans[:span_count] {
         w:=int(span.window);window:=&definition.set.motion.windows[w];a,b,end:=span.from,span.to,span.end
-        target:^Motion_Target
+        target:^mm.Transform
         for &entry in motion_targets_of(core.ref(runtime),instance.entity) {
             value:=&entry.target
-            if value.name==window.name && value.enabled && value.resolved {target=value;break}
+            if value.name!=window.name || !value.enabled {continue}
+            bit:=u64(1)<<span.window
+            if window.freeze_target && continuing&bit!=0 {
+                target=&entry.frozen
+            } else if value.resolved {
+                target=&value.world
+                if window.freeze_target {entry.frozen=value.world}
+            }
+            if window.freeze_target && target!=nil && b<end {instance.frozen|=bit}
+            break
         }
         if target==nil {instance.error=.Missing_Target;continue}
         prefix,prefix_turn:=motion_root_sample(content,state,clock.mirror,player.clip,root_target,from,a)
@@ -393,15 +415,19 @@ motion_apply_root :: proc(runtime:^Motion_Runtime,characters:^Character_Assets,l
         remaining,remaining_turn:=motion_root_sample(content,state,clock.mirror,player.clip,root_target,a,end)
         moved_local:=mm.transform_inverse_vector(window_actor,mm.transform_vector(actor,moved))
         remaining_local:=mm.transform_inverse_vector(window_actor,mm.transform_vector(actor,remaining))
-        corrected,ok:=lib.root_motion_warp(window_actor,{position=moved_local,rotation=turned,scale={1,1,1}},{position=remaining_local,rotation=remaining_turn,scale={1,1,1}},target.world,(b-a)/(end-a),{translation=window.translation && root.translation,rotation=window.rotation && root.rotation,axes=window.axes,weight=window.weight*influence})
+        corrected,ok:=lib.root_motion_warp(window_actor,{position=moved_local,rotation=turned,scale={1,1,1}},{position=remaining_local,rotation=remaining_turn,scale={1,1,1}},target^,(b-a)/(end-a),{translation=window.translation && root.translation,rotation=window.rotation && root.rotation,axes=window.axes,weight=window.weight*influence})
         if !ok {state.motion=original;instance.error=.Invalid;return false}
         correction:=mm.transform_inverse_vector(actor,mm.transform_vector(window_actor,corrected.position-moved_local))
         for enabled,axis in window.axes {if enabled {state.motion.translation[axis]+=correction[axis]}}
         if window.rotation && root.rotation {turn:=prefix_turn*corrected.rotation*conj(turned)*conj(prefix_turn);state.motion.rotation=linalg.normalize0(turn*state.motion.rotation)}
         if !profile_vector(state.motion.translation) || !profile_rotation(state.motion.rotation) {state.motion=original;instance.error=.Invalid;return false}
         endpoint:=mm.transform_compose(window_actor,corrected)
-        instance.remaining_error=linalg.length(target.world.position-endpoint.position)
+        instance.remaining_error=linalg.length(target.position-endpoint.position)
         instance.window=i32(w)
+    }
+    if instance.frozen!=0 {
+        instance.frozen_clip,instance.frozen_serial=player.clip,clock.serial
+        instance.frozen_to,_=lib.loop_time(loop,duration,to)
     }
     return true
 }

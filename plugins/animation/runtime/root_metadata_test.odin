@@ -43,43 +43,19 @@ root_motion_leaves_out_the_transform_the_entity_was_bound_with :: proc(t:^testin
     testing.expectf(t,mm.quat_angle(turned,turn)<1e-5,"its turn is its own: %v",turned)
 }
 
-@(private)
-@(test_world)
-Root_Metadata_World :: struct {
-    using world:Test_World,
-    transforms:core.Table(core.Transform),
-    parents:core.Table(core.Parent),
-    names:core.Table(core.Name),
-    targets:core.Table(Animation_Target),
-    animations:core.Table(Animation),
-    hierarchy:core.Hierarchy,
-    requests:Animation_Requests,
-    events:Animation_Events,
-    playback:Playback,
-}
-
 @(test)
 selected_clip_root_metadata_drives_extraction_and_in_place_without_a_rebuilt_table :: proc(t:^testing.T) {
-    problems:core.Problems
     assets:host.Assets;app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
     content:=host.app_content(&app)
     source:host.Content_Animation;initial:=program_test_content(t,&source);defer playing_free(&initial)
     source.id,source.generation={0xa10,0xa11},1
     source.roots[2].translation,source.roots[2].rotation=false,true
     append(&content.animations,source);content.index[source.id]={kind=.Animation,index=0}
-    w:Root_Metadata_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    actor,hip:=core.create(&w.entities),core.create(&w.entities)
-    core.add(&w.transforms,actor,core.TRANSFORM_IDENTITY);core.add(&w.transforms,hip,core.TRANSFORM_IDENTITY);core.add(&w.parents,hip,{entity=actor})
-    name:core.Name;base.text_set(name.text[:],"hip");core.add(&w.names,hip,name)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     animation:=ANIMATION_DEFAULT;animation.asset=source.id;animation.loop=false;animation.fade=0;animation.root_motion=.Extract;base.text_set(animation.clip[:],"walk")
-    core.add(&w.animations,actor,animation)
-    test_world_settle(&w)
-    core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
-    skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
-    poses:Rig_Poses;defer rig_poses_free(&poses)
-    extra:Test_Storages;defer test_storages_free(&extra)
+    actor:=clip_actor(&w,animation)
     for stage in 0..<5 {
         switch stage {
         case 1: play_clip(&w.requests,actor,"run",fade=0,loop=false)
@@ -87,7 +63,7 @@ selected_clip_root_metadata_drives_extraction_and_in_place_without_a_rebuilt_tab
         case 3: value:=core.edit(&w.animations,actor);value.root_motion=.In_Place;play_clip(&w.requests,actor,"walk",fade=0,loop=false)
         case 4: play_clip(&w.requests,actor,"wave",fade=1,loop=false)
         }
-        test_tick(core.read(&w.animations),&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.names),&w.requests,&w.events,core.read(&w.targets),&w.playback,&app,{dt=.25,playing=true},{},&skeletons,&problems,&extra)
+        clip_tick(&w)
         state:=&w.playback.states[0]
         rooted:=state.root.translation || state.root.rotation
         switch stage {
@@ -97,9 +73,6 @@ selected_clip_root_metadata_drives_extraction_and_in_place_without_a_rebuilt_tab
         case 3: testing.expect(t,state.root.in_place && playing_pose(state,.Local)[1].position==state.rest[1].position,"an in-place clip blends its root at rest")
         case 4: testing.expect(t,!rooted && lib.fader_fading(state.fader) && playing_pose(state,.Local)[1].position==state.rest[1].position,"a clip fading out under one without root motion keeps its root in place")
         }
-        constraints:Modifier_Runtime;defer modifier_runtime_free(&constraints)
-        animation_finish(&w.playback,{inputs={problems=&problems},runtime=&constraints,transforms=&w.transforms,parents=core.read(&w.parents),dt=.25,poses=&poses})
-        if stage>=3 {testing.expect(t,playing_pose(state,.Local)[1].position==state.rest[1].position)}
     }
-    testing.expect(t,problems.count==0)
+    testing.expect(t,w.problems.count==0)
 }

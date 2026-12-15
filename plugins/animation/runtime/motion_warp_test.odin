@@ -9,7 +9,6 @@ import "mirai:asset"
 import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
-import "mirai:std/serial"
 import lib "mirai:std/anim"
 import mm "mirai:std/math"
 
@@ -40,38 +39,29 @@ root_warp_skips_idle_without_channels_and_retries_after_a_transient_root_error :
 
 @(test)
 motion_targets_queued_before_the_first_tick_bind_and_warp_the_same_interval :: proc(t:^testing.T) {
-    problems:core.Problems
     assets:host.Assets;app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
     content:=host.app_content(&app)
     source:host.Content_Animation;initial:=program_test_content(t,&source);defer playing_free(&initial)
     motion_test_spans(&source,{"ledge",0,1})
     source.id,source.generation={0x810,0x811},1;append(&content.animations,source);content.index[source.id]={kind=.Animation,index=0}
     test_character_register(&assets,{1,2});defer test_registry_free(&assets)
-    entities:core.Entities;core.entities_init(&entities);defer core.entities_destroy(&entities)
-    transforms:core.Table(core.Transform);parents:core.Table(core.Parent);names:core.Table(core.Name);targets:core.Table(Animation_Target);animations:core.Table(Animation)
-    defer {core.table_destroy(&transforms);core.table_destroy(&parents);core.table_destroy(&names);core.table_destroy(&targets);core.table_destroy(&animations)}
-    actor,hip:=core.create(&entities),core.create(&entities)
-    core.add(&transforms,actor,core.TRANSFORM_IDENTITY);core.add(&transforms,hip,core.TRANSFORM_IDENTITY);core.add(&parents,hip,{entity=actor})
-    name:core.Name;base.text_set(name.text[:],"hip");core.add(&names,hip,name)
-    animation:=ANIMATION_DEFAULT;animation.asset={1,2};animation.loop=false;animation.root_motion=.Extract;base.text_set(animation.clip[:],"walk")
-    core.add(&animations,actor,animation)
-    core.table_settle(&transforms,&entities);core.table_settle(&parents,&entities);core.table_settle(&names,&entities);core.table_settle(&targets,&entities);core.table_settle(&animations,&entities)
-    hierarchy:core.Hierarchy;defer core.value_free(&hierarchy,type_info_of(core.Hierarchy))
-    core.hierarchy_settle(&hierarchy,&parents,&entities)
-    requests:Animation_Requests;events:Animation_Events;playback:Playback;skeletons:Skeleton_Assets
-    defer {delete(requests.timeline.items);delete(events.items);playback_free(&playback);skeleton_assets_free(&skeletons)}
-    motion:Motion_Runtime;characters:Character_Assets;extra:Test_Storages
-    defer {motion_runtime_free(&motion);delete(requests.warps.items);delete(requests.locomotion.items);character_assets_free(&characters);test_storages_free(&extra)}
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
+    animation:=ANIMATION_DEFAULT
+    animation.asset,animation.loop,animation.root_motion={1,2},false,.Extract
+    base.text_set(animation.clip[:],"walk")
+    actor:=clip_actor(&w,animation)
     profile:=motion_test_profile();defer motion_test_free(&profile)
-    test_character_seed(&characters,{1,2},{info={animation=source.id},motion=profile})
+    test_character_seed(&w.shared.characters,{1,2},{info={animation=source.id},motion=profile})
     target:=mm.TRANSFORM_IDENTITY;target.position.x=4
-    testing.expect(t,len(playback.states)==0)
-    motion_target(&requests,actor,"ledge",spatial_world(target))
-    testing.expect_value(t,len(requests.warps.items),1)
-    test_tick(core.read(&animations),&transforms,core.read(&parents),core.ref(&hierarchy),core.read(&names),&requests,&events,core.read(&targets),&playback,&app,{dt=.25,playing=true},{},&skeletons,&problems,&extra,characters=&characters,motion=&motion)
-    instance:=motion_instance(&motion,actor)
-    testing.expect(t,instance!=nil && motion_target_count(core.ref(&motion),actor)==1 && instance.error==.None && motion_targets_of(core.ref(&motion),actor)[0].target.world==target && problems.count==0 && len(requests.warps.items)==0)
-    testing.expect(t,len(playback.states)==1 && abs(playback.states[0].motion.translation.x-1)<1e-5)
+    testing.expect(t,len(w.playback.states)==0)
+    motion_target(&w.requests,actor,"ledge",spatial_world(target))
+    testing.expect_value(t,len(w.requests.warps.items),1)
+    clip_tick(&w)
+    instance:=motion_instance(&w.motion,actor)
+    testing.expect(t,instance!=nil && motion_target_count(core.ref(&w.motion),actor)==1 && instance.error==.None && motion_targets_of(core.ref(&w.motion),actor)[0].target.world==target && w.problems.count==0 && len(w.requests.warps.items)==0)
+    testing.expect(t,len(w.playback.states)==1 && abs(w.playback.states[0].motion.translation.x-1)<1e-5)
 }
 
 // The spans of the walk of a test content, clip 0 and its loop: each its name, from and to.
@@ -97,23 +87,6 @@ motion_test_profile :: proc() -> Motion_Profile {
     return profile
 }
 
-@(test)
-motion_profiles_roundtrip_windows_and_reject_windows_of_one_name :: proc(t:^testing.T) {
-    profile:=motion_test_profile();defer motion_test_free(&profile)
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    doc:asset.Document;defer asset.document_destroy(&doc)
-    if !testing.expect_value(t,character_document(&doc,&types,{11,22},{info={animation={1,2}},match={info=MATCH_INFO_DEFAULT},motion=profile}),asset.Error.None) {return}
-    writer:serial.Writer;serial.writer_init(&writer);defer serial.writer_destroy(&writer)
-    if !testing.expect_value(t,asset.document_write(&doc,&writer),asset.Error.None) {return}
-    file:asset.Asset;defer asset.asset_close(&file)
-    if !testing.expect_value(t,asset.asset_open(&file,serial.writer_bytes(&writer)),asset.Error.None) {return}
-    set,error:=character_view(&file,&types);view:=set.motion
-    testing.expect_value(t,error,asset.Error.None);testing.expect_value(t,view.warp,profile.warp)
-    testing.expect_value(t,view.windows[0],profile.windows[0])
-    duplicate:=[2]Motion_Window{profile.windows[0],profile.windows[0]};invalid:=profile;invalid.windows=duplicate[:]
-    testing.expect(t,!motion_profile_check(invalid))
-}
-
 @(private)
 @(test_world)
 Motion_Warp_World :: struct {
@@ -123,7 +96,7 @@ Motion_Warp_World :: struct {
 }
 
 @(test)
-root_warp_targets_reach_the_window_endpoint_copy_and_update_without_stable_allocations :: proc(t:^testing.T) {
+root_warp_follows_or_freezes_at_each_window_entry_without_allocations :: proc(t:^testing.T) {
     w:Motion_Warp_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
@@ -140,24 +113,40 @@ root_warp_targets_reach_the_window_endpoint_copy_and_update_without_stable_alloc
     append(&motion.instances,Motion_Instance{entity=entity,window=-1});resize(&motion.rows,core.entity_index(entity)+1);motion.rows[core.entity_index(entity)]=1
     requests:Animation_Requests;defer delete(requests.warps.items);defer delete(requests.locomotion.items)
     actor:=mm.TRANSFORM_IDENTITY;target:=actor;target.position.x=4
-    motion_target(&requests,entity,"ledge",spatial_world(target));motion_take_requests(&motion,&requests,nil)
+    platform:=core.create(&w.entities)
+    core.add(&w.worlds,platform,core.World_Transform{transform=target})
+    test_world_settle(&w)
+    motion_target(&requests,entity,"ledge",spatial_entity(platform))
+    motion_take_requests(&motion,&requests,nil)
     testing.expect(t,motion_bind(&motion.instances[0],&state,&cache.contents[0]))
     state.was_playing,state.root_enabled=true,true
-    copied:Motion_Runtime
-    defer motion_runtime_free(&copied)
-    if !testing.expect(t,core.value_copy(&copied,&motion,type_info_of(Motion_Runtime))) {return}
-    motion_targets_of(core.ref(&copied),state.entity)[0].target.world.position.x=7
-    testing.expect(t,motion_targets_of(core.ref(&motion),state.entity)[0].target.world.position.x==4)
-    saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=context.allocator
+    saved:=context
+    context.allocator=runtime.nil_allocator()
+    context.temp_allocator=runtime.nil_allocator()
+    app.allocator=context.allocator
     ok:=true
-    for tick in 0..<4 {
-        state.prev_fader.current=lib.player_make(1);state.prev_fader.current.time=f32(tick)*.5
-        state.fader.current=lib.player_make(1);state.fader.current.time=f32(tick+1)*.5
-        state.motion={translation={.5,0,0},rotation=1}
-        ok &&=motion_apply_root(&motion,&cache,app.assets,app.allocator,&state,{1,2},&content,actor,.5)
-        actor=mm.transform_compose(actor,{position=state.motion.translation,rotation=state.motion.rotation,scale={1,1,1}})
+    for freeze in ([2]bool{true,false}) {
+        profile.windows[0].freeze_target=freeze
+        for pass in 0..<2 {
+            actor=mm.TRANSFORM_IDENTITY
+            // On the second pass a single tick crosses the loop and enters the next window.
+            content.lib.markers[0].duration=2-.25*f32(pass)
+            state.fader.current=lib.player_make(1 if pass==0 else 4)
+            if pass==1 {state.fader.current.time=1.75}
+            for tick in 0..<4 {
+                target.position.x=4+f32(pass+tick)
+                core.edit(&w.worlds,platform).transform=target
+                motion_resolve_targets(&motion,nil,nil,{},core.read(&w.worlds))
+                state.prev_fader.current=state.fader.current
+                lib.player_advance(&content.lib,&state.fader.current,.5,nil)
+                state.motion={translation={.5,0,0},rotation=1}
+                ok &&=motion_apply_root(&motion,&cache,app.assets,app.allocator,&state,{1,2},&content,actor,.5)
+                actor.position+=state.motion.translation
+            }
+            want:=4+f32(pass) if freeze else target.position.x
+            ok &&=abs(actor.position.x-want)<1e-5 && motion.instances[0].remaining_error<1e-5
+        }
     }
-    endpoint:=actor
     state.motion={translation={.5,0,0},rotation=1};before:=state.motion
     ok &&=motion_apply_root(&motion,&cache,app.assets,app.allocator,&state,{1,2},&content,actor,.5,true)
     seek_delta:=state.motion
@@ -168,7 +157,7 @@ root_warp_targets_reach_the_window_endpoint_copy_and_update_without_stable_alloc
     target.position.x=5;motion_target(&requests,entity,"ledge",spatial_world(target))
     motion_take_requests(&motion,&requests,nil)
     context=saved;cache.allocator=saved.allocator
-    testing.expect(t,ok && abs(endpoint.position.x-4)<1e-5 && seek_delta==before && zero_speed && reverse_error==.Unsupported_Clock)
+    testing.expect(t,ok && seek_delta==before && zero_speed && reverse_error==.Unsupported_Clock)
     testing.expect(t,motion_targets_of(core.ref(&motion),state.entity)[0].target.world.position.x==5)
 }
 

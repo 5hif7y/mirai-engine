@@ -88,6 +88,12 @@ reserved) groups bindings via `action_default_in` or `"context"` in `Input_Setti
   `^inp.Context_Requests` apply at `begin` and again in `apply` for requests from `intent`.
   Mounts switch in `input`. Changed local seats reuse the tick's sample and advance holds once.
   Received network samples keep their recorded actions.
+- Pass `ignore_held_until_release=true` to `input_context_enter` to filter keys, mouse buttons
+  and gamepad buttons already down when the context opens or closes. Only newly active bindings
+  wait for release, including chords and digital directions. Other bindings of the same action
+  remain usable. The default keeps the usual button re-arming and immediate axis response.
+  The seat sample carries held controls through replay. `Saved_Context_Buttons` restores them
+  before sampling, even after the context owner has left.
 - Each owner has one entry. The latest is on top. Dead owners leave automatically.
   `input_contexts_save_prepare` stores `Saved_Input_Context` rows in the snapshot. At `begin`,
   `input_contexts_restore` rebuilds the stack with remapped owners and seats before sampling.

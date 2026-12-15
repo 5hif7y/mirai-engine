@@ -9,7 +9,6 @@ import "core:math/linalg"
 import "mirai:std/jobs"
 import "mirai:asset"
 import "mirai:core"
-import scene "mirai:engine/scene"
 import "mirai:host"
 import lib "mirai:std/anim"
 import "mirai:std/base"
@@ -36,7 +35,6 @@ RETARGET_DT :: f32(1.0/60)
 @(private="file")
 Retarget_Assets :: struct {
     directory:string,
-    assets:host.Assets,
     app:host.App,
     meshes:[4]base.Asset_Id, // of the source, the target, the variant and the copy
 }
@@ -46,14 +44,7 @@ Retarget_Assets :: struct {
 
 @(private="file")
 Retarget_Test :: struct {
-    using w:Rig_World,
-    cache:Skeleton_Assets,
-    characters:Character_Assets,
-    sources:Source_Assets,
-    simulation:scene.Simulation_Sources,
-    fields:Field_Playback,
-    problems:core.Problems,
-    poses:Rig_Poses,
+    using clip:Clip_Test,
     tracking:mem.Tracking_Allocator, // of sources
     markers:int,                     // crossed with the .anim of the clip as theirs
 }
@@ -134,7 +125,8 @@ retarget_assets :: proc(t:^testing.T,a:^Retarget_Assets,name:string,cooked:=fals
     for file in ([3]File{{RETARGET_MOVES,"moves",moves[:]},{RETARGET_KICK,"kick",alone[:]},{RETARGET_ORPHAN,"orphan",lost[:]}}) {
         if !testing.expect_value(t,asset.animation_save(fmt.tprintf("%s/%s.anim",a.directory,file.name),&types,{id=file.id,clips=file.clips}),asset.Error.None) {return false}
     }
-    if !testing.expect(t,host.assets_init(&a.assets,{root=a.directory})) {return false}
+    a.app={assets=new(host.Assets),allocator=context.allocator}
+    if !testing.expect(t,host.assets_init(a.app.assets,{root=a.directory})) {return false}
     if cooked {
         file:asset.Asset
         if !testing.expect_value(t,asset.asset_load(&file,fmt.tprintf("%s/moves.anim",a.directory),context.temp_allocator),asset.Error.None) {return false}
@@ -142,11 +134,11 @@ retarget_assets :: proc(t:^testing.T,a:^Retarget_Assets,name:string,cooked:=fals
         view,error:=asset.animation_view(&file,&types)
         if !testing.expect_value(t,error,asset.Error.None) {return false}
         doc:asset.Document
-        made:=asset.animation_retarget_cooked(&doc,&types,asset.animation_retarget_id(RETARGET_MOVES,RETARGET_TARGET),{},view,asset.skeleton_open_registry,&a.assets.registry,RETARGET_TARGET)
+        made:=asset.animation_retarget_cooked(&doc,&types,asset.animation_retarget_id(RETARGET_MOVES,RETARGET_TARGET),{},view,asset.skeleton_open_registry,&a.app.assets.registry,RETARGET_TARGET)
         if !testing.expect(t,made.failure==.None && !made.direct) {return false}
         defer asset.document_destroy(&doc)
         if !testing.expect_value(t,asset.document_save(&doc,fmt.tprintf("%s/%s",a.directory,RETARGET_COOKED)),asset.Error.None) {return false}
-        if !testing.expect(t,host.assets_scan(&a.assets)) {return false}
+        if !testing.expect(t,host.assets_scan(a.app.assets)) {return false}
     }
     if shipped {
         path:=fmt.tprintf("%s/moves.anim",a.directory)
@@ -158,16 +150,15 @@ retarget_assets :: proc(t:^testing.T,a:^Retarget_Assets,name:string,cooked:=fals
         library:lib.Library
         if !testing.expect(t,lib.library_init(&library,desc) && asset.animation_clips_add(view,&library)!=0) {return false}
         defer lib.library_destroy(&library)
-        _,compressed:=asset.animation_compress(view,&library,&types,asset.skeleton_open_registry,&a.assets.registry)
+        _,compressed:=asset.animation_compress(view,&library,&types,asset.skeleton_open_registry,&a.app.assets.registry)
         if !testing.expect_value(t,compressed,lib.Compress_Error.None) {return false}
         doc:asset.Document
         if !testing.expect_value(t,asset.animation_cooked_document(&doc,&types,RETARGET_MOVES,{},view,&library,context.temp_allocator),asset.Error.None) {return false}
         defer asset.document_destroy(&doc)
         asset.asset_close(&file)
         if !testing.expect_value(t,asset.document_save(&doc,path),asset.Error.None) {return false}
-        if !testing.expect(t,host.assets_refresh(&a.assets,{"moves.anim"})) {return false}
+        if !testing.expect(t,host.assets_refresh(a.app.assets,{"moves.anim"})) {return false}
     }
-    a.app=host.App{assets=&a.assets,allocator=context.allocator}
     // Retargets are made in jobs, as in the editor and the player.
     if !testing.expect(t,jobs.system_init(&a.app.jobs,{threads=2})) {return false}
     for id in ([3]base.Asset_Id{RETARGET_MOVES,RETARGET_KICK,RETARGET_ORPHAN}) {
@@ -177,21 +168,24 @@ retarget_assets :: proc(t:^testing.T,a:^Retarget_Assets,name:string,cooked:=fals
 }
 
 @(private="file")
-retarget_assets_destroy :: proc(a:^Retarget_Assets) {host.app_content_destroy(&a.app);jobs.system_destroy(&a.app.jobs);host.assets_destroy(&a.assets)}
+retarget_assets_destroy :: proc(a:^Retarget_Assets) {
+    host.app_content_destroy(&a.app)
+    jobs.system_destroy(&a.app.jobs)
+    host.assets_destroy(a.app.assets)
+    free(a.app.assets)
+}
 
 @(private="file")
-retarget_init :: proc(t:^testing.T,f:^Retarget_Test) -> bool {
+retarget_init :: proc(t:^testing.T,f:^Retarget_Test,app:^host.App) -> bool {
+    if !clip_test_init(t,&f.clip,app) {return false}
     mem.tracking_allocator_init(&f.tracking,context.allocator)
-    f.sources.allocator=mem.tracking_allocator(&f.tracking)
-    return test_world_init(t,&f.w)
+    f.shared.libraries.allocator=mem.tracking_allocator(&f.tracking)
+    return true
 }
 
 @(private="file")
 retarget_destroy :: proc(f:^Retarget_Test) {
-    test_world_destroy(&f.w)
-    skeleton_assets_free(&f.cache);character_assets_free(&f.characters);source_assets_free(&f.sources)
-    field_playback_free(&f.fields)
-    rig_poses_free(&f.poses)
+    clip_test_destroy(&f.clip)
     mem.tracking_allocator_destroy(&f.tracking)
 }
 
@@ -211,30 +205,18 @@ retarget_rig :: proc(f:^Retarget_Test,a:^Retarget_Assets,mesh:base.Asset_Id,clip
 // One frame of the application with one fixed tick of the animation, as the loop runs them: the
 // frame first takes the loads whose jobs ended. Counts the markers whose .anim is that of the clip.
 @(private="file")
-retarget_step :: proc(f:^Retarget_Test,app:^host.App,tick:u64) {
-    host.app_content_adopt(app)
-    time:=core.Time{tick=tick,dt=RETARGET_DT,playing=true}
+retarget_step :: proc(f:^Retarget_Test,tick:u64) {
+    host.app_content_adopt(f.app)
+    f.time.tick=tick
     test_world_settle(&f.w)
-    rigs_update(&f.playback,core.read(&f.meshes),core.read(&f.skins),app.assets,core.read(&f.attachments))
-    f.playback.prepared=true
     clear(&f.events.items)
-    animation_sample(
-        {core.read(&f.animations),core.read(&f.attachments),core.read(&f.progress),nil,
-            &f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),
-            core.read(&f.targets),core.read(&f.remotes),{}},
-        {&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,&f.actions,
-            &f.motion,&f.sources},
-        {ANIMATION_BUDGET_CONFIG_DEFAULT,core.ref(&f.simulation),core.ref(&f.fields),nil,nil,
-            nil},
-        app,time,{},core.CLOCK_DEFAULT,&f.problems)
-    animation_constraints(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,core.ref(&f.characters),{},{},core.CLOCK_DEFAULT,{},nil)
-    animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,core.ref(&f.characters),{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
+    clip_tick(&f.clip,RETARGET_DT)
     for event in f.events.items {if event.kind==.Marker && event.name==base.name_hash("hit") && (event.animation==RETARGET_MOVES || event.animation==RETARGET_KICK) {f.markers+=1}}
 }
 
 @(private="file")
 retarget_problems :: proc(t:^testing.T,f:^Retarget_Test,loc:=#caller_location) {
-    for &problem in core.problems_list(&f.problems) {
+    for &problem in core.problems_list(f.problems) {
         testing.expectf(t,false,"%s: %s",base.text_get(problem.code[:]),base.text_get(problem.text[:]),loc=loc)
     }
 }
@@ -282,10 +264,10 @@ retarget_curve :: proc(state:^Playing,name:string) -> f32 {
 @(test)
 rigs_of_a_skeleton_share_one_retarget_of_a_library_made_on_another :: proc(t:^testing.T) {
     a:Retarget_Assets;if !retarget_assets(t,&a,"retarget-shared") {return};defer retarget_assets_destroy(&a)
-    f:Retarget_Test;if !retarget_init(t,&f) {return};defer retarget_destroy(&f)
+    f:Retarget_Test;if !retarget_init(t,&f,&a.app) {return};defer retarget_destroy(&f)
     first,second:=retarget_rig(&f,&a,a.meshes[1],RETARGET_MOVES,0),retarget_rig(&f,&a,a.meshes[1],RETARGET_MOVES,2)
     if _,fault:=host.content_animation_retarget_wait(&a.app,RETARGET_MOVES,RETARGET_TARGET);!testing.expect(t,fault.failure==.None) {return}
-    for tick in 0..<u64(30) {retarget_step(&f,&a.app,tick)}
+    for tick in 0..<u64(30) {retarget_step(&f,tick)}
     retarget_problems(t,&f)
     library:=retarget_entry(&a.app,RETARGET_MOVES,RETARGET_TARGET)
     if !testing.expect(t,library!=nil && !library.retarget.direct && !library.failed && retarget_count(&a.app)==1) {return}
@@ -294,11 +276,11 @@ rigs_of_a_skeleton_share_one_retarget_of_a_library_made_on_another :: proc(t:^te
     if !testing.expect(t,one!=nil && other!=nil) {return}
     testing.expect(t,one.generation==library.generation && other.generation==library.generation)
     testing.expect(t,one.tracks!=0 && one.tracks==other.tracks,"both rigs bind the same tracks")
-    testing.expect(t,animation_playing_content(core.ref(&f.sources),&a.app,one)==library)
+    testing.expect(t,animation_playing_content(core.ref(&f.shared.libraries),&a.app,one)==library)
     used:=library.retarget.used
     a.app.content.frame+=1
-    plan:=&f.sources.plans[one.source_plan-1]
-    replay,error:=source_plan_content(&f.sources,&a.app,plan,true)
+    plan:=&f.shared.libraries.plans[one.source_plan-1]
+    replay,error:=source_plan_content(&f.shared.libraries,&a.app,plan,true)
     testing.expect(t,plan.set==0 && plan.retarget && error==.None && replay==library &&
         library.retarget.used==used)
     for rig in ([2]core.Entity{first,second}) {
@@ -315,7 +297,7 @@ rigs_of_a_skeleton_share_one_retarget_of_a_library_made_on_another :: proc(t:^te
     // Stable ticks allocate nothing, in the cache or anywhere.
     allocations:=f.tracking.total_allocation_count
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();a.app.allocator=runtime.nil_allocator()
-    for tick in 30..<u64(90) {retarget_step(&f,&a.app,tick)}
+    for tick in 30..<u64(90) {retarget_step(&f,tick)}
     context=saved;a.app.allocator=context.allocator
     testing.expectf(t,f.tracking.total_allocation_count==allocations && f.problems.count==0,"%d allocations and %d problems in stable ticks",f.tracking.total_allocation_count-allocations,f.problems.count)
     retarget_problems(t,&f)
@@ -326,15 +308,15 @@ rigs_of_a_skeleton_share_one_retarget_of_a_library_made_on_another :: proc(t:^te
     bones:=RETARGET_SOURCE_BONES
     bones[4].at.y=-.5
     if !retarget_skeleton_save(t,&a,&types,RETARGET_SOURCE,"source",bones[:9]) {return}
-    testing.expect(t,host.assets_refresh(&a.assets,{"source.skeleton"}))
+    testing.expect(t,host.assets_refresh(a.app.assets,{"source.skeleton"}))
     host.content_refresh(&a.app)
     retarget_job_wait(&a.app,RETARGET_MOVES,RETARGET_TARGET)
-    for tick in 90..<u64(92) {retarget_step(&f,&a.app,tick)}
+    for tick in 90..<u64(92) {retarget_step(&f,tick)}
     library=retarget_entry(&a.app,RETARGET_MOVES,RETARGET_TARGET)
     testing.expect(t,retarget_count(&a.app)==1 && library.generation!=made && !library.failed)
     testing.expect(t,one.generation==library.generation && other.generation==library.generation)
     retarget_problems(t,&f)
-    source_assets_free(&f.sources)
+    source_assets_free(&f.shared.libraries)
     testing.expectf(t,len(f.tracking.allocation_map)==0 && len(f.tracking.bad_free_array)==0,"%d allocations left",len(f.tracking.allocation_map))
 }
 
@@ -343,15 +325,15 @@ rigs_of_a_skeleton_share_one_retarget_of_a_library_made_on_another :: proc(t:^te
 @(test)
 the_first_play_of_a_library_on_another_skeleton_waits_in_the_rest_pose_for_a_job :: proc(t:^testing.T) {
     a:Retarget_Assets;if !retarget_assets(t,&a,"retarget-job") {return};defer retarget_assets_destroy(&a)
-    f:Retarget_Test;if !retarget_init(t,&f) {return};defer retarget_destroy(&f)
+    f:Retarget_Test;if !retarget_init(t,&f,&a.app) {return};defer retarget_destroy(&f)
     rig:=retarget_rig(&f,&a,a.meshes[1],RETARGET_MOVES,0)
-    retarget_step(&f,&a.app,0)
+    retarget_step(&f,0)
     entry:=retarget_entry(&a.app,RETARGET_MOVES,RETARGET_TARGET)
     if !testing.expect(t,entry!=nil && entry.load!=nil && entry.generation==0,"the tick asked for it and a job makes it") {return}
     testing.expect(t,a.app.content.stats.retargets==0 && retarget_bend(&f,rig,RETARGET_CALF)<1e-4,"nothing was retargeted in the tick: the rig holds its rest")
     retarget_job_wait(&a.app,RETARGET_MOVES,RETARGET_TARGET)
     testing.expect(t,entry.generation==0,"what the job made waits for the next frame")
-    for tick in 1..<u64(31) {retarget_step(&f,&a.app,tick)}
+    for tick in 1..<u64(31) {retarget_step(&f,tick)}
     retarget_problems(t,&f)
     testing.expect(t,a.app.content.stats.retargets==1 && !entry.failed && entry.load==nil)
     testing.expectf(t,retarget_bend(&f,rig,RETARGET_CALF)>.1,"the rig plays the retarget: the knee bends %v",retarget_bend(&f,rig,RETARGET_CALF))
@@ -363,16 +345,16 @@ the_first_play_of_a_library_on_another_skeleton_waits_in_the_rest_pose_for_a_job
 @(test)
 a_shipped_game_retargets_a_pair_it_has_no_cooked_retarget_for_in_a_job :: proc(t:^testing.T) {
     a:Retarget_Assets;if !retarget_assets(t,&a,"retarget-shipped",shipped=true) {return};defer retarget_assets_destroy(&a)
-    f:Retarget_Test;if !retarget_init(t,&f) {return};defer retarget_destroy(&f)
+    f:Retarget_Test;if !retarget_init(t,&f,&a.app) {return};defer retarget_destroy(&f)
     moves:=host.content_animation(&a.app,RETARGET_MOVES)
     if !testing.expect(t,moves!=nil && moves.lib.stream_bytes>0,"moves.anim is cooked") {return}
     rig:=retarget_rig(&f,&a,a.meshes[1],RETARGET_MOVES,0)
-    retarget_step(&f,&a.app,0)
+    retarget_step(&f,0)
     entry:=retarget_entry(&a.app,RETARGET_MOVES,RETARGET_TARGET)
     if !testing.expect(t,entry!=nil && entry.load!=nil && entry.generation==0,"the tick asked for it and a job makes it") {return}
     testing.expect(t,a.app.content.stats.retargets==0 && retarget_bend(&f,rig,RETARGET_CALF)<1e-4,"nothing was retargeted in the tick: the rig holds its rest")
     retarget_job_wait(&a.app,RETARGET_MOVES,RETARGET_TARGET)
-    for tick in 1..<u64(31) {retarget_step(&f,&a.app,tick)}
+    for tick in 1..<u64(31) {retarget_step(&f,tick)}
     retarget_problems(t,&f)
     testing.expect(t,a.app.content.stats.retargets==1 && !entry.failed && !entry.retarget.direct)
     testing.expectf(t,abs(retarget_bend(&f,rig,RETARGET_CALF)-.8)<.03,"the knee bends %v at half a second",retarget_bend(&f,rig,RETARGET_CALF))
@@ -386,7 +368,7 @@ a_shipped_game_retargets_a_pair_it_has_no_cooked_retarget_for_in_a_job :: proc(t
 @(test)
 clips_of_a_skeleton_whose_moved_bones_match_bind_by_name_without_a_retarget :: proc(t:^testing.T) {
     a:Retarget_Assets;if !retarget_assets(t,&a,"retarget-direct") {return};defer retarget_assets_destroy(&a)
-    f:Retarget_Test;if !retarget_init(t,&f) {return};defer retarget_destroy(&f)
+    f:Retarget_Test;if !retarget_init(t,&f,&a.app) {return};defer retarget_destroy(&f)
     Case :: struct {name:string,mesh:int,skeleton:base.Asset_Id,entry,direct:bool,knee:int}
     cases:=[4]Case{
         {"the source",0,RETARGET_SOURCE,false,true,5},
@@ -399,7 +381,7 @@ clips_of_a_skeleton_whose_moved_bones_match_bind_by_name_without_a_retarget :: p
         rigs[i]=retarget_rig(&f,&a,a.meshes[c.mesh],RETARGET_KICK,f32(i))
         if c.entry {_,_=host.content_animation_retarget_wait(&a.app,RETARGET_KICK,c.skeleton)}
     }
-    for tick in 0..<u64(30) {retarget_step(&f,&a.app,tick)}
+    for tick in 0..<u64(30) {retarget_step(&f,tick)}
     retarget_problems(t,&f)
     kick:=host.content_animation(&a.app,RETARGET_KICK)
     for c,i in cases {
@@ -422,12 +404,12 @@ clips_of_a_skeleton_whose_moved_bones_match_bind_by_name_without_a_retarget :: p
 @(test)
 clips_of_a_skeleton_that_cannot_be_read_hold_the_rest_pose_until_it_arrives :: proc(t:^testing.T) {
     a:Retarget_Assets;if !retarget_assets(t,&a,"retarget-missing") {return};defer retarget_assets_destroy(&a)
-    f:Retarget_Test;if !retarget_init(t,&f) {return};defer retarget_destroy(&f)
+    f:Retarget_Test;if !retarget_init(t,&f,&a.app) {return};defer retarget_destroy(&f)
     rig:=retarget_rig(&f,&a,a.meshes[1],RETARGET_ORPHAN,0)
     _,fault:=host.content_animation_retarget_wait(&a.app,RETARGET_ORPHAN,RETARGET_TARGET)
     if !testing.expect(t,fault.failure==.Unread && fault.skeleton==RETARGET_MISSING) {return}
-    for tick in 0..<u64(30) {retarget_step(&f,&a.app,tick)}
-    problem:=core.problem_find(&f.problems,rig,"animation.retarget_skeleton")
+    for tick in 0..<u64(30) {retarget_step(&f,tick)}
+    problem:=core.problem_find(f.problems,rig,"animation.retarget_skeleton")
     testing.expect(t,problem!=nil && f.problems.count==1)
     if problem!=nil {
         text:=base.text_get(problem.text[:])
@@ -439,12 +421,12 @@ clips_of_a_skeleton_that_cannot_be_read_hold_the_rest_pose_until_it_arrives :: p
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     source:=RETARGET_SOURCE_BONES
     if !retarget_skeleton_save(t,&a,&types,RETARGET_MISSING,"arrived",source[:9]) {return}
-    testing.expect(t,host.assets_scan(&a.assets))
+    testing.expect(t,host.assets_scan(a.app.assets))
     host.content_refresh(&a.app)
     retarget_job_wait(&a.app,RETARGET_ORPHAN,RETARGET_TARGET)
-    core.problems_clear(&f.problems)
+    core.problems_clear(f.problems)
     // Half a second of the clip, which starts once the retarget is made.
-    for tick in 30..<u64(60) {retarget_step(&f,&a.app,tick)}
+    for tick in 30..<u64(60) {retarget_step(&f,tick)}
     entry:=retarget_entry(&a.app,RETARGET_ORPHAN,RETARGET_TARGET)
     testing.expect(t,entry!=nil && !entry.failed && !entry.retarget.direct && f.problems.count==0)
     testing.expectf(t,retarget_bend(&f,rig,RETARGET_CALF)>.1,"the knee bends once its skeleton arrives: %v",retarget_bend(&f,rig,RETARGET_CALF))
@@ -456,7 +438,7 @@ clips_of_a_skeleton_that_cannot_be_read_hold_the_rest_pose_until_it_arrives :: p
 @(test)
 the_retarget_budget_evicts_only_what_no_rig_plays_and_never_plays_clips_unretargeted :: proc(t:^testing.T) {
     a:Retarget_Assets;if !retarget_assets(t,&a,"retarget-budget") {return};defer retarget_assets_destroy(&a)
-    f:Retarget_Test;if !retarget_init(t,&f) {return};defer retarget_destroy(&f)
+    f:Retarget_Test;if !retarget_init(t,&f,&a.app) {return};defer retarget_destroy(&f)
     first:=retarget_rig(&f,&a,a.meshes[1],RETARGET_MOVES,0)
     if _,fault:=host.content_animation_retarget_wait(&a.app,RETARGET_MOVES,RETARGET_TARGET);!testing.expect(t,fault.failure==.None) {return}
     moves:=retarget_entry(&a.app,RETARGET_MOVES,RETARGET_TARGET)
@@ -464,21 +446,21 @@ the_retarget_budget_evicts_only_what_no_rig_plays_and_never_plays_clips_unretarg
     a.app.retarget_budget=moves.retarget.bytes
     second:=retarget_rig(&f,&a,a.meshes[1],RETARGET_KICK,2)
     tick:=u64(0)
-    for ;tick<10;tick+=1 {retarget_step(&f,&a.app,tick);retarget_job_wait(&a.app,RETARGET_KICK,RETARGET_TARGET)}
+    for ;tick<10;tick+=1 {retarget_step(&f,tick);retarget_job_wait(&a.app,RETARGET_KICK,RETARGET_TARGET)}
     kick:=retarget_entry(&a.app,RETARGET_KICK,RETARGET_TARGET)
     if !testing.expect(t,kick!=nil && kick.failed && kick.retarget.failure==.Budget,"the second does not fit") {return}
-    testing.expect(t,core.problem_find(&f.problems,second,"animation.retarget_budget")!=nil)
+    testing.expect(t,core.problem_find(f.problems,second,"animation.retarget_budget")!=nil)
     testing.expectf(t,retarget_bend(&f,second,RETARGET_CALF)<1e-4,"its rig holds its rest: %v",retarget_bend(&f,second,RETARGET_CALF))
     testing.expect(t,a.app.content.retarget_bytes<=a.app.retarget_budget && a.app.content.stats.evicted==0,"the one played stays")
     // The rig of the first goes: once it idled, the second evicts it.
     core.destroy(&f.entities,first)
     bent:f32
     for ;tick<u64(host.CONTENT_RETARGET_IDLE)+40;tick+=1 {
-        retarget_step(&f,&a.app,tick);retarget_job_wait(&a.app,RETARGET_KICK,RETARGET_TARGET)
+        retarget_step(&f,tick);retarget_job_wait(&a.app,RETARGET_KICK,RETARGET_TARGET)
         bent=max(bent,retarget_bend(&f,second,RETARGET_CALF))
     }
-    core.problems_clear(&f.problems)
-    retarget_step(&f,&a.app,tick)
+    core.problems_clear(f.problems)
+    retarget_step(&f,tick)
     retarget_problems(t,&f)
     kick=retarget_entry(&a.app,RETARGET_KICK,RETARGET_TARGET)
     testing.expect(t,kick!=nil && !kick.failed && retarget_entry(&a.app,RETARGET_MOVES,RETARGET_TARGET)==nil && a.app.content.stats.evicted==1)
@@ -494,20 +476,20 @@ a_cooked_retarget_plays_as_the_one_a_job_makes :: proc(t:^testing.T) {
     if !retarget_assets(t,&made,"retarget-made") {return};defer retarget_assets_destroy(&made)
     if !retarget_assets(t,&cooked,"retarget-cooked",cooked=true) {return};defer retarget_assets_destroy(&cooked)
     f,g:Retarget_Test
-    if !retarget_init(t,&f) || !retarget_init(t,&g) {return}
+    if !retarget_init(t,&f,&made.app) || !retarget_init(t,&g,&cooked.app) {return}
     defer {retarget_destroy(&f);retarget_destroy(&g)}
     one,other:=retarget_rig(&f,&made,made.meshes[1],RETARGET_MOVES,0),retarget_rig(&g,&cooked,cooked.meshes[1],RETARGET_MOVES,0)
     // The cooked one is read as the first tick asks for it and plays in that tick.
-    retarget_step(&g,&cooked.app,0)
+    retarget_step(&g,0)
     read:=retarget_entry(&cooked.app,RETARGET_MOVES,RETARGET_TARGET)
     testing.expect(t,read!=nil && read.load==nil && read.generation!=0 && cooked.app.content.stats.retargets==0,"the cooked one is read, not made")
     testing.expect(t,constraint_playing(core.ref(&g.playback),other).generation==read.generation,"it plays in the first tick")
     _,_=host.content_animation_retarget_wait(&made.app,RETARGET_MOVES,RETARGET_TARGET)
-    retarget_step(&f,&made.app,0)
+    retarget_step(&f,0)
     testing.expect(t,made.app.content.stats.retargets==1)
     worst:f32
     for tick in 1..<u64(70) {
-        retarget_step(&f,&made.app,tick);retarget_step(&g,&cooked.app,tick)
+        retarget_step(&f,tick);retarget_step(&g,tick)
         a,b:=constraint_playing(core.ref(&f.playback),one),constraint_playing(core.ref(&g.playback),other)
         if !testing.expect(t,a!=nil && b!=nil) {return}
         for value,i in playing_pose(a,.Local) {
@@ -525,17 +507,17 @@ a_cooked_retarget_plays_as_the_one_a_job_makes :: proc(t:^testing.T) {
 @(test)
 a_restored_copy_of_a_world_plays_the_same_retargeted_poses :: proc(t:^testing.T) {
     a:Retarget_Assets;if !retarget_assets(t,&a,"retarget-snapshot") {return};defer retarget_assets_destroy(&a)
-    f:Retarget_Test;if !retarget_init(t,&f) {return};defer retarget_destroy(&f)
+    f:Retarget_Test;if !retarget_init(t,&f,&a.app) {return};defer retarget_destroy(&f)
     rig:=retarget_rig(&f,&a,a.meshes[1],RETARGET_MOVES,0)
     _,_=host.content_animation_retarget_wait(&a.app,RETARGET_MOVES,RETARGET_TARGET)
-    for tick in 0..<u64(10) {retarget_step(&f,&a.app,tick)}
+    for tick in 0..<u64(10) {retarget_step(&f,tick)}
     snapshot:Playback;defer playback_free(&snapshot)
     if !testing.expect(t,playback_copy(&snapshot,&f.playback)) {return}
     poses:[20]f32
-    for tick in 10..<u64(30) {retarget_step(&f,&a.app,tick);poses[tick-10]=retarget_bend(&f,rig,RETARGET_CALF)}
+    for tick in 10..<u64(30) {retarget_step(&f,tick);poses[tick-10]=retarget_bend(&f,rig,RETARGET_CALF)}
     if !testing.expect(t,playback_copy(&f.playback,&snapshot)) {return}
     for tick in 10..<u64(30) {
-        retarget_step(&f,&a.app,tick)
+        retarget_step(&f,tick)
         testing.expectf(t,retarget_bend(&f,rig,RETARGET_CALF)==poses[tick-10],"tick %d: %v, before %v",tick,retarget_bend(&f,rig,RETARGET_CALF),poses[tick-10])
     }
     retarget_problems(t,&f)

@@ -10,14 +10,13 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 import pcg "plugins:pcg/runtime"
 
-// Spatial interaction index for Foliage instances: registers a neutral
-// scene.Interaction_Provider so interactable foliage layers share the exact
-// same focus/use/hold/prompt pipeline (scene.Interaction_State and
-// scene.Interaction_Events) as scene.Interactable entities. A layer is
-// interactable when its prefab root carries scene.Interactable, or when a
-// game registers an explicit layer rule via foliage_interactable_set (e.g.
-// for bare mesh layers or runtime overrides).
+@(storage,life="host",shared)
+Foliage_Interaction_Provider :: struct {provider:scene.Interaction_Provider}
+FOLIAGE_INTERACTION_PROVIDER_DEFAULT :: Foliage_Interaction_Provider{
+    provider={query=foliage_interaction_query},
+}
 
+// Each instance uses the Interactable of its prefab root or the layer override.
 Foliage_Layer_Interactable :: struct {
     entity:core.Entity,      // the Foliage entity
     layer:u32,               // layer id in its Pcg_Source; 0 matches any layer without a specific override
@@ -186,13 +185,9 @@ foliage_interaction_query :: proc(
     }
 }
 
-// Keeps the spatial interaction index in sync with generated Foliage cells and
-// registers foliage_interaction_query on scene.Interaction_Providers before
-// interaction_step runs. Stable frames do no work and allocate nothing.
 @(step="fixed",stage="apply",before="interaction_step",loops="game",stale="Pcg_Data Pcg_Generated World_Transform")
 foliage_interactions_update :: proc(
     fi:^Foliage_Interactions,
-    providers:^scene.Interaction_Providers,
     data:core.Ref(pcg.Pcg_Data),
     generated:core.Ref(pcg.Pcg_Generated),
     foliages:^core.Table(Foliage,.Read),
@@ -201,13 +196,8 @@ foliage_interactions_update :: proc(
     kept:^core.Table(scene.Far_Kept,.Read),
     assets:^host.Assets,
     allocator:runtime.Allocator,
-    time:core.Time,
 ) {
-    if fi==nil {return}
-    if !time.resimulating {
-        scene.interaction_provider_register(providers,{query=foliage_interaction_query})
-    }
-    if data.ptr==nil || generated.ptr==nil {return}
+    if fi==nil || data.ptr==nil || generated.ptr==nil {return}
     context.allocator=allocator
     if assets!=nil && fi.structure!=assets.structure {
         fi.structure=assets.structure

@@ -111,6 +111,7 @@ Seat_Sample :: struct {
     actions:Actions,
     held:Action_Mask,
     rearm:Action_Mask, // held buttons that wait for their release
+    ignored:Context_Buttons,
     fed:Context_Stack, // contexts where the actions were last computed
     view:Seat_View,
 }
@@ -382,7 +383,10 @@ seat_feed :: proc(seat:^Seat_State,device:^core.Input,bindings:^Input_Map,gained
     if seat==nil {return}
     seat.received=false
     before:=seat.held
-    actions_update(&seat.actions,bindings,device,dt,&seat.contexts,seat.holds[:seat.hold_count])
+    previous:^Context_Stack
+    if seat.fed.ignore_held!=seat.contexts.ignore_held {previous=&seat.fed}
+    actions_update(&seat.actions,bindings,device,dt,&seat.contexts,seat.holds[:seat.hold_count],
+        &seat.ignored,previous)
     seat.held=held_buttons(&seat.actions,bindings)
     if gained {seat.rearm|=seat.held}
     if seat.fed!=seat.contexts {

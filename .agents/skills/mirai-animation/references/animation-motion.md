@@ -15,6 +15,9 @@ by [motion matching](animation.md#locomotion-by-motion-matching), landed on time
   space, translation and rotation separately and intersected with the root that produced the
   delta. Retiming the clip moves the window with it; changing the target does not touch the
   definition.
+- A window follows a moving target by default. Set `freeze_target=true` to keep its world
+  transform from the first resolved sample of that window, for example to let a player dodge
+  a lunge. The next window takes a fresh sample. A pause keeps the snapshot and a seek clears it.
 - The math helper `Root_Warp.max_scale` caps translation on warped axes relative to the
   original motion. Zero leaves it unclamped. Pose warping flips travel past 90 degrees so
   walking backward cannot turn the pelvis around.

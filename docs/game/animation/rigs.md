@@ -50,9 +50,9 @@ anim.motion_target(requests,e,"Reach",anim.spatial_point(spot))  // a warp windo
 anim.play_clip(requests,e,"stride",.2,loop=false)
 ```
 
-- The body moves by the warped delta (`body_move` on a `Character`, or the root-motion recipe in
-  [props.md](props.md#root-motion)); a collision can stop it short of the target.
-- A manual goal persists until replaced or disabled. A distant target can make the feet slide.
+- Use `body_move` or [root motion](props.md#root-motion). Collisions can stop the body short.
+- Manual targets persist until replaced or disabled. Distant targets can cause foot sliding.
+- Windows follow targets unless `freeze_target=true` holds the first world transform per window.
 
 For a physics mantle, keep the root motion and a span named `mantle` in the clip and add a
 `mantle` warp window to the set. With `Mantle_State` and `Locomotion_State`, the bridge targets

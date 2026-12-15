@@ -63,8 +63,9 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     if has_goal {goal=goals[len(goals)-1]}
     index:=-1
     chosen:Chooser_Row
+    query:Chooser_Query
     if content!=nil && len(content.set.chooser)>0 {
-        query:=chooser_query(goal,runtime.match.tags,facing)
+        query=chooser_query(goal,runtime.match.tags,facing)
         if !has_goal {query.speed=linalg.length(runtime.match.body)}
         index,chosen,_=chooser_select(content.set.chooser,query)
     }
@@ -73,6 +74,9 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
         tags:=runtime.match.tags
         if runtime.matched || runtime.player_count>0 {runtime^={}}
         runtime.match.tags,runtime.match.chooser_row=tags,-1
+        if content!=nil {
+            runtime.match.chooser_query,runtime.revision=query,content.revision
+        }
         runtime.kind,runtime.asset,runtime.checked=kind,animation.asset,assets_stamp(app.assets)
         return nil,false,true
     }
@@ -105,7 +109,7 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
         m^=match_swapped(m^) if same_set else MATCH_PLAYING_DEFAULT
         m.tags=tags
     }
-    m.chooser_row=i32(index)
+    m.chooser_row,m.chooser_query=i32(index),query
     library:=prepared if prepared!=nil else host.content_animation(app,source)
     if library==nil {runtime.error=.Invalid_Asset;return nil,true,false}
     fade:=chosen.fade if index>=0 && chosen.fade>=0 else content.set.match.info.blend

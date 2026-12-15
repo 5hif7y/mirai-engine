@@ -74,6 +74,13 @@ The optional `chooser` of a `.character` runs before its `Match_Profile` search.
 - Each `Chooser_Row` matches any bit in `modes` (zero accepts all), all required `tags` and no
   `exclude_tags`. `chooser_tags(requests, rig, mask)` replaces persistent bits, zero clears them.
   The query adds `Match_Goal.tags` for this tick only. Highest `priority` wins, then first row.
+- Set `fallback=true` on at most one row. Leave its filters empty. It wins only when every
+  regular row fails, regardless of order or priority.
+- `animation.inspect` with `Match` returns the zero-based `chooser_row` (-1 for none) and a
+  `chooser_trace` entry per row in authoring order. Each entry names the first failed filter,
+  a ranking loss (`Priority`, `Earlier_Row` or `Normal_Match` for a skipped fallback), or
+  `Selected`. Pass a `^Chooser_Trace` to `chooser_select` for the same details in tests.
+  Ticks keep only the query and winner. Inspection replays the query against that revision.
 - `min_speed` and `max_speed` bound horizontal speed in m/s. Zero maximum has no upper bound.
   `min_angle` and `max_angle` bound signed yaw in radians from facing to desired travel, falling
   back to actual velocity. Both zero accept any angle. Bounds are inclusive within ±π.

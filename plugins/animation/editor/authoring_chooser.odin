@@ -10,6 +10,7 @@ import lib "mirai:std/anim"
 import anim "plugins:animation/runtime"
 
 Chooser_Row_Params :: struct {
+    fallback:bool `mirai:"optional,label=One unfiltered row used only when no regular row matches"`,
     modes:[32][32]u8 `mirai:"text,optional,label=Any listed locomotion mode or all when empty"`,
     tags,exclude_tags:u64 `mirai:"optional"`,
     min_speed,max_speed:f32 `mirai:"optional,min=0,unit=m/s"`,
@@ -25,6 +26,7 @@ Chooser_Row_Params :: struct {
 }
 // Database and loop=false are zero values that must survive inspection and re-authoring.
 Asset_Chooser_Row :: struct {
+    fallback:bool `mirai:"optional"`,
     modes:[][32]u8 `mirai:"text"`,
     tags,exclude_tags:u64 `mirai:"optional"`,
     min_speed,max_speed:f32 `mirai:"optional,unit=m/s"`,
@@ -107,9 +109,10 @@ authoring_chooser_set :: proc(s:^editor.Session,call:^api.Call) {
             row.modes|=u32(1)<<bit
         }
         path:=fmt.tprintf("rows[%d]",i)
-        if !anim.chooser_check(set.chooser[i:i+1]) {
+        first:=0 if row.fallback else i
+        if !anim.chooser_check(set.chooser[first:i+1]) {
             authoring_failure(call,path,"Invalid_Row","disjoint tags, ordered speeds, yaw within +/- pi and a valid target",
-                "invalid row","Check the filters, clip name, rate and fade (-1 or nonnegative)")
+                "invalid row","Check the filters, clip name, rate and fade. Use at most one fallback, without filters")
             return
         }
         source:=anim.source_effective(row.library,set.info.animation,{})

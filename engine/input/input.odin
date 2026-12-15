@@ -337,8 +337,12 @@ input_frame_actions_update :: proc(bindings:core.Ref(Input_Map),actions:^Frame_A
         }
         own:=slot_input(input.input,slot,count,state.focus)
         contexts:^Context_Stack
-        if source:=seat_runtime(states,local_seat(seats,slot));source!=nil {contexts=&source.contexts}
-        actions_update(&actions.slots[slot],bindings.ptr,&own,frame.dt,contexts)
+        ignored:Context_Buttons
+        if source:=seat_runtime(states,local_seat(seats,slot));source!=nil {
+            contexts=&source.contexts
+            ignored=source.ignored
+        }
+        actions_update(&actions.slots[slot],bindings.ptr,&own,frame.dt,contexts,ignored=&ignored)
     }
 }
 
@@ -721,7 +725,8 @@ seat_can_receive :: proc(m:^Input_Map,states:core.Ref(Seat_States),seat:core.Ent
 }
 
 // The states of a map in one tick or frame, using the transitions stored by its caller.
-actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,contexts:^Context_Stack=nil,holds:[]Action_Hold=nil) {
+actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,contexts:^Context_Stack=nil,holds:[]Action_Hold=nil,
+    ignored:^Context_Buttons=nil,previous:^Context_Stack=nil) {
     count:=action_end(m)
     layers,higher:=context_levels(contexts)
     compiled:=&m.compiled
@@ -777,7 +782,9 @@ actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,co
         si.input_feed_action(&state,si.Action(a+1),hold.value.x!=0,hold.value.x,hold.value)
     }
 
-    si.input_update(&state,dt,enabled)
+    if ignored!=nil && (previous!=nil || ignored.codes!={}) {
+        context_buttons_update(&state,m,input,dt,enabled,ignored,previous)
+    } else {si.input_update(&state,dt,enabled)}
     for i in count..<int(actions.count) {actions.states[i]={}}
     actions.count=u32(count)
 }

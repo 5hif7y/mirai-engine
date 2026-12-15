@@ -599,29 +599,17 @@ shared_profiles_accept_multiple_goals_at_the_origin_and_evaluate_without_stable_
     app:host.App;app.allocator=context.allocator
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return};defer host.assets_destroy(&assets);app.assets=&assets
-    w:Rig_Test;if !rig_test_init(t,&w) {return};defer rig_test_destroy(&w)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     rig:=core.create(&w.entities)
     core.add(&w.transforms,rig,core.TRANSFORM_IDENTITY)
-    core.add(&w.meshes,rig,{mesh=mesh});rig_test_settle(&w)
+    core.add(&w.meshes,rig,{mesh=mesh});test_world_settle(&w.w)
     // A set without clips: its modifiers alone.
-    player:=ANIMATION_DEFAULT;player.asset=id;core.add(&w.animations,rig,player);rig_test_settle(&w)
-    cache:=&w.characters
-    step :: proc(w:^Rig_Test,app:^host.App,cache:^Character_Assets) {
-        animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,cache,&w.cache,app,&w.problems)
-        animation_sample(
-            {core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,
-                &w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),
-                core.read(&w.targets),core.read(&w.remotes),{}},
-            {&w.requests,&w.events,&w.modifiers,&w.playback,cache,&w.cache,&w.actions,&w.motion,
-                &w.sources},
-            {ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil},
-            app,{dt=1.0/60,playing=true},{},core.CLOCK_DEFAULT,&w.problems)
-        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,core.ref(cache),{},{},core.CLOCK_DEFAULT,{},nil)
-        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,core.ref(cache),{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
-    }
+    player:=ANIMATION_DEFAULT;player.asset=id;core.add(&w.animations,rig,player);test_world_settle(&w.w)
     modifier(&w.requests,{rig=rig,kind=.Look,target=spatial_point({}),weight=1,enabled=true,goal=true},"foot")
     modifier(&w.requests,{rig=rig,kind=.IK,target=spatial_point({.75,.2,0}),weight=1,enabled=true,goal=true},"reach")
-    step(&w,&app,cache)
+    clip_tick(&w,1.0/60)
     prepared:=modifier_rig(core.ref(&w.modifiers),rig)
     testing.expect_value(t,len(prepared.ik_states),2)
     testing.expect_value(t,len(playing_pose(&w.playback.states[0],.Local)),4)
@@ -634,7 +622,7 @@ shared_profiles_accept_multiple_goals_at_the_origin_and_evaluate_without_stable_
     binding:=raw_data(prepared.ik_states)
     modifier(&w.requests,{rig=rig,kind=.IK,target=spatial_point({.6,.2,0}),weight=1,enabled=true,goal=true},"reach")
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
-    step(&w,&app,cache)
+    clip_tick(&w,1.0/60)
     context=saved
     testing.expect_value(t,w.playback.binding_revision,before)
     testing.expect_value(t,modifier_override(prepared,.IK,1).target.position,mm.Vec3{.6,.2,0})
@@ -642,7 +630,7 @@ shared_profiles_accept_multiple_goals_at_the_origin_and_evaluate_without_stable_
     modifier(&w.requests,{rig=rig,kind=.Look,weight=.25,enabled=true,fade=.1},"foot")
     modifier(&w.requests,{rig=rig,kind=.IK,weight=1,enabled=false,fade=.1},"reach")
     saved=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
-    for _ in 0..<8 {step(&w,&app,cache)}
+    for _ in 0..<8 {clip_tick(&w,1.0/60)}
     context=saved
     testing.expect_value(t,test_modifier_weight(&w.modifiers,rig,.IK,"foot"),f32(1))
     testing.expect_value(t,test_modifier_weight(&w.modifiers,rig,.IK,"reach"),f32(0))
@@ -653,8 +641,8 @@ shared_profiles_accept_multiple_goals_at_the_origin_and_evaluate_without_stable_
     testing.expect_value(t,raw_data(prepared.ik_states),binding)
     testing.expect_value(t,w.problems.count,0)
     testing.expect_value(t,w.playback.states[0].skeleton,skeleton)
-    core.remove(&w.animations,rig);rig_test_settle(&w)
-    step(&w,&app,cache)
+    core.remove(&w.animations,rig);test_world_settle(&w.w)
+    clip_tick(&w,1.0/60)
     testing.expect(t,modifier_rig(core.ref(&w.modifiers),rig).row==nil)
 }
 
@@ -965,11 +953,12 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
 
     names:=[3]string{"lift","kick","sway"}
     budgets:=[3]Animation_Budget_Config{{job_grain=4},{job_grain=1,parallel=true},{job_grain=5,parallel=true}}
-    worlds:[3]Rig_Test;made:[3]bool
-    defer for &w,i in worlds {if made[i] {rig_test_destroy(&w)}}
+    worlds:[3]Clip_Test
+    defer for &w in worlds {if w.app!=nil {clip_test_destroy(&w)}}
     rigs:[RIGS]core.Entity
     for &w,k in worlds {
-        if made[k]=rig_test_init(t,&w);!made[k] {return}
+        if !clip_test_init(t,&w,&app) {return}
+        w.budget=budgets[k]
         for i in 0..<RIGS {
             rig:=core.create(&w.entities);rigs[i]=rig
             core.add(&w.transforms,rig,core.TRANSFORM_IDENTITY)
@@ -979,20 +968,7 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
             if i%2==0 && i%5!=0 {animation.asset=sets[2]} else if i%2==0 {animation.asset=sets[0]} else if i%5!=0 {animation.asset=sets[1]}
             core.add(&w.animations,rig,animation)
         }
-        rig_test_settle(&w)
-    }
-    step :: proc(w:^Rig_Test,app:^host.App,budget:Animation_Budget_Config) {
-        animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,app,&w.problems)
-        animation_sample(
-            {core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,
-                &w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),
-                core.read(&w.targets),core.read(&w.remotes),{}},
-            {&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,&w.actions,
-                &w.motion,&w.sources},
-            {budget,{},{},nil,nil,nil},
-            app,{dt=1.0/60,playing=true},{},core.CLOCK_DEFAULT,&w.problems)
-        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,core.ref(&w.characters),{},{},core.CLOCK_DEFAULT,{},nil)
-        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,core.ref(&w.characters),{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
+        test_world_settle(&w.w)
     }
     // Record the last three batches under the same tag, including the two ticks without
     // allocators. Every range writes its own worker ring, even when the owner helps.
@@ -1012,7 +988,7 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
         // The clip of some changes at the fourth tick, so they cross-fade; the last ticks are stable.
         if tick==4 {for &w in worlds {for rig,i in rigs {if i%4==1 {play_clip(&w.requests,rig,names[(i+1)%3],fade=.1)}}}}
         if tick>=8 {context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()}
-        for &w,k in worlds {step(&w,&app,budgets[k])}
+        for &w in worlds {clip_tick(&w,1.0/60)}
         context=saved
         for rig in rigs {
             owner:=constraint_playing(core.ref(&worlds[0].playback),rig)

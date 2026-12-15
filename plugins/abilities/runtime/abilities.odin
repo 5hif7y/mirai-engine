@@ -307,15 +307,16 @@ Ability_Local :: struct {
     values:[ATTRIBUTE_ENTRIES]f32 `mirai:"readonly"`,
     buffer:[USER_BUFFER]Ability_Buffered `mirai:"readonly,hidden"`,
     run:u64 `mirai:"readonly,hidden"`, // start+1 of the run the fields below follow; 0: none
+    action_serial:u64 `mirai:"readonly,hidden"`, // occurrence requested by this run, zero if none
     own:f32 `mirai:"readonly,hidden"`, // ticks on the user's own clock
     span_open:u16 `mirai:"readonly,hidden"`, // bit i: clip-span-bound window i is open
+    held_at:bool `mirai:"readonly,hidden"`,     // it was asked to the socket of a window
+    hit_count:u8 `mirai:"readonly,hidden"`,
     span_start:[ABILITY_WINDOWS]u32 `mirai:"readonly,hidden"`, // local tick offset when span-bound window i opened
     end_since:u64 `mirai:"readonly,hidden"`, // tick from which its Character has been in an end_modes of the running ability; 0: not in one
     targets:[USER_HITS]core.Entity `mirai:"readonly,hidden"`,
     windows:[USER_HITS]u8 `mirai:"readonly,hidden"`,
-    hit_count:u8 `mirai:"readonly,hidden"`,
     held:core.Entity `mirai:"readonly,hidden"`, // the Ability_Held entity last asked where to be
-    held_at:bool `mirai:"readonly,hidden"`,     // it was asked to the socket of a window
 }
 
 Ability_Request_Kind :: enum u8 {Use,Cancel,Effect,Kit,Wield}

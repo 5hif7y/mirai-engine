@@ -1233,7 +1233,7 @@ action_clock :: proc(runtime:^Action_Runtime,state:^Playing,content:^host.Conten
     if active==nil || state.stack==nil || leading<0 || leading>=STACK_SLOTS || !active.slots[leading].active {return}
     slot:=active.slots[leading]
     root:=clip_root(content,slot.player.clip);root.in_place=state.stack.layers[leading].root_motion==.In_Place
-    return {player=slot.player,from=slot.from,to=slot.to,root=root,weight=share,active=slot.continuous && !slot.finishing}
+    return {player=slot.player,serial=slot.serial,from=slot.from,to=slot.to,root=root,weight=share,active=slot.continuous && !slot.finishing}
 }
 // Frees the slots whose action has left its layer.
 actions_finish :: proc(runtime:^Action_Runtime,playback:^Playback,dt:f32) {

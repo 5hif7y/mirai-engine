@@ -353,28 +353,6 @@ an_additive_lunge_is_followed_and_does_not_slide_back :: proc(t:^testing.T) {
     testing.expectf(t,abs(q-stopped)<0.05,"it stays at the wall: %v from %v",q,stopped)
 }
 
-// A mode of the game writes its own move; the layered moves of the
-// locomotion still go on top of it, one tick at a time.
-@(test)
-layered_moves_go_on_top_of_the_move_of_a_mode_of_the_game :: proc(t:^testing.T) {
-    loco:Locomotion_State
-    loco.mode=Locomotion_Mode(16)
-    loco.moves[0]={velocity={0,0,2},ticks=2,mix=.Additive,id=3}
-    loco.move_count=1
-    swim:=phys.Character_Drive{air={velocity={1,0,0},force=50},flags={.Airborne,.No_Gravity}}
-    move:=swim
-    layers_apply(&loco,&move,800)
-    testing.expect_value(t,move.air,phys.Drive{velocity={1,0,2},force=50})
-    testing.expect_value(t,loco.added,[3]f32{0,0,2})
-    testing.expect_value(t,loco.move_count,1)
-    move=swim
-    layers_apply(&loco,&move,800)
-    testing.expect_value(t,loco.move_count,0)
-    move=swim
-    layers_apply(&loco,&move,800)
-    testing.expect_value(t,move,swim)
-}
-
 // A custom mode owns the Character_Move its owner claims it with: locomotion keeps its yaw, its
 // flags (no Reach_Drive added), its gravity scale over one asked of locomotion and its height over
 // a crouch, and only composes its layered moves on top, without carrying them to the next tick.
@@ -387,12 +365,14 @@ a_custom_mode_owns_its_move_and_layered_moves_compose_on_top :: proc(t:^testing.
     CUSTOM :: Locomotion_Mode(16)
     set_gravity_scale(&f.loco_requests,f.e,3)
     written:=phys.Character_Move{value={air={velocity={1,0,0},force=500},yaw=1.25,flags={.Airborne,.No_Gravity},gravity_scale=2},height=1.1}
-    for added in ([3][3]f32{{},{0,0,2},{}}) {
+    for added,i in ([4][3]f32{{},{0,0,2},{0,0,2},{}}) {
         claim_mode(&f.loco_requests,f.e,CUSTOM,written)
-        if added!={} {add_move(&f.loco_requests,f.e,{velocity=added,ticks=1,mix=.Additive,id=7})}
+        if i==1 {add_move(&f.loco_requests,f.e,{velocity=added,ticks=2,mix=.Additive,id=7})}
         loco_test_tick(&f,{0,0,-1},1,CROUCH|JUMP,yaw=2)
         move,_:=core.get(&f.moves,f.e)
         testing.expect_value(t,loco_state(&f).mode,CUSTOM)
+        testing.expect_value(t,loco_state(&f).added,added)
+        testing.expect_value(t,loco_state(&f).move_count,i==1?1:0)
         testing.expectf(t,move.value.yaw==1.25 && move.value.flags=={.Airborne,.No_Gravity} && move.value.gravity_scale==2 && move.height==1.1,"the owner's move stays: %v",move)
         testing.expectf(t,move.value.air.velocity==[3]f32{1,0,0}+added && move.value.air.force==500,"layered moves compose on top once: %v",move.value.air)
     }

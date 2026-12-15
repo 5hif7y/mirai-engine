@@ -212,11 +212,11 @@ reports for each ability of the kit.
   `Canceled`, `Window_Begin` and `Window_End` with the window and its cue, `Hit` with the target,
   `Depleted` with the attribute, `Effect_Begin` and `Effect_End` with the cue of a timer (at the
   end that decides the user). VFX, sound and camera shake are the game's answer to cues.
-- Animation: `anim.play` / `anim.stop` of the action of the user's `.character` that `action`
-  names. The animation action should allow
-  cancellation: the ability decides the timing and the animation follows. An ability interrupted
-  or cancelled stops its action unless the one that follows plays the same action: in another
-  layer nothing else would end it, and a looping section would play on.
+- Give the user's `.character` a cancellable animation named by `action`. The ability owns its
+  timing. `Ability_Local.action_serial` records the play accepted by `anim.play`. Only that play
+  drives its clip spans. Replicas follow the action by name. On interruption,
+  cancellation or completion of a held ability, `anim.stop` targets only that play. A refused
+  play has no serial to stop. A successor playing the same action takes over directly.
 - Movement uses `locomotion.add_move` with the window's velocity, mix, priority and finish
   policy. A World window counts fixed ticks even when the character changes pace.
   Closing an Own or clip window removes its move. Ending the ability early also removes

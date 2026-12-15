@@ -59,18 +59,18 @@ game_fire :: proc(players:^core.Table(Player,.Read),actions:inp.Input_Of(Action)
 
 ## Input contexts
 
-Give menu or vehicle actions their own `inp.Input_Context` with `inp.action_default_in`.
-Two actions in one context that share a binding and chord produce `input.duplicate_binding`.
-Use `inp.binding_chord` to require a modifier or put the actions in different contexts.
+Use `inp.action_default_in` to put actions in an `inp.Input_Context`. Shared controls need
+different contexts or modifiers (`inp.binding_chord`) to avoid `input.duplicate_binding`.
 
-With `requests:^inp.Context_Requests`, call `inp.input_context_enter(requests,owner,seat,ctx)`
-to give the newest context first choice of its controls. Set `modal=true` to capture everything
-below it. Each owner has one entry. Call `inp.input_context_leave(requests,owner)` to remove it.
-Destroying the owner also removes it. Use `core.NONE` for the seat to reach all local seats.
+Call `inp.input_context_enter(requests,owner,seat,ctx)` with `requests:^inp.Context_Requests`.
+The newest context takes its controls first, or all controls below it with `modal=true`.
+Use `core.NONE` for all local seats. Destroying the owner or calling
+`inp.input_context_leave(requests,owner)` removes its single entry.
 
-Changes requested in `intent` take effect in `apply` of the same tick. Movement switches at once.
-A button already held when it becomes available waits for release. Saves restore active contexts
-in order on the loaded seats, including modal contexts. A missing seat loses its entry.
+Changes from `intent` apply the same tick. Movement switches at once and buttons await release.
+Pass `ignore_held_until_release=true` to filter held keys and buttons on newly active bindings
+at entry and exit, including digital directions. Other bindings still work. Saves restore held
+controls and context order on surviving seats.
 
 To block actions while a menu is open, use `inp.input_block(seats,owner,seat)` and
 `inp.input_unblock`. A seat whose look is blocked leaves the mouse free and keeps driving its body.

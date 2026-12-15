@@ -32,7 +32,7 @@ Loco_World :: struct {
 @(private)
 Loco_Test :: struct {
     using w:Loco_World,
-    using host:phys.Test_Physics_Host,
+    using host:^phys.Test_Physics_Host,
     e:core.Entity, // the walker the test drives
 }
 
@@ -50,6 +50,7 @@ Loco_Test :: struct {
 @(private)
 loco_test_init :: proc(t:^testing.T,f:^Loco_Test,position:[3]f32,ground:=true) -> bool {
     if !test_world_init(t,&f.w) {return false}
+    f.host=new(phys.Test_Physics_Host)
     f.settings={bodies=32,shapes=32,contacts=256,joints=4,characters=4}
     f.gravity={0,-9.81,0}
     if ground {loco_test_box(f,{50,1,50},{0,-1,0})}
@@ -60,7 +61,8 @@ loco_test_init :: proc(t:^testing.T,f:^Loco_Test,position:[3]f32,ground:=true) -
 
 @(private)
 loco_test_destroy :: proc(f:^Loco_Test) {
-    phys.test_host_destroy(&f.host)
+    phys.test_host_destroy(f.host)
+    free(f.host)
     test_world_destroy(&f.w)
 }
 
@@ -111,7 +113,7 @@ loco_test_tick :: proc(f:^Loco_Test,move:[3]f32,ticks:=1,buttons:=input.Action_M
         // The logs of a tick, as their readers are handed them.
         e:=&f.events
         clear(&e.contact_begin.items);clear(&e.contact_end.items);clear(&e.overlap_begin.items);clear(&e.overlap_end.items);clear(&e.sleep.items);clear(&e.wake.items);clear(&e.joint_break.items)
-        phys.test_step(&f.physics,&f.host,dt)
+        phys.test_step(&f.physics,f.host,dt)
         test_world_settle(&f.w)
     }
 }

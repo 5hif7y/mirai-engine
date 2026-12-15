@@ -267,7 +267,7 @@ a_seat_camera_is_settled_with_its_driving_before_its_move :: proc(t:^testing.T) 
     }
     for binding in ([]string{"info.world_query_open=p_physics.world_query_open",
                              "info.ground_query_open=p_terrain.ground_query_open",
-                             "interaction_providers:p_core.By_World(p_scene.Interaction_Providers)"}) {
+                             "foliage_interaction_provider:p_foliage.Foliage_Interaction_Provider"}) {
         testing.expect(t,strings.contains(output.game_world,binding),binding)
     }
 }

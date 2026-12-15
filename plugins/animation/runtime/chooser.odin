@@ -11,6 +11,7 @@ Chooser_Interrupt :: enum u8 {On_Change,Keep_Current,Force}
 CHOOSER_CAPACITY :: 128
 
 Chooser_Row :: struct {
+    fallback:bool `mirai:"optional"`, // only when no regular row matched
     modes:u32 `mirai:"optional"`, // zero accepts every locomotion mode
     tags,exclude_tags:u64 `mirai:"optional"`,
     min_speed,max_speed:f32 `mirai:"optional,unit=m/s"`, // zero maximum is unbounded
@@ -48,7 +49,13 @@ chooser_tags_take :: proc(requests:^Animation_Requests,animations:^core.Table(An
 
 chooser_check :: proc(rows:[]Chooser_Row) -> bool {
     if len(rows)>CHOOSER_CAPACITY {return false}
+    fallback:=false
     for &row in rows {
+        if row.fallback {
+            if fallback || row.modes!=0 || row.tags!=0 || row.exclude_tags!=0 ||
+                row.min_speed!=0 || row.max_speed!=0 || row.min_angle!=0 || row.max_angle!=0 {return false}
+            fallback=true
+        }
         if row.target>max(Chooser_Target) || row.interrupt>max(Chooser_Interrupt) ||
             row.tags&row.exclude_tags!=0 ||
             !finite(row.min_speed) || !finite(row.max_speed) || row.min_speed<0 ||
@@ -63,22 +70,54 @@ chooser_check :: proc(rows:[]Chooser_Row) -> bool {
     return true
 }
 
+Chooser_Result :: enum u8 {
+    Selected, Mode, Tags, Exclude_Tags, Min_Speed, Max_Speed, Angle, Priority, Earlier_Row, Normal_Match,
+}
+
+Chooser_Trace :: struct {
+    winner:int, // -1 when none matched
+    count:int,
+    rows:[CHOOSER_CAPACITY]Chooser_Result,
+}
+
+@(private)
+chooser_condition :: proc(row:^Chooser_Row,q:Chooser_Query) -> Chooser_Result {
+    if row.modes!=0 && row.modes&(u32(1)<<q.mode)==0 {return .Mode}
+    if q.tags&row.tags!=row.tags {return .Tags}
+    if q.tags&row.exclude_tags!=0 {return .Exclude_Tags}
+    if q.speed<row.min_speed {return .Min_Speed}
+    if row.max_speed>0 && q.speed>row.max_speed {return .Max_Speed}
+    low,high:=row.min_angle,row.max_angle
+    if low>high {
+        if q.angle<low && q.angle>high {return .Angle}
+    } else if (low!=0 || high!=0) && (q.angle<low || q.angle>high) {return .Angle}
+    return .Selected
+}
+
 // Equal priorities keep the first matching row in authoring order.
-chooser_select :: proc(rows:[]Chooser_Row,query:Chooser_Query) -> (index:int,row:Chooser_Row,ok:bool) {
+chooser_select :: proc(rows:[]Chooser_Row,query:Chooser_Query,trace:^Chooser_Trace=nil) ->
+    (index:int,row:Chooser_Row,ok:bool) {
     index=-1
+    if trace!=nil {trace^={winner=-1}}
     if len(rows)>CHOOSER_CAPACITY || query.mode>31 || !finite(query.speed) || query.speed<0 ||
         !finite(query.angle) || abs(query.angle)>mm.PI {return}
+    fallback:=-1
     for &candidate,i in rows {
-        if ok && candidate.priority<=row.priority ||
-            candidate.modes!=0 && candidate.modes&(u32(1)<<query.mode)==0 ||
-            query.tags&candidate.tags!=candidate.tags || query.tags&candidate.exclude_tags!=0 ||
-            query.speed<candidate.min_speed ||
-            candidate.max_speed>0 && query.speed>candidate.max_speed {continue}
-        low,high:=candidate.min_angle,candidate.max_angle
-        if low>high {
-            if query.angle<low && query.angle>high {continue}
-        } else if (low!=0 || high!=0) && (query.angle<low || query.angle>high) {continue}
-        index,row,ok=i,candidate,true
+        if candidate.fallback {fallback=i;continue}
+        if trace==nil && index>=0 && candidate.priority<=rows[index].priority {continue}
+        result:=chooser_condition(&candidate,query)
+        if trace!=nil {trace.rows[i]=result}
+        if result==.Selected && (index<0 || candidate.priority>rows[index].priority) {index=i}
+    }
+    if index<0 {index=fallback}
+    if index>=0 {row,ok=rows[index],true}
+    if trace!=nil {
+        trace.winner,trace.count=index,len(rows)
+        for &result,i in trace.rows[:trace.count] {
+            if i==index || result!=.Selected {continue}
+            if rows[i].fallback {result=.Normal_Match}
+            else {result=.Earlier_Row if rows[i].priority==row.priority else .Priority}
+        }
     }
     return
 }

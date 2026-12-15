@@ -31,54 +31,33 @@ menu_bindings :: proc() -> (m:Input_Map) {
     return
 }
 
-// An action of the always context reads under a modal context, and a context
-// that reads its input still takes it.
 @(test)
-the_always_context_reads_under_a_modal_one :: proc(t:^testing.T) {
+a_context_takes_shared_controls_and_only_a_modal_one_hides_other_actions :: proc(t:^testing.T) {
     PAUSE :: Action(18)
     m:=menu_bindings()
     input_map_action(&m,PAUSE,.Button)
     input_map_bind(&m,PAUSE,binding_key(.Escape))
     m.actions[PAUSE].input_context=CONTEXT_ALWAYS
     input_map_compile(&m)
-    device:=core.Input{keys_down={.Escape},keys_pressed={.Escape}}
-    modal:=Context_Stack{layers={0=MENU},count=1,modal=1}
-    actions:Actions
-    actions_update(&actions,&m,&device,1.0/60,&modal)
-    testing.expect(t,action(&actions,PAUSE).pressed,"a modal context does not silence it")
-    actions={}
-    actions_update(&actions,&m,&device,1.0/60)
-    testing.expect(t,action(&actions,PAUSE).pressed,"without a seat in a context, it reads too")
+    device:=core.Input{keys_down={.Space,.W,.Escape},keys_pressed={.Space,.W,.Escape}}
+    device.gamepads[0]={connected=true,down={.South},pressed={.South}}
+    menu:=Context_Stack{layers={0=MENU},count=1}
+    modal:=menu
+    modal.modal=1
+    for stack in ([3]^Context_Stack{nil,&menu,&modal}) {
+        actions:Actions
+        actions_update(&actions,&m,&device,1.0/60,stack)
+        testing.expect_value(t,action(&actions,JUMP).pressed,stack==nil)
+        testing.expect_value(t,action(&actions,CONFIRM).pressed,stack!=nil)
+        testing.expect_value(t,action(&actions,MOVE).vector.y,stack==&modal?f32(0):f32(1))
+        testing.expect(t,action(&actions,PAUSE).pressed)
+    }
     input_map_bind(&m,CONFIRM,binding_key(.Escape))
     input_map_compile(&m)
-    actions={}
-    actions_update(&actions,&m,&device,1.0/60,&modal)
-    testing.expect(t,action(&actions,CONFIRM).pressed && !action(&actions,PAUSE).down,"the context that reads Escape keeps it")
-}
-
-// A context takes from those under it the inputs its actions read, and a
-// modal one takes everything; outside it, its actions read nothing.
-@(test)
-a_context_on_top_takes_the_inputs_its_actions_read :: proc(t:^testing.T) {
-    m:=menu_bindings()
-    device:=core.Input{keys_down={.Space,.W},keys_pressed={.Space,.W}}
-    device.gamepads[0]={connected=true,down={.South},pressed={.South}}
-
+    device={keys_down={.Escape},keys_pressed={.Escape}}
     actions:Actions
-    actions_update(&actions,&m,&device,1.0/60)
-    testing.expect(t,action(&actions,JUMP).pressed && !action(&actions,CONFIRM).down,"outside the menu, its actions read nothing")
-
-    menu:=Context_Stack{layers={0=MENU},count=1}
-    actions={}
-    actions_update(&actions,&m,&device,1.0/60,&menu)
-    testing.expect(t,action(&actions,CONFIRM).pressed,"the menu confirms on Space")
-    testing.expect(t,!action(&actions,JUMP).down,"Space and South of every gamepad are the menu's, also South of the first one")
-    testing.expect(t,action(&actions,MOVE).vector==[2]f32{0,1},"what the menu does not read stays with the game")
-
-    menu.modal=1
-    actions={}
-    actions_update(&actions,&m,&device,1.0/60,&menu)
-    testing.expect(t,action(&actions,CONFIRM).pressed && !action(&actions,MOVE).down,"a modal menu leaves the game nothing")
+    actions_update(&actions,&m,&device,1.0/60,&modal)
+    testing.expect(t,action(&actions,CONFIRM).pressed && !action(&actions,PAUSE).down)
 }
 
 // Owners put seats in contexts and take them out; the one entered last is on
@@ -126,27 +105,6 @@ seats_enter_and_leave_contexts_by_owner :: proc(t:^testing.T) {
         testing.expectf(t,core.problem_find(&problems,inventory,code)!=nil,"%s is a problem",code)
     }
     testing.expect(t,!in_context(&state,inventory))
-}
-
-// A button held as a seat leaves a context waits for its release: the press
-// that closed the menu does not also jump.
-@(test)
-a_button_held_across_a_change_of_context_waits_for_its_release :: proc(t:^testing.T) {
-    m:=menu_bindings()
-    seat:Seat_State
-    seat.contexts=Context_Stack{layers={0=MENU},count=1}
-    device:=core.Input{keys_down={.Space},keys_pressed={.Space}}
-    seat_feed(&seat,&device,&m,false,1.0/60)
-    testing.expect(t,action(&seat.actions,CONFIRM).pressed)
-    seat.contexts={}
-    device={keys_down={.Space}}
-    seat_feed(&seat,&device,&m,false,1.0/60)
-    testing.expect(t,seat.rearm&action_bit(JUMP)!=0,"jump waits for Space to be released")
-    device={keys_released={.Space}}
-    seat_feed(&seat,&device,&m,false,1.0/60)
-    device={keys_down={.Space},keys_pressed={.Space}}
-    seat_feed(&seat,&device,&m,false,1.0/60)
-    testing.expect(t,seat.rearm==0 && action(&seat.actions,JUMP).pressed,"pressed again, it jumps")
 }
 
 // Input_Settings puts an action in a context and gives a binding a chord,
@@ -235,12 +193,12 @@ duplicate_bindings_are_checked_after_overrides_within_each_context :: proc(t:^te
 @(storage)
 Switch_Mode :: struct {
     seat:core.Entity,
-    enter:bool,
+    enter,ignore:bool,
 }
 
 @(step="fixed")
 request_mode :: proc(mode:Switch_Mode,requests:^Context_Requests) {
-    if mode.enter {input_context_enter(requests,mode.seat,mode.seat,MENU)}
+    if mode.enter {input_context_enter(requests,mode.seat,mode.seat,MENU,ignore_held_until_release=mode.ignore)}
     else {input_context_leave(requests,mode.seat)}
 }
 
@@ -248,12 +206,13 @@ request_mode :: proc(mode:Switch_Mode,requests:^Context_Requests) {
 Context_Host :: struct {problems:core.By_World(core.Problems)}
 
 @(private)
-@(test_world,shared="Context_Host",steps="input_contexts_restore input_contexts input_seats request_mode input_contexts_apply")
+@(test_world,shared="Context_Host",steps="input_contexts_restore input_buttons_restore input_contexts input_seats request_mode input_contexts_apply")
 Switch_World :: struct {
     using world:Test_World,
     seats:core.Table(Seat),
     keeps:core.Table(core.Keep),
     saved:core.Table(Saved_Input_Context),
+    buttons:core.Table(Saved_Context_Buttons),
     network:core.Network,
     views:Slot_Views,
     run:Run_Players,
@@ -308,8 +267,8 @@ intent_switches_contexts_before_apply_without_advancing_holds_twice :: proc(t:^t
     test_world_settle(&w)
     w.run.count=1
     w.time.dt=1.0/60
-    w.device={keys_down={.Space,.W,.A}}
     w.bindings=menu_bindings()
+    input_map_bind(&w.bindings,CONFIRM,binding_mouse_button(.Left))
     input_map_action(&w.bindings,MAP_AXIS,.Axis)
     input_map_bind(&w.bindings,MAP_AXIS,binding_key_axis(.S,.W))
     w.bindings.actions[MAP_AXIS].input_context=MENU
@@ -319,18 +278,87 @@ intent_switches_contexts_before_apply_without_advancing_holds_twice :: proc(t:^t
     run:=test_world_info(&w).loops[.Game][.Fixed]
     if !testing.expect(t,run!=nil) {return}
     shared:Context_Host
-    for entering,i in ([]bool{true,false}) {
-        w.mode={seat,entering}
+    for ignore in ([2]bool{false,true}) {
+        core.entity_map_destroy(&w.states.entries)
+        w.device={keys_down={.Space,.W,.A},mouse_down={.Left}}
+        w.device.gamepads[0]={connected=true,down={.South}}
+        for entering,i in ([2]bool{true,false}) {
+            w.mode={seat=seat,enter=entering,ignore=ignore}
+            run(&w,&shared,nil,nil)
+            state:=seat_runtime(core.ref(&w.states),seat)
+            if !testing.expect(t,state!=nil) {return}
+            testing.expect_value(t,in_context(&w.contexts,seat),entering)
+            testing.expect_value(t,state.contexts.count,u8(entering))
+            testing.expect_value(t,state.fed,state.contexts)
+            testing.expect_value(t,action(&state.actions,MAP_AXIS).down,entering && !ignore)
+            testing.expect_value(t,action(&state.actions,MOVE).down,!entering && !ignore)
+            testing.expect_value(t,action(&state.actions,SAVE).held,w.time.dt*f32(i+1))
+            testing.expect_value(t,action(&state.actions,SAVE).pressed,i==0)
+            testing.expect_value(t,seat_buttons(core.ref(&w.states),seat,core.ref(&w.bindings)),action_bit(SAVE))
+            if ignore {testing.expect(t,!action(&state.actions,CONFIRM).down && !action(&state.actions,JUMP).down)}
+            else if !entering {testing.expect(t,state.rearm&action_bit(JUMP)!=0)}
+        }
+        w.device={keys_released={.Space}}
+        run(&w,&shared,nil,nil)
+        w.device={keys_down={.Space},keys_pressed={.Space}}
         run(&w,&shared,nil,nil)
         state:=seat_runtime(core.ref(&w.states),seat)
-        if !testing.expect(t,state!=nil) {return}
-        testing.expect_value(t,in_context(&w.contexts,seat),entering)
-        testing.expect_value(t,state.contexts.count,u8(entering))
-        testing.expect_value(t,state.fed,state.contexts)
-        testing.expect_value(t,action(&state.actions,MAP_AXIS).down,entering)
-        testing.expect_value(t,action(&state.actions,MOVE).down,!entering)
-        testing.expect_value(t,action(&state.actions,SAVE).held,w.time.dt*f32(i+1))
-        testing.expect_value(t,action(&state.actions,SAVE).pressed,i==0)
-        testing.expect(t,seat_buttons(core.ref(&w.states),seat,core.ref(&w.bindings))==action_bit(SAVE))
+        testing.expect(t,state.rearm==0 && action(&state.actions,JUMP).pressed)
+    }
+}
+
+@(test)
+held_buttons_survive_a_save_and_rollback_and_rearm_independently :: proc(t:^testing.T) {
+    w,snapshot:Switch_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    if !test_world_init(t,&snapshot) {return}
+    defer test_world_destroy(&snapshot)
+    seat:=core.create(&w.entities)
+    core.add(&w.seats,seat,Seat{})
+    test_world_settle(&w)
+    w.run.count,w.time.dt=1,1.0/60
+    w.bindings=menu_bindings()
+    w.mode={seat=seat,enter=true,ignore=true}
+    w.device.keys_down={.Space}
+    w.device.gamepads[0]={connected=true,down={.South}}
+    shared:Context_Host
+    run:=test_world_info(&w).loops[.Game][.Fixed]
+    run(&w,&shared,nil,nil)
+    // A new press on a different pad can confirm even with South held on pad zero.
+    w.device.gamepads[1]={connected=true,down={.South},pressed={.South}}
+    run(&w,&shared,nil,nil)
+    testing.expect(t,seat_action(core.ref(&w.states),seat,CONFIRM).pressed)
+    w.device.gamepads[1]={}
+    for entering in ([2]bool{true,false}) {
+        w.mode.enter=entering
+        run(&w,&shared,nil,nil)
+        if !testing.expect(t,core.world_prepare_save(test_world_ref(&w))) {return}
+        test_world_settle(&w)
+        testing.expect_value(t,core.count(&w.buttons),1)
+        core.entity_map_destroy(&w.states.entries)
+        w.contexts={}
+        run(&w,&shared,nil,nil)
+        state:=seat_runtime(core.ref(&w.states),seat)
+        testing.expect_value(t,core.count(&w.buttons),0)
+        testing.expect(t,state.ignored.codes!={} && !action(&state.actions,CONFIRM).down &&
+            !action(&state.actions,JUMP).down)
+        testing.expect_value(t,state.fed.ignore_held!=0,entering)
+    }
+    if !testing.expect(t,test_world_copy(&snapshot,&w)) {return}
+    for same_tick in ([2]bool{false,true}) {
+        for replay in ([2]bool{false,true}) {
+            if !testing.expect(t,test_world_copy(&w,&snapshot)) {return}
+            w.time.resimulating=replay
+            for i in 0..<3 {
+                if same_tick && i==1 {continue}
+                w.device.keys_down={.Space} if i!=1 else {}
+                w.device.keys_released={.Space} if i==1 || same_tick && i==2 else {}
+                w.device.keys_pressed={.Space} if i==2 else {}
+                run(&w,&shared,nil,nil)
+                jump:=seat_action(core.ref(&w.states),seat,JUMP)
+                testing.expect(t,jump.down==(i==2) && jump.pressed==(i==2) && !jump.released)
+            }
+        }
     }
 }

@@ -1,6 +1,8 @@
 package input
 
 import "mirai:core"
+import "mirai:std/base"
+import si "mirai:std/input"
 
 // Input contexts. Every action is in one context (the base one unless its
 // default or Input_Settings name another), and a seat takes the actions of a
@@ -18,6 +20,7 @@ CONTEXT_ENTRY_CAPACITY :: 32
 // The contexts a seat is in, from the bottom up, over the base one.
 Context_Stack :: struct {
     layers:[CONTEXT_LAYERS]Input_Context,
+    ignore_held:u16, // bit per context that filters held controls on entry and exit
     count:u8,
     modal:u8, // bit i: layers[i] leaves nothing to the layers under it
 }
@@ -25,7 +28,7 @@ Context_Stack :: struct {
 Context_Entry :: struct {
     owner,seat:core.Entity, // seat none: every local seat
     input_context:Input_Context,
-    modal:bool,
+    modal,ignore_held_until_release:bool,
     order:u32,              // when it was entered: a later one is higher
     active:bool,
 }
@@ -44,7 +47,7 @@ Input_Contexts :: struct {
 Saved_Input_Context :: struct {
     seat:core.Entity,
     input_context:Input_Context,
-    modal,all_local,anonymous:bool,
+    modal,all_local,anonymous,ignore_held_until_release:bool,
     order:u32,
 }
 
@@ -61,6 +64,7 @@ input_contexts_save_prepare :: proc(state:^Input_Contexts,world:core.World_Ref) 
         } else if !core.alive(es,owner) {continue}
         if !core.add(saved,owner,Saved_Input_Context{
             seat=entry.seat,input_context=entry.input_context,modal=entry.modal,
+            ignore_held_until_release=entry.ignore_held_until_release,
             all_local=entry.seat==core.NONE,anonymous=entry.owner==core.NONE,order=entry.order,
         }) {return false}
     }
@@ -84,6 +88,7 @@ input_contexts_restore :: proc(
         if !value.all_local && value.seat==core.NONE {continue}
         context_request_apply(es.entities,seats,state,{
             owner=owner,seat=value.seat,input_context=value.input_context,modal=value.modal,
+            ignore_held_until_release=value.ignore_held_until_release,
         },problems,value.order)
     }
 }
@@ -91,7 +96,7 @@ input_contexts_restore :: proc(
 Context_Request :: struct {
     owner,seat:core.Entity,
     input_context:Input_Context,
-    modal:bool,
+    modal,ignore_held_until_release:bool,
     leave:bool,
 }
 
@@ -102,8 +107,10 @@ Context_Requests :: struct {
 
 // Puts a seat (none: every local seat) in a context until owner leaves it.
 // An owner has one context: entering another replaces it.
-input_context_enter :: proc(r:^Context_Requests,owner,seat:core.Entity,input_context:Input_Context,modal:=false) {
-    core.offer(&r.queue,Context_Request{owner=owner,seat=seat,input_context=input_context,modal=modal})
+input_context_enter :: proc(r:^Context_Requests,owner,seat:core.Entity,input_context:Input_Context,
+    modal:=false,ignore_held_until_release:=false) {
+    core.offer(&r.queue,Context_Request{owner=owner,seat=seat,input_context=input_context,
+        modal=modal,ignore_held_until_release=ignore_held_until_release})
 }
 input_context_leave :: proc(r:^Context_Requests,owner:core.Entity) {
     core.offer(&r.queue,Context_Request{owner=owner,leave=true})
@@ -208,7 +215,8 @@ context_request_apply :: proc(es:^core.Entities,seats:^core.Table(Seat,.Read),st
         core.report(problems,r.owner,"input.context_seat","entity 0x%016x was asked to enter an input context and is not a live Seat; ask with the seat of a player (local_seat), or none for every local seat",u64(r.seat))
         return
     }
-    if own!=nil && own.seat==r.seat && own.input_context==r.input_context && own.modal==r.modal {return}
+    if own!=nil && own.seat==r.seat && own.input_context==r.input_context && own.modal==r.modal &&
+        own.ignore_held_until_release==r.ignore_held_until_release {return}
     deep:=0
     free:=own
     for &entry in state.entries {
@@ -225,7 +233,8 @@ context_request_apply :: proc(es:^core.Entities,seats:^core.Table(Seat,.Read),st
     entered:=order if order!=0 else state.order+1
     state.order=max(state.order,entered)
     state.changed=true
-    free^={owner=r.owner,seat=r.seat,input_context=r.input_context,modal=r.modal,order=entered,active=true}
+    free^={owner=r.owner,seat=r.seat,input_context=r.input_context,modal=r.modal,order=entered,
+        ignore_held_until_release=r.ignore_held_until_release,active=true}
 }
 
 // The contexts of a seat, the one entered last on top.
@@ -246,6 +255,7 @@ context_stack :: proc "contextless" (state:^Input_Contexts,seat:core.Entity,loca
     for entry,i in sorted[:count] {
         stack.layers[i]=entry.input_context
         if entry.modal {stack.modal|=1<<u8(i)}
+        if entry.ignore_held_until_release {stack.ignore_held|=1<<u8(entry.input_context)}
     }
     stack.count=u8(count)
     return
@@ -274,4 +284,101 @@ context_levels :: proc "contextless" (contexts:^Context_Stack) -> (layers:[CONTE
         if level>0 && int(level)+1<len(at_level) {higher[c]=at_level[level+1]}
     }
     return
+}
+
+// Track physical controls separately from the bindings that became active.
+// A key shared with a binding that stayed active must keep driving that binding.
+Context_Buttons :: struct {
+    codes:[ACTION_CODES/64]u64,
+    bindings:[COMPILED_CAPACITY/64]u64,
+}
+
+// An any-pad binding still takes a fresh press from a different pad.
+@(private)
+context_button :: proc(state:^si.Input,held:[]u64,next:^Context_Buttons,i:int,code:u16) -> u16 {
+    ANY :: u16(si.CODE_GAMEPAD)+u16(GAMEPAD_ANY)*32
+    UNUSED :: ACTION_CODES-1
+    #assert(ANY+32<=UNUSED)
+    suppress:=false
+    if code>=ANY {
+        fresh:=false
+        for pad in 0..<core.GAMEPAD_CAPACITY {
+            at:=int(si.code_gamepad(u16(pad),code-ANY))
+            if base.bits_test(held,at) {
+                base.bits_set(next.codes[:],at)
+                suppress=true
+            } else if base.bits_test(state.down,at) || base.bits_test(state.latched_down,at) {fresh=true}
+        }
+        if suppress {base.bits_set(next.bindings[:],i)}
+        if fresh {return code}
+    } else if base.bits_test(held,int(code)) {
+        base.bits_set(next.codes[:],int(code))
+        base.bits_set(next.bindings[:],i)
+        suppress=true
+    }
+    return suppress?UNUSED:code
+}
+
+@(private)
+context_buttons_update :: proc(state:^si.Input,m:^Input_Map,device:^core.Input,dt:f32,enabled:[]u64,
+    ignored:^Context_Buttons,previous:^Context_Stack) {
+    old,above:=context_levels(previous)
+    // A release and a new press can both arrive in the same tick.
+    for &word,i in ignored.codes {word&=state.down[i]}
+    for key in device.keys_released {base.bits_clear(ignored.codes[:],int(si.CODE_KEYBOARD)+int(key))}
+    for b in device.mouse_released {base.bits_clear(ignored.codes[:],int(si.CODE_MOUSE)+int(b))}
+    for &pad,p in device.gamepads {
+        for b in pad.released {base.bits_clear(ignored.codes[:],int(si.code_gamepad(u16(p),u16(b))))}
+    }
+    // Redirect only held controls, leaving alternate bindings and fresh directions available.
+    next:Context_Buttons
+    filtered:[COMPILED_CAPACITY]si.Binding
+    copy(filtered[:],state.bindings)
+    for &b,i in filtered[:state.binding_count] {
+        if !base.bits_test(enabled,i) {continue}
+        capture:=previous!=nil && !binding_active(m,i,old,above)
+        if !capture && !base.bits_test(ignored.bindings[:],i) {continue}
+        held:=state.down if capture else ignored.codes[:]
+        for &code in b.chord[:b.chord_count] {code=context_button(state,held,&next,i,code)}
+        count:=0
+        #partial switch b.kind {
+        case .Code: count=1
+        case .Code_Axis: count=2
+        case .Codes_2D: count=4
+        }
+        for &code in b.codes[:count] {code=context_button(state,held,&next,i,code)}
+    }
+    ignored^=next
+    local:=state^
+    local.bindings=filtered[:state.binding_count]
+    si.input_update(&local,dt,enabled)
+}
+
+// A suppressed button may outlive the owner that closed the menu.
+@(component,life="save")
+Saved_Context_Buttons :: struct {
+    ignored:Context_Buttons,
+    fed:Context_Stack,
+}
+
+seat_states_save_prepare :: proc(states:^Seat_States,world:core.World_Ref) -> bool {
+    saved:=core.world_table_of(world,Saved_Context_Buttons)
+    if saved==nil {return true}
+    for seat,i in states.entries.entities {
+        s:=&states.entries.values[i]
+        if s.ignored=={} && s.fed.ignore_held==0 || !core.alive(core.world_entities(world),seat) {continue}
+        if !core.add(saved,seat,Saved_Context_Buttons{s.ignored,s.fed}) {return false}
+    }
+    return true
+}
+
+@(step="fixed",stage="begin",before="input_contexts",requires="Saved_Context_Buttons")
+input_buttons_restore :: proc(saved:^core.Table(Saved_Context_Buttons),states:^Seat_States,problems:^core.Problems) {
+    for &value,row in saved.values[:core.count(saved)] {
+        seat:=core.entity_at(saved,row)
+        if s:=seat_runtime_edit(states,seat);s!=nil {
+            s.ignored,s.fed=value.ignored,value.fed
+        } else {core.report(problems,seat,"input.context_restore","out of memory restoring held inputs")}
+        core.remove(saved,seat)
+    }
 }

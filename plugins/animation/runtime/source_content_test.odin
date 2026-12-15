@@ -149,23 +149,6 @@ source_plans_share_exact_sets_rebuild_for_source_generations_and_survive_world_c
     testing.expect(t,stable_error==.None && stable.generation==generation && raw_data(stable.lib.tracks)==pointer)
 }
 
-// An actor with a bone under it, with what animation_tick reads and writes of the World.
-@(private)
-@(test_world)
-Source_World :: struct {
-    using world:Test_World,
-    transforms:core.Table(core.Transform),
-    parents:core.Table(core.Parent),
-    names:core.Table(core.Name),
-    targets:core.Table(Animation_Target),
-    animations:core.Table(Animation),
-    hierarchy:core.Hierarchy,
-    requests:Animation_Requests,
-    events:Animation_Events,
-    playback:Playback,
-    actions:Action_Runtime,
-}
-
 // While its .anim compresses in a job the entity stays as it is and nothing is reported; the tick
 // after the library is ready animates it.
 @(test)
@@ -181,22 +164,14 @@ an_animation_that_compresses_in_a_job_plays_once_it_is_ready_without_problems ::
     app:=host.App{assets=&assets,allocator=context.allocator}
     if !testing.expect(t,jobs.system_init(&app.jobs,{threads=2})) {return}
     defer {host.app_content_destroy(&app);jobs.system_destroy(&app.jobs)}
-    w:Source_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    actor,hip:=core.create(&w.entities),core.create(&w.entities)
-    core.add(&w.transforms,actor,core.TRANSFORM_IDENTITY);core.add(&w.transforms,hip,core.TRANSFORM_IDENTITY);core.add(&w.parents,hip,{entity=actor})
-    name:core.Name;base.text_set(name.text[:],"hip");core.add(&w.names,hip,name)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     animation:=ANIMATION_DEFAULT;animation.asset=id;animation.loop=false;animation.fade=0;base.text_set(animation.clip[:],"walk")
-    core.add(&w.animations,actor,animation)
-    test_world_settle(&w)
-    core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
-    skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
-    problems:core.Problems
-    extra:Test_Storages;defer test_storages_free(&extra)
+    actor:=clip_actor(&w,animation)
     for ready in 0..<2 {
-        test_tick(core.read(&w.animations),&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.names),&w.requests,&w.events,core.read(&w.targets),&w.playback,&app,{dt=.25,playing=true},{},&skeletons,&problems,&extra)
-        testing.expect_value(t,problems.count,0)
+        clip_tick(&w)
+        testing.expect_value(t,w.problems.count,0)
         if ready==1 {break}
         testing.expect(t,host.content_animation_pending(&app,id),"it compresses in a job")
         testing.expect(t,len(w.playback.states)==0 || len(playing_pose(&w.playback.states[0],.Local))==0,"it waits")
@@ -233,63 +208,43 @@ a_library_that_compresses_in_a_job_keeps_what_plays_until_it_is_ready :: proc(t:
     app:=host.App{assets=&assets,allocator=context.allocator}
     if !testing.expect(t,jobs.system_init(&app.jobs,{threads=2})) {return}
     defer {host.app_content_destroy(&app);jobs.system_destroy(&app.jobs)}
-    w:Source_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    actor,hip:=core.create(&w.entities),core.create(&w.entities)
-    core.add(&w.transforms,actor,core.TRANSFORM_IDENTITY);core.add(&w.transforms,hip,core.TRANSFORM_IDENTITY);core.add(&w.parents,hip,{entity=actor})
-    name:core.Name;base.text_set(name.text[:],"hip");core.add(&w.names,hip,name)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     animation:=ANIMATION_DEFAULT;animation.asset=CHARACTER;animation.fade=0
-    core.add(&w.animations,actor,animation)
-    test_world_settle(&w)
-    core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
-    skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
-    problems:core.Problems
-    graphs:=Character_Assets{allocator=context.allocator};defer character_assets_free(&graphs)
-    sources:=Source_Assets{allocator=context.allocator};defer source_assets_free(&sources)
-    Swap_Test :: struct {
-        w:^Source_World,
-        app:^host.App,skeletons:^Skeleton_Assets,problems:^core.Problems,graphs:^Character_Assets,
-        sources:^Source_Assets,extra:^Test_Storages,
-    }
-    tick :: proc(s:Swap_Test) {
-        w:=s.w
-        test_tick(core.read(&w.animations),&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.names),&w.requests,&w.events,core.read(&w.targets),&w.playback,s.app,{dt=.1,playing=true},{},s.skeletons,s.problems,s.extra,characters=s.graphs,actions=&w.actions,sources=s.sources)
-    }
-    extra:Test_Storages;defer test_storages_free(&extra)
-    s:=Swap_Test{&w,&app,&skeletons,&problems,&graphs,&sources,&extra}
+    actor:=clip_actor(&w,animation)
     // A request made as the rig spawns waits for its first clip library.
     play(&w.requests,actor,"slash")
-    tick(s)
+    clip_tick(&w,.1)
     testing.expect(t,host.content_animation_pending(&app,CLIPS) && len(w.requests.plays.items)==1)
-    testing.expect(t,problems.count==0 && len(w.events.items)==0)
+    testing.expect(t,w.problems.count==0 && len(w.events.items)==0)
     if !testing.expect(t,host.content_animation_wait(&app,CLIPS)!=nil) {return}
-    tick(s)
+    clip_tick(&w,.1)
     only_unmatched :: proc(problems:^core.Problems,actor:core.Entity) -> bool {
         return problems.count==0 || problems.count==1 &&
             core.problem_find(problems,actor,"animation.match_database")!=nil
     }
-    if !testing.expect(t,only_unmatched(&problems,actor) && len(w.playback.states)==1 &&
+    if !testing.expect(t,only_unmatched(w.problems,actor) && len(w.playback.states)==1 &&
         len(playing_pose(&w.playback.states[0],.Local))==2 && len(w.actions.states)==1 &&
         w.actions.states[0].slots[1].active && len(w.requests.plays.items)==0) {return}
     before:=playing_pose(&w.playback.states[0],.Local)[1].position.x
     core.free(&w.animations,actor).library=SET
     play(&w.requests,actor,"slash",next_clip="pull")
-    tick(s)
+    clip_tick(&w,.1)
     testing.expect_value(t,len(w.requests.plays.items),1)
     testing.expect(t,host.content_animation_pending(&app,SET),"the set compresses in a job")
-    testing.expect(t,only_unmatched(&problems,actor))
+    testing.expect(t,only_unmatched(w.problems,actor))
     testing.expect(t,playing_pose(&w.playback.states[0],.Local)[1].position.x>before+.05,"it plays on what it played")
     testing.expect(t,w.actions.states[0].slots[1].active && !w.actions.states[0].slots[1].finishing,"the action it plays goes on")
-    testing.expect(t,len(source_ids(core.ref(&sources),&w.playback.states[0]))==0)
+    testing.expect(t,len(source_ids(core.ref(&w.shared.libraries),&w.playback.states[0]))==0)
     if !testing.expect(t,host.content_animation_wait(&app,SET)!=nil) {return}
-    tick(s)
-    testing.expect(t,only_unmatched(&problems,actor))
+    clip_tick(&w,.1)
+    testing.expect(t,only_unmatched(w.problems,actor))
     testing.expect_value(t,len(w.requests.plays.items),0)
-    joined:=source_ids(core.ref(&sources),&w.playback.states[0])
+    joined:=source_ids(core.ref(&w.shared.libraries),&w.playback.states[0])
     testing.expect(t,len(joined)==2 && joined[0]==SET,"the set plays once it is ready")
     testing.expect(t,w.actions.states[0].slots[1].active,"with the action")
-    for _ in 0..<12 {tick(s)}
+    for _ in 0..<12 {clip_tick(&w,.1)}
     ended,followed:=false,false
     for event in w.events.items {
         if event.kind==.Ended && event.action==base.name_hash("slash") {
@@ -349,9 +304,6 @@ joined_sources_relocate_delta_bases_and_stream_loop_variants :: proc(t:^testing.
 
 @(test)
 chooser_only_rig_joins_explicit_clip_sources_and_keeps_only_persistent_tags :: proc(t:^testing.T) {
-    w:Source_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
     id:=base.Asset_Id{301,3}
     assets:host.Assets
     test_character_register(&assets,id)
@@ -367,7 +319,7 @@ chooser_only_rig_joins_explicit_clip_sources_and_keeps_only_persistent_tags :: p
         append(&content.animations,sources_test_content(t,row.library,1,1,.5))
         content.index[row.library]={kind=.Animation,index=u32(i)}
     }
-    rows[0].priority=-1
+    rows[0].fallback=true
     rows[1].tags=3
     set:=character_set_make({})
     set.chooser=rows[:]
@@ -377,36 +329,23 @@ chooser_only_rig_joins_explicit_clip_sources_and_keeps_only_persistent_tags :: p
     invalid:=set
     invalid.chooser={missing}
     testing.expect(t,!character_check(invalid))
-    extra:Test_Storages
-    defer test_storages_free(&extra)
-    test_character_seed(&extra.characters,id,set)
-    actor,hip:=core.create(&w.entities),core.create(&w.entities)
-    core.add(&w.transforms,actor,core.TRANSFORM_IDENTITY)
-    core.add(&w.transforms,hip,core.TRANSFORM_IDENTITY)
-    core.add(&w.parents,hip,{entity=actor})
-    name:core.Name
-    base.text_set(name.text[:],"hip")
-    core.add(&w.names,hip,name)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
+    test_character_seed(&w.shared.characters,id,set)
     animation:=ANIMATION_DEFAULT
     animation.asset=id
-    core.add(&w.animations,actor,animation)
-    test_world_settle(&w)
-    core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
-    skeletons:Skeleton_Assets
-    defer skeleton_assets_free(&skeletons)
-    problems:core.Problems
+    actor:=clip_actor(&w,animation)
     chooser_tags(&w.requests,actor,1)
     for want,i in ([4]i32{1,0,1,0}) {
         if i==3 {chooser_tags(&w.requests,actor,0)}
         if i!=1 {match_goal(&w.requests,{rig=actor,tags=2})}
-        test_tick(core.read(&w.animations),&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),
-            core.read(&w.names),&w.requests,&w.events,core.read(&w.targets),&w.playback,
-            &app,{dt=.1,playing=true},{},&skeletons,&problems,&extra)
+        clip_tick(&w,.1)
         match,playing:=animation_match(core.ref(&w.playback),actor)
         if !testing.expect(t,playing && match.chooser_row==want) {return}
         state:=constraint_playing(core.ref(&w.playback),actor)
         testing.expect(t,state.program.library==rows[want].library)
-        testing.expect(t,len(source_ids(core.ref(&extra.sources),state))==2)
+        testing.expect(t,len(source_ids(core.ref(&w.shared.libraries),state))==2)
     }
-    testing.expect_value(t,problems.count,0)
+    testing.expect_value(t,w.problems.count,0)
 }

@@ -218,7 +218,7 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
     set.match.spans=asset.asset_rows(file,types,"spans","",Match_Span) or_return
     set.match.libraries=asset.asset_rows(file,types,"libraries","",Match_Library) or_return
     if _,found:=asset.asset_table(file,"chooser");found {
-        set.chooser=asset.asset_rows(file,types,"chooser","",Chooser_Row) or_return
+        set.chooser=asset.asset_rows(file,types,"chooser","",Chooser_Row,whole=true) or_return
     }
     if _,found:=asset.asset_table(file,"span_suppressions");found {
         set.actions.span_suppressions=asset.asset_rows(file,types,"span_suppressions","",
@@ -230,7 +230,7 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
     set.spaces=asset.asset_rows(file,types,"spaces","",Blend_Info) or_return
     set.space_samples=asset.asset_rows(file,types,"space_samples","",Blend_Sample) or_return
     set.motion.warp=(asset.asset_row(file,types,"warp",Pose_Warp_Profile) or_return)^
-    set.motion.windows=asset.asset_rows(file,types,"windows","",Motion_Window) or_return
+    set.motion.windows=asset.asset_rows(file,types,"windows","",Motion_Window,whole=true) or_return
     pose:=&set.pose
     pose.ik=asset.asset_rows(file,types,"ik","",IK_Constraint) or_return
     pose.look=asset.asset_rows(file,types,"look","",Look_Constraint) or_return

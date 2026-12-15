@@ -4,6 +4,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:testing"
+import "core:strings"
 import "mirai:core"
 import "mirai:host"
 import inp "mirai:engine/input"
@@ -143,8 +144,10 @@ blade :: proc(f:^Fixture) {
 }
 
 @(private="file")
-fixture_make :: proc(t:^testing.T,f:^Fixture) -> bool {
-    if !test_world_init(t,&f.w) {return false}
+@(deferred_out=fixture_destroy)
+fixture_make :: proc(t:^testing.T) -> ^Fixture {
+    f:=new(Fixture)
+    if !test_world_init(t,&f.w) {free(f);return nil}
     blade(f)
     for i in 0..<SHEETS {
         f.sheet_rows[i]={table=ABILITY_TABLE,row=core.Record_Id(i+1)}
@@ -183,11 +186,13 @@ fixture_make :: proc(t:^testing.T,f:^Fixture) -> bool {
     test_world_settle(&f.w)
     ability_room(&f.events,16*EVENT_CAPACITY,&f.problems)
     _=reserve(&f.sounds.items,audio.SOUND_REQUESTS)
-    return true
+    return f
 }
 
 @(private="file")
 fixture_destroy :: proc(f:^Fixture) {
+    if f==nil {return}
+    defer free(f)
     test_world_destroy(&f.w)
     core.value_free(&f.cache,type_info_of(Ability_Sheets))
     core.entity_map_destroy(&f.checks.entries)
@@ -275,9 +280,8 @@ seconds :: proc(s:f32) -> int {return int(math.round(s*RATE))}
 
 @(test)
 attributes_are_readable_after_preparation_on_spawn_and_restore :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     f.time.tick=100
     cases:=[?]struct{saved:bool,base,rate,want:f32}{{false,0,0,90},{true,45,0,45},{true,45,6,51},{true,148,6,150},{true,0,0,0}}
     entities:[len(cases)]core.Entity
@@ -309,9 +313,8 @@ attributes_are_readable_after_preparation_on_spawn_and_restore :: proc(t:^testin
 // kit-less hit reaction starts from the effect. Durability pays for each technique.
 @(test)
 a_blade_combo_hits_once_per_window_and_branches_only_inside_cancel_windows :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     f.down[0]=true
     step(f)
     testing.expect_value(t,user(f,f.player).ability,ref(SLASH_1))
@@ -354,14 +357,35 @@ a_blade_combo_hits_once_per_window_and_branches_only_inside_cancel_windows :: pr
     testing.expect_value(t,f.problems.count,0)
 }
 
+@(test)
+cancel_stops_only_the_play_queued_by_this_ability :: proc(t:^testing.T) {
+    for c in ([]struct {replace,refuse:bool}{{false,false},{true,false},{true,true}}) {
+        f:=fixture_make(t)
+        if f==nil {return}
+        if c.refuse {f.animations.play_serial=max(u64)}
+        ability_use(&f.requests,f.player,ref(SLASH_1))
+        step(f)
+        first:=user(f,f.player).action_serial
+        testing.expect_value(t,first==0,c.refuse)
+        if c.refuse {f.animations.play_serial=10}
+        replacement:u64
+        if c.replace {replacement=anim.play(&f.animations,f.player,"slash_1")}
+        ability_cancel(&f.requests,f.player)
+        step(f)
+        testing.expect_value(t,user(f,f.player).action_serial,u64(0))
+        // A timeline resumes the most recent play still live after the queued stop.
+        resumed:=anim.play_at(&f.animations,f.player,"slash_1",0)
+        testing.expect(t,resumed>first && (!c.replace || resumed==replacement))
+    }
+}
+
 // Holding charges; letting go dashes with a layered move along where the user faces and costs a
 // charge; holding the whole charge dashes by itself (next). Without charges the charge does not
 // start, and the charges come back over time.
 @(test)
 a_charged_dash_spends_charges_and_is_blocked_without_them :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     f.down[1]=true
     step(f,seconds(0.3))
     testing.expect_value(t,user(f,f.player).ability,ref(CHARGE))
@@ -426,11 +450,8 @@ a_charged_dash_spends_charges_and_is_blocked_without_them :: proc(t:^testing.T) 
 // leaves no status, window or move behind.
 @(test)
 a_copy_of_the_state_halfway_runs_the_same_future_and_a_cancel_leaves_nothing :: proc(t:^testing.T) {
-    a,b:=new(Fixture),new(Fixture);defer free(a);defer free(b)
-    if !fixture_make(t,a) {return}
-    defer fixture_destroy(a)
-    if !fixture_make(t,b) {return}
-    defer fixture_destroy(b)
+    a,b:=fixture_make(t),fixture_make(t)
+    if a==nil || b==nil {return}
     a.down[1]=true
     step(a,10)
     // b takes a's world as a rollback would: tables, queues, clock and input edges.
@@ -508,31 +529,25 @@ invalid_sheets_and_requests_are_problems_and_never_run :: proc(t:^testing.T) {
         {proc(f:^Fixture,nan:f32) {f.sheets[SLASH_1].windows[0]={phase=1,span={0=65}}},"phase"},
     }
     for c in cases {
-        f:=new(Fixture)
-        if !fixture_make(t,f) {
-            free(f)
-            return
-        }
+        f:=fixture_make(t)
+        if f==nil {return}
         c.edit(f,nan)
         testing.expect(t,sheets_refresh(&f.cache,data_of(f)))
         text:=base.text_get(f.cache.abilities[SLASH_1][:])
-        testing.expectf(t,text!="" && contains(text,c.wanted),"%q does not say %q",text,c.wanted)
+        testing.expectf(t,text!="" && strings.contains(text,c.wanted),"%q does not say %q",text,c.wanted)
         f.down[0]=true
         step(f,2)
         testing.expect_value(t,user(f,f.player).ability,core.Record(Ability){})
         testing.expect(t,core.problem_find(&f.problems,f.player,"abilities.invalid")!=nil)
-        fixture_destroy(f)
-        free(f)
     }
     // A sheet no input fires is checked too, though it never runs by input.
     {
         quiet:=Ability{duration=1,input={on=.None,wait=.Running}}
         text:=ability_check(&quiet,out[:])
-        testing.expectf(t,contains(text,"no input fires"),"%q",text)
+        testing.expectf(t,strings.contains(text,"no input fires"),"%q",text)
     }
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     // A kit row that is missing, a buffer that is not a number, attributes that are not numbers.
     f.kit[0].buffer=nan
     step(f)
@@ -582,9 +597,8 @@ a_stable_tick_allocates_nothing :: proc(t:^testing.T) {
     mem.tracking_allocator_init(&tracker,context.allocator)
     defer mem.tracking_allocator_destroy(&tracker)
     context.allocator=mem.tracking_allocator(&tracker)
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     reserve(&f.log,4096)
     reserve(&f.moves.queue.items,64)
     reserve(&f.animations.plays.items,64)
@@ -613,9 +627,8 @@ buffered :: proc(u:Test_User,i:int) -> bool {
 // alone would have let it go; and a waiting input leaves with the run it waited for.
 @(test)
 an_input_counts_from_its_delay_and_waits_for_the_branch_of_the_running_ability :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     f.sheets[SLASH_2].input.after=0.3
     f.sheets[SLASH_2].input.wait=.Running
     started:=f.time.tick
@@ -665,9 +678,8 @@ an_input_counts_from_its_delay_and_waits_for_the_branch_of_the_running_ability :
 // duration keeps the world's clock. The dash let go early waits for that branch.
 @(test)
 a_window_on_the_own_clock_follows_the_pace_of_the_user :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     c:=&f.sheets[CHARGE]
     c.hold,c.duration=false,2
     c.windows[0]={from=0,to=2,statuses=status_bit(CHARGING)}
@@ -732,20 +744,13 @@ a_window_on_the_own_clock_follows_the_pace_of_the_user :: proc(t:^testing.T) {
     testing.expect_value(t,f.problems.count,0)
 }
 
-@(private="file")
-contains :: proc(s,sub:string) -> bool {
-    for i in 0..=len(s)-len(sub) {if s[i:i+len(sub)]==sub {return true}}
-    return false
-}
-
 // A lasting effect takes its amount every period and counts once per stack while applied again
 // with the same tags; a cleanse by tag ends it, a target in a status that blocks an effect takes
 // nothing from it, and an amount scaled by an attribute of the source takes its value.
 @(test)
 lasting_effects_stack_by_tags_end_by_cleanse_and_skip_blocked_targets :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     health :: proc(f:^Fixture) -> f32 {return user(f,f.dummy).now[0]}
     poison:=Ability_Effect{attribute=HEALTH,amount=-1,period=0.5,seconds=2,tags=tag_bit(POISON),max_stacks=3,cue=SLASH}
     ability_effect(&f.requests,f.dummy,poison,f.player)
@@ -796,9 +801,8 @@ authored_rows_and_frequently_written_state_stay_compact :: proc(t:^testing.T) {
 
 @(test)
 record_generation_and_setup_edits_invalidate_validation :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     f.hitboxes[0].size.x=0
     f.down[0]=true
     step(f)
@@ -832,9 +836,8 @@ record_generation_and_setup_edits_invalidate_validation :: proc(t:^testing.T) {
 
 @(test)
 kit_dispatch_respects_held_release_and_blocked_actions :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     f.kit[0].abilities={}
     f.kit[0].abilities[0]=ref(SLASH_1)
     f.sheets[SLASH_1].input={action=SECONDARY,on=.Held,hold=0.1}
@@ -876,9 +879,8 @@ kit_dispatch_respects_held_release_and_blocked_actions :: proc(t:^testing.T) {
 // target. A tick a rollback runs again asks them again, and the audio dedup keeps them to once.
 @(test)
 ability_cues_play_at_the_start_a_window_and_a_hit :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     names:=[]string{"start","swing","impact"}
     cues:[3]audio.Cue
     for name,i in names {
@@ -946,9 +948,8 @@ an_open_hitbox_sweeps_between_ticks_but_not_when_it_opens_or_across_a_teleport :
          {{yaw=0},{yaw=0},{yaw=math.PI/2},{yaw=math.PI/2}},{diagonal},{1}},
     }
     for c in cases {
-        f:=new(Fixture);defer free(f)
-        if !fixture_make(t,f) {return}
-        defer fixture_destroy(f)
+        f:=fixture_make(t)
+        if f==nil {return}
         f.sheets[SLASH_1].windows[0]={from=0,to=1,hitbox={HITBOX_TABLE,1}}
         f.sheets[SLASH_1].windows[1]={}
         f.sheets[SLASH_1].duration=1
@@ -990,9 +991,8 @@ an_open_hitbox_sweeps_between_ticks_but_not_when_it_opens_or_across_a_teleport :
 // socket again, and a replica derives the same.
 @(test)
 a_window_attaches_the_held_entity_while_it_is_open :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     sword:=core.create(&f.entities)
     held:=Ability_Held{entity=sword,blend=0.1}
     base.text_set(held.socket[:],"hand_r")
@@ -1048,9 +1048,8 @@ attribute_regen_waits_for_regen_delay_after_spend :: proc(t:^testing.T) {
         {.Per_Second,0.5},
         {.Negative_Effect,0.5},
     }) {
-        f:=new(Fixture);defer free(f)
-        if !fixture_make(t,f) {return}
-        defer fixture_destroy(f)
+        f:=fixture_make(t)
+        if f==nil {return}
         u:=core.edit(&f.users,f.player)
         u.attributes[0]={attribute=HEALTH,base=100,max=100,regen=20,regen_delay=c.delay}
         f.sheets[SLASH_1]={duration=0.25}
@@ -1096,9 +1095,8 @@ attribute_regen_waits_for_regen_delay_after_spend :: proc(t:^testing.T) {
     }
 
     // Negative regen_delay is rejected as an attribute problem.
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     core.edit(&f.users,f.player).attributes[0].regen_delay=-0.1
     test_world_settle(&f.w)
     step(f)
@@ -1123,9 +1121,8 @@ modifier_ramps_fade_in_and_out_on_windows_and_timers :: proc(t:^testing.T) {
         {ramp_in=0,ramp_out=0.5,sample_s=0.75,want_value=3.0},
         {ramp_in=0.6,ramp_out=0.6,sample_s=0.5,want_value=2.0*(1+5.0/6.0)},
     }) {
-        f:=new(Fixture);defer free(f)
-        if !fixture_make(t,f) {return}
-        defer fixture_destroy(f)
+        f:=fixture_make(t)
+        if f==nil {return}
         f.sheets[SLASH_1]={duration=1.0}
         f.sheets[SLASH_1].windows[0]={from=0,to=1.0,modify={attribute=STRENGTH,more=1.0,ramp_in=c.ramp_in,ramp_out=c.ramp_out}}
         ability_use(&f.requests,f.player,ref(SLASH_1))
@@ -1136,9 +1133,8 @@ modifier_ramps_fade_in_and_out_on_windows_and_timers :: proc(t:^testing.T) {
     }
 
     // Lasting effect timer with ramp_in and ramp_out.
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     ability_effect(&f.requests,f.player,{seconds=1.0,modify={attribute=STRENGTH,more=1.0,ramp_in=0.4,ramp_out=0.4}})
     step(f)
     testing.expectf(t,abs(user(f,f.player).values[3]-2.0)<0.05,"timer start value: %v",user(f,f.player).values[3])
@@ -1167,9 +1163,8 @@ hitbox_applies_per_target_class_effects_by_tags :: proc(t:^testing.T) {
     TAG_ENVIRONMENT :: scene.Tag(2)
     TAG_IMMUNE_CLASS :: scene.Tag(3)
 
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
 
     // Configure hitbox 0 with per-target-class effects.
     f.sheets[SLASH_1]={duration=0.5}
@@ -1244,9 +1239,8 @@ hitbox_applies_per_target_class_effects_by_tags :: proc(t:^testing.T) {
 // hitboxes, statuses, cancel windows, ramped modifiers, held attachments and layered moves.
 @(test)
 clip_span_bound_windows_open_and_close_on_animation_events :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
 
     f.sheets[SLASH_1]={duration=1.0}
     base.text_set(f.sheets[SLASH_1].action[:],"slash_1")
@@ -1274,19 +1268,19 @@ clip_span_bound_windows_open_and_close_on_animation_events :: proc(t:^testing.T)
     testing.expect(t,!ability_has(user(f,f.player).local,CHARGING),"closed before Span_Begin")
     testing.expect_value(t,logged(f,.Window_Begin,f.player,0),0)
 
-    // Wrong entity, wrong action, unnamed clip (when action is named), and wrong span name are ignored.
-    append(&f.anim_events.items,
-        anim.Animation_Event{entity=f.dummy,kind=.Span_Begin,action=base.name_hash("slash_1"),name=base.name_hash("active")},
-        anim.Animation_Event{entity=f.player,kind=.Span_Begin,action=base.name_hash("other"),name=base.name_hash("active")},
-        anim.Animation_Event{entity=f.player,kind=.Span_Begin,action=0,name=base.name_hash("active")},
-        anim.Animation_Event{entity=f.player,kind=.Span_Begin,action=base.name_hash("slash_1"),name=base.name_hash("other_span")},
-    )
+    begin:=anim.Animation_Event{entity=f.player,kind=.Span_Begin,serial=user(f,f.player).action_serial,
+        action=base.name_hash("slash_1"),name=base.name_hash("active")}
+    wrong_entity,wrong_action,unnamed,wrong_span,other_play:=begin,begin,begin,begin,begin
+    wrong_entity.entity,wrong_action.action,unnamed.action=f.dummy,base.name_hash("other"),0
+    wrong_span.name,other_play.serial=base.name_hash("other_span"),begin.serial+1
+    append(&f.anim_events.items,wrong_entity,wrong_action,unnamed,wrong_span,other_play)
     step(f)
     testing.expect(t,!ability_has(user(f,f.player).local,CHARGING),"unrelated events ignored")
     testing.expect_value(t,logged(f,.Window_Begin,f.player,0),0)
 
     // Matching .Span_Begin opens the window: status, hitbox, Window_Begin, move, attach, ramp_in.
-    append(&f.anim_events.items,anim.Animation_Event{entity=f.player,kind=.Span_Begin,action=base.name_hash("slash_1"),name=base.name_hash("active")})
+    other_play.kind=.Span_End
+    append(&f.anim_events.items,begin,other_play)
     step(f)
     testing.expect(t,ability_has(user(f,f.player).local,CHARGING),"status active during span")
     testing.expect_value(t,logged(f,.Window_Begin,f.player,0),1)
@@ -1306,7 +1300,9 @@ clip_span_bound_windows_open_and_close_on_animation_events :: proc(t:^testing.T)
 
     // .Span_End closes the window and removes the layered move.
     clear(&f.moves.queue.items)
-    append(&f.anim_events.items,anim.Animation_Event{entity=f.player,kind=.Span_End,action=base.name_hash("slash_1"),name=base.name_hash("active")})
+    end:=begin
+    end.kind=.Span_End
+    append(&f.anim_events.items,end)
     step(f)
     testing.expect(t,!ability_has(user(f,f.player).local,CHARGING),"status cleared on Span_End")
     testing.expect_value(t,logged(f,.Window_End,f.player,0),1)
@@ -1317,7 +1313,7 @@ clip_span_bound_windows_open_and_close_on_animation_events :: proc(t:^testing.T)
 
     // Re-opening, world_copy round-trip preserves span_open/span_start/regen_at/end_since,
     // and canceling before .Span_End closes cleanly.
-    append(&f.anim_events.items,anim.Animation_Event{entity=f.player,kind=.Span_Begin,action=base.name_hash("slash_1"),name=base.name_hash("active")})
+    append(&f.anim_events.items,begin)
     step(f)
     testing.expect(t,ability_has(user(f,f.player).local,CHARGING))
     core.edit(&f.locals,f.player).end_since=7
@@ -1329,6 +1325,7 @@ clip_span_bound_windows_open_and_close_on_animation_events :: proc(t:^testing.T)
     testing.expect(t,test_world_copy(&snap,&f.w))
     snap_local,_:=core.get(&snap.locals,f.player)
     snap_track,_:=core.get(&snap.tracking,f.player)
+    testing.expect_value(t,snap_local.action_serial,begin.serial)
     testing.expect_value(t,snap_local.span_open,user(f,f.player).span_open)
     testing.expect_value(t,snap_local.end_since,u64(7))
     testing.expect_value(t,snap_local.span_start[0],user(f,f.player).span_start[0])
@@ -1364,9 +1361,8 @@ costs_pause_and_abilities_end_by_the_mode_of_the_character :: proc(t:^testing.T)
         {phases={{walking,30},{sliding,1},{}},running=false,spent=5},
         {phases={{falling,20},{sliding,1},{}},running=false,spent=0},
     }) {
-        f:=new(Fixture);defer free(f)
-        if !fixture_make(t,f) {return}
-        defer fixture_destroy(f)
+        f:=fixture_make(t)
+        if f==nil {return}
         core.edit(&f.users,f.player).attributes[0]={attribute=HEALTH,base=100,max=100}
         core.add(&f.locomotions,f.player,locomotion.Locomotion_State{mode=walking})
         run:=&f.sheets[SLASH_1]
@@ -1402,9 +1398,8 @@ a_steady_drain_writes_no_replicated_row_per_tick :: proc(t:^testing.T) {
         {"drain under regeneration",locomotion.MODE_WALKING,4,0,-6},
         {"paused in the air",locomotion.MODE_FALLING,20,0.5,20},
     }) {
-        f:=new(Fixture);defer free(f)
-        if !fixture_make(t,f) {return}
-        defer fixture_destroy(f)
+        f:=fixture_make(t)
+        if f==nil {return}
         core.edit(&f.users,f.player).attributes[0]={attribute=HEALTH,base=50,max=100,regen=c.regen,regen_delay=c.delay}
         core.edit(&f.states,f.player).bases[0]=50
         core.add(&f.locomotions,f.player,locomotion.Locomotion_State{mode=c.mode})
@@ -1449,9 +1444,8 @@ a_replica_derives_the_local_row_and_a_rollback_runs_to_the_same_state :: proc(t:
         {"a lasting effect with a modifier",-1,true,20},
         {"a charge in its window",CHARGE,false,20},
     }) {
-        f:=new(Fixture);defer free(f)
-        if !fixture_make(t,f) {return}
-        defer fixture_destroy(f)
+        f:=fixture_make(t)
+        if f==nil {return}
         sheets(f)
         test_world_settle(&f.w)
         if c.ability>=0 {f.down[0 if c.ability==SLASH_1 else 1]=true}
@@ -1459,9 +1453,8 @@ a_replica_derives_the_local_row_and_a_rollback_runs_to_the_same_state :: proc(t:
         step(f,c.ticks)
         // The replica: a world with the replicated rows of the owner after its last tick, which it
         // runs as a replica.
-        g:=new(Fixture);defer free(g)
-        if !fixture_make(t,g) {return}
-        defer fixture_destroy(g)
+        g:=fixture_make(t)
+        if g==nil {return}
         sheets(g)
         g.time=f.time
         g.time.tick-=1
@@ -1496,9 +1489,8 @@ a_replica_derives_the_local_row_and_a_rollback_runs_to_the_same_state :: proc(t:
 
 @(test)
 ability_bindings_follow_the_user_and_the_named_sheet :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     w:=core.world_read(test_world_ref(&f.w))
     info:=core.World_Info{
         names=[]core.Name_Info{{type=Ability_Attribute,value=i64(HEALTH),name="health"}},
@@ -1557,9 +1549,8 @@ attributes_before_the_first_tick_use_the_base_without_refilling_a_depleted_value
 
 @(test)
 phases_compile_into_the_windows_that_open_and_allow_a_follow_up :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     source:=&f.sheets[SLASH_1]
     source.duration=0
     source.windows={
@@ -1607,9 +1598,8 @@ phases_compile_into_the_windows_that_open_and_allow_a_follow_up :: proc(t:^testi
 
 @(test)
 phase_chains_wait_for_each_clock_and_keep_absolute_windows :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     source:=&f.sheets[SLASH_1]
     source.duration=0.3
     source.windows={
@@ -1645,9 +1635,8 @@ phase_chains_wait_for_each_clock_and_keep_absolute_windows :: proc(t:^testing.T)
 
 @(test)
 world_phase_moves_follow_the_window_when_the_user_changes_pace :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     source:=&f.sheets[SLASH_1]
     source.duration=0.05
     source.windows={0={phase=0.1,move={velocity={0,0,-4},mix=.Override}}}
@@ -1677,9 +1666,8 @@ world_phase_moves_follow_the_window_when_the_user_changes_pace :: proc(t:^testin
 
 @(test)
 saving_an_open_window_preserves_its_impacts_and_elapsed_own_time :: proc(t:^testing.T) {
-    f:=new(Fixture);defer free(f)
-    if !fixture_make(t,f) {return}
-    defer fixture_destroy(f)
+    f:=fixture_make(t)
+    if f==nil {return}
     core.add(&f.ids,f.player,{7})
     core.add(&f.ids,f.seat,{8})
     core.add(&f.ids,f.dummy,{9})

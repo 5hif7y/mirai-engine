@@ -133,11 +133,8 @@ defaults_are_given_by_member_of_an_enum_of_actions :: proc(t:^testing.T) {
     }
 }
 
-// A step reads the actions of its enum by member, and the base of the enum
-// makes them the actions of the world: of the focused seat for the tick, of
-// its slot for the frame. A block of that seat takes them from both.
 @(test)
-typed_reads_take_the_actions_of_their_enum :: proc(t:^testing.T) {
+typed_actions_read_their_own_tick_or_frame_and_share_the_seat_block :: proc(t:^testing.T) {
     names:=TEST_NAMES
     info,made:=named_info(t,Defaults_World,names[:])
     if !made {return}
@@ -150,22 +147,27 @@ typed_reads_take_the_actions_of_their_enum :: proc(t:^testing.T) {
     test_world_settle(&w)
     m:Input_Map
     input_map_make(&m,&info,nil,nil)
-    device:=core.Input{keys_down={.D,.Space},keys_pressed={.D,.Space}}
-    actions_update(&seat_runtime_edit(&w.runtime,seat).actions,&m,&device,1.0/60)
     state:=Seats{local_count=1}
     frame:Frame_Actions
-    device={keys_down={.D}}
-    actions_update(&frame.slots[0],&m,&device,1.0/60)
-
     input:=Input_Of(Test_Action){state=core.ref(&state),runtime=core.ref(&w.runtime),seats=core.read(&w.seats),base=3}
+    shown:=Frame_Input_Of(Test_Action){actions=core.ref(&frame),state=input.state,runtime=input.runtime,seats=input.seats,base=3}
     testing.expect_value(t,action_of(input,.Jump),JUMP)
-    testing.expect(t,pressed(input,.Jump) && down(input,.Jump) && !released(input,.Jump))
-    testing.expect_value(t,vector(input,.Move),[2]f32{1,0})
-    shown:=Frame_Input_Of(Test_Action){actions=core.ref(&frame),state=core.ref(&state),runtime=core.ref(&w.runtime),seats=core.read(&w.seats),base=3}
-    testing.expect(t,!down(shown,.Jump) && vector(shown,.Move)=={1,0},"the frame has its own")
     testing.expect_value(t,action_of(shown,.Move),MOVE)
 
     runtime:=seat_runtime_edit(&w.runtime,seat)
+    first:=core.Input{keys_down={.W,.Space},keys_pressed={.W,.Space}}
+    seat_feed(runtime,&first,&m,false,1.0/60)
+    // With the clock paused, only the frame sees the release and the next key.
+    moves:=[3][2]f32{{0,1},{},{1,0}}
+    for device,i in ([3]core.Input{first,{},{keys_down={.D},keys_pressed={.D}}}) {
+        input_frame_actions_update(core.ref(&m),&frame,{input=device},input.state,input.seats,input.runtime,{dt=1.0/60})
+        testing.expect(t,pressed(input,.Jump) && down(input,.Jump) && !released(input,.Jump))
+        testing.expect_value(t,vector(input,.Move),moves[0])
+        testing.expect_value(t,pressed(shown,.Jump),i==0)
+        testing.expect_value(t,down(shown,.Jump),i==0)
+        testing.expect_value(t,released(shown,.Jump),i==1)
+        testing.expect_value(t,vector(shown,.Move),moves[i])
+    }
     testing.expect(t,seat_can_receive(&m,input.runtime,seat,MOVE))
     runtime.fed={count=1,layers={0=1},modal=1}
     testing.expect(t,!seat_can_receive(&m,input.runtime,seat,MOVE))
@@ -176,44 +178,6 @@ typed_reads_take_the_actions_of_their_enum :: proc(t:^testing.T) {
     runtime.blocked=ALL_ACTIONS
     testing.expect(t,!seat_can_receive(&m,input.runtime,seat,MOVE))
     testing.expect(t,!pressed(input,.Jump) && vector(shown,.Move)=={},"a menu that blocks the seat blocks what the machine reads")
-}
-
-// A frame without a tick (a paused clock) runs the input phase and not fixed:
-// Input_Of keeps what the last tick left, its edge repeated and a new press
-// unseen, and only Frame_Input_Of follows the frame. The generator refuses
-// Input_Of and core.Input outside fixed in the game loop because of this.
-@(test)
-a_frame_without_a_tick_leaves_input_of_at_the_last_tick :: proc(t:^testing.T) {
-    names:=TEST_NAMES
-    info,made:=named_info(t,Defaults_World,names[:])
-    if !made {return}
-    defer test_info_destroy(&info)
-    w:Test_Seats
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    seat:=core.create(&w.entities)
-    core.add(&w.seats,seat,Seat{})
-    test_world_settle(&w)
-    m:Input_Map
-    input_map_make(&m,&info,nil,nil)
-    state:=Seats{local_count=1}
-    frame:Frame_Actions
-    ticked:=Input_Of(Test_Action){state=core.ref(&state),runtime=core.ref(&w.runtime),seats=core.read(&w.seats),base=3}
-    shown:=Frame_Input_Of(Test_Action){actions=core.ref(&frame),state=core.ref(&state),runtime=core.ref(&w.runtime),seats=core.read(&w.seats),base=3}
-
-    pressed_space:=core.Input{keys_down={.Space},keys_pressed={.Space}}
-    seat_feed(seat_runtime_edit(&w.runtime,seat),&pressed_space,&m,false,1.0/60)
-    input_frame_actions_update(core.ref(&m),&frame,core.Frame_Input{input=pressed_space},core.ref(&state),core.read(&w.seats),core.ref(&w.runtime),{dt=1.0/60})
-    testing.expect(t,pressed(ticked,.Jump) && pressed(shown,.Jump))
-
-    input_frame_actions_update(core.ref(&m),&frame,core.Frame_Input{},core.ref(&state),core.read(&w.seats),core.ref(&w.runtime),{dt=1.0/60})
-    testing.expect(t,pressed(ticked,.Jump) && down(ticked,.Jump),"the edge of the last tick is still there")
-    testing.expect(t,released(shown,.Jump) && !down(shown,.Jump),"the frame saw the key go up")
-
-    held_d:=core.Input{keys_down={.D},keys_pressed={.D}}
-    input_frame_actions_update(core.ref(&m),&frame,core.Frame_Input{input=held_d},core.ref(&state),core.read(&w.seats),core.ref(&w.runtime),{dt=1.0/60})
-    testing.expect_value(t,vector(ticked,.Move),[2]f32{0,0})
-    testing.expect_value(t,vector(shown,.Move),[2]f32{1,0})
 }
 
 // An entry of Input_Settings the code does not take is a problem that names

@@ -3,8 +3,9 @@
 The optional `chooser` table lives in the same `.character`. A `Chooser_Row` can select another
 matching library (`Database`) or play a named `Clip` directly. Filter by locomotion modes, speed
 in m/s, signed angle from facing to travel in radians, required `tags` and `exclude_tags`. The
-highest priority wins. Equal priorities keep the first matching row. When no row matches, the
-usual search resumes, or the base clip plays if there are no match clips.
+highest priority wins. Equal priorities keep the first matching row. Set `fallback=true` on one
+unfiltered row to choose it only when every regular row fails, regardless of its priority.
+Without a fallback the usual search resumes, or the base clip plays if there are no match clips.
 
 Speed and angle bounds are inclusive. A zero `max_speed` has no upper limit. With no goal this
 tick, the chooser uses the last horizontal body speed. Set both angles to zero to accept any
@@ -36,7 +37,9 @@ mirai rpc --project . animation.chooser.set '{
 Call `anim.chooser_tags(requests,e,1)` on pickup and `anim.chooser_tags(requests,e,0)` on drop.
 Each call replaces the persistent mask. A scripted walker can add bits for one tick through
 `Match_Goal.tags`. In Play, `animation.inspect` part `Match` shows the zero-based `chooser_row`
-or -1 for default matching.
+or -1 when no row won. Its `chooser_trace` lists each row in order with the first failed filter,
+the reason it lost the ranking, or `Selected`. A fallback skipped because another row matched
+shows `Normal_Match`.
 
 Use `animation.asset.inspect` with that asset and a `section`. `Locomotion` shows matching and
 warp windows. `Chooser` shows the ordered rows and their total. `Actions` shows layers, actions,

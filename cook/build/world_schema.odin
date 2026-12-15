@@ -190,6 +190,7 @@ source_integer :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Ex
         case "+": return a+c,true
         case "-": return a-c,true
         case "*": return a*c,true
+        case "/": if c!=0 && !(a==min(int) && c==-1) {return a/c,true}
         case "<<": if uint(c)<63 {return a<<uint(c),true}
         }
     case ^ast.Ident,^ast.Selector_Expr:

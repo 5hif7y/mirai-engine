@@ -223,6 +223,7 @@ Match_Phase :: enum u8 {Matching,Landing,Landed}
 // The matching of a rig between ticks.
 Match_Playing :: struct {
     tags:u64,
+    chooser_query:Chooser_Query, // replayed on demand for inspection
     chooser_row:i32, // -1 when no chooser rule matched
     range:i32,     // of the database its clip is; -1: none
     clip:u64,      // name in the library of the clip it plays; 0: none yet

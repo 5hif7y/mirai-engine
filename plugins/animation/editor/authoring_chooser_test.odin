@@ -27,7 +27,7 @@ one_character_has_scoped_views_and_a_validated_ordered_chooser :: proc(t:^testin
     path:="c/figure.character"
     id:=authoring_test_id(a,path)
     revision:=authoring_test_revision(a,path)
-    rows:=`[{"modes":["walking","Flying"],"tags":5,"exclude_tags":2,"target":"Clip","clip":"Wave","loop":false,"priority":4,"fade":0,"interrupt":"Force","min_angle":2.36,"max_angle":-2.36},{"target":"Database"}]`
+    rows:=`[{"modes":["walking","Flying"],"tags":5,"exclude_tags":2,"target":"Clip","clip":"Wave","loop":false,"priority":4,"fade":0,"interrupt":"Force","min_angle":2.36,"max_angle":-2.36},{"target":"Database","fallback":true}]`
     for dry in ([2]bool{true,false}) {
         result=authoring_test_execute(a,"animation.chooser.set",fmt.tprintf(
             `{{"path":"%s","rows":%s,"dry_run":%t}}`,path,rows,dry))
@@ -37,6 +37,7 @@ one_character_has_scoped_views_and_a_validated_ordered_chooser :: proc(t:^testin
     }
     revision=authoring_test_revision(a,path)
     for bad in ([]string{
+        `{"fallback":true,"modes":["walking"]}`,`{"fallback":true},{"fallback":true}`,
         `{"fade":-0.5}`,`{"interrupt":"Unknown"}`,
         `{"modes":["hover"]}`,`{"modes":[""]}`,`{"target":"Clip","clip":"missing"}`,
         `{"target":"Clip","clip":"Idle","speed":0}`,`{"target":"Other"}`,
@@ -113,7 +114,7 @@ one_character_has_scoped_views_and_a_validated_ordered_chooser :: proc(t:^testin
     value:=api.json_member(page,"chooser")
     testing.expect(t,api.json_member(page,"chooser_total")=="2" &&
         strings.contains(value,`"index":1`) && !strings.contains(value,`"index":0`) &&
-        strings.contains(value,`"target":"Database"`) && strings.contains(value,`"loop":true`))
+        strings.contains(value,`"fallback":true`) && strings.contains(value,`"target":"Database"`) && strings.contains(value,`"loop":true`))
     result=authoring_test_execute(a,"animation.chooser.set",fmt.tprintf(
         `{{"path":"new.character","animation":"%s","rows":[{{"target":"Clip","clip":"Idle"}}]}}`,library))
     testing.expectf(t,result.code==0,"%s %s",result.message,result.data)

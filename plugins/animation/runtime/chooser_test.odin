@@ -15,10 +15,27 @@ chooser_filters_horizontal_motion_tags_and_signed_yaw_in_authoring_order :: proc
     goal:=Match_Goal{mode=GROUND,tags=2,velocity={0,8,-2},desired={1,0,0}}
     query:=chooser_query(goal,1,mm.FORWARD)
     testing.expect(t,query.speed==2 && abs(query.angle+mm.PI/2)<1e-5)
-    for q,i in ([]Chooser_Query{query,{GROUND,3,1,-1},{GROUND,3,1,-2},{AIR,3,2,-1},
-        {GROUND,7,2,-1},{GROUND,2,2,-1},{GROUND,3,.9,-1},{GROUND,3,2.1,-1},{GROUND,3,2,1}}) {
-        index,_,ok:=chooser_select(rows[:],q)
-        testing.expect(t,ok && index==(1 if i<3 else 2))
+    trace:Chooser_Trace
+    for c in ([]struct {q:Chooser_Query,result:Chooser_Result}{
+        {query,.Selected},{{GROUND,3,1,-1},.Selected},{{GROUND,3,1,-2},.Selected},
+        {{AIR,3,2,-1},.Mode},{{GROUND,7,2,-1},.Exclude_Tags},{{GROUND,2,2,-1},.Tags},
+        {{GROUND,3,.9,-1},.Min_Speed},{{GROUND,3,2.1,-1},.Max_Speed},{{GROUND,3,2,1},.Angle},
+    }) {
+        index,_,ok:=chooser_select(rows[:],c.q,&trace)
+        testing.expect(t,ok && index==(1 if c.result==.Selected else 2))
+        testing.expect(t,trace.winner==index && trace.count==3 && trace.rows[1]==c.result &&
+            trace.rows[0]==.Priority && trace.rows[2]==(.Earlier_Row if index==1 else .Selected))
+    }
+    fallback:=Chooser_Row{fallback=true,priority=10}
+    testing.expect(t,!chooser_check({fallback,fallback}) && !chooser_check({{fallback=true,tags=1}}))
+    for choices in ([][]Chooser_Row{{fallback,rows[1]},{rows[1],fallback}}) {
+        testing.expect(t,chooser_check(choices))
+        for q in ([]Chooser_Query{query,{}}) {
+            index,row,ok:=chooser_select(choices,q)
+            chooser_select(choices,q,&trace)
+            testing.expect(t,ok && row.fallback==(q=={}) && trace.winner==index &&
+                trace.rows[index]==.Selected && trace.rows[1-index]==(.Mode if row.fallback else .Normal_Match))
+        }
     }
     rows[0].priority=1
     index,_,_:=chooser_select(rows[:],query)

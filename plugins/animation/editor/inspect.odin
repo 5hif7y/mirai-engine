@@ -138,6 +138,7 @@ Instance_Inspect_Result :: struct {
 Instance_Match :: struct {
     using missing:Instance_Missing `mirai:"inline"`,
     using playing:Preview_Match_Result `mirai:"inline"`,
+    chooser_trace:[]anim.Chooser_Result `mirai:"optional,label=First failed condition or selection outcome by row"`,
     ranges:[]Instance_Match_Range `mirai:"optional,label=Each clip or blended sample of the database, by its index"`,
     search:Instance_Match_Search `mirai:"optional,label=Its last search"`,
 }
@@ -411,6 +412,23 @@ match_candidates :: proc(call:^api.Call,m:^Match_Open,limit:int) -> []Instance_M
 // What the motion matching of an entity plays, the clips of its database and its last search.
 @(private)
 instance_match :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,entity:core.Entity,trajectory:bool) -> (r:Instance_Match) {
+    shared:=core.world_ref(s.app.shared,world.info,.Shared)
+    cache:=core.ref(core.world_storage_of(shared,anim.Character_Assets))
+    state,_:=anim.match_inspection(core.ref(core.world_storage_of(world,anim.Playback)),entity)
+    content:=anim.character_cached(cache,state.program.asset) if state!=nil else nil
+    if content!=nil && content.revision==state.program.revision && len(content.set.chooser)>0 {
+        trace:anim.Chooser_Trace
+        anim.chooser_select(content.set.chooser,state.program.match.chooser_query,&trace)
+        r.chooser_trace=make([]anim.Chooser_Result,trace.count,call.allocator)
+        if trace.count>0 && r.chooser_trace==nil {
+            authoring_failure(call,"chooser","Out_Of_Memory","space for trace","allocation failed",
+                "Could not inspect the chooser",api.SERVER_ERROR)
+            return
+        }
+        copy(r.chooser_trace,trace.rows[:trace.count])
+        // A chooser with only clips may reject every row and leave the base clip playing.
+        if !state.program.matched {r.playing.chooser_row=-1;return}
+    }
     m,ok:=match_open(s,call,world,entity);if !ok {return}
     r.playing=m.result
     db,library:=m.db,m.library

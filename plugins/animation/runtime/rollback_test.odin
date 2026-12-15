@@ -55,8 +55,8 @@ played_fixture :: proc(t:^testing.T,f:^Played_Fixture,name:string) -> bool {
     set.chooser={chooser}
     set.actions.actions={definition}
     set.motion.windows={window}
-    if !test_character_save(t,f.assets.registry.root,"climber",&f.assets.types,character,set) ||
-        !testing.expect(t,host.assets_scan(&f.assets)) {return false}
+    if !test_character_save(t,f.app.assets.registry.root,"climber",&f.app.assets.types,character,set) ||
+        !testing.expect(t,host.assets_scan(f.app.assets)) {return false}
     f.rig=core.create(&f.entities)
     core.add(&f.transforms,f.rig,core.TRANSFORM_IDENTITY)
     core.add(&f.meshes,f.rig,{mesh=f.mesh})

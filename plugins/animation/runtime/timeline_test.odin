@@ -13,6 +13,7 @@ import "mirai:std/base"
 @(private) Timeline_Flag :: enum u8 {Lit,Flickers}
 @(private)
 Timeline_Lamp :: struct {
+    time:f32,
     color:[4]f32,
     intensity:f64,
     on:bool,
@@ -22,24 +23,46 @@ Timeline_Lamp :: struct {
 }
 
 @(private)
-@(test_world)
-Timeline_World :: struct {
-    using world:Test_World,
-    transforms:core.Table(core.Transform),
-    parents:core.Table(core.Parent),
-    names:core.Table(core.Name),
-    targets:core.Table(Animation_Target),
-    animations:core.Table(Animation),
-    progress:core.Table(Animation_Progress),
-    lamps:core.Table(Timeline_Lamp),
-    hierarchy:core.Hierarchy,
-    places:core.Places,
-    requests:Animation_Requests,
-    events:Animation_Events,
-    playback:Playback,
-    fields:Field_Playback,
-    lives:core.Table(erender.Material_Live),
-    hiddens:core.Table(erender.Hidden),
+Clip_Test :: struct {
+    using w:Played_World,
+    shared:Played_Host,
+    problems:^core.Problems,
+    poses:^Rig_Poses,
+    app:^host.App,
+}
+
+@(private)
+clip_test_init :: proc(t:^testing.T,f:^Clip_Test,app:^host.App) -> bool {
+    f.app=app
+    if !test_world_init(t,&f.w) || !played_attach(t,&f.w,&f.shared,app) {return false}
+    f.problems=core.by_world_get(&f.shared.problems,f.id)
+    f.poses=core.by_world_get(&f.shared.poses,f.id)
+    return true
+}
+
+@(private)
+clip_test_destroy :: proc(f:^Clip_Test) {
+    if f.app!=nil && f.app.shared==&f.shared {f.app.shared,f.app.info=nil,nil}
+    if f.w.made_of.storages!=nil {core.world_destroy(test_world_info(&f.w),.Shared,&f.shared)}
+    test_world_destroy(&f.w)
+}
+
+@(private)
+clip_tick :: proc(f:^Clip_Test,dt:f32=.25) {
+    f.app.info,f.app.shared=test_world_info(&f.w),&f.shared
+    f.time.dt=dt
+    played_tick(&f.w,f.app)
+    test_world_settle(&f.w)
+}
+
+@(private)
+clip_actor :: proc(f:^Clip_Test,animation:Animation) -> core.Entity {
+    actor:=timeline_named(f,"actor")
+    timeline_named(f,"hip",actor)
+    core.add(&f.animations,actor,animation)
+    test_world_settle(&f.w)
+    core.hierarchy_settle(&f.hierarchy,&f.parents,&f.entities)
+    return actor
 }
 
 @(private)
@@ -80,18 +103,7 @@ timeline_content :: proc(t:^testing.T,app:^host.App,id:base.Asset_Id,tracks:[]Ti
 }
 
 @(private="file")
-timeline_tick :: proc(w:^Timeline_World,poses:^Rig_Poses,app:^host.App,problems:^core.Problems,dt:f32=.25) {
-    time:=core.Time{dt=dt,playing=true}
-    extra:Test_Storages;defer test_storages_free(&extra)
-    test_tick(core.read(&w.animations),&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.names),&w.requests,&w.events,core.read(&w.targets),&w.playback,app,time,{},nil,problems,&extra)
-    animation_fields(test_world_ref(w),core.ref(&w.playback),&w.fields,{},app,problems)
-    constraints:Modifier_Runtime;defer modifier_runtime_free(&constraints)
-    animation_finish(&w.playback,{inputs={problems=problems},runtime=&constraints,transforms=&w.transforms,parents=core.read(&w.parents),dt=dt,places=&w.places,poses=poses})
-    test_world_settle(w)
-}
-
-@(private="file")
-timeline_named :: proc(w:^Timeline_World,text:string,parent:=core.NONE,transform:=core.TRANSFORM_IDENTITY) -> core.Entity {
+timeline_named :: proc(w:^Clip_Test,text:string,parent:=core.NONE,transform:=core.TRANSFORM_IDENTITY) -> core.Entity {
     e:=core.create(&w.entities)
     name:core.Name;base.text_set(name.text[:],text)
     core.add(&w.names,e,name);core.add(&w.transforms,e,transform)
@@ -104,7 +116,6 @@ timeline_named :: proc(w:^Timeline_World,text:string,parent:=core.NONE,transform
 // play, pause, resume, stop and seek it, and a clip that does not move leaves what it drives alone.
 @(test)
 a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: proc(t:^testing.T) {
-    problems:core.Problems
     assets:host.Assets;app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
     id:=base.Asset_Id{0x71,0x72}
     rise:=[]lib.Keyframe{{time=0,value={0,0,0,0}},{time=1,value={0,4,0,0}}}
@@ -115,7 +126,7 @@ a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: pro
     flag:=[]lib.Keyframe{{time=0,value={0,0,0,0}},{time=.5,value={1,0,0,0},interpolation=.Step}}
     if !timeline_content(t,&app,id,{
         {"",.Position,rise},{"leaf",.Position,slide},{"actor",.Position,slide},
-        {"@field/Animation_Progress.time",.Float,ramp},
+        {"@field/Timeline_Lamp.time",.Float,ramp},
         {"actor/@field/Timeline_Lamp.color",.Vector,grow},
         {"actor/@field/Timeline_Lamp.intensity",.Float,ramp},
         {"actor/@field/Timeline_Lamp.on",.Float,flag},
@@ -130,9 +141,9 @@ a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: pro
         {"nobody/@field/Timeline_Lamp.color",.Vector,grow},
         {"leaf/@field/Timeline_Lamp.intensity",.Float,ramp}, // the leaf has no lamp: nothing to write
     },{{time=.6,name="half"}}) {return}
-    w:Timeline_World;poses:Rig_Poses;defer rig_poses_free(&poses)
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     door:=timeline_named(&w,"door")
     leaf:=timeline_named(&w,"leaf",door)
     actor:=timeline_named(&w,"somebody")
@@ -142,28 +153,28 @@ a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: pro
     core.add(&w.lamps,actor,Timeline_Lamp{flags={.Lit}})
     animation:=ANIMATION_DEFAULT;animation.asset,animation.loop,animation.fade,animation.playing=id,false,0,false
     core.add(&w.animations,door,animation)
-    core.add(&w.progress,door,Animation_Progress{})
-    test_world_settle(&w)
+    core.add(&w.lamps,door,Timeline_Lamp{})
+    test_world_settle(&w.w)
     core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
-    at :: proc(w:^Timeline_World,e:core.Entity) -> [3]f32 {value,_:=core.get(&w.transforms,e);return value.position}
+    at :: proc(w:^Clip_Test,e:core.Entity) -> [3]f32 {value,_:=core.get(&w.transforms,e);return value.position}
 
     // Not playing, it writes where its clip starts once, and then leaves what it drives alone.
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,at(&w,leaf),[3]f32{0,0,0})
     core.edit(&w.transforms,leaf).position={9,9,9}
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,at(&w,leaf),[3]f32{9,9,9})
     testing.expect(t,len(w.events.items)==0)
 
     // Play starts it from its start; every kind of target follows its track.
     animation_command(&w.requests,door,.Play)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect(t,animation_playing(core.ref(&w.playback),door),"a command plays a clip whose Animation does not")
     testing.expect_value(t,at(&w,door),[3]f32{0,1,0})
     testing.expect_value(t,at(&w,leaf),[3]f32{2,0,0})
     testing.expect_value(t,at(&w,actor),[3]f32{2,0,0})
     testing.expect_value(t,at(&w,other),[3]f32{0,0,0})
-    progress,_:=core.get(&w.progress,door)
+    progress,_:=core.get(&w.lamps,door)
     testing.expect_value(t,progress.time,f32(3))
     lamp,_:=core.get(&w.lamps,actor)
     testing.expect_value(t,lamp,Timeline_Lamp{color={1.5,2,2.5,0},intensity=3,steps=-2,flags={.Lit}})
@@ -171,17 +182,17 @@ a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: pro
 
     // Paused it holds nothing; resumed it goes on from where it was, and reports the marker it crosses.
     animation_command(&w.requests,door,.Pause)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     core.edit(&w.transforms,leaf).position={9,9,9}
     core.edit(&w.lamps,actor).intensity=40
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,at(&w,leaf),[3]f32{9,9,9})
     lamp,_=core.get(&w.lamps,actor)
     testing.expect_value(t,lamp.intensity,f64(40))
     animation_command(&w.requests,door,.Resume)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,at(&w,leaf),[3]f32{4,0,0})
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,at(&w,leaf),[3]f32{6,0,0})
     testing.expect(t,len(w.events.items)==2 && w.events.items[0].kind==.Started &&
         w.events.items[0].clip==base.name_hash("open") && w.events.items[0].action==0 &&
@@ -194,7 +205,7 @@ a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: pro
     // An entity whose Transform another component owns is asked of its owner, at the place of the track.
     testing.expect(t,core.owner_set(&w.transforms,leaf,1))
     animation_command(&w.requests,door,.Seek,.25)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,at(&w,leaf),[3]f32{6,0,0})
     if testing.expect_value(t,len(w.places.queue.items),1) {
         asked:=w.places.queue.items[0]
@@ -205,7 +216,7 @@ a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: pro
 
     // Stop takes it back to its start and it waits there; the end of a clip that does not loop holds.
     animation_command(&w.requests,door,.Stop)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect(t,!animation_playing(core.ref(&w.playback),door))
     testing.expect(t,w.events.items[len(w.events.items)-1].kind==.Interrupted &&
         w.events.items[len(w.events.items)-1].clip==base.name_hash("open"))
@@ -213,19 +224,19 @@ a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: pro
     testing.expect(t,!core.has(&w.hiddens,actor),"and takes it below a half")
     // Animation.playing only starts it: once it plays, the game writing it changes nothing.
     core.edit(&w.animations,door).playing=true
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect(t,!animation_playing(core.ref(&w.playback),door))
     play_clip(&w.requests,door,"open",fade=0,loop=false,speed=2)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     play_clip(&w.requests,door,"open",speed=1)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     at_time,_,_,_:=animation_progress(core.ref(&w.playback),door)
     testing.expect_value(t,at_time,f32(.75))
     play_clip(&w.requests,door,"open",restart=true)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     at_time,_,_,_=animation_progress(core.ref(&w.playback),door)
     testing.expect_value(t,at_time,f32(.25))
-    for _ in 0..<7 {timeline_tick(&w,&poses,&app,&problems)}
+    for _ in 0..<7 {clip_tick(&w)}
     testing.expect_value(t,at(&w,leaf),[3]f32{8,0,0})
     _,_,ended,_:=animation_progress(core.ref(&w.playback),door)
     testing.expect(t,ended)
@@ -235,19 +246,19 @@ a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: pro
 
     // What a track cannot write is a problem of the entity that plays it, each with its cause.
     for code in ([]string{"animation.field_type","animation.field_path","animation.field_component","animation.field_target"}) {
-        testing.expectf(t,core.problem_find(&problems,door,code)!=nil,"%s was not reported",code)
+        testing.expectf(t,core.problem_find(w.problems,door,code)!=nil,"%s was not reported",code)
     }
     lamp,_=core.get(&w.lamps,actor)
     testing.expect_value(t,lamp.steps,min(i16))
     testing.expect_value(t,len(w.fields.fields),8)
     // Resume at a negative speed takes it back from where it is.
     animation_command(&w.requests,door,.Resume,speed=-1)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect(t,animation_playing(core.ref(&w.playback),door) && at(&w,leaf)==[3]f32{6,0,0})
     // A command needs an Animation, a real command and a finite time.
     animation_command(&w.requests,leaf,.Play)
-    timeline_tick(&w,&poses,&app,&problems)
-    testing.expect(t,core.problem_find(&problems,leaf,"animation.command")!=nil)
+    clip_tick(&w)
+    testing.expect(t,core.problem_find(w.problems,leaf,"animation.command")!=nil)
     refused:=w.requests.timeline.refused
     animation_command(&w.requests,core.NONE,.Play)
     animation_command(&w.requests,door,Timeline_Command(200))
@@ -262,27 +273,26 @@ a_clip_drives_the_transforms_and_the_fields_it_is_bound_to_while_it_moves :: pro
 // plays as an ability's action without a .character.
 @(test)
 play_and_stop_name_the_clip_of_a_plain_anim :: proc(t:^testing.T) {
-    problems:core.Problems
     assets:host.Assets;app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
     id:=base.Asset_Id{0x73,0x74}
     slide:=[]lib.Keyframe{{time=0,value={0,0,0,0}},{time=1,value={8,0,0,0}}}
     if !timeline_content(t,&app,id,{{"",.Position,slide}},name="reload") {return}
-    w:Timeline_World;poses:Rig_Poses;defer rig_poses_free(&poses)
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     gun:=timeline_named(&w,"gun")
     animation:=ANIMATION_DEFAULT;animation.asset,animation.loop,animation.fade,animation.playing=id,false,0,false
     core.add(&w.animations,gun,animation)
-    test_world_settle(&w)
-    timeline_tick(&w,&poses,&app,&problems)
+    test_world_settle(&w.w)
+    clip_tick(&w)
     testing.expect(t,!animation_playing(core.ref(&w.playback),gun))
     play(&w.requests,gun,"reload")
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect(t,animation_playing(core.ref(&w.playback),gun),"play starts the clip of that name")
     stop(&w.requests,gun,"reload")
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect(t,!animation_playing(core.ref(&w.playback),gun),"stop stops it")
-    testing.expect(t,core.problem_find(&problems,gun,"animation.action_owner")==nil)
+    testing.expect(t,core.problem_find(w.problems,gun,"animation.action_owner")==nil)
 }
 
 // The parts of a track target that drives a field, whatever is given.
@@ -317,11 +327,9 @@ a_character_plays_an_explicit_additive_clip_over_its_base :: proc(t:^testing.T) 
     assets:host.Assets
     app:=host.App{assets=&assets,allocator=context.allocator}
     defer {host.app_content_destroy(&app);test_registry_free(&assets)}
-    w:Timeline_World;poses:Rig_Poses;defer rig_poses_free(&poses)
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    extra:Test_Storages
-    defer test_storages_free(&extra)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     primary,gesture,character:=base.Asset_Id{8,1},base.Asset_Id{8,2},base.Asset_Id{8,3}
     if !timeline_content(t,&app,primary,{{"",.Position,{{time=1,value={2,0,0,0}}}}},
         name="idle") {return}
@@ -330,26 +338,23 @@ a_character_plays_an_explicit_additive_clip_over_its_base :: proc(t:^testing.T) 
     test_character_register(&assets,character)
     layers:=[1]Stack_Layer{STACK_LAYER_DEFAULT}
     base.text_set(layers[0].name[:],"gesture")
-    test_character_seed(&extra.characters,character,{info={animation=primary},
+    test_character_seed(&w.shared.characters,character,{info={animation=primary},
         actions={layers=layers[:]}})
     e:=timeline_named(&w,"actor")
     animation:=ANIMATION_DEFAULT
     animation.asset=character
     core.add(&w.animations,e,animation)
-    test_world_settle(&w)
+    test_world_settle(&w.w)
     core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
     play_clip(&w.requests,e,"rise",asset=gesture,layer="gesture",additive=true,
         weight=.5,fade=0,speed=2)
-    problems:core.Problems
-    test_tick(core.read(&w.animations),&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),
-        core.read(&w.names),&w.requests,&w.events,core.read(&w.targets),&w.playback,&app,
-        {dt=.25,playing=true},{},nil,&problems,&extra)
+    clip_tick(&w)
     if !testing.expect(t,len(w.playback.states)==1 && len(playing_pose(&w.playback.states[0],.Local))>0) {return}
     testing.expect_value(t,playing_pose(&w.playback.states[0],.Local)[0].position,[3]f32{2,1,0})
     for event in w.events.items {
         if event.kind==.Started && event.clip==base.name_hash("rise") {
             testing.expect(t,event.animation==gesture && event.action==0)
-            testing.expect_value(t,problems.count,0)
+            testing.expect_value(t,w.problems.count,0)
             return
         }
     }
@@ -362,15 +367,14 @@ a_character_plays_an_explicit_additive_clip_over_its_base :: proc(t:^testing.T) 
 // allocates nothing.
 @(test)
 props_play_without_a_stack_and_copy_only_what_they_simulate :: proc(t:^testing.T) {
-    problems:core.Problems
     assets:host.Assets;app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
     id:=base.Asset_Id{0x71,0x73}
     rise:=[]lib.Keyframe{{time=0,value={0,0,0,0}},{time=1,value={0,4,0,0}}}
     ramp:=[]lib.Keyframe{{time=0,value={2,0,0,0}},{time=1,value={6,0,0,0}}}
-    if !timeline_content(t,&app,id,{{"",.Position,rise},{"leaf",.Position,rise},{"@field/Animation_Progress.time",.Float,ramp}}) {return}
-    w:Timeline_World;poses:Rig_Poses;defer rig_poses_free(&poses)
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
+    if !timeline_content(t,&app,id,{{"",.Position,rise},{"leaf",.Position,rise},{"@field/Timeline_Lamp.time",.Float,ramp}}) {return}
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     PROPS :: 64
     doors:[PROPS]core.Entity
     for &door in doors {
@@ -378,16 +382,16 @@ props_play_without_a_stack_and_copy_only_what_they_simulate :: proc(t:^testing.T
         timeline_named(&w,"leaf",door)
         animation:=ANIMATION_DEFAULT;animation.asset=id
         core.add(&w.animations,door,animation)
-        core.add(&w.progress,door,Animation_Progress{})
+        core.add(&w.lamps,door,Timeline_Lamp{})
     }
-    test_world_settle(&w)
+    test_world_settle(&w.w)
     core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
-    for _ in 0..<2 {timeline_tick(&w,&poses,&app,&problems)}
+    for _ in 0..<2 {clip_tick(&w)}
     animation_command(&w.requests,doors[0],.Pause)
-    timeline_tick(&w,&poses,&app,&problems)
-    progress,_:=core.get(&w.progress,doors[1])
-    sought,_:=core.get(&w.progress,doors[0])
-    testing.expectf(t,problems.count==0 && len(w.playback.states)==PROPS && progress.time==5 && sought.time==4,"the props play, pause their clips and write their fields: %d problems, %v and %v",problems.count,progress.time,sought.time)
+    clip_tick(&w)
+    progress,_:=core.get(&w.lamps,doors[1])
+    sought,_:=core.get(&w.lamps,doors[0])
+    testing.expectf(t,w.problems.count==0 && len(w.playback.states)==PROPS && progress.time==5 && sought.time==4,"the props play, pause their clips and write their fields: %d problems, %v and %v",w.problems.count,progress.time,sought.time)
     for &state in w.playback.states {
         testing.expect(t,state.stack==nil && state.program.player_count==0 && state.follow==nil,"a prop has no stack, matching or follow")
     }
@@ -410,8 +414,8 @@ props_play_without_a_stack_and_copy_only_what_they_simulate :: proc(t:^testing.T
     }
     again:=back.total_allocation_count;mem.tracking_allocator_destroy(&back)
     testing.expectf(t,again==0,"a copy back into a world that played allocates nothing (%d allocations)",again)
-    timeline_tick(&w,&poses,&app,&problems)
-    testing.expect(t,problems.count==0)
+    clip_tick(&w)
+    testing.expect(t,w.problems.count==0)
     log.infof("copy of %d props: %d allocations, %d B, Playing %d B (before the split of the stack and its scratch: 458 allocations, 450332 B, Playing 6416 B)",PROPS,taken,bytes,size_of(Playing))
 }
 
@@ -421,7 +425,6 @@ props_play_without_a_stack_and_copy_only_what_they_simulate :: proc(t:^testing.T
 // leave Material_Live alone, so a server or a rollback never writes it.
 @(test)
 material_live_curves_give_the_meshes_of_a_rig_their_look_in_the_render_phase :: proc(t:^testing.T) {
-    problems:core.Problems
     assets:host.Assets;app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
     face_id,plain_id:=base.Asset_Id{0x7a,1},base.Asset_Id{0x7a,2}
     frames:=[]lib.Keyframe{{time=0},{time=.5,value={1,0,0,0},interpolation=.Step},
@@ -435,35 +438,35 @@ material_live_curves_give_the_meshes_of_a_rig_their_look_in_the_render_phase :: 
         {"@field/Material_Live.32.frame",.Float,frames}, // past the slots a mesh may have: written nowhere
     }) {return}
     if !timeline_content(t,&app,plain_id,{{"",.Position,rough}}) {return}
-    w:Timeline_World;poses:Rig_Poses;defer rig_poses_free(&poses)
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     face:=timeline_named(&w,"face")
     animation:=ANIMATION_DEFAULT;animation.asset,animation.loop,animation.fade=face_id,false,0
     core.add(&w.animations,face,animation)
-    test_world_settle(&w)
+    test_world_settle(&w.w)
     core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
-    for _ in 0..<3 {timeline_tick(&w,&poses,&app,&problems,.3)}
+    for _ in 0..<3 {clip_tick(&w,.3)}
     time,_,_,_:=animation_progress(core.ref(&w.playback),face)
     testing.expectf(t,time>.5 && time<1,"between the keys of its frames: %v",time)
-    testing.expect(t,problems.count==0 && core.count(&w.lives)==0,"the fixed phase writes no look")
+    testing.expect(t,w.problems.count==0 && core.count(&w.lives)==0,"the fixed phase writes no look")
     cache:Skin_Runtime;defer skin_runtime_free(&cache)
     meshes:=[2]core.Entity{core.create(&w.entities),core.create(&w.entities)}
     instances:[2]Skin_Instance
     state:=constraint_playing(core.ref(&w.playback),face)
-    draw :: proc(w:^Timeline_World,cache:^Skin_Runtime,instances:^[2]Skin_Instance,meshes:[2]core.Entity,
+    draw :: proc(w:^Clip_Test,cache:^Skin_Runtime,instances:^[2]Skin_Instance,meshes:[2]core.Entity,
         state:^Playing,app:^host.App,problems:^core.Problems) {
         for mesh,i in meshes {
             material_curves_apply(cache,&instances[i],&w.lives,mesh,2,core.ref(&w.playback),state,{},app,problems)
         }
-        test_world_settle(w)
+        test_world_settle(&w.w)
     }
-    value :: proc(w:^Timeline_World,mesh:core.Entity,slot:int,name:string) -> (found:[4]f32,ok:bool) {
+    value :: proc(w:^Clip_Test,mesh:core.Entity,slot:int,name:string) -> (found:[4]f32,ok:bool) {
         live:=core.get(&w.lives,mesh) or_return
         at:=erender.material_value_find(&live,slot,base.name_hash(name))
         return live.values[at] if at>=0 else {},at>=0
     }
-    draw(&w,&cache,&instances,meshes,state,&app,&problems)
+    draw(&w,&cache,&instances,meshes,state,&app,w.problems)
     for mesh in meshes {
         live,_:=core.get(&w.lives,mesh)
         frame,framed:=value(&w,mesh,1,"frame")
@@ -476,22 +479,22 @@ material_live_curves_give_the_meshes_of_a_rig_their_look_in_the_render_phase :: 
         testing.expect(t,surface_ok && surface==[4]f32{.5,0,0,0},"an unslotted value is of slot 0")
         testing.expect_value(t,live.count,4)
     }
-    testing.expect(t,core.problem_find(&problems,face,"animation.material_field")!=nil,
+    testing.expect(t,core.problem_find(w.problems,face,"animation.material_field")!=nil,
         "a field past the slots is a problem of the rig")
     // A curve that stops takes its values away, and the component with the last of them.
     for &curve in state.curves {curve.weight=0}
-    draw(&w,&cache,&instances,meshes,state,&app,&problems)
+    draw(&w,&cache,&instances,meshes,state,&app,w.problems)
     testing.expect(t,!core.has(&w.lives,meshes[0]) && !core.has(&w.lives,meshes[1]))
-    timeline_tick(&w,&poses,&app,&problems,.05)
-    draw(&w,&cache,&instances,meshes,state,&app,&problems)
+    clip_tick(&w,.05)
+    draw(&w,&cache,&instances,meshes,state,&app,w.problems)
     testing.expect(t,core.has(&w.lives,meshes[0]) && core.has(&w.lives,meshes[1]),"they play again")
     // A clip without them takes them away, and so does the change on the mesh of the rig alone.
     core.edit(&w.animations,face).asset=plain_id
-    timeline_tick(&w,&poses,&app,&problems,.05)
-    draw(&w,&cache,&instances,meshes,state,&app,&problems)
+    clip_tick(&w,.05)
+    draw(&w,&cache,&instances,meshes,state,&app,w.problems)
     testing.expect(t,!core.has(&w.lives,meshes[0]) && !core.has(&w.lives,meshes[1]),"the new clip has no look")
     for code in ([3]string{"animation.field_component","animation.field_path","animation.field_type"}) {
-        testing.expectf(t,core.problem_find(&problems,face,code)==nil,"the fields leave Material_Live alone: %s",code)
+        testing.expectf(t,core.problem_find(w.problems,face,code)==nil,"the fields leave Material_Live alone: %s",code)
     }
 }
 
@@ -517,9 +520,9 @@ an_additive_clip_over_an_entity_without_a_character_plays_in_the_first_slot_of_i
     assets:host.Assets
     app:=host.App{assets=&assets,allocator=context.allocator}
     defer host.app_content_destroy(&app)
-    w:Timeline_World;poses:Rig_Poses;defer rig_poses_free(&poses)
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     primary,gesture:=base.Asset_Id{8,11},base.Asset_Id{8,12}
     if !timeline_content(t,&app,primary,{{"",.Position,{{time=1,value={2,0,0,0}}}}},name="idle") {return}
     if !timeline_content(t,&app,gesture,{{"",.Position,{{time=0},{time=1,value={0,4,0,0}}}}},
@@ -529,11 +532,10 @@ an_additive_clip_over_an_entity_without_a_character_plays_in_the_first_slot_of_i
         animation:=ANIMATION_DEFAULT;animation.asset=primary
         core.add(&w.animations,e,animation)
     }
-    test_world_settle(&w)
+    test_world_settle(&w.w)
     core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
     play_clip(&w.requests,actor,"rise",asset=gesture,additive=true,weight=.5,fade=0,speed=2)
-    problems:core.Problems
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     plain,layered:=constraint_playing(core.ref(&w.playback),prop),constraint_playing(core.ref(&w.playback),actor)
     if !testing.expect(t,plain!=nil && layered!=nil) {return}
     testing.expect(t,plain.stack==nil,"a prop makes no stack")
@@ -545,7 +547,7 @@ an_additive_clip_over_an_entity_without_a_character_plays_in_the_first_slot_of_i
         started ||= event.kind==.Started && event.clip==base.name_hash("rise") &&
             event.animation==gesture && event.group==1
     }
-    testing.expect(t,started && problems.count==0,"the clip tells it started, of its .anim, in slot 0")
+    testing.expect(t,started && w.problems.count==0,"the clip tells it started, of its .anim, in slot 0")
 }
 
 // Each slot of the stack of a .character plays its own: a clip a command plays in a layer, of any
@@ -556,11 +558,9 @@ each_slot_of_a_stack_plays_its_own_clip_or_action :: proc(t:^testing.T) {
     assets:host.Assets
     app:=host.App{assets=&assets,allocator=context.allocator}
     defer {host.app_content_destroy(&app);test_registry_free(&assets)}
-    w:Timeline_World;poses:Rig_Poses;defer rig_poses_free(&poses)
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    extra:Test_Storages
-    defer test_storages_free(&extra)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     primary,swing,character:=base.Asset_Id{9,1},base.Asset_Id{9,2},base.Asset_Id{9,3}
     waves:=[4]base.Asset_Id{{9,4},{9,5},{9,6},{9,7}}
     if !timeline_content(t,&app,primary,{{"",.Position,{{time=1,value={2,0,0,0}}}}},name="idle") {return}
@@ -580,23 +580,16 @@ each_slot_of_a_stack_plays_its_own_clip_or_action :: proc(t:^testing.T) {
         base.text_set(definition.name[:],"swing_a" if i==0 else "swing_b")
         base.text_set(definition.clip[:],"swing");base.text_set(definition.layer[:],names[i])
     }
-    test_character_seed(&extra.characters,character,{info={animation=primary},
+    test_character_seed(&w.shared.characters,character,{info={animation=primary},
         actions={layers=layers[:],actions=definitions[:]}})
     e:=timeline_named(&w,"actor")
     animation:=ANIMATION_DEFAULT;animation.asset=character
     core.add(&w.animations,e,animation)
-    test_world_settle(&w)
+    test_world_settle(&w.w)
     core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
-    problems:core.Problems
-    tick :: proc(w:^Timeline_World,app:^host.App,extra:^Test_Storages,problems:^core.Problems) {
-        clear(&w.events.items)
-        test_tick(core.read(&w.animations),&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),
-            core.read(&w.names),&w.requests,&w.events,core.read(&w.targets),&w.playback,app,
-            {dt=.1,playing=true},{},nil,problems,extra)
-    }
     // A wave of another .anim in each layer: four sources besides those of the set play at once.
     for id,i in waves {play_clip(&w.requests,e,"wave",asset=id,layer=names[i],fade=0)}
-    tick(&w,&app,&extra,&problems)
+    clip_tick(&w,.1)
     state:=constraint_playing(core.ref(&w.playback),e)
     if !testing.expect(t,state!=nil && state.stack!=nil) {return}
     started:[4]bool
@@ -606,13 +599,13 @@ each_slot_of_a_stack_plays_its_own_clip_or_action :: proc(t:^testing.T) {
             started[slot]=event.animation==waves[slot]
         }
     }
-    testing.expectf(t,problems.count==0 && started==[4]bool{true,true,true,true},
-        "each layer plays the wave of its .anim: %v, %d problems",started,problems.count)
-    testing.expect_value(t,len(source_ids(core.ref(&extra.sources),state)),6)
+    testing.expectf(t,w.problems.count==0 && started==[4]bool{true,true,true,true},
+        "each layer plays the wave of its .anim: %v, %d problems",started,w.problems.count)
+    testing.expect_value(t,len(source_ids(core.ref(&w.shared.libraries),state)),6)
     // The actions take their slots from the waves there, which they interrupt.
     play(&w.requests,e,"swing_a",next_clip="swing")
     play(&w.requests,e,"swing_b",next_clip="swing")
-    tick(&w,&app,&extra,&problems)
+    clip_tick(&w,.1)
     interrupted:=0
     for event in w.events.items {
         if event.kind==.Interrupted && event.clip==base.name_hash("wave") {interrupted+=1}
@@ -623,7 +616,8 @@ each_slot_of_a_stack_plays_its_own_clip_or_action :: proc(t:^testing.T) {
     // Both end in one tick and chain their next clip each in its slot, the tick after.
     ended,chained:[2]int
     for tick_index in 1..=12 {
-        tick(&w,&app,&extra,&problems)
+        clear(&w.events.items)
+        clip_tick(&w,.1)
         for event in w.events.items {
             for name,i in ([2]string{"swing_a","swing_b"}) {
                 if event.kind==.Ended && event.action==base.name_hash(name) {ended[i]=tick_index}
@@ -635,7 +629,7 @@ each_slot_of_a_stack_plays_its_own_clip_or_action :: proc(t:^testing.T) {
     }
     testing.expectf(t,ended[0]>0 && ended[0]==ended[1] && chained==[2]int{ended[0]+1,ended[0]+1},
         "ended %v, chained %v",ended,chained)
-    testing.expect_value(t,problems.count,0)
+    testing.expect_value(t,w.problems.count,0)
 }
 
 @(test)
@@ -646,29 +640,26 @@ overlay_slots_mask_additive_clips_blend_and_stop_with_independent_rollback_state
     id:=base.Asset_Id{0x71,0x17}
     keys:=[]lib.Keyframe{{time=0},{time=1,value={0,4,0,0}}}
     if !timeline_content(t,&app,id,{{"leaf",.Position,keys},{"sibling",.Position,keys}}) {return}
-    w:Timeline_World
-    poses:Rig_Poses
-    defer rig_poses_free(&poses)
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     root:=timeline_named(&w,"root")
     leaf:=timeline_named(&w,"leaf",root)
     sibling:=timeline_named(&w,"sibling",root)
     animation:=ANIMATION_DEFAULT
     animation.asset=id
     core.add(&w.animations,root,animation)
-    test_world_settle(&w)
+    test_world_settle(&w.w)
     core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
-    problems:core.Problems
-    y :: proc(w:^Timeline_World,e:core.Entity) -> f32 {
+    y :: proc(w:^Clip_Test,e:core.Entity) -> f32 {
         transform,_:=core.get(&w.transforms,e)
         return transform.position.y
     }
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,y(&w,leaf),f32(1))
     play_overlay(&w.requests,root,3,"open",mask=bone_ref("leaf"),additive=true,
         weight=.5,fade=0,loop=true)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,y(&w,leaf),f32(2.5))
     testing.expect_value(t,y(&w,sibling),f32(2))
     snapshot:Playback
@@ -680,16 +671,16 @@ overlay_slots_mask_additive_clips_blend_and_stop_with_independent_rollback_state
     if !testing.expect(t,saved!=nil && state!=nil && stack_slots(state)==slot+1) {return}
     testing.expect(t,raw_data(saved.stack.clips)!=raw_data(state.stack.clips))
     blend_overlay(&w.requests,root,3,1,fade=0)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,y(&w,leaf),f32(5))
     testing.expect_value(t,y(&w,sibling),f32(3))
     testing.expect_value(t,saved.stack.clips[slot].selection.weight,f32(.5))
     testing.expect_value(t,saved.stack.layers[slot].player.time,f32(.25))
     stop_overlay(&w.requests,root,3,fade=0)
-    timeline_tick(&w,&poses,&app,&problems)
+    clip_tick(&w)
     testing.expect_value(t,y(&w,leaf),y(&w,sibling))
     testing.expect(t,!state.stack.clips[slot].active && saved.stack.clips[slot].active)
-    testing.expect_value(t,problems.count,0)
+    testing.expect_value(t,w.problems.count,0)
 }
 
 @(test)
@@ -702,20 +693,17 @@ a_clip_delivers_more_than_sixteen_markers_in_one_tick :: proc(t:^testing.T) {
     for &marker,i in markers {marker={time=f32(i+1)/128,name="burst"}}
     keys:=[]lib.Keyframe{{time=0},{time=1,value={1,0,0,0}}}
     if !timeline_content(t,&app,id,{{"",.Position,keys}},markers[:]) {return}
-    w:Timeline_World
-    poses:Rig_Poses
-    defer rig_poses_free(&poses)
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
     root:=timeline_named(&w,"root")
     animation:=ANIMATION_DEFAULT
     animation.asset=id
     core.add(&w.animations,root,animation)
-    test_world_settle(&w)
-    problems:core.Problems
-    timeline_tick(&w,&poses,&app,&problems,dt=.5)
+    test_world_settle(&w.w)
+    clip_tick(&w,dt=.5)
     fired:=0
     for event in w.events.items {if event.kind==.Marker && event.entity==root {fired+=1}}
     testing.expect_value(t,fired,len(markers))
-    testing.expect_value(t,problems.count,0)
+    testing.expect_value(t,w.problems.count,0)
 }

@@ -1,6 +1,5 @@
 package scene
 
-import "base:runtime"
 import "core:mem"
 import "core:testing"
 import "mirai:core"
@@ -25,9 +24,21 @@ Interaction_World :: struct {
 }
 
 @(private)
-Interaction_Host :: struct {
-    providers:core.By_World(Interaction_Providers),
-}
+Interaction_Host :: struct {first:Test_Spatial,second:Test_Other_Spatial}
+
+@(storage,life="host",shared)
+Test_Spatial :: struct {provider:Interaction_Provider}
+TEST_SPATIAL_DEFAULT :: Test_Spatial{provider={query=proc(w:core.World_Read,_:core.Entity,_:[3]f32,
+    visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr) {
+    if items:=(^Interaction_Test)(w.data).candidates;len(items)>0 {visit(user,items[0])}
+}}}
+
+@(storage,life="host",shared)
+Test_Other_Spatial :: struct {provider:Interaction_Provider}
+TEST_OTHER_SPATIAL_DEFAULT :: Test_Other_Spatial{provider={query=proc(w:core.World_Read,_:core.Entity,_:[3]f32,
+    visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr) {
+    if items:=(^Interaction_Test)(w.data).candidates;len(items)>1 {visit(user,items[1])}
+}}}
 
 @(private="file") USE :: input.Action(3)
 @(private="file") DT :: f32(0.25)
@@ -36,7 +47,6 @@ Interaction_Host :: struct {
 Interaction_Test :: struct {
     w:Interaction_World,
     actor,seat:core.Entity,
-    providers:Interaction_Providers,
     candidates:[]Interaction_Candidate,
     sight_end:[3]f32,
     probes:int,
@@ -91,42 +101,9 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
         parents=core.read(&f.w.parents),
         world={data=f,info=test_world_info(&f.w),place=.World},
         queries=core.ref(&f.w.queries),
-        providers=core.ref(&f.providers),
     }
     interaction_step(core.read(&f.w.targets),core.read(&f.w.actors),&f.w.states,&f.w.events,view,{tick=tick,dt=DT,playing=true},nil)
     core.table_settle(&f.w.states,&f.w.entities)
-}
-
-@(test)
-interaction_query_callbacks_stay_out_of_world_data :: proc(t:^testing.T) {
-    has_callback :: proc(info:^runtime.Type_Info) -> bool {
-        #partial switch v in runtime.type_info_base(info).variant {
-        case ^runtime.Type_Info_Procedure: return true
-        case ^runtime.Type_Info_Array: return has_callback(v.elem)
-        case ^runtime.Type_Info_Enumerated_Array: return has_callback(v.elem)
-        case ^runtime.Type_Info_Dynamic_Array: return has_callback(v.elem)
-        case ^runtime.Type_Info_Slice: return has_callback(v.elem)
-        case ^runtime.Type_Info_Struct:
-            for i in 0..<int(v.field_count) {
-                if has_callback(v.types[i]) {return true}
-            }
-        }
-        return false
-    }
-    info,ok:=test_info(t,Interaction_World)
-    if !ok {return}
-    defer test_info_destroy(&info)
-    found:=false
-    for storage in info.storages {
-        if storage.place==.World {testing.expect(t,!has_callback(storage.info),storage.name)}
-        if storage.type==Interaction_Providers {
-            found=storage.place==.Shared && storage.by_world && has_callback(storage.info)
-        }
-    }
-    for table in info.tables {
-        if table.place==.World {testing.expect(t,!has_callback(table.info),table.name)}
-    }
-    testing.expect(t,found)
 }
 
 @(test)
@@ -227,10 +204,6 @@ look_cone_sight_priority_and_third_person_reach_apply_to_solid_targets :: proc(t
     testing.expect_value(t,focused(f),nearby)
     item.mode,item.priority=.Look,2
     f.candidates=[]Interaction_Candidate{{entity=wall,instance=2,position={0,0,-1.9},item=item}}
-    interaction_provider_register(&f.providers,{query=proc(w:core.World_Read,_:core.Entity,_:[3]f32,
-        visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr) {
-        for c in (^Interaction_Test)(w.data).candidates {visit(user,c)}
-    }})
     interaction_tick(f,6)
     testing.expect_value(t,focused(f),wall)
     f.candidates=nil
@@ -412,20 +385,9 @@ interaction_uses_the_transformed_point_for_reach_look_and_sight :: proc(t:^testi
 
 @(test)
 interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
-    query :: proc(
-        w:core.World_Read,actor:core.Entity,reach_origin:[3]f32,
-        visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr,
-    ) {
-        for c in (cast(^Interaction_Test)w.data).candidates {visit(user,c)}
-    }
     sf:=new(Interaction_Test);defer free(sf)
     if !interaction_test_init(t,sf) {return}
     defer test_world_destroy(&sf.w)
-    // Registration deduplicates by query proc pointer.
-    testing.expect(t,interaction_provider_register(&sf.providers,{query=query}))
-    testing.expect(t,interaction_provider_register(&sf.providers,{query=query}))
-    testing.expect_value(t,sf.providers.count,u32(1))
-
     owner:=core.create(&sf.w.entities)
     wall:=core.create(&sf.w.entities)
     test_world_settle(&sf.w)

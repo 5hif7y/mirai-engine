@@ -43,6 +43,10 @@ PLAY_HISTORY_DEFAULT :: Play_History{on=ODIN_OPTIMIZATION_MODE>=.Speed,seconds=1
 @(private) HISTORY_KEYS_LEAST :: 8
 
 Run_History :: struct {
+    events:[512]History_Event,
+    event_first,event_count:int,
+    problem_serial:u64, // Problems lives outside the World and does not rewind
+    alive:int,
     frames:[]History_Frame,
     frame_first,frame_count:int, // the oldest frame kept and how many are
     serial:u64,      // of the newest frame kept: frames count from 1 since the run began
@@ -59,6 +63,67 @@ Run_History :: struct {
     reading:bool,    // replaying on a temporary World with its own table versions
     viewport:Maybe(core.View), // last view the editor wrote between game frames
     held:bool,       // paused since the last frame: an edit may have changed it
+}
+
+History_Event :: struct {
+    frame,tick:u64,
+    delta:int, // net change in living entities, zero for a problem
+    entity:core.Entity,
+    label:[64]u8,
+    position:[3]f32,
+    placed:bool,
+    code:[core.PROBLEM_CODE]u8,
+    message:[core.PROBLEM_TEXT]u8,
+}
+
+@(private)
+history_position :: proc(w:core.World_Ref,e:core.Entity) -> (position:[3]f32,ok:bool) {
+    if !core.alive(core.world_entities(w),e) {return}
+    transforms:=core.world_table_of(w,core.Transform)
+    if transforms==nil || !core.has(transforms,e) {return}
+    return entity_world(w,e).position,true
+}
+
+@(private)
+history_problem :: proc(w:core.World_Ref,p:^core.Problem,tick:u64) -> (event:History_Event) {
+    event.tick,event.entity,event.code,event.message=tick,p.entity,p.code,p.text
+    if core.alive(core.world_entities(w),p.entity) {
+        base.text_set(event.label[:],entity_name(w,p.entity))
+        event.position,event.placed=history_position(w,p.entity)
+    }
+    return
+}
+
+@(private)
+history_event_at :: proc(h:^Run_History,n:int) -> ^History_Event {
+    return &h.events[(h.event_first+n)%len(h.events)]
+}
+
+@(private)
+history_event_add :: proc(h:^Run_History,event:History_Event) {
+    if h.event_count==len(h.events) {
+        h.event_first=(h.event_first+1)%len(h.events)
+        h.event_count-=1
+    }
+    slot:=history_event_at(h,h.event_count)
+    slot^=event
+    slot.frame=h.serial
+    h.event_count+=1
+}
+
+// Like trace rows, a frame with several fixed ticks observes the last one.
+@(private)
+history_events_record :: proc(h:^Run_History,w:core.World_Ref,log:^core.Problems,tick:u64) {
+    alive:=core.world_entities(w).alive
+    if alive!=h.alive {
+        history_event_add(h,{tick=tick,delta=alive-h.alive})
+        h.alive=alive
+    }
+    if log==nil || log.serial==h.problem_serial {return}
+    for &p in core.problems_list(log) {
+        if p.last>h.problem_serial {history_event_add(h,history_problem(w,&p,tick))}
+    }
+    h.problem_serial=log.serial
 }
 
 History_Frame :: struct {
@@ -85,16 +150,25 @@ history_bytes :: proc(h:^Run_History) -> i64 {return base.counted_bytes(&h.count
 // The ring of a run, made the first time it keeps a frame; nil when the run
 // keeps none.
 @(private)
-history_of :: proc(s:^Session,r:^Run) -> ^Run_History {
+history_of :: proc(s:^Session,r:^Run,scenario:=false) -> ^Run_History {
     if r.history!=nil {return r.history}
     p:=s.play_history
-    if p==nil || !p.on || r.history_off {return nil}
-    if network:=core.world_storage_of(run_ref(s,r),core.Network);network!=nil && network.role!=.Standalone {return nil}
+    if r.history_off {return nil}
+    rewind:=p!=nil && p.on
+    if !rewind && !scenario {return nil}
+    w:=run_ref(s,r)
+    if network:=core.world_storage_of(w,core.Network);network!=nil && network.role!=.Standalone {
+        rewind=false
+        if !scenario {return nil}
+    }
+    h,error:=new(Run_History,s.app.allocator)
+    if error!=nil {r.history_off=true;return nil}
+    h.alive=core.world_entities(w).alive
+    // Scenarios need recent events even when there are no frame or World copies.
+    if !rewind {r.history=h;return h}
     rate:=s.app.tick_dt>0?1/s.app.tick_dt:f32(core.SIMULATION_SETTINGS_DEFAULT.tick_rate)
     keys:=clamp(int(math.round(p.seconds*rate)),2,36000)
     frames:=clamp(int(math.ceil(p.seconds*HISTORY_FRAME_RATE)),2,HISTORY_FRAME_RATE*600)
-    h,error:=new(Run_History,s.app.allocator)
-    if error!=nil {r.history_off=true;return nil}
     h.keys,error=make([]History_Slot,keys,s.app.allocator)
     if error==nil {h.frames,error=make([]History_Frame,frames,s.app.allocator)}
     h.queues.allocator=s.app.allocator
@@ -224,6 +298,7 @@ history_branch :: proc(h:^Run_History) {
     if h.at>=h.serial {return}
     h.frame_count-=int(h.serial-h.at)
     h.serial=h.at
+    for h.event_count>0 && history_event_at(h,h.event_count-1).frame>h.at {h.event_count-=1}
     for h.count>0 && history_at(h,h.count-1).frame>h.at {h.count-=1}
 }
 
@@ -233,8 +308,8 @@ history_branch :: proc(h:^Run_History) {
 // that frame is an edit too, while the run plays or not: the frames before it
 // read what it replaced.
 history_before :: proc(s:^Session,r:^Run) {
-    h:=r.history
-    if h==nil {return}
+    h:=history_of(s,r)
+    if h==nil || h.frame_count==0 {return}
     f:=history_frame_of(h,h.at)
     reloaded:=f!=nil && host.content_reloaded_after(s.app,f.record.content)
     if !reloaded && !h.held && r.owner==0 {return}
@@ -272,12 +347,14 @@ history_frame :: proc(s:^Session,r:^Run,record:^host.Frame_Record) {
     h:=history_of(s,r)
     if h==nil {return}
     history_branch(h)
+    h.serial+=1
+    h.at=h.serial
+    history_events_record(h,w,host.app_world_storage(s.app,w.data,core.Problems),t.tick)
+    if len(h.frames)==0 {return}
     if h.frame_count==len(h.frames) {
         h.frame_first=(h.frame_first+1)%len(h.frames)
         h.frame_count-=1
     }
-    h.serial+=1
-    h.at=h.serial
     h.frame_count+=1
     history_frame_at(h,h.frame_count-1)^={record=record^,viewport=h.viewport,tick=t.tick,seconds=t.seconds,hash=history_hash(w)}
     h.viewport=nil
@@ -396,6 +473,13 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
     // A World an edit changed since the frame it is at leads to no other frame: the keyframe does.
     edited:=h.at!=serial && history_fingerprint(w,h)!=h.fingerprint
     if (edited || h.at<key.frame || h.at>serial) && !history_load(s,r,key) {return}
+    // A replay can report even a problem since evicted from this World.
+    // Keep those reports out of both diagnostics and the next recorded frame.
+    log:=host.app_world_storage(s.app,w.data,core.Problems)
+    saved:core.Problems
+    restore:=!h.reading && h.at<serial && log!=nil
+    if restore {saved=log^;log.resimulating=true}
+    defer if restore {log^=saved}
     kept:=extras_mark(s.app)
     for h.at<serial {
         f:=history_frame_of(h,h.at+1)
@@ -406,7 +490,10 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
     s.view_cut=true
     h.fingerprint=history_fingerprint(w,h)
     result.ok=h.at==serial
-    if !h.reading {h.viewport=nil}
+    if !h.reading {
+        h.viewport=nil
+        h.alive=core.world_entities(w).alive
+    }
     reached:=history_frame_of(h,h.at)
     result.matches=result.ok && (reached==nil || reached.hash==history_hash(w))
     return

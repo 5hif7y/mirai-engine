@@ -79,8 +79,9 @@ saves camera/selection. Nothing writes to disk during Play
   split-screen view). F5/Shift+F5/Esc stop; F6 pauses; Tab toggles chat only in `Paused` (where
   clicks select paused entities). In `Play` with the input captured Tab is the game's alone
   (`play_tab_take`); released, the focused panel gets it. User pause starts the editor camera at
-  the game eye and lens. Stop restores the edit orbit. A pause started by `play.step` keeps the
-  game camera and steps exact ticks while networking continues
+  the game eye with its roll and lens. Looking and flying preserve both. Stop restores the edit
+  orbit. A pause started by `play.step` keeps the game camera and steps exact ticks while
+  networking continues
   ([tick](../../mirai-networking/references/multiplayer.md#the-tick)). Open, New, Import, and prefab
   ops require `Edit`; API scene edits still write the document.
 - **Gamepads** in the Play menu follow

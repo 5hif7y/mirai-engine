@@ -1,5 +1,6 @@
 package workspace
 
+import "core:io"
 import "core:os"
 import "core:strings"
 import "mirai:project"
@@ -53,7 +54,7 @@ author_options_take :: proc(kind:string,args:[]string) -> (revision:string,dry_r
                 revision=args[at]
                 continue
             }
-            if kind!="ui" || n%2!=0 {return}
+            if author_stride(args[0])!=2 || n%2!=0 {return}
             // An explicit file may itself start with '[' or '{'.
             trimmed[n]=project.path_absolute(args[at],context.temp_allocator)
             if trimmed[n]=="" {return}
@@ -67,14 +68,26 @@ author_options_take :: proc(kind:string,args:[]string) -> (revision:string,dry_r
     return revision,dry_run,rest,true
 }
 
-// Whole UI documents are objects and patches may also be arrays.
-author_document_read :: proc(kind,source:string) -> ([]u8,bool) {
-    if kind=="ui" {
-        text:=strings.trim_space(source)
-        if len(text)>0 && (text[0]=='{' || text[0]=='[') {return transmute([]u8)source,true}
+// Documents are objects. Some patch formats also accept arrays.
+author_document_read :: proc(source:string,input:io.Reader={}) -> ([]u8,bool) {
+    text:=strings.trim_space(source)
+    if len(text)>0 && (text[0]=='{' || text[0]=='[') {return transmute([]u8)source,true}
+    if source!="-" {
+        data,err:=os.read_entire_file(source,context.temp_allocator)
+        return data,err==nil
     }
-    data,err:=os.read_entire_file(source,context.temp_allocator)
-    return data,err==nil
+    reader:=input if input.procedure!=nil else os.to_reader(os.stdin)
+    data:=make([dynamic]u8,context.temp_allocator)
+    chunk:[4096]u8
+    for {
+        n,err:=io.read(reader,chunk[:])
+        if n>0 {
+            if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
+        }
+        if err==.EOF || err==.None && n==0 {break}
+        if err!=.None {return nil,false}
+    }
+    return data[:],true
 }
 
 author_text_put :: proc(file,text:string) -> bool {

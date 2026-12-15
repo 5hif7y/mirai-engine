@@ -179,8 +179,9 @@ build.shaders_destroy(job) // waits if still running
 - Transactional: failure/cancel preserves prior generation; `None` deletes any old generation.
 - Missing Slang/SPIR-V tools or `engine_root` fail with install guidance. `mirai build editor`
   exits 1 on shader failure; `edit`/`play` report and continue.
-- The CLI checks `shaders_current` independently of the editor library. A stale generation starts
-  after `job_start` and runs while the libraries compile. A failed build cancels it.
+- The editor and CLI share the `shaders_current` check in `shaders_start`. A current generation
+  returns a completed `Up_To_Date` job without a worker. Explicit `first` or `idle` stages still
+  need their own outputs. A stale generation runs while libraries compile. Build failure cancels it.
 
 ## Shipped game
 

@@ -129,7 +129,7 @@ camera_set_takes_a_fov_and_looks_through_a_camera_of_the_scene_without_editing_i
         error,_=execute(state,&out,wrong)
         testing.expect_value(t,error.code,api.INVALID_PARAMS)
     }
-    testing.expect_value(t,viewport.orbit.fov,f32(30))
+    testing.expect_value(t,viewport.orbit.fov,f32(30*mm.RAD_PER_DEG))
 
     error,result=execute(state,&out,`{"entity":"0000000000000002"}`)
     testing.expect_value(t,error.code,0)
@@ -143,7 +143,7 @@ camera_set_takes_a_fov_and_looks_through_a_camera_of_the_scene_without_editing_i
         error,_=execute(state,&out,wrong)
         testing.expectf(t,error.code==api.INVALID_PARAMS,"%s: %v",wrong,error)
     }
-    testing.expect_value(t,viewport.orbit.fov,f32(70))
+    testing.expect_value(t,viewport.orbit.fov,f32(70*mm.RAD_PER_DEG))
     testing.expect_value(t,history.edits_scene_state(&edits),scene_state)
     testing.expect_value(t,world.transforms.version,transforms)
     testing.expect_value(t,world.cameras.version,cameras)

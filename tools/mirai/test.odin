@@ -19,8 +19,9 @@ TEST_LIST_USAGE :: "test <package|dir/...|...> [file.odin...] --list [--no-gpu]"
 // names and by the files that declare them; neither is all of it. nothing:
 // there is no test of it to run, so it is not built. owner: the project it
 // belongs to; empty for a package of the engine.
+// whole: a subtree also asks for the whole package after its explicit filters are checked.
 // gpu: a test it runs reaches the device of the GPU tests.
-Test_Package :: struct {path,folder,owner:string,names,files:[dynamic]string,nothing,gpu:bool}
+Test_Package :: struct {path,folder,owner:string,names,files:[dynamic]string,whole,nothing,gpu:bool}
 
 // What compiling and running the tests took. turn: waiting for other
 // compilations. built, current: test executables compiled, and found as their
@@ -88,7 +89,12 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     if problem!="" {fmt.eprintfln("mirai test: %s",problem);return 2}
     packages=expanded
     for &p in packages {p.owner=project_of(p.folder)}
-    if list {return test_list(packages[:],no_gpu)}
+    if list {
+        for p,i in packages {
+            if p.whole && len(p.names)+len(p.files)>0 && !test_names_check(root,packages[i:i+1],false,false) {return 2}
+        }
+        return test_list(packages[:],no_gpu)
+    }
     // The tests that build something (cook/image, asset, the importer) run the
     // compiler this run builds the suites with: MIRAI_ODIN names it, as
     // MIRAI_ROOT names the engine, so Odin needs no place in PATH.
@@ -223,12 +229,9 @@ test_packages_expand :: proc(root,working:string,asked:[dynamic]Test_Package,fai
         // An unfiltered request includes all named tests, except under
         // --failed where names and files add to the previous failures.
         other:=&packages[index]
-        if !failed_only && (len(p.names)+len(p.files)==0 || len(other.names)+len(other.files)==0) {
-            other.names,other.files=nil,nil
-        } else {
-            for name in p.names {if !slice.contains(other.names[:],name) {append(&other.names,name)}}
-            for file in p.files {if !test_file_among(other.files[:],file) {append(&other.files,file)}}
-        }
+        other.whole||=!failed_only && (len(p.names)+len(p.files)==0 || len(other.names)+len(other.files)==0)
+        for name in p.names {if !slice.contains(other.names[:],name) {append(&other.names,name)}}
+        for file in p.files {if !test_file_among(other.files[:],file) {append(&other.files,file)}}
     }
     slice.sort_by(packages[:],proc(a,b:Test_Package) -> bool {return a.folder<b.folder})
     return
@@ -651,6 +654,7 @@ test_names_check :: proc(root:string,packages:[]Test_Package,failed_only,no_gpu:
             case: fmt.eprintfln("mirai test: %s has no test %s; mirai test %s --list shows them",p.path,name,p.path)
             }
         }
+        if p.whole {clear(&p.names);clear(&p.files)}
         if len(names)==0 && len(p.names)==0 && !p.nothing {
             p.nothing=true
             fmt.printfln("mirai test: %s declares no test%s; there is nothing to build or run",p.path,len(declared)>0?" that builds on this system":"")

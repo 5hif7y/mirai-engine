@@ -10,19 +10,19 @@ references stay valid. Cooking writes a binary copy. `mirai scene` converts bina
 ```sh
 mirai scene read arena/main.scene --out main.json # the document of the scene
 mirai scene write arena/main.scene main.json      # the scene says the document
-mirai scene patch arena/main.scene delta.json     # merge changes into an existing scene
+mirai scene patch arena/main.scene --file delta.json # merge changes into an existing scene
 mirai ui write hud/score.ui --file score.json     # create or replace the interface
 ```
 
-- `ui write` and `ui patch` take a path, `--file path`, inline JSON or `-` for stdin.
+- For `scene`, `ui` and `records`, `write` and `patch` take a path, `--file path`, inline JSON
+  or `-` for stdin (once per batch). Use `--file` for paths starting with `{` or `[`.
 - Repeat assets for `read`, asset/document pairs for `write` or `patch`, and key/language/text
   triples for `texts set`. An open editor records a batch as one undo step. Offline writes are
   atomic per file and stop on error. See [workspace ownership](whole-scene.md#as-a-file-of-text).
 - To guard an edit, copy the `revision` from `scene read` and pass it as `--revision R`
   on `scene write` or `scene patch`. The JSON field alone leaves it unguarded.
-- Scene commands refresh layouts and constant defaults automatically, even if unrelated code
-  fails to compile. Fix syntax errors in files that declare components. Use the editor when a
-  default requires compiled code.
+- Scene commands refresh layouts and constant defaults even if unrelated code fails to compile.
+  Fix syntax errors in component files. Use the editor for defaults that require compiled code.
 - Run `mirai build editor .` for `scene check`, `ui check`, `records check` or `ui paths`.
 
 ## An interface
@@ -97,7 +97,7 @@ widget forwards it. Names are case sensitive.
 and omits hidden fields. `Direct` means the UI writes the storage. `Changed` identifies an
 event the game handles. Omit the prefix to list sources first.
 
-`mirai ui patch <asset> <file>` and `ui.patch` take one edit or an ordered array. Each edit
+`mirai ui patch <asset> <document>` and `ui.patch` take one edit or an ordered array. Each edit
 names a `node` and one operation. `set` changes just the keys supplied and `null` resets a
 property. `insert` adds a child. `move` names the destination parent. Both take an optional
 `before` sibling. `rename` follows local links. `remove: true` deletes a subtree. A failed edit

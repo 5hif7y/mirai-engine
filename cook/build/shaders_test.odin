@@ -72,20 +72,53 @@ a_project_without_programs_has_no_generation_and_drops_the_one_it_had :: proc(t:
     testing.expect_value(t,error.code,project.Error_Code.None)
     testing.expect_value(t,project.shader_generation_find(root,context.temp_allocator),"")
 
-    job:=shaders_run(&p)
-    testing.expect_value(t,job.result.status,Shaders_Status.None)
-    testing.expect(t,shaders_poll(job))
+    testing.expect(t,shaders_current(&p))
+    job:=shaders_start(&p)
+    testing.expect(t,job.worker==nil && shaders_poll(job))
+    testing.expect_value(t,shaders_wait(job).status,Shaders_Status.Up_To_Date)
+    testing.expect_value(t,job.result.output,project.shader_generation(root,context.temp_allocator))
     shaders_destroy(job)
     testing.expect(t,!os.exists(project.shader_generation(root,context.temp_allocator)),"nothing is created for a project without programs")
 
     shaders_write(t,root,".mirai","shaders","manifest.json",text="{}")
     shaders_write(t,root,".mirai","shaders","blit.frag.spv",text="code")
     testing.expect_value(t,project.shader_generation_find(root,context.temp_allocator),project.shader_generation(root,context.temp_allocator))
+    testing.expect(t,!shaders_current(&p))
     job=shaders_run(&p)
     testing.expect_value(t,job.result.status,Shaders_Status.None)
     shaders_destroy(job)
     testing.expect_value(t,project.shader_generation_find(root,context.temp_allocator),"")
     shaders_destroy(nil)
+}
+
+@(test)
+a_current_project_generation_needs_no_worker_except_for_staged_outputs :: proc(t:^testing.T) {
+    engine:=project.path_absolute(#directory+"../..",context.temp_allocator)
+    if _,found:=shaders.tool_find(engine,.Slangc,context.temp_allocator);!found {return}
+    root:=base.test_folder(t,"current-shaders")
+    if root=="" {return}
+    m:=project.manifest_default("Shader Game")
+    shaders_write(t,root,project.PROJECT_FILE,text=project.manifest_text(&m,context.temp_allocator))
+    shaders_write(t,root,"shaders","pulse.comp.slang",text=BINDINGS_STAGE)
+    p,error:=project.open(root,engine)
+    defer project.close(&p)
+    if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
+    made:=shaders_run(&p)
+    defer shaders_destroy(made)
+    if !testing.expect(t,made.result.status==.Built,made.result.message) {return}
+    testing.expect(t,shaders_current(&p))
+    for launch in ([]bool{false,true}) {
+        job:=shaders_start(&p,launch=launch)
+        testing.expect(t,job.worker==nil && shaders_poll(job))
+        testing.expect(t,shaders_wait(job).status==.Up_To_Date && job.result.features==made.result.features)
+        shaders_destroy(job)
+    }
+    for first in ([]bool{false,true}) {
+        stage:=[]string{"pulse.comp"}
+        job:=shaders_start(&p,first=stage if first else nil,idle=nil if first else stage)
+        testing.expect(t,job.worker!=nil)
+        shaders_destroy(job)
+    }
 }
 
 @(test)

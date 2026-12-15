@@ -248,32 +248,50 @@ focus_neighbor :: proc(ctx:^Context,from_id:Id,direction:[2]f32) -> Id {
             if w.id==link.to[side] && navigation_candidate(ctx,&w) {return w.id}
         }
     }
-    origin:=rect_center(from.rect)
-    best:^Widget;best_score,best_across:=max(f32),max(f32)
-    for &w in ctx.previous[:ctx.previous_count] {
-        if &w==from || w.surface!=from.surface || w.group!=from.group || !navigation_candidate(ctx,&w) {continue}
-        delta:=rect_center(w.rect)-origin
-        along:=delta.x*direction.x+delta.y*direction.y
-        if along<=0.5 {continue}
-        across:=abs(delta.x*direction.y-delta.y*direction.x)
-        // What faces the widget across that side comes first; the rest counts
-        // while it lies inside a cone around the direction.
-        facing:=min(from.rect.y+from.rect.h,w.rect.y+w.rect.h)>max(from.rect.y,w.rect.y) if direction.y==0 else min(from.rect.x+from.rect.w,w.rect.x+w.rect.w)>max(from.rect.x,w.rect.x)
-        if !facing && across>along*2 {continue}
-        score:=along if facing else 1e6+along+across*2
-        // An offset row can overlap two columns. Follow the nearer center.
-        if score<best_score || score==best_score && across<best_across {
-            best,best_score,best_across=&w,score,across
-        }
-    }
-    if best==nil {best=focus_wrap(ctx,from,direction)}
-    if best==nil {return 0}
-    return best.id
+    if best:=focus_nearest(ctx,from,direction);best!=nil {return best.id}
+    if best:=focus_wrap(ctx,from,direction);best!=nil {return best.id}
+    return 0
 }
 
-// The widget the focus wraps to from from: inside the innermost group that
-// holds it and wraps in the axis of direction, the one farthest the other way
-// among those that face it across that axis, or among all when none does.
+// Manhattan distance between the outgoing and incoming edge centers. On wrap the
+// search starts at the opposite edge of the group, aligned with the same row or column.
+@(private)
+focus_nearest :: proc(ctx:^Context,from:^Widget,direction:[2]f32,wrap:Rect={}) -> ^Widget {
+    axis:=0 if direction.x!=0 else 1
+    cross:=1-axis
+    center:=rect_center(from.rect)
+    half:=[2]f32{from.rect.w,from.rect.h}*.5
+    origin:=center+half*direction
+    if wrap!={} {
+        edge:=rect_center(wrap)-[2]f32{wrap.w,wrap.h}*.5*direction
+        origin[axis]=edge[axis]
+    }
+    best:^Widget
+    best_facing:=false
+    best_score:=max(f32)
+    for &w in ctx.previous[:ctx.previous_count] {
+        if &w==from || w.surface!=from.surface || w.group!=from.group || !navigation_candidate(ctx,&w) {continue}
+        point:=rect_center(w.rect)
+        extent:=[2]f32{w.rect.w,w.rect.h}*.5
+        across:=abs(point[cross]-center[cross])
+        facing:=across<half[cross]+extent[cross]
+        if best_facing && !facing {continue}
+        if wrap!={} {
+            if !rect_contains(wrap,point) {continue}
+        } else {
+            along:=(point[axis]-center[axis])*direction[axis]
+            if along<=.5 || !facing && across>along*2 {continue}
+        }
+        incoming:=point-extent*direction
+        score:=abs(incoming[axis]-origin[axis])+across
+        if facing && !best_facing || score<best_score {
+            best,best_facing,best_score=&w,facing,score
+        }
+    }
+    return best
+}
+
+// Wrap inside the innermost group that holds the focus and wraps along this axis.
 @(private)
 focus_wrap :: proc(ctx:^Context,from:^Widget,direction:[2]f32) -> ^Widget {
     group:Rect
@@ -285,21 +303,7 @@ focus_wrap :: proc(ctx:^Context,from:^Widget,direction:[2]f32) -> ^Widget {
         if !found || r.w*r.h<group.w*group.h {group,found=r,true}
     }
     if !found {return nil}
-    best:^Widget
-    best_score:=max(f32)
-    for facing_only in ([2]bool{true,false}) {
-        for &w in ctx.previous[:ctx.previous_count] {
-            if &w==from || w.surface!=from.surface || w.group!=from.group || !navigation_candidate(ctx,&w) || !rect_contains(group,rect_center(w.rect)) {continue}
-            facing:=min(from.rect.y+from.rect.h,w.rect.y+w.rect.h)>max(from.rect.y,w.rect.y) if direction.y==0 else min(from.rect.x+from.rect.w,w.rect.x+w.rect.w)>max(from.rect.x,w.rect.x)
-            if facing_only && !facing {continue}
-            center:=rect_center(w.rect)
-            // Farthest the other way: the least along the direction.
-            score:=center.x*direction.x+center.y*direction.y
-            if score<best_score {best,best_score=&w,score}
-        }
-        if best!=nil {break}
-    }
-    return best
+    return focus_nearest(ctx,from,direction,group)
 }
 
 @(private)

@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "mirai:asset"
 import "mirai:cook/records"
+import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/serial"
 
@@ -48,7 +49,7 @@ Records_Create :: struct {
 }
 
 @(private)
-records_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> int {
+records_command :: proc(p:^Project,args:[]string,input:io.Reader,output,errors:io.Writer) -> int {
     if len(args)==0 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
     verb:=args[0]
     problem:string
@@ -68,8 +69,8 @@ records_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> int
         }
     case "write","patch":
         if len(args)!=3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
-        document,read:=os.read_entire_file(args[2],context.temp_allocator)
-        if read!=nil {problem=fmt.tprintf("%s could not be read",args[2])} else {
+        document,read:=workspace.author_document_read(args[2],input)
+        if !read {problem=fmt.tprintf("%s could not be read",args[2])} else {
             written:Written
             if written,problem=table_write(p,args[1],string(document),verb=="patch");problem=="" {fmt.wprintfln(output,"%s %s",written.path,written.same?"unchanged":"written")}
         }

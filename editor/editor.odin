@@ -1201,7 +1201,6 @@ play_view_restore :: proc(s:^Session) {
     }
     tools_release(s)
     s.paused_view={}
-    s.viewport.paused={}
     s.viewport.orbit=s.edit_orbit
     viewport_camera(s.viewport)
     history.selection_set(s.selection,s.edit_selection.entities[:])

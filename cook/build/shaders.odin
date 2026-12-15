@@ -85,8 +85,8 @@ shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sour
     return list[:],own
 }
 
-// Starts the generation of the shaders of a project on a thread of its own
-// and returns at once: shaders_poll says when it is over. The project is
+// Only a stale generation needs a worker. Explicit first or idle stages need
+// their own outputs even for a current generation. The project is
 // only read here. first: stages compiled before the others (by their names
 // in the manifest); once they are, shaders_first names a generation that
 // loads alone with them. idle: stages compiled after the others; once every
@@ -105,28 +105,20 @@ shaders_start :: proc(
     a:=virtual.arena_allocator(&job.arena)
     job.tick=time.tick_now()
     job.result.status=.Running
-    job.result.output=project.shader_generation(p.root,a)
     finish :: proc(job:^Shaders_Job,status:Shaders_Status,message:string) -> ^Shaders_Job {
         job.result.status,job.result.message=status,message
         job.result.seconds=time.duration_seconds(time.tick_since(job.tick))
         sync.atomic_store(&job.done,true)
         return job
     }
-    sources,own:=shader_sources(p,a)
-    uses,features,layered,problem:=shaders_uses(p,previews,a)
-    if problem!="" {return finish(job,.Failed,problem)}
-    job.result.features=features
-    if !own && len(sources)==0 {
-        if os.is_file(project.path(job.result.output,project.SHADERS_MANIFEST,allocator=context.temp_allocator)) {
-            if os.remove_all(job.result.output)!=nil {return finish(job,.Failed,"the generation of an earlier build could not be removed")}
-        }
-        return finish(job,.None,"")
+    options,features,status,problem:=shaders_plan(p,previews,len(first)==0 && len(idle)==0,a)
+    job.result.output,job.result.features=options.output,features
+    if status==.None {
+        if os.remove_all(options.output)!=nil {return finish(job,.Failed,"the generation of an earlier build could not be removed")}
     }
-    if p.engine_root=="" {return finish(job,.Failed,"the root of the engine is not known")}
-    job.options={
-        root=strings.clone(p.engine_root,a),project=strings.clone(p.root,a),sources=sources,output=job.result.output,
-        progress=&job.progress,uses=uses,unlayered=!layered,
-    }
+    if status!=.Running {return finish(job,status,problem)}
+    job.options=options
+    job.options.progress=&job.progress
     if len(first)>0 {
         folder,error:=os.make_directory_temp("","mirai-shaders-first-*",a)
         if error!=nil {return finish(job,.Failed,"the folder of the first stages could not be made")}
@@ -156,16 +148,29 @@ shaders_start :: proc(
 // Whether shaders_start would leave the generation of the project as it is,
 // without compiling, taking a turn or writing anything.
 shaders_current :: proc(p:^project.Project,previews:[]string={}) -> bool {
-    sources,own:=shader_sources(p,context.temp_allocator)
-    output:=project.shader_generation(p.root,context.temp_allocator)
-    uses,_,layered,problem:=shaders_uses(p,previews,context.temp_allocator)
-    if problem!="" {return false}
+    _,_,status,_:=shaders_plan(p,previews,true,context.temp_allocator)
+    return status==.Up_To_Date
+}
+
+// A read-only decision shared by the unlocked currency check and the job that publishes.
+@(private)
+shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,allocator:runtime.Allocator) -> (
+    options:shaders.Options,features:abi.Render_Features,status:Shaders_Status,problem:string,
+) {
+    options.output=project.shader_generation(p.root,allocator)
+    sources,own:=shader_sources(p,allocator)
+    layered:bool
+    options.uses,features,layered,problem=shaders_uses(p,previews,allocator)
+    if problem!="" {return options,features,.Failed,problem}
     if !own && len(sources)==0 {
-        return !os.is_file(project.path(output,project.SHADERS_MANIFEST,allocator=context.temp_allocator))
+        manifest:=project.path(options.output,project.SHADERS_MANIFEST,allocator=context.temp_allocator)
+        return options,features,.None if os.is_file(manifest) else .Up_To_Date,""
     }
-    return p.engine_root!="" && shaders.current({
-        root=p.engine_root,project=p.root,sources=sources,output=output,uses=uses,unlayered=!layered,
-    })
+    if p.engine_root=="" {return options,features,.Failed,"the root of the engine is not known"}
+    options.root,options.project=strings.clone(p.engine_root,allocator),strings.clone(p.root,allocator)
+    options.sources,options.unlayered=sources,!layered
+    status=.Up_To_Date if check_current && shaders.current(options) else .Running
+    return
 }
 
 // What the generation of a project compiles its Surface programs for: what

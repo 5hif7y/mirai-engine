@@ -11,8 +11,8 @@ import "mirai:project"
 
 UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <[--file] path | JSON | -> [...] | check [<asset>...] [--project P]"
 TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> [...] | export <file.csv> | import <file.csv>... [--project P]"
-SCENE_USAGE :: "scene read <scene|prefab>... [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>] | write|patch <asset> <document | -> [...] [--revision R] [--dry-run (patch only)] | check [<asset>...] [--project P]"
-RECORDS_USAGE :: "records create <table> [<document>] | read <table>... [--out <file>] | write|patch <table> <document> [...] | check [<table>...] [--project P]"
+SCENE_USAGE :: "scene read <scene|prefab>... [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>] | write|patch <asset> <[--file] path | JSON | -> [...] [--revision R] [--dry-run (patch only)] | check [<asset>...] [--project P]"
+RECORDS_USAGE :: "records create <table> [<document>] | read <table>... [--out <file>] | write|patch <table> <[--file] path | JSON | -> [...] | check [<table>...] [--project P]"
 
 // The offline program refreshes scene layouts from source. Only checks and UI binding paths
 // need reflection from the project library. An editor takes writes before
@@ -96,7 +96,7 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
             continue
         }
         if kind=="scene" && clean[0]=="read" && clean[at]=="--summary" {continue}
-        if clean[at]=="-" && (kind=="scene" || kind=="ui") && (clean[0]=="write" || clean[0]=="patch") {continue}
+        if clean[at]=="-" && workspace.author_stride(clean[0])==2 {continue}
         if !positional(clean[at]) {return argument_unknown(kind,clean[at])}
     }
     owner:=project_of(folder)
@@ -159,15 +159,17 @@ author_route :: proc(root,owner,kind:string,args:[]string,file:api.Port_File,exp
         }
         if verb=="create" && stride==1 {continue}
         source:=item[stride-1]
-        if source=="-" && (kind=="scene" || kind=="ui") && (verb=="write" || verb=="patch") {
-            if stdin_used {fmt.eprintln("mirai: stdin '-' can only be used once");return 2}
-            stdin_used=true
-            data,ok:=author_read_stdin()
-            if !ok {fmt.eprintln("mirai: cannot read -");return 1}
+        if verb=="import" || verb=="create" {
+            data,err:=os.read_entire_file(source,context.temp_allocator)
+            if err!=nil {fmt.eprintfln("mirai: cannot read %s",source);return 1}
             edit.text=string(data)
             continue
         }
-        data,read:=workspace.author_document_read(kind,source)
+        if source=="-" {
+            if stdin_used {fmt.eprintln("mirai: stdin '-' can only be used once");return 2}
+            stdin_used=true
+        }
+        data,read:=workspace.author_document_read(source)
         if !read {fmt.eprintfln("mirai: cannot read %s",source);return 1}
         edit.text=string(data)
     }
@@ -190,21 +192,6 @@ author_asset :: proc(assets,named:string) -> (string,bool) {
         return "",false
     }
     return named,true
-}
-
-@(private="file")
-author_read_stdin :: proc() -> ([]u8,bool) {
-    data:=make([dynamic]u8,context.temp_allocator)
-    chunk:[4096]u8
-    for {
-        n,err:=os.read(os.stdin,chunk[:])
-        if n>0 {
-            if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
-        }
-        if err==.EOF || (err==nil && n==0) {break}
-        if err!=nil {return nil,false}
-    }
-    return data[:],true
 }
 
 @(private="file")

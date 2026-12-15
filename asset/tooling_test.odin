@@ -149,7 +149,9 @@ test_bulk_loader :: proc(source:^Document) -> Bulk_Loader {
 @(private="file") Test_Channel_Mode :: enum u8 {Off,On}
 @(private="file") Test_Channel :: struct {mode:Test_Channel_Mode,name:Test_Channel_Name}
 
-@(private="file")
+// What `mirai asset unpack` and `pack` do: the text of a document, with its
+// bulk columns apart, read back and written again gives the same file.
+@(private)
 bytes_through_text :: proc(t:^testing.T,doc:^Document,loc:=#caller_location) {
     original,text,again:serial.Writer
     serial.writer_init(&original);defer serial.writer_destroy(&original)
@@ -163,7 +165,6 @@ bytes_through_text :: proc(t:^testing.T,doc:^Document,loc:=#caller_location) {
     defer document_destroy(&back)
     testing.expect_value(t,document_write(&back,&again),Error.None,loc)
     testing.expect(t,mem.compare(serial.writer_bytes(&again),serial.writer_bytes(&original))==0,"the text gives the same file back",loc=loc)
-    free_all(context.temp_allocator)
 }
 
 @(test)
@@ -205,6 +206,7 @@ document_text_reads_back_the_same_bytes_for_every_kind :: proc(t:^testing.T) {
     types:Types;types_init(&types);defer types_destroy(&types)
     tool:Document;tool_document(&tool,&types);defer document_destroy(&tool)
     bytes_through_text(t,&tool)
+    free_all(context.temp_allocator)
 
     vertices,indices:=test_grid(3);defer delete(vertices);defer delete(indices)
     slots:=[1]Material_Slot{{id=1,material={5,5}}}
@@ -216,6 +218,7 @@ document_text_reads_back_the_same_bytes_for_every_kind :: proc(t:^testing.T) {
     testing.expect_value(t,mesh_document(&mesh,&types,{id={1,2},geometry=test_geometry(vertices,indices,skin),slots=slots[:],skeleton={7,7},joints=joints[:]}),Error.None)
     defer document_destroy(&mesh)
     bytes_through_text(t,&mesh)
+    free_all(context.temp_allocator)
 
     pixels:=make([]u8,64+16);defer delete(pixels)
     for &b,i in pixels {b=u8(i*7)}
@@ -223,6 +226,7 @@ document_text_reads_back_the_same_bytes_for_every_kind :: proc(t:^testing.T) {
     testing.expect_value(t,texture_document(&texture,&types,{id={3,4},width=4,height=4,format=.RGBA8,flags={.Srgb},mips={pixels[:64],pixels[64:]}}),Error.None)
     defer document_destroy(&texture)
     bytes_through_text(t,&texture)
+    free_all(context.temp_allocator)
 
     info:=MATERIAL_DEFAULTS
     info.maps.normal.texture,info.maps.normal.rotation,info.emission={7,8},0.1,{1e-7,3.5e9,0.333333343}
@@ -233,6 +237,7 @@ document_text_reads_back_the_same_bytes_for_every_kind :: proc(t:^testing.T) {
     testing.expect_value(t,material_document(&material,&types,{id={9,9},info=info,parameters=parameters[:]}),Error.None)
     defer document_destroy(&material)
     bytes_through_text(t,&material)
+    free_all(context.temp_allocator)
 
     // A named integer keeps its names, and that it moves by them, through the text.
     types.schema.named=make(map[typeid]serial.Named,context.temp_allocator)
@@ -259,6 +264,7 @@ document_text_reads_back_the_same_bytes_for_every_kind :: proc(t:^testing.T) {
     w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
     scene_write(&scene,&w)
     bytes_through_text(t,&scene.doc)
+    free_all(context.temp_allocator)
 }
 
 @(test)

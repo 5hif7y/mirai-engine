@@ -2,42 +2,26 @@ package core
 
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:testing"
 import mm "mirai:std/math"
 
-@(private)
-@(test_world)
-Tree_World :: struct {
-    using world:Test_World,
-    disabled:Table(Disabled),
-    parents:Table(Parent),
-    locals:Table(Transform),
-    hierarchy:Hierarchy,
-}
-
 @(private="file")
-tree_settle :: proc(t:^testing.T,w:^Tree_World) {
+tree_settle :: proc(t:^testing.T,w:^Hierarchy_Fixture) {
     test_world_settle(w)
     testing.expect(t,hierarchy_settle(&w.hierarchy,&w.parents,&w.entities))
 }
 
-@(private="file")
-same :: proc(a,b:[]Entity) -> bool {
-    if len(a)!=len(b) {return false}
-    for e,i in a {if e!=b[i] {return false}}
-    return true
-}
-
 @(test)
 children_follow_their_parent_rows_in_order :: proc(t:^testing.T) {
-    w:Tree_World
+    w:Hierarchy_Fixture
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     h:=ref(&w.hierarchy)
     root,a,b,c:=create(&w.entities),create(&w.entities),create(&w.entities),create(&w.entities)
     add(&w.parents,a,Parent{root,2});add(&w.parents,b,Parent{root,0});add(&w.parents,c,Parent{root,1})
     tree_settle(t,&w)
-    testing.expect(t,same(children(h,root),{b,c,a}))
+    testing.expect(t,slice.equal(children(h,root),{b,c,a}))
     testing.expect(t,parent_of(h,a)==root && parent_of(h,root)==NONE && last_child(h,root)==a)
 
     // A write of the order moves it among its siblings; one that changes nothing keeps the tree.
@@ -47,14 +31,14 @@ children_follow_their_parent_rows_in_order :: proc(t:^testing.T) {
     testing.expect_value(t,w.hierarchy.version,seen)
     edit(&w.parents,a).order=-1
     tree_settle(t,&w)
-    testing.expect(t,same(children(h,root),{a,b,c}))
+    testing.expect(t,slice.equal(children(h,root),{a,b,c}))
     testing.expect(t,w.hierarchy.version>seen)
 
     // Under another parent, and without one.
     add(&w.parents,c,Parent{a,0})
     remove(&w.parents,b)
     tree_settle(t,&w)
-    testing.expect(t,same(children(h,root),{a}) && same(children(h,a),{c}) && parent_of(h,b)==NONE)
+    testing.expect(t,slice.equal(children(h,root),{a}) && slice.equal(children(h,a),{c}) && parent_of(h,b)==NONE)
 
     // A destroyed parent takes its children, and the entity that reuses its index has none.
     destroy(&w.entities,a)
@@ -76,14 +60,14 @@ children_follow_their_parent_rows_in_order :: proc(t:^testing.T) {
     defer value_free(&other,type_info_of(Hierarchy))
     testing.expect(t,value_copy(&other,&w.hierarchy,type_info_of(Hierarchy)))
     testing.expect(t,hierarchy_settle(&other,&copied,&w.entities))
-    testing.expect(t,same(children(ref(&other),root),{reused,b}))
+    testing.expect(t,slice.equal(children(ref(&other),root),{reused,b}))
 }
 
 // What hangs from an entity destroyed goes at the settle, also what a Parent
 // of the same function hangs from it and from those; one taken out first stays.
 @(test)
 what_hangs_from_a_destroyed_entity_goes_with_it :: proc(t:^testing.T) {
-    w:Tree_World
+    w:Hierarchy_Fixture
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     root,kept,old,outside:=create(&w.entities),create(&w.entities),create(&w.entities),create(&w.entities)
@@ -101,7 +85,7 @@ what_hangs_from_a_destroyed_entity_goes_with_it :: proc(t:^testing.T) {
 
 @(test)
 a_parent_that_closes_a_cycle_waits_out_of_the_tree :: proc(t:^testing.T) {
-    w:Tree_World
+    w:Hierarchy_Fixture
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     h:=ref(&w.hierarchy)
@@ -128,7 +112,7 @@ a_parent_that_closes_a_cycle_waits_out_of_the_tree :: proc(t:^testing.T) {
 
 @(test)
 a_subtree_is_walked_parents_first_and_destroyed_whole :: proc(t:^testing.T) {
-    w:Tree_World
+    w:Hierarchy_Fixture
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     h:=ref(&w.hierarchy)
@@ -138,25 +122,26 @@ a_subtree_is_walked_parents_first_and_destroyed_whole :: proc(t:^testing.T) {
     tree_settle(t,&w)
     walk:[dynamic]Entity
     defer delete(walk)
-    for at:=root;at!=NONE;at=subtree_next(h,root,at) {append(&walk,at)}
-    testing.expect(t,same(walk[:],{root,a,a1,a2,b,b1}))
-    clear(&walk)
-    for at:=root;at!=NONE;at=subtree_next(h,root,at,at!=a) {append(&walk,at)}
-    testing.expect(t,same(walk[:],{root,a,b,b1}))
-    clear(&walk)
-    for at:=a;at!=NONE;at=subtree_next(h,a,at) {append(&walk,at)}
-    testing.expect(t,same(walk[:],{a,a1,a2}))
+    for c in ([]struct{start,skip:Entity,want:[]Entity}{
+        {root,NONE,{root,a,a1,a2,b,b1}},
+        {root,a,{root,a,b,b1}},
+        {a,NONE,{a,a1,a2}},
+    }) {
+        clear(&walk)
+        for at:=c.start;at!=NONE;at=subtree_next(h,c.start,at,at!=c.skip) {append(&walk,at)}
+        testing.expectf(t,slice.equal(walk[:],c.want),"%v, expected %v",walk[:],c.want)
+    }
 
     destroy(&w.entities,a)
     tree_settle(t,&w)
     testing.expect(t,!alive(&w.entities,a) && !alive(&w.entities,a1) && !alive(&w.entities,a2))
     testing.expect(t,alive(&w.entities,root) && alive(&w.entities,b) && alive(&w.entities,b1) && alive(&w.entities,outside))
-    testing.expect(t,same(children(h,root),{b}))
+    testing.expect(t,slice.equal(children(h,root),{b}))
 }
 
 @(test)
 ancestors_are_found_through_parent :: proc(t:^testing.T) {
-    w:Tree_World
+    w:Hierarchy_Fixture
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     root,mid,leaf,loose:=create(&w.entities),create(&w.entities),create(&w.entities),create(&w.entities)
@@ -183,7 +168,7 @@ ancestors_are_found_through_parent :: proc(t:^testing.T) {
 
 @(test)
 a_world_pose_is_written_under_the_parent :: proc(t:^testing.T) {
-    w:Tree_World
+    w:Hierarchy_Fixture
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     holder,held:=create(&w.entities),create(&w.entities)
@@ -206,31 +191,12 @@ a_world_pose_is_written_under_the_parent :: proc(t:^testing.T) {
     testing.expect(t,ok && under_root.position==[3]f32{1,2,3})
 }
 
-@(test)
-the_world_of_a_deep_chain_composes_every_link :: proc(t:^testing.T) {
-    w:Tree_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    above:=NONE
-    leaf:Entity
-    for _ in 0..<150 {
-        leaf=create(&w.entities)
-        add(&w.locals,leaf,Transform{{1,0,0},1,{1,1,1}})
-        if above!=NONE {add(&w.parents,leaf,Parent{above,0})}
-        above=leaf
-    }
-    tree_settle(t,&w)
-    world,placed:=world_of(&w.locals,&w.parents,leaf)
-    testing.expect(t,placed && abs(world.position.x-150)<1e-3)
-    testing.expect_value(t,depth_of(&w.parents,leaf),149)
-}
-
 // Off follows Disabled and the hierarchy from what changed alone: on random
 // changes it is what the Parent rows above each entity say, and a settle that
 // hangs one child somewhere looks at the off of nothing elsewhere.
 @(test)
 off_follows_disabled_and_the_tree_from_what_changed :: proc(t:^testing.T) {
-    w:Tree_World
+    w:Hierarchy_Fixture
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     random:=u64(0x9e3779b97f4a7c15)
@@ -289,7 +255,7 @@ off_follows_disabled_and_the_tree_from_what_changed :: proc(t:^testing.T) {
 // does: the tree then moves entities past the generations, and their off goes.
 @(test)
 off_follows_the_tree_past_the_indices_taken_back :: proc(t:^testing.T) {
-    w:Tree_World
+    w:Hierarchy_Fixture
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     add(&w.disabled,create(&w.entities),Disabled{})

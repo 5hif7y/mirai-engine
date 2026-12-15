@@ -144,19 +144,14 @@ many_ids_stay_found_while_the_index_grows_and_loses_them_in_any_order :: proc(t:
 
 @(test)
 the_index_travels_with_copied_and_swapped_worlds :: proc(t:^testing.T) {
-    a,b:Id_World
-    if !test_world_init(t,&a) {return}
-    defer test_world_destroy(&a)
-    if !test_world_init(t,&b) {return}
-    defer test_world_destroy(&b)
+    a,b,play,plain:Id_World
+    info:=test_worlds(t,[]^Id_World{&a,&b,&play,&plain})
+    if info==nil {return}
     first:=id_world_add(&a,21)
     test_world_settle(&a)
     other:=id_world_add(&b,31)
     test_world_settle(&b)
 
-    play:Id_World
-    if !test_world_init(t,&play) {return}
-    defer test_world_destroy(&play)
     testing.expect(t,test_world_copy(&play,&a))
     testing.expect(t,ids_synced(&play.entities,&play.ids))
     testing.expect_value(t,entity_of(&play.entities,21),first)
@@ -175,9 +170,6 @@ the_index_travels_with_copied_and_swapped_worlds :: proc(t:^testing.T) {
     testing.expect_value(t,entity_of(&a.entities,31),NONE)
 
     // A copy that does not move the index reads the table whole at the next settle.
-    plain:Id_World
-    if !test_world_init(t,&plain) {return}
-    defer test_world_destroy(&plain)
     testing.expect(t,entities_copy(&plain.entities,&b.entities) && table_copy(&plain.ids,&b.ids) && table_copy(&plain.names,&b.names))
     testing.expect(t,!ids_synced(&plain.entities,&plain.ids))
     test_world_settle(&plain)

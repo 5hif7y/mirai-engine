@@ -40,7 +40,6 @@ spatial_overlay_default :: proc() -> Spatial_Overlay {
 @(private)
 Spatial_Fixture :: struct {
     w:Spatial_World,
-    info:core.World_Info,
     using edited:Test_Session,
     editor:Spatial_Editor,
     assets:host.Assets,   // without a renderer: for what needs boxes alone
@@ -52,8 +51,7 @@ Spatial_Fixture :: struct {
 @(private)
 spatial_open :: proc(t:^testing.T,f:^Spatial_Fixture) -> bool {
     w:=&f.w
-    f.info=test_info(t,Spatial_World) or_return
-    if !testing.expect(t,core.world_init(&f.info,.World,w,context.allocator)) {return false}
+    if !test_world_init(t,w) {return false}
     entity :: proc(w:^Spatial_World,id:u64,name:string,place:core.Transform,cube:bool,parent:=core.NONE) -> core.Entity {
         e:=core.create(&w.entities)
         core.add(&w.ids,e,core.Id{base.Entity_Id(id)})
@@ -73,8 +71,8 @@ spatial_open :: proc(t:^testing.T,f:^Spatial_Fixture) -> bool {
     f.viewport.view_matrix=mm.look_at({0,3,10},{0,3,0},{0,1,0})
     f.viewport.projection=mm.perspective(50*mm.RAD_PER_DEG,800.0/600,0.1,100)
     f.viewport.view_projection=f.viewport.projection*f.viewport.view_matrix
-    core.settle(&f.info,w,nil)
-    test_session_open(&f.edited,core.world_ref(w,&f.info))
+    test_world_settle(w)
+    test_session_open(&f.edited,test_world_ref(w))
     if f.device.open {
         f.app.assets,f.app.renderer=&f.device.assets,&f.device.renderer
     } else {
@@ -90,8 +88,7 @@ spatial_close :: proc(f:^Spatial_Fixture) {
     test_session_close(&f.edited)
     if f.device.open {pick_device_close(&f.device)} else {host.assets_destroy(&f.assets)}
     viewport_free(&f.viewport)
-    core.world_destroy(&f.info,.World,&f.w)
-    test_info_destroy(&f.info)
+    test_world_destroy(&f.w)
 }
 
 @(private)

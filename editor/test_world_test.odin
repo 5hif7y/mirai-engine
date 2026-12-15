@@ -39,6 +39,7 @@ Test_Session :: struct {
     viewport:Viewport,
     gui:Editor_Ui,
     commands:Api,
+    settings:Play_History,
     s:Session,
 }
 
@@ -75,6 +76,12 @@ test_session_close :: proc(f:^Test_Session) {
     document_previous_free(&f.document)
     history.edits_free(&f.edits)
     delete(f.selection.entities)
+}
+
+test_history_on :: proc(f:^Test_Session) {
+    f.settings=PLAY_HISTORY_DEFAULT
+    f.settings.on=true
+    f.s.play_history=&f.settings
 }
 
 // Gives the document a file under the assets folder and writes it there.

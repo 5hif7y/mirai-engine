@@ -17,9 +17,7 @@ import "mirai:editor/history"
 @(test)
 prefab_save_and_placing_in_a_scene_of_many_instances :: proc(t:^testing.T) {
     if !EDITOR_PREFAB_BENCH {return}
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"bench") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"bench");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     crate,_,_:=prefab_test_crate(f)

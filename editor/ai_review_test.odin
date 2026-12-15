@@ -29,7 +29,7 @@ Ai_Review_Fixture :: struct {
     ai:Ai,
 }
 
-@(private="file")
+@(private="file",deferred_out=ai_review_test_close)
 ai_review_test_open :: proc(t:^testing.T) -> ^Ai_Review_Fixture {
     f:=new(Ai_Review_Fixture)
     if !test_world_init(t,&f.w) {free(f);return nil}
@@ -40,11 +40,23 @@ ai_review_test_open :: proc(t:^testing.T) -> ^Ai_Review_Fixture {
 
 @(private="file")
 ai_review_test_close :: proc(f:^Ai_Review_Fixture) {
+    if f==nil {return}
     delete(f.ai.marks)
     test_session_close(&f.edited)
     test_world_destroy(&f.w)
     free(f)
 }
+
+@(private="file",deferred_out=ai_review_test_task_free)
+ai_review_test_task :: proc(f:^Ai_Review_Fixture,active:=false) -> ^Ai_Task {
+    task:=&f.ai.tasks[0]
+    task.id,task.world=1,&f.w
+    if active {f.ai.task_count=1}
+    return task
+}
+
+@(private="file")
+ai_review_test_task_free :: proc(task:^Ai_Task) {ai_review_free(&task.review)}
 
 @(private="file")
 ai_review_test_entity :: proc(w:^Ai_Review_Test_World,id:base.Entity_Id) -> core.Entity {
@@ -66,16 +78,9 @@ ai_review_test_parent :: proc(w:^Ai_Review_Test_World,e:core.Entity) -> core.Par
     return value
 }
 
-@(private="file")
-ai_review_test_id :: proc(w:^Ai_Review_Test_World,id:base.Entity_Id) -> core.Entity {
-    for value,i in w.ids.values {if value.value==id {return w.ids.entities[i]}}
-    return core.NONE
-}
-
 @(test)
 ai_review_attributes_concurrent_entities_and_fields_and_reverts_as_one_undo :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     first:=ai_review_test_entity(&f.w,11)
     second:=ai_review_test_entity(&f.w,22)
@@ -122,16 +127,13 @@ ai_review_attributes_concurrent_entities_and_fields_and_reverts_as_one_undo :: p
 @(test)
 ai_review_reverts_and_restores_a_turn_that_outgrew_its_record_from_the_history :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     COUNT :: AI_REVIEW_ROW_CAPACITY+8
     entities:=make([]core.Entity,COUNT);defer delete(entities)
     for &e,i in entities {e=ai_review_test_entity(&f.w,base.Entity_Id(i+1))}
     core.world_settle(ref)
     history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0]
-    task.id,task.world=1,&f.w
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f)
     f.edits.author=history.Edit_Author(task.id)
     for half in 0..<2 {
         before:=f.edits.serial
@@ -158,12 +160,10 @@ ai_review_reverts_and_restores_a_turn_that_outgrew_its_record_from_the_history :
 @(test)
 ai_review_preserves_later_overlapping_edits_and_finish_keeps_output :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     entity:=ai_review_test_entity(&f.w,33)
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f)
     agent :: proc(f:^Ai_Review_Fixture,task:^Ai_Task,entity:core.Entity,x:f32) {
         f.edits.author=history.Edit_Author(task.id)
         defer f.edits.author=history.EDIT_AUTHOR_USER
@@ -195,14 +195,12 @@ ai_review_preserves_later_overlapping_edits_and_finish_keeps_output :: proc(t:^t
 @(test)
 ai_review_restores_deleted_hierarchies_without_replacing_reused_entities :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     parent:=ai_review_test_entity(&f.w,44)
     child:=ai_review_test_entity(&f.w,55)
     core.add(&f.w.parents,child,core.Parent{entity=parent})
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Delete hierarchy")
     core.destroy(&f.w.entities,parent);core.destroy(&f.w.entities,child)
@@ -212,8 +210,8 @@ ai_review_restores_deleted_hierarchies_without_replacing_reused_entities :: proc
     history.edits_commit(&f.edits,ref,&f.selection)
     task.state=.Done
     testing.expect_value(t,ai_task_revert(&f.s,&f.ai,task),"")
-    restored_parent:=ai_review_test_id(&f.w,44)
-    restored_child:=ai_review_test_id(&f.w,55)
+    restored_parent:=core.entity_of(&f.w.entities,44)
+    restored_child:=core.entity_of(&f.w.entities,55)
     testing.expect(t,restored_parent!=core.NONE && restored_child!=core.NONE && core.alive(&f.w.entities,replacement))
     testing.expect_value(t,api_entity_id(ref,replacement),base.Entity_Id(66))
     testing.expect_value(t,ai_review_test_parent(&f.w,restored_child).entity,restored_parent)
@@ -252,15 +250,13 @@ ai_review_restores_deleted_hierarchies_without_replacing_reused_entities :: proc
 @(test)
 ai_review_revert_keeps_what_another_author_changed_after_the_turn :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     rock:=ai_review_test_entity(&f.w,11)
     bench:=ai_review_test_entity(&f.w,22)
     core.add(&f.w.names,rock,core.name_make("Rock"))
     core.add(&f.w.names,bench,core.name_make("Bench"))
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w;f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     f.edits.author=history.Edit_Author(task.id)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Agent")
@@ -306,15 +302,13 @@ ai_review_revert_keeps_what_another_author_changed_after_the_turn :: proc(t:^tes
 @(test)
 ai_review_remaps_entity_references_when_the_document_is_read_again :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     first:=ai_review_test_entity(&f.w,77)
     second:=ai_review_test_entity(&f.w,88)
     child:=ai_review_test_entity(&f.w,99)
     core.add(&f.w.parents,child,core.Parent{entity=first})
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w;f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Reparent")
     core.edit(&f.w.parents,child).entity=second
@@ -338,7 +332,6 @@ ai_review_remaps_entity_references_when_the_document_is_read_again :: proc(t:^te
 @(test)
 ai_scene_follows_committed_edits_to_new_entities_and_keeps_the_sent_context :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     f.viewport.orbit=ORBIT_DEFAULT
     ref:=edited_world(&f.s)
     first:=ai_review_test_entity(&f.w,11)
@@ -373,7 +366,6 @@ ai_scene_follows_committed_edits_to_new_entities_and_keeps_the_sent_context :: p
 @(test)
 ai_scene_places_figures_on_gizmo_axes_above_the_handles_at_different_zooms :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     e:=ai_review_test_entity(&f.w,11)
     ref:=test_world_ref(&f.w)
     core.world_settle(ref)
@@ -406,15 +398,12 @@ ai_scene_places_figures_on_gizmo_axes_above_the_handles_at_different_zooms :: pr
 @(test)
 ai_review_resolves_one_field_and_one_entity_at_a_time :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     first:=ai_review_test_entity(&f.w,11)
     second:=ai_review_test_entity(&f.w,22)
     core.world_settle(ref)
     history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0]
-    task.id=1;task.world=&f.w;f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     // Two transactions of one turn move the same field twice.
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Agent edits")
@@ -459,13 +448,10 @@ ai_review_resolves_one_field_and_one_entity_at_a_time :: proc(t:^testing.T) {
 @(test)
 ai_review_takes_out_or_keeps_an_entity_the_turn_created :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     core.world_settle(ref)
     history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0]
-    task.id=1;task.world=&f.w;f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Agent creates")
     _=ai_review_test_entity(&f.w,33)
@@ -485,7 +471,6 @@ ai_review_takes_out_or_keeps_an_entity_the_turn_created :: proc(t:^testing.T) {
 @(test)
 the_document_is_edited_while_a_run_belongs_to_an_agent :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     live:Ai_Review_Test_World
     if !test_world_init(t,&live) {return}
     defer test_world_destroy(&live)
@@ -534,7 +519,6 @@ the_document_is_edited_while_a_run_belongs_to_an_agent :: proc(t:^testing.T) {
 @(test)
 ai_review_keeps_deletions_reviewable_and_puts_them_back_one_by_one :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     parent:=ai_review_test_entity(&f.w,44)
     child:=ai_review_test_entity(&f.w,55)
@@ -543,8 +527,7 @@ ai_review_keeps_deletions_reviewable_and_puts_them_back_one_by_one :: proc(t:^te
     core.edit(&f.w.transforms,parent).position={2,0,0}
     core.edit(&f.w.transforms,child).position={0,1,0}
     history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Delete hierarchy")
     core.destroy(&f.w.entities,parent);core.destroy(&f.w.entities,child)
@@ -569,7 +552,7 @@ ai_review_keeps_deletions_reviewable_and_puts_them_back_one_by_one :: proc(t:^te
     testing.expect_value(t,ai_review_entity_restore(&f.s,&f.ai,task,44),"")
     testing.expect_value(t,ai_review_entity_restore(&f.s,&f.ai,task,55),"")
     history.edits_commit(&f.edits,ref,&f.selection)
-    restored_parent,restored_child:=ai_review_test_id(&f.w,44),ai_review_test_id(&f.w,55)
+    restored_parent,restored_child:=core.entity_of(&f.w.entities,44),core.entity_of(&f.w.entities,55)
     testing.expect(t,restored_parent!=core.NONE && restored_child!=core.NONE)
     testing.expect_value(t,ai_review_test_parent(&f.w,restored_child).entity,restored_parent)
     testing.expect_value(t,ai_review_test_transform(&f.w,restored_child).position,[3]f32{0,1,0})
@@ -585,19 +568,17 @@ ai_review_keeps_deletions_reviewable_and_puts_them_back_one_by_one :: proc(t:^te
     next.state=.Done
     testing.expect(t,ai_review_deleted(ref,next,55))
     ai_review_entity_accept(&f.s,&f.ai,next,55)
-    testing.expect(t,!ai_review_deleted(ref,next,55) && ai_review_test_id(&f.w,55)==core.NONE)
+    testing.expect(t,!ai_review_deleted(ref,next,55) && core.entity_of(&f.w.entities,55)==core.NONE)
 }
 
 @(test)
 ai_review_takes_declined_changes_back_for_review :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     moved:=ai_review_test_entity(&f.w,44)
     gone:=ai_review_test_entity(&f.w,45)
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Agent edits")
     core.edit(&f.w.transforms,moved).position={3,0,0}
@@ -609,35 +590,32 @@ ai_review_takes_declined_changes_back_for_review :: proc(t:^testing.T) {
     // Reverting declines: the scene is as before, the record stays and the chat says so.
     testing.expect_value(t,ai_task_revert(&f.s,&f.ai,task),"")
     testing.expect(t,task.declined && !task.review.pending && len(task.review.transactions)>0)
-    testing.expect_value(t,ai_review_test_transform(&f.w,ai_review_test_id(&f.w,44)).position,[3]f32{0,0,0})
-    testing.expect(t,ai_review_test_id(&f.w,45)!=core.NONE && ai_review_test_id(&f.w,46)==core.NONE && !core.alive(&f.w.entities,created))
+    testing.expect_value(t,ai_review_test_transform(&f.w,core.entity_of(&f.w.entities,44)).position,[3]f32{0,0,0})
+    testing.expect(t,core.entity_of(&f.w.entities,45)!=core.NONE && core.entity_of(&f.w.entities,46)==core.NONE && !core.alive(&f.w.entities,created))
     testing.expect(t,ai_transcript_declined(&task.transcript)>=0)
 
     // Taking them back puts the scene as the agent left it, to review again.
     testing.expect_value(t,ai_task_restore(&f.s,&f.ai,task),"")
     testing.expect(t,!task.declined && task.review.pending && !task.review_finished)
-    testing.expect_value(t,ai_review_test_transform(&f.w,ai_review_test_id(&f.w,44)).position,[3]f32{3,0,0})
-    testing.expect(t,ai_review_test_id(&f.w,45)==core.NONE && ai_review_test_id(&f.w,46)!=core.NONE)
+    testing.expect_value(t,ai_review_test_transform(&f.w,core.entity_of(&f.w.entities,44)).position,[3]f32{3,0,0})
+    testing.expect(t,core.entity_of(&f.w.entities,45)==core.NONE && core.entity_of(&f.w.entities,46)!=core.NONE)
     testing.expect(t,ai_review_deleted(ref,task,45))
 
     // And it can be declined again, and kept at last.
     testing.expect_value(t,ai_task_revert(&f.s,&f.ai,task),"")
     testing.expect_value(t,ai_task_restore(&f.s,&f.ai,task),"")
     testing.expect(t,ai_task_finish(&f.s,&f.ai,task))
-    testing.expect(t,!task.declined && !task.review.pending && ai_review_test_id(&f.w,46)!=core.NONE)
+    testing.expect(t,!task.declined && !task.review.pending && core.entity_of(&f.w.entities,46)!=core.NONE)
     testing.expect(t,ai_task_restore(&f.s,&f.ai,task)!="")
 }
 
 @(test)
 ai_review_follows_the_scene_it_is_read_with :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     gone:=ai_review_test_entity(&f.w,45)
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w
-    f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Agent deletes")
     core.destroy(&f.w.entities,gone)
@@ -654,10 +632,10 @@ ai_review_follows_the_scene_it_is_read_with :: proc(t:^testing.T) {
     testing.expect(t,task.declined && !task.review.pending && task.review_finished && !ai_task_reviewable(task))
     testing.expect(t,ai_transcript_declined(&task.transcript)>=0)
     testing.expect_value(t,ai_task_restore(&f.s,&f.ai,task),"")
-    testing.expect(t,ai_review_test_id(&f.w,45)==core.NONE && task.review.pending && ai_task_reviewable(task))
+    testing.expect(t,core.entity_of(&f.w.entities,45)==core.NONE && task.review.pending && ai_task_reviewable(task))
     // Reverted, and then read again with the changes: they wait for review again.
     testing.expect_value(t,ai_task_revert(&f.s,&f.ai,task),"")
-    testing.expect(t,task.declined && ai_review_test_id(&f.w,45)!=core.NONE)
+    testing.expect(t,task.declined && core.entity_of(&f.w.entities,45)!=core.NONE)
     testing.expect(t,history.undo(&f.edits,ref,&f.selection))
     ai_review_reconcile(&f.s,&f.ai,task)
     testing.expect(t,!task.declined && task.review.pending && !task.review_finished && ai_review_deleted(ref,task,45))
@@ -666,7 +644,6 @@ ai_review_follows_the_scene_it_is_read_with :: proc(t:^testing.T) {
 @(test)
 quitting_asks_while_agents_work_and_stops_them_before_going_on :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     defer documents_free(&f.s)
     running:=&f.ai.tasks[0];running.id=1;running.world=&f.w;running.state=.Running
     queued:=&f.ai.tasks[1];queued.id=2;queued.world=&f.w;queued.state=.Queued
@@ -689,15 +666,12 @@ quitting_asks_while_agents_work_and_stops_them_before_going_on :: proc(t:^testin
 @(test)
 ai_review_walk_goes_on_to_the_next_change_after_one_is_resolved :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     first:=ai_review_test_entity(&f.w,44)
     second:=ai_review_test_entity(&f.w,45)
     gone:=ai_review_test_entity(&f.w,46)
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w
-    f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     // Three changes, in this order: two moves and a deletion.
     step :: proc(s:^Session,task:^Ai_Task,w:^Ai_Review_Test_World,change:proc(w:^Ai_Review_Test_World)) {
         s.edits.author=history.Edit_Author(task.id)
@@ -707,9 +681,9 @@ ai_review_walk_goes_on_to_the_next_change_after_one_is_resolved :: proc(t:^testi
         change(w)
         history.edits_commit(s.edits,edited_world(s),s.selection);ai_review_record(s,task,before)
     }
-    step(&f.s,task,&f.w,proc(w:^Ai_Review_Test_World) {core.edit(&w.transforms,ai_review_test_id(w,44)).position={1,0,0}})
-    step(&f.s,task,&f.w,proc(w:^Ai_Review_Test_World) {core.edit(&w.transforms,ai_review_test_id(w,45)).position={2,0,0}})
-    step(&f.s,task,&f.w,proc(w:^Ai_Review_Test_World) {core.destroy(&w.entities,ai_review_test_id(w,46))})
+    step(&f.s,task,&f.w,proc(w:^Ai_Review_Test_World) {core.edit(&w.transforms,core.entity_of(&w.entities,44)).position={1,0,0}})
+    step(&f.s,task,&f.w,proc(w:^Ai_Review_Test_World) {core.edit(&w.transforms,core.entity_of(&w.entities,45)).position={2,0,0}})
+    step(&f.s,task,&f.w,proc(w:^Ai_Review_Test_World) {core.destroy(&w.entities,core.entity_of(&w.entities,46))})
     task.state=.Done
     testing.expect(t,!core.alive(&f.w.entities,gone))
 
@@ -727,7 +701,7 @@ ai_review_walk_goes_on_to_the_next_change_after_one_is_resolved :: proc(t:^testi
     // With nothing left to walk, the deletion put back is selected.
     testing.expect_value(t,ai_review_entity_revert(&f.s,&f.ai,task,46),"")
     ai_review_resolved(&f.s,task,46,true)
-    restored:=ai_review_test_id(&f.w,46)
+    restored:=core.entity_of(&f.w.entities,46)
     testing.expect(t,restored!=core.NONE && history.selection_active(&f.selection)==restored)
 }
 
@@ -737,13 +711,11 @@ ai_review_walk_goes_on_to_the_next_change_after_one_is_resolved :: proc(t:^testi
 @(test)
 ai_review_shows_reverts_and_restores_a_component_turned_off :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     lamp:=ai_review_test_entity(&f.w,11)
     core.add(&f.w.lamps,lamp,Ai_Review_Test_Lamp{10})
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w;f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Agent turns the lamp off")
     core.disable(&f.w.lamps,lamp)
@@ -784,13 +756,13 @@ ai_review_shows_reverts_and_restores_a_component_turned_off :: proc(t:^testing.T
     history.edits_commit(&f.edits,ref,&f.selection);ai_review_record(&f.s,next,before)
     next.state=.Done
     testing.expect_value(t,ai_task_revert(&f.s,&f.ai,next),"")
-    _,turned_off,found:=core.raw_state(core.raw(&f.w.lamps),ai_review_test_id(&f.w,11))
+    _,turned_off,found:=core.raw_state(core.raw(&f.w.lamps),core.entity_of(&f.w.entities,11))
     testing.expect(t,found && turned_off,"Revert puts the lamp back turned off")
     testing.expect_value(t,ai_task_restore(&f.s,&f.ai,next),"")
     testing.expect(t,ai_review_deleted(ref,next,11))
     testing.expect_value(t,ai_review_entity_restore(&f.s,&f.ai,next,11),"")
     history.edits_commit(&f.edits,ref,&f.selection)
-    _,turned_off,found=core.raw_state(core.raw(&f.w.lamps),ai_review_test_id(&f.w,11))
+    _,turned_off,found=core.raw_state(core.raw(&f.w.lamps),core.entity_of(&f.w.entities,11))
     testing.expect(t,found && turned_off,"putting the deletion back from Details keeps it off")
 }
 
@@ -799,13 +771,11 @@ ai_review_shows_reverts_and_restores_a_component_turned_off :: proc(t:^testing.T
 @(test)
 ai_review_covers_turning_an_entity_off_as_its_disabled_row :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     lamp:=ai_review_test_entity(&f.w,11)
     core.add(&f.w.lamps,lamp,Ai_Review_Test_Lamp{10})
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w;f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Agent disables the lamp")
     core.add(&f.w.disabled,lamp,core.Disabled{})
@@ -832,13 +802,11 @@ ai_review_covers_turning_an_entity_off_as_its_disabled_row :: proc(t:^testing.T)
 @(test)
 ai_review_follows_a_component_turned_off_in_the_scene_it_is_read_with :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     lamp:=ai_review_test_entity(&f.w,11)
     core.add(&f.w.lamps,lamp,Ai_Review_Test_Lamp{10})
     core.world_settle(ref);history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0];task.id=1;task.world=&f.w;f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Agent turns the lamp off")
     core.disable(&f.w.lamps,lamp)
@@ -861,14 +829,11 @@ ai_review_follows_a_component_turned_off_in_the_scene_it_is_read_with :: proc(t:
 @(test)
 ai_review_revert_after_a_field_put_back_takes_back_the_rest_of_the_entity :: proc(t:^testing.T) {
     f:=ai_review_test_open(t);if f==nil {return}
-    defer ai_review_test_close(f)
     ref:=edited_world(&f.s)
     first:=ai_review_test_entity(&f.w,11)
     core.world_settle(ref)
     history.edits_rebase(&f.edits,ref)
-    task:=&f.ai.tasks[0]
-    task.id=1;task.world=&f.w;f.ai.task_count=1
-    defer ai_review_free(&task.review)
+    task:=ai_review_test_task(f,active=true)
     f.edits.author=history.Edit_Author(task.id)
     before:=f.edits.serial
     history.edits_begin(&f.edits,&f.selection,"Agent edits")

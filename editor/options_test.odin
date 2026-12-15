@@ -2,42 +2,35 @@ package editor
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:testing"
 import "core:time"
 import "mirai:cook/workspace"
 import "mirai:host"
 import "mirai:std/base"
 
-// A headless editor draws its UI at the density asked for, which a restart keeps; a window takes the one of its display.
 @(test)
-a_headless_editor_takes_the_density_of_its_ui :: proc(t:^testing.T) {
+headless_display_options_survive_restart_and_are_refused_for_a_window :: proc(t:^testing.T) {
     o,ok:=options_read({"--headless","--density","1.25"})
-    testing.expect(t,ok)
-    testing.expect_value(t,o.density,f32(1.25))
-    kept:=options_passed({"--headless","--density","1.5","--frames","3"})
-    testing.expect_value(t,len(kept),3)
-    if len(kept)==3 {testing.expect_value(t,kept[2],"1.5")}
-    _,ok=options_read({"--density","1.25"})
-    testing.expect(t,!ok,"a window takes the density of its display")
-    _,ok=options_read({"--headless","--density","9"})
-    testing.expect(t,!ok)
-    _,ok=options_read({"--headless","--density","high"})
-    testing.expect(t,!ok)
-}
-
-// --native-resolution draws a headless editor at the lines its views span, which a restart keeps;
-// a window takes what its settings say.
-@(test)
-a_headless_editor_draws_at_native_resolution_when_asked :: proc(t:^testing.T) {
-    o,ok:=options_read({"--headless","--native-resolution"})
+    testing.expect(t,ok && o.density==1.25)
+    o,ok=options_read({"--headless","--native-resolution"})
     testing.expect(t,ok && o.native_resolution)
     o,ok=options_read({"--headless"})
     testing.expect(t,ok && !o.native_resolution)
-    _,ok=options_read({"--native-resolution"})
-    testing.expect(t,!ok,"a window draws at the resolution of its settings")
-    kept:=options_passed({"--headless","--native-resolution","--frames","3"})
-    testing.expect_value(t,len(kept),2)
-    if len(kept)==2 {testing.expect_value(t,kept[1],"--native-resolution")}
+    for args in ([][]string{
+        {"--headless","--density","1.5","--frames","3"},
+        {"--headless","--native-resolution","--frames","3"},
+    }) {
+        kept:=options_passed(args)
+        testing.expectf(t,slice.equal(kept,args[:len(args)-2]),"restart with %v kept %v",args,kept)
+    }
+    for args in ([][]string{
+        {"--density","1.25"},{"--native-resolution"},
+        {"--headless","--density","9"},{"--headless","--density","high"},
+    }) {
+        _,accepted:=options_read(args)
+        testing.expectf(t,!accepted,"accepted %v",args)
+    }
 }
 
 // --api-port 0 asks for a free port, never the default one, which stays the one of the user's editor.

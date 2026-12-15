@@ -30,24 +30,27 @@ Kai_Fixture :: struct {
     authorship:Kai_Authorship,
 }
 
-@(private="file")
-kai_fixture_init :: proc(t:^testing.T,k:^Kai_Fixture,name:string) -> bool {
-    if !prefab_fixture_init(t,&k.f,name) {return false}
+@(private,deferred_out=kai_fixture_destroy)
+kai_fixture :: proc(t:^testing.T,name:string) -> ^Kai_Fixture {
+    k:=new(Kai_Fixture)
+    if !prefab_fixture_init(t,&k.f,name) {free(k);return nil}
     k.s.project_root,k.s.has_project=k.root,true
     opened,error:=store.open(base.test_folder(t,fmt.tprintf("%s-store",name)))
-    if !testing.expect_value(t,error,store.Error.None) {return false}
+    if !testing.expect_value(t,error,store.Error.None) {prefab_fixture_destroy(&k.f);free(k);return nil}
     k.s.store=opened
     k.s.kai,k.s.kai_authorship=&k.kai,&k.authorship
-    return true
+    return k
 }
 
 @(private="file")
 kai_fixture_destroy :: proc(k:^Kai_Fixture) {
+    if k==nil {return}
     kai_close(&k.s)
     delete(k.authorship.items)
     delete(k.authorship.waiting)
     store.close(&k.s.store)
     prefab_fixture_destroy(&k.f)
+    free(k)
 }
 
 // The scene with a lamp at x and of intensity.
@@ -95,9 +98,7 @@ kai_write :: proc(t:^testing.T,s:^Session,file:string,bytes:[]u8) {
 // back and undoing the undo redoes it.
 @(test)
 editor_kai_snapshot_diff_conflict_and_undo :: proc(t:^testing.T) {
-    k:=new(Kai_Fixture);defer free(k)
-    if !kai_fixture_init(t,k,"kai-editor") {return}
-    defer kai_fixture_destroy(k)
+    k:=kai_fixture(t,"kai-editor");if k==nil {return}
     s:=&k.s
     types:=&k.assets.types
     file:=fmt.tprintf("%s/level.scene",k.root)
@@ -262,27 +263,6 @@ kai_request_wait :: proc(s:^Session) {
     kai_team_poll(s)
 }
 
-// kai_call with the call's allocator given, and a temporary one of its own
-// that is overwritten once the call returns: what a result keeps in
-// temporary memory reads garbage then.
-@(private="file")
-kai_call_apart :: proc(s:^Session,run:proc(s:^Session,call:^api.Call),params:^$P,$R:typeid,allocator:mem.Allocator) -> (call:api.Call,result:^R) {
-    scratch:=make([]u8,16<<20)
-    defer delete(scratch)
-    temporary:mem.Arena
-    mem.arena_init(&temporary,scratch)
-    {
-        context.temp_allocator=mem.arena_allocator(&temporary)
-        method:=new(api.Method,allocator)
-        method^={params_id=P,result_id=R}
-        result=new(R,allocator)
-        call={method=method,params=params,result=result,allocator=allocator}
-        run(s,&call)
-    }
-    for &b in scratch {b=0xaa}
-    return
-}
-
 // The paths a change changed, in order, space-separated.
 @(private="file")
 kai_paths :: proc(w:^vcs.Workspace,revision:vcs.Revision) -> string {
@@ -299,9 +279,7 @@ kai_paths :: proc(w:^vcs.Workspace,revision:vcs.Revision) -> string {
 // closes the whole working change; in no org it says the commit stays here.
 @(test)
 editor_kai_commit_takes_only_the_checked_files :: proc(t:^testing.T) {
-    k:=new(Kai_Fixture);defer free(k)
-    if !kai_fixture_init(t,k,"kai-editor-split") {return}
-    defer kai_fixture_destroy(k)
+    k:=kai_fixture(t,"kai-editor-split");if k==nil {return}
     s:=&k.s
     for name in ([]string{"a.txt","b.txt","c.txt"}) {
         testing.expect(t,os.write_entire_file(fmt.tprintf("%s/%s",k.root,name),transmute([]u8)string("one"))==nil)
@@ -429,19 +407,6 @@ kai_panel_asked :: proc(s:^Session) -> (method,params:string) {
     return
 }
 
-// Whether the controls of ids show their texts whole: a button its label, a
-// field its placeholder inside its padding.
-@(private="file")
-kai_fit :: proc(t:^testing.T,s:^Session,controls:[]struct{id:ui.Id,text:string,field:bool},loc:=#caller_location) {
-    ctx:=s.gui.ctx
-    for c in controls {
-        rect,found:=ui.widget_rect(ctx,c.id)
-        if !testing.expectf(t,found,"%q is there",c.text,loc=loc) {continue}
-        needed:=ui.text_width(&ctx.font,c.text,ui.metric(ctx,"font"))+(c.field?16:0)
-        testing.expectf(t,rect.w+0.5>=needed,"%q fits: %.1f of %.1f",c.text,rect.w,needed,loc=loc)
-    }
-}
-
 // The id of a row of the tab inside the scopes of names.
 @(private="file")
 kai_row_id :: proc(ctx:^ui.Context,scopes:[]struct{name:string,index:int},name:string) -> ui.Id {
@@ -527,11 +492,8 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     if !kai_server_open(t,&sv,"kai-team-server",open=false) {return}
     stopped:=false
     defer if !stopped {hub.server_stop(&sv)}
-    ka_:=new(Kai_Fixture);defer free(ka_)
-    kb:=new(Kai_Fixture);defer free(kb)
-    if !kai_fixture_init(t,ka_,"kai-team-a") || !kai_fixture_init(t,kb,"kai-team-b") {return}
-    defer kai_fixture_destroy(ka_)
-    defer kai_fixture_destroy(kb)
+    ka_:=kai_fixture(t,"kai-team-a");if ka_==nil {return}
+    kb:=kai_fixture(t,"kai-team-b");if kb==nil {return}
     a,b:=&ka_.s,&kb.s
     b.has_project=false
     testing.expect_value(t,kai_enable(a),"")
@@ -832,9 +794,7 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     sv:hub.Server
     if !kai_server_open(t,&sv,"kai-team-panel-server") {return}
     defer hub.server_stop(&sv)
-    k:=new(Kai_Fixture);defer free(k)
-    if !kai_fixture_init(t,k,"kai-team-panel") {return}
-    defer kai_fixture_destroy(k)
+    k:=kai_fixture(t,"kai-team-panel");if k==nil {return}
     s:=&k.s
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
@@ -1026,9 +986,7 @@ editor_kai_team_methods_ask_the_server_off_the_frames :: proc(t:^testing.T) {
     sv:hub.Server
     if !kai_server_open(t,&sv,"kai-team-asks-server") {return}
     defer hub.server_stop(&sv)
-    k:=new(Kai_Fixture);defer free(k)
-    if !kai_fixture_init(t,k,"kai-team-asks") {return}
-    defer kai_fixture_destroy(k)
+    k:=kai_fixture(t,"kai-team-asks");if k==nil {return}
     s:=&k.s
     testing.expect_value(t,kai_enable(s),"")
     if !kai_test_profile(t,s,"ana","mac") {return}
@@ -1072,9 +1030,7 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
     sv:hub.Server
     if !kai_server_open(t,&sv,"kai-team-hostile-server") {return}
     defer hub.server_stop(&sv)
-    k:=new(Kai_Fixture);defer free(k)
-    if !kai_fixture_init(t,k,"kai-team-hostile") {return}
-    defer kai_fixture_destroy(k)
+    k:=kai_fixture(t,"kai-team-hostile");if k==nil {return}
     s:=&k.s
     testing.expect_value(t,kai_enable(s),"")
     profiles:=[]Api_Kai_Org_Params{{name="",device="mac"},{name="ana",device=""},{name=strings.repeat("x",200,context.temp_allocator),device="mac"},{name="a\xff",device="mac"}}
@@ -1163,9 +1119,7 @@ editor_kai_jobs_and_team_leave_nothing_held :: proc(t:^testing.T) {
     sv:hub.Server
     if !kai_server_open(t,&sv,"kai-pull-lock-server") {return}
     defer hub.server_stop(&sv)
-    k:=new(Kai_Fixture);defer free(k)
-    if !kai_fixture_init(t,k,"kai-pull-lock") {return}
-    defer kai_fixture_destroy(k)
+    k:=kai_fixture(t,"kai-pull-lock");if k==nil {return}
     s:=&k.s
     // The device key cannot be read: a folder stands where its file goes.
     identity:=strings.concatenate({s.store.root,"/",vcs.IDENTITY_FILE},context.temp_allocator)
@@ -1219,9 +1173,7 @@ editor_kai_jobs_and_team_leave_nothing_held :: proc(t:^testing.T) {
 // project a workspace; it then opens with the project.
 @(test)
 editor_kai_is_optional_until_enabled :: proc(t:^testing.T) {
-    k:=new(Kai_Fixture);defer free(k)
-    if !kai_fixture_init(t,k,"kai-optional") {return}
-    defer kai_fixture_destroy(k)
+    k:=kai_fixture(t,"kai-optional");if k==nil {return}
     s:=&k.s
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
@@ -1310,9 +1262,7 @@ editor_kai_is_optional_until_enabled :: proc(t:^testing.T) {
 // refuses of its params; kai.log reads and records nothing.
 @(test)
 editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T) {
-    k:=new(Kai_Fixture);defer free(k)
-    if !kai_fixture_init(t,k,"kai-methods") {return}
-    defer kai_fixture_destroy(k)
+    k:=kai_fixture(t,"kai-methods");if k==nil {return}
     s:=&k.s
     a:=fmt.tprintf("%s/a.txt",k.root)
     testing.expect(t,os.write_entire_file(a,transmute([]u8)string("one\n"))==nil)
@@ -1456,9 +1406,7 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
 // records with its line, and between frames the editor says it once.
 @(test)
 editor_kai_says_what_the_list_leaves_out_and_why_it_refuses :: proc(t:^testing.T) {
-    k:=new(Kai_Fixture);defer free(k)
-    if !kai_fixture_init(t,k,"kai-ignored") {return}
-    defer kai_fixture_destroy(k)
+    k:=kai_fixture(t,"kai-ignored");if k==nil {return}
     s:=&k.s
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("one\n"))==nil)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/.env",k.root),transmute([]u8)string("TOKEN=1\n"))==nil)

@@ -1,28 +1,7 @@
 package build
 
-import "core:os"
 import "core:strings"
 import "core:testing"
-import "mirai:project"
-import "mirai:std/base"
-
-@(private="file")
-params_project :: proc(t:^testing.T,folder,core_source,game_source:string) -> (p:project.Project,ok:bool) {
-    engine:=project.path(folder,"engine",allocator=context.temp_allocator)
-    game:=project.path(folder,"project",allocator=context.temp_allocator)
-    for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"game",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
-    }
-    if !testing.expect(t,os.write_entire_file(project.path(engine,"core","data.odin",allocator=context.temp_allocator),core_source)==nil) {return}
-    if !testing.expect(t,os.write_entire_file(project.path(game,"game","game.odin",allocator=context.temp_allocator),game_source)==nil) {return}
-    return project.Project{root=game,engine_root=engine},true
-}
-
-@(private)
-params_errors :: proc(t:^testing.T,p:^project.Project,game_source:string) -> []string {
-    testing.expect(t,os.write_entire_file(project.path(p.root,"game","game.odin",allocator=context.temp_allocator),game_source)==nil)
-    return world_generate(p,context.temp_allocator).errors
-}
 
 @(private="file")
 PARAMS_CORE :: `package core
@@ -41,8 +20,6 @@ PARAMS_CORE :: `package core
 // its writing library.
 @(test)
 a_params_struct_binds_each_field_as_its_parameter :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"params")
-    if folder=="" {return}
     game_source:=`package game
 import "mirai:core"
 @(params) Outer :: struct {look:core.Looker,spots:^core.Table(core.Spot,.Read)}
@@ -50,7 +27,7 @@ import "mirai:core"
 @(step="fixed",requires="core.Spot") game_look :: proc(marks:^core.Table(core.Mark),group:Middle,world:core.World_Read) {}
 @(step="fixed") game_move :: proc(move:core.Mover,asks:^core.Asks,clock:core.Clock) {}
 `
-    p,ok:=params_project(t,folder,PARAMS_CORE,game_source)
+    p,ok:=contracts_project(t,"params",PARAMS_CORE,game_source)
     if !ok {return}
     output:=world_generate(&p,context.temp_allocator)
     if !testing.expectf(t,len(output.errors)==0,"%v",output.errors) {return}
@@ -84,11 +61,7 @@ import "mirai:core"
 // queue it pushes to, may come twice.
 @(test)
 a_written_datum_reaches_a_step_once :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"params")
-    if folder=="" {return}
-    p,ok:=params_project(t,folder,PARAMS_CORE,"package game\n")
-    if !ok {return}
-    errors:=params_errors(t,&p,`package game
+    p,ok:=contracts_project(t,"params",PARAMS_CORE,`package game
 import "mirai:core"
 @(step="fixed") game_loose :: proc(move:core.Mover,spots:^core.Table(core.Spot,.Read)) {}
 @(step="fixed") game_twice :: proc(a:core.Mover,b:core.Mover) {}
@@ -96,25 +69,19 @@ import "mirai:core"
 @(params) Itself :: struct {marks:^core.Table(core.Mark),seen:^core.Table(core.Mark,.Read)}
 @(step="fixed") game_itself :: proc(it:Itself) {}
 `)
-    loose,twice,pushes,itself:=false,false,false,false
-    for message in errors {
-        loose||=strings.contains(message,"game_loose receives Spot as the field spots of the @(params) Mover and as its parameter spots, and writes it") && strings.contains(message,"take its parameter spots out and use Mover.spots")
-        twice||=strings.contains(message,"game_twice receives") && strings.contains(message,"receive Mover once")
-        pushes||=strings.contains(message,"game_pushes")
-        itself||=strings.contains(message,"game_itself receives Mark") && strings.contains(message,"take marks or seen out of Itself")
-    }
-    testing.expectf(t,loose && twice && !pushes && itself,"%v",errors)
+    if !ok {return}
+    errors:=world_generate(&p,context.temp_allocator).errors
+    testing.expectf(t,errors_have(errors,"game_loose receives Spot as the field spots of the @(params) Mover and as its parameter spots, and writes it","take its parameter spots out and use Mover.spots"),"%v",errors)
+    testing.expectf(t,errors_have(errors,"game_twice receives","receive Mover once"),"%v",errors)
+    testing.expectf(t,!errors_have(errors,"game_pushes"),"%v",errors)
+    testing.expectf(t,errors_have(errors,"game_itself receives Mark","take marks or seen out of Itself"),"%v",errors)
 }
 
 // A step that declares core.World_Read only reads: one that makes a
 // core.World_Ref of it, by itself or in a helper, is told to receive it.
 @(test)
 a_step_that_reads_the_world_cannot_write_through_it :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"params")
-    if folder=="" {return}
-    p,ok:=params_project(t,folder,PARAMS_CORE+"World_Ref :: struct {data:rawptr}\nWorld_Read :: distinct World_Ref\n","package game\n")
-    if !ok {return}
-    errors:=params_errors(t,&p,`package game
+    p,ok:=contracts_project(t,"params",PARAMS_CORE+"World_Ref :: struct {data:rawptr}\nWorld_Read :: distinct World_Ref\n",`package game
 import "mirai:core"
 @(params) Viewer :: struct {world:core.World_Read}
 replace :: proc(w:core.World_Ref) {}
@@ -127,26 +94,19 @@ look :: proc(w:core.World_Read) {}
 @(step="frame") game_reads :: proc(world:core.World_Read) {look(world)}
 @(step="frame") game_writes :: proc(world:core.World_Ref) {replace(world)}
 `)
-    told:=map[string]bool{}
-    defer delete(told)
-    for message in errors {
-        for name in ([]string{"game_cast","game_transmute","game_helper","game_grouped","game_reads","game_writes"}) {
-            if strings.contains(message,name) && strings.contains(message,"receive core.World_Ref") {told[name]=true}
-        }
+    if !ok {return}
+    errors:=world_generate(&p,context.temp_allocator).errors
+    for name in ([]string{"game_cast","game_transmute","game_helper","game_grouped","game_reads","game_writes"}) {
+        refused:=name!="game_reads" && name!="game_writes"
+        testing.expectf(t,errors_have(errors,name,"receive core.World_Ref")==refused,"%s: %v",name,errors)
     }
-    testing.expectf(t,told["game_cast"] && told["game_transmute"] && told["game_helper"] && told["game_grouped"],"%v",errors)
-    testing.expectf(t,!told["game_reads"] && !told["game_writes"],"%v",errors)
 }
 
 // A @(params) groups step parameters by value. A cycle, a pointer, or
 // a field that cannot be bound has a diagnostic.
 @(test)
 a_params_struct_rejects_cycles_and_invalid_fields :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"params")
-    if folder=="" {return}
-    p,ok:=params_project(t,folder,PARAMS_CORE,"package game\n")
-    if !ok {return}
-    errors:=params_errors(t,&p,`package game
+    p,ok:=contracts_project(t,"params",PARAMS_CORE,`package game
 import "mirai:core"
 @(params) Outer :: struct {inner:Inner}
 @(params) Inner :: struct {outer:Outer}
@@ -156,16 +116,16 @@ import "mirai:core"
 @(step="fixed") game_pointer :: proc(move:^core.Mover) {}
 @(step="fixed") game_untyped :: proc(marks:^core.Table(core.Mark,.Read),count:=3) {}
 `)
-    found:[6]bool
-    for message in errors {
-        found[0]||=strings.contains(message,"Outer nests itself through @(params)")
-        found[1]||=strings.contains(message,"the field count of Odd is int")
-        found[2]||=strings.contains(message,"Empty is @(params) and has no fields")
-        found[3]||=strings.contains(message,"Both is @(params) and a component")
-        found[4]||=strings.contains(message,"game_pointer receives ^core.Mover, a @(params) struct, by pointer: receive it by value, core.Mover")
-        found[5]||=strings.contains(message,"game_untyped gives a default to count")
-    }
-    testing.expectf(t,found==[6]bool{true,true,true,true,true,true},"%v",errors)
+    if !ok {return}
+    errors:=world_generate(&p,context.temp_allocator).errors
+    for want in ([]string{
+        "Outer nests itself through @(params)",
+        "the field count of Odd is int",
+        "Empty is @(params) and has no fields",
+        "Both is @(params) and a component",
+        "game_pointer receives ^core.Mover, a @(params) struct, by pointer: receive it by value, core.Mover",
+        "game_untyped gives a default to count",
+    }) {testing.expectf(t,errors_have(errors,want),"missing %q in %v",want,errors)}
 }
 
 // What the application owns reaches a step by the type that names it, alone
@@ -173,8 +133,6 @@ import "mirai:core"
 // another form, the error says which form to receive.
 @(test)
 a_part_of_the_application_reaches_a_step_by_its_type :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"params")
-    if folder=="" {return}
     game_source:=`package game
 import "base:runtime"
 import "mirai:core"
@@ -186,7 +144,7 @@ import "mirai:std/jobs"
 @(step="frame") game_load :: proc(loader:Loader,job_system:^jobs.Job_System) {}
 @(step="render") game_draw :: proc(renderer:^erender.Renderer,extras:^host.Frame_Extras,m:^mixer.Mixer,app:^host.App) {}
 `
-    p,ok:=params_project(t,folder,PARAMS_CORE,game_source)
+    p,ok:=contracts_project(t,"params",PARAMS_CORE,game_source)
     if !ok {return}
     output:=world_generate(&p,context.temp_allocator)
     if !testing.expectf(t,len(output.errors)==0,"%v",output.errors) {return}
@@ -199,11 +157,7 @@ import "base:runtime"
 import "mirai:host"
 @(step="frame") game_load :: proc(assets:host.Assets,allocator:^runtime.Allocator,content:^host.Content) {}
 `)
-    found:[3]bool
-    for message in errors {
-        found[0]||=strings.contains(message,"the parameter assets of game_load is host.Assets, and the application hands that part out as ^host.Assets: receive ^host.Assets")
-        found[1]||=strings.contains(message,"the parameter allocator of game_load is ^runtime.Allocator, and the application hands that part out as runtime.Allocator")
-        found[2]||=strings.contains(message,"the parameter content of game_load is ^host.Content") && strings.contains(message,"a part of the application (^host.Assets")
-    }
-    testing.expectf(t,found==[3]bool{true,true,true},"%v",errors)
+    testing.expectf(t,errors_have(errors,"the parameter assets of game_load is host.Assets, and the application hands that part out as ^host.Assets: receive ^host.Assets"),"%v",errors)
+    testing.expectf(t,errors_have(errors,"the parameter allocator of game_load is ^runtime.Allocator, and the application hands that part out as runtime.Allocator"),"%v",errors)
+    testing.expectf(t,errors_have(errors,"the parameter content of game_load is ^host.Content","a part of the application (^host.Assets"),"%v",errors)
 }

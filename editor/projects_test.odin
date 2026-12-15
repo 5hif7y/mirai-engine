@@ -340,9 +340,7 @@ a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
 // every platform: the window takes a press there before any control sees it.
 @(test)
 the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"projects-bar") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"projects-bar");if f==nil {return}
     s:=&f.s
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
@@ -456,9 +454,7 @@ projects_list_refreshes_and_publishes_linked_workspaces :: proc(t:^testing.T) {
 // wheel_target routes into projects_team_view).
 @(test)
 the_launcher_team_view_scrolls_with_the_wheel :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"projects-team-scroll") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"projects-team-scroll");if f==nil {return}
     s:=&f.s
     opened,se:=store.open(project.path(f.root,"store",allocator=context.temp_allocator))
     if !testing.expect_value(t,se,store.Error.None) {return}
@@ -639,9 +635,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
 // confirm.
 @(test)
 the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"projects-update") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"projects-update");if f==nil {return}
     s:=&f.s
     opened,se:=store.open(project.path(f.root,"store",allocator=context.temp_allocator))
     if !testing.expect_value(t,se,store.Error.None) {return}

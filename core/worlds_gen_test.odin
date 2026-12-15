@@ -58,6 +58,7 @@ test_world_swap :: proc(a,b:^$W) {world_swap(&a.made_of,a,b)}
 test_world_clear :: proc(w:^$W) -> bool {return world_clear(&w.made_of,w)}
 
 default_test_world_transform :: proc(dst:rawptr) {(cast(^Transform)dst)^=TRANSFORM_DEFAULT}
+default_test_world_made :: proc(dst:rawptr) {(cast(^Made)dst)^=MADE_DEFAULT}
 default_test_world_own_pace :: proc(dst:rawptr) {(cast(^Own_Pace)dst)^=OWN_PACE_DEFAULT}
 @(rodata) fields_test_world_own_pace:=[1]Field_Description{{"rate","its seconds per second of the frames; 1: as if the clock did not scale"}}
 @(rodata) fields_test_world_parent:=[1]Field_Description{{"order","among its siblings"}}
@@ -75,7 +76,7 @@ test_info_made_world :: proc(allocator:=context.allocator) -> (info:World_Info,o
         return
     }
     tables[0]={name="Transform",library="core",type=typeid_of(Transform),info=type_info_of(Transform),offset=offset_of(Made_World,transforms),place=.World,shared=true,replicated=.None,game=false,default=default_test_world_transform,description="Position, rotation and scale relative to the parent entity.",fields=nil,single=false,far=false,derived=false,save=false,was="",base=true,locks=nil}
-    tables[1]={name="Made",library="core",type=typeid_of(Made),info=type_info_of(Made),offset=offset_of(Made_World,made),place=.World,shared=false,replicated=.None,game=false,default=nil,description="",fields=nil,single=false,far=false,derived=false,save=false,was="",base=false,locks=nil}
+    tables[1]={name="Made",library="core",type=typeid_of(Made),info=type_info_of(Made),offset=offset_of(Made_World,made),place=.World,shared=false,replicated=.None,game=false,default=default_test_world_made,description="",fields=nil,single=false,far=false,derived=false,save=false,was="",base=false,locks=nil}
     info.sizes={.World=size_of(Made_World),.Shared=1,.Editor=1}
     info.aligns={.World=align_of(Made_World),.Shared=1,.Editor=1}
     info.entities,info.revisions=offset_of(Made_World,entities),offset_of(Made_World,storage_revisions)
@@ -146,28 +147,6 @@ test_info_world_of_probes :: proc(allocator:=context.allocator) -> (info:World_I
     return info,true
 }
 
-@(rodata) test_world_lock_names_world_of_locks:=[?]string{"","core.Lock_Body"}
-@(private="file")
-test_info_world_of_locks :: proc(allocator:=context.allocator) -> (info:World_Info,ok:bool) {
-    context.allocator=allocator
-    tables,tables_error:=make([]Table_Info,2)
-    storages,storages_error:=make([]Storage_Info,0)
-    if tables_error!=nil || storages_error!=nil {
-        delete(tables);delete(storages)
-        return
-    }
-    locks_0:=make([]Lock,1)
-    locks_0[0]={int(offset_of(World_Of_Locks,owner))-int(offset_of(World_Of_Locks,bodies)),1,test_world_lock_names_world_of_locks[:],"Lock_Owner"}
-    tables[0]={name="Lock_Body",library="core",type=typeid_of(Lock_Body),info=type_info_of(Lock_Body),offset=offset_of(World_Of_Locks,bodies),place=.World,shared=false,replicated=.None,game=false,default=nil,description="",fields=nil,single=false,far=false,derived=false,save=false,was="",base=false,locks=locks_0}
-    tables[1]={name="Lock_Owner",library="core",type=typeid_of(Lock_Owner),info=type_info_of(Lock_Owner),offset=offset_of(World_Of_Locks,owner),place=.World,shared=false,replicated=.None,game=false,default=nil,description="",fields=nil,single=false,far=false,derived=false,save=false,was="",base=false,locks=nil}
-    info.sizes={.World=size_of(World_Of_Locks),.Shared=1,.Editor=1}
-    info.aligns={.World=align_of(World_Of_Locks),.Shared=1,.Editor=1}
-    info.entities,info.revisions=offset_of(World_Of_Locks,entities),offset_of(World_Of_Locks,storage_revisions)
-    info.tables,info.storages=tables,storages
-    world_info_index(&info)
-    return info,true
-}
-
 @(rodata) test_world_lock_names_world_of_rivals:=[?]string{"","core.Lock_Rival","core.Lock_Body"}
 @(private="file")
 test_info_world_of_rivals :: proc(allocator:=context.allocator) -> (info:World_Info,ok:bool) {
@@ -188,27 +167,6 @@ test_info_world_of_rivals :: proc(allocator:=context.allocator) -> (info:World_I
     info.sizes={.World=size_of(World_Of_Rivals),.Shared=1,.Editor=1}
     info.aligns={.World=align_of(World_Of_Rivals),.Shared=1,.Editor=1}
     info.entities,info.revisions=offset_of(World_Of_Rivals,entities),offset_of(World_Of_Rivals,storage_revisions)
-    info.tables,info.storages=tables,storages
-    world_info_index(&info)
-    return info,true
-}
-
-@(private="file")
-test_info_tree_world :: proc(allocator:=context.allocator) -> (info:World_Info,ok:bool) {
-    context.allocator=allocator
-    tables,tables_error:=make([]Table_Info,3)
-    storages,storages_error:=make([]Storage_Info,1)
-    if tables_error!=nil || storages_error!=nil {
-        delete(tables);delete(storages)
-        return
-    }
-    tables[0]={name="Disabled",library="core",type=typeid_of(Disabled),info=type_info_of(Disabled),offset=offset_of(Tree_World,disabled),place=.World,shared=true,replicated=.None,game=false,default=nil,description="Turns this entity and everything under it off: their components keep their values and no system sees them until it is removed.",fields=nil,single=false,far=false,derived=false,save=false,was="",base=true,locks=nil}
-    tables[1]={name="Parent",library="core",type=typeid_of(Parent),info=type_info_of(Parent),offset=offset_of(Tree_World,parents),place=.World,shared=true,replicated=.None,game=false,default=nil,description="The parent entity whose transform this entity follows.",fields=fields_test_world_parent[:],single=false,far=false,derived=false,save=false,was="",base=true,locks=nil}
-    tables[2]={name="Transform",library="core",type=typeid_of(Transform),info=type_info_of(Transform),offset=offset_of(Tree_World,locals),place=.World,shared=true,replicated=.None,game=false,default=default_test_world_transform,description="Position, rotation and scale relative to the parent entity.",fields=nil,single=false,far=false,derived=false,save=false,was="",base=true,locks=nil}
-    storages[0]={name="Hierarchy",library="core",type=typeid_of(Hierarchy),info=type_info_of(Hierarchy),offset=offset_of(Tree_World,hierarchy),place=.World,setting=.None,default=nil,by_world=false,for_device=nil,persist=false,keep=false,plugin="",game=false,local=false,procs={reset=reset_test_world_hierarchy}}
-    info.sizes={.World=size_of(Tree_World),.Shared=1,.Editor=1}
-    info.aligns={.World=align_of(Tree_World),.Shared=1,.Editor=1}
-    info.entities,info.revisions=offset_of(Tree_World,entities),offset_of(Tree_World,storage_revisions)
     info.tables,info.storages=tables,storages
     world_info_index(&info)
     return info,true
@@ -549,9 +507,7 @@ test_info :: proc(t:^testing.T,$W:typeid,allocator:=context.allocator,loc:=#call
     else when W==Paced_World {info,ok=test_info_paced_world(allocator)}
     else when W==World_Of_Single {info,ok=test_info_world_of_single(allocator)}
     else when W==World_Of_Probes {info,ok=test_info_world_of_probes(allocator)}
-    else when W==World_Of_Locks {info,ok=test_info_world_of_locks(allocator)}
     else when W==World_Of_Rivals {info,ok=test_info_world_of_rivals(allocator)}
-    else when W==Tree_World {info,ok=test_info_tree_world(allocator)}
     else when W==Id_World {info,ok=test_info_id_world(allocator)}
     else when W==Memory_From {info,ok=test_info_memory_from(allocator)}
     else when W==Memory_To {info,ok=test_info_memory_to(allocator)}

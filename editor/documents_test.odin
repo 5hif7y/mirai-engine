@@ -193,9 +193,7 @@ documents_test_has :: proc(f:^Prefab_Fixture,file,name:string) -> bool {
 // ends reaches it, undo too, and an open gesture waits for its end.
 @(test)
 the_steps_of_a_document_reach_its_file_once_it_has_one :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"document-flush")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"document-flush");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     entity_create(s,{name="Rock",named=true})
@@ -230,9 +228,7 @@ the_steps_of_a_document_reach_its_file_once_it_has_one :: proc(t:^testing.T) {
 
 @(test)
 an_old_scene_reports_its_version_and_leaves_the_open_document_alone :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"document-version")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"document-version");if f==nil {return}
     s:=&f.s
     if !testing.expect_value(t,test_document_write(s,"level.scene"),Document_Error.None) {return}
     file:=scene_file(s,"old.scene")
@@ -250,9 +246,7 @@ an_old_scene_reports_its_version_and_leaves_the_open_document_alone :: proc(t:^t
 
 @(test)
 external_changes_keep_the_document_gestures_and_undo_history :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"document-follow")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"document-follow");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     rock:=entity_create(s,{name="Rock",named=true})
@@ -312,9 +306,7 @@ external_changes_keep_the_document_gestures_and_undo_history :: proc(t:^testing.
 // comes once the scene is open.
 @(test)
 the_tab_of_a_scene_that_opens_loads_from_the_first_frame_until_it_is_resident :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"document-loading")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"document-loading");if f==nil {return}
     s:=&f.s
     rock:=entity_create(s,{name="Rock",named=true})
     core.world_settle(edited_world(s))
@@ -356,9 +348,7 @@ the_tab_of_a_scene_that_opens_loads_from_the_first_frame_until_it_is_resident ::
 
 @(test)
 author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"author-revision")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"author-revision");if f==nil {return}
     s:=&f.s
     state:Api_State
     f.api.state=&state

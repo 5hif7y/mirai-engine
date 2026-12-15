@@ -5,17 +5,9 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:project"
-import "mirai:std/base"
 
 @(test)
 a_generated_world_says_how_core_copies_and_swaps_each_storage :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"copy")
-    if folder=="" {return}
-    engine:=project.path(folder,"engine",allocator=context.temp_allocator)
-    game:=project.path(folder,"project",allocator=context.temp_allocator)
-    for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"game",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
-    }
     source:=`package core
 @(component,shared)
 Transform :: struct {value:f32}
@@ -45,7 +37,9 @@ Both :: struct {plain:^Plain,state:Ref(State)}
 @(step="fixed",server) rules :: proc(state:^State,plain:^Plain) {}
 @(step="fixed") reaches_all :: proc(w:World_Ref,commands:Commands) {}
 `
-    testing.expect(t,os.write_entire_file(project.path(engine,"core","data.odin",allocator=context.temp_allocator),source)==nil)
+    // An identically named hook in another package does not belong to Plain.
+    p,ok:=contracts_project(t,"copy",source,"package game\nplain_copy :: proc() {}\n")
+    if !ok {return}
     hooks:=`package core
 local_free :: proc(value:^Local) {}
 state_copy :: proc(dst,src:^State) -> bool {return true}
@@ -55,10 +49,7 @@ state_diff :: proc(a,b:^State,buf:[]byte) -> string {return ""}
 state_reset :: proc(value:^State) {}
 state_save_prepare :: proc(value:^State,w:World_Ref) -> bool {return true}
 `
-    testing.expect(t,os.write_entire_file(project.path(engine,"core","hooks.odin",allocator=context.temp_allocator),hooks)==nil)
-    // An identically named hook in another package does not belong to Plain.
-    testing.expect(t,os.write_entire_file(project.path(game,"game","other.odin",allocator=context.temp_allocator),"package game\nplain_copy :: proc() {}\n")==nil)
-    p:=project.Project{root=game,engine_root=engine}
+    testing.expect(t,os.write_entire_file(project.path(p.engine_root,"core","hooks.odin",allocator=context.temp_allocator),hooks)==nil)
     output:=world_generate(&p,context.temp_allocator)
     if !testing.expectf(t,len(output.errors)==0,"%v",output.errors) {return}
     for text in ([]string{output.game_world,output.editor_world}) {
@@ -115,9 +106,7 @@ state_save_prepare :: proc(value:^State,w:World_Ref) -> bool {return true}
 
 @(test)
 storage_hooks_require_the_signature_of_their_storage :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"hook-signatures")
-    if folder=="" {return}
-    p,ok:=contracts_project(t,folder,"package core\n",`package game
+    p,ok:=contracts_project(t,"hook-signatures","package core\n",`package game
 import c "mirai:core"
 @(storage) UI_State :: struct {}
 ui_state_copy :: proc(dst:^UI_State) -> bool {return true}
@@ -151,9 +140,7 @@ other_save_prepare :: proc(s:^Other,w:c.World_Ref) -> bool {return true}
 
 @(test)
 a_near_miss_of_a_storage_hook_names_the_expected_procedure :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"hook-typos")
-    if folder=="" {return}
-    p,ok:=contracts_project(t,folder,"package core\n",`package game
+    p,ok:=contracts_project(t,"hook-typos","package core\n",`package game
 @(storage) UI_State :: struct {}
 ui_state_cop :: proc() {}
 ui_state_copykept :: proc() {}

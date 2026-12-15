@@ -51,12 +51,9 @@ project_set_writes_project_mirai_only_when_all_of_it_is_valid :: proc(t:^testing
     testing.expect(t,os.write_entire_file(project.path(root,"assets/scenes/main.scene",allocator=context.temp_allocator),"")==nil)
     testing.expect(t,os.write_entire_file(project.path(root,"icon.png",allocator=context.temp_allocator),"")==nil)
 
-    info,made:=test_info(t,Settings_Api_World)
-    if !made {return}
-    defer test_info_destroy(&info)
     world:Settings_Api_World
-    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator)) {return}
-    defer core.world_destroy(&info,.World,&world)
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
     selection:history.Selection;defer delete(selection.entities)
     viewport:Viewport;gui:Editor_Ui;edits:history.Edits;defer history.edits_free(&edits)
     inspector:Inspector
@@ -65,7 +62,7 @@ project_set_writes_project_mirai_only_when_all_of_it_is_valid :: proc(t:^testing
     // Without the root of the engine a change of the plugins starts no build.
     building:Build_State
     processes:Player_Processes
-    session:=Session{info=&info,edit_world=&world,editor_world=&editor,app=&app,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits,inspector=&inspector,build=&building,processes=&processes,project_root=root,assets_root=project.path(root,"assets",allocator=context.temp_allocator),has_project=true}
+    session:=Session{info=test_world_info(&world),edit_world=&world,editor_world=&editor,app=&app,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits,inspector=&inspector,build=&building,processes=&processes,project_root=root,assets_root=project.path(root,"assets",allocator=context.temp_allocator),has_project=true}
     history.edits_rebase(&edits,edited_world(&session))
     api_opened,api_problem:=api_open(&session,0,true)
     if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return};defer api_close(&session)

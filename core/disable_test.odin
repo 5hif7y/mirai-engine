@@ -260,14 +260,6 @@ Lock_Owner :: struct {value:u8}
 Lock_Body :: struct {value:i32}
 
 @(private)
-@(test_world)
-World_Of_Locks :: struct {
-    using world:Test_World,
-    bodies:Table(Lock_Body),
-    owner:Table(Lock_Owner),
-}
-
-@(private)
 @(component,locks="Lock_Owner")
 Lock_Rival :: struct {value:i32}
 
@@ -302,19 +294,19 @@ a_lock_passes_from_a_component_removed_to_one_added_in_one_function :: proc(t:^t
 
 @(test)
 a_component_on_owns_what_its_locks_take_and_one_off_lets_it_go :: proc(t:^testing.T) {
-    w:World_Of_Locks
+    w:World_Of_Rivals
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    es,bodies,owner:=&w.entities,&w.bodies,&w.owner
+    es,rivals,owner:=&w.entities,&w.rivals,&w.owner
     e:=create(es)
-    add(bodies,e,Lock_Body{1})
-    table_settle(bodies,es)
+    add(rivals,e,Lock_Rival{1})
+    table_settle(rivals,es)
     testing.expect_value(t,owner_at(raw(owner),entity_index(e)).id,u16(1))
-    disable(bodies,e)
-    table_settle(bodies,es)
+    disable(rivals,e)
+    table_settle(rivals,es)
     testing.expect_value(t,owner_at(raw(owner),entity_index(e)),Row_Owner{})
-    enable(bodies,e)
-    table_settle(bodies,es)
+    enable(rivals,e)
+    table_settle(rivals,es)
     testing.expect_value(t,owner_at(raw(owner),entity_index(e)).id,u16(1))
 }
 
@@ -324,13 +316,15 @@ changes_read_the_table_whole_when_a_reader_falls_behind_or_it_is_replaced :: pro
     probes:Table(Probe);table_init(&probes,"Probe");defer table_destroy(&probes)
     first:Seen
     testing.expect(t,!changes(&probes,&first).all) // an empty table has nothing to read
-    made:=make([dynamic]Entity,context.temp_allocator)
-    for i in 0..<GONE_CAPACITY+2 {
-        e:=create(&es)
-        append(&made,e)
-        add(&probes,e,Probe{i32(i)})
+    made:=make([]Entity,GONE_CAPACITY+2,context.temp_allocator)
+    fill :: proc(es:^Entities,probes:^Table(Probe),made:[]Entity) {
+        for &e,i in made {
+            e=create(es)
+            add(probes,e,Probe{i32(i)})
+        }
+        table_settle(probes,es)
     }
-    table_settle(&probes,&es)
+    fill(&es,&probes,made)
     seen:Seen
     _=changes(&probes,&seen)
     behind:=seen
@@ -349,13 +343,7 @@ changes_read_the_table_whole_when_a_reader_falls_behind_or_it_is_replaced :: pro
     // the room does.
     pushed:=0
     for pushed<=cap(probes.gone.items) {
-        clear(&made)
-        for i in 0..<GONE_CAPACITY+2 {
-            e:=create(&es)
-            append(&made,e)
-            add(&probes,e,Probe{i32(i)})
-        }
-        table_settle(&probes,&es)
+        fill(&es,&probes,made)
         testing.expect(t,!changes(&probes,&seen).all)
         for e in made {remove(&probes,e)}
         table_settle(&probes,&es)

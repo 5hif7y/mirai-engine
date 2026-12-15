@@ -205,18 +205,23 @@ THEME_DOCUMENT :: `{"tokens":{"ink":"#102030","round":8},
 "nodes":[{"name":"panel","kind":"Box","style":"base","float":{"to":"Surface"},"children":[
     {"name":"play","kind":"Button","style":"button","text":"Play","height":64,"events":{"shown":"pulse"}}]}]}`
 
+@(private="file")
+check_round_trip :: proc(t:^testing.T,r:^Test_Source,expected:[]string,loc:=#caller_location) -> bool {
+    first:=compact(r.bytes)
+    for part in expected {
+        testing.expectf(t,strings.contains(first,part),"the document says %s: %s",part,first,loc=loc)
+    }
+    if !document_of(t,r,first) {return false}
+    return testing.expect_value(t,compact(r.bytes),first,loc=loc)
+}
+
 @(test)
 a_document_with_names_comes_back_the_same_and_changes_nothing_when_written :: proc(t:^testing.T) {
     r:Test_Source
     if !document_of(t,&r,THEME_DOCUMENT) {return}
-    first:=compact(r.bytes)
-    for expected in ([]string{`"extends":"base"`,`"fill":"ink"`,`"focus":{"extends":"hover"`,`"pressed":{"scale":0.9`,`"width":"grow"`,`"radius":"round"`,`"pulse":{"scale":[1,1.2]`,`"height":64`}) {
-        testing.expectf(t,strings.contains(first,expected),"the document names %s: %s",expected,first)
-    }
-    testing.expect(t,!strings.contains(first,"#ff0000\",\"fields"),"no field masks")
-    if !document_of(t,&r,first) {return}
+    testing.expect(t,!strings.contains(compact(r.bytes),"#ff0000\",\"fields"),"no field masks")
+    if !check_round_trip(t,&r,{`"extends":"base"`,`"fill":"ink"`,`"focus":{"extends":"hover"`,`"pressed":{"scale":0.9`,`"width":"grow"`,`"radius":"round"`,`"pulse":{"scale":[1,1.2]`,`"height":64`}) {return}
     testing.expect(t,r.written.made==0 && r.written.removed==0,"writing what it gave makes and takes nothing")
-    testing.expect_value(t,compact(r.bytes),first)
 }
 
 @(test)
@@ -229,13 +234,8 @@ a_look_that_extends_a_style_follows_it_and_comes_back_the_same :: proc(t:^testin
     testing.expect_value(t,serial.text_field(r.style_infos[b].extends[:]),"label")
     testing.expect_value(t,r.styles[b].text.color,ui.Color{0x11,0x22,0x33,255})
     testing.expect_value(t,r.styles[b].radius,[4]f32{9,9,9,9})
-    first:=compact(r.bytes)
-    for expected in ([]string{`"look":{"extends":"label","radius":9`,`"hover":{"scale":1.1`}) {
-        testing.expectf(t,strings.contains(first,expected),"the document says %s: %s",expected,first)
-    }
-    testing.expect(t,!strings.contains(first,`"radius":9,"hover":{"color"`),"it does not copy the style's own")
-    if !document_of(t,&r,first) {return}
-    testing.expect_value(t,compact(r.bytes),first)
+    testing.expect(t,!strings.contains(compact(r.bytes),`"radius":9,"hover":{"color"`),"it does not copy the style's own")
+    if !check_round_trip(t,&r,{`"look":{"extends":"label","radius":9`,`"hover":{"scale":1.1`}) {return}
     // A later change of the style reaches the look.
     if !document_of(t,&r,`{"styles":{"label":{"size":20,"color":"#445566","hover":{"color":"#000000"}}}}`) {return}
     b=int(r.nodes[1].style)
@@ -289,12 +289,7 @@ a_gauge_says_its_arc_and_an_image_its_tint_and_both_come_back_the_same :: proc(t
     testing.expect_value(t,gauge.arc,[2]f32{-0.375,0.75})
     testing.expect_value(t,gauge.stroke_width,f32(10))
     testing.expect_value(t,r.styles[r.nodes[1].style].fill,ui.Color{0xff,0x80,0x00,255})
-    first:=compact(r.bytes)
-    for expected in ([]string{`"arc_start":-0.375`,`"arc_sweep":0.75`,`"look":{"extends":"icon","fill":"#ff8000"`}) {
-        testing.expectf(t,strings.contains(first,expected),"the document says %s: %s",expected,first)
-    }
-    if !document_of(t,&r,first) {return}
-    testing.expect_value(t,compact(r.bytes),first)
+    if !check_round_trip(t,&r,{`"arc_start":-0.375`,`"arc_sweep":0.75`,`"look":{"extends":"icon","fill":"#ff8000"`}) {return}
 }
 
 // A style names the cursor of its nodes, and a state another; the document
@@ -308,12 +303,7 @@ a_style_says_its_cursor_by_name_and_comes_back_the_same :: proc(t:^testing.T) {
     disabled:^ui.Tree_Style_Variant
     for &v in r.variants {if int(v.style)==link && v.states=={.Disabled} {disabled=&v}}
     testing.expect(t,disabled!=nil && .Cursor in disabled.patch.fields && disabled.patch.values.cursor==.Not_Allowed)
-    first:=compact(r.bytes)
-    for expected in ([]string{`"cursor":"pointer"`,`"cursor":"not_allowed"`}) {
-        testing.expectf(t,strings.contains(first,expected),"the document says %s: %s",expected,first)
-    }
-    if !document_of(t,&r,first) {return}
-    testing.expect_value(t,compact(r.bytes),first)
+    if !check_round_trip(t,&r,{`"cursor":"pointer"`,`"cursor":"not_allowed"`}) {return}
 
     for bad in ([]string{`"hand"`,`3`,`true`}) {
         refused:Test_Source
@@ -324,51 +314,21 @@ a_style_says_its_cursor_by_name_and_comes_back_the_same :: proc(t:^testing.T) {
 
 @(test)
 document_rejects_duplicate_names_and_incompatible_bindings :: proc(t:^testing.T) {
-    Case :: struct {name,doc,want_substr:string,valid:bool}
-    cases:=[]Case{
-        {
-            name="duplicate node names rejected",
-            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"dup","kind":"Text"},{"name":"dup","kind":"Text"}]}]}`,
-            want_substr="declared twice",
-            valid=false,
-        },
-        {
-            name="Checkbox with bind_selected and no bind_value rejected",
-            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"cb","kind":"Checkbox","bind_selected":"S.on"}]}]}`,
-            want_substr="bind_value",
-            valid=false,
-        },
-        {
-            name="Button with bind_value rejected",
-            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"f","kind":"Button","bind_value":"S.name"}]}]}`,
-            want_substr="bind_value",
-            valid=false,
-        },
-        {
-            name="Image inline look defaults fill to opaque white",
-            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"pic","kind":"Image","look":{"radius":4}}]}]}`,
-            valid=true,
-        },
-        {
-            name="text round-trips cleanly",
-            doc=`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"hud","kind":"Text","text":"{S.hp:0}/{S.max:0}"}]}]}`,
-            valid=true,
-        },
-    }
-    for c in cases {
+    for c in ([]struct{doc,reason:string}{
+        {`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"dup","kind":"Text"},{"name":"dup","kind":"Text"}]}]}`,"declared twice"},
+        {`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"cb","kind":"Checkbox","bind_selected":"S.on"}]}]}`,"bind_value"},
+        {`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"f","kind":"Button","bind_value":"S.name"}]}]}`,"bind_value"},
+    }) {
         r:Test_Source
         why:=edit_source(&r,c.doc)
-        ok:=why==""
-        testing.expectf(t,ok==c.valid,"%s: ok=%v want=%v problem=%q",c.name,ok,c.valid,why)
-        if !c.valid && c.want_substr!="" {
-            testing.expectf(t,strings.contains(why,c.want_substr),"%s: problem %q missing %q",c.name,why,c.want_substr)
-        }
-        if c.name=="Image inline look defaults fill to opaque white" && ok {
-            testing.expect_value(t,r.styles[r.nodes[1].style].fill,ui.WHITE)
-        }
-        if c.name=="text round-trips cleanly" && ok {
-            testing.expect(t,strings.contains(compact(r.bytes),`"text":"{S.hp:0}/{S.max:0}"`))
-        }
+        testing.expectf(t,strings.contains(why,c.reason),"%s: expected %q, got %q",c.doc,c.reason,why)
+    }
+    image,text:Test_Source
+    if document_of(t,&image,`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"pic","kind":"Image","look":{"radius":4}}]}]}`) {
+        testing.expect_value(t,image.styles[image.nodes[1].style].fill,ui.WHITE)
+    }
+    if document_of(t,&text,`{"nodes":[{"name":"root","kind":"Box","children":[{"name":"hud","kind":"Text","text":"{S.hp:0}/{S.max:0}"}]}]}`) {
+        testing.expect(t,strings.contains(compact(text.bytes),`"text":"{S.hp:0}/{S.max:0}"`))
     }
 }
 

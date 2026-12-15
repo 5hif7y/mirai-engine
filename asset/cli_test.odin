@@ -7,7 +7,6 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import anim "mirai:std/anim"
-import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
@@ -113,22 +112,29 @@ write_assets :: proc(cli:^Cli,types:^Types) {
     document_destroy(&quest)
 }
 
-@(test)
-cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
-    root,has_root:=os.lookup_env("MIRAI_ROOT",context.temp_allocator)
+@(private="file")
+cli_build :: proc(t:^testing.T,name:string) -> (cli:Cli,root:string,ok:bool) {
+    has_root:bool
+    root,has_root=os.lookup_env("MIRAI_ROOT",context.temp_allocator)
     if !has_root {
         log.warn("MIRAI_ROOT is not set: the mirai asset command was not run. Use `mirai test asset`.")
         return
     }
     compiler,has_compiler:=os.lookup_env("MIRAI_ODIN",context.temp_allocator)
     if !has_compiler || compiler=="" {compiler="odin"}
-    cli:=Cli{t=t,folder=base.test_folder(t,"cli")}
-    cli.exe=fmt.tprintf("%s/bin/tests/mirai-asset-cli%s",root,EXE)
+    cli=Cli{t=t,folder=base.test_folder(t,name)}
+    if cli.folder=="" {return}
+    cli.exe=fmt.tprintf("%s/bin/tests/mirai-asset-%s%s",root,name,EXE)
     os.make_directory_all(fmt.tprintf("%s/bin/tests",root))
-    {
-        state,stdout,stderr,error:=subprocess.exec({command={compiler,"build",fmt.tprintf("%s/tools/mirai",root),fmt.tprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes","-o:minimal",fmt.tprintf("-out:%s",cli.exe)}},context.temp_allocator)
-        if !testing.expectf(t,error==nil && state.exit_code==0,"the tool does not build: %v\n%s%s",error,string(stdout),string(stderr)) {return}
-    }
+    state,stdout,stderr,error:=subprocess.exec({command={compiler,"build",fmt.tprintf("%s/tools/mirai",root),fmt.tprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes","-o:minimal",fmt.tprintf("-out:%s",cli.exe)}},context.temp_allocator)
+    ok=testing.expectf(t,error==nil && state.exit_code==0,"the tool does not build: %v\n%s%s",error,string(stdout),string(stderr))
+    return
+}
+
+@(test)
+cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
+    cli,_,built:=cli_build(t,"cli")
+    if !built {return}
     types:Types;types_init(&types);defer types_destroy(&types)
     write_assets(&cli,&types)
     names:=[5]string{"plant.mesh","leaf.tex","leaf.mat","level.scene","water.quest"}
@@ -338,20 +344,8 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
 // what they call is checked in fuzz_test.odin.
 @(test)
 cli_commands_answer_for_damaged_files :: proc(t:^testing.T) {
-    root,has_root:=os.lookup_env("MIRAI_ROOT",context.temp_allocator)
-    if !has_root {
-        log.warn("MIRAI_ROOT is not set: the mirai asset command was not run. Use `mirai test asset`.")
-        return
-    }
-    compiler,has_compiler:=os.lookup_env("MIRAI_ODIN",context.temp_allocator)
-    if !has_compiler || compiler=="" {compiler="odin"}
-    cli:=Cli{t=t,folder=base.test_folder(t,"cli-damaged")}
-    cli.exe=fmt.tprintf("%s/bin/tests/mirai-asset-damaged%s",root,EXE)
-    os.make_directory_all(fmt.tprintf("%s/bin/tests",root))
-    {
-        state,stdout,stderr,error:=subprocess.exec({command={compiler,"build",fmt.tprintf("%s/tools/mirai",root),fmt.tprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes","-o:minimal",fmt.tprintf("-out:%s",cli.exe)}},context.temp_allocator)
-        if !testing.expectf(t,error==nil && state.exit_code==0,"the tool does not build: %v\n%s%s",error,string(stdout),string(stderr)) {return}
-    }
+    cli,root,built:=cli_build(t,"cli-damaged")
+    if !built {return}
     answered :: proc(cli:^Cli,args:..string) -> int {
         result:=run(cli,..args)
         if result.code<0 || result.code>2 {testing.expectf(cli.t,false,"mirai asset %v ended with %d\n%s",args,result.code,result.err)}

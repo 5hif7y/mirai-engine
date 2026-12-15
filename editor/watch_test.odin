@@ -15,9 +15,7 @@ watch_test_tick :: proc(data,shared,editor,app:rawptr) {
 
 @(test)
 an_agent_run_is_watched_without_input_or_edits_while_the_game_of_the_user_goes_on :: proc(t:^testing.T) {
-    f:=new(Play_Test);defer free(f)
-    if !play_test_open(t,f) {return}
-    defer play_test_close(f)
+    f:=play_test_open(t);if f==nil {return}
     s,app,gui,selection,original:=&f.s,&f.app,&f.gui,&f.selection,f.original
     f.info.loops[.Game][.Fixed]=watch_test_tick
     layout:=gui.layout

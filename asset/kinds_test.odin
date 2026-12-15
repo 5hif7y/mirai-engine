@@ -261,10 +261,8 @@ mesh_refuses_descriptions_and_files_with_ranges_outside_their_tables :: proc(t:^
     defer document_destroy(&doc)
     levels,_:=document_table(&doc,"levels")
     testing.expect_value(t,serial.value_set(&doc.schema,doc.tables[levels].columns[0].type,document_cell(&doc,levels,0,0),"cluster_count",u64(3)),serial.Path_Error.None)
-    w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
-    testing.expect_value(t,document_write(&doc,&w),Error.None)
     a:Asset
-    testing.expect_value(t,asset_open(&a,serial.writer_bytes(&w)),Error.None)
+    if !test_reopen(t,&doc,&a) {return}
     defer asset_close(&a)
     _,error:=mesh_view(&a,&types)
     testing.expect_value(t,error,Error.Corrupt)
@@ -273,9 +271,7 @@ mesh_refuses_descriptions_and_files_with_ranges_outside_their_tables :: proc(t:^
     material:Document
     testing.expect_value(t,material_document(&material,&types,{info=MATERIAL_DEFAULTS}),Error.None)
     defer document_destroy(&material)
-    serial.writer_reset(&w)
-    document_write(&material,&w)
-    testing.expect_value(t,asset_open(&wrong,serial.writer_bytes(&w)),Error.None)
+    if !test_reopen(t,&material,&wrong) {return}
     defer asset_close(&wrong)
     _,kind_error:=mesh_view(&wrong,&types)
     testing.expect_value(t,kind_error,Error.Invalid)
@@ -341,10 +337,8 @@ texture_round_trips_every_format_and_checks_level_sizes :: proc(t:^testing.T) {
     defer document_destroy(&doc)
     mips,_:=document_table(&doc,"mips")
     serial.value_set(&doc.schema,doc.tables[mips].columns[0].type,document_cell(&doc,mips,0,1),"offset",u64(80))
-    w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
-    document_write(&doc,&w)
     a:Asset
-    testing.expect_value(t,asset_open(&a,serial.writer_bytes(&w)),Error.None)
+    if !test_reopen(t,&doc,&a) {return}
     defer asset_close(&a)
     _,error:=texture_view(&a,&types)
     testing.expect_value(t,error,Error.Corrupt)
@@ -419,11 +413,10 @@ texture_layers_keep_each_image_of_every_level :: proc(t:^testing.T) {
     }
     doc:Document
     testing.expect_value(t,texture_document(&doc,&types,{id={5,6},width=4,height=4,layers=6,format=.BC6H,flags={.Cube},mips=levels[:]}),Error.None)
-    w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
-    document_write(&doc,&w)
-    document_destroy(&doc)
     a:Asset
-    testing.expect_value(t,asset_open(&a,serial.writer_bytes(&w)),Error.None)
+    ok:=test_reopen(t,&doc,&a)
+    document_destroy(&doc)
+    if !ok {return}
     view,error:=texture_view(&a,&types)
     testing.expect_value(t,error,Error.None)
     testing.expect(t,view.info.layers==6 && .Cube in view.info.flags &&

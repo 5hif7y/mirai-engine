@@ -54,52 +54,42 @@ merged_scene :: proc(t:^testing.T,types:^Types,origin,ours,theirs:^Scene,merged:
 }
 
 @(test)
-merge_keeps_what_each_side_changed_in_other_fields :: proc(t:^testing.T) {
+merge_keeps_independent_changes_and_reports_overlapping_fields :: proc(t:^testing.T) {
     types:Types;types_init(&types);defer types_destroy(&types)
-    origin,ours,theirs,merged:Scene
+    origin:Scene
     origin_scene(t,&types,&origin);defer scene_destroy(&origin)
-    scene_copy(t,&types,&origin,&ours);defer scene_destroy(&ours)
-    scene_copy(t,&types,&origin,&theirs);defer scene_destroy(&theirs)
-    moved:=transform(5,0,0)
-    scene_set(&ours,A,"Transform",&moved)
-    scaled:=transform(0,0,0);scaled.scale={2,2,2}
-    scene_set(&theirs,A,"Transform",&scaled)
-    brighter:=Test_Light{{1,1,1},7,10}
-    scene_set(&theirs,A,"Light",&brighter)
-    scene_entity_rename(&theirs,B,"Bee")
+    for c in ([]struct{ours,theirs,scale:f32,conflict:bool}{{5,0,2,false},{1,2,1,true}}) {
+        ours,theirs,merged:Scene
+        scene_copy(t,&types,&origin,&ours);defer scene_destroy(&ours)
+        scene_copy(t,&types,&origin,&theirs);defer scene_destroy(&theirs)
+        mine,yours:=transform(c.ours,0,0),transform(c.theirs,0,0)
+        yours.scale={c.scale,c.scale,c.scale}
+        scene_set(&ours,A,"Transform",&mine)
+        scene_set(&theirs,A,"Transform",&yours)
+        if !c.conflict {
+            brighter:=Test_Light{{1,1,1},7,10}
+            scene_set(&theirs,A,"Light",&brighter)
+            scene_entity_rename(&theirs,B,"Bee")
+        }
 
-    m:Merge;defer merge_destroy(&m)
-    merged_scene(t,&types,&origin,&ours,&theirs,&merged,&m);defer scene_destroy(&merged)
-    testing.expect_value(t,len(m.conflicts),0)
-    got,_:=scene_get(&merged,A,"Transform",Test_Transform)
-    testing.expect(t,got.position==[3]f32{5,0,0} && got.scale==[3]f32{2,2,2})
-    light,_:=scene_get(&merged,A,"Light",Test_Light)
-    testing.expect_value(t,light.intensity,7)
-    row,_:=scene_entity_find(&merged,B)
-    testing.expect_value(t,scene_entity(&merged,row).name,"Bee")
-}
-
-@(test)
-merge_lists_a_value_both_sides_changed_and_keeps_ours :: proc(t:^testing.T) {
-    types:Types;types_init(&types);defer types_destroy(&types)
-    origin,ours,theirs,merged:Scene
-    origin_scene(t,&types,&origin);defer scene_destroy(&origin)
-    scene_copy(t,&types,&origin,&ours);defer scene_destroy(&ours)
-    scene_copy(t,&types,&origin,&theirs);defer scene_destroy(&theirs)
-    mine,yours:=transform(1,0,0),transform(2,0,0)
-    scene_set(&ours,A,"Transform",&mine)
-    scene_set(&theirs,A,"Transform",&yours)
-
-    m:Merge;defer merge_destroy(&m)
-    merged_scene(t,&types,&origin,&ours,&theirs,&merged,&m);defer scene_destroy(&merged)
-    testing.expect_value(t,len(m.conflicts),1)
-    conflict:=m.conflicts[0]
-    testing.expect_value(t,conflict.kind,Merge_Kind.Value)
-    testing.expect_value(t,conflict.path,"Transform[@0x0000000000000010].value.position")
-    testing.expect_value(t,conflict.table,"Transform")
-    testing.expect_value(t,conflict.key,u64(A))
-    got,_:=scene_get(&merged,A,"Transform",Test_Transform)
-    testing.expect(t,got.position==[3]f32{1,0,0})
+        m:Merge;defer merge_destroy(&m)
+        merged_scene(t,&types,&origin,&ours,&theirs,&merged,&m);defer scene_destroy(&merged)
+        got,found:=scene_get(&merged,A,"Transform",Test_Transform)
+        testing.expect(t,found && got.position==mine.position && got.scale==yours.scale)
+        if !testing.expect_value(t,len(m.conflicts),int(c.conflict)) {continue}
+        if c.conflict {
+            conflict:=m.conflicts[0]
+            testing.expect_value(t,conflict.kind,Merge_Kind.Value)
+            testing.expect_value(t,conflict.path,"Transform[@0x0000000000000010].value.position")
+            testing.expect_value(t,conflict.table,"Transform")
+            testing.expect_value(t,conflict.key,u64(A))
+        } else {
+            light,_:=scene_get(&merged,A,"Light",Test_Light)
+            testing.expect_value(t,light.intensity,7)
+            row,_:=scene_entity_find(&merged,B)
+            testing.expect_value(t,scene_entity(&merged,row).name,"Bee")
+        }
+    }
 }
 
 @(test)

@@ -6,6 +6,7 @@ import "core:strings"
 import "core:testing"
 import "mirai:core"
 import "mirai:editor/api"
+import erender "mirai:engine/render"
 import "mirai:host"
 import gpu "mirai:render"
 import "mirai:std/jobs"
@@ -171,4 +172,49 @@ audit_depth_keeps_the_furthest_opaque_sample_or_sky :: proc(t:^testing.T) {
         audit_depth(grid,c.source,c.width,c.height)
         for d,i in c.expected {testing.expect_value(t,grid.depth[i],d)}
     }
+}
+
+@(test)
+game_capture_lays_out_the_camera_and_hud_at_the_output_aspect :: proc(t:^testing.T) {
+    app:=host.App{drawable={1456,720},density=2}
+    app.ui_input.size={728,360}
+    view:=core.View{size={1456,720}}
+    graphics:=erender.Graphics_Settings{resolution=720}
+    for c in ([]struct{width,height:int,pixels:[2]i32}{
+        {1440,900,{1440,900}},{900,1440,{900,1440}},{728,0,{728,360}},{0,0,{1456,720}},
+    }) {
+        size:=api_capture_size(app.drawable,c.width,c.height)
+        target:=api_game_target(&app,&view,size,&graphics)
+        testing.expect_value(t,graphics.resolution,gpu.RESOLUTION_NATIVE)
+        pixels:=[2]f32{f32(c.pixels.x),f32(c.pixels.y)}
+        testing.expect_value(t,app.drawable,c.pixels)
+        testing.expect_value(t,host.app_scene_size(&app),pixels)
+        testing.expect_value(t,view.size,pixels)
+        testing.expect_value(t,host.app_ui_size(&app)*app.density,pixels)
+        api_game_target_restore(target)
+        testing.expect_value(t,graphics.resolution,720)
+        testing.expect_value(t,view.size,[2]f32{1456,720})
+        testing.expect_value(t,app.drawable,[2]i32{1456,720})
+        testing.expect_value(t,app.ui_input.size,[2]f32{728,360})
+    }
+}
+
+@(test)
+capture_reports_the_active_preset_and_each_unsettled_subsystem :: proc(t:^testing.T) {
+    for gi in ([2]bool{false,true}) {for exposure in ([2]bool{false,true}) {
+        for textures in ([2]bool{false,true}) {
+            why:=api_settling_reason(gi,exposure,textures)
+            testing.expect_value(t,why!="",gi || exposure || textures)
+            testing.expect_value(t,strings.contains(why,"GI probes"),gi)
+            testing.expect_value(t,strings.contains(why,"exposure"),exposure)
+            testing.expect_value(t,strings.contains(why,"textures"),textures)
+        }
+    }}
+    r:=new(gpu.Renderer)
+    defer free(r)
+    app:=host.App{renderer=r}
+    g:=erender.GRAPHICS_SETTINGS_DEFAULT
+    erender.graphics_preset_apply(&g,.Medium)
+    seen:=api_capture_seen(&app,&g,3)
+    testing.expect(t,seen.preset=="Medium" && seen.settling && seen.settling_reason=="textures")
 }

@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "mirai:core"
 import "mirai:editor/api"
+import erender "mirai:engine/render"
 import "mirai:std/serial"
 
 // Requests pushed to the queues of the game that plays, as its functions
@@ -24,9 +25,32 @@ Api_Play_Push_Params :: struct {
     player:int `mirai:"optional,min=0,max=3,label=the run of that player of a game a turn plays on the network"`,
 }
 
+Api_Play_Preset_Params :: struct {
+    preset:Api_Settings_Set_Params_Graphics_Preset `mirai:"label=Quality for this run only"`,
+    player:int `mirai:"optional,min=0,max=3,label=Network peer, 0 for the server"`,
+}
+
+Api_Play_Preset_Result :: struct {
+    preset:string `mirai:"label=Active graphics quality"`,
+}
+
+@(private)
+api_play_preset :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Play_Preset_Params)
+    r,ok:=api_play_own_run(s,call,p.player)
+    if !ok {return}
+    g:=core.world_storage_of(run_ref(s,r),erender.Graphics_Settings)
+    if g==nil {api.call_fail(call,api.INVALID_PARAMS,"The project has no graphics settings");return}
+    erender.graphics_preset_apply(g,erender.Graphics_Quality(p.preset))
+    api.call_result(call,Api_Play_Preset_Result).preset=graphics_quality_label(erender.graphics_quality_of(g^))
+}
+
 @(private)
 api_play_edit_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="play.push",params=type_info_of(Api_Play_Push_Params),summary="Pushes requests to a queue storage of the game of the caller, as its functions push them (Seat_Requests, Spawns or one of the game); the functions that take it read them in the next tick.",result=type_info_of(Api_Play_Push_Result),run=api_play_push})
+    api_register(s,st,{name="play.preset",params=type_info_of(Api_Play_Preset_Params),
+        summary="Sets graphics quality for the running game without writing project or machine settings.",
+        result=type_info_of(Api_Play_Preset_Result),run=api_play_preset})
     api_play_input_register(s,st)
 }
 

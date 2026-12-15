@@ -149,7 +149,9 @@ isolated from the user's Play.
 - `play.step`: advances through real device input (`segments`, `for` as ticks or `"1.5s"`, `until`
   conditions, `trace` with `every`, `drive`/`look_at`).
 - `play.audit` / `scene.audit` & `mirai play audit [--ticks N] [--budget-ms MS] [--explore]
-  [--copy]`:
+  [--copy] [--preset Medium]`:
+  - The CLI sets `play.preset` on the run before exploring or auditing and checks the active
+    preset afterward. A borrowed game keeps that quality until changed or stopped.
   - `total_errors`, `total_warnings` and `total_info` count every finding. The 64 slots in
     `flags` prioritize errors over warnings and warnings over info. `truncated` counts omitted
     findings. Any error makes `passed` false.

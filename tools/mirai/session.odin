@@ -18,7 +18,7 @@ import "mirai:std/subprocess"
 import "mirai:std/base"
 import "mirai:store"
 
-SESSION_USAGE :: "session start|restart|stop|status|sync [project] [paths of sync] [--release] [--no-build] [--copy|--sandbox] [--size WxH] [--force] [--orphans] [--timeout S] [--store folder] [editor arguments]"
+SESSION_USAGE :: "session start|restart|stop|status|sync [project] [paths of sync] [--release] [--no-build] [--copy|--sandbox] [--size WxH [--no-native-resolution]] [--force] [--orphans] [--timeout S] [--store folder] [editor arguments]"
 SESSION_SANDBOX_FILE :: "session.sandbox"
 
 SESSION_FILE :: api.SESSION_FILE
@@ -91,6 +91,7 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
     args:[]string
     options.mode,args=build_mode_take(arguments)
     editor_args:=make([dynamic]string,context.temp_allocator)
+    no_native:=false
     for i:=0;i<len(args);i+=1 {
         switch args[i] {
         case "--no-build": options.no_build=true
@@ -98,6 +99,7 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
         case "--orphans":  options.orphans=true
         case "--copy":     options.copy=true
         case "--sandbox":  options.sandbox=true
+        case "--no-native-resolution": no_native=true
         case "--size":
             valid:bool
             if i+1<len(args) {options.size,valid=render_size_parse(args[i+1])}
@@ -125,6 +127,11 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
     if options.size!={} && (slice.contains(editor_args[:],"--width") || slice.contains(editor_args[:],"--height")) {
         return {},"--size is what the view renders, and --width and --height the window it is in: give one or the other"
     }
+    native:=slice.contains(editor_args[:],"--native-resolution")
+    if no_native && (options.size=={} || native) {
+        return {},"--no-native-resolution requires --size and conflicts with --native-resolution"
+    }
+    if options.size!={} && !native && !no_native {append(&editor_args,"--native-resolution")}
     options.editor_args=editor_args[:]
     return options,""
 }

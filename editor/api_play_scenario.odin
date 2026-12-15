@@ -3,6 +3,7 @@ package editor
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "mirai:core"
 import "mirai:editor/api"
@@ -85,9 +86,15 @@ Api_Scenario_Step :: struct {
 Scenario :: struct {
     scene:string `mirai:"optional"`,
     start:serial.Json `mirai:"optional"`,
+    network:struct {
+        clients:int,
+        dedicated:bool `mirai:"optional"`,
+        latency_ms:int `mirai:"optional"`,
+    } `mirai:"optional"`,
     steps:[]Scenario_Step,
 }
 Scenario_Step :: struct {
+    player:int `mirai:"transient"`,
     name:string `mirai:"optional"`,
     method:string,
     params:serial.Json `mirai:"optional"`,
@@ -106,6 +113,13 @@ scenario_parse :: proc(text:string,allocator:=context.allocator) -> (sc:Scenario
     if problem=serial.text_decode(text,&sc,allocator);problem!="" {return {},fmt.aprintf("the file: %s",problem,allocator=allocator)}
     if len(sc.steps)==0 {return {},`steps: give the steps in order, as [{"method": "play.step", "params": {"for": 60}}, {"method": "play.check", "params": {"conditions": [...]}}]`}
     if len(sc.steps)>API_SCENARIO_STEPS {return {},fmt.aprintf("steps: %d steps, and a scenario takes %d at most: split it into several files",len(sc.steps),API_SCENARIO_STEPS,allocator=allocator)}
+    if n:=sc.network;n!={} || api.json_member(text,"network")!="" {
+        if sc.start!="" {return {},"network replaces start: give only one"}
+        if n.clients<1 || n.clients>=PLAYER_PROCESSES {return {},"network.clients must be 1 to 3"}
+        if n.latency_ms<0 || n.latency_ms>500 {return {},"network.latency_ms must be 0 to 500 one way"}
+        sc.start=serial.Json(fmt.aprintf(`{{"players":%d,"online":%d,"ping_ms":%d}}`,
+            n.dedicated?0:1,n.clients,n.latency_ms*2,allocator=allocator))
+    }
     if sc.start=="" {sc.start="{}"}
     if !strings.has_prefix(string(sc.start),"{") {return {},"start: give the params of play.start as an object, as {\"players\": 1}"}
     for &step,i in sc.steps {
@@ -139,7 +153,14 @@ api_scenario_check :: proc(server:^api.Server,sc:^Scenario,allocator:=context.al
             return fmt.aprintf(`steps[%d].params: a scenario plays the game: give %s "world": "Game"`,i,step.method,allocator=allocator)
         }
         mark:=base.arena_mark(&server.scratch)
-        _,_,error,read:=api.params_read(server,method,string(step.params))
+        _,shaped,error,read:=api.params_read(server,method,string(step.params))
+        if read && sc.network.clients>0 {
+            step.player=scenario_player(shaped)
+            if step.player<0 || step.player>sc.network.clients {
+                base.arena_rewind(&server.scratch,mark)
+                return fmt.aprintf("steps[%d].params.player: expected 0 to %d",i,sc.network.clients,allocator=allocator)
+            }
+        }
         base.arena_rewind(&server.scratch,mark)
         if !read {return fmt.aprintf("steps[%d].params: %s",i,error.message,allocator=allocator)}
         if method.params==serial.TYPE_NONE && !api.json_valid(allocator,string(step.params)) {return fmt.aprintf("steps[%d].params: not valid JSON",i,allocator=allocator)}
@@ -151,6 +172,21 @@ api_scenario_check :: proc(server:^api.Server,sc:^Scenario,allocator:=context.al
         if !read {return fmt.aprintf("start: %s",error.message,allocator=allocator)}
     }
     return ""
+}
+
+@(private)
+scenario_player :: proc(params:string) -> int {
+    player,_:=strconv.parse_int(api.json_member(params,"player"),10)
+    return player
+}
+
+// Owner 0 is the interactive window. Negative IDs cannot belong to a turn.
+// CLI scenarios need the same detached, tick-driven runs as a turn.
+@(private)
+api_play_owner :: proc(s:^Session,call:^api.Call) -> int {
+    owner:=ai_task_of_call(s,call)
+    if st:=api_state(s);owner==0 && st!=nil && st.network_scenario {return -1}
+    return owner
 }
 
 // The scenario files path names: the file, or the files of a folder in the
@@ -317,8 +353,8 @@ api_scenario_evidence :: proc(s:^Session,call:^api.Call,r:^Run,step:^Api_Scenari
     }
     out.recent_events,_=api_history_events(r.history,tick-min(tick,59),tick,16,a)
     if capture && s.app.renderer!=nil {
-        params:=fmt.aprintf(`{{"of":"Game","path":".mirai/captures/scenario-%016x.png"}}`,
-            base.hash64(transmute([]u8)path),allocator=a)
+        params:=fmt.aprintf(`{{"of":"Game","player":%d,"path":".mirai/captures/scenario-%016x.png"}}`,
+            r.player,base.hash64(transmute([]u8)path),allocator=a)
         buffer:[4096]u8
         if answer,_,ok:=api_scenario_call(call.server,"capture",params,buffer[:]);ok {
             fields:[1]string
@@ -341,6 +377,7 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Ro
     answer_buffer:[4096]u8
     fail :: proc(call:^api.Call,format:string,args:..any) -> string {return fmt.aprintf(format,..args,allocator=call.allocator)}
     if run_find(s,owner)!=nil {return nil,fail(call,"a game is already playing: stop it (play.stop) and run the scenario again"),0}
+    if check!=nil && sc.network.clients>0 {return nil,"Rollback needs a standalone game",0}
     if sc.scene!="" {
         target:=scene_file(s,sc.scene)
         if target=="" {return nil,fail(call,"scene: %q is not a path of a file",sc.scene),0}
@@ -355,10 +392,14 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Ro
             }
         }
     }
+    st:=api_state(s)
+    st.network_scenario=sc.network.clients>0
+    defer st.network_scenario=false
+    owner=api_play_owner(s,call)
     _,error,ok:=api_scenario_call(server,"play.start",string(sc.start),answer_buffer[:])
     if !ok {return nil,fail(call,"play.start: %s",error.message),0}
     defer api_scenario_call(server,"play.stop","{}",answer_buffer[:])
-    if r:=run_find(s,owner);r!=nil {history_of(s,r,scenario=true)}
+    if r:=run_find(s,owner);r!=nil && !st.network_scenario {history_of(s,r,scenario=true)}
     if check!=nil {
         r,_:=api_play_run(s,call)
         if r==nil {return nil,"Rollback needs a local game",0}
@@ -385,7 +426,7 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Ro
         why:=strings.clone(step_error.message,context.temp_allocator)
         held:=answered
         if answered {held,why=scenario_step_held(string(step.params),string(serial.writer_bytes(&answer)))}
-        r,_:=api_play_run(s,call)
+        r,_:=api_play_run(s,call,step.player)
         if r!=nil {
             if t:=core.world_storage_read_of(core.world_read(run_ref(s,r)),core.Time);t.ptr!=nil {tick=t.tick}
         } else if held {
@@ -401,6 +442,7 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Ro
         base.arena_rewind(&server.scratch,mark)
         if !held {
             label:=step.name!=""?step.name:step.method
+            if st.network_scenario {label=fmt.tprintf("%s (player %d)",label,step.player)}
             failure=fail(call,"steps[%d] %s (tick %d): %s",i,label,tick,why)
         }
         report:=Api_Scenario_Step{

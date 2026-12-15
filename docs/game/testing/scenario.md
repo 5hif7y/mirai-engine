@@ -15,7 +15,7 @@ steps advance the game, in order, until the first failure or the end of the file
 ```
 
 - `scene` names the scene it plays; without it, the one open. `start` takes the params of
-  `play.start` (`players`); leave it out for the defaults.
+  `play.start`. For [Network Play](scenario-network.md), use `network` in place of `start`.
 - A step's `method` is any `play.*` method but `play.start`, `play.stop` and scenarios: the game
   starts before the first step and stops after the last. Params are checked against the method's
   schema before the game starts; a wrong key is refused with the keys it takes.
@@ -82,7 +82,7 @@ no closer (`describe play.step` gives the defaults):
 
 ```bash
 mirai play test . shell --timeout 60  # one scenario by name; no name: all of tests/scenarios
-mirai play audit . --ticks 60 --timeout 60  # headless Play + play.audit gate (+ --explore, --copy)
+mirai play audit . --preset Medium --ticks 60 --timeout 60
 ```
 
 Both commands accept `--timeout S` in seconds for opening the session and for each RPC.

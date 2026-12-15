@@ -47,7 +47,8 @@ parts, and `tools/mirai/rpc.odin`, `mcp.odin`, `session.odin`, `capture.odin`.
   reused (warns if binaries/library are stale); windowed editors are never reused/closed (fails
   with pid); unresponsive headless needs `stop --force`. `restart` keeps prior mode/args.
 - **Sizes**: `--size WxH` (start, restart) is what the view renders, the one meaning of a size every
-  measuring command takes (`bench compare`, `bench flight`). The tool opens a window of that size,
+  measuring command takes (`bench compare`, `bench flight`). It implies `--native-resolution` unless
+  `--no-native-resolution` keeps the configured resolution. The tool opens a window of that size,
   reads `graphics.status` after a frame and, when panels and bars take part of it, opens once more
   in a window larger by what they take (`headless_fit`, `session_fit`). A Render resolution under H
   lines, a build whose `graphics.status` has no `rendered`, or a reused session of another size
@@ -84,7 +85,10 @@ prints JSON (`validation`, `console`, `stats`, `diff` via [`mirai image`](image.
 validation errors or SSIM < `--threshold`.
 
 - `mirai capture demo --of Game --out hud.png` needs active Play. It uses the game's camera
-  and includes its HUD. RPC `ui:true` captures the entire editor window.
+  and includes its HUD. `--size WxH` lays out the camera and HUD at that aspect.
+  RPC `ui:true` captures the entire editor window.
+- `--preset Low|Medium|High|Ultra` applies to the image only. Check `preset` and, when
+  `settling` is true, `settling_reason` for GI probes, exposure or textures still pending.
 - The default `--of Scene` resets the window clock (`seconds=0`). `--repeat` reloads and compares
   against `REPEAT_SSIM`. `--view` sets and restores `editor.view_mode.list` (`collision` has no
   lines). `--frames 0` waits for texture streaming.
@@ -107,7 +111,8 @@ needed, calls `play.record`, prints result + validation, and exits 1 on validati
 `mirai play test [project] [scenario...] [--rollback]` runs `play.scenario.run` for named
 [scenarios](../../../../docs/game/testing/scenario.md) or all `tests/scenarios` (auto-building
 editor if code changed). `--rollback` requests per-tick snapshot and replay verification in
-standalone play (`rollback:true`). Exit codes are 0 for pass, 1 for failure and 2 if unable to run.
+standalone play (`rollback:true`). Use a `network` header for stepped multiplayer runs, selecting
+a peer with `params.player`. Exit codes are 0 for pass, 1 for failure and 2 if unable to run.
 
 ## `mirai ui` and `mirai scene`
 

@@ -148,3 +148,20 @@ play_audit_uses_the_report_verdict_and_uncapped_counts :: proc(t:^testing.T) {
     summary,passed=play_audit_summary(&report,"demo",1,0)
     testing.expect(t,!passed && strings.has_prefix(summary,"FAIL demo: 1 error, 2 warnings;"),summary)
 }
+
+@(test)
+capture_and_audit_request_the_same_graphics_presets :: proc(t:^testing.T) {
+    for preset in ([]string{"Low","Medium","High","Ultra"}) {
+        options,problem:=play_audit_options({"demo","--preset",preset,"--ticks","10"})
+        testing.expect(t,problem=="" && options.preset==preset && options.ticks==10,problem)
+        for of in ([]string{"Scene","Game"}) {
+            request:=capture_request(of,"image.png",1440,900,0,preset)
+            testing.expect(t,request.preset==preset && request.width==1440 && request.height==900)
+        }
+    }
+    for args in ([][]string{{"--preset"},{"--preset","Custom"},{"--preset","Low","--preset","High"}}) {
+        _,problem:=play_audit_options(args)
+        testing.expect(t,problem!="")
+        testing.expect_value(t,cmd_capture("",args),2)
+    }
+}

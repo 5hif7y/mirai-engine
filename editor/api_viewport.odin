@@ -43,6 +43,7 @@ Api_Capture_Overlays :: struct {
 Api_Capture_Params :: struct {
     path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=PNG to write: absolute (C:/shots/a.png or /c/shots/a.png as Git Bash writes it) or relative to the folder of the project; its folder is made; the answer is only where it is and its size. Without it one under .mirai/captures and MCP also returns the image"`,
     ui:bool `mirai:"optional,label=The whole window with the editor around what it shows, as the user sees it; false: the image alone"`,
+    preset:Api_Settings_Set_Params_Graphics_Preset `mirai:"optional,label=Quality for this single image only; leaves project and game settings unchanged"`,
     of:Api_Capture_Of `mirai:"optional,label=What the image alone shows. Game: the game of the caller through its camera with its own interfaces. Scene: what the viewport shows through its camera without panels or gizmos or grid or selection. Auto: Game while the caller has one playing, otherwise Scene"`,
     debug:[API_CAPTURE_OVERLAYS][API_CAPTURE_OVERLAY_NAME]u8 `mirai:"optional,text,label=Overlays by name drawn as lines over the image alone and over every cell of a filmstrip, seen through what is in front: bounds the box in the world of each mesh drawn (follow in another color), trajectory the path of follow (or else of the body of the focused seat) along the ticks of a filmstrip, and those of the plugins of the project (skeleton, match, collision, contacts, joints, hitboxes, navigation); an unknown name fails listing those there are. Neither the document nor the viewport changes"`,
     frames:int `mirai:"optional,min=0,max=3600,label=Frames drawn first so that what builds up over time settles; 0: as many as the image needs and its textures streamed in. At most 120 of a game"`,
@@ -80,7 +81,9 @@ Api_Capture_Seen :: struct {
     instances_drawn:int `mirai:"label=Instances drawn in the image; 0 with instances_culled above 0: the camera sees none of what is there; all three 0: nothing is there for it to see"`,
     instances_culled:int `mirai:"label=Instances outside the view of its camera or hidden from it"`,
     instances_occluded:int `mirai:"label=Instances in its view behind something drawn"`,
-    settling:bool `mirai:"label=The GI probes or the exposure still gathered when the image was taken: after a shader reload that changed the probes, a scene shown anew or a camera cut; with frames given, capture again with frames left automatic before comparing it"`,
+    preset:string `mirai:"optional,label=Graphics quality of the captured world, including Custom"`,
+    settling:bool `mirai:"label=Lighting or streaming was still settling at readback"`,
+    settling_reason:string `mirai:"optional,label=Subsystems still settling; leave frames automatic before comparing"`,
 }
 
 Api_Capture_Result :: struct {
@@ -130,6 +133,11 @@ api_capture :: proc(s:^Session,call:^api.Call) {
     if !ok {return}
     if overlays.trajectory && strip==nil {api.call_fail(call,api.INVALID_PARAMS,"trajectory is the path along the ticks of a filmstrip: give every with count, or segments");return}
     region:img.Region
+    override:=api.call_given(call,"preset")
+    if override && (strip!=nil || p.ui) {
+        api.call_fail(call,api.INVALID_PARAMS,"preset applies to one Scene or Game image")
+        return
+    }
     if strip!=nil {
         if p.width>0 || p.height>0 {api.call_fail(call,api.INVALID_PARAMS,"width and height size one image: a filmstrip takes the size of its cell or a region");return}
         if p.ui && r.owner!=0 {api.call_fail(call,api.INVALID_PARAMS,"The window does not show the game of a turn: leave ui out of its filmstrip");return}
@@ -156,6 +164,15 @@ api_capture :: proc(s:^Session,call:^api.Call) {
     // Nothing is drawn while a compilation of programs makes the first frames draw stand-ins.
     if ok,_:=api_view_wait(s,call,p.dt,started,window_frames=!game && strip==nil);!ok {return}
     if strip!=nil {api_filmstrip_run(s,call,strip,path,given=="");return}
+    world:=run_ref(s,r) if game else shown_world(s)
+    graphics:=core.world_storage_of(world,erender.Graphics_Settings)
+    if override && graphics==nil {api.call_fail(call,api.INVALID_PARAMS,"The project has no graphics settings");return}
+    saved:erender.Graphics_Settings
+    if override {
+        saved=graphics^
+        erender.graphics_preset_apply(graphics,erender.Graphics_Quality(p.preset))
+    }
+    defer if override {graphics^=saved}
     debug:[]gpu.Debug_Lines
     build_debug :: proc(s:^Session,call:^api.Call,w:core.World_Ref,overlays:^Api_Capture_Overlays) -> ([]gpu.Debug_Lines,bool) {
         if !api_capture_overlays_any(overlays^) {return nil,true}
@@ -169,11 +186,18 @@ api_capture :: proc(s:^Session,call:^api.Call) {
     pixels:[]u8
     width,height:int
     wait:=p.frames==0?API_CAPTURE_TEXTURES_WAIT:time.Duration(0)
+    seen:Api_Capture_Seen
     if game {
         debug_ok:bool
         debug,debug_ok=build_debug(s,call,run_ref(s,r),&overlays)
         if !debug_ok {return}
-        frame,drawn:=api_game_image(s,call,r,started,p.frames,p.width,p.height,debug)
+        size:[2]i32
+        if p.width>0 || p.height>0 {size=api_capture_size(s.app.drawable,p.width,p.height)}
+        if size.x>4096 || size.y>4096 {
+            api.call_fail(call,api.INVALID_PARAMS,"The resulting game image exceeds 4096 pixels on a side")
+            return
+        }
+        frame,drawn:=api_game_image(s,call,r,started,p.frames,debug,size,&seen)
         if !drawn {return}
         pixels,width,height=frame.pixels,frame.width,frame.height
     } else {
@@ -204,8 +228,10 @@ api_capture :: proc(s:^Session,call:^api.Call) {
         read:bool
         pixels,width,height,read=api_capture_image(s,p.ui,size,p.generated,wait,debug)
         if !read {api.call_failf(call,api.SERVER_ERROR,"The image of %dx%d could not be drawn or read: %s",size.x,size.y,host.app_draw_problem(s.app));return}
+        seen=api_capture_seen(s.app,graphics)
     }
-    seen:=api_capture_seen(s.app)
+    // PNG compression can pump normal frames of the editor.
+    if override {graphics^=saved;override=false}
     if region!={} {
         cropped,error:=img.image_crop({pixels=pixels,width=width,height=height},region,s.app.allocator)
         delete(pixels,s.app.allocator)
@@ -222,14 +248,25 @@ api_capture :: proc(s:^Session,call:^api.Call) {
 // The settled game image before PNG compression can pump window frames and
 // replace the depth and the extension buffers that belong to it.
 @(private)
-api_game_image :: proc(s:^Session,call:^api.Call,r:^Run,started:time.Tick,count,w,h:int,debug:[]gpu.Debug_Lines) -> (frame:img.Image,ok:bool) {
+api_game_image :: proc(s:^Session,call:^api.Call,r:^Run,started:time.Tick,count:int,debug:[]gpu.Debug_Lines,
+    size:=[2]i32{},seen:^Api_Capture_Seen=nil) -> (frame:img.Image,ok:bool) {
     pixels:[]u8
     width,height:int
     frames:=count>0?count:API_CAPTURE_SETTLE
     wait:=count==0?API_CAPTURE_TEXTURES_WAIT:time.Duration(0)
     for {
         drawn:bool
-        pixels,width,height,drawn=api_play_pixels(s,r,frames,wait=wait,debug=debug)
+        {
+            world:=run_ref(s,r)
+            graphics:=core.world_storage_of(world,erender.Graphics_Settings)
+            target:Api_Game_Target
+            if size!={} {target=api_game_target(s.app,core.world_storage_of(world,core.View),size,graphics)}
+            defer if size!={} {api_game_target_restore(target)}
+            pixels,width,height,drawn=api_play_pixels(s,r,frames,wait=wait,debug=debug)
+            if drawn && seen!=nil {
+                seen^=api_capture_seen(s.app,graphics)
+            }
+        }
         if !drawn {api.call_failf(call,api.SERVER_ERROR,"The game could not be drawn: %s",host.app_draw_problem(s.app));return}
         // What those frames found being made: drawn again once it is, its own frames
         // streaming what arrives, without stepping the game.
@@ -238,12 +275,6 @@ api_game_image :: proc(s:^Session,call:^api.Call,r:^Run,started:time.Tick,count,
         delete(pixels,s.app.allocator)
         if !ok {return}
         frames,wait=API_CAPTURE_SETTLE,API_CAPTURE_TEXTURES_WAIT
-    }
-    if size:=api_capture_size({i32(width),i32(height)},w,h);int(size.x)!=width || int(size.y)!=height {
-        scaled,made:=api_pixels_scale(pixels,width,height,size,s.app.allocator)
-        delete(pixels,s.app.allocator)
-        if !made {api.call_failf(call,api.SERVER_ERROR,"The image of %dx%d could not be made: out of memory",size.x,size.y);return}
-        pixels,width,height=scaled,int(size.x),int(size.y)
     }
     return {pixels=pixels,width=width,height=height},true
 }
@@ -254,7 +285,16 @@ api_audit_frame :: proc(s:^Session,call:^api.Call,r:^Run,width:int,file:="") -> 
     if s.app==nil || s.app.renderer==nil || s.project_root=="" || r==nil || width<=0 {return}
     started:=time.tick_now()
     if ready,_:=api_view_wait(s,call,HEADLESS_DT,started,window_frames=false);!ready {return}
-    frame=api_game_image(s,call,r,started,0,width,0,nil) or_return
+    // The audit reads full-size depth and effects after this call. Only its
+    // comparison thumbnail is reduced, preserving the rendered aspect.
+    frame=api_game_image(s,call,r,started,0,nil) or_return
+    if frame.width!=width {
+        size:=api_capture_size({i32(frame.width),i32(frame.height)},width,0)
+        scaled,made:=api_pixels_scale(frame.pixels,frame.width,frame.height,size,s.app.allocator)
+        delete(frame.pixels,s.app.allocator)
+        if !made {api.call_fail(call,api.SERVER_ERROR,"No memory for the audit thumbnail");return {},false}
+        frame={pixels=scaled,width=int(size.x),height=int(size.y)}
+    }
     if file!="" {
         path,writable:=api_output_file(s,call,file,context.temp_allocator)
         if !writable || img.image_write(path,frame)!=.None {
@@ -424,9 +464,24 @@ api_pending_text :: proc(pending:host.App_Pending) -> string {
 
 // What the renderer counted of the image just read from it.
 @(private)
-api_capture_seen :: proc(app:^host.App) -> Api_Capture_Seen {
+api_capture_seen :: proc(app:^host.App,g:^erender.Graphics_Settings=nil,pending:=0) -> (seen:Api_Capture_Seen) {
     stats:=gpu.renderer_stats_of_last_frame(app.renderer)
-    return {int(stats.textures_pending),int(stats.visible_instances),int(stats.culled_instances),int(stats.occluded_instances),gpu.renderer_gi_settling(app.renderer) || gpu.renderer_exposure_settling(app.renderer)}
+    seen.textures_pending=max(pending,int(stats.textures_pending))
+    seen.instances_drawn=int(stats.visible_instances)
+    seen.instances_culled=int(stats.culled_instances)
+    seen.instances_occluded=int(stats.occluded_instances)
+    if g!=nil {seen.preset=graphics_quality_label(erender.graphics_quality_of(g^))}
+    seen.settling_reason=api_settling_reason(gpu.renderer_gi_settling(app.renderer),
+        gpu.renderer_exposure_settling(app.renderer),seen.textures_pending>0)
+    seen.settling=seen.settling_reason!=""
+    return
+}
+
+@(private)
+api_settling_reason :: proc "contextless" (gi,exposure,textures:bool) -> string {
+    reasons:=[8]string{"","GI probes","exposure","GI probes, exposure",
+        "textures","GI probes, textures","exposure, textures","GI probes, exposure, textures"}
+    return reasons[int(gi)+2*int(exposure)+4*int(textures)]
 }
 
 // What capture answers for one image; shown: MCP also gives the image. path
@@ -462,6 +517,47 @@ api_pixels_scale :: proc(pixels:[]u8,width,height:int,size:[2]i32,allocator:runt
         }
     }
     return scaled,true
+}
+
+// A sized host.app_capture_world draws a scene texture without UI. A game
+// needs its full drawable and point layout at the requested aspect instead.
+@(private)
+Api_Game_Target :: struct {
+    app:^host.App,
+    view:^core.View,
+    graphics:^erender.Graphics_Settings,
+    resolution:u32,
+    drawable:[2]i32,
+    points,view_size:[2]f32,
+}
+
+@(private)
+api_game_resize :: proc(app:^host.App,size:[2]i32) {
+    if app.drawable==size {return}
+    app.drawable=size
+    if app.renderer!=nil {
+        gpu.renderer_resize(app.renderer,u32(size.x),u32(size.y),app.density,app.pixel_density)
+    }
+}
+
+@(private)
+api_game_target :: proc(app:^host.App,view:^core.View,size:[2]i32,
+    graphics:^erender.Graphics_Settings) -> (saved:Api_Game_Target) {
+    saved={app=app,view=view,graphics=graphics,drawable=app.drawable,points=app.ui_input.size}
+    if graphics!=nil {saved.resolution,graphics.resolution=graphics.resolution,gpu.RESOLUTION_NATIVE}
+    api_game_resize(app,size)
+    pixels:=[2]f32{f32(size.x),f32(size.y)}
+    app.ui_input.size=pixels/max(app.density,0.01)
+    if view!=nil {saved.view_size,view.size=view.size,pixels}
+    return
+}
+
+@(private)
+api_game_target_restore :: proc(saved:Api_Game_Target) {
+    api_game_resize(saved.app,saved.drawable)
+    saved.app.ui_input.size=saved.points
+    if saved.graphics!=nil {saved.graphics.resolution=saved.resolution}
+    if saved.view!=nil {saved.view.size=saved.view_size}
 }
 
 // The game of a run drawn now in pixels of the allocator of the application: off the screen

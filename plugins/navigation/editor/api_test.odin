@@ -2,9 +2,12 @@ package navigation_editor
 
 import "core:strings"
 import "core:testing"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:editor/api"
+import "mirai:editor/history"
+import scene "mirai:engine/scene"
 import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:project"
@@ -18,6 +21,8 @@ import nav "plugins:navigation/runtime"
 Agent_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),
+    references:core.Table(scene.Scene_Reference),
+    worlds:core.Table(core.World_Transform),
     agents:core.Table(nav.Nav_Agent),
     paths:core.Table(nav.Nav_Path),
     fars:core.Table(nav.Nav_Far),
@@ -216,4 +221,128 @@ the_navigation_overlay_draws_the_mesh_and_the_paths_of_the_agents :: proc(t:^tes
     }
     // The tile and the edges of its polygons, the outline of the corridor and the way to the goal.
     testing.expectf(t,edges>0 && corridor>0 && agent_path>0,"mesh %d, corridor %d, path %d",edges,corridor,agent_path)
+    viewport:editor.Viewport
+    selection:history.Selection
+    defer delete(selection.entities)
+    session.viewport,session.selection=&viewport,&selection
+    view:=Nav_View{paths=true}
+    defer nav_view_free(&view)
+    extras:host.Frame_Extras
+    navigation_view_lines(&session,&view,&extras)
+    if !testing.expect(t,extras.debug_count==1) {return}
+    count:=extras.debug[0].count
+    testing.expect_value(t,count,corridor+agent_path)
+    // Selecting a non-agent leaves all paths visible. A mesh contributes only its own lines.
+    append(&selection.entities,core.create(&world.entities))
+    other:=core.create(&world.entities)
+    core.add(&world.paths,other,nav.Nav_Path{state=.Waiting,goal={2,0,4}})
+    test_world_settle(&world)
+    view.shown.meshes={0}
+    extras.debug_count=0
+    navigation_view_lines(&session,&view,&extras)
+    testing.expect(t,extras.debug_count==2 && extras.debug[1].count==count+4)
+    append(&selection.entities,e)
+    extras.debug_count=0
+    navigation_view_lines(&session,&view,&extras)
+    testing.expect(t,extras.debug_count==2 && extras.debug[1].count==count)
+}
+
+@(test)
+navigation_overlays_compose_and_stay_hidden_during_play :: proc(t:^testing.T) {
+    world:Agent_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    world.navigation.ready,world.navigation.count=true,2
+    defaults:=nav.NAVIGATION_SETTINGS_DEFAULT
+    for &c,i in world.navigation.classes[:2] {c.class=defaults.classes[i]}
+    viewport:editor.Viewport
+    modes:editor.View_Modes
+    session:=editor.Session{info=test_world_info(&world),edit_world=&world,
+                            viewport=&viewport,view_modes=&modes}
+    view:Nav_View
+    navigation_view_modes(&session,&view)
+    names:=[]string{"navigation","navigation.paths","navigation.Flier","navigation.Human.collision"}
+    for name in names {testing.expect(t,editor.view_overlay_set(&session,name,true))}
+    for play in ([]bool{false,true,false}) {
+        session.mode=.Play if play else .Edit
+        modes.count=0
+        navigation_view_modes(&session,&view)
+        for name in names {testing.expect(t,editor.view_overlay_enabled(&session,name)==!play)}
+        testing.expect(t,view.paths==!play)
+        if play {testing.expect(t,view.shown=={})} else {
+            testing.expect(t,view.shown==Nav_Layers{meshes={0,1},collision={0}})
+        }
+    }
+}
+
+@(test)
+baking_writes_and_maintains_sidecars_without_adding_entities :: proc(t:^testing.T) {
+    world:Agent_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    root:=base.test_folder(t,"nav-editor")
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    a:=new(Agent_App)
+    defer free(a)
+    agent_app_open(a,&world)
+    defer agent_app_close(a)
+    a.app.assets=&assets
+    selection:history.Selection
+    defer delete(selection.entities)
+    edits:history.Edits
+    defer history.edits_free(&edits)
+    viewport:editor.Viewport
+    gui:=new(editor.Editor_Ui)
+    defer free(gui)
+    doc:=editor.Document{id={1,2}}
+    doc.path_length=copy(doc.path[:],"maps/yard.scene")
+    s:=editor.Session{info=test_world_info(&world),edit_world=&world,app=&a.app,document=&doc,
+                      selection=&selection,edits=&edits,assets_root=root,headless=true,
+                      viewport=&viewport,gui=gui}
+    section_id:=base.Asset_Id{2,3}
+    section:=core.create(&world.entities)
+    core.add(&world.ids,section,core.Id{7})
+    core.add(&world.references,section,scene.Scene_Reference{scene=section_id,
+             loaded=section_id,state=.Active,extents={5,5,5}})
+    core.add(&world.worlds,section,core.World_Transform{transform={rotation=1,scale=1}})
+    test_world_settle(&world)
+    section_scene:asset.Scene
+    asset.scene_init(&section_scene,&assets.types,section_id)
+    defer asset.scene_destroy(&section_scene)
+    data,err:=asset.scene_bytes(&section_scene,context.temp_allocator)
+    if !testing.expect(t,err==.None) {return}
+    testing.expect(t,asset.registry_memory_set(&assets.registry,"room.scene",data)==.None)
+    n:=&world.navigation
+    n.ready,n.count=true,1
+    n.classes[0].class=nav.NAVIGATION_SETTINGS_DEFAULT.classes[0]
+    count:=len(world.entities.generation)
+    history.edits_rebase(&edits,test_world_ref(&world))
+    for path,i in ([]string{"maps/yard.navmesh","room.navmesh"}) {
+        owner:=doc.id
+        if i==1 {doc.sections.edit=section;owner=section_id}
+        result:Nav_Bake_Result
+        method:=api.Method{result_id=Nav_Bake_Result}
+        call:=api.Call{method=&method,result=&result,allocator=context.temp_allocator}
+        bake_call(&s,&call)
+        if !testing.expect(t,!call.failed,call.error.message) {return}
+        testing.expect(t,result.asset==nav.navmesh_id(owner) && result.path==path)
+        file,found:=asset.registry_find(&assets.registry,result.asset)
+        testing.expect(t,found && file.path==path && file.kind==nav.NAVMESH_KIND)
+        testing.expect_value(t,len(world.entities.generation),count)
+    }
+    kept:Nav_Bake_Kept
+    n.classes[0].config.cell_size=0.25
+    n.revision+=1
+    navigation_bake_keep(&s,&kept)
+    for owner in ([]base.Asset_Id{doc.id,section_id}) {
+        file:asset.Asset
+        id:=nav.navmesh_id(owner)
+        if !testing.expect(t,host.assets_file(&assets,id,nav.NAVMESH_KIND,&file)==.None) {return}
+        defer asset.asset_close(&file)
+        classes,error:=asset.asset_rows(&file,&assets.types,"classes","",nav.Bake_Class)
+        testing.expect(t,error==.None && len(classes)==1 && classes[0].config.cell_size==0.25)
+    }
+    testing.expect_value(t,len(edits.steps),2)
 }

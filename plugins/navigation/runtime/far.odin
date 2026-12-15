@@ -178,13 +178,12 @@ far_request :: proc(paths:^core.Table(Nav_Path),fars:^core.Table(Nav_Far),asked:
 // The part of navigation_agents for what is far, after the agents moved.
 @(private)
 agents_far :: proc(
-    n:core.Ref(Navigation),builds:core.Ref(Navigation_Builds),a:^Navigation_Agents,agents:^core.Table(Nav_Agent,$A),paths:^core.Table(Nav_Path),moves:^core.Table(input.Move_Input),seat_state:core.Ref(input.Seats),
+    n:core.Ref(Navigation),s:^Nav_Sections,a:^Navigation_Agents,agents:^core.Table(Nav_Agent,$A),paths:^core.Table(Nav_Path),moves:^core.Table(input.Move_Input),seat_state:core.Ref(input.Seats),
     fars:^core.Table(Nav_Far),roamings:^core.Table(scene.Roaming),disabled:^core.Table(core.Disabled),
     walks:^core.Table(locomotion.Walk,$B),flights:^core.Table(locomotion.Fly,$C),swims:^core.Table(locomotion.Swim,$D),colliders:^core.Table(phys.Collider,$E),worlds:^core.Table(core.World_Transform,$F),
     placer:core.Placer,bodies:^phys.Body_Requests,events:^Nav_Events,time:core.Time,
 ) {
-    if n.ptr==nil || builds.ptr==nil || !n.ready || !time.playing || time.dt<=0 {return}
-    s:=&builds.ptr.sections
+    if n.ptr==nil || s==nil || !n.ready || !time.playing || time.dt<=0 {return}
     // Roaming follows whether an agent has somewhere to go; one that has, where only away sections are, goes far.
     for row in 0..<core.count(paths) {
         e:=core.entity_at(paths,row)

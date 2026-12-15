@@ -2,7 +2,6 @@ package navigation_editor
 
 import "core:fmt"
 import "core:math/linalg"
-import "core:strings"
 import "mirai:core"
 import "mirai:editor"
 import erender "mirai:engine/render"
@@ -13,7 +12,7 @@ import mm "mirai:std/math"
 import nav "plugins:navigation/runtime"
 import phys "plugins:physics/runtime"
 
-// The Navigation modes of the viewport: the mesh of a class over the lit
+// The Navigation overlays of the viewport: the mesh of a class over the lit
 // image (navigation is the first class, navigation.<class> each one), its
 // polygons by area, walls brighter, the borders between tiles and the links
 // with their arc and direction; for a class of the air, its zones and the
@@ -36,19 +35,21 @@ Nav_View :: struct {
     vertices:[dynamic]erender.Debug_Vertex, // made the first time a mode is shown
     world:rawptr,   // what the lines were made from
     revision:u64,
-    class:int,
+    cached:Nav_Layers,
     count,dropped:int,
     ready:bool,
-    agents:[dynamic]erender.Debug_Vertex, // the paths of the selected agents, made every frame
-    shown:int,      // the class the mode of this frame shows, or -1
-    collision:bool, // the mode shows the collision of the class, not its mesh
-    lines_collision:bool, // what the lines were made of
+    agents:[dynamic]erender.Debug_Vertex, // selected paths or all active paths, made every frame
+    shown:Nav_Layers,
+    paths:bool,
     center:mm.Vec3, // of the collision the lines show
     triangles:[dynamic][3]f32, // read with the colliders of their triangles, the first time the collision is shown
     indices:[dynamic]u32,
     owners:[dynamic]core.Entity,
 }
-NAV_VIEW_DEFAULT :: Nav_View{shown=-1,class=-1}
+Nav_Layers :: struct {
+    meshes,collision:bit_set[0..<nav.NAV_CLASS_CAPACITY;u8],
+}
+NAV_VIEW_DEFAULT :: Nav_View{}
 
 nav_view_free :: proc(v:^Nav_View) {
     delete(v.vertices)
@@ -66,55 +67,75 @@ navigation_view_modes :: proc(s:^editor.Session,view:^Nav_View) {
     if w.data!=nil {n=core.world_storage_of(w,nav.Navigation)}
     reason:=""
     if n==nil {reason="The world shown has no navigation"} else if !n.ready || n.count==0 {reason="The navigation meshes are not made yet"}
-    current:=editor.view_mode_current(s.viewport)
-    view.shown,view.collision=-1,false
-    editor.view_mode_declare(s,{name="navigation",label="Navigation",title="Navigation",group="Advanced",submenu="Navigation",icon=.Target,reason=reason,record=navigation_view_record})
-    if strings.equal_fold(current,"navigation") && reason=="" {view.shown=0}
+    view.shown={}
+    editor.view_mode_declare(s,{name="navigation",label="Navigation",title="Navigation",
+        group="Advanced",submenu="Navigation",icon=.Target,reason=reason,overlay=true})
+    editor.view_mode_declare(s,{name="navigation.paths",label="Paths",title="Navigation paths",
+        group="Advanced",submenu="Navigation",icon=.Move,reason=reason,overlay=true})
+    view.paths=editor.view_overlay_enabled(s,"navigation.paths")
+    if editor.view_overlay_enabled(s,"navigation") {view.shown.meshes+={0}}
     if n==nil {return}
     for i in 0..<n.count {
         name:=base.text_get(n.classes[i].class.name[:])
         mode:=fmt.tprintf("%s%s",NAV_VIEW_PREFIX,name)
-        editor.view_mode_declare(s,{name=mode,label=name,title=fmt.tprintf("Navigation: %s",name),group="Advanced",submenu="Navigation",icon=.Layers,reason=reason,record=navigation_view_record})
-        if strings.equal_fold(current,mode) && reason=="" {view.shown=i}
+        editor.view_mode_declare(s,{name=mode,label=name,title=fmt.tprintf("Navigation: %s",name),
+            group="Advanced",submenu="Navigation",icon=.Layers,reason=reason,overlay=true})
+        if editor.view_overlay_enabled(s,mode) {view.shown.meshes+={i}}
         if nav.class_in_volume(n,i) {continue}
         collision:=fmt.tprintf("%s%s",mode,NAV_VIEW_COLLISION_SUFFIX)
-        editor.view_mode_declare(s,{name=collision,label=fmt.tprintf("%s: collision",name),title=fmt.tprintf("Navigation: what the mesh of %s is made of",name),group="Advanced",submenu="Navigation",icon=.Layers,reason=reason,record=navigation_view_record})
-        if strings.equal_fold(current,collision) && reason=="" {view.shown,view.collision=i,true}
+        editor.view_mode_declare(s,{name=collision,label=fmt.tprintf("%s: collision",name),
+            title=fmt.tprintf("Navigation: what the mesh of %s is made of",name),
+            group="Advanced",submenu="Navigation",icon=.Layers,reason=reason,overlay=true})
+        if editor.view_overlay_enabled(s,collision) {view.shown.collision+={i}}
     }
-    if view.shown>=0 {want(s,w)}
+    if view.shown!={} || view.paths {want(s,w)}
 }
 
 @(step="render",after="render_sync")
 navigation_view_lines :: proc(s:^editor.Session,view:^Nav_View,extras:^host.Frame_Extras) {
-    if view.shown<0 {return}
+    if view.shown=={} && !view.paths {return}
     w:=editor.shown_world(s)
     n:=core.world_storage_of(w,nav.Navigation)
-    if n==nil || view.shown>=n.count {return}
-    if len(view.vertices)==0 {resize(&view.vertices,2*NAV_VIEW_LINES)}
-    lines:=erender.debug_lines_make(view.vertices[:])
-    // The collision follows the camera: made again once it went a quarter of the reach away.
-    center:=s.viewport.camera.position
-    moved:=view.collision && linalg.length(center-view.center)>NAV_VIEW_COLLISION_REACH*0.25
-    if !view.ready || view.world!=w.data || view.revision!=n.revision || view.class!=view.shown || view.lines_collision!=view.collision || moved {
-        if view.collision {
-            draw_collision(&lines,view,core.world_storage_of(w,phys.Physics_State),&n.classes[view.shown],center)
-            view.center=center
-        } else {draw_class(&lines,n,view.shown)}
-        view.world,view.revision,view.class,view.lines_collision=w.data,n.revision,view.shown,view.collision
-        view.count,view.dropped,view.ready=lines.count,lines.dropped,true
+    if n==nil {return}
+    if view.shown!={} {
+        if len(view.vertices)==0 && resize(&view.vertices,2*NAV_VIEW_LINES)!=nil {return}
+        lines:=erender.debug_lines_make(view.vertices[:])
+        center:=s.viewport.camera.position
+        moved:=view.shown.collision!={} && linalg.length(center-view.center)>NAV_VIEW_COLLISION_REACH*0.25
+        if !view.ready || view.world!=w.data || view.revision!=n.revision ||
+           view.cached!=view.shown || moved {
+            for i in 0..<n.count {
+                if i in view.shown.meshes {draw_class(&lines,n,i)}
+                if i in view.shown.collision {
+                    physics:=core.world_storage_of(w,phys.Physics_State)
+                    draw_collision(&lines,view,physics,&n.classes[i],center)
+                }
+            }
+            view.world,view.revision,view.cached,view.center=w.data,n.revision,view.shown,center
+            view.count,view.dropped,view.ready=lines.count,lines.dropped,true
+        }
+        lines.count,lines.dropped=view.count,view.dropped
+        if lines.count>0 {host.extras_debug_lines_add(extras,lines)}
     }
-    lines.count,lines.dropped=view.count,view.dropped
-    if lines.count>0 {host.extras_debug_lines_add(extras,lines)}
-    if s.selection==nil || len(s.selection.entities)==0 {return}
+    if !view.paths || s.app==nil {return}
     paths:=core.world_table_of(w,nav.Nav_Path)
     run:=host.app_world_storage(s.app,w.data,nav.Navigation_Agents)
     if paths==nil || run==nil {return}
-    if len(view.agents)==0 {resize(&view.agents,2*NAV_VIEW_AGENT_LINES)}
-    agent_lines:=erender.debug_lines_make(view.agents[:],depth_test=false)
-    for e in s.selection.entities {
-        if p,found:=core.get(paths,e);found {draw_path(&agent_lines,n,run,e,p)}
+    if len(view.agents)==0 && resize(&view.agents,2*NAV_VIEW_AGENT_LINES)!=nil {return}
+    lines:=erender.debug_lines_make(view.agents[:],depth_test=false)
+    selected:=false
+    if s.selection!=nil {
+        for e in s.selection.entities {
+            if p,found:=core.get(paths,e);found {
+                selected=true
+                draw_path(&lines,n,run,e,p)
+            }
+        }
     }
-    if agent_lines.count>0 {host.extras_debug_lines_add(extras,agent_lines)}
+    if !selected {
+        for p,i in paths.values[:core.count(paths)] {draw_path(&lines,n,run,paths.entities[i],p)}
+    }
+    if lines.count>0 {host.extras_debug_lines_add(extras,lines)}
 }
 
 // The navigation of a world over the image capture takes with debug navigation, with no
@@ -153,9 +174,17 @@ draw_class :: proc(lines:^erender.Debug_Lines,n:^nav.Navigation,class:int) {
 
 // The corridor and path of agent e, walking or flying; nothing without a route.
 draw_path :: proc(lines:^erender.Debug_Lines,n:^nav.Navigation,run:^nav.Navigation_Agents,e:core.Entity,p:nav.Nav_Path) {
+    if p.state!=.Moving && p.state!=.Waiting && p.state!=.Crossing {return}
+    goal:=mm.Vec3(p.goal)+mm.Vec3{0,NAV_VIEW_LIFT*2,0}
+    erender.debug_line(lines,goal-{0.2,0,0},goal+{0.2,0,0},AGENT_COLOR)
+    erender.debug_line(lines,goal-{0,0,0.2},goal+{0,0,0.2},AGENT_COLOR)
     if p.class<0 || int(p.class)>=n.count {return}
     route:=nav.agent_route(run,e)
     if route==nil {return}
+    if p.state==.Crossing {
+        up:=mm.Vec3{0,NAV_VIEW_LIFT*2,0}
+        erender.debug_line(lines,route.from+up,route.to+up,LINK_COLOR)
+    }
     if nav.class_in_volume(n,int(p.class)) {
         draw_flier(lines,&n.classes[p.class].volume,p,&route.corridor)
     } else {draw_agent(lines,&n.classes[p.class].mesh,p,route)}
@@ -180,7 +209,6 @@ draw_agent :: proc(lines:^erender.Debug_Lines,mesh:^ai.Nav_Mesh,p:nav.Nav_Path,r
     corners:[16]ai.Nav_Corner
     count,_:=ai.nav_straight_path(mesh,corridor.position,corridor.target,corridor.path[:clamp(corridor.count,0,ai.NAV_CORRIDOR_CAPACITY)],corners[:])
     for i in 1..<count {erender.debug_line(lines,corners[i-1].position+up,corners[i].position+up,AGENT_COLOR)}
-    if p.state==.Crossing {erender.debug_line(lines,route.from+up,route.to+up,LINK_COLOR)}
 }
 
 // The path of an agent that flies: the cells of its corridor and its path pulled tight to the goal.
@@ -265,10 +293,6 @@ draw_collision :: proc(lines:^erender.Debug_Lines,view:^Nav_View,physics:^phys.P
     }
     if !complete {lines.dropped+=1}
 }
-
-// The lines go over the lit image: the pass of the mode draws nothing.
-@(private)
-navigation_view_record :: proc(pass:^erender.Pass,user:rawptr) {}
 
 // A color for an area: walkable in green, blocked never drawn, the rest spread around the hue circle.
 area_color :: proc "contextless" (area:u8,bright:bool) -> mm.Vec4 {

@@ -124,7 +124,7 @@ NAVIGATION_SETTINGS_DEFAULT :: Navigation_Settings{
         2={name={0='S',1='w',2='i',3='m',4='m',5='e',6='r'},space=.Water,radius=0.3,height=1.8},
     },
     cell_size=0.15,cell_height=0.1,tile_cells=64,max_tiles=1024,max_links=4096,builds=4,
-    path_iterations=2048,avoidance_reach=160,
+    resident=128,path_iterations=2048,avoidance_reach=160,
 }
 
 // In a run, the tiles and zones of the meshes build only within the reach of
@@ -202,6 +202,7 @@ Navigation :: struct {
     made:u32,                     // times its meshes were made anew: a search begun in those before reads nothing of these
     kept:[3]u64 `mirai:"transient"`, // source uid and revision, then local revision (meshes_of)
     cursor:phys.Static_Cursor `mirai:"transient"`, // static collision changes (static_resume)
+    build_tick:u64, // publication clock, including editor ticks before Play
     stats:Build_Stats,
     ready:bool,
 }
@@ -213,7 +214,7 @@ Class_Mesh :: struct {
     config:ai.Nav_Build_Config,
     volume:ai.Nav_Volume,                // of a class of the air or the water, instead of the mesh
     volume_config:ai.Nav_Volume_Config,
-    ready_keys,loading_keys:[]u64 `mirai:"transient"`, // rebuilt from marks on copy
+    ready_keys,loading_keys:[]u64 `mirai:"transient"`, // queue order retained across copies
     marks:base.Hash_Map(Tile_Mark),      // by tile or zone coordinate; changed through mark_set
     pending:int,                         // tiles that wait for a build or build: searches that find no surface wait for them
     instant_ready:int,                  // queued gates that can use a cached field
@@ -326,6 +327,25 @@ class_marks_init :: proc(c:^Class_Mesh,tiles:int) -> bool {
     return true
 }
 
+// A tile held by the replay journal can be published into two worlds while
+// both are alive. Its geometry stays shared, but each mesh must own the heads
+// of its connection lists, just as it does for tiles from nav_mesh_copy.
+@(private)
+tile_publish :: proc(mesh:^ai.Nav_Mesh,data:ai.Nav_Tile_Data) -> bool {
+    heads,err:=make([]u32,len(data.polys),mesh.allocator)
+    if err!=nil {return false}
+    local:=data
+    local.poly_links=heads
+    if !ai.nav_mesh_add_tile(mesh,local) {
+        delete(heads,mesh.allocator)
+        return false
+    }
+    tile:=ai.nav_mesh_tile_at(mesh,data.coord)
+    tile.data.poly_links=data.poly_links
+    tile.links_own=true
+    return true
+}
+
 // The tiles and the zones are held with src, never copied, and what dst
 // already holds of them stays (ai.nav_mesh_copy, ai.nav_volume_copy): a
 // copy over a copy costs the tiles that changed. Of one Navigation at two
@@ -376,7 +396,7 @@ navigation_copy_kept :: proc(dst,src:^Navigation) -> bool {
     of:=meshes_of(src)
     if of[0]==0 || meshes_of(dst)!=of || dst.count!=src.count {return navigation_copy(dst,src)}
     dst.settings=src.settings
-    dst.stats=src.stats
+    dst.stats,dst.build_tick=src.stats,src.build_tick
     dst.ready,dst.revision=src.ready,src.revision
     dst.kept[2]=src.revision
     dst.cursor=src.cursor
@@ -389,14 +409,14 @@ navigation_copy_kept :: proc(dst,src:^Navigation) -> bool {
     return true
 }
 
-// What a class is made for and the marks of its tiles, as a copy has them:
-// no build of the copy is on its way, so what was building waits to build.
+// A snapshot keeps queue order and jobs in flight. Only the ground cache is local.
 @(private)
 class_copy :: proc(to,from:^Class_Mesh) -> bool {
     to.class=from.class
     to.filter,to.config,to.volume_config=from.filter,from.config,from.volume_config
-    to.pending,to.ready,to.loading,to.linking,to.instant_ready=0,0,0,0,0
-    if len(to.marks.keys)!=len(from.marks.keys) {
+    to.pending,to.ready,to.loading=from.pending,from.ready,from.loading
+    to.linking,to.instant_ready,to.marked=from.linking,from.instant_ready,from.marked
+    if to.marks.capacity!=from.marks.capacity {
         base.hash_map_destroy(&to.marks)
         delete(to.ready_keys)
         delete(to.loading_keys)
@@ -408,15 +428,9 @@ class_copy :: proc(to,from:^Class_Mesh) -> bool {
     copy(to.marks.keys,from.marks.keys)
     copy(to.marks.values,from.marks.values)
     to.marks.has_zero,to.marks.usage=from.marks.has_zero,from.marks.usage
-    it:=base.hash_map_iterator(&to.marks)
-    for key,mark in base.hash_map_iterate(&it) {
-        next:=mark^
-        next.dirty|=next.building
-        next.building=false
-        next.loaded=0 // the copy reads its own ground: each mark is looked at again there
-        mark^={}
-        mark_set(to,key,mark,next)
-    }
+    copy(to.ready_keys[:to.ready],from.ready_keys[:from.ready])
+    copy(to.loading_keys[:to.loading],from.loading_keys[:from.loading])
+    for &mark in to.marks.values {mark.loaded=0}
     return true
 }
 @(private)

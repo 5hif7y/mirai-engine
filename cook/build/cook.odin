@@ -297,6 +297,15 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
             cook_fail(&report,.Read_Failed,why,allocator)
             return
         }
+        if file.kind==asset.KIND_SCENE && strings.has_suffix(file.path,asset.SCENE_EXTENSION) {
+            stem:=strings.trim_suffix(file.path,asset.SCENE_EXTENSION)
+            path:=fmt.tprintf("%s.navmesh",stem)
+            if sidecar,ok:=registry.by_path[path];ok && !reached[sidecar] &&
+               files[sidecar].state==.Asset && files[sidecar].kind==asset.fourcc("NAVM") {
+                reached[sidecar]=true
+                append(&pending,sidecar)
+            }
+        }
         for id in asset.registry_dependencies(&registry,file) {
             needed,found:=registry.by_id[id]
             if !found {

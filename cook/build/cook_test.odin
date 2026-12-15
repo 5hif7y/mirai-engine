@@ -647,3 +647,29 @@ a_cook_ships_the_retarget_cook_mirai_declares :: proc(t:^testing.T) {
     failed:=cook_assets({assets=assets,output=output,manifest=manifest,quick=true,allocator=context.temp_allocator})
     testing.expectf(t,failed.error==.Root_Missing && strings.contains(failed.detail,"gone.mesh"),"%v %s",failed.error,failed.detail)
 }
+
+@(test)
+a_reached_scene_brings_its_navigation_sidecar :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"cook-navigation")
+    if folder=="" {return}
+    assets:=fmt.tprintf("%s/assets",folder)
+    os.make_directory_all(assets)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    scene_write(t,&types,fmt.tprintf("%s/map.scene",assets),MAIN,{})
+    for name,i in ([]string{"map","unrelated"}) {
+        doc:asset.Document
+        asset.document_init(&doc,asset.fourcc("NAVM"),{3,u64(i+1)})
+        defer asset.document_destroy(&doc)
+        doc.kind_version=3
+        path:=fmt.tprintf("%s/%s.navmesh",assets,name)
+        testing.expect_value(t,asset.document_save(&doc,path),asset.Error.None)
+    }
+    report:=cook_assets({assets=assets,output=fmt.tprintf("%s/out",folder),
+                         allocator=context.temp_allocator})
+    if !testing.expectf(t,report.error==.None,"%s",report.detail) {return}
+    kept,dropped:=names(&report)
+    testing.expect_value(t,kept,"map.navmesh map.scene ")
+    testing.expect_value(t,dropped,"unrelated.navmesh ")
+}

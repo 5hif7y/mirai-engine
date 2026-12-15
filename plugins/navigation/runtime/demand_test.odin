@@ -1,7 +1,10 @@
 package navigation
 
 import "core:testing"
+import "mirai:asset"
 import "mirai:core"
+import "mirai:host"
+import "mirai:std/base"
 import volume "mirai:engine/volume"
 import "mirai:std/ai"
 import locomotion "plugins:locomotion/runtime"
@@ -74,6 +77,8 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         nav_test_step(&f,4)
         testing.expectf(t,demand_built(&f)==0 && f.nav.stats.built==0,"%v: built with nothing asking",c.asker)
         testing.expectf(t,f.nav.classes[0].pending-f.nav.classes[0].loading>0,"%v: no marks wait",c.asker)
+        assets:host.Assets
+        defer {if f.app.assets!=nil {host.assets_destroy(&assets)}}
         switch c.asker {
         case .None:
         case .Walker: bodyless_walker(&f,{0,0,0})
@@ -93,7 +98,13 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         case .Link: core.add(&f.links,demand_place(&f,1),NAV_LINK_DEFAULT)
         case .Obstacle: core.add(&f.obstacles,demand_place(&f,1),Nav_Obstacle{})
         case .Source: core.add(&f.nav_sources,core.create(&f.entities),Nav_Source{})
-        case .Bake: core.add(&f.bakes,core.create(&f.entities),Navigation_Bake{})
+        case .Bake:
+            if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"nav-demand"),capacity=8})) {return}
+            f.root.scene={3,4}
+            bytes,err:=bake_bytes(&f.nav,navmesh_id(f.root.scene),&assets.types,allocator=context.temp_allocator)
+            testing.expect(t,err==.None)
+            testing.expect(t,asset.registry_memory_set(&assets.registry,"root.navmesh",bytes)==.None)
+            f.app.assets=&assets
         case .Want: nav_want(&f.build_requests)
         case .Rebuild: nav_rebuild(&f.build_requests,{{-1,-1,-1},{1,1,1}})
         case .Tool: builds_want(&f.builds)

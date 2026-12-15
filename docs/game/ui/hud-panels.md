@@ -1,16 +1,18 @@
 # HUD and world panels
 
-A HUD reads data the game already keeps. Store numbers in game units and let the `.ui`
-format text, control visibility and scale [bars and gauges](bars-images.md).
+When seated at a console, put gauges on the display the player faces. Use a `World_Widget`
+on its material slot. The [console example](look.md#diegetic-console) includes a switch.
+Reserve the screen HUD for information the player needs while looking away.
 
 ## HUD
+
+Pair a [Prompt](bars-images.md#action-prompts) with a verb or a [vector](controls.md#vector-images).
+The [tactical HUD](look.md#tactical-hud) pairs a segmented meter with monospaced digits.
 
 ```odin
 @(component)
 Status :: struct {message:[48]u8 `mirai:"text"`, hits:i32, health,most:f32}
 ```
-
-In `hud.ui`, these nodes read `Status` from the screen entity.
 
 ```json
 {"name": "panel", "kind": "Box", "style": "chip",

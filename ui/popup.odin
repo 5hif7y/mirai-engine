@@ -638,7 +638,7 @@ dropdown_row :: proc(ctx:^Context,id:Id,shown:string,current,chosen,check_room:b
     style:=look.text
     style.align_y=.Center
     if chosen && look.mark[3]>0 {style.color=look.mark}
-    if element_open(ctx,{id=id,layout={width=GROW,height=fixed(height),padding={pad,0,pad,0}},custom=paint_add(ctx,{kind=.Rect,fill=look.track if current else {},corners=look.radius})}) {
+    if element_open(ctx,{id=id,layout={width=GROW,height=fixed(height),padding={pad,0,pad,0}},custom=paint_add(ctx,{kind=.Rect,fill=look.track if current else {},corners=style_corners(look)})}) {
         text(ctx,shown,style,GROW,GROW)
     }
     element_close(ctx)

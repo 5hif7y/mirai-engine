@@ -54,6 +54,7 @@ Node_Style :: struct {
     knob:Color,        // of a Slider, and the thumb of the bar of a Scroll
     bar:f32,           // the width of the bar of a Scroll; 0: SCROLL_BAR
     mark:Color,        // the thumb of the bar of a Scroll under the pointer, the filled part of a Slider, the dot of a Radio, the tick of a Checkbox, the arrows of a Selector and a Number, the accent of a Dropdown, the bar of a held Button
+    chamfer:[4]f32,    // positive cuts replace rounding at the same corner
     radius:[4]f32,     // of the corners: top left, top right, bottom right, bottom left
     fill2:Color,
     gradient:Fill_Gradient, // the way fill goes to fill2, and on through fill3 and fill4
@@ -65,6 +66,7 @@ Node_Style :: struct {
     shadow_color:Color,
     shadow_blur:f32,
     shadow_offset:[2]f32,
+    segments:u8, // linear Progress, 0 or 1 for continuous
     fill_mode:Progress_Fill,
     arc:[2]f32,     // of a Radial Progress: the turn it starts at, clockwise from the top, and how much of a turn it covers; negative: counterclockwise; 0: all
     program:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // a ui program that colors the fill
@@ -120,6 +122,7 @@ Node :: struct {
     binds:[Binding]Name_Ref, // the fields it binds, by their names in strings
     index:u16,        // what a Switcher builds when it binds no value
     count:u16,        // elements a List builds when it binds no array; of one that binds a table, the most rows it shows (TREE_TABLE_ROWS when 0)
+    segments:u8,
     value:Name_Ref,
     back:bool,
     limit:u16,        // bytes a Field takes; 0: as many as its value holds
@@ -269,6 +272,7 @@ Node_Desc :: struct {
     bind_key:string,   // of a List: the field of its element that tells its items apart, a number, an entity or a text
     bind_image,bind_tint,bind_variant:string,
     index,count,limit:u16,
+    segments:u8,
     value:string,
     back:bool,
     delay:f32,
@@ -329,7 +333,7 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     }
     node:=Node{kind=desc.kind,name=hashed(desc.name),parent=parent,layout=desc.layout,float=desc.float,clip=desc.clip,block=desc.block,
         style=desc.style,image=desc.image,anims=desc.anims,layer=desc.layer,variant=style_variant(desc.variant),selected=desc.selected,disabled=desc.disabled,
-        index=desc.index,count=desc.count,limit=desc.limit,delay=desc.delay,drop_mode=desc.drop_mode,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
+        index=desc.index,count=desc.count,segments=desc.segments,limit=desc.limit,delay=desc.delay,drop_mode=desc.drop_mode,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
         back=desc.back,
         flags=desc.flags,action=hashed(desc.action),hold=desc.hold,range=desc.range,
         nav={hashed(desc.nav[0]),hashed(desc.nav[1]),hashed(desc.nav[2]),hashed(desc.nav[3])},order=desc.order}
@@ -719,13 +723,19 @@ tree_name_id :: proc(ctx:^Context,name:u64) -> Id {
     value:=hash.fnv32a(mem.ptr_to_bytes(&name),seed)
     return Id(value) if value!=0 else Id(1)
 }
+// Carry both kinds of corner through paint and the shader in the same four floats.
+style_corners :: proc "contextless" (s:^Node_Style) -> (corners:[4]f32) {
+    for cut,i in s.chamfer {corners[i]=-cut if cut>0 else max(s.radius[i],0)}
+    return
+}
+
 // The gradient of a style, as a box and a paint take it.
 style_gradient :: proc "contextless" (s:^Node_Style) -> Gradient {
     return {kind=s.gradient,angle=s.gradient_angle,fill3=s.fill3,fill4=s.fill4,stops=s.stops}
 }
 @(private)
 tree_box :: proc(node:^Node,style:^Node_Style,id:Id) -> Box {
-    return {id=id,layout=node.layout,float=node.float,clip_x=node.clip,clip_y=node.clip,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,corners=style.radius,stroke_width=style.stroke_width if style.stroke_width>0 || style.stroke[3]==0 else 1,shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset,layer=node.layer,block=node.block}
+    return {id=id,layout=node.layout,float=node.float,clip_x=node.clip,clip_y=node.clip,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,corners=style_corners(style),stroke_width=style.stroke_width if style.stroke_width>0 || style.stroke[3]==0 else 1,shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset,layer=node.layer,block=node.block}
 }
 
 @(private)
@@ -1132,7 +1142,7 @@ tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,sl
         box_end(ctx,box)
     case .Popup,.Context_Menu: tree_build_popup(ctx,b,node,index,next,slot,node_id,values,copy,item,&box)
     case .Modal:               tree_build_modal(ctx,b,node,index,next,node_id,values,copy,item,&box)
-    case:                      tree_build_box(ctx,b,node,index,next,slot,node_id,values,copy,item,&box,{width=style.bar,track=style.track,knob=style.knob,held=style.mark,radius=style.radius})
+    case:                      tree_build_box(ctx,b,node,index,next,slot,node_id,values,copy,item,&box,{width=style.bar,track=style.track,knob=style.knob,held=style.mark,radius=style_corners(style)})
     }
     b.drop=around
     if disabled {disabled_end(ctx)}

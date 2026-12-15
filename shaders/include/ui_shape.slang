@@ -8,7 +8,7 @@
 // places in fill and their colors in the bits of fill2.
 struct Ui_Shape {
     float4 bounds;
-    float4 radii;  // of the corners; of an ellipse: the turn its arc starts at and whether its ends are round
+    float4 radii;  // negative cuts a corner at 45 degrees; of an ellipse: the turn its arc starts at and whether its ends are round
     float4 fill;
     float4 fill2;
     float4 stroke; // of a mask: the part of its image
@@ -52,7 +52,11 @@ float ui_rounded_distance(float2 p, float4 bounds, float4 radii) {
     float2 half_size = max(bounds.zw * 0.5, float2(1e-4));
     float2 q = p - bounds.xy - half_size;
     float radius = q.y < 0.0 ? (q.x < 0.0 ? radii.x : radii.y) : (q.x < 0.0 ? radii.w : radii.z);
-    radius = clamp(radius, 0.0, min(half_size.x, half_size.y));
+    if (radius < 0.0) {
+        float2 edge = abs(q) - half_size;
+        return max(max(edge.x, edge.y), (edge.x + edge.y - radius) * 0.70710678);
+    }
+    radius = min(radius, min(half_size.x, half_size.y));
     float2 d = abs(q) - half_size + radius;
     return length(max(d, float2(0.0))) + min(max(d.x, d.y), 0.0) - radius;
 }
@@ -71,6 +75,11 @@ float ui_erf(float x) {
     return sign(x) * (1.0 - polynomial * exp(-a * a));
 }
 
+float ui_corner_inset(float radius, float edge_y) {
+    float d = max(abs(radius) - edge_y, 0.0);
+    return radius < 0.0 ? d : radius - sqrt(max(radius * radius - d * d, 0.0));
+}
+
 float ui_shadow_coverage(float2 p, Ui_Shape shape) {
     float sigma = max(shape.params.z, 0.5);
     float inv_sigma = 0.70710678118 / sigma;
@@ -82,14 +91,12 @@ float ui_shadow_coverage(float2 p, Ui_Shape shape) {
     [loop] for (int i = 0; i < 8; ++i) {
         float y = top + (float(i) + 0.5) * step_y;
         float2 extent = float2(shape.bounds.x, shape.bounds.x + shape.bounds.z);
-        float4 r = min(max(shape.radii, float4(0.0)), float4(min(shape.bounds.z, shape.bounds.w) * 0.5));
+        float4 r = shape.radii;
         float left_radius = y < shape.bounds.y + shape.bounds.w * 0.5 ? r.x : r.w;
         float right_radius = y < shape.bounds.y + shape.bounds.w * 0.5 ? r.y : r.z;
         float edge_y = min(y - shape.bounds.y, shape.bounds.y + shape.bounds.w - y);
-        float left_d = max(left_radius - edge_y, 0.0);
-        float right_d = max(right_radius - edge_y, 0.0);
-        extent.x += left_radius - sqrt(max(left_radius * left_radius - left_d * left_d, 0.0));
-        extent.y -= right_radius - sqrt(max(right_radius * right_radius - right_d * right_d, 0.0));
+        extent.x += ui_corner_inset(left_radius, edge_y);
+        extent.y -= ui_corner_inset(right_radius, edge_y);
         float x_integral = 0.5 * (ui_erf((extent.y - p.x) * inv_sigma) - ui_erf((extent.x - p.x) * inv_sigma));
         float dy = (y - p.y) / sigma;
         coverage += x_integral * exp(-0.5 * dy * dy) * step_y / (2.50662827463 * sigma);

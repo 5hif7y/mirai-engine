@@ -15,11 +15,13 @@ and extend them with [ui.write](ui/writing-ui.md); do not write another menu sys
 
 ## Map
 
+- Three complete looks for a tactical HUD, a mesh console and a soft card: [look.md](ui/look.md).
+- Inline SVG icons, fields, tabs and split panes: [controls.md](ui/controls.md).
 - Restyle the menus, add a page, a button or an option, apply and save settings:
   [menus-settings.md](ui/menus-settings.md).
 - A HUD, a counter or bar, a sign in the world, a panel on a mesh, a minimap drawn by code:
   [hud-panels.md](ui/hud-panels.md).
-- A bar, a ring or arc gauge (cooldown, depth), a tinted image: [bars-images.md](ui/bars-images.md).
+- Bars, arc gauges, images, action prompts and display fonts: [bars-images.md](ui/bars-images.md).
 - Named styles, tokens, states, widgets and animations: [styles.md](ui/styles.md).
 - A grid of slots, an inventory, dragging with mouse or gamepad: [slots-drag.md](ui/slots-drag.md).
 - Write a `.ui` (ui.write): [writing-ui.md](ui/writing-ui.md); translate: [texts.md](ui/texts.md).

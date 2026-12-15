@@ -1,350 +1,140 @@
 # Plugin `behavior`
 
-The decision services of a game over the world (`plugins/behavior`, `Runtime` and `Editor`;
-depends on `physics` and `navigation`): minds by name, perception, smart objects, place queries,
-influence maps and the `behavior.*` API. How an agent decides (proposals, actions, steps, commit,
-reservations) belongs to
-[std/ai](../../mirai-std/references/ai.md#decisions-minds-mindodin).
+Decision services over the world (`plugins/behavior`, `Runtime` + `Editor`; depends on `physics`
+and `navigation`): minds by name, perception, smart objects, place queries, influence maps, and
+`behavior.*` RPCs. Core mind loop, utility considerations, hysteresis/commit, sequences, and
+reservations live in [std/ai](../../mirai-std/references/ai.md#decisions-minds-mindodin).
 
 ## Minds
 
-- A mind uses an enum, a typed action table indexed by that enum and a think procedure.
-  A `@(step="fixed",server)` function receives a
+- A mind declares an enum, an action table indexed by it, and a think proc. A `@(step="fixed",
+  server)` system takes a
   [parameter group](../../mirai-core/references/generator.md#parameter-groups) with
-  `world:behavior.Mind_World` first and calls
-  `behavior.minds_run(params,"guard",&acts,guard_propose)`. Think and action callbacks receive
-  the typed pointer to that group as their first argument. It lasts for the call. See the
-  [game example](../../../../docs/game/ai/mind.md).
-  A world that does not play does not decide. Editor history replays decisions, and clients
-  skip the server step.
-- `minds_run` registers the mind by name in `Minds` (application storage, shared, as many as the
-  game declares) the first time it ticks in a world, which keeps the action names as bytes for
-  the editor, which does not know the game's enum. `Mind_Rows` (by world, shared) keeps the rows
-  of each mind, so a mind visits only its own agents; it groups them again when the rows move, a
-  mind ticks there first, or an agent changed its mind (seen at the first tick after).
-- `Mind_State.owner` is the mind whose actions its `state` is of. When the game changes
-  `Mind_Agent.mind` (a boss's next phase), the row stays with the owner, which exits what runs
-  (`Aborted`, releasing its claims) and forgets the state, whose exits and cooldowns are of its
-  enum; the new mind ticks the agent in that tick if it ticks after the old one, else at the
-  next. A state of a mind that does not tick in the world is forgotten without its `Exit`.
-  `minds_unknown` (`fixed`, `apply`, `server`) reports the agents of a name no mind declares with
-  the `behavior.mind` problem.
-- Scenes author only `Mind_Agent.mind`. The derived, saved `Mind_State` carries the running
-  `ai.Mind`, its owner and frame references. `minds_wake` syncs rows when the tables reshape.
-  Direct calls also create missing rows. On replay `minds_run` scans agents in table order and
-  leaves host data unchanged. Before row grouping begins, registered owners can still exit.
-- Use `act_entity_set(a,name,e)` and `act_entity(a,name)` for four remappable references per
-  action or step. Names take 1 to 15 bytes without NUL. Set `core.NONE` to release a name.
-  `chase_act` uses `"target"` and `offer_act` uses `"object"`. Frame generations distinguish
-  repeated entries in one tick. Reservation targets have their own typed references.
-  A target missing after load clears that frame's reservation key.
-  After loading, a frame reclaims its target with the saved limit, priority and use state or
-  clears the key on failure. Chase and offer actions request missing or idle paths again.
-  Keep scalar progress in `ai.act_memory`. Offers store the index, approach flag and retry distance.
-- `Mind_World` is what every mind reads (its agents, paths, smart objects, claims, time); the
-  procedures of a mind reach it through `ai.Mind_Context.user`, and `ctx.holder` is the agent
-  (`agent(a)`). So the helpers take only the action or the think: `move_act`, `chase_act` (follows
-  its target and the new one when it changes), `patrol_act`, `path_status`, `agent_path`,
-  `offer_act`, `cross_act`. An action shows what it does with
-  `anim.play` and `anim.look`, using `^anim.Animation_Requests` from its parameter group.
-- An agent thinks less often the farther it is from the
-  [simulation sources](../../mirai-gameplay/references/libraries.md#sources-and-residency) (the
-  bodies the seats drive, each `Streaming_Source`, never the view): once every
-  `ai.cadence_period` ticks by `Behavior_Settings.think_near`, up to `think_slowest`, on the ticks
-  of its own phase (`ai.cadence_due`). Only `think` is spaced: its running action runs every tick,
-  and it thinks too when that action ends, so a wait or an attack lasts what it says. Without
-  sources, or with `think_near` 0, every agent decides every tick.
-- A woken agent thinks at that tick whatever its cadence, and a commit does not stop what it
-  then scores higher. `minds_wake` (`fixed`, `input`, after `perception_update`, sole writer of
-  `Mind_Woken`, a bit per entity index kept for one tick) wakes the perceivers that noticed
-  something in the tick (`Perception_Events`), the agents of the `nav.Nav_Events` of the tick
-  before and those the game asks for with `wake` (`^Mind_Wakes`, a queue): damage, an order. A far
-  agent decides at the steps of what is far, woken or not.
-- What those actions request goes on when the agent's section unloads
-  ([the far field](navigation.md#the-far-field)): `minds_run` also runs the agents with
-  `Nav_Far`, on the tick after each far step (`nav.nav_far_decide`), and what they reserve lasts
-  until their next decision (`ctx.lease`). Their movement actions read their disabled `Nav_Path`;
-  the rest of the agent is disabled. One asleep in a section that sleeps does not decide.
-- **Over the network**: the minds decide only on the server and the clients do not predict their
-  actions. What their actions play reaches the clients through the replicated state of the
-  animation
-  ([network](../../mirai-animation/references/animation-actions.md#requests-and-lifecycle)).
+  `world: behavior.Mind_World` first and calls `behavior.minds_run(params, "guard", &acts,
+  guard_propose)` (see [game example](../../../../docs/game/ai/mind.md)). Inactive worlds do not
+  decide; editor history replays decisions; clients skip the server step.
+- `minds_run` registers each mind name in shared host `Minds` on first tick (storing action names
+  for the editor). Per-world `Mind_Rows` partitions agents by mind and regroups on table reshapes
+  or mind switches.
+- `Mind_State.owner` tracks which mind owns the active `ai.Mind`. Switching `Mind_Agent.mind` lets
+  the old owner `Exit` (`Aborted`, releasing claims) and clears state before the new mind ticks.
+  Unregistered mind names emit `behavior.mind` via `minds_unknown` (`fixed`, `apply`, `server`).
+- Scenes author only `Mind_Agent.mind`; derived `Mind_State` is saved with its `ai.Mind`, owner,
+  and up to four remappable entity refs per frame via `act_entity_set`/`act_entity` (1–15 bytes,
+  `core.NONE` clears; `chase_act` uses `"target"`, `offer_act` uses `"object"`). On load, frames
+  reclaim saved reservation targets or clear missing keys; chase/offer actions re-request idle
+  paths. Store scalar state in `ai.act_memory`.
+- Helpers read `Mind_World` via `ai.Mind_Context.user` and agent via `agent(a)`: `move_act`,
+  `chase_act`, `patrol_act`, `path_status`, `agent_path`, `offer_act`, `cross_act`. Actions drive
+  animation with `anim.play`/`anim.look` through `^anim.Animation_Requests` in the parameter group.
+- **Cadence & waking**: `think` throttles by distance to
+  [simulation sources](../../mirai-gameplay/references/libraries.md#sources-and-residency) (never
+  the view) via `Behavior_Settings.think_near`..`think_slowest`; running actions still tick every
+  tick and re-think on exit. `minds_wake` (`fixed`, `input`, after `perception_update`, sole writer
+  of `Mind_Woken`) forces an immediate think bypassing cadence and commit on `Perception_Events`,
+  prior-tick `nav.Nav_Events`, or game `wake` (`^Mind_Wakes`).
+- **Far & network**: `Nav_Far` agents decide on the tick after `nav.nav_far_decide` with
+  reservation leases lasting until their next decision (sleeping sections skip). Minds run
+  server-only; animations replicate via
+  [animation actions](../../mirai-animation/references/animation-actions.md#requests-and-lifecycle).
 
 ## Enemies with minds
 
-Recipes over the [demo arenas](../../mirai-gameplay/references/demo.md#ai-arenas), each of
-which writes them (`demo/game/ai_arena.odin`). What the agent knows lives in its components and in
-what it perceives; `think` only reads and proposes, and the actions write.
+Recipes live in `demo/game/ai_arena.odin` ([demo
+arenas](../../mirai-gameplay/references/demo.md#ai-arenas)). `think` reads components/perception and
+proposes; actions write.
 
-- **Patrol, chase and attack** (zombie, guard): `Patrol` or `Wander` always with a low score,
-  `Chase` with a higher one if it remembers someone (`perception_best`) and
-  `Attack` with the highest if it is close. Walking is `move_act`; chasing, `chase_act`;
-  attacking, `ai.after`. A patrol is a `Patrol` that names the entity of a `volume.Spline`, never
-  points of its own. `patrol_act` walks it while the mind patrols. The same waypoint helpers
-  drive [automatic and scripted patrols](#game-steps).
-- **Hordes with tokens:** the attack takes a token of the target on entering (`ai.token_take(a,
-  target, N)`) and `think` proposes it only if there is room (`ai.reserve_free`); the others
-  propose surrounding it (`chase_act` at a greater distance) until one is released. The token is
-  released by itself on exit.
-- **Phased bosses with combos:** the phase is data (the health) that changes what is proposed;
-  each attack does `ai.commit` on entering so that it finishes; the next phase's combo is an
-  action that chooses its list on entering and runs it with `ai.steps`; stunning is a field of
-  the boss component that combat raises and the stunned action lowers, with a score that beats
-  everything except dying.
-- **Tactical bots:** shooting with a token per target; taking cover with a place query of layout
-  `Offers` and cover use, scored by not being visible from the enemy, the path and little enemy
-  influence; reloading; going for ammo or health with `offer_act`; operating a turret and
-  sounding an alarm (a noise that its side hears). Going for something does `commit` so as not to
-  leave it half done.
-- **Use of the scenery:** each use is an offer of a [smart object](#smart-objects); a door or a
-  fence is an offer on its `Nav_Link`, which the agent crosses with `cross_act`, as many at once
-  as the link's `capacity`.
-- No state machines, trees or planners are written
-  ([equivalences](../../mirai-std/references/ai.md#instead-of-fsm-trees-htn-and-goap)).
+- **Patrol / chase / attack**: `Patrol` references a `volume.Spline` entity (`patrol_act`); chase
+  via `chase_act` on `perception_best`; timed attacks via `ai.after`.
+- **Hordes**: gate attacks on `ai.reserve_free` and claim on `Enter` with `ai.token_take`; others
+  surround at range until a slot frees (auto-released on `Exit`).
+- **Phased bosses & combos**: health shifts proposal scores; `ai.commit` protects attacks; combos
+  pick sub-actions with `ai.steps`; stun is a component field outscoring everything except death.
+- **Tactical bots & scenery**: cover via `Offers` place query (not visible + low enemy influence +
+  path); pickups via `offer_act` + `commit`; doors/fences via `Nav_Link` offer + `cross_act`.
 
 ## Smart objects
 
-- `Smart_Index` caches the object table for spatial searches. A change to the table, including
-  a rollback restore, invalidates the index. Replay can rebuild it from the restored objects.
-- `Smart_Object` publishes up to `SMART_OFFERS` offers: the use (`Smart_Use`, ids that the game
-  declares as `USE_*`), where the one who uses it stands (in the object's frame), which way it
-  faces there (a yaw: a seat cannot pitch or roll), where it comes from (`enter`, from `at`), how
-  many at a time, how many times, the cooldown after each use, the teams that can take it and the
-  abilities (`Nav_Agent.abilities`) that it requires. Use one offer per independently reservable
-  position or use.
-- An offer is open to a user (`smart_offer`) if it was not spent, is not in cooldown, is of its
-  team and its abilities, and he holds it, there is room, or a holder of a lower priority
-  (`Smart_User.priority`) has not started to use it. They are found among what the agent
-  perceives (`smart_offer` of the subject), near a point (`smart_nearest`) or with a place query of
-  layout `Offers` (open at the query's `priority`). Lookups by use visit only that use's offers;
-  the runtime rebuilds the index when the object table changes.
-- The action that uses it reserves it for its whole life (`smart_claim`, in `Claims` with the
-  attack tokens) and the mind releases it in its `Exit`. A claim of a higher priority displaces
-  one not in use; one in use (`ai.claim_use`) is never displaced, and the one displaced is not
-  told: its next `Update` finds it no longer holds it and fails. `offer_act` does the whole trip:
-  it takes the closest, reserves it, walks to `enter` and then to `at` (after it, if it moves),
-  marks it in use, faces its yaw (`nav_look_at`, released on `Exit`) and waits, and fails when the
-  offer is gone, closed to it or taken before; whoever spends it says so with `smart_used`, and
-  `smart_update` (`fixed`, `react`, `server`), sole writer of `Smart_State`, counts the use and
-  starts the cooldown.
-- On path failure, `offer_act` releases the unreachable claim and tries the next farther open
-  offer within the radius. `ai.reserve_used_count` counts only holders already using the offer.
-- A link that the game crosses (a kind of its own or one of `Nav_Agent.manual`) with an offer on
-  its entity: navigation starts a crossing only within `Nav_Link.capacity` and the agent waits
-  at its start in `Crossing`; `cross_act` reads the offer on `Nav_Path.link_entity`, waits while
-  it is closed to the agent (spent, cooling down), asks navigation to put it on the other side
-  (`nav.nav_crossing_skip`, which leaves where it stands an agent a clip warped onto
-  `nav.nav_crossing_target` took there), and finishes when navigation takes it from there. The
-  link's capacity is the one count of who crosses at once: `cross_act` claims nothing, and the
-  offer's `users` does not count there.
+- `Smart_Object` exposes up to `SMART_OFFERS` offers (`Smart_Use` `USE_*`, local `at`, facing yaw,
+  `enter`, capacity, max uses, cooldown, teams, required `Nav_Agent.abilities`). `Smart_Index`
+  caches spatial lookups by use and invalidates on table changes or rollback restores.
+- An offer is open (`smart_offer`, `smart_nearest`, or `Offers` place query) if unspent, off
+  cooldown, matching team/abilities, and either held, free, or displaceable by higher
+  `Smart_User.priority` before `ai.claim_use` locks it. Displaced holders detect loss on their next
+  `Update` and fail.
+- `offer_act` reserves the nearest open offer, navigates `enter` -> `at` (retrying farther offers
+  on path failure), marks it in use, faces yaw (`nav_look_at`), and releases on `Exit`. Call
+  `smart_used` to consume a use (`smart_update`, `fixed`, `react`, `server`, sole writer of
+  `Smart_State`).
+- On `Nav_Link` offers, `Nav_Link.capacity` is the sole concurrency limit (`cross_act` makes no
+  claim and ignores offer `users`); `cross_act` waits while closed/cooling and finishes with
+  `nav.nav_crossing_skip`.
 
 ## Influence maps
 
-- `Influence` is world storage. Snapshots copy the active grid, including pending sources,
-  spread progress, measured cover and ray cursors. Replay runs `influence_update` normally.
-  A disabled map has no grid to allocate or copy.
-- Set `Behavior_Settings.influence_enabled` to use influence and cover maps. Disabling it frees
-  the grid and skips cover rays. Its center, size and cell width define a fixed footprint. Place
-  it over the areas queries need, including both groups if they can be far apart. The map stays
-  active without minds or observers. Plain steps, place queries, `behavior.query` and
-  `behavior.influence` can still read it. Replacing the scene starts the map empty.
-- One layer for each of the first `INFLUENCE_TEAMS` teams: each pass stamps its `Perceivable`s
-  and the influence spreads `influence_falloff` less per meter. `influence_cells` cells are
-  processed per tick.
-- Cover is measured with physics rays, `influence_rays` per tick: the ground of each cell from
-  above and eight directions at the height of a body; first around each `Perceivable`, in turns,
-  and then over the whole map. `Behavior_Settings.sight_layers` selects the blockers for both
-  the ground and cover rays. Without ready physics or room for a whole cell (nine rays), cover
-  becomes unknown until measured again. The team layers keep spreading.
-- `influence_at(maps, point, teams)` is the threat (the teams the agent fears) or the allies
-  (its own); `cover_at` says how covered a point is from another. Place queries measure them with
-  `Influence` and `Cover`.
+- `Influence` is world storage (copied in snapshots, replayed normally) enabled by
+  `Behavior_Settings.influence_enabled` over a fixed center/size/cell footprint (disabling frees
+  the grid and skips cover rays; scene replacement resets it). Works even without minds/observers.
+- Stamps `Perceivable`s into the first `INFLUENCE_TEAMS` layers (`influence_cells`/tick,
+  `influence_falloff`/m). Cover casts `influence_rays`/tick (9 rays/cell: ground + 8 directions,
+  blocked by `Behavior_Settings.sight_layers`, prioritizing around `Perceivable`s); without ready
+  physics or room for a whole cell, cover reads unknown while team layers keep spreading.
+- Query via `influence_at(maps, point, teams)` and `cover_at`.
 
 ## Perception
 
-- `Perceiver`: range and half angle of sight, eye height, hearing (meters per volume),
-  forgetting time, the radius within which it sees all around (`aware`) and the teams (`Team`,
-  named id) that it notices, for sight and for noises alike. `Perceivable`: its team and
-  the height of the point that is looked at.
-- `Sight` is spatial scratch rebuilt from `Perceivable` on both live and replay ticks.
-- `perception_update` (`fixed`, `input`, `server`) adds `Perception` to each `Perceiver` and is
-  its sole writer. Sight sees what is in its cone, around the perceiver's -Z (its front), if a
-  physics ray from the eyes does not hit something else first; the rays of a tick
-  (`Behavior_Settings.rays`) are shared among the perceivers in turns, and one the rays cut short
-  goes first in the next tick, on from where it stopped: every subject in sight is looked at again
-  within as many ticks as there are candidates per ray. What it saw last stays in sight up to
-  `SIGHT_KEEP` times its range and angle, so that at the edge it is not noticed and forgotten in
-  turn. Hearing takes the noises of `Noises` (`noise`) within its range by volume, or the ones
-  whose `listener` it is wherever they are, if it notices their team: that of the maker's
-  `Perceivable`, else the noise's own; a noise of no team reaches everyone. A noise with an `age`
-  is remembered as of that many ticks ago.
-  Memory lowers confidence until forgetting, only on the perceiver's turn: what it could not look
-  at it does not forget before looking at it again. A destroyed subject is forgotten at once.
-- Each perceiver looks only at the `Perceivable`s around it: those of the tick are put in a
-  [grid](../../mirai-std/references/spatial.md#grid-uniform-grid-and-spatial-hash) at the height
-  of the aim point. Each eye searches across floors up to the wider range, then tests candidates
-  in table order. Only teams an observer can notice this tick enter this private grid. Other
-  readers still see the whole table. The grid and candidate scratch are reserved together at
-  the perceivable table's capacity. After the last ray, only observers hearing noises need
-  further work that tick.
-- With nobody to look at or hear and nothing remembered, the tick looks at no perceiver. The same
-  holds for the place queries without a request and for the smart objects whose tables did not
-  change.
-- A far perceiver (`nav.Nav_Far`) perceives when its mind decides: what is in its cone and range,
-  enabled or far as well, without rays (the collision there is not loaded), and the noises of
-  that tick. Only a component disabled with its entity takes part in far sight. Turning it off
-  explicitly excludes it and clears that observer's memory. With all slots at full confidence
-  only known subjects can refresh them. A far scan can also stop once every slot was refreshed.
-  Local observers still take their ray turns. `behavior_row` and `far_of` also serve the editor
-  when it reads disabled rows. Memory and the ray cursor restart on loading a saved game.
-- `Perception_Events` reports what was noticed and what was forgotten in the tick.
+- `Perceiver` (sight range, half-angle, eye height, hearing, forget time, `aware` 360 radius,
+  noticed `Team`s) observes `Perceivable` (team, aim height). `Sight` spatial scratch rebuilds from
+  `Perceivable` (only teams noticed by active observers) on live and replay ticks; idle ticks with
+  nothing to observe/hear/remember skip work.
+- `perception_update` (`fixed`, `input`, `server`, sole writer of `Perception`) shares
+  `Behavior_Settings.rays` across perceivers in round-robin turns (resuming where cut off),
+  applies `SIGHT_KEEP` hysteresis at cone/range edges, processes `Noises` (global if `listener`
+  set; unteamed reaches all; supports `age`), and decays memory only on the perceiver's turn
+  (destroyed subjects clear immediately). Emits `Perception_Events`.
+- Far perceivers (`nav.Nav_Far`, disabled only with their entity — explicitly disabled perceivers
+  clear memory and skip) run sight without rays when their mind decides. Memory and ray cursors
+  reset on save load.
 
 ## Places
 
-- `place_query` asks for places for an agent: candidates around it, around another entity or
-  around a point (in rings, all around or in an arc centered on where the center faces, in a grid
-  or the points of its navmesh joined to that center, `ai.places_mesh`), entities (those of the
-  request, the `Perceivable`s of some teams near the center, or with `Remembered` what the agent's
-  `Perception` memory holds, where it last perceived it, a `Perceivable` only of those teams and a
-  noise with no maker too: an unseen enemy is no candidate) or
-  the open offers of a use of the smart objects, brought to its navmesh, measured by its tests
-  (distance, angle, visibility from someone with a ray, path length over what the agent walks and
-  crosses, influence of some teams and cover) and scored with utility; the best ones come back in
-  its `Place_Result`, with the request number, the entity of each one that came from one and the
-  offer. The path length of all the candidates comes from a single search from the one measuring
-  (`ai.nav_costs`), with the filter with which navigation moves the agent
-  (`nav.agent_filter`).
-- Measures run by cost: those that read numbers on every candidate, then the search over the mesh,
-  then rays (`Visible`) and searches through a volume one candidate at a time, from the highest
-  score the measured tests allow down. The score is a product, so a candidate a measure vetoes
-  takes no more of them, and one whose bound stays below the kept ones is not measured; the places
-  found are exactly those of measuring everything.
-- A query whose center or one of whose tests measures from an entity that no longer exists finds
-  no places (`Empty`), and that of one who was destroyed while waiting is not answered. Of
-  several queries of an agent that wait, only the last is answered.
-- `places_run` (`fixed`, `react`, `server`, after `navigation_build`) resolves in arrival order
-  and is the sole writer of `Place_Result`. An action that needs its places now runs its query
-  itself with `place_pick` (`Place_World`): the two share `Behavior_Settings.queries` per tick
-  (`Place_Pending.spent`). Retry a `Waiting` pick next tick. The waiting queue, cursor, budget
-  and mesh demand belong to `Place_Pending` and roll back together. `Places` holds only search
-  buffers. A pick uses the mind's clock and Smart Object view. The queue step binds
-  `Smart_Offers` for the same inputs.
-- **Meshes on demand** (`place_waits`, inferred, no setting): a query needs no `Nav_Agent`, and
-  the meshes it reads build only on [demand](navigation.md#meshes). With no lasting asker of
-  the space of its class (`Agents`, `Authored`, `Sources`, `Bakes`) the query asks:
-  `Place_Pending.want`, which `places_run` turns into one `nav.nav_want` a tick (`Asked`, every
-  space, taken by the next build) and `behavior.query` into `nav.builds_want` (`Tools`). An agent
-  already served asks for nothing. The query is `Waiting`, with nothing measured, while a tile or
-  zone it reads builds or waits for a build that comes; a `place_query` then goes behind those that
-  arrived after it, so each waiting one takes one of the tick's queries and holds back none. With a
-  lasting asker the meshes are kept current: only a tile never built under the center or the origins
-  of the `Path` tests is waited for (a late agent, as its path waits), a tile built before is read
-  while it builds again, as agents walk it, and candidates on tiles still to come are off the mesh
-  as before. With none, what is marked may have waited for long (a second query after the 600 ticks
-  of `NAV_WANT_TICKS` and a change): every tile read, also under the candidates (for `Mesh`, within
-  `outer`, at most `PLACE_MESH_TILES` each way), is read once built again, so `Empty` means no
-  place: off the mesh, vetoed or no path. Tiles that wait for their collision to load hold no query,
-  nor do, in a run with a navmesh reach, those past it: there a query waits only while builds run.
-  Without `navigation.ready` (no physics) candidates stay unfiltered as before.
+- `place_query` scores candidate positions (rings/arc/grid/`ai.places_mesh`), entities
+  (request/`Perceivable`/`Remembered` memory), or open smart-object offers via utility tests
+  (distance, angle, `Visible` ray, single-Dijkstra `ai.nav_costs` path length, influence, cover)
+  and writes `Place_Result`. Measures run cheapest-first with multiplicative veto/upper-bound
+  pruning (exact equivalence to full evaluation).
+- Missing/destroyed query targets yield `Empty` (destroyed requesters drop); only the newest queued
+  query per agent runs. `places_run` (`fixed`, `react`, `server`, after `navigation_build`, sole
+  writer of `Place_Result`) and immediate `place_pick` share `Behavior_Settings.queries`/tick
+  (`Place_Pending` rolls back cleanly; retry `Waiting` picks next tick).
+- **Meshes on demand** (`place_waits`): queries without a lasting navmesh asker request tiles via
+  `nav.nav_want` (`Asked`) or `nav.builds_want` (`Tools`) and return `Waiting` (re-queued behind
+  other queries so none stall) until needed tiles build. Unloaded collision or tiles beyond navmesh
+  reach do not stall queries; without `navigation.ready`, candidates remain unfiltered.
 
 ## Game steps
 
-- Bind `^core.Table(behavior.Perception,.Read)` and use `perceived` or `perception_best` for
-  observations. The read-only view from `perceived` lasts until the table settles.
-  `Perceiver.sight_layers` and `Place_Test.sight_layers` choose which collision layers block
-  sight. A zero mask uses the solid collision default, including every layer and excluding sensors.
-- Bind `^behavior.Claims` from a fixed server step and use `attack_token` or `smart_key` to
-  identify a slot. A claim covers the current tick and its lease in additional ticks. Call
-  `claim_renew` before it expires, `claim_use` when a holder becomes non-displaceable, and
-  `claim_release` when it is done. Minds and steps share the same reservations and priorities.
-  A step binds `Smart_Offers` and combines it with its reference to `Claims` in a `Smart_View`.
-  A mind uses `mind_smart_view`. Both bind `^behavior.Smart_Uses` to spend a use.
-- Bind `^behavior.Place_Requests` to submit a query and read `Place_Result` with `place_result`.
-  Keep the returned request number in the game state to correlate the completed answer. Zero
-  means the request could not be queued.
-- For a game-driven patrol, bind `^core.Table(behavior.Patrol)` and the spline and transform
-  tables. `patrol_begin` joins the nearest span, `patrol_waypoint` reads the current goal and
-  `patrol_advance` moves the cursor when the game arrives or skips a waypoint. The cursor
-  retains its direction across interruptions. Enable `Patrol.automatic` to give navigation
-  control of the patrol.
+- Read observations via `perceived` / `perception_best` on `^core.Table(behavior.Perception, .Read)`
+  (valid until table settle). Zero `sight_layers` defaults to all solid layers excluding sensors.
+- Share reservations from fixed server steps via `^behavior.Claims` (`attack_token`/`smart_key`,
+  `claim_renew`, `claim_use`, `claim_release`), `Smart_View` (`Smart_Offers` + `Claims`), and
+  `^behavior.Smart_Uses`.
+- Submit queries on `^behavior.Place_Requests` (0 = queue full) and correlate `Place_Result` by
+  request number. For scripted patrols, use `patrol_begin` / `patrol_waypoint` / `patrol_advance`
+  on `behavior.Patrol` (or set `Patrol.automatic` for navigation-owned patrol).
 
 ## API
 
-- `behavior.inspect {"entity":"Guard","explain":true}` watches one agent per world. Repeat it
-  after a live decision to read the proposals, factors, running score, keep margin, commit,
-  threshold and interruption. Host-only `Mind_Explain` holds the full latest decision and
-  eight summaries outside rollback. `mind_explain_recent(watch,e,0)` reads the newest. The
-  inspector and `explain.recent` show them newest first. Switching targets clears the watch.
-  Inspect and history show active sequence progress.
-  The inspector watches a single running or simulated agent. On any decision, including after
-  off-cadence completion, the watch captures zero-score vetoes and keeps the top eight proposals.
-  Non-thinking ticks preserve the decision. Removing the agent invalidates it.
-- Start with `behavior.inspect {"entity":"Guard","subject":"Visitor"}`. Compare what the guard
-  remembers and why it sees the visitor with the action it chose and the alternatives it scored.
-  Without a subject it still lists the memories. A mind can act without a perceiver.
-  `navigation.ready` comes from `nav.status`. A `Waiting` path can still follow an old route.
-  `wall_against_motion` means the character is touching a wall opposing the requested velocity.
-  Use `nav.agent` for corners and failures. A far agent has no live wall contact.
-  `behavior.history` gives the same path state and memory count alongside decisions by tick.
-- `behavior.minds` (names, actions and agents of each one), `behavior.inspect` (the action and
-  step they run, their stage and since when, the commit, the best proposals of the last decision
-  with their scores, the latest exits with the seconds since each, the cause and what interrupted
-  them, and what it has reserved), `behavior.perception`, `behavior.offers` (the offers of a
-  smart object, their uses and who holds them), `behavior.influence` (the influence of each team
-  and the cover at a point), `behavior.query` (runs a query at once) and `behavior.history`
-  (`running`, `proposals` and the `exits` since the row before at each tick of the Play history,
-  replayed without changing the run).
-- Why, on request and never recorded: `behavior.perception` with `subject` says why it sees that
-  one or not at this tick (`sight_why`, over the same `sight_reach` its turns use: range, cone or
-  `aware`, team, the entity a ray hits first, no rays); `behavior.query` answers `Waiting` with a
-  `note` while the meshes it reads build (call again), and with `explain` gives every
-  candidate with each test's input and response, its fate and the vetoing test, the first that
-  scored 0 (`place_run` fills a `Place_Explain` only when given one). What was decided at an
-  earlier tick is asked after `play.seek`.
-- The viewport overlays compose and turn off in Play. `behavior.perception` draws sight,
-  retention, awareness and memory for selected perceivers, or all active ones when none are
-  selected. `behavior.smart_objects` shows approach, stand and facing in green (free), amber
-  (claimed), blue (occupied) or red (spent or cooling). `behavior.targets` draws raised arrows
-  from selected minds to targets and reservations, or from all minds when none are selected.
-  The three overlays have separate line limits and share one debug submission.
-- There is no method that sends events: an event is a field of a game component, written like any
-  other.
-- The entities that the game creates at runtime need a `core.Id` for the API to name them.
+Run `mirai rpc describe behavior` for schemas of `behavior.{minds,inspect,perception,offers,
+influence,query,history}`. Non-obvious behavior:
 
-## Verification
-
-- `mirai test plugins/behavior/editor --no-gpu` checks watch results through the API and
-  simultaneous overlay geometry, selection and Play suppression.
-- `mirai test plugins/behavior/runtime`: saved reference remapping, clean scene capture,
-  replay of pending places and agent state, registration by name and unknown names, twenty minds
-  (`twenty_minds_register_and_tick_their_own_agents`), agent tick without allocating, the wake of a
-  far agent by perception, navigation and the game
-  (`a_woken_mind_thinks_at_once_whatever_its_cadence`), the old mind's `Exit` on a change of mind
-  (`a_mind_change_exits_the_old_action_before_the_new_mind_runs`), crossers counted only by the link
-  (`a_crossing_counts_its_crossers_only_by_the_link`), that it decides again when a replay runs a
-  tick again and not when stopped, far agents and their lease, the cadence of a mind by its
-  distance to the sources, movement, chase and patrol actions, sight by cone and team, noise,
-  forgetting, a remembered subject that is destroyed, ray turns, random crowds that remember by
-  the grid whom they would
-  among every perceivable, why a subject is seen or not (`sight_why_names_what_hides_a_subject`), a
-  tick with nothing to do that goes through no row, places by budget, from the navmesh, from
-  entities, from memory and from offers, queries that ask for their meshes and wait for them
-  (`places_meshes_test.odin`: collision only, one that waits holding back no other, no way, a
-  second query after the lapse and a change, a served agent that asks nothing, a reach), rays
-  only where they change the answer, the explanation of
-  each candidate (`a_query_explains_each_candidate_and_the_test_that_vetoed_it`), a place target
-  that is destroyed, the offers by team, ability, capacity, uses and cooldown, the way in and the
-  facing of `offer_act` and the claim of a higher priority before use, and the opt-in influence,
-  custom visibility layers, allocation-free steady sight, link-owned offers and services driven by a
-  plain step.
-  `mirai test plugins/multiplayer/runtime
-  a_mind_decides_on_the_server_and_the_client_plays_what_it_plays`: a mind in a session, the
-  action it plays played on the client within the delay it shows the server by, and the snapshot
-  of the server world. `mirai test cook/build minds_test.odin` checks that only the
-  server step is bound.
-- `crowd_test.odin` checks local and far crowds under a saturated ray budget at 60 and 30 Hz
-  tick-for-tick with zero steady allocations, save/restore parity for far groups, and full-scan
-  equivalence on team switches.
-- In the demo, the [AI arenas](../../mirai-gameplay/references/demo.md#ai-arenas) in Play, with
-  `behavior.minds`, `behavior.inspect`, `behavior.offers`, `behavior.influence`, `nav.agent` and
-  `engine.diagnostics`.
+- `behavior.inspect` with `explain: true` watches one agent per world in host-only `Mind_Explain`
+  (outside rollback; top 8 proposals + 8 recent summaries, newest first; switching target clears
+  the watch). Repeat after a live decision to read proposals/vetoes/factors.
+- `behavior.perception` with `subject` runs on-demand `sight_why` (never recorded); `behavior.query`
+  may return `Waiting` while on-demand navmesh tiles build (retry) and accepts `explain` for
+  per-candidate vetoes. Query past ticks via `play.seek` or `behavior.history`.
+- Viewport overlays (`behavior.perception`, `behavior.smart_objects`, `behavior.targets`) compose,
+  default to all active agents when none are selected, and auto-hide in Play.
+- Runtime-spawned entities need `core.Id` to be addressed by RPC. There is no RPC event-send
+  method; write game component fields instead.

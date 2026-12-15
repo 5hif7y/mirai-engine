@@ -1,68 +1,47 @@
 # Plugin `navigation`
 
-Automatic navmeshes, 3D air/water volumes, and agents (`plugins/navigation`, `Runtime` + `Editor`;
-depends on `physics`). Core algorithms live in
+Automatic tiled navmeshes, 3D air/water volumes, links, and agents (`plugins/navigation`, `Runtime`
++ `Editor`; depends on `physics`). Core mesh/volume/A*/ORCA/coarse-graph algorithms live in
 [std/ai](../../mirai-std/references/ai.md#navigation).
 
 ## Meshes
 
 - One navmesh per `Navigation_Settings` class (`radius`, `height`, `climb`, `max_slope`,
-  `jump_up`, `jump_across`, `drop`, `collision` preset under `Collision_Settings`). Custom or sensor
-  presets block nothing and report `navigation.class`. Changing class/build sizes rebuilds all.
-- World snapshots preserve the mesh revision, build clock, queue order and in-flight tile marks.
-  A new world requeues those tiles and adopts existing bakes without undoing cuts. On a rewind,
-  orphaned workers discard their results as soon as they finish, regardless of their due tick.
-  Only live Play with `core.Sync_Check.on` records a single tick. The matching replay uses
-  recorded launches and publications without touching worker jobs. Agents and place queries
-  read the pre-build demand, reach and links via `builds_tracking`. The first agent or crossing
-  step restores routes, sliced searches, waiting order and crossing reservations once.
-  Normal Play skips journal allocation and copies. History, seek and rollback without a matching
-  journal execute both agent steps and builds normally.
+  `jump_up`, `jump_across`, `drop`, `collision` preset). Custom or sensor presets block nothing
+  and report `navigation.class`. Changing class or build sizes rebuilds all tiles.
+- Snapshots preserve mesh revision, build clock, queue order, and in-flight tile marks; new worlds
+  requeue in-flight tiles and adopt bakes without undoing cuts. Rewind discards orphaned worker
+  results immediately. Only live Play with `core.Sync_Check.on` journals single-tick
+  launches/publications for exact replay; normal Play and non-matching rollbacks run builds
+  normally.
 - `navigation_build` (`fixed`, `react`, game+editor, `server`):
-  - **Bounds & input**: upright prism of bounded `Nav_Bounds` `Volume` (missing/unbounded reports
-    `navigation.volume`), else static blocking collision AABB, whose sides hold still while the
-    collision moves within `NAV_BOUNDS_HOLD` of them. Reads blocking
-    `phys.static_triangles` only (includes terrain and foliage; excludes dynamic/kinematic/
-    characters/sensors).
-  - **Dirtying & residency**: marks tiles on `phys.static_changes`, `Nav_Area`, `Nav_Obstacle`,
-    bounds, or `nav_rebuild` (log overflow marks all). Tiles overlapping
-    `core.Ground_Query.unloaded` or far sections stay `unloaded` (keep existing/baked data). In
-    Play, fully covered columns/zones drop (`dropped`) and reload from the active scenes' sidecars
-    when back. The editor keeps all tiles.
-  - **Demand** (`Navigation_Builds.demand`, by `Nav_Space`, inferred, no setting): the classes of
-    a space build only while something asks for its meshes. `Agents`: a `Nav_Agent` that moves in
-    it, on or off (far, disabled): surface without a `Character`, with a `Walk`, or with neither
-    `Fly` nor `Swim`; air with `Fly`; water with `Swim`; read again only when the rows of those
-    tables change. `Authored`: any `Nav_Bounds`, `Nav_Area`, `Nav_Link` or `Nav_Obstacle`, with
-    which a scene is made for agents that come later (a horde it spawns). `Sources`: any
-    `Nav_Source`, which says so where nothing else does. `Bakes` comes from a registered sidecar
-    of the root scene or an active section. `Asked` comes from
-    the game, with `nav_want` or `nav_rebuild`, and the [place queries](behavior.md#places) of a
-    class none of the former asks for. `Tools`: `builds_want`, called by the view
-    modes, `nav.inspect`, `nav.path`, `nav.bake`, the debug capture overlay and the `play.step`
-    `drive`. `Asked` and `Tools` last `NAV_WANT_TICKS` (600) past the last request and the last
-    build. With nothing asking, changes still mark tiles (none is lost) but nothing is gathered,
-    hashed or built (120 m bench world, no agents: 76 tiles and 15 ms worst tick before, none
-    after). Whoever asks next builds only what is marked. The first agent
-    of a scene with none of those waits for the tiles on its way (62 ticks for 100 agents at 4
-    builds a tick, 5 more than with the tiles near the player begun before). Prefabs still to
-    spawn are not read.
-  - **Jobs & carving**: order-independent triangle hash skips unchanged tiles; empty tiles skip
-    jobs. Queue priority: cached gate carves > waiting agents > nearest [simulation sources][src],
-    `NAV_TICK_TRIANGLES` of input a tick.
-  - **Navmesh reach** defaults to 128 m around each simulation source in Play. Set
-    `Navigation_Settings.resident = 0` for unbounded simulation sources. Each `Nav_Source` uses its
-    own `distance` or inherits `resident` when zero. Without sources, and in the editor, all tiles
-    can build. Loaded tiles and zones stay until outside every source's `resident_remove` radius.
-    A value at or below the source's reach uses 125% of that reach (160 m by default).
-    Unloaded tiles wait for the inner radius. A waiting or partial agent can still request tiles
-    along the straight line to its goal, and active paths keep those tiles resident.
-    Cached heightfields (`NAV_FIELDS`) let `Nav_Area`/`Nav_Obstacle`-only dirty tiles recarve
-    without revoxelizing (`Build_Stats.carved`). Clean ticks skip all work.
-- **Areas & obstacles**: `Nav_Area_Kind` (`AREA_BLOCKED`, `AREA_WALKABLE`, `AREA_WATER`, + game
-  ids); `Nav_Area` marks surface costs (`Nav_Agent.avoid` excludes). `Nav_Obstacle` (`Volume` prism
-  or `Collider` AABB) enters ORCA while moving, carves after `settle` s (`settle == 0` carves
-  cached tiles immediately).
+  - **Bounds & input**: bounded `Nav_Bounds` `Volume` prism (missing/unbounded reports
+    `navigation.volume`), else static blocking collision AABB (edges hold within `NAV_BOUNDS_HOLD`).
+    Reads blocking `phys.static_triangles` only (includes terrain/foliage; excludes
+    dynamic/kinematic/characters/sensors).
+  - **Dirtying & residency**: `phys.static_changes`, `Nav_Area`, `Nav_Obstacle`, bounds, or
+    `nav_rebuild` mark tiles (overflow marks all). Tiles over `core.Ground_Query.unloaded` or far
+    sections stay `unloaded`. In Play, dropped columns/zones reload from active scene sidecars on
+    return; editor keeps all tiles.
+  - **Demand** (`Navigation_Builds.demand`, per `Nav_Space`, inferred): a space builds only while
+    asked by `Agents` (enabled or far `Nav_Agent` moving in that space), `Authored` (`Nav_Bounds`,
+    `Nav_Area`, `Nav_Link`, `Nav_Obstacle`), `Sources` (`Nav_Source`), `Bakes` (registered sidecar),
+    `Asked` (`nav_want`/`nav_rebuild`/on-demand [place queries](behavior.md#places)), or `Tools`
+    (`builds_want` from overlays/`nav.{inspect,path,bake}`/`play.step` `drive`). `Asked` and `Tools`
+    expire `NAV_WANT_TICKS` (600) after last request/build. Without demand, edits still mark tiles
+    so nothing is lost, but no gathering/hashing/building runs. Unspawned prefabs are not scanned.
+  - **Jobs & carving**: triangle hash skips unchanged tiles; empty tiles skip jobs. Priority:
+    cached gate carves > waiting agents > nearest [simulation sources][src] (`NAV_TICK_TRIANGLES`/
+    tick). Cached heightfields (`NAV_FIELDS`) let `Nav_Area`/`Nav_Obstacle`-only dirty tiles recarve
+    without re-voxelizing (`Build_Stats.carved`). Clean ticks do zero work.
+  - **Reach**: defaults to 128 m around each simulation source in Play (`resident = 0` for
+    unbounded; `Nav_Source.distance` overrides per source; editor and sourceless worlds build all).
+    Eviction hysteresis is `resident_remove` (default 125% = 160 m); waiting/partial agents and
+    active paths keep required tiles resident.
+- **Areas & obstacles**: `Nav_Area` marks surface costs (`AREA_BLOCKED`, `AREA_WALKABLE`,
+  `AREA_WATER`, + game ids; `Nav_Agent.avoid` excludes). `Nav_Obstacle` (`Volume` prism or
+  `Collider` AABB) enters ORCA while moving and carves after `settle` s (`0` carves cached tiles
+  immediately).
 
 [src]: ../../mirai-gameplay/references/libraries.md#sources-and-residency
 
@@ -70,170 +49,93 @@ depends on `physics`). Core algorithms live in
 
 - `space = .Air` builds a [sparse octree](../../mirai-std/references/ai.md#volume-nav_volumeodin)
   from `Nav_Bounds{air=true}` minus static collision inflated by `(radius, height/2)` (default
-  `Flier`; no air bounds = no volume).
-- `space = .Water` builds from `Fluid` water boxes/planes (`phys.fluids_in`) minus dry boxes and
-  collision (default `Swimmer`). Fluid edits dirty touched zones.
-- Voxel = `min(radius, height/2) / 4`, zone = 64³ voxels. Zones share the tile dirty/hash/job/bake
-  pipeline; areas and obstacles mark tiles only.
+  `Flier`).
+- `space = .Water` builds from `Fluid` water planes/boxes (`phys.fluids_in`) minus dry boxes and
+  collision (default `Swimmer`); fluid edits dirty touched zones.
+- Voxel = `min(radius, height/2) / 4`, zone = 64³ voxels, sharing the tile dirty/hash/job/bake
+  pipeline (areas and obstacles affect surface tiles only).
 
 ## Links
 
-- `Nav_Link` joins entity to local `end` or `target` across all classes (`LINK_JUMP`, `LINK_DROP`,
-  `LINK_CLIMB`, `LINK_LADDER`, `LINK_DOOR`, `LINK_FLY`, + game kinds; `LINK_SWIM` is synthesized at
-  shores). `LINK_FLY` bridges surface to air (takeoff/landing).
-- Authored links start enabled; toggling keeps attachments/refs; disabled links block planning and
-  new crossings. Shared `capacity` spans classes and directions, released on finish/stop/teleport/
-  removal. Jump/drop arcs validate against static collision (`navigation.link_arc`).
+- `Nav_Link` joins entity to local `end` or `target` across classes (`LINK_JUMP`, `LINK_DROP`,
+  `LINK_CLIMB`, `LINK_LADDER`, `LINK_DOOR`, `LINK_FLY`, + game kinds; `LINK_SWIM` synthesized at
+  shores; `LINK_FLY` bridges surface and air).
+- Authored links preserve attachments/refs when disabled (blocking new plans/crossings). Shared
+  `capacity` spans classes and directions and releases on finish/stop/teleport/removal. Jump/drop
+  arcs validate against static collision (`navigation.link_arc`).
 - Generated links (`LINK_OWNER_GENERATED`) are opt-in per class via jump/drop limits (default
   `Human` generates none), validated by capsule arc, and rebuilt on nearby tile edits.
 
 ## Agents
 
-- `Nav_Agent` with a `Character` needs a capsule collider: picks smallest fitting class of its
-  collider preset (falling back to Default, or explicit `class`). Dual-space agents (Walk +
-  Fly/Swim) search mesh + volume across shores/`LINK_FLY`; deep water ground is `AREA_WATER`
-  (blocked without `Swim`).
-- **Bodyless** (`Nav_Agent` without `Character`, crowd walkers): one concept, same requests, paths,
-  avoidance and links. Takes the named surface class or the smallest Default one (its radius and
-  height); walks only. `agents_walk` moves it: avoided velocity at `Walk` acceleration/braking,
-  `nav_corridor_move` (`nav_move_along_surface`) clamps it to the mesh at detail height, yaw turns
-  at `Walk.turn_speed`; writes `Transform` (`core.world_set`, never `core.place`) and
-  `core.Motion`. Jump/drop links follow the analytic `jump_launch` arc, climb/ladder a line;
-  manual links wait as usual. Moved by anything else (game `core.place`), it replans from there.
-  Its height is the detail mesh's, which quantizes up to one `cell_height` above flat ground.
-- Requests via `Nav_Requests` (`nav_move_to`, `nav_follow`, `nav_stop`, `nav_look_at`,
-  `nav_look_along`, `nav_crossing_done`, `nav_crossing_skip` that puts it at the end of the link);
-  derived `Nav_Path` (navigation sole writer) and
-  `Nav_Events` report status; removing `Nav_Agent` cleans route/path/drive. Volume and coarse
-  scratch allocate lazily.
-- **Group paths**. Walkers with the same class and filter going to the same projected point
-  (polygon and position) or following the same entity share a reverse `Follow_Tree`. The first
-  searches its own path. A second starts the tree. Four trees fit at once, with individual A*
-  for other goals, section portals, streaming edges and partial paths. The queue stays in arrival
-  order. Each expanded polygon and each polygon read from a shared path costs one iteration of
-  `path_iterations`. The last path started in a tick may finish over budget.
-  - Followers exclude their target from ORCA. The end slides locally with the target. A move
-    farther than one tile width goes straight to replanning at the next allowed turn.
-  - In the dev scale test (one thread, four groups of 250, 2048 iterations per tick), sharing
-    fixed points cuts maximum initial wait from 164 to 24 ticks with the next request at tick
-    240. The four queries add about 2.3 MiB. For followers, charging the paths spreads the
-    initial work over 24 ticks instead of 3. After a 100 m jump at tick 120 the last new path
-    takes 14 ticks instead of 1, with the worst tick down from about 29 to 13 ms including
-    the local slide limit. Waiting agents can keep walking their old corridors.
-- `navigation_agents` (`fixed`, `apply`, `server`): slices A* within `path_iterations`/tick;
-  parallel ORCA within `NAV_AGENT_HORIZON` and `avoidance_reach` from sources with navmesh wall
-  half-planes (`NAV_AGENT_WALL_HORIZON`) prioritized over neighbors, other `Character`s (players)
-  and obstacles; neighbor scratch is sized for all agents + characters + obstacles before
-  gathering (else `navigation.memory`); writes the velocity of the
-  `input.Move_Input` of its body (`world_velocity`), keeping its buttons, and drops it
-  (`input.move_release`) when it stops; a seated body only with `Nav_Agent.seated`.
+- `Nav_Agent` with `Character` requires a capsule collider (auto-selects smallest fitting class for
+  its preset, fallback Default, or explicit `class`). Dual-space agents (`Walk` + `Fly`/`Swim`)
+  search mesh + volume across shores/`LINK_FLY`; deep water ground is `AREA_WATER` (blocked
+  without `Swim`).
+- **Bodyless walkers** (`Nav_Agent` without `Character`): same requests, paths, ORCA, and links
+  (walks only, smallest fitting Default class unless named). `agents_walk` moves via
+  `nav_corridor_move` clamped to detail mesh height (quantized up to one `cell_height`), writing
+  `Transform` (`core.world_set`, never `core.place`) and `core.Motion`. External `core.place`
+  forces a replan.
+- Commands go via `Nav_Requests` (`nav_move_to`, `nav_follow`, `nav_stop`, `nav_look_at`,
+  `nav_look_along`, `nav_crossing_done`, `nav_crossing_skip`); derived `Nav_Path` (navigation sole
+  writer) and `Nav_Events` report status. Removing `Nav_Agent` cleans route/path/drive.
+- **Group paths**: same-class/filter walkers targeting the same projected point or following the
+  same entity share up to 4 reverse `Follow_Tree`s (`path_iterations` counts expanded and shared
+  polys; followers exclude target from ORCA and replan if target moves > 1 tile width).
+- `navigation_agents` (`fixed`, `apply`, `server`): slices A* within `path_iterations`/tick; runs
+  parallel ORCA (`NAV_AGENT_HORIZON`, `avoidance_reach` from sources, wall half-planes prioritized
+  over neighbors/players/obstacles; reports `navigation.memory` if scratch overflows); writes
+  `input.Move_Input.world_velocity` preserving buttons (releases on stop; seated bodies require
+  `Nav_Agent.seated`).
 - **Replanning & errors**: replans on invalid corridor, `core.place` teleport, off-level
-  (`> climb + 0.5m`), or stuck (retries before `navigation.blocked`; agents queued behind movers
-  wait). Held still by what never steps aside (a player) it replans every `2*NAV_BLOCKED` without
-  failing. Airborne off-mesh waits to land instead of `navigation.off_mesh`. Partial paths wait
-  while tiles build, then emit `Arrived_Partial`. A goal on tiles still building
-  (`Class_Mesh.pending`) is no wait: the agent paths to the edge of what is built along its
-  straight way (`edge_toward`, `Nav_Route.edge`, partial), waits there without arriving and
-  replans as tiles publish.
-- **Flight & swim**: 3D capsule center, straight-line fast path, 3D sphere ORCA; flight requests
-  `MODE_FLYING`, swim lets physics own mode.
-- **Crossings** (`MODE_NAV_LINK`, claimed every tick by `navigation_crossing` before
-  `locomotion_prepare`, gated by `Nav_Crossings.count`; a crossing that ends or is dropped stops
-  claiming and the character falls back to its walk): Jump/Drop launch ballistically,
-  Climb/Ladder move linearly; Door/game/`Nav_Agent.manual` wait for `nav_crossing_done`;
-  `passthrough` suspends collision (a ghost that rays still hit) while the game moves the
-  character and restores on finish/cancel. Overrun replans. `nav_crossing_target` gives the ends
-  of the link and the facing across it while `Crossing`, for the warp of a clip (`Nav_Path` stays
-  at 64 bytes); `nav_crossing_skip` within `NAV_CROSS_REACHED` of the end goes on from there
-  instead of placing the agent.
-
-```odin
-// Command an agent and finish manual door crossings in a fixed step.
-navigation.nav_move_to(nav_requests, agent, target_pos)
-for ev in nav_events.items {
-    if ev.kind == .Crossing && ev.manual && ev.link == navigation.LINK_DOOR {
-        // Open door or play transition, then release the agent:
-        navigation.nav_crossing_done(nav_requests, ev.entity)
-    }
-}
-```
+  (`> climb + 0.5m`), or stuck (retries before `navigation.blocked`; waiting behind a player
+  replans every `2*NAV_BLOCKED` without failing). Airborne off-mesh waits to land. Goals on
+  `Class_Mesh.pending` tiles path to the built edge (`Nav_Route.edge`, partial) and replan on
+  publish; genuine partial paths emit `Arrived_Partial`.
+- **Flight & swim**: 3D capsule center, straight-line fast path, 3D sphere ORCA (`Fly` requests
+  `MODE_FLYING`; `Swim` defers mode to physics).
+- **Crossings**: `navigation_crossing` (before `locomotion_prepare`, gated by
+  `Nav_Crossings.count`) claims `MODE_NAV_LINK` each tick until done/dropped. Jump/Drop launch
+  ballistically; Climb/Ladder move linearly; Door/game/`Nav_Agent.manual` wait for
+  `nav_crossing_done` (`passthrough` suspends collision while rays still hit). Use
+  `nav_crossing_target` for animation warping and `nav_crossing_skip` near the end to resume in
+  place.
 
 ## Sections
 
-`Nav_Sections` tracks `Scene_Reference.extents` (loaded+enabled = here; unloaded = far unless
-contained by a loaded section), any number of them: its lists are regathered in place when
-references change and grow only then (no memory: `navigation.memory`, the rest unseen).
-
-- Fully far tiles/zones drop with generated links; border tiles touching a loaded section remain
-  `unloaded`. Columns covered from above by loaded sections build normally. Returning sections
-  re-mark and stitch into the shared grid (`nav_mesh_add_tile`).
-- **Coarse graph** (`Class_Mesh.coarse`): stores section boundary portals and portal-to-portal
-  paths, rebuilt incrementally (`NAV_COARSE_EXPANDED` nodes/tick) on settle. Paths entering a far
-  section stop at the entry portal (`Nav_Path.through`) and hand off to
-  [the far field](#the-far-field).
+`Nav_Sections` tracks `Scene_Reference.extents` (regathered in place on change; overflow reports
+`navigation.memory`). Fully far tiles/zones drop with generated links; border tiles touching loaded
+sections stay `unloaded`; returning sections re-mark and stitch (`nav_mesh_add_tile`).
+`Class_Mesh.coarse` incrementally rebuilds section boundary portals (`NAV_COARSE_EXPANDED`/tick)
+on settle; paths entering far sections stop at the entry portal (`Nav_Path.through`) and hand off
+to [the far field](#the-far-field).
 
 ## The far field
 
-Zero configuration. Moving agents (`Waiting`/`Moving`/`Crossing`) get `scene.Roaming` so unloading
-keeps them under root. Agents in far regions or at a `through` portal receive `Nav_Far` +
-`core.Disabled`, stepping every `NAV_FAR_PERIOD` fixed server ticks along the coarse graph via
-`core.place`. `nav_far_decide` runs mind/perceiver without rays (`Nav_Far.spare` carries unused
-distance). Returning to a loaded section re-enables the agent on the nearest mesh/volume point with
-zeroed velocity (`phys.set_velocity`). Fully deterministic in fixed-step table order.
+Zero configuration. Moving agents (`Waiting`/`Moving`/`Crossing`) gain `scene.Roaming` so section
+unload keeps them under root. Agents in far regions or at a `through` portal receive `Nav_Far` +
+`core.Disabled`, stepping deterministically every `NAV_FAR_PERIOD` fixed server ticks along the
+coarse graph via `core.place` (`nav_far_decide` runs mind/perceiver without rays). Returning to a
+loaded section re-enables the agent on the nearest mesh/volume point with zeroed velocity.
 
 ## Baking
 
-`nav.bake` writes `<stem>.navmesh` beside the edited `<stem>.scene` in one undo step. When editing a
-section, its scene owns the file. The sidecar has kind `NAVM` and ID `navmesh_id(scene_id)`. It
-needs no entity. Section bakes store overlapping tiles, hashes, links and volumes. The root keeps
-the remainder and the full coarse graph. The editor refreshes existing sidecars when meshes settle.
+`nav.bake` writes sidecar `<stem>.navmesh` beside `<stem>.scene` (or active section scene) in one
+undo step (`NAVM`, ID `navmesh_id(scene_id)`, no entity needed; editor refreshes existing sidecars
+on settle). Section bakes store overlapping tiles/hashes/links/volumes; root holds the rest and the
+full coarse graph.
 
-Cooking follows `navmesh_id(scene_id)` even after a rename. A matching filename with another
-ID is unrelated. The root and active sections use their registered sidecars. A missing sidecar
-builds from collision. Bake results count filtered surface tiles and volume zones separately.
-`nav.bake_mismatch` identifies a missing class or changed space, collision filter or build settings.
-Compatible classes still load. Paging skips repeat warnings. Run `nav.bake` to refresh stale data.
-A damaged file or unsupported version reports `navigation.bake`.
+Cooking resolves sidecars by `navmesh_id(scene_id)` across renames (unrelated same-name files are
+ignored). Missing sidecars fall back to collision builds; `nav.bake_mismatch` flags stale classes
+while compatible classes still load (damaged/wrong-version files report `navigation.bake`).
 
 ## Editor and API
 
-- Combine `navigation`, `navigation.<class>` and `navigation.<class>.collision` overlays with
-  `navigation.paths` under Advanced > Navigation. Collision draws within
-  `NAV_VIEW_COLLISION_REACH`. The Paths overlay draws corridors, goals and crossings once for
-  selected agents, or for all active agents when the selection has no `Nav_Path`. The Play view
-  hides these overlays.
-- API: `nav.status`, `nav.build`, `nav.bake`, `nav.inspect`, `nav.path`, `nav.agent`, `nav.move`.
-  `play.step` `drive` routes through `editor.Route_Provider`. `nav.status` only observes: each
-  class lists its `demand` (empty: its `waiting` tiles build when something asks). `nav.inspect`
-  and `nav.path` ask for the meshes and say how many tiles are still `waiting`.
-
-```sh
-mirai rpc nav.status --wait-until 'ready == true'
-mirai rpc nav.bake
-mirai rpc nav.path '{"from":[0,0,0],"to":[20,0,12]}'
-mirai rpc nav.agent '{"entity":"Guard_1"}'
-```
-
-## Verification
-
-- `mirai test plugins/navigation/runtime`: box build, source-ordered builds, incremental rebuilds,
-  blocked areas, generated/authored links + arc occlusion, world copy, class selection, ballistic
-  launch, `.navmesh` bake, 3D cave flight + ORCA, amphibian shore swim, walk+fly `LINK_FLY`, seated
-  drive, crowd patrol + off-level + mid-jump replan, shared `Follow_Tree`, heightfield recarving,
-  idle crossing gate, unloaded terrain/bounds residency + bake reload, stable link toggles, shared
-  capacity, ghosted `passthrough`, collider-only gates, close following, partial arrival, teleport/
-  cleanup, crowd queuing, lazy scratch, deterministic parallel avoidance, nonblocking publish,
-  sections (stitching, drop/reload, far travel/arrival/requests/flight, column overlap), and
-  bodyless agents (stairs/ramp detail height + `Motion`, stepping around players, crowd scratch
-  without memory, jump arc and manual skip).
-- `mirai test std/ai`: coarse graph build and traversal.
-- `demand_test.odin`: who asks by space, late agents over collision changed meanwhile, lapse and
-  return of the game's and the tools' demand, reload and fresh-scene reset.
-- `navigation_test.odin`: includes deterministic crowd sharing (`Own_Point`, `Same_Point`, `Follow`)
-  across job thread counts with zero steady allocations and shared-slot invalidation on tile expiry.
-- `replay_test.odin` compares live and replayed world hashes over worker launches, publication,
-  carving, sliced searches, agent movement and crossings.
-- `mirai test plugins/navigation/editor` checks root and section file history, automatic refresh,
-  overlay composition, far `nav.agent` and `play.step` `drive`.
-- `mirai test cook/build cook_test.odin --no-gpu` checks scene sidecar reachability.
-- Demo session: `nav.status` settled, `nav.path`, Play `nav.agent`, and `Swarm` air arena.
+- Overlays under Advanced > Navigation: `navigation`, `navigation.<class>`,
+  `navigation.<class>.collision` (within `NAV_VIEW_COLLISION_REACH`), and `navigation.paths`
+  (selected agents, or all active agents when selection has no `Nav_Path`). All hide in Play.
+- RPCs (`mirai rpc describe nav`): `nav.{status,build,bake,inspect,path,agent,move}`. `nav.status`
+  is purely observational (lists each class's `demand`); `nav.inspect` and `nav.path` raise `Tools`
+  demand and report remaining `waiting` tiles. `play.step` `drive` routes via
+  `editor.Route_Provider`.

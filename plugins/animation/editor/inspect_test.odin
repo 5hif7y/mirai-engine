@@ -118,8 +118,10 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     authoring_test_register(a,t,"choose",Chooser_Write_Params,authoring_chooser_set,chooser_write_defaults())
     result=authoring_test_execute(a,"choose",
         `{"path":"c/figure.character","rows":[{"min_speed":2},
-          {"filters":[{"name":"stance","min":2,"max":2}]},
-          {"filters":[{"name":"stance","min":1,"max":1}]},{"fallback":true}]}`)
+          {"filters":[{"name":"stance","min":2,"max":2},{"name":"height","min":1,"max":2},
+                      {"name":"drop","min_open":true,"max":-1},
+                      {"name":"distance","min":3,"max_open":true}]},
+          {"filters":[{"name":"drop","max_open":true,"min":-2}]},{"fallback":true}]}`)
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     // Without its id the rig is as one the game made: only its handle names it.
     core.remove(&f.world.ids,f.rig);core.settle(&f.info,&f.world,nil)
@@ -131,7 +133,8 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     world:=core.world_ref(&f.world,&f.info)
     authoring_test_register(a,t,"request",Request_Params,request,request_defaults())
     result=authoring_test_execute(a,"request",fmt.tprintf(
-        `{{"entity":"%s","parameters":[{{"name":"stance","value":2}}]}}`,handle))
+        `{{"entity":"%s","parameters":[{{"name":"stance","value":2}},{{"name":"height","value":1}},
+          {{"name":"drop","value":-3}},{{"name":"distance","value":4}}]}}`,handle))
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     // At 60 Hz the sixth tick is still inside the 0.1 s hold. The seventh searches again.
     for _ in 0..<5 {

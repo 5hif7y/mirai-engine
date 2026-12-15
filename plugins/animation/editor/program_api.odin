@@ -137,7 +137,8 @@ program_blend_sample :: proc(s:^editor.Session,call:^api.Call) {
     api.call_result(call,Blend_Sample_Result).samples=samples
 }
 
-// A chooser range determines which row plays. Only layers and axes limit request values.
+// A value outside a closed or one-sided chooser range can select a different row.
+// Only layers and axes limit request values.
 @(private)
 program_parameter_check :: proc(s:^editor.Session,call:^api.Call,animation:anim.Animation,name:string,value:f32) -> bool {
     if name=="" {authoring_failure(call,"name","Required","a layer, space axis or chooser filter of the .character","empty","The parameter name is required");return false}

@@ -45,11 +45,14 @@ character_17 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
         if !ok {return nil,.Out_Of_Memory}
         number,added:=serial.schema_add(s,f32)
         if !added {return nil,.Out_Of_Memory}
-        filter,defined:=serial.schema_type_add(s,{name="Chooser_Filter",kind=.Struct,size=40,align=4},
+        flag,registered:=serial.schema_add(s,bool)
+        if !registered {return nil,.Out_Of_Memory}
+        filter,defined:=serial.schema_type_add(s,{name="Chooser_Filter",kind=.Struct,size=44,align=4},
             {{name="name",type=name,flags={.Text}},{name="min",type=number,offset=32},
-             {name="max",type=number,offset=36}})
+             {name="max",type=number,offset=36},{name="min_open",type=flag,offset=40},
+             {name="max_open",type=flag,offset=41}})
         if !defined {return nil,.Out_Of_Memory}
-        filters,listed:=serial.schema_type_add(s,{kind=.Array,elem=filter,count=2,size=80,align=4})
+        filters,listed:=serial.schema_type_add(s,{kind=.Array,elem=filter,count=4,size=176,align=4})
         if !listed {return nil,.Out_Of_Memory}
         fields,err:=make([]serial.Field,int(row.count)+1)
         if err!=nil {return nil,.Out_Of_Memory}

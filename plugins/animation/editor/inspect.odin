@@ -419,7 +419,8 @@ instance_match :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,ent
     if content!=nil && content.revision==state.program.revision && len(content.set.chooser)>0 {
         trace:anim.Chooser_Trace
         params:=state.stack.parameters[:] if state.stack!=nil else nil
-        anim.chooser_select(content.set.chooser,state.program.match.chooser_query,params,&trace)
+        anim.chooser_select(content.set.chooser,state.program.match.chooser_query,params,&trace,
+            content.filter_names)
         r.chooser_trace=make([]anim.Chooser_Result,trace.count,call.allocator)
         if trace.count>0 && r.chooser_trace==nil {
             authoring_failure(call,"chooser","Out_Of_Memory","space for trace","allocation failed",

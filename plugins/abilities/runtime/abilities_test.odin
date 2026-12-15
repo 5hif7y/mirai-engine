@@ -1694,6 +1694,8 @@ saving_an_open_window_preserves_its_impacts_and_elapsed_own_time :: proc(t:^test
     testing.expect_value(t,user(f,f.dummy).now[0],65)
     testing.expect_value(t,logged(f,.Hit,f.player,SLASH_1),1)
     clear(&f.log)
+    core.edit(&f.tracking,f.player).regen_at[0]=999
+    before:=user(f,f.player)
     w:=test_world_ref(&f.w)
     hash:=core.world_state_hash(w.data,w.info)
     local:=core.edit(&f.locals,f.player)
@@ -1715,6 +1717,8 @@ saving_an_open_window_preserves_its_impacts_and_elapsed_own_time :: proc(t:^test
     f.player,f.seat,f.dummy=core.entity_of(&f.entities,7),core.entity_of(&f.entities,8),core.entity_of(&f.entities,9)
     f.time.dt=1.0/RATE
     restored:=user(f,f.player)
+    testing.expect_value(t,restored.state,before.state)
+    testing.expect_value(t,restored.track,before.track)
     testing.expect(t,restored.own==4 && restored.hit_count==1 && restored.targets[0]==f.dummy)
     // World transforms are derived from the poses before the next tick.
     core.add(&f.worlds,f.player,core.World_Transform{transform={rotation=1,scale=1}})

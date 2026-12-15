@@ -277,10 +277,15 @@ demo_component_schemas_and_core_layouts_match_the_runtime :: proc(t:^testing.T) 
         {"Transform",core.Transform},{"World_Transform",core.World_Transform},{"Id",core.Id},
         {"Input",core.Input},{"Time",core.Time},{"View",core.View},
     }
-    checked:=0
+    checked,progress:=0,0
     for entry in roots {
         if !entry.storage {
             testing.expectf(t,entry.type!=serial.TYPE_NONE,"%s.%s",entry.library,entry.name)
+        }
+        switch entry.name {
+        case "Ability_Local","Ability_State","Ability_Tracking","Animation_Progress":
+            testing.expect(t,entry.derived,entry.name)
+            progress+=1
         }
         if entry.library!="core" {continue}
         for c in cases {
@@ -291,4 +296,5 @@ demo_component_schemas_and_core_layouts_match_the_runtime :: proc(t:^testing.T) 
         }
     }
     testing.expect_value(t,checked,len(cases))
+    testing.expect_value(t,progress,4)
 }

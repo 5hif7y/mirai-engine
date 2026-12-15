@@ -197,8 +197,9 @@ build_before :: proc(a,b:Build) -> bool {
 pcg_update :: proc(
     generated:^Pcg_Generated,data:core.Ref(Pcg_Data),grounds:core.Ref(Pcg_Ground),suppressions:core.Ref(Pcg_Suppressions),
     graphs:^core.Table(Pcg_Graph,.Read),zones:^core.Table(Pcg_Zone,.Read),ids:^core.Table(core.Id,.Read),at:volume.Where,
-    frame:core.Frame_Time,job_system:^jobs.Job_System,allocator:runtime.Allocator,problems:^core.Problems,
+    time:core.Time,frame:core.Frame_Time,job_system:^jobs.Job_System,allocator:runtime.Allocator,problems:^core.Problems,
 ) {
+    if time.resimulating {return}
     g:=generated
     defer if frame.phase!=.Fixed {g.spent=0}
     if g.allocator.procedure==nil {g.allocator=allocator}

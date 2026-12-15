@@ -84,9 +84,12 @@ Documents, Add Component, Duplicate and undo omit all `derived` rows. A saved ga
 `@(component,derived,save)` rows and remaps their entity handles on load.
 
 `mirai generate` and `mirai check` warn about unguarded fixed writes to host storage, including
-mutable call arguments. Pass read-only inputs by `core.Ref` and guard writes with
+local aliases, references in loops, named struct fields and mutable call arguments.
+Pass read-only inputs by `core.Ref` and guard writes with
 `!time.resimulating`. Reserve `@(storage,host,by_world,replay_driver)` for network or rollback
 state that handles replay itself, such as a journal that deduplicates repeated events.
+Use `@(storage,host,shared,replay_driver="cache")` only for caches keyed by their inputs that
+can be populated during replay with the same result. Guard eviction separately.
 
 The generator discovers public procedures beside the storage, including in another file of
 its package. Use the type's snake case, independent of any package prefix on the world field.

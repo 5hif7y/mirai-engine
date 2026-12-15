@@ -280,7 +280,7 @@ Ability_Held :: struct {
 // bases[i] + rates[i] per second after it, kept in 0..max (ability_base). A cost or an effect, a
 // drain that starts, pauses or stops and regeneration that resumes write a new line. Saved with
 // the tracking row so a save can resume an ability in progress.
-@(component,replicated,description="The running ability and the bases of the attributes of an ability user.")
+@(component,derived,save,replicated,description="The running ability and the bases of the attributes of an ability user.")
 Ability_State :: struct {
     ability:core.Record(Ability) `mirai:"readonly"`,
     start:u64 `mirai:"readonly,hidden"`,
@@ -291,7 +291,7 @@ Ability_State :: struct {
 }
 
 // The deadlines a client cannot work out, written when they start or end.
-@(component,replicated,description="The cooldowns, lasting effects and regeneration deadlines of an ability user.")
+@(component,derived,save,replicated,description="The cooldowns, lasting effects and regeneration deadlines of an ability user.")
 Ability_Tracking :: struct {
     cooldowns:[USER_COOLDOWNS]Ability_Cooldown `mirai:"readonly,hidden"`,
     timers:[USER_TIMERS]Ability_Timer `mirai:"readonly,hidden"`,
@@ -301,7 +301,7 @@ Ability_Tracking :: struct {
 // What each end works out itself from the replicated rows, its input and its animation, and never
 // sends: a client predicts it for its own character and a rollback runs it again. The fields of
 // the run go back to their start when the ability and start tick of Ability_State change (run).
-@(component,description="The statuses, current values, input buffer and hits an ability user works out each tick.")
+@(component,derived,save,description="The statuses, current values, input buffer and hits an ability user works out each tick.")
 Ability_Local :: struct {
     statuses:Ability_Statuses `mirai:"readonly"`,
     values:[ATTRIBUTE_ENTRIES]f32 `mirai:"readonly"`,

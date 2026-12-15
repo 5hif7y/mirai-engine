@@ -152,13 +152,45 @@ look_probes_once_and_follows_the_hit_to_its_interactable :: proc(t:^testing.T) {
     testing.expect_value(t,f.probes,1)
     testing.expect_value(t,f.sight_end,[3]f32{0,0,-4})
     core.edit(&f.w.worlds,door).position={0,0,-0.25}
-    for miss,i in ([]bool{false,true}) {
-        f.hit_distance=3
-        if miss {f.walls=nil}
-        interaction_tick(f,u64(2+i))
-        state,_=core.get(&f.w.states,f.actor)
-        testing.expect_value(t,state.target,door if miss else point)
-        testing.expect_value(t,f.probes,2 if miss else 1)
+    // The distant hit is out of reach. The door's own point still wins the cone.
+    f.hit_distance=3
+    interaction_tick(f,2)
+    state,_=core.get(&f.w.states,f.actor)
+    testing.expect_value(t,state.target,door)
+    testing.expect_value(t,f.probes,2)
+    f.walls=nil
+    core.edit(&f.w.worlds,door).position={0,0,-1}
+    interaction_tick(f,3)
+    state,_=core.get(&f.w.states,f.actor)
+    testing.expect_value(t,state.target,point)
+    testing.expect_value(t,f.probes,2)
+}
+
+@(test)
+look_down_checks_the_back_of_the_body_only_from_a_camera_behind_it :: proc(t:^testing.T) {
+    Case :: struct {view:input.Seat_View,point:[3]f32,hit:f32,focused:bool,probes:int}
+    eyes:=input.Seat_View{kind=.Body,eye={0,2,0},pitch=-1}
+    shoulder:=input.Seat_View{kind=.Apart,eye={0,2,3},pitch=-0.3}
+    for c in ([]Case{
+        {eyes,{0,1,-0.5},0,true,2},
+        {eyes,{0,1,-0.5},1,true,1},
+        {shoulder,{0,1.3,0.6},2.5,false,1},
+        {shoulder,{0,1,-0.2},0,true,2},
+        {shoulder,{0,1,-0.2},3.35,true,1},
+        {shoulder,{0,1,-0.2},2.5,true,2}, // surface behind the body, point in front
+    }) {
+        f:=new(Interaction_Test);defer free(f)
+        if !interaction_test_init(t,f) {return}
+        defer test_world_destroy(&f.w)
+        input.seat_runtime_edit(&f.w.runtime,f.seat).view=c.view
+        item:=INTERACTABLE_DEFAULT
+        item.mode=.Look
+        target:=interaction_target_add(f,c.point,item)
+        if c.hit>0 {f.walls=[]core.Entity{target};f.hit_distance=c.hit}
+        interaction_tick(f,1)
+        state,_:=core.get(&f.w.states,f.actor)
+        testing.expectf(t,state.target==(c.focused?target:core.NONE),"%v: %v",c,state.target)
+        testing.expect_value(t,f.probes,c.probes)
     }
 }
 

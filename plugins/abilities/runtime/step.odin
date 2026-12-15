@@ -154,7 +154,7 @@ physics_overlap :: proc(w:^Ability_World,hitbox:^Ability_Hitbox,pose:mm.Transfor
 Tick :: struct {
     using tables:Ability_Tables,
     using data:Ability_Data,
-    sheets:^Ability_Sheets,
+    sheets:core.Ref(Ability_Sheets),
     checks:^Ability_Attributes,
     requests:^Ability_Requests,
     events:^Ability_Events,
@@ -235,7 +235,7 @@ abilities_tick :: proc(tables:Ability_Tables,data:Ability_Data,sheets:^Ability_S
         core.report(w.problems,core.NONE,"abilities.sheets","out of memory for ability sheet validation")
         return
     }
-    t:=Tick{tables=tables,data=data,sheets=sheets,checks=checks,requests=requests,events=events,w=w,overlap=overlap,tick=w.time.tick,dt=w.time.dt}
+    t:=Tick{tables=tables,data=data,sheets=core.ref(sheets),checks=checks,requests=requests,events=events,w=w,overlap=overlap,tick=w.time.tick,dt=w.time.dt}
     if requests!=nil {
         for r in core.take(&requests.queue) {request_apply(&t,r)}
     }
@@ -555,7 +555,7 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
         if mask:=kit_inputs(cached,seat);mask!=0 {
             for entry in cached.inputs[:cached.count] {
                 if entry.action&mask==0 {continue}
-                a:=ability_sheet(t.sheets,t.abilities,entry.row)
+                a:=ability_sheet(t.sheets.ptr,t.abilities,entry.row)
                 if !input_fired(t.dt,a.input,input_state(seat,a.input.action)) {continue}
                 if active!=nil && at.local<i64(ticks_of(a.input.after,t.dt)) {continue}
                 row:=&t.abilities.set.rows[entry.row]
@@ -714,7 +714,7 @@ sheet_report :: proc(t:^Tick,e:core.Entity,row:int) {
 sheet_valid :: proc(t:^Tick,e:core.Entity,ref:core.Record(Ability),spans:^^Ability_Span_Cache=nil) -> ^Ability {
     if ref=={} {return nil}
     row:=record_row(t.abilities,ref)
-    a:=ability_sheet(t.sheets,t.abilities,row)
+    a:=ability_sheet(t.sheets.ptr,t.abilities,row)
     if a==nil {
         core.record_missing(t.abilities.set,ref.table,ref.row,"Ability",t.w.problems,e)
         return nil

@@ -199,8 +199,8 @@ A game is a struct in memory and a list of functions that transform it
   repeated and what enters the tick arrives as the first time, without the game asking. A new sink
   outside the `World` that is reached from `fixed` also respects it
   ([Time](references/core.md#core-storages)). Check generation warnings for unguarded writes
-  and calls that pass mutable host storage. Use `replay_driver` only for per-world host data
-  responsible for replay or deduplication.
+  and calls that pass mutable host storage. Reserve `replay_driver` for per-world replay or
+  deduplication and `replay_driver="cache"` for replay-safe shared caches.
 - **The clock of a world is `core.Time`**, the only one: it is copied with it, so a Play and a
   rollback carry it with the copy, and a save stores its tick and its seconds. `core.time_advance`
   advances it after each tick; there is no other per-world clock in `host`.

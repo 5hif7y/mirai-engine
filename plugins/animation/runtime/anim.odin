@@ -96,7 +96,7 @@ animation_target_path :: proc(world:core.World_Ref,entity:core.Entity,target:Ani
 // at what speed: what a saved game keeps, since Playback is derived and starts again when the
 // World loads. Playback writes it only when a save is captured; while the game plays,
 // animation_progress_now says where the clip is.
-@(component,description="Where the clip of the Animation of this entity was when the game was saved, whether it played and at what speed: a saved game goes on from there. Written only when a save is captured.")
+@(component,derived,save,description="Where the clip of the Animation of this entity was when the game was saved, whether it played and at what speed: a saved game goes on from there. Written only when a save is captured.")
 Animation_Progress :: struct {
     time:f32 `mirai:"readonly,unit=s"`,
     selection:Clip_Selection `mirai:"readonly,hidden,optional"`,

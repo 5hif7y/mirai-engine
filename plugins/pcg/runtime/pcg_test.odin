@@ -86,7 +86,7 @@ test_where :: proc(w:^Pcg_World) -> volume.Where {
 
 // One frame of the library: suppressions and promotions, the ground, then what the graphs place.
 @(private="file")
-test_step :: proc(f:^Pcg_Test,phase:=core.Phase.Frame) {
+test_step :: proc(f:^Pcg_Test,phase:=core.Phase.Frame,time:core.Time={}) {
     w:=&f.w
     f.probes=0
     at:=test_where(w)
@@ -94,7 +94,7 @@ test_step :: proc(f:^Pcg_Test,phase:=core.Phase.Frame) {
     pcg_suppress(&w.suppressions,&w.suppress,&w.promote,&w.suppressed,core.read(&w.graphs),core.read(&w.ids),core.read(&w.worlds),core.ref(&f.generated),core.ref(&w.network),spawner,context.allocator)
     test_world_settle(w)
     pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,test_world_ref(w),{phase=phase},nil,&f.problems)
-    pcg_update(&f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,{phase=phase},nil,context.allocator,&f.problems)
+    pcg_update(&f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,time,{phase=phase},nil,context.allocator,&f.problems)
     clear(&w.queries.changed.items)
     // The begin of the next tick: the room of its requests.
     pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,PCG_SETTINGS_DEFAULT,&f.problems)
@@ -459,6 +459,10 @@ suppressed_points_are_pages_that_copy_and_roll_back_with_the_world :: proc(t:^te
     testing.expect(t,slice.equal(back,shown),"what the rollback puts back shows again")
     // Taking the pages away puts everything back.
     for core.count(&f.suppressed)>0 {core.destroy(&f.entities,core.entity_at(&f.suppressed,0));test_world_settle(&f.w)}
+    before_replay:=f.generated.stats
+    test_step(&f,.Fixed,{resimulating=true})
+    testing.expect_value(t,f.generated.stats,before_replay)
+    testing.expect_value(t,f.generated.spent,0)
     test_step(&f)
     all,_,_:=pcg_cell(&f.generated,graph,{0,0})
     testing.expect_value(t,len(all),len(placed))

@@ -211,8 +211,10 @@ The generator rejects with a message:
   belongs to the frame (`core.Frame_Time`, `core.Frame_Input`) is `transient` and a copy does not
   overwrite it.
 - Generation and checking warn when a fixed step can write host storage during replay, including
-  calls with a mutable pointer. Guard the write with `!time.resimulating`. Only per-world host
-  storages that implement replay or deduplicate its effects can declare `replay_driver`.
+  through local aliases and calls with a mutable pointer. Guard writes with `!time.resimulating`.
+  Per-world host storages that implement replay or deduplicate its effects can declare
+  `replay_driver`. A shared host cache can declare `replay_driver="cache"` when replay can fill
+  it from the same inputs without changing the simulation, as with collider geometry.
 - The editor loop runs the same with `fixed` once per frame and `dt` 0.
 - A dedicated server (`--dedicated`) runs neither `ui` nor `render`, which belong to whoever
   watches.

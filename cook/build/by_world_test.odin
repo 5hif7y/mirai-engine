@@ -57,6 +57,8 @@ session_free :: proc(s:^Session) {}
 @(storage,transient) World_Id :: struct {index,generation:u32}
 @(storage,host,by_world,replay_driver) History :: struct {count:int}
 @(step="fixed") replay :: proc(h:^History) {h.count+=1}
+@(storage,host,shared,replay_driver="cache") Cache :: struct {key:int}
+@(step="fixed") fill :: proc(c:^Cache) {c.key=2}
 @(params) Outputs :: struct {hits:^Hits,time:Time}
 apply :: proc(out:^Hits) {out.count+=1}
 update :: proc(out:^Hits,time:Time) {if !time.resimulating {apply(out)}}
@@ -76,6 +78,35 @@ snapshot :: proc(value:Hits) {}
 @(step="fixed") value :: proc(h:^Hits) {snapshot(h^)}
 @(step="fixed") set :: proc(h:^Hits) {h.items[0]=7}
 @(step="fixed") named :: proc(h:^Hits) {apply(out=h)}
+S :: struct {h:^Hits,other:int}
+@(step="fixed") alias_write :: proc(host:^Hits) {g:=host;g.count=1}
+@(step="fixed") pointer_write :: proc(h:^Hits) {x:=&h.count;x^=1}
+@(step="fixed") range_write :: proc(h:^Hits) {for &x in h.items {x+=1}}
+@(step="fixed") slice_write :: proc(h:^Hits) {for &x in h.items[:] {x=1}}
+@(step="fixed") field_call :: proc(host:^Hits) {s:=S{h=host};apply(s.h)}
+@(step="fixed") struct_call :: proc(h:^Hits) {s:=S{h=h};forward_s(&s)}
+@(step="fixed") literal_call :: proc(h:^Hits) {forward_s(&S{h=h})}
+forward_s :: proc(s:^S) {s.h.count=1}
+@(step="fixed") alias_guard :: proc(h:^Hits,t:Time) {x:=h;update(x,t)}
+@(step="fixed") local_only :: proc(h:^Hits) {
+    s:=S{h=h}
+    s.other=1
+    copy:=h^
+    copy.count+=1
+    {x:=h;s.other=x.count}
+    x:=&copy
+    x.count=0
+}
+again :: proc(h:^Hits,t:Time) {
+    if h.count>0 {again(h,t)}
+    h.count=0
+}
+@(step="fixed") recursive_write :: proc(h:^Hits,t:Time) {again(h,t)}
+walk :: proc(h:^Hits,t:Time) {
+    if h.count>0 {walk(h,t)}
+    if !t.resimulating {apply(h)}
+}
+@(step="fixed") recursive_guard :: proc(h:^Hits,t:Time) {walk(h,t)}
 @(step="fixed") branch :: proc(h:^Hits,t:Time) {
     if t.resimulating && h.count>0 {return}
     h.count=0
@@ -92,7 +123,9 @@ snapshot :: proc(value:Hits) {}
     testing.expect_value(t,os.write_entire_file(core_file,guarded),nil)
     output=world_generate(&p,context.temp_allocator)
     testing.expectf(t,len(output.errors)==0,"%v",output.errors)
-    bad:=[]string{"leak","pass","grow","set","named","branch","bundle"}
+    bad:=[]string{"leak","pass","grow","set","named","branch","bundle",
+        "alias_write","pointer_write","range_write","slice_write","field_call","struct_call",
+        "literal_call","recursive_write"}
     testing.expectf(t,len(output.rollback)==len(bad),"%v",output.rollback)
     for name in bad {
         testing.expectf(t,errors_have(output.rollback,name,"Hits","time.resimulating"),"%s in %v",name,output.rollback)
@@ -111,12 +144,15 @@ Box :: struct($T:typeid) {value:T}
 @(component,save) Unneeded :: struct {}
 @(storage,save) Storage :: struct {}
 @(storage,host,replay_driver) Global :: struct {}
+@(storage,host,shared,replay_driver) Shared :: struct {}
+@(storage,host,replay_driver="cache") Private :: struct {}
 @(storage) Pool :: struct {items:[dynamic]int}
 `),nil)
     output=world_generate(&p,context.temp_allocator)
     invalid:=[][2]string{
         {"Bag.items","[dynamic]"},{"Pack.contents.items","[dynamic]"},{"Slots.outer.inner.keys","slice"},
-        {"Boxed.value","slice"},{"Saved.by_id","map"},{"Unneeded","derived,save"},{"Storage","derived,save"},{"Global","by_world"},
+        {"Boxed.value","slice"},{"Saved.by_id","map"},{"Unneeded","derived,save"},{"Storage","derived,save"},
+        {"Global","by_world"},{"Shared","by_world"},{"Private","shared"},
     }
     testing.expectf(t,len(output.errors)==len(invalid),"%v",output.errors)
     for item in invalid {testing.expectf(t,errors_have(output.errors,item[0],item[1]),"%v in %v",item,output.errors)}

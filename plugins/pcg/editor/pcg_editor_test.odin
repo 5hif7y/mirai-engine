@@ -132,7 +132,7 @@ runtime_step :: proc(f:^Fixture,frames:=3) {
         pcg.pcg_suppress(&w.suppressions,&w.suppress,&w.promote,&w.suppressed,core.read(&w.graphs),core.read(&w.ids),core.read(&w.worlds),core.ref(f.generated),core.ref(&w.network),spawner,context.allocator)
         test_world_settle(w)
         pcg.pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,test_world_ref(w),{phase=.Frame},nil,&f.problems)
-        pcg.pcg_update(f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,{phase=.Frame},nil,context.allocator,&f.problems)
+        pcg.pcg_update(f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,{},{phase=.Frame},nil,context.allocator,&f.problems)
         pcg.pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,pcg.PCG_SETTINGS_DEFAULT,&f.problems)
     }
 }

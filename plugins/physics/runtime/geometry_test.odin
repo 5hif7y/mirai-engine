@@ -433,7 +433,8 @@ generated_mesh_collision_cache_prunes_released_chunks_and_reuses_geometry_slots 
     defer geometry_test_destroy(&g)
     e:=core.create(&g.entities)
     core.add(&g.transforms,e,core.TRANSFORM_IDENTITY)
-    for _ in 0..<20 {
+    for i in 0..<20 {
+        g.whole=i%2==0
         mesh,ok:=geometry_test_mesh(&g)
         testing.expect(t,ok)
         core.add(&g.statics,e,render.Mesh_Renderer{mesh=mesh})
@@ -445,6 +446,8 @@ generated_mesh_collision_cache_prunes_released_chunks_and_reuses_geometry_slots 
         core.remove(&g.colliders,e)
         geometry_test_step(&g)
         testing.expect(t,host.assets_mesh_release(&g.assets,mesh))
+        test_step(&g.physics,&g.host,0,resimulating=true)
+        testing.expect_value(t,len(g.meshes.entries),1)
         geometry_test_step(&g)
         testing.expect_value(t,len(g.meshes.entries),0)
     }

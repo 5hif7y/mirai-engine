@@ -77,7 +77,7 @@ Type :: struct {
     kind:Kind,
     using declared:core.Declared,
     hooks:[Storage_Hook]string,
-    replay_driver:bool, // owns a replay journal or deduplicates repeated ticks
+    replay_driver:bool, // manages replay itself or caches by immutable input
     fields:[dynamic]core.Field_Description, // a component: the comments on the lines of its fields
     locks:[dynamic]string, // keys, resolved later
     logs:[dynamic]string,  // a storage: its fields that are a core.Events
@@ -710,9 +710,12 @@ type_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,decl:^ast.Value_Decl,
         return nil
     }
     _,t.replay_driver=options["replay_driver"]
-    if t.replay_driver && (!is_storage || !t.host || !t.by_world || options["replay_driver"]!="") {
-        append(&g.errors,fmt.aprintf("%s: %s needs @(storage,host,by_world,replay_driver)",t.where_,name))
-        return nil
+    if t.replay_driver {
+        driver:=options["replay_driver"]
+        if !is_storage || !t.host || !(t.by_world && driver=="" || t.shared && !t.by_world && driver=="cache") {
+            append(&g.errors,fmt.aprintf("%s: %s needs @(storage,host,by_world,replay_driver) or a shared cache with @(storage,host,shared,replay_driver=\"cache\")",t.where_,name))
+            return nil
+        }
     }
     if t.save && (!is_component || !t.derived || t.place!=.World || options["save"]!="") {
         append(&g.errors,fmt.aprintf("%s: %s needs @(component,derived,save) in the World",t.where_,name))
@@ -1907,11 +1910,15 @@ queues_check :: proc(g:^Generator,procs:map[string]Queue_Proc) {
 @(private="file")
 fixed_host_check :: proc(g:^Generator,s:^Step,procs:map[string]Queue_Proc) {
     if !s.phases[FIXED_PHASE] || s.literal==nil || s.literal.body==nil {return}
+    Local :: struct {name:string,paths:[dynamic]string,by_ref:bool}
     Walk :: struct {
         g:^Generator,
         procs:map[string]Queue_Proc,
         fn:Queue_Proc,
-        time,host:string,
+        time:string,
+        hosts:[]string,
+        locals:[dynamic]Local,
+        seen:^map[^ast.Proc_Lit]bool,
         guarded:bool,
         line:int,
     }
@@ -1936,9 +1943,49 @@ fixed_host_check :: proc(g:^Generator,s:^Step,procs:map[string]Queue_Proc) {
             arg=paren.expr
         }
     }
-    reaches :: proc(expr:^ast.Expr,host:string) -> bool {
-        path:=queue_path(expr)
-        return path==host || strings.has_prefix(path,fmt.tprintf("%s.",host))
+    within :: proc(path,root:string) -> bool {
+        return root!="" && strings.has_prefix(path,root) && (len(path)==len(root) || path[len(root)]=='.')
+    }
+    // The nearest declaration shadows outer aliases, even when it holds a copy.
+    paths :: proc(w:^Walk,path:string) -> ([]string,bool) {
+        #reverse for local in w.locals {
+            if within(path,local.name) {return local.paths[:],local.by_ref}
+        }
+        return w.hosts,false
+    }
+    // Preserve the field suffix when a struct carries a mutable pointer.
+    aliases :: proc(w:^Walk,out:^[dynamic]string,to:string,expr:^ast.Expr,by_ref:=false) {
+        if expr==nil {return}
+        arg,_:=argument(expr)
+        addr,unary:=arg.derived.(^ast.Unary_Expr)
+        address:=unary && addr.op.kind==.And
+        if address {arg,_=argument(addr.expr)}
+        if lit,ok:=arg.derived.(^ast.Comp_Lit);ok {
+            for elem in lit.elems {
+                if field,named:=elem.derived.(^ast.Field_Value);named {
+                    aliases(w,out,fmt.tprintf("%s.%s",to,ident_name(field.field)),field.value)
+                }
+            }
+            return
+        }
+        if part,ok:=arg.derived.(^ast.Slice_Expr);ok && by_ref {arg=part.expr}
+        path:=queue_path(arg)
+        if path=="" {return}
+        _,value:=arg.derived.(^ast.Deref_Expr)
+        hosts,element:=paths(w,path)
+        for host in hosts {
+            if (by_ref || address) && within(path,host) {
+                append(out,to)
+            } else if within(host,path) && (host!=path || !value && !element) {
+                append(out,fmt.tprintf("%s%s",to,host[len(path):]))
+            }
+        }
+    }
+    bind :: proc(w:^Walk,name:string,expr:^ast.Expr,by_ref:=false) {
+        if name=="" || name=="_" {return}
+        local:=Local{name=name,by_ref=by_ref}
+        aliases(w,&local.paths,name,expr,by_ref)
+        append(&w.locals,local)
     }
     visit :: proc(v:^ast.Visitor,node:^ast.Node) -> ^ast.Visitor {
         if node==nil {return nil}
@@ -1946,6 +1993,8 @@ fixed_host_check :: proc(g:^Generator,s:^Step,procs:map[string]Queue_Proc) {
         if w.line!=0 {return nil}
         #partial switch n in node.derived {
         case ^ast.Block_Stmt:
+            mark:=len(w.locals)
+            defer base.truncate(&w.locals,mark)
             for stmt in n.stmts {
                 ast.walk(v,stmt)
                 cond,ok:=stmt.derived.(^ast.If_Stmt)
@@ -1956,6 +2005,8 @@ fixed_host_check :: proc(g:^Generator,s:^Step,procs:map[string]Queue_Proc) {
             }
             return nil
         case ^ast.If_Stmt:
+            mark:=len(w.locals)
+            defer base.truncate(&w.locals,mark)
             if n.init!=nil {ast.walk(v,n.init)}
             ast.walk(v,n.cond)
             live,replay:=guards(n.cond,w.time,true),guards(n.cond,w.time,false)
@@ -1963,42 +2014,75 @@ fixed_host_check :: proc(g:^Generator,s:^Step,procs:map[string]Queue_Proc) {
             if !live {ast.walk(v,n.body)}
             if n.else_stmt!=nil && !replay {ast.walk(v,n.else_stmt)}
             return nil
+        case ^ast.Value_Decl:
+            for expr in n.values {ast.walk(v,expr)}
+            for name,i in n.names {
+                bind(w,ident_name(name),i<len(n.values)?n.values[i]:nil)
+            }
+            return nil
+        case ^ast.Range_Stmt:
+            mark:=len(w.locals)
+            defer base.truncate(&w.locals,mark)
+            if n.init!=nil {ast.walk(v,n.init)}
+            ast.walk(v,n.expr)
+            for val in n.vals {
+                if val==nil {continue}
+                if ref,ok:=val.derived.(^ast.Unary_Expr);ok && ref.op.kind==.And {
+                    bind(w,ident_name(ref.expr),n.expr,true)
+                } else {bind(w,ident_name(val),nil)}
+            }
+            ast.walk(v,n.body)
+            return nil
         case ^ast.Binary_Expr:
             if n.op.text=="&&" && guards(n.left,w.time,true) || n.op.text=="||" && guards(n.left,w.time,false) {
                 ast.walk(v,n.left)
                 return nil
             }
         case ^ast.Assign_Stmt:
-            for lhs in n.lhs {
-                if reaches(lhs,w.host) {w.line=n.pos.line;return nil}
+            for expr in n.rhs {ast.walk(v,expr)}
+            for lhs,i in n.lhs {
+                ast.walk(v,lhs)
+                path:=queue_path(lhs)
+                hosts,element:=paths(w,path)
+                if name:=ident_name(lhs);name!="" && !element && n.op.text=="=" && i<len(n.rhs) {
+                    bind(w,name,n.rhs[i])
+                    continue
+                }
+                for host in hosts {
+                    if within(path,host) {w.line=n.pos.line;return nil}
+                }
             }
+            return nil
         case ^ast.Call_Expr:
             for expr,i in n.args {
                 arg,named:=argument(expr)
-                path:=queue_path(arg)
-                nested:=path!="" && strings.has_prefix(w.host,fmt.tprintf("%s.",path))
-                if addr,unary:=arg.derived.(^ast.Unary_Expr);unary && !nested {
-                    if addr.op.kind!=.And || !reaches(addr.expr,w.host) {continue}
-                } else if !nested {
-                    if _,value:=arg.derived.(^ast.Deref_Expr);value || path!=w.host {continue}
-                }
+                suffixes:[dynamic]string
+                aliases(w,&suffixes,"",arg)
+                if len(suffixes)==0 {continue}
                 key:=type_key(w.g,w.fn.file,w.fn.pkg,n.expr)
                 if key=="mirai:core.ref" {continue}
                 next:=w.procs[key]
+                // Skip only a back edge. Calls elsewhere can bind a different host or clock.
+                if next.literal in w.seen^ {continue}
                 if next.literal!=nil && next.literal.body!=nil && w.time!="" {
-                    inner:=Walk{g=w.g,fn=next,host=param_of(next,named,i)}
-                    if nested && inner.host!="" {inner.host=fmt.tprintf("%s%s",inner.host,w.host[len(path):])}
+                    name:=param_of(next,named,i)
+                    clock_path:=""
                     for other,j in n.args {
-                        clock,name:=argument(other)
+                        clock,label:=argument(other)
                         path:=queue_path(clock)
                         if path!="" && strings.has_prefix(w.time,fmt.tprintf("%s.",path)) {
-                            inner.time=fmt.tprintf("%s%s",param_of(next,name,j),w.time[len(path):])
+                            clock_path=fmt.tprintf("%s%s",param_of(next,label,j),w.time[len(path):])
                         }
                     }
-                    if inner.time!="" && inner.host!="" {
+                    if clock_path!="" && name!="" {
+                        w.seen^[next.literal]=true
+                        defer delete_key(w.seen,next.literal)
+                        for &suffix in suffixes {suffix=fmt.tprintf("%s%s",name,suffix)}
+                        inner:=Walk{g=w.g,procs=w.procs,fn=next,time=clock_path,
+                            hosts=suffixes[:],seen=w.seen}
                         child:=ast.Visitor{visit=visit,data=&inner}
                         ast.walk(&child,next.literal.body)
-                        if inner.guarded && inner.line==0 {continue}
+                        if inner.guarded && inner.line==0 {w.guarded=true;continue}
                     }
                 }
                 w.line=n.pos.line
@@ -2015,7 +2099,9 @@ fixed_host_check :: proc(g:^Generator,s:^Step,procs:map[string]Queue_Proc) {
     }
     for p in s.params {
         if p.kind!=.Storage_Write || !p.type.host || p.type.replay_driver {continue}
-        data:=Walk{g=g,fn={s.source,s.pkg,s.literal},procs=procs,time=clock,host=param_path(p)}
+        seen:=make(map[^ast.Proc_Lit]bool,context.temp_allocator)
+        seen[s.literal]=true
+        data:=Walk{g=g,fn={s.source,s.pkg,s.literal},procs=procs,time=clock,hosts={param_path(p)},seen=&seen}
         visitor:=ast.Visitor{visit=visit,data=&data}
         ast.walk(&visitor,s.literal.body)
         if data.line!=0 {

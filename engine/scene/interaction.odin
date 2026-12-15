@@ -198,6 +198,7 @@ interaction_occupied :: proc(
 @(private)
 Interaction_Best :: struct {
     reach,eye,forward,body:[3]f32,
+    front:[3]f32, // horizontal look when the camera is behind the body
     direct:bool,
     actor:core.Entity,
     parents:^core.Table(core.Parent,.Read),
@@ -226,7 +227,7 @@ interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candid
     ray:=candidate.position-best.eye
     along:=linalg.length(ray)
     if item.mode==.Look {
-        if best.eye!=best.body && linalg.dot(candidate.position-best.body,best.forward)<=0 {return}
+        if best.front!={} && linalg.dot(candidate.position-best.body,best.front)<=0 {return}
         if !direct && along>0 && !(linalg.dot(ray/along,best.forward)>=math.cos(item.look_angle*mm.RAD_PER_DEG)) {return}
     }
     if !direct && item.sight && best.query.probe!=nil && along>0 {
@@ -253,18 +254,22 @@ interaction_target :: proc(
         reach=reach,eye=eye,forward=forward,body=body.position,
         actor=actor,parents=view.parents,query=query,
     }
-    surface:=core.NONE
+    if eye!=body.position {
+        up:=mm.quat_rotate(core.vertical_of(view.aims.verticals,actor),{0,1,0})
+        horizontal:=forward-up*linalg.dot(forward,up)
+        if linalg.dot(body.position-eye,horizontal)>1e-5 {best.front=horizontal}
+    }
     if max_reach>0 && query.probe!=nil {
         length:=max_reach+linalg.length(eye-reach)
         if hit,ok:=query.probe(query.user,eye,forward,length,0,actor,~u32(0));ok &&
            hit.distance>=0 && hit.distance<=length {
             e:=core.ancestor_with(view.parents,interactables,hit.entity)
             if value,found:=core.get(interactables,e);found && value.mode==.Look {
-                surface=e
                 interaction_consider(&best,{entity=e,position=eye+forward*hit.distance,item=value},direct=true)
             }
         }
     }
+    surface:=best.target
     for row in 0..<core.count(interactables) {
         entity:=core.entity_at(interactables,row)
         item:=core.at(interactables,row)

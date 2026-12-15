@@ -13,7 +13,9 @@ follow their entity's transform.
 ## Components
 
 - `Rigid_Body`: `Static`/`Kinematic`/`Dynamic`, `mass` (0 = from collider density), damping,
-  `gravity_scale`, per-axis `locks`, `bullet`.
+  `gravity_scale`, per-axis `locks`, `bullet`. A positive mass sets the total in kg without
+  changing displacement. A sphere's radius is `Collider.size.x` times the largest absolute world
+  scale. For neutral buoyancy use mass 0 and match collider density to fluid density.
 - `Collider`: shape, surface, collision ([fields](#collider-fields)); constructors `collider_*`.
 - `Character`: moves entity's `Capsule` `Collider` (feet at `Transform`, `+Y` vertical, `-Z` yaw;
   missing capsule -> `physics.character_capsule`, full -> `physics.characters`). Changing capsule
@@ -102,9 +104,11 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
   `simulate`):
   1. Syncs fluids and reserves event storage.
   2. Reconciles changed tables/assets/epoch/`Collision_Settings` (transform-only changes walk
-     touched rows; throttled to `BODIES_PER_TICK` deterministic count, static first; pending target
-     -> `physics.request_body`).
-  3. Applies `Body_Requests` and `Joint_Requests` and checks the static tree.
+     touched rows). Within `BODIES_PER_TICK`, new body request targets take priority after
+     removals, followed by static geometry and the remaining bodies.
+  3. Applies `Body_Requests` and `Joint_Requests` and checks the static tree. Direct body
+     requests wait in order for creations deferred by the batch limit or a mesh job.
+     Missing bodies still report `physics.request_body`.
   4. Feeds `Character_Move` to characters.
   5. Steps `sim.World` when `Time.playing` and writes back awake/changed `Transform`, `core.Motion`
      and `Character_State` (Editor loop only syncs `World_Transform`).

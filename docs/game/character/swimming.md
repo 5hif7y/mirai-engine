@@ -48,9 +48,18 @@ splashes and wakes (presentation only).
 
 ## Floating things
 
-A dynamic body with a `Collider` floats by density against the volume's: `Collider.density`
-below `Fluid.density` (1000 fresh, 1025 sea) floats. `Rigid_Body.gravity_scale` scales
-buoyancy too. A volume's `current` carries what is in it.
+With `Rigid_Body.mass = 0`, physics derives mass from the scaled colliders. For neutral
+buoyancy, set `Collider.density` to `Fluid.density` (1000 kg/m³ in fresh water, 1025 in
+seawater). A lower positive density makes the body rise. Zero-density shapes displace no fluid.
+
+A positive `Rigid_Body.mass` sets the total mass in kg. The same submerged volume still
+displaces fluid, so a hollow hull can float. Compare mass with `Fluid.density * whole`
+using the volume in m³ from `phys.fluid_bodies`. A sphere uses `Collider.size.x` times the
+largest absolute world scale. At a world radius of 0.193 m it displaces about 30 kg of
+fresh water when submerged. A 1.8 kg body that size rises rapidly.
+
+`Rigid_Body.gravity_scale` scales weight and buoyancy together. A volume's `current`
+carries what is in it.
 
 ## Pitfalls that fail silently
 

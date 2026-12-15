@@ -494,8 +494,8 @@ device_pressure_keeps_the_mandatory_blas_and_active_cuts :: proc(t: ^testing.T) 
 	budget :: u64(1 << 30)
 	tight_free :: u64(96 << 20)
 	for c in ([]struct {free, held: u64, tight, optional: bool}{
-		{tight_free + 2 * bytes, bytes, false, true},
-		{tight_free + 2 * bytes, bytes + 1, false, false},
+		{tight_free + 2 * bytes + 1, bytes, false, true},
+		{tight_free + 2 * bytes, bytes, false, false},
 		{tight_free + bytes - 1, 0, false, false},
 		{tight_free, 0, true, false},
 	}) {

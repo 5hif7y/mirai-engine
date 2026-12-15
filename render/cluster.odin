@@ -153,7 +153,7 @@ ray_cut_wanted :: proc "contextless" (r: ^Renderer, m: Mesh_Record, k: int) -> b
 	if r.budget.tight || ray.wanted == 0 || r.frame + 1 - ray.wanted > RAY_CUT_KEEP {return false}
 	if ray.blas != 0 {return true}
 	room := residency_headroom(r)
-	return u64(ray.table_count) * BLAS_TRIANGLE_BYTES <= room - min(room, r.budget.margin)
+	return u64(ray.table_count) * BLAS_TRIANGLE_BYTES < room - min(room, r.budget.margin)
 }
 
 // The cut of a mesh rays can always trace, and its instances fall back to:

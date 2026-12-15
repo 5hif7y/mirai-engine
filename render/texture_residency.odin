@@ -377,6 +377,7 @@ texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_H
 	t := &r.textures.residency
 	if t.pending == 0 || len(out) == 0 {return 0}
 	room := texture_room(r)
+	if len(busy) > 0 {room.idle = false}
 	if room.pool == 0 {return 0}
 	priority :: proc "contextless" (stream: ^Texture_Stream) -> u32 {
 		return u32(stream.top - stream.target) + stream.missed / TEXTURE_UPLOADS

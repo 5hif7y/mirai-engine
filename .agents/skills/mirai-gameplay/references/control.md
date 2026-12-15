@@ -109,8 +109,10 @@ reserved) groups bindings via `action_default_in` or `"context"` in `Input_Setti
 ### Chords
 
 `inp.binding_chord(binding, inp.code_key(.Left_Control))` (JSON `"chord": ["Left_Control"]`, up to
-`CHORD_CAPACITY`) requires the modifiers to be held. A longer chord takes controls from shorter
-or plain bindings only while in use. A non-modal menu binding Ctrl+S leaves S and WASD available
+`CHORD_CAPACITY`) requires the modifiers to be held. While active, a longer chord takes its
+modifiers from shorter chords and latches consumed trigger buttons until release, so releasing a
+modifier first never leaks a shorter binding while keeping shared modifiers usable for shorter
+chords once the longer chord ends. A non-modal menu binding Ctrl+S leaves S and WASD available
 until Ctrl+S is pressed. For matching modifier sets on a shared control, the higher context wins.
 
 ## Driving

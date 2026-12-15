@@ -82,7 +82,7 @@ Input :: struct {
     names:[]u64,
     states:[]Action_State,
     accum:[]Accum,
-    taken:[]u8,      // longest consuming chord per code until that code is released
+    taken:[]u8,      // per code: low nibble latched until release, high nibble active this update
     taken_axes:[]u8, // longest consuming chord per axis this update
     code_count,axis_count,action_count,binding_count:int,
     tap,hold:f32,          // s
@@ -268,11 +268,14 @@ input_update :: proc "contextless" (in_:^Input,dt:f32,enabled:[]u64=nil) {
     bindings:=in_.bindings[:in_.binding_count]
     temporary:=false
     if in_.chorded {
+        // Clear active-this-update bits; keep each button's latch until release.
         // A release and a new press may arrive in the same update.
         for &taken,code in in_.taken {
-            if taken!=0 && (!base.bits_test(in_.down,code) || base.bits_test(in_.latched_up,code)) {
-                taken=0
+            latched:=taken&0x0f
+            if latched!=0 && (!base.bits_test(in_.down,code) || base.bits_test(in_.latched_up,code)) {
+                latched=0
             }
+            taken=latched
         }
         for &taken in in_.taken_axes {taken=0}
         for &binding,i in bindings {
@@ -281,11 +284,20 @@ input_update :: proc "contextless" (in_:^Input,dt:f32,enabled:[]u64=nil) {
             read:=binding_read(in_,&binding,dt)
             if !read.down && !read.quick && read.axis==0 && read.vector=={} {continue}
             level:=binding.chord_count
-            for code in binding.chord[:binding.chord_count] {in_.taken[code]=max(in_.taken[code],level)}
+            for code in binding.chord[:binding.chord_count] {
+                cur:=in_.taken[code]
+                in_.taken[code]=max(cur&0x0f,level)|(max(cur>>4,level)<<4)
+            }
             used,on_axes:=binding_span(binding.kind)
             temporary||=read.quick || !on_axes && used>1
-            taken:=on_axes?in_.taken_axes:in_.taken
-            for code in binding.codes[:used] {taken[code]=max(taken[code],level)}
+            if on_axes {
+                for code in binding.codes[:used] {in_.taken_axes[code]=max(in_.taken_axes[code],level)}
+            } else {
+                for code in binding.codes[:used] {
+                    cur:=in_.taken[code]
+                    in_.taken[code]=max(cur&0x0f,level)|(max(cur>>4,level)<<4)
+                }
+            }
         }
     }
     for &binding,i in bindings {
@@ -355,17 +367,23 @@ chord_held :: proc "contextless" (in_:^Input,binding:^Binding) -> bool {
     return true
 }
 
-// A held chord longer than that of the binding takes one of its codes.
+// A held chord longer than that of the binding takes its modifiers now or
+// still holds one of its trigger buttons until release.
 @(private)
 chord_overruled :: proc "contextless" (in_:^Input,binding:^Binding) -> bool {
     level:=binding.chord_count
     for code in binding.chord[:binding.chord_count] {
-        if in_.taken[code]>level {return true}
+        if (in_.taken[code]>>4)>level {return true}
     }
     used,on_axes:=binding_span(binding.kind)
-    taken:=on_axes?in_.taken_axes:in_.taken
+    if on_axes {
+        for code in binding.codes[:used] {
+            if in_.taken_axes[code]>level {return true}
+        }
+        return false
+    }
     for code in binding.codes[:used] {
-        if taken[code]>level {return true}
+        if (in_.taken[code]&0x0f)>level {return true}
     }
     return false
 }

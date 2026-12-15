@@ -222,10 +222,11 @@ Every phase runs 7 fixed stages (`begin`, `input`, `intent` default, `apply`, `s
 (destruction, post-physics anim, contacts) -> `end` (transforms, particles, net publish).
 
 - Use `stale="A B"` only for reads before the first writer in a later stage of the same
-  phase and loop. The intent stage and late phase may read derived rows from the previous pass.
-  Shared data, logs and explicit ordering need no annotation. A library only accounts for
-  writers in its own code and dependencies. A game sees all active writers. Generation rejects
-  empty, duplicate and ineffective entries in a complete schedule.
+  phase and loop. The intent stage and late phase may read derived rows from the previous pass;
+  game steps in `fixed` `intent` may also read non-game plugin/engine storages from the previous
+  pass without `stale`. Shared data, logs and explicit ordering need no annotation. A library only
+  accounts for writers in its own code and dependencies. A game sees all active writers. Generation
+  rejects empty, duplicate and ineffective entries in a complete schedule.
 - **Within a stage:** library order, respecting: (1) `after`/`before` names, (2) `queue` push
   before owner take, (3) write before read. Priority: **name > request > read** (cycles are
   errors resolved by one explicit name).

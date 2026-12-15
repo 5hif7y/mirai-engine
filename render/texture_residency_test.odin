@@ -360,6 +360,7 @@ a_promotion_reserves_room_once_until_installation :: proc(t: ^testing.T) {
 	r.budget = {limited = true, textures = 1 << 20}
 	tables.uploads[0] = {}
 	testing.expect_value(t, texture_requests(r, out[:], nil), 1)
+	testing.expect_value(t, texture_requests(r, out[:], {1}), 0)
 	r.budget.replacement = 2 * full
 	tables.uploads[0] = {active = true, bytes = full}
 	testing.expect_value(t, texture_requests(r, out[:], nil), 1)

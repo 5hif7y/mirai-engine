@@ -82,12 +82,9 @@ Camera_World :: struct {
 
 @(test)
 camera_set_takes_a_fov_and_looks_through_a_camera_of_the_scene_without_editing_it :: proc(t:^testing.T) {
-    info,described:=test_info(t,Camera_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     world:Camera_World
-    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator)) {return}
-    defer core.world_destroy(&info,.World,&world)
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
     rig,eye,cube,flat:=core.create(&world.entities),core.create(&world.entities),core.create(&world.entities),core.create(&world.entities)
     forward:=linalg.normalize([3]f32{-1,-0.5,0})
     core.add(&world.ids,rig,{value=1});core.add(&world.ids,eye,{value=2});core.add(&world.ids,cube,{value=3});core.add(&world.ids,flat,{value=4})
@@ -98,7 +95,7 @@ camera_set_takes_a_fov_and_looks_through_a_camera_of_the_scene_without_editing_i
     core.add(&world.parents,eye,core.Parent{entity=rig})
     core.add(&world.cameras,eye,erender.Camera{fov=40*mm.RAD_PER_DEG,near=0.1,active=true})
     core.add(&world.cameras,flat,erender.Camera{projection=.Orthographic,height=10,active=true})
-    core.settle(&info,&world,nil)
+    test_world_settle(&world)
     selection:history.Selection;defer delete(selection.entities)
     viewport:Viewport
     viewport_init(&viewport);defer viewport_free(&viewport)
@@ -106,7 +103,7 @@ camera_set_takes_a_fov_and_looks_through_a_camera_of_the_scene_without_editing_i
     gui:Editor_Ui;edits:history.Edits;defer history.edits_free(&edits)
     document:Document
     editor:Camera_Editor
-    session:=Session{info=&info,edit_world=&world,editor_world=&editor,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits,document=&document}
+    session:=Session{info=test_world_info(&world),edit_world=&world,editor_world=&editor,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits,document=&document}
     history.edits_rebase(&edits,edited_world(&session))
     api_opened,api_problem:=api_open(&session,0,true)
     if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return};defer api_close(&session)

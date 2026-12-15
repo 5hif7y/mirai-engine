@@ -102,9 +102,7 @@ collab_invites_fit_only_the_project_of_their_org_and_repository :: proc(t:^testi
 // no Kai team no member is listed and no offer outlives the host's session.
 @(test)
 collab_invite_answers_move_the_invitation :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"collab-invite-answers") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"collab-invite-answers");if f==nil {return}
     s:=&f.s
     c:=collab_of(s)
     if !testing.expect(t,c!=nil) {return}
@@ -132,9 +130,7 @@ collab_invite_answers_move_the_invitation :: proc(t:^testing.T) {
 // Decline and Ignore; a click on Ignore drops it, and the next frame lists none.
 @(test)
 the_share_popup_lists_invitations_with_their_answers :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"collab-invite-popup") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"collab-invite-popup");if f==nil {return}
     s:=&f.s
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
@@ -183,9 +179,7 @@ the_share_popup_lists_invitations_with_their_answers :: proc(t:^testing.T) {
 
 @(test)
 a_connected_guest_remains_online_after_closing_the_personal_watch :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"collab-connected-member") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"collab-connected-member");if f==nil {return}
     s:=&f.s
     c:=collab_of(s)
     key:=vcs.Key{0=77}

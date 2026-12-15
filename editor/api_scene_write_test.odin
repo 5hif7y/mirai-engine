@@ -12,15 +12,8 @@ import "mirai:core"
 import "mirai:editor/history"
 import erender "mirai:engine/render"
 import "mirai:editor/api"
+import "mirai:host"
 import "mirai:std/base"
-
-@(private="file")
-write_fixture_init :: proc(t:^testing.T,f:^Prefab_Fixture,state:^Api_State,name:string) -> bool {
-    if !prefab_fixture_init(t,f,name) {return false}
-    f.api.state=state
-    api_schema_build(&f.s,state)
-    return true
-}
 
 // An entity made as the editor makes one, after the siblings it has.
 @(private="file")
@@ -89,11 +82,7 @@ write_child_names :: proc(f:^Prefab_Fixture,e:core.Entity) -> string {
 
 @(test)
 a_write_matches_by_id_name_and_place_and_inspect_gives_back_what_it_wrote :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-match") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-match",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=write_entity(f,"Root")
@@ -156,11 +145,7 @@ a_write_matches_by_id_name_and_place_and_inspect_gives_back_what_it_wrote :: pro
 
 @(test)
 a_write_turns_off_the_members_of_an_instance_it_leaves_out_and_keeps_their_place :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-members") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-members",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     // Root with A (holding C) and B, a prefab and its first instance.
@@ -208,11 +193,7 @@ a_write_turns_off_the_members_of_an_instance_it_leaves_out_and_keeps_their_place
 // step of the write, and what the document says of its members is its own.
 @(test)
 a_write_places_a_prefab_as_a_linked_instance_with_what_the_document_says_of_it :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-places") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-places",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     // A prefab Crate with a Lid that holds a Lamp, and a Level to place it under.
@@ -311,11 +292,7 @@ a_write_places_a_prefab_as_a_linked_instance_with_what_the_document_says_of_it :
 
 @(test)
 a_write_that_fails_says_where_in_the_document_and_changes_nothing :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-fails") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-fails",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=write_entity(f,"Root")
@@ -394,11 +371,7 @@ a_write_that_fails_says_where_in_the_document_and_changes_nothing :: proc(t:^tes
 // from another. Each write is one step.
 @(test)
 a_merge_changes_what_the_document_names_and_leaves_the_rest :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-merge") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-merge",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=write_entity(f,"Root")
@@ -470,11 +443,7 @@ a_merge_changes_what_the_document_names_and_leaves_the_rest :: proc(t:^testing.T
 // sized to what the entity says, and a component takes no room of its own.
 @(test)
 a_write_of_many_entities_fits_the_scratch_of_a_request :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-many") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-many",schema=true);if f==nil {return}
     COUNT :: 2048
     document:=strings.builder_make(context.temp_allocator)
     strings.write_string(&document,`{"entities":[`)
@@ -506,11 +475,7 @@ a_write_of_many_entities_fits_the_scratch_of_a_request :: proc(t:^testing.T) {
 
 @(test)
 a_document_written_to_a_file_gives_the_bytes_the_method_and_the_editor_write :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-file") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-file",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=write_entity(f,"Root")
@@ -522,7 +487,7 @@ a_document_written_to_a_file_gives_the_bytes_the_method_and_the_editor_write :: 
     if !testing.expect_value(t,test_document_write(s,"same.scene"),Document_Error.None) {return}
     file:=fmt.tprintf("%s/same.scene",f.root)
     saved,_:=os.read_entire_file(file,context.temp_allocator)
-    p:=author.Project{name="same",assets_root=f.root,info=&f.info}
+    p:=author.Project{name="same",assets_root=f.root,info=s.info}
     asset.registry_init(&p.registry,f.root)
     asset.types_init(&p.types)
     defer {asset.registry_destroy(&p.registry);asset.types_destroy(&p.types);author.scratch_world_free(&p.scratch)}
@@ -534,6 +499,8 @@ a_document_written_to_a_file_gives_the_bytes_the_method_and_the_editor_write :: 
     }
     for document in documents {
         if !testing.expect_value(t,os.write_entire_file(file,saved),nil) {return}
+        // The next edit starts from the restored file, including its revision in the registry.
+        if !testing.expect(t,host.assets_refresh(&f.assets,{"same.scene"})) {return}
         if !testing.expect_value(t,scene_open(s,"same.scene"),Document_Error.None) {return}
         _,failure,ok:=write_scene(f,document)
         if !testing.expect(t,ok,failure) {return}
@@ -550,11 +517,7 @@ a_document_written_to_a_file_gives_the_bytes_the_method_and_the_editor_write :: 
 
 @(test)
 a_preset_gives_an_entity_of_a_write_the_components_and_place_it_leaves_out :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-presets") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-presets",schema=true);if f==nil {return}
     w:=edited_world(&f.s)
     root:=write_entity(f,"Root")
     history.edits_rebase(&f.edits,w)

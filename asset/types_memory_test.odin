@@ -2,15 +2,14 @@ package asset
 
 import "base:runtime"
 import "core:testing"
-import "mirai:std/serial"
 
 // An allocator that serves `remaining` requests of its owner and refuses the rest.
 @(private)
-Type_Allocation_Failure :: struct {owner:runtime.Allocator,remaining:int}
+Allocation_Failure :: struct {owner:runtime.Allocator,remaining:int}
 
 @(private)
-type_failure_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
-    state:=(^Type_Allocation_Failure)(data)
+failure_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+    state:=(^Allocation_Failure)(data)
     if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
         if state.remaining==0 {return nil,.Out_Of_Memory}
         state.remaining-=1
@@ -26,13 +25,11 @@ asset_rows_retry_cold_types_after_each_metadata_allocation_fails :: proc(t:^test
     value:=Sample{7,81}
     _,put_error:=document_put_row(&doc,&writer_types,"sample",&value)
     if !testing.expect_value(t,put_error,Error.None) {return}
-    bytes:serial.Writer;serial.writer_init(&bytes);defer serial.writer_destroy(&bytes)
-    if !testing.expect_value(t,document_write(&doc,&bytes),Error.None) {return}
     file:Asset
-    if !testing.expect_value(t,asset_open(&file,serial.writer_bytes(&bytes)),Error.None) {return}
+    if !test_reopen(t,&doc,&file) {return}
     defer asset_close(&file)
-    failure:=Type_Allocation_Failure{owner=context.allocator}
-    allocator:=runtime.Allocator{type_failure_allocator,&failure}
+    failure:=Allocation_Failure{owner=context.allocator}
+    allocator:=runtime.Allocator{failure_allocator,&failure}
     for failed_buffer in 0..<3 {
         types:Types;types_init(&types);defer types_destroy(&types)
         switch failed_buffer {
@@ -70,15 +67,13 @@ asset_and_document_reads_propagate_migration_hash_allocation_failures :: proc(t:
     if !testing.expect_value(t,put_error,Error.None) {return}
     _,known:=document_type(&doc,&types,After)
     if !testing.expect(t,known) {return}
-    bytes:serial.Writer;serial.writer_init(&bytes);defer serial.writer_destroy(&bytes)
-    if !testing.expect_value(t,document_write(&doc,&bytes),Error.None) {return}
     file:Asset
-    if !testing.expect_value(t,asset_open(&file,serial.writer_bytes(&bytes)),Error.None) {return}
+    if !test_reopen(t,&doc,&file) {return}
     defer asset_close(&file)
     out:=make([dynamic]After);defer delete(out)
-    failure:=Type_Allocation_Failure{owner=context.allocator}
+    failure:=Allocation_Failure{owner=context.allocator}
     original_temp:=context.temp_allocator
-    allocator:=runtime.Allocator{type_failure_allocator,&failure}
+    allocator:=runtime.Allocator{failure_allocator,&failure}
     for budget in 0..<3 {
         context.temp_allocator=allocator
         failure.remaining=budget

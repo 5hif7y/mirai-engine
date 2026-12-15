@@ -4,6 +4,7 @@ import "core:testing"
 
 @(private)
 Made :: struct {value:i32}
+@(private) MADE_DEFAULT :: Made{9}
 
 @(private)
 @(test_world)
@@ -45,6 +46,13 @@ commands_make_an_entity_and_the_function_finishes_what_waits :: proc(t:^testing.
     test_world_settle(&w)
     testing.expect(t,!has(&w.made,e))
     testing.expect(t,commands_destroy(c,e) && !alive(&w.entities,e))
+
+    testing.expect_value(t,default(c,Made),MADE_DEFAULT)
+    fresh:=commands_create(c)
+    commands_add_default(c,fresh,Made)
+    test_world_settle(&w)
+    added,present:=get(&w.made,fresh)
+    testing.expect(t,present && added==MADE_DEFAULT)
 }
 
 @(test)
@@ -84,20 +92,4 @@ peek_and_staged_follow_the_last_add_or_remove :: proc(t:^testing.T) {
         after,present:=get(rows,e)
         testing.expect(t,present==found && (!present || after.value==c.want+10))
     }
-}
-
-// What commands add at its default is what the table of the World starts its rows with.
-@(test)
-commands_add_a_row_at_the_default_of_its_table :: proc(t:^testing.T) {
-    w:Made_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    test_world_info(&w).tables[1].default=proc(dst:rawptr) {(cast(^Made)dst)^={9}}
-    c:=commands(&w,test_world_info(&w))
-    testing.expect_value(t,default(c,Made).value,i32(9))
-    e:=commands_create(c)
-    commands_add_default(c,e,Made)
-    test_world_settle(&w)
-    value,_:=get(&w.made,e)
-    testing.expect_value(t,value.value,i32(9))
 }

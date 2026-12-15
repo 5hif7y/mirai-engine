@@ -36,14 +36,19 @@ Play_Test :: struct {
     using edited:Test_Session,
 }
 
-play_test_open :: proc(t:^testing.T,f:^Play_Test) -> bool {
-    f.info=test_info(t,Play_Test_World) or_return
+@(deferred_out=play_test_close)
+play_test_open :: proc(t:^testing.T) -> ^Play_Test {
+    f:=new(Play_Test)
+    ok:bool
+    f.info,ok=test_info(t,Play_Test_World)
+    if !ok {free(f);return nil}
     error:platform.Error
     f.p,error=platform.create({headless=true,fixed_dt=0.1,pacing=platform.Frame_Pacing{}})
     testing.expect_value(t,error,platform.Error.None)
     if f.p==nil {
         test_info_destroy(&f.info)
-        return false
+        free(f)
+        return nil
     }
     f.info.loops[.Game][.Fixed]=play_test_tick
     f.app={info=&f.info,platform=f.p,allocator=context.allocator,tick_dt=1.0/60,max_ticks=8}
@@ -57,11 +62,12 @@ play_test_open :: proc(t:^testing.T,f:^Play_Test) -> bool {
     f.gui={layout={left_open=true,right_open=true,library_tab=.Content,bottom_open=true}}
     test_session_open(&f.edited,core.world_ref(f.data,&f.info))
     f.s.app=&f.app
-    if !test_commands_open(t,&f.s,&f.commands) {return false}
-    return true
+    if !test_commands_open(t,&f.s,&f.commands) {play_test_close(f);return nil}
+    return f
 }
 
 play_test_close :: proc(f:^Play_Test) {
+    if f==nil {return}
     runs_stop(&f.s)
     test_commands_close(&f.s)
     test_session_close(&f.edited)
@@ -71,13 +77,12 @@ play_test_close :: proc(f:^Play_Test) {
     delete(f.app.worlds)
     platform.destroy(f.p)
     test_info_destroy(&f.info)
+    free(f)
 }
 
 @(test)
 play_and_simulation_keep_the_document_and_step_exactly_one_tick :: proc(t:^testing.T) {
-    f:=new(Play_Test);defer free(f)
-    if !play_test_open(t,f) {return}
-    defer play_test_close(f)
+    f:=play_test_open(t);if f==nil {return}
     s,app,gui,viewport,selection,edits,original,p:=&f.s,&f.app,&f.gui,&f.viewport,&f.selection,&f.edits,f.original,f.p
     world:=cast(^Play_Test_World)f.data
     layout:=gui.layout
@@ -124,9 +129,7 @@ play_and_simulation_keep_the_document_and_step_exactly_one_tick :: proc(t:^testi
 
 @(test)
 the_user_and_agents_play_their_own_runs_at_once :: proc(t:^testing.T) {
-    f:=new(Play_Test);defer free(f)
-    if !play_test_open(t,f) {return}
-    defer play_test_close(f)
+    f:=play_test_open(t);if f==nil {return}
     s,app:=&f.s,&f.app
     world:=cast(^Play_Test_World)f.data
     // Two agents open runs of their own: the editor stays in Edit.

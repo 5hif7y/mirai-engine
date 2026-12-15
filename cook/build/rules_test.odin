@@ -124,11 +124,7 @@ import "mirai:ui"
         "both must declare only one of @(draw) and @(ui)",
         "panel_draw is a @(draw) of an editor package",
     }
-    for want in wanted {
-        found:=false
-        for message in output.errors {found||=strings.contains(message,want)}
-        testing.expectf(t,found,"no error says %q: %v",want,output.errors)
-    }
+    for want in wanted {testing.expectf(t,errors_have(output.errors,want),"no error says %q: %v",want,output.errors)}
     testing.expect_value(t,len(output.errors),len(wanted))
 }
 

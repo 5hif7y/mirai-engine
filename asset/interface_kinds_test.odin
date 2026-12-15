@@ -7,13 +7,11 @@ import "mirai:std/serial"
 // .font, .strings and .prompts: what is written is read back, and what a
 // reader refuses is refused when written.
 
-@(private="file")
-test_reopen :: proc(t:^testing.T,doc:^Document,a:^Asset) -> bool {
-    w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
-    if !testing.expect_value(t,document_write(doc,&w),Error.None) {return false}
-    data:=make([]u8,len(serial.writer_bytes(&w)))
-    copy(data,serial.writer_bytes(&w))
-    return testing.expect_value(t,asset_take(a,data),Error.None)
+@(private)
+test_reopen :: proc(t:^testing.T,doc:^Document,a:^Asset,loc:=#caller_location) -> bool {
+    bytes,error:=document_bytes(doc)
+    if !testing.expect_value(t,error,Error.None,loc) {return false}
+    return testing.expect_value(t,asset_take(a,bytes),Error.None,loc)
 }
 
 @(test)

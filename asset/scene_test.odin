@@ -1089,8 +1089,8 @@ a_scene_view_read_again_takes_no_more_memory :: proc(t:^testing.T) {
 // memory enough it goes through.
 @(test)
 scene_calls_without_memory_fail_whole :: proc(t:^testing.T) {
-    failure:=Type_Allocation_Failure{owner=context.allocator,remaining=max(int)}
-    limited:=runtime.Allocator{type_failure_allocator,&failure}
+    failure:=Allocation_Failure{owner=context.allocator,remaining=max(int)}
+    limited:=runtime.Allocator{failure_allocator,&failure}
     types:Types;types_init(&types);defer types_destroy(&types)
     prefab:Scene;lamp_prefab(&prefab,&types,1,{1,0,0});defer scene_destroy(&prefab)
     out:serial.Writer;serial.writer_init(&out);defer serial.writer_destroy(&out)

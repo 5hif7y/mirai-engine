@@ -1,24 +1,9 @@
 package build
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:testing"
-import "mirai:project"
-import "mirai:std/base"
 import "mirai:std/serial"
-
-@(private="file")
-actions_project :: proc(t:^testing.T,folder,core_source,game_source:string) -> (p:project.Project,ok:bool) {
-    engine:=project.path(folder,"engine",allocator=context.temp_allocator)
-    game:=project.path(folder,"project",allocator=context.temp_allocator)
-    for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"game",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
-    }
-    if !testing.expect(t,os.write_entire_file(project.path(engine,"core","data.odin",allocator=context.temp_allocator),core_source)==nil) {return}
-    if !testing.expect(t,os.write_entire_file(project.path(game,"game","game.odin",allocator=context.temp_allocator),game_source)==nil) {return}
-    return project.Project{root=game,engine_root=engine},true
-}
 
 @(private="file")
 ACTIONS_CORE :: `package core
@@ -37,9 +22,7 @@ Action_Bindings :: struct {kind:u8}
 // <enum>_defaults() beside it, which the world hands the input map.
 @(test)
 the_members_of_the_actions_enums_take_the_actions_in_order :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"actions")
-    if folder=="" {return}
-    p,ok:=actions_project(t,folder,ACTIONS_CORE,`package game
+    p,ok:=contracts_project(t,"actions",ACTIONS_CORE,`package game
 import "mirai:core"
 @(actions)
 Action :: enum u8 {
@@ -78,8 +61,8 @@ action_defaults :: proc() -> [Action]core.Action_Bindings {return {.Layer_Back={
 // carries defaults of actions are errors that say how to fix them.
 @(test)
 the_actions_enums_are_checked :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"actions")
-    if folder=="" {return}
+    p,ok:=contracts_project(t,"actions",ACTIONS_CORE)
+    if !ok {return}
     many:=strings.builder_make(context.temp_allocator)
     for i in 0..<62 {fmt.sbprintf(&many,"A%d,",i)}
     cases:=[]struct{game,says:string}{
@@ -92,15 +75,10 @@ the_actions_enums_are_checked :: proc(t:^testing.T) {
         {"package game\nimport \"mirai:core\"\n@(actions) Action :: enum u8 {Fire}\n@(storage) Game_Actions :: struct {defaults:[Action]core.Action_Bindings}\n","game.odin(4): Game_Actions carries the defaults of the actions of Action, and a struct carries no defaults of actions: declare them beside the enum as action_defaults"},
     }
     for c in cases {
-        p,ok:=actions_project(t,folder,ACTIONS_CORE,c.game)
-        if !ok {return}
-        errors:=world_generate(&p,context.temp_allocator).errors
-        found:=false
-        for message in errors {found||=strings.contains(message,c.says)}
-        testing.expectf(t,found,"no error says %q: %v",c.says,errors)
+        errors:=params_errors(t,&p,c.game)
+        testing.expectf(t,errors_have(errors,c.says),"no error says %q: %v",c.says,errors)
     }
     // Bindings held as data, by a number and not by an enum @(actions), are no defaults.
-    p,ok:=actions_project(t,folder,ACTIONS_CORE,"package game\nimport \"mirai:core\"\n@(storage) Game_Bindings :: struct {held:[8]core.Action_Bindings}\n")
-    if !ok {return}
-    for message in world_generate(&p,context.temp_allocator).errors {testing.expectf(t,!strings.contains(message,"carries the defaults"),"%s",message)}
+    errors:=params_errors(t,&p,"package game\nimport \"mirai:core\"\n@(storage) Game_Bindings :: struct {held:[8]core.Action_Bindings}\n")
+    testing.expectf(t,!errors_have(errors,"carries the defaults"),"%v",errors)
 }

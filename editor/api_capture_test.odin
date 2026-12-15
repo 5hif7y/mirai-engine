@@ -121,7 +121,7 @@ capture_debug_draws_the_overlays_it_names_and_refuses_a_name_none_has :: proc(t:
     if !spatial_open(t,f) {return}
     defer spatial_close(f)
     core.add(&f.w.hidden,f.boulder,{})
-    core.settle(&f.info,&f.w,nil)
+    test_world_settle(&f.w)
     storage:[1024]gpu.Debug_Vertex
     lines:=gpu.debug_lines_make(storage[:],depth_test=false)
     call:=api.Call{allocator=context.temp_allocator}

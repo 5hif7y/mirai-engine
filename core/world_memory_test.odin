@@ -26,23 +26,21 @@ Mem_World :: struct {
 // by the capacity they reserved.
 @(test)
 the_memory_of_a_world_follows_what_its_tables_and_storages_hold :: proc(t:^testing.T) {
-    info,described:=test_info(t,Mem_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     w:Mem_World
-    if !testing.expect(t,world_init(&info,.World,&w,context.allocator)) {return}
-    defer world_destroy(&info,.World,&w)
-    empty:=world_memory(&info,&w)
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    info:=test_world_info(&w)
+    empty:=world_memory(info,&w)
     for i in 0..<100 {
         e:=create(&w.entities)
         add(&w.values,e,u32(i))
     }
-    settle(&info,&w,nil)
-    rows:=world_memory(&info,&w)
+    test_world_settle(&w)
+    rows:=world_memory(info,&w)
     testing.expectf(t,rows>=empty+100*size_of(Entity),"100 rows and their entities add to it: %d -> %d",empty,rows)
     append(&w.pools.slots,Mem_Slot{})
     for i in 0..<1000 {append(&w.pools.slots[0].points,[3]f32{f32(i),0,0})}
-    items:=world_memory(&info,&w)
+    items:=world_memory(info,&w)
     testing.expect_value(t,items-rows,cap(w.pools.slots)*size_of(Mem_Slot)+cap(w.pools.slots[0].points)*size_of([3]f32))
 }
 
@@ -51,12 +49,10 @@ the_memory_of_a_world_follows_what_its_tables_and_storages_hold :: proc(t:^testi
 // values of a map and in a type that holds itself.
 @(test)
 the_compiled_memory_ops_read_what_the_types_say :: proc(t:^testing.T) {
-    info,described:=test_info(t,Mem_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     w:Mem_World
-    if !testing.expect(t,world_init(&info,.World,&w,context.allocator)) {return}
-    defer world_destroy(&info,.World,&w)
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    info:=test_world_info(&w)
     defer { // world_destroy frees arrays and slices, not maps
         delete(w.pools.names)
         for _,list in w.pools.lists {delete(list)}

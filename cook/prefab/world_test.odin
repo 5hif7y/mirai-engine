@@ -31,9 +31,7 @@ test_animation :: proc(scene:^asset.Scene,source:^Prefab_Animation) -> asset.Err
     return .None
 }
 
-@(test_world,editor="Import_Editor")
-Import_World :: struct {
-    using world:Test_World,
+Static_Tables :: struct {
     ids:core.Table(core.Id),
     names:core.Table(core.Name),
     parents:core.Table(core.Parent),
@@ -42,6 +40,12 @@ Import_World :: struct {
     transforms:core.Table(core.Transform),
     meshes:core.Table(render.Mesh_Renderer),
     hidden:core.Table(render.Hidden),
+}
+
+@(test_world,editor="Import_Editor")
+Import_World :: struct {
+    using world:Test_World,
+    using tables:Static_Tables,
     suns:core.Table(render.Sun),
     points:core.Table(render.Point_Light),
     spots:core.Table(render.Spot_Light),
@@ -55,14 +59,7 @@ Import_World :: struct {
 @(test_world)
 Static_World :: struct {
     using world:Test_World,
-    ids:core.Table(core.Id),
-    names:core.Table(core.Name),
-    parents:core.Table(core.Parent),
-    hierarchy:core.Hierarchy,
-    disabled:core.Table(core.Disabled),
-    transforms:core.Table(core.Transform),
-    meshes:core.Table(render.Mesh_Renderer),
-    hidden:core.Table(render.Hidden),
+    using tables:Static_Tables,
 }
 
 // The World_Info of the game of a test import, in the temp allocator; nil,

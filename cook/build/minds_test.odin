@@ -2,7 +2,6 @@ package build
 
 import "core:strings"
 import "core:testing"
-import "mirai:std/base"
 
 @(test)
 callbacks_are_package_procedures_and_only_the_step_is_bound :: proc(t:^testing.T) {
@@ -13,9 +12,7 @@ callbacks_are_package_procedures_and_only_the_step_is_bound :: proc(t:^testing.T
             testing.expectf(t,false,"%s is not a world attribute",attribute)
         }
     }
-    folder:=base.test_folder(t,"minds")
-    if folder=="" {return}
-    p,ok:=contracts_project(t,folder,`package core
+    p,ok:=contracts_project(t,"minds",`package core
 @(storage,life="keep") Network :: struct {role:u8}
 @(component,shared) Mind_Agent :: struct {state:u8}
 @(params) Mind_World :: struct {agents:^Table(Mind_Agent)}

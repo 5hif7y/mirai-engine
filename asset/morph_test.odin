@@ -3,7 +3,6 @@ package asset
 import "core:math"
 import "core:slice"
 import "core:testing"
-import "mirai:std/serial"
 
 @(test)
 mesh_morphs_roundtrip_sparse_named_targets_and_refuse_broken_ranges :: proc(t:^testing.T) {
@@ -17,10 +16,8 @@ mesh_morphs_roundtrip_sparse_named_targets_and_refuse_broken_ranges :: proc(t:^t
     if !testing.expect_value(t,mesh_document(&doc,&types,{id={51,17},geometry=test_geometry(vertices[:],indices[:],morphs=targets[:],deltas=deltas[:])}),Error.None) {return}
     defer document_destroy(&doc)
     testing.expect_value(t,doc.kind_version,u16(MESH_VERSION))
-    bytes:serial.Writer;serial.writer_init(&bytes);defer serial.writer_destroy(&bytes)
-    testing.expect_value(t,document_write(&doc,&bytes),Error.None)
     file:Asset
-    if !testing.expect_value(t,asset_open(&file,serial.writer_bytes(&bytes)),Error.None) {return}
+    if !test_reopen(t,&doc,&file) {return}
     defer asset_close(&file)
     view,error:=mesh_view(&file,&types)
     if !testing.expect_value(t,error,Error.None) {return}
@@ -39,9 +36,9 @@ mesh_morphs_roundtrip_sparse_named_targets_and_refuse_broken_ranges :: proc(t:^t
     invalid=targets;invalid[1].first=max(u32);broken.morphs=invalid[:];testing.expect(t,!mesh_check(broken))
     invalid=targets;invalid[1].count=1;broken.morphs=invalid[:];testing.expect(t,!mesh_check(broken))
     invalid=targets;invalid[0].weight=transmute(f32)u32(0x7fc00000);broken.morphs=invalid[:];testing.expect(t,!mesh_check(broken))
-    for cut in 0..<bytes.count {
+    for cut in 0..<len(file.file) {
         truncated:Asset
-        if asset_open(&truncated,serial.writer_bytes(&bytes)[:cut])==.None {
+        if asset_open(&truncated,file.file[:cut])==.None {
             if view,read:=mesh_view(&truncated,&types);read==.None {mesh_check_indices(view)}
             asset_close(&truncated)
         }
@@ -114,10 +111,8 @@ meshes_without_morphs_have_no_morph_tables :: proc(t:^testing.T) {
     doc:Document
     if !testing.expect_value(t,mesh_document(&doc,&types,{id={13,15},geometry=test_geometry(vertices[:],{0,1,2})}),Error.None) {return}
     defer document_destroy(&doc)
-    bytes:serial.Writer;serial.writer_init(&bytes);defer serial.writer_destroy(&bytes)
-    testing.expect_value(t,document_write(&doc,&bytes),Error.None)
     file:Asset
-    if !testing.expect_value(t,asset_open(&file,serial.writer_bytes(&bytes)),Error.None) {return}
+    if !test_reopen(t,&doc,&file) {return}
     defer asset_close(&file)
     view,error:=mesh_view(&file,&types)
     testing.expect_value(t,error,Error.None)

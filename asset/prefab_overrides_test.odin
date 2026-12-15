@@ -1,6 +1,5 @@
 package asset
 
-import "base:runtime"
 import "core:testing"
 import "mirai:std/base"
 
@@ -108,19 +107,6 @@ prefab_overrides_derive_from_the_members_survive_an_update_and_go_into_the_prefa
     testing.expect(t,applied.range==2 && scene_entity_count(&next)==4 && aimed.target==base.Entity(3))
 }
 
-@(private="file")
-Failing :: struct {owner:runtime.Allocator,remaining:int}
-
-@(private="file")
-failing_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]u8,runtime.Allocator_Error) {
-    state:=(^Failing)(data)
-    if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
-        if state.remaining==0 {return nil,.Out_Of_Memory}
-        state.remaining-=1
-    }
-    return state.owner.procedure(state.owner.data,mode,size,alignment,old_memory,old_size,loc)
-}
-
 @(test)
 prefab_value_applied_without_memory_leaves_the_prefab_and_can_be_tried_again :: proc(t:^testing.T) {
     types:Types;types_init(&types);defer types_destroy(&types)
@@ -138,10 +124,10 @@ prefab_value_applied_without_memory_leaves_the_prefab_and_can_be_tried_again :: 
     pair:=Override_Pair{scene_table=scene_table,prefab_table=prefab_table}
     inverse:=make(map[base.Entity_Id]base.Entity_Id,context.temp_allocator)
     for allowed in 0..<4 {
-        failure:=Failing{owner=context.temp_allocator,remaining=allowed}
+        failure:=Allocation_Failure{owner=context.temp_allocator,remaining=allowed}
         error:Error
         {
-            context.temp_allocator={failing_allocator,&failure}
+            context.temp_allocator={failure_allocator,&failure}
             error=override_value_apply(&pair,&scene,&prefab,1,2,"",inverse)
         }
         testing.expect_value(t,error,Error.Out_Of_Memory)

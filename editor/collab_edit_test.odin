@@ -19,9 +19,7 @@ import "mirai:std/serial"
 
 @(test)
 an_edit_of_another_end_makes_entities_that_its_other_rows_name_by_id :: proc(t:^testing.T) {
-    f:=new(Play_Test);defer free(f)
-    if !play_test_open(t,f) {return}
-    defer play_test_close(f)
+    f:=play_test_open(t);if f==nil {return}
     s:=&f.s
     st:=new(Collab_State);defer free(st)
     collab_tables_build(s,st)
@@ -68,9 +66,7 @@ an_edit_of_another_end_makes_entities_that_its_other_rows_name_by_id :: proc(t:^
 // was, and one that loads replaces it, as does the one a host sends.
 @(test)
 a_scene_of_the_host_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^testing.T) {
-    f:=new(Play_Test);defer free(f)
-    if !play_test_open(t,f) {return}
-    defer play_test_close(f)
+    f:=play_test_open(t);if f==nil {return}
     folder:=base.test_folder(t,"collab-snapshot")
     if folder=="" {return}
     assets:host.Assets
@@ -140,9 +136,7 @@ a_scene_of_the_host_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^tes
 // have since changed. Only the guest's Play World sees the snapshot.
 @(test)
 a_guest_plays_the_host_snapshot_without_replacing_the_document :: proc(t:^testing.T) {
-    f:=new(Play_Test);defer free(f)
-    if !play_test_open(t,f) {return}
-    defer play_test_close(f)
+    f:=play_test_open(t);if f==nil {return}
     s:=&f.s
     s.project_root=base.test_folder(t,"collab-play")
     if s.project_root=="" {return}
@@ -199,9 +193,7 @@ a_guest_plays_the_host_snapshot_without_replacing_the_document :: proc(t:^testin
 // it stays outlined in the color of whoever selected it.
 @(test)
 what_another_editor_selected_is_edited_and_stays_outlined :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"collab-selected") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"collab-selected");if f==nil {return}
     state:Api_State
     f.api.state=&state
     api_schema_build(&f.s,&state)

@@ -5,34 +5,26 @@ import "core:testing"
 
 @(test)
 a_place_writes_a_free_transform_and_asks_the_owner_of_a_locked_one :: proc(t:^testing.T) {
-    es:Entities
-    entities_init(&es)
-    defer entities_destroy(&es)
-    transforms:Table(Transform)
-    parents:Table(Parent)
-    table_init(&transforms,"Transform")
-    table_init(&parents,"Parent")
-    defer table_destroy(&transforms)
-    defer table_destroy(&parents)
-    free_one,held,bare:=create(&es),create(&es),create(&es)
-    add(&transforms,free_one,TRANSFORM_IDENTITY)
-    add(&transforms,held,TRANSFORM_IDENTITY)
-    table_settle(&transforms,&es)
-    testing.expect(t,owner_set(&transforms,held,1))
+    w:Hierarchy_Fixture
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    free_one,held,bare:=create(&w.entities),create(&w.entities),create(&w.entities)
+    add(&w.locals,free_one,TRANSFORM_IDENTITY)
+    add(&w.locals,held,TRANSFORM_IDENTITY)
+    test_world_settle(&w)
+    testing.expect(t,owner_set(&w.locals,held,1))
     places:Places
     defer delete(places.queue.items)
-    jumps:Jumps
-    defer delete(jumps.queue.items)
     problems:Problems
-    p:=Placer{&transforms,cast(^Table(Parent,.Read))&parents,&places,&jumps}
+    p:=Placer{&w.locals,read(&w.parents),&places,&w.jumps}
 
     testing.expect(t,place(p,free_one,{1,2,3},teleport=false))
-    value,_:=get(&transforms,free_one)
+    value,_:=get(&w.locals,free_one)
     testing.expect(t,value.position==[3]f32{1,2,3},"a free Transform is written at once")
     testing.expect(t,len(places.queue.items)==0)
-    testing.expect(t,len(jumps.queue.items)==0,"a place that is not a teleport is no jump")
+    testing.expect(t,len(w.jumps.queue.items)==0,"a place that is not a teleport is no jump")
     testing.expect(t,place(p,free_one,{1,7,3}))
-    testing.expect(t,len(jumps.queue.items)==1 && jumps.queue.items[0].entity==free_one && jumps.queue.items[0].by.position==[3]f32{0,5,0},"a teleport is drawn as coming from where it is put")
+    testing.expect(t,len(w.jumps.queue.items)==1 && w.jumps.queue.items[0].entity==free_one && w.jumps.queue.items[0].by.position==[3]f32{0,5,0},"a teleport is drawn as coming from where it is put")
 
     testing.expect(t,place(p,held,{4,5,6}))
     testing.expect(t,len(places.queue.items)==1 && places.queue.items[0].entity==held && !places.queue.items[0].at_rest,"a Transform another component owns is asked of it")

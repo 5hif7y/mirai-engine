@@ -75,6 +75,27 @@ Game_World :: struct {
     hierarchy:core.Hierarchy,
 }
 
+@(private="file",deferred_in_out=template_close)
+template_open :: proc(t:^testing.T,p:^Project,name:string,info:^core.World_Info=nil) -> bool {
+    root,engine,copied:=template_copy(t,name)
+    if !copied {return false}
+    if problem:=project_open(p,root,engine,false);!testing.expect(t,problem=="",problem) {return false}
+    if info!=nil {
+        ok:bool
+        info^,ok=test_info(t,Game_World)
+        if !ok {project_close(p);return false}
+        p.info=info
+    }
+    return true
+}
+
+@(private="file")
+template_close :: proc(t:^testing.T,p:^Project,name:string,info:^core.World_Info,opened:bool) {
+    if !opened {return}
+    project_close(p)
+    if info!=nil {test_info_destroy(info)}
+}
+
 @(private="file")
 file_bytes :: proc(p:^Project,path:string) -> []u8 {
     bytes,_:=os.read_entire_file(project.path(p.assets_root,path,allocator=context.temp_allocator),context.temp_allocator)
@@ -83,11 +104,9 @@ file_bytes :: proc(p:^Project,path:string) -> []u8 {
 
 @(test)
 the_document_of_each_interface_of_the_template_writes_it_back_as_it_is :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"ui")
-    if !copied {return}
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
+    opened:=template_open(t,&p,"ui")
+    if !opened {return}
     paths:=make([dynamic]string,context.temp_allocator)
     for &file in p.registry.files {
         if file.kind==asset.KIND_UI && !strings.has_prefix(file.path,"plugins/") {append(&paths,strings.clone(file.path,context.temp_allocator))}
@@ -112,14 +131,10 @@ the_document_of_each_interface_of_the_template_writes_it_back_as_it_is :: proc(t
 
 @(test)
 selector_paths_offer_transient_enum_choices_and_omit_hidden_fields :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"enum-paths")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
+    info:core.World_Info
+    opened:=template_open(t,&p,"enum-paths",&info)
+    if !opened {return}
     id,why:=asset.registry_resolve(&p.registry,"menu/shell.ui",".ui")
     if !testing.expect(t,why=="",why) {return}
     result,problem:=ui_paths(p.assets,&info,id,"settings_quality","Value","Mark")
@@ -132,25 +147,19 @@ selector_paths_offer_transient_enum_choices_and_omit_hidden_fields :: proc(t:^te
 
 @(test)
 a_path_the_game_lacks_is_refused_with_no_editor_as_ui_write_refuses_it :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"paths")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"paths",&info)
+    if !opened {return}
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     if problem:=ui_read(&p,"hud/hud.ui",&out);!testing.expect(t,problem=="",problem) {return}
     document:=string(serial.writer_bytes(&out))
     if !testing.expect(t,strings.contains(document,`"{Status.message}"`),"the hud binds the message of Status") {return}
-    before:=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
     // The same document names a field the game has: written. One it lacks: refused, as ui.write says it.
     _,fine:=ui_write(&p,"hud/hud.ui",document)
     testing.expect(t,fine=="",fine)
-    before=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
+    before:=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
     wrong,_:=strings.replace_all(document,`"{Status.message}"`,`"{Status.mesage}"`,context.temp_allocator)
     _,problem:=ui_write(&p,"hud/hud.ui",wrong)
     testing.expect(t,strings.contains(problem,"{Status.mesage}: Game_Status has no field 'mesage'; it has health, hits, message"),problem)
@@ -328,11 +337,9 @@ file_bytes_at :: proc(root,path:string) -> []u8 {
 // use it along: what they gave by its name is given where it goes now.
 @(test)
 writing_a_widget_follows_its_parameters_in_the_files_that_use_it :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"follow")
-    if !copied {return}
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
+    opened:=template_open(t,&p,"follow")
+    if !opened {return}
     stat :: proc(node:string) -> string {
         return strings.concatenate({`{"params":{"label":"`,node,`.text"},"nodes":[{"name":"stat","kind":"Box","children":[{"name":"name","kind":"Text"},{"name":"amount","kind":"Text"}]}]}`},context.temp_allocator)
     }
@@ -421,15 +428,10 @@ an_interactable_without_an_offset_keeps_its_pivot :: proc(t:^testing.T) {
 // reading a component needs besides the document is the same room for each.
 @(test)
 a_scene_document_of_many_entities_writes_them_all :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"scene")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"scene",&info)
+    if !opened {return}
     COUNT :: 1024
     document:=strings.builder_make(context.temp_allocator)
     strings.write_string(&document,`{"entities":[`)
@@ -457,15 +459,10 @@ a_scene_document_of_many_entities_writes_them_all :: proc(t:^testing.T) {
 // quaternion of zero, is refused.
 @(test)
 a_scene_document_keeps_a_rotation_given_whole :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"scene")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"scene",&info)
+    if !opened {return}
     q:=linalg.normalize([4]f32{0.123456789,-0.567891234,0.345678912,0.741852963})
     list :: proc(values:[]f32) -> string {
         out:serial.Writer
@@ -517,15 +514,10 @@ a_value_out_of_range_says_its_bound_and_an_angle_its_units :: proc(t:^testing.T)
 
 @(test)
 the_document_of_a_scene_writes_it_back_and_declares_what_its_file_has :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"scene")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"scene",&info)
+    if !opened {return}
     // Its own document writes a file as the game reads it (the Status of the template is stored
     // with another layout) and as every writer of the assets compresses it; written again, it
     // writes nothing.
@@ -638,15 +630,10 @@ the_document_of_a_scene_writes_it_back_and_declares_what_its_file_has :: proc(t:
 // that prefab.
 @(test)
 a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"recipes")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"recipes",&info)
+    if !opened {return}
     // A recipe besides those of the engine, as a plugin has them.
     _,recipe_why:=scene_write(&p,"recipes/scoreboard.prefab",`{"kind":"Prefab","entities":[{"name":"Scoreboard","scale":[2,2,2],"components":{"Status":{"hits":3}}}]}`)
     if !testing.expect(t,recipe_why=="",recipe_why) {return}
@@ -851,11 +838,9 @@ file_read_all :: proc(path:string) -> []u8 {
 
 @(test)
 a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"pages")
-    if !copied {return}
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
+    opened:=template_open(t,&p,"pages")
+    if !opened {return}
     shell :: "menu/shell.ui"
     button,why_button:=ui_describe("button",p.assets)
     testing.expect(t,why_button=="" && button.root=="Button" && button.source=="menu/button.ui",why_button)

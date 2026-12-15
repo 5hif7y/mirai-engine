@@ -4,18 +4,9 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:project"
-import "mirai:std/base"
 
 @(test)
 by_world_storages_give_each_function_the_value_of_its_world :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"by-world")
-    if folder=="" {return}
-    engine:=project.path(folder,"engine",allocator=context.temp_allocator)
-    game:=project.path(folder,"project",allocator=context.temp_allocator)
-    for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"game",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
-    }
-    core_file:=project.path(engine,"core","session.odin",allocator=context.temp_allocator)
     source:=`package core
 @(storage,life="transient") World_Id :: struct {index,generation:u32}
 @(storage,life="world_host") Session :: struct {open:bool}
@@ -23,8 +14,9 @@ session_free :: proc(s:^Session) {}
 @(step="input") session_open :: proc(s:^Session) {}
 @(step="frame") session_look :: proc(s:Ref(Session)) {}
 `
-    testing.expect_value(t,os.write_entire_file(core_file,source),nil)
-    p:=project.Project{root=game,engine_root=engine}
+    p,ok:=contracts_project(t,"by-world",source)
+    if !ok {return}
+    core_file:=project.path(p.engine_root,"core","data.odin",allocator=context.temp_allocator)
     output:=world_generate(&p,context.temp_allocator)
     if !testing.expect_value(t,len(output.errors),0) {return}
     for text in ([]string{output.game_world,output.editor_world}) {
@@ -44,12 +36,8 @@ session_free :: proc(s:^Session) {}
 `
     testing.expect_value(t,os.write_entire_file(core_file,wrong),nil)
     output=world_generate(&p,context.temp_allocator)
-    local,by_value:=false,false
-    for message in output.errors {
-        local||=strings.contains(message,"Local has life=")
-        by_value||=strings.contains(message,"session_read receives Session")
-    }
-    testing.expect(t,local && by_value)
+    testing.expect(t,errors_have(output.errors,"Local has life="))
+    testing.expect(t,errors_have(output.errors,"session_read receives Session"))
     testing.expect(t,!strings.contains(CUSTOM_ATTRIBUTES,"presentation"))
     guarded:=`package core
 @(storage) Time :: struct {resimulating:bool}

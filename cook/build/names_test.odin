@@ -1,22 +1,7 @@
 package build
 
-import "core:os"
 import "core:strings"
 import "core:testing"
-import "mirai:project"
-import "mirai:std/base"
-
-@(private="file")
-names_project :: proc(t:^testing.T,folder,core_source,game_source:string) -> (p:project.Project,ok:bool) {
-    engine:=project.path(folder,"engine",allocator=context.temp_allocator)
-    game:=project.path(folder,"project",allocator=context.temp_allocator)
-    for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"game",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
-    }
-    if !testing.expect(t,os.write_entire_file(project.path(engine,"core","data.odin",allocator=context.temp_allocator),core_source)==nil) {return}
-    if !testing.expect(t,os.write_entire_file(project.path(game,"game","game.odin",allocator=context.temp_allocator),game_source)==nil) {return}
-    return project.Project{root=game,engine_root=engine},true
-}
 
 @(private="file")
 NAMES_CORE :: `package core
@@ -33,9 +18,7 @@ LIMIT :: 4
 // @(name); a mask @(name_bits) names its bits by them.
 @(test)
 the_constants_of_a_named_type_are_its_values :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"names")
-    if folder=="" {return}
-    p,ok:=names_project(t,folder,NAMES_CORE,`package game
+    p,ok:=contracts_project(t,"names",NAMES_CORE,`package game
 import "mirai:core"
 MODE_SWIM :: core.Mode(16)
 @(name="ladder",name_requires="Ladder") CLIMB : core.Mode : 17
@@ -56,7 +39,7 @@ MODE_SWIM :: core.Mode(16)
             `name_bits[1]={typeid_of(p_game.Moves),typeid_of(p_core.Mode)}`,
             `#assert(p_core.MODE_FALLING!=p_game.MODE_SWIM,"core/data.odin(5) and game/game.odin(3) have one value of Mode: give one of them another")`,
         }) {testing.expectf(t,strings.contains(text,line),"%s is not in\n%s",line,text)}
-        testing.expect(t,!strings.contains(text,folder),"the world of a project is the same text in any folder")
+        testing.expect(t,!strings.contains(text,strings.trim_suffix(p.root,"/project")),"the world of a project is the same text in any folder")
         testing.expect(t,!strings.contains(text,"LIMIT"),"a constant of another type has no name")
         testing.expect(t,strings.contains(text,"info.named_types,info.names,info.name_bits,info.actions=named_types,names,name_bits,actions"))
     }
@@ -67,9 +50,7 @@ MODE_SWIM :: core.Mode(16)
 // to fix them.
 @(test)
 named_types_and_their_names_are_checked :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"names")
-    if folder=="" {return}
-    p,ok:=names_project(t,folder,NAMES_CORE,`package game
+    p,ok:=contracts_project(t,"names",NAMES_CORE,`package game
 import "mirai:core"
 WALKING :: core.Mode(5)
 @(names) Shape :: struct {a:int}
@@ -78,9 +59,5 @@ WALKING :: core.Mode(5)
     if !ok {return}
     errors:=world_generate(&p,context.temp_allocator).errors
     wanted:=[]string{`are both named "walking" in Mode`,"@(names) marks a distinct integer",`says name_bits="project:game.Nothing", which is not a type @(names)`}
-    for want in wanted {
-        found:=false
-        for message in errors {found||=strings.contains(message,want)}
-        testing.expectf(t,found,"no error says %q: %v",want,errors)
-    }
+    for want in wanted {testing.expectf(t,errors_have(errors,want),"no error says %q: %v",want,errors)}
 }

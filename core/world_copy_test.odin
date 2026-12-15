@@ -414,11 +414,8 @@ Roll_World :: struct {
 @(test)
 restoring_and_resimulating_repeats_each_world_state_hash :: proc(t:^testing.T) {
     w,snapshot,stage:Roll_World
-    for p in ([]^Roll_World{&w,&snapshot,&stage}) {
-        if !test_world_init(t,p) {return}
-    }
-    defer for p in ([]^Roll_World{&w,&snapshot,&stage}) {test_world_destroy(p)}
-    info:=test_world_info(&w)
+    info:=test_worlds(t,[]^Roll_World{&w,&snapshot,&stage})
+    if info==nil {return}
     marks:=make([]Copy_Mark,copy_marks_count(info),context.temp_allocator)
     e:=create(&w.entities)
     add(&w.values,e,Roll_Value{1,2})
@@ -662,9 +659,8 @@ a_reader_of_the_frame_reads_once_what_a_tick_run_again_pushes :: proc(t:^testing
     }
     for with_marks in ([2]bool{false,true}) {
         w,kept,stage:Rewound_World
-        if !test_world_init(t,&w) || !test_world_init(t,&kept) || !test_world_init(t,&stage) {return}
-        defer {test_world_destroy(&w);test_world_destroy(&kept);test_world_destroy(&stage)}
-        info:=test_world_info(&w)
+        info:=test_worlds(t,[]^Rewound_World{&w,&kept,&stage})
+        if info==nil {return}
         info.events_rewind=proc(world:rawptr) {
             w:=cast(^Rewound_World)world
             w.late.cursor=min(w.late.cursor,log_end(w.log.log.log))

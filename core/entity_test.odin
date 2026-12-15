@@ -53,13 +53,11 @@ clearing_entities_skips_generation_zero_and_resets_an_empty_pool :: proc(t:^test
 // entity that lives, and an entity destroyed keeps living with its rows.
 @(test)
 without_memory_add_create_and_destroy_fail_and_change_nothing :: proc(t:^testing.T) {
-    w:Tree_World
+    w:Hierarchy_Fixture
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    failing :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
-        return nil,mode==.Free || mode==.Free_All?.None:.Out_Of_Memory
-    }
-    none:=runtime.Allocator{procedure=failing}
+    allocation:=Copy_Allocation{owner=context.allocator}
+    none:=runtime.Allocator{copy_allocator,&allocation}
     kept:=create(&w.entities)
     add(&w.locals,kept,Transform{{1,0,0},1,{1,1,1}})
     test_world_settle(&w)

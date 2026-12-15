@@ -11,6 +11,7 @@ import "mirai:host"
 import "mirai:platform"
 import "mirai:std/ai"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:std/serial"
 import behavior "plugins:behavior/runtime"
 import nav "plugins:navigation/runtime"
@@ -26,13 +27,19 @@ History_Test_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),transforms:core.Table(core.Transform),parents:core.Table(core.Parent),worlds:core.Table(core.World_Transform),
     names:core.Table(core.Name),agents:core.Table(behavior.Mind_Agent),
+    mind_states:core.Table(behavior.Mind_State),objects:core.Table(behavior.Smart_Object),
+    states:core.Table(behavior.Smart_State),claims:behavior.Claims,
     disabled:core.Table(core.Disabled),fars:core.Table(nav.Nav_Far),paths:core.Table(nav.Nav_Path),
     perceivers:core.Table(behavior.Perceiver),perceptions:core.Table(behavior.Perception),
     characters:core.Table(phys.Character_State),navigation:nav.Navigation,
     hierarchy:core.Hierarchy,propagation:core.Propagation,jumps:core.Jumps,
     time:core.Time,frame:core.Frame_Time,input:core.Input,world_id:core.World_Id,
 }
-@(private) History_Test_Shared :: struct {minds:behavior.Minds,problems:core.By_World(core.Problems)}
+@(private) History_Test_Shared :: struct {
+    minds:behavior.Minds,
+    explain:core.By_World(behavior.Mind_Explain),
+    problems:core.By_World(core.Problems),
+}
 @(private) History_Test_Editor :: struct {api:editor.Api,behavior:Behavior_Api}
 
 @(private="file")
@@ -40,7 +47,7 @@ guard_act :: proc(a:^ai.Act(Guard_Action)) -> ai.Status {return .Running}
 
 @(private="file")
 guard_think :: proc(t:^ai.Think(Guard_Action)) {
-    ai.propose(t,Guard_Action.Walk,1)
+    ai.propose_factors(t,Guard_Action.Walk,1,ai.factor("pace",2,0.5))
     if t.tick>=HISTORY_RUN_FROM {ai.propose(t,Guard_Action.Run,2)}
 }
 
@@ -49,8 +56,11 @@ guard_think :: proc(t:^ai.Think(Guard_Action)) {
 history_test_tick :: proc(data,shared,editor_data,app_data:rawptr) {
     w:=(^History_Test_World)(data)
     acts:=[Guard_Action]proc(a:^ai.Act(Guard_Action)) -> ai.Status{.Walk=guard_act,.Run=guard_act}
-    minds:=Mind_World_Test{minds=&(^History_Test_Shared)(shared).minds,agents=&w.agents,time=w.time}
+    host_data:=(^History_Test_Shared)(shared)
+    minds:=Mind_World_Test{minds=&host_data.minds,agents=&w.agents,mind_states=&w.mind_states,
+        explain=core.by_world_get(&host_data.explain,w.world_id),time=w.time}
     behavior.minds_tick(&minds,"guard",&acts,guard_think)
+    core.settle((^host.App)(app_data).info,w,nil)
 }
 
 @(private="file") Mind_World_Test :: behavior.Mind_World
@@ -263,4 +273,89 @@ inspection_follows_the_guard_from_a_wall_to_a_pending_route_in_the_far_field :: 
     core.settle(&f.info,f.data,nil)
     _,error=history_test_call(f,"behavior.perception",`{"entity":"Guard"}`)
     testing.expect_value(t,error.code,api.INVALID_PARAMS)
+}
+
+@(test)
+inspect_watches_the_next_live_decision_and_reads_its_factors :: proc(t:^testing.T) {
+    f:=new(History_Test);defer free(f)
+    defer history_test_close(f)
+    if !history_test_open(t,f) || !testing.expect(t,editor.play_start(&f.session)) {return}
+    params :: `{"entity":"Guard","explain":true}`
+    _,error:=history_test_call(f,"play.step",`{"for":1}`)
+    if !testing.expectf(t,error.code==0,"%s",error.message) {return}
+    before,text:string
+    before,error=history_test_call(f,"behavior.inspect",params)
+    if !testing.expectf(t,error.code==0 && strings.contains(before,"Waiting"),"%s %s",error.message,before) {return}
+    _,error=history_test_call(f,"play.step",`{"for":1}`)
+    if !testing.expectf(t,error.code==0,"%s",error.message) {return}
+    text,error=history_test_call(f,"behavior.inspect",params)
+    if !testing.expectf(t,error.code==0,"%s",error.message) {return}
+    out:struct {explain:Decision_Explain_Result}
+    problem:=serial.text_decode(text,&out,context.temp_allocator,skip_unknown=true)
+    if !testing.expectf(t,problem=="" && len(out.explain.proposals)==1,"%s %s",problem,text) {return}
+    x:=out.explain
+    testing.expect(t,x.chosen=="Walk" && !x.interrupted && x.threshold==1+behavior.MIND_KEEP)
+    p:=x.proposals[0]
+    testing.expect(t,p.action=="Walk" && p.score==1 && len(p.factors)==1 && p.factors[0]=={"pace",2,0.5})
+}
+
+@(test)
+behavior_overlays_share_a_view_and_stay_off_during_play :: proc(t:^testing.T) {
+    f:=new(History_Test);defer free(f)
+    defer history_test_close(f)
+    if !history_test_open(t,f) {return}
+    s:=&f.session
+    modes:editor.View_Modes
+    s.view_modes=&modes
+    w:=(^History_Test_World)(f.data)
+    e:=w.agents.entities[0]
+    target:=core.create(&w.entities)
+    core.add(&w.worlds,e,{transform={rotation=1,scale=1}})
+    core.add(&w.worlds,target,{transform={position={3,0,0},rotation=1,scale=1}})
+    core.add(&w.perceivers,e,behavior.PERCEIVER_DEFAULT)
+    core.add(&w.perceivers,target,behavior.PERCEIVER_DEFAULT)
+    core.add(&w.objects,target,{offers={0={use=1,uses=1,at={0,0,1},enter={0,0,2}}}})
+    core.add(&w.states,target,{})
+    core.add(&w.mind_states,e,{
+        state={main={action=1,gen=1},sequence={steps={1=1},count=2,index=1}},
+        main={gen=1,entities={0=target}},
+    })
+    core.settle(&f.info,f.data,nil)
+    text,error:=history_test_call(f,"behavior.inspect",`{"entity":"Guard"}`)
+    if !testing.expectf(t,error.code==0,"%s",error.message) {return}
+    out:struct {sequence:Sequence_Result}
+    problem:=serial.text_decode(text,&out,context.temp_allocator,skip_unknown=true)
+    if !testing.expectf(t,problem=="" && len(out.sequence.steps)==2,"%s %s",problem,text) {return}
+    testing.expect(t,out.sequence.index==1 && out.sequence.count==2)
+    testing.expect(t,out.sequence.steps[0]=="Walk" && out.sequence.steps[1]=="Run")
+    behavior_overlays(s)
+    for name in OVERLAYS {testing.expect(t,editor.view_overlay_set(s,name,true))}
+    for mode in ([]editor.Mode{.Edit,.Paused,.Simulate,.Play,.Edit}) {
+        s.mode=mode
+        for name in OVERLAYS {testing.expect(t,editor.view_overlay_enabled(s,name)==(mode!=.Play))}
+    }
+    view:Behavior_View
+    defer behavior_view_free(&view)
+    extras:=new(host.Frame_Extras);defer free(extras)
+    behavior_view_lines(s,&view,extras)
+    if !testing.expect_value(t,extras.debug_count,3) {return}
+    all:=extras.debug[0].count
+    testing.expect(t,all>0 && extras.debug[1].count>2 && extras.debug[2].count==2)
+    testing.expect(t,extras.debug[2].vertices[1].position=={3,0,0})
+    testing.expect(t,extras.debug[1].vertices[0].color==mm.rgba8_pack(OPEN_COLOR))
+    testing.expect(t,ai.reserve_take(&w.claims.reservations,{u64(target),1},u64(e),1,0))
+    append(&s.selection.entities,e)
+    extras.debug_count=0
+    behavior_view_lines(s,&view,extras)
+    testing.expect(t,extras.debug_count==3 && 2*extras.debug[0].count==all)
+    testing.expect(t,extras.debug[1].vertices[0].color==mm.rgba8_pack(CLAIMED_COLOR))
+    core.edit(&w.states,target).used[0]=1
+    extras.debug_count=0
+    behavior_view_lines(s,&view,extras)
+    testing.expect(t,extras.debug[1].vertices[0].color==mm.rgba8_pack(CLOSED_COLOR))
+    s.mode=.Play
+    extras.debug_count=0
+    behavior_view_lines(s,&view,extras)
+    testing.expect_value(t,extras.debug_count,0)
+    s.mode=.Edit
 }

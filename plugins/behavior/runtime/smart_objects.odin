@@ -157,7 +157,6 @@ smart_offer_at :: proc(
 }
 
 // Where the user of an offer of an object posed so stands, faces and comes from.
-@(private)
 offer_found :: proc(object:core.Entity,i:int,offer:Smart_Offer,pose:mm.Transform) -> Smart_Found {
     s,c:=math.sincos(offer.yaw)
     facing:=mm.quat_rotate(pose.rotation,{-s,0,-c})
@@ -198,12 +197,18 @@ smart_offer_read :: proc(v:Smart_View,object:core.Entity,i:int,user:Smart_User) 
     if v.states!=nil {
         if state_row:=core.row_of(v.states,object);state_row>=0 {
             state:=&v.states.values[state_row]
-            if offer.uses>0 && state.used[i]>=offer.uses || !core.due(v.time,state.ready[i]) {
-                return {},false
-            }
+            if !offer_ready(offer,state,i,v.time) {return {},false}
         }
     }
     return offer,true
+}
+
+// Availability before applying the user's team, abilities and claim priority.
+offer_ready :: proc "contextless" (
+    offer:Smart_Offer,state:^Smart_State,i:int,now:core.Time,
+) -> bool {
+    if state==nil || i<0 || i>=SMART_OFFERS || offer.use==USE_NONE {return false}
+    return (offer.uses<=0 || state.used[i]<offer.uses) && core.due(now,state.ready[i])
 }
 
 // Crosses the link the agent waits at (Nav_Path.state Crossing, of a kind the
@@ -230,6 +235,9 @@ cross_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,seconds:f64) -> ai
     return ai.next_stage(a)
 }
 
+@(private)
+Offer_Memory :: struct {offer:i32,entered:bool}
+
 // Goes for an offer of `use` and uses it: on Enter it takes the nearest one
 // `user` can take within `radius` of the agent and claims it, or fails; it
 // walks to where its user comes from and then to where it stands (stage 0),
@@ -237,24 +245,27 @@ cross_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,seconds:f64) -> ai
 // 1), and succeeds with the offer, whose effect the caller applies, with
 // smart_used when it spends it. It fails when the offer is gone or closed to
 // it (the object destroyed, disabled or spent) or a claim of a higher priority
-// took it before it started to use it. It keeps the offer in the first three
-// words of its memory.
+// took it before it started to use it. The object lives in entity slot zero.
 offer_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,radius:f32,seconds:f64) -> (status:ai.Status,found:Smart_Found) {
     w,e,v:=world_of(a),agent(a),mind_smart_view(a)
+    memory:=ai.act_memory(a,Offer_Memory)
+    if memory==nil {return .Failure,{}}
     switch a.phase {
     case .Enter:
         pose,placed:=core.get(v.worlds,e)
         ok:bool
         if placed {found,ok=smart_nearest(v,use,pose.position,radius,user)}
-        if !ok || !smart_claim(a,found,user) {return .Failure,{}}
-        a.memory[0],a.memory[1],a.memory[2]=u64(found.object),u64(found.offer),0
+        if !ok || !act_entity_set(a,0,found.object) || !smart_claim(a,found,user) {
+            return .Failure,{}
+        }
+        memory^={offer=i32(found.offer)}
         nav.nav_move_to(w.requests,e,found.enter)
         return .Running,found
     case .Update:
         found=offer_held(v,a,user)
         if found.offer<0 {return .Failure,{}}
         if ai.stage(a)==0 {
-            goal:=found.enter if a.memory[2]==0 else found.at
+            goal:=found.enter if !memory.entered else found.at
             if p,ok:=agent_path(a);ok && linalg.length(mm.Vec3(goal)-mm.Vec3(p.goal))>SMART_MOVED {
                 nav.nav_move_to(w.requests,e,goal)
                 return .Running,found
@@ -263,8 +274,8 @@ offer_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,radius:f32,seconds
             case .Running: return .Running,found
             case .Failure: return .Failure,found
             }
-            if a.memory[2]==0 && found.enter!=found.at {
-                a.memory[2]=1
+            if !memory.entered && found.enter!=found.at {
+                memory.entered=true
                 nav.nav_move_to(w.requests,e,found.at)
                 return .Running,found
             }
@@ -286,8 +297,8 @@ offer_act :: proc(a:^ai.Act($A),use:Smart_Use,user:Smart_User,radius:f32,seconds
 // ready for its user; offer -1 when not.
 @(private)
 offer_held :: proc(v:Smart_View,a:^ai.Act($A),user:Smart_User) -> (found:Smart_Found) {
-    object:=core.Entity(a.memory[0])
-    offer:=int(a.memory[1])
+    object:=act_entity(a)
+    offer:=int(ai.act_memory(a,Offer_Memory).offer)
     if !ai.claim_held(a) {return {offer=-1}}
     data,ok:=smart_offer_read(v,object,offer,user)
     pose,placed:=core.get(v.worlds,object)

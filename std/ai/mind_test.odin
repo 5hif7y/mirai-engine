@@ -771,3 +771,104 @@ a_mind_of_many_actions_runs_its_last_one :: proc(t:^testing.T) {
     mind_clear(&m,&w.reservations,7)
     testing.expect(t,m==Mind{} && reserve_count(&w.reservations,{9,1},3)==0)
 }
+
+@(test)
+typed_actions_keep_step_memory_until_exit_and_reject_invalid_sequences :: proc(t:^testing.T) {
+    Task :: enum u8 {Plan,First,Wait}
+    Data :: struct {value:u64,flag:bool}
+    #assert(size_of(Data)<=MIND_WORDS*size_of(u64))
+    User :: struct {t:^testing.T,entered,exited:int,fail:bool}
+    think :: proc(u:^User,t:^Think(Task)) {propose(t,.Plan,1)}
+    act :: proc(u:^User,a:^Act(Task)) -> Status {
+        memory:=act_memory(a,Data)
+        t:=u.t
+        if a.phase==.Enter {
+            testing.expect(t,memory^=={} && a.frame.gen!=0)
+            memory^={u64(a.action)+1,true}
+            u.entered+=1
+        }
+        testing.expect(t,memory.value==u64(a.action)+1 && memory.flag)
+        if a.phase==.Exit || a.action!=.Plan {
+            testing.expect(t,!sequence_set(a,.Wait) && !sequence_push(a,.First))
+            testing.expect(t,sequence_run(a)==.Failure && steps(a,.First)==.Failure)
+            sequence_clear(a)
+        }
+        if a.phase==.Exit {u.exited+=1;return .Success}
+        if a.action==.First {return .Success}
+        if a.action==.Wait {
+            if u.fail {return .Failure}
+            if a.phase==.Enter {return .Running}
+            if stage(a)==0 {return next_stage(a)}
+            return stage_after(a,1)
+        }
+        if entering(a) {
+            long:[MIND_SEQUENCE+1]Task
+            testing.expect(t,sequence_set(a,..long[:MIND_SEQUENCE]) && !sequence_push(a,.Wait))
+            a.mind.sequence.count=MIND_SEQUENCE+1
+            testing.expect(t,sequence_run(a)==.Failure)
+            a.mind.sequence={count=1,index=2}
+            testing.expect(t,sequence_run(a)==.Failure && !sequence_push(a,.Wait))
+            a.mind.sequence={count=1,steps={0=200}}
+            testing.expect(t,sequence_run(a)==.Failure)
+            testing.expect(t,sequence_set(a,.First,.First) && sequence_push(a,.Wait))
+            before:=a.mind.sequence
+            testing.expect(t,!sequence_set(a,..long[:]) && !sequence_push(a,Task(200)))
+            testing.expect(t,!sequence_set(a,.Wait,Task(200)) && before==a.mind.sequence)
+            testing.expect(t,sequence_count(a)==3 && sequence_index(a)==0)
+        }
+        return sequence_run(a)
+    }
+    acts:=[Task]proc(u:^User,a:^Act(Task)) -> Status{.Plan=act,.First=act,.Wait=act}
+    ctx:=Mind_Context{dt=1}
+    m:Mind
+    u:=User{t=t}
+    empty:Act(Task)
+    testing.expect(t,act_memory(&empty,Data)==nil && !sequence_push(&empty,.Wait))
+    mind_tick_with(&m,&u,&acts,think,&ctx)
+    testing.expect(t,m.sequence.index==2 && m.step.gen==4 && u.entered==4 && u.exited==2)
+    ctx.tick=1
+    mind_tick_with(&m,&u,&acts,think,&ctx)
+    testing.expect(t,m.step.staged==1 && m.step.entered==0)
+    ctx.tick=2
+    mind_tick_with(&m,&u,&acts,think,&ctx)
+    testing.expect(t,m.main.gen==5 && m.step.gen==8 && u.exited==6)
+    mind_stop_with(&m,&u,&acts,&ctx)
+    testing.expect(t,m.sequence=={} && m.main=={} && m.step=={} && u.exited==u.entered)
+    u.fail=true
+    _,running:=mind_tick_with(&m,&u,&acts,think,&ctx)
+    testing.expect(t,!running && m.sequence=={} && u.exited==u.entered)
+    exit,_:=mind_exit_trace(&m,0)
+    testing.expect_value(t,exit.cause,Exit_Cause.Failure)
+    m.sequence.count=1
+    mind_clear(&m,nil,0)
+    testing.expect(t,m=={})
+}
+
+@(test)
+explanation_tracks_the_last_decision_without_changing_the_mind :: proc(t:^testing.T) {
+    Choice :: enum u8 {Stay,Go}
+    think :: proc(t:^Think(Choice)) {
+        propose(t,.Stay,1)
+        weights:=[]Consideration{{input=1,max=10,response={slope=1}}}
+        propose_considerations(t,.Go,1,[]string{"range"},weights,[]f32{0,5})
+        if t.tick>1 {propose_factors(t,.Go,2,factor("urgency",3,2))}
+    }
+    run :: proc(a:^Act(Choice)) -> Status {commit(a,1.25);return .Running}
+    acts:=[Choice]proc(a:^Act(Choice)) -> Status{.Stay=run,.Go=run}
+    m,plain:Mind
+    decision:Mind_Decision_Explain
+    ctx:=Mind_Context{dt=1,keep=0.1}
+    for tick in u64(1)..=2 {
+        ctx.tick,ctx.explain=tick,nil
+        mind_tick(&plain,&acts,think,&ctx)
+        ctx.explain=&decision
+        mind_tick(&m,&acts,think,&ctx)
+        testing.expect(t,m==plain && decision.tick==tick)
+    }
+    testing.expect(t,decision.chosen==u16(Choice.Go) && decision.interrupted)
+    testing.expect(t,decision.commit==1.25 && decision.standing==1)
+    testing.expect(t,decision.keep_margin==0.1 && decision.threshold==1.25)
+    testing.expect(t,decision.count==3 && decision.proposals[0].count==0)
+    testing.expect(t,decision.proposals[1].factors[0]==factor("range",5,0.5))
+    testing.expect(t,decision.proposals[2].factors[0]==factor("urgency",3,2))
+}

@@ -18,6 +18,7 @@ Mind_Net_World :: struct {
     using world:Test_World,
     using net:Net_Test_Tables,
     agents:core.Table(behavior.Mind_Agent),
+    mind_states:core.Table(behavior.Mind_State),
     animations:core.Table(anim.Animation),
     played:core.Table(anim.Animation_Played),
     animation_requests:anim.Animation_Requests,
@@ -70,7 +71,7 @@ MIND_NET_CHARACTER :: base.Asset_Id{0x5e7,0xc4a}
 @(private="file")
 mind_net_decide :: proc(w:^Mind_Net_World,info:^core.World_Info,minds:^behavior.Minds,characters:^anim.Character_Assets,app:^host.App,tick:u64,problems:^core.Problems) {
     time:=core.Time{tick=tick,dt=1.0/60,seconds=f64(tick)/60,playing=true}
-    c:=Mind_Net_Tick{world={minds=minds,agents=&w.agents,time=time},requests=&w.animation_requests}
+    c:=Mind_Net_Tick{world={minds=minds,agents=&w.agents,mind_states=&w.mind_states,time=time},requests=&w.animation_requests}
     behavior.minds_tick(&c.world,"walker",&MIND_NET_ACTS,mind_net_think)
     mind_net_animate(w,info,characters,app,time,problems)
 }
@@ -171,11 +172,11 @@ a_mind_decides_on_the_server_and_the_client_plays_what_it_plays :: proc(t:^testi
     }
     testing.expect(t,len(waved)>=3 && heard>=len(waved)-1,"each wave of the server is played on the client")
     testing.expect(t,core.has(&client.remotes,mine),"the client does not decide the agent")
-    testing.expect_value(t,client.agents.values[0].state.ticks,0)
+    testing.expect_value(t,core.count(&client.mind_states),0)
     // The snapshot taken at tick 100 decides from there as the world did.
     if snapshot!=nil {
         for tick in 101..<200 {mind_net_decide(snapshot,&info,minds,&characters,&apps[0],u64(tick),&problems[0])}
-        testing.expect(t,mem.compare_ptrs(&snapshot.agents.values[0].state,&server.agents.values[0].state,size_of(ai.Mind))==0,"the copy decides as the world")
+        testing.expect(t,mem.compare_ptrs(&snapshot.mind_states.values[0].state,&server.mind_states.values[0].state,size_of(ai.Mind))==0,"the copy decides as the world")
         copied,_:=core.get(&snapshot.played,snapshot.agents.entities[0])
         kept,_:=core.get(&server.played,agent)
         testing.expect_value(t,copied,kept)

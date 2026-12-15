@@ -7,18 +7,14 @@ description: Enemies and NPCs in a Mirai game - minds, think and actions, scores
 
 # Game AI
 
-An agent decides with a **mind**: an enum of actions, one procedure per action and a `think`
-that proposes actions with scores; the highest wins. No state machines, trees or planners.
-Plugin `behavior` (brings `navigation`, `physics`) in `project.mirai`; import
-`plugins:behavior/runtime`, `plugins:navigation/runtime` and `mirai:std/ai`.
+Enable `behavior` in `project.mirai`. It brings in navigation and physics. A mind proposes
+actions with scores. The highest score wins, subject to the running action's commitment.
 
 ## Map
 
-- A mind: its `think` and its actions, which the engine runs; patrols: [mind.md](ai/mind.md).
-- Smart objects (ammo, cover, turrets), fences the game crosses, place queries:
-  [smart-objects.md](ai/smart-objects.md).
-- Animation an agent asks for: [animation](animation.md); over the network:
-  [networking](networking.md).
+- [Write a mind and patrol](ai/mind.md) and [remember targets and plans](ai/decisions.md).
+- [Smart objects, fences and place queries](ai/smart-objects.md).
+- [Animation](animation.md) and [networking](networking.md).
 
 ## What an enemy is
 
@@ -39,15 +35,16 @@ The agent's navigation class is chosen from its capsule; with none that fits, th
 
 ## Recipes
 
-- **Decide.** `think` reads and proposes: `ai.propose(t, .Chase, 0.5)`. A score of 0 or less does
-  not propose. The running action wins over a rival unless the rival scores more than it plus
-  `keep` (or its `ai.commit`). Patrol: low score always on; chase: higher if it remembers someone
-  (`ai.memory_best(&perception.memory, here)`); attack: highest if close.
-- **Act.** Each action procedure gets `Enter`, `Update`, `Exit` in `a.phase`. Walk with
-  `behavior.move_act(a, goal)`, patrol with `behavior.patrol_act(a)`, chase with
-  `behavior.chase_act(a, target, distance)` (it follows a new target when it changes), wait with
-  `ai.after(a, seconds)`, sequence with `ai.next_stage(a)`, `ai.stage(a)`, `ai.steps(a, .A, .B)`.
-  `a.memory` is zeroed on `Enter`. Return `.Running`, `.Success` or `.Failure`.
+- **Decide.** In `think`, propose a low patrol score with `ai.propose(t, .Patrol, 0.1)`.
+  Score chase higher when `ai.memory_best(&perception.memory, here)` finds a target. Attack
+  scores highest up close. Only positive scores count.
+- **Act.** Check `a.phase` for `Enter`, `Update` or `Exit`. Return `.Running`, `.Success` or
+  `.Failure`. Use `behavior.move_act(a, goal)`, `behavior.patrol_act(a)` or
+  `behavior.chase_act(a, target, distance)` to move. Wait with `ai.after(a, seconds)`.
+  Run a fixed list with `ai.steps(a, .A, .B)` or choose one on entry with `ai.sequence_set`.
+- Keep numbers and flags in `ai.act_memory(a, My_Data)`, zeroed on entry. Store targets with
+  `behavior.act_entity_set(a, slot, target)` so saved games can resolve them on load.
+  Scenes hold the mind name. The engine creates the saved `Mind_State` automatically.
 - **Events** (damage, stun): a field of your component, written by whoever causes it; `think`
   proposes the reaction above the rest and the action clears the field on `Enter`.
 - **Boss phases:** health is data that changes what `think` proposes; an attack calls
@@ -58,8 +55,7 @@ The agent's navigation class is chosen from its capsule; with none that fits, th
 - **Hearing:** `noise(noises, {position, loudness, maker})` reaches a `Perceiver` within `loudness`
   times its `hearing` m that notices the maker's team (else `team`; none: all). `listener`: only
   it, anywhere (a hit). `age` (ticks) dates a report: never over a fresher one.
-- **Use the world:** `think` proposes going to an open use a smart object offers; the action does
-  the trip ([smart-objects.md](ai/smart-objects.md)). A need an object meets (ammo, health) is it.
+- **Smart objects** offer supplies or cover. Propose a trip to an open offer with `think`.
 - **Move requests:** `nav.nav_move_to`, `nav_follow`, `nav_stop`, `nav_look_at`, `nav_look_along`
   on `Nav_Requests`; then `Arrived`, `Arrived_Partial` (end of an incomplete route) or `Failed`.
 - **Animation** uses `requests:^anim.Animation_Requests` from the step. Call `anim.look` or
@@ -67,9 +63,8 @@ The agent's navigation class is chosen from its capsule; with none that fits, th
 
 ## Pitfalls that fail silently
 
-- `behavior.minds_tick` registers a name of 1 to 15 bytes. An agent without a matching
-  registration stays idle. `engine.diagnostics` reports `behavior.mind` for unknown or invalid
-  names. Use a typed action table as in the [mind example](ai/mind.md).
+- `behavior.minds_run` registers a name of 1 to 15 bytes. An agent without a matching
+  registration stays idle. See `behavior.mind` in `engine.diagnostics` for invalid names.
 - `Exit` must release what `Enter` requested. The `behavior` acts stop the agent on abort;
   an action that calls `nav.nav_move_to` itself must `nav_stop` when `a.cause == .Aborted`.
 - `think` only reads and proposes; state changes go in the actions.
@@ -77,4 +72,8 @@ The agent's navigation class is chosen from its capsule; with none that fits, th
 - Agents that appear while playing: [at spawn points](core/prefabs.md#at-spawn-points).
 - The navmesh builds while agents, a `Nav_*` component, a bake or a place query ask for it: an
   early path or query is `Waiting`. `Failed`: `engine.diagnostics` (`navigation.off_mesh`).
-- Why an agent chose in Play: `behavior.inspect`/`history`, `behavior.perception`, `nav.agent`.
+- To see why an agent chose an action, call `behavior.inspect` with `explain=true` and repeat
+  after it thinks. See [decision details](ai/decisions.md#inspect-a-decision) and
+  `behavior.history`.
+- Combine the Perception, Smart Objects and Mind targets overlays in the viewport. Pause Play
+  or use Simulate to see them while debugging a run.

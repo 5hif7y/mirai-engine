@@ -49,7 +49,8 @@ in `breakable.odin`:
 
 Topology:
 
-- Each piece occupies a slot, a hull and a shape; a hull without volume is discarded.
+- Each piece occupies a slot, a hull and a shape; a hull without volume is discarded. Every
+  body of a breakable shares the breakable's frame (piece shapes have identity local transforms).
 - Bonds come from shared Voronoi faces or from an explicit graph, even with separated pieces.
 - A failure leaves no live bodies, shapes, pieces or bonds.
 - A removed piece (the original of a cut, an expired debris, a removed group) keeps its slot, its
@@ -95,12 +96,6 @@ Topology:
   - If bodies are missing, it keeps the broken bonds and retries detaching in a later event.
   - A body that comes off takes light damping and a more permissive sleep threshold, so rubble
     settles and sleeps.
-- `Strain_Field` on an entity with a box or sphere
-  [`Volume`](../../mirai-gameplay/references/libraries.md#volume) is persistent strain
-  (`strain_fields_step`): each tick it asks `physics.strain_area` for its strain (m/s per second)
-  times the tick in that volume,
-  rising over its own `blend`. A client asks for none; another shape is the
-  `destruct.strain_field` problem, since the region of a break travels as a box or a sphere.
 
 ## Removal
 

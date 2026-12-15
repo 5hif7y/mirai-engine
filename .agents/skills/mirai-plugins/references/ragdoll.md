@@ -33,43 +33,22 @@ The optional `ragdoll` plugin depends on `animation` and `physics`. Its Runtime
 
 ## Setup by API
 
-`ragdoll.setup` builds the ragdoll of a rig from the
-[skeleton body](../../mirai-animation/references/animation-authoring.md#skeleton-body)
-of its `.skeleton`, like the one the demo's ragdoll station builds by hand; one that stores none
-is detected in memory for the call and the `.skeleton` does not change.
+`ragdoll.setup` (`mirai rpc describe ragdoll.setup` for parameters) builds a rig's ragdoll from
+its `.skeleton`'s
+[skeleton body](../../mirai-animation/references/animation-authoring.md#skeleton-body) (detecting
+it in memory if unauthored without modifying `.skeleton`; missing body or pelvis fails and asks
+for `skeleton.body.set`):
 
-- The rig is the entity with `Animation` whose `Mesh_Renderer` shows a skeletal mesh; a skin with
-  `Pose_Source` leads to its rig. A body that cannot be detected, or one without a pelvis, which
-  is the root, fails and the `fix` asks for `skeleton.body.set`.
-- On the document, also while a game plays. It validates rig, skeleton, scale, joints and masses
-  before writing; bodies,
-  components and the rig's `Ragdoll` (from `RAGDOLL_DEFAULT`, with `mode`) enter a single undo
-  step, or nothing remains. The ragdoll the rig had leaves in that same step.
-- One body per part: pelvis, spine and chest (the chain between pelvis and neck split at its
-  first bone and the middle one; with a single bone, chest only), head, arms, forearms, hands,
-  thighs, legs and feet. Neck, clavicles and fingers have no body: they follow the animated pose
-  relative to their parent.
-- The bodies go at the scene root, in the rest pose under the rig's transform, centered on their
-  segment toward the next part with +Y along and +X to the left of the body. The body takes the
-  scale of its bone so that `Ragdoll_Bone.offset` stays rigid: a bone with non-uniform scale
-  fails.
-- The skeleton comes from the file of the mesh that the rig shows. `Ragdoll_Bone.bone` names the
-  bone by its name if the skeleton has it only once, and otherwise by its path: the clip that the
-  rig plays can come from another skeleton with other paths and the same names.
-- Colliders: box in pelvis, spine, chest, hands and feet; sphere in the head; capsule in the
-  limbs, or sphere if the segment is shorter than its diameter. The measurements are proportions
-  of the bones' height along the body's up. `group` is the rig: the bodies do not collide with
-  each other or with the rig's colliders.
-- `mass` is distributed by volume; without it each body weighs like water. Each joint locks its
-  moves: hinge (elbows and knees) limits only the flexion turn and locks the other two; swing-twist
-  (shoulders, hips, neck, spine, wrists, ankles) limits the twist and gives the swings a cone. The
-  frame's X axis goes along the child body and Y is the flexion one (elbows forward, knees
-  backward); `a_anchor`/`a_rotation` give the frame on the child and `b_frame` the one on the
-  parent, so they do not depend on where the bodies are when the joint is made.
-- A rig with `Ragdoll` or with bound bodies fails unless `replace`, which removes in the same step
-  the bodies whose `Ragdoll_Bone.rig` is the rig, with what hangs from them. A body that contains
-  the rig, or that the scene does not let be removed (member of a prefab, another section), fails
-  without changes.
+- Validates rig (`Animation` + skeletal `Mesh_Renderer`, or `Pose_Source` -> rig), uniform bone
+  scales, joints and masses up front; creates/replaces all bodies, colliders, joints and `Ragdoll`
+  in one atomic undo step (works during Play; existing ragdoll requires `replace`, refusing to
+  remove bodies containing the rig or locked by prefabs/sections).
+- Builds one body at scene root per part (pelvis, spine/chest split, head, upper/lower limbs,
+  hands, feet; neck/clavicles/fingers stay animated), proportional colliders grouped to the rig
+  (`group = rig`), volume-distributed mass, hinge joints (elbows/knees) and swing-twist cones
+  (shoulders/hips/spine/neck/wrists/ankles) with explicit `a_anchor`/`a_rotation` and `b_frame`.
+- `Ragdoll_Bone.bone` stores unique bone name (else full path) so retargeted clips match across
+  skeletons.
 
 ## State and errors
 
@@ -106,23 +85,7 @@ is detected in memory for the call and the `.skeleton` does not change.
 
 ## Verification
 
-- `plugins/ragdoll/runtime` with `-collection:plugins=plugins`; `--release` only if a failure may
-  depend on optimization. Per bone:
-  `a_held_body_follows_the_clip_while_the_rest_of_its_rig_simulates_or_is_driven`,
-  `a_body_sets_its_bone_by_the_weight_of_its_rig_times_its_own`,
-  `a_body_is_held_and_let_go_while_its_rig_runs`,
-  `a_bone_weight_out_of_range_is_refused_and_its_body_let_go` and
-  `a_bone_stored_before_its_weight_and_hold_reads_with_their_defaults` (fields pair
-  by name and take their defaults when missing).
-- `plugins/ragdoll/editor` (no GPU), for `ragdoll.setup`:
-  `ragdoll_setup_builds_a_body_and_limited_joint_per_part_of_a_humanoid_in_one_step_of_undo`,
-  `ragdoll_setup_finds_a_body_the_skeleton_does_not_store_and_leaves_the_skeleton_as_it_is` and
-  `ragdoll_setup_replaces_the_ragdoll_of_a_rig_in_one_step_of_undo`. In a session,
-  `ragdoll.setup` on a character with a body and Simulate: it falls whole, with no bodies
-  exploding.
-- `plugins/animation/runtime`:
-  `final_world_poses_update_skin_and_sockets_in_the_same_tick_without_stable_allocations` and
-  `partial_final_world_poses_blend_once_and_do_not_stretch_a_translated_chain`.
-- The ragdoll station of `physics_gallery/physics.scene` alternates Animated, Driven and Simulated
-  until the first E, which then changes the mode; interaction and graphics validation in
-  [the demo](../../mirai-gameplay/references/demo.md).
+- `mirai test plugins/ragdoll/runtime --no-gpu`, `mirai test plugins/ragdoll/editor --no-gpu`, and
+  `mirai test plugins/animation/runtime --no-gpu` (final world poses and blend).
+- Live smoke: `ragdoll.setup` + Simulate on a humanoid rig, and the ragdoll station of
+  `physics_gallery/physics.scene` ([demo](../../mirai-gameplay/references/demo.md)).

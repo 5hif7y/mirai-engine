@@ -168,7 +168,7 @@ demo enables. How an `editor/` adds steps, panels and tools:
   ([bus effects](../../mirai-platform/references/audio.md#buses)) that `Bus_Echoes` in the
   project settings gives to the buses that want it; `echo_buses` reserves the line of each, as
   long as its seconds ask, when the settings change, fades it out before it frees it, and reports
-  `echo.memory` and `echo.slots`. Test: `a_bus_echoes_what_plays_and_one_without_reserves_nothing`.
+  `echo.memory` and `echo.slots` (`mirai test plugins/echo/runtime --no-gpu`).
 
 - **`paint`** (`Runtime`, `Editor`)
   - Game: `Painted{colors}` names a `.paint`, the colors of the entity over the shared mesh its
@@ -273,11 +273,6 @@ Vertex color brush (shortcut **B**, code in `paint_editor.odin` and `canvas.odin
 - Each plugin defines how it publishes its authoring changes: file and reload, or immutable
   generated resources. The component stores the identity and revision of its source.
 - Derived fields carry `transient`; those that must not travel over the network, `local`.
-- Test with `generate` of the demo, `check` of each part and a run with the editor or the game.
-- `paint/editor`: colors written at the flush that go with undo and cancel, every level painted, and
-  stroke and clear by API (`painted_colors_reach_the_disk_at_the_flush_and_go_with_undo_and_cancel`,
-  `a_stroke_paints_every_level_of_a_mesh_two_entities_share`,
-  `paint_api_strokes_along_points_and_clears_as_steps_of_undo`,
-  `paint_follows_its_mesh_imported_again_with_its_vertices_in_another_order`); drawn at every level,
-  per instance: `gpu_instances_of_one_mesh_draw_their_own_colors_at_every_level` (`render`). The
-  stroke with the pointer is verified by the user.
+- Test with `mirai generate demo`, `mirai check` on each part, and focal tests (e.g.,
+  `mirai test plugins/paint/editor --no-gpu` for paint flush/undo/API/reimport, plus `render` GPU
+  tests for per-instance vertex colors; pointer strokes require interactive verification).

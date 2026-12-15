@@ -124,8 +124,8 @@ and clear frees, zeros and restores the default.
 .mirai/gen/
   editor_world/world.odin    package world: World, Shared, Editor, info()
   shipped_world/world.odin   game world without dev plugins (game build only)
-  game/main.odin             shipped game entry: host.player_run
-  editor/main.odin           editor/player dynamic lib: exports mirai_project_info
+  game/main.odin             .mirai/gen/game/main.odin — shipped entry: host.player_run
+  editor/main.odin           .mirai/gen/editor/main.odin — dynamic lib: exports mirai_project_info
 ```
 
 `gen` is the `generated` collection (rewritten only on diff). Fields use `snake_case` (prefixed
@@ -246,10 +246,11 @@ Every phase runs 7 fixed stages (`begin`, `input`, `intent` default, `apply`, `s
 
 ## Outputs
 
-- `game/main.odin`: `os.exit(host.player_run(&info, <exe_dir>, "", os.args[1:]))` (shipped
-  binary merges `settings.mirai`,
+- `.mirai/gen/game/main.odin`: `os.exit(host.player_run(&info, <exe_dir>, "", os.args[1:]))`
+  (shipped binary merges `settings.mirai`,
   [settings](../../mirai-projects/references/projects.md#project-settings)).
-- `editor/main.odin`, `play/main.odin`: `package mirai_project` exporting `mirai_project_info`
+- `.mirai/gen/editor/main.odin` and `.mirai/gen/play/main.odin` (generated, never tracked `editor/`
+  sources): `package mirai_project` exporting `mirai_project_info`
   ([binaries](../../mirai-projects/references/projects.md#engine-binaries),
   [host](host.md#project-libraries)). `editor` imports `generated:editor_world`, `game` imports
   `generated:shipped_world`.

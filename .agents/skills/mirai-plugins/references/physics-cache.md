@@ -84,13 +84,10 @@ cache.rate(requests,e,0.5)
 
 ## Verification
 
-- `mirai test plugins/physics_cache/runtime`: portable file, interpolation and reverse, topology
-  changes, capacity, truncated files, asset reload and public controls.
-- `mirai test plugins/physics_cache_destruct/runtime`:
-  `destructible_geometry_and_detached_group_poses_play_after_the_source_world_is_destroyed`
-  records a real destructible, cuts it, persists and plays it after destroying the source world.
-- The tests are CPU and do not verify the image. Build and run a gallery that enables the plugin
-  in the player and in the editor's editing and Play: the editor draws with its editor loop, so a
-  player capture does not vouch for that path.
+- `mirai test plugins/physics_cache/runtime --no-gpu` and
+  `mirai test plugins/physics_cache_destruct/runtime --no-gpu` (destructible record/cut/replay
+  after source world destruction).
+- Visual smoke requires both player and editor (editing + Play), since editor uses its own draw
+  loop.
 
 [destruct]: ../../mirai-physics/references/engine-destruct.md#reflection-queries-and-events

@@ -28,53 +28,43 @@ follow their entity's transform.
   components and `core.Motion`; re-enabling rebuilds at current `Transform`/velocity. A body that
   stops moving (turned `.Static`, or its `Rigid_Body` or physics removed) zeroes its `core.Motion`
   and keeps the row, which navigation writes for an agent without a body.
-- `Fluid` (`replicated`): `Plane`/`Box`/`Outline` `Volume` with density/current (zero density = dry
-  box overriding lower `priority`).
-- `Force_Field`: applies `apply_area` each tick in `force_fields_step` across its `Volume`, one
-  request for `force` (N) and one `per_mass` for `acceleration` (m/s^2), with the same direction,
-  falloff, range and noise; a value that is not finite is the problem `physics.request_area`.
-- `Joint` & `Joint_State` (`replicated`): joins `a` (default the entity of the joint) and `b`
-  (default world) at the frame `a_anchor`/`a_rotation` in the space of `a` (scaled as `a` is); the
-  hierarchy and `Transform` of the entity of the joint play no part, so a joint lives on its body.
-  Its frame on `b` is taken where that frame is when it is made (`Joint_State`) unless `b_frame`.
-  Presets `joint_{fixed,spherical,revolute,prismatic,distance}`. Two static bodies (static
-  colliders, or one jointed to the world) are at rest: no solver joint, no capacity, no error; it
-  is made from the frames it took once one moves. A joint whose `a` and `b` are one body is
-  `Invalid_Bodies`.
-- A rider of an `input.Mount` (`core.Carried`), and what hangs from it, has no body or compound
-  shape until it gets off; a `core.place` on an entity without a made body writes its `Transform`
-  (under its parent), where the body is then made.
-- `Body_Twin` & `Collider_Cuts`: portal twin colliders and box cutouts synced in `physics_twins`
-  (errors: `physics.twin`, `physics.cuts`).
+- `Fluid` (`replicated`): `Plane`/`Box`/`Outline` `Volume` bound to solver
+  [fluids](physics.md#fluids).
+- `Force_Field`: submits `apply_area` each tick in `force_fields_step` across its `Volume` (`force`
+  in N, `acceleration` in m/s^2 with `per_mass`, [area forces](physics.md#area-forces); non-finite
+  -> `physics.request_area`).
+- `Joint` & `Joint_State` (`replicated`): joins `a` (default entity) and `b` (default world) at
+  `a_anchor`/`a_rotation` in `a`'s scaled frame (entity hierarchy/Transform unused); `b`'s frame
+  captures on creation unless `b_frame`. Presets
+  `joint_{fixed,spherical,revolute,prismatic,distance}`. Two statics stay dormant without solver
+  capacity until one moves; `a == b` -> `Invalid_Bodies`.
+- Riders of an `input.Mount` (`core.Carried`) and their descendants have no body/compound shape
+  until dismount; `core.place` without a live body writes `Transform` directly.
+- `Body_Twin` & `Collider_Cuts`: synced in `physics_twins` ([twins and
+  cuts](physics.md#twins-and-cuts); errors: `physics.twin`, `physics.cuts`).
 
 ## `Collider` fields
 
-- Static unless on a `Rigid_Body` entity or descendant. No physical material asset (friction =
-  geometric mean, restitution = max; Heightfield cells use `Collision_Settings.surfaces` per
-  material). Character capsules have zero friction (controlled by drive traction).
-- `COLLIDER_DEFAULT` uses `Default` preset; editor/API adds `Auto` on entities with `Mesh_Renderer`,
+- Static unless on a `Rigid_Body` entity or descendant; no physical material asset (surface/filter
+  combining: [filters](physics.md#filters), [contact rules](physics.md#contact-rules); heightfield
+  cells use `Collision_Settings.surfaces`).
+- `COLLIDER_DEFAULT` uses `Default` preset; editor/API adds `Auto` on `Mesh_Renderer` entities,
   `collider_character()` with `Character`, and `collider_auto()` on placed meshes only when the
   mesh stores source colliders (`host.assets_mesh_collides`).
 - `kind`: primitives, `Hull` (supports multi-piece `host.assets_collision_hulls`), `Mesh`,
-  `Heightfield` (static only; compact `host.assets_heightfield` + holes/disabled borders; its
-  heights come from the mesh its entity draws or, when it draws none, from the asset
-  `Collider_Field{mesh}` names, so ground collides apart from what shows; a changed
-  `Collider_Field` alone makes the shape again; a `Mesh` reads `Collider_Field` the same way,
-  for collision-only triangles of `host.assets_collision_generate`),
-  `External` (plugin-supplied shape, e.g. `shapes`), and `Auto` (authored mesh/hulls if stored, else
-  triangles when static or cached convex decomposition `asset.mesh_collision_pieces` when moving;
-  unreadable -> `physics.collider_mesh_unreadable`).
+  `Heightfield` (static only; compact `host.assets_heightfield` + holes/disabled borders; heights
+  come from the entity's mesh or `Collider_Field{mesh}` when drawing none—`Mesh` reads
+  `Collider_Field` the same way for `host.assets_collision_generate`), `External` (plugin-supplied,
+  e.g. `shapes`), and `Auto` (authored mesh/hulls if stored, else static triangles or cached convex
+  decomposition `asset.mesh_collision_pieces` when moving; unreadable ->
+  `physics.collider_mesh_unreadable`).
 - Scales by abs world scale (negative scale mirrors geometry/normals; mirrored heightfield ->
   `physics.collider_mirrored`; sheared transform -> `physics.collider_sheared`; non-finite ->
   `physics.transform`). `convex_radius` must stay within shape bounds (`physics.convex_radius`).
-- A hull (and each piece) is made once per mesh at the signs of the scale and shared; its shape
-  takes the scale per axis. Its rounding is made at unit scale, so a non-uniform scale shrinks the
-  core per axis while the contact radius is `convex_radius*min(scale)`. A flat hull or piece has no
-  volume: it collides from both sides as the mesh of its polygon at the scale and adds no mass (on
-  a moving body it does not touch static meshes, as no mesh pair collides).
-- `group` entity suppresses self-collision (remapped across prefabs/saves/net). `drag`,
-  `surface_speed` (conveyor), `one_way` (`+Y`) and `dominance` update via `shape_set_surface`
-  without rebuilding shapes or dropping contacts.
+- Hulls share per mesh and scale signs with per-axis shape scale (rounding at unit scale uses
+  `convex_radius*min(scale)`). Flat hulls collide double-sided as a mesh with zero mass.
+- `group` entity suppresses self-collision (remapped across prefabs/saves/net). Surface/rule edits
+  (`drag`, `surface_speed`, `one_way`, `dominance`) call `shape_set_surface` without rebuilding.
 
 ## Collision: categories and presets
 
@@ -95,10 +85,10 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
   none; kinematic moves/manipulations/joints promote them to an owned static body).
 - `Physics_Settings` fixes capacities at world creation (`hulls`, `meshes`, `heightfields`,
   `events`, `breakables`/`pieces`/`bonds`). `Physics_State` is a shared storage with
-  `physics_state_copy`, `physics_state_swap`, `physics_state_free`, `physics_state_diff` and
-  `physics_state_reset`. It holds `sim.World`, dense `Entity_Map` links, chunk-stamped copy state
-  (`physics_state_copy_kept` for history) and XXH3-hashed shared geometry slots (`Collider_Meshes`
-  caches per-app mesh data).
+  `physics_state_{copy,copy_kept,swap,free,diff,reset}`. Links hold only solver handles (sync reads
+  row stamps and calls setters only on diff, so restored rows are no-ops); active holds live in an
+  entity-indexed map walked directly by the step. `Collider_Meshes` caches XXH3-hashed mesh data
+  per app.
 - **Zero disk/BVH stalls on ticks:** `.mesh` reads and BVH builds run asynchronously in jobs
   (resimulation waits; bodies wait in reconciliation while load stays busy). A collision-only
   generated mesh is the exception, so that when it collides never depends on the threads: its
@@ -152,11 +142,14 @@ bounded/planetary `Center` fields update awake bodies in parallel via `sim.world
   `physics.request_area`), `strain_area` (strains breakables post-step). Teleports go solely through
   `core.place` (`physics_places`, sets `core.jump`). Invalid requests emit `physics.request_*`.
 - **Manipulation:** `manipulation_target` pulls dynamic bodies via bounded soft spring
-  (`PULL_WEIGHTS`) or steers static/kinematic/`follow` bodies kinematically (`manipulation_end`
-  restores type/velocity; operates on `manipulation_owner`, not characters). `scene.Section_Held`
-  holds bodies kinematic at rest until their section loads (`physics_section_holds`).
-- **`Joint_Requests`:** configures joints, local/world drives, axis locks and `repair_joint` in
-  order (repeating budgets keeps warm start; errors -> `physics.joint_request`, `physics.joints`).
+  (`PULL_WEIGHTS`, keeping them dynamic) or steers static/kinematic/`follow` bodies kinematically
+  (`manipulation_end` restores type/velocity; operates on `manipulation_owner`, not characters).
+  Tools moving bodies must use `manipulation_target`/`manipulation_end` (and previews `step_world`),
+  never duplicating the step or writing poses directly. `scene.Section_Held` holds bodies kinematic
+  at rest until their section loads (`physics_section_holds`).
+- **`Joint_Requests`:** configures joints, motors, axes and local/world drives (`physics_step`
+  writes `Joint`/`Joint_State` and converts world target rotation to frames after reconciliation;
+  repeating budgets keeps warm start; errors -> `physics.joint_request`, `physics.joints`).
 
 ## Locomotion
 
@@ -283,24 +276,20 @@ Destructibles use `breakable_*` (`breakables.odin`). Offline bakes use `state_ma
   character `follow` bodies kinematically (shared hold with manipulation, target wins), and pins
   followed characters at target pose/velocity (`step_followed`).
 - `core.Simulation_Hash` (when `Sync_Check.on`) compares runs. `proxies.odin` (`proxy_set`/
-  `remove`) links external bodies (destructibles). Replicated `Joint`/`Joint_State` rebuild on
-  config/frame changes while motor updates keep warm starts.
+  `remove`) links external bodies (destructibles): a proxy stands in for the entity's own
+  `Collider`/`Rigid_Body` (ending any body physics made until removed), accepts forces/manipulation/
+  joints, and must be removed by its owner before destroying the body. Replicated
+  `Joint`/`Joint_State` rebuild on config/frame changes while motor updates keep warm starts.
 
 ## Editor part
 
 `plugins/physics/editor` provides inspector preset/settings UI (editing a preset field auto-converts
-to `Custom` in one undo step), `physics.collision.*` API, auto-colliders on Character/meshes,
-Simulate gizmo drag, `physics.settle`, **Drop** tool (`P`, drops `Auto` meshes until Confirm or
-Cancel), selection collider wireframes, `collision` / `collision.<category>` view modes, and fluid
-guides.
+to `Custom` in one undo step), `physics.collision.*` and `physics.settle` RPCs (schemas via
+`mirai rpc describe`), auto-colliders on Character/meshes, Simulate gizmo drag, **Drop** tool (`P`,
+drops `Auto` meshes until Confirm or Cancel), selection collider wireframes, `collision` /
+`collision.<category>` view modes, and fluid guides.
 
 ## Changing these libraries
 
 Follow [library invariants](../SKILL.md#library-invariants). Sync `Physics_State`/body-link changes
 with `destruct`/`destruct_multiplayer`, and query changes with `core.World_Query`.
-
-## Verification
-
-- Tests: focal suites in [SKILL.md](../SKILL.md#verification), plus `templates/game` headless run,
-  demo `destruction` and `control` scenes (captures + logs), and
-  [multiplayer verification](../../mirai-networking/references/multiplayer.md#verification).

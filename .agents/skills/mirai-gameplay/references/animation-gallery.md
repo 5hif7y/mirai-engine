@@ -1,109 +1,37 @@
 # Animation gallery
 
-`demo/assets/animation_gallery/animation.scene` is the only animation scene of the demo: a hall that
-the player walks with Mirai (`assets/characters/mirai/mirai.glb`), with one numbered station per
-feature on each side of the walkway. The scene is authored; `mirai content demo -- --animation-only`
-writes its clips, `.character` sets, rigs and meshes
-([generated content](demo.md#generated-content)).
-Each station's actor plays its own `.character` (`Animation.asset`) over the gallery's clips: the
-sets of the stations show one feature each.
+`demo/assets/animation_gallery/animation.scene` is the demo's single animation hall: the player
+walks with Mirai (`assets/characters/mirai/mirai.glb`) past one numbered station per feature along
+each side of the walkway. The scene is authored; `mirai content demo -- --animation-only` writes
+its clips, `.character` sets, rigs and meshes ([generated content](demo.md#generated-content)).
+Each station's actor plays its own `.character` (`Animation.asset`) showcasing one feature.
 
-## Invariants
+## Layout & invariants
 
-- Every humanoid station shows Mirai. The other actors are what Mirai cannot show: the procedural
-  spider, the chains of the rigs, the morph jellies and a taller Mirai for the retarget.
-- Every station plays on its own, in a loop, from the start of Play. One with a panel (a
-  `Gallery_Panel` with a `World_Widget`) is adjusted in the world: E at the station frames the panel
-  with its camera (`camera_override`), frees the pointer and shows the panel, `Interactive`; E
-  again hides it and gives the walk back. The first change a panel asks makes its station manual
-  until its `Automatic` button.
-- A panel shows only while it is adjusted and a plaque only near the body of the player:
-  `gallery_widgets` is the only writer of their `World_Widget` and hides one by leaving it
-  without size.
-- E at the spider hands the seat to the spider; E again hands it back to Mirai.
-- The clips of the gallery (`mirai_gallery.anim`) are derived from the imported idle and walk of
-  Mirai: the steps of the walk come from where its feet land, the jog is the walk faster and wider,
-  the wave raises the left arm over the idle and the stride is the walk with the advance its feet
-  push, for root motion. The source clips hold the hands off their bind, so every clip of Mirai
-  turns each hand around its bind instead of around its mean. Regenerating them never edits the
-  glTF.
-- The physical Mirais (the player, the slope and the jump stations) walk by motion matching over
-  `mirai_matching.character` and the game has no locomotion code: `animation_physics` gives them the
-  mode, velocity and request of their `Character`. The matching station has no `Character`: the
-  game asks it for the velocity with `match_goal` over `mirai_gallery.character`.
-- The tall Mirai is stretched upward with its skeleton, so each bone retargets by the bone of its
-  name, keeping the lengths of the tall skeleton; its clips are baked when generating the content
-  ([plugin retarget](../../mirai-animation/references/animation.md#retarget)).
-- The warp station walks between goals on either side of its origin and is never put back: it
-  turns in place toward the next goal with its motor off, then strides by root motion warped to
-  end there. Each goal is a share of what its stride covers unwarped (`stride` of its
-  `Animation_Gallery`, which the scene keeps equal to what the stride clip covers), 0.8 to 1.2 on
-  its own and 0.7 to 1.3 from its panel: a warp corrects what a clip nearly covers, and a goal far
-  from it makes the feet slide.
-- The constraints of the IK station and of the three rigs aim at points of the world: the tool
-  puts them where the scene has those stations (`gallery_place`), so moving one of them in the
-  scene moves its points in the tool too.
-- The manual adjustments and the UI queue belong to the Play world and are discarded when it stops.
+- Every humanoid station uses Mirai; non-humanoid actors are the procedural spider, rig chains,
+  morph jellies and a stretched taller Mirai for retargeting.
+- Every station loops automatically from Play start. Press `E` at a station with a `Gallery_Panel`
+  (`World_Widget`) to frame it (`camera_override`, cursor free, `Interactive`); `E` again restores
+  walking. Editing a panel switches that station to manual until `Automatic` is clicked. `E` at
+  the spider hands the seat to the spider and back.
+- `gallery_widgets` is the sole writer of station panels/plaques (hiding via zero size); plaques
+  appear only near the player. Manual adjustments and the UI queue live in the Play world and are
+  discarded on stop.
+- `mirai_gallery.anim` derives its walk/jog/wave/stride clips from Mirai's imported idle and walk
+  without editing the glTF (hands rotate around bind pose because the source clips offset them).
+- Physical Mirais (player, slope, jump) use `mirai_matching.character` driven by
+  `animation_physics` (`Root_Motion_Body` and `animation_grounding`); the non-physical matching
+  station drives `mirai_gallery.character` via `match_goal`.
+- The warp station oscillates between goals at 0.8–1.2x (0.7–1.3x manual) of its unwarped stride
+  length so feet do not slide; IK and rig world-space targets track station positions via
+  `gallery_place`.
 
 ## Code (`demo/game`)
 
-- `animation_gallery.odin`: `Animation_Gallery` (kind, title, origin, and what its panel adjusts
-  that is not on its `Animation`), only writer of the `Animation` of the stations
-  (`gallery_animate`), the walks of the bodies that walk on their own, root motion and foot
-  contact after physics (`gallery_observe`).
-- `animation_gallery_controls.odin`: the flat queue of up to 64 orders to the fixed tick, the rows
-  and buttons of each kind of station (`gallery_controls`), what a panel's events ask
-  (`gallery_panel_input`) and what each panel shows (`gallery_panels`).
-- `animation_gallery_player.odin`: `Gallery_Player`, the walk of its body, the station it stands at
-  and what E does there (`gallery_interact`).
-- `animation_gallery_view.odin`: `Gallery_Hud`, what `animation_hud.ui` shows of the station and
-  of what E does.
-
-## API walkthrough
-
-Open the editor with `--scene animation_gallery/animation.scene`, query `engine.describe` for the
-schemas and `scene.inspect` for the ids of the stations, which are named after what they show. Start
-`play.start`, pause and advance with `play.step`.
-
-1. `Mirai warp to a target`: `animation.request` with
-   `{"entity":"<rig>","motion":[{"name":"Reach","target":t}]}`, where `t` is
-   `{"kind":"Entity","entity":"<Reach goal>"}`, then `animation.play` of `stride`. Its gallery
-   restarts the stride every few seconds with the goal at another distance. `animation.inspect`
-   part `Motion` publishes the window and the predicted error; `scene.inspect` of the game reports
-   the position reached by physics.
-2. `Mirai named actions`: `animation.request` with `{"entity":"<rig>","actions":[{"name":"Greet"}]}`
-   starts the `Greeting` section; `Step` emits `Movement` windows. `animation.inspect` part
-   `Actions` after one tick reads state and events.
-3. `Mirai matching by speed`: `animation.request` with
-   `{"entity":"<rig>","plays":[{"clip":"wave","fade":0.35}]}` plays the greeting and matching
-   resumes at
-   the end; `animation.inspect` part `Match` gives the clip, whether it is forced, and the jumps.
-   `priority` or `wait` reject or delay an interruption.
-4. A physical Mirai: `animation.request` with
-   `{"entity":"<rig>","locomotion":{"velocity":[1.5,0,1.5],"source_velocity":[0,0,2.9154]}}` adapts
-   orientation and stride; `source_velocity` is a manual calibration because the walk does not
-   extract displacement, and both velocities are in world space.
-5. `Mirai presentation every 4 frames`: `Animation_Budget` presents it every fourth frame while the
-   simulation runs every tick; the one beside it, every frame.
-
-## Root motion and grounding
-
-The stations take both from `animation_physics`, with no gallery code:
-
-- The actions and warp stations carry `Root_Motion_Body` (`move=Additive`): the root motion of
-  their animation becomes a layered move of every tick (velocity across the up, and `turn` while
-  the root turns). The warp turns in idle toward the look `gallery_move_inputs` writes, then strides
-  by its root motion; contact and traction may keep it from its target.
-- The feet of every character whose rig has grounding plant only while its `Character_State`
-  stands (`animation_grounding`).
-
-## Verification
-
-- `mirai test demo/game`: `animation_gallery_controls_test.odin`
-  (manual and automatic stations, bounded queue), `animation_gallery_matching_test.odin` (the speed
-  asked picks idle, walk or jog of `mirai_gallery.character`), `mirai_matching_test.odin`,
-  `mirai_character_test.odin`, `grounding_physics_test.odin` and `root_motion_test.odin`.
-- New assets: `mirai asset verify`.
-- Generate and build the demo editor and walk the gallery in Play with graphics validation: E at a
-  station with a panel, a slider and a button. A type check does not prove physics execution,
-  panel input or visual correctness.
+- `animation_gallery.odin`: `Animation_Gallery`, sole writer of station `Animation`
+  (`gallery_animate`), autonomous walks and post-physics observation (`gallery_observe`).
+- `animation_gallery_controls.odin`: bounded 64-entry UI-to-fixed queue, panel layout
+  (`gallery_controls`), input (`gallery_panel_input`) and state (`gallery_panels`).
+- `animation_gallery_player.odin`: `Gallery_Player`, player movement and `E` interaction
+  (`gallery_interact`).
+- `animation_gallery_view.odin`: `Gallery_Hud` binding for `animation_hud.ui`.

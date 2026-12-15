@@ -55,14 +55,6 @@ other package.
 - The stdin pipe does not block, and a write larger than the free space delivers nothing: `write`
   passes 4 KB at a time.
 - Why not `core:os`: [compiler workarounds](../../../../docs/ODIN_WORKAROUNDS.md).
-
-## Verification
-
-- `mirai test std/subprocess`. The test program also acts as the child: with
-  `mirai-subprocess-probe` as the first argument it executes an action and ends before the tests.
-- `a_child_ends_with_its_tree` covers the tree: a child that starts a grandchild, ended by
-  `terminate` and killed alone as a crash ends it, leaves no grandchild.
-- On Windows, the tests launch from a process without a console a child that reports whether it has
-  a visible window, and require that it does not; the same with `detached`.
-- It has no `hostile_test.odin`: launching random programs is not safe. Invalid inputs have their
-  own test.
+- Tests (`mirai test std/subprocess`, no `hostile_test.odin`): the test binary self-spawns with
+  `mirai-subprocess-probe` to verify tree termination, detached processes, and windowless Windows
+  consoles.

@@ -1,91 +1,56 @@
 # Skeletal chains and modifiers
 
-Extends [std/anim](anim.md) with procedures without ECS or allocations: the caller delivers poses,
-prepared indices and all the buffers, with the common TRS composition. A failure returns `false` and
-partial outputs are discarded. The operations validate the definition on entry; their internal
-recompositions use `pose_world`, which validates parents and current transforms without walking
-names or the reference again.
+Extends [std/anim](anim.md) with allocation-free chain and rig solvers over caller buffers (no ECS;
+failures return `false` and partial outputs must be discarded). Inputs validate on entry; internal
+recompositions use `pose_world` or `pose_world_branch`. Runtime integration lives in
+[mirai-animation](../../mirai-animation/references/animation-rigs.md).
 
 ## Chains
 
-- `skeleton_chain` (`skeleton.odin`) resolves a `root`→`end` chain of parent-child indices into a
-  caller buffer, for the twists and Spline IK of a rig. A nonexistent path, a one-bone
-  chain or insufficient capacity fail.
+- `skeleton_chain` (`skeleton.odin`) resolves a parent-child `root -> end` bone path into a caller
+  buffer (fails on missing path, 1-bone chain, or short buffer).
 
 ## IK with several targets
 
-`multi_ik` solves several effectors over a tree with iterative CCD and optional root correction,
-without clips or an assumed human rig.
+`multi_ik` solves up to `MULTI_IK_EFFECTORS` effectors over an arbitrary subtree via iterative CCD
+with optional root translation (`Fixed` vs `Translate` capped by `max_root_translation`, disabled
+at stiffness 1):
 
-- `Multi_IK.root` delimits the subtree: `Fixed` keeps its translation and `Translate` lets it move
-  up to `max_root_translation`. A stiffness of one prevents the correction.
-- Only the enumerated joints rotate; each may have a preferred orientation (a bias before each pass)
-  and per-axis limits from its rest rotation: each axis of `frame` is `Free`, `Limited` (min, max)
-  or `Locked`, so two locked axes make a hinge. `joint_limit_axes` keeps each component of the
-  rotation vector from rest in its range. The orientation of an effector respects the limits and
-  the stiffness of its bone if it is enumerated.
-- A turned joint recomposes only its own branch (`pose_world_branch` over the caller's
-  `Pose_Hierarchy`), so a solve costs the same whatever the skeleton has outside the subtree.
-- The result gives the largest position residual, the largest angular error, the iterations, the
-  bones it recomposed, one residual per effector and `reached`, which requires both tolerances. An
-  incompatible target gives a valid solution with `reached=false`; it is not a physical solver nor
-  does it guarantee global convergence.
-- The membership of each effector in the subtree is checked on entry; the walk ends at the root and
-  preserves its ancestors and the siblings of the subtree.
-- It is the one solver of chains past two bones. Per effector, with `use_pole`, a chain whose
-  bones lie on one line turns its joints by `MULTI_IK_POLE_BEND` toward `pole` before the solve,
-  and each pass turns the topmost joint above the effector about the line from it to the effector
-  until the bend of the chain faces the pole: the effector stays in place, and a turn its limits
-  clamp is skipped, so the pole never fights them. `reach` applies `chain_reach` from that joint
-  before the passes: it stretches the local translations of the bones below it and the residual
-  is measured from the softened goal. A reach or pole that is not finite, a negative reach and a
-  soft distance longer than the chain are refused; at most `MULTI_IK_EFFECTORS` effectors.
+- Only enumerated joints rotate, each supporting a preferred-pose bias and per-axis rest limits
+  (`Free`, `Limited`, `Locked` via `joint_limit_axes`; two locked axes form a hinge). Effector
+  orientation respects its joint's limits and stiffness if enumerated.
+- Turning a joint recomposes only its branch (`pose_world_branch` on caller `Pose_Hierarchy`), so
+  cost is independent of bones outside the subtree; ancestors and siblings stay untouched.
+- Per effector: `use_pole` pre-bends collinear chains by `MULTI_IK_POLE_BEND` and twists the top
+  joint around the root-to-effector axis each pass (skipping turns clamped by joint limits so poles
+  never fight hinges); `reach` applies `chain_reach` before passes and measures residual against
+  the softened target. Non-finite/negative reach or `soft_distance > chain` are rejected.
+- Validates reference pose, current pose, actor transform and effector subtree membership even
+  with zero joints. Reports per-effector residuals and `reached` (requires both position and angle
+  tolerances; unreachable targets return valid pose with `reached = false`).
 
 ## Bone dynamics
 
-- `dynamics_point_step` integrates a tip with implicit attraction and drag, then projects its
-  direction onto a fixed-length sphere about the animated pivot. It returns the swing from the
-  animated orientation and a residual in meters for contact constraints that still overlap.
-- Sphere and plane projection constrain the direction by a spherical cap. Capsules use their
-  nearest centerline point, refreshed during projection. The inside sphere reverses the contact.
-- `dynamics_transport` carries point history across rig motion with independent translation and
-  rotation fractions. Wind velocity, fluid density and current arrive from the caller.
-- `dynamics_test.odin` covers exact length and contact, replay, drag and motion transport.
+- `dynamics_point_step` integrates a tip with implicit attraction and drag, then projects onto a
+  fixed-length sphere around the animated pivot, returning swing rotation and contact residual.
+- Sphere, plane and inside-sphere contacts project by spherical caps; capsules refresh nearest
+  centerline point during projection.
+- `dynamics_transport` transfers point history across rig motion with separate translation/rotation
+  fractions; wind, fluid density and current are caller-supplied.
 
 ## Twist distribution
 
-- `twist_angle` extracts the local twist with respect to a reference and an axis (a null axis
-  fails).
-- `skeleton_twist` distributes that twist over a chain different from the source with non-negative
-  weights that are normalized: each bone takes the accumulated fraction in global space,
-  compensating the twist of its parent. The source keeps its pose and cannot be in the chain; local
-  translations and scales are kept.
+- `twist_angle` extracts local twist around a non-null axis relative to reference.
+- `skeleton_twist` distributes normalized non-negative twist fractions globally along a chain
+  disjoint from the source bone (compensating parent twist, keeping source pose and local
+  translations/scales).
 
 ## Reach, spline and aiming (`rig_shapes.odin`)
 
-- `chain_reach` adjusts the target and the scale of a chain: past the extension minus
-  `soft_distance`, the reach approaches the extension with a smooth curve instead of stopping dead,
-  and what is missing is covered by stretching up to `max_stretch`. `multi_ik` (per effector) and
-  `two_bone_ik(..., reach)` apply it and put the stretch in the local translations: one reach for
-  every chain, so a leg near full extension does not snap its knee.
-- `spline_chain` puts the points of the chain on a cubic Bézier (`SPLINE_SEGMENTS` segments) and
-  continues straight if the curve ends; `skeleton_spline_ik` orients each bone toward the next,
-  keeps `up` and distributes `twist` by distance.
-- `aim_at` is `look_at` that also turns the `up` axis toward `world_up` around the line from the
-  bone to where its ray passes, which keeps an offset ray on the target.
-
-## Verification
-
-- `mirai test std/anim` with the affected cases of `rigs_test.odin` and `rig_shapes_test.odin`;
-  for Multi IK, `joint_limit_axes_*`, `multi_ik_hinge_knee_*`,
-  `multi_ik_recomposes_only_the_branch_of_each_joint`,
-  `multi_ik_bends_toward_a_pole_reaches_softly_and_stretches_by_weight` (a chain of nine: residual
-  within tolerance, the side of the bend from a straight start, soft reach and stretch at full and
-  half weight), `multi_ik_pole_yields_to_hinges_and_still_reaches` and
-  `multi_ik_rejects_hostile_poles_and_reaches`.
-- The hostile rig cases are repeated with `ANIM_RIG_HOSTILE_ROUNDS=20000` after changing validation
-  or memory.
-- `multi_ik_validates_reference_and_current_pose_before_iterating_without_joint_corrections`: the
-  solver rejects an invalid reference, current pose and actor transform even without joints.
-- The integration and the stable allocations are verified in
-  [plugin rigs](../../mirai-animation/references/animation-rigs.md).
+- `chain_reach` applies smooth soft-reach past `length - soft_distance` plus stretch up to
+  `max_stretch` into local translations (shared by `multi_ik` and `two_bone_ik` to prevent knee
+  snapping).
+- `spline_chain` places chain points on a cubic Bezier (`SPLINE_SEGMENTS`, extending straight past
+  end); `skeleton_spline_ik` aims each bone toward the next, keeping `up` and distributing `twist`
+  by distance.
+- `aim_at` extends `look_at` by rolling the `up` axis toward `world_up` around the offset ray.

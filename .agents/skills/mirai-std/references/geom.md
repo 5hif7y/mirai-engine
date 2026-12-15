@@ -57,12 +57,6 @@ B).
 - Zero `Boolean_Settings` uses default tolerance and budgets. Point/edge-only unions are rejected;
   inputs must be self-intersection-free.
 
-```odin
-out: geom.Mesh_Buffer
-geom.mesh_buffer_init(&out); defer geom.mesh_buffer_destroy(&out)
-if err := geom.mesh_boolean(mesh_a, mesh_b, .Subtract, &out); err != .None { return }
-```
-
 ## Scalar field surfaces (`isosurface.odin`)
 
 - `isosurface(g, low, high, out, isolevel=0, lod={})` extracts `[low, high)` (values `< isolevel`
@@ -87,15 +81,6 @@ polygons with SAT half-edges (twin of `e` is `e ~ 1`).
 uncapped open cuts; `Slicer.sources` maps triangles to source index or `SLICE_CAP`. Closed inputs
 conserve volume within `tolerance * cap_area`.
 
-```odin
-s: geom.Slicer; geom.slicer_init(&s); defer geom.slicer_destroy(&s)
-front, back: geom.Mesh_Buffer
-geom.mesh_buffer_init(&front); defer geom.mesh_buffer_destroy(&front)
-geom.mesh_buffer_init(&back); defer geom.mesh_buffer_destroy(&back)
-res, err := geom.mesh_slice(&s, mesh, {normal = {0, 1, 0}, d = 0}, &front, &back)
-_ = res; _ = err
-```
-
 ## Voronoi fracture (`fracture.odin`)
 
 `mesh_fracture` clips each cell into connected pieces ordered by stable `(site, chunk)` identity
@@ -103,15 +88,6 @@ _ = res; _ = err
 pairs and shared area (upper bound on concave chunks). Cost scales with `sites * triangles` (full
 mesh per cell to keep cuts closed). Replicate deterministically by sending entity + plane or
 `Site_Desc` + seed.
-
-```odin
-sites: [12]geom.Vec3
-geom.sites_generate(sites[:], {pattern = .Radial, seed = 42, lo = lo, hi = hi, center = hit})
-f: geom.Fracture; geom.fracture_init(&f); defer geom.fracture_destroy(&f)
-if geom.mesh_fracture(&f, mesh, sites[:], {interior_material = 1}) == .None {
-    for i in 0..<len(f.pieces) { _ = geom.fracture_piece_mesh(&f, i) }
-}
-```
 
 ## Primitives and triangulation
 
@@ -134,12 +110,6 @@ temp memory freed on return; invalid input returns `Invalid_Mesh` / `Invalid_Att
   `Regularize_Light`, `Permissive`, `Error_Clamped`. `position_error` excludes attribute error
   (used by LODs/DAG); relative to `simplify_scale` unless `Error_Absolute`.
 
-```odin
-dst := make([]u32, len(indices)); defer delete(dst)
-res, err := geom.simplify(dst, indices, positions, len(indices)/2, 0.01, {.Lock_Border})
-_ = res; _ = err
-```
-
 ## Clusters and DAG (`cluster.odin`, `partition.odin`, `cluster_dag.odin`)
 
 - Ports of `meshopt_buildMeshletsFlex` (`meshlets_build`), `meshopt_computeClusterBounds`
@@ -149,26 +119,17 @@ _ = res; _ = err
 - `cluster_dag_build`: up to `CLUSTER_MAX_TRIANGLES` (128) / `CLUSTER_MAX_VERTICES` (256), groups
   of `CLUSTER_GROUP_SIZE` simplified to half with locked group borders -> `Permissive` -> relaxed
   `Protect` if still above `CLUSTER_SIMPLIFY_STUCK` (attribute error capped by
-  `CLUSTER_ERROR_EDGE_LIMIT` × longest edge). Position error covers the distance of each source
-  vertex to the retained bounds, including small disconnected ends. A stuck group becomes a root
-  whose places stay locked above. A level of one cluster of more than
-  `CLUSTER_ROOT_TRIANGLES` (32) is simplified too, so a mesh of one cluster (grass clump, small
-  prop) gets coarser levels and every root is that small.
+  `CLUSTER_ERROR_EDGE_LIMIT` x longest edge). Position error covers each source vertex's distance
+  to retained bounds. Stuck groups become roots with locked places above; a lone cluster over
+  `CLUSTER_ROOT_TRIANGLES` (32) still simplifies into coarser levels.
 - **Cut contract:** draw cluster where `own` projects within threshold and `parent` does not (`own`
   error 0 at level 0, `parent` error `max(f32)` at root; monotonic errors and nested spheres give
   crack-free cuts). Clusters never span submeshes (`Cluster_Source.ranges`; shared submesh vertex
-  is `Invalid_Mesh`). `cluster_level_build` encodes level 0 alone in the same format, for a mesh
-  every view draws whole.
+  is `Invalid_Mesh`). `cluster_level_build` encodes level 0 alone for whole-mesh draws.
 - **Islands (`cluster_islands.odin`):** Aggregate foliage/cards (`Cluster_Source.islands`,
   `island_indices`) prune instead of simplifying (`islands_reduce`: coarsen rungs, halve survivors,
   grow area up to `islands_clouds` bound, error over `ISLAND_PIXELS`, keep last island per class;
   emits transition scale/drop rank in `Cluster_Dag.made`).
-
-```odin
-dag: geom.Cluster_Dag; defer geom.cluster_dag_destroy(&dag)
-err := geom.cluster_dag_build(&dag, {positions = positions, indices = indices})
-_ = err
-```
 
 ## Approximate convex decomposition (`decompose.odin`)
 
@@ -184,24 +145,3 @@ UV/mirror seams (preserving skin).
 
 Not implemented: sloppy grid simplification, `meshopt_simplifyWithUpdate`, oblique decomposition
 planes.
-
-## Verification
-
-- `mirai test std/geom`: `shapes_test.odin`, `surface_edit_test.odin`, `boolean_test.odin`,
-  `hostile_test.odin` (`-define:GEOM_HOSTILE_ROUNDS=n`, 20,000 on validation changes).
-- Key invariants:
-  - `calls_without_memory_fail_whole_and_their_workspaces_work_again`
-  - `isosurface_regions_of_mixed_levels_join_closed_without_cracks`
-  - `isosurface_of_a_window_matches_the_whole_grid_and_rejects_regions_that_reach_past_it`
-  - `simplify_with_a_locked_border_keeps_the_edges_parts_share_at_any_level`
-  - `simplify_keeps_the_outline_of_a_seam_of_uvs`
-  - `simplify_of_a_sparse_part_is_that_of_the_part_alone`
-  - `cluster_dag_of_a_closed_mesh_cuts_without_cracks_and_is_deterministic`
-  - `meshlet_optimize_keeps_each_triangle_and_reuses_vertices_sooner`
-  - `cluster_level_is_drawn_whole_by_every_view`
-  - `a_lone_cluster_is_simplified_into_coarser_levels`
-  - `tangents_of_a_curved_grid_match_the_reference`
-  - `cook/import`: `the_cluster_dag_of_demo_meshes_cuts_without_cracks_with_errors_that_grow`
-- Benchmarks (`-define:GEOM_BENCH=true -define:ODIN_TEST_THREADS=1`): `bench_hull`,
-  `bench_fracture`, `bench_simplify`, `bench_decompose`, `bench_surface_edit`, `bench_boolean`,
-  `bench_isosurface`, `bench_tangents`, `bench_polygon_convex_partition`.

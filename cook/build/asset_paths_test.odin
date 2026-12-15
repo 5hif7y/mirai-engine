@@ -39,6 +39,10 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
     dog.doc.id={0xd0,2}
     dog.doc.kind=asset.KIND_PREFAB
     testing.expect_value(t,asset.scene_save(&dog,project.path(game,"assets","pets","Pup.prefab",allocator=context.temp_allocator)),asset.Error.None)
+    dog.doc.id={0xd0,3}
+    dog.doc.kind_version=asset.SCENE_VERSION-1
+    old:=project.path(game,"assets","pets","Old.prefab",allocator=context.temp_allocator)
+    testing.expect_value(t,asset.scene_save(&dog,old),asset.Error.None)
     asset.scene_destroy(&dog)
     fake:=project.path(game,"assets","pets","Fake.prefab",allocator=context.temp_allocator)
     testing.expect(t,os.write_entire_file(fake,"wrong kind")==nil)
@@ -58,6 +62,10 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
         {"game",`import "mirai:engine/scene"; import "core:fmt"; f :: proc() {scene.spawn(s,fmt.tprintf("pets/%s.prefab",name))}`,"pets/%s.prefab","",true,false,{}},
         {"game",`import "mirai:engine/scene"; import "mirai:std/base"; f :: proc() {scene.spawn(s,base.Asset_Id{0xd0,1})}`,"","requires the id",true,false,{0xd0,1}},
         {"game",`import "mirai:engine/scene"; import "mirai:std/base"; f :: proc() {scene.spawn(s,base.Asset_Id{0xd0,2})}`,"","",true,false,{0xd0,2}},
+        {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"pets/Old.prefab")}`,
+            "pets/Old.prefab","Old.prefab: prefab version mismatch",true,false,{}},
+        {"game",`import "mirai:engine/scene"; import "mirai:std/base"; f :: proc() {scene.spawn(s,base.Asset_Id{0xd0,3})}`,
+            "","Old.prefab: prefab version mismatch",true,false,{0xd0,3}},
         {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"no_extension")}`,"no_extension","scene.spawn requires a .prefab",true,false,{}},
         {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"pets/Missing.prefab")}`,"pets/Missing.prefab","names no asset",true,false,{}},
         {"game",`import "mirai:other/scene"; f :: proc() {scene.spawn(s,"pets/Dog.scene")}`,"pets/Dog.scene","",true,false,{}},

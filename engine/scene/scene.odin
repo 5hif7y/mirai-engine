@@ -39,6 +39,7 @@ Error :: enum u8 {
     Not_Allowed,       // load_untrusted: a component its rules do not list, or a reference to a scene the game did not ship
     Out_Of_Range,      // load_untrusted: a value its field does not allow
     Unknown_Reference, // load_untrusted: an entity or an asset it names that is not there
+    Version,
 }
 
 Instantiate_Desc :: struct {
@@ -140,6 +141,7 @@ spawn_report :: proc(s:Spawner,order:Spawn,name:string,found:Error) -> core.Enti
     case .Not_Found:     fix="name a .prefab of the assets by its path or id: import or create it, or fix the name"
     case .Invalid:       fix="spawn a .prefab under a parent that is alive, or with no parent"
     case .Not_A_Prefab:  fix="give a .prefab with one root, or place a .scene whole with a Scene_Reference (scene.section_request)"
+    case .Version:       fix="run mirai migrate on the project"
     case .Corrupt:       fix="open the scene in the editor and save it again"
     case .Out_Of_Memory: fix="free memory or spawn fewer scenes at once"
     }
@@ -163,6 +165,7 @@ error_text :: proc(error:Error) -> string {
     case .Not_Allowed:   return "it holds what it may not"
     case .Out_Of_Range:  return "a value is not one its field allows"
     case .Unknown_Reference: return "it names an entity or an asset that is not there"
+    case .Version:       return "prefab version mismatch"
     }
     return ""
 }
@@ -287,6 +290,7 @@ spawn_placed :: proc(c:core.Commands,assets:^host.Assets,s:Spawn,forms:^Prefab_F
     file,found:=asset.registry_find(&assets.registry,s.prefab)
     if !found || file.state!=.Asset {return {},.Not_Found}
     if !asset.registry_prefab(file) {return {},.Not_A_Prefab}
+    if file.kind_version!=asset.SCENE_VERSION {return {},.Version}
     if s.parent!=core.NONE && !core.alive(c.entities,s.parent) {return {},.Invalid}
     w:=core.world_ref(c.data,c.info)
     form,entities,loaded:=prefab_form(forms,w,assets,s.prefab) or_return

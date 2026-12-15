@@ -29,13 +29,13 @@ offset, sizes), and aligned chunks.
 ### Compression
 
 Streams in `asset/compress.odin` start with a version byte (`STREAM_VERSION` 2), `data.Format`
-(`STORED` or MDC2), a piece count and a `u32` end offset per piece. A stored stream has one
+(`STORED` or MDC3), a piece count and a `u32` end offset per piece. A stored stream has one
 piece. Compressed pieces decode independently and cover up to `PACK_PIECE` (64 KiB) raw bytes
 each. A range read (`asset_stream_range`, texture mips) needs only the header, the ends around
 the range and the covering pieces. Mesh pages, net journals, thumbnails and embedded shaders
 also use `pack` and `unpack`. A stale stream returns `Version`, an unknown format `Codec_Missing`.
 
-- **MDC2** (`std/compressor/data`) uses raw, entropy, literal-delta or byte-plane blocks of up to
+- **MDC3** (`std/compressor/data`) uses raw, entropy, literal-delta or byte-plane blocks of up to
   128 KiB. For valid positive sizes, `data.bound(n)` is `n + 1 + 4*((n-1)/131072)` bytes, so a
   piece fits in `PACK_PIECE + 1`. Ordinary blocks can match earlier output in the frame.
   Filtered blocks start fresh and restore the original bytes before the next block. Filters
@@ -47,7 +47,7 @@ also use `pack` and `unpack`. A stale stream returns `Version`, an unknown forma
   per position in its optimal parse. For streamed mesh pages, `profile_streamed` maps `Ultra`
   to `Balanced` and leaves the other profiles unchanged. The project's `build.compression`
   chooses `Codecs.None` or `Codecs.Compressed`.
-- **Persistent data** uses `CODEC_MDC2` 6 for store frames (5 is retired) and `RESULTS_VERSION`
+- **Persistent data** uses `CODEC_MDC3` 6 for store frames (5 is retired) and `RESULTS_VERSION`
   5 for cook cache entries. Cook output keys and embedded shader requests include the stream
   version, so a format change invalidates those outputs even when their sources are unchanged.
 - **Block tables & pieces**: `<name>_blocks` + `<name>_pages` (`Block_Record`) self-code and skip

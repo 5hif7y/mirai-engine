@@ -94,7 +94,7 @@ filter_blocks :: proc "contextless" (w:^Encode_Work,profile:Profile,src,dst:[]u8
 }
 
 @(private)
-decode_mdc2 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
+decode_mdc3 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
     if len(src)>bound(len(dst)) {return .Corrupt}
     if len(dst)==0 {return .None}
     if len(src)==0 || buffers_overlap(src,dst) {return .Corrupt}

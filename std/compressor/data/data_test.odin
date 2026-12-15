@@ -37,7 +37,7 @@ fill :: proc "contextless" (bytes:[]u8,pattern:Pattern,seed:u32) {
 }
 
 @(test)
-mdc2_profiles_round_trip_block_extents :: proc(t:^testing.T) {
+mdc3_profiles_round_trip_block_extents :: proc(t:^testing.T) {
     e:Encoder
     d:Decoder
     if !testing.expect_value(t,encoder_init(&e),Error.None) {return}
@@ -46,7 +46,7 @@ mdc2_profiles_round_trip_block_extents :: proc(t:^testing.T) {
     defer decoder_destroy(&d)
 
     for profile in Profile {
-        testing.expect_value(t,format(profile),MDC2)
+        testing.expect_value(t,format(profile),MDC3)
     }
     for n in ([?]int{0,-1,MAX_BYTES+1}) {testing.expect_value(t,bound(n),0)}
     for n in ([?]int{1,131071,131072,131073,262144,262145,MAX_BYTES}) {
@@ -72,7 +72,7 @@ mdc2_profiles_round_trip_block_extents :: proc(t:^testing.T) {
                 encoded,err:=encode(&e,profile,raw,packed[:bound(n)])
                 if !testing.expectf(t,err==.None,"%d %v %v: %v",n,pattern,profile,err) {return}
                 wire:=packed[:encoded]
-                decoded:=decode(&d,MDC2,wire,dest[:n])
+                decoded:=decode(&d,MDC3,wire,dest[:n])
                 if !testing.expectf(t,decoded==.None && string(dest[:n])==string(raw),
                     "%d %v %v: %v",n,pattern,profile,decoded) {return}
                 written,rewrite:=encode(&e,profile,raw,again[:bound(n)])
@@ -135,7 +135,7 @@ malformed_data_stays_inside_both_buffers_with_reused_scratch :: proc(t:^testing.
         for cut in 0..<n {
             prefix:=make([]u8,cut)
             copy(prefix,packed[:cut])
-            rejected:=decode(&d,MDC2,prefix,out)==.Corrupt
+            rejected:=decode(&d,MDC3,prefix,out)==.Corrupt
             delete(prefix)
             if !testing.expectf(t,rejected,"%v: cut at %d of %d",pattern,cut,n) {return}
         }
@@ -148,12 +148,12 @@ malformed_data_stays_inside_both_buffers_with_reused_scratch :: proc(t:^testing.
             if sample%4==0 {
                 for &byte in mutated[:n] {byte=next_byte(&state)}
             }
-            decode(&d,MDC2,mutated[:n],out)
+            decode(&d,MDC3,mutated[:n],out)
         }
         testing.expect_value(t,guarded[0],u8(0xa5))
         testing.expect_value(t,guarded[len(guarded)-1],u8(0x5a))
-        testing.expect_value(t,decode(&d,MDC2,packed[:n],out[:len(out)-1]),Error.Corrupt)
-        testing.expect_value(t,decode(&d,MDC2,packed[:n],out),Error.None)
+        testing.expect_value(t,decode(&d,MDC3,packed[:n],out[:len(out)-1]),Error.Corrupt)
+        testing.expect_value(t,decode(&d,MDC3,packed[:n],out),Error.None)
         testing.expect_value(t,string(out),string(raw))
     }
 }
@@ -174,8 +174,8 @@ invalid_commands_and_unavailable_scratch_report_errors :: proc(t:^testing.T) {
     for unsupported in unsupported_formats {
         testing.expect_value(t,decode(&d,unsupported,nil,nil),Error.Unknown_Format)
     }
-    testing.expect_value(t,decode(&d,MDC2,wire[:1],nil),Error.Corrupt)
-    testing.expect_value(t,decode(&d,MDC2,nil,nil),Error.None)
+    testing.expect_value(t,decode(&d,MDC3,wire[:1],nil),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC3,nil,nil),Error.None)
     _,unknown:=encode(&e,Profile(3),raw[:],wire[:])
     testing.expect_value(t,unknown,Error.Unknown_Format)
     _,small:=encode(&e,.Fast,raw[:],wire[:32])
@@ -184,7 +184,7 @@ invalid_commands_and_unavailable_scratch_report_errors :: proc(t:^testing.T) {
     testing.expect_value(t,memory,Error.Out_Of_Memory)
     _,overlap:=encode(&e,.Fast,wire[:32],wire[:])
     testing.expect_value(t,overlap,Error.Corrupt)
-    testing.expect_value(t,decode(&d,MDC2,wire[:],wire[1:]),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC3,wire[:],wire[1:]),Error.Corrupt)
 
     testing.expect_value(t,decoder_init(&d),Error.None)
     defer decoder_destroy(&d)
@@ -198,7 +198,7 @@ invalid_commands_and_unavailable_scratch_report_errors :: proc(t:^testing.T) {
         {u8(Block_Mode.Planes)|WORD_ROWS,0,1},
     }
     for src in cases {
-        testing.expect_value(t,decode(&d,MDC2,src,dst[:]),Error.Corrupt)
+        testing.expect_value(t,decode(&d,MDC3,src,dst[:]),Error.Corrupt)
     }
 }
 
@@ -234,13 +234,13 @@ a_multiblock_frame_requires_exact_extents :: proc(t:^testing.T) {
     defer decoder_destroy(&d)
     n,err:=encode(&e,.Fast,input,wire)
     if !testing.expect_value(t,err,Error.None) {return}
-    testing.expect_value(t,decode(&d,MDC2,wire[:n],out),Error.None)
-    testing.expect_value(t,decode(&d,MDC2,wire[:n-1],out),Error.Corrupt)
-    testing.expect_value(t,decode(&d,MDC2,wire[:n+1],out),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC3,wire[:n],out),Error.None)
+    testing.expect_value(t,decode(&d,MDC3,wire[:n-1],out),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC3,wire[:n+1],out),Error.Corrupt)
     wire[0],wire[1],wire[2]=0,0,0
-    testing.expect_value(t,decode(&d,MDC2,wire[:n],out),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC3,wire[:n],out),Error.Corrupt)
     wire[0],wire[1],wire[2]=0xff,0xff,0xff
-    testing.expect_value(t,decode(&d,MDC2,wire[:n],out),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC3,wire[:n],out),Error.Corrupt)
 }
 
 @(test)
@@ -279,7 +279,7 @@ entropy_uses_three_repeat_slots_and_decodes_without_an_allocator :: proc(t:^test
     mem.tracking_allocator_init(&tracking,allocator)
     defer mem.tracking_allocator_destroy(&tracking)
     context.allocator=mem.tracking_allocator(&tracking)
-    result:=decode(&d,MDC2,wire[:size],out[:])
+    result:=decode(&d,MDC3,wire[:size],out[:])
     context.allocator=allocator
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
     testing.expect_value(t,result,Error.None)
@@ -295,7 +295,7 @@ entropy_uses_three_repeat_slots_and_decodes_without_an_allocator :: proc(t:^test
     }
     size=write_entropy(e.mdc,&streams,wire[:],raw[:],0,.Balanced)
     if !testing.expect(t,size>0) {return}
-    testing.expect_value(t,decode(&d,MDC2,wire[:size],out[:]),Error.None)
+    testing.expect_value(t,decode(&d,MDC3,wire[:size],out[:]),Error.None)
     testing.expect_value(t,string(out[:]),string(raw[:]))
 }
 
@@ -340,10 +340,10 @@ delta_literals_use_the_previous_distance :: proc(t:^testing.T) {
     size:=write_entropy(e.mdc,&streams,wire[:],raw[:],0,.Balanced)
     if !testing.expect(t,size>0) {return}
     testing.expect_value(t,Block_Mode(wire[0]),Block_Mode.Delta)
-    testing.expect_value(t,decode(&d,MDC2,wire[:size],out[:]),Error.None)
+    testing.expect_value(t,decode(&d,MDC3,wire[:size],out[:]),Error.None)
     testing.expect_value(t,string(out[:]),string(raw[:]))
     for cut in 0..<size {
-        testing.expect_value(t,decode(&d,MDC2,wire[:cut],out[:]),Error.Corrupt)
+        testing.expect_value(t,decode(&d,MDC3,wire[:cut],out[:]),Error.Corrupt)
     }
 }
 
@@ -382,9 +382,9 @@ entropy_can_match_beyond_two_mebibytes :: proc(t:^testing.T) {
             mode:=Block_Mode(wire[at])
             testing.expect(t,mode==.Entropy || mode==.Delta)
             testing.expect(t,size-at<len(raw)-first)
-            testing.expect_value(t,decode(&d,MDC2,wire[:size],out),Error.None)
+            testing.expect_value(t,decode(&d,MDC3,wire[:size],out),Error.None)
             testing.expect_value(t,string(out),string(raw))
-            testing.expect_value(t,decode(&d,MDC2,wire[at:size],out[first:]),Error.Corrupt)
+            testing.expect_value(t,decode(&d,MDC3,wire[at:size],out[first:]),Error.Corrupt)
         }
     }
 }
@@ -444,7 +444,7 @@ workspace_growth_retries_each_allocation_and_reuses_capacity :: proc(t:^testing.
                 again,reuse:=encode(&e,profile,raw,packed)
                 testing.expect_value(t,reuse,Error.None)
                 testing.expect_value(t,again,n)
-                testing.expect_value(t,decode(&d,MDC2,packed[:n],out),Error.None)
+                testing.expect_value(t,decode(&d,MDC3,packed[:n],out),Error.None)
                 testing.expect_value(t,string(out),string(raw))
                 if done {break}
             }
@@ -484,7 +484,7 @@ frame_bytes_ignore_workspace_history :: proc(t:^testing.T) {
             y,other:=encode(&warm,p,raw[:n],b[:bound(n)])
             if !testing.expectf(t,err==.None && other==.None && x==y &&
                 string(a[:x])==string(b[:y]),"%v %d bytes, %v %v",p,n,err,other) {return}
-            if !testing.expectf(t,decode(&d,MDC2,b[:y],out[:n])==.None &&
+            if !testing.expectf(t,decode(&d,MDC3,b[:y],out[:n])==.None &&
                 string(out[:n])==string(raw[:n]),"%v %d bytes",p,n) {return}
         }
     }
@@ -581,9 +581,9 @@ word_rows_restore_cross_block_history_and_check_headers :: proc(t:^testing.T) {
     if !testing.expect_value(t,err,Error.None) {return}
     first:=read_size(wire)
     if !testing.expect(t,wire[3]&WORD_ROWS!=0 && wire[4]==0) {return}
-    testing.expect_value(t,decode(&d,MDC2,wire[:n],dst),Error.None)
+    testing.expect_value(t,decode(&d,MDC3,wire[:n],dst),Error.None)
     testing.expect_value(t,string(src),string(dst))
-    testing.expect_value(t,decode(&d,MDC2,wire[3+first:n],dst[BLOCK_BYTES:]),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC3,wire[3+first:n],dst[BLOCK_BYTES:]),Error.Corrupt)
 
     for columns in ([?]int{0,2,3,4}) {
         chunk:=src[:8192]
@@ -597,20 +597,20 @@ word_rows_restore_cross_block_history_and_check_headers :: proc(t:^testing.T) {
         frame,out:=wire[:size+1],dst[:len(chunk)]
         original:=context.allocator
         context.allocator=runtime.nil_allocator()
-        result:=decode(&d,MDC2,frame,out)
+        result:=decode(&d,MDC3,frame,out)
         context.allocator=original
         testing.expect_value(t,result,Error.None)
         testing.expect_value(t,string(out),string(chunk))
         for cut in ([?]int{1,2,size/2,size}) {
-            testing.expect_value(t,decode(&d,MDC2,frame[:cut],out),Error.Corrupt)
+            testing.expect_value(t,decode(&d,MDC3,frame[:cut],out),Error.Corrupt)
         }
-        testing.expect_value(t,decode(&d,MDC2,frame,out[1:]),Error.Corrupt)
+        testing.expect_value(t,decode(&d,MDC3,frame,out[1:]),Error.Corrupt)
         frame[0]|=FILTERED
-        testing.expect_value(t,decode(&d,MDC2,frame,out),Error.Corrupt)
+        testing.expect_value(t,decode(&d,MDC3,frame,out),Error.Corrupt)
         frame[0]&=~FILTERED
         for bad in ([?]u8{1,5,127,255}) {
             frame[1]=bad
-            testing.expect_value(t,decode(&d,MDC2,frame,out),Error.Corrupt)
+            testing.expect_value(t,decode(&d,MDC3,frame,out),Error.Corrupt)
         }
     }
 }
@@ -637,7 +637,7 @@ invalid_filter_headers_and_offsets_are_refused :: proc(t:^testing.T) {
         {u8(Block_Mode.Entropy),1,0,1,1,0,0,0,0,OFFSET_CLASSES},
     }
     for bad in invalid {
-        testing.expect_value(t,decode(&d,MDC2,bad,out[:]),Error.Corrupt)
+        testing.expect_value(t,decode(&d,MDC3,bad,out[:]),Error.Corrupt)
     }
 }
 
@@ -669,7 +669,7 @@ length_extensions_fit_beside_full_literal_streams :: proc(t:^testing.T) {
     testing.expect_value(t,streams.length_bytes,2*w.sequence_count)
     size:=write_entropy(w,&streams,wire,raw,0,.Fast)
     if !testing.expect(t,size>0 && wire[0]&PACKED_LENGTHS!=0) {return}
-    testing.expect_value(t,decode(&d,MDC2,wire[:size],out),Error.None)
+    testing.expect_value(t,decode(&d,MDC3,wire[:size],out),Error.None)
     testing.expect_value(t,string(out),string(raw))
 }
 
@@ -748,13 +748,13 @@ mutated_frames_and_weight_headers_allocate_nothing :: proc(t:^testing.T) {
                 mutated[at]~=1<<uint(trial&7)
                 if trial%5==0 {mutated[0]=u8(trial>>1)}
                 extent:=len(raw) if trial%4!=0 else sample%len(raw)
-                decode(&d,MDC2,mutated[:size],out[:extent])
+                decode(&d,MDC3,mutated[:size],out[:extent])
                 header:=mutated[:min(size,127)]
                 for &byte in header {byte=next_byte(&state)}
                 if len(header)>0 {header[0]&=0xf1}
                 fse_read_weights(header,weights[:255])
             }
-            result:=decode(&d,MDC2,packed[:n],out[:])
+            result:=decode(&d,MDC3,packed[:n],out[:])
             context.allocator=original
             testing.expect_value(t,result,Error.None)
             testing.expect_value(t,string(out[:]),string(raw[:]))
@@ -816,9 +816,9 @@ symbol_partitions_bound_every_substream :: proc(t:^testing.T) {
         }
         at+=copy(wire[at:],packed)
         for cut in 0..<at {
-            if !testing.expect_value(t,decode(&d,MDC2,wire[:cut],out[:]),Error.Corrupt) {return}
+            if !testing.expect_value(t,decode(&d,MDC3,wire[:cut],out[:]),Error.Corrupt) {return}
         }
-        testing.expect_value(t,decode(&d,MDC2,wire[:at],out[:]),Error.None)
+        testing.expect_value(t,decode(&d,MDC3,wire[:at],out[:]),Error.None)
         testing.expect_value(t,string(out[:]),string(raw[:]))
         for bad in ([?]u8{0,128,255}) {
             packed[1]=bad
@@ -886,9 +886,9 @@ fixed_residuals_reconstruct_a_nearly_full_literal_block :: proc(t:^testing.T) {
     testing.expect(t,streams.literals==BLOCK_BYTES-3)
     n:=write_entropy(e.mdc,&streams,wire,raw,0,.Balanced)
     if !testing.expect(t,n>0 && wire[0]==u8(Block_Mode.Delta)|DELTA_16) {return}
-    testing.expect_value(t,decode(&d,MDC2,wire[:n],out),Error.None)
+    testing.expect_value(t,decode(&d,MDC3,wire[:n],out),Error.None)
     testing.expect_value(t,string(out),string(raw))
     for cut in ([?]int{1,n/2,n-2,n-1}) {
-        testing.expect_value(t,decode(&d,MDC2,wire[:cut],out),Error.Corrupt)
+        testing.expect_value(t,decode(&d,MDC3,wire[:cut],out),Error.Corrupt)
     }
 }

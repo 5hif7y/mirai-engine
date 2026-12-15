@@ -48,7 +48,7 @@ unknown fields error).
   `thumbnail` (project list PNG), `start_scene`, `plugins`, `sources` (git-pinned plugins at full
   commit; `catalog` tracks catalog commit; managed by `mirai plugin`), `window`, `build`
   (`optimization`/`debug` for `editor`/`play`; shipped game always `-o:speed`; `compression` empty
-  = MDC2 or `"none"`). `section=` tags drive settings dialog (`plugins`/`sources` are `hidden`).
+  = MDC3 or `"none"`). `section=` tags drive settings dialog (`plugins`/`sources` are `hidden`).
 - **Plugin fields:** `dependencies`, `test_dependencies` (test-only imports, never auto-active),
   `parts`, `development` (omitted from `shipped_world`; reaching it fails `Engine_Time_Code`),
   `automatic` (auto-activates when all dependencies are active; forbidden in `project.mirai`),

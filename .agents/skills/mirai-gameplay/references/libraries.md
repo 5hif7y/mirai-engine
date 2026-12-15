@@ -208,7 +208,7 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game lo
   autosave/load/delete/label requests echo their caller `tag:u64` on both success and refusal
   (`Busy`, `Invalid_Slot`/`Invalid_Label`, `Unavailable`; autosaves use 0).
 - **Format, transients & hooks:** header + PNG thumbnail + `scene.capture` + borrowed ids,
-  compressed (MDC2) and written atomically on a worker after waiting up to `THUMBNAIL_WAIT` frames
+  compressed (MDC3) and written atomically on a worker after waiting up to `THUMBNAIL_WAIT` frames
   for a view thumbnail. A slot with a stale compressed scene stream returns `Version` on restore
   and leaves the world intact. Entities with `core.Transient` (on or off) and their subtrees are
   excluded and never lent ids. `<snake>_save_prepare` hooks run on a partial snapshot (own

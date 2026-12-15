@@ -3,7 +3,7 @@ name: mirai-assets
 description: Mirai binary assets (.scene, .prefab, .mat, .mesh, .tex, .anim, .sound, .sound_set,
   .ui, .font, .strings, .prompts, .records and those of plugins, such as .terrain and .pcg),
   their container, the `asset` package, the registry, prefab resolution (`cook/prefab`), the
-  compression of assets (MDC2 in `std/compressor/data`),
+  compression of assets (MDC3 in `std/compressor/data`),
   `std/serial`, `mirai asset` and `mirai migrate`. Use when reading, creating or editing an asset,
   adding an asset type or serialized component, compressing or decoding asset data, or when an asset
   does not load.
@@ -11,7 +11,7 @@ description: Mirai binary assets (.scene, .prefab, .mat, .mesh, .tex, .anim, .so
 
 # Mirai assets
 
-Packages: `std/serial` (streams, schemas, migration, paths, JSON), `std/compressor/data` (MDC2)
+Packages: `std/serial` (streams, schemas, migration, paths, JSON), `std/compressor/data` (MDC3)
 and `asset` (container, compression, typed tables, asset types, scenes/prefabs, registry).
 
 ## Map
@@ -82,7 +82,7 @@ and `asset` (container, compression, typed tables, asset types, scenes/prefabs, 
 - **Zero trust & OOM-safe readers.** `blob_open`, `schema_read`, `asset_open` and every `*_view`
   validate bounds/ranges before indexing; decoders allocate no more than the input backs and return
   `Out_Of_Memory` distinctly from invalid files.
-- **Compression & store layout.** Working documents write with `WORKING_CODECS` (MDC2) +
+- **Compression & store layout.** Working documents write with `WORKING_CODECS` (MDC3) +
   `Profile.Fast` (set by `types_init`); only cooks use `build.compression`/profile. Store objects
   keep canonical `Codecs.None` per-chunk groups read lazily by part (`Not_Here` if absent). Streams
   are self-describing, encoders deterministic, and `Stream_Decoder` scratch preallocated. Block

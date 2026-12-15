@@ -23,7 +23,7 @@ FOLDER_NAMES :: [Folder]string{
 }
 PART_NAMES :: [Plugin_Part]string{.Runtime="runtime",.Editor="editor",.Shaders="shaders",.Assets="assets",.Recipes="recipes",.Cook="cook"}
 
-// What build.compression names besides the default, MDC2.
+// What build.compression names besides the default, MDC3.
 COMPRESSION_NONE :: "none"
 
 // Under the generated folder, beside the libraries of the project: the libraries of the engine's plugins it links.

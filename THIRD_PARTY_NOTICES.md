@@ -168,7 +168,7 @@ are kept here and, where the license asks for it, in the header of the file.
   translated from `ffx_opticalflow.cpp`, `ffx_frameinterpolation.cpp` and `ffx_fsr3.cpp`. Game,
   with the `fsr` plugin.
 - **Zstandard 1.5.7** (BSD-3-Clause; © Meta Platforms, Inc. and affiliates),
-  <https://github.com/facebook/zstd>. MDC2's Huffman tables and bitstreams, histogram and FSE
+  <https://github.com/facebook/zstd>. MDC3's Huffman tables and bitstreams, histogram and FSE
   weight coding in `std/compressor/data` are modified Odin ports of the upstream entropy code
   (`huf_compress.c`, `huf_decompress.c`, `hist.c`, `bitstream.h`, `entropy_common.c`,
   `fse_compress.c` and `fse_decompress.c`). See `std/compressor/data/LICENSE-zstd.txt`. Game.

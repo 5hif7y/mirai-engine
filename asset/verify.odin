@@ -40,6 +40,7 @@ verify :: proc(a:^Asset,types:^Types,path:string) -> string {
     switch a.blob.header.kind {
     case KIND_MESH:
         view,error:=mesh_view(a,types)
+        if error==.Version {return error_text(error)}
         if error!=.None {return "mesh: counts or ranges outside their tables"}
         if !mesh_check_indices(view) {return "mesh: an index, slot, weight or position out of range"}
     case KIND_TEXTURE:

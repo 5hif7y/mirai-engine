@@ -10,6 +10,7 @@ import "core:mem"
 @(private="file") CHAIN_SIZE :: WINDOW+1+CHAIN_STEP
 #assert((WINDOW+1)%BLOCK_BYTES==0)
 @(private="file") SEARCH_LENGTH :: 96
+@(private="file") MATCH_TAIL :: 8
 @(private) COST_UNIT :: 16
 
 @(private)
@@ -35,10 +36,10 @@ Arrival :: struct {
 }
 
 @(private="file")
-ARRIVALS :: 6
+ARRIVALS :: 3
 
 // Short matches reach at most SEARCH_LENGTH ahead. Longer ones end the
-// search at once and jump to their last thirteen endpoints, all in distinct slots.
+// search at once and jump to their final endpoints, all in distinct slots.
 @(private="file")
 Frontier :: struct {
     costs:[]u32,
@@ -68,7 +69,6 @@ hash_bits :: #force_inline proc "contextless" (size:int,profile:Profile) -> int 
     if profile==.Balanced {return clamp(high_bit(size)+1,6,19)}
     // A pair of two-byte heads per bucket must fit beside the symbol streams.
     if profile==.Fast {return clamp(high_bit(size-1),5,15)}
-    if profile==.Speed {return 16 if size>131072 else clamp(high_bit(size),6,15)}
     return clamp(high_bit(size),6,HASH_BITS)
 }
 
@@ -82,8 +82,7 @@ index_words :: #force_inline proc "contextless" (size:int,profile:Profile) -> in
 @(private)
 encode_memory :: proc(w:^Encode_Work,size:int,profile:Profile,a:runtime.Allocator) -> Error {
     n:=1<<uint(max(6,high_bit(min(size,BLOCK_BYTES)-1)+1))
-    speed:=profile==.Speed
-    need:=3*n+n/16+16 if speed else 5*n+24
+    need:=5*n+24
     if len(w.scratch)<need {
         buf,err:=mem.alloc_bytes_non_zeroed(need,16,a)
         if err!=nil || buf==nil {return .Out_Of_Memory}
@@ -95,21 +94,13 @@ encode_memory :: proc(w:^Encode_Work,size:int,profile:Profile,a:runtime.Allocato
     w.literals=buf[n:2*n+16]
     buf=buf[2*n+16:]
     w.packed=buf[:n]
-    if speed {
-        // A match pays for four command bytes and up to three offset bytes.
-        // Without far offsets only length escapes use the second half (one
-        // per 63 bytes), leaving the rest available for wide commands.
-        w.length_extra=buf[n/2:n]
-        w.delta=buf[n/2+n/32:n+n/16]
-    } else {
-        w.tags=buf[n:][:n/3]
-        w.offsets=buf[n+n/3:][:n/3]
-        w.length_extra=buf[n+2*(n/3):2*n]
-        w.offset_bits=buf[2*n:3*n+8]
-        w.delta=w.offset_bits
-    }
+    w.tags=buf[n:][:n/3]
+    w.offsets=buf[n+n/3:][:n/3]
+    w.length_extra=buf[n+2*(n/3):2*n]
+    w.offset_bits=buf[2*n:3*n+8]
+    w.delta=w.offset_bits
     grow_scratch(&w.head,index_words(size,profile),a) or_return
-    if profile==.Fast || profile==.Speed {return .None}
+    if profile==.Fast {return .None}
     grow_scratch(&w.sequences,n/MIN_MATCH+1,a) or_return
     grow_scratch(&w.offset_counts,min(size,WINDOW+1),a) or_return
     if profile==.Ultra {
@@ -142,9 +133,6 @@ index_begin :: proc "contextless" (w:^Encode_Work,size:int,profile:Profile) {
 encode_block :: proc "contextless" (w:^Encode_Work,profile:Profile,src:[]u8,first:int,
     dst:[]u8) -> int {
     if len(src)-first<MIN_MATCH {return 0}
-    if profile==.Speed || profile==.Fast && len(src)<2048 {
-        return write_speed(w,src,first,dst)
-    }
     streams:Entropy_Streams
     if profile==.Fast {
         streams=parse_fast(w,src,first)
@@ -165,7 +153,10 @@ encode_ultra :: proc "contextless" (w:^Encode_Work,src:[]u8,first:int,dst:[]u8,$
     index_block(w,src,first,T)
     parse_greedy(w,src,first,T)
     streams:=build_symbols(w,src,first)
-    size:=write_entropy(w,&streams,dst,src,first,.Ultra)
+    required:int
+    size:=write_entropy(w,&streams,dst,src,first,.Ultra,required=&required)
+    // A filter far behind the current block after the greedy parse rarely catches up.
+    if required>len(dst)+len(dst)/8 {return 0}
     // Reprice once from the winning parse. The second search sees its
     // actual dictionary and predictor, including the fixed sixteen-byte mode.
     for pass in 0..<2 {
@@ -181,7 +172,7 @@ encode_ultra :: proc "contextless" (w:^Encode_Work,src:[]u8,first:int,dst:[]u8,$
         n:=write_entropy(w,&streams,dst[:limit],src,first,.Ultra,true)
         if n==0 {break}
         size=n
-        if limit-n<max(4,n/256) || w.sequence_count<32 {break}
+        if limit-n<max(4,n/128) || w.sequence_count<32 {break}
     }
     return size
 }
@@ -257,7 +248,11 @@ chain_match :: #force_inline proc "contextless" (chain:^Chain($T),src:[]u8,
         if from<0 || distance>WINDOW {break}
         chain.next=int(chain.links[chain.next-chain.origin])-1
         chain.remaining-=1
-        if src[from+best]!=src[at+best] {continue}
+        if best>=3 {
+            a:=intrinsics.unaligned_load((^u32)(&src[from+best-3]))
+            b:=intrinsics.unaligned_load((^u32)(&src[at+best-3]))
+            if a!=b {continue}
+        } else if src[from+best]!=src[at+best] {continue}
         n:=match_end(src,from,at,0,limit)
         if n>best {return {n,distance}}
     }
@@ -464,7 +459,8 @@ greedy_match :: proc "contextless" (w:^Encode_Work,src:[]u8,at:int,
     limit:=min(SEARCH_LENGTH,len(src)-at)
     m:Match
     length:=MIN_MATCH-1
-    chain:=chain_begin(w.previous,at,16,w.origin,T)
+    chain:=chain_begin(w.previous,at,12,w.origin,T)
+    if at<BLOCK_BYTES && chain.next<0 {return {}}
     for length<limit {
         match:=chain_match(&chain,src,at,length,limit)
         if match.length==0 {break}
@@ -563,6 +559,7 @@ parse_optimal :: proc "contextless" (w:^Encode_Work,src:[]u8,first:int,
     last:=len(src)-MIN_MATCH
     candidates:[ARRIVALS]Arrival
     for &c in candidates {c.cost=max(u32)}
+    short:=cast([^]T)raw_data(w.previous)
     end:=extent
     for at:=first;at<=len(src); {
         i:=at-first
@@ -580,12 +577,13 @@ parse_optimal :: proc "contextless" (w:^Encode_Work,src:[]u8,first:int,
             break
         }
         for &c in candidates {
-            if c.cost>cheapest+12*COST_UNIT {c.cost=max(u32)}
+            if c.cost>cheapest+7*COST_UNIT {c.cost=max(u32)}
         }
         limit:=min(len(src)-at,SEARCH_LENGTH)
         priced:[ARRIVALS]Priced_Match
         best:=MIN_MATCH-1
-        if at<=last {
+        // Only the first block indexes every earlier prefix, including any repeat.
+        if at<=last && (first!=0 || short[at]!=0) {
             word:=u32(src[at])|u32(src[at+1])<<8|u32(src[at+2])<<16
             REPEATS :: len(Offsets)*ARRIVALS
             for index in 0..<REPEATS+min(8,dict.count) {
@@ -614,7 +612,7 @@ parse_optimal :: proc "contextless" (w:^Encode_Work,src:[]u8,first:int,
                 skip:=best-7 if k==2 else 0
                 if skip<1 && k==2 {break}
                 links:=w.previous if k==0 else w.long_previous
-                depth:=48 if k==0 else 32
+                depth:=24 if k==0 else 16
                 chain:=chain_begin(links,at+skip,depth,w.origin,T)
                 for best<limit {
                     m:=chain_match(&chain,src,at,best,limit,skip)
@@ -623,9 +621,9 @@ parse_optimal :: proc "contextless" (w:^Encode_Work,src:[]u8,first:int,
                 }
             }
         }
-        // A long match offers its last thirteen endpoints. Restart at the first one.
+        // Restart at the first endpoint offered by the long match.
         if best>=64 {
-            at+=best-12
+            at+=best-MATCH_TAIL
             for &c in candidates {c.cost=max(u32)}
             continue
         }
@@ -699,7 +697,7 @@ offer :: #force_inline proc "contextless" (f:^Frontier,src:[]u8,first,at:int,
         reps:=offset_push(path.reps,slot,distance)
         // At a fixed position the tag and extension costs depend only on length.
         // A cheaper distance covering the same prefix already offered those paths.
-        begin:=full-12 if full>=64 else MIN_MATCH
+        begin:=full-MATCH_TAIL if full>=64 else MIN_MATCH
         if price>=priced.cost {begin=max(begin,priced.length+1)}
         if full>=priced.length {priced^={full,price}}
         for n:=begin;n<=full;n+=1 {

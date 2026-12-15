@@ -187,9 +187,10 @@ void render(
   `catalog.json` + manifest (`shader_assets_load`).
 - Engine generation compiles RHI test shaders (`rhi.TEST_SHADERS` / `MIRAI_TEST_SHADERS`,
   `test_shader`), writes `@(rodata)` `render/shaders_gen.odin` and `rhi/shaders_gen_test.odin`,
-  and packs code into `shaders/build/shaders.spv.lz` / `.metal.lz` (MDC2 `PACK_EDIT` or `SHIP`,
-  `shaders_packed`, decoded once by `embedded_shaders_decode`). Code-only edits leave
-  `render/shaders_gen.odin` unchanged.
+  and packs code into `shaders/build/shaders.spv.lz` / `.metal.lz` (MDC2 `Fast` or `Ultra` for
+  shipping). Both the generation stamp and embedded cache key include `asset.STREAM_VERSION`.
+  `embedded_shaders_decode` decodes `shaders_packed` once. Code-only edits leave the generated
+  Odin table unchanged.
 - `Renderer_Desc.shaders` loads at startup; `renderer_reload_shaders` swaps live.
 
 ### Texture cook shaders

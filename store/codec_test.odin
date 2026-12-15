@@ -90,6 +90,7 @@ hostile_chunk_frames_are_refused :: proc(t:^testing.T) {
         {CODEC_NONE,100,100,true},
         {CODEC_MDC2,100,200,true},
         {3,100,200,false},
+        {5,100,200,false},
         {255,100,200,false},
         {CODEC_NONE,100,101,false},
         {CODEC_MDC2,200,200,false}, // encoded no smaller
@@ -135,6 +136,9 @@ hostile_chunk_frames_are_refused :: proc(t:^testing.T) {
     mine:=make([]u8,data.bound(len(chunk)),context.temp_allocator)
     mine_size,mine_error:=data.encode(&e,.Fast,chunk,mine)
     if !testing.expect_value(t,mine_error,data.Error.None) {return}
+    testing.expect_value(t,chunk_decode(&s,5,mine[:mine_size],raw),Error.Corrupt)
+    retired:=chunk_put_frame(&s,address,5,mine[:mine_size],raw)
+    testing.expect_value(t,retired,Error.Invalid_Argument)
     testing.expect_value(t,chunk_put_frame(&s,address,CODEC_MDC2,mine[:mine_size],raw),Error.None)
     back,back_error:=chunk_read(&s,address,make([]u8,CHUNK_MAX,context.temp_allocator))
     testing.expect(t,back_error==.None && string(back)==string(chunk),"its own frame is kept")

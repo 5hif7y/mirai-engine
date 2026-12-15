@@ -23,8 +23,10 @@ project_codecs :: proc(root:string) -> Codecs {
     return .None if error.code==.None && base.text_get(m.build.compression[:])==project.COMPRESSION_NONE else .Compressed
 }
 
-// What a write of what streams while playing compresses with in place of profile.
-profile_streamed :: proc "contextless" (profile:data.Profile) -> data.Profile {return .Speed if profile==.Ultra else profile}
+// Streamed assets trade some compression for faster reads during play.
+profile_streamed :: proc "contextless" (profile:data.Profile) -> data.Profile {
+    return .Balanced if profile==.Ultra else profile
+}
 
 // A stream: what a chunk that compresses stores, and each block of a table of blocks.
 //
@@ -36,7 +38,7 @@ profile_streamed :: proc "contextless" (profile:data.Profile) -> data.Profile {r
 //
 // A range of the decoded bytes reads the header, the ends of the pieces it covers and of the one
 // before them, and decodes only those pieces.
-STREAM_VERSION :: 1
+STREAM_VERSION :: 2
 @(private) STREAM_HEAD :: 9
 STORED :: data.Format(u32('N')|u32('O')<<8|u32('N')<<16|u32('E')<<24)
 
@@ -50,7 +52,7 @@ PACK_PIECE :: 64<<10
 // Bytes a piece takes at most in a stream that compresses, and where it is written before the
 // pieces are joined.
 @(private) PACK_SLOT :: PACK_PIECE+1
-#assert(PACK_PIECE<=256<<10) // data.bound(n) is n+1 up to there
+#assert(PACK_PIECE<=128<<10) // data.bound(n) is n+1 up to there
 
 // The scratch of the reads of streams of one thread.
 Stream_Decoder :: data.Decoder

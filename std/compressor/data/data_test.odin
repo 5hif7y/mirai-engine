@@ -48,6 +48,10 @@ mdc2_profiles_round_trip_block_extents :: proc(t:^testing.T) {
     for profile in Profile {
         testing.expect_value(t,format(profile),MDC2)
     }
+    for n in ([?]int{0,-1,MAX_BYTES+1}) {testing.expect_value(t,bound(n),0)}
+    for n in ([?]int{1,131071,131072,131073,262144,262145,MAX_BYTES}) {
+        testing.expect_value(t,bound(n),n+1+4*((n-1)/131072))
+    }
     source:=make([]u8,2*BLOCK_BYTES+1)
     dest:=make([]u8,len(source))
     packed:=make([]u8,bound(len(source)))
@@ -80,7 +84,7 @@ mdc2_profiles_round_trip_block_extents :: proc(t:^testing.T) {
 }
 
 @(test)
-speed_uses_lz_and_entropy_pays_for_its_header :: proc(t:^testing.T) {
+entropy_pays_for_its_header :: proc(t:^testing.T) {
     e:Encoder
     encoder_init(&e)
     defer encoder_destroy(&e)
@@ -92,8 +96,6 @@ speed_uses_lz_and_entropy_pays_for_its_header :: proc(t:^testing.T) {
         {.Fast,.Random,.Raw},
         {.Fast,.Repeated,.Entropy},
         {.Fast,.Palette,.Entropy},
-        {.Speed,.Repeated,.LZ},
-        {.Speed,.Palette,.Raw},
         {.Balanced,.Repeated,.Entropy},
         {.Balanced,.Palette,.Entropy},
         {.Ultra,.Palette,.Entropy},
@@ -104,7 +106,6 @@ speed_uses_lz_and_entropy_pays_for_its_header :: proc(t:^testing.T) {
         if !testing.expect_value(t,error,Error.None) {return}
         testing.expect_value(t,Block_Mode(wire[0]),c.mode)
         if c.mode==.Entropy {testing.expect(t,n*100<=len(raw)*98)}
-        if c.mode==.LZ {testing.expect(t,n<64)}
     }
 }
 
@@ -175,6 +176,8 @@ invalid_commands_and_unavailable_scratch_report_errors :: proc(t:^testing.T) {
     }
     testing.expect_value(t,decode(&d,MDC2,wire[:1],nil),Error.Corrupt)
     testing.expect_value(t,decode(&d,MDC2,nil,nil),Error.None)
+    _,unknown:=encode(&e,Profile(3),raw[:],wire[:])
+    testing.expect_value(t,unknown,Error.Unknown_Format)
     _,small:=encode(&e,.Fast,raw[:],wire[:32])
     testing.expect_value(t,small,Error.Output_Too_Small)
     _,memory:=encode(&e,.Fast,raw[:],wire[:])
@@ -186,17 +189,13 @@ invalid_commands_and_unavailable_scratch_report_errors :: proc(t:^testing.T) {
     testing.expect_value(t,decoder_init(&d),Error.None)
     defer decoder_destroy(&d)
     cases:=[?][]u8{
-        {1,0},
-        {1,0x84,0,1,0,0,0},
-        {1,4,0,0,0,0},
-        {1,4,2,0,0,0},
-        {1,4,1,0,255,0},
+        {0x80,0},
         {2,1,0,1,1,0,0,0,31,0},
         {2,1,0,1,1,0,0,0,0,255},
         {2,1,1,1,1,1,0,0,60,255,0},
         {2,1,1,1,1,1,0,0,60,OFFSET_DICT,0},
         {u8(Block_Mode.Raw)|WORD_ROWS,0,1},
-        {u8(Block_Mode.LZ)|WORD_ROWS,0,1},
+        {u8(Block_Mode.Planes)|WORD_ROWS,0,1},
     }
     for src in cases {
         testing.expect_value(t,decode(&d,MDC2,src,dst[:]),Error.Corrupt)
@@ -204,28 +203,18 @@ invalid_commands_and_unavailable_scratch_report_errors :: proc(t:^testing.T) {
 }
 
 @(test)
-speed_matches_copy_exactly_across_overlap_and_end :: proc(t:^testing.T) {
-    wire:[83]u8
-    wire[0],wire[1]=u8(Block_Mode.LZ),8
-    wire[2],wire[4],wire[5]=20,20,4
-    wire[8]=2
-    for &b,i in wire[10:] {b=u8(i*11)}
+matches_copy_exactly_across_overlap_and_end :: proc(t:^testing.T) {
     for distance in 1..=30 {
-        for length in SPEED_MIN..=32 {
-            wire[6],wire[9]=u8(distance),u8(length-SPEED_MIN)
-            expected,out:[113]u8
-            copy(expected[:20],wire[10:30])
-            copy(expected[20:28],expected[:8])
-            copy(expected[28:30],wire[30:32])
+        for length in MIN_MATCH..=64 {
+            expected,out:[30+64+51]u8
+            fill(expected[:30],.Random,11)
             for at in 30..<30+length {expected[at]=expected[at-distance]}
-            copy(expected[30+length:],wire[32:])
-
             for tail in ([3]int{0,19,51}) {
                 actual:=out[:30+length+tail]
-                result:=decode(nil,MDC2,wire[:32+tail],actual)
-                if !testing.expectf(t,result==.None &&
-                    string(actual)==string(expected[:len(actual)]),
-                    "distance %d length %d tail %d: %v",distance,length,tail,result) {return}
+                copy(actual,expected[:30])
+                copy_match(actual,30,distance,length)
+                if !testing.expectf(t,string(actual[:30+length])==string(expected[:30+length]),
+                    "distance %d length %d tail %d",distance,length,tail) {return}
             }
         }
     }
@@ -240,15 +229,18 @@ a_multiblock_frame_requires_exact_extents :: proc(t:^testing.T) {
     wire:=make([]u8,bound(len(input)))
     out:=make([]u8,len(input))
     defer {delete(input);delete(wire);delete(out)}
-    n,err:=encode(&e,.Speed,input,wire)
+    d:Decoder
+    if !testing.expect_value(t,decoder_init(&d),Error.None) {return}
+    defer decoder_destroy(&d)
+    n,err:=encode(&e,.Fast,input,wire)
     if !testing.expect_value(t,err,Error.None) {return}
-    testing.expect_value(t,decode(nil,MDC2,wire[:n],out),Error.None)
-    testing.expect_value(t,decode(nil,MDC2,wire[:n-1],out),Error.Corrupt)
-    testing.expect_value(t,decode(nil,MDC2,wire[:n+1],out),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC2,wire[:n],out),Error.None)
+    testing.expect_value(t,decode(&d,MDC2,wire[:n-1],out),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC2,wire[:n+1],out),Error.Corrupt)
     wire[0],wire[1],wire[2]=0,0,0
-    testing.expect_value(t,decode(nil,MDC2,wire[:n],out),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC2,wire[:n],out),Error.Corrupt)
     wire[0],wire[1],wire[2]=0xff,0xff,0xff
-    testing.expect_value(t,decode(nil,MDC2,wire[:n],out),Error.Corrupt)
+    testing.expect_value(t,decode(&d,MDC2,wire[:n],out),Error.Corrupt)
 }
 
 @(test)
@@ -500,17 +492,11 @@ frame_bytes_ignore_workspace_history :: proc(t:^testing.T) {
 
 @(test)
 every_filter_inverts_partial_rows_and_vectors :: proc(t:^testing.T) {
-    d:Decoder
-    if !testing.expect_value(t,decoder_init(&d),Error.None) {return}
-    defer decoder_destroy(&d)
-    wire:=make([]u8,BLOCK_BYTES)
-    want:=make([]u8,len(wire))
-    got:=make([]u8,len(wire))
-    defer {delete(wire);delete(want);delete(got)}
-    fill(wire,.Random,73)
-    // Nine copies of the first literal, then the rest of the wire verbatim.
-    wire[0]=u8(Block_Mode.LZ)|FILTERED
-    wire[3],wire[4],wire[5],wire[6],wire[7]=4,1,0,1,4
+    residuals:=make([]u8,BLOCK_BYTES)
+    want:=make([]u8,len(residuals))
+    got:=make([]u8,len(residuals))
+    defer {delete(residuals);delete(want);delete(got)}
+    fill(residuals,.Random,73)
     boundary:=BLOCK_BYTES/2
     for n in ([?]int{9,15,16,17,31,32,47,48,63,64,65,255,256,257,527,
                      boundary,boundary+1,BLOCK_BYTES-1,BLOCK_BYTES}) {
@@ -520,19 +506,20 @@ every_filter_inverts_partial_rows_and_vectors :: proc(t:^testing.T) {
                    stride!=128 && stride!=3*planes {continue}
                 for order in 1..=2 {
                     if stride==0 && (planes==1 || order==2) {continue}
-                    wire[1],wire[2]=u8(stride),u8(planes)|u8(order-1)<<7
                     rows:=n/planes
                     for &v,i in want[:n] {
                         j:=(i%planes)*rows+i/planes if i<rows*planes else i
-                        v=wire[max(8,j)]
+                        v=residuals[j]
                     }
                     if stride!=0 {
                         for _ in 0..<order {
                             for i in stride..<n {want[i]+=want[i-stride]}
                         }
                     }
-                    result:=decode(&d,MDC2,wire[:n],got[:n])
-                    if !testing.expectf(t,result==.None && string(got[:n])==string(want[:n]),
+                    copy(got[:n],residuals[:n])
+                    input:=got[:n] if planes==1 else residuals[:n]
+                    undo_filter(input,got[:n],{stride,planes,order==2})
+                    if !testing.expectf(t,string(got[:n])==string(want[:n]),
                         "%d bytes, %d planes, stride %d, order %d",n,planes,stride,order) {return}
                 }
             }
@@ -629,48 +616,12 @@ word_rows_restore_cross_block_history_and_check_headers :: proc(t:^testing.T) {
 }
 
 @(test)
-packed_commands_require_exact_counts_distances_and_padding :: proc(t:^testing.T) {
+invalid_filter_headers_and_offsets_are_refused :: proc(t:^testing.T) {
     d:Decoder
     if !testing.expect_value(t,decoder_init(&d),Error.None) {return}
     defer decoder_destroy(&d)
     out:[128]u8
-    mode:=u8(Block_Mode.LZ)|COMPACT
-    // One 28-bit command, distance one, one literal, eight match bytes.
-    wire:=[?]u8{mode,2,0,1,0,1,0,89}
-    testing.expect_value(t,decode(nil,MDC2,wire[:],out[:9]),Error.None)
-    for v in out[:9] {testing.expect_value(t,v,u8(89))}
-    for cut in 0..<len(wire) {
-        testing.expect_value(t,decode(&d,MDC2,wire[:cut],out[:9]),Error.Corrupt)
-    }
-    for c in ([?][2]u8{{1,0},{1,1},{1,4},{2,1},{3,0},{3,2},{6,16},{6,255}}) {
-        bad:=wire
-        bad[c[0]]=c[1]
-        testing.expect_value(t,decode(&d,MDC2,bad[:],out[:9]),Error.Corrupt)
-    }
-    aligned:=[?]u8{mode,3,0,16,0,1,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}
-    testing.expect_value(t,decode(&d,MDC2,aligned[:],out[:24]),Error.None)
-    testing.expect_value(t,string(out[:8]),string(out[16:24]))
-    aligned[3]=0
-    testing.expect_value(t,decode(&d,MDC2,aligned[:],out[:24]),Error.Corrupt)
-    // Twelve-bit distances use units of one, four or sixteen bytes.
-    full,expected:[16385]u8
-    for &v,i in expected {v=u8(i%16)}
-    for n in ([?]int{4096,4097,16384,16385}) {
-        shift:=uint(0 if n<=4096 else 2 if n<=16384 else 4)
-        frame:[26]u8
-        frame[0],frame[1]=mode,3
-        code:=u32(16)>>shift|16<<12|63<<18
-        frame[3],frame[4],frame[5]=u8(code),u8(code>>8),u8(code>>16)
-        frame[2]=u8(length_write(frame[6:],n-16-71))
-        end:=6+int(frame[2])
-        end+=copy(frame[end:],expected[:16])
-        result:=decode(nil,MDC2,frame[:end],full[:n])
-        if !testing.expectf(t,result==.None && string(full[:n])==string(expected[:n]),
-            "%d bytes, shift %d",n,shift) {return}
-        frame[3]+=1
-        testing.expect_value(t,decode(nil,MDC2,frame[:end],full[:n]),Error.Corrupt)
-    }
-
+    mode:=u8(Block_Mode.Entropy)
     invalid:=[?][]u8{
         {FILTERED,1,1,0},
         {mode|FILTERED,129,1,0},
@@ -678,6 +629,8 @@ packed_commands_require_exact_counts_distances_and_padding :: proc(t:^testing.T)
         {mode|FILTERED,1,5,0},
         {mode|FILTERED,0,132,0},
         {u8(Block_Mode.Planes),1,0},
+        {u8(Block_Mode.Planes)|FILTERED|PACKED_LENGTHS,4,4,1,1,1,1,1,1,1,1},
+        {u8(Block_Mode.Planes)|FILTERED,1,1,1,1},
         {u8(Block_Mode.Planes)|FILTERED,4,4,1,1,1,1,1,1,2,1},
         {u8(Block_Mode.Entropy)|DELTA_16,0,0,0,0,0,0,0},
         {u8(Block_Mode.Entropy),1,0,1,1,0,0,0,0,OFFSET_DICT},
@@ -715,7 +668,7 @@ length_extensions_fit_beside_full_literal_streams :: proc(t:^testing.T) {
     streams:=build_symbols(w,raw,0)
     testing.expect_value(t,streams.length_bytes,2*w.sequence_count)
     size:=write_entropy(w,&streams,wire,raw,0,.Fast)
-    if !testing.expect(t,size>0 && wire[0]&COMPACT!=0) {return}
+    if !testing.expect(t,size>0 && wire[0]&PACKED_LENGTHS!=0) {return}
     testing.expect_value(t,decode(&d,MDC2,wire[:size],out),Error.None)
     testing.expect_value(t,string(out),string(raw))
 }
@@ -836,89 +789,6 @@ weight_groups_check_widths_truncation_and_padding :: proc(t:^testing.T) {
         ranks:[HUF_TABLELOG_MAX+1]u32
         head,_,_:=huf_read_stats(bad[:n],&weights,&ranks)
         testing.expect_value(t,head,0)
-    }
-}
-
-@(test)
-residual_groups_require_complete_signed_lanes_and_tail :: proc(t:^testing.T) {
-    d:Decoder
-    if !testing.expect_value(t,decoder_init(&d),Error.None) {return}
-    defer decoder_destroy(&d)
-    planes,packed,expected,out:[9*128+71]u8
-    wire:[len(planes)+1]u8
-    for width in 1..=8 {
-        bias:=1<<uint(width-1)
-        for &v,j in planes[128*width:][:128] {v=u8(j%(2*bias)-bias)}
-    }
-    fill(planes[9*128:],.Random,1)
-    for &v,i in expected {
-        rows:=len(planes)/2
-        v=planes[i%2*rows+i/2] if i<2*rows else planes[i]
-    }
-    w:=Encode_Work{packed=packed[:]}
-    size:=pack_widths(&w,planes[:],wire[2:])
-    if !testing.expect(t,size>0) {return}
-    size+=2
-    wire[0],wire[1],wire[2]=wire[2]|FILTERED,0,2
-    at:=3
-    for width in 0..=8 {
-        if !testing.expect_value(t,wire[at],u8(width)) {return}
-        wire[at]=9
-        testing.expect_value(t,decode(&d,MDC2,wire[:size],out[:]),Error.Corrupt)
-        wire[at]=u8(width)
-        at+=1+16*width
-    }
-    for cut in 0..<size {
-        if !testing.expect_value(t,decode(&d,MDC2,wire[:cut],out[:]),Error.Corrupt) {return}
-    }
-    testing.expect_value(t,decode(&d,MDC2,wire[:size+1],out[:]),Error.Corrupt)
-    testing.expect_value(t,decode(&d,MDC2,wire[:size],out[:]),Error.None)
-    testing.expect_value(t,string(out[:]),string(expected[:]))
-}
-
-@(test)
-compact_matches_escape_far_distances_before_both_lengths :: proc(t:^testing.T) {
-    e:Encoder
-    encoder_init(&e)
-    defer encoder_destroy(&e)
-    N :: 65536
-    raw:=make([]u8,2*N)
-    out:=make([]u8,len(raw))
-    wire:=make([]u8,bound(len(raw)))
-    defer {delete(raw);delete(out);delete(wire)}
-    fill(raw[:N],.Random,21)
-    copy(raw[N:],raw[:N])
-    n,err:=encode(&e,.Speed,raw,wire)
-    if !testing.expect(t,err==.None && n<N+64 && wire[0]==u8(Block_Mode.LZ)|COMPACT) {return}
-    testing.expect_value(t,decode(nil,MDC2,wire[:n],out),Error.None)
-    testing.expect_value(t,string(out),string(raw))
-
-    // Exercise the history escape with and without both length escapes.
-    for aligned in ([2]bool{false,true}) {
-        for escaped in ([2]bool{false,true}) {
-            body:[80]u8
-            body[0]=2+u8(aligned)
-            body[1]=3+2*u8(escaped)
-            ext:=6-int(aligned)
-            ll,ml:=0,8
-            if escaped {
-                ll,ml=63,71
-                body[3],body[4]=0xf0,255
-                if !aligned {body[3],body[5]=0,15}
-            }
-            write_size(body[ext:],N)
-            at:=ext+int(body[1])
-            end:=at+copy(body[at:],raw[:ll])
-            block:=out[:N+ll+ml]
-            copy(block[:N],raw[:N])
-            if !testing.expect(t,decode_speed(body[:end],block,N,true)) {return}
-            testing.expect_value(t,string(block[N:]),string(raw[:ll+ml]))
-            for cut in 0..<end {testing.expect(t,!decode_speed(body[:cut],block,N,true))}
-            for on_wire in ([?]int{0,1,N-1,N+ll+1,WINDOW+1}) {
-                write_size(body[ext:],on_wire)
-                testing.expect(t,!decode_speed(body[:end],block,N,true))
-            }
-        }
     }
 }
 

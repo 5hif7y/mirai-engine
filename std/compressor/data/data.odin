@@ -4,8 +4,7 @@ import "base:runtime"
 
 Profile :: enum u8 {
     Fast,     // the least time to write: what the editor and a running game save
-    Speed,    // the least time to read: what streams while playing
-    Balanced, // between the two: what a development cook writes
+    Balanced, // development cooks and assets streamed during play
     Ultra,    // the smallest: what a shipped game loads once
 }
 

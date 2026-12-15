@@ -292,7 +292,7 @@ literal_deltas :: proc "contextless" (w:^Encode_Work,src:[]u8,
 
 @(private)
 write_entropy :: proc "contextless" (w:^Encode_Work,streams:^Entropy_Streams,dst:[]u8,
-    src:[]u8,first:int,profile:Profile,refine:=false) -> int {
+    src:[]u8,first:int,profile:Profile,refine:=false,required:^int=nil) -> int {
     literal_bytes:=streams.literals
     length_bytes,offset_bytes:=streams.length_bytes,streams.offset_bytes
     dict:=&streams.dictionary
@@ -345,13 +345,14 @@ write_entropy :: proc "contextless" (w:^Encode_Work,streams:^Entropy_Streams,dst
     if len(lengths)<length_bytes {size+=length_size(len(lengths))}
     for n in header {size+=length_size(n)}
     for d in dict.distances[:dict.count] {size+=length_size(int(d))}
+    if required!=nil {required^=size}
     if size>=len(dst) {return 0}
     dst[0]=u8(mode)
     if fixed {dst[0]|=DELTA_16}
     at:=1
     for n in header {at+=length_write(dst[at:],n)}
     if len(lengths)<length_bytes {
-        dst[0]|=COMPACT
+        dst[0]|=PACKED_LENGTHS
         at+=length_write(dst[at:],len(lengths))
     }
     for d in dict.distances[:dict.count] {at+=length_write(dst[at:],int(d))}
@@ -503,9 +504,10 @@ execute_entropy :: proc "contextless" (tags,offsets,literals,lengths,offset_bits
         slots[2]=slots[1] if slot>1 else slots[2]
         slots[1]=slots[0] if slot!=0 else slots[1]
         slots[0]=u64(distance)<<32
-        if !copy_short_sequence(dst,literals,out,lit,literal,match,int(distance),rep,true,DELTA) {
-            if !copy_sequence_tail(dst,literals,out,lit,literal,match,int(distance),rep,
-                true,DELTA) {return false}
+        if !copy_short_sequence(dst,literals,out,lit,literal,match,int(distance),rep,DELTA) {
+            if !copy_sequence_tail(dst,literals,out,lit,literal,match,int(distance),rep,DELTA) {
+                return false
+            }
         }
         lit+=literal
         out+=literal+match

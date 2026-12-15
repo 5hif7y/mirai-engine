@@ -6,6 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -93,6 +94,7 @@ request_digest :: proc(
 ) -> string {
     hash:Sha256
     sha_begin(&hash)
+    if odin {sha_bytes(&hash,[]u8{asset.STREAM_VERSION})}
     zero:=[1]u8{0}
     for text in ([]string{GENERATOR_CONTRACT,fmt.tprint(abi.SHADER_CATALOG_VERSION),abi_text(),material_schema(),shared_constants(),g.root,"project" if g.project!="" else "",stamp_path(g.project,g.output),"odin" if odin else "","vulkan" if .Vulkan in g.backends else "","metal" if .Metal in g.backends else ""}) {
         sha_text(&hash,text)

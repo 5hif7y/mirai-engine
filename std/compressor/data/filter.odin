@@ -24,7 +24,7 @@ sample_sum :: #force_inline proc "contextless" (v:Bytes16) -> int {
 try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8,
     early:=false) -> int {
     if len(src)<(4096 if profile==.Fast else 2048) || len(output)<len(src)/512 {return 0}
-    if profile!=.Speed && is_word_stream(src) {
+    if is_word_stream(src) {
         filtered:=w.filtered[:len(src)]
         group_words(src,w.literals[:len(src)],filtered)
         index_begin(w,len(src),profile)
@@ -72,7 +72,6 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
     }
     next:=sample_sum(second)
     fast:=profile==.Fast
-    speed:=profile==.Speed
     dense:=len(output)<len(src)/2
     strong:=score>=zero*3+64 || next>score
     // Exact repeats alone also score highly on block-compressed bytes.
@@ -104,7 +103,6 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
         else if best==1 && strong && !fast {a={1,1,next>=score}}
         if !fast && zero>=32 && best%4==0 && !strong {b={0,4,false}}
     }
-    if speed && zero>=128 && score<zero*3+96 {b={0,4,false}}
     if scores[4]>=512 && scores[4]+32>=score && best!=4 {b={4,4,false}}
     if early {
         if a.planes==0 {return 0}
@@ -121,7 +119,6 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
         cost:=0
         if profile!=.Ultra {
             cost=len(src)/(384 if f.planes<=4 else 128)
-            if speed {cost=len(src)/32}
             if f.second {cost+=len(src)/(6 if profile==.Balanced else 20)}
         }
         limit:=price-cost
@@ -167,17 +164,13 @@ filter_trial :: proc "contextless" (w:^Encode_Work,profile:Profile,src,dst:[]u8,
     if f.planes==4 {reorder(input,filtered,4,false,0,false)}
     if f.planes==16 {reorder(input,filtered,16,false,0,false)}
     n:=0
-    if planes {
-        if profile==.Speed {n=pack_widths(w,filtered,dst[2:])}
-        else {n=pack_planes(w,filtered,dst[2:],f.planes,profile)}
-    }
+    if planes {n=pack_planes(w,filtered,dst[2:],f.planes,profile)}
     if lz {
         limit:=n if n>0 else len(dst)-2
-        if n>0 && profile!=.Speed {
+        if n>0 {
             divisor:=4 if f.planes<=3 else 32
             limit-=limit/(divisor if profile==.Balanced else 96)
         }
-        if profile==.Speed && n==0 {limit-=len(dst)/16}
         index_begin(w,len(src),profile)
         if trial:=encode_block(w,profile,filtered,0,dst[2:][:limit]);trial>0 {n=trial}
     }

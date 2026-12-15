@@ -40,6 +40,7 @@ embedded_whole :: proc(sizes:[]int,stream:[]u8,allocator:=context.allocator) -> 
 embedded_pack :: proc(g:^Generation,groups:[2][]Job,backend:Backend,ship:bool,allocator:=context.allocator) -> (file:[]u8,shipped:bool,problem:string) {
     hash:Sha256
     sha_begin(&hash)
+    sha_bytes(&hash,[]u8{asset.STREAM_VERSION})
     sha_text(&hash,GENERATOR_CONTRACT)
     sha_text(&hash,"\n")
     raw:=make([dynamic]u8)

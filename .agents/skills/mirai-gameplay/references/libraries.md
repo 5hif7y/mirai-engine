@@ -306,7 +306,8 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game on
   partial snapshot copying only entities and their own library's tables (hooks may only write
   components of their own library; unsettled worlds still copy whole). Captures immediately; waits
   up to `THUMBNAIL_WAIT` frames for view thumbnail then compresses (MDC2) and writes atomically in a
-  job. `thumbnail_texture` / `thumbnail_release` display slot thumbnails in `.ui`
+  job. A slot with a stale compressed scene stream returns `Version` on restore and leaves
+  the world intact. `thumbnail_texture` / `thumbnail_release` display slot thumbnails in `.ui`
   (`THUMBNAIL_TEXTURES` cap).
 - **Autosave & load:** `Save_Settings` rotates `autosave 1..N` on interval, scene change or `Manual`
   section activation (server/singleplayer only, never when `Save_Game` is off). Loading swaps world

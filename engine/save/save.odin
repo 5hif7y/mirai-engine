@@ -714,6 +714,7 @@ restore :: proc(w:core.World_Ref,app:^host.App,data:[]u8,game:^Save_Game=nil) ->
         if asset.stream_decoder_init(&decoder,app.allocator)!=.None {return .Failed}
         unpack_error:=asset.unpack(&decoder,document,unpacked)
         asset.stream_decoder_destroy(&decoder)
+        if unpack_error==.Version {return .Version}
         if unpack_error!=.None {return .Failed if unpack_error==.Out_Of_Memory else .Corrupt}
         document=unpacked
     }

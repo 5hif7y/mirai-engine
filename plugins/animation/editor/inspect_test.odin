@@ -117,7 +117,9 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     authoring_test_register(a,t,"choose",Chooser_Write_Params,authoring_chooser_set,chooser_write_defaults())
     result=authoring_test_execute(a,"choose",
-        `{"path":"c/figure.character","rows":[{"min_speed":2},{"fallback":true}]}`)
+        `{"path":"c/figure.character","rows":[{"min_speed":2},
+          {"filters":[{"name":"stance","min":2,"max":2}]},
+          {"filters":[{"name":"stance","min":1,"max":1}]},{"fallback":true}]}`)
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     // Without its id the rig is as one the game made: only its handle names it.
     core.remove(&f.world.ids,f.rig);core.settle(&f.info,&f.world,nil)
@@ -127,6 +129,10 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     testing.expectf(t,missing.code==api.INVALID_PARAMS && strings.contains(missing.message,"names no entity of the scene"),"%s",missing.message)
     a.session.mode=.Play
     world:=core.world_ref(&f.world,&f.info)
+    authoring_test_register(a,t,"request",Request_Params,request,request_defaults())
+    result=authoring_test_execute(a,"request",fmt.tprintf(
+        `{{"entity":"%s","parameters":[{{"name":"stance","value":2}}]}}`,handle))
+    if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     // At 60 Hz the sixth tick is still inside the 0.1 s hold. The seventh searches again.
     for _ in 0..<5 {
         anim.match_goal(&f.world.requests,{rig=f.rig,mode=1,velocity={0,0,-1},desired={0,0,-1},facing={0,0,-1},acceleration=10,braking=10})
@@ -138,7 +144,7 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     text:=api.json_compact(string(serial_bytes(a)))
     testing.expectf(t,strings.contains(text,fmt.tprintf(`"entity":"%s"`,handle)),"inspect must return the full live handle %s",handle)
-    for needle in ([]string{`"chooser_row":1`,`"chooser_trace":["Min_Speed","Selected"]`,`"rig":{"clips"`,`"match":{"available":true`,`"ranges":[{"clip":"Idle"`,`"modes":["WALKING"]`,`"travel":[`,`"search":{"search":1,"mode":"WALKING","entry":false,"candidates":[{"range":`,`"costs":{"foot_position":`,`"reason":"None"`,`"reason":"Stationary"`}) {
+    for needle in ([]string{`"chooser_row":1`,`"chooser_trace":["Min_Speed","Selected","Filter","Normal_Match"]`,`"rig":{"clips"`,`"match":{"available":true`,`"ranges":[{"clip":"Idle"`,`"modes":["WALKING"]`,`"travel":[`,`"search":{"search":1,"mode":"WALKING","entry":false,"candidates":[{"range":`,`"costs":{"foot_position":`,`"reason":"None"`,`"reason":"Stationary"`}) {
         testing.expectf(t,strings.contains(text,needle),"inspect lacks %s in %s",needle,text)
     }
     testing.expect_value(t,result_shape_mismatch(Instance_Inspect_Result,text),"")

@@ -1921,3 +1921,28 @@ chooser_keeps_a_clip_clock_until_a_forced_entry_and_uses_speed_between_goals :: 
         testing.expect(t,programmed && ok && run.match.chooser_row==0 && run.transition==0)
     }
 }
+
+@(test)
+chooser_parameters_persist_until_set_even_when_an_earlier_row_wins :: proc(t:^testing.T) {
+    f:Match_Fixture
+    defer match_fixture_free(&f)
+    if !testing.expect(t,match_fixture(t,&f)) {return}
+    rows:=[3]Chooser_Row{{tags=1},CHOOSER_ROW_DEFAULT,{fallback=true}}
+    rows[1].target=.Clip
+    base.text_set(rows[1].clip[:],"vault")
+    filter:=&rows[1].filters[0]
+    base.text_set(filter.name[:],"weapon")
+    filter.min,filter.max=2,2
+    f.graphs.contents[0].set.chooser=rows[:]
+    for expected,i in ([5]i32{2,1,0,1,2}) {
+        if i==1 {set(&f.requests,f.rig,"weapon",2)}
+        if i==4 {set(&f.requests,f.rig,"weapon",1)}
+        if !testing.expect(t,match_step(&f,.05,GROUND,tags=1 if i==2 else 0)) {return}
+        testing.expect_value(t,f.state.program.match.chooser_row,expected)
+        testing.expect(t,core.problem_find(&f.problems,f.rig,"animation.parameter")==nil)
+    }
+    // match_step clears used after checking. A fresh selection must set it again on rejection.
+    program_resolve(f.state,f.animation,f.app,&f.graphs,.05,prepared=&f.content)
+    testing.expect(t,f.state.stack.parameters[0].name==base.name_hash("weapon") &&
+        f.state.stack.parameters[0].used)
+}

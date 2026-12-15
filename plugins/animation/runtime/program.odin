@@ -67,7 +67,8 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     if content!=nil && len(content.set.chooser)>0 {
         query=chooser_query(goal,runtime.match.tags,facing)
         if !has_goal {query.speed=linalg.length(runtime.match.body)}
-        index,chosen,_=chooser_select(content.set.chooser,query)
+        params:=state.stack.parameters[:] if state.stack!=nil else nil
+        index,chosen,_=chooser_select(content.set.chooser,query,params)
     }
     direct:=chosen.target==.Clip
     if content==nil || !direct && len(content.set.match.clips)==0 {

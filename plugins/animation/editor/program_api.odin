@@ -137,11 +137,10 @@ program_blend_sample :: proc(s:^editor.Session,call:^api.Call) {
     api.call_result(call,Blend_Sample_Result).samples=samples
 }
 
-// Checks that the .character of the Animation declares a parameter with this name: a layer, whose
-// weight it is, or an axis of the space of one, within its range.
+// A chooser range determines which row plays. Only layers and axes limit request values.
 @(private)
 program_parameter_check :: proc(s:^editor.Session,call:^api.Call,animation:anim.Animation,name:string,value:f32) -> bool {
-    if name=="" {authoring_failure(call,"name","Required","a layer or an axis of the .character","empty","The parameter name is required");return false}
+    if name=="" {authoring_failure(call,"name","Required","a layer, space axis or chooser filter of the .character","empty","The parameter name is required");return false}
     if !finite(value) {authoring_failure(call,"value","Invalid_Value","a finite parameter value",fmt.tprintf("%v",value),"The parameter value must be finite");return false}
     character:=anim.animation_character(s.app.assets,animation)
     if character=={} {authoring_failure(call,"name","Missing_Character","Animation.asset a .character","none","The entity plays no .character, so it has no parameters",fix="Make one with animation.character.setup or animation.action.set and set Animation.asset to it");return false}
@@ -167,7 +166,15 @@ program_parameter_check :: proc(s:^editor.Session,call:^api.Call,animation:anim.
             return true
         }
     }
-    authoring_failure(call,"name","Unknown_Reference","a layer of the .character or an axis of the space of one",name,"The .character declares no such parameter",fix=fmt.tprintf("Parameters: %s",strings.join(names[:],", ",context.temp_allocator)))
+    for &row in set.chooser {
+        for &filter in row.filters {
+            if filter.name[0]==0 {continue}
+            candidate:=base.text_get(filter.name[:])
+            if candidate==name {return true}
+            append(&names,candidate)
+        }
+    }
+    authoring_failure(call,"name","Unknown_Reference","a layer, space axis or chooser filter",name,"The .character declares no such parameter",fix=fmt.tprintf("Parameters: %s",strings.join(names[:],", ",context.temp_allocator)))
     return false
 }
 

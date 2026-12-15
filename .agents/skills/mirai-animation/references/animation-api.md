@@ -32,6 +32,12 @@ and `mirai rpc describe skeleton.`. Authoring workflow:
 [chooser filters](animation.md#locomotion-by-motion-matching) and
 [span suppression](animation-actions.md#suppression-and-overlay-slots).
 
+A row with `"filters":[{"name":"stance","min":2,"max":2},{"name":"ledge","min":1,"max":1.8}]`
+requires stance 2 and a ledge height from 1 to 1.8 inclusive. Set these via `animation.request`
+with `"parameters":[{"name":"stance","value":2},{"name":"ledge","value":1.4}]` in Play.
+Inspect the authored ranges in `animation.asset.inspect` (`Chooser`) and which rows matched in
+`animation.inspect` (`Match`).
+
 ## Common errors
 
 - Requesting parameters, targets, actions or intents in Edit -> needs Play/Simulate (`fix` points

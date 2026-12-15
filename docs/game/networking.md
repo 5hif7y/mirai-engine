@@ -6,17 +6,14 @@ description: Multiplayer in a Mirai game - replicated entities and components, n
 
 # Game networking
 
-The `multiplayer` plugin does the networking: list it in `plugins` of `project.mirai` and import
-`multiplayer "plugins:multiplayer/runtime"`. The game never opens sockets. One build runs alone, as
-a server or as a client; the server decides, a client predicts the body it drives.
+List `multiplayer` in `project.mirai` plugins. Import `multiplayer "plugins:multiplayer/runtime"`.
+The plugin handles sockets. One build runs alone, serves or joins. Clients predict what they drive.
 
 ## Map
 
-- Run server and clients, make an entity or component travel, server-only rules: below.
-- Events between ends (an announcement, a purchase), arrivals: [messages](networking/messages.md).
-- Seats, bodies, visibility, prediction and input delay [in detail](networking/players.md).
-- Shots and melee judged where the shooter aimed: [lag](networking/lag-compensation.md).
-- Prefabs and scenes carrying `Replicate` are written by [assets](assets.md).
+- [Messages and arrivals](networking/messages.md) and [replicated assets](assets.md)
+- [Seats, visibility, prediction and input delay](networking/players.md)
+- [Lag compensation for shots and melee](networking/lag-compensation.md)
 
 ## Run it
 
@@ -35,11 +32,11 @@ mirai play <project> --connect <code>                   # the code its server pr
 mirai build server                                      # dedicated build, run with --dedicated
 ```
 
-Anyone who reaches `--server [port]` can join by address. Add `--invite` to require the code
-printed by the server and exposed by `multiplayer.invite_code`. It carries LAN and router
-addresses. Both modes encrypt connections. Use `--until-empty` to exit after everyone leaves
-and `--status <file>` to log. Choose `--server` or `--connect`. Set values in `settings.mirai`
-before opening the session, for example
+Choose `--server [port]` or `--connect`. Anyone who can reach the server can join unless you use
+`--invite`. Its code (printed and available via `multiplayer.invite_code`) includes LAN and router
+addresses. Both modes encrypt connections. Use `--until-empty` to exit when everyone leaves.
+`--status <file>` logs escaped `problem <id> <text>` records. Headless logs show each code once.
+Before opening a session set `settings.mirai`, for example
 `{"Net_Settings": {"max_clients": 8}, "Spawn_Settings": {"prefab": "<Asset_Id>"}}`.
 
 ## Replicate
@@ -55,7 +52,13 @@ Health :: struct {
 }
 ```
 
-A client makes each replica from the prefab the server spawned it from: same assets on both ends.
+Clients need the same prefab assets as the server. Use `core.place(placer,e,position,teleport=true)`
+on the server to snap replicas even if they miss the teleport tick.
+
+**Walking on a vehicle.** Replicate a kinematic hull with a deck collider and move it on the
+server with `physics.move_kinematic`. On both ends use `core.Parent` to attach a capsule `Character`
+with `Replicate.predict=true` to the hull. Drive `Character_Move` in the fixed loop for replay.
+Reserve `core.Carried` for mounted riders whose physics bodies are inactive.
 
 ## Decide on the server
 
@@ -64,17 +67,14 @@ A client makes each replica from the prefab the server spawned it from: same ass
 game_damage :: proc(players:^core.Table(Player,.Read),actions:inp.Input_Of(Action)) { ... }
 ```
 
-Where one function runs on every end, ask before deciding: `network:core.Ref(core.Network)` and
-`network.role` (`.Standalone`, `.Server`, `.Client`), or `core.owned(remotes,e)` with
-`remotes:^core.Table(core.Remote,.Read)`.
+On both ends check `network.role` on `core.Ref(core.Network)` (`.Standalone`, `.Server`, `.Client`)
+or use `core.owned(remotes,e)` with `remotes:^core.Table(core.Remote,.Read)`.
 
 ## Pitfalls that fail silently
 
-- State outside the world (package variables, host storages) is not rolled back on a correction;
-  keep game state in components and storages.
+- Corrections roll back world state only. Keep game state in components and world storages.
 - A client's change to what the server simulates is overwritten; send a message for the server.
-- `net.*` problems (`engine.diagnostics`) explain what was not replicated: no `Transform`, more
-  entities than `max_objects` (the client needs as many as the server), a type that is not a
-  `net_message`.
+- Check `engine.diagnostics` for `net.*` problems such as a missing `Transform`, an undeclared
+  `net_message` or too few `max_objects` slots. Clients need as many slots as the server.
 - A client cannot save, spawn bodies or change scene: the server does, clients follow.
 - A different build of the game is rejected on connecting.

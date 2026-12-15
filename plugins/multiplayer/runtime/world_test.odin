@@ -1,5 +1,6 @@
 package multiplayer
 
+import "core:os"
 import "core:strings"
 import "core:mem"
 import "core:testing"
@@ -14,6 +15,33 @@ import "mirai:std/base"
 @(private="file") LEVEL_A :: base.Asset_Id{0xa,1}
 @(private="file") LEVEL_B :: base.Asset_Id{0xb,1}
 @(private="file") LEAD :: 8 // ticks the client runs ahead of the server
+
+@(test)
+status_lists_escaped_problems_and_the_headless_log_reports_each_code_once :: proc(t:^testing.T) {
+    reader,writer,err:=os.pipe()
+    if !testing.expect(t,err==nil) {return}
+    defer os.close(reader)
+    problems:core.Problems
+    s:=new(Net_Session)
+    defer free(s)
+    s.status_file=writer
+    core.report(&problems,core.NONE,"net.scene","a\\b\r\nend\t%v",5)
+    info:core.World_Info
+    status_write(s,{info=&info},0,0,&problems)
+    problems_log(writer,&s.told,&problems)
+    core.report(&problems,core.NONE,"net.scene","repeated")
+    core.report(&problems,1,"net.scene","another entity")
+    core.report(&problems,2,"net.new","new problem")
+    problems_log(writer,&s.told,&problems)
+    problems_log(writer,&s.told,&problems)
+    os.close(writer)
+    buffer:[2048]u8
+    n,_:=os.read(reader,buffer[:])
+    output:=string(buffer[:n])
+    line :: `problem net.scene a\\b\r\nend\t5`+"\n"
+    testing.expect(t,strings.contains(output," problems=1 "))
+    testing.expect(t,strings.has_suffix(output,line+"end\n"+line+"problem net.new new problem\n"),output)
+}
 
 // A server (0) and a client (1) of worlds the generator would make: the
 // messages of the session in the protocol, replicated seats, the scene of
@@ -84,7 +112,7 @@ pair_destroy :: proc(p:^Pair) {
 // A frame of both ends as the loop runs it: what arrived, the seats of the
 // server and, unless paused, a tick each.
 @(private="file")
-pair_frame :: proc(p:^Pair,ticks:=true) {
+pair_frame :: proc(p:^Pair,ticks:=true,reconcile:=false) {
     p.now+=1.0/60
     wire.sim_network_advance(&p.network,p.now)
     for &session in p.sessions {
@@ -99,6 +127,7 @@ pair_frame :: proc(p:^Pair,ticks:=true) {
     server_commands(&p.sessions[0],refs[0],p.apps[0].assets,wire.host_poll(&p.sessions[0].host),&server.remote)
     if p.sessions[1].host_ready {
         client_commands(&p.sessions[1],refs[1],p.apps[1].assets,p.apps[1].allocator,wire.host_poll(&p.sessions[1].host))
+        if reconcile {client_reconcile(&p.sessions[1],refs[1],&p.apps[1],1.0/60)}
         if !p.sessions[1].ended {client_clock(&p.sessions[1],refs[1],&p.apps[1])}
         core.clock_requests(&client.clock_requests,&client.clock,core.ref(&client.network),&p.problems[1])
     }
@@ -157,6 +186,36 @@ pair_load :: proc(p:^Pair,index:int,id:base.Asset_Id,thing:base.Entity_Id) {
 @(private="file")
 linked :: proc(w:^Net_Test_World) -> int {return core.count(&w.links)}
 
+@(test)
+joining_while_either_scene_loads_waits_for_both_worlds :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    for first in 0..<2 {
+        p:=new(Pair)
+        defer free(p)
+        if !pair_init(t,p,{},{}) {return}
+        defer pair_destroy(p)
+        for &w in p.worlds {w.loading={phase=.Reading,scene=LEVEL_A}}
+        for _ in 0..<30 {pair_frame(p)}
+        c:=&p.sessions[1].client
+        testing.expect(t,p.sessions[1].status==.Connected && !c.heard && !c.answered)
+        pair_load(p,first,LEVEL_A,11)
+        p.worlds[first].loading={}
+        p.worlds[1-first].loading.phase=.Warming
+        for _ in 0..<30 {pair_frame(p)}
+        testing.expect(t,c.heard==(first==0) && !c.answered)
+        testing.expect_value(t,len(p.worlds[1].scene_requests.queue.items),0)
+        pair_load(p,1-first,LEVEL_A,11)
+        p.worlds[1-first].loading={}
+        for _ in 0..<30 {pair_frame(p)}
+        testing.expect(t,c.answered && linked(&p.worlds[1])>0)
+        for &problems in p.problems {testing.expect_value(t,problems.count,0)}
+        // Only a local replacement after the handshake violates the server's choice.
+        pair_load(p,1,LEVEL_B,12)
+        pair_frame(p)
+        testing.expect(t,core.problem_find(&p.problems[1],core.NONE,"net.scene")!=nil)
+    }
+}
+
 // The scene of the server replaces its world while a client is connected: the
 // connection and its replicated seat stay, nothing of the old world names an
 // entity of the new one, the client loads the scene, and only once it says so
@@ -209,6 +268,20 @@ a_scene_change_keeps_the_players_and_replicates_the_new_world_once_the_client_lo
     thing:=core.entity_of(&client.entities,2)
     testing.expect(t,thing!=core.NONE && core.has(&client.links,thing),"the new world reaches the client, on the entities of its scene")
     testing.expect_value(t,linked(client),2)
+
+    // Reloading the same asset still replaces the world. An in-flight request has
+    // left the queue, but the old matching root must not acknowledge the new world.
+    pair_load(p,0,LEVEL_B,3)
+    for _ in 0..<20 {pair_frame(p)}
+    testing.expect_value(t,len(client.scene_requests.queue.items),1)
+    core.queue_clear(&client.scene_requests.queue)
+    client.loading={phase=.Reading,scene=LEVEL_B}
+    for _ in 0..<20 {pair_frame(p)}
+    testing.expect(t,!p.sessions[1].client.answered && len(client.scene_requests.queue.items)==0)
+    pair_load(p,1,LEVEL_B,3)
+    client.loading={}
+    for _ in 0..<30 {pair_frame(p)}
+    testing.expect(t,p.sessions[1].client.answered && core.has(&client.links,core.entity_of(&client.entities,3)))
     testing.expect_value(t,p.problems[0].count,0)
     testing.expect_value(t,p.problems[1].count,0)
 }
@@ -444,6 +517,63 @@ a_status_that_comes_and_goes_on_a_lent_object_keeps_its_type_and_its_holder :: p
     testing.expect_value(t,p.problems[1].count,0)
 }
 
+@(test)
+a_predicted_character_walks_on_a_replicated_moving_hull :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    hulls,walkers:[2]core.Entity
+    for &w,index in p.worlds {
+        hulls[index]=pair_thing(&w,&p.info,11,index==0)
+        walkers[index]=pair_thing(&w,&p.info,12,index==0)
+        hull,walker:=hulls[index],walkers[index]
+        core.edit_at(&w.gravities,0).acceleration=9.81
+        core.edit(&w.transforms,hull).position={0,-0.25,0}
+        core.add(&w.rigids,hull,phys.RIGID_BODY_KINEMATIC)
+        core.add(&w.colliders,hull,phys.collider_box({4,0.25,5}))
+        core.edit(&w.transforms,walker).position={0,0.25,0}
+        core.add(&w.parents,walker,core.Parent{entity=hull})
+        core.add(&w.characters,walker,phys.character_default())
+        core.add(&w.moves,walker,phys.Character_Move{value={ground={velocity={0,0,1},force=3200}}})
+        core.add(&w.colliders,walker,phys.collider_character())
+        if index==0 {core.edit(&w.objects,walker).predict=true}
+        core.settle(&p.info,&w,nil)
+        core.hierarchy_settle(&w.hierarchy,core.read(&w.parents),&w.entities)
+    }
+    for _ in 0..<90 {pair_frame(p,reconcile=true)}
+    server,client:=&p.worlds[0],&p.worlds[1]
+    hull,walker:=replica_with(&p.sessions[1],11),replica_with(&p.sessions[1],12)
+    if !testing.expectf(t,hull!=nil && walker!=nil,"hull %v, walker %v",hull!=nil,walker!=nil) {return}
+    testing.expect_value(t,walker.mode,Mode.Predicted)
+    if !testing.expect_value(t,hull.mode,Mode.Interpolated) {return}
+    testing.expect_value(t,walker.entity,walkers[1])
+    slot:=&p.sessions[0].server.objects[object_index(walker.object)]
+    testing.expect_value(t,slot.parent,hull.object)
+    start:[2]f32
+    for &w,index in p.worlds {
+        local,_:=core.get(&w.transforms,walkers[index])
+        start[index]=local.position.z
+    }
+    for tick in 1..=120 {
+        phys.move_kinematic(&server.requests,hulls[0],{f32(tick)/60,-0.25,0})
+        pair_frame(p,reconcile=true)
+    }
+    for &w,index in p.worlds {
+        state,_:=core.get(&w.character_states,walkers[index])
+        local,_:=core.get(&w.transforms,walkers[index])
+        deck,_:=core.get(&w.transforms,hulls[index])
+        testing.expectf(t,state.standing && deck.position.x>1.7 &&
+            abs(local.position.x)<0.1 && abs(local.position.z-start[index]-2)<0.2,
+            "end %d: standing %v, local %v, deck %v",index,state.standing,local.position,deck.position)
+        for &problem in core.problems_list(&p.problems[index]) {
+            testing.expect(t,false,core.problem_text(&problem))
+        }
+    }
+    testing.expect(t,core.parent_of(core.ref(&client.hierarchy),walker.entity)==hull.entity)
+}
+
 // A ball the server throws at the body a client drives, at 15 m/s over a
 // round trip of 100 ms, turns predicted before the client simulates the tick
 // it hits the body in, so the client meets it where it really is: the hit
@@ -519,7 +649,7 @@ pair_load_section :: proc(w:^Net_Test_World,info:^core.World_Info,section:core.E
 }
 
 // The replica of a client whose pose has an Id, waiting or not.
-@(private="file")
+@(private)
 replica_with :: proc(s:^Net_Session,id:base.Entity_Id) -> ^Replica {
     for &r in s.client.replicas[:s.client.replica_high] {
         if r.object!=0 && r.pose.id==id {return &r}

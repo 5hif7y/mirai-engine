@@ -41,6 +41,21 @@ smoothing_keeps_the_picture_still_through_a_correction_and_fades_it_out :: proc(
 }
 
 @(test)
+interpolation_distinguishes_silence_from_a_slower_cadence :: proc(t:^testing.T) {
+    i:Interpolation
+    if !testing.expect_value(t,interpolation_init(&i,{state_size=1,capacity=1}),Error.None) {return}
+    defer interpolation_destroy(&i)
+    slot,_:=interpolation_add(&i)
+    for tick,index in ([?]u32{1,301,302,303,603,604,610,616,622}) {
+        testing.expect(t,interpolation_push(&i,slot,tick,[]u8{0}))
+        testing.expect_value(t,interpolation_spacing(&i,slot),f32(index<2?0:index<7?1:6))
+    }
+    interpolation_clear(&i,slot)
+    for tick in ([?]u32{800,1100}) {interpolation_push(&i,slot,tick,[]u8{0})}
+    testing.expect_value(t,interpolation_spacing(&i,slot),f32(0))
+}
+
+@(test)
 interpolation_returns_the_two_snapshots_around_a_tick :: proc(t:^testing.T) {
     i:Interpolation
     testing.expect_value(t,interpolation_init(&i,{state_size=0,capacity=2}),Error.Invalid)
@@ -72,8 +87,8 @@ interpolation_returns_the_two_snapshots_around_a_tick :: proc(t:^testing.T) {
     testing.expect(t,status==.Before && (^Test_Transform)(raw_data(from)).position.x==10)
     from,_,alpha,status=interpolation_sample(&i,a,16.5)
     testing.expect(t,status==.After && (^Test_Transform)(raw_data(from)).position.x==16 && alpha==0.5)
-    // Gaps of two and four ticks: the longest counts at once.
-    testing.expect_value(t,interpolation_spacing(&i,a),f32(4))
+    // Only one gap exceeds two ticks.
+    testing.expect_value(t,interpolation_spacing(&i,a),f32(2))
     newest,newest_tick,_:=interpolation_newest(&i,a)
     testing.expect(t,newest_tick==16 && (^Test_Transform)(raw_data(newest)).position.x==16)
     // Only the last four are kept.
@@ -84,7 +99,7 @@ interpolation_returns_the_two_snapshots_around_a_tick :: proc(t:^testing.T) {
     from,_,_,status=interpolation_sample(&i,a,12)
     testing.expect(t,status==.Before && (^Test_Transform)(raw_data(from)).position.x==17)
     // Gaps of one tick bring it down an eighth of the way each.
-    testing.expect(t,interpolation_spacing(&i,a)<4 && interpolation_spacing(&i,a)>2)
+    testing.expect(t,interpolation_spacing(&i,a)<2 && interpolation_spacing(&i,a)>1)
     _,_,_,status=interpolation_sample(&i,b,12)
     testing.expect_value(t,status,Interpolation_Status.Empty)
     interpolation_clear(&i,a)

@@ -87,6 +87,9 @@ timing_fixed :: proc(world,shared,editor,application:rawptr) {
         core.value_free(&outbox,type_info_of(Net_Outbox))
         core.settle(sh.info,w,nil)
     } else {net_test_fixed(world,shared,editor,application)}
+    core.transforms_after_simulate(core.read(&w.transforms),core.ref(&w.hierarchy),&w.worlds,&sh.propagation)
+    core.settle(sh.info,w,nil)
+    net_jumps(core.world_ref(w,sh.info),sh.session,&sh.jumps,w.time)
     timing_propagate(w,sh)
 }
 
@@ -176,6 +179,8 @@ timing_frame_run :: proc(x:^Timing,dt:f32) {
         server_commands(s,core.world_ref(server,&x.info),nil,wire.host_poll(&s.host),&server.remote)
         for row in 0..<core.count(&server.transforms) {core.edit_at(&server.transforms,row).position.x+=x.speed}
         core.settle(&x.info,server,nil)
+        net_jumps(core.world_ref(server,&x.info),s,&x.shares[0].jumps,{tick=u64(x.server_tick)})
+        core.queue_clear(&x.shares[0].jumps.queue)
         server_publish(s,core.world_ref(server,&x.info),&x.outbox,x.server_tick)
     }
     wire.host_update(&x.sessions[1].host,now)
@@ -283,6 +288,77 @@ an_interpolated_replica_that_moves_steadily_is_drawn_steadily_at_144_hz :: proc(
     if !timing_init(x,t,{latency=0.03,jitter=0.002}) {return}
     smallest,largest,_:=replica_steps(t,x,1.0/144,0,3)
     testing.expectf(t,smallest>0.8 && largest<1.2,"steps between %v and %v of the steady one",smallest,largest)
+}
+
+@(test)
+a_teleport_between_publications_cuts_samples_velocity_and_render_history :: proc(t:^testing.T) {
+    x:=new(Timing)
+    defer free(x)
+    defer timing_destroy(x)
+    if !timing_init(x,t,{},update_hz=10) {return}
+    for _ in 0..<120 {timing_frame_run(x,1.0/60)}
+    server,client:=&x.worlds[0],&x.worlds[1]
+    s:=&x.sessions[1]
+    r:=replica_with(s,7)
+    if !testing.expect(t,r!=nil && r.samples>=0 && net_type(s,r.type).motion<0) {return}
+    x.speed=0
+    placer:=core.Placer{&server.transforms,core.read(&server.parents),&server.body_places,&x.shares[0].jumps}
+    marked:core.Table(Rewind)
+    core.table_init(&marked,"Rewind")
+    defer core.table_destroy(&marked)
+    if !testing.expect(t,core.table_append(&marked,x.moved,Rewind{})) {return}
+    history:Rewind_History
+    defer rewind_history_free(&history)
+    for destination,index in ([2]f32{1000,1000.25}) {
+        if wire.object_poll_due(&x.sessions[0].host,r.object,x.server_tick+1) {
+            timing_frame_run(x,1.0/60)
+        }
+        skipped:=x.server_tick+1
+        testing.expect(t,!wire.object_poll_due(&x.sessions[0].host,r.object,skipped))
+        testing.expect(t,core.place(placer,x.moved,{destination,0,0},teleport=true))
+        rewind_record(core.ref(&x.sessions[0]),{tick=u64(skipped)},core.ref(&x.shares[0].jumps),
+            core.read(&marked),core.read(&server.transforms),&history,context.allocator,&x.problems[0])
+        saved,recorded:=rewind_find(&history,x.moved,u64(skipped))
+        testing.expect(t,recorded && saved.jumped)
+        r.smoothing.offset={1,0,0}
+        r.smoothing.fading=1
+        core.add(&client.offsets,r.entity,render.Draw_Offset{offset={1,0,0},rotation=1})
+        core.settle(&x.info,client,nil)
+        for _ in 0..<30 {
+            timing_frame_run(x,1.0/60)
+            if r.pose.jump==u32(index+1) {break}
+        }
+        if !testing.expect(t,r.tick>skipped && r.pose.jump==u32(index+1)) {return}
+        for tick in ([3]f64{f64(skipped)-1,f64(r.tick),f64(r.tick)+10}) {
+            sample,ok:=replica_blend(s,r,tick)
+            testing.expect(t,ok && abs(sample.pose.position.x-destination)<0.001)
+            testing.expect_value(t,sample.motion,Motion_State{})
+        }
+        world,_:=core.get(&client.worlds,r.entity)
+        testing.expectf(t,abs(world.previous.position.x-destination)<0.001 &&
+            abs(world.position.x-destination)<0.001,"pose %v",world)
+        offset,_:=core.get(&client.offsets,r.entity)
+        testing.expect(t,offset.offset=={} && offset.rotation==1 && r.smoothing.fading==0)
+    }
+}
+
+@(test)
+an_idle_replica_resumes_without_buffering_the_silent_ticks :: proc(t:^testing.T) {
+    x:=new(Timing)
+    defer free(x)
+    defer timing_destroy(x)
+    if !timing_init(x,t,{}) {return}
+    x.speed=0
+    for _ in 0..<330 {timing_frame_run(x,1.0/60)}
+    r:=replica_with(&x.sessions[1],7)
+    if !testing.expect(t,r!=nil) {return}
+    x.speed=0.1
+    for _ in 0..<60 {
+        timing_frame_run(x,1.0/60)
+        testing.expect(t,r.delay<=2)
+    }
+    position,_:=timing_drawn(x,r.entity)
+    testing.expect(t,position.x>5)
 }
 
 @(test)

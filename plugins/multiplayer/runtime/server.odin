@@ -37,6 +37,7 @@ Server_Object :: struct {
     stamps:[wire.MAX_FRAGMENTS]u64,
     layouts:[wire.MAX_FRAGMENTS]u64,
     position:[3]f32,       // the last one the host was told
+    jump:u32,             // last discontinuity, retained across skipped publications
     off,absent:u16,        // the components off and those its entity lacked when it last published (Pose.off, Pose.absent)
     disabled:bool,         // it was off when it last published (Pose.disabled)
     visibility:u32,        // the bits the host was told (Visibility.mask)
@@ -85,6 +86,7 @@ Server :: struct {
     section_holding:[dynamic]scene.Section_Box, // those that hold an object, while it is looked at
     scene:base.Asset_Id,     // the scene the world is, and the number of that change (scene.Scene_Root)
     changes:u32,
+    loading:bool,            // a joining client waits for the scene being loaded
     clock:core.Clock,        // the one the clients were told
     sections:[]base.Entity_Id, // by group of the host minus one: the Id of the reference of the section it stands for
     section_count:int,
@@ -248,7 +250,7 @@ object_retype :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,slot:^Server_
     t:=net_type(s,type)
     ids:=core.world_table_of(w,core.Id)
     of_prefab,_:=scene.prefab_instance(w,e)
-    pose:=Pose{id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,disabled=disabled,predict=slot.predict}
+    pose:=Pose{jump=slot.jump,id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,disabled=disabled,predict=slot.predict}
     pose.off,pose.absent=components_off(w,e,t)
     // Through rawptr: the host lets go of these locals below, which the escape analysis of Odin cannot tell.
     sources:[wire.MAX_FRAGMENTS]rawptr
@@ -354,6 +356,7 @@ server_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,comm
             motion:Motion_State
             wire.object_read(h,&command,0,&pose,max(u64))
             if t.motion>=0 {wire.object_read(h,&command,t.motion,&motion,max(u64))}
+            slot.jump=pose.jump
             pose_apply(s,w,n,slot.entity,t,pose,motion,false)
             components_apply(s,w,slot.entity,t,&command,command.mask)
         case .Authority_Changed:
@@ -651,7 +654,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
                 if placed!=nil {
                     if instance:=(^scene.Prefab_Instance)(core.raw_find(core.raw(placed),type_info_of(scene.Prefab_Instance),e));instance!=nil {prefab=instance.prefab}
                 }
-                pose:=Pose{id=core.id_of(ids,e),prefab=prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,off=off,absent=absent,disabled=disabled,predict=config.predict}
+                pose:=Pose{jump=slot.jump,id=core.id_of(ids,e),prefab=prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,off=off,absent=absent,disabled=disabled,predict=config.predict}
                 written=wire.object_write(h,object,0,&pose)==.None
                 if written {slot.off,slot.absent,slot.disabled,slot.predict=off,absent,disabled,config.predict}
                 if written {s.stats.fragments_published+=1}

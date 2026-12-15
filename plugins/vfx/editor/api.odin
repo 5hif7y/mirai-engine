@@ -67,6 +67,8 @@ Pool_Result :: struct {
     emitters:[]Pool_Emitter `mirai:"label=The most particles alive first"`,
 }
 Pool_Emitter :: struct {
+    mode:string,
+    mode_reason:string `mirai:"optional"`,
     id:base.Entity_Id,
     sub:bool `mirai:"optional,label=The sub effect of the entity"`,
     program:string `mirai:"optional,label=Its Vfx program"`,
@@ -92,6 +94,8 @@ Particle_Layer_Params :: struct {
 }
 
 Particle_Layer_Result :: struct {
+    mode:string,
+    mode_reason:string `mirai:"optional"`,
     values:effect.Particle_Info,
     parameters:serial.Json,
     problem:string `mirai:"optional"`,
@@ -104,6 +108,8 @@ Particle_Instance_Set_Params :: struct {
 }
 
 Particle_Result :: struct {
+    mode:string,
+    mode_reason:string `mirai:"optional"`,
     particle:base.Asset_Id,
     path:string `mirai:"optional,label=Under the assets folder"`,
     values:effect.Particle_Info,
@@ -135,6 +141,8 @@ Program_Stage_Result :: struct {
 }
 
 Instance_Result :: struct {
+    mode:string,
+    mode_reason:string `mirai:"optional"`,
     id:base.Entity_Id,
     world:string,
     particle:base.Asset_Id,
@@ -147,7 +155,7 @@ Instance_Result :: struct {
     parameters:serial.Json `mirai:"label=Its own parameters of the program of that layer by name"`,
     problem:string `mirai:"optional,label=Why its program does not run"`,
     status:Instance_Status `mirai:"optional,label=The clock of that layer"`,
-    gpu:Instance_Gpu `mirai:"optional,label=What the GPU copied back of the particles of that layer"`,
+    gpu:Instance_Gpu `mirai:"optional,label=Analytical samples or GPU readback of that layer"`,
 }
 Instance_Status :: struct {
     state:string,
@@ -186,34 +194,16 @@ api_register :: proc(s:^editor.Session) {
     editor.api_method_register(s,{name="particle.pool.inspect",params=type_info_of(Api_Particle_Pool_Params),defaults=&pool,summary="Every emitter of a world with its particles alive, free slots, capacity, Vfx program and the bytes it takes of the pool, as the GPU had them some frames ago; the editor reads them from the first call on.",flags={.Read_Only},result=type_info_of(Pool_Result),run=api_particle_pool_inspect})
 }
 
-// The params of an effect: its name, path and values, its parameters (the
-// text of the object) and its hidden fields.
 @(private)
-Particle_Params :: struct {
-    named,path,values:string,
-    parameters:string,
-    preset:effect.Particle_Preset,
-    layers:[]Particle_Layer_Params,
-    has_layers:bool,
-    hidden:[dynamic]effect.Particle_Field,
-    has_hidden:bool,
+asset_layer_mode :: proc(info:^effect.Particle_Info) -> (string,string) {
+    mode,reason:=effect.particle_layer_static_mode(info)
+    return effect.particle_mode_names(mode,reason)
 }
 
 @(private)
-particle_params :: proc(call:^api.Call) -> (p:Particle_Params) {
-    given:=api.call_params(call,Particle_Inspect_Params)
-    p.named,p.path,p.values=given.particle,given.path,string(given.values)
-    p.parameters=string(given.parameters)
-    p.preset,p.layers=given.preset,given.layers
-    p.has_layers=api.call_given(call,"layers")
-    p.has_hidden=api.call_given(call,"hidden")
-    p.hidden=make([dynamic]effect.Particle_Field,context.temp_allocator)
-    for name in given.hidden {
-        entry:effect.Particle_Field
-        base.text_set(entry.name[:],name)
-        append(&p.hidden,entry)
-    }
-    return
+instance_layer_mode :: proc(d:^vfx.Emitter_Desc) -> (string,string) {
+    mode:=effect.Particle_Mode.Stateless if d.stateless else effect.Particle_Mode.Stateful
+    return effect.particle_mode_names(mode,d.stateful_reason)
 }
 
 // ---------------------------------------------------------------- parameters of programs
@@ -348,6 +338,7 @@ api_particle_write :: proc(s:^editor.Session,call:^api.Call,id:base.Asset_Id) {
     r:=api.call_result(call,Particle_Result)
     r.particle=id
     r.values=view.info
+    r.mode,r.mode_reason=asset_layer_mode(&r.values)
     items,err:=make([]Particle_Layer_Result,len(view.layers),call.allocator)
     if err!=nil {
         api.call_fail(call,api.SERVER_ERROR,"Out of memory for particle layers")
@@ -356,6 +347,7 @@ api_particle_write :: proc(s:^editor.Session,call:^api.Call,id:base.Asset_Id) {
     r.layers=items
     for &item,i in items {
         item.values=view.layers[i]
+        item.mode,item.mode_reason=asset_layer_mode(&item.values)
         item.parameters=particle_parameters_json(call,view.parameters,u8(i+1))
         program:vfx.Program
         item.problem=vfx.particle_program_check(a,&item.values,view.parameters,nil,&program,layer=u8(i+1))
@@ -371,18 +363,18 @@ api_particle_write :: proc(s:^editor.Session,call:^api.Call,id:base.Asset_Id) {
 
 @(private)
 api_particle_inspect :: proc(s:^editor.Session,call:^api.Call) {
-    p:=particle_params(call)
-    id,found:=editor.asset_named(s,call,p.named,effect.PARTICLE_KIND,effect.PARTICLE_EXTENSION,"a particle effect")
+    p:=api.call_params(call,Particle_Inspect_Params)
+    id,found:=editor.asset_named(s,call,p.particle,effect.PARTICLE_KIND,effect.PARTICLE_EXTENSION,"a particle effect")
     if !found {return}
     api_particle_write(s,call,id)
 }
 
 // The file of the params over file: its values, its parameters and its hidden fields.
 @(private)
-particle_params_apply :: proc(s:^editor.Session,call:^api.Call,p:^Particle_Params,file:^Particle_File) -> bool {
+particle_params_apply :: proc(s:^editor.Session,call:^api.Call,p:^Particle_Inspect_Params,file:^Particle_File) -> bool {
     if p.preset!=.Default {file.info=effect.particle_preset(p.preset)}
-    if !editor.asset_values_read(call,p.values,&file.info) {return false}
-    if p.has_layers {
+    if !editor.asset_values_read(call,string(p.values),&file.info) {return false}
+    if api.call_given(call,"layers") {
         if len(p.layers)>len(file.layers) {
             api.call_failf(call,api.INVALID_PARAMS,"layers: give at most %d additional layers",len(file.layers))
             return false
@@ -399,14 +391,21 @@ particle_params_apply :: proc(s:^editor.Session,call:^api.Call,p:^Particle_Param
         }
         file.layer_count=len(p.layers)
     }
-    if !particle_parameters_read(s,call,p.parameters,&file.info,file) {return false}
-    if p.has_hidden {
+    if !particle_parameters_read(s,call,string(p.parameters),&file.info,file) {return false}
+    if api.call_given(call,"hidden") {
         if len(p.hidden)>len(file.hidden) {
             api.call_failf(call,api.INVALID_PARAMS,"hidden: give at most %d fields",len(file.hidden))
             return false
         }
         file.hidden={}
-        file.hidden_count=copy(file.hidden[:],p.hidden[:])
+        file.hidden_count=len(p.hidden)
+        for name,i in p.hidden {
+            if len(name)>=len(file.hidden[i].name) {
+                api.call_fail(call,api.INVALID_PARAMS,"Field name too long in hidden")
+                return false
+            }
+            base.text_set(file.hidden[i].name[:],name)
+        }
     }
     if problem:=effect.particle_validate(particle_desc(file));problem.message!="" {
         api.call_failf(call,api.INVALID_PARAMS,"%s: %s",problem.field,problem.message)
@@ -425,11 +424,11 @@ particle_params_apply :: proc(s:^editor.Session,call:^api.Call,p:^Particle_Param
 
 @(private)
 api_particle_set :: proc(s:^editor.Session,call:^api.Call) {
-    p:=particle_params(call)
-    t,found:=editor.asset_target(s,call,p.named,p.path,"particle",effect.PARTICLE_KIND,effect.PARTICLE_EXTENSION,"a particle effect")
+    p:=api.call_params(call,Particle_Inspect_Params)
+    t,found:=editor.asset_target(s,call,p.particle,p.path,"particle",effect.PARTICLE_KIND,effect.PARTICLE_EXTENSION,"a particle effect")
     if !found {return}
     file:=particle_file(s,t.created?base.Asset_Id{}:t.id)
-    if !particle_params_apply(s,call,&p,&file) {return}
+    if !particle_params_apply(s,call,p,&file) {return}
     label:=t.created?"Create particle":"Particle"
     if !editor.api_edit_begin(s,call,label) {return}
     problem:=particle_publish(s,t.id,t.file,&file,label)
@@ -505,7 +504,7 @@ particle_overrides_json :: proc(call:^api.Call,override:^vfx.Particle_Override) 
     serial.schema_init(&schema,context.temp_allocator)
     defer serial.schema_destroy(&schema)
     first:=true
-    for field in effect.particle_fields() {
+    for field in effect.particle_fields(&schema) {
         hash:=base.name_hash(field.path)
         for name,i in override.names[:min(override.count,vfx.PARTICLE_OVERRIDE_CAPACITY)] {
             if name!=hash {continue}
@@ -515,8 +514,7 @@ particle_overrides_json :: proc(call:^api.Call,override:^vfx.Particle_Override) 
             if layer:=override.layers[i];layer>0 {path=fmt.tprintf("%s%d.%s",vfx.PARTICLE_LAYER_PATH,layer-1,field.path)}
             serial.text_write_string(out,path)
             serial.write_u8(out,':')
-            type,_:=serial.schema_add_type_info(&schema,field.info)
-            serial.text_write(out,&schema,type,override.values[i][:field.size],.Line)
+            serial.text_write(out,&schema,schema.lookup[field.info.id],override.values[i][:field.size],.Line)
         }
     }
     serial.write_u8(out,'}')
@@ -541,7 +539,8 @@ particle_instance_write :: proc(s:^editor.Session,call:^api.Call,w:core.World_Re
     // memory is read.
     id:=vfx.layer_id(e,layer)
     v:=vfx_editor_of(s)
-    if v!=nil {
+    sync:=host.app_world_storage(s.app,w.data,vfx.Particle_Sync)
+    if v!=nil && !stateless_slot(sync,id) {
         watch_emitter(s,&v.watch,w.data,id)
         rows_wait(s,v,w.data,e,layer)
     }
@@ -555,6 +554,7 @@ particle_instance_write :: proc(s:^editor.Session,call:^api.Call,w:core.World_Re
     r.id,r.world,r.particle=editor.api_entity_id(w,e),fmt.tprint(world),emitter.particle
     r.layer,r.layers=u8(layer),u8(layers)
     r.values=info
+    r.mode,r.mode_reason=asset_layer_mode(&info)
     r.space="local" if info.local_space else "world"
     r.overrides=particle_overrides_json(call,&override)
     r.parameters=particle_parameters_json(call,given.parameters[:given.parameter_count],u8(layer))
@@ -572,20 +572,61 @@ particle_instance_write :: proc(s:^editor.Session,call:^api.Call,w:core.World_Re
         }
     }
     facts.hidden=erender.is_hidden(core.world_table_of(w,erender.Hidden),core.world_table_of(w,core.Parent),e)
-    // What the GPU copied back of its particles.
-    if v!=nil {
-        if sync:=host.app_world_storage(s.app,w.data,vfx.Particle_Sync);sync!=nil {
-            shown:=vfx.shown_find(sync,e,layer)
-            facts.told=shown!=nil && shown.resolved!=0 && shown.desc.spec!=nil
-            facts.pooled=vfx.pool_slot_find(&sync.pool,id)>=0
-            facts.missing=vfx.resource_missing(sync,shown)
-            facts.gbuffer=info.render==.Mesh && shown!=nil && !shown.desc.blended
-            facts.program||=shown!=nil && base.text_get(shown.problem[:])!=""
-            if instance_gpu(s,call,sync,&v.watch,id,&info,&r.gpu) {facts.alive=r.gpu.alive}
+    if sync=host.app_world_storage(s.app,w.data,vfx.Particle_Sync);sync!=nil {
+        shown:=vfx.shown_find(sync,e,layer)
+        facts.told=shown!=nil && shown.resolved!=0 && shown.desc.spec!=nil
+        facts.missing=vfx.resource_missing(sync,shown)
+        facts.program||=shown!=nil && base.text_get(shown.problem[:])!=""
+        if facts.told {r.mode,r.mode_reason=instance_layer_mode(&shown.desc)}
+        if at:=vfx.pool_slot_find(&sync.pool,id);at>=0 {
+            slot:=&sync.pool.slots[at]
+            facts.pooled=true
+            facts.gbuffer=info.render==.Mesh && !slot.desc.blended && !vfx.emitter_distorts(&slot.desc)
+            r.mode,r.mode_reason=instance_layer_mode(&slot.desc)
+            if slot.stateless {
+                samples,err:=make([]Gpu_Particle,min(slot.stateless_count,8),call.allocator)
+                if err!=nil {api.call_fail(call,api.SERVER_ERROR,"Out of memory for particle samples");return}
+                r.gpu.particles=samples
+                r.gpu.frame=sync.pool.frame
+                r.gpu.alive=analytical_particles(&slot.desc,slot.stateless_count,samples)
+                r.gpu.particles=samples[:min(len(samples),r.gpu.alive)]
+                facts.alive=r.gpu.alive
+            } else if v!=nil && instance_gpu(s,call,sync,&v.watch,id,&info,&r.gpu) {
+                facts.alive=r.gpu.alive
+            }
         }
     }
     names:=WHY_NAMES
     r.why=names[instance_why(facts)]
+}
+
+@(private)
+stateless_slot :: proc(sync:^vfx.Particle_Sync,id:u64) -> bool {
+    if sync==nil {return false}
+    at:=vfx.pool_slot_find(&sync.pool,id)
+    return at>=0 && sync.pool.slots[at].stateless
+}
+
+// Cover the entire age distribution, even when the oldest instances have all expired.
+@(private)
+analytical_index :: proc "contextless" (i,count:u32) -> u32 {
+    if count<=WATCH_MAX {return i}
+    return u32(u64(i)*u64(count-1)/(WATCH_MAX-1))
+}
+
+@(private)
+analytical_particles :: proc(d:^vfx.Emitter_Desc,count:u32,samples:[]Gpu_Particle) -> (alive:int) {
+    for i in 0..<min(count,WATCH_MAX) {
+        index:=analytical_index(i,count)
+        p,look,live:=vfx.stateless_eval(d,index)
+        if !live {continue}
+        if alive<len(samples) {
+            samples[alive]={slot=index,position=p.position,velocity=p.velocity,
+                age=p.age,size=look.size,seed=p.seed}
+        }
+        alive+=1
+    }
+    return
 }
 
 // The frames that tell the renderer of a layer of the emitter at e and bring
@@ -596,7 +637,7 @@ rows_wait :: proc(s:^editor.Session,v:^Vfx_Editor,world:rawptr,e:core.Entity,lay
     id:=vfx.layer_id(e,layer)
     for _ in 0..<WATCH_WAIT {
         sync:=host.app_world_storage(s.app,world,vfx.Particle_Sync)
-        if sync==nil || s.app.renderer==nil {return}
+        if sync==nil || s.app.renderer==nil || stateless_slot(sync,id) {return}
         shown:=vfx.shown_find(sync,e,layer)
         told:=shown!=nil && shown.resolved!=0
         if told && vfx.pool_slot_find(&sync.pool,id)<0 {return}
@@ -706,6 +747,7 @@ api_particle_instance_set :: proc(s:^editor.Session,call:^api.Call) {
     emitter,_:=editor.entity_get(w,e,vfx.Particle_Emitter)
     override,_:=editor.entity_get(w,e,vfx.Particle_Override)
     file:=particle_file(s,emitter.particle)
+    if emitter.particle=={} {file.info=effect.particle_preset(emitter.preset)}
     // The values it shows, with those given over them; what differs from the effect is its own.
     shown:=vfx.particle_resolve(s.app.assets,emitter.particle,&override,emitter.preset)
     if !editor.asset_values_read(call,values,&shown) {return}
@@ -718,9 +760,15 @@ api_particle_instance_set :: proc(s:^editor.Session,call:^api.Call) {
         return
     }
     next:vfx.Particle_Override
-    for field in effect.particle_fields() {
-        now:=mem.byte_slice(rawptr(uintptr(&shown)+field.offset),field.size)
-        if mem.compare(now,mem.byte_slice(rawptr(uintptr(&file.info)+field.offset),field.size))==0 {continue}
+    for name,i in override.names[:min(override.count,vfx.PARTICLE_OVERRIDE_CAPACITY)] {
+        if override.layers[i]<=1 {continue}
+        if err:=vfx.value_put(&next,name,override.values[i][:],layer=override.layers[i]);err!=.None {
+            api.call_fail(call,api.INVALID_PARAMS,vfx.error_message(err))
+            return
+        }
+    }
+    for field in particle_differences(&shown,&file.info) {
+        now:=particle_bytes(&shown,field)
         if field.kind==.Asset {
             api.call_failf(call,api.INVALID_PARAMS,"values: %s: %s",field.path,vfx.error_message(.Effect_Field))
             return
@@ -879,6 +927,7 @@ api_particle_pool_inspect :: proc(s:^editor.Session,call:^api.Call) {
     for row,i in list {
         desc:=&sync.pool.slots[row.slot].desc
         r.emitters[i]={id=editor.api_entity_id(w,row.owner),sub=row.id!=u64(row.owner),alive=row.alive,dead=row.dead,capacity=row.capacity,bytes=row.bytes,paused=row.paused}
+        r.emitters[i].mode,r.emitters[i].mode_reason=instance_layer_mode(desc)
         if row.program!=0 {r.emitters[i].program=strings.clone(base.text_get(desc.info.program[:]),call.allocator)}
     }
 }

@@ -25,6 +25,7 @@ emitter_ranges :: proc(pool:^Pool,id:u64,count:u32) -> (r:Emitter_Ranges,ok:bool
     at:=pool_slot_find(pool,id)
     if at<0 {return}
     s:=&pool.slots[at]
+    if s.stateless {return {},false}
     n:=u64(min(s.capacity,max(count,1)))
     r.particles={pool_buffer(pool,.Particles),u64(s.offset)*size_of(Gpu_Particle),n*size_of(Gpu_Particle)}
     r.attributes={pool_buffer(pool,.Data),pool_data_bytes(pool.capacity)+u64(s.attributes),n*u64(s.stride)}
@@ -40,6 +41,7 @@ emitter_ranges :: proc(pool:^Pool,id:u64,count:u32) -> (r:Emitter_Ranges,ok:bool
 // particles and lists, its Attributes, its counters and its row.
 emitter_bytes :: proc(pool:^Pool,at:int) -> u64 {
     s:=&pool.slots[at]
+    if s.stateless {return size_of(Gpu_Emitter)}
     shared:=pool_buffer(pool,.Particles).size+pool_buffer(pool,.Lists).size
     return u64(s.capacity)*(shared/u64(max(pool.capacity,1))+u64(s.stride))+pool_buffer(pool,.State).size/EMITTER_CAPACITY+size_of(Gpu_Emitter)
 }

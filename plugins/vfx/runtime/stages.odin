@@ -85,7 +85,7 @@ STAGE_SWAP_PARTICLES :: 5
 @(private)
 stages_step :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Params) {
     pool:=&sync.pool
-    all:=Program_Span{count=u32(pool.order_count)}
+    all:=Program_Span{count=pool.stateful_count}
     programs:=sync.pipelines.groups
     stage:=sync.pipelines.stage
     for k in 0..<pool.stage_count {
@@ -128,8 +128,15 @@ world_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Pa
     bound,made:=erender.pass_buffer(pass,6,world)
     if !bound {return false}
     if made {
+        sync.curl_uploaded=false
         for &entry in s.entries {entry.built=false}
         sync.grids.made=false
+    }
+    if sync.curl_ready && !sync.curl_uploaded {
+        if !erender.pass_buffer_write(pass,world,size_of(Gpu_Fields),&sync.curl,size_of(Curl_Table)) {
+            return false
+        }
+        sync.curl_uploaded=true
     }
     if made || sync.fields_dirty || sync.fields_origin!=pass.origin {
         fields:=fields_relative(sync.fields,pass.origin)
@@ -140,7 +147,7 @@ world_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Pa
     Surface_Params :: struct {mesh,first,count,pose_slot:u32}
     for &entry in s.entries {
         if entry.frame!=sync.pool.frame {continue}
-        first:=entry.first+size_of(Gpu_Fields)/4
+        first:=entry.first+SURFACES_AT/4
         if entry.pose_slot==max(u32) {
             revision:=erender.pass_mesh_primitive_revision(pass,entry.mesh)
             if revision==0 {return false}
@@ -210,7 +217,14 @@ world_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Pa
     return true
 }
 
-// The world buffer: fields, surface sampling data, grids and unpacked bones.
+@(private)
+world_work :: proc "contextless" (sync:^Particle_Sync) -> bool {
+    return len(sync.grids.entries)>0 || sync.pool.volume_count>0 || sync.world_texture_count>0
+}
+
+// The world buffer: fields, curl streamlines, surface sampling data, grids and unpacked bones.
+SURFACES_AT :: size_of(Gpu_Fields)+size_of(Curl_Table)
+
 @(private)
 world_buffer :: proc "contextless" (sync:^Particle_Sync) -> erender.Buffer_Desc {
     bones:=u64(sync.bones_capacity)*size_of(Gpu_Bone)
@@ -219,4 +233,4 @@ world_buffer :: proc "contextless" (sync:^Particle_Sync) -> erender.Buffer_Desc 
 }
 
 @(private)
-grids_base :: proc "contextless" (sync:^Particle_Sync) -> u32 {return size_of(Gpu_Fields)+max(sync.surfaces.capacity,64)*4}
+grids_base :: proc "contextless" (sync:^Particle_Sync) -> u32 {return SURFACES_AT+max(sync.surfaces.capacity,64)*4}

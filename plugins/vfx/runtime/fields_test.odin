@@ -5,6 +5,7 @@ import "core:testing"
 import "mirai:core"
 import volume "mirai:engine/volume"
 import mm "mirai:std/math"
+import "plugins:vfx/runtime/effect"
 
 // What particle_fields of particles.slang finds of the gravity at p, a place
 // relative to the origin of the frame.
@@ -53,6 +54,7 @@ fields_gravity :: proc(f:Gpu_Fields,p:[3]f32) -> [3]f32 {
 Fields_World :: struct {
     using world:Test_World,
     gravities:core.Table(volume.Gravity),
+    winds:core.Table(volume.Wind),
     volumes:core.Table(volume.Volume),
     worlds:core.Table(core.World_Transform),
     splines:core.Table(volume.Spline),
@@ -144,4 +146,42 @@ fluid_planes_boxes_and_dry_boxes_upload_to_gpu_fields :: proc(t:^testing.T) {
     testing.expect(t,fields_in_fluid(fields,{10,5,0}),"elevated pool box is wet")
     // Above elevated pool box -> dry.
     testing.expect(t,!fields_in_fluid(fields,{10,8,0}),"above pool box is dry")
+}
+
+@(test)
+entering_and_leaving_the_first_force_volume_requeues_emitters :: proc(t:^testing.T) {
+    w:Fields_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    entity:=core.create(&w.entities)
+    core.add(&w.worlds,entity,core.World_Transform{transform=mm.TRANSFORM_IDENTITY})
+    core.add(&w.volumes,entity,volume.box({1,1,1}))
+    sync:Particle_Sync
+    defer particle_sync_free(&sync)
+    shown_of(&sync,entity)
+    zones:=volume.Where{volumes=core.read(&w.volumes),worlds=core.read(&w.worlds)}
+    info:=effect.Particle_Info{gravity=1,drag=1}
+    for index in 0..<5 {
+        switch index {
+        case 1: core.add(&w.gravities,entity,volume.Gravity{acceleration=4})
+        case 2: core.remove(&w.gravities,entity)
+        case 3: core.add(&w.winds,entity,volume.WIND_DEFAULT)
+        case 4: core.remove(&w.winds,entity)
+        }
+        test_world_settle(&w)
+        clear(&sync.again)
+        fields_sync(&sync,core.read(&w.gravities),core.read(&w.winds),zones)
+        spec:=Emitter_Info{info=info}
+        d:=Emitter_Desc{spec=&spec,transform=1}
+        mode,reason:=emitter_layer_mode(&d,&sync.fields,false,false,false)
+        d.transform[0,3]=500
+        distant,_:=emitter_layer_mode(&d,&sync.fields,false,false,false)
+        testing.expect_value(t,distant,.Stateless)
+        testing.expect_value(t,mode==.Stateful,index%2==1)
+        testing.expect_value(t,reason==.World_Forces,index%2==1)
+        testing.expect_value(t,len(sync.again),int(index!=0))
+        clear(&sync.again)
+        fields_sync(&sync,core.read(&w.gravities),core.read(&w.winds),zones)
+        testing.expect_value(t,len(sync.again),0)
+    }
 }

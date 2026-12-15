@@ -65,8 +65,32 @@ particle_span :: proc(info:^effect.Particle_Info) -> (cycle,shown:f32) {
 }
 
 @(private)
-span_of :: proc(info:^effect.Particle_Info,offset:uintptr,size:int) -> []u8 {
-    return mem.byte_slice(rawptr(uintptr(info)+offset),size)
+particle_bytes :: proc(info:^effect.Particle_Info,field:effect.Particle_Value) -> []u8 {
+    return mem.ptr_to_bytes(info)[field.offset:][:field.size]
+}
+
+// Compact the temporary reflection result in place. Vector leaves and dotted
+// array indices have exactly the same boundaries as instance overrides.
+@(private)
+particle_differences :: proc(info,before:^effect.Particle_Info) -> []effect.Particle_Value {
+    fields:=effect.particle_fields()
+    count:=0
+    for field in fields {
+        if mem.compare(particle_bytes(info,field),particle_bytes(before,field))==0 {continue}
+        fields[count]=field
+        count+=1
+    }
+    return fields[:count]
+}
+
+@(private)
+particle_merge :: proc(held,before,now:^effect.Particle_Info) {
+    merged:=now^
+    for field in particle_differences(held,before) {
+        copy(particle_bytes(&merged,field),particle_bytes(held,field))
+    }
+    if held.program!=before.program {merged.program=held.program}
+    held^=merged
 }
 
 // Whether the panel holds values the file does not have. The room past the
@@ -77,19 +101,14 @@ effect_edited :: proc(held,file:^Particle_File) -> bool {return held^!=file^}
 // the one of the file now. The program, the parameters and the hidden fields
 // go whole.
 effect_merge :: proc(held,before,now:^Particle_File) {
-    Merge :: struct {held,before,now:^effect.Particle_Info}
-    merge:=Merge{&held.info,&before.info,&now.info}
-    visit :: proc(value:effect.Particle_Value,user:rawptr) -> bool {
-        m:=cast(^Merge)user
-        kept:=span_of(m.held,value.offset,value.size)
-        if mem.compare(kept,span_of(m.before,value.offset,value.size))==0 {copy(kept,span_of(m.now,value.offset,value.size))}
-        return true
-    }
-    effect.particle_values_visit(visit,&merge)
-    if held.info.program==before.info.program {held.info.program=now.info.program}
+    particle_merge(&held.info,&before.info,&now.info)
     if held.layer_count==before.layer_count && held.layers==before.layers {
         held.layers=now.layers
         held.layer_count=now.layer_count
+    } else if held.layer_count==before.layer_count && now.layer_count==before.layer_count {
+        for i in 0..<held.layer_count {
+            particle_merge(&held.layers[i],&before.layers[i],&now.layers[i])
+        }
     }
     if held.parameter_count==before.parameter_count && held.parameters==before.parameters {
         held.parameters=now.parameters
@@ -287,6 +306,14 @@ effect_layer_controls :: proc(s:^editor.Session,p:^Effect_Document) {
             p.layer=min(p.layer,p.held.layer_count)
         }
     }
+    info:=&p.held.info if p.layer==0 else &p.held.layers[p.layer-1]
+    mode,reason:=effect.particle_layer_static_mode(info)
+    label:="Stateless"
+    if mode==.Stateful {
+        _,name:=effect.particle_mode_names(mode,reason)
+        label=fmt.tprintf("Stateful (%s)",name)
+    }
+    ui.label(ctx,label,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"))
 }
 
 // The fields of the effect in their groups, each with its eye, and the
@@ -458,6 +485,7 @@ effect_document_image :: proc(s:^editor.Session,assets:^host.Assets,p:^Effect_Do
         return
     }
     values:=[5]u64{p.id[0],p.id[1],u64(a.revision),hash.fnv64a(mem.ptr_to_bytes(&p.held.info)),u64(transmute(u32)p.playback.time)}
+    values[3]=base.hash_combine(values[3],hash.fnv64a(mem.slice_to_bytes(p.held.layers[:p.held.layer_count])))
     p.due=base.hash_combine(hash.fnv64a(mem.slice_to_bytes(values[:])),hash.fnv64a(mem.slice_to_bytes(p.held.parameters[:p.held.parameter_count])))|1
 }
 

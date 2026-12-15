@@ -39,6 +39,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         Mesh mesh = meshes[particle_emitters[slot].mesh_handles[choice]];
         uint2 clusters = mesh.level_count > 0u ? mesh_level_clusters(mesh, particle_mesh_level(mesh, slot)) : uint2(0u);
         uint words = PARTICLE_MESH_DRAWS_AT + (slot * PARTICLE_MESHES + choice) * PARTICLE_MESH_DRAW_WORDS;
+        uint4 range = particle_emitters[slot].range;
+        if ((range.w & FLAG_STATELESS) != 0u) {
+            particle_queue[words + 1u] = range.z;
+            particle_queue[words + 3u] = 0u;
+        }
         particle_queue[words] = clusters.y * CLUSTER_DRAW_VERTICES;
         particle_queue[words + 2u] = clusters.x * CLUSTER_DRAW_VERTICES;
     }

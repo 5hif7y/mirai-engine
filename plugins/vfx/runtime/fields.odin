@@ -177,11 +177,43 @@ fields_sync :: proc(sync:^Particle_Sync,gravities:^core.Table(volume.Gravity,.Re
     }
     if !changed && sync.fields_ready {return}
     fields:=fields_of(gravities,winds,zones,regions[:fluid_count])
+    if fields.gravity!=sync.fields.gravity || fields.wind!=sync.fields.wind {
+        for e in sync.shown.entities {append(&sync.again,e)}
+    }
     if !sync.fields_ready || mem.compare(mem.ptr_to_bytes(&fields),mem.ptr_to_bytes(&sync.fields))!=0 {
         sync.fields=fields
         sync.fields_ready=true
         sync.fields_dirty=true
     }
+}
+
+// Test the candidate analytical trajectory before applying any regional forces.
+// A box around an outline is conservative, including for a tilted volume.
+@(private)
+fields_affect :: proc(f:^Gpu_Fields,d:^Emitter_Desc) -> bool {
+    if f==nil {return false}
+    gravity:=d.info.gravity!=0 && f.gravity.count.x>0
+    wind:=d.info.drag!=0 && f.wind.count.x>0
+    if !gravity && !wind {return false}
+    center:=[3]f32{d.transform[0,3],d.transform[1,3],d.transform[2,3]}
+    radius:=emitter_reach(d,true,linalg.length(GRAVITY),0,0)
+    meets :: proc(volumes:[]volume.Gpu_Volume,center:[3]f32,radius:f32) -> bool {
+        for &v in volumes {
+            local:[3]f32
+            for row,i in v.to_local {local[i]=linalg.dot(row.xyz,center)+row.w}
+            switch v.kind.x {
+            case 0: return true
+            case 1,4:
+                gap:=linalg.max(linalg.abs(local)-v.shape.xyz,[3]f32{})
+                if linalg.dot(gap,gap)<=radius*radius {return true}
+            case 2: if linalg.length(local)<=radius+v.shape.x {return true}
+            case 3: if local.y<=radius {return true}
+            }
+        }
+        return false
+    }
+    return gravity && meets(f.gravity.volumes[:min(f.gravity.count.x,GRAVITY_VOLUMES)],center,radius) ||
+        wind && meets(f.wind.volumes[:min(f.wind.count.x,volume.WIND_VOLUMES)],center,radius)
 }
 
 // The strongest gravity (m/s2) and wind (m/s) anywhere in the fields: how far

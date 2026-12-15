@@ -120,7 +120,7 @@ ui_effect_tell :: proc(entry:^UI_Effect,assets:^host.Assets,renderer:^erender.Re
     }
     desc:=&shown.desc
     desc.transform,desc.previous=mm.Mat4(1),mm.Mat4(1)
-    desc.spawns=births_since(clock,&shown.started)
+    emitter_schedule(desc,clock,sync,false,false,&shown.started)
     desc.generation=shown.generation
     pool_put(&sync.pool,desc)
 }

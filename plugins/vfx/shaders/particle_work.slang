@@ -59,7 +59,8 @@ struct Particle_Births {
 
 float particle_age_at(Particle_Births births, uint ordinal) {
     if (births.per == 0u) return particle_channel_item(births.slot, ordinal).age;
-    return births.age - float(ordinal / births.per) * births.spacing;
+    uint last = births.count - 1u;
+    return births.age - float(last / births.per - (last - ordinal) / births.per) * births.spacing;
 }
 
 uint particle_first_birth(Particle_Births births, uint step, float4 frame_step) {

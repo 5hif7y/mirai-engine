@@ -82,6 +82,7 @@ Emitter_Shown :: struct {
     started:u64,                 // births of its clock started on the GPU
     layer_count:u8,
     generation:u32,
+    moved_in_generation:bool,
     paused:bool,                 // as its clock was when it was told
     culled:bool,                 // its emitter waits (Emitter_Clock.culled): not drawn
     every:bool,                  // each frame gives it something: its program, its resources or stages
@@ -104,13 +105,14 @@ Particle_Sync :: struct {
     seen_emitters,seen_worlds:core.Seen, // what the emitters that went are pruned from
     seen_overrides,seen_hidden,seen_parents,seen_bindings,seen_listeners:core.Seen,
     frame:u64,                     // frames it told
-    culls:[dynamic]Emitter_Cull,   // of the step: the emitters whose effect runs a max_instances of them
     told:[dynamic]core.Entity,     // the emitters told in this frame
     again:[dynamic]core.Entity,    // and those the next one tells again
     pool_made:u64,                 // Pool.made_count when every emitter was put in it; 0: none was
     revision,shaders:u64,          // of the assets and the shaders the effects were read with
     time:f64,          // seconds of the world at its last frame: of its ticks while it plays
     timed:bool,
+    curl:Curl_Table,
+    curl_ready,curl_uploaded:bool,
     fields_seen:[7]core.Seen,
     fields_fluid_stamp:u64,
     fields_ready,fields_dirty:bool,
@@ -118,9 +120,6 @@ Particle_Sync :: struct {
     fields:Gpu_Fields, // the gravity and the wind of the world, as the frame found them
     births:[dynamic]Gpu_Birth,   // of the channels, those the GPU starts in this frame
     regions:[dynamic]Channel_Region,
-    channels:map[core.Birth_Channel]^Channel_Ring,
-    passes:u64,        // calls of channels_step: what a birth a tick pushed again is kept for
-    births_tick:u64,   // the tick the births were last read in
     births_lost:u64,   // of core.Births.log.lost, how many were reported
     world:u64,         // as the renderer names it (erender.world_key)
     world_id:core.World_Id,
@@ -155,10 +154,8 @@ particle_sync_free :: proc(sync:^Particle_Sync) {
     delete(sync.emitter_infos)
     delete(sync.effects)
     delete(sync.layers)
-    delete(sync.told);delete(sync.again);delete(sync.culls)
+    delete(sync.told);delete(sync.again)
     delete(sync.births);delete(sync.regions)
-    channels_clear(sync)
-    delete(sync.channels)
     pool_free(&sync.pool)
     surfaces_free(&sync.surfaces)
     delete(sync.surface_extras)
@@ -176,7 +173,8 @@ particle_sync_free :: proc(sync:^Particle_Sync) {
 particles_tick :: proc(
     emitters:^core.Table(Particle_Emitter),overrides:^core.Table(Particle_Override),
     worlds:^core.Table(core.World_Transform,.Read),hierarchy:core.Ref(core.Hierarchy),entities:core.Commands,
-    clocks:^Particle_Clocks,sync:^Particle_Sync,requests:^Particle_Requests,births:core.Ref(core.Births),listeners:^core.Table(Particle_Channel,.Read),
+    clocks:^Particle_Clocks,sync:^Particle_Sync,channels:^Particle_Channels,
+    requests:^Particle_Requests,births:core.Ref(core.Births),listeners:^core.Table(Particle_Channel,.Read),
     time:core.Time,frame:core.Frame_Time,assets:^host.Assets,problems:^core.Problems,sources:core.Ref(scene.Simulation_Sources),
 ) {
     if clocks.playing!=time.playing {
@@ -184,15 +182,22 @@ particles_tick :: proc(
         for &layer in clocks.layers {core.entity_map_clear(&layer)}
         clear(&clocks.channels)
         clocks.seen_channels={}
-        channels_clear(sync)
+        if !time.resimulating {channels_clear(channels)}
         clocks.playing=time.playing
     }
-    channels_step(clocks,sync,births.log.items[:],listeners,time,problems)
-    if lost:=births.log.lost;lost!=sync.births_lost {
-        if lost>sync.births_lost {
-            core.report(problems,core.NONE,"vfx.births","%d births were lost: core.Births holds %d of a frame and the one before, or memory ran out; push fewer births in a frame",lost-sync.births_lost,core.BIRTHS_CAPACITY)
+    channels_step(clocks,channels,births.log.items[:],listeners,time,problems)
+    effects:=Clock_Effects{assets=assets,shaders=sync.shaders}
+    if !time.resimulating {
+        effects_read(sync,assets)
+        effects.cache=&sync.effects
+        if lost:=births.log.lost;lost!=sync.births_lost {
+            if lost>sync.births_lost {
+                core.report(problems,core.NONE,"vfx.births","%d births were lost: core.Births holds %d of a frame and the one before, or memory ran out; push fewer births in a frame",lost-sync.births_lost,core.BIRTHS_CAPACITY)
+            }
+            sync.births_lost=lost
         }
-        sync.births_lost=lost
+    } else if assets!=nil && sync.effects_revision==assets.revision {
+        effects.replay=sync.effects
     }
     // The clocks of the emitters that went, or whose entity is no longer placed.
     c_emitters:=core.changes(emitters,&clocks.seen_emitters)
@@ -204,16 +209,15 @@ particles_tick :: proc(
         core.entity_map_prune(&layer,worlds,c_worlds)
     }
     dt:=time.playing?time.dt:max(frame.dt,0)
-    effects_read(sync,assets)
-    requests_apply(requests,emitters,overrides,clocks,sync,problems,assets,time.playing,hierarchy)
+    requests_apply(requests,emitters,overrides,clocks,effects,problems,time.playing,hierarchy)
     done:[dynamic]core.Entity
     done.allocator=context.temp_allocator
     // Which emitters wait: those past the cull_distance of their effect from
     // every simulation source, and those past the max_instances nearest of it.
-    clear(&sync.culls)
+    culls:=make([dynamic]Emitter_Cull,context.temp_allocator)
     placed:=core.join(emitters,worlds)
     for e,emitter,world in core.each_joined(&placed) {
-        clock:=clocks_resolve(clocks,sync,overrides,assets,e,emitter)
+        clock:=clocks_resolve(clocks,effects,overrides,e,emitter)
         if clock==nil {continue}
         clock.culled=false
         reach,most:=clock.emission.cull_distance,clock.emission.max_instances
@@ -221,9 +225,9 @@ particles_tick :: proc(
         at:=world.transform.position
         near:=scene.sources_distance(sources.ptr,at,at)
         if reach>0 && near>reach {clock.culled=true;continue}
-        if most>0 {append(&sync.culls,Emitter_Cull{particle=emitter.particle,preset=emitter.preset,distance=near,entity=e,most=most})}
+        if most>0 {append(&culls,Emitter_Cull{particle=emitter.particle,preset=emitter.preset,distance=near,entity=e,most=most})}
     }
-    culls_rank(clocks,sync.culls[:])
+    culls_rank(clocks,culls[:])
     ticked:=core.join(emitters,worlds)
     for e,emitter,world in core.each_joined(&ticked) {
         clock:=clock_find(clocks,e)
@@ -234,8 +238,9 @@ particles_tick :: proc(
         for layer in 0..=int(clock.layers) {
             layer_clock:=clock_find(clocks,e,layer)
             if layer_clock==nil {continue}
-            emits_preview:=layer==0
-            if !clock.culled {emitter_tick(layer_clock,emitter,listener,world,dt,time,clocks,sync,emits_preview)}
+            if !clock.culled {
+                emitter_tick(layer_clock,emitter,listener,world,dt,time,clocks,channels,layer==0)
+            }
             all_done&&=layer_clock.done
         }
         if time.playing && all_done && emitter.destroy_when_done {append(&done,e)}
@@ -286,14 +291,15 @@ clock_held :: proc(clocks:^Particle_Clocks,e:core.Entity,clock:^Emitter_Clock) -
 }
 
 @(private)
-clocks_resolve :: proc(clocks:^Particle_Clocks,sync:^Particle_Sync,overrides:^core.Table(Particle_Override,$A),
-    assets:^host.Assets,e:core.Entity,emitter:Particle_Emitter,
+clocks_resolve :: proc(clocks:^Particle_Clocks,effects:Clock_Effects,
+    overrides:^core.Table(Particle_Override,$A),e:core.Entity,emitter:Particle_Emitter,
 ) -> ^Emitter_Clock {
     clock:=clock_of(clocks,e)
     if clock==nil {return nil}
-    inputs:=effect_stamp(sync,assets,emitter.particle)
+    assets:=effects.assets
+    inputs:=effect_stamp(effects.cache,assets,emitter.particle,effects.replay)
     // The shaders too: the program of the effect says whether it gives the births.
-    key:=emission_key(emitter.particle,row_stamp(overrides,e),inputs,emitter.preset,sync.shaders)
+    key:=emission_key(emitter.particle,row_stamp(overrides,e),inputs,emitter.preset,effects.shaders)
     if clock.resolved==key {return clock}
     override,_:=core.get(overrides,e)
     info:=particle_resolve(assets,emitter.particle,&override,emitter.preset)
@@ -317,7 +323,7 @@ clocks_resolve :: proc(clocks:^Particle_Clocks,sync:^Particle_Sync,overrides:^co
 
 @(private)
 emitter_tick :: proc(clock:^Emitter_Clock,emitter:Particle_Emitter,listener:Particle_Channel,
-    world:core.World_Transform,dt:f32,time:core.Time,clocks:^Particle_Clocks,sync:^Particle_Sync,emits_preview:bool,
+    world:core.World_Transform,dt:f32,time:core.Time,clocks:^Particle_Clocks,channels:^Particle_Channels,emits_preview:bool,
 ) {
     emitting:=time.playing?emitter.active:emitter.preview
     before:=clock.time
@@ -333,8 +339,8 @@ emitter_tick :: proc(clock:^Emitter_Clock,emitter:Particle_Emitter,listener:Part
                 clock.last=max(clock.last,clock.time-max(now-channel.latest,0))
                 emission_done(clock,&clock.emission,emitting,emitter.loop)
             }
-        } else if emitting && emits_preview {
-            channel_preview(clocks,sync,listener,position,before,clock.time,f64(clock.emission.duration))
+        } else if !time.resimulating && emitting && emits_preview {
+            channel_preview(clocks,channels,listener,position,before,clock.time,f64(clock.emission.duration))
         }
     }
     if !time.playing && clock.done && emitter.preview && emitter.loop {clock_restart(clock)}
@@ -347,7 +353,8 @@ particles_sync :: proc(
     emitters:^core.Table(Particle_Emitter,.Read),overrides:^core.Table(Particle_Override,.Read),
     worlds:^core.Table(core.World_Transform,.Read),hidden:^core.Table(erender.Hidden,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),
     bindings:^core.Table(Particle_Bindings,.Read),meshes:^core.Table(erender.Mesh_Renderer,.Read),drawn:core.Ref(erender.Render_Sync),listeners:^core.Table(Particle_Channel,.Read),grids:^core.Table(Particle_Grid,.Read),volumes:^core.Table(Particle_Volume,.Read),textures:^core.Table(Particle_World_Texture,.Read),
-    clocks:core.Ref(Particle_Clocks),settings:core.Ref(Particle_Settings),sync:^Particle_Sync,ui_effects:^UI_Particles,ui_requests:core.Ref(gui.UI_Effects),id:core.World_Id,time:core.Time,frame:core.Frame_Time,
+    clocks:core.Ref(Particle_Clocks),settings:core.Ref(Particle_Settings),sync:^Particle_Sync,
+    channels:^Particle_Channels,ui_effects:^UI_Particles,ui_requests:core.Ref(gui.UI_Effects),id:core.World_Id,time:core.Time,frame:core.Frame_Time,
     view:core.View,problems:^core.Problems,app:^host.App,
     winds:^core.Table(volume.Wind,.Read),places:^core.Table(volume.Volume,.Read),gravities:^core.Table(volume.Gravity,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),
     world_read:core.World_Read,queries:core.Ref(core.World_Queries),
@@ -371,7 +378,7 @@ particles_sync :: proc(
     now:=time.playing?time.seconds:sync.time+f64(max(frame.dt,0))
     dt:=sync.timed?f32(clamp(now-sync.time,0,1)):0
     sync.time,sync.timed=now,true
-    channels_sync(sync,clocks.ptr,now,problems)
+    channels_sync(sync,channels,clocks.ptr,now,problems)
     asked:[]gui.UI_Effect
     if ui_requests.ptr!=nil {asked=ui_requests.items[:]}
     // The world stands still while its UI plays: its emitters keep their
@@ -381,7 +388,7 @@ particles_sync :: proc(
     pooled:=r!=nil && a!=nil
     if pooled {
         capacity:=settings.capacity
-        wanted:=core.count(emitters)>0 || len(asked)>0 || ui_effects!=nil && len(ui_effects.effects)>0
+        wanted:=world_work(sync) || core.count(emitters)>0 || len(asked)>0 || ui_effects!=nil && len(ui_effects.effects)>0
         if !pool_frame(&sync.pool,dt,capacity,erender.max_storage_range(app),still,wanted) {
             core.report(problems,core.NONE,"vfx.capacity","the device takes no pool of %d particles: ask a smaller Particle_Settings.capacity",capacity)
             pooled=false
@@ -561,7 +568,7 @@ emitter_tell :: proc(f:^Sync_Frame,e:core.Entity) -> (again:bool) {
     emitter,on:=core.get(f.emitters,e)
     world,placed:=core.get(f.worlds,e)
     if !on || !placed {return}
-    inputs:=effect_stamp(sync,f.app.assets,emitter.particle)
+    inputs:=effect_stamp(&sync.effects,f.app.assets,emitter.particle)
     if shown.particle!=emitter.particle {
         effect_drop(sync,shown.particle)
         if stamp:=&sync.effects[emitter.particle];stamp!=nil {stamp.users+=1}
@@ -624,39 +631,36 @@ layer_tell :: proc(f:^Sync_Frame,e:core.Entity,emitter:Particle_Emitter,world:^c
     pose:=erender.drawn_transform(world^,f.frame)
     if !shown.placed {pose=world.transform}
     transform:=mm.transform_matrix(pose)
-    spawns:[SPAWNS]Particle_Spawn
-    age:f32
-    born:u64
-    birth_limit:f32 // a program starts nothing before the clock of its emitter emits
-    if clock:=clock_find(f.clocks,e,layer);clock!=nil {
-        if clock.generation!=shown.generation {
+    desc:=&shown.desc
+    desc.birth_limit=0
+    clock:=clock_find(f.clocks,e,layer)
+    restarted:=clock!=nil && clock.generation!=shown.generation
+    if clock!=nil {
+        if restarted {
             shown.generation=clock.generation
             shown.started=max(shown.started,clock.first)
+            shown.moved_in_generation=false
         }
-        // A rollback that runs again less than what was started: what comes next starts.
         if clock.emitted<shown.started {shown.started=clock.emitted}
-        born=shown.started
-        spawns=births_since(clock,&shown.started)
         shown.paused=clock_held(f.clocks,e,clock)
         if primary:=clock_find(f.clocks,e);primary!=nil {shown.culled=primary.culled}
-        age=f32(clock.time)
-        if clock.emission.program_births {birth_limit=f32(clock.program_until)}
+        if clock.emission.program_births {desc.birth_limit=f32(clock.program_until)}
     }
-    shown.desc.age,shown.desc.born,shown.desc.birth_limit=age,u32(born),birth_limit
-    previous:=shown.placed?shown.transform:transform
+    previous:=shown.transform if shown.placed && !restarted else transform
+    shown.moved_in_generation||=previous!=transform || world.previous!=world.transform
     shown.transform,shown.placed=transform,true
     listener,listens:=core.get(f.listeners,e)
     listens&&=!listener.silent
-    again^||=shown.resolved==0 || world.previous!=world.transform || shown.every || listens
+    desc.transform,desc.previous=transform,previous
+    emitter_schedule(desc,clock,sync,listens,shown.moved_in_generation,&shown.started)
+    aging:=!shown.paused && desc.stateless && desc.spawns[0].count>0
+    again^||=shown.resolved==0 || world.previous!=world.transform || shown.every || listens || aging
     if !f.pooled {return}
     if erender.is_hidden(f.hidden,f.parents,e) {
         pool_remove(&sync.pool,shown.desc.id)
         pool_remove(&sync.pool,shown.sub_desc.id)
         return
     }
-    desc:=&shown.desc
-    desc.transform,desc.previous=transform,previous
-    desc.spawns=spawns
     desc.resources,desc.stages,desc.births=0,0,{}
     if shown.desc.info.shape==.Surface || shown.needs.resources[0].kind!=.None || shown.needs.stages[0].kind!=.None {
         bound,_:=core.get(f.bindings,e)
@@ -753,6 +757,7 @@ shown_resolve :: proc(shown:^Emitter_Shown,cache:^map[u64]^Emitter_Info,a:^host.
         }
         sub.capacity+=u32(min(events,1<<16))
         desc.event_target=sub.id
+        sub.stateful_reason=.Sub_Emitter
         ready&&=sub_ready
         sub.spec=emitter_info_intern(cache,&sub_spec)
         if sub.spec==nil {return false}
@@ -764,6 +769,7 @@ shown_resolve :: proc(shown:^Emitter_Shown,cache:^map[u64]^Emitter_Info,a:^host.
         desc.spec=emitter_info_intern(cache,&spec)
     }
     if desc.spec==nil {emitter_info_drop(sub.spec);return false}
+    desc.stateless=shown.desc.stateless
     shown_drop(shown)
     shown.desc=desc
     shown.sub_desc=sub
@@ -971,7 +977,6 @@ subtree_done :: proc(emitters:^core.Table(Particle_Emitter,$A),clocks:^Particle_
 }
 
 // The clock of an emitter, if it has one.
-@(private)
 clock_find :: proc(clocks:^Particle_Clocks,e:core.Entity,layer:=0) -> ^Emitter_Clock {
     if clocks==nil || layer<0 || layer>len(clocks.layers) {return nil}
     rows:=&clocks.clocks if layer==0 else &clocks.layers[layer-1]

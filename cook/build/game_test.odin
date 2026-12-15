@@ -1,5 +1,6 @@
 package build
 
+import "core:fmt"
 import "core:odin/ast"
 import "core:odin/parser"
 import "core:odin/tokenizer"
@@ -7,8 +8,10 @@ import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "mirai:asset"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/subprocess"
 
 @(test)
 game_build_rejects_the_cook_and_acp_packages :: proc(t:^testing.T) {
@@ -131,4 +134,61 @@ a_game_ships_the_settings_of_the_engine_and_of_its_project_merged :: proc(t:^tes
     // Without materials it draws no optional feature: the player starts without them.
     features,features_error:=os.read_entire_file(project.path(ship,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator),context.temp_allocator)
     testing.expect(t,features_error==nil && len(features)==0,"a game ships what its assets draw of the optional features of the renderer")
+}
+
+// Exercise the real publish, reuse and ship paths with a tiny executable whose
+// exit code identifies the protocol it was built with.
+@(test)
+a_game_build_certifies_only_its_own_executable_and_cook :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    compiler,found:=compiler_find(#directory+"/../..")
+    if !testing.expect(t,found,"no Odin compiler") {return}
+    folder:=base.test_folder(t,"game-destinations")
+    if folder=="" {return}
+    engine,root:=fixture_write(t,folder,[][2]string{
+        {"engine/core/data.odin","package core\n"},
+        {"game/project.mirai",`{"name":"Destinations"}`},
+        {"game/assets/notes.txt",""},
+    })
+    p,error:=project.open(root,engine)
+    if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
+    defer project.close(&p)
+    assets:=project.path(root,"assets")
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    outputs:=[4]string{"","",project.path(folder,"A"),project.path(folder,"B")}
+    for version in 1..=2 {
+        source:=fmt.tprintf("package main\nimport \"core:os\"\nmain :: proc() {{os.exit(%d)}}\n",version)
+        if !testing.expect(t,os.write_entire_file(project.path(root,"main.odin"),source)==nil) {return}
+        id:=base.Asset_Id{1,u64(version)}
+        material_write(t,&types,project.path(assets,"tile.mat"),id,{},{})
+        for pass in 0..<2 {
+            if version==2 && pass==1 {testing.expect(t,os.remove_all(outputs[2])==nil)}
+            for output,i in outputs {
+                server:=i==1
+                job:=plugin_job(&p,compiler)
+                defer job_destroy(job)
+                job.target,job.server=.Game,server
+                job.published=target_output(&p,.Game,output,context.allocator,server)
+                job.staged=project.path(job.work,"game-test"+project.EXECUTABLE_SUFFIX)
+                job.flags={"build",root,"-o:minimal"}
+                job.stamp_file=project.path(job.work,"game.stamp")
+                job.sources_file=project.path(job.work,"game.sources.json")
+                job.sources_staged=project.path(job.work,"game-test.sources.json")
+                job.cook={assets=assets,output=project.path(os.dir(job.published),"assets"),
+                          server=server,code_roots={"tile.mat"},quick=true}
+                job_schedule(job)
+                result:=job_wait(job)
+                if !testing.expectf(t,result.status!=.Failed,"%v %v %s",result.failure,result.diagnostics,result.text) {return}
+                unchanged:=pass==1 && !(version==2 && i==2)
+                testing.expect_value(t,result.status,Status.Up_To_Date if unchanged else Status.Built)
+                testing.expect_value(t,result.cook.reused,int(unchanged))
+                testing.expect(t,len(result.cook.files)==1 && result.cook.files[0].id==id)
+                testing.expect(t,os.is_file(project.cache_path(os.dir(job.published),"game.cook")))
+                state,_,_,run_error:=subprocess.exec({command={job.published}},context.temp_allocator)
+                testing.expectf(t,run_error==nil && state.exit_code==version,"%s ran %d, wanted %d",job.published,state.exit_code,version)
+            }
+        }
+    }
 }

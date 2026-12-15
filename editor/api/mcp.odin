@@ -14,24 +14,24 @@ import "mirai:std/serial"
 // method is a tool named like it with dots as underscores; its input schema
 // is the JSON Schema of its params. A result is its JSON as text, what models
 // read; a failed call is a tool error carrying {"error":{code,message,data}}.
-// tools/list gives the tool docs, the basic tools of the editor (Core: what
-// an agent uses most) and the tool call, which runs any method by its name with its params, and
-// with them those of the plugins the header X-Mirai-Plugins names (* for
-// every method). An agent asks engine_describe for the schema of the rest:
-// each tool listed costs its schema in every turn of its model. tools/call
-// takes any of them by name too. Every tool also takes _select, and one
-// that is read-only _wait_until (fields.odin).
+// Listing a tool costs its schema on every turn. External clients discover
+// methods through engine_describe and invoke them through call or directly.
+// X-Mirai-Plugins expands the list without changing dispatch.
 
 MCP_VERSIONS :: [?]string{"2025-11-25","2025-06-18","2025-03-26","2024-11-05"}
 
 @(private)
 TOOLS_RESERVE :: 512
 
-// The tool that runs any method by its name: those of the plugins and of the
-// editor that tools/list does not give.
+MCP_INSTRUCTIONS :: "External clients get docs (when available), engine_describe and call. " +
+    "To list more tools, pass core, plugin names or both to mirai mcp --plugins " +
+    "(e.g. core,animation), or '*' for all external tools. Editor turns also get core and turn tools."
 MCP_CALL_TOOL :: "call"
 @(private)
-MCP_CALL_DESCRIPTION :: "Runs any method of the editor or of a plugin by its name (such as animation.request or panel.save) with its params. engine_describe is a short index of the methods; with methods (a list of names) it gives the JSON Schema of their params and result, and with plugin or prefix the summaries and guides of an area. Every method also takes _select (fields of its result to keep, such as a.b,c[0].d), and a read-only one _wait_until (a condition such as phase=Built, which it is called again until); a method that changes things is called once, and the wait goes on its status method."
+MCP_CALL_DESCRIPTION :: "Run any editor or plugin method by name, including batch. " +
+    "For schemas pass methods to engine_describe. For summaries pass prefix or plugin. " +
+    "Put _select (a.b,c[0].d) and _wait_until (phase=Built) inside params. " +
+    "Only read-only methods can wait. After a write, wait on its status method."
 MCP_CALL_SCHEMA :: `{"type":"object","properties":{"method":{"type":"string","description":"The name of the method, such as terrain.sculpt"},"params":{"type":"object","description":"Its params, as engine_describe gives their schema"}},"required":["method"],"additionalProperties":false}`
 
 @(private)
@@ -110,7 +110,7 @@ mcp_tools_list :: proc(s:^Server,req:^Request,w:^serial.Writer) -> (Error,bool) 
     }
     for i in start..<s.method_count {
         method:=&s.methods[i]
-        if !mcp_listed(method,s.client_plugins) || .Turn in method.flags && s.client_tag=="" {continue}
+        if !mcp_listed(s,method) {continue}
         mark:=w.count
         if listed>0 {raw(w,",")}
         raw(w,`{"name":`);serial.text_write_string(w,tool_name(method.name,buffer[:]))
@@ -141,16 +141,22 @@ mcp_tools_list :: proc(s:^Server,req:^Request,w:^serial.Writer) -> (Error,bool) 
     return {},true
 }
 
-// Whether tools/list gives the tool of method: a basic one of the editor,
-// one of a plugin that plugins (X-Mirai-Plugins) names, or any with *.
 @(private)
-mcp_listed :: proc(method:^Method,plugins:string) -> bool {
-    rest:=plugins
+mcp_listed :: proc(s:^Server,method:^Method) -> bool {
+    if method.handler==describe_handler {return true}
+    turn:=s.client_tag!=""
+    if !turn && .Turn in method.flags {return false}
+    group:=method.plugin
+    if group=="" && .Core in method.flags {
+        if turn {return true}
+        group="core"
+    }
+    rest:=s.client_plugins
     for name in strings.split_iterator(&rest,",") {
         trimmed:=strings.trim_space(name)
-        if trimmed=="*" || method.plugin!="" && trimmed==method.plugin {return true}
+        if trimmed=="*" || group!="" && trimmed==group {return true}
     }
-    return method.plugin=="" && .Core in method.flags
+    return false
 }
 
 @(private)

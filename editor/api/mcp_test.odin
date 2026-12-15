@@ -7,7 +7,6 @@ import "core:fmt"
 import "core:mem"
 import "core:net"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:thread"
@@ -15,10 +14,10 @@ import "core:time"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-mcp :: proc(t:^testing.T,f:^Fixture,body:string) -> json.Value {
-    status,response:=post(f,"/mcp",body)
-    testing.expectf(t,status==200,"HTTP %d: %s",status,response)
-    return parse_json(t,response)
+mcp :: proc(t:^testing.T,f:^Fixture,body:string,plugins:="",task:="") -> json.Value {
+    status,response,err:=client_post(server_port(&f.server),"/mcp",body,3000,context.temp_allocator,task,plugins)
+    testing.expectf(t,err.code==0 && status==200,"HTTP %d %s: %s",status,err.message,string(response))
+    return parse_json(t,string(response))
 }
 
 tool_text :: proc(t:^testing.T,reply:json.Value) -> json.Value {
@@ -300,10 +299,10 @@ mcp_notifications_are_accepted_and_pings_answered :: proc(t:^testing.T) {
 }
 
 @(test)
-mcp_lists_each_method_as_a_tool_with_its_input_and_object_output_schemas :: proc(t:^testing.T) {
+mcp_core_tools_have_input_schemas_and_annotations :: proc(t:^testing.T) {
     f:Fixture;if !fixture_start(&f,t) {return}
     defer fixture_finish(&f)
-    reply:=mcp(t,&f,`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+    reply:=mcp(t,&f,`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,"core")
     tools,ok:=at(reply,"result","tools").(json.Array)
     testing.expect(t,ok && len(tools)==9,"one tool per method of the core, and call")
     testing.expect_value(t,string_of(at(reply,"result","tools",8,"name")),MCP_CALL_TOOL)
@@ -326,32 +325,39 @@ mcp_lists_each_method_as_a_tool_with_its_input_and_object_output_schemas :: proc
 }
 
 @(test)
-mcp_lists_the_tools_of_the_plugins_that_x_mirai_plugins_names :: proc(t:^testing.T) {
-    f:Fixture;if !fixture_start(&f,t) {return}
+mcp_lists_discovery_tools_and_expands_by_header_or_editor_turn :: proc(t:^testing.T) {
+    f:Fixture;if !fixture_start(&f,t,{docs_root=#directory}) {return}
     defer fixture_finish(&f)
     fixture_plugins(t,&f)
-    testing.expect_value(t,method_register(&f.server,{name="body.push",summary="Pushes a body.",plugin="physics",params=type_info_of(Raw_Params),result=type_info_of(Raw_Result),writes_result=true,handler=raw_handler}),Register_Error.None)
-    names :: proc(t:^testing.T,f:^Fixture,plugins:string) -> []string {
-        status,body,err:=client_post(server_port(&f.server),"/mcp",`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,3000,context.temp_allocator,"",plugins)
-        testing.expectf(t,err.code==0 && status==200,"HTTP %d %s: %s",status,err.message,string(body))
-        tools,_:=at(parse_json(t,string(body)),"result","tools").(json.Array)
-        out:=make([]string,len(tools),context.temp_allocator)
-        for tool,i in tools {out[i]=string_of(at(tool,"name"))}
-        return out
+    testing.expect_value(t,method_register(&f.server,{name="body.push",plugin="physics",handler=proc(call:^Call) {}}),Register_Error.None)
+    for name in ([?]string{"chat.note","memory.save","view.viewport","finish"}) {
+        testing.expect_value(t,method_register(&f.server,{name=name,flags={.Core,.Turn},handler=proc(call:^Call) {}}),Register_Error.None)
     }
-    editor_only:=names(t,&f,"")
-    testing.expect_value(t,len(editor_only),9)
-    testing.expect(t,!slice.contains(editor_only,"anim_play") && !slice.contains(editor_only,"body_push"),"without the header only the tools of the editor")
-    one:=names(t,&f,"animation")
-    testing.expect_value(t,len(one),10)
-    testing.expect(t,slice.contains(one,"anim_play") && !slice.contains(one,"body_push"))
-    two:=names(t,&f,"physics, animation")
-    testing.expect_value(t,len(two),11)
-    all:=names(t,&f,"*")
-    testing.expect_value(t,len(all),12)
-    testing.expect(t,slice.contains(all,"batch") && !slice.contains(two,"batch"),"* also lists the tools of the editor that are not basic")
+    core :: " test_add test_echo test_fail test_shapes test_raw test_big test_broken"
+    turn :: " chat_note memory_save view_viewport finish"
+    cases:=[?]struct{plugins,task,extra:string}{
+        {"","",""},
+        {"core","",core},
+        {"animation",""," anim_play"},
+        {"physics, animation",""," anim_play body_push"},
+        {"core,animation","",core+" anim_play"},
+        {"*",""," batch"+core+" anim_play body_push"},
+        {"","7-0",core+turn},
+        {"animation","7-0",core+" anim_play"+turn},
+    }
+    for c in cases {
+        reply:=mcp(t,&f,`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,c.plugins,c.task)
+        tools,_:=at(reply,"result","tools").(json.Array)
+        names:=make([]string,len(tools),context.temp_allocator)
+        for tool,i in tools {names[i]=string_of(at(tool,"name"))}
+        got:=strings.join(names," ",context.temp_allocator)
+        want:=fmt.tprintf("docs engine_describe%s call",c.extra)
+        testing.expectf(t,got==want && at(reply,"result","nextCursor")==nil,"%v: got %s, want %s",c,got,want)
+    }
     reply:=mcp(t,&f,`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"anim_play","arguments":{"a":1,"b":2}}}`)
     testing.expect_value(t,integer(at(tool_text(t,reply),"sum")),3)
+    reply=mcp(t,&f,`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"call","arguments":{"method":"anim.play","params":{"a":3,"b":5}}}}`)
+    testing.expect_value(t,integer(at(tool_text(t,reply),"sum")),8)
     status,_,_:=client_post(server_port(&f.server),"/mcp",`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,3000,context.temp_allocator,"","anim;rm")
     testing.expect_value(t,status,400)
 }
@@ -367,7 +373,7 @@ mcp_lists_tools_in_pages_when_they_do_not_fit :: proc(t:^testing.T) {
     pages:=0
     for {
         body:=cursor==""?`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`:strings.concatenate({`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"cursor":"`,cursor,`"}}`},context.temp_allocator)
-        reply:=mcp(t,&f,body)
+        reply:=mcp(t,&f,body,"core")
         tools,ok:=at(reply,"result","tools").(json.Array)
         testing.expect(t,ok && len(tools)>0,"every page has tools")
         for tool in tools {append(&seen,string_of(at(tool,"name")))}
@@ -547,13 +553,14 @@ is_bool :: proc(value:json.Value,want:bool) -> bool {
 }
 
 @(test)
-mcp_lists_the_core_and_call_runs_any_other_method_by_its_name :: proc(t:^testing.T) {
+mcp_runs_unlisted_methods_by_name_and_through_call :: proc(t:^testing.T) {
     f:Fixture;if !fixture_start(&f,t) {return}
     defer fixture_finish(&f)
     testing.expect_value(t,method_register(&f.server,{name="rare.sum",summary="Adds two integers.",params=type_info_of(Add_Params),result=type_info_of(Add_Result),handler=add_handler}),Register_Error.None)
     reply:=mcp(t,&f,`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
     tools,_:=at(reply,"result","tools").(json.Array)
-    for tool in tools {testing.expect(t,string_of(at(tool,"name"))!="rare_sum","a method outside the core is not a tool of the list")}
+    testing.expect_value(t,len(tools),2)
+    testing.expect_value(t,string_of(at(reply,"result","tools",0,"name")),"engine_describe")
     call:=at(reply,"result","tools",len(tools)-1)
     testing.expect(t,string_of(at(call,"name"))==MCP_CALL_TOOL && string_of(at(call,"inputSchema","required",0))=="method")
     reply=mcp(t,&f,`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call","arguments":{"method":"rare.sum","params":{"a":2,"b":3}}}}`)
@@ -561,6 +568,10 @@ mcp_lists_the_core_and_call_runs_any_other_method_by_its_name :: proc(t:^testing
     testing.expect_value(t,integer(at(tool_text(t,reply),"sum")),5)
     reply=mcp(t,&f,`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rare_sum","arguments":{"a":1,"b":1}}}`)
     testing.expect_value(t,integer(at(tool_text(t,reply),"sum")),2)
+    reply=mcp(t,&f,`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"call",
+        "arguments":{"method":"batch","params":{"calls":[{"method":"rare.sum","params":{"a":3,"b":4}}],
+        "_select":"results[0].result.sum"}}}}`)
+    testing.expect_value(t,integer(at(tool_text(t,reply),"results[0].result.sum")),7)
     reply=mcp(t,&f,`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"call","arguments":{"method":"missing.thing"}}}`)
     testing.expect(t,strings.contains(string_of(at(reply,"error","message")),"engine_describe lists the methods"),"an unknown method says where the methods are")
     reply=mcp(t,&f,`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"call","arguments":{"params":{}}}}`)

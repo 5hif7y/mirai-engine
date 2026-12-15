@@ -46,6 +46,8 @@ Plugin-domain methods live in their owning skills:
 - `editor.input`: manual editor only; each event runs one real-input frame. Held keys/buttons
   replace the previous event; `mouse_position` and `mouse_delta` are mutually exclusive; macOS Cmd
   is `Left_Super`.
+- `view.viewport` reads the snapshot saved with an editor chat message. Outside a turn, supply
+  `request` (the snapshot folder under `.mirai/ai`). Use `capture` for a fresh image.
 - `capture` (GPU required; no document/history change): waits until `pending` clears and textures
   finish streaming. `ui:true` captures full window chrome (forbids `width`, `height`, `of`).
   Offscreen `debug` overlays (`bounds`, `trajectory`, plus plugin overlays such as `skeleton`,
@@ -191,7 +193,14 @@ Instance operations target `root`; `prefab.apply {target:"Base"}` fails `-32602`
   (case-insensitive `*` glob), sorted by `Path`, `Size` or `Used_By`.
 - `asset.import` blocks concurrent asset writes while running; re-importing preserves asset ids and
   document edits.
-- Undo rules: `asset.detach`, `records.*`, `material.*`, `material.program.edit`, `particle.*` and
+- `mirai records write` replaces all rows, keeping IDs for matching names. `patch` updates fields
+  of existing rows. With an open editor both use `author.apply`. For targeted edits, `records.set`
+  can rename a row without changing its ID. `records.add`, `records.move` and `records.remove`
+  insert, reorder or delete named rows without resending the table. `records.column.*` edits
+  an existing schema.
+  Each table change is one undo step. `records.import` reports rejected CSV rows and commits the
+  accepted rows together. `records.export` writes an external file outside undo.
+- Undo rules: `asset.detach`, `material.*`, `material.program.edit`, `particle.*` and
   `sound_set.set` are undo steps; `asset.delete` (trash, rejects open scenes and engine/plugin
   assets) and `asset.move` have no undo. All asset edits flush to disk at step end — use Kai
   sandboxes by default (`mirai session start --sandbox`).

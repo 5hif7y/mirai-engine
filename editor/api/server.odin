@@ -41,7 +41,7 @@ server_init :: proc(s:^Server,desc:Server_Desc) -> Init_Error {
     s.schema.unsized,s.schema.sparse=true,true
     s.name=clone_text(allocator,desc.name!=""?desc.name:"mirai")
     s.version=clone_text(allocator,desc.version!=""?desc.version:"1")
-    s.instructions=clone_text(allocator,desc.instructions!=""?desc.instructions:"engine_describe lists the methods and the plugins of the project; the tools of a plugin come with mirai mcp --plugins <names>.")
+    s.instructions=clone_text(allocator,desc.instructions!=""?desc.instructions:MCP_INSTRUCTIONS)
     s.docs_root=clone_text(allocator,desc.docs_root)
     serial.writer_init_fixed(&s.out,s.response[HEAD_ROOM:])
     serial.writer_init_fixed(&s.stage,s.staging)
@@ -324,11 +324,11 @@ head_parse :: proc(s:^Server,conn:^Conn,head:string) -> (status:int,message:stri
             for byte in value {if byte<'0' || byte>'9' {return 400,"invalid X-Mirai-Measure: the pid of the measurement"}}
             base.text_set(conn.measure[:],value)
         case strings.equal_fold(name,"x-mirai-plugins"):
-            if len(value)==0 || len(value)>=len(conn.plugins) {return 400,"invalid X-Mirai-Plugins: names of plugins separated by commas, or *"}
+            if len(value)==0 || len(value)>=len(conn.plugins) {return 400,"invalid X-Mirai-Plugins: core or plugin names separated by commas, or *"}
             if previous:=base.text_get(conn.plugins[:]);previous!="" && previous!=value {return 400,"conflicting X-Mirai-Plugins"}
             for byte in value {
                 if !(byte>='a' && byte<='z' || byte>='A' && byte<='Z' || byte>='0' && byte<='9' || byte=='_' || byte=='-' || byte=='.' || byte==',' || byte==' ' || byte=='*') {
-                    return 400,"invalid X-Mirai-Plugins: names of plugins separated by commas, or *"
+                    return 400,"invalid X-Mirai-Plugins: core or plugin names separated by commas, or *"
                 }
             }
             base.text_set(conn.plugins[:],value)

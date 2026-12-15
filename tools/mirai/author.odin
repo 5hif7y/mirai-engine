@@ -9,9 +9,9 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <document> [...] | check [<asset>...] [--project P]"
+UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <document | -> [...] | check [<asset>...] [--project P]"
 TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> [...] | export <file.csv> | import <file.csv>... [--project P]"
-SCENE_USAGE :: "scene read <scene|prefab>... [--out <file>] | write|patch <asset> <document> [...] [--revision R | --if-revision R] | check [<asset>...] [--project P]"
+SCENE_USAGE :: "scene read <scene|prefab>... [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>] | write|patch <asset> <document | -> [...] [--revision R | --if-revision R] | check [<asset>...] [--project P]"
 RECORDS_USAGE :: "records create <table> [<document>] | read <table>... [--out <file>] | write|patch <table> <document> [...] | check [<table>...] [--project P]"
 
 // The offline program refreshes scene layouts from source. Only checks and UI binding paths
@@ -87,7 +87,16 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
     expected,clean,valid:=workspace.author_revision_take(kind,rest)
     if !valid {fmt.eprintfln("Usage: mirai %s",usage);return 2}
     for at:=0;at<len(clean);at+=1 {
-        if kind=="asset" && (clean[at]=="--kind" || clean[at]=="--field" || clean[at]=="--offset") || clean[at]=="--out" && kind!="texts" || clean[at]=="--node" && kind=="ui" {at+=1;continue}
+        if kind=="asset" && (clean[at]=="--kind" || clean[at]=="--field" || clean[at]=="--offset") ||
+           clean[at]=="--out" && kind!="texts" ||
+           clean[at]=="--node" && kind=="ui" ||
+           kind=="scene" && clean[0]=="read" && (clean[at]=="--root" || clean[at]=="--entity" || clean[at]=="--name" || clean[at]=="--component") {
+            if at+1>=len(clean) {fmt.eprintfln("Usage: mirai %s",usage);return 2}
+            at+=1
+            continue
+        }
+        if kind=="scene" && clean[0]=="read" && clean[at]=="--summary" {continue}
+        if clean[at]=="-" && (kind=="scene" || kind=="ui") && (clean[0]=="write" || clean[0]=="patch") {continue}
         if !positional(clean[at]) {return argument_unknown(kind,clean[at])}
     }
     owner:=project_of(folder)
@@ -140,6 +149,7 @@ author_route :: proc(root,owner,kind:string,args:[]string,file:api.Port_File,exp
     request:=api.Author_Apply{expected=expected if expected!="" else revision.revision,kind=kind,verb=verb}
     request.edits=make([]api.Author_Edit,(len(args)-1)/stride,context.temp_allocator)
     assets:=project.folder_path(owner,.Assets,context.temp_allocator)
+    stdin_used:=false
     for &edit,i in request.edits {
         item:=args[1+i*stride:][:stride]
         if verb=="set" {edit={item[0],item[1],item[2]};continue}
@@ -148,8 +158,17 @@ author_route :: proc(root,owner,kind:string,args:[]string,file:api.Port_File,exp
             if edit.asset,local=author_asset(assets,item[0]);!local {return 1}
         }
         if verb=="create" && stride==1 {continue}
-        data,read:=os.read_entire_file(item[stride-1],context.temp_allocator)
-        if read!=nil {fmt.eprintfln("mirai: cannot read %s",item[stride-1]);return 1}
+        source:=item[stride-1]
+        if source=="-" && (kind=="scene" || kind=="ui") && (verb=="write" || verb=="patch") {
+            if stdin_used {fmt.eprintln("mirai: stdin '-' can only be used once");return 2}
+            stdin_used=true
+            data,ok:=author_read_stdin()
+            if !ok {fmt.eprintln("mirai: cannot read -");return 1}
+            edit.text=string(data)
+            continue
+        }
+        data,read:=os.read_entire_file(source,context.temp_allocator)
+        if read!=nil {fmt.eprintfln("mirai: cannot read %s",source);return 1}
         edit.text=string(data)
     }
     params,encoded:=serial.text_encode(request,.Line,context.temp_allocator)
@@ -174,21 +193,56 @@ author_asset :: proc(assets,named:string) -> (string,bool) {
 }
 
 @(private="file")
+author_read_stdin :: proc() -> ([]u8,bool) {
+    data:=make([dynamic]u8,context.temp_allocator)
+    chunk:[4096]u8
+    for {
+        n,err:=os.read(os.stdin,chunk[:])
+        if n>0 {
+            if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
+        }
+        if err==.EOF || (err==nil && n==0) {break}
+        if err!=nil {return nil,false}
+    }
+    return data[:],true
+}
+
+@(private="file")
 author_read :: proc(connection:Connection,owner:string,file:api.Port_File,args:[]string) -> int {
     names:=make([dynamic]string,context.temp_allocator)
     out:string
+    filter:api.Author_Read
     for at:=0;at<len(args);at+=1 {
-        if args[at]!="--out" {append(&names,args[at]);continue}
-        if at+1>=len(args) || out!="" {fmt.eprintln(SCENE_USAGE);return 2}
-        at+=1
-        out=args[at]
+        switch args[at] {
+        case "--out":
+            if at+1>=len(args) || out!="" {fmt.eprintln(SCENE_USAGE);return 2}
+            at+=1;out=args[at]
+        case "--root":
+            if at+1>=len(args) || filter.root!="" {fmt.eprintln(SCENE_USAGE);return 2}
+            at+=1;filter.root=args[at]
+        case "--entity":
+            if at+1>=len(args) || filter.entity!="" {fmt.eprintln(SCENE_USAGE);return 2}
+            at+=1;filter.entity=args[at]
+        case "--name":
+            if at+1>=len(args) || filter.name!="" {fmt.eprintln(SCENE_USAGE);return 2}
+            at+=1;filter.name=args[at]
+        case "--component":
+            if at+1>=len(args) || filter.component!="" {fmt.eprintln(SCENE_USAGE);return 2}
+            at+=1;filter.component=args[at]
+        case "--summary":
+            filter.summary=true
+        case:
+            append(&names,args[at])
+        }
     }
     if len(names)==0 || out!="" && len(names)!=1 {fmt.eprintln(SCENE_USAGE);return 2}
     assets:=project.folder_path(owner,.Assets,context.temp_allocator)
     for name in names {
         asset,local:=author_asset(assets,name)
         if !local {return 1}
-        params,encoded:=serial.text_encode(api.Author_Read{asset},.Line,context.temp_allocator)
+        request:=filter
+        request.asset=asset
+        params,encoded:=serial.text_encode(request,.Line,context.temp_allocator)
         if !encoded {fmt.eprintln("mirai: cannot encode the scene path");return 1}
         result,err,called:=rpc_call_waiting(connection,"author.read",string(params),1)
         if !called {return rpc_fail(err)}

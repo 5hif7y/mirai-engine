@@ -168,13 +168,134 @@ source_decl :: proc(b:^Schema_Source,key:string) -> (pkg:^Package,file:^ast.File
 }
 
 @(private="file")
+source_member_expr :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr,depth:int) ->
+    (from:^Package,at:^ast.File,value:^ast.Expr,found,is_zero:bool) {
+    if expr==nil || depth>serial.SCHEMA_MAX_DEPTH {return}
+    sel,is_sel:=expr.derived.(^ast.Selector_Expr)
+    if !is_sel {return}
+    owner_pkg,owner_file,owner_val:=source_decl(b,type_key(b.g,file,pkg,sel.expr))
+    if owner_val==nil {
+        owner_zero:bool
+        owner_pkg,owner_file,owner_val,found,owner_zero=source_member_expr(b,pkg,file,sel.expr,depth+1)
+        if !found {return}
+        if owner_zero {return owner_pkg,owner_file,nil,true,true}
+    }
+    for steps:=0;owner_val!=nil && steps<=serial.SCHEMA_MAX_DEPTH;steps+=1 {
+        if p,paren:=owner_val.derived.(^ast.Paren_Expr);paren {owner_val=p.expr;continue}
+        if _,is_id:=owner_val.derived.(^ast.Ident);is_id {
+            owner_pkg,owner_file,owner_val=source_decl(b,type_key(b.g,owner_file,owner_pkg,owner_val))
+            continue
+        }
+        if _,is_s:=owner_val.derived.(^ast.Selector_Expr);is_s {
+            next_pkg,next_file,next_val:=source_decl(b,type_key(b.g,owner_file,owner_pkg,owner_val))
+            if next_val!=nil {owner_pkg,owner_file,owner_val=next_pkg,next_file,next_val;continue}
+        }
+        break
+    }
+    lit,is_lit:=owner_val.derived.(^ast.Comp_Lit)
+    if !is_lit {return}
+    field_name:=sel.field.name
+    keyed:=false
+    for elem in lit.elems {
+        if pair,named:=elem.derived.(^ast.Field_Value);named {
+            keyed=true
+            if ident_name(pair.field)==field_name {return owner_pkg,owner_file,pair.value,true,false}
+        }
+    }
+    struct_idx:=source_type(b,owner_pkg,owner_file,lit.type,depth+1)
+    if struct_idx==serial.TYPE_NONE || b.schema.types[struct_idx].kind!=.Struct {return}
+    fields:=serial.schema_fields(&b.schema,struct_idx)
+    for field,i in fields {
+        if field.name!=field_name {continue}
+        if !keyed && i<len(lit.elems) {return owner_pkg,owner_file,lit.elems[i],true,false}
+        return owner_pkg,owner_file,nil,true,true
+    }
+    return
+}
+
+@(private="file")
+source_len :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr,depth:int) -> (count:int,ok:bool) {
+    if expr==nil || depth>serial.SCHEMA_MAX_DEPTH {return 0,false}
+    #partial switch e in expr.derived {
+    case ^ast.Paren_Expr:
+        return source_len(b,pkg,file,e.expr,depth+1)
+    case ^ast.Basic_Lit:
+        if e.tok.kind!=.String {return 0,false}
+        text:=e.tok.text
+        if len(text)>=2 && text[0]=='`' && text[len(text)-1]=='`' {return len(text)-2,true}
+        unquoted,_,unquote_err:=strconv.unquote_string(text,context.temp_allocator)
+        if unquote_err!=nil {return 0,false}
+        return len(unquoted),true
+    case ^ast.Enum_Type:
+        return len(e.fields),true
+    case ^ast.Distinct_Type:
+        return source_len(b,pkg,file,e.type,depth+1)
+    case ^ast.Array_Type:
+        if n,int_ok:=source_integer(b,pkg,file,e.len,depth+1);int_ok {return n,true}
+        if e.len!=nil {
+            enum_type:=source_type(b,pkg,file,e.len,depth+1)
+            if enum_type!=serial.TYPE_NONE && b.schema.types[enum_type].kind==.Enum {
+                n:=0
+                for choice,i in serial.schema_choices(&b.schema,enum_type) {
+                    if choice.value!=i64(i) {return 0,false}
+                    n=i+1
+                }
+                return n,true
+            }
+        }
+    case ^ast.Comp_Lit:
+        if e.type==nil {return 0,false}
+        if arr,is_arr:=e.type.derived.(^ast.Array_Type);is_arr {
+            if arr.len==nil {return 0,false}
+            if u,is_u:=arr.len.derived.(^ast.Unary_Expr);is_u && u.op.text=="?" {
+                next,highest:=0,0
+                for elem in e.elems {
+                    if pair,named:=elem.derived.(^ast.Field_Value);named {
+                        if rng,is_rng:=pair.field.derived.(^ast.Binary_Expr);is_rng && (rng.op.text=="..<" || rng.op.text=="..=") {
+                            hi:=source_integer(b,pkg,file,rng.right,depth+1) or_return
+                            next=hi if rng.op.text=="..<" else hi+1
+                        } else {
+                            idx:=source_integer(b,pkg,file,pair.field,depth+1) or_return
+                            if idx<0 {return 0,false}
+                            next=idx+1
+                        }
+                    } else {
+                        next+=1
+                    }
+                    highest=max(highest,next)
+                }
+                return highest,true
+            }
+            return source_len(b,pkg,file,e.type,depth+1)
+        }
+        return source_len(b,pkg,file,e.type,depth+1)
+    case ^ast.Ident,^ast.Selector_Expr:
+        from,at,v:=source_decl(b,type_key(b.g,file,pkg,expr))
+        if v!=nil {return source_len(b,from,at,v,depth+1)}
+        m_pkg,m_file,m_val,found,is_zero:=source_member_expr(b,pkg,file,expr,depth+1)
+        if found && !is_zero {return source_len(b,m_pkg,m_file,m_val,depth+1)}
+    }
+    return 0,false
+}
+
+@(private="file")
 source_integer :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr,depth:int) -> (number:int,ok:bool) {
     if expr==nil || depth>serial.SCHEMA_MAX_DEPTH {return 0,false}
     #partial switch e in expr.derived {
-    case ^ast.Basic_Lit: return strconv.parse_int(e.tok.text)
+    case ^ast.Basic_Lit:
+        if e.tok.kind==.Rune && len(e.tok.text)>=2 {
+            r,_,tail,unquote_err:=strconv.unquote_char(e.tok.text[1:len(e.tok.text)-1],'\'')
+            if unquote_err==nil && tail=="" {return int(r),true}
+            return 0,false
+        }
+        return strconv.parse_int(e.tok.text)
     case ^ast.Paren_Expr: return source_integer(b,pkg,file,e.expr,depth+1)
     case ^ast.Unary_Expr:
-        if e.op.text=="-" {n:=source_integer(b,pkg,file,e.expr,depth+1) or_return;return -n,true}
+        switch e.op.text {
+        case "+": return source_integer(b,pkg,file,e.expr,depth+1)
+        case "-": n:=source_integer(b,pkg,file,e.expr,depth+1) or_return;return -n,true
+        case "~": n:=source_integer(b,pkg,file,e.expr,depth+1) or_return;return ~n,true
+        }
     case ^ast.Call_Expr:
         if directive,config:=e.expr.derived.(^ast.Basic_Directive);config && directive.name=="config" && len(e.args)==2 {
             for define in b.defines {
@@ -182,6 +303,19 @@ source_integer :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Ex
                 if value!="" && name==ident_name(e.args[0]) {return strconv.parse_int(rest)}
             }
             return source_integer(b,pkg,file,e.args[1],depth+1)
+        }
+        op:=ident_name(e.expr)
+        if op=="len" && len(e.args)==1 {return source_len(b,pkg,file,e.args[0],depth+1)}
+        if (op=="min" || op=="max") && len(e.args)==2 {
+            a:=source_integer(b,pkg,file,e.args[0],depth+1) or_return
+            c:=source_integer(b,pkg,file,e.args[1],depth+1) or_return
+            return min(a,c) if op=="min" else max(a,c),true
+        }
+        if len(e.args)==1 {
+            cast_t:=source_type(b,pkg,file,e.expr,depth+1)
+            if cast_t!=serial.TYPE_NONE && (b.schema.types[cast_t].kind==.Int || b.schema.types[cast_t].kind==.Uint) {
+                return source_integer(b,pkg,file,e.args[0],depth+1)
+            }
         }
     case ^ast.Binary_Expr:
         a:=source_integer(b,pkg,file,e.left,depth+1) or_return
@@ -191,11 +325,21 @@ source_integer :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Ex
         case "-": return a-c,true
         case "*": return a*c,true
         case "/": if c!=0 && !(a==min(int) && c==-1) {return a/c,true}
+        case "%": if c!=0 && !(a==min(int) && c==-1) {return a%c,true}
         case "<<": if uint(c)<63 {return a<<uint(c),true}
+        case ">>": if uint(c)<63 {return a>>uint(c),true}
+        case "|": return a|c,true
+        case "&": return a&c,true
+        case "~": return a~c,true
         }
     case ^ast.Ident,^ast.Selector_Expr:
         from,at,v:=source_decl(b,type_key(b.g,file,pkg,expr))
-        return source_integer(b,from,at,v,depth+1)
+        if v!=nil {return source_integer(b,from,at,v,depth+1)}
+        m_pkg,m_file,m_val,found,is_zero:=source_member_expr(b,pkg,file,expr,depth+1)
+        if found {
+            if is_zero {return 0,true}
+            return source_integer(b,m_pkg,m_file,m_val,depth+1)
+        }
     }
     return 0,false
 }
@@ -398,15 +542,35 @@ source_number :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Exp
         floating=e.tok.kind==.Float
     case ^ast.Paren_Expr: return source_number(b,pkg,file,e.expr,depth+1)
     case ^ast.Unary_Expr:
+        if e.op.text=="+" {return source_number(b,pkg,file,e.expr,depth+1)}
         if e.op.text!="-" {return}
         value,floating,ok=source_number(b,pkg,file,e.expr,depth+1)
         value = -value
+    case ^ast.Call_Expr:
+        op:=ident_name(e.expr)
+        if op=="len" && len(e.args)==1 {
+            n,valid:=source_len(b,pkg,file,e.args[0],depth+1)
+            return f64(n),false,valid
+        }
+        if len(e.args)==1 {
+            cast_t:=source_type(b,pkg,file,e.expr,depth+1)
+            if cast_t!=serial.TYPE_NONE {
+                kind:=b.schema.types[cast_t].kind
+                if kind==.Float || kind==.Int || kind==.Uint {
+                    value,floating,ok=source_number(b,pkg,file,e.args[0],depth+1)
+                    if kind==.Float {floating=true}
+                    return
+                }
+            }
+        }
     case ^ast.Binary_Expr:
         a,fa,first:=source_number(b,pkg,file,e.left,depth+1)
         if !first {return}
         c,fc,second:=source_number(b,pkg,file,e.right,depth+1)
         if !second {return}
         switch e.op.text {
+        case "+": return a+c,fa || fc,true
+        case "-": return a-c,fa || fc,true
         case "*": return a*c,fa || fc,true
         case "/": if (fa || fc) && c!=0 {return a/c,true,true}
         }
@@ -414,10 +578,17 @@ source_number :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Exp
         key:=type_key(b.g,file,pkg,expr)
         switch key {
         case "core:math.PI": return math.PI,true,true
+        case "core:math.TAU": return math.TAU,true,true
         case "core:math.RAD_PER_DEG": return math.RAD_PER_DEG,true,true
+        case "core:math.DEG_PER_RAD": return math.DEG_PER_RAD,true,true
         }
         from,at,v:=source_decl(b,key)
-        return source_number(b,from,at,v,depth+1)
+        if v!=nil {return source_number(b,from,at,v,depth+1)}
+        m_pkg,m_file,m_val,found,is_zero:=source_member_expr(b,pkg,file,expr,depth+1)
+        if found {
+            if is_zero {return 0,false,true}
+            return source_number(b,m_pkg,m_file,m_val,depth+1)
+        }
     }
     return
 }
@@ -435,14 +606,34 @@ source_value :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr
         if name:=ident_name(expr);name=="true" || name=="false" {
             return serial.value_set(s,index,dst,"",name=="true")==.None
         }
+        if sel,is_sel:=expr.derived.(^ast.Selector_Expr);is_sel && t.kind==.Enum {
+            if source_type(b,pkg,file,sel.expr,depth+1)==index {
+                return serial.value_set(s,index,dst,"",sel.field.name)==.None
+            }
+        }
         from,at,v:=source_decl(b,type_key(b.g,file,pkg,expr))
-        return source_value(b,from,at,v,index,dst,depth+1)
+        if v!=nil {return source_value(b,from,at,v,index,dst,depth+1)}
+        m_pkg,m_file,m_val,found,is_zero:=source_member_expr(b,pkg,file,expr,depth+1)
+        if found {
+            if is_zero {mem.zero_slice(dst);return true}
+            return source_value(b,m_pkg,m_file,m_val,index,dst,depth+1)
+        }
+        return false
     case ^ast.Call_Expr:
         op:=ident_name(e.expr)
         if len(e.args)!=1 {return false}
+        if op=="len" {
+            n,valid:=source_len(b,pkg,file,e.args[0],depth+1)
+            if !valid {return false}
+            if t.kind==.Float {return serial.value_set(s,index,dst,"",f64(n))==.None}
+            return serial.value_set(s,index,dst,"",i64(n))==.None
+        }
         if op!="min" && op!="max" {
             if t.kind!=.Uint && t.kind!=.Int && t.kind!=.Float {return false}
-            if source_type(b,pkg,file,e.expr,depth+1)!=index {return false}
+            cast_t:=source_type(b,pkg,file,e.expr,depth+1)
+            if cast_t==serial.TYPE_NONE {return false}
+            cast_kind:=s.types[cast_t].kind
+            if cast_kind!=.Uint && cast_kind!=.Int && cast_kind!=.Float {return false}
             return source_value(b,pkg,file,e.args[0],index,dst,depth+1)
         }
         if source_type(b,pkg,file,e.args[0],depth+1)!=index {return false}
@@ -464,30 +655,85 @@ source_value :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr
         for elem in array.elems {if _,keyed:=elem.derived.(^ast.Field_Value);keyed {return false}}
         return source_value(b,from,at,array.elems[i],index,dst,depth+1)
     case ^ast.Comp_Lit:
-        for elem,n in e.elems {
-            value:=elem
-            child:serial.Type_Index
-            offset:u32
-            #partial switch t.kind {
-            case .Struct:
-                fields:=serial.schema_fields(s,index)
-                if n>=len(fields) {return false}
-                field:=&fields[n]
+        #partial switch t.kind {
+        case .Struct:
+            fields:=serial.schema_fields(s,index)
+            for elem,n in e.elems {
+                value:=elem
+                field:^serial.Field
                 if pair,named:=elem.derived.(^ast.Field_Value);named {
                     field=serial.schema_field(s,index,base.name_hash(ident_name(pair.field)))
                     if field==nil {return false}
                     value=pair.value
+                } else {
+                    if n>=len(fields) {return false}
+                    field=&fields[n]
                 }
                 if .Transient in field.flags {continue}
-                child,offset=field.type,field.offset
-            case .Array:
-                if n>=int(t.count) {return false}
-                child,offset=t.elem,u32(n)*s.types[t.elem].size
-            case: return false
+                elem_dst:=dst[field.offset:][:s.types[field.type].size]
+                mem.zero_slice(elem_dst)
+                if !source_value(b,pkg,file,value,field.type,elem_dst,depth+1) {return false}
             }
-            if !source_value(b,pkg,file,value,child,dst[offset:][:s.types[child].size],depth+1) {return false}
+            return true
+        case .Array:
+            elem_size:=s.types[t.elem].size
+            next:=0
+            for elem in e.elems {
+                if pair,named:=elem.derived.(^ast.Field_Value);named {
+                    if rng,is_rng:=pair.field.derived.(^ast.Binary_Expr);is_rng && (rng.op.text=="..<" || rng.op.text=="..=") {
+                        lo,lo_ok:=source_integer(b,pkg,file,rng.left,depth+1)
+                        hi,hi_ok:=source_integer(b,pkg,file,rng.right,depth+1)
+                        if !lo_ok || !hi_ok {return false}
+                        end:=hi if rng.op.text=="..<" else hi+1
+                        if lo<0 || end<lo || end>int(t.count) {return false}
+                        if lo<end {
+                            first:=dst[u32(lo)*elem_size:][:elem_size]
+                            mem.zero_slice(first)
+                            if !source_value(b,pkg,file,pair.value,t.elem,first,depth+1) {return false}
+                            for k in lo+1..<end {copy(dst[u32(k)*elem_size:][:elem_size],first)}
+                        }
+                        next=end
+                        continue
+                    }
+                    idx,idx_ok:=source_integer(b,pkg,file,pair.field,depth+1)
+                    if !idx_ok || idx<0 || idx>=int(t.count) {return false}
+                    slot:=dst[u32(idx)*elem_size:][:elem_size]
+                    mem.zero_slice(slot)
+                    if !source_value(b,pkg,file,pair.value,t.elem,slot,depth+1) {return false}
+                    next=idx+1
+                    continue
+                }
+                if next<0 || next>=int(t.count) {return false}
+                slot:=dst[u32(next)*elem_size:][:elem_size]
+                mem.zero_slice(slot)
+                if !source_value(b,pkg,file,elem,t.elem,slot,depth+1) {return false}
+                next+=1
+            }
+            return true
+        case .Bit_Set:
+            choices:=serial.schema_choices(s,index)
+            bits:[2]u64
+            for elem in e.elems {
+                name:string
+                #partial switch item in elem.derived {
+                case ^ast.Implicit_Selector_Expr: name=item.field.name
+                case ^ast.Selector_Expr: name=item.field.name
+                case: return false
+                }
+                matched:=false
+                for choice in choices {
+                    if choice.name!=name {continue}
+                    if choice.value<0 || choice.value>=i64(t.size)*8 {return false}
+                    bits[choice.value>>6]|=u64(1)<<uint(choice.value&63)
+                    matched=true
+                    break
+                }
+                if !matched {return false}
+            }
+            mem.copy(raw_data(dst),&bits,len(dst))
+            return true
+        case: return false
         }
-        return true
     case ^ast.Basic_Lit,^ast.Unary_Expr,^ast.Binary_Expr:
         if t.kind==.Float {
             v,_,parsed:=source_number(b,pkg,file,expr,depth)

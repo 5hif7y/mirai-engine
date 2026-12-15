@@ -298,3 +298,168 @@ demo_component_schemas_and_core_layouts_match_the_runtime :: proc(t:^testing.T) 
     testing.expect_value(t,checked,len(cases))
     testing.expect_value(t,progress,4)
 }
+
+@(test)
+offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=project.path_absolute(#directory+"../..")
+    folder:=base.test_folder(t,"offline-defaults")
+    if folder=="" {return}
+    if !testing.expect(t,base.make_directory_all(project.path(folder,"game"))==nil) {return}
+    if !testing.expect(t,os.write_entire_file(project.path(folder,"game","game.odin"),"package game\n")==nil) {return}
+    if !testing.expect(t,os.write_entire_file(project.path(folder,"project.mirai"),`{
+  "name": "Audit",
+  "version": "0.1.0",
+  "plugins": ["abilities","animation","behavior","cinematics","cloth","decals","deform","destruct","echo","fog","foliage","fsr","hair_strands","imprint","inventory","lens","locomotion","modular","monitors","multiplayer","navigation","paint","pcg","physics","physics_cache","playtest","portals","previews","prompts_kenney","ragdoll","shapes","spawn","streaming","t3","terrain","terrain_debris","tracy","ui_controls","ui_inspector","vehicles","vfx","water"]
+}`)==nil) {return}
+    p,problem:=project.open(folder,root)
+    if !testing.expectf(t,problem.code==.None,"%v",problem) {return}
+    defer project.close(&p)
+    out:=world_generate(&p,schema=true)
+    if !testing.expectf(t,len(out.errors)==0,"%v",out.errors) {return}
+    schema:serial.Schema
+    roots,_,err:=core.world_schema_read(out.schema,&schema)
+    if !testing.expect_value(t,err,serial.Schema_Error.None) {return}
+    defer serial.schema_destroy(&schema)
+    unlocked:=[]struct{library,name,want:string}{
+        {"input","Mount",`"exit_count": 1`},
+        {"volume","Spline",`"count": 2`},
+        {"navigation","Nav_Area",`"area": "blocked"`},
+        {"navigation","Nav_Link",`"enabled": true`},
+        {"decals","Decal",`"writes": ["Color", "Normal"]`},
+        {"shapes","Shape",`"point_count": 4`},
+        {"terrain","Terrain_Dust",`"channel": "dust"`},
+        {"terrain_debris","Terrain_Debris",`"pieces_per_tick": 8`},
+        {"pcg_shapes","Pcg_Shapes_Output",`"form": "Shape"`},
+        {"pcg_terrain","Pcg_Terrain_Stamp",`"smooth": 8`},
+    }
+    found:=make([]bool,len(unlocked))
+    unavailable:=0
+    for e in roots {
+        if e.storage || e.derived || e.place!=.World {continue}
+        testing.expectf(t,e.type!=serial.TYPE_NONE,"%s.%s has no schema type",e.library,e.name)
+        if e.default_unavailable {
+            unavailable+=1
+            testing.expectf(t,(e.library=="physics" && e.name=="Character") || (e.library=="destruct" && e.name=="Destructible"),
+                "unexpected unavailable default: %s.%s",e.library,e.name)
+            continue
+        }
+        for c,i in unlocked {
+            if e.library!=c.library || e.name!=c.name {continue}
+            found[i]=true
+            def:=schema.types[e.type].default
+            if !testing.expectf(t,len(def)>0,"%s.%s has empty default",c.library,c.name) {continue}
+            w:serial.Writer
+            serial.writer_init(&w)
+            serial.text_write(&w,&schema,e.type,def,.Line)
+            text:=string(serial.writer_bytes(&w))
+            testing.expectf(t,strings.contains(text,c.want),"%s.%s default missing %q: %s",c.library,c.name,c.want,text)
+            if c.library=="volume" && c.name=="Spline" {
+                testing.expectf(t,strings.contains(text,`[0, 0, -12]`) && strings.contains(text,`"width": 3`) && strings.contains(text,`"height": 0.05`),"volume.Spline default points: %s",text)
+            }
+        }
+    }
+    for ok,i in found {
+        testing.expectf(t,ok,"expected %s.%s in schema",unlocked[i].library,unlocked[i].name)
+    }
+    testing.expect_value(t,unavailable,2)
+}
+
+@(test)
+offline_schema_evaluates_len_and_constant_expressions :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    source:=`package game
+Tag :: enum u8 {Alpha,Beta,Gamma}
+Tags :: bit_set[Tag;u8]
+Fixed_Arr :: [5]f32
+INFERRED :: [?]i32{10,20,30}
+KEYED_INFERRED :: [?]i32{0=1,4=9}
+LABEL :: "hello"
+ESCAPED :: "a\nb"
+RAW :: ` + "`xyz`" + `
+Base_Cfg :: struct {weight:f32,step:i32}
+BASE_CFG_DEFAULT :: Base_Cfg{weight=2.5,step=4}
+@(names="CODE_") Code :: distinct u8
+RAW_CODE :: u8(7)
+CODE_OK :: Code(RAW_CODE)
+
+@(component)
+Const_Eval :: struct {
+    enum_len:i32,
+    arr_len:i32,
+    inline_arr_len:i32,
+    inferred_len:i32,
+    keyed_len:i32,
+    lit_len:i32,
+    const_str_len:i32,
+    esc_str_len:i32,
+    raw_str_len:i32,
+    slots:[len(Tag)]i32,
+    ranged:[4]i32,
+    letters:[4]u8 ` + "`mirai:\"text\"`" + `,
+    mask:Tags,
+    weight:f32,
+    step:i32,
+    code:Code,
+}
+CONST_EVAL_DEFAULT :: Const_Eval{
+    enum_len=len(Tag),
+    arr_len=len(Fixed_Arr),
+    inline_arr_len=len([3]u8),
+    inferred_len=len(INFERRED),
+    keyed_len=len(KEYED_INFERRED),
+    lit_len=len("abcd"),
+    const_str_len=len(LABEL),
+    esc_str_len=len(ESCAPED),
+    raw_str_len=len(RAW),
+    slots={0=11,2=33},
+    ranged={0..<2=5,2..=3=9},
+    letters={0='o',1='k'},
+    mask={.Alpha,.Gamma},
+    weight=BASE_CFG_DEFAULT.weight+0.5,
+    step=BASE_CFG_DEFAULT.step,
+    code=CODE_OK,
+}
+`
+    f:Records_Fixture
+    if !records_fixture(t,&f,source) {return}
+    out:=world_generate(&f.p,schema=true)
+    if !testing.expectf(t,len(out.errors)==0,"%v",out.errors) {return}
+    schema:serial.Schema
+    roots,_,err:=core.world_schema_read(out.schema,&schema)
+    if !testing.expect_value(t,err,serial.Schema_Error.None) {return}
+    defer serial.schema_destroy(&schema)
+    found:=false
+    for e in roots {
+        if e.name!="Const_Eval" {continue}
+        found=true
+        if !testing.expect(t,!e.default_unavailable && e.type!=serial.TYPE_NONE,"Const_Eval default evaluated offline") {return}
+        def:=schema.types[e.type].default
+        if !testing.expect(t,len(def)>0,"Const_Eval has default bytes") {return}
+        w:serial.Writer
+        serial.writer_init(&w)
+        serial.text_write(&w,&schema,e.type,def,.Line)
+        text:=string(serial.writer_bytes(&w))
+        for want in ([]string{
+            `"enum_len": 3`,
+            `"arr_len": 5`,
+            `"inline_arr_len": 3`,
+            `"inferred_len": 3`,
+            `"keyed_len": 5`,
+            `"lit_len": 4`,
+            `"const_str_len": 5`,
+            `"esc_str_len": 3`,
+            `"raw_str_len": 3`,
+            `"slots": [11, 0, 33]`,
+            `"ranged": [5, 5, 9, 9]`,
+            `"letters": "ok"`,
+            `"mask": ["Alpha", "Gamma"]`,
+            `"weight": 3`,
+            `"step": 4`,
+            `"code": "ok"`,
+        }) {
+            testing.expectf(t,strings.contains(text,want),"missing %q in %s",want,text)
+        }
+    }
+    testing.expect(t,found,"Const_Eval found in schema")
+}

@@ -359,7 +359,7 @@ author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t
     if !testing.expect_value(t,test_document_write(s,"level.scene"),Document_Error.None) {return}
     w:=edited_world(s)
     read_method:=api.Method{params_id=api.Author_Read,result_id=api.Author_Read_Result}
-    params:=api.Author_Read{"level.scene"}
+    params:=api.Author_Read{asset="level.scene"}
     result:api.Author_Read_Result
     read:=api.Call{method=&read_method,params=&params,result=&result,allocator=context.temp_allocator}
     api_author_read(s,&read)

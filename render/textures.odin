@@ -387,6 +387,25 @@ texture_pool_first :: proc(r: ^Renderer, data: Texture_Data) -> (first: int, byt
 	// A permanent reduction keeps at least this many texels on the long side.
 	FIXED_MIN_SIDE :: 64
 	streamed := texture_streamable(data)
+	if !streamed && bytes > room {
+		// Streams can give up everything but their last mip on the next retarget.
+		// Keep space for one shrink copy alongside its installed texture.
+		credit, shrink: u64
+		for &stream in r.textures.residency.streams[:r.textures.count] {
+			if stream.top + 1 >= stream.levels {continue}
+			credit += stream.chain[stream.top] - stream.chain[stream.levels - 1]
+			shrink = max(shrink, stream.chain[stream.top + 1])
+		}
+		// Earlier loads can already have spent some credit before streams shrink.
+		pool, _ := texture_pool_room(r)
+		over := r.textures.bytes - min(r.textures.bytes, pool)
+		credit -= min(credit, over)
+		if r.budget.limited {
+			headroom := residency_headroom(r)
+			credit = min(credit, headroom - min(headroom, room + shrink))
+		}
+		room += credit
+	}
 	for bytes > room && first + 1 < len(data.levels) {
 		if !streamed && max(data.width, data.height) >> uint(first + 1) < FIXED_MIN_SIDE {break}
 		bytes -= level_bytes(data, first)

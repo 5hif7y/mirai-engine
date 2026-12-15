@@ -60,6 +60,83 @@ a_context_takes_shared_controls_and_only_a_modal_one_hides_other_actions :: proc
     testing.expect(t,action(&actions,CONFIRM).pressed && !action(&actions,PAUSE).down)
 }
 
+@(test)
+a_non_modal_chord_takes_controls_only_while_in_use :: proc(t:^testing.T) {
+    m:=menu_bindings()
+    input_map_bind(&m,JUMP,binding_key(.S))
+    input_map_action(&m,SAVE,.Button)
+    input_map_bind(&m,SAVE,binding_chord(binding_key(.S),.Left_Control))
+    m.actions[SAVE].input_context=MENU
+    input_map_compile(&m)
+    menu:=Context_Stack{layers={0=MENU},count=1}
+    actions:Actions
+    for key in ([4]core.Key{.W,.A,.D,.S}) {
+        device:=core.Input{keys_down={key}}
+        actions_update(&actions,&m,&device,1.0/60,&menu)
+        testing.expect(t,action(&actions,MOVE).down)
+        testing.expect_value(t,action(&actions,JUMP).pressed,key==.S)
+        testing.expect(t,!action(&actions,SAVE).down)
+    }
+    device:=core.Input{keys_down={.Left_Control,.S}}
+    actions_update(&actions,&m,&device,1.0/60,&menu)
+    testing.expect(t,action(&actions,SAVE).pressed && action(&actions,JUMP).released)
+    testing.expect(t,!action(&actions,MOVE).down)
+    device.keys_down={.Left_Control,.W}
+    actions_update(&actions,&m,&device,1.0/60,&menu)
+    testing.expect(t,action(&actions,MOVE).down && action(&actions,SAVE).released)
+}
+
+@(test)
+only_matching_chords_on_shared_inputs_clash_between_contexts :: proc(t:^testing.T) {
+    s,w:=binding_key(.S),binding_key(.W)
+    ctrl_s:=binding_chord(s,.Left_Control)
+    Case :: struct {lower,upper:Input_Binding,clash:bool}
+    for c in ([]Case{
+        {ctrl_s,ctrl_s,true},
+        {binding_chord(s,.Left_Shift,.Left_Control),
+            binding_chord(s,.Left_Control,.Left_Shift),true},
+        {ctrl_s,binding_chord(w,.Left_Control),false},
+        {ctrl_s,binding_chord(s,.Left_Shift),false},
+    }) {
+        m:Input_Map
+        input_map_action(&m,JUMP,.Button)
+        input_map_bind(&m,JUMP,c.lower)
+        input_map_action(&m,SAVE,.Button)
+        input_map_bind(&m,SAVE,c.upper)
+        m.actions[SAVE].input_context=MENU
+        input_map_compile(&m)
+        menu:=Context_Stack{layers={0=MENU},count=1}
+        device:=core.Input{keys_down={.Left_Control,.Left_Shift,.S,.W}}
+        actions:Actions
+        actions_update(&actions,&m,&device,1.0/60,&menu)
+        testing.expect(t,action(&actions,SAVE).pressed)
+        testing.expect_value(t,action(&actions,JUMP).pressed,!c.clash)
+    }
+}
+
+@(test)
+pass_through_actions_leave_shared_controls_available :: proc(t:^testing.T) {
+    m:=menu_bindings()
+    m.actions[CONFIRM].pass_through=true
+    input_map_action(&m,SAVE,.Button)
+    input_map_bind(&m,SAVE,binding_chord(binding_key(.S),.Left_Control))
+    m.actions[SAVE].input_context=MENU
+    m.actions[SAVE].pass_through=true
+    menu:=Context_Stack{layers={0=MENU},count=1}
+    for mixed in ([2]bool{false,true}) {
+        if mixed {input_map_bind(&m,JUMP,binding_chord(binding_key(.J),.Left_Shift))}
+        input_map_compile(&m)
+        device:=core.Input{keys_down={.Space,.S}}
+        actions:Actions
+        actions_update(&actions,&m,&device,1.0/60,&menu)
+        testing.expect(t,action(&actions,CONFIRM).pressed && action(&actions,JUMP).pressed)
+        testing.expect(t,action(&actions,MOVE).down && !action(&actions,SAVE).down)
+        device.keys_down={.Left_Control,.S}
+        actions_update(&actions,&m,&device,1.0/60,&menu)
+        testing.expect(t,action(&actions,SAVE).pressed && action(&actions,MOVE).down)
+    }
+}
+
 // Owners put seats in contexts and take them out; the one entered last is on
 // top. What cannot be entered is a problem that says why.
 @(test)
@@ -86,6 +163,13 @@ seats_enter_and_leave_contexts_by_owner :: proc(t:^testing.T) {
     input_context_enter(&w.context_requests,inventory,core.NONE,MENU)
     input_contexts(core.ref(&w.entities),core.read(&w.seats),&w.runtime,&state,&w.context_requests,&problems)
     testing.expect(t,stack(&w.runtime,second).layers[1]==MAP)
+
+    // Changing only priority can move the newest entry below an older one.
+    input_context_enter(&w.context_requests,map_screen,second,MAP,modal=true,priority=-1)
+    input_contexts(core.ref(&w.entities),core.read(&w.seats),&w.runtime,&state,
+        &w.context_requests,&problems)
+    testing.expect_value(t,stack(&w.runtime,second),
+        Context_Stack{layers={0=MAP,1=MENU},count=2,modal=1})
 
     input_context_leave(&w.context_requests,inventory)
     input_contexts(core.ref(&w.entities),core.read(&w.seats),&w.runtime,&state,&w.context_requests,&problems)
@@ -137,6 +221,11 @@ input_settings_name_contexts_and_chords :: proc(t:^testing.T) {
         "the disabled chord cannot consume the base binding")
     actions_update(&actions,&m,&device,1.0/60,&menu)
     testing.expect(t,action(&actions,SAVE).pressed && !action(&actions,JUMP).down,"the menu takes S, and Ctrl+S saves")
+
+    input_settings_find(&settings,"save").driven.pass_through=true
+    input_map_make(&m,&info,&settings,&problems)
+    actions_update(&actions,&m,&device,1.0/60,&menu)
+    testing.expect(t,action(&actions,SAVE).down && action(&actions,JUMP).pressed)
 
     named:=make(map[typeid]serial.Named,context.temp_allocator)
     named[Input_Context]={choices={{"base",0},{"menu",1}}}
@@ -235,9 +324,11 @@ the_save_hook_restores_contexts_before_the_first_device_sample :: proc(t:^testin
     seat,owner:=core.create(&w.entities),core.create(&w.entities)
     core.add(&w.seats,seat,Seat{})
     test_world_settle(&w)
+    input_context_enter(&w.requests,core.NONE,core.NONE,MENU,modal=true,priority=5)
     input_context_enter(&w.requests,owner,seat,MAP)
-    input_context_enter(&w.requests,core.NONE,core.NONE,MENU,modal=true)
     input_contexts(core.ref(&w.entities),core.read(&w.seats),&w.states,&w.contexts,&w.requests,nil)
+    expected:=Context_Stack{layers={0=MAP,1=MENU},modal=2,count=2}
+    testing.expect_value(t,seat_runtime(core.ref(&w.states),seat).contexts,expected)
     if !testing.expect(t,core.world_prepare_save(test_world_ref(&w))) {return}
     test_world_settle(&w)
     testing.expect_value(t,core.count(&w.saved),2)
@@ -245,13 +336,15 @@ the_save_hook_restores_contexts_before_the_first_device_sample :: proc(t:^testin
     w.run.count=1
     w.mode.seat=seat
     w.bindings=menu_bindings()
+    w.bindings.actions[JUMP].input_context=MAP
+    input_map_compile(&w.bindings)
     w.device.keys_down={.Space}
     shared:Context_Host
     test_world_info(&w).loops[.Game][.Fixed](&w,&shared,nil,nil)
     state:=seat_runtime(core.ref(&w.states),seat)
     if !testing.expect(t,state!=nil) {return}
     testing.expect(t,in_context(&w.contexts,owner) && in_context(&w.contexts,core.NONE))
-    testing.expect_value(t,state.fed,Context_Stack{layers={0=MAP,1=MENU},modal=2,count=2})
+    testing.expect_value(t,state.fed,expected)
     testing.expect(t,action(&state.actions,CONFIRM).down && !action(&state.actions,JUMP).down)
     testing.expect_value(t,core.count(&w.saved),0)
     testing.expect_value(t,w.entities.alive,2)

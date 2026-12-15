@@ -51,8 +51,7 @@ Interaction_Test :: struct {
     sight_end:[3]f32,
     probes:int,
     solid:core.Entity,
-    hit_distance:f32,
-    walls:[]core.Entity, // what the fake probe hits, in order along any ray
+    hit:core.World_Hit,
 }
 
 @(private="file")
@@ -92,8 +91,9 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
             f:=cast(^Interaction_Test)user
             f.probes+=1
             f.sight_end=origin+direction*length
-            walls:=f.walls
-            return len(walls)>0?core.World_Hit{entity=walls[0],distance=f.hit_distance}:{},len(walls)>0
+            hit:=f.hit
+            hit.point=origin+direction*hit.distance
+            return hit,hit.collider!=core.NONE
         }},true
     }
     view:=Interaction_View{
@@ -121,8 +121,7 @@ look_probes_once_and_follows_the_hit_to_its_interactable :: proc(t:^testing.T) {
     core.add(&f.w.parents,frame,core.Parent{entity=door})
     item.reach,item.sight=4,false
     point:=interaction_target_add(f,{0,0,-0.5},item)
-    f.walls=[]core.Entity{f.solid}
-    f.hit_distance=1.5
+    f.hit={entity=f.solid,collider=f.solid,distance=1.5}
     interaction_tick(f,1)
     state,ok:=core.get(&f.w.states,f.actor)
     testing.expect(t,ok && state.target==door,"the surface is in reach even with a distant pivot")
@@ -130,17 +129,56 @@ look_probes_once_and_follows_the_hit_to_its_interactable :: proc(t:^testing.T) {
     testing.expect_value(t,f.sight_end,[3]f32{0,0,-4})
     core.edit(&f.w.worlds,door).position={0,0,-0.25}
     // The distant hit is out of reach. The door's own point still wins the cone.
-    f.hit_distance=3
+    f.hit.distance=3
     interaction_tick(f,2)
     state,_=core.get(&f.w.states,f.actor)
     testing.expect_value(t,state.target,door)
     testing.expect_value(t,f.probes,2)
-    f.walls=nil
+    f.hit={}
     core.edit(&f.w.worlds,door).position={0,0,-1}
     interaction_tick(f,3)
     state,_=core.get(&f.w.states,f.actor)
     testing.expect_value(t,state.target,point)
     testing.expect_value(t,f.probes,2)
+}
+
+@(test)
+look_resolves_the_nearest_interactable_from_the_hit_shape :: proc(t:^testing.T) {
+    Shape :: enum {Miss,Panel,Child,Wall}
+    Case :: struct {shape:Shape,x:f32,enabled,sight,focused:bool}
+    for c in ([]Case{
+        {.Panel,1,true,true,true},
+        {.Child,1,true,true,true},
+        {.Child,1,false,true,false},
+        {.Miss,1,true,true,false},
+        {.Miss,0,true,true,true},
+        {.Wall,0,true,true,false},
+        {.Wall,0,true,false,true},
+    }) {
+        f:=new(Interaction_Test)
+        defer free(f)
+        if !interaction_test_init(t,f) {return}
+        defer test_world_destroy(&f.w)
+        item:=INTERACTABLE_DEFAULT
+        item.mode,item.look_angle=.Look,1
+        body:=core.create(&f.w.entities)
+        if c.shape==.Panel || c.shape==.Child {core.add(&f.w.targets,body,item)}
+        item.enabled,item.sight=c.enabled,c.sight
+        panel:=interaction_target_add(f,{c.x,0,-1},item)
+        core.add(&f.w.parents,panel,core.Parent{entity=body})
+        shape:=core.create(&f.w.entities)
+        switch c.shape {
+        case .Miss:
+        case .Panel: f.hit={entity=body,collider=panel,distance=0.9}
+        case .Child,.Wall:
+            core.add(&f.w.parents,shape,core.Parent{entity=c.shape==.Child?panel:body})
+            f.hit={entity=body,collider=shape,distance=0.9}
+        }
+        interaction_tick(f,1)
+        state,_:=core.get(&f.w.states,f.actor)
+        want:=c.focused?panel:core.NONE
+        testing.expectf(t,state.target==want,"%v: %v",c,state.target)
+    }
 }
 
 @(test)
@@ -163,7 +201,7 @@ look_down_checks_the_back_of_the_body_only_from_a_camera_behind_it :: proc(t:^te
         item:=INTERACTABLE_DEFAULT
         item.mode=.Look
         target:=interaction_target_add(f,c.point,item)
-        if c.hit>0 {f.walls=[]core.Entity{target};f.hit_distance=c.hit}
+        if c.hit>0 {f.hit={entity=target,collider=target,distance=c.hit}}
         interaction_tick(f,1)
         state,_:=core.get(&f.w.states,f.actor)
         testing.expectf(t,state.target==(c.focused?target:core.NONE),"%v: %v",c,state.target)
@@ -190,14 +228,13 @@ look_cone_sight_priority_and_third_person_reach_apply_to_solid_targets :: proc(t
     interaction_tick(f,2)
     testing.expect_value(t,focused(f),core.NONE)
     core.edit(&f.w.targets,f.solid).look_angle=30
-    f.walls=[]core.Entity{wall}
+    f.hit={entity=wall,collider=wall}
     interaction_tick(f,3)
     testing.expect_value(t,focused(f),core.NONE)
     core.edit(&f.w.targets,f.solid).sight=false
     interaction_tick(f,4)
     testing.expect_value(t,focused(f),f.solid)
-    f.walls=[]core.Entity{f.solid}
-    f.hit_distance=1
+    f.hit={entity=f.solid,collider=f.solid,distance=1}
     item.mode,item.sight,item.priority=.Proximity,false,1
     nearby:=interaction_target_add(f,{1.5,0,0},item)
     interaction_tick(f,5)
@@ -212,7 +249,7 @@ look_cone_sight_priority_and_third_person_reach_apply_to_solid_targets :: proc(t
     core.edit(&f.w.worlds,f.solid).position={0,0,1}
     interaction_tick(f,7)
     testing.expect_value(t,focused(f),core.NONE)
-    f.walls=nil
+    f.hit={}
     interaction_tick(f,8)
     testing.expect_value(t,focused(f),core.NONE)
     core.edit(&f.w.worlds,f.solid).position={0,0,-1}
@@ -255,7 +292,7 @@ interaction_focuses_by_priority_distance_cone_and_sight :: proc(t:^testing.T) {
             made[i]=interaction_target_add(f,target.at,item)
         }
         wall:=core.create(&f.w.entities)
-        if c.walled {f.walls=[]core.Entity{wall}}
+        if c.walled {f.hit={entity=wall,collider=wall}}
         interaction_tick(f,1)
         state,found:=core.get(&f.w.states,f.actor)
         want:=c.focused>=0?made[c.focused]:core.NONE
@@ -377,7 +414,8 @@ interaction_uses_the_transformed_point_for_reach_look_and_sight :: proc(t:^testi
     state,found:=core.get(&f.w.states,f.actor)
     testing.expect(t,found && state.target==target)
     testing.expect_value(t,f.sight_end,[3]f32{0,0,-1})
-    f.walls=[]core.Entity{core.create(&f.w.entities)}
+    wall:=core.create(&f.w.entities)
+    f.hit={entity=wall,collider=wall}
     interaction_tick(f,2)
     state,_=core.get(&f.w.states,f.actor)
     testing.expect(t,state.target==core.NONE)
@@ -402,7 +440,7 @@ interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
     }
     sf.candidates=cands[:]
     // Sight hit on the owning entity itself must NOT self-block the spatial instance.
-    sf.walls=[]core.Entity{owner}
+    sf.hit={entity=owner,collider=owner}
     interaction_tick(sf,0)
     st,found:=core.get(&sf.w.states,sf.actor)
     testing.expect(t,found && st.target==owner && st.instance==inst_a,"focuses closer spatial instance")
@@ -442,13 +480,13 @@ interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
     interaction_tick(sf,6)
     st,_=core.get(&sf.w.states,sf.actor)
     testing.expect(t,st.target==owner && st.instance==inst_b,"higher priority spatial instance beats closer entity")
-    sf.walls=[]core.Entity{wall}
+    sf.hit={entity=wall,collider=wall}
     interaction_tick(sf,7)
     st,_=core.get(&sf.w.states,sf.actor)
     testing.expect(t,st.target==door && st.instance==0,"wall blocks sight of spatial instance, falling back to entity")
 
     // Providers supply final world points for entities too. Neither self nor NONE may win.
-    sf.walls=nil
+    sf.hit={}
     item:=INTERACTABLE_DEFAULT
     item.offset={10,0,0}
     for invalid,i in ([2]core.Entity{sf.actor,core.NONE}) {

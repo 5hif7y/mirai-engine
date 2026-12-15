@@ -121,9 +121,10 @@ the same attributes and no private paths. Declaration and parameter binding:
   `@inventory.count.<item>` for the bound entity. Include equipment in totals. Resolve item
   records again when their generation changes. The game supplies labels and icons separately.
 - **Rank interaction candidates together.** Compare direct Look hits, cone points, Proximity
-  and spatial providers by priority. Prefer a direct hit on ties. Check sight only if requested
-  and keep third-person Look targets in front of the actor. Expose a spatial query as the
-  default of a `@(storage,life="host",shared)` struct whose only field is
+  and spatial providers by priority. Prefer a direct hit on ties. Resolve the nearest target
+  from `World_Hit.collider` and measure reach at the surface. Use the same collider ancestry for
+  requested point sight checks. Keep third-person Look targets in front of the actor.
+  Expose a spatial query as the default of a `@(storage,life="host",shared)` struct holding only
   `scene.Interaction_Provider`. The scene discovers it through `host.provider_is` on every
   world, including resimulation. Read the world's index without allocating in the query.
 - **Finish contributing layers deterministically.** Use the highest priority explicit finish,

@@ -214,7 +214,9 @@ The generator binds one runtime `world_query_open` in `World_Info`. Physics mark
 `World_Query` for cameras, rigs and interaction without importing physics. Without a provider or
 a ready simulation it returns an empty query. `support` tracks moving ground.
 
-`probe` sees the simulation tick. For presentation, `sweep_drawn` returns the first blocking
+`probe` sees the simulation tick. `World_Hit.entity` identifies the body and `collider` identifies
+the entity carrying the shape. They coincide for a standalone collider.
+For presentation, `sweep_drawn` returns the first blocking
 fraction along a sphere's path. Share a fresh `World_Sample` across the casts of one frame, with
 its `World_Transform` table, `Propagation` and `alpha`. The first cast caches the motion bound in
 the sample. Discard it when the world or alpha changes.

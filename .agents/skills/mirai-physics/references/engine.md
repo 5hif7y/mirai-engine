@@ -255,6 +255,9 @@ predicate, told whether the body moves, drops entities before they take a result
 publishes `core.World_Queries` for physics-agnostic plugins; `collider_debug_draw`/`collider_bounds`
 draw editor wireframes.
 
+`World_Query.probe` preserves the body in `World_Hit.entity` and the compound child in
+`World_Hit.collider`. Shapes owned by a library report its entity for both fields.
+
 `World_Query.sweep_drawn` uses the same sphere cast as the tick. At alpha below one, the first
 cast bounds translation and rotation over `Propagation.moving` once for all views. This expands
 only the dynamic tree search. Each candidate uses the drawn pose of its body with the local

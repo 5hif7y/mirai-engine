@@ -9,6 +9,7 @@ World_Hit :: struct {
     point,normal:[3]f32,
     distance:f32,
     entity:Entity,                  // the body hit
+    collider:Entity,                // the entity carrying the hit shape, or the body itself
     support:u64,                    // what was hit, whose motion what stands on it follows
     support_transform:mm.Transform, // where the support is
 }

@@ -31,7 +31,17 @@ query_probe :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore
         hit=sweep(state,Sphere{radius},origin,1,direction,length,ignore,filter) or_return
     } else {hit=raycast(state,origin,direction,length,ignore,filter) or_return}
     support:=sim.body_transform(&state.world,hit.body)
-    return {hit.point,hit.normal,hit.distance,hit.entity,u64(hit.body),{support.p,support.q,{1,1,1}}},true
+    // Owned shapes carry instance keys. Only a compound child names a separate entity.
+    if owner,owned:=owned_body_of(state.ptr,hit.body);owned {
+        hit.entity,hit.collider=owner.entity,owner.entity
+    } else if hit.collider!=hit.entity && body_of(state,hit.collider)!=hit.body {
+        hit.collider=hit.entity
+    }
+    return {
+        point=hit.point,normal=hit.normal,distance=hit.distance,
+        entity=hit.entity,collider=hit.collider,
+        support=u64(hit.body),support_transform={support.p,support.q,{1,1,1}},
+    },true
 }
 
 @(private)

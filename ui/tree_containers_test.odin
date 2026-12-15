@@ -723,6 +723,41 @@ arrows_keep_the_nearest_column_or_row_between_a_grid_and_floating_lists :: proc(
 }
 
 @(test)
+arrows_rank_forward_edges_by_gap_and_cross_span :: proc(t:^testing.T) {
+    ctx:Context
+    desc:=TEST_SMALL
+    desc.navigation=true
+    if !testing.expect(t,test_context_init(&ctx,desc)) {return}
+    defer context_destroy(&ctx)
+    s:Test_Containers
+    test_containers_init(t,&s)
+    defer test_containers_destroy(&s)
+    tree_node(&s.tree,-1,{kind=.Checkbox,name="check",layout={width=fixed(40),height=fixed(30)}})
+    tree_node(&s.tree,-1,{kind=.Slider,name="slider",range={0,1,.1},
+        layout={width=fixed(400),height=fixed(30)}})
+    tree_node(&s.tree,-1,{kind=.Button,name="button",layout={width=fixed(40),height=fixed(30)}})
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host)) {return}
+    input:=test_input()
+    test_frame(&ctx,&input,test_containers_build,&s)
+    check:=tree_element_id(&ctx,"check")
+    slider:=tree_element_id(&ctx,"slider")
+    button:=tree_element_id(&ctx,"button")
+    for c in ([]struct{key:Key,check,slider,button:Rect,want:Id}{
+        {.Down, {0,0,40,30},  {0,40,400,30}, {0,100,40,30},slider},
+        {.Right,{0,0,400,30}, {380,0,40,30}, {460,0,40,30},button},
+        {.Down, {0,0,40,30},  {35,40,10,30}, {0,65,40,30}, button},
+    }) {
+        widget_previous(&ctx,check).rect=c.check
+        widget_previous(&ctx,slider).rect=c.slider
+        widget_previous(&ctx,button).rect=c.button
+        focus_set(&ctx,check)
+        test_key(&input,c.key)
+        test_frame(&ctx,&input,test_containers_build,&s)
+        testing.expectf(t,ctx.focus==c.want,"%v from %v with slider %v",c.key,c.check,c.slider)
+    }
+}
+
+@(test)
 arrows_align_facing_edges_across_fractional_rows_and_wraps :: proc(t:^testing.T) {
     ctx:Context
     desc:=TEST_SMALL

@@ -253,8 +253,7 @@ focus_neighbor :: proc(ctx:^Context,from_id:Id,direction:[2]f32) -> Id {
     return 0
 }
 
-// Manhattan distance between the outgoing and incoming edge centers. On wrap the
-// search starts at the opposite edge of the group, aligned with the same row or column.
+// On wrap the search starts at the opposite group edge in the same row or column.
 @(private)
 focus_nearest :: proc(ctx:^Context,from:^Widget,direction:[2]f32,wrap:Rect={}) -> ^Widget {
     axis:=0 if direction.x!=0 else 1
@@ -276,14 +275,17 @@ focus_nearest :: proc(ctx:^Context,from:^Widget,direction:[2]f32,wrap:Rect={}) -
         across:=abs(point[cross]-center[cross])
         facing:=across<half[cross]+extent[cross]
         if best_facing && !facing {continue}
+        incoming:=point-extent*direction
+        gap:=(incoming[axis]-origin[axis])*direction[axis]
         if wrap!={} {
             if !rect_contains(wrap,point) {continue}
         } else {
             along:=(point[axis]-center[axis])*direction[axis]
-            if along<=.5 || !facing && across>along*2 {continue}
+            overlap:=min(half[axis],extent[axis])*.5
+            if along<=.5 || gap < -overlap || !facing && across>along*2 {continue}
         }
-        incoming:=point-extent*direction
-        score:=abs(incoming[axis]-origin[axis])+across
+        cross_dist:=max(f32(0),across-extent[cross])
+        score:=max(gap,0)+cross_dist*2+across*1e-3
         if facing && !best_facing || score<best_score {
             best,best_facing,best_score=&w,facing,score
         }

@@ -139,8 +139,10 @@ times text opacity on both light and dark backgrounds.
 `navigation`: Tab/`order`, directional arrows/gamepad, `Focus_Link`, `Focus_Group`, `nav_group`,
 `unfocusable`, popup/modal layer lock, and click-outside hiding only the focus ring (editor clears
 focus). Arrows prefer widgets that face the current one, then candidates in a forward cone.
-They minimize Manhattan distance between outgoing and incoming edge centers. Wrapping starts
-at the opposite group edge with the same cross-axis alignment.
+Arrows allow edge overlap up to a quarter of the smaller widget's size along the travel axis.
+They rank by forward gap plus twice the distance from the current center to the candidate's
+cross-axis span, with center alignment breaking close ties. Wrapping starts at the opposite
+group edge with the same cross-axis alignment.
 `escape(ctx)` fires once if no field/popup consumed Escape/`Pad.Cancel`.
 
 ## Widgets

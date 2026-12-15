@@ -51,10 +51,17 @@ animation_locomotion :: proc(
         }
         if set==nil || len(set.set.match.clips)==0 && len(set.set.chooser)==0 {continue}
         going,_:=core.get(motions,entity)
-        state,_:=core.get(found,entity)
+        state,has_state:=core.get(found,entity)
         playing,matching:=anim.animation_match(playback,entity)
-        goal:=locomotion_goal(entity,character,going.linear,state.wall_normal)
-        walking:=character.mode==locomotion.MODE_WALKING || character.mode==locomotion.MODE_CROUCHING
+        shown:=character
+        // Physics ran after locomotion_step: if a freshly spawned or newly grounded walker is
+        // already standing (or its capsule has not stepped once yet), avoid a 1-tick Fall -> Land.
+        if shown.mode==locomotion.MODE_FALLING && !shown.jumped && core.has(walks,entity) &&
+            (has_state && (state.standing || state.height==0)) {
+            shown.mode=locomotion.MODE_CROUCHING if shown.crouched else locomotion.MODE_WALKING
+        }
+        goal:=locomotion_goal(entity,shown,going.linear,state.wall_normal)
+        walking:=shown.mode==locomotion.MODE_WALKING || shown.mode==locomotion.MODE_CROUCHING
         if walking && state.standing {
             goal.reference=state.ground_velocity
         } else if character.mode==locomotion.MODE_SWIMMING && .In_Fluid in state.fluid {

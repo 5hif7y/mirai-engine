@@ -302,3 +302,33 @@ mantle_targets_the_first_sample_and_releases_once_with_or_without_matching :: pr
         testing.expect_value(t,len(b.requests.warps.items),0)
     }
 }
+
+@(test)
+grounded_or_unstepped_walker_avoids_initial_falling_match :: proc(t:^testing.T) {
+    Case :: struct {
+        name:     string,
+        state:    locomotion.Locomotion_State,
+        ground:   phys.Character_State,
+        has_walk: bool,
+        want:     locomotion.Locomotion_Mode,
+    }
+    cases:=[?]Case{
+        {"unstepped walker before physics probe",{mode=locomotion.MODE_FALLING},{},true,locomotion.MODE_WALKING},
+        {"walker already grounded by physics_step",{mode=locomotion.MODE_FALLING},{standing=true,height=1.8},true,locomotion.MODE_WALKING},
+        {"genuinely airborne walker keeps falling",{mode=locomotion.MODE_FALLING},{standing=false,height=1.8},true,locomotion.MODE_FALLING},
+        {"jumping walker keeps falling even on takeoff tick",{mode=locomotion.MODE_FALLING,jumped=true},{standing=true,height=1.8},true,locomotion.MODE_FALLING},
+        {"non-walker keeps falling",{mode=locomotion.MODE_FALLING},{standing=true,height=1.8},false,locomotion.MODE_FALLING},
+    }
+    for c in cases {
+        b:Bridge
+        bridge_init(&b,c.state,{},mm.QUAT_IDENTITY)
+        defer bridge_destroy(&b)
+        if c.has_walk {core.add(&b.tables.walks,b.actor,locomotion.WALK_DEFAULT);core.table_settle(&b.tables.walks,&b.entities)}
+        core.add(&b.tables.found,b.actor,c.ground)
+        core.table_settle(&b.tables.found,&b.entities)
+        bridge_tick(&b)
+        if testing.expectf(t,len(b.requests.match_goals.items)==1,"%s",c.name) {
+            testing.expectf(t,b.requests.match_goals.items[0].mode==u16(c.want),"%s: got %v want %v",c.name,b.requests.match_goals.items[0].mode,c.want)
+        }
+    }
+}

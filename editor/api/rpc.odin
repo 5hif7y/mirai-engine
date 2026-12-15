@@ -227,19 +227,16 @@ methods_similar :: proc(s:^Server,name:string) -> string {
     similar:=names_similar(names,name,allocator)
     doing:=""
     if best:=methods_doing(s,name,1,allocator);len(best)>0 {
-        summary:=best[0].summary
-        if cut:=strings.index(summary,". ");cut>0 {summary=summary[:cut]}
-        doing=format_text(allocator,"; what it asks is done by %s (%s): its params and an example are in the data of this error",best[0].name,summary)
+        summary:=summary_brief(best[0].summary)
+        doing=summary!=""?format_text(allocator,"; done by %s (%s)",best[0].name,summary):format_text(allocator,"; done by %s",best[0].name)
     }
     return format_text(allocator,"%s%s",doing,similar!=""?format_text(allocator,"; similar: %s",similar):"")
 }
 
-// The data of an error about a method that is not there: the params of the
-// method that does what its name asks, with an example; "" without one.
+// Unknown-method errors name the top match in the message without dumping usage.
 @(private)
 methods_doing_usage :: proc(s:^Server,name:string) -> string {
-    best:=methods_doing(s,name,1,base.arena_allocator(&s.scratch))
-    return params_usage(s,best[0]) if len(best)>0 else ""
+    return ""
 }
 
 // Words a method name or a query may use for what a summary says otherwise:
@@ -322,8 +319,8 @@ words_alike :: proc(word:string,allocator:runtime.Allocator) -> []string {
     return out[:]
 }
 
-// Up to a dozen of names that look like name: those that contain its last word
-// first, then the others of its namespace (scene. of scene.spawn).
+// Up to SIMILAR_NAMES names that look like name: those that contain its last
+// word first, then the others of its namespace (scene. of scene.spawn).
 names_similar :: proc(names:[]string,name:string,allocator:runtime.Allocator) -> string {
     dot:=strings.last_index_byte(name,'.')
     namespace:=name[:dot+1]
@@ -342,13 +339,13 @@ names_similar :: proc(names:[]string,name:string,allocator:runtime.Allocator) ->
 }
 
 @(private)
-SIMILAR_NAMES :: 12
+SIMILAR_NAMES :: 5
 
 @(private)
 rpc_dispatch :: proc(s:^Server,req:^Request,w:^serial.Writer) -> (Error,bool) {
     method:=method_find(s,req.method)
     if method==nil {
-        return {METHOD_NOT_FOUND,format_text(base.arena_allocator(&s.scratch),"unknown method %q%s",shorten(req.method),methods_similar(s,req.method)),methods_doing_usage(s,req.method)},false
+        return {METHOD_NOT_FOUND,format_text(base.arena_allocator(&s.scratch),"unknown method %q%s",shorten(req.method),methods_similar(s,req.method)),""},false
     }
     start:=w.count
     err,ok,selected,note:=method_call(s,method,req.has_params?req.params:"{}",w)
@@ -379,7 +376,9 @@ params_parse :: proc(s:^Server,method:^Method,params:string,bytes:[]u8,r:^serial
 params_parse_error :: proc(s:^Server,method:^Method,text:string,r:^serial.Text_Reader) -> Error {
     if r.error.code==.Unknown_Entity {return {INVALID_PARAMS,serial.text_error_message(r,allocator=base.arena_allocator(&s.scratch)),""}}
     err:=text_error(s,"invalid params",text,r)
-    if r.error.code!=.Unknown_Asset {err.data=params_usage(s,method,serial.text_error_field(r,base.arena_allocator(&s.scratch)))}
+    if r.error.code!=.Unknown_Asset {
+        err.data=params_usage(s,method,serial.text_error_field(r,base.arena_allocator(&s.scratch)),string(r.error.path[:r.error.path_length]))
+    }
     return err
 }
 
@@ -409,7 +408,7 @@ params_read :: proc(s:^Server,method:^Method,params:string) -> (bytes:[]u8,shape
         problem:string
         shaped,problem=params_shape(s,params_schema_text(s,method),params)
         if s.scratch.failed!=failed {return nil,params,scratch_error(s),false}
-        if problem!="" {return nil,params,{INVALID_PARAMS,problem,params_usage(s,method)},false}
+        if problem!="" {return nil,params,{INVALID_PARAMS,problem,params_usage(s,method,offending_field=problem)},false}
         if shaped==params {return nil,params,first,false}
         if !params_parse(s,method,shaped,bytes,&r) {
             if s.scratch.failed!=failed {return nil,params,scratch_error(s),false}
@@ -424,7 +423,7 @@ params_read :: proc(s:^Server,method:^Method,params:string) -> (bytes:[]u8,shape
     serial.text_reader_init(&again,shaped,allocator)
     if !check_given(&checker,&again,method.params,bytes[:type.size]) {
         if s.scratch.failed!=failed {return nil,params,scratch_error(s),false}
-        return nil,params,{INVALID_PARAMS,checker.message!=""?checker.message:"invalid params",checker.ranged?"":params_usage(s,method)},false
+        return nil,params,{INVALID_PARAMS,checker.message!=""?checker.message:"invalid params",checker.ranged?"":params_usage(s,method,offending_field=checker.message)},false
     }
     s.clamped=checker.clamped
     return bytes,shaped,{},true

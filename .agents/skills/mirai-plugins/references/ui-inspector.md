@@ -46,50 +46,20 @@ revisits changed files and their consumers, and checks all files after a build.
 
 ## API
 
-Agents author `.ui` files via JSON documents without opening tabs; fields match `ui.Tree_Node`,
-`ui.Node_Style`, and `ui.Tree_Image` (`engine.describe`). Nodes are addressed by name or `#row`.
-Invalid writes change nothing and report location (`nodes[0].children[2]: ...`).
+Inspect exact schemas and parameters with `mirai rpc describe ui.*` and `texts.*` (fields match
+`ui.Tree_Node`, `ui.Node_Style`, and `ui.Tree_Image` via `engine.describe`). Key invariants:
 
-- `ui.inspect`: dumps whole `.ui` or `node` subtree as `ui.write`-compatible JSON (`use`, `params`,
-  `tokens`, `styles`, `animations`, nested `nodes` with non-default fields).
-- `ui.write`: applies document in one history step (creates file if absent; `document=@file` on
-  CLI). Nodes match by `(name, kind)` (unnamed by slot) and keep instance overrides; omitted nodes
-  delete; omitted fields reset to type default; omitting `nodes` edits only named tokens/styles/
-  animations (`null` deletes unused ones). `look` defines inline style (with `extends` for
-  override). `key` marks `Localized` (`""` auto-derives key from `text` and writes `.strings`;
-  [texts](../../../../docs/game/ui/texts.md)). `use` adds/prunes imported `.ui` libraries (fails if
-  still referenced). Paths (`bind_*`, inline `text`, `set`, `data`, widget params) are validated
-  against game types (`document_paths_check`, skipping `@` widget paths). Widget uses name their
-  parameters in JSON.
-- `ui.capture`: renders `.ui` offscreen at design size × density with `Scene`/`Checker`/`Color`
-  background, forced `node` `states`, `variant`, `language`, `family`, and `seconds` elapsed.
-- `ui.describe` lists kinds, widgets and their keys. `ui.paths` offers enum names and write
-  behavior. `ui.patch` accepts one operation or a batch (`set`, `insert`, `move`, `rename`,
-  `remove`) against named nodes. Validate the whole result before writing it as one history step.
-  [Local pages](../../../../docs/game/ui/menus-settings.md#add-a-page) bind a `Switcher` to
-  `$page`. Buttons use `set` or `back`. A `Radio` writes its `value` to `bind_value`.
-- `ui.check`, `ui.path.rename`, and `texts.list`/`set`/`missing`/`export`/`import`.
-
-```sh
-mirai rpc ui.inspect asset=hud/hud.ui node=hud
-mirai rpc ui.write asset=hud/hud.ui document=@hud.json
-mirai rpc ui.capture asset=hud/hud.ui background=Checker \
-  node=menu states='["Hovered"]' seconds=0.5
-mirai texts export texts.csv && mirai texts import texts.csv
-```
-
-```json
-{
-  "styles": {"card": {"family": "Box", "radius": 8, "defaults": ["Box"]}},
-  "nodes": [{
-    "name": "hud", "kind": "Box", "style": "card",
-    "children": [
-      {"name": "title", "kind": "Text", "key": "hud.trips", "text": "Trips {trips}"},
-      {"name": "fuel", "kind": "Progress", "bind_value": "fuel"}
-    ]
-  }]
-}
-```
+- Agents author `.ui` JSON headlessly without opening tabs, addressing nodes by name or `#row`.
+  Every write (`ui.write`, `ui.patch`) validates the full document before committing as one undo
+  step; invalid writes change nothing and report the failing path (`nodes[0].children[2]: ...`).
+- `ui.write` matches nodes by `(name, kind)` (unnamed by slot) preserving instance overrides;
+  omitted nodes delete, omitted fields reset to defaults, and omitting `nodes` updates only
+  `tokens`/`styles`/`animations` (`null` removes unused entries).
+- `key: ""` auto-derives a `.strings` key from `text` ([texts](../../../../docs/game/ui/texts.md));
+  pruning `use` fails while still referenced; binding paths (`bind_*`, `text`, `set`, `data`,
+  widget params) validate against game types (`document_paths_check`, skipping `@` widget paths).
+- Local pages ([menus](../../../../docs/game/ui/menus-settings.md#add-a-page)) bind a `Switcher`
+  to `$page`; `ui.capture` renders offscreen at design size × density with forced `states`.
 
 ## Document bar
 
@@ -111,8 +81,6 @@ Create cards **Interface** (`UI_Screen`), **Panel** (fixed `World_Widget`), and 
 
 ## Verification
 
-- `mirai test cook/author` covers ordered JSON, documents, widgets, paths and CLI transactions.
-- `mirai test plugins/ui_inspector/editor` covers stage selection, inline text, dragging, history,
-  hierarchy, widget insertion, binding checks, refused writes and API schemas.
-- In a demo sandbox, open `interface/menu.ui` with `editor.document` and capture with `ui=true`.
-  Check Edit, Try, Play, path suggestions and `ui.capture`. Undo a patch and inspect the source.
+- `mirai test cook/author --no-gpu` and `mirai test plugins/ui_inspector/editor --no-gpu`.
+- Live smoke (demo sandbox): open `interface/menu.ui` via `editor.document`, `capture` with
+  `ui=true`, check Edit/Try/Play, `ui.capture`, and undo after a patch.

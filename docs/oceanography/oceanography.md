@@ -14,8 +14,8 @@ Formulas are written as `$$...$$` blocks (GitHub renders them as display math).
 | [ocean-waves.md](ocean-waves.md) | Gerstner and Fourier surfaces, the height query, dispersion, the random field, choppy waves and the Jacobian, cascades, foam, spray and unseen slope |
 | [ocean-spectra.md](ocean-spectra.md) | Phillips, JONSWAP, Pierson-Moskowitz, TMA, Donelan, two seas, directional spreading and swell, and how a frequency spectrum becomes the modes of a grid |
 | [ocean-optics.md](ocean-optics.md) | Exact Fresnel, sun and sky entering the water, the water volume, caustics, sun shafts and the Atlas scatter term |
-| [waves.md](waves.md) | The components and settings that choose among them, and the demo |
-| [water.md](water.md) | The water plugin: what it draws and how |
+| [waves.md](../../.agents/skills/mirai-world/references/waves.md) | The components and settings that choose among them, and the demo |
+| [water.md](../../.agents/skills/mirai-world/references/water.md) | The water plugin: what it draws and how |
 
 ## Testbed
 
@@ -34,7 +34,8 @@ The water plugin brings a sea to any project from **Create > Water**, a recipe e
   under a strong wind (20 m/s and more).
 - **Laboratory.** The demo's (`demo/game/water_lab.odin`): **L** shows it in Play over each
   `raft_oceanography` scene, every wave method and quality setting of the water, to set while
-  playing, in English and Spanish ([waves](waves.md#demo)).
+  playing, in English and Spanish
+  ([waves](../../.agents/skills/mirai-world/references/waves.md#demo)).
 - **Demo.** `demo/assets/raft_oceanography/` holds the raft scenes the render check measures: the
   raft on a Gerstner sea, the JONSWAP sea, the spectral sea, the swell and the storm study.
 - **Test.** `the_seas_of_the_recipes_rise_as_their_papers_say` holds each recipe to its papers

@@ -69,9 +69,10 @@ interface_fixture_destroy :: proc(f:^Interface_Fixture) {
 
 @(test)
 fonts_of_interfaces_join_the_font_of_the_application_between_frames :: proc(t:^testing.T) {
-    f:Interface_Fixture
-    if !interface_fixture(t,&f,"fonts") {return}
-    defer interface_fixture_destroy(&f)
+    f:=new(Interface_Fixture)
+    defer free(f)
+    if !interface_fixture(t,f,"fonts") {return}
+    defer interface_fixture_destroy(f)
     app:=&f.app
     // Without a renderer the application has no font: the face is given and waits.
     face,ok:=content_font(app,FONT_ID)
@@ -119,9 +120,10 @@ fonts_of_interfaces_join_the_font_of_the_application_between_frames :: proc(t:^t
 // read again.
 @(test)
 a_node_and_a_row_read_one_key_of_every_strings_in_each_language :: proc(t:^testing.T) {
-    f:Interface_Fixture
-    if !interface_fixture(t,&f,"texts") {return}
-    defer interface_fixture_destroy(&f)
+    f:=new(Interface_Fixture)
+    defer free(f)
+    if !interface_fixture(t,f,"texts") {return}
+    defer interface_fixture_destroy(f)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     extra :: proc(t:^testing.T,f:^Interface_Fixture,types:^asset.Types,back:string) -> bool {
         languages:=[1]asset.String_Language{}
@@ -132,7 +134,7 @@ a_node_and_a_row_read_one_key_of_every_strings_in_each_language :: proc(t:^testi
         text:=fmt.tprintf("%sOther",back)
         return testing.expect_value(t,asset.strings_save(fmt.tprintf("%s/z_extra.strings",f.root),types,{id={0x58,1},languages=languages[:],keys=keys[:],entries=entries[:],text=transmute([]u8)text}),asset.Error.None)
     }
-    if !extra(t,&f,&types,"Back") {return}
+    if !extra(t,f,&types,"Back") {return}
     assets_scan(&f.assets)
     texts:=app_texts(&f.app)
     if !testing.expect(t,texts!=nil && texts.generation==1) {return}
@@ -166,7 +168,7 @@ a_node_and_a_row_read_one_key_of_every_strings_in_each_language :: proc(t:^testi
         }
     }
 
-    if !extra(t,&f,&types,"Return") {return}
+    if !extra(t,f,&types,"Return") {return}
     testing.expect(t,assets_refresh(&f.assets,{"z_extra.strings"}))
     testing.expect(t,app_texts(&f.app)==texts && texts.generation==2)
     said,_:=core.text(texts,"menu.back","es")
@@ -175,9 +177,10 @@ a_node_and_a_row_read_one_key_of_every_strings_in_each_language :: proc(t:^testi
 
 @(test)
 prompts_of_a_pack_are_found_by_family_input_and_key :: proc(t:^testing.T) {
-    f:Interface_Fixture
-    if !interface_fixture(t,&f,"prompts") {return}
-    defer interface_fixture_destroy(&f)
+    f:=new(Interface_Fixture)
+    defer free(f)
+    if !interface_fixture(t,f,"prompts") {return}
+    defer interface_fixture_destroy(f)
     p:=content_prompts(&f.app,PROMPTS_ID)
     if !testing.expect(t,p!=nil) {return}
     south,found:=prompts_find(p,&f.assets,.Xbox,.South,"")

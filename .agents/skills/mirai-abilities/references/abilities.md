@@ -259,31 +259,7 @@ reports for each ability of the kit.
 
 ## API
 
-- Authoring is `records.*` on the `Ability` and `Ability_Kit` tables, by row and field names.
-- `abilities.check`: every row checked as the game runs it, with table, row and how to fix it;
-  also references to rows that no table has (`next`, an effect's `use`, a kit's abilities).
-- `abilities.inspect {entity}`: kit, running ability, seconds (`own_seconds` of the user's own time)
-  and open windows, statuses, attributes with base and value, buffer (`waits_for_running` on an
-  entry kept by its run), cooldowns, timers and what blocks each ability of the kit.
-- `abilities.use {entity, ability, table?}`: in Play, asks a user to start an ability by row name.
-
-## Verification
-
-`plugins/abilities/runtime/abilities_test.odin`:
-
-- `a_blade_combo_hits_once_per_window_and_branches_only_inside_cancel_windows`
-- `a_charged_dash_spends_charges_and_is_blocked_without_them`
-- `a_copy_of_the_state_halfway_runs_the_same_future_and_a_cancel_leaves_nothing`
-- `invalid_sheets_and_requests_are_problems_and_never_run`
-- `lasting_effects_stack_by_tags_end_by_cleanse_and_skip_blocked_targets`
-- `a_stable_tick_allocates_nothing`
-- `an_input_counts_from_its_delay_and_waits_for_the_branch_of_the_running_ability`
-- `a_window_on_the_own_clock_follows_the_pace_of_the_user`
-- `an_open_hitbox_sweeps_between_ticks_but_not_when_it_opens_or_across_a_teleport`
-- `a_window_attaches_the_held_entity_while_it_is_open`
-- `costs_pause_and_abilities_end_by_the_mode_of_the_character`
-- `a_steady_drain_writes_no_replicated_row_per_tick`
-- `a_replica_derives_the_local_row_and_a_rollback_runs_to_the_same_state`
-
-The methods need a build with the plugin (the demo enables it) and a session on a copy; hitboxes
-against real colliders need Play with physics.
+Author rows through `records.*` on the `Ability` and `Ability_Kit` tables (by row and field names).
+For `abilities.check`, `abilities.inspect`, and `abilities.use` schemas and arguments, run
+`mirai rpc describe abilities.*`. Methods require a build with the `abilities` plugin enabled;
+testing hitboxes against real colliders requires Play with physics.

@@ -1062,3 +1062,149 @@ portable_engine_types_match_both_the_library_and_the_name :: proc(t:^testing.T) 
         testing.expect(t,p.info.tables[2*i+1].type==id)
     }
 }
+
+@(test)
+scene_read_filters_and_round_trips_subtrees :: proc(t:^testing.T) {
+    p:Project
+    info:core.World_Info
+    opened:=template_open(t,&p,"scene-filters",&info)
+    if !opened {return}
+    _,why:=scene_write(&p,"arena/filter.scene",`{"entities":[
+        {"id":"0x0000000000000100","name":"Yard","position":[10,0,0],"children":[
+            {"id":"0x0000000000000101","name":"Lamp_North","components":{"Point_Light":{"intensity":7},"Status":{"hits":2}},"children":[
+                {"id":"0x0000000000000102","name":"Bulb_Top","visible":false}
+            ]},
+            {"id":"0x0000000000000103","name":"Crate_South","components":{"Status":{"hits":5}}}
+        ]},
+        {"id":"0x0000000000000200","name":"Tower","components":{"Mesh_Renderer":{"shape":"Sphere"}},"children":[
+            {"id":"0x0000000000000201","name":"lamp_west","components":{"Point_Light":{"intensity":3}}}
+        ]}
+    ]}`)
+    if !testing.expect(t,why=="",why) {return}
+    on :: proc(p:^Project,args:..string) -> Run_Result {
+        output,errors:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
+        code:=project_run(p,.Scene,"read",args,strings.to_writer(&output),strings.to_writer(&errors))
+        return {code,strings.to_string(output),strings.to_string(errors)}
+    }
+    cases:=[]struct{
+        label:string,
+        args:[]string,
+        code:int,
+        has:[]string,
+        lacks:[]string,
+    }{
+        {"root by path",{"arena/filter.scene","--root","Yard"},0,
+            {`"root": "Yard"`,`"revision":`,`"name": "Yard"`,`"name": "Lamp_North"`,`"name": "Bulb_Top"`,`"name": "Crate_South"`},
+            {`"Tower"`,`"lamp_west"`}},
+        {"root by id",{"arena/filter.scene","--root","0x0000000000000100"},0,
+            {`"root": "0x0000000000000100"`,`"name": "Yard"`,`"name": "Lamp_North"`},
+            {`"Tower"`}},
+        {"entity by path",{"arena/filter.scene","--entity","Yard/Lamp_North"},0,
+            {`"name": "Lamp_North"`,`"intensity": 7`,`"hits": 2`},
+            {`"Bulb_Top"`,`"children"`,`"Crate_South"`,`"Tower"`,`"root":`}},
+        {"entity by id",{"arena/filter.scene","--entity","0x0000000000000201"},0,
+            {`"name": "lamp_west"`,`"intensity": 3`},
+            {`"Tower"`,`"Lamp_North"`}},
+        {"name case-insensitive glob",{"arena/filter.scene","--name","*LAMP*"},0,
+            {`"name": "Lamp_North"`,`"name": "lamp_west"`},
+            {`"Yard"`,`"Bulb_Top"`,`"Crate_South"`,`"Tower"`}},
+        {"name path glob",{"arena/filter.scene","--name","yard/*"},0,
+            {`"name": "Lamp_North"`,`"name": "Bulb_Top"`,`"name": "Crate_South"`},
+            {`"Tower"`,`"lamp_west"`}},
+        {"component filter",{"arena/filter.scene","--component","Point_Light"},0,
+            {`"name": "Lamp_North"`,`"name": "lamp_west"`},
+            {`"Yard"`,`"Bulb_Top"`,`"Crate_South"`,`"Tower"`}},
+        {"component hidden",{"arena/filter.scene","--component","Hidden"},0,
+            {`"name": "Bulb_Top"`},
+            {`"Lamp_North"`,`"Tower"`}},
+        {"root plus component",{"arena/filter.scene","--root","Yard","--component","Point_Light"},0,
+            {`"name": "Lamp_North"`},
+            {`"lamp_west"`,`"Crate_South"`,`"Tower"`}},
+        {"summary full",{"arena/filter.scene","--summary"},0,
+            {`"path": "Yard"`,`"parent": null`,`"path": "Yard/Lamp_North"`,`"parent": "0x0000000000000100"`,`"Point_Light"`,`"Status"`,`"path": "Tower/lamp_west"`},
+            {`"intensity"`,`"hits"`,`"position"`}},
+        {"summary scoped to root",{"arena/filter.scene","--root","Yard","--summary"},0,
+            {`"root": "Yard"`,`"path": "Yard/Lamp_North"`},
+            {`"Tower"`,`"lamp_west"`,`"intensity"`}},
+        {"conflict root and entity",{"arena/filter.scene","--root","Yard","--entity","Tower"},1,nil,nil},
+        {"unknown root",{"arena/filter.scene","--root","Nobody"},1,nil,nil},
+        {"unknown component",{"arena/filter.scene","--component","Nope"},1,nil,nil},
+        {"missing flag value",{"arena/filter.scene","--root"},2,nil,nil},
+    }
+    for c in cases {
+        res:=on(&p,..c.args)
+        testing.expectf(t,res.code==c.code,"%s: expected code %d, got %d (err: %s)",c.label,c.code,res.code,res.err)
+        if c.code!=0 {continue}
+        for want in c.has {
+            testing.expectf(t,strings.contains(res.out,want),"%s: missing %q in:\n%s",c.label,want,res.out)
+        }
+        for nope in c.lacks {
+            testing.expectf(t,!strings.contains(res.out,nope),"%s: unexpected %q in:\n%s",c.label,nope,res.out)
+        }
+    }
+    // Round-trip --root output directly into scene patch and scene write without disturbing siblings.
+    subtree:=on(&p,"arena/filter.scene","--root","Yard")
+    if !testing.expect(t,subtree.code==0,subtree.err) {return}
+    edited,replaced:=strings.replace(subtree.out,`"intensity": 7`,`"intensity": 11`,1,context.temp_allocator)
+    if !testing.expect(t,replaced) {return}
+    _,patch_err:=scene_write(&p,"arena/filter.scene",edited,patch=true)
+    testing.expect(t,patch_err=="",patch_err)
+    after_patch:=on(&p,"arena/filter.scene","--entity","Yard/Lamp_North")
+    testing.expectf(t,after_patch.code==0 && strings.contains(after_patch.out,`"intensity": 11`),"%s %s",after_patch.out,after_patch.err)
+    tower_kept:=on(&p,"arena/filter.scene","--entity","Tower/lamp_west")
+    testing.expectf(t,tower_kept.code==0 && strings.contains(tower_kept.out,`"intensity": 3`),"%s %s",tower_kept.out,tower_kept.err)
+    edited2,replaced2:=strings.replace(edited,`"intensity": 11`,`"intensity": 15`,1,context.temp_allocator)
+    if !testing.expect(t,replaced2) {return}
+    _,write_err:=scene_write(&p,"arena/filter.scene",edited2,patch=false)
+    testing.expect(t,write_err=="",write_err)
+    after_write:=on(&p,"arena/filter.scene","--entity","Yard/Lamp_North")
+    testing.expectf(t,after_write.code==0 && strings.contains(after_write.out,`"intensity": 15`),"%s %s",after_write.out,after_write.err)
+    tower_still:=on(&p,"arena/filter.scene","--entity","Tower/lamp_west")
+    testing.expectf(t,tower_still.code==0 && strings.contains(tower_still.out,`"intensity": 3`),"%s %s",tower_still.out,tower_still.err)
+}
+
+@(test)
+scene_and_ui_write_and_patch_accept_stdin_dash :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"stdin-dash")
+    if !copied {return}
+    run_stdin :: proc(stdin_text:string,args:..string) -> Run_Result {
+        r:strings.Reader
+        strings.reader_init(&r,stdin_text)
+        output,errors:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
+        code:=command(args,strings.to_writer(&output),strings.to_writer(&errors),build.world_schema_generate,strings.reader_to_stream(&r))
+        return {code,strings.to_string(output),strings.to_string(errors)}
+    }
+    base_args:=[]string{"--project",root,"--engine",engine}
+    call :: proc(base_args:[]string,stdin_text:string,args:..string) -> Run_Result {
+        all:=make([dynamic]string,context.temp_allocator)
+        append(&all,..base_args)
+        append(&all,..args)
+        return run_stdin(stdin_text,..all[:])
+    }
+    // scene write - creates a new scene from stdin.
+    made:=call(base_args,`{"entities":[{"name":"FromStdin","position":[1,2,3]}]}`,
+        "scene","write","arena/from_stdin.scene","-")
+    if !testing.expectf(t,made.code==0 && strings.contains(made.out,"made"),"%d %s %s",made.code,made.out,made.err) {return}
+    // scene read + scene patch - --revision updates it via stdin.
+    snap:=call(base_args,"","scene","read","arena/from_stdin.scene")
+    guard:struct {revision:string}
+    if !testing.expect(t,snap.code==0 && serial.text_decode(snap.out,&guard,context.temp_allocator,skip_unknown=true)=="" && guard.revision!="",snap.err) {return}
+    patched:=call(base_args,`{"entities":[{"name":"FromStdin","position":[4,5,6]}]}`,
+        "scene","patch","arena/from_stdin.scene","-","--revision",guard.revision)
+    if !testing.expectf(t,patched.code==0,"%d %s %s",patched.code,patched.out,patched.err) {return}
+    check:=call(base_args,"","scene","read","arena/from_stdin.scene","--entity","FromStdin")
+    decoded:struct {entities:[]struct{name:string,position:[3]f32}}
+    testing.expectf(t,check.code==0 && serial.text_decode(check.out,&decoded,context.temp_allocator,skip_unknown=true)=="" && len(decoded.entities)==1 && decoded.entities[0].position==[3]f32{4,5,6},"%s %s",check.out,check.err)
+    // ui write - creates a new .ui and ui patch - patches it via stdin.
+    ui_made:=call(base_args,`{"nodes":[{"name":"panel","kind":"Box","children":[{"name":"title","kind":"Text","text":"Before"}]}]}`,
+        "ui","write","hud/stdin.ui","-")
+    if !testing.expectf(t,ui_made.code==0 && strings.contains(ui_made.out,"made"),"%d %s %s",ui_made.code,ui_made.out,ui_made.err) {return}
+    ui_patched:=call(base_args,`[{"node":"title","set":{"text":"After"}}]`,
+        "ui","patch","hud/stdin.ui","-")
+    if !testing.expectf(t,ui_patched.code==0,"%d %s %s",ui_patched.code,ui_patched.out,ui_patched.err) {return}
+    ui_read_res:=call(base_args,"","ui","read","hud/stdin.ui")
+    testing.expectf(t,ui_read_res.code==0 && strings.contains(ui_read_res.out,`"text": "After"`),"%s %s",ui_read_res.out,ui_read_res.err)
+    // Duplicate '-' in one batch is refused cleanly.
+    dup:=call(base_args,`{"entities":[]}`,"scene","patch","arena/from_stdin.scene","-","arena/from_stdin.scene","-")
+    testing.expectf(t,dup.code==2 && strings.contains(dup.err,"stdin '-' can only be used once"),"%d %s",dup.code,dup.err)
+}

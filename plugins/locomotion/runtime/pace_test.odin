@@ -29,39 +29,41 @@ paced_second :: proc(f:^Loco_Test,walkers:[2]core.Entity,clock:core.Clock) -> (w
 
 @(test)
 a_character_with_its_own_pace_walks_as_far_in_a_second_whatever_the_time_scale :: proc(t:^testing.T) {
-    f:Loco_Test
-    walkers,ok:=paced_init(t,&f)
+    f:=new(Loco_Test)
+    defer free(f)
+    walkers,ok:=paced_init(t,f)
     if !ok {return}
-    defer loco_test_destroy(&f)
+    defer loco_test_destroy(f)
     normal:=core.CLOCK_DEFAULT
     slow:=core.Clock{scale=0.25}
-    loco_test_tick(&f,{0,0,-1},60)
-    at_one:=paced_second(&f,walkers,normal)
+    loco_test_tick(f,{0,0,-1},60)
+    at_one:=paced_second(f,walkers,normal)
     testing.expectf(t,abs(at_one[0]-WALK_DEFAULT.max_speed)<0.05 && abs(at_one[1]-WALK_DEFAULT.max_speed)<0.05,"at full speed both walk max_speed in a second: %v",at_one)
     // The clock slows while they walk: the one with its own pace keeps its speed from the first tick.
-    at_quarter:=paced_second(&f,walkers,slow)
+    at_quarter:=paced_second(f,walkers,slow)
     testing.expectf(t,abs(at_quarter[0]-at_one[0])<0.05,"with its own pace it walks as far in a second of the frames at scale 0.25 as at 1: %v and %v",at_quarter[0],at_one[0])
     testing.expectf(t,abs(at_quarter[1]-at_one[1]/4)<0.05,"without one it walks a quarter as far: %v and %v",at_quarter[1],at_one[1])
     // And again at full speed.
-    back:=paced_second(&f,walkers,normal)
+    back:=paced_second(f,walkers,normal)
     testing.expectf(t,abs(back[0]-at_one[0])<0.05 && abs(back[1]-at_one[1])<0.05,"back at scale 1 both walk as before: %v",back)
 }
 
 @(test)
 a_character_with_its_own_pace_jumps_as_high_and_as_long_in_slow_motion :: proc(t:^testing.T) {
-    f:Loco_Test
-    walkers,ok:=paced_init(t,&f)
+    f:=new(Loco_Test)
+    defer free(f)
+    walkers,ok:=paced_init(t,f)
     if !ok {return}
-    defer loco_test_destroy(&f)
+    defer loco_test_destroy(f)
     slow:=core.Clock{scale=0.25}
-    loco_test_tick(&f,{},10,clock=slow)
+    loco_test_tick(f,{},10,clock=slow)
     top:[2]f32
     aloft:[2]int
     for tick in 0..<240 {
-        loco_test_tick(&f,{},1,JUMP if tick==0 else 0,clock=slow)
+        loco_test_tick(f,{},1,JUMP if tick==0 else 0,clock=slow)
         for e,i in walkers {
-            top[i]=max(top[i],loco_position(&f,e).y)
-            if !loco_found(&f,e).standing {aloft[i]+=1}
+            top[i]=max(top[i],loco_position(f,e).y)
+            if !loco_found(f,e).standing {aloft[i]+=1}
         }
     }
     height:=WALK_DEFAULT.jump_height

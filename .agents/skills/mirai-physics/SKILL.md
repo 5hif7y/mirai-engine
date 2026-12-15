@@ -103,157 +103,59 @@ tables and is the only package that imports it. The game and the other plugins, 
 
 ## Invariants
 
-- **Own implementation in Odin.** `physics` is implemented from scratch in Odin. Jolt guides the
-  architecture and the collision algorithms; Box2D v3 and Box3D, the substepped soft-constraint
-  solver and the data design; Chaos, the physical character.
-- **Determinism.** The same state and the same calls give the same result in the same binary, with
-  any number of workers: nothing depends on addresses or thread arrival order, new pairs are sorted
-  before creating contacts, parallel stages write only to their own element and shared consequences
-  (events, waking, destroying contacts) are applied afterwards, in index order.
-- **Everything that influences a future step is in the state copy.** A cache that changes the path
-  of the narrow phase is state. Put back, slots used after the copy go back to zero so that
-  generations repeat.
-- **A copy follows what changed.** A write to a slot of a pool stamps its chunk (`stamp`, the
-  `*_get` accessors; `*_read` only reads), and a step does not write what sleeps, an idle character
-  included: a tick where nothing moved copies nothing.
-- State structs without padding or pointers, with `#assert(size_of(...))`: they are copied and
-  hashed in blocks.
-- **No allocation in the step.** Memory is reserved in `world_init` according to `World_Desc`; an
-  exhausted capacity returns a null handle and adds to `Stats`. Shared geometries (`hull_create`,
-  `mesh_create`, `heightfield_create`) are transactions that allocate.
-- The box and triangle topology tables are `@(rodata)`.
-- Shape A of a contact is the one with the greater type (`Shape_Type`); the narrow phase has one
-  routine per unordered pair. Manifolds are expressed in the frame of shape A and the normal goes
-  from A to B.
-- The solver has no game rules: the character is supported, climbs steps and pushes according to
-  the `Character_Move` it receives, and whoever writes it decides walking, jumping or flying. Its
-  ground is the one from the end of the previous step, probed again only if it became stale; its
-  moves run in parallel and their consequences on other bodies are applied afterwards, in slot
-  order. The character constraint does not keep impulses between steps.
-- What breaks is state of the world: no package outside the solver holds a part of a breakable, so
-  a snapshot, a restore and a copy cannot take the bodies without it. Its pools are made with the
-  first breakable: a world that breaks nothing holds none.
-- A break event carries no geometry, and applying it to a world in the same state gives the same
-  state. One limited to the body of a piece does not depend on where the other bodies are: it is the
-  one that travels over the network.
-- Damage is a speed and follows the bonds, not meters: an impact strains the piece it hit by the
-  speed change it gives it, so mass does not change what breaks; a crack runs along the bond graph
-  by `brittleness`. The hits of one step on a breakable apply together: one regroup per breakable
-  per step, and a replay of them uses `break_impacts`.
-- The frame of each body of a breakable is the frame of the breakable: the shapes of its pieces
-  have an identity local transform.
-- Breaking changes bodies and shapes at the end of `world_step`, once its hits are gathered, or
-  between steps, never in the middle of the solver. An event of a step carries the user data its
-  bodies and shapes had when it was raised: a break may end them before the event is read.
+- **Own Odin implementation:** solver (`plugins/physics/runtime/sim`) is built from scratch in
+  Odin (Jolt architecture/collision, Box2D/Box3D substepped soft-constraint solver, Chaos
+  character) with zero third-party physics libraries.
+- **Deterministic across worker counts:** identical state and inputs yield bit-identical results
+  regardless of thread count—no address or arrival-order dependence, sorted pair creation,
+  parallel element writes with serial index-ordered side effects.
+- **Snapshot-complete, chunk-stamped state:** everything affecting future steps lives in
+  padding-free, pointer-free state structs (`state_arrays`, trees, `World_State`, characters,
+  breakables). Pool writes stamp chunks (`*_get` vs `*_read`); idle/sleeping steps copy zero
+  bytes, and restore zeroes newer slots so generations repeat.
+- **Zero step allocation:** `world_init` preallocates per `World_Desc` (breakable pools allocate
+  lazily on first breakable); overflow returns null handle and increments `Stats`. Shared
+  geometries (`hull_create`, `mesh_create`, `heightfield_create`) are allocating transactions.
+- **No game rules in solver:** characters execute `Character_Move` (walking/jumping/flying live
+  in `locomotion` or game code); breakables live in solver state, apply damage in m/s along bonds
+  at step end, and replay deterministically via events/states without geometry.
 
 ### Library invariants
 
-- Rows are the authority on what exists; the simulation, on the pose of what has a body. Whoever
-  moves a body sends a request to `Body_Requests`; whoever teleports it uses `core.place`; whoever
-  imposes the pose of another owner writes `core.Pose_Target`; whoever owns a body of another
-  library uses proxies. Nobody writes the `Transform` of a body.
-- Only the physics plugin imports the solver: `mirai check` refuses the import in any other
-  package of the engine, tests and tools included, and in a game. A library makes static collision
-  of its own with the owned bodies of the integration, and what breaks with its breakables.
-- A Character's body and its look both face -Z.
-- A character moves only through its `Character_Move`: locomotion writes it and, in a custom mode,
-  takes it from the owner that claims the mode every tick (`claim_mode`), to which it only adds the
-  layered movements; a tick without a claim gives the character back to its default mode.
-- Locomotion is a plugin on top of physics: it drives characters only through the facade, and
-  `physics` imports nothing of it. A walker is `Character` + `Walk`; the mode it starts in follows
-  from its mode components. Its one input is `input.Move_Input`: the seat that drives it writes
-  it, else its AI or a script (`input.move_set`, a velocity with `world_velocity`). Locomotion
-  turns the body.
-- `Character` and mode components hold authored settings. Saves keep `Locomotion_State`,
-  `Slide_State`, `Mantle_State`, `Character_State` and `core.Motion` for the next drive. Only the
-  current claim and placement scratch in `Locomotion_State` are transient.
-- A joint is an entity of its own: `a` (by default its parent) and `b`, its frame its Transform, and
-  one six-axis record as its only description; the solver chooses its kernel from the axes.
-- The step walks the lists of the awake bodies and of the moved shapes, which are state; no stage
-  of a step walks every slot of a pool.
-- A link holds only the handles of what was made; the sync learns what changed from row stamps and
-  calls a setter only where the simulation differs, so taking a restored row again changes nothing.
-  Holds live in an entity-indexed map, which the step walks instead of the links.
-- A manipulation keeps a dynamic body dynamic and pulls it with a spring of bounded force; only a
-  pose by design (a following pose target, `follow` of the animated ragdoll) holds a body as
-  kinematic.
-- Whoever holds a body as kinematic (the holds of an entity, the replay of a breakable) calls
-  `sim.body_hold` once to hold and once to let go: the body counts its holds and takes its own type
-  back when the last one lets go; `body_set_type` on a held body sets only that type.
-- A tool that moves bodies uses `manipulation_target`/`manipulation_end`; a preview that only needs
-  physics uses `step_world`
-  ([requests](references/engine.md#requests),
-  [step outside the loop](references/engine.md#physics-step-outside-the-loop)). Do not duplicate
-  the step or write poses outside the owner.
-- Changes of configuration, motors, axes and target pose of joints go through `Joint_Requests`;
-  `physics_step` writes `Joint` and `Joint_State`. The world rotation is converted to the frames
-  after reconciling them.
-- Proxies accept the same forces, manipulation and constraints; whoever owns the body removes it
-  before destroying it. A proxy stands for the entity's own `Collider` and `Rigid_Body`: physics
-  ends the body it made of them and makes none while the proxy lasts.
-- Everything that influences a future step is in a table (`core.Motion`, `Character_State`,
-  `Character_Move`, `Character`, `Locomotion_State`, `Joint_State`, `Destructible_State`) or in
-  the snapshot of `Physics_State`: this allows copying the world for rollback and saves. The
-  reflection of destruction always comes from the simulation state, never from the event that
-  changed it.
-- `physics_step` and `destruct_step` are simulation: they run in `fixed` and repeat in a network
-  correction.
-- What the simulation rejects (a body, a shape, a joint, a destructible, a request) is a
-  [problem](../mirai-core/references/core.md#problems) of the entity with the cause and the field
-  of `Physics_Settings` that fixes it; `Physics_State.stats` counts only what was created and
-  removed.
-- Collision belongs to the `Collider`: `Character` and `Destructible` do not repeat shape, surface
-  or filter. Categories and presets are named ids declared in code; `Collision_Settings` says per
-  preset only what differs from the defaults, and the solver only sees a bit `Filter`. A collision
-  change re-filters the shape, never rebuilds it. How a kind of actor collides is its preset, named
-  by the `Collider` of its prefab, not code that rewrites colliders at run time
-  ([kinds of actors](references/engine.md#collision-categories-and-presets)).
+- **Existence vs pose:** rows own existence (`Rigid_Body`, `Collider`, `Character`, `Joint`);
+  `sim.World` owns pose (`Rigid_Body`/`Character` lock `core.Transform`). Move via
+  `Body_Requests`, teleport via `core.place`, impose external pose via `core.Pose_Target`, or
+  link external bodies via proxies—never write a body's `Transform` directly.
+- **Strict solver boundary:** only `plugins/physics/runtime` imports `sim` (`mirai check` rejects
+  imports anywhere else, including tests/tools/games). Other plugins use the `physics` facade
+  (`owned_*`, `breakable_*`, `Character_Move`); `locomotion` sits above `physics` with no
+  reverse import.
+- **Character facing and drive:** a `Character`'s body and look both face `-Z`, driven solely via
+  `Character_Move` (from `locomotion` reading `input.Move_Input`, or a custom mode claiming it
+  each tick). Collision belongs to `Collider` via named presets in `Collision_Settings`—never
+  patch collider filters at runtime.
+- **Rollback and diagnostics:** `physics_step` and `destruct_step` run in `fixed` and repeat on
+  rollback; all simulation-affecting state lives in tables or `Physics_State`, and rejections
+  report [`core.Problems`](../mirai-core/references/core.md#problems) naming the `Physics_Settings`
+  fix (counters in `Physics_State.stats` are statistics only).
 
 ## Verification
 
-- Packages: `plugins/physics/runtime/sim` (the solver), `std/spatial`, `plugins/physics/runtime`,
-  `plugins/physics/editor`, `plugins/locomotion/runtime`, `plugins/locomotion/editor`,
-  `plugins/destruct/runtime` and `plugins/destruct_multiplayer/runtime`.
-  Run only the `*_test.odin` of the touched topic.
-  - Solver: `ccd*`, `contact_rules`, `joint`, `six_dof`, `radial`, `character`,
-    `mesh`, `query`, `static` (triangles and change log of static collision),
-    `debug_draw`, `world` (stacks and pyramid), `snapshot`, `snapshot_fuzz`, `fluid`,
-    `collide`, `gjk`, `cylinder`, `hull` (a hull scaled along its axes) and `convex_radius` (shapes
-    and rounding); `solver` (overflowed
-    pairs, inertia, islands, uncolored constraints); `far` (the same scene 20 km from the origin);
-    `breakable`, `breakable_damage`, `breakable_state` and `breakable_world` (what a step, a
-    snapshot and a copy do with what breaks).
-  - Integration: `collision`, `forces`, `geometry`, `joints`, `manipulation`, `reload`,
-    `static`, `teleport`, `fluids`, `sync` (sealed rows against the full reconciliation),
-    `breakables` (the facade, its copies and `strain_area`), `characters` (the character queries
-    of the facade: `character_capsule`, `character_landing`), `planet` (a character on a planet).
-    Editor: `collision`, `api_collision`, `colliders`, `view_mode`, `bodies`, `settle`.
-  - Locomotion, on the world through the facade (`test_world_test.odin`): `locomotion` (walk, jump,
-    coyote, layer priority and finish, rollback hashes, save and resume, flight, swimming,
-    start mode, locks, custom-mode ownership), `crouch`,
-    `slide`, `mantle` (on the custom-mode extension point, and a removed owner that hands the
-    character back on the next tick), `planet` (own vertical: walking,
-    jumping and a world copy on a planet, crossing fields), `pace`; editor: `bodies`.
-  - `destruct`: `integration`. `geometry_test` does not need a GPU. Grounding with real bodies:
-    `demo/game/grounding_physics_test.odin`.
-- Twins and cuts: the tests of `plugins/portals/runtime` (half crossed, walls of any collider, the
-  twin that leaves, snapshot).
-- A change in step, contacts, solver, CCD, joints or characters keeps determinism:
-  `snapshot_test`, `snapshot_fuzz_test`, `worker_threads_give_the_same_result_as_one_thread`
-  (`bench_test`) and the worker tests of `solver_test`.
-- `.fracture`: [assets](../mirai-assets/SKILL.md). Debug draw and selection:
-  [editor](../mirai-editor/SKILL.md#verification). Gameplay and networking:
-  [engine.md#verification](references/engine.md#verification).
-- Measurements, when the owner asks for them (the table goes in the final report of the task):
-
-  ```sh
-  mirai test plugins/physics/runtime/sim bench_steps bench_snapshot bench_characters \
-    bench_ccd bench_shapes bench_fluids --release -define:PHYSICS_BENCH=true
-  mirai test plugins/physics/runtime/sim bench_wall bench_destruct --release \
-    -define:PHYSICS_BENCH=true
-  mirai test plugins/physics/runtime/sim bench_colors bench_friction bench_sleep --release \
-    -define:PHYSICS_BENCH=true
-  mirai test std/spatial --release -define:SPATIAL_BENCH=true
-  ```
-
-  The `physics` scenario of `scripts/bench_compare.py` compares CCD with an isolated base.
+- `mirai check` and focal `mirai test <pkg> [file_test.odin] --no-gpu` for touched packages:
+  - Solver & spatial: `plugins/physics/runtime/sim` (`solver_test.odin`, `snapshot_test.odin`,
+    `snapshot_fuzz_test.odin`, `character_test.odin`, `breakable*_test.odin`, `ccd*_test.odin`,
+    `joint_test.odin`, `fluid_test.odin`, `query_test.odin`), `std/spatial`.
+  - Integration & editor: `plugins/physics/runtime` (`sync_test.odin`, `collision_test.odin`,
+    `joints_test.odin`, `characters_test.odin`, `breakables_test.odin`, `fluids_test.odin`,
+    `planet_test.odin`), `plugins/physics/editor`.
+  - Locomotion & destruct: `plugins/locomotion/runtime`, `plugins/locomotion/editor`,
+    `plugins/destruct/runtime`, `plugins/destruct_multiplayer/runtime`; twins/cuts:
+    `plugins/portals/runtime`; grounding: `demo/game/grounding_physics_test.odin`.
+- Determinism on solver/contact/character changes: run `snapshot_test.odin`,
+  `snapshot_fuzz_test.odin`, `solver_test.odin`, and `bench_test.odin` (worker-count parity).
+- Live smoke (integrator/solo): `templates/game` headless run, demo `destruction` and `control`
+  scenes, and [multiplayer
+  verification](../mirai-networking/references/multiplayer.md#verification).
+- Benchmarks (only when asked): `mirai test plugins/physics/runtime/sim --release
+  -define:PHYSICS_BENCH=true` (and `std/spatial --release -define:SPATIAL_BENCH=true`); CCD
+  comparison via `scripts/bench_compare.py` (`physics` scenario).

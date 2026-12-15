@@ -49,11 +49,5 @@ renewing, it shows up in the next read.
   `net.Host`.
 - Loss of the datagram that releases a PCP or NAT-PMP mapping is covered by retries and by lease
   expiry. Immediate removal is not guaranteed.
-
-## Verification
-
-- `mirai test net <test...>` with the `port_mapping_*` tests of `net/portmap_test.odin`: PCP and
-  NAT-PMP codecs of UDP and TCP mappings and the worker (renewal, release, fallback from PCP to
-  NAT-PMP and refusal), with a local UDP gateway over real sockets.
-- They do not prove that a specific home router, firewall or connection between networks allows
-  entry: that needs a handshake between those networks.
+- Local UDP gateway tests (`mirai test net portmap_test.odin`) do not prove a specific home router
+  or firewall allows inbound traffic: that requires a real handshake across those networks.

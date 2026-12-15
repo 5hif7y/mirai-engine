@@ -1,12 +1,15 @@
 package main
 
+import "core:c"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
+import stbi "vendor:stb/image"
 import "mirai:asset"
 import audio "mirai:audio"
 import "mirai:cook/build"
@@ -32,6 +35,8 @@ ASSET_COMMANDS :: [?]Asset_Command{
     {"search","search <query> [--kind K] [--field F] [--offset N] [--project P]","Find matching fields, values and paths in project assets",asset_search},
     {"info","info <file>","Header, chunks and tables",asset_info},
     {"ls","ls <folder> [--cache <file>] [--json]","Assets of a folder: id, kind, bytes, dependencies and path",asset_ls},
+    {"audit","audit <folder> [--top N] [--json]","Summary by kind, largest, unreferenced, texture budget and duplicate payloads",asset_audit},
+    {"export","export <file.tex> <out.png> [--mip N] [--layer L]","Decodes a mip and layer of a texture to a PNG image",asset_export},
     {"deps","deps <file> [--root <folder>] [--all|--users]","Dependencies of an asset, or the assets that depend on it",asset_deps},
     {"verify","verify <file>...","Checks the container, hash, tables and the rules of the kind; of a scene, what mirai scene check says",asset_verify},
     {"dump","dump <file> [--schema]","The whole asset as JSON, a scene or a .ui as its document",asset_dump},
@@ -762,4 +767,543 @@ asset_repack :: proc(root:string,args:[]string) -> int {
     }
     fmt.printfln("%d of %d files written again",written,len(args))
     return bad==0?0:1
+}
+
+Asset_Audit :: struct {
+    root:string,
+    total_files:int,
+    total_bytes:i64,
+    by_kind:[]Asset_Audit_Kind,
+    largest:[]Asset_Audit_Entry,
+    unreferenced:Asset_Audit_Group,
+    unreferenced_roots_count:int,
+    unreferenced_roots_bytes:i64,
+    uncompressed_textures:Asset_Audit_Group,
+    non_streamable_textures:Asset_Audit_Group,
+    duplicate_textures:Asset_Audit_Duplicates,
+}
+
+Asset_Audit_Kind :: struct {
+    kind:string,
+    count:int,
+    bytes:i64,
+}
+
+Asset_Audit_Texture :: struct {
+    width:u32,
+    height:u32,
+    format:string,
+    mips:u32,
+    layers:u32,
+    streamable:bool,
+}
+
+Asset_Audit_Entry :: struct {
+    path:string,
+    kind:string,
+    bytes:i64,
+    texture:Maybe(Asset_Audit_Texture) `json:"texture,omitempty"`,
+}
+
+Asset_Audit_Group :: struct {
+    count:int,
+    bytes:i64,
+    items:[]Asset_Audit_Entry,
+}
+
+Asset_Audit_Duplicate_Group :: struct {
+    width:u32,
+    height:u32,
+    format:string,
+    count:int,
+    wasted_bytes:i64,
+    paths:[]string,
+}
+
+Asset_Audit_Duplicates :: struct {
+    groups:int,
+    redundant_files:int,
+    wasted_bytes:i64,
+    items:[]Asset_Audit_Duplicate_Group,
+}
+
+@(private="file")
+Texture_Payload_Key :: struct {
+    width,height,layers:u32,
+    format:asset.Texture_Format,
+    flags:asset.Texture_Flags,
+    hash:[2]u64,
+}
+
+@(private="file")
+AUDIT_LARGE_TEXTURE_MIN :: u32(512)
+
+@(private="file")
+asset_kind_name :: proc(kind:asset.Fourcc,allocator:=context.temp_allocator) -> string {
+    if known,found:=asset.kind_info(kind);found {return known.name}
+    buffer:[4]u8
+    return strings.clone(strings.trim_right(asset.fourcc_text(kind,&buffer)," "),allocator)
+}
+
+@(private="file")
+texture_format_name :: proc(format:asset.Texture_Format,flags:asset.Texture_Flags) -> string {
+    srgb:=.Srgb in flags
+    switch format {
+    case .RGBA8:   return srgb?"RGBA8_sRGB":"RGBA8"
+    case .BC1:     return srgb?"BC1_sRGB":"BC1"
+    case .BC5:     return "BC5"
+    case .BC7:     return srgb?"BC7_sRGB":"BC7"
+    case .RGBA16:  return "RGBA16"
+    case .RGBA16F: return "RGBA16F"
+    case .BC6H:    return "BC6H"
+    case .R8:      return "R8"
+    }
+    return "unknown"
+}
+
+@(private="file")
+texture_streamable :: proc(info:^asset.Texture_Info,mips:[]asset.Texture_Mip) -> bool {
+    if info.layers>1 || .Cube in info.flags || len(mips)<=1 {return false}
+    tail:=mips[len(mips)-1]
+    return max(tail.width,tail.height)<=asset.TEXTURE_TAIL
+}
+
+@(private="file")
+texture_uncompressed_budget :: proc(format:asset.Texture_Format) -> bool {
+    #partial switch format {
+    case .RGBA8,.RGBA16,.RGBA16F: return true
+    }
+    return false
+}
+
+@(private="file")
+audit_root_kind :: proc(kind:asset.Fourcc) -> bool {
+    switch kind {
+    case asset.KIND_SCENE,asset.KIND_PREFAB,asset.KIND_UI,asset.KIND_RECORDS,asset.KIND_STRINGS:
+        return true
+    }
+    return false
+}
+
+@(private="file")
+audit_root_of :: proc(folder:string) -> (root,under:string) {
+    absolute:=project.path_absolute(folder,context.temp_allocator)
+    if os.is_file(project.path(absolute,project.PROJECT_FILE,allocator=context.temp_allocator)) {
+        assets:=project.folder_path(absolute,.Assets,context.temp_allocator)
+        if os.is_dir(assets) {return assets,""}
+    }
+    return assets_root_of(folder)
+}
+
+@(private="file")
+parse_non_negative_int :: proc(command,flag,value:string) -> (number:int,ok:bool) {
+    parsed:bool
+    number,parsed=strconv.parse_int(value,10)
+    if !parsed || number<0 {
+        fmt.eprintfln("mirai asset %s: %s needs a non-negative integer, not '%s'",command,flag,value)
+        return 0,false
+    }
+    return number,true
+}
+
+@(private="file")
+audit_inspect_texture :: proc(full:string,types:^asset.Types,decoder:^asset.Decoder) -> (info:Asset_Audit_Texture,format:asset.Texture_Format,key:Texture_Payload_Key,has_info,has_key:bool) {
+    a:asset.Asset
+    if asset.asset_load(&a,full,context.allocator,decoder=decoder)!=.None {return}
+    defer asset.asset_close(&a)
+    view,open_err:=asset.texture_open(&a,types)
+    if open_err!=.None {return}
+    t:=view.info
+    format=t.format
+    info={
+        width=t.width,
+        height=t.height,
+        format=texture_format_name(t.format,t.flags),
+        mips=t.mip_count,
+        layers=t.layers,
+        streamable=texture_streamable(t,view.mips),
+    }
+    has_info=true
+    if asset.texture_decode(&a,types,&view,0,1)==.None {
+        mip0:=asset.texture_mip(view,0)
+        if len(mip0)>0 {
+            key={
+                width=t.width,
+                height=t.height,
+                layers=t.layers,
+                format=t.format,
+                flags=t.flags-{.Fields},
+                hash=base.hash128(mip0),
+            }
+            has_key=true
+        }
+    }
+    return
+}
+
+@(private="file")
+audit_entry_less :: proc(a,b:Asset_Audit_Entry) -> bool {
+    if a.bytes!=b.bytes {return a.bytes>b.bytes}
+    return a.path<b.path
+}
+
+@(private="file")
+audit_top_group :: proc(items:[]Asset_Audit_Entry,top:int,allocator:mem.Allocator) -> Asset_Audit_Group {
+    total:i64
+    for item in items {total+=item.bytes}
+    slice.sort_by(items,audit_entry_less)
+    kept:=min(top,len(items))
+    out:=make([]Asset_Audit_Entry,kept,allocator)
+    copy(out,items[:kept])
+    return {count=len(items),bytes=total,items=out}
+}
+
+asset_audit_build :: proc(r:^asset.Registry,under:string,top:int,allocator:=context.temp_allocator) -> Asset_Audit {
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    decoder:asset.Decoder
+    has_decoder:=asset.decoder_init(&decoder)==.None
+    defer if has_decoder {asset.decoder_destroy(&decoder)}
+
+    all:=make([dynamic]Asset_Audit_Entry,context.allocator)
+    defer delete(all)
+    unreferenced:=make([dynamic]Asset_Audit_Entry,context.allocator)
+    defer delete(unreferenced)
+    uncompressed:=make([dynamic]Asset_Audit_Entry,context.allocator)
+    defer delete(uncompressed)
+    non_streamable:=make([dynamic]Asset_Audit_Entry,context.allocator)
+    defer delete(non_streamable)
+    by_kind_map:=make(map[asset.Fourcc]Asset_Audit_Kind,context.allocator)
+    defer delete(by_kind_map)
+    dup_map:=make(map[Texture_Payload_Key][dynamic]int,context.allocator)
+    defer {
+        for _,group in dup_map {delete(group)}
+        delete(dup_map)
+    }
+
+    total_bytes:i64
+    unreferenced_roots_count:int
+    unreferenced_roots_bytes:i64
+    for &file in r.files {
+        if file.state!=.Asset || !path_under(file.path,under) {continue}
+        kind_name:=asset_kind_name(file.kind,allocator)
+        entry:=Asset_Audit_Entry{
+            path=strings.clone(file.path,allocator),
+            kind=kind_name,
+            bytes=file.size,
+        }
+        total_bytes+=file.size
+
+        summary:=by_kind_map[file.kind]
+        summary.kind=kind_name
+        summary.count+=1
+        summary.bytes+=file.size
+        by_kind_map[file.kind]=summary
+
+        if file.kind==asset.KIND_TEXTURE {
+            full:=asset.registry_file_path(r,file.path,context.temp_allocator)
+            tex_info,raw_format,key,has_info,has_key:=audit_inspect_texture(full,&types,&decoder if has_decoder else nil)
+            if has_info {
+                entry.texture=tex_info
+                side:=max(tex_info.width,tex_info.height)
+                if texture_uncompressed_budget(raw_format) && side>asset.TEXTURE_TAIL {
+                    append(&uncompressed,entry)
+                }
+                if side>=AUDIT_LARGE_TEXTURE_MIN && !tex_info.streamable {
+                    append(&non_streamable,entry)
+                }
+            }
+            if has_key {
+                group:=&dup_map[key]
+                if group==nil {
+                    dup_map[key]=make([dynamic]int,context.allocator)
+                    group=&dup_map[key]
+                }
+                append(group,len(all))
+            }
+        }
+
+        append(&all,entry)
+
+        has_dependent:=false
+        for dep in asset.registry_dependents(r,file.id) {
+            if r.files[dep].path!=file.path {has_dependent=true;break}
+        }
+        if !has_dependent {
+            if audit_root_kind(file.kind) {
+                unreferenced_roots_count+=1
+                unreferenced_roots_bytes+=file.size
+            } else {
+                append(&unreferenced,entry)
+            }
+        }
+    }
+
+    kinds:=make([]Asset_Audit_Kind,len(by_kind_map),allocator)
+    kind_at:=0
+    for _,summary in by_kind_map {kinds[kind_at]=summary;kind_at+=1}
+    slice.sort_by(kinds,proc(a,b:Asset_Audit_Kind) -> bool {
+        if a.bytes!=b.bytes {return a.bytes>b.bytes}
+        return a.kind<b.kind
+    })
+
+    dup_groups:=make([dynamic]Asset_Audit_Duplicate_Group,context.allocator)
+    defer delete(dup_groups)
+    dup_redundant:=0
+    dup_wasted:i64
+    for _,indices in dup_map {
+        if len(indices)<2 {continue}
+        paths:=make([]string,len(indices),allocator)
+        sum_bytes:i64
+        min_bytes:=all[indices[0]].bytes
+        for idx,i in indices {
+            paths[i]=all[idx].path
+            sum_bytes+=all[idx].bytes
+            if all[idx].bytes<min_bytes {min_bytes=all[idx].bytes}
+        }
+        slice.sort(paths)
+        wasted:=sum_bytes-min_bytes
+        first_tex,has_tex:=all[indices[0]].texture.?
+        append(&dup_groups,Asset_Audit_Duplicate_Group{
+            width=has_tex?first_tex.width:0,
+            height=has_tex?first_tex.height:0,
+            format=has_tex?first_tex.format:"",
+            count=len(indices),
+            wasted_bytes=wasted,
+            paths=paths,
+        })
+        dup_redundant+=len(indices)-1
+        dup_wasted+=wasted
+    }
+    slice.sort_by(dup_groups[:],proc(a,b:Asset_Audit_Duplicate_Group) -> bool {
+        if a.wasted_bytes!=b.wasted_bytes {return a.wasted_bytes>b.wasted_bytes}
+        return a.paths[0]<b.paths[0]
+    })
+    kept_dups:=min(top,len(dup_groups))
+    dup_items:=make([]Asset_Audit_Duplicate_Group,kept_dups,allocator)
+    copy(dup_items,dup_groups[:kept_dups])
+
+    largest_group:=audit_top_group(all[:],top,allocator)
+
+    root_label:=r.root
+    if under!="" {root_label=fmt.tprintf("%s/%s",r.root,under)}
+    return {
+        root=strings.clone(root_label,allocator),
+        total_files=len(all),
+        total_bytes=total_bytes,
+        by_kind=kinds,
+        largest=largest_group.items,
+        unreferenced=audit_top_group(unreferenced[:],top,allocator),
+        unreferenced_roots_count=unreferenced_roots_count,
+        unreferenced_roots_bytes=unreferenced_roots_bytes,
+        uncompressed_textures=audit_top_group(uncompressed[:],top,allocator),
+        non_streamable_textures=audit_top_group(non_streamable[:],top,allocator),
+        duplicate_textures={
+            groups=len(dup_groups),
+            redundant_files=dup_redundant,
+            wasted_bytes=dup_wasted,
+            items=dup_items,
+        },
+    }
+}
+
+@(private="file")
+format_bytes :: proc(bytes:i64) -> string {
+    switch {
+    case bytes>=1<<30: return fmt.tprintf("%.1f GiB",f64(bytes)/f64(1<<30))
+    case bytes>=1<<20: return fmt.tprintf("%.1f MiB",f64(bytes)/f64(1<<20))
+    case bytes>=1<<10: return fmt.tprintf("%.1f KiB",f64(bytes)/f64(1<<10))
+    }
+    return fmt.tprintf("%d B",bytes)
+}
+
+@(private="file")
+write_audit_entry :: proc(w:^serial.Writer,indent:string,entry:Asset_Audit_Entry,show_kind:bool) {
+    serial.text_write_raw(w,fmt.tprintf("%s%10s  ",indent,format_bytes(entry.bytes)))
+    if show_kind {serial.text_write_raw(w,fmt.tprintf("%-10s  ",entry.kind))}
+    serial.text_write_raw(w,entry.path)
+    if t,ok:=entry.texture.?;ok {
+        serial.text_write_raw(w,fmt.tprintf(" (%dx%d %s, %d mips, %s)",t.width,t.height,t.format,t.mips,t.streamable?"streamable":"non-streamable"))
+    }
+    serial.write_u8(w,'\n')
+}
+
+asset_audit_format :: proc(audit:Asset_Audit,top:int,w:^serial.Writer) {
+    serial.text_write_raw(w,fmt.tprintf("Audit: %s (%d assets, %s)\n",audit.root,audit.total_files,format_bytes(audit.total_bytes)))
+
+    serial.text_write_raw(w,"\nBy kind:\n")
+    for summary in audit.by_kind {
+        serial.text_write_raw(w,fmt.tprintf("  %-12s %6d files  %10s\n",summary.kind,summary.count,format_bytes(summary.bytes)))
+    }
+
+    serial.text_write_raw(w,fmt.tprintf("\nLargest assets (top %d):\n",top))
+    for entry in audit.largest {write_audit_entry(w,"  ",entry,true)}
+
+    serial.text_write_raw(w,fmt.tprintf("\nUnreferenced non-root assets: %d files, %s",audit.unreferenced.count,format_bytes(audit.unreferenced.bytes)))
+    if audit.unreferenced_roots_count>0 {
+        serial.text_write_raw(w,fmt.tprintf(" (%d root assets excluded, %s)",audit.unreferenced_roots_count,format_bytes(audit.unreferenced_roots_bytes)))
+    }
+    serial.write_u8(w,'\n')
+    for entry in audit.unreferenced.items {write_audit_entry(w,"  ",entry,true)}
+
+    serial.text_write_raw(w,"\nTexture budget:\n")
+    serial.text_write_raw(w,fmt.tprintf("  Uncompressed >%dpx (RGBA8/RGBA16/RGBA16F): %d files, %s\n",asset.TEXTURE_TAIL,audit.uncompressed_textures.count,format_bytes(audit.uncompressed_textures.bytes)))
+    for entry in audit.uncompressed_textures.items {write_audit_entry(w,"    ",entry,false)}
+    serial.text_write_raw(w,fmt.tprintf("  Non-streamable >=%dpx: %d files, %s\n",AUDIT_LARGE_TEXTURE_MIN,audit.non_streamable_textures.count,format_bytes(audit.non_streamable_textures.bytes)))
+    for entry in audit.non_streamable_textures.items {write_audit_entry(w,"    ",entry,false)}
+
+    dups:=audit.duplicate_textures
+    serial.text_write_raw(w,fmt.tprintf("\nDuplicate texture payloads: %d groups, %d redundant files, %s wasted\n",dups.groups,dups.redundant_files,format_bytes(dups.wasted_bytes)))
+    for group in dups.items {
+        serial.text_write_raw(w,fmt.tprintf("  %10s wasted  %dx  %dx%d %s\n",format_bytes(group.wasted_bytes),group.count,group.width,group.height,group.format))
+        for path in group.paths {serial.text_write_raw(w,fmt.tprintf("    %s\n",path))}
+    }
+}
+
+asset_audit :: proc(_:string,args:[]string) -> int {
+    folder:=""
+    top:=10
+    as_json:=false
+    for i:=0;i<len(args);i+=1 {
+        switch {
+        case args[i]=="--top":
+            if i+1>=len(args) {
+                fmt.eprintln("mirai asset audit: --top needs a value")
+                return misuse("audit")
+            }
+            i+=1
+            ok:bool
+            if top,ok=parse_non_negative_int("audit","--top",args[i]);!ok {return misuse("audit")}
+        case args[i]=="--json": as_json=true
+        case !positional(args[i]): return unknown("audit",args[i])
+        case folder=="": folder=args[i]
+        case: return misuse("audit")
+        }
+    }
+    if folder=="" {return misuse("audit")}
+    root,under:=audit_root_of(folder)
+    r:asset.Registry
+    asset.registry_init(&r,root)
+    defer asset.registry_destroy(&r)
+    if error:=asset.registry_scan(&r);error!=.None {return failed("audit",folder,asset.error_text(error))}
+    report:=asset_audit_build(&r,under,top,context.temp_allocator)
+    if as_json {
+        data,error:=json.marshal(report,{pretty=true},context.temp_allocator)
+        if error!=nil {return failed("audit",folder,"could not encode the audit: %v",error)}
+        fmt.println(string(data))
+        return 0
+    }
+    w:serial.Writer
+    serial.writer_init(&w,0,context.temp_allocator)
+    asset_audit_format(report,top,&w)
+    print(&w)
+    return 0
+}
+
+@(private)
+texture_alpha_summary :: proc(pixels:[]u8,width,height:int) -> string {
+    all_opaque:=true
+    any_nonzero:=false
+    min_x,min_y:=width,height
+    max_x,max_y:=0,0
+    for y in 0..<height {
+        row:=pixels[y*width*4:]
+        for x in 0..<width {
+            a:=row[x*4+3]
+            if a<255 {all_opaque=false}
+            if a>0 {
+                any_nonzero=true
+                if x<min_x {min_x=x}
+                if x>max_x {max_x=x}
+                if y<min_y {min_y=y}
+                if y>max_y {max_y=y}
+            }
+        }
+    }
+    if all_opaque {return "opaque"}
+    if !any_nonzero {return "transparent"}
+    return fmt.tprintf("alpha bbox %d..%d %d..%d",min_x,max_x,min_y,max_y)
+}
+
+asset_export :: proc(_:string,args:[]string) -> int {
+    src,out:="",""
+    mip,layer:=0,0
+    for i:=0;i<len(args);i+=1 {
+        switch {
+        case args[i]=="--mip":
+            if i+1>=len(args) {
+                fmt.eprintln("mirai asset export: --mip needs a value")
+                return misuse("export")
+            }
+            i+=1
+            ok:bool
+            if mip,ok=parse_non_negative_int("export","--mip",args[i]);!ok {return misuse("export")}
+        case args[i]=="--layer":
+            if i+1>=len(args) {
+                fmt.eprintln("mirai asset export: --layer needs a value")
+                return misuse("export")
+            }
+            i+=1
+            ok:bool
+            if layer,ok=parse_non_negative_int("export","--layer",args[i]);!ok {return misuse("export")}
+        case !positional(args[i]): return unknown("export",args[i])
+        case src=="": src=args[i]
+        case out=="": out=args[i]
+        case: return misuse("export")
+        }
+    }
+    if src=="" || out=="" {return misuse("export")}
+
+    a:asset.Asset
+    if error:=asset.asset_load(&a,src);error!=.None {return failed("export",src,asset.file_error_text(error,src))}
+    defer asset.asset_close(&a)
+    if a.blob.header.kind!=asset.KIND_TEXTURE {
+        return failed("export",src,"not a texture asset (kind %s)",asset_kind_name(a.blob.header.kind))
+    }
+
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    view,open_err:=asset.texture_open(&a,&types)
+    if open_err!=.None {return failed("export",src,asset.file_error_text(open_err,src,&types))}
+
+    if mip>=int(view.info.mip_count) {
+        return failed("export",src,"mip %d out of range (0..<%d)",mip,view.info.mip_count)
+    }
+    if layer>=int(view.info.layers) {
+        return failed("export",src,"layer %d out of range (0..<%d)",layer,view.info.layers)
+    }
+
+    format_name:=texture_format_name(view.info.format,view.info.flags)
+    #partial switch view.info.format {
+    case .RGBA16,.RGBA16F,.BC6H:
+        return failed("export",src,"unsupported format %s for 8-bit PNG export (supported: RGBA8, R8, BC1, BC5, BC7)",format_name)
+    }
+
+    if decode_err:=asset.texture_decode(&a,&types,&view,mip,mip+1);decode_err!=.None {
+        return failed("export",src,asset.error_text(decode_err))
+    }
+    layer_bytes:=asset.texture_layer(view,mip,layer)
+    w,h:=int(view.mips[mip].width),int(view.mips[mip].height)
+    decoded,alloc_err:=make([]u8,w*h*4)
+    if alloc_err!=nil {return failed("export",src,"out of memory")}
+    defer delete(decoded)
+    if !asset.texture_level_rgba8(view.info.format,layer_bytes,w,h,decoded) {
+        return failed("export",src,"could not decode mip %d layer %d (%s)",mip,layer,format_name)
+    }
+
+    parent:=os.dir(out)
+    if parent!="" && parent!="." && !os.is_dir(parent) {
+        if os.make_directory_all(parent)!=nil && !os.is_dir(parent) {
+            return failed("export",out,"the parent folder could not be created")
+        }
+    }
+    cpath:=strings.clone_to_cstring(out,context.temp_allocator)
+    if stbi.write_png(cpath,c.int(w),c.int(h),4,raw_data(decoded),c.ptrdiff_t(w*4))==0 {
+        return failed("export",out,"could not write PNG")
+    }
+    alpha:=texture_alpha_summary(decoded,w,h)
+    fmt.printfln("%s (%dx%d, mip %d, layer %d, format %s, %s)",out,w,h,mip,layer,format_name,alpha)
+    return 0
 }

@@ -12,13 +12,17 @@ import "mirai:editor/api"
 import "mirai:editor/history"
 import egui "mirai:engine/gui"
 import input "mirai:engine/input"
+import erender "mirai:engine/render"
+import scene "mirai:engine/scene"
 import "mirai:ui"
 import "mirai:host"
 import "mirai:platform"
+import gpu "mirai:render"
 import "mirai:std/base"
 import "mirai:std/serial"
 
 @(private) Probe_Health :: struct {points:f32,target:core.Entity}
+@(private) Collider :: struct {}
 @(private) Probe_State :: enum u8 {Waiting,Playing,Won}
 @(private) Probe_Score :: struct {points:int,state:Probe_State,seen:core.Seen}
 @(private) Probe_Ping :: struct {entity:core.Entity,amount:int}
@@ -37,6 +41,14 @@ Probe_World :: struct {
     names:core.Table(core.Name),
     transforms:core.Table(core.Transform),
     parents:core.Table(core.Parent),
+    hierarchy:core.Hierarchy,
+    meshes:core.Table(erender.Mesh_Renderer),
+    slots:core.Table(erender.Material_Slots),
+    values:core.Table(erender.Material_Values),
+    points:core.Table(erender.Point_Light),
+    spots:core.Table(erender.Spot_Light),
+    interactables:core.Table(scene.Interactable),
+    colliders:core.Table(Collider),
     health:core.Table(Probe_Health) `mirai:"game"`,
     seats:core.Table(input.Seat),
     seat_runtime:input.Seat_States,
@@ -617,4 +629,98 @@ the_audit_reads_screen_geometry_even_without_a_gpu :: proc(t:^testing.T) {
         }
         if !broken {testing.expect(t,!strings.contains(text,`"Ui"`),text)}
     }
+}
+
+@(test)
+the_audit_flags_vram_spill_placeholders_look_colliders_and_shadow_lights :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    running:=cast(^Probe_World)editor.run_find(&f.s,0).world
+
+    // 1. Placeholders: gameplay component or non-primitive name flagged; whitebox/material/mesh not flagged.
+    core.add(&running.meshes,f.hero,erender.MESH_RENDERER_DEFAULT) // Hero has Probe_Health (game component)
+    chest:=core.create(&running.entities)
+    core.add(&running.names,chest,core.name_make("TreasureChest"))
+    core.add(&running.meshes,chest,erender.MESH_RENDERER_DEFAULT)
+    wall:=core.create(&running.entities)
+    core.add(&running.names,wall,core.name_make("Wall_North_01"))
+    core.add(&running.meshes,wall,erender.MESH_RENDERER_DEFAULT)
+    colored:=core.create(&running.entities)
+    core.add(&running.names,colored,core.name_make("AuthoredProp"))
+    core.add(&running.meshes,colored,erender.Mesh_Renderer{shape=.Cube,material={1,2},shadows=true})
+    tinted:=core.create(&running.entities)
+    core.add(&running.names,tinted,core.name_make("WhiteboxTable"))
+    core.add(&running.meshes,tinted,erender.MESH_RENDERER_DEFAULT)
+    core.add(&running.values,tinted,erender.Material_Values{color={0.4,0.3,0.2,1}})
+
+    // 2. Interactable Look + sight: missing collider flagged; child collider ok; reach<=0 flagged; Proximity ok.
+    bad_look:=core.create(&running.entities)
+    core.add(&running.names,bad_look,core.name_make("UncollidedSwitch"))
+    core.add(&running.interactables,bad_look,scene.Interactable{reach=2,mode=.Look,sight=true,enabled=true})
+    zero_reach:=core.create(&running.entities)
+    core.add(&running.names,zero_reach,core.name_make("ZeroReachLever"))
+    core.add(&running.interactables,zero_reach,scene.Interactable{reach=0,mode=.Look,sight=true,enabled=true})
+    core.add(&running.colliders,zero_reach,Collider{})
+    good_parent:=core.create(&running.entities)
+    core.add(&running.names,good_parent,core.name_make("DoorWithChildCollider"))
+    core.add(&running.interactables,good_parent,scene.Interactable{reach=2,mode=.Look,sight=true,enabled=true})
+    good_child:=core.create(&running.entities)
+    core.add(&running.parents,good_child,core.Parent{entity=good_parent})
+    core.add(&running.colliders,good_child,Collider{})
+    prox:=core.create(&running.entities)
+    core.add(&running.names,prox,core.name_make("ProximityPickup"))
+    core.add(&running.interactables,prox,scene.Interactable{reach=2,mode=.Proximity,sight=true,enabled=true})
+
+    // 3. Shadow lights: 17 shadow-casting Point_Light / Spot_Light entities flagged.
+    for i in 0..<10 {
+        e:=core.create(&running.entities)
+        core.add(&running.points,e,erender.Point_Light{shadows=true})
+    }
+    for i in 0..<7 {
+        e:=core.create(&running.entities)
+        core.add(&running.spots,e,erender.Spot_Light{shadows=true})
+    }
+    core.settle(&f.info,running,nil)
+    core.hierarchy_settle(&running.hierarchy,&running.parents,&running.entities)
+
+    // 4. VRAM spill + GPU time + >2x frame budget -> Error (passed=false).
+    renderer:=new(gpu.Renderer,context.temp_allocator)
+    renderer.stats.host_memory=2
+    renderer.stats.gpu_ms=12.5
+    f.app.renderer=renderer
+    f.app.stats.frame_ms=110
+    defer {f.app.renderer=nil}
+
+    err,text:=probe_call(f,"play.audit",`{"frame_ms_budget":50}`)
+    if !testing.expectf(t,err.code==0,"%v",err) {return}
+    testing.expect_value(t,api.result_mismatch(Api_Audit,text),"")
+
+    Flag :: struct {severity,area,code,entity:string}
+    Summary :: struct {gpu_ms:f32,host_memory:int}
+    Result :: struct {passed:bool,flags:[]Flag,summary:Summary}
+    res:Result
+    if !testing.expect(t,json.unmarshal_string(text,&res,allocator=context.temp_allocator)==nil,text) {return}
+    testing.expect(t,!res.passed,"VRAM spill and >2x frame budget must fail audit")
+    testing.expect_value(t,res.summary.host_memory,2)
+    testing.expect_value(t,res.summary.gpu_ms,f32(12.5))
+
+    has_flag :: proc(flags:[]Flag,code,entity,severity:string) -> bool {
+        for f in flags {
+            if f.code==code && (entity=="" || f.entity==entity) && (severity=="" || f.severity==severity) {return true}
+        }
+        return false
+    }
+    testing.expect(t,has_flag(res.flags,"render.vram_spilled","","Error"),text)
+    testing.expect(t,has_flag(res.flags,"performance.frame_over_budget","","Error"),text)
+    testing.expect(t,has_flag(res.flags,"render.placeholder_mesh","Hero","Warn"),text)
+    testing.expect(t,has_flag(res.flags,"render.placeholder_mesh","TreasureChest","Warn"),text)
+    testing.expect(t,!has_flag(res.flags,"render.placeholder_mesh","Wall_North_01",""),"whitebox wall must not flag")
+    testing.expect(t,!has_flag(res.flags,"render.placeholder_mesh","AuthoredProp",""),"authored material must not flag")
+    testing.expect(t,!has_flag(res.flags,"render.placeholder_mesh","WhiteboxTable",""),"tinted whitebox cube must not flag")
+    testing.expect(t,has_flag(res.flags,"interaction.look_without_collider","UncollidedSwitch","Warn"),text)
+    testing.expect(t,has_flag(res.flags,"interaction.look_without_collider","ZeroReachLever","Warn"),text)
+    testing.expect(t,!has_flag(res.flags,"interaction.look_without_collider","DoorWithChildCollider",""),"child collider satisfies sight")
+    testing.expect(t,!has_flag(res.flags,"interaction.look_without_collider","ProximityPickup",""),"proximity mode does not require collider")
+    testing.expect(t,has_flag(res.flags,"render.shadow_lights_many","","Warn"),text)
 }

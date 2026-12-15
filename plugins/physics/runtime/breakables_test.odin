@@ -166,12 +166,13 @@ the_breakables_of_a_simulation_that_is_not_ready_or_of_stale_handles_are_refused
 // only once neither holds it.
 @(test)
 a_breakable_body_its_section_and_a_replay_hold_falls_once_both_let_go :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.settings={bodies=16,shapes=32,contacts=128,joints=1,hulls=16,events=16,breakables=1,pieces=8,bonds=32}
     f.gravity={0,-9.81,0}
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     mesh:geom.Mesh_Buffer
     geom.mesh_buffer_init(&mesh)
     defer geom.mesh_buffer_destroy(&mesh)
@@ -200,20 +201,20 @@ a_breakable_body_its_section_and_a_replay_hold_falls_once_both_let_go :: proc(t:
         sim.body_set_transform(&f.state.world,body,{0,5,0},sim.QUAT_IDENTITY)
         if replay_first {
             testing.expect(t,breakable_poses_apply(&f.state,crate,nil,true))
-            step(&f,1)
-            section(&f,e,true)
+            step(f,1)
+            section(f,e,true)
         } else {
-            section(&f,e,true)
-            step(&f,1)
+            section(f,e,true)
+            step(f,1)
             testing.expect(t,breakable_poses_apply(&f.state,crate,nil,true))
         }
-        step(&f,1)
+        step(f,1)
         testing.expect_value(t,sim.body_type(&f.state.world,body),sim.Body_Type.Kinematic)
-        if replay_first {testing.expect(t,breakable_poses_apply(&f.state,crate,nil,false))} else {section(&f,e,false)}
-        step(&f,20)
+        if replay_first {testing.expect(t,breakable_poses_apply(&f.state,crate,nil,false))} else {section(f,e,false)}
+        step(f,20)
         testing.expectf(t,sim.body_type(&f.state.world,body)==.Kinematic && sim.body_position(&f.state.world,body).y==5,"replay first %v: one lets go and the other still holds it: %v at %v",replay_first,sim.body_type(&f.state.world,body),sim.body_position(&f.state.world,body))
-        if replay_first {section(&f,e,false)} else {testing.expect(t,breakable_poses_apply(&f.state,crate,nil,false))}
-        step(&f,20)
+        if replay_first {section(f,e,false)} else {testing.expect(t,breakable_poses_apply(&f.state,crate,nil,false))}
+        step(f,20)
         testing.expectf(t,sim.body_type(&f.state.world,body)==.Dynamic && sim.body_position(&f.state.world,body).y<4.5,"replay first %v: both let go and it falls: %v at %v",replay_first,sim.body_type(&f.state.world,body),sim.body_position(&f.state.world,body))
     }
 }

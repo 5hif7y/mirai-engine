@@ -96,14 +96,15 @@ vehicle_test_ask :: proc(f:^Vehicle_Test,hull:core.Entity,move:[3]f32) {
 // its propeller brings it to its top speed, within 2%, and it stays at its depth.
 @(test)
 a_submarine_reaches_the_top_speed_of_its_thruster_and_holds_its_depth :: proc(t:^testing.T) {
-    f:Vehicle_Test
-    if !vehicle_test_init(t,&f,{0,-9.81,0}) {return}
-    defer vehicle_test_destroy(&f)
-    vehicle_test_sea(&f)
-    hull,_:=vehicle_test_hull(&f,{0,-5,0},Thruster{force=100000,top_speed=11,medium=.Fluid})
-    vehicle_test_tick(&f)
-    vehicle_test_ask(&f,hull,{0,0,-1})
-    for _ in 0..<6*60 {vehicle_test_tick(&f)}
+    f:=new(Vehicle_Test)
+    defer free(f)
+    if !vehicle_test_init(t,f,{0,-9.81,0}) {return}
+    defer vehicle_test_destroy(f)
+    vehicle_test_sea(f)
+    hull,_:=vehicle_test_hull(f,{0,-5,0},Thruster{force=100000,top_speed=11,medium=.Fluid})
+    vehicle_test_tick(f)
+    vehicle_test_ask(f,hull,{0,0,-1})
+    for _ in 0..<6*60 {vehicle_test_tick(f)}
     motion,_:=core.get(&f.bodies,hull)
     speed:=-motion.linear.z
     testing.expectf(t,abs(speed-11)<=0.02*11,"it goes at %v m/s",speed)
@@ -115,16 +116,17 @@ a_submarine_reaches_the_top_speed_of_its_thruster_and_holds_its_depth :: proc(t:
 // Out of the water a propeller pushes nothing; a jet does.
 @(test)
 a_propeller_out_of_the_water_gives_no_force :: proc(t:^testing.T) {
-    f:Vehicle_Test
-    if !vehicle_test_init(t,&f) {return}
-    defer vehicle_test_destroy(&f)
-    vehicle_test_sea(&f)
-    propeller,_:=vehicle_test_hull(&f,{0,5,0},Thruster{force=10000,top_speed=10,medium=.Fluid})
-    jet,_:=vehicle_test_hull(&f,{10,5,0},Thruster{force=10000,top_speed=10,medium=.Any})
-    vehicle_test_tick(&f)
-    vehicle_test_ask(&f,propeller,{0,0,-1})
-    vehicle_test_ask(&f,jet,{0,0,-1})
-    for _ in 0..<60 {vehicle_test_tick(&f)}
+    f:=new(Vehicle_Test)
+    defer free(f)
+    if !vehicle_test_init(t,f) {return}
+    defer vehicle_test_destroy(f)
+    vehicle_test_sea(f)
+    propeller,_:=vehicle_test_hull(f,{0,5,0},Thruster{force=10000,top_speed=10,medium=.Fluid})
+    jet,_:=vehicle_test_hull(f,{10,5,0},Thruster{force=10000,top_speed=10,medium=.Any})
+    vehicle_test_tick(f)
+    vehicle_test_ask(f,propeller,{0,0,-1})
+    vehicle_test_ask(f,jet,{0,0,-1})
+    for _ in 0..<60 {vehicle_test_tick(f)}
     dry,_:=core.get(&f.bodies,propeller)
     flying,_:=core.get(&f.bodies,jet)
     testing.expectf(t,linalg.length(dry.linear)<1e-4,"the propeller moved it at %v",dry.linear)
@@ -137,9 +139,10 @@ a_propeller_out_of_the_water_gives_no_force :: proc(t:^testing.T) {
 // than they turn.
 @(test)
 an_aim_turns_toward_the_look_within_its_speed_and_limits :: proc(t:^testing.T) {
-    f:Vehicle_Test
-    if !vehicle_test_init(t,&f) {return}
-    defer vehicle_test_destroy(&f)
+    f:=new(Vehicle_Test)
+    defer free(f)
+    if !vehicle_test_init(t,f) {return}
+    defer vehicle_test_destroy(f)
     base,ring,barrel:=core.create(&f.entities),core.create(&f.entities),core.create(&f.entities)
     core.add(&f.transforms,base,core.Transform{{0,0,0},mm.quat_axis_angle({0,1,0},0.3),{1,1,1}})
     core.add(&f.inputs,base,inp.Move_Input{look_yaw=math.PI,look_pitch=1,frame=.Body})
@@ -149,10 +152,10 @@ an_aim_turns_toward_the_look_within_its_speed_and_limits :: proc(t:^testing.T) {
     core.add(&f.transforms,barrel,core.TRANSFORM_IDENTITY)
     core.add(&f.parents,barrel,core.Parent{entity=ring})
     core.add(&f.aims,barrel,Aim{axis=.Pitch,speed=0.5,min=-0.1,max=0.5})
-    vehicle_test_tick(&f)
+    vehicle_test_tick(f)
     first,_:=core.get(&f.aims,ring)
     testing.expectf(t,abs(first.angle-1.0/60)<1e-5,"a tick turns it as far as its speed: %v",first.angle)
-    for _ in 0..<4*60 {vehicle_test_tick(&f)}
+    for _ in 0..<4*60 {vehicle_test_tick(f)}
     yaw,_:=core.get(&f.aims,ring)
     pitch,_:=core.get(&f.aims,barrel)
     testing.expectf(t,abs(yaw.angle-math.PI/2)<1e-5,"the ring stops at its limit: %v",yaw.angle)
@@ -160,7 +163,7 @@ an_aim_turns_toward_the_look_within_its_speed_and_limits :: proc(t:^testing.T) {
     // Within its limits it points where the body looks.
     core.edit(&f.inputs,base).look_yaw=0.8
     core.edit(&f.inputs,base).look_pitch=0.2
-    for _ in 0..<4*60 {vehicle_test_tick(&f)}
+    for _ in 0..<4*60 {vehicle_test_tick(f)}
     yaw,_=core.get(&f.aims,ring)
     pitch,_=core.get(&f.aims,barrel)
     testing.expectf(t,abs(yaw.angle-0.5)<1e-3 && abs(pitch.angle-0.2)<1e-3,"it points at the look: yaw %v pitch %v",yaw.angle,pitch.angle)
@@ -173,12 +176,13 @@ an_aim_turns_toward_the_look_within_its_speed_and_limits :: proc(t:^testing.T) {
 // An AI writes the Move_Input of a boat no seat drives toward a point: it gets there.
 @(test)
 an_ai_input_takes_a_boat_to_a_point :: proc(t:^testing.T) {
-    f:Vehicle_Test
-    if !vehicle_test_init(t,&f) {return}
-    defer vehicle_test_destroy(&f)
+    f:=new(Vehicle_Test)
+    defer free(f)
+    if !vehicle_test_init(t,f) {return}
+    defer vehicle_test_destroy(f)
     vehicle:=VEHICLE_DEFAULT
     vehicle.turn_speed=1.2
-    hull,_:=vehicle_test_hull(&f,{0,0,0},Thruster{force=8000,top_speed=6},vehicle)
+    hull,_:=vehicle_test_hull(f,{0,0,0},Thruster{force=8000,top_speed=6},vehicle)
     test_world_settle(&f.w)
     core.edit(&f.rigids,hull).linear_damping=0.3
     point:=[3]f32{30,0,-20}
@@ -191,7 +195,7 @@ an_ai_input_takes_a_boat_to_a_point :: proc(t:^testing.T) {
             break
         }
         inp.move_set(&f.inputs,core.ref(&f.seat_state),hull,move_toward({pose.position,pose.rotation,{1,1,1}},point))
-        vehicle_test_tick(&f)
+        vehicle_test_tick(f)
     }
     testing.expectf(t,reached>=0,"the boat reaches the point")
 }
@@ -199,13 +203,14 @@ an_ai_input_takes_a_boat_to_a_point :: proc(t:^testing.T) {
 // A world without vehicles, thrusters or aims: the steps do nothing and leave no row.
 @(test)
 a_world_without_vehicles_pays_nothing :: proc(t:^testing.T) {
-    f:Vehicle_Test
-    if !vehicle_test_init(t,&f) {return}
-    defer vehicle_test_destroy(&f)
+    f:=new(Vehicle_Test)
+    defer free(f)
+    if !vehicle_test_init(t,f) {return}
+    defer vehicle_test_destroy(f)
     body:=core.create(&f.entities)
     core.add(&f.transforms,body,core.TRANSFORM_IDENTITY)
     core.add(&f.inputs,body,inp.Move_Input{move={0,0,-1},frame=.Body})
-    for _ in 0..<3 {vehicle_test_tick(&f)}
+    for _ in 0..<3 {vehicle_test_tick(f)}
     vehicles_input(core.read(&f.vehicles),&f.inputs,{state=core.ref(&f.seat_state)},core.read(&f.remotes))
     testing.expect_value(t,core.count(&f.controls),0)
     testing.expect_value(t,len(f.requests.queue.items),0)
@@ -227,17 +232,18 @@ a_look_vehicle_pitches_within_its_max_pitch_and_levels_only_its_roll :: proc(t:^
         {"climbs no higher than its max_pitch",0.6,0.3,1.2,0,0,0.6},
         {"levels its roll, keeps its pitch",0.6,0,0.3,0.5,0.3,0.3},
     }) {
-        f:Vehicle_Test
-        if !vehicle_test_init(t,&f) {return}
-        defer vehicle_test_destroy(&f)
+        f:=new(Vehicle_Test)
+        defer free(f)
+        if !vehicle_test_init(t,f) {return}
+        defer vehicle_test_destroy(f)
         vehicle:=VEHICLE_DEFAULT
         vehicle.facing,vehicle.max_pitch,vehicle.turn_speed=.Look,c.max_pitch,1
-        hull,_:=vehicle_test_hull(&f,{},Thruster{force=1000,top_speed=5},vehicle)
+        hull,_:=vehicle_test_hull(f,{},Thruster{force=1000,top_speed=5},vehicle)
         start:=mm.quat_axis_angle({1,0,0},c.start_pitch)*mm.quat_axis_angle({0,0,1},c.roll)
         test_world_settle(&f.w)
         core.edit(&f.transforms,hull).rotation=start
         core.edit(&f.inputs,hull)^=inp.Move_Input{look_yaw=c.yaw,look_pitch=c.pitch,frame=.Body}
-        for _ in 0..<6*60 {vehicle_test_tick(&f)}
+        for _ in 0..<6*60 {vehicle_test_tick(f)}
         pose,_:=core.get(&f.transforms,hull)
         forward:=mm.quat_forward(pose.rotation)
         right:=mm.quat_rotate(pose.rotation,[3]f32{1,0,0})
@@ -266,12 +272,13 @@ move_toward_climbs_and_dives_to_a_point_above_or_below :: proc(t:^testing.T) {
         testing.expectf(t,move.move.y==c.rise && abs(move.look_pitch-c.pitch)<1e-5,"%s: %v",c.what,move)
         if c.point.z<0 {testing.expectf(t,move.move.z<0 && move.move.x==0,"%s: it goes ahead: %v",c.what,move.move)}
     }
-    f:Vehicle_Test
-    if !vehicle_test_init(t,&f) {return}
-    defer vehicle_test_destroy(&f)
+    f:=new(Vehicle_Test)
+    defer free(f)
+    if !vehicle_test_init(t,f) {return}
+    defer vehicle_test_destroy(f)
     vehicle:=VEHICLE_DEFAULT
     vehicle.facing,vehicle.max_pitch,vehicle.turn_speed=.Look,0.7,1
-    hull,_:=vehicle_test_hull(&f,{},Thruster{force=8000,top_speed=6},vehicle)
+    hull,_:=vehicle_test_hull(f,{},Thruster{force=8000,top_speed=6},vehicle)
     test_world_settle(&f.w)
     core.edit(&f.rigids,hull).linear_damping=0.3
     point:=[3]f32{10,-20,-30}
@@ -284,7 +291,7 @@ move_toward_climbs_and_dives_to_a_point_above_or_below :: proc(t:^testing.T) {
             break
         }
         inp.move_set(&f.inputs,core.ref(&f.seat_state),hull,move_toward({pose.position,pose.rotation,{1,1,1}},point))
-        vehicle_test_tick(&f)
+        vehicle_test_tick(f)
     }
     pose,_:=core.get(&f.transforms,hull)
     testing.expectf(t,reached>=0,"the submarine reaches the point below: it is at %v",pose.position)

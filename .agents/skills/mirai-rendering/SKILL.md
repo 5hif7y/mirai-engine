@@ -11,311 +11,110 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
 
 ## Map
 
-- GPU contract, resources, bindings and presentation (`rhi/`) →
-  [rhi](references/rhi.md#rhi-contract); device validation and its errors →
-  [device](references/rhi.md#device); device loss (`device_failure`, `device_lose`, waits with a
-  limit) → [loss](references/rhi.md#device-loss), the process that ends itself before the driver
-  resets the GPU (`MIRAI_GPU_WATCHDOG_MS`) → [watchdog](references/rhi.md#gpu-watchdog), and
-  what the application and the editor do →
-  [host](../mirai-core/references/host.md#gpu-that-stops-working)
-- Pipeline persistence and startup checkpoints → [pipeline cache](references/rhi.md#pipeline-cache)
-- Shader generation (`cook/shaders/`, `mirai shaders`, `mirai setup slang`) →
-  [shaders](references/shaders.md#shader-toolchain)
-- GPU block compression during a texture cook →
-  [cook shaders](references/shaders.md#texture-cook-shaders)
-- Programs and extensions of a project, reload in `host` →
-  [shaders](references/shaders.md#project-generation)
-- Renderer, scene entry, pools and vertices (`render/`) →
-  [scene](references/scene.md#scene-and-instances)
-- `scene_move`, `scene_update`, `materials_set` →
-  [partial changes](references/scene.md#partial-scene-changes)
-- Visual copies and replacements → [visual instances](references/scene.md#visual-instances)
-- Instance batches (`batch_set`, `Batch_Desc`, `Batch_Instance`), their cull, their rays and the
-  instance index of a batch → [batches](references/scene.md#instance-batches); batches the GPU
-  fills in the `Instances` stage (`batch_reserve`, `pass_batch_target`) →
-  [filled](references/scene.md#instance-batches)
-- Textures whose rows the CPU writes in a frame or a pass copies from a buffer
-  (`texture_add_dynamic`, `Texture_Write`, `pass_texture_copy`, `texture_write`), and what
-  shadow-casting custom cards and trails use → [dynamic](references/scene.md#dynamic-textures)
-- Meshes and textures one at a time, geometry publication →
-  [scene](references/scene.md#meshes-and-textures-one-at-a-time); geometry that uploads over several
-  frames (`mesh_add_over_frames`, `mesh_uploading`) →
-  [several frames](references/scene.md#geometry-over-several-frames)
-- GPU skinning & recompute tangents (`recompute_tangents`) →
-  [skinning](references/scene.md#gpu-skinning)
-- `Frame_Desc`, split screen, output and capture → [views](references/views.md#frame-and-views)
-- Cameras, layers, texture and nested views → [views](references/views.md#cameras-and-layers)
-- The weapon of a first-person view (`Viewmodel`, `INSTANCE_VIEWMODEL`, `viewmodels_place`,
-  `VIEWMODEL_SCALE`, `viewmodel.odin`) → [viewmodel](references/views.md#viewmodel)
-- Render pipelines and their stages → [pipelines](references/views.md#render-pipelines)
-- Frame generation (passes after `Output`, `Generated`, the UI over both images) →
-  [generation](references/views.md#frame-generation); presenting them paced from a thread
-  (`swapchain_set_paced`, `present_stats`) → [rhi](references/rhi.md#paced-presentation)
-- Extension API for plugins (stages, world buffers, counters, hooks, batches, deformable and
-  skinned meshes) → [extensions](references/views.md#extension-stages),
-  [stages](references/views.md#stages-in-frame-order),
-  [restrictions](references/views.md#restrictions-of-the-pass_),
-  [hooks](references/views.md#extension-hooks-and-constants),
-  [batches](references/views.md#batches), [deformable meshes](references/views.md#deformable-meshes)
-  and [skinned meshes](references/views.md#skinned-meshes); plugins that use it:
-  [decals](../mirai-plugins/references/render-plugins.md#decals),
-  [fog](../mirai-plugins/references/render-plugins.md#fog) and
-  [particle passes](../mirai-world/references/vfx.md#passes)
-- Order of the passes, what each one reads and writes →
-  [frame graph](references/frame-graph.md#passes)
-- Editor and game outlines (`Outline`), reference grid, `renderer_stats` →
-  [frame graph](references/frame-graph.md#outlines)
-- Particles → the [`vfx`](../mirai-world/references/vfx.md#gpu) plugin
-- Volumetric fog, its medium beyond the grid and its variable density → the
-  [`fog`](../mirai-plugins/references/render-plugins.md#fog) plugin
-- Screen UI, world panels, debug lines →
-  [UI](references/ui.md#ui-world-panels-and-debug-lines); panels and particles in textures, depth
-  read at a pixel, ray against a mesh → [offscreen UI](references/ui.md#offscreen-ui)
-- Materials, textures, BRDF, previews and thumbnails →
-  [materials](references/materials.md#material-row); Surface programs in raster and rays (material
-  points, `points.odin`, `program_stages.odin`, deferred glass filters, pipelines on the renderer
-  thread) → [programs](references/materials.md#surface-programs-in-rays-and-raster); programs that
-  move vertices (`//! vertex`, `displace.odin`) →
-  [vertex functions](references/materials.md#vertex-functions); the color of the ground under
-  what stands on a terrain (`mirai_ground_color`, `ground.odin`) →
-  [ground color](references/materials.md#ground-color); texture levels
-  by what the GPU samples, `textures_pending` →
-  [residency](references/materials.md#residency-by-sampling)
-- Decals (`Alpha_Mode.Decal`, what they write, their order, decal targets, the `Decal` stage) →
-  [decals](references/materials.md#decals)
-- OpenPBR layers (coat, fuzz, anisotropy, diffuse transmission, stylized, unlit), tangents and
-  normal maps →
-  [layers](references/materials.md#layers-openpbr),
-  [normal maps](references/materials.md#normal-maps-and-specular-antialiasing)
-- Glass → [glass](references/materials.md#glass); which rays see glass and which go through it →
-  [glass in rays](references/materials.md#glass-in-rays)
-- Local lights, shadows → [lights](references/lights.md#local-lights);
-  direct light of a view (grid, samples, shadow maps) →
-  [direct light](references/lights.md#direct-light-of-a-view); the atlas of the shadow maps (the
-  levels of the sun, their cull, their filter
-  and their counts) → [atlas](references/lights.md#the-shadow-atlas); what sways (the wind) in
-  them → [what sways](references/lights.md#what-sways-in-the-maps)
-- GI, BVH, probe volume, sky →
-  [GI](references/gi.md#lighting-techniques-and-optimization); contact occlusion, small instances
-  outside the volume → [contact](references/gi.md#contact-occlusion)
-- Atmosphere (`Sky.atmosphere`, `air.slang`, `render/air.odin`), its tables, the sunlight crossing
-  the air (`sun_light`) and aerial perspective → [atmosphere](references/gi.md#atmosphere)
-- Light of each world, `scene_world`, warm-up, light scale change →
-  [GI](references/gi.md#light-of-each-world)
-- Indirect reference and scenes that measure GI →
-  [reference](references/gi.md#indirect-reference),
-  [measuring](references/verification.md#measuring-gi)
-- Physical units of lights, sky and emission, light scale, exposure (EV100, auto, manual) →
-  [display](references/display.md#units); display transform (Khronos PBR Neutral or AgX by
-  `View_Volume.display`, HDR) → [display](references/display.md#display-transform)
-- Scene resolution (`Settings.resolution`, Auto: a step of lines below the display, unless chosen),
-  the image TAA resolves at a pixel per point on Retina (`Targets.resolved_width`) →
-  [resolution](references/settings.md#scene-resolution)
-- `render.Settings` → [settings](references/settings.md#settings); inspection modes of a view
-  (`View_Inspection`, `Debug_View`) → [modes](references/settings.md#inspection-modes)
-- GPU test environment, exact images, regenerating shaders, measuring →
-  [verification](references/verification.md#gpu-environment)
-- Accepting a change of light, GI, materials, exposure or cost: `mirai render check` →
-  [render check](references/verification.md#render-check)
+- **RHI (`rhi/`):** [contract](references/rhi.md#rhi-contract), [device](references/rhi.md#device),
+  [device loss & watchdog](references/rhi.md#device-loss),
+  [paced presentation](references/rhi.md#paced-presentation),
+  [bindings & texture table](references/rhi.md#bindings-and-texture-table),
+  [HW ray tracing](references/rhi.md#hardware-ray-tracing), and
+  [pipeline cache & worker threads](references/rhi.md#pipeline-cache).
+- **Shaders (`cook/shaders/`):** [toolchain & generated
+  paths](references/shaders.md#shader-toolchain), [compilation, modules &
+  ABI](references/shaders.md#compilation), [programs & stages](references/shaders.md#programs),
+  [cache & fingerprints](references/shaders.md#cache-and-fingerprints), [program
+  check](references/shaders.md#check-of-a-program), and [project generation, Odin bindings & host
+  reload](references/shaders.md#project-generation).
+- **Scene (`render/`):** [scene, pools & streamed pages](references/scene.md#scene-and-instances),
+  [partial updates](references/scene.md#partial-scene-changes),
+  [visual instances](references/scene.md#visual-instances),
+  [instance batches](references/scene.md#instance-batches),
+  [dynamic textures](references/scene.md#dynamic-textures),
+  [multi-frame geometry uploads](references/scene.md#geometry-over-several-frames), and
+  [GPU skinning & tangent recompute](references/scene.md#gpu-skinning).
+- **Views & extensions:** [frames, views & transients](references/views.md#frame-and-views),
+  [cameras, layers & viewmodels](references/views.md#cameras-and-layers),
+  [texture & nested views](references/views.md#texture-views),
+  [render pipelines, AA & frame gen](references/views.md#render-pipelines), and
+  [extension stages, hooks, batches & deformables](references/views.md#extension-stages).
+- **Frame graph & UI:** [pass order](references/frame-graph.md#passes),
+  [outlines & grid](references/frame-graph.md#outlines),
+  [GPU statistics](references/frame-graph.md#statistics), and
+  [screen UI, world panels, offscreen UI, debug lines & billboards](references/ui.md#screen-layers).
+- **Materials & glass:** [material rows & evaluation](references/materials.md#material-row),
+  [BRDF & OpenPBR layers](references/materials.md#layers-openpbr),
+  [textures & residency by sampling](references/materials.md#residency-by-sampling),
+  [alpha & decals](references/materials.md#alpha),
+  [Surface programs, ground color, detail & vertex
+  fns](references/materials.md#surface-programs-in-rays-and-raster), [program pipelines & lazy
+  features](references/materials.md#program-pipelines), and [glass &
+  rays](references/materials.md#glass).
+- **Lights, GI & display:** [local lights, light tree & lists](references/lights.md#local-lights),
+  [direct light](references/lights.md#direct-light-of-a-view),
+  [shadow atlas & swaying](references/lights.md#the-shadow-atlas),
+  [GI, BVH & contact occlusion](references/gi.md#lighting-techniques-and-optimization),
+  [probe volume & worlds](references/gi.md#probe-volume),
+  [sky & atmosphere](references/gi.md#sky-and-sun),
+  [units, exposure & display transform](references/display.md#units), and
+  [settings, resolution & inspection](references/settings.md#settings).
+- **Verification:** [GPU environment & golden reads](references/verification.md#gpu-environment),
+  [measuring GI](references/verification.md#measuring-gi), and
+  [render check](references/verification.md#render-check). Particles belong to
+  [`mirai-world`](../mirai-world/SKILL.md); render plugins (`decals`, `fog`, `portals`, `fsr`,
+  `lens`) to [`mirai-plugins`](../mirai-plugins/SKILL.md).
 
 ## Workflow
 
-1. Locate the contract in the Map. Before changing a pass, check in the frame graph what it reads
-   and writes and which histories it uses.
-2. When adding or changing a stage, keep its `stage_contract` equal to what it reads and writes and
-   mark optional only what the stage replaces when missing. A stage that a pipeline can omit leaves
-   in the `Pass` a value that the following ones can use (`view_begin`).
-3. Shaders: edit the Slang source; `mirai check`, `test` and `build` regenerate the outputs, which
-   git does not store.
-4. What only some games use enters through the extension API (`render/extend.odin`, exposed by
-   `engine/render`), added together with its first consumer.
-5. A change in one backend is replicated in the other with the same signature. Metal is checked
-   with `mirai check rhi -target:darwin_arm64`; its execution, only on a Mac.
-6. Update the affected reference in `references/`.
+1. Open only the reference section(s) the Map points to. Check pass inputs/outputs/histories in
+   [frame graph](references/frame-graph.md#passes) before editing a pass.
+2. Keep `stage_contract` exact when adding/changing stages; optional outputs must leave valid
+   defaults in `Pass` (`view_begin`).
+3. Edit Slang sources only; `mirai check`, `test`, and `build` regenerate untracked outputs.
+4. Game-optional features enter through `engine/render` (`render/extend.odin`), added with their
+   first consumer.
+5. Mirror RHI backend changes across Vulkan and Metal with identical signatures (type-check Metal
+   via `mirai check rhi -target:darwin_arm64`).
 
 ## Invariants
 
-- The shader language is Slang: a single source, SPIR-V for Vulkan and MSL for Metal generated from
-  that SPIR-V with SPIRV-Cross.
-- A constant the shaders share with the CPU has one declaration, in Odin (`render/abi`, `asset`,
-  `rhi`; a plugin's, in its own code), and the shaders get it generated
-  ([shared constants](references/shaders.md#compilation)): no `.slang` source writes its value.
-- The graphics API is the own `rhi` over Vulkan and Metal; wgpu is not used.
-- Each shader stage compiles in a compile request of its own, from the command line of slangc,
-  in compilers that load Slang once and outlive it (`mirai shaders compiler`), even if other
-  stages have the same defines.
-- A Surface program is compiled only for what it is drawn as (`abi.Program_Use`): what the assets
-  of the project draw it as, what its source declares and, in the editor, the previews it shows.
-  A draw it was not compiled for is a problem of the frame that says how to declare it.
-- What a pass chooses of a stage is a constant of its pipelines, not another compilation; a
-  variant is only for what the stage declares to the device
-  ([constants and variants](references/shaders.md#compilation)).
-- The engine has no Surface program: those of the tests are in `render/testdata/`.
-- A view's direct light costs its samples, not its lights: no pixel traces or reads one per light.
-- The [atlas](references/lights.md#the-shadow-atlas) holds only sun levels. They are drawn
-  whole every frame, from the camera and the sun of that frame alone. Local lights and lights
-  through portals trace deterministic shadow rays.
-- A map of the shadows is a view of its own: its casters are culled by its volume and its
-  texel, never by the depth pyramid of the camera or by what the camera draws. A caster the
-  camera cannot see still shadows what it can.
-- The sun filter uses a disc of world radius bounded in texels of the level.
-- What sways (the vertex hook) sways in the levels of the sun, which are drawn again anyway,
-  where it shows in their texels. Rays meet it at
-  rest, and a point shown swayed is tested against what rests from where it rests, never by
-  skipping what lies near.
-- Shadows are never colored or darkened by the glass they pass, in the maps or in the rays: colored
-  light through glass comes from the light, one that projects a texture.
-- A decal changes the surface under it before it is lit and is never lit itself: no decal is a
-  forward blend. Its order is decided once, on change, the same in every view; a frame looks at
-  no entry. Without a decal in the scene and without the `Decal` stage a view has no decal target,
-  no decal pass and the resolve of before ([decals](references/materials.md#decals)).
-- Forward blends trace local shadows. Specialize out the grid and traversal when no shadowed
-  locals reach the scene and the sun needs no ray. Light hooks can still require traversal.
-- What is decided per instance (its class, the row of its material with its own values) is built
-  on the CPU when the instance is given: no stage builds it again per pixel or per hit.
-- A graphics option keeps a choice, and a preset a step above another, only where the image
-  differs to the eye: what costs more and looks the same is not offered.
-- The display transform is computed in each pass that encodes (no LUT): Khronos PBR Neutral, or
-  AgX where the scene chooses it (`Display_Transform`). Every view is exposed `EXPOSURE_BIAS`
-  above its meter, and each transform shows the meter's card as `DISPLAY_GRAY`; that calibration
-  is not touched.
-- `render` does not see native handles: backend differences stay in `rhi`, with a single
-  implementation of each pass for Vulkan and Metal. A plugin imports neither `render` nor `rhi`
-  outside its tests, in its runtime or in its editor part: `mirai check` fails on it.
-- A GPU loss neither aborts nor hangs: `rhi` stores it typed (`device_failure`) from the first
-  point that reports it, and everything that submits or waits returns at once; no Vulkan wait
-  exceeds `GPU_WAIT_LIMIT_NS`.
-- Device and renderer receive allocator and capacities in their `*_Desc`. The generated shader
-  tables are `@(rodata)`.
-- On Vulkan, calls go through the device tables (`d.dvk`, `d.ivk`, `c.device.dvk`), never through
-  the `vendor:vulkan` pointers.
-- A stable frame neither allocates memory nor creates GPU resources. What exceeds a capacity is
-  discarded and counted (`rhi.device_stats`, `render.Stats`).
-- The renderer draws relative to an origin that jumps: on the CPU a world place passes to it only
-  with `origin_point` and the other functions of `render/origin.odin` (which `engine/render`
-  exposes); in a shader, what the origin adds to a world place comes only from `origin.slang`, and
-  a place is projected only with `view_clip`.
-- Split screen shares scene, pipelines and probes; each view keeps targets, matrices and histories.
-  The screen UI is composed once; panels and lines, in each view.
-- Visual copies use `copy_owner`/`copy_variant` and `uniform_color` without changing the object ID
-  or adding geometry or materials.
-- Batch instances enter through the same cull, G-buffer and tracing as the scene ones; a shader
-  reads an instance by index only with `scene_instance`.
-- A geometry regeneration registers an immutable version and withdraws the previous one, with free
-  ranges and dirty ranges of the common pools, without compacting other geometry.
-- `render_sync` gives the renderer the world only by what changed: the rows written, added or gone
-  of the tables it reads, through `scene_update`, `scene_move`, `scene_tint`, `scene_light_update`
-  and `scene_light_remove`.
-  Another world, tables replaced whole and assets loaded again are the same changes, of every row:
-  there is no second path that builds the scene. A frame where nothing changed looks at no row.
-- Geometry publication is a common immediate transaction with reused staging, without
-  `buffer_upload` or waits per pool; its cost counts in `cpu_prepare_ms`.
-- What is drawn over the finished image enters through `Frame_Desc` and does not change what a
-  frame that does not use it records.
-- The skinning palette already includes the inverse bind: the renderer does not apply it again.
-- Colored light through a window comes from a light that projects a texture
-  ([lights](references/lights.md#local-lights)); a light's color at a point comes only from
-  `light_contribution`.
-- Every light enters in render units in a single place ([units](references/display.md#units)): no
-  shader adds constant light or reads an intensity without converting.
-- The light that arrives around a point is composed only with `indirect_compose`. The sun's at a
-  place (a surface, the fog and its distant slices) comes only from `sun_light` (`scene.slang`),
-  which makes it cross the air of an atmosphere.
-- The indirect samples nothing per frame: the probes always trace the same directions, contact
-  occlusion a fixed pattern and the direct light samples of fixed places. What the scene
-  does not change gives the same every frame; there is no on-screen history of the indirect or
-  bounce factor, and the scene changes are marked by `Scene_State.changes`
-  ([GI](references/gi.md#temporal-and-denoising)).
-- Reflections stay deterministic, soft and visually readable from DDGI probes (no mirror-sharp
-  Screen-Space Reflections / SSR, which add screen-edge fade, specular noise and visual clutter);
-  explicit mirror surfaces use `plugins/portals`. Never propose or add SSR.
-- Another world, or the same one replaced by another scene, is announced with `scene_world` before
-  its scene is given; without it, what the scene is given is only an edit.
-- No engine stage evaluates a Surface program except its own (`//! per surface program`): raster
-  uses the program's pipeline (`program_graphics`) and rays ask for it through the material points
-  (`points.slang`). The renderer starts with the pipelines of every program of its shaders: no
-  frame of a game draws a program as its row; one edited since draws as its row until its
-  pipeline is ready. There is no setting of when shaders compile. A variant that only spares work
-  is made when a frame first asks for it (`pipeline_of`): with a window always on the pipeline
-  threads, kept across runs or not, while the pass takes the stage without it; it never counts
-  in `renderer_pipelines_pending`, which is what the last frame drew a stand-in without
-  ([program pipelines](references/materials.md#program-pipelines)).
-  None is asked ahead of time for settings or scenes that do not use it. With a window, startup
-  compilation runs off the window thread while the UI pipeline, made first, draws progress, Cancel
-  and the window buttons. Cancel or closing during a driver compile writes the cache and exits.
-- Optional features (`abi.Render_Feature`: Previews, Debug, Glass, Decals, Nested, Distortion)
-  are tagged by stage (`pipeline_feature`). `Renderer_Desc.later` leaves some out of startup, with
-  their program stages and variants; Nested is left out whenever the generation has no nested
-  views, and Distortion always until a frame distorts. `renderer_feature` makes them for the
-  first frame or call that needs one: without a window, or for a call that reads its result back
-  (`now`: thumbnails, the cost of a frame), that frame waits for the driver; with a window
-  those the device keeps across runs are made in that frame and the pipeline threads compile
-  the others (`feature_ask`), the passes of the feature left out until all are in place, so
-  no frame of a window waits for a compile: one no job is free for is asked for again when
-  one is (`features_short`), never made by the frame. Glass is asked ahead when instances with
-  glass arrive in the scene (`feature_ahead`), before a view has them; decals when the scene
-  has any, with the resolve that applies them. A feature brings the program stages of the rows
-  of the scene it draws, not of every program. A change of tracer waits for no compile of the
-  threads: a pipeline they still make is not a refused one (`tracer_missing`), and a feature
-  waits only for those of the tracer in use (`Pipeline_Job.rays`). Every pass of a feature asks
-  it first, so none binds
-  a pipeline that was never made, and one the device refuses skips with `r.error`. Previews
-  (thumbnails, material captures) and Debug (debug views, the cost heatmaps) are apart, so the first
-  thumbnail compiles no cost shader. The editor and the player leave Previews, Debug, Glass and
-  Decals; a shipped game starts with the glass and decals `project.RENDER_FEATURES_FILE` says its
-  assets draw.
-- `Renderer_Desc.ui_only` (the project launcher) makes only the screen UI pipelines
-  (`pipeline_ui`) and Blit with the embedded shaders: no ray self-test, DFG, scene
-  targets, features or variants, and every frame is drawn as `Frame_Desc.ui_only`.
-- A masked material is cut by its mask map alone: no visibility raster, shadow map or traversal
-  runs a program for coverage ([alpha](references/materials.md#alpha)).
-- The material of opaque scene geometry runs once per visible pixel: its clusters are rasterized
-  into the visibility target and resolved per program; no forward path draws them into the
-  G-buffer. Back faces are drawn only of two-sided materials.
-- The passes read the G-buffer only with `include/gbuffer.slang`. A material's layers are prepared
-  only with `shading_layers`, and direct and indirect light compose them the same.
-- A scene's image reaches the display only through `display_encode_as` with its
-  `Display_Transform`; previews, thumbnails and the UI studio only through Khronos PBR Neutral
-  (`display_encode`). No shader applies another tone curve.
+- **Single Slang source & shared ABI:** Slang compiles to SPIR-V (Vulkan) and via SPIRV-Cross to
+  MSL (Metal). Shared CPU/GPU constants live once in Odin and generate into shaders (never
+  redefined in `.slang`). Use specialization `//! constant` over `//! variant` unless the device
+  interface changes. Engine ships no Surface programs (test fixtures live in `render/testdata/`).
+- **Layer isolation & own RHI:** Own `rhi` over Vulkan/Metal (no wgpu); `render` never sees native
+  handles; Vulkan calls go through `Device.ivk`/`dvk` (never `vendor:vulkan` globals). Plugins
+  never import `render` or `rhi` outside tests (`mirai check` enforces this).
+- **Zero-alloc steady frames & GPU loss safety:** Stable frames allocate no memory and create no
+  GPU resources; overflows drop and count (`rhi.device_stats`, `render.Stats`). GPU loss records
+  typed `device_failure` and returns immediately without aborting or hanging (`GPU_WAIT_LIMIT_NS`).
+- **Origin-relative & incremental scene:** World positions pass through `render/origin.odin` /
+  `origin.slang` and project via `view_clip`. `render_sync` pushes only changed rows (unchanged
+  frames touch zero rows); announce world/scene swaps with `scene_world`.
+- **Opaque visibility & G-buffer contracts:** Opaque geometry resolves material once per visible
+  pixel (no forward opaque G-buffer path). Masked coverage uses mask maps only (never programs).
+  Decals modify surfaces before lighting (never forward-lit). Read G-buffer only via
+  `include/gbuffer.slang`; prepare layers only via `shading_layers`.
+- **Lights, shadows & glass:** Direct light cost scales with samples, never light count. The shadow
+  atlas holds sun levels only (redrawn whole every frame, culled independently of camera depth);
+  local lights trace rays. Glass never casts shadows or tints light (colored projection uses
+  textured lights).
+- **Deterministic GI & no SSR:** Indirect uses fixed sampling with no screen-space GI history
+  (`indirect_compose` and `sun_light` are the single composition/sun paths). Reflections stay soft
+  from DDGI probes — **never propose or add SSR** (explicit mirrors use `plugins/portals`).
+- **Units & display calibration:** Light converts to render units in one place; every scene encodes
+  via `display_encode_as` (PBR Neutral or AgX; previews always PBR Neutral) preserving
+  `EXPOSURE_BIAS` -> `DISPLAY_GRAY` calibration.
 
 ## Verification
 
-- **A change of light, GI, materials, exposure or render cost is accepted at integration/close
-  (never inside parallel subagents) with `mirai render check demo` without regressions against
-  `main` and without load warnings** ([check](references/verification.md#render-check)), besides the
-  reference metrics of `gi_test`; use `--fast` for batch integration or `--quality` when cost cannot
-  move. Subagents run only `mirai check` and focal `mirai test render <file>_test.odin`.
-  Fixtures are not enough to assert quality or cost.
-- GI is also judged in motion: the blotches of the flying views of the check (`main_wall`
-  sideways), not only the still stability and the trail.
-- Test only the affected packages (`rhi`, `rhi/tests`, `render`, `engine/render`, `cook/shaders`)
-  with `MIRAI_VALIDATION=1` (Vulkan) or `MTL_DEBUG_LAYER=1` (Metal). No GPU test may report
-  validation errors; a new one takes the shared device
-  ([GPU environment](references/verification.md#gpu-environment)).
-- A change of `render_sync` runs `engine/render/sync_test.odin`, without a device: what the
-  renderer is given in a frame (the instances it touched, the light it marks) and what it has
-  against a world given whole.
-- A change that must preserve the image is checked with `MIRAI_GOLDEN=write:<dir>` before and
-  `MIRAI_GOLDEN=compare:<dir>` after, on the same machine.
-- After regenerating shaders, the diff contains only the outputs of the touched sources, the
-  manifest, the catalog and the table fingerprint.
-- Device loss: `rhi/tests/rhi_test.odin` and `host/gpu_failure_test.odin`; in a session,
-  `engine.gpu_lose`. Metal, on a Mac: the same ones of `rhi/tests` with `MTL_DEBUG_LAYER=1`.
-  Device choice and a lost window surface: `rhi/vulkan_pick_test.odin` and
-  `host/surface_lost_test.odin`.
-- Device memory: `rhi/arena_test.odin` and `rhi/vulkan_memory_test.odin` (without a device) and
-  `rhi/tests/pool_test.odin`.
-- Extensions: scenes of the render plugins. Benchmarks: only when touching a hot path.
-- Frame generation: `host/frame_generation_test.odin` (with a window), `rhi/present_test.odin` and
-  the tests of `plugins/fsr/runtime`; in an editor with a window (`mirai edit`: a headless session
-  does not present), `presentation` of `profile.capture` with and without `frame_generation` and
-  `capture` with `ui` and `generated` against the same view without generation.
-- Surface programs: the focal tests of
-  [programs](references/materials.md#program-limits) (`render`), and `generate_test.odin` and
-  `programs_test.odin` of `cook/shaders` for the per-program stages and the coverage; in a session,
-  `material.program.edit` with `material.preview.capture` and `capture`.
-- Texture residency: the tests of `render/texture_residency_test.odin` (CPU) and, with GPU,
-  `host/assets_texture_test.odin`; in the editor, `textures` of
-  `engine.status` (memory, pending) when bringing the camera close.
-- Environment, cases with their own conditions and measurement:
-  [verification](references/verification.md).
+- **Types & CPU tests:** `mirai check rhi render engine/render cook/shaders` (plus
+  `-target:darwin_arm64` for Metal RHI edits); focal CPU tests with `--no-gpu`, e.g.,
+  `mirai test engine/render sync_test.odin --no-gpu`,
+  `mirai test render texture_residency_test.odin --no-gpu`,
+  `mirai test render shadow_atlas_test.odin --no-gpu`, `mirai test rhi arena_test.odin --no-gpu`,
+  `mirai test cook/shaders --no-gpu`.
+- **GPU tests (with validation):** Run focal files in `rhi/tests`, `render`, or `engine/render`
+  with `MIRAI_VALIDATION=1` (Vulkan) or `MTL_DEBUG_LAYER=1` (Metal); zero validation errors
+  allowed. Use `MIRAI_GOLDEN=write:<dir>` / `compare:<dir>` for image-preserving refactors.
+- **Render check (integrator / release close only, never inside parallel subagents):** Global
+  lighting, GI, material, exposure, or cost changes require `mirai render check demo` (`--fast` for
+  batch integration, `--quality` for image-only) without regressions against `main`
+  ([render check](references/verification.md#render-check)).

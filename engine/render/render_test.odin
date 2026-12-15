@@ -36,6 +36,7 @@ shared_generated_chunks_survive_world_layout_changes_and_local_preview_retiremen
         geom.mesh_buffer_clear(grid)
         geom.plane_build(grid,{32,32},32,32)
         for &position in grid.positions {position+=center;position.y+=height}
+        @(static, rodata)
         values:=[33*33]f32{}
         field:=host.Assets_Heightfield{heights=values[:],columns=33,rows=33,cell={1,1,1},origin={center.x-16,height,center.z-16}}
         return host.assets_mesh_generate(a,geom.mesh_buffer_view(grid),{base.Asset_Id{}},grid.uvs[:],{no_lods=true,collision=true,heightfield=&field})

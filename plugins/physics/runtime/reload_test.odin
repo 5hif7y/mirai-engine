@@ -34,8 +34,8 @@ reloading_a_scene_recreates_body_velocity_and_automatic_joint_frames :: proc(t:^
     source:asset.Asset
     if !testing.expect_value(t,asset.asset_load(&source,file),asset.Error.None) {return}
     defer asset.asset_close(&source)
-    f:Physics_Test;if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test);defer free(f);if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     w:=test_world_ref(&f.w)
     previous:core.Entity
     previous_body:sim.Body_Handle
@@ -49,15 +49,15 @@ reloading_a_scene_recreates_body_velocity_and_automatic_joint_frames :: proc(t:^
         if !testing.expect_value(t,error,scene.Error.None) {return}
         e:=core.entity_at(&f.rigids,0)
         testing.expect(t,e!=previous && !core.alive(&f.entities,previous))
-        testing.expect_value(t,physics_test_pose(&f,e),pose)
-        physics_test_step(&f)
+        testing.expect_value(t,physics_test_pose(f,e),pose)
+        physics_test_step(f)
         body:=body_of(core.ref(&f.state),e)
         testing.expect(t,body!=previous_body && !sim.body_valid(&f.state.world,previous_body))
-        testing.expect(t,linalg.length(physics_test_pose(&f,e).position-pose.position)<.05)
-        for _ in 0..<180 {physics_test_step(&f)}
-        testing.expect(t,linalg.length(physics_test_pose(&f,e).position-(pose.position+[3]f32{.5,.2,0}))<.01)
+        testing.expect(t,linalg.length(physics_test_pose(f,e).position-pose.position)<.05)
+        for _ in 0..<180 {physics_test_step(f)}
+        testing.expect(t,linalg.length(physics_test_pose(f,e).position-(pose.position+[3]f32{.5,.2,0}))<.01)
         set_velocity(&f.requests,e,{10,0,0},{0,2,0})
-        physics_test_step(&f)
+        physics_test_step(f)
         apply_impulse(&f.requests,e,{100,0,0})
         previous,previous_body=e,body
     }
@@ -65,8 +65,8 @@ reloading_a_scene_recreates_body_velocity_and_automatic_joint_frames :: proc(t:^
 
 @(test)
 scaled_chain_links_keep_their_adjacent_edge_anchors_together_after_launch :: proc(t:^testing.T) {
-    f:Physics_Test;if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test);defer free(f);if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.gravity={0,-9.81,0}
     links,joints:[7]core.Entity
     rigid:=RIGID_BODY_DYNAMIC;rigid.mass=2;rigid.bullet=true
@@ -74,15 +74,15 @@ scaled_chain_links_keep_their_adjacent_edge_anchors_together_after_launch :: pro
         link=core.create(&f.entities)
         core.add(&f.transforms,link,core.Transform{{f32(index)*.42-1.26,3,0},1,{.4,.4,.4}})
         core.add(&f.colliders,link,collider_box({.5,.5,.5}));core.add(&f.rigids,link,rigid)
-        joints[index]=physics_test_joint(&f,link,{-.525,0,0},joint_spherical(links[index-1] if index>0 else core.NONE))
+        joints[index]=physics_test_joint(f,link,{-.525,0,0},joint_spherical(links[index-1] if index>0 else core.NONE))
     }
     worst_anchor,worst_center:f32
     for tick in 0..<480 {
         if tick==240 {apply_impulse(&f.requests,links[len(links)-1],{0,10,15})}
-        physics_test_step(&f)
+        physics_test_step(f)
         if tick<60 {continue}
         for index in 1..<len(links) {
-            a,b:=physics_test_pose(&f,links[index-1]),physics_test_pose(&f,links[index])
+            a,b:=physics_test_pose(f,links[index-1]),physics_test_pose(f,links[index])
             state,_:=core.get(&f.joint_states,joints[index])
             testing.expect_value(t,state.error,Joint_Error.None)
             target:=a.position+mm.quat_rotate(a.rotation,state.b_anchor)

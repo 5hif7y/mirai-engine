@@ -273,13 +273,24 @@ params_shape :: proc(s:^Server,schema,params:string,names:=false) -> (shaped,pro
     return strings.to_string(b),""
 }
 
+// The top-level field name from a path or error message ("inner.x" -> "inner",
+// "rows[0].x" -> "rows", "ratio must be..." -> "ratio").
+@(private="file")
+usage_offending_field :: proc(text:string) -> string {
+    for i in 0..<len(text) {
+        c:=text[i]
+        if c=='.' || c=='[' || c==':' || c==' ' {return text[:i]}
+    }
+    return text
+}
+
 // The data of an error of the params of a method: the field of them it does
-// not have, when unknown_field names one, and what they are, by name and type,
-// with an example, when it has a schema and the answer can take it; "" with
-// neither. Long ones keep their first fields and their example.
-params_usage :: proc(s:^Server,method:^Method,unknown_field:="") -> string {
+// not have, when unknown_field names one, and compact usage (required fields,
+// offending field if any, 1-line example and describe hint), when it has a
+// schema and the answer can take it; "" with neither.
+params_usage :: proc(s:^Server,method:^Method,unknown_field:="",offending_field:="") -> string {
     allocator:=base.arena_allocator(&s.scratch)
-    usage:=params_usage_text(s,method)
+    usage:=params_usage_text(s,method,offending_field)
     switch {
     case unknown_field=="" && usage=="": return ""
     case unknown_field=="":              return format_text(allocator,`{{"usage":%s}}`,serial.text_quote(usage,allocator))
@@ -289,24 +300,51 @@ params_usage :: proc(s:^Server,method:^Method,unknown_field:="") -> string {
 }
 
 @(private="file")
-params_usage_text :: proc(s:^Server,method:^Method) -> string {
+params_usage_text :: proc(s:^Server,method:^Method,offending_field:="") -> string {
     if s.out.count+2*USAGE_BYTES>len(s.out.data) {return ""}
     schema:=params_schema_text(s,method)
-    if json_member(schema,"properties")=="" {return ""}
+    properties_text:=json_member(schema,"properties")
+    if properties_text=="" {return ""}
     allocator:=base.arena_allocator(&s.scratch)
+    properties,_:=json_members(properties_text,allocator)
+    required,_:=json_elements(json_member(schema,"required"),allocator)
+    offending:=usage_offending_field(offending_field)
     fields:=strings.builder_make(allocator)
-    example:=strings.builder_make(allocator)
-    describe_fields(&fields,schema,"",false,0,brief=true)
-    describe_example(&example,method.name,schema)
-    text:=strings.to_string(fields)
-    room:=USAGE_BYTES-strings.builder_len(example)-len(USAGE_CUT)
-    if len(text)>room {
-        text=text[:max(strings.last_index_byte(text[:max(room,0)],'\n')+1,0)]
-        text=strings.concatenate({text,USAGE_CUT},allocator)
+    for property in properties {
+        if param_reserved(property.name) {continue}
+        needed:=false
+        for field in required {
+            if text,_:=json_string(field);text==property.name {needed=true;break}
+        }
+        if !needed && (offending=="" || property.name!=offending) {continue}
+        strings.write_string(&fields,property.name)
+        strings.write_string(&fields,": ")
+        strings.write_string(&fields,describe_type(property.value))
+        if needed {strings.write_string(&fields,", required")}
+        strings.write_byte(&fields,'\n')
     }
-    return strings.concatenate({text,strings.to_string(example)},allocator)
+    tail:=strings.builder_make(allocator)
+    describe_example(&tail,method.name,schema)
+    hint:=format_text(allocator,"  run mirai rpc describe %s\n",method.name)
+    if strings.builder_len(tail)+len(hint)<=USAGE_BYTES {
+        strings.write_string(&tail,hint)
+    } else {
+        strings.builder_reset(&tail)
+        strings.write_string(&tail,hint[:min(len(hint),USAGE_BYTES)])
+    }
+    text:=strings.to_string(fields)
+    tail_text:=strings.to_string(tail)
+    room:=USAGE_BYTES-len(tail_text)
+    if len(text)>room {
+        cut_room:=max(room-len(USAGE_CUT),0)
+        text=text[:max(strings.last_index_byte(text[:cut_room],'\n')+1,0)]
+        if len(text)+len(USAGE_CUT)<=room {
+            text=strings.concatenate({text,USAGE_CUT},allocator)
+        }
+    }
+    return strings.concatenate({text,tail_text},allocator)
 }
 
 // The most an invalid-params error carries of what its method takes.
-USAGE_BYTES :: 8192
-@(private="file") USAGE_CUT :: "    ... mirai rpc describe gives the rest\n"
+USAGE_BYTES :: 1024
+@(private="file") USAGE_CUT :: "  ...\n"

@@ -134,8 +134,7 @@ editor_plugin_methods_exist_before_frames_and_reload_from_current_metadata :: pr
 
 // The calls on guessed names of an agent porting a game, replayed: an unknown
 // method is answered with the method that does what its name asks, by what
-// the methods say they do, and the error carries the params of that method
-// with an example.
+// the methods say they do, concisely without dumping its usage.
 @(test)
 an_unknown_method_names_the_method_that_does_what_it_asks :: proc(t:^testing.T) {
     world:Api_Test_Editor
@@ -163,5 +162,5 @@ an_unknown_method_names_the_method_that_does_what_it_asks :: proc(t:^testing.T) 
     }
     testing.expect(t,api.process(&state.server,`{"jsonrpc":"2.0","id":1,"method":"entity.create","params":{}}`,.Rpc))
     reply:=strings.clone(string(serial.writer_bytes(&state.server.out)),context.temp_allocator)
-    testing.expectf(t,strings.contains(reply,"done by scene.write") && strings.contains(reply,"usage") && strings.contains(reply,"example: mirai rpc scene.write"),"%s",reply)
+    testing.expectf(t,strings.contains(reply,"done by scene.write") && !strings.contains(reply,"usage") && len(reply)<1536,"%s",reply)
 }

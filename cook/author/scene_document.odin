@@ -773,9 +773,41 @@ scene_values_apply :: proc(a:^Scene_Apply,d:^Scene_Entity) -> bool {
 
 // ---------------------------------------------------------------- the document of what is there
 
-// The document of an entity and what hangs from it, with the values of the
-// components of tables.
-scene_entity_write :: proc(target:^Scene_Target,out:^serial.Writer,node:Node,tables:[]^core.Table_Info) {
+// Optional filters for reading a scene or prefab document without dumping every entity.
+Scene_Read_Filter :: struct {
+    root:string,      // subtree rooted at this path or id; emits {"root": "...", "revision": "...", "entities": [...]}
+    entity:string,    // a single entity by path or id (without recursing into children)
+    name:string,      // case-insensitive glob (* wildcard) matching entity name (or full path if it contains '/')
+    component:string, // only entities carrying this component
+    summary:bool,     // compact index only: id, name, path, parent, components (names only, no values)
+}
+
+// Case-insensitive glob matcher where * stands for any run of characters.
+scene_name_match :: proc "contextless" (pattern,name:string) -> bool {
+    lower :: #force_inline proc "contextless" (c:u8) -> u8 {return c+('a'-'A') if c>='A' && c<='Z' else c}
+    p,n:=0,0
+    star,resume:=-1,0
+    for n<len(name) {
+        switch {
+        case p<len(pattern) && pattern[p]=='*':
+            star,resume=p,n
+            p+=1
+        case p<len(pattern) && lower(pattern[p])==lower(name[n]):
+            p+=1;n+=1
+        case star>=0:
+            resume+=1
+            p,n=star+1,resume
+        case:
+            return false
+        }
+    }
+    for p<len(pattern) && pattern[p]=='*' {p+=1}
+    return p==len(pattern)
+}
+
+// The document of an entity and (when recursive is true) what hangs from it,
+// with the values of the components of tables.
+scene_entity_write :: proc(target:^Scene_Target,out:^serial.Writer,node:Node,tables:[]^core.Table_Info,recursive:=true) {
     info:=target.entity(target.user,node)
     serial.text_write_raw(out,`{"id":"`);serial.text_write_hex(out,u64(info.id));serial.write_u8(out,'"')
     serial.json_text(out,"name",info.name)
@@ -808,13 +840,38 @@ scene_entity_write :: proc(target:^Scene_Target,out:^serial.Writer,node:Node,tab
         serial.text_write_string(out,t.name)
     }
     if !off_first {serial.write_u8(out,']')}
-    children:=target.children(target.user,node,context.temp_allocator)
-    for child,i in children {
-        if i==0 {serial.json_key(out,"children");serial.write_u8(out,'[')} else {serial.write_u8(out,',')}
-        scene_entity_write(target,out,child,tables)
+    if recursive {
+        children:=target.children(target.user,node,context.temp_allocator)
+        for child,i in children {
+            if i==0 {serial.json_key(out,"children");serial.write_u8(out,'[')} else {serial.write_u8(out,',')}
+            scene_entity_write(target,out,child,tables,true)
+        }
+        if len(children)>0 {serial.write_u8(out,']')}
     }
-    if len(children)>0 {serial.write_u8(out,']')}
     serial.write_u8(out,'}')
+}
+
+// Compact index entry of an entity: id, name, path, parent id and component names without values.
+@(private)
+scene_entity_summary_write :: proc(target:^Scene_Target,out:^serial.Writer,node:Node,path:string,parent_id:base.Entity_Id,tables:[]^core.Table_Info) {
+    info:=target.entity(target.user,node)
+    serial.text_write_raw(out,`{"id":"`);serial.text_write_hex(out,u64(info.id));serial.write_u8(out,'"')
+    serial.json_text(out,"name",info.name)
+    serial.json_text(out,"path",path)
+    if parent_id!=0 {
+        serial.text_write_raw(out,`,"parent":"`);serial.text_write_hex(out,u64(parent_id));serial.write_u8(out,'"')
+    } else {
+        serial.text_write_raw(out,`,"parent":null`)
+    }
+    serial.text_write_raw(out,`,"components":[`)
+    first:=true
+    for t in tables {
+        if has,_:=target.has(target.user,node,t);!has {continue}
+        if !first {serial.write_u8(out,',')}
+        first=false
+        serial.text_write_string(out,t.name)
+    }
+    serial.text_write_raw(out,"]}")
 }
 
 // ---------------------------------------------------------------- prefabs

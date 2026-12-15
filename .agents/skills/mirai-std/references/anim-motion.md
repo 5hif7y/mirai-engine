@@ -1,172 +1,81 @@
 # Motion matching, inertial transitions and motion adaptation
 
-Functions of `std/anim` over caller buffers; they neither allocate nor store pointers in the
-temporal state. The world integration and the authoring are in
-[the warping of the plugin](../../mirai-animation/references/animation-motion.md).
+Pure, allocation-free `std/anim` algorithms over caller buffers (pointer-free runtime states).
+World integration and `.character` authoring live in
+[mirai-animation](../../mirai-animation/references/animation.md).
 
 ## Motion matching (`matching.odin`)
 
-- `Match_Database` is a shared definition: one row of features per frame of each clip at `rate` rows
-  per second (position and velocity of the feet, velocity of the hips, velocity of the body, where
-  it was `MATCH_PAST` seconds before, position and direction of the trajectory at `MATCH_HORIZON`),
-  in the frame of the character (its place on the ground and its facing, -Z forward), normalized per
-  type so that each type weighs what its weight says. The present and the past say what the body
-  did, the future what it is asked for: a body held still that is asked to walk is not a walk.
-  A `Match_Clip` with `mirror` has the rows of its pose reflected by `pose_mirror` with the pairs
-  of its `Match_Rig`, so one clip gives both sides. `match_query_pose` gives the pose lanes of a
-  query from the pose a rig has and the one before, for a search with no row playing.
-- Extra points: `Match_Rig.extras` declares up to `MATCH_EXTRAS` bone tips (`bone`, `offset` in
-  the frame of the bone, `weight`): position and velocity of each, 6 features in the same frame,
-  each normalized apart. A tip along the bone (a blade) says where the hand is and how it turns,
-  without quaternions. A database without them keeps `MATCH_LANES_BASE` (8) `f32x4` a row and one
-  with them `MATCH_LANES_EXTRA` (12); `Match_Database.lanes` says which, and the cost and bound
-  loops are unrolled per count, so a set without points costs what it did.
-  `match_database_build` is a load transaction: it rejects with `Memory_Limit` a database larger
-  than its cap (`match_database_bytes` estimates it before allocating) and leaves the database empty
-  on any error.
-- An in-place clip travels at the velocity with which its feet push; one with a root, at that of its
-  root. `Match_Clip.speed`, when positive, replaces that speed: an in-place clip keeps the direction
-  its feet push, or, when they do not push (a jump), goes where its body faces at its first frame,
-  never along the noise of its supports. A loop continues in its following passes and one without a
-  loop retains its ends.
-- A `Match_Clip` is one clip or a blended sample of up to `MATCH_BLEND`: the clips with a weight
-  (`match_clip_duration` refuses those that do not loop, or weights out of 0..1) are sampled at the
-  same share of their durations and mixed as the program mixes the leaves of a group
-  (`bones_blend`, then `bone_transform` from the rest), over the mean of their durations by weight
-  as a `Weighted` group lasts, so its rows, speed and travel are those of the blended pose. Its
-  `Match_Range` keeps the clips and the weights as shares of 1, which the player plays together.
-  Its `rates`, when set, replace the `min_rate`..`max_rate` of the request for that range
-  (`match_range_rates`). Its `bias` is added to the cost of its rows (negative favors it); the
-  database shifts every bias by `bias_shift` so none is negative, and a run is skipped only when
-  its bound plus the bias of the range does not improve, so the bounds stay exact. `match_cost`
-  includes the bias, so the caller's cost of playing on compares fairly.
-- `match_trajectory` predicts the trajectory with the acceleration and braking of the locomotion and
-  the turn at its rate: the same numbers that move the body. A wall normal takes out of the
-  velocity and of the desired one what goes into the wall, so a body pushing against it stands and
-  one along it slides. The past point comes from a `Match_Trail`, how far the body went in each of
-  its last spans of time, whatever the tick (the time it does not hold went at the pace of the
-  oldest span); without a trail the body went at its velocity.
-- `match_search` gives the lowest-cost row among the clips of the requested modes and the rate at
-  which its clip plays (the trajectory is scaled per clip, so a few clips cover the velocities
-  between theirs). The query is taken to the rate of each clip (the velocities of its pose and of
-  its extra points, by the rate at which it sounds over that of the clip; positions stay) and
-  velocities and trajectory positions weigh the square of the rate: the cost is of what the body
-  does, and a slow clip does not pay more than one at its own rate. The query depends on the rate
-  alone (`match_range_rate`, `match_query_at`): that of rate 1 is made once per search and that of
-  the last other rate is kept. `Match_Request.skip_extras` weighs no extra point, for a pose of
-  another set (a swapped library). It leaves out the tail of a clip without a loop (`match_tail`:
-  its last horizon, or `MATCH_TAIL_MIN` seconds of one shorter than that, keeping its first row),
-  the rows of the
-  clip that plays within `span` seconds of its row (around the seam of a loop; all of them with
-  `whole`), and those of `Match_Recent` the rig played in the `span` seconds before it left them.
-  With `filter_stationary`, a clip that is not an entry plays only if it stands (`MATCH_STILL`)
-  when the body does and travels when it moves. The entry clips (`entry`) are searched only in their
-  first `MATCH_ENTRY_SPAN` seconds and only with `Match_Request.entry`; the continuous search leaves
-  them out. With `Match_Candidates` it also notes the best row of each clip, least cost first, with
-  its cost per kind of feature, and gives the same row: each clip is bounded by its own best row.
-  The clips it leaves out follow, each by its best row and its `Match_Reject`. That walks every
-  clip whole, so only inspection asks for it, never the tick.
-- An event (a landing): `match_database_build` keeps per row the seconds to the next marker of the
-  event in its clip, and a request with `event` searches only the rows in its window
-  (`match_event_window`: the marker is reached at a rate of `event_rates` within half a row, and
-  not further than `event_from`), scored as usual and given at that rate; entry or not, without tail
-  or stationary filter unless it enters.
-- Spans (`Match_Span`, by `Marker.id`, of clips that are not blends): `match_database_build`
-  keeps every row and gives each the kinds of span it is in (`Match_Row_Flags`; none kept when no
-  span covers a row). The search skips excluded and blocked rows (`MATCH_SPANS_OUT`) and gives
-  kept ones; the bounds of the runs stay lower bounds. The playing row is weighed by the caller,
-  so a blocked row can play on, an excluded one makes it search and a kept one holds the clip
-  against the searches nothing forces (`match_row_flags`).
-- The database keeps per mode which have entry clips, clips with the event, clips that stand and
-  clips that travel, so a tick asks them without walking its clips.
-- A database of more than `MATCH_LINEAR_ROWS` rows stores the minimum and maximum of its features
-  per runs of rows, small and large; the search skips a run whose bound does not improve the best
-  row found and gives the same row as the full walk. Without bounds, the walk is linear with
-  `f32x4`. It does not allocate.
+- **`Match_Database`:** immutable feature table sampled at `rate` rows/s (foot pos/vel, hip vel,
+  body vel, `MATCH_PAST` position, `MATCH_HORIZON` trajectory pos/dir in character frame `-Z`
+  forward), normalized per feature type. `Match_Clip.mirror` reflects rows via `pose_mirror`;
+  `match_query_pose` extracts pose lanes from two consecutive poses when no row is playing.
+- **Extra points (`Match_Rig.extras`):** up to `MATCH_EXTRAS` bone-local tips (6 features each,
+  normalized independently). Databases without extras stay at `MATCH_LANES_BASE` (8 `f32x4`), with
+  extras at `MATCH_LANES_EXTRA` (12); loops unroll by `Match_Database.lanes`.
+  `match_database_build` is transactional (`Memory_Limit` vs `match_database_bytes`, empty on
+  error).
+- **Travel & blends:** in-place clips derive travel from foot push, rooted clips from root;
+  positive `Match_Clip.speed` overrides magnitude (preserving direction, or initial facing if feet
+  do not push). Blended `Match_Clip`s (<= `MATCH_BLEND`, looping clips, weights in `0..1`) sample
+  at matching phase fractions over weighted mean duration (`Match_Range` stores clips/weights).
+  Per-range `rates` override request rate bounds; `bias` shifts by `bias_shift` so all stored
+  biases stay non-negative and lower bounds stay exact (`match_cost` includes bias).
+- **Trajectory (`match_trajectory`):** predicts path from locomotion accel/braking/turn rate,
+  projecting velocity along any wall normal; past point comes from `Match_Trail` (tick-rate
+  independent).
+- **Search (`match_search`):** finds lowest-cost row and playback rate across requested modes,
+  scaling query pose/extra velocities by rate and weighting trajectory/velocity by `rate^2` so
+  slow clips are not penalized (`skip_extras` ignores extras across library swaps). Excludes
+  non-loop tails (`match_tail`), rows within `span` of the active row (wrapping loops; all with
+  `whole`), and `Match_Recent` rows. Optional `filter_stationary` (`MATCH_STILL`) separates idle
+  from moving; `entry` clips are searched only in `MATCH_ENTRY_SPAN` when `Match_Request.entry` is
+  set. `Match_Candidates` records per-clip best rows and `Match_Reject` reasons for inspection
+  only (walks all clips).
+- **Events & spans:** event requests (`event`, `event_rates`, `event_from`) restrict search to
+  rows reaching the event marker within half a row (`match_event_window`). `Match_Span` rows tag
+  `Match_Row_Flags` (non-blends only): search skips excluded/blocked rows (`MATCH_SPANS_OUT`)
+  while preserving valid run bounds; caller evaluates active row flags (`match_row_flags`) to
+  allow blocked continuation, force search on excluded, or hold kept clips.
+- **Acceleration:** databases past `MATCH_LINEAR_ROWS` store hierarchical min/max run bounds to
+  prune exact `f32x4` searches without changing the winning row; per-mode flags avoid scanning
+  empty modes.
 
 ## Inertialization
 
-- `Inertial_State` is plain; `[]Inertial_Bone` and `[]Inertial_Curve` store the offset and the
-  residual velocity per bone or curve and are sized when preparing the rig.
-- `inertial_capture` receives the previous, current and target poses (and optionally the previous
-  target), their curves, `dt` and the duration.
-  - `current` is the last already-blended output: capturing from it interrupts a fade without
-    jumping to an earlier pose.
-  - The residual velocity is the one observed in the output minus that of the target. The rotation
-    one comes from the residual logarithm with aligned hemispheres: it keeps continuity when output
-    and target turn on different axes or cross 180°.
-  - Without a previous target, the target is still; with an almost-zero `dt` the velocities are
-    zero, and with zero duration the target is taken.
-  - `durations`, when given, is the time of each bone; the state lasts the longest, curves take
-    `duration`, and a negative one keeps the time the interrupted transition had left.
-- Each channel of a bone (position, the logarithm of the short arc of the rotation, scale) keeps the
-  direction of its offset; only its length closes. The capture keeps of the residual velocity its
-  part along the offset, drops it when it heads away from the target, and ends a fast approach
-  before the duration, at five times the length over the speed: the offset never overshoots.
-- `inertial_pose_apply` adds to the target offsets whose length follows a fifth-degree polynomial
-  from the length and its speed to zero length, speed and acceleration, with the least initial
-  acceleration that keeps it from crossing zero. A mask of weights regulates each bone (zero leaves
-  the target exact). `inertial_curves_apply` does the same with floats and `filtered` leaves a curve
-  at the target.
-- A capture that interrupts an unfinished transition starts from the pose shown and lasts the
-  duration it asks, however many it interrupts in a row: shortening it by what the one before left
-  undone made every third blend of chained interruptions land in a few ticks (a single-tick pop).
-- Applying before advancing keeps the capture pose exactly, and the target is evaluated on each tick
-  without continuing to evaluate the outgoing clip.
-- Each output may coincide exactly with its target, not partially overlap. NaN, infinities,
-  incompatible sizes, invalid states or overflows return `false`; the output may be left partly
-  written, but the capture state is published only after validating and computing.
+- `Inertial_State` is plain POD; caller provides `[]Inertial_Bone` and `[]Inertial_Curve`.
+- `inertial_capture` takes previous/current output, target (and optional previous target), `dt`
+  and duration:
+  - Capturing from already-blended `current` interrupts mid-fade cleanly without popping.
+  - Residual velocity is output minus target (aligned-hemisphere log rotation for continuity past
+    180 deg). Missing previous target assumes stationary; near-zero `dt` zeroes velocity; zero
+    duration snaps to target. Optional per-bone `durations` (negative keeps remaining time of
+    interrupted transition).
+  - Each channel decays along its initial offset direction, projecting velocity onto that
+    direction, zeroing velocity moving away from target, and shortening duration to `5 * len / v`
+    on fast approaches so offsets never overshoot.
+- `inertial_pose_apply` / `inertial_curves_apply` evaluate a quintic polynomial to zero value,
+  velocity and acceleration (masked per bone; `filtered` leaves curves at target). Chained
+  interruptions always honor the requested duration from the current pose (never shrinking to
+  single-tick pops). Applying before advancing preserves the capture pose exactly.
+- Output may alias target completely, never partially. Invalid inputs return `false` without
+  publishing the capture state.
 
 ## Root motion directed at a target
 
-`root_motion_warp` receives `actor` and `target` in world space, and `delta` and `remaining` (the
-original movement from the start of the step to the end of the window) in the local space of the
-rig; `fraction` is the part of the remaining time that this step consumes.
-
-- It computes the expected endpoint of the original movement and distributes its error toward the
-  target, over the channels and axes chosen by `Root_Warp`.
-- A zero weight or fraction keeps the original delta exactly; with both at one, the active axes
-  reach the target if the consumer applies the delta (physics may prevent it).
-- It takes into account the scale of the actor, whose axes cannot be collapsed. It only corrects
-  data: it does not write the position of the actor or query physics.
+- `root_motion_warp(actor, target, delta, remaining, fraction, Root_Warp)` distributes endpoint
+  error from `remaining` onto local `delta` over selected channels/axes while accounting for
+  non-degenerate actor scale. Weight/fraction 0 keeps `delta` exact; 1 reaches target if applied
+  unobstructed. Pure data transform (no physics or transform writes).
 
 ## Orientation and stride warping
 
-- `orientation_warp_angle` gives the signed angle between two directions projected on the plane
-  perpendicular to `up`, limited. `stride_warp_scale` gives the limited velocity ratio (one with an
-  almost-zero source velocity). Degenerate directions, negative velocities, invalid ranges and
-  non-finite values fail.
-- `pose_warp` receives the mutable local pose and a separate global buffer:
-  - It turns the pelvis and distributes the inverse compensation over the spine.
-  - The stride scales the projection of each foot with respect to its own hip over the direction of
-    travel, keeping the separation that comes from the pelvis.
-  - No leg ends more extended than the clip has it. Each leg asks the pelvis to drop along `up`
-    by what puts its warped foot on its source hip-to-foot distance (out of reach, by what brings
-    the hip closest), less the height of that foot over the lowest warped foot; the pelvis drops
-    by the largest ask, and a foot still beyond reach is pulled back toward its hip. A planted
-    foot lands exactly, a lifted one misses by at most its height, and the drop is continuous in
-    the stride (`pose_stride_warp_bounds_foot_error_and_keeps_the_pelvis_continuous`).
-  - The pole of the knee comes from the source flexion plane ([common pole](anim.md)), without
-    configuring another plane.
-  - It keeps the lengths and the world rotation of each foot after the pelvis turn.
-  - An effective stride of one skips the IK; if the angle is also zero, or with zero weight, the
-    local pose stays exact.
-  - The limbs share no bones and the local and global buffers do not overlap. It is a pose
-    adaptation, not a physical balance solver.
-
-## Verification
-
-- `mirai test std/anim` with the affected cases of `inertial_test.odin`, `warp_test.odin` and
-  `matching_test.odin`:
-  `match_database_finds_each_frame_by_its_features_and_the_clip_a_trajectory_asks_for`,
-  `match_search_skips_runs_by_their_bounds_and_enters_a_mode_by_its_entry_clips`,
-  `match_search_leaves_out_rows_near_the_playing_one_across_a_loop_seam_and_those_just_left`,
-  `match_trajectory_follows_a_walk_that_accelerates_brakes_and_turns_at_its_rates`,
-  `inertial_offsets_never_overshoot_and_drop_a_velocity_that_heads_away_from_the_target`,
-  `a_transition_lasts_what_it_asks_also_when_it_interrupts_another` and
-  `each_bone_closes_over_its_own_time_or_the_time_left_of_the_one_it_interrupts`.
-- The hostile cases accept `ANIM_INERTIAL_HOSTILE_ROUNDS` and `ANIM_WARP_HOSTILE_ROUNDS`; when
-  changing validations or state, repeat them with 20000 rounds.
-- Pose and stride warp are run with null allocators: e.g.
-  `pose_warp_preserves_identity_and_rotates_the_source_knee_planes_without_ik` and
-  `pose_stride_warp_scales_each_foot_from_its_hip_and_preserves_the_source_knee_side`.
+- `orientation_warp_angle` returns clamped signed angle around `up`; `stride_warp_scale` returns
+  clamped velocity ratio (1 on near-zero source). Degenerate/invalid inputs fail.
+- `pose_warp` mutates local pose using a separate global buffer (no aliasing, disjoint limbs):
+  - Rotates pelvis and counter-rotates spine; scales each foot's travel projection from its hip
+    while preserving pelvis width, leg lengths, foot world rotations and source knee flexion poles.
+  - Drops pelvis along `up` by the max needed so no leg over-extends (continuous in stride;
+    planted feet hit exact targets, lifted feet bound error by lift height; unreachable feet pull
+    toward hip).
+  - Effective stride 1 skips IK; zero angle or zero weight leaves local pose exact.

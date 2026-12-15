@@ -302,51 +302,54 @@ lab_openings :: proc() -> [2]Opening {
 a_body_halfway_through_an_opening_meets_what_is_in_front_of_the_exit :: proc(t:^testing.T) {
     openings:=lab_openings()
     {
-        lab:Lab
-        if !lab_init(t,&lab) {return}
-        defer lab_destroy(&lab)
+        lab:=new(Lab)
+        defer free(lab)
+        if !lab_init(t,lab) {return}
+        defer lab_destroy(lab)
         // A cube goes into the first opening, and a wall stands 15 cm in front of the second.
-        cube:=lab_box(&lab,.Dynamic,{0,0,0.4},{0.25,0.25,0.25},1,{0,0,-1})
-        lab_box(&lab,.Static,{20.15+0.25,0,0},{0.25,2,2})
-        lab_settle(&lab)
-        testing.expect(t,lab_run(&lab,cube,openings[:],60)>0)
+        cube:=lab_box(lab,.Dynamic,{0,0,0.4},{0.25,0.25,0.25},1,{0,0,-1})
+        lab_box(lab,.Static,{20.15+0.25,0,0},{0.25,2,2})
+        lab_settle(lab)
+        testing.expect(t,lab_run(lab,cube,openings[:],60)>0)
         // The part that comes out stops at the wall: the cube stays halfway in, on this side.
-        at:=lab_body(&lab,cube)
+        at:=lab_body(lab,cube)
         testing.expectf(t,abs(at.pose.position.z-0.1)<0.03 && abs(at.pose.position.x)<1e-3,"the cube is at %v",at.pose.position)
         testing.expectf(t,linalg.length(at.linear)<0.05,"the cube moves at %v",at.linear)
         testing.expect_value(t,core.count(&lab.cuts),1)
         testing.expect_value(t,lab.problems.count,0)
     }
     {
-        lab:Lab
-        if !lab_init(t,&lab) {return}
-        defer lab_destroy(&lab)
+        lab:=new(Lab)
+        defer free(lab)
+        if !lab_init(t,lab) {return}
+        defer lab_destroy(lab)
         // In front of the second opening a crate stands instead: the part that comes out pushes it,
         // and the crate pushes the cube back as much.
-        cube:=lab_box(&lab,.Dynamic,{0,0,0.4},{0.25,0.25,0.25},1,{0,0,-1})
-        crate:=lab_box(&lab,.Dynamic,{20.35,0,0},{0.2,0.2,0.2})
-        lab_settle(&lab)
-        lab_run(&lab,cube,openings[:],30)
-        pushed:=lab_body(&lab,crate).pose.position
+        cube:=lab_box(lab,.Dynamic,{0,0,0.4},{0.25,0.25,0.25},1,{0,0,-1})
+        crate:=lab_box(lab,.Dynamic,{20.35,0,0},{0.2,0.2,0.2})
+        lab_settle(lab)
+        lab_run(lab,cube,openings[:],30)
+        pushed:=lab_body(lab,crate).pose.position
         testing.expectf(t,pushed.x>20.4,"the crate is at %v",pushed)
         testing.expectf(t,abs(pushed.y)<1e-3 && abs(pushed.z)<1e-3,"the crate is pushed out of the opening: %v",pushed)
-        moving:=lab_body(&lab,cube).linear
+        moving:=lab_body(lab,cube).linear
         testing.expectf(t,linalg.length(moving)<0.9,"the cube moves at %v",moving)
     }
 }
 
 @(test)
 a_wall_of_any_collider_lets_through_its_opening_and_stops_beside_it :: proc(t:^testing.T) {
-    lab:Lab
-    if !lab_init(t,&lab) {return}
-    defer lab_destroy(&lab)
+    lab:=new(Lab)
+    defer free(lab)
+    if !lab_init(t,lab) {return}
+    defer lab_destroy(lab)
     // A wall that is a sphere 10 m across whose top faces +Z at the origin, with an opening there.
     wall:=core.create(&lab.entities)
     core.add(&lab.transforms,wall,core.Transform{position={0,0,-5},rotation=1,scale={1,1,1}})
     core.add(&lab.colliders,wall,phys.collider_sphere(5))
     portal:=mm.Transform{{0,0,0.02},1,{1.2,1.2,1}}
-    lab_frame(&lab,wall,portal,0.02,WALL_DEPTH_MAX)
-    lab_settle(&lab)
+    lab_frame(lab,wall,portal,0.02,WALL_DEPTH_MAX)
+    lab_settle(lab)
     phys.physics_twins(&lab.state,core.read(&lab.twins),core.read(&lab.cuts),&lab.problems)
     testing.expect_value(t,lab.problems.count,0)
     // A ray finds the wall beside the opening and not in it.
@@ -355,34 +358,35 @@ a_wall_of_any_collider_lets_through_its_opening_and_stops_beside_it :: proc(t:^t
     beside,found:=phys.raycast(core.ref(&lab.state),{1.5,0,1},{0,0,-1},2)
     testing.expectf(t,found && beside.entity==wall,"a ray beside it hits the wall: %v",beside)
     // One cube goes in through the opening; another, beside it, stops on the wall.
-    into:=lab_box(&lab,.Dynamic,{0,0,0.5},{0.2,0.2,0.2},1,{0,0,-2})
-    onto:=lab_box(&lab,.Dynamic,{2,0,0.3},{0.2,0.2,0.2},1,{0,0,-2})
-    lab_settle(&lab)
-    for _ in 0..<40 {lab_step(&lab)}
-    in_hole:=lab_body(&lab,into).pose.position
+    into:=lab_box(lab,.Dynamic,{0,0,0.5},{0.2,0.2,0.2},1,{0,0,-2})
+    onto:=lab_box(lab,.Dynamic,{2,0,0.3},{0.2,0.2,0.2},1,{0,0,-2})
+    lab_settle(lab)
+    for _ in 0..<40 {lab_step(lab)}
+    in_hole:=lab_body(lab,into).pose.position
     testing.expectf(t,in_hole.z< -0.6 && abs(in_hole.x)<0.05,"the cube in the opening is at %v",in_hole)
-    stopped:=lab_body(&lab,onto).pose.position
+    stopped:=lab_body(lab,onto).pose.position
     from_center:=linalg.length(stopped-[3]f32{0,0,-5})
     testing.expectf(t,from_center>5.15,"the cube beside the opening is %v m from the center of the wall",from_center)
     // The frame holds what is in the hole: pushed sideways, the cube stays inside the opening.
     phys.set_velocity(&lab.requests,into,{3,0,0})
-    lab_settle(&lab)
-    for _ in 0..<30 {lab_step(&lab)}
-    held:=lab_body(&lab,into).pose.position
+    lab_settle(lab)
+    for _ in 0..<30 {lab_step(lab)}
+    held:=lab_body(lab,into).pose.position
     testing.expectf(t,held.x<0.6-0.2+0.03,"the cube in the hole is at %v",held)
 }
 
 @(test)
 the_twin_of_a_body_goes_once_it_is_through :: proc(t:^testing.T) {
-    lab:Lab
-    if !lab_init(t,&lab) {return}
-    defer lab_destroy(&lab)
+    lab:=new(Lab)
+    defer free(lab)
+    if !lab_init(t,lab) {return}
+    defer lab_destroy(lab)
     openings:=lab_openings()
-    cube:=lab_box(&lab,.Dynamic,{0.3,0,1},{0.25,0.25,0.25},1,{0,0,-3})
-    lab_settle(&lab)
-    testing.expect(t,lab_run(&lab,cube,openings[:],60)>0)
+    cube:=lab_box(lab,.Dynamic,{0.3,0,1},{0.25,0.25,0.25},1,{0,0,-3})
+    lab_settle(lab)
+    testing.expect(t,lab_run(lab,cube,openings[:],60)>0)
     // Out of the exit and on its way, with no twin, cut or copy left: nothing is where a copy would be.
-    out:=lab_body(&lab,cube).pose.position
+    out:=lab_body(lab,cube).pose.position
     testing.expectf(t,out.x>21 && abs(out.z-0.3)<1e-3,"the cube is at %v",out)
     testing.expect_value(t,core.count(&lab.twins),0)
     testing.expect_value(t,core.count(&lab.cuts),0)
@@ -394,15 +398,16 @@ the_twin_of_a_body_goes_once_it_is_through :: proc(t:^testing.T) {
 
 @(test)
 a_body_halfway_through_an_opening_steps_again_the_same_from_a_snapshot :: proc(t:^testing.T) {
-    lab:Lab
-    if !lab_init(t,&lab) {return}
-    defer lab_destroy(&lab)
+    lab:=new(Lab)
+    defer free(lab)
+    if !lab_init(t,lab) {return}
+    defer lab_destroy(lab)
     openings:=lab_openings()
     // The cube pushes a crate against a wall in front of the exit, and goes through.
-    cube:=lab_box(&lab,.Dynamic,{0,0,0.4},{0.25,0.25,0.25},1,{0,0,-1.5})
-    lab_box(&lab,.Static,{20.6+0.25,0,0},{0.25,2,2})
-    lab_box(&lab,.Dynamic,{20.3,0.1,0.1},{0.15,0.15,0.15})
-    lab_settle(&lab)
+    cube:=lab_box(lab,.Dynamic,{0,0,0.4},{0.25,0.25,0.25},1,{0,0,-1.5})
+    lab_box(lab,.Static,{20.6+0.25,0,0},{0.25,2,2})
+    lab_box(lab,.Dynamic,{20.3,0.1,0.1},{0.15,0.15,0.15})
+    lab_settle(lab)
     run :: proc(lab:^Lab,cube:core.Entity,openings:[]Opening,hashes:[]u64) {
         before:=lab_body(lab,cube).pose.position
         for &hash in hashes {
@@ -414,16 +419,16 @@ a_body_halfway_through_an_opening_steps_again_the_same_from_a_snapshot :: proc(t
         }
     }
     first:[8]u64
-    run(&lab,cube,openings[:],first[:])
+    run(lab,cube,openings[:],first[:])
     testing.expect(t,core.has(&lab.twins,cube),"the snapshot is taken halfway in")
     snapshot:Lab_World
     if !test_world_init(t,&snapshot) {return}
     defer test_world_destroy(&snapshot)
     testing.expect(t,test_world_copy(&snapshot,&lab.w))
     once,again:[40]u64
-    run(&lab,cube,openings[:],once[:])
+    run(lab,cube,openings[:],once[:])
     testing.expect(t,test_world_copy(&lab.w,&snapshot))
-    run(&lab,cube,openings[:],again[:])
+    run(lab,cube,openings[:],again[:])
     testing.expect(t,once==again)
 }
 

@@ -3,6 +3,8 @@ package animation_editor
 import "base:runtime"
 import "core:fmt"
 import "core:math/linalg"
+import "core:strings"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:std/base"
@@ -40,7 +42,45 @@ attachment_far :: proc "contextless" (bone,low,high:[3]f32,parts:[]mm.Aabb) -> (
 }
 
 @(private)
+character_bindings_audit :: proc(s:^editor.Session,w:core.World_Ref,out:^[dynamic]editor.Audit_Finding,allocator:runtime.Allocator) {
+    if s==nil || s.app==nil || s.app.assets==nil {return}
+    animations:=core.world_table_of(w,anim.Animation)
+    if animations==nil {return}
+    registry:=&s.app.assets.registry
+    Key :: struct {character,library:base.Asset_Id}
+    checked:=make(map[Key]string,context.temp_allocator)
+    for &config,row in animations.values[:core.count(animations)] {
+        if core.row_off(animations,row) || config.asset=={} {continue}
+        record,found:=asset.registry_find(registry,config.asset)
+        if !found || record.state!=.Asset || record.kind!=anim.CHARACTER_KIND {continue}
+        key:=Key{config.asset,config.library}
+        reason,seen:=checked[key]
+        if !seen {
+            reason=""
+            if bytes,read_err:=asset.registry_read(registry,record.path,context.temp_allocator);read_err==.None {
+                file:asset.Asset
+                if asset.asset_open(&file,bytes,context.temp_allocator)==.None {
+                    defer asset.asset_close(&file)
+                    reason=asset.verify_character_bindings(&file,&s.app.assets.types,registry,{},config.library)
+                }
+            }
+            checked[key]=reason
+        }
+        if reason=="" {continue}
+        append(out,editor.Audit_Finding{
+            severity=.Error,
+            area=.Animation,
+            entity=animations.entities[row],
+            code="animation.character_binding",
+            message=strings.clone(reason,allocator),
+            fix="Check that every clip named in the .character exists in its .anim library and has bone tracks matching its .skeleton",
+        })
+    }
+}
+
+@(private)
 attachments_audit :: proc(s:^editor.Session,w:core.World_Ref,out:^[dynamic]editor.Audit_Finding,allocator:runtime.Allocator) {
+    character_bindings_audit(s,w,out,allocator)
     modifiers:=core.world_storage_of(w,anim.Modifier_Runtime)
     playback:=core.world_storage_of(w,anim.Playback)
     if modifiers==nil || playback==nil || s.app==nil || s.app.assets==nil {return}

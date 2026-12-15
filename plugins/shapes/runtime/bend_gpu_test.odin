@@ -44,24 +44,25 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
         gpu.shader_assets_destroy(&loaded)
         return
     }
-    renderer:gpu.Renderer
+    renderer:=new(gpu.Renderer)
+    defer free(renderer)
     settings:=gpu.DEFAULT_SETTINGS
     settings.taa,settings.gi_enabled=false,false
-    if !testing.expect(t,gpu.renderer_init(&renderer,{device=device,width=64,height=48,settings=settings,shaders=&loaded}),renderer.error) {return}
-    defer gpu.renderer_destroy(&renderer)
+    if !testing.expect(t,gpu.renderer_init(renderer,{device=device,width=64,height=48,settings=settings,shaders=&loaded}),renderer.error) {return}
+    defer gpu.renderer_destroy(renderer)
     assets:host.Assets
     folder:=base.test_folder(t,"shapes-bend-gpu")
-    if folder=="" || !testing.expect(t,host.assets_init(&assets,{root=folder,renderer=&renderer})) {return}
+    if folder=="" || !testing.expect(t,host.assets_init(&assets,{root=folder,renderer=renderer})) {return}
     defer host.assets_destroy(&assets)
-    app:=host.App{allocator=context.allocator,renderer=&renderer,assets=&assets,device=device}
-    gpu.scene_world(&renderer,1)
+    app:=host.App{allocator=context.allocator,renderer=renderer,assets=&assets,device=device}
+    gpu.scene_world(renderer,1)
     w:Bend_Gpu_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     state:Bend_Gpu
     poses:render.Posed_Meshes
     defer render.posed_meshes_free(&poses)
-    defer shapes_bend_release(&state,&renderer,&poses)
+    defer shapes_bend_release(&state,renderer,&poses)
 
     quarter:=BEND_DEFAULT
     quarter.end,quarter.start_tangent,quarter.end_tangent={2,0,-2},{0,0,-3.3137},{3.3137,0,0}
@@ -118,7 +119,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     if !testing.expect(t,state.bent[0].valid && state.bent[0].entity==e,"the entity has a copy") {return}
     pose:=core.entity_map_get(&poses.poses,e)
     testing.expect(t,pose!=nil && pose.pose==state.bent[0].pose,"and draws it")
-    check(t,&renderer,device,&state.bent[0],quarter,"quarter")
+    check(t,renderer,device,&state.bent[0],quarter,"quarter")
     // Once the vertex buffer of the scene stays, nothing changed: no job. Another Bend: written again where it
     // puts the vertices.
     frame(t,&w,&state,&app,&poses,id)
@@ -129,7 +130,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     core.edit(&w.bends,e)^=ranged
     frame(t,&w,&state,&app,&poses,id)
     testing.expect_value(t,state.job_count,1)
-    check(t,&renderer,device,&state.bent[0],ranged,"ranged")
+    check(t,renderer,device,&state.bent[0],ranged,"ranged")
     // Without the Bend, the entity draws its own mesh and the copy goes.
     core.remove(&w.bends,e)
     frame(t,&w,&state,&app,&poses,id)

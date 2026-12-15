@@ -11,187 +11,100 @@ description: Mirai binary assets (.scene, .prefab, .mat, .mesh, .tex, .anim, .so
 
 # Mirai assets
 
-The packages are `std/serial` (streams, schemas, migration, paths, JSON), `std/compressor/data`
-(MDC2) and `asset` (container, compression, typed tables, asset types, scenes and their prefab
-instances, registry).
+Packages: `std/serial` (streams, schemas, migration, paths, JSON), `std/compressor/data` (MDC2)
+and `asset` (container, compression, typed tables, asset types, scenes/prefabs, registry).
 
 ## Map
 
-- Inspecting or editing a file: [subcommands](references/cli.md#subcommands),
-  [paths](references/cli.md#paths) and
-  [editing by unpack and pack](references/cli.md#editing-by-unpackpack); three-way merge, which
-  Kai's asset driver runs: [merge](references/cli.md#merge).
-- Container, tables, `Asset`/`Document`, types, versions, registry and asset JSON:
-  [container](references/formats.md#container), [typed tables](references/formats.md#typed-tables),
+- CLI inspection, editing, audit, export and three-way merge:
+  [subcommands](references/cli.md#subcommands), [paths](references/cli.md#paths),
+  [editing by unpack/pack](references/cli.md#editing-by-unpackpack),
+  [merge](references/cli.md#merge).
+- Container, tables, `Asset`/`Document`, types, versions, registry, compression and asset JSON:
+  [container](references/formats.md#container), [compression](references/formats.md#compression),
+  [typed tables](references/formats.md#typed-tables),
   [asset types](references/formats.md#asset-types), [versions](references/formats.md#versions),
-  [registry](references/formats.md#registry) and [text](references/formats.md#text).
-- MDC2, profiles, streams and decoders:
-  [compression](references/formats.md#compression).
+  [registry](references/formats.md#registry), [text](references/formats.md#text).
 - Streams, schemas, migration, paths, text: [serial](references/serial.md#stdserial).
-- Mesh, skeleton, texture, material, fracture, animation, sound, sound set, `.ui`, font, texts,
-  prompts and game data tables (`.records`): [mesh](references/kinds.md#mesh),
-  [skeleton](references/kinds.md#skeleton), [texture](references/kinds.md#texture),
-  [material](references/kinds.md#material), [fracture](references/kinds.md#fracture),
-  [animation](references/kinds.md#animation), [sound](references/kinds.md#sound),
-  [sound set](references/kinds.md#sound-set), [interface](references/kinds.md#interface),
-  [font](references/kinds.md#font), [texts](references/kinds.md#texts),
-  [records](references/kinds.md#records) and [prompts](references/kinds.md#prompts). A plugin's
-  types are its own: `.particle` ([vfx](../mirai-world/references/vfx.md#format)), `.terrain`,
-  `.pcg`.
-- Scenes, prefabs, instances and overrides:
-  [scene](references/scenes.md#scene), [prefab](references/scenes.md#prefab),
-  [prefab instances](references/scenes.md#prefab-instances) and
+- Engine asset kinds: [mesh](references/kinds.md#mesh), [skeleton](references/kinds.md#skeleton),
+  [texture](references/kinds.md#texture), [material](references/kinds.md#material),
+  [fracture](references/kinds.md#fracture), [animation](references/kinds.md#animation),
+  [sound](references/kinds.md#sound), [sound set](references/kinds.md#sound-set),
+  [interface](references/kinds.md#interface), [font](references/kinds.md#font),
+  [texts](references/kinds.md#texts), [records](references/kinds.md#records),
+  [prompts](references/kinds.md#prompts). Plugin kinds live in their plugins: `.particle`
+  ([vfx](../mirai-world/references/vfx.md#format)), `.terrain`, `.pcg`.
+- Scenes, prefabs, instances and resolution: [scene](references/scenes.md#scene),
+  [prefab](references/scenes.md#prefab), [prefab instances](references/scenes.md#prefab-instances),
   [resolution](references/scenes.md#resolution-against-the-current-prefab).
 
 ## Workflow
 
-1. **Look before touching.** Inspect with the [CLI](references/cli.md); the file's schema allows
-   reading any type.
-   Offline, `mirai scene` refreshes layouts for `.scene` and `.prefab` automatically.
-   `mirai ui`, `mirai records` and `mirai texts` also work without an editor. For visual VFX
-   (`.particle`) and animation (`.character`) edits, use `mirai rpc` with an open editor.
-2. **Editing an existing asset.** `mirai asset set` or `unpack`/`pack`; a scene or a `.ui`, by
-   its document (`mirai scene|ui read` and `write`), its only text: `dump`
-   prints it ([CLI](references/cli.md)). From code: `asset.Document`, or `asset.Scene` for
-   scenes. Scenes and prefabs are files of `assets/` written by `scene.write`, `mirai scene
-   write`, the editor or a project's content tool (`cook/content`: typed `Scene_Doc` builders with
-   ids from entity paths, or `content.scene_write` documents, the same validation); tables of game
-   data by `records.*`, `mirai records` or `content.records_write`. Meshes from code go through
-   `content.mesh` over the shapes of `std/geom`, materials `content.material_write`, a plugin's
-   kind `content.document_write` ([content tool](../../../docs/game/assets/content-tool.md)).
-   Assets made at run time, never saved, are `engine/render.procedural_*`
+1. **Inspect before editing.** Use [`mirai asset`](references/cli.md#subcommands); every binary file
+   carries its own schema. Offline, `mirai scene` refreshes layouts for `.scene`/`.prefab`
+   automatically; `mirai ui`, `mirai records` and `mirai texts` also run offline. For visual VFX
+   (`.particle`) and animation (`.character`) edits, use `mirai rpc` against an open editor.
+2. **Edit assets.** Use `mirai asset set` or `unpack`/`pack` for general kinds; edit scenes and
+   `.ui` files via their document JSON (`mirai scene|ui read|write|patch`, supporting `-` for
+   stdin). From code: `asset.Document`, `asset.Scene`, or a project content tool (`cook/content`:
+   `Scene_Doc`, `content.scene_write`, `content.records_write`, `content.mesh`,
+   `content.material_write`, `content.document_write`;
+   [content tool](../../../docs/game/assets/content-tool.md)). Ephemeral runtime assets use
+   `engine/render.procedural_*`
    ([run time or content
    tool](../../../docs/game/assets/typed-content.md#run-time-or-content-tool)).
-3. **Changing a serialized struct.** A component or a record of a game changes without a version
-   or a converter: the reader migrates its rows by field name.
-   - Renaming a field keeps its values only when it says the names it had:
-     `mirai:"was=<earlier name> <one before>"`; a renamed component says them on its type,
-     `@(component,was="<earlier name>")`. A path (an override, a `@field/` target) names a field
-     by any name it had, a table under an earlier name is the component's, and the names travel
-     in the schema of every file written since, so a newer file also reads into an older layout
-     (a prefab saved after the rename, a scene before it). A stored field the type has under no
-     name is a loss, never silent: the editor's console says it on load (`engine.diagnostics`
-     for an agent) and `mirai asset verify` prints it, with the scene, the component and the
-     field.
-   - Raise the kind's `*_VERSION` when its stored fields or their meaning change. Raise
-     `SCENE_VERSION` when field names cannot describe a component change, such as splitting
-     a field. Register a one-shot step in `cook/migrate` and update affected files with
-     `mirai migrate <project>` ([versions](references/formats.md#versions)).
-4. **Adding an asset type.** Choose a fourcc and extension, declare the flat structs of its tables,
-   write them with `document_put`/`document_put_row` and read them with `asset_rows`/`asset_row`.
-   Minimal example: `asset/texture.odin` (description, `*_document`, `*_view`, `*_check`).
-   `mirai asset` reads it unchanged.
-5. **`.ui` interfaces.** When changing their records, keep `host.ui_tree_document`/`ui_tree_view`
-   and `asset.ui_check` in line with the expansion and validation of `ui.tree_load`
-   ([contract](references/kinds.md#interface)).
-6. **Animation, skeleton and skin.** Keep the bind contract of the [mesh](references/kinds.md#mesh),
-   the independent `.skeleton` and the `Keyframe` tangents. The limits of clips, tracks, keys and
-   markers are checked before building the document; a mesh and its skeleton are checked together
-   with `mesh_skeleton_check`.
-7. **Pre-authored fracture.** Follow [`.fracture`](references/kinds.md#fracture): `Fracture_Builder`
-   for separate meshes and proximity, or explicit tables. The runtime consumes the source by
-   persistent identity and validates its budgets before creating bodies.
+3. **Change a serialized struct.** Game components and records migrate by field name without a
+   version bump. Rename fields with `mirai:"was=<old1> <old2>"` and components with
+   `@(component,was="<old>")`; earlier names travel in the binary schema so newer and older layouts
+   interoperate. Unknown stored fields are never dropped silently (`engine.diagnostics` on load,
+   `mirai asset verify` offline). Raise `*_VERSION` (or `SCENE_VERSION` when field names cannot
+   express a structural split), register a one-shot step in `cook/migrate`, and run
+   `mirai migrate <project>` ([versions](references/formats.md#versions)).
+4. **Add an asset type.** Pick a fourcc and extension, declare flat table structs, write with
+   `document_put`/`document_put_row`, read with `asset_rows`/`asset_row`, and add `*_check`
+   (minimal example: `asset/texture.odin`).
+5. **`.ui`, animation and fracture contracts.** Keep `ui_cook.document` (`cook/uitree/write.odin`),
+   `uitree.view` (`host/uitree/uitree.odin`) and `asset.ui_check` aligned with `ui.tree_load`
+   ([interface](references/kinds.md#interface)). Cross-validate skinned meshes and skeletons with
+   `mesh_skeleton_check`. Author pre-fractured geometry with `Fracture_Builder`
+   ([fracture](references/kinds.md#fracture)).
 
 ## Invariants
 
-- **Flat data.** A table keeps images of structs without pointers, strings or slices: texts are
-  `[N]u8` with tag `mirai:"text"`. What varies in length is another table.
-- **The image is canonical.** `serial.value_write` zeroes the padding, the `transient` fields and
-  what follows a text's NUL: equal values are equal bytes and writing the same document twice gives
-  the same file. Do not write raw memory into a column.
-- **A file stores no transient field.** `document_write` writes the types its columns use, in
-  the order they reach them, through `serial.schema_persistent`: a struct with a `transient`
-  field is laid out again over the rest, so it costs the bytes of a struct without it, and the
-  reader migrates it by name (the field starts at zero).
-- The JSON view may omit fields (`text_write.omit_fields`, [serial.md](references/serial.md));
-  hiding authoring fields does not remove them from the persistent image.
-- **The header id is an asset's identity**: nothing derives it from its path, name or source;
-  `owner` says which asset it is a part of ([container](references/formats.md#container)).
-- **Persistent identity.** What is stored names entities by `Entity_Id` and assets by `Asset_Id`,
-  never by runtime index. The only stored position is the `entity` column of a component table. In
-  a scene a `base.Entity` field contains the `Entity_Id` of its target.
-- **Dependencies are derived** from the `Asset_Id`s the values name; there is no separate list.
-- **Nothing in the file is trusted without validating.** `blob_open`, `schema_read` and
-  `asset_open` validate header, directory, schema and tables; each `*_view` validates ranges of its
-  type. Code that indexes with file data validates first or uses checked accesses. The decoders
-  (`unpack`, `schema_read`, `text_read`) allocate no more than the input backs.
-- **Store objects have a canonical asset representation.** They are written with `Codecs.None`.
-  The store compresses the chunks of that representation where bytes rest and Kai sends those
-  frames (`document_written_as` with `Codecs.None`).
-- **One compression for every working document.** Whatever writes a document into the assets of
-  a project, a plugin or the engine (an import, the editor, `mirai scene`, `ui`, `records`,
-  `asset pack`, a content tool) writes it with `WORKING_CODECS` (MDC2) and `Profile.Fast`, which
-  every `Types` starts with (`types_init`): the same content is the same bytes, whoever wrote it
-  last, and no column is stored larger than raw. Only a cook writes with its project's
-  `build.compression` and profile.
-- **A stream says what decodes it**: a read needs no profile.
-- **Decoders are preallocated.** A `Stream_Decoder` holds the scratch allocated once by whoever
-  reads. A decode never allocates or reads or writes outside its buffers.
-- **The encoders are deterministic**: the same input, profile and codecs give the same bytes.
-- **A block format is described once.** `asset/texture_bc7.odin` and `asset/texture_bc6h.odin`
-  hold the modes, partitions, anchors, weights and decode of BC7 and BC6H.
-- `asset.Types` is the context with the schema of the program's types: it is created once and
-  passed to reads and writes.
-- **Atomic writing.** `document_save` and `scene_save` write a temporary and rename;
-  `mirai asset set` does not leave the file half-written if a value is invalid. The readers of
-  `std/serial` share delete and the rename has POSIX semantics, so a save replaces a file that
-  is being read; on Windows it waits a moment for a scanner that holds the file.
-- **A scene is one file**, not one per entity.
-- **Levels and prefabs share tables.** A `.scene` is a level. A `.prefab` has its own kind and
-  exactly one root. Both keep resolved values, overrides and stamps for merging
-  ([prefab](references/scenes.md#prefab)).
-- **An asset kept in the store is an object read by parts**, never a whole file: what a load
-  needs reads only its chunks, a part not here is `Not_Here` to its caller, and encoding the same
-  input twice gives the same object ([store](references/formats.md#container)).
-- **A guest mount never takes an id the registry has**: what the program shipped wins over what a
-  player adds ([guest mounts](references/formats.md#registry)).
+- **Flat, canonical, transient-free images.** Tables store plain POD structs (`[N]u8` with
+  `mirai:"text"` for strings; variable-length data goes in another table). `serial.value_write`
+  zeroes padding, `transient` fields and post-NUL text bytes; `serial.schema_persistent` strips
+  `transient` fields from stored layouts so identical documents produce identical bytes.
+- **Persistent identity & derived deps.** Header `id` is an asset's sole identity (never derived
+  from path/name); `owner` marks part-of-import assets. Stored references use `Entity_Id` and
+  `Asset_Id`, never runtime indices (except a component table's `entity` row index). Dependencies
+  are derived from referenced `Asset_Id`s.
+- **Zero trust & OOM-safe readers.** `blob_open`, `schema_read`, `asset_open` and every `*_view`
+  validate bounds/ranges before indexing; decoders allocate no more than the input backs and return
+  `Out_Of_Memory` distinctly from invalid files.
+- **Compression & store layout.** Working documents write with `WORKING_CODECS` (MDC2) +
+  `Profile.Fast` (set by `types_init`); only cooks use `build.compression`/profile. Store objects
+  keep canonical `Codecs.None` per-chunk groups read lazily by part (`Not_Here` if absent). Streams
+  are self-describing, encoders deterministic, and `Stream_Decoder` scratch preallocated. Block
+  formats live once in `asset/texture_bc7.odin` and `asset/texture_bc6h.odin`.
+- **Single context & atomic saves.** Create `asset.Types` once and pass it to reads/writes.
+  `document_save` and `scene_save` write a temp file and atomically rename (sharing delete).
+- **Scenes, prefabs & guest mounts.** A scene or prefab is one file sharing tables/columns; a
+  `.prefab` has exactly one root. Shipped registry ids always win over guest mounts.
 
 ## Verification
 
-- `mirai test std/serial` and `mirai test asset`, whose cases are named for what they check;
-  generated assets, with `mirai asset verify`. Focal tests by topic:
-  - merge: `asset/merge_test.odin`; through Kai:
-    `a_scene_merges_by_field_through_the_driver` of `cook/kai`;
-  - prefab instances: `asset/scene_test.odin`, `mirai test engine/scene` (on loading) and
-    `cook/build/cook_test.odin` (on cooking);
-  - textures: `asset/kinds_test.odin` (round trip of every format, layers, partial reads of the
-    small levels) and the blocks and planes of fields in `texture_blocks_test.odin`;
-  - animation, skeleton, skin and fracture: `content_test.odin`, `kinds_test.odin`,
-    `skeleton_test.odin` and `fracture_test.odin` of `asset`; font, texts and prompts:
-    `asset/interface_kinds_test.odin`; the one table of texts and its fallback:
-    `std/base/texts_test.odin` and `host/content_interface_test.odin`; the tools of the texts
-    (keys, CSV, what is missing): `cook/author/texts_test.odin`; game data tables:
-    `asset/records_test.odin`;
-  - versions: `mirai test cook/migrate --no-gpu` checks ordered steps and unchanged files.
-    `asset/versions_test.odin` and `asset/cli_test.odin` check stale files,
-    `cook/author/command_test.odin` checks project open and scene reads. For a
-    renamed field and what a load reports it loses:
-    `a_renamed_field_keeps_its_value_through_each_name_it_had` of `std/serial` and
-    `a_scene_saved_with_another_layout_of_a_component_loads_it_by_field_names` of `engine/scene`;
-  - the document of a scene or a `.ui` from a file outside the assets (what `dump` shows):
-    `the_commands_read_write_and_check_the_document_of_an_asset` of `cook/author`;
-  - registry: `asset/registry_test.odin` and, in the editor, `editor/content_test.odin`;
-  - assets of the store: `every_kind_loads_equal_from_a_file_and_from_the_store`,
-    `the_small_levels_of_a_texture_load_before_the_large_ones_arrive`,
-    `a_chunk_stored_as_it_is_is_read_in_place` and `hostile_object_meta_and_groups_fail_the_asset`
-    of `asset/parts_test.odin`;
-  - layers of an imported material: `asset/kinds_test.odin`, and the overrides shared with prefabs
-    in the editor, `editor/prefabs_test.odin`;
-  - JSON inspection with transient fields: `std/serial/text_runtime_test.odin`.
-- CLI: `asset/cli_test.odin` when touching `tools/mirai/asset.odin`, `asset/doc_text.odin`,
-  `asset/locate.odin` or `asset/diff.odin`; it needs `MIRAI_ROOT`, which `mirai test` defines.
-- Readers: files truncated at every length and mutated bytes in `asset/fuzz_test.odin`, which a new
-  format or chunk extends; damaged files must give exit 0, 1 or 2 in `asset/cli_test.odin`.
-  `-sanitize:address` repeats the tests with the sanitizer.
-- Out of memory: `std/serial/schema_memory_test.odin`, `asset/document_oom_test.odin` and
-  `asset/types_memory_test.odin`. If schema validation changes, add `hostile_schema_binary` and
-  `hostile_random_schemas_validate` of `std/serial/hostile_test.odin` with
-  `-define:SERIAL_HOSTILE_ROUNDS=20000`.
-- `.character` is verified in its [plugin](../mirai-animation/SKILL.md).
-- Compression: `asset/compress_test.odin` (every profile and codecs, hostile streams, range reads
-  of covering pieces, parallel pieces, block tables), `asset/container_test.odin` (chunks with
-  alignment and pieces) and the pages in `asset/mesh_page_code_test.odin`. Codecs:
-  `mirai test std/compressor/data`. The
-  [imports skill](../mirai-imports/SKILL.md#verification) covers GPU block encoding.
-- Benchmark (not routine):
-  `mirai test asset scene_file_against_a_file_per_entity --release -define:ASSET_BENCH=true`.
+- Core & formats: `mirai test std/serial --no-gpu`, `mirai test asset --no-gpu`,
+  `mirai test std/compressor/data --no-gpu`. Add `-sanitize:address` for hostile/fuzz reader checks
+  (`asset/fuzz_test.odin`, `asset/document_oom_test.odin`, `std/serial/schema_memory_test.odin`).
+  When schema validation changes, run `mirai test std/serial hostile_test.odin --no-gpu
+  -define:SERIAL_HOSTILE_ROUNDS=20000`.
+- Authoring, migration & runtime loading: `mirai test cook/author --no-gpu` (scene/UI/texts/records
+  CLI and documents), `mirai test cook/uitree --no-gpu` (`.ui` validation parity),
+  `mirai test cook/migrate --no-gpu` (version steps), `mirai test engine/scene --no-gpu` (scene and
+  prefab loading, field-name migration).
+- CLI & generated assets: `mirai test asset cli_test.odin --no-gpu` (needs `MIRAI_ROOT`, set by
+  `mirai test`) and `mirai asset verify` on written assets.
+- Related domains: GPU texture block encoding in [imports](../mirai-imports/SKILL.md#verification);
+  `.character` in [animation](../mirai-animation/SKILL.md); Kai scene merges in `cook/kai`.
+- Benchmark (on request): `mirai test asset bench_test.odin --release -define:ASSET_BENCH=true`.

@@ -280,10 +280,12 @@ the_passes_of_a_capture_keep_the_commands_they_recorded :: proc(t:^testing.T) {
         {"shadows",{indirect_draws=4,indirect_records=12,pipeline_binds=1}},
     }
     most:=profile_pass_commands(&c)
-    summary:=profile_summary(&c,4)
+    compact:=profile_summary(&c,4)
+    detailed:=profile_summary(&c,4,details=true)
     for w,i in cases {
         testing.expect_value(t,most[i],w.most)
-        for pass in summary.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,w.most)}}
+        for pass in compact.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,rhi.Pass_Commands{})}}
+        for pass in detailed.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,w.most)}}
     }
     // A frame lists every pass as it ran, and what the GPU counted of it.
     c.frames[0].counted=true
@@ -1117,4 +1119,70 @@ large_late_simulation_allocations_stay_visible_after_a_busy_first_frame :: proc(
     testing.expect(t,first.frame==1 && first.activity==.Simulation && first.bytes==1<<20)
     testing.expect(t,summary.hidden_allocation_sources==8 && len(c.frames[0].sources)==12)
     testing.expect_value(t,c.frames[1].sources[0],first)
+}
+
+@(test)
+profile_summary_slims_default_payload_and_always_exposes_gpu_memory :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,4,manual=true)) {return}
+    defer profile_capture_free(&c)
+    c.conditions.headless=true
+    c.warmup=12
+    c.pass_names=[]string{"cull"}
+    c.passes=[]Profile_Pass_Record{{name=0,ns=MS,commands={dispatches=4,pipeline_binds=2}}}
+    c.frames[0].pass_first,c.frames[0].pass_count,c.frames[0].gpu_measured=0,1,true
+    c.frames[0].latency_ms=2.5 // non-zero latency with images==0 must still omit presentation
+    c.largest_sources=make([]Profile_Allocation,7,context.temp_allocator)
+    for &s,i in c.largest_sources {s={frame=0,operation="alloc",bytes=u64(1000-i*10)}}
+    c.source_count=7
+    profile_read(&c)
+
+    app:=new(host.App,context.temp_allocator)
+    renderer:=new(gpu.Renderer,context.temp_allocator)
+    renderer.stats.host_memory=4
+    app.renderer=renderer
+
+    // Default slim summary (top=8, details=false):
+    // - parts omit 0 ms rows ("between" is 0 in manual mode)
+    // - presentation is omitted when images==0
+    // - per-pass commands omitted unless details=true
+    // - allocation_sources capped to 5 even when top=8
+    // - boilerplate notes dropped while non-obvious warnings stay
+    // - gpu_memory is always populated even when memory=false
+    slim:=profile_summary(&c,PROFILE_SUMMARY_TOP,app=app)
+    testing.expect_value(t,slim.gpu_memory.host_memory,4)
+    testing.expect_value(t,len(slim.allocation_sources),PROFILE_SUMMARY_ALLOC_CAP)
+    testing.expect_value(t,slim.hidden_allocation_sources,2)
+    for part in slim.parts {
+        testing.expectf(t,part.name!="between" && (part.mean_ms>0 || part.p95_ms>0 || part.max_ms>0),"0 ms part %s should be omitted",part.name)
+    }
+    testing.expect_value(t,slim.presentation,Api_Profile_Presentation{})
+    if testing.expect_value(t,len(slim.gpu),1) {
+        testing.expect_value(t,slim.gpu[0].commands,rhi.Pass_Commands{})
+    }
+    for note in slim.notes {
+        testing.expectf(t,!strings.has_prefix(note,"Headless: ") && !strings.has_prefix(note,"Manual editor: ") &&
+            !strings.has_prefix(note,"No GPU: ") && !strings.has_suffix(note,"until their times settled"),"boilerplate note kept: %s",note)
+    }
+    has_few_frames:=false
+    for note in slim.notes {if strings.contains(note,"Fewer than 30 frames") {has_few_frames=true}}
+    testing.expect(t,has_few_frames,"non-obvious warning must be kept")
+    text,encoded:=serial.text_encode(slim,.Line,context.temp_allocator,sparse=true)
+    testing.expect(t,encoded)
+    json_text:=string(text)
+    testing.expect(t,!strings.contains(json_text,`"presentation"`),json_text)
+    testing.expect(t,!strings.contains(json_text,`"commands"`),json_text)
+    testing.expect(t,strings.contains(json_text,`"gpu_memory"`),json_text)
+    testing.expect(t,strings.contains(json_text,`"host_memory": 4`),json_text)
+
+    // With details=true and presented images > 0: commands, presentation, and uncapped allocation_sources appear.
+    c.frames[0].presented=1
+    detailed:=profile_summary(&c,PROFILE_SUMMARY_TOP,details=true,app=app)
+    testing.expect_value(t,len(detailed.allocation_sources),7)
+    testing.expect_value(t,detailed.hidden_allocation_sources,0)
+    testing.expect_value(t,detailed.presentation.images,1)
+    if testing.expect_value(t,len(detailed.gpu),1) {
+        testing.expect_value(t,detailed.gpu[0].commands,rhi.Pass_Commands{dispatches=4,pipeline_binds=2})
+    }
 }

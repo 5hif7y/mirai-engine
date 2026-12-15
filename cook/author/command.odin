@@ -50,10 +50,10 @@ import "mirai:std/serial"
 // have the asset of the first file it names.
 
 COMMAND_USAGE :: `Usage: mirai ui describe [Kind] | paths <asset> <node> <binding> [prefix]
-       mirai ui read <asset> [--node N] | patch <asset> <file>
-       mirai ui|scene read <asset> [--out <file>]
-       mirai ui|scene write|patch <asset> <document file> [...]
-       mirai scene write|patch <asset> <document file> [--revision R | --if-revision R]
+       mirai ui read <asset> [--node N] [--out <file>]
+       mirai scene read <scene|prefab> [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>]
+       mirai ui|scene write|patch <asset> <document file | -> [...]
+       mirai scene write|patch <asset> <document file | -> [--revision R | --if-revision R]
        mirai ui|scene check [<asset>...]
        mirai texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv>
        mirai records create <table> [<document>] | read <table> [--out <file>] | write|patch <table> <document> | check [<table>...]`
@@ -305,6 +305,7 @@ Run :: struct {
     p:^Project,
     kind:Document_Kind,
     verb:string,
+    input:io.Reader,
     output,errors:io.Writer,
     failed:bool,
 }
@@ -324,7 +325,7 @@ query_print :: proc(result:$T,problem:string,output,errors:io.Writer) -> int {
     return 0
 }
 
-command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate) -> int {
+command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate,input:io.Reader={}) -> int {
     engine:string
     roots:=make([dynamic]string,context.temp_allocator)
     rest:=make([dynamic]string,context.temp_allocator)
@@ -376,11 +377,11 @@ command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate) 
         if !taken {fmt.wprintfln(errors,"mirai %s: cannot take the workspace lock in %s (%s)",rest[0],root,holder);return 1}
         writer=lock
     }
-    return command_project(&p,root,engine,kind,rest[:],output,errors,generate)
+    return command_project(&p,root,engine,kind,rest[:],input,output,errors,generate)
 }
 
 @(private="file")
-command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]string,output,errors:io.Writer,generate:Schema_Generate) -> int {
+command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]string,input:io.Reader,output,errors:io.Writer,generate:Schema_Generate) -> int {
     verb:=rest[1]
     library:=workspace.author_runtime(rest[0],verb)
     portable:=rest[0]=="scene" && !library
@@ -421,25 +422,38 @@ command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]
         return query_print(result,why,output,errors)
     }
     stride:=workspace.author_stride(verb)
-    if verb=="read" && (slice.contains(rest,"--out") || slice.contains(rest,"--node")) {stride=0}
+    if verb=="read" && (slice.contains(rest,"--out") || slice.contains(rest,"--node") ||
+        slice.contains(rest,"--root") || slice.contains(rest,"--entity") ||
+        slice.contains(rest,"--name") || slice.contains(rest,"--component") ||
+        slice.contains(rest,"--summary")) {stride=0}
+    if (rest[0]=="scene" || rest[0]=="ui") && (verb=="write" || verb=="patch") {
+        stdin_count:=0
+        for i:=3;i<len(rest);i+=2 {
+            if rest[i]=="-" {stdin_count+=1}
+        }
+        if stdin_count>1 {
+            fmt.wprintfln(errors,"mirai %s %s: stdin '-' can only be used once",rest[0],verb)
+            return 2
+        }
+    }
     if stride>0 && len(rest)>2+stride {
         if (len(rest)-2)%stride!=0 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
         part:=make([]string,stride+1,context.temp_allocator)
         part[0]=verb
         for i:=2;i<len(rest);i+=stride {
             copy(part[1:],rest[i:][:stride])
-            if code:=command_one(p,rest[0],kind,part,output,errors);code!=0 {return code}
+            if code:=command_one(p,rest[0],kind,part,input,output,errors);code!=0 {return code}
         }
         return 0
     }
-    return command_one(p,rest[0],kind,rest[1:],output,errors)
+    return command_one(p,rest[0],kind,rest[1:],input,output,errors)
 }
 
 @(private="file")
-command_one :: proc(p:^Project,domain:string,kind:Document_Kind,args:[]string,output,errors:io.Writer) -> int {
+command_one :: proc(p:^Project,domain:string,kind:Document_Kind,args:[]string,input:io.Reader,output,errors:io.Writer) -> int {
     if domain=="texts" {return texts_command(p,args,output,errors)}
     if domain=="records" {return records_command(p,args,output,errors)}
-    return project_run(p,kind,args[0],args[1:],output,errors)
+    return project_run(p,kind,args[0],args[1:],output,errors,input)
 }
 
 // Of several projects, the one whose assets have the asset of a file: the
@@ -502,8 +516,8 @@ asset_named :: proc(p:^Project,named:string,kind:Document_Kind,writing:bool) -> 
 }
 
 // Only explicit path queries and checks need a game library for an interface.
-project_run :: proc(p:^Project,kind:Document_Kind,verb:string,args:[]string,output,errors:io.Writer) -> int {
-    run:=Run{p=p,kind=kind,verb=verb,output=output,errors=errors}
+project_run :: proc(p:^Project,kind:Document_Kind,verb:string,args:[]string,output,errors:io.Writer,input:io.Reader={}) -> int {
+    run:=Run{p=p,kind=kind,verb=verb,input=input,output=output,errors=errors}
     if (kind!=.Ui || verb=="check" || verb=="paths") && p.info==nil {
         what:="a scene is read and written against the components of the game, with the values they start with" if kind==.Scene else "the paths an interface binds are checked against the types of the game, and nothing checks them now"
         run_fail(&run,"",fmt.tprintf("%s; %s",what,p.untyped!=""?p.untyped:BUILD_FIX))
@@ -521,12 +535,12 @@ project_run :: proc(p:^Project,kind:Document_Kind,verb:string,args:[]string,outp
 
 // The document of an asset of the kind of the run, indented.
 @(private="file")
-document_text :: proc(run:^Run,named:string,node:="") -> (text:string,problem:string) {
+document_text :: proc(run:^Run,named:string,node:="",filter:Scene_Read_Filter={}) -> (text:string,problem:string) {
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     switch run.kind {
     case .Ui:    problem=ui_read(run.p,named,&out,node)
-    case .Scene: problem=scene_read(run.p,named,&out)
+    case .Scene: problem=scene_read(run.p,named,&out,filter=filter)
     }
     if problem!="" {return "",problem}
     return serial.json_pretty(string(serial.writer_bytes(&out)),context.temp_allocator),""
@@ -534,32 +548,51 @@ document_text :: proc(run:^Run,named:string,node:="") -> (text:string,problem:st
 
 @(private="file")
 command_read :: proc(run:^Run,args:[]string) -> int {
-    named,out,node:string
+    names:=make([dynamic]string,context.temp_allocator)
+    out,node:string
+    filter:Scene_Read_Filter
     for at:=0;at<len(args);at+=1 {
         switch {
-        case args[at]=="--out" && at+1<len(args):
+        case args[at]=="--out" && at+1<len(args) && out=="":
             out=args[at+1]
             at+=1
-        case run.kind==.Ui && args[at]=="--node" && at+1<len(args):
+        case run.kind==.Ui && args[at]=="--node" && at+1<len(args) && node=="":
             node=args[at+1]
             at+=1
-        case named=="" && !strings.has_prefix(args[at],"-"): named=args[at]
+        case run.kind==.Scene && args[at]=="--root" && at+1<len(args) && filter.root=="":
+            filter.root=args[at+1]
+            at+=1
+        case run.kind==.Scene && args[at]=="--entity" && at+1<len(args) && filter.entity=="":
+            filter.entity=args[at+1]
+            at+=1
+        case run.kind==.Scene && args[at]=="--name" && at+1<len(args) && filter.name=="":
+            filter.name=args[at+1]
+            at+=1
+        case run.kind==.Scene && args[at]=="--component" && at+1<len(args) && filter.component=="":
+            filter.component=args[at+1]
+            at+=1
+        case run.kind==.Scene && args[at]=="--summary":
+            filter.summary=true
+        case !strings.has_prefix(args[at],"-"):
+            append(&names,args[at])
         case:
             fmt.wprintln(run.errors,COMMAND_USAGE)
             return 2
         }
     }
-    if named=="" {fmt.wprintln(run.errors,COMMAND_USAGE);return 2}
-    path,taken:=asset_named(run.p,named,run.kind,false)
-    if taken!="" {run_fail(run,named,taken);return 1}
-    text,problem:=document_text(run,path,node)
-    if problem!="" {run_fail(run,named,problem);return 1}
-    if out=="" {
-        fmt.wprintln(run.output,text)
-        return 0
+    if len(names)==0 || (out!="" || node!="") && len(names)!=1 {fmt.wprintln(run.errors,COMMAND_USAGE);return 2}
+    for named in names {
+        path,taken:=asset_named(run.p,named,run.kind,false)
+        if taken!="" {run_fail(run,named,taken);return 1}
+        text,problem:=document_text(run,path,node,filter)
+        if problem!="" {run_fail(run,named,problem);return 1}
+        if out=="" {
+            fmt.wprintln(run.output,text)
+            continue
+        }
+        if !workspace.author_text_put(out,text) {run_fail(run,named,fmt.tprintf("%s could not be written",out));return 1}
+        fmt.wprintfln(run.output,"%s: read to %s",named,out)
     }
-    if !workspace.author_text_put(out,text) {run_fail(run,named,fmt.tprintf("%s could not be written",out));return 1}
-    fmt.wprintfln(run.output,"%s: read to %s",named,out)
     return 0
 }
 
@@ -580,10 +613,40 @@ path_mounted :: proc(r:^asset.Registry,path:string) -> bool {
 }
 
 @(private="file")
+document_input_read :: proc(run:^Run,source:string) -> ([]u8,bool) {
+    if source!="-" {
+        data,error:=os.read_entire_file(source,context.temp_allocator)
+        return data,error==nil
+    }
+    data:=make([dynamic]u8,context.temp_allocator)
+    chunk:[4096]u8
+    if run.input.procedure!=nil {
+        for {
+            n,err:=io.read(run.input,chunk[:])
+            if n>0 {
+                if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
+            }
+            if err==.EOF {break}
+            if err!=.None {return nil,false}
+        }
+        return data[:],true
+    }
+    for {
+        n,err:=os.read(os.stdin,chunk[:])
+        if n>0 {
+            if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
+        }
+        if err==.EOF || (err==nil && n==0) {break}
+        if err!=nil {return nil,false}
+    }
+    return data[:],true
+}
+
+@(private="file")
 command_write :: proc(run:^Run,args:[]string) -> int {
     if len(args)!=2 {fmt.wprintln(run.errors,COMMAND_USAGE);return 2}
-    text,error:=os.read_entire_file(args[1],context.temp_allocator)
-    if error!=nil {run_fail(run,args[0],fmt.tprintf("%s could not be read",args[1]));return 1}
+    text,ok:=document_input_read(run,args[1])
+    if !ok {run_fail(run,args[0],fmt.tprintf("%s could not be read",args[1]));return 1}
     path,problem:=asset_named(run.p,args[0],run.kind,true)
     if problem!="" {run_fail(run,args[0],problem);return 1}
     written:Written

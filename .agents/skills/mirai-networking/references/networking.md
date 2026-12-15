@@ -8,7 +8,9 @@ Descriptors, defaults, and stats (`Host_Desc`, `Replication_Desc`, `Object_Desc`
 - `Bit_Writer` and `Bit_Reader` operate LSB-first over `[]u8` (64-bit word staging). Overflowing
   sets `overflow` and drops later writes; `bit_writer_init_measure` counts bits only; copying a
   writer value checkpoints for rollback.
-- Reading past end or outside an integer range sets `error` and returns zeros (never OOB).
+- Reading past end or outside an integer range sets `error` and returns zeros (never OOB). Never
+  put bitstream reads in `for i in a..<b` bounds (Odin re-evaluates bounds every iteration).
+  `bitstream.odin` defines only `Bit_`, `bit_`, `quantize_`, and `dequantize_` symbols.
 - Primitives: bits, bool, ranged ints, varuint, zigzag varint, raw/ranged/precision floats,
   octahedral unit vectors, smallest-three quats, length-prefixed bytes/strings, and standalone
   `quantize_*`/`dequantize_*`. `bit_write_align`/`bit_read_align` copy aligned bytes whole;
@@ -61,6 +63,9 @@ path and allowed range).
   in-flight/unacked, else keepalive/handshake).
 - **Backpressure:** Buffer swap is the only mutex point. Behind network merges into staging frame
   (`publish_stalls`); low command buffer reserve pauses socket reads (`receive_stalls`).
+- **Parallel sends:** with `Host_Desc.jobs` (on `host_update`, not `worker_start`), >
+  `SEND_PARALLEL` connections pack into per-worker `Send_Scratch` and emit datagrams in connection
+  order; shared baselines lock `baseline_share` and outbox-full peers finish serially afterward.
 - **Tick order:** `host_poll` -> simulate -> `host_publish(tick)` -> `host_update(now)` (no
   worker).
 
@@ -120,7 +125,7 @@ wire.host_update(&host, wire.host_time(&host))
   current traffic key in each direction. The server answers each serial once. A reply from the
   candidate within one second lets the client send data there for the rest of that second.
   Only fresh authenticated data moves the connection. The relay remains available if the check
-  fails. See `a_relayed_connection_proves_the_round_trip_before_roaming`.
+  fails.
 - **Invitations (`net/invite.odin`):** `invite_make` packs LAN (`address_lan`) + mapped IPv4
   endpoints; `invite_encode` outputs unpadded Base64url with version, endpoints, public key,
   secret, and CRC-16 (`invite_decode` -> `host_connect`).
@@ -203,12 +208,15 @@ type_id, _ := wire.type_compose(&proto, {frag_id})
 - **Server objects:** `object_create` returns `Object` (shared index+gen; `Full` explained by
   `object_room`). Update via `object_mark_dirty`, `poll`, or `object_write`. `poll_interval`
   staggers object turns across ticks (`object_poll_due`). `object_set_dormant` pauses reads;
-  `object_destroy` recycles slots after all peers confirm; `object_set_radius` skips grid rebuild.
+  `object_destroy` recycles slots via `Command_Buffer.released` only after all peers release;
+  `object_set_radius` skips grid rebuild.
 - **Links & deltas:** Per-(conn, object) link goes `Pending_Create -> Creating -> Created ->
-  Pending_Destroy -> Destroying` (no updates before create ack). Updates delta against active
-  baseline; every `baseline_interval` ticks (<0 disables) requests a new shared refcounted
-  baseline (tagged with link request count to ignore stale acks). Lost packets re-dirty fields and
-  discard requested baselines.
+  Pending_Destroy -> Destroying` (no updates before create ack). `entry_write` commits link state
+  only after verifying the entry fits (restoring the writer otherwise). Updates delta against
+  active baseline; every `baseline_interval` ticks (<0 disables) requests a new shared refcounted
+  baseline (taken read-only from canonical state, tagged with link request count to ignore stale
+  acks; owner changes invalidate link baselines). Lost packets re-dirty fields and discard
+  requested baselines.
 - **Scope (`filter_interval` staggered):** `Always`, `Owner`, `None`, or `Spatial` (persistent
   `base.Hash_Map` grid around `connection_set_view`, with `leave_margin` + `hysteresis`).
   - *Visibility bits:* `Object_Desc.visibility` / `object_set_visibility` vs

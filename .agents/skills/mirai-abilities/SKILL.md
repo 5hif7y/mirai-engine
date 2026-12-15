@@ -113,19 +113,11 @@ own clock and active clip spans.
 
 ## Verification
 
-- Types: `mirai check plugins/abilities/runtime` and `plugins/abilities/editor` (with
-  `-collection:plugins=plugins`).
-- Tests: `mirai test plugins/abilities/runtime` (`rays_test.odin`: a ray hits the nearest
-  collider once per pellet, a zone's tag picks the effect, the spread in a copy and a
-  resimulation, a weapon that fires while its wielder sprints until its magazine is empty, a
-  magazine through a swap and a rollback; `abilities_test.odin`: phase boundaries, cancel tags,
-  attribute reads at tick zero, semantic UI values, the blade kit combo,
-  the input delay and the wait for the branch, a window on the own clock, the charged dash with
-  charges, a copy halfway that runs the same future, a cancel that leaves
-  nothing, replicas, lasting effects with stacks, cleanse and immunity, invalid sheets and
-  requests, a stable tick without allocations, hitboxes that sweep between ticks but not when they
-  open or across a teleport, and a held weapon in the hand while a window is open).
-- Lag compensation: `mirai test plugins/abilities_multiplayer/runtime` (a shooter 100 ms behind
-  hits where the target was). The recipe: `mirai play test templates/game rifle`.
-- Methods: `mirai generate demo`, `mirai build editor demo` and, in a session on a copy,
-  `abilities.check`, `abilities.inspect` and `abilities.use` against rows written with `records.*`.
+- Types: `mirai check plugins/abilities/runtime` and `plugins/abilities/editor`
+  (`-collection:plugins=plugins`).
+- Runtime tests: `mirai test plugins/abilities/runtime` (`abilities_test.odin`, `rays_test.odin`,
+  `movement_test.odin`).
+- Lag compensation: `mirai test plugins/abilities_multiplayer/runtime`.
+- Recipe smoke: `mirai play test templates/game rifle`.
+- Live RPC (`abilities.check`/`inspect`/`use`): build `demo` editor and run in a Play session on a
+  sandbox copy.

@@ -1,120 +1,89 @@
 # Scene
 
 Tables (`asset/scene.odin`): `entities` (id, parent, sibling order and name), one per component
-type with the component's name, `scene` (`Scene_Info`), those of instances if there are prefabs,
-`off`. The other tables are kept as they are.
+type named after the component, `scene` (`Scene_Info`), prefab instance/override tables if present,
+and `off`. Any other tables are preserved as is.
 
-- `entities`: columns `id` (`Entity_Id`, the key), `parent` (`Entity_Id`, 0 without a parent),
-  `order` (`u32`, order among siblings) and `name` (`[64]u8`, text).
-- One table per component type, with the component's name (`name_hash` identifies it): column
-  `entity` (`u32`, row of `entities`, increasing) and column `value` (the data; size zero for a
-  tag). With the same layout it is loaded by block copy.
-- `scene` (`Scene_Info`: the id counter) and, if it places prefabs, the two component tables of
-  its instances and `overrides`.
-- `off`, if some component is turned off by itself: a `Component_Off {entity, component}` (the
-  entity's Id and the component's `name_hash`) for each one. Without the table, everything is on;
-  turning off a whole entity is its `Disabled` component.
-- What governs a whole scene (its sky, its sun, its rules) are components of its entities.
-- The other tables are kept as they are.
+- `entities`: `id` (`Entity_Id`, key), `parent` (`Entity_Id`, 0 = root), `order` (`u32`, sibling
+  order) and `name` (`[64]u8`, text).
+- Component tables: identified by `name_hash`; columns `entity` (`u32`, increasing row index in
+  `entities`) and `value` (0 bytes for tags). Matching layouts load by block copy.
+- `scene` (`Scene_Info`: next id counter) and optional `Prefab_Instance`, `Prefab_Member` and
+  `overrides` tables.
+- `off`: `Component_Off {entity, component}` for individually disabled components (absent means all
+  on; disabling a whole entity uses the `Disabled` component). Scene-wide settings (sky, sun, rules)
+  are ordinary entity components.
 
-`asset.Scene` is the editable document, independent of the data world:
+`asset.Scene` is the editable document, independent of `World`:
 
-- `Scene.stamp` is the hash of the content of the file it was read from or last written to (0:
-  none).
-- If the file stores a component with another layout, `scene_get` migrates on reading and
-  `scene_set` writes in the file's layout. If field names cannot express a change,
-  raise [`SCENE_VERSION`](formats.md#versions) and regenerate affected files.
-- Removing a component or an entity forgets that it was off; `engine/scene` loads the off ones off
-  and saves them as they are in the world.
-- `scene_view` is the copy-free read for loading: it validates rows in range and ordered;
-  `scene_view_check` also checks unique ids, existing parents and no cycles.
+- `Scene.stamp` is the content hash of the file it was read from or last written to (0 = none).
+- `scene_get` migrates differing component layouts on read; `scene_set` writes in the file's layout.
+  Raise [`SCENE_VERSION`](formats.md#versions) when field names cannot express a layout change.
+- Removing a component or entity drops its `off` entries; `engine/scene` preserves disabled state
+  across load/save.
+- `scene_view` is the copy-free load view (validates row ranges and ordering); `scene_view_check`
+  checks unique ids, existing parents and cycle-freedom.
 
 ## Prefab
 
-A `.prefab` (`KIND_PREFAB`, `PREF`) has exactly one root. A `.scene` (`KIND_SCENE`, `SCEN`)
-is a level even when it has one root. The extension must match the header. Both use
-`SCENE_VERSION`, `asset.Scene`, the same columns and the same `scene_merge` rules.
+A `.prefab` (`KIND_PREFAB`, `PREF`) has exactly one root; a `.scene` (`KIND_SCENE`, `SCEN`) is a
+level even with one root. Extension and header kind must match. Both share `SCENE_VERSION`,
+`asset.Scene`, columns and `scene_merge` rules.
 
-- `scene_init` takes `kind=KIND_PREFAB` for a prefab. `scene.capture` keeps the kind of
-  `previous`. `prefab_refused` checks the root count before authoring a prefab.
-- `registry_prefab` reads the kind in the registry. `asset_prefab` checks the open asset.
-  `prefab_root` only checks the hierarchy.
-- Place a linked instance in a document or spawn a copy in a running world
-  ([running scenes](../../mirai-gameplay/references/libraries.md#scene)).
-  `Scene_Reference` takes a level.
+- `scene_init` takes `kind=KIND_PREFAB` for prefabs; `scene.capture` keeps `previous`'s kind;
+  `prefab_refused` enforces root count before authoring.
+- `registry_prefab` reads the registry kind; `asset_prefab` checks an open asset; `prefab_root`
+  checks only the hierarchy.
+- Linked instances live in documents; runtime copies spawn into running worlds
+  ([running scenes](../../mirai-gameplay/references/libraries.md#scene)). `Scene_Reference` targets
+  a level.
 
 ## Prefab instances
 
-The document stores each entity with its effective values, so a scene loads without its prefabs.
-An instance (`asset/prefab.odin`) is two components of its entities, saved and merged as any
-other: `Prefab_Instance` on its root (the prefab, and the `stamp` of that prefab as it was last
-updated against it, [as resolved](#resolution-against-the-current-prefab); 0: unknown) and
-`Prefab_Member` on every entity
-it placed, the root among them (the root, and `source`, the entity of the prefab it stands for).
-What it fixed on its own are its `Override`s, a table of the file.
+Documents store effective values on every entity so a scene loads without opening its prefabs. An
+instance (`asset/prefab.odin`) consists of two ordinary `@(component)` types declared in `asset`
+(aliased as `scene.Prefab_Instance` and `scene.Prefab_Member`) plus the `overrides` table:
 
-- `asset.Prefab_Instance` and `asset.Prefab_Member` are declared once, as `@(component)`s of
-  `asset`, which the world generator reads beside `core` and `engine`: a document and a world hold
-  the same two types (`scene.Prefab_Instance` and `scene.Prefab_Member` are their names in
-  `engine/scene`). `source` is a plain number: an `Entity_Id` field would be taken for a reference
-  into this document and remapped or emptied with it.
-- The root of a copy spawned while the world runs has `Prefab_Instance` too, with stamp 0 and no
-  `Prefab_Member`: it says what prefab the entity is of and is linked to nothing. No document holds
-  it (`scene.capture` leaves out a `Prefab_Instance` whose entity is not a member of itself), and a
-  saved game holds no instances at all.
-
-- `scene_instantiate` copies the prefab's entities with new ids, points their internal references
-  to the copies and empties those that pointed outside.
-- An override fixes something of a member; the fixed value is the one the entity has in its table.
-  `Field` fixes the part of the component that the path names (`""` is all; fixing a part replaces
-  the overrides of what it contains); `Added` and `Removed`, its presence; `Turned`, whether it is
-  off. `component` 0 with path `"name"` is the entity's name.
-- `Child` (`component` 0, no path) is an entity the instance put under a member, with what hangs
-  from it; it is not a member, and the instances placed among them belong to the document. It is
-  the only hierarchy change of an instance: a member neither changes place nor is missing, and is
-  turned off with `Disabled` (an `Added`) to leave it out.
-- `scene_instance_update`: the members follow the prefab (additions, removals, parent, order, name
-  and components) except what an override names, and the `stamp` becomes the prefab's. The parent,
-  the order and the root's placement (`INSTANCE_PLACEMENT`) belong to the instance; a member whose
-  origin is no longer in the prefab is removed, and what the instance added under it hangs from
-  the nearest member left (the root at worst), still a `Child`: a prefab author never deletes a
-  level designer's work. The resolver counts it (`reparented`); the editor says it on load and
-  the cook in its summary.
-  - Marking compares leaf by leaf with the base (`value_leaves`, `overrides_mark`) and following
-    copies what is marked onto the new base (`override_keep`), in `asset/overrides.odin`; the
-    layers of an [imported material](kinds.md#what-was-imported-and-what-was-changed) use the same
-    functions.
-- A document holds the instances it placed, not those its prefabs place: the entities of a prefab
-  inside a prefab are members of the outer instance, and what the outer prefab fixed of them is in
-  its own file. `scene_instance_unlink` with the prefab gives them back as instances of the
-  document, each member by its `source`, with the overrides the prefab held of them.
-- A member a prefab gains gets an Id made of the Id of the root and its `source`: the same in
-  every load, cook and editor that updates the instance.
-- `scene_overrides_derive` finds the overrides of the instances of a document by comparing their
-  members with a base, and `scene_overrides_apply` writes some into a prefab. A file keeps the
-  overrides for the load that finds the prefab changed; the editor derives them when it writes
-  ([overrides](../../mirai-editor/references/prefabs.md#overrides)).
-- The editor's Apply and Revert of an added entity: `scene_child_apply` writes it into the prefab
-  with what hangs from it (instances placed among them included) and makes it a member;
-  `scene_child_revert` deletes it with what hangs from it.
+- `Prefab_Instance` on the instance root: prefab `Asset_Id` and `stamp` (resolved content hash at
+  last update; 0 = unknown). Runtime-spawned copies carry `Prefab_Instance` with stamp 0 and no
+  `Prefab_Member`; documents never store unlinked roots (`scene.capture` omits them), and saved
+  games store no instances.
+- `Prefab_Member` on every entity placed by the instance (including its root): root `Entity_Id` and
+  `source` (plain integer, not `Entity_Id`, so document remapping leaves it untouched).
+- `scene_instantiate` copies prefab entities with fresh ids, remaps internal references and clears
+  external ones.
+- `Override` rows record member differences against the prefab (`value` stays in the entity's
+  table): `Field` (component + path; `""` = whole component; `component` 0 + `"name"` = entity
+  name), `Added`, `Removed`, `Turned` (disabled state), and `Child` (an entity added under a member;
+  not a member itself, and the only hierarchy change allowed — members are never reparented or
+  deleted, only turned off with `Added` `Disabled`).
+- `scene_instance_update` brings members in line with the prefab except overridden fields and
+  updates `stamp`. Root parent, order and placement (`INSTANCE_PLACEMENT`) stay with the instance.
+  When a prefab removes a member, any `Child` added under it reparents to the nearest surviving
+  member (counting `reparented`), never deleted. Leaf diffing (`value_leaves`, `overrides_mark`,
+  `override_keep` in `asset/overrides.odin`) is shared with [imported
+  materials](kinds.md#what-was-imported-and-what-was-changed).
+- Documents hold only the instances they directly place; nested prefab entities are members of the
+  outer instance. `scene_instance_unlink` restores inner instances by `source` with their overrides.
+- Newly added prefab members get a deterministic id from `(root_id, source)` across all loaders.
+- `scene_overrides_derive`, `scene_overrides_apply`, `scene_child_apply` and `scene_child_revert`
+  implement override derivation, applying/reverting overrides and promoting/removing added children
+  on `asset.Scene`. Editor UI, gestures and undo semantics live in
+  [editor prefabs](../../mirai-editor/references/prefabs.md).
 
 ## Resolution against the current prefab
 
-The stamp of a prefab is its content hash **as resolved**: the hash of its file while nothing it
-places is stale, and otherwise the hash of the file a save of it resolved would write. An instance
-is stale when its `stamp` is not that one. Every end computes the same stamp from the same files,
-so an instance brought up to date is up to date for the editor, the cook and a load alike, whether
-or not its prefab was saved again, and saving that prefab as it resolves gives the same stamp.
+A prefab's stamp is its **resolved** content hash: its file hash when all nested instances are
+current, otherwise the hash a resolved save would produce. An instance is stale when its `stamp`
+differs. Every consumer computes the identical stamp from the same files.
 
-- `Prefab_Resolver` reads each prefab once through `Prefab_Files`, which opens them for as long as
-  needed: `Registry_Prefabs` reads them from a registry; `engine/scene`, from `host`'s cache.
-- `resolver_check` looks only at the `Prefab_Instance` table of a prefab whose instances are up to
-  date (`Current`); one that places a stale instance (`Stale`) is resolved then, and its stamp is
-  that of what it resolves to. `Checking` is a prefab that contains itself. An instance of a
-  missing prefab, or of a scene that is no longer a prefab, stays as it is.
-- `scene_resolve` updates each stale instance of a document and gives it the stamp of its prefab
-  as resolved: resolved again with the same files, nothing is stale.
-- It is used by `engine/scene` on loading
+- `Prefab_Resolver` reads each prefab once via `Prefab_Files` (`Registry_Prefabs` from a registry;
+  `engine/scene` from `host`'s cache).
+- `resolver_check` inspects only `Prefab_Instance` for current prefabs (`Current`), resolves stale
+  ones (`Stale`) to obtain their resolved stamp, and detects cycles (`Checking`). Instances of
+  missing prefabs or non-prefab scenes stay as is.
+- `scene_resolve` updates every stale instance and stamps it with the resolved hash (idempotent on
+  re-run). Used by `engine/scene`
   ([running scenes](../../mirai-gameplay/references/libraries.md#scene)), cooking
-  ([cooking](../../mirai-projects/references/build.md#asset-cooking)) and the editor on
-  reading a prefab ([prefabs](../../mirai-editor/references/prefabs.md)).
+  ([cooking](../../mirai-projects/references/build.md#asset-cooking)) and the editor
+  ([prefabs](../../mirai-editor/references/prefabs.md)).

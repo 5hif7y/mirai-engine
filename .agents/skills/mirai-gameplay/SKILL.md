@@ -22,73 +22,38 @@ the same attributes and no private paths. Declaration and parameter binding:
 
 ## Map
 
-- Writing a game: [the docs games read](../../../docs/game/core.md), and the requests and events
-  of each library: [requests and events](references/game.md#requests-and-events) and
-  [code style rules](references/game.md#game-code-style-rules).
-- `scene`, `render`, `input`, `audio`, `gui`, `save`: [scene](references/libraries.md#scene),
+- Game authoring & queues: [game docs](../../../docs/game/core.md),
+  [requests, events & style](references/game.md#requests-and-events).
+- Engine libraries: [scene](references/libraries.md#scene),
+  [scene references](references/libraries.md#scene-references),
+  [streaming](references/libraries.md#plugin-streaming),
   [render](references/libraries.md#render), [input](references/libraries.md#input),
-  [audio](references/libraries.md#audio), [gui](references/libraries.md#gui) and
-  [save](references/libraries.md#save).
-- Named tags (`scene.Tags`), raycast and proximity focus, holds (`scene.Interactable`,
-  `scene.Interactor`, `scene.Interaction_Candidate`), and game-step debug draw:
-  [gameplay helpers](../../../docs/game/core/gameplay.md).
-  Cooldowns and countdowns are `core` fields: [waiting](../../../docs/game/core/waiting.md).
-- Grid stacks, equipment, atomic requests, recipe dependencies and durable crafting jobs:
-  [inventory](../../../docs/game/core/inventory.md).
-- A region of the world (`Volume`: the one shape, containment and overlap test), the per-zone
-  values in it (`Wind`, `View_Volume`, `Audio_Reverb`, `Gravity`, `Fog_Volume`) and their single
-  algorithm, and the one path on the ground (`Spline`: roads, rivers, routes):
-  [volume](references/libraries.md#volume).
-- Particles (plugin `vfx`: emitters, effects, clocks and requests):
-  [vfx](../mirai-world/references/vfx.md#game).
-- Animation of transforms and skeletons: [plugin
-  animation](../mirai-animation/references/animation.md#components-and-shared-data); the gallery
-  that shows each feature: [animation gallery](references/animation-gallery.md#animation-gallery).
-- Seats, driving bodies and `Move_Input` (`engine/input`), cameras (`engine/camera`), spawn points
-  (plugin `spawn`), their networking: [seats](references/control.md#seats),
-  [driving](references/control.md#driving), [spawn points](references/control.md#spawn-points),
-  [cameras](references/control.md#cameras) and [networking](references/control.md#networking).
-- Boats, submarines and turrets (plugin `vehicles`: `Vehicle`, `Thruster`, `Aim`) and getting in
-  and out through an `inp.Mount`: [vehicles](../../../docs/game/character/vehicles.md) and
-  [driving](references/control.md#driving).
-- Parts that join at ports and whose air floods and drains (plugin `modular`: `Module`, `Port`,
-  `Enclosure`, `modular.join`/`separate`/`seal`; one writer of `Port`, `modular_join`, while
-  `phys.Fluid` and `Enclosure` are `shared`; hulls by union-find over symmetric unsealed joined
-  ports, rebuilt on a change of ports, modules or parents):
+  [audio](references/libraries.md#audio), [gui](references/libraries.md#gui),
+  [save](references/libraries.md#save), [volume](references/libraries.md#volume),
+  [modular](references/libraries.md#plugin-modular).
+- Helpers & plugins: [tags, interaction & debug draw](../../../docs/game/core/gameplay.md),
+  [waiting](../../../docs/game/core/waiting.md), [inventory](../../../docs/game/core/inventory.md),
+  [vehicles](../../../docs/game/character/vehicles.md),
   [modules](../../../docs/game/world/modules.md).
-- Declare an input action (`inp.Action`), its default bindings, `Input_Settings` and renaming it:
-  [actions](references/control.md#actions). Input contexts (menus, vehicles) and chords:
-  [contexts](references/control.md#contexts), [chords](references/control.md#chords).
-- Walking, jumping and flying a character (`Character`, turning toward the look, game modes):
-  [locomotion](../mirai-physics/references/engine.md#locomotion).
-- Slow or fast world time with the player at normal speed (bullet time: `core.Clock` and
-  `core.Own_Pace`): [own pace](../mirai-core/references/core.md#core-storages).
-- Cinematics (plugin `cinematics`): [components](references/cinematics.md#components),
-  [playback](references/cinematics.md#playback),
-  [shots and actions](references/cinematics.md#shots-and-actions),
-  [events](references/cinematics.md#events), [networking](references/cinematics.md#networking) and
-  [editor and API](references/cinematics.md#editor-and-api).
-- Attacks, combos, dashes, skills and hit reactions with costs, cooldowns, charges and damage
-  (plugin `abilities`): [abilities](../mirai-abilities/SKILL.md); no state machines.
-- Enemies and NPCs (patrol, chase and attack, phased bosses, tactical bots, hordes, use of the
-  environment): [enemies with minds](../mirai-world/references/behavior.md#enemies-with-minds);
-  no state machines, trees or planners.
-- Mining, craters and excavation (digging deeper gives another material, veins, caves, debris):
-  a Volume with an [interior](../mirai-world/references/terrain.md#volume-interior), the
-  game that calls `terrain.dig` and adds up `terrain.Terrain_Digs`, and the dust, pieces
-  and drops per layer
-  ([what digging leaves](../mirai-world/references/terrain.md#what-digging-leaves)); the example
-  is the `dig` scene of the [demo](references/demo.md#code-demogame).
-- Testing that the game plays as it should (walk there, press that, the door opens) in a file
-  played again after each change and in CI:
-  [scenarios](../../../docs/game/testing/scenario.md), written as the
-  [player plays](../mirai-agent-api/SKILL.md#testing-like-a-player).
-- Demo, templates, generated content, portal game: [templates](references/demo.md#templates),
+- Seats, driving, actions, cameras & spawn points: [seats](references/control.md#seats),
+  [actions](references/control.md#actions), [contexts](references/control.md#contexts),
+  [chords](references/control.md#chords), [driving](references/control.md#driving),
+  [spawn points](references/control.md#spawn-points), [cameras](references/control.md#cameras),
+  [networking](references/control.md#networking).
+- Cinematics (`cinematics` plugin): [cinematics](references/cinematics.md#components)
+  ([editor & API](references/cinematics.md#editor-and-api)).
+- Demo, templates & scenarios: [templates](references/demo.md#templates),
   [demo](references/demo.md#demo), [AI arenas](references/demo.md#ai-arenas),
-  [generated content](references/demo.md#generated-content) and
-  [portal game](references/demo.md#portal-game).
-- Physics and destruction: [mirai-physics](../mirai-physics/SKILL.md). Networking:
-  [mirai-networking](../mirai-networking/SKILL.md).
+  [animation gallery](references/animation-gallery.md#animation-gallery),
+  [generated content](references/demo.md#generated-content),
+  [portal game](references/demo.md#portal-game),
+  [scenarios](../../../docs/game/testing/scenario.md)
+  ([player testing](../mirai-agent-api/SKILL.md#testing-like-a-player)).
+- Neighboring skills: [core & `Own_Pace`](../mirai-core/SKILL.md),
+  [physics & locomotion](../mirai-physics/SKILL.md),
+  [animation](../mirai-animation/SKILL.md), [abilities](../mirai-abilities/SKILL.md),
+  [vfx, AI minds & terrain](../mirai-world/SKILL.md),
+  [networking](../mirai-networking/SKILL.md).
 
 ## Workflow
 
@@ -201,40 +166,17 @@ the same attributes and no private paths. Declaration and parameter binding:
 
 ## Verification
 
-- Types of the affected library and its consumers:
-  `mirai check demo/game -collection:plugins=plugins`, `mirai check templates/game/game` and
-  `mirai check demo` (its game, editor and content tool).
-- Inventory, equipment and crafting: `mirai test plugins/inventory/runtime inventory_test.odin`
-  (slot and item bindings, atomic transfers, dependencies, cancellation, saves and corrupt slots).
-- `mirai test engine/input` checks defaults, ids, unknown actions, devices per slot, re-arming,
-  duplicate bindings, chords and same-tick context switches. `mirai test std/input` checks chord
-  ties. `mirai test plugins/vehicles/runtime vehicles_test.odin --no-gpu` checks a save and load
-  with remapped seats, a vehicle context and a modal overlay.
-- `engine/scene` and `engine/save`: `mirai test engine/scene engine/save` (instantiating leaves the
-  poses to propagation; a prefab spawned again from the form its World keeps is the one read anew;
-  a save returns without `Id` what it borrowed and does not touch the tables
-  of the session; a load that fails halfway leaves the world as it was; the header and thumbnail
-  of a slot; the rotation and triggers of autosave; the checkpoint; the slot that waits for its
-  thumbnail). The real thumbnail is seen in Play in an editor session.
-- For active characters, `mirai test plugins/locomotion/runtime plugins/animation/runtime --no-gpu`
-  checks the next drive after load, concurrent finishes, chained overrides and resuming an action
-  inside an open window.
-- `engine/volume`: `mirai test engine/volume` (order, edge, add and replace); its values, with the
-  tests of `engine/audio` (reverb), `plugins/physics/runtime` (`gravity_test.odin`),
-  `plugins/vfx/runtime` (`fields_test.odin`) and the capture of `church` (fog).
-- Plugin `vfx`: `mirai test plugins/vfx/runtime`
-  ([verification](../mirai-world/references/vfx.md#verification)).
-- `engine/audio`: `mirai test engine/audio`, with assets in a temporary folder and the mixer in
-  memory: voices per world, the repeated tick that does not sound again, the choice of a set, the
-  buses according to `Audio_Settings`, the listener in the `View` with its velocity, occlusion with
-  a fake query and the reverb of the volumes. The per-voice filter and the reverb tail:
-  `mirai test audio`.
-- Interaction, tags and game-step debug lines: `mirai test engine/scene engine/render --no-gpu`
-  (collider hits through parents, cone fallback, priority, third-person reach, sight, seat holds,
-  tag names and draw expiry). For aim use `mirai test engine/input` and `view_test.odin` of
-  `plugins/multiplayer/runtime`.
-- Extraction and visual meshes of `engine/render`: [GPU
-  validation](../mirai-rendering/SKILL.md#verification).
-- Integration: [demo verification](references/demo.md#verification) and the `templates/game`
-  template without GPU for 120 frames ([the player](../mirai-core/references/host.md#the-player)).
-- After touching the demo assets: [generated content](references/demo.md#generated-content).
+- Types: `mirai check demo/game -collection:plugins=plugins`, `mirai check templates/game/game`,
+  and `mirai check demo`.
+- Scene, save, render, volume & audio: `mirai test engine/scene engine/save engine/render
+  engine/volume engine/audio --no-gpu` (plus `mirai test audio` for mixer filters/reverb).
+- Input, seats, cameras & spawn: `mirai test engine/input engine/camera plugins/spawn/runtime
+  --no-gpu` and `mirai test std/input`.
+- Plugins: `mirai test plugins/inventory/runtime plugins/cinematics/runtime
+  plugins/vehicles/runtime plugins/modular/runtime --no-gpu`; active character resume/layers in
+  `mirai test plugins/locomotion/runtime plugins/animation/runtime --no-gpu`; multiplayer mounts
+  and aim in `mirai test plugins/multiplayer/runtime --no-gpu`.
+- GPU extraction/visuals: [rendering verification](../mirai-rendering/SKILL.md#verification).
+- Demo & templates: [demo verification](references/demo.md#verification),
+  `templates/game` headless (`--no-gpu --frames 120`), and
+  [generated content](references/demo.md#generated-content) after demo asset edits.

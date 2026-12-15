@@ -465,27 +465,136 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
 
 // The document of the scene a path or an id names, on one line.
 // problem: why there is none.
-scene_read :: proc(p:^Project,named:string,out:^serial.Writer,revision:="") -> (problem:string) {
+scene_read :: proc(p:^Project,named:string,out:^serial.Writer,revision:="",filter:Scene_Read_Filter={}) -> (problem:string) {
     path,exists,unknown:=scene_path(p,named)
     if unknown!="" {return unknown}
     if !exists {return fmt.tprintf("asset: %q is no scene of the project",named)}
     f:Scene_File
     if problem=scene_open(p,&f,path,true);problem!="" {return}
     target:=scene_target(&f)
-    scene_document_write(&target,out,f.scene.doc.kind==asset.KIND_PREFAB,revision if revision!="" else f.revision)
-    return ""
+    return scene_document_write(&target,out,f.scene.doc.kind==asset.KIND_PREFAB,revision if revision!="" else f.revision,filter)
 }
 
-scene_document_write :: proc(target:^Scene_Target,out:^serial.Writer,prefab:bool,revision:string) {
+scene_document_write :: proc(target:^Scene_Target,out:^serial.Writer,prefab:bool,revision:string,filter:Scene_Read_Filter={}) -> (problem:string) {
+    if filter.root!="" && filter.entity!="" {return "use either --root or --entity, not both"}
+    comp:^core.Table_Info
+    if filter.component!="" {
+        for t in target.tables {
+            if t.name==filter.component {comp=t;break}
+        }
+        if comp==nil && filter.component!="Hidden" && filter.component!="Disabled" {
+            names:=make([dynamic]string,context.temp_allocator)
+            for t in target.tables {append(&names,t.name)}
+            return fmt.tprintf("component: %s; %s",base.name_problem(filter.component,"a component",names[:],context.temp_allocator),target.lists)
+        }
+    }
+    root_node,entity_node:Node
+    if filter.root!="" {
+        root_node,problem=target.named(target.user,filter.root,"root",context.temp_allocator)
+        if problem!="" {return problem}
+    }
+    if filter.entity!="" {
+        entity_node,problem=target.named(target.user,filter.entity,"entity",context.temp_allocator)
+        if problem!="" {return problem}
+    }
+    // Full scene (no filters).
+    if filter=={} {
+        serial.text_write_raw(out,`{"revision":`)
+        serial.text_write_string(out,revision)
+        if prefab {serial.json_text(out,"kind","Prefab")}
+        serial.text_write_raw(out,`,"entities":[`)
+        for node,i in target.children(target.user,0,context.temp_allocator) {
+            if i>0 {serial.write_u8(out,',')}
+            scene_entity_write(target,out,node,target.tables)
+        }
+        serial.text_write_raw(out,"]}")
+        return ""
+    }
+    // Subtree round-trip document: {"root": "...", "revision": "...", "entities": [...]}.
+    if filter.root!="" && filter.name=="" && filter.component=="" && !filter.summary {
+        serial.text_write_raw(out,`{"root":`)
+        serial.text_write_string(out,filter.root)
+        serial.text_write_raw(out,`,"revision":`)
+        serial.text_write_string(out,revision)
+        if prefab {serial.json_text(out,"kind","Prefab")}
+        serial.text_write_raw(out,`,"entities":[`)
+        scene_entity_write(target,out,root_node,target.tables)
+        serial.text_write_raw(out,"]}")
+        return ""
+    }
+    node_path_and_parent :: proc(target:^Scene_Target,node:Node) -> (path:string,parent_id:base.Entity_Id) {
+        parts:=make([dynamic]string,context.temp_allocator)
+        cur:=node
+        for depth:=0;cur!=0 && depth<256;depth+=1 {
+            info:=target.entity(target.user,cur)
+            if depth==0 && info.parent!=0 {parent_id=target.entity(target.user,info.parent).id}
+            append(&parts,info.name)
+            cur=info.parent
+        }
+        slice.reverse(parts[:])
+        path=strings.join(parts[:],"/",context.temp_allocator)
+        return
+    }
+    has_slash:=strings.contains_rune(filter.name,'/')
+    matches :: proc(target:^Scene_Target,node:Node,path:string,filter:Scene_Read_Filter,has_slash:bool,comp:^core.Table_Info) -> bool {
+        info:=target.entity(target.user,node)
+        if filter.name!="" {
+            subject:=path if has_slash else info.name
+            if !scene_name_match(filter.name,subject) {return false}
+        }
+        if filter.component!="" {
+            if comp!=nil {
+                if has,_:=target.has(target.user,node,comp);!has {return false}
+            } else if filter.component=="Hidden" {
+                if !info.hidden {return false}
+            } else if filter.component=="Disabled" {
+                if !info.disabled {return false}
+            }
+        }
+        return true
+    }
+    emit :: proc(target:^Scene_Target,out:^serial.Writer,node:Node,path:string,parent_id:base.Entity_Id,summary:bool,emitted:^int) {
+        if emitted^>0 {serial.write_u8(out,',')}
+        emitted^+=1
+        if summary {
+            scene_entity_summary_write(target,out,node,path,parent_id,target.tables)
+        } else {
+            scene_entity_write(target,out,node,target.tables,recursive=false)
+        }
+    }
+    walk :: proc(target:^Scene_Target,out:^serial.Writer,node:Node,path:string,parent_id:base.Entity_Id,filter:Scene_Read_Filter,has_slash:bool,comp:^core.Table_Info,emitted:^int) {
+        if matches(target,node,path,filter,has_slash,comp) {
+            emit(target,out,node,path,parent_id,filter.summary,emitted)
+        }
+        info:=target.entity(target.user,node)
+        for child in target.children(target.user,node,context.temp_allocator) {
+            cinfo:=target.entity(target.user,child)
+            cpath:=strings.concatenate({path,"/",cinfo.name},context.temp_allocator) if path!="" else cinfo.name
+            walk(target,out,child,cpath,info.id,filter,has_slash,comp,emitted)
+        }
+    }
     serial.text_write_raw(out,`{"revision":`)
     serial.text_write_string(out,revision)
     if prefab {serial.json_text(out,"kind","Prefab")}
+    if filter.root!="" && filter.summary {serial.json_text(out,"root",filter.root)}
     serial.text_write_raw(out,`,"entities":[`)
-    for node,i in target.children(target.user,0,context.temp_allocator) {
-        if i>0 {serial.write_u8(out,',')}
-        scene_entity_write(target,out,node,target.tables)
+    emitted:=0
+    if entity_node!=0 {
+        path,parent_id:=node_path_and_parent(target,entity_node)
+        if matches(target,entity_node,path,filter,has_slash,comp) {
+            emit(target,out,entity_node,path,parent_id,filter.summary,&emitted)
+        }
+    } else if root_node!=0 {
+        path,parent_id:=node_path_and_parent(target,root_node)
+        walk(target,out,root_node,path,parent_id,filter,has_slash,comp,&emitted)
+    } else {
+        for top in target.children(target.user,0,context.temp_allocator) {
+            info:=target.entity(target.user,top)
+            walk(target,out,top,info.name,0,filter,has_slash,comp,&emitted)
+        }
     }
     serial.text_write_raw(out,"]}")
+    return ""
 }
 
 @(private="file")

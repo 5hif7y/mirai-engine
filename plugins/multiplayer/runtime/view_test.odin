@@ -87,8 +87,10 @@ a_free_orbit_turned_by_its_player_moves_the_body_alike_on_both_ends :: proc(t:^t
     worlds:=new([2]View_Net_World)
     defer free(worlds)
     shares:[2]Net_Test_Shared
-    apps:[2]host.App
-    sessions:[2]Net_Session
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
     bodies,eyes:[2]core.Entity
     third:=cam.camera_preset(.Third_Person).follow
     if !testing.expect(t,third.mode==.Orbit && third.turn && !third.aim,"Third_Person is a free Orbit") {return}

@@ -27,9 +27,10 @@ triangles_bounds :: proc(vertices:[][3]f32,indices:[]u32,colliders:[]core.Entity
 
 @(test)
 static_triangles_and_changes_come_from_the_static_colliders_of_the_world :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     physics:=core.ref(&f.state)
     vertices:[64][3]f32
     indices:[192]u32
@@ -43,17 +44,17 @@ static_triangles_and_changes_come_from_the_static_colliders_of_the_world :: proc
     cursor,count,overflow:=static_changes(physics,{},boxes[:])
     testing.expect(t,cursor==Static_Cursor{} && count==0 && !overflow)
 
-    floor:=physics_test_box(&f,{0,-0.5,0},{5,0.5,5})
+    floor:=physics_test_box(f,{0,-0.5,0},{5,0.5,5})
     wide:=core.create(&f.entities)
     core.add(&f.transforms,wide,core.Transform{{0,3,0},1,{2,1,1}})
     core.add(&f.colliders,wide,collider_box({1,1,1}))
-    crate:=physics_test_box(&f,{0,6,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+    crate:=physics_test_box(f,{0,6,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
     sensor:=core.create(&f.entities)
     trigger:=collider_box({0.5,0.5,0.5})
     trigger.preset=PRESET_TRIGGER
     core.add(&f.transforms,sensor,core.Transform{{3,1,3},1,{1,1,1}})
     core.add(&f.colliders,sensor,trigger)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
 
     // The floor and the box scaled along X; neither the crate nor the sensor.
     v,i,complete=static_triangles(physics,everything,vertices[:],indices[:],colliders=colliders[:])
@@ -81,19 +82,19 @@ static_triangles_and_changes_come_from_the_static_colliders_of_the_world :: proc
     testing.expect_value(t,found,2)
     core.add(&f.transforms,floor,core.Transform{{0,-1.5,0},1,{1,1,1}})
     core.add(&f.transforms,crate,core.Transform{{0,4,0},1,{1,1,1}})
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     cursor,count,overflow=static_changes(physics,cursor,boxes[:])
     testing.expect(t,count==2 && !overflow)
     testing.expect(t,box_near(boxes[0],{{-5,-1,-5},{5,0,5}}) && box_near(boxes[1],{{-5,-2,-5},{5,-1,5}}))
     core.remove(&f.colliders,wide)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     cursor,count,overflow=static_changes(physics,cursor,boxes[:])
     testing.expect(t,count==1 && !overflow && box_near(boxes[0],{{-2,2,-1},{2,4,1}}))
     // The sensor moved and removed leaves the log as it was.
     core.add(&f.transforms,sensor,core.Transform{{-3,1,-3},1,{1,1,1}})
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     core.remove(&f.colliders,sensor)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     cursor,count,overflow=static_changes(physics,cursor,boxes[:])
     testing.expect(t,count==0 && !overflow)
 
@@ -101,7 +102,7 @@ static_triangles_and_changes_come_from_the_static_colliders_of_the_world :: proc
     physics_state_reset(&f.state)
     next,_,_:=static_changes(physics,cursor,boxes[:])
     testing.expect_value(t,next,cursor)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     cursor,count,overflow=static_changes(physics,cursor,boxes[:])
     testing.expect(t,count==0 && overflow && cursor.epoch==f.state.epoch)
     cursor,count,overflow=static_changes(physics,cursor,boxes[:])
@@ -110,32 +111,33 @@ static_triangles_and_changes_come_from_the_static_colliders_of_the_world :: proc
 
 @(test)
 static_bounds_hold_every_static_collider_but_the_sensors :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     physics:=core.ref(&f.state)
     _,ok:=static_bounds(physics)
     testing.expect(t,!ok)
-    physics_test_box(&f,{0,-0.5,0},{5,0.5,5})
-    far:=physics_test_box(&f,{20,3,0},{1,1,1})
-    physics_test_box(&f,{0,40,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+    physics_test_box(f,{0,-0.5,0},{5,0.5,5})
+    far:=physics_test_box(f,{20,3,0},{1,1,1})
+    physics_test_box(f,{0,40,0},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
     sensor:=core.create(&f.entities)
     trigger:=collider_box({1,1,1})
     trigger.preset=PRESET_TRIGGER
     core.add(&f.transforms,sensor,core.Transform{{-30,0,0},1,{1,1,1}})
     core.add(&f.colliders,sensor,trigger)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     box:mm.Aabb
     box,ok=static_bounds(physics)
     testing.expect(t,ok && box.min.x<=-5 && box.min.x>-10 && box.max.x>=21 && box.min.y<=-1 && box.max.y>=4 && box.max.y<10)
     // Moved and removed, the sensor leaves them as they were; a solid collider that goes takes its part.
     core.add(&f.transforms,sensor,core.Transform{{0,30,0},1,{1,1,1}})
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     moved,_:=static_bounds(physics)
     testing.expect_value(t,moved,box)
     core.remove(&f.colliders,sensor)
     core.destroy(&f.entities,far)
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     box,ok=static_bounds(physics)
     testing.expect(t,ok && box.max.x<10)
 }
@@ -145,14 +147,15 @@ static_bounds_hold_every_static_collider_but_the_sensors :: proc(t:^testing.T) {
 // where it is; moved as a body, it gets a body of its own.
 @(test)
 a_static_collider_is_a_shape_of_the_world_until_it_moves_as_a_body :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.settings={bodies=3,shapes=8,contacts=16,characters=1}
     f.gravity={0,-9.81,0}
     floors:[3]core.Entity
-    for &e,i in floors {e=physics_test_box(&f,{f32(i)*4,0,0},{1,0.1,1})}
-    physics_test_step(&f,0)
+    for &e,i in floors {e=physics_test_box(f,{f32(i)*4,0,0},{1,0.1,1})}
+    physics_test_step(f,0)
     testing.expect_value(t,f.state.world.body_count,1)
     for e,i in floors {
         testing.expect_value(t,body_of(core.ref(&f.state),e),Body_Handle{})
@@ -163,21 +166,21 @@ a_static_collider_is_a_shape_of_the_world_until_it_moves_as_a_body :: proc(t:^te
     }
     shapes:=f.state.stats.shapes_created
     core.edit(&f.transforms,floors[1]).position.z=10
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     testing.expect_value(t,f.state.stats.shapes_created,shapes)
     hit,found:=raycast(core.ref(&f.state),{4,5,10},{0,-1,0})
     testing.expect(t,found && hit.entity==floors[1])
 
-    box:=physics_test_box(&f,{8,1,0},{0.2,0.2,0.2},RIGID_BODY_DYNAMIC)
+    box:=physics_test_box(f,{8,1,0},{0.2,0.2,0.2},RIGID_BODY_DYNAMIC)
     touched:=false
     for _ in 0..<60 {
-        physics_test_step(&f)
+        physics_test_step(f)
         for c in f.events.contact_begin.items {touched||=c.a==floors[2] && c.b==box || c.b==floors[2] && c.a==box}
     }
     testing.expect(t,touched,"the box lands on the floor it names")
 
     move_kinematic(&f.requests,floors[0],{0,0,-6})
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     body:=body_of(core.ref(&f.state),floors[0])
     testing.expect(t,body!={} && sim.body_type(&f.state.world,body)==.Static && f.state.world.body_count==3)
     hit,found=raycast(core.ref(&f.state),{0,5,-6},{0,-1,0})
@@ -189,19 +192,20 @@ a_static_collider_is_a_shape_of_the_world_until_it_moves_as_a_body :: proc(t:^te
 // the next sync makes it, as streamed sections come and go.
 @(test)
 a_static_collider_refused_for_shapes_is_made_when_one_frees :: proc(t:^testing.T) {
-    f:Physics_Test
-    if !physics_test_init(t,&f) {return}
-    defer physics_test_destroy(&f)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
     f.settings={bodies=2,shapes=2,contacts=8,characters=1}
     floors:[3]core.Entity
-    for &e,i in floors {e=physics_test_box(&f,{f32(i)*4,0,0},{1,0.1,1})}
-    physics_test_step(&f,0)
+    for &e,i in floors {e=physics_test_box(f,{f32(i)*4,0,0},{1,0.1,1})}
+    physics_test_step(f,0)
     testing.expect_value(t,f.state.world.shape_count,2)
     _,found:=raycast(core.ref(&f.state),{8,5,0},{0,-1,0})
     testing.expect(t,!found)
     testing.expect(t,f.problems.count>0)
     core.destroy(&f.entities,floors[0])
-    physics_test_step(&f,0)
+    physics_test_step(f,0)
     hit:Hit
     hit,found=raycast(core.ref(&f.state),{8,5,0},{0,-1,0})
     testing.expect(t,found && hit.entity==floors[2])

@@ -373,12 +373,13 @@ sync_test_leaves_out_the_ticks_that_states_arriving_late_change :: proc(t:^testi
 // from the world it corrected: SyncTest compares with what the correction left.
 @(test)
 sync_test_after_a_correction_compares_with_what_the_correction_left :: proc(t:^testing.T) {
-    f:Correction_Fixture
-    defer correction_fixture_destroy(&f)
-    if !correction_fixture_init(t,&f,.Predicted,{max_objects=8,predicted_capacity=8,replication={history_seconds=0.5},sync_test=4}) {return}
+    f:=new(Correction_Fixture)
+    defer free(f)
+    defer correction_fixture_destroy(f)
+    if !correction_fixture_init(t,f,.Predicted,{max_objects=8,predicted_capacity=8,replication={history_seconds=0.5},sync_test=4}) {return}
     problems:core.Problems
     f.session.problems=&problems
-    correction_fixture_state(&f,8,{0,0.1,0})
+    correction_fixture_state(f,8,{0,0.1,0})
     client_reconcile(&f.session,core.world_ref(&f.world,&f.info),&f.app,1.0/60)
     testing.expect_value(t,f.session.stats.corrected,u64(1))
     client_sync_test(&f.session,core.world_ref(&f.world,&f.info),&f.app)

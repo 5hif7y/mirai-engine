@@ -24,6 +24,8 @@ PROFILE_WAIT :: 900       // seconds profile.capture queues by default for a com
 PROFILE_NAME_BYTES :: 128 // of a zone or a GPU pass in an answer
 PROFILE_NOTE_BYTES :: 256
 PROFILE_LOAD_TOP :: 8     // slowest assets and loop functions of each load in profile.load
+PROFILE_SUMMARY_TOP :: 8  // default top zones and GPU passes in profile.capture / profile.summary
+PROFILE_SUMMARY_ALLOC_CAP :: 5 // default cap on allocation_sources in profile.summary
 
 Api_Profile_Capture_Params :: struct {
     frames:int `mirai:"optional,min=1,max=3600,label=Frames to record"`,
@@ -33,12 +35,14 @@ Api_Profile_Capture_Params :: struct {
     top:int `mirai:"optional,min=1,max=64,clamp,label=Zones and GPU passes in the summary"`,
     wait:int `mirai:"optional,min=0,max=900,unit=s,label=With advance: how long to queue for a compilation or another measurement that runs and for what the frames draw to be made (the pending of engine.status); past it the call fails"`,
     memory:bool `mirai:"optional,label=Also sample the memory at the end of each frame, in a zone memory of the frame: what the tables and storages of the World hold (the one Play runs, else the scene's), the process and the GPU"`,
+    details:bool `mirai:"optional,label=Include per-pass GPU command counts (commands) and uncapped allocation_sources in the summary"`,
     allow_limited:bool `mirai:"optional,label=Measure with VSync or a frame limit or graphics validation on, or without advance while the frames draw stand-ins for what is being made; the call refuses otherwise and says how to turn them off. The summary says comparable:false"`,
     budget_ms:f32 `mirai:"optional,min=1,max=1000,unit=ms,label=What a frame may take: the summary counts the frames over it; 16.667 is 60 frames a second"`,
 }
 Api_Profile_Id_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
     top:int `mirai:"optional,min=1,max=64,clamp,label=Zones and GPU passes in the summary"`,
+    details:bool `mirai:"optional,label=Include per-pass GPU command counts (commands) and uncapped allocation_sources in the summary"`,
     budget_ms:f32 `mirai:"optional,min=1,max=1000,unit=ms,label=What a frame may take: the summary counts the frames over it; 16.667 is 60 frames a second"`,
 }
 Api_Profile_Frames_Params :: struct {
@@ -180,14 +184,15 @@ Api_Profile_Summary :: struct {
     zones:[]Api_Profile_Zone `mirai:"optional,label=The other zones that cost the most by their own time"`,
     gpu:[]Api_Profile_Pass_Stat `mirai:"optional,label=The GPU passes that cost the most"`,
     workers:Api_Profile_Workers `mirai:"optional"`,
+    gpu_memory:Api_Gpu_Memory `mirai:"label=GPU memory held, driver budget, and count of GPU-local resources spilled to system RAM"`,
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
     lost_zones:u64 `mirai:"optional,label=Zones the recorder had no room for"`,
     lost_transfers:int `mirai:"optional,label=Transfer events omitted across the capture"`,
     lost_passes:u64 `mirai:"optional,label=GPU pass details omitted from the recording"`,
-    allocation_sources:[]Profile_Allocation `mirai:"optional,label=Largest exclusive allocations across all frames, by bytes. profile.frames gives the full breakdown"`,
-    hidden_allocation_sources:int,
+    allocation_sources:[]Profile_Allocation `mirai:"optional,label=Largest exclusive allocations across all frames, by bytes (top 5 by default). profile.frames gives the full breakdown"`,
+    hidden_allocation_sources:int `mirai:"optional"`,
     allocating_frames:int `mirai:"optional,label=Frames whose code allocated from the allocator of the application; a stable frame allocates nothing (profile.frames says how much)"`,
-    notes:[]string `mirai:"optional,label=What to know before reading the numbers"`,
+    notes:[]string `mirai:"optional,label=Non-obvious warnings to know before reading the numbers"`,
 }
 
 Api_Profile_Tree :: struct {
@@ -223,7 +228,7 @@ Api_Profile_Shadow_Drawn :: struct {
 Api_Profile_Pass_Stat :: struct {
     name:string,
     mean_ms,p95_ms,max_ms:f32,
-    commands:rhi.Pass_Commands `mirai:"label=The most a frame recorded in it of each: draws, indirect draws and their records, dispatches and pipeline binds"`,
+    commands:rhi.Pass_Commands `mirai:"optional,label=The most a frame recorded in it of each: draws, indirect draws and their records, dispatches and pipeline binds; included when details is true"`,
 }
 Api_Profile_Frame :: struct {
     index:int `mirai:"label=In the capture"`,
@@ -372,8 +377,8 @@ Api_Profile_Saved :: struct {
 
 @(private)
 profile_api_register :: proc(s:^Session,st:^Api_State) {
-    capture_default:=Api_Profile_Capture_Params{frames=120,advance=true,dt=HEADLESS_DT,top=12,wait=PROFILE_WAIT,budget_ms=PROFILE_BUDGET_MS}
-    id_default:=Api_Profile_Id_Params{top=12,budget_ms=PROFILE_BUDGET_MS}
+    capture_default:=Api_Profile_Capture_Params{frames=120,advance=true,dt=HEADLESS_DT,top=PROFILE_SUMMARY_TOP,wait=PROFILE_WAIT,budget_ms=PROFILE_BUDGET_MS}
+    id_default:=Api_Profile_Id_Params{top=PROFILE_SUMMARY_TOP,budget_ms=PROFILE_BUDGET_MS}
     frames_default:=Api_Profile_Frames_Params{worst=5,first=-1,count=1,depth=3,min_ms=0.02}
     compare_default:=Api_Profile_Compare_Params{top=12}
     api_register(s,st,{name="profile.capture",summary="Records frames to see where their time goes: a zone per part of the frame, per function of the loops and per job, the waits of the renderer and the GPU passes.",params=type_info_of(Api_Profile_Capture_Params),result=type_info_of(Api_Profile_Summary),defaults=&capture_default,run=api_profile_capture})
@@ -479,7 +484,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
     for late:=0;s.app.profiler.recording && late<host.PROFILE_GPU_LATE;late+=1 {api_frames(s,1,p.dt)}
     host.profile_stop(s.app)
     profile_collect(s)
-    api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms)
+    api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app)
 }
 
 @(private)
@@ -488,7 +493,7 @@ api_profile_stop :: proc(s:^Session,call:^api.Call) {
     id:=s.profiles.recording
     if id==0 {api.call_fail(call,api.SERVER_ERROR,"Nothing is recording");return}
     host.profile_stop(s.app)
-    if c:=api_profile_get(s,call,id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms)}
+    if c:=api_profile_get(s,call,id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app)}
 }
 
 @(private)
@@ -514,12 +519,28 @@ api_profile_list :: proc(s:^Session,call:^api.Call) {
 @(private)
 api_profile_summary :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Id_Params)
-    if c:=api_profile_get(s,call,p.id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms)}
+    if c:=api_profile_get(s,call,p.id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app)}
 }
 
 // ---------------------------------------------------------------- summary
 
-profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_MS) -> (out:Api_Profile_Summary) {
+// Drops repetitive boilerplate notes already evident from conditions or normal
+// warmup, keeping only non-obvious warnings.
+@(private="file")
+profile_summary_notes :: proc(notes:[]string) -> []string {
+    if len(notes)==0 {return nil}
+    kept:=make([dynamic]string,0,len(notes),context.temp_allocator)
+    for note in notes {
+        if strings.has_prefix(note,"Headless: ") || strings.has_prefix(note,"Manual editor: ") ||
+           strings.has_prefix(note,"No GPU: ") || strings.has_suffix(note,"frames ran before recording, until their times settled") {
+            continue
+        }
+        append(&kept,note)
+    }
+    return kept[:] if len(kept)>0 else nil
+}
+
+profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_MS,details:=false,app:^host.App=nil) -> (out:Api_Profile_Summary) {
     context.allocator=context.temp_allocator
     r:=&c.reading
     out.id,out.label,out.state=c.id,c.label,c.state
@@ -528,11 +549,13 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
     out.run=c.run
     out.comparable=r.losses=={}
     out.losses=profile_losses_out(r)
-    out.notes=r.notes
+    out.notes=profile_summary_notes(r.notes)
+    out.gpu_memory=api_gpu_memory(app)
     out.lost_zones=c.lost
     out.lost_passes=c.lost_passes
     out.lost_transfers=r.lost_transfers
-    out.allocation_sources=c.largest_sources[:clamp(top,0,len(c.largest_sources))]
+    alloc_cap:=top if details else min(top,PROFILE_SUMMARY_ALLOC_CAP)
+    out.allocation_sources=c.largest_sources[:clamp(alloc_cap,0,len(c.largest_sources))]
     out.hidden_allocation_sources=c.source_count-len(out.allocation_sources)
     for f in c.frames {if f.allocations>0 {out.allocating_frames+=1}}
     n:=len(c.frames)
@@ -558,19 +581,25 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
     out.frame.longest_block={over.block_first,over.block_frames,profile_ms(over.block_ms)}
     out.time=profile_split_out(r.split)
     out.cause=profile_cause_out(c,r.cause)
-    out.presentation=profile_presentation(c,spread.mean*f64(n))
-    if c.memory {out.memory=profile_memory(c)}
+    if pres:=profile_presentation(c,spread.mean*f64(n));pres.images>0 {out.presentation=pres}
+    if c.memory {
+        out.memory=profile_memory(c)
+        if out.gpu_memory.used_mb==0 && out.memory.gpu_mb>0 {out.gpu_memory.used_mb=out.memory.gpu_mb}
+    }
 
     aggregates:=profile_aggregate(c)
     parts:=make([dynamic]Api_Profile_Stat)
     zones:=make([dynamic]Api_Profile_Zone)
     covered:=make([]f64,n)
+    part_add :: proc(parts:^[dynamic]Api_Profile_Stat,name:string,s:base.Profile_Times) {
+        mean,p95,worst:=profile_ms(s.mean),profile_ms(s.p95),profile_ms(s.max)
+        if mean>0 || p95>0 || worst>0 {append(parts,Api_Profile_Stat{name,mean,p95,worst})}
+    }
     for a in aggregates {
         name:=c.names[a.name]
         if !a.worker && profile_is_part(name) {
             for v,i in a.total {covered[i]+=v}
-            total:=profile_spread(a.total)
-            append(&parts,Api_Profile_Stat{name,profile_ms(total.mean),profile_ms(total.p95),profile_ms(total.max)})
+            part_add(&parts,name,profile_spread(a.total))
             continue
         }
         total,own:=profile_spread(a.total),profile_spread(a.self)
@@ -583,21 +612,20 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
     // What the frame zone took besides its parts: the editor between its loops, input, Play.
     other:=make([]f64,n)
     for f,i in c.frames {other[i]=max(f64(f.ns)/1e6-covered[i],0)}
-    other_spread:=profile_spread(other)
-    append(&parts,Api_Profile_Stat{"other",profile_ms(other_spread.mean),profile_ms(other_spread.p95),profile_ms(other_spread.max)})
-    between_spread:=profile_spread(between)
-    append(&parts,Api_Profile_Stat{"between",profile_ms(between_spread.mean),profile_ms(between_spread.p95),profile_ms(between_spread.max)})
+    part_add(&parts,"other",profile_spread(other))
+    part_add(&parts,"between",profile_spread(between))
     slice.sort_by(parts[:],proc(a,b:Api_Profile_Stat) -> bool {return a.mean_ms>b.mean_ms})
     slice.sort_by(zones[:],proc(a,b:Api_Profile_Zone) -> bool {return a.self_ms>b.self_ms})
     out.parts=parts[:]
     out.zones=zones[:min(len(zones),top)]
 
     passes:=profile_passes_by_name(c)
-    most:=profile_pass_commands(c)
+    most:=profile_pass_commands(c) if details else nil
     gpu_list:=make([dynamic]Api_Profile_Pass_Stat)
     for values,i in passes {
         pass:=profile_spread(values)
-        append(&gpu_list,Api_Profile_Pass_Stat{c.pass_names[i],profile_ms(pass.mean),profile_ms(pass.p95),profile_ms(pass.max),most[i]})
+        cmds:=most[i] if details && i<len(most) else rhi.Pass_Commands{}
+        append(&gpu_list,Api_Profile_Pass_Stat{c.pass_names[i],profile_ms(pass.mean),profile_ms(pass.p95),profile_ms(pass.max),cmds})
     }
     slice.sort_by(gpu_list[:],proc(a,b:Api_Profile_Pass_Stat) -> bool {return a.mean_ms>b.mean_ms})
     out.gpu=gpu_list[:min(len(gpu_list),top)]

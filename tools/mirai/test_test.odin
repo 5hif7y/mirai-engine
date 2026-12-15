@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:testing"
+import "core:time"
+import "mirai:cook/build"
 import "mirai:cook/shaders"
 import "mirai:project"
 import "mirai:std/base"
@@ -266,4 +268,38 @@ gpu_tests_share_one_pipeline_store_across_worktrees :: proc(t:^testing.T) {
     expected:=project.path(main,".mirai","cache","tests",project.TEST_PIPELINES_FILE)
     testing.expect_value(t,test_pipelines_path(main),expected)
     testing.expect_value(t,test_pipelines_path(side),expected)
+}
+
+// Passing output with only the runner's info banner condenses to one line;
+// any warning, leak, error or missing-test notice preserves full output.
+@(test)
+passing_test_output_condenses_unless_it_has_warnings_or_leaks :: proc(t:^testing.T) {
+    clean:=[]string{
+        "[INFO ] --- [2026-12-15 10:00:00] Starting test runner with 4 threads.",
+        "[INFO ] --- [2026-12-15 10:00:00] The random seed sent to every test is: 42.",
+        "[INFO ] --- [2026-12-15 10:00:00] Memory tracking is enabled.",
+        "[INFO ] --- [2026-12-15 10:00:00] < Final Mem/ Total Mem> < Peak Mem> (#Free/Alloc) :: [test.name]",
+        "[WARN ] --- [2026-12-15 10:00:00] [hierarchy.odin:166:hierarchy_place()] expected cycle warning",
+        "Finished 3 tests in 12.5ms. All tests were successful.",
+    }
+    testing.expect(t,!test_output_has_issue(clean))
+    testing.expect_value(t,test_pass_summary("core",clean,{total=3,passed=3},15*time.Millisecond,context.temp_allocator),"core: Finished 3 tests in 12.5ms. All tests were successful.")
+
+    batched:=[]string{
+        "Finished 2 tests in 5ms. All tests were successful.",
+        "Finished 1 test in 3ms. All tests were successful.",
+    }
+    testing.expect_value(t,test_pass_summary("core",batched,{total=3,passed=3},250*time.Millisecond,context.temp_allocator),"core: Finished 3 tests in 0.25s. All tests were successful.")
+
+    issues:=[]string{
+        "        +++ leak 64B @ 0x1 [foo_test.odin:10:foo()]",
+        "        +++ bad free @ 0x2 [foo_test.odin:11:foo()]",
+        "[ERROR] --- [2026-12-15 10:00:00] expected true",
+        "[FATAL] --- [2026-12-15 10:00:00] crash",
+        "No tests to run.",
+        "foo_test.odin(12:5) Assertion Failure",
+    }
+    for line in issues {
+        testing.expectf(t,test_output_has_issue({line}),"issue line not detected: %q",line)
+    }
 }

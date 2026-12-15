@@ -153,8 +153,33 @@ a_mesh_drawn_far_from_its_size_is_flagged :: proc(t:^testing.T) {
 }
 
 @(test)
+audit_counts_all_findings_and_keeps_the_most_severe :: proc(t:^testing.T) {
+    Case :: struct {info,warnings,spills,truncated:int}
+    for c in ([]Case{
+        {0,64,0,0}, {0,64,1,1}, {0,80,1,17}, {1,63,1,1}, {64,65,0,65}, {1,1,65,3},
+    }) {
+        a:=Audit{allocator=context.temp_allocator}
+        a.flags=make([dynamic]Audit_Flag,a.allocator)
+        for _ in 0..<c.info {audit_add(&a,{severity=.Info})}
+        for _ in 0..<c.warnings {audit_add(&a,{severity=.Warn,code="render.placeholder_mesh"})}
+        for _ in 0..<c.spills {audit_vram(&a,{host_memory=1})}
+        report:=audit_finish(&a)
+        testing.expect_value(t,report.passed,c.spills==0)
+        testing.expect_value(t,report.total_errors,c.spills)
+        testing.expect_value(t,report.total_warnings,c.warnings)
+        testing.expect_value(t,report.total_info,c.info)
+        testing.expect_value(t,report.truncated,c.truncated)
+        testing.expect_value(t,len(report.flags),AUDIT_FLAGS)
+        for flag,i in report.flags {
+            want:=i<c.spills?"render.vram_spilled":"render.placeholder_mesh"
+            testing.expect_value(t,flag.code,want)
+        }
+    }
+}
+
+@(test)
 audit_vram_frame_and_placeholder_name_rules :: proc(t:^testing.T) {
-    Vram_Case :: struct {mem:editor.Api_Gpu_Memory,flagged:bool,severity:editor.Audit_Severity,what:string}
+    Vram_Case :: struct {mem:editor.Api_Gpu_Memory,flagged:bool,severity:Audit_Severity,what:string}
     for c in ([]Vram_Case{
         {{0,0,0},false,.Warn,"no driver data"},
         {{4000,8000,0},false,.Warn,"healthy usage"},
@@ -168,7 +193,7 @@ audit_vram_frame_and_placeholder_name_rules :: proc(t:^testing.T) {
         testing.expectf(t,flagged==c.flagged && (!flagged || sev==c.severity),"%s: got (%v,%v)",c.what,flagged,sev)
     }
 
-    Frame_Case :: struct {ms,budget:f32,flagged:bool,severity:editor.Audit_Severity,what:string}
+    Frame_Case :: struct {ms,budget:f32,flagged:bool,severity:Audit_Severity,what:string}
     for c in ([]Frame_Case{
         {20,0,false,.Warn,"budget off"},
         {33.3,33.3,false,.Warn,"at budget"},

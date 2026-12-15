@@ -698,7 +698,7 @@ the_audit_flags_vram_spill_placeholders_look_colliders_and_shadow_lights :: proc
 
     Flag :: struct {severity,area,code,entity:string}
     Summary :: struct {gpu_ms:f32,host_memory:int}
-    Result :: struct {passed:bool,flags:[]Flag,summary:Summary}
+    Result :: struct {passed:bool,flags:[]Flag,total_errors,total_warnings,truncated:int,summary:Summary}
     res:Result
     if !testing.expect(t,json.unmarshal_string(text,&res,allocator=context.temp_allocator)==nil,text) {return}
     testing.expect(t,!res.passed,"VRAM spill and >2x frame budget must fail audit")
@@ -723,4 +723,19 @@ the_audit_flags_vram_spill_placeholders_look_colliders_and_shadow_lights :: proc
     testing.expect(t,!has_flag(res.flags,"interaction.look_without_collider","DoorWithChildCollider",""),"child collider satisfies sight")
     testing.expect(t,!has_flag(res.flags,"interaction.look_without_collider","ProximityPickup",""),"proximity mode does not require collider")
     testing.expect(t,has_flag(res.flags,"render.shadow_lights_many","","Warn"),text)
+
+    for i in 0..<AUDIT_FLAGS {
+        e:=core.create(&running.entities)
+        core.add(&running.names,e,core.name_make(fmt.tprintf("TreasureChest%d",i)))
+        core.add(&running.meshes,e,erender.MESH_RENDERER_DEFAULT)
+    }
+    core.settle(&f.info,running,nil)
+    err,text=probe_call(f,"play.audit",`{"frame_ms_budget":0}`)
+    if !testing.expectf(t,err.code==0,"%v",err) {return}
+    capped:Result
+    if !testing.expect(t,json.unmarshal_string(text,&capped,allocator=context.temp_allocator)==nil) {return}
+    testing.expect(t,!capped.passed && capped.total_errors==1 && capped.total_warnings>=AUDIT_FLAGS)
+    testing.expect_value(t,len(capped.flags),AUDIT_FLAGS)
+    testing.expect_value(t,capped.truncated,capped.total_warnings+1-AUDIT_FLAGS)
+    testing.expect(t,has_flag(capped.flags,"render.vram_spilled","","Error"))
 }

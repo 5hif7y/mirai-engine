@@ -38,8 +38,7 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     defer test_world_destroy(&world)
     if !test_world_init(t,&live) {return}
     defer test_world_destroy(&live)
-    state:=Api_State{server={port=7940}}
-    editor_world:=Ai_Context_Test_Editor{api={state=&state}}
+    editor_world:Ai_Context_Test_Editor
     app:host.App
     f:=new(Test_Session);defer free(f)
     test_session_open(f,test_world_ref(&world))
@@ -55,6 +54,10 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     defer ai_store.close(&ai.store)
     s:=&f.s
     s.editor_world,s.app,s.ai,s.project_root,s.engine_root,s.has_project=&editor_world,&app,ai,root,engine,true
+    if !test_commands_open(t,s,&editor_world.api) {return}
+    defer test_commands_close(s)
+    server:=&api_state(s).server
+    server.port=7940
     testing.expect_value(t,ai_instructions_write(s,"Explain the player's current state precisely."),"")
     selected_entity:=core.create(&world.entities)
     core.add(&world.ids,selected_entity,{value=33})
@@ -78,7 +81,10 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     // The agent works on the game: of the engine it gets the gameplay skill only, and it keeps the memory of the project.
     testing.expect(t,strings.contains(stable,"mirai-gameplay/SKILL.md") && !strings.contains(stable,"mirai-rendering") && !strings.contains(stable,project.path(engine,"AGENTS.md",allocator=context.temp_allocator)))
     testing.expect(t,strings.contains(stable,project.path(s.project_root,AI_PROJECT_MEMORY,allocator=context.temp_allocator)),"the agent keeps the AGENTS.md of the project")
-    testing.expect(t,strings.contains(stable,"`scene_batch`") && strings.contains(stable,"`finish`"),"the tools are named as the agent calls them")
+    testing.expect(t,strings.contains(stable,"`batch` (up to 256 calls)") && !strings.contains(stable,`"properties":`))
+    for text in ([]string{stable,ai_prompt_stable(s,.Agent,"scratch"),prompt}) {
+        ai_expect_registered_methods(t,server,text)
+    }
     testing.expect(t,strings.contains(prompt,"0000000000000021 |") && strings.contains(prompt,"(selected)"),"the entities in view are in the instructions")
     testing.expect(t,strings.contains(stable,"MCP server `mirai`"))
     rpc:=strings.concatenate({"`",tool," rpc <method> '<json>'`"},context.temp_allocator)
@@ -132,6 +138,7 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     testing.expect_value(t,value.entities[0].name,"Live player")
     testing.expect_value(t,value.entities[0].position,[3]f32{42,0,0})
     play_prompt,_:=os.read_entire_file(ai_task_path(s,playing,AI_FILE_PROMPT),context.temp_allocator)
+    ai_expect_registered_methods(t,server,string(play_prompt))
     testing.expect(t,strings.contains(string(play_prompt),"play.player") && strings.contains(string(play_prompt),"include_runtime=true") && strings.contains(string(play_prompt),"read-only"))
     restored:Ai_Transcript
     testing.expect_value(t,ai_transcript_load(&ai.store,first.conversation.id,&restored),"")
@@ -139,8 +146,6 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     playing.state=.Done
     // Sent from the pause, the turn has the selected entities with their values at that tick;
     // the next turn without a selection in the pause does not keep them.
-    api_schema_build(s,&state)
-    defer api_schema_free(&state)
     s.mode,live.time.tick=.Paused,120
     paused,paused_error:=ai_task_create(s,ai,{0,0,800,600},"Why is it here?","codex",first.id)
     if !testing.expect(t,paused!=nil && paused_error=="") {return}
@@ -148,6 +153,7 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     testing.expect(t,snapshot_error==nil && strings.contains(string(snapshot),`"tick": 120`))
     testing.expect(t,strings.contains(string(snapshot),"Live player") && strings.contains(string(snapshot),`"position": [42, 0, 0]`))
     paused_prompt,_:=os.read_entire_file(ai_task_path(s,paused,AI_FILE_PROMPT),context.temp_allocator)
+    ai_expect_registered_methods(t,server,string(paused_prompt))
     testing.expect(t,strings.contains(string(paused_prompt),"paused at tick 120") && strings.contains(string(paused_prompt),AI_FILE_STATE))
     paused.state=.Done
     history.selection_clear(&f.selection)
@@ -180,4 +186,22 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     if !testing.expect(t,configured!=nil && configured!=first && configured_error=="") {return}
     testing.expect_value(t,base.text_get(configured.agent[:]),"claude")
     testing.expect(t,ai.main==configured.id && ai.selected==configured.id && configured.conversation.kind==.Main)
+}
+
+// The prompt quotes both dotted API names and MCP tools. Exclude only prose,
+// field names and the MCP dispatcher, which has no API method of its own.
+@(private="file")
+ai_expect_registered_methods :: proc(t:^testing.T,server:^api.Server,prompt:string) {
+    for token,i in strings.split(prompt,"`",context.temp_allocator) {
+        if i%2==0 || !api.name_valid(token) {continue}
+        switch token {
+        case "mirai","plugins",api.MCP_CALL_TOOL,"response","question","folder","cause","evidence",
+             "confirmed","next","losses","verdict","allow_limited","cpu_ms","owner","Game","Engine",
+             "topic","scope","project","user","id","before","method","params","methods","prefix",
+             "plugin","root","segments","until","trace","storages","path","every","count","problems",
+             "last","serial","name","component","offset","limit","world":
+            continue
+        }
+        testing.expectf(t,api.tool_find(server,token)!=nil,"unregistered method or tool in AI prompt: %s",token)
+    }
 }

@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import "core:time"
 import "mirai:cook/build"
@@ -250,6 +251,59 @@ a_package_is_found_relative_to_the_working_folder :: proc(t:^testing.T) {
     defer os.remove_all(folder)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.odin",folder),`package a`)==nil)
     testing.expect_value(t,package_folder("/nowhere",os.base(folder)),folder)
+}
+
+@(test)
+test_subtrees_select_each_package_once_in_folder_order :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"test-subtrees")
+    if root=="" {return}
+    for file in ([]string{
+        "root_test.odin","src/z/z_test.odin","src/a/sub/first_test.odin",
+        "src/a/sub/second_test.odin","src/a/a_test.odin","empty/main.odin",
+        "src/.git/x_test.odin","src/a/.mirai/x_test.odin","src/.cache/x_test.odin",
+        "src/bin/x_test.odin","src/assets/x_test.odin","src/shaders/build/x_test.odin",
+        "src/cook/build/x_test.odin","src/plain.odin",
+    }) {
+        path:=project.path(root,file)
+        testing.expect(t,base.make_directory_all(os.dir(path))==nil)
+        testing.expect(t,os.write_entire_file(path,"package example\n")==nil)
+    }
+    src:=[]string{"src/a","src/a/sub","src/cook/build","src/z"}
+    all:=[]string{"","src/a","src/a/sub","src/cook/build","src/z"}
+    absolute:=project.path(root,"src/a/...")
+    cases:=[?]struct{args,want:[]string,problem:string}{
+        {{"src/..."},src,""},
+        {{absolute},{"src/a","src/a/sub"},""},
+        {{"src/z","src/...",absolute,"src/a","src/..."},src,""},
+        {{"..."},all,""},
+        {{"./..."},all,""},
+        {{"missing/..."},{},"not an existing directory"},
+        {{"empty/main.odin/..."},{},"not an existing directory"},
+        {{"src/...","empty/..."},{},"no packages with *_test.odin"},
+        {{"src\x00/..."},{},"invalid subtree"},
+    }
+    for c in cases {
+        asked:=make([dynamic]Test_Package)
+        for arg in c.args {testing.expect(t,test_package_take(root,arg,&asked))}
+        packages,problem:=test_packages_expand(root,root,asked,false)
+        if c.problem!="" {
+            testing.expectf(t,strings.contains(problem,c.problem),"%v: %s",c.args,problem)
+            continue
+        }
+        if !testing.expectf(t,problem=="" && len(packages)==len(c.want),"%v: %s %v",c.args,problem,packages) {continue}
+        for p,i in packages {testing.expect_value(t,p.folder,project.path(root,c.want[i]))}
+    }
+    for failed_only in ([]bool{false,true}) {
+        asked:=make([dynamic]Test_Package)
+        testing.expect(t,test_package_take(root,"src/a",&asked))
+        append(&asked[0].names,"chosen")
+        testing.expect(t,test_package_take(root,"src/a/...",&asked))
+        packages,problem:=test_packages_expand(root,project.path(root,"empty"),asked,failed_only)
+        if testing.expect(t,problem=="" && len(packages)==2) {
+            testing.expect_value(t,len(packages[0].names),failed_only?1:0)
+        }
+    }
 }
 
 // Every worktree of a repository shares one GPU test pipeline store under the

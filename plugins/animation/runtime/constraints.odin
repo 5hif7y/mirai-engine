@@ -140,13 +140,13 @@ constraint_problem :: proc(problems:^core.Problems,e:core.Entity,kind:Modifier_K
 constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_Inputs,
     runtime:^Modifier_Runtime,transforms:^core.Table(core.Transform),
     parents:^core.Table(core.Parent,.Read),dt:f32,ground_inputs:Grounding_Inputs={},
-    motion:^Motion_Runtime=nil,characters:^Character_Assets=nil) -> (parent_world:mm.Transform,placed:bool) {
+    motion:^Motion_Runtime=nil,characters:core.Ref(Character_Assets)={}) -> (parent_world:mm.Transform,placed:bool) {
     parent_world=mm.TRANSFORM_IDENTITY
     if len(playing_pose(state,.Local))==0 || len(state.world)!=state.pose_count {return}
     skeleton:=playing_skeleton(state)
     rig:=modifier_rig(core.ref(runtime),state.entity)
     empty_pose:Pose_Profile
-    pose:=modifier_pose(rig,characters)
+    pose:=modifier_pose(rig,characters.ptr)
     if pose==nil {pose=&empty_pose}
     problems:=inputs.problems
     // A root bound to the entity keeps, on the channels its base keeps in place, where the owner of
@@ -182,13 +182,14 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
             }
         }
     }
-    if rig==nil {return}
+    if rig.row==nil {return}
     // What its bone dynamics and feet kept is of a pose it did not show since: after ticks it was not
     // posed, or once they come back on, they start over from this pose rather than jump to it.
     if !state.lod.plain && (state.bare || state.skipped>0) {lod_restart(rig)}
     state.bare=state.lod.plain
     if len(pose.grounding.legs)>0 && !state.lod.plain {
         config:=modifier_grounding(core.ref(runtime),rig,pose.grounding)
+        config.weight*=suppression_share(state,.Grounding)
         grounding_apply(state,&rig.grounding[0],&config,ground_inputs,dt)
     }
     iks:=pose.ik
@@ -200,6 +201,7 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         binding:=&rig.ik_states[at]
         diagnostic:=&binding.diagnostic;diagnostic.valid=false
         weight,enabled:=modifier_weight(&modifier_states(rig,.IK)[at],runtime.time)
+        weight*=suppression_share(state,.IK)
         if !enabled || weight<=0 {continue}
         if !rig_binding_current(binding,state) {
             binding.bones={bone_resolve(state,config.root),bone_resolve(state,config.joint),bone_resolve(state,config.end)}
@@ -291,7 +293,7 @@ attachments_place :: proc(state:^Playing,inputs:Constraint_Inputs,runtime:^Modif
     transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),parent_world:mm.Transform,dt:f32,
     actions:^Action_Runtime=nil) {
     rig:=modifier_rig(core.ref(runtime),state.entity)
-    if rig==nil || len(state.world)!=state.pose_count {return}
+    if rig.row==nil || len(state.world)!=state.pose_count {return}
     problems:=inputs.problems
     skeleton:=playing_skeleton(state)
     for &attachment in rig.attachments {

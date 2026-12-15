@@ -20,7 +20,7 @@ import "base:runtime"
 // is not copied with the world: a copy (Play, rollback) finds the children of
 // its shapes, makes its own meshes for them and never releases those of
 // another world.
-@(storage,host,by_world,free="shapes_cache_free")
+@(storage,life="world_host")
 Shapes_Cache :: struct {
     entries:core.Entity_Map(Shape_Entry), // by shape, bend or spline entity
     brushes:core.Entity_Map(Brush_Entry), // by brush entity
@@ -119,9 +119,9 @@ shapes_update :: proc(
     colliders:^core.Table(physics.Collider),meshes:^core.Table(render.Mesh_Renderer),tints:^core.Table(render.Material_Values),
     transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),problems:^core.Problems,
     splines:^core.Table(volume.Spline,.Read),ground:core.Ref(core.Ground_Queries),world:core.World_Ref,
-    bends:^core.Table(Bend,.Read),elsewhere:^core.Table(render.Drawn_Elsewhere,.Read),
+    bends:^core.Table(Bend,.Read),elsewhere:^core.Table(render.Drawn_Elsewhere,.Read),time:core.Time,
 ) {
-    if cache==nil || assets==nil {return}
+    if time.resimulating || cache==nil || assets==nil {return}
     cs:=core.changes(shapes,&cache.shapes_seen)
     cp:=core.changes(splines,&cache.splines_seen)
     cn:=core.changes(bends,&cache.bends_seen)

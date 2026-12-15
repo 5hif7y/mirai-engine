@@ -853,7 +853,7 @@ scene_prefab_read :: proc(reading:^ui.Reading,text,path:string) -> (given:Scene_
     word,is_text:=ui.doc_string(reading,named)
     if !is_text || word=="" {ui.reading_failf(reading,"%s.prefab must be the path or the id of a prefab of the project",path);return}
     problem:string
-    if given.asset,problem=reading.assets.resolve(reading.assets.user,asset_path(word),".scene");problem!="" {ui.reading_failf(reading,"%s.prefab: %s",path,problem);return}
+    if given.asset,problem=reading.assets.resolve(reading.assets.user,asset_path(word),".prefab");problem!="" {ui.reading_failf(reading,"%s.prefab: %s",path,problem);return}
     given.named=word
     return given,true
 }
@@ -875,7 +875,7 @@ scene_prefab_open :: proc(reading:^ui.Reading,a:Assets,given:Scene_Prefab,path:s
     if given.asset=={} {ui.reading_failf(reading,"%s.prefab must be the path or the id of a prefab of the project",path);return false}
     if a.registry==nil {ui.reading_brokef(reading,"%s.prefab: the project has no assets folder to read a prefab from",path);return false}
     record,found:=asset.registry_find(a.registry,given.asset)
-    if !found || !asset.registry_prefab(record) {ui.reading_failf(reading,"%s.prefab: %q is no prefab of the project; give the path or the id of a .scene whose kind is Prefab, or make it one in the editor",path,given.named);return false}
+    if !found || !asset.registry_prefab(record) {ui.reading_failf(reading,"%s.prefab: %q is no prefab of the project; give the path or the id of a .prefab",path,given.named);return false}
     files:asset.Registry_Prefabs
     asset.registry_prefabs_init(&files,a.registry,context.temp_allocator)
     defer asset.registry_prefabs_destroy(&files)

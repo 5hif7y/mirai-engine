@@ -11,7 +11,8 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
-import "mirai:cook/upgrade"
+import "mirai:cook/build"
+import "mirai:cook/workspace"
 import "mirai:core"
 import erender "mirai:engine/render"
 import escene "mirai:engine/scene"
@@ -29,7 +30,7 @@ Run_Result :: struct {code:int,out,err:string}
 @(private="file")
 author_run :: proc(args:..string) -> Run_Result {
     output,errors:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
-    code:=command(args,strings.to_writer(&output),strings.to_writer(&errors))
+    code:=command(args,strings.to_writer(&output),strings.to_writer(&errors),build.world_schema_generate)
     return {code,strings.to_string(output),strings.to_string(errors)}
 }
 
@@ -74,6 +75,27 @@ Game_World :: struct {
     hierarchy:core.Hierarchy,
 }
 
+@(private="file",deferred_in_out=template_close)
+template_open :: proc(t:^testing.T,p:^Project,name:string,info:^core.World_Info=nil) -> bool {
+    root,engine,copied:=template_copy(t,name)
+    if !copied {return false}
+    if problem:=project_open(p,root,engine,false);!testing.expect(t,problem=="",problem) {return false}
+    if info!=nil {
+        ok:bool
+        info^,ok=test_info(t,Game_World)
+        if !ok {project_close(p);return false}
+        p.info=info
+    }
+    return true
+}
+
+@(private="file")
+template_close :: proc(t:^testing.T,p:^Project,name:string,info:^core.World_Info,opened:bool) {
+    if !opened {return}
+    project_close(p)
+    if info!=nil {test_info_destroy(info)}
+}
+
 @(private="file")
 file_bytes :: proc(p:^Project,path:string) -> []u8 {
     bytes,_:=os.read_entire_file(project.path(p.assets_root,path,allocator=context.temp_allocator),context.temp_allocator)
@@ -82,11 +104,9 @@ file_bytes :: proc(p:^Project,path:string) -> []u8 {
 
 @(test)
 the_document_of_each_interface_of_the_template_writes_it_back_as_it_is :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"ui")
-    if !copied {return}
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
+    opened:=template_open(t,&p,"ui")
+    if !opened {return}
     paths:=make([dynamic]string,context.temp_allocator)
     for &file in p.registry.files {
         if file.kind==asset.KIND_UI && !strings.has_prefix(file.path,"plugins/") {append(&paths,strings.clone(file.path,context.temp_allocator))}
@@ -111,14 +131,10 @@ the_document_of_each_interface_of_the_template_writes_it_back_as_it_is :: proc(t
 
 @(test)
 selector_paths_offer_transient_enum_choices_and_omit_hidden_fields :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"enum-paths")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
+    info:core.World_Info
+    opened:=template_open(t,&p,"enum-paths",&info)
+    if !opened {return}
     id,why:=asset.registry_resolve(&p.registry,"menu/shell.ui",".ui")
     if !testing.expect(t,why=="",why) {return}
     result,problem:=ui_paths(p.assets,&info,id,"settings_quality","Value","Mark")
@@ -131,25 +147,19 @@ selector_paths_offer_transient_enum_choices_and_omit_hidden_fields :: proc(t:^te
 
 @(test)
 a_path_the_game_lacks_is_refused_with_no_editor_as_ui_write_refuses_it :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"paths")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"paths",&info)
+    if !opened {return}
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     if problem:=ui_read(&p,"hud/hud.ui",&out);!testing.expect(t,problem=="",problem) {return}
     document:=string(serial.writer_bytes(&out))
     if !testing.expect(t,strings.contains(document,`"{Status.message}"`),"the hud binds the message of Status") {return}
-    before:=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
     // The same document names a field the game has: written. One it lacks: refused, as ui.write says it.
     _,fine:=ui_write(&p,"hud/hud.ui",document)
     testing.expect(t,fine=="",fine)
-    before=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
+    before:=slice.clone(file_bytes(&p,"hud/hud.ui"),context.temp_allocator)
     wrong,_:=strings.replace_all(document,`"{Status.message}"`,`"{Status.mesage}"`,context.temp_allocator)
     _,problem:=ui_write(&p,"hud/hud.ui",wrong)
     testing.expect(t,strings.contains(problem,"{Status.mesage}: Game_Status has no field 'mesage'; it has health, hits, message"),problem)
@@ -169,7 +179,7 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
         return author_run(..all[:])
     }
     misuse:=run(base_args,"ui","erase")
-    testing.expect(t,misuse.code==2 && strings.contains(misuse.err,"read, write and check"),misuse.err)
+    testing.expect(t,misuse.code==2 && strings.contains(misuse.err,"read, write, patch and check"),misuse.err)
     // The document of an asset is read to a file anywhere: the asset stays the source.
     hud:=project.path(root,"hud.json",allocator=context.temp_allocator)
     read:=run(base_args,"ui","read","hud/hud.ui","--out",hud)
@@ -177,12 +187,20 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     text,error:=os.read_entire_file(hud,context.temp_allocator)
     if !testing.expect(t,error==nil && strings.has_prefix(string(text),"{\n"),"the document is a file of text") {return}
     testing.expect_value(t,run(base_args,"ui","read","--sources").code,2)
-    // Writing source needs no library. Checking paths and reading scenes still need the types.
+    // Round trips use source alone. Explicit checks still need the game library.
     testing.expect_value(t,run(base_args,"ui","write","hud/hud.ui",hud).code,0)
     before:=file_bytes_at(root,"assets/hud/hud.ui")
-    for args in ([][]string{{"ui","check"},{"scene","read","arena/main.scene"},{"scene","write","arena/main.scene",hud},{"scene","check"}}) {
+    scene:=project.path(root,"scene.json",allocator=context.temp_allocator)
+    testing.expect(t,os.write_entire_file(scene,`{"replace":false,"entities":[{"name":"Offline"}]}`)==nil)
+    wrong:=run(base_args,"scene","write","arena/main.scene",hud)
+    testing.expect(t,wrong.code==1 && strings.contains(wrong.err,"document has no 'version'"),wrong.err)
+    saved:=run(base_args,"scene","write","arena/main.scene",scene)
+    testing.expect(t,saved.code==0,saved.err)
+    exported:=run(base_args,"scene","read","arena/main.scene")
+    testing.expect(t,exported.code==0 && strings.contains(exported.out,`"name": "Offline"`),exported.err)
+    for args in ([][]string{{"ui","check"},{"scene","check"}}) {
         refused:=run(base_args,..args)
-        testing.expectf(t,refused.code==1 && refused.out=="" && strings.contains(refused.err,"mirai build editor <project> builds it"),"%v: %d %s%s",args,refused.code,refused.out,refused.err)
+        testing.expectf(t,refused.code==1 && refused.out=="" && strings.contains(refused.err,"mirai build editor"),"%v: %d %s%s",args,refused.code,refused.out,refused.err)
     }
     testing.expect(t,slice.equal(file_bytes_at(root,"assets/hud/hud.ui"),before))
 
@@ -228,7 +246,15 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
             outside_read:=on(&q,named.kind,"read",outside,"--out",document)
             outside_write:=on(&q,named.kind,"write",outside,document)
             again:=on(&q,named.kind,"read",outside)
-            testing.expectf(t,outside_read.code==0 && outside_write.code==0 && again.code==0 && again.out==of_file.out,"%s%s%s",outside_write.out,outside_write.err,again.err)
+            expected:=of_file.out
+            if named.kind==.Scene {
+                old,current:struct {revision:string}
+                testing.expect_value(t,serial.text_decode(expected,&old,context.temp_allocator,skip_unknown=true),"")
+                testing.expect_value(t,serial.text_decode(again.out,&current,context.temp_allocator,skip_unknown=true),"")
+                testing.expect(t,old.revision!="" && current.revision!="" && old.revision!=current.revision)
+                expected,_=strings.replace(expected,old.revision,current.revision,1,context.temp_allocator)
+            }
+            testing.expectf(t,outside_read.code==0 && outside_write.code==0 && again.code==0 && again.out==expected,"%s%s%s",outside_write.out,outside_write.err,again.err)
 
         }
         // A file under the assets that does not exist yet is made there.
@@ -289,7 +315,7 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     for shown,entry in scene_keys_read(keys,types,context.temp_allocator) {
         changed:=entry
         if shown=="arena/main.scene" {changed.text="arena/main.scene: kept\n"}
-        if strings.has_suffix(shown,"/recipes/cube.scene") {recipes+=1}
+        if strings.has_suffix(shown,"/recipes/cube.prefab") {recipes+=1}
         append(&said,changed)
     }
     testing.expect(t,types!=0 && recipes==1 && len(said)>1,"every scene and recipe has its key")
@@ -311,11 +337,9 @@ file_bytes_at :: proc(root,path:string) -> []u8 {
 // use it along: what they gave by its name is given where it goes now.
 @(test)
 writing_a_widget_follows_its_parameters_in_the_files_that_use_it :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"follow")
-    if !copied {return}
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
+    opened:=template_open(t,&p,"follow")
+    if !opened {return}
     stat :: proc(node:string) -> string {
         return strings.concatenate({`{"params":{"label":"`,node,`.text"},"nodes":[{"name":"stat","kind":"Box","children":[{"name":"name","kind":"Text"},{"name":"amount","kind":"Text"}]}]}`},context.temp_allocator)
     }
@@ -346,7 +370,34 @@ writing_a_widget_follows_its_parameters_in_the_files_that_use_it :: proc(t:^test
     testing.expect(t,problem!="" && slice.equal(file_bytes(&p,"kit/screen.ui"),before))
 }
 
-// An added component field with a zero default migrates by name, without a scene version step.
+@(test)
+opening_a_project_leaves_an_outdated_scene_untouched_and_reports_both_versions_on_read :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"old-scene")
+    if !copied {return}
+    info,described:=test_info(t,Game_World)
+    if !described {return}
+    defer test_info_destroy(&info)
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    scene:asset.Scene
+    if !testing.expect_value(t,asset.scene_init(&scene,&types,{42,7}),asset.Error.None) {return}
+    defer asset.scene_destroy(&scene)
+    scene.doc.kind_version=asset.SCENE_VERSION-1
+    bytes,err:=asset.scene_bytes(&scene,context.temp_allocator)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    path:=project.path(root,"assets/old.scene",allocator=context.temp_allocator)
+    if !testing.expect(t,os.write_entire_file(path,bytes)==nil) {return}
+    p:Project
+    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
+    defer project_close(&p)
+    p.info=&info
+    out:serial.Writer;serial.writer_init(&out,0,context.temp_allocator)
+    problem:=scene_read(&p,"old.scene",&out)
+    expected:=fmt.tprintf("old.scene: scene version mismatch: expected v%d, got v%d",asset.SCENE_VERSION,asset.SCENE_VERSION-1)
+    testing.expect_value(t,problem,expected)
+    testing.expect(t,slice.equal(file_bytes(&p,"old.scene"),bytes))
+}
+
+// An added component field with a zero default migrates by name.
 @(test)
 an_interactable_without_an_offset_keeps_its_pivot :: proc(t:^testing.T) {
     Before :: struct {
@@ -363,9 +414,6 @@ an_interactable_without_an_offset_keeps_its_pivot :: proc(t:^testing.T) {
     testing.expect_value(t,asset.scene_set(&s,1,"Interactable",&old),asset.Error.None)
     data,err:=asset.scene_bytes(&s);defer delete(data)
     if !testing.expect_value(t,err,asset.Error.None) {return}
-    c:=upgrade.Context{types=&types}
-    out,changed,error:=upgrade.bytes(data,&c,upgrade.steps());defer delete(out)
-    testing.expect(t,error==.None && !changed)
     loaded:asset.Scene
     if !testing.expect_value(t,asset.scene_read(&loaded,&types,data),asset.Error.None) {return}
     defer asset.scene_destroy(&loaded)
@@ -380,15 +428,10 @@ an_interactable_without_an_offset_keeps_its_pivot :: proc(t:^testing.T) {
 // reading a component needs besides the document is the same room for each.
 @(test)
 a_scene_document_of_many_entities_writes_them_all :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"scene")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"scene",&info)
+    if !opened {return}
     COUNT :: 1024
     document:=strings.builder_make(context.temp_allocator)
     strings.write_string(&document,`{"entities":[`)
@@ -416,15 +459,10 @@ a_scene_document_of_many_entities_writes_them_all :: proc(t:^testing.T) {
 // quaternion of zero, is refused.
 @(test)
 a_scene_document_keeps_a_rotation_given_whole :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"scene")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"scene",&info)
+    if !opened {return}
     q:=linalg.normalize([4]f32{0.123456789,-0.567891234,0.345678912,0.741852963})
     list :: proc(values:[]f32) -> string {
         out:serial.Writer
@@ -476,20 +514,15 @@ a_value_out_of_range_says_its_bound_and_an_angle_its_units :: proc(t:^testing.T)
 
 @(test)
 the_document_of_a_scene_writes_it_back_and_declares_what_its_file_has :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"scene")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"scene",&info)
+    if !opened {return}
     // Its own document writes a file as the game reads it (the Status of the template is stored
     // with another layout) and as every writer of the assets compresses it; written again, it
     // writes nothing.
     arena:=slice.clone(file_bytes(&p,"arena/main.scene"),context.temp_allocator)
-    for path in ([]string{"arena/main.scene","player/Player.scene"}) {
+    for path in ([]string{"arena/main.scene","player/Player.prefab"}) {
         out:serial.Writer
         serial.writer_init(&out,0,context.temp_allocator)
         if problem:=scene_read(&p,path,&out);!testing.expectf(t,problem=="","%s: %s",path,problem) {continue}
@@ -541,9 +574,8 @@ the_document_of_a_scene_writes_it_back_and_declares_what_its_file_has :: proc(t:
     testing.expect(t,taken_why=="" && !taken.same,taken_why)
     stripped:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&stripped,&p.types,file,context.temp_allocator),asset.Error.None) {return}
-    gone,_:=asset.scene_component(&stripped,"Collider")
-    _,still:=asset.scene_component_get(&stripped,gone,floor)
-    testing.expect(t,!still,"a document that keeps the rest takes it off by name")
+    _,still:=asset.scene_component(&stripped,"Collider")
+    testing.expect(t,!still,"forgetting the last Collider removes its unknown table too")
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     testing.expect_value(t,scene_read(&p,"arena/main.scene",&out),"")
@@ -567,12 +599,12 @@ the_document_of_a_scene_writes_it_back_and_declares_what_its_file_has :: proc(t:
     scene_file,_:=asset.registry_find_path(&p.registry,"arena/main.scene")
     scene_id:[base.ASSET_ID_TEXT]u8
     cases:=[]struct{document,message:string}{
-        {fmt.tprintf(`{{"entities":[{{"name":"x","prefab":"%s"}}]}}`,base.asset_id_format(scene_file.id,scene_id[:])),"is no prefab of the project; give the path or the id of a .scene"},
+        {fmt.tprintf(`{{"entities":[{{"name":"x","prefab":"%s"}}]}}`,base.asset_id_format(scene_file.id,scene_id[:])),"expected .prefab"},
         {`{"entities":[{"name":"x","components":{"Nope":{}}}]}`,`entities[0].components.Nope: "Nope" is not a component`},
         {`{"entities":[{"name":"x","preset":"cubes"}]}`,"entities[0].preset: "},
-        {`{"entities":[{"name":"x","prefab":"player/Nobody.scene"}]}`,"entities[0].prefab: "},
-        {`{"entities":[{"name":"x","prefab":"arena/main.scene"}]}`,`entities[0].prefab: "arena/main.scene" is no prefab of the project`},
-        {`{"entities":[{"name":"x","prefab":{"asset":"player/Player.scene","size":2}}]}`,"entities[0].prefab has no 'size'"},
+        {`{"entities":[{"name":"x","prefab":"player/Nobody.prefab"}]}`,"entities[0].prefab: "},
+        {`{"entities":[{"name":"x","prefab":"arena/main.scene"}]}`,`entities[0].prefab: "arena/main.scene" is no .prefab asset`},
+        {`{"entities":[{"name":"x","prefab":{"asset":"player/Player.prefab","size":2}}]}`,"entities[0].prefab has no 'size'"},
         {`{"entities":[{"id":"0x00000000000000ff"}]}`,"entities[0].id: 0x00000000000000ff is no entity of the scene"},
         {`{"entities":[{"name":"x","components":{"Material_Values":{"colour":[1,1,1,1]}}}]}`,"entities[0].components.Material_Values"},
         {`{"entities":[{"name":"x","sizes":3}]}`,"entities[0] has no 'sizes'; an entity has id, name"},
@@ -598,17 +630,12 @@ the_document_of_a_scene_writes_it_back_and_declares_what_its_file_has :: proc(t:
 // that prefab.
 @(test)
 a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"recipes")
-    if !copied {return}
-    info,described:=test_info(t,Game_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
-    p.info=&info
+    info:core.World_Info
+    opened:=template_open(t,&p,"recipes",&info)
+    if !opened {return}
     // A recipe besides those of the engine, as a plugin has them.
-    _,recipe_why:=scene_write(&p,"recipes/scoreboard.scene",`{"kind":"Prefab","entities":[{"name":"Scoreboard","scale":[2,2,2],"components":{"Status":{"hits":3}}}]}`)
+    _,recipe_why:=scene_write(&p,"recipes/scoreboard.prefab",`{"kind":"Prefab","entities":[{"name":"Scoreboard","scale":[2,2,2],"components":{"Status":{"hits":3}}}]}`)
     if !testing.expect(t,recipe_why=="",recipe_why) {return}
     own:=recipes_read({project.path(p.assets_root,"recipes",allocator=context.temp_allocator)})
     all:=make([]Recipe,len(p.recipes)+len(own))
@@ -621,7 +648,7 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
         {"name":"Lamp","preset":"point_light","position":[0,3,0],"components":{"Point_Light":{"intensity":7}}},
         {"name":"Box","preset":"cube","scale":[1,2,1]},
         {"name":"Board","preset":"scoreboard"},
-        {"name":"Hero","prefab":"player/Player.scene","position":[1,2,3]}]}`)
+        {"name":"Hero","prefab":"player/Player.prefab","position":[1,2,3]}]}`)
     if !testing.expect(t,problem=="",problem) {return}
     yard:asset.Scene
     file:=project.path(p.assets_root,"arena/yard.scene",allocator=context.temp_allocator)
@@ -641,7 +668,7 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
     testing.expect(t,has_status && status.hits==3 && placed.scale==[3]f32{2,2,2},"a recipe gives its components and its scale")
     // The instance: its root where the document says, linked to its prefab, with the members the prefab has.
     prefab:asset.Scene
-    if !testing.expect_value(t,asset.scene_load(&prefab,&p.types,project.path(p.assets_root,"player/Player.scene",allocator=context.temp_allocator),context.temp_allocator),asset.Error.None) {return}
+    if !testing.expect_value(t,asset.scene_load(&prefab,&p.types,project.path(p.assets_root,"player/Player.prefab",allocator=context.temp_allocator),context.temp_allocator),asset.Error.None) {return}
     testing.expect_value(t,written.made,3+asset.scene_entity_count(&prefab))
     roots:=asset.scene_instance_roots(&yard)
     if !testing.expect_value(t,len(roots),1) {return}
@@ -656,7 +683,7 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
         {"name":"Lamp","preset":"point_light","position":[0,3,0],"components":{"Point_Light":{"intensity":7}}},
         {"name":"Box","preset":"cube","scale":[1,2,1]},
         {"name":"Board","preset":"scoreboard"},
-        {"name":"Hero","prefab":"player/Player.scene","position":[1,2,3]}]}`)
+        {"name":"Hero","prefab":"player/Player.prefab","position":[1,2,3]}]}`)
     testing.expect(t,same_why=="" && same.same,fmt.tprintf("%s %v",same_why,same))
     // Its document reads it back and writes it as it is; moving the instance by its id keeps its link.
     testing.expect_value(t,scene_verify(&p,"arena/yard.scene"),"")
@@ -675,9 +702,9 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
     testing.expect(t,len(asset.scene_instance_roots(&after))==1 && len(after_members)==len(members))
 
     // What the document says of a member, however deep, by its name, the instance holds on its own.
-    _,gate_why:=scene_write(&p,"arena/Gate.scene",`{"kind":"Prefab","entities":[{"name":"Gate","children":[{"name":"Frame","children":[{"name":"Lamp","preset":"point_light"}]}]}]}`)
+    _,gate_why:=scene_write(&p,"arena/Gate.prefab",`{"kind":"Prefab","entities":[{"name":"Gate","children":[{"name":"Frame","children":[{"name":"Lamp","preset":"point_light"}]}]}]}`)
     if !testing.expect(t,gate_why=="",gate_why) {return}
-    court:=`{"entities":[{"name":"North","prefab":"arena/Gate.scene","children":[{"name":"Frame","children":[{"name":"Lamp","position":[0,2,0],"components":{"Point_Light":{"intensity":9}}}]}]}]}`
+    court:=`{"entities":[{"name":"North","prefab":"arena/Gate.prefab","children":[{"name":"Frame","children":[{"name":"Lamp","position":[0,2,0],"components":{"Point_Light":{"intensity":9}}}]}]}]}`
     north,north_why:=scene_write(&p,"arena/court.scene",court)
     if !testing.expect(t,north_why=="" && north.made==3,fmt.tprintf("%s %v",north_why,north)) {return}
     held:asset.Scene
@@ -690,19 +717,19 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
     testing.expect(t,why=="" && again.same,fmt.tprintf("%s %v",why,again))
 
     // A prefab is not placed in a file it holds, itself or through the prefabs it places.
-    _,wall_why:=scene_write(&p,"arena/Wall.scene",`{"kind":"Prefab","entities":[{"name":"Wall","children":[{"name":"Door","prefab":"arena/Gate.scene"}]}]}`)
+    _,wall_why:=scene_write(&p,"arena/Wall.prefab",`{"kind":"Prefab","entities":[{"name":"Wall","children":[{"name":"Door","prefab":"arena/Gate.prefab"}]}]}`)
     testing.expect(t,wall_why=="",wall_why)
-    gate:=slice.clone(file_bytes(&p,"arena/Gate.scene"),context.temp_allocator)
-    for inner in ([]string{"arena/Gate.scene","arena/Wall.scene"}) {
-        _,refused:=scene_write(&p,"arena/Gate.scene",fmt.tprintf(`{{"entities":[{{"name":"Gate","children":[{{"name":"In","prefab":%q}}]}}]}}`,inner))
+    gate:=slice.clone(file_bytes(&p,"arena/Gate.prefab"),context.temp_allocator)
+    for inner in ([]string{"arena/Gate.prefab","arena/Wall.prefab"}) {
+        _,refused:=scene_write(&p,"arena/Gate.prefab",fmt.tprintf(`{{"entities":[{{"name":"Gate","children":[{{"name":"In","prefab":%q}}]}}]}}`,inner))
         testing.expectf(t,strings.contains(refused,"entities[0].children[0].prefab: ") && strings.contains(refused,"holds the scene it would be placed in"),"%s gave '%s'",inner,refused)
     }
-    testing.expect(t,slice.equal(file_bytes(&p,"arena/Gate.scene"),gate),"a refused document leaves the file as it was")
+    testing.expect(t,slice.equal(file_bytes(&p,"arena/Gate.prefab"),gate),"a refused document leaves the file as it was")
 
     // A prefab has exactly one root: a scene with several is not made one, and a prefab keeps one.
     _,many:=scene_write(&p,"arena/yard.scene",`{"replace":false,"kind":"Prefab","entities":[]}`)
-    testing.expectf(t,strings.contains(many,"exactly one root"),"gave '%s'",many)
-    _,second:=scene_write(&p,"arena/Gate.scene",`{"replace":false,"entities":[{"name":"Second"}]}`)
+    testing.expectf(t,strings.contains(many,"extension fixes the kind"),"gave '%s'",many)
+    _,second:=scene_write(&p,"arena/Gate.prefab",`{"replace":false,"entities":[{"name":"Second"}]}`)
     testing.expectf(t,strings.contains(second,"exactly one root"),"gave '%s'",second)
 }
 
@@ -756,7 +783,7 @@ the_documents_of_the_tracked_assets_write_back_the_files_they_were_read_from :: 
                     testing.expectf(t,slice.equal(file_bytes(&p,touched.path),touched.bytes),
                         "%s/%s: its document writes other texts in %s",folder,path,touched.path)
                 }
-            case asset.KIND_SCENE:
+            case asset.KIND_SCENE,asset.KIND_PREFAB:
                 files+=1
                 problem:=scene_verify(&p,path)
                 testing.expectf(t,problem=="","%s/%s: %s",folder,path,problem)
@@ -811,11 +838,9 @@ file_read_all :: proc(path:string) -> []u8 {
 
 @(test)
 a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T) {
-    root,engine,copied:=template_copy(t,"pages")
-    if !copied {return}
     p:Project
-    if problem:=project_open(&p,root,engine,false);!testing.expect(t,problem=="",problem) {return}
-    defer project_close(&p)
+    opened:=template_open(t,&p,"pages")
+    if !opened {return}
     shell :: "menu/shell.ui"
     button,why_button:=ui_describe("button",p.assets)
     testing.expect(t,why_button=="" && button.root=="Button" && button.source=="menu/button.ui",why_button)
@@ -873,4 +898,167 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     removed,why2:=ui_write(&p,shell,`[{"node":"audio","remove":true},{"node":"Audio","remove":true}]`,patch=true)
     testing.expect(t,why2=="",why2)
     testing.expect_value(t,removed.removed,3)
+}
+
+@(test)
+a_generated_project_with_broken_code_and_no_library_can_patch_in_one_batch :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"portable")
+    if !copied {return}
+    context.allocator=context.temp_allocator
+    _ = os.remove_all(project.path(root,".mirai"))
+    game:=project.path(root,"game/score.odin")
+    broken:=project.path(root,"game/broken.odin")
+    testing.expect(t,os.write_entire_file(broken,`package game
+broken :: proc() {missing()}
+@(component) Unresolved :: struct {number:i32}
+unresolved_default :: proc() -> Unresolved {return {42}}
+`)==nil)
+    testing.expect(t,os.write_entire_file(project.path(root,"game/unrelated.odin"),"package game\ninvalid :: proc( {")==nil)
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Score :: struct {points:i32}")==nil)
+    cache:=project.path(root,".mirai/gen/world_schema.bin")
+    testing.expect(t,!os.exists(cache))
+    one,two:=project.path(root,"one.json"),project.path(root,"two.json")
+    testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Status":{"hits":17},"Interactable":{},"Camera":{},"Exposure":{}}}]}`)==nil)
+    testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[2,4,8]}]}`)==nil)
+    scene:="arena/main.scene"
+    {
+        lock,taken,_,_:=workspace.lock_take(workspace.writer_path(root),"other writer")
+        if !testing.expect(t,taken) {return}
+        defer workspace.lock_release(&lock)
+        refused:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one)
+        testing.expect(t,refused.code!=0 && strings.contains(refused.err,"other writer"),refused.err)
+    }
+    changed:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one,scene,two)
+    if !testing.expect(t,changed.code==0,changed.err) {return}
+    first:=file_bytes_at(root,".mirai/gen/world_schema.bin")
+    if !testing.expect(t,len(first)>0) {return}
+    opened,error:=project.open(root,engine,context.allocator)
+    if !testing.expect(t,error.code==.None) {return}
+    unused:Project
+    warm:=scene_types(&unused,&opened,proc(_: ^project.Project) -> ([]u8,string) {
+        return nil,"a warm read ran the generator"
+    })
+    testing.expect(t,warm=="",warm)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    saved:asset.Scene
+    disk:=project.path(root,"assets",scene)
+    if !testing.expect_value(t,asset.scene_load(&saved,&types,disk),asset.Error.None) {return}
+    defer asset.scene_destroy(&saved)
+    found:=false
+    for id,i in asset.scene_ids(&saved) {
+        if asset.scene_entity(&saved,i).name!="Proof" {continue}
+        v,has:=asset.scene_get(&saved,id,"Interactable",escene.Interactable)
+        found=has && v==escene.INTERACTABLE_DEFAULT && v.enabled
+        camera,view:=asset.scene_get(&saved,id,"Camera",erender.Camera)
+        exposure,light:=asset.scene_get(&saved,id,"Exposure",erender.Exposure)
+        testing.expect(t,view && camera==erender.CAMERA_DEFAULT)
+        testing.expect(t,light && exposure==erender.EXPOSURE_DEFAULT)
+    }
+    testing.expect(t,found,"the saved Interactable has the runtime default")
+    testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","components":{"Unresolved":{}}}]}`)==nil)
+    rejected:=author_run("--project",root,"--engine",engine,"scene","patch",scene,two)
+    testing.expect(t,rejected.code!=0 && strings.contains(rejected.err,"Unresolved default offline"),rejected.err)
+    got:=author_run("--project",root,"--engine",engine,"scene","read",scene,scene)
+    testing.expect(t,got.code==0 && strings.count(got.out,`"hits": 17`)==2 && strings.count(got.out,`"Proof"`)==2,got.err)
+    snapshot:=author_run("--project",root,"--engine",engine,"scene","read",scene)
+    guard:struct {revision:string}
+    if !testing.expect(t,snapshot.code==0 && serial.text_decode(snapshot.out,&guard,context.allocator,skip_unknown=true)=="" && guard.revision!="",snapshot.err) {return}
+    testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[3,4,8]}]}`)==nil)
+    current:=author_run("--project",root,"--engine",engine,"scene","patch",scene,two,"--revision",guard.revision)
+    testing.expect(t,current.code==0,current.err)
+    before,read:=os.read_entire_file(disk,context.allocator)
+    for verb in ([]string{"patch","write"}) {
+        conflict:=author_run("--project",root,"--engine",engine,"scene",verb,"--if-revision",guard.revision,scene,one)
+        testing.expect(t,conflict.code!=0 && strings.contains(conflict.err,"revision changed"),conflict.err)
+    }
+    after,again:=os.read_entire_file(disk,context.allocator)
+    testing.expect(t,read==nil && again==nil && slice.equal(before,after))
+    prefab:=author_run("--project",root,"--engine",engine,"scene","read","player/Player.prefab")
+    testing.expect(t,prefab.code==0 && strings.contains(prefab.out,`"kind": "Prefab"`),prefab.err)
+    testing.expect(t,os.is_file(project.path(root,".mirai/registry.idx")) && !os.is_file(project.project_library(root,"editor")))
+    extra:=project.path(root,"assets/extra.ui")
+    for i in 0..<4 {
+        switch i {
+        case 1: testing.expect(t,os.write_entire_file(extra,`{"nodes":[]}`)==nil)
+        case 2: testing.expect(t,os.write_entire_file(extra,`{"nodes": []}`)==nil)
+        case 3: testing.expect(t,os.remove(extra)==nil)
+        }
+        p:Project
+        if why:=project_open(&p,root,engine,false,true);!testing.expect(t,why=="",why) {return}
+        defer project_close(&p)
+        _,found:=asset.registry_find_path(&p.registry,"extra.ui")
+        testing.expect_value(t,found,i==1 || i==2)
+        testing.expect(t,p.registry.stats.reused>0 && p.registry.stats.opened==int(found))
+    }
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Score :: struct {points:i32,rank:i32}")==nil)
+    testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Score":{"rank":42}}}]}`)==nil)
+    refreshed:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one)
+    if !testing.expect(t,refreshed.code==0,refreshed.err) {return}
+    schema:=file_bytes_at(root,".mirai/gen/world_schema.bin")
+    testing.expect(t,!slice.equal(schema,first))
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Score :: struct {rank: }")==nil)
+    saved_before_error:=file_bytes_at(root,"assets/arena/main.scene")
+    invalid:=author_run("--project",root,"--engine",engine,"scene","patch",scene,two)
+    testing.expect(t,invalid.code!=0 && strings.contains(invalid.err,"score.odin") &&
+                   strings.contains(invalid.err,"syntax error") && strings.contains(invalid.err,"component"),invalid.err)
+    testing.expect(t,slice.equal(saved_before_error,file_bytes_at(root,"assets/arena/main.scene")))
+    failed,written:=build.generated_write(&opened,.Editor)
+    testing.expect(t,!written && len(failed.errors)>0 && strings.contains(failed.errors[0],"score.odin"))
+    testing.expect(t,slice.equal(schema,file_bytes_at(root,".mirai/gen/world_schema.bin")))
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Score :: struct {points:i32,rank:i32}")==nil)
+    for cut in ([]int{0,len(schema)/2,len(schema)-1}) {
+        p:Project
+        _,problem:=scene_tables(&p,schema[:cut])
+        testing.expect_value(t,problem,serial.Schema_Error.Truncated)
+    }
+    decoded:serial.Schema
+    entries,_,problem:=core.world_schema_read(schema,&decoded)
+    if !testing.expect_value(t,problem,serial.Schema_Error.None) {return}
+    defaults:=0
+    for e in entries {
+        if e.library=="render" && (e.name=="Camera" || e.name=="Exposure") ||
+           e.library=="scene" && e.name=="Interactable" {
+            testing.expectf(t,!e.default_unavailable && len(decoded.types[e.type].default)>0,"%s",e.name)
+            defaults+=1
+        }
+    }
+    testing.expect_value(t,defaults,3)
+    old:serial.Writer
+    serial.writer_init(&old)
+    serial.schema_write(&old,&decoded)
+    serial.write_varint(&old,1)
+    testing.expect(t,os.write_entire_file(cache,serial.writer_bytes(&old))==nil)
+    mismatch:=author_run("--project",root,"--engine",engine,"scene","read",scene)
+    testing.expect(t,mismatch.code==0 && strings.contains(mismatch.out,`"rank": 42`),mismatch.err)
+    testing.expect(t,!os.is_file(project.project_library(root,"editor")))
+}
+
+@(test)
+portable_engine_types_match_both_the_library_and_the_name :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    entries:=make([dynamic]core.World_Schema_Entry)
+    names:=[]string{"Camera","Exposure","Hidden"}
+    ids:=[]typeid{erender.Camera,erender.Exposure,erender.Hidden}
+    for id,i in ids {
+        index,ok:=serial.schema_add_type_info(&schema,type_info_of(id))
+        if !testing.expect(t,ok) {return}
+        name:=names[i]
+        for library in ([]string{"game","render"}) {
+            append(&entries,core.World_Schema_Entry{library=library,name=name,type=index})
+        }
+    }
+    w:serial.Writer
+    serial.writer_init(&w)
+    core.world_schema_write(&w,&schema,entries[:],123)
+    p:Project
+    stamp,error:=scene_tables(&p,serial.writer_bytes(&w))
+    if !testing.expect(t,error==.None && stamp==123 && len(p.info.tables)==len(entries)) {return}
+    for id,i in ids {
+        testing.expect(t,p.info.tables[2*i].type==nil && component_listed(&p.info.tables[2*i]))
+        testing.expect(t,p.info.tables[2*i+1].type==id)
+    }
 }

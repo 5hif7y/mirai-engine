@@ -37,7 +37,7 @@ test_journal_init :: proc(t:^testing.T,f:^Test_Journal,count:int) -> bool {
         core.add(&w.lamps,e,{power=1,glow=f32(i)})
     }
     test_world_settle(w)
-    edits_reset(&f.edits,test_world_ref(w))
+    edits_rebase(&f.edits,test_world_ref(w))
     return true
 }
 
@@ -105,7 +105,7 @@ test_memory_init :: proc(t:^testing.T,f:^Test_Memory) -> bool {
     core.add(&f.world.others,f.entity,{value=2})
     test_memory_settle(f)
     selection_set(&f.selection,{f.entity})
-    edits_reset(&f.edits,core.world_ref(&f.world,&f.info))
+    edits_rebase(&f.edits,core.world_ref(&f.world,&f.info))
     return true
 }
 

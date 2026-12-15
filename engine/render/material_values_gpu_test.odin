@@ -23,7 +23,7 @@ values_of_an_entity_show_from_its_instance_without_a_row_of_their_own :: proc(t:
     w:Render_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    sync:Render_Sync;defer sync_free(&sync)
+    sync:Render_Sync;defer render_sync_free(&sync)
     w.view.position,w.view.rotation,w.view.size={0,0,5},1,{160,120}
     COUNT :: 64
     entities:[COUNT]core.Entity
@@ -119,7 +119,7 @@ a_batch_of_a_mesh_made_at_run_time_takes_its_values_whole :: proc(t:^testing.T) 
     w:Render_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    sync:Render_Sync;defer sync_free(&sync)
+    sync:Render_Sync;defer render_sync_free(&sync)
     w.view.position,w.view.rotation,w.view.size={0,0,5},1,{160,120}
     // A square facing the camera, wound both ways, u growing with x; its mask covers the half of u below 0.5.
     positions:=[4][3]f32{{-1,-1,0},{1,-1,0},{1,1,0},{-1,1,0}}

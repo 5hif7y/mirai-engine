@@ -51,7 +51,7 @@ world_run_calls_the_functions_of_the_libraries_asked_in_the_order_of_the_loop ::
 }
 
 @(private="file") Run_Seen :: struct {camera:Entity,seen:[dynamic]Entity,pairs:[2]struct {at:Entity,weight:f32},count:i32}
-@(private) @(storage,keep) Run_Kept :: distinct Run_Seen
+@(private) @(storage,life="keep") Run_Kept :: distinct Run_Seen
 @(private) @(storage) Run_Derived :: distinct Run_Seen
 
 @(private)
@@ -67,10 +67,8 @@ Run_Kept_World :: struct {
 @(test)
 the_state_of_the_run_passes_to_another_world_without_its_entities :: proc(t:^testing.T) {
     from,to:Run_Kept_World
-    if !test_world_init(t,&from) || !test_world_init(t,&to) {return}
-    defer test_world_destroy(&from)
-    defer test_world_destroy(&to)
-    info:=test_world_info(&from)
+    info:=test_worlds(t,[]^Run_Kept_World{&from,&to})
+    if info==nil {return}
     e:=entity_make(3,1)
     from.kept={camera=e,count=7}
     from.kept.pairs[1]={e,0.5}

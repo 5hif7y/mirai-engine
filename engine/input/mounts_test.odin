@@ -65,6 +65,14 @@ a_seat_rides_a_mount_and_gets_off_at_its_exit :: proc(t:^testing.T) {
             mount_tick(w,problems)
             dismount(&w.seat_requests,seat)
         },"",false,false,{12,1,0}},
+        {"get off before Carried is rebuilt on load",.Standalone,proc(w:^Mount_World,problems:^core.Problems,seat,other,diver,hull,hatch:core.Entity) {
+            mount(&w.seat_requests,seat,hatch)
+            mount_tick(w,problems)
+            core.remove(&w.carried,diver)
+            core.remove(&w.parents,diver)
+            test_world_settle(w)
+            dismount(&w.seat_requests,seat)
+        },"",false,false,{0,0,0}},
         {"a mount another body rides",.Standalone,proc(w:^Mount_World,problems:^core.Problems,seat,other,diver,hull,hatch:core.Entity) {
             mount(&w.seat_requests,seat,hatch)
             mount_tick(w,problems)

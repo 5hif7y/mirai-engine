@@ -118,10 +118,10 @@ follow_ask :: proc(w:core.World_Ref,changes:[]mm.Aabb) {
         owner:=pcg.ground_owner(grounds,e)
         entry:=pcg.data_find(data,graph.source)
         place,placed:=core.get(places,e)
-        if owner==nil || entry==nil || !placed {continue}
+        if owner.row==nil || entry==nil || !placed {continue}
         frame_world:=mm.transform_matrix(pcg.graph_frame(graph,place.transform))
         cell:=entry.source.info.cell_size
-        for want in owner.cells {
+        for want in pcg.ground_wanted(owner) {
             corner:=pcg.cell_corner(cell,want.coord)
             column:=mm.aabb_transform({{corner.x,-pcg.POSITION_MAX,corner.z},{corner.x+cell,pcg.POSITION_MAX,corner.z+cell}},frame_world)
             for change in changes {if mm.aabb_overlaps(change,column) {append(&asked,Asked{e,want.coord});break}}

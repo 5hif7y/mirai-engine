@@ -53,7 +53,7 @@ live_end_init :: proc(t:^testing.T,e:^Live_End,name:string) -> bool {
     remote.team_close(&team)
     w:=edited_world(&e.s)
     core.world_settle(w)
-    history.edits_reset(&e.edits,w)
+    history.edits_rebase(&e.edits,w)
     return true
 }
 
@@ -103,6 +103,21 @@ live_net_destroy :: proc(n:^Live_Net) {
     live_end_destroy(n.host)
     wire.sim_network_destroy(&n.sim)
     delete(n.frame_bytes)
+}
+
+@(private="file",deferred_out=live_pair_free)
+live_pair :: proc(t:^testing.T,name:string,role:vcs.Role) -> (n:^Live_Net,host,guest:^Live_End,ok:bool) {
+    n,host,guest=new(Live_Net),new(Live_End),new(Live_End)
+    ok=live_net_init(t,n,host,guest,name,role)
+    return
+}
+
+@(private="file")
+live_pair_free :: proc(n:^Live_Net,host,guest:^Live_End,ok:bool) {
+    live_net_destroy(n)
+    free(host)
+    free(guest)
+    free(n)
 }
 
 // Simulate a millisecond per step except while using a real Kai relay.
@@ -260,11 +275,7 @@ live_reopen_waits_for_the_previous_editor_to_release_its_sandbox :: proc(t:^test
 
 @(test)
 host_link_failure_closes_the_guest_connection :: proc(t:^testing.T) {
-    n:=new(Live_Net);defer free(n)
-    host,guest:=new(Live_End),new(Live_End)
-    defer {free(host);free(guest)}
-    ok:=live_net_init(t,n,host,guest,"collab-hub-loss",.Writer)
-    defer live_net_destroy(n)
+    n,host,guest,ok:=live_pair(t,"collab-hub-loss",.Writer)
     if !ok || !live_until(t,n,"join",live_joined) {return}
     collab_link_say(collab_state(&host.s).link,.Failed,"Lost the server")
     live_step(n)
@@ -280,11 +291,7 @@ host_link_failure_closes_the_guest_connection :: proc(t:^testing.T) {
 
 @(test)
 guest_tries_and_keeps_all_session_routes_for_play :: proc(t:^testing.T) {
-    n:=new(Live_Net);defer free(n)
-    host,guest:=new(Live_End),new(Live_End)
-    defer {free(host);free(guest)}
-    ok:=live_net_init(t,n,host,guest,"collab-routes",.Writer)
-    defer live_net_destroy(n)
+    n,host,guest,ok:=live_pair(t,"collab-routes",.Writer)
     if !ok {return}
     gs:=collab_state(&guest.s)
     lan:=wire.address_ip4(192,168,1,40,39461)
@@ -524,11 +531,7 @@ a_guest_retries_only_the_first_unanswered_handshake :: proc(t:^testing.T) {
 // original snapshot, delivered directly to the guest Play provider.
 @(test)
 a_late_guest_receives_the_running_scene_without_replacing_its_document :: proc(t:^testing.T) {
-    n:=new(Live_Net);defer free(n)
-    host,guest:=new(Live_End),new(Live_End)
-    defer {free(host);free(guest)}
-    ok:=live_net_init(t,n,host,guest,"collab-live-play",.Writer)
-    defer live_net_destroy(n)
+    n,host,guest,ok:=live_pair(t,"collab-live-play",.Writer)
     if !ok {return}
     p:=providers(&host.s)
     p.plays=true
@@ -598,11 +601,7 @@ live_bytes :: proc(size:int,seed:u32) -> []u8 {
 // CHUNK_CHANNEL, only those of files the host told of.
 @(test)
 a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(t:^testing.T) {
-    n:=new(Live_Net);defer free(n)
-    host,guest:=new(Live_End),new(Live_End)
-    defer {free(host);free(guest)}
-    ok:=live_net_init(t,n,host,guest,"collab-live-files",.Writer)
-    defer live_net_destroy(n)
+    n,host,guest,ok:=live_pair(t,"collab-live-files",.Writer)
     if !ok {return}
     // The guest's handshake comes before the server introduced it to the host: it waits.
     hs:=collab_state(&host.s)
@@ -668,11 +667,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     sv:hub.Server
     if !kai_server_open(t,&sv,"collab-relay") {return}
     defer hub.server_stop(&sv)
-    n:=new(Live_Net);defer free(n)
-    host,guest:=new(Live_End),new(Live_End)
-    defer {free(host);free(guest)}
-    ok:=live_net_init(t,n,host,guest,"collab-relay",.Writer)
-    defer live_net_destroy(n)
+    n,host,guest,ok:=live_pair(t,"collab-relay",.Writer)
     if !ok {return}
     server:=kai_server_text(&sv)
     admin,member:remote.Team
@@ -709,7 +704,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
         core.add(&host.world.transforms,e,core.Transform{{f32(i),0,0},1,{1,1,1}})
     }
     core.world_settle(edited_world(&host.s))
-    history.edits_reset(&host.edits,edited_world(&host.s))
+    history.edits_rebase(&host.edits,edited_world(&host.s))
     hs,gs:=collab_state(&host.s),collab_state(&guest.s)
     for st in ([2]^Collab_State{hs,gs}) {
         st.link^={}
@@ -789,11 +784,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
 // A reader follows the scene and can select and play, without a local fork.
 @(test)
 a_reader_edits_nothing_and_a_revoked_guest_is_let_go :: proc(t:^testing.T) {
-    n:=new(Live_Net);defer free(n)
-    host,guest:=new(Live_End),new(Live_End)
-    defer {free(host);free(guest)}
-    ok:=live_net_init(t,n,host,guest,"collab-live-reader",.Reader)
-    defer live_net_destroy(n)
+    n,host,guest,ok:=live_pair(t,"collab-live-reader",.Reader)
     if !ok || !live_until(t,n,"the reader joins",live_joined) {return}
     gs,hs:=collab_state(&guest.s),collab_state(&host.s)
     testing.expect(t,gs.role_in_repo==.Reader && hs.peers[1].role==.Reader,"both ends know it reads")
@@ -848,11 +839,7 @@ a_reader_edits_nothing_and_a_revoked_guest_is_let_go :: proc(t:^testing.T) {
 
 @(test)
 the_host_binds_edits_to_the_writer_and_rechecks_write_access :: proc(t:^testing.T) {
-    n:=new(Live_Net);defer free(n)
-    host,guest:=new(Live_End),new(Live_End)
-    defer {free(host);free(guest)}
-    ok:=live_net_init(t,n,host,guest,"collab-live-writer",.Reader)
-    defer live_net_destroy(n)
+    n,host,guest,ok:=live_pair(t,"collab-live-writer",.Reader)
     if !ok || !live_until(t,n,"the reader joins",live_joined) {return}
     gs,hs:=collab_state(&guest.s),collab_state(&host.s)
     hs.link.guests[0].role=.Writer
@@ -890,11 +877,7 @@ the_host_binds_edits_to_the_writer_and_rechecks_write_access :: proc(t:^testing.
 @(test)
 only_the_same_device_may_reclaim_an_editor_slot :: proc(t:^testing.T) {
     for same in ([]bool{false,true}) {
-        n:=new(Live_Net);defer free(n)
-        host,guest:=new(Live_End),new(Live_End)
-        defer {free(host);free(guest)}
-        ok:=live_net_init(t,n,host,guest,fmt.tprintf("collab-live-slot-%v",same),.Writer)
-        defer live_net_destroy(n)
+        n,host,guest,ok:=live_pair(t,fmt.tprintf("collab-live-slot-%v",same),.Writer)
         if !ok {return}
         gs,hs:=collab_state(&guest.s),collab_state(&host.s)
         original:=&hs.peers[2]
@@ -915,23 +898,8 @@ only_the_same_device_may_reclaim_an_editor_slot :: proc(t:^testing.T) {
 // An aborted preparation has never mounted the host's files or moved the personal change.
 @(test)
 guest_cancel_keeps_personal_files_and_revision :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"collab-live-local") {return}
-    k:Kai
-    authorship:Kai_Authorship
+    f:=kai_fixture(t,"collab-live-local");if f==nil {return}
     s:=&f.s
-    s.project_root,s.has_project=f.root,true
-    opened,error:=store.open(base.test_folder(t,"collab-live-local-store"))
-    if !testing.expect_value(t,error,store.Error.None) {return}
-    s.store=opened
-    s.kai,s.kai_authorship=&k,&authorship
-    defer {
-        kai_close(s)
-        delete(authorship.items)
-        delete(authorship.waiting)
-        store.close(&s.store)
-        prefab_fixture_destroy(f)
-    }
     file:=fmt.tprintf("%s/notes.txt",f.root)
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("host\n"))==nil)
     testing.expect_value(t,kai_enable(s),"")
@@ -1053,11 +1021,7 @@ a_guests_claim_binds_its_device_key_to_both_session_keys :: proc(t:^testing.T) {
 // Identical row sizes do not imply that two projects run the same game.
 @(test)
 hello_during_publication_gets_the_current_revision_before_any_scene :: proc(t:^testing.T) {
-    n:=new(Live_Net);defer free(n)
-    host,guest:=new(Live_End),new(Live_End)
-    defer {free(host);free(guest)}
-    ok:=live_net_init(t,n,host,guest,"live-advanced",.Writer)
-    defer live_net_destroy(n)
+    n,host,guest,ok:=live_pair(t,"live-advanced",.Writer)
     if !ok {return}
     hs,gs:=collab_state(&host.s),collab_state(&guest.s)
     gs.revision[0]=1
@@ -1076,11 +1040,7 @@ hello_during_publication_gets_the_current_revision_before_any_scene :: proc(t:^t
 @(test)
 live_hello_refuses_different_logic_or_revision :: proc(t:^testing.T) {
     for mismatch in ([]string{"logic","revision"}) {
-        n:=new(Live_Net);defer free(n)
-        host,guest:=new(Live_End),new(Live_End)
-        defer {free(host);free(guest)}
-        ok:=live_net_init(t,n,host,guest,fmt.tprintf("live-hello-%s",mismatch),.Writer)
-        defer live_net_destroy(n)
+        n,host,guest,ok:=live_pair(t,fmt.tprintf("live-hello-%s",mismatch),.Writer)
         if !ok {return}
         gs:=collab_state(&guest.s)
         if mismatch=="logic" {gs.code[0]=1} else {gs.revision[0]=1}
@@ -1129,7 +1089,7 @@ live_built_next :: proc(e:^Live_End,revision:vcs.Revision,code:store.Hash) -> ^L
     next.in_place,next.kept,next.revision,next.code=true,true,revision,code
     next.started=time.tick_now()
     next.stage=next.started
-    next.library.info=e.info
+    next.library.info=test_world_info(&e.world)^
     next.world=core.world_layout_hash(&next.library.info)
     e.s.live_next=next
     return next

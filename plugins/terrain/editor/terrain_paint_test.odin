@@ -34,7 +34,7 @@ terrain_layers_paint_and_holes_are_steps_of_undo :: proc(t:^testing.T) {
     core.world_settle(ref)
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     app:=host.App{allocator=context.allocator,assets=&assets}
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits}
     tool:Terrain_Tool;tool_ready(&tool);defer terrain_tool_free(&tool)
@@ -150,7 +150,7 @@ a_stroke_over_a_shared_edge_writes_the_terrain_beside :: proc(t:^testing.T) {
     test_world_settle(&world)
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     app:=host.App{allocator=context.allocator,assets=&assets}
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits}
     tool:Terrain_Tool;tool_ready(&tool);defer terrain_tool_free(&tool)

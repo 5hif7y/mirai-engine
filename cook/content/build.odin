@@ -13,7 +13,7 @@ import "mirai:std/base"
 //   d:content.Scene_Doc
 //   content.scene_begin(&w,&d,"arena/crates.scene")
 //   room:=content.entity_add(&d,"Room")
-//   crate:=content.entity_prefab(room,"Crate","props/crate.scene")
+//   crate:=content.entity_prefab(room,"Crate","props/crate.prefab")
 //   content.entity_component(crate,core.Transform{position={2,0,0},rotation=1,scale=1})
 //   content.entity_component(content.entity_child(room,"Lamp"),game.Lamp{range=6})
 //   content.scene_save(&d)
@@ -121,7 +121,7 @@ prefab_save :: proc(d:^Scene_Doc,loc:=#caller_location) -> bool {
     defer doc_destroy(d)
     if d.failed {return false}
     if refused:=asset.prefab_refused(&d.scene);refused!="" {return doc_fail(d,loc,refused)}
-    d.scene.doc.flags+={.Prefab}
+    d.scene.doc.kind=asset.KIND_PREFAB
     return doc_write(d,loc)
 }
 
@@ -206,7 +206,7 @@ prefab_place :: proc(d:^Scene_Doc,parent:base.Entity_Id,parent_path,name,prefab:
     w:=d.w
     path:=author.asset_path(prefab)
     found,listed:=asset.registry_find_path(&w.registry,path)
-    if !listed || !asset.registry_prefab(found) {doc_fail(d,loc,fmt.tprintf("%s is no prefab of the project: write it first (prefab_save)",path));return {}}
+    if !listed || !asset.registry_prefab(found) {doc_fail(d,loc,fmt.tprintf("%s is no .prefab of the project: write it first (prefab_save)",path));return {}}
     source:asset.Scene
     if error:=asset.scene_load(&source,&w.types,asset.registry_file_path(&w.registry,path,context.temp_allocator),context.temp_allocator);error!=.None {
         doc_fail(d,loc,fmt.tprintf("%s: %s",path,asset.error_text(error)))
@@ -236,6 +236,10 @@ entity_make :: proc(d:^Scene_Doc,parent:base.Entity_Id,parent_path,name:string,l
 
 @(private)
 doc_write :: proc(d:^Scene_Doc,loc:runtime.Source_Code_Location) -> bool {
+    if asset.scene_path_kind(d.path)!=d.scene.doc.kind {
+        info,_:=asset.kind_info(d.scene.doc.kind)
+        return doc_fail(d,loc,fmt.tprintf("%s: expected a %s path",d.path,info.extension))
+    }
     bytes,error:=asset.scene_bytes(&d.scene,context.temp_allocator)
     if error!=.None {return doc_fail(d,loc,asset.error_text(error))}
     if !verified(d.w,d.path,bytes,loc) {return false}

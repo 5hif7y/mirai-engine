@@ -67,7 +67,7 @@ store_put_scene :: proc(t:^testing.T,s:^store.Store,types:^Types,id,prefab:base.
     sc:Scene
     testing.expect_value(t,scene_init(&sc,types,id),Error.None)
     defer scene_destroy(&sc)
-    sc.doc.flags+={.Prefab}
+    sc.doc.kind=KIND_PREFAB
     scene_entity_add(&sc,1,0,"Root")
     if prefab!={} {
         scene_entity_add(&sc,2,1,"Child")
@@ -110,7 +110,7 @@ registry_store_mounts_assets_without_files_on_disk :: proc(t:^testing.T) {
         {path="textures/world/rock.tex",address=tex_addr},
         {path="materials\\stone.mat",address=mat_addr},
         {path="meshes/pillar.mesh",address=mesh_addr},
-        {path="scenes/hall.scene",address=scene_addr},
+        {path="scenes/hall.prefab",address=scene_addr},
     }
     testing.expect_value(t,registry_store_set(&r,&s,entries),Error.None)
     testing.expect(t,!os.exists(virtual_root),"virtual store backing never writes to disk")
@@ -124,8 +124,8 @@ registry_store_mounts_assets_without_files_on_disk :: proc(t:^testing.T) {
     // Lookup by id, path and store address.
     mat_rec,mat_ok:=registry_find(&r,mat_id)
     testing.expect(t,mat_ok && mat_rec.path=="materials/stone.mat" && mat_rec.kind==KIND_MATERIAL && mat_rec.state==.Asset)
-    scene_rec,scene_ok:=registry_find_path(&r,"scenes/hall.scene")
-    testing.expect(t,scene_ok && scene_rec.id==scene_id && scene_rec.kind==KIND_SCENE && registry_prefab(scene_rec))
+    scene_rec,scene_ok:=registry_find_path(&r,"scenes/hall.prefab")
+    testing.expect(t,scene_ok && scene_rec.id==scene_id && scene_rec.kind==KIND_PREFAB && registry_prefab(scene_rec))
     found_addr,addr_ok:=registry_store_find(&r,"materials/stone.mat")
     testing.expect(t,addr_ok && found_addr==mat_addr)
     _,absent_ok:=registry_store_find(&r,"materials/missing.mat")

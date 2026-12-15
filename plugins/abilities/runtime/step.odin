@@ -100,7 +100,7 @@ ability_rows :: proc(tables:Ability_Tables,checks:^Ability_Attributes,problems:^
         // A game may read values between preparation and the first ability evaluation.
         for entry,i in user.ptr.attributes {
             if entry.attribute==ATTRIBUTE_NONE {continue}
-            if !saved && finite(entry.base) {start.bases[i]=clamp_base(entry,entry.base)}
+            if !saved {start.bases[i]=initial_base(entry)}
             if !current {local.values[i]=ability_base(user.ptr,state.ptr,i,time.tick,time.dt) if saved else start.bases[i]}
         }
         if !saved && !core.add(tables.states,e,start) ||
@@ -154,7 +154,7 @@ physics_overlap :: proc(w:^Ability_World,hitbox:^Ability_Hitbox,pose:mm.Transfor
 Tick :: struct {
     using tables:Ability_Tables,
     using data:Ability_Data,
-    sheets:^Ability_Sheets,
+    sheets:core.Ref(Ability_Sheets),
     checks:^Ability_Attributes,
     requests:^Ability_Requests,
     events:^Ability_Events,
@@ -220,17 +220,28 @@ local_follow :: proc(t:^Tick,e:core.Entity,u:^Actor) {
     if u.local.run==run {return}
     l:=local_edit(t,u)
     ticks:=f32(t.tick-u.state.start) if run!=0 && t.tick>u.state.start else 0
-    l.run,l.own,l.span_open,l.span_start,l.end_since=run,ticks*pace_tick(t,u.animated),0,{},0
+    local_run(l,run,ticks*pace_tick(t,u.animated))
+}
+
+@(private)
+local_run :: proc(l:^Ability_Local,run:u64,own:f32) {
+    l.run,l.own,l.action_serial,l.action_refused=run,own,0,false
+    l.span_open,l.span_start,l.end_since=0,{},0
     l.hit_count,l.targets,l.windows=0,{},{}
 }
 
 abilities_tick :: proc(tables:Ability_Tables,data:Ability_Data,sheets:^Ability_Sheets,checks:^Ability_Attributes,requests:^Ability_Requests,events:^Ability_Events,w:^Ability_World,overlap:Hitbox_Overlap) {
     if tables.users==nil || w==nil || !(w.time.dt>0) || !finite(w.time.dt) {return}
-    if !sheets_refresh(sheets,data) {
+    if w.time.resimulating {
+        if !sheets.ready || sheets.generation!=sheets_generation(data) {
+            core.report(w.problems,core.NONE,"abilities.sheets","ability records changed during resimulation")
+            return
+        }
+    } else if !sheets_refresh(sheets,data) {
         core.report(w.problems,core.NONE,"abilities.sheets","out of memory for ability sheet validation")
         return
     }
-    t:=Tick{tables=tables,data=data,sheets=sheets,checks=checks,requests=requests,events=events,w=w,overlap=overlap,tick=w.time.tick,dt=w.time.dt}
+    t:=Tick{tables=tables,data=data,sheets=core.ref(sheets),checks=checks,requests=requests,events=events,w=w,overlap=overlap,tick=w.time.tick,dt=w.time.dt}
     if requests!=nil {
         for r in core.take(&requests.queue) {request_apply(&t,r)}
     }
@@ -255,7 +266,7 @@ request_apply :: proc(t:^Tick,r:Ability_Request) {
         }
     case .Cancel:
         if u.state.ability!={} {
-            ability_end(t,r.entity,&u,record_sheet(t.abilities,u.state.ability),time_of(t,&u),.Canceled,nil)
+            ability_end(t,r.entity,&u,sheet_valid(t,r.entity,u.state.ability),time_of(t,&u),.Canceled,nil)
         }
     case .Kit:
         if u.user.kit!=r.kit {core.edit_at(t.users,u.user_row).kit=r.kit}
@@ -263,7 +274,7 @@ request_apply :: proc(t:^Tick,r:Ability_Request) {
     case .Wield:
         if t.wielded==nil || r.source==r.entity || u.driver==(r.source if r.source!=core.NONE else r.entity) {return}
         if u.state.ability!={} {
-            ability_end(t,r.entity,&u,record_sheet(t.abilities,u.state.ability),time_of(t,&u),.Canceled,nil)
+            ability_end(t,r.entity,&u,sheet_valid(t,r.entity,u.state.ability),time_of(t,&u),.Canceled,nil)
         }
         if r.source==core.NONE {
             core.remove(t.wielded,r.entity)
@@ -466,7 +477,11 @@ pace_tick :: #force_inline proc "contextless" (t:^Tick,e:core.Entity) -> f32 {
     return core.pace_of(t.w.clock,t.w.paces,e)
 }
 
-ability_ticks :: #force_inline proc "contextless" (a:^Ability,dt:f32) -> i64 {return max(i64(ticks_of(a.duration,dt)),1)}
+@(private)
+ability_finished :: proc(duration:[Ability_Clock]f32,dt:f32,at:Ability_Time) -> bool {
+    if at.local<max(i64(ticks_of(duration[.World],dt)),1) {return false}
+    return duration[.Own]==0 || at.own>=f32(max(ticks_of(duration[.Own],dt),1))
+}
 
 @(private)
 user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
@@ -510,7 +525,8 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
     handoff:Ability_Statuses // of the windows open on the last tick of the ability that completed: its next starts in them
     at:Ability_Time
     before:=TIME_BEFORE_START
-    active:=sheet_valid(t,e,u.state.ability)
+    spans:^Ability_Span_Cache
+    active:=sheet_valid(t,e,u.state.ability,&spans)
     if u.state.ability!={} && active==nil {ability_end(t,e,u,nil,{},.Canceled,nil)}
     seat:^inp.Seat_State
     if t.w.seats.ptr!=nil && t.w.seat_states.ptr!=nil && (cached!=nil && cached.count>0 || active!=nil && active.hold) {
@@ -518,10 +534,10 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
     }
     if active!=nil {
         before=time_advance(t,e,u)
-        span_advance(t,e,u,active,i64(t.tick-u.state.start) if t.tick>=u.state.start else 0)
+        span_advance(t,u,spans,i64(t.tick-u.state.start) if t.tick>=u.state.start else 0)
         at=time_of(t,u)
-        windows_advance(t,e,u,active,before,at)
-        if at.local>=ability_ticks(active,t.dt) {
+        windows_advance(t,e,u,active,before,at,spans)
+        if ability_finished(spans.duration,t.dt,at) {
             next=active.next
             for &w,i in active.windows {
                 if ability_window_open(w,t.dt,before,i) {handoff|=w.statuses}
@@ -545,7 +561,7 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
         if mask:=kit_inputs(cached,seat);mask!=0 {
             for entry in cached.inputs[:cached.count] {
                 if entry.action&mask==0 {continue}
-                a:=record_at(t.abilities,entry.row)
+                a:=ability_sheet(t.sheets.ptr,t.abilities,entry.row)
                 if !input_fired(t.dt,a.input,input_state(seat,a.input.action)) {continue}
                 if active!=nil && at.local<i64(ticks_of(a.input.after,t.dt)) {continue}
                 row:=&t.abilities.set.rows[entry.row]
@@ -556,7 +572,8 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
     // The best valid candidate starts.
     best:=-1
     best_ref:=next
-    best_sheet:=sheet_valid(t,e,next) if next!={} else nil
+    best_spans:^Ability_Span_Cache
+    best_sheet:=sheet_valid(t,e,next,&best_spans)
     if best_sheet!=nil {
         // The next of a completed ability is its last branch: it starts in the statuses the
         // ability had then (a dash that requires the charging status of its charge).
@@ -566,18 +583,19 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
     }
     for b,i in u.local.buffer {
         if b.ability=={} {continue}
-        a:=sheet_valid(t,e,b.ability)
+        candidate_spans:^Ability_Span_Cache
+        a:=sheet_valid(t,e,b.ability,&candidate_spans)
         if a==nil {local_edit(t,u).buffer[i]={};continue}
         if !can_start(t,e,u,kit,active,at,a,b.ability) {continue}
         if best_sheet==nil || a.priority>best_sheet.priority || a.priority==best_sheet.priority && best>=0 && b.tick<u.local.buffer[best].tick {
-            best,best_ref,best_sheet=i,b.ability,a
+            best,best_ref,best_sheet,best_spans=i,b.ability,a,candidate_spans
         }
     }
     if best_sheet!=nil {
         if active!=nil {ability_end(t,e,u,active,at,.Interrupted,best_sheet)}
         ability_start(t,e,u,best_ref,best_sheet)
         active,at,before=best_sheet,{},TIME_BEFORE_START
-        windows_advance(t,e,u,active,before,at)
+        windows_advance(t,e,u,active,before,at,best_spans)
     }
     if active!=nil {
         hitboxes(t,e,u,active,before,at)
@@ -655,14 +673,15 @@ costs_pay :: proc(t:^Tick,u:^Actor,a:^Ability) -> bool {
 @(private)
 replica_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
     local_follow(t,e,u)
-    active:=sheet_valid(t,e,u.state.ability)
+    spans:^Ability_Span_Cache
+    active:=sheet_valid(t,e,u.state.ability,&spans)
     at:Ability_Time
     if active!=nil {
         before:=time_advance(t,e,u)
-        span_advance(t,e,u,active,i64(t.tick-u.state.start) if t.tick>=u.state.start else 0)
+        span_advance(t,u,spans,i64(t.tick-u.state.start) if t.tick>=u.state.start else 0)
         at=time_of(t,u)
-        if at.local<ability_ticks(active,t.dt) {
-            windows_advance(t,e,u,active,before,at,replica=true)
+        if !ability_finished(spans.duration,t.dt,at) {
+            windows_advance(t,e,u,active,before,at,spans,replica=true)
             rays(t,e,u,active,before,at,false)
         } else {active=nil}
     }
@@ -698,10 +717,10 @@ sheet_report :: proc(t:^Tick,e:core.Entity,row:int) {
 }
 
 @(private)
-sheet_valid :: proc(t:^Tick,e:core.Entity,ref:core.Record(Ability)) -> ^Ability {
+sheet_valid :: proc(t:^Tick,e:core.Entity,ref:core.Record(Ability),spans:^^Ability_Span_Cache=nil) -> ^Ability {
     if ref=={} {return nil}
     row:=record_row(t.abilities,ref)
-    a:=record_at(t.abilities,row)
+    a:=ability_sheet(t.sheets.ptr,t.abilities,row)
     if a==nil {
         core.record_missing(t.abilities.set,ref.table,ref.row,"Ability",t.w.problems,e)
         return nil
@@ -710,6 +729,7 @@ sheet_valid :: proc(t:^Tick,e:core.Entity,ref:core.Record(Ability)) -> ^Ability 
         sheet_report(t,e,row)
         return nil
     }
+    if spans!=nil {spans^=&t.sheets.ability_spans[row]}
     return a
 }
 
@@ -865,10 +885,12 @@ ability_start :: proc(t:^Tick,e:core.Entity,u:^Actor,ref:core.Record(Ability),a:
     }
     state:=core.edit_at(t.states,u.state_row)
     state.ability,state.start=ref,t.tick
-    l.run,l.own,l.span_open,l.span_start,l.end_since=t.tick+1,0,0,{},0
-    l.hit_count,l.targets,l.windows=0,{},{}
+    local_run(l,t.tick+1,0)
     event_push(t,{kind=.Started,entity=e,ability=ref,window=-1})
-    if name:=ability_name_text(&a.action);name!="" {anim.play(t.w.animations,u.animated,name)}
+    if name:=ability_name_text(&a.action);name!="" {
+        l.action_serial=anim.play(t.w.animations,u.animated,name)
+        l.action_refused=l.action_serial==0
+    }
 }
 
 // Ends the running ability at at: its open windows close, their moves stop and its animation
@@ -884,15 +906,17 @@ ability_end :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability,at:Ability_Time,ki
             event_push(t,{kind=.Window_End,entity=e,ability=ref,window=i8(i),cue=w.cue})
             if w.move.velocity!={} {locomotion.remove_moves(t.w.moves,u.driver,MOVE_ID+u32(i))}
         }
-        if kind!=.Completed || a.hold {
-            if name:=ability_name_text(&a.action);name!="" && (next==nil || ability_name_text(&next.action)!=name) {anim.stop(t.w.animations,u.animated,name)}
+        if !u.local.action_refused && (kind!=.Completed || a.hold) {
+            name:=ability_name_text(&a.action)
+            if name!="" && (next==nil || ability_name_text(&next.action)!=name) {
+                anim.stop(t.w.animations,u.animated,name,serial=u.local.action_serial)
+            }
         }
     }
     state:=core.edit_at(t.states,u.state_row)
     state.ability,state.start={},0
     l:=local_edit(t,u)
-    l.run,l.own,l.span_open,l.end_since=0,0,0,0
-    l.hit_count,l.targets,l.windows=0,{},{}
+    local_run(l,0,0)
     event_push(t,{kind=kind,entity=e,ability=ref,window=-1})
 }
 
@@ -911,20 +935,15 @@ time_advance :: proc(t:^Tick,e:core.Entity,u:^Actor) -> (before:Ability_Time) {
     return
 }
 
-// Updates state.span_open from Animation_Events (.Span_Begin / .Span_End) for clip-span-bound
-// windows of the running ability a of entity e. When a.action is set, only events from that
-// action match (unnamed clips are ignored); when a.action is empty, any action or clip matches.
+// A locally requested play owns its spans. Replicas follow the action by name.
 @(private)
-span_advance :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability,at_local:i64) {
-    if t.w.anim_events.ptr==nil || len(t.w.anim_events.items)==0 {return}
-    row:=record_row(t.abilities,u.state.ability)
-    if row<0 || row>=len(t.sheets.ability_spans) {return}
-    cached:=&t.sheets.ability_spans[row]
-    if !cached.any {return}
+span_advance :: proc(t:^Tick,u:^Actor,cached:^Ability_Span_Cache,at_local:i64) {
+    if !cached.any || u.local.action_refused || t.w.anim_events.ptr==nil || len(t.w.anim_events.items)==0 {return}
     spans:=u.local.span_open
     for ev in t.w.anim_events.items {
         if ev.entity!=u.animated || (ev.kind!=.Span_Begin && ev.kind!=.Span_End) {continue}
         if cached.action!=0 && ev.action!=cached.action {continue}
+        if u.local.action_serial!=0 && ev.serial!=u.local.action_serial {continue}
         for hash,i in cached.windows {
             if hash==0 || hash!=ev.name {continue}
             bit:=u16(1)<<u16(i)
@@ -943,27 +962,27 @@ span_advance :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability,at_local:i64) {
 
 // The windows that open or close at at, against before (the tick before).
 @(private)
-windows_advance :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability,before,at:Ability_Time,replica:=false) {
-    row:=record_row(t.abilities,u.state.ability)
+windows_advance :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability,before,at:Ability_Time,
+    spans:^Ability_Span_Cache,replica:=false) {
     for &w,i in a.windows {
         was,is:=ability_window_open(w,t.dt,before,i),ability_window_open(w,t.dt,at,i)
         if is && !was {
             event_push(t,{kind=.Window_Begin,entity=e,ability=u.state.ability,window=i8(i),cue=w.cue})
-            if row>=0 && row<len(t.sheets.ability_spans) {window_cue(t,e,u,&w,t.sheets.ability_spans[row].channels[i])}
+            window_cue(t,e,u,&w,spans.channels[i])
             if !replica && w.move.velocity!={} {
                 velocity:=w.move.velocity
                 if pose,found:=core.get(t.w.worlds,u.driver);found {velocity=mm.quat_rotate(pose.rotation,velocity)}
-                ticks:u32
-                if w.span[0]!=0 {
-                    // Span-bound moves last until .Span_End or ability_end removes them.
-                    ticks=u32(max(ability_ticks(a,t.dt)-at.local,1))
-                } else {
+                // A clip span only ends on a close event.
+                ticks:=max(u32)
+                if w.span[0]==0 {
                     from,to:=window_ticks(w,t.dt)
                     ticks=u32(to-from)
-                    // On the Own clock it lasts until the window closes, which removes it.
-                    if w.clock==.Own {ticks=u32(math.ceil(f32(to-from)/max(pace_tick(t,u.animated),1.0/64)))}
                 }
-                locomotion.add_move(t.w.moves,u.driver,{velocity=velocity,ticks=ticks,mix=w.move.mix,id=MOVE_ID+u32(i)})
+                locomotion.add_move(t.w.moves,u.driver,{
+                    velocity=velocity,ticks=ticks,world_ticks=w.clock==.World,mix=w.move.mix,id=MOVE_ID+u32(i),
+                    priority=w.move.priority,finish_velocity=w.move.finish_velocity,
+                    finish_speed=w.move.finish_speed,
+                })
             }
         }
         if was && !is {

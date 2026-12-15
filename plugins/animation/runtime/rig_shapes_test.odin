@@ -11,7 +11,7 @@ import lib "mirai:std/anim"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
-@(private="file")
+@(private)
 rig_shapes_spline :: proc(points:[4]mm.Vec3) -> Spline_IK_Constraint {
     spline:=SPLINE_IK_CONSTRAINT_DEFAULT
     base.text_set(spline.name[:],"tail")
@@ -91,18 +91,18 @@ spline_ik_replays_goals_without_stable_allocations :: proc(t:^testing.T) {
     testing.expect(t,stable)
     requests:Animation_Requests;defer delete(requests.modifiers.items)
     modifier(&requests,{rig=rig,kind=.Spline_IK,target=spatial_point({1,2,0}),weight=1,enabled=true,goal=true},"tail","end")
-    modifier_take(&modifiers,&characters,&requests,nil,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,nil,0)
     testing.expect_value(t,modifier_override(prepared,.Spline_IK,0,3).target.position,mm.Vec3{1,2,0})
     controls:=SPLINE_CONTROLS
     // Out of reach the chain lies along the curve, and says so.
     for point,i in ([4]mm.Vec3{{0,0,0},{0,1,0},{0,2,0},{0,20,0}}) {modifier(&requests,{rig=rig,kind=.Spline_IK,target=spatial_point(point),weight=1,enabled=true,goal=true},"tail",controls[i])}
-    modifier_take(&modifiers,&characters,&requests,nil,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,nil,0)
     copy(playing_pose(&state,.Local),state.rest[:])
     testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{},nil,{},mm.TRANSFORM_IDENTITY,1.0/60))
     diagnostic,available:=animation_rig_diagnostic(core.ref(&modifiers),rig,.Spline_IK,base.name_hash("tail"))
     testing.expect(t,available && diagnostic.valid && !diagnostic.reached && diagnostic.residual>1)
     for point,i in ([4]mm.Vec3{{0,0,0},{0,.5,0},{0,1,0},{0,1.5,0}}) {modifier(&requests,{rig=rig,kind=.Spline_IK,target=spatial_point(point),weight=1,enabled=true,goal=true},"tail",controls[i])}
-    modifier_take(&modifiers,&characters,&requests,nil,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,nil,0)
     copy(playing_pose(&state,.Local),state.rest[:])
     testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{},nil,{},mm.TRANSFORM_IDENTITY,1.0/60))
     diagnostic,available=animation_rig_diagnostic(core.ref(&modifiers),rig,.Spline_IK,base.name_hash("tail"))
@@ -119,7 +119,7 @@ spatial_bone_and_socket_targets_read_the_sampled_pose_and_keep_their_binding :: 
     testing.expect(t,core.table_append(&worlds,source,core.World_Transform{transform={{20,0,0},1,{1,1,1}}}))
     test_state_sockets(state,{base.name_hash("grip"),3,{{0,.2,0},1,{1,1,1}}})
     target:=spatial_bone(source,"joint3")
-    binding:Spatial_Target_Binding;defer delete(binding.path)
+    binding:Spatial_Target_Binding
     result,ok:=spatial_target_sample(target,&binding,&playback,(^core.Table(core.Transform))(nil),nil,core.read(&worlds))
     testing.expect(t,ok && linalg.length(result.position-mm.Vec3{20,1,0})<1e-5,"the root of a skeleton is its entity, the others its sampled pose")
     target=spatial_socket(source,"grip",{{0,0,.5},1,{1,1,1}})
@@ -162,7 +162,7 @@ follow_switches_spaces_without_a_jump_and_keeps_its_channel_masks :: proc(t:^tes
     follows[0].keep_world=true
     requests:Animation_Requests;defer delete(requests.modifiers.items)
     modifier(&requests,{rig=rig,kind=.Follow,target=spatial_entity(anchor),weight=1,enabled=true,goal=true},"hand")
-    modifier_take(&modifiers,&characters,&requests,nil,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,nil,0)
     copy(playing_pose(&state,.Local),state.rest[:])
     testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,inputs,nil,{},mm.TRANSFORM_IDENTITY,0))
     testing.expect(t,linalg.length(playing_pose(&state,.World)[3].position-before.position)<1e-5,"keep_world: no jump when the target changes")
@@ -192,7 +192,7 @@ ik_holds_the_rotation_it_is_asked_and_look_keeps_its_up_axis :: proc(t:^testing.
     playback:Playback;defer playback_free(&playback)
     transforms:core.Table(core.Transform);defer core.table_destroy(&transforms)
     core.add(&transforms,rig,core.from_math(mm.TRANSFORM_IDENTITY));core.table_settle(&transforms,&entities)
-    constraints_apply(&state,&playback,{problems=&problems},&cache,&transforms,{},0,characters=&characters)
+    constraints_apply(&state,&playback,{problems=&problems},&cache,&transforms,{},0,characters=core.ref(&characters))
     testing.expect_value(t,problems.count,0)
     testing.expect(t,linalg.length(playing_pose(&state,.World)[3].position-ik.target.position)<1e-4 && mm.quat_angle(playing_pose(&state,.World)[3].rotation,turn)<1e-4)
     bent:=mm.quat_axis_angle({0,0,1},.4)
@@ -202,7 +202,7 @@ ik_holds_the_rotation_it_is_asked_and_look_keeps_its_up_axis :: proc(t:^testing.
         iks[0].hold=hold
         testing.expect(t,lib.pose_world(state.parents[:],playing_pose(&state,.Local),playing_pose(&state,.World)))
         held:=playing_pose(&state,.World)[3].rotation
-        constraints_apply(&state,&playback,{problems=&problems},&cache,&transforms,{},0,characters=&characters)
+        constraints_apply(&state,&playback,{problems=&problems},&cache,&transforms,{},0,characters=core.ref(&characters))
         testing.expect(t,linalg.length(playing_pose(&state,.World)[3].position-ik.target.position)<1e-4,"the end reaches whatever it holds")
         kept:=mm.quat_angle(playing_pose(&state,.Local)[3].rotation,bent) if hold==.Joint else mm.quat_angle(playing_pose(&state,.World)[3].rotation,held)
         testing.expect(t,kept<1e-4,"Joint keeps the rotation of the end relative to the joint; World, in the world")
@@ -211,7 +211,7 @@ ik_holds_the_rotation_it_is_asked_and_look_keeps_its_up_axis :: proc(t:^testing.
     look.target=spatial_definition_point({0,.75,-5});look.forward,look.up,look.world_up,look.use_up={0,0,-1},{1,0,0},{0,1,0},true
     test_modifier_profile(&cache,&characters,rig,{look={look}})
     copy(playing_pose(&state,.Local),state.rest[:])
-    constraints_apply(&state,&playback,{problems=&problems},&cache,&transforms,{},0,characters=&characters)
+    constraints_apply(&state,&playback,{problems=&problems},&cache,&transforms,{},0,characters=core.ref(&characters))
     testing.expect_value(t,problems.count,0)
     aimed:=linalg.normalize(look.target.position-playing_pose(&state,.World)[3].position)
     up:=mm.quat_rotate(playing_pose(&state,.World)[3].rotation,{1,0,0})
@@ -260,7 +260,7 @@ named_modifier_goals_follow_their_operation_through_a_reordered_profile :: proc(
     modifier(&w.requests,{rig=rig,kind=.Look,target=spatial_point({1,2,3}),weight=1,enabled=true,goal=true},"head")
     modifier(&w.requests,{rig=rig,kind=.Look,weight=.25,enabled=true},"head")
     modifier(&w.requests,{rig=rig,kind=.Multi_IK,target=spatial_point({7,8,9}),weight=1,enabled=true,goal=true},"hands","Left")
-    modifier_take(&w.modifiers,&profiles,&w.requests,&problems,0)
+    modifier_take(&w.modifiers,core.ref(&profiles),&w.requests,&problems,0)
     prepared:=modifier_rig(core.ref(&w.modifiers),rig)
     testing.expect(t,modifier_override(prepared,.Multi_IK,0,0)!=nil && test_modifier_weight(&w.modifiers,rig,.Look,"head")==.25)
     modifier(&w.requests,{rig=rig,kind=.Look,target=spatial_point({3,4,5}),weight=1,enabled=true,goal=true},"head")
@@ -272,9 +272,10 @@ named_modifier_goals_follow_their_operation_through_a_reordered_profile :: proc(
     if !testing.expect(t,found) {return}
     record.time+=1;assets.revision+=1
     if !testing.expect(t,prepare(&w,&profiles,&skeletons,&app)) {return}
+    prepared=modifier_rig(core.ref(&w.modifiers),rig)
     testing.expect(t,modifier_override(prepared,.Multi_IK,0,1)!=nil && test_modifier_weight(&w.modifiers,rig,.Look,"head")==.25)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
-    modifier_take(&w.modifiers,&profiles,&w.requests,&problems,0)
+    modifier_take(&w.modifiers,core.ref(&profiles),&w.requests,&problems,0)
     context=saved
     testing.expect(t,modifier_override(prepared,.Look,0)==nil && modifier_override(prepared,.Look,1).target.position==mm.Vec3{3,4,5} && test_modifier_weight(&w.modifiers,rig,.Look,"head")==.6)
     testing.expect(t,modifier_override(prepared,.Multi_IK,0,1).target.position==mm.Vec3{9,8,7} && modifier_override(prepared,.Multi_IK,0,0)==nil && problems.count==0)
@@ -285,9 +286,9 @@ named_modifier_goals_follow_their_operation_through_a_reordered_profile :: proc(
     test_character_save(t,directory,"rig",&types,id,{pose={look={eyes},multi_ik={hands}}})
     record.time+=1;assets.revision+=1
     if !testing.expect(t,prepare(&w,&profiles,&skeletons,&app)) {return}
-    modifier_take(&w.modifiers,&profiles,&w.requests,&problems,0)
+    modifier_take(&w.modifiers,core.ref(&profiles),&w.requests,&problems,0)
     testing.expect(t,problems.count==1 && core.problem_find(&problems,rig,"animation.modifier_effector")!=nil && modifier_request_error(&w.modifiers,rig)==.Missing_Effector)
-    modifier_take(&w.modifiers,&profiles,&controls,&problems,0)
+    modifier_take(&w.modifiers,core.ref(&profiles),&controls,&problems,0)
     testing.expect(t,problems.count==2 && core.problem_find(&problems,rig,"animation.modifier_name")!=nil && modifier_request_error(&w.modifiers,rig)==.Missing_Operation && test_modifier_weight(&w.modifiers,rig,.Look,"eyes")==1)
 }
 
@@ -394,7 +395,7 @@ pose_correctives_drive_helper_bones_validate_hostile_inputs_and_stay_allocation_
     // Modifier control scales influence; LOD plain skips correctives.
     requests:Animation_Requests;defer delete(requests.modifiers.items)
     modifier(&requests,{rig=rig,kind=.Corrective,weight=0.5,enabled=true},"dyn_kneepad_l")
-    modifier_take(&modifiers,&characters,&requests,&problems,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,&problems,0)
     copy(playing_pose(&state,.Local),state.rest[:])
     playing_pose(&state,.Local)[1].rotation=mm.quat_axis_angle({1,0,0},half_angle)
     testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{problems=&problems},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
@@ -456,4 +457,22 @@ pose_correctives_drive_helper_bones_validate_hostile_inputs_and_stay_allocation_
     testing.expect_value(t,problems.count,0)
     testing.expectf(t,linalg.length(playing_pose(&state,.Local)[3].position-(state.rest[3].position+chain_b.position))<1e-5,
         "reverse-listed chain B saw A's rotation: got %v want %v",playing_pose(&state,.Local)[3].position,state.rest[3].position+chain_b.position)
+}
+
+@(test)
+spatial_binding_rejects_a_bone_path_past_its_room :: proc(t:^testing.T) {
+    entity:=core.entity_make(1,1)
+    playback:Playback
+    defer playback_free(&playback)
+    append(&playback.states,rig_test_state(entity,SPATIAL_TARGET_DEPTH,1))
+    resize(&playback.rows,2)
+    playback.rows[1]=1
+    binding:Spatial_Target_Binding
+    for depth in ([2]int{SPATIAL_TARGET_DEPTH-1,SPATIAL_TARGET_DEPTH}) {
+        target:=spatial_bone(entity,fmt.tprintf("joint%d",depth))
+        _,ok:=spatial_target_sample(target,&binding,&playback,
+            (^core.Table(core.Transform))(nil),nil,(^core.Table(core.World_Transform))(nil))
+        testing.expect_value(t,ok,depth<SPATIAL_TARGET_DEPTH)
+        testing.expect_value(t,binding.ready,ok)
+    }
 }

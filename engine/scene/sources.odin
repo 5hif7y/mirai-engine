@@ -41,7 +41,7 @@ Source :: struct {
 
 // Destinations of local players whose bodies will appear on the first tick.
 // They stream like seats until the actual bodies take over.
-@(storage,copy=false)
+@(storage,life="transient")
 Opening_Sources :: struct {
     positions:[input.LOCAL_CAPACITY][3]f32,
     count:int,
@@ -92,7 +92,7 @@ scene_sources :: proc(
     sources.revision+=1
 }
 
-@(step="fixed",loops="game editor",stage="input")
+@(step="fixed",loops="game editor",stage="input",stale="World_Transform")
 scene_simulation_sources :: proc(
     sources:^Simulation_Sources,seats:^core.Table(input.Seat,.Read),marks:^core.Table(Streaming_Source,.Read),
     worlds:^core.Table(core.World_Transform,.Read),motions:^core.Table(core.Motion,.Read),problems:^core.Problems,

@@ -35,7 +35,7 @@ bench_animation_optional_feature_discovery :: proc(t:^testing.T) {
         test_character_register(&host_assets,{3,4});defer test_registry_free(&host_assets)
         profile,motion_profile:=action_test_profile(),motion_test_profile();defer {action_profile_free(&profile);motion_test_free(&motion_profile)}
         test_character_seed(&characters,{3,4},{info={animation={1,2}},actions=profile,motion=motion_profile})
-        actions:Action_Runtime;defer actions_runtime_free(&actions)
+        actions:Action_Runtime;defer action_runtime_free(&actions)
         motion:Motion_Runtime;defer motion_runtime_free(&motion)
         requests:Animation_Requests;defer {delete(requests.plays.items);delete(requests.values.items);delete(requests.warps.items);delete(requests.locomotion.items)}
         events:Animation_Events;defer delete(events.items)

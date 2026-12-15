@@ -201,7 +201,7 @@ conflict_resolved :: proc(w:^vcs.Workspace,types:^asset.Types,path:string,whole:
         if why!=nil {why^=fmt.tprintf("%s has no field %q in conflict: its fields in conflict are %s",path,pick,strings.join(names[:],", ",context.temp_allocator))}
         return nil,false,.Invalid_Argument
     }
-    is_scene:=ours.kind==asset.KIND_SCENE
+    is_scene:=asset.scene_kind(ours.kind)
     scene:asset.Scene
     if is_scene {
         if asset.scene_from_document(&scene,types,&ours)!=.None {return nil,false,.Invalid_Argument}

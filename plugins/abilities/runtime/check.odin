@@ -10,13 +10,38 @@ import locomotion "plugins:locomotion/runtime"
 // step reports it as a problem of the user and the API returns it, so both say the same.
 ability_check :: proc(a:^Ability,out:[]u8) -> string {
     if a==nil {return ""}
+    sheet:=a^
+    return sheet_compile(&sheet,out)
+}
+
+// Only the host's copy changes. Absolute and clip windows may overlap the phase chain.
+@(private)
+sheet_compile :: proc(a:^Ability,out:[]u8,duration:^[Ability_Clock]f32=nil,phased:^bool=nil) -> string {
+    if !seconds_ok(a.duration) {return "duration must be finite and nonnegative"}
+    end:[Ability_Clock]f64
+    for &w,i in a.windows {
+        if w.clock>max(Ability_Clock) {return fmt.bprintf(out,"windows[%d].clock must be world or own",i)}
+        if w.phase==0 {continue}
+        if !seconds_ok(w.phase) || w.from!=0 || w.to!=0 || w.span[0]!=0 {
+            return fmt.bprintf(out,"windows[%d] phase needs positive seconds without from, to or span",i)
+        }
+        w.from=f32(end[w.clock])
+        end[w.clock]+=f64(w.phase)
+        w.to,w.phase=f32(end[w.clock]),0
+        if !finite(w.to) || w.to<=w.from {
+            return fmt.bprintf(out,"windows[%d] phase cannot advance the timeline by that duration",i)
+        }
+    }
+    world:=max(a.duration,f32(end[.World]))
+    if duration!=nil {duration^={.World=world,.Own=f32(end[.Own])}}
+    if phased!=nil {phased^=end!={}}
     if a.input.on>max(Ability_Trigger) {return fmt.bprintf(out,"input.on is %d, not a trigger: use none, pressed, released, held or down",u8(a.input.on))}
     if a.input.on!=.None && int(a.input.action)>=inp.ACTION_CAPACITY {return "input.action is outside the input map: pick an action"}
     if !seconds_ok(a.input.hold) {return fmt.bprintf(out,"input.hold is %v: give the seconds the action is held, 0 or more",a.input.hold)}
     if !seconds_ok(a.input.after) {return fmt.bprintf(out,"input.after is %v: give the seconds into a running ability from which the input counts, 0 or more",a.input.after)}
     if a.input.wait>max(Ability_Wait) {return fmt.bprintf(out,"input.wait is %d: use buffer or running",u8(a.input.wait))}
     if a.input.on==.None && (a.input.after!=0 || a.input.wait!=.Buffer) {return "input.after or input.wait is set but input.on is none, so no input fires: give the trigger, or clear them"}
-    if !finite(a.duration) || a.duration<=0 {return fmt.bprintf(out,"duration is %v: give the seconds the ability lasts, above 0",a.duration)}
+    if world==0 && end[.Own]==0 {return "give a positive duration or at least one phase"}
     if !seconds_ok(a.cooldown) {return fmt.bprintf(out,"cooldown is %v: give the seconds before it starts again, 0 or more",a.cooldown)}
     pausing:=false // something pause_modes pauses: a per_second cost or a maintained condition on movement
     for c,i in a.conditions {
@@ -57,10 +82,12 @@ ability_check :: proc(a:^Ability,out:[]u8) -> string {
         } else {
             if !finite(w.from) || !finite(w.to) || w.from<0 || w.from>=w.to {return fmt.bprintf(out,"windows[%d] runs from %v to %v: from must be 0 or more and below to",i,w.from,w.to)}
         }
-        if w.clock>max(Ability_Clock) {return fmt.bprintf(out,"windows[%d].clock is %d: use world or own",i,u8(w.clock))}
-        if !has_span && w.clock==.World && w.to>a.duration {return fmt.bprintf(out,"windows[%d] closes at %v, after the duration %v: close it by then or lengthen the ability",i,w.to,a.duration)}
+        if !has_span && w.clock==.World && w.to>world {return fmt.bprintf(out,"windows[%d] closes at %v, after the duration %v: close it by then or lengthen the ability",i,w.to,world)}
         if text:=modifier_check(w.modify,out);text!="" {return fmt.bprintf(out,"windows[%d].modify %s",i,text)}
         for v in w.move.velocity {if !finite(v) {return fmt.bprintf(out,"windows[%d].move.velocity is not a velocity: give finite metres per second",i)}}
+        if w.move.finish_velocity>max(locomotion.Finish_Velocity) || !seconds_ok(w.move.finish_speed) {
+            return fmt.bprintf(out,"windows[%d].move needs a finish_velocity and a finite nonnegative finish_speed",i)
+        }
         if w.move.mix>max(locomotion.Move_Mix) {return fmt.bprintf(out,"windows[%d].move.mix is %d: use additive or override",i,u8(w.move.mix))}
     }
     return ""

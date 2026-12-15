@@ -6,10 +6,12 @@ import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:editor/api"
 import "mirai:editor/history"
 import "mirai:host"
 import "mirai:platform"
 import "mirai:std/base"
+import "mirai:std/serial"
 import "mirai:ui"
 
 @(private)
@@ -191,9 +193,7 @@ documents_test_has :: proc(f:^Prefab_Fixture,file,name:string) -> bool {
 // ends reaches it, undo too, and an open gesture waits for its end.
 @(test)
 the_steps_of_a_document_reach_its_file_once_it_has_one :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"document-flush")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"document-flush");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     entity_create(s,{name="Rock",named=true})
@@ -226,13 +226,27 @@ the_steps_of_a_document_reach_its_file_once_it_has_one :: proc(t:^testing.T) {
     testing.expect(t,files_flush(s,true) && documents_test_has(f,file,"Oak"))
 }
 
-// The file of the document changed outside the editor: the next flush reads
-// it again, with a new history, and writes nothing over it.
 @(test)
-a_document_reads_its_file_again_when_it_changed_outside :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"document-follow")) {return}
-    defer prefab_fixture_destroy(f)
+an_old_scene_reports_its_version_and_leaves_the_open_document_alone :: proc(t:^testing.T) {
+    f:=prefab_open(t,"document-version");if f==nil {return}
+    s:=&f.s
+    if !testing.expect_value(t,test_document_write(s,"level.scene"),Document_Error.None) {return}
+    file:=scene_file(s,"old.scene")
+    old:asset.Scene
+    if !testing.expect_value(t,asset.scene_init(&old,&f.assets.types,{42,7}),asset.Error.None) {return}
+    defer asset.scene_destroy(&old)
+    old.doc.kind_version=asset.SCENE_VERSION-1
+    if !testing.expect_value(t,asset.scene_save(&old,file),asset.Error.None) {return}
+    error:=scene_open(s,file)
+    testing.expect_value(t,error,Document_Error.Version)
+    expected:=fmt.tprintf("scene version mismatch: expected v%d, got v%d",asset.SCENE_VERSION,old.doc.kind_version)
+    testing.expect_value(t,document_error_text(error,file),expected)
+    testing.expect_value(t,document_path(s.document),"level.scene")
+}
+
+@(test)
+external_changes_keep_the_document_gestures_and_undo_history :: proc(t:^testing.T) {
+    f:=prefab_open(t,"document-follow");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     rock:=entity_create(s,{name="Rock",named=true})
@@ -241,18 +255,48 @@ a_document_reads_its_file_again_when_it_changed_outside :: proc(t:^testing.T) {
     id:=api_entity_id(w,rock)
     if !testing.expect_value(t,test_document_write(s,"level.scene"),Document_Error.None) {return}
     file:=document_file(s.document)
-    testing.expect(t,len(f.edits.steps)>0)
+    steps:=len(f.edits.steps)
+    testing.expect(t,steps>0)
+    s.document.source_stamp[1]-=1
+    testing.expect(t,files_flush(s,true))
+    testing.expect_value(t,len(f.edits.steps),steps)
 
     outside:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&outside,&f.assets.types,file),asset.Error.None) {return}
     asset.scene_entity_rename(&outside,id,"Boulder")
     testing.expect_value(t,asset.scene_save(&outside,file),asset.Error.None)
     asset.scene_destroy(&outside)
-    assets_wrote(s,file)
-
-    testing.expect(t,files_flush(s,true))
-    testing.expect_value(t,entity_name(w,api_entity(w,id)),"Boulder")
+    // No watch event has arrived when the gesture ends.
+    s.document.stale=true
+    for mode in ([]Mode{.Play,.Edit}) {
+        s.mode=mode
+        s.edits.open=mode==.Edit
+        testing.expect(t,!files_flush(s,true))
+        testing.expect_value(t,s.edits.open,mode==.Edit)
+        testing.expect_value(t,s.mode,mode)
+        testing.expect_value(t,len(f.edits.steps),steps)
+    }
+    s.edits.open=false
+    testing.expect(t,!files_flush(s,true))
+    testing.expect_value(t,s.flush.told,Document_Error.External_Change)
+    testing.expect_value(t,entity_name(w,api_entity(w,id)),"Rock")
+    testing.expect_value(t,len(f.edits.steps),steps)
+    testing.expect(t,documents_test_has(f,file,"Boulder"))
+    replacement,read:=os.read_entire_file(file,context.temp_allocator)
+    if !testing.expect(t,read==nil && os.write_entire_file(file,"broken")==nil) {return}
+    testing.expect(t,document_reload(s)!=.None)
+    testing.expect_value(t,entity_name(w,api_entity(w,id)),"Rock")
+    testing.expect_value(t,len(f.edits.steps),steps)
+    if !testing.expect(t,os.write_entire_file(file,replacement)==nil) {return}
+    method:=api.Method{result_id=Api_File_Result}
+    result:Api_File_Result
+    call:=api.Call{method=&method,result=&result,allocator=context.temp_allocator}
+    api_document_reload(s,&call)
+    if !testing.expect(t,!call.failed,call.error.message) {return}
+    testing.expect_value(t,entity_name(edited_world(s),api_entity(edited_world(s),id)),"Boulder")
     testing.expect_value(t,len(f.edits.steps),0)
+    testing.expect(t,!s.document.stale && !document_file_conflict(s) && files_flush(s,true))
+    testing.expect_value(t,s.flush.told,Document_Error.None)
     testing.expect(t,documents_test_has(f,file,"Boulder"))
 }
 
@@ -262,9 +306,7 @@ a_document_reads_its_file_again_when_it_changed_outside :: proc(t:^testing.T) {
 // comes once the scene is open.
 @(test)
 the_tab_of_a_scene_that_opens_loads_from_the_first_frame_until_it_is_resident :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"document-loading")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"document-loading");if f==nil {return}
     s:=&f.s
     rock:=entity_create(s,{name="Rock",named=true})
     core.world_settle(edited_world(s))
@@ -302,4 +344,52 @@ the_tab_of_a_scene_that_opens_loads_from_the_first_frame_until_it_is_resident ::
     _,_,loading:=scene_load_status(s,buffer[:])
     testing.expect(t,!loading)
     testing.expect(t,start_deferred({}) && !start_deferred({headless=true}) && !start_deferred({hidden=true}) && !start_deferred({frames=3}),"a window a person looks at draws before the scene is read")
+}
+
+@(test)
+author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t:^testing.T) {
+    f:=prefab_open(t,"author-revision");if f==nil {return}
+    s:=&f.s
+    state:Api_State
+    f.api.state=&state
+    api_schema_build(s,&state)
+    defer api_schema_free(&state)
+    s.project_root=f.root
+    if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/project.mirai",f.root),`{"name":"Proof"}`)==nil) {return}
+    if !testing.expect_value(t,test_document_write(s,"level.scene"),Document_Error.None) {return}
+    w:=edited_world(s)
+    read_method:=api.Method{params_id=api.Author_Read,result_id=api.Author_Read_Result}
+    params:=api.Author_Read{"level.scene"}
+    result:api.Author_Read_Result
+    read:=api.Call{method=&read_method,params=&params,result=&result,allocator=context.temp_allocator}
+    api_author_read(s,&read)
+    snapshot:struct {revision:string}
+    if !testing.expect(t,!read.failed && serial.text_decode(string(result.document),&snapshot,context.temp_allocator,skip_unknown=true)=="" && snapshot.revision==author_revision(s),read.error.message) {return}
+    request:=api.Author_Apply{kind="scene",verb="patch",expected=snapshot.revision,edits={
+        {asset="level.scene",text=`{"entities":[{"name":"First"}]}`},
+        {asset="level.scene",text=`{"entities":[{"name":"Second"}]}`},
+    }}
+    apply :: proc(s:^Session,request:^api.Author_Apply) -> string {
+        method:=api.Method{params_id=api.Author_Apply,result_id=Author_Result}
+        result:Author_Result
+        call:=api.Call{method=&method,params=request,result=&result,allocator=context.temp_allocator}
+        api_author_apply(s,&call)
+        return call.error.message if call.failed else ""
+    }
+    steps:=len(f.edits.steps)
+    before:=len(core.world_table_of(w,core.Id).entities)
+    if !testing.expect_value(t,apply(s,&request),"") {return}
+    testing.expect_value(t,len(f.edits.steps),steps+1)
+    testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before+2)
+    live:Live_Open
+    s.live=&live
+    testing.expect(t,strings.contains(apply(s,&request),"Live"))
+    s.live=nil
+    testing.expect(t,strings.contains(apply(s,&request),"workspace changed"))
+    testing.expect(t,history.undo(&f.edits,w,&f.selection))
+    testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before)
+    request.expected=author_revision(s)
+    request.edits[1].text="{}"
+    testing.expect(t,apply(s,&request)!="")
+    testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before)
 }

@@ -24,7 +24,7 @@ rows_replace :: proc(e:^Edit,c:^Context,names,values:[]string) -> (message:strin
     made:=make([]u8,len(names)*size,context.temp_allocator)
     ids:=make([]u64,len(names),context.temp_allocator)
     for name,i in names {
-        if !asset.records_name_valid(name) || len(name)>=asset.RECORDS_NAME {return fmt.tprintf("%q is not a name of a row: a word of ASCII letters, digits and _, shorter than %d bytes",name,asset.RECORDS_NAME)}
+        if !asset.records_name_valid(name) {return fmt.tprintf("%q: %s",name,asset.RECORDS_NAME_RULE)}
         for other in names[:i] {
             if other==name {return fmt.tprintf("two rows are named %s: give one another name",name)}
         }

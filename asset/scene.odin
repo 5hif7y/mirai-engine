@@ -6,9 +6,8 @@ import "core:strings"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-// .scene: entities and their components, independent of any ECS. Its header
-// says whether it is a prefab (Header_Flag.Prefab), which copies place by its
-// one root, or a scene, shown and loaded whole.
+// .scene and .prefab share the same tables. The kind selects a whole level
+// or a document placed by its one root.
 //
 //   entities     columns id (the key), parent, order and name
 //   <component>  one table per component type, named as the component:
@@ -34,7 +33,7 @@ import "mirai:std/serial"
 // places in its hierarchy an instance set itself as of that file; updating
 // it from its prefab replaces everything else.
 
-SCENE_VERSION :: 8 // 8: the damage of a Destructible and the strain of a Strain_Field are speeds (cook/upgrade)
+SCENE_VERSION :: 8 // 8: the damage of a Destructible and the strain of a Strain_Field are speeds
 ENTITY_NAME_BYTES :: 64
 OVERRIDE_PATH_BYTES :: 96
 
@@ -95,9 +94,25 @@ Entity_Record :: struct {
     name:string, // a view
 }
 
-scene_init :: proc(scene:^Scene,types:^Types,id:base.Asset_Id,allocator:=context.allocator) -> Error {
+scene_kind :: proc "contextless" (kind:Fourcc) -> bool {
+    return kind==KIND_SCENE || kind==KIND_PREFAB
+}
+
+scene_path_kind :: proc(path:string) -> Fourcc {
+    if strings.has_suffix(path,SCENE_EXTENSION) {return KIND_SCENE}
+    if strings.has_suffix(path,PREFAB_EXTENSION) {return KIND_PREFAB}
+    return 0
+}
+
+scene_path_matches :: proc(path:string,kind:Fourcc) -> bool {
+    expected:=scene_path_kind(path)
+    return expected==kind || expected==0 && !scene_kind(kind)
+}
+
+scene_init :: proc(scene:^Scene,types:^Types,id:base.Asset_Id,allocator:=context.allocator,kind:=KIND_SCENE) -> Error {
+    if !scene_kind(kind) {return .Invalid}
     scene^={types=types}
-    document_init(&scene.doc,KIND_SCENE,id,allocator)
+    document_init(&scene.doc,kind,id,allocator)
     scene.doc.kind_version=SCENE_VERSION
     scene_arrays_init(scene)
     table:=document_table_add(&scene.doc,TABLE_ENTITIES) or_return
@@ -541,19 +556,18 @@ scene_bytes :: proc(scene:^Scene,allocator:=context.allocator) -> (data:[]u8,err
 }
 
 scene_save :: proc(scene:^Scene,path:string,sync:=false) -> Error {
+    if scene_path_kind(path)!=scene.doc.kind {return .Invalid}
     data:=scene_bytes(scene,scene.doc.allocator) or_return
     defer mem.free_bytes(data,scene.doc.allocator)
     return serial.file_write_atomic(path,data,sync)==.None?.None:.IO
 }
 
-// Takes a document as a scene. The document is the scene's from here on; on
-// failure it is destroyed. version: the one the document is of, another than
-// this build's for a step of cook/upgrade, which reads the one before its own.
-scene_from_document :: proc(scene:^Scene,types:^Types,doc:^Document,version:u16=SCENE_VERSION) -> Error {
+// Takes ownership of doc and destroys it on failure.
+scene_from_document :: proc(scene:^Scene,types:^Types,doc:^Document) -> Error {
     scene^={types=types,doc=doc^}
     doc^={}
     scene_arrays_init(scene)
-    error:=scene_adopt(scene,version)
+    error:=scene_adopt(scene)
     if error!=.None {scene_destroy(scene)}
     return error
 }
@@ -578,14 +592,15 @@ scene_load :: proc(scene:^Scene,types:^Types,path:string,allocator:=context.allo
     a:Asset
     asset_load(&a,path,allocator) or_return
     defer asset_close(&a)
+    if scene_path_kind(path)!=a.blob.header.kind {return .Invalid}
     return scene_from_asset(scene,types,&a,allocator)
 }
 
 @(private="file")
-scene_adopt :: proc(scene:^Scene,version:u16) -> Error {
+scene_adopt :: proc(scene:^Scene) -> Error {
     doc,types:=&scene.doc,scene.types
-    if doc.kind!=KIND_SCENE {return .Invalid}
-    if doc.kind_version!=version {return .Version}
+    if !scene_kind(doc.kind) {return .Invalid}
+    if doc.kind_version!=SCENE_VERSION {return .Version}
     entities,found:=document_table(doc,TABLE_ENTITIES)
     if !found || len(doc.tables[entities].columns)!=4 {return .Corrupt}
     if entities!=0 {
@@ -716,7 +731,7 @@ scene_view :: proc(a:^Asset,types:^Types) -> (view:Scene_View,error:Error) {
 
 @(private)
 scene_view_read :: proc(a:^Asset,types:^Types) -> (view:Scene_View,error:Error) {
-    if a.blob.header.kind!=KIND_SCENE {return {},.Invalid}
+    if !scene_kind(a.blob.header.kind) {return {},.Invalid}
     if a.blob.header.kind_version!=SCENE_VERSION {return {},.Version}
     view.ids=asset_rows(a,types,TABLE_ENTITIES,"id",base.Entity_Id) or_return
     view.parents=asset_rows(a,types,TABLE_ENTITIES,"parent",base.Entity_Id) or_return

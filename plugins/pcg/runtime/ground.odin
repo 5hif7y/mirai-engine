@@ -1,6 +1,5 @@
 package pcg
 
-import "base:runtime"
 import "core:math"
 import "core:math/linalg"
 import "core:slice"
@@ -23,7 +22,14 @@ import mm "mirai:std/math"
 // reads it too.
 @(storage)
 Pcg_Ground :: struct {
-    owners:[dynamic]Pcg_Ground_Owner,
+    owners:[dynamic]Ground_Row,
+    layers:core.Pool(Ground_Layers),
+    tiles:core.Pool(Pcg_Ground_Tile),
+    wants:core.Pool(Ground_Want),
+    heights:core.Pool(f32),
+    weights:core.Pool(Layer_Weights),
+    kept:core.Pool(u64),
+    keys:core.Pool(u16),
     data:[2]u64,       // Pcg_Data: entries made and loads
     seen:[3]core.Seen, // the tables of Pcg_Graph, World_Transform and Volume
     streamed:u64,      // the revision of the streaming sources
@@ -34,15 +40,16 @@ Pcg_Ground :: struct {
     zone_seen:[3]core.Seen,         // the tables of Pcg_Zone, Volume and Spline
 }
 Pcg_Ground_Owner :: struct {
+    using row:^Ground_Row,
+    ground:^Pcg_Ground,
+}
+
+Ground_Row :: struct {
     entity:core.Entity,
     cell_size:f32,               // m across its cells
     samples:u32,                 // per side of a whole tile; a cell is samples-1 steps across
     revision:u32,                // raised with the revision of any of its tiles
-    layers:[dynamic]Ground_Layers, // what the weights of its samples are of, at most GROUND_LAYERS_MAX
-    tiles:[dynamic]Pcg_Ground_Tile, // in the order of their coordinates, z then x
-    pools:[dynamic]Ground_Pool,  // the samples of its tiles, a pool for each count of them
-    sparse:[dynamic]Sparse_Tile, // the samples of its sparse tiles, one each
-    cells:[dynamic]Ground_Want,  // the cells it wants a tile of, in their order: those the generator places in
+    layer_group,tile_group,cell_group:int,
     cells_revision:u32,          // raised when they change
     frame:mm.Transform,          // of its cells when they were last asked for
     epoch:u64,                   // and of its entry of Pcg_Data
@@ -57,27 +64,8 @@ Ground_Want :: struct {
 Pcg_Ground_Tile :: struct {
     coord:[2]i32,
     revision:u32,
-    pool,block:u32, // where its samples are: a block of a pool, or with SPARSE_POOL the sparse tile of that index
-}
-SPARSE_POOL :: max(u32)
-// Some samples of the fine grid of the owner over a tile: those keys names
-// (x first, in order), with their heights and weights, and where points are
-// kept out of it.
-Sparse_Tile :: struct {
-    coord:[2]i32,
-    keys:[dynamic]u16,
-    heights:[dynamic]f32,
-    weights:[dynamic]Layer_Weights,
-    kept:[KEPT_WORDS]u64,
-}
-// The samples of the tiles of an owner with the same count per side, a block
-// for each: a tile that takes another count leaves its block to the last.
-Ground_Pool :: struct {
-    samples:u32,
-    heights:[dynamic]f32,           // samples*samples of each block, x first; NaN where there is no ground
-    weights:[dynamic]Layer_Weights, // of each height
-    kept:[dynamic]u64,              // KEPT_WORDS of each block (Pcg_Ground_Cell.kept)
-    coords:[dynamic][2]i32,         // the tile of each block
+    samples:u32, // per side, zero for the sparse samples named by keys
+    keys,heights,weights,kept:int,
 }
 
 // The materials of the four weights of a ground (core.Ground_Hit.layers).
@@ -128,75 +116,78 @@ ground_request :: proc(requests:^Pcg_Ground_Requests,entity:core.Entity,coord:[2
     core.offer(&requests.cells,Ground_Request{entity,coord})
 }
 
-// Bytes the ground cache holds for an owner, by the room of its lists: what a
-// copy of the world (Play, a rollback) copies of it.
-ground_owner_bytes :: proc "contextless" (owner:^Pcg_Ground_Owner) -> (bytes:int) {
-    room :: #force_inline proc "contextless" (list:[dynamic]$T) -> int {return cap(list)*size_of(T)}
-    bytes=size_of(Pcg_Ground_Owner)+room(owner.layers)+room(owner.tiles)+room(owner.pools)+room(owner.sparse)+room(owner.cells)
-    for &pool in owner.pools {bytes+=room(pool.heights)+room(pool.weights)+room(pool.kept)+room(pool.coords)}
-    for &tile in owner.sparse {bytes+=room(tile.keys)+room(tile.heights)+room(tile.weights)}
+ground_tiles :: #force_inline proc "contextless" (owner:Pcg_Ground_Owner) -> []Pcg_Ground_Tile {
+    return core.pool_items(&owner.ground.tiles,owner.tile_group)
+}
+
+ground_wanted :: #force_inline proc "contextless" (owner:Pcg_Ground_Owner) -> []Ground_Want {
+    return core.pool_items(&owner.ground.wants,owner.cell_group)
+}
+
+// Logical bytes of the owner's tiles, including sparse samples.
+ground_owner_bytes :: proc "contextless" (owner:Pcg_Ground_Owner) -> (bytes:int) {
+    g:=owner.ground
+    bytes=size_of(Ground_Row)+len(ground_wanted(owner))*size_of(Ground_Want)+
+        len(core.pool_items(&g.layers,owner.layer_group))*size_of(Ground_Layers)
+    for tile in ground_tiles(owner) {
+        bytes+=size_of(Pcg_Ground_Tile)+len(core.pool_items(&g.keys,tile.keys))*size_of(u16)+
+            len(core.pool_items(&g.heights,tile.heights))*(size_of(f32)+size_of(Layer_Weights))+KEPT_WORDS*size_of(u64)
+    }
     return
 }
 
-// Bytes the whole ground cache holds, owners and queues.
-ground_bytes :: proc "contextless" (g:^Pcg_Ground) -> (bytes:int) {
-    if g==nil {return}
-    bytes=size_of(Pcg_Ground)+(cap(g.owners)-len(g.owners))*size_of(Pcg_Ground_Owner)+cap(g.queue)*size_of(Pcg_Ground_Task)+cap(g.zones)*size_of(Zone_Seen)
-    for &owner in g.owners {bytes+=ground_owner_bytes(&owner)}
+ground_bytes :: proc "contextless" (g:^Pcg_Ground) -> int {
+    if g==nil {return 0}
+    room :: proc "contextless" (p:^core.Pool($T)) -> int {
+        return cap(p.values)*size_of(T)+cap(p.groups)*size_of(core.Pool_Group)
+    }
+    return size_of(Pcg_Ground)+cap(g.owners)*size_of(Ground_Row)+cap(g.queue)*size_of(Pcg_Ground_Task)+
+        cap(g.zones)*size_of(Zone_Seen)+room(&g.layers)+room(&g.tiles)+room(&g.wants)+
+        room(&g.heights)+room(&g.weights)+room(&g.kept)+room(&g.keys)
+}
+
+ground_owner :: proc "contextless" (g:^Pcg_Ground,entity:core.Entity) -> Pcg_Ground_Owner {
+    if g!=nil {for &row in g.owners {if row.entity==entity {return {&row,g}}}}
+    return {}
+}
+
+ground_tile_find :: proc "contextless" (owner:Pcg_Ground_Owner,coord:[2]i32) -> int {
+    if owner.row==nil {return -1}
+    tiles:=ground_tiles(owner)
+    at:=coord_lower(tiles,coord)
+    return at<len(tiles) && tiles[at].coord==coord?at:-1
+}
+
+ground_wants :: proc "contextless" (owner:Pcg_Ground_Owner,coord:[2]i32) -> (near:f32,wanted:bool) {
+    cells:=ground_wanted(owner)
+    at:=coord_lower(cells,coord)
+    if at<len(cells) && cells[at].coord==coord {return cells[at].near,true}
     return
 }
 
-ground_owner :: proc "contextless" (g:^Pcg_Ground,entity:core.Entity) -> ^Pcg_Ground_Owner {
-    if g==nil {return nil}
-    for &owner in g.owners {if owner.entity==entity {return &owner}}
-    return nil
-}
-
-// The tile of a cell; -1 when the owner has none.
-ground_tile_find :: proc "contextless" (owner:^Pcg_Ground_Owner,coord:[2]i32) -> int {
-    at:=coord_lower(owner.tiles[:],coord)
-    return at<len(owner.tiles) && owner.tiles[at].coord==coord?at:-1
-}
-
-// Whether the owner wants a tile of a cell, and how near the sources are to it.
-ground_wants :: proc "contextless" (owner:^Pcg_Ground_Owner,coord:[2]i32) -> (near:f32,wanted:bool) {
-    at:=coord_lower(owner.cells[:],coord)
-    if at<len(owner.cells) && owner.cells[at].coord==coord {return owner.cells[at].near,true}
-    return
-}
-
-// The ground of a cell as the generator reads it: absent when no tile is
-// known; revision, that of its tile.
-ground_cell :: proc "contextless" (owner:^Pcg_Ground_Owner,coord:[2]i32) -> (ground:Pcg_Ground_Cell,revision:u32) {
-    if owner==nil {return {absent=true},0}
+ground_cell :: proc "contextless" (owner:Pcg_Ground_Owner,coord:[2]i32) -> (ground:Pcg_Ground_Cell,revision:u32) {
     at:=ground_tile_find(owner,coord)
     if at<0 {return {absent=true},0}
-    tile:=owner.tiles[at]
-    if tile.pool==SPARSE_POOL {
-        sparse:=&owner.sparse[tile.block]
-        if owner.samples<2 {return {absent=true},0}
-        return Pcg_Ground_Cell{cell_size=owner.cell_size,samples=int(owner.samples),heights=sparse.heights[:],weights=sparse.weights[:],layers=owner.layers[:],kept=sparse.kept[:],keys=sparse.keys[:]},tile.revision
-    }
-    pool:=&owner.pools[tile.pool]
-    n:=int(pool.samples)
+    tile:=ground_tiles(owner)[at]
+    g:=owner.ground
+    n:=tile.samples if tile.samples!=0 else owner.samples
     if n<2 {return {absent=true},0}
-    first:=int(tile.block)*n*n
-    return Pcg_Ground_Cell{cell_size=owner.cell_size,samples=n,heights=pool.heights[first:][:n*n],weights=pool.weights[first:][:n*n],layers=owner.layers[:],kept=pool.kept[int(tile.block)*KEPT_WORDS:][:KEPT_WORDS]},tile.revision
+    return Pcg_Ground_Cell{cell_size=owner.cell_size,samples=int(n),
+        heights=core.pool_items(&g.heights,tile.heights),weights=core.pool_items(&g.weights,tile.weights),
+        layers=core.pool_items(&g.layers,owner.layer_group),kept=core.pool_items(&g.kept,tile.kept),
+        keys=core.pool_items(&g.keys,tile.keys)},tile.revision
 }
 
-// The samples per side of the grid of the tile of a cell; 0 without one.
-ground_tile_samples :: proc "contextless" (owner:^Pcg_Ground_Owner,coord:[2]i32) -> u32 {
-    if owner==nil {return 0}
+ground_tile_samples :: proc "contextless" (owner:Pcg_Ground_Owner,coord:[2]i32) -> u32 {
     at:=ground_tile_find(owner,coord)
     if at<0 {return 0}
-    return owner.tiles[at].pool==SPARSE_POOL?owner.samples:owner.pools[owner.tiles[at].pool].samples
+    n:=ground_tiles(owner)[at].samples
+    return n if n!=0 else owner.samples
 }
 
-// Whether the tile of a cell keeps only some of its samples.
-ground_tile_sparse :: proc "contextless" (owner:^Pcg_Ground_Owner,coord:[2]i32) -> bool {
-    if owner==nil {return false}
+ground_tile_sparse :: proc "contextless" (owner:Pcg_Ground_Owner,coord:[2]i32) -> bool {
     at:=ground_tile_find(owner,coord)
-    return at>=0 && owner.tiles[at].pool==SPARSE_POOL
+    return at>=0 && ground_tiles(owner)[at].samples==0
 }
 
 // The four samples of a grid of samples a side around x and z from the
@@ -304,175 +295,71 @@ cell_corner :: proc "contextless" (cell_size:f32,coord:[2]i32) -> [3]f32 {return
 // The index of a Ground_Layers in those of an owner, added when it is not
 // there; false when the owner has GROUND_LAYERS_MAX or no memory for more.
 @(private)
-ground_layers_index :: proc(owner:^Pcg_Ground_Owner,layers:Ground_Layers) -> (index:u8,ok:bool) {
-    for held,i in owner.layers {if held==layers {return u8(i),true}}
-    if len(owner.layers)>=GROUND_LAYERS_MAX {return}
-    if _,error:=append(&owner.layers,layers);error!=nil {return}
-    return u8(len(owner.layers)-1),true
+ground_layers_index :: proc(owner:Pcg_Ground_Owner,layers:Ground_Layers) -> (index:u8,ok:bool) {
+    group:=&owner.ground.layers
+    sets:=core.pool_items(group,owner.layer_group)
+    for held,i in sets {if held==layers {return u8(i),true}}
+    if len(sets)>=GROUND_LAYERS_MAX || !core.pool_append(group,&owner.layer_group,layers) {return}
+    return u8(len(sets)),true
 }
 
-// The whole tile of a cell to write, made when it is not there or has
-// another count of samples (its heights NaN, its weights 0). The writer
-// raises its revision and the owner's.
 @(private)
-ground_tile :: proc(owner:^Pcg_Ground_Owner,coord:[2]i32,samples:u32) -> (heights:[]f32,weights:[]Layer_Weights,kept:[]u64,tile:^Pcg_Ground_Tile) {
-    at:=coord_lower(owner.tiles[:],coord)
-    found:=at<len(owner.tiles) && owner.tiles[at].coord==coord
-    sparse:=found && owner.tiles[at].pool==SPARSE_POOL
-    n:=samples
-    if n<2 {return}
-    if !found || sparse || owner.pools[owner.tiles[at].pool].samples!=n {
-        p:=-1
-        for pool,i in owner.pools {if pool.samples==n {p=i;break}}
-        if p<0 {
-            if _,error:=append(&owner.pools,Ground_Pool{samples=n});error!=nil {return}
-            p=len(owner.pools)-1
-        }
-        block,made:=pool_block_add(&owner.pools[p],coord)
-        if !made {return}
-        if found {
-            tile_samples_free(owner,owner.tiles[at])
-            owner.tiles[at].pool,owner.tiles[at].block=u32(p),block
-        } else if _,error:=inject_at(&owner.tiles,at,Pcg_Ground_Tile{coord=coord,pool=u32(p),block=block});error!=nil {
-            pool_block_free(owner,u32(p),block)
-            return
-        }
+tile_samples_free :: proc(g:^Pcg_Ground,tile:^Pcg_Ground_Tile) {
+    core.pool_resize(&g.keys,&tile.keys,0)
+    core.pool_resize(&g.heights,&tile.heights,0)
+    core.pool_resize(&g.weights,&tile.weights,0)
+    core.pool_resize(&g.kept,&tile.kept,0)
+}
+
+// Stage a change of resolution before releasing the samples of the old tile.
+@(private)
+ground_tile :: proc(owner:Pcg_Ground_Owner,coord:[2]i32,samples:u32,count:int) -> ^Pcg_Ground_Tile {
+    g:=owner.ground
+    tiles:=ground_tiles(owner)
+    at:=coord_lower(tiles,coord)
+    found:=at<len(tiles) && tiles[at].coord==coord
+    if found && tiles[at].samples==samples && len(core.pool_items(&g.heights,tiles[at].heights))==count {
+        return &tiles[at]
     }
-    tile=&owner.tiles[at]
-    pool:=&owner.pools[tile.pool]
-    side:=int(n)*int(n)
-    first:=int(tile.block)*side
-    return pool.heights[first:][:side],pool.weights[first:][:side],pool.kept[int(tile.block)*KEPT_WORDS:][:KEPT_WORDS],tile
-}
-
-// Writes the sparse tile of a cell with the samples keys names: false when
-// it held them already, or memory ran out and it keeps what it had. It raises
-// the revision of the tile and the owner's.
-@(private)
-ground_sparse_write :: proc(owner:^Pcg_Ground_Owner,coord:[2]i32,keys:[]u16,heights:[]f32,weights:[]Layer_Weights,kept:[]u64) -> bool {
-    at:=coord_lower(owner.tiles[:],coord)
-    found:=at<len(owner.tiles) && owner.tiles[at].coord==coord
-    if found && owner.tiles[at].pool==SPARSE_POOL {
-        held:=&owner.sparse[owner.tiles[at].block]
-        if slice.equal(held.keys[:],keys) && same_heights(held.heights[:],heights) && slice.equal(held.weights[:],weights) && slice.equal(held.kept[:],kept) {return false}
-        if resize(&held.keys,len(keys))!=nil || resize(&held.heights,len(keys))!=nil || resize(&held.weights,len(keys))!=nil {return false}
-        copy(held.keys[:],keys);copy(held.heights[:],heights);copy(held.weights[:],weights);copy(held.kept[:],kept)
-    } else {
-        made:=Sparse_Tile{coord=coord}
-        e0,e1,e2,e3:runtime.Allocator_Error
-        made.keys,e0=make([dynamic]u16,len(keys))
-        made.heights,e1=make([dynamic]f32,len(keys))
-        made.weights,e2=make([dynamic]Layer_Weights,len(keys))
-        if e0==nil && e1==nil && e2==nil {_,e3=append(&owner.sparse,made)}
-        if e0!=nil || e1!=nil || e2!=nil || e3!=nil {
-            delete(made.keys);delete(made.heights);delete(made.weights)
-            return false
-        }
-        copy(made.keys[:],keys);copy(made.heights[:],heights);copy(made.weights[:],weights)
-        block:=u32(len(owner.sparse)-1)
-        copy(owner.sparse[block].kept[:],kept)
-        if found {
-            tile_samples_free(owner,owner.tiles[at])
-            owner.tiles[at].pool,owner.tiles[at].block=SPARSE_POOL,block
-        } else if _,error:=inject_at(&owner.tiles,at,Pcg_Ground_Tile{coord=coord,pool=SPARSE_POOL,block=block});error!=nil {
-            sparse_free(owner,block)
-            return false
-        }
+    made:=Pcg_Ground_Tile{coord=coord,samples=samples}
+    if !core.pool_resize(&g.heights,&made.heights,count) ||
+        !core.pool_resize(&g.weights,&made.weights,count) ||
+        !core.pool_resize(&g.kept,&made.kept,KEPT_WORDS) ||
+        samples==0 && !core.pool_resize(&g.keys,&made.keys,count) ||
+        !found && !core.pool_resize(&g.tiles,&owner.tile_group,len(tiles)+1) {
+        tile_samples_free(g,&made)
+        return nil
     }
-    owner.revision+=1
-    owner.tiles[at].revision=owner.revision
-    return true
-}
-
-@(private)
-tile_samples_free :: proc(owner:^Pcg_Ground_Owner,tile:Pcg_Ground_Tile) {
-    if tile.pool==SPARSE_POOL {sparse_free(owner,tile.block)} else {pool_block_free(owner,tile.pool,tile.block)}
-}
-
-// Lets go of a sparse tile: the last takes its place.
-@(private)
-sparse_free :: proc(owner:^Pcg_Ground_Owner,block:u32) {
-    gone:=&owner.sparse[block]
-    delete(gone.keys);delete(gone.heights);delete(gone.weights)
-    last:=len(owner.sparse)-1
-    if int(block)!=last {
-        owner.sparse[block]=owner.sparse[last]
-        if at:=ground_tile_find(owner,owner.sparse[block].coord);at>=0 {owner.tiles[at].block=block}
+    if found {tile_samples_free(g,&tiles[at])}
+    else {
+        tiles=ground_tiles(owner)
+        copy(tiles[at+1:],tiles[at:])
     }
-    pop(&owner.sparse)
+    tiles[at]=made
+    return &tiles[at]
 }
 
-// A block at the end of a pool for the tile of coord, without ground.
 @(private)
-pool_block_add :: proc(pool:^Ground_Pool,coord:[2]i32) -> (block:u32,ok:bool) {
-    side:=int(pool.samples)*int(pool.samples)
-    first:=len(pool.heights)
-    // They grow by doubling: tile after tile does not copy them all each time.
-    if first+side>cap(pool.heights) && reserve(&pool.heights,max(first+side,2*cap(pool.heights)))!=nil {return}
-    if first+side>cap(pool.weights) && reserve(&pool.weights,max(first+side,2*cap(pool.weights)))!=nil {return}
-    words:=len(pool.kept)
-    if words+KEPT_WORDS>cap(pool.kept) && reserve(&pool.kept,max(words+KEPT_WORDS,2*cap(pool.kept)))!=nil {return}
-    if resize(&pool.heights,first+side)!=nil {return}
-    if resize(&pool.weights,first+side)!=nil {base.truncate(&pool.heights,first);return}
-    if resize(&pool.kept,words+KEPT_WORDS)!=nil {base.truncate(&pool.heights,first);base.truncate(&pool.weights,first);return}
-    if _,error:=append(&pool.coords,coord);error!=nil {base.truncate(&pool.heights,first);base.truncate(&pool.weights,first);base.truncate(&pool.kept,words);return}
-    for &h in pool.heights[first:] {h=NO_GROUND}
-    for &w in pool.weights[first:] {w={}}
-    for &w in pool.kept[words:] {w=0}
-    return u32(len(pool.coords)-1),true
-}
-
-// Lets go of a block of a pool: the last block takes its place.
-@(private)
-pool_block_free :: proc(owner:^Pcg_Ground_Owner,p,block:u32) {
-    pool:=&owner.pools[p]
-    side:=int(pool.samples)*int(pool.samples)
-    last:=len(pool.coords)-1
-    if int(block)!=last {
-        copy(pool.heights[int(block)*side:][:side],pool.heights[last*side:][:side])
-        copy(pool.weights[int(block)*side:][:side],pool.weights[last*side:][:side])
-        copy(pool.kept[int(block)*KEPT_WORDS:][:KEPT_WORDS],pool.kept[last*KEPT_WORDS:][:KEPT_WORDS])
-        moved:=pool.coords[last]
-        pool.coords[block]=moved
-        if at:=ground_tile_find(owner,moved);at>=0 {owner.tiles[at].block=block}
-    }
-    base.truncate(&pool.heights,last*side)
-    base.truncate(&pool.weights,last*side)
-    base.truncate(&pool.kept,last*KEPT_WORDS)
-    base.truncate(&pool.coords,last)
-}
-
-ground_owner_destroy :: proc(owner:^Pcg_Ground_Owner) {
-    for &pool in owner.pools {delete(pool.heights);delete(pool.weights);delete(pool.kept);delete(pool.coords)}
-    for &sparse in owner.sparse {delete(sparse.keys);delete(sparse.heights);delete(sparse.weights)}
-    delete(owner.pools);delete(owner.tiles);delete(owner.sparse);delete(owner.layers);delete(owner.cells)
-    owner^={}
-}
-
-// Takes the tile of index at away: its cell has no ground known again.
-@(private)
-ground_tile_remove :: proc(owner:^Pcg_Ground_Owner,at:int) {
-    tile:=owner.tiles[at]
-    ordered_remove(&owner.tiles,at)
-    tile_samples_free(owner,tile)
+ground_tile_remove :: proc(owner:Pcg_Ground_Owner,at:int) {
+    tiles:=ground_tiles(owner)
+    tile_samples_free(owner.ground,&tiles[at])
+    copy(tiles[at:],tiles[at+1:])
+    core.pool_resize(&owner.ground.tiles,&owner.tile_group,len(tiles)-1)
     owner.revision+=1
 }
 
-// Forgets every tile of an owner, whose tiles take samples from here on.
 @(private)
-ground_owner_reset :: proc(owner:^Pcg_Ground_Owner,samples:u32,cell_size:f32) {
-    if len(owner.tiles)>0 {owner.revision+=1}
-    clear(&owner.tiles)
-    for &pool in owner.pools {clear(&pool.heights);clear(&pool.weights);clear(&pool.kept);clear(&pool.coords)}
-    for &sparse in owner.sparse {delete(sparse.keys);delete(sparse.heights);delete(sparse.weights)}
-    clear(&owner.sparse)
-    clear(&owner.layers)
+ground_owner_reset :: proc(owner:Pcg_Ground_Owner,samples:u32,cell_size:f32) {
+    tiles:=ground_tiles(owner)
+    if len(tiles)>0 {owner.revision+=1}
+    for i:=len(tiles)-1;i>=0;i-=1 {tile_samples_free(owner.ground,&tiles[i])}
+    core.pool_resize(&owner.ground.tiles,&owner.tile_group,0)
+    core.pool_resize(&owner.ground.layers,&owner.layer_group,0)
     owner.samples,owner.cell_size=samples,cell_size
 }
 
 pcg_ground_destroy :: proc(g:^Pcg_Ground) {
-    for &owner in g.owners {ground_owner_destroy(&owner)}
-    delete(g.owners);delete(g.queue);delete(g.zones)
+    core.value_free(g,type_info_of(Pcg_Ground))
     g^={}
 }
 

@@ -56,10 +56,24 @@ game_fire :: proc(players:^core.Table(Player,.Read),actions:inp.Input_Of(Action)
   the origin, direction and rotation of the camera that player saw the tick through, in any camera
   mode: the view of its seat, which the network sends with its actions, so the server aims as the
   player saw. No eye height or look angles in game code.
-- Contexts (a menu with its own bindings): `inp.action_default_in` and, in `^inp.Context_Requests`,
-  `inp.input_context_enter` and `inp.input_context_leave`; chords: `inp.binding_chord`. Block
-  actions while a menu is open with `inp.input_block(seats,owner,seat)` and `inp.input_unblock`;
-  a seat whose look is blocked leaves the mouse free and keeps driving its body.
+
+## Input contexts
+
+Use `inp.action_default_in` to put actions in an `inp.Input_Context`. Shared controls need
+different contexts or modifiers (`inp.binding_chord`) to avoid `input.duplicate_binding`.
+
+Call `inp.input_context_enter(requests,owner,seat,ctx)` with `requests:^inp.Context_Requests`.
+The newest context takes its controls first, or all controls below it with `modal=true`.
+Use `core.NONE` for all local seats. Destroying the owner or calling
+`inp.input_context_leave(requests,owner)` removes its single entry.
+
+Changes from `intent` apply the same tick. Movement switches at once and buttons await release.
+Pass `ignore_held_until_release=true` to filter held keys and buttons on newly active bindings
+at entry and exit, including digital directions. Other bindings still work. Saves restore held
+controls and context order on surviving seats.
+
+To block actions while a menu is open, use `inp.input_block(seats,owner,seat)` and
+`inp.input_unblock`. A seat whose look is blocked leaves the mouse free and keeps driving its body.
 
 ## Seats and bodies
 

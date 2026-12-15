@@ -40,8 +40,7 @@ follow their entity's transform.
   Presets `joint_{fixed,spherical,revolute,prismatic,distance}`. Two static bodies (static
   colliders, or one jointed to the world) are at rest: no solver joint, no capacity, no error; it
   is made from the frames it took once one moves. A joint whose `a` and `b` are one body is
-  `Invalid_Bodies`. Scenes before `SCENE_VERSION` 7 move a parent-relative frame into `a_anchor`
-  (`cook/upgrade/scene_6`).
+  `Invalid_Bodies`.
 - A rider of an `input.Mount` (`core.Carried`), and what hangs from it, has no body or compound
   shape until it gets off; a `core.place` on an entity without a made body writes its `Transform`
   (under its parent), where the body is then made.
@@ -95,9 +94,10 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
 - Static colliders without a `Rigid_Body` attach as shapes on the world static body (`body_of` is
   none; kinematic moves/manipulations/joints promote them to an owned static body).
 - `Physics_Settings` fixes capacities at world creation (`hulls`, `meshes`, `heightfields`,
-  `events`, `breakables`/`pieces`/`bonds`). `Physics_State` (`copy`/`swap`/`free`,
-  `reset="state_reset"`, `shared`) stores `sim.World`, dense `Entity_Map` links, chunk-stamped copy
-  state (`state_copy_kept` for history), and XXH3-hashed shared geometry slots (`Collider_Meshes`
+  `events`, `breakables`/`pieces`/`bonds`). `Physics_State` is a shared storage with
+  `physics_state_copy`, `physics_state_swap`, `physics_state_free`, `physics_state_diff` and
+  `physics_state_reset`. It holds `sim.World`, dense `Entity_Map` links, chunk-stamped copy state
+  (`physics_state_copy_kept` for history) and XXH3-hashed shared geometry slots (`Collider_Meshes`
   caches per-app mesh data).
 - **Zero disk/BVH stalls on ticks:** `.mesh` reads and BVH builds run asynchronously in jobs
   (resimulation waits; bodies wait in reconciliation while load stays busy). A collision-only
@@ -204,7 +204,17 @@ Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`
 - **Layered moves (`Layered_Move`):** `add_move`/`remove_moves` (`Additive` velocity or `Override`
   replacing gravity/ground; carries animation root motion, and `turn` of the yaw, which faces the
   body instead of its look while it lasts; bad request -> `locomotion.request`). The body's velocity
-  is `core.Motion.linear` (`Character_State` has no copy).
+  is `core.Motion.linear` (`Character_State` has no copy). Slots keep ascending `priority` and
+  insertion order on ties. The last override masks earlier velocity, turn and finish policies.
+  All layers spend ticks, including masked ones. They count the character's own time unless
+  `world_ticks` is set. When contributing layers end together, the highest priority explicit
+  finish wins. Ties favor `Zero`, then the lowest `Clamp` speed in own-time m/s. `Preserve`
+  leaves any pending finish alone. An active override discards the finish before the next drive.
+  A save or rollback keeps the slot order, fractional ticks, and any finish still to apply.
+- **Resuming movement.** Saves keep the mode, suspension, scales, jump and crouch edges, last
+  drive, slide and climb progress. The first drive reads the saved support and water sample
+  from `Character_State`. A climb already in progress continues from its saved endpoints and pose
+  while physics rebuilds the capsule.
 - **Launch:** `launch(requests, e, velocity, mix)` adds a velocity (or with `Override` replaces it)
   on the next tick in one request: the `Character_Move` gets the change as `launch`, its air drive
   heads there and `Airborne` keeps the ground from braking it; a walk falls with `jumped` (no

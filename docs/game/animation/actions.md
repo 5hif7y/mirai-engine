@@ -35,6 +35,50 @@ a duration, written once on the clip, so retiming the clip moves them. The other
 clip of an action are its windows, which arrive as `Span_Begin` and `Span_End` events, `name`
 the span ([events](../animation.md#one-event-loop)).
 
+### Suppress layers during a span
+
+An action's `suppress_layers` applies throughout the action. To release the feet and IK just
+during the pull of a climb, include this `span_suppressions` row alongside the layers, actions
+and sections in `animation.action.set`. The method replaces those tables together.
+
+```json
+{
+  "span_suppressions": [
+    {"action":"Climb","span":"pull","suppress_layers":["Grounding","IK"]}
+  ]
+}
+```
+
+The clip must contain a span named `pull` with a duration. The extra suppression fades in while
+the span is active and fades back when it closes. A span open through the action's last sample
+releases over the action's `fade_out`. `IK` covers two-bone, multi and spline IK.
+
+### Stop a specific play
+
+Keep the serial returned by `play`. Zero means the request could not be queued. A queued action
+still follows the priority and cancellation rules of its slot.
+
+```odin
+serial := anim.play(requests,e,"Climb")
+// Later, after a cancellation request for this play
+if serial != 0 {anim.stop(requests,e,serial=serial)}
+```
+
+A late stop for a replaced play leaves the new play alone, even if both have the same name.
+`anim.stop(requests,e,"Climb")` targets the current play by name. When both name and serial
+are given, both must match. Read the active serial with `anim.action_serial(runtime,e,"Climb")`
+or use `serial` on action events. Moving a running action to a section returns its original
+serial. The move and subsequent events keep that serial, including on replicated rigs.
+
+On a prop playing a plain `.anim`, `serial := anim.play(requests,prop,"Open")` starts the clip
+once. Use `anim.stop(requests,prop,serial=serial)` to stop just that occurrence. A replay of
+the clip gets a fresh serial, so a delayed stop cannot interrupt it.
+
+A [saved game](../core/saves.md) resumes active actions at their saved time, section and serial.
+New plays get serials above the restored ones.
+Open windows still send `Span_End` when they close. Loading does not repeat `Started`,
+`Span_Begin` or markers already crossed. A pending `Finish_Section` stop still takes effect.
+
 Use `play_clip` to layer an ad-hoc clip without an action definition. A named layer supplies
 its mask. For an additive clip, its first frame supplies the reference unless the layer defines
 one. Add `asset` to play a clip from a specific .anim and `next_clip` to follow it on natural end.

@@ -67,7 +67,7 @@ Shown :: struct {
 // The colors of the Painted entities of the world the renderer draws, in
 // the renderer. They load again when an asset file, the Painted rows or the
 // world change, and go to the instances again when those change.
-@(storage,host)
+@(storage,life="host")
 Paint_Render :: struct {
     shown:[PAINTED_SHOWN]Shown,
     count:int,

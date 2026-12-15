@@ -57,10 +57,10 @@ Instantiate_Desc :: struct {
 
 Capture_Desc :: struct {
     root:core.Entity,      // only this entity and what is under it, the one root of its scene: a prefab; none: every root with an Id
-    previous:^asset.Scene, // the document the world came from, whose kind (Header_Flag.Prefab) the capture keeps
+    previous:^asset.Scene, // the document the world came from, whose kind the capture keeps
     id:base.Asset_Id,      // zero: the id of previous
     entities:[]core.Entity, // when given, only these, as roots without what is under them; their Entity fields keep the Id of an entity left out
-    sections:bool,          // also what hangs from a Scene_Reference, which its own scene keeps otherwise: a saved game
+    saved:bool,             // a saved game includes loaded sections and runtime progress
     section:core.Entity,    // only what hangs from this Scene_Reference, as its own scene, with the Ids of that scene
     excluded:[]typeid,      // components left out: what a network session keeps on entities, which a saved game does not
     temporary_ids:map[core.Entity]base.Entity_Id, // identities used only in this capture; 0: left out with what is under it, also when it has an Id
@@ -96,8 +96,8 @@ Spawner :: struct {
     problems:^core.Problems,
 }
 
-// Places a copy of a prefab, a scene of the assets with one root, by its path
-// ("pets/Dog.scene") or its id, and gives back its root, whose rows wait for
+// Places a copy of a prefab with one root by its path
+// ("pets/Dog.prefab") or its id, and gives back its root, whose rows wait for
 // the end of the function. NONE when it did not spawn, which is the problem
 // scene.spawn that says why. A prefab that is not loaded, or that takes
 // something that is not, is read in jobs: its root comes at once with its
@@ -111,7 +111,8 @@ spawn_path :: proc(s:Spawner,path:string,at:core.Transform={},parent:=core.NONE,
     error:=Error.No_Assets
     if s.assets!=nil {
         error=.Not_Found
-        if named,found:=asset.registry_find_path(&s.assets.registry,path);found {prefab=named.id;error=.None}
+        if asset.scene_path_kind(path)!=asset.KIND_PREFAB {error=.Not_A_Prefab}
+        else if named,found:=asset.registry_find_path(&s.assets.registry,path);found {prefab=named.id;error=.None}
     }
     return spawn_report(s,{prefab=prefab,parent=parent,transform=at,transient=transient},path,error)
 }
@@ -136,9 +137,9 @@ spawn_report :: proc(s:Spawner,order:Spawn,name:string,found:Error) -> core.Enti
     fix:string
     #partial switch error {
     case .No_Assets:     fix="run the game from a project with an assets folder"
-    case .Not_Found:     fix="name a .scene of the assets by its path or id: import or create it, or fix the name"
-    case .Invalid:       fix="spawn a .scene under a parent that is alive, or with no parent"
-    case .Not_A_Prefab:  fix="make it a prefab in the editor (File > Prefab), with its entities under one root, or place it whole with a Scene_Reference (scene.section_request)"
+    case .Not_Found:     fix="name a .prefab of the assets by its path or id: import or create it, or fix the name"
+    case .Invalid:       fix="spawn a .prefab under a parent that is alive, or with no parent"
+    case .Not_A_Prefab:  fix="give a .prefab with one root, or place a .scene whole with a Scene_Reference (scene.section_request)"
     case .Corrupt:       fix="open the scene in the editor and save it again"
     case .Out_Of_Memory: fix="free memory or spawn fewer scenes at once"
     }
@@ -180,6 +181,7 @@ load_path :: proc(w:core.World_Ref,app:^host.App,path:string) -> (report:Report,
     source:asset.Asset
     if asset.asset_load(&source,path)!=.None {return {},.Invalid}
     defer asset.asset_close(&source)
+    if source.blob.header.kind!=asset.KIND_SCENE || asset.scene_path_kind(path)!=asset.KIND_SCENE {return {},.Invalid}
     view,view_error:=asset.scene_view(&source,&app.assets.types)
     if view_error!=.None {return {},.Corrupt}
     if checked:=asset.scene_view_check(view,context.temp_allocator);checked!=.None {return {},.Out_Of_Memory if checked==.Out_Of_Memory else .Corrupt}
@@ -193,6 +195,7 @@ load_id :: proc(w:core.World_Ref,app:^host.App,id:base.Asset_Id) -> (report:Repo
     if app.assets==nil {return {},.No_Assets}
     file:=host.assets_scene(app.assets,id)
     if file==nil {return {},.Not_Found}
+    if file.blob.header.kind!=asset.KIND_SCENE {return {},.Invalid}
     resolved:asset.Asset
     defer asset.asset_close(&resolved)
     document:=current(assets_documents(app.assets),file,&resolved) or_return
@@ -282,7 +285,7 @@ spawn_prefab :: proc(c:core.Commands,assets:^host.Assets,s:Spawn) -> (report:Rep
 spawn_placed :: proc(c:core.Commands,assets:^host.Assets,s:Spawn,forms:^Prefab_Forms) -> (report:Report,error:Error) {
     if assets==nil {return {},.No_Assets}
     file,found:=asset.registry_find(&assets.registry,s.prefab)
-    if !found || file.state!=.Asset || file.kind!=asset.KIND_SCENE {return {},.Not_Found}
+    if !found || file.state!=.Asset {return {},.Not_Found}
     if !asset.registry_prefab(file) {return {},.Not_A_Prefab}
     if s.parent!=core.NONE && !core.alive(c.entities,s.parent) {return {},.Invalid}
     w:=core.world_ref(c.data,c.info)
@@ -331,6 +334,7 @@ spawn_member :: proc(c:core.Commands,assets:^host.Assets,section_scene:base.Asse
 member_place :: proc(w:core.World_Ref,assets:^host.Assets,pending:Prefab_Pending,root:core.Entity) -> (report:Report,error:Error) {
     file:=host.assets_scene(assets,pending.prefab)
     if file==nil {return {},.Not_Found}
+    if file.blob.header.kind!=asset.KIND_SCENE {return {},.Invalid}
     resolved:asset.Asset
     defer asset.asset_close(&resolved)
     document:=current(assets_documents(assets),file,&resolved) or_return
@@ -449,6 +453,7 @@ sections_load :: proc(w:core.World_Ref,scene:base.Asset_Id,asset_types:^asset.Ty
             report.missing+=1
             continue
         }
+        if file.blob.header.kind!=asset.KIND_SCENE {return .Invalid}
         resolved:asset.Asset
         defer asset.asset_close(&resolved)
         document:=current(desc.documents,file,&resolved) or_return
@@ -488,11 +493,16 @@ read_default :: proc(info:^core.Table_Info,allocator:=context.temp_allocator) ->
     return default,true
 }
 
+@(private)
+component_stored :: proc(info:^core.Table_Info,saved:bool) -> bool {
+    return !info.derived || saved && info.save
+}
+
 // Writes the document of a world into scene, which it initializes: the
 // entities that have an Id, depth first, with their name, parent and order
 // among their siblings; an entity without Id is left out with everything
 // under it, and what hangs from a Scene_Reference, which its own scene keeps,
-// unless desc.sections. Each component with something to save becomes a
+// unless desc.saved. Each component with something to save becomes a
 // table: transient fields are zero and Entity fields hold the Id of the
 // entity they name.
 capture :: proc(w:core.World_Ref,scene:^asset.Scene,asset_types:^asset.Types,desc:Capture_Desc={},allocator:=context.allocator) -> (report:Report,error:Error) {
@@ -560,7 +570,7 @@ capture :: proc(w:core.World_Ref,scene:^asset.Scene,asset_types:^asset.Types,des
         row:=u32(len(placed))
         append(&placed,visit)
         row_of[visit.entity]=row
-        if !desc.sections && references!=nil && core.has(references,visit.entity) {continue}
+        if !desc.saved && references!=nil && core.has(references,visit.entity) {continue}
         first,order:=len(stack),u32(0)
         for child:=core.first_child(hierarchy,visit.entity);child!=core.NONE;child=core.next_sibling(hierarchy,child) {
             if capture_id(ids,temporary,child)==0 {continue}
@@ -571,7 +581,7 @@ capture :: proc(w:core.World_Ref,scene:^asset.Scene,asset_types:^asset.Types,des
     }
 
     if asset.scene_init(scene,asset_types,id,allocator)!=.None {return {},.Out_Of_Memory}
-    if desc.previous!=nil {scene.doc.flags+=desc.previous.doc.flags&{.Prefab}}
+    if desc.previous!=nil {scene.doc.kind=desc.previous.doc.kind}
     defer if error!=.None {
         asset.scene_destroy(scene)
         report={}
@@ -593,8 +603,8 @@ capture :: proc(w:core.World_Ref,scene:^asset.Scene,asset_types:^asset.Types,des
     pending:=unresolved_map(core.world_storage_read_of(core.world_read(w),Unresolved_References))
     for &info,at in w.info.tables {
         value_type:=&types.tables[at]
-        if info.place!=w.place || is_structural(info.type) || info.derived || value_type.type==serial.TYPE_NONE {continue}
-        if info.type==Section_Member && !desc.sections {continue}
+        if info.place!=w.place || is_structural(info.type) || !component_stored(&info,desc.saved) || value_type.type==serial.TYPE_NONE {continue}
+        if info.type==Section_Member && !desc.saved {continue}
         linked:=info.type==Prefab_Instance?core.world_table_of(w,Prefab_Member):nil // a spawned copy has none: no document holds it
         if slice.contains(desc.excluded,info.type) {continue}
         size:=info.info.size

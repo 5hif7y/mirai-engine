@@ -29,13 +29,13 @@ Slide :: struct {
 
 SLIDE_DEFAULT :: Slide{start_speed=4.5,land_speed=1.5,max_speed=12,min_speed=4,buffer=1.5,time=1.25,friction=0,downhill_angle=10*mm.RAD_PER_DEG,steer_angle=20*mm.RAD_PER_DEG,steer_speed=15*mm.RAD_PER_DEG,cooldown=0.5}
 
-@(component,derived,replicated,description="What the slide of a character carries between ticks.")
+@(component,life="save",replicated,description="What the slide of a character carries between ticks.")
 Slide_State :: struct {
-    buffer:f32 `mirai:"transient,readonly,hidden,unit=s"`,   // left of a crouch pressed in the air, which slides on landing
-    cooldown:f32 `mirai:"transient,readonly,hidden,unit=s"`, // left before crouch starts another slide
-    time:f32 `mirai:"transient,readonly,hidden,unit=s"`,     // it has slid
-    course:[3]f32 `mirai:"transient,readonly,hidden"`,       // where it started sliding, across its up
-    turn:f32 `mirai:"transient,readonly,hidden,angle"`,      // its move turned the course from there, left about its up
+    buffer:f32 `mirai:"readonly,hidden,unit=s"`,   // left of a crouch pressed in the air, which slides on landing
+    cooldown:f32 `mirai:"readonly,hidden,unit=s"`, // left before crouch starts another slide
+    time:f32 `mirai:"readonly,hidden,unit=s"`,     // it has slid
+    course:[3]f32 `mirai:"readonly,hidden"`,       // where it started sliding, across its up
+    turn:f32 `mirai:"readonly,hidden,angle"`,      // its move turned the course from there, left about its up
 }
 
 @(private) SLIDE_BLOCKED :: f32(0.5)     // share of the speed of the slide under which the body is held back

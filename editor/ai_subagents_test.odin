@@ -19,7 +19,6 @@ import "mirai:std/serial"
 Fixture :: struct {
     root:string,
     world:Ai_Context_Test_World,
-    info:core.World_Info,
     state:Api_State,
     editor_world:Ai_Context_Test_Editor,
     app:host.App,
@@ -29,18 +28,12 @@ Fixture :: struct {
 
 // A project with the two agents connected and every worker busy, so that a
 // turn stays queued until the test moves it.
-@(private="file")
+@(private="file",deferred_out=fixture_close)
 fixture_open :: proc(t:^testing.T,name:string) -> ^Fixture {
     f:=new(Fixture)
     f.root=base.test_folder(t,fmt.tprintf("ai-%s",name))
-    described:bool
-    f.info,described=ai_context_test_info(t)
-    if !described || !testing.expect(t,core.world_init(&f.info,.World,&f.world,context.allocator)) || f.root=="" {
-        if described {core.world_destroy(&f.info,.World,&f.world);test_info_destroy(&f.info)}
-        free(f)
-        return nil
-    }
-    test_session_open(&f.edited,core.world_ref(&f.world,&f.info))
+    if f.root=="" || !test_world_init(t,&f.world) {free(f);return nil}
+    test_session_open(&f.edited,test_world_ref(&f.world))
     f.state.server.port=7940
     f.editor_world.api.state=&f.state
     f.viewport.size,f.viewport.window={800,600},{800,600}
@@ -58,11 +51,11 @@ fixture_open :: proc(t:^testing.T,name:string) -> ^Fixture {
 
 @(private="file")
 fixture_close :: proc(f:^Fixture) {
+    if f==nil {return}
     for &task in f.ai.tasks[:f.ai.task_count] {ai_review_free(&task.review);ai_steers_free(&task)}
     ai_store.close(&f.ai.store)
     test_session_close(&f.edited)
-    core.world_destroy(&f.info,.World,&f.world)
-    test_info_destroy(&f.info)
+    test_world_destroy(&f.world)
     free(f.ai)
     free(f)
 }
@@ -100,7 +93,6 @@ main_chat :: proc(t:^testing.T,f:^Fixture) -> ^Ai_Task {
 the_main_chat_is_restored_with_its_transcript_and_never_evicted :: proc(t:^testing.T) {
     f:=fixture_open(t,"main-restore")
     if f==nil {return}
-    defer fixture_close(f)
     main:=main_chat(t,f)
     if main==nil {return}
     main.state=.Done
@@ -142,7 +134,6 @@ the_main_chat_is_restored_with_its_transcript_and_never_evicted :: proc(t:^testi
 a_subagent_runs_in_its_own_conversation_and_keeps_the_view_of_the_user :: proc(t:^testing.T) {
     f:=fixture_open(t,"subagent-view")
     if f==nil {return}
-    defer fixture_close(f)
     m:=f.ai
     main:=main_chat(t,f)
     if main==nil {return}
@@ -180,7 +171,6 @@ spawn_call :: proc(s:^Session,tag:string) -> (call:api.Call,result:^Ai_Agent_Res
 agent_spawn_works_only_from_a_running_turn_of_the_main_chat :: proc(t:^testing.T) {
     f:=fixture_open(t,"spawn-depth")
     if f==nil {return}
-    defer fixture_close(f)
     main:=main_chat(t,f)
     if main==nil {return}
     main.state=.Running
@@ -205,7 +195,6 @@ agent_spawn_works_only_from_a_running_turn_of_the_main_chat :: proc(t:^testing.T
 what_a_subagent_runs_with_follows_the_explicit_values_and_the_default_of_the_project :: proc(t:^testing.T) {
     f:=fixture_open(t,"subagent-default")
     if f==nil {return}
-    defer fixture_close(f)
     m:=f.ai
     main:=new(Ai_Task);defer free(main)
     base.text_set(main.agent[:],"codex")
@@ -259,7 +248,6 @@ what_a_subagent_runs_with_follows_the_explicit_values_and_the_default_of_the_pro
 a_finished_subagent_reports_and_what_waits_becomes_one_system_turn_of_the_idle_chat :: proc(t:^testing.T) {
     f:=fixture_open(t,"reports")
     if f==nil {return}
-    defer fixture_close(f)
     m:=f.ai
     main:=main_chat(t,f)
     if main==nil {return}
@@ -330,7 +318,6 @@ a_finished_subagent_reports_and_what_waits_becomes_one_system_turn_of_the_idle_c
 a_message_to_a_working_chat_joins_its_turn_or_waits_for_the_next_one :: proc(t:^testing.T) {
     f:=fixture_open(t,"steer")
     if f==nil {return}
-    defer fixture_close(f)
     m:=f.ai
     main:=main_chat(t,f)
     if main==nil {return}
@@ -449,7 +436,6 @@ STABLE_MARK :: "You are the game agent"
 the_stable_block_is_the_same_each_turn_and_goes_once_per_native_session :: proc(t:^testing.T) {
     f:=fixture_open(t,"stable-once")
     if f==nil {return}
-    defer fixture_close(f)
     defer fixture_worker_close(&f.ai.workers[0])
     main:=main_chat(t,f)
     if main==nil {return}
@@ -474,7 +460,6 @@ the_stable_block_is_the_same_each_turn_and_goes_once_per_native_session :: proc(
 the_stable_block_goes_again_after_a_compaction :: proc(t:^testing.T) {
     f:=fixture_open(t,"stable-compaction")
     if f==nil {return}
-    defer fixture_close(f)
     defer fixture_worker_close(&f.ai.workers[0])
     main:=main_chat(t,f)
     if main==nil {return}
@@ -503,7 +488,6 @@ the_stable_block_goes_again_after_a_compaction :: proc(t:^testing.T) {
 the_delta_has_what_waits_what_is_pinned_and_who_works :: proc(t:^testing.T) {
     f:=fixture_open(t,"delta")
     if f==nil {return}
-    defer fixture_close(f)
     defer fixture_worker_close(&f.ai.workers[0])
     m:=f.ai
     main:=main_chat(t,f)
@@ -529,7 +513,6 @@ the_delta_has_what_waits_what_is_pinned_and_who_works :: proc(t:^testing.T) {
 the_delta_names_pins_and_annotations_every_turn_without_images_even_after_a_compaction :: proc(t:^testing.T) {
     f:=fixture_open(t,"delta-pins")
     if f==nil {return}
-    defer fixture_close(f)
     defer fixture_worker_close(&f.ai.workers[0])
     m:=f.ai
     main:=main_chat(t,f)
@@ -539,7 +522,7 @@ the_delta_names_pins_and_annotations_every_turn_without_images_even_after_a_comp
     name:core.Name
     base.text_set(name.text[:],"Lamp")
     core.add(&f.world.names,lamp,name)
-    core.settle(&f.info,&f.world,nil)
+    test_world_settle(&f.world)
     for pin in ([?][3]string{{AI_PIN_IMAGE,"C:/art/mood.png","mood.png"},{AI_PIN_ENTITY,"000000000000002a","Lamp"},{AI_PIN_GROUP,"lights","lights"}}) {testing.expect_value(t,ai_pin_toggle(f.s.ai,pin[0],pin[1],pin[2]),"")}
     _=ai_pins_sync(f.s.ai)
     testing.expect_value(t,m.pin_count,3)
@@ -568,7 +551,6 @@ the_delta_names_pins_and_annotations_every_turn_without_images_even_after_a_comp
 a_pinned_chip_stays_over_the_composer_once_it_leaves_the_message :: proc(t:^testing.T) {
     f:=fixture_open(t,"pin-chip")
     if f==nil {return}
-    defer fixture_close(f)
     m:=f.ai
     path:="C:/art/mood.png"
     base.text_set(m.references[0][:],path)
@@ -614,7 +596,6 @@ annotation_remove :: proc(f:^Fixture,id:int,group:string) -> (removed:int,failed
 annotations_outlive_the_editor_and_the_agent_reads_and_clears_them :: proc(t:^testing.T) {
     f:=fixture_open(t,"annotations")
     if f==nil {return}
-    defer fixture_close(f)
     m:=f.ai
     first,error:=ai_store.annotation_add(&m.store,"lights","scenes/main.scene",0,1,2,3,"Too dark")
     testing.expect_value(t,error,"")
@@ -652,7 +633,6 @@ annotations_outlive_the_editor_and_the_agent_reads_and_clears_them :: proc(t:^te
 memory_save_stays_in_its_files_and_within_its_caps :: proc(t:^testing.T) {
     f:=fixture_open(t,"memory-save")
     if f==nil {return}
-    defer fixture_close(f)
     Refused :: struct {scope,topic,says:string}
     refused:=[]Refused{
         {"project","../escape","slug"},{"project","a/b","slug"},{"project","a\\b","slug"},{"project","..","slug"},{"project","Upper","slug"},
@@ -691,7 +671,6 @@ memory_save_stays_in_its_files_and_within_its_caps :: proc(t:^testing.T) {
 the_memory_index_catches_what_is_edited_outside_the_editor :: proc(t:^testing.T) {
     f:=fixture_open(t,"memory-index")
     if f==nil {return}
-    defer fixture_close(f)
     m:=f.ai
     found :: proc(m:^Ai,word:string) -> int {
         hits:[4]ai_store.Memory_Hit
@@ -717,7 +696,6 @@ the_memory_index_catches_what_is_edited_outside_the_editor :: proc(t:^testing.T)
 a_full_context_asks_for_notes_once_per_native_session :: proc(t:^testing.T) {
     f:=fixture_open(t,"notes-once")
     if f==nil {return}
-    defer fixture_close(f)
     defer fixture_worker_close(&f.ai.workers[0])
     main:=main_chat(t,f)
     if main==nil {return}
@@ -737,7 +715,6 @@ a_full_context_asks_for_notes_once_per_native_session :: proc(t:^testing.T) {
 without_the_command_compacting_starts_a_new_native_session_with_a_handoff :: proc(t:^testing.T) {
     f:=fixture_open(t,"compact-fallback")
     if f==nil {return}
-    defer fixture_close(f)
     defer fixture_worker_close(&f.ai.workers[0])
     main:=main_chat(t,f)
     if main==nil {return}
@@ -762,7 +739,6 @@ without_the_command_compacting_starts_a_new_native_session_with_a_handoff :: pro
 the_compact_command_runs_as_a_turn_that_needs_no_finish_and_keeps_the_review :: proc(t:^testing.T) {
     f:=fixture_open(t,"compact-command")
     if f==nil {return}
-    defer fixture_close(f)
     defer fixture_worker_close(&f.ai.workers[0])
     m:=f.ai
     main:=main_chat(t,f)
@@ -794,7 +770,6 @@ the_compact_command_runs_as_a_turn_that_needs_no_finish_and_keeps_the_review :: 
 a_handoff_says_what_the_context_before_it_left :: proc(t:^testing.T) {
     f:=fixture_open(t,"handoff")
     if f==nil {return}
-    defer fixture_close(f)
     m:=f.ai
     main:=main_chat(t,f)
     if main==nil {return}
@@ -827,7 +802,6 @@ a_handoff_says_what_the_context_before_it_left :: proc(t:^testing.T) {
 reopening_starts_a_clean_context_unless_a_build_restarted_the_editor_and_then_the_chats_go_on :: proc(t:^testing.T) {
     f:=fixture_open(t,"reopen")
     if f==nil {return}
-    defer fixture_close(f)
     m:=f.ai
     main:=main_chat(t,f)
     if main==nil {return}

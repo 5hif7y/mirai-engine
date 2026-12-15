@@ -1,0 +1,38 @@
+# Particle modules and execution modes
+
+## Standard modules
+
+A `.particle` v16 layer can combine eight built-in behaviors without a custom program.
+
+- Use `vortex_strength` and `vortex_pull` to swirl around local +Y, or `orbit_speed` and
+  `orbit_radius` to rotate around it.
+- Set `noise` and `noise_octaves` for curl turbulence and `radial_speed` for a radial burst.
+- Set `ribbon_taper` and `ribbon_fade` for the tail and `velocity_align` to turn a moving sprite.
+- Use `drag` and `spin_drag` for damping. Choose `Life`, `Loop`, `Clamp`, `Random_Frame` or
+  `Random_Start` with `flipbook_mode`.
+
+## How a layer runs
+
+Mirai chooses a mode for each layer. A `stateless` layer computes particles from their actual
+birth times and seeds. It needs no simulation slots. Rate births, scheduled bursts and
+`vfx.burst` share one history. When capacity is reached the newest births win, including part
+of a burst. Stopping and starting leaves the gap empty. A looping preview includes prewarm
+and can seek directly when all layers are stateless.
+
+Uniform gravity, drag, spin and orbit around an axis parallel to acceleration can run this way.
+Noise follows bounded, smoothly interpolated curl paths. Local-space particles move with the
+emitter. One opaque mesh can use deferred lighting and previous-age motion vectors.
+
+A `stateful` layer tracks history for collisions, medium changes, attractors, vortex forces,
+orbit across acceleration, ribbons, sub-emitters, programs, surface shapes, distance emission,
+depth sorting, multiple meshes and particle lights. Lit sprites and lit blended meshes use
+simulation for shadow visibility. Gravity and wind volumes matter only within the emitter's
+reach and only when gravity or drag respectively is enabled. Non-silent [channels](channels.md)
+use simulation and pair replayed births with those already shown.
+
+Moving a world-space emitter or exceeding eight live birth windows after grouping keeps the
+layer stateful until restart. Promotion carries over live births at their current ages.
+
+The layer bar and `particle.inspect` show the asset choice. Check `mode` and `mode_reason` in
+`particle.instance.inspect` or `particle.pool.inspect` for the running effect. For large
+stateless layers the editor counts and audits a sample of up to 1024 instances.

@@ -32,8 +32,7 @@ the_border_of_a_region_gives_a_portal_toward_each_region_beyond_and_the_way_betw
     row_mesh(t,&mesh,3)
     defer nav_mesh_destroy(&mesh)
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,1024))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,1024)
     filter:=test_filter()
     c:Nav_Coarse
     defer nav_coarse_destroy(&c)
@@ -71,8 +70,7 @@ a_coarse_route_goes_through_the_portals_of_the_regions_between :: proc(t:^testin
     row_mesh(t,&mesh,4)
     defer nav_mesh_destroy(&mesh)
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,1024))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,1024)
     filter:=test_filter()
     c:Nav_Coarse
     defer nav_coarse_destroy(&c)
@@ -147,8 +145,7 @@ the_way_between_two_portals_keeps_its_corners_and_its_length_over_the_surface ::
     testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{1,0},4,4,walled[:])))
     testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{1,1},4,4)))
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,1024))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,1024)
     filter:=test_filter()
     c:Nav_Coarse
     defer nav_coarse_destroy(&c)
@@ -261,8 +258,7 @@ coarse_graph_calls_without_memory_leave_it_as_it_was :: proc(t:^testing.T) {
     row_mesh(t,&mesh,3)
     defer nav_mesh_destroy(&mesh)
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,1024))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,1024)
     filter:=test_filter()
     others:Nav_Coarse
     defer nav_coarse_destroy(&others)

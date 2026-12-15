@@ -39,6 +39,7 @@ Test_Session :: struct {
     viewport:Viewport,
     gui:Editor_Ui,
     commands:Api,
+    settings:Play_History,
     s:Session,
 }
 
@@ -66,7 +67,7 @@ test_command :: proc(s:^Session,name:string) -> bool {
 
 // Starts the history at the World as it is.
 test_session_open :: proc(f:^Test_Session,w:core.World_Ref) {
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     f.s=Session{info=w.info,edit_world=w.data,edits=&f.edits,selection=&f.selection,document=&f.document,viewport=&f.viewport,gui=&f.gui}
     f.document.written=history.edits_scene_state(&f.edits)
 }
@@ -75,6 +76,12 @@ test_session_close :: proc(f:^Test_Session) {
     document_previous_free(&f.document)
     history.edits_free(&f.edits)
     delete(f.selection.entities)
+}
+
+test_history_on :: proc(f:^Test_Session) {
+    f.settings=PLAY_HISTORY_DEFAULT
+    f.settings.on=true
+    f.s.play_history=&f.settings
 }
 
 // Gives the document a file under the assets folder and writes it there.

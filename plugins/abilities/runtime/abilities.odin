@@ -192,6 +192,9 @@ Ability_Ray :: struct {
 Ability_Move :: struct {
     velocity:[3]f32 `mirai:"unit=m/s"`, // in the axes of the user when the window opens; zero: no move
     mix:locomotion.Move_Mix,
+    finish_velocity:locomotion.Finish_Velocity,
+    priority:i16,
+    finish_speed:f32 `mirai:"min=0,unit=m/s"`,
 }
 
 // What the seconds of a window count.
@@ -202,7 +205,7 @@ Ability_Clock :: enum u8 {
 
 // A span of the timeline of an ability, either in seconds from its start (open while
 // from <= time < to) or bound to an animation clip span name (Animation_Events .Span_Begin /
-// .Span_End). A window with empty span and to at 0 is not used.
+// .Span_End). The sheet compiler expands consecutive phase lengths into from and to.
 Ability_Window :: struct {
     from,to:f32 `mirai:"min=0,unit=s"`,
     cancel_into:Ability_Tags,
@@ -211,6 +214,7 @@ Ability_Window :: struct {
     on_begin:audio.Cue, // played at the user when it opens: a window from 0 plays at the start
     modify:Ability_Modifier,
     move:Ability_Move,
+    phase:f32 `mirai:"min=0,unit=s"`, // length after the preceding phase on this clock
     cue:Ability_Cue,
     clock:Ability_Clock,
     attach:bool, // while it is open the Ability_Held of the user is at its socket
@@ -276,7 +280,7 @@ Ability_Held :: struct {
 // bases[i] + rates[i] per second after it, kept in 0..max (ability_base). A cost or an effect, a
 // drain that starts, pauses or stops and regeneration that resumes write a new line. Saved with
 // the tracking row so a save can resume an ability in progress.
-@(component,replicated,description="The running ability and the bases of the attributes of an ability user.")
+@(component,life="save",replicated,description="The running ability and the bases of the attributes of an ability user.")
 Ability_State :: struct {
     ability:core.Record(Ability) `mirai:"readonly"`,
     start:u64 `mirai:"readonly,hidden"`,
@@ -287,7 +291,7 @@ Ability_State :: struct {
 }
 
 // The deadlines a client cannot work out, written when they start or end.
-@(component,replicated,description="The cooldowns, lasting effects and regeneration deadlines of an ability user.")
+@(component,life="save",replicated,description="The cooldowns, lasting effects and regeneration deadlines of an ability user.")
 Ability_Tracking :: struct {
     cooldowns:[USER_COOLDOWNS]Ability_Cooldown `mirai:"readonly,hidden"`,
     timers:[USER_TIMERS]Ability_Timer `mirai:"readonly,hidden"`,
@@ -297,21 +301,23 @@ Ability_Tracking :: struct {
 // What each end works out itself from the replicated rows, its input and its animation, and never
 // sends: a client predicts it for its own character and a rollback runs it again. The fields of
 // the run go back to their start when the ability and start tick of Ability_State change (run).
-@(component,derived,description="The statuses, current values, input buffer and hits an ability user works out each tick.")
+@(component,life="save",description="The statuses, current values, input buffer and hits an ability user works out each tick.")
 Ability_Local :: struct {
-    statuses:Ability_Statuses `mirai:"transient,readonly"`,
-    values:[ATTRIBUTE_ENTRIES]f32 `mirai:"transient,readonly"`,
-    buffer:[USER_BUFFER]Ability_Buffered `mirai:"transient,readonly,hidden"`,
-    run:u64 `mirai:"transient,readonly,hidden"`, // start+1 of the run the fields below follow; 0: none
-    own:f32 `mirai:"transient,readonly,hidden"`, // ticks on the user's own clock
-    span_open:u16 `mirai:"transient,readonly,hidden"`, // bit i: clip-span-bound window i is open
-    span_start:[ABILITY_WINDOWS]u32 `mirai:"transient,readonly,hidden"`, // local tick offset when span-bound window i opened
-    end_since:u64 `mirai:"transient,readonly,hidden"`, // tick from which its Character has been in an end_modes of the running ability; 0: not in one
-    targets:[USER_HITS]core.Entity `mirai:"transient,readonly,hidden"`,
-    windows:[USER_HITS]u8 `mirai:"transient,readonly,hidden"`,
-    hit_count:u8 `mirai:"transient,readonly,hidden"`,
-    held:core.Entity `mirai:"transient,readonly,hidden"`, // the Ability_Held entity last asked where to be
-    held_at:bool `mirai:"transient,readonly,hidden"`,     // it was asked to the socket of a window
+    statuses:Ability_Statuses `mirai:"readonly"`,
+    values:[ATTRIBUTE_ENTRIES]f32 `mirai:"readonly"`,
+    buffer:[USER_BUFFER]Ability_Buffered `mirai:"readonly,hidden"`,
+    run:u64 `mirai:"readonly,hidden"`, // start+1 of the run the fields below follow; 0: none
+    action_serial:u64 `mirai:"readonly,hidden"`, // occurrence requested by this run, zero if none
+    action_refused:bool `mirai:"readonly,hidden"`, // a failed local play owns no action by name
+    own:f32 `mirai:"readonly,hidden"`, // ticks on the user's own clock
+    span_open:u16 `mirai:"readonly,hidden"`, // bit i: clip-span-bound window i is open
+    held_at:bool `mirai:"readonly,hidden"`,     // it was asked to the socket of a window
+    hit_count:u8 `mirai:"readonly,hidden"`,
+    span_start:[ABILITY_WINDOWS]u32 `mirai:"readonly,hidden"`, // local tick offset when span-bound window i opened
+    end_since:u64 `mirai:"readonly,hidden"`, // tick from which its Character has been in an end_modes of the running ability; 0: not in one
+    targets:[USER_HITS]core.Entity `mirai:"readonly,hidden"`,
+    windows:[USER_HITS]u8 `mirai:"readonly,hidden"`,
+    held:core.Entity `mirai:"readonly,hidden"`, // the Ability_Held entity last asked where to be
 }
 
 Ability_Request_Kind :: enum u8 {Use,Cancel,Effect,Kit,Wield}
@@ -388,7 +394,7 @@ Ability_Shot :: struct {
 // The pellets of a tick: written by abilities_step, resolved by lag compensation where it runs, and
 // applied and emptied by abilities_shots. Nothing lives past the tick, so a copy of the world
 // takes nothing of it.
-@(storage,shared,copy=false)
+@(storage,shared,life="transient")
 Ability_Shots :: struct {
     items:[SHOTS]Ability_Shot,
     count:int,
@@ -432,7 +438,7 @@ request_offer :: proc(requests:^Ability_Requests,request:Ability_Request) {
     core.offer(&requests.queue,request)
 }
 
-@(storage,setting)
+@(storage,life="setting")
 Ability_Settings :: struct {
     requests:u32 `mirai:"advanced"`, // uses, cancels, effects and kits a tick can ask for; past it they are dropped and reported
 }
@@ -444,13 +450,20 @@ ability_requests_serve :: proc(requests:^Ability_Requests,settings:Ability_Setti
     core.queue_serve(&requests.queue,int(settings.requests),problems,"abilities.requests","ability requests","Ability_Settings.requests","name an entity, and an ability to use")
 }
 
-// The current value of an attribute of a user and whether it has it.
+// Until preparation creates the local row, only the authored base exists.
 ability_value :: proc "contextless" (user:^Ability_User,local:^Ability_Local,attribute:Ability_Attribute) -> (value:f32,found:bool) {
-    if user==nil || local==nil || attribute==ATTRIBUTE_NONE {return}
+    if user==nil || attribute==ATTRIBUTE_NONE {return}
     for entry,i in user.attributes {
-        if entry.attribute==attribute {return local.values[i],true}
+        if entry.attribute!=attribute {continue}
+        if local!=nil {return local.values[i],true}
+        return initial_base(entry),true
     }
     return
+}
+
+@(private)
+initial_base :: proc "contextless" (entry:Ability_Attribute_Entry) -> f32 {
+    return clamp_base(entry,entry.base) if finite(entry.base) else 0
 }
 
 // The base of attributes[i] of a user at tick: the line of its Ability_State, in 0..max.

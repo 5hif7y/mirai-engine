@@ -10,24 +10,6 @@ import math "mirai:std/math"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-// What `mirai asset unpack` and `pack` do: the text of a document, with its
-// bulk columns apart, read back and written again gives the same file.
-@(private="file")
-same_through_text :: proc(t:^testing.T,doc:^Document,loc:=#caller_location) {
-    original,text,again:serial.Writer
-    serial.writer_init(&original);defer serial.writer_destroy(&original)
-    serial.writer_init(&text);defer serial.writer_destroy(&text)
-    serial.writer_init(&again);defer serial.writer_destroy(&again)
-    testing.expect_value(t,document_write(doc,&original),Error.None,loc)
-    testing.expect_value(t,document_text_write(doc,&text,{schema=true,bulk=.Files}),Error.None,loc)
-    back:Document
-    problem,ok:=document_text_read(&back,string(serial.writer_bytes(&text)),test_bulk_loader(doc))
-    if !testing.expectf(t,ok,"%v %v at %d",problem.code,problem.rule,problem.offset,loc=loc) {return}
-    defer document_destroy(&back)
-    testing.expect_value(t,document_write(&back,&again),Error.None,loc)
-    testing.expect(t,mem.compare(serial.writer_bytes(&again),serial.writer_bytes(&original))==0,"the text gives the same file back",loc=loc)
-}
-
 @(private="file")
 Test_Animation :: struct {
     rise:[3]anim.Keyframe,
@@ -94,7 +76,7 @@ animation_round_trips_and_fills_a_library :: proc(t:^testing.T) {
     doc:Document
     testing.expect_value(t,document_from_asset(&doc,&a),Error.None)
     defer document_destroy(&doc)
-    same_through_text(t,&doc)
+    bytes_through_text(t,&doc)
     // A value edited by its path, as `mirai asset set` does.
     _,set_error:=document_set(&doc,"tracks[2].target","beacon")
     testing.expect_value(t,set_error,Locate_Error.None)
@@ -129,10 +111,8 @@ animation_refuses_what_contradicts_itself :: proc(t:^testing.T) {
     defer document_destroy(&doc)
     document_put(&doc,&types,"clips",clips[:])
     document_put(&doc,&types,"tracks",tracks[:])
-    w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
-    testing.expect_value(t,document_write(&doc,&w),Error.None)
     a:Asset
-    testing.expect_value(t,asset_open(&a,serial.writer_bytes(&w)),Error.None)
+    if !test_reopen(t,&doc,&a) {return}
     defer asset_close(&a)
     _,error:=animation_view(&a,&types)
     testing.expect_value(t,error,Error.Corrupt)
@@ -153,10 +133,8 @@ animation_checks_cubic_tangents_and_adds_libraries_atomically :: proc(t:^testing
     storage.rise[1].tangents=true
     testing.expect_value(t,animation_document(&doc,&types,desc),Error.None)
     defer document_destroy(&doc)
-    w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
-    testing.expect_value(t,document_write(&doc,&w),Error.None)
     a:Asset
-    testing.expect_value(t,asset_open(&a,serial.writer_bytes(&w)),Error.None)
+    if !test_reopen(t,&doc,&a) {return}
     defer asset_close(&a)
     view,error:=animation_view(&a,&types)
     if !testing.expect_value(t,error,Error.None) {return}
@@ -194,18 +172,17 @@ sound_round_trips_lossless_and_as_a_file :: proc(t:^testing.T) {
     testing.expect(t,uintptr(raw_data(view.lossless))>=uintptr(raw_data(a.file)) && uintptr(raw_data(view.lossless))%SOUND_BULK_ALIGNMENT==uintptr(raw_data(a.file))%SOUND_BULK_ALIGNMENT)
     doc:Document
     testing.expect_value(t,document_from_asset(&doc,&a),Error.None)
-    same_through_text(t,&doc)
+    bytes_through_text(t,&doc)
     document_destroy(&doc)
 
     file:=make([]u8,64);defer delete(file)
     copy(file,"RIFF\x38\x00\x00\x00WAVEfmt ")
     testing.expect_value(t,sound_document(&doc,&types,{id={0x51,1},channels=1,sample_rate=22050,frames=10,file=file}),Error.None)
-    w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
-    testing.expect_value(t,document_write(&doc,&w),Error.None)
-    same_through_text(t,&doc)
-    document_destroy(&doc)
+    bytes_through_text(t,&doc)
     b:Asset
-    testing.expect_value(t,asset_open(&b,serial.writer_bytes(&w)),Error.None)
+    reopened:=test_reopen(t,&doc,&b)
+    document_destroy(&doc)
+    if !reopened {return}
     defer asset_close(&b)
     view,error=sound_view(&b,&types)
     testing.expect_value(t,error,Error.None)
@@ -247,11 +224,10 @@ animation_cooks_its_clips_into_samples_that_play_as_the_runtime_compresses_them 
     desc.clips=clips[:]
     doc:Document
     testing.expect_value(t,animation_document(&doc,&types,desc),Error.None)
-    w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
-    testing.expect_value(t,document_write(&doc,&w),Error.None)
-    document_destroy(&doc)
     a:Asset
-    testing.expect_value(t,asset_open(&a,serial.writer_bytes(&w)),Error.None)
+    reopened:=test_reopen(t,&doc,&a)
+    document_destroy(&doc)
+    if !reopened {return}
     defer asset_close(&a)
     view,_:=animation_view(&a,&types)
     parents,_:=animation_parents(view,context.temp_allocator)

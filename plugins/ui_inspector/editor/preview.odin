@@ -209,7 +209,6 @@ Preview_Samples :: struct {
     types:author.Bind_Types,
     host:ui.Bind_Host,
     inner:ui.Bind_Host,    // what finds the types of the sources
-    info:^core.World_Info,
     sources:[dynamic]Sample_Source,
     blocks:[dynamic][]u8,  // what the samples hold and point at
     allocator:runtime.Allocator,
@@ -230,12 +229,16 @@ preview_samples_free :: proc(s:^Preview_Samples) {
 
 @(private)
 preview_samples_host :: proc(s:^Preview_Samples,info:^core.World_Info,allocator:runtime.Allocator) -> ^ui.Bind_Host {
-    s.allocator,s.info=allocator,info
+    s.allocator=allocator
     s.sources=make([dynamic]Sample_Source,allocator)
     s.blocks=make([dynamic][]u8,allocator)
     s.inner=author.bind_types_host(&s.types,info,allocator)
     s.host={user=s,schema=s.inner.schema,text_type=core.Text,
         localize=ui.bind_localize,localize_user=&s.locale,
+        semantic=proc(user:rawptr,path:string) -> (serial.Type_Index,bool) {
+            s:=(^Preview_Samples)(user)
+            return s.inner.semantic(s.inner.user,path)
+        },
         record_type=proc(user:rawptr,ref:typeid) -> ^runtime.Type_Info {
             s:=(^Preview_Samples)(user)
             return s.inner.record_type(s.inner.user,ref)
@@ -257,10 +260,7 @@ preview_samples_host :: proc(s:^Preview_Samples,info:^core.World_Info,allocator:
             s:=(^Preview_Samples)(user)
             for known in s.sources {if known.name==name {return raw_data(known.bytes),1}}
             found:^runtime.Type_Info
-            for &t in s.info.tables {if t.place==.World && base.name_hash(t.name)==name {found=t.info;break}}
-            if found==nil {
-                for &st in s.info.storages {if st.place==.World && !st.by_world && base.name_hash(st.name)==name {found=st.info;break}}
-            }
+            for source in s.types.sources {if source.name==name {found=source.info;break}}
             if found==nil || found.size<=0 {return nil,0}
             bytes:=sample_block(s,found.size)
             if bytes==nil {return nil,0}
@@ -399,7 +399,7 @@ preview_update :: proc(u:^Ui_Inspector,app:^host.App,allocator:runtime.Allocator
     if u.color_popup!=0 && u.pending {
         // Only the draft has the new inline style. Shared styles stay untouched.
         why:string
-        data,imports,why=uitree.read_source(&a.registry,&a.types,u.id,string(author.ui_json_bytes(u.root)))
+        data,imports,why=uitree.read_source(&a.registry,&a.types,u.id,string(author.ui_json_bytes(u.root)),roots=host.ui_bind_roots(app.info))
         if why!="" {return}
     }
     preview_load(p,app,data,imports,allocator)

@@ -11,9 +11,8 @@ reads `game/` and the active plugins; `mirai generate` lists its errors.
 
 ## Map
 
-- Folders and files: [Layout](#layout). New component or storage: [Data](#data). A function and
-  its phase: [Functions](#functions), [Phases](#phases). Waits: [waiting.md](core/waiting.md).
-- Order, asking a library, telling the rest what happened: [wiring.md](core/wiring.md).
+- [Layout](#layout), [data](#data), [functions](#functions), [phases](#phases).
+- [Waits](core/waiting.md), [execution order, requests and events](core/wiring.md).
 - [Prefabs](core/prefabs.md) and [gameplay helpers](core/gameplay.md).
 - [Records](core/records.md), [inventory and crafting](core/inventory.md), [saves](core/saves.md).
 - Characters: [character](character.md); scenes, light: [world](world.md); ids: [assets](assets.md).
@@ -59,15 +58,15 @@ game_fall :: proc(vels:^core.Table(Vel),masses:^core.Table(Mass,.Read),time:core
   writes a storage, `core.Ref(S)` reads one, `core.Time`, `core.Input`, `core.Commands`,
   `core.Placer`; of the application, its part (`^host.Assets`, `^render.Renderer`, `^audio.Mixer`,
   `runtime.Allocator`) or `^host.App`. No result or defaults. Names are unique in the whole world.
-- Every read takes either table; a helper that reads takes `^core.Table(C,$A)`. `core.edit` gives
-  the row to write, written if it ends different; `core.free` gives `nil` when a library owns the
-  row (`Transform` of a body). One library writes each table; others push a request
-  ([wiring](core/wiring.md)).
+- A read helper takes `^core.Table(C,$A)`. `core.edit` marks only a changed row. `core.free` gives
+  `nil` for an owned row (the `Transform` of a body). Other writers send [requests](core/wiring.md).
+- `value,ok:=core.peek(rows,e)` reads pending adds and removes by value. `core.staged` edits.
 
 ## Phases
 
 - `fixed`: the simulation, `time.dt` per tick; a network correction may replay it. Rules,
   movement, spawning, saves. Read actions with `inp.Input_Of(Action)`; no window or mouse calls.
+  `World_Transform` includes simulated movement by `react` and later movement at `end`.
 - `frame`: once per drawn frame (`core.Frame_Time`: `dt`, `alpha`), for presentation that is not
   a rule. `late`: after movement (cameras). `ui`: interfaces. `input`: devices and the window.
 - **Edges.** Outside `fixed` use `core.Frame_Input` or `inp.Frame_Input_Of(Action)`; the generator

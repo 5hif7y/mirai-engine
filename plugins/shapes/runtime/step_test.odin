@@ -98,7 +98,7 @@ world_step :: proc(w:^Step_Test) {
     core.events_read(&ground.changed,&w.ground_seen)
     shapes_update(&w.cache,w.app.assets,&w.app.jobs,w.app.allocator,core.commands(&w.rows,test_world_info(&w.rows)),core.read(&w.shapes),core.read(&w.brushes),core.read(&w.parts),core.read(&w.rigids),
         &w.colliders,&w.meshes,&w.tints,core.read(&w.transforms),core.read(&w.parents),core.ref(&w.hierarchy),&w.problems,
-        core.read(&w.splines),core.ref(&ground),test_world_ref(&w.rows),core.read(&w.bends),core.read(&w.elsewhere))
+        core.read(&w.splines),core.ref(&ground),test_world_ref(&w.rows),core.read(&w.bends),core.read(&w.elsewhere),{})
     world_settle(w)
 }
 
@@ -428,7 +428,7 @@ a_spline_with_a_material_lies_on_the_ground_as_a_ribbon :: proc(t:^testing.T) {
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
-    w.ground.open=slope_open
+    test_world_info(&w.rows).ground_query_open=slope_open
     road:=core.create(&w.entities)
     core.add(&w.transforms,road,core.Transform{{0,5,0},mm.QUAT_IDENTITY,{1,1,1}})
     spline:=volume.SPLINE_DEFAULT
@@ -477,7 +477,7 @@ a_ribbon_lies_again_only_where_the_ground_changed_under_it :: proc(t:^testing.T)
     w:Step_Test
     if !world_init(t,&w,&a.app) {return}
     defer world_destroy(&w)
-    w.ground.open=pit_open
+    test_world_info(&w.rows).ground_query_open=pit_open
     road:=core.create(&w.entities)
     core.add(&w.transforms,road,core.Transform{{0,0,0},mm.QUAT_IDENTITY,{1,1,1}})
     spline:=volume.SPLINE_DEFAULT

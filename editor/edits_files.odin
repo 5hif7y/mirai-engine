@@ -113,7 +113,6 @@ files_flush :: proc(s:^Session,now:=false) -> bool {
         f.failed=false
     }
     if s.edits==nil || s.document==nil {return true}
-    document_file_follow(s)
     // The document waits as a file does: steps that follow one another are written once.
     if state:=history.edits_scene_state(s.edits);!now && state!=s.document.written {
         if state!=f.state {f.state,f.document_due=state,clock+FLUSH_WINDOW}

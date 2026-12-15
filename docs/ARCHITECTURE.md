@@ -34,11 +34,10 @@ serves people and agents, with no second API that replicates the functionality.
 A project's game is a library (`game/`) and, for its own tools, an `editor/` package. The engine
 is libraries (`engine/*`) and an editor that is the engine's editor part.
 
-The attributes belong to the compiler (`-custom-attribute`): `component`, `storage`, `step`,
-`loops`, `stage`, `after`, `before`, `server`, `shared`, `locks`, `host`, `by_world`, `copy`,
-`swap`, `free`, `replicated`, `setting`, `single`, `description`, `queue`, `keep`,
-`persist`, `reset`, `net_message`, `from`, `reliable`, `params`. The CLI and `cook/build` pass them
-on their own; a manual build needs the flag with `build.CUSTOM_ATTRIBUTES`.
+The CLI and `cook/build` pass the attributes in `build.CUSTOM_ATTRIBUTES` to Odin through
+`-custom-attribute`. Manual builds need the same flag. The
+[generator reference](../.agents/skills/mirai-core/references/generator.md#attributes)
+lists each declaration and its options.
 
 ## The generated world
 
@@ -58,13 +57,13 @@ Each `world` has:
   network rollback replace it with `host.app_world_replace`: the copy is made into another world,
   which is then swapped in without allocating, so a copy that runs out of memory leaves nothing
   half done.
-- `Shared`: the `@(storage, host)` storages, belonging to the application and never copied (GPU
-  state, the renderer's scene). What it keeps of each world (the network session, voices,
-  interfaces, derived meshes, its problems) is `by_world`: one value per world, looked up by
-  `core.World_Id`, the handle the application gives it on creation and that copying or swapping
+- `Shared`: the `@(storage,life="host")` storages, belonging to the application and never copied
+  (GPU state, the renderer's scene). What it keeps of each world (the network session, voices,
+  interfaces, derived meshes, its problems) is `life="world_host"`: one value per world, looked up
+  by `core.World_Id`, the handle the application gives it on creation and that copying or swapping
   worlds does not move. Each function receives that of its world, so several worlds in a frame do
-  not step on each other, and it is released in that world's `release` phase.
-  `World` stays plain data copied in blocks; sockets and pointers live outside.
+  not step on each other, and it is released in that world's `release` phase. `World` stays plain
+  data copied in blocks; sockets and pointers live outside.
 - `Editor` (only in `editor_world`): the components and storages of the editor packages.
 - The call of each function, the loops per phase and `info()`.
   `info()` returns the `core.World_Info`, which describes types, tables, storages, functions and
@@ -105,27 +104,43 @@ The field of each type is its `snake_case` name, with the package in front if tw
 - `@(net_message)`: a struct the network sends as a message (`from="client"`, `reliable`).
 - `@(storage)`: a value in `World`; a single library writes it.
 - `@(storage, queue)`: a queue of requests; many functions push and the owning library takes.
-- `@(storage, events)`: what a library reports on each tick; the others read it.
-- `@(storage, shared)`: several libraries write it, in loop order.
-- Clearing a world (loading a scene or a save, opening a document) returns to their start the
-  storages derived from its entities (by default; `@(storage, reset="f")` gives the procedure)
-  and leaves the `@(storage, keep)` ones, run state, and the settings. What a save must keep goes
-  in a component: it is saved and its `Entity` values are remapped.
-- `@(storage, persist)`: a `keep` that is player progress, not of a save; the `save` library
-  stores it in the player profile.
-- `@(storage, host)`: a value in `Shared`.
-- `@(storage, host, by_world)`: a value in `Shared` for each `World`, in a `core.By_World`.
+- A storage reports occurrences through `core.Events(T)` fields.
+- `@(storage, shared)` admits several writers in loop order.
+- A plain storage is copied and swapped with the world. Opening a scene, save or document
+  resets it. Choose at most one `life` value per declaration.
+  - `life="keep"` preserves run state across a clear.
+  - `life="persist"` also stores plain player progress in the profile. Queues and events cannot
+    persist.
+  - `life="transient"` resets scratch on clear and skips copy, swap and rollback. The application
+    retains the world's identity until release.
+- World storage may grow flat pools. Per-entity rows use ranges in `core.Pool(T)` for variable
+  counts. Asset catalogs with copy and free hooks own their source pages by `Asset_Id`.
+  World data excludes maps and procedure pointers.
+- A component defaults to authored scene, Inspector and undo state and is saved in games.
+  Every component lifetime participates in Play and rollback.
+- `@(component,life="runtime")` marks runtime rows. Documents, Add Component, duplication, undo and
+  ordinary saves omit them. Use `@(component,life="save")` for runtime progress a saved game
+  must restore. Only saved games include these rows and remap their entity references on load.
+  Both kinds can replicate. The field tag `mirai:"transient"` skips that field independently.
+  Component rows hold plain data, including inside nested structs and fixed arrays.
+- `@(storage,life="host")`: a value in `Shared`.
+- `@(storage,life="world_host")`: a value in `Shared` for each `World`, in a `core.By_World`.
   Functions receive it like any storage (`^S`, `core.Ref(S)`) and get that of their world; the
   world receives it on creation and loses it after its `release`.
-- `@(storage, setting)`: a project setting; its value comes from `settings.mirai` when the world
-  is created and the editor shows it. With `setting="machine"`, a machine setting, which the
+- `@(storage,life="setting")`: a project setting; its value comes from `settings.mirai` when the
+  world is created and the editor shows it. With `life="machine"`, a machine setting, which the
   engine's file also stores on this machine
-  ([settings](../.agents/skills/mirai-projects/references/projects.md#project-settings)).
-- `@(storage, copy="f")`, `@(storage, free="f")`: package procedures that copy (`-> bool`, `false`
-  without memory) or free what the storage contains, instead of `core.value_copy` and
-  `core.value_free` (which reach dynamic arrays and slices, but not maps or pointers).
-  `@(storage, swap="f")` swaps the contents of two worlds without allocating, instead of their
-  bytes. `@(storage, copy=false)`: the storage is neither copied nor swapped.
+  ([settings](../.agents/skills/mirai-projects/references/projects.md#project-settings)). Project
+  and machine settings survive clear.
+
+**Storage hooks.** The generator looks in the declaring package for public procedures named
+after the storage in snake case. For `Physics_State`, for example, `physics_state_copy` copies
+the simulation and `physics_state_copy_kept` copies only what rollback history needs.
+The remaining suffixes are `_swap`, `_diff`, `_free`, `_reset` and `_save_prepare`.
+The generator rejects misspelled hook suffixes, checks
+[signatures](../.agents/skills/mirai-core/references/generator.md#storage-hooks) and rejects hooks
+that cannot run for that lifetime. Without a hook, `core` copies and frees dynamic arrays and slices
+by reflection, swaps bytes, and clears by freeing and restoring defaults.
 
 **Initial values.**
 
@@ -156,6 +171,10 @@ door_move :: proc(
   plugins in dependency order and the project's; files and declaration); a function runs after
   those it waits for
   ([order](../.agents/skills/mirai-core/references/generator.md#order)).
+- `requires="A B"` runs the step when each named table has active rows or unseen removals.
+- `stale="A B"` acknowledges reads before a later stage writes those values. Generation
+  rejects redundant entries. The intent stage and late phase can read derived results from the
+  previous pass without an annotation.
 - `@(server)`: only where the rules are decided (a single-player game or a server); a client
   neither runs nor resimulates it.
 - Parameters are bound by type:
@@ -194,8 +213,13 @@ The generator rejects with a message:
 - The game loop runs `input`, then `fixed` zero or more times (fixed step; network rollback runs
   it again with `core.Time.resimulating` and it may only touch `World`), and then `frame`, `late`,
   `ui` and `render`. The clock of each world is its `core.Time`, which is copied with it; what
-  belongs to the frame (`core.Frame_Time`, `core.Frame_Input`) is `copy=false` and a copy does not
-  overwrite it.
+  belongs to the frame (`core.Frame_Time`, `core.Frame_Input`) uses `life="transient"` and a copy
+  does not overwrite it.
+- Generation and checking warn when a fixed step can write host storage during replay, including
+  through local aliases and calls with a mutable pointer. Guard writes with `!time.resimulating`.
+  Per-world host storages that implement replay or deduplicate its effects can declare
+  `replay_driver`. A shared host cache can declare `replay_driver="cache"` when replay can fill
+  it from the same inputs without changing the simulation, as with collider geometry.
 - The editor loop runs the same with `fixed` once per frame and `dt` 0.
 - A dedicated server (`--dedicated`) runs neither `ui` nor `render`, which belong to whoever
   watches.
@@ -204,6 +228,10 @@ The generator rejects with a message:
 - A tool that advances only a part of a world (a preview's physics, the animation of a copy) runs
   the functions of some libraries in a phase with `core.world_run`, with the loop's binding and
   settle; nobody binds parameters by hand.
+
+AI uses the same steps as other game logic. A fixed server step receives a `@(params)` group
+and calls `behavior.minds_run` with its name, enum-indexed actions and think procedure.
+The behavior plugin registers the name for the editor.
 
 **Between libraries.**
 
@@ -380,9 +408,7 @@ Numbered layers; a package only imports lower layers.
   `cook/workspace` (a worktree's main checkout, the dependencies folder, shared cache and locks
   between processes), `cook/image` (PNG to RGBA8, difference, statistics, montage, crop, enlargement
   and pixels of captures), `cook/movie` (the files of a recording: half EXR, 16-bit PNG and WAV),
-  `cook/install` (a project's plugins that come from git, and the catalog) and `cook/upgrade`
-  (the steps that bring the assets an older engine wrote to the versions the build reads, run
-  when a project opens). The importers are
+  `cook/install` (a project's plugins that come from git, and the catalog). The importers are
   `cook/import` (core, no formats), one package per format (`cook/import/obj`, `gltf`, `usd`, `fbx`,
   which reads with the C library of `third_party/ufbx`) and `cook/import/sources` (the table of
   formats and `project_import`, which writes native files into a project's assets, on top of
@@ -391,10 +417,15 @@ Numbered layers; a package only imports lower layers.
   driver, the project filter, the operations that need a workspace (commit, backup, publish,
   pull, update, locks) and the source of derived data over the org's cache; the editor and
   `mirai kai` call it alike.
-  `cook/author` is what an interface or a
-  scene is authored with as a nested document, between its text and the file of the asset, on top of
-  `asset`, `ui`, `core`, `host` and `engine/*`: the editor's `ui.*` methods and `mirai ui` and
-  `mirai scene` go through it, and the presets an entity is made from are there. `cook/records`
+  `cook/author` shares scene and UI documents between the editor and CLI on top of `asset`, `ui`,
+  `core`, `host` and `engine/*`. The `core` codec for `world_schema.bin` carries component layouts,
+  constant defaults and a source fingerprint. Offline scene and prefab commands check source
+  metadata through `cook/workspace`. The author program supplies the `cook/build` generator
+  to refresh missing or stale layouts without compiling the game.
+  `cook/migrate` owns the version steps for binary assets. Only `mirai migrate <project>`
+  runs the pass under the workspace writer lock, replacing each outdated file once.
+  The editor and offline author take the same `cook/workspace` lock. When the editor holds it,
+  CLI writes go through the editor with an expected revision and one undo step. `cook/records`
   is a table of game data (`.records`) as it is edited and its rows as text, which the editor's
   `records.*` methods, `mirai records` and content tools share; `cook/content` is the writer of the
   content tool of a project (`tools/content`, built and run by `mirai content`).

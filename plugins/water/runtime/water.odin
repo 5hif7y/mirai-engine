@@ -53,7 +53,7 @@ Water :: struct {
 // SURFACE_PROGRAM. Another plugin that draws more on that surface names its
 // own program here, one that takes the parameters of Water_Surface; a name no
 // program has is SURFACE_PROGRAM.
-@(storage,setting)
+@(storage,life="setting")
 Water_Settings :: struct {
     surface_program:[asset.MATERIAL_NAME_BYTES]u8 `mirai:"text"`,
     // Quality: each spares GPU time for less of the light under the water; off, the physical side.
@@ -178,7 +178,7 @@ caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.
     return
 }
 
-@(storage,host,free="water_gpu_free")
+@(storage,life="host")
 Water_Gpu :: struct {
     surface:base.Asset_Id, // the generated grid of the planes
     made:bool,             // surface was asked for

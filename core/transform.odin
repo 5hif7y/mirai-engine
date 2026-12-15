@@ -18,8 +18,8 @@ TRANSFORM_IDENTITY :: Transform{{0,0,0},1,{1,1,1}}
 TRANSFORM_DEFAULT :: TRANSFORM_IDENTITY
 
 // Where an entity is in the world, and where it was at the tick before: the
-// render draws it between the two. Only transforms_propagate writes it.
-@(component,derived,description="World position, rotation and scale computed from the entity hierarchy.")
+// render draws it between the two. Only transform propagation writes it.
+@(component,life="runtime",description="World position, rotation and scale computed from the entity hierarchy.")
 World_Transform :: struct {
     using transform:mm.Transform `mirai:"transient"`,
     previous:mm.Transform `mirai:"transient"`,
@@ -134,7 +134,7 @@ places_drop :: proc(places:^Places,problems:^Problems) {
 }
 
 // What transforms_propagate keeps between passes.
-@(storage,copy=false)
+@(storage,life="transient")
 Propagation :: struct {
     worlds:[dynamic]mm.Transform, // by entity index: the world of its last pass
     computed:[dynamic]u32,        // by entity index: the pass that computed it last
@@ -142,6 +142,7 @@ Propagation :: struct {
     moving,spare:[dynamic]Entity, // rows computed since the tick whose previous is not their transform
     dirty:[dynamic]Ordered,
     pass,ticks:u32,
+    tick_started:bool,            // previous already advanced at the simulate/react boundary
     seen_locals:Seen,
     seen_worlds:Seen,             // of World_Transform, after the last pass: what changed since, another put back
     seen_tree:u64,                // of the links of the Hierarchy that moved
@@ -158,20 +159,22 @@ HIERARCHY_DEPTH :: 256
 to_math :: #force_inline proc "contextless" (t:Transform) -> mm.Transform {return transmute(mm.Transform)t}
 from_math :: #force_inline proc "contextless" (t:mm.Transform) -> Transform {return transmute(Transform)t}
 
-// After every tick and every frame. In a tick what the entities were becomes
-// their previous world transform; after a frame what the frame moved keeps
-// the previous of the tick. Only what changed since the last pass and what
-// hangs from it are computed again: the transforms written, the entities that
-// gained a Transform, those whose link in the Hierarchy moved and the children
-// of one that lost its Transform, and those whose World_Transform a restore
-// put back, which the propagation of the later ticks no longer follows. All of
-// them when the pass had not seen the rows or the tree there are, as after a
-// World was copied over. An entity
-// hangs from its parent in the Hierarchy when that one has a Transform too.
+// The first reader of the simulated pose must see even a shared Transform
+// written by the last simulate step. In react the World_Transform write
+// orders this pass before its readers, without ordering the simulate writers.
+@(step="fixed",loops="game editor",stage="react")
+transforms_after_simulate :: proc(locals:^Table(Transform,.Read),hierarchy:Ref(Hierarchy),worlds:^Table(World_Transform),propagation:^Propagation) {
+    transforms_compute(locals,hierarchy,worlds,propagation,true)
+    propagation.tick_started=true
+}
+
+// At the end of a tick or frame, include later changes without advancing
+// previous twice. A standalone fixed pass advances it here.
 @(step="fixed late",loops="game editor",stage="end")
 transforms_propagate :: proc(locals:^Table(Transform,.Read),hierarchy:Ref(Hierarchy),worlds:^Table(World_Transform),propagation:^Propagation,jumps:^Jumps,frame:Frame_Time) {
-    transforms_compute(locals,hierarchy,worlds,propagation,frame.phase==.Fixed)
+    transforms_compute(locals,hierarchy,worlds,propagation,frame.phase==.Fixed && !propagation.tick_started)
     if frame.phase!=.Fixed {return}
+    propagation.tick_started=false
     defer _=changes(worlds,&propagation.seen_worlds)
     for jumped in take(&jumps.queue) {
         for e:=jumped.entity;e!=NONE; {
@@ -189,6 +192,14 @@ transforms_propagate :: proc(locals:^Table(Transform,.Read),hierarchy:Ref(Hierar
     }
 }
 
+// Only what changed since the last pass and what
+// hangs from it are computed again: the transforms written, the entities that
+// gained a Transform, those whose link in the Hierarchy moved and the children
+// of one that lost its Transform, and those whose World_Transform a restore
+// put back, which the propagation of the later ticks no longer follows. All of
+// them when the pass had not seen the rows or the tree there are, as after a
+// World was copied over. An entity
+// hangs from its parent in the Hierarchy when that one has a Transform too.
 @(private)
 transforms_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^Table(World_Transform),p:^Propagation,tick:bool) {
     p.pass+=1

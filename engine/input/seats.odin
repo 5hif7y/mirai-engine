@@ -111,6 +111,7 @@ Seat_Sample :: struct {
     actions:Actions,
     held:Action_Mask,
     rearm:Action_Mask, // held buttons that wait for their release
+    ignored:Context_Buttons,
     fed:Context_Stack, // contexts where the actions were last computed
     view:Seat_View,
 }
@@ -119,6 +120,7 @@ Seat_State :: struct {
     using sample:Seat_Sample,
     blocked:Action_Mask,
     contexts:Context_Stack,
+    received:bool, // the sample came from the network, including delayed local input
     holds:[HOLD_CAPACITY]Action_Hold, // actions given besides its devices (holds.odin)
     hold_count:u8,
 }
@@ -147,7 +149,7 @@ seat_local :: #force_inline proc "contextless" (seat:Seat) -> bool {return !seat
 // the run, which the editor sets before the first tick of its runs and a
 // player takes from --players (app.launch.players); 0: one, none on a server.
 // It stays when the world loads another scene or a save.
-@(storage,keep)
+@(storage,life="keep")
 Run_Players :: struct {
     count:int,
 }
@@ -169,7 +171,7 @@ Seats :: struct {
     keyboard:int,         // the slot that had them last tick, plus one; 0: none
     awaiting_view:bool,
     blocks:[BLOCK_CAPACITY]Block,
-    drivers:core.Entity_Map(core.Entity),
+    drivers:core.Entity_Map(core.Entity) `mirai:"transient"`, // rebuilt from Seat.body
     riders:core.Entity_Map(Rider), // the seat of each rider of a Mount (mounts.odin)
     seen:core.Seen,
 }
@@ -379,8 +381,12 @@ input_seats :: proc(
 // down with the change, as jump on the button that closed a menu.
 seat_feed :: proc(seat:^Seat_State,device:^core.Input,bindings:^Input_Map,gained:bool,dt:f32) {
     if seat==nil {return}
+    seat.received=false
     before:=seat.held
-    actions_update(&seat.actions,bindings,device,dt,&seat.contexts,seat.holds[:seat.hold_count])
+    previous:^Context_Stack
+    if seat.fed.ignore_held!=seat.contexts.ignore_held {previous=&seat.fed}
+    actions_update(&seat.actions,bindings,device,dt,&seat.contexts,seat.holds[:seat.hold_count],
+        &seat.ignored,previous)
     seat.held=held_buttons(&seat.actions,bindings)
     if gained {seat.rearm|=seat.held}
     if seat.fed!=seat.contexts {

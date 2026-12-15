@@ -9,6 +9,9 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:core"
 import erender "mirai:engine/render"
+import "mirai:engine/save"
+import "mirai:engine/scene"
+import "mirai:engine/volume"
 import "mirai:host"
 import "mirai:std/base"
 import lib "mirai:std/anim"
@@ -148,6 +151,56 @@ Actions_World :: struct {
     transforms:core.Table(core.Transform),
     played:core.Table(Animation_Played),
     remotes:core.Table(core.Remote),
+    requests:Animation_Requests,
+    events:Animation_Events,
+    playback:Playback,
+    actions:Action_Runtime,
+}
+
+@(private)
+Action_Test :: struct {
+    using w:Actions_World,
+    entity:core.Entity,
+    description:Animation,
+    state:Playing,
+    content:host.Content_Animation,
+    cache:Character_Assets,
+    app:host.App,
+}
+
+@(private)
+action_test_init :: proc(t:^testing.T,f:^Action_Test,profile:Action_Profile,loop:=true) -> bool {
+    if !test_world_init(t,&f.w) {return false}
+    f.entity=core.create(&f.entities)
+    f.description=ANIMATION_DEFAULT
+    f.description.asset,f.description.loop={3,4},loop
+    core.add(&f.descriptions,f.entity,f.description)
+    test_world_settle(&f.w)
+    f.state=layer_fixture(t,&f.content)
+    f.state.entity,f.state.asset=f.entity,f.content.id
+    action_test_spans(&f.content)
+    test_character_seed(&f.cache,f.description.asset,action_test_set(profile))
+    f.app={assets=new(host.Assets),allocator=context.allocator}
+    test_character_register(f.app.assets,f.description.asset)
+    return true
+}
+
+@(private)
+action_test_destroy :: proc(f:^Action_Test) {
+    test_registry_free(f.app.assets)
+    free(f.app.assets)
+    character_assets_free(&f.cache)
+    action_test_spans_free(&f.content)
+    playing_free(&f.state)
+    lib.library_destroy(&f.content.lib)
+    test_world_destroy(&f.w)
+}
+
+@(private)
+action_test_prepare :: proc(f:^Action_Test,problems:^core.Problems=nil) -> bool {
+    clear(&f.events.items)
+    return actions_prepare(&f.actions,&f.requests,&f.cache,core.read(&f.descriptions),&f.playback,
+        &f.events,&f.app,core.read(&f.remotes),&f.played,{tick=1,dt=.1,playing=true},problems)
 }
 
 // What the end that decides an entity plays reaches the others in its Animation_Played: there it
@@ -168,18 +221,18 @@ an_action_another_end_started_plays_once_as_far_into_it_as_that_end_is :: proc(t
     content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.entity=entity;state.asset=content.id
     action_test_spans(&content);defer action_test_spans_free(&content)
     playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
-    requests:Animation_Requests;defer delete(requests.plays.items)
-    server,client:Action_Runtime;defer {actions_runtime_free(&server);actions_runtime_free(&client)}
+    requests:Animation_Requests;defer core.value_free(&requests,type_info_of(Animation_Requests))
+    server,client:Action_Runtime;defer {action_runtime_free(&server);action_runtime_free(&client)}
     // The end that decides it tells the tick it asked for it.
     play(&requests,entity,"attack")
     testing.expect(t,prepare(&server,&requests,&cache,&w.descriptions,&playback,&events,&app,nil,core.read(&w.remotes),&w.played,tick=10))
     test_world_settle(&w)
     record,told:=core.get(&w.played,entity)
-    testing.expect(t,told && record.slots[0]==Action_Started{action=base.name_hash("attack"),tick=10})
+    testing.expect(t,told && record.slots[0]==Action_Started{action=base.name_hash("attack"),tick=10,serial=1})
     // Another end, which does not decide it, plays it once from there.
     testing.expect(t,prepare(&client,&requests,&cache,&w.descriptions,&playback,&events,&app,nil,core.read(&w.remotes),&w.played,tick=10))
     core.add(&w.remotes,entity,core.Remote{});test_world_settle(&w)
-    before:Action_Runtime;defer actions_runtime_free(&before)
+    before:Action_Runtime;defer action_runtime_free(&before)
     if !testing.expect(t,stack_make(&state)!=nil) {return}
     core.value_copy(&before,&client,type_info_of(Action_Runtime));layers:[STACK_SLOTS]Layer_Playing;copy(layers[:],state.stack.layers[:])
     // Two ticks: it starts as far in as the server is, once, and plays on.
@@ -196,9 +249,23 @@ an_action_another_end_started_plays_once_as_far_into_it_as_that_end_is :: proc(t
     testing.expectf(t,ok && abs(time-.2)<1e-5 && started==1 && client.states[0].slots[0].active,"a tick late it starts a tick in, once: %v %v",time,started)
     // A rollback to before it was heard plays it the same, and does not start it twice.
     after:=client.states[0].slots[0]
-    actions_runtime_free(&client);core.value_copy(&client,&before,type_info_of(Action_Runtime));copy(state.stack.layers[:],layers[:])
+    action_runtime_free(&client);core.value_copy(&client,&before,type_info_of(Action_Runtime));copy(state.stack.layers[:],layers[:])
     time,started,ok=run(&client,&state,description,&content,&playback,&events,&w,&requests,&cache,&app)
     testing.expect(t,ok && abs(time-.2)<1e-5 && started==1 && client.states[0].slots[0]==after)
+    // A section jump can arrive with the same tick and occurrence.
+    core.edit(&w.played,entity).slots[0].section=base.name_hash("windup")
+    testing.expect(t,prepare(&client,&requests,&cache,&w.descriptions,&playback,&events,&app,
+        nil,core.read(&w.remotes),&w.played,tick=12))
+    testing.expect(t,client.states[0].slots[0].section==0 && client.states[0].slots[0].serial==1)
+    // A second start and its stop can both have the previously heard tick.
+    for stopping in ([2]bool{false,true}) {
+        update:=&core.edit(&w.played,entity).slots[0]
+        update.serial,update.stop=2,stopping
+        testing.expect(t,prepare(&client,&requests,&cache,&w.descriptions,&playback,&events,&app,
+            nil,core.read(&w.remotes),&w.played,tick=12))
+        slot:=client.states[0].slots[0]
+        testing.expect(t,slot.serial==2 && slot.finishing==stopping)
+    }
 }
 
 // An action whose body_move is not None gives its body the share of the root delta of the tick it
@@ -222,7 +289,7 @@ an_action_that_moves_its_body_gives_it_its_share_of_the_root_delta :: proc(t:^te
     action_test_spans(&content);defer action_test_spans_free(&content)
     state:=&playback.states[0];state.entity,state.asset,state.seen=entity,content.id,playback.frame
     content.roots=make([]asset.Animation_Root,3);defer delete(content.roots);base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
-    requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+    requests:Animation_Requests;defer core.value_free(&requests,type_info_of(Animation_Requests));actions:Action_Runtime;defer action_runtime_free(&actions)
     events:Animation_Events;defer delete(events.items)
     play(&requests,entity,"attack")
     if !testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)) {return}
@@ -236,62 +303,56 @@ an_action_that_moves_its_body_gives_it_its_share_of_the_root_delta :: proc(t:^te
 
 @(test)
 actions_segment_sections_and_windows_copy_state_and_obey_cancellation_without_stable_allocations :: proc(t:^testing.T) {
-    w:Actions_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    entity:=core.create(&w.entities)
-    description:=ANIMATION_DEFAULT;description.asset={3,4};description.loop=false;core.add(&w.descriptions,entity,description);test_world_settle(&w)
-    content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.entity=entity;state.asset=content.id
-    action_test_spans(&content);defer action_test_spans_free(&content)
     profile:=action_test_profile();defer action_profile_free(&profile)
-    cache:Character_Assets;defer character_assets_free(&cache)
-    test_character_seed(&cache,description.asset,action_test_set(profile))
-    host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
-    test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
-    playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
-    requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+    f:Action_Test
+    if !action_test_init(t,&f,profile,loop=false) {return}
+    defer action_test_destroy(&f)
     problems:core.Problems
-    play(&requests,entity,"attack")
-    initial_request:=requests.plays.items[0];initial_context:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=context.allocator
-    prepared:=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=initial_context;app.allocator=initial_context.allocator
-    testing.expect(t,!prepared && len(requests.plays.items)==1 && requests.plays.items[0]==initial_request && len(actions.states)==0 && len(events.items)==0)
-    testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
+    play(&f.requests,f.entity,"attack")
+    initial_request:=f.requests.plays.items[0];initial_context:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();f.app.allocator=context.allocator
+    prepared:=action_test_prepare(&f)
+    context=initial_context;f.app.allocator=initial_context.allocator
+    testing.expect(t,!prepared && len(f.requests.plays.items)==1 && f.requests.plays.items[0]==initial_request && len(f.actions.states)==0 && len(f.events.items)==0)
+    testing.expect(t,action_test_prepare(&f))
     // It tells it started when it plays, in the sample of the tick.
-    testing.expect(t,len(requests.plays.items)==0 && actions.states[0].slots[0].active && len(events.items)==0)
-    stack_asks(&actions,&state,description,&content);actions_sample(&actions,&state,description,.4,nil,&content,&playback,&events,1)
-    layers_advance(&playback,&state,&content,description,&events,.4,nil);actions_layer_finish(&actions,&state)
-    testing.expect(t,abs(state.stack.layers[0].player.time-1.15)<1e-5)
+    testing.expect(t,len(f.requests.plays.items)==0 && f.actions.states[0].slots[0].active && len(f.events.items)==0)
+    stack_asks(&f.actions,&f.state,f.description,&f.content);actions_sample(&f.actions,&f.state,f.description,.4,nil,&f.content,&f.playback,&f.events,1)
+    layers_advance(&f.playback,&f.state,&f.content,f.description,&f.events,.4,nil);actions_layer_finish(&f.actions,&f.state)
+    testing.expect(t,abs(f.state.stack.layers[0].player.time-1.15)<1e-5)
     // One queue, in the order it happened: the markers of its clip between what the action tells.
     kinds:=[?]Animation_Event_Kind{.Started,.Section,.Marker,.Span_Begin,.Span_End,.Section,.Marker}
     names:=[?]string{"windup","windup","windup","contact","contact","recover","recover"}
-    testing.expect_value(t,len(events.items),len(kinds))
-    for event,i in events.items {
+    testing.expect_value(t,len(f.events.items),len(kinds))
+    for event,i in f.events.items {
         if i>=len(kinds) {break}
-        testing.expectf(t,event.kind==kinds[i] && event.name==base.name_hash(names[i]) && event.action==base.name_hash("attack") && event.entity==entity,"event %d is %v '%s' of the attack, not %v",i,kinds[i],names[i],event)
+        testing.expectf(t,event.kind==kinds[i] && event.name==base.name_hash(names[i]) && event.action==base.name_hash("attack") && event.entity==f.entity,"event %d is %v '%s' of the attack, not %v",i,kinds[i],names[i],event)
     }
-    testing.expect(t,abs(events.items[2].fraction-.25)<1e-5 && abs(events.items[6].fraction-.875)<1e-5)
-    copied:Action_Runtime;core.value_copy(&copied,&actions,type_info_of(Action_Runtime));defer actions_runtime_free(&copied)
+    testing.expect(t,abs(f.events.items[2].fraction-.25)<1e-5 && abs(f.events.items[6].fraction-.875)<1e-5)
+    copied:Action_Runtime;core.value_copy(&copied,&f.actions,type_info_of(Action_Runtime));defer action_runtime_free(&copied)
     copied.states[0].slots[0].time=7;copied.plans[0].profile.actions[0].priority=99
-    testing.expect(t,actions.states[0].slots[0].time!=7 && actions.plans[0].profile.actions[0].priority!=99)
-    profile.actions[0].cancel=.Finish_Section;actions.plans[0].profile.actions[0].cancel=.Finish_Section
-    stop(&requests,entity,"attack");testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
-    testing.expect(t,actions.states[0].slots[0].cancel_pending && !actions.states[0].slots[0].finishing && len(events.items)==0,"a stop of Finish_Section waits for the end of the section")
-    saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=context.allocator
-    okay:=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    stack_asks(&actions,&state,description,&content);actions_sample(&actions,&state,description,.5,nil,&content,&playback,&events,1);layers_advance(&playback,&state,&content,description,&events,.5,nil);actions_layer_finish(&actions,&state)
-    context=saved;cache.allocator=saved.allocator
-    testing.expect(t,okay && actions.states[0].slots[0].finishing && count(&events,.Interrupted)==1 && count(&events,.Ended)==0)
-    play(nil,entity,"attack");play(&requests,core.NONE,"attack");stop(&requests,entity,"")
-    testing.expect_value(t,requests.plays.refused,2)
-    cache.contents[0].revision+=1
-    before:=actions.states[0].slots[0];revision:=actions.plans[0].revision
-    saved=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=context.allocator
-    okay=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=saved;cache.allocator=saved.allocator;app.allocator=saved.allocator
-    testing.expect(t,okay && len(actions.states)==1 && actions.states[0].slots[0]==before && actions.plans[0].revision==revision)
-    cache.contents[0].revision=revision
-    clear(&requests.plays.items);for _ in 0..=cap(requests.plays.items) {play(&requests,entity,"attack")};testing.expect_value(t,requests.plays.dropped,1)
+    testing.expect(t,f.actions.states[0].slots[0].time!=7 && f.actions.plans[0].profile.actions[0].priority!=99)
+    profile.actions[0].cancel=.Finish_Section;f.actions.plans[0].profile.actions[0].cancel=.Finish_Section
+    stop(&f.requests,f.entity,"attack");testing.expect(t,action_test_prepare(&f))
+    testing.expect(t,f.actions.states[0].slots[0].cancel_pending && !f.actions.states[0].slots[0].finishing && len(f.events.items)==0,"a stop of Finish_Section waits for the end of the section")
+    saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();f.app.allocator=context.allocator
+    okay:=action_test_prepare(&f)
+    stack_asks(&f.actions,&f.state,f.description,&f.content);actions_sample(&f.actions,&f.state,f.description,.5,nil,&f.content,&f.playback,&f.events,1);layers_advance(&f.playback,&f.state,&f.content,f.description,&f.events,.5,nil);actions_layer_finish(&f.actions,&f.state)
+    context=saved;f.cache.allocator=saved.allocator
+    testing.expect(t,okay && f.actions.states[0].slots[0].finishing && count(&f.events,.Interrupted)==1 && count(&f.events,.Ended)==0)
+    play(nil,f.entity,"attack");play(&f.requests,core.NONE,"attack");stop(&f.requests,f.entity,"")
+    stop(&f.requests,f.entity,"0123456789012345678901234567890123456789012345678901234567890123",1)
+    testing.expect_value(t,f.requests.plays.refused,3)
+    f.cache.contents[0].revision+=1
+    before:=f.actions.states[0].slots[0];revision:=f.actions.plans[0].revision
+    saved=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();f.app.allocator=context.allocator
+    owner:=f.actions.plans.allocator
+    f.actions.plans.allocator=runtime.nil_allocator()
+    okay=action_test_prepare(&f)
+    f.actions.plans.allocator=owner
+    context=saved;f.cache.allocator=saved.allocator;f.app.allocator=saved.allocator
+    testing.expect(t,okay && len(f.actions.states)==1 && f.actions.states[0].slots[0]==before && f.actions.plans[0].revision==revision)
+    f.cache.contents[0].revision=revision
+    clear(&f.requests.plays.items);for _ in 0..=cap(f.requests.plays.items) {play(&f.requests,f.entity,"attack")};testing.expect_value(t,f.requests.plays.dropped,1)
 }
 
 // A driven action is where its driver says, played there tick by tick or sought there: across the
@@ -302,28 +363,19 @@ a_driven_action_shows_the_time_of_its_driver_played_or_sought :: proc(t:^testing
     Drive :: struct {at:f32,seek:bool}
     Seen :: struct {time,clip,weight:f32,section:i16,finishing:bool,events:int}
     drive :: proc(t:^testing.T,drives:[]Drive) -> (seen:Seen) {
-        w:Actions_World
-        if !test_world_init(t,&w) {return}
-        defer test_world_destroy(&w)
-        entity:=core.create(&w.entities)
-        description:=ANIMATION_DEFAULT;description.asset={3,4};core.add(&w.descriptions,entity,description);test_world_settle(&w)
-        content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.entity=entity;state.asset=content.id
-        action_test_spans(&content);defer action_test_spans_free(&content)
         profile:=action_test_profile();defer action_profile_free(&profile)
-        cache:Character_Assets;defer character_assets_free(&cache)
-        test_character_seed(&cache,description.asset,action_test_set(profile))
-        host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
-        test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
-        playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
-        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+        f:Action_Test
+        if !action_test_init(t,&f,profile) {return}
+        defer action_test_destroy(&f)
         for value in drives {
-            play_at(&requests,entity,"attack",value.at,value.seek)
-            testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
-            stack_step(&actions,&state,description,&content,&playback,&events,.1)
-            seen.events+=len(events.items)
+            serial:=play_at(&f.requests,f.entity,"attack",value.at,value.seek)
+            testing.expect_value(t,serial,u64(1))
+            testing.expect(t,action_test_prepare(&f))
+            stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,.1)
+            seen.events+=len(f.events.items)
         }
-        slot:=actions.states[0].slots[0]
-        seen.time,seen.clip,seen.weight,seen.section,seen.finishing=slot.time,state.stack.layers[0].player.time,state.stack.layers[0].weight,slot.section,slot.finishing
+        slot:=f.actions.states[0].slots[0]
+        seen.time,seen.clip,seen.weight,seen.section,seen.finishing=slot.time,f.state.stack.layers[0].player.time,f.state.stack.layers[0].weight,slot.section,slot.finishing
         return
     }
     played:=drive(t,{{0,false},{.1,false},{.2,false},{.3,false},{.35,false}})
@@ -336,7 +388,7 @@ a_driven_action_shows_the_time_of_its_driver_played_or_sought :: proc(t:^testing
     testing.expectf(t,abs(back.time-.1)<1e-5 && back.section==0 && back.events==0,"sent back it goes back: %v",back)
     past:=drive(t,{{2,true}})
     testing.expectf(t,past.finishing && past.weight==0 && past.events==0,"sought past its end nothing of it shows: %v",past)
-    requests:Animation_Requests;defer delete(requests.plays.items)
+    requests:Animation_Requests;defer core.value_free(&requests,type_info_of(Animation_Requests))
     nan:=f32(0h7fc00000)
     play_at(&requests,core.entity_make(1,1),"attack",-1);play_at(&requests,core.entity_make(1,1),"attack",nan);play_at(&requests,core.NONE,"attack",0);play_at(nil,core.entity_make(1,1),"attack",0)
     testing.expect(t,requests.plays.refused==3 && len(requests.plays.items)==0)
@@ -414,7 +466,7 @@ action_root_motion_uses_section_segments_and_its_weight_from_its_start_and_expos
     content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.asset={1,2}
     action_test_spans(&content);defer action_test_spans_free(&content)
     content.roots=make([]asset.Animation_Root,3);defer delete(content.roots);base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
-    actions:=Action_Runtime{};defer actions_runtime_free(&actions)
+    actions:=Action_Runtime{};defer action_runtime_free(&actions)
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place;profile.actions[0].weight=.75
     profile.actions[1].root_motion=.In_Place
     action_test_plan(&actions,Action_Plan{asset={3,4},profile=profile});action_test_add_state(&actions,Action_State{entity=state.entity,plan=0})
@@ -449,7 +501,7 @@ root_actions_can_start_over_an_idle_clip_without_root_channels :: proc(t:^testin
     base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
     state.asset,state.clip={1,2},1
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place
-    actions:=Action_Runtime{};defer actions_runtime_free(&actions)
+    actions:=Action_Runtime{};defer action_runtime_free(&actions)
     action_test_plan(&actions,Action_Plan{profile=profile});action_test_add_state(&actions,{entity=state.entity,plan=0})
     actions.states[0].slots[0]={active=true,starting=true,seeking=true,action=0,section=-1}
     description:=ANIMATION_DEFAULT;description.asset=state.asset;description.root_motion=.In_Place
@@ -464,7 +516,7 @@ action_root_projection_preserves_each_base_and_action_contribution_and_validates
     content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.asset={1,2}
     action_test_spans(&content);defer action_test_spans_free(&content)
     content.roots=make([]asset.Animation_Root,3);defer delete(content.roots);base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
-    actions:=Action_Runtime{};defer actions_runtime_free(&actions)
+    actions:=Action_Runtime{};defer action_runtime_free(&actions)
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place;profile.actions[0].weight=.5;action_test_layered(&profile,1);profile.actions[1].root_motion=.Extract;base.text_set(profile.actions[1].clip[:],"run")
     action_test_plan(&actions,Action_Plan{profile=profile});action_test_add_state(&actions,Action_State{entity=state.entity,plan=0})
     playback:Playback;defer playback_free(&playback);testing.expect(t,tracks_bind(&playback,&state,&content));events:Animation_Events;defer delete(events.items)
@@ -508,7 +560,7 @@ actions_preserve_the_previous_asset_state_when_appending_a_replacement_plan_fail
     test_character_seed(&cache,{3,4},action_test_set(profiles[0]));test_character_seed(&cache,{5,6},action_test_set(profiles[1]))
     host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
     test_character_register(&host_assets,{3,4},{5,6});defer test_registry_free(&host_assets)
-    playback:Playback;defer playback_free(&playback);requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+    playback:Playback;defer playback_free(&playback);requests:Animation_Requests;defer core.value_free(&requests,type_info_of(Animation_Requests));actions:Action_Runtime;defer action_runtime_free(&actions)
     events:Animation_Events;defer delete(events.items)
     play(&requests,entity,"attack");if !testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)) {return}
     previous:=actions.states[0].slots;previous_plan:=actions.plans[0]
@@ -545,7 +597,7 @@ a_new_actions_asset_or_revision_interrupts_the_playing_action_and_blends_its_lay
         action_test_spans(&content);defer action_test_spans_free(&content)
         state:=&playback.states[0];state.entity,state.asset=entity,content.id
         events:Animation_Events;defer delete(events.items)
-        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
+        requests:Animation_Requests;defer core.value_free(&requests,type_info_of(Animation_Requests));actions:Action_Runtime;defer action_runtime_free(&actions)
         tick :: proc(actions:^Action_Runtime,requests:^Animation_Requests,cache:^Character_Assets,descriptions:^core.Table(Animation),playback:^Playback,app:^host.App,content:^host.Content_Animation,events:^Animation_Events,dt:f32) -> bool {
             if !prepare(actions,requests,cache,descriptions,playback,events,app,nil) {return false}
             state:=&playback.states[0];sampled,_:=core.get(descriptions,state.entity)
@@ -576,8 +628,8 @@ actions_discover_changed_components_retry_requests_and_compact_generational_rows
     test_character_seed(&cache,{3,4},action_test_set(profiles[0]));test_character_seed(&cache,{5,6},action_test_set(profiles[1]))
     host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
     test_character_register(&host_assets,{3,4},{5,6});defer test_registry_free(&host_assets)
-    playback:Playback;defer playback_free(&playback);requests:Animation_Requests;defer delete(requests.plays.items)
-    actions:Action_Runtime;defer actions_runtime_free(&actions)
+    playback:Playback;defer playback_free(&playback);requests:Animation_Requests;defer core.value_free(&requests,type_info_of(Animation_Requests))
+    actions:Action_Runtime;defer action_runtime_free(&actions)
     events:Animation_Events;defer delete(events.items)
     reserve(&events.items,EVENT_BATCH)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
@@ -592,7 +644,7 @@ actions_discover_changed_components_retry_requests_and_compact_generational_rows
     context=saved;app.allocator=saved.allocator
     testing.expect(t,!prepared && len(requests.plays.items)==1 && len(actions.states)==0 && actions.animations_seen==observed)
     testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil) && len(actions.states)==2 && action_state(&actions,first).slots[0].active)
-    copied:Action_Runtime;core.value_copy(&copied,&actions,type_info_of(Action_Runtime));defer actions_runtime_free(&copied)
+    copied:Action_Runtime;core.value_copy(&copied,&actions,type_info_of(Action_Runtime));defer action_runtime_free(&copied)
     first_state:=action_state(&copied,first);first_state.slots[0].time=9
     testing.expect(t,action_state(&actions,first).slots[0].time!=9)
     core.edit(&w.descriptions,first).asset={5,6}
@@ -614,99 +666,83 @@ actions_discover_changed_components_retry_requests_and_compact_generational_rows
 
 @(test)
 actions_retry_a_first_fire_when_profile_preparation_has_no_memory :: proc(t:^testing.T) {
-    w:Actions_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    entity:=core.create(&w.entities)
-    description:=ANIMATION_DEFAULT;description.asset={3,4};core.add(&w.descriptions,entity,description);test_world_settle(&w)
     profile:=action_test_profile();defer action_profile_free(&profile)
-    cache:Character_Assets;defer character_assets_free(&cache);test_character_seed(&cache,{3,4},action_test_set(profile))
-    host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator};playback:Playback;defer playback_free(&playback)
-    test_character_register(&host_assets,{3,4});defer test_registry_free(&host_assets)
-    actions:Action_Runtime;defer actions_runtime_free(&actions);requests:Animation_Requests;defer delete(requests.plays.items)
-    events:Animation_Events;defer delete(events.items)
-    reserve(&events.items,EVENT_BATCH)
-    testing.expect(t,actions_discover(&actions,&w.descriptions,&playback,&events,&host_assets,nil))
-    play(&requests,entity,"attack")
-    saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
-    prepared:=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=saved;app.allocator=saved.allocator;cache.allocator=saved.allocator
-    testing.expect(t,prepared && len(requests.plays.items)==1 && len(actions.plans)==0 && !action_state(&actions,entity).slots[0].active)
-    testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil) && len(requests.plays.items)==0 && action_state(&actions,entity).slots[0].active)
+    f:Action_Test
+    if !action_test_init(t,&f,profile) {return}
+    defer action_test_destroy(&f)
+    reserve(&f.events.items,EVENT_BATCH)
+    testing.expect(t,actions_discover(&f.actions,&f.descriptions,&f.playback,&f.events,f.app.assets,nil))
+    play(&f.requests,f.entity,"attack")
+    saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;f.app.allocator=context.allocator
+    prepared:=action_test_prepare(&f)
+    context=saved;f.app.allocator=saved.allocator;f.cache.allocator=saved.allocator
+    testing.expect(t,prepared && len(f.requests.plays.items)==1 && len(f.actions.plans)==0 && !action_state(&f.actions,f.entity).slots[0].active)
+    testing.expect(t,action_test_prepare(&f) && len(f.requests.plays.items)==0 && action_state(&f.actions,f.entity).slots[0].active)
 }
 
 @(test)
 action_playing_answers_while_an_action_plays_and_a_section_asked_of_it_moves_it_there :: proc(t:^testing.T) {
-    w:Actions_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    entity:=core.create(&w.entities)
-    description:=ANIMATION_DEFAULT;description.asset={3,4};core.add(&w.descriptions,entity,description);test_world_settle(&w)
     profile:=action_test_profile();defer action_profile_free(&profile)
-    cache:Character_Assets;defer character_assets_free(&cache);test_character_seed(&cache,{3,4},action_test_set(profile))
-    host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator};playback:Playback;defer playback_free(&playback)
-    test_character_register(&host_assets,{3,4});defer test_registry_free(&host_assets)
-    actions:Action_Runtime;defer actions_runtime_free(&actions);requests:Animation_Requests;defer delete(requests.plays.items)
-    events:Animation_Events;defer delete(events.items)
-    content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.entity,state.asset=entity,content.id
-    action_test_spans(&content);defer action_test_spans_free(&content)
-    // What plays tells what it does and where it is in the sample of the tick.
-    sample :: proc(actions:^Action_Runtime,state:^Playing,description:Animation,content:^host.Content_Animation,playback:^Playback,events:^Animation_Events) {stack_asks(actions,state,description,content);actions_sample(actions,state,description,0,nil,content,playback,events,1)}
+    f:Action_Test
+    if !action_test_init(t,&f,profile) {return}
+    defer action_test_destroy(&f)
     problems:core.Problems
-    _,_,playing:=action_playing({&actions},entity,"attack");testing.expect(t,!playing)
-    play(&requests,entity,"attack")
-    testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,&problems))
-    sample(&actions,&state,description,&content,&playback,&events)
-    time,section,ok:=action_playing({&actions},entity,"attack")
+    _,_,playing:=action_playing({&f.actions},f.entity,"attack");testing.expect(t,!playing)
+    first:=play(&f.requests,f.entity,"attack")
+    testing.expect(t,action_test_prepare(&f,&problems))
+    stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,0)
+    time,section,ok:=action_playing({&f.actions},f.entity,"attack")
     testing.expect(t,problems.count==0 && ok && time==0 && section==base.name_hash("windup"))
-    _,_,playing=action_playing({&actions},entity,"interrupt");testing.expect(t,!playing)
-    _,_,playing=action_playing({&actions},core.NONE,"attack");testing.expect(t,!playing)
+    _,_,playing=action_playing({&f.actions},f.entity,"interrupt");testing.expect(t,!playing)
+    _,_,playing=action_playing({&f.actions},core.NONE,"attack");testing.expect(t,!playing)
     // A section asked of it while it plays moves it there, and does not start it again.
-    play(&requests,entity,"attack","recover")
-    testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,&problems))
-    sample(&actions,&state,description,&content,&playback,&events)
-    time,section,ok=action_playing({&actions},entity,"attack");testing.expect(t,ok && time==1 && section==base.name_hash("recover"))
-    testing.expect(t,count(&events,.Section)==1 && count(&events,.Started)==0 && count(&events,.Interrupted)==0 && events.items[0].name==base.name_hash("recover"))
-    play(&requests,entity,"attack","missing")
-    testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,&problems) && core.problem_find(&problems,entity,"animation.action_section")!=nil && len(events.items)==0)
+    testing.expect_value(t,play(&f.requests,f.entity,"attack","recover"),first)
+    testing.expect(t,action_test_prepare(&f,&problems))
+    stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,0)
+    time,section,ok=action_playing({&f.actions},f.entity,"attack");testing.expect(t,ok && time==1 && section==base.name_hash("recover"))
+    testing.expect(t,count(&f.events,.Section)==1 && count(&f.events,.Started)==0 && count(&f.events,.Interrupted)==0 && f.events.items[0].name==base.name_hash("recover"))
+    for event in f.events.items {testing.expect_value(t,event.serial,first)}
+    play(&f.requests,f.entity,"attack","missing")
+    testing.expect(t,action_test_prepare(&f,&problems) && core.problem_find(&problems,f.entity,"animation.action_section")!=nil && len(f.events.items)==0)
     // Stopped, it fades out and no longer plays.
-    stop(&requests,entity,"attack")
-    testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,&problems))
-    _,_,playing=action_playing({&actions},entity,"attack");testing.expect(t,!playing && actions.states[0].slots[0].finishing && count(&events,.Interrupted)==1)
+    stop(&f.requests,f.entity,serial=first)
+    testing.expect(t,action_test_prepare(&f,&problems))
+    for event in f.events.items {testing.expect_value(t,event.serial,first)}
+    _,_,playing=action_playing({&f.actions},f.entity,"attack");testing.expect(t,!playing && f.actions.states[0].slots[0].finishing && count(&f.events,.Interrupted)==1)
 }
 
 @(test)
 a_world_action_plays_at_its_speed_while_its_entity_is_slowed :: proc(t:^testing.T) {
     for clock in Action_Clock {
-        w:Actions_World
-        if !test_world_init(t,&w) {return}
-        defer test_world_destroy(&w)
-        entity:=core.create(&w.entities)
-        description:=ANIMATION_DEFAULT;description.asset={3,4};description.loop=false;core.add(&w.descriptions,entity,description);test_world_settle(&w)
-        content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.entity=entity;state.asset=content.id
-        action_test_spans(&content);defer action_test_spans_free(&content)
         profile:=action_test_profile();defer action_profile_free(&profile);profile.actions[0].clock=clock
-        cache:Character_Assets;defer character_assets_free(&cache)
-        test_character_seed(&cache,description.asset,action_test_set(profile))
-        host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
-        test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
-        playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
-        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
-        play(&requests,entity,"attack")
-        testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
-        // A tick of 0.2 s of the world while the entity runs at half pace: 0.1 s of its own time.
-        stack_asks(&actions,&state,description,&content);actions_sample(&actions,&state,description,.1,nil,&content,&playback,&events,.5)
+        f:Action_Test
+        if !action_test_init(t,&f,profile,loop=false) {return}
+        defer action_test_destroy(&f)
+        play(&f.requests,f.entity,"attack")
+        testing.expect(t,action_test_prepare(&f))
+        // A tick of 0.2 s of the world while the f.entity runs at half pace: 0.1 s of its own time.
+        stack_asks(&f.actions,&f.state,f.description,&f.content);actions_sample(&f.actions,&f.state,f.description,.1,nil,&f.content,&f.playback,&f.events,.5)
         want:=f32(.2) if clock==.World else .1
-        testing.expectf(t,abs(actions.states[0].slots[0].time-want)<1e-5,"%v: the action is at %v s of its clip, want %v",clock,actions.states[0].slots[0].time,want)
-        layers_advance(&playback,&state,&content,description,&events,.1,nil);actions_layer_finish(&actions,&state)
-        testing.expectf(t,abs(state.stack.layers[0].player.time-want)<1e-5,"%v: the pose is at %v s of its clip, want %v",clock,state.stack.layers[0].player.time,want)
+        testing.expectf(t,abs(f.actions.states[0].slots[0].time-want)<1e-5,"%v: the action is at %v s of its clip, want %v",clock,f.actions.states[0].slots[0].time,want)
+        layers_advance(&f.playback,&f.state,&f.content,f.description,&f.events,.1,nil);actions_layer_finish(&f.actions,&f.state)
+        testing.expectf(t,abs(f.state.stack.layers[0].player.time-want)<1e-5,"%v: the pose is at %v s of its clip, want %v",clock,f.state.stack.layers[0].player.time,want)
     }
 }
 
 // What a whole tick of the animation of a rig reads and writes, for a test that plays its actions
 // and looks as a game asks for them.
 @(private)
-@(test_world)
+Played_Host :: struct {
+    problems:core.By_World(core.Problems),
+    poses:core.By_World(Rig_Poses),
+    characters:Character_Assets,
+    skeletons:Skeleton_Assets,
+    libraries:Source_Assets,
+    skin:Skin_Runtime,
+}
+
+@(private)
+@(test_world,shared="Played_Host",steps="animation_requests_serve animation_serials_restore animation_poses_sync animation_prepare animation_synced_rigs animation_sample animation_fields animation_constraints animation_place animation_morph")
 Played_World :: struct {
     using world:Test_World,
     transforms:core.Table(core.Transform),parents:core.Table(core.Parent),names:core.Table(core.Name),
@@ -715,6 +751,34 @@ Played_World :: struct {
     played:core.Table(Animation_Played),remotes:core.Table(core.Remote),
     requests:Animation_Requests,events:Animation_Events,playback:Playback,
     modifiers:Modifier_Runtime,actions:Action_Runtime,motion:Motion_Runtime,
+    saved_actions:core.Table(Action_Progress),
+    synced:core.Table(Synced_Rig),
+    lamps:core.Table(Timeline_Lamp),
+    lives:core.Table(erender.Material_Live),
+    hiddens:core.Table(erender.Hidden),
+    paces:core.Table(core.Own_Pace),
+    verticals:core.Table(core.Vertical),
+    zone_sets:core.Table(Hit_Zone_Set),
+    zone_poses:core.Table(Hit_Zone_Pose),
+    reads:core.Table(Pose_Read),
+    drivers:core.Table(Camera_Bone_Driver),
+    winds:core.Table(volume.Wind),
+    volumes:core.Table(volume.Volume),
+    sections:core.Table(scene.Scene_Reference),
+    splines:core.Table(volume.Spline),
+    morphs:core.Table(Morph_Weights),
+    morph_playback:Morph_Playback,
+    fields:Field_Playback,
+    hierarchy:core.Hierarchy,
+    simulation:scene.Simulation_Sources,
+    queries:core.World_Queries,
+    places:core.Places,
+    id:core.World_Id,
+    time:core.Time,
+    frame:core.Frame_Time,
+    clock:core.Clock,
+    budget:Animation_Budget_Config,
+    settings:Animation_Settings,
 }
 
 // A body that stands in its idle leans by an action and turns by its look: each fades in and out
@@ -739,12 +803,13 @@ an_action_and_a_look_over_an_idle_body_fade_in_and_back_to_rest :: proc(t:^testi
     if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}
     defer host.assets_destroy(&assets)
     app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
-    w:Played_World;problems:core.Problems
-    poses:Rig_Poses;defer rig_poses_free(&poses)
+    w:Played_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    characters:Character_Assets;skeletons:Skeleton_Assets;sources:Source_Assets
-    defer {character_assets_free(&characters);skeleton_assets_free(&skeletons);source_assets_free(&sources)}
+    shared:Played_Host
+    defer core.world_destroy(test_world_info(&w),.Shared,&shared)
+    if !played_attach(t,&w,&shared,&app) {return}
+    problems:=core.by_world_get(&shared.problems,w.id)
     rig,body:=core.create(&w.entities),core.create(&w.entities)
     core.add(&w.transforms,rig,core.TRANSFORM_IDENTITY);core.add(&w.transforms,body,core.TRANSFORM_IDENTITY)
     target:=Animation_Target{animation=rig};base.text_set(target.path[:],"Body");core.add(&w.targets,body,target)
@@ -752,25 +817,19 @@ an_action_and_a_look_over_an_idle_body_fade_in_and_back_to_rest :: proc(t:^testi
     test_world_settle(&w)
     DT :: f32(1.0/60)
     // The turn of the body in the tick, in radians per second.
-    tick :: proc(w:^Played_World,poses:^Rig_Poses,problems:^core.Problems,app:^host.App,characters:^Character_Assets,skeletons:^Skeleton_Assets,sources:^Source_Assets,body:core.Entity) -> f32 {
+    tick :: proc(w:^Played_World,app:^host.App,body:core.Entity) -> f32 {
         before,_:=core.get(core.read(&w.transforms),body)
-        time:=core.Time{dt=DT,playing=true}
-        animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.sources),&w.modifiers,&w.playback,characters,skeletons,app,problems)
-        animation_sample(core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.names),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifiers,&w.playback,characters,skeletons,app,time,{},problems,&w.actions,&w.motion,sources,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
-        test_world_settle(w)
-        animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,{},nil)
-        animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,poses,{},{},time,problems,&w.motion,characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
-        test_world_settle(w)
+        played_tick(w,app)
         after,_:=core.get(core.read(&w.transforms),body)
         return mm.quat_angle(before.rotation,after.rotation)/DT
     }
-    for _ in 0..<4 {tick(&w,&poses,&problems,&app,&characters,&skeletons,&sources,body)}
+    for _ in 0..<4 {tick(&w,&app,body)}
     if host.content_animation_pending(&app,library) {host.content_animation_wait(&app,library)}
-    for _ in 0..<4 {tick(&w,&poses,&problems,&app,&characters,&skeletons,&sources,body)}
+    for _ in 0..<4 {tick(&w,&app,body)}
     // The action alone: its own turn, its fades included.
     play(&w.requests,rig,"Lean")
     alone:f32
-    for _ in 0..<60 {alone=max(alone,tick(&w,&poses,&problems,&app,&characters,&skeletons,&sources,body))}
+    for _ in 0..<60 {alone=max(alone,tick(&w,&app,body))}
     rested,_:=core.get(core.read(&w.transforms),body)
     // With a look, which turns to another target while it plays and lets go after the action ends.
     look(&w.requests,rig,spatial_point({.6,-.2,-1}),name="Body")
@@ -779,7 +838,7 @@ an_action_and_a_look_over_an_idle_body_fade_in_and_back_to_rest :: proc(t:^testi
     for i in 0..<110 {
         if i==20 {look(&w.requests,rig,spatial_point({-.6,-.2,-1}),name="Body")}
         if i==70 {look(&w.requests,rig,spatial_point({}),0,"Body")}
-        both=max(both,tick(&w,&poses,&problems,&app,&characters,&skeletons,&sources,body))
+        both=max(both,tick(&w,&app,body))
     }
     last,_:=core.get(core.read(&w.transforms),body)
     testing.expectf(t,alone>1,"the action turns the body (%.2f rad/s)",alone)
@@ -803,40 +862,30 @@ an_action_ends_loops_or_holds_where_it_would_end_by_its_wrap :: proc(t:^testing.
         {.Hold,"attack","recover",{1.3,1.5,1.5,1.5},4,1},
     }
     for c in cases {
-        w:Actions_World
-        if !test_world_init(t,&w) {return}
-        defer test_world_destroy(&w)
-        entity:=core.create(&w.entities)
-        description:=ANIMATION_DEFAULT;description.asset={3,4};description.loop=false;core.add(&w.descriptions,entity,description);test_world_settle(&w)
-        content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.entity=entity;state.asset=content.id
-        action_test_spans(&content);defer action_test_spans_free(&content)
         profile:=action_test_profile();defer action_profile_free(&profile)
         for &action in profile.actions {action.wrap=c.wrap}
         profile.actions[1].exit=.5
-        cache:Character_Assets;defer character_assets_free(&cache)
-        test_character_seed(&cache,description.asset,action_test_set(profile))
-        host_assets:host.Assets;app:=host.App{assets=&host_assets,allocator=context.allocator}
-        test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
-        playback:Playback;defer playback_free(&playback);events:Animation_Events;defer delete(events.items)
-        requests:Animation_Requests;defer delete(requests.plays.items);actions:Action_Runtime;defer actions_runtime_free(&actions)
-        play(&requests,entity,c.action,c.section)
-        if !testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)) {return}
+        f:Action_Test
+        if !action_test_init(t,&f,profile,loop=false) {return}
+        defer action_test_destroy(&f)
+        play(&f.requests,f.entity,c.action,c.section)
+        if !testing.expect(t,action_test_prepare(&f)) {return}
         ended,sections:=0,0
         for tick in 0..<c.ticks {
-            if tick>0 {clear(&events.items)}
-            stack_step(&actions,&state,description,&content,&playback,&events,.3)
-            ended+=count(&events,.Ended);sections+=count(&events,.Section)
-            slot:=actions.states[0].slots[0]
+            if tick>0 {clear(&f.events.items)}
+            stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,.3)
+            ended+=count(&f.events,.Ended);sections+=count(&f.events,.Section)
+            slot:=f.actions.states[0].slots[0]
             if slot.finishing {continue}
             testing.expectf(t,abs(slot.time-c.times[tick])<1e-4,"%v %s, tick %d: at %f s, want %f",c.wrap,c.action,tick,slot.time,c.times[tick])
         }
         testing.expectf(t,ended==(1 if c.wrap==.Once else 0) && sections==c.sections,"%v %s: %d ended, %d sections, want %d",c.wrap,c.action,ended,sections,c.sections)
         if c.wrap==.Once {continue}
         // A stop ends one that loops or holds.
-        stop(&requests,entity,c.action)
-        testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
-        stack_step(&actions,&state,description,&content,&playback,&events,.3)
-        testing.expectf(t,count(&events,.Interrupted)+count(&events,.Ended)==1,"%v %s: a stop ends it",c.wrap,c.action)
+        stop(&f.requests,f.entity,c.action)
+        testing.expect(t,action_test_prepare(&f))
+        stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,.3)
+        testing.expectf(t,count(&f.events,.Interrupted)+count(&f.events,.Ended)==1,"%v %s: a stop ends it",c.wrap,c.action)
     }
 }
 
@@ -854,10 +903,10 @@ weighted_action_suppression_fades_under_the_action_and_leaves_other_actions_inta
     profile.layers[1]=test_stack_layer("wave",name="Coat")
     base.text_set(profile.actions[1].layer[:],"Arm")
     first:=&profile.actions[0]
-    first.suppress_layers={.Locomotion,.Layers,.Aim,.Look}
+    first.suppress_layers=SUPPRESSIBLE_LAYERS
     first.weight,first.fade_in,first.fade_out,first.wrap=.6,.2,.2,.Hold
     actions:Action_Runtime
-    defer actions_runtime_free(&actions)
+    defer action_runtime_free(&actions)
     action_test_plan(&actions,{profile=profile})
     action_test_add_state(&actions,{entity=state.entity,plan=0})
     active:=action_state(&actions,state.entity)
@@ -902,7 +951,7 @@ action_windows_are_sized_from_the_clip_and_copied_for_rollback :: proc(t:^testin
         content.markers[i].name=base.name_hash(fmt.tprintf("window %d",i))
     }
     actions:Action_Runtime
-    defer actions_runtime_free(&actions)
+    defer action_runtime_free(&actions)
     action_test_plan(&actions,{profile=profile})
     action_test_add_state(&actions,{entity=state.entity,plan=0})
     active:=action_state(&actions,state.entity)
@@ -913,10 +962,25 @@ action_windows_are_sized_from_the_clip_and_copied_for_rollback :: proc(t:^testin
     testing.expect(t,action_ask(&actions,active,0,-1,false,0,false,&playback,&events,nil))
     stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.2)
     testing.expect_value(t,count(&events,.Span_Begin),SPANS)
+    testing.expect(t,core.value_flat(type_info_of(Action_State)))
+    testing.expect(t,core.value_flat(type_info_of(Action_Window)))
     snapshot:Action_Runtime
-    defer actions_runtime_free(&snapshot)
+    defer action_runtime_free(&snapshot)
     if !testing.expect(t,core.value_copy(&snapshot,&actions,type_info_of(Action_Runtime))) {return}
     clear(&events.items)
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    copy:Action_Runtime
+    defer action_runtime_free(&copy)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        if !testing.expect(t,action_runtime_copy(&copy,&actions)) {return}
+        before:=tracking.total_allocation_count
+        for _ in 0..<8 {testing.expect(t,action_runtime_copy(&copy,&actions))}
+        testing.expect_value(t,tracking.total_allocation_count,before)
+    }
+    testing.expect(t,core.value_equal(&copy,&snapshot,type_info_of(Action_Runtime)))
     saved:=context
     context.allocator=runtime.nil_allocator()
     stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.4)
@@ -926,6 +990,32 @@ action_windows_are_sized_from_the_clip_and_copied_for_rollback :: proc(t:^testin
         testing.expect(t,span_open(&snapshot,state.entity,marker.name))
         testing.expect(t,!span_open(&actions,state.entity,marker.name))
     }
+}
+
+@(test)
+action_snapshots_reuse_plans_even_when_a_revision_change_moves_a_plan :: proc(t:^testing.T) {
+    src,dst:Action_Runtime
+    defer action_runtime_free(&src)
+    defer action_runtime_free(&dst)
+    for i in 1..=2 {
+        action_test_plan(&src,{asset={0,u64(i)},revision=1,profile=action_test_profile()})
+    }
+    if !testing.expect(t,action_runtime_copy(&dst,&src)) {return}
+    retained:=raw_data(dst.plans[0].profile.actions)
+    src.plans[0],src.plans[1]=src.plans[1],src.plans[0]
+    src.plans[0].revision+=1
+    src.plans[0].profile.actions[0].speed=2
+    action_test_add_state(&src,{entity=core.entity_make(1,1),plan=0})
+    failure:=Runtime_Allocation_Failure{owner=dst.plans.allocator,remaining=1}
+    dst.plans.allocator={procedure=runtime_failure_allocator,data=&failure}
+    testing.expect(t,!action_runtime_copy(&dst,&src))
+    testing.expect(t,len(dst.states)==0 && len(dst.rows)==0 && len(dst.plans)==2 &&
+        raw_data(dst.plans[0].profile.actions)==retained && dst.plans[1].revision==1)
+    dst.plans.allocator=failure.owner
+    if !testing.expect(t,action_runtime_copy(&dst,&src)) {return}
+    testing.expect(t,core.value_equal(&dst,&src,type_info_of(Action_Runtime)))
+    testing.expect(t,raw_data(dst.plans[1].profile.actions)==retained)
+    testing.expect(t,raw_data(dst.plans[0].profile.actions)!=raw_data(src.plans[0].profile.actions))
 }
 
 @(test)
@@ -956,7 +1046,7 @@ large_action_profiles_bind_only_the_rows_they_author :: proc(t:^testing.T) {
 @(test)
 action_plans_in_a_keyframe_are_freed_by_the_keyframe :: proc(t:^testing.T) {
     live,saved:Action_Runtime
-    defer actions_runtime_free(&live)
+    defer action_runtime_free(&live)
     append(&live.plans,Action_Plan{profile=action_test_profile()})
     counted:base.Counted
     base.counted_init(&counted,context.allocator)
@@ -965,6 +1055,413 @@ action_plans_in_a_keyframe_are_freed_by_the_keyframe :: proc(t:^testing.T) {
         testing.expect(t,core.value_copy(&saved,&live,type_info_of(Action_Runtime)))
     }
     testing.expect(t,base.counted_bytes(&counted)>0)
-    actions_runtime_free(&saved)
+    action_runtime_free(&saved)
     testing.expect_value(t,base.counted_bytes(&counted),i64(0))
+}
+
+// The slot carries names across a reordered set. Crossing the end of an
+// already open window emits its end exactly once, even with a stop pending.
+@(test)
+saved_actions_rebind_sections_and_resume_inside_a_window :: proc(t:^testing.T) {
+    w:Progress_Save_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    entity:=core.create(&w.entities)
+    description:=ANIMATION_DEFAULT
+    description.asset={3,4}
+    core.add(&w.ids,entity,{7})
+    core.add(&w.animations,entity,description)
+    test_world_settle(&w)
+
+    profile:=action_test_profile()
+    defer action_profile_free(&profile)
+    profile.actions[0].cancel=.Finish_Section
+    cache:Character_Assets
+    defer character_assets_free(&cache)
+    test_character_seed(&cache,description.asset,action_test_set(profile))
+    assets:host.Assets
+    test_character_register(&assets,description.asset)
+    defer test_registry_free(&assets)
+    app:=host.App{info=&w.made_of,allocator=context.allocator}
+    defer delete(app.worlds)
+    content:host.Content_Animation
+    state:=layer_fixture(t,&content)
+    defer lib.library_destroy(&content.lib)
+    defer playing_free(&state)
+    state.entity,state.asset=entity,content.id
+    action_test_spans(&content)
+    defer action_test_spans_free(&content)
+    requests:Animation_Requests
+    defer core.value_free(&requests,type_info_of(Animation_Requests))
+    events:Animation_Events
+    defer delete(events.items)
+    problems:core.Problems
+    requests.play_serial=50
+    serial_played:=play(&requests,entity,"attack",next_clip="run")
+    for tick in 0..<3 {
+        clear(&events.items)
+        if tick==1 {stop(&requests,entity,"attack")}
+        app.assets=&assets
+        if !testing.expect(t,actions_prepare(&w.actions,&requests,&cache,core.read(&w.animations),
+            &w.playback,&events,&app,core.read(&w.remotes),&w.played,
+            {playing=true,dt=.1,tick=u64(tick+1)},&problems,saved=&w.saved_actions)) {return}
+        app.assets=nil
+        test_world_settle(&w)
+        if tick==0 {
+            stack_step(&w.actions,&state,description,&content,&w.playback,&events,.1,&problems)
+            testing.expect_value(t,count(&events,.Span_Begin),1)
+            continue
+        }
+        if tick==1 {
+            out:serial.Writer
+            serial.writer_init(&out)
+            defer serial.writer_destroy(&out)
+            ref:=test_world_ref(&w)
+            if !testing.expect_value(t,save.capture(ref,nil,context.allocator,&out),save.Error.None) {return}
+            testing.expect(t,!core.has(&w.saved_actions,entity) && core.has(&w.played,entity))
+            if !testing.expect_value(t,save.restore(ref,&app,serial.writer_bytes(&out)),save.Error.None) {return}
+            entity=core.entity_of(&w.entities,7)
+            testing.expect(t,len(w.actions.states)==0 && len(w.actions.plans)==0)
+            testing.expect(t,core.has(&w.saved_actions,entity) && !core.has(&w.played,entity))
+            core.value_free(&requests,type_info_of(Animation_Requests))
+            requests={}
+            requests.preview,w.playback.previewed=true,true
+            motion:Motion_Runtime
+            modifiers:Modifier_Runtime
+            animation_requests_serve(&requests,{},&problems,&w.playback,&w.actions,
+                {playing=true},&events,&modifiers,core.ref(&cache),&motion)
+            animation_serials_restore(&w.actions,core.read(&w.saved_actions),&requests,&problems)
+            testing.expect_value(t,requests.play_serial,serial_played)
+            testing.expect_value(t,play_at(&requests,entity,"attack",.1),serial_played)
+            fresh:=play(&requests,entity,"interrupt")
+            testing.expect(t,fresh>serial_played)
+            clear(&requests.plays.items)
+            playing_start(&state)
+            state.entity=entity
+            profile.actions[0],profile.actions[1]=profile.actions[1],profile.actions[0]
+            profile.sections[0],profile.sections[1]=profile.sections[1],profile.sections[0]
+            for &section in profile.sections {section.action=1}
+            profile.sections[1].next=0
+            continue
+        }
+        at,section,ok:=action_playing(core.ref(&w.actions),entity,"attack")
+        if !testing.expect(t,ok && at==.1 && section==base.name_hash("windup")) {return}
+        testing.expect(t,!core.has(&w.saved_actions,entity))
+        slot:=&action_state(&w.actions,entity).slots[0]
+        testing.expect_value(t,slot.serial,serial_played)
+        testing.expect(t,slot.action==1 && slot.section==1 && slot.origin_section==1)
+        testing.expect(t,slot.cancel_pending && slot.next_clip==base.name_hash("run") && slot.elapsed==at)
+        stack_step(&w.actions,&state,description,&content,&w.playback,&events,.2,&problems)
+        testing.expect_value(t,len(events.items),2)
+        testing.expect_value(t,count(&events,.Span_End),1)
+        for event in events.items {testing.expect_value(t,event.serial,serial_played)}
+        testing.expect_value(t,count(&events,.Interrupted),1)
+        testing.expect_value(t,problems.count,0)
+    }
+}
+
+@(test)
+saved_actions_wait_for_the_set_and_reject_stale_names_and_clocks :: proc(t:^testing.T) {
+    w:Progress_Save_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e:=core.create(&w.entities)
+    character:=base.Asset_Id{3,4}
+    core.add(&w.animations,e,Animation{asset=character})
+    action_test_plan(&w.actions,{asset=character,profile=action_test_profile()})
+    action_test_add_state(&w.actions,{entity=e,plan=0,retry=true})
+    attack:=base.name_hash("attack")
+    for slot in ([]Saved_Action{{action=base.name_hash("gone")},
+        {action=attack,section=base.name_hash("missing")},{action=attack,time=-1}}) {
+        progress:=Action_Progress{character=character}
+        progress.slots[0]=slot
+        core.add(&w.saved_actions,e,progress)
+        test_world_settle(&w)
+        problems:core.Problems
+        w.actions.states[0].retry=true
+        action_progress_resume(&w.actions,&w.saved_actions,core.read(&w.animations),&problems)
+        testing.expect(t,core.world_prepare_save(test_world_ref(&w)))
+        test_world_settle(&w)
+        testing.expect(t,core.has(&w.saved_actions,e) && problems.count==0)
+        w.actions.states[0].retry=false
+        action_progress_resume(&w.actions,&w.saved_actions,core.read(&w.animations),&problems)
+        test_world_settle(&w)
+        testing.expect(t,!core.has(&w.saved_actions,e) && !w.actions.states[0].slots[0].active)
+        testing.expect(t,core.problem_find(&problems,e,"animation.action_restore")!=nil)
+    }
+    progress:=Action_Progress{character=character}
+    progress.slots[0]={action=attack}
+    core.add(&w.saved_actions,e,progress)
+    test_world_settle(&w)
+    w.actions.serial=17
+    action_progress_resume(&w.actions,&w.saved_actions,core.read(&w.animations),nil)
+    testing.expect(t,w.actions.serial==18 && w.actions.states[0].slots[0].serial==18)
+}
+
+@(test)
+an_action_serial_only_stops_its_own_play_and_events_keep_that_serial :: proc(t:^testing.T) {
+    profile:=action_test_profile()
+    defer action_profile_free(&profile)
+    profile.actions[0].suppress_layers={.Look}
+    profile.span_suppressions=make([]Action_Span_Suppression,2)
+    for span,i in ([2]string{"windup","contact"}) {
+        rule:=&profile.span_suppressions[i]
+        base.text_set(rule.span[:],span)
+        rule.suppress_layers={.Grounding} if i==0 else {.IK}
+    }
+    f:Action_Test
+    if !action_test_init(t,&f,profile) {return}
+    defer action_test_destroy(&f)
+    problems:core.Problems
+    first:=play(&f.requests,f.entity,"attack")
+    next:=play(&f.requests,f.entity,"attack")
+    testing.expect(t,first!=0 && next>first)
+    stop(&f.requests,f.entity,"attack",first)
+    stop(&f.requests,f.entity,"interrupt",next)
+    stop(&f.requests,f.entity,serial=first)
+    if !testing.expect(t,action_test_prepare(&f,&problems)) {return}
+    active,playing:=action_serial(core.ref(&f.actions),f.entity,"attack")
+    testing.expect(t,playing && active==next && problems.count==0)
+    for want in ([3]Layer_Suppression{{.Look,.Grounding,.IK},{.Look,.Grounding},{.Look}}) {
+        stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,.1)
+        testing.expect_value(t,f.state.stack.asked[0].suppress_layers,want)
+    }
+    testing.expect(t,count(&f.events,.Started)==1 && count(&f.events,.Marker)==1)
+    for event in f.events.items {testing.expect_value(t,event.serial,next)}
+    testing.expect_value(t,play_at(&f.requests,f.entity,"attack",.4),next)
+    stop(&f.requests,f.entity,serial=next)
+    stop(&f.requests,f.entity,"attack",next)
+    testing.expect(t,action_test_prepare(&f,&problems))
+    _,still:=action_serial(core.ref(&f.actions),f.entity,"attack")
+    testing.expect(t,!still && problems.count==0 && count(&f.events,.Interrupted)==1)
+    testing.expect(t,play_at(&f.requests,f.entity,"attack",0)>next)
+}
+
+@(test)
+action_replacement_and_a_fresh_world_both_ignore_the_old_serial :: proc(t:^testing.T) {
+    f:=new(Played_Fixture)
+    defer free(f)
+    defer played_fixture_free(f)
+    if !played_fixture(t,f,"played_serial") {return}
+    first:=play(&f.requests,f.rig,"Climb")
+    played_tick(&f.w,&f.app)
+    second:=play(&f.requests,f.rig,"Climb")
+    played_tick(&f.w,&f.app)
+    if !testing.expect(t,first!=0 && second>first) {return}
+    // Save preparation writes derived rows only in the snapshot.
+    snapshot:Played_World
+    if !test_world_init(t,&snapshot) {return}
+    defer test_world_destroy(&snapshot)
+    if !testing.expect(t,test_world_copy(&snapshot,&f.w) &&
+        action_runtime_save_prepare(&snapshot.actions,test_world_ref(&snapshot))) {return}
+    test_world_settle(&snapshot)
+    progress,saved:=core.get(&snapshot.saved_actions,f.rig)
+    if !testing.expect(t,saved && progress.slots[0].serial==second) {return}
+    restored:Played_World
+    if !test_world_init(t,&restored) {return}
+    defer test_world_destroy(&restored)
+    restored.id,restored.time,restored.frame={index=1,generation=1},f.time,f.frame
+    if !testing.expect(t,core.world_attach(test_world_info(&restored),&restored,&f.shared,context.allocator)) {return}
+    e:=core.create(&restored.entities)
+    core.add(&restored.transforms,e,core.TRANSFORM_IDENTITY)
+    core.add(&restored.meshes,e,{mesh=f.mesh})
+    core.add(&restored.animations,e,core.at(&f.animations,0))
+    core.add(&restored.saved_actions,e,progress)
+    test_world_settle(&restored)
+    chooser_tags(&restored.requests,e,1)
+    motion_target(&restored.requests,e,"ledge",spatial_point({4,0,0}))
+    for w in ([2]^Played_World{&f.w,&restored}) {
+        actor:=core.entity_at(&w.animations,0)
+        stop(&w.requests,actor,"Climb",first)
+        played_tick(w,&f.app)
+        serial,active:=action_serial(core.ref(&w.actions),actor,"Climb")
+        elapsed,_,playing:=action_playing(core.ref(&w.actions),actor,"Climb")
+        testing.expect(t,active && serial==second && playing && elapsed>progress.slots[0].time)
+        testing.expect(t,!core.has(&w.saved_actions,actor))
+        stop(&w.requests,actor,serial=second)
+        played_tick(w,&f.app)
+        _,active=action_serial(core.ref(&w.actions),actor,"Climb")
+        problems:=core.by_world_get(&f.shared.problems,w.id)
+        testing.expectf(t,!active && problems.count==0,"%s",base.text_get(problems.entries[0].text[:]))
+        testing.expect(t,play(&w.requests,actor,"Climb")>second)
+    }
+}
+
+@(test)
+a_clip_span_fades_grounding_and_all_ik_solvers_out_and_back :: proc(t:^testing.T) {
+    content:host.Content_Animation
+    fixture:=layer_fixture(t,&content)
+    defer playing_free(&fixture)
+    defer lib.library_destroy(&content.lib)
+    motion_test_spans(&content,{"lift",.2,.6})
+    defer delete(content.markers)
+    profile:=action_test_profile()
+    delete(profile.sections)
+    profile.sections=nil
+    profile.actions[0].fade_in=.2
+    profile.span_suppressions=make([]Action_Span_Suppression,1)
+    rule:=&profile.span_suppressions[0]
+    base.text_set(rule.span[:],"lift")
+    rule.suppress_layers={.Grounding,.IK}
+    actions:Action_Runtime
+    defer action_runtime_free(&actions)
+    action_test_plan(&actions,{profile=profile})
+    rig:=fixture.entity
+    action_test_add_state(&actions,{entity=rig,plan=0})
+    state:=rig_test_state(rig,4,.5)
+    defer playing_free(&state)
+    playback:Playback
+    defer playback_free(&playback)
+    events:Animation_Events
+    defer delete(events.items)
+    problems:core.Problems
+    transforms:core.Table(core.Transform)
+    defer core.table_destroy(&transforms)
+    core.table_append(&transforms,rig,core.TRANSFORM_IDENTITY)
+    ik:=IK_CONSTRAINT_DEFAULT
+    ik.root,ik.joint,ik.end=bone_ref("joint1"),bone_ref("joint2"),bone_ref("joint3")
+    ik.target=spatial_definition_point({.4,.6,0})
+    multi:=MULTI_IK_CONSTRAINT_DEFAULT
+    multi.root=ik.root
+    effector:=MULTI_IK_EFFECTOR_DEFAULT
+    effector.bone,effector.target=ik.end,ik.target
+    multi.effectors={effector}
+    spline:=rig_shapes_spline({{0,0,0},{.4,.5,0},{.4,1,0},{0,1.5,0}})
+    leg:=GROUNDED_LEG_DEFAULT
+    leg.hip,leg.knee,leg.foot=ik.root,ik.joint,ik.end
+    leg.pole_offset={0,0,1}
+    feet:=FOOT_GROUNDING_DEFAULT
+    feet.legs,feet.adjust_body,feet.blend_time={leg},false,0
+    ground:=Grounding_Inputs{problems=&problems,transforms=core.read(&transforms)}
+    ground.ground.probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,
+        ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
+        return {point={0,.9,0},normal={0,1,0}},direction.y== -1
+    }
+    runtime:Modifier_Runtime
+    defer modifier_runtime_free(&runtime)
+    cache:Character_Assets
+    defer character_assets_free(&cache)
+    prepared:=test_modifier_profile(&runtime,&cache,rig,
+        {ik={ik},multi_ik={multi},spline_ik={spline},grounding=feet})
+    if !testing.expect(t,prepared.row!=nil && action_ask(&actions,&actions.states[0],0,-1,false,
+        0,false,&playback,&events,&problems)) {return}
+    for want,i in ([?]f32{1,.5,0,0,0,.5,1}) {
+        stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.1,&problems)
+        testing.expectf(t,suppression_share(&state,.Grounding)==want &&
+            suppression_share(&state,.IK)==want && suppression_share(&state,.Look)==1,"tick %d",i)
+        copy(playing_pose(&state,.Local),state.rest[:])
+        constraints_apply(&state,&playback,{problems=&problems},&runtime,&transforms,{},.1,ground,
+            characters=core.ref(&cache))
+        testing.expect_value(t,prepared.grounding[0].record.targets[0].weight,want)
+        for valid in ([3]bool{prepared.ik_states[0].diagnostic.valid,
+            prepared.multi_states[0].diagnostic.valid,prepared.spline_states[0].diagnostic.valid}) {
+            testing.expect_value(t,valid,want>0)
+        }
+    }
+    testing.expectf(t,problems.count==0,"%s",base.text_get(problems.entries[0].text[:]))
+}
+
+@(test)
+plain_clip_stops_only_its_own_occurrence :: proc(t:^testing.T) {
+    f:=new(Played_Fixture)
+    defer free(f)
+    defer played_fixture_free(f)
+    if !played_fixture(t,f,"prop_serial") {return}
+    prop:=f.rig
+    core.edit(&f.animations,prop).asset=f.walk
+    clear(&f.requests.warps.items)
+    for name in ([2]string{"walk",""}) {
+        first:=play(&f.requests,prop,"walk")
+        played_tick(&f.w,&f.app)
+        next:=play(&f.requests,prop,"walk")
+        stop(&f.requests,prop,name,first)
+        played_tick(&f.w,&f.app)
+        state:=constraint_playing(core.ref(&f.playback),prop)
+        if !testing.expect(t,state!=nil && state.playing && next>first && state.clip_serial==next) {return}
+        testing.expect_value(t,action_requested_serial(&f.requests,prop,base.name_hash("walk")),next)
+        stop(&f.requests,prop,"other",next)
+        played_tick(&f.w,&f.app)
+        testing.expect(t,state.playing && state.time>f.time.dt)
+        stop(&f.requests,prop,name,next)
+        played_tick(&f.w,&f.app)
+        testing.expect(t,!state.playing && state.clip_serial==0 && len(f.requests.playing)==0)
+    }
+    play(&f.requests,prop,"walk")
+    for _ in 0..<62 {played_tick(&f.w,&f.app)}
+    testing.expect(t,f.playback.states[0].ended && f.playback.states[0].clip_serial==0 &&
+        len(f.requests.playing)==0)
+    testing.expect_value(t,core.by_world_get(&f.shared.problems,f.id).count,0)
+}
+
+@(test)
+interleaved_action_windows_follow_their_owners_on_resize_and_release :: proc(t:^testing.T) {
+    actions:Action_Runtime
+    defer action_runtime_free(&actions)
+    for i in 1..=3 {action_test_add_state(&actions,{entity=core.entity_make(i,1)})}
+    Step :: struct {rig,slot,count:int}
+    for step in ([]Step{{0,0,2},{1,2,4},{0,1,3},{2,0,2},{1,2,0},{0,0,5},{0,1,1},{0,0,0}}) {
+        state:=&actions.states[step.rig]
+        slot:=&state.slots[step.slot]
+        if !testing.expect(t,action_windows_size(&actions,state,slot,step.count)) {return}
+        for &window in actions.windows[slot.window_start:][:slot.window_count] {
+            window.name=u64(state.entity)+u64(step.slot)
+        }
+        for window,i in actions.windows {
+            owner:=action_state(&actions,window.entity)
+            range:=owner.slots[window.slot]
+            testing.expect(t,i>=range.window_start && i<range.window_start+range.window_count &&
+                window.name==u64(owner.entity)+u64(window.slot))
+        }
+    }
+}
+
+@(test)
+reload_retires_only_missing_windows_and_the_last_sample_keeps_suppression :: proc(t:^testing.T) {
+    content:host.Content_Animation
+    state:=layer_fixture(t,&content)
+    defer lib.library_destroy(&content.lib)
+    defer playing_free(&state)
+    action_test_spans(&content)
+    defer action_test_spans_free(&content)
+    profile:=action_test_profile()
+    profile.span_suppressions=make([]Action_Span_Suppression,2)
+    for &rule,i in profile.span_suppressions {
+        rule.action=1
+        rule.span=profile.sections[i].name
+        rule.suppress_layers={.Grounding}
+    }
+    testing.expect(t,action_profile_check(profile))
+    profile.span_suppressions[1].suppress_layers={}
+    testing.expect(t,!action_profile_check(profile))
+    profile.span_suppressions[1]=profile.span_suppressions[0]
+    testing.expect(t,!action_profile_check(profile))
+    profile.span_suppressions[1].span=profile.sections[1].name
+    profile.actions[1].exit=.125
+    actions:Action_Runtime
+    defer action_runtime_free(&actions)
+    action_test_plan(&actions,{profile=profile})
+    action_test_add_state(&actions,{entity=state.entity,plan=0})
+    active:=action_state(&actions,state.entity)
+    playback:Playback
+    defer playback_free(&playback)
+    events:Animation_Events
+    defer delete(events.items)
+    testing.expect(t,action_ask(&actions,active,1,-1,false,0,false,&playback,&events,nil))
+    stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.15)
+    testing.expect_value(t,count(&events,.Span_Begin),2)
+    clear(&events.items)
+    content.generation+=1
+    content.markers[1].name=base.name_hash("renamed")
+    stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,0)
+    testing.expect(t,count(&events,.Span_End)==1 && count(&events,.Span_Begin)==1 &&
+        events.items[0].name==base.name_hash("contact"))
+    clear(&events.items)
+    content.lib.markers[2].duration=0
+    stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,0)
+    testing.expect(t,count(&events,.Span_End)==1 && count(&events,.Span_Begin)==0 &&
+        events.items[0].name==base.name_hash("renamed"))
+    stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.1)
+    testing.expect(t,active.slots[0].finishing && suppression_share(&state,.Grounding)==0)
+    stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.1)
+    testing.expect_value(t,suppression_share(&state,.Grounding),f32(.5))
 }

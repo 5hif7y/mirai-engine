@@ -270,7 +270,7 @@ app_frame_begin :: proc(app:^App) -> bool {
 // place of the platform and the clock, with the content it had loaded, and
 // the frame runs the same again.
 // The editor leaves Render out of a world it also runs its own loop on.
-app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=f64(-1),record:^Frame_Record=nil,replay:^Frame_Record=nil,gamepads:^Gamepad_Sources=nil) {
+app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=f64(-1),record:^Frame_Record=nil,replay:^Frame_Record=nil,gamepads:^Gamepad_Sources=nil,rollback:^Rollback_Check=nil) {
     started:=time.tick_now()
     defer app.stats.game_ms=f32(time.duration_milliseconds(time.tick_since(started)))
     zone:=profile_part(app,"game",.Game)
@@ -385,11 +385,20 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
         if input!=nil {record.input=input^}
     }
     for n in 0..<due {
-        if input!=nil && n>0 {input_settle(input)}
+        if n>0 && input!=nil {input_settle(core.world_storage_of(ref,core.Input))}
         t.dt=app.tick_dt
+        if rollback!=nil && !rollback.failed && .Fixed in phases {
+            if check:=core.world_storage_of(ref,core.Sync_Check);check!=nil {check.on=true}
+            rollback.content=content_generation(app)
+            rollback.failed=!core.world_copy_changed(app.info,rollback.snapshot,world,rollback.marks)
+        }
         run_phase(app,loop,.Fixed,phases,world,nil)
         f.accumulator-=tick
-        core.time_advance(t)
+        // A snapshot taken during the tick must see this write on restore.
+        core.time_advance(core.world_storage_of(ref,core.Time))
+        if rollback!=nil && !rollback.failed && .Fixed in phases {
+            rollback_compare(app,world,rollback,t.tick)
+        }
         app.stats.ticks+=1
     }
     // A manual step shows the tick it just ran. UI redraws between steps keep that sample.

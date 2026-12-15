@@ -11,7 +11,7 @@ import lib "mirai:std/anim"
 import anim "plugins:animation/runtime"
 
 @(private)
-@(test_world,host="Preview_Test_Shared")
+@(test_world,shared="Preview_Test_Shared")
 Preview_Test_World :: struct {using world:Test_World,animations:core.Table(anim.Animation),playback:anim.Playback,events:anim.Animation_Events,actions:anim.Action_Runtime}
 @(private)
 Preview_Test_Shared :: struct {sources:anim.Source_Assets}
@@ -31,7 +31,9 @@ preview_trace_matches_its_typed_schema_names_curves_events_and_enforces_paging :
     if !testing.expect(t,anim.stack_make(&w.playback.states[0])!=nil) {return}
     w.playback.states[0].stack.layers[1]={clip=base.name_hash("walk"),weight=.5,player=player}
     w.playback.states[0].stack.asked[1]={clip=base.name_hash("walk"),weight=.5,sync=true};w.playback.states[0].stack.slots=2
-    append(&w.playback.states[0].curves,anim.Curve_Output{target=base.name_hash("pulse"),property=.Float,value={3,0,0,0},weight=.4});append(&w.playback.states[0].curves,anim.Curve_Output{target=base.name_hash("look"),property=.Vector,value={1,2,3,4},weight=.7})
+    w.playback.states[0].curves=make([]anim.Curve_Output,2)
+    w.playback.states[0].curves[0]={target=base.name_hash("pulse"),property=.Float,value={3,0,0,0},weight=.4}
+    w.playback.states[0].curves[1]={target=base.name_hash("look"),property=.Vector,value={1,2,3,4},weight=.7}
     core.push(&w.events.queue,anim.Animation_Event{entity=entity,kind=.Marker,clip=base.name_hash("walk"),name=base.name_hash("step"),time=.5,weight=.4})
     trace:=Preview_Trace{view=view,frames=make([dynamic]Preview_Trace_Result,context.temp_allocator)}
     p:=Preview_Params{trace=true,trace_offset=1,trace_limit=1,ticks=3,dt=.1};call:=api.Call{server=&f.server,out=&f.out,allocator=context.temp_allocator}
@@ -66,7 +68,8 @@ preview_trace_resolves_external_marker_and_curve_labels_from_their_source_once :
     entity:=core.create(&w.entities);description:=anim.ANIMATION_DEFAULT;description.asset=primary;core.add(&w.animations,entity,description);core.settle(&info,&w,nil)
     player:=lib.player_make(2);player.time=.5
     append(&w.playback.states,anim.Playing{entity=entity,asset=primary,source_plan=1,generation=shared.sources.sets[0].content.generation,clip=1,time=.5,duration=.5,fader={current=player}})
-    append(&w.playback.states[0].curves,anim.Curve_Output{target=base.name_hash("SmileOnly"),property=.Float,slot=2,value={.75,0,0,0},weight=1})
+    w.playback.states[0].curves=make([]anim.Curve_Output,1)
+    w.playback.states[0].curves[0]={target=base.name_hash("SmileOnly"),property=.Float,slot=2,value={.75,0,0,0},weight=1}
     core.push(&w.events.queue,anim.Animation_Event{entity=entity,kind=.Marker,animation=other,clip=base.name_hash("walk"),name=base.name_hash("external_contact"),time=.5,weight=1})
     trace:=Preview_Trace{view=view,primary=primary,frames=make([dynamic]Preview_Trace_Result,context.temp_allocator)};defer preview_trace_sources_close(&trace)
     p:=Preview_Params{trace=true,trace_limit=2,ticks=1,dt=.1};call:=api.Call{server=&f.server,out=&f.out,allocator=context.temp_allocator}

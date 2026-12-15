@@ -21,9 +21,7 @@ a_live_reload_refreshes_only_the_shared_scene_that_the_host_saved :: proc(t:^tes
 
 @(private)
 check_shared_scene_reload :: proc(t:^testing.T,imported:bool) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"hot-scene") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"hot-scene");if f==nil {return}
     s:=&f.s
     a:=context.temp_allocator
     s.project_root,s.assets_root=f.root,project.path(f.root,ASSETS_FOLDER,allocator=a)
@@ -180,9 +178,7 @@ a_live_reload_renews_session_keys_and_retains_the_editor_socket_and_proposals ::
 
 @(private)
 check_live_reload :: proc(t:^testing.T,kept:bool) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"hot-rejoin") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"hot-rejoin");if f==nil {return}
     s:=&f.s
     s.has_project,s.project_root=true,f.root
     s.build=new(Build_State);defer free(s.build)
@@ -207,14 +203,14 @@ check_live_reload :: proc(t:^testing.T,kept:bool) {
     testing.expect(t,!live_waiting(s))
     testing.expect_value(t,player_launch_start(s,false,"",1,""),LIVE_PLAYER_REFUSED)
     if kept {
-        old.revision,old.kept,old.layout={0=2},true,collab_layout_hash(&f.info)+1
+        old.revision,old.kept,old.layout={0=2},true,collab_layout_hash(test_world_info(&f.world))+1
     } else {collab_end(old,"Updating")}
     testing.expect(t,live_waiting(s) && !play_start(s,true))
     testing.expect_value(t,play_begin(s,2,1,0,0),LIVE_WAIT_PLAY)
     testing.expect_value(t,player_launch_start(s,false,"",1,""),LIVE_WAIT_PLAY)
     next:=new(Live_Open,runtime.heap_allocator())
     next.in_place,next.client,next.revision,next.sources=true,47,{0=2},55
-    next.library.info=f.info
+    next.library.info=test_world_info(&f.world)^
     next.library.info.sizes[.Shared]+=1
     next.world=core.world_layout_hash(&next.library.info)
     s.live_next=next
@@ -222,16 +218,16 @@ check_live_reload :: proc(t:^testing.T,kept:bool) {
     testing.expect(t,next.outbox.sent_count==2 && next.outbox.sent_ids==20 &&
         next.outbox.sent[1].state==.Waiting && next.outbox.sent[0].state==.Accepted)
     testing.expect(t,s.library_generation==0 && s.live==owner.live && s.live_next==next)
-    next.library.info=f.info
+    next.library.info=test_world_info(&f.world)^
     next.world=core.world_layout_hash(&next.library.info)
-    previous:=f.info.schema^
+    previous:=test_world_info(&f.world).schema^
     f.assets.types.defaults=&previous.schema
     if !testing.expect(t,!live_replace(s,&owner)) {return}
     current:=collab_state(s)
     if !testing.expect(t,current!=nil && current.phase==.Connecting && !current.kept) {return}
     testing.expect(t,s.live==next && owner.live==next && s.live_next==nil && next.timing.reloaded)
     testing.expect(t,s.library_generation==1 && s.build.sources==55 && s.app==&f.app && s.ai==&f.ai)
-    testing.expect(t,f.assets.types.defaults==&f.info.schema.schema)
+    testing.expect(t,f.assets.types.defaults==&test_world_info(&f.world).schema.schema)
     testing.expect(t,s.live.udp.socket==socket && current.port==port && current.dh.public!=key)
     testing.expect(t,current.revision==next.revision && collab_of(s).client==47 && live_waiting(s))
     testing.expect(t,current.live.sent_count==2 && current.live.sent_ids==20 &&
@@ -240,9 +236,7 @@ check_live_reload :: proc(t:^testing.T,kept:bool) {
 
 @(test)
 joining_flushes_parked_documents_and_keeps_the_active_tab_on_failure :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"live-flush") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"live-flush");if f==nil {return}
     s:=&f.s
     documents_ensure(s)
     defer documents_free(s)
@@ -263,7 +257,7 @@ joining_flushes_parked_documents_and_keeps_the_active_tab_on_failure :: proc(t:^
     testing.expect(t,live_flush(s)!="","A parked untitled prefab cannot be discarded")
     testing.expect(t,s.active_document==0 && s.edit_world==local)
     document_tab_exchange(s,&s.documents[1])
-    testing.expect_value(t,document_file_give(s,"workshop.scene"),Document_Error.None)
+    testing.expect_value(t,document_file_give(s,"workshop.prefab"),Document_Error.None)
     document_tab_exchange(s,&s.documents[1])
     testing.expect_value(t,live_flush(s),"")
     testing.expect(t,s.active_document==0 && s.edit_world==local)
@@ -285,12 +279,8 @@ joining_flushes_parked_documents_and_keeps_the_active_tab_on_failure :: proc(t:^
 the_window_keeps_its_rpc_listener_and_port_file_across_projects :: proc(t:^testing.T) {
     owner:Editor_Window
     defer api_destroy(owner.api)
-    local:=new(Prefab_Fixture);defer free(local)
-    if !prefab_fixture_init(t,local,"window-local") {return}
-    defer prefab_fixture_destroy(local)
-    checkout:=new(Prefab_Fixture);defer free(checkout)
-    if !prefab_fixture_init(t,checkout,"window-guest") {return}
-    defer prefab_fixture_destroy(checkout)
+    local:=prefab_open(t,"window-local");if local==nil {return}
+    checkout:=prefab_open(t,"window-guest");if checkout==nil {return}
     visit:Live_Open
     checkout.s.live=&visit
     options:=Options{headless=true,no_gpu=true,api_port_any=true}
@@ -328,9 +318,7 @@ a_failed_checkout_returns_to_the_local_project_with_the_reason :: proc(t:^testin
     _,_,change=run(&owner,nil,&options,nil)
     testing.expect(t,!change,"A missing local library must not loop")
 
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"live-ended") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"live-ended");if f==nil {return}
     st:=new(Collab_State);defer free(st)
     st.phase,st.reason=.Ended,"Disconnected"
     f.editor.collab.state=st

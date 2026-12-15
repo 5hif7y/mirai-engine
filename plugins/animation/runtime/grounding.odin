@@ -75,7 +75,6 @@ Grounding_Record :: struct {
 
 Grounding_Binding :: struct {
     record:Grounding_Record,
-    links:[dynamic]lib.Pose_Link,
 }
 
 // What the rays of a rig skip: the nearest of it and its parents with a body.
@@ -136,7 +135,7 @@ grounding_config_valid :: proc(config:Foot_Grounding) -> bool {
 @(private)
 grounding_bind :: proc(binding:^Grounding_Binding,state:^Playing,config:Foot_Grounding,problems:^core.Problems) -> bool {
     record:=&binding.record
-    if record.bound==state.bound && record.generation==state.generation && len(binding.links)>0 {return true}
+    if record.bound==state.bound && record.generation==state.generation && record.count>0 {return true}
     if !grounding_config_valid(config) {
         core.report(problems,state.entity,"animation.grounding_config","Foot_Grounding of this rig has a value out of range: count 1 to 16, a nonzero up, distances, times and weights finite and not negative, replant_distance not above release_distance, swing_fraction 0 to 1, and in each leg phase below 1 and max_distance not below step_distance; fix it")
         return false
@@ -173,18 +172,7 @@ grounding_bind :: proc(binding:^Grounding_Binding,state:^Playing,config:Foot_Gro
     body:=part(state,config.body,.Pelvis)
     parents:=playing_topology(state).parents[:]
     if !lib.skeleton_validate(playing_skeleton(state)) {grounding_inconsistent(problems,state.entity);return false}
-    links:=binding.links
-    replace_links:=len(parents)>cap(links)
-    if replace_links {links=nil}
-    if !program_array_resize(&links,len(parents)) {
-        memory_problem(problems,state.entity,"its grounding hierarchy");return false
-    }
-    if _,ok:=lib.pose_hierarchy_prepare(parents,links[:]);!ok {
-        if replace_links {delete(links)}
-        return false
-    }
-    if replace_links {delete(binding.links)}
-    binding.links=links
+    if len(playing_topology(state).links)!=len(parents) {return false}
     record^={}
     record.bones=bones
     record.count,record.body=i32(len(config.legs)),i32(body)
@@ -255,6 +243,7 @@ GROUNDING_DEPTH :: 16
 grounding_reset :: proc "contextless" (record:^Grounding_Record) {
     record.blocked=0;record.initialized=false;record.legs={};record.placements={};record.alignment={}
     record.previous={};record.targets={};record.rotations={}
+    record.body_offset,record.body_turn={},mm.QUAT_IDENTITY
 }
 
 grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Foot_Grounding,inputs:Grounding_Inputs,dt:f32) -> bool {
@@ -262,14 +251,14 @@ grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Fo
     problems:=inputs.problems
     record:=&binding.record
     config:=definition^
-    if !config.enabled {grounding_reset(record);return true}
+    if !config.enabled || config.weight<=0 {grounding_reset(record);return true}
     ground:=inputs.ground
     if ground.probe==nil {record.blocked=0;return true}
     if !grounding_bind(binding,state,config,problems) {return false}
     record.blocked=0
     count:=len(config.legs)
     if len(playing_pose(state,.World))!=len(playing_pose(state,.Local)) || len(playing_pose(state,.World))==0 {grounding_inconsistent(problems,state.entity);return false}
-    hierarchy:=lib.Pose_Hierarchy{playing_topology(state).parents[:],binding.links[:]}
+    hierarchy:=lib.Pose_Hierarchy{playing_topology(state).parents[:],playing_topology(state).links[:]}
     basis:=mm.TRANSFORM_IDENTITY
     if inputs.parents!=nil {
         if parent,ok:=core.get(inputs.parents,state.entity);ok && parent.entity!=core.NONE {
@@ -395,8 +384,9 @@ grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Fo
             }
         }
     }
+    // pelvis_offset already weighs its input contacts. Apply the global fade once, after clamping.
+    resting:=record.targets
     for &target in record.targets[:count] {target.weight*=config.weight}
-    if config.weight<=0 {record.root_position=root.position;record.initialized=true;return true}
     skeleton:=playing_skeleton(state)
     body_weights:[GROUNDING_LEGS]f32
     if config.adjust_body && record.body>0 {
@@ -405,11 +395,10 @@ grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Fo
         ok:=true
         if config.mode==.Animated {
             offset:mm.Vec3
-            resting:=record.targets
             for &foot,i in resting[:count] {
                 foot.weight*=record.placements[i].weight
                 if !record.placements[i].anchor.active {foot.weight=0}
-                body_weights[i]=foot.weight
+                body_weights[i]=foot.weight*config.weight
             }
             offset,ok=lib.pelvis_offset(animated[:count],resting[:count],up,config.max_drop,config.max_rise)
             target.position+=offset
@@ -424,6 +413,10 @@ grounding_apply :: proc(state:^Playing,binding:^Grounding_Binding,definition:^Fo
         if !ok {return grounding_unsolved(problems,state.entity,"the place of the body")}
         offset:=target.position-playing_pose(state,.World)[body].position
         turn:=target.rotation*conj(playing_pose(state,.World)[body].rotation)
+        if config.mode==.Animated {
+            offset*=config.weight
+            turn=mm.quat_slerp(1,turn,config.weight)
+        }
         alpha:=dt/(config.blend_time+dt) if config.blend_time>0 && dt>0 else f32(1)
         if !record.initialized || linalg.dot(record.body_turn,record.body_turn)<0.5 {record.body_offset=offset;record.body_turn=turn}
         record.body_offset+=(offset-record.body_offset)*alpha

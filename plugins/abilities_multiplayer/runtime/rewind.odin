@@ -33,7 +33,7 @@ Zone_Frame :: struct {
 
 // Server: a frame per tick, by tick modulo its length, as many as Rewind_History has. Of this end:
 // neither copied with the world nor sent.
-@(storage,host,by_world,free="zone_history_free")
+@(storage,life="world_host")
 Zone_History :: struct {
     frames:[]Zone_Frame,
     entries:[]Zone_Rewound,
@@ -145,7 +145,7 @@ Rewind_World :: struct {
 
 // Judges each pellet a remote seat aimed at the tick its player saw, before abilities_shots
 // applies it. Nothing runs in a tick without pellets or without rewound entities.
-@(step="fixed",loops="game",server,after="abilities_step",before="abilities_shots")
+@(step="fixed",loops="game",server,after="abilities_step",before="abilities_shots",stale="Rewind_History Zone_History")
 abilities_rewind :: proc(shots:^ab.Ability_Shots,w:Rewind_World) {
     if shots.count==0 || core.count(w.marked)==0 || w.history.ptr==nil {return}
     w:=w

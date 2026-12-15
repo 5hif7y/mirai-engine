@@ -13,7 +13,7 @@ one `batch`: its calls run in order, each finding what it needs by name
 {"method":"terrain.create","params":{"name":"Island","samples":257,"spacing":1,"at":[0,0,0],"heightmap":"assets/island/island.png","height_scale":40}},
 {"method":"terrain.layer","params":{"entity":"Island","material":"island/sand.mat","tiling":6}},
 {"method":"terrain.layer","params":{"entity":"Island","material":"island/grass.mat","automatic":true,"height":[2.6,40],"slope":[0,42],"softness":[6,1.2]}},
-{"method":"scene.write","params":{"entities":[{"name":"Plants","components":{"Pcg_Graph":{"source":"island/plants.pcg"},"Foliage":{},"Volume":{"shape":"Box","extents":[82,100,82]}}},{"name":"Sea","components":{"Volume":{"shape":"Plane"},"Fluid":{"density":1025},"Water":{},"Fluid_Waves":{}}},{"name":"Hut","prefab":"island/hut.scene","position":[4,3,-2]}]}}
+{"method":"scene.write","params":{"entities":[{"name":"Plants","components":{"Pcg_Graph":{"source":"island/plants.pcg"},"Foliage":{},"Volume":{"shape":"Box","extents":[82,100,82]}}},{"name":"Sea","components":{"Volume":{"shape":"Plane"},"Fluid":{"density":1025},"Water":{},"Fluid_Waves":{}}},{"name":"Hut","prefab":"island/hut.prefab","position":[4,3,-2]}]}}
 ]}
 ```
 
@@ -31,7 +31,7 @@ mirai rpc --project . batch --file island.json
   tool runs before this file; a scene laid out by rules is one it can write too.
 - `scene.write` is how entities are made and changed, with the document of
   [a scene as text](text-sources.md#a-scene); what the call does not name stays. An
-  entity with `prefab` is a linked instance of that one-root `.scene`: what the call leaves out
+  entity with `prefab` is a linked instance of that one-root `.prefab`: what the call leaves out
   stays as the prefab gives it, and what it says of the children of the prefab, by their names,
   the instance holds.
 - A param that is exactly `"$N"` or `"$N.path"` takes what call N answered, or a field of it:
@@ -41,12 +41,21 @@ mirai rpc --project . batch --file island.json
 
 ## As a file of text
 
-`mirai scene` reads and writes a scene as one nested document, with no editor running,
-against the components of the game as it was built (`mirai build editor .` first):
+`mirai scene` reads and writes nested scene and prefab documents. Offline edits refresh component
+layouts automatically. An open editor applies edits to its own workspace in one undo step.
+Finish gestures, stop Play and leave Live before editing. Pass the `revision` from the read
+to the next write or patch with `--revision R`. It covers the editor workspace or one offline
+file. Read again before retrying a rejected edit. If an external edit blocks saving, save the
+open document elsewhere to keep both versions. **Mirai > Reload from disk** or `document.reload`
+accepts the disk version and clears local undo history on success.
+
+With the editor closed, a batch holds the workspace lock. Each file is written atomically.
+A failure stops the batch and leaves earlier successful writes in place.
 
 ```sh
 mirai scene read arena/main.scene --out main.json
 mirai scene write arena/main.scene main.json
+mirai build editor .
 mirai scene check
 ```
 

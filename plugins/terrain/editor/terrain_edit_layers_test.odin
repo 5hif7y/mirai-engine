@@ -35,7 +35,7 @@ strokes_on_an_edit_layer_and_a_conformed_spline_are_steps_of_undo :: proc(t:^tes
     core.world_settle(ref)
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     app:=host.App{allocator=context.allocator,assets=&assets}
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits}
     tool:Terrain_Tool;tool_ready(&tool);defer terrain_tool_free(&tool)

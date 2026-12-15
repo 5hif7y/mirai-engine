@@ -37,7 +37,7 @@ pcg_view_modes :: proc(s:^editor.Session,view:^Pcg_View) {
 @(private)
 pcg_view_lit :: proc(pass:^erender.Pass,user:rawptr) {}
 
-@(step="frame")
+@(step="frame",stale="Pcg_Data Pcg_Ground")
 pcg_cells_view :: proc(s:^editor.Session,view:^Pcg_View,world:core.World_Ref,graphs:^core.Table(pcg.Pcg_Graph,.Read),zones:^core.Table(pcg.Pcg_Zone,.Read),worlds:^core.Table(core.World_Transform,.Read),grounds:core.Ref(pcg.Pcg_Ground),data:core.Ref(pcg.Pcg_Data)) {
     if !view.cells || !s.gui.begun || editor.playing(s) || data.ptr==nil {return}
     eye:=s.viewport.orbit.target
@@ -48,11 +48,11 @@ pcg_cells_view :: proc(s:^editor.Session,view:^Pcg_View,world:core.World_Ref,gra
         place,placed:=core.get(worlds,e)
         entry:=pcg.data_find(data.ptr,graph.source)
         owner:=pcg.ground_owner(grounds.ptr,e)
-        if !placed || entry==nil || owner==nil {continue}
+        if !placed || entry==nil || owner.row==nil {continue}
         frame:=pcg.graph_frame(graph,place.transform)
         source:=&entry.source
         cell:=source.info.cell_size
-        for want in owner.cells {
+        for want in pcg.ground_wanted(owner) {
             corner:=pcg.cell_corner(cell,want.coord)
             middle:=mm.transform_point(frame,corner+{cell*0.5,0,cell*0.5})
             d:=middle.xz-eye.xz

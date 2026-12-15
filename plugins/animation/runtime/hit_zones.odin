@@ -38,7 +38,7 @@ Zone_Placed :: struct {
 
 // The world places of the zones of a rig, from its finished pose of the tick: each end works it out
 // and a copy of the world carries it, never sent or saved.
-@(component,derived,description="Where the hit zones of this rig are in the world, from its finished pose of the tick.")
+@(component,life="runtime",description="Where the hit zones of this rig are in the world, from its finished pose of the tick.")
 Hit_Zone_Pose :: struct {
     placed:[HIT_ZONES]Zone_Placed `mirai:"transient,readonly,hidden"`,
     bones:[HIT_ZONES]i16 `mirai:"transient,readonly,hidden"`, // in the pose of the rig; -1: none

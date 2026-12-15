@@ -368,9 +368,9 @@ match_fixture_free :: proc(f:^Match_Fixture) {
         set:=&f.graphs.contents[0].set
         delete(set.match.clips);delete(set.match.samples);delete(set.match.spans);delete(set.actions.layers);delete(set.actions.actions);delete(set.spaces);delete(set.space_samples)
     }
-    character_assets_free(&f.graphs);actions_runtime_free(&f.actions);core.table_destroy(&f.played);core.table_destroy(&f.remotes)
+    character_assets_free(&f.graphs);action_runtime_free(&f.actions);core.table_destroy(&f.played);core.table_destroy(&f.remotes)
     delete(f.assets.registry.by_id);delete(f.assets.registry.files)
-    delete(f.events.items);delete(f.requests.plays.items);delete(f.requests.values.items)
+    delete(f.events.items);core.value_free(&f.requests,type_info_of(Animation_Requests))
     free(f.app)
     test_world_destroy(&f.w)
 }
@@ -378,11 +378,12 @@ match_fixture_free :: proc(f:^Match_Fixture) {
 // against a wall of that normal, landing in time_to_land seconds. It serves what play, stop and set
 // asked since the last one, as animation_tick does.
 @(private="file")
-match_step :: proc(f:^Match_Fixture,dt:f32,mode:u16,velocity:=mm.Vec3{},desired:=mm.Vec3{},wall:=mm.Vec3{},time_to_land:f32=0,content:^host.Content_Animation=nil,reference:=mm.Vec3{}) -> bool {
+match_step :: proc(f:^Match_Fixture,dt:f32,mode:u16,velocity:=mm.Vec3{},desired:=mm.Vec3{},wall:=mm.Vec3{},time_to_land:f32=0,content:^host.Content_Animation=nil,reference:=mm.Vec3{},tags:u64=0) -> bool {
     content:=content if content!=nil else &f.content
     clear(&f.events.items)
     f.playback.frame+=1
-    goals:=[1]Match_Goal{{rig=f.rig,mode=mode,velocity=velocity,desired=desired,facing={0,0,-1},wall=wall,acceleration=20,braking=20,time_to_land=time_to_land,reference=reference}}
+    chooser_tags_take(&f.requests,core.read(&f.animations),&f.playback,&f.problems)
+    goals:=[1]Match_Goal{{rig=f.rig,mode=mode,tags=tags,velocity=velocity,desired=desired,facing={0,0,-1},wall=wall,acceleration=20,braking=20,time_to_land=time_to_land,reference=reference}}
     copy(playing_pose(f.state,.Local),playing_topology(f.state).rest[:])
     core.edit(&f.animations,f.rig)^=f.animation
     if !actions_prepare(&f.actions,&f.requests,&f.graphs,core.read(&f.animations),&f.playback,&f.events,f.app,core.read(&f.remotes),&f.played,{dt=dt,playing=true},&f.problems) {return false}
@@ -1364,7 +1365,7 @@ a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^te
     // The snapshot a rollback goes back to, measured as it is taken.
     tracking:mem.Tracking_Allocator;mem.tracking_allocator_init(&tracking,context.allocator);defer mem.tracking_allocator_destroy(&tracking)
     snapshot:Playback;defer playback_free(&snapshot)
-    actions:Action_Runtime;defer actions_runtime_free(&actions)
+    actions:Action_Runtime;defer action_runtime_free(&actions)
     {
         context.allocator=mem.tracking_allocator(&tracking)
         testing.expect(t,playback_copy(&snapshot,&f.playback))
@@ -1373,7 +1374,10 @@ a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^te
     testing.expect(t,len(snapshot.searches)==0 && len(snapshot.work.rows)==0 && len(snapshot.work.jobs)==0,"a copy carries no diagnostics nor work")
     copied:=&snapshot.states[0]
     testing.expect(t,copied.stack!=nil && copied.stack!=f.state.stack && copied.stack.scratch.curves==nil && copied.stack.scratch.values==nil,"its stack is its own, without the scratch of a tick")
-    testing.expect(t,core.value_copy(&actions,&f.actions,type_info_of(Action_Runtime)))
+    requests:Animation_Requests
+    defer core.value_free(&requests,type_info_of(Animation_Requests))
+    testing.expect(t,animation_requests_copy(&requests,&f.requests))
+    testing.expect(t,action_runtime_copy(&actions,&f.actions))
     TICKS :: 60
     Tick :: struct {
         pose:[5]mm.Transform,curves,count:int,events:[8]Animation_Event,
@@ -1421,9 +1425,10 @@ a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^te
     {
         context.allocator=mem.tracking_allocator(&tracking_back)
         testing.expect(t,playback_copy(&f.playback,&snapshot))
+        testing.expect(t,action_runtime_copy(&f.actions,&actions))
+        testing.expect(t,animation_requests_copy(&f.requests,&requests))
     }
     back:=tracking_back.total_allocation_count;mem.tracking_allocator_destroy(&tracking_back)
-    actions_runtime_free(&f.actions);testing.expect(t,core.value_copy(&f.actions,&actions,type_info_of(Action_Runtime)))
     f.state=state_get(&f.playback,f.rig)
     kept,matched:=animation_match(core.ref(&f.playback),f.rig)
     testing.expect(t,matched && kept.reference==deck,"the frame of the last goal survives rollback")
@@ -1804,4 +1809,115 @@ match_forward_names_each_turned_clip_once :: proc(t:^testing.T) {
     }
     count,more:=match_turned_clips(nil,&f.content,nil)
     testing.expect(t,count==0 && !more)
+}
+
+@(test)
+chooser_switches_prebuilt_databases_and_returns_from_a_direct_clip :: proc(t:^testing.T) {
+    f:Match_Fixture
+    defer match_fixture_free(&f)
+    if !testing.expect(t,match_fixture(t,&f)) {return}
+    other,ok:=match_test_weapon(t,&f)
+    if !ok {return}
+    defer lib.library_destroy(&other.lib)
+    defer delete(other.markers)
+    names:=[?]string{"idle","walk","fall","jump","vault","leap","lunge","kick",
+        "aim_left","aim_center","aim_right","stomp","plant","swim"}
+    labels:[len(names)][asset.ANIMATION_NAME_CAPACITY]u8
+    for name,i in names {base.text_set(labels[i][:],name)}
+    f.content.names=labels[:]
+    other.names=labels[:other.clip_count]
+    roots:[4]asset.Animation_Root
+    other.roots=roots[:]
+    cache:=Source_Assets{allocator=context.allocator}
+    defer source_assets_free(&cache)
+    append(&cache.sets,Source_Set{primary=f.content.id})
+    if !testing.expect_value(t,source_join(&cache,&cache.sets[0],f.content.id,{f.content,other}),
+        Source_Error.None) {return}
+    joined:=&cache.sets[0].content
+    content:=&f.graphs.contents[0]
+    rows:=[5]Chooser_Row{
+        {tags=1,library=other.id,fade=.35},
+        {tags=3,target=.Clip,speed=1.5,fade=.15,priority=1},
+        {tags=4,library=other.id,interrupt=.Keep_Current,fade=-1},
+        {tags=8,library=other.id,interrupt=.Force,fade=0},
+        {tags=16,library=f.content.id,interrupt=.On_Change,fade=0},
+    }
+    base.text_set(rows[1].clip[:],"vault")
+    content.set.chooser=rows[:]
+    // The alternate database has locomotion only. Aim stays on the original library.
+    content.set.actions.layers[0].animation=f.content.id
+    for &sample in content.set.space_samples {sample.animation=f.content.id}
+    dt:=f32(.05)
+    velocity:=mm.Vec3{0,0,-1.5}
+    if !testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity)) {return}
+    match_prebuild(f.state,f.animation,f.app,&f.graphs,&cache,{},joined)
+    if !testing.expect_value(t,len(content.databases),2) {return}
+    old:=raw_data(content.databases)
+    run:=&f.state.program
+    chooser_tags(&f.requests,f.rig,1)
+    testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
+    testing.expect(t,run.library==other.id && run.match.chooser_row==0 && run.transition==.35)
+    testing.expect(t,run.match.clip==source_clip_name(joined.id,other.id,base.name_hash("walk")))
+    testing.expect(t,animation_match_database(core.ref(&f.graphs),joined,f.state)!=nil)
+    for step in 1..=2 {
+        testing.expect(t,match_step(&f,dt,GROUND,velocity,velocity,content=joined,tags=2))
+        match,playing:=animation_match(core.ref(&f.playback),f.rig)
+        testing.expect(t,playing && match.chooser_row==1 && match.clip==base.name_hash("vault"))
+        testing.expect(t,animation_match_database(core.ref(&f.graphs),joined,f.state)==nil)
+        testing.expect(t,run.match.range== -1 && !run.match.loop && match.rate==1.5)
+        testing.expect(t,abs(match.time-f32(step)*1.5*dt)<1e-5)
+        testing.expect_value(t,run.transition,f32(.15 if step==1 else 0))
+    }
+    testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
+    testing.expect(t,run.match.chooser_row==0 && run.match.range>=0 && run.library==other.id)
+    chooser_tags(&f.requests,f.rig,0)
+    testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
+    testing.expect(t,run.match.chooser_row== -1 && run.match.range>=0)
+    testing.expect_value(t,run.transition,content.set.match.info.blend)
+    testing.expect(t,raw_data(content.databases)==old && len(content.databases)==2)
+    clip,searches,at:=run.match.clip,run.match.searches,f.state.time
+    chooser_tags(&f.requests,f.rig,4)
+    testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
+    testing.expect(t,run.match.clip==clip && run.match.searches==searches &&
+        run.transition==0 && f.state.time>at)
+    for _ in 0..<4 {testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))}
+    testing.expect(t,run.library==other.id && run.match.searches>searches)
+    searches=run.match.searches
+    run.match.timer=10
+    chooser_tags(&f.requests,f.rig,8)
+    testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
+    testing.expect(t,run.match.searches==searches+1 && run.transition== -1)
+    f.animation.library=other.id
+    chooser_tags(&f.requests,f.rig,16)
+    testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
+    testing.expect(t,run.library==f.content.id && run.match.clip==base.name_hash("walk"))
+    testing.expectf(t,f.problems.count==0,"%s",base.text_get(f.problems.entries[0].text[:]))
+}
+
+@(test)
+chooser_keeps_a_clip_clock_until_a_forced_entry_and_uses_speed_between_goals :: proc(t:^testing.T) {
+    f:Match_Fixture
+    defer match_fixture_free(&f)
+    if !testing.expect(t,match_fixture(t,&f)) {return}
+    rows:[3]Chooser_Row
+    for &row,i in rows {
+        row=CHOOSER_ROW_DEFAULT
+        row.target,row.tags,row.min_speed=.Clip,u64(i),1
+        row.priority=i16(i)
+        base.text_set(row.clip[:],"vault")
+    }
+    rows[2].interrupt,rows[2].fade=.Force,0
+    f.graphs.contents[0].set.chooser=rows[:]
+    run:=&f.state.program
+    dt:=f32(.05)
+    for tag,i in ([4]u64{0,1,2,2}) {
+        testing.expect(t,match_step(&f,dt,GROUND,{0,0,-2},tags=tag))
+        testing.expect(t,run.match.chooser_row==i32(tag))
+        testing.expect(t,abs(f.state.time-dt*f32(1+i%2))<1e-5)
+        testing.expect_value(t,run.transition,f32(-1 if i%2==0 else 0))
+    }
+    for _ in 0..<2 {
+        _,programmed,ok:=program_resolve(f.state,f.animation,f.app,&f.graphs,dt,prepared=&f.content)
+        testing.expect(t,programmed && ok && run.match.chooser_row==0 && run.transition==0)
+    }
 }

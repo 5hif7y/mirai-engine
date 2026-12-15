@@ -86,7 +86,7 @@ sync_fixture_init :: proc(t:^testing.T,f:^Sync_Fixture,root:="assets") -> bool {
 
 @(private)
 sync_fixture_destroy :: proc(f:^Sync_Fixture) {
-    sync_free(&f.sync)
+    render_sync_free(&f.sync)
     test_world_destroy(&f.world)
     host.extras_free(&f.app.extras)
     host.assets_destroy(&f.assets)

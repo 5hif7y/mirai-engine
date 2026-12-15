@@ -850,7 +850,7 @@ source_read :: proc(s:^Pcg_Source,file:^asset.Asset,types:^asset.Types,allocator
 Pcg_File_Stamp :: struct {size,time:i64,found:bool}
 
 // The sources the Pcg_Graph of the world show, as their files hold them.
-@(storage,copy="pcg_data_copy",free="pcg_data_free")
+@(storage)
 Pcg_Data :: struct {
     entries:[dynamic]Pcg_Data_Entry,
     registry:u64, // the revision of the registry when the stamps were last compared

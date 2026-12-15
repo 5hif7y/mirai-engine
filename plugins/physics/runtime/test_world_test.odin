@@ -61,7 +61,7 @@ Test_Physics_Host :: struct {
 }
 
 // A simulation alone, with the capacities of settings: where the test of a library that makes its bodies itself
-// makes them, and steps them with simulate. state_destroy frees it.
+// makes them, and steps them with simulate. physics_state_free frees it.
 test_state_make :: proc(state:^Physics_State,settings:=Physics_Settings{}) -> bool {
     settings:=settings
     job_system:jobs.Job_System
@@ -97,18 +97,19 @@ test_slice :: proc(state:^Physics_State,h:Breakable_Handle,point,normal:[3]f32) 
 test_body_end :: proc(state:^Physics_State,body:Body_Handle) {sim.body_destroy(&state.world,body)}
 
 test_host_destroy :: proc(h:^Test_Physics_Host) {
-    collider_meshes_destroy(&h.meshes)
+    collider_meshes_free(&h.meshes)
 }
 
 // physics_step alone, on the rows as they are and as the loop calls it.
-test_step :: proc(p:^Test_Physics,h:^Test_Physics_Host,dt:f32) {
+test_step :: proc(p:^Test_Physics,h:^Test_Physics_Host,dt:f32,resimulating:=false) {
     gravities:^core.Table(volume.Gravity,.Read);worlds:^core.Table(core.World_Transform,.Read)
     if h.fields {gravities,worlds=core.read(&p.gravities),core.read(&p.worlds)}
     if state_make(&p.state,&p.settings,&h.app.jobs,&h.problems) {
         if !h.fields {sim.world_set_gravity(&p.state.world,h.gravity)}
     }
     physics_step(
-        &p.state,core.ref(&p.settings),&p.requests,&p.events,&h.meshes,&h.app,{dt=dt,playing=dt>0},
+        &p.state,core.ref(&p.settings),&p.requests,&p.events,&h.meshes,&h.app,
+        {dt=dt,playing=dt>0,resimulating=resimulating},
         core.read(&p.rigids),core.read(&p.colliders),core.read(&p.characters),&p.moves,
         &p.joints,core.read(&p.statics),core.read(&p.parents),core.read(&p.names),
         &p.transforms,&p.bodies,core.read(&p.replicas),&p.character_states,&p.joint_states,core.read(&p.fluids),&p.joint_requests,core.ref(&p.collision),core.ref(&p.sync_check),&p.simulation_hash,nil,&h.problems,

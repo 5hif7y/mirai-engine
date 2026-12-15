@@ -1230,7 +1230,37 @@ brush_pages_read :: proc(entry:^Data_Source,brush:Brush) -> bool {
     return source_region_read(s,low,high,entry)
 }
 
-@(step="fixed frame",loops="game editor",stage="simulate",before="physics_prepare")
+@(private)
+terrain_edits :: proc(terrains:^core.Table(Terrain),worlds:^core.Table(core.World_Transform,.Read),
+                      data:^Terrain_Data,requests:^Terrain_Requests,digs:^Terrain_Digs,
+                      app:^host.App,problems:^core.Problems,playing:bool) {
+    zone:=host.profile_part(app,"terrain edits")
+    defer base.profile_end(zone)
+    // A brush over an edge two terrains share writes both.
+    for asked in core.take(&requests.edits) {spread,count:=edit_spread(asked,data,terrains,worlds);for asked_edit in spread[:count] {
+        request,scaled:=edit_resolve(asked_edit,data,terrains,worlds) or_continue
+        entry:=request_source(data,terrains,request.owner,"an edit",problems,app.assets) or_continue
+        change:=scaled==.None?data_edit(data,entry,request.brush):Change{error=scaled}
+        if change.error!=.None {
+            edit_report(problems,request.owner,app.assets,entry,request.brush,change.error)
+            continue
+        }
+        if !change.changed {continue}
+        if playing {dig_push(digs,request.owner,entry,worlds)}
+        entry.source.revision+=1
+        for value,row in terrains.values[:core.count(terrains)] {if value.source==entry.id {core.edit_at(terrains,row).revision=entry.source.revision}}
+    }}
+    for request in core.take(&requests.layers) {
+        entry:=request_source(data,terrains,request.owner,"a layer change",problems,app.assets) or_continue
+        applied,error:=data_layer(data,entry,request.change)
+        layer_report(problems,request.owner,app.assets,entry,request.change,error)
+        if !applied {continue}
+        entry.source.revision+=1
+        for value,row in terrains.values[:core.count(terrains)] {if value.source==entry.id {core.edit_at(terrains,row).revision=entry.source.revision}}
+    }
+}
+
+@(step="fixed frame",loops="game editor",stage="simulate",before="physics_prepare",stale="World_Transform")
 terrain_update :: proc(
     commands:core.Commands,terrains:^core.Table(Terrain),chunks:^core.Table(Terrain_Chunk),
     locals:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),ids:^core.Table(core.Id,.Read),colliders:^core.Table(phys.Collider),
@@ -1243,13 +1273,19 @@ terrain_update :: proc(
     grounds:^core.Table(Terrain_Collider),fields:^core.Table(phys.Collider_Field),collision_meshes:^phys.Collider_Meshes,
 ) {
     c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks,generated,grounds,fields}
-    if queries.open==nil {queries.open=ground_open}
     if resident==nil || app.assets==nil {return}
     if !data_ready(data,settings,app.allocator) || !work_ready(data,&app.jobs,app.allocator) {
         core.report(problems,core.NONE,"terrain.memory","out of memory for the list of %d terrain sources of Terrain_Settings.sources; no terrain shows until it fits: free memory, or lower it",max(settings.sources,1))
         return
     }
     data.settings.resident_distance=settings.resident_distance
+    if len(data.entries)==0 && len(data.unread)==0 {data.registry=app.assets.registry.revision}
+    // Replay edits on the restored data. Residency and disk writes belong to the live pass.
+    if time.resimulating {
+        terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)
+        _=core.take(&requests.saves)
+        return
+    }
     // Other data: what the resident of the World it was copied from built for it, or nothing.
     if (!resident.ready || resident.epoch!=data.epoch) && !resident_sync(resident,data,app.assets,app.allocator,problems) {return}
     data_link_set(data,resident.link)
@@ -1319,32 +1355,7 @@ terrain_update :: proc(
         }
     }
     base.profile_end(zone)
-    if !time.playing || frame.phase==.Fixed {
-        zone=host.profile_part(app,"terrain edits")
-        defer base.profile_end(zone)
-        // A brush over an edge two terrains share writes both.
-        for asked in core.take(&requests.edits) {spread,count:=edit_spread(asked,data,terrains,worlds);for asked_edit in spread[:count] {
-            request,scaled:=edit_resolve(asked_edit,data,terrains,worlds) or_continue
-            entry:=request_source(data,terrains,request.owner,"an edit",problems,app.assets) or_continue
-            change:=scaled==.None?data_edit(data,entry,request.brush):Change{error=scaled}
-            if change.error!=.None {
-                edit_report(problems,request.owner,app.assets,entry,request.brush,change.error)
-                continue
-            }
-            if !change.changed {continue}
-            if time.playing {dig_push(digs,request.owner,entry,worlds)}
-            entry.source.revision+=1
-            for value,row in terrains.values[:core.count(terrains)] {if value.source==entry.id {core.edit_at(terrains,row).revision=entry.source.revision}}
-        }}
-        for request in core.take(&requests.layers) {
-            entry:=request_source(data,terrains,request.owner,"a layer change",problems,app.assets) or_continue
-            applied,error:=data_layer(data,entry,request.change)
-            layer_report(problems,request.owner,app.assets,entry,request.change,error)
-            if !applied {continue}
-            entry.source.revision+=1
-            for value,row in terrains.values[:core.count(terrains)] {if value.source==entry.id {core.edit_at(terrains,row).revision=entry.source.revision}}
-        }
-    }
+    if !time.playing || fixed {terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)}
     full:=terrain_chunks_prune(&c,terrains,resident)
     for i:=len(resident.owners)-1;i>=0;i-=1 {
         owner:=&resident.owners[i]

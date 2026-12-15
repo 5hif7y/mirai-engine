@@ -30,7 +30,7 @@ Each `Document_Tab` owns world, document, history, selection, camera, inspector,
 prefab state. AI chat ([chats](ai-tasks.md)) and project settings (reread on activate) are shared.
 Generated storages hold only the active tab (swapped between frames; stops Play). Closing the last
 tab opens an untitled scene; x closes without activating. Activating updates changed prefab
-instances and rereads clean open prefabs if changed on disk. Restart tabs:
+instances while keeping the open document and undo history. Restart tabs:
 [restart](editor.md#build-and-reload).
 
 ### Asset documents
@@ -101,10 +101,15 @@ mirai rpc history.undo '{}'
   (`document_flush`); failures warn once and retry (`FLUSH_RETRY`).
 - Open gesture asset writes live in `asset.registry_memory_*` (write buffer); `.slang` writes
   immediately. Undo/redo rewrite affected files. Play never writes (flushes at Stop).
-- **External disk edits win:** `document_file_follow` reloads externally modified documents with a
-  fresh history. Untitled docs are not written (first windowed step asks once; `keep_file`/
-  `document_file_give`). Collab guests write nothing. Restarts keep only tab metadata. Test against
-  an open editor on `.mirai/tmp/` copies ([AGENTS.md](../../../../AGENTS.md#verification)).
+- Kai and assets share one recursive project watch. API drains also dispatch to both consumers.
+  `document_file_conflict` compares the saved asset id and content hash. Touching an unchanged
+  file keeps history. Replacing, editing or deleting the file blocks writes and reports a
+  conflict. The open world and its undo history stay intact. Restore the file or save elsewhere
+  to keep local edits. To accept the disk version, confirm **Mirai > Reload from disk** or call
+  `document.reload`. Reload skips the outgoing save and resets undo only on successful load.
+- Untitled docs prompt once on the first windowed step (`keep_file`/`document_file_give`).
+  Collab guests write nothing. Restarts keep only tab metadata. Use a Kai sandbox for tests
+  ([verification](../../../../AGENTS.md#verification)).
 
 ## Failures
 
@@ -128,7 +133,7 @@ steps). Bounds checks stay active; `MIRAI_CHECK_WRITES` catches unrequested row 
 - **Procedures:** `edits_begin`/`edits_end`/`edits_flush` (in `editor_end`); `edits_commit` =
   `edits_prepare` + `edits_commit_prepared` (`Stale` on mismatch, `No_Change` normal,
   `external_change` for prefab/file steps); `edits_cancel_prepare`/`edits_cancel`; `undo`/`redo` vs
-  `history_undo`/`history_redo` (`History_Move`); `edits_reset`, `edits_sync_initial`,
+  `history_undo`/`history_redo` (`History_Move`); `edits_rebase`, `edits_sync_initial`,
   `edits_state`; `edit_open`/`edit_close`.
 - **Project files (`editor/history/files.odin`):** `file_write(s, path, bytes, label, remove=false)`
   buffers assets in registry until flush (`.slang` immediate), keeping before/after up to
@@ -202,7 +207,7 @@ editor.entity_reparent(s, e, core.NONE)
 
 ## Recipes
 
-Single-entity `.scene` in engine/plugin `recipes/` (`Recipes` part, `project.recipe_folders`,
+Single-entity `.prefab` in engine/plugin `recipes/` (`Recipes` part, `project.recipe_folders`,
 `author.recipes_read`, `author.recipe_parts`). Placed as a copy (components, default rotation,
 multiplied scale, height-based surface offset; lights face -Z). Authored as data with
 `mirai scene write` and moved into `recipes/`. Disks show only for `entity_marked` entities (not

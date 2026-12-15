@@ -28,6 +28,11 @@ world_ids_are_stable_and_a_freed_one_names_no_other_world :: proc(t:^testing.T) 
     shown:=app_world_create(&app)
     if !testing.expect(t,shown!=nil) {return}
     shown_id:=app_world_id(&app,shown)
+    current:=(^Id_World)(shown)
+    current.frame.dt=1
+    testing.expect(t,core.world_clear(app.info,shown))
+    testing.expect_value(t,current.id,shown_id)
+    testing.expect_value(t,current.frame,core.FRAME_TIME_DEFAULT)
     testing.expect(t,shown_id.generation!=0 && (cast(^Id_World)shown).id==shown_id)
     // A preview world made and freed beside it does not touch the one shown.
     preview:=app_world_create(&app)
@@ -64,7 +69,7 @@ world_ids_are_stable_and_a_freed_one_names_no_other_world :: proc(t:^testing.T) 
 @(private) By_World_Held :: struct {value:u32}
 @(private) BY_WORLD_HELD_DEFAULT :: By_World_Held{value=10}
 @(private) By_World_Shared :: struct {values:core.By_World(By_World_Held),seen_at_release:bool}
-@(test_world,host="By_World_Shared") @(private) By_World_World :: struct {using world:Test_World,id:core.World_Id,frame:core.Frame_Time,values:[dynamic]u32}
+@(test_world,shared="By_World_Shared") @(private) By_World_World :: struct {using world:Test_World,id:core.World_Id,frame:core.Frame_Time,values:[dynamic]u32}
 
 @(private)
 by_world_test_release :: proc(world,shared,editor,app_data:rawptr) {

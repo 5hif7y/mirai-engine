@@ -102,7 +102,7 @@ Nav_Area_Cost :: struct {
 
 // How the navigation meshes of the project are made and searched. Changing
 // a class or a size makes every mesh again.
-@(storage,setting)
+@(storage,life="setting")
 Navigation_Settings :: struct {
     classes:[NAV_CLASS_CAPACITY]Nav_Class `mirai:"trim"`,
     cell_size:f32 `mirai:"min=0,unit=m,section=Build,advanced"`, // across a voxel
@@ -112,6 +112,7 @@ Navigation_Settings :: struct {
     max_links:i32 `mirai:"min=0,advanced"`,                // of each class, given and generated
     builds:i32 `mirai:"min=1,max=64,advanced"`,            // tiles a tick starts building
     resident:f32 `mirai:"min=0,unit=m,advanced"`,          // in a run, tiles build only this near a simulation source (Nav_Source sets its own); 0: everywhere
+    resident_remove:f32 `mirai:"min=0,unit=m,advanced"`, // 0 or below reach uses 125% of it
     areas:[NAV_AREA_CAPACITY]Nav_Area_Cost `mirai:"trim"`,
     path_iterations:i32 `mirai:"min=1,section=Agents,advanced"`, // polygons the searches of all agents expand in a tick
     avoidance_reach:f32 `mirai:"min=0,unit=m,advanced"`, // agents step aside this near a source; 0: everywhere
@@ -124,7 +125,7 @@ NAVIGATION_SETTINGS_DEFAULT :: Navigation_Settings{
         2={name={0='S',1='w',2='i',3='m',4='m',5='e',6='r'},space=.Water,radius=0.3,height=1.8},
     },
     cell_size=0.15,cell_height=0.1,tile_cells=64,max_tiles=1024,max_links=4096,builds=4,
-    path_iterations=2048,avoidance_reach=160,
+    resident=128,path_iterations=2048,avoidance_reach=160,
 }
 
 // In a run, the tiles and zones of the meshes build only within the reach of
@@ -133,8 +134,8 @@ NAVIGATION_SETTINGS_DEFAULT :: Navigation_Settings{
 // Streaming_Source entities) with Navigation_Settings.resident, and each
 // Nav_Source with its own distance. Those an agent waits for, or that lie on
 // the way to its goal, build wherever they are. With none of those reaches,
-// everything builds, as in the editor, whose bakes have every tile. A tile
-// built stays when the sources go: it is not built again.
+// everything builds, as in the editor, whose bakes have every tile.
+// Built tiles stay until every source is beyond its removal distance.
 @(component,description="In a run, navigation meshes build around it this far, apart from what the streaming keeps loaded: the body of a player, a camera, a place agents will go.")
 Nav_Source :: struct {
     distance:f32 `mirai:"min=0,unit=m"`, // of meshes built around it; 0: Navigation_Settings.resident, or everywhere when that is 0 too
@@ -192,16 +193,17 @@ NAV_LINK_DEFAULT :: Nav_Link{enabled=true,end={0,0,2},kind=LINK_JUMP,area=AREA_W
 LINK_OWNER_GENERATED :: u64(1)<<63
 
 // The navigation meshes of a world, one per class of the settings.
-@(storage,copy="navigation_copy",copy_kept="navigation_copy_kept",free="navigation_free",reset="navigation_free")
+@(storage)
 Navigation :: struct {
     classes:[NAV_CLASS_CAPACITY]Class_Mesh,
     count:int,
     settings:Navigation_Settings, // those the meshes were made with
-    uid:u64,                      // of this copy, for the builds that write to it; 0 until a build looks
+    uid:u64 `mirai:"transient"`, // of this copy, for the builds that write to it
     revision:u64,                 // any tile or link of any class changed
     made:u32,                     // times its meshes were made anew: a search begun in those before reads nothing of these
-    kept:[3]u64,                  // of a copy: the uid and the revision of the Navigation its meshes were built in, and its own revision when it took them (meshes_of)
-    cursor:phys.Static_Cursor,    // how far the builds that last looked at it read the changes of the static collision: a copy goes on from there (static_resume)
+    kept:[3]u64 `mirai:"transient"`, // source uid and revision, then local revision (meshes_of)
+    cursor:phys.Static_Cursor `mirai:"transient"`, // static collision changes (static_resume)
+    build_tick:u64, // publication clock, including editor ticks before Play
     stats:Build_Stats,
     ready:bool,
 }
@@ -213,21 +215,21 @@ Class_Mesh :: struct {
     config:ai.Nav_Build_Config,
     volume:ai.Nav_Volume,                // of a class of the air or the water, instead of the mesh
     volume_config:ai.Nav_Volume_Config,
-    ready_keys,loading_keys:[]u64,
+    ready_keys,loading_keys:[]u64 `mirai:"transient"`, // queue order retained across copies
     marks:base.Hash_Map(Tile_Mark),      // by tile or zone coordinate; changed through mark_set
     pending:int,                         // tiles that wait for a build or build: searches that find no surface wait for them
     instant_ready:int,                  // queued gates that can use a cached field
     ready:int,                           // marked tiles that can start a build
     loading:int,                         // marked tiles that wait for their collision to load
     linking:int,                         // tiles whose generated links wait to be made again
-    marked:u32,                          // counts the changes of which marks are ready, wanted or instant
+    marked:u32 `mirai:"transient"`, // revision of the local build queues
     coarse:ai.Nav_Coarse,                // of a class of the surface: how the sections join, by their portals
 }
 
 // What a tile of a class was built from and whether it waits for a build.
 Tile_Mark :: struct {
     hash:u64,   // of the input of the tile it has; 0: none built
-    queue_slot:u32,
+    queue_slot:u32 `mirai:"transient"`,
     instant:bool,
     stamp:u32,  // counts the times it was marked; a build started before the last one is thrown away
     dirty:bool,
@@ -236,7 +238,8 @@ Tile_Mark :: struct {
     unloaded:bool, // dirty, it waits for the collision it reads to load: it keeps what it has
     collision:bool, // dirty, the collision under it may have changed, not only its areas and obstacles: its build reads it again
     wanted:bool,    // dirty, an agent waits for it to find its way: it builds before the others
-    loaded:u64,     // the look (Unloaded.revision with the uid of the copy) that last found its collision loaded; 0: none
+    on_path:bool `mirai:"transient"`, // protected during this residency check
+    loaded:u64 `mirai:"transient"`, // last loaded check, includes the uid of this copy
 }
 
 // Where the collision is not loaded this tick: what the ground names
@@ -326,6 +329,25 @@ class_marks_init :: proc(c:^Class_Mesh,tiles:int) -> bool {
     return true
 }
 
+// A tile held by the replay journal can be published into two worlds while
+// both are alive. Its geometry stays shared, but each mesh must own the heads
+// of its connection lists, just as it does for tiles from nav_mesh_copy.
+@(private)
+tile_publish :: proc(mesh:^ai.Nav_Mesh,data:ai.Nav_Tile_Data) -> bool {
+    heads,err:=make([]u32,len(data.polys),mesh.allocator)
+    if err!=nil {return false}
+    local:=data
+    local.poly_links=heads
+    if !ai.nav_mesh_add_tile(mesh,local) {
+        delete(heads,mesh.allocator)
+        return false
+    }
+    tile:=ai.nav_mesh_tile_at(mesh,data.coord)
+    tile.data.poly_links=data.poly_links
+    tile.links_own=true
+    return true
+}
+
 // The tiles and the zones are held with src, never copied, and what dst
 // already holds of them stays (ai.nav_mesh_copy, ai.nav_volume_copy): a
 // copy over a copy costs the tiles that changed. Of one Navigation at two
@@ -376,7 +398,7 @@ navigation_copy_kept :: proc(dst,src:^Navigation) -> bool {
     of:=meshes_of(src)
     if of[0]==0 || meshes_of(dst)!=of || dst.count!=src.count {return navigation_copy(dst,src)}
     dst.settings=src.settings
-    dst.stats=src.stats
+    dst.stats,dst.build_tick=src.stats,src.build_tick
     dst.ready,dst.revision=src.ready,src.revision
     dst.kept[2]=src.revision
     dst.cursor=src.cursor
@@ -389,14 +411,14 @@ navigation_copy_kept :: proc(dst,src:^Navigation) -> bool {
     return true
 }
 
-// What a class is made for and the marks of its tiles, as a copy has them:
-// no build of the copy is on its way, so what was building waits to build.
+// A snapshot keeps queue order and jobs in flight. Only the ground cache is local.
 @(private)
 class_copy :: proc(to,from:^Class_Mesh) -> bool {
     to.class=from.class
     to.filter,to.config,to.volume_config=from.filter,from.config,from.volume_config
-    to.pending,to.ready,to.loading,to.linking,to.instant_ready=0,0,0,0,0
-    if len(to.marks.keys)!=len(from.marks.keys) {
+    to.pending,to.ready,to.loading=from.pending,from.ready,from.loading
+    to.linking,to.instant_ready,to.marked=from.linking,from.instant_ready,from.marked
+    if to.marks.capacity!=from.marks.capacity {
         base.hash_map_destroy(&to.marks)
         delete(to.ready_keys)
         delete(to.loading_keys)
@@ -408,15 +430,9 @@ class_copy :: proc(to,from:^Class_Mesh) -> bool {
     copy(to.marks.keys,from.marks.keys)
     copy(to.marks.values,from.marks.values)
     to.marks.has_zero,to.marks.usage=from.marks.has_zero,from.marks.usage
-    it:=base.hash_map_iterator(&to.marks)
-    for key,mark in base.hash_map_iterate(&it) {
-        next:=mark^
-        next.dirty|=next.building
-        next.building=false
-        next.loaded=0 // the copy reads its own ground: each mark is looked at again there
-        mark^={}
-        mark_set(to,key,mark,next)
-    }
+    copy(to.ready_keys[:to.ready],from.ready_keys[:from.ready])
+    copy(to.loading_keys[:to.loading],from.loading_keys[:from.loading])
+    for &mark in to.marks.values {mark.loaded=0}
     return true
 }
 @(private)

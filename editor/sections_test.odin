@@ -37,7 +37,6 @@ Sections_Editor :: struct {prefabs:Prefabs}
 @(private="file")
 Sections_Fixture :: struct {
     world:Sections_World,
-    info:core.World_Info,
     assets:host.Assets,
     app:host.App,
     using edited:Test_Session,
@@ -54,34 +53,37 @@ Sections_Fixture :: struct {
 SECTIONS_TEST_X :: base.Asset_Id{0x5ec7,0x1}
 SECTIONS_TEST_LOCAL :: base.Entity_Id(0xc0)
 
-@(private="file")
-sections_fixture_init :: proc(t:^testing.T,f:^Sections_Fixture,name:string,state:=scene.Section_State.Active) -> bool {
+@(private="file",deferred_out=sections_fixture_destroy)
+sections_fixture :: proc(t:^testing.T,name:string,state:=scene.Section_State.Active) -> ^Sections_Fixture {
+    f:=new(Sections_Fixture)
     w:=&f.world
-    f.info=test_info(t,Sections_World) or_return
-    if !core.world_init(&f.info,.World,w,context.allocator) {return false}
+    if !test_world_init(t,w) {free(f);return nil}
+    ready:=false
+    defer if !ready {test_world_destroy(w);free(f)}
     f.root=base.test_folder(t,fmt.tprintf("sections-%s",name))
-    if f.root=="" {return false}
+    if f.root=="" {return nil}
     // The scene of the section: one entity, as it was saved before.
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     f.x=SECTIONS_TEST_X
     x:asset.Scene
-    if asset.scene_init(&x,&types,f.x)!=.None {return false}
+    if !testing.expect(t,asset.scene_init(&x,&types,f.x)==.None) {return nil}
     asset.scene_entity_add(&x,SECTIONS_TEST_LOCAL,0,"Crate")
     saved:=asset.scene_save(&x,fmt.tprintf("%s/layer.scene",f.root))
     asset.scene_destroy(&x)
-    if saved!=.None {return false}
-    if !host.assets_init(&f.assets,{root=f.root,capacity=8}) {return false}
+    if !testing.expect(t,saved==.None) {return nil}
+    if !testing.expect(t,host.assets_init(&f.assets,{root=f.root,capacity=8})) {return nil}
     host.assets_scan(&f.assets)
-    f.app=host.App{assets=&f.assets,info=&f.info,allocator=context.allocator}
+    f.app=host.App{assets=&f.assets,info=test_world_info(w),allocator=context.allocator}
     f.viewport.size,f.viewport.window,f.viewport.orbit={1280,720},{1280,720},ORBIT_DEFAULT
     f.a=sections_test_entity(f,1,"A",core.NONE,{0,0,0})
     f.r=sections_test_entity(f,2,"Layer",core.NONE,{100,-40,50})
     core.add(&w.references,f.r,scene.Scene_Reference{scene=f.x,extents={10,5,10},rule=.Manual,state=state,loaded=state==.Unloaded?{}:f.x})
     if state!=.Unloaded {f.c=sections_test_entity(f,SECTIONS_TEST_LOCAL,"Crate",f.r,{1,0,0})}
-    core.settle(&f.info,w,nil)
-    test_session_open(&f.edited,core.world_ref(w,&f.info))
+    test_world_settle(w)
+    test_session_open(&f.edited,test_world_ref(w))
     f.s.editor_world,f.s.assets_root,f.s.app,f.s.inspector,f.s.outliner,f.s.ai=&f.editor,f.root,&f.app,&f.inspector,&f.outliner,&f.ai
-    return true
+    ready=true
+    return f
 }
 
 @(private="file")
@@ -97,15 +99,16 @@ sections_test_entity :: proc(f:^Sections_Fixture,id:base.Entity_Id,name:string,p
 
 @(private="file")
 sections_fixture_destroy :: proc(f:^Sections_Fixture) {
-    prefabs_free(&f.s)
+    if f==nil {return}
+    prefabs_free(prefabs_of(&f.s))
     documents_free(&f.s)
     test_session_close(&f.edited)
     core.value_free(&f.inspector,type_info_of(Inspector))
     core.value_free(&f.watch,type_info_of(Sections_Watch))
     delete(f.app.worlds)
     host.assets_destroy(&f.assets)
-    core.world_destroy(&f.info,.World,&f.world)
-    test_info_destroy(&f.info)
+    test_world_destroy(&f.world)
+    free(f)
 }
 
 // Whether a step of the history holds a row or the life of e.
@@ -123,10 +126,7 @@ sections_step_has :: proc(step:^history.Edit_Step,e:core.Entity) -> bool {
 // writes into it next.
 @(test)
 a_section_the_api_edits_in_its_world_is_loaded_when_the_call_answers :: proc(t:^testing.T) {
-    f:=new(Sections_Fixture)
-    defer free(f)
-    if !testing.expect(t,sections_fixture_init(t,f,"edit-loads",.Unloaded)) {return}
-    defer sections_fixture_destroy(f)
+    f:=sections_fixture(t,"edit-loads",.Unloaded);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     // Far from the view: streaming wants it unloaded.
@@ -164,10 +164,7 @@ a_section_the_api_edits_in_its_world_is_loaded_when_the_call_answers :: proc(t:^
 
 @(test)
 a_section_turned_on_or_off_in_the_view_is_no_edit_and_its_reference_keeps_what_it_asks :: proc(t:^testing.T) {
-    f:=new(Sections_Fixture)
-    defer free(f)
-    if !testing.expect(t,sections_fixture_init(t,f,"view",.Unloaded)) {return}
-    defer sections_fixture_destroy(f)
+    f:=sections_fixture(t,"view",.Unloaded);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     testing.expect_value(t,section_shown(s,w,f.r),Section_Shown.Unloaded)
@@ -208,7 +205,7 @@ a_section_turned_on_or_off_in_the_view_is_no_edit_and_its_reference_keeps_what_i
     _,overridden=section_view(s,w,f.r)
     testing.expect(t,!overridden && len(f.world.views.items)==0)
     core.edit(&f.world.references,f.r).rule=.Spatial
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     testing.expect_value(t,section_view_set(s,w,f.r,.Loaded),"")
     sections_watch(s,&f.watch,w)
     sections_watched(s,&f.watch,w)
@@ -223,10 +220,7 @@ a_section_turned_on_or_off_in_the_view_is_no_edit_and_its_reference_keeps_what_i
 
 @(test)
 an_entity_of_a_section_reads_only_on_every_path_with_an_error_that_names_the_section :: proc(t:^testing.T) {
-    f:=new(Sections_Fixture)
-    defer free(f)
-    if !testing.expect(t,sections_fixture_init(t,f,"lock")) {return}
-    defer sections_fixture_destroy(f)
+    f:=sections_fixture(t,"lock");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     toast :: proc(s:^Session) -> string {return string(s.toast[:s.toast_length])}
@@ -282,10 +276,7 @@ an_entity_of_a_section_reads_only_on_every_path_with_an_error_that_names_the_sec
 
 @(test)
 the_camera_travels_to_a_section_and_turns_it_on_in_the_view :: proc(t:^testing.T) {
-    f:=new(Sections_Fixture)
-    defer free(f)
-    if !testing.expect(t,sections_fixture_init(t,f,"travel",.Unloaded)) {return}
-    defer sections_fixture_destroy(f)
+    f:=sections_fixture(t,"travel",.Unloaded);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     testing.expect_value(t,section_travel(s,w,f.r),"")
@@ -308,10 +299,7 @@ the_camera_travels_to_a_section_and_turns_it_on_in_the_view :: proc(t:^testing.T
 
 @(test)
 a_flush_writes_each_section_edited_in_its_world_that_changed_and_tries_again_one_that_cannot_be :: proc(t:^testing.T) {
-    f:=new(Sections_Fixture)
-    defer free(f)
-    if !testing.expect(t,sections_fixture_init(t,f,"flush")) {return}
-    defer sections_fixture_destroy(f)
+    f:=sections_fixture(t,"flush");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     file:=fmt.tprintf("%s/layer.scene",f.root)
@@ -319,7 +307,7 @@ a_flush_writes_each_section_edited_in_its_world_that_changed_and_tries_again_one
     other:=sections_test_entity(f,3,"Layer again",core.NONE,{0,40,0})
     core.add(&f.world.references,other,scene.Scene_Reference{scene=f.x,loaded=f.x})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     testing.expect_value(t,test_document_write(s,"world.scene"),Document_Error.None)
     section_edit_set(s,f.r)
     testing.expect(t,transform_set(s,f.c,{{7,0,0},1,{1,1,1}}))
@@ -361,10 +349,7 @@ a_flush_writes_each_section_edited_in_its_world_that_changed_and_tries_again_one
 
 @(test)
 the_map_shows_each_section_by_its_box_and_the_api_reads_it_and_turns_it_in_the_view :: proc(t:^testing.T) {
-    f:=new(Sections_Fixture)
-    defer free(f)
-    if !testing.expect(t,sections_fixture_init(t,f,"map")) {return}
-    defer sections_fixture_destroy(f)
+    f:=sections_fixture(t,"map");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     m:World_Map
@@ -406,10 +391,7 @@ the_map_shows_each_section_by_its_box_and_the_api_reads_it_and_turns_it_in_the_v
 
 @(test)
 a_reference_a_step_makes_loads_in_that_step_and_what_hangs_from_a_reference_gone_goes_with_it :: proc(t:^testing.T) {
-    f:=new(Sections_Fixture)
-    defer free(f)
-    if !testing.expect(t,sections_fixture_init(t,f,"made",.Unloaded)) {return}
-    defer sections_fixture_destroy(f)
+    f:=sections_fixture(t,"made",.Unloaded);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     // A paste: until its step, scene_sections is asked to leave it; the step loads it.
@@ -444,7 +426,7 @@ a_reference_a_step_makes_loads_in_that_step_and_what_hangs_from_a_reference_gone
     hung:=sections_test_entity(f,0x99,"Crate",f.r,{})
     core.edit(&f.world.references,f.r).loaded=f.x
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     core.destroy(core.world_entities(w),f.r)
     core.world_settle(w)
     sections_watch(s,&f.watch,w)
@@ -454,13 +436,10 @@ a_reference_a_step_makes_loads_in_that_step_and_what_hangs_from_a_reference_gone
 
 @(test)
 what_a_library_derives_in_edit_is_no_part_of_the_next_step :: proc(t:^testing.T) {
-    f:=new(Sections_Fixture)
-    defer free(f)
-    if !testing.expect(t,sections_fixture_init(t,f,"derived")) {return}
-    defer sections_fixture_destroy(f)
+    f:=sections_fixture(t,"derived");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     // A library moves the entity in Edit, as a Bone_Attachment does, and the journal takes it.
     core.edit(&f.world.transforms,f.a).position={0,2,0}
     history.edits_take_derived(&f.edits,w,core.Transform,f.a)
@@ -481,16 +460,13 @@ what_a_library_derives_in_edit_is_no_part_of_the_next_step :: proc(t:^testing.T)
 
 @(test)
 what_a_section_load_resolves_in_the_document_is_no_part_of_the_next_step :: proc(t:^testing.T) {
-    f:=new(Sections_Fixture)
-    defer free(f)
-    if !testing.expect(t,sections_fixture_init(t,f,"resolved")) {return}
-    defer sections_fixture_destroy(f)
+    f:=sections_fixture(t,"resolved");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     // A names the crate of the section, which is not loaded yet.
     core.add(&f.world.links,f.a,Sections_Link{})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     links_table:=-1
     for info,i in w.info.tables {if info.type==Sections_Link {links_table=i}}
     append(&f.world.unresolved.items,scene.Unresolved_Reference{entity=f.a,table=base.name_hash("Sections_Link"),offset=0,target=SECTIONS_TEST_LOCAL})

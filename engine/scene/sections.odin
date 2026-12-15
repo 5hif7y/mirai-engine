@@ -47,7 +47,7 @@ Section_View :: struct {
     state:Section_State,
 }
 
-@(storage,copy=false)
+@(storage,life="transient")
 Section_Views :: struct {items:[dynamic]Section_View}
 
 // What the section of reference e is to be in this world: what a view of the
@@ -76,7 +76,7 @@ Section_Load :: struct {
 // The sections a World loads apart, which go when it is freed. A scene that
 // replaces the world (Scene_Root.changes) takes those begun before: their
 // entities are of the world that was.
-@(storage,host,by_world,free="section_loads_free")
+@(storage,life="world_host")
 Section_Loads :: struct {
     items:[SECTION_LOADS]Section_Load,
     far:[SECTION_FAR_LOADS]Section_Load, // of the far forms of sections that are not loaded (far_load_begin)
@@ -318,7 +318,7 @@ ready_at :: proc(references:^core.Table(Scene_Reference,$A),worlds:^core.Table(c
 // of it.
 Section_Wait :: enum u8 {Hold,Free}
 
-@(storage,setting)
+@(storage,life="setting")
 Section_Settings :: struct {
     wait:Section_Wait,
 }
@@ -437,7 +437,7 @@ section_hold :: proc(world:core.World_Ref,e:core.Entity,held:bool) -> Error {
     if held || record==nil {return .None}
     content:=make([dynamic]core.Entity,context.temp_allocator)
     section_content(world,e,&content)
-    records_fold(world,record,content[:])
+    records_fold(world,records,record,content[:])
     // What turns on: what hangs from what it turned on with nothing else off above it.
     on:=make([dynamic]core.Entity,context.temp_allocator)
     if !core.entity_off(core.world_entities(world),e) {

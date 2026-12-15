@@ -98,7 +98,7 @@ World_Widget :: struct {
 WORLD_WIDGET_DEFAULT :: World_Widget{size={200,100},scale=0.01,facing=.Billboard,pivot=.Center,depth_test=true,preview=true}
 
 // How the interfaces of the game are sized and what they read their texts from.
-@(storage,setting)
+@(storage,life="setting")
 UI_Settings :: struct {
     reference:[2]f32 `mirai:"min=0"`, // the size in points the interfaces are designed for: they scale to fit the window, or the part of a player; zero: one unit per point
     // The code of the language its texts are written in ("en"): the first
@@ -116,7 +116,7 @@ UI_PROMPT_IMAGES :: 32
 // What the pointer of the window shows over the game, which writes it: per
 // window, not per seat. The shape is the cursor of the style of the node
 // under it; the editor's bars and a game without the input show the editor's.
-@(storage,setting)
+@(storage,life="setting")
 UI_Cursor :: struct {
     hidden:bool, // for a game that draws its own pointer in a .ui; the relative mouse hides it anyway
     images:[ui.Cursor]ui.Cursor_Image, // in place of the system's; that of Hidden is never shown
@@ -145,7 +145,7 @@ LANGUAGE_CODE :: 16 // bytes of the code of a language, its NUL included, as a .
 // What the player chose for the interfaces: the language they show and a
 // scale over the one that fits them. An option of the player, which the
 // options menu of the game writes and save keeps in the options of the player.
-@(storage,setting="machine")
+@(storage,life="machine")
 UI_Preferences :: struct {
     language:[LANGUAGE_CODE]u8 `mirai:"text"`, // the code of the one the interfaces show; empty: the one their texts are written in
     scale:f32 `mirai:"min=0.25,max=4"`, // over the one that fits the window or the part of a player
@@ -302,6 +302,9 @@ Bound_Source :: struct {
     info:^runtime.Type_Info,
     index:serial.Type_Index,
     storage:bool,
+    binding:host.UI_Bind,
+    value:host.UI_Bind_Value,
+    record:int,
 }
 
 Action_Name :: struct {hash:u64,action:inp.Action}
@@ -311,7 +314,7 @@ Action_Name :: struct {hash:u64,action:inp.Action}
 // their widgets and their events apart. Shared: the editor part of a plugin
 // may draw in the context of the window between gui_frame_begin and
 // gui_frame_end.
-@(storage,host,by_world,free="gui_free",shared)
+@(storage,life="world_host",shared)
 Gui :: struct {
     surfaces:[CONTEXT_CAPACITY]Surface, // 0: the window; n: local player n
     views:[CONTEXT_CAPACITY]Player_View, // the camera and the part of each context, for its world panels
@@ -481,7 +484,7 @@ menu_pressed :: proc(events:core.Ref(UI_Events)) -> bool {return event_asked(eve
 // follows it; a tick that runs again gets those it got.
 @(step="fixed",stage="input")
 gui_events_deliver :: proc(events:^UI_Events,gui:^Gui,time:core.Time) {
-    if !events_follow(events,gui) {return}
+    if !events_follow(events,core.ref(gui)) {return}
     if time.resimulating {
         for i in max(gui.delivered_count-DELIVERED_CAPACITY,0)..<gui.delivered_count {
             if d:=gui.delivered[i%DELIVERED_CAPACITY];d.tick==time.tick {core.push(&events.queue,d.event)}
@@ -500,12 +503,13 @@ gui_events_deliver :: proc(events:^UI_Events,gui:^Gui,time:core.Time) {
 // In a frame no tick ran in, the events of the last frame go in its frame phase.
 @(step="frame",stage="input")
 gui_events_frame :: proc(events:^UI_Events,gui:^Gui) {
-    if events_follow(events,gui) {events_pending(events,gui)}
+    if events_follow(events,core.ref(gui)) {events_pending(events,gui)}
 }
 
 // What the last frame knew of the UI, for the steps that read the events.
 @(private)
-events_follow :: proc(events:^UI_Events,gui:^Gui) -> bool {
+events_follow :: proc(events:^UI_Events,source:core.Ref(Gui)) -> bool {
+    gui:=source.ptr
     events.pointer_consumed=gui!=nil && gui.pointer_consumed
     events.keyboard_consumed=gui!=nil && gui.keyboard_consumed
     if gui==nil {return false}

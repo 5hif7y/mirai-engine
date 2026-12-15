@@ -21,11 +21,6 @@ Ai_Context_Test_World :: struct {
 
 Ai_Context_Test_Editor :: struct {api:Api}
 
-// The World_Info of Ai_Context_Test_World with what a session over it holds of the editor.
-ai_context_test_info :: proc(t:^testing.T) -> (info:core.World_Info,ok:bool) {
-    return test_info(t,Ai_Context_Test_World)
-}
-
 @(test)
 ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play :: proc(t:^testing.T) {
     root:=base.test_folder(t,"ai-context");if root=="" {return}
@@ -38,17 +33,16 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     tool:=project.tool_file(engine,context.temp_allocator)
     os.make_directory_all(project.path(engine,"bin",allocator=context.temp_allocator))
     testing.expect(t,os.write_entire_file(tool,"")==nil)
-    info,described:=ai_context_test_info(t)
-    if !described {return}
-    defer test_info_destroy(&info)
     world,live:Ai_Context_Test_World
-    defer core.world_destroy(&info,.World,&world);defer core.world_destroy(&info,.World,&live)
-    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator) && core.world_init(&info,.World,&live,context.allocator)) {return}
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    if !test_world_init(t,&live) {return}
+    defer test_world_destroy(&live)
     state:=Api_State{server={port=7940}}
     editor_world:=Ai_Context_Test_Editor{api={state=&state}}
     app:host.App
     f:=new(Test_Session);defer free(f)
-    test_session_open(f,core.world_ref(&world,&info))
+    test_session_open(f,test_world_ref(&world))
     defer test_session_close(f)
     f.viewport.size,f.viewport.window={800,600},{800,600}
     f.document.path_length=copy(f.document.path[:],"scenes/main.scene")
@@ -65,7 +59,7 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     selected_entity:=core.create(&world.entities)
     core.add(&world.ids,selected_entity,{value=33})
     core.add(&world.transforms,selected_entity,core.TRANSFORM_IDENTITY)
-    core.settle(&info,&world,nil)
+    test_world_settle(&world)
     history.selection_set(&f.selection,{selected_entity})
     first,message:=ai_task_create(s,ai,{0,0,800,600},"USER_REQUEST_SENT_SEPARATELY","codex")
     if !testing.expect(t,first!=nil && message=="") {return}
@@ -123,7 +117,7 @@ ai_context_continues_project_chats_and_passes_instructions_skills_and_live_play 
     player:=core.create(&live.entities)
     core.add(&live.ids,player,{value=7});core.add(&live.names,player,core.name_make("Live player"))
     core.add(&live.transforms,player,{position={42,0,0},rotation=1,scale={1,1,1}})
-    core.settle(&info,&live,nil)
+    test_world_settle(&live)
     history.selection_set(&f.selection,{player})
     s.mode=.Play;s.runs[0]={world=&live}
     playing,play_error:=ai_task_create(s,ai,{0,0,800,600},"Where am I?","codex",first.id)

@@ -4,7 +4,12 @@ import cmath "core:math"
 import "core:math/linalg"
 import math "mirai:std/math"
 
-Root_Warp :: struct {translation,rotation:bool,axes:[3]bool,weight:f32}
+Root_Warp :: struct {
+    translation,rotation:bool,
+    axes:[3]bool,
+    weight:f32,
+    max_scale:f32, // maximum translation relative to the original warped axes, zero for no limit
+}
 ROOT_WARP_DEFAULT :: Root_Warp{translation=true,rotation=true,axes={true,true,true},weight=1}
 
 // m below which the root motion left in a window counts as none.
@@ -19,6 +24,7 @@ ROOT_WARP_STILL :: 1e-3
 root_motion_warp :: proc "contextless" (actor,delta,remaining,target:math.Transform,fraction:f32,settings:Root_Warp=ROOT_WARP_DEFAULT) -> (out:math.Transform,ok:bool) {
     out=delta
     if !anim_transform_valid(actor) || !anim_transform_valid(delta) || !anim_transform_valid(remaining) || !anim_transform_valid(target) || !anim_finite(fraction) || fraction<0 || fraction>1 || !anim_finite(settings.weight) || settings.weight<0 || settings.weight>1 {return}
+    if !anim_finite(settings.max_scale) || settings.max_scale<0 {return}
     for axis in actor.scale {if abs(axis)<1e-8 {return}}
     alpha:=fraction*settings.weight
     if alpha==0 {return delta,true}
@@ -32,7 +38,15 @@ root_motion_warp :: proc "contextless" (actor,delta,remaining,target:math.Transf
         share:=alpha
         if left>ROOT_WARP_STILL*ROOT_WARP_STILL {share=linalg.dot(moved,left_over)/left*settings.weight}
         if !anim_finite(share) {return}
-        for enabled,i in settings.axes {if enabled {out.position[i]+=correction[i]*share}}
+        warped:=moved
+        for enabled,i in settings.axes {if enabled {warped[i]+=correction[i]*share}}
+        if settings.max_scale>0 && moved!={} {
+            limit:=settings.max_scale*linalg.length(moved)
+            length:=linalg.length(warped)
+            if !anim_finite(length) {return}
+            if length>limit {warped*=limit/length}
+        }
+        for enabled,i in settings.axes {if enabled {out.position[i]=warped[i]}}
     }
     if settings.rotation {
         correction:=conj(endpoint.rotation)*target.rotation
@@ -41,12 +55,16 @@ root_motion_warp :: proc "contextless" (actor,delta,remaining,target:math.Transf
     return out,anim_transform_valid(out)
 }
 
-orientation_warp_angle :: proc "contextless" (source,desired,up:math.Vec3,max_angle:f32) -> (angle:f32,ok:bool) {
+orientation_warp_angle :: proc "contextless" (source,desired,up:math.Vec3,max_angle:f32,flip_backwards:=false) -> (angle:f32,ok:bool) {
     if !anim_vec3_valid(source) || !anim_vec3_valid(desired) || !anim_finite(max_angle) || max_angle<0 {return}
     axis,valid:=anim_unit(up);if !valid {return}
     from,a:=anim_unit(source-axis*linalg.dot(source,axis))
     to,b:=anim_unit(desired-axis*linalg.dot(desired,axis));if !a || !b {return}
-    angle=clamp(cmath.atan2(linalg.dot(axis,linalg.cross(from,to)),linalg.dot(from,to)),-max_angle,max_angle)
+    angle=cmath.atan2(linalg.dot(axis,linalg.cross(from,to)),linalg.dot(from,to))
+    if flip_backwards && abs(angle)>math.PI/2+1e-4 {
+        angle+=-math.PI if angle>0 else math.PI
+    }
+    angle=clamp(angle,-max_angle,max_angle)
     return angle,anim_finite(angle)
 }
 

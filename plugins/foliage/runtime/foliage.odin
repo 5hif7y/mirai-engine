@@ -107,7 +107,7 @@ looks_make :: proc(out:^[dynamic]Look,s:^pcg.Pcg_Source,f:Foliage,assets:^host.A
         case .Grammar, .Authored:
         }
         if assets!=nil && l.asset!={} {
-            if file,found:=asset.registry_find(&assets.registry,l.asset);found && file.kind==asset.KIND_SCENE {
+            if file,found:=asset.registry_find(&assets.registry,l.asset);found && file.kind==asset.KIND_PREFAB {
                 look.prefab=true
                 if document:=host.assets_scene(assets,l.asset);document!=nil {
                     if sway,swaying:=prefab_sway(document,&assets.types);swaying {look.wind,look.flutter=sway.wind,sway.flutter}
@@ -169,7 +169,7 @@ band_scale :: proc "contextless" (band:u8) -> f32 {
 
 // The batches of the cells of each Foliage, kept by world: each world
 // publishes its own and takes them with it when it is freed.
-@(storage,host,by_world,free="foliage_resident_free")
+@(storage,life="world_host")
 Foliage_Resident :: struct {
     app:^host.App,
     world:core.World_Id, // the world it publishes in
@@ -640,7 +640,7 @@ foliage_render :: proc(
         streamed:=sources.ptr!=nil?sources.ptr.revision:0
         far_only:=kept!=nil && core.has(kept,e)
         marking:=marked_owner(marks.ptr,e)
-        marked:=marking!=nil?marking.hash:0
+        marked:=marking.row!=nil?marking.hash:0
         if owner.far_only!=far_only {owner.built=false}
         if !owner_due(owner,entry,gen,f,frame,streamed,marked,resident.zones_revision) {continue}
         if resident.instances_left<=0 && owner.built && !owner.waits && !owner.verify {continue}
@@ -895,7 +895,7 @@ coord_before :: proc "contextless" (a,b:[2]i32) -> bool {return a.y<b.y || a.y==
 // budget of the frame, each a version shown whole (cell_build); a cell its
 // graph no longer generates lets go of its batches and its impostors.
 @(private)
-owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,entry:^pcg.Pcg_Data_Entry,gen:^pcg.Generated_Graph,transform:mm.Transform,marking:^Marked_Owner,sources:^scene.Streaming_Sources,id:core.World_Id,app:^host.App,problems:^core.Problems) -> (changed:bool) {
+owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,entry:^pcg.Pcg_Data_Entry,gen:^pcg.Generated_Graph,transform:mm.Transform,marking:Marked_Owner,sources:^scene.Streaming_Sources,id:core.World_Id,app:^host.App,problems:^core.Problems) -> (changed:bool) {
     inputs:=owner.epoch!=entry.epoch || owner.loads!=entry.loads || owner.foliage!=f || owner.transform!=transform
     // While the far forms of its layers are being made, only they are asked
     // for: its looks are made again once all of them are.
@@ -908,7 +908,7 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
     same_graph:=owner.revision==gen.revision && owner.wants==gen.wants && owner.count==len(gen.cells)
     owner.epoch,owner.loads,owner.foliage,owner.transform,owner.source=entry.epoch,entry.loads,f,transform,entry.id
     owner.revision,owner.wants,owner.count=gen.revision,gen.wants,len(gen.cells)
-    owner.marked=marking!=nil?marking.hash:0
+    owner.marked=marking.row!=nil?marking.hash:0
     owner.sources=sources!=nil?sources.revision:0
     rezone:=owner.zones!=resident.zones_revision && owner.sways
     owner.zones=resident.zones_revision

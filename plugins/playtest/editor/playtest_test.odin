@@ -30,7 +30,7 @@ import "mirai:std/serial"
 
 // A game whose tick adds a point to its score, and what its pings push.
 @(private)
-@(test_world,host="Probe_Shared",editor="Probe_Editor")
+@(test_world,shared="Probe_Shared",editor="Probe_Editor")
 Probe_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),
@@ -160,7 +160,7 @@ probe_open :: proc(t:^testing.T,f:^Probe) -> bool {
     f.viewport={orbit=editor.ORBIT_DEFAULT}
     f.gui={layout={left_open=true,right_open=true,library_tab=.Content,bottom_open=true}}
     f.s={app=&f.app,info=&f.info,edit_world=f.data,editor_world=&f.tools,edits=&f.edits,selection=&f.selection,viewport=&f.viewport,gui=&f.gui,document=&f.document,build=&f.build}
-    history.edits_reset(&f.edits,editor.edited_world(&f.s))
+    history.edits_rebase(&f.edits,editor.edited_world(&f.s))
     api_opened,api_problem:=editor.api_open(&f.s,0,true)
     if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return false}
     editor.api_state(&f.s).poll_temp=context.temp_allocator
@@ -212,7 +212,7 @@ probe_drive :: proc(f:^Probe) {
         world.view=core.View{rotation=1,fov=90*math.RAD_PER_DEG,near=0.1,size={800,600}}
         core.settle(&f.info,world,nil)
     }
-    history.edits_reset(&f.edits,editor.edited_world(&f.s))
+    history.edits_rebase(&f.edits,editor.edited_world(&f.s))
     editor.api_state(&f.s).step_frame=probe_frame
 }
 

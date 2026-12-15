@@ -121,7 +121,7 @@ VIEWPORT_PREFERENCES_DEFAULT :: Viewport_Preferences{fly_speed=VIEW_FLY_SPEED,gr
 
 // Each document has its own; the one shown keeps the preferences when
 // another document is shown (document_tab_exchange).
-@(storage,free="viewport_free")
+@(storage)
 Viewport :: struct {
     orbit:Orbit,
     using preferences:Viewport_Preferences,
@@ -174,6 +174,8 @@ Viewport :: struct {
     exposure_source:Viewport_Exposure,
     exposure:core.View_Exposure,    // Camera: of the Camera of the scene camera.set looks through, until the scene changes
     ev100:f32 `mirai:"unit=EV"`,    // Manual: the exposure value at ISO 100
+    overlays:[VIEW_MODE_PLUGIN_CAPACITY][VIEW_MODE_NAME_BYTES]u8,
+    overlay_count:int,
     view_mode:[VIEW_MODE_NAME_BYTES]u8 `mirai:"text"`, // the mode of inspection it shows (view_modes.odin); empty: lit
 }
 
@@ -773,9 +775,8 @@ placement_commit :: proc(s:^Session,w:core.World_Ref,d:Drag,hit:Pick,select:bool
     }
     point:=placement_point(s,d,hit)
     if d.kind==.Asset {content_used(s,d.asset_id)}
-    if d.kind==.Asset && d.asset_kind==asset.KIND_SCENE {
-        file,found:=asset.registry_find(&s.app.assets.registry,d.asset_id)
-        root:=prefab_place_linked(s,d.asset_id,point) if found && asset.registry_prefab(file) else section_place(s,d.asset_id,point,asset_label(&d))
+    if d.kind==.Asset && asset.scene_kind(d.asset_kind) {
+        root:=prefab_place_linked(s,d.asset_id,point) if d.asset_kind==asset.KIND_PREFAB else section_place(s,d.asset_id,point,asset_label(&d))
         if select && root!=core.NONE {history.selection_set(s.selection,{root})}
         return
     }

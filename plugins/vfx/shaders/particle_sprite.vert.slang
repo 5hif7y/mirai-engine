@@ -29,6 +29,11 @@ float2 flipbook_uv(uint2 tiles, float2 corner, float frame_index) {
 Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_VulkanInstanceID) {
     Particle_Varyings output;
 
+    bool analytical = (particle_emitters[params.emitter].range.w & FLAG_STATELESS) != 0u;
+    if (analytical && particle_emitters[params.emitter].light_limit.y == 0u) {
+        const uint corners[6] = {0u, 1u, 2u, 2u, 1u, 3u};
+        vertex_id = corners[vertex_id];
+    }
     float2 corner = float2(float(vertex_id & 1u), float(vertex_id >> 1u));
     float2 c = corner * 2.0 - 1.0;
     bool ribbon = particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_RIBBON;
@@ -44,6 +49,17 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     float share = 1.0;
     float3 normal;
     float4 tangent;
+    if (!ribbon) {
+        uint ordinal = particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BEAM
+            ? instance_id / BEAM_PIECES : instance_id;
+        float4 pose;
+        Particle launch;
+        if (!particle_vertex(params.emitter, ordinal, p, look, pose, launch)) {
+            output = (Particle_Varyings)0;
+            output.position = float4(2.0, 2.0, 2.0, 1.0);
+            return output;
+        }
+    }
     if (ribbon) {
         // The segment of the instance: the last whose quads start at or before it.
         uint alive = particle_states[params.emitter].alive;
@@ -108,15 +124,16 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
             if (dot(across, across) > 1e-12) side = across;
         }
         side = length(side) > 1e-6 ? normalize(side) : frame.view[0].xyz;
-        world = center + side * c.x * half_size;
         // Metres from its head: per ribbon_tile of them, or over its whole length.
         float2 trail_a = particle_trail(params.emitter, index), trail_b = particle_trail(params.emitter, next);
         float from_head = lerp(trail_a.x, trail_b.x, along_t);
         float tile = particle_emitters[params.emitter].scale.w;
-        float v = from_head / max(trail_a.y, 1e-6);
-        if (tile > 0.0) v = from_head / tile;
-        else v = trail_a.y > 1e-6 ? saturate(v) : 0.0;
-        uv = float2(corner.x, v);
+        float tail = trail_a.y > 1e-6 ? saturate(from_head / trail_a.y) : 0.0;
+        float2 style = particle_emitters[params.emitter].style.xy;
+        half_size *= 1.0 - style.x * tail;
+        look.color.a *= 1.0 - style.y * tail;
+        world = center + side * c.x * half_size;
+        uv = float2(corner.x, tile > 0.0 ? from_head / tile : tail);
         // v grows away from its head: up the texture is toward it.
         float3 path = particle_unit(along, side);
         normal = particle_unit(cross(side, path), to_eye(center));
@@ -125,9 +142,6 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         sun_vis = lerp(float((p.flags >> SUN_SHIFT) & 1u), float((q.flags >> SUN_SHIFT) & 1u), along_t);
     } else if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BEAM) {
         uint slot = params.emitter;
-        index = particle_drawn(slot, instance_id / BEAM_PIECES);
-        p = particles[index];
-        look = particle_draw_look(slot, index);
         life = particle_life(p);
         float t = float(instance_id % BEAM_PIECES + (vertex_id >> 1u)) / float(BEAM_PIECES);
         float4 beam = particle_emitters[slot].beam;
@@ -153,30 +167,39 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
             uv = (vi & 1u) == 0u ? pair.xy : pair.zw;
             c = float2(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
         }
-        index = particle_drawn(params.emitter, instance_id);
-        p = particles[index];
-        look = particle_draw_look(params.emitter, index);
         life = particle_life(p);
         float3 center = particle_world(params.emitter, p.position);
         float3 to_camera = to_eye(center);
         half_size = look.size * 0.5;
         float3 right = frame.view[0].xyz;
         float3 up = frame.view[1].xyz;
-        float s = sin(p.rotation), co = cos(p.rotation);
+        float rotation = p.rotation;
         float2 extent = half_size * particle_look_scale(params.emitter, look).xy;
-        if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_VELOCITY) {
-            float3 velocity = particle_world_vector(params.emitter, p.velocity);
-            float3 axis = velocity - to_camera * dot(velocity, to_camera);
-            if (length(axis) > 1e-5) {
-                up = normalize(axis);
-                right = normalize(cross(up, to_camera));
-                extent.y += length(velocity) * particle_emitters[params.emitter].look.x * 0.5;
-                s = 0.0; co = 1.0;
-            }
-        } else if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_HORIZONTAL) {
+        uint render = particle_emitters[params.emitter].kinds.y;
+        if (render == PARTICLE_RENDER_HORIZONTAL) {
             right = float3(1.0, 0.0, 0.0);
             up = float3(0.0, 0.0, -1.0);
         }
+        float align = render == PARTICLE_RENDER_VELOCITY ? 1.0 : particle_emitters[params.emitter].style.z;
+        if (align > 0.0) {
+            float3 velocity = particle_world_vector(params.emitter, p.velocity);
+            float3 face = render == PARTICLE_RENDER_HORIZONTAL ? float3(0, 1, 0) : to_camera;
+            float3 axis = velocity - face * dot(velocity, face);
+            if (length(axis) > 1e-5) {
+                float3 heading = normalize(axis);
+                float3 across = normalize(cross(heading, face));
+                if (align < 1.0) {
+                    float3 initial = up * cos(rotation) - right * sin(rotation);
+                    rotation = atan2(-dot(initial, across), dot(initial, heading)) * (1.0 - align);
+                } else {
+                    rotation = 0.0;
+                }
+                up = heading;
+                right = across;
+                extent.y += align * length(velocity) * particle_emitters[params.emitter].look.x * 0.5;
+            }
+        }
+        float s = sin(rotation), co = cos(rotation);
         // A side thinner than two pixels is drawn two pixels wide, so that it
         // always covers the centre of one, showing the middle of its texture
         // across it (a hairline is its centre line), and what it draws counts
@@ -207,8 +230,15 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     bool lit = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u;
     if (!ribbon) sun_vis = float((p.flags >> SUN_SHIFT) & 1u);
     output.light = float4(light, lit && particle_shaded(params.emitter) ? sun_vis : 0.0);
+    uint2 tiles = particle_emitters[params.emitter].flipbook.xy;
+    uint mode = particle_emitters[params.emitter].modes.y;
+    float last = float(max(tiles.x * tiles.y, 1u) - 1u);
+    if (mode == PARTICLE_FLIPBOOK_CLAMP) look.frame = clamp(look.frame, 0.0, last);
+    if (mode == PARTICLE_FLIPBOOK_RANDOM_FRAME) look.frame = floor(look.frame);
     float frame_index = floor(look.frame);
-    output.uv = float4(flipbook_uv(particle_emitters[params.emitter].flipbook.xy, uv, frame_index), flipbook_uv(particle_emitters[params.emitter].flipbook.xy, uv, frame_index + 1.0));
+    float next_frame = frame_index + 1.0;
+    if (mode == PARTICLE_FLIPBOOK_CLAMP) next_frame = min(next_frame, last);
+    output.uv = float4(flipbook_uv(tiles, uv, frame_index), flipbook_uv(tiles, uv, next_frame));
     output.blend_depth_life = float3(look.frame - frame_index, dot(world - frame.camera_position.xyz, frame.camera_forward.xyz), life);
     output.particle = float4(float(p.seed & 1023u) * 0.37, look.random, half_size, share);
     output.world = world;

@@ -28,6 +28,7 @@ History_Result :: struct {
 History_Row :: struct {
     tick:u64,
     navigation:Navigation_Result `mirai:"optional"`,
+    sequence:Sequence_Result `mirai:"optional"`,
     remembered:int `mirai:"label=Subjects in memory at this tick"`,
     missing:string `mirai:"optional,label=Why the row tells nothing: the agent is not there, or its mind is not registered"`,
     mind:string `mirai:"optional"`,
@@ -94,15 +95,17 @@ history_look :: proc(s:^editor.Session,w:core.World_Ref,row:bool,data:rawptr) ->
     l.found=true
     out.navigation=navigation(w,e)
     if memory:=observed(w,e,behavior.Perception);memory!=nil {out.remembered=int(memory.memory.count)}
-    none:behavior.Mind_Name
-    entry:=behavior.mind_of(minds_of(s),agent.owner if agent.owner!=none else agent.mind)
+    state:=observed(w,e,behavior.Mind_State)
+    entry:=mind_entry(s,agent,state)
     out.mind=name_text(agent.mind)
     if entry==nil {
         out.missing="no mind is registered by this name"
         return ""
     }
-    m:=&agent.state
-    out.running,out.step=mind_frames(w,entry,m,now)
+    if state==nil {return ""}
+    m:=&state.state
+    out.sequence=sequence_result(entry,&m.sequence,l.call.allocator)
+    out.running,out.step=mind_frames(w,entry,state,now)
     out.score,out.commit=m.score,m.commit
     out.proposals=mind_proposals(entry,m,l.call.allocator)
     out.exits=mind_exits(entry,m,now,since,l.call.allocator)

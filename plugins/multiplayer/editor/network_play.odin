@@ -579,8 +579,8 @@ session_failure :: proc(w:core.World_Ref,app:^host.App) -> (reason:string,failed
 @(private)
 net_play_port :: proc(s:^editor.Session) -> (port:int,refused:string) {
     settings:multiplayer.Net_Settings
-    if s.app.shared!=nil {
-        if stored:=core.world_storage_of(core.world_ref(s.app.shared,s.info,.Shared),multiplayer.Net_Settings);stored!=nil {settings=stored^}
+    if s.edit_world!=nil {
+        if stored:=core.world_storage_of(core.world_ref(s.edit_world,s.info),multiplayer.Net_Settings);stored!=nil {settings=stored^}
     }
     first,valid:=multiplayer.settings_port(settings)
     if !valid {return 0,fmt.tprintf("Net_Settings.port %d is not a UDP port; give it one from 1 to 65535, or 0 for %d",settings.port,multiplayer.DEFAULT_PORT)}

@@ -498,7 +498,7 @@ bind_host :: proc(b:^Bind) -> ui.Bind_Host {
     }
     gui.locale={host.app_texts(b.app),ui_language(core.ref(&gui.preferences))}
     return {user=b,schema=&gui.schema,source=bind_source,fetch=bind_fetch,rows=bind_rows,row_entities=bind_entities,edit=bind_edit,
-        record_type=bind_record_type,record=bind_record,text_type=core.Text,
+        record_type=bind_record_type,record=bind_record,text_type=core.Text,semantic=bind_semantic,
         localize=ui.bind_localize,localize_user=&gui.locale}
 }
 
@@ -522,17 +522,23 @@ bind_record :: proc(user:rawptr,ref:typeid,handle:rawptr) -> (data:rawptr,stamp:
     return &set.values[at*size],u64(set.generation)
 }
 
-// The component or the storage of the world called by name, its type added
-// to the schema the first time.
+// Resolve each component, storage or provider path once per schema.
 @(private)
-bind_named :: proc(b:^Bind,name:u64) -> ^Bound_Source {
+bind_named :: proc(b:^Bind,name:u64,path:="") -> ^Bound_Source {
     gui:=b.gui
     if at,known:=gui.source_index[name];known {return &gui.sources[at]}
     world:=b.world
     found:Bound_Source
     ok:=false
-    for &t in world.info.tables {
-        if base.name_hash(t.name)==name {found,ok={name=name,type=t.type,info=t.info},true;break}
+    if path!="" {
+        found.binding,ok=host.ui_bind_resolve(world.info,path)
+        if !ok {return nil}
+        found.name,found.info=name,host.ui_bind_type(found.binding)
+        found.record=core.record_of_ref(world.info,found.binding.record)
+    } else {
+        for &t in world.info.tables {
+            if base.name_hash(t.name)==name {found,ok={name=name,type=t.type,info=t.info},true;break}
+        }
     }
     if !ok {
         for &s in world.info.storages {
@@ -549,6 +555,13 @@ bind_named :: proc(b:^Bind,name:u64) -> ^Bound_Source {
 }
 
 @(private)
+bind_semantic :: proc(user:rawptr,path:string) -> (type:serial.Type_Index,ok:bool) {
+    source:=bind_named((^Bind)(user),base.name_hash(path),path)
+    if source==nil {return}
+    return source.index,true
+}
+
+@(private)
 bind_source :: proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
     source:=bind_named((^Bind)(user),name)
     if source==nil {return}
@@ -560,6 +573,13 @@ bind_fetch :: proc(user:rawptr,name:u64,entity:base.Entity) -> (data:rawptr,stam
     b:=(^Bind)(user)
     source:=bind_named(b,name)
     if source==nil {return}
+    if source.binding.read!=nil {
+        set:=host.app_record_set(b.app,source.record)
+        value,ok:=host.ui_bind_read(&source.binding,b.world,entity,set)
+        if !ok {return}
+        source.value=value
+        return &source.value,0
+    }
     if source.storage {return core.world_storage_read(b.world,source.type),0}
     table,_:=core.world_table(b.world,source.type)
     if table==nil {return}
@@ -573,7 +593,7 @@ bind_edit :: proc(user:rawptr,name:u64,entity:base.Entity) -> rawptr {
     b:=(^Bind)(user)
     if b.write.data==nil {return nil}
     source:=bind_named(b,name)
-    if source==nil {return nil}
+    if source==nil || source.binding.read!=nil {return nil}
     if source.storage {return core.world_storage(b.write,source.type)}
     remotes:=core.world_table_read(b.world,core.Remote)
     if remotes!=nil && !core.owned(remotes,entity) {return nil}
@@ -624,6 +644,10 @@ values_refresh :: proc(gui:^Gui,app:^host.App,world:core.World_Read,instance:^In
         kind:=instance.world?"World_Widget":"UI_Screen"
         name:="a component"
         if at,known:=gui.source_index[missing];known {
+            if gui.sources[at].binding.read!=nil {
+                core.report(problems,instance.entity,"gui.bind","its %s cannot read a plugin value on entity 0x%016x. Check the entity's components and that each referenced row name is unique",kind,u64(instance.bound))
+                return false
+            }
             for &t in world.info.tables {if t.type==gui.sources[at].type {name=t.name}}
         }
         core.report(problems,instance.entity,"gui.bind","its %s reads %s of entity 0x%016x, which does not have it, so its interface is not shown; add it to that entity, or set %s.entity to one that has it",kind,name,u64(instance.bound),kind)

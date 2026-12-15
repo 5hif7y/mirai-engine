@@ -76,7 +76,7 @@ pair_destroy :: proc(p:^Pair) {
     wire.sim_network_destroy(&p.network)
     for &world in p.worlds {core.world_destroy(&p.info,.World,&world)}
     for &app in p.apps {host.app_world_scratch_free(&app);delete(app.worlds)}
-    for &share in p.shares {phys.collider_meshes_destroy(&share.colliders)}
+    for &share in p.shares {phys.collider_meshes_free(&share.colliders)}
     delete(p.info.messages)
     test_info_destroy(&p.info)
 }
@@ -288,7 +288,7 @@ the_connections_and_the_messages_that_arrive_reach_the_first_tick_after_them :: 
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     s:Net_Session
     // One message of the game, as protocol_build leaves it.
-    received:[1]core.Net_Arrived
+    received:[1]Pending_Messages
     s.received=received[:]
     defer {delete(s.arrived);delete(received[0].blocks)}
     ref:=core.world_ref(&world,&info)

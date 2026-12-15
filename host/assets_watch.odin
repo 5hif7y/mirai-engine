@@ -58,10 +58,13 @@ ASSETS_WATCH_RATE :: ASSETS_WATCH_SLICE*60 // units per second at most: the pass
 @(private)
 Assets_Watch :: struct {
     watch:platform.Watch,
+    project_events:proc(user:rawptr,events:[]platform.Watch_Event,overflow:bool),
+    user:rawptr,
     due:f32,   // units of the walk that time has earned
     spent:int, // units given since the last pass ended
     pass:int,  // units the last pass that walked the folder took; 0 before the first
     quiet:u64, // passes the system answered without a walk, as the watch counts them
+    missed:u64, // cumulative capacity and depth misses already handled
     written:[dynamic]Assets_Written,
 }
 
@@ -100,6 +103,34 @@ assets_watch_written :: proc(app:^App,file:^asset.Registry_File) -> bool {
     return false
 }
 
+// While a workspace is open its recursive watch owns the asset subtree too.
+// Both frame polls and synchronous API drains deliver the same borrowed events.
+app_watch_project :: proc(app:^App,root:string,user:rawptr,
+                          receive:proc(user:rawptr,events:[]platform.Watch_Event,overflow:bool)) -> bool {
+    if app.assets==nil || app.platform==nil || receive==nil {return false}
+    aw:=&app.assets_watch
+    if aw.project_events==nil {
+        watch,error:=platform.watch_create(app.platform,{path=root,recursive=true,file_capacity=1<<16})
+        if error!=.None {return false}
+        if aw.watch!=0 {
+            app_assets_watch_now(app)
+            platform.watch_destroy(app.platform,aw.watch)
+        }
+        aw.watch,aw.missed=watch,0
+    }
+    aw.user,aw.project_events=user,receive
+    app_assets_watch_now(app)
+    return true
+}
+
+app_watch_project_poll :: proc(app:^App,budget:int) {
+    aw:=&app.assets_watch
+    if aw.project_events==nil {return}
+    events:[16]platform.Watch_Event
+    count,_:=platform.watch_poll(app.platform,aw.watch,budget,events[:])
+    app_assets_watch_apply(app,events[:count])
+}
+
 // Looks at a part of the asset folder, paced by time so that it costs the
 // same at any frame rate. The files that changed are refreshed in the
 // registry and reloaded in place: a transaction between frames. A folder
@@ -107,7 +138,7 @@ assets_watch_written :: proc(app:^App,file:^asset.Registry_File) -> bool {
 @(private)
 app_assets_watch :: proc(app:^App,dt:f32) {
     aw:=&app.assets_watch
-    if app.assets==nil || aw.watch==0 {return}
+    if app.assets==nil || aw.watch==0 || aw.project_events!=nil {return}
     rate:=f32(ASSETS_WATCH_RATE)
     if aw.pass>0 {rate=min(rate,f32(aw.pass)/ASSETS_WATCH_SECONDS)}
     aw.due=min(aw.due+rate*max(dt,0),ASSETS_WATCH_SLICE)
@@ -143,9 +174,25 @@ app_assets_watch_now :: proc(app:^App) {
 
 // The files that changed are refreshed in the registry and reloaded in place.
 @(private)
-app_assets_watch_apply :: proc(app:^App,events:[]platform.Watch_Event) {
-    if len(events)==0 {return}
-    if platform.watch_stats(app.platform,app.assets_watch.watch).untracked>0 {
+app_assets_watch_apply :: proc(app:^App,received:[]platform.Watch_Event) {
+    events:=received
+    aw:=&app.assets_watch
+    stats:=platform.watch_stats(app.platform,aw.watch)
+    missed:=stats.untracked+stats.too_deep
+    overflow:=missed!=aw.missed
+    aw.missed=missed
+    if aw.project_events!=nil {
+        aw.project_events(aw.user,events,overflow)
+        n:=0
+        for e in events {
+            if !strings.has_prefix(e.path,"assets/") {continue}
+            events[n]={e.kind,e.path[len("assets/"):]}
+            n+=1
+        }
+        events=events[:n]
+    }
+    if len(events)==0 && !overflow {return}
+    if overflow {
         assets_scan(app.assets)
     } else {
         paths:[16]string

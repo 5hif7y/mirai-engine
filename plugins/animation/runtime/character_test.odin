@@ -37,6 +37,12 @@ character_test_free :: proc(set:^Character_Set) {
 @(test)
 character_roundtrips_every_part_and_rejects_invalid_references_and_ranges :: proc(t:^testing.T) {
     set:=character_test_set();defer character_test_free(&set)
+    choice:=CHOOSER_ROW_DEFAULT
+    choice.target,choice.tags,choice.max_angle=.Clip,7,1
+    set.motion.windows[0].freeze_target=true
+    base.text_set(choice.clip[:],"wave")
+    set.chooser={choice,{fallback=true}}
+    set.actions.span_suppressions={{span=set.actions.sections[0].name,suppress_layers={.Grounding,.IK}}}
     testing.expect(t,character_check(set))
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     doc:asset.Document
@@ -50,6 +56,9 @@ character_roundtrips_every_part_and_rejects_invalid_references_and_ranges :: pro
     view,read:=character_view(&file,&types)
     if !testing.expect_value(t,read,asset.Error.None) {return}
     testing.expect_value(t,view.info,set.info);testing.expect_value(t,view.match.info,set.match.info)
+    testing.expect(t,slice.equal(view.chooser,set.chooser))
+    testing.expect_value(t,view.motion.warp,set.motion.warp)
+    testing.expect(t,slice.equal(view.actions.span_suppressions,set.actions.span_suppressions))
     testing.expect(t,len(view.match.clips)==1 && view.match.clips[0]==set.match.clips[0])
     testing.expect(t,len(view.actions.layers)==1 && view.actions.layers[0]==set.actions.layers[0] && view.actions.sections[0]==set.actions.sections[0])
     testing.expect(t,len(view.spaces)==1 && view.spaces[0]==set.spaces[0] && len(view.space_samples)==4)
@@ -81,7 +90,7 @@ character_roundtrips_every_part_and_rejects_invalid_references_and_ranges :: pro
         old_file:asset.Asset
         if testing.expect_value(t,asset.asset_open(&old_file,serial.writer_bytes(&older)),asset.Error.None) {
             _,old_read:=character_view(&old_file,&types)
-            testing.expect(t,old_read!=.None,"a .character of the version before is refused")
+            testing.expect_value(t,old_read,asset.Error.Version)
             asset.asset_close(&old_file)
         }
     }
@@ -194,6 +203,10 @@ unused_grounding_and_multi_ik_have_empty_child_tables :: proc(t:^testing.T) {
     file:asset.Asset
     if !testing.expect_value(t,asset.asset_open(&file,bytes),asset.Error.None) {return}
     defer asset.asset_close(&file)
+    for name in ([]string{"chooser","span_suppressions"}) {
+        _,found:=asset.asset_table(&file,name)
+        testing.expect(t,!found)
+    }
     for name in ([]string{"grounding_legs","multi_ik_joints","multi_ik_effectors"}) {
         table,found:=asset.asset_table(&file,name)
         testing.expect(t,found && table.rows==0)

@@ -46,3 +46,39 @@ a_file_written_while_the_assets_are_open_is_found_and_loaded_at_the_next_look ::
     testing.expect_value(t,len(a.errors),0)
     testing.expect(t,row!=0 && assets_material_row(&a,stone)==row && assets_material_values(&a,row).roughness==0.25,"what named it shows it in its row")
 }
+
+@(test)
+a_project_watch_supplies_both_project_and_asset_changes :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"host-watch-shared")
+    if root=="" {return}
+    folder:=fmt.tprintf("%s/assets",root)
+    if !testing.expect(t,os.make_directory_all(folder)==nil) {return}
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    a:Assets
+    if !testing.expect(t,assets_init(&a,{root=folder,capacity=8})) {return}
+    defer assets_destroy(&a)
+    app:=App{platform=p,assets=&a,allocator=context.allocator}
+    app.assets_watch.watch,_=platform.watch_create(p,{path=folder,recursive=true})
+    defer platform.watch_destroy(p,app.assets_watch.watch)
+    seen:[2]bool
+    record :: proc(user:rawptr,events:[]platform.Watch_Event,overflow:bool) {
+        seen:=(^[2]bool)(user)
+        for event in events {
+            if event.path=="game.odin" {seen[0]=true}
+            if event.path=="assets/test.mat" {seen[1]=true}
+        }
+    }
+    if !testing.expect(t,app_watch_project(&app,root,&seen,record)) {return}
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/game.odin",root),"package game")==nil)
+    testing.expect_value(t,asset.material_save(fmt.tprintf("%s/test.mat",folder),&a.types,{id={7,8},info=asset.MATERIAL_DEFAULTS}),asset.Error.None)
+    app_assets_watch_now(&app)
+    testing.expect(t,seen==[2]bool{true,true})
+    file,listed:=asset.registry_find(&a.registry,{7,8})
+    testing.expect(t,listed && file.path=="test.mat" && len(a.registry.files)==1)
+    testing.expect(t,os.remove(fmt.tprintf("%s/test.mat",folder))==nil)
+    app_watch_project_poll(&app,max(int))
+    _,listed=asset.registry_find(&a.registry,{7,8})
+    testing.expect(t,!listed)
+}

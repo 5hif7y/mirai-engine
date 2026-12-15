@@ -32,7 +32,7 @@ bone_dynamics_applies_the_cone_to_the_playing_rig :: proc(t:^testing.T) {
         config.settings.cone_limit_deg=c.deg
         modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
         characters:Character_Assets;defer character_assets_free(&characters)
-        if !testing.expect(t,test_modifier_profile(&modifiers,&characters,rig,{dynamics={config}})!=nil) {return}
+        if !testing.expect(t,test_modifier_profile(&modifiers,&characters,rig,{dynamics={config}}).row!=nil) {return}
         local:=playing_pose(&state,.Local)
         for _ in 0..<2 {
             copy(local,state.rest[:])
@@ -121,7 +121,7 @@ bone_dynamics_binds_multiple_branch_roots_grades_and_rotates_dummy_tips :: proc(
     modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
     characters:Character_Assets;defer character_assets_free(&characters)
     prepared:=test_modifier_profile(&modifiers,&characters,rig,{dynamics={config}})
-    if !testing.expect(t,prepared!=nil) {return}
+    if !testing.expect(t,prepared.row!=nil) {return}
     local,world:=playing_pose(&state,.Local),playing_pose(&state,.World)
     for _ in 0..<24 {
         copy(local,state.rest[:])
@@ -130,14 +130,14 @@ bone_dynamics_binds_multiple_branch_roots_grades_and_rotates_dummy_tips :: proc(
     }
     binding:=&prepared.dynamics_states[0]
     bones:=[7]i32{1,2,3,4,5,8,9}
-    if !testing.expect_value(t,len(binding.nodes),len(bones)) {return}
-    for &node,i in binding.nodes {testing.expect_value(t,node.bone,bones[i])}
-    testing.expect(t,slice.equal(binding.followers[:],[]i32{6,7}))
-    testing.expect_value(t,binding.nodes[0].grade,config.settings.root)
-    testing.expect_value(t,binding.nodes[1].grade,
+    if !testing.expect_value(t,len(core.pool_items(&modifiers.nodes,binding.nodes)),len(bones)) {return}
+    for &node,i in core.pool_items(&modifiers.nodes,binding.nodes) {testing.expect_value(t,node.bone,bones[i])}
+    testing.expect(t,slice.equal(core.pool_items(&modifiers.followers,binding.followers),[]i32{6,7}))
+    testing.expect_value(t,core.pool_items(&modifiers.nodes,binding.nodes)[0].grade,config.settings.root)
+    testing.expect_value(t,core.pool_items(&modifiers.nodes,binding.nodes)[1].grade,
         lib.dynamics_grade_at(config.settings.root,config.settings.tip,.5))
-    testing.expect_value(t,binding.nodes[4].grade,config.settings.tip)
-    testing.expect_value(t,binding.nodes[5].grade,config.settings.root)
+    testing.expect_value(t,core.pool_items(&modifiers.nodes,binding.nodes)[4].grade,config.settings.tip)
+    testing.expect_value(t,core.pool_items(&modifiers.nodes,binding.nodes)[5].grade,config.settings.root)
     for leaf in ([3]int{4,5,9}) {
         testing.expect(t,mm.quat_angle(local[leaf].rotation,state.rest[leaf].rotation)>.01)
     }
@@ -184,7 +184,7 @@ bone_dynamics_uses_one_animated_capsule_and_plane_for_two_entries :: proc(t:^tes
     characters:Character_Assets;defer character_assets_free(&characters)
     prepared:=test_modifier_profile(&modifiers,&characters,rig,
         {dynamics=configs[:],dynamics_colliders=colliders[:]})
-    if !testing.expect(t,prepared!=nil) {return}
+    if !testing.expect(t,prepared.row!=nil) {return}
     local,world:=playing_pose(&state,.Local),playing_pose(&state,.World)
     for shift in ([2]f32{0,.10}) {
         copy(local,state.rest[:])
@@ -200,7 +200,7 @@ bone_dynamics_uses_one_animated_capsule_and_plane_for_two_entries :: proc(t:^tes
             testing.expect(t,abs(linalg.length(world[bone].position-world[state.parents[bone]].position)-1)<1e-5)
         }
     }
-    testing.expect(t,prepared.dynamics_colliders.valid && len(prepared.dynamics_colliders.bones)==2)
+    testing.expect(t,prepared.dynamics_colliders.valid && len(prepared.collider_bones)==2)
 }
 
 @(private) @(test_world)
@@ -237,7 +237,7 @@ bone_dynamics_samples_volume_wind_and_point_fluid_current_and_buoyancy :: proc(t
         modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
         characters:Character_Assets;defer character_assets_free(&characters)
         prepared:=test_modifier_profile(&modifiers,&characters,rig,{dynamics={config}})
-        if !testing.expect(t,prepared!=nil) {return}
+        if !testing.expect(t,prepared.row!=nil) {return}
         inputs:=Constraint_Inputs{dynamics=environment}
         if wet {inputs.dynamics.query.fluid=sample}
         for _ in 0..<16 {
@@ -245,7 +245,7 @@ bone_dynamics_samples_volume_wind_and_point_fluid_current_and_buoyancy :: proc(t
             testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,inputs,nil,nil,
                 mm.TRANSFORM_IDENTITY,1.0/60))
         }
-        point:=prepared.dynamics_states[0].nodes[0].point.position
+        point:=core.pool_items(&modifiers.nodes,prepared.dynamics_states[0].nodes)[0].point.position
         if wet {testing.expect(t,point.y>.01 && point.z>.1)}
         else {testing.expect(t,point.y< -.01 && point.z< -.01)}
     }
@@ -266,7 +266,7 @@ bone_dynamics_damps_dashes_and_turns_and_resets_after_teleport :: proc(t:^testin
         modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
         characters:Character_Assets;defer character_assets_free(&characters)
         prepared:=test_modifier_profile(&modifiers,&characters,rig,{dynamics={config}})
-        if !testing.expect(t,prepared!=nil) {return}
+        if !testing.expect(t,prepared.row!=nil) {return}
         local,world:=playing_pose(&state,.Local),playing_pose(&state,.World)
         for frame in 0..<3 {
             copy(local,state.rest[:])
@@ -279,8 +279,8 @@ bone_dynamics_damps_dashes_and_turns_and_resets_after_teleport :: proc(t:^testin
             if frame==1 {angles[i]=mm.quat_angle(local[1].rotation,mm.QUAT_IDENTITY)}
         }
         testing.expect(t,mm.quat_angle(local[1].rotation,mm.QUAT_IDENTITY)<1e-4)
-        testing.expect_value(t,prepared.dynamics_states[0].nodes[0].point.position,world[2].position)
-        testing.expect_value(t,prepared.dynamics_states[0].nodes[0].point.velocity,mm.Vec3{})
+        testing.expect_value(t,core.pool_items(&modifiers.nodes,prepared.dynamics_states[0].nodes)[0].point.position,world[2].position)
+        testing.expect_value(t,core.pool_items(&modifiers.nodes,prepared.dynamics_states[0].nodes)[0].point.velocity,mm.Vec3{})
     }
     testing.expect(t,angles[0]>.15 && angles[1]<1e-4)
 }

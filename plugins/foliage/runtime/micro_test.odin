@@ -69,15 +69,13 @@ micro_fixture_init :: proc(t:^testing.T,f:^Micro_Fixture,mesh:render.Mesh_Handle
     f.e=e
     // The flat ground of the cell, read whole.
     n:=MICRO_TEST_SAMPLES
-    pool:=pcg.Ground_Pool{samples=u32(n)}
-    resize(&pool.heights,n*n)
-    resize(&pool.weights,n*n)
-    resize(&pool.kept,pcg.KEPT_WORDS)
-    append(&pool.coords,[2]i32{0,0})
-    owner:=pcg.Pcg_Ground_Owner{entity=e,cell_size=MICRO_TEST_CELL,samples=u32(n),revision=1}
-    append(&owner.pools,pool)
-    append(&owner.tiles,pcg.Pcg_Ground_Tile{coord={0,0},revision=1})
-    append(&owner.cells,pcg.Ground_Want{coord={0,0}})
+    owner:=pcg.Ground_Row{entity=e,cell_size=MICRO_TEST_CELL,samples=u32(n),revision=1}
+    tile:=pcg.Pcg_Ground_Tile{coord={0,0},revision=1,samples=u32(n)}
+    core.pool_resize(&f.grounds.heights,&tile.heights,n*n)
+    core.pool_resize(&f.grounds.weights,&tile.weights,n*n)
+    core.pool_resize(&f.grounds.kept,&tile.kept,pcg.KEPT_WORDS)
+    core.pool_append(&f.grounds.tiles,&owner.tile_group,tile)
+    core.pool_append(&f.grounds.wants,&owner.cell_group,pcg.Ground_Want{coord={0,0}})
     append(&f.grounds.owners,owner)
     // What the graph placed there, and where its trees stand before anything is taken out.
     graph:=pcg.Generated_Graph{entity=e,key=77,cells=make([dynamic]pcg.Generated_Cell)}
@@ -98,7 +96,7 @@ micro_fixture_init :: proc(t:^testing.T,f:^Micro_Fixture,mesh:render.Mesh_Handle
     append(&f.micro.looks,look)
     block,taken:=micro_block_take(&f.micro,32*32)
     if !testing.expect(t,taken) {return false}
-    ground,revision:=pcg.ground_cell(&f.grounds.owners[0],{0,0})
+    ground,revision:=pcg.ground_cell(pcg.ground_owner(&f.grounds,f.e),{0,0})
     want:=micro_tile_key(77,revision,f.generated.graphs[0].cells[0].occupied_hash,f.grass,32,max(u32))
     low,high:=micro_tile_box(&f.micro.looks[0],{0,0},ground.heights)
     f.micro.looks[0].low,f.micro.looks[0].high=low,high
@@ -112,7 +110,7 @@ micro_place :: proc(t:^testing.T,f:^Micro_Fixture,cell:^pcg.Generated_Cell,suppr
     scratch:pcg.Pcg_Scratch
     if !testing.expect(t,pcg.scratch_init(&scratch)) {return false}
     defer pcg.scratch_destroy(&scratch)
-    ground,_:=pcg.ground_cell(&f.grounds.owners[0],{0,0})
+    ground,_:=pcg.ground_cell(pcg.ground_owner(&f.grounds,f.e),{0,0})
     s:=&f.data.entries[0].source
     cin:=pcg.Pcg_Cell_Input{source=s,seed=5,coord={0,0},ground=ground,frame=linalg.MATRIX4F32_IDENTITY,domain={volume=volume.world(),pose=mm.TRANSFORM_IDENTITY},suppressed=suppressed,share=1}
     clear(&cell.placed)
@@ -125,8 +123,7 @@ micro_place :: proc(t:^testing.T,f:^Micro_Fixture,cell:^pcg.Generated_Cell,suppr
 micro_fixture_destroy :: proc(f:^Micro_Fixture) {
     foliage_micro_free(&f.micro)
     pcg.pcg_generated_free(&f.generated)
-    for &owner in f.grounds.owners {pcg.ground_owner_destroy(&owner)}
-    delete(f.grounds.owners)
+    pcg.pcg_ground_destroy(&f.grounds)
     pcg.pcg_data_free(&f.data)
     test_world_destroy(&f.w)
 }
@@ -173,7 +170,7 @@ micro_occupancy_is_that_of_the_points_before_they_are_suppressed :: proc(t:^test
     scratch:pcg.Pcg_Scratch
     if !testing.expect(t,pcg.scratch_init(&scratch)) {return}
     defer pcg.scratch_destroy(&scratch)
-    ground,_:=pcg.ground_cell(&f.grounds.owners[0],{0,0})
+    ground,_:=pcg.ground_cell(pcg.ground_owner(&f.grounds,f.e),{0,0})
     cin:=pcg.Pcg_Cell_Input{source=s,seed=5,coord={0,0},ground=ground,frame=linalg.MATRIX4F32_IDENTITY,domain={volume=volume.world(),pose=mm.TRANSFORM_IDENTITY},share=1}
     n:=pcg.MICRO_SAMPLES
     samples:=make([]u8,n*n,context.temp_allocator)

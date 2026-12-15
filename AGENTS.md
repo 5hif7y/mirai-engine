@@ -6,33 +6,37 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 
 ## Principles
 
-- **Mirai engine.** Native 3D engine with editor, plugins and code/API/MCP workflow (no manual
-  programming). Platforms: Windows, Linux, macOS ARM64 (no consoles/mobile).
+- **Mirai engine.** Native 3D engine with editor, plugins and Odin/API/CLI/MCP workflow (no visual
+  scripting or Blueprints). Platforms: Windows, Linux, macOS ARM64 (no consoles/mobile).
 - **All in Odin.** C libs allowed; C++ prebuilt only (**never write/compile C++**). Tools are
   `mirai` subcommands; external tools are
   [uv Python scripts](.agents/skills/mirai-projects/references/projects.md#external-scripts).
 - **One-way layers** ([map](docs/ARCHITECTURE.md#package-map)) via `mirai:`. *Engine-time* code
-  (`editor/`, `cook/`, plugin/project `editor/`) is never imported from *runtime*.
+  (`editor/`, `cook/`, plugin/project `editor/`) is never imported from *runtime*. When `engine/*`
+  or `cook/*` needs plugin capabilities without importing a plugin, register typed host/editor
+  provider or decorator hooks (never copied mirror structs, never `proc` pointers inside `World`).
 - **No global state.** State lives in explicit contexts with their received allocator; fixed values
   are constants. Sole exception: `rhi/shared_device` (tests only).
 - **Data and functions.** Generated world (component tables, storages) and loop functions taking
-  only what they read/write; one writer per data, requests via queues. Generational handles, plain
-  copyable data; no classes, inheritance, virtual objects or per-entity Update.
+  only what they read/write; one writer per data, requests via queues and read-only peeks
+  (`core.peek`). Generational handles, plain copyable POD data in `World` (no per-entity `[dynamic]`
+  slices, no classes, inheritance, virtual objects or per-entity Update). Guard fixed writes to
+  application storages (`life="host"`) and per-world attachments (`life="world_host"`) on
+  `time.resimulating`. Bounded declarative tables and small POD FSMs/phase sequences are allowed
+  when strictly the clearest model for a subsystem, with one system per job.
 - **Preallocated capacities.** Stable frames/ticks do not allocate. Loads, imports, cooking,
   snapshots and reloads may allocate.
-- **One implementation per algorithm.** No per-OS, API, runtime/editor or client/server copies
-  (distinct algorithms for one job, chosen by data, are not copies).
-  `rhi` targets Metal/Vulkan; window/input/audio use SDL3; OS splits use build tags with identical
-  signatures. One Slang source generates SPIR-V, MSL and bindings (never hand-edit).
-- **No legacy or backward compatibility.** Version formats/APIs and update all consumers in the same
-  task. Deleted items leave no alias, flag or fallback. Decide defaults on merit. This governs what
-  is replaced, not choices: a setting between implementations that each win on something measured
-  (realism, cost, precision, memory, determinism) is a feature, documented with its numbers and
-  what each side buys; only a side that wins on nothing is deleted. Sole exception,
-  asset formats: code, APIs and protocols still keep none, but a change of one (a kind's version,
-  a serialized component's layout) ships its step vN->vN+1 in `cook/upgrade`, and opening a
-  project runs the steps of its older assets in order (`.mesh` v11->v12->v13) and rewrites them
-  ([upgrades](.agents/skills/mirai-assets/references/formats.md#upgrades)).
+- **One implementation per algorithm.** No per-OS, API, runtime/editor or client/server copies.
+  One authoring format and API per domain; distinct execution modes under that format (chosen
+  automatically by data, e.g. VFX stateless vs stateful layers) are features when each wins on
+  measured cost, memory, precision or determinism. `rhi` targets Metal/Vulkan; window/input/audio
+  use SDL3; OS splits use build tags with identical signatures. One Slang source generates SPIR-V,
+  MSL and bindings (never hand-edit).
+- **No legacy or backward compatibility.** Version formats, APIs and protocols, update in-repo
+  consumers (`demo/`, `templates/`, tests) in the same task, and reject older asset versions with a
+  clear version-mismatch error. Deleted items leave no alias, flag or fallback. Decide defaults on
+  merit. Register binary asset version steps in `cook/migrate`. Only `mirai migrate <project>`
+  runs them, replacing each outdated file once under the workspace writer lock.
 - **Generic components & simple surface.** Identity, transform and hierarchy are base; presets are
   recipes ([core](.agents/skills/mirai-core/SKILL.md)), type rules live in generator attributes.
   Keep complexity inside the engine (`core`, `host`, `engine/*`, `std`, `ui`, `asset`), with no game
@@ -44,9 +48,8 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 - **Physics & networking** are first-party plugins (`physics`, `multiplayer`: fixed step,
   authoritative server, prediction/rollback, no lockstep). `net` stays in engine for collaboration.
 - **UI.** Own Odin layout (`ui`); [typography](.agents/skills/mirai-ui/SKILL.md); US-ASCII editable
-  text (no IME/HTML/CSS/browser). Editor UI animates only caret, busy dot, AI composer drop on first
-  message and settings card scroll, with help text only on headers and field hover; game UI allows
-  animations.
+  text (no IME/HTML/CSS/browser). Game UI allows animations; editor UI animation and help-text
+  rules live in [mirai-editor](.agents/skills/mirai-editor/SKILL.md#invariants).
 - **Safety & style.** Validate public inputs and return errors (including OOM); `#no_bounds_check`
   only after validation; test hostile inputs under bounds checks, tracker and sanitizer. Avoid
   [current workarounds](docs/ODIN_WORKAROUNDS.md). Comment only units, field meaning or non-obvious
@@ -69,9 +72,10 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   playable build to the user on CPU tests alone: run a live check (`mirai play audit`/`play.audit` +
   captures at `Medium`, or `playtester`/`play.explore`).
 - **Less code, faster.** One piece of data, one place, one writer; compute on change, not per
-  frame/pixel; optional features live in plugins. Simplifications remove non-test code (`git diff
-  --shortstat main...HEAD -- '*.odin' ':!*_test.odin'`, same `*.slang`), else explain why. For perf
-  work, measure once at integration/close with `mirai bench compare --base main` in dev
+  frame/pixel; optional features live in plugins. Judge simplifications by net surface simplicity
+  and total code removed across engine and games (`git diff --shortstat main...HEAD -- '*.odin'
+  ':!*_test.odin'`, same `*.slang`), else explain why. For perf work, measure once at
+  integration/close with `mirai bench compare --base main` in dev
   ([profiling](.agents/skills/mirai-agent-api/references/methods.md#profiling)); non-perf uses
   `profile.capture`; raw output goes in `bin/` (never committed).
 - **Done & scope.** Implement and verify every requested point per [Verification](#verification);
@@ -91,9 +95,11 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 
 - Full table:
   [common commands](.agents/skills/mirai-projects/references/projects.md#common-commands). Commands
-  build in dev; `--release` only when the owner asks. Drive open editors via `mirai session start`,
-  `mirai rpc`/`capture`, `mirai session stop` (never hand-launch `mirai-editor`, write HTTP clients,
-  or wrap `rpc` in `json.load`/`sleep` — use `--select`/`--wait-until`).
+  build in dev; `--release` only when the owner asks. Single writer per workspace: offline CLI
+  writes directly under a workspace lock only when no editor holds the project, and routes writes
+  through RPC when an editor session is open. Drive open editors via `mirai session start`, `mirai
+  rpc`/`capture`, `mirai session stop` (never hand-launch `mirai-editor`, write HTTP clients, or
+  wrap `rpc` in `json.load`/`sleep` — use `--select`/`--wait-until`).
 - Remote Windows PC: Git Bash only via the
   [eco recipe](.agents/skills/mirai-agent-api/SKILL.md#5-remote-windows-sessions-eco). Search with
   Grep or `rg pattern <dir>` (never `grep -r` from root; close `$(...)` with `/dev/null` or
@@ -103,7 +109,7 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 
 | Role | Required checks | Forbidden |
 | --- | --- | --- |
-| **Subagent / Worktree** | `mirai check` + focal `mirai test <pkg> <file>_test.odin` (`--no-gpu` unless GPU changed) + domain smoke check (`check_docs.py --fix` rewraps long lines then checks, `check_ui_style.py`, or project build); live verify with Kai (`mirai session start --sandbox`, never publishing by default) and stop it when done. | **NEVER** `mirai render check`, `mirai bench`, or full-package GPU sweeps. |
+| **Subagent / Worktree** | `mirai check` + focal `mirai test <pkg> <file>_test.odin` (`--no-gpu` unless GPU changed) + domain smoke check (`check_docs.py --fix`, `check_ui_style.py`, project build, or offline CLI smoke); run `mirai session start --sandbox` only when touching editor/render/live flows and holding a GPU turn (stop it when done, never publish by default). | **NEVER** `mirai render check`, `mirai bench`, or full-package GPU sweeps. |
 | **Integrator (per batch)** | `mirai build editor`, touched packages (`--no-gpu`), `mirai play test`, `mirai scene check`; if GPU changed, GPU suite with validation + `mirai render check --fast` (or `--views`) once at batch close. Clean conflict-free merges need only `mirai check`. | Duplicating prior clean runs or running suites unaffected by the diff. |
 | **Release / Multi-branch close** | Full test suite with validation + full [render check](.agents/skills/mirai-rendering/references/verification.md#render-check) + game build on an idle machine. | Running while other GPU jobs are active. |
 

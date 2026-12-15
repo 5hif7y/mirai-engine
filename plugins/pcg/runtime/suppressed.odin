@@ -58,7 +58,7 @@ pcg_suppress_request :: proc(requests:^Pcg_Suppress_Requests,instance:Pcg_Instan
 // falls, a fence module that breaks, what the editor edits by hand.
 pcg_promote :: proc(requests:^Pcg_Promote_Requests,instance:Pcg_Instance) {core.offer(&requests.items,instance)}
 
-@(storage,setting)
+@(storage,life="setting")
 Pcg_Settings :: struct {
     suppresses:u32 `mirai:"advanced"`,      // points a tick can ask to take out; past it they are dropped and reported
     promotes:u32 `mirai:"advanced"`,        // points a tick can ask to promote; as many
@@ -78,16 +78,26 @@ pcg_requests_serve :: proc(suppress:^Pcg_Suppress_Requests,promote:^Pcg_Promote_
 // them: made again when they or the graphs change.
 @(storage)
 Pcg_Suppressions :: struct {
-    owners:[dynamic]Suppressed_Owner,
+    owners:[dynamic]Suppressed_Row,
+    items:core.Pool(Suppressed),
+    pages:core.Pool(Suppressed_Page),
+    ids:core.Pool(u64),
     seen:[2]core.Seen, // the tables of Pcg_Suppressed and Pcg_Graph it was made from
     made:bool,
 }
 Suppressed_Owner :: struct {
+    row:^Suppressed_Row,
+    hash:u64,
+    items:[]Suppressed,
+    pages:[]Suppressed_Page,
+    ids:[]u64,
+}
+Suppressed_Row :: struct {
     entity:core.Entity,
     hash:u64,                       // of all of them
-    items:[dynamic]Suppressed,      // in the order of their cell, z then x, and their id, each once
-    ids:[dynamic]u64,               // the same, their ids alone
-    pages:[dynamic]Suppressed_Page, // the entities that name them, in the order of their cell
+    items:int,      // in the order of their cell, z then x, and their id, each once
+    ids:int,               // the same, their ids alone
+    pages:int, // the entities that name them, in the order of their cell
 }
 Suppressed :: struct {coord:[2]i32,id:u64}
 Suppressed_Page :: struct {
@@ -99,15 +109,17 @@ Suppressed_Page :: struct {
 @(private)
 suppressed_before :: proc(a,b:Suppressed) -> bool {return coord_before(a.coord,b.coord) || a.coord==b.coord && a.id<b.id}
 
-suppressed_owner :: proc "contextless" (s:^Pcg_Suppressions,e:core.Entity) -> ^Suppressed_Owner {
-    if s==nil {return nil}
-    for &owner in s.owners {if owner.entity==e {return &owner}}
-    return nil
+suppressed_owner :: proc "contextless" (s:^Pcg_Suppressions,e:core.Entity) -> Suppressed_Owner {
+    if s==nil {return {}}
+    for &row in s.owners {
+        if row.entity==e {return {row=&row,hash=row.hash,items=core.pool_items(&s.items,row.items),pages=core.pool_items(&s.pages,row.pages),ids=core.pool_items(&s.ids,row.ids)}}
+    }
+    return {}
 }
 
 // The ids taken out of a cell of a graph, in order, and a hash of them: 0 for none.
-suppressed_cell :: proc "contextless" (owner:^Suppressed_Owner,coord:[2]i32) -> (ids:[]u64,hash:u64) {
-    if owner==nil {return}
+suppressed_cell :: proc "contextless" (owner:Suppressed_Owner,coord:[2]i32) -> (ids:[]u64,hash:u64) {
+    if owner.row==nil {return}
     low:=coord_lower(owner.items[:],coord)
     end:=low
     for end<len(owner.items) && owner.items[end].coord==coord {end+=1}
@@ -117,8 +129,8 @@ suppressed_cell :: proc "contextless" (owner:^Suppressed_Owner,coord:[2]i32) -> 
 }
 
 // The entities that hold the ids taken out of a cell of a graph.
-suppressed_pages :: proc "contextless" (owner:^Suppressed_Owner,coord:[2]i32) -> []Suppressed_Page {
-    if owner==nil {return nil}
+suppressed_pages :: proc "contextless" (owner:Suppressed_Owner,coord:[2]i32) -> []Suppressed_Page {
+    if owner.row==nil {return nil}
     low:=coord_lower(owner.pages[:],coord)
     end:=low
     for end<len(owner.pages) && owner.pages[end].coord==coord {end+=1}
@@ -133,8 +145,7 @@ ids_have :: proc "contextless" (ids:[]u64,id:u64) -> bool {
 }
 
 suppressions_destroy :: proc(s:^Pcg_Suppressions) {
-    for &owner in s.owners {delete(owner.items);delete(owner.ids);delete(owner.pages)}
-    delete(s.owners)
+    core.value_free(s,type_info_of(Pcg_Suppressions))
     s^={}
 }
 
@@ -143,48 +154,54 @@ suppressions_destroy :: proc(s:^Pcg_Suppressions) {
 suppressions_index :: proc(s:^Pcg_Suppressions,suppressed:^core.Table(Pcg_Suppressed,$A),graphs:^core.Table(Pcg_Graph,$B),es:^core.Entities) -> (enough:bool) {
     enough=true
     if !(core.touched(suppressed,&s.seen[0]) | core.touched(graphs,&s.seen[1])) && s.made {return}
-    for &owner in s.owners {clear(&owner.items);clear(&owner.pages)}
+    clear(&s.owners)
+    core.pool_clear(&s.items)
+    core.pool_clear(&s.pages)
+    core.pool_clear(&s.ids)
     for row in 0..<core.count(suppressed) {
         page:=&suppressed.values[row]
         e:=core.entity_of(es,page.graph)
         if e==core.NONE || !core.has(graphs,e) {continue}
-        owner:=suppressed_owner(s,e)
+        owner:=suppressed_owner(s,e).row
         if owner==nil {
-            if _,error:=append(&s.owners,Suppressed_Owner{entity=e});error!=nil {enough=false;continue}
+            if _,error:=append(&s.owners,Suppressed_Row{entity=e});error!=nil {enough=false;continue}
             owner=&s.owners[len(s.owners)-1]
         }
         // What came from the network is not trusted to fit.
         count:=min(int(page.count),SUPPRESSED_PAGE)
-        if _,error:=append(&owner.pages,Suppressed_Page{page.coord,core.entity_at(suppressed,row),count});error!=nil {enough=false;continue}
+        if !core.pool_append(&s.pages,&owner.pages,Suppressed_Page{page.coord,core.entity_at(suppressed,row),count}) {enough=false;continue}
         for item in page.items[:count] {
-            if _,error:=append(&owner.items,Suppressed{page.coord,item.id});error!=nil {enough=false;break}
+            if !core.pool_append(&s.items,&owner.items,Suppressed{page.coord,item.id}) {enough=false;break}
         }
     }
     for i:=len(s.owners)-1;i>=0;i-=1 {
         owner:=&s.owners[i]
-        if len(owner.pages)==0 {
-            delete(owner.items);delete(owner.ids);delete(owner.pages)
+        pages:=core.pool_items(&s.pages,owner.pages)
+        items:=core.pool_items(&s.items,owner.items)
+        if len(pages)==0 {
             unordered_remove(&s.owners,i)
             continue
         }
-        slice.sort_by(owner.pages[:],proc(a,b:Suppressed_Page) -> bool {return coord_before(a.coord,b.coord)})
-        slice.sort_by(owner.items[:],suppressed_before)
+        slice.sort_by(pages[:],proc(a,b:Suppressed_Page) -> bool {return coord_before(a.coord,b.coord)})
+        slice.sort_by(items[:],suppressed_before)
         // The same id named twice counts once.
         kept:=0
-        for item,k in owner.items {
-            if k>0 && item==owner.items[kept-1] {continue}
-            owner.items[kept]=item
+        for item,k in items {
+            if k>0 && item==items[kept-1] {continue}
+            items[kept]=item
             kept+=1
         }
-        base.truncate(&owner.items,kept)
-        if resize(&owner.ids,kept)!=nil {
-            clear(&owner.items);clear(&owner.ids)
+        core.pool_resize(&s.items,&owner.items,kept)
+        items=items[:kept]
+        if !core.pool_resize(&s.ids,&owner.ids,kept) {
+            core.pool_resize(&s.items,&owner.items,0)
             owner.hash,enough=0,false
             continue
         }
+        ids:=core.pool_items(&s.ids,owner.ids)
         owner.hash=0
-        for item,k in owner.items {
-            owner.ids[k]=item.id
+        for item,k in items {
+            ids[k]=item.id
             owner.hash=base.hash_u64(owner.hash~base.hash_u64(u64(u32(item.coord.x))|u64(u32(item.coord.y))<<32)~item.id)
         }
     }
@@ -199,7 +216,7 @@ suppressions_index :: proc(s:^Pcg_Suppressions,suppressed:^core.Table(Pcg_Suppre
 // not generated yet takes any id. A client asks nothing; what the server took
 // out arrives. The cells place without them from the next tick, when the
 // index of the entities is made again.
-@(step="fixed frame",loops="game editor",stage="simulate",before="pcg_update")
+@(step="fixed frame",loops="game editor",stage="simulate",before="pcg_update",stale="World_Transform")
 pcg_suppress :: proc(
     s:^Pcg_Suppressions,suppress:^Pcg_Suppress_Requests,promote:^Pcg_Promote_Requests,suppressed:^core.Table(Pcg_Suppressed),
     graphs:^core.Table(Pcg_Graph,.Read),ids:^core.Table(core.Id,.Read),worlds:^core.Table(core.World_Transform,.Read),

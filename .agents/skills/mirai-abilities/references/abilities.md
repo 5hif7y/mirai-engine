@@ -48,7 +48,13 @@ writes its rows in tables of its own (`records.create` with `rows_of`).
 - What the game decides about the world (a ledge ahead, a target in sight) is not a condition: a
   step of the game asks its query (`locomotion.ledge_ahead`) and uses the ability
   (`ability_use`), or gives the user a status the ability `requires` with an effect.
-- `duration` in seconds; `hold` ends it when its input is let go.
+- `duration` gives the minimum world seconds for normal completion. `hold` ends on release.
+- For consecutive sections, give each length in `phase` (positive seconds). Leave `from`, `to`
+  and `span` empty. In array order each phase begins at the previous end on its own clock,
+  starting at zero. The compiler preserves indices and the authored duration. It caches the
+  later of that duration and the World total, plus the Own total. Completion waits for both.
+  Other windows can overlap either sequence and do not advance it. See the
+  [example](../../../../docs/game/character/abilities.md).
 - `action` names an action of the user's `.character` (of its wielder's, for a weapon without an
   `Animation`): in its layer over locomotion, or over the whole body when it names no layer; on a
   user whose `Animation` plays a plain `.anim` (a weapon's reload), its clip of that name, once.
@@ -66,7 +72,7 @@ writes its rows in tables of its own (`records.create` with `rows_of`).
   with a layered move along the axes it faces when the window opens, hold the user's `Ability_Held`
   at its socket (`attach`), carry a cue id (`cue`) for the game, and play `on_begin`
   (`audio.Cue`) at the user when it opens: a window from 0 plays at the start. A window with
-  empty `span` and `to` at 0 is unused.
+  empty `span` and `to` at 0 is unused unless marked as a phase.
 - `next`: a candidate when it completes (a charge that ends in its dash). It is checked in the
   statuses the windows gave on the last tick the ability ran, so a dash that `requires` the
   charging status of its charge (and so never starts while idle) still starts as its `next`.
@@ -118,7 +124,7 @@ windows count `Ability_Local.own`, the ticks of the user's own time since the st
 Each tick, for a user its end decides:
 
 1. The running ability advances to `local = tick - start`: windows that open or close at `local`
-   emit their events, a window with a move asks for it on opening; at the duration it completes
+   emit their events, a window with a move asks for it on opening. When both clocks finish it ends
    and `next` becomes a candidate; a `hold` ability whose input is up, one in its `cancel_modes`
    or past its `end_grace`, and one whose `per_second` costs cannot pay complete. Then statuses and
    values are derived (below) with its windows of this tick, and one whose maintained condition no
@@ -206,14 +212,16 @@ reports for each ability of the kit.
   `Canceled`, `Window_Begin` and `Window_End` with the window and its cue, `Hit` with the target,
   `Depleted` with the attribute, `Effect_Begin` and `Effect_End` with the cue of a timer (at the
   end that decides the user). VFX, sound and camera shake are the game's answer to cues.
-- Animation: `anim.play` / `anim.stop` of the action of the user's `.character` that `action`
-  names. The animation action should allow
-  cancellation: the ability decides the timing and the animation follows. An ability interrupted
-  or cancelled stops its action unless the one that follows plays the same action: in another
-  layer nothing else would end it, and a looping section would play on.
-- Movement: `locomotion.add_move` with the window's velocity and length, `remove_moves` when the
-  ability ends before the window closes; knockback is a move of the target. The dash is a layered
-  move, not a teleport.
+- Give the user's `.character` a cancellable animation named by `action`. The ability owns its
+  timing. `Ability_Local.action_serial` records the play accepted by `anim.play`. Only that play
+  drives its clip spans. On interruption, cancellation or completion of a held ability,
+  `anim.stop` targets that play. A run adopted from replicated state follows the action by
+  name and its owner stops it by name. A refused local play owns no spans and stops nothing.
+  A successor playing the same action takes over directly.
+- Movement uses `locomotion.add_move` with the window's velocity, mix, priority and finish
+  policy. A World window counts fixed ticks even when the character changes pace.
+  Closing an Own or clip window removes its move. Ending the ability early also removes
+  open moves. See [layered moves](../../../../docs/game/character/layered-moves.md).
 - Hitboxes: `phys.overlap_box`, `overlap_sphere` and `overlap_capsule` at the user's
   `World_Transform` (and between it and its `previous`, above), against the physics of the tick
   before. They keep what moves and, of static bodies, only `Ability_User`s (a training dummy):
@@ -234,6 +242,8 @@ reports for each ability of the kit.
   those rows, its input and its animation, and its run fields start again when another run arrives
   (a replica takes `own` as its pace times the ticks since the start). A rollback copies the rows
   and the queues with the world and repeats the ticks; the sheets are the same rows in every world.
+- Saves and the world hash include `Ability_Local`. Restore the accumulated pace, span state
+  and per-window hits so that resuming a window cannot apply its effects twice.
 - Only the end that decides a user (`core.owned`) applies requests to it, starts, ends and hits:
   a client predicts its own character, the server decides the rest. A replica derives its
   statuses and the window events from the ability and start tick the network gives it, and casts

@@ -164,8 +164,9 @@ tables and is the only package that imports it. The game and the other plugins, 
   from its mode components. Its one input is `input.Move_Input`: the seat that drives it writes
   it, else its AI or a script (`input.move_set`, a velocity with `world_velocity`). Locomotion
   turns the body.
-- `Character` and the mode components are authored and never written while playing; what changes
-  is in `Locomotion_State`, all `transient`, so a scene saved after play holds no run-time field.
+- `Character` and mode components hold authored settings. Saves keep `Locomotion_State`,
+  `Slide_State`, `Mantle_State`, `Character_State` and `core.Motion` for the next drive. Only the
+  current claim and placement scratch in `Locomotion_State` are transient.
 - A joint is an entity of its own: `a` (by default its parent) and `b`, its frame its Transform, and
   one six-axis record as its only description; the solver chooses its kernel from the axes.
 - The step walks the lists of the awake bodies and of the moved shapes, which are state; no stage
@@ -228,7 +229,8 @@ tables and is the only package that imports it. The game and the other plugins, 
     of the facade: `character_capsule`, `character_landing`), `planet` (a character on a planet).
     Editor: `collision`, `api_collision`, `colliders`, `view_mode`, `bodies`, `settle`.
   - Locomotion, on the world through the facade (`test_world_test.odin`): `locomotion` (walk, jump,
-    coyote, layers, flight, swimming, start mode, locks, custom-mode ownership), `crouch`,
+    coyote, layer priority and finish, rollback hashes, save and resume, flight, swimming,
+    start mode, locks, custom-mode ownership), `crouch`,
     `slide`, `mantle` (on the custom-mode extension point, and a removed owner that hands the
     character back on the next tick), `planet` (own vertical: walking,
     jumping and a world copy on a planet, crossing fields), `pace`; editor: `bodies`.

@@ -25,7 +25,7 @@ IMAGE_SIDE :: 1024 // texels of a side of the image the animation document draws
 KEY_ANIMATION :: u64(0x616e696d6174696f)
 KEY_SOUND :: u64(0x736f756e64776176)
 
-@(storage,free="previews_free")
+@(storage)
 Previews :: struct {
     ready:bool,
     allocator:runtime.Allocator,

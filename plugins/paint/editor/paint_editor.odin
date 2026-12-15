@@ -37,7 +37,7 @@ RADIUS_DEFAULT :: f32(0.5)
 STRENGTH_DEFAULT :: f32(1)
 COLOR_DEFAULT :: [3]f32{0.9,0.15,0.1}
 
-@(storage,free="paint_tool_free")
+@(storage)
 Paint_Tool :: struct {
     active:bool,
     radius:f32,   // m
@@ -243,7 +243,7 @@ stroke_apply :: proc(s:^editor.Session,stroke:^Stroke,world:core.World_Ref,asset
 // The paint of an entity whose mesh changed since it was painted (imported
 // again) follows it: its colors go to the nearest vertices of the mesh as it
 // is now, and its file is written again.
-@(storage,free="paint_fit_free")
+@(storage)
 Paint_Fit :: struct {
     seen:u64,                  // the revision of the assets last looked at
     fit:map[base.Asset_Id]u64, // the content_hash of the mesh each .paint was found to fit

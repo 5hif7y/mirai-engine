@@ -139,7 +139,7 @@ end_init :: proc(t:^testing.T,e:^End,f:^Fixture,role:core.Network_Role,connectio
 
 @(private="file")
 end_destroy :: proc(e:^End) {
-    terrain.terrain_resident_free(&e.resident);net_free(&e.net)
+    terrain.terrain_resident_free(&e.resident);terrain_net_free(&e.net)
     parts_forget(e)
     delete(e.session.parts);e.session.parts=nil
     for part in e.outbox.parts {delete(part.bytes)}

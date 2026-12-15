@@ -25,7 +25,7 @@ modifier_controls_preserve_targets_and_fade_independently_through_world_copies :
     modifier(&requests,{rig=rig,kind=.Grounding,weight=.4,enabled=true},"grounding")
     modifier(&requests,{rig=rig,kind=.Grounding,weight=.3,enabled=true,goal=true},"grounding")
     modifier(&requests,{rig=rig,kind=.Limit,weight=.2,enabled=true},"foot")
-    modifier_take(&modifiers,&characters,&requests,&problems,.5)
+    modifier_take(&modifiers,core.ref(&characters),&requests,&problems,.5)
     testing.expect_value(t,test_modifier_weight(&modifiers,rig,.Look,"head"),f32(.6))
     testing.expect_value(t,modifier_target(prepared,.Look,0,&look.target).position,mm.Vec3{})
     testing.expect_value(t,test_modifier_weight(&modifiers,rig,.IK,"foot"),f32(1))
@@ -41,8 +41,8 @@ modifier_controls_preserve_targets_and_fade_independently_through_world_copies :
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     modifier(&requests,{rig=rig,kind=.Look,weight=.5,enabled=true,fade=1},"head")
     for _ in 0..<120 {
-        modifier_take(&modifiers,&characters,&requests,&problems,1.0/60)
-        modifier_take(&copied,&characters,&requests,&problems,1.0/60)
+        modifier_take(&modifiers,core.ref(&characters),&requests,&problems,1.0/60)
+        modifier_take(&copied,core.ref(&characters),&requests,&problems,1.0/60)
     }
     context=saved
     testing.expect_value(t,test_modifier_weight(&modifiers,rig,.Look,"head"),f32(.4))
@@ -67,19 +67,19 @@ modifier_fades_cancel_restart_and_survive_reordered_profiles :: proc(t:^testing.
     requests:Animation_Requests;defer delete(requests.modifiers.items)
     modifier(&requests,{rig=first,kind=.IK,enabled=false,fade=1},"right")
     modifier(&requests,{rig=second,kind=.IK,weight=.5,enabled=true,fade=2},"left")
-    modifier_take(&modifiers,&characters,&requests,&problems,.25)
+    modifier_take(&modifiers,core.ref(&characters),&requests,&problems,.25)
     before:=test_modifier_weight(&modifiers,first,.IK,"right")
     for rig in ([2]core.Entity{second,first}) {test_modifier_profile(&modifiers,&characters,rig,{ik={right,left}})}
     testing.expect_value(t,test_modifier_weight(&modifiers,first,.IK,"right"),before)
     copied:Modifier_Runtime;core.value_copy(&copied,&modifiers,type_info_of(Modifier_Runtime));defer modifier_runtime_free(&copied)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     modifier(&requests,{rig=second,kind=.IK,weight=.8,enabled=true},"left")
-    modifier_take(&modifiers,&characters,&requests,&problems,0)
+    modifier_take(&modifiers,core.ref(&characters),&requests,&problems,0)
     testing.expect_value(t,test_modifier_weight(&modifiers,second,.IK,"left"),f32(.8))
     modifier(&requests,{rig=second,kind=.IK,weight=.2,enabled=true,fade=.5},"left")
-    modifier_take(&modifiers,&characters,&requests,&problems,.5)
-    modifier_take(&copied,&characters,&requests,&problems,2)
-    for _ in 0..<120 {modifier_take(&modifiers,&characters,&requests,&problems,1.0/60)}
+    modifier_take(&modifiers,core.ref(&characters),&requests,&problems,.5)
+    modifier_take(&copied,core.ref(&characters),&requests,&problems,2)
+    for _ in 0..<120 {modifier_take(&modifiers,core.ref(&characters),&requests,&problems,1.0/60)}
     context=saved
     testing.expect_value(t,test_modifier_weight(&modifiers,first,.IK,"right"),f32(0))
     testing.expect_value(t,test_modifier_weight(&modifiers,second,.IK,"left"),f32(.2))

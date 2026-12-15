@@ -1,6 +1,6 @@
 # Particles: the `vfx` plugin
 
-`plugins/vfx` (`Runtime`, `Editor`, `Shaders`): GPU-simulated, lit, and drawn particles extending
+`plugins/vfx` (`Runtime`, `Editor`, `Shaders`): GPU particle lighting and drawing, extending
 the renderer only via [`engine/render`][ext]. Editor tooling (`particle.*`, document, inspector)
 lives in [vfx-editor.md](vfx-editor.md).
 
@@ -9,10 +9,17 @@ lives in [vfx-editor.md](vfx-editor.md).
 ## Format
 
 `plugins/vfx/runtime/effect` (`effect.PARTICLE_KIND` `PART`, `.particle`,
-`effect.PARTICLE_VERSION`). Tables: `particle` (primary + additional layers of `Particle_Info` in
-`effect.odin`, up to `PARTICLE_LAYERS` (32) in all: a system of many emitters is one effect),
+`effect.PARTICLE_VERSION` 16). Tables include the primary and additional `Particle_Info` rows in
+`particle` (`effect.odin`, up to `PARTICLE_LAYERS` (32) in all),
 `parameters` (`Particle_Parameter`, 1–4 components or texture; `PARTICLE_MAX_PARAMETERS` per
 layer, `PARTICLE_EFFECT_PARAMETERS` in all), `hidden` (primary instance hidden fields).
+
+The shared shader has eight composable modules. Use `vortex_strength` and `vortex_pull` around
+local +Y, `orbit_speed` and `orbit_radius` for rotation, `noise` with up to three curl octaves
+(`noise_octaves`), and `radial_speed` for an outward or inward burst. Shape trails with
+`ribbon_fade` and `ribbon_taper`, turn sprites with `velocity_align`, damp linear and angular
+velocity with `drag` and `spin_drag`, and set `flipbook_mode` to `Life`, `Loop`, `Clamp`,
+`Random_Frame` or `Random_Start`.
 
 - **Emission & motion**: constant `rate` (custom via program `births`), `Surface` shape (skinned
   meshes move its triangles), `gravity`/`drag` sample world `Gravity`/`Wind` [volumes][vol] on GPU
@@ -45,6 +52,10 @@ layer, `PARTICLE_EFFECT_PARAMETERS` in all), `hidden` (primary instance hidden f
   layer `N` (`value_layer`; `Particle_Override.layers` keeps `N+1`). `particle_validate` /
   `particle_check` report the first error; `particle_view` rejects invalid files
   (`host.assets_document_refuse`).
+  One `particle_walk` reads `Particle_Info` type information for listing and lookup. It expands
+  arrays too large for a single override. Listing owns temporary paths and can register the
+  serialization schema. Lookup builds names in 96 stack bytes and returns stable type names
+  and the caller's path. Lookup and finite checks allocate nothing.
 
 [vol]: ../../mirai-gameplay/references/libraries.md#volume
 
@@ -75,9 +86,9 @@ layer, `PARTICLE_EFFECT_PARAMETERS` in all), `hidden` (primary instance hidden f
   `request_values_clear`; invalid requests, a layer the effect lacks among them, report
   `vfx.request`). `PARTICLE_BIRTHS` merges oldest groups on overflow. `status` reads one layer
   (`layer`) or all (playing while one plays, done once all are, births added up).
-- `particles_sync` (`render`, after `render_sync`) updates `Particle_Sync` (`host, by_world`) with
-  only unstarted clock births (safe across rollback). `Particle_Settings.capacity` rejections keep
-  the old pool and report `vfx.capacity`. Sub effect capacity reserves 1/live particle (or
+- `particles_sync` (`render`, after `render_sync`) updates `Particle_Sync` (`life="world_host"`)
+  with the analytical window or unstarted simulated births. `Particle_Settings.capacity` rejections
+  keep the old pool and report `vfx.capacity`. Sub effect capacity reserves 1/live particle (or
   `TRAILS_PER_SECOND` × sub life for `Trail`).
 
 ```odin
@@ -179,7 +190,7 @@ surface|channel|grid|bones|transform` in declaration order.
 - **Tree trigger & medium**: `vfx.run_tree(requests, root, restart_live)` triggers every
   `Particle_Emitter` in `root`'s `core.Hierarchy` subtree in one call. Active `Fluid` planes/boxes
   and dry boxes are read via `core.World_Query.fluids` into `Gpu_Fields.fluid`;
-  `Particle_Info.medium` (`Any`, `Air`, `Fluid`, `.particle` v15) rejects out-of-medium births and
+  `Particle_Info.medium` (`Any`, `Air`, `Fluid`, `.particle` v16) rejects out-of-medium births and
   kills/triggers `.Collision` events when particles cross fluid surfaces. `PARTICLE_FLAG_RESET`
   clears both live particles and all 512 bytes of `PARTICLE_STATES_AT` before `prepare`.
 
@@ -257,8 +268,11 @@ depth.
 Game code pushes to `core.Births` without importing `vfx`. `Particle_Channel` listens by text name
 (Cone aligns to nonzero birth normal); `silent` skips auto-spawn so programs read `channel` alone.
 Non-silent emitters preview periodically in Edit (`channel_preview`). `particles_tick` keeps each
-listened channel's births in a host ring (`Channel_Ring`, `CHANNEL_BIRTHS`, never rolled back,
-allocated when the listeners change) with the tick that read them. A resimulated tick pairs its
+channel's births in `Particle_Channels`, a per-world host `replay_driver` whose `Channel_Ring`
+holds `CHANNEL_BIRTHS` records. Rollback restores the clocks and retains this history for
+matching, even on ticks before a listener was added. Only a forward tick can remove a stale
+ring. During resimulation `particles_tick` reads the effect cache without mutating
+`Particle_Sync`. A resimulated tick pairs its
 births one to one with records of the same tick and channel (`channel_again`): the nearest of the
 same `Birth.by` with no distance cap, or for `by` `NONE` the nearest of `NONE` within
 `BIRTH_SAME_DISTANCE`. A pair is not started again and, if unstarted, takes the corrected birth;
@@ -276,6 +290,46 @@ fade), and drops unrequested effects.
 
 `plugins/vfx/runtime/gpu.odin` and `plugins/vfx/shaders`.
 
+### Automatic layer mode
+
+Default sprites are unlit and start in `Stateless`. The `Smoke` preset enables lighting and
+sorting. `effect.particle_layer_static_mode` checks the asset. Collision, restricted media,
+attractors, vortices, ribbons, sub-emitters, Vfx programs, surface shapes, distance emission,
+depth sorting, particle lights and multiple meshes require `Stateful`. So do lit sprites and
+blended meshes that need traced sun shadows. Opaque meshes use deferred lighting.
+`emitter_layer_mode` also checks resolved mesh materials, non-silent listeners, motion of
+world-space emitters and orbit with acceleration across the axis. Gravity with nonzero weight
+and wind with nonzero drag require simulation only where the emitter's reach intersects their
+volumes. Outline boxes are conservative. Changes to the fields requeue emitters.
+
+`Emitter_Clock.births` records actual rate, burst and prewarm windows for both modes. A rate
+continues the last window within a segment. Stop leaves a gap and Start or Run Tree preserves
+finishing particles. Manual bursts use the same indices. Restart clears the windows and the
+motion and overflow flags, keeping the monotonic birth index. More than eight simultaneous
+windows after coalescing latch `birth_windows` for that generation. On promotion the new range
+receives the live windows once, pre-aged. Later frames use `births_since`.
+
+`stateless_spawns_from_clock` subtracts the live interval in f64 and keeps the newest births
+across rate and burst windows up to `emitter_capacity`. `particle_stateless_eval` and its CPU
+mirror `stateless_eval` evaluate launch, exponential drag with uniform gravity, orbit and spin
+at two ages for velocity. Carried particles use local axes. The first noisy layer in either mode
+builds 32 bounded, cyclic curl paths of 64 samples in `Particle_Sync`. The 24 KiB table follows
+the fields in the world buffer and uploads once per buffer. Four samples interpolate between
+paths by seed and between steps by age. Each octave doubles the rate and halves the displacement.
+`particle_advance` adds the change in curl displacement since the previous age in the rotating
+orbit frame. Direct evaluation and pre-aged births start at age zero. Substeps retain the free
+velocity so drag never damps the curl displacement.
+
+In `demo/assets/vfx_gallery`, embers and flames use standard motion and life curves. Surface
+sparks, vortex wisps and colliding impact sparks also use the standard shader. `Smoke_Plume`
+updates a 3D grid. `Dissolve` supplies age and per-particle hue to the `Sprite_Dissolve` surface.
+
+Both modes share emitter rows and draw shaders. A `FLAG_STATELESS` slot has zero simulation
+and attribute ranges. Sprites draw directly and meshes use the indirect queue by choice index.
+Only stateful slots enter `frame_slots` and program spans. Simulation buffers start as small
+bindings and retain their full sizes after first use until pool release or rebuild. World
+preparation, grid clears, volume lighting and world texture updates run without simulated slots.
+
 ### Pools and emitters
 
 - One pool/world (`pass_buffer`, freed in `particles_release`). `particles_sync` sends only changed
@@ -284,7 +338,8 @@ fade), and drops unrequested effects.
   stable frames; arena growth preserves GPU state. Per-frame walks go over `pool.order` (live
   slots), never `0..<slot_end`.
 - `emitter_bounds` boxes an emitter analytically: shape and size plus `(speed + inherited speed +
-  a·life)·life`, `a` from acceleration, noise, attractor, `gravity` × the strongest gravity and
+  a·life)·life` plus bounded curl displacement. Acceleration includes vortices, the attractor,
+  `gravity` × the strongest gravity and
   `drag` × the strongest wind of the world (`fields_reach`, `pool.gravity_reach`/`wind_reach`;
   boxes are found again when they change). Drag and collisions only slow particles. Unbounded:
   Vfx programs, `Surface`, channel births and event targets.
@@ -296,7 +351,7 @@ fade), and drops unrequested effects.
 
 ### Births and steps
 
-- Up to `SPAWNS` `Particle_Spawn` groups per emitter (merges on overflow); deterministic seed from
+- Stateful emitters merge on overflow of `SPAWNS` groups. The deterministic seed comes from
   `(emitter, birth_index)`. Stale/prewarm births advance analytically. Each group's ribbon is in
   `Gpu_Emitter.ribbons` (Ribbon effects only); each channel birth starts its own ribbon.
 - A birth stores its pose (`particle_birth_pose`: the emitter turn between `previous` and `world`,
@@ -328,7 +383,7 @@ fade), and drops unrequested effects.
 
 | Stage | Pass | Role |
 | --- | --- | --- |
-| `Simulate` (step) | `begin` / `emit` / `stage` / `simulate` | Reset/init ranges; spawn step+channel+event births; run program stages & grid swaps; forces, noise rotor, attractor, drag, `World` `trace_ray` (Coulomb friction, rest-speed hit gate), events, half-rate `lit` RGBE |
+| `Simulate` (step) | `begin` / `emit` / `stage` / `simulate` | Reset/init ranges; spawn step+channel+event births; run program stages & grid swaps; forces, curl displacement, attractor, drag, `World` `trace_ray` (Coulomb friction, rest-speed hit gate), events, half-rate `lit` RGBE |
 | `Simulate` (frame) | `surface` / `stage` clear / `volume light` / `finish` | Build new surface CDFs; clear entered grid cells; light volumes (`_hw`); indirect draws & tiled sort (ribbons, mesh runs) |
 | `Blend` (view) | `volumes` / `sprites` / `distortion` | Raymarch volumes; draw sorted sprites (`Billboard`/`Velocity`/`Horizontal`/`Beam`/`Ribbon`) & blended `Mesh` (`particle_mesh_blend.vert`, mesh normal), Surface program or flipbook/disc, `soft`, `Additive`/`Alpha`/`Multiply` (unlit, `FLAG_MULTIPLY`), `.Glass_Depth` split; then `Distort` emitters into the distortion target (`particle_distort.frag`) |
 | `Effect` / `Gbuffer` | `effects` / `meshes` | UI effect views; opaque/masked `Mesh` particles |
@@ -344,7 +399,7 @@ program in the units of its emitter (`Particle_Info.emission_mode`, `PARTICLE_FL
 Relative by default, so it shows by day and by night); a lit one takes the emission mode of its
 material.
 
-A lit (`Particle_Info.lit`) particle is lit by what the simulate pass gathers at its center every
+Lit sprites and blended meshes use the light the simulation gathers at their centers every
 other frame (local lights, probes) into its RGBE `light`. A sprite, ribbon or beam takes the sun
 there too, as a puff with no surface, unless it is shaded where it is drawn (`particle_shaded`):
 a blended `Mesh`, and a sprite, ribbon or beam whose material has a normal map, a Surface program
@@ -387,9 +442,10 @@ Drawn in `Gbuffer` via `particle_mesh.vert` + engine/Surface fragment (1 draw/me
 stay out of the G-buffer and draw through `particle_mesh_blend.vert` (+ `particle_distort.frag` for
 `.Distort`, using the material normal map or view-transverse geometric normal when none is bound).
 `frame_mesh_whole` keeps all level-0 pages resident (read through `geometry.slang`); motion vectors
-use velocity. Of program `render`, the look (color, size, `scale`, `orientation`) reaches G-buffer
-meshes; `visual.data` does not. Local-space meshes take motion vectors from the emitter's `previous`
-rows (`particle_mesh_vector_by`).
+use the previous emitter pose. Analytical meshes evaluate position, spin and size again at the
+previous age, clamped to birth. Paused particles use zero elapsed time. The G-buffer receives
+the program's color, size, `scale` and `orientation`. Local-space meshes use the emitter's
+`previous` rows in `particle_mesh_vector_by`.
 
 ## Verification
 
@@ -405,5 +461,5 @@ rows (`particle_mesh_vector_by`).
 - `mirai test plugins/vfx/editor -collection:plugins=<root>/plugins`: `document_test.odin`.
 - `mirai test plugins/vfx_animation/runtime --no-gpu`: `span_test.odin` (duration spans, paired
   markers, action filtering, interruption, source destruction, zero-alloc steady ticks).
-- Demo editor (headless + validation): `physics_gallery/physics_burst.scene` (station 11),
+- Demo editor (headless + validation): `physics_gallery/physics_burst.prefab` (station 11),
   `particle.*`, and `Surface` + `Particle_Bindings` capture.

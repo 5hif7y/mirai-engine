@@ -58,9 +58,9 @@ animation_input_fixture_init_app :: proc(t:^testing.T,f:^Animation_Input_Fixture
 @(private)
 animation_input_fixture_destroy :: proc(f:^Animation_Input_Fixture) {
     if f.app!=nil {host.app_content_destroy(f.app);free(f.app)}
-    phys.state_destroy(&f.physics);phys.collider_meshes_destroy(&f.collider_meshes);host.assets_destroy(&f.assets)
+    phys.physics_state_free(&f.physics);phys.collider_meshes_free(&f.collider_meshes);host.assets_destroy(&f.assets)
     anim.playback_free(&f.playback);anim.skeleton_assets_free(&f.skeletons)
-    anim.actions_runtime_free(&f.actions);anim.motion_runtime_free(&f.motion);anim.source_assets_free(&f.content_sources);anim.rig_poses_free(&f.poses)
+    anim.action_runtime_free(&f.actions);anim.motion_runtime_free(&f.motion);anim.source_assets_free(&f.content_sources);anim.rig_poses_free(&f.poses)
     core.value_free(f,type_info_of(Animation_Input_Fixture))
 }
 
@@ -113,7 +113,14 @@ root_motion_walks_and_turns_a_physical_character_and_leaves_other_bodies_as_they
     progress:core.Table(anim.Animation_Progress);defer core.table_destroy(&progress)
     characters:anim.Character_Assets;defer anim.character_assets_free(&characters)
     anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,&characters,&f.skeletons,f.app,nil)
-    anim.animation_sample(core.read(&f.animations),core.read(&f.attachments),core.read(&progress),&f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&characters,&f.skeletons,f.app,time,{},nil,&f.actions,&f.motion,&f.content_sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
+    anim.animation_sample(
+        {core.read(&f.animations),core.read(&f.attachments),core.read(&progress),nil,&f.played,
+            &f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),
+            core.read(&f.targets),core.read(&f.remotes),{}},
+        {&f.requests,&f.events,&f.modifiers,&f.playback,&characters,&f.skeletons,&f.actions,
+            &f.motion,&f.content_sources},
+        {anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil},
+        f.app,time,{},core.CLOCK_DEFAULT,nil)
     delta,present:=anim.animation_root_delta(core.ref(&f.playback),driven)
     testing.expect(t,present && abs(delta.translation.x-time.dt)<1e-5)
     before_control,_:=core.get(&f.transforms,controlled);before_driven,_:=core.get(&f.transforms,driven)

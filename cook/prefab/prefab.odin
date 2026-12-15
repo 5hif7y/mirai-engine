@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:path/filepath"
-import "core:strings"
 import "mirai:asset"
 import "mirai:cook/author"
 import importer "mirai:cook/import"
@@ -16,14 +15,19 @@ import "mirai:std/serial"
 
 // Prefabs built from what an importer read, written as mirai scene write
 // writes a scene: through a world of the game, so each component is in the
-// layout the game declares it with. A component of a plugin the game lacks is
-// left out.
+// layout the game declares it with.
 
 Error :: enum u8 {
     None,
     Empty,   // the model has no nodes: there is nothing to instantiate
     Write,   // the document could not be built
     Save,
+    Invalid_Hierarchy,
+    Id_Collision,
+    Missing_Physics_Decorator,
+    Missing_Animation_Decorator,
+    Duplicate_Decorator,
+    Missing_Component,
 }
 
 Model_Report :: struct {
@@ -37,48 +41,43 @@ Model_Report :: struct {
 model_prefab :: proc(model:^importer.Imported_Model,assets:^importer.Import_Report,types:^asset.Types,info:^core.World_Info,id:base.Asset_Id,name,path:string,source:^asset.Import_Info=nil,allocator:=context.allocator) -> (report:Model_Report,error:Error) {
     count:=len(model.nodes)
     if count==0 {return {},.Empty}
+    if info==nil || asset.scene_path_kind(path)!=asset.KIND_PREFAB {return {},.Write}
+    hooks:=decorators(info) or_return
+    ids,roots:=node_ids(model.nodes) or_return
     scene:asset.Scene
-    if asset.scene_init(&scene,types,id,allocator)!=.None {return {},.Write}
+    if asset.scene_init(&scene,types,id,allocator,asset.KIND_PREFAB)!=.None {return {},.Write}
     defer asset.scene_destroy(&scene)
-    roots:=0
-    for node in model.nodes {
-        if node.parent<0 {roots+=1}
-    }
     top:=base.Entity_Id(0)
-    wrap:=roots!=1 || assets.animation_id!={} || len(model.skeletons)>0
-    if wrap {
-        top=base.Entity_Id(count+1)
-        if !entity_add(&scene,info,top,0,name,core.TRANSFORM_IDENTITY,&report) {return report,.Write}
+    animated:=assets.animation_id!={} || len(model.skeletons)>0
+    if roots!=1 || animated {
+        top=base.Entity_Id(base.name_hash("prefab placement"))
+        if !entity_add(&scene,top,0,name,core.TRANSFORM_IDENTITY,&report) {return report,.Write}
     }
-    rig_ids:=make([]base.Entity_Id,len(model.skeletons),context.temp_allocator)
+    rig_ids,rig_error:=make([]base.Entity_Id,len(model.skeletons),context.temp_allocator)
+    if rig_error!=nil {return report,.Write}
     for skeleton,i in model.skeletons {
         if i>=len(assets.skeleton_ids) {return report,.Write}
         rig_ids[i]=top
         if len(model.skeletons)>1 {
-            rig_ids[i]=base.Entity_Id(count+2+i)
-            if !entity_add(&scene,info,rig_ids[i],top,skeleton.name,core.TRANSFORM_IDENTITY,&report) {return report,.Write}
+            rig_ids[i]=base.Entity_Id(base.name_hash(skeleton.name,base.name_hash("prefab rig")))
+            if !entity_add(&scene,rig_ids[i],top,skeleton.name,core.TRANSFORM_IDENTITY,&report) {return report,.Write}
         }
     }
-    // A rig shows the first skinned mesh of its skeleton and poses it; the
-    // other skinned meshes of that skeleton follow it with Pose_Source.
-    shown_by_rig:=make([]bool,count,context.temp_allocator)
-    rig_shows:=make([]bool,len(rig_ids),context.temp_allocator)
+    // Choose the same skinned mesh for the rig even when the source changes traversal order.
+    primary,primary_error:=make([]base.Entity_Id,len(rig_ids),context.temp_allocator)
+    if primary_error!=nil {return report,.Write}
     for node,i in model.nodes {
-        if node.mesh<0 || node.mesh>=len(assets.mesh_ids) || len(model.meshes[node.mesh].skin)==0 {continue}
-        s:=model.meshes[node.mesh].skeleton
-        if s<0 || s>=len(rig_ids) || rig_shows[s] {continue}
-        rig_shows[s],shown_by_rig[i]=true,true
-        shown:=render.Mesh_Renderer{mesh=assets.mesh_ids[node.mesh],shape=.None,shadows=true}
-        if put(&scene,info,rig_ids[s],"Mesh_Renderer",&shown)!=.None {return report,.Write}
-        if !model_collider(&scene,info,rig_ids[s],model.meshes[node.mesh]) {return report,.Write}
-        if !model_morphs(&scene,info,rig_ids[s],node,model.meshes[node.mesh],true) {return report,.Write}
-        if !node.visible {
-            hidden:=render.Hidden{}
-            if put(&scene,info,rig_ids[s],"Hidden",&hidden)!=.None {return report,.Write}
-        }
+        if node.mesh<0 {continue}
+        if node.mesh>=len(model.meshes) || node.mesh>=len(assets.mesh_ids) {return report,.Write}
+        mesh:=&model.meshes[node.mesh]
+        if len(mesh.skin)==0 {continue}
+        s:=mesh.skeleton
+        if s<0 || s>=len(rig_ids) {return report,.Write}
+        if primary[s]==0 || ids[i]<primary[s] {primary[s]=ids[i]}
     }
-    bone_rig:=make([]int,count,context.temp_allocator)
-    keep:=make([]bool,count,context.temp_allocator)
+    shown_by_rig,shown_error:=make([]bool,count,context.temp_allocator)
+    bone_rig,bone_error:=make([]int,count,context.temp_allocator)
+    if shown_error!=nil || bone_error!=nil {return report,.Write}
     for node,i in model.nodes {
         bone_rig[i]=-1
         for skeleton,s in model.skeletons {
@@ -86,88 +85,74 @@ model_prefab :: proc(model:^importer.Imported_Model,assets:^importer.Import_Repo
             if bone_rig[i]>=0 {break}
         }
         _,light:=node.light.?
-        keep[i]=(bone_rig[i]<0 || node.mesh>=0 || light) && !shown_by_rig[i]
+        if node.mesh>=0 {
+            mesh:=&model.meshes[node.mesh]
+            animated||=len(mesh.morphs)>0
+            if len(mesh.skin)>0 && primary[mesh.skeleton]==ids[i] {
+                shown_by_rig[i]=true
+                ids[i]=rig_ids[mesh.skeleton]
+            }
+        } else if bone_rig[i]>=0 && !light {ids[i]=0}
     }
+    if animated && hooks.animation==nil {return report,.Missing_Animation_Decorator}
     for node,i in model.nodes {
-        if !keep[i] {continue}
-        own:=base.Entity_Id(i+1)
-        parent:=top
-        transform:=node.transform
-        ancestor:=node.parent
-        for ancestor>=0 && ancestor<i {
-            if keep[ancestor] {parent=base.Entity_Id(ancestor+1);break}
-            transform=mm.transform_compose(model.nodes[ancestor].transform,transform)
-            ancestor=model.nodes[ancestor].parent
-        }
-        // A point or a spot does not read the scale of its entity: the scale of
-        // its node goes into its radius and the length of its tube, along +X.
-        effective_radius:f32
-        effective_length:f32
-        if light,has:=node.light.?;has {
-            switch light.kind {
-            case .Rect:
-                transform.scale.x*=light.size.x;transform.scale.y*=light.size.y
-            case .Point,.Spot:
-                scale:=[3]f32{abs(transform.scale.x),abs(transform.scale.y),abs(transform.scale.z)}
-                effective_length=light_tube_length(light,node.name,assets)*scale.x
-                effective_radius=light_radius(light,effective_length>0,node.name,assets)*(max(scale.y,scale.z) if effective_length>0 else max(scale.x,scale.y,scale.z))
-            case .Directional:
+        own:=ids[i]
+        if own==0 {continue}
+        if !shown_by_rig[i] {
+            parent:=top
+            transform:=node.transform
+            ancestor:=node.parent
+            for ancestor>=0 {
+                if ids[ancestor]!=0 && !shown_by_rig[ancestor] {parent=ids[ancestor];break}
+                transform=mm.transform_compose(model.nodes[ancestor].transform,transform)
+                ancestor=model.nodes[ancestor].parent
             }
-        }
-        if !entity_add(&scene,info,own,parent,node.name,core.Transform(transform),&report) {return report,.Write}
-        if node.path!="" && bone_rig[i]<0 {
-            target:Animation_Target
-            if len(node.path)<len(target.path) {base.text_set(target.path[:],node.path)}
-            else {
-                path:Animation_Path
-                base.text_set(path.text[:],node.path)
-                target.path_id=base.name_hash(node.path)
-                if put(&scene,info,own,"Animation_Path",&path)!=.None {return report,.Write}
+            // A point or a spot does not read the scale of its entity: the scale of
+            // its node goes into its radius and the length of its tube, along +X.
+            effective_radius:f32
+            effective_length:f32
+            if light,has:=node.light.?;has {
+                switch light.kind {
+                case .Rect:
+                    transform.scale.x*=light.size.x;transform.scale.y*=light.size.y
+                case .Point,.Spot:
+                    scale:=[3]f32{abs(transform.scale.x),abs(transform.scale.y),abs(transform.scale.z)}
+                    effective_length=light_tube_length(light,node.name,assets)*scale.x
+                    effective_radius=light_radius(light,effective_length>0,node.name,assets)*(max(scale.y,scale.z) if effective_length>0 else max(scale.x,scale.y,scale.z))
+                case .Directional:
+                }
             }
-            if put(&scene,info,own,"Animation_Target",&target)!=.None {return report,.Write}
+            if !entity_add(&scene,own,parent,node.name,core.Transform(transform),&report) {return report,.Write}
+            if light,has:=node.light.?;has && !model_light(&scene,own,light,effective_radius,effective_length,node.name,assets) {return report,.Write}
         }
-        skinned:=node.mesh>=0 && len(model.meshes[node.mesh].skin)>0
-        if node.mesh>=0 && node.mesh<len(assets.mesh_ids) {
+        if node.mesh>=0 {
             shown:=render.Mesh_Renderer{mesh=assets.mesh_ids[node.mesh],shape=.None,shadows=true}
-            if put(&scene,info,own,"Mesh_Renderer",&shown)!=.None {return report,.Write}
-            if !model_collider(&scene,info,own,model.meshes[node.mesh]) {return report,.Write}
-            if !model_morphs(&scene,info,own,node,model.meshes[node.mesh],bone_rig[i]>=0) {return report,.Write}
-            if skinned {
-                mesh:=model.meshes[node.mesh]
-                if mesh.skeleton<0 || mesh.skeleton>=len(rig_ids) {return report,.Write}
-                skin:=Pose_Source{rig=base.Entity(rig_ids[mesh.skeleton])}
-                if put(&scene,info,own,"Pose_Source",&skin)!=.None {return report,.Write}
-            }
-        }
-        if !skinned {
-            attached:=i if bone_rig[i]>=0 else node.parent
-            offset:=mm.TRANSFORM_IDENTITY if attached==i else node.transform
-            for attached>=0 && bone_rig[attached]<0 {
-                offset=mm.transform_compose(model.nodes[attached].transform,offset)
-                attached=model.nodes[attached].parent
-            }
-            if attached>=0 {
-                socket:=Bone_Attachment{rig=base.Entity(rig_ids[bone_rig[attached]]),offset=offset,enabled=true}
-                base.text_set(socket.socket[:],fmt.tprintf("bone.%016x",base.name_hash(model.nodes[attached].path)))
-                if put(&scene,info,own,"Bone_Attachment",&socket)!=.None {return report,.Write}
+            if asset.scene_set(&scene,own,"Mesh_Renderer",&shown)!=.None {return report,.Write}
+            if len(model.meshes[node.mesh].collision.colliders)>0 {
+                if hooks.collider==nil {return report,.Missing_Physics_Decorator}
+                if hooks.collider(&scene,own)!=.None {return report,.Write}
             }
         }
         if !node.visible {
             hidden:=render.Hidden{}
-            if put(&scene,info,own,"Hidden",&hidden)!=.None {return report,.Write}
+            if asset.scene_set(&scene,own,"Hidden",&hidden)!=.None {return report,.Write}
         }
-        if light,has:=node.light.?;has && !model_light(&scene,info,own,light,effective_radius,effective_length,node.name,assets) {return report,.Write}
     }
     // One root, the model's own or the entity that wraps several: the scene is a prefab.
     root,rooted:=asset.prefab_root(&scene)
     if !rooted {return report,.Write}
-    scene.doc.flags+={.Prefab}
-    if assets.animation_id!={} {
-        animation:=Animation{asset=assets.animation_id,speed=1,weight=1,loop=true,playing=true,fade=0.2}
-        if put(&scene,info,root,"Animation",&animation)!=.None {return report,.Write}
-        if len(rig_ids)>1 {for rig in rig_ids {if put(&scene,info,rig,"Animation",&animation)!=.None {return report,.Write}}}
+    if hooks.animation!=nil {
+        source:=Prefab_Animation{info=info,model=model,clip=assets.animation_id,root=root,rigs=rig_ids,
+            entities=ids,bone_rig=bone_rig,shown_by_rig=shown_by_rig}
+        if hooks.animation(&scene,&source)!=.None {return report,.Write}
     }
-    scene.info.id_counter=max(scene.info.id_counter,u64(count+len(rig_ids)+1))
+    // Before import metadata, every table after the entities is a component.
+    // Check the decorators' output too, before writing through the game world.
+    for &table in scene.doc.tables[1:] {
+        if _,ok:=core.world_table_index_of_hash(core.world_ref(nil,info),table.name_hash);!ok {
+            return report,.Missing_Component
+        }
+    }
     if asset.import_put(&scene.doc,types,source)!=.None {return report,.Write}
     scratch:author.Scratch_World
     defer author.scratch_world_free(&scratch)
@@ -179,48 +164,28 @@ model_prefab :: proc(model:^importer.Imported_Model,assets:^importer.Import_Repo
     return report,.None
 }
 
-// Gives an entity a component of the game by its name; value is read by the
-// names of its fields over the value the component starts with, which keeps
-// the fields it lacks. One the game does not declare is left out.
-@(private="file")
-put :: proc(scene:^asset.Scene,info:^core.World_Info,id:base.Entity_Id,name:string,value:^$T) -> asset.Error {
-    if _,declared:=core.world_table_index_of_hash(core.world_ref(nil,info),base.name_hash(name));!declared {return .None}
-    return asset.scene_set(scene,id,name,value)
-}
-
-// An entity that shows a mesh with colliders of its source collides with
-// them: an Auto Collider of the physics plugin, by the name of its kind. A
-// mesh without them gives the entity none.
-@(private="file")
-model_collider :: proc(scene:^asset.Scene,info:^core.World_Info,entity:base.Entity_Id,mesh:importer.Imported_Mesh) -> bool {
-    if len(mesh.collision.colliders)==0 {return true}
-    collider:=Collider{kind=.Auto}
-    return put(scene,info,entity,"Collider",&collider)==.None
-}
-@(private="file")
-Collider_Kind :: enum u8 {Auto}
-@(private="file")
-Collider :: struct {kind:Collider_Kind}
-
-// The fields of the components of the animation plugin the import sets.
-@(private="file")
-Animation_Target :: struct {path:[asset.ANIMATION_INLINE_PATH]u8 `mirai:"text"`,path_id:u64}
-@(private="file")
-Animation_Path :: struct {text:[asset.NODE_PATH_CAPACITY]u8 `mirai:"text"`}
-@(private="file")
-Pose_Source :: struct {rig:base.Entity}
-@(private="file")
-Bone_Attachment :: struct {rig:base.Entity,socket:[64]u8 `mirai:"text"`,offset:mm.Transform,enabled:bool}
-@(private="file")
-Animation :: struct {asset:base.Asset_Id,speed:f32,loop,playing:bool,weight,fade:f32}
+// Fold each full name and its occurrence under this parent into the parent's hash.
+// Include nodes folded into rigs or skipped in the scene. Labels can be truncated
+// and animation paths can be empty or shared by siblings.
 @(private)
-Morph_Weight_Mode :: enum u8 {Default,Override,Additive}
-@(private)
-Morph_Weights :: struct {
-    path:[asset.NODE_PATH_CAPACITY]u8 `mirai:"text"`,
-    names:[asset.MORPH_WEIGHTS]u64,
-    values:[asset.MORPH_WEIGHTS]f32,
-    modes:[asset.MORPH_WEIGHTS]Morph_Weight_Mode,
+node_ids :: proc(nodes:[]importer.Imported_Node) -> (ids:[]base.Entity_Id,roots:int,error:Error) {
+    Sibling :: struct {parent:base.Entity_Id,name:string}
+    counts,counts_error:=make(map[Sibling]u64,len(nodes),context.temp_allocator)
+    seen,seen_error:=make(map[base.Entity_Id]bool,len(nodes),context.temp_allocator)
+    rows,rows_error:=make([]base.Entity_Id,len(nodes),context.temp_allocator)
+    if counts_error!=nil || seen_error!=nil || rows_error!=nil {return nil,0,.Write}
+    for node,i in nodes {
+        if node.parent < -1 || node.parent>=i {return nil,0,.Invalid_Hierarchy}
+        key:=Sibling{name=node.name}
+        if node.parent<0 {roots+=1} else {key.parent=rows[node.parent]}
+        ordinal:=counts[key]
+        counts[key]=ordinal+1
+        path:=base.hash_mix(u64(key.parent),base.name_hash(key.name))
+        id:=base.Entity_Id(base.hash_mix(path,ordinal))
+        if id==0 || id in seen {return nil,0,.Id_Collision}
+        rows[i],seen[id]=id,true
+    }
+    return rows,roots,.None
 }
 
 @(private="file")
@@ -260,17 +225,17 @@ light_multiplier :: proc(value:Maybe(f32),field,name:string,assets:^importer.Imp
 // The light of a node as the light of its entity: they shine toward -Z of
 // their node, in the units of Imported_Light.
 @(private="file")
-model_light :: proc(scene:^asset.Scene,info:^core.World_Info,entity:base.Entity_Id,light:importer.Imported_Light,radius,length:f32,name:string,assets:^importer.Import_Report) -> bool {
+model_light :: proc(scene:^asset.Scene,entity:base.Entity_Id,light:importer.Imported_Light,radius,length:f32,name:string,assets:^importer.Import_Report) -> bool {
     shadows:=light.shadows.? or_else true
     indirect:=light_multiplier(light.indirect,"indirect",name,assets)
     scattering:=light_multiplier(light.scattering,"scattering",name,assets)
     switch light.kind {
     case .Directional:
         sun:=render.Sun{color=light.color,illuminance=light.intensity,disc=true,shadows=shadows,indirect=indirect,scattering=scattering}
-        return put(scene,info,entity,"Sun",&sun)==.None
+        return asset.scene_set(scene,entity,"Sun",&sun)==.None
     case .Point:
         point:=render.Point_Light{color=light.color,intensity=light.intensity,range=light_range(light),radius=radius,length=length,shadows=shadows,indirect=indirect,scattering=scattering}
-        return put(scene,info,entity,"Point_Light",&point)==.None
+        return asset.scene_set(scene,entity,"Point_Light",&point)==.None
     case .Spot:
         angle:=clamp(light.outer_cone,render.SPOT_MIN,render.SPOT_MAX)
         if angle!=light.outer_cone {
@@ -282,10 +247,10 @@ model_light :: proc(scene:^asset.Scene,info:^core.World_Info,entity:base.Entity_
             inner=clamp(inner,0,1)
         }
         spot:=render.Spot_Light{color=light.color,intensity=light.intensity,range=light_range(light),radius=radius,length=length,angle=angle,inner=inner,shadows=shadows,indirect=indirect,scattering=scattering}
-        return put(scene,info,entity,"Spot_Light",&spot)==.None
+        return asset.scene_set(scene,entity,"Spot_Light",&spot)==.None
     case .Rect:
         rect:=render.Rect_Light{color=light.color,luminance=light.intensity,range=light_range(light),shadows=shadows,indirect=indirect,scattering=scattering}
-        return put(scene,info,entity,"Rect_Light",&rect)==.None
+        return asset.scene_set(scene,entity,"Rect_Light",&rect)==.None
     }
     return true
 }
@@ -304,32 +269,13 @@ light_range :: proc(light:importer.Imported_Light) -> f32 {
 @(private="file")
 LIGHT_REACH :: 0.5 // lux
 
-// The weights of a node that morphs where they differ from its mesh's, and
-// the path of its morph curves on an entity without an Animation_Target.
-@(private="file")
-model_morphs :: proc(scene:^asset.Scene,info:^core.World_Info,entity:base.Entity_Id,node:importer.Imported_Node,mesh:importer.Imported_Mesh,named:bool) -> bool {
-    if len(mesh.morphs)==0 {return true}
-    value:Morph_Weights
-    count:=0
-    for weight,i in node.morph_weights {
-        if i>=len(mesh.morphs) || weight==mesh.morphs[i].weight {continue}
-        if count>=len(value.names) {return false}
-        value.names[count],value.values[count],value.modes[count]=base.name_hash(base.text_get(mesh.morphs[i].name[:])),weight,.Default
-        count+=1
-    }
-    named:=named && node.path!=""
-    if named {base.text_set(value.path[:],node.path)}
-    if count==0 && !named {return true}
-    return put(scene,info,entity,"Morph_Weights",&value)==.None
-}
-
 @(private)
-entity_add :: proc(scene:^asset.Scene,info:^core.World_Info,id,parent:base.Entity_Id,name:string,transform:core.Transform,report:^Model_Report) -> bool {
+entity_add :: proc(scene:^asset.Scene,id,parent:base.Entity_Id,name:string,transform:core.Transform,report:^Model_Report) -> bool {
     label:core.Name
     if !base.text_set(label.text[:],name) {report.cut_names+=1}
     if _,error:=asset.scene_entity_add(scene,id,parent,base.text_get(label.text[:]));error!=.None {return false}
     transform:=transform
-    return put(scene,info,id,"Transform",&transform)==.None
+    return asset.scene_set(scene,id,"Transform",&transform)==.None
 }
 
 // Imports a model of one of formats: its assets and, when it has nodes, the
@@ -348,28 +294,24 @@ model_write :: proc(model:^importer.Imported_Model,path:string,options:importer.
     if len(model.nodes)>0 && options.settings.skeleton=={} && options.world==nil {
         return {},importer.error_make(.Write,"the prefab of %s needs the game types from the project's editor library: %s",path,author.BUILD_FIX)
     }
-    if report,error=importer.import_write(model,options,allocator);error.code!=.None {return}
-    if report.prefab_path=="" {return report,{}}
-    name:=filepath.stem(path)
-    source:=importer.source_path(path)
-    id,target:=report.prefab,report.prefab_path
+    return importer.import_write(model,options,allocator,write_prefab)
+}
+
+@(private)
+write_prefab :: proc(model:^importer.Imported_Model,report:^importer.Import_Report,
+    options:importer.Import_Options,name,path:string) -> (entities:int,problem:string) {
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
     if options.world.schema!=nil {types.defaults=&options.world.schema.schema}
-    prefab_zone:=importer.zone_begin(options,"prefab.save")
-    built,prefab_error:=model_prefab(model,&report,&types,options.world,id,name,target,&report.prefab_info,allocator)
-    base.profile_end(prefab_zone)
-    if prefab_error!=.None {
-        error=importer.error_make(.Write,"the prefab %s could not be written: %v",target,prefab_error)
-        importer.report_destroy(&report)
-        return {},error
+    built,err:=model_prefab(model,report,&types,options.world,report.prefab,name,path,
+        &report.prefab_info,report.allocator)
+    if err==.Missing_Physics_Decorator {
+        return 0,"source colliders need the physics plugin's prefab decorator"
     }
-    size:int
-    if info,stat_error:=os.stat(target,context.temp_allocator);stat_error==nil {size=int(info.size)}
-    append(&report.assets,importer.Written{
-        id=id,kind=asset.KIND_SCENE,name=strings.clone(name,allocator),path=strings.clone(target,allocator),source=strings.clone(source,allocator),bytes=size,
-        detail=fmt.aprintf("%d %s",built.entities,built.entities==1?"entity":"entities",allocator=allocator),
-    })
-    return report,{}
+    if err==.Missing_Animation_Decorator {
+        return 0,"animation data needs the animation plugin's prefab decorator"
+    }
+    if err!=.None {return 0,fmt.tprintf("%v",err)}
+    return built.entities,""
 }

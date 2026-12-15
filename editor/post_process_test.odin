@@ -85,7 +85,7 @@ the_fade_of_a_layer_is_edited_under_its_row_as_one_undo_step :: proc(t:^testing.
 	materials:Materials
 	s:=Session{info=info,edit_world=&world,edits=&edits,selection=&selection,viewport=&viewport,gui=&gui,inspector=&inspector,materials=&materials}
 	w:=edited_world(&s)
-	history.edits_reset(&edits,w)
+	history.edits_rebase(&edits,w)
 	defer history.edits_free(&edits)
 	defer delete(selection.entities)
 	history.selection_set(&selection,{e})

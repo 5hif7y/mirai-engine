@@ -632,7 +632,7 @@ profile_cost_leaves_the_camera_flying :: proc(t:^testing.T) {
     gui:Editor_Ui
     app:host.App
     s:=Session{info=test_world_info(&world),edit_world=&world,edits=&edits,selection=&selection,viewport=&viewport,gui=&gui,app=&app}
-    history.edits_reset(&edits,edited_world(&s))
+    history.edits_rebase(&edits,edited_world(&s))
     defer history.edits_free(&edits)
     defer delete(selection.entities)
     commands:Api
@@ -673,8 +673,8 @@ profile_cost_names_a_generated_mesh_by_what_it_is_and_whose :: proc(t:^testing.T
     e:=core.create(&f.w.entities)
     core.add(&f.w.meshes,e,erender.Mesh_Renderer{mesh=chunk})
     core.add(&f.w.parents,e,core.Parent{entity=f.lid})
-    w:=core.world_ref(&f.w,&f.info)
-    core.settle(&f.info,&f.w,nil)
+    w:=test_world_ref(&f.w)
+    test_world_settle(&f.w)
     rows:=[]gpu.Cost_Row{{},{instances=1,triangles=4},{instances=1,triangles=2}}
     out:=profile_cost_answer(&f.assets,w,{meshes=rows},8,context.temp_allocator)
     if !testing.expect_value(t,len(out.meshes),2) {return}

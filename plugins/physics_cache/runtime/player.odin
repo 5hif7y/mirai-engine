@@ -41,7 +41,7 @@ Cache_Content :: struct {
     error:asset.Error,
 }
 
-@(storage,host,free="cache_library_free")
+@(storage,life="host")
 Cache_Library :: struct {
     contents:[dynamic]Cache_Content,
     allocator:mem.Allocator,
@@ -69,7 +69,15 @@ cache_content_free :: proc(library:^Cache_Library,content:^Cache_Content) {
 }
 
 @(private)
-cache_content :: proc(library:^Cache_Library,assets:^host.Assets,allocator:runtime.Allocator,id:base.Asset_Id) -> ^Cache_View {
+cache_content :: proc(library:^Cache_Library,assets:^host.Assets,allocator:runtime.Allocator,id:base.Asset_Id,time:core.Time) -> ^Cache_View {
+    // A replay uses the loaded duration without reloading assets or generating meshes.
+    if time.resimulating {
+        if library==nil {return nil}
+        for &content in library.contents {
+            if content.source==id && content.error==.None {return &content.view}
+        }
+        return nil
+    }
     content,_:=cache_content_find(library,assets,allocator,id)
     return content!=nil && content.error==.None?&content.view:nil
 }
@@ -179,7 +187,7 @@ physics_cache_update :: proc(players:^core.Table(Geometry_Playback),requests:^Ge
         switch request.kind {
         case .Play:
             player.playing,player.rate=true,request.value
-            if request.restart {view:=cache_content(library,assets,allocator,player.source);player.time=player.rate<0 && view!=nil?view.info.duration:0}
+            if request.restart {view:=cache_content(library,assets,allocator,player.source,time);player.time=player.rate<0 && view!=nil?view.info.duration:0}
         case .Pause: player.playing=false
         case .Seek: player.time=max(request.value,0)
         case .Rate: player.rate=request.value
@@ -187,7 +195,7 @@ physics_cache_update :: proc(players:^core.Table(Geometry_Playback),requests:^Ge
     }
     for index in 0..<core.count(players) {
         player:=core.at(players,index)
-        view:=cache_content(library,assets,allocator,player.source)
+        view:=cache_content(library,assets,allocator,player.source,time)
         if view==nil {continue}
         next:=player
         player_advance(&next,view.info.duration,time.dt)

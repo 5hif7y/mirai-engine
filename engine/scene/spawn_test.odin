@@ -79,7 +79,7 @@ spawn_test_close :: proc(p:^Spawn_Test) {
 @(private="file")
 spawn_test_bulb :: proc(bulb:^asset.Scene,types:^asset.Types,range:f32) {
     asset.scene_init(bulb,types,SPAWN_BULB)
-    bulb.doc.flags+={.Prefab}
+    bulb.doc.kind=asset.KIND_PREFAB
     asset.scene_entity_add(bulb,1,0,"Bulb")
     asset.scene_entity_add(bulb,2,1,"Glass")
     light:=Spawn_Test_Light{range,1}
@@ -92,7 +92,7 @@ spawn_test_bulb :: proc(bulb:^asset.Scene,types:^asset.Types,range:f32) {
 @(private="file")
 spawn_test_lamp :: proc(t:^testing.T,lamp:^asset.Scene,types:^asset.Types,bulb:^asset.Scene) {
     asset.scene_init(lamp,types,SPAWN_LAMP)
-    lamp.doc.flags+={.Prefab}
+    lamp.doc.kind=asset.KIND_PREFAB
     asset.scene_entity_add(lamp,1,0,"Lamp")
     inner,placed:=asset.scene_instantiate(lamp,bulb,SPAWN_BULB,1)
     testing.expect_value(t,placed,asset.Error.None)
@@ -141,7 +141,7 @@ a_cold_spawn_reports_that_its_prefab_is_pending :: proc(t:^testing.T) {
     bulb:asset.Scene
     spawn_test_bulb(&bulb,&p.types,2)
     defer asset.scene_destroy(&bulb)
-    saved:=asset.scene_save(&bulb,fmt.tprintf("%s/bulb.scene",p.folder))
+    saved:=asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder))
     if !testing.expect(t,saved==.None && host.assets_scan(&p.assets)) {return}
     w:=host.app_world_ref(&p.app,p.kept)
     problems:core.Problems
@@ -152,7 +152,7 @@ a_cold_spawn_reports_that_its_prefab_is_pending :: proc(t:^testing.T) {
     testing.expect(t,core.problem_find(&problems,cold,"scene.spawn_pending")!=nil)
 
     if !testing.expect(t,host.assets_scene(&p.assets,SPAWN_BULB)!=nil) {return}
-    warm:=spawn(spawner,"bulb.scene")
+    warm:=spawn(spawner,"bulb.prefab")
     core.world_settle(w)
     testing.expect(t,warm!=core.NONE && !core.has(&p.kept.pendings,warm) && core.has(&p.kept.lights,warm))
     testing.expect(t,core.problem_find(&problems,warm,"scene.spawn_pending")==nil)
@@ -186,9 +186,9 @@ a_prefab_spawned_again_is_placed_as_read_anew_from_the_form_its_world_keeps :: p
     defer spawn_test_close(&p)
     bulb,lamp:asset.Scene
     spawn_test_bulb(&bulb,&p.types,1)
-    testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.scene",p.folder)),asset.Error.None)
+    testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder)),asset.Error.None)
     spawn_test_lamp(t,&lamp,&p.types,&bulb)
-    testing.expect_value(t,asset.scene_save(&lamp,fmt.tprintf("%s/lamp.scene",p.folder)),asset.Error.None)
+    testing.expect_value(t,asset.scene_save(&lamp,fmt.tprintf("%s/lamp.prefab",p.folder)),asset.Error.None)
     asset.scene_destroy(&bulb)
     asset.scene_destroy(&lamp)
     testing.expect(t,host.assets_scan(&p.assets))
@@ -237,7 +237,7 @@ a_prefab_spawned_again_is_placed_as_read_anew_from_the_form_its_world_keeps :: p
     spawn_test_bulb(&bulb,&p.types,5)
     data,encoded:=asset.scene_bytes(&bulb)
     testing.expect_value(t,encoded,asset.Error.None)
-    testing.expect_value(t,asset.registry_memory_set(&p.assets.registry,"bulb.scene",data),asset.Error.None)
+    testing.expect_value(t,asset.registry_memory_set(&p.assets.registry,"bulb.prefab",data),asset.Error.None)
     delete(data)
     asset.scene_destroy(&bulb)
     testing.expect(t,host.assets_reload(&p.assets,SPAWN_BULB))
@@ -278,9 +278,9 @@ the_forms_a_world_keeps_are_bounded_and_the_one_spawned_longest_ago_goes :: proc
     for at in 0..=PREFAB_FORMS {
         crate:asset.Scene
         asset.scene_init(&crate,&p.types,{0x5c,u64(at)+1})
-        crate.doc.flags+={.Prefab}
+        crate.doc.kind=asset.KIND_PREFAB
         asset.scene_entity_add(&crate,1,0,"Crate")
-        testing.expect_value(t,asset.scene_save(&crate,fmt.tprintf("%s/crate%d.scene",p.folder,at)),asset.Error.None)
+        testing.expect_value(t,asset.scene_save(&crate,fmt.tprintf("%s/crate%d.prefab",p.folder,at)),asset.Error.None)
         asset.scene_destroy(&crate)
     }
     testing.expect(t,host.assets_scan(&p.assets))
@@ -343,9 +343,9 @@ a_scene_that_preloads_a_prefab_reads_it_and_the_prefabs_it_places_before_its_fir
         defer spawn_test_close(&p)
         bulb,lamp:asset.Scene
         spawn_test_bulb(&bulb,&p.types,1)
-        testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.scene",p.folder)),asset.Error.None)
+        testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder)),asset.Error.None)
         spawn_test_lamp(t,&lamp,&p.types,&bulb)
-        testing.expect_value(t,asset.scene_save(&lamp,fmt.tprintf("%s/lamp.scene",p.folder)),asset.Error.None)
+        testing.expect_value(t,asset.scene_save(&lamp,fmt.tprintf("%s/lamp.prefab",p.folder)),asset.Error.None)
         asset.scene_destroy(&bulb)
         asset.scene_destroy(&lamp)
         id:=preload?SCENE_PRELOADS:SCENE_PLAIN
@@ -388,7 +388,7 @@ spawns_that_wait_for_a_prefab_report_it_once_and_another_scene_stops_their_reads
     defer spawn_test_close(&p)
     bulb:asset.Scene
     spawn_test_bulb(&bulb,&p.types,2)
-    testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.scene",p.folder)),asset.Error.None)
+    testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder)),asset.Error.None)
     asset.scene_destroy(&bulb)
     spawn_test_scene(t,&p,SCENE,nil)
     testing.expect(t,host.assets_scan(&p.assets))

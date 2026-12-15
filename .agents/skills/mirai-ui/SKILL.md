@@ -147,6 +147,13 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
 - **Game interfaces start in a `.ui`.** `Custom` calls `@(ui)` during layout for interactive
   widgets. `Draw` calls `@(draw)` during paint. Both use `Context.draw_user` and read only
   the bound data so idle screens can be replayed.
+- **Plugins own semantic reads.** Register a namespace with the default of a
+  `@(storage,life="host")` whose only field is `host.UI_Bind_Provider`. Supply `resolve` and list
+  leaves or record prefixes in `paths`. Only registered roots take precedence over widget data such
+  as `@stats.hp`. Resolve types from the schema and check unique names against available project
+  records. `engine/gui` caches the typed read outside the world. Read the bound entity without
+  allocation and refresh named rows only when the record generation changes. See [plugin
+  values](../../../docs/game/ui/bars-images.md#plugin-values).
 - **Writes use the binding plan.** `tree_write.odin` checks types and permissions.
   Only the host grants edits. Keep world ownership and row stamps in `engine/gui`.
 - **One custom-draw hook.** A canvas, a `Draw` node and an icon from `Icon.User` on are one

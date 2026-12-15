@@ -20,7 +20,8 @@ Bridge_Tables :: struct {
     animations:core.Table(anim.Animation),
     motions:core.Table(core.Motion),
     mantles:core.Table(locomotion.Mantle_State),
-    worlds:core.Table(core.World_Transform),
+    transforms:core.Table(core.Transform),
+    parents:core.Table(core.Parent),
     verticals:core.Table(core.Vertical),
     characters:core.Table(phys.Character),
     rigids:core.Table(phys.Rigid_Body),
@@ -36,6 +37,7 @@ Bridge :: struct {
     app:^host.App,
     sets:anim.Character_Assets,
     playback:anim.Playback,
+    motion:anim.Motion_Runtime,
     requests:anim.Animation_Requests,
     clips:[1]anim.Match_Source,
     actor:core.Entity,
@@ -49,12 +51,12 @@ bridge_init :: proc(b:^Bridge,state:locomotion.Locomotion_State,velocity:mm.Vec3
     set_id:=base.Asset_Id{3,2}
     core.add(&b.tables.states,b.actor,state)
     core.add(&b.tables.animations,b.actor,{asset=set_id})
-    core.add(&b.tables.worlds,b.actor,{rotation=up_frame})
+    core.add(&b.tables.transforms,b.actor,{rotation=up_frame,scale=1})
     core.add(&b.tables.motions,b.actor,{linear=velocity})
     core.add(&b.tables.verticals,b.actor,{frame=up_frame})
     core.table_settle(&b.tables.states,&b.entities)
     core.table_settle(&b.tables.animations,&b.entities)
-    core.table_settle(&b.tables.worlds,&b.entities)
+    core.table_settle(&b.tables.transforms,&b.entities)
     core.table_settle(&b.tables.motions,&b.entities)
     core.table_settle(&b.tables.verticals,&b.entities)
     b.assets=new(host.Assets)
@@ -79,15 +81,18 @@ bridge_init :: proc(b:^Bridge,state:locomotion.Locomotion_State,velocity:mm.Vec3
 
 @(private="file")
 bridge_tick :: proc(b:^Bridge) {
+    clear(&b.requests.warps.items)
     clear(&b.requests.match_goals.items);clear(&b.requests.locomotion.items)
     animation_locomotion(core.read(&b.tables.states),core.read(&b.tables.found),core.read(&b.tables.animations),core.read(&b.tables.motions),
-        core.read(&b.tables.mantles),core.read(&b.tables.worlds),core.read(&b.tables.verticals),core.read(&b.tables.characters),core.read(&b.tables.rigids),
-        core.read(&b.tables.walks),core.ref(&b.playback),{},&b.requests,core.ref(&b.sets),b.app)
+        core.read(&b.tables.mantles),core.read(&b.tables.transforms),core.read(&b.tables.parents),core.read(&b.tables.verticals),core.read(&b.tables.characters),core.read(&b.tables.rigids),
+        core.read(&b.tables.walks),core.ref(&b.playback),{},&b.requests,core.ref(&b.sets),core.ref(&b.motion),b.app)
 }
 
 @(private="file")
 bridge_destroy :: proc(b:^Bridge) {
     delete(b.requests.match_goals.items);delete(b.requests.locomotion.items)
+    delete(b.requests.warps.items)
+    anim.motion_runtime_free(&b.motion)
     anim.playback_free(&b.playback)
     b.sets.contents[0].set.match.clips=nil
     anim.character_assets_free(&b.sets)
@@ -235,5 +240,65 @@ matching_and_stride_follow_motion_relative_to_the_support :: proc(t:^testing.T) 
         testing.expect_value(t,b.requests.locomotion.items[0].velocity,across_up(c.relative,mm.QUAT_IDENTITY))
         match:=&b.playback.states[0].program.match
         match.mode,match.reference=goal.mode,goal.reference
+    }
+}
+
+@(test)
+mantle_targets_the_first_sample_and_releases_once_with_or_without_matching :: proc(t:^testing.T) {
+    rotation:=mm.quat_axis_angle({0,1,0},.7)
+    climb:=locomotion.Mantle_State{to={1,2,3}}
+    Case :: struct {clips,chooser:bool}
+    for c in ([?]Case{{},{clips=true},{chooser=true}}) {
+        b:Bridge
+        bridge_init(&b,{mode=locomotion.MODE_MANTLING},{},rotation)
+        defer bridge_destroy(&b)
+        b.playback.states[0].program.ready=false
+        set:=&b.sets.contents[0].set
+        b.sets.contents[0].checked=1
+        if !c.clips {set.match.clips=nil}
+        choice:=anim.CHOOSER_ROW_DEFAULT
+        choice.target=.Clip
+        base.text_set(choice.clip[:],"Climb")
+        if c.chooser {set.chooser={choice}}
+        core.add(&b.tables.mantles,b.actor,climb)
+        bridge_tick(&b)
+        testing.expect_value(t,len(b.requests.warps.items),0)
+        windows:=[1]anim.Motion_Window{anim.MOTION_WINDOW_DEFAULT}
+        base.text_set(windows[0].name[:],MANTLE_WINDOW)
+        set.motion.windows=windows[:]
+        defer b.sets.contents[0].set.motion.windows=nil
+        bridge_tick(&b)
+        if !testing.expect_value(t,len(b.requests.warps.items),1) {return}
+        asked:=b.requests.warps.items[0]
+        testing.expect(t,asked.rig==b.actor && asked.target.enabled &&
+            asked.target.target==anim.Spatial_Target{kind=.World,position=climb.to,rotation=rotation,scale=1})
+        testing.expect_value(t,len(b.requests.match_goals.items)==1,c.clips || c.chooser)
+        problems:core.Problems
+        if !testing.expect(t,anim.motion_prepare(&b.motion,&b.requests,core.read(&b.tables.animations),
+            &b.playback,&b.sets,b.assets,context.allocator,&problems)) {return}
+        testing.expect(t,problems.count==0)
+        testing.expect(t,anim.motion_target_enabled(core.ref(&b.motion),b.actor,MANTLE_WINDOW))
+        core.table_settle(&b.tables.mantles,&b.entities)
+        switch {
+        case c.clips:
+            core.remove(&b.tables.mantles,b.actor)
+        case c.chooser:
+            other:=base.Asset_Id{5,6}
+            b.assets.registry.by_id[other]=1
+            append(&b.assets.registry.files,asset.Registry_File{id=other,kind=anim.CHARACTER_KIND,state=.Asset})
+            append(&b.sets.contents,anim.Character_Content{id=other,valid=true})
+            core.edit(&b.tables.animations,b.actor).asset=other
+        case:
+            core.edit(&b.tables.states,b.actor).mode=locomotion.MODE_WALKING
+        }
+        bridge_tick(&b)
+        if !testing.expect_value(t,len(b.requests.warps.items),1) {return}
+        off:=b.requests.warps.items[0].target
+        testing.expect(t,!off.enabled && off.target==anim.SPATIAL_TARGET_DEFAULT)
+        anim.motion_take_requests(&b.motion,&b.requests,&problems)
+        testing.expect(t,problems.count==0)
+        testing.expect(t,!anim.motion_target_enabled(core.ref(&b.motion),b.actor,MANTLE_WINDOW))
+        bridge_tick(&b)
+        testing.expect_value(t,len(b.requests.warps.items),0)
     }
 }

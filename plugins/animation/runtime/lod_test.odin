@@ -7,7 +7,6 @@ import "core:slice"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
-import scene "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/ai"
 import lib "mirai:std/anim"
@@ -20,33 +19,17 @@ LOD_DT :: f32(1.0/60)
 @(private="file")
 LOD_SOLE :: mm.Transform{{0,-0.25,0.5},1,{1,1,1}}
 
-// A Rig_World stepped through the fixed steps of the animation, with the simulation sources it is
-// posed by and the assets the application holds for it.
-@(private="file")
-Lod_Test :: struct {
-    using w:Rig_World,
-    cache:Skeleton_Assets,
-    characters:Character_Assets,
-    sources:Source_Assets,
-    simulation:scene.Simulation_Sources,
-    fields:Field_Playback,
-    problems:core.Problems,
-    config:Animation_Budget_Config,
-    poses:Rig_Poses,
-}
-
-@(private="file")
+@(private)
 Lod_Assets :: struct {
-    assets:host.Assets,
     app:host.App,
-    mesh,other_mesh,walk:base.Asset_Id,
+    mesh,other_mesh,walk,tail:base.Asset_Id,
 }
 
 // A column of three bones (upper, lower, foot) in two skeletons of the same names, a mesh bound
 // to each, and a looping walk that turns the upper bone, carries it forward as root motion and
 // crosses two markers a second.
-@(private="file")
-lod_assets :: proc(t:^testing.T,a:^Lod_Assets,name:string) -> bool {
+@(private)
+lod_assets :: proc(t:^testing.T,a:^Lod_Assets,name:string,spans:[]asset.Animation_Marker_Desc=nil) -> bool {
     directory:=base.test_folder(t,name)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     bones:=[3]asset.Skeleton_Bone{{parent=-1,translation={0,2,0},rotation=1,scale={1,1,1}},{parent=0,translation={0,-1,0},rotation=1,scale={1,1,1}},{parent=1,translation={0,-1,0},rotation=1,scale={1,1,1}}}
@@ -64,6 +47,7 @@ lod_assets :: proc(t:^testing.T,a:^Lod_Assets,name:string) -> bool {
     markers:=[2]asset.Animation_Marker_Desc{{time=.25,name="step"},{time=.75,name="step"}}
     tracks:=[2]asset.Animation_Track_Desc{{target="upper",property=.Rotation,keys=turn[:]},{target="upper",property=.Position,keys=ahead[:]}}
     clip:=asset.Animation_Clip_Desc{name="walk",tracks=tracks[:],markers=markers[:]}
+    if spans!=nil {clip.markers=spans}
     base.text_set(clip.root.bone[:],"upper");clip.root.translation=true
     sole:=asset.Skeleton_Socket{offset=LOD_SOLE}
     base.text_set(sole.name[:],"sole");base.text_set(sole.bone[:],"upper/lower/foot")
@@ -73,81 +57,60 @@ lod_assets :: proc(t:^testing.T,a:^Lod_Assets,name:string) -> bool {
         if !testing.expect_value(t,rig_mesh_save(fmt.tprintf("%s/rig%d.mesh",directory,i),&types,{id=mesh,skeleton=skeleton,joints=joints[:]},vertices[:],{0,1,2},influences[:]),asset.Error.None) {return false}
     }
     if !testing.expect_value(t,asset.animation_save(fmt.tprintf("%s/walk.anim",directory),&types,{id=a.walk,clips={clip}}),asset.Error.None) {return false}
-    if !testing.expect(t,host.assets_init(&a.assets,{root=directory})) {return false}
-    a.app=host.App{assets=&a.assets,allocator=context.allocator}
+    chain:=BONE_DYNAMICS_DEFAULT
+    chain.roots,chain.tips={bone_ref("upper")},{bone_ref("foot")}
+    chain.settings.force={12,0,0}
+    base.text_set(chain.name[:],"tail")
+    a.tail={0x10d,6}
+    if !test_character_save(t,directory,"tail",&types,a.tail,
+        {info={animation=a.walk},pose={dynamics={chain}}}) {return false}
+    a.app={assets=new(host.Assets),allocator=context.allocator}
+    if !testing.expect(t,host.assets_init(a.app.assets,{root=directory})) {return false}
     return testing.expect(t,host.content_animation_wait(&a.app,a.walk)!=nil)
 }
 
-@(private="file")
-lod_assets_destroy :: proc(a:^Lod_Assets) {host.app_content_destroy(&a.app);host.assets_destroy(&a.assets)}
-
-@(private="file")
-lod_init :: proc(t:^testing.T,f:^Lod_Test) -> bool {
-    f.config=ANIMATION_BUDGET_CONFIG_DEFAULT
-    return test_world_init(t,&f.w)
-}
-
-@(private="file")
-lod_destroy :: proc(f:^Lod_Test) {
-    test_world_destroy(&f.w)
-    skeleton_assets_free(&f.cache);character_assets_free(&f.characters);source_assets_free(&f.sources)
-    field_playback_free(&f.fields)
-    rig_poses_free(&f.poses)
+@(private)
+lod_assets_destroy :: proc(a:^Lod_Assets) {
+    host.app_content_destroy(&a.app)
+    if a.app.assets!=nil {host.assets_destroy(a.app.assets);free(a.app.assets)}
 }
 
 // A rig that walks at x on the ground, showing mesh; with optional bone dynamics down its column.
 @(private="file")
-lod_rig :: proc(f:^Lod_Test,a:^Lod_Assets,x:f32,dynamics:=false,mesh:base.Asset_Id={},animated:=true) -> core.Entity {
+lod_rig :: proc(f:^Clip_Test,a:^Lod_Assets,x:f32,dynamics:=false,mesh:base.Asset_Id={},animated:=true) -> core.Entity {
     rig:=core.create(&f.entities)
     place:=core.TRANSFORM_IDENTITY;place.position={x,0,0}
     core.add(&f.transforms,rig,place)
     core.add(&f.meshes,rig,{mesh=mesh if mesh!={} else a.mesh})
     animation:=ANIMATION_DEFAULT;animation.asset=a.walk;animation.root_motion=.Extract;animation.fade=0
+    if dynamics {animation.asset=a.tail}
     if animated {core.add(&f.animations,rig,animation)}
-    if dynamics {
-        chain:=BONE_DYNAMICS_DEFAULT
-        chain.roots=slice.clone([]Bone_Ref{bone_ref("upper")},context.temp_allocator)
-        chain.tips=slice.clone([]Bone_Ref{bone_ref("foot")},context.temp_allocator)
-        chain.settings.force={12,0,0}
-        base.text_set(chain.name[:],"tail")
-        // The profile keeps the rows: they outlive this call.
-        configs:=make([]Bone_Dynamics,1,context.temp_allocator);configs[0]=chain
-        test_modifier_profile(&f.modifiers,&f.characters,rig,{dynamics=configs})
-    }
     test_world_settle(&f.w)
     return rig
 }
 
 // One fixed tick of the animation, as the loop runs it: the rigs, the sample and the finish.
 @(private="file")
-lod_step :: proc(f:^Lod_Test,app:^host.App,tick:u64,resimulating:=false) {
-    time:=core.Time{tick=tick,dt=LOD_DT,playing=true,resimulating=resimulating}
+lod_step :: proc(f:^Clip_Test,tick:u64,resimulating:=false) {
+    f.time.tick,f.time.resimulating=tick,resimulating
     test_world_settle(&f.w)
-    rigs_update(&f.playback,core.read(&f.meshes),core.read(&f.skins),app.assets,core.read(&f.attachments))
-    if core.count(&f.attachments)>0 {
-        modifier_attachments_prepare(&f.modifiers,&f.attachments,&f.cache,&f.playback,
-            app.assets,app.allocator,&f.problems)
-    }
-    f.playback.prepared=true
     clear(&f.events.items)
-    animation_sample(core.read(&f.animations),core.read(&f.attachments),core.read(&f.progress),&f.played,&f.transforms,core.read(&f.parents),{},core.read(&f.labels),core.read(&f.targets),core.read(&f.remotes),&f.requests,&f.events,&f.modifiers,&f.playback,&f.characters,&f.cache,app,time,{},&f.problems,&f.actions,&f.motion,&f.sources,{},core.CLOCK_DEFAULT,f.config,core.ref(&f.simulation),core.ref(&f.fields),core.read(&f.zone_sets),core.read(&f.reads),core.read(&f.drivers))
-    animation_constraints(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.requests,&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,{},nil)
-    animation_place(&f.transforms,core.read(&f.parents),core.read(&f.worlds),&f.modifiers,&f.playback,&f.poses,{},{},time,&f.problems,&f.motion,&f.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
+    clip_tick(f,LOD_DT)
 }
 
 // Fails the test with each problem the world reported.
 @(private="file")
-lod_problems :: proc(t:^testing.T,f:^Lod_Test,loc:=#caller_location) {
-    for &problem in core.problems_list(&f.problems) {
+lod_problems :: proc(t:^testing.T,f:^Clip_Test,loc:=#caller_location) {
+    for &problem in core.problems_list(f.problems) {
         testing.expectf(t,false,"%s: %s",base.text_get(problem.code[:]),base.text_get(problem.text[:]),loc=loc)
     }
 }
 
 @(private="file")
-lod_source :: proc(f:^Lod_Test,at:mm.Vec3) {f.simulation.items[0]={position=at,ahead=at};f.simulation.count=1}
+lod_source :: proc(f:^Clip_Test,at:mm.Vec3) {f.simulation.items[0]={position=at,ahead=at};f.simulation.count=1}
 
 @(private="file")
-lod_markers :: proc(f:^Lod_Test,rig:core.Entity) -> (count:int) {
+lod_markers :: proc(f:^Clip_Test,rig:core.Entity) -> (count:int) {
     for event in f.events.items {if event.entity==rig && event.kind==.Marker {count+=1}}
     return
 }
@@ -171,9 +134,9 @@ rigs_are_posed_by_their_distance_to_the_simulation_sources :: proc(t:^testing.T)
     a:Lod_Assets;if !lod_assets(t,&a,"lod-distance") {return};defer lod_assets_destroy(&a)
     Case :: struct {x:f32,period:u32,plain:bool}
     cases:=[3]Case{{x=5,period=1},{x=30,period=1,plain=true},{x=100,period=5,plain=true}}
-    lodded,full:Lod_Test
-    if !lod_init(t,&lodded) || !lod_init(t,&full) {return}
-    defer {lod_destroy(&lodded);lod_destroy(&full)}
+    lodded,full:Clip_Test
+    if !clip_test_init(t,&lodded,&a.app) || !clip_test_init(t,&full,&a.app) {return}
+    defer {clip_test_destroy(&lodded);clip_test_destroy(&full)}
     rigs:[3]core.Entity
     for c,i in cases {rigs[i]=lod_rig(&lodded,&a,c.x,dynamics=true);lod_rig(&full,&a,c.x,dynamics=true)}
     lod_source(&lodded,{})
@@ -184,7 +147,7 @@ rigs_are_posed_by_their_distance_to_the_simulation_sources :: proc(t:^testing.T)
         // The last ticks are stable: they take no memory.
         saved:=context
         if tick>=TICKS-8 {context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()}
-        lod_step(&lodded,&a.app,tick);lod_step(&full,&a.app,tick)
+        lod_step(&lodded,tick);lod_step(&full,tick)
         context=saved
         for c,i in cases {
             state,reference:=constraint_playing(core.ref(&lodded.playback),rigs[i]),constraint_playing(core.ref(&full.playback),rigs[i])
@@ -217,9 +180,9 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-read") {return};defer lod_assets_destroy(&a)
     Read :: enum {Pose_Read,Attachment,Zones,Camera}
     for read in Read {
-        f:Lod_Test
-        if !lod_init(t,&f) {return}
-        defer lod_destroy(&f)
+        f:Clip_Test
+        if !clip_test_init(t,&f,&a.app) {return}
+        defer clip_test_destroy(&f)
         rig:=lod_rig(&f,&a,100,dynamics=true)
         lod_source(&f,{})
         if read==.Attachment {
@@ -237,7 +200,7 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
             core.add(&f.drivers,camera,driver)
         }
         for tick in 0..<u64(20) {
-            lod_step(&f,&a.app,tick)
+            lod_step(&f,tick)
             state:=constraint_playing(core.ref(&f.playback),rig)
             if !testing.expect(t,state!=nil) {return}
             testing.expectf(t,state.lod==Rig_Lod{} && state.finished==f.playback.frame,"%v, tick %d: %v",read,tick,state.lod)
@@ -252,24 +215,24 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
 @(test)
 a_follower_is_posed_on_the_ticks_of_its_leader :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-follow") {return};defer lod_assets_destroy(&a)
-    f:Lod_Test
-    if !lod_init(t,&f) {return}
-    defer lod_destroy(&f)
+    f:Clip_Test
+    if !clip_test_init(t,&f,&a.app) {return}
+    defer clip_test_destroy(&f)
     leader:=lod_rig(&f,&a,100)
     // A finished pose of the same skeleton is shared without a rig: this one is of another.
     follower:=lod_rig(&f,&a,5,mesh=a.other_mesh,animated=false)
-    core.add(&f.skins,follower,{rig=leader})
+    core.add(&f.sources,follower,{rig=leader})
     lod_source(&f,{})
     posed:=0
     for tick in 0..<u64(30) {
-        lod_step(&f,&a.app,tick)
+        lod_step(&f,tick)
         body,head:=constraint_playing(core.ref(&f.playback),leader),constraint_playing(core.ref(&f.playback),follower)
         if !testing.expect(t,body!=nil && head!=nil && head.leader==leader) {return}
         testing.expectf(t,head.lod==body.lod && head.finished==body.finished,"tick %d: %v and %v",tick,head.lod,body.lod)
         if !body.lod.skip {posed+=1}
     }
     testing.expectf(t,posed>0 && posed<30,"the leader skips some ticks (%d posed)",posed)
-    testing.expectf(t,core.problem_find(&f.problems,follower,"animation.follow_rig")==nil && f.problems.count==0,"%d problems",f.problems.count)
+    testing.expectf(t,core.problem_find(f.problems,follower,"animation.follow_rig")==nil && f.problems.count==0,"%d problems",f.problems.count)
 }
 
 // Between two of its poses a rig holds the last one, carried with its entity. After every tick,
@@ -278,16 +241,16 @@ a_follower_is_posed_on_the_ticks_of_its_leader :: proc(t:^testing.T) {
 @(test)
 a_rig_between_its_poses_holds_its_pose_and_moves_with_its_entity :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-hold") {return};defer lod_assets_destroy(&a)
-    f:Lod_Test
-    if !lod_init(t,&f) {return}
-    defer lod_destroy(&f)
+    f:Clip_Test
+    if !clip_test_init(t,&f,&a.app) {return}
+    defer clip_test_destroy(&f)
     rig:=lod_rig(&f,&a,100)
     lod_source(&f,{})
     skipped:=0
     held:[4]mm.Transform
     for tick in 0..<u64(30) {
         core.edit(&f.transforms,rig).position.x=100+f32(tick)*.05
-        lod_step(&f,&a.app,tick)
+        lod_step(&f,tick)
         state:=constraint_playing(core.ref(&f.playback),rig)
         if !testing.expect(t,state!=nil) {return}
         if tick>0 {testing.expectf(t,slice.equal(playing_pose(state,.Previous),held[:]) && state.changed==f.playback.frame,"tick %d: Previous is the pose of the tick before",tick)}
@@ -308,9 +271,9 @@ a_rig_between_its_poses_holds_its_pose_and_moves_with_its_entity :: proc(t:^test
 @(test)
 a_rollback_leaves_a_skipped_rig_at_the_world_pose_it_went_back_to :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-rollback") {return};defer lod_assets_destroy(&a)
-    f:Lod_Test
-    if !lod_init(t,&f) {return}
-    defer lod_destroy(&f)
+    f:Clip_Test
+    if !clip_test_init(t,&f,&a.app) {return}
+    defer clip_test_destroy(&f)
     rig:=lod_rig(&f,&a,100)
     lod_source(&f,{})
     // A snapshot before a tick the rig, posed before, is left out of.
@@ -320,7 +283,7 @@ a_rollback_leaves_a_skipped_rig_at_the_world_pose_it_went_back_to :: proc(t:^tes
     for tick in 0..<u64(40) {
         if !testing.expect(t,playback_copy(&snapshot,&f.playback)) {return}
         place,_=core.get(&f.transforms,rig)
-        lod_step(&f,&a.app,tick)
+        lod_step(&f,tick)
         state:=constraint_playing(core.ref(&f.playback),rig)
         if state!=nil && state.lod.skip && state.pose_ready {at,found=tick,true;break}
     }
@@ -329,25 +292,25 @@ a_rollback_leaves_a_skipped_rig_at_the_world_pose_it_went_back_to :: proc(t:^tes
     posed:=0
     for tick in at+1..<at+13 {
         core.edit(&f.transforms,rig).position.x+=0.25
-        lod_step(&f,&a.app,tick)
+        lod_step(&f,tick)
         if !constraint_playing(core.ref(&f.playback),rig).lod.skip {posed+=1}
     }
-    later,_,_,was:=world_slice(core.ref(&f.poses),rig)
+    later,_,_,was:=world_slice(core.ref(f.poses),rig)
     if !testing.expectf(t,was && posed>0 && later[0].position.x>place.position.x+1,"posed in %d ticks, at %v from %v",posed,later[0].position,place.position) {return}
     // Back to the snapshot, and its tick again.
     if !testing.expect(t,playback_copy(&f.playback,&snapshot)) {return}
     core.edit(&f.transforms,rig)^=place
-    lod_step(&f,&a.app,at,resimulating=true)
+    lod_step(&f,at,resimulating=true)
     state:=constraint_playing(core.ref(&f.playback),rig)
     if !testing.expect(t,state!=nil && state.lod.skip && state.finished!=f.playback.frame,"the tick it went back to poses the rig") {return}
-    bones,_,tick,ok:=world_slice(core.ref(&f.poses),rig)
+    bones,_,tick,ok:=world_slice(core.ref(f.poses),rig)
     expected:[4]mm.Transform
     if !testing.expect(t,ok && len(bones)==4 && lib.pose_world(playing_topology(state).parents[:],playing_pose(state,.Local),expected[:])) {return}
     testing.expect_value(t,tick,state.finished)
     for bone,i in bones {
         testing.expectf(t,linalg.length(bone.position-expected[i].position)<1e-5 && abs(linalg.dot(bone.rotation,expected[i].rotation))>1-1e-5,"bone %d is at %v, and the pose it went back to has it at %v",i,bone.position,expected[i].position)
     }
-    sole,socketed:=socket_world(core.ref(&f.poses),rig,"sole")
+    sole,socketed:=socket_world(core.ref(f.poses),rig,"sole")
     testing.expect(t,socketed && linalg.length(sole.position-mm.transform_compose(expected[3],LOD_SOLE).position)<1e-5,"the socket of its foot stays where the ticks it took back left it")
     lod_problems(t,&f)
 }
@@ -363,11 +326,11 @@ a_rig_that_comes_back_near_starts_its_bone_dynamics_over :: proc(t:^testing.T) {
     Case :: struct {cosmetic,slowest,away:f32}
     cases:=[3]Case{{25,.25,30},{25,.25,1000},{0,1,1000}}
     for c in cases {
-        f,near:Lod_Test
-        if !lod_init(t,&f) || !lod_init(t,&near) {return}
-        defer {lod_destroy(&f);lod_destroy(&near)}
-        f.config.cosmetic_distance,f.config.cadence_slowest=c.cosmetic,c.slowest
-        near.config=f.config
+        f,near:Clip_Test
+        if !clip_test_init(t,&f,&a.app) || !clip_test_init(t,&near,&a.app) {return}
+        defer {clip_test_destroy(&f);clip_test_destroy(&near)}
+        f.budget.cosmetic_distance,f.budget.cadence_slowest=c.cosmetic,c.slowest
+        near.budget=f.budget
         rig:=lod_rig(&f,&a,0,dynamics=true);lod_rig(&near,&a,0,dynamics=true)
         worst,steady:f32
         for tick in 0..<u64(80) {
@@ -375,7 +338,7 @@ a_rig_that_comes_back_near_starts_its_bone_dynamics_over :: proc(t:^testing.T) {
             x:=f32(tick)*.04
             core.edit(&f.transforms,rig).position.x=x;core.edit(&near.transforms,rig).position.x=x
             lod_source(&f,{x+c.away if tick>=20 && tick<50 else x,0,0});lod_source(&near,{x,0,0})
-            lod_step(&f,&a.app,tick);lod_step(&near,&a.app,tick)
+            lod_step(&f,tick);lod_step(&near,tick)
             state,reference:=constraint_playing(core.ref(&f.playback),rig),constraint_playing(core.ref(&near.playback),rig)
             if !testing.expect(t,state!=nil && reference!=nil) {return}
             offset:=lod_foot_offset(state)
@@ -397,18 +360,18 @@ a_rig_that_comes_back_near_starts_its_bone_dynamics_over :: proc(t:^testing.T) {
 @(test)
 a_rig_resimulated_after_a_rollback_takes_the_same_poses :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-rollback") {return};defer lod_assets_destroy(&a)
-    f,snapshot:Lod_Test
-    if !lod_init(t,&f) || !lod_init(t,&snapshot) {return}
-    defer {lod_destroy(&f);lod_destroy(&snapshot)}
+    f,snapshot:Clip_Test
+    if !clip_test_init(t,&f,&a.app) || !clip_test_init(t,&snapshot,&a.app) {return}
+    defer {clip_test_destroy(&f);clip_test_destroy(&snapshot)}
     rigs:=[3]core.Entity{lod_rig(&f,&a,5,dynamics=true),lod_rig(&f,&a,60,dynamics=true),lod_rig(&f,&a,100)}
     lod_source(&f,{})
-    for tick in 0..<u64(7) {lod_step(&f,&a.app,tick)}
+    for tick in 0..<u64(7) {lod_step(&f,tick)}
     if !testing.expect(t,test_world_copy(&snapshot.w,&f.w)) {return}
     TICKS :: 12
     Tick :: struct {local,sampled,previous:[3][4]mm.Transform,lod:[3]Rig_Lod,time:[3]f32,motion:[3]Root_Delta}
-    run :: proc(t:^testing.T,f:^Lod_Test,a:^Lod_Assets,rigs:[3]core.Entity,resimulating:bool) -> (out:[TICKS]Tick) {
+    run :: proc(t:^testing.T,f:^Clip_Test,a:^Lod_Assets,rigs:[3]core.Entity,resimulating:bool) -> (out:[TICKS]Tick) {
         for &tick,i in out {
-            lod_step(f,&a.app,7+u64(i),resimulating)
+            lod_step(f,7+u64(i),resimulating)
             for rig,k in rigs {
                 state:=constraint_playing(core.ref(&f.playback),rig)
                 if !testing.expect(t,state!=nil) {return}
@@ -433,16 +396,16 @@ a_rig_resimulated_after_a_rollback_takes_the_same_poses :: proc(t:^testing.T) {
 a_dedicated_server_poses_only_what_gameplay_reads :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-server") {return};defer lod_assets_destroy(&a)
     a.app.played[0]={phases=core.Phases{.Input,.Fixed,.Frame,.Late,.Release}}
-    f,drawn:Lod_Test
-    if !lod_init(t,&f) || !lod_init(t,&drawn) {return}
-    defer {lod_destroy(&f);lod_destroy(&drawn)}
+    f,drawn:Clip_Test
+    if !clip_test_init(t,&f,&a.app) || !clip_test_init(t,&drawn,&a.app) {return}
+    defer {clip_test_destroy(&f);clip_test_destroy(&drawn)}
     shown,read:=lod_rig(&f,&a,5,dynamics=true),lod_rig(&f,&a,5,dynamics=true)
     lod_rig(&drawn,&a,5,dynamics=true);lod_rig(&drawn,&a,5,dynamics=true)
     core.add(&f.reads,read,Pose_Read{});core.add(&drawn.reads,read,Pose_Read{})
     markers:=0
     for tick in 0..<u64(30) {
-        a.app.played_count=1;lod_step(&f,&a.app,tick)
-        a.app.played_count=0;lod_step(&drawn,&a.app,tick)
+        a.app.played_count=1;lod_step(&f,tick)
+        a.app.played_count=0;lod_step(&drawn,tick)
         for rig in ([2]core.Entity{shown,read}) {
             state,reference:=constraint_playing(core.ref(&f.playback),rig),constraint_playing(core.ref(&drawn.playback),rig)
             if !testing.expect(t,state!=nil && reference!=nil) {return}
@@ -464,9 +427,9 @@ a_dedicated_server_poses_only_what_gameplay_reads :: proc(t:^testing.T) {
 @(test)
 hit_zones_follow_their_bones_and_a_ray_meets_the_nearest :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-zones") {return};defer lod_assets_destroy(&a)
-    f:Lod_Test
-    if !lod_init(t,&f) {return}
-    defer lod_destroy(&f)
+    f:Clip_Test
+    if !clip_test_init(t,&f,&a.app) {return}
+    defer clip_test_destroy(&f)
     TABLE :: base.Asset_Id{0x20e,1}
     zones:[1]Hit_Zones
     zones[0].zones[0]={shape=.Sphere,size={0.3,0,0},tags={bits=1<<1}}
@@ -478,20 +441,20 @@ hit_zones_follow_their_bones_and_a_ray_meets_the_nearest :: proc(t:^testing.T) {
     set:=core.Record_Set{size=size_of(Hit_Zones),rows=rows[:],index=index[:],values=slice.to_bytes(zones[:])}
     records:=core.Records(Hit_Zones){&set}
     // No zones: the step leaves its table alone.
-    animation_hit_zones(core.read(&f.zone_sets),&f.zone_poses,records,core.ref(&f.poses),&f.problems)
+    animation_hit_zones(core.read(&f.zone_sets),&f.zone_poses,records,core.ref(f.poses),f.problems)
     testing.expect_value(t,f.zone_poses.version,0)
     rig:=lod_rig(&f,&a,0)
     core.add(&f.zone_sets,rig,Hit_Zone_Set{zones={TABLE,1}})
     lod_source(&f,{})
     for tick in 0..<u64(12) {
-        lod_step(&f,&a.app,tick)
+        lod_step(&f,tick)
         test_world_settle(&f.w)
-        animation_hit_zones(core.read(&f.zone_sets),&f.zone_poses,records,core.ref(&f.poses),&f.problems)
+        animation_hit_zones(core.read(&f.zone_sets),&f.zone_poses,records,core.ref(f.poses),f.problems)
         test_world_settle(&f.w)
         pose,posed:=core.get(&f.zone_poses,rig)
         if !testing.expectf(t,posed && pose.placed_bits==0b11,"tick %d: %v",tick,pose.placed_bits) {return}
-        foot,_:=bone_world(core.ref(&f.poses),rig,bone_ref("foot"))
-        upper,_:=bone_world(core.ref(&f.poses),rig,bone_ref("upper"))
+        foot,_:=bone_world(core.ref(f.poses),rig,bone_ref("foot"))
+        upper,_:=bone_world(core.ref(f.poses),rig,bone_ref("upper"))
         testing.expectf(t,linalg.length(pose.placed[0].position-foot.position)<1e-5,"tick %d: the foot zone is on the foot",tick)
         testing.expectf(t,linalg.length(pose.placed[1].position-(upper.position+mm.quat_rotate(upper.rotation,[3]f32{0,-0.5,0})))<1e-5,"tick %d: the upper zone is below the upper bone",tick)
         // From 5 m in front of the foot toward it: the foot zone, 0.3 m short of its center.
@@ -512,9 +475,9 @@ hit_zones_follow_their_bones_and_a_ray_meets_the_nearest :: proc(t:^testing.T) {
 @(test)
 a_second_source_returns_a_distant_rig_to_the_current_pose_on_arrival :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-return") {return};defer lod_assets_destroy(&a)
-    f,full:Lod_Test
-    if !lod_init(t,&f) || !lod_init(t,&full) {return}
-    defer {lod_destroy(&f);lod_destroy(&full)}
+    f,full:Clip_Test
+    if !clip_test_init(t,&f,&a.app) || !clip_test_init(t,&full,&a.app) {return}
+    defer {clip_test_destroy(&f);clip_test_destroy(&full)}
     rig:=lod_rig(&f,&a,100)
     lod_rig(&full,&a,100)
     lod_source(&f,{})
@@ -525,7 +488,7 @@ a_second_source_returns_a_distant_rig_to_the_current_pose_on_arrival :: proc(t:^
         away:=tick>=8 && tick<71
         at:=mm.Vec3{-100,0,0} if away else {100,0,0}
         f.simulation.items[1]={position=at,ahead=at}
-        lod_step(&f,&a.app,tick);lod_step(&full,&a.app,tick)
+        lod_step(&f,tick);lod_step(&full,tick)
         state,reference:=state_get(&f.playback,rig),state_get(&full.playback,rig)
         if !testing.expect(t,state!=nil && reference!=nil) {return}
         testing.expectf(t,state.time==reference.time && state.motion==reference.motion &&
@@ -551,16 +514,16 @@ a_second_source_returns_a_distant_rig_to_the_current_pose_on_arrival :: proc(t:^
 @(test)
 a_planted_foot_follows_the_translation_and_rotation_of_a_fast_support :: proc(t:^testing.T) {
     a:Lod_Assets;if !lod_assets(t,&a,"lod-cabin") {return};defer lod_assets_destroy(&a)
-    f:Lod_Test;if !lod_init(t,&f) {return};defer lod_destroy(&f)
+    f:Clip_Test;if !clip_test_init(t,&f,&a.app) {return};defer clip_test_destroy(&f)
     rig:=lod_rig(&f,&a,0,animated=false)
-    binding:Grounding_Binding;defer delete(binding.links)
+    binding:Grounding_Binding
     leg:=GROUNDED_LEG_DEFAULT
     leg.hip,leg.knee,leg.foot=bone_ref("upper"),bone_ref("lower"),bone_ref("foot")
     leg.pole_offset={0,0,1}
     config:=FOOT_GROUNDING_DEFAULT
     config.adjust_body,config.legs=false,{leg}
     deck:=mm.TRANSFORM_IDENTITY
-    inputs:=Grounding_Inputs{problems=&f.problems,transforms=core.read(&f.transforms)}
+    inputs:=Grounding_Inputs{problems=f.problems,transforms=core.read(&f.transforms)}
     inputs.ground.user=&deck
     inputs.ground.probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,
         ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
@@ -577,7 +540,7 @@ a_planted_foot_follows_the_translation_and_rotation_of_a_fast_support :: proc(t:
         root:=core.edit(&f.transforms,rig)
         root.position=deck.position+mm.quat_rotate(deck.rotation,{2,0,0})
         root.rotation=deck.rotation
-        lod_step(&f,&a.app,tick)
+        lod_step(&f,tick)
         state:=state_get(&f.playback,rig)
         if !testing.expect(t,grounding_apply(state,&binding,&config,inputs,LOD_DT)) {return}
         expected:=root.position+mm.Vec3{0,leg.sole_height,0}

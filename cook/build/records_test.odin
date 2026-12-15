@@ -194,10 +194,107 @@ graph_draw :: proc(ctx:^ui.Context,node:ui.Draw_Node) {}
 `
     f:Records_Fixture
     if !records_fixture(t,&f,source) {return}
-    output:=world_generate(&f.p,context.temp_allocator)
+    plugins:=[1]project.Plugin{}
+    plugins[0].manifest.development=true
+    plugins[0].folder=project.path(f.p.root,"plugins","dev",allocator=context.temp_allocator)
+    f.p.plugins,f.p.active=plugins[:],[]int{0}
+    output:=world_generate(&f.p,context.temp_allocator,true)
     if !testing.expectf(t,len(output.errors)==0,"%v",output.errors) {return}
-    for text in ([]string{output.game_world,output.editor_world}) {
+    for text in ([]string{output.game_world,output.editor_world,output.shipped_world}) {
         testing.expectf(t,strings.contains(text,`draws[0]={"minimap",rawptr(p_game.minimap_draw),false}`) && strings.contains(text,`draws[1]={"graph",rawptr(p_game.graph_draw),true}`),"%s",text)
         testing.expect(t,strings.contains(text,"draws:=make([]p_core.Draw_Info,2)") && strings.contains(text,"info.draws=draws"))
     }
+}
+
+@(test)
+generate_writes_the_binary_schema_of_components_and_storages_without_compiling :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    source:=`package game
+Mode :: enum u8 {Off,On=3}
+@(names="ROLE_") Role :: distinct u8
+ROLE_LEAD :: Role(2)
+@(name_bits="Role") Roles :: distinct u16
+Pair :: struct {flag:bool,value:f32}
+@(component,was="Old") Row :: struct {
+    mode:Mode,
+    pairs:[2]Pair,
+    scale:f32 `+"`mirai:\"min=1,unit=m\"`"+`,
+}
+@(storage) State :: struct {tick:u64,roles:Roles}
+@(storage,life="host") Cache :: struct {values:[dynamic]Row}
+broken :: proc() {missing()}
+`
+    f:Records_Fixture
+    if !records_fixture(t,&f,source) {return}
+    out,written:=world_write_files(&f.p)
+    if !testing.expectf(t,written,"%v",out.errors) {return}
+    bytes,read:=os.read_entire_file(project.path(generated_root(f.p.root),WORLD_SCHEMA_FILE),context.temp_allocator)
+    if !testing.expect(t,read==nil && len(bytes)>0) {return}
+    schema:serial.Schema
+    roots,_,err:=core.world_schema_read(bytes,&schema)
+    if !testing.expect_value(t,err,serial.Schema_Error.None) {return}
+    defer serial.schema_destroy(&schema)
+    if !testing.expect_value(t,len(roots),4) {return}
+    testing.expect(t,roots[1].name=="Row" && !roots[1].storage && roots[1].library=="game")
+    testing.expect(t,roots[2].storage && roots[2].name=="State" && roots[2].place==.World)
+    testing.expect(t,roots[3].storage && roots[3].type==serial.TYPE_NONE && roots[3].place==.Shared)
+    mode:=serial.schema_field(&schema,roots[1].type,base.name_hash("mode"))
+    scale:=serial.schema_field(&schema,roots[1].type,base.name_hash("scale"))
+    tick:=serial.schema_field(&schema,roots[2].type,base.name_hash("tick"))
+    if !testing.expect(t,mode!=nil && scale!=nil && tick!=nil) {return}
+    testing.expect(t,scale.offset==20 && scale.min==1 && scale.unit=="m")
+    testing.expect(t,schema.types[tick.type].kind==.Uint && schema.types[tick.type].size==8)
+    testing.expect(t,schema.types[roots[1].type].was=="Old")
+    choices:=serial.schema_choices(&schema,mode.type)
+    testing.expect(t,len(choices)==2 && choices[1].name=="On" && choices[1].value==3)
+    roles:=serial.schema_field(&schema,roots[2].type,base.name_hash("roles"))
+    if !testing.expect(t,roles!=nil) {return}
+    bits:=schema.types[roles.type]
+    testing.expect(t,bits.named==.Bits && bits.count==1 && schema.choices[bits.first]==serial.Choice{"lead",2})
+    for cut in ([]int{0,1,len(bytes)/2,len(bytes)-1}) {
+        partial:serial.Schema
+        _,_,problem:=core.world_schema_read(bytes[:cut],&partial)
+        testing.expect(t,problem!=.None)
+    }
+}
+
+@(test)
+demo_component_schemas_and_core_layouts_match_the_runtime :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=project.path_absolute(#directory+"../..")
+    p,problem:=project.open(project.path(root,"demo"),root)
+    if !testing.expectf(t,problem.code==.None,"%v",problem) {return}
+    defer project.close(&p)
+    out:=world_generate(&p,shipped=true,schema=true)
+    if !testing.expectf(t,len(out.errors)==0,"%v",out.errors) {return}
+    schema,expected:serial.Schema
+    roots,_,err:=core.world_schema_read(out.schema,&schema)
+    if !testing.expect_value(t,err,serial.Schema_Error.None) {return}
+    defer serial.schema_destroy(&schema)
+    serial.schema_init(&expected)
+    defer serial.schema_destroy(&expected)
+    cases:=[]struct{name:string,id:typeid}{
+        {"Transform",core.Transform},{"World_Transform",core.World_Transform},{"Id",core.Id},
+        {"Input",core.Input},{"Time",core.Time},{"View",core.View},
+    }
+    checked,progress:=0,0
+    for entry in roots {
+        if !entry.storage {
+            testing.expectf(t,entry.type!=serial.TYPE_NONE,"%s.%s",entry.library,entry.name)
+        }
+        switch entry.name {
+        case "Ability_Local","Ability_State","Ability_Tracking","Animation_Progress":
+            testing.expect(t,entry.derived,entry.name)
+            progress+=1
+        }
+        if entry.library!="core" {continue}
+        for c in cases {
+            if entry.name!=c.name {continue}
+            i,ok:=serial.schema_add_type_info(&expected,type_info_of(c.id))
+            testing.expectf(t,ok && serial.schema_layout_hash(&schema,entry.type)==serial.schema_layout_hash(&expected,i),"%s",c.name)
+            checked+=1
+        }
+    }
+    testing.expect_value(t,checked,len(cases))
+    testing.expect_value(t,progress,4)
 }

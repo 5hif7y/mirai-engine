@@ -157,6 +157,7 @@ Tree_Anim :: struct {
 }
 
 Tree_Data :: struct {
+    provider_roots:[]string, // namespaces supplied by the host during widget expansion
     states,sets:[]Tree_State,
     component_states:[]Tree_State, // linked declarations, shared by the uses of each widget
     nodes:[]Tree_Node,

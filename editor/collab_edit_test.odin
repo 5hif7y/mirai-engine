@@ -19,9 +19,7 @@ import "mirai:std/serial"
 
 @(test)
 an_edit_of_another_end_makes_entities_that_its_other_rows_name_by_id :: proc(t:^testing.T) {
-    f:=new(Play_Test);defer free(f)
-    if !play_test_open(t,f) {return}
-    defer play_test_close(f)
+    f:=play_test_open(t);if f==nil {return}
     s:=&f.s
     st:=new(Collab_State);defer free(st)
     collab_tables_build(s,st)
@@ -33,7 +31,7 @@ an_edit_of_another_end_makes_entities_that_its_other_rows_name_by_id :: proc(t:^
     edits:history.Edits;defer history.edits_free(&edits)
     selection:history.Selection;defer delete(selection.entities)
     end:=Session{info=s.info,edit_world=&other,edits=&edits,selection=&selection}
-    history.edits_reset(&edits,core.world_ref(&other,s.info))
+    history.edits_rebase(&edits,core.world_ref(&other,s.info))
     sent:=new(Collab_State);defer free(sent)
     sent.role,sent.phase,sent.role_in_repo=.Guest,.Joined,.Writer
     collab_tables_build(&end,sent)
@@ -68,9 +66,7 @@ an_edit_of_another_end_makes_entities_that_its_other_rows_name_by_id :: proc(t:^
 // was, and one that loads replaces it, as does the one a host sends.
 @(test)
 a_scene_of_the_host_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^testing.T) {
-    f:=new(Play_Test);defer free(f)
-    if !play_test_open(t,f) {return}
-    defer play_test_close(f)
+    f:=play_test_open(t);if f==nil {return}
     folder:=base.test_folder(t,"collab-snapshot")
     if folder=="" {return}
     assets:host.Assets
@@ -140,9 +136,7 @@ a_scene_of_the_host_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^tes
 // have since changed. Only the guest's Play World sees the snapshot.
 @(test)
 a_guest_plays_the_host_snapshot_without_replacing_the_document :: proc(t:^testing.T) {
-    f:=new(Play_Test);defer free(f)
-    if !play_test_open(t,f) {return}
-    defer play_test_close(f)
+    f:=play_test_open(t);if f==nil {return}
     s:=&f.s
     s.project_root=base.test_folder(t,"collab-play")
     if s.project_root=="" {return}
@@ -199,9 +193,7 @@ a_guest_plays_the_host_snapshot_without_replacing_the_document :: proc(t:^testin
 // it stays outlined in the color of whoever selected it.
 @(test)
 what_another_editor_selected_is_edited_and_stays_outlined :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !prefab_fixture_init(t,f,"collab-selected") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"collab-selected");if f==nil {return}
     state:Api_State
     f.api.state=&state
     api_schema_build(&f.s,&state)
@@ -210,7 +202,7 @@ what_another_editor_selected_is_edited_and_stays_outlined :: proc(t:^testing.T) 
     w:=edited_world(s)
     e:=entity_create(s,{name="Box",named=true})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id:=api_entity_id(w,e)
     st:=new(Collab_State)
     st.role,st.phase=.Host,.Joined
@@ -368,7 +360,7 @@ a_guest_replays_every_row_when_its_undo_crosses_a_host_delete :: proc(t:^testing
         core.add(&world.transforms,old,local)
         core.add(&world.meshes,old,mesh)
         core.world_settle(w)
-        history.edits_reset(&edits,w)
+        history.edits_rebase(&edits,w)
         st:=new(Collab_State)
         defer free(st)
         st.role,st.sent_edits=.Guest,2

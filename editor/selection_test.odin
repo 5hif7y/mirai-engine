@@ -24,7 +24,7 @@ copy_and_paste_duplicate_the_copied_roots_as_one_step :: proc(t:^testing.T) {
     gui:Editor_Ui
     s:=Session{info=test_world_info(&world),edit_world=&world,edits=&edits,selection=&selection,document=&document,app=&app,viewport=&viewport,gui=&gui}
     w:=edited_world(&s)
-    history.edits_reset(&edits,w)
+    history.edits_rebase(&edits,w)
     defer history.edits_free(&edits)
     defer delete(selection.entities)
     defer delete(s.copied)

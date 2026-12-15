@@ -24,7 +24,7 @@ import streaming "plugins:streaming/runtime"
 FAR_BUILDS :: 2 // far meshes made at once
 
 // The far meshes the editor makes.
-@(storage,host,free="far_builds_free")
+@(storage)
 Far_Builds :: struct {
     app:^host.App,
     jobs:[dynamic]^Far_Job,

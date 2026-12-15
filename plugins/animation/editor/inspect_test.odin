@@ -72,7 +72,7 @@ inspectors_read_every_definition_kind_and_the_parts_of_an_instance :: proc(t:^te
     // and the world adds where the entity stands.
     bones:=body_test_figure()
     state:=anim.Playing{entity=f.rig,skeleton=base.Asset_Id{840,2},pose_ready=true}
-    resize(&state.parents,len(bones)+1);anim.playing_pose_resize(&state,len(bones)+1)
+    state.parents=make([]i32,len(bones)+1);anim.playing_pose_resize(&state,len(bones)+1)
     state.parents[0],anim.playing_pose(&state,.Local)[0]=-1,mm.TRANSFORM_IDENTITY
     for bone,i in bones {state.parents[i+1]=bone.parent+1;anim.playing_pose(&state,.Local)[i+1]={position=bone.translation,rotation=1,scale={1,1,1}}}
     append(&f.world.playback.states,state)
@@ -115,6 +115,10 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     test_locomotion_modes(&f.info)
     result:=authoring_test_execute(a,"setup",fmt.tprintf(`{{"entity":"0000000000000011","library":"%s","folder":"c"}}`,authoring_test_id_text(library)))
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
+    authoring_test_register(a,t,"choose",Chooser_Write_Params,authoring_chooser_set,chooser_write_defaults())
+    result=authoring_test_execute(a,"choose",
+        `{"path":"c/figure.character","rows":[{"min_speed":2},{"fallback":true}]}`)
+    if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     // Without its id the rig is as one the game made: only its handle names it.
     core.remove(&f.world.ids,f.rig);core.settle(&f.info,&f.world,nil)
     // As an inspect of the game gives it.
@@ -134,7 +138,7 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     text:=api.json_compact(string(serial_bytes(a)))
     testing.expectf(t,strings.contains(text,fmt.tprintf(`"entity":"%s"`,handle)),"inspect must return the full live handle %s",handle)
-    for needle in ([]string{`"rig":{"clips"`,`"match":{"available":true`,`"ranges":[{"clip":"Idle"`,`"modes":["WALKING"]`,`"travel":[`,`"search":{"search":1,"mode":"WALKING","entry":false,"candidates":[{"range":`,`"costs":{"foot_position":`,`"reason":"None"`,`"reason":"Stationary"`}) {
+    for needle in ([]string{`"chooser_row":1`,`"chooser_trace":["Min_Speed","Selected"]`,`"rig":{"clips"`,`"match":{"available":true`,`"ranges":[{"clip":"Idle"`,`"modes":["WALKING"]`,`"travel":[`,`"search":{"search":1,"mode":"WALKING","entry":false,"candidates":[{"range":`,`"costs":{"foot_position":`,`"reason":"None"`,`"reason":"Stationary"`}) {
         testing.expectf(t,strings.contains(text,needle),"inspect lacks %s in %s",needle,text)
     }
     testing.expect_value(t,result_shape_mismatch(Instance_Inspect_Result,text),"")

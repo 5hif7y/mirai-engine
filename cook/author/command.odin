@@ -9,7 +9,7 @@ import "core:strconv"
 import "core:strings"
 import "mirai:asset"
 import "mirai:cook/far"
-import "mirai:cook/upgrade"
+import "mirai:cook/workspace"
 import "mirai:core"
 import "mirai:engine/gui"
 import escene "mirai:engine/scene"
@@ -41,7 +41,7 @@ import "mirai:std/serial"
 //   texts import <file.csv>       makes the keys of a CSV say its texts
 //
 // UI documents are the project files. Only explicit checks and path queries need game types.
-// Scene documents use the components in the last editor build of the project.
+// Scene documents refresh their generated layouts on demand. Checks use the compiled game.
 
 // The asset may also be a file outside the assets of the project: that file
 // read in place of the asset with its id (another version of it, as git
@@ -52,10 +52,11 @@ import "mirai:std/serial"
 COMMAND_USAGE :: `Usage: mirai ui describe [Kind] | paths <asset> <node> <binding> [prefix]
        mirai ui read <asset> [--node N] | patch <asset> <file>
        mirai ui|scene read <asset> [--out <file>]
-       mirai ui|scene write <asset> <document file>
+       mirai ui|scene write|patch <asset> <document file> [...]
+       mirai scene write|patch <asset> <document file> [--revision R | --if-revision R]
        mirai ui|scene check [<asset>...]
        mirai texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv>
-       mirai records create <table> [<document>] | read <table> [--out <file>] | write <table> <document> | check [<table>...]`
+       mirai records create <table> [<document>] | read <table> [--out <file>] | write|patch <table> <document> | check [<table>...]`
 
 // What a command reads and writes: the interfaces, or the scenes.
 Document_Kind :: enum u8 {Ui,Scene}
@@ -82,10 +83,15 @@ Project :: struct {
     types:asset.Types,
     assets:Assets,
     library:host.Project_Library,
-    info:^core.World_Info, // the types of the game as it was built last; nil: none
+    portable:core.World_Info,
+    expected:string, // offline scene revision, checked under the writer lock
+    info:^core.World_Info, // generated layouts or compiled game types
     source:string,         // the code of the language its texts are written in (UI_Settings.source)
     untyped:string,        // why it has none, with what gives them
+    recipe_folders:[]string,
     recipes:[]Recipe,       // of the engine and of its active plugins
+    user:rawptr,
+    put:proc(user:rawptr,path:string,bytes:[]u8) -> string, // open editor transaction
     scratch:Scratch_World,  // where a recipe is run; made the first time
 }
 
@@ -94,17 +100,17 @@ BUILD_FIX :: "mirai build editor <project> builds it"
 
 // Opens the project at root with the assets of its plugins. library false
 // leaves the types of its game out. problem: why it does not open.
-project_open :: proc(p:^Project,root,engine:string,library:=true) -> (problem:string) {
+project_open :: proc(p:^Project,root,engine:string,library:=true,lazy_recipes:=false,generate:Schema_Generate=nil) -> (problem:string) {
     opened,error:=project.open(root,engine,context.temp_allocator)
     if error.code!=.None {return project.error_text(root,error,context.temp_allocator)}
-    // What it could not upgrade it said, and those files fail as they are read.
-    _=upgrade.project_open(&opened)
+    if generate!=nil {if why:=scene_types(p,&opened,generate);why!="" {return why}}
     p.root=strings.clone(opened.root)
     p.name=strings.clone(base.text_get(opened.manifest.name[:]))
     p.assets_root=project.folder_path(p.root,.Assets)
     mounts,listed:=host.project_assets(&opened,context.temp_allocator)
     if !listed {return "out of memory to list its assets"}
-    asset.registry_init(&p.registry,p.assets_root)
+    cache:=project.path(p.root,".mirai","registry.idx",allocator=context.temp_allocator)
+    if !asset.registry_init(&p.registry,p.assets_root,cache) {return "out of memory for the asset index"}
     for mount in mounts {asset.registry_mount(&p.registry,mount.folder,mount.prefix)}
     asset.types_init(&p.types)
     p.assets={&p.registry,&p.types}
@@ -113,7 +119,8 @@ project_open :: proc(p:^Project,root,engine:string,library:=true) -> (problem:st
     project.settings_load({{name="UI_Settings",info=type_info_of(gui.UI_Settings),value=&ui_settings,default=proc(dst:rawptr) {(^gui.UI_Settings)(dst)^=gui.UI_SETTINGS_DEFAULT}}},p.root,engine,{.Project})
     p.source=strings.clone(base.text_get(ui_settings.source[:]))
     if library {project_library_open(p)}
-    p.recipes=recipes_read(project.recipe_folders(&opened,context.temp_allocator))
+    p.recipe_folders=project.recipe_folders(&opened,context.temp_allocator)
+    if !lazy_recipes {p.recipes=recipes_read(p.recipe_folders)}
     return ""
 }
 
@@ -185,7 +192,7 @@ Written :: struct {
 // assets of the project, read in memory by its id, which the bytes go back to. problem: why.
 ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (written:Written,problem:string) {
     path:=asset_path(named)
-    record,found:=asset.registry_find_path(&p.registry,path)
+    record,found:=asset.registry_find_path(p.assets.registry,path)
     fresh:=!found && strings.has_suffix(path,".ui") && !strings.contains_rune(path,':')
     id:base.Asset_Id
     if fresh {
@@ -193,24 +200,25 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
         id=asset.content_id(p.name,"ui",path)
     } else {
         unknown:string
-        if id,unknown=asset.registry_resolve(&p.registry,path,".ui");unknown!="" {return {},fmt.tprintf("asset: %s",unknown)}
-        if record,found=asset.registry_find(&p.registry,id);!found {
+        if id,unknown=asset.registry_resolve(p.assets.registry,path,".ui");unknown!="" {return {},fmt.tprintf("asset: %s",unknown)}
+        if record,found=asset.registry_find(p.assets.registry,id);!found {
             return {},fmt.tprintf("asset %s is not a .ui of the project; pass the path of a .ui of the project or its id",named)
         }
+        if why:=asset.registry_version_problem(record);why!="" {return {},why}
         path=strings.clone(record.path,context.temp_allocator)
     }
     texts:=texts_read(p.assets,p.source)
     bytes,changes,why:=ui_apply(p.assets,p.info,id,"",text,&texts,&written,fresh,patch)
     if why!="" {return {},why}
     written.path,written.fresh=path,fresh
-    file:=project.path(p.assets_root,path,allocator=context.temp_allocator) if fresh else asset.registry_file_path(&p.registry,path,context.temp_allocator)
+    file:=project.path(p.assets_root,path,allocator=context.temp_allocator) if fresh else asset.registry_file_path(p.assets.registry,path,context.temp_allocator)
     if outside!="" {file,written.path=outside,outside}
     if problem=file_put(p,file,path,bytes,&written);problem!="" {return}
     if problem=texts_put(p,&texts);problem!="" {return}
     for change in changes {
         path:=strings.clone(doc_path(p.assets,change.id),context.temp_allocator)
         put:Written
-        if problem=file_put(p,asset.registry_file_path(&p.registry,path,context.temp_allocator),path,change.bytes,&put);problem!="" {return}
+        if problem=file_put(p,asset.registry_file_path(p.assets.registry,path,context.temp_allocator),path,change.bytes,&put);problem!="" {return}
         written.followed+=1
     }
     return
@@ -219,24 +227,24 @@ ui_write :: proc(p:^Project,named,text:string,outside:="",patch:=false) -> (writ
 // Writes a changed asset and refreshes the registry.
 @(private)
 file_put :: proc(p:^Project,file,path:string,bytes:[]u8,written:^Written) -> (problem:string) {
+    if p.put!=nil {return p.put(p.user,path,bytes)}
     if current,error:=os.read_entire_file(file,context.temp_allocator);error==nil && slice.equal(current,bytes) {
         written.same=true
         return ""
     }
     if slash:=strings.last_index_byte(file,'/');slash>0 {os.make_directory_all(file[:slash])}
     if serial.file_write_atomic(file,bytes)!=.None {return fmt.tprintf("%s could not be written. Nothing changed",file)}
-    if asset.registry_refresh(&p.registry,{path})!=.None {return fmt.tprintf("%s was written and the assets could not be read again",file)}
+    if asset.registry_refresh(p.assets.registry,{path})!=.None {return fmt.tprintf("%s was written and the assets could not be read again",file)}
     return ""
 }
 
 // Writes the .strings the changes of the texts touched. problem: why it could not.
-@(private)
 texts_put :: proc(p:^Project,t:^Texts) -> (problem:string) {
     written:[]Texts_Written
-    if written,problem=texts_written(t,&p.types,asset.content_id(p.name,"strings",TEXTS_HOME));problem!="" {return}
+    if written,problem=texts_written(t,p.assets.types,asset.content_id(p.name,"strings",TEXTS_HOME));problem!="" {return}
     for file in written {
         put:Written
-        if problem=file_put(p,asset.registry_file_path(&p.registry,file.path,context.temp_allocator),file.path,file.bytes,&put);problem!="" {return}
+        if problem=file_put(p,asset.registry_file_path(p.assets.registry,file.path,context.temp_allocator),file.path,file.bytes,&put);problem!="" {return}
     }
     return ""
 }
@@ -316,7 +324,7 @@ query_print :: proc(result:$T,problem:string,output,errors:io.Writer) -> int {
     return 0
 }
 
-command :: proc(args:[]string,output,errors:io.Writer) -> int {
+command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate) -> int {
     engine:string
     roots:=make([dynamic]string,context.temp_allocator)
     rest:=make([dynamic]string,context.temp_allocator)
@@ -334,6 +342,12 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
     }
     if len(rest)<2 || rest[0]!="asset" && rest[0]!="ui" && rest[0]!="scene" && rest[0]!="texts" && rest[0]!="records" {fmt.wprintln(errors,COMMAND_USAGE);return 2}
     kind:=Document_Kind.Ui if rest[0]=="ui" else Document_Kind.Scene
+    expected,trimmed,valid:=workspace.author_revision_take(rest[0],rest[1:])
+    if !valid || expected!="" && len(trimmed)!=3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
+    if expected!="" {
+        copy(rest[1:],trimmed)
+        resize(&rest,1+len(trimmed))
+    }
     verb:=rest[1]
     if kind==.Ui && verb=="describe" {
         if len(rest)>3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
@@ -348,19 +362,37 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
         }
         return query_print(result,why,output,errors)
     }
-    if rest[0]!="asset" && rest[0]!="texts" && rest[0]!="records" && verb!="read" && verb!="write" && verb!="check" && !(kind==.Ui && (verb=="patch" || verb=="paths")) {
-        fmt.wprintfln(errors,"mirai %s: there is no '%s'; it has read, write and check\n%s",rest[0],verb,COMMAND_USAGE)
+    if rest[0]!="asset" && rest[0]!="texts" && rest[0]!="records" && verb!="read" && verb!="write" && verb!="check" && verb!="patch" && !(kind==.Ui && verb=="paths") {
+        fmt.wprintfln(errors,"mirai %s: there is no '%s'; it has read, write, patch and check\n%s",rest[0],verb,COMMAND_USAGE)
         return 2
     }
     if len(roots)==0 {append(&roots,".")}
     root:=project_choose(roots[:],engine,rest[2] if len(rest)>2 else "")
-    p:Project
-    reads:=rest[0]=="asset" || kind==.Ui && verb!="check" && verb!="paths" || rest[0]=="texts"
-    if problem:=project_open(&p,root,engine,!reads);problem!="" {
+    p:=Project{expected=expected}
+    writer:workspace.Lock
+    defer workspace.lock_release(&writer)
+    if workspace.author_writes(rest[0],verb) {
+        lock,taken,holder,_:=workspace.lock_take(workspace.writer_path(root),fmt.tprintf("mirai %s pid %d",rest[0],os.get_pid()))
+        if !taken {fmt.wprintfln(errors,"mirai %s: cannot take the workspace lock in %s (%s)",rest[0],root,holder);return 1}
+        writer=lock
+    }
+    return command_project(&p,root,engine,kind,rest[:],output,errors,generate)
+}
+
+@(private="file")
+command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]string,output,errors:io.Writer,generate:Schema_Generate) -> int {
+    verb:=rest[1]
+    library:=workspace.author_runtime(rest[0],verb)
+    portable:=rest[0]=="scene" && !library
+    if problem:=project_open(p,root,engine,library,lazy_recipes=rest[0]!="scene" || !library,generate=generate if portable else nil);problem!="" {
         fmt.wprintfln(errors,"mirai %s %s: %s",rest[0],verb,problem)
         return 1
     }
-    defer project_close(&p)
+    defer project_close(p)
+    if library && p.info==nil {
+        fmt.wprintfln(errors,"mirai %s %s: %s",rest[0],verb,p.untyped)
+        return 1
+    }
     if rest[0]=="asset" {
         usage :: "mirai asset search <query> [--kind K] [--field F] [--offset N]"
         if verb!="search" || len(rest)<3 {fmt.wprintln(errors,usage);return 2}
@@ -388,9 +420,26 @@ command :: proc(args:[]string,output,errors:io.Writer) -> int {
         result,why:=ui_paths(p.assets,p.info,id,rest[3],rest[4],rest[5] if len(rest)>5 else "")
         return query_print(result,why,output,errors)
     }
-    if rest[0]=="texts" {return texts_command(&p,rest[1:],output,errors)}
-    if rest[0]=="records" {return records_command(&p,rest[1:],output,errors)}
-    return project_run(&p,kind,verb,rest[2:],output,errors)
+    stride:=workspace.author_stride(verb)
+    if verb=="read" && (slice.contains(rest,"--out") || slice.contains(rest,"--node")) {stride=0}
+    if stride>0 && len(rest)>2+stride {
+        if (len(rest)-2)%stride!=0 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
+        part:=make([]string,stride+1,context.temp_allocator)
+        part[0]=verb
+        for i:=2;i<len(rest);i+=stride {
+            copy(part[1:],rest[i:][:stride])
+            if code:=command_one(p,rest[0],kind,part,output,errors);code!=0 {return code}
+        }
+        return 0
+    }
+    return command_one(p,rest[0],kind,rest[1:],output,errors)
+}
+
+@(private="file")
+command_one :: proc(p:^Project,domain:string,kind:Document_Kind,args:[]string,output,errors:io.Writer) -> int {
+    if domain=="texts" {return texts_command(p,args,output,errors)}
+    if domain=="records" {return records_command(p,args,output,errors)}
+    return project_run(p,kind,args[0],args[1:],output,errors)
 }
 
 // Of several projects, the one whose assets have the asset of a file: the
@@ -438,12 +487,13 @@ asset_named :: proc(p:^Project,named:string,kind:Document_Kind,writing:bool) -> 
         asset.asset_close(&binary)
     }
     id,file_kind:=file.id,file.kind
-    if file_kind!=(asset.KIND_UI if kind==.Ui else asset.KIND_SCENE) {return "",fmt.tprintf("%s is not a %s",named,kind_extension(kind))}
+    if kind==.Ui && file_kind!=asset.KIND_UI || kind==.Scene && !asset.scene_kind(file_kind) {return "",fmt.tprintf("%s is not a %s",named,kind_extension(kind))}
     // A scene is written by its file, which the registry saves to; a .ui, and anything read, in place of
     // the asset with its id, or as one more asset named by its id, which no file of the project is: a
     // .ui written goes back to its file (command_write).
     buffer:[base.ASSET_ID_TEXT]u8
-    path=strings.concatenate({base.asset_id_format(id,buffer[:]),kind_extension(kind)},context.temp_allocator)
+    extension:=asset.PREFAB_EXTENSION if file_kind==asset.KIND_PREFAB else kind_extension(kind)
+    path=strings.concatenate({base.asset_id_format(id,buffer[:]),extension},context.temp_allocator)
     if record,known:=asset.registry_find(&p.registry,id);known {path=strings.clone(record.path,context.temp_allocator)}
     if writing && kind==.Scene {path=absolute}
 
@@ -508,21 +558,14 @@ command_read :: proc(run:^Run,args:[]string) -> int {
         fmt.wprintln(run.output,text)
         return 0
     }
-    if !text_put(out,text) {run_fail(run,named,fmt.tprintf("%s could not be written",out));return 1}
+    if !workspace.author_text_put(out,text) {run_fail(run,named,fmt.tprintf("%s could not be written",out));return 1}
     fmt.wprintfln(run.output,"%s: read to %s",named,out)
     return 0
 }
 
 @(private="file")
-text_put :: proc(file,text:string) -> bool {
-    forward,_:=strings.replace_all(file,"\\","/",context.temp_allocator)
-    if slash:=strings.last_index_byte(forward,'/');slash>0 {os.make_directory_all(forward[:slash])}
-    line:=strings.concatenate({text,"\n"},context.temp_allocator)
-    return serial.file_write_atomic(forward,transmute([]u8)line)==.None
-}
-
-@(private="file")
 path_of_kind :: proc(path:string,kind:Document_Kind) -> bool {
+    if kind==.Scene {return asset.scene_path_kind(path)!=0}
     return strings.has_suffix(path,kind_extension(kind))
 }
 
@@ -552,7 +595,7 @@ command_write :: proc(run:^Run,args:[]string) -> int {
             if _,under:=asset.registry_relative(&run.p.registry,absolute);!under {outside=absolute}
         }
         written,problem=ui_write(run.p,path,string(text),outside,run.verb=="patch")
-    case .Scene: written,problem=scene_write(run.p,path,string(text))
+    case .Scene: written,problem=scene_write(run.p,path,string(text),run.verb=="patch")
     }
     if problem!="" {run_fail(run,args[0],problem);return 1}
     state:="unchanged" if written.same else "made" if written.fresh else "written"

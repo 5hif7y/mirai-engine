@@ -226,12 +226,12 @@ mirai_import_writes_assets_that_mirai_asset_verifies :: proc(t:^testing.T) {
     paths:=reported_paths(first.out)
     testing.expect_value(t,len(paths),6)
     testing.expect(t,strings.contains(first.out,"6 assets\n") && !strings.contains(first.out,"warning"),first.out)
-    for kind in ([]string{"mesh ","material ","texture ","scene "}) {testing.expectf(t,strings.contains(first.out,kind),"the report names a %s",kind)}
+    for kind in ([]string{"mesh ","material ","texture ","prefab "}) {testing.expectf(t,strings.contains(first.out,kind),"the report names a %s",kind)}
     for path in paths {testing.expectf(t,strings.contains(path,"/assets/gallery/plant/"),"%s is in the folder of the model",path)}
     // The scene is checked against the game of a project, which this folder is not.
     verify:=make([dynamic]string,context.temp_allocator)
     append(&verify,"asset","verify")
-    for path in paths {if !strings.has_suffix(path,".scene") {append(&verify,path)}}
+    for path in paths {if !strings.has_suffix(path,".prefab") {append(&verify,path)}}
     checked:=run(t,exe,..verify[:])
     testing.expectf(t,checked.code==0,"asset verify fails: %s%s",checked.out,checked.err)
 

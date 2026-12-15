@@ -20,7 +20,7 @@ DROP_TOOL :: "drop"
 DROP_SCOPE :: ui.Id(0x64726f70)
 DROP_TICKS_PER_FRAME :: 8
 
-@(storage,free="drop_free")
+@(storage)
 Drop_Tool :: struct {
     ready:bool,
     mesh:erender.Mesh_Renderer,
@@ -47,7 +47,7 @@ Drop_Params :: struct {
     end:Drop_End `mirai:"label=Confirm keeps the dropped meshes where they are as one step of undo; Cancel takes them away"`,
 }
 
-drop_free :: proc(tool:^Drop_Tool) {
+drop_tool_free :: proc(tool:^Drop_Tool) {
     if tool.copy!=nil {host.app_world_free(tool.app,tool.copy)}
     tool^={}
 }

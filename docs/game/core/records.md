@@ -6,6 +6,10 @@ rows from the columns; designers and agents edit columns and rows, code reads th
 read-only at run time and are not part of the world: a save keeps only the components that name
 them.
 
+Row names take 1 to 63 ASCII letters, digits, underscores, hyphens or spaces. Keep spaces
+inside the name. Names used by [UI providers](../ui/bars-images.md#plugin-values) must be
+unique across all tables of that record type.
+
 ## Declare the type
 
 A `.records` that declares its type is the one declaration of it: one file, one table, one type.
@@ -48,8 +52,8 @@ game_pickups :: proc(pickups:^core.Table(Pickup,.Read),items:core.Records(Item),
 }
 ```
 
-- A type of the code a `type` column holds is plain data like a `persist` storage: no `Entity`,
-  strings, pointers or dynamic arrays.
+- A type of the code a `type` column holds is plain data like a `life="persist"` storage: no
+  `Entity`, strings, pointers or dynamic arrays.
 - `core.record` reports `records.missing` on the entity when the table or row is gone; the zero
   reference names no row and reports nothing. `core.record_get` looks without reporting.
 - Walk every row: `core.records_count(items)` and `core.records_at(items, i)` (value and ref).
@@ -73,13 +77,15 @@ With an editor session: `records.types` lists the record types with their column
 name; `records.import` and `records.export` move a CSV whose header is `name` and the paths of
 the fields.
 
-Without an editor, `mirai records` does the same through the same code, against the types of the
-game as it was built last (`mirai build editor .` first):
+`mirai records` reads and edits tables offline using their stored schemas. The check against
+compiled game types needs a current editor build. An open editor handles writes in its history.
 
 ```sh
 mirai records create data/items.records items.json   # the params of records.create
 mirai records read data/items.records --out rows.json
 mirai records write data/items.records rows.json     # {"rows":[{"name":"sword","values":{...}}]}
+mirai records patch data/items.records changes.json # update fields of existing rows by name
+mirai build editor .
 mirai records check
 ```
 

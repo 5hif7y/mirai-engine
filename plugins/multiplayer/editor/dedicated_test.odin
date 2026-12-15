@@ -127,7 +127,7 @@ the_first_player_of_a_dedicated_game_opens_the_scene_of_the_server :: proc(t:^te
         viewport=&viewport,gui=gui,document=&document,build=build,play_players=&players,processes=processes}
     s.project_root=base.test_folder(t,"dedicated-first")
     if s.project_root=="" {return}
-    history.edits_reset(&edits,editor.edited_world(s))
+    history.edits_rebase(&edits,editor.edited_world(s))
     defer delete(s.edit_selection.entities)
     defer editor.runs_stop(s)
     assets:host.Assets

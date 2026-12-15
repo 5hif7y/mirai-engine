@@ -57,12 +57,35 @@ character_publish :: proc(s:^editor.Session,call:^api.Call,file:Authoring_File,i
 character_inspect :: proc(s:^editor.Session,call:^api.Call,p:^Asset_Inspect_Params,r:^Asset_Inspect_Result) {
     file:Authoring_File;defer asset.asset_close(&file.file)
     set,ok:=character_open(s,call,p.asset,&file);if !ok {return}
-    sections:=make([]Action_Section_Params,len(set.actions.sections),call.allocator)
-    if len(set.actions.sections)>0 && sections==nil {authoring_failure(call,"sections","Out_Of_Memory","memory for the sections","allocation failed","The sections could not be listed",api.SERVER_ERROR);return}
     o,l:=p.offset,p.limit
     base.text_set(r.path[:],file.path)
     r.animation=set.info.animation
-    character_match(s,call,p.asset,set.match,o,l,r)
+    if p.section==.Default || p.section==.Locomotion {
+        character_match(s,call,p.asset,set.match,o,l,r)
+        r.warp=set.motion.warp
+        r.windows_total=u32(len(set.motion.windows))
+        r.windows=authoring_pages(call,set.motion.windows,o,l,anim.Motion_Window)
+    }
+    if p.section==.Default || p.section==.Rig {character_modifiers(call,set.pose,p.table,o,l,r)}
+    if p.section==.Rig || p.section==.Locomotion {return}
+
+    if p.section==.Default || p.section==.Chooser {
+        modes:=anim.locomotion_modes(s.info)
+        r.chooser_total=u32(len(set.chooser))
+        r.chooser=authoring_pages(call,set.chooser,o,l,Asset_Chooser_Row)
+        for &page in r.chooser {
+            page.value.modes=match_modes(call,modes,set.chooser[page.index].modes)
+        }
+    }
+    if p.section==.Chooser {return}
+    rules:=set.actions.span_suppressions
+    r.span_suppressions_total=u32(len(rules))
+    r.span_suppressions=authoring_pages(call,rules,o,l,Action_Span_Suppression_Params)
+    for &page in r.span_suppressions {
+        page.value.action=set.actions.actions[rules[page.index].action].name
+    }
+    sections:=make([]Action_Section_Params,len(set.actions.sections),call.allocator)
+    if len(set.actions.sections)>0 && sections==nil {authoring_failure(call,"sections","Out_Of_Memory","memory for the sections","allocation failed","The sections could not be listed",api.SERVER_ERROR);return}
     for section,i in set.actions.sections {sections[i]={action=set.actions.actions[section.action].name,name=section.name};if section.next>=0 {sections[i].next=set.actions.sections[section.next].name}}
     r.layers_total,r.actions_total,r.sections_total=u32(len(set.actions.layers)),u32(len(set.actions.actions)),u32(len(sections))
     r.layers=authoring_pages(call,set.actions.layers,o,l,anim.Stack_Layer)
@@ -73,10 +96,7 @@ character_inspect :: proc(s:^editor.Session,call:^api.Call,p:^Asset_Inspect_Para
         first,count:=anim.character_space_samples(set,i)
         space={info=set.spaces[i],samples=authoring_pages(call,set.space_samples[first:][:count],0,lib.BLEND_MAX_SAMPLES,anim.Blend_Sample)}
     }
-    r.warp=set.motion.warp
-    r.windows_total,r.windows=u32(len(set.motion.windows)),authoring_pages(call,set.motion.windows,o,l,anim.Motion_Window)
     r.cues_total,r.cues=u32(len(set.cues)),authoring_pages(call,set.cues,o,l,anim.Marker_Cue)
-    character_modifiers(call,set.pose,p.table,o,l,r)
 }
 
 // The locomotion of a set with a page of its clips and the database each skeleton a rig played it
@@ -86,8 +106,13 @@ character_match :: proc(s:^editor.Session,call:^api.Call,id:base.Asset_Id,profil
     modes:=anim.locomotion_modes(s.info)
     r.match=profile.info
     r.match_clips_total=u32(len(profile.clips))
-    r.match_spans=profile.spans
-    r.match_libraries=profile.libraries
+    r.match_spans=authoring_page(call,profile.spans,0,u32(len(profile.spans)))
+    r.match_libraries=authoring_page(call,profile.libraries,0,u32(len(profile.libraries)))
+    if len(r.match_spans)!=len(profile.spans) || len(r.match_libraries)!=len(profile.libraries) {
+        authoring_failure(call,"match","Out_Of_Memory","memory for matching rows","allocation failed",
+            "Could not list the matching rules and libraries",api.SERVER_ERROR)
+        return
+    }
     start:=min(int(offset),len(profile.clips));end:=min(start+int(limit),len(profile.clips))
     r.match_clips=make([]Asset_Match_Clip,end-start,call.allocator)
     for &row,i in r.match_clips {

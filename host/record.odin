@@ -1,5 +1,6 @@
 package host
 
+import "base:runtime"
 import audio "mirai:audio"
 import "mirai:core"
 import "mirai:platform"
@@ -19,6 +20,51 @@ Frame_Record :: struct {
     frame_input:core.Input,
     content:u32, // Content.generations when it began: a first load a job made after is pending
     stepped:bool, // present the completed tick even when the accumulator is empty
+}
+
+// The snapshot includes the input the fixed phase actually saw. Its marks let
+// the live World restore just what changed, as in multiplayer prediction.
+Rollback_Check :: struct {
+    snapshot:rawptr,
+    marks:[]core.Copy_Mark,
+    trace:[]u64,
+    difference:string,
+    content:u32,
+    checked,tick,expected,actual:u64,
+    failed:bool,
+}
+
+rollback_check_init :: proc(app:^App,check:^Rollback_Check) -> bool {
+    error:runtime.Allocator_Error
+    check.marks,error=make([]core.Copy_Mark,core.copy_marks_count(app.info),app.allocator)
+    if error!=nil {return false}
+    check.trace,error=make([]u64,len(check.marks)+1,app.allocator)
+    if error==nil {check.snapshot=world_alloc(app,.World)}
+    if check.snapshot!=nil {return true}
+    rollback_check_destroy(app,check)
+    return false
+}
+
+rollback_check_destroy :: proc(app:^App,check:^Rollback_Check) {
+    if check.snapshot!=nil {world_free(app,check.snapshot,.World)}
+    delete(check.trace,app.allocator)
+    delete(check.marks,app.allocator)
+    check^={}
+}
+
+@(private)
+rollback_compare :: proc(app:^App,world:rawptr,check:^Rollback_Check,tick:u64) {
+    expected,_:=core.world_state_hash_trace(world,app.info,check.trace)
+    if !app_world_replace(app,world,check.snapshot,check.marks) {check.failed=true;return}
+    t:=core.world_storage_of(app_world_ref(app,world),core.Time)
+    t.resimulating=true
+    app_tick_replay(app,world,check.content)
+    t.resimulating=false
+    check.checked+=1
+    check.tick=tick
+    check.expected=expected
+    check.actual,check.difference=core.world_state_hash_trace(world,app.info,check.trace)
+    check.failed=check.expected!=check.actual
 }
 
 // A recording of a world: frame after frame drawn alone through the camera of

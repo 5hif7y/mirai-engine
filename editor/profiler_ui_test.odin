@@ -386,7 +386,7 @@ the_profiler_fits_the_left_panel_and_its_edge_drags_it_wider :: proc(t:^testing.
     defer delete(selection.entities)
     defer core.value_free(&inspector,type_info_of(Inspector))
     defer core.value_free(&content,type_info_of(Content))
-    history.edits_reset(&edits,edited_world(&s))
+    history.edits_rebase(&edits,edited_world(&s))
     defer history.edits_free(&edits)
     commands:Api
     if !test_commands_open(t,&s,&commands) {return}

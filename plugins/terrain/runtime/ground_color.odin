@@ -22,7 +22,7 @@ import "mirai:std/base"
 
 GROUND_VIEW_STEP :: f32(8) // metres
 
-@(storage,host)
+@(storage,life="host")
 Terrain_Ground_Color :: struct {
     shown:[render.GROUND_CHUNKS_MAX][2]f32, // where each chunk the renderer keeps starts, along x and z
     count:int,

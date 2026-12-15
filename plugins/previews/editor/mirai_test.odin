@@ -17,7 +17,7 @@ import eanim "plugins:animation/runtime"
 PREVIEW_MIRAI_AVATAR :: #config(PREVIEW_MIRAI_AVATAR,false)
 
 @(private)
-@(test_world,host="Avatar_Shared")
+@(test_world,shared="Avatar_Shared")
 Avatar_World :: struct {
     using world:Test_World,
     transforms:core.Table(core.Transform),

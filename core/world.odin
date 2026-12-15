@@ -4,6 +4,8 @@ import "base:runtime"
 import "core:hash/xxhash"
 import "core:mem"
 import "core:strings"
+import "mirai:std/base"
+import "mirai:std/serial"
 
 // Which of the generated structs holds a table or a storage.
 Place :: enum u8 {
@@ -27,7 +29,8 @@ Table_Info :: struct {
     fields:[]Field_Description, // of the fields of its struct that have a comment on their line
     single:bool, // @(component,single): the world uses one at a time; its table keeps one row on
     far:bool,    // @(component,far): its entity draws a far form of its own, which stays when its section unloads
-    derived:bool, // @(component,derived): only code adds it and nobody authors it: a save, a copy and the undo leave it out
+    derived:bool, // runtime only, excluded from documents, duplication and undo
+    save:bool,    // also keep this derived component in saved games
     was:string,   // @(component,was="Old Older"): the names it had; a table of a document under one of them is its table
     base:bool,   // a component of core, the base of every entity: on while its entity is disabled
     locks:[]Lock, // @(component,locks="..."): the rows of other tables of its struct a row on of this one owns
@@ -77,8 +80,8 @@ field_description :: proc(t:^Table_Info,name:string) -> string {
 // What the settings files say of a storage.
 Setting_Kind :: enum u8 {
     None,
-    Project, // @(storage,setting): a setting of the project; only its file holds it
-    Machine, // @(storage,setting="machine"): a preference of whoever uses the engine on this machine, held by the file of the engine, which the project may set over
+    Project, // @(storage,life="setting"): a setting of the project; only its file holds it
+    Machine, // @(storage,life="machine"): a preference of whoever uses the engine on this machine, held by the file of the engine, which the project may set over
 }
 
 Storage_Info :: struct {
@@ -90,27 +93,26 @@ Storage_Info :: struct {
     place:Place,
     setting:Setting_Kind,
     default:proc(dst:rawptr),
-    by_world:bool, // @(storage,host,by_world): the Shared holds a value of it for each World, in a By_World
+    by_world:bool, // @(storage,life="world_host"): the Shared holds a value of it for each World, in a By_World
     for_device:proc(dst:rawptr,device:rawptr), // the default on a GPU (device: ^rhi.Device_Info), in place of default when there is one: <name>_for_device of its package
-    persist:bool, // @(storage,persist): progress of the player that the save library keeps in the profile
-    keep:bool,    // @(storage,keep): the state of the run, which clearing the World leaves
+    persist:bool, // @(storage,life="persist"): progress of the player that the save library keeps in the profile
+    keep:bool,    // @(storage,life="keep"): the state of the run, which clearing the World leaves
     plugin:string, // the plugin whose package declares it; empty for the engine and the project
     game:bool,     // the game of the project declares it, not the engine or a plugin
-    local:bool,    // @(storage,copy=false): no copy, swap or clear of the World touches it
+    local:bool,    // @(storage,life="transient"): no copy or swap of the World touches it
     procs:Storage_Procs,
     flat:bool,     // as that of Table_Info
 }
 
-// The procedures the attributes of a storage name, in place of what core
-// does with its value by reflection; nil without one.
+// Hooks from the storage's package. A nil hook leaves the operation to core.
 Storage_Procs :: struct {
-    copy:proc(dst,src:rawptr) -> bool,      // copy="f"
-    copy_kept:proc(dst,src:rawptr) -> bool, // copy_kept="f": into the copy a history keeps
-    swap:proc(a,b:rawptr),                  // swap="f"
-    diff:proc(a,b:rawptr,buf:[]byte) -> string, // diff="f": where two values differ, written into buf; empty when they do not
-    free:proc(value:rawptr),                // free="f"
+    copy:proc(dst,src:rawptr) -> bool,
+    copy_kept:proc(dst,src:rawptr) -> bool, // into the copy a history keeps
+    swap:proc(a,b:rawptr),
+    diff:proc(a,b:rawptr,buf:[]byte) -> string, // where two values differ, written into buf; empty when they do not
+    free:proc(value:rawptr),
     save_prepare:proc(value:rawptr,world:World_Ref) -> bool,
-    reset:proc(value:rawptr),               // reset="f": what clearing the World does to it
+    reset:proc(value:rawptr),               // what clearing the World does to it
 }
 
 Step_Info :: struct {
@@ -152,6 +154,8 @@ World_Info :: struct {
     records:[]Record_Info,      // the types the .records declare
     record_codes:[]Record_Code, // the types a column of a .records may hold
     draws:[]Draw_Info,          // the procedures @(draw) and @(ui)
+    world_query_open:proc(w:World_Read) -> (World_Query,bool),
+    ground_query_open:proc(w:World_Read) -> (Ground_Query,bool),
     steps:[]Step_Info,
     settles:Settle_Info, // what settle and the procedures of world_data look for in tables and storages
     loops:[Loop][Phase]Loop_Proc,
@@ -276,7 +280,7 @@ world_events_age :: proc(w:World_Ref) {
 }
 
 // One value of a storage of the application for each of its Worlds, at the
-// index of their World_Id: what Shared holds for @(storage,host,by_world). A
+// index of their World_Id: what Shared holds for @(storage,life="world_host"). A
 // function that receives the storage gets the value of the World it runs on.
 // A World gets its value when the application makes it, and the value goes
 // after the release phase of the World.
@@ -341,7 +345,7 @@ by_world_release :: proc(b:^By_World($T),value:^T) {
 // keeps by this id and gives back in the release phase. The application sets
 // it when it makes the World; copying or swapping Worlds leaves it in place.
 // Zero for a World the application did not make.
-@(storage,copy=false)
+@(storage,life="transient")
 World_Id :: struct {
     index:u32 `mirai:"readonly"`,
     generation:u32 `mirai:"readonly"`,
@@ -643,30 +647,111 @@ value_equal :: proc(a,b:rawptr,info:^runtime.Type_Info) -> bool {
     return true
 }
 
+// A settled tick of one World_Info. Copies keep row order, enabled state and
+// added parity, but give their readers fresh stamps and storage revisions.
+world_state_hash :: proc(w:rawptr,info:^World_Info) -> u64 {
+    hash,_:=world_state_hash_trace(w,info,nil)
+    return hash
+}
+
+// With room for entities and one entry per copy mark, also name the first
+// difference from the preceding call. Prefix hashes cost no second walk.
+world_state_hash_trace :: proc(w:rawptr,info:^World_Info,trace:[]u64) -> (hash:u64,first:string) {
+    if w==nil || info==nil {return}
+    record :: proc(trace:[]u64,index:int,hash:u64,name:string,first:^string) {
+        if index>=len(trace) {return}
+        if trace[index]!=hash && first^=="" {first^=name}
+        trace[index]=hash
+    }
+    world:=world_ref(w,info)
+    es:=world_entities(world)
+    hash=base.hash_mix(base.HASH_SEED,u64(len(es.generation)))
+    hash=bytes_hash(mem.slice_to_bytes(es.generation[:]),hash)
+    hash=bytes_hash(mem.slice_to_bytes(es.free[:]),hash)
+    record(trace,0,hash,"Entities",&first)
+    for &t,i in info.tables {
+        if t.place!=.World {continue}
+        rows:=world_table_at(world,&t)
+        hash=base.hash_mix(hash,u64(len(rows.entities)))
+        hash=base.hash_mix(hash,u64(rows.on))
+        hash=bytes_hash(mem.slice_to_bytes(rows.entities[:]),hash)
+        hash=bytes_hash(mem.slice_to_bytes(rows.off[:]),hash)
+        hash=bytes_hash(mem.slice_to_bytes(rows.turns[:]),hash)
+        for stamp,row in rows.stamps {
+            hash=base.hash_mix(hash,stamp&1)
+            hash=hash_value(raw_value(rows,t.info,row),t.info,hash,true)
+        }
+        record(trace,i+1,hash,t.name,&first)
+    }
+    for &s,i in info.storages {
+        if s.place!=.World || s.local || s.by_world {continue}
+        // A simulation with its own diff publishes its logical state through
+        // Simulation_Hash. Its internal pools also hold jobs and scratch.
+        if s.procs.diff!=nil {continue}
+        hash=hash_value(rawptr(uintptr(w)+s.offset),s.info,hash,true)
+        record(trace,1+len(info.tables)+i,hash,s.name,&first)
+    }
+    return
+}
+
 // A hash of a value, from seed, with what its dynamic arrays and slices hold.
 // Pointers, maps and procedures count by their bits.
 value_hash :: proc(data:rawptr,info:^runtime.Type_Info,seed:u64) -> u64 {
-    if value_flat(info) {return bytes_hash(mem.byte_slice(data,info.size),seed)}
+    return hash_value(data,info,seed,false)
+}
+
+@(private)
+hash_value :: proc(data:rawptr,info:^runtime.Type_Info,seed:u64,state:bool) -> u64 {
+    if !state && value_flat(info) {return bytes_hash(mem.byte_slice(data,info.size),seed)}
+    if state && (info.id==Seen || info.id==Shape) {return seed}
     hash:=seed
-    base:=runtime.type_info_base(info)
-    #partial switch v in base.variant {
+    #partial switch v in runtime.type_info_base(info).variant {
     case ^runtime.Type_Info_Struct:
-        for i in 0..<int(v.field_count) {hash=value_hash(rawptr(uintptr(data)+v.offsets[i]),v.types[i],hash)}
+        for i in 0..<int(v.field_count) {
+            if state && strings.contains(v.tags[i],"transient") {
+                if tag,_:=serial.field_tag(v.tags[i]);.Transient in tag.flags {continue}
+            }
+            hash=hash_value(rawptr(uintptr(data)+v.offsets[i]),v.types[i],hash,state)
+        }
     case ^runtime.Type_Info_Array:
-        for i in 0..<v.count {hash=value_hash(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem,hash)}
+        hash=hash_elements(data,v.count,v.elem,hash,state)
     case ^runtime.Type_Info_Enumerated_Array:
-        for i in 0..<v.count {hash=value_hash(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem,hash)}
+        hash=hash_elements(data,v.count,v.elem,hash,state)
     case ^runtime.Type_Info_Dynamic_Array:
         a:=cast(^runtime.Raw_Dynamic_Array)data
-        for i in 0..<a.len {hash=value_hash(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem,hash)}
+        hash=hash_elements(a.data,a.len,v.elem,hash,state)
         hash=bytes_hash(mem.ptr_to_bytes(&a.len),hash)
     case ^runtime.Type_Info_Slice:
         a:=cast(^runtime.Raw_Slice)data
-        for i in 0..<a.len {hash=value_hash(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem,hash)}
+        hash=hash_elements(a.data,a.len,v.elem,hash,state)
         hash=bytes_hash(mem.ptr_to_bytes(&a.len),hash)
+    case ^runtime.Type_Info_String:
+        if !state {return bytes_hash(mem.byte_slice(data,info.size),hash)}
+        if !v.is_cstring {
+            text:=(cast(^string)data)^
+            hash=bytes_hash(transmute([]u8)text,base.hash_mix(hash,u64(len(text))))
+        }
+    case ^runtime.Type_Info_Map,^runtime.Type_Info_Pointer,^runtime.Type_Info_Multi_Pointer,
+         ^runtime.Type_Info_Procedure,^runtime.Type_Info_Any:
+        if !state {hash=bytes_hash(mem.byte_slice(data,info.size),hash)}
     case:
         hash=bytes_hash(mem.byte_slice(data,info.size),hash)
     }
+    return hash
+}
+
+@(private)
+hash_elements :: proc(data:rawptr,n:int,elem:^runtime.Type_Info,seed:u64,state:bool) -> u64 {
+    if n==0 || elem.size==0 {return seed}
+    if state && elem.id!=Shape {
+        #partial switch _ in runtime.type_info_base(elem).variant {
+        case ^runtime.Type_Info_Integer,^runtime.Type_Info_Float,^runtime.Type_Info_Boolean,
+             ^runtime.Type_Info_Enum,^runtime.Type_Info_Bit_Set:
+            return bytes_hash(mem.byte_slice(data,n*elem.size),seed)
+        }
+    }
+    hash:=seed
+    for i in 0..<n {hash=hash_value(rawptr(uintptr(data)+uintptr(i*elem.size)),elem,hash,state)}
     return hash
 }
 

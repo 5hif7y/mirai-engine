@@ -101,25 +101,41 @@ needed, calls `play.record`, prints result + validation, and exits 1 on validati
 
 ## `mirai play test`
 
-`mirai play test [project] [scenario...]` runs `play.scenario.run` for named
+`mirai play test [project] [scenario...] [--rollback]` runs `play.scenario.run` for named
 [scenarios](../../../../docs/game/testing/scenario.md) or all `tests/scenarios` (auto-building
-editor if code changed). Exit: 0 pass, 1 fail, 2 cannot run.
+editor if code changed). `--rollback` requests per-tick snapshot and replay verification in
+standalone play (`rollback:true`). Exit codes are 0 for pass, 1 for failure and 2 if unable to run.
 
 ## `mirai ui` and `mirai scene`
 
-`mirai ui|scene read|write|check` (`UI_USAGE`, `SCENE_USAGE`) run `cook/author.command` via
-`mirai-author` without an editor ([text sources](../../../../docs/game/assets/text-sources.md),
-[`ui.inspect`/`ui.write`](../../mirai-plugins/references/ui-inspector.md#api),
-[`scene.inspect`/`scene.write`](methods.md#scene)).
+The [text commands](../../../../docs/game/assets/text-sources.md) use `cook/author` for
+[`ui.inspect`/`ui.write`](../../mirai-plugins/references/ui-inspector.md#api) and
+[`scene.inspect`/`scene.write`](methods.md#scene) documents.
 
-- **Single writer**: `scene write` runs `scene_apply` (`cook/author/scene_document.odin`,
-  `cook/author/scene_file.odin`, `engine/scene.capture`) for byte parity with the editor. Writes
-  are atomic and keep existing ids. New assets get path-derived ids. JSON widget uses give
-  parameters by name, so moving the target leaves dependent sources unchanged.
+- `mirai scene` (including `.prefab`), `ui`, `records` and `texts` support offline authoring without
+  an editor. Use `mirai rpc` with an open editor for visual VFX (`.particle`) and animation
+  (`.character`) authoring.
+- `scene read|write|patch` refreshes `.mirai/gen/world_schema.bin` from source when missing or
+  stale. It checks source paths, sizes and modification times and uses portable layouts and
+  constant defaults without compiling the game. Fix syntax errors in files that declare
+  components. An edit that needs an unevaluated default requires the editor.
+  UI, records and texts carry their own schemas. The asset scan reuses `.mirai/registry.idx`
+  entries with matching path, size and modification time. Batch reads and edits open once.
+- `scene read` returns an opaque `revision`. Pass it to `scene patch` or `scene write` with
+  `--revision R` or `--if-revision R` to protect the interval since that read. The JSON field
+  alone is metadata.
+  Reread and reapply your changes if the revision expired.
+- The editor holds `.mirai/writer.lock`. `author.read` returns the document and workspace revision
+  together. The CLI verifies the workspace and PID and sends edits to `author.apply` for one
+  undo step. Without an explicit revision it uses a fresh `author.revision`. A stale revision,
+  disk conflict, busy or unreachable editor fails the edit. Offline the same lock covers the
+  batch and an explicit revision guards one scene or prefab by file contents.
+- `scene patch` merges by default. `scene write` replaces by default. Both use `scene_apply`
+  and preserve existing ids. New files receive path-derived ids.
 - `ui describe [Kind]` lists kinds or properties. `ui paths <asset> <node> <binding> [prefix]`
   queries game types. `ui read` accepts `--node N`. `ui patch <asset> <file>` edits named nodes.
 - **Checks and library**. CLI UI read, describe, write and patch work without a current editor
-  library. Run `mirai build editor` before checking bindings or listing paths.
+  library. Build the editor for `ui paths`, `ui check`, `records check` and `scene check`.
   `ui check` validates binding paths and `@(draw)` procs (node names checked at
   runtime via `gui.names`). `scene check` verifies lossless round-trip (tracked assets verified by
   `the_documents_of_the_tracked_assets_write_back_the_files_they_were_read_from`).
@@ -127,9 +143,9 @@ editor if code changed). Exit: 0 pass, 1 fail, 2 cannot run.
   path/id alone or `{asset, root}`), overrides, and preserves unknown components.
 
 ```sh
-mirai scene read demo/assets/control/control.scene --out /tmp/control.json
-mirai scene write demo/assets/control/control.scene /tmp/control.json
-mirai scene check demo && mirai ui check demo
+mirai scene read control/control.scene --project demo --out /tmp/control.json
+mirai scene write control/control.scene /tmp/control.json --project demo
+mirai scene check --project demo && mirai ui check --project demo
 ```
 
 ## `mirai rpc`

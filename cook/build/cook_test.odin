@@ -56,7 +56,7 @@ material_write :: proc(t:^testing.T,types:^asset.Types,path:string,id:base.Asset
 @(private="file")
 scene_write :: proc(t:^testing.T,types:^asset.Types,path:string,id,named:base.Asset_Id) {
     scene:asset.Scene
-    asset.scene_init(&scene,types,id)
+    asset.scene_init(&scene,types,id,kind=asset.scene_path_kind(path))
     defer asset.scene_destroy(&scene)
     asset.scene_entity_add(&scene,1,0,"thing")
     shown:=Shown{named}
@@ -65,7 +65,7 @@ scene_write :: proc(t:^testing.T,types:^asset.Types,path:string,id,named:base.As
 }
 
 // main.scene -> crate.mesh -> wood.mat -> wood_color.tex, wood_normal.tex.
-// hud.ui -> icon.tex. prop.scene -> crate.mesh. spare.mat -> blocks.tex,
+// hud.ui -> icon.tex. prop.prefab -> crate.mesh. spare.mat -> blocks.tex,
 // lonely.mat -> unused.tex and lost.mat -> a texture that is no file: nothing
 // names them. notes.txt is no asset.
 @(private)
@@ -86,7 +86,7 @@ project_write :: proc(t:^testing.T,types:^asset.Types,assets:string) {
     testing.expect(t,asset.mesh_build({vertices=corners[:]},{0,2,1},&geometry,context.temp_allocator))
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/models/crate.mesh",assets),types,{id=CRATE,geometry=geometry,slots=slots[:]}),asset.Error.None)
     scene_write(t,types,fmt.tprintf("%s/scenes/main.scene",assets),MAIN,CRATE)
-    scene_write(t,types,fmt.tprintf("%s/prefabs/prop.scene",assets),PROP,CRATE)
+    scene_write(t,types,fmt.tprintf("%s/prefabs/prop.prefab",assets),PROP,CRATE)
     buffer:[base.ASSET_ID_TEXT]u8
     hud:=strings.concatenate({`{"version":1,"id":"`,base.asset_id_format(HUD,buffer[:]),`","nodes":[{"name":"icon","kind":"Image","image":{"texture":"textures/icon.tex"}}]}`},context.temp_allocator)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/ui/hud.ui",assets),hud)==nil)
@@ -115,7 +115,7 @@ names :: proc(report:^Cook_Report) -> (kept,dropped:string) {
 }
 
 @(test)
-a_header_only_upgrade_recooks_the_asset_and_its_dependents :: proc(t:^testing.T) {
+a_stale_asset_is_refused_and_a_header_change_recooks_its_dependents :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"cook-header")
     if folder=="" {return}
     assets:=fmt.tprintf("%s/assets",folder)
@@ -128,8 +128,14 @@ a_header_only_upgrade_recooks_the_asset_and_its_dependents :: proc(t:^testing.T)
     defer asset.document_destroy(&mat)
     config:=Cook_Desc{assets=assets,output=fmt.tprintf("%s/out",folder),code_ids={SPARE},
                       keys=fmt.tprintf("%s/keys",folder),quick=true,allocator=context.temp_allocator}
+    mat.kind_version=asset.MATERIAL_VERSION-1
+    testing.expect_value(t,asset.document_save(&mat,fmt.tprintf("%s/wood.mat",assets)),asset.Error.None)
+    stale:=cook_assets(config)
+    testing.expect_value(t,stale.error,Cook_Error.Read_Failed)
+    testing.expect_value(t,stale.detail,fmt.tprintf("wood.mat: material version mismatch: expected v%d, got v%d",asset.MATERIAL_VERSION,mat.kind_version))
+    mat.kind_version=asset.MATERIAL_VERSION
     for reused,i in ([3]int{0,1,3}) {
-        mat.kind_version=asset.MATERIAL_VERSION-u16(i==0)
+        if i==1 {mat.owner=MAIN}
         testing.expect_value(t,asset.document_save(&mat,fmt.tprintf("%s/wood.mat",assets)),asset.Error.None)
         report:=cook_assets(config)
         if !testing.expectf(t,report.error==.None,"%s",report.detail) {return}
@@ -189,6 +195,13 @@ a_cook_that_cannot_be_what_was_asked_says_why :: proc(t:^testing.T) {
     testing.expect(t,halfway.error==.Write_Failed && halfway.detail=="scenes/main.scene" && !os.exists(fmt.tprintf("%s/%s",output,asset.REGISTRY_INDEX)),halfway.detail)
 }
 
+@(private)
+keep_textures_manifest :: proc(t:^testing.T,folder:string) -> string {
+    manifest:=fmt.tprintf("%s/project/%s",folder,COOK_FILE)
+    testing.expect_value(t,os.write_entire_file(manifest,`{"textures":"keep"}`),nil)
+    return manifest
+}
+
 @(test)
 a_cook_ships_every_asset_of_an_active_plugin_under_its_prefix :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
@@ -202,10 +215,11 @@ a_cook_ships_every_asset_of_an_active_plugin_under_its_prefix :: proc(t:^testing
     material_write(t,&types,fmt.tprintf("%s/brushes/soft.mat",plugin),BRUSH,WOOD_COLOR,{})
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/readme.txt",plugin),"for the code of the plugin")==nil)
 
-    report:=cook_assets({assets=assets,output=output,plugins={{path=plugin,prefix="plugins/probe"}},allocator=context.temp_allocator})
+    report:=cook_assets({assets=assets,output=output,manifest=keep_textures_manifest(t,folder),
+        plugins={{path=plugin,prefix="plugins/probe"}},allocator=context.temp_allocator})
     if !testing.expectf(t,report.error==.None,"%v: %s",report.error,report.detail) {return}
     kept,_:=names(&report)
-    testing.expect_value(t,kept,"materials/wood.mat models/crate.mesh plugins/probe/brushes/soft.mat plugins/probe/readme.txt prefabs/prop.scene scenes/main.scene textures/wood_color.tex textures/wood_normal.tex ")
+    testing.expect_value(t,kept,"materials/wood.mat models/crate.mesh plugins/probe/brushes/soft.mat plugins/probe/readme.txt prefabs/prop.prefab scenes/main.scene textures/wood_color.tex textures/wood_normal.tex ")
     testing.expect(t,os.is_file(fmt.tprintf("%s/plugins/probe/brushes/soft.mat",output)) && os.is_file(fmt.tprintf("%s/plugins/probe/readme.txt",output)))
     indexed:asset.Registry
     asset.registry_init(&indexed,output);defer asset.registry_destroy(&indexed)
@@ -236,17 +250,20 @@ a_cook_ships_the_assets_the_code_of_the_game_names :: proc(t:^testing.T) {
     if folder=="" {return}
     assets,output:=fmt.tprintf("%s/project/assets",folder),fmt.tprintf("%s/ship/assets",folder)
     project_write(t,&types,assets)
-    SCENES :: "materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene textures/wood_color.tex textures/wood_normal.tex "
+    manifest:=keep_textures_manifest(t,folder)
+    SCENES :: "materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene textures/wood_color.tex textures/wood_normal.tex "
     Case :: struct {roots:[]string,server:bool,error:Cook_Error,kept:string,left:[]string,ids:[]base.Asset_Id}
     cases:=[]Case{
         {nil,false,.None,SCENES,nil,nil},
-        {{"materials/spare.mat","ui/hud.ui","materials/spare.mat"},false,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene textures/blocks.tex textures/icon.tex textures/wood_color.tex textures/wood_normal.tex ui/hud.ui ",nil,nil},
-        {{"materials/spare.mat","ui/hud.ui"},true,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene ",{"textures/blocks.tex","ui/hud.ui"},nil},
+        {{asset_cook_root("ui/%s/screen.ui")},false,.None,"materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene textures/icon.tex textures/wood_color.tex textures/wood_normal.tex ui/hud.ui ",nil,nil},
+        {{"materials/spare.mat","ui/hud.ui","materials/spare.mat"},false,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene textures/blocks.tex textures/icon.tex textures/wood_color.tex textures/wood_normal.tex ui/hud.ui ",nil,nil},
+        {{"materials/spare.mat","ui/hud.ui"},true,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene ",{"textures/blocks.tex","ui/hud.ui"},nil},
         {{"ui/hud.ui","materials/gone.mat"},false,.Root_Missing,"",nil,nil},
-        {nil,false,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene textures/blocks.tex textures/wood_color.tex textures/wood_normal.tex ",nil,{SPARE,{0x6e6f6e65,1},SPARE}},
+        {nil,false,.None,"materials/spare.mat materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene textures/blocks.tex textures/wood_color.tex textures/wood_normal.tex ",nil,{SPARE,{0x6e6f6e65,1},SPARE}},
     }
     for c in cases {
-        report:=cook_assets({assets=assets,output=output,code_roots=c.roots,code_ids=c.ids,server=c.server,allocator=context.temp_allocator})
+        report:=cook_assets({assets=assets,output=output,manifest=manifest,
+            code_roots=c.roots,code_ids=c.ids,server=c.server,allocator=context.temp_allocator})
         if !testing.expectf(t,report.error==c.error,"%v: %v %s",c.roots,report.error,report.detail) {continue}
         if c.error!=.None {
             testing.expect_value(t,report.detail,"materials/gone.mat")
@@ -274,7 +291,7 @@ Glow :: struct {range:f32}
 @(private)
 glow_prefab_write :: proc(t:^testing.T,types:^asset.Types,path:string,range:f32) -> (lamp:asset.Scene) {
     asset.scene_init(&lamp,types,LAMP)
-    lamp.doc.flags+={.Prefab}
+    lamp.doc.kind=asset.KIND_PREFAB
     asset.scene_entity_add(&lamp,1,0,"Lamp")
     asset.scene_entity_add(&lamp,2,1,"Bulb")
     glow:=Glow{range}
@@ -306,7 +323,7 @@ a_cook_brings_the_prefab_instances_of_what_it_ships_up_to_date :: proc(t:^testin
     if folder=="" {return}
     assets,output:=fmt.tprintf("%s/project/assets",folder),fmt.tprintf("%s/ship/assets",folder)
     for inside in ([]string{"prefabs","scenes"}) {os.make_directory_all(fmt.tprintf("%s/%s",assets,inside))}
-    lamp_path,level_path:=fmt.tprintf("%s/prefabs/lamp.scene",assets),fmt.tprintf("%s/scenes/level.scene",assets)
+    lamp_path,level_path:=fmt.tprintf("%s/prefabs/lamp.prefab",assets),fmt.tprintf("%s/scenes/level.scene",assets)
     lamp:=glow_prefab_write(t,&types,lamp_path,1)
     level:asset.Scene;asset.scene_init(&level,&types,MAIN);defer asset.scene_destroy(&level)
     _,placed:=asset.scene_instantiate(&level,&lamp,LAMP,0)
@@ -328,7 +345,7 @@ a_cook_brings_the_prefab_instances_of_what_it_ships_up_to_date :: proc(t:^testin
     // The prefab an instance places is a dependency of its scene: the scenes are the roots of this cook,
     // which reaches it through them, and a cook whose prefab is gone says so and ships the scene as it is.
     reached:=false
-    for file in report.files {reached||=file.path=="prefabs/lamp.scene"}
+    for file in report.files {reached||=file.path=="prefabs/lamp.prefab"}
     testing.expect(t,report.error==.None && reached && len(report.missing)==0)
     testing.expect_value(t,os.remove(lamp_path),nil)
     report=cook_assets({assets=assets,output=output,allocator=context.temp_allocator})
@@ -629,4 +646,33 @@ a_cook_ships_the_retarget_cook_mirai_declares :: proc(t:^testing.T) {
     testing.expect(t,os.write_entire_file(manifest,transmute([]u8)string(`{"retargets":[["kick.anim","gone.mesh"]]}`))==nil)
     failed:=cook_assets({assets=assets,output=output,manifest=manifest,quick=true,allocator=context.temp_allocator})
     testing.expectf(t,failed.error==.Root_Missing && strings.contains(failed.detail,"gone.mesh"),"%v %s",failed.error,failed.detail)
+}
+
+@(test)
+a_reached_scene_brings_its_navigation_sidecar :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"cook-navigation")
+    if folder=="" {return}
+    assets:=fmt.tprintf("%s/assets",folder)
+    os.make_directory_all(assets)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    scene_write(t,&types,fmt.tprintf("%s/map.scene",assets),MAIN,{})
+    SALT :: 0x6e61766d65736800
+    nav_id:=base.Asset_Id{base.hash_combine(MAIN[0],SALT),base.hash_combine(MAIN[1],SALT)}
+    for name,i in ([]string{"map","original"}) {
+        doc:asset.Document
+        id:=nav_id if i==1 else base.Asset_Id{3,1}
+        asset.document_init(&doc,asset.fourcc("NAVM"),id)
+        defer asset.document_destroy(&doc)
+        doc.kind_version=3
+        path:=fmt.tprintf("%s/%s.navmesh",assets,name)
+        testing.expect_value(t,asset.document_save(&doc,path),asset.Error.None)
+    }
+    report:=cook_assets({assets=assets,output=fmt.tprintf("%s/out",folder),
+                         allocator=context.temp_allocator})
+    if !testing.expectf(t,report.error==.None,"%s",report.detail) {return}
+    kept,dropped:=names(&report)
+    testing.expect_value(t,kept,"map.scene original.navmesh ")
+    testing.expect_value(t,dropped,"map.navmesh ")
 }

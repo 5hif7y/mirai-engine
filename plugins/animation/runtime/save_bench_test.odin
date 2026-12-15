@@ -59,8 +59,8 @@ bench_save_capture_of_animated_characters :: proc(t:^testing.T) {
     for row in 0..<core.count(&w.animations) {
         state:=state_get(&w.playback,core.entity_at(&w.animations,row))
         state.clip,state.time,state.playing,state.speed=0,1.25,true,1
-        resize(&state.pose_slab,BONES);resize(&state.bindings,BONES);resize(&state.curves,16)
-        resize(&state.parents,BONES);resize(&state.targets,BONES);resize(&state.rest,BONES)
+        binding_size(&state.pose_slab,BONES);binding_size(&state.bindings,BONES);binding_size(&state.curves,16)
+        binding_size(&state.parents,BONES);binding_size(&state.targets,BONES);binding_size(&state.rest,BONES)
     }
     ref:=test_world_ref(&w)
 
@@ -80,7 +80,7 @@ bench_save_capture_of_animated_characters :: proc(t:^testing.T) {
             asset.types_init(&types)
             document:asset.Scene
             start=time.tick_now()
-            _,capture_error:=scene.capture(ref,&document,&types,{sections=true})
+            _,capture_error:=scene.capture(ref,&document,&types,{saved=true})
             best_document=min(best_document,time.tick_since(start))
             body:serial.Writer
             serial.writer_init(&body)

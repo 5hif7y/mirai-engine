@@ -183,7 +183,7 @@ create_test_plane :: proc(t:^testing.T,kind:terrain.Source_Kind) {
     app:=host.App{allocator=context.allocator,assets=&assets,platform=p}
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     viewport:editor.Viewport
     gui:=editor.Editor_Ui{ctx=ctx,begun=true}
     document:editor.Document
@@ -242,7 +242,7 @@ a_named_terrain_takes_the_name_and_a_missing_heightmap_says_its_path :: proc(t:^
     app:=host.App{allocator=context.allocator,assets=&assets}
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     viewport:editor.Viewport
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits,viewport=&viewport,id_state=631}
     tool:Terrain_Tool;tool_ready(&tool);defer terrain_tool_free(&tool)
@@ -304,7 +304,7 @@ a_volume_created_on_a_heightfield_is_filled_with_its_ground :: proc(t:^testing.T
     app:=host.App{allocator=context.allocator,assets=&assets}
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     viewport:editor.Viewport
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits,viewport=&viewport,id_state=523}
     tool:Terrain_Tool;tool_ready(&tool);defer terrain_tool_free(&tool)
@@ -360,7 +360,7 @@ create_test_heightmap :: proc(t:^testing.T,kind:terrain.Source_Kind) {
     app:=host.App{allocator=context.allocator,assets=&assets,platform=p}
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     viewport:editor.Viewport
     viewport.orbit.target={7,8,9}
     gui:=editor.Editor_Ui{ctx=ctx,begun=true}
@@ -427,7 +427,7 @@ failed_terrain_save_preserves_redo_snapshot_scene_and_committed_bytes :: proc(t:
     app:=host.App{allocator=context.allocator,assets=&assets}
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     viewport:editor.Viewport
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits,viewport=&viewport,id_state=419}
     tool:Terrain_Tool;tool_ready(&tool);defer terrain_tool_free(&tool)
@@ -441,7 +441,7 @@ failed_terrain_save_preserves_redo_snapshot_scene_and_committed_bytes :: proc(t:
     core.add(&world.meshes,operand,erender.Mesh_Renderer{shape=.Cube})
     test_world_settle(&world)
     history.selection_set(&selection,{owner,operand})
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     original:=test_held(t,&assets,relative)
     defer delete(original)
     tool.assets=&assets

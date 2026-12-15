@@ -1,12 +1,13 @@
 package core
 
+import "base:runtime"
 import "core:slice"
 import "core:testing"
 import "mirai:std/base"
 import "mirai:std/serial"
 
 @(private)
-@(test_world,host="Indexed_Shared",editor="Indexed_Editor")
+@(test_world,shared="Indexed_Shared",editor="Indexed_Editor")
 Indexed_World :: struct {
     using world:Test_World,
     parents:Table(Parent),
@@ -24,7 +25,7 @@ Indexed_Editor :: struct {only:Table(Editor_Only)}
 
 @(private) Editor_Only :: struct {}
 
-@(private) @(storage,persist)
+@(private) @(storage,life="persist")
 Progress :: struct {level:f32}
 
 @(test)
@@ -89,5 +90,48 @@ an_indexed_world_info_finds_what_its_lists_hold_and_describes_its_values_once ::
     if testing.expect(t,started.schema!=nil) {
         want:=Progress{level=1}
         testing.expect(t,slice.equal(started.schema.schema.types[started.schema.storages[2].type].default,([^]u8)(&want)[:size_of(Progress)]))
+    }
+
+    // A component with transient fields stores a distinct persistent hash matching serial.schema_persistent.
+    Transient_Mix :: struct {saved:i32,scratch:f32 `mirai:"transient"`}
+    mix_tables:=[1]Table_Info{{name="Transient_Mix",type=Transient_Mix,info=type_info_of(Transient_Mix),place=.World}}
+    mix_info:=World_Info{tables=mix_tables[:]}
+    mix_ws:=world_schema_make(&mix_info)
+    defer world_schema_destroy(mix_ws)
+    if testing.expect(t,mix_ws!=nil) {
+        v:=mix_ws.tables[0]
+        testing.expect(t,v.stored_hash!=0 && v.stored_hash!=v.hash,"transient fields change the persistent layout hash")
+        failed:Value_Schema
+        ok:bool
+        {
+            context.temp_allocator=runtime.nil_allocator()
+            ok=value_schema_init(mix_ws,&failed,v.type)
+        }
+        defer serial.layout_destroy(&failed.layout)
+        testing.expect(t,!ok,"a missing persistent schema must not substitute the in-memory hash")
+    }
+}
+
+@(test)
+world_schema_rejects_invalid_component_metadata :: proc(t:^testing.T) {
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    index,added:=serial.schema_add_type_info(&schema,type_info_of(Progress))
+    if !testing.expect(t,added) {return}
+    for invalid in ([]World_Schema_Entry{
+        {name="Progress",type=index},
+        {library="game",name="Progress",type=index+1},
+        {library="game",name="Progress",type=index,storage=true,derived=true},
+        {library="game",name="Progress",type=index,storage=true,default_unavailable=true},
+        {library="game",name="Progress",type=serial.TYPE_NONE,default_unavailable=true},
+    }) {
+        w:serial.Writer
+        serial.writer_init(&w,0,context.temp_allocator)
+        world_schema_write(&w,&schema,{invalid},42)
+        decoded:serial.Schema
+        rows,_,error:=world_schema_read(serial.writer_bytes(&w),&decoded)
+        if error==.None {serial.schema_destroy(&decoded);delete(rows)}
+        testing.expect_value(t,error,serial.Schema_Error.Invalid_Type)
     }
 }

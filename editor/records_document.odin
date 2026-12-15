@@ -38,7 +38,7 @@ RECORDS_KIND_LABELS :: [asset.Records_Kind]string{.Int="Integer",.Float="Number"
 Records_Documents :: struct {provider:Asset_Document_Provider}
 RECORDS_DOCUMENTS_DEFAULT :: Records_Documents{provider={kinds={0=asset.KIND_RECORDS},count=1,flat={0}}}
 
-@(storage,free="records_document_free")
+@(storage)
 Records_Document :: struct {
     id:base.Asset_Id,
     edit:records.Edit,

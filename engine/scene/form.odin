@@ -246,6 +246,7 @@ form_place :: proc(w:core.World_Ref,form:^Form,asset_types:^asset.Types,desc:Ins
     for &c in form.components {
         if copied && c.membership {continue}
         info:=&w.info.tables[c.table]
+        if !component_stored(info,desc.saved) {continue}
         table:=core.world_table_at(w,info)
         report.components+=len(c.rows)
         named:=0
@@ -342,7 +343,7 @@ Prefab_Form :: struct {
 // one places: when a file of them is another, it is read again. It is of this
 // World and stays in it: a copy of the World (Play, a rollback) starts
 // without them and prepares what it spawns.
-@(storage,copy=false,free="prefab_forms_free")
+@(storage,life="transient")
 Prefab_Forms :: struct {
     items:[dynamic]Prefab_Form,
     entities:[dynamic]core.Entity, // of the rows of the prefab being placed: room for the largest one prepared

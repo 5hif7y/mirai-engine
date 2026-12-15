@@ -74,7 +74,7 @@ documents_restore_data :: proc(s:^Session,data:[]u8) -> string {
     for tab,index in saved.tabs {
         if index>0 && !document_tab_new(s) {return fmt.tprintf("%s could not be opened in a new tab",tab.path)}
         if tab.path!="" {
-            if failure:=scene_open(s,tab.path);failure!=.None {return fmt.tprintf("%s: %s",tab.path,document_error_text(failure))}
+            if failure:=scene_open(s,tab.path);failure!=.None {return fmt.tprintf("%s: %s",tab.path,document_error_text(failure,scene_file(s,tab.path)))}
         }
         s.viewport.orbit,s.viewport.preview_sun=tab.orbit,tab.preview_sun
         select_ids(s,tab.selection)

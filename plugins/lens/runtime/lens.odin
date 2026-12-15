@@ -102,7 +102,7 @@ LENS_SHADERS :: [Lens_Pass]string{
 }
 
 // What the passes of the frame draw with, for each view by its Camera.slot.
-@(storage,host)
+@(storage,life="host")
 Lens_Gpu :: struct {
     pipelines:[Lens_Pass]render.Pipeline,
     views:[1+len(camera.Local_Views{}.items)]View_Lens,

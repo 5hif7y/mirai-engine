@@ -111,10 +111,7 @@ ai_methods_write_the_results_they_declare :: proc(t:^testing.T) {
 
 @(test)
 live_scene_turn_keeps_its_private_worker_and_native_context_without_export :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture)
-    defer free(f)
-    if !prefab_fixture_init(t,f,"live-agent-scratch") {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"live-agent-scratch");if f==nil {return}
     s,m:=&f.s,&f.ai
     s.project_root=f.root
     st:=new(Collab_State)

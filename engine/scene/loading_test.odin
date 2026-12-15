@@ -92,7 +92,7 @@ loading_mesh :: proc(t:^testing.T,p:^Loading_Project,id:base.Asset_Id,bytes:int,
 @(private)
 loading_scene :: proc(t:^testing.T,p:^Loading_Project,id:base.Asset_Id,meshes:[]base.Asset_Id,references:[]Scene_Reference=nil,prefab:=false) {
     document:asset.Scene;asset.scene_init(&document,&p.types,id);defer asset.scene_destroy(&document)
-    if prefab {document.doc.flags+={.Prefab}}
+    if prefab {document.doc.kind=asset.KIND_PREFAB}
     for mesh,i in meshes {
         asset.scene_entity_add(&document,base.Entity_Id(i+1),0,"Model")
         asset.scene_set(&document,base.Entity_Id(i+1),"Loading_Model",&Loading_Model{mesh})
@@ -101,7 +101,7 @@ loading_scene :: proc(t:^testing.T,p:^Loading_Project,id:base.Asset_Id,meshes:[]
         asset.scene_entity_add(&document,base.Entity_Id(100+i),0,"Section")
         asset.scene_set(&document,base.Entity_Id(100+i),"Scene_Reference",&reference)
     }
-    testing.expect_value(t,asset.scene_save(&document,fmt.tprintf("%s/%x-%x.scene",p.folder,id[0],id[1])),asset.Error.None)
+    testing.expect_value(t,asset.scene_save(&document,fmt.tprintf("%s/%x-%x%s",p.folder,id[0],id[1],".prefab" if prefab else ".scene")),asset.Error.None)
 }
 
 // Steps loads frame after frame, each at most until it is done, waiting for
@@ -411,7 +411,7 @@ the_sections_loading_tell_how_far_they_are :: proc(t:^testing.T) {
     {
         lamp:asset.Scene
         file:asset.Asset
-        if !testing.expect_value(t,asset.asset_load(&file,fmt.tprintf("%s/%x-%x.scene",p.folder,LAMP[0],LAMP[1])),asset.Error.None) {return}
+        if !testing.expect_value(t,asset.asset_load(&file,fmt.tprintf("%s/%x-%x.prefab",p.folder,LAMP[0],LAMP[1])),asset.Error.None) {return}
         defer asset.asset_close(&file)
         testing.expect_value(t,asset.scene_from_asset(&lamp,&p.types,&file),asset.Error.None)
         defer asset.scene_destroy(&lamp)

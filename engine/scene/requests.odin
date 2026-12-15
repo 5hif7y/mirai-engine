@@ -25,15 +25,15 @@ Scene_Result :: struct {
 
 // Requests: the game, the player and agents push; this library loads them at
 // the start of the next frame. Loading keeps them.
-@(storage,queue,keep)
+@(storage,queue,life="keep")
 Scene_Requests :: struct {queue:core.Queue(Scene_Request)}
 
 // Events: cleared at each frame, one per request served, after the load.
-@(storage,keep)
+@(storage,life="keep")
 Scene_Results :: struct {using queue:core.Events(Scene_Result)}
 
 // Whether this world already asked for the scene the player was launched with.
-@(storage,keep)
+@(storage,life="keep")
 Scene_Launch :: struct {
     taken:bool,
     first:bool, // the load under way is the one the player was launched with

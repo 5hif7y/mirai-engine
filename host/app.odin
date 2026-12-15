@@ -466,16 +466,15 @@ app_world_create :: proc(app:^App) -> rawptr {
         world_free(app,data,.World)
         return nil
     }
-    tick_rate_follow(app)
+    tick_rate_follow(app,data)
     return data
 }
 
 // The fixed step the Worlds made from now on advance by: the tick rate of the
-// Simulation_Settings of the application, which Project Settings changes.
+// Simulation_Settings of the new World, which Project Settings changes.
 @(private)
-tick_rate_follow :: proc(app:^App) {
-    if app.shared==nil {return}
-    if settings:=core.world_storage_of(core.world_ref(app.shared,app.info,.Shared),core.Simulation_Settings);settings!=nil && settings.tick_rate>0 {
+tick_rate_follow :: proc(app:^App,data:rawptr) {
+    if settings:=core.world_storage_of(core.world_ref(data,app.info),core.Simulation_Settings);settings!=nil && settings.tick_rate>0 {
         app.tick_dt=1/f32(settings.tick_rate)
     }
 }
@@ -562,7 +561,7 @@ world_unregister :: proc(app:^App,data:rawptr) {
 // Makes the World dst a copy of src, all of it or nothing: src is copied into
 // a World of the application, which then trades its contents with dst
 // without allocating. False when memory ran out: dst stays as it was. What
-// the World does not copy (copy=false) stays in dst. The traded contents wait
+// the World does not copy (transient) stays in dst. The traded contents wait
 // in that World for the next replacement, which copies over them without
 // allocating when they fit. marks: when src is a copy core.world_copy_changed
 // keeps of dst, its marks: only what dst changed since that copy is copied
@@ -621,7 +620,7 @@ world_alloc :: proc(app:^App,place:core.Place) -> rawptr {
         world_free(app,data,place)
         return nil
     }
-    if place!=.Editor {app_settings_load(app,data,place)}
+    if place==.World {app_settings_load(app,data)}
     return data
 }
 
@@ -722,7 +721,7 @@ Place_Replacement :: struct {place:core.Place,data,fresh:rawptr}
 
 @(private="file")
 place_replace :: proc(app:^App,m:^core.World_Migration,place:core.Place,data,fresh:rawptr) {
-    if place!=.Editor {app_settings_load(app,fresh,place)}
+    if place==.World {app_settings_load(app,fresh)}
     core.place_migrate(m,place,data,fresh,app.allocator)
     core.world_destroy(m.from,place,data)
     size,old:=max(m.to.sizes[place],1),max(m.from.sizes[place],1)

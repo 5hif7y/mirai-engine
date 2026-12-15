@@ -5,6 +5,9 @@ import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
 import inp "mirai:engine/input"
+import "mirai:engine/save"
+import "mirai:host"
+import "mirai:std/serial"
 import volume "mirai:engine/volume"
 import mm "mirai:std/math"
 import phys "plugins:physics/runtime"
@@ -285,4 +288,73 @@ move_toward_climbs_and_dives_to_a_point_above_or_below :: proc(t:^testing.T) {
     }
     pose,_:=core.get(&f.transforms,hull)
     testing.expectf(t,reached>=0,"the submarine reaches the point below: it is at %v",pose.position)
+}
+
+@(private)
+@(test_world)
+Vehicle_Save_World :: struct {
+    using world:Test_World,
+    ids:core.Table(core.Id),
+    names:core.Table(core.Name),
+    transforms:core.Table(core.Transform),
+    parents:core.Table(core.Parent),
+    hierarchy:core.Hierarchy,
+    transients:core.Table(core.Transient),
+    seats:core.Table(inp.Seat),
+    mounts:core.Table(inp.Mount),
+    saved:core.Table(inp.Saved_Input_Context),
+    contexts:inp.Input_Contexts,
+    requests:inp.Context_Requests,
+    runtime:inp.Seat_States,
+}
+
+@(test)
+a_save_restores_vehicle_and_modal_contexts_on_the_reloaded_seats :: proc(t:^testing.T) {
+    info,ok:=test_info(t,Vehicle_Save_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    app:=host.App{info=&info,allocator=context.allocator}
+    defer delete(app.worlds)
+    w:=cast(^Vehicle_Save_World)host.app_world_create(&app)
+    if !testing.expect(t,w!=nil) {return}
+    defer host.app_world_free(&app,w)
+    ref:=host.app_world_ref(&app,w)
+    // Leave a hole so the loaded seat and owners need different handles.
+    _=core.create(&w.entities)
+    menu,seat,hatch,rider:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    other,temporary:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.ids,menu,core.Id{42})
+    core.add(&w.mounts,hatch,inp.Mount{rider=rider,input_context=VEHICLE_CONTEXT})
+    core.add(&w.transforms,rider,core.TRANSFORM_IDENTITY)
+    core.add(&w.seats,seat,inp.Seat{body=hatch})
+    core.add(&w.seats,other,inp.Seat{slot=1})
+    core.add(&w.seats,temporary,inp.Seat{slot=2})
+    core.add(&w.transients,temporary,core.Transient{})
+    core.world_settle(ref)
+    MENU :: inp.Input_Context(2)
+    MAP :: inp.Input_Context(4)
+    inp.input_context_enter(&w.requests,hatch,seat,VEHICLE_CONTEXT)
+    inp.input_context_enter(&w.requests,core.NONE,other,MAP)
+    inp.input_context_enter(&w.requests,menu,core.NONE,MENU,modal=true)
+    inp.input_context_enter(&w.requests,rider,temporary,inp.Input_Context(3))
+    inp.input_contexts(core.ref(&w.entities),core.read(&w.seats),&w.runtime,&w.contexts,&w.requests,nil)
+    bytes:serial.Writer
+    serial.writer_init(&bytes,0,context.allocator)
+    defer serial.writer_destroy(&bytes)
+    if !testing.expect_value(t,save.capture(ref,nil,context.allocator,&bytes),save.Error.None) {return}
+    testing.expect(t,core.count(&w.saved)==0 && inp.in_context(&w.contexts,hatch))
+    if !testing.expect_value(t,save.restore(ref,&app,serial.writer_bytes(&bytes)),save.Error.None) {return}
+    inp.input_contexts_restore(core.commands_of(ref),&w.saved,core.read(&w.seats),&w.contexts,nil)
+    core.world_settle(ref)
+    inp.input_contexts(core.ref(&w.entities),core.read(&w.seats),&w.runtime,&w.contexts,&w.requests,nil)
+    driver:=inp.local_seat(&w.seats,0)
+    loaded:=inp.body_of(&w.seats,driver)
+    testing.expect(t,driver!=seat && loaded!=hatch && inp.in_context(&w.contexts,loaded))
+    testing.expect(t,inp.in_context(&w.contexts,core.NONE))
+    runtime:=core.ref(&w.runtime)
+    testing.expect_value(t,inp.seat_runtime(runtime,driver).contexts,
+        inp.Context_Stack{layers={0=VEHICLE_CONTEXT,1=MENU},count=2,modal=2})
+    testing.expect_value(t,inp.seat_runtime(runtime,inp.local_seat(&w.seats,1)).contexts,
+        inp.Context_Stack{layers={0=MAP,1=MENU},count=2,modal=2})
+    testing.expect_value(t,core.count(&w.saved),0)
 }

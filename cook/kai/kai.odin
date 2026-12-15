@@ -165,7 +165,7 @@ kind_valid :: proc(types:^asset.Types,bytes:[]u8) -> bool {
     if asset.asset_open(&a,bytes)!=.None {return false}
     defer asset.asset_close(&a)
     if asset.verify(&a,types,"")!="" {return false}
-    if a.blob.header.kind!=asset.KIND_SCENE {return true}
+    if !asset.scene_kind(a.blob.header.kind) {return true}
     scene:asset.Scene
     if asset.scene_read(&scene,types,bytes)!=.None {return false}
     asset.scene_destroy(&scene)

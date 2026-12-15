@@ -212,8 +212,9 @@ In `plugins/multiplayer/runtime`:
   `testing.expect` and `return`.
 - **A correction restores the world: everything the network writes into it must be repeatable.**
   What comes back is the copy of the `World` that the client stores at every tick; state outside it
-  (`host` storages, one per world: the session, the `Journal` of a library) does not come back, and
-  keeps what it needs to reapply (each entry of a journal with the tick it was first applied at).
+  (`life="world_host"` storages, one per world: the session, the `Journal` of a library) does not
+  come back, and keeps what it needs to reapply (each entry of a journal with the tick it was first
+  applied at).
 - **The network does not call the library that simulates nor write its state.** It writes
   `core.Pose_Target`, `core.Remote`, `core.Network`, the `core.Disabled` of replicas
   ([switched off](references/multiplayer.md#what-the-game-declares)) and the replicated

@@ -22,14 +22,22 @@ game_saves :: proc(actions:inp.Frame_Input_Of(Action),saves:^save.Save_Requests,
 
 ## What a save keeps
 
-- The components of every entity, the ones code made too. A `transient` field is not stored and a
-  component stored by an older layout migrates by field name.
+- A save keeps ordinary components, including ones added by code. It skips `transient` fields
+  and migrates older layouts by field name.
+- Use `@(component,life="save")` for runtime progress that should survive a load. A save remaps
+  entity references in those rows. Scenes, the Inspector and undo omit them. Use
+  `@(component,life="runtime")` for results the simulation recomputes after loading.
 - Never a storage: what must survive is a component, the state of a run on a `core.Keep` root
   ([below](#the-state-of-a-run)). Bodies, caches and voices are rebuilt by their libraries from the
   components.
 - Loading replaces the world: every handle changes and events in flight name entities that are
   gone. Hold `core.Id`s, not `core.Entity`, across a load; `core.entity_of(es, id)` finds one.
 - The clock returns to the saved tick. A slot that does not load whole leaves the world as it was.
+- Active [input contexts](../character/actions-seats.md#input-contexts) return in stack order
+  before the first input sample. A driver keeps the vehicle controls under any modal overlay.
+- A character resumes with its velocity, ground and water sample, mode, suspension, slide or
+  mantle progress and [layered moves](../character/layered-moves.md). The first animation sample
+  resumes [actions](../animation/actions.md) once their character set is ready.
 
 ## Requests
 
@@ -49,7 +57,7 @@ game_saves :: proc(actions:inp.Frame_Input_Of(Action),saves:^save.Save_Requests,
 A score, an inventory or the lives are components on a `core.Keep` root: it passes to the scene
 that replaces this one with what hangs from it, a save keeps it and it replicates as any entity.
 The seat of a player is one (`inp.seat_of(seats,body)`); for the run of all, make one once.
-`@(storage,keep)` is for state only an interface shows, as the page of a menu.
+`@(storage,life="keep")` is for state only an interface shows, as the page of a menu.
 
 ```odin
 @(component)
@@ -66,11 +74,11 @@ game_run :: proc(runs:^core.Table(Run,.Read),commands:core.Commands) {
 
 ## Progress that is not a save
 
-A `@(storage,persist)` of plain data is written to the player's profile, outside any slot:
+A `@(storage,life="persist")` of plain data is written to the player's profile, outside any slot:
 achievements, unlocks, the last level. No `Entity`, string, slice, map or pointer fields.
 
 ```odin
-@(storage,persist)
+@(storage,life="persist")
 Progress :: struct {best_ms:u32, unlocked:u32}
 ```
 

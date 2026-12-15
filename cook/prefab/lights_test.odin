@@ -15,8 +15,40 @@ import "mirai:core"
 import render "mirai:engine/render"
 import "mirai:std/base"
 
-@(rodata,private="file")
+@(rodata,private)
 FORMATS:=[?]importer.Format{gltf.FORMAT}
+
+@(private="file")
+Light_Prefab :: struct {
+    types:asset.Types,
+    report:importer.Import_Report,
+    scene:asset.Scene,
+}
+
+@(private="file",deferred_out=light_prefab_free)
+light_prefab :: proc(t:^testing.T,model:^importer.Imported_Model,folder,name:string,id:base.Asset_Id,loc:=#caller_location) -> ^Light_Prefab {
+    f:=new(Light_Prefab)
+    asset.types_init(&f.types)
+    f.report.allocator=context.allocator
+    if len(model.meshes)>0 {f.report.mesh_ids=make([]base.Asset_Id,len(model.meshes))}
+    path:=fmt.tprintf("%s/%s.prefab",folder,name)
+    _,err:=model_prefab(model,&f.report,&f.types,import_world(t),id,name,path)
+    if !testing.expect_value(t,err,Error.None,loc=loc) ||
+       !testing.expect_value(t,asset.scene_load(&f.scene,&f.types,path),asset.Error.None,loc=loc) {
+        light_prefab_free(f)
+        return nil
+    }
+    return f
+}
+
+@(private="file")
+light_prefab_free :: proc(f:^Light_Prefab) {
+    if f==nil {return}
+    asset.scene_destroy(&f.scene)
+    importer.report_destroy(&f.report)
+    asset.types_destroy(&f.types)
+    free(f)
+}
 
 // The punctual lights of a glTF reach its prefab in the entity of their node,
 // in the same units: a sun, a point without a range given one, and a spot
@@ -26,7 +58,6 @@ imported_lights_are_the_lights_of_their_entities :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"lights")
     if folder=="" {return}
     source:=fmt.tprintf("%s/lights.gltf",folder)
-    path:=fmt.tprintf("%s/lights.scene",folder)
     positions:=[9]f32{0,0,0,1,0,0,0,1,0}
     encoded,_:=base64.encode(mem.slice_to_bytes(positions[:]),allocator=context.temp_allocator)
     text:=strings.concatenate({`{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,2,3]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,`,encoded,`"}],
@@ -40,26 +71,16 @@ imported_lights_are_the_lights_of_their_entities :: proc(t:^testing.T) {
     model,error:=importer.import_model(source,FORMATS[:])
     if !testing.expectf(t,error.code==.None,"%v: %s",error.code,error.message) {return}
     defer importer.model_destroy(&model)
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    assets:=importer.Import_Report{allocator=context.allocator}
-    defer importer.report_destroy(&assets)
-    _,write_error:=model_prefab(&model,&assets,&types,import_world(t),{1,2},"lights",path)
-    if !testing.expect_value(t,write_error,Error.None) {return}
-    scene:asset.Scene
-    if !testing.expect_value(t,asset.scene_load(&scene,&types,path),asset.Error.None) {return}
-    defer asset.scene_destroy(&scene)
-    entity_of :: proc(scene:^asset.Scene,name:string) -> base.Entity_Id {
-        for i in 0..<asset.scene_entity_count(scene) {if record:=asset.scene_entity(scene,i);record.name==name {return record.id}}
-        return 0
-    }
-    sun,is_sun:=asset.scene_get(&scene,entity_of(&scene,"Sun"),"Sun",render.Sun)
+    lights:=light_prefab(t,&model,folder,"lights",{1,2})
+    if lights==nil {return}
+    sun,is_sun:=asset.scene_get(&lights.scene,entity_of(&lights.scene,"Sun"),"Sun",render.Sun)
     testing.expectf(t,is_sun && sun.illuminance==3000 && sun.color=={1,0.9,0.8} && sun.disc,"a directional light is a sun in lux: %v",sun)
-    point,is_point:=asset.scene_get(&scene,entity_of(&scene,"Bulb"),"Point_Light",render.Point_Light)
+    point,is_point:=asset.scene_get(&lights.scene,entity_of(&lights.scene,"Bulb"),"Point_Light",render.Point_Light)
     testing.expectf(t,is_point && point.intensity==50 && abs(point.range-10)<1e-4,"a point in candela, as far as it gives 0.5 lux: %v",point)
-    spot,is_spot:=asset.scene_get(&scene,entity_of(&scene,"Spot"),"Spot_Light",render.Spot_Light)
+    spot,is_spot:=asset.scene_get(&lights.scene,entity_of(&lights.scene,"Spot"),"Spot_Light",render.Spot_Light)
     testing.expectf(t,is_spot && spot.intensity==40 && spot.range==12 && spot.angle==render.SPOT_MAX,"a spot keeps its outer cone, cut to 89°: %v",spot)
     testing.expectf(t,abs(spot.inner*spot.angle-0.2)<1e-5,"and its inner cone, as a share of the outer one: %v",spot.inner)
-    testing.expect(t,len(assets.warnings)==1 && strings.contains(assets.warnings[0],"Spot"),"the cut cone is reported")
+    testing.expect(t,len(lights.report.warnings)==1 && strings.contains(lights.report.warnings[0],"Spot"),"the cut cone is reported")
 }
 
 // A rectangle reaches its prefab as a Rect_Light sized by the scale of its
@@ -69,7 +90,6 @@ imported_rectangles_are_rect_lights_sized_by_their_entity :: proc(t:^testing.T) 
     folder:=base.test_folder(t,"rect-lights")
     if folder=="" {return}
     source:=fmt.tprintf("%s/rect-lights.usda",folder)
-    path:=fmt.tprintf("%s/rect-lights.scene",folder)
     text:=`#usda 1.0
 (
     metersPerUnit = 1
@@ -101,24 +121,14 @@ def Mesh "Floor"
     model,error:=importer.import_model(source,formats[:])
     if !testing.expectf(t,error.code==.None,"%v: %s",error.code,error.message) {return}
     defer importer.model_destroy(&model)
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    assets:=importer.Import_Report{allocator=context.allocator}
-    defer importer.report_destroy(&assets)
-    _,write_error:=model_prefab(&model,&assets,&types,import_world(t),{1,2},"rect-lights",path)
-    if !testing.expect_value(t,write_error,Error.None) {return}
-    scene:asset.Scene
-    if !testing.expect_value(t,asset.scene_load(&scene,&types,path),asset.Error.None) {return}
-    defer asset.scene_destroy(&scene)
-    entity_of :: proc(scene:^asset.Scene,name:string) -> base.Entity_Id {
-        for i in 0..<asset.scene_entity_count(scene) {if record:=asset.scene_entity(scene,i);record.name==name {return record.id}}
-        return 0
-    }
-    panel:=entity_of(&scene,"Panel")
-    rect,is_rect:=asset.scene_get(&scene,panel,"Rect_Light",render.Rect_Light)
+    lights:=light_prefab(t,&model,folder,"rect-lights",{1,2})
+    if lights==nil {return}
+    panel:=entity_of(&lights.scene,"Panel")
+    rect,is_rect:=asset.scene_get(&lights.scene,panel,"Rect_Light",render.Rect_Light)
     testing.expectf(t,is_rect && rect.luminance==300 && abs(rect.range-math.sqrt(f32(300*2*0.5)/0.5))<1e-3,"a rectangle in nits, as far as its candelas give 0.5 lux: %v",rect)
-    transform,has_transform:=asset.scene_get(&scene,panel,"Transform",core.Transform)
+    transform,has_transform:=asset.scene_get(&lights.scene,panel,"Transform",core.Transform)
     testing.expectf(t,has_transform && abs(transform.scale.x-2)<1e-6 && abs(transform.scale.y-1.5)<1e-6 && transform.scale.z==1,"its size scales its entity: %v",transform.scale)
-    point,is_point:=asset.scene_get(&scene,entity_of(&scene,"Bulb"),"Point_Light",render.Point_Light)
+    point,is_point:=asset.scene_get(&lights.scene,entity_of(&lights.scene,"Bulb"),"Point_Light",render.Point_Light)
     testing.expectf(t,is_point && abs(point.radius-0.1)<1e-6,"a point keeps the radius of its sphere: %v",point)
 }
 
@@ -129,7 +139,6 @@ def Mesh "Floor"
 imported_lights_keep_shadows_multipliers_tube_length_and_hidden :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"light-options")
     if folder=="" {return}
-    path:=fmt.tprintf("%s/light_options.scene",folder)
     model:=importer.Imported_Model{
         name="light_options",
         nodes={
@@ -168,32 +177,22 @@ imported_lights_keep_shadows_multipliers_tube_length_and_hidden :: proc(t:^testi
             },
         },
     }
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    assets:=importer.Import_Report{allocator=context.allocator}
-    defer importer.report_destroy(&assets)
-    _,write_error:=model_prefab(&model,&assets,&types,import_world(t),{2,3},"light_options",path)
-    if !testing.expect_value(t,write_error,Error.None) {return}
-    scene:asset.Scene
-    if !testing.expect_value(t,asset.scene_load(&scene,&types,path),asset.Error.None) {return}
-    defer asset.scene_destroy(&scene)
-    entity_of :: proc(scene:^asset.Scene,name:string) -> base.Entity_Id {
-        for i in 0..<asset.scene_entity_count(scene) {if record:=asset.scene_entity(scene,i);record.name==name {return record.id}}
-        return 0
-    }
-    tube_id:=entity_of(&scene,"FillTube")
-    pt,ok_pt:=asset.scene_get(&scene,tube_id,"Point_Light",render.Point_Light)
-    tr,ok_tr:=asset.scene_get(&scene,tube_id,"Transform",core.Transform)
+    lights:=light_prefab(t,&model,folder,"light_options",{2,3})
+    if lights==nil {return}
+    tube_id:=entity_of(&lights.scene,"FillTube")
+    pt,ok_pt:=asset.scene_get(&lights.scene,tube_id,"Point_Light",render.Point_Light)
+    tr,ok_tr:=asset.scene_get(&lights.scene,tube_id,"Transform",core.Transform)
     testing.expectf(t,ok_pt && !pt.shadows && abs(pt.indirect-1.4)<1e-5 && abs(pt.scattering-0.5)<1e-5 && abs(pt.radius-0.05)<1e-5,"fill tube light fields preserved: %v",pt)
     testing.expectf(t,ok_tr && abs(pt.length-0.8)<1e-5 && tr.scale=={1,1,1},"a tube of 0.8 m with its entity unscaled: %v %v",pt.length,tr.scale)
-    cap,ok_cap:=asset.scene_get(&scene,entity_of(&scene,"Cap"),"Transform",core.Transform)
+    cap,ok_cap:=asset.scene_get(&lights.scene,entity_of(&lights.scene,"Cap"),"Transform",core.Transform)
     testing.expectf(t,ok_cap && cap.scale=={0.5,0.5,0.5},"the child of the tube keeps its own scale: %v",cap.scale)
-    testing.expectf(t,len(assets.warnings)==0,"nothing to warn of: %v",assets.warnings)
-    _,tube_hidden:=asset.scene_get(&scene,tube_id,"Hidden",render.Hidden)
+    testing.expectf(t,len(lights.report.warnings)==0,"nothing to warn of: %v",lights.report.warnings)
+    _,tube_hidden:=asset.scene_get(&lights.scene,tube_id,"Hidden",render.Hidden)
     testing.expect(t,!tube_hidden,"visible light is not hidden")
 
-    off_id:=entity_of(&scene,"OffSpot")
-    sp,ok_sp:=asset.scene_get(&scene,off_id,"Spot_Light",render.Spot_Light)
-    _,off_hidden:=asset.scene_get(&scene,off_id,"Hidden",render.Hidden)
+    off_id:=entity_of(&lights.scene,"OffSpot")
+    sp,ok_sp:=asset.scene_get(&lights.scene,off_id,"Spot_Light",render.Spot_Light)
+    _,off_hidden:=asset.scene_get(&lights.scene,off_id,"Hidden",render.Hidden)
     testing.expectf(t,ok_sp && !sp.shadows && sp.indirect==0 && sp.scattering==0,"off spot preserves flags: %v",sp)
     testing.expect(t,off_hidden,"invisible light carries Hidden")
 
@@ -213,26 +212,19 @@ imported_lights_keep_shadows_multipliers_tube_length_and_hidden :: proc(t:^testi
             },
         },
     }
-    bad_path:=fmt.tprintf("%s/hostile_lights.scene",folder)
-    bad_assets:=importer.Import_Report{allocator=context.allocator}
-    defer importer.report_destroy(&bad_assets)
-    _,bad_err:=model_prefab(&bad,&bad_assets,&types,import_world(t),{2,4},"hostile_lights",bad_path)
-    if !testing.expect_value(t,bad_err,Error.None) {return}
-    bad_scene:asset.Scene
-    if !testing.expect_value(t,asset.scene_load(&bad_scene,&types,bad_path),asset.Error.None) {return}
-    defer asset.scene_destroy(&bad_scene)
+    hostile:=light_prefab(t,&bad,folder,"hostile_lights",{2,4})
+    if hostile==nil {return}
     for node_name in ([]string{"BadInf","BadNeg"}) {
-        id:=entity_of(&bad_scene,node_name)
-        p,ok_p:=asset.scene_get(&bad_scene,id,"Point_Light",render.Point_Light)
-        tr_b,ok_tr_b:=asset.scene_get(&bad_scene,id,"Transform",core.Transform)
+        id:=entity_of(&hostile.scene,node_name)
+        p,ok_p:=asset.scene_get(&hostile.scene,id,"Point_Light",render.Point_Light)
+        tr_b,ok_tr_b:=asset.scene_get(&hostile.scene,id,"Transform",core.Transform)
         testing.expectf(t,ok_p && p.radius==render.POINT_LIGHT_DEFAULT.radius && p.indirect==1 && p.scattering==1,"%s fell back cleanly: %v",node_name,p)
         testing.expectf(t,ok_tr_b && tr_b.scale=={1,1,1},"%s kept finite unit scale: %v",node_name,tr_b.scale)
     }
-    testing.expectf(t,len(bad_assets.warnings)==8,"every invalid field reported a warning: %d",len(bad_assets.warnings))
+    testing.expectf(t,len(hostile.report.warnings)==8,"every invalid field reported a warning: %d",len(hostile.report.warnings))
 
     // USD CylinderLight + inputs:shadow:enable = false flows through import -> prefab.
     usd_source:=fmt.tprintf("%s/tube.usda",folder)
-    usd_path:=fmt.tprintf("%s/tube.scene",folder)
     usd_text:=`#usda 1.0
 (
     metersPerUnit = 0.01
@@ -261,16 +253,11 @@ def Mesh "Floor"
     usd_model,usd_err:=importer.import_model(usd_source,usd_formats[:])
     if !testing.expectf(t,usd_err.code==.None,"%v: %s",usd_err.code,usd_err.message) {return}
     defer importer.model_destroy(&usd_model)
-    usd_assets:=importer.Import_Report{allocator=context.allocator}
-    defer importer.report_destroy(&usd_assets)
-    _,usd_write_err:=model_prefab(&usd_model,&usd_assets,&types,import_world(t),{2,5},"tube",usd_path)
-    if !testing.expect_value(t,usd_write_err,Error.None) {return}
-    usd_scene:asset.Scene
-    if !testing.expect_value(t,asset.scene_load(&usd_scene,&types,usd_path),asset.Error.None) {return}
-    defer asset.scene_destroy(&usd_scene)
-    neon_id:=entity_of(&usd_scene,"NeonTube")
-    neon_pt,ok_neon:=asset.scene_get(&usd_scene,neon_id,"Point_Light",render.Point_Light)
-    neon_tr,ok_neon_tr:=asset.scene_get(&usd_scene,neon_id,"Transform",core.Transform)
+    neon:=light_prefab(t,&usd_model,folder,"tube",{2,5})
+    if neon==nil {return}
+    neon_id:=entity_of(&neon.scene,"NeonTube")
+    neon_pt,ok_neon:=asset.scene_get(&neon.scene,neon_id,"Point_Light",render.Point_Light)
+    neon_tr,ok_neon_tr:=asset.scene_get(&neon.scene,neon_id,"Transform",core.Transform)
     testing.expectf(t,ok_neon && !neon_pt.shadows && abs(neon_pt.radius-0.05)<1e-4,"USD CylinderLight shadow:enable=false and 5cm radius: %v",neon_pt)
     testing.expectf(t,ok_neon_tr && abs(neon_pt.length-1.6)<1e-4 && neon_tr.scale=={2,1,1},"USD CylinderLight 80 cm by its scale of 2, in metres, its scale kept: %v %v",neon_pt.length,neon_tr.scale)
 }

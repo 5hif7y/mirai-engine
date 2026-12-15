@@ -214,7 +214,7 @@ program_grounding_diagnostic :: proc(world:core.World_Ref,entity:core.Entity,slo
     playback:=core.world_storage_of(world,anim.Playback)
     if modifiers==nil || playback==nil {return}
     rig:=anim.modifier_rig(core.ref(modifiers),entity)
-    record:=&rig.grounding[0].record if rig!=nil && len(rig.grounding)>0 else nil
+    record:=&rig.grounding[0].record if len(rig.grounding)>0 else nil
     state:^anim.Playing
     for &value in playback.states {if value.entity==entity {state=&value;break}}
     if record==nil || !record.initialized || record.count<1 || record.count>anim.GROUNDING_LEGS || state==nil || !state.pose_ready {return}

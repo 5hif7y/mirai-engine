@@ -112,7 +112,7 @@ Kai_View :: struct {
 
 Kai_State :: struct {
     project:ka.Project,
-    watch:platform.Watch,
+    rescan:bool, // an event arrived while a job owned the workspace
     watching:bool,
     touched:bool,          // files changed since the last snapshot
     touched_at:f64,
@@ -244,11 +244,8 @@ kai_attach :: proc(s:^Session,create:bool) -> vcs.Error {
     k.state=st
     if s.edits!=nil {st.seen_state,st.seen_epoch=s.edits.serial,s.edits.epoch}
     if s.app!=nil && s.app.platform!=nil {
-        if watch,error:=platform.watch_create(s.app.platform,{path=s.project_root,recursive=true,file_capacity=1<<16});error==.None {
-            st.watch,st.watching=watch,true
-        } else {
-            log.warnf("the files of %s are not watched (%v): a snapshot reads the whole folder",s.project_root,error)
-        }
+        st.watching=host.app_watch_project(s.app,s.project_root,s,kai_project_events)
+        if !st.watching {log.warnf("the files of %s are not watched: a snapshot reads the whole folder",s.project_root)}
     }
     kai_team_open(s)
     kai_read(s)
@@ -263,7 +260,6 @@ kai_close :: proc(s:^Session) {
     k.status,k.error=.Untried,.None
     if k.state==nil {return}
     st:=k.state
-    if st.watching && s.app!=nil && s.app.platform!=nil {platform.watch_destroy(s.app.platform,st.watch)}
     kai_detail_close(st)
     ka.project_close(&st.project)
     vmem.arena_destroy(&st.arena)
@@ -298,25 +294,30 @@ kai_touched_relative :: proc(s:^Session,relative:string) {
     st.touched,st.touched_at=true,platform.clock_seconds()
 }
 
+@(private)
+kai_project_events :: proc(user:rawptr,events:[]platform.Watch_Event,overflow:bool) {
+    s:=(^Session)(user)
+    st:=s.kai.state
+    if st==nil {return}
+    if kai_job_holds_project(s) {st.rescan||=overflow || len(events)>0;return}
+    if overflow || st.rescan {
+        vcs.workspace_touched(&st.project.workspace,nil,false)
+        st.touched,st.touched_at,st.rescan=true,platform.clock_seconds(),false
+        return
+    }
+    for e in events {if !vcs.structural(e.path) {kai_touched_relative(s,e.path)}}
+}
+
 // What runs between frames: the watch of the folder, the authors of the steps
 // since, and a snapshot once the files are quiet.
 kai_poll :: proc(s:^Session) {
     kai_open(s)
     kai_team_poll(s)
-    w:=kai_workspace(s)
-    if w==nil {return}
+    if s.kai==nil {return}
     st:=s.kai.state
-    if st.watching {
-        events:[64]platform.Watch_Event
-        count,_:=platform.watch_poll(s.app.platform,st.watch,KAI_WATCH_BUDGET,events[:])
-        for e in events[:count] {
-            if !vcs.structural(e.path) {kai_touched_relative(s,e.path)}
-        }
-        if platform.watch_stats(s.app.platform,st.watch).untracked>0 {
-            vcs.workspace_touched(w,nil,false)
-            st.touched,st.touched_at=true,platform.clock_seconds()
-        }
-    }
+    if st==nil {return}
+    if st.watching {host.app_watch_project_poll(s.app,KAI_WATCH_BUDGET)}
+    if kai_workspace(s)==nil {return}
     kai_authors_follow(s)
     if !st.touched || platform.clock_seconds()-st.touched_at<KAI_QUIET || !kai_files_settled(s) {return}
     // A snapshot the files refuse is said once, until one goes through: the tab shows what was recorded last.

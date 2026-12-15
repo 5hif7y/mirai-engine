@@ -81,10 +81,11 @@ spatial_socket :: proc(rig:core.Entity,socket:string,offset:mm.Transform=mm.TRAN
 spatial_offset :: proc "contextless" (target:Spatial_Target) -> mm.Transform {return {target.position,target.rotation,target.scale}}
 
 // Its bone or socket is resolved once per rig, skeleton and binding.
+SPATIAL_TARGET_DEPTH :: 128
 Spatial_Target_Binding :: struct {
     target:Spatial_Target,
     revision,skeleton_revision:u64,
-    path:[dynamic]i32, // from the bone to the root
+    bone:i32,
     socket:mm.Transform,
     ready:bool,
 }
@@ -139,21 +140,28 @@ spatial_target_sample :: proc(target:Spatial_Target,binding:^Spatial_Target_Bind
     if source==nil || source.seen!=(frame if frame!=0 else playback.frame) || len(playing_pose(source,.Sampled))!=len(playing_topology(source).parents) {return mm.TRANSFORM_IDENTITY,false}
     if !binding.ready || !spatial_same_reference(binding.target,target) || binding.revision!=source.bound || binding.skeleton_revision!=source.skeleton_revision {
         binding.ready=false
-        clear(&binding.path)
         binding.socket=mm.TRANSFORM_IDENTITY
         bone:=-1
         if target.kind==.Bone {bone=bone_find(source,target.name)}
         else {bone,binding.socket=spatial_socket_find(source,target.name)}
-        if bone<0 || reserve(&binding.path,len(playing_topology(source).parents))!=nil {return mm.TRANSFORM_IDENTITY,false}
-        for index:=bone;index>=0;index=int(playing_topology(source).parents[index]) {
-            if index>=len(playing_topology(source).parents) || playing_topology(source).parents[index]>=i32(index) {return mm.TRANSFORM_IDENTITY,false}
-            append(&binding.path,i32(index))
-        }
+        if bone<0 {return mm.TRANSFORM_IDENTITY,false}
+        binding.bone=i32(bone)
         binding.target=target
         binding.revision,binding.skeleton_revision,binding.ready=source.bound,source.skeleton_revision,true
     }
     result=mm.TRANSFORM_IDENTITY
-    #reverse for index in binding.path {
+    ancestry:=playing_topology(source).parents[:]
+    chain:[SPATIAL_TARGET_DEPTH]i32
+    count:=0
+    for index:=binding.bone;index>=0;index=ancestry[index] {
+        if int(index)>=len(ancestry) || ancestry[index]>=index || count>=len(chain) {
+            binding.ready=false
+            return mm.TRANSFORM_IDENTITY,false
+        }
+        chain[count]=index
+        count+=1
+    }
+    #reverse for index in chain[:count] {
         if index==0 && source.skeleton!={} {
             actor,found:=constraint_world(transforms,parents,core.read(worlds),source.entity)
             if !found {return mm.TRANSFORM_IDENTITY,false}
@@ -195,7 +203,7 @@ Follow_Binding :: struct {
 }
 
 @(private)
-follow_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,$A),root_transform:mm.Transform,playback:^Playback) -> bool {
+follow_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:Modifier_View,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,$A),root_transform:mm.Transform,playback:^Playback) -> bool {
     if len(pose.follow)==0 {return true}
     if !lib.pose_world(playing_topology(state).parents[:],playing_pose(state,.Local),playing_pose(state,.World),root_transform) {pose_problem(inputs.problems,state.entity);return false}
     valid:=true

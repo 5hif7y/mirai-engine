@@ -184,8 +184,7 @@ records_defaults :: proc(a:^Asset,view:Records_View,schema:^serial.Schema,type:s
 records_type :: proc(view:Records_View) -> string {return serial.text_field(view.info.type[:])}
 
 // What makes a table invalid, as a message that says how to fix it, and the
-// row it is about (-1: none); "" for a valid one. A name is a word of ASCII
-// letters, digits and _, unique in the table; an id is not 0 and is unique.
+// row it is about (-1: none). Names and nonzero ids are unique within the table.
 records_problem :: proc(view:Records_View) -> (row:int,message:string) {
     if view.info==nil {return -1,"the table names no type of rows"}
     if problem:=records_type_problem(serial.text_field(view.info.type[:]));problem!="" {return -1,problem}
@@ -201,18 +200,26 @@ records_problem :: proc(view:Records_View) -> (row:int,message:string) {
         if seen_ids[id] {return at,"two rows have one id: give one of them another"}
         seen_ids[id]=true
         name:=serial.text_field(view.names[at][:])
-        if !records_name_valid(name) || len(name)>=RECORDS_NAME {return at,"the name of a row is a word of ASCII letters, digits and _, shorter than 64 bytes"}
+        if !records_name_valid(name) {return at,RECORDS_NAME_RULE}
         if seen_names[name] {return at,"two rows have one name: rename one of them"}
         seen_names[name]=true
     }
     return -1,""
 }
 
+RECORDS_NAME_RULE :: "use 1 to 63 ASCII letters, digits, underscores, hyphens or internal spaces for a row name"
+
 records_name_valid :: proc(name:string) -> bool {
-    if name=="" {return false}
+    return len(name)<RECORDS_NAME && records_word(name,true)
+}
+
+@(private)
+records_word :: proc(name:string,row:bool) -> bool {
+    if name=="" || name[0]==' ' || name[len(name)-1]==' ' {return false}
     for c in transmute([]u8)name {
         switch c {
         case 'a'..='z','A'..='Z','0'..='9','_':
+        case ' ','-': if !row {return false}
         case: return false
         }
     }
@@ -226,7 +233,7 @@ KEYWORDS :: [?]string{"asm","auto_cast","bit_field","bit_set","break","case","ca
 // Whether a name is one Odin takes for a field, a type or a member: a
 // letter or _ and then letters, digits and _, and no keyword.
 records_identifier :: proc(name:string) -> bool {
-    if name=="" || name=="_" || name[0]>='0' && name[0]<='9' || !records_name_valid(name) {return false}
+    if name=="" || name=="_" || name[0]>='0' && name[0]<='9' || !records_word(name,false) {return false}
     for keyword in KEYWORDS {
         if name==keyword {return false}
     }

@@ -20,7 +20,7 @@ the_nearest_heightfield_chunks_keep_the_color_of_their_ground :: proc(t:^testing
     r:=new(gpu.Renderer);defer free(r)
     r.allocator=context.allocator
     r.settings.ground_chunks=4
-    sync:render.Render_Sync;defer render.sync_free(&sync)
+    sync:render.Render_Sync;defer render.render_sync_free(&sync)
     field,volume:=base.Asset_Id{93,7},base.Asset_Id{93,8}
     append(&w.data.entries,Data_Source{id=field},Data_Source{id=volume})
     defer clear(&w.data.entries)

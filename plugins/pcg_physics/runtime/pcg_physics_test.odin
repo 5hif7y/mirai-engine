@@ -249,7 +249,7 @@ filter_overlaps_takes_out_what_stands_inside_a_collider_in_order :: proc(t:^test
             n,valid:=pcg_physics_filter_overlaps(core.ref(&state),again[:],b.frame,b.half)
             testing.expectf(t,!valid && n==2 && again[0].id==2,"%v",b)
         }
-        phys.state_destroy(&state)
+        phys.physics_state_free(&state)
     }
     none:[1]pcg.Placed
     n,ok:=pcg_physics_filter_overlaps({},none[:],mm.TRANSFORM_IDENTITY,{1,1,1})

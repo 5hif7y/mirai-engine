@@ -233,7 +233,7 @@ Bind_Test_World :: struct {
 }
 @(private) Bind_Test_Health :: struct {value:f32,most:f32}
 
-@(private) @(storage,setting="machine")
+@(private) @(storage,life="machine")
 Bind_Test_Match :: struct {seconds:f32}
 
 @(test)
@@ -731,7 +731,7 @@ Two_Way_Test_World :: struct {
     using world:Test_World,
     settings:Two_Way_Settings,
 }
-@(private) @(storage,setting="machine")
+@(private) @(storage,life="machine")
 Two_Way_Settings :: struct {
     muted:bool,
     volume:f32,
@@ -1029,4 +1029,46 @@ a_surface_reports_overflow_and_rebuilds_only_when_it_can_grow :: proc(t:^testing
         testing.expectf(t,strings.contains(message,"Text" if limited else "Commands") &&
                          strings.contains(message,"Reduce"),"actionable overflow: %s",message)
     }
+}
+
+@(test)
+semantic_sources_refresh_expressions_without_permitting_writes :: proc(t:^testing.T) {
+    Provider :: struct {provider:host.UI_Bind_Provider}
+    info:=core.World_Info{storages=[]core.Storage_Info{{
+        place=.Shared,info=type_info_of(Provider),
+        default=proc(dst:rawptr) {
+            (^Provider)(dst).provider={namespace="stats",
+                resolve=proc(_:^core.World_Info,path:string) -> (host.UI_Bind,bool) {
+                    return {read=proc(w:core.World_Read,e:core.Entity,key:int,set:^core.Record_Set) -> (host.UI_Bind_Value,bool) {
+                        return {number=(^f32)(w.data)^},e==7
+                    }},path=="health"
+                },
+            }
+        },
+    }}}
+    health:=f32(75)
+    gui:=Gui{allocator=context.allocator}
+    defer gui_free(&gui)
+    world:=core.world_ref(&health,&info)
+    b:=Bind{gui=&gui,world=core.world_read(world),write=world}
+    h:=bind_host(&b)
+    tree:ui.Widget_Tree
+    if !testing.expect(t,ui.tree_init(&tree)) {return}
+    defer ui.tree_destroy(&tree)
+    ui.tree_node(&tree,-1,{kind=.Text,name="hp",text="{@stats.health / 5:0}",bind_visible="@stats.health > 0"})
+    inst:ui.Tree_Instance
+    if !testing.expect(t,ui.tree_instance_init(&inst,&tree,&h)) {return}
+    defer ui.tree_instance_destroy(&inst)
+    for c in ([]struct{value:f32,changed:bool,text:string}{{75,true,"15"},{75,false,"15"},{0,true,"0"}}) {
+        health=c.value
+        changed,missing:=ui.tree_values_refresh(&inst,&h,7)
+        testing.expect(t,missing==0 && changed==c.changed)
+        detail:=ui.tree_inspect(&tree,&inst,0,{400,300},"","")
+        testing.expect(t,len(detail.bindings)==2 && detail.bindings[1].value==c.text)
+    }
+    name:=base.name_hash("@stats.health")
+    testing.expect(t,h.edit(h.user,name,7)==nil)
+    _,missing:=ui.tree_values_refresh(&inst,&h,8)
+    testing.expect_value(t,missing,name)
+    testing.expect_value(t,len(gui.sources),1)
 }

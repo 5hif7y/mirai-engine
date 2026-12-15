@@ -2,17 +2,14 @@
 
 Code: `prefabs.odin`, `api_prefab.odin`.
 
-- A prefab is a `.scene` whose header says Prefab, with exactly one root
-  ([what makes one](../../mirai-assets/references/scenes.md#prefab)): its maker chooses it (Create
-  > Prefab, File > New prefab, `prefab_create` of a selection, `scene.new` with `kind`) and
-  `kind` in a `scene.write` document, which File > Make prefab and Make scene send, changes it.
-  The browser gives it its color, icon and filter from that header (`asset_file_color`,
-  `asset_file_icon`, `content_file_category`), a field of scenes takes it, a drop places it as a
-  linked instance where another scene hangs as a section, and `asset.list` says `prefab` of each
-  scene.
+- A [prefab](../../mirai-assets/references/scenes.md#prefab) is a `.prefab` with one root.
+  Create one via Create > Prefab, File > New prefab, `prefab_create` on a selection or
+  `scene.new` with `kind`. Only an unsaved document can change kind with `scene.write`.
+  The browser and `asset.list` filter on the asset kind. A drop places a linked instance
+  for a prefab and a section for a `.scene`.
 - An **instance** is a subtree of the document linked to a prefab; its entities (the **members**)
-  have the effective values in the `World`. A scene that is not a prefab is not instantiated
-  (`Not_Found`, which says why): it hangs from a `Scene_Reference`.
+  have the effective values in the `World`. Trying to instantiate a level returns `Not_Found`.
+  Place it as a section with a `Scene_Reference`.
 - An instance is two components of its entities
   ([format](../../mirai-assets/references/scenes.md#prefab-instances)): `scene.Prefab_Instance` on
   its root (the prefab and its stamp when the instance was last brought up to date with it) and
@@ -102,14 +99,11 @@ instance, a click chooses the member.
 
 - Double click in Assets or on an instance's icon opens it in a tab (`file_open_path`); the scene
   and its changes stay in its own. It is edited with the common tools, written to the same
-  `.scene` keeping identity, and has its own history.
-- A tab is a prefab's while its document is one (`Document.prefab`, read from the header and
-  changed by `scene.write` `kind`; `document_is_prefab`): it opens beside the scene instead of
+  `.prefab` keeping identity, and has its own history.
+- The tab reads `Document.prefab` from the header kind. A prefab opens beside the scene instead of
   taking its tab, with the prefab icon, the variants and the preview sunlight; its view modes are
   those of any scene.
-- Writing refuses a prefab without exactly one root (`Not_One_Root`, with how to fix it), and making
-  a scene a prefab refuses the same; made a scene, the instances other files placed of it stay as
-  they are.
+- Writing refuses a prefab without exactly one root (`Not_One_Root`).
 - Preview sunlight is a preview sun active on opening, with a neutral environment and grid: it only
   changes the renderer, never entities, assets, bounds, selection or history, and on returning to
   the scene its lighting is restored. It is the studio light (`studio_lighting`), which a scene

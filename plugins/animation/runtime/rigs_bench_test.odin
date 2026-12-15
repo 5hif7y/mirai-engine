@@ -57,11 +57,10 @@ bench_rig_dispatch_and_multi_ik_scaling :: proc(t:^testing.T) {
                         for &state in states {
                 if !testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{problems=&problems},nil,{},mm.TRANSFORM_IDENTITY,1.0/60)) {return}
             }
-            state_bytes:=0
-            for &rig in modifiers.rigs {
-                state_bytes+=cap(rig.twist_states)*size_of(Twist_Binding)+cap(rig.dynamics_states)*size_of(Dynamics_Binding)+cap(rig.multi_states)*size_of(Multi_IK_Binding)
-                for &binding in rig.multi_states {state_bytes+=cap(binding.backup)*size_of(mm.Transform)}
-            }
+            state_bytes:=cap(modifiers.twist_states.values)*size_of(Twist_Binding)+
+                cap(modifiers.dynamics_states.values)*size_of(Dynamics_Binding)+
+                cap(modifiers.multi_states.values)*size_of(Multi_IK_Binding)+
+                cap(modifiers.backup)*size_of(mm.Transform)
             log.infof("rig dispatch, %d rigs, %s: %d capacity bytes for solver state and pose scratch",count,label,state_bytes)
             stable:=true;sink:f32
             repeats:=max(8,2048/count)

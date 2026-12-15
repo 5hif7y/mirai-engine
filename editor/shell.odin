@@ -126,7 +126,7 @@ Named :: struct {id:ui.Id,kind:platform.Window_Region_Kind,clip:ui.Id}
 
 // The UI of the editor. A plugin builds into ctx from the ui phase, between
 // editor_panels and editor_end.
-@(storage,free="gui_destroy")
+@(storage)
 Editor_Ui :: struct {
     ctx:^ui.Context,
     draws:[dynamic]gpu.Ui_Draw,
@@ -233,7 +233,7 @@ gui_init :: proc(g:^Editor_Ui,app:^host.App) -> bool {
     g.bar_height=ui.metric(ctx,"bar_height")
     g.preview.parts=make([dynamic]Placement_Part,app.allocator)
     g.draws=make([dynamic]gpu.Ui_Draw,app.allocator)
-    if resize(&g.draws,len(ctx.draw.commands))!=nil {gui_destroy(g);return false}
+    if resize(&g.draws,len(ctx.draw.commands))!=nil {editor_ui_free(g);return false}
     resize(&g.panels,2*INDICATOR_CAPACITY)
     g.layout=LAYOUT_DEFAULT
     if app.platform!=nil && platform.window_native(app.platform)!=nil {
@@ -243,7 +243,7 @@ gui_init :: proc(g:^Editor_Ui,app:^host.App) -> bool {
 }
 
 // The panels hold views of the frame, which only the arrays own.
-gui_destroy :: proc(g:^Editor_Ui) {
+editor_ui_free :: proc(g:^Editor_Ui) {
     if g.ctx!=nil {
         allocator:=g.ctx.allocator
         ui.context_destroy(g.ctx)
@@ -1662,13 +1662,13 @@ modal_build :: proc(s:^Session) {
             working,waiting:=ai_working_count(s),ai_review_waiting_count(s)
             agents:=working==1?"An agent is working":fmt.tprintf("%d agents are working",working)
             others:=scene_switch_others(s,g.pending)
-            ui.label(ctx,others!=""?"Change the scene?":agents,ui.metric(ctx,"font_title"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+            ui.label(ctx,g.pending==.Reload?"Reload from disk?":others!=""?"Change the scene?":agents,ui.metric(ctx,"font_title"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
             if others!="" {ui.text(ctx,others,ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted")))}
             ui.label(ctx,document_title(s.document),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
             if others!="" && working>0 {ui.label(ctx,fmt.tprintf("%s: %s",agents,working==1?"it stops":"they stop"),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
             if waiting>0 {ui.label(ctx,fmt.tprintf("%d agent %s waiting for review",waiting,waiting==1?"change":"changes"),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=8,align_x=.End,align_y=.Center}) {
-                labels:=[Pending]string{.None="Continue",.New="New",.Quit="Quit",.Open_Scene="Open"}
+                labels:=[Pending]string{.None="Continue",.New="New",.Quit="Quit",.Open_Scene="Open",.Reload="Reload"}
                 if ui.button(ctx,shell_id(g,"confirm_choice",2),{label=labels[g.pending],variant="accent",width=92,height=28,center=true}).clicked {confirm_resolve(s,true)}
                 if ui.button(ctx,shell_id(g,"confirm_choice",3),{label="Cancel",variant="field",width=92,height=28,center=true}).clicked {confirm_resolve(s,false)}
             }
@@ -1747,7 +1747,7 @@ modal_row :: proc(ctx:^ui.Context,icon:ui.Icon,name,kind:string) {
 
 @(private)
 modal_asset_row :: proc(s:^Session,ctx:^ui.Context,file:^asset.Registry_File) {
-    icon,_:=asset_file_icon(s,file)
+    icon,_:=asset_icon(s,file.kind)
     kind:="File"
     if info,known:=asset.kind_info(file.kind);known {kind=strings.to_upper_camel_case(info.name,context.temp_allocator)}
     modal_row(ctx,icon,asset_name(file.path),kind)

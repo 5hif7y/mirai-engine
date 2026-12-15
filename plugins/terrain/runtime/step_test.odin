@@ -57,7 +57,7 @@ shared_terrain_chunks_remain_visible_after_duplicate_copy_and_preview_retirement
     posts:core.Table(render.View_Volume);defer core.table_destroy(&posts)
     highlights:core.Table(render.Highlight);defer core.table_destroy(&highlights)
     offsets:core.Table(render.Draw_Offset);defer core.table_destroy(&offsets)
-    sync:render.Render_Sync;defer render.sync_free(&sync)
+    sync:render.Render_Sync;defer render.render_sync_free(&sync)
     view:=core.VIEW_DEFAULT
     view.position,view.rotation,view.size={12,15,18},mm.quat_look({-12,-15,-18},{0,1,0}),{160,120}
     view.fov=50*mm.RAD_PER_DEG
@@ -356,7 +356,7 @@ terrain_test_world_init :: proc(t:^testing.T,w:^Terrain_Test_World) -> bool {ret
 @(private)
 terrain_test_world_free :: proc(w:^Terrain_Test_World) {
     test_world_destroy(&w.w)
-    phys.collider_meshes_destroy(&w.collision_meshes)
+    phys.collider_meshes_free(&w.collision_meshes)
 }
 
 @(private)
@@ -501,6 +501,29 @@ terrain_test_physics :: proc(w:^Terrain_Test_World,app:^host.App,time:core.Time=
     phys.physics_step(&w.state,core.ref(&w.settings),&w.requests,&w.events,&w.collision_meshes,app,time,
         core.read(&w.rigids),core.read(&w.colliders),core.read(&w.characters),&w.moves,&w.joints,
         core.read(&w.statics),core.read(&w.parents),core.read(&w.names),&w.transforms,&w.bodies,core.read(&w.replicas),&w.character_states,&w.joint_states,{},nil,{},{},nil,nil,&w.problems,{},{},{},{},{},{},{},{},{},{},nil,core.read(&w.collider_fields))
+}
+
+@(test)
+terrain_first_tick_matches_replay_before_a_source_loads :: proc(t:^testing.T) {
+    assets:host.Assets
+    assets.registry.revision=7
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    worlds:[2]Terrain_Test_World
+    defer for &w in worlds {terrain_test_world_free(&w)}
+    resident:Terrain_Resident
+    defer terrain_resident_free(&resident)
+    settings:=Terrain_Settings{sources=3,resident_distance=77}
+    for &w,i in worlds {
+        if !terrain_test_world_init(t,&w) {return}
+        before:=resident.pass
+        test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,
+            settings,time={playing=true,resimulating=i==1,dt=1.0/60})
+        testing.expect(t,w.data.ready && cap(w.data.entries)>=3 && w.data.settings.samples>0)
+        testing.expect_value(t,w.data.settings.resident_distance,settings.resident_distance)
+        if i==1 {testing.expect_value(t,resident.pass,before)}
+    }
+    testing.expect_value(t,worlds[1].data.settings,worlds[0].data.settings)
+    testing.expect_value(t,worlds[1].data.registry,worlds[0].data.registry)
 }
 
 @(test)
@@ -703,6 +726,14 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     _,loaded=source_load(&disk,path,&types);testing.expect(t,loaded)
     testing.expect_value(t,source_value(&disk,{2,0,2}) or_else 0,f32(1))
     testing.expect_value(t,copy_world.data.stats.saves,u64(1))
+    pass:=resident.pass
+    dig(&copy_world.terrain_requests,{kind=.Raise,center={-6,0,-6},radius=0.4,amount=1},owner)
+    request_save(&copy_world.terrain_requests,owner)
+    terrain_test_tick(copy_world,&resident,&app,{playing=true,resimulating=true})
+    testing.expect_value(t,source_value(&copy_world.data.entries[0].source,{2,0,2}) or_else 0,f32(2))
+    testing.expect_value(t,resident.pass,pass)
+    testing.expect_value(t,copy_world.data.stats.saves,u64(1))
+    testing.expect_value(t,len(copy_world.terrain_requests.saves.items),0)
     testing.expect_value(t,w.problems.count+copy_world.problems.count,0)
     testing.expect_value(t,copy_world.problems.count,0)
     core.remove(&copy_world.terrains,owner);test_world_settle(&copy_world.w)

@@ -15,8 +15,10 @@ import "mirai:std/serial"
 Inspect_Config :: struct {speed:f32,compiled:[2]u32 `mirai:"hidden"`,diagnostics:u32 `mirai:"transient,hidden"`}
 @(private)
 Inspect_Runtime :: struct {ticks:u32 `mirai:"transient"`}
-@(component,derived)
-Inspect_Derived :: struct {steps:u32 `mirai:"transient"`}
+@(component,life="save")
+Inspect_Derived :: struct {steps:u32}
+@(component,life="save")
+Saved_Runtime :: struct {run:u32}
 @(private)
 @(test_world,editor="Inspect_Editor")
 Inspect_World :: struct {
@@ -26,6 +28,7 @@ Inspect_World :: struct {
     config:core.Table(Inspect_Config),
     state:core.Table(Inspect_Runtime),
     derived:core.Table(Inspect_Derived),
+    saved:core.Table(Saved_Runtime),
 }
 @(private) Inspect_Editor :: struct {api:Api}
 
@@ -59,18 +62,17 @@ a_name_of_a_component_or_a_key_resolves_as_it_is_written_or_says_the_nearest :: 
 
 @(test)
 api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: proc(t:^testing.T) {
-    info,described:=test_info(t,Inspect_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     world,running:Inspect_World
-    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator) && core.world_init(&info,.World,&running,context.allocator)) {return}
-    defer {core.world_destroy(&info,.World,&world);core.world_destroy(&info,.World,&running)}
-    tables:=info.tables
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    if !test_world_init(t,&running) {return}
+    defer test_world_destroy(&running)
+    tables:=test_world_info(&world).tables
     state:Api_State
     editor:=Inspect_Editor{api={state=&state}}
     document:Document
     edits:history.Edits
-    session:=Session{info=&info,editor_world=&editor,edit_world=&world,document=&document,edits=&edits}
+    session:=Session{info=test_world_info(&world),editor_world=&editor,edit_world=&world,document=&document,edits=&edits}
     api_schema_build(&session,&state)
     defer api_schema_free(&state)
     entity:=core.create(&world.entities)
@@ -79,22 +81,30 @@ api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: p
     core.add(&world.config,entity,Inspect_Config{speed=2,compiled={8,9},diagnostics=13})
     core.add(&world.state,entity,Inspect_Runtime{ticks=21})
     core.add(&world.derived,entity,Inspect_Derived{steps=5})
-    core.settle(&info,&world,nil)
+    core.add(&world.saved,entity,Saved_Runtime{run=7})
+    test_world_settle(&world)
     // A component with no saved field is data by its presence: listed, its values are not.
     testing.expect(t,inspector_listed(&session,&tables[3]) && api_component_listed(&session,&tables[3]))
     testing.expect(t,api_component_listed(&session,&tables[3],true))
     testing.expect(t,!api_component_listed(&session,&tables[1],true))
+    for &table in tables[4:] {
+        testing.expect(t,table.derived && table.save && !inspector_listed(&session,&table),table.name)
+        testing.expect(t,!api_component_listed(&session,&table) &&
+            api_component_listed(&session,&table,true),table.name)
+    }
     out:serial.Writer;serial.writer_init(&out);defer serial.writer_destroy(&out)
     scratch:=make([]u8,state.largest);defer delete(scratch)
     w:=edited_world(&session)
     version:=world.config.version
     api_entity_write(&session,w,&out,entity,true,scratch,true)
     text:=string(serial.writer_bytes(&out))
+    testing.expect(t,!strings.contains(text,"Saved_Runtime"),text)
     testing.expect(t,strings.contains(text,`"Inspect_Config": {"speed": 2}`))
     testing.expect(t,!strings.contains(text,"compiled") && !strings.contains(text,"diagnostics") && strings.contains(text,`"Inspect_Runtime": {}`) && !strings.contains(text,"Inspect_Derived"),text)
     out.count=0
     api_entity_write(&session,w,&out,entity,true,scratch,true,true)
     text=string(serial.writer_bytes(&out))
+    testing.expect(t,strings.contains(text,`"Saved_Runtime":`) && strings.contains(text,`"run": 7`),text)
     testing.expect(t,strings.contains(text,`"diagnostics": 13`))
     testing.expect(t,strings.contains(text,`"compiled": [8, 9]`))
     testing.expect(t,strings.contains(text,`"Inspect_Runtime": {"ticks": 21}`) && strings.contains(text,`"Inspect_Derived": {"steps": 5}`),text)
@@ -106,7 +116,9 @@ api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: p
     testing.expect(t,strings.contains(text,`"path":"speed"`) && !strings.contains(text,"compiled") && !strings.contains(text,"diagnostics"))
     text=api_fields_text(&state.schema,state.types[2],true)
     testing.expect(t,strings.contains(text,"compiled") && strings.contains(text,"diagnostics"))
-    testing.expect(t,core.world_copy(&info,&running,&world))
+    testing.expect(t,test_world_copy(&running,&world))
+    saved,copied:=core.get(&running.saved,entity)
+    testing.expect(t,copied && saved.run==7)
     core.edit(&running.transforms,entity).position.x=8
     core.edit(&running.config,entity).diagnostics=99
     core.edit(&running.state,entity).ticks=42
@@ -146,6 +158,23 @@ api_inspection_can_read_transient_state_without_making_it_editable_or_saved :: p
     testing.expect_value(t,world.config.version,version)
     config,_=core.get(&world.config,entity)
     testing.expect_value(t,config.diagnostics,u32(13))
+
+    selection:history.Selection
+    defer delete(selection.entities)
+    history.edits_rebase(&edits,w)
+    defer history.edits_free(&edits)
+    testing.expect(t,history.edits_begin(&edits,&selection,"Change speed"))
+    core.edit(&world.config,entity).speed=3
+    core.edit(&world.derived,entity).steps=6
+    core.edit(&world.saved,entity).run=8
+    history.edits_end(&edits)
+    testing.expect(t,history.edits_commit(&edits,w,&selection))
+    testing.expect(t,history.undo(&edits,w,&selection))
+    config,_=core.get(&world.config,entity)
+    progress,found:=core.get(&world.derived,entity)
+    testing.expect(t,config.speed==2 && found && progress.steps==6)
+    saved,found=core.get(&world.saved,entity)
+    testing.expect(t,found && saved.run==8)
 }
 
 @(private)
@@ -154,6 +183,7 @@ Filter_World :: struct {
     using world:Test_World,
     using scene_tables:Test_Scene,
     cameras:core.Table(erender.Camera),
+    progress:core.Table(Inspect_Derived),
 }
 
 @(private="file")
@@ -170,28 +200,27 @@ filter_entity :: proc(w:^Filter_World,id:u64,name:string,parent:=core.NONE) -> c
 
 @(test)
 inspect_filters_by_name_and_component_and_summarizes_without_values :: proc(t:^testing.T) {
-    info,described:=test_info(t,Filter_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     world,running:Filter_World
-    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator) && core.world_init(&info,.World,&running,context.allocator)) {return}
-    defer {core.world_destroy(&info,.World,&world);core.world_destroy(&info,.World,&running)}
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    if !test_world_init(t,&running) {return}
+    defer test_world_destroy(&running)
     rig:=filter_entity(&world,1,"Rig")
     core.add(&world.cameras,filter_entity(&world,2,"Main Camera",rig),erender.CAMERA_DEFAULT)
     filter_entity(&world,0,"Preview",rig)
     filter_entity(&world,3,"Crate 1");filter_entity(&world,4,"Crate 2");filter_entity(&world,5,"crate 3")
-    core.settle(&info,&world,nil)
+    test_world_settle(&world)
     for i in 0..<300 {filter_entity(&running,0,fmt.tprintf("Body %d",i))}
-    core.settle(&info,&running,nil)
-    selection:history.Selection;defer delete(selection.entities)
-    viewport:Viewport;gui:Editor_Ui;edits:history.Edits;defer history.edits_free(&edits)
-    document:Document
+    test_world_settle(&running)
+    f:=new(Test_Session);defer free(f)
+    test_session_open(f,test_world_ref(&world))
+    defer test_session_close(f)
     editor:Inspect_Editor
-    session:=Session{info=&info,edit_world=&world,editor_world=&editor,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits,document=&document}
-    history.edits_reset(&edits,edited_world(&session))
-    api_opened,api_problem:=api_open(&session,0,true)
-    if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return};defer api_close(&session)
-    state:=api_state(&session);state.poll_temp=context.temp_allocator
+    session:=&f.s
+    session.editor_world=&editor
+    api_opened,api_problem:=api_open(session,0,true)
+    if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return};defer api_close(session)
+    state:=api_state(session);state.poll_temp=context.temp_allocator
     out:serial.Writer;serial.writer_init(&out);defer serial.writer_destroy(&out)
     inspect :: proc(state:^Api_State,out:^serial.Writer,method,params:string) -> (error:api.Error,result:json.Object,text:string) {
         base.arena_reset(&state.server.scratch);serial.writer_reset(out)
@@ -258,6 +287,9 @@ inspect_filters_by_name_and_component_and_summarizes_without_values :: proc(t:^t
     testing.expect_value(t,number(result["shown"]),API_INSPECT_DEFAULT)
     _,result,text=inspect(state,&out,"component.list",`{}`)
     testing.expectf(t,strings.contains(text,`"name": "Camera"`) && !strings.contains(text,`"fields"`) && strings.contains(text,`"left_out"`),"the index of the components: %s",text)
+    testing.expect(t,!strings.contains(text,"Inspect_Derived"))
+    _,result,text=inspect(state,&out,"component.list",`{"include_runtime":true}`)
+    testing.expect(t,strings.contains(text,"Inspect_Derived"))
     _,result,text=inspect(state,&out,"component.list",`{"name":"Camera"}`)
     testing.expectf(t,strings.contains(text,`"default"`) && strings.contains(text,`"fields"`) && !strings.contains(text,`"left_out"`),"one whole: %s",text)
     _,result,text=inspect(state,&out,"component.list",`{"names":["Camera","Transform"]}`)
@@ -282,23 +314,20 @@ Spawned_World :: struct {
 // scene.inspect keeps the Ids of an edited world.
 @(test)
 play_inspection_names_the_references_of_spawned_entities_by_handle :: proc(t:^testing.T) {
-    info,described:=test_info(t,Spawned_World)
-    if !described {return}
-    defer test_info_destroy(&info)
     world:Spawned_World
-    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator)) {return}
-    defer core.world_destroy(&info,.World,&world)
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
     state:Api_State
     editor:=Inspect_Editor{api={state=&state}}
     document:Document
     edits:history.Edits
-    session:=Session{info=&info,editor_world=&editor,edit_world=&world,document=&document,edits=&edits}
+    session:=Session{info=test_world_info(&world),editor_world=&editor,edit_world=&world,document=&document,edits=&edits}
     api_schema_build(&session,&state)
     defer api_schema_free(&state)
     root,camera:=core.create(&world.entities),core.create(&world.entities)
     core.add(&world.parents,camera,core.Parent{entity=root})
     core.add(&world.links,root,Inspect_Link{camera=camera})
-    core.settle(&info,&world,nil)
+    test_world_settle(&world)
     out:serial.Writer;serial.writer_init(&out);defer serial.writer_destroy(&out)
     scratch:=make([]u8,state.largest);defer delete(scratch)
     w:=edited_world(&session)
@@ -310,7 +339,7 @@ play_inspection_names_the_references_of_spawned_entities_by_handle :: proc(t:^te
     text=string(serial.writer_bytes(&out))
     testing.expectf(t,strings.contains(text,fmt.tprintf(`"parent": "0x%016x"`,u64(root))),"the parent is the handle: %s",text)
     core.add(&world.ids,root,core.Id{5});core.add(&world.ids,camera,core.Id{6})
-    core.settle(&info,&world,nil)
+    test_world_settle(&world)
     out.count=0
     api_entity_write(&session,w,&out,root,true,scratch,false)
     text=string(serial.writer_bytes(&out))

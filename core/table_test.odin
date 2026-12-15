@@ -225,64 +225,6 @@ a_reader_goes_through_the_rows_changed_and_skips_the_pages_written_before :: pro
 }
 
 @(test)
-transforms_compute_what_was_written_and_what_hangs_from_it :: proc(t:^testing.T) {
-    es:Entities
-    entities_init(&es)
-    defer entities_destroy(&es)
-    locals:Table(Transform)
-    parents:Table(Parent)
-    worlds:Table(World_Transform)
-    table_init(&locals,"Transform");table_init(&parents,"Parent");table_init(&worlds,"World_Transform")
-    defer {table_destroy(&locals);table_destroy(&parents);table_destroy(&worlds)}
-    h:Hierarchy
-    defer value_free(&h,type_info_of(Hierarchy))
-    p:Propagation
-    defer value_free(&p,type_info_of(Propagation))
-    pass :: proc(locals:^Table(Transform),parents:^Table(Parent),worlds:^Table(World_Transform),h:^Hierarchy,p:^Propagation,es:^Entities,tick:bool) {
-        hierarchy_settle(h,parents,es)
-        transforms_compute(locals,ref(h),worlds,p,tick)
-        table_settle(worlds,es)
-    }
-    at :: proc(worlds:^Table(World_Transform),e:Entity) -> World_Transform {
-        value,_:=get(worlds,e)
-        return value
-    }
-
-    root,child,other:=create(&es),create(&es),create(&es)
-    add(&locals,root,Transform{{1,0,0},1,{1,1,1}})
-    add(&locals,child,Transform{{0,1,0},1,{1,1,1}})
-    add(&locals,other,Transform{{5,0,0},1,{1,1,1}})
-    add(&parents,child,Parent{root,0})
-    table_settle(&locals,&es);table_settle(&parents,&es)
-    pass(&locals,&parents,&worlds,&h,&p,&es,true)
-    testing.expect_value(t,at(&worlds,child).position,[3]f32{1,1,0})
-
-    seen:=version(&worlds)
-    pass(&locals,&parents,&worlds,&h,&p,&es,true)
-    testing.expect_value(t,version(&worlds),seen)
-
-    edit(&locals,root).position={2,0,0}
-    pass(&locals,&parents,&worlds,&h,&p,&es,false)
-    testing.expect_value(t,at(&worlds,child).position,[3]f32{2,1,0})
-    testing.expect_value(t,at(&worlds,child).previous.position,[3]f32{1,1,0})
-    testing.expect(t,stamp(&worlds,row_of(&worlds,other))<=seen)
-
-    // The next tick without writes stops what moved between two places.
-    pass(&locals,&parents,&worlds,&h,&p,&es,true)
-    testing.expect_value(t,at(&worlds,child).previous.position,[3]f32{2,1,0})
-    testing.expect_value(t,at(&worlds,root).previous.position,[3]f32{2,0,0})
-    seen=version(&worlds)
-    pass(&locals,&parents,&worlds,&h,&p,&es,true)
-    testing.expect_value(t,version(&worlds),seen)
-
-    // A new parent orders them again.
-    add(&parents,other,Parent{child,0})
-    table_settle(&parents,&es)
-    pass(&locals,&parents,&worlds,&h,&p,&es,true)
-    testing.expect_value(t,at(&worlds,other).position,[3]f32{7,1,0})
-}
-
-@(test)
 rows_of_a_component_without_fields_are_found_by_reflection :: proc(t:^testing.T) {
     Tag :: struct {}
     es:Entities
@@ -409,6 +351,17 @@ a_single_table_keeps_on_the_row_turned_on_last :: proc(t:^testing.T) {
     testing.expect_value(t,on(&table),a)
     _,off,_:=raw_state(raw(&table),b)
     testing.expect(t,off,"what comes while one is on comes off")
+    version,shape:=table.version,table.layout
+    testing.expect(t,!table_settle(&table,&es))
+    testing.expect(t,table.version==version && table.layout==shape)
+    enable(&table,a)
+    table_settle(&table,&es)
+    testing.expect(t,table.layout==shape && on(&table)==a)
+    plain:Table(i32)
+    table_init(&plain,"Plain");defer table_destroy(&plain)
+    add(&plain,a,1);add(&plain,b,2)
+    table_settle(&plain,&es)
+    testing.expect(t,count(&plain)==2 && len(plain.turns)==0)
 
     enable(&table,b)
     table_settle(&table,&es)
@@ -445,30 +398,6 @@ a_single_table_keeps_on_the_row_turned_on_last :: proc(t:^testing.T) {
     add(&table,e,5)
     table_settle(&table,&es)
     testing.expect_value(t,on(&table),e)
-}
-
-// Nothing of a single table is searched while nothing changed, and a table
-// that is not single has no turns.
-@(test)
-a_settle_without_changes_leaves_a_single_table_as_it_was :: proc(t:^testing.T) {
-    es:Entities
-    entities_init(&es);defer entities_destroy(&es)
-    skies,plain:Table(i32)
-    table_init(&skies,"Sky");defer table_destroy(&skies)
-    table_init(&plain,"Plain");defer table_destroy(&plain)
-    skies.single=true
-    a,b:=create(&es),create(&es)
-    add(&skies,a,1);add(&skies,b,2);add(&plain,a,1);add(&plain,b,2)
-    table_settle(&skies,&es);table_settle(&plain,&es)
-    testing.expect_value(t,count(&plain),2)
-    testing.expect(t,len(plain.turns)==0)
-    version,shape:=skies.version,skies.layout
-    testing.expect(t,!table_settle(&skies,&es))
-    testing.expect(t,skies.version==version && skies.layout==shape)
-    // Turning on the one that is on changes nothing.
-    enable(&skies,a)
-    table_settle(&skies,&es)
-    testing.expect(t,skies.layout==shape && entity_at(&skies,0)==a)
 }
 
 // What a function asked waits for the settle: staged_has answers as has will after it.

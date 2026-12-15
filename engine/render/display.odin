@@ -17,7 +17,7 @@ Display_Mode :: enum u8 {
     Fullscreen, // the whole display, without the frame of the window
 }
 
-@(storage,setting="machine")
+@(storage,life="machine")
 Display_Settings :: struct {
     mode:Display_Mode `mirai:"section=Window"`,
     width:i32 `mirai:"min=0,max=16384"`,  // points, while it is neither maximized nor in full screen; 0: as the project says
@@ -26,7 +26,7 @@ Display_Settings :: struct {
 }
 
 // The display settings the window was last brought to: one per application, as the window.
-@(storage,host)
+@(storage,life="host")
 Display_Sync :: struct {
     applied:Display_Settings,
     done:bool,

@@ -60,7 +60,7 @@ api_ui_capture :: proc(s:^editor.Session,call:^api.Call) {
     if !writable {return}
     defer delete(file,app.allocator)
     api_flush(s)
-    data,imports,loaded:=uitree.read(&a.registry,&a.types,p.asset)
+    data,imports,loaded:=uitree.read(&a.registry,&a.types,p.asset,roots=host.ui_bind_roots(app.info))
     if !loaded {api.call_fail(call,api.INVALID_PARAMS,"asset must name a .ui that loads with its imports");return}
     preview:Preview
     defer preview_free(&preview)

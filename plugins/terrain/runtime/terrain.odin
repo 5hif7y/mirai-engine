@@ -22,7 +22,7 @@ Terrain :: struct {
 }
 TERRAIN_DEFAULT :: Terrain{solid=true}
 
-@(component,derived)
+@(component,life="runtime")
 Terrain_Chunk :: struct {
     owner:core.Entity `mirai:"transient"`,
     coord:[3]i32 `mirai:"transient"`, // of its first chunk
@@ -36,7 +36,7 @@ Terrain_Chunk :: struct {
 // Heightfield, with the heights a Collider_Field of the physics names
 // (collision.odin), or of a Volume, with the triangles it names
 // (volume_collision.odin).
-@(component,derived)
+@(component,life="runtime")
 Terrain_Collider :: struct {
     owner:core.Entity `mirai:"transient"`,
     node:u32 `mirai:"transient"`,     // of the quadtree of its terrain: a chunk, or a node above them
@@ -44,7 +44,7 @@ Terrain_Collider :: struct {
     exact:bool `mirai:"transient"`,   // a Heightfield: every sample of a chunk; else the coarse grid over its region
 }
 
-@(storage,setting)
+@(storage,life="setting")
 Terrain_Settings :: struct {
     sources:u32 `mirai:"advanced"`,
     chunks:u32 `mirai:"advanced"`, // pieces the terrains show, chunks and nodes of their quadtrees: past it, the farthest show coarser nodes
@@ -57,11 +57,11 @@ Terrain_Settings :: struct {
 }
 TERRAIN_SETTINGS_DEFAULT :: Terrain_Settings{sources=16,chunks=4096,samples=8*1024*1024,requests=256,displacement_distance=32,displacement_detail=3}
 
-@(storage,copy="terrain_data_copy",swap="terrain_data_swap",free="terrain_data_free",reset="terrain_data_reset")
+@(storage)
 Terrain_Data :: struct {
     entries:[dynamic]Data_Source,
     settings:Terrain_Settings,
-    epoch:u32,
+    epoch:u32 `mirai:"transient"`,
     ready:bool,
     samples:u32,
     registry:u64, // the revision of the registry of the assets when the stamps were last compared
@@ -71,14 +71,14 @@ Terrain_Data :: struct {
     // swapped; what changes or frees the sources waits for them first. Behind
     // pointers, as loads: what a job writes is not read with the storage
     // until work_take takes it.
-    work:[]^Work_Slot,
+    work:[]^Work_Slot `mirai:"transient"`,
     jobs:^jobs.Job_System, // that runs them; nil: each runs where it is made
     loads:[dynamic]^Source_Load, // the sources read in jobs, until they join entries
     unread:[dynamic]base.Asset_Id, // sources a load could not read: none waits for them until the registry changes
     // The resident that builds for these sources, which a copy names too, and
     // its serial then: the World of a copy shows what it built (resident_sync).
     link:^Resident_Link,
-    link_serial:u64,
+    link_serial:u64 `mirai:"transient"`,
     // Where the call of terrain_update that runs counts what it waits for and
     // takes, and of it the calls of its phase; nil outside it.
     counts:^Terrain_Resident_Stats,
@@ -258,7 +258,7 @@ dig_push :: proc(digs:^Terrain_Digs,owner:core.Entity,entry:^Data_Source,worlds:
 // own. Each terrain keeps a mesh per chunk and node of the quadtree of its
 // source (Resident_Source), at the levels its views ask for; the data of a
 // source is one for every terrain that shows it.
-@(storage,host,by_world,free="terrain_resident_free")
+@(storage,life="world_host")
 Terrain_Resident :: struct {
     called:u64, // the frame of its last call, plus one
     epoch:u32,

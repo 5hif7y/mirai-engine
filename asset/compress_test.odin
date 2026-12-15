@@ -90,7 +90,7 @@ a_stream_that_lies_about_its_pieces_is_refused :: proc(t:^testing.T) {
     old:=make([]u8,size,context.temp_allocator)
     copy(old,stream)
     old[0]=STREAM_VERSION-1
-    testing.expect_value(t,unpack(&decoder,old,out),Error.Corrupt)
+    testing.expect_value(t,unpack(&decoder,old,out),Error.Version)
     state:=u64(9)
     for _ in 0..<4000 {
         mutated:=make([]u8,size,context.temp_allocator)

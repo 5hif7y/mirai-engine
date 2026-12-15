@@ -461,7 +461,7 @@ assets_open :: proc(a:^Assets,id:base.Asset_Id,kind:Assets_Kind,file:^asset.Asse
     case .Mesh:     expected=record.kind==asset.KIND_MESH
     case .Texture:  expected=record.kind==asset.KIND_TEXTURE
     case .Material: expected=record.kind==asset.KIND_MATERIAL
-    case .Scene:    expected=record.kind==asset.KIND_SCENE
+    case .Scene:    expected=asset.scene_kind(record.kind) && record.kind==document
     case .Document: expected=record.kind==document
     }
     if !expected {return .Wrong_Kind,.Invalid,false}
@@ -1958,7 +1958,7 @@ assets_prepare :: proc(prepared:^Assets_Prepared,limits:Assets_Limits,types:^ass
     case asset.KIND_MESH:     prepared.kind=.Mesh
     case asset.KIND_TEXTURE:  prepared.kind=.Texture
     case asset.KIND_MATERIAL: prepared.kind=.Material
-    case asset.KIND_SCENE:    prepared.kind=.Scene
+    case asset.KIND_SCENE,asset.KIND_PREFAB: prepared.kind=.Scene
     case:
         prepared.problem,prepared.detail=.Wrong_Kind,.Invalid
         return
@@ -2092,7 +2092,7 @@ assets_take :: proc(a:^Assets,prepared:^Assets_Prepared,over_frames:=false,calle
         }
         a.index[id]={.Scene,at}
         a.stats.scenes+=1
-        a.scenes[at]={kind=asset.KIND_SCENE,failed=!ok}
+        a.scenes[at]={kind=prepared.source.kind,failed=!ok}
         if ok {
             a.scenes[at].file=prepared.file
             prepared.file,prepared.opened={},false
@@ -2336,13 +2336,17 @@ Material_Program_Problem :: enum u8 {None,Material,No_Program,Program}
 
 // The document of a scene or prefab, kept open for scene_instantiate. nil
 // when it cannot be loaded.
-assets_scene :: proc(a:^Assets,id:base.Asset_Id) -> ^asset.Asset {return assets_open_document(a,id,.Scene,asset.KIND_SCENE)}
+assets_scene :: proc(a:^Assets,id:base.Asset_Id) -> ^asset.Asset {
+    file,found:=asset.registry_find(&a.registry,id)
+    if !found || !asset.scene_kind(file.kind) {return nil}
+    return assets_open_document(a,id,.Scene,file.kind)
+}
 
 // The document of an asset of a kind a plugin reads (a particle effect),
 // kept open where it is as scenes are, and read again when its file changes
 // (a.revision moves). nil when it cannot be loaded.
 assets_document :: proc(a:^Assets,id:base.Asset_Id,kind:asset.Fourcc) -> ^asset.Asset {
-    return assets_open_document(a,id,.Scene if kind==asset.KIND_SCENE else .Document,kind)
+    return assets_open_document(a,id,.Scene if asset.scene_kind(kind) else .Document,kind)
 }
 
 // A document of assets_document whose tables its plugin refuses: a problem
@@ -2359,7 +2363,7 @@ assets_document_refuse :: proc(a:^Assets,id:base.Asset_Id,detail:asset.Error) {
 assets_open_document :: proc(a:^Assets,id:base.Asset_Id,kind:Assets_Kind,fourcc:asset.Fourcc) -> ^asset.Asset {
     if id=={} {return nil}
     if ref,known:=a.index[id];known {
-        if ref.kind==kind && (kind!=.Document || a.scenes[ref.index].kind==fourcc) {return a.scenes[ref.index].failed?nil:&a.scenes[ref.index].file}
+        if ref.kind==kind && a.scenes[ref.index].kind==fourcc {return a.scenes[ref.index].failed?nil:&a.scenes[ref.index].file}
         assets_fail(a,id,kind,.Wrong_Kind)
         return nil
     }

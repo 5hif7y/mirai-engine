@@ -66,7 +66,7 @@ a_closed_mesh_joins_or_carves_a_volume_as_samples_and_undo_brings_its_entity_bac
         selection:history.Selection;defer delete(selection.entities)
         history.selection_set(&selection,{owner,operand})
         edits:history.Edits;defer history.edits_free(&edits)
-        history.edits_reset(&edits,ref)
+        history.edits_rebase(&edits,ref)
         app:=host.App{allocator=context.allocator,assets=&assets}
         document:editor.Document
         session:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits,document=&document}
@@ -165,7 +165,7 @@ the_surface_of_a_volume_is_saved_as_a_mesh_asset :: proc(t:^testing.T) {
     selection:history.Selection;defer delete(selection.entities)
     history.selection_set(&selection,{owner})
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     app:=host.App{allocator=context.allocator,assets=&assets}
     document:editor.Document
     session:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits,document=&document}

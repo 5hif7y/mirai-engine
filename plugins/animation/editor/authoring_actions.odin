@@ -11,12 +11,17 @@ import lib "mirai:std/anim"
 import anim "plugins:animation/runtime"
 
 Action_Section_Params :: struct {action,name:[64]u8 `mirai:"text,label=The action and the span of its clip of that name"`,next:[64]u8 `mirai:"text,optional,label=The section of the same action that follows in any row; empty completes the action"`}
+Action_Span_Suppression_Params :: struct {
+    action,span:[64]u8 `mirai:"text,label=Action name and a span on its clip"`,
+    suppress_layers:anim.Layer_Suppression,
+}
 Action_Write_Params :: struct {
-    path:[1024]u8 `mirai:"text,label=Ending in .character: its layers, actions and sections are replaced, its other parts kept"`,
+    path:[1024]u8 `mirai:"text,label=Replaces layers, actions, sections and span suppressions in one .character"`,
     animation:base.Asset_Id `mirai:"optional,label=The .anim of its clips; needed for a new .character"`,
     layers:[anim.STACK_LAYERS]anim.Stack_Layer `mirai:"optional,label=The stack over the base in order: each plays a clip or a space of the set by itself over a branch of the body or all of it; replacing or adding. The parameter of its name is its weight and the axes of its space are parameters (animation.request parameters)"`,
     actions:[anim.ACTION_CAPACITY]anim.Action_Definition `mirai:"optional,label=What animation.request actions plays by name: a clip once in its layer; or over the whole body when it names none. Over locomotion that one takes the rig from the search through an inertial blend. With root_motion and body_move its root motion moves the Character of its entity. The spans of its clip that are not its sections are its windows"`,
     sections:[anim.ACTION_ROWS]Action_Section_Params `mirai:"optional"`,
+    span_suppressions:[anim.ACTION_ROWS]Action_Span_Suppression_Params `mirai:"optional,label=Layers to fade out during each named span"`,
     dry_run:bool `mirai:"optional,label=Validates and answers without writing"`,
 }
 // layer: of the set it plays in; empty: the whole body.
@@ -33,7 +38,7 @@ action_write_defaults :: proc() -> ^Action_Write_Params {
 }
 authoring_actions_register :: proc(s:^editor.Session) {
     defaults:=action_write_defaults()
-    editor.api_method_register(s,{params=type_info_of(Action_Write_Params),result=type_info_of(Authoring_Write_Result),name="animation.action.set",summary="Replaces what plays over the base of a .character that entities share: the stack of layers (a clip or a space of the set each, over a branch or the whole body, replacing or adding) and the named actions of clips with their layer, priorities, cancel policies, entry and exit, and sections, spans of their clips. In Edit.",defaults=defaults,run=authoring_action_set})
+    editor.api_method_register(s,{params=type_info_of(Action_Write_Params),result=type_info_of(Authoring_Write_Result),name="animation.action.set",summary="Replaces what plays over the base of a .character that entities share: the stack of layers (a clip or a space of the set each, over a branch or the whole body, replacing or adding) and the named actions of clips with their layer, priorities, cancel policies, entry and exit, sections and per-span suppression. In Edit.",defaults=defaults,run=authoring_action_set})
     editor.api_method_register(s,{params=type_info_of(Cue_Write_Params),result=type_info_of(Authoring_Write_Result),name="animation.cue.set",summary="Replaces the cues of a .character: the sound and the particle birth each marker of its clips plays every time a clip crosses it, at the entity or at a bone or a socket of its skeleton, one row per marker name. In Edit.",defaults=new(Cue_Write_Params,context.temp_allocator),run=authoring_cue_set})
 }
 Cue_Write_Params :: struct {
@@ -62,11 +67,18 @@ action_named_index :: proc(values:[]anim.Action_Definition,name:[64]u8) -> int {
 @(private)
 action_authoring_prepare :: proc(s:^editor.Session,call:^api.Call,p:^Action_Write_Params,set:anim.Character_Set) -> (profile:anim.Action_Profile,ok:bool) {
     count,_:=api.params_array_count(call,"actions");sections,_:=api.params_array_count(call,"sections");layers,_:=api.params_array_count(call,"layers")
-    if count>anim.ACTION_CAPACITY || layers>anim.STACK_LAYERS || sections>anim.ACTION_ROWS {authoring_failure(call,"layers/actions/sections","Capacity",fmt.tprintf("at most %d layers, %d actions and 256 sections",anim.STACK_LAYERS,anim.ACTION_CAPACITY),fmt.tprintf("%d/%d/%d",layers,count,sections),"Action capacity exceeded");return}
+    rules,_:=api.params_array_count(call,"span_suppressions")
+    if rules>anim.ACTION_ROWS {
+        authoring_failure(call,"span_suppressions","Capacity",fmt.tprintf("up to %d rows",anim.ACTION_ROWS),
+            fmt.tprint(rules),"Too many span suppressions")
+        return
+    }
+    if count>anim.ACTION_CAPACITY || layers>anim.STACK_LAYERS || sections>anim.ACTION_ROWS {authoring_failure(call,"layers/actions/sections","Capacity",fmt.tprintf("at most %d layers, %d actions and %d sections",anim.STACK_LAYERS,anim.ACTION_CAPACITY,anim.ACTION_ROWS),fmt.tprintf("%d/%d/%d",layers,count,sections),"Action capacity exceeded");return}
     animation:=set.info.animation
     profile.layers=make([]anim.Stack_Layer,layers,call.allocator)
     profile.actions=make([]anim.Action_Definition,count,call.allocator);profile.sections=make([]anim.Action_Section,sections,call.allocator)
-    if layers>0 && profile.layers==nil || count>0 && profile.actions==nil || sections>0 && profile.sections==nil {authoring_failure(call,"definition","Out_Of_Memory","memory for the actions","allocation failed","The actions could not be allocated",api.SERVER_ERROR);return}
+    profile.span_suppressions=make([]anim.Action_Span_Suppression,rules,call.allocator)
+    if rules>0 && profile.span_suppressions==nil || layers>0 && profile.layers==nil || count>0 && profile.actions==nil || sections>0 && profile.sections==nil {authoring_failure(call,"definition","Out_Of_Memory","memory for the actions","allocation failed","The actions could not be allocated",api.SERVER_ERROR);return}
     copy(profile.layers,p.layers[:layers]);copy(profile.actions,p.actions[:count])
     for &layer,i in profile.layers {
         if layer.clip[0]!=0 && layer.space[0]!=0 {authoring_failure(call,fmt.tprintf("layers[%d].space",i),"Two_Contents","a clip or a space","both","A layer plays a clip or samples a space; give it one");return}
@@ -90,6 +102,21 @@ action_authoring_prepare :: proc(s:^editor.Session,call:^api.Call,p:^Action_Writ
         }
         profile.sections[i]={action=u16(action),name=section.name,next=i16(next)}
     }
+    for &rule,i in p.span_suppressions[:rules] {
+        action:=action_named_index(profile.actions,rule.action)
+        if action<0 {
+            authoring_failure(call,fmt.tprintf("span_suppressions[%d].action",i),"Missing_Reference",
+                "an action name",base.text_get(rule.action[:]),"Unknown action for this span")
+            return
+        }
+        if rule.suppress_layers=={} || rule.suppress_layers-anim.SUPPRESSIBLE_LAYERS!={} {
+            authoring_failure(call,fmt.tprintf("span_suppressions[%d].suppress_layers",i),
+                "Invalid_Layers","at least one supported layer",fmt.tprint(rule.suppress_layers),
+                "Choose which layers to suppress during this span")
+            return
+        }
+        profile.span_suppressions[i]={u16(action),rule.span,rule.suppress_layers}
+    }
     if !anim.action_profile_check(profile) {authoring_failure(call,"definition","Invalid_Profile","unique names, weights from 0 to 1, a finite positive speed and an exit over 0 up to 1","invalid actions","Action validation failed");return}
     if host.content_animation_wait(s.app,animation)==nil {authoring_failure(call,"animation","Invalid_Asset","a loadable .anim asset","unavailable","The animation of the .character could not be loaded");return}
     for &layer,i in profile.layers {
@@ -112,11 +139,32 @@ action_authoring_prepare :: proc(s:^editor.Session,call:^api.Call,p:^Action_Writ
             if !known {authoring_failure(call,fmt.tprintf("actions[%d].exit_marker",i),"Missing_Marker","a marker of the action clip",marker,"The clip has no such marker",fix="List its markers with animation.asset.inspect and the clip, or leave exit_marker empty to end at exit");return}
         }
         if definition.root_motion!=.None && (int(clip)>len(content.roots) || content.roots[clip-1].bone=={} || !content.roots[clip-1].translation && !content.roots[clip-1].rotation) {authoring_failure(call,fmt.tprintf("actions[%d].root_motion",i),"Incompatible_Root","root metadata on the action clip","none","The action clip has no root motion");return}
+        span_exists :: proc(content:^host.Content_Animation,clip:lib.Clip,duration:f32,name:string) -> bool {
+            hash:=base.name_hash(name)
+            for marker in lib.clip_markers(&content.lib,clip) {
+                if marker.duration>0 && marker.time+marker.duration<=duration &&
+                    int(marker.id)<len(content.markers) && content.markers[marker.id].name==hash {return true}
+            }
+            return false
+        }
         for &section,j in profile.sections {
             if int(section.action)!=i {continue}
-            spanned:=false
-            for value in lib.clip_markers(&content.lib,clip) {spanned ||= value.duration>0 && value.time+value.duration<=duration && int(value.id)<len(content.markers) && content.markers[value.id].name==base.name_hash(base.text_get(section.name[:]))}
-            if !spanned {authoring_failure(call,fmt.tprintf("sections[%d].name",j),"Missing_Span","a span of the action clip of that name",base.text_get(section.name[:]),"A section is a span of the clip of its action",fix="Mark the span with animation.marker.set and a duration");return}
+            name:=base.text_get(section.name[:])
+            if !span_exists(content,clip,duration,name) {
+                authoring_failure(call,fmt.tprintf("sections[%d].name",j),"Missing_Span",
+                    "a span of the action clip",name,"A section is a span of the clip of its action",
+                    fix="Mark the span with animation.marker.set and a duration")
+                return
+            }
+        }
+        for &rule,j in profile.span_suppressions {
+            if int(rule.action)!=i {continue}
+            name:=base.text_get(rule.span[:])
+            if !span_exists(content,clip,duration,name) {
+                authoring_failure(call,fmt.tprintf("span_suppressions[%d].span",j),"Missing_Span",
+                    "a span of the action clip",name,"Suppression needs a marker with a duration")
+                return
+            }
         }
     }
     return profile,true

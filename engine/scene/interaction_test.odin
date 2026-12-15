@@ -6,7 +6,7 @@ import "mirai:core"
 import input "mirai:engine/input"
 
 @(private)
-@(test_world)
+@(test_world,shared="Interaction_Host")
 Interaction_World :: struct {
     using world:Test_World,
     targets:core.Table(Interactable),
@@ -14,11 +14,31 @@ Interaction_World :: struct {
     states:core.Table(Interaction_State),
     worlds:core.Table(core.World_Transform),
     parents:core.Table(core.Parent),
+    hierarchy:core.Hierarchy,
+    queries:core.World_Queries,
+    ground:core.Ground_Queries,
     seats:core.Table(input.Seat),
     seat_state:input.Seats,
     runtime:input.Seat_States,
     events:Interaction_Events,
 }
+
+@(private)
+Interaction_Host :: struct {first:Test_Spatial,second:Test_Other_Spatial}
+
+@(storage,life="host",shared)
+Test_Spatial :: struct {provider:Interaction_Provider}
+TEST_SPATIAL_DEFAULT :: Test_Spatial{provider={query=proc(w:core.World_Read,_:core.Entity,_:[3]f32,
+    visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr) {
+    if items:=(^Interaction_Test)(w.data).candidates;len(items)>0 {visit(user,items[0])}
+}}}
+
+@(storage,life="host",shared)
+Test_Other_Spatial :: struct {provider:Interaction_Provider}
+TEST_OTHER_SPATIAL_DEFAULT :: Test_Other_Spatial{provider={query=proc(w:core.World_Read,_:core.Entity,_:[3]f32,
+    visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr) {
+    if items:=(^Interaction_Test)(w.data).candidates;len(items)>1 {visit(user,items[1])}
+}}}
 
 @(private="file") USE :: input.Action(3)
 @(private="file") DT :: f32(0.25)
@@ -27,9 +47,11 @@ Interaction_World :: struct {
 Interaction_Test :: struct {
     w:Interaction_World,
     actor,seat:core.Entity,
-    providers:Interaction_Providers,
     candidates:[]Interaction_Candidate,
     sight_end:[3]f32,
+    probes:int,
+    solid:core.Entity,
+    hit_distance:f32,
     walls:[]core.Entity, // what the fake probe hits, in order along any ray
 }
 
@@ -61,23 +83,141 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
     state.actions.count=u32(USE)+1
     state.actions.states[USE]=use
     test_world_settle(&f.w)
-    queries:=core.World_Queries{open=proc(w:core.World_Read) -> (core.World_Query,bool) {
-        return {user=w.data,probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
+    f.w.queries.ready=true
+    f.probes=0
+    core.hierarchy_settle(&f.w.hierarchy,core.read(&f.w.parents),&f.w.entities)
+    test_world_info(&f.w).world_query_open=proc(w:core.World_Read) -> (core.World_Query,bool) {
+        solid :: proc(user:rawptr,e:core.Entity) -> bool {return e==(cast(^Interaction_Test)user).solid}
+        return {user=w.data,solid=solid,probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
             f:=cast(^Interaction_Test)user
+            f.probes+=1
             f.sight_end=origin+direction*length
             walls:=f.walls
-            return len(walls)>0?core.World_Hit{entity=walls[0],distance=length/2}:{},len(walls)>0
+            return len(walls)>0?core.World_Hit{entity=walls[0],distance=f.hit_distance}:{},len(walls)>0
         }},true
-    }}
+    }
     view:=Interaction_View{
         aims={core.ref(&f.w.seat_state),core.ref(&f.w.runtime),core.read(&f.w.worlds),nil},
         parents=core.read(&f.w.parents),
         world={data=f,info=test_world_info(&f.w),place=.World},
-        queries=core.ref(&queries),
-        providers=core.ref(&f.providers),
+        queries=core.ref(&f.w.queries),
     }
     interaction_step(core.read(&f.w.targets),core.read(&f.w.actors),&f.w.states,&f.w.events,view,{tick=tick,dt=DT,playing=true},nil)
     core.table_settle(&f.w.states,&f.w.entities)
+}
+
+@(test)
+look_probes_once_and_follows_the_hit_to_its_interactable :: proc(t:^testing.T) {
+    f:=new(Interaction_Test)
+    defer free(f)
+    if !interaction_test_init(t,f) {return}
+    defer test_world_destroy(&f.w)
+    item:=INTERACTABLE_DEFAULT
+    item.mode=.Look
+    door:=interaction_target_add(f,{8,0,0},item)
+    frame:=core.create(&f.w.entities)
+    f.solid=core.create(&f.w.entities)
+    core.add(&f.w.parents,f.solid,core.Parent{entity=frame})
+    core.add(&f.w.parents,frame,core.Parent{entity=door})
+    item.reach,item.sight=4,false
+    point:=interaction_target_add(f,{0,0,-0.5},item)
+    f.walls=[]core.Entity{f.solid}
+    f.hit_distance=1.5
+    interaction_tick(f,1)
+    state,ok:=core.get(&f.w.states,f.actor)
+    testing.expect(t,ok && state.target==door,"the surface is in reach even with a distant pivot")
+    testing.expect_value(t,f.probes,1)
+    testing.expect_value(t,f.sight_end,[3]f32{0,0,-4})
+    core.edit(&f.w.worlds,door).position={0,0,-0.25}
+    // The distant hit is out of reach. The door's own point still wins the cone.
+    f.hit_distance=3
+    interaction_tick(f,2)
+    state,_=core.get(&f.w.states,f.actor)
+    testing.expect_value(t,state.target,door)
+    testing.expect_value(t,f.probes,2)
+    f.walls=nil
+    core.edit(&f.w.worlds,door).position={0,0,-1}
+    interaction_tick(f,3)
+    state,_=core.get(&f.w.states,f.actor)
+    testing.expect_value(t,state.target,point)
+    testing.expect_value(t,f.probes,2)
+}
+
+@(test)
+look_down_checks_the_back_of_the_body_only_from_a_camera_behind_it :: proc(t:^testing.T) {
+    Case :: struct {view:input.Seat_View,point:[3]f32,hit:f32,focused:bool,probes:int}
+    eyes:=input.Seat_View{kind=.Body,eye={0,2,0},pitch=-1}
+    shoulder:=input.Seat_View{kind=.Apart,eye={0,2,3},pitch=-0.3}
+    for c in ([]Case{
+        {eyes,{0,1,-0.5},0,true,2},
+        {eyes,{0,1,-0.5},1,true,1},
+        {shoulder,{0,1.3,0.6},2.5,false,1},
+        {shoulder,{0,1,-0.2},0,true,2},
+        {shoulder,{0,1,-0.2},3.35,true,1},
+        {shoulder,{0,1,-0.2},2.5,true,2}, // surface behind the body, point in front
+    }) {
+        f:=new(Interaction_Test);defer free(f)
+        if !interaction_test_init(t,f) {return}
+        defer test_world_destroy(&f.w)
+        input.seat_runtime_edit(&f.w.runtime,f.seat).view=c.view
+        item:=INTERACTABLE_DEFAULT
+        item.mode=.Look
+        target:=interaction_target_add(f,c.point,item)
+        if c.hit>0 {f.walls=[]core.Entity{target};f.hit_distance=c.hit}
+        interaction_tick(f,1)
+        state,_:=core.get(&f.w.states,f.actor)
+        testing.expectf(t,state.target==(c.focused?target:core.NONE),"%v: %v",c,state.target)
+        testing.expect_value(t,f.probes,c.probes)
+    }
+}
+
+@(test)
+look_cone_sight_priority_and_third_person_reach_apply_to_solid_targets :: proc(t:^testing.T) {
+    f:=new(Interaction_Test);defer free(f)
+    if !interaction_test_init(t,f) {return}
+    defer test_world_destroy(&f.w)
+    item:=INTERACTABLE_DEFAULT
+    item.mode=.Look
+    f.solid=interaction_target_add(f,{0.4,0,-1},item)
+    wall:=core.create(&f.w.entities)
+    interaction_tick(f,1)
+    focused :: proc(f:^Interaction_Test) -> core.Entity {
+        state,_:=core.get(&f.w.states,f.actor)
+        return state.target
+    }
+    testing.expect_value(t,focused(f),f.solid)
+    core.edit(&f.w.targets,f.solid).look_angle=10
+    interaction_tick(f,2)
+    testing.expect_value(t,focused(f),core.NONE)
+    core.edit(&f.w.targets,f.solid).look_angle=30
+    f.walls=[]core.Entity{wall}
+    interaction_tick(f,3)
+    testing.expect_value(t,focused(f),core.NONE)
+    core.edit(&f.w.targets,f.solid).sight=false
+    interaction_tick(f,4)
+    testing.expect_value(t,focused(f),f.solid)
+    f.walls=[]core.Entity{f.solid}
+    f.hit_distance=1
+    item.mode,item.sight,item.priority=.Proximity,false,1
+    nearby:=interaction_target_add(f,{1.5,0,0},item)
+    interaction_tick(f,5)
+    testing.expect_value(t,focused(f),nearby)
+    item.mode,item.priority=.Look,2
+    f.candidates=[]Interaction_Candidate{{entity=wall,instance=2,position={0,0,-1.9},item=item}}
+    interaction_tick(f,6)
+    testing.expect_value(t,focused(f),wall)
+    f.candidates=nil
+    core.edit(&f.w.targets,nearby).enabled=false
+    input.seat_runtime_edit(&f.w.runtime,f.seat).view={kind=.Apart,eye={0,0,2}}
+    core.edit(&f.w.worlds,f.solid).position={0,0,1}
+    interaction_tick(f,7)
+    testing.expect_value(t,focused(f),core.NONE)
+    f.walls=nil
+    interaction_tick(f,8)
+    testing.expect_value(t,focused(f),core.NONE)
+    core.edit(&f.w.worlds,f.solid).position={0,0,-1}
+    interaction_tick(f,9)
+    testing.expect_value(t,focused(f),f.solid)
 }
 
 @(private="file")
@@ -245,20 +385,9 @@ interaction_uses_the_transformed_point_for_reach_look_and_sight :: proc(t:^testi
 
 @(test)
 interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
-    query :: proc(
-        w:core.World_Read,actor:core.Entity,reach_origin:[3]f32,
-        visit:proc(user:rawptr,candidate:Interaction_Candidate),user:rawptr,
-    ) {
-        for c in (cast(^Interaction_Test)w.data).candidates {visit(user,c)}
-    }
     sf:=new(Interaction_Test);defer free(sf)
     if !interaction_test_init(t,sf) {return}
     defer test_world_destroy(&sf.w)
-    // Registration deduplicates by query proc pointer.
-    testing.expect(t,interaction_provider_register(&sf.providers,{query=query}))
-    testing.expect(t,interaction_provider_register(&sf.providers,{query=query}))
-    testing.expect_value(t,sf.providers.count,u32(1))
-
     owner:=core.create(&sf.w.entities)
     wall:=core.create(&sf.w.entities)
     test_world_settle(&sf.w)

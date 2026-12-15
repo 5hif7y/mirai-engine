@@ -56,7 +56,7 @@ attachments_audit :: proc(s:^editor.Session,w:core.World_Ref,out:^[dynamic]edito
     parents:=core.world_table_of(w,core.Parent)
     parts:=make([dynamic]mm.Aabb,context.temp_allocator)
     for &rig in modifiers.rigs {
-        if len(rig.attachments)==0 {continue}
+        if rig.groups.attachments==0 {continue}
         pose,posed:=anim.pose_space(core.ref(playback),rig.entity,context.temp_allocator)
         if !posed {continue}
         placed:=editor.entity_world(w,rig.entity)
@@ -68,7 +68,7 @@ attachments_audit :: proc(s:^editor.Session,w:core.World_Ref,out:^[dynamic]edito
             if !has || parent.entity==core.NONE {break}
             model=parent.entity
         }
-        for &binding in rig.attachments {
+        for &binding in core.pool_items(&modifiers.attachments,rig.groups.attachments) {
             if !binding.placed_ok || binding.index<0 || binding.index>=len(pose) {continue}
             bone:=mm.transform_compose(placed,pose[binding.index]).position
             low,high:=[3]f32{1e30,1e30,1e30},[3]f32{-1e30,-1e30,-1e30}

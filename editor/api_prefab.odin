@@ -196,7 +196,7 @@ api_prefab_inspect :: proc(s:^Session,call:^api.Call) {
         r.stale=is_instance && (!known || prefab_stale(s,placed))
         return
     }
-    id,located:=asset_named(s,call,base.text_get(params.asset[:]),asset.KIND_SCENE,SCENE_EXTENSION,"a prefab")
+    id,located:=asset_named(s,call,base.text_get(params.asset[:]),asset.KIND_PREFAB,asset.PREFAB_EXTENSION,"a .prefab")
     if !located {return}
     loaded,ok:=prefab_scene_load(s,id)
     if !ok {
@@ -336,7 +336,7 @@ api_prefab_apply :: proc(s:^Session,call:^api.Call) {
 api_prefab_variant_create :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Prefab_Variant_Params)
     if !api_guard(s,call) {return}
-    base_id,located:=asset_named(s,call,base.text_get(params.prefab[:]),asset.KIND_SCENE,SCENE_EXTENSION,"a prefab")
+    base_id,located:=asset_named(s,call,base.text_get(params.prefab[:]),asset.KIND_PREFAB,asset.PREFAB_EXTENSION,"a .prefab")
     if !located {return}
     path:=base.text_get(params.path[:])
     if path=="" {
@@ -374,7 +374,7 @@ api_prefab_refresh :: proc(s:^Session,call:^api.Call) {
     if !api_guard(s,call) {return}
     id:base.Asset_Id
     if named:=base.text_get(params.asset[:]);named!="" {
-        located,found:=asset_named(s,call,named,asset.KIND_SCENE,SCENE_EXTENSION,"a prefab")
+        located,found:=asset_named(s,call,named,asset.KIND_PREFAB,asset.PREFAB_EXTENSION,"a .prefab")
         if !found {return}
         id=located
     }

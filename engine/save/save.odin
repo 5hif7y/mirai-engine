@@ -22,8 +22,8 @@ import "base:runtime"
 // names of its fields. What the simulation derives (bodies, replicas, caches)
 // is rebuilt by the libraries that own it from the components, so a library
 // whose state is not in a component of its entities keeps it in a field of one:
-// the velocities of bodies and characters are in core.Motion,
-// the time of a clip in Animation_Progress. Loading clears the World, whose
+// velocities are in core.Motion, active moves in Locomotion_State, clip time
+// in Animation_Progress and actions in Action_Progress. Loading clears the World, whose
 // derived storages (the physics simulation among them) start again. An entity
 // without an Id, as a transient copy, is lent one for the trip and gets back
 // without it. A slot remembers the scene the world was (scene.Scene_Root), and
@@ -107,21 +107,21 @@ Result :: struct {
 }
 
 // Requests: the games push, this library takes them.
-@(storage,queue,keep)
+@(storage,queue,life="keep")
 Save_Requests :: struct {queue:core.Queue(Request)}
 
 // A result for each request served and each autosave, emitted when it is finished.
-@(storage,keep)
+@(storage,life="keep")
 Save_Results :: struct {using queue:core.Events(Result)}
 
 // Where the slots are kept: the folder set, or <user data>/Mirai/<project>/saves.
-@(storage,host,free="state_free")
+@(storage,life="host")
 Save_State :: struct {
     folder:string,
     resolved:bool,
 }
 
-state_free :: proc(state:^Save_State) {
+save_state_free :: proc(state:^Save_State) {
     delete(state.folder)
     state^={}
 }
@@ -642,7 +642,7 @@ capture :: proc(world:core.World_Ref,assets:^host.Assets,allocator:runtime.Alloc
     // What a network session keeps on entities is of the session, not of the game.
     // A saved game holds no instances: nothing brings it up to date with a prefab.
     excluded:=[]typeid{core.Remote,core.Pose_Target,scene.Prefab_Instance,scene.Prefab_Member}
-    report,error:=scene.capture(w,&document,types,{id=DOCUMENT,sections=true,excluded=excluded,temporary_ids=temporary},allocator)
+    report,error:=scene.capture(w,&document,types,{id=DOCUMENT,saved=true,excluded=excluded,temporary_ids=temporary},allocator)
     if error!=.None {return .Failed}
     defer asset.scene_destroy(&document)
     // slot_file_write compresses the scene whole, in a job: the frame that captures it does not.

@@ -18,8 +18,8 @@ import "plugins:vfx/runtime/effect"
 // a new world, which the renderer draws into a texture between the frames of
 // the window (host.app_world_draw). The document shows that texture at the
 // time of its playback; a thumbnail reads it back once into its cell. The
-// emitter goes to a time in frames of vfx.FRAME_MAX from where it is, or from
-// its start when the time goes back or what it shows changed.
+// analytical preview can seek directly. A simulated preview steps from where
+// it is, or from its start when the time goes back or its inputs changed.
 
 PREVIEW_PITCH :: f32(0.35)          // radians the camera looks down at the effect
 PREVIEW_FOV :: f32(30)              // degrees, vertical
@@ -37,6 +37,7 @@ Effect_Preview :: struct {
     side:u32,               // pixels of a side of texture
     shows:u64,              // what the emitter shows: the effect, the assets and the values over it; 0: nothing yet
     time:f32,               // seconds since the emitter started
+    stateless:bool,
     used:u64,               // the frame of the editor it was last drawn in
 }
 
@@ -71,18 +72,30 @@ preview_draw :: proc(s:^editor.Session,p:^Effect_Preview,id:base.Asset_Id,info:^
     shows:=base.hash_combine(base.hash64(mem.slice_to_bytes(keys[:])),base.hash64(mem.ptr_to_bytes(info)))
     if override!=nil {shows=base.hash_combine(shows,base.hash64(mem.ptr_to_bytes(override)))}
     shows|=1
+    seek:=p.stateless && shows==p.shows && (time<p.time || time-p.time>vfx.FRAME_MAX)
     cut:=shows!=p.shows || time<p.time
-    if cut {
+    if seek {
+        if !preview_seek(p,core.world_storage_of(w,vfx.Particle_Clocks),time) {return false}
+    } else if cut {
         emitters,overrides:=core.world_table_of(w,vfx.Particle_Emitter),core.world_table_of(w,vfx.Particle_Override)
         requests,settings,view:=core.world_storage_of(w,vfx.Particle_Requests),core.world_storage_of(w,vfx.Particle_Settings),core.world_storage_of(w,core.View)
         if emitters==nil || overrides==nil || requests==nil || settings==nil || view==nil {return false}
         emitter:=vfx.PARTICLE_EMITTER_DEFAULT
-        emitter.particle,emitter.active=id,true
+        emitter.particle,emitter.loop=id,true
         core.add(emitters,p.emitter,emitter)
         if override!=nil && override.count>0 {core.add(overrides,p.emitter,override^)} else if core.has(overrides,p.emitter) {core.remove(overrides,p.emitter)}
         capacity:=u64(vfx.emitter_capacity(info))
         extra:[]effect.Particle_Info
         if asset,opened:=vfx.effect_view(app.assets,id);opened {extra=asset.layers}
+        if len(extra)>0 && override!=nil && override.count>0 {
+            resolved,err:=make([]effect.Particle_Info,len(extra),context.temp_allocator)
+            if err!=nil {return false}
+            for &layer,i in resolved {
+                layer=vfx.particle_resolve(app.assets,id,override,layer=u8(i+1))
+            }
+            extra=resolved
+        }
+        p.stateless=preview_stateless(info,extra)
         for &layer in extra {capacity+=u64(vfx.emitter_capacity(&layer))}
         settings.capacity=u32(clamp(capacity,u64(PREVIEW_CAPACITY),u64(max(u32))))
         view^=preview_view(app.assets,info,side,extra)
@@ -91,13 +104,45 @@ preview_draw :: proc(s:^editor.Session,p:^Effect_Preview,id:base.Asset_Id,info:^
         p.shows,p.time=shows,0
     }
     ahead:=max(time-p.time,0)
-    frames:=clamp(int(math.ceil(ahead/vfx.FRAME_MAX)),1,PREVIEW_FRAMES)
+    frames:=1
+    if !p.stateless {frames=clamp(int(math.ceil(ahead/vfx.FRAME_MAX)),1,PREVIEW_FRAMES)}
     p.used=s.frame
-    if !host.app_world_draw(app,p.world,s.editor_world,p.texture,{i32(side),i32(side)},frames,ahead/f32(frames),cut) {
+    if !host.app_world_draw(app,p.world,s.editor_world,p.texture,{i32(side),i32(side)},frames,ahead/f32(frames),cut || seek) {
         p.shows=0
         return false
     }
+    if sync:=host.app_world_storage(app,p.world,vfx.Particle_Sync);sync!=nil {
+        p.stateless&&=sync.pool.stateful_count==0
+    }
     p.time=time
+    return true
+}
+
+@(private)
+preview_seek :: proc(p:^Effect_Preview,clocks:^vfx.Particle_Clocks,time:f32) -> bool {
+    primary:=vfx.clock_find(clocks,p.emitter)
+    if primary==nil || !p.stateless {return false}
+    for layer in 0..=int(primary.layers) {
+        clock:=vfx.clock_find(clocks,p.emitter,layer)
+        if clock==nil {return false}
+        // A generation change queues even a layer that was empty at the old time.
+        // A scrub replays the same generation's seeds, including its prewarm.
+        clock.emitted=clock.first
+        vfx.clock_restart(clock)
+        vfx.emission_step(clock,&clock.emission,true,true,{},time)
+    }
+    p.time=time
+    return true
+}
+
+@(private)
+preview_stateless :: proc(info:^effect.Particle_Info,layers:[]effect.Particle_Info) -> bool {
+    check :: proc(m:^effect.Particle_Info) -> bool {
+        if mode,_:=effect.particle_layer_static_mode(m);mode!=.Stateless {return false}
+        return m.orbit_speed==0 || linalg.length(linalg.cross([3]f32{0,1,0},m.acceleration))<=1e-6
+    }
+    if !check(info) {return false}
+    for &layer in layers {if !check(&layer) {return false}}
     return true
 }
 
@@ -155,7 +200,7 @@ effect_reach :: proc(a:^host.Assets,info:^effect.Particle_Info) -> (low,high:[3]
     low,high=-shape,shape
     if info.shape==.Surface {low,high={-0.5,-0.5,-0.5},{0.5,0.5,0.5}}
     life:=max(info.lifetime[0],info.lifetime[1],0.05)
-    speed:=max(abs(info.speed[0]),abs(info.speed[1]))
+    speed:=max(abs(info.speed[0]),abs(info.speed[1]))+abs(info.radial_speed)
     pull:=info.acceleration+vfx.GRAVITY*info.gravity
     size:f32=0
     for value in info.size_over_life.values {size=max(size,value)}
@@ -174,6 +219,17 @@ effect_reach :: proc(a:^host.Assets,info:^effect.Particle_Info) -> (low,high:[3]
             }
         }
     }
+    if info.orbit_speed!=0 {
+        radius:=linalg.length(linalg.max(linalg.abs(low.xz),linalg.abs(high.xz)))
+        low.xz,high.xz=-radius,radius
+    }
+    flow:=abs(info.vortex_strength)+abs(info.vortex_pull)
+    noise,drift:=effect.particle_curl_bounds(info)
+    size+=info.orbit_radius+noise+flow*life*life
+    if info.render==.Velocity || info.velocity_align>0 {
+        extent:=linalg.max(linalg.abs(info.velocity[0]),linalg.abs(info.velocity[1]))
+        size+=(speed+drift+linalg.length(extent)+(linalg.length(pull)+flow)*life)*info.stretch*0.5
+    }
     low=linalg.clamp(low-size,-PREVIEW_REACH,PREVIEW_REACH)
     high=linalg.clamp(high+size,-PREVIEW_REACH,PREVIEW_REACH)
     return
@@ -184,21 +240,21 @@ effect_reach :: proc(a:^host.Assets,info:^effect.Particle_Info) -> (low,high:[3]
 // until they are written. The assets and the program are written at once.
 @(private)
 preview_values :: proc(held,file:^Particle_File) -> (override:vfx.Particle_Override) {
-    Gather :: struct {held,file:^effect.Particle_Info,override:^vfx.Particle_Override}
-    gather:=Gather{&held.info,&file.info,&override}
-    visit :: proc(value:effect.Particle_Value,user:rawptr) -> bool {
-        g:=cast(^Gather)user
-        if value.kind==.Asset {return true}
-        now:=span_of(g.held,value.offset,value.size)
-        if mem.compare(now,span_of(g.file,value.offset,value.size))==0 {return true}
-        return vfx.value_put(g.override,base.name_hash(value.path),now)==.None
+    for i in 0..=min(held.layer_count,file.layer_count) {
+        now:=&held.info if i==0 else &held.layers[i-1]
+        before:=&file.info if i==0 else &file.layers[i-1]
+        if now^==before^ {continue}
+        for field in particle_differences(now,before) {
+            if field.kind==.Asset {continue}
+            layer:=u8(i+1) if i>0 else 0
+            if vfx.value_put(&override,base.name_hash(field.path),particle_bytes(now,field),layer=layer)!=.None {break}
+        }
     }
-    effect.particle_values_visit(visit,&gather)
     for &parameter in held.parameters[:held.parameter_count] {
-        stored:=effect.particle_parameter_find(file.parameters[:file.parameter_count],base.text_get(parameter.name[:]))
+        stored:=effect.particle_parameter_find(file.parameters[:file.parameter_count],base.text_get(parameter.name[:]),parameter.layer)
         if stored!=nil && stored^==parameter {continue}
         value:=vfx.parameter_value(&parameter)
-        if vfx.value_put(&override,vfx.parameter_hash(base.text_get(parameter.name[:])),value[:])!=.None {break}
+        if vfx.value_put(&override,vfx.parameter_hash(base.text_get(parameter.name[:])),value[:],layer=parameter.layer+1)!=.None {break}
     }
     return
 }

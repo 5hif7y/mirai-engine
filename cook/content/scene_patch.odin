@@ -15,7 +15,7 @@ scene_patch :: proc(w:^Writer,path:string,patch:Scene_Patch,data:rawptr=nil,loc:
     path:=author.asset_path(path)
     if patch==nil {return fail(w,loc,fmt.tprintf("%s: give a scene patch",path))}
     found,listed:=asset.registry_find_path(&w.registry,path)
-    if !listed || found.kind!=asset.KIND_SCENE {
+    if !listed || !asset.scene_kind(found.kind) {
         return fail(w,loc,fmt.tprintf("%s: no scene at that path",path))
     }
     file:=asset.registry_file_path(&w.registry,path,context.temp_allocator)

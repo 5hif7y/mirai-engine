@@ -208,6 +208,10 @@ api_asset_stale :: proc(a:^host.Assets,id:base.Asset_Id) -> string {
     record,found:=asset.registry_find(&a.registry,id)
     if !found {return ""}
     path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
+    if why:=asset.registry_version_problem(record);why!="" {
+        if .Cooked not_in record.flags || path=="" {return why}
+        return fmt.tprintf("%s: %s",path,asset.file_error_text(.Version,path,&a.types))
+    }
     data,error:=asset.registry_read(&a.registry,record.path,context.temp_allocator)
     if error!=.None {return ""}
     file:asset.Asset

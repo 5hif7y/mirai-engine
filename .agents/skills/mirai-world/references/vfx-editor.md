@@ -14,7 +14,7 @@ storage whose only field is the provider, with its default:
   [document](#particle-document), which also makes the content browser list the type.
 - `Vfx_Thumbnails` (`editor.Thumbnail_Provider` with `image`): the [thumbnails](#thumbnails).
 - `Vfx_Cards` (`editor.Card_Provider`): the **Particles** card of Create, in Logic, which places
-  `recipes/particles.scene`; `scene.write` with `preset` `particles` creates it. It is the card of
+  `recipes/particles.prefab`; `scene.write` with `preset` `particles` creates it. It is the card of
   `Particle_Emitter`: the icon of its entities and of its section.
 - `Vfx_Inspector` (`editor.Inspector_Provider`): the [section](#particle_emitter-section) of
   `Particle_Emitter`; `within` says that `Particle_Override` is shown inside it, with no section
@@ -35,6 +35,12 @@ room of its own, copied, compared and merged as a value by the document, the sec
 and sliced into the `effect.Particle_Desc` that the file is read as and written from. It is written
 with `particle_write`: with `editor.file_write`, as a history step where it
 is written ([files in the history](../../mirai-editor/references/document.md#edits-and-undo)).
+
+The `.particle` v16 layer bar reports the automatic mode and the first static reason. The
+[standard modules](vfx.md#format) share the same rows and controls in either mode. The API
+reads `Particle_Inspect_Params` directly. `particle_differences` compares the fields returned by
+`effect.particle_fields`. The same type walker resolves names and hashes for overrides. Document
+merges, instance edits, API updates and preview overrides use the same paths for nested fields.
 
 ## Particle_Emitter section
 
@@ -66,20 +72,22 @@ GPU simulation and drawing, with Vfx programs, collisions, events and sub effect
 other simulation on the CPU.
 
 - `Effect_Preview` is a world of its own (`host.app_world_create`) with a single emitter
-  (`Particle_Emitter` with `active`, without `loop` or `preview`) and a sun (`SUN_DEFAULT` toward
+  (`Particle_Emitter` with `active`, `preview` and `loop`) and a sun (`SUN_DEFAULT` toward
   `SUN_DIRECTION`), under a new world's sky. The first thing that asks to show something creates
   it.
 - It is drawn **between frames** in a texture view with `host.app_world_draw`, in texture-only
   frames ([texture views](../../mirai-rendering/references/views.md#texture-views)): the `Fixed`
   phase of the editor loop moves the emitter's clock and the game's `Render` phase draws it.
-- To show a time, the emitter advances from where it is in frames of at most `FRAME_MAX` (up to
+- Loops include prewarm. When every layer is stateless, a seek rebuilds each clock's births
+  from its original seed sequence in one step. Both forward and backward seeks cut temporal
+  history. For mixed effects, advance in frames up to `FRAME_MAX` (up to
   `PREVIEW_FRAMES`; past that, each one advances more). When the time goes back or what it shows
   changes (the effect, the assets revision, the shaders or the values on top), `vfx.restart`
   starts it again and the view cuts its history.
 - The camera frames, from a little above, the box that `effect_reach` estimates: the shape, what
   velocity, forces and drag carry over the longest life and the largest particle. Noise, attractors
   and programs can take particles out of the frame.
-- The world's pool capacity is the larger of `PREVIEW_CAPACITY` and twice `max_particles`.
+- The world's pool capacity is the larger of `PREVIEW_CAPACITY` and the sum of layer capacities.
 - With a document in front the frame is `ui_only` and `render_sync` does not touch the GPU scene:
   drawing the preview on each frame does not rebuild the edited scene. A thumbnail drawn with the
   scene in view changes world in the renderer twice.
@@ -126,7 +134,22 @@ the left and **Effect** with the rows on the right, in the editor's document col
 
 ## Debugging
 
-Code: `watch.odin` and `inspect.odin`, over the ranges of the pool the runtime gives
+`particle.inspect` reports `mode` and optional `mode_reason` for each asset layer. Use
+`particle.instance.inspect` or `particle.pool.inspect` for the effective runtime mode, including
+[promotions](vfx.md#automatic-layer-mode). A stateless slot is pooled even at zero capacity.
+Inspection and audit evaluate up to `WATCH_MAX` (1024) evenly spread analytical instances
+without a readback wait. Above that limit the live count covers only the sampled instances.
+Non-silent channel listeners use the [rollback history](vfx.md#channels) of `Particle_Channels`.
+
+`render.particle_zombie_layer` checks `active` in Play and `preview` in Edit. A projection
+warning needs a live center in the frustum, in front of scene depth, with zero covered pixels
+across all views. `audit_layer` counts each layer separately from the emitter union. Hidden,
+culled and inactive emitters, lights, non-silent listeners, program births and grid inputs are
+excluded. Manual-only layers, stationary distance emitters and pending loop births can wait
+without a warning. Static look checks skip Vfx programs, intensity for distortion and alpha
+for opaque meshes. Check the named layer and its suggested fix.
+
+For stateful layers, `watch.odin` and `inspect.odin` use the ranges the runtime gives
 (`vfx.emitter_ranges`, which alone knows its layout): the rows of one emitter (its range,
 Attributes and counters) and the counters of every emitter, read back from a `Simulate` pass;
 Attributes go by the names of the fields the catalog reflects (`Program.attribute_fields`).
@@ -167,7 +190,6 @@ without `file`) it is the default effect. They are stored in `.mirai/thumbs` lik
   `the_preview_of_a_document_shows_what_its_rows_hold_and_frames_where_its_particles_reach`
   (unwritten values like those of an instance, framing). The rows that write through `write`:
   `curves_show_as_keys_and_held_values_take_what_a_popup_chose` (`editor`). Debugging:
-  `instance_inspect_names_the_attributes_of_its_program`,
   `rows_name_their_attributes_and_report_the_fields_that_are_not_finite`,
   `why_names_the_first_broken_link` and `particles_read_back_in_the_world`.
 - In an open editor with `vfx` enabled (the demo): `editor.document` with `Open` and the path of a

@@ -36,24 +36,17 @@ Prefab_Test_World :: struct {
 Prefab_Test_Mark :: struct {seen:i32 `mirai:"transient,hidden"`}
 
 // State only code adds: no save, copy or undo keeps it.
-@(component,derived)
+@(component,life="runtime")
 Prefab_Test_Derived :: struct {ticks:i32 `mirai:"transient"`}
 
 // A component a scene saves and the API writes.
 Prefab_Test_Lamp :: struct {intensity,range:f32,target:core.Entity,uses:u32 `mirai:"hidden"`}
-
-// The World_Info of Prefab_Test_World with what a session over it holds of the editor.
-@(private)
-prefab_test_info :: proc(t:^testing.T) -> (info:core.World_Info,ok:bool) {
-    return test_info(t,Prefab_Test_World)
-}
 
 // A session over Prefab_Test_World with an assets folder of its own. It
 // stays where prefab_fixture_init found it.
 @(private)
 Prefab_Fixture :: struct {
     world:Prefab_Test_World,
-    info:core.World_Info,
     assets:host.Assets,
     app:host.App,
     using edited:Test_Session,
@@ -61,19 +54,38 @@ Prefab_Fixture :: struct {
     using editor:Prefab_Fixture_Editor,
     outliner:Outliner,
     ai:Ai,
+    schema:^Api_State,
     root:string,
+}
+
+@(private,deferred_out=prefab_close)
+prefab_open :: proc(t:^testing.T,name:string,schema:=false) -> ^Prefab_Fixture {
+    f:=new(Prefab_Fixture)
+    if !testing.expect(t,prefab_fixture_init(t,f,name)) {free(f);return nil}
+    if schema {
+        f.schema=new(Api_State)
+        f.api.state=f.schema
+        api_schema_build(&f.s,f.schema)
+    }
+    return f
+}
+
+@(private)
+prefab_close :: proc(f:^Prefab_Fixture) {
+    if f==nil {return}
+    if f.schema!=nil {api_schema_free(f.schema);free(f.schema)}
+    prefab_fixture_destroy(f)
+    free(f)
 }
 
 @(private)
 prefab_fixture_init :: proc(t:^testing.T,f:^Prefab_Fixture,name:string) -> bool {
-    f.info=prefab_test_info(t) or_return
-    if !testing.expect(t,core.world_init(&f.info,.World,&f.world,context.allocator)) {return false}
     f.root=base.test_folder(t,fmt.tprintf("prefabs-%s",name))
-    if f.root=="" {return false}
+    if f.root=="" || !test_world_init(t,&f.world) {return false}
     asset.types_init(&f.assets.types)
     asset.registry_init(&f.assets.registry,f.root)
-    f.app=host.App{assets=&f.assets,info=&f.info,allocator=context.allocator}
-    test_session_open(&f.edited,core.world_ref(&f.world,&f.info))
+    f.app=host.App{assets=&f.assets,info=test_world_info(&f.world),allocator=context.allocator}
+    test_session_open(&f.edited,test_world_ref(&f.world))
     f.s.editor_world,f.s.assets_root,f.s.app,f.s.inspector,f.s.outliner,f.s.ai=&f.editor,f.root,&f.app,&f.inspector,&f.outliner,&f.ai
     // The engine whose recipes it makes entities of: mirai test sets it.
     f.s.engine_root,_=os.lookup_env("MIRAI_ROOT",context.allocator)
@@ -82,7 +94,7 @@ prefab_fixture_init :: proc(t:^testing.T,f:^Prefab_Fixture,name:string) -> bool 
 
 @(private)
 prefab_fixture_destroy :: proc(f:^Prefab_Fixture) {
-    prefabs_free(&f.s)
+    prefabs_free(prefabs_of(&f.s))
     author.recipes_free(f.s.recipes)
     delete(f.s.engine_root)
     test_session_close(&f.edited)
@@ -90,8 +102,7 @@ prefab_fixture_destroy :: proc(f:^Prefab_Fixture) {
     delete(f.app.worlds)
     asset.registry_destroy(&f.assets.registry)
     asset.types_destroy(&f.assets.types)
-    if f.info.sizes[.World]>0 {core.world_destroy(&f.info,.World,&f.world)}
-    test_info_destroy(&f.info)
+    test_world_destroy(&f.world)
 }
 
 @(private)
@@ -221,48 +232,16 @@ prefab_test_off :: proc(s:^Session,entry:string) -> bool {
 
 @(test)
 prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T) {
-    info,described:=prefab_test_info(t)
-    if !described {return}
-    defer test_info_destroy(&info)
-    world:Prefab_Test_World
-    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator)) {return}
-    defer core.world_destroy(&info,.World,&world)
-    root:=base.test_folder(t,"prefabs")
-    if root=="" {return}
-    assets:host.Assets
-    asset.types_init(&assets.types)
-    defer asset.types_destroy(&assets.types)
-    asset.registry_init(&assets.registry,root)
-    defer asset.registry_destroy(&assets.registry)
-    app:=host.App{assets=&assets,info=&info,allocator=context.allocator}
-    defer delete(app.worlds)
-    viewport:Viewport
-    selection:history.Selection
-    inspector:Inspector
-    edits:history.Edits
-    document:Document
-    editor:Prefab_Fixture_Editor
-    ai:=new(Ai)
-    defer free(ai)
-    g:Editor_Ui
-    outliner:Outliner
-    // The session and the UI context are large: off the stack of the test.
-    s:=new(Session)
-    defer free(s)
-    s.info,s.edit_world,s.editor_world,s.assets_root,s.app=&info,&world,&editor,root,&app
-    s.gui,s.viewport,s.selection,s.inspector,s.edits,s.document,s.outliner,s.ai=&g,&viewport,&selection,&inspector,&edits,&document,&outliner,ai
-    defer delete(selection.entities)
-    defer core.value_free(&inspector,type_info_of(Inspector))
-    defer history.edits_free(&edits)
-    defer document_previous_free(&document)
-    defer prefabs_free(s)
+    f:=prefab_open(t,"selection");if f==nil {return}
+    s,world,root,ai:=&f.s,&f.world,f.root,&f.ai
+    selection,edits,viewport,g:=&f.selection,&f.edits,&f.viewport,&f.gui
     w:=edited_world(s)
     first:=entity_create(s,{name="First",transform={position={2,0,0},rotation=1,scale={1,1,1}}})
     second:=entity_create(s,{name="Second",transform={position={6,0,0},rotation=1,scale={1,1,1}}})
     core.world_settle(w)
     first_id,second_id:=api_entity_id(w,first),api_entity_id(w,second)
-    history.edits_reset(&edits,w)
-    history.selection_set(&selection,{first,second})
+    history.edits_rebase(edits,w)
+    history.selection_set(selection,{first,second})
     testing.expect(t,!prefab_test_off(s,"prefab_create"))
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/blocked",root),[]u8{1})==nil)
     _,failed:=prefab_create_entities(s,selection.entities[:],"blocked/pair")
@@ -277,34 +256,34 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     if error!=.None {return}
     testing.expect_value(t,edits.cursor,1)
     testing.expect_value(t,core.count(&world.instances),1)
-    group:=history.selection_active(&selection)
+    group:=history.selection_active(selection)
     group_id:=api_entity_id(w,group)
     first,second=api_entity(w,first_id),api_entity(w,second_id)
-    history.selection_clear(&selection)
+    history.selection_clear(selection)
     testing.expect_value(t,selection_click_target(s,w,first,false),group)
     testing.expect_value(t,selection_click_target(s,w,first,true),first)
-    history.selection_set(&selection,{group})
+    history.selection_set(selection,{group})
     testing.expect_value(t,selection_click_target(s,w,first,false),first)
-    history.selection_set(&selection,{first})
+    history.selection_set(selection,{first})
     testing.expect_value(t,selection_click_target(s,w,second,false),second)
-    history.selection_set(&selection,{group})
+    history.selection_set(selection,{group})
     testing.expect_value(t,entity_parent(w,first),group)
     testing.expect_value(t,entity_parent(w,second),group)
     testing.expect_value(t,entity_world(w,first).position,([3]f32{2,0,0}))
     testing.expect_value(t,entity_world(w,second).position,([3]f32{6,0,0}))
-    file:=fmt.tprintf("%s/pair.scene",root)
+    file:=fmt.tprintf("%s/pair.prefab",root)
     testing.expect(t,file_exists(s,file) && !os.exists(file),"the registry holds the prefab until its step is written")
-    testing.expect(t,history.undo(&edits,w,&selection))
+    testing.expect(t,history.undo(edits,w,selection))
     testing.expect(t,!file_exists(s,file) && core.count(&world.instances)==0)
     testing.expect_value(t,world.entities.alive,2)
     testing.expect_value(t,len(selection.entities),2)
-    testing.expect(t,history.redo(&edits,w,&selection))
+    testing.expect(t,history.redo(edits,w,selection))
     testing.expect(t,file_exists(s,file) && core.count(&world.instances)==1)
     group=api_entity(w,group_id)
     group_placement:=core.to_math(core.Transform{{11,7,-3},quaternion(x=0,y=0.6,z=0,w=0.8),{2,3,4}})
     transform_set(s,group,group_placement)
-    history.edits_commit(&edits,w,&selection)
-    history.selection_set(&selection,{group})
+    history.edits_commit(edits,w,selection)
+    history.selection_set(selection,{group})
     testing.expect(t,prefab_test_off(s,"prefab_apply") && prefab_test_off(s,"prefab_revert"))
     testing.expect_value(t,overrides_held(s),0)
     root_field:=inspect_component(s,w,core.Transform,{group})
@@ -314,31 +293,31 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     testing.expect(t,!inspect_changed(&root_field,int(offset_of(core.Transform,scale)),12))
     placement_cursor:=edits.cursor
     inspect_reset(&root_field,0,size_of(core.Transform))
-    history.edits_commit(&edits,w,&selection)
+    history.edits_commit(edits,w,selection)
     testing.expect_value(t,entity_local(w,group),group_placement)
     testing.expect_value(t,edits.cursor,placement_cursor)
     first=api_entity(w,first_id)
-    history.selection_set(&selection,{first})
+    history.selection_set(selection,{first})
     testing.expect(t,prefab_test_off(s,"prefab_create"))
     inherited_position:=entity_local(w,first).position
     changed_transform:=entity_local(w,first)
     changed_transform.position.x+=4
     transform_set(s,first,changed_transform)
-    history.edits_commit(&edits,w,&selection)
+    history.edits_commit(edits,w,selection)
     inherited_field:=inspect_component(s,w,core.Transform,{first})
     position_offset:=int(offset_of(core.Transform,position))
     testing.expect(t,inspect_changed(&inherited_field,position_offset,12))
     mixed_field:=inspect_component(s,w,core.Transform,{group,first})
     testing.expect(t,inspect_changed(&mixed_field,position_offset,12))
     inspect_reset(&mixed_field,position_offset,12)
-    history.edits_commit(&edits,w,&selection)
+    history.edits_commit(edits,w,selection)
     testing.expect_value(t,entity_local(w,group),group_placement)
     testing.expect_value(t,entity_local(w,first).position,inherited_position)
     testing.expect(t,!inspect_changed(&inherited_field,position_offset,12))
     testing.expect_value(t,api_entity_id(w,first),first_id)
     testing.expect(t,entity_rename(s,first,"Changed"))
     testing.expect_value(t,entity_name(w,first),"Changed")
-    history.edits_commit(&edits,w,&selection)
+    history.edits_commit(edits,w,selection)
     testing.expect_value(t,overrides_held(s),1)
     testing.expect(t,!prefab_test_off(s,"prefab_apply"))
     count,apply_error:=prefab_apply(s,first,nil)
@@ -353,7 +332,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
         testing.expect_value(t,root_value,core.TRANSFORM_IDENTITY)
         prefab_scene_free(loaded)
     }
-    testing.expect(t,history.undo(&edits,w,&selection))
+    testing.expect(t,history.undo(edits,w,selection))
     testing.expect(t,!prefab_test_off(s,"prefab_revert"))
     loaded,found=prefab_scene_load(s,id)
     testing.expect(t,found)
@@ -362,10 +341,10 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
         testing.expect_value(t,base.text_get(asset.scene_names(loaded)[row][:]),"First")
         prefab_scene_free(loaded)
     }
-    testing.expect(t,history.redo(&edits,w,&selection))
+    testing.expect(t,history.redo(edits,w,selection))
     testing.expect(t,prefab_test_off(s,"prefab_revert"))
-    testing.expect(t,history.undo(&edits,w,&selection))
-    first=history.selection_active(&selection)
+    testing.expect(t,history.undo(edits,w,selection))
+    first=history.selection_active(selection)
     reverted,revert_error:=prefab_revert(s,first,nil)
     testing.expect(t,revert_error==.None && reverted==1)
     testing.expect_value(t,entity_name(w,api_entity(w,first_id)),"First")
@@ -374,16 +353,16 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     first,second=api_entity(w,first_id),api_entity(w,second_id)
     entity_rename(s,first,"First changed")
     entity_rename(s,second,"Second changed")
-    history.edits_commit(&edits,w,&selection)
+    history.edits_commit(edits,w,selection)
     reverted,revert_error=prefab_revert(s,first,nil)
     testing.expect(t,revert_error==.None && reverted==1)
     first,second=api_entity(w,first_id),api_entity(w,second_id)
     testing.expect_value(t,entity_name(w,first),"First")
     testing.expect_value(t,entity_name(w,second),"Second changed")
     entity_rename(s,first,"First changed")
-    history.edits_commit(&edits,w,&selection)
+    history.edits_commit(edits,w,selection)
     group=api_entity(w,group_id)
-    history.selection_set(&selection,{group})
+    history.selection_set(selection,{group})
     testing.expect(t,!prefab_test_off(s,"prefab_apply") && !prefab_test_off(s,"prefab_revert"))
     count,apply_error=prefab_apply(s,group,nil,true)
     testing.expect(t,apply_error==.None && count==2)
@@ -396,7 +375,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
         testing.expect_value(t,base.text_get(asset.scene_names(loaded)[row][:]),"Second changed")
         prefab_scene_free(loaded)
     }
-    testing.expect(t,history.undo(&edits,w,&selection))
+    testing.expect(t,history.undo(edits,w,selection))
     group=api_entity(w,group_id)
     reverted,revert_error=prefab_revert(s,group,nil,true)
     testing.expect(t,revert_error==.None && reverted==2)
@@ -411,7 +390,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     group=api_entity(w,group_id)
     unlinked_field:=inspect_component(s,w,core.Transform,{group})
     testing.expect(t,inspect_changed(&unlinked_field,position_offset,12))
-    testing.expect(t,history.undo(&edits,w,&selection))
+    testing.expect(t,history.undo(edits,w,selection))
     testing.expect(t,prefab_linked(s))
     ctx:=new(ui.Context)
     defer free(ctx)
@@ -422,7 +401,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
         for _ in 0..<3 {
             ui.frame_begin(ctx,{size=size,pointer_absent=true})
             if ui.box(ctx,{width=ui.fixed(240),height=ui.FIT,gap=4,align_y=.Center}) {
-                identity_row(s,w,history.selection_active(&selection))
+                identity_row(s,w,history.selection_active(selection))
             }
             frame:=ui.frame_end(ctx)
             testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
@@ -433,7 +412,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
         action_row:=f32(-1)
         action_labels:=[3]string{"Apply changes","Revert all","Unlink"}
         for action,action_index in ([3]string{"prefab_apply","prefab_revert","prefab_unlink"}) {
-            rect,shown:=ui.widget_rect(ctx,command_widget(&g,action,1))
+            rect,shown:=ui.widget_rect(ctx,command_widget(g,action,1))
             testing.expect(t,shown && rect.w==22 && rect.h==ui.metric(ctx,"control"))
             if action_row<0 {action_row=rect.y}
             testing.expect_value(t,rect.y,action_row)
@@ -441,58 +420,58 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
             for _ in 0..<int(ui.TOOLTIP_DELAY*60)+2 {
                 ui.frame_begin(ctx,{size=size,pointer={rect.x+rect.w/2,rect.y+rect.h/2},dt=1.0/60})
                 if ui.box(ctx,{width=ui.fixed(240),height=ui.FIT,gap=4,align_y=.Center}) {
-                    identity_row(s,w,history.selection_active(&selection))
+                    identity_row(s,w,history.selection_active(selection))
                 }
                 ui.frame_end(ctx)
             }
             testing.expect_value(t,ctx.tooltip,action_labels[action_index])
         }
-        selected:=history.selection_active(&selection)
+        selected:=history.selection_active(selection)
         first=api_entity(w,first_id)
-        history.selection_set(&selection,{first})
+        history.selection_set(selection,{first})
         ui.frame_begin(ctx,{size=size,pointer_absent=true})
         if ui.box(ctx,{width=ui.fixed(240),height=ui.FIT,gap=4,align_y=.Center}) {identity_row(s,w,first)}
         ui.frame_end(ctx)
         // A member reverts only itself.
-        _,revert:=ui.widget_rect(ctx,command_widget(&g,"prefab_revert",1))
-        _,apply:=ui.widget_rect(ctx,command_widget(&g,"prefab_apply",1))
-        _,unlink:=ui.widget_rect(ctx,command_widget(&g,"prefab_unlink",1))
+        _,revert:=ui.widget_rect(ctx,command_widget(g,"prefab_revert",1))
+        _,apply:=ui.widget_rect(ctx,command_widget(g,"prefab_apply",1))
+        _,unlink:=ui.widget_rect(ctx,command_widget(g,"prefab_unlink",1))
         testing.expect(t,revert && !apply && !unlink)
         group=api_entity(w,group_id)
-        history.selection_set(&selection,{group})
+        history.selection_set(selection,{group})
         ui.frame_begin(ctx,{size=size,pointer_absent=true})
         if ui.box(ctx,{width=ui.fixed(240),height=ui.FIT,direction=.Column}) {
             transform_rows(s,w)
         }
         ui.frame_end(ctx)
         for paint in ctx.paints[:ctx.paint_count] {testing.expect(t,paint.icon!=.Revert)}
-        history.selection_set(&selection,{selected})
+        history.selection_set(selection,{selected})
     }
-    testing.expect(t,history.redo(&edits,w,&selection))
+    testing.expect(t,history.redo(edits,w,selection))
     group=api_entity(w,group_id)
-    history.selection_set(&selection,{group})
+    history.selection_set(selection,{group})
     before=edits.cursor
     _,error=prefab_create(s,group,"single")
     testing.expect_value(t,error,Prefab_Error.None)
     testing.expect_value(t,edits.cursor,before+1)
-    testing.expect(t,history.undo(&edits,w,&selection))
-    testing.expect(t,!prefab_linked(s) && !file_exists(s,fmt.tprintf("%s/single.scene",root)))
-    testing.expect(t,history.redo(&edits,w,&selection))
+    testing.expect(t,history.undo(edits,w,selection))
+    testing.expect(t,!prefab_linked(s) && !file_exists(s,fmt.tprintf("%s/single.prefab",root)))
+    testing.expect(t,history.redo(edits,w,selection))
     testing.expect(t,prefab_linked(s))
     testing.expect(t,files_flush(s,true))
-    file_open_path(s,"single.scene")
+    file_open_path(s,"single.prefab")
     testing.expect_value(t,g.modal,Modal.None)
     testing.expect(t,.Open in s.requests)
-    testing.expect_value(t,scene_open(s,"single.scene"),Document_Error.None)
+    testing.expect_value(t,scene_open(s,"single.prefab"),Document_Error.None)
     group=api_entity(w,group_id)
     entity_rename(s,group,"Saved prefab")
-    history.edits_commit(&edits,w,&selection)
+    history.edits_commit(edits,w,selection)
     testing.expect(t,files_flush(s,true))
     saved:asset.Scene
-    testing.expect_value(t,asset.scene_load(&saved,&assets.types,fmt.tprintf("%s/single.scene",root)),asset.Error.None)
+    testing.expect_value(t,asset.scene_load(&saved,&f.assets.types,fmt.tprintf("%s/single.prefab",root)),asset.Error.None)
     defer asset.scene_destroy(&saved)
     saved_root,rooted:=asset.prefab_root(&saved)
-    testing.expect(t,rooted && saved_root==group_id && .Prefab in saved.doc.flags,"what was written is a prefab with the group as its one root")
+    testing.expect(t,rooted && saved_root==group_id && saved.doc.kind==asset.KIND_PREFAB,"what was written is a prefab with the group as its one root")
     row,_:=asset.scene_entity_find(&saved,group_id)
     testing.expect_value(t,base.text_get(asset.scene_names(&saved)[row][:]),"Saved prefab")
     scene_new(s)
@@ -500,7 +479,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     // frame it was let go in, which draws the World its fixed phase ran on.
     alive:=world.entities.alive
     s.requests={} // the Open above was run by hand
-    placement_commit(s,w,Drag{kind=.Asset,asset_kind=asset.KIND_SCENE,asset_id=id},Pick{},true)
+    placement_commit(s,w,Drag{kind=.Asset,asset_kind=asset.KIND_PREFAB,asset_id=id},Pick{},true)
     testing.expect(t,world.entities.alive>alive)
     testing.expect_value(t,len(selection.entities),1)
     if len(selection.entities)==1 {
@@ -519,29 +498,29 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     scene_new(s)
     plain:=entity_create(s,{name="Plain",transform={position={7,2,3},rotation=1,scale={2,3,4}}})
     core.world_settle(w)
-    history.selection_set(&selection,{plain})
-    history.edits_commit(&edits,w,&selection)
+    history.selection_set(selection,{plain})
+    history.edits_commit(edits,w,selection)
     c:=inspect_component(s,w,core.Transform,{plain})
     scale_offset:=int(offset_of(core.Transform,scale))
     testing.expect(t,inspect_changed(&c,scale_offset,12))
     inspect_reset(&c,scale_offset,12)
-    history.edits_commit(&edits,w,&selection)
+    history.edits_commit(edits,w,selection)
     testing.expect_value(t,entity_local(w,plain).position,[3]f32{7,2,3})
     testing.expect_value(t,entity_local(w,plain).scale,[3]f32{1,1,1})
     testing.expect(t,!inspect_changed(&c,scale_offset,12))
-    testing.expect(t,history.undo(&edits,w,&selection))
+    testing.expect(t,history.undo(edits,w,selection))
     testing.expect_value(t,entity_local(w,plain).scale,[3]f32{2,3,4})
-    viewport_init(&viewport)
-    defer viewport_free(&viewport)
+    viewport_init(viewport)
+    defer viewport_free(viewport)
     viewport.size={1440,900}
     viewport.orbit.distance=37
     original_camera:=viewport.orbit
     original_cursor:=edits.cursor
-    original_state:=history.edits_state(&edits)
+    original_state:=history.edits_state(edits)
     base.text_set(ai.prompt[:],"Scene draft")
     ai.prompt_length=len("Scene draft")
     ai.selected=7
-    testing.expect_value(t,document_open_tab(s,"single.scene"),Document_Error.None)
+    testing.expect_value(t,document_open_tab(s,"single.prefab"),Document_Error.None)
     defer documents_free(s)
     testing.expect_value(t,len(s.documents),2)
     testing.expect_value(t,s.active_document,1)
@@ -552,7 +531,7 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
     root_entity:=test_only_root(prefab_world)
     testing.expect(t,root_entity!=core.NONE)
     entity_rename(s,root_entity,"Changed in tab")
-    history.edits_commit(&edits,prefab_world,&selection)
+    history.edits_commit(edits,prefab_world,selection)
     viewport.orbit.distance=9
     viewport.preview_sun=false
     prefab_cursor:=edits.cursor
@@ -565,32 +544,32 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
         }
     }
     testing.expect(t,document_activate(s,0))
-    testing.expect_value(t,s.edit_world,rawptr(&world))
+    testing.expect_value(t,s.edit_world,rawptr(world))
     testing.expect_value(t,edits.cursor,original_cursor)
-    testing.expect_value(t,history.edits_state(&edits),original_state)
+    testing.expect_value(t,history.edits_state(edits),original_state)
     testing.expect_value(t,viewport.orbit,original_camera)
-    testing.expect_value(t,history.selection_active(&selection),plain)
+    testing.expect_value(t,history.selection_active(selection),plain)
     testing.expect_value(t,string(ai.prompt[:ai.prompt_length]),"Scene draft")
     testing.expect_value(t,ai.selected,7)
-    testing.expect_value(t,document_open_tab(s,"single.scene"),Document_Error.None)
+    testing.expect_value(t,document_open_tab(s,"single.prefab"),Document_Error.None)
     testing.expect_value(t,len(s.documents),2)
     testing.expect_value(t,edits.cursor,prefab_cursor)
     testing.expect_value(t,string(ai.prompt[:ai.prompt_length]),"Scene draft")
     testing.expect_value(t,viewport.orbit.distance,f32(9))
     testing.expect(t,!viewport.preview_sun)
     testing.expect_value(t,entity_name(prefab_world,root_entity),"Changed in tab")
-    testing.expect(t,history.undo(&edits,prefab_world,&selection))
+    testing.expect(t,history.undo(edits,prefab_world,selection))
     testing.expect_value(t,entity_name(prefab_world,root_entity),"Saved prefab")
-    testing.expect(t,history.redo(&edits,prefab_world,&selection))
+    testing.expect(t,history.redo(edits,prefab_world,selection))
     // The document of a prefab is a scene as any other: an entity made at its top is a second
     // root, and its tab stays as it was opened.
     another_root:=entity_create(s,{name="Second root"})
-    history.edits_commit(&edits,prefab_world,&selection)
+    history.edits_commit(edits,prefab_world,selection)
     testing.expect_value(t,entity_parent(prefab_world,another_root),core.NONE)
     testing.expect(t,test_only_root(prefab_world)==core.NONE && document_is_prefab(s))
     entities_delete(s,{another_root})
     core.world_settle(prefab_world)
-    history.edits_commit(&edits,prefab_world,&selection)
+    history.edits_commit(edits,prefab_world,selection)
     testing.expect_value(t,test_only_root(prefab_world),root_entity)
     saved_tabs,kept:=documents_save_restart(s,root)
     testing.expect(t,kept && os.exists(saved_tabs))
@@ -614,19 +593,17 @@ prefab_selection_and_file_overrides_share_the_undo_history :: proc(t:^testing.T)
 
 @(test)
 a_prefab_operation_is_one_step_of_the_rows_of_its_instance :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"steps")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"steps");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     other:=entity_create(s,{name="Other",named=true})
     crate,_,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
 
     // Creating: the entities stay, linked, and the registry holds the prefab until its step is written.
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
-    file:=scene_file(s,"crate.scene")
+    file:=scene_file(s,"crate.prefab")
     testing.expect(t,!os.exists(file) && file_exists(s,file),"the prefab is written when its step is")
     of_crate,_:=prefab_link_of(w,crate)
     of_lamp,linked:=prefab_link_of(w,lamp)
@@ -663,16 +640,14 @@ a_prefab_operation_is_one_step_of_the_rows_of_its_instance :: proc(t:^testing.T)
 
 @(test)
 the_overrides_of_an_instance_are_derived_reverted_and_applied_and_the_flush_writes_the_prefab :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"overrides")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"overrides");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     crate,_,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
-    file:=scene_file(s,"crate.scene")
+    file:=scene_file(s,"crate.prefab")
     placed,_:=prefab_instantiate(s,id,{})
     root:=api_entity(w,placed)
     copy,lid:=prefab_test_named(f,root,"Lamp"),prefab_test_named(f,root,"Lid")
@@ -721,15 +696,13 @@ the_overrides_of_an_instance_are_derived_reverted_and_applied_and_the_flush_writ
 
 @(test)
 unlinking_gives_back_what_a_prefab_placed_and_a_variant_applies_to_its_base :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"nested")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"nested");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     yard:=entity_create(s,{name="Yard",named=true})
     crate,_,lamp:=prefab_test_crate(f,yard)
     lamp_id:=api_entity_id(w,lamp)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     crate_id,_:=prefab_create(s,crate,"crate")
     yard_id,created:=prefab_create(s,yard,"yard")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -760,7 +733,7 @@ unlinking_gives_back_what_a_prefab_placed_and_a_variant_applies_to_its_base :: p
     // A variant of the crate: what an instance of it changes goes through it into the crate.
     variant,made:=prefab_variant_create(s,crate_id,"crate_red")
     chain:=prefab_variant_chain(s,variant)
-    testing.expect(t,made==.None && file_exists(s,scene_file(s,"crate_red.scene")) && len(chain)==1 && chain[0]==crate_id)
+    testing.expect(t,made==.None && file_exists(s,scene_file(s,"crate_red.prefab")) && len(chain)==1 && chain[0]==crate_id)
     placed,instantiated:=prefab_instantiate(s,variant,{})
     root:=api_entity(w,placed)
     if !testing.expect(t,instantiated==.None && root!=core.NONE) {return}
@@ -782,13 +755,11 @@ unlinking_gives_back_what_a_prefab_placed_and_a_variant_applies_to_its_base :: p
 
 @(test)
 a_scene_opened_after_its_prefab_changed_follows_it_and_keeps_what_its_instances_set :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"reopen")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"reopen");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     crate,_,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     placed,_:=prefab_instantiate(s,id,{})
@@ -810,7 +781,7 @@ a_scene_opened_after_its_prefab_changed_follows_it_and_keeps_what_its_instances_
     _,marked:=asset.scene_component(&level,"Prefab_Test_Mark")
     testing.expect(t,!outlined && !derived && marked,"the file keeps the marker and no derived component, the Highlight of the selection either")
 
-    if !lamp_file_set(t,f,scene_file(s,"crate.scene"),lamp_id,5,8) {return}
+    if !lamp_file_set(t,f,scene_file(s,"crate.prefab"),lamp_id,5,8) {return}
     stale:=0
     for state in prefab_instances(s) {stale+=int(state.stale)}
     testing.expect_value(t,stale,2)
@@ -830,15 +801,13 @@ a_scene_opened_after_its_prefab_changed_follows_it_and_keeps_what_its_instances_
 // file of the placer stays as it was.
 @(test)
 a_refresh_after_a_placed_prefab_changed_leaves_nothing_stale :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"converge")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"converge");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     crate,_,lamp:=prefab_test_crate(f)
     shelf:=entity_create(s,{name="Shelf",named=true})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     crate_id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     on_shelf,placed:=prefab_instantiate(s,crate_id,{parent=shelf})
@@ -851,7 +820,7 @@ a_refresh_after_a_placed_prefab_changed_leaves_nothing_stale :: proc(t:^testing.
     of_shelf,_:=scene.prefab_instance(w,shelf)
     testing.expect(t,!prefab_stale(s,of_shelf))
 
-    if !lamp_file_set(t,f,scene_file(s,"crate.scene"),api_entity_id(w,lamp),5,8) {return}
+    if !lamp_file_set(t,f,scene_file(s,"crate.prefab"),api_entity_id(w,lamp),5,8) {return}
     of_crate,_:=scene.prefab_instance(w,crate)
     testing.expect(t,prefab_stale(s,of_crate) && prefab_stale(s,of_shelf),"an instance is stale once the registry has the file that changed outside")
     steps:=len(f.edits.steps)
@@ -875,13 +844,11 @@ a_refresh_after_a_placed_prefab_changed_leaves_nothing_stale :: proc(t:^testing.
 
 @(test)
 an_instance_whose_base_is_not_held_keeps_what_it_has_when_it_is_refreshed :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"unknown")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"unknown");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     crate,_,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     testing.expect(t,files_flush(s,true))
@@ -891,8 +858,8 @@ an_instance_whose_base_is_not_held_keeps_what_it_has_when_it_is_refreshed :: pro
     lamp_set(f,copy,9)
 
     // The file is another, and this editor never held the one the instances were made with.
-    if !lamp_file_set(t,f,scene_file(s,"crate.scene"),api_entity_id(w,lamp),5,8) {return}
-    prefabs_state_free(&f.prefabs)
+    if !lamp_file_set(t,f,scene_file(s,"crate.prefab"),api_entity_id(w,lamp),5,8) {return}
+    prefabs_free(&f.prefabs)
     _,known:=prefab_overrides_of(s,root)
     testing.expect(t,!known,"nothing says what the instance set")
     report,refreshed:=prefab_refresh(s,{})
@@ -909,13 +876,11 @@ an_instance_whose_base_is_not_held_keeps_what_it_has_when_it_is_refreshed :: pro
 
 @(test)
 a_copy_of_an_instance_is_another_and_a_member_keeps_its_place :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"copies")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"copies");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     crate,lid,lamp:=prefab_test_crate(f)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
 
@@ -976,9 +941,7 @@ prefab_test_all :: proc(f:^Prefab_Fixture) -> []asset.Override {
 
 @(test)
 prefab_instances_add_entities_and_turn_members_off_through_updates_apply_and_revert :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"places")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"places");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     // Root with A (holding C) and B.
@@ -987,11 +950,11 @@ prefab_instances_add_entities_and_turn_members_off_through_updates_apply_and_rev
     b:=entity_create(s,{name="B",named=true,parent=root})
     c:=entity_create(s,{name="C",named=true,parent=a})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id,a_id,b_id,c_id:=api_entity_id(w,root),api_entity_id(w,a),api_entity_id(w,b),api_entity_id(w,c)
     id,created:=prefab_create(s,root,"places")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
-    file:=fmt.tprintf("%s/places.scene",f.root)
+    file:=fmt.tprintf("%s/places.prefab",f.root)
     testing.expect_value(t,len(prefab_test_all(f)),0)
     disabled:=u64(0)
     for table in s.info.tables {
@@ -1094,15 +1057,13 @@ prefab_instances_add_entities_and_turn_members_off_through_updates_apply_and_rev
 // an override.
 @(test)
 prefab_overrides_follow_an_undo_another_author_leaves_taken_back :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"taken-back")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"taken-back");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=entity_create(s,{name="Root",named=true})
     a:=entity_create(s,{name="A",named=true,parent=root})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     a_id:=api_entity_id(w,a)
     _,created:=prefab_create(s,root,"taken-back")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -1124,15 +1085,13 @@ prefab_overrides_follow_an_undo_another_author_leaves_taken_back :: proc(t:^test
 // on to the base when asked.
 @(test)
 prefab_variants_follow_their_base_and_apply_to_it :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"variants")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"variants");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=entity_create(s,{name="Crate",named=true})
     lid:=entity_create(s,{name="Lid",named=true,parent=root})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id,lid_id:=api_entity_id(w,root),api_entity_id(w,lid)
     crate,created:=prefab_create(s,root,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -1143,7 +1102,7 @@ prefab_variants_follow_their_base_and_apply_to_it :: proc(t:^testing.T) {
     testing.expect_value(t,path,"crate_variant")
     variant,made:=prefab_variant_create(s,crate,path)
     if !testing.expect_value(t,made,Prefab_Error.None) {return}
-    file:=fmt.tprintf("%s/crate_variant.scene",f.root)
+    file:=fmt.tprintf("%s/crate_variant.prefab",f.root)
     testing.expect(t,file_exists(s,file) && !os.exists(file))
     testing.expect_value(t,prefab_variant_path(s,crate),"crate_variant_2")
     _,taken:=prefab_variant_create(s,crate,path)
@@ -1210,7 +1169,7 @@ prefab_variants_follow_their_base_and_apply_to_it :: proc(t:^testing.T) {
 
     // The base is written and changes on disk: the instance of the variant follows it and keeps the variant's change.
     testing.expect(t,files_flush(s,true))
-    crate_file:=fmt.tprintf("%s/crate.scene",f.root)
+    crate_file:=fmt.tprintf("%s/crate.prefab",f.root)
     edited:asset.Scene
     if !testing.expect_value(t,asset.scene_load(&edited,&f.assets.types,crate_file),asset.Error.None) {return}
     asset.scene_entity_rename(&edited,lid_id,"Lid v2")
@@ -1262,9 +1221,7 @@ prefab_variants_follow_their_base_and_apply_to_it :: proc(t:^testing.T) {
 // change with the value loading gave them.
 @(test)
 prefab_apply_writes_fields_the_file_of_the_prefab_did_not_have :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"old-fields")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"old-fields");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     _,lamps:=core.world_table(edited_world(s),Prefab_Test_Lamp)
@@ -1272,7 +1229,7 @@ prefab_apply_writes_fields_the_file_of_the_prefab_did_not_have :: proc(t:^testin
     Lamp_Without_Range :: struct {intensity:f32}
     old:asset.Scene
     if !testing.expect_value(t,asset.scene_init(&old,&f.assets.types,{1,2}),asset.Error.None) {return}
-    old.doc.flags+={.Prefab}
+    old.doc.kind=asset.KIND_PREFAB
     lamp_id,bulb_id:=base.Entity_Id(0x11),base.Entity_Id(0x12)
     asset.scene_entity_add(&old,lamp_id,0,"Lamp")
     asset.scene_entity_add(&old,bulb_id,lamp_id,"Bulb")
@@ -1282,13 +1239,13 @@ prefab_apply_writes_fields_the_file_of_the_prefab_did_not_have :: proc(t:^testin
         asset.scene_set(&old,id,"Transform",&identity)
         asset.scene_set(&old,id,"Prefab_Test_Lamp",&without)
     }
-    file:=fmt.tprintf("%s/lamp.scene",f.root)
+    file:=fmt.tprintf("%s/lamp.prefab",f.root)
     saved:=asset.scene_save(&old,file)
     asset.scene_destroy(&old)
     if !testing.expect_value(t,saved,asset.Error.None) {return}
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
-    id,problem:=asset_resolve(s,"lamp",".scene")
+    history.edits_rebase(&f.edits,w)
+    id,problem:=asset_resolve(s,"lamp",".prefab")
     if !testing.expect_value(t,problem,"") {return}
     placed,placed_error:=prefab_instantiate(s,id,{})
     if !testing.expect_value(t,placed_error,Prefab_Error.None) {return}
@@ -1319,7 +1276,7 @@ prefab_collab_join :: proc(t:^testing.T,f:^Prefab_Fixture,role:Collab_Role,store
     f.s.store=opened
     w:=edited_world(&f.s)
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     st:=new(Collab_State)
     st.role,st.phase,st.self=role,.Joined,role==.Host?0:1
     st.peers[role==.Host?1:0].used=true
@@ -1364,12 +1321,8 @@ prefab_collab_send :: proc(f,to:^Prefab_Fixture) {
 // and the prefab an operation wrote as a file the registry holds: nothing else travels.
 @(test)
 prefab_instances_travel_a_session_as_rows_and_their_prefab_as_a_held_file :: proc(t:^testing.T) {
-    host:=new(Prefab_Fixture);defer free(host)
-    if !testing.expect(t,prefab_fixture_init(t,host,"collab-host")) {return}
-    defer prefab_fixture_destroy(host)
-    guest:=new(Prefab_Fixture);defer free(guest)
-    if !testing.expect(t,prefab_fixture_init(t,guest,"collab-guest")) {return}
-    defer prefab_fixture_destroy(guest)
+    host:=prefab_open(t,"collab-host");if host==nil {return}
+    guest:=prefab_open(t,"collab-guest");if guest==nil {return}
     store_root:=base.test_folder(t,"prefabs-collab-store")
     prefab_collab_join(t,host,.Host,store_root)
     defer prefab_collab_leave(host)
@@ -1388,7 +1341,7 @@ prefab_instances_travel_a_session_as_rows_and_their_prefab_as_a_held_file :: pro
     prefab_collab_send(host,guest)
     there:=prefab_fixture_find(guest,crate_id)
     link,linked:=prefab_link_of(gw,there)
-    file:=scene_file(&guest.s,"group.scene")
+    file:=scene_file(&guest.s,"group.prefab")
     testing.expect(t,linked && link.root && link.asset==id && core.count(&guest.world.members)==3)
     testing.expect(t,file_exists(&guest.s,file) && !os.exists(file),"the prefab came as a file the registry holds")
     _,known:=prefab_overrides_of(&guest.s,there)
@@ -1416,14 +1369,12 @@ prefab_instances_travel_a_session_as_rows_and_their_prefab_as_a_held_file :: pro
 
 @(test)
 an_asset_is_named_by_its_path_with_or_without_its_extension_or_by_its_id :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"asset-resolve")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"asset-resolve");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=entity_create(s,{name="Crate",named=true})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     crate,created:=prefab_create(s,root,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     _=asset.registry_scan(&f.assets.registry)
@@ -1431,12 +1382,12 @@ an_asset_is_named_by_its_path_with_or_without_its_extension_or_by_its_id :: proc
     fmt.sbprintf(&b,"%016x%016x",crate[0],crate[1])
     id:=strings.to_string(b)
     cases:=[?]struct{name,kinds,says:string}{
-        {"crate.scene",".scene",""},
-        {"crate",".scene",""},
+        {"crate.prefab",".prefab",""},
+        {"crate",".prefab",""},
         {"crate","",""},
-        {id,".scene",""},
-        {"crat",".scene","crate.scene"},
-        {"prefabs/crat",".scene","crate.scene"},
+        {id,".prefab",""},
+        {"crat",".prefab","crate.prefab"},
+        {"prefabs/crat",".prefab","crate.prefab"},
         {"crate",".mesh","no .mesh"},
     }
     for c in cases {
@@ -1446,47 +1397,51 @@ an_asset_is_named_by_its_path_with_or_without_its_extension_or_by_its_id :: proc
     }
 }
 
-// One kind of file, told apart by what its header says: a prefab to the
+// Two kinds of file, told apart by their headers. A prefab stays one to the
 // browser and to what places it, whatever its roots. Made a scene, nothing
 // places it as an instance or makes a variant of it, and the instance it
 // placed before stays linked.
 @(test)
 the_editor_tells_a_prefab_from_a_scene_by_its_kind :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"kind")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"kind");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     crate,_,_:=prefab_test_crate(f)
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     registry:=&f.assets.registry
     shown :: proc(t:^testing.T,s:^Session,registry:^asset.Registry,id:base.Asset_Id,prefab:bool) {
         file,found:=asset.registry_find(registry,id)
         if !testing.expect(t,found) {return}
-        testing.expect_value(t,file.kind,asset.KIND_SCENE)
+        testing.expect_value(t,file.kind,asset.KIND_PREFAB if prefab else asset.KIND_SCENE)
         testing.expect_value(t,content_file_category(file),prefab?Content_Category.Prefab:Content_Category.Scene)
         testing.expect_value(t,path_is_prefab(s,file.path),prefab)
-        testing.expect(t,asset_kind_takes({0=asset.KIND_SCENE},file.kind),"a field of scenes takes a prefab, which is one")
+        testing.expect_value(t,asset_kind_takes({0=asset.KIND_SCENE},file.kind),!prefab)
+        testing.expect_value(t,asset_kind_takes({0=asset.KIND_PREFAB},file.kind),prefab)
         testing.expect(t,(asset_file_color(s,file)==PREFAB_ASSET_COLOR)==prefab && PREFAB_ASSET_COLOR!=asset_color(asset.KIND_SCENE))
     }
     shown(t,s,registry,id,true)
     edit :: proc(t:^testing.T,f:^Prefab_Fixture,change:proc(scene:^asset.Scene)) {
         registry:=&f.assets.registry
-        data,read:=asset.registry_read(registry,"crate.scene",context.temp_allocator)
+        data,read:=asset.registry_read(registry,"crate.prefab",context.temp_allocator)
         edited:asset.Scene
         if !testing.expect(t,read==.None && asset.scene_read(&edited,&f.assets.types,data)==.None) {return}
         defer asset.scene_destroy(&edited)
         change(&edited)
         bytes,encoded:=asset.scene_bytes(&edited,context.temp_allocator)
         testing.expect(t,encoded==.None)
-        testing.expect_value(t,asset.registry_memory_set(registry,"crate.scene",bytes),asset.Error.None)
+        path:="crate.prefab"
+        if edited.doc.kind==asset.KIND_SCENE {
+            testing.expect_value(t,asset.registry_memory_remove(registry,path),asset.Error.None)
+            path="crate.scene"
+        }
+        testing.expect_value(t,asset.registry_memory_set(registry,path,bytes),asset.Error.None)
     }
     edit(t,f,proc(scene:^asset.Scene) {asset.scene_entity_add(scene,asset.scene_new_id(scene),0,"Second root")})
     shown(t,s,registry,id,true)
-    edit(t,f,proc(scene:^asset.Scene) {scene.doc.flags-={.Prefab}})
+    edit(t,f,proc(scene:^asset.Scene) {scene.doc.kind=asset.KIND_SCENE})
     shown(t,s,registry,id,false)
     _,placed:=prefab_instantiate(s,id,{})
     testing.expect_value(t,placed,Prefab_Error.Not_Found)
@@ -1502,15 +1457,13 @@ the_editor_tells_a_prefab_from_a_scene_by_its_kind :: proc(t:^testing.T) {
 // other instances stay as they were.
 @(test)
 prefab_apply_from_an_outer_instance_writes_what_it_changed_of_an_inner_one_into_the_outer_prefab :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"apply-nested")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"apply-nested");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     crate,_,lamp:=prefab_test_crate(f)
     shelf:=entity_create(s,{name="Shelf",named=true})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     crate_id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
     _,placed:=prefab_instantiate(s,crate_id,{parent=shelf})
@@ -1556,15 +1509,13 @@ prefab_apply_from_an_outer_instance_writes_what_it_changed_of_an_inner_one_into_
 // other: by the names of the fields, as loading a scene reads them.
 @(test)
 prefab_apply_writes_into_a_file_whose_components_have_another_layout :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    if !testing.expect(t,prefab_fixture_init(t,f,"apply-layout")) {return}
-    defer prefab_fixture_destroy(f)
+    f:=prefab_open(t,"apply-layout");if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     Lamp_Before :: struct {range:f32,gone:i32,intensity:f32}
     old:asset.Scene
     if !testing.expect_value(t,asset.scene_init(&old,&f.assets.types,{1,3}),asset.Error.None) {return}
-    old.doc.flags+={.Prefab}
+    old.doc.kind=asset.KIND_PREFAB
     lamp_id,bulb_id:=base.Entity_Id(0x21),base.Entity_Id(0x22)
     asset.scene_entity_add(&old,lamp_id,0,"Lamp")
     asset.scene_entity_add(&old,bulb_id,lamp_id,"Bulb")
@@ -1574,13 +1525,13 @@ prefab_apply_writes_into_a_file_whose_components_have_another_layout :: proc(t:^
         asset.scene_set(&old,id,"Transform",&identity)
         asset.scene_set(&old,id,"Prefab_Test_Lamp",&before)
     }
-    file:=fmt.tprintf("%s/lamp.scene",f.root)
+    file:=fmt.tprintf("%s/lamp.prefab",f.root)
     saved:=asset.scene_save(&old,file)
     asset.scene_destroy(&old)
     if !testing.expect_value(t,saved,asset.Error.None) {return}
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
-    id,problem:=asset_resolve(s,"lamp",".scene")
+    history.edits_rebase(&f.edits,w)
+    id,problem:=asset_resolve(s,"lamp",".prefab")
     if !testing.expect_value(t,problem,"") {return}
     placed,placed_error:=prefab_instantiate(s,id,{})
     if !testing.expect_value(t,placed_error,Prefab_Error.None) {return}
@@ -1613,9 +1564,7 @@ collab_test_material :: proc(t:^testing.T,f:^Prefab_Fixture,id:base.Asset_Id,rou
 
 @(test)
 guests_edit_assets_but_only_the_host_changes_the_project_and_scene :: proc(t:^testing.T) {
-    guest:=new(Prefab_Fixture);defer free(guest)
-    if !prefab_fixture_init(t,guest,"guest-permissions") {return}
-    defer prefab_fixture_destroy(guest)
+    guest:=prefab_open(t,"guest-permissions");if guest==nil {return}
     prefab_collab_join(t,guest,.Guest,base.test_folder(t,"guest-permissions-store"))
     defer prefab_collab_leave(guest)
     s:=&guest.s
@@ -1673,12 +1622,8 @@ guests_edit_assets_but_only_the_host_changes_the_project_and_scene :: proc(t:^te
 
 @(test)
 a_late_guest_gets_flushed_moves_and_deletions_in_memory :: proc(t:^testing.T) {
-    host,guest:=new(Prefab_Fixture),new(Prefab_Fixture)
-    defer {free(host);free(guest)}
-    if !prefab_fixture_init(t,host,"late-host") {return}
-    defer prefab_fixture_destroy(host)
-    if !prefab_fixture_init(t,guest,"late-guest") {return}
-    defer prefab_fixture_destroy(guest)
+    host:=prefab_open(t,"late-host");if host==nil {return}
+    guest:=prefab_open(t,"late-guest");if guest==nil {return}
     root:=base.test_folder(t,"late-session-store")
     prefab_collab_join(t,host,.Host,root)
     defer prefab_collab_leave(host)
@@ -1724,9 +1669,7 @@ a_late_guest_gets_flushed_moves_and_deletions_in_memory :: proc(t:^testing.T) {
 
 @(test)
 only_the_same_writer_can_finish_an_asset_edit :: proc(t:^testing.T) {
-    host:=new(Prefab_Fixture);defer free(host)
-    if !prefab_fixture_init(t,host,"host-file-packets") {return}
-    defer prefab_fixture_destroy(host)
+    host:=prefab_open(t,"host-file-packets");if host==nil {return}
     prefab_collab_join(t,host,.Host,base.test_folder(t,"host-file-packets-store"))
     defer prefab_collab_leave(host)
     s,st:=&host.s,host.collab.state

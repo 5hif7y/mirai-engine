@@ -42,7 +42,7 @@ Placement_Preview :: struct {
 
 @(private)
 placement_subject :: proc(d:Drag) -> bool {
-    return d.kind==.Preset || d.kind==.Asset && (d.asset_kind==asset.KIND_MESH || d.asset_kind==asset.KIND_SCENE || placement_sound(d))
+    return d.kind==.Preset || d.kind==.Asset && (d.asset_kind==asset.KIND_MESH || asset.scene_kind(d.asset_kind) || placement_sound(d))
 }
 
 // A .sound or a .sound_set placed in the scene makes an entity of the sound recipe that plays it.
@@ -109,7 +109,7 @@ placement_prepare :: proc(s:^Session,d:Drag) -> ^Placement_Preview {
         measure(s,p,&file)
     } else if d.asset_kind==asset.KIND_MESH {
         placement_measure(s,p,{mesh={mesh=d.asset_id},tint=erender.MATERIAL_VALUES_DEFAULT,transform=mm.TRANSFORM_IDENTITY})
-    } else if d.asset_kind==asset.KIND_SCENE {
+    } else if asset.scene_kind(d.asset_kind) {
         if file:=host.assets_scene(a,d.asset_id);file!=nil {measure(s,p,file)}
     }
     return p

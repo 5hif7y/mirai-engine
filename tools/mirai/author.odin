@@ -2,29 +2,21 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
+import "mirai:editor/api"
+import "mirai:std/serial"
 import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset> [--node N] [--out <file>] | patch <asset> <file> | write <asset> <document> | check [<asset>...] [--project P]"
-TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv> [--project P]"
-SCENE_USAGE :: "scene read <asset> [--out <file>] | write <asset> <document> | check [<asset>...] [--project P]"
-RECORDS_USAGE :: "records create <table> [<document>] | read <table> [--out <file>] | write <table> <document> | check [<table>...] [--project P]"
+UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <document> [...] | check [<asset>...] [--project P]"
+TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> [...] | export <file.csv> | import <file.csv>... [--project P]"
+SCENE_USAGE :: "scene read <scene|prefab>... [--out <file>] | write|patch <asset> <document> [...] [--revision R | --if-revision R] | check [<asset>...] [--project P]"
+RECORDS_USAGE :: "records create <table> [<document>] | read <table>... [--out <file>] | write|patch <table> <document> [...] | check [<table>...] [--project P]"
 
-// mirai ui, mirai scene, mirai texts and mirai records: the documents of the
-// interfaces and the scenes of a project, the texts of its .strings and its
-// tables of game data, read, checked and written with no editor. They
-// run in the author program of the engine (cook/author.command), which the
-// build of the engine makes next to the editor and the player: the documents
-// and the assets they write are engine code, and the tool builds without it.
-// The engine is built first unless it is current, as mirai import does; what
-// that build says goes to stderr. The project is not built: a command that
-// reads the types of its game (including ui check and ui paths) refuses, with what builds it,
-// a project that was never built or whose code changed since. The project is the one of --project, or the
-// one the current folder is in, and its packages are read from the store of
-// --store (the machine's without it); the program runs in the current folder, so
-// the files it is given are named from there, and its exit code is the
-// command's.
+// The offline program refreshes scene layouts from source. Only checks and UI binding paths
+// need reflection from the project library. An editor takes writes before
+// any build checks, including when the game sources would fail to compile.
 
 asset_search :: proc(root:string,args:[]string) -> int {
     rest:=make([dynamic]string,context.temp_allocator)
@@ -61,9 +53,6 @@ author_project_take :: proc(args:[]string) -> (folder:string,rest:[]string,ok:bo
     return folder,list[:],true
 }
 
-// Only commands that inspect game types require a current project library.
-author_needs_library :: proc(kind:string,rest:[]string) -> bool {return kind!="asset" && kind!="texts" && (kind!="ui" || rest[0]=="check" || rest[0]=="paths")}
-
 // What keeps a command from reading the types of the game from the library of
 // the editor of the project, with the command that builds it; "" when the
 // library is the one its code gives now.
@@ -95,9 +84,11 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
         fmt.eprintfln("Usage: mirai %s",usage)
         return 2
     }
-    for at:=0;at<len(rest);at+=1 {
-        if kind=="asset" && (rest[at]=="--kind" || rest[at]=="--field" || rest[at]=="--offset") || rest[at]=="--out" && kind!="texts" || rest[at]=="--node" && kind=="ui" {at+=1;continue}
-        if !positional(rest[at]) {return argument_unknown(kind,rest[at])}
+    expected,clean,valid:=workspace.author_revision_take(kind,rest)
+    if !valid {fmt.eprintfln("Usage: mirai %s",usage);return 2}
+    for at:=0;at<len(clean);at+=1 {
+        if kind=="asset" && (clean[at]=="--kind" || clean[at]=="--field" || clean[at]=="--offset") || clean[at]=="--out" && kind!="texts" || clean[at]=="--node" && kind=="ui" {at+=1;continue}
+        if !positional(clean[at]) {return argument_unknown(kind,clean[at])}
     }
     owner:=project_of(folder)
     if owner=="" && kind=="ui" && rest[0]=="describe" {owner=folder}
@@ -105,9 +96,12 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
         fmt.eprintfln("mirai %s: %s is not inside a project (no folder above has %s); pass --project <folder>",kind,folder,project.PROJECT_FILE)
         return 1
     }
+    if workspace.author_writes(kind,rest[0]) || kind=="scene" && rest[0]=="read" {
+        if file,open:=session_find(owner);open {return author_route(root,owner,kind,clean,file,expected)}
+    }
     mode=build.engine_mode_resolve(root,mode)
     if code:=author_engine(root,kind,mode);code!=0 {return code}
-    if author_needs_library(kind,rest) {
+    if workspace.author_runtime(kind,rest[0]) {
         p,error:=project.open(owner,root,context.temp_allocator)
         if error.code!=.None {
             fmt.eprintfln("mirai %s: %s",kind,project.error_text(owner,error,context.temp_allocator))
@@ -121,4 +115,92 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
     here,_:=os.get_working_directory(context.temp_allocator)
     command:=author_command(build.engine_paths(root,mode,context.temp_allocator).author_program,root,owner,kind,rest)
     return run(here,command[:])
+}
+
+// The session identified by api.json is the only possible destination. A
+// stale revision, busy editor or lost reply must never retry on disk.
+@(private="file")
+author_route :: proc(root,owner,kind:string,args:[]string,file:api.Port_File,expected:string) -> int {
+    connection:=Connection{root=root,near=owner,port=file.port,timeout_ms=60000,agent=agent_environment(),client=client_environment()}
+    if args[0]=="read" {return author_read(connection,owner,file,args[1:])}
+    current,err,called:=rpc_call_waiting(connection,"author.revision","{}",1)
+    if !called {return rpc_fail(err)}
+    revision:api.Author_Revision
+    if serial.text_decode(current,&revision,context.temp_allocator)!="" || !session_matches(owner,file,revision) {
+        fmt.eprintfln("mirai %s: the editor no longer owns %s",kind,owner)
+        return 1
+    }
+    verb:=args[0]
+    stride:=workspace.author_stride(verb)
+    if verb=="create" && (len(args)==2 || len(args)==3) {stride=len(args)-1}
+    if stride==0 || len(args)<2 || (len(args)-1)%stride!=0 {
+        fmt.eprintfln("mirai %s %s: incomplete arguments",kind,verb)
+        return 2
+    }
+    request:=api.Author_Apply{expected=expected if expected!="" else revision.revision,kind=kind,verb=verb}
+    request.edits=make([]api.Author_Edit,(len(args)-1)/stride,context.temp_allocator)
+    assets:=project.folder_path(owner,.Assets,context.temp_allocator)
+    for &edit,i in request.edits {
+        item:=args[1+i*stride:][:stride]
+        if verb=="set" {edit={item[0],item[1],item[2]};continue}
+        if verb!="import" {
+            local:bool
+            if edit.asset,local=author_asset(assets,item[0]);!local {return 1}
+        }
+        if verb=="create" && stride==1 {continue}
+        data,read:=os.read_entire_file(item[stride-1],context.temp_allocator)
+        if read!=nil {fmt.eprintfln("mirai: cannot read %s",item[stride-1]);return 1}
+        edit.text=string(data)
+    }
+    params,encoded:=serial.text_encode(request,.Line,context.temp_allocator)
+    if !encoded {fmt.eprintln("mirai: cannot encode the edits");return 1}
+    result,failure,ok:=rpc_call_waiting(connection,"author.apply",string(params),2)
+    if !ok {return rpc_fail(failure)}
+    fmt.println(result)
+    return 0
+}
+
+@(private="file")
+author_asset :: proc(assets,named:string) -> (string,bool) {
+    path:=project.path_absolute(named,context.temp_allocator)
+    if len(path)>len(assets) && path[len(assets)]=='/' && project.path_same(path[:len(assets)],assets) {
+        return path[len(assets)+1:],true
+    }
+    if os.is_file(named) && !strings.has_prefix(named,"assets/") {
+        fmt.eprintln("mirai: an open editor only handles assets in its project")
+        return "",false
+    }
+    return named,true
+}
+
+@(private="file")
+author_read :: proc(connection:Connection,owner:string,file:api.Port_File,args:[]string) -> int {
+    names:=make([dynamic]string,context.temp_allocator)
+    out:string
+    for at:=0;at<len(args);at+=1 {
+        if args[at]!="--out" {append(&names,args[at]);continue}
+        if at+1>=len(args) || out!="" {fmt.eprintln(SCENE_USAGE);return 2}
+        at+=1
+        out=args[at]
+    }
+    if len(names)==0 || out!="" && len(names)!=1 {fmt.eprintln(SCENE_USAGE);return 2}
+    assets:=project.folder_path(owner,.Assets,context.temp_allocator)
+    for name in names {
+        asset,local:=author_asset(assets,name)
+        if !local {return 1}
+        params,encoded:=serial.text_encode(api.Author_Read{asset},.Line,context.temp_allocator)
+        if !encoded {fmt.eprintln("mirai: cannot encode the scene path");return 1}
+        result,err,called:=rpc_call_waiting(connection,"author.read",string(params),1)
+        if !called {return rpc_fail(err)}
+        reply:api.Author_Read_Result
+        if serial.text_decode(result,&reply,context.temp_allocator)!="" || !session_matches(owner,file,reply.owner) {
+            fmt.eprintfln("mirai scene: invalid reply from the editor for %s",owner)
+            return 1
+        }
+        text:=serial.json_pretty(string(reply.document),context.temp_allocator)
+        if out=="" {fmt.println(text);continue}
+        if !workspace.author_text_put(out,text) {fmt.eprintfln("mirai scene: cannot write %s",out);return 1}
+        fmt.printfln("%s: read to %s",name,out)
+    }
+    return 0
 }

@@ -112,8 +112,8 @@ is detected in memory for the call and the `.skeleton` does not change.
   `a_body_sets_its_bone_by_the_weight_of_its_rig_times_its_own`,
   `a_body_is_held_and_let_go_while_its_rig_runs`,
   `a_bone_weight_out_of_range_is_refused_and_its_body_let_go` and
-  `a_bone_stored_before_its_weight_and_hold_reads_with_their_defaults` (a scene stored before
-  these fields needs no upgrade step: they pair by name and start at their defaults).
+  `a_bone_stored_before_its_weight_and_hold_reads_with_their_defaults` (fields pair
+  by name and take their defaults when missing).
 - `plugins/ragdoll/editor` (no GPU), for `ragdoll.setup`:
   `ragdoll_setup_builds_a_body_and_limited_joint_per_part_of_a_humanoid_in_one_step_of_undo`,
   `ragdoll_setup_finds_a_body_the_skeleton_does_not_store_and_leaves_the_skeleton_as_it_is` and

@@ -271,7 +271,7 @@ Hair_Instance :: struct {
 	released:             u32,
 }
 
-@(storage, host, by_world, shared)
+@(storage,life="world_host", shared)
 Hair_Strands_Gpu :: struct {
 	world:        u64,
 	slots:        [HAIR_CAPACITY]Hair_Instance,

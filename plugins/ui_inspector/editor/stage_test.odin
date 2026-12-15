@@ -1,6 +1,8 @@
 package ui_inspector_editor
 
 import "core:testing"
+import "mirai:core"
+import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
@@ -54,6 +56,29 @@ samples_fill_numbers_texts_and_arrays :: proc(t:^testing.T) {
     testing.expect_value(t,serial.text_field(stats.items[1].name[:]),"name")
     testing.expect_value(t,stats.icon,SAMPLE_ASSET)
     testing.expect_value(t,stats.title,"title")
+}
+
+@(test)
+preview_reads_a_sample_of_the_value_a_plugin_declares :: proc(t:^testing.T) {
+    Provider :: struct {provider:host.UI_Bind_Provider}
+    info:=core.World_Info{storages=[]core.Storage_Info{{
+        place=.Shared,info=type_info_of(Provider),
+        default=proc(dst:rawptr) {
+            (^Provider)(dst).provider={namespace="stats",
+                resolve=proc(_:^core.World_Info,path:string) -> (host.UI_Bind,bool) {
+                    return {kind=.Count,read=proc(_:core.World_Read,_:core.Entity,_:int,_:^core.Record_Set) -> (host.UI_Bind_Value,bool) {
+                        return {},false
+                    }},path=="points"
+                },
+            }
+        },
+    }}}
+    s:Preview_Samples
+    h:=preview_samples_host(&s,&info,context.allocator)
+    defer preview_samples_free(&s)
+    _,ok:=h.semantic(h.user,"@stats.points")
+    data,_:=h.fetch(h.user,base.name_hash("@stats.points"),0)
+    testing.expect(t,ok && data!=nil && (^i64)(data)^==3)
 }
 
 @(test)

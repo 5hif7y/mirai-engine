@@ -13,9 +13,9 @@ import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
 
-@(private) @(storage,setting="machine") Layer_Setting :: struct {quality:i32,scale:f32}
+@(private) @(storage,life="machine") Layer_Setting :: struct {quality:i32,scale:f32}
 @(private) LAYER_SETTING_DEFAULT :: Layer_Setting{quality=1,scale=1}
-@(private) @(storage,setting) Layer_Rule :: struct {count:i32}
+@(private) @(storage,life="setting") Layer_Rule :: struct {count:i32}
 @(test_world,editor="Layer_Editor") @(private) Layer_World :: struct {using world:Test_World,setting:Layer_Setting,rule:Layer_Rule}
 @(private) Layer_Editor :: struct {api:Api}
 
@@ -35,21 +35,19 @@ settings_are_written_by_layer_and_the_project_wins :: proc(t:^testing.T) {
     if folder=="" {return}
     root,engine:=project.path(folder,"project",allocator=context.temp_allocator),project.path(folder,"engine",allocator=context.temp_allocator)
     testing.expect(t,base.make_directory_all(root)==nil && base.make_directory_all(engine)==nil)
-    info,made:=test_info(t,Layer_World)
-    if !made {return}
-    defer test_info_destroy(&info)
     world:Layer_World
-    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator)) {return}
-    defer core.world_destroy(&info,.World,&world)
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    info:=test_world_info(&world)
     setting_at,rule_at:=info.storages_by_type[Layer_Setting],info.storages_by_type[Layer_Rule]
     selection:history.Selection;defer delete(selection.entities)
     viewport:Viewport;gui:Editor_Ui;edits:history.Edits;defer history.edits_free(&edits)
     inspector:Inspector
     editor:Layer_Editor
     app:host.App
-    session:=Session{info=&info,edit_world=&world,editor_world=&editor,app=&app,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits,inspector=&inspector,project_root=root,engine_root=engine,has_project=true}
+    session:=Session{info=info,edit_world=&world,editor_world=&editor,app=&app,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits,inspector=&inspector,project_root=root,engine_root=engine,has_project=true}
     defer settings_engine_free(&session)
-    history.edits_reset(&edits,edited_world(&session))
+    history.edits_rebase(&edits,edited_world(&session))
     api_opened,api_problem:=api_open(&session,0,true)
     if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return};defer api_close(&session)
     state:=api_state(&session);state.poll_temp=context.temp_allocator
@@ -197,7 +195,7 @@ settings_are_written_by_layer_and_the_project_wins :: proc(t:^testing.T) {
     testing.expect_value(t,error.code,api.INVALID_PARAMS)
 }
 
-@(private) @(storage,setting) Advanced_Setting :: struct {
+@(private) @(storage,life="setting") Advanced_Setting :: struct {
     shown:bool `mirai:"section=Rules"`,
     pool:bool `mirai:"advanced"`,
     budget:bool `mirai:"section=Limits,advanced"`,

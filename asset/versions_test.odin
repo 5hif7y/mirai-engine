@@ -40,29 +40,37 @@ an_asset_of_another_version_says_which_it_is_and_how_to_import_it_again :: proc(
     if !ok {return}
 
     a:Asset
-    if !testing.expect_value(t,asset_load(&a,path),Error.None) {return}
-    defer asset_close(&a)
+    testing.expect_value(t,asset_load(&a,path),Error.Version)
+    testing.expect_value(t,asset_load_front(&a,path),Error.Version)
+    raw,read:=asset_file_read(path,context.temp_allocator)
+    if !testing.expect_value(t,read,Error.None) {return}
+    testing.expect_value(t,asset_open(&a,raw),Error.Version)
+    doc:Document
+    testing.expect_value(t,document_read(&doc,raw),Error.Version)
+    message:=file_error_text(.Version,path,&types)
+    wanted:=fmt.tprintf("mirai import %s/assets/models/box.obj",root)
+    mismatch:=fmt.tprintf("mesh version mismatch: expected v%d, got v%d",MESH_VERSION,MESH_VERSION-1)
+    testing.expect(t,strings.has_prefix(message,mismatch) && strings.contains(message,wanted),message)
+    header,_,imported,peek:=import_peek(path,&types)
+    if !testing.expect(t,peek==.None && imported && header.id==base.Asset_Id{1,2}) {return}
+    a.blob.header=header
     _,view_error:=mesh_view(&a,&types)
     testing.expect_value(t,view_error,Error.Version)
-    message:=version_message(&a,&types,path,allocator=context.temp_allocator)
-    wanted:=fmt.tprintf("mirai import %s/assets/models/box.obj",root)
-    testing.expect(t,strings.has_prefix(message,path) && strings.contains(message,fmt.tprintf("a mesh of version %d",MESH_VERSION-1)) && strings.contains(message,wanted),message)
 
-    // An asset nobody imported is named, with nothing to import; an older one says to make it
-    // again, and a newer one, to open it with a newer engine.
     material:=fmt.tprintf("%s/assets/Paint.mat",root)
     if !testing.expect_value(t,material_save(material,&types,{id={3,4},info=MATERIAL_DEFAULTS}),Error.None) {return}
-    if !testing.expect(t,version_set(material,MATERIAL_VERSION+1)) {return}
     b:Asset
-    if !testing.expect_value(t,asset_load(&b,material),Error.None) {return}
-    defer asset_close(&b)
-    _,material_error:=material_view(&b,&types)
-    testing.expect_value(t,material_error,Error.Version)
-    told:=version_message(&b,&types,material,allocator=context.temp_allocator)
-    testing.expect(t,strings.contains(told,"a material of version") && strings.contains(told,"newer engine") && !strings.contains(told,"mirai import"),told)
-    b.blob.header.kind_version=0
-    told=version_message(&b,&types,material,allocator=context.temp_allocator)
-    testing.expect(t,strings.contains(told,"a material of version 0, older than") && strings.contains(told,"it was not imported: make it again"),told)
+    for version in ([2]u16{MATERIAL_VERSION+1,0}) {
+        if !testing.expect(t,version_set(material,version)) {return}
+        testing.expect_value(t,asset_load(&b,material),Error.Version)
+        told:=file_error_text(.Version,material,&types)
+        wanted:=fmt.tprintf("material version mismatch: expected v%d, got v%d",MATERIAL_VERSION,version)
+        advice:="newer engine" if version>MATERIAL_VERSION else "it was not imported: make it again"
+        testing.expect(t,strings.contains(told,wanted) && strings.contains(told,advice) && !strings.contains(told,"mirai import"),told)
+        b.blob.header.kind,b.blob.header.kind_version=KIND_MATERIAL,version
+        _,material_error:=material_view(&b,&types)
+        testing.expect_value(t,material_error,Error.Version)
+    }
 
     // A kind reads the version it writes and no other, the engine's and a plugin's alike.
     testing.expect_value(t,kind_check(&a,KIND_MESH,MESH_VERSION-1),Error.None)
@@ -73,11 +81,11 @@ an_asset_of_another_version_says_which_it_is_and_how_to_import_it_again :: proc(
         testing.expectf(t,info.version>0,"%s has the version it reads",info.name)
     }
     b.blob.header.kind=Fourcc(u32('G')|u32('R')<<8|u32('W')<<16|u32('N')<<24)
-    told=version_message(&b,&types,"grown.grw",2,context.temp_allocator)
-    testing.expect(t,strings.contains(told,"of version 0, older than this build reads (version 2)") && strings.contains(told,"make it again"),told)
+    told:=version_message(&b,&types,"grown.grw",2,context.temp_allocator)
+    testing.expect(t,strings.contains(told,"version mismatch: expected v2, got v0") && strings.contains(told,"make it again"),told)
     b.blob.header.kind_version=3
     told=version_message(&b,&types,"grown.grw",2,context.temp_allocator)
-    testing.expect(t,strings.contains(told,"newer than this build") && strings.contains(told,"newer engine"),told)
+    testing.expect(t,strings.contains(told,"version mismatch: expected v2, got v3") && strings.contains(told,"newer engine"),told)
 }
 
 // A row of a kind holds every field of its version: a file that does not
@@ -120,22 +128,21 @@ an_asset_of_another_version_named_by_a_relative_path_says_how_to_import_it_again
     root:=base.test_folder(t,"versions_relative")
     path,ok:=stale_mesh(t,&types,root)
     if !ok {return}
-    a:Asset
-    if !testing.expect_value(t,asset_load(&a,path),Error.None) {return}
-    defer asset_close(&a)
+    _,source,imported,peek:=import_peek(path,&types)
+    if !testing.expect(t,peek==.None && imported) {return}
 
     // The folders above a relative path are the ones of its own, then "." once.
     working,_:=os.get_working_directory(context.temp_allocator)
     if relative,error:=filepath.rel(working,root,context.temp_allocator);error==.None {
         relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
         named:=fmt.tprintf("%s/assets/models/box/Box.mesh",relative)
-        found:=version_message(&a,&types,named,allocator=context.temp_allocator)
+        found:=file_error_text(.Version,named,&types)
         wanted:=fmt.tprintf("mirai import %s/assets/models/box.obj",relative)
         testing.expect(t,strings.contains(found,wanted),found)
         os.remove(fmt.tprintf("%s/assets/models/box.obj",root))
-        lost:=version_message(&a,&types,named,allocator=context.temp_allocator)
+        lost:=file_error_text(.Version,named,&types)
         testing.expect(t,strings.has_suffix(lost,"import its source assets/models/box.obj again with mirai import"),lost)
     }
-    bare:=version_message(&a,&types,"Box.mesh",allocator=context.temp_allocator)
+    bare:=reimport_message("old","Box.mesh",&source)
     testing.expect(t,strings.has_suffix(bare,"again with mirai import"),bare)
 }

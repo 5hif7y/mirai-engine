@@ -87,18 +87,6 @@ csv_row :: proc(f:^Csv_Fixture,name:string) -> (value:Csv_Weapon,found:bool) {
     return (cast(^Csv_Weapon)raw_data(records.row_bytes(&f.edit,row)))^,true
 }
 
-// Every value of a row is a column by its serial path: structs and arrays
-// open, a core.Record and a text field are one column, a core.Text is the
-// column of its key, and a bit set is a column per member.
-@(test)
-records_csv_columns_are_the_leaf_paths_of_the_row :: proc(t:^testing.T) {
-    f:Csv_Fixture
-    csv_fixture(&f)
-    paths:=make([dynamic]string,context.temp_allocator)
-    for leaf in records.leaves_of(&f.c) {append(&paths,leaf.path)}
-    testing.expect_value(t,strings.join(paths[:],",",context.temp_allocator),"damage,rarity,stats.speed,stats.weight,position[0],position[1],title.key,lines[0].text.key,lines[0].pause,lines[1].text.key,lines[1].pause,ammo,label,tags.Fire,tags.Ice,sharp")
-}
-
 // A field in double quotes holds commas, line breaks and doubled quotes; an
 // empty cell leaves its value as it is; a row by its name is updated, a new
 // one is added at the end.
@@ -201,7 +189,7 @@ records_csv_export_reads_back :: proc(t:^testing.T) {
     leaves:=records.leaves_of(&f.c)
     text,columns:=records.csv_text(&f.c,leaves)
     testing.expect_value(t,columns,len(leaves)+1)
-    testing.expectf(t,strings.has_prefix(text,"name,damage,rarity,stats.speed,stats.weight,position[0],position[1],title.key,lines[0].text.key,"),"%s",text)
+    testing.expectf(t,strings.has_prefix(text,"name,damage,rarity,stats.speed,stats.weight,position[0],position[1],title.key,lines[0].text.key,lines[0].pause,lines[1].text.key,lines[1].pause,ammo,label,tags.Fire,tags.Ice,sharp\n"),"%s",text)
     testing.expectf(t,strings.contains(text,"sword,7,Epic,0,0.1,0,0,item.sword,lines.hi,0,,3,data/crates/small,\"x,y\",true,false,false"),"%s",text)
     sword,_:=csv_row(&f,"sword")
 

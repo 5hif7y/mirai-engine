@@ -144,7 +144,7 @@ rigs_at_the_bind_pose_share_their_mesh_until_a_pose_leaves_it :: proc(t:^testing
     blush:=[]lib.Keyframe{{time=0,value={1,0,0,0}}}
     still.asset=base.Asset_Id{0x619,0x97}
     if !timeline_content(t,&app,still.asset,{{"@field/Material_Live.*.base_color",.Float,blush}}) {return}
-    append(&still.curves,Curve_Output{target=base.name_hash("@field/Material_Live.*.base_color"),property=.Float,value={1,0,0,0},weight=1})
+    test_binding_add(&still.curves,Curve_Output{target=base.name_hash("@field/Material_Live.*.base_color"),property=.Float,value={1,0,0,0},weight=1})
     tick(&app,&cache,&state,&w,&problems,&posed)
     test_world_settle(&w)
     testing.expect_value(t,measure(renderer,"one rig posed and one with material curves"),1)

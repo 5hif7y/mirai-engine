@@ -14,14 +14,15 @@ A player is a seat (`inp.Seat`) that drives a body (`Seat.body`); a body that wa
 
 - A whole third-person game, prefab, camera and rules: [third-person](third-person.md).
 - The prefab of a walking body: [Body](#body). Speed, jump, sprint, crouch: [Walk](#walk).
+- Dashes, conveyors and root motion use [layered moves](character/layered-moves.md).
 - Your own actions, reading them, who drives what: [actions-seats.md](character/actions-seats.md).
 - First or third person, changing or holding the view, `pitch`: [camera.md](character/camera.md).
 - Lifts, moving floors, trigger zones: [platforms-triggers.md](character/platforms-triggers.md).
 - Water, swimming, the surface at a point: [swimming.md](character/swimming.md).
 - Boats, submarines, turrets, getting in and out of them: [vehicles.md](character/vehicles.md).
+- [Ability phases](character/abilities.md) for timed windows and follow-ups.
 - A gun, its magazine, headshots and recoil: [weapons.md](character/weapons.md).
-- Enemies: [ai](ai.md); clips following the speed: [animation](animation.md); online:
-  [networking](networking.md).
+- [Enemies](ai.md), [clips that follow speed](animation.md) and [online play](networking.md).
 
 ## Body
 
@@ -55,10 +56,9 @@ a slide or out of the water, and the height navigation lets agents jump. With **
 jump starts slower and keeps that speed while held for up to `jump_rise` seconds, so a tap goes
 lower than a held jump. **`jump_cut`** is the share of its upward speed a jump keeps when the
 button is let go while rising: `0.4` lets a tap make a short hop, `1` or `0` keeps all of it.
-Locomotion does the rest from the seat's actions: the game sets how fast (`max_speed`), it does
-not steer by writing a velocity. A launch, such as a jump pad, works on a `Character`:
-`phys.set_velocity(requests,e,v)` replaces its velocity and `phys.apply_impulse(requests,e,impulse)`
-adds to it, with `requests:^phys.Body_Requests`. Flying and swimming are components too
+Locomotion steers from the seat's actions. For a jump pad use `locomotion.launch(requests,e,v)`
+with `requests:^locomotion.Locomotion_Requests`. Add `.Override` as the fourth argument to
+replace the velocity. Flying and swimming are components too
 (`locomotion.Fly`, `locomotion.Swim`), and so are a slide and a climb onto ledges
 (`locomotion.Slide`, `locomotion.Mantle`). What costs stamina or energy (a sprint with an energy
 bar, a jump off a ledge with a boost) is data of the `abilities` plugin, not of locomotion: windows

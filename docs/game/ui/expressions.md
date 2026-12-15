@@ -31,6 +31,9 @@ zero. Use `true`, `false`, numbers, quoted strings or a matching enum member suc
 `Shell.page == Menu`. Use `.len` for element counts or a string's byte length. Each expression
 can use up to 256 instructions and 24 levels of nesting.
 
+Use [plugin values](bars-images.md#plugin-values) such as `@ability.health` or `@inventory.0`
+to display a value on the bound entity without exposing an array index in a component.
+
 ## Writing game data
 
 Bind a control to a field on the screen entity, the entity selected by `UI_Screen.entity`,

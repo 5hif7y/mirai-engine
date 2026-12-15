@@ -152,9 +152,34 @@ next_vel := ai.avoid_velocity(self, desired_vel, max_speed, neighbors, 2.0, dt, 
 
 ## Decisions: minds (`mind.odin`)
 
-Every tick `think` proposes actions with scores (`propose(t, action, score)`; `<= 0` or non-finite
-ignored; ties keep first); highest wins. Each action is a `proc(^Act(Enum)) -> Status` handling
-`Enter`, `Update`, and `Exit`.
+Each decision chooses the highest positive finite proposal. Ties keep the first.
+`mind_tick_with(m,user,&acts,think,&ctx)` passes `user:^U` to both `think` and the actions.
+`mind_stop_with(m,user,&acts,&ctx)` aborts through the same typed actions. The untyped
+`mind_tick` and `mind_stop` use callbacks taking just the think or act pointer. Both share
+the same stack-local dispatch and handle `Enter`, `Update` and `Exit`.
+
+- `act_memory(a,T)` overlays the frame's zeroed words with a plain value. Its size must fit
+  `MIND_WORDS` words and its alignment must fit a `u64`. The pointer lasts for this call.
+  Compile-time checks descend through structs (up to 32 fields each), arrays and unions.
+  Leaves must be numeric, Boolean, enums or bit sets. Entity handles fail even when nested.
+  `mirai test std/ai mind_test.odin --no-gpu -define:AI_TEST_HIDDEN_ENTITY=true` must fail
+  at the entity assertion. Associate separate state through `Mind_Context.state`. Compare
+  the frame's nonzero `gen` to distinguish entries in one tick. The behavior plugin uses this
+  for named entity references that remap on load.
+- `sequence_set(a,..list)` replaces a plan of up to eight actions. `sequence_push` appends one.
+  Invalid edits leave the plan intact. `sequence_run` advances the zero-based `sequence_index`
+  up to `sequence_count`, starting the next step immediately on success. Failure ends the run.
+  `sequence_clear` aborts a live step. Main exit and `mind_clear` erase the plan. Only the main
+  action may manage a sequence, during Enter or Update. Use `stage_after` to wait from the last
+  `next_stage` or entry.
+- To record one decision, supply a `Mind_Decision_Explain` through `Mind_Context.explain`.
+  The buffer holds up to eight proposals with eight factors each. A stronger proposal replaces
+  the lowest score when full. A vetoed proposal can show its zero score and factors without
+  entering the competition. `written` marks a decision, including one triggered by an action
+  finishing between scheduled decisions. `propose_factors`
+  adds named inputs and scores. `propose_considerations` returns and proposes the compensated
+  score, pairing names with considerations in order. Only an observed decision expands
+  individual responses. A second decision in the tick replaces the first.
 
 - **Hysteresis & commit:** Running action scores `proposal + keep` or `commit(a, score)` (max of
   both). Higher scores abort it same tick (`Aborted`); unproposed + uncommitted aborts. Exiting
@@ -171,7 +196,9 @@ ignored; ties keep first); highest wins. Each action is a `proc(^Act(Enum)) -> S
   `token_take` / `claim(a, target, which, limit, priority)`. One reservation per frame, renewed
   every tick (`lease` expiry), auto-released on `Exit`. Higher priority displaces lowest unused
   holder (`claim_use`/`reserve_use` locks against displacement; check `reserve_holds`/`claim_held`;
-  read in `think` via `reserve_free`).
+  read in `think` via `reserve_free`). `reserve_count` counts live holders. `reserve_used_count`
+  counts the subset in use. `reserve_details` returns a holder's limit, priority and use flag
+  for saving a frame.
 - **Trace:** `Mind.proposals` (top scores), `mind_exit_trace`, `mind_running`, `mind_doing`.
 
 ```odin
@@ -203,7 +230,7 @@ act_attack :: proc(a: ^ai.Act(Bot_Act)) -> ai.Status {
 | FSM state / transitions | Proposed action / scores + `keep` hysteresis |
 | Interrupt event (hit/stun) | Component field read by `think` at higher score, consumed on `Enter` |
 | Boss phases / HFSM | Health/state shifts proposed action scores |
-| `Sequence` / `Selector` | `steps` or `stage`s / ordered scores |
+| `Sequence` / `Selector` | `steps` for fixed lists, `sequence_run` for stored plans / ordered scores |
 | `Parallel` / `Repeat` | Action does both in `Update` (or service) / re-proposed on exit |
 | Cooldown / Blackboard | `mind_ready` + `commit` / game components |
 | HTN / GOAP / Utility | `steps` chosen on `Enter` / smart-object claim / `consideration.odin` |

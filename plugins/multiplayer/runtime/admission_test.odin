@@ -34,7 +34,7 @@ a_client_that_cannot_join_is_told_what_to_do :: proc(t:^testing.T) {
     session_start(&s,core.world_ref(&world,&info),&app,&Net_Settings{})
     context.logger=logger
     testing.expectf(t,s.ended && strings.contains(s.reason_text,"copy it again"),"%s",s.reason_text)
-    session_free(&s)
+    net_session_free(&s)
     testing.expect_value(t,s.reason_text,"")
     Case :: struct {connect,says:string}
     for c in ([]Case{{code,"ask its host for the current code"},{"127.0.0.1:9","the code its host shows"}}) {
@@ -65,7 +65,7 @@ the_first_game_datagram_reaches_both_families_of_an_invited_client :: proc(t:^te
     defer wire.udp_close(&server)
     port:=int(server.address.port)
     s:Net_Session
-    defer session_free(&s)
+    defer net_session_free(&s)
     invite_give(&s,{public=key.public,secret=key.secret},
                 {0=wire.address_loopback(port),2=wire.address_loopback6(port)})
     session_start(&s,core.world_ref(&world,&info),&app,&Net_Settings{max_objects=8})
@@ -105,10 +105,10 @@ the_key_of_an_invitation_skips_the_world_and_ends_with_its_session :: proc(t:^te
     s.allocator=context.allocator
     invite_give(&s,key)
     testing.expect(t,s.invite==key)
-    session_free(&s)
+    net_session_free(&s)
     testing.expect(t,s.invite==wire.Invite_Key{})
     invite_give(&s,key)
     s.opened=true
-    session_free(&s)
+    net_session_free(&s)
     testing.expect(t,s.invite==wire.Invite_Key{})
 }

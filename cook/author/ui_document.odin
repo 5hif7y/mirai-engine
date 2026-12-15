@@ -8,6 +8,7 @@ import "mirai:asset"
 import ui_cook "mirai:cook/uitree"
 import "mirai:core"
 import "mirai:host/uitree"
+import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
@@ -54,6 +55,7 @@ doc_place :: proc(row:^Ui_Json,root:^Ui_Json=nil) -> string {
 // styles and animations it uses, in declaration order, including parts of animation groups.
 document_read :: proc(a:Assets,id:base.Asset_Id,node:string,out:^serial.Writer,source:string) -> string {
     file,found:=asset.registry_find(a.registry,id)
+    if why:=asset.registry_version_problem(file);why!="" {return why}
     if !found || !file.ui_source {return "expected an interface source"}
     if node=="" {
         bytes,e:=asset.registry_read(a.registry,file.path,context.temp_allocator)
@@ -249,7 +251,7 @@ ui_apply :: proc(a:Assets,info:^core.World_Info,id:base.Asset_Id,node,text:strin
     }
     encoded:=ui_json_bytes(root)
     if encoded==nil {return nil,nil,ui.READING_MEMORY}
-    data,imports,why:=uitree.read_source(a.registry,a.types,id,string(encoded))
+    data,imports,why:=uitree.read_source(a.registry,a.types,id,string(encoded),roots=host.ui_bind_roots(info))
     if why!="" {
         for item in ui_json_items(input,"styles") {
             if item.kind!='n' {continue}
@@ -265,7 +267,7 @@ ui_apply :: proc(a:Assets,info:^core.World_Info,id:base.Asset_Id,node,text:strin
         return nil,nil,fmt.tprintf("the interface would not load: %s. Nothing changed.",load_why(a,data,imports))
     }
     if (nodes || ui_json_get(input,"state")!=nil) && info!=nil {
-        if why:=document_paths_check(a,info,data,imports,rows,target);why!="" {return nil,nil,why}
+        if why:=document_paths_check(a,info,id,data,imports,rows,target);why!="" {return nil,nil,why}
     }
     changes,problem=widget_params_follow(a,id,encoded,params_changes(before,ui_json_get(root,"params")))
     return encoded,changes,problem
@@ -297,13 +299,13 @@ doc_use_key :: proc(imports:[]ui.Tree_Data,r:^ui.Tree_Data,use:int,path:string) 
     return "data" if from_data else ""
 }
 
-document_paths_check :: proc(a:Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,rows:[]^Ui_Json,target:^Ui_Json) -> string {
+document_paths_check :: proc(a:Assets,info:^core.World_Info,id:base.Asset_Id,data:ui.Tree_Data,imports:[]ui.Tree_Data,rows:[]^Ui_Json,target:^Ui_Json) -> string {
     data:=data
     r:=&data
     types:Bind_Types
     defer bind_types_free(&types)
     found:[BIND_PROBLEMS]Bind_Problem
-    count:=bind_check(&types,context.allocator,a,info,data,imports,true,found[:])
+    count:=bind_check(&types,context.allocator,a,info,data,imports,true,found[:],id)
     b:=strings.builder_make(context.temp_allocator)
     failed:=0
     path_error:=false

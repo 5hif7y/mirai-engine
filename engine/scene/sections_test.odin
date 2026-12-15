@@ -1018,28 +1018,33 @@ a_record_without_memory_to_look_waits_for_the_next_look :: proc(t:^testing.T) {
 // with it under the Id its reference has in the world: two copies repeat no
 // Id, and a copy without Ids brings its sections without them.
 @(test)
-a_prefab_spawns_by_its_one_root_and_any_scene_hangs_as_a_section :: proc(t:^testing.T) {
+a_prefab_spawns_by_its_one_root_and_a_level_hangs_as_a_section :: proc(t:^testing.T) {
     f:Section_Fixture
     if !section_fixture_open(t,&f,"both-ways") {return}
     defer section_fixture_close(&f)
     cellar:asset.Scene;asset.scene_init(&cellar,&f.types,SECTION_CELLAR)
-    cellar.doc.flags+={.Prefab}
+    cellar.doc.kind=asset.KIND_PREFAB
     asset.scene_entity_add(&cellar,1,0,"Cellar")
     asset.scene_entity_add(&cellar,2,1,"Lamp")
     asset.scene_set(&cellar,2,"Section_Test_Lamp",&Section_Test_Lamp{3})
-    section_save(t,&f,&cellar,"cellar.scene")
+    section_save(t,&f,&cellar,"cellar.prefab")
+    lower:asset.Scene;asset.scene_init(&lower,&f.types,SECTION_ROOM)
+    asset.scene_entity_add(&lower,1,0,"Lower")
+    asset.scene_entity_add(&lower,2,1,"Lamp")
+    asset.scene_set(&lower,2,"Section_Test_Lamp",&Section_Test_Lamp{3})
+    section_save(t,&f,&lower,"lower.scene")
     yard:asset.Scene;asset.scene_init(&yard,&f.types,SECTION_YARD)
     asset.scene_entity_add(&yard,1,0,"Tree")
     asset.scene_entity_add(&yard,2,0,"Well")
     section_save(t,&f,&yard,"yard.scene")
     house:asset.Scene;asset.scene_init(&house,&f.types,SECTION_HOUSE)
-    house.doc.flags+={.Prefab}
+    house.doc.kind=asset.KIND_PREFAB
     asset.scene_entity_add(&house,1,0,"House")
     asset.scene_entity_add(&house,2,1,"Below")
-    asset.scene_set(&house,2,"Scene_Reference",&Scene_Reference{scene=SECTION_CELLAR})
+    asset.scene_set(&house,2,"Scene_Reference",&Scene_Reference{scene=SECTION_ROOM})
     asset.scene_entity_add(&house,3,1,"Outside")
     asset.scene_set(&house,3,"Scene_Reference",&Scene_Reference{scene=SECTION_YARD,rule=.Manual})
-    section_save(t,&f,&house,"house.scene")
+    section_save(t,&f,&house,"house.prefab")
     empty:asset.Scene;asset.scene_init(&empty,&f.types,{0x6a,10})
     section_save(t,&f,&empty,"empty.scene")
     testing.expect(t,host.assets_scan(f.app.assets))
@@ -1047,7 +1052,9 @@ a_prefab_spawns_by_its_one_root_and_any_scene_hangs_as_a_section :: proc(t:^test
     w:=section_ref(&f)
     s:=Spawner{core.commands_of(w),f.app.assets,f.problems}
 
-    lone:=spawn(s,"cellar.scene")
+    _,wrong:=load(w,&f.app,"cellar.prefab")
+    testing.expect_value(t,wrong,Error.Invalid)
+    lone:=spawn(s,"cellar.prefab")
     testing.expect(t,lone!=core.NONE && f.problems.count==0)
     testing.expect_value(t,spawn(s,"yard.scene"),core.NONE)
     testing.expect_value(t,spawn(s,"empty.scene"),core.NONE)
@@ -1058,12 +1065,12 @@ a_prefab_spawns_by_its_one_root_and_any_scene_hangs_as_a_section :: proc(t:^test
     _,cycle:=spawn_prefab(s.commands,s.assets,{prefab=SECTION_YARD})
     testing.expect_value(t,cycle,Error.Not_A_Prefab)
 
-    first:=spawn(s,"house.scene")
+    first:=spawn(s,"house.prefab")
     second:=spawn(s,SECTION_HOUSE)
     ghost:=spawn(s,SECTION_HOUSE,transient=true)
     testing.expect(t,first!=core.NONE && second!=core.NONE && ghost!=core.NONE)
     core.world_settle(w)
-    // The cellar four times: the copy, and a section of each house; the yard waits to be asked.
+    // A copy and a lower section in each house. The yard waits to be asked.
     testing.expect_value(t,core.count(&f.world.lamps),4)
     testing.expect_value(t,f.world.entities.alive,2+3*(3+2)+2)
     seen:=make(map[base.Entity_Id]bool,context.temp_allocator)
@@ -1080,7 +1087,7 @@ a_prefab_spawns_by_its_one_root_and_any_scene_hangs_as_a_section :: proc(t:^test
     loaded,waiting:=0,0
     for row in 0..<core.count(&f.world.references) {
         reference:=core.at(&f.world.references,row)
-        if reference.scene==SECTION_CELLAR && reference.loaded==SECTION_CELLAR {loaded+=1}
+        if reference.scene==SECTION_ROOM && reference.loaded==SECTION_ROOM {loaded+=1}
         if reference.scene==SECTION_YARD && reference.loaded=={} && reference.rule==.Manual {waiting+=1}
         // A copy without Ids has none to ask its yard by later: it came with it.
         if reference.scene==SECTION_YARD && reference.loaded==SECTION_YARD && reference.rule==.With_Document {loaded+=1}

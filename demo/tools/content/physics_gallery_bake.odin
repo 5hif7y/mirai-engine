@@ -65,7 +65,7 @@ physics_cache_bake :: proc(o:^Out,fracture,mesh:base.Asset_Id) {
         {name="Material_Values",type=render.Material_Values,info=type_info_of(render.Material_Values),offset=offset_of(Physics_Bake,tints)},
     }
     info:=core.World_Info{entities=offset_of(Physics_Bake,entities),tables=tables[:]}
-    physics:phys.Physics_State;defer phys.state_destroy(&physics)
+    physics:phys.Physics_State;defer phys.physics_state_free(&physics)
     settings:=phys.Physics_Settings{bodies=128,shapes=256,contacts=1024,joints=1,hulls=128,breakables=1,pieces=128,bonds=512}
     problems:core.Problems
     defer core.value_free(&problems,type_info_of(core.Problems))

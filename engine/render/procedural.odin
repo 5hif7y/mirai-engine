@@ -22,7 +22,7 @@ import "mirai:std/serial"
 // ones made from inputs (procedural_mesh_cached, procedural_texture_cached)
 // are read back from the .mesh and .tex files a run before wrote for the
 // same inputs, without building them.
-@(storage,host,by_world,shared,free="procedural_free")
+@(storage,life="world_host",shared)
 Procedural :: struct {
     assets:^host.Assets, // that holds them
     held:map[u64]Procedural_Asset, // by the hash of the name

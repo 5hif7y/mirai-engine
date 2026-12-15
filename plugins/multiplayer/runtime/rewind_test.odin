@@ -19,7 +19,7 @@ rewind_pose_interpolates_between_ticks_and_not_across_a_teleport :: proc(t:^test
     slots:=u64(31)
     history:=new(Rewind_History)
     testing.expect(t,rewind_make(history,int(slots),4,context.allocator))
-    defer {rewind_free(history);free(history)}
+    defer {rewind_history_free(history);free(history)}
     runner,other:=core.Entity(5),core.Entity(9)
     turned:=mm.quat_axis_angle({0,1,0},1)
     rewind_put(history,100,{runner,{0,0,0},1},{other,{9,0,0},1})

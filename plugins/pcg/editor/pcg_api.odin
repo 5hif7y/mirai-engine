@@ -405,7 +405,7 @@ api_inspect :: proc(s:^editor.Session,call:^api.Call) {
     for cell in source.cells {if len(cell.density)>0 {r.painted_cells+=1}}
     r.authored_points=pcg.source_point_count(source)
     ground:=core.world_storage_of(world,pcg.Pcg_Ground)
-    if owner:=pcg.ground_owner(ground,e);owner!=nil {r.wanted_cells,r.ground_bytes=len(owner.cells),pcg.ground_owner_bytes(owner)}
+    if owner:=pcg.ground_owner(ground,e);owner.row!=nil {r.wanted_cells,r.ground_bytes=len(pcg.ground_wanted(owner)),pcg.ground_owner_bytes(owner)}
     r.ground_total_bytes=pcg.ground_bytes(ground)
     if generated:=pcg.generated_graph(generated_of(s,world),e);generated!=nil {
         for &cell in generated.cells {if cell.built {r.built_cells+=1;r.placed+=len(cell.placed)}}
@@ -676,7 +676,7 @@ runtime_settle :: proc(s:^editor.Session,e:core.Entity,low,high:[2]i32,boxed:boo
         // A source that cannot be read keeps the last one: no frame changes that.
         if len(entry.source.compiled)!=len(entry.source.layers) {return false}
         owner:=pcg.ground_owner(grounds,w.e)
-        if owner==nil || owner.epoch!=entry.epoch || owner.loads!=entry.loads {return true}
+        if owner.row==nil || owner.epoch!=entry.epoch || owner.loads!=entry.loads {return true}
         for task in grounds.queue {if task.entity==w.e {return true}}
         for asked in requests.cells.items {if asked.entity==w.e {return true}}
         made:=pcg.generated_graph(generated_of(s,world),w.e)
@@ -688,9 +688,9 @@ runtime_settle :: proc(s:^editor.Session,e:core.Entity,low,high:[2]i32,boxed:boo
             for page in pages.values[:core.count(pages)] {if id!=0 && page.graph==id {taken+=int(min(page.count,pcg.SUPPRESSED_PAGE))}}
         }
         gone:=pcg.suppressed_owner(core.world_storage_of(world,pcg.Pcg_Suppressions),w.e)
-        if (gone==nil?0:len(gone.items))!=taken || made.suppressed!=(gone==nil?0:gone.hash) {return true}
+        if (gone.row==nil?0:len(gone.items))!=taken || made.suppressed!=(gone.row==nil?0:gone.hash) {return true}
         if !w.boxed {return false}
-        for want in owner.cells {
+        for want in pcg.ground_wanted(owner) {
             if want.coord.x<w.low.x || want.coord.y<w.low.y || want.coord.x>w.high.x || want.coord.y>w.high.y {continue}
             if pcg.generated_cell(made,want.coord)==nil {return true}
         }
@@ -1299,8 +1299,8 @@ api_sample :: proc(s:^editor.Session,call:^api.Call) {
     generated:=pcg.generated_graph(generated_of(s,world),e)
     owner:=pcg.ground_owner(core.world_storage_of(world,pcg.Pcg_Ground),e)
     r:=api.call_result(call,Sample_Result)
-    if owner!=nil {
-        for want in owner.cells {
+    if owner.row!=nil {
+        for want in pcg.ground_wanted(owner) {
             if want.coord.x<low.x || want.coord.y<low.y || want.coord.x>high.x || want.coord.y>high.y {continue}
             if pcg.generated_cell(generated,want.coord)==nil {r.pending+=1}
         }
@@ -1338,7 +1338,7 @@ api_sample :: proc(s:^editor.Session,call:^api.Call) {
 // height and slope of the ground, the masks of the zones, the ecotopes of the
 // paint, and an occupancy of 0.
 @(private)
-field_grid :: proc(world:core.World_Ref,e:core.Entity,graph:pcg.Pcg_Graph,frame:mm.Transform,to_frame:mm.Mat4,source:^pcg.Pcg_Source,owner:^pcg.Pcg_Ground_Owner,layer:u32,low,high:[3]f32,samples:int,call:^api.Call) -> (fields:[]Sample_Field,problem:string) {
+field_grid :: proc(world:core.World_Ref,e:core.Entity,graph:pcg.Pcg_Graph,frame:mm.Transform,to_frame:mm.Mat4,source:^pcg.Pcg_Source,owner:pcg.Pcg_Ground_Owner,layer:u32,low,high:[3]f32,samples:int,call:^api.Call) -> (fields:[]Sample_Field,problem:string) {
     l,at:=pcg.source_layer(source,layer)
     if l==nil {return nil,fmt.tprintf("The source has no layer %d: pcg.inspect lists them",layer)}
     c:=&source.compiled[at]

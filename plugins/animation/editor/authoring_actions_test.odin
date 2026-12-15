@@ -28,7 +28,7 @@ action_authoring_resolves_named_sections_defaults_and_preserves_assets_on_failur
     spans:=[?]asset.Animation_Marker_Desc{{time=0,name="start",duration=.2},{time=.4,name="end",duration=.4},{time=.1,name="hit",duration=.2},{time=.3,name="impact"}}
     testing.expect_value(t,asset.animation_save(fmt.tprintf("%s/source.anim",f.root),&f.assets.types,{id=source,clips={{name="idle"},{name="walk",tracks={{target="hip",property=.Position,keys={{time=0},{time=1,value={1,0,0,0}}}}},markers=spans[:]}}}),asset.Error.None);host.assets_scan(&f.assets)
     authoring_test_register(f,t,"set",Action_Write_Params,authoring_action_set,action_write_defaults());authoring_test_register(f,t,"inspect",Asset_Inspect_Params,asset_inspect,&inspect)
-    definition:=fmt.tprintf(`"animation":"%s","actions":[{{"name":"attack","clip":"walk"}}],"sections":[{{"action":"attack","name":"start","next":"end"}},{{"action":"attack","name":"end"}}]`,identity)
+    definition:=fmt.tprintf(`"animation":"%s","actions":[{{"name":"attack","clip":"walk"}}],"span_suppressions":[{{"action":"attack","span":"hit","suppress_layers":["Grounding","IK"]}}],"sections":[{{"action":"attack","name":"start","next":"end"}},{{"action":"attack","name":"end"}}]`,identity)
     result:=authoring_test_execute(f,"set",fmt.tprintf(`{{"path":"hero.character",%s}}`,definition));if !testing.expect(t,result.code==0,fmt.tprintf("%s: %s",result.message,definition)) {return}
     asset_id:=authoring_test_id(f,"hero.character");asset_text:=authoring_test_id_text(asset_id);revision:=authoring_test_revision(f,"hero.character")
     file:asset.Asset;testing.expect_value(t,authoring_test_load(f,"hero.character",&file),asset.Error.None)
@@ -36,6 +36,20 @@ action_authoring_resolves_named_sections_defaults_and_preserves_assets_on_failur
     testing.expect(t,profile.actions[0].weight==1 && profile.actions[0].speed==1 && profile.actions[0].exit==1 && profile.actions[0].layer=={} && profile.sections[0].next==1 && profile.sections[1].next== -1);asset.asset_close(&file)
     result=authoring_test_execute(f,"inspect",fmt.tprintf(`{{"asset":"%s"}}`,asset_text));testing.expect_value(t,result.code,0)
     text:=api.json_compact(string(serial.writer_bytes(&f.out)));testing.expect(t,strings.contains(text,`"next":"end"`) && !strings.contains(text,"section_count"))
+    testing.expect(t,strings.contains(text,`"span_suppressions_total":1`) &&
+        strings.contains(text,`"action":"attack","span":"hit","suppress_layers":["Grounding","IK"]`))
+    for invalid in ([]string{
+        `{"action":"unknown","span":"hit","suppress_layers":["IK"]}`,
+        `{"action":"attack","span":"impact","suppress_layers":["Grounding"]}`,
+        `{"action":"attack","span":"lost","suppress_layers":["IK"]}`,
+        `{"action":"attack","span":"hit","suppress_layers":["Other"]}`,
+        `{"action":"attack","span":"hit","suppress_layers":[]}`,
+    }) {
+        result=authoring_test_execute(f,"set",fmt.tprintf(
+            `{{"path":"hero.character","actions":[{{"name":"attack","clip":"walk"}}],"span_suppressions":[%s]}}`,invalid))
+        testing.expectf(t,result.code==api.INVALID_PARAMS,"%s: %s",invalid,result.message)
+        testing.expect_value(t,authoring_test_revision(f,"hero.character"),revision)
+    }
     {
         failure:=Action_Inspect_Allocator{owner=context.temp_allocator,size=2*size_of(Action_Section_Params)}
         params:=Asset_Inspect_Params{asset=asset_id,limit=32}

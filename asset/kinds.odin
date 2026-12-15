@@ -17,6 +17,7 @@ KIND_MESH :: Fourcc(u32('M')|u32('E')<<8|u32('S')<<16|u32('H')<<24)
 KIND_TEXTURE :: Fourcc(u32('T')|u32('E')<<8|u32('X')<<16|u32(' ')<<24)
 KIND_MATERIAL :: Fourcc(u32('M')|u32('A')<<8|u32('T')<<16|u32(' ')<<24)
 KIND_SCENE :: Fourcc(u32('S')|u32('C')<<8|u32('E')<<16|u32('N')<<24)
+KIND_PREFAB :: Fourcc(u32('P')|u32('R')<<8|u32('E')<<16|u32('F')<<24)
 KIND_ANIMATION :: Fourcc(u32('A')|u32('N')<<8|u32('I')<<16|u32('M')<<24)
 KIND_SKELETON :: Fourcc(u32('S')|u32('K')<<8|u32('E')<<16|u32('L')<<24)
 KIND_SOUND :: Fourcc(u32('S')|u32('N')<<8|u32('D')<<16|u32(' ')<<24)
@@ -35,11 +36,15 @@ Kind_Info :: struct {
     presentation:bool, // only shown or heard: a dedicated server, which has neither renderer nor mixer, ships none
 }
 
+SCENE_EXTENSION :: ".scene"
+PREFAB_EXTENSION :: ".prefab"
+
 KINDS :: [?]Kind_Info{
     {KIND_MESH,".mesh","mesh",MESH_VERSION,false},
     {KIND_TEXTURE,".tex","texture",TEXTURE_VERSION,true},
     {KIND_MATERIAL,".mat","material",MATERIAL_VERSION,false},
-    {KIND_SCENE,".scene","scene",SCENE_VERSION,false},
+    {KIND_SCENE,SCENE_EXTENSION,"scene",SCENE_VERSION,false},
+    {KIND_PREFAB,PREFAB_EXTENSION,"prefab",SCENE_VERSION,false},
     {KIND_ANIMATION,".anim","animation",ANIMATION_VERSION,false},
     {KIND_SKELETON,".skeleton","skeleton",SKELETON_VERSION,false},
     {KIND_SOUND,".sound","sound",SOUND_VERSION,true},
@@ -64,16 +69,48 @@ kind_info :: proc(kind:Fourcc) -> (info:Kind_Info,found:bool) {
     return {},false
 }
 
+// A plugin checks its own kind when it reads its tables.
+@(private)
+kind_mismatch :: proc(kind:Fourcc,version:u16) -> (info:Kind_Info,mismatch:bool) {
+    known:bool
+    info,known=kind_info(kind)
+    return info,known && version!=info.version
+}
+
+// Reports a binary version mismatch from a registry scan without opening the file.
+registry_version_problem :: proc(file:^Registry_File) -> string {
+    if file==nil || file.ui_source {return ""}
+    info,mismatch:=kind_mismatch(file.kind,file.kind_version)
+    if !mismatch {return ""}
+    return fmt.tprintf("%s: %s",file.path,version_mismatch(info.name,info.version,file.kind_version))
+}
+
+version_mismatch :: proc(name:string,expected,got:u16) -> string {
+    return fmt.tprintf("%s version mismatch: expected v%d, got v%d",name,expected,got)
+}
+
+// On a failed open the asset has already been released. Only inspect metadata on this error path.
+file_error_text :: proc(error:Error,path:string,types:^Types=nil) -> string {
+    if error!=.Version {return error_text(error)}
+    header,parsed:=header_load(path)
+    if parsed==.Version {return version_mismatch("container",VERSION,header.version)}
+    if parsed!=.None {return error_text(error)}
+    info,different:=kind_mismatch(header.kind,header.kind_version)
+    if !different {return error_text(error)}
+    mismatch:=version_mismatch(info.name,info.version,header.kind_version)
+    if header.kind_version>info.version {return fmt.tprintf("%s: open it with a newer engine",mismatch)}
+    if types==nil {return mismatch}
+    _,source,found,_:=import_peek(path,types)
+    return reimport_message(mismatch,path,&source if found else nil)
+}
+
 // The rule of the versions of every kind, the engine's and the plugins':
 //
 //   - A kind reads only the version it writes: a file of another version,
 //     older or newer, fails with Version and version_message says how to make
 //     it again.
-//   - A change of what a kind stores (a table, a column, a field of a row,
-//     what a value means) raises its version and adds the step that reads
-//     the version before (cook/upgrade), which opening a project runs over
-//     its files; what an import derives is made again. A row that does not
-//     store a field of its kind fails with Version too (asset_row with whole).
+//   - A change to the stored data or its meaning raises the kind version.
+//     A row missing a required field fails with Version too (asset_row with whole).
 //   - Rows are read by the schema the file carries, by the names of their
 //     fields: a game changes its types (a component, a record) while its
 //     files stay.
@@ -93,11 +130,32 @@ kind_check :: proc "contextless" (a:^Asset,kind:Fourcc,version:u16) -> Error {
 // asset; current: the version its kind reads, that of KINDS for a kind of the
 // engine when it is 0. "" without memory for it.
 version_message :: proc(a:^Asset,types:^Types,path:string,current:u16=0,allocator:=context.allocator) -> string {
-    copied :: proc(text:string,allocator:mem.Allocator) -> string {
-        result,error:=strings.clone(text,allocator)
-        if error!=nil {return ""}
-        return result
+    buffer:[4]u8
+    kind:=fourcc_text(a.blob.header.kind,&buffer)
+    current:=current
+    if known,found:=kind_info(a.blob.header.kind);found {
+        kind=known.name
+        if current==0 {current=known.version}
     }
+    version:=a.blob.header.kind_version
+    stale:=fmt.tprintf("%s: unsupported %s version v%d",path,kind,version)
+    if current!=0 && version!=current {
+        stale=fmt.tprintf("%s: %s",path,version_mismatch(kind,current,version))
+        if version>current {
+            text,err:=strings.clone(fmt.tprintf("%s: open it with a newer engine",stale),allocator)
+            return text if err==.None else ""
+        }
+    } else if current!=0 {
+        stale=fmt.tprintf("%s is a %s of version %d that does not store every field of that version",path,kind,version)
+    }
+    if a.lacking[1]!="" {stale=fmt.tprintf("%s is a %s whose table %s does not store the field %s of version %d",path,kind,a.lacking[0],a.lacking[1],version)}
+    info,_:=import_info(a,types)
+    text,err:=strings.clone(reimport_message(stale,path,info),allocator)
+    return text if err==.None else ""
+}
+
+@(private)
+reimport_message :: proc(stale,path:string,info:^Import_Info) -> string {
     slashed :: proc(path:string) -> string {
         result,_:=strings.replace_all(path,"\\","/",context.temp_allocator)
         return result
@@ -108,34 +166,18 @@ version_message :: proc(a:^Asset,types:^Types,path:string,current:u16=0,allocato
         folder:=slashed(filepath.dir(path))
         return folder if folder!="" else "."
     }
-    buffer:[4]u8
-    kind:=fourcc_text(a.blob.header.kind,&buffer)
-    current:=current
-    if known,found:=kind_info(a.blob.header.kind);found {
-        kind=known.name
-        if current==0 {current=known.version}
-    }
-    version:=a.blob.header.kind_version
-    stale:=fmt.tprintf("%s is a %s of version %d, which this build does not read",slashed(path),kind,version)
-    if current!=0 {
-        if version>current {return copied(fmt.tprintf("%s is a %s of version %d, newer than this build, which reads version %d: open it with a newer engine",slashed(path),kind,version,current),allocator)}
-        stale=fmt.tprintf("%s is a %s of version %d, older than this build reads (version %d)",slashed(path),kind,version,current)
-        if version==current {stale=fmt.tprintf("%s is a %s of version %d that does not store every field of that version",slashed(path),kind,version)}
-    }
-    if a.lacking[1]!="" {stale=fmt.tprintf("%s is a %s whose table %s does not store the field %s of version %d",slashed(path),kind,a.lacking[0],a.lacking[1],version)}
-    info,_:=import_info(a,types)
-    if info==nil {return copied(fmt.tprintf("%s; it was not imported: make it again",stale),allocator)}
+    if info==nil {return fmt.tprintf("%s; it was not imported: make it again",stale)}
     source:=serial.text_field(info.source[:])
     // The source is named relative to the root of the import: the first folder above the asset that holds it.
     root:=parent(path)
     for {
         joined,_:=filepath.join({root,source},context.temp_allocator)
-        if os.exists(joined) {return copied(fmt.tprintf("%s; import its source again: mirai import %s",stale,slashed(joined)),allocator)}
+        if os.exists(joined) {return fmt.tprintf("%s; import its source again: mirai import %s",stale,slashed(joined))}
         up:=parent(root)
         if up==root {break}
         root=up
     }
-    return copied(fmt.tprintf("%s; import its source %s again with mirai import",stale,source),allocator)
+    return fmt.tprintf("%s; import its source %s again with mirai import",stale,source)
 }
 
 // Where an asset built from a source file came from: what an importer needs

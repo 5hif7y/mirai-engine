@@ -2,6 +2,8 @@ package editor
 
 import "core:fmt"
 import "core:os"
+import "core:time"
+import "mirai:cook/workspace"
 import "mirai:host"
 import "mirai:platform"
 import "mirai:project"
@@ -29,6 +31,27 @@ launch :: proc(args:[]string,frame:proc(s:^Session) -> bool) -> int {
             if error:=os.set_env(platform.CRASH_EVENTS_VARIABLE,events);error!=nil {fmt.eprintfln("mirai: could not set up the events of the crash report: %v",error)}
         } else {fmt.eprintfln("mirai: could not create the crash report folder: %v",error)}
     }
+    writer:workspace.Lock
+    if !options.check_api && !options.launcher {
+        if !options.headless && options.frames==0 && options.share==0 && options.join=="" && options.documents=="" {
+            switch session_show(root) {
+            case .None:
+            case .Shown: return EDITOR_OK
+            case .Busy: return EDITOR_FAILED
+            }
+        }
+        path:=workspace.writer_path(root)
+        // A restart starts the successor just before the old window exits.
+        if options.documents!="" {workspace.lock_wait(path,limit=30*time.Second)}
+        taken:bool
+        holder:string
+        writer,taken,holder,_=workspace.lock_take(path,fmt.tprintf("editor pid %d",os.get_pid()))
+        if !taken {
+            fmt.eprintfln("mirai: cannot take the workspace lock in %s (%s)",root,holder)
+            return EDITOR_FAILED
+        }
+    }
+    defer workspace.lock_release(&writer)
     window:Editor_Window
     code:=EDITOR_OK
     for {

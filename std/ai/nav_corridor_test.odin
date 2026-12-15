@@ -22,8 +22,7 @@ a_corridor_follows_the_agent_and_gives_its_next_corner :: proc(t:^testing.T) {
     for &w,i in walkable {w=!(i%8==4 && i/8<6)}
     testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{0,0},8,8,walkable[:],size=8)))
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     filter:=test_filter()
     c:Nav_Corridor
     a,b:=math.Vec3{1.5,0,1.5},math.Vec3{6.5,0,1.5}
@@ -64,8 +63,7 @@ a_planned_path_is_straightened_but_keeps_around_a_costly_area :: proc(t:^testing
     }
     testing.expect(t,nav_mesh_add_tile(&mesh,tile))
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,512))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,512)
     a,b:=math.Vec3{0.5,0,1.5},math.Vec3{6.5,0,1.5}
     from:=nearest(t,&mesh,a)
     // A* goes around both; the agent's filter only minds the band.
@@ -116,8 +114,7 @@ a_corridor_stops_at_a_link_and_goes_on_from_its_end :: proc(t:^testing.T) {
     link:=nav_mesh_add_link(&mesh,{start={2.9,0,1},end={5.1,1.5,1},radius=0.3,
         area=NAV_AREA_WALKABLE,owner=87})
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     filter:=test_filter()
     c:Nav_Corridor
     a,b:=math.Vec3{0.5,0,1},math.Vec3{7.5,1.5,1}
@@ -178,8 +175,7 @@ a_corridor_takes_back_the_polygons_walked_off_it_and_follows_its_target :: proc(
     defer nav_mesh_destroy(&mesh)
     testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{0,0},4,4)))
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     filter:=test_filter()
     c:Nav_Corridor
     a,b:=math.Vec3{1.5,0,1.5},math.Vec3{3.5,0,1.5}
@@ -220,8 +216,7 @@ a_long_path_keeps_its_first_part_and_a_target_on_it :: proc(t:^testing.T) {
     for &w,i in walkable {w=i<60}
     testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{0,0},64,2,walkable[:],size=64)))
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,512))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,512)
     filter:=test_filter()
     c:Nav_Corridor
     // One that fits is cut once the agent, pushed back, adds what it walked to its front.
@@ -254,8 +249,7 @@ following_a_path_and_querying_the_mesh_do_not_allocate :: proc(t:^testing.T) {
     defer nav_mesh_destroy(&mesh)
     nav_mesh_add_link(&mesh,{start={2.9,0,1},end={5.1,1.5,1},radius=0.3,area=NAV_AREA_WALKABLE,two_way=true})
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     filter:=test_filter()
     a,b:=math.Vec3{0.5,0,1},math.Vec3{7.5,1.5,1}
     from,to:=nearest(t,&mesh,a),nearest(t,&mesh,b)

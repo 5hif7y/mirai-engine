@@ -84,7 +84,7 @@ Collider :: struct {
 // (host.assets_collision_generate), named at run time by whoever owns the
 // ground, as the terrain does for what collides apart from what it draws.
 // Writing it alone makes the shape again, in that tick.
-@(component,derived,description="The heights or triangles a Heightfield or Mesh collider takes when its entity draws no mesh of them. Written by the terrain at run time.")
+@(component,life="runtime",description="The heights or triangles a Heightfield or Mesh collider takes when its entity draws no mesh of them. Written by the terrain at run time.")
 Collider_Field :: struct {
     mesh:base.Asset_Id `mirai:"transient,readonly"`,
 }
@@ -175,7 +175,7 @@ Character_Drive :: sim.Character_Move
 
 // What drives a Character from the next step on: the locomotion plugin or a
 // game writes it, and the step hands it to the simulation.
-@(component,derived,shared,description="How the Character is driven: toward a velocity on the ground and another in the air, with a launch and the yaw it faces.")
+@(component,life="runtime",shared,description="How the Character is driven: toward a velocity on the ground and another in the air, with a launch and the yaw it faces.")
 Character_Move :: struct {
     value:Character_Drive `mirai:"transient,readonly"`,
     // m of the capsule from the feet to the top of the head it asks for: crouching. The step makes it
@@ -189,22 +189,22 @@ Character_Move :: struct {
 // simulation writes it. The body faces the yaw of its Character_Move: whoever
 // writes it adds ground_turn to it on every step, so the body, its walk and
 // the camera turn together on ground that turns.
-@(component,derived,description="Whether the character stands, the ground physics found under it and how deep in a fluid it is.")
+@(component,life="save",description="Whether the character stands, the ground physics found under it and how deep in a fluid it is.")
 Character_State :: struct {
-    standing:bool `mirai:"transient,readonly"`,
-    walkable:bool `mirai:"transient,readonly,hidden"`,      // the ground under it, standing or not
-    ground_distance:f32 `mirai:"transient,readonly,hidden,unit=m"`, // of the feet above it; 0 without ground
-    ground_normal:[3]f32 `mirai:"transient,readonly,hidden"`,
-    ground_velocity:[3]f32 `mirai:"transient,readonly,hidden,unit=m/s"`,
-    ground_turn:f32 `mirai:"transient,readonly,hidden"`, // radians the ground turned the character in the last step
-    wall_normal:[3]f32 `mirai:"transient,readonly,hidden"`, // of the wall it leans on, across its up and out of the wall; zero without one
-    fluid:Fluid_Flags `mirai:"transient,readonly"`,
-    submersion:f32 `mirai:"transient,readonly,min=0,max=1"`, // share of the body, from the feet to the head, under the surface
-    head_depth:f32 `mirai:"transient,readonly,unit=m"`,       // of the top of the head under the surface; negative above it
-    depth:f32 `mirai:"transient,readonly,hidden,unit=m"`,     // of fluid over the feet
-    fluid_velocity:[3]f32 `mirai:"transient,readonly,hidden,unit=m/s"`, // the current around it
-    height:f32 `mirai:"transient,readonly,hidden,unit=m"`, // of its capsule now, from the feet to the top of the head
-    cramped:bool `mirai:"transient,readonly"`,             // shorter than the height its Character_Move asks: what is over it keeps it down
+    standing:bool `mirai:"readonly"`,
+    walkable:bool `mirai:"readonly,hidden"`,      // the ground under it, standing or not
+    ground_distance:f32 `mirai:"readonly,hidden,unit=m"`, // of the feet above it; 0 without ground
+    ground_normal:[3]f32 `mirai:"readonly,hidden"`,
+    ground_velocity:[3]f32 `mirai:"readonly,hidden,unit=m/s"`,
+    ground_turn:f32 `mirai:"readonly,hidden"`, // radians the ground turned the character in the last step
+    wall_normal:[3]f32 `mirai:"readonly,hidden"`, // of the wall it leans on, across its up and out of the wall; zero without one
+    fluid:Fluid_Flags `mirai:"readonly"`,
+    submersion:f32 `mirai:"readonly,min=0,max=1"`, // share of the body, from the feet to the head, under the surface
+    head_depth:f32 `mirai:"readonly,unit=m"`,       // of the top of the head under the surface; negative above it
+    depth:f32 `mirai:"readonly,hidden,unit=m"`,     // of fluid over the feet
+    fluid_velocity:[3]f32 `mirai:"readonly,hidden,unit=m/s"`, // the current around it
+    height:f32 `mirai:"readonly,hidden,unit=m"`, // of its capsule now, from the feet to the top of the head
+    cramped:bool `mirai:"readonly"`,             // shorter than the height its Character_Move asks: what is over it keeps it down
 }
 
 Joint_Motion :: sim.Joint_Motion

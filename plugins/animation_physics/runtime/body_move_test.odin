@@ -125,10 +125,67 @@ the_grounding_of_a_character_follows_whether_it_stands :: proc(t:^testing.T) {
     test_world_settle(&w)
     requests:anim.Animation_Requests
     defer delete(requests.modifiers.items)
-    animation_grounding(core.read(&w.found),core.read(&w.animations),core.ref(&modifiers),core.ref(&characters),&requests)
+    animation_grounding(core.read(&w.found),core.read(&w.states),core.read(&w.animations),core.ref(&modifiers),core.ref(&characters),&requests)
     if !testing.expect_value(t,len(requests.modifiers.items),2) {return}
     rigs,weights:=[2]core.Entity{standing,flying},[2]f32{1,0}
     for asked,i in requests.modifiers.items {
-        testing.expectf(t,asked.rig==rigs[i] && asked.kind==.Grounding && asked.name==base.name_hash("feet") && asked.enabled && asked.goal && asked.weight==weights[i],"%v",asked)
+        testing.expectf(t,asked.rig==rigs[i] && asked.kind==.Grounding && asked.name==base.name_hash("feet") && asked.enabled==(weights[i]>0) && !asked.goal && asked.weight==weights[i],"%v",asked)
+    }
+}
+
+@(test)
+feet_fade_out_and_back_without_replacing_contact :: proc(t:^testing.T) {
+    w:Body_Move_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e:=core.create(&w.entities)
+    id:=base.Asset_Id{3,4}
+    core.add(&w.found,e,{standing=true})
+    core.add(&w.states,e,{mode=locomotion.MODE_WALKING})
+    core.add(&w.animations,e,{asset=id})
+    test_world_settle(&w)
+    assets:anim.Character_Assets
+    resize(&assets.contents,1)
+    defer anim.character_assets_free(&assets)
+    assets.contents[0].id,assets.contents[0].valid=id,true
+    feet:=&assets.contents[0].set.pose.grounding
+    feet^=anim.FOOT_GROUNDING_DEFAULT
+    feet.global_contact=.7
+    feet.legs=make([]anim.Grounded_Leg,1)
+    defer delete(feet.legs)
+    base.text_set(feet.name[:],"feet")
+    name:=base.name_hash("feet")
+    runtime:anim.Modifier_Runtime
+    defer anim.modifier_runtime_free(&runtime)
+    resize(&runtime.rows,core.entity_index(e)+1)
+    runtime.rows[core.entity_index(e)]=1
+    append(&runtime.rigs,anim.Modifier_Rig{entity=e,asset=id,character=1})
+    rig:=&runtime.rigs[0]
+    rig.first[int(anim.Modifier_Kind.Grounding)+1]=1
+    if !testing.expect(t,core.pool_resize(&runtime.controls,&rig.groups.controls,1) &&
+        core.pool_resize(&runtime.overrides,&rig.groups.overrides,1)) {return}
+    view:=anim.modifier_rig(core.ref(&runtime),e)
+    view.controls[0]={name=name,start=1,target=1,enabled=true,base_weight=1,base_enabled=true}
+    contact:=anim.Modifier_Request{rig=e,kind=.Grounding,name=name,enabled=true,goal=true,weight=.4}
+    view.overrides[0]=contact
+    requests:anim.Animation_Requests
+    defer delete(requests.modifiers.items)
+    Case :: struct {mode:locomotion.Locomotion_Mode,standing:bool,blend:f32}
+    for c in ([?]Case{{locomotion.MODE_SWIMMING,true,.2},{locomotion.MODE_FLYING,true,0},
+        {locomotion.MODE_FALLING,false,.4}}) {
+        feet.blend_time=c.blend
+        fade:=c.blend if c.blend>0 else GROUNDING_LAND_BLEND
+        for weight,i in ([?]f32{1,.5,0,.5,1}) {
+            off:=i==1 || i==2
+            core.edit(&w.states,e).mode=c.mode if off else locomotion.MODE_WALKING
+            core.edit(&w.found,e).standing=!off || c.standing
+            animation_grounding(core.read(&w.found),core.read(&w.states),core.read(&w.animations),
+                core.ref(&runtime),core.ref(&assets),&requests)
+            duration:=min(fade,GROUNDING_TAKEOFF_BLEND) if off else fade
+            anim.modifier_take(&runtime,core.ref(&assets),&requests,nil,duration/2)
+            actual,enabled,_,_,_,_,ok:=anim.modifier_influence(core.ref(&runtime),e,.Grounding,name)
+            testing.expectf(t,ok && enabled==(weight>0) && abs(actual-weight)<1e-5,"%v step %d: %v",c,i,actual)
+            testing.expect(t,view.overrides[0]==contact && feet.global_contact==.7)
+        }
     }
 }

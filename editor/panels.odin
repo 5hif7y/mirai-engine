@@ -71,7 +71,7 @@ Project_Panel :: struct {
     scroll:[2]f32,
 }
 
-@(storage,free="panels_free")
+@(storage)
 Project_Panels :: struct {
     list:[dynamic]Project_Panel, // by id
     root:u64,                    // the hash of the project folder they were read from, plus one
@@ -101,7 +101,7 @@ Panel_Kept :: struct {
     at:int,    // in kept_bytes
 }
 
-panels_free :: proc(panels:^Project_Panels) {
+project_panels_free :: proc(panels:^Project_Panels) {
     delete(panels.list)
     delete(panels.kept)
     delete(panels.kept_bytes)

@@ -108,7 +108,7 @@ Open_Request :: struct {
 // What a World opens on the network before its first frame: whoever runs it
 // asks (the editor part of this plugin, for each run of the editor);
 // without asking, what the application was launched with (launch_read).
-@(storage,keep)
+@(storage,life="keep")
 Session_Request :: struct {
     open:Open_Request,
 }
@@ -116,7 +116,7 @@ Session_Request :: struct {
 // The network of a World: each one serves, joins or opens nothing on its own.
 // The application keeps one for each World (by_world), outside it: the
 // sockets do not go with a copy of the World, and it closes when the World is freed.
-@(storage,host,by_world,free="session_free")
+@(storage,life="world_host",replay_driver)
 Net_Session :: struct {
     problems:^core.Problems, // of the World while a step of the network runs, nil outside
     opened:bool,
@@ -141,7 +141,7 @@ Net_Session :: struct {
     follows:bool, // the protocol has the messages of the session: a client follows the scene of its server
     secret:[2]u64, // client: of the player it presents (Net_Player); kept while the World lives
     arrived:[dynamic]Connection_Event, // since the last tick began: Net_Connections of the next one
-    received:[]core.Net_Arrived,       // likewise the messages of the game, by message: core.Net_Messages of the next one
+    received:[]Pending_Messages,       // likewise the messages of the game, by message: core.Net_Messages of the next one
     held:[dynamic]Held_Message,        // client: the messages of the game that arrived, until they are due (messages_release)
     held_bytes:[dynamic]u8,            // client: their records as core.Message, one after another
     parts_next:[dynamic]Journal_Arrived, // client: likewise the parts of the journals: parts of the next one
@@ -451,7 +451,7 @@ protocol_build :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
     events,events_error:=make([]Net_Event,len(w.info.messages),allocator)
     if events_error!=nil {return false}
     s.events=events
-    received,received_error:=make([]core.Net_Arrived,len(w.info.messages),allocator)
+    received,received_error:=make([]Pending_Messages,len(w.info.messages),allocator)
     if received_error!=nil {return false}
     s.received=received
     for &pending in s.received {pending.blocks.allocator=allocator}
@@ -779,7 +779,7 @@ remote_entry :: proc "contextless" (inputs:^Remote_Inputs,connection:Connection)
 object_index :: #force_inline proc "contextless" (object:Object) -> int {return int(base.handle_index(base.Handle(object)))}
 
 // The network of a world, when it ends.
-session_free :: proc(s:^Net_Session) {
+net_session_free :: proc(s:^Net_Session) {
     if s.opened {
         session_destroy(s)
         // The reason stays readable after disconnect until the World ends.

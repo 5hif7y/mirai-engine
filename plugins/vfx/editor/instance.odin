@@ -105,7 +105,8 @@ emitter_section :: proc(c:editor.Inspector_Context) -> bool {
     held:=editor.Held_Values{key=KEY_INSTANCE,info=type_info_of(effect.Particle_Info),value=&f.shown,defaults=&defaults,write=instance_write,user=&f,name="Particle"}
     v:=runtime.type_info_base(type_info_of(effect.Particle_Info)).variant.(^runtime.Type_Info_Struct)
     for i in 0..<int(v.field_count) {
-        if effect.particle_hidden(f.hidden,v.names[i]) {continue}
+        if effect.particle_hidden(f.hidden,v.names[i]) ||
+            !effect.particle_field_applies(&f.shown,v.names[i]) {continue}
         editor.held_field_row(s,held,v.names[i])
     }
     return true
@@ -123,19 +124,17 @@ particle_value_write :: proc(s:^editor.Session,e:core.Entity,offset:int,bytes:[]
     w:=editor.shown_world(s)
     f:=effect_read(s,w,e) or_return
     next:=f.shown
-    mem.copy(rawptr(uintptr(&next)+uintptr(offset)),raw_data(bytes),len(bytes))
+    if offset<0 || offset>size_of(next)-len(bytes) {return false}
+    copy(mem.ptr_to_bytes(&next)[offset:],bytes)
     override:=f.override
     file:=particle_file(s,f.particle)
     values,assets:=false,false
     // The program, as the assets the effect names, is of the effect.
     if next.program!=f.shown.program {file.info.program,assets=next.program,true}
-    for value in effect.particle_fields() {
-        start:=int(value.offset)
-        if start+value.size<=offset || start>=offset+len(bytes) {continue}
-        now:=mem.byte_slice(rawptr(uintptr(&next)+value.offset),value.size)
-        if mem.compare(now,mem.byte_slice(rawptr(uintptr(&f.shown)+value.offset),value.size))==0 {continue}
+    for value in particle_differences(&next,&f.shown) {
+        now:=particle_bytes(&next,value)
         if value.kind==.Asset {
-            mem.copy(rawptr(uintptr(&file.info)+value.offset),raw_data(now),value.size)
+            copy(particle_bytes(&file.info,value),now)
             assets=true
             continue
         }
@@ -170,15 +169,25 @@ particle_revert :: proc(s:^editor.Session,e:core.Entity) -> bool {
     return true
 }
 
+@(private)
+instance_file :: proc(s:^editor.Session,f:^Effect) -> (file:Particle_File) {
+    file=particle_file(s,f.particle)
+    file.info=f.shown
+    instance_parameters(s,&f.override,&file,&file.info)
+    for &info,i in file.layers[:file.layer_count] {
+        info=vfx.particle_resolve(s.app.assets,f.particle,&f.override,f.preset,u8(i+1))
+        instance_parameters(s,&f.override,&file,&info,u8(i+1))
+    }
+    return
+}
+
 // Writes the values and program parameters the entity shows into its
 // effect, for every entity that shows it.
 @(private)
 particle_apply :: proc(s:^editor.Session,e:core.Entity) -> bool {
     w:=editor.shown_world(s)
     f:=effect_read(s,w,e) or_return
-    file:=particle_file(s,f.particle)
-    file.info=f.shown
-    instance_parameters(s,&f.override,&file,f.particle,f.preset)
+    file:=instance_file(s,&f)
     opened,edit_ready:=editor.edit_open(s,"Apply to particle")
     if !edit_ready {return false}
     defer editor.edit_close(s,opened)

@@ -10,7 +10,12 @@ import "mirai:std/serial"
 // may have, separated by spaces; "": any. problem says what is wrong with the
 // name, with the paths nearest to it; "": found.
 registry_resolve :: proc(r:^Registry,name,kinds:string) -> (id:base.Asset_Id,problem:string) {
-    if parsed,is_id:=serial.text_parse_asset_id(name);is_id {return parsed,""}
+    if parsed,is_id:=serial.text_parse_asset_id(name);is_id {
+        if file,found:=registry_find(r,parsed);found && !path_of_kinds(file.path,kinds) {
+            return {},fmt.tprintf("%q names %s, expected %s",name,file.path,kinds)
+        }
+        return parsed,""
+    }
     if file,found:=registry_find_path(r,name);found && file.state==.Asset && path_of_kinds(file.path,kinds) {return file.id,""}
     matches:=make([dynamic]^Registry_File,context.temp_allocator)
     for &file in r.files {

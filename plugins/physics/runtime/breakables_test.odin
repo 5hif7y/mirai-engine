@@ -29,7 +29,7 @@ test_wall :: proc(state:^Physics_State,position:[3]f32={0,1,0},user:u64=0) -> (B
 @(test)
 a_copy_and_a_kept_copy_carry_what_broke_and_step_as_their_source :: proc(t:^testing.T) {
     source,copied,kept,back:Physics_State
-    defer state_destroy(&source);defer state_destroy(&copied);defer state_destroy(&kept);defer state_destroy(&back)
+    defer physics_state_free(&source);defer physics_state_free(&copied);defer physics_state_free(&kept);defer physics_state_free(&back)
     if !testing.expect(t,test_state_make(&source,WALL_SETTINGS)) {return}
     job_system:jobs.Job_System
     wall,error:=test_wall(&source)
@@ -41,7 +41,7 @@ a_copy_and_a_kept_copy_carry_what_broke_and_step_as_their_source :: proc(t:^test
     }
     if !testing.expect(t,breakable_revision(core.ref(&source),wall)!=0,"the ball broke the wall") {return}
     // Neither destination had a simulation, nor pools for what breaks: the copy makes them.
-    if !testing.expect(t,state_copy(&copied,&source) && state_copy_kept(&kept,&source) && state_copy(&back,&kept)) {return}
+    if !testing.expect(t,physics_state_copy(&copied,&source) && physics_state_copy_kept(&kept,&source) && physics_state_copy(&back,&kept)) {return}
     testing.expect(t,kept.world.kept && len(kept.world.pieces)<len(source.world.pieces))
     ends:=[3]^Physics_State{&source,&copied,&back}
     hash,check:=state_hash(core.ref(&source)),breakable_check(core.ref(&source),wall)
@@ -67,7 +67,7 @@ a_copy_and_a_kept_copy_carry_what_broke_and_step_as_their_source :: proc(t:^test
     // A source whose breakables outgrow the kept pools makes them again.
     second,second_error:=test_wall(&source,{0,1,6})
     testing.expect_value(t,second_error,Breakable_Error.None)
-    testing.expect(t,state_copy_kept(&kept,&source) && state_copy(&back,&kept))
+    testing.expect(t,physics_state_copy_kept(&kept,&source) && physics_state_copy(&back,&kept))
     testing.expect_value(t,state_hash(core.ref(&back)),state_hash(core.ref(&source)))
     testing.expect(t,breakable_valid(core.ref(&back),second))
 }
@@ -75,7 +75,7 @@ a_copy_and_a_kept_copy_carry_what_broke_and_step_as_their_source :: proc(t:^test
 @(test)
 a_strain_asked_of_a_volume_in_a_tick_breaks_what_its_filter_meets_after_the_step :: proc(t:^testing.T) {
     state:Physics_State
-    defer state_destroy(&state)
+    defer physics_state_free(&state)
     if !testing.expect(t,test_state_make(&state,WALL_SETTINGS)) {return}
     job_system:jobs.Job_System
     requests:Body_Requests
@@ -124,7 +124,7 @@ a_strain_asked_of_a_volume_in_a_tick_breaks_what_its_filter_meets_after_the_step
 @(test)
 the_breakables_of_a_simulation_that_is_not_ready_or_of_stale_handles_are_refused :: proc(t:^testing.T) {
     ready,missing:Physics_State
-    defer state_destroy(&ready)
+    defer physics_state_free(&ready)
     if !testing.expect(t,test_state_make(&ready,WALL_SETTINGS)) {return}
     wall,_:=test_wall(&ready)
     ball:=test_ball(&ready,{0,9,0},{})

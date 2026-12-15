@@ -91,7 +91,7 @@ destructible_geometry_and_detached_group_poses_play_after_the_source_world_is_de
     path:=fmt.tprintf("%s/destruct.physics_cache",base.test_folder(t,"cache-file"))
     testing.expect_value(t,cache.cache_save(path,&h.assets.types,{456,789},cache.record_view(&record)),asset.Error.None)
     destruct.cache_destroy(h.app.assets,&h.app.jobs,&h.cache)
-    phys.state_destroy(&world.physics)
+    phys.physics_state_free(&world.physics)
     file:asset.Asset
     testing.expect_value(t,asset.asset_load(&file,path),asset.Error.None)
     defer asset.asset_close(&file)

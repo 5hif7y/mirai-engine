@@ -26,19 +26,22 @@ History_Fixture :: struct {
 AGENT :: history.Edit_Author(7)
 
 // A World of count entities with an Id from 1, a Transform and a Lamp.
-@(private="file")
-history_init :: proc(t:^testing.T,f:^History_Fixture,count:int) -> bool {
-    if !test_world_init(t,&f.world) {return false}
+@(private="file",deferred_out=history_free)
+history_open :: proc(t:^testing.T,count:int) -> ^History_Fixture {
+    f:=new(History_Fixture)
+    if !test_world_init(t,&f.world) {free(f);return nil}
     for i in 0..<count {history_entity(f,base.Entity_Id(i+1))}
     test_world_settle(&f.world)
     test_session_open(&f.edited,history_world(f))
-    return true
+    return f
 }
 
 @(private="file")
 history_free :: proc(f:^History_Fixture) {
+    if f==nil {return}
     test_session_close(&f.edited)
     test_world_destroy(&f.world)
+    free(f)
 }
 
 @(private="file")
@@ -55,8 +58,7 @@ history_entity :: proc(f:^History_Fixture,id:base.Entity_Id) -> core.Entity {
 
 @(private="file")
 history_at :: proc(f:^History_Fixture,id:base.Entity_Id) -> core.Entity {
-    for value,row in f.world.ids.values {if value.value==id {return f.world.ids.entities[row]}}
-    return core.NONE
+    return core.entity_of(&f.world.entities,id)
 }
 
 @(private="file")
@@ -92,9 +94,7 @@ history_move :: proc(f:^History_Fixture,author:history.Edit_Author,forward:bool)
 
 @(test)
 undo_of_each_author_takes_back_its_own_steps_between_those_of_others :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,2) {return}
-    defer history_free(f)
+    f:=history_open(t,2);if f==nil {return}
     history_begin(f,history.EDIT_AUTHOR_USER,"Move one")
     history_transform(f,1).position.x=1
     history_commit(t,f)
@@ -145,9 +145,7 @@ undo_of_each_author_takes_back_its_own_steps_between_those_of_others :: proc(t:^
 
 @(test)
 undo_keeps_a_field_another_author_wrote_after_the_step :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,1) {return}
-    defer history_free(f)
+    f:=history_open(t,1);if f==nil {return}
     history_begin(f,history.EDIT_AUTHOR_USER,"Move")
     history_transform(f,1).position.x=1
     history_commit(t,f)
@@ -173,9 +171,7 @@ undo_keeps_a_field_another_author_wrote_after_the_step :: proc(t:^testing.T) {
 
 @(test)
 undo_restores_its_fields_and_off_state_beside_those_another_author_changed :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,1) {return}
-    defer history_free(f)
+    f:=history_open(t,1);if f==nil {return}
     e:=history_at(f,1)
     history_begin(f,history.EDIT_AUTHOR_USER,"Move and turn off")
     history_transform(f,1).position={1,2,3}
@@ -206,9 +202,7 @@ undo_restores_its_fields_and_off_state_beside_those_another_author_changed :: pr
 
 @(test)
 undo_leaves_an_entity_another_author_deleted :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,2) {return}
-    defer history_free(f)
+    f:=history_open(t,2);if f==nil {return}
     history_begin(f,history.EDIT_AUTHOR_USER,"Move")
     history_transform(f,1).position.x=1
     history_commit(t,f)
@@ -229,9 +223,7 @@ undo_leaves_an_entity_another_author_deleted :: proc(t:^testing.T) {
 
 @(test)
 undo_of_a_creation_keeps_the_entity_while_a_child_of_another_author_hangs_from_it :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,1) {return}
-    defer history_free(f)
+    f:=history_open(t,1);if f==nil {return}
     history_begin(f,history.EDIT_AUTHOR_USER,"Create")
     made:=history_entity(f,10)
     history_commit(t,f)
@@ -258,9 +250,7 @@ undo_of_a_creation_keeps_the_entity_while_a_child_of_another_author_hangs_from_i
 
 @(test)
 redo_of_an_author_survives_the_edits_of_others_and_a_new_edit_drops_it :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,2) {return}
-    defer history_free(f)
+    f:=history_open(t,2);if f==nil {return}
     history_begin(f,history.EDIT_AUTHOR_USER,"Move")
     history_transform(f,1).position.x=1
     history_commit(t,f)
@@ -328,9 +318,7 @@ history_selected :: proc(f:^History_Fixture,ids:..base.Entity_Id) -> bool {
 
 @(test)
 undo_and_redo_go_back_and_forth_through_each_selection :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,3) {return}
-    defer history_free(f)
+    f:=history_open(t,3);if f==nil {return}
     history.edits_select(&f.edits,history_world(f),&f.selection)
     history_select(f,history.EDIT_AUTHOR_USER,1)
     history_select(f,history.EDIT_AUTHOR_USER,2)
@@ -356,9 +344,7 @@ undo_and_redo_go_back_and_forth_through_each_selection :: proc(t:^testing.T) {
 
 @(test)
 selections_go_back_between_the_edits_in_the_order_they_were_made :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,2) {return}
-    defer history_free(f)
+    f:=history_open(t,2);if f==nil {return}
     history.edits_select(&f.edits,history_world(f),&f.selection)
     history_select(f,history.EDIT_AUTHOR_USER,1)
     history_begin(f,history.EDIT_AUTHOR_USER,"Move one")
@@ -388,9 +374,7 @@ selections_go_back_between_the_edits_in_the_order_they_were_made :: proc(t:^test
 
 @(test)
 a_selection_inside_an_edit_is_part_of_its_step :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,2) {return}
-    defer history_free(f)
+    f:=history_open(t,2);if f==nil {return}
     history.edits_select(&f.edits,history_world(f),&f.selection)
     history_select(f,history.EDIT_AUTHOR_USER,1)
     // A selection made in the frame the gesture opens goes before it.
@@ -411,9 +395,7 @@ a_selection_inside_an_edit_is_part_of_its_step :: proc(t:^testing.T) {
 
 @(test)
 the_selections_of_each_author_and_what_goes_away_stay_out_of_the_undo_of_the_others :: proc(t:^testing.T) {
-    f:=new(History_Fixture);defer free(f)
-    if !history_init(t,f,3) {return}
-    defer history_free(f)
+    f:=history_open(t,3);if f==nil {return}
     history.edits_select(&f.edits,history_world(f),&f.selection)
     history_select(f,history.EDIT_AUTHOR_USER,1,2)
     history_select(f,AGENT,3)
@@ -434,7 +416,7 @@ the_selections_of_each_author_and_what_goes_away_stay_out_of_the_undo_of_the_oth
     testing.expect(t,history_move(f,history.EDIT_AUTHOR_USER,false).done)
     testing.expect(t,history_selected(f))
     // Another document starts without them, and its first selection is not a step.
-    history.edits_reset(&f.edits,history_world(f))
+    history.edits_rebase(&f.edits,history_world(f))
     history.selection_set(&f.selection,{history_at(f,1)})
     history.edits_select(&f.edits,history_world(f),&f.selection)
     testing.expect_value(t,len(f.edits.selections),0)

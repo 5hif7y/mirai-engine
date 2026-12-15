@@ -12,7 +12,7 @@ import mm "mirai:std/math"
 @(test)
 bone_references_reject_overflow_embedded_zero_and_unterminated_storage_without_targeting_root :: proc(t:^testing.T) {
     state:Playing;defer playing_free(&state)
-    append(&state.targets,u64(0));append(&state.targets,base.name_hash("foot"))
+    test_binding_add(&state.targets,u64(0));test_binding_add(&state.targets,base.name_hash("foot"))
     full:[asset.NODE_PATH_CAPACITY]u8;for &byte in full {byte='a'}
     valid,ok:=bone_ref(string(full[:len(full)-1]))
     testing.expect(t,ok && base.text_get(valid.path[:])==string(full[:len(full)-1]))
@@ -63,14 +63,14 @@ recreated_skeletons_get_distinct_bindings_and_replace_constraint_and_grounding_b
     first:=state.bound
     config:=FOOT_GROUNDING_DEFAULT;config.legs=make([]Grounded_Leg,1,context.temp_allocator);config.adjust_body=false
     config.legs[0]=GROUNDED_LEG_DEFAULT;config.legs[0].hip=bone_ref("hip");config.legs[0].knee=bone_ref("knee");config.legs[0].foot=bone_ref("foot")
-    grounding:Grounding_Binding;defer delete(grounding.links)
+    grounding:Grounding_Binding
     testing.expect(t,grounding_bind(&grounding,state,config,nil))
     testing.expect_value(t,grounding.record.bones[0],[3]int{1,2,3})
     leg:=IK_CONSTRAINT_DEFAULT;leg.root=bone_ref("hip");leg.joint=bone_ref("knee");leg.end=bone_ref("foot")
     characters:Character_Assets;defer character_assets_free(&characters)
     prepared:=test_modifier_profile(&w.modifiers,&characters,rig,{ik={leg}})
     testing.expect(t,rig_poses_layout(&poses,&playback))
-    constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=&characters)
+    constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=core.ref(&characters))
     testing.expect_value(t,prepared.ik_states[0].bones,[3]int{1,2,3})
     playing_free(state)
     state.entity=rig
@@ -84,7 +84,7 @@ recreated_skeletons_get_distinct_bindings_and_replace_constraint_and_grounding_b
     testing.expect(t,grounding_bind(&grounding,state,config,nil))
     testing.expect_value(t,grounding.record.bones[0],[3]int{2,3,4})
     testing.expect(t,rig_poses_layout(&poses,&playback))
-    constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=&characters)
+    constraints_apply(state,&playback,{},&w.modifiers,&w.transforms,{},0,characters=core.ref(&characters))
     testing.expect_value(t,prepared.ik_states[0].bones,[3]int{2,3,4})
     testing.expect_value(t,len(playing_pose(state,.Previous)),len(playing_pose(state,.Local)))
 }

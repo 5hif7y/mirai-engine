@@ -46,7 +46,7 @@ Drive_View :: struct {
     verticals:^core.Table(core.Vertical,.Read),
 }
 
-@(step="fixed",stage="input",after="camera_select input_drive")
+@(step="fixed",stage="input",after="camera_select input_drive",stale="World_Transform")
 camera_drive :: proc(
     moves:^core.Table(input.Move_Input),move_actions:input.Input_Of(input.Move_Action),
     look_actions:input.Input_Of(input.Look_Action),bindings:core.Ref(input.Input_Map),

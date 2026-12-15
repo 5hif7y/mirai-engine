@@ -17,7 +17,7 @@ THUMBNAIL_SIDE_MAX :: 4096 // the widest a thumbnail decodes: past it the slot i
 // The game asks with thumbnail_texture and this library releases what a
 // slot deleted or a world that goes leaves: both write it, in the order of
 // the loop.
-@(storage,host,by_world,shared)
+@(storage,life="world_host",shared)
 Save_Thumbnails :: struct {
     items:[THUMBNAIL_TEXTURES]Thumbnail_Texture,
 }

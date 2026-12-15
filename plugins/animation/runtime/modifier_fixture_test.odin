@@ -6,20 +6,20 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 
 @(private)
-test_modifier_profile :: proc(runtime:^Modifier_Runtime,cache:^Character_Assets,entity:core.Entity,pose:Pose_Profile) -> ^Modifier_Rig {
+test_modifier_profile :: proc(runtime:^Modifier_Runtime,cache:^Character_Assets,entity:core.Entity,pose:Pose_Profile) -> Modifier_View {
     rig:=modifier_rig_add(runtime,entity)
-    if rig==nil {return nil}
+    if rig==nil {return {}}
     id:=base.Asset_Id{u64(entity),1}
     index:=int(rig.character)-1
     if index<0 {
         index=len(cache.contents)
-        if append(&cache.contents,Character_Content{})!=1 {return nil}
+        if append(&cache.contents,Character_Content{})!=1 {return {}}
     }
     content:=&cache.contents[index]
-    if !modifier_rig_prepare(rig,pose,id,content.revision+1,i32(index+1)) {return nil}
+    if !modifier_rig_prepare(runtime,rig,pose,id,content.revision+1,i32(index+1)) {return {}}
     content.id,content.revision,content.valid=id,rig.revision,true
     content.set.pose=pose
-    return rig
+    return modifier_view(runtime,rig)
 }
 
 @(private)

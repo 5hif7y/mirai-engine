@@ -326,9 +326,10 @@ a_copy_of_what_changed_takes_the_storages_written_and_equals_a_whole_copy :: pro
         {"reflection and collision providers read without revisions",proc(w:^Rev_World,ref:World_Ref,root,child:Entity) {
             read:=world_read(ref)
             assert(world_storage_read_of(read,Rev_Count).ptr==&w.count)
-            queries:=World_Queries{open=proc(w:World_Read) -> (World_Query,bool) {
+            queries:=World_Queries{ready=true}
+            read.info.world_query_open=proc(w:World_Read) -> (World_Query,bool) {
                 return {user=world_storage_read_of(w,Rev_List).ptr},true
-            }}
+            }
             assert(world_query_read(read,{&queries}).user==&w.list)
         },{}},
         {"a function received a storage to write",proc(w:^Rev_World,ref:World_Ref,root,child:Entity) {
@@ -409,6 +410,78 @@ Roll_World :: struct {
 }
 
 @(private="file") ROLL_FRAMES :: 6
+
+@(test)
+restoring_and_resimulating_repeats_each_world_state_hash :: proc(t:^testing.T) {
+    w,snapshot,stage:Roll_World
+    info:=test_worlds(t,[]^Roll_World{&w,&snapshot,&stage})
+    if info==nil {return}
+    marks:=make([]Copy_Mark,copy_marks_count(info),context.temp_allocator)
+    e:=create(&w.entities)
+    add(&w.values,e,Roll_Value{1,2})
+    test_world_settle(&w)
+    push(&w.log.log,u32(1))
+    if !testing.expect(t,world_copy_changed(info,&snapshot,&w,marks)) {return}
+    initial:=world_state_hash(&w,info)
+    testing.expect_value(t,world_state_hash(&snapshot,info),initial)
+    hashes:[ROLL_FRAMES]u64
+    for replay in ([2]bool{false,true}) {
+        if replay {
+            restored,_:=world_restore(info,&w,&snapshot,&stage,marks)
+            if !testing.expect(t,restored) {return}
+            testing.expect_value(t,world_state_hash(&w,info),initial)
+        }
+        for &hash,i in hashes {
+            if i==2 {disable(&w.values,e)}
+            if i==3 {enable(&w.values,e)}
+            if row:=edit(&w.values,e);row!=nil {row.n+=u32(i+1)}
+            push(&world_storage_of(test_world_ref(&w),Roll_Log).log,u32(i))
+            test_world_settle(&w)
+            actual:=world_state_hash(&w,info)
+            if replay {testing.expectf(t,hash==actual,"diverged on tick %d",i)}
+            else {hash=actual}
+        }
+    }
+    hash:=hashes[len(hashes)-1]
+    w.log.log.items[0]+=1
+    testing.expect(t,world_state_hash(&w,info)!=hash)
+    w.log.log.items[0]-=1
+    edit(&w.values,e).x+=1
+    test_world_settle(&w)
+    testing.expect(t,world_state_hash(&w,info)!=hash)
+}
+
+@(test)
+world_hash_ignores_local_storage_transient_fields_and_copy_cursors :: proc(t:^testing.T) {
+    f:Hierarchy_Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    info:=test_world_info(&f)
+    e:=create(&f.entities)
+    add(&f.locals,e,TRANSFORM_IDENTITY)
+    test_world_settle(&f)
+    transforms_after_simulate(read(&f.locals),ref(&f.hierarchy),&f.worlds,&f.propagation)
+    test_world_settle(&f)
+    hash:=world_state_hash(&f,info)
+    f.propagation.pass+=1
+    f.worlds.values[0].previous.position.x+=1
+    f.hierarchy.seen.version+=1
+    f.storage_revisions[0]+=1
+    testing.expect_value(t,world_state_hash(&f,info),hash)
+    revisions:=f.storage_revisions
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        context.temp_allocator=context.allocator
+        _=world_state_hash(&f,info)
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
+    testing.expect(t,revisions==f.storage_revisions)
+    _=create(&f.entities)
+    testing.expect(t,world_state_hash(&f,info)!=hash)
+}
 
 // Whether a table holds what another does, row by row: entities, on and off,
 // values and whether each row is added.
@@ -564,7 +637,7 @@ a_rollback_gives_the_readers_of_each_table_the_rows_it_brought_back :: proc(t:^t
     testing.expect(t,rollbacks>20 && read_whole>0 && rows_back>0 && added_back>0,"the sequence did not cover a rollback by rows, one read whole and one that brings back added rows")
 }
 
-@(private) @(storage,copy="false") Roll_Reader :: struct {cursor:u64}
+@(private) @(storage,life="transient") Roll_Reader :: struct {cursor:u64}
 
 @(private)
 @(test_world)
@@ -586,9 +659,8 @@ a_reader_of_the_frame_reads_once_what_a_tick_run_again_pushes :: proc(t:^testing
     }
     for with_marks in ([2]bool{false,true}) {
         w,kept,stage:Rewound_World
-        if !test_world_init(t,&w) || !test_world_init(t,&kept) || !test_world_init(t,&stage) {return}
-        defer {test_world_destroy(&w);test_world_destroy(&kept);test_world_destroy(&stage)}
-        info:=test_world_info(&w)
+        info:=test_worlds(t,[]^Rewound_World{&w,&kept,&stage})
+        if info==nil {return}
         info.events_rewind=proc(world:rawptr) {
             w:=cast(^Rewound_World)world
             w.late.cursor=min(w.late.cursor,log_end(w.log.log.log))
@@ -631,4 +703,24 @@ value_free_frees_what_a_dynamic_array_holds_with_the_array_allocator :: proc(t:^
     context=saved
     testing.expect_value(t,frees,0)
     testing.expect_value(t,len(tracking.allocation_map),0)
+}
+
+@(test)
+packed_groups_survive_resize_reuse_and_copy_between_worlds :: proc(t:^testing.T) {
+    src,dst:Pool(i32)
+    defer value_free(&src,type_info_of(Pool(i32)))
+    defer value_free(&dst,type_info_of(Pool(i32)))
+    a,b,c:int
+    testing.expect(t,pool_append(&src,&a,11) && pool_append(&src,&b,22) && pool_append(&src,&c,33))
+    testing.expect(t,pool_resize(&src,&a,4) && pool_append(&src,&b,23))
+    testing.expect(t,slice.equal(src.values[:],[]i32{11,0,0,0,22,23,33}))
+    testing.expect(t,pool_resize(&src,&a,1) && pool_resize(&src,&b,0) && b==0)
+    testing.expect(t,value_copy(&dst,&src,type_info_of(Pool(i32))))
+    testing.expect(t,pool_append(&dst,&b,42) && pool_items(&dst,b)[0]==42)
+    other:=a
+    testing.expect(t,pool_resize(&dst,&other,0) && pool_items(&dst,c)[0]==33)
+    testing.expect(t,slice.equal(src.values[:],[]i32{11,33}) && pool_items(&src,b)==nil)
+    bad:= -1
+    testing.expect(t,!pool_resize(&src,&bad,1) && !pool_resize(&src,&a,max(int)))
+    testing.expect(t,pool_items(&src,a)[0]==11 && pool_items(&src,c)[0]==33)
 }

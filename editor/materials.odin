@@ -79,7 +79,7 @@ Material_Color :: struct {
     state:ui.Color_Picker,
 }
 
-@(storage,free="materials_free")
+@(storage)
 Materials :: struct {
     list:Material_List,
     color:Material_Color,

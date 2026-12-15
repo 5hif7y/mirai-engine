@@ -14,8 +14,8 @@ description: Mirai gameplay abilities - the `abilities` plugin (`plugins/abiliti
 # Mirai abilities
 
 `abilities` is an optional plugin (runtime and editor) over `physics` and `animation`. An ability
-is a row of game data that reads like a sheet; the runtime keeps per user only which ability runs
-and the tick it started, and derives everything else from the tick against the sheet.
+is a row of game data. The runtime evaluates the compiled sheet against the user's start tick,
+own clock and active clip spans.
 
 ## Map
 
@@ -66,11 +66,13 @@ and the tick it started, and derives everything else from the tick against the s
 - **No state machine and no transition graph.** What may follow an ability is decided by its
   open cancel windows and by the kit's interrupts against the tags of the candidate; among valid
   candidates the highest priority wins. `next` only adds one candidate when an ability completes.
-- **The state is the start tick** (and, in `Ability_Local`, `own`, the user's own time since then,
-  for windows on the `own` clock, plus `span_open` for clip-span-bound windows). Phase, open
-  windows, granted statuses
-  and modifiers (with optional `ramp_in`/`ramp_out`) are derived each tick from them against the
-  immutable sheet: ending or rolling back an ability leaves nothing behind. One ability runs per
+- **Compile phases once per generation.** `sheets_refresh` accumulates `phase` lengths separately
+  for World and Own. Cache both end times separately from the authored `duration`.
+  Use `ability_sheet` for kit input, simulation and inspection. Replay only reads that cache.
+  Never add a phase cursor to a user.
+- **Keep the run across saves.** Save and hash the start tick and local run data, including
+  own time, clip spans and target/window pairs already hit. Derive open windows, granted
+  statuses and modifiers each tick from the clocks and the immutable sheet. One ability runs per
   user; a weapon is a user of its own (`Ability_Wielded`) that runs beside its wielder's.
 - **Combo input rules are data.** When a follow-up's input counts (`input.after`) and whether it
   waits for the branch of the running ability (`input.wait` `running`) are fields of its sheet; a
@@ -87,7 +89,10 @@ and the tick it started, and derives everything else from the tick against the s
   out, written when they change. `Ability_Local` (statuses, current values, own time, input
   buffer, hits, held socket) is worked out at each end and never sent. A steady tick writes no
   replicated row.
-- **Read attributes with `ability_value`.** On spawn or restore, `abilities_prepare` initializes
+- **Read attributes with `ability_value`.** Before the local row exists this reads the clamped
+  authored base. A local zero is a real value. The `@ability` UI provider uses the same read
+  and exposes the user's configured maximum through `@ability.max.<attribute>`.
+  On spawn or restore, `abilities_prepare` initializes
   new local rows from the base at the current tick. `abilities_step` applies modifiers from
   timers and open windows, then sends the final scales to locomotion. A cost, effect or rate
   change starts a new base line at `Ability_State.since`. Regeneration and `per_second` costs
@@ -113,7 +118,8 @@ and the tick it started, and derives everything else from the tick against the s
 - Tests: `mirai test plugins/abilities/runtime` (`rays_test.odin`: a ray hits the nearest
   collider once per pellet, a zone's tag picks the effect, the spread in a copy and a
   resimulation, a weapon that fires while its wielder sprints until its magazine is empty, a
-  magazine through a swap and a rollback; `abilities_test.odin`: the blade kit combo,
+  magazine through a swap and a rollback; `abilities_test.odin`: phase boundaries, cancel tags,
+  attribute reads at tick zero, semantic UI values, the blade kit combo,
   the input delay and the wait for the branch, a window on the own clock, the charged dash with
   charges, a copy halfway that runs the same future, a cancel that leaves
   nothing, replicas, lasting effects with stacks, cleanse and immunity, invalid sheets and

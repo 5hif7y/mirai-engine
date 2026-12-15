@@ -15,8 +15,9 @@ import "mirai:std/jobs"
 // each mesh into pieces, the geometry and the generated mesh of every piece,
 // and the bodies each broken one is drawn on. None of it is the state of the
 // world, so none is copied: it is rebuilt from the components and from the
-// simulation, and each world keeps its own.
-@(storage,host,by_world,free="cache_free")
+// simulation, and each world keeps its own. Fracture replay needs the prepared
+// pieces and scratch to apply the journal again and remirror a restored body.
+@(storage,life="world_host",replay_driver)
 Destruct_Cache :: struct {
     epoch:u32,                // of the simulation the entries were made for
     ready:bool,
@@ -118,7 +119,7 @@ Entry :: struct {
 // Frees the memory of the cache and the meshes it made.
 cache_destroy :: proc(assets:^host.Assets,job_system:^jobs.Job_System,cache:^Destruct_Cache) {
     cache_reset(assets,job_system,cache)
-    cache_free(cache)
+    destruct_cache_free(cache)
 }
 
 @(private)
@@ -128,7 +129,7 @@ scratch_free :: proc(cache:^Destruct_Cache) {
 }
 
 // Frees the memory of the cache when the application ends: its meshes go with the assets.
-cache_free :: proc(cache:^Destruct_Cache) {
+destruct_cache_free :: proc(cache:^Destruct_Cache) {
     for &entry in cache.entries.values {entry_free(&entry)}
     core.entity_map_destroy(&cache.entries);delete(cache.bodies);delete(cache.impacts)
     scratch_free(cache)

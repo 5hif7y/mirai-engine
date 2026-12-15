@@ -36,7 +36,7 @@ import "mirai:ui"
 
 // A game whose tick adds a point to its score, and what its pings push.
 @(private)
-@(test_world,host="Probe_Shared",editor="Probe_Editor")
+@(test_world,shared="Probe_Shared",editor="Probe_Editor")
 Probe_World :: struct {
     using world:Test_World,
     using scene_tables:Test_Scene,
@@ -175,14 +175,18 @@ Probe :: struct {
     out:serial.Writer,
 }
 
-@(private="file")
-probe_open :: proc(t:^testing.T,f:^Probe) -> bool {
-    f.info=test_info(t,Probe_World) or_return
+@(private="file",deferred_out=probe_close)
+probe_open :: proc(t:^testing.T,with_history:=false) -> ^Probe {
+    f:=new(Probe)
+    ok:bool
+    f.info,ok=test_info(t,Probe_World)
+    if !ok {free(f);return nil}
     error:platform.Error
     f.p,error=platform.create({headless=true,fixed_dt=0.1,pacing=platform.Frame_Pacing{}})
     if !testing.expect_value(t,error,platform.Error.None) || f.p==nil {
         test_info_destroy(&f.info)
-        return false
+        free(f)
+        return nil
     }
     f.names={{type=input.Action,value=i64(PROBE_MOVE),name="move"},{type=input.Action,value=i64(PROBE_JUMP),name="jump"}}
     f.info.names=f.names[:]
@@ -191,7 +195,8 @@ probe_open :: proc(t:^testing.T,f:^Probe) -> bool {
     f.app={info=&f.info,shared=&f.shared,platform=f.p,allocator=context.allocator,tick_dt=1.0/60,max_ticks=8}
     f.data=host.app_world_create(&f.app)
     world:=cast(^Probe_World)f.data
-    world.queries.open=probe_query_open
+    f.info.world_query_open=probe_query_open
+    world.queries.ready=true
     f.hero,f.foe=core.create(&world.entities),core.create(&world.entities)
     core.add(&world.ids,f.hero,core.Id{1});core.add(&world.ids,f.foe,core.Id{2})
     core.add(&world.names,f.hero,core.name_make("Hero"));core.add(&world.names,f.foe,core.name_make("Foe"))
@@ -210,15 +215,18 @@ probe_open :: proc(t:^testing.T,f:^Probe) -> bool {
     f.gui={layout={left_open=true,right_open=true,library_tab=.Content,bottom_open=true}}
     test_session_open(&f.edited,core.world_ref(f.data,&f.info))
     f.s.app,f.s.editor_world,f.s.build=&f.app,&f.editor,&f.build
-    api_opened,api_problem:=api_open(&f.s,0,true)
-    if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return false}
-    api_state(&f.s).poll_temp=context.temp_allocator
     serial.writer_init(&f.out)
-    return testing.expect(t,play_start(&f.s))
+    api_opened,api_problem:=api_open(&f.s,0,true)
+    if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {probe_close(f);return nil}
+    api_state(&f.s).poll_temp=context.temp_allocator
+    if !testing.expect(t,play_start(&f.s)) {probe_close(f);return nil}
+    if with_history {test_history_on(&f.edited)}
+    return f
 }
 
 @(private="file")
 probe_close :: proc(f:^Probe) {
+    if f==nil {return}
     serial.writer_destroy(&f.out)
     runs_stop(&f.s)
     api_close(&f.s)
@@ -230,6 +238,7 @@ probe_close :: proc(f:^Probe) {
     core.world_destroy(&f.info,.Shared,&f.shared)
     platform.destroy(f.p)
     test_info_destroy(&f.info)
+    free(f)
 }
 
 @(private="file")
@@ -240,11 +249,17 @@ probe_call :: proc(f:^Probe,name,params:string) -> (error:api.Error,text:string)
     return error,string(serial.writer_bytes(&f.out))
 }
 
+@(private="file")
+probe_refused :: proc(t:^testing.T,f:^Probe,method:string,cases:[]struct{params,says:string},loc:=#caller_location) {
+    for c in cases {
+        err,_:=probe_call(f,method,c.params)
+        testing.expectf(t,err.code==api.INVALID_PARAMS && strings.contains(err.message,c.says),"%s: %v",c.params,err,loc=loc)
+    }
+}
+
 @(test)
 the_game_that_plays_is_changed_and_read_by_its_storages_and_conditions :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     running:=cast(^Probe_World)run_find(&f.s,0).world
     hero:=fmt.tprintf("%016x",u64(f.hero))
     // Storages of the game, by name.
@@ -307,9 +322,7 @@ the_game_that_plays_is_changed_and_read_by_its_storages_and_conditions :: proc(t
 
 @(test)
 play_conditions_match_multiple_entities_and_wait_with_the_same_comparisons :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     api_state(&f.s).step_frame=probe_frame
     r:=run_find(&f.s,0)
     w:=run_ref(&f.s,r)
@@ -353,9 +366,7 @@ play_conditions_match_multiple_entities_and_wait_with_the_same_comparisons :: pr
 
 @(test)
 play_conditions_read_queue_events_and_runtime_problems_without_consuming_them :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     r:=run_find(&f.s,0)
     w:=run_ref(&f.s,r)
     running:=cast(^Probe_World)w.data
@@ -391,9 +402,7 @@ play_conditions_read_queue_events_and_runtime_problems_without_consuming_them ::
 // method takes a struct or nothing, and none answers JSON it does not declare.
 @(test)
 every_method_of_the_editor_is_described_by_its_types :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     server:=&api_state(&f.s).server
     testing.expect(t,server.method_count>100,"the methods of the editor are registered")
     buffer:=make([]u8,256*1024,context.temp_allocator)
@@ -429,9 +438,7 @@ every_method_of_the_editor_is_described_by_its_types :: proc(t:^testing.T) {
 
 @(test)
 a_write_of_the_game_takes_an_entity_by_its_name_and_a_parameter_it_does_not_know_is_refused_by_name :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     placed :: proc(f:^Probe) -> [3]f32 {return entity_world(run_ref(&f.s,run_find(&f.s,0)),f.hero).position}
     error,_:=probe_call(f,"scene.write",`{"world":"Game","root":"Hero","entities":[{"position":[7,8,9]}]}`)
     testing.expect_value(t,error.code,0)
@@ -450,9 +457,7 @@ a_write_of_the_game_takes_an_entity_by_its_name_and_a_parameter_it_does_not_know
 
 @(test)
 one_value_of_an_entity_of_the_game_is_read_as_an_inspect_and_a_check_name_it :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     hero:=fmt.tprintf("%016x",u64(f.hero))
     start:=(cast(^Probe_World)run_find(&f.s,0).world).time.tick
     testing.expect(t,probe_steps(f,2),"two ticks")
@@ -493,9 +498,7 @@ one_value_of_an_entity_of_the_game_is_read_as_an_inspect_and_a_check_name_it :: 
 
 @(test)
 a_step_gives_the_run_the_pointer_the_gamepads_and_the_text_of_its_ui :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     r:=run_find(&f.s,0)
     step:=Api_Step_Input{ticks=1,keys={.Enter},buttons={.Left},mouse_position={120,80},placed=true,text="go"}
     step.gamepads[1]={connected=true,down={.South}}
@@ -535,9 +538,7 @@ a_step_gives_the_run_the_pointer_the_gamepads_and_the_text_of_its_ui :: proc(t:^
 // refused with what to give instead, and changes nothing.
 @(test)
 play_input_holds_actions_of_a_seat_by_name_for_the_ticks_that_run :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     running:=cast(^Probe_World)run_find(&f.s,0).world
     // One tick as play.step runs it, without the frame of a window.
     step :: proc(f:^Probe) {
@@ -548,18 +549,14 @@ play_input_holds_actions_of_a_seat_by_name_for_the_ticks_that_run :: proc(t:^tes
         game_frame(&f.s)
     }
     play_pause(&f.s,true)
-    refused:=[?]struct{params,says:string}{
+    probe_refused(t,f,"play.input",{
         {`{"actions":[{"name":"jmp"}]}`,"move, jump"},
         {`{"actions":[{"name":"jump","value":1}]}`,"Button"},
         {`{"actions":[{"name":"move","value":1}]}`,"Axis2"},
         {`{"actions":[{"name":"move","vector":[0,0]}]}`,"not both 0"},
         {`{"actions":[{"name":"jump"}],"slot":2}`,"slot 2"},
         {`{}`,"release_all"},
-    }
-    for c in refused {
-        error,_:=probe_call(f,"play.input",c.params)
-        testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,c.says),"%s: %v",c.params,error)
-    }
+    })
     testing.expect_value(t,len(running.holds.queue.items),0)
     error,text:=probe_call(f,"play.input",`{"actions":[{"name":"jump","for":1},{"name":"move","vector":[0,1]}]}`)
     testing.expect_value(t,error.code,0)
@@ -593,9 +590,7 @@ play_input_holds_actions_of_a_seat_by_name_for_the_ticks_that_run :: proc(t:^tes
 // them, and the call that omits it lets go.
 @(test)
 a_key_named_by_consecutive_calls_stays_held_and_a_call_that_omits_it_lets_go :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     api_state(&f.s).step_frame=probe_frame
     running:=cast(^Probe_World)run_find(&f.s,0).world
     call :: proc(t:^testing.T,f:^Probe,params:string) {
@@ -632,9 +627,7 @@ probe_frame_moves :: proc(s:^Session) -> bool {
 // the ticks left. Going straight it asks its move once, not every tick.
 @(test)
 a_drive_steers_the_focused_player_to_its_target_and_says_where_and_why_it_stopped :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     probe_drive(f)
     running:=cast(^Probe_World)run_find(&f.s,0).world
     place:=core.edit(&running.transforms,f.hero)
@@ -661,7 +654,7 @@ a_drive_steers_the_focused_player_to_its_target_and_says_where_and_why_it_stoppe
     error,text=probe_call(f,"play.step",`{"drive":{"position":[9,0,0],"move":"move"}}`)
     testing.expect(t,error.code==0 && strings.contains(text,`"stopped": "Stuck"`) && !strings.contains(text,`"ran": 1800`),text)
     testing.expect(t,place.position.x==6 && place.position.y<0,"it reached the wall and jumped")
-    refused:=[?]struct{params,says:string}{
+    probe_refused(t,f,"play.step",{
         {`{"drive":{}}`,"name where it goes"},
         {`{"drive":{"entity":"Foe","position":[1,0,0]}}`,"give one"},
         {`{"drive":{"entity":"Nobody"}}`,"Nobody"},
@@ -670,19 +663,13 @@ a_drive_steers_the_focused_player_to_its_target_and_says_where_and_why_it_stoppe
         {`{"look_at":{}}`,"name what it looks at"},
         {`{"look_at":{"entity":"Foe"},"mouse_delta":[1,0]}`,"leave mouse_delta out"},
         {`{"look_at":{"entity":"Foe"}}`,"Camera_Follow"},
-    }
-    for c in refused {
-        error,_=probe_call(f,"play.step",c.params)
-        testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,c.says),"%s: %v",c.params,error)
-    }
+    })
 }
 
 // With a way of a plugin it heads for the next point of it, not at the target.
 @(test)
 a_drive_heads_for_the_next_point_of_the_way_a_plugin_gives :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     probe_drive(f)
     way :: proc(s:^Session,w:core.World_Ref,body:core.Entity,goal:[3]f32) -> Route {
         at:=entity_world(w,body).position
@@ -703,9 +690,7 @@ a_drive_heads_for_the_next_point_of_the_way_a_plugin_gives :: proc(t:^testing.T)
 // without one.
 @(test)
 a_drive_holds_its_jump_across_a_gap_and_stands_on_a_raised_platform :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     probe_drive(f)
     running:=cast(^Probe_World)run_find(&f.s,0).world
     platform:=core.create(&running.entities)
@@ -737,9 +722,7 @@ a_drive_holds_its_jump_across_a_gap_and_stands_on_a_raised_platform :: proc(t:^t
 // does not say its size is taken for.
 @(test)
 a_drive_measures_what_is_at_hand_by_the_body_it_steers :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     probe_drive(f)
     f.s.providers={library=f.s.library_generation+1,bodies={0={measure=probe_measure}},body_count=1}
     running:=cast(^Probe_World)run_find(&f.s,0).world
@@ -764,9 +747,7 @@ probe_frame :: proc(s:^Session) -> bool {
 
 @(test)
 a_paused_step_consumes_camera_motion_only_after_showing_the_game :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     renderer:=new(gpu.Renderer)
     defer {f.app.renderer=nil;free(renderer)}
     frame :: proc(s:^Session) -> bool {
@@ -791,6 +772,7 @@ a_paused_step_consumes_camera_motion_only_after_showing_the_game :: proc(t:^test
 // What the game of a run took in each tick and the tick of each sample.
 @(private="file")
 Probe_Seen :: struct {
+    key_only:bool,
     keys,pressed,released:[64]core.Keys,
     deltas:[64][2]f32,
     ticks:[64]u64,
@@ -812,16 +794,17 @@ probe_seen :: proc(seen:^Probe_Seen,w:core.World_Ref) {
 // A frame that also reads what the game took, into the Probe_Seen of the context.
 @(private="file")
 probe_frame_seen :: proc(s:^Session) -> bool {
+    r:=run_find(s,0)
+    seen:=cast(^Probe_Seen)context.user_ptr
+    if seen.count==0 {seen.key_only=r.has_input && !r.pointer_set && run_ui_scripted(r)}
     probe_frame(s)
-    probe_seen(cast(^Probe_Seen)context.user_ptr,run_ref(s,run_find(s,0)))
+    probe_seen(seen,run_ref(s,r))
     return true
 }
 
 @(test)
 a_step_holds_each_segment_for_its_ticks_in_order_with_its_edges_at_its_first :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     seen:=new(Probe_Seen,context.temp_allocator)
     seen.seat=f.seat
     timeline:=[]Api_Step_Input{{ticks=2,keys={.Space},mouse_delta={3,0}},{ticks=1},{ticks=1,tap_keys={.Space}},{ticks=1,keys={.Enter}}}
@@ -852,8 +835,7 @@ a_step_holds_each_segment_for_its_ticks_in_order_with_its_edges_at_its_first :: 
     copy(given[0].duration[:],"0.8s");copy(given[1].duration[:],"0.001s")
     held,read:=api_segments_read(&call,given[:],`[{"for":"0.8s"},{"for":"0.001s"}]`,1.0/60)
     testing.expect(t,read && len(held)==2 && held[0].ticks==48 && held[1].ticks==1,call.error.message)
-    error:api.Error
-    refused:=[?]struct{params,says:string}{
+    probe_refused(t,f,"play.step",{
         {`{"segments":[{"for":1}],"keys":["Space"]}`,"keys goes inside each of segments"},
         {`{"segments":[{"for":3000},{"for":1000}]}`,"segments run 4000 ticks"},
         {`{"segments":[]}`,"segments is empty"},
@@ -868,11 +850,7 @@ a_step_holds_each_segment_for_its_ticks_in_order_with_its_edges_at_its_first :: 
         {`{"for":1.5}`,"for takes ticks as a number"},
         {`{"press":"Start","keys":["Space"]}`,"press is a whole click"},
         {`{"press":"Start"}`,"no screen"},
-    }
-    for c in refused {
-        error,_=probe_call(f,"play.step",c.params)
-        testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,c.says),"%s: %v",c.params,error)
-    }
+    })
 }
 
 // The devices of the segments of a step go through the path of real input: a
@@ -880,17 +858,17 @@ a_step_holds_each_segment_for_its_ticks_in_order_with_its_edges_at_its_first :: 
 // action as a person's, and nothing is held after them.
 @(test)
 a_step_plays_the_devices_of_a_person_tick_by_tick :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     seen:=new(Probe_Seen,context.temp_allocator)
     seen.seat=f.seat
+    testing.expect(t,!run_ui_scripted(run_find(&f.s,0)),"Play keeps the window before a step gives input")
     timeline:=[]Api_Step_Input{{ticks=1,tap_keys={.Space}},{ticks=2},{ticks=3,keys={.Space}},{ticks=2},{ticks=48,keys={.Space}},{ticks=2}}
     run:=Api_Step_Run{timeline=timeline}
     context.user_ptr=seen
     ran,_,problem:=api_step_run(&f.s,&run,probe_frame_seen)
     testing.expect_value(t,problem,"")
     if !testing.expect_value(t,ran,58) {return}
+    testing.expect(t,seen.key_only,"a key reaches the UI even if a step never placed the pointer")
     j:=seen.jumps
     testing.expect(t,j[0].pressed && j[0].released && j[0].tapped && !j[0].down,"a tap inside the first tick")
     testing.expect(t,!j[1].down && !j[2].down)
@@ -902,9 +880,7 @@ a_step_plays_the_devices_of_a_person_tick_by_tick :: proc(t:^testing.T) {
 
 @(test)
 a_trace_reads_a_row_before_the_first_tick_every_some_ticks_and_after_the_last :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     r:=run_find(&f.s,0)
     running:=cast(^Probe_World)r.world
     call:=api.Call{allocator=context.temp_allocator,out=&f.out}
@@ -932,25 +908,19 @@ a_trace_reads_a_row_before_the_first_tick_every_some_ticks_and_after_the_last ::
     testing.expect(t,strings.has_suffix(trace_rows_text(&trace),fmt.tprintf(`{{"tick":%d,"values":[1,3]}}`,start+5)),trace_rows_text(&trace))
     table:=api_trace_table(&f.s,&trace)
     testing.expect(t,len(table.columns)>0 && table.columns[0].entity==f.hero && table.columns[0].name=="Hero" && table.columns[0].field=="world_position[0]")
-    refused:=[?]struct{params,says:string}{
+    probe_refused(t,f,"play.step",{
         {`{"trace":{"storage":"Probe_Score","fields":["lives"]}}`,"it has"},
         {`{"trace":{"fields":["points"]}}`,"name what it reads"},
         {`{"trace":{"storage":"Probe_Score","fields":[]}}`,"trace.fields is empty"},
         {`{"for":3600,"trace":{"storage":"Probe_Score","fields":["points"]}}`,"give every 15 or more"},
         {`{"trace":{"entity":"Hero","fields":["Nothing.x"]}}`,"Nothing"},
         {`{"trace":{"entity":"Hero","fields":["components.Probe_Health.points"]}}`,"named by itself"},
-    }
-    for c in refused {
-        error,_:=probe_call(f,"play.step",c.params)
-        testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,c.says),"%s: %v",c.params,error)
-    }
+    })
 }
 
 @(test)
 a_filmstrip_cell_comes_before_the_first_tick_and_every_every_ticks_around_its_entity :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     r:=run_find(&f.s,0)
     running:=cast(^Probe_World)r.world
     call:=api.Call{allocator=context.temp_allocator,raw=`{"every":3,"count":4,"segments":[{"for":2,"keys":["Space"]},{"for":7}],"follow":"Hero"}`}
@@ -1016,7 +986,7 @@ a_filmstrip_cell_comes_before_the_first_tick_and_every_every_ticks_around_its_en
     copy(longer.segments[0].duration[:],"5")
     from_every,given_every:=api_filmstrip_read(&f.s,&long,r,true,&longer)
     testing.expect(t,given_every && from_every!=nil && api_timeline_ticks(from_every.run.timeline)==5 && slice.equal(from_every.ticks,[]int{0,3}),long.error.message)
-    refused:=[?]struct{params,says:string}{
+    probe_refused(t,f,"capture",{
         {`{"count":4}`,"count is of a filmstrip"},
         {`{"ui":true,"count":4}`,"count is of a filmstrip"}, // ui is a field of the capture, whatever it draws
         {`{"every":3}`,"count: give the cells"},
@@ -1027,11 +997,7 @@ a_filmstrip_cell_comes_before_the_first_tick_and_every_every_ticks_around_its_en
         {`{"every":3,"count":2,"region":[0,0,0,10]}`,"region takes"},
         {`{"ui":true,"width":64}`,"size the image alone"},
         {`{"every":3,"count":2,"width":64}`,"size one image"},
-    }
-    for c in refused {
-        error,_:=probe_call(f,"capture",c.params)
-        testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,c.says),"%s: %v",c.params,error)
-    }
+    })
 }
 
 // Steps the run of the user ticks times, sampling every tick into trace when given.
@@ -1048,12 +1014,7 @@ PROBE_HISTORY_TRACE :: `{"entity":"Hero","fields":["world_position[0]","Probe_He
 
 @(test)
 the_history_reads_what_a_live_trace_read_and_a_rewound_run_steps_the_same_again :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
-    settings:=PLAY_HISTORY_DEFAULT
-    settings.on=true
-    f.s.play_history=&settings
+    f:=probe_open(t,with_history=true);if f==nil {return}
     r:=run_find(&f.s,0)
     running:=cast(^Probe_World)r.world
     // The hero moves with the score, so that its position says each tick.
@@ -1108,27 +1069,18 @@ the_history_reads_what_a_live_trace_read_and_a_rewound_run_steps_the_same_again 
     error,text=probe_call(f,"play.history",`{"verify":true}`)
     testing.expect_value(t,error.code,0)
     testing.expect(t,strings.contains(text,`"diverged": false`),text)
-    refused:=[?]struct{params,says:string}{
+    probe_refused(t,f,"play.history",{
         {`{"from":9,"to":8,"trace":{"storage":"Probe_Score","fields":["points"]}}`,"from 9 is after to 8"},
         {`{"from":"soon","trace":{"storage":"Probe_Score","fields":["points"]}}`,"from takes ticks as a number"},
         {`{"trace":{"storage":"Probe_Score","fields":["lives"]}}`,"it has"},
-    }
-    for c in refused {
-        error,_=probe_call(f,"play.history",c.params)
-        testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,c.says),"%s: %v",c.params,error)
-    }
+    })
 }
 
 // The viewport can take the camera between steps. A fixed tick, for instance
 // one that anticipates terrain, sees that view before the next camera update.
 @(test)
 history_repeats_the_view_the_editor_gave_a_tick :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
-    settings:=PLAY_HISTORY_DEFAULT
-    settings.on=true
-    f.s.play_history=&settings
+    f:=probe_open(t,with_history=true);if f==nil {return}
     r:=run_find(&f.s,0)
     f.info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
         w:=cast(^Probe_World)data
@@ -1156,12 +1108,7 @@ history_repeats_the_view_the_editor_gave_a_tick :: proc(t:^testing.T) {
 // reports nothing, or none, says which ones do.
 @(test)
 play_events_reads_what_a_storage_reported_now_and_in_the_history :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
-    settings:=PLAY_HISTORY_DEFAULT
-    settings.on=true
-    f.s.play_history=&settings
+    f:=probe_open(t,with_history=true);if f==nil {return}
     r:=run_find(&f.s,0)
     running:=cast(^Probe_World)r.world
     // Each tick pings the hero on even ticks and the foe on odd ones, by the tick it runs, which
@@ -1205,25 +1152,16 @@ play_events_reads_what_a_storage_reported_now_and_in_the_history :: proc(t:^test
     limited:=read(t,f,fmt.tprintf(`{{"storage":"Probe_Ping_Events","from":%d,"limit":2}}`,start))
     testing.expect(t,len(limited.events)==2 && limited.dropped==int(newest-start)-1,fmt.tprint(limited))
     testing.expect(t,running.time.tick==newest,"the game stays where it was")
-    refused:=[?]struct{params,says:string}{
+    probe_refused(t,f,"play.events",{
         {`{"storage":"Probe_Score"}`,"reports no events"},
         {`{"storage":"Nothing"}`,"Probe_Ping_Events"},
         {`{"storage":"Probe_Ping_Events","entity":"Nobody"}`,"Nobody"},
-    }
-    for c in refused {
-        error,_:=probe_call(f,"play.events",c.params)
-        testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,c.says),"%s: %v",c.params,error)
-    }
+    })
 }
 
 @(test)
 the_last_play_keeps_its_history_after_stop_until_the_next_play :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
-    settings:=PLAY_HISTORY_DEFAULT
-    settings.on=true
-    f.s.play_history=&settings
+    f:=probe_open(t,with_history=true);if f==nil {return}
     id:=run_find(&f.s,0).id
     testing.expect(t,probe_steps(f,1))
     run_find(&f.s,0).history.interval=4
@@ -1254,12 +1192,7 @@ the_last_play_keeps_its_history_after_stop_until_the_next_play :: proc(t:^testin
 
 @(test)
 verify_says_the_first_tick_and_field_where_playing_the_past_again_differs :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
-    settings:=PLAY_HISTORY_DEFAULT
-    settings.on=true
-    f.s.play_history=&settings
+    f:=probe_open(t,with_history=true);if f==nil {return}
     r:=run_find(&f.s,0)
     running:=cast(^Probe_World)r.world
     // Its seventh tick reads the ticks the application ran and its eleventh moves the hero by
@@ -1302,9 +1235,7 @@ verify_says_the_first_tick_and_field_where_playing_the_past_again_differs :: pro
 // methods would not take before the game starts.
 @(test)
 a_scenario_plays_its_steps_in_order_from_the_first_tick_and_ends_at_the_first_that_fails :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     api_state(&f.s).step_frame=probe_frame
     error,_:=probe_call(f,"play.stop",`{}`)
     testing.expect_value(t,error.code,0)
@@ -1395,25 +1326,8 @@ probe_drive :: proc(f:^Probe) {
         world.view=core.View{rotation=1,fov=90*math.RAD_PER_DEG,near=0.1,size={800,600}}
         core.settle(&f.info,world,nil)
     }
-    history.edits_reset(&f.edits,edited_world(&f.s))
+    history.edits_rebase(&f.edits,edited_world(&f.s))
     api_state(&f.s).step_frame=probe_frame
-}
-
-@(private="file")
-probe_json :: proc(t:^testing.T,text:string) -> json.Object {
-    value,error:=json.parse_string(text,allocator=context.temp_allocator)
-    testing.expect_value(t,error,json.Error.None)
-    object,_:=value.(json.Object)
-    return object
-}
-
-// A key given by a step reaches the UI of the game even if no step placed the pointer.
-@(test)
-a_step_with_input_reaches_the_ui_without_a_pointer :: proc(t:^testing.T) {
-    r:Run
-    testing.expect(t,!run_ui_scripted(&r),"the user's Play with no input of a step keeps the window")
-    r.has_input=true
-    testing.expect(t,run_ui_scripted(&r))
 }
 
 // With a game already playing, play.start says how it goes; when the document
@@ -1421,9 +1335,7 @@ a_step_with_input_reaches_the_ui_without_a_pointer :: proc(t:^testing.T) {
 // Once none plays, what needs a game asks for play.start.
 @(test)
 play_start_restarts_on_a_changed_document_and_without_a_game_calls_say_so :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     world:=run_find(&f.s,0).world
     error,text:=probe_call(f,"play.start",`{}`)
     testing.expect_value(t,error.code,0)
@@ -1473,9 +1385,7 @@ play_start_restarts_on_a_changed_document_and_without_a_game_calls_say_so :: pro
 // which play.start neither takes for a game of the document nor restarts.
 @(test)
 play_start_keeps_the_play_menu_and_the_game_of_a_guest :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     menu:=Play_Players{players=1,devices={1=.Gamepad_2}}
     f.s.play_players=&menu
     for params in ([]string{`{"players":2}`,`{"players":2}`,`{"players":3,"online":0,"ping_ms":90}`}) {
@@ -1501,9 +1411,7 @@ play_start_keeps_the_play_menu_and_the_game_of_a_guest :: proc(t:^testing.T) {
 // A game copies the world: what the API edits is the document, whatever the view shows.
 @(test)
 the_api_edits_the_document_while_a_game_plays :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     running:=run_ref(&f.s,run_find(&f.s,0))
     document:=edited_world(&f.s)
     error,_:=probe_call(f,"scene.write",`{"root":"Hero","entities":[{"name":"Renamed","position":[9,0,0]}]}`)
@@ -1517,9 +1425,7 @@ the_api_edits_the_document_while_a_game_plays :: proc(t:^testing.T) {
 // editor.input refuses the events no frame takes before it runs one.
 @(test)
 editor_input_refuses_what_no_frame_takes :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     cases:=[?]struct{params,says:string}{
         {`{"events":[]}`,"1 to 256"},
         {`{"events":[{"keys":["Nope"]}]}`,"platform.Key"},
@@ -1567,15 +1473,14 @@ probe_editor_ui :: proc(data,shared,editor,app:rawptr) {
 // editor shortcuts or opening a context menu, and flight-style delta turns work.
 @(test)
 editor_input_batch_flies_camera_smoothly_and_deterministically :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     play_stop(&f.s,force=true)
     viewport_init(&f.viewport);defer viewport_free(&f.viewport)
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
     defer ui.context_destroy(&ctx)
     f.gui.ctx=&ctx
+    defer delete(f.gui.draws)
     projects:Projects
     processes:Player_Processes
     thumbnails:Thumbnails
@@ -1678,9 +1583,7 @@ trace_rows_text :: proc(trace:^Api_Trace) -> string {
 
 @(test)
 step_draw_requires_a_renderer_and_leaves_cpu_steps_available :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
+    f:=probe_open(t);if f==nil {return}
     api_state(&f.s).step_frame=probe_frame
     for params in ([]string{
         `{"for":2,"draw":true}`,
@@ -1696,12 +1599,7 @@ step_draw_requires_a_renderer_and_leaves_cpu_steps_available :: proc(t:^testing.
 
 @(test)
 history_replays_requests_between_ticks_once_without_copying_on_inspection :: proc(t:^testing.T) {
-    f:=new(Probe);defer free(f)
-    if !probe_open(t,f) {return}
-    defer probe_close(f)
-    settings:=PLAY_HISTORY_DEFAULT
-    settings.on=true
-    f.s.play_history=&settings
+    f:=probe_open(t,with_history=true);if f==nil {return}
     r:=run_find(&f.s,0)
     running:=cast(^Probe_World)r.world
     testing.expect(t,probe_steps(f,4))

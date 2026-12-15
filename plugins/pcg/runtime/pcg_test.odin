@@ -86,15 +86,15 @@ test_where :: proc(w:^Pcg_World) -> volume.Where {
 
 // One frame of the library: suppressions and promotions, the ground, then what the graphs place.
 @(private="file")
-test_step :: proc(f:^Pcg_Test,phase:=core.Phase.Frame) {
+test_step :: proc(f:^Pcg_Test,phase:=core.Phase.Frame,time:core.Time={}) {
     w:=&f.w
     f.probes=0
     at:=test_where(w)
     spawner:=scene.Spawner{core.commands(w,test_world_info(w)),f.assets,&f.problems}
     pcg_suppress(&w.suppressions,&w.suppress,&w.promote,&w.suppressed,core.read(&w.graphs),core.read(&w.ids),core.read(&w.worlds),core.ref(&f.generated),core.ref(&w.network),spawner,context.allocator)
     test_world_settle(w)
-    pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,{data=f},{phase=phase},nil,&f.problems)
-    pcg_update(&f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,{phase=phase},nil,context.allocator,&f.problems)
+    pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,test_world_ref(w),{phase=phase},nil,&f.problems)
+    pcg_update(&f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,time,{phase=phase},nil,context.allocator,&f.problems)
     clear(&w.queries.changed.items)
     // The begin of the next tick: the room of its requests.
     pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,PCG_SETTINGS_DEFAULT,&f.problems)
@@ -459,6 +459,10 @@ suppressed_points_are_pages_that_copy_and_roll_back_with_the_world :: proc(t:^te
     testing.expect(t,slice.equal(back,shown),"what the rollback puts back shows again")
     // Taking the pages away puts everything back.
     for core.count(&f.suppressed)>0 {core.destroy(&f.entities,core.entity_at(&f.suppressed,0));test_world_settle(&f.w)}
+    before_replay:=f.generated.stats
+    test_step(&f,.Fixed,{resimulating=true})
+    testing.expect_value(t,f.generated.stats,before_replay)
+    testing.expect_value(t,f.generated.spent,0)
     test_step(&f)
     all,_,_:=pcg_cell(&f.generated,graph,{0,0})
     testing.expect_value(t,len(all),len(placed))
@@ -469,7 +473,7 @@ suppressed_points_are_pages_that_copy_and_roll_back_with_the_world :: proc(t:^te
     test_step(&f)
     owner:=suppressed_owner(&f.suppressions,graph)
     ids,_:=suppressed_cell(owner,{0,0})
-    testing.expect(t,owner!=nil && len(ids)<=SUPPRESSED_PAGE && slice.contains(ids,bushes[0].id))
+    testing.expect(t,owner.row!=nil && len(ids)<=SUPPRESSED_PAGE && slice.contains(ids,bushes[0].id))
     // A graph without an Id says why it cannot.
     nameless:=core.create(&f.entities)
     core.add(&f.graphs,nameless,Pcg_Graph{source={8,8}})
@@ -492,18 +496,18 @@ the_ground_is_read_by_a_count_and_coarse_tiles_turn_fine :: proc(t:^testing.T) {
     s:Pcg_Source
     forest(&s)
     if !testing.expect_value(t,source_compile(&s).kind,Pcg_Issue_Kind.None) {source_destroy(&s);return}
-    f.queries.open=test_open
+    test_world_info(&f.w).ground_query_open=test_open
     f.height=3
     graph:=test_graph(&f,&s,{8,8})
     core.add(&f.volumes,graph,volume.box({160,50,160}))
     test_world_settle(&f.w)
     test_step(&f)
     owner:=ground_owner(&f.ground,graph)
-    if !testing.expect(t,owner!=nil) {return}
+    if !testing.expect(t,owner.row!=nil) {return}
     testing.expect_value(t,owner.samples,u32(33))
-    testing.expect_value(t,len(owner.cells),121)
+    testing.expect_value(t,len(ground_wanted(owner)),121)
     fine,coarse:=0,0
-    for tile in owner.tiles {
+    for tile in ground_tiles(owner) {
         n:=ground_tile_samples(owner,tile.coord)
         if n==33 {fine+=1} else if n==SAMPLES_MIN {coarse+=1}
     }
@@ -512,7 +516,7 @@ the_ground_is_read_by_a_count_and_coarse_tiles_turn_fine :: proc(t:^testing.T) {
     testing.expect(t,f.probes<=GROUND_SAMPLES,"no more than the count of a frame")
     // A coarse tile places already, on its coarse ground.
     coarse_cell:=[2]i32{}
-    for tile in owner.tiles {if ground_tile_samples(owner,tile.coord)==SAMPLES_MIN {coarse_cell=tile.coord;break}}
+    for tile in ground_tiles(owner) {if ground_tile_samples(owner,tile.coord)==SAMPLES_MIN {coarse_cell=tile.coord;break}}
     _,revision,placed_ok:=pcg_cell(&f.generated,graph,coarse_cell)
     testing.expect(t,placed_ok)
     tile,_:=ground_cell(owner,coarse_cell)
@@ -524,7 +528,7 @@ the_ground_is_read_by_a_count_and_coarse_tiles_turn_fine :: proc(t:^testing.T) {
         frames+=1
         testing.expect(t,f.probes<=GROUND_SAMPLES)
         done:=true
-        for tile in owner.tiles {done&&=ground_tile_samples(owner,tile.coord)==33}
+        for tile in ground_tiles(owner) {done&&=ground_tile_samples(owner,tile.coord)==33}
         if done {break}
     }
     testing.expect(t,frames<20,"every tile turns fine")
@@ -561,8 +565,8 @@ promoting_a_point_suppresses_it_and_spawns_its_prefab_where_it_stood :: proc(t:^
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     crate:asset.Scene;asset.scene_init(&crate,&types,CRATE)
     asset.scene_entity_add(&crate,1,0,"Crate")
-    crate.doc.flags+={.Prefab}
-    testing.expect_value(t,asset.scene_save(&crate,fmt.tprintf("%s/crate.scene",folder)),asset.Error.None)
+    crate.doc.kind=asset.KIND_PREFAB
+    testing.expect_value(t,asset.scene_save(&crate,fmt.tprintf("%s/crate.prefab",folder)),asset.Error.None)
     asset.scene_destroy(&crate)
     s:Pcg_Source
     tree,_,bush:=forest(&s)
@@ -675,10 +679,10 @@ hostile_inputs_place_nothing_and_never_crash :: proc(t:^testing.T) {
     source_compiled_free(&s)
     testing.expect(t,cell_generate(&cin,&scratch,&out) && len(out)==0)
     // Lookups of what is not there.
-    testing.expect(t,data_find(nil,{1,1})==nil && generated_graph(nil,core.NONE)==nil && ground_owner(nil,core.NONE)==nil && suppressed_owner(nil,core.NONE)==nil)
+    testing.expect(t,data_find(nil,{1,1})==nil && generated_graph(nil,core.NONE)==nil && ground_owner(nil,core.NONE).row==nil && suppressed_owner(nil,core.NONE).row==nil)
     _,_,found:=pcg_cell(nil,core.NONE,{0,0})
     testing.expect(t,!found)
-    cell,_:=ground_cell(nil,{0,0})
+    cell,_:=ground_cell({},{0,0})
     testing.expect(t,cell.absent)
     // NaN and infinite places fall in some cell, and a mask of no zone is 0.
     coord,local:=cell_of(32,{f32(0h7fc00000),f32(0h7f800000)})
@@ -701,7 +705,7 @@ hills_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
 // the world it came from, places on its first frame what the world placed,
 // without reading the ground again. A world without it reads the whole ground
 // again over frames, its cells standing meanwhile on the coarse tiles of
-// cells not read yet: what excluding it from the copy (copy=false) would cost.
+// cells not read yet: what excluding it from the copy (transient) would cost.
 @(test)
 the_ground_cache_copies_with_the_world_and_spares_reading_it_again :: proc(t:^testing.T) {
     Case :: struct {name:string,rollback,without:bool}
@@ -722,7 +726,7 @@ the_ground_cache_copies_with_the_world_and_spares_reading_it_again :: proc(t:^te
         defer free(f)
         if !test_init(t,f) {return}
         defer test_destroy(f)
-        f.queries.open=hills_open
+        test_world_info(&f.w).ground_query_open=hills_open
         s:Pcg_Source
         forest(&s)
         if !testing.expect_value(t,source_compile(&s).kind,Pcg_Issue_Kind.None) {source_destroy(&s);return}
@@ -744,12 +748,13 @@ the_ground_cache_copies_with_the_world_and_spares_reading_it_again :: proc(t:^te
             defer test_world_destroy(snapshot)
             testing.expect(t,test_world_copy(snapshot,&f.w))
             // The world goes on and the ground changes under it, then rolls back.
-            f.ground.owners[0].tiles[0].revision+=1
+            ground_tiles({&f.ground.owners[0],&f.ground})[0].revision+=1
             test_step(f)
             testing.expect(t,test_world_copy(&f.w,snapshot))
         } else {
             into=new(Pcg_Test)
             if !test_init(t,into) {free(into);return}
+            test_world_info(&into.w).ground_query_open=hills_open
             testing.expect(t,test_world_copy(&into.w,&f.w))
         }
         defer if into!=f {test_destroy(into);free(into)}
@@ -927,7 +932,7 @@ authored_points_round_trip_emit_without_ground_and_occupy_micro :: proc(t:^testi
     f:=new(Pcg_Test);defer free(f)
     if !test_init(t,f) {return}
     defer test_destroy(f)
-    f.queries.open=no_ground_open
+    test_world_info(&f.w).ground_query_open=no_ground_open
     graph:=test_graph(f,&read,{0x55,0x66})
     core.add(&f.volumes,graph,volume.box({64,20,64}))
     test_world_settle(&f.w)
@@ -966,7 +971,7 @@ authored_points_round_trip_emit_without_ground_and_occupy_micro :: proc(t:^testi
     fa:=new(Pcg_Test);defer free(fa)
     if !test_init(t,fa) {return}
     defer test_destroy(fa)
-    fa.queries.open=hills_open
+    test_world_info(&fa.w).ground_query_open=hills_open
     ao_graph:=test_graph(fa,&ao_src,{0x77,0x88}) // NO Volume component!
     test_world_settle(&fa.w)
     for _ in 0..<4 {test_step(fa)}
@@ -1030,7 +1035,7 @@ ground_layers_canonical_and_reporting :: proc(t:^testing.T) {
         f:=new(Pcg_Test);defer free(f)
         if !test_init(t,f) {return}
         defer test_destroy(f)
-        f.queries.open=many_layers_open
+        test_world_info(&f.w).ground_query_open=many_layers_open
         src:Pcg_Source
         source_init(&src);defer source_destroy(&src)
         l:=source_layer_add(&src,.Scatter,.Macro)

@@ -15,6 +15,12 @@ by [motion matching](animation.md#locomotion-by-motion-matching), landed on time
   space, translation and rotation separately and intersected with the root that produced the
   delta. Retiming the clip moves the window with it; changing the target does not touch the
   definition.
+- A window follows a moving target by default. Set `freeze_target=true` to keep its world
+  transform from the first resolved sample of that window, for example to let a player dodge
+  a lunge. The next window takes a fresh sample. A pause keeps the snapshot and a seek clears it.
+- The math helper `Root_Warp.max_scale` caps translation on warped axes relative to the
+  original motion. Zero leaves it unclamped. Pose warping flips travel past 90 degrees so
+  walking backward cannot turn the pelvis around.
 - `Pose_Warp_Profile` warps the pelvis, spine and legs of the body of the skeleton:
   `orientation` turns the pelvis compensating the spine and `stride` scales the stride from each
   hip. No leg extends past the clip: each asks the pelvis to drop by what puts its foot on that
@@ -40,6 +46,11 @@ by [motion matching](animation.md#locomotion-by-motion-matching), landed on time
 
 ## Requests and order
 
+- For a `.character` with a `mantle` window, `animation_physics` supplies the target automatically.
+  From the first tick in `MODE_MANTLING` it uses `Mantle_State.to` and the rig's world rotation,
+  including when an action or a chooser clip plays without a matching database. On leaving the
+  mode or losing the state or window, it disables the target once. Keep the root motion and
+  a `mantle` span in the clip.
 - `motion_target` enqueues in `Animation_Requests` by window name a
   [spatial target](animation-rigs.md#spatial-targets)
   that `motion_resolve_targets` places every tick before the rigs sample: a bone or socket reads the

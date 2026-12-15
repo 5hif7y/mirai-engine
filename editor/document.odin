@@ -22,7 +22,6 @@ import "mirai:std/base"
 // written when a step ends (document_flush): it is what the editor has.
 // Opening and creating replace the World and start a new history.
 
-SCENE_EXTENSION :: ".scene"
 DOCUMENT_PATH_BYTES :: 1024
 @(private) DIALOG_OPEN :: u32(0x4d4f5045)
 @(private) DIALOG_NEW :: u32(0x4d4e4557)
@@ -33,11 +32,14 @@ Document_Error :: enum u8 {
     No_Assets,   // the application has no assets folder
     Not_Found,
     Not_A_Scene, // unreadable, or not a scene
+    Version,
     Host_Only,
     Rejected,    // the World could not take it
     Write_Failed,
+    External_Change,
     Out_Of_Memory, // the World could not be copied out to be written
     Capture_Failed,
+    Wrong_Extension,
     Bad_Path,    // rooted without a drive on Windows: it names no folder
     Importing,   // an import writes assets now
     Not_One_Root, // a prefab with no root or several
@@ -56,6 +58,7 @@ Document :: struct {
     asked:bool,                   // without a file: the person was asked where to keep it
     prefab:bool,                  // its kind: a prefab, shown in the studio light and placed by its one root; chosen when it is made, changed by scene.write kind
     source_stamp:[2]i64,
+    source_hash:u64, // content at open or last successful write, independent of timestamps
     sections:Document_Sections,
 }
 
@@ -82,21 +85,24 @@ document_title :: proc(d:^Document) -> string {return scene_title(document_path(
 scene_title :: proc(path:string) -> string {
     if path=="" {return "Untitled"}
     name:=filepath.base(path)
-    if strings.has_suffix(name,SCENE_EXTENSION) {name=name[:len(name)-len(SCENE_EXTENSION)]}
+    if asset.scene_path_kind(name)!=0 {return name[:strings.last_index_byte(name,'.')]}
     return name
 }
 
-document_error_text :: proc(error:Document_Error) -> string {
+document_error_text :: proc(error:Document_Error,file:="") -> string {
     switch error {
     case .None:         return ""
     case .No_Assets:    return "the project has no assets folder"
     case .Not_Found:    return "no such file"
     case .Not_A_Scene:  return "not a scene"
+    case .Version:      return asset.file_error_text(.Version,file)
     case .Host_Only:    return COLLAB_HOST_SCENE
     case .Rejected:     return "the world could not take it"
+    case .External_Change: return "the file changed outside the editor. Mirai > Reload from disk (document.reload) discards local changes and undo history"
     case .Write_Failed: return "the file could not be written"
     case .Out_Of_Memory: return "there is not enough memory to copy the scene out of the World; the file was not changed"
     case .Capture_Failed: return "the scene could not be copied out of the World: engine.diagnostics says why; the file was not changed"
+    case .Wrong_Extension: return "Use .scene for a level and .prefab for a prefab"
     case .Bad_Path:     return "the path has a root and no drive, so it names no folder; write it with its drive, as C:/..."
     case .Importing:    return "an import writes assets now; the file is written when it ends (asset.import_status)"
     case .Not_One_Root: return "a prefab has exactly one root: put its entities under one (Group), or make it a scene (File > Make scene)"
@@ -137,7 +143,7 @@ scene_open :: proc(s:^Session,path:string) -> Document_Error {
     loaded,error:=scene_load_file(s,file)
     if error!=.None {
         if loaded!=nil {asset.scene_destroy(loaded);free(loaded)}
-        host.load_fail(s.app,.Scene,document_error_text(error))
+        host.load_fail(s.app,.Scene,document_error_text(error,file))
         return error
     }
     opening:=host.load_phase_begin(s.app,.Editor)
@@ -148,7 +154,7 @@ scene_open :: proc(s:^Session,path:string) -> Document_Error {
     document_previous_free(d)
     d.previous=loaded
     d.id=loaded.doc.id
-    d.prefab=.Prefab in loaded.doc.flags
+    d.prefab=loaded.doc.kind==asset.KIND_PREFAB
     document_name(d,scene_path(s,file),file)
     document_opened(s)
     if !document_is_prefab(s) {thumbnail_scene_opened(s,d.id)}
@@ -177,7 +183,7 @@ scene_new :: proc(s:^Session,prefab:=false) {
         entity_make(s,w,{recipe="sun",name="Sun",named=true})
     }
     core.world_settle(w)
-    document_reset(s)
+    document_session_reset(s)
     s.document.prefab=prefab
     document_opened(s)
 }
@@ -189,7 +195,9 @@ scene_new :: proc(s:^Session,prefab:=false) {
 @(private)
 document_flush :: proc(s:^Session) -> Document_Error {
     d:=s.document
-    if s.app.assets==nil || s.edits.world!=s.edit_world || !d.stale && history.edits_scene_state(s.edits)==d.written {return .None}
+    if s.app.assets==nil || s.edits.world!=s.edit_world {return .None}
+    if document_file_conflict(s) {return .External_Change}
+    if !d.stale && history.edits_scene_state(s.edits)==d.written {return .None}
     if import_busy(s)!="" {return .Importing}
     file:=document_file(d)
     if file=="" {
@@ -198,6 +206,11 @@ document_flush :: proc(s:^Session) -> Document_Error {
             dialog_new(s,true)
         }
         return .None
+    }
+    // A gesture may finish before the next slice of the directory watch.
+    if d.source_hash!=0 {
+        if !host.assets_refresh(s.app.assets,{document_path(d)}) {return .Write_Failed}
+        if document_file_conflict(s) {return .External_Change}
     }
     document_write(s,file,true) or_return
     // A section that could not be written is tried again with the next flush.
@@ -218,8 +231,7 @@ document_capture :: proc(s:^Session,captured:^asset.Scene,id:base.Asset_Id,alloc
         log.errorf("the scene could not be captured: %s",scene.error_text(error))
         return error==.Out_Of_Memory?.Out_Of_Memory:.Capture_Failed
     }
-    captured.doc.flags-={.Prefab}
-    if s.document.prefab {captured.doc.flags+={.Prefab}}
+    captured.doc.kind=asset.KIND_PREFAB if s.document.prefab else asset.KIND_SCENE
     kept:[]asset.Override
     if previous:=s.document.previous;previous!=nil {kept=previous.overrides[:]}
     if error:=prefab_overrides_put(s,captured,kept);error!=.None {
@@ -253,6 +265,7 @@ document_write :: proc(s:^Session,file:string,as_document:bool) -> Document_Erro
         free(captured)
     }
     if as_document && d.prefab && asset.prefab_refused(captured)!="" {return .Not_One_Root}
+    if !as_document {captured.doc.kind=asset.KIND_SCENE}
     if asset.scene_save(captured,file)!=.None {return .Write_Failed}
     if !as_document {return .None}
     // What was written is what the next write carries from.
@@ -271,22 +284,31 @@ document_previous_free :: proc(d:^Document) {
     d.previous=nil
 }
 
+@(private)
+document_new_path :: proc(file:string,prefab:bool) -> (string,Document_Error) {
+    extension:=asset.PREFAB_EXTENSION if prefab else asset.SCENE_EXTENSION
+    if strings.has_suffix(file,extension) {return file,.None}
+    if asset.scene_path_kind(file)!=0 {return "",.Wrong_Extension}
+    return strings.concatenate({file,extension},context.temp_allocator),.None
+}
+
 // The document in front keeps its file at path from now on, with an id of
 // its own: the next flush writes it there.
 document_file_give :: proc(s:^Session,path:string) -> Document_Error {
     if !collab_can_open(s) {return .Host_Only}
     file:=scene_file(s,path)
     if file=="" {return .Bad_Path}
-    if !strings.has_suffix(file,SCENE_EXTENSION) {file=strings.concatenate({file,SCENE_EXTENSION},context.temp_allocator)}
     d:=s.document
+    file=document_new_path(file,d.prefab) or_return
     d.id=asset_id_new(s)
+    d.source_hash,d.source_stamp=0,{}
     document_name(d,scene_path(s,file),file)
     d.stale=true
     return .None
 }
 
 // Forgets the file: a document without one.
-document_reset :: proc(s:^Session) {
+document_session_reset :: proc(s:^Session) {
     d:=s.document
     document_previous_free(d)
     d.id={}
@@ -301,7 +323,7 @@ document_reset :: proc(s:^Session) {
 // What waits for the answer of a question: changing the scene while others
 // lose what they do in it (a shared session, agents at work), or quitting
 // while agents work.
-Pending :: enum u8 {None,New,Quit,Open_Scene}
+Pending :: enum u8 {None,New,Quit,Open_Scene,Reload}
 
 // A new document: its file is asked for first.
 file_new :: proc(s:^Session,prefab:=false) {
@@ -348,6 +370,7 @@ confirm_resolve :: proc(s:^Session,go_on:bool) {
     switch pending {
     case .None:
     case .New:  s.requests+={.New}
+    case .Reload: command_call(s,"document.reload","{}")
     case .Quit: documents_quit(s,true)
     case .Open_Scene:
         s.open_confirmed=true
@@ -358,7 +381,7 @@ confirm_resolve :: proc(s:^Session,go_on:bool) {
 @(private)
 dialog_open :: proc(s:^Session) {
     if !collab_can_open(s) {notify(s,COLLAB_HOST_SCENE);return}
-    filters:=[1]platform.Dialog_Filter{{"Scene","scene"}}
+    filters:=[1]platform.Dialog_Filter{{"Scene or prefab","scene;prefab"}}
     if !platform.dialog_show(s.app.platform,{kind=.Open_File,tag=DIALOG_OPEN,filters=filters[:],location=s.assets_root}) {notify(s,"A file dialog is already open")}
 }
 
@@ -368,6 +391,7 @@ dialog_open :: proc(s:^Session) {
 dialog_new :: proc(s:^Session,current:=false) {
     if !collab_can_open(s) {notify(s,COLLAB_HOST_SCENE);return}
     filters:=[1]platform.Dialog_Filter{{"Scene","scene"}}
+    if (s.document.prefab if current else s.new_prefab) {filters[0]={"Prefab","prefab"}}
     if !platform.dialog_show(s.app.platform,{kind=.Save_File,tag=current?DIALOG_FILE:DIALOG_NEW,filters=filters[:],location=s.assets_root}) {notify(s,"A file dialog is already open")}
 }
 
@@ -417,11 +441,12 @@ scene_load_file :: proc(s:^Session,file:string) -> (loaded:^asset.Scene,error:Do
     #partial switch opened {
     case .None:
     case .Not_Found: return nil,.Not_Found
+    case .Version:   return nil,.Version
     case:            return nil,.Not_A_Scene
     }
     defer asset.asset_close(&source)
     kind:=source.blob.header.kind
-    if kind!=asset.KIND_SCENE {return nil,.Not_A_Scene}
+    if !asset.scene_kind(kind) || kind!=asset.scene_path_kind(file) {return nil,.Not_A_Scene}
     loaded=new(asset.Scene)
     if asset.scene_from_asset(loaded,&a.types,&source)!=.None {
         free(loaded)
@@ -480,7 +505,7 @@ stored_log :: proc(s:^Session,stored:[]scene.Stored) {
 document_opened :: proc(s:^Session) {
     panel_forget(s.panels,world=s.edit_world)
     w:=edited_world(s)
-    history.edits_reset(s.edits,w)
+    history.edits_rebase(s.edits,w)
     prefabs_opened(s)
     s.document.written=history.edits_scene_state(s.edits)
     s.document.stale=false
@@ -488,7 +513,7 @@ document_opened :: proc(s:^Session) {
     if views:=core.world_storage_of(w,scene.Section_Views);views!=nil {clear(&views.items)}
     if u:=core.world_storage_of(w,scene.Unresolved_References);u!=nil {s.edits.resolved=u.written}
     history.selection_clear(s.selection)
-    outliner_reset(s.outliner)
+    outliner_clear(s.outliner)
     s.viewport.exposure={}
     if s.viewport.exposure_source==.Camera {s.viewport.exposure_source=.Scene}
     s.view_cut=true
@@ -502,9 +527,11 @@ document_opened :: proc(s:^Session) {
 
 document_source_stamp :: proc(s:^Session) {
     d:=s.document
-    d.source_stamp={}
+    d.source_hash,d.source_stamp=0,{}
     if s.app.assets!=nil {
-        if file,found:=asset.registry_find(&s.app.assets.registry,d.id);found {d.source_stamp={file.size,file.time}}
+        if file,found:=asset.registry_find_path(&s.app.assets.registry,document_path(d));found && file.id==d.id {
+            d.source_hash,d.source_stamp=file.content_hash,{file.size,file.time}
+        }
     }
 }
 

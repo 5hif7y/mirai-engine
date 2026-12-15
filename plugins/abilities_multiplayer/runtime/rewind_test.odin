@@ -32,7 +32,7 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
     defer test_world_destroy(&w)
     physics:phys.Physics_State
     if !testing.expect(t,phys.test_state_make(&physics)) {return}
-    defer phys.state_destroy(&physics)
+    defer phys.physics_state_free(&physics)
     history:Zone_History
     defer zone_history_free(&history)
     if !testing.expect(t,zone_history_make(&history,32,4,context.allocator)) {return}

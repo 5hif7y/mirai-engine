@@ -21,13 +21,13 @@ each_rule_of_the_generator_names_the_declaration_that_breaks_it :: proc(t:^testi
 @(component) Plain_Row :: struct {value:f32}
 @(component,locks="Plain_Row") Locker :: struct {}
 @(component,locks="Nowhere") Lost_Lock :: struct {}
-@(storage,host,locks="Owned") Far_Lock :: struct {}
+@(storage,life="host",locks="Owned") Far_Lock :: struct {}
 @(storage,single) Alone :: struct {}
 @(storage,far) Distant :: struct {}
-@(storage,setting="cloud") Cloudy :: struct {}
-@(component,setting) Row_Setting :: struct {}
-@(component,copy_kept="row_copy") Kept_Row :: struct {}
-@(storage,host,by_world) Session :: struct {}
+@(storage,life="cloud") Cloudy :: struct {}
+@(component,life="setting") Row_Setting :: struct {}
+@(component,storage) Both_Kinds :: struct {}
+@(storage,life="world_host") Session :: struct {}
 @(component) Twice :: struct {}
 @(component) Twice :: struct {}
 @(name_bits) Bare :: distinct u8
@@ -89,10 +89,10 @@ import "mirai:ui"
     wanted:=[]string{
         "Alone says single",
         "Distant says far",
-        `Cloudy has setting="cloud", which is not a kind of setting`,
-        "Row_Setting is a setting: mark it",
-        "Kept_Row says copy_kept",
-        "Session is by_world, and the world has no core.World_Id",
+        `Cloudy has life="cloud"`,
+        "Row_Setting has life=",
+        "Both_Kinds must be either a component or a storage",
+        "Session uses life=\"world_host\", and the world has no core.World_Id",
         "Twice is declared twice",
         "Locker locks Plain_Row, which is not @(component,shared)",
         "Lost_Lock locks mirai:core.Nowhere, which is not a component",
@@ -124,11 +124,7 @@ import "mirai:ui"
         "both must declare only one of @(draw) and @(ui)",
         "panel_draw is a @(draw) of an editor package",
     }
-    for want in wanted {
-        found:=false
-        for message in output.errors {found||=strings.contains(message,want)}
-        testing.expectf(t,found,"no error says %q: %v",want,output.errors)
-    }
+    for want in wanted {testing.expectf(t,errors_have(output.errors,want),"no error says %q: %v",want,output.errors)}
     testing.expect_value(t,len(output.errors),len(wanted))
 }
 
@@ -143,14 +139,14 @@ a_step_of_the_game_that_reads_the_input_of_the_tick_outside_fixed_is_refused :: 
     game:=project.path(folder,"project",allocator=context.temp_allocator)
     files:=[][2]string{
         {project.path(engine,"core","data.odin",allocator=context.temp_allocator),`package core
-@(storage,keep) Input :: struct {keys:u32}
-@(storage,copy=false) Frame_Input :: struct {using input:Input}
+@(storage,life="keep") Input :: struct {keys:u32}
+@(storage,life="transient") Frame_Input :: struct {using input:Input}
 Ref :: struct($T:typeid) {value:^T}
 `},
         {project.path(engine,"engine","input","input.odin",allocator=context.temp_allocator),`package input
 import "mirai:core"
 @(storage) Seats :: struct {count:u32}
-@(storage,keep) Frame_Actions :: struct {count:u32}
+@(storage,life="keep") Frame_Actions :: struct {count:u32}
 @(params) Input_Of :: struct {state:core.Ref(Seats)}
 @(params) Frame_Input_Of :: struct {actions:core.Ref(Frame_Actions),state:core.Ref(Seats)}
 `},

@@ -89,16 +89,29 @@ document_backups_finish :: proc(b:^Document_Backups,committed:bool) -> (path,bac
     return
 }
 
+// An explicit reimport preserves ownership even if the old rows cannot be read.
+@(private)
+previous_document :: proc(previous:^asset.Asset,target:string,owner:base.Asset_Id,decided:bool) -> (base.Asset_Id,asset.Error) {
+    error:=asset.asset_load(previous,target,context.temp_allocator)
+    if !decided {
+        if error==.None {return previous.blob.header.owner,error}
+        if error==.Version {
+            if header,e:=asset.header_load(target);e==.None {return header.owner,error}
+        }
+    }
+    return owner,error
+}
+
 // Writes the material the import gives as given to target, or follows the
 // material target holds (document_follow).
 @(private)
 material_follow_save :: proc(types:^asset.Types,given:asset.Material_Desc,target:string,decided:=false) -> asset.Error {
     previous:asset.Asset
-    existed:=os.exists(target) && asset.asset_load(&previous,target,context.temp_allocator)==.None
-    defer if existed {asset.asset_close(&previous)}
     desc:=given
-    if existed && !decided {desc.owner=previous.blob.header.owner}
-    if existed && previous.blob.header.id==given.id {
+    loaded:asset.Error
+    desc.owner,loaded=previous_document(&previous,target,given.owner,decided)
+    defer if loaded==.None {asset.asset_close(&previous)}
+    if loaded==.None && previous.blob.header.id==given.id {
         if kept,kept_error:=asset.material_view(&previous,types);kept_error==.None {
             desc.info=asset.material_follow(types,kept,given.imported^ if given.imported!=nil else given.info)
             desc.parameters=asset.material_parameters_follow(kept,given.imported_parameters,context.temp_allocator)
@@ -124,21 +137,20 @@ document_follow :: proc(types:^asset.Types,kind:asset.Fourcc,baseline:[]u8,targe
         return "",material_follow_save(types,desc,target,decided)
     }
     previous:asset.Asset
-    existed:=os.exists(target) && asset.asset_load(&previous,target,context.temp_allocator)==.None
-    defer if existed {asset.asset_close(&previous)}
-    owner:=previous.blob.header.owner if existed && !decided else given.blob.header.owner
+    owner,loaded:=previous_document(&previous,target,given.blob.header.owner,decided)
+    defer if loaded==.None {asset.asset_close(&previous)}
     id:=given.blob.header.id
     switch kind {
     case asset.KIND_SKELETON:
         view:=asset.skeleton_view(&given,types) or_return
         kept:^asset.Skeleton_View
         kept_view:asset.Skeleton_View
-        if existed {
-            view_error:asset.Error
+        view_error:=loaded
+        if loaded==.None {
             kept_view,view_error=asset.skeleton_view(&previous,types)
             if view_error==.None {kept=&kept_view}
-            if view_error==.Version {warning=fmt.tprintf("%s is of a version this build does not read: the body parts, axes and sockets set by hand on it were not kept; set them again",target)}
         }
+        if view_error==.Version {warning=fmt.tprintf("%s: %s. The body parts, axes and sockets set by hand on it were not kept. Set them again.",target,asset.file_error_text(view_error,target))}
         body:asset.Skeleton_Body
         body_parts:[len(anim.Body_Part)]asset.Skeleton_Body_Part
         count,_:=skeleton_body(kept,view.bones,&body,&body_parts)
@@ -150,9 +162,10 @@ document_follow :: proc(types:^asset.Types,kind:asset.Fourcc,baseline:[]u8,targe
         view:=asset.animation_view(&given,types) or_return
         clips,editable:=asset.animation_descs(view,context.temp_allocator)
         if !editable {break}
-        if existed {
-            kept,view_error:=asset.animation_view(&previous,types)
-            if view_error==.Version {warning=fmt.tprintf("%s is of a version this build does not read: the root bones set by hand on its clips were not kept; set them again",target)}
+        view_error:=loaded
+        if loaded==.None {
+            kept:asset.Animation_View
+            kept,view_error=asset.animation_view(&previous,types)
             for &clip in clips {
                 for &old in kept.clips {
                     if base.text_get(old.name[:])!=clip.name || !old.root.translation && !old.root.rotation {continue}
@@ -166,6 +179,7 @@ document_follow :: proc(types:^asset.Types,kind:asset.Fourcc,baseline:[]u8,targe
                 }
             }
         }
+        if view_error==.Version {warning=fmt.tprintf("%s: %s. The root bones set by hand on its clips were not kept. Set them again.",target,asset.file_error_text(view_error,target))}
         return warning,asset.animation_save(target,types,{id=id,owner=owner,clips=clips,source=view.source})
     }
     // Any other document is the baseline, with the owner of its file, as a working document is written.

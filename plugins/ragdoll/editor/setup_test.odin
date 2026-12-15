@@ -116,7 +116,7 @@ setup_test_init :: proc(f:^Setup_Test,t:^testing.T,name:string) -> bool {
     if !test_world_init(t,w) {return false}
     f.document=new(editor.Document)
     f.session=editor.Session{app=&f.app,assets_root=f.root,mode=.Edit,headless=true,info=test_world_info(w),edit_world=&f.world,selection=&f.selection,edits=&f.edits,viewport=&f.viewport,gui=&f.gui,document=f.document,id_state=977}
-    history.edits_reset(&f.edits,test_world_ref(&f.world))
+    history.edits_rebase(&f.edits,test_world_ref(&f.world))
     if !testing.expect_value(t,api.server_init(&f.server,{max_connections=1,max_methods=4}),api.Init_Error.None) {return false}
     serial.writer_init(&f.out,1<<20)
     defaults:=new(Ragdoll_Setup_Params,context.temp_allocator);defaults^={mode=rag.RAGDOLL_DEFAULT.mode}
@@ -124,7 +124,7 @@ setup_test_init :: proc(f:^Setup_Test,t:^testing.T,name:string) -> bool {
     turned:=mm.Transform{{2,0,3},mm.quat_axis_angle({0,1,0},.5),{1,1,1}}
     f.figure=setup_test_rig(f,t,"figure",0x11,701,true,turned)
     f.plain=setup_test_rig(f,t,"plain",0x12,702,false,mm.TRANSFORM_IDENTITY)
-    history.edits_reset(&f.edits,test_world_ref(&f.world))
+    history.edits_rebase(&f.edits,test_world_ref(&f.world))
     return true
 }
 

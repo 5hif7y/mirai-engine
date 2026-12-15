@@ -1,6 +1,10 @@
 //! mirai constant EMITTER_CAPACITY uint ../runtime/gpu.odin
 //! mirai constant WORK_AT uint ../runtime/gpu.odin
 //! mirai constant SORT_AT uint ../runtime/gpu.odin
+//! mirai constant CURL_PATHS uint ../runtime/stateless.odin
+//! mirai constant CURL_STEPS uint ../runtime/stateless.odin
+//! mirai constant EVAL_HZ uint ../runtime/stateless.odin
+//! mirai constant FLAG_STATELESS uint ../runtime/gpu.odin
 //! mirai constant FLAG_DRAIN uint ../runtime/gpu.odin
 //! mirai constant PARTICLE_CURVE_KEYS uint ../runtime/effect/effect.odin
 //! mirai constant RIBBON_SHIFT uint ../runtime/gpu.odin
@@ -54,7 +58,7 @@ struct Particle_Emitter {
     float4 velocity_a;
     float4 velocity_b;
     float4 acceleration;  // w drag
-    float4 noise;         // strength, frequency, speed; w the share of the gravity of where a particle is
+    float4 noise;         // curl amplitude and steps/s, unused, gravity scale
     float4 collide;       // bounce, friction, life lost; w metres a Distort sprite shifts what is behind it (Particle_Info.distortion)
     float4 look;          // stretch, soft, intensity, flipbook speed
     float4 attractor;
@@ -81,6 +85,9 @@ struct Particle_Emitter {
     float4 light_reach;   // its range and radius (m), fraction (0: every particle), shares (light_shares_bits)
     uint4 light_limit;    // lights of the emitter at once (0: as many as the world shows), cutout_count (0 or 3..8), the texture of flipbook_motion (INVALID: none) and its scale (bits)
     float4 cutout[4];     // pairs of UV-space sprite cutout polygon vertices (xy, zw)
+    float4 swirl;         // vortex tangent, pull, orbit speed and added radius
+    float4 style;         // ribbon taper and fade, velocity alignment, spin drag
+    uint4 modes;          // noise octaves, flipbook mode, radial speed (bits), curl table byte offset
 };
 
 struct Particle_State {
@@ -139,6 +146,11 @@ struct Particle_Event {
 #define PARTICLE_FACING_TUMBLE 0u
 #define PARTICLE_FACING_VELOCITY 1u
 #define PARTICLE_FACING_EMITTER 2u
+#define PARTICLE_FLIPBOOK_LIFE 0u
+#define PARTICLE_FLIPBOOK_LOOP 1u
+#define PARTICLE_FLIPBOOK_CLAMP 2u
+#define PARTICLE_FLIPBOOK_RANDOM_FRAME 3u
+#define PARTICLE_FLIPBOOK_RANDOM_START 4u
 #define PARTICLE_RIBBON_AXIS_CAMERA 0u
 #define PARTICLE_RIBBON_AXIS_EMITTER_UP 1u
 #define PARTICLE_EVENT_DEATH 1u
@@ -677,10 +689,137 @@ float4 particle_gradient(uint slot, float x) {
     return previous;
 }
 
-// What the places of the particles of an emitter are relative to: the origin of the frame, in steps,
-// or nothing for those of an effect view. Only for what needs the place of the world (origin.slang).
-int3 particle_origin(uint slot) {
-    return (particle_emitters[slot].range.w & PARTICLE_FLAG_VIEW) != 0u ? int3(0) : frame.origin.xyz;
+float3 particle_center(uint slot) {
+    return transform_point(particle_emitters[slot].world, float3(0.0));
+}
+
+float3 particle_axis(uint slot) {
+    float3 y = float3(0.0, 1.0, 0.0);
+    return particle_unit(transform_vector(particle_emitters[slot].world, y), y);
+}
+
+float3 particle_random3(inout uint seed) {
+    float rx = random01(seed);
+    float ry = random01(seed);
+    float rz = random01(seed);
+    return float3(rx, ry, rz);
+}
+
+float3 random_direction(inout uint seed) {
+    float z = random01(seed) * 2.0 - 1.0;
+    float a = random01(seed) * 2.0 * PI;
+    float s = sqrt(max(1.0 - z * z, 0.0));
+    return float3(s * cos(a), z, s * sin(a));
+}
+
+// A point of the shape and the direction a particle leaves it in, local to the emitter.
+void shape_sample(uint slot, inout uint seed, out float3 position, out float3 direction) {
+    float3 size = particle_emitters[slot].shape.xyz;
+    float shell = particle_emitters[slot].spin.z;
+    float reach = lerp(pow(random01(seed), 1.0 / 3.0), 1.0, shell);
+    position = float3(0.0);
+    direction = float3(0.0, 1.0, 0.0);
+    switch (particle_emitters[slot].kinds.x) {
+    case PARTICLE_SHAPE_POINT:
+        direction = random_direction(seed);
+        break;
+    case PARTICLE_SHAPE_SPHERE:
+    case PARTICLE_SHAPE_HEMISPHERE:
+        direction = random_direction(seed);
+        if (particle_emitters[slot].kinds.x == PARTICLE_SHAPE_HEMISPHERE) direction.y = abs(direction.y);
+        position = direction * size.x * reach;
+        break;
+    case PARTICLE_SHAPE_CONE: {
+        float a = random01(seed) * 2.0 * PI;
+        float across = lerp(sqrt(random01(seed)), 1.0, shell);
+        float2 radial = float2(cos(a), sin(a));
+        position = float3(radial.x, 0.0, radial.y) * size.x * across;
+        float tilt = particle_emitters[slot].shape.w * across;
+        direction = float3(radial.x * sin(tilt), cos(tilt), radial.y * sin(tilt));
+        break;
+    }
+    case PARTICLE_SHAPE_BOX: {
+        float3 u = particle_random3(seed) * 2.0 - 1.0;
+        if (random01(seed) < shell) {
+            uint axis = min(uint(random01(seed) * 3.0), 2u);
+            u[axis] = u[axis] < 0.0 ? -1.0 : 1.0;
+        }
+        position = u * size;
+        break;
+    }
+    case PARTICLE_SHAPE_CIRCLE: {
+        float a = random01(seed) * 2.0 * PI;
+        float across = lerp(sqrt(random01(seed)), 1.0, shell);
+        direction = float3(cos(a), 0.0, sin(a));
+        position = direction * size.x * across;
+        break;
+    }
+    case PARTICLE_SHAPE_LINE:
+        position = float3((random01(seed) * 2.0 - 1.0) * size.x, 0.0, 0.0);
+        break;
+    case PARTICLE_SHAPE_SURFACE:
+        // An event of a surface starts its particles where it was, every way.
+        direction = random_direction(seed);
+        break;
+    default:
+        break;
+    }
+}
+
+uint particle_birth_seed(uint slot, uint birth) { return hash_u32(hash_u32(particle_emitters[slot].random.x * 9781u + birth * 26699u) ^ 0x9E3779B9u); }
+
+// Offset from the birth origin. A point uses the launch direction.
+float3 particle_launch(uint slot, inout uint seed, float3 offset, float3 direction,
+                       float3 inherited, inout float3 position, bool local_space = false) {
+    float2 speed = particle_emitters[slot].lifetime_speed.zw;
+    float3 velocity = direction * lerp(speed.x, speed.y, random01(seed));
+    float3 local = lerp(particle_emitters[slot].velocity_a.xyz, particle_emitters[slot].velocity_b.xyz,
+                        particle_random3(seed));
+    velocity += local_space ? local : transform_vector(particle_emitters[slot].world, local);
+    velocity += inherited;
+    float impulse = asfloat(particle_emitters[slot].modes.z);
+    if (impulse != 0.0) velocity += impulse * particle_unit(offset, direction);
+    float radius = particle_emitters[slot].swirl.w;
+    if (radius > 0.0) {
+        float3 axis = local_space ? float3(0, 1, 0) : particle_axis(slot);
+        float3 radial = offset;
+        radial -= axis * dot(radial, axis);
+        float3 across = direction - axis * dot(direction, axis);
+        float3 side = abs(axis.z) < 0.99 ? float3(0, 0, 1) : float3(1, 0, 0);
+        position += radius * particle_unit(radial, particle_unit(across, normalize(cross(axis, side))));
+    }
+    return velocity;
+}
+
+// The two modes launch in the same axes before adding the birth center.
+// Interpolating vectors keeps radial impulses independent of world translation.
+float3 particle_shape_launch(uint slot, inout uint seed, out float3 position,
+                             float t = 1.0, float3 inherited = float3(0.0)) {
+    float3 local, direction;
+    shape_sample(slot, seed, local, direction);
+    bool carried = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u;
+    float3 offset = local;
+    if (!carried) {
+        offset = transform_vector(particle_emitters[slot].world, local);
+        if (t < 1.0) offset = lerp(transform_vector(particle_emitters[slot].previous, local), offset, t);
+        direction = particle_unit(transform_vector(particle_emitters[slot].world, direction), direction);
+    }
+    position = offset;
+    return particle_launch(slot, seed, offset, direction, inherited, position, carried);
+}
+
+float3 particle_vortex(uint slot, float3 position) {
+    float2 vortex = particle_emitters[slot].swirl.xy;
+    if (!any(vortex != 0.0)) return float3(0.0);
+    float3 axis = particle_axis(slot);
+    float3 radial = position - particle_center(slot);
+    radial -= axis * dot(radial, axis);
+    radial /= length(radial) + 0.25;
+    return cross(axis, radial) * vortex.x - radial * vortex.y;
+}
+
+float3x3 orbit_turn(float3 axis, float angle) {
+    return particle_quat_matrix(float4(axis * sin(0.5 * angle), cos(0.5 * angle)));
 }
 
 // Where a particle is in the world, relative to the origin of the frame.
@@ -725,9 +864,21 @@ Particle_Look particle_look(uint slot, Particle p) {
     look.light_radius = reach.y;
     look.color.rgb *= shown.z;
     look.size = p.size * particle_curve(particle_emitters[slot].size_curve, particle_emitters[slot].size_times, life);
-    float frames = float(flipbook.x * flipbook.y);
-    look.frame = shown.w > 0.0 ? p.age * shown.w + float(p.seed & 255u) : life * frames;
-    look.frame = frames > 1.0 ? mod(look.frame, frames) : 0.0;
+    uint frames = flipbook.x * flipbook.y;
+    look.frame = 0.0;
+    if (frames > 1u) {
+        uint mode = particle_emitters[slot].modes.y;
+        float cursor = shown.w > 0.0 ? p.age * shown.w : life * float(frames);
+        if (mode == PARTICLE_FLIPBOOK_CLAMP) {
+            look.frame = clamp(cursor, 0.0, float(frames - 1u));
+        } else if (mode == PARTICLE_FLIPBOOK_RANDOM_FRAME) {
+            look.frame = float(p.seed % frames);
+        } else {
+            if (mode == PARTICLE_FLIPBOOK_LIFE && shown.w > 0.0) cursor += float(p.seed & 255u);
+            if (mode == PARTICLE_FLIPBOOK_RANDOM_START) cursor += float(p.seed % frames);
+            look.frame = mod(cursor, float(frames));
+        }
+    }
     look.data[0] = float4(0.0); look.data[1] = float4(0.0); look.data[2] = float4(0.0); look.data[3] = float4(0.0);
     look.given = 0u;
     look.random = float(p.seed >> 8u) * (1.0 / 16777216.0);
@@ -808,6 +959,177 @@ uint particle_mesh_pick(uint slot, float u) {
     return count - 1u;
 }
 
+// The response to initial velocity and constant acceleration for dv/dt = a - drag*v.
+// Series around zero avoid cancellation in the second integral.
+float2 particle_response(float age, float drag) {
+    float x = age * drag;
+    if (x < 0.05) {
+        float second = 0.5 - x * (1.0 / 6.0 - x * (1.0 / 24.0 - x / 120.0));
+        return float2(age * (1.0 - x * second), age * age * second);
+    }
+    float first = (1.0 - exp(-x)) / drag;
+    return float2(first, (age - first) / drag);
+}
+
+float3 particle_streamline(uint slot, uint seed, float step) {
+    float t = mod(step, float(CURL_STEPS - 1u));
+    uint k = min(uint(t), CURL_STEPS - 2u);
+    uint row = seed % CURL_PATHS;
+    uint base = particle_emitters[slot].modes.w + k * 12u;
+    uint a = base + row * CURL_STEPS * 12u;
+    uint b = base + ((row + 1u) % CURL_PATHS) * CURL_STEPS * 12u;
+    float3 u = lerp(asfloat(particle_world_bytes.Load3(a)),
+                    asfloat(particle_world_bytes.Load3(a + 12u)), t - float(k));
+    float3 v = lerp(asfloat(particle_world_bytes.Load3(b)),
+                    asfloat(particle_world_bytes.Load3(b + 12u)), t - float(k));
+    return lerp(u, v, float(seed >> 8u) * (1.0 / 16777216.0));
+}
+
+// Curl is a displacement in the orbit's rotating frame, never a force.
+float3 particle_curl(uint slot, uint seed, float age) {
+    float2 noise = particle_emitters[slot].noise.xy;
+    float3 offset = float3(0.0);
+    uint octaves = clamp(particle_emitters[slot].modes.x, 1u, 3u);
+    for (uint i = 0u; i < octaves; i++) {
+        float frequency = float(1u << i);
+        offset += particle_streamline(slot, seed + i, age * noise.y * frequency) * (noise.x / frequency);
+    }
+    return offset;
+}
+
+float3 particle_orbit_axis(uint slot) {
+    return (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u
+        ? float3(0, 1, 0) : particle_axis(slot);
+}
+
+// The prior offset is already in the position. Advance only the difference,
+// turned to the same axes as the free velocity at the start of the interval.
+float3 particle_curl_delta(uint slot, uint seed, float age, float h) {
+    if (particle_emitters[slot].noise.x == 0.0) return float3(0.0);
+    float3 delta = particle_curl(slot, seed, age);
+    float before = age - h;
+    if (before <= 0.0) return delta;
+    delta -= particle_curl(slot, seed, before);
+    float angle = particle_emitters[slot].swirl.z * before;
+    return angle == 0.0 ? delta : mul(orbit_turn(particle_orbit_axis(slot), angle), delta);
+}
+
+// In storage axes, relative to the orbit center. Analytical evaluation and
+// pre-aged births both take one interval from birth. Simulation takes substeps.
+void particle_advance(uint slot, uint seed, float age, float h, float3 acceleration,
+                      inout float3 offset, inout float3 velocity) {
+    float drag = particle_emitters[slot].acceleration.w;
+    float2 response = particle_response(h, drag);
+    offset += velocity * response.x + acceleration * response.y;
+    velocity = velocity * exp(-drag * h) + acceleration * response.x;
+    offset += particle_curl_delta(slot, seed, age, h);
+    float angle = particle_emitters[slot].swirl.z * h;
+    if (angle != 0.0) {
+        float3x3 turn = orbit_turn(particle_orbit_axis(slot), angle);
+        offset = mul(turn, offset);
+        velocity = mul(turn, velocity);
+    }
+}
+
+// Programs, world forces and collision queries work in world coordinates.
+void particle_integrate(uint slot, uint seed, float age, float h, float3 acceleration,
+                        inout float3 position, inout float3 velocity,
+                        inout float rotation, inout float spin) {
+    bool orbit = particle_emitters[slot].swirl.z != 0.0;
+    bool local = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u
+              && (orbit || particle_emitters[slot].noise.x != 0.0);
+    float3 center = orbit ? particle_center(slot) : float3(0.0);
+    if (local) {
+        position = transform_point(particle_emitters[slot].from_world, position);
+        velocity = transform_vector(particle_emitters[slot].from_world, velocity);
+        acceleration = transform_vector(particle_emitters[slot].from_world, acceleration);
+    } else position -= center;
+    particle_advance(slot, seed, age, h, acceleration, position, velocity);
+    if (local) {
+        position = transform_point(particle_emitters[slot].world, position);
+        velocity = transform_vector(particle_emitters[slot].world, velocity);
+    } else position += center;
+    float drag = particle_emitters[slot].style.w;
+    rotation += spin * particle_response(h, drag).x;
+    spin *= exp(-drag * h);
+}
+
+// Keep the free velocity in storage. Facing and stretch also see orbit and curl.
+float3 particle_draw_velocity(uint slot, Particle p) {
+    float speed = particle_emitters[slot].swirl.z;
+    if (speed == 0.0 && particle_emitters[slot].noise.x == 0.0) return p.velocity;
+    float h = min(max(p.age, 0.0), 1.0 / float(EVAL_HZ));
+    float3 delta = particle_curl_delta(slot, p.seed, p.age, h);
+    if (speed == 0.0) return p.velocity + delta / max(h, 1e-4);
+    bool local = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u;
+    float3 offset = local ? p.position : p.position - particle_center(slot);
+    float3 previous = mul(orbit_turn(particle_orbit_axis(slot), -speed * h), offset - p.velocity * h);
+    return (offset - previous + delta) / max(h, 1e-4);
+}
+
+// Offsets relative to the birth center preserve precision during differencing.
+float4 stateless_position_rotation(uint slot, Particle birth, float age) {
+    float3 offset = birth.position, velocity = birth.velocity;
+    particle_advance(slot, birth.seed, age, age, particle_emitters[slot].acceleration.xyz, offset, velocity);
+    float rotation = birth.rotation + birth.spin * particle_response(age, particle_emitters[slot].style.w).x;
+    return float4(offset, rotation);
+}
+
+Particle particle_at_age(uint slot, Particle birth, float age) {
+    Particle p = birth;
+    float before = max(age - 1.0 / float(EVAL_HZ), 0.0);
+    float4 now = stateless_position_rotation(slot, birth, age);
+    float3 previous = stateless_position_rotation(slot, birth, before).xyz;
+    p.velocity = (now.xyz - previous) / max(age - before, 1e-4);
+    p.position = now.xyz;
+    if ((particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) == 0u)
+        p.position += particle_center(slot);
+    p.age = age;
+    p.rotation = now.w;
+    p.spin *= exp(-age * particle_emitters[slot].style.w);
+    return p;
+}
+
+bool particle_stateless_eval(uint slot, uint instance_id, out Particle p, out Particle_Look look,
+                             out float4 pose, out Particle launch) {
+    launch = (Particle)0;
+    p = (Particle)0;
+    look = (Particle_Look)0;
+    pose = float4(0.0, 0.0, 0.0, 1.0);
+    uint group = 0u;
+    while (group < particle_emitters[slot].random.w) {
+        uint count = particle_emitters[slot].spawns[group].x;
+        if (instance_id < count) break;
+        instance_id -= count;
+        group++;
+    }
+    if (group >= particle_emitters[slot].random.w) return false;
+    uint4 spawn = particle_emitters[slot].spawns[group];
+    float spacing = particle_emitters[slot].spacing[group / 4u][group % 4u];
+    uint instant = (spawn.x - 1u) / spawn.y - (spawn.x - 1u - instance_id) / spawn.y;
+    float age = max(0.0, asfloat(spawn.w) - float(instant) * spacing);
+    uint birth = spawn.z + instance_id;
+    uint seed = hash_u32(particle_emitters[slot].random.x * 9781u + birth * 26699u);
+    p.velocity = particle_shape_launch(slot, seed, p.position);
+    float2 life = particle_emitters[slot].lifetime_speed.xy;
+    p.lifetime = lerp(life.x, life.y, random01(seed));
+    if (age >= p.lifetime) return false;
+    p.age = age;
+    p.seed = particle_birth_seed(slot, birth);
+    p.emitter = slot;
+    float4 sr = particle_emitters[slot].size_rotation;
+    p.size = lerp(sr.x, sr.y, random01(seed));
+    p.rotation = lerp(sr.z, sr.w, random01(seed));
+    float2 spin = particle_emitters[slot].spin.xy;
+    p.spin = lerp(spin.x, spin.y, random01(seed));
+    p.color = particle_color_pack(lerp(particle_emitters[slot].color_a, particle_emitters[slot].color_b, random01(seed)));
+    launch = p;
+    p = particle_at_age(slot, launch, age);
+    pose = particle_birth_pose(slot, 1.0);
+    look = particle_look(slot, p);
+    return true;
+}
+
 // Where a Mesh particle that faces its velocity last went faster than
 // PARTICLE_MESH_FACING_SPEED, in the bits of flags a ribbon has: two of 10
 // over an octahedron and whether they hold it. Slower, it keeps it, so that
@@ -836,7 +1158,7 @@ uint particle_mesh_choice(uint slot, Particle p) {
 // Rotation of a particle mesh: about an axis of its own.
 float3x3 particle_rotation(uint seed, float angle) {
     uint s = seed * 31u + 7u;
-    float3 axis = normalize(float3(random01(s), random01(s), random01(s)) * 2.0 - 1.0 + float3(0.0, 1e-3, 0.0));
+    float3 axis = normalize(particle_random3(s) * 2.0 - 1.0 + float3(0.0, 1e-3, 0.0));
     float c = cos(angle), si = sin(angle), t = 1.0 - c;
     return float3x3(
         t * axis.x * axis.x + c, t * axis.x * axis.y - si * axis.z, t * axis.x * axis.z + si * axis.y,
@@ -851,7 +1173,18 @@ float3x3 particle_rotation(uint seed, float angle) {
 // its rotation.
 float3x3 particle_mesh_rotation(uint slot, Particle p, float4 pose) {
     uint facing = particle_emitters[slot].mesh.y;
-    if (facing == PARTICLE_FACING_TUMBLE) return particle_rotation(p.seed, p.rotation);
+    if (facing == PARTICLE_FACING_TUMBLE) {
+        float3x3 tumble = particle_rotation(p.seed, p.rotation);
+        float align = particle_emitters[slot].style.z;
+        // Tumble is in the same space as p.velocity, including for local emitters.
+        if (align <= 0.0 || length(p.velocity) <= 1e-5) return tumble;
+        float3x3 axes = transpose(tumble);
+        float3 front = -axes[2], heading = normalize(p.velocity);
+        float3 axis = cross(front, heading);
+        float angle = atan2(length(axis), dot(front, heading)) * align;
+        float4 turn = float4(particle_unit(axis, axes[1]) * sin(0.5 * angle), cos(0.5 * angle));
+        return mul(particle_quat_matrix(turn), tumble);
+    }
     float3 x, y, z;
     if (facing == PARTICLE_FACING_EMITTER) {
         float3x3 turned = particle_quat_matrix(pose);

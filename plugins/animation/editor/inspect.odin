@@ -13,13 +13,12 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 import anim "plugins:animation/runtime"
 
-// Parts of a definition: Default is the whole of it (the clip of an .anim, the
-// bones and sockets of a .skeleton), Track the keys of one track and Body the
-// body of a skeleton.
-Asset_Section :: enum u8 {Default,Track,Body}
+// Default is the full definition. Track and Body select .anim and .skeleton data.
+// Locomotion, Chooser, Actions and Rig are views of the same .character.
+Asset_Section :: enum u8 {Default,Track,Body,Locomotion,Chooser,Actions,Rig}
 Asset_Inspect_Params :: struct {
     asset:base.Asset_Id,
-    section:Asset_Section `mirai:"optional,label=Track: the keys of a track of an .anim; Body: the body parts of a .skeleton"`,
+    section:Asset_Section `mirai:"optional,label=Track for .anim, Body for .skeleton or Locomotion, Chooser, Actions and Rig for .character"`,
     clip:[64]u8 `mirai:"text,optional,label=.anim: the clip; empty is the first"`,
     target:[aa.NODE_PATH_CAPACITY]u8 `mirai:"text,optional,label=.anim with section Track: the bone path or curve of the track of the clip"`,
     property:lib.Property `mirai:"optional,label=.anim with section Track: its property"`,
@@ -45,7 +44,7 @@ Instance_Inspect_Params :: struct {
 }
 
 Asset_Inspect_Result :: struct {
-    asset:base.Asset_Id,
+    asset:base.Asset_Id `mirai:"optional"`,
     path:[1024]u8 `mirai:"text"`,
     clips:[]Asset_Clip_Name `mirai:"optional,label=.anim: every clip"`,
     clip:[aa.ANIMATION_NAME_CAPACITY]u8 `mirai:"text,optional,label=.anim: the clip read"`,
@@ -76,6 +75,9 @@ Asset_Inspect_Result :: struct {
     match_spans:[]anim.Match_Span `mirai:"optional,label=.character: the rules over the rows of its locomotion clips inside the spans of each name"`,
     match_libraries:[]anim.Match_Library `mirai:"optional,label=.character: the .anim Animation.library swaps in, built ahead, and whether each mirrors"`,
     databases:[]Asset_Match_Database `mirai:"optional,label=.character: the database built for each skeleton a rig played it on"`,
+    chooser_total,span_suppressions_total:u32 `mirai:"optional"`,
+    chooser:[]Authoring_Page(Asset_Chooser_Row) `mirai:"optional"`,
+    span_suppressions:[]Authoring_Page(Action_Span_Suppression_Params) `mirai:"optional"`,
     layers_total,actions_total,sections_total:u32 `mirai:"optional,label=.character"`,
     layers:[]Authoring_Page(anim.Stack_Layer) `mirai:"optional,label=.character: its stack over the base, in order"`,
     actions:[]Authoring_Page(anim.Action_Definition) `mirai:"optional"`,
@@ -136,6 +138,7 @@ Instance_Inspect_Result :: struct {
 Instance_Match :: struct {
     using missing:Instance_Missing `mirai:"inline"`,
     using playing:Preview_Match_Result `mirai:"inline"`,
+    chooser_trace:[]anim.Chooser_Result `mirai:"optional,label=First failed condition or selection outcome by row"`,
     ranges:[]Instance_Match_Range `mirai:"optional,label=Each clip or blended sample of the database, by its index"`,
     search:Instance_Match_Search `mirai:"optional,label=Its last search"`,
 }
@@ -297,6 +300,13 @@ asset_inspect :: proc(s:^editor.Session,call:^api.Call) {
     record,found:=aa.registry_find(&s.app.assets.registry,p.asset)
     if !found {authoring_failure(call,"asset","Missing_Asset","an animation asset of the registry",fmt.tprintf("%v",p.asset),"The asset does not exist");return}
     r:=api.call_result(call,Asset_Inspect_Result)
+    if p.section>=.Locomotion && record.kind!=anim.CHARACTER_KIND ||
+        p.section==.Track && record.kind!=aa.KIND_ANIMATION ||
+        p.section==.Body && record.kind!=aa.KIND_SKELETON {
+        authoring_failure(call,"section","Invalid_Section","a section of this asset kind",
+            fmt.tprint(p.section),"Use Track for .anim, Body for .skeleton or a character view for .character")
+        return
+    }
     r.asset=p.asset
     page:=p^
     if record.kind!=aa.KIND_ANIMATION || p.section!=.Track {page.limit=min(p.limit,256)}
@@ -402,6 +412,23 @@ match_candidates :: proc(call:^api.Call,m:^Match_Open,limit:int) -> []Instance_M
 // What the motion matching of an entity plays, the clips of its database and its last search.
 @(private)
 instance_match :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,entity:core.Entity,trajectory:bool) -> (r:Instance_Match) {
+    shared:=core.world_ref(s.app.shared,world.info,.Shared)
+    cache:=core.ref(core.world_storage_of(shared,anim.Character_Assets))
+    state,_:=anim.match_inspection(core.ref(core.world_storage_of(world,anim.Playback)),entity)
+    content:=anim.character_cached(cache,state.program.asset) if state!=nil else nil
+    if content!=nil && content.revision==state.program.revision && len(content.set.chooser)>0 {
+        trace:anim.Chooser_Trace
+        anim.chooser_select(content.set.chooser,state.program.match.chooser_query,&trace)
+        r.chooser_trace=make([]anim.Chooser_Result,trace.count,call.allocator)
+        if trace.count>0 && r.chooser_trace==nil {
+            authoring_failure(call,"chooser","Out_Of_Memory","space for trace","allocation failed",
+                "Could not inspect the chooser",api.SERVER_ERROR)
+            return
+        }
+        copy(r.chooser_trace,trace.rows[:trace.count])
+        // A chooser with only clips may reject every row and leave the base clip playing.
+        if !state.program.matched {r.playing.chooser_row=-1;return}
+    }
     m,ok:=match_open(s,call,world,entity);if !ok {return}
     r.playing=m.result
     db,library:=m.db,m.library

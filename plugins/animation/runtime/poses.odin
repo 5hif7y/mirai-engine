@@ -14,7 +14,7 @@ import mm "mirai:std/math"
 // zones and attachments read it (bone_world, socket_world, world_slice); a step between
 // animation_constraints and animation_place edits it (rig_world_set). Bone 0 of a rig is its
 // entity and bone i+1 bone i of its skeleton.
-@(storage,host,by_world,shared,free="rig_poses_free")
+@(storage,life="world_host",shared,replay_driver)
 Rig_Poses :: struct {
     allocator:mem.Allocator,
     rigs:[dynamic]Rig_Pose,      // by entity

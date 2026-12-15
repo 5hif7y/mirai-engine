@@ -6,7 +6,7 @@ import "core:mem"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-// Prefab instances inside a scene. A prefab is a scene with exactly one root.
+// Prefab instances inside a scene. A prefab has exactly one root.
 //
 // Instantiating copies the entities of the prefab with new ids, points their
 // references to each other at the copies and empties those that pointed
@@ -64,9 +64,9 @@ path_covers :: proc(path,part:string) -> bool {
     return len(part)>len(path) && part[:len(path)]==path && (part[len(path)]=='.' || part[len(path)]=='[')
 }
 
-// Whether an open asset, or a file as its registry read its header, is a prefab: a scene its header says is one.
-asset_prefab :: proc "contextless" (a:^Asset) -> bool {return a.blob.header.kind==KIND_SCENE && .Prefab in a.blob.header.flags}
-registry_prefab :: proc "contextless" (file:^Registry_File) -> bool {return file.state==.Asset && file.kind==KIND_SCENE && .Prefab in file.flags}
+// Whether an open asset, or a file as its registry read its header, is a prefab: identified by its kind.
+asset_prefab :: proc "contextless" (a:^Asset) -> bool {return a.blob.header.kind==KIND_PREFAB}
+registry_prefab :: proc "contextless" (file:^Registry_File) -> bool {return file.state==.Asset && file.kind==KIND_PREFAB}
 
 // Why a scene cannot be a prefab: it has no root or several; "" when it can.
 prefab_refused :: proc(scene:^Scene) -> string {
@@ -86,6 +86,7 @@ prefab_root :: proc(prefab:^Scene) -> (root:base.Entity_Id,found:bool) {
 
 // The base of a variant: the prefab its root is an instance of.
 prefab_variant_base :: proc(prefab:^Scene) -> (base_prefab:base.Asset_Id,variant:bool) {
+    if prefab.doc.kind!=KIND_PREFAB {return}
     root:=prefab_root(prefab) or_return
     instance:=scene_instance(prefab,root) or_return
     return instance.prefab,true
@@ -368,7 +369,7 @@ member_id :: proc(scene:^Scene,root,source:base.Entity_Id) -> base.Entity_Id {
 // are its own.
 scene_instance_adopt :: proc(scene:^Scene,prefab:^Scene,prefab_id:base.Asset_Id,members:^map[base.Entity_Id]base.Entity_Id) -> (root:base.Entity_Id,error:Error) {
     root_source,has_root:=prefab_root(prefab)
-    if !has_root || scene==prefab || len(members)!=scene_entity_count(prefab) {return 0,.Invalid}
+    if prefab.doc.kind!=KIND_PREFAB || !has_root || scene==prefab || len(members)!=scene_entity_count(prefab) {return 0,.Invalid}
     ids,parents:=scene_ids(prefab),scene_parents(prefab)
     taken,no_taken:=make(map[base.Entity_Id]bool,len(members),context.temp_allocator)
     if no_taken!=nil {return 0,.Out_Of_Memory}
@@ -389,7 +390,7 @@ scene_instance_adopt :: proc(scene:^Scene,prefab:^Scene,prefab_id:base.Asset_Id,
 // Places a prefab under a parent, 0 for none.
 scene_instantiate :: proc(scene:^Scene,prefab:^Scene,prefab_id:base.Asset_Id,parent:base.Entity_Id) -> (root:base.Entity_Id,error:Error) {
     root_source,has_root:=prefab_root(prefab)
-    if !has_root || scene==prefab {return 0,.Invalid}
+    if prefab.doc.kind!=KIND_PREFAB || !has_root || scene==prefab {return 0,.Invalid}
     if parent!=0 && !(parent in scene.index) {return 0,.Not_Found}
     remap,no_remap:=make(map[base.Entity_Id]base.Entity_Id,scene_entity_count(prefab),scene.doc.allocator)
     defer delete(remap)
@@ -436,7 +437,7 @@ scene_instantiate :: proc(scene:^Scene,prefab:^Scene,prefab_id:base.Asset_Id,par
 scene_instance_update :: proc(scene:^Scene,root:base.Entity_Id,prefab:^Scene,reparented:^int=nil) -> Error {
     instance,placed:=scene_instance(scene,root)
     root_source,has_root:=prefab_root(prefab)
-    if !placed || !has_root || scene==prefab {return .Invalid}
+    if prefab.doc.kind!=KIND_PREFAB || !placed || !has_root || scene==prefab {return .Invalid}
     allocator:=scene.doc.allocator
     remap:=make(map[base.Entity_Id]base.Entity_Id,allocator);defer delete(remap)
     vanished:=make([dynamic]base.Entity_Id,allocator);defer delete(vanished)

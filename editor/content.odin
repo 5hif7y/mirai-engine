@@ -21,9 +21,9 @@ Content_Category :: enum u8 {None,Prefab,Mesh,Material,Scene,Plugin,Texture,Anim
 CONTENT_STRIP_CATEGORIES :: [?]Content_Category{.Prefab,.Mesh,.Material,.Scene,.Texture,.Animation,.Sound,.Ui,.Plugin}
 CONTENT_CATEGORY_LABELS :: [Content_Category]string{.None="",.Prefab="Prefab",.Mesh="Model",.Material="Material",.Scene="Scene",.Plugin="Plugins",.Texture="Texture",.Animation="Animation",.Sound="Sound",.Ui="UI"}
 // The kind whose glyph and color a filter carries; the Plugins and Prefab filters have their own.
-CONTENT_CATEGORY_KINDS :: [Content_Category]asset.Fourcc{.None=0,.Prefab=0,.Mesh=asset.KIND_MESH,.Material=asset.KIND_MATERIAL,.Scene=asset.KIND_SCENE,.Plugin=0,.Texture=asset.KIND_TEXTURE,.Animation=asset.KIND_ANIMATION,.Sound=asset.KIND_SOUND,.Ui=asset.KIND_UI}
+CONTENT_CATEGORY_KINDS :: [Content_Category]asset.Fourcc{.None=0,.Prefab=asset.KIND_PREFAB,.Mesh=asset.KIND_MESH,.Material=asset.KIND_MATERIAL,.Scene=asset.KIND_SCENE,.Plugin=0,.Texture=asset.KIND_TEXTURE,.Animation=asset.KIND_ANIMATION,.Sound=asset.KIND_SOUND,.Ui=asset.KIND_UI}
 CONTENT_PLUGIN_COLOR :: ui.Color{214,107,255,255} // of every kind of a plugin
-PREFAB_ASSET_COLOR :: ui.Color{63,126,255,255}    // of a .scene whose header says Prefab
+PREFAB_ASSET_COLOR :: ui.Color{63,126,255,255}
 
 CONTENT_ROW :: f32(28)        // a row of the list
 CONTENT_CONTROL :: f32(28)    // the row of the search and its buttons
@@ -89,6 +89,7 @@ asset_color :: proc "contextless" (kind:asset.Fourcc) -> ui.Color {
     case asset.KIND_MATERIAL:      return {64,192,64,255}   // Material
     case asset.KIND_TEXTURE:       return {192,64,64,255}   // Texture
     case asset.KIND_ANIMATION:     return {80,123,72,255}   // Animation Sequence
+    case asset.KIND_PREFAB:        return PREFAB_ASSET_COLOR
     case asset.KIND_SCENE:         return {255,156,0,255}   // Level
     case asset.KIND_SOUND:         return {97,85,212,255}   // Sound Wave
     case asset.KIND_SOUND_SET:     return {120,105,230,255} // Sound Cue
@@ -111,24 +112,11 @@ asset_kind_color :: proc(s:^Session,kind:asset.Fourcc) -> ui.Color {
 // Skeletal Mesh for a mesh on a skeleton, and its own for a prefab.
 asset_file_color :: proc(s:^Session,file:^asset.Registry_File) -> ui.Color {
     if file.kind==asset.KIND_MESH && asset.registry_skeleton(&s.app.assets.registry,file)!={} {return {241,163,241,255}}
-    if asset.registry_prefab(file) {return PREFAB_ASSET_COLOR}
     return asset_kind_color(s,file.kind)
-}
-
-// The icon of an asset of the registry, with the color of its type.
-asset_file_icon :: proc(s:^Session,file:^asset.Registry_File) -> (icon:ui.Icon,color:ui.Color) {
-    if asset.registry_prefab(file) {return .Prefab,PREFAB_ASSET_COLOR}
-    return asset_icon(s,file.kind)
-}
-
-// The type of an asset of the registry as a tooltip says it.
-asset_file_label :: proc(s:^Session,file:^asset.Registry_File) -> string {
-    return "Prefab" if asset.registry_prefab(file) else asset_kind_label(s,file.kind)
 }
 
 // The family of an asset of the registry, as the filters of the browser take it.
 content_file_category :: proc "contextless" (file:^asset.Registry_File) -> Content_Category {
-    if asset.registry_prefab(file) {return .Prefab}
     category,_:=content_category(file.kind)
     return category
 }
@@ -147,6 +135,7 @@ asset_engine_icon :: proc "contextless" (kind:asset.Fourcc) -> ui.Icon {
     case asset.KIND_MESH:          return .Mesh
     case asset.KIND_MATERIAL:      return .Sphere
     case asset.KIND_TEXTURE:       return .Texture
+    case asset.KIND_PREFAB:        return .Prefab
     case asset.KIND_SCENE:         return .Scene
     case asset.KIND_ANIMATION:     return .Rotate
     case asset.KIND_SOUND,asset.KIND_SOUND_SET: return .Sound
@@ -171,6 +160,7 @@ asset_type_label :: proc(kind:asset.Fourcc) -> string {
     case asset.KIND_MESH:          return "Mesh"
     case asset.KIND_MATERIAL:      return "Material"
     case asset.KIND_TEXTURE:       return "Texture"
+    case asset.KIND_PREFAB:        return "Prefab"
     case asset.KIND_SCENE:         return "Scene"
     case asset.KIND_ANIMATION:     return "Animation"
     case asset.KIND_SKELETON:      return "Skeleton"
@@ -192,6 +182,7 @@ content_category :: proc "contextless" (kind:asset.Fourcc) -> (category:Content_
     case asset.KIND_MATERIAL: return .Material,true
     case asset.KIND_TEXTURE:  return .Texture,true
     case asset.KIND_ANIMATION:return .Animation,true
+    case asset.KIND_PREFAB:   return .Prefab,true
     case asset.KIND_SCENE:    return .Scene,true
     case asset.KIND_SOUND,asset.KIND_SOUND_SET: return .Sound,true
     case asset.KIND_UI,asset.KIND_FONT,asset.KIND_STRINGS,asset.KIND_PROMPTS: return .Ui,true
@@ -707,10 +698,10 @@ content_variant_base :: proc(registry:^asset.Registry,types:^asset.Types,file:^a
     return base_id
 }
 
-// Whether an asset is used by another. A scene that is no prefab is never unused: nothing holds it.
+// Whether an asset is used by another. Levels can be opened directly.
 @(private)
 content_referenced :: proc(c:^Content,file:^asset.Registry_File) -> bool {
-    if file.kind==asset.KIND_SCENE && !asset.registry_prefab(file) {return true}
+    if file.kind==asset.KIND_SCENE {return true}
     _,found:=slice.binary_search_by(c.referenced[:],file.id,proc(a,b:base.Asset_Id) -> slice.Ordering {
         if a==b {return .Equal}
         return .Less if a[0]<b[0] || a[0]==b[0] && a[1]<b[1] else .Greater
@@ -1303,7 +1294,6 @@ content_create_id :: proc(g:^Editor_Ui) -> ui.Id {return shell_id(g,"content_cre
 @(private)
 content_create_icon :: proc(s:^Session,kind:asset.Fourcc) -> (icon:ui.Icon,color:ui.Color) {
     if kind==ASSET_CREATE_FOLDER {return ui.icon_user(u8(User_Icon.Folder)),ui.tone(s.gui.ctx,"text_muted")}
-    if kind==ASSET_CREATE_PREFAB {return .Prefab,PREFAB_ASSET_COLOR}
     return asset_icon(s,kind)
 }
 
@@ -1621,7 +1611,7 @@ content_created :: proc(s:^Session,registry:^asset.Registry) {
     c.selected,c.selected_clip,c.reveal=file.id,0,file.id
     content_used(s,file.id)
     switch {
-    case file.kind==asset.KIND_SCENE: if s.mode==.Edit {file_open_path(s,file.path)}
+    case asset.scene_kind(file.kind): if s.mode==.Edit {file_open_path(s,file.path)}
     case asset_document_opens(s,file.kind): asset_document_open(s,file.id)
     }
 }
@@ -1689,14 +1679,15 @@ content_settings_build :: proc(s:^Session,content_view:bool) {
 @(private)
 // points: the side it is shown at. clip: of an animation, from 1; 0: the asset.
 content_preview :: proc(s:^Session,file:^asset.Registry_File,points:f32,clip:u32=0) -> (icon:ui.Icon,color:ui.Color,quad:ui.Quad) {
-    icon,color=asset_file_icon(s,file)
+    icon,color=asset_icon(s,file.kind)
     a:=s.app.assets
     if a.renderer==nil {return}
     switch file.kind {
     case asset.KIND_MATERIAL:  quad=preview_material(s,file.id,points)
     case asset.KIND_MESH:      quad=preview_geometry(s,.None,file.id,points)
     case asset.KIND_TEXTURE:   quad=preview_texture(s,file.id,points)
-    case asset.KIND_SCENE:     quad=preview_document(s,file.id,points) if asset.registry_prefab(file) else preview_scene(s,file.id,points)
+    case asset.KIND_PREFAB:    quad=preview_document(s,file.id,points)
+    case asset.KIND_SCENE:     quad=preview_scene(s,file.id,points)
     case:                      quad=preview_provided(s,file,clip,points)
     }
     if quad.kind!=.Solid {icon=.None}
@@ -1892,7 +1883,7 @@ asset_frame :: proc(s:^Session,side:f32,color,stroke:ui.Color,stroke_width:f32,q
     if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),direction=.Column,padding={1,1,1,1},fill=CONTENT_FRAME,stroke=stroke,stroke_width=stroke_width,radius=radius if radius>=0 else (4 if side>24 else 3)}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,align_x=.Center,align_y=.Center}) {
             if quad.kind!=.Solid {
-                inner:=side-2 if kind==asset.KIND_TEXTURE || kind==asset.KIND_SCENE else side*(0.78 if kind==asset.KIND_MATERIAL else 0.86)
+                inner:=side-2 if kind==asset.KIND_TEXTURE || asset.scene_kind(kind) else side*(0.78 if kind==asset.KIND_MATERIAL else 0.86)
                 ui.image(ctx,{quad=quad,tint=ui.WHITE,width=ui.fixed(min(inner,side-2)),height=ui.fixed(min(inner,side-2-CONTENT_BAR))})
             } else if icon!=.None {ui.icon(ctx,icon,icon_color,side*0.42)}
         }
@@ -1955,10 +1946,10 @@ content_item_tip :: proc(s:^Session,card:Content_Card,file:^asset.Registry_File)
     if card.clip>0 {return "Clip"}
     if content_part(registry,file) {
         owner,_:=asset.registry_find(registry,file.owner)
-        return fmt.tprintf("%s, in %s",asset_file_label(s,file),asset_name(owner.path))
+        return fmt.tprintf("%s, in %s",asset_kind_label(s,file.kind),asset_name(owner.path))
     }
-    if agent:=ai_asset_mark(s,file.path);agent!=nil {return fmt.tprintf("%s · %s",asset_file_label(s,file),ai_chat_title(base.text_get(agent.title[:])))}
-    return asset_file_label(s,file)
+    if agent:=ai_asset_mark(s,file.path);agent!=nil {return fmt.tprintf("%s · %s",asset_kind_label(s,file.kind),ai_chat_title(base.text_get(agent.title[:])))}
+    return asset_kind_label(s,file.kind)
 }
 
 // The mark of an asset a unit changed and that waits for review, in the color of its agent.
@@ -2180,7 +2171,6 @@ content_category_color :: proc "contextless" (category:Content_Category) -> ui.C
     kinds:=CONTENT_CATEGORY_KINDS
     #partial switch category {
     case .Plugin: return CONTENT_PLUGIN_COLOR
-    case .Prefab: return PREFAB_ASSET_COLOR
     }
     return asset_color(kinds[category])
 }
@@ -2441,7 +2431,7 @@ content_asset_action :: proc(s:^Session,w:core.World_Ref,card:Content_Card,it:ui
     // While an asset document covers the scene, a click does nothing to it.
     scene:=!scene_covered(s)
     switch {
-    case it.double && s.mode!=.Play && file.kind!=asset.KIND_SCENE && asset_document_opens(s,file.kind):
+    case it.double && s.mode!=.Play && !asset.scene_kind(file.kind) && asset_document_opens(s,file.kind):
         g.drag,g.placement={},{}
         content_used(s,file.id)
         asset_document_open(s,file.id)
@@ -2451,7 +2441,7 @@ content_asset_action :: proc(s:^Session,w:core.World_Ref,card:Content_Card,it:ui
             material_assign(s,w,meshes[:],file.id)
         }
     case it.clicked && s.mode!=.Play && scene && asset_kind_click(s,w,file):
-    case file.kind==asset.KIND_SCENE && it.double && s.mode==.Edit:
+    case asset.scene_kind(file.kind) && it.double && s.mode==.Edit:
         g.drag,g.placement={},{}
         content_used(s,file.id)
         return file.path
@@ -2493,9 +2483,9 @@ content_menu :: proc(s:^Session,w:core.World_Ref) -> (open:string) {
     if ui.popup(ctx,popup,{min_width=200}) {
         ui.id_push(ctx,popup)
         defer ui.id_pop(ctx)
-        document:=file.kind==asset.KIND_SCENE
+        document:=asset.scene_kind(file.kind)
         opens:=document?s.mode==.Edit && collab_can_open(s):s.mode!=.Play && asset_document_opens(s,file.kind)
-        icon,_:=asset_file_icon(s,file)
+        icon,_:=asset_icon(s,file.kind)
         if ui.menu_item(ctx,ui.id(ctx,"open"),"Open",{icon=icon,disabled=!opens}) {
             g.drag,g.placement={},{}
             content_used(s,file.id)

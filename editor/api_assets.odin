@@ -68,7 +68,6 @@ Api_Asset_Entry :: struct {
     path:string `mirai:"label=Under the asset folder"`,
     asset:base.Asset_Id,
     kind:string `mirai:"label=The name of its kind (mesh; texture; material...); other for a kind this build does not know"`,
-    prefab:bool `mirai:"optional,label=Of a scene: whether it has exactly one root, which makes it a prefab that scene.write with prefab and scene.spawn place"`,
     size:int `mirai:"label=Bytes of the file"`,
     dependencies:int `mirai:"label=Assets it uses"`,
     used_by:int `mirai:"label=Files that use it"`,
@@ -254,7 +253,7 @@ api_asset_list :: proc(s:^Session,call:^api.Call) {
         if folder!="" && !strings.has_prefix(file.path,folder) {continue}
         r.total+=1
         if r.total<=params.offset || len(entries)>=params.limit {continue}
-        append(&entries,Api_Asset_Entry{file.path,file.id,api_asset_kind_name(s,file.kind),asset.registry_prefab(&file),int(file.size),int(file.dependency_count),len(asset.registry_dependents(registry,file.id)),file.owner})
+        append(&entries,Api_Asset_Entry{file.path,file.id,api_asset_kind_name(s,file.kind),int(file.size),int(file.dependency_count),len(asset.registry_dependents(registry,file.id)),file.owner})
     }
     missing:=make([dynamic]asset.Registry_Missing,context.temp_allocator)
     asset.registry_missing(registry,&missing)

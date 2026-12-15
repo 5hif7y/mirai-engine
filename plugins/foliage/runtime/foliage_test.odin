@@ -150,7 +150,7 @@ batch_instances_carry_the_frame_of_their_graph :: proc(t:^testing.T) {
 every_cell_of_a_graph_collides_and_what_is_taken_out_leaves_alone :: proc(t:^testing.T) {
     w:physics.Physics_State
     if !testing.expect(t,physics.test_state_make(&w)) {return}
-    defer physics.state_destroy(&w)
+    defer physics.physics_state_free(&w)
     g:pcg.Pcg_Generated
     defer pcg.pcg_generated_free(&g)
     e:=core.Entity(42)
@@ -226,7 +226,7 @@ every_cell_of_a_graph_collides_and_what_is_taken_out_leaves_alone :: proc(t:^tes
 // The collision of the foliage names bodies of the simulation, and copies
 // with it: in a copy for Play or a rollback the same cells keep the bodies
 // the copied simulation has, and building them again makes none. A copy
-// without it (copy=false) would find none of its own and make every body
+// without it (transient) would find none of its own and make every body
 // twice, the copied ones left with nobody to take them away.
 @(test)
 the_collision_of_the_foliage_copies_with_the_simulation :: proc(t:^testing.T) {
@@ -235,7 +235,7 @@ the_collision_of_the_foliage_copies_with_the_simulation :: proc(t:^testing.T) {
     for c in cases {
         w:physics.Physics_State
         if !testing.expect(t,physics.test_state_make(&w)) {return}
-        defer physics.state_destroy(&w)
+        defer physics.physics_state_free(&w)
         g:pcg.Pcg_Generated
         defer pcg.pcg_generated_free(&g)
         e:=core.Entity(42)
@@ -251,8 +251,8 @@ the_collision_of_the_foliage_copies_with_the_simulation :: proc(t:^testing.T) {
         physics_owner_build(&fp,&w,&collision,e,graph,32,frame,shapes[:])
         testing.expect(t,w.world.body_count==2 && w.world.shape_count==3 && physics_bytes(&fp)>size_of(Foliage_Physics))
         copied:physics.Physics_State
-        defer physics.state_destroy(&copied)
-        if !testing.expect(t,physics.state_copy(&copied,&w)) {return}
+        defer physics.physics_state_free(&copied)
+        if !testing.expect(t,physics.physics_state_copy(&copied,&w)) {return}
         cfp:Foliage_Physics
         defer core.value_free(&cfp,type_info_of(Foliage_Physics))
         if c.with {testing.expect(t,core.value_copy(&cfp,&fp,type_info_of(Foliage_Physics)))}
@@ -280,7 +280,7 @@ the_collision_of_the_foliage_copies_with_the_simulation :: proc(t:^testing.T) {
 rocks_collide_as_one_hull_each_instance_scales :: proc(t:^testing.T) {
     w:physics.Physics_State
     if !testing.expect(t,physics.test_state_make(&w)) {return}
-    defer physics.state_destroy(&w)
+    defer physics.physics_state_free(&w)
     g:pcg.Pcg_Generated
     defer pcg.pcg_generated_free(&g)
     e:=core.Entity(5)
@@ -343,7 +343,7 @@ the_parts_of_a_prefab_are_its_shown_meshes_placed_from_its_root :: proc(t:^testi
     prefab:asset.Scene
     testing.expect_value(t,asset.scene_init(&prefab,&types,{0xf0,0xf1}),asset.Error.None)
     defer asset.scene_destroy(&prefab)
-    prefab.doc.flags+={.Prefab}
+    prefab.doc.kind=asset.KIND_PREFAB
     asset.scene_entity_add(&prefab,1,0,"Tree")
     asset.scene_entity_add(&prefab,2,1,"Trunk")
     asset.scene_entity_add(&prefab,3,2,"Crown")

@@ -99,7 +99,7 @@ collider_round_fits :: proc "contextless" (collider:Collider,scale:[3]f32) -> bo
 // (collider_tree_give), or one built in that tick.
 // Plain shared data: no world holds it, so a rollback or a copy reads the
 // same; a tick that resimulates waits for the job instead of waiting a tick.
-@(storage,host,shared,free="collider_meshes_destroy")
+@(storage,life="host",shared,replay_driver="cache")
 Collider_Meshes :: struct {
     entries:map[Collider_Mesh_Key]^Collider_Mesh,
     files:map[Mesh_File_Key]^Mesh_File,
@@ -156,9 +156,12 @@ Mesh_File :: struct {
 }
 
 @(private)
-collider_meshes_prune :: proc(meshes:^Collider_Meshes,assets:^host.Assets) {
+collider_meshes_prune :: proc(meshes:^Collider_Meshes,app:^host.App) {
+    assets:=app.assets
     structure:=assets!=nil?assets.structure:0
     if meshes.structure==structure {return}
+    prune:=host.profile_part(app,"physics mesh pruning")
+    defer base.profile_end(prune)
     meshes.structure=structure
     gone:=make([dynamic]Collider_Mesh_Key,context.temp_allocator)
     for key,entry in meshes.entries {
@@ -174,7 +177,7 @@ collider_meshes_prune :: proc(meshes:^Collider_Meshes,assets:^host.Assets) {
 
 // Frees the meshes, once the jobs under way end. The generated world has no destructor for a storage, so
 // whoever owns the application calls it.
-collider_meshes_destroy :: proc(meshes:^Collider_Meshes) {
+collider_meshes_free :: proc(meshes:^Collider_Meshes) {
     if meshes.js!=nil && jobs.pending(&meshes.counter) {jobs.wait(meshes.js,jobs.OWNER,&meshes.counter)}
     for _,entry in meshes.entries {collider_mesh_free(entry)}
     for _,file in meshes.files {mesh_file_free(file)}

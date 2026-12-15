@@ -35,7 +35,7 @@ gallery_player_fall :: proc(players:^core.Table(Gallery_Player,.Read),worlds:^co
 
 // E at a station: frame its panel, or drive the spider; E again, or at the spider, gives the
 // walk back to Mirai.
-@(step="fixed")
+@(step="fixed",stale="Animation_Gallery Gallery_Panel")
 gallery_interact :: proc(players:^core.Table(Gallery_Player),gallery:^core.Table(Animation_Gallery,.Read),panels:^core.Table(Gallery_Panel,.Read),worlds:^core.Table(core.World_Transform,.Read),seats:^core.Table(inp.Seat,.Read),actions:inp.Input_Of(Action),requests:^inp.Seat_Requests,cameras:^cam.Camera_Requests) {
     for row in 0..<core.count(players) {
         player:=core.at(players,row)
@@ -80,7 +80,7 @@ GALLERY_PLAQUE_DISTANCE :: 10 // m from the body of the player within which the 
 
 // The plaques show near the body of the player and a panel only while its player adjusts it: a
 // widget without size is not drawn.
-@(step="fixed")
+@(step="fixed",stale="Gallery_Panel")
 gallery_widgets :: proc(players:^core.Table(Gallery_Player,.Read),labels:^core.Table(Gallery_Label,.Read),panels:^core.Table(Gallery_Panel,.Read),widgets:^core.Table(gui.World_Widget),worlds:^core.Table(core.World_Transform,.Read),seats:^core.Table(inp.Seat,.Read)) {
     player,found:=core.first(players)
     if !found {return}

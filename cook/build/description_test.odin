@@ -9,13 +9,6 @@ import "mirai:std/base"
 
 @(test)
 component_descriptions_preserve_quoted_text_in_both_generated_worlds :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"description")
-    if folder=="" {return}
-    engine:=project.path(folder,"engine",allocator=context.temp_allocator)
-    game:=project.path(folder,"project",allocator=context.temp_allocator)
-    for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"game",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
-    }
     source:=`package core
 @(component, description="Uses a \"pose\".\nShared rig.")
 Described :: struct {value:f32}
@@ -30,8 +23,8 @@ Commented :: struct {
     a,b:f32,   // both
 }
 `
-    testing.expect(t,os.write_entire_file(project.path(engine,"core","data.odin",allocator=context.temp_allocator),source)==nil)
-    p:=project.Project{root=game,engine_root=engine}
+    p,ok:=contracts_project(t,"description",source)
+    if !ok {return}
     output:=world_generate(&p,context.temp_allocator)
     if !testing.expect_value(t,len(output.errors),0) {return}
     description:=fmt.tprintf("%q","Uses a \"pose\".\nShared rig.")
@@ -57,8 +50,10 @@ the_components_a_folder_declares_are_read_without_building_it :: proc(t:^testing
 Module :: struct {}
 @(component, description="Where it \"joins\".")
 Port :: struct {sealed:bool}
-@(component,derived)
+@(component,life="runtime")
 Port_State :: struct {open:bool}
+@(component,life="save")
+Port_History :: struct {ticks:u32}
 @(storage)
 Hulls :: struct {seen:u64}
 Plain :: struct {value:f32}
@@ -77,51 +72,31 @@ Plain :: struct {value:f32}
 // field and the tags there are, in any struct of a package the world reads.
 @(test)
 a_tag_that_is_not_one_is_an_error_of_the_build :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"tags")
-    if folder=="" {return}
-    engine:=project.path(folder,"engine",allocator=context.temp_allocator)
-    game:=project.path(folder,"project",allocator=context.temp_allocator)
-    for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"game",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
-    }
     source:="package core\n@(component)\nTagged :: struct {\n    reach:f32 `mirai:\"min=0,unit=m,label=How far, in a line\"`,\n    speed:f32 `mirai:\"min=0,unti=m/s\"`,\n}\nPlain :: struct {inner:struct {limit:f32 `mirai:\"max=high\"`}}\n"
-    testing.expect(t,os.write_entire_file(project.path(engine,"core","data.odin",allocator=context.temp_allocator),source)==nil)
-    p:=project.Project{root=game,engine_root=engine}
+    p,ok:=contracts_project(t,"tags",source)
+    if !ok {return}
     output:=world_generate(&p,context.temp_allocator)
     wanted:=[][]string{{"data.odin(5:","Tagged.speed",`"unti" is not a tag of a field`,"unit="},{"data.odin(7:","Plain.limit","max="}}
     for want in wanted {
-        found:=false
-        for message in output.errors {
-            whole:=true
-            for part in want {whole&&=strings.contains(message,part)}
-            found||=whole
-        }
-        testing.expectf(t,found,"no error says %v: %v",want,output.errors)
+        testing.expectf(t,errors_have(output.errors,..want),"no error says %v: %v",want,output.errors)
     }
     testing.expect_value(t,len(output.errors),len(wanted))
 }
 
-// @(storage,setting) is a setting of the project and setting="machine" one of
+// @(storage,life="setting") is a setting of the project and life="machine" one of
 // the machine; any other kind is an error that says what to write.
 // @(storage,scene) is no more: the message says to make it a component.
 @(test)
 settings_are_of_the_project_or_of_the_machine :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"setting")
-    if folder=="" {return}
-    engine:=project.path(folder,"engine",allocator=context.temp_allocator)
-    game:=project.path(folder,"project",allocator=context.temp_allocator)
-    for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"game",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
-    }
-    file:=project.path(engine,"core","data.odin",allocator=context.temp_allocator)
     source:=`package core
-@(storage,setting)
+@(storage,life="setting")
 Rules :: struct {value:f32}
-@(storage,setting="machine")
+@(storage,life="machine")
 Quality :: struct {value:f32}
 `
-    testing.expect(t,os.write_entire_file(file,source)==nil)
-    p:=project.Project{root=game,engine_root=engine}
+    p,ok:=contracts_project(t,"setting",source)
+    if !ok {return}
+    file:=project.path(p.engine_root,"core","data.odin",allocator=context.temp_allocator)
     output:=world_generate(&p,context.temp_allocator)
     if !testing.expect_value(t,len(output.errors),0) {return}
     for text in ([]string{output.game_world,output.editor_world}) {
@@ -140,10 +115,10 @@ Quality :: struct {value:f32}
         testing.expect(t,strings.contains(text,`.World,.Machine,nil,false,for_device_quality,false,false,"",false,`),text)
     }
 
-    testing.expect(t,os.write_entire_file(file,"package core\n@(storage,setting=\"engine\")\nQuality :: struct {value:f32}\n")==nil)
+    testing.expect(t,os.write_entire_file(file,"package core\n@(storage,life=\"engine\")\nQuality :: struct {value:f32}\n")==nil)
     output=world_generate(&p,context.temp_allocator)
     if !testing.expect_value(t,len(output.errors),1) {return}
-    testing.expect(t,strings.contains(output.errors[0],`setting="engine"`) && strings.contains(output.errors[0],`@(storage,setting="machine")`),output.errors[0])
+    testing.expect(t,strings.contains(output.errors[0],`life="engine"`) && strings.contains(output.errors[0],`setting or machine`),output.errors[0])
 
     testing.expect(t,os.write_entire_file(file,"package core\n@(storage,scene)\nAmbient :: struct {value:f32}\n")==nil)
     output=world_generate(&p,context.temp_allocator)

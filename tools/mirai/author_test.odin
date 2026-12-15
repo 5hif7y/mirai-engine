@@ -3,6 +3,7 @@ package main
 import "core:slice"
 import "core:strings"
 import "mirai:cook/build"
+import "mirai:cook/workspace"
 import "core:testing"
 
 // mirai ui and mirai scene hand the author program of the engine the project
@@ -20,16 +21,39 @@ the_author_program_is_told_the_project_and_the_engine_it_works_with :: proc(t:^t
     testing.expect(t,slice.equal(command[:],[]string{"/m/.mirai/engine/dev/mirai-author","--project","/p","--engine","/m","scene","read","arena/main.scene","--out","main.json"}))
 }
 
-// Only reading an interface goes on without the library of the project; what
-// is missing or stale is refused with the command that builds it.
 @(test)
-a_command_that_reads_the_types_of_the_game_needs_its_library_current :: proc(t:^testing.T) {
+author_reflection_is_limited_to_runtime_checks_and_binding_queries :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
-    testing.expect(t,!author_needs_library("ui",{"read","hud/hud.ui"}))
-    testing.expect(t,!author_needs_library("ui",{"write","hud/hud.ui","hud.json"}) && author_needs_library("ui",{"check"}) && author_needs_library("scene",{"read","a.scene"}))
+    for kind in ([]string{"ui","scene","records","texts"}) {
+        for verb in ([]string{"read","write","patch","set","import","create","list"}) {
+            testing.expect(t,!workspace.author_runtime(kind,verb))
+        }
+        testing.expect_value(t,workspace.author_runtime(kind,"check"),kind!="texts")
+    }
+    testing.expect(t,workspace.author_runtime("ui","paths"))
     testing.expect_value(t,author_library_problem(.Current,"/p",true),"")
     for state in ([]build.Target_State{.Missing,.Stale}) {
         problem:=author_library_problem(state,"/p",true)
         testing.expect(t,strings.contains(problem,`mirai build editor "/p"`),problem)
     }
+}
+
+@(test)
+author_revision_is_one_explicit_condition_on_a_scene_edit :: proc(t:^testing.T) {
+    for verb in ([]string{"write","patch"}) {
+        for flag in ([]string{"--revision","--if-revision"}) {
+            token,rest,ok:=workspace.author_revision_take("scene",{verb,"a.scene",flag,"r1","a.json"})
+            testing.expect(t,ok && token=="r1" && slice.equal(rest,[]string{verb,"a.scene","a.json"}))
+        }
+    }
+    for args in ([][]string{
+        {"read","--revision","r1"},{"patch","--revision"},{"write","--revision",""},
+        {"write","--revision","r1","--revision","r2"},{"patch","--revision","--out"},
+        {"patch","--if-revision","r1","--revision","r2"},{"patch","--if-revision"},
+    }) {
+        _,_,ok:=workspace.author_revision_take("scene",args)
+        testing.expect(t,!ok)
+    }
+    _,_,ok:=workspace.author_revision_take("ui",{"write","--revision","r1"})
+    testing.expect(t,!ok)
 }

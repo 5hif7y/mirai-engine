@@ -1,26 +1,28 @@
 # Interfaces and scenes as text
 
-A `.ui` in `assets/` is UTF-8 JSON. Edit it directly or use the UI commands. Keep the top-level
-`"version": 1` and `id` unchanged so scenes and widgets keep their references. Cooking writes a
-binary copy for the game. A `.scene` stores binary data and the scene commands read and write its
-text representation.
+Edit UTF-8 JSON `.ui` files directly or with `mirai ui`. Preserve `"version": 1` and `id` so
+references stay valid. Cooking writes a binary copy. `mirai scene` converts binary `.scene` and
+`.prefab` files to text. These commands work offline, as do `mirai records` and `mirai texts`. Use
+`mirai rpc` with an open editor for visual VFX (`.particle`) and animation (`.character`) edits.
 
 ## The loop
 
 ```sh
-mirai build editor .                              # once, and again after the code changes
 mirai scene read arena/main.scene --out main.json # the document of the scene
 mirai scene write arena/main.scene main.json      # the scene says the document
+mirai scene patch arena/main.scene delta.json     # merge changes into an existing scene
 mirai ui write hud/score.ui score.json            # an asset that does not exist is made
-mirai play test .                                 # the scenarios of tests/scenarios
 ```
 
-- `read <asset>` prints the document, or writes it to `--out`: start from it.
-- `mirai ui write` and `mirai ui patch` check document structure without a game build. A new file
-  gets an id automatically. Existing files keep theirs.
-- After changing game code, run `mirai build editor .` and `mirai ui check` to validate all
-  bindings. Scene writes and `mirai scene check` also need a current build.
-- A failed write leaves the asset unchanged.
+- Repeat assets for `read`, asset/document pairs for `write` or `patch`, and key/language/text
+  triples for `texts set`. An open editor records a batch as one undo step. Offline writes are
+  atomic per file and stop on error. See [workspace ownership](whole-scene.md#as-a-file-of-text).
+- To guard an edit, copy the `revision` from `scene read` and pass it as `--revision R` or
+  `--if-revision R` on `scene write` or `scene patch`. The JSON field alone leaves it unguarded.
+- Scene commands refresh layouts and constant defaults automatically, even if unrelated code
+  fails to compile. Fix syntax errors in files that declare components. Use the editor when a
+  default requires compiled code.
+- Run `mirai build editor .` for `scene check`, `ui check`, `records check` or `ui paths`.
 
 ## An interface
 
@@ -36,9 +38,8 @@ A widget is a file of its own, named in `use` by its path under `assets/`. Writi
 
 ## A scene
 
-The entities at the top of the scene, nesting by `children`. It is the document `scene.write` of
-the editor takes and the `tree` of `scene.inspect` with `root` gives:
-one grammar, with or without an editor.
+Entities nest under `children`. The editor's `scene.write` takes the same document that
+`scene.inspect` with `root` returns in `tree`.
 
 ```json
 {"entities": [
@@ -47,7 +48,7 @@ one grammar, with or without an editor.
    "components": {"Material_Values": {"color": [0.35, 0.38, 0.42, 1]}, "Collider": {}}},
   {"name": "Lamp", "preset": "point_light", "position": [2, 3, 0],
    "components": {"Point_Light": {"intensity": 7}}},
-  {"name": "Hero", "prefab": "player/Player.scene", "position": [0, 1, 4]},
+  {"name": "Hero", "prefab": "player/Player.prefab", "position": [0, 1, 4]},
   {"name": "Hud", "components": {"UI_Screen": {"asset": "hud/score.ui"}}}
 ]}
 ```
@@ -59,7 +60,7 @@ one grammar, with or without an editor.
   of a plugin (`spawn`, `fog`...): it gives the components, and `components` changes their fields
   or adds others. A field left out starts as its component does. Every component an entity has
   is in its document; one with no field to show, a marker, is `{}`.
-- `prefab` with the path or the id of a `.scene` that has one entity at the top is a linked
+- `prefab` with the path or the id of a `.prefab` is a linked
   instance of it, placed the first time. What the document leaves out of it and of its children
   stays as the prefab gives it; what it says of them, by their names, the instance holds on its own.
 - An asset in a field is its path under `assets/` or its id. An entity in a field is the `id` of
@@ -72,8 +73,7 @@ one grammar, with or without an editor.
   fields it adds or changes, an entity says `"delete": true` to go and a component `null`.
   `"root"` names the one entity the document declares instead of the whole scene, by its name, a
   path `Parent/Child` or its id.
-- A prefab is a scene with one entity at the top: the same document, and no other kind of file.
-
+- A `.prefab` has one top-level entity. It shares the document layout of a `.scene`.
 
 ## Small edits
 

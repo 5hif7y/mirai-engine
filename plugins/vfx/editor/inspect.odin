@@ -101,7 +101,7 @@ Emitter_Overview :: struct {
 
 // Asks for the counters of every emitter of the pool back, in one readback.
 states_read :: proc(pass:^erender.Pass,sync:^vfx.Particle_Sync) -> bool {
-    if pass.world!=sync.world || sync.pool.slot_end==0 {return false}
+    if pass.world!=sync.world || sync.pool.stateful_count==0 {return false}
     buffer:=vfx.pool_buffer(&sync.pool,.State)
     return erender.pass_readback(pass,buffer,0,{READ_STATES,buffer.size})
 }
@@ -110,8 +110,15 @@ states_read :: proc(pass:^erender.Pass,sync:^vfx.Particle_Sync) -> bool {
 // the most particles alive first; false without memory for the list.
 pool_overview :: proc(renderer:^erender.Renderer,sync:^vfx.Particle_Sync,allocator:=context.temp_allocator) -> (list:[]Emitter_Overview,frame:u64,ok:bool) {
     pool:=&sync.pool
-    data,read_frame,read:=erender.readback(renderer,sync.world_id,READ_STATES)
-    states:=([^]vfx.Gpu_State)(raw_data(data))[:len(data)/size_of(vfx.Gpu_State)] if read else nil
+    states:[]vfx.Gpu_State
+    if pool.stateful_count==0 {
+        frame=pool.frame
+    } else if renderer!=nil {
+        if data,at,read:=erender.readback(renderer,sync.world_id,READ_STATES);read {
+            states=([^]vfx.Gpu_State)(raw_data(data))[:len(data)/size_of(vfx.Gpu_State)]
+            frame=at
+        }
+    }
     error:mem.Allocator_Error
     list,error=make([]Emitter_Overview,pool.order_count,allocator)
     if error!=nil {return nil,0,false}
@@ -120,10 +127,11 @@ pool_overview :: proc(renderer:^erender.Renderer,sync:^vfx.Particle_Sync,allocat
         row:=&list[i]
         row^={id=s.id,owner=s.desc.owner,slot=u32(at),capacity=s.capacity,program=s.desc.program.id,paused=s.desc.paused}
         row.bytes=vfx.emitter_bytes(pool,int(at))
-        if int(at)<len(states) {row.alive,row.dead=min(states[at].alive,s.capacity),min(states[at].dead,s.capacity)}
+        if s.stateless {row.alive=u32(analytical_particles(&s.desc,s.stateless_count,nil))}
+        else if int(at)<len(states) {row.alive,row.dead=min(states[at].alive,s.capacity),min(states[at].dead,s.capacity)}
     }
     slice.sort_by(list,proc(a,b:Emitter_Overview) -> bool {return a.alive>b.alive || a.alive==b.alive && a.id<b.id})
-    return list,read_frame,true
+    return list,frame,true
 }
 
 // ---------------------------------------------------------------- values that are not finite

@@ -13,7 +13,7 @@ import "mirai:std/base"
 import phys "plugins:physics/runtime"
 
 @(private)
-@(test_world,host="Settle_Test_Shared",editor="Settle_Test_Editor")
+@(test_world,shared="Settle_Test_Shared",editor="Settle_Test_Editor")
 Settle_Test_World :: struct {
     using world:Test_World,
     using physics:phys.Test_Physics,
@@ -79,7 +79,7 @@ settle_test_open :: proc(t:^testing.T,f:^Settle_Test) -> bool {
 
 @(private="file")
 settle_test_close :: proc(f:^Settle_Test) {
-    drop_free(&f.tool)
+    drop_tool_free(&f.tool)
     history.edits_free(&f.edits)
     delete(f.selection.entities)
     core.world_destroy(&f.info,.World,&f.world)
@@ -113,7 +113,7 @@ settle_drops_only_the_given_entities_to_rest_as_one_undo_step :: proc(t:^testing
     low:=settle_test_box(&f,"Low",{0,1,0},{1,1,1},true)
     high:=settle_test_box(&f,"High",{0.1,3,0},{1,1,1},true,phys.RIGID_BODY_STATIC)
     w:=editor.edited_world(&f.session)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     before_low,before_high:=editor.entity_world(w,low),editor.entity_world(w,high)
     rested:[2]bool
     ran,at,problem:=editor.simulate_until_rest(&f.session,{low,high},SETTLE_TICKS,rested[:])
@@ -154,7 +154,7 @@ settle_refuses_what_cannot_fall_and_says_why_a_fall_did_not_rest :: proc(t:^test
     core.destroy(&f.world.entities,gone)
     core.settle(&f.info,&f.world,nil)
     w:=editor.edited_world(&f.session)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     Case :: struct {name:string,moving:[]core.Entity,ticks:int,mode:editor.Mode,at:int}
     cases:=[?]Case{
         {"no entities",{},SETTLE_TICKS,.Edit,-1},
@@ -224,7 +224,7 @@ drop_gesture_settles_live_as_physics_settle_and_cancel_leaves_the_document :: pr
         if !settle_test_open(t,f) {return}
         _=settle_test_box(f,"Floor",{0,-0.5,0},{20,1,20},true)
         w:=editor.edited_world(&f.session)
-        history.edits_reset(&f.edits,w)
+        history.edits_rebase(&f.edits,w)
         editor.tool_set(&f.session,DROP_TOOL,true)
         f.tool={ready=true,mesh={shape=.Cube},scale=1,speed=5,height=1,bounds={{-0.5,-0.5,-0.5},{0.5,0.5,0.5}},measured=true}
         if !testing.expect_value(t,drop_one(&f.session,&f.tool,{0,0,0}),"") {return}

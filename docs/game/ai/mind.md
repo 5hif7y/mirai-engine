@@ -32,50 +32,68 @@ seen :: proc(w:Senses, e:core.Entity) -> (subject:core.Entity, at:[3]f32, sure:f
     return core.Entity(best.subject), best.position, best.confidence, here
 }
 
-@(mind="zombie") // the name its agents say in Mind_Agent.mind
-zombie_think :: proc(t:^ai.Think(Zombie_Act), w:Senses) { // only reads and proposes
+@(params)
+Zombie_World :: struct {
+    world:behavior.Mind_World,
+    senses:Senses,
+}
+
+@(step="fixed", server, stale="Nav_Far")
+zombie_think :: proc(params:Zombie_World) {
+    acts := [Zombie_Act]proc(p:^Zombie_World, a:^ai.Act(Zombie_Act)) -> ai.Status{
+        .Patrol=zombie_patrol, .Chase=zombie_chase, .Bite=zombie_bite,
+    }
+    behavior.minds_run(params, "zombie", &acts, zombie_propose)
+}
+
+zombie_propose :: proc(p:^Zombie_World, t:^ai.Think(Zombie_Act)) {
     ai.propose(t, .Patrol, 0.1)
-    subject, at, sure, here := seen(w, behavior.agent(t))
+    subject, at, sure, here := seen(p.senses, behavior.agent(t))
     if subject == core.NONE || sure < 0.2 {return}
-    ai.propose(t, .Chase, 0.5)
+    ai.propose_factors(t, .Chase, 0.5, ai.factor("confidence", sure, 1))
     if linalg.length(at-here) < 1.8 && ai.reserve_free(t, subject, BITERS) {
         ai.propose(t, .Bite, 1)
     }
 }
 
-@(act="Patrol")
-zombie_patrol :: proc(a:^ai.Act(Zombie_Act)) -> ai.Status {return behavior.patrol_act(a)}
+zombie_patrol :: proc(p:^Zombie_World, a:^ai.Act(Zombie_Act)) -> ai.Status {
+    return behavior.patrol_act(a)
+}
 
-@(act="Chase")
-zombie_chase :: proc(a:^ai.Act(Zombie_Act), w:Senses) -> ai.Status {
-    subject, _, _, _ := seen(w, behavior.agent(a))
+zombie_chase :: proc(p:^Zombie_World, a:^ai.Act(Zombie_Act)) -> ai.Status {
+    subject, _, _, _ := seen(p.senses, behavior.agent(a))
     return behavior.chase_act(a, subject, 1.2) // follows a new subject; Exit stops the agent
 }
 
-@(act="Bite")
-zombie_bite :: proc(a:^ai.Act(Zombie_Act), w:Senses) -> ai.Status {
+zombie_bite :: proc(p:^Zombie_World, a:^ai.Act(Zombie_Act)) -> ai.Status {
     if a.phase == .Enter {
-        subject, _, _, _ := seen(w, behavior.agent(a))
+        subject, _, _, _ := seen(p.senses, behavior.agent(a))
         if !ai.token_take(a, u64(subject), BITERS) {return .Failure} // released on Exit
     }
     return ai.after(a, 0.8)
 }
 ```
 
-- The engine runs the mind on the server in a `fixed` step named after its `think`
-  (`zombie_think`), only while the world plays; other steps order against it with `after` and
-  `before`. What each procedure receives after its first parameter is bound as for a step.
-- Every value of the enum has one `@(act)`; one procedure may run several (`@(act="Chase
-  Circle")`, then `a.action` says which). The build fails with what to write otherwise.
+- The fixed server step calls `behavior.minds_run` once per tick. Its name argument matches
+  `Mind_Agent.mind`. Order other steps against `zombie_think` with `after` and `before`.
+- Put `world:behavior.Mind_World` first in the parameter group. Callbacks receive a pointer
+  to that group. Use it only during the call.
+- Give every enum value a procedure in `acts`. Several values can share one procedure and use
+  `a.action` to tell which one is running.
 - `behavior.agent(a)` is the agent; the helpers of `behavior` (`move_act`, `chase_act`,
   `patrol_act`, `path_status`, `agent_path`) read their mind through `a` or `t`. An action shows
   what it does with `anim.play` and `anim.look` ([animation](../animation.md)).
+- A loaded chase requests its follow path again when the saved target resolves and navigation
+  has no matching path. A loaded trip to an offer also resumes from an idle path.
 - An enum holds up to 32 actions and a game declares as many minds as it needs.
 - A far agent thinks every few ticks (its action runs every tick). Noticing someone and the
   events of its path wake it to think at its next tick; so does `behavior.wake(wakes, agent)`
   from a step that binds `^behavior.Mind_Wakes` (damage, an order).
 - Setting `Mind_Agent.mind` to another mind (a boss's next phase) exits the running action
   (`Aborted`) with the old mind's procedures before the new mind decides.
+
+- See [frame memory and plans](decisions.md) to store a target, run a sequence and inspect
+  why an action won.
 
 ## Patrol
 

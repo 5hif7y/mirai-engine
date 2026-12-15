@@ -16,51 +16,49 @@ import "mirai:ui"
 Commands_Test :: struct {
     world:Shell_Test_World,
     ctx:ui.Context,
-    g:Editor_Ui,
+    using edited:Test_Session,
     app:host.App,
-    viewport:Viewport,
-    selection:history.Selection,
     inspector:Inspector,
-    edits:history.Edits,
-    document:Document,
     build:Build_State,
     ai:Ai,
     finder:Finder,
     graphics:Graphics,
     materials:Materials,
     content:Content,
-    commands:Api,
-    s:Session,
     entity:core.Entity,
 }
 
-@(private="file")
-commands_test_open :: proc(t:^testing.T,f:^Commands_Test) -> bool {
-    if !test_world_init(t,&f.world) {return false}
+@(private="file",deferred_out=commands_test_close)
+commands_test_open :: proc(t:^testing.T) -> ^Commands_Test {
+    f:=new(Commands_Test)
+    if !test_world_init(t,&f.world) {free(f);return nil}
     f.entity=core.create(&f.world.entities)
     core.add(&f.world.ids,f.entity,core.Id{1})
     core.add(&f.world.names,f.entity,core.name_make("Object"))
     core.add(&f.world.transforms,f.entity,core.TRANSFORM_IDENTITY)
     test_world_settle(&f.world)
     testing.expect(t,test_ui_init(&f.ctx,{}))
-    f.g={ctx=&f.ctx,layout={left_open=true,right_open=true}}
+    f.gui={ctx=&f.ctx,layout={left_open=true,right_open=true}}
     viewport_init(&f.viewport)
-    f.s=Session{info=test_world_info(&f.world),edit_world=&f.world,headless=true,app=&f.app,gui=&f.g,viewport=&f.viewport,selection=&f.selection,inspector=&f.inspector,edits=&f.edits,document=&f.document,build=&f.build,ai=&f.ai,finder=&f.finder,graphics=&f.graphics,materials=&f.materials,content=&f.content}
-    history.edits_reset(&f.edits,edited_world(&f.s))
-    return test_commands_open(t,&f.s,&f.commands)
+    test_session_open(&f.edited,test_world_ref(&f.world))
+    f.s.headless,f.s.app,f.s.inspector,f.s.build=true,&f.app,&f.inspector,&f.build
+    f.s.ai,f.s.finder,f.s.graphics,f.s.materials,f.s.content=&f.ai,&f.finder,&f.graphics,&f.materials,&f.content
+    if !test_commands_open(t,&f.s,&f.commands) {commands_test_close(f);return nil}
+    return f
 }
 
 @(private="file")
 commands_test_close :: proc(f:^Commands_Test) {
+    if f==nil {return}
     test_commands_close(&f.s)
-    history.edits_free(&f.edits)
-    delete(f.selection.entities)
+    test_session_close(&f.edited)
     delete(f.s.copied)
     core.value_free(&f.inspector,type_info_of(Inspector))
     core.value_free(&f.content,type_info_of(Content))
     viewport_free(&f.viewport)
     ui.context_destroy(&f.ctx)
     test_world_destroy(&f.world)
+    free(f)
 }
 
 // What the menus, the shortcuts and the buttons of the editor run.
@@ -80,9 +78,7 @@ COMMANDS_OF_THE_ACTIONS :: [?]string{
 
 @(test)
 every_entry_calls_a_method_of_the_api_with_params_it_takes_or_only_changes_what_the_person_sees :: proc(t:^testing.T) {
-    f:=new(Commands_Test);defer free(f)
-    if !commands_test_open(t,f) {return}
-    defer commands_test_close(f)
+    f:=commands_test_open(t);if f==nil {return}
     s:=&f.s
     st:=api_state(s)
     for gone in ([?]string{"editor.action","editor.view","editor.copy","play.release","camera.preview","scene.group"}) {
@@ -127,9 +123,7 @@ every_entry_calls_a_method_of_the_api_with_params_it_takes_or_only_changes_what_
 
 @(test)
 escape_stops_a_pending_network_game_before_clearing_selection :: proc(t:^testing.T) {
-    f:=new(Commands_Test);defer free(f)
-    if !commands_test_open(t,f) {return}
-    defer commands_test_close(f)
+    f:=commands_test_open(t);if f==nil {return}
     s:=&f.s
     history.selection_set(s.selection,{f.entity})
     s.providers={library=s.library_generation+1,plays=true,play={
@@ -143,9 +137,7 @@ escape_stops_a_pending_network_game_before_clearing_selection :: proc(t:^testing
 
 @(test)
 a_gesture_runs_its_method_between_frames_with_what_the_person_has_selected :: proc(t:^testing.T) {
-    f:=new(Commands_Test);defer free(f)
-    if !commands_test_open(t,f) {return}
-    defer commands_test_close(f)
+    f:=commands_test_open(t);if f==nil {return}
     s:=&f.s
     st:=api_state(s)
     w:=edited_world(s)
@@ -186,20 +178,20 @@ a_gesture_runs_its_method_between_frames_with_what_the_person_has_selected :: pr
     testing.expect_value(t,command_state(s,"grid").checked,shown)
     testing.expect(t,test_command(s,"grid") && f.viewport.show_grid==!shown && command_state(s,"grid").checked==!shown)
     testing.expect(t,test_command(s,"space") && f.viewport.space==.Local && command_state(s,"space").checked && test_command(s,"space") && f.viewport.space==.World)
-    testing.expect(t,test_command(s,"console_panel") && f.g.layout.bottom_open && command_state(s,"console_panel").checked && !command_state(s,"build_panel").checked)
-    testing.expect(t,test_command(s,"build_panel") && f.g.layout.bottom_tab==.Build && test_command(s,"build_panel") && !f.g.layout.bottom_open)
+    testing.expect(t,test_command(s,"console_panel") && f.gui.layout.bottom_open && command_state(s,"console_panel").checked && !command_state(s,"build_panel").checked)
+    testing.expect(t,test_command(s,"build_panel") && f.gui.layout.bottom_tab==.Build && test_command(s,"build_panel") && !f.gui.layout.bottom_open)
     // The entries of the scene and of the view run, and refuse nothing.
     f.viewport.orbit.distance=3
     for name in ([?]string{"select_all","focus","reset_camera","duplicate","select_all","group","rename","deselect","tool_rotate","hierarchy_panel","studio_light","find","shortcuts"}) {
         s.toast_length=0
         testing.expectf(t,test_command(s,name) && s.toast_length==0,"%s: %s",name,string(s.toast[:s.toast_length]))
-        f.g.modal=.None
+        f.gui.modal=.None
     }
     testing.expect_value(t,f.viewport.orbit,ORBIT_DEFAULT)
     // The original, its copy and the group that holds both, which is what stays selected.
     testing.expect_value(t,core.world_entities(w).alive,3)
     testing.expect(t,f.viewport.tool==.Rotate && command_state(s,"tool_rotate").checked && !command_state(s,"tool_move").checked)
-    testing.expect(t,f.viewport.studio_light && f.g.layout.library_tab==.Hierarchy && f.inspector.rename)
+    testing.expect(t,f.viewport.studio_light && f.gui.layout.library_tab==.Hierarchy && f.inspector.rename)
     // In a mode it is not for, an entry is off.
     s.mode=.Play
     testing.expect(t,command_state(s,"group").disabled && command_state(s,"new").disabled && !command_state(s,"pause").disabled && command_state(s,"resume").disabled)
@@ -227,9 +219,7 @@ a_gesture_runs_its_method_between_frames_with_what_the_person_has_selected :: pr
 // ids there before the call, once for each entity in the element of a list.
 @(test)
 the_params_of_an_entry_take_what_the_person_has_in_front_before_the_call :: proc(t:^testing.T) {
-    f:=new(Commands_Test);defer free(f)
-    if !commands_test_open(t,f) {return}
-    defer commands_test_close(f)
+    f:=commands_test_open(t);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     other:=entity_create(s,{name="Other"})
@@ -257,9 +247,7 @@ the_params_of_an_entry_take_what_the_person_has_in_front_before_the_call :: proc
 
 @(test)
 a_method_says_in_one_place_that_it_cannot_be_called_now :: proc(t:^testing.T) {
-    f:=new(Commands_Test);defer free(f)
-    if !commands_test_open(t,f) {return}
-    defer commands_test_close(f)
+    f:=commands_test_open(t);if f==nil {return}
     s:=&f.s
     st:=api_state(s)
     st.poll_temp=context.temp_allocator
@@ -336,9 +324,7 @@ a_method_says_in_one_place_that_it_cannot_be_called_now :: proc(t:^testing.T) {
 // edit is one step, or nothing.
 @(test)
 a_batch_runs_calls_in_order_with_references_and_as_one_step :: proc(t:^testing.T) {
-    f:=new(Commands_Test);defer free(f)
-    if !commands_test_open(t,f) {return}
-    defer commands_test_close(f)
+    f:=commands_test_open(t);if f==nil {return}
     s:=&f.s
     st:=api_state(s)
     st.poll_temp=context.temp_allocator

@@ -64,7 +64,7 @@ inspector_copies_and_pastes_values_as_the_json_of_the_api :: proc(t:^testing.T) 
     inspector:Inspector
     s:=Session{info=info,edit_world=&world,edits=&edits,selection=&selection,viewport=&viewport,gui=&gui,inspector=&inspector}
     w:=edited_world(&s)
-    history.edits_reset(&edits,w)
+    history.edits_rebase(&edits,w)
     defer history.edits_free(&edits)
     defer delete(selection.entities)
     // A paste, and the end of its frame that records the step.

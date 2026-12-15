@@ -45,6 +45,8 @@ stored_thumbnails_last_until_their_asset_or_what_it_needs_changes :: proc(t:^tes
     r:asset.Registry;asset.registry_init(&r,assets,fmt.tprintf("%s/.mirai/cache/registry",root));defer asset.registry_destroy(&r)
     testing.expect_value(t,asset.registry_scan(&r),asset.Error.None)
 
+    buffer:[16]u8
+    testing.expect_value(t,thumbnail_name(0x1a2b,&buffer),"0000000000001a2b")
     subject:Thumbnail_Subject
     key:=thumbnail_store_key(&r,material,subject,.Small,PROGRAMS)
     testing.expect(t,key!=0 && key!=thumbnail_store_key(&r,material,subject,.Large,PROGRAMS) && key!=thumbnail_store_key(&r,other,subject,.Small,PROGRAMS))
@@ -193,13 +195,6 @@ a_preview_the_atlas_cannot_hold_leaves_its_cell_empty :: proc(t:^testing.T) {
     s.frame+=1
     testing.expect_value(t,preview_request(s,7,&subject,32),ui.Quad{})
     free_all(context.temp_allocator)
-}
-
-// The name of a stored preview: its key in hexadecimal digits.
-@(test)
-the_name_of_a_stored_thumbnail_is_its_key :: proc(t:^testing.T) {
-    buffer:[16]u8
-    testing.expect_value(t,thumbnail_name(0x1a2b,&buffer),"0000000000001a2b")
 }
 
 // A texture's preview is read from its smallest levels once, on a machine

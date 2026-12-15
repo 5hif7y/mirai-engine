@@ -21,19 +21,19 @@ import phys "plugins:physics/runtime"
 // move them. A copy of the world has the ground of the one it copies, and what
 // read it there: its views wait without a source for the first update, which
 // announces only what differs.
-@(storage,copy="ground_copy",free="ground_free")
+@(storage)
 Terrain_Ground :: struct {
     views:[dynamic]Ground_View,
     spacing:f32,
     seen:[3]core.Seen,    // of Terrain, World_Transform and Collider
-    data:u64,             // terrain_data_change when it last looked
-    marks:u64,            // Terrain_Resident.marks when the unloaded boxes were last made
+    data:u64 `mirai:"transient"`,  // terrain_data_change when it last looked
+    marks:u64 `mirai:"transient"`, // Terrain_Resident.marks when unloaded boxes were last made
     stroke:Terrain_Focus, // the stroke held, its center and radius left out; zero: none
     unloaded:[dynamic]mm.Aabb,
-    copied:bool,          // its views are those of the world it was copied from
+    copied:bool `mirai:"transient"`, // its views are those of the world it was copied from
 }
 
-ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
+terrain_ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
     if dst==src {return true}
     if reserve(&dst.views,len(src.views))!=nil || reserve(&dst.unloaded,len(src.unloaded))!=nil {return false}
     clear(&dst.views)
@@ -46,7 +46,7 @@ ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
     return true
 }
 
-ground_free :: proc(g:^Terrain_Ground) {
+terrain_ground_free :: proc(g:^Terrain_Ground) {
     delete(g.views)
     delete(g.unloaded)
     g^={}
@@ -96,8 +96,7 @@ Ground_View :: struct {
     change:u32,      // of the source when it was last looked at
 }
 
-@(private)
-ground_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
+ground_query_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
     g:=core.world_storage_read_of(w,Terrain_Ground).ptr
     if g==nil {return {},false}
     return {user=g,probe=ground_probe,spacing=g.spacing,unloaded=g.unloaded[:]},true

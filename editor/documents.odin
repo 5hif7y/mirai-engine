@@ -53,7 +53,7 @@ document_tab_free :: proc(s:^Session,tab:^Document_Tab) {
     host.app_world_free(s.app,tab.world)
     document_previous_free(&tab.document)
     history.edits_free(&tab.edits)
-    prefabs_state_free(&tab.prefabs)
+    prefabs_free(&tab.prefabs)
     core.value_free(&tab.selection,type_info_of(history.Selection))
     viewport_free(&tab.viewport)
     core.value_free(&tab.inspector,type_info_of(Inspector))
@@ -92,7 +92,6 @@ document_activate :: proc(s:^Session,index:int) -> bool {
     s.inspector.picker,s.inspector.list={},{}
     if s.materials!=nil {s.materials.color,s.materials.list={},{} }
     if document_is_prefab(s) {assets_rescan(s)}
-    document_file_follow(s)
     if prefab_linked(s) {
         for state in prefab_instances(s) {
             if state.stale {prefab_refresh(s,{});break}
@@ -101,16 +100,32 @@ document_activate :: proc(s:^Session,index:int) -> bool {
     return true
 }
 
-// The file of the document in front is not the one it read or wrote: it
-// changed outside the editor (a switch of Kai, a tool, another tab that wrote the prefab),
-// and the document reads it again, with a new history.
-document_file_follow :: proc(s:^Session) {
+// A checkout must not replace an open World or its history. A timestamp-only
+// change leaves the content the editor owns intact.
+document_file_conflict :: proc(s:^Session) -> bool {
     d:=s.document
-    if s.app.assets==nil || d.id=={} || document_file(d)=="" {return}
-    file,found:=asset.registry_find(&s.app.assets.registry,d.id)
-    if !found || d.source_stamp==([2]i64{file.size,file.time}) {return}
-    selected:=selected_ids(s)
-    if scene_open(s,document_file(d))==.None {select_ids(s,selected)} else {document_source_stamp(s)}
+    if d==nil || d.source_hash==0 || s.app.assets==nil || document_file(d)=="" {return false}
+    file,found:=asset.registry_find_path(&s.app.assets.registry,document_path(d))
+    if !found || file.id!=d.id || file.content_hash!=d.source_hash {return true}
+    d.source_stamp={file.size,file.time}
+    return false
+}
+
+// Only an explicit reload can discard a conflict. Never flush the old world
+// over the replacement. scene_open rebases history only after a successful load.
+document_reload :: proc(s:^Session) -> Document_Error {
+    d:=s.document
+    if d==nil || document_file(d)=="" {return .Not_Found}
+    if s.app.assets==nil {return .No_Assets}
+    file,error:=strings.clone(document_file(d),context.temp_allocator)
+    if error!=nil {return .Out_Of_Memory}
+    if path,inside:=asset.registry_relative(&s.app.assets.registry,file);inside {
+        if _,held:=asset.registry_memory_find(&s.app.assets.registry,path);held {return .Write_Failed}
+        if !host.assets_refresh(s.app.assets,{path}) {return .Not_Found}
+    }
+    scene_open(s,file) or_return
+    s.flush.told=.None
+    return .None
 }
 
 // Opens a scene, or brings its tab. One scene is open at a time, beside any
@@ -394,6 +409,7 @@ document_is_prefab :: proc(s:^Session) -> bool {
 // Who loses what they do when the scene changes, for the question that asks
 // first; empty when nobody does.
 scene_switch_others :: proc(s:^Session,pending:Pending) -> string {
+    if pending==.Reload {return "Reloading from disk discards local edits and the undo history of this tab."}
     if pending!=.Open_Scene && pending!=.New {return ""}
     st:=collab_state(s)
     if st!=nil && st.role==.Guest && st.phase!=.Ended {return "You leave the shared session: the other scene is yours alone."}

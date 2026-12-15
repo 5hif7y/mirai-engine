@@ -41,6 +41,12 @@ test_mesh :: proc(t:^testing.T,mesh:^Nav_Mesh,tiles:=16,links:=16) {
     testing.expect(t,nav_mesh_init(mesh,{tile_width=TEST_TILE,climb=0.3,max_tiles=tiles,max_links=links}))
 }
 
+@(private,deferred_out=nav_query_destroy)
+test_query :: proc(t:^testing.T,q:^Nav_Query,nodes:int,loc:=#caller_location) -> ^Nav_Query {
+    if !nav_query_init(q,nodes) {testing.fail_now(t,"No navigation query",loc)}
+    return q
+}
+
 test_filter :: proc() -> Nav_Filter {return {can=NAV_CAN_ALL}}
 
 free_connections :: proc(mesh:^Nav_Mesh) -> int {
@@ -56,7 +62,7 @@ nearest :: proc(t:^testing.T,mesh:^Nav_Mesh,p:math.Vec3) -> Nav_Ref {
 }
 
 @(test)
-tiles_join_across_their_border_and_part_when_one_is_removed :: proc(t:^testing.T) {
+joined_tiles_invalidate_paths_and_references_on_removal_or_replacement :: proc(t:^testing.T) {
     mesh:Nav_Mesh
     test_mesh(t,&mesh)
     defer nav_mesh_destroy(&mesh)
@@ -65,8 +71,7 @@ tiles_join_across_their_border_and_part_when_one_is_removed :: proc(t:^testing.T
     testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{1,0},4,4)))
     testing.expect(t,free_connections(&mesh)<free)
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     filter:=test_filter()
     a,b:=math.Vec3{0.5,0,2},math.Vec3{7.5,0,2}
     path:[64]Nav_Ref
@@ -85,15 +90,9 @@ tiles_join_across_their_border_and_part_when_one_is_removed :: proc(t:^testing.T
     // The straight path through the part that is gone ends on the last polygon left, without the end.
     n,complete=nav_straight_path(&mesh,a,b,path[:count],corners[:])
     testing.expect(t,!complete && n==2 && corners[1].flags=={} && abs(corners[1].position.x-4)<1e-3)
-}
-
-@(test)
-a_replaced_tile_invalidates_old_references :: proc(t:^testing.T) {
-    mesh:Nav_Mesh
-    test_mesh(t,&mesh)
-    defer nav_mesh_destroy(&mesh)
-    testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{0,0},4,4)))
-    old:=nearest(t,&mesh,{1,0,1})
+    // Replacing the remaining tile invalidates the start of the same path.
+    old:=path[0]
+    testing.expect(t,nav_ref_valid(&mesh,old))
     revision:=mesh.revision
     testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{0,0},4,4)))
     testing.expect(t,!nav_ref_valid(&mesh,old))
@@ -110,8 +109,7 @@ a_path_goes_around_a_wall_and_turns_at_its_corners :: proc(t:^testing.T) {
     for &w,i in walkable {w=!(i%8==4 && i/8<6)}
     testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{0,0},8,8,walkable[:],size=8)))
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     filter:=test_filter()
     a,b:=math.Vec3{1.5,0,1.5},math.Vec3{6.5,0,1.5}
     path:[128]Nav_Ref
@@ -150,8 +148,7 @@ a_link_joins_two_platforms_only_for_agents_that_can_cross_it :: proc(t:^testing.
     link:=nav_mesh_add_link(&mesh,{start={2.9,0,1},end={5.1,1.5,1},radius=0.3,kind=1,area=NAV_AREA_WALKABLE,need={up=1.5,across=2.2}})
     testing.expect(t,link!=0)
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     a,b:=math.Vec3{0.5,0,1},math.Vec3{7.5,1.5,1}
     from,to:=nearest(t,&mesh,a),nearest(t,&mesh,b)
     path:[64]Nav_Ref
@@ -177,8 +174,7 @@ a_path_result_reports_complete_partial_and_insufficient_output :: proc(t:^testin
     gap_mesh(t,&mesh)
     defer nav_mesh_destroy(&mesh)
     q,small:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     testing.expect(t,nav_query_init(&small,1))
     defer nav_query_destroy(&small)
     a,b:=math.Vec3{0.5,0,1},math.Vec3{7.5,1.5,1}
@@ -210,8 +206,7 @@ a_two_way_link_is_crossed_back :: proc(t:^testing.T) {
     defer nav_mesh_destroy(&mesh)
     link:=nav_mesh_add_link(&mesh,{start={2.9,0,1},end={5.1,1.5,1},radius=0.3,two_way=true,area=NAV_AREA_WALKABLE})
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     a,b:=math.Vec3{0.5,0,1},math.Vec3{7.5,1.5,1}
     filter:=test_filter()
     path:[64]Nav_Ref
@@ -301,8 +296,7 @@ a_search_in_slices_finds_the_path_of_a_whole_one :: proc(t:^testing.T) {
     defer nav_mesh_destroy(&mesh)
     for x in 0..<3 {testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{i32(x),0},4,4)))}
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,512))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,512)
     filter:=test_filter()
     a,b:=math.Vec3{0.2,0,0.3},math.Vec3{11.6,0,3.5}
     whole:[128]Nav_Ref
@@ -332,8 +326,7 @@ area_costs_and_exclusions_change_the_path :: proc(t:^testing.T) {
     }
     testing.expect(t,nav_mesh_add_tile(&mesh,mixed))
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,512))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,512)
     a,b:=math.Vec3{1.5,0,1.5},math.Vec3{6.5,0,1.5}
     path:[128]Nav_Ref
     filter:=test_filter()
@@ -364,8 +357,8 @@ one_search_measures_the_ways_to_many_ends_as_path_searches_do :: proc(t:^testing
     }
     testing.expect(t,nav_mesh_add_tile(&mesh,mixed))
     q,each:Nav_Query
-    testing.expect(t,nav_query_init(&q,512) && nav_query_init(&each,512))
-    defer {nav_query_destroy(&q);nav_query_destroy(&each)}
+    test_query(t,&q,512)
+    test_query(t,&each,512)
     filter:=test_filter()
     filter.costs[2]=10
     a:=math.Vec3{1.5,0,1.5}
@@ -435,8 +428,7 @@ random_points_and_wall_distances_stay_on_the_mesh :: proc(t:^testing.T) {
     defer nav_mesh_destroy(&mesh)
     testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{0,0},4,4)))
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,128))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,128)
     filter:=test_filter()
     rng:=math.rng_make(5)
     for _ in 0..<50 {
@@ -512,8 +504,7 @@ a_copied_mesh_answers_with_the_same_references :: proc(t:^testing.T) {
     testing.expect(t,nav_mesh_copy(&other,&mesh))
     defer nav_mesh_destroy(&other)
     q:Nav_Query
-    testing.expect(t,nav_query_init(&q,256))
-    defer nav_query_destroy(&q)
+    test_query(t,&q,256)
     filter:=test_filter()
     a,b:=math.Vec3{0.5,0,1},math.Vec3{7.5,1.5,1}
     first,second:[64]Nav_Ref

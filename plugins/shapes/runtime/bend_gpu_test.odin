@@ -60,7 +60,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     defer test_world_destroy(&w)
     state:Bend_Gpu
     poses:render.Posed_Meshes
-    defer render.posed_free(&poses)
+    defer render.posed_meshes_free(&poses)
     defer shapes_bend_release(&state,&renderer,&poses)
 
     quarter:=BEND_DEFAULT

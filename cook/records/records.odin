@@ -133,6 +133,7 @@ type_of_file :: proc(file:string,allocator:=context.temp_allocator) -> string {
 load :: proc(registry:^asset.Registry,types:^asset.Types,info:^core.World_Info,id:base.Asset_Id,e:^Edit,allocator:=context.allocator) -> (message:string) {
     record,found:=asset.registry_find(registry,id)
     if !found || record.kind!=asset.KIND_RECORDS {return "It is not a .records of the assets: asset.list with kind Records lists them"}
+    if why:=asset.registry_version_problem(record);why!="" {return why}
     file:asset.Asset
     data,read_error:=asset.registry_read(registry,record.path,context.temp_allocator)
     if read_error!=.None || asset.asset_take(&file,data,context.temp_allocator)!=.None {return fmt.tprintf("%s could not be read",record.path)}
@@ -583,7 +584,7 @@ row_put :: proc(e:^Edit,id:u64,name:string,value:[]u8) -> bool {
 
 // Why a name cannot be the one of a row other than except; "" when it can.
 name_refusal :: proc(e:^Edit,name:string,except:=-1) -> string {
-    if !asset.records_name_valid(name) || len(name)>=asset.RECORDS_NAME {return fmt.tprintf("%q is not a name of a row: a word of ASCII letters, digits and _, shorter than %d bytes",name,asset.RECORDS_NAME)}
+    if !asset.records_name_valid(name) {return fmt.tprintf("%q: %s",name,asset.RECORDS_NAME_RULE)}
     if at:=row_find(e,name);at>=0 && at!=except {return fmt.tprintf("a row is already named %s: give another name",name)}
     return ""
 }

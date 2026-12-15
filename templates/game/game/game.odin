@@ -43,7 +43,7 @@ SAVE_SLOT :: "quick"
 @(component)
 Player :: struct {}
 
-// The attributes of the Ability_User of the player (Player.scene): the energy its sprint spends,
+// The attributes of the Ability_User of the player (Player.prefab): the energy its sprint spends,
 // and those whose values scale its walk (Ability_User.speed, jump and acceleration), which the
 // windows of the sprint raise.
 ATTRIBUTE_ENERGY :: abilities.Ability_Attribute(1)

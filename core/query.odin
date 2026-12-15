@@ -56,12 +56,12 @@ World_Query :: struct {
 
 @(storage,shared)
 World_Queries :: struct {
-    open:proc(w:World_Read) -> (World_Query,bool),
+    ready:bool, // the simulation of this world is available
 }
 
 // The query of the world w; one that hits nothing without a library that gives it.
 world_query_read :: proc(w:World_Read,queries:Ref(World_Queries)) -> World_Query {
-    if queries.ptr==nil || queries.open==nil || w.data==nil {return {}}
-    query,_:=queries.open(w)
+    if queries.ptr==nil || !queries.ready || w.data==nil || w.info==nil || w.info.world_query_open==nil {return {}}
+    query,_:=w.info.world_query_open(w)
     return query
 }

@@ -8,7 +8,7 @@ import "mirai:host"
 import "mirai:std/base"
 import "plugins:vfx/runtime/effect"
 
-PARTICLE_BIRTHS :: 8 // groups of births a clock keeps
+PARTICLE_BIRTHS :: SPAWNS // groups of births a clock keeps
 
 // Particles an emitter started: count of them, per at each instant, the first
 // instant at time (seconds of the clock) and the next ones spacing seconds
@@ -35,12 +35,14 @@ Emission :: struct {
 
 // Where an emitter is in the cycle of its effect, and what it started.
 Emitter_Clock :: struct {
+    layer_group:int, // secondary clocks of the primary emitter
     time:f64,             // seconds of this generation; a paused clock stays
     generation:u32,       // a restart starts another: the renderer drops the particles of the one before
     paused:bool,          // nothing moves: neither the clock nor its particles
     culled:bool,          // of the primary clock: too far from every simulation source, or past the max_instances of its effect: as paused, and not drawn
     done:bool,            // its cycle ended and its last particles died
     placed:bool,
+    windows_full:bool,    // live windows needed merging in this generation
     program_until:f64,   // end of the latest active interval for GPU births
     pending:f64,          // fraction of a particle of the rate
     travelled:f64,        // of the distance
@@ -62,7 +64,7 @@ Emitter_Clock :: struct {
 emission_of :: proc(a:^host.Assets,info:^effect.Particle_Info) -> (e:Emission) {
     e={duration=max(info.duration,0.001),rate=info.rate,rate_over_distance=info.rate_over_distance,bursts=info.bursts,prewarm=info.prewarm}
     e.cull_distance,e.max_instances=info.cull_distance,info.max_instances
-    e.longest=max(info.lifetime[0],info.lifetime[1],0)
+    e.longest=max(info.lifetime[0],info.lifetime[1],0.001)
     e.tail=e.longest
     if a!=nil && a.renderer!=nil {
         if program:=erender.program_find(a,base.text_get(info.program[:]),.Vfx);program!=nil {
@@ -98,6 +100,7 @@ keys_at :: proc "contextless" (times:[]f32,values:[]$T,x:f32) -> T {
 clock_restart :: proc(clock:^Emitter_Clock) {
     clock.generation+=1
     clock.time,clock.pending,clock.travelled,clock.done,clock.program_until=0,0,0,false,0
+    clock.windows_full,clock.emitting=false,false
     clock.first,clock.last=clock.emitted,-max(f64)
     clock.births={}
     clock.birth_count=0
@@ -108,34 +111,69 @@ clock_restart :: proc(clock:^Emitter_Clock) {
 // differ), spread between their first and last instants.
 births_add :: proc(clock:^Emitter_Clock,time:f64,count,per:u32,spacing:f32) {
     if count==0 {return}
+    birth:=Particle_Birth{first=clock.emitted,time=time,count=count,per=max(per,1),
+        spacing=spacing,segment=clock.segment}
+    clock.emitted+=u64(count)
+    clock.last=max(clock.last,birth_end(birth))
+    if clock.birth_count>0 && per==1 && spacing>0 {
+        last:=&clock.births[clock.birth_count-1]
+        next:=last.time+f64(last.count)*f64(last.spacing)
+        if last.segment==clock.segment && last.per==1 && last.spacing>0 &&
+            abs(last.spacing-spacing)<=1e-5 && abs(next-time)<=max(1e-4,0.25*f64(spacing)) &&
+            last.count<=max(u32)-count {
+            // Anchor at the newest exact instant. Rounded spacing must not drift over hours.
+            last.time=time-f64(last.count)*f64(spacing)
+            last.spacing=spacing
+            last.count+=count
+            return
+        }
+    }
+    if clock.birth_count==PARTICLE_BIRTHS && clock.emission.longest>0 {
+        low:=clock.time-f64(clock.emission.longest)
+        n:=0
+        for old in clock.births {
+            if birth_end(old)<=low {continue}
+            clock.births[n]=old
+            n+=1
+        }
+        clock.birth_count=u32(n)
+        if birth_end(birth)<=low {return}
+    }
     if clock.birth_count==PARTICLE_BIRTHS {
+        clock.windows_full=true
         at:=0
         for i in 0..<PARTICLE_BIRTHS-1 {
             if clock.births[i].segment==clock.births[i+1].segment {at=i;break}
         }
         a,b:=clock.births[at],clock.births[at+1]
-        end:=b.time+f64(birth_instants(b)-1)*f64(b.spacing)
+        end:=max(birth_end(a),birth_end(b))
         start:=min(a.time,b.time)
-        total:=a.count+b.count
+        total:=min(a.count,max(u32)-b.count)+b.count
         clock.births[at+1]={first=a.first,time=start,count=total,per=1,spacing=total>1?f32((end-start)/f64(total-1)):0,segment=a.segment}
         copy(clock.births[at:PARTICLE_BIRTHS-1],clock.births[at+1:])
         clock.birth_count-=1
     }
-    clock.births[clock.birth_count]={first=clock.emitted,time=time,count=count,per=max(per,1),spacing=spacing,segment=clock.segment}
+    clock.births[clock.birth_count]=birth
     clock.birth_count+=1
-    clock.emitted+=u64(count)
-    instants:=(count+max(per,1)-1)/max(per,1)
-    clock.last=max(clock.last,time+f64(instants-1)*f64(spacing))
 }
 
-birth_instants :: proc "contextless" (b:Particle_Birth) -> u32 {return (b.count+max(b.per,1)-1)/max(b.per,1)}
+birth_instants :: proc "contextless" (b:Particle_Birth) -> u32 {
+    return (b.count-1)/max(b.per,1)+1
+}
+
+birth_end :: proc "contextless" (b:Particle_Birth) -> f64 {
+    return b.time+f64(birth_instants(b)-1)*f64(b.spacing)
+}
 
 // Advances the clock of an emitter dt seconds, with the births of that time:
 // its rate, the bursts the cycle reaches, the distance the
 // emitter moved and, at the start of a looping generation that asks it, a
 // whole life of births before it (a prewarm).
 emission_step :: proc(clock:^Emitter_Clock,e:^Emission,emitting,looping:bool,position:[3]f32,dt:f32) {
-    if !clock.placed {clock.position,clock.placed,clock.last=position,true,-max(f64)}
+    if !clock.placed {
+        clock.position,clock.placed=position,true
+        if clock.birth_count==0 {clock.last=-max(f64)}
+    }
     if clock.paused || !(dt>=0) {return}
     duration:=f64(e.duration)
     before:=clock.time
@@ -143,10 +181,12 @@ emission_step :: proc(clock:^Emitter_Clock,e:^Emission,emitting,looping:bool,pos
     clock.time=after
     over:=!looping && before>=duration
     // Emission that starts again begins another segment: its ribbon does not join the last one.
-    if emitting && !over && !clock.emitting {clock.segment+=1}
+    starting:=emitting && !over && !clock.emitting
+    if starting {clock.segment+=1}
     clock.emitting=emitting && !over
     if emitting && !over {
-        if before==0 && e.prewarm && looping && e.rate>0 && e.longest>0 {
+        warm:=starting && before==0 && e.prewarm && looping && e.longest>0
+        if warm && e.rate>0 {
             count:=u32(min(f64(e.rate)*f64(e.longest),f64(1<<20)))
             if count>0 {births_add(clock,-f64(e.longest),count,1,e.longest/f32(count))}
         }
@@ -164,7 +204,8 @@ emission_step :: proc(clock:^Emitter_Clock,e:^Emission,emitting,looping:bool,pos
         }
         for burst in e.bursts {
             if burst.count==0 || f64(burst.time)>duration {continue}
-            burst_births(clock,burst,duration,looping,before,after)
+            left:= -f64(e.longest) if warm else before
+            burst_births(clock,burst,duration,looping,left,after,starting && before==0 && !warm)
         }
         if e.rate_over_distance>0 {
             moved:=linalg.length(position-clock.position)
@@ -187,30 +228,40 @@ emission_done :: proc(clock:^Emitter_Clock,e:^Emission,emitting,looping:bool) {
     clock.done=finished && clock.time-clock.last>=f64(e.tail)
 }
 
+// Occurrence indices in (low, high], optionally including the left endpoint.
+@(private)
+burst_window :: proc(b:effect.Particle_Burst,start,duration,low,high:f64,inclusive:bool) -> (first,last:f64) {
+    at:=start+f64(b.time)
+    if at>high || start+duration<low {return 0,-1}
+    if b.interval<=0 || b.cycles<=1 {
+        if at>low || inclusive && at==low {return 0,0}
+        return 0,-1
+    }
+    dt:=f64(b.interval)
+    first=max(0,math.ceil((low-at)/dt))
+    if !inclusive && at+first*dt<=low {first+=1}
+    last=min(f64(b.cycles-1),math.floor((duration-f64(b.time))/dt),math.floor((high-at)/dt))
+    return
+}
+
 // The occurrences of a burst in (before, after] of the clock, and at 0 when
 // the clock starts there; those of one cycle go in one group.
 @(private)
-burst_births :: proc(clock:^Emitter_Clock,burst:effect.Particle_Burst,duration:f64,looping:bool,before,after:f64) {
-    cycles:=u32(max(burst.cycles,1))
+burst_births :: proc(clock:^Emitter_Clock,burst:effect.Particle_Burst,duration:f64,looping:bool,before,after:f64,inclusive:bool) {
     interval:=f64(burst.interval)
     first_cycle,last_cycle:=f64(0),f64(0)
     if looping {first_cycle,last_cycle=math.floor(before/duration),math.floor(after/duration)}
     // A step longer than many cycles takes the last of them.
     first_cycle=max(first_cycle,last_cycle-63)
-    for cycle:=first_cycle;cycle<=last_cycle;cycle+=1 {
+    for i in 0..<64 {
+        cycle:=first_cycle+f64(i)
+        if cycle>last_cycle {break}
         start:=cycle*duration
-        group_time:f64
-        group_count:u32
-        for k in 0..<cycles {
-            local:=f64(burst.time)+f64(k)*interval
-            if local>duration || k>0 && interval<=0 {break}
-            at:=start+local
-            reached:=at>before && at<=after || before==0 && at==0
-            if !reached {continue}
-            if group_count==0 {group_time=at}
-            group_count+=1
-        }
-        if group_count>0 {births_add(clock,group_time,group_count*burst.count,burst.count,f32(interval))}
+        first,last:=burst_window(burst,start,duration,before,after,inclusive)
+        if last<first {continue}
+        at:=start+f64(burst.time)+first*interval
+        count:=u32(min((last-first+1)*f64(burst.count),f64(max(u32))))
+        births_add(clock,at,count,burst.count,f32(interval))
     }
 }
 

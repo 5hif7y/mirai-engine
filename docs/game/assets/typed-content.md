@@ -7,16 +7,16 @@ ids picked by hand, and when an asset is made at run time instead.
 
 ```odin
 p:content.Scene_Doc
-content.scene_begin(&w,&p,"props/crate.scene")
+content.scene_begin(&w,&p,"props/crate.prefab")
 content.entity_component(content.entity_add(&p,"Crate"),game.Crate{weight=3})
 content.prefab_save(&p) // one root: other scenes place it
 d:content.Scene_Doc
 content.scene_begin(&w,&d,"arena/room.scene")
 room:=content.entity_add(&d,"Room")
 content.entity_component(content.entity_child(room,"Lamp"),game.Lamp{range=6})
-placed:=content.entity_prefab(room,"Crate_1","props/crate.scene")
+placed:=content.entity_prefab(room,"Crate_1","props/crate.prefab")
 content.entity_component(placed,core.Transform{position={2,0,4},rotation=1,scale=1})
-gate:=content.scene_prefab(&d,"Gate","props/gate.scene") // at the root
+gate:=content.scene_prefab(&d,"Gate","props/gate.prefab") // at the root
 content.entity_component(content.entity_find(gate,"Door/Hinge"),game.Hinge{limit=90})
 content.scene_save(&d)
 rust:=content.material_write(&w,"surfaces/rust.mat",info,{tint},"rust_surface")

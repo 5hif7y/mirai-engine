@@ -357,7 +357,7 @@ authoritative_components_replay_at_their_ticks_with_real_physics :: proc(t:^test
     defer core.world_destroy(&info,.World,&world)
     e:=net_test_body(&world,&info,1)
     shared:=Net_Test_Shared{info=&info}
-    defer phys.collider_meshes_destroy(&shared.colliders)
+    defer phys.collider_meshes_free(&shared.colliders)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)
@@ -381,7 +381,7 @@ authoritative_components_replay_at_their_ticks_with_real_physics :: proc(t:^test
     defer core.world_destroy(&info,.World,&expected)
     expected.values.values[0].force=4
     reference_shared:=Net_Test_Shared{info=&info}
-    defer phys.collider_meshes_destroy(&reference_shared.colliders)
+    defer phys.collider_meshes_free(&reference_shared.colliders)
     for tick in 2..<6 {
         expected.time.tick=u64(tick)
         net_test_physics(&expected,&reference_shared,&app)
@@ -581,7 +581,7 @@ net_test_physical_convergence :: proc(t:^testing.T,udp:bool) {
     net_test_player(&worlds[1],&info)
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
-    defer for &share in shares {phys.collider_meshes_destroy(&share.colliders)}
+    defer for &share in shares {phys.collider_meshes_free(&share.colliders)}
     network:wire.Sim_Network
     sockets:[2]wire.Udp
     defer for &socket in sockets {wire.udp_close(&socket)}
@@ -722,7 +722,7 @@ remote_character_intent_is_replayed_from_its_authoritative_tick :: proc(t:^testi
     core.add(&world.move_inputs,e,inp.Move_Input{})
     core.settle(&info,&world,nil)
     shared:=Net_Test_Shared{info=&info}
-    defer phys.collider_meshes_destroy(&shared.colliders)
+    defer phys.collider_meshes_free(&shared.colliders)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)
@@ -791,7 +791,7 @@ replicas_joined_to_any_of_many_driven_bodies_are_critical :: proc(t:^testing.T) 
     alone:=body(&world,&info,base.Entity_Id(2*PAIRS+1),{0,0,10})
     core.settle(&info,&world,nil)
     shared:=Net_Test_Shared{info=&info}
-    defer phys.collider_meshes_destroy(&shared.colliders)
+    defer phys.collider_meshes_free(&shared.colliders)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     // A body gets its core.Motion when it is made, and its group with the next step.
@@ -950,7 +950,7 @@ replicated_joint_waits_for_its_target_and_preserves_authoritative_frames_on_reta
     fixed.a=source
     core.add(&world.joints,source,fixed)
     core.settle(&info,&world,nil)
-    shared:=Net_Test_Shared{info=&info};defer phys.collider_meshes_destroy(&shared.colliders)
+    shared:=Net_Test_Shared{info=&info};defer phys.collider_meshes_free(&shared.colliders)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)

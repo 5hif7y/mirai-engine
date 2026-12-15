@@ -84,14 +84,26 @@ tree_path :: proc "contextless" (out:[]u8,prefix,name:string) -> (path:string,ok
     copy(out[at:],name)
     return string(out[:length]),true
 }
-// A path of a widget that starts with @ starts at the data its instance
-// gives it: "@" is that data, "@hp" its field hp. Others stay; so does @
-// without data, which then binds nothing the game has.
+// Dotted provider operands stay rooted at the screen entity even inside a widget.
+tree_path_root :: proc(text:string) -> string {
+    if len(text)<3 || text[0]!='@' || !expr_letter(text[1]) {return ""}
+    i:=2
+    for i<len(text) && (expr_letter(text[i]) || expr_digit(text[i])) {i+=1}
+    return text[1:i] if i<len(text) && text[i]=='.' else ""
+}
+
+tree_semantic_path :: proc(text:string,roots:[]string) -> bool {
+    name:=tree_path_root(text)
+    for root in roots {if root==name {return true}}
+    return false
+}
+
+// "@" names the widget's data, "@hp" its field hp and "@stats.hp" a nested field.
 @(private)
-tree_data_join :: proc(out:[]u8,path,data:string) -> (joined:string,ok:bool) {
-    if len(path)==0 || path[0]!='@' || data=="" {return path,true}
+tree_data_join :: proc(out:[]u8,path,data:string,roots:[]string) -> (joined:string,ok:bool) {
+    if len(path)==0 || path[0]!='@' || data=="" || tree_semantic_path(path,roots) {return path,true}
     rest:=path[1:]
-    sep:=len(rest)>0 && rest[0]!=' ' && rest[0]!='=' && rest[0]!='!'
+    sep:=len(rest)>0 && expr_letter(rest[0])
     length:=len(data)+len(rest)+(1 if sep else 0)
     if length>=len(out) {return "",false}
     copy(out,data)
@@ -101,9 +113,9 @@ tree_data_join :: proc(out:[]u8,path,data:string) -> (joined:string,ok:bool) {
 
 // Replace each relative operand, leaving quoted keys, literal text and formats intact.
 @(private)
-tree_data_expression :: proc(pool:^[dynamic]u8,field:^Tree_String,data:string,template:bool) -> bool {
+tree_data_expression :: proc(pool:^[dynamic]u8,field:^Tree_String,data:string,template:bool,roots:[]string) -> bool {
     text:=tree_string(pool[:],field^)
-    changed,ok:=tree_expression_replace(text,"@",data,template,pool.allocator)
+    changed,ok:=tree_expression_replace(text,"@",data,template,pool.allocator,roots)
     if !ok {return false}
     if changed==text {return true}
     defer delete(changed,pool.allocator)
@@ -112,7 +124,7 @@ tree_data_expression :: proc(pool:^[dynamic]u8,field:^Tree_String,data:string,te
 }
 
 // Rename complete paths in expressions. Quoted keys, label prose and formats are literals.
-tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=context.temp_allocator) -> (string,bool) {
+tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=context.temp_allocator,roots:[]string=nil) -> (string,bool) {
     if from=="" || !strings.contains(text,from) {return text,true}
     output:=make([dynamic]u8,allocator)
     defer delete(output)
@@ -138,6 +150,7 @@ tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=con
                 continue
             }
             if !strings.has_prefix(text[i:end],from) {continue}
+            if from=="@" && tree_semantic_path(text[i:end],roots) {continue}
             stop:=i+len(from)
             if from!="@" && (i>0 && path_byte(text[i-1]) ||
                 stop<end && text[stop]!='.' && path_byte(text[stop])) {continue}
@@ -158,12 +171,12 @@ tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=con
 }
 
 @(private)
-tree_data_paths :: proc(node:^Tree_Node,pool:^[dynamic]u8,data:string) -> bool {
+tree_data_paths :: proc(node:^Tree_Node,pool:^[dynamic]u8,data:string,roots:[]string=nil) -> bool {
     fields:=[?]^Tree_String{&node.bind_value,&node.bind_visible,
         &node.bind_selected,&node.bind_disabled,&node.bind_items,&node.bind_image,&node.bind_tint,
         &node.bind_variant}
-    for field in fields {tree_data_expression(pool,field,data,false) or_return}
-    return .Localized in node.flags || tree_data_expression(pool,&node.text,data,true)
+    for field in fields {tree_data_expression(pool,field,data,false,roots) or_return}
+    return .Localized in node.flags || tree_data_expression(pool,&node.text,data,true,roots)
 }
 
 @(private)
@@ -214,7 +227,7 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
             next_variant:=source.variant if source.variant.length!=0 else inherited_variant
             // What its widget reads with @: its data, itself read from the data around it.
             data_buffer:[TREE_PATH_CAPACITY]u8
-            inner,inner_ok:=tree_data_join(data_buffer[:],tree_string(e.data.text,source.data),data)
+            inner,inner_ok:=tree_data_join(data_buffer[:],tree_string(e.data.text,source.data),data,e.data.provider_roots)
             if !inner_ok {return -1,false}
             root,expanded:=tree_expand_range(e,e.data.component_nodes[component.first:][:component.count],destination_parent,path,next_local,top,component_depth+1,&source,next_variant,depth,inner)
             if !expanded {return -1,false}
@@ -244,7 +257,7 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
         if int(node.style)>=max(len(e.data.styles),1) || int(node.image)>len(e.data.images) || int(node.anims)>len(e.data.anim_sets) {return -1,false}
         if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius,node.layer.backdrop_blur) {return -1,false}
         if e.count>=TREE_EXPANDED_NODES {return -1,false}
-        if e.output!=nil && data!="" && !tree_data_paths(&node,e.text,data) {return -1,false}
+        if e.output!=nil && data!="" && !tree_data_paths(&node,e.text,data,e.data.provider_roots) {return -1,false}
         node.parent=destination_parent
         node.component,node.component_fields=0,{}
         tree_text_set(node.name[:],path if name!="" || at==0 && root_patch!=nil else "")

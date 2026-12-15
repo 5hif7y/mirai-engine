@@ -83,11 +83,10 @@ Sync :: struct {
 // its bodies in the tick looks for them, and gives the queries of the world.
 @(step="fixed",loops="game editor",stage="simulate")
 physics_prepare :: proc(state:^Physics_State,settings:core.Ref(Physics_Settings),queries:^core.World_Queries,job_system:^jobs.Job_System,problems:^core.Problems) {
-    _=state_make(state,settings.ptr,job_system,problems)
-    if queries.open==nil {queries.open=query_open}
+    queries.ready=state_make(state,settings.ptr,job_system,problems)
 }
 
-@(step="fixed",loops="game editor",stage="simulate",after="places_drop")
+@(step="fixed",loops="game editor",stage="simulate",after="places_drop",stale="World_Transform")
 physics_step :: proc(
     state:^Physics_State,settings:core.Ref(Physics_Settings),requests:^Body_Requests,events:^Physics_Events,meshes:^Collider_Meshes,
     app:^host.App,time:core.Time,
@@ -177,12 +176,13 @@ physics_step :: proc(
     // What the rows written since reach is all that changed, where they say what that is.
     syncing:host.Load_Scope
     if ran {syncing=host.load_phase_begin(app,.Physics,host.LOAD_NO_ZONE)}
+    // Replay can consume the asset change before the next live sync.
+    if !time.resimulating {collider_meshes_prune(meshes,app)}
     whole:=ran && !changed_sync(&s)
     if ran && !whole {synced=!s.waiting}
     if whole {
         scope:=host.profile_part(app,"physics full sync")
         defer base.profile_end(scope)
-        collider_meshes_prune(meshes,app.assets)
         state.touched_all=true
         #reverse for &link,at in state.links.values {
             e:=state.links.entities[at]
@@ -514,9 +514,6 @@ changed_sync :: proc(s:^Sync) -> bool {
             if _,found:=slice.binary_search(files[:count],transmute(u128)static.mesh);found {changed_add(s,e,false) or_return}
         }
     }
-    prune:=host.profile_part(s.app,"physics mesh pruning")
-    collider_meshes_prune(s.meshes,s.app.assets)
-    base.profile_end(prune)
     release:=host.profile_part(s.app,"physics order and release")
     slice.sort_by(state.sealed[:],proc(a,b:Sealed_Body) -> bool {return a.order<b.order})
     most,bodies:=0,0

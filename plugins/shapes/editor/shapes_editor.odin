@@ -50,7 +50,7 @@ Shapes_Settings :: struct {
 
 SETTINGS_DEFAULT :: Shapes_Settings{size=0.5}
 
-@(storage,free="shapes_tool_free")
+@(storage)
 Shapes_Tool :: struct {
     active:bool,
     over:bool,  // the pointer is on the scene

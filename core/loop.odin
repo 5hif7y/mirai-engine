@@ -14,9 +14,9 @@ PHASE_NAMES :: [Phase]string{.Input="input",.Fixed="fixed",.Frame="frame",.Late=
 LOOP_NAMES :: [Loop]string{.Game="game",.Editor="editor"}
 
 // How often the simulation advances, whatever the frame rate: the physics, the
-// fixed functions of the game and the network. A World takes the one of the
-// application when it is made.
-@(storage,host,setting)
+// fixed functions of the game and the network. Each World reads the project
+// setting when it is made.
+@(storage,life="setting")
 Simulation_Settings :: struct {
     tick_rate:i32 `mirai:"min=10,max=480,unit=Hz"`, // fixed ticks per second
 }
@@ -30,7 +30,7 @@ SIMULATION_SETTINGS_DEFAULT :: Simulation_Settings{tick_rate=60}
 // a prediction of the network: what is not simulation (a sound, a message, a
 // request outside the world) does not happen again. Of the run: loading a
 // scene keeps counting, and loading a save sets it.
-@(storage,keep)
+@(storage,life="keep")
 Time :: struct {
     tick:u64,
     seconds:f64,
@@ -55,7 +55,7 @@ time_advance :: proc "contextless" (t:^Time) {
 // after its time so the frames keep a steady count of ticks: the accumulator
 // then goes that far below zero or above one tick, and the shown time
 // (accumulator - lag) stays between the last two ticks.
-@(storage,copy=false)
+@(storage,life="transient")
 Frame_Time :: struct {
     accumulator:f64, // s
     lag:f64,         // s the shown time trails the accumulator
@@ -78,7 +78,7 @@ FRAME_TIME_DEFAULT :: Frame_Time{alpha=1}
 // no ticks the phases of the frame still run, so a pause menu works.
 // clock_requests writes it; on a client of a network session, as the network
 // asks with the clock of the server.
-@(storage,keep)
+@(storage,life="keep")
 Clock :: struct {
     paused:bool,
     scale:f32, // ticks per tick at the pace of the frames
@@ -100,7 +100,7 @@ Clock_Request :: struct {
     paused:bool, // Follow
 }
 
-@(storage,queue,keep)
+@(storage,queue,life="keep")
 Clock_Requests :: struct {queue:Queue(Clock_Request)}
 
 pause :: proc(r:^Clock_Requests) {push(&r.queue,Clock_Request{kind=.Pause})}
@@ -178,7 +178,7 @@ GAMEPAD_CAPACITY :: si.GAMEPAD_CAPACITY
 
 // The input of the next fixed tick. pressed and released last one tick;
 // mouse_delta and wheel accumulate since the tick before.
-@(storage,keep)
+@(storage,life="keep")
 Input :: struct {
     keys_down,keys_pressed,keys_released:Keys,
     mouse_down,mouse_pressed,mouse_released:Mouse_Buttons,
@@ -194,7 +194,7 @@ Input :: struct {
 
 // Presentation input for this frame, independent of the fixed tick
 // accumulator. Of the frame, like Frame_Time: never copied with the world.
-@(storage,shared,copy=false)
+@(storage,shared,life="transient")
 Frame_Input :: struct {
     using input:Input,
     view_ready:bool, // the scene has been drawn with the pipelines it needs
@@ -227,7 +227,7 @@ input_join :: proc "contextless" (target:^Input,added:Input) {
 // Where the frame is seen from: in the game, the active camera; in the
 // editor, the camera of the viewport. Functions that depend on the point of
 // view read it and work the same in both loops.
-@(storage,shared,keep)
+@(storage,shared,life="keep")
 View :: struct {
     position:[3]f32,
     rotation:mm.Quat,

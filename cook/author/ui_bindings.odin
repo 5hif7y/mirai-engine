@@ -7,6 +7,7 @@ import "core:strings"
 import "mirai:asset"
 import "mirai:host/uitree"
 import "mirai:core"
+import "mirai:cook/records"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -43,13 +44,14 @@ BIND_KIND_TAKES :: [ui.Bind_Kind]string{
 // Where a list of paths stands: the sources (the components of the entity
 // and the storages), the fields of a struct, the components of an entity, or
 // the element value of a scalar/array List.
-Path_Scope_Kind :: enum u8 {Sources,Struct,Entity,Value}
+Path_Scope_Kind :: enum u8 {Sources,Struct,Entity,Value,Provider}
 
-PATH_SCOPE_NAMES :: [Path_Scope_Kind]string{.Sources="Sources",.Struct="Struct",.Entity="Entity",.Value="Value"}
+PATH_SCOPE_NAMES :: [Path_Scope_Kind]string{.Sources="Sources",.Struct="Struct",.Entity="Entity",.Value="Value",.Provider="Provider"}
 
 Path_Scope :: struct {
     kind:Path_Scope_Kind,
     info:^runtime.Type_Info, // Struct
+    namespace:string, // Provider
 }
 
 Path_Entry :: struct {
@@ -120,12 +122,60 @@ struct_fields :: proc(info:^core.World_Info,t:^runtime.Type_Info,list:^[dynamic]
     }
 }
 
+// Preserve table order for the picker. A hash matched by multiple rows is ambiguous.
+@(private)
+Bind_Names :: struct {
+    ordered:[]string,
+    unique:map[u64]bool,
+}
+
+@(private)
+Bind_Rows :: struct {
+    assets:Assets,
+    files:[]records.Table_File,
+    by_type:map[typeid]Bind_Names,
+    problem:string,
+}
+
+@(private)
+bind_rows :: proc(r:^Bind_Rows,info:^core.World_Info,ref:typeid) -> Bind_Names {
+    index:=core.record_of_ref(info,ref)
+    if index<0 || r.assets.registry==nil || r.assets.types==nil {return {}}
+    if r.by_type==nil {
+        r.files=records.tables_scan(r.assets.registry,r.assets.types)
+        r.by_type=make(map[typeid]Bind_Names,context.temp_allocator)
+    }
+    if rows,ok:=r.by_type[ref];ok {return rows}
+    ordered:=make([dynamic]string,context.temp_allocator)
+    unique:=make(map[u64]bool,context.temp_allocator)
+    for file in r.files {
+        if file.type!=info.records[index].name {continue}
+        _,names,ok:=records.rows_read(r.assets.registry,r.assets.types,file.id)
+        if !ok {continue}
+        for &row in names {
+            name:=base.text_get(row[:])
+            key:=base.name_hash(name)
+            unique[key]=key not_in unique
+            append(&ordered,name)
+        }
+    }
+    rows:=Bind_Names{ordered[:],unique}
+    r.by_type[ref]=rows
+    return rows
+}
+
 // What a list of paths offers in scope: the game's components first.
-path_entries :: proc(info:^core.World_Info,scope:Path_Scope,kind:ui.Bind_Kind) -> []Path_Entry {
+path_entries :: proc(info:^core.World_Info,scope:Path_Scope,kind:ui.Bind_Kind,assets:Assets={}) -> []Path_Entry {
     list:=make([dynamic]Path_Entry,context.temp_allocator)
     switch scope.kind {
     case .Sources,.Entity:
         if info==nil {break}
+        if scope.kind==.Sources {
+            for root in host.ui_bind_roots(info) {
+                append(&list,Path_Entry{name=fmt.tprintf("@%s",root),readonly=true,
+                    next={kind=.Provider,namespace=root},navigable=true})
+            }
+        }
         // A storage is the game's when its library declares a component of the game.
         game_library :: proc(info:^core.World_Info,library:string) -> bool {
             for &t in info.tables {if t.game && t.library==library {return true}}
@@ -140,6 +190,28 @@ path_entries :: proc(info:^core.World_Info,scope:Path_Scope,kind:ui.Bind_Kind) -
             for &s in info.storages {
                 if s.place!=.World || s.by_world || game_library(info,s.library)!=game {continue}
                 append(&list,Path_Entry{name=s.name,info=s.info,storage=true,next={kind=.Struct,info=s.info},navigable=true,fits=kind==.Data,game=game})
+            }
+        }
+    case .Provider:
+        if info==nil {break}
+        catalog:=Bind_Rows{assets=assets}
+        offer :: proc(info:^core.World_Info,scope:Path_Scope,kind:ui.Bind_Kind,list:^[dynamic]Path_Entry,name:string) {
+            binding,ok:=host.ui_bind_resolve(info,fmt.tprintf("@%s.%s",scope.namespace,name))
+            if !ok {return}
+            leaf:=host.ui_bind_type(binding)
+            append(list,Path_Entry{name=name,info=leaf,readonly=true,fits=type_fits(leaf,kind)})
+        }
+        for &s in info.storages {
+            p,ok:=host.ui_bind_provider(&s)
+            if !ok || p.namespace!=scope.namespace || p.paths==nil {continue}
+            for entry in p.paths(info) {
+                if entry.record==nil {offer(info,scope,kind,&list,entry.path);continue}
+                rows:=bind_rows(&catalog,info,entry.record)
+                for name in rows.ordered {
+                    if !rows.unique[base.name_hash(name)] {continue}
+                    leaf:=fmt.tprintf("'%s'",name) if strings.index_any(name," -")>=0 else name
+                    offer(info,scope,kind,&list,path_join(entry.path,leaf))
+                }
             }
         }
     case .Struct:
@@ -164,9 +236,18 @@ Path_Stop :: struct {
 path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_Scope={},stop:^Path_Stop=nil,direct:^bool=nil) -> (next:Path_Scope,leaf:^runtime.Type_Info,ok:bool) {
     s:=scope
     rest:=path
+    if strings.has_prefix(path,"@") && scope.kind==.Sources {
+        roots:=host.ui_bind_roots(info)
+        if ui.tree_semantic_path(rest,roots) {
+            binding:=host.ui_bind_resolve(info,path) or_return
+            if direct!=nil {direct^=false}
+            leaf=host.ui_bind_type(binding)
+            return {kind=.Value,info=leaf},leaf,true
+        }
+    }
     if strings.has_prefix(rest,"@") {
         if data.kind==.Sources {return}
-        s,rest=data,rest[1:]
+        s,rest=data,strings.trim_prefix(rest[1:],".")
         if rest=="" {return s,s.info,true}
     }
     if rest=="." {
@@ -281,6 +362,7 @@ path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:ui.Bind
         if leaf==nil || type_fits(leaf,kind) {return fmt.tprintf("the game cannot show it there: this binding takes %s",takes[kind])}
         return fmt.tprintf("it is a %v, and this binding takes %s",leaf,takes[kind])
     }
+    if ui.tree_semantic_path(path,host.ui_bind_roots(info)) {return "check the @provider path, its name and the enabled plugins"}
     if stop.name=="" {return "the game does not have it"}
     if stop.leaf!=nil {
         if array,is_array:=runtime.type_info_base(stop.leaf).variant.(^runtime.Type_Info_Array);is_array {
@@ -303,6 +385,7 @@ path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:ui.Bind
     case .Sources: return fmt.tprintf("the game has no component or storage '%s'; %s %s",stop.name,"it declares" if game else "there are",has)
     case .Entity:  return fmt.tprintf("the game has no component '%s' for an Entity to lead to; %s %s",stop.name,"it declares" if game else "there are",has)
     case .Value:   return fmt.tprintf("the list element is a %v; bind '.' to read the element itself",stop.scope.info)
+    case .Provider: return "check the provider name and its available paths"
     case .Struct:
     }
     return fmt.tprintf("%v has no field '%s'; it has %s",stop.scope.info,stop.name,has)
@@ -317,8 +400,9 @@ Bind_Types :: struct {
     ready:bool,
     info:^core.World_Info,
     sources:[dynamic]Bind_Type,
+    rows:^Bind_Rows,
 }
-Bind_Type :: struct {name:u64,index:serial.Type_Index,storage:bool}
+Bind_Type :: struct {name:u64,index:serial.Type_Index,storage:bool,info:^runtime.Type_Info}
 
 bind_types_free :: proc(b:^Bind_Types) {
     if b.ready {serial.schema_destroy(&b.schema)}
@@ -343,7 +427,26 @@ bind_types_host :: proc(b:^Bind_Types,info:^core.World_Info,allocator:runtime.Al
         return info.records[index].info if index>=0 else nil
     }
     localize :: proc(user:rawptr,key:string) -> (string,u64) {return key,0}
-    return {user=b,schema=&b.schema,rows=rows,record_type=record_type,text_type=core.Text,localize=localize,source=proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
+    add :: proc(b:^Bind_Types,name:u64,info:^runtime.Type_Info,storage:bool) -> (index:serial.Type_Index,ok:bool) {
+        index=serial.schema_add_type_info(&b.schema,info) or_return
+        _,err:=append(&b.sources,Bind_Type{name,index,storage,info})
+        return index,err==nil
+    }
+    semantic :: proc(user:rawptr,path:string) -> (type:serial.Type_Index,ok:bool) {
+        b:=(^Bind_Types)(user)
+        binding:=host.ui_bind_resolve(b.info,path) or_return
+        if binding.record!=nil && b.rows!=nil {
+            rows:=bind_rows(b.rows,b.info,binding.record)
+            if !rows.unique[binding.name] {
+                b.rows.problem=fmt.tprintf("'%s' needs a unique existing record row",path)
+                return
+            }
+        }
+        name:=base.name_hash(path)
+        for known in b.sources {if known.name==name {return known.index,true}}
+        return add(b,name,host.ui_bind_type(binding),false)
+    }
+    return {user=b,schema=&b.schema,rows=rows,record_type=record_type,text_type=core.Text,localize=localize,semantic=semantic,source=proc(user:rawptr,name:u64) -> (type:serial.Type_Index,storage,ok:bool) {
         b:=(^Bind_Types)(user)
         for known in b.sources {if known.name==name {return known.index,known.storage,true}}
         if b.info==nil {return}
@@ -355,8 +458,7 @@ bind_types_host :: proc(b:^Bind_Types,info:^core.World_Info,allocator:runtime.Al
             }
         }
         if found==nil {return}
-        type,ok=serial.schema_add_type_info(&b.schema,found)
-        if ok {append(&b.sources,Bind_Type{name,type,storage})}
+        type,ok=add(b,name,found,storage)
         return
     }}
 }
@@ -386,7 +488,7 @@ Bind_Problem :: struct {
 // Checks the records of a .ui, linked with the widgets they use (imports, as
 // host.ui_tree_imports gives them): what fails goes to out, each binding the
 // game does not have once. Returns how many.
-bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,imported:bool,out:[]Bind_Problem) -> (count:int) {
+bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,imported:bool,out:[]Bind_Problem,id:base.Asset_Id={}) -> (count:int) {
     if len(out)==0 {return}
     fail :: proc(out:[]Bind_Problem,fault:Bind_Fault,why:string) -> int {
         out[0]={row=-1,use=-1,node=-1,fault=fault}
@@ -394,6 +496,8 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         return 1
     }
     if !imported {return fail(out,.Widget,"a widget it uses does not load")}
+    data:=data
+    data.provider_roots=host.ui_bind_roots(info)
     linked,linked_ok:=ui.tree_link(data,imports)
     if !linked_ok {return fail(out,.Widget,"a widget it uses has no single root")}
     tree:ui.Widget_Tree
@@ -402,7 +506,21 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
     if !ui.tree_load(&tree,linked,{textures=textures,fonts=fonts},context.temp_allocator) {return fail(out,.Load,load_why(a,data,imports))}
     defer ui.tree_destroy(&tree)
     host_of:=bind_types_host(types,info,allocator)
+    local:=Bind_Rows{assets=a}
+    previous:=types.rows
+    catalog:=previous if previous!=nil else &local
+    if a.registry!=nil && a.types!=nil {types.rows=catalog}
+    defer types.rows=previous
+    // A use can supply data even when its widget declares no named parameters.
+    widget:=len(data.params)>0
+    for &n in data.nodes {widget||=.Slot in n.flags}
+    if id!={} && a.registry!=nil {
+        for at in asset.registry_dependents(a.registry,id) {
+            if a.registry.files[at].kind==asset.KIND_UI {widget=true;break}
+        }
+    }
     for count<len(out) {
+        catalog.problem=""
         instance:ui.Tree_Instance
         if ui.tree_instance_init(&instance,&tree,&host_of,nil,"",context.temp_allocator) {
             ui.tree_instance_destroy(&instance)
@@ -411,15 +529,14 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         failure:=instance.failure
         if failure.capacity || failure.node<0 || failure.node>=tree.node_count {return}
         node:=&tree.nodes[failure.node]
-        // A path that starts with @ reads the data its uses give, and each use
-        // is checked where it is; so is what a List of such a path holds, and a
-        // text with one in its braces.
-        if bind_late(&tree,node,failure) {
+        // Only a widget use knows its relative data.
+        if catalog.problem=="" && bind_late(&tree,node,failure,widget,data.provider_roots) {
             clear_failed_binding(&tree,node,failure)
             continue
         }
         problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=ui.bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
         if failure.simple_path {problem.reason={}}
+        if catalog.problem!="" {ui.tree_text_set(problem.reason[:],catalog.problem)}
         if !failure.template {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.
         at:=0
@@ -454,10 +571,14 @@ clear_failed_binding :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_
     }
 }
 
-// Whether what failed is a path that starts with @: one only a use knows.
-bind_late :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_Failure) -> bool {
-    if !failure.template {return strings.index_byte(ui.tree_binding(tree,node,failure.binding),'@')>=0}
-    if strings.index(string(tree.strings[node.text_offset:][:node.text_length]),"@")>=0 {return true}
+// A provider path has a type even before the widget is used.
+bind_late :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_Failure,widget:bool,roots:[]string) -> bool {
+    text:=ui.tree_binding(tree,node,failure.binding)
+    if failure.template {text=string(tree.strings[node.text_offset:][:node.text_length])}
+    for c,i in text {
+        if c!='@' || ui.tree_semantic_path(text[i:],roots) {continue}
+        if widget || ui.tree_path_root(text[i:])=="" {return true}
+    }
     return false
 }
 
@@ -518,10 +639,10 @@ bind_problem_text :: proc(a:Assets,problem:^Bind_Problem) -> string {
 bind_check_file :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,id:base.Asset_Id) {
     found:[BIND_PROBLEMS]Bind_Problem
     count:int
-    data,imports,why:=uitree.read_checked(a.registry,a.types,id)
+    data,imports,why:=uitree.read_checked(a.registry,a.types,id,host.ui_bind_roots(info))
     if why=="" {
         count=draw_names_check(info,&data,found[:])
-        count+=bind_check(types,allocator,a,info,data,imports,true,found[count:])
+        count+=bind_check(types,allocator,a,info,data,imports,true,found[count:],id)
     } else {
         found[0]={row=-1,use=-1,node=-1,fault=.Load}
         ui.tree_text_set(found[0].path[:],why)
@@ -535,6 +656,9 @@ bind_check_file :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,alloca
 
 bind_check_all :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info) {
     clear(problems)
+    catalog:=Bind_Rows{assets=a}
+    if a.registry!=nil && a.types!=nil {types.rows=&catalog}
+    defer types.rows=nil
     for &file in a.registry.files {
         if file.kind!=asset.KIND_UI || file.id=={} {continue}
         bind_check_file(problems,types,allocator,a,info,file.id)

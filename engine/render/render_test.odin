@@ -22,7 +22,7 @@ shared_generated_chunks_survive_world_layout_changes_and_local_preview_retiremen
     w:Render_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    sync:Render_Sync;defer sync_free(&sync)
+    sync:Render_Sync;defer render_sync_free(&sync)
     w.view.position,w.view.rotation,w.view.size={8,8,12},mm.quat_look({-8,-8,-12},{0,1,0}),{160,120}
     w.view.fov=50*mm.RAD_PER_DEG
     grid:geom.Mesh_Buffer
@@ -130,7 +130,7 @@ meshes_created_before_their_world_transform_become_visible_and_visual_instances_
     {sky_entity:=core.create(&w.entities);core.add(&w.skies,sky_entity,SKY_DEFAULT);test_world_settle(&w)}
     sync:Render_Sync
     defer {
-        sync_free(&sync)
+        render_sync_free(&sync)
     }
     w.view.position,w.view.rotation,w.view.size={0,0,5},1,{160,120}
     e:=core.create(&w.entities)
@@ -288,7 +288,7 @@ hiding_and_showing_update_what_hangs_from_it_without_a_new_scene :: proc(t:^test
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     {sky_entity:=core.create(&w.entities);core.add(&w.skies,sky_entity,SKY_DEFAULT);test_world_settle(&w)}
-    sync:Render_Sync;defer sync_free(&sync)
+    sync:Render_Sync;defer render_sync_free(&sync)
     w.view.position,w.view.rotation,w.view.size={0,0,6},1,{160,120}
     parent,child:=core.create(&w.entities),core.create(&w.entities)
     for e,i in ([]core.Entity{parent,child}) {
@@ -350,7 +350,7 @@ meshes_that_come_and_go_change_only_their_instances :: proc(t:^testing.T) {
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     {sky_entity:=core.create(&w.entities);core.add(&w.skies,sky_entity,SKY_DEFAULT);test_world_settle(&w)}
-    sync:Render_Sync;defer sync_free(&sync)
+    sync:Render_Sync;defer render_sync_free(&sync)
     w.view.position,w.view.rotation,w.view.size={0,0,8},1,{160,120}
     cube :: proc(w:^Render_World,x:f32) -> core.Entity {
         e:=core.create(&w.entities)
@@ -488,7 +488,7 @@ a_scene_without_memory_is_empty_until_a_frame_makes_it :: proc(t:^testing.T) {
     limit:=Memory_Limit{owner=context.allocator,remaining=max(int)}
     limited:=runtime.Allocator{memory_limit_proc,&limit}
     sync:Render_Sync
-    defer {context.allocator=limited;sync_free(&sync)}
+    defer {context.allocator=limited;render_sync_free(&sync)}
     done,refused:=false,false
     for served in 0..<128 {
         host.app_frame_begin(app)
@@ -528,7 +528,7 @@ another_world_with_the_same_sun_exposes_for_it_from_its_first_frame :: proc(t:^t
     w:Render_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    sync:Render_Sync;defer sync_free(&sync)
+    sync:Render_Sync;defer render_sync_free(&sync)
     sun:=core.create(&w.entities)
     // Shining down at 45 degrees.
     aimed:=mm.Transform{rotation=mm.quat_axis_angle({1,0,0},-math.PI*0.25),scale=1}

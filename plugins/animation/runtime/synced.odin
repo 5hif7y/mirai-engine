@@ -35,7 +35,7 @@ animation_synced_rigs :: proc(synced:^core.Table(Synced_Rig,.Read),actions:core.
             name:=own.names[slot.action].name
             played:=false
             for &other in state.slots {if synced_slot(master,&other) && master.names[other.action].name==name {played=true;break}}
-            if !played {stop(requests,slave,base.text_get(own.profile.actions[slot.action].name[:]))}
+            if !played {stop(requests,slave,base.text_get(own.profile.actions[slot.action].name[:]),serial=slot.serial)}
         }
     }
 }

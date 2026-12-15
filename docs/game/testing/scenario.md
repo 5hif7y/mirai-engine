@@ -88,6 +88,11 @@ mirai play audit . --ticks 60 --timeout 60  # headless Play + play.audit gate (+
 ```
 
 Both commands accept `--timeout S` in seconds for opening the session and for each RPC.
+With `mirai play test . --rollback`, each standalone fixed tick runs again from its snapshot
+with the same input and `time.resimulating` set. The first mismatch reports the tick, the first
+differing table or storage and both world hashes. The test needs at least one fixed tick.
+Use `rollback:true` in `play.scenario.run` for the same check.
+
 A `play.step` with `"draw": true` draws the game after each tick, including hidden runs,
 without reading back pixels. Set it on the step to draw all segments or on individual segments.
 

@@ -19,7 +19,7 @@ import anim "plugins:animation/runtime"
 // A game whose rig stands until W is held, and then walks: its matching jumps from Idle to Walk
 // in the tick the body starts to move.
 @(private)
-@(test_world,host="Pose_Bake_Test_Shared",editor="History_Test_Editor")
+@(test_world,shared="Pose_Bake_Test_Shared",editor="History_Test_Editor")
 History_Test_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),transforms:core.Table(core.Transform),parents:core.Table(core.Parent),worlds:core.Table(core.World_Transform),
@@ -47,10 +47,17 @@ history_test_tick :: proc(data,shared,editor_data,app_data:rawptr) {
     }
     core.settle(app.info,data,editor_data)
     anim.animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.sources),&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,app,problems)
-    anim.animation_sample(core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),&w.played,&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.names),core.read(&w.targets),core.read(&w.remotes),&w.requests,&w.events,&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,app,w.time,w.frame,problems,&w.actions,&w.motion,&s.sources,{},core.CLOCK_DEFAULT,anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil)
+    anim.animation_sample(
+        {core.read(&w.animations),core.read(&w.attachments),core.read(&w.progress),nil,
+            &w.played,&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),
+            core.read(&w.names),core.read(&w.targets),core.read(&w.remotes),{}},
+        {&w.requests,&w.events,&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,
+            &w.actions,&w.motion,&s.sources},
+        {anim.ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil},
+        app,w.time,w.frame,core.CLOCK_DEFAULT,problems)
     core.settle(app.info,data,editor_data)
-    anim.animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifier_runtime,&w.playback,host.app_world_storage(app,data,anim.Rig_Poses),{},{},w.time,problems,&w.motion,&s.characters,{},{},core.CLOCK_DEFAULT,{},nil)
-    anim.animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifier_runtime,&w.playback,host.app_world_storage(app,data,anim.Rig_Poses),{},{},w.time,problems,&w.motion,&s.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
+    anim.animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifier_runtime,&w.playback,host.app_world_storage(app,data,anim.Rig_Poses),{},{},w.time,problems,&w.motion,core.ref(&s.characters),{},{},core.CLOCK_DEFAULT,{},nil)
+    anim.animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifier_runtime,&w.playback,host.app_world_storage(app,data,anim.Rig_Poses),{},{},w.time,problems,&w.motion,core.ref(&s.characters),{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     core.settle(app.info,data,editor_data)
 }
 
@@ -102,7 +109,7 @@ history_test_open :: proc(t:^testing.T,f:^History_Test,name:string) -> bool {
     s:=&f.authoring.session
     s.info,s.edit_world,s.editor_world=&f.info,f.data,&f.tools
     s.edits,s.selection,s.viewport,s.gui,s.document,s.build,s.play_history=&f.edits,&f.selection,&f.viewport,&f.gui,&f.document,&f.build,&f.settings
-    history.edits_reset(&f.edits,editor.edited_world(s))
+    history.edits_rebase(&f.edits,editor.edited_world(s))
     opened,problem:=editor.api_open(s,0,true,listen=false)
     if !testing.expectf(t,opened==.None,"%v: %s",opened,problem) {return false}
     editor.api_state(s).poll_temp=context.temp_allocator

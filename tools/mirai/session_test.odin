@@ -8,6 +8,8 @@ import "core:strings"
 import "core:testing"
 import ka "mirai:cook/kai"
 import "mirai:cook/workspace"
+import "mirai:editor/api"
+import "mirai:std/serial"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
@@ -411,4 +413,22 @@ a_session_sandbox_restores_edits_in_place_without_copying :: proc(t:^testing.T) 
     testing.expect(t,!session_sandboxed(proj))
     got,_:=os.read_entire_file(asset_file,context.temp_allocator)
     testing.expect_value(t,string(got),"original")
+}
+
+@(test)
+author_routing_requires_the_same_editor_process_and_workspace :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"author-route")
+    if root=="" {return}
+    context.allocator=context.temp_allocator
+    _,found:=session_find(root)
+    testing.expect(t,!found)
+    testing.expect(t,os.make_directory_all(project.path(root,".mirai"))==nil)
+    pid:=os.get_pid()
+    data,encoded:=serial.text_encode(api.Port_File{project=root,pid=pid,port=8000},.Line,context.allocator)
+    if !testing.expect(t,encoded && os.write_entire_file(project.path(root,".mirai",api.PORT_FILE),data)==nil) {return}
+    file,alive:=session_find(root)
+    testing.expect(t,alive && session_matches(root,file,{root,pid,"one"}))
+    testing.expect(t,!session_matches(root,file,{root,pid+1,"one"}))
+    testing.expect(t,!session_matches(root,file,{project.path(root,"other"),pid,"one"}))
+    testing.expect(t,!session_matches(root,file,{root,pid,""}))
 }

@@ -36,7 +36,12 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
     dog:asset.Scene;asset.scene_init(&dog,&types,{0xd0,1})
     asset.scene_entity_add(&dog,1,0,"Dog")
     testing.expect_value(t,asset.scene_save(&dog,project.path(game,"assets","pets","Dog.scene",allocator=context.temp_allocator)),asset.Error.None)
+    dog.doc.id={0xd0,2}
+    dog.doc.kind=asset.KIND_PREFAB
+    testing.expect_value(t,asset.scene_save(&dog,project.path(game,"assets","pets","Pup.prefab",allocator=context.temp_allocator)),asset.Error.None)
     asset.scene_destroy(&dog)
+    fake:=project.path(game,"assets","pets","Fake.prefab",allocator=context.temp_allocator)
+    testing.expect(t,os.write_entire_file(fake,"wrong kind")==nil)
     // A source an import reads is in the assets too, and is no asset.
     testing.expect(t,os.write_entire_file(project.path(game,"assets","pets","Dog.umap",allocator=context.temp_allocator),"map")==nil)
     plugins:=make([]project.Plugin,1,context.temp_allocator)
@@ -46,6 +51,22 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
     base.text_set(plugins[0].manifest.asset_kinds[0].kind[:],"CHAR")
     Case :: struct {source,code,path,says:string,shipped,development:bool,id:base.Asset_Id}
     cases:=[]Case{
+        {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"pets/Pup.prefab")}`,"pets/Pup.prefab","",true,false,{}},
+        {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"pets/Dog.scene")}`,"pets/Dog.scene","scene.spawn requires a .prefab",true,false,{}},
+        {"game",`import sc "mirai:engine/scene"; f :: proc() {sc.spawn(path="pets/Dog.scene",s=s)}`,"pets/Dog.scene","scene.spawn requires a .prefab",true,false,{}},
+        {"game",`import "mirai:engine/scene"; import "core:fmt"; f :: proc() {scene.spawn(s,fmt.tprintf("pets/%s.scene",name))}`,"pets/%s.scene","scene.spawn requires a .prefab",true,false,{}},
+        {"game",`import "mirai:engine/scene"; import "core:fmt"; f :: proc() {scene.spawn(s,fmt.tprintf("pets/%s.prefab",name))}`,"pets/%s.prefab","",true,false,{}},
+        {"game",`import "mirai:engine/scene"; import "mirai:std/base"; f :: proc() {scene.spawn(s,base.Asset_Id{0xd0,1})}`,"","requires the id",true,false,{0xd0,1}},
+        {"game",`import "mirai:engine/scene"; import "mirai:std/base"; f :: proc() {scene.spawn(s,base.Asset_Id{0xd0,2})}`,"","",true,false,{0xd0,2}},
+        {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"no_extension")}`,"no_extension","scene.spawn requires a .prefab",true,false,{}},
+        {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"pets/Missing.prefab")}`,"pets/Missing.prefab","names no asset",true,false,{}},
+        {"game",`import "mirai:other/scene"; f :: proc() {scene.spawn(s,"pets/Dog.scene")}`,"pets/Dog.scene","",true,false,{}},
+        {"game",`FAKE :: "pets/Fake.prefab"`,"pets/Fake.prefab","not a valid .prefab",true,false,{}},
+        {"game",`PATH :: "pets/%s/Pup.prefab"`,"pets/%s/Pup.prefab","",true,false,{}},
+        {"game",`PATH :: "pets/Breed-%03d.prefab"`,"pets/Breed-%03d.prefab","",true,false,{}},
+        {"game",`PATH :: "%s/Pup.prefab"`,"%s/Pup.prefab","static folder",true,false,{}},
+        {"game",`PATH :: "pet_%d.tex"`,"pet_%d.tex","static folder",true,false,{}},
+        {"game",`PATH :: "missing/%s.tex"`,"missing/%s.tex","under",true,false,{}},
         {"game",`DOG :: "pets/Dog.scene"`,"pets/Dog.scene","",true,false,{}},
         {"game",`DOG :: "pets/Dgo.scene"`,"pets/Dgo.scene",`"pets/Dgo.scene" names no asset`,true,false,{}},
         {"game",`DOG :: "Dog.scene"`,"Dog.scene",`the asset of that name is "pets/Dog.scene"`,true,false,{}},

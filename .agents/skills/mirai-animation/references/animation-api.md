@@ -11,8 +11,8 @@
   `animation.asset.inspect`, isolated `animation.preview`/`animation.capture`, and real-Play
   `capture` filmstrips (`debug: ["skeleton","match","bounds","collision","trajectory"]`).
 - **Expert layer:** `animation.clip.*`, `track.set`, `key.set`, `key.capture`, `marker.set`,
-  `skeleton.*`, `animation.action.set`, `space.set`, `motion.set`, `modifier.set`, `pose.bake`,
-  `retarget.bake`, morphs and [timelines](animation-timeline.md).
+  `skeleton.*`, `animation.chooser.set`, `animation.action.set`, `space.set`, `motion.set`,
+  `modifier.set`, `pose.bake`, `retarget.bake`, morphs and [timelines](animation-timeline.md).
 
 ```bash
 # Analyze clip issues + get fix verbs, preview isolated, then inspect real Play pose & matching
@@ -21,6 +21,36 @@ mirai rpc --project . animation.capture '{"entity":"Player","seconds":1.0,"frame
 mirai rpc --project . animation.inspect '{"entity":"Player","parts":["Match","Pose"]}'
 mirai rpc --project . animation.history '{"entity":"Player","from":0,"to":60,"every":5}'
 ```
+
+## Character views
+
+Use `mirai rpc` in Edit. `animation.asset.inspect` takes one `.character` asset and a `section`.
+Omit the section for the full definition. Use `offset` and `limit` for pages.
+
+| Section | Returned alongside the asset ID, path and animation |
+| --- | --- |
+| `Locomotion` | Match settings, clips, spans, libraries, databases, warp settings and windows |
+| `Chooser` | Ordered chooser rows and their total |
+| `Actions` | Layers, actions, sections, span suppressions, spaces and cues |
+| `Rig` | Modifier counts and the requested `table` |
+| `Default` | All of the above |
+
+`animation.chooser.set` replaces only the chooser. Supply `animation` for a new set or name the
+library on each direct clip row. Modes are registered names. An empty `rows` list clears the
+chooser. This example validates a Wave row without writing it, then inspects the Look table.
+
+```bash
+mirai rpc --project . animation.chooser.set '{
+  "path":"anims/hero.character","dry_run":true,
+  "rows":[{"modes":["WALKING"],"tags":1,"target":"Clip","clip":"Wave"}]
+}'
+mirai rpc --project . animation.asset.inspect '{
+  "asset":"anims/hero.character","section":"Rig","table":"Look"
+}'
+```
+
+See [chooser filters](animation.md#locomotion-by-motion-matching) and
+[span suppression](animation-actions.md#suppression-and-overlay-slots).
 
 ## Common errors
 

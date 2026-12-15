@@ -71,10 +71,13 @@ MESH_PROGRAMS :: 8 // Surface programs of the materials of the mesh of an emitte
 // An emitter of a frame: the effect it shows and what its frame resolves.
 Emitter_Desc :: struct {
     using spec:^Emitter_Info,
+    curl:^Curl_Table,
     id:u64,              // stable while the emitter lives
     look:u64,            // what its values were resolved from: another one writes its row and parameters again
     generation:u32,      // another one starts its range empty
     capacity:u32,        // particles alive at once
+    stateless:bool,
+    stateful_reason:effect.Particle_Stateful_Reason,
     transform:matrix[4,4]f32, // where the emitter is this frame
     previous:matrix[4,4]f32,  // and was the last one: births spread between both
     spawns:[SPAWNS]Particle_Spawn, // since the last list, in the order of their births
@@ -114,6 +117,7 @@ FLAG_DRAIN :: 4096
 FLAG_VIEW :: 2048 // drawn into an effect view: its places are of that view, not of the world, and the origin does not move them
 FLAG_MULTIPLY :: 8192 // its sprites multiply what is behind them by their color
 FLAG_LIGHT :: 16384 // its particles give lights (effect.Particle_Light)
+FLAG_STATELESS :: 65536
 FLAG_DISTORT :: 32768 // its sprites, ribbons, beams or meshes draw into the distortion target
 STATE_BYTES :: 512 // what a program keeps of each emitter between its prepare and the rest of the frame
 // The data buffer: the parameters of each emitter, what their programs keep, then the Attributes.
@@ -149,7 +153,7 @@ Gpu_Emitter :: struct {
     color_a,color_b:[4]f32,
     velocity_a,velocity_b:[4]f32,
     acceleration:[4]f32, // w drag
-    noise:[4]f32,       // strength, frequency, speed; w the share of the gravity of where a particle is
+    noise:[4]f32,       // curl amplitude and steps/s, unused, gravity scale
     collide:[4]f32,     // bounce, friction, life lost; w metres a Distort sprite shifts what is behind it
     look:[4]f32,        // stretch, soft, intensity, flipbook speed
     attractor:[4]f32,
@@ -175,8 +179,11 @@ Gpu_Emitter :: struct {
     light_reach:[4]f32, // its range and radius (m), fraction (0: every particle), shares (erender.light_shares)
     light_limit:[4]u32, // lights of the emitter at once (0: as many as the world shows), cutout_count (0 or 3..8), the texture of flipbook_motion (max(u32): none), its scale (f32 bits)
     cutout:[effect.PARTICLE_CUTOUT_VERTICES/2][4]f32, // pairs of UV-space cutout polygon vertices (xy, zw)
+    swirl:[4]f32,       // vortex tangent, pull, orbit speed and added radius
+    style:[4]f32,       // ribbon taper and fade, velocity alignment, spin drag
+    modes:[4]u32,       // noise octaves, flipbook mode, radial speed (f32 bits), curl table byte offset
 }
-#assert(size_of(Gpu_Emitter)==1088)
+#assert(size_of(Gpu_Emitter)==1136)
 
 // What the emitters of a frame share, first in its rows (particle_frame of particles.slang).
 Gpu_Frame :: struct {
@@ -230,6 +237,11 @@ DRAIN_READBACK :: "vfx drained emitters"
 
 pool_buffer :: proc "contextless" (pool:^Pool,b:Pool_Buffer) -> erender.Buffer_Desc {
     count:=u64(max(pool.capacity,1))
+    if !pool.stateful_allocated && pool.stateful_count==0 {
+        count=1
+        if b==.State {return {"vfx particle state",size_of(Gpu_State)}}
+        if b==.Data {return {particle_data_name(pool.data_side),16}}
+    }
     switch b {
     case .Particles: return {"vfx particles",count*size_of(Gpu_Particle)}
     case .Lists:     return {"vfx particle lists",5*count*size_of(u32)}
@@ -254,7 +266,9 @@ Pool_Slot :: struct {
     offset,capacity:u32,
     attributes,stride:u32, // bytes of the Attributes of the pool to those of its range, and of each particle
     generation:u32,
-    live,fresh,draining:bool,
+    live,fresh,draining,stateless:bool,
+    stateless_count:u32,
+    stateful_reason:effect.Particle_Stateful_Reason,
     uid:u64,
     bounds_min,bounds_max:[3]f32,
     unbounded:bool,
@@ -335,6 +349,8 @@ Pool :: struct {
     order:[]u16,             // live slots
     by_id:base.Hash_Map(u16),
     order_count:int,
+    stateful_count:u32,
+    stateful_allocated:bool,
     free:base.Ranges,           // the slots of the pool the emitters' ranges take
     data_bytes,data_limit:u64,
     data_side:u8,
@@ -342,7 +358,7 @@ Pool :: struct {
     attribute_free:base.Ranges, // the bytes of the Attributes of the pool their ranges take
     slot_end:int,            // slots ever used, live or not
     next_uid:u64,
-    drains:int,
+    drains,analytical_drains:int,
     frame_slots:[]u32,
     pool_end:u32,            // end of the pool in use
     regroup:bool,            // a range, a program, an event target or how an emitter is drawn changed since the spans of the programs were found
@@ -436,10 +452,29 @@ pool_frame :: proc(pool:^Pool,dt:f32,capacity:u32,max_bytes:u64,still,wanted:boo
     pool.data_limit=min(max_bytes,u64(max(u32)))
     pool.frame+=1
     pool.added=clamp(dt,0,FRAME_MAX)
+    // Orphaned world-space particles have no clock. Age the frozen groups
+    // until even the youngest is past the longest possible life.
+    if pool.analytical_drains>0 && !still {
+        for i:=pool.order_count-1;i>=0;i-=1 {
+            at:=int(pool.order[i])
+            s:=&pool.slots[at]
+            if !s.stateless || !s.draining {continue}
+            s.desc.age+=pool.added
+            life:=max(s.desc.info.lifetime.x,s.desc.info.lifetime.y,0.001)
+            alive:=false
+            for &group in s.desc.spawns {
+                if group.count==0 {continue}
+                group.age+=pool.added
+                alive||=spawn_youngest(group)<life
+            }
+            if alive {bits_add(&pool.dirty,at)} else {pool_slot_release(pool,at)}
+        }
+    }
     // What waits for a frame that simulates grows older by the seconds of this one.
     if !pool.drawn {
         at:=0
         for slot in bits_next(&pool.pending,&at,pool.slot_end) {
+            if pool.slots[slot].stateless {continue}
             d:=&pool.slots[slot].desc
             spawns_join(&d.spawns,d.spawns,{},pool.added)
         }
@@ -463,12 +498,17 @@ pool_put :: proc(pool:^Pool,desc:^Emitter_Desc) -> bool {
     slot_at:=pool_slot_find(pool,desc.id)
     capacity:=desc.capacity
     stride:=(desc.program.attributes+15)&~u32(15)
-    if slot_at>=0 && (pool.slots[slot_at].draining || pool.slots[slot_at].capacity!=capacity || pool.slots[slot_at].stride!=stride || pool.slots[slot_at].generation!=desc.generation) {
-        pool_slot_release(pool,slot_at)
-        slot_at=-1
+    if desc.stateless {capacity,stride=0,0}
+    if slot_at>=0 {
+        s:=&pool.slots[slot_at]
+        if s.draining || s.stateless!=desc.stateless || s.capacity!=capacity ||
+           s.stride!=stride || s.generation!=desc.generation {
+            pool_slot_release(pool,slot_at)
+            slot_at=-1
+        }
     }
     if slot_at<0 {
-        if slot_at=pool_slot_take(pool,desc.id,capacity,stride);slot_at<0 {return false}
+        if slot_at=pool_slot_take(pool,desc.id,capacity,stride,desc.stateless);slot_at<0 {return false}
         pool.slots[slot_at].generation=desc.generation
     }
     slot:=&pool.slots[slot_at]
@@ -486,7 +526,12 @@ pool_put :: proc(pool:^Pool,desc:^Emitter_Desc) -> bool {
         pool.regroup=true
         slot.look_dirty=true
     }
-    if bits_has(&pool.pending,slot_at) {
+    slot.stateful_reason=desc.stateful_reason
+    if slot.stateless {
+        slot.stateless_count=0
+        for group in desc.spawns {slot.stateless_count+=group.count}
+        slot.desc=desc^
+    } else if bits_has(&pool.pending,slot_at) {
         spawns:=slot.desc.spawns
         previous:=slot.desc.previous
         slot.desc=desc^
@@ -504,7 +549,7 @@ pool_remove :: proc(pool:^Pool,id:u64) {
     if at:=pool_slot_find(pool,id);at>=0 {pool_slot_release(pool,at)}
 }
 
-// Every row of the table is built and written again.
+// World-space particles outlive the entity that emitted them.
 @(private)
 pool_orphan :: proc(pool:^Pool,id:u64) {
     at:=pool_slot_find(pool,id)
@@ -512,13 +557,18 @@ pool_orphan :: proc(pool:^Pool,id:u64) {
     slot:=&pool.slots[at]
     if slot.fresh || slot.desc.info.local_space {pool_slot_release(pool,at);return}
     if slot.draining {return}
+    slot.desc.paused,slot.desc.culled=false,false
+    bits_add(&pool.dirty,at)
+    if slot.stateless {
+        pool.analytical_drains+=1
+        slot.draining=true
+        return
+    }
     slot.draining=true
     pool.drains+=1
     slot.desc.spawns,slot.desc.births,slot.desc.event_target={}, {}, 0
     slot.desc.resources,slot.desc.stages=0,0
     slot.look_dirty=true
-    slot.desc.paused=false
-    bits_add(&pool.dirty,at)
     pool.regroup=true
 }
 
@@ -530,7 +580,7 @@ pool_drain :: proc(pool:^Pool,renderer:^erender.Renderer,world:core.World_Id) {
     rows:=([^]Gpu_State)(raw_data(data))
     for at in 0..<pool.slot_end {
         slot:=&pool.slots[at]
-        if !slot.live || !slot.draining {continue}
+        if !slot.live || !slot.draining || slot.stateless {continue}
         stamp:=rows[at].drained
         if slot.uid==u64(stamp[0]) | u64(stamp[1])<<32 {pool_slot_release(pool,at)}
     }
@@ -606,12 +656,17 @@ pool_slot_find :: proc(p:^Pool,id:u64) -> int {
     return -1
 }
 
-pool_slot_take :: proc(p:^Pool,id:u64,capacity:u32,stride:u32=0) -> int {
-    if capacity==0 || p.order_count>=len(p.order) {return -1}
+pool_slot_take :: proc(p:^Pool,id:u64,capacity:u32,stride:u32=0,stateless:=false) -> int {
+    capacity,stride:=capacity,stride
+    if stateless {capacity,stride=0,0}
+    if !stateless && capacity==0 || p.order_count>=len(p.order) {return -1}
     bytes:=u64(capacity)*u64(stride)
     if bytes>u64(max(u32)) {return -1}
-    offset,fits:=base.ranges_take(&p.free,u64(capacity))
-    if !fits {return -1}
+    offset:u64
+    fits:bool
+    if !stateless {
+        if offset,fits=base.ranges_take(&p.free,u64(capacity));!fits {return -1}
+    }
     attributes:u64
     if bytes>0 {
         if attributes,fits=pool_data_take(p,bytes);!fits {
@@ -631,6 +686,8 @@ pool_slot_take :: proc(p:^Pool,id:u64,capacity:u32,stride:u32=0) -> int {
     }
     p.next_uid+=1
     p.slots[at]={order_at=p.order_count,id=id,uid=p.next_uid,offset=u32(offset),capacity=capacity,attributes=u32(attributes),stride=stride,live=true,fresh=true}
+    p.slots[at].stateless=stateless
+    if !stateless {p.stateful_count+=1}
     p.pool_end=max(p.pool_end,u32(offset)+capacity)
     p.regroup=true
     p.order[p.order_count]=u16(at)
@@ -649,7 +706,12 @@ pool_slot_release :: proc(p:^Pool,at:int) {
     p.slots[swapped].order_at=slot.order_at
     base.ranges_give(&p.free,u64(slot.offset),u64(slot.capacity))
     base.ranges_give(&p.attribute_free,u64(slot.attributes),u64(slot.capacity)*u64(slot.stride))
-    if slot.draining {p.drains-=1}
+    if slot.stateless {
+        if slot.draining {p.analytical_drains-=1}
+    } else {
+        p.stateful_count-=1
+        if slot.draining {p.drains-=1}
+    }
     slot.live=false
     p.pending[at/64]&~=u64(1)<<(uint(at)%64)
     bits_add(&p.dirty,at)
@@ -680,7 +742,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
     pool.steps=0
     pool.needs_reset,pool.needs_clock=false,false
     pool.stage_count,pool.plan=0,{}
-    if pool.slot_end==0 {return false}
+    if pool.slot_end==0 && !world_work(sync) {return false}
     if reset {
         for &s,at in pool.slots[:pool.slot_end] {
             if !s.live {continue}
@@ -705,7 +767,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
     if len(sync.stage_rows)>=erender.PROGRAM_STAGES {
         bytes+=pool.order_count*erender.PROGRAM_STAGES*size_of(Gpu_Stage)
     }
-    bytes+=len(sync.births)*size_of(Gpu_Birth)+pool.order_count*size_of(u32)
+    bytes+=len(sync.births)*size_of(Gpu_Birth)+int(pool.stateful_count)*size_of(u32)
     if reserve(&pool.frame_bytes,bytes)!=nil {return false}
     clear(&pool.frame_bytes)
     append(&pool.frame_bytes,..([^]u8)(&header)[:size_of(header)])
@@ -750,7 +812,8 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
         if !s.live {g^={};continue}
         d:=&s.desc
         flags:=u32(FLAG_ACTIVE)
-        if s.fresh {flags|=FLAG_RESET;pool.needs_reset=true}
+        if s.stateless {flags|=FLAG_STATELESS}
+        else if s.fresh {flags|=FLAG_RESET;pool.needs_reset=true}
         if d.info.local_space {flags|=FLAG_LOCAL}
         if d.info.lit && d.info.render!=.Light && !emitter_distorts(d) {flags|=FLAG_LIT}
         if d.info.sort || d.info.render==.Ribbon {flags|=FLAG_SORT}
@@ -769,7 +832,11 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
         if d.program.births && !s.draining {flags|=FLAG_BIRTHS}
         if d.program.prepare && !s.draining {flags|=FLAG_PREPARE}
         if s.draining {flags|=FLAG_DRAIN}
-        if s.look_dirty {emitter_row(g,s,pool.capacity)}
+        if s.look_dirty {
+            // Event-only emitters have no clock to prepare their table.
+            if d.info.noise!=0 {d.curl=curl_table(sync)}
+            emitter_row(g,s,pool.capacity)
+        }
         spawn,groups:=u32(0),u32(0)
         for group in d.spawns {
             if group.count==0 {continue}
@@ -781,15 +848,19 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
         }
         for i in groups..<SPAWNS {g.spawns[i]={};g.spacing[i/4][i%4]=0;g.ribbons[i/4][i%4]=0}
         // More than a few times its capacity cannot start: the rest would find no slot.
-        spawn=min(spawn,s.capacity*4)
-        pool.needs_clock||=spawn>0
+        if !s.stateless {
+            spawn=min(spawn,s.capacity*4)
+            pool.needs_clock||=spawn>0
+        }
         target:=u32(0)
         if d.event_target!=0 {
             if t:=pool_slot_find(pool,d.event_target);t>=0 {target=u32(t)+1}
         }
         g.world=rows_of(d.transform,origin)
         g.previous=rows_of(d.previous,origin)
-        if d.info.local_space {
+        if s.stateless && d.info.local_space {
+            g.acceleration.xyz=stateless_acceleration(d)
+        } else if d.info.local_space {
             pose:=d.transform
             pose[0,3],pose[1,3],pose[2,3]=g.world[0].w,g.world[1].w,g.world[2].w
             if math.abs(linalg.determinant(pose))>=1e-12 {
@@ -817,7 +888,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
                 case .Surface:
                     pose_slot:=resource.pose_slot if resource.posed else max(u32)
                     if entry:=surface_find(&sync.surfaces,resource.mesh,pose_slot,resource.triangles);entry!=nil {
-                        row.head={u32(Resource_Kind.Surface),u32(resource.mesh),entry.first+size_of(Gpu_Fields)/4,resource.triangles}
+                        row.head={u32(Resource_Kind.Surface),u32(resource.mesh),entry.first+SURFACES_AT/4,resource.triangles}
                         row.extra[0]=pose_slot
                     }
                 case .Channel: row.head={u32(Resource_Kind.Channel),0,resource.first,resource.count}
@@ -879,7 +950,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
         append(&pool.frame_bytes,..([^]u8)(&row)[:size_of(row)])
     }
     header.slots=u32(len(pool.frame_bytes))
-    append(&pool.frame_bytes,..([^]u8)(raw_data(pool.frame_slots[:]))[:pool.order_count*size_of(u32)])
+    append(&pool.frame_bytes,..([^]u8)(raw_data(pool.frame_slots[:]))[:int(pool.stateful_count)*size_of(u32)])
     (^Gpu_Frame)(raw_data(pool.frame_bytes))^=header
     resources,ok:=erender.pass_rows_upload(pass,raw_data(pool.frame_bytes),len(pool.frame_bytes))
     if !ok {return false}
@@ -930,9 +1001,16 @@ emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     g.velocity_a={m.velocity[0].x,m.velocity[0].y,m.velocity[0].z,0}
     g.velocity_b={m.velocity[1].x,m.velocity[1].y,m.velocity[1].z,0}
     g.acceleration={m.acceleration.x,m.acceleration.y,m.acceleration.z,max(m.drag,0)}
-    g.noise={m.noise,max(m.noise_frequency,0),m.noise_speed,m.gravity}
+    g.noise={m.noise,0,0,m.gravity}
+    g.swirl={m.vortex_strength,m.vortex_pull,m.orbit_speed,max(m.orbit_radius,0)}
+    g.style={mm.saturate(m.ribbon_taper),mm.saturate(m.ribbon_fade),mm.saturate(m.velocity_align),max(m.spin_drag,0)}
+    g.modes={min(m.noise_octaves,3),u32(m.flipbook_mode),transmute(u32)m.radial_speed,0}
     // The particles of an effect view are of no place: they fall with GRAVITY.
-    if d.view!=0 {g.acceleration.xyz+=GRAVITY*m.gravity;g.noise.w=0}
+    if d.view!=0 || s.stateless {g.acceleration.xyz+=GRAVITY*m.gravity;g.noise.w=0}
+    if m.noise!=0 {
+        g.noise.y=effect.particle_curl_rate(m)
+        g.modes.w=size_of(Gpu_Fields)
+    }
     g.collide={clamp(m.bounce,0,1),clamp(m.friction,0,1),clamp(m.collision_life,0,1),max(m.distortion,0) if emitter_distorts(d) else 0}
     g.look={max(m.stretch,0),max(m.soft,0),m.intensity,max(m.flipbook_speed,0)}
     g.beam={m.beam_end.x,m.beam_end.y,m.beam_end.z,m.beam_arc}
@@ -957,13 +1035,19 @@ emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     light:=m.light
     g.light={max(light.color.r,0),max(light.color.g,0),max(light.color.b,0),max(light.intensity,0)}
     g.light_reach={max(light.range,0),max(light.radius,0),clamp(light.fraction,0,1),erender.light_shares(light.indirect,light.scattering)}
-    cutout_count:=m.cutout_count if m.cutout_count>=3 && m.cutout_count<=effect.PARTICLE_CUTOUT_VERTICES && (m.render==.Billboard || m.render==.Velocity || m.render==.Horizontal) else 0
+    cutout_count:=particle_cutout_count(m)
     motion:=erender.texture_index(d.motion) if m.render!=.Mesh else max(u32)
     g.light_limit={u32(light.max_lights),cutout_count,motion,transmute(u32)max(m.flipbook_motion_scale,0)}
     g.cutout={}
     for i in 0..<int(cutout_count) {
         if i&1==0 {g.cutout[i/2].x,g.cutout[i/2].y=m.cutout[i].x,m.cutout[i].y} else {g.cutout[i/2].z,g.cutout[i/2].w=m.cutout[i].x,m.cutout[i].y}
     }
+}
+
+@(private)
+particle_cutout_count :: proc(m:^effect.Particle_Info) -> u32 {
+    if m.cutout_count<3 || m.cutout_count>effect.PARTICLE_CUTOUT_VERTICES {return 0}
+    return m.cutout_count if m.render==.Billboard || m.render==.Velocity || m.render==.Horizontal else 0
 }
 
 // Whether the particles of an emitter shift what is behind them instead of
@@ -1061,6 +1145,7 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
                 erender.stage_pipeline(renderer,blend_stage(&s.desc,material))
             }
         }
+        if s.stateless {continue}
         if id!=0 {
             found:bool
             index,found=p.by_program[id]
@@ -1102,6 +1187,7 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
     // Light layers first in each group: their lights are written before the others.
     for layers in ([]bool{true,false}) {
         for at in pool.order[:pool.order_count] {
+            if pool.slots[at].stateless {continue}
             d:=&pool.slots[at].desc
             if (emitter_lights(d) && d.info.render==.Light)!=layers {continue}
             group:=&p.groups[p.by_program[d.program.id]]
@@ -1128,7 +1214,7 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
         erender.buffer_release(app.renderer,sync.world_id,particle_data_name(pool.data_side~1))
         pool.retire_data=false
     }
-    if pool.slot_end==0 {return true}
+    if pool.slot_end==0 && !world_work(sync) {return true}
     p:=&sync.pipelines
     simulate:=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_simulate",name="particle simulate"})
     if simulate==0 || simulate!=p.simulate || p.reloads!=app.shaders.reloads {
@@ -1163,7 +1249,7 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
         pool.regroup=false
     }
     world_textures_make(sync,app.renderer)
-    if pool.made {erender.frame_pass(app.renderer,.Geometry,particles_shift,sync)}
+    if pool.made && pool.stateful_count>0 {erender.frame_pass(app.renderer,.Geometry,particles_shift,sync)}
     erender.frame_pass(app.renderer,.Simulate,particles_simulate,sync)
     if sync.world_texture_count>0 || sync.world_shown.names!={} {erender.frame_pass(app.renderer,.Mask,world_textures_frame,sync)}
     erender.frame_pass(app.renderer,.Gbuffer,particles_meshes,sync)
@@ -1202,8 +1288,8 @@ particles_simulate :: proc(pass:^erender.Pass,user:rawptr) {
     sync:=cast(^Particle_Sync)user
     pool:=&sync.pool
     p:=&sync.pipelines
-    if pass.world!=sync.world || pool.slot_end==0 {return}
-    if !pool_data_make(pool,pass,p.data_copy) {return}
+    if pass.world!=sync.world || pool.slot_end==0 && !world_work(sync) {return}
+    if pool.stateful_count>0 && !pool_data_make(pool,pass,p.data_copy) {return}
     bound,made:=pool_bind(pass,pool)
     if !bound {
         pool_refused(pool)
@@ -1221,13 +1307,25 @@ particles_simulate :: proc(pass:^erender.Pass,user:rawptr) {
         pool_dirty_all(pool)
         return
     }
+    if pool.stateful_count>0 {
+        simulate_slots(sync,pass,&params)
+    } else {pool.origin=pass.origin}
+    volumes_light(sync,pass,&params)
+    world_textures_write(sync,pass)
+    pool_drawn(pool)
+}
+
+@(private)
+simulate_slots :: proc(sync:^Particle_Sync,pass:^erender.Pass,input:^Simulate_Params) {
+    pool,p:=&sync.pool,&sync.pipelines
+    params:=input^
     erender.pass_surface_read(pass,7,.Linear_Depth)
     erender.pass_surface_read(pass,8,.Normal)
     // An interval of the profiler per kind of pass, each to the next mark: those of the first
     // step, then the steps after it together.
     erender.pass_timestamp(pass,"particle begin")
     events:=pool_buffer(pool,.Events)
-    all:=Program_Span{count=u32(pool.order_count)}
+    all:=Program_Span{count=pool.stateful_count}
     programs:=p.groups[:]
     for step in 0..<pool.steps {
         if step==1 {erender.pass_timestamp(pass,"particle steps")}
@@ -1318,28 +1416,34 @@ particles_simulate :: proc(pass:^erender.Pass,user:rawptr) {
     if pool.drains>0 {
         erender.pass_readback(pass,pool_buffer(pool,.State),0,{DRAIN_READBACK,u64(EMITTER_CAPACITY)*size_of(Gpu_State)})
     }
-    volumes_light(sync,pass,&params)
-    world_textures_write(sync,pass)
+}
+
+@(private)
+pool_drawn :: proc(pool:^Pool) {
     // Started: a frame simulated without them moves what there is and starts
     // nothing, and the rows that told more say so again.
     at:=0
     for slot in bits_next(&pool.pending,&at,pool.slot_end) {
         s:=&pool.slots[slot]
         d:=&s.desc
-        if s.fresh || d.spawns!={} || d.previous!=d.transform {bits_add(&pool.dirty,slot)}
+        if !s.stateless && (s.fresh || d.spawns!={}) || d.previous!=d.transform {
+            bits_add(&pool.dirty,slot)
+        }
         s.fresh=false
-        d.spawns={}
+        if !s.stateless {d.spawns={}}
         d.previous=d.transform
     }
     pool.pending={}
     pool.drawn=true
     pool.made=true
+    pool.stateful_allocated||=pool.stateful_count>0
 }
 
 Work_Kind :: enum u32 {Reset, Prepare, Emit, Channel, Alive, Particles, Cells, Grid_Copy, Swap_Cells, Swap_Particles}
 
 @(private)
 particle_work :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Params,span:Program_Span,kind:Work_Kind,pipeline:erender.Pipeline,mode:u32) {
+    if span.count==0 {return}
     params.mode,params.count,params.first,params.emitter_first=3,u32(kind),span.first,span.count
     erender.pass_pipeline(pass,sync.pipelines.begin)
     erender.pass_params(pass,params,size_of(params^))
@@ -1394,6 +1498,36 @@ particles_shift :: proc(pass:^erender.Pass,user:rawptr) {
 @(private)
 groups :: proc "contextless" (size,group:u32) -> u32 {return (size+group-1)/group}
 
+@(private)
+emitter_reach :: proc(d:^Emitter_Desc,gravity,wind,motion:f32) -> f32 {
+    m:=&d.info
+    life:=max(m.lifetime.x,m.lifetime.y,0.001)
+    scale:=f32(1)
+    for i in 0..<3 {
+        axis:=[3]f32{d.transform[0,i],d.transform[1,i],d.transform[2,i]}
+        scale=max(scale,linalg.length(axis))
+    }
+    carried:=scale if m.local_space else f32(1)
+    speed:=(max(abs(m.speed.x),abs(m.speed.y))+abs(m.radial_speed))*carried
+    speed+=linalg.length(linalg.max(linalg.abs(m.velocity[0]),linalg.abs(m.velocity[1])))*scale
+    speed+=abs(m.inherit_velocity)*motion
+    acceleration:=linalg.length(m.acceleration)+abs(m.gravity)*gravity
+    acceleration+=abs(m.vortex_strength)+abs(m.vortex_pull)+abs(m.attractor_strength)+max(m.drag,0)*wind
+    noise,drift:=effect.particle_curl_bounds(m)
+    noise*=carried
+    drift*=carried
+    curve:=f32(1)
+    for value in m.size_over_life.values {curve=max(curve,value)}
+    scaled:=effect.particle_scale(m)
+    size:=max(m.size.x,m.size.y)*curve*max(scaled.x,scaled.y,scaled.z)
+    radius:=linalg.length(m.shape_size)*scale+m.orbit_radius*carried+noise+
+        (speed+acceleration*life)*life
+    radius+=size*max(d.mesh_extent*scale,1)+
+        (speed+acceleration*life+drift+abs(m.orbit_speed)*radius)*m.stretch
+    if m.render==.Beam {radius+=(linalg.length(m.beam_end)+abs(m.beam_arc))*scale}
+    return radius*2
+}
+
 // A box every particle of an emitter stays in, from its values: past its
 // shape and its size, as far as its speed, the velocity its entity gives,
 // its acceleration and the gravity and the wind of the world (pool.reach)
@@ -1409,10 +1543,6 @@ emitter_bounds :: proc(pool:^Pool,s:^Pool_Slot) {
     s.unbounded=d.external_positions || d.births.y>0 || d.program.id!=0 || m.shape==.Surface ||
         m.render==.Mesh && d.mesh_extent<=0
     if s.unbounded {return}
-    life:=max(m.lifetime[0],m.lifetime[1],0)
-    speed:=max(math.abs(m.speed[0]),math.abs(m.speed[1]))
-    velocity:=[3]f32{}
-    for i in 0..<3 {velocity[i]=max(math.abs(m.velocity[0][i]),math.abs(m.velocity[1][i]))}
     // A bound on the linear map, including nonuniform scale.
     axes:[3]f32
     for i in 0..<3 {
@@ -1423,26 +1553,12 @@ emitter_bounds :: proc(pool:^Pool,s:^Pool_Slot) {
         return
     }
     s.bound_scale=axes
-    rows:=rows_of(d.transform,{})
-    scale:=max(linalg.length(rows[0].xyz),linalg.length(rows[1].xyz),
-        linalg.length(rows[2].xyz),1)*1.733
-    speed+=linalg.length(velocity)*scale
     now:=[3]f32{d.transform[0,3],d.transform[1,3],d.transform[2,3]}
     prev:=[3]f32{d.previous[0,3],d.previous[1,3],d.previous[2,3]}
-    // What the motion of its entity gives a particle it starts, as particle_emit.comp gives it.
-    speed+=math.abs(m.inherit_velocity)*linalg.length(now-prev)/max(pool.dt,1e-5)
+    if m.orbit_speed!=0 && !m.local_space && now!=prev {s.unbounded=true;return}
+    motion:=linalg.length(now-prev)/max(pool.dt,1e-5)
     gravity:=max(pool.gravity_reach,linalg.length(GRAVITY))
-    acceleration:=linalg.length(m.acceleration)+96*math.abs(m.noise)+math.abs(m.attractor_strength)+
-        math.abs(m.gravity)*gravity+max(m.drag,0)*pool.wind_reach
-    curve:=f32(1)
-    for value in m.size_over_life.values {curve=max(curve,value)}
-    scaled:=effect.particle_scale(m)
-    size:=max(m.size[0],m.size[1])*curve*max(scaled.x,scaled.y,scaled.z)
-    radius:=linalg.length(m.shape_size)*scale+(speed+acceleration*life)*life
-    radius+=size*max(d.mesh_extent*scale,1)+(speed+acceleration*life)*m.stretch
-    // A bounce can turn any velocity component into any other one.
-    if m.render==.Beam {radius+=(linalg.length(m.beam_end)+abs(m.beam_arc))*scale}
-    radius*=2
+    radius:=emitter_reach(d,gravity,pool.wind_reach,motion)
     if !(radius<=1e30) {s.unbounded=true;return}
     for axis in 0..<3 {
         low,high:=min(now[axis],prev[axis])-radius,max(now[axis],prev[axis])+radius
@@ -1528,7 +1644,7 @@ view_sort :: proc(sync:^Particle_Sync,pass:^erender.Pass,draws:[]Pool_Draw) -> b
 @(private)
 pool_drawable :: proc(pass:^erender.Pass,sync:^Particle_Sync) -> bool {
     pool:=&sync.pool
-    if !pool.made || pool.slot_end==0 {return false}
+    if !pool.made || pool.slot_end==0 && !world_work(sync) {return false}
     for b in ([]Pool_Buffer{.Particles,.Lists,.Data,.Emitters}) {
         if !erender.pass_buffer_held(pass,pool_buffer(pool,b)) {return false}
     }
@@ -1567,7 +1683,7 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
     media:=erender.pass_media(pass,MEDIA_SLOT)
     erender.pass_blend_begin(pass,"particle sprites")
     state:=sprites_bind(pass,sync)
-    Params :: struct {emitter,pass,mesh,pad1:u32,media:erender.Media_Grid}
+    Params :: struct {emitter,pass,choice,pad1:u32,media:erender.Media_Grid}
     distorting:=0
     for draw in draws {
         // The stage of its program, with the fragment of the Surface program of its material.
@@ -1581,7 +1697,7 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
             if pipeline==0 {continue}
             erender.pass_pipeline(pass,pipeline)
             erender.pass_params(pass,&params,size_of(params))
-            sprites_draw(pass,state,draw.slot,desc)
+            sprites_draw(pass,state,draw.slot,&pool.slots[draw.slot])
             continue
         }
         for choice,c in desc.meshes[:min(desc.mesh_count,effect.PARTICLE_MESHES)] {
@@ -1592,7 +1708,7 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
                 pipeline:=erender.pass_stage_pipeline(pass,stage)
                 if pipeline==0 {continue}
                 erender.pass_pipeline(pass,pipeline)
-                params.mesh,params.pad1=u32(choice.handle),program if count>1 else max(u32)
+                params.choice,params.pad1=u32(c),program if count>1 else max(u32)
                 erender.pass_params(pass,&params,size_of(params))
                 erender.pass_draw_indirect(pass,pool_buffer(pool,.Events),mesh_draw(draw.slot,u32(c)))
             }
@@ -1611,7 +1727,7 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
             if mesh_pipeline==0 {continue}
             erender.pass_pipeline(pass,mesh_pipeline)
             for choice,c in desc.meshes[:min(desc.mesh_count,effect.PARTICLE_MESHES)] {
-                params:=Params{emitter=draw.slot,pass=u32(pass.glass),mesh=u32(choice.handle),pad1=max(u32)}
+                params:=Params{emitter=draw.slot,pass=u32(pass.glass),choice=u32(c),pad1=max(u32)}
                 erender.pass_params(pass,&params,size_of(params))
                 erender.pass_draw_indirect(pass,pool_buffer(pool,.Events),mesh_draw(draw.slot,u32(c)))
             }
@@ -1621,7 +1737,7 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
         erender.pass_pipeline(pass,sprite_pipeline)
         params:=Params{emitter=draw.slot,pass=u32(pass.glass)}
         erender.pass_params(pass,&params,size_of(params))
-        sprites_draw(pass,state,draw.slot,desc)
+        sprites_draw(pass,state,draw.slot,&pool.slots[draw.slot])
     }
     erender.pass_end(pass)
 }
@@ -1649,10 +1765,18 @@ DISTORT_MESH_PIPELINE :: erender.Stage_Pipeline_Desc{stage=.Blend,shader="partic
 
 // The quads of the sprites, ribbons or beams of an emitter, as its frame lists them.
 @(private)
-sprites_draw :: proc(pass:^erender.Pass,state:erender.Buffer_Desc,slot:u32,desc:^Emitter_Desc) {
+sprites_draw :: proc(pass:^erender.Pass,state:erender.Buffer_Desc,slot:u32,s:^Pool_Slot) {
+    desc:=&s.desc
+    cutout:=particle_cutout_count(&desc.info)
+    if s.stateless {
+        instances:=s.stateless_count
+        if desc.info.render==.Beam {instances*=BEAM_PIECES}
+        vertices:=(cutout-2)*3 if cutout>=3 else u32(6)
+        if instances>0 {erender.pass_draw(pass,vertices,instances)}
+        return
+    }
     offset:=u64(slot)*size_of(Gpu_State)+u64(offset_of(Gpu_State,draw))
-    if desc.info.cutout_count>=3 && desc.info.cutout_count<=effect.PARTICLE_CUTOUT_VERTICES &&
-       (desc.info.render==.Billboard || desc.info.render==.Velocity || desc.info.render==.Horizontal) {
+    if cutout>=3 {
         erender.pass_draw_indirect(pass,state,offset)
     } else {
         erender.pass_draw_indexed_indirect(pass,state,offset)
@@ -1677,7 +1801,7 @@ particles_meshes :: proc(pass:^erender.Pass,user:rawptr) {
     erender.pass_buffer(pass,3,pool_buffer(pool,.Lists))
     erender.pass_buffer(pass,9,pool_buffer(pool,.Data))
     state:=pool_buffer(pool,.State)
-    Params :: struct {emitter,program,mesh,pad1:u32}
+    Params :: struct {emitter,program,choice,pad1:u32}
     draws:=pool_buffer(pool,.Events)
     bound:=pipeline
     for draw in shown {
@@ -1691,7 +1815,7 @@ particles_meshes :: proc(pass:^erender.Pass,user:rawptr) {
                 want:=erender.pass_gbuffer_pipeline(pass,shader,"particle meshes",program=program)
                 if want==0 {continue}
                 if want!=bound {erender.pass_pipeline(pass,want);bound=want}
-                params:=Params{emitter=draw.slot,program=program if count>1 else max(u32),mesh=u32(choice.handle)}
+                params:=Params{emitter=draw.slot,program=program if count>1 else max(u32),choice=u32(c)}
                 erender.pass_params(pass,&params,size_of(params))
                 erender.pass_draw_indirect(pass,draws,mesh_draw(draw.slot,u32(c)))
             }
@@ -1714,5 +1838,5 @@ pool_release :: proc(renderer:^erender.Renderer,world:core.World_Id,pool:^Pool) 
     for b in Pool_Buffer {erender.buffer_release(renderer,world,pool_buffer(pool,b).name)}
     erender.buffer_release(renderer,world,particle_data_name(pool.data_side~1))
     erender.readback_release(renderer,world,DRAIN_READBACK)
-    pool.made=false
+    pool.made,pool.stateful_allocated=false,false
 }

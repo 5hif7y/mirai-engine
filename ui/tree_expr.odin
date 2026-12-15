@@ -116,6 +116,11 @@ expr_atom :: proc(p:^Expr_Parser,depth:int,hint:Bound) -> (result:Bound,ok:bool)
     }
     n:=int(c=='$' || c=='@')
     for n<len(p.rest) && (expr_letter(p.rest[n]) || expr_digit(p.rest[n]) || p.rest[n]=='.') {n+=1}
+    if c=='@' && n<len(p.rest) && p.rest[n-1]=='.' && p.rest[n]=='\'' {
+        end:=strings.index_byte(p.rest[n+1:],'\'')
+        if end<=0 {return}
+        n+=end+2
+    }
     if n==0 {return}
     word:=p.rest[:n]
     p.rest=p.rest[n:]

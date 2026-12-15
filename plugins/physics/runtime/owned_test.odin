@@ -59,8 +59,8 @@ a_library_makes_and_ends_bodies_of_its_own :: proc(t:^testing.T) {
     seen:u32
     testing.expect(t,!simulation_replaced(&f.state,&seen))
     copied:Physics_State
-    defer state_destroy(&copied)
-    if !testing.expect(t,state_copy(&copied,&f.state)) {return}
+    defer physics_state_free(&copied)
+    if !testing.expect(t,physics_state_copy(&copied,&f.state)) {return}
     owned,is_owned=owned_body_of(&copied,body)
     testing.expect(t,is_owned && owned.user==42 && simulation_replaced(&copied,&seen) && !simulation_replaced(&copied,&seen))
 

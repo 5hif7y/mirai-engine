@@ -259,6 +259,7 @@ asset_load_front :: proc(a:^Asset,path:string,allocator:=context.allocator,decod
     if read_error!=.None {return read_error==.Not_Found?.Not_Found:.IO}
     header:=header_read(bytes) or_return
     if header.total_size!=u64(size) {return .Truncated}
+    if _,mismatch:=kind_mismatch(header.kind,header.kind_version);mismatch {return .Version}
     front:=front_read(path,bytes,header,true,allocator) or_return
     if error:=asset_open_front(a,front,allocator,decoder);error!=.None {mem.free_bytes(front,allocator);return error}
     a.file=front
@@ -304,6 +305,10 @@ asset_parse :: proc(a:^Asset,data:[]u8,limit:u64,front:=false,object:=false) -> 
         a.blob=blob_open(data,limit) or_return
     }
     blob:=&a.blob
+    // Public front reads check before loading. import_peek reads only the source and identity.
+    if !front {
+        if _,mismatch:=kind_mismatch(blob.header.kind,blob.header.kind_version);mismatch {return .Version}
+    }
     schema_chunk,has_schema:=blob_find(blob,TAG_SCHM)
     tables_chunk,has_tables:=blob_find(blob,TAG_TDIR)
     if !has_schema || !has_tables {return .Corrupt}

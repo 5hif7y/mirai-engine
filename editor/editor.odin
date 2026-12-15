@@ -11,7 +11,6 @@ import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/author"
 import "mirai:cook/textures"
-import "mirai:cook/upgrade"
 import "mirai:core"
 import "mirai:editor/history"
 import eaudio "mirai:engine/audio"
@@ -92,6 +91,7 @@ Run :: struct {
     ui:ui.Input,                // what the steps give the UI of the game; the size and the scale are those of the window
     frame_dt:f64,               // >0: the step asked for is a frame that lasts this long, as a recording advances it
     history:^Run_History,       // its past, once it kept a copy
+    rollback:^host.Rollback_Check, // present only while a scenario checks fixed ticks
     history_off:bool,           // it keeps none: its ring could not be made
     document:u64,               // edits_scene_state of the document it copied
     quit_asked:bool,            // the game asked to quit since what holds it last looked
@@ -152,7 +152,7 @@ Options :: struct {
 
 // The editor while it runs. The other storages of the editor are reachable
 // from here for code that works on the whole editor: the API, the restart.
-@(storage,shared,free="session_free")
+@(storage,shared)
 Session :: struct {
     app:^host.App,
     info:^core.World_Info,
@@ -395,14 +395,6 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     root:=options.project
     engine:=project.engine_root_find(options.engine,context.temp_allocator)
     assets:=project.path(root,ASSETS_FOLDER,allocator=context.temp_allocator)
-    // The headless editor of a session of the project takes the window instead.
-    if owner.platform==nil && !options.headless && !options.launcher && options.frames==0 && options.share==0 && options.join=="" {
-        switch session_show(root) {
-        case .None:
-        case .Shown: return nil,EDITOR_OK
-        case .Busy:  return nil,EDITOR_FAILED
-        }
-    }
     if owner.live==nil && !os.is_dir(assets) {_=os.make_directory_all(assets)}
     // Read-only session copies link the assets folder. Resolve it once, as scene_file does.
     assets=project.path_absolute(assets,context.temp_allocator)
@@ -417,8 +409,6 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     if p,error:=project.open(root,engine,context.temp_allocator);error.code==.None {
         has_project=true
         if title:=project.window_title(&p.manifest);title!="" {window.title=strings.clone(title,context.temp_allocator)}
-        // Assets an older engine wrote, as this build reads them, before the editor reads any.
-        if !options.launcher && !options.check_api && owner.live==nil {_=upgrade.project_open(&p)}
     }
     // Open the store before host.app_create so virtual guest assets can borrow
     // a stable ^store.Store that outlives host.app_destroy.
@@ -558,7 +548,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
             start_open(s,scene)
         case scene!="":
             if error:=scene_open(s,scene);error!=.None {
-                fmt.eprintfln("mirai: could not open the scene %s: %s",scene,document_error_text(error))
+                fmt.eprintfln("mirai: could not open the scene %s: %s",scene,document_error_text(error,scene_file(s,scene)))
                 if options.scene!="" {
                     close(s)
                     return nil,EDITOR_SCENE
@@ -833,10 +823,10 @@ game_tick :: proc(s:^Session,r:^Run,phases:core.Phases) {
         // A frame of a recording: what the window does reaches no game.
         blocked:=app.game_input_blocked
         app.game_input_blocked=true
-        host.app_game_frame(app,r.world,phases,dt=r.frame_dt,record=&record)
+        host.app_game_frame(app,r.world,phases,dt=r.frame_dt,record=&record,rollback=r.rollback)
         app.game_input_blocked=blocked
         r.frame_dt=0
-    } else {host.app_game_frame(app,r.world,phases,step=true,record=&record)}
+    } else {host.app_game_frame(app,r.world,phases,step=true,record=&record,rollback=r.rollback)}
     app.ui_input=window
     ui.input_next_frame(&r.ui)
     app.has_script_input,app.script_input,app.script_frame_input=false,{},{}
@@ -957,7 +947,7 @@ open_run :: proc(s:^Session) {
     s.open_confirmed=false
     runs_stop(s)
     asset_document_activate(s,-1)
-    if error:=document_open_tab(s,path);error!=.None {notify(s,fmt.tprintf("%s: %s",filepath.base(path),document_error_text(error)))}
+    if error:=document_open_tab(s,path);error!=.None {notify(s,fmt.tprintf("%s: %s",filepath.base(path),document_error_text(error,scene_file(s,path))))}
 }
 
 // The scene of open_path takes the place of the scene open.
@@ -1096,7 +1086,7 @@ run_create :: proc(s:^Session,owner,player,players:int,snapshot:^asset.Asset=nil
         if !history.edits_commit(s.edits,edited_world(s),s.selection) && s.edits.error!=.No_Change {notify(s,history.edits_error_text(s.edits.error));return nil}
         if snapshot==nil {files_flush(s,true)}
     }
-    world:=document_copy(s,snapshot)
+    world:=document_world_copy(s,snapshot)
     if world==nil {return nil}
     ref:=core.world_ref(world,s.info)
     if seats:=core.world_storage_of(ref,input.Run_Players);seats!=nil {seats.count=players}
@@ -1112,7 +1102,7 @@ run_create :: proc(s:^Session,owner,player,players:int,snapshot:^asset.Asset=nil
 
 // A fresh World from the document or a validated scene snapshot.
 @(private)
-document_copy :: proc(s:^Session,snapshot:^asset.Asset=nil) -> rawptr {
+document_world_copy :: proc(s:^Session,snapshot:^asset.Asset=nil) -> rawptr {
     world:=host.app_world_create(s.app)
     if world==nil {return nil}
     if snapshot!=nil {
@@ -1318,8 +1308,8 @@ session_init :: proc(s:^Session,app:^host.App,edit_world,editor_world:rawptr) ->
     if !session_bind(s) {return false}
     viewport_init(s.viewport)
     if !gui_init(s.gui,app) {return false}
-    history.edits_reset(s.edits,edited_world(s))
-    document_reset(s)
+    history.edits_rebase(s.edits,edited_world(s))
+    document_session_reset(s)
     documents_ensure(s)
     return true
 }
@@ -1385,7 +1375,7 @@ session_destroy :: proc(s:^Session) {
     kai_close(s)
     ai_destroy(s)
     thumbnails_destroy(s)
-    gui_destroy(s.gui)
+    editor_ui_free(s.gui)
     document_previous_free(s.document)
     history.edits_free(s.edits)
     delete(s.edit_selection.entities)

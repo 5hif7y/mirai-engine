@@ -199,20 +199,17 @@ preferences_are_read_and_changed_through_the_api :: proc(t:^testing.T) {
     preferences_test_open(f,folder)
     preferences_open(&f.s,{})
     defer delete(f.p.file)
-    info,made:=test_info(t,Preferences_World)
-    if !made {return}
-    defer test_info_destroy(&info)
     world:Preferences_World
-    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator)) {return}
-    defer core.world_destroy(&info,.World,&world)
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
     inspector:Inspector
     editor:Preferences_Editor
     app:host.App
-    f.s.info,f.s.edit_world,f.s.editor_world,f.s.app=&info,&world,&editor,&app
+    f.s.info,f.s.edit_world,f.s.editor_world,f.s.app=test_world_info(&world),&world,&editor,&app
     f.s.selection,f.s.edits,f.s.inspector=&selection,&edits,&inspector
-    history.edits_reset(&edits,edited_world(&f.s))
+    history.edits_rebase(&edits,edited_world(&f.s))
     api_opened,api_problem:=api_open(&f.s,0,true)
     if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return};defer api_close(&f.s)
     state:=api_state(&f.s);state.poll_temp=context.temp_allocator

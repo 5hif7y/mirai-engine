@@ -341,3 +341,29 @@ call_failf :: proc(call:^Call,code:int,format:string,args:..any) {
     call.error={code,format_text(call.allocator,format,..args),""}
     if call.error.message=="" && format!="" {call.error.message=CALL_SCRATCH_SPENT}
 }
+
+// CLI document edits are sent by value. Only the client opens the input files.
+Author_Revision :: struct {
+    project:string,
+    pid:int,
+    revision:string,
+}
+
+Author_Read :: struct {asset:string}
+Author_Read_Result :: struct {
+    owner:Author_Revision,
+    document:serial.Json,
+}
+
+Author_Edit :: struct {
+    asset:string `mirai:"optional,label=Asset path or id, or a translation key"`,
+    language:string `mirai:"optional,label=Language code for texts set"`,
+    text:string `mirai:"optional,label=JSON document, CSV or translated text"`,
+}
+
+Author_Apply :: struct {
+    expected:string `mirai:"label=Revision returned by author.read or author.revision"`,
+    kind:string `mirai:"label=scene, ui, records or texts"`,
+    verb:string `mirai:"label=write, patch, create, import or set"`,
+    edits:[]Author_Edit `mirai:"label=Ordered changes in one undo step"`,
+}

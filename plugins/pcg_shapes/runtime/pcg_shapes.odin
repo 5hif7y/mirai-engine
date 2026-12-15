@@ -50,7 +50,7 @@ PCG_SHAPES_OUTPUT_DEFAULT :: Pcg_Shapes_Output{modules={0={form=.Shape,size={0.3
 
 // On the child that builds one module. It has no core.Id: a scene never saves
 // it, and the bridge makes it again from the graph.
-@(component,derived,description="The derived child that builds one module a Pcg_Graph places with its Pcg_Shapes_Output: made again from it, never saved.")
+@(component,life="runtime",description="The derived child that builds one module a Pcg_Graph places with its Pcg_Shapes_Output: made again from it, never saved.")
 Pcg_Shape_Part :: struct {
     coord:[2]i32 `mirai:"readonly"`, // the cell of its module
     id:u64 `mirai:"readonly"`,       // the stable id of its module in that cell
@@ -59,7 +59,7 @@ Pcg_Shape_Part :: struct {
 
 // What the bridge saw of the graphs last, kept by world and never copied with
 // it: a world copied or replaced compares its children again.
-@(storage,host,by_world,free="pcg_shapes_cache_free")
+@(storage,life="world_host")
 Pcg_Shapes_Cache :: struct {
     outputs:[dynamic]Output_Seen,
     seen:[3]core.Seen, // the tables of Pcg_Shapes_Output, Pcg_Shape_Part and Pcg_Graph
@@ -209,13 +209,13 @@ output_seen :: proc "contextless" (cache:^Pcg_Shapes_Cache,e:core.Entity) -> ^Ou
 // outputs, the children or the graphs changed, or one graph placed otherwise,
 // its source was read again or, world-anchored, it moved; and then only the
 // children whose module changed are made again.
-@(step="fixed frame",loops="game editor",stage="simulate",after="pcg_update",before="shapes_update")
+@(step="fixed frame",loops="game editor",stage="simulate",after="pcg_update",before="shapes_update",stale="World_Transform")
 pcg_shapes_update :: proc(
     cache:^Pcg_Shapes_Cache,outputs:^core.Table(Pcg_Shapes_Output,.Read),parts:^core.Table(Pcg_Shape_Part,.Read),
     graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),
-    generated:core.Ref(pcg.Pcg_Generated),data:core.Ref(pcg.Pcg_Data),commands:core.Commands,allocator:runtime.Allocator,problems:^core.Problems,
+    generated:core.Ref(pcg.Pcg_Generated),data:core.Ref(pcg.Pcg_Data),commands:core.Commands,allocator:runtime.Allocator,problems:^core.Problems,time:core.Time,
 ) {
-    if cache==nil {return}
+    if time.resimulating || cache==nil {return}
     all:=core.touched(outputs,&cache.seen[0]) | core.touched(parts,&cache.seen[1]) | core.touched(graphs,&cache.seen[2])
     dirty:=all
     for row in 0..<core.count(outputs) {

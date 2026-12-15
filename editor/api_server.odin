@@ -296,6 +296,7 @@ api_registrations :: proc(s:^Session,st:^Api_State) {
     st.server.plugin_card=api_plugin_card
     api_plugins_set(s,st)
     api_methods_register(s,st)
+    author_register(s,st)
     commands_register(s,st)
     found:[PROVIDER_CAPACITY]Api_Provider
     plugins:[PROVIDER_CAPACITY]string
@@ -505,6 +506,11 @@ api_trampoline :: proc(call:^api.Call) {
         st.last_call=time.tick_now()
         st.last_call_wall=time.now()
     }
+    // A CLI edit must not finish or cancel the person's gesture on its way to the handler.
+    switch call.method.name {
+    case "author.read","author.apply","author.revision","document.reload":
+        if why:=author_busy(entry.session,before_sync=true);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
+    }
     task:^Ai_Task
     if call.client_tag!="" {
         if entry.session.ai==nil {api.call_fail(call,api.SERVER_ERROR,"The editor has no AI task context");return}
@@ -566,7 +572,11 @@ api_trampoline :: proc(call:^api.Call) {
     }
     files_settle(entry.session)
     // The files of the steps of the call are written before it answers.
-    if st.in_call==1 && !st.transaction && api_call_edits(call) {files_flush(entry.session,true)}
+    if st.in_call==1 && !st.transaction && api_call_edits(call) {
+        if !files_flush(entry.session,true) && call.method.name=="author.apply" && !call.failed {
+            api.call_fail(call,api.SERVER_ERROR,"Edit retained in editor history. Files still await writing")
+        }
+    }
     if task_id!=0 {task=ai_task_find(entry.session.ai,task_id)}
     if task!=nil && base.text_get(task.name[:])!=call.client_tag {task=nil}
     if external_id!=0 {task=ai_task_find(entry.session.ai,external_id)}

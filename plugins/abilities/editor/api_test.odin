@@ -6,6 +6,7 @@ import "core:strings"
 import "core:testing"
 import "mirai:core"
 import "mirai:editor"
+import "mirai:editor/api"
 import erender "mirai:engine/render"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -78,7 +79,7 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
     w:=core.world_ref(&world,&info)
     hitboxes:=[1]ab.Ability_Hitbox{{shape=.Box,center={0,1,-1.5},size={1,0.5,1}}}
     sheets:=[1]ab.Ability{}
-    sheets[0].windows[0]={from=0,to=1,hitbox={HITBOX_TABLE,1}}
+    sheets[0].windows[0]={phase=1,hitbox={HITBOX_TABLE,1}}
     sheets[0].windows[1]={from=0.5,to=1,hitbox={HITBOX_TABLE,1}}
     index:=[1]u32{0}
     sheet_rows:=[1]core.Record_Row{{table=ABILITY_TABLE,row=1}}
@@ -86,6 +87,9 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
     sheet_set:=core.Record_Set{size=size_of(ab.Ability),rows=sheet_rows[:],index=index[:],values=mem.slice_to_bytes(sheets[:])}
     hitbox_set:=core.Record_Set{size=size_of(ab.Ability_Hitbox),rows=hitbox_rows[:],index=index[:],values=mem.slice_to_bytes(hitboxes[:])}
     data:=ab.Ability_Data{abilities={&sheet_set},hitboxes={&hitbox_set}}
+    cache:ab.Ability_Sheets
+    defer core.value_free(&cache,type_info_of(ab.Ability_Sheets))
+    testing.expect(t,ab.sheets_refresh(&cache,data))
     player,dummy,other:=core.create(&world.entities),core.create(&world.entities),core.create(&world.entities)
     core.add(&world.names,dummy,core.name_make("Dummy"))
     turned:=mm.quat_axis_angle({0,1,0},math.PI/2)
@@ -107,7 +111,7 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
     testing.expect_value(t,HITBOXES_CAPTURE_DEFAULT.provider.name,"hitboxes")
     storage:[256]erender.Debug_Vertex
     lines:=erender.debug_lines_make(storage[:],depth_test=false)
-    hitboxes_draw(&lines,w,data)
+    hitboxes_draw(&lines,w,data,&cache)
     hit,open:=0,0
     for vertex in storage[:lines.count] {
         switch vertex.color {
@@ -120,21 +124,24 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
     local.hit_count=0
     core.edit(&world.locals,player).hit_count=0
     erender.debug_lines_clear(&lines)
-    hitboxes_draw(&lines,w,data)
+    hitboxes_draw(&lines,w,data,&cache)
     testing.expect_value(t,lines.count,24)
     testing.expect_value(t,storage[0].color,mm.rgba8_pack(HITBOXES_CAPTURE_OPEN))
 
     // Clip-span-bound window hitbox draws only while its bit in local.span_open is set.
     sheets[0].windows[0]={}
+    sheets[0].duration=1
     sheets[0].windows[1]={hitbox={HITBOX_TABLE,1}}
     base.text_set(sheets[0].windows[1].span[:],"swing")
+    sheet_set.generation+=1
+    testing.expect(t,ab.sheets_refresh(&cache,data))
     erender.debug_lines_clear(&lines)
-    hitboxes_draw(&lines,w,data)
+    hitboxes_draw(&lines,w,data,&cache)
     testing.expect_value(t,lines.count,0)
     core.edit(&world.locals,player).span_open=u16(1)<<1
     core.settle(&info,&world,nil)
     erender.debug_lines_clear(&lines)
-    hitboxes_draw(&lines,w,data)
+    hitboxes_draw(&lines,w,data,&cache)
     testing.expect_value(t,lines.count,24)
 }
 
@@ -156,4 +163,38 @@ the_bounds_of_a_condition_are_said_as_it_holds_them :: proc(t:^testing.T) {
         text:=bounds_text(c.at_least,c.at_most)
         testing.expectf(t,text==c.text,"%v..%v: %q, not %q",c.at_least,c.at_most,text,c.text)
     }
+}
+
+@(test)
+inspect_reports_compiled_phase_intervals_on_both_clocks :: proc(t:^testing.T) {
+    info,ok:=test_info(t,Abilities_Editor_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    world:Abilities_Editor_World
+    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator)) {return}
+    defer core.world_destroy(&info,.World,&world)
+    player:=core.create(&world.entities)
+    core.add(&world.states,player,ab.Ability_State{ability={ABILITY_TABLE,1}})
+    core.add(&world.locals,player,ab.Ability_Local{own=9})
+    world.time={tick=18,dt=1.0/60}
+    core.settle(&info,&world,nil)
+    rows:=[1]ab.Ability{{duration=1,windows={
+        0={phase=0.2},1={phase=0.3},2={phase=0.1,clock=.Own},3={phase=0.1,clock=.Own},
+    }}}
+    set:=core.Record_Set{size=size_of(ab.Ability),rows={{table=ABILITY_TABLE,row=1}},
+        index={0},values=mem.slice_to_bytes(rows[:])}
+    data:=ab.Ability_Data{abilities={&set}}
+    cache:ab.Ability_Sheets
+    defer core.value_free(&cache,type_info_of(ab.Ability_Sheets))
+    if !testing.expect(t,ab.sheets_refresh(&cache,data)) {return}
+    result:Inspect_Result
+    method:=api.Method{result_id=Inspect_Result}
+    call:=api.Call{method=&method,result=&result,allocator=context.temp_allocator}
+    session:=editor.Session{info=&info}
+    user:ab.Ability_User
+    inspect_user(&session,&call,core.world_ref(&world,&info),player,&user,data,&cache)
+    if !testing.expect(t,result.duration==1 && result.own_duration==0.2 && len(result.windows)==2) {return}
+    a,b:=result.windows[0],result.windows[1]
+    testing.expect(t,a.index==1 && a.from==0.2 && a.to==0.5 && a.clock=="")
+    testing.expect(t,b.index==3 && b.from==0.1 && b.to==0.2 && b.clock=="own")
 }

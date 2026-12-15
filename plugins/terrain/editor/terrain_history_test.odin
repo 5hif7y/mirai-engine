@@ -37,7 +37,7 @@ a_stroke_keeps_the_pages_it_changed_and_undo_and_redo_trade_them :: proc(t:^test
     core.world_settle(ref)
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     app:=host.App{allocator=context.allocator,assets=&assets}
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits}
     tool:Terrain_Tool;tool_ready(&tool);defer terrain_tool_free(&tool)
@@ -112,7 +112,7 @@ terrain_initial_asset_revision_is_the_baseline_of_the_first_undo :: proc(t:^test
     owner:=editor.entity_create(&session,{name="Terrain"})
     core.add(&world.terrains,owner,{source={1,2},revision=1})
     test_world_settle(&world)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     initial:=history.edits_state(&edits)
     core.edit(&world.terrains,owner).revision=7
     tool:Terrain_Tool;defer terrain_tool_free(&tool)

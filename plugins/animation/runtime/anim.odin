@@ -96,7 +96,7 @@ animation_target_path :: proc(world:core.World_Ref,entity:core.Entity,target:Ani
 // at what speed: what a saved game keeps, since Playback is derived and starts again when the
 // World loads. Playback writes it only when a save is captured; while the game plays,
 // animation_progress_now says where the clip is.
-@(component,description="Where the clip of the Animation of this entity was when the game was saved, whether it played and at what speed: a saved game goes on from there. Written only when a save is captured.")
+@(component,life="save",description="Where the clip of the Animation of this entity was when the game was saved, whether it played and at what speed: a saved game goes on from there. Written only when a save is captured.")
 Animation_Progress :: struct {
     time:f32 `mirai:"readonly,unit=s"`,
     selection:Clip_Selection `mirai:"readonly,hidden,optional"`,
@@ -105,12 +105,15 @@ Animation_Progress :: struct {
 }
 
 // Everything a game asks of the animation of its entities: one storage for every rig.
-@(storage,queue,copy="animation_requests_copy")
+@(storage,queue)
 Animation_Requests :: struct {
     preview:bool, // requests in the editing world belong to that world
     timeline:core.Queue(Animation_Command), // timeline.odin
     match_goals:core.Queue(Match_Goal),
+    chooser_tags:core.Queue(Chooser_Tags_Request),
     plays:core.Queue(Play_Request),
+    play_serial:u64,
+    playing:[dynamic]Action_Identity, // active handles for play_at between samples
     values:core.Queue(Value_Request),
     modifiers:core.Queue(Modifier_Request),
     warps:core.Queue(Motion_Target_Request),
@@ -133,6 +136,7 @@ Animation_Event_Kind :: enum u8 {Marker,Started,Ended,Interrupted,Section,Span_B
 Animation_Event :: struct {
     entity:core.Entity,
     kind:Animation_Event_Kind,
+    serial:u64,
     action:u64, // base.name_hash of the name of the action; 0 for an unnamed clip
     name:u64,   // of the marker or of the span; otherwise of the section the action is in (0: none)
     clip:u64,   // name hash in the original clip library
@@ -253,24 +257,25 @@ Playing :: struct {
     selection:Clip_Selection,
     fading_asset:base.Asset_Id,
     clip_event:Animation_Event,
+    clip_serial:u64,
     restore_time:Maybe(f32),
     was_playing:bool,
     previewed:bool,            // played in the editor in the last tick
     stack:^Stack_Playing,      // owned; nil until it plays more than its base clip (stack_make)
     program:Program_Playing,
-    curves:[dynamic]Curve_Output,
+    curves:[]Curve_Output,
     curves_ready:bool,
     root:Root_Motion,          // the root bone and channels of its stack in this tick, and whether its base keeps them in place
     motion:Root_Delta,         // of root, from the base and the layers by their weights
     root_enabled:bool,
     body_motion:Body_Motion,   // the part of motion its actions give its body
-    bindings:[dynamic]Binding,
+    bindings:[]Binding,
     tracks:u32,                // in Playback.track_maps + 1: the binding each track of its content moves; 0: bound to no content
-    bound,hierarchy_stamp:u64,
+    bound,hierarchy_stamp:u64 `mirai:"transient"`,
     seen:u64,
     using owned_topology:Pose_Topology,
     shared_topology:^Skeleton_Topology,
-    pose_slab:[dynamic]mm.Transform, // its Local, Sampled and Previous poses, pose_count bones each
+    pose_slab:[]mm.Transform, // its Local, Sampled and Previous poses, pose_count bones each
     pose_count:int,
     world:[]mm.Transform,      // its bones in Rig_Poses (rig_poses_layout); a copy of the World has none until its next tick
     mirror_plane:lib.Mirror_Plane,
@@ -285,7 +290,7 @@ Playing :: struct {
     waited:f32,                // seconds of those ticks
     bare:bool,                 // its cosmetic modifiers were left out in its last pose
     leader:core.Entity,        // the rig whose finished pose it takes (Pose_Source); NONE: none
-    follow:[dynamic]lib.Follow_Bone,       // by bone: the bone of the leader it takes
+    follow:[]lib.Follow_Bone,       // by bone: the bone of the leader it takes
     world_final:u64,                       // Playback.frame whose finished pose world holds, in the world, for its followers
     placed:u64,                            // Playback.frame of the last tick animation_place took it
     follow_bound:[2]u64,                   // the bound of the leader and its own the follow was paired for
@@ -309,7 +314,7 @@ Stats :: struct {
 // shared: the steps between animation_sample and animation_constraints edit the local poses of
 // its rigs (rig_local_pose), and those between animation_constraints and animation_place their
 // world poses (rig_world_set).
-@(storage,shared,copy="playback_copy",swap="playback_swap",free="playback_free",save_prepare="playback_save_prepare")
+@(storage,shared)
 Playback :: struct {
     states:[dynamic]Playing,
     events_from:int, // the events the log held when the tick began: the room of a tick is past them
@@ -321,16 +326,17 @@ Playback :: struct {
     rigs_registry:u64, // revision of the mesh and skeleton dependencies
     hierarchy_seen:[3]core.Seen, // the parents, names and targets the bones of the rigs were bound with
     hierarchy_shapes:[2]core.Shape, // and the rows of the transforms and the animations
-    hierarchy_stamp:u64, // moves when any of them does
+    hierarchy_stamp:u64 `mirai:"transient"`, // moves when any of them does
     track_maps:[dynamic]Track_Map,
     prepared:bool,
     previewed:bool,                // its last tick did not play: what it played was the editor's preview
     bones_peak:int,                // bindings of the largest state bound: the room of each scratch of work.jobs
-    frame,binding_revision:u64,
-    restore:u64, // local to this copy; presentation caches cannot reuse tick stamps after a restore
+    frame:u64,
+    binding_revision:u64 `mirai:"transient"`,
+    restore:u64 `mirai:"transient"`, // local to this copy, invalidates presentation caches
     stats:Stats,
-    work:Playback_Work,
-    searches:[dynamic]Match_Searched, // by state: its last search of matching, for inspection only
+    work:Playback_Work `mirai:"transient"`,
+    searches:[dynamic]Match_Searched `mirai:"transient"`, // last search, for inspection only
 }
 
 // What a tick of Playback works in and keeps nothing of between ticks.
@@ -398,11 +404,11 @@ animation_tick :: proc(
     targets:^core.Table(Animation_Target,.Read),playback:^Playback,app:^host.App,time:core.Time,frame:core.Frame_Time,skeleton_assets:^Skeleton_Assets,problems:^core.Problems,
     characters:^Character_Assets,actions:^Action_Runtime,motion:^Motion_Runtime,sources:^Source_Assets,remotes:^core.Table(core.Remote,.Read),played:^core.Table(Animation_Played),
     paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,budget:Animation_Budget_Config,
-    progress:^core.Table(Animation_Progress,.Read)=nil,
+    progress:^core.Table(Animation_Progress,.Read)=nil,saved_actions:^core.Table(Action_Progress)=nil,
 ) {
     playback.frame+=1
     playback.events_from=len(events.items)
-    if app.assets==nil || !finite(time.dt) || time.dt<0 {for &state in playback.states {clear(&state.curves);state.curves_ready=false;state.motion=ROOT_DELTA_DEFAULT;state.root_enabled=false;state.body_motion={}};return}
+    if app.assets==nil || !finite(time.dt) || time.dt<0 {for &state in playback.states {delete(state.curves);state.curves=nil;state.curves_ready=false;state.motion=ROOT_DELTA_DEFAULT;state.root_enabled=false;state.body_motion={}};return}
     // The editor runs this once a frame with dt 0: a preview advances by the frame.
     tick_dt:=time.dt
     if !time.playing {tick_dt=frame.dt if finite(frame.dt) && frame.dt>0 else 0}
@@ -410,7 +416,8 @@ animation_tick :: proc(
     stamp:=playback.hierarchy_stamp+playback.rigs_stamp+1
     zone:=host.profile_part(app,"animation.clocks")
     defer {base.profile_end(zone)}
-    if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,time,problems,sources) {return}
+    if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,time,problems,sources,saved_actions) {return}
+    chooser_tags_take(requests,animations,playback,problems)
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)
         if state==nil && (core.has(animations,value.entity) || rig_find(playback,value.entity)>=0) {state=state_get(playback,value.entity)}
@@ -462,15 +469,15 @@ animation_tick :: proc(
         if time.playing && state.seen==0 && !state.started && progress!=nil {
             if value,ok:=core.get(progress,e);ok {kept=value}
         }
-        edit:=clip_control(state,&animation,entity_requests(commands,e),time.playing,app,sources,characters,actions,problems,kept)
+        edit:=clip_control(state,&animation,entity_requests(commands,e),time.playing,app,sources,characters,actions,problems,kept,time.resimulating)
         extras:=playing_extras(state)
-        content,source_error:=animation_content(sources,app,state,animation,characters,extras)
+        content,source_error:=animation_content(sources,app,state,animation,characters,extras,time.resimulating)
         source_pending:=source_error==.Pending
         // Until its sources load it plays on what it played (a weapon's set swapped into library
         // takes over once loaded), or, having played nothing, as an Animation without asset: a rig
         // holds its rest pose.
         if source_error==.Pending {
-            previous,played,library,kept:=source_previous(sources,app,state,animation)
+            previous,played,library,kept:=source_previous(sources,app,state,animation,time.resimulating)
             if kept {content,animation.asset,animation.library,source_error=previous,played,library,.None} else {animation.asset,animation.library,source_error={},{},.None}
         }
         // A rig whose clips cannot be retargeted onto it holds its rest pose, never plays them as
@@ -509,7 +516,10 @@ animation_tick :: proc(
         }
         program,programmed,program_valid:=program_resolve(state,animation,app,characters,dt,events,playback,content,problems,rig_goals,facing)
         if !program_valid {program_problem(problems,e,app.assets,animation,state.program.error);continue}
-        if programmed {match_prebuild(state,animation,app,characters,sources,extras)}
+        if programmed && !time.resimulating {
+            match_prebuild(state,animation,app,characters,sources,extras,content)
+        }
+        if programmed {state.clip_serial=0}
         if programmed && state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
@@ -549,7 +559,7 @@ animation_tick :: proc(
                     layer.player.clip=handle+lib.Clip(content.clip_count if clip.selection.loop else 0)
                 }
             }
-            mem.zero_slice(state.program.players[:])
+            state.program.players,state.program.player_count={},0
             if !skeletal {state.hierarchy_stamp=0}
         }
         if !skeletal && (state.skeleton!={} || state.hierarchy_stamp!=stamp || state.tracks==0) {
@@ -592,7 +602,7 @@ animation_tick :: proc(
             }
             stack_parameters_check(state,problems)
             if !stack_inertia_prepare(state) {memory_problem(problems,e,"the blends of its actions")}
-        } else {clear(&state.curves);state.curves_ready=false}
+        } else {delete(state.curves);state.curves=nil;state.curves_ready=false}
         played:=work_content(playback,content)
         if played<0 {memory_problem(problems,e,"its animation");continue}
         append(&playback.work.rows,Pose_Row{state=playback.rows[core.entity_index(e)]-1,rig=i32(row) if skeletal else -1,content=played,programmed=programmed,animation=animation,dt=dt,sought=sought,placed=placed})
@@ -673,12 +683,26 @@ animation_tick :: proc(
     clear(&playback.work.rows);clear(&playback.work.contents);clear(&playback.work.lods)
     for &state in playback.states {
         if state.seen==playback.frame {continue}
+        state.clip_serial=0
         if state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
         clips_interrupt(playback,events,&state,problems,false)
     }
     actions_finish(actions,playback,tick_dt)
+    #reverse for &identity,i in requests.playing {
+        active:=action_state(actions,identity.entity)
+        if active==nil || !active.slots[identity.slot].active || active.slots[identity.slot].finishing {
+            unordered_remove(&requests.playing,i)
+        }
+    }
+    for &state in playback.states {
+        if state.clip_serial==0 {continue}
+        identity:=Action_Identity{state.entity,state.selection.clip,state.clip_serial,0}
+        if append(&requests.playing,identity)!=1 {
+            memory_problem(problems,state.entity,"its active clip serial")
+        }
+    }
 }
 
 // The place in Playback.work_contents of what a row plays, kept there the first time a row of the
@@ -883,6 +907,7 @@ advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animatio
         if state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
+        state.clip_serial=0
         state.fader,state.clip={},-1
         state.time,state.duration,state.ended=0,0,false
         return
@@ -917,16 +942,17 @@ advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animatio
     state.prev_fader=state.fader
     if animation.playing {
         if state.clip_event.clip==0 && !current.done {
-            state.clip_event={entity=state.entity,
+            state.clip_event={entity=state.entity,serial=state.clip_serial,
                 clip=chosen.clip if chosen.clip!=0 else lib.clip_data(library,current.clip).name,
                 animation=chosen.asset if chosen.asset!={} else content.id,weight=animation.weight}
             clip_lifecycle(playback,events,&state.clip_event,.Started,current.time,problems)
         }
         batch:[EVENT_BATCH]lib.Event
         written,dropped:=lib.fader_advance(library,&state.fader,dt,batch[:])
-        fader_emit(playback,events,state.entity,content,batch[:written],dropped,state.fader,mm.saturate(animation.weight),0,animation,problems)
+        fader_emit(playback,events,state.entity,content,batch[:written],dropped,state.fader,mm.saturate(animation.weight),0,animation,problems,state.clip_serial)
         state.ended=!animation.loop && current.done
         state.clip_event.time=current.time
+        if state.ended {state.clip_serial=0}
         if state.ended && state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Ended,current.time,problems)
         }
@@ -1372,7 +1398,7 @@ pose_write :: proc(playback:^Playback,state:^Playing,transforms:^core.Table(core
 }
 
 // action: base.name_hash of the name of the action that plays the clip; 0: none.
-emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,problems:^core.Problems,weight:f32=1,source:u32=0,group:u16=0,animation:Animation=ANIMATION_DEFAULT,action:u64=0) {
+emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,problems:^core.Problems,weight:f32=1,source:u32=0,group:u16=0,animation:Animation=ANIMATION_DEFAULT,action:u64=0,serial:u64=0) {
     if weight<=0 || animation.event_policy==.Weighted && weight<animation.event_threshold {return}
     for event in batch {
         if int(event.id)>=len(content.markers) {
@@ -1380,7 +1406,7 @@ emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Enti
             core.report(problems,entity,"animation.marker_name","a marker of a clip of animation %s has no name in the asset, which is damaged; import it again",base.asset_id_format(content.id,name[:]))
             continue
         }
-        if !event_push(playback,events,Animation_Event{entity=entity,kind=.Marker,action=action,name=content.markers[event.id].name,clip=lib.clip_data(&content.lib,event.clip).name,time=event.time,fraction=event.fraction,weight=weight,source=source,group=group,animation=content.id}) {
+        if !event_push(playback,events,Animation_Event{entity=entity,kind=.Marker,action=action,serial=serial,name=content.markers[event.id].name,clip=lib.clip_data(&content.lib,event.clip).name,time=event.time,fraction=event.fraction,weight=weight,source=source,group=group,animation=content.id}) {
             markers_lost(problems,entity,1,"memory ran out, or the events of the world in this tick passed the room of Animation_Events; free memory, or space the markers of the clips")
         }
     }
@@ -1400,10 +1426,13 @@ targeted :: proc "contextless" (library:^lib.Library,target:u64) -> (driven:Prop
 }
 
 @(private)
-binding_add :: proc(state,old:^Playing,transforms:^core.Table(core.Transform),e:core.Entity,target:u64,driven:Property_Set,problems:^core.Problems) -> bool {
+Binding_List :: struct {bindings:[dynamic]Binding,rest:[dynamic]mm.Transform}
+
+@(private)
+binding_add :: proc(state:^Binding_List,old:^Playing,transforms:^core.Table(core.Transform),e:core.Entity,target:u64,driven:Property_Set,problems:^core.Problems) -> bool {
     row,ok:=core.get(transforms,e)
     if !ok {
-        core.report(problems,state.entity,"animation.bind_transform","entity 0x%016x below this animated entity has no Transform, so the tracks of its name move nothing; give it one",u64(e))
+        core.report(problems,old.entity,"animation.bind_transform","entity 0x%016x below this animated entity has no Transform, so the tracks of its name move nothing; give it one",u64(e))
         return true
     }
     rest:=core.to_math(row)
@@ -1423,13 +1452,15 @@ binding_add :: proc(state,old:^Playing,transforms:^core.Table(core.Transform),e:
 // what names another animation are left to it.
 @(private)
 bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,hierarchy:core.Ref(core.Hierarchy),transforms:^core.Table(core.Transform),names:^core.Table(core.Name,$A),targets:^core.Table(Animation_Target,$B),animations:^core.Table(Animation,$C),problems:^core.Problems) -> bool {
+    list:Binding_List
+    defer {delete(list.bindings);delete(list.rest)}
     next:Playing
     defer playing_free(&next)
     library:=&content.lib
     root:=state.entity
     root_target,explicit_root:=core.get(targets,root)
     root_hash:=animation_target_hash(root_target) if explicit_root else 0
-    if !binding_add(&next,state,transforms,root,root_hash,targeted(library,root_hash),problems) {return false}
+    if !binding_add(&list,state,transforms,root,root_hash,targeted(library,root_hash),problems) {return false}
     for e:=core.subtree_next(hierarchy,root,root);e!=core.NONE; {
         if core.has(animations,e) || rig_find(playback,e)>=0 {
             e=core.subtree_next(hierarchy,root,e,false)
@@ -1438,7 +1469,7 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
         target,explicit:=core.get(targets,e)
         if !explicit || target.animation==core.NONE || target.animation==root {
             hash:=animation_target_hash(target) if explicit else base.name_hash(core.name_get(names,e))
-            if !binding_add(&next,state,transforms,e,hash,targeted(library,hash),problems) {return false}
+            if !binding_add(&list,state,transforms,e,hash,targeted(library,hash),problems) {return false}
         }
         e=core.subtree_next(hierarchy,root,e)
     }
@@ -1447,14 +1478,17 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
         e:=core.entity_at(targets,row)
         if target.animation!=root || e==root {continue}
         known:=false
-        for binding in next.bindings {if binding.entity==e {known=true;break}}
+        for binding in list.bindings {if binding.entity==e {known=true;break}}
         if known {continue}
         hash:=animation_target_hash(target)
         if hash==base.HASH_SEED {hash=base.name_hash(core.name_get(names,e))}
-        if !binding_add(&next,state,transforms,e,hash,targeted(library,hash),problems) {return false}
+        if !binding_add(&list,state,transforms,e,hash,targeted(library,hash),problems) {return false}
     }
-    count:=len(next.bindings)
-    if resize(&next.parents,count)!=nil || resize(&next.targets,count)!=nil || !playing_pose_resize(&next,count) {return false}
+    count:=len(list.bindings)
+    if !binding_size(&next.parents,count) || !binding_size(&next.targets,count) ||
+        !binding_size(&next.bindings,count) || !binding_size(&next.rest,count) ||
+        !playing_pose_resize(&next,count) {return false}
+    copy(next.bindings,list.bindings[:]);copy(next.rest,list.rest[:])
     for &binding,i in next.bindings {
         if parent:=core.parent_of(hierarchy,binding.entity);parent!=core.NONE && i>0 {
             for other,j in next.bindings[:i] {if other.entity==parent {binding.parent=i32(j);break}}
@@ -1476,7 +1510,7 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
     return true
 }
 
-@(storage,setting)
+@(storage,life="setting")
 Animation_Settings :: struct {
     requests:u32 `mirai:"advanced"`,    // of each kind a tick can ask for: timeline commands, plays, parameters, goals and targets; past it they are dropped and reported
     match_goals:u32 `mirai:"advanced"`, // rigs whose motion matching a tick is told of; as many
@@ -1496,10 +1530,9 @@ playing_start :: proc(state:^Playing) {
         inertia:=&stack.inertia
         inertia^={poses=inertia.poses,history=inertia.history,bones=inertia.bones,curves=inertia.curves}
     }
-    clear(&state.curves)
-    clear(&state.program.players)
+    delete(state.curves);state.curves=nil
     state^={
-        entity=state.entity,clip=-1,stack=stack,program={players=state.program.players},
+        entity=state.entity,clip=-1,stack=stack,
         asset=state.asset,generation=state.generation,curves=state.curves,
         bindings=state.bindings,tracks=state.tracks,bound=state.bound,
         hierarchy_stamp=state.hierarchy_stamp,owned_topology=state.owned_topology,
@@ -1528,16 +1561,16 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
         }
         for &state in playback.states {playing_start(&state)}
         clear(&playback.searches)
-        for &state in actions.states {
-            state.slots={}
-            for &windows in state.windows {clear(&windows)}
-        }
+        clear(&actions.windows)
+        for &state in actions.states {state.slots={}}
         // Only the events aged at the end of the editor frame belong to the preview.
         core.log_drop(&events.log,events.kept)
         events.kept=0
-        for &instance in motion.instances {motion_restart(&instance,instance.entity)}
-        modifiers_start(modifiers,characters.ptr,problems)
+        clear(&motion.targets)
+        for &instance in motion.instances {instance={entity=instance.entity,window=-1}}
+        modifiers_start(modifiers,characters.ptr)
     }
+    requests.play_serial=max(requests.play_serial,actions.serial)
     playback.previewed,requests.preview=!time.playing,!time.playing
     code,capacity,setting:="animation.requests",int(settings.requests),"Animation_Settings.requests"
     if !program_array_reserve(&playback.work.request_order,max(capacity,int(settings.match_goals))) {
@@ -1545,6 +1578,8 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
     }
     core.queue_serve(&requests.timeline,capacity,problems,code,"timeline commands",setting,"it names an entity, a command, a finite time and a finite speed")
     core.queue_serve(&requests.match_goals,int(settings.match_goals),problems,code,"motion matching goals","Animation_Settings.match_goals","it names a rig and a mode up to 31, with finite values and rates of 0 or more")
+    core.queue_serve(&requests.chooser_tags,capacity,problems,code,"chooser tags",setting,
+        "the request names a rig")
     core.queue_serve(&requests.plays,capacity,problems,code,"plays and stops of actions",setting,"it names an entity, an action of under 64 bytes and a section of under 64 bytes or none")
     core.queue_serve(&requests.values,capacity,problems,code,"animation parameters",setting,"it names an entity and a parameter of under 64 bytes, with a finite value")
     core.queue_serve(&requests.modifiers,capacity,problems,code,"pose modifiers",setting,"it names a rig and an operation, with a valid spatial target, weight and fade")
@@ -1629,7 +1664,6 @@ value_copy_except :: proc(dst,src:rawptr,info:^runtime.Type_Info,skipped:..uintp
 }
 
 playing_free :: proc(state:^Playing) {
-    program_free(&state.program)
     if state.stack!=nil {stack_free(state.stack)}
     playing_topology_free(state)
     delete(state.curves);delete(state.bindings);delete(state.pose_slab)
@@ -1717,7 +1751,7 @@ playing_pose :: #force_inline proc "contextless" (state:^Playing,buffer:Pose_Buf
 playing_pose_resize :: proc(state:^Playing,count:int) -> bool {
     if count==state.pose_count {return true}
     if count<0 || count>max(int)/(POSE_LOCALS*size_of(mm.Transform)) {return false}
-    slab,error:=make([dynamic]mm.Transform,POSE_LOCALS*count)
+    slab,error:=make([]mm.Transform,POSE_LOCALS*count)
     if error!=nil {return false}
     for buffer in Pose_Buffer {
         if buffer==.World {continue}
@@ -1781,7 +1815,7 @@ Finish_Inputs :: struct {
     dt:f32,
     ground:Grounding_Inputs,
     motion:^Motion_Runtime,
-    characters:^Character_Assets,
+    characters:core.Ref(Character_Assets),
     paces:^core.Table(core.Own_Pace,.Read),
     clock:core.Clock,
     places:^core.Places,
@@ -1806,11 +1840,8 @@ animation_constrain :: proc(playback:^Playback,f:Finish_Inputs) -> bool {
         core.report(f.inputs.problems,core.NONE,"animation.rig_poses","the rigs of this world are not posed: it is not a world of the application, which keeps their Rig_Poses; animate a world the host made (host.app_world_create)")
         return false
     }
-    if !rig_poses_layout(f.poses,playback) {memory_problem(f.inputs.problems,core.NONE,"the world poses of the rigs, so none is posed in this tick");return false}
-    if f.poses.restore!=playback.restore {
-        rig_poses_derive(playback,f)
-        f.poses.restore=playback.restore
-    }
+    if !rig_poses_sync(f.poses,playback,core.read(f.transforms),f.parents,f.inputs.worlds,
+        f.inputs.problems) {return false}
     for &state in playback.states {
         if state.seen!=playback.frame || !finishes_first(playback,&state) {continue}
         finish_constrain(&state,playback,f)
@@ -1818,31 +1849,56 @@ animation_constrain :: proc(playback:^Playback,f:Finish_Inputs) -> bool {
     return true
 }
 
+// Intent readers need the restored sockets before this tick samples any new pose.
+@(step="fixed",loops="game editor",stage="begin",after="animation_requests_serve")
+animation_poses_sync :: proc(transforms:^core.Table(core.Transform,.Read),
+    parents:^core.Table(core.Parent,.Read),playback:^Playback,poses:^Rig_Poses,
+    problems:^core.Problems) {
+    if poses!=nil && poses.restore!=playback.restore {
+        rig_poses_sync(poses,playback,transforms,parents,nil,problems)
+    }
+}
+
 // The world pose and the sockets of every rig from the Local pose its state holds: what its last
 // tick finished, with its entity where it is now. After a copy, a swap or a rollback, playback
 // simulates other states than those the Rig_Poses of its world were finished from (restore), and
 // a rig its level of detail leaves out of the ticks that follow is finished by none of them.
 @(private)
-rig_poses_derive :: proc(playback:^Playback,f:Finish_Inputs) {
+rig_poses_sync :: proc(poses:^Rig_Poses,playback:^Playback,
+    transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
+    worlds:^core.Table(core.World_Transform,.Read),problems:^core.Problems) -> bool {
+    if !rig_poses_layout(poses,playback) {
+        memory_problem(problems,core.NONE,"the world poses of the rigs")
+        return false
+    }
+    if poses.restore==playback.restore {return true}
+    poses.restore=playback.restore
     for &state in playback.states {
-        at:=rig_pose_find(f.poses,state.entity)
+        at:=rig_pose_find(poses,state.entity)
         if at<0 || len(state.world)!=state.pose_count {continue}
-        pose:=&f.poses.rigs[at]
+        pose:=&poses.rigs[at]
         pose.tick=0
         if !state.pose_ready {continue}
         local:=playing_pose(&state,.Local)
-        if state.skeleton!={} {if root,ok:=core.get(f.transforms,state.entity);ok {local[0]=core.to_math(root)}}
         parent_world:=mm.TRANSFORM_IDENTITY
-        if f.parents!=nil {
-            if parent,ok:=core.get(f.parents,state.entity);ok && parent.entity!=core.NONE {
-                parent_world,ok=constraint_world(f.transforms,f.parents,f.inputs.worlds,parent.entity)
+        if parents!=nil {
+            if parent,ok:=core.get(parents,state.entity);ok && parent.entity!=core.NONE {
+                parent_world,ok=constraint_world(transforms,parents,worlds,parent.entity)
                 if !ok {continue}
             }
         }
-        if !lib.pose_world(playing_skeleton(&state).parents,local,state.world,parent_world) {continue}
+        origin,placed:=parent_world,false
+        if state.skeleton!={} && transforms!=nil {
+            if root,ok:=core.get(transforms,state.entity);ok {
+                origin,placed=mm.transform_compose(parent_world,core.to_math(root)),true
+            }
+        }
+        if !lib.pose_world(playing_skeleton(&state).parents,local,state.world,origin,
+            placed_root=placed) {continue}
         pose.parent,pose.bound,pose.tick=parent_world,state.bound,state.finished
-        rig_sockets_place(f.poses,&state)
+        rig_sockets_place(poses,&state)
     }
+    return true
 }
 
 // The poses of the tick taken where they go, in the order rigs hang from each other: the
@@ -1928,7 +1984,7 @@ finish_place :: proc(state:^Playing,playback:^Playback,f:Finish_Inputs) {
 }
 
 @(private)
-fader_emit :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,fader:lib.Fader,weight:f32,group:u16,animation:Animation,problems:^core.Problems) {
+fader_emit :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,fader:lib.Fader,weight:f32,group:u16,animation:Animation,problems:^core.Problems,serial:u64) {
     fader:=fader
     leading:=fader.current.clip;best:=lib.fader_current_weight(fader)
     for outgoing in fader.outgoing[:fader.outgoing_count] {if share:=lib.fade_out_weight(outgoing);share>best {leading,best=outgoing.player.clip,share}}
@@ -1936,7 +1992,7 @@ fader_emit :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entit
         if animation.event_policy==.Dominant && event.clip!=leading {continue}
         share:=lib.fader_current_weight(fader) if event.clip==fader.current.clip else f32(0)
         for outgoing in fader.outgoing[:fader.outgoing_count] {if outgoing.player.clip==event.clip {share+=lib.fade_out_weight(outgoing)}}
-        emit_events(playback,events,entity,content,([]lib.Event{event}),0,problems,weight*share,u32(event.clip),group,animation)
+        emit_events(playback,events,entity,content,([]lib.Event{event}),0,problems,weight*share,u32(event.clip),group,animation,serial=serial if event.clip==fader.current.clip else 0)
     }
     markers_lost(problems,entity,dropped,MARKERS_PAST_BATCH)
 }
@@ -1948,7 +2004,7 @@ animation_motion_clock :: proc(state:^Playing,content:^host.Content_Animation,ou
             source:=int(lib.clip_find(&content.lib,leaf.clip))-1
             if source<0 || source>=len(content.roots) || !(content.roots[source].translation || content.roots[source].rotation) {continue}
             share:=leaf.weight
-            if share<=clock.weight || int(leaf.player)>=len(state.program.players) {continue}
+            if share<=clock.weight || int(leaf.player)>=state.program.player_count {continue}
             slot:=state.program.players[leaf.player]
             if slot.seen!=state.program.frame {continue}
             clock={player=slot.player,from=slot.from,to=slot.to,root=state.program.root,weight=share,active=true,mirror=output.mirror}
@@ -1968,4 +2024,15 @@ animation_motion_clock :: proc(state:^Playing,content:^host.Content_Animation,ou
         }}
     }
     return
+}
+
+// A bound channel has one value per target until a different rig is bound.
+@(private)
+binding_size :: proc(values:^[]$T,count:int) -> bool {
+    if len(values^)==count {return true}
+    next,err:=make([]T,count)
+    if err!=nil {return false}
+    delete(values^)
+    values^=next
+    return true
 }

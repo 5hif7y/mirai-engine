@@ -15,7 +15,7 @@ Bridges `asset.Scene` documents (`Entity_Id`, named components) and live `World`
 - `load` / `replace`: atomic swap via temporary cleaned `World` (`core.world_clear`), settled and
   propagated. `load_untrusted` enforces `max_bytes`, `max_entities`, component allowlist,
   `serial.value_check`, internal entity refs, registry assets and shipped-only `Scene_Reference`.
-- `spawn(spawner, path_or_id, at)`: instantiates a `Prefab` (`Not_A_Prefab` -> problem
+- `spawn(spawner, path_or_id, at)`: instantiates a `.prefab` (`Not_A_Prefab` -> problem
   `scene.spawn`, returns `NONE`). Never blocks on disk: unloaded prefabs return a root with
   `Prefab_Pending` (`scene.spawn_pending`, once per prefab until one is placed) filled by
   `scene_spawns` once background `assets_warm_begin` completes (`spawns_fill(all=true)` blocks
@@ -23,8 +23,9 @@ Bridges `asset.Scene` documents (`Entity_Id`, named components) and live `World`
   prefabs they place before tick 0; a scene change stops stale warms (`spawns_forget`). Roots carry
   `Prefab_Instance`; worlds cache `Prefab_Forms`. Project loads resolve stale prefab overrides;
   cooked builds load resolved files directly.
-- `capture` / `save`: serializes IDed entities (depth order; `sections:true` includes section
-  children for saves; preserves unknown components from `previous`; zeroes `transient` fields).
+- `capture` / `save` serializes entities with IDs in depth order. It preserves unknown components
+  from `previous` and zeroes `transient` fields. Only `saved=true` includes loaded section children
+  and [runtime progress](#save).
 - **Scene changes & phased loading (`loading.odin`):** `scene.request` / `request_restart` push
   `Scene_Requests` (`scene_requests` emits `Scene_Results` and `scene.load` problems; first run
   loads `--scene` / `start_scene` or exits `PLAYER_SCENE`). Background workers
@@ -152,7 +153,7 @@ navmesh and foliage collision.
   and rewind show what the game holds; `atlas_uv(cells, col, row)` and `atlas_cell_uv(cells,
   frame)` (wrapping) give the `uv` of a cell of an atlas or a flipbook frame
   ([billboards](../../mirai-rendering/references/ui.md#billboards-and-ribbons)).
-- **`Procedural` (`procedural.odin`, `host,by_world,shared`):** meshes, textures and materials
+- **`Procedural` (`procedural.odin`, `life="world_host",shared`):** meshes, textures and materials
   game code makes at run time by name (`procedural_mesh` from a `geom.Mesh` of the `std/geom`
   builders, `procedural_texture` from RGBA8 pixels, `procedural_material` from
   `asset.Material_Info` + `program` + `procedural_parameter`/`procedural_parameter_texture`,
@@ -175,11 +176,13 @@ navmesh and foliage collision.
 
 ## `input`
 
-Action-based input (`Input_Map`, `Actions`, `keep` across loads): `Button`, `Axis`, `Axis2`
+Action-based input (`Input_Map`, `Actions`, `life="keep"` across loads): `Button`, `Axis`, `Axis2`
 (unit-length key diagonals) producing `Action_State` (`down`/`pressed`/`released`/`tapped`/
 `holding`/`held`/`value`/`vector`; tick-rate-independent tap/hold).
 - `input_seats` (`fixed` `input`) evaluates devices per seat without allocating (deterministic on
   rollback); `Frame_Actions` evaluates `core.Frame_Input` for cameras/UI in `late`.
+- [Input contexts](control.md#contexts) capture bindings in stack order, apply requests from
+  `intent` in the same tick and restore the saved stack before device sampling.
 - `input_map_build` merges code defaults with `Input_Settings` (project/player layers; bad action
   -> world problem). Helper constructors: `binding_key*`, `binding_mouse_*`, `binding_gamepad_*`;
   call `input_map_compile` after manual edits. Read via `down|pressed|...|vector(input, .Action)`.
@@ -207,7 +210,7 @@ Syncs mixer voices to `Audio_Source`s, listeners to `Audio_Listener`s (up to
   `audio_requests` keeps (more are dropped and reported as `audio.requests`; it drains at end of
   `fixed`/`late`; skipped past `max_distance` of every listener; heard from the nearest). A
   `fixed` tick of the game loop plays a key once: `(tick, by, sound)`, or `(tick, sound, place)`
-  within `SOUND_SAME_DISTANCE` when `by` is `NONE`. `Sounds_Played` (`host,by_world`, a ring of
+  within `SOUND_SAME_DISTANCE` when `by` is `NONE`. `Sounds_Played` (`life="world_host"`, a ring of
   `SOUNDS_PLAYED_CAPACITY`, never rolled back) keeps the keys, so a resimulated tick skips what it
   played and plays what only the correction asks; a clock that goes back clears it. A `Layered`
   set starts every layer in one `mixer_batch_begin`/`mixer_batch_end` batch, each at its sample
@@ -239,7 +242,7 @@ Syncs mixer voices to `Audio_Source`s, listeners to `Audio_Listener`s (up to
   writer). Game
   code never names a snapshot for where the listener is.
 - **Player options:** machine `Audio_Volumes` & `Audio_Output` (fallback + `audio.output` on
-  unplug). `Voices` (`host,by_world`) isolates worlds; failures report
+  unplug). `Voices` (`life="world_host"`) isolates worlds; failures report
   `audio.{sound,bus,voices,memory}`.
 
 ## `anim`
@@ -249,7 +252,7 @@ Optional `animation` plugin (`anim "plugins:animation/runtime"`):
 
 ## `gui`
 
-Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`, game loop only).
+Game `.ui` runtime over per-world `Gui` (`life="world_host",shared`, game loop only).
 Games use `@(ui="name")` on `Custom` for widgets and `@(draw="name")` on `Draw` for
 painting. Both take `proc(ctx:^ui.Context,node:ui.Draw_Node)` and bind the data they read.
 Missing procedures produce `gui.draw`.
@@ -297,19 +300,27 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game on
   Each takes `tag:u64` (default 0) that its `Result.tag` echoes, also on a refusal (`Busy`,
   invalid, `Unavailable`): async saves and checkpoints correlate by tag; autosaves carry 0.
 - **Format & thumbnails:** header + PNG thumbnail + `scene.capture` (IDed entities, non-transient
-  fields, `save_prepare` hook; storages not saved—persist in components) + borrowed ids. An entity
-  with `core.Transient` (on or off) is left out with its subtree and lent no id; fields naming it
-  save empty (`capture` passes it as `temporary_ids` 0, the one filter). Hooks run
-  on a partial snapshot copying only entities and their own library's tables (hooks may only write
+  fields, `<snake>_save_prepare` hook; storages not saved—persist in components) + borrowed ids. An
+  entity with `core.Transient` (on or off) is left out with its subtree and lent no id; fields
+  naming it save empty (`capture` passes it as `temporary_ids` 0, the one filter). Hooks run on a
+  partial snapshot copying only entities and their own library's tables (hooks may only write
   components of their own library; unsettled worlds still copy whole). Captures immediately; waits
-  up to `THUMBNAIL_WAIT` frames for view thumbnail then compresses (MDC2) and writes atomically in
-  a job. `thumbnail_texture` / `thumbnail_release` display slot thumbnails in `.ui`
+  up to `THUMBNAIL_WAIT` frames for view thumbnail then compresses (MDC2) and writes atomically in a
+  job. `thumbnail_texture` / `thumbnail_release` display slot thumbnails in `.ui`
   (`THUMBNAIL_TEXTURES` cap).
 - **Autosave & load:** `Save_Settings` rotates `autosave 1..N` on interval, scene change or `Manual`
   section activation (server/singleplayer only, never when `Save_Game` is off). Loading swaps world
   atomically (`scene.replace`, restoring clock; client load/save -> `Unavailable`; handles change).
-- **Profile & options:** `@(storage,persist)` flat storages auto-save to `profile.save` on rest
-  (problem `save.profile`); machine settings save via `host.app_options_save` to `settings.mirai`.
+- **Runtime progress.** `@(component,life="save")` keeps character, locomotion, mantle and slide
+  state, saved input contexts and action progress out of authored documents, Inspector and undo.
+  A slot includes these rows and remaps their entity handles on load.
+- **Character state.** `core.Motion` and the character, locomotion, mantle and slide state rows
+  carry movement across a load. Animation captures the base clip and active actions separately.
+  The next sample binds actions and sections by name after the character set loads. Hooks keep
+  runtime handles and caches out of the slot.
+- **Profile & options:** `@(storage,life="persist")` flat storages auto-save to `profile.save` on
+  rest (problem `save.profile`); machine settings save via `host.app_options_save` to
+  `settings.mirai`.
 
 ## `volume`
 

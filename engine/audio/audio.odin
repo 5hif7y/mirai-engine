@@ -147,7 +147,7 @@ AUDIO_REVERB_DEFAULT :: Audio_Reverb{room_size=0.6,damping=0.4,wet=1,width=1,zon
 #assert(offset_of(Audio_Reverb,zone)==size_of(Reverb))
 
 // What the library derived from the source. Only audio_sources writes it.
-@(component,derived)
+@(component,life="runtime")
 Audio_Source_State :: struct {
     voice:mixer.Voice `mirai:"transient,readonly,local,hidden"`, // of its first sound
     ended:bool `mirai:"transient,readonly,local"`,
@@ -212,7 +212,7 @@ Audio_Bus_Setting :: struct {
 // One entry per bus that does not play as it comes, the first one of a bus
 // being the one that counts, the bus the reverb returns in, and the snapshots
 // Audio_Mix blends to.
-@(storage,setting)
+@(storage,life="setting")
 Audio_Settings :: struct {
     buses:[AUDIO_BUS_CAPACITY]Audio_Bus_Setting `mirai:"trim"`,
     reverb_bus:Audio_Bus,
@@ -222,7 +222,7 @@ Audio_Settings :: struct {
 // The volume of each bus as the player chose it, 0 to 1, over the gain the
 // game gives it in Audio_Settings: what a slider of the options menu binds
 // (Audio_Volumes.music) and save keeps in the options of the player.
-@(storage,setting="machine")
+@(storage,life="machine")
 Audio_Volumes :: struct {
     master,music,effects,voice,ui:f32 `mirai:"min=0,max=1"`, // by the order of the BUS_ constants
     more:[AUDIO_BUS_CAPACITY-5]f32 `mirai:"min=0,max=1"`,    // the buses a game adds after BUS_UI
@@ -235,14 +235,14 @@ AUDIO_OUTPUT_NAME_BYTES :: 128
 
 // Where the sound plays: an option of the player, which audio_output brings
 // the output of the application to.
-@(storage,setting="machine")
+@(storage,life="machine")
 Audio_Output :: struct {
     device:[AUDIO_OUTPUT_NAME_BYTES]u8 `mirai:"text"`, // the name of the output as the system lists it (platform.audio_device_names); empty: the default of the system
     kind:Output_Kind, // headphones hear where each sound is, ahead, behind, above or below; speakers pan it
 }
 
 // The output the mixer was last brought to: one per application, as the mixer.
-@(storage,host)
+@(storage,life="host")
 Mixer_Output :: struct {
     device:[AUDIO_OUTPUT_NAME_BYTES]u8,
     set:bool,
@@ -293,7 +293,7 @@ Voice_Kind :: struct {
 
 // The voices of the sources of a world, which the mixer of the application
 // plays: each world keeps its own, never copied.
-@(storage,host,by_world)
+@(storage,life="world_host")
 Voices :: struct {
     entries:core.Entity_Map(Voice_Entry),
     seen:core.Seen, // of the sources: the voices of those that went stop
@@ -313,7 +313,7 @@ Voice_Rank :: struct {
 // Where the mixer hears from, as it was told last: one per application, as
 // the mixer. The world whose listeners moved, or that runs after another,
 // places them.
-@(storage,host)
+@(storage,life="host")
 Mixer_Listeners :: struct {
     slots:[AUDIO_LISTENERS_MAX]Mixer_Listener,
     count:int, // 0: none was placed yet
@@ -327,7 +327,7 @@ Mixer_Listener :: struct {
 
 // The reverb of the mixer as it was told last, on its way to that of the
 // room the listener is in: one per application, as the mixer.
-@(storage,host)
+@(storage,life="host")
 Mixer_Reverb :: struct {
     reverb:Reverb,
     bus:Audio_Bus,
@@ -343,7 +343,7 @@ Mixer_Reverb :: struct {
 
 // The buses of the mixer as they were told last, and the blend of their
 // levels to the snapshot of Audio_Mix: one per application, as the mixer.
-@(storage,host)
+@(storage,life="host")
 Mixer_Buses :: struct {
     world:core.World_Id,
     settings,volumes:core.Seen,
@@ -1417,7 +1417,7 @@ Sound_Played :: struct {
 // what such a tick can find: not what a frame or the editor asks, nor the
 // asks of a tick that runs again that were found. One per world, never copied
 // with it, so a rollback does not take it back.
-@(storage,host,by_world)
+@(storage,life="world_host",replay_driver)
 Sounds_Played :: struct {
     keys:[SOUNDS_PLAYED_CAPACITY]Sound_Played,
     count:u64,
@@ -1455,7 +1455,8 @@ played_add :: proc "contextless" (played:^Sounds_Played,key:Sound_Played) {
 // hit) plays then. No copy of the world holds a request it played, since
 // copies are made between ticks.
 @(step="fixed late",stage="end",loops="game editor")
-audio_requests :: proc(sounds:^Sound_Requests,time:core.Time,frame:core.Frame_Time,played:^Sounds_Played,listeners:^Mixer_Listeners,app:^host.App,problems:^core.Problems) {
+audio_requests :: proc(sounds:^Sound_Requests,time:core.Time,frame:core.Frame_Time,played:^Sounds_Played,heard:core.Ref(Mixer_Listeners),app:^host.App,problems:^core.Problems) {
+    listeners:=heard.ptr
     requests:=core.take(&sounds.queue)
     // After the requests are read: making room may move them.
     defer core.queue_serve(&sounds.queue,SOUND_REQUESTS,problems,"audio.requests","sound requests","audio.SOUND_REQUESTS")

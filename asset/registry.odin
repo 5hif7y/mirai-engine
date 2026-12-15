@@ -22,7 +22,7 @@ import "mirai:store"
 REGISTRY_HEAD :: 4096
 REGISTRY_MAX_DEPENDENCIES :: 1<<20
 REGISTRY_CACHE_MAGIC :: u32('M')|u32('R')<<8|u32('E')<<16|u32('G')<<24
-REGISTRY_CACHE_VERSION :: 9 // of its layout; a cache or index of another one, or of another container VERSION, is not read
+REGISTRY_CACHE_VERSION :: 10 // of its layout; a cache or index of another one, or of another container VERSION, is not read
 // The packed index of a folder of cooked assets, inside it: what a scan of
 // the folder would find, written by whoever cooked it. registry_load reads it
 // instead of looking at the files.
@@ -450,6 +450,7 @@ registry_probe :: proc(r:^Registry,full:string,file:^Registry_File,dependencies:
     if header_error==.Not_An_Asset || header_error==.Truncated && (len(bytes)<4 || intrinsics.unaligned_load((^u32)(raw_data(bytes)))!=MAGIC) {return}
     file.state=.Broken
     if header_error!=.None || header.total_size!=u64(size) {return}
+    if !scene_path_matches(full,header.kind) {return}
     file.id,file.owner,file.kind,file.kind_version,file.flags,file.content_hash=header.id,header.owner,header.kind,header.kind_version,header.flags,header.content_hash
     entries,directory_error:=directory_read(full,bytes,header,r.allocator)
     if directory_error!=.None {return .Out_Of_Memory if directory_error==.Out_Of_Memory else .None}

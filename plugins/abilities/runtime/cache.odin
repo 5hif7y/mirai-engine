@@ -29,18 +29,21 @@ Kit_Cache :: struct {
 }
 
 Ability_Span_Cache :: struct {
+    compiled:int, // one-based in phased, zero for an already absolute sheet
+    duration:[Ability_Clock]f32, // earliest completion on each clock, in seconds
     action:u64,
     windows:[ABILITY_WINDOWS]u64,
     channels:[ABILITY_WINDOWS]core.Birth_Channel, // of the on_begin of each window
     any:bool,
 }
 
-@(storage,host)
+@(storage,life="host")
 Ability_Sheets :: struct {
     generation:[3]u32,
     ready:bool,
     abilities,hitboxes:[dynamic]Sheet_Problem,
     ability_spans:[dynamic]Ability_Span_Cache,
+    phased:[dynamic]Ability,
     kits:[dynamic]Kit_Cache,
     hit_channels:[dynamic][1+len(Ability_Hitbox{}.target_effects)]core.Birth_Channel, // of the on_hit of each effect of a hitbox: effect, then target_effects
 }
@@ -51,18 +54,23 @@ Attribute_Check :: struct {
     index:int,
 }
 
-@(storage,copy=false)
+@(storage,life="transient")
 Ability_Attributes :: struct {
     seen:core.Seen,
     shape:core.Shape,
     entries:core.Entity_Map(Attribute_Check),
 }
 
-sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
-    generation:=[3]u32{
+@(private)
+sheets_generation :: proc(data:Ability_Data) -> [3]u32 {
+    return {
         core.records_generation(data.abilities),core.records_generation(data.kits),
         core.records_generation(data.hitboxes),
     }
+}
+
+sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
+    generation:=sheets_generation(data)
     if cache.ready && cache.generation==generation {return true}
     cache.ready=false
     if resize(&cache.abilities,core.records_count(data.abilities))!=nil ||
@@ -94,10 +102,19 @@ sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
         }
         base.text_set(problem[:],message)
     }
+    clear(&cache.phased)
     for &problem,i in cache.abilities {
         a:=record_at(data.abilities,i)
         spans:Ability_Span_Cache
+        message:="ability row could not be read"
         if a!=nil {
+            sheet:=a^
+            phased:bool
+            message=sheet_compile(&sheet,text[:],&spans.duration,&phased)
+            if message=="" && phased {
+                if _,err:=append(&cache.phased,sheet);err!=nil {return false}
+                spans.compiled=len(cache.phased)
+            }
             if name:=ability_name_text(&a.action);name!="" {spans.action=base.name_hash(name)}
             for &w,j in a.windows {
                 if text:=base.text_get(w.span[:]);text!="" {
@@ -108,10 +125,10 @@ sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
             }
         }
         cache.ability_spans[i]=spans
-        message:=ability_check(a,text[:]) if a!=nil else "ability row could not be read"
         if message=="" {message=ability_links(a,data,cache,text[:])}
         base.text_set(problem[:],message)
     }
+    cache.generation,cache.ready=generation,true
     for &cached,i in cache.kits {
         cached={}
         cached.invalid_ability=-1
@@ -121,7 +138,7 @@ sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
             for ref,j in k.abilities {
                 if ref=={} {continue}
                 row:=record_row(data.abilities,ref)
-                a:=record_at(data.abilities,row)
+                a:=ability_sheet(cache,data.abilities,row)
                 if a==nil {
                     message=fmt.bprintf(text[:],"abilities[%d] names a missing Ability row: pick another row or none",j)
                     break
@@ -139,8 +156,14 @@ sheets_refresh :: proc(cache:^Ability_Sheets,data:Ability_Data) -> bool {
         }
         base.text_set(cached.problem[:],message)
     }
-    cache.generation,cache.ready=generation,true
     return true
+}
+
+// Called with the current generation after sheets_refresh.
+ability_sheet :: proc(cache:^Ability_Sheets,rows:core.Records(Ability),i:int) -> ^Ability {
+    if cache==nil || !cache.ready || i<0 || i>=len(cache.ability_spans) {return nil}
+    if at:=cache.ability_spans[i].compiled;at>0 {return &cache.phased[at-1]}
+    return record_at(rows,i)
 }
 
 @(private)

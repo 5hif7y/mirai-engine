@@ -133,8 +133,8 @@ poses_by_track_match_the_pose_each_track_gives_by_name :: proc(t:^testing.T) {
     parents:=[?]i32{-1,0,1,2,1,1}
     for target,i in targets {
         rest:=mm.Transform{position={f32(i),.5,-1},rotation=mm.quat_axis_angle({0,1,0},.3*f32(i)),scale={1,1.5,.75}}
-        append(&state.bindings,Binding{target=target,entity=core.NONE,driven=targeted(&content.lib,target),parent=parents[i]})
-        append(&state.parents,parents[i]);append(&state.targets,target);append(&state.rest,rest)
+        test_binding_add(&state.bindings,Binding{target=target,entity=core.NONE,driven=targeted(&content.lib,target),parent=parents[i]})
+        test_binding_add(&state.parents,parents[i]);test_binding_add(&state.targets,target);test_binding_add(&state.rest,rest)
     }
     playing_pose_resize(&state,len(targets))
     playback:Playback;defer playback_free(&playback)

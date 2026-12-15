@@ -4,7 +4,7 @@ import "core:mem"
 import "core:testing"
 import "mirai:core"
 
-@(private) @(storage,copy=false) Replace_Local :: struct {mark:u32}
+@(private) @(storage,life="transient") Replace_Local :: struct {mark:u32}
 @(test_world) @(private) Replace_World :: struct {using world:Test_World,values:core.Table(u32),state:[dynamic]u32,local:Replace_Local}
 
 @(test)

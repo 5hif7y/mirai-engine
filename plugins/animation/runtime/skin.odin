@@ -72,7 +72,7 @@ Skin_Rig_Budget :: struct {seen,work_frame:u64,candidate:i32}
 
 // The rigs of the meshes the application loaded, by asset: one per
 // application, which every world reads.
-@(storage,host,free="skin_runtime_free")
+@(storage,life="host")
 Skin_Runtime :: struct {
     allocator:mem.Allocator,
     rigs:[dynamic]Skin_Rig,
@@ -82,7 +82,7 @@ Skin_Runtime :: struct {
 }
 
 // The meshes a world deforms on the GPU, by entity: each world keeps its own.
-@(storage,host,by_world,free="skin_instances_free")
+@(storage,life="world_host")
 Skin_Instances :: struct {
     allocator:mem.Allocator,
     instances:core.Entity_Map(Skin_Instance),
@@ -246,6 +246,13 @@ skin_morph_weights :: proc(instance:^Skin_Instance,rig:^Skin_Rig,morphs:^Morph_P
     }
     instance.morph_version,instance.morph_alpha=key,sample
     return
+}
+
+@(private)
+skin_rig_find :: proc(cache:core.Ref(Skin_Runtime),mesh:base.Asset_Id) -> u32 {
+    if index,found:=cache.rig_rows[mesh];found && int(index)<len(cache.rigs) &&
+        cache.rigs[index].checked!=0 {return index}
+    return max(u32)
 }
 
 // The rig of a mesh, read again when its file changes; max(u32) without

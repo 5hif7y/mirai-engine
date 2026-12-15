@@ -7,8 +7,11 @@ import "core:strings"
 import "core:testing"
 import "mirai:core"
 import input "mirai:engine/input"
+import "mirai:engine/save"
 import volume "mirai:engine/volume"
+import "mirai:host"
 import mm "mirai:std/math"
+import "mirai:std/serial"
 import phys "plugins:physics/runtime"
 
 @(test)
@@ -350,28 +353,6 @@ an_additive_lunge_is_followed_and_does_not_slide_back :: proc(t:^testing.T) {
     testing.expectf(t,abs(q-stopped)<0.05,"it stays at the wall: %v from %v",q,stopped)
 }
 
-// A mode of the game writes its own move; the layered moves of the
-// locomotion still go on top of it, one tick at a time.
-@(test)
-layered_moves_go_on_top_of_the_move_of_a_mode_of_the_game :: proc(t:^testing.T) {
-    loco:Locomotion_State
-    loco.mode=Locomotion_Mode(16)
-    loco.moves[0]={velocity={0,0,2},ticks=2,mix=.Additive,id=3}
-    loco.move_count=1
-    swim:=phys.Character_Drive{air={velocity={1,0,0},force=50},flags={.Airborne,.No_Gravity}}
-    move:=swim
-    layers_apply(&loco,&move,800)
-    testing.expect_value(t,move.air,phys.Drive{velocity={1,0,2},force=50})
-    testing.expect_value(t,loco.added,[3]f32{0,0,2})
-    testing.expect_value(t,loco.move_count,1)
-    move=swim
-    layers_apply(&loco,&move,800)
-    testing.expect_value(t,loco.move_count,0)
-    move=swim
-    layers_apply(&loco,&move,800)
-    testing.expect_value(t,move,swim)
-}
-
 // A custom mode owns the Character_Move its owner claims it with: locomotion keeps its yaw, its
 // flags (no Reach_Drive added), its gravity scale over one asked of locomotion and its height over
 // a crouch, and only composes its layered moves on top, without carrying them to the next tick.
@@ -384,12 +365,14 @@ a_custom_mode_owns_its_move_and_layered_moves_compose_on_top :: proc(t:^testing.
     CUSTOM :: Locomotion_Mode(16)
     set_gravity_scale(&f.loco_requests,f.e,3)
     written:=phys.Character_Move{value={air={velocity={1,0,0},force=500},yaw=1.25,flags={.Airborne,.No_Gravity},gravity_scale=2},height=1.1}
-    for added in ([3][3]f32{{},{0,0,2},{}}) {
+    for added,i in ([4][3]f32{{},{0,0,2},{0,0,2},{}}) {
         claim_mode(&f.loco_requests,f.e,CUSTOM,written)
-        if added!={} {add_move(&f.loco_requests,f.e,{velocity=added,ticks=1,mix=.Additive,id=7})}
+        if i==1 {add_move(&f.loco_requests,f.e,{velocity=added,ticks=2,mix=.Additive,id=7})}
         loco_test_tick(&f,{0,0,-1},1,CROUCH|JUMP,yaw=2)
         move,_:=core.get(&f.moves,f.e)
         testing.expect_value(t,loco_state(&f).mode,CUSTOM)
+        testing.expect_value(t,loco_state(&f).added,added)
+        testing.expect_value(t,loco_state(&f).move_count,i==1?1:0)
         testing.expectf(t,move.value.yaw==1.25 && move.value.flags=={.Airborne,.No_Gravity} && move.value.gravity_scale==2 && move.height==1.1,"the owner's move stays: %v",move)
         testing.expectf(t,move.value.air.velocity==[3]f32{1,0,0}+added && move.value.air.force==500,"layered moves compose on top once: %v",move.value.air)
     }
@@ -440,8 +423,7 @@ a_character_starts_in_the_mode_of_its_components_and_a_mode_needs_its_component 
 
 // The game scales the gravity of a Character for a while through the locomotion: the scale holds until
 // asked again, one that is not finite is a problem that changes nothing, and the authored Character
-// stays as it was; the state of the locomotion is all transient, so a scene saved after play holds no
-// run-time field and the editor offers no Locomotion_State to add.
+// stays as it was. Only the current claim and placement scratch stay out of a save.
 @(test)
 a_requested_gravity_scale_holds_until_asked_again :: proc(t:^testing.T) {
     f:Loco_Test
@@ -464,7 +446,9 @@ a_requested_gravity_scale_holds_until_asked_again :: proc(t:^testing.T) {
     authored,_:=core.get(&f.characters,f.e)
     testing.expect_value(t,authored.gravity_scale,phys.character_default().gravity_scale)
     for field in reflect.struct_fields_zipped(Locomotion_State) {
-        testing.expectf(t,strings.contains(string(reflect.struct_tag_get(field.tag,"mirai")),"transient"),"Locomotion_State.%s is saved",field.name)
+        scratch:=field.name=="claimed" || field.name=="placed" || field.name=="placed_at_rest" || field.name=="placed_turn"
+        tag:=string(reflect.struct_tag_get(field.tag,"mirai"))
+        testing.expectf(t,strings.contains(tag,"transient")==scratch,"Locomotion_State.%s persistence",field.name)
     }
 }
 
@@ -982,4 +966,214 @@ each_mode_change_is_one_locomotion_event_from_the_mode_it_left :: proc(t:^testin
     testing.expectf(t,room>0 && cap(events.queue.items)==room,"the log kept its room %d: %d",room,cap(events.queue.items))
     testing.expect_value(t,events.queue.lost,0)
     testing.expect_value(t,f.problems.count,0)
+}
+
+@(test)
+layered_priority_and_finish_repeat_each_tick_after_rollback :: proc(t:^testing.T) {
+    f:=new(Loco_Test)
+    defer free(f)
+    if !loco_test_init(t,f,{0,5,0},false) {return}
+    defer loco_test_destroy(f)
+    core.add(&f.flights,f.e,Fly{speed=8})
+    set_mode(&f.loco_requests,f.e,MODE_FLYING)
+    add_move(&f.loco_requests,f.e,{priority=7,velocity={0,0,8},ticks=3,mix=.Override,turn=3})
+    add_move(&f.loco_requests,f.e,{priority=7,velocity={6,8,0},ticks=4,mix=.Override,turn=1,
+        finish_velocity=.Clamp,finish_speed=5})
+    add_move(&f.loco_requests,f.e,{priority=-1,velocity={0,0,1},ticks=2,mix=.Override,turn=5,
+        finish_velocity=.Zero})
+    add_move(&f.loco_requests,f.e,{priority=8,velocity={0,0,1},ticks=1,turn=1})
+    loco_test_tick(f,{})
+    drive,_:=core.get(&f.moves,f.e)
+    testing.expect_value(t,drive.value.air.velocity,[3]f32{6,8,1})
+    testing.expect(t,near(loco_state(f).yaw,2.0/60,.001))
+    snapshot:=new(Loco_World)
+    defer free(snapshot)
+    if !test_world_init(t,snapshot) {return}
+    defer test_world_destroy(snapshot)
+    if !testing.expect(t,test_world_copy(snapshot,&f.w)) {return}
+    hash :: proc(f:^Loco_Test) -> u64 {return core.world_state_hash(&f.w,&f.made_of)}
+    initial:=hash(f)
+    winner:=&core.edit(&f.loco_states,f.e).moves[2]
+    winner.priority+=1
+    testing.expect(t,hash(f)!=initial)
+    winner.priority-=1
+    winner.finish_velocity=.Zero
+    testing.expect(t,hash(f)!=initial)
+    winner.finish_velocity=.Clamp
+    winner.finish_speed+=1
+    testing.expect(t,hash(f)!=initial)
+    winner.finish_speed-=1
+    testing.expect_value(t,hash(f),initial)
+    hashes:[5]u64
+    for &value,i in hashes {
+        loco_test_tick(f,{})
+        expected:=[3]f32{6,8,0} if i<3 else [3]f32{3,4,0}
+        testing.expectf(t,linalg.length(loco_velocity(f)-expected)<.01,"tick %d: %v",i,loco_velocity(f))
+        if i==0 {testing.expect_value(t,loco_state(f).finish_velocity,Finish_Velocity.Preserve)}
+        value=hash(f)
+    }
+    if !testing.expect(t,test_world_copy(&f.w,snapshot)) {return}
+    testing.expect_value(t,hash(f),initial)
+    for value,i in hashes {
+        loco_test_tick(f,{},resimulating=true)
+        testing.expectf(t,hash(f)==value,"replayed tick %d",i)
+    }
+}
+
+@(test)
+a_layer_finishes_after_its_last_tick_or_on_removal :: proc(t:^testing.T) {
+    Case :: struct {policy:Finish_Velocity,limit,speed:f32,remove:bool}
+    for c in ([]Case{{.Preserve,0,10,false},{.Clamp,5,5,false},{.Clamp,12,10,false},
+        {.Zero,0,0,false},{.Zero,0,0,true}}) {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !loco_test_init(t,f,{0,5,0},false) {return}
+        defer loco_test_destroy(f)
+        core.add(&f.flights,f.e,Fly{speed=8})
+        set_mode(&f.loco_requests,f.e,MODE_FLYING)
+        add_move(&f.loco_requests,f.e,{velocity={6,8,0},ticks=5 if c.remove else 2,id=7,
+            mix=.Override,finish_velocity=c.policy,finish_speed=c.limit})
+        loco_test_tick(f,{},2)
+        testing.expectf(t,near(linalg.length(loco_velocity(f)),10,.01),"%v: full last tick",c)
+        if c.remove {remove_moves(&f.loco_requests,f.e,7)}
+        loco_test_tick(f,{})
+        testing.expectf(t,near(linalg.length(loco_velocity(f)),c.speed,.01),"%v: %v",c,loco_velocity(f))
+        testing.expect_value(t,loco_state(f).finish_velocity,Finish_Velocity.Preserve)
+        // An opposing current can reverse the body. Finish the velocity it carries
+        // after the current drops out, without subtracting that current twice.
+        add_move(&f.loco_requests,f.e,{velocity={-6,0,0},ticks=1,mix=.Override})
+        add_move(&f.loco_requests,f.e,{velocity={8,0,0},ticks=1,finish_velocity=c.policy,
+            finish_speed=c.limit})
+        loco_test_tick(f,{})
+        testing.expect(t,near(loco_velocity(f).x,2,.01))
+        loco_test_tick(f,{})
+        testing.expectf(t,near(loco_velocity(f).x,-min(c.speed,6),.01),"%v: %v",c,loco_velocity(f))
+        add_move(&f.loco_requests,f.e,{ticks=1,finish_velocity=.Clamp,finish_speed=-1})
+        loco_test_tick(f,{})
+        testing.expect(t,core.problem_find(&f.problems,f.e,"locomotion.request")!=nil)
+    }
+}
+
+@(test)
+only_explicit_finishes_compete_and_an_override_takes_the_whole_next_drive :: proc(t:^testing.T) {
+    Case :: struct {policy:Finish_Velocity,remove,chain:bool}
+    for c in ([]Case{{.Zero,false,false},{.Clamp,false,false},{.Zero,true,false},
+        {.Clamp,true,false},{.Zero,false,true},{.Clamp,true,true}}) {
+        f:=new(Loco_Test);defer free(f)
+        if !loco_test_init(t,f,{0,5,0},false) {return}
+        defer loco_test_destroy(f)
+        core.add(&f.flights,f.e,Fly{speed=8})
+        set_mode(&f.loco_requests,f.e,MODE_FLYING)
+        loco_test_tick(f,{})
+        ticks:=u32(2) if c.remove else 1
+        add_move(&f.loco_requests,f.e,{velocity={10,0,0},ticks=ticks,id=1,
+            mix=.Override,finish_velocity=c.policy,finish_speed=3})
+        add_move(&f.loco_requests,f.e,{velocity={0,1,0},ticks=ticks,id=2,priority=8})
+        loco_test_tick(f,{})
+        if c.remove {
+            remove_moves(&f.loco_requests,f.e,1)
+            remove_moves(&f.loco_requests,f.e,2)
+        }
+        want:=[3]f32{3,0,0} if c.policy==.Clamp else [3]f32{}
+        if c.chain {
+            want={0,0,-7}
+            add_move(&f.loco_requests,f.e,{velocity=want,ticks=1,mix=.Override})
+        }
+        loco_test_tick(f,{})
+        testing.expectf(t,linalg.length(loco_velocity(f)-want)<.01,"%v: %v",c,loco_velocity(f))
+        testing.expect_value(t,loco_state(f).finish_velocity,Finish_Velocity.Preserve)
+    }
+    for c in ([]struct{priority:i16,policy,want:Finish_Velocity}{
+        {2,.Zero,.Clamp},{3,.Zero,.Zero},{3,.Clamp,.Clamp},
+    }) {
+        for order in ([]bool{true,false}) {
+            state:Locomotion_State
+            move_insert(&state,{id=1,priority=3,ticks=1,finish_velocity=.Clamp,finish_speed=4})
+            move_insert(&state,{id=2,priority=c.priority,ticks=1,finish_velocity=c.policy,finish_speed=2})
+            moves_remove(&state,1 if order else 2)
+            moves_remove(&state,2 if order else 1)
+            testing.expect_value(t,state.finish_velocity,c.want)
+            if c.want==.Clamp {testing.expect_value(t,state.finish_speed,4 if c.priority==2 else 2)}
+        }
+    }
+}
+
+@(test)
+a_saved_character_continues_its_mode_and_layers_when_physics_rebuilds :: proc(t:^testing.T) {
+    for mode in ([?]Locomotion_Mode{MODE_WALKING,MODE_SWIMMING,MODE_MANTLING,MODE_SLIDING,MODE_FLYING}) {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !loco_test_init(t,f,{},mode!=MODE_SWIMMING) {return}
+        defer loco_test_destroy(f)
+        core.add(&f.ids,f.e,{7})
+        switch mode {
+        case MODE_MANTLING:
+            core.add(&f.mantles,f.e,MANTLE_DEFAULT)
+            loco_test_box(f,{2,.9,.5},{0,.9,-1.3})
+            loco_test_tick(f,{},30)
+            loco_test_tick(f,{},1,JUMP)
+            loco_test_tick(f,{},8)
+        case MODE_SLIDING:
+            core.add(&f.slides,f.e,SLIDE_DEFAULT)
+            loco_test_tick(f,{0,0,-1},40)
+            loco_test_tick(f,{0,0,-1},3,CROUCH)
+        case MODE_SWIMMING:
+            loco_test_sea(f,5)
+            core.add(&f.swims,f.e,SWIM_DEFAULT)
+            loco_test_tick(f,{0,0,-1},5)
+        case MODE_FLYING:
+            core.add(&f.flights,f.e,FLY_DEFAULT)
+            set_mode(&f.loco_requests,f.e,mode)
+            set_suspended(&f.loco_requests,f.e,true)
+            mount:=core.create(&f.entities)
+            core.add(&f.ids,mount,{8})
+            core.add(&f.mounts,mount,{rider=f.e})
+        case MODE_WALKING: loco_test_tick(f,{},20)
+        }
+        set_gravity_scale(&f.loco_requests,f.e,.75)
+        set_speed_scale(&f.loco_requests,f.e,.5)
+        if mode==MODE_WALKING || mode==MODE_FLYING {
+            add_move(&f.loco_requests,f.e,{velocity={7,0,0},ticks=4,id=9,priority=5,
+                mix=.Override,finish_velocity=.Zero})
+        }
+        loco_test_tick(f,{})
+        before,ground,velocity:=loco_state(f),loco_found(f),loco_velocity(f)
+        climb:=mantle_state(f)
+        slide,_:=core.get(&f.slide_states,f.e)
+        testing.expect_value(t,before.mode,mode)
+        out:serial.Writer
+        serial.writer_init(&out)
+        defer serial.writer_destroy(&out)
+        ref:=test_world_ref(&f.w)
+        if !testing.expect_value(t,save.capture(ref,nil,context.allocator,&out),save.Error.None) {return}
+        loco_test_tick(f,{})
+        next:=loco_state(f)
+        loco_test_tick(f,{},5)
+        app:=host.App{info=ref.info,allocator=context.allocator}
+        defer delete(app.worlds)
+        if !testing.expect_value(t,save.restore(ref,&app,serial.writer_bytes(&out)),save.Error.None) {return}
+        f.e=core.entity_of(&f.entities,7)
+        testing.expect_value(t,loco_state(f),before)
+        testing.expect_value(t,loco_found(f),ground)
+        testing.expect_value(t,loco_velocity(f),velocity)
+        testing.expect_value(t,mantle_state(f),climb)
+        saved_slide,_:=core.get(&f.slide_states,f.e)
+        testing.expect_value(t,saved_slide,slide)
+        loco_test_tick(f,{})
+        testing.expect_value(t,loco_state(f),next)
+        switch mode {
+        case MODE_WALKING:
+            testing.expect_value(t,loco_state(f).moves[0].ticks,u32(2))
+            loco_test_tick(f,{},3)
+            testing.expect(t,abs(loco_velocity(f).x)<.01)
+        case MODE_MANTLING:
+            testing.expect(t,mantle_state(f).time>climb.time)
+            loco_test_tick(f,{},55)
+            testing.expect(t,loco_found(f).standing && near(loco_position(f).y,1.8,.05))
+        case MODE_FLYING:
+            mount,ok:=core.get(&f.mounts,core.entity_of(&f.entities,8))
+            testing.expect(t,ok && mount.rider==f.e && loco_state(f).suspended)
+            testing.expect_value(t,loco_state(f).moves,before.moves)
+        }
+    }
 }

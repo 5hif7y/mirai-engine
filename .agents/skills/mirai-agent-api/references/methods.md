@@ -108,7 +108,10 @@ Protocol and errors: [api.md](api.md).
 
 - `view.viewport`: returns the cached turn viewport snapshot without recapturing.
 - `editor.view_mode.list`/`set`: core modes, `collision` / `collision.<layer>`, and active plugin
-  modes (case-insensitive except layer; prefab -> `-32602`; Play forces Lit).
+  modes. Each entry reports `overlay` and `active`. Set an overlay by name with `enabled` (default
+  true). Turning one off leaves the other overlays and the exclusive `current` mode selected.
+  Plugins declare modes each frame. In a new manual session, run `engine.step` before listing
+  plugin modes. Play forces Lit and suppresses overlays.
 - `camera.set` (`idempotent`): `position` != `target`, `fov` 1..170 deg (no roll), or `entity`
   (copies camera pose/FOV/`Exposure`; excludes `position`/`target`/`yaw`/`pitch`). `exposure`:
   `scene`, `camera`, or `manual` (`ev100` -10..24). While the game is viewed (Play, or paused by
@@ -388,6 +391,8 @@ Entity selectors and transactions: [api.md](api.md#method-conventions).
 ]}
 ```
 
+- `document.reload` explicitly discards the current scene or prefab and its undo history on
+  successful reload from disk. Use it to accept an external change. A failed load keeps the tab.
 - `scene.open`: opens a scene/prefab with empty history (omitted `path` reloads); fails as guest.
   With `Spatial` sections it runs the frames in which streaming decides and loads them
   (`api_streamed_settle`): none is left `Loading` on `Scene_Reference.streamed`'s zero, `Active`.
@@ -572,7 +577,7 @@ Project saves folder ([save](../../mirai-gameplay/references/libraries.md#save))
 
 ## Prefabs
 
-Prefabs are single-root `Prefab`-kind `.scene` assets (`asset` by path or id). Invalid id,
+Prefabs are single-root `.prefab` assets (`asset` by path or id). Invalid id,
 non-prefab scene, missing override, or non-instance entity -> `-32602`; other failures -> `-32000`
 ([errors](../../mirai-editor/references/prefabs.md#errors)).
 
@@ -595,10 +600,10 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
   other asset writes while running). Importing again writes over the files it wrote, keeping
   their ids and what was changed in its documents. `image` overrides channel use (`color`,
   `data`, `normal`, `normal_green_down`).
-- `asset.detach` (undo): clears `owner` on an import part. `asset.create` (`folder`/`scene` direct
-  to disk; others undo steps). `asset.delete` (no undo, sends to trash with owned parts; rejects
-  open scenes and engine/plugin assets). `asset.move` (`copy:true`
-  clones with fresh ids; no undo). `asset.users` lists dependent files.
+- `asset.detach` (undo): clears `owner` on an import part. `asset.create` (`folder`/`scene`/`prefab`
+  direct to disk; others undo steps). `asset.delete` (no undo, sends to trash with owned parts;
+  rejects open scenes and engine/plugin assets). `asset.move` (`copy:true` clones with fresh ids; no
+  undo). `asset.users` lists dependent files.
 - Sound: `audio.status` (`mixer:false` headless; meters, solos and filters per bus),
   `audio.play`/`stop` (`loop`, set `parameters`), `audio.snapshot` (blend to a snapshot outside
   Play), `sound_set.inspect`/`set`

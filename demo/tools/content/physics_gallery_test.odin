@@ -58,7 +58,7 @@ gallery_mixed_source_keeps_supports_and_full_collision_leaves_while_only_small_p
     for piece,at in builder.pieces {anchors[at]=piece.anchor}
     physics:phys.Physics_State;settings:=phys.Physics_Settings{bodies=16,shapes=32,contacts=64,joints=1,hulls=16,breakables=1,pieces=16,bonds=64}
     job_system:jobs.Job_System;problems:core.Problems
-    if !testing.expect(t,phys.state_make(&physics,&settings,&job_system,&problems)) {return};defer phys.state_destroy(&physics)
+    if !testing.expect(t,phys.state_make(&physics,&settings,&job_system,&problems)) {return};defer phys.physics_state_free(&physics)
     view_of:=core.ref(&physics)
     dd:=phys.BREAKABLE_DESC_DEFAULT;dd.fracture=&fracture;dd.piece_anchors=anchors[:];dd.debris_ticks=480
     h,error:=phys.breakable_create(&physics,dd)

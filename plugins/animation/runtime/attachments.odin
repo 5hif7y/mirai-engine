@@ -95,7 +95,7 @@ in_span :: proc(actions:core.Ref(Action_Runtime),rig:core.Entity,name:string) ->
 span_open :: proc(actions:^Action_Runtime,rig:core.Entity,name:u64) -> bool {
     state:=action_state(actions,rig)
     if state==nil || name==0 {return false}
-    for &windows in state.windows {for window in windows {if window==name {return true}}}
+    for &slot in state.slots {if action_window_open(actions,&slot,name) {return true}}
     return false
 }
 
@@ -132,11 +132,12 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
         }
         if !found || !config.enabled {unordered_remove(&runtime.attached,i)}
     }
-    for &rig in runtime.rigs {
+    for &row in runtime.rigs {
+        rig:=modifier_view(runtime,&row)
         #reverse for &binding,i in rig.attachments {
             config,found:=core.get(attachments,binding.entity)
             if !found || !config.enabled || config.rig!=rig.entity {
-                unordered_remove(&rig.attachments,i)
+                attachment_remove(runtime,&rig,i)
             }
         }
     }
@@ -146,18 +147,18 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
         if !config.enabled {continue}
         rig:=modifier_rig(core.ref(runtime),config.rig)
         current:=-1
-        if rig!=nil {
+        if rig.row!=nil {
             for &binding,i in rig.attachments {if binding.entity==entity {current=i;break}}
         }
         shown:=rig_find(playback,config.rig)
         if shown<0 {
-            if current>=0 {unordered_remove(&rig.attachments,current)}
+            if current>=0 {attachment_remove(runtime,&rig,current)}
             core.report(problems,entity,"animation.attachment_rig",
                 "this Bone_Attachment needs a rig that shows a skinned mesh")
             continue
         }
         definition:=skeleton_content(skeletons,loaded,allocator,playback.rigs[shown].skeleton)
-        if definition==nil {if current>=0 {unordered_remove(&rig.attachments,current)};continue}
+        if definition==nil {if current>=0 {attachment_remove(runtime,&rig,current)};continue}
         stamp:=core.stamp(attachments,row)
         asked:=attach_asked(runtime,entity)
         serial:=asked.serial if asked!=nil else 0
@@ -214,15 +215,28 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
             }
         }
         if binding.bone==0 {
-            if current>=0 {unordered_remove(&rig.attachments,current)}
+            if current>=0 {attachment_remove(runtime,&rig,current)}
             core.report(problems,entity,"animation.attachment_target",
                 "this Bone_Attachment needs one valid bone or socket of its rig; set one and clear the other")
             continue
         }
-        if rig==nil {rig=modifier_rig_add(runtime,config.rig)}
-        if rig==nil {return false}
+        if rig.row==nil {rig=modifier_view(runtime,modifier_rig_add(runtime,config.rig))}
+        if rig.row==nil {return false}
         if current>=0 {rig.attachments[current]=binding}
-        else if append(&rig.attachments,binding)!=1 {return false}
+        else if !attachment_add(runtime,rig.row,binding) {return false}
     }
     return true
+}
+
+@(private)
+attachment_remove :: proc(runtime:^Modifier_Runtime,rig:^Modifier_View,index:int) {
+    last:=len(rig.attachments)-1
+    rig.attachments[index]=rig.attachments[last]
+    core.pool_resize(&runtime.attachments,&rig.groups.attachments,last)
+    rig.attachments=rig.attachments[:last]
+}
+
+@(private)
+attachment_add :: proc(runtime:^Modifier_Runtime,rig:^Modifier_Rig,binding:Attachment_Binding) -> bool {
+    return core.pool_append(&runtime.attachments,&rig.groups.attachments,binding)
 }

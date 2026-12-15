@@ -30,12 +30,11 @@ subcommands with their usage.
   refuse them.
 - **`repack`** writes each file in the store's canonical form (`Codecs.None`). It leaves a file
   that already has that representation untouched.
-- **`verify`** checks container, hash, decompression, schema and tables, that the stored
-  dependencies are the derived ones and that each value meets its schema. For the engine's types it
-  checks their version (for one the build does not read, the reason is `version_message`, with the
-  `mirai import` that rebuilds it) and their rules (`*_check`). All but the values against their
-  schema (the editor's check) and the sample rate of a sound (the mixer's) is `asset.verify`, which
-  the merge of Kai also applies ([merge](#merge)). For a `.ui` it only checks the
+- **`verify`** checks container, hash, decompression, schema, tables, derived dependencies and
+  the rules of engine kinds. For a version mismatch, `file_error_text` gives both versions and
+  the `mirai import` command for imported files. Kai merges share the structural checks in
+  `asset.verify` ([merge](#merge)). The CLI also checks values against their schema and the
+  sample rate of a sound against the mixer's rate. For a `.ui` it only checks the
   tree's structure (`asset.ui_check`): the rest is validated on loading it
   ([interface](kinds.md#interface)). The scenes that pass then go through `mirai scene check`
   against the game of their project: whether their documents write them back, and each component
@@ -46,8 +45,6 @@ subcommands with their usage.
   those whose key (the types of the game, the scene and its prefabs) moved since the last check
   of all of them. `mirai build editor` ends with one line when that check finds problems, and
   runs it only when a scene, a recipe or a library changed; it changes no scene.
-- **`upgrade <folder>`** writes the files of a folder an older engine wrote as this build reads
-  them ([upgrades](formats.md#upgrades)); a project needs none: opening it does.
 - **`rm <file>`** removes a native asset after checking for dependents in its assets folder.
   **`rm <file> <table>[row]`** removes one row by index or `[@key]` and updates later row
   indices. A row referenced by another row is refused. Removing a scene entity also removes

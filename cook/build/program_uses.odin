@@ -69,7 +69,7 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
             overlays:=make([]base.Asset_Id,len(view.overlays),context.temp_allocator)
             for overlay,i in view.overlays {overlays[i]=overlay.material}
             materials[file.blob.header.id]={strings.clone(base.text_get(view.info.program[:]),context.temp_allocator),view.info^,overlays}
-        case ".scene":
+        case ".scene",".prefab":
             file:asset.Asset
             if asset.asset_load(&file,path,context.temp_allocator)!=.None {return}
             defer asset.asset_close(&file)

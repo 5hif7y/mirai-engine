@@ -98,9 +98,9 @@ a `Begin_Layer`/`End_Layer` that delimits an isolated group.
 
 `engine/render/billboards.odin`: quads and ribbons a game gives each frame from a step of the
 frame (`billboard_add(b, Billboard{...})`, `ribbon_add(b, points, Ribbon_Look{...})` into the
-`Billboards` storage, `shared`, `copy=false`), lit by nothing and blended over the lit image of
-each view in its `Blend` stage, before TAA (unlike debug lines). What the game holds is all
-there is: time stop, rewind and replays show what it gives.
+`Billboards` storage, `shared`, `life="transient"`), lit by nothing and blended over the lit image
+of each view in its `Blend` stage, before TAA (unlike debug lines). What the game holds is all there
+is: time stop, rewind and replays show what it gives.
 
 - **Quad:** `center`, `size` (m), `color` (linear, alpha), `facing` (`Eye` in the screen plane
   turned by `roll`; `Axis` standing along `axis`, turned about it to the eye; `Plane` lying in the
@@ -112,7 +112,7 @@ there is: time stop, rewind and replays show what it gives.
   along; v goes across); its width faces the eye, square to the line through the points before
   and after each one, so the segments share corners; width, color and u are linear between.
 - **Cost:** `billboards_submit` (`render`, `end`) copies the lists into `Billboards_Drawn`
-  (`host,by_world`) and asks one `Blend` pass; the views draw one instanced draw of quads (6
+  (`life="world_host"`) and asks one `Blend` pass; the views draw one instanced draw of quads (6
   corners an instance, `shaders/billboard.vert`) and one of segments (`shaders/ribbon.vert`),
   both with `billboard.frag`, in the order given, uploaded once a frame. At most
   `BILLBOARD_CAPACITY` quads and `RIBBON_POINT_CAPACITY` points a frame, reserved by the first

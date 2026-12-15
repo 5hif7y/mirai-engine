@@ -1,7 +1,5 @@
 package core
 
-import "base:runtime"
-import "core:mem"
 import "core:testing"
 
 @(private) Union_Link :: struct {target:Entity,weight:f32}
@@ -16,17 +14,26 @@ Union_World :: struct {
     skies:Table(Union_Sky),
 }
 
+// A union or rollback needs the same World_Info for every world in the call.
+@(private,deferred_in=test_worlds_destroy)
+test_worlds :: proc(t:^testing.T,worlds:[]^$W) -> ^World_Info {
+    for w in worlds {if !test_world_init(t,w) {return nil}}
+    return test_world_info(worlds[0])
+}
+
+@(private)
+test_worlds_destroy :: proc(t:^testing.T,worlds:[]^$W) {
+    for w in worlds {test_world_destroy(w)}
+}
+
 // A World made apart joins the live one: its entities are new ones, their
 // Entity fields name the new ones, what was off stays off and its roots go
 // under the parent asked for.
 @(test)
 a_world_joins_another_with_its_entities_named_anew :: proc(t:^testing.T) {
     live,apart:Union_World
-    if !test_world_init(t,&live) {return}
-    defer test_world_destroy(&live)
-    info:=test_world_info(&live)
-    if !test_world_init(t,&apart) {return}
-    defer test_world_destroy(&apart)
+    info:=test_worlds(t,[]^Union_World{&live,&apart})
+    if info==nil {return}
     anchor:=create(&live.entities)
     test_world_settle(&live)
     // apart: a root that names its child, and the child, off by itself.
@@ -62,11 +69,8 @@ a_world_joins_another_with_its_entities_named_anew :: proc(t:^testing.T) {
 @(test)
 only_what_hangs_from_the_roots_asked_for_joins :: proc(t:^testing.T) {
     live,next:Union_World
-    if !test_world_init(t,&live) {return}
-    defer test_world_destroy(&live)
-    info:=test_world_info(&live)
-    if !test_world_init(t,&next) {return}
-    defer test_world_destroy(&next)
+    info:=test_worlds(t,[]^Union_World{&live,&next})
+    if info==nil {return}
     level,seat,body:=create(&live.entities),create(&live.entities),create(&live.entities)
     add(&live.parents,seat,Parent{level,0})
     add(&live.parents,body,Parent{seat,0})
@@ -91,14 +95,11 @@ only_what_hangs_from_the_roots_asked_for_joins :: proc(t:^testing.T) {
 // settle that follows allocate nothing.
 @(test)
 a_join_makes_an_entity_for_each_one_and_allocates_nothing_with_room :: proc(t:^testing.T) {
-    tracker:mem.Tracking_Allocator
-    mem.tracking_allocator_init(&tracker,context.allocator);defer mem.tracking_allocator_destroy(&tracker)
+    allocation:=Copy_Allocation{owner=context.allocator,remaining=max(int)}
+    context.allocator={copy_allocator,&allocation}
     live,apart:Union_World
-    if !test_world_init(t,&live) {return}
-    defer test_world_destroy(&live)
-    info:=test_world_info(&live)
-    if !test_world_init(t,&apart) {return}
-    defer test_world_destroy(&apart)
+    info:=test_worlds(t,[]^Union_World{&live,&apart})
+    if info==nil {return}
     anchor,first,second:=create(&live.entities),create(&live.entities),create(&live.entities)
     add(&live.parents,first,Parent{anchor,0})
     add(&live.parents,second,Parent{anchor,4})
@@ -123,10 +124,10 @@ a_join_makes_an_entity_for_each_one_and_allocates_nothing_with_room :: proc(t:^t
     // Gone again, the room it took stays for the next join.
     destroy(&live.entities,joined)
     test_world_settle(&live)
-    before:=tracker.total_allocation_count
+    before:=allocation.requests
     testing.expect(t,world_union(world_ref(&live,info),world_ref(&apart,info),anchor,&made))
     test_world_settle(&live)
-    testing.expect_value(t,tracker.total_allocation_count,before)
+    testing.expect_value(t,allocation.requests,before)
     testing.expect_value(t,live.entities.alive,4)
 }
 
@@ -134,11 +135,8 @@ a_join_makes_an_entity_for_each_one_and_allocates_nothing_with_room :: proc(t:^t
 @(test)
 a_join_without_memory_leaves_the_world_as_it_was :: proc(t:^testing.T) {
     live,apart:Union_World
-    if !test_world_init(t,&live) {return}
-    defer test_world_destroy(&live)
-    info:=test_world_info(&live)
-    if !test_world_init(t,&apart) {return}
-    defer test_world_destroy(&apart)
+    info:=test_worlds(t,[]^Union_World{&live,&apart})
+    if info==nil {return}
     anchor:=create(&live.entities)
     test_world_settle(&live)
     a,b:=create(&apart.entities),create(&apart.entities)
@@ -146,11 +144,9 @@ a_join_without_memory_leaves_the_world_as_it_was :: proc(t:^testing.T) {
     add(&apart.links,b,Union_Link{a,1})
     test_world_settle(&apart)
 
-    failing :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
-        return nil,mode==.Free || mode==.Free_All?.None:.Out_Of_Memory
-    }
+    allocation:=Copy_Allocation{owner=context.allocator}
     kept:=live.links.pending.allocator
-    live.links.pending.allocator={procedure=failing}
+    live.links.pending.allocator={copy_allocator,&allocation}
     made:[dynamic]Entity
     defer delete(made)
     testing.expect(t,!world_union(world_ref(&live,info),world_ref(&apart,info),anchor,&made))
@@ -168,13 +164,8 @@ a_join_without_memory_leaves_the_world_as_it_was :: proc(t:^testing.T) {
 @(test)
 a_world_that_joins_with_its_own_single_brings_it_off :: proc(t:^testing.T) {
     live,cave,apart:Union_World
-    if !test_world_init(t,&live) {return}
-    defer test_world_destroy(&live)
-    info:=test_world_info(&live)
-    if !test_world_init(t,&cave) {return}
-    defer test_world_destroy(&cave)
-    if !test_world_init(t,&apart) {return}
-    defer test_world_destroy(&apart)
+    info:=test_worlds(t,[]^Union_World{&live,&cave,&apart})
+    if info==nil {return}
     sky:=create(&live.entities)
     add(&live.skies,sky,Union_Sky{1})
     test_world_settle(&live)

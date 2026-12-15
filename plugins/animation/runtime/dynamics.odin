@@ -57,8 +57,7 @@ Dynamics_Node :: struct {
 @(private)
 Dynamics_Binding :: struct {
     using binding:Rig_Binding,
-    nodes:[dynamic]Dynamics_Node,
-    followers:[dynamic]i32,
+    nodes,followers:int,
     previous:mm.Transform,
     active:bool,
     error:Dynamics_Bind_Error,
@@ -66,7 +65,6 @@ Dynamics_Binding :: struct {
 @(private)
 Dynamics_Colliders :: struct {
     using binding:Rig_Binding,
-    bones:[dynamic]i32,
     valid:bool,
 }
 
@@ -115,7 +113,7 @@ dynamics_definition_valid :: proc(config:^Bone_Dynamics) -> bool {
 Dynamics_Bind_Error :: enum {None,Bones,Memory}
 
 @(private)
-dynamics_bind :: proc(state:^Playing,binding:^Dynamics_Binding,config:^Bone_Dynamics,
+dynamics_bind :: proc(runtime:^Modifier_Runtime,state:^Playing,binding:^Dynamics_Binding,config:^Bone_Dynamics,
     allocator:mem.Allocator) -> Dynamics_Bind_Error {
     if !dynamics_definition_valid(config) {return .Bones}
     skeleton:=playing_skeleton(state)
@@ -167,11 +165,10 @@ dynamics_bind :: proc(state:^Playing,binding:^Dynamics_Binding,config:^Bone_Dyna
             count+=1
         } else if mark.affected {followers+=1}
     }
-    if binding.nodes.allocator.procedure==nil {binding.nodes.allocator=allocator}
-    if binding.followers.allocator.procedure==nil {binding.followers.allocator=allocator}
-    if resize(&binding.nodes,count)!=nil || resize(&binding.followers,followers)!=nil {
-        return .Memory
-    }
+    if !core.pool_resize(&runtime.nodes,&binding.nodes,count) ||
+        !core.pool_resize(&runtime.followers,&binding.followers,followers) {return .Memory}
+    nodes:=core.pool_items(&runtime.nodes,binding.nodes)
+    sides:=core.pool_items(&runtime.followers,binding.followers)
     at,side:=0,0
     for mark,bone in marks {
         if mark.selected {
@@ -184,10 +181,10 @@ dynamics_bind :: proc(state:^Playing,binding:^Dynamics_Binding,config:^Bone_Dyna
                 if axis=={} {axis={0,1,0}}
                 node.dummy=axis*config.settings.dummy_bone_length
             }
-            binding.nodes[at]=node
+            nodes[at]=node
             at+=1
         } else if mark.affected {
-            binding.followers[side]=i32(bone)
+            sides[side]=i32(bone)
             side+=1
         }
     }
@@ -196,23 +193,23 @@ dynamics_bind :: proc(state:^Playing,binding:^Dynamics_Binding,config:^Bone_Dyna
 }
 
 @(private)
-dynamics_colliders_sample :: proc(binding:^Dynamics_Colliders,state:^Playing,
+dynamics_colliders_sample :: proc(binding:^Dynamics_Colliders,bones:[]i32,state:^Playing,
     source:[]Bone_Dynamics_Collider,out:[]lib.Dynamics_Collider) -> bool {
     if !rig_binding_current(binding,state) {
-        binding.valid=len(source)==len(binding.bones)
+        binding.valid=len(source)==len(bones)
         if binding.valid {
             for &collider,i in source {
-                binding.bones[i]=i32(bone_resolve(state,collider.bone))
-                binding.valid &&=binding.bones[i]>=0
+                bones[i]=i32(bone_resolve(state,collider.bone))
+                binding.valid &&=bones[i]>=0
             }
         }
         rig_binding_publish(binding,state,.Bone_Dynamics)
     }
-    if !binding.valid || len(source)!=len(binding.bones) || len(out)!=len(binding.bones) {return false}
+    if !binding.valid || len(source)!=len(bones) || len(out)!=len(bones) {return false}
     world:=playing_pose(state,.World)
     for &shape,i in out {
         config:=&source[i]
-        parent:=world[binding.bones[i]]
+        parent:=world[bones[i]]
         scale:=mm.Vec3{abs(parent.scale.x),abs(parent.scale.y),abs(parent.scale.z)}
         direction:=mm.quat_rotate(config.rotation,{0,1,0})
         axis:=mm.transform_vector(parent,direction)
@@ -252,11 +249,12 @@ dynamics_tip :: proc "contextless" (node:^Dynamics_Node,local:[]mm.Transform) ->
 }
 
 @(private)
-dynamics_solve :: proc(state:^Playing,binding:^Dynamics_Binding,config:lib.Dynamics_Settings,
+dynamics_solve :: proc(runtime:^Modifier_Runtime,state:^Playing,binding:^Dynamics_Binding,config:lib.Dynamics_Settings,
     colliders:[]lib.Dynamics_Collider,root_transform:mm.Transform,environment:Dynamics_Environment,
     force:mm.Vec3,weight,dt:f32) -> (residual:f32,steps:int,ok:bool) {
     local,world:=playing_pose(state,.Local),playing_pose(state,.World)
     parents:=playing_topology(state).parents
+    nodes:=core.pool_items(&runtime.nodes,binding.nodes)
     actor:=world[0]
     substeps:=cmath.ceil(dt/config.max_step)
     if !finite(substeps) || substeps>256 {binding.active=false;return}
@@ -265,7 +263,7 @@ dynamics_solve :: proc(state:^Playing,binding:^Dynamics_Binding,config:lib.Dynam
     steps=1 if reset else max(1,int(substeps))
     step:=dt/f32(steps)
     if !reset {
-        for &node in binding.nodes {
+        for &node in nodes {
             node.point=lib.dynamics_transport(node.point,binding.previous,actor,
                 config.world_damping_location,config.world_damping_rotation)
             position:=mm.transform_point(world[node.bone],dynamics_tip(&node,local))
@@ -274,7 +272,7 @@ dynamics_solve :: proc(state:^Playing,binding:^Dynamics_Binding,config:lib.Dynam
     }
     for _ in 0..<steps {
         residual=0
-        for &node in binding.nodes {
+        for &node in nodes {
             bone:=node.bone
             parent:=parents[bone]
             basis:=world[parent] if parent>=0 else root_transform
@@ -284,7 +282,7 @@ dynamics_solve :: proc(state:^Playing,binding:^Dynamics_Binding,config:lib.Dynam
                 config.gravity,force,node.medium,node.grade,colliders,step,reset,config.cone_limit_deg)
             if !solved {
                 // The pose stays coherent even if a numerical failure interrupts a pass.
-                for entry in binding.nodes {
+                for entry in nodes {
                     p:=parents[entry.bone]
                     basis:=world[p] if p>=0 else root_transform
                     world[entry.bone]=mm.transform_compose(basis,local[entry.bone])
@@ -302,8 +300,8 @@ dynamics_solve :: proc(state:^Playing,binding:^Dynamics_Binding,config:lib.Dynam
             world[bone]=posed
         }
     }
-    for node in binding.nodes {local[node.bone].rotation=node.rotation}
-    for bone in binding.followers {
+    for node in nodes {local[node.bone].rotation=node.rotation}
+    for bone in core.pool_items(&runtime.followers,binding.followers) {
         world[bone]=mm.transform_compose(world[parents[bone]],local[bone])
     }
     binding.active=true
@@ -312,7 +310,7 @@ dynamics_solve :: proc(state:^Playing,binding:^Dynamics_Binding,config:lib.Dynam
 }
 
 @(private)
-dynamics_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,
+dynamics_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:Modifier_View,pose:Pose_Profile,
     inputs:Constraint_Inputs,root_transform:mm.Transform,dt:f32) -> bool {
     if len(pose.dynamics)==0 {return true}
     sampled,colliders_ok:bool
@@ -324,7 +322,7 @@ dynamics_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Ri
         weight,enabled:=modifier_weight(&modifier_states(rig,.Bone_Dynamics)[slot],runtime.time)
         if !enabled || weight<=0 || state.lod.plain {binding.active=false;continue}
         if !rig_binding_current(binding,state) {
-            binding.error=dynamics_bind(state,binding,&config,rig.dynamics_states.allocator)
+            binding.error=dynamics_bind(runtime,state,binding,&config,runtime.dynamics_states.values.allocator)
             if binding.error!=.Memory {rig_binding_publish(binding,state,.Bone_Dynamics)}
         }
         if binding.error!=.None {
@@ -335,7 +333,7 @@ dynamics_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Ri
         }
         if !sampled {
             colliders_ok=len(pose.dynamics_colliders)<=len(colliders) &&
-                dynamics_colliders_sample(&rig.dynamics_colliders,state,pose.dynamics_colliders,
+                dynamics_colliders_sample(&rig.dynamics_colliders,rig.collider_bones,state,pose.dynamics_colliders,
                     colliders[:len(pose.dynamics_colliders)])
             sampled=true
         }
@@ -348,7 +346,7 @@ dynamics_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Ri
         shapes:=colliders[:len(pose.dynamics_colliders)]
         force:=config.settings.force
         if override:=modifier_override(rig,.Bone_Dynamics,slot);override!=nil {force=override.position}
-        residual,steps,solved:=dynamics_solve(state,binding,config.settings,shapes,root_transform,
+        residual,steps,solved:=dynamics_solve(runtime,state,binding,config.settings,shapes,root_transform,
             inputs.dynamics,force,weight,dt)
         binding.diagnostic.residual,binding.diagnostic.iterations=residual,steps
         binding.diagnostic.valid,binding.diagnostic.reached=solved,solved && residual<=.001

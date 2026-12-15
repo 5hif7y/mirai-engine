@@ -86,7 +86,7 @@ hierarchy_and_ai_context_keep_authors_with_the_bounds_of_their_derived_geometry 
     entities=ai_entities_gather(&session,&task)
     testing.expect(t,len(entities)==1 && entities[0].id==ai_entity_id_text(ref,owner),"deselection removes its automatic AI context")
     defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     late_chunk:=core.create(&world.entities)
     core.add(&world.parents,late_chunk,{entity=owner})
     core.add(&world.transforms,late_chunk,core.TRANSFORM_IDENTITY)

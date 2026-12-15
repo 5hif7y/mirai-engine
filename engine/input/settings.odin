@@ -16,7 +16,7 @@ import "mirai:std/base"
 ACTION_NAME :: 32 // bytes of the name of an action in Input_Settings
 
 // Written by the editor and by the options of a game: shared.
-@(storage,shared,setting="machine")
+@(storage,shared,life="machine")
 Input_Settings :: struct {
     tap_seconds:f32 `mirai:"unit=s"`,  // 0: TAP_SECONDS
     hold_seconds:f32 `mirai:"unit=s"`, // 0: HOLD_SECONDS
@@ -73,6 +73,37 @@ input_settings_problem :: proc(info:^core.World_Info,settings:^Input_Settings) -
     for &entry in settings.actions {
         if entry.action[0]==0 {continue}
         if problem:=action_setting_problem(info,&entry);problem!="" {return problem}
+    }
+    merged:Input_Map
+    input_map_make(&merged,info,settings,nil)
+    return duplicate_binding_problem(info,&merged)
+}
+
+// Scale and dead zone change a reading, not which control produces it.
+@(private)
+duplicate_binding_problem :: proc(info:^core.World_Info,m:^Input_Map) -> string {
+    for &a,i in m.actions[:action_end(m)] {
+        for &b,j in m.actions[:i] {
+            if a.input_context!=b.input_context {continue}
+            for &x in action_bindings(&a) {
+                for &y in action_bindings(&b) {
+                    if x.inputs!=y.inputs {continue}
+                    if x.chord!=y.chord && x.chord!=([CHORD_CAPACITY]Input_Code{y.chord[1],y.chord[0]}) {continue}
+                    if x.gamepad!=0 && y.gamepad!=0 && x.gamepad!=y.gamepad {
+                        _,_,pad,_:=binding_uses(a.kind,x)
+                        for code in chord_inputs(&x) {pad||=code>=.South}
+                        if pad {continue}
+                    }
+                    first,_:=core.name_of(info,Action,i64(j))
+                    second,_:=core.name_of(info,Action,i64(i))
+                    layer:=core.name_of(info,Input_Context,i64(a.input_context)) or_else fmt.tprint(int(a.input_context))
+                    chord:=""
+                    if codes:=chord_inputs(&x);len(codes)>0 {chord=fmt.tprintf(" with chord %v",codes)}
+                    return fmt.tprintf("Actions %q and %q both bind %v%s in input context %q. Change a binding or put the actions in separate contexts.",
+                        first,second,binding_inputs(&x),chord,layer)
+                }
+            }
+        }
     }
     return ""
 }

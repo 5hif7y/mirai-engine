@@ -26,7 +26,7 @@ an_ask_without_memory_to_count_is_refused_as_rate :: proc(t:^testing.T) {
     owner:=context.allocator
     limit:=Memory_Limit{owner=owner}
     n:Terrain_Net
-    defer net_free(&n)
+    defer terrain_net_free(&n)
     time:=core.Time{tick=10,dt=1.0/60}
     let_in,refused:=false,false
     for served:=0;!let_in && served<8;served+=1 {

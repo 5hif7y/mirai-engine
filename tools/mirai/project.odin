@@ -10,8 +10,8 @@ import "core:time"
 import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/install"
-import "mirai:cook/upgrade"
 import kai_assets "mirai:cook/kai"
+import "mirai:cook/migrate"
 import "mirai:cook/workspace"
 import vcs "mirai:kai"
 import "mirai:project"
@@ -25,6 +25,7 @@ BUILD_USAGE :: "build tools|kai [--target linux_arm64] [--debug]"
 BUILD_ENGINE_USAGE :: "build engine [--release] [--force]"
 BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--release] [--out folder] [--store folder]"
 GENERATE_USAGE :: "generate [project]"
+MIGRATE_USAGE :: "migrate <project>"
 EDIT_USAGE :: "edit [project] [--release] [--store folder] [editor arguments]"
 PLAY_USAGE :: "play [project] [--release] [player arguments]"
 
@@ -244,8 +245,23 @@ engine_report :: proc(result:build.Engine_Result,root:string,out:=os.stdout) -> 
     return 1
 }
 
+cmd_migrate :: proc(root:string,args:[]string) -> int {
+    if code:=positionals_only("migrate",args);code!=0 {return code}
+    if len(args)!=1 {fmt.eprintfln("Usage: mirai %s",MIGRATE_USAGE);return 2}
+    p,error:=project.open(args[0],root)
+    if error.code!=.None {
+        fmt.eprintfln("mirai migrate: %s",project_error_text(args[0],error))
+        return 1
+    }
+    defer project.close(&p)
+    rewritten,problem:=migrate.run(&p)
+    if problem!="" {fmt.eprintfln("mirai migrate: %s",problem);return 1}
+    fmt.printfln("%d assets migrated.",rewritten)
+    return 0
+}
+
 // mirai generate [project]: writes the generated packages and says what the
-// attributes have wrong. It reads the code alone, not the assets it names.
+// attributes and the asset references of the project have wrong.
 cmd_generate :: proc(root:string,args:[]string) -> int {
     if code:=positionals_only("generate",args);code!=0 {return code}
     if len(args)>1 {return argument_unknown("generate",args[1])}
@@ -257,6 +273,11 @@ cmd_generate :: proc(root:string,args:[]string) -> int {
     }
     defer project.close(&p)
     out,written:=build.world_write_files(&p)
+    build.rollback_report(&out)
+    if written {
+        out.errors=build.asset_refs_check(project.asset_folders(&p,context.temp_allocator),out.asset_refs,context.temp_allocator)
+        written=len(out.errors)==0
+    }
     for e in out.errors {fmt.eprintln(e)}
     if !written {
         if len(out.errors)==0 {fmt.eprintfln("mirai generate: could not write to %s",build.generated_root(p.root))}
@@ -407,9 +428,6 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
         return 1,"",false
     }
     defer project.close(&p)
-    // Assets an older engine wrote, as this build reads them, before the build reads any. What
-    // it could not upgrade it said, and those files fail as they are read.
-    _=upgrade.project_open(&p)
     // The binaries of the engine the libraries are built against.
     engine:=build.engine_mode_resolve(root,mode)
     paths:=build.project_engine(&p,engine,context.temp_allocator)

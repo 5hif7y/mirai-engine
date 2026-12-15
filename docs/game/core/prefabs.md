@@ -1,16 +1,14 @@
 # Hierarchy, prefabs and spawning
 
-A prefab is a `.scene` asset ([assets](../assets.md)) whose kind is Prefab, with exactly one root
-entity, placed as a copy of what hangs from that root. Its kind is chosen when it is made (Create
-> Prefab, File > New prefab, a prefab made of a selection, `scene.new` with `kind`, `kind` in a
-document of `scene.write` or `mirai scene write`) and changed the same way; a prefab opens in the
-studio light, so a door needs no sun of its own. Code names it by its path in the
-assets, as the file is spelled (`"pets/Dog.scene"`); a field of data (`Spawn_Point.prefab`) holds
-its `base.Asset_Id`. Every scene of the project ships, whether another names it or not.
+A [prefab](../assets.md) is a `.prefab` asset with one root. Spawning copies that root and
+its children. Use Create > Prefab, File > New prefab, a selection, or `scene.new` with
+`kind` set to `Prefab`. The editor opens it in studio light. Code names it by its path
+under `assets/` (`"pets/Dog.prefab"`) or its `base.Asset_Id`, as in `Spawn_Point.prefab`.
+Every scene and prefab ships.
 
-- A scene that is not a prefab is not spawned, whatever its roots: it hangs whole under an entity
-  with `scene.Scene_Reference` (a section, loaded with its scene or asked with
-  `scene.section_request`). A prefab can hang as a section too.
+- `mirai generate` and builds check literal spawn paths against the project's prefabs.
+- A `.scene` is a level, even with one root. Load it whole or put it under an entity with
+  `scene.Scene_Reference` as a section, loaded with its scene or via `scene.section_request`.
 - The section a player stands in loads first; the player is held there, drawn and at rest, until it
   joins (`core.place` still moves it). A game with its own loading zone (a lift, a screen) sets
   `scene.Section_Settings{wait=.Free}` and waits for `scene.ready_at(references,worlds,point)`, also
@@ -26,7 +24,7 @@ import "mirai:engine/scene"
 game_burst :: proc(impacts:^core.Table(Impact,.Read),spawner:scene.Spawner) {
     for row in 0..<core.count(impacts) {
         at:=core.at(impacts,row).point
-        scene.spawn(spawner,"arena/Burst.scene",{position=at},transient=true)
+        scene.spawn(spawner,"arena/Burst.prefab",{position=at},transient=true)
     }
 }
 ```
@@ -34,9 +32,9 @@ game_burst :: proc(impacts:^core.Table(Impact,.Read),spawner:scene.Spawner) {
 The third argument is the `core.Transform{position, rotation, scale}` of the root; a zero rotation
 is none and a zero scale is 1. `parent=` hangs the root under an entity. `transient=true`: no `Id`
 of its own, for effects and projectiles. The path or the `base.Asset_Id` of a prefab both work.
-A spawn that fails (no such scene, or one that is not a prefab) returns `core.NONE` and is the
+A spawn that fails (missing prefab or wrong kind) returns `core.NONE` and is the
 problem `scene.spawn` of the parent or of the world, which says what to change. The root of a copy
-has `scene.Prefab_Instance`, whose `prefab` is the scene it came from.
+has `scene.Prefab_Instance`, whose `prefab` is the id of its source prefab.
 
 A spawn never waits for a file. A prefab the scene names in a field (a `Spawn_Point`'s, or a
 `scene.Prefab_Preload` for what only code spawns) is read with the prefabs it places before tick 0.
@@ -52,7 +50,7 @@ first such spawn of each prefab is a `scene.spawn_pending` problem. Use its comp
 @(step="fixed",server)
 game_dogs :: proc(spawner:scene.Spawner,owners:^core.Table(Owner,.Read)) {
     for row in 0..<core.count(owners) {
-        dog:=scene.spawn(spawner,"pets/Dog.scene",{position=core.at(owners,row).home})
+        dog:=scene.spawn(spawner,"pets/Dog.prefab",{position=core.at(owners,row).home})
         if dog!=core.NONE {
             core.commands_add(spawner.commands,dog,Follow{leader=core.entity_at(owners,row)})
         }

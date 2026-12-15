@@ -13,6 +13,7 @@ or animation graph ([what replaces them](#what-replaces-the-state-machine)).
 | --- | --- |
 | `Animation` | Plays `.anim` (clip) or `.character` set; `library` override, `mirror`, `root_motion` |
 | `Animation_Progress` | Saved clip clock/selection materialized by `Playback` on slot capture |
+| `Action_Progress` | Active actions by name, section, clocks and pending cancellation at slot capture |
 | `Pose_Source` | Shares the finished pose of a rig of its skeleton or [follows one of another](#following-a-rig-of-another-skeleton); other proportions [retarget their clips](#retarget) |
 | `Bone_Attachment` | Attaches entity to bone or `Skeleton_Socket` (local offset after socket TRS): where it rests; `attach` switches it to another socket in Play; `blend` blends a change of its socket/bone/offset; through an action window `follow_span` it holds on `follow_bone` where it was at the span's start (scabbard on the hip), blending back at its end |
 | `Camera_Bone_Driver` | Moves its entity (camera, viewmodel) to `offset` moved by how `bone` of `rig` moved from rest in rig space, by `weight` (`tag_camera`); `animation_camera_bones` after `animation_place`; its rig is posed in full |
@@ -30,7 +31,7 @@ or animation graph ([what replaces them](#what-replaces-the-state-machine)).
   Clocks, events and poses can start on the first tick while the geometry streams in.
   Only `animation_skin` needs the geometry to draw the pose. Its arrival leaves rig order,
   constraints and bone dynamics unchanged.
-- **`.character` set.** Shared per body: locomotion (`Match_Profile`), layer stack, actions +
+- **`.character` set.** Shared per body: locomotion and chooser rows, layers, actions +
   sections, aim/additive spaces, warp windows, and modifiers (`Pose_Profile`: IK, Look,
   limits, [grounding](animation-grounding.md), [rigs](animation-rigs.md)). Limbs/pelvis come from
   `.skeleton` body; sections/windows reference clip span names, never raw seconds.
@@ -67,7 +68,33 @@ e.g. face/head rig on body):
 
 ## Locomotion by motion matching
 
-Locomotion is the `Match_Profile` of `Animation.asset` (`.character`):
+The optional `chooser` of a `.character` runs before its `Match_Profile` search. Author it with
+`animation.chooser.set` and inspect the [views of that file](animation-api.md#character-views).
+
+- Each `Chooser_Row` matches any bit in `modes` (zero accepts all), all required `tags` and no
+  `exclude_tags`. `chooser_tags(requests, rig, mask)` replaces persistent bits, zero clears them.
+  The query adds `Match_Goal.tags` for this tick only. Highest `priority` wins, then first row.
+- Set `fallback=true` on at most one row. Leave its filters empty. It wins only when every
+  regular row fails, regardless of order or priority.
+- `animation.inspect` with `Match` returns the zero-based `chooser_row` (-1 for none) and a
+  `chooser_trace` entry per row in authoring order. Each entry names the first failed filter,
+  a ranking loss (`Priority`, `Earlier_Row` or `Normal_Match` for a skipped fallback), or
+  `Selected`. Pass a `^Chooser_Trace` to `chooser_select` for the same details in tests.
+  Ticks keep only the query and winner. Inspection replays the query against that revision.
+- `min_speed` and `max_speed` bound horizontal speed in m/s. Zero maximum has no upper bound.
+  `min_angle` and `max_angle` bound signed yaw in radians from facing to desired travel, falling
+  back to actual velocity. Both zero accept any angle. Bounds are inclusive within ±π.
+  A minimum above the maximum wraps across ±π. A tick without a goal uses the last body speed.
+- `Database` selects a matching library. `Clip` plays a named clip at its `speed` and `loop`.
+  A row's explicit `library` takes precedence over `Animation.library` on both targets.
+  With no winner, use the default search or base playback when there are no match clips.
+- `fade` defaults to -1 for the matching blend. Zero cuts and positive values give seconds.
+  `Chooser_Interrupt.On_Change` keeps the clock across rows with the same source and clip.
+  `Keep_Current` allows a database clip to continue until the next search. `Force` restarts
+  or searches on entry to the row.
+- Up to 128 rows share the character's 64 source libraries. The joined clips and matching
+  databases are prepared for reuse. `animation.inspect` part `Match` reports the zero-based
+  `chooser_row` when available, or -1 for default matching.
 
 - **Sources & blends.** Each `Match_Source` lists `modes` bitmask (physics `Locomotion_Mode`),
   optional `entry` (non-looping mode-entry clip like jump/land), explicit `speed`, and `mirror`
@@ -139,7 +166,7 @@ bind/reload, copy per world, and retain previous output on OOM.
 
 | Legacy concept | Mirai equivalent |
 | --- | --- |
-| Locomotion states / transitions | `Match_Profile` modes + search (`entry` for jump/land) |
+| Locomotion states / transitions | Optional chooser, then a clip or mode search (`entry` for jump/land) |
 | Whole-body / upper-body states | `play` action without layer / in a stack layer |
 | Locomotion blend space | `Match_Source` clips + `Match_Sample` blends |
 | Aim offset / breathing / mood blend | Additive layer (`space` or clip) + `set` parameter |
@@ -205,8 +232,17 @@ rebuilding only on asset change. Inspect via `animation_playing_content`, `sourc
 
 ### Storages
 
-- `Playback` (derived world storage): clocks, fades, dense poses, curves, root deltas, shared
+- Each program tracks up to `PROGRAM_PLAYERS` players in its row. `Modifier_Runtime` owns
+  the binding pools. A `Modifier_Rig` holds group indices. Reacquire a `Modifier_View` after
+  rebinding or retiring a rig. Grounding and IK read the pose hierarchy built at bind time.
+- `Playback` (world storage): clocks, fades, dense poses, curves, root deltas, shared
   `Track_Map` (blends by bone, never target name). Materializes `Animation_Progress` on save.
+- `action_runtime_save_prepare` saves active actions and their serials in `Action_Progress`.
+  `animation_serials_restore` reserves those serials after `animation_requests_serve` clears
+  preview requests and before intent. After loading,
+  `actions_prepare` waits for the character set, resolves action and section names to current
+  slots and consumes the row before new requests. The first sample restores open windows
+  silently and measures root motion from the saved time. `Animation_Played` is network history.
 - **Stack only when layered.** `Playing.stack` (`Stack_Playing`: layers, actions' slots, inertia,
   parameters, masks) is made the first time an entity plays more than its base clip (a `.character`
   with layers, actions or locomotion, a `play_clip` in a slot, `set`) and kept; a prop or timeline
@@ -231,7 +267,8 @@ before="animation_constraints"` edit local poses with `rig_local_pose`] -> `anim
 that follow or hang from others) -> hit zones, cues, cinematics.
 
 - **Pose lifetime:** `Playback` keeps only what rollback needs (`Local`, `Sampled`, `Previous`).
-  The world pose of every rig and its sockets live in the by_world storage `Rig_Poses`
+  After a restore, `animation_poses_sync` rebuilds bones and sockets in `begin` before `intent`.
+  The world pose of every rig and its sockets live in the life="world_host" storage `Rig_Poses`
   (`poses.odin`), derived each tick and never copied, saved or rolled back; `Playing.world` is a
   view into it that `rig_poses_layout` points (nil in a copy until the next tick). Gameplay reads it
   with `world_slice`, `bone_world` (`rig_bone` handle), `socket_world` (socket, else bone of that

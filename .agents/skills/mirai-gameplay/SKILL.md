@@ -29,7 +29,7 @@ the same attributes and no private paths. Declaration and parameter binding:
   [render](references/libraries.md#render), [input](references/libraries.md#input),
   [audio](references/libraries.md#audio), [gui](references/libraries.md#gui) and
   [save](references/libraries.md#save).
-- Named tags (`scene.Tags`), interaction points, focus and holds (`scene.Interactable`,
+- Named tags (`scene.Tags`), raycast and proximity focus, holds (`scene.Interactable`,
   `scene.Interactor`, `scene.Interaction_Candidate`), and game-step debug draw:
   [gameplay helpers](../../../docs/game/core/gameplay.md).
   Cooldowns and countdowns are `core` fields: [waiting](../../../docs/game/core/waiting.md).
@@ -135,8 +135,8 @@ the same attributes and no private paths. Declaration and parameter binding:
 ## Invariants
 
 - **Flat data, no dynamic ownership in components.** A storage may have dynamic arrays if it
-  declares `copy`/`free` or if `core.value_copy`/`value_free` suffice (dynamic arrays and slices;
-  not maps or pointers).
+  provides `<snake>_copy` and `<snake>_free` or if `core.value_copy`/`value_free` suffice (dynamic
+  arrays and slices; not maps or pointers).
 - **A library is the only writer of its own data.**
   - `engine/input`: `Seat.body`. `engine/camera`: `render.View_Camera`, `Camera_Follow`, the lens
     derived follow state, the lens and `Transform` of each following camera and the
@@ -152,6 +152,17 @@ the same attributes and no private paths. Declaration and parameter binding:
   changes is the machine setting `Input_Settings`, layered like any setting.
   The menu of the game is the engine's `Menu` action (`gui.menu_pressed`); pausing and capturing
   the mouse are the engine's too (`UI_Screen.pause`, `input=.Modal`), never game code.
+- **Expose inventory counts through the plugin.** `Inventory_UI` resolves `@inventory.0` and
+  `@inventory.count.<item>` for the bound entity. Include equipment in totals. Resolve item
+  records again when their generation changes. The game supplies labels and icons separately.
+- **Rank interaction candidates together.** Compare direct Look hits, cone points, Proximity
+  and spatial providers by priority. Prefer a direct hit on ties. Check sight only if requested
+  and keep third-person Look targets in front of the actor. Expose a spatial query as the
+  default of a `@(storage,life="host",shared)` struct whose only field is
+  `scene.Interaction_Provider`. The scene discovers it through `host.provider_is` on every
+  world, including resimulation. Read the world's index without allocating in the query.
+- **Finish contributing layers deterministically.** Use the highest priority explicit finish,
+  then Zero, then the tighter Clamp. Drop that finish if an override drives the next tick.
 - **Seats and movement.** A player is a seat (`inp.Seat`), of this machine or of a connection,
   without telling them apart; it carries its actions and the one link to what it drives
   (`Seat.body`); any entity can be driven, and the camera of a body is the active one under it,
@@ -194,17 +205,20 @@ the same attributes and no private paths. Declaration and parameter binding:
   `mirai check demo/game -collection:plugins=plugins`, `mirai check templates/game/game` and
   `mirai check demo` (its game, editor and content tool).
 - Inventory, equipment and crafting: `mirai test plugins/inventory/runtime inventory_test.odin`
-  (atomic transfers, dependencies, cancellation and a job through a save and a corrupt slot).
-- `engine/input`: `mirai test engine/input` (map built with the defaults, read by id, names that
-  the code does not declare, devices per slot, re-arming, contexts and their capture, chords in
-  `Input_Settings` and the problems of a rejected request); the chord tie-break, in
-  `mirai test std/input`.
+  (slot and item bindings, atomic transfers, dependencies, cancellation, saves and corrupt slots).
+- `mirai test engine/input` checks defaults, ids, unknown actions, devices per slot, re-arming,
+  duplicate bindings, chords and same-tick context switches. `mirai test std/input` checks chord
+  ties. `mirai test plugins/vehicles/runtime vehicles_test.odin --no-gpu` checks a save and load
+  with remapped seats, a vehicle context and a modal overlay.
 - `engine/scene` and `engine/save`: `mirai test engine/scene engine/save` (instantiating leaves the
   poses to propagation; a prefab spawned again from the form its World keeps is the one read anew;
   a save returns without `Id` what it borrowed and does not touch the tables
   of the session; a load that fails halfway leaves the world as it was; the header and thumbnail
   of a slot; the rotation and triggers of autosave; the checkpoint; the slot that waits for its
   thumbnail). The real thumbnail is seen in Play in an editor session.
+- For active characters, `mirai test plugins/locomotion/runtime plugins/animation/runtime --no-gpu`
+  checks the next drive after load, concurrent finishes, chained overrides and resuming an action
+  inside an open window.
 - `engine/volume`: `mirai test engine/volume` (order, edge, add and replace); its values, with the
   tests of `engine/audio` (reverb), `plugins/physics/runtime` (`gravity_test.odin`),
   `plugins/vfx/runtime` (`fields_test.odin`) and the capture of `church` (fog).
@@ -216,8 +230,8 @@ the same attributes and no private paths. Declaration and parameter binding:
   a fake query and the reverb of the volumes. The per-voice filter and the reverb tail:
   `mirai test audio`.
 - Interaction, tags and game-step debug lines: `mirai test engine/scene engine/render --no-gpu`
-  (focus order, sight and hold transitions read from the seat with no write while held, tag names
-  in data, draw expiry); aim: `mirai test engine/input` and `view_test.odin` of
+  (collider hits through parents, cone fallback, priority, third-person reach, sight, seat holds,
+  tag names and draw expiry). For aim use `mirai test engine/input` and `view_test.odin` of
   `plugins/multiplayer/runtime`.
 - Extraction and visual meshes of `engine/render`: [GPU
   validation](../mirai-rendering/SKILL.md#verification).

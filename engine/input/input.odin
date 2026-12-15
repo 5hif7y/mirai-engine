@@ -207,7 +207,7 @@ action_bindings :: proc "contextless" (a:^Action_Bindings) -> []Input_Binding {
 
 // The actions of the project and their bindings, by value of Action: the
 // defaults of the code with Input_Settings over them.
-@(storage,shared,keep)
+@(storage,shared,life="keep")
 Input_Map :: struct {
     actions:[ACTION_CAPACITY]Action_Bindings,
     declared:Action_Mask,
@@ -225,7 +225,7 @@ Actions :: struct {
 
 // Presentation actions of each local slot: edges and deltas last one frame,
 // not one fixed tick.
-@(storage,keep)
+@(storage,life="keep")
 Frame_Actions :: struct {
     slots:[LOCAL_CAPACITY]Actions,
     awaiting_view:bool,
@@ -337,8 +337,12 @@ input_frame_actions_update :: proc(bindings:core.Ref(Input_Map),actions:^Frame_A
         }
         own:=slot_input(input.input,slot,count,state.focus)
         contexts:^Context_Stack
-        if source:=seat_runtime(states,local_seat(seats,slot));source!=nil {contexts=&source.contexts}
-        actions_update(&actions.slots[slot],bindings.ptr,&own,frame.dt,contexts)
+        ignored:Context_Buttons
+        if source:=seat_runtime(states,local_seat(seats,slot));source!=nil {
+            contexts=&source.contexts
+            ignored=source.ignored
+        }
+        actions_update(&actions.slots[slot],bindings.ptr,&own,frame.dt,contexts,ignored=&ignored)
     }
 }
 
@@ -508,6 +512,11 @@ input_map_make :: proc(m:^Input_Map,info:^core.World_Info,settings:^Input_Settin
     }
     if strings.builder_len(unbound)>0 {
         input_report(problems,"input.action_unbound","%s: no binding, neither a default in code nor in Input_Settings; give each its kind and default bindings beside its enum (<enum>_defaults :: proc() -> [E]Action_Bindings), or bind it in Project Settings > Input",strings.to_string(unbound))
+    }
+    if problems!=nil {
+        if issue:=duplicate_binding_problem(info,&result);issue!="" {
+            input_report(problems,"input.duplicate_binding","%s",issue)
+        }
     }
     input_map_compile(&result)
     m^=result
@@ -716,7 +725,8 @@ seat_can_receive :: proc(m:^Input_Map,states:core.Ref(Seat_States),seat:core.Ent
 }
 
 // The states of a map in one tick or frame, using the transitions stored by its caller.
-actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,contexts:^Context_Stack=nil,holds:[]Action_Hold=nil) {
+actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,contexts:^Context_Stack=nil,holds:[]Action_Hold=nil,
+    ignored:^Context_Buttons=nil,previous:^Context_Stack=nil) {
     count:=action_end(m)
     layers,higher:=context_levels(contexts)
     compiled:=&m.compiled
@@ -772,7 +782,9 @@ actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,co
         si.input_feed_action(&state,si.Action(a+1),hold.value.x!=0,hold.value.x,hold.value)
     }
 
-    si.input_update(&state,dt,enabled)
+    if ignored!=nil && (previous!=nil || ignored.codes!={}) {
+        context_buttons_update(&state,m,input,dt,enabled,ignored,previous)
+    } else {si.input_update(&state,dt,enabled)}
     for i in count..<int(actions.count) {actions.states[i]={}}
     actions.count=u32(count)
 }

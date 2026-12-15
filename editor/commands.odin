@@ -568,6 +568,7 @@ commands_register :: proc(s:^Session,st:^Api_State) {
         {name="open",view=file_open,label="Open...",icon=user(.Scene),shortcut=key(.O,{.Primary}),menu=.File,group=0,modes=edit},
         {name="projects",view=projects_show,label="Open project...",icon=user(.Folder),menu=.File,group=0,modes=edit,state=state_projects},
         {name="launcher",view=projects_return_to_launcher,label="Return to launcher",icon=user(.Back),menu=.File,group=0,modes=edit,state=state_launcher},
+        {name="reload",view=proc(s:^Session) {confirm_open(s,.Reload)},label="Reload from disk...",icon=.Refresh,menu=.File,group=1,modes=edit,scene=true,state=state_reload},
         {name="keep_file",view=proc(s:^Session) {dialog_new(s,true)},label="Keep in a file...",icon=user(.Save),menu=.File,group=1,modes=edit,scene=true,state=state_keep_file},
         {name="kai_snapshot",method="kai.status",label="Snapshot",icon=.Check,shortcut=key(.S,{.Primary}),menu=.File,group=1,modes=edit,state=state_kai},
         {name="kai_commit",method="kai.commit",label="Commit",icon=user(.Branch),shortcut=key(.S,{.Primary,.Shift}),menu=.File,group=1,modes=edit,state=state_kai},
@@ -710,6 +711,7 @@ state_redo :: proc(s:^Session,b:^Binding) -> (state:Command_State) {
 @(private="file") state_ai_chat :: proc(s:^Session,b:^Binding) -> Command_State {return {disabled=s.mode==.Play,checked=ai_chat_open(s.ai) && (s.gui.layout.left_open || play_shown(s))}}
 @(private="file") state_kai_tab :: proc(s:^Session,b:^Binding) -> Command_State {return {disabled=!s.has_project,checked=s.gui.layout.left_open && s.gui.layout.library_tab==.Kai}}
 @(private="file") state_kai :: proc(s:^Session,b:^Binding) -> Command_State {return {disabled=kai_workspace(s)==nil}}
+@(private="file") state_reload :: proc(s:^Session,b:^Binding) -> Command_State {return {disabled=s.document==nil || document_file(s.document)==""}}
 @(private="file") state_keep_file :: proc(s:^Session,b:^Binding) -> Command_State {return {disabled=document_file(s.document)!=""}}
 @(private="file") state_projects :: proc(s:^Session,b:^Binding) -> Command_State {return {disabled=s.engine_root=="" || s.projects==nil}}
 @(private="file") state_launcher :: proc(s:^Session,b:^Binding) -> Command_State {return {disabled=s.engine_root=="" || s.projects==nil || s.projects.launcher || projects_opening(s.projects)}}
@@ -836,7 +838,9 @@ api_scene_new :: proc(s:^Session,call:^api.Call) {
     if path!="" {
         file:=scene_file(s,path)
         if file=="" {api_document_fail(call,.Bad_Path,path);return}
-        if os.exists(file) || os.exists(strings.concatenate({file,SCENE_EXTENSION},context.temp_allocator)) {api.call_failf(call,api.INVALID_PARAMS,"%s already exists: scene.open opens it",path);return}
+        target,error:=document_new_path(file,params.kind==.Prefab)
+        if error!=.None {api_document_fail(call,error,path);return}
+        if os.exists(target) {api.call_failf(call,api.INVALID_PARAMS,"%s already exists: scene.open opens it",path);return}
     }
     tool_preview_cancel(s)
     runs_stop(s)

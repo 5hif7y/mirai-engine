@@ -9,7 +9,7 @@ Shell_Page :: enum u8 {Menu,Pause,Playing}
 Shell_Action :: enum u8 {None,Exit,Quit}
 
 // Buttons write a page or request a game action. Local pages stay in the .ui.
-@(storage,keep)
+@(storage,life="keep")
 Shell :: struct {
     page:Shell_Page,
     action:Shell_Action,

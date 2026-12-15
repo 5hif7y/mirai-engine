@@ -16,10 +16,8 @@ skeleton_round_trips_names_hierarchy_and_rest_pose :: proc(t:^testing.T) {
     socket:=Skeleton_Socket{bone=bones[1].path,offset={rotation=1,scale={1,1,1}}};text_set(socket.name[:],"boot")
     if !testing.expect_value(t,skeleton_document(&doc,&types,{id={3,5},bones=bones[:],sockets={socket}}),Error.None) {return}
     defer document_destroy(&doc)
-    bytes:serial.Writer;serial.writer_init(&bytes);defer serial.writer_destroy(&bytes)
-    testing.expect_value(t,document_write(&doc,&bytes),Error.None)
     file:Asset
-    if !testing.expect_value(t,asset_open(&file,serial.writer_bytes(&bytes)),Error.None) {return}
+    if !test_reopen(t,&doc,&file) {return}
     defer asset_close(&file)
     view,error:=skeleton_view(&file,&types)
     testing.expect_value(t,len(view.sockets),1)
@@ -31,10 +29,10 @@ skeleton_round_trips_names_hierarchy_and_rest_pose :: proc(t:^testing.T) {
     testing.expect_value(t,view.bones[1].translation,[3]f32{0,1,0})
     again:serial.Writer;serial.writer_init(&again);defer serial.writer_destroy(&again)
     testing.expect_value(t,document_write(&doc,&again),Error.None)
-    testing.expect(t,mem.compare(serial.writer_bytes(&bytes),serial.writer_bytes(&again))==0)
-    for cut in 0..<bytes.count {
+    testing.expect(t,mem.compare(file.file,serial.writer_bytes(&again))==0)
+    for cut in 0..<len(file.file) {
         truncated:Asset
-        if asset_open(&truncated,serial.writer_bytes(&bytes)[:cut])==.None {skeleton_view(&truncated,&types);asset_close(&truncated)}
+        if asset_open(&truncated,file.file[:cut])==.None {skeleton_view(&truncated,&types);asset_close(&truncated)}
     }
 }
 
@@ -100,18 +98,16 @@ skeleton_keeps_its_body_by_bone_path_through_a_round_trip :: proc(t:^testing.T) 
     doc:Document
     if !testing.expect_value(t,skeleton_document(&doc,&types,{id={3,9},bones=bones,body=&body,body_parts=parts[:count]}),Error.None) {return}
     defer document_destroy(&doc)
-    bytes:serial.Writer;serial.writer_init(&bytes);defer serial.writer_destroy(&bytes)
-    testing.expect_value(t,document_write(&doc,&bytes),Error.None)
     file:Asset
-    if !testing.expect_value(t,asset_open(&file,serial.writer_bytes(&bytes)),Error.None) {return}
+    if !test_reopen(t,&doc,&file) {return}
     defer asset_close(&file)
     view,error:=skeleton_view(&file,&types)
     if !testing.expect_value(t,error,Error.None) {return}
     testing.expect(t,view.body!=nil && view.body^==body && len(view.body_parts)==count)
     testing.expect(t,skeleton_body_map(view.bones,view.body,view.body_parts)==map_)
-    for cut in 0..<bytes.count {
+    for cut in 0..<len(file.file) {
         truncated:Asset
-        if asset_open(&truncated,serial.writer_bytes(&bytes)[:cut])==.None {skeleton_view(&truncated,&types);asset_close(&truncated)}
+        if asset_open(&truncated,file.file[:cut])==.None {skeleton_view(&truncated,&types);asset_close(&truncated)}
     }
 
     // A part a person set survives detecting again; on other bones it keeps

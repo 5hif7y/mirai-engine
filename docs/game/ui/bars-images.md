@@ -18,6 +18,39 @@ unchanged. Use a ratio when the maximum changes during play.
 `fill_mode` defaults to `right` and also accepts `left`, `down`, `up`, `center` or `radial`.
 `radius` rounds the corners and `stroke` draws the edge.
 
+## Plugin values
+
+Enable the matching plugin and use its read-only paths on the bound entity outside list rows.
+For example, a screen on a player with health, a dash ability and an inventory can show
+
+```json
+{"nodes":[
+  {"kind":"Progress","bind_value":"@ability.health / @ability.max.health","range":[0,1,0]},
+  {"kind":"Text","text":"HP {@ability.health}   Tea {@inventory.count.tea}"},
+  {"kind":"Text","text":"Dash {@ability.cooldown.dash:1}","bind_visible":"!@ability.active.dash"}
+]}
+```
+
+- `@ability.health` and `@ability.attr.health` read the current attribute by its declared name.
+  Before the first local values exist, the player sees the starting base within its limits.
+  `@ability.max.health` reads the maximum configured on that user.
+- `@ability.active.dash` tests whether `dash` is running. `@ability.cooldown.dash` gives the
+  remaining seconds, or zero when ready. `@ability.cooldown_total.dash` gives its configured
+  seconds. `@ability.cooldown_ratio.dash` gives the fraction remaining from 0 to 1, or zero
+  when there is no cooldown.
+- `@ability.charges.dash` gives the number of whole uses the current attributes can pay for
+  upfront. It ignores cooldowns and ongoing costs and reads zero for a free ability.
+- `@inventory.0` reads the first stack size. Slots 64 through 71 are equipment.
+  `@inventory.count.tea` totals that item across the [inventory](../core/inventory.md),
+  including equipment. These paths return counts. Bind labels and icons to the game's own
+  text and texture fields.
+
+Use a unique row name for each referenced ability or item. Quote names containing spaces or
+hyphens in expressions, as in `@inventory.count.'Green Tea-II'`. This keeps subtraction unambiguous.
+`mirai ui paths hud.ui charge Value @ability` lists paths for a node named `charge`.
+`mirai ui check` checks names against the project's records. Play looks up the row again
+whenever those records change.
+
 ## Gauges
 
 Set `fill_mode` to `radial` for a ring with a width of `border`, or a disc without one.

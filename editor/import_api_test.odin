@@ -27,11 +27,12 @@ asset_import_takes_the_settings_of_a_source_and_says_what_each_takes :: proc(t:^
     Case :: struct {setting:Setting,path,wrong,says,known:string}
     cases:=[?]Case{
         {.Image,"T_Katana_MR.png","metallic","data","Data"},
-        {.Skeleton,"walk.glb","crusader","skeleton","0123456789abcdef0123456789abcdef"},
+        {.Skeleton,"walk.glb","crusader",".skeleton","0123456789abcdef0123456789abcdef"},
         {.Front,"walk.glb","up","negative_x","Negative_X"},
     }
     imports:Importer
-    s:=Session{app=&host.App{},importer=&imports}
+    assets:=host.Assets{indexed=true}
+    s:=Session{app=&host.App{assets=&assets},importer=&imports}
     run :: proc(s:^Session,c:Case,value:string) -> api.Call {
         params:Import_Params
         base.text_set(params.path[:],c.path)

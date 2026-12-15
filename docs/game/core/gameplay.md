@@ -32,12 +32,16 @@ body that uses it is a `scene.Interactor` that names the action of the game that
 (`action:"use"`). The engine reads that action from the seat that drives the body, on every end,
 with no call from the game.
 
-- Set `Interactable.offset` in local meters to aim at a point such as a door handle. It defaults
-  to the pivot. Reach, distance, the Look cone and sight use that point after scale and rotation.
-- **Focus:** of the targets within `reach`, the highest `priority`, then the nearest,
-  then the lowest entity and instance key. `Look` keeps it in a cone of `look_angle` around the
-  player's aim (`inp.aim`), or where the body faces without a player. `sight` needs a clear line
-  from the eye: what physics says is in the way hides it (without physics nothing does).
+- For `Look`, one ray follows the player's aim (`inp.aim`) or the body's forward direction.
+  The first collider can belong to the target or a child. The engine walks up `Parent` to the
+  nearest `Interactable` and checks `reach` at the hit surface, even for a distant pivot.
+  When the ray misses a target, its point can still qualify within `look_angle` of the aim.
+  With a third-person camera the point or surface must also be in front of the actor.
+- Set `offset` in local meters for a point such as a door handle. It defaults to the pivot.
+  Set `sight` to require a clear line from the eye to the point. With `sight` off a wall does
+  not block the point. Without physics every target uses its point and sight is clear.
+- `Look`, `Proximity` and spatial targets compete by highest `priority`. A direct hit wins ties,
+  followed by the nearest point, then the lowest entity and instance key.
 - **Origin:** `Interactor.origin` defaults to `Aim` (reach and distance from the body, cone and
   sight from the camera). Choose `Body` or `Camera` to use that origin for all four checks. Without
   a camera the body supplies the aim and origin.
@@ -55,9 +59,11 @@ with no call from the game.
 - **Prompt:** the HUD is the game's. Show what the focused target offers from its own components
   (a name, a price) and the binding of the action; the engine keeps no prompt text.
 
-Plugins register a query with `scene.interaction_provider_register`. Supply the final world point
-in `Interaction_Candidate.position`, including any offset. Use `instance=0` for an entity or a
-stable nonzero key for an instance. Events and state carry both `target` and `instance`.
+To supply spatial targets, declare a `@(storage,life="host",shared)` struct with a single
+`scene.Interaction_Provider` field. Set its `query` in the storage default. The scene discovers
+the provider automatically, including during replay. Read the supplied world without allocating.
+Include any offset in the final world point in `Interaction_Candidate.position`. Use `instance=0`
+for an entity or a stable nonzero key for an instance. Events and state carry both keys.
 
 The `templates/game` wall is an example: hold `E` at it to shatter it (`game_shatter`), and the HUD
 says so (`game_prompt`).

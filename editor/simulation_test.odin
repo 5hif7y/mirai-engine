@@ -28,7 +28,7 @@ simulation_poses_apply_atomically_under_selected_parents_and_undo_together :: pr
     gui:Editor_Ui
     s:=Session{info=test_world_info(&world),edit_world=&world,edits=&edits,selection=&selection,viewport=&viewport,gui=&gui}
     w:=edited_world(&s)
-    history.edits_reset(&edits,w)
+    history.edits_rebase(&edits,w)
     defer history.edits_free(&edits)
     defer delete(selection.entities)
     history.selection_set(&selection,{child})
@@ -64,7 +64,7 @@ simulation_poses_apply_atomically_under_selected_parents_and_undo_together :: pr
     core.edit(&world.transforms,parent)^={{10,0,0},quaternion(x=0,y=0,z=0.70710677,w=0.70710677),{2,3,4}}
     core.edit(&world.transforms,child)^={{2,0,0},quaternion(x=0,y=0.70710677,z=0,w=0.70710677),{1,2,1}}
     test_world_settle(&world)
-    history.edits_reset(&edits,w)
+    history.edits_rebase(&edits,w)
     deep:=[1]Simulation_Pose{{id=3,position={7,8,9},rotation={0,0,0,1},scale={2,3,4}}}
     testing.expect(t,simulation_apply_poses(&s,deep[:]))
     actual:=entity_world(w,grandchild)

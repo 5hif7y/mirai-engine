@@ -74,7 +74,7 @@ the_parts_of_an_import_name_its_prefab_and_keep_their_ids :: proc(t:^testing.T) 
     source:=box_source(fmt.tprintf("%s/models",assets),"box.gltf","Wood","Paint")
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     first,ok:=box_import(t,source,root);if !ok {return};defer importer.report_destroy(&first)
-    prefab,has_prefab:=written_of(&first,asset.KIND_SCENE,"box")
+    prefab,has_prefab:=written_of(&first,asset.KIND_PREFAB,"box")
     wood,has_wood:=written_of(&first,asset.KIND_MATERIAL,"Wood")
     if !testing.expect(t,has_prefab && has_wood && prefab.id!={} && prefab.id==first.prefab) {return}
     // The mesh is a part; Wood, whose island reaches across its texture, and Paint, without one, are not.
@@ -254,7 +254,7 @@ a_material_is_a_part_only_when_its_texture_is_an_atlas_of_one_model :: proc(t:^t
         return "?"
     }
     for written in report.assets {
-        if written.kind==asset.KIND_SCENE {continue}
+        if written.kind==asset.KIND_PREFAB {continue}
         part:=written.kind==asset.KIND_MESH || written.name=="Atlas" || written.name=="atlas"
         owner:=header_of(written.path).owner
         testing.expectf(t,owner==(part?report.prefab:base.Asset_Id{}),"%s: owner %v",written.path,owner)
@@ -544,4 +544,16 @@ an_image_is_a_normal_map_only_when_n_is_a_word_of_its_name :: proc(t:^testing.T)
     for named in ([?]Named{{"wall_n.png",.Normal},{"wall_n_2.png",.Normal},{"wall_normal.png",.Normal},{"wall_nm.png",.Normal},{"wall_nor_gl.png",.Normal},{"wall_norm.png",.Normal},{"hud_nmbr2.png",.Color},{"icon_new.png",.Color},{"north_wall.png",.Color},{"n_wall.png",.Color}}) {
         testing.expectf(t,image_use(named.name)==named.use,"%s: %v",named.name,image_use(named.name))
     }
+}
+
+@(test)
+missing_prefab_decorator_rolls_back_the_parts_written_before_it :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"missing-prefab-decorator")
+    if root=="" {return}
+    imports:=Library_Imports{world=prefab.import_world(t,false)}
+    report,err:=project_import(root,FIXTURES+"animation.gltf",nil,{},&imports)
+    defer importer.report_destroy(&report)
+    testing.expectf(t,err.code==.Write && strings.contains(err.message,"animation plugin"),
+        "the missing decorator names its plugin: %v",err)
+    testing.expect_value(t,len(files_of(assets)),0)
 }

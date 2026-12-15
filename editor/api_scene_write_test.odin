@@ -12,15 +12,8 @@ import "mirai:core"
 import "mirai:editor/history"
 import erender "mirai:engine/render"
 import "mirai:editor/api"
+import "mirai:host"
 import "mirai:std/base"
-
-@(private="file")
-write_fixture_init :: proc(t:^testing.T,f:^Prefab_Fixture,state:^Api_State,name:string) -> bool {
-    if !prefab_fixture_init(t,f,name) {return false}
-    f.api.state=state
-    api_schema_build(&f.s,state)
-    return true
-}
 
 // An entity made as the editor makes one, after the siblings it has.
 @(private="file")
@@ -89,11 +82,7 @@ write_child_names :: proc(f:^Prefab_Fixture,e:core.Entity) -> string {
 
 @(test)
 a_write_matches_by_id_name_and_place_and_inspect_gives_back_what_it_wrote :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-match") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-match",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=write_entity(f,"Root")
@@ -105,7 +94,7 @@ a_write_matches_by_id_name_and_place_and_inspect_gives_back_what_it_wrote :: pro
     core.add(&f.world.lamps,a,Prefab_Test_Lamp{intensity=2,range=3,uses=7})
     core.add(&f.world.lamps,c,Prefab_Test_Lamp{intensity=1})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     ids:=[4]base.Entity_Id{api_entity_id(w,root),api_entity_id(w,a),api_entity_id(w,b),api_entity_id(w,c)}
     d_id:=api_entity_id(w,d)
     steps:=len(f.edits.steps)
@@ -156,11 +145,7 @@ a_write_matches_by_id_name_and_place_and_inspect_gives_back_what_it_wrote :: pro
 
 @(test)
 a_write_turns_off_the_members_of_an_instance_it_leaves_out_and_keeps_their_place :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-members") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-members",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     // Root with A (holding C) and B, a prefab and its first instance.
@@ -169,7 +154,7 @@ a_write_turns_off_the_members_of_an_instance_it_leaves_out_and_keeps_their_place
     b:=write_entity(f,"B",root)
     c:=write_entity(f,"C",a)
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id,a_id,b_id,c_id:=api_entity_id(w,root),api_entity_id(w,a),api_entity_id(w,b),api_entity_id(w,c)
     _,created:=prefab_create(s,root,"members")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -208,11 +193,7 @@ a_write_turns_off_the_members_of_an_instance_it_leaves_out_and_keeps_their_place
 // step of the write, and what the document says of its members is its own.
 @(test)
 a_write_places_a_prefab_as_a_linked_instance_with_what_the_document_says_of_it :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-places") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-places",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     // A prefab Crate with a Lid that holds a Lamp, and a Level to place it under.
@@ -221,7 +202,7 @@ a_write_places_a_prefab_as_a_linked_instance_with_what_the_document_says_of_it :
     core.add(&f.world.lamps,write_entity(f,"Lamp",lid),Prefab_Test_Lamp{intensity=2,range=3})
     level:=write_entity(f,"Level")
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     level_id:=api_entity_id(w,level)
     id,created:=prefab_create(s,crate,"crate")
     if !testing.expect_value(t,created,Prefab_Error.None) {return}
@@ -238,7 +219,7 @@ a_write_places_a_prefab_as_a_linked_instance_with_what_the_document_says_of_it :
         return
     }
 
-    document:=fmt.tprintf(`{{"root":"0x%016x","replace":true,"entities":[{{"name":"Level","children":[{{"name":"North","prefab":"crate.scene","position":[4,0,0],"children":[{{"name":"Lid","children":[{{"name":"Lamp","components":{{"Prefab_Test_Lamp":{{"intensity":9}}}}}}]}}]}}]}}]}}`,u64(level_id))
+    document:=fmt.tprintf(`{{"root":"0x%016x","replace":true,"entities":[{{"name":"Level","children":[{{"name":"North","prefab":"crate.prefab","position":[4,0,0],"children":[{{"name":"Lid","children":[{{"name":"Lamp","components":{{"Prefab_Test_Lamp":{{"intensity":9}}}}}}]}}]}}]}}]}}`,u64(level_id))
     result,named,failure,ok:=write_scene_made(f,document)
     if !testing.expect(t,ok,failure) {return}
     testing.expect_value(t,result,Write_Answer{id=level_id,made=3})
@@ -282,7 +263,7 @@ a_write_places_a_prefab_as_a_linked_instance_with_what_the_document_says_of_it :
     testing.expect(t,revert_error==.None && reverted>0 && value.intensity==2 && value.range==3,fmt.tprintf("%v %d %v",revert_error,reverted,value))
 
     // Without root the instance goes at the top of the scene, with what the document says of it.
-    result,failure,ok=write_scene(f,`{"entities":[{"name":"Alone","prefab":"crate.scene","enabled":false}]}`)
+    result,failure,ok=write_scene(f,`{"entities":[{"name":"Alone","prefab":"crate.prefab","enabled":false}]}`)
     alone,placed_alone:=prefab_link_of(w,api_entity(w,result.id))
     testing.expect(t,ok && result.made==3 && placed_alone && alone.root && entity_has(w,api_entity(w,result.id),core.Disabled),fmt.tprintf("%s %v %v %v",failure,result,placed_alone,alone))
 
@@ -294,9 +275,9 @@ a_write_places_a_prefab_as_a_linked_instance_with_what_the_document_says_of_it :
     instances,members:=core.count(&f.world.instances),core.count(&f.world.members)
     open_id:=f.document.id
     cases:=[?]struct{document,says:string,inside:bool}{
-        {`{"replace":true,"entities":[{"name":"Top","children":[{"name":"South","prefab":"crate.scene"},{"name":"Bad","components":{"Light":{}}}]}]}`,"entities[0].children[1].components.Light",false},
-        {`{"replace":true,"entities":[{"name":"In","prefab":"crate.scene"}]}`,"holds the scene it would be placed in",true},
-        {`{"replace":true,"entities":[{"name":"In","prefab":"yard.scene"}]}`,"holds the scene it would be placed in",true},
+        {`{"replace":true,"entities":[{"name":"Top","children":[{"name":"South","prefab":"crate.prefab"},{"name":"Bad","components":{"Light":{}}}]}]}`,"entities[0].children[1].components.Light",false},
+        {`{"replace":true,"entities":[{"name":"In","prefab":"crate.prefab"}]}`,"holds the scene it would be placed in",true},
+        {`{"replace":true,"entities":[{"name":"In","prefab":"yard.prefab"}]}`,"holds the scene it would be placed in",true},
     }
     for c in cases {
         if c.inside {f.document.id=id}
@@ -311,11 +292,7 @@ a_write_places_a_prefab_as_a_linked_instance_with_what_the_document_says_of_it :
 
 @(test)
 a_write_that_fails_says_where_in_the_document_and_changes_nothing :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-fails") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-fails",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=write_entity(f,"Root")
@@ -324,7 +301,7 @@ a_write_that_fails_says_where_in_the_document_and_changes_nothing :: proc(t:^tes
     other:=write_entity(f,"Other")
     core.add(&f.world.lamps,a,Prefab_Test_Lamp{intensity=2})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id,other_id:=api_entity_id(w,root),api_entity_id(w,other)
     alive,steps:=core.world_entities(w).alive,len(f.edits.steps)
     at:=fmt.tprintf(`"root":"0x%016x"`,u64(root_id))
@@ -336,9 +313,9 @@ a_write_that_fails_says_where_in_the_document_and_changes_nothing :: proc(t:^tes
         {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"x","colour":1}}]}}]}}`,at),"entities[0].children[0] has no 'colour'"},
         {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"position":[1,2]}}]}}]}}`,at),"entities[0].children[0].position must be an array of 3 numbers"},
         {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"id":"0x%016x"}}]}}]}}`,at,u64(other_id)),"entities[0].children[0].id: 0x"},
-        {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"made","prefab":"nobody.scene"}}]}}]}}`,at),`entities[0].children[0].prefab: "nobody.scene" is no .scene asset`},
-        {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"made","prefab":"level.scene"}}]}}]}}`,at),`entities[0].children[0].prefab: "level.scene" is no .scene asset`},
-        {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"made","prefab":{{"asset":"nobody.scene","size":2}}}}]}}]}}`,at),"entities[0].children[0].prefab has no 'size'"},
+        {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"made","prefab":"nobody.prefab"}}]}}]}}`,at),`entities[0].children[0].prefab: "nobody.prefab" is no .prefab asset`},
+        {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"made","prefab":"level.scene"}}]}}]}}`,at),`entities[0].children[0].prefab: "level.scene" is no .prefab asset`},
+        {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"made","prefab":{{"asset":"nobody.prefab","size":2}}}}]}}]}}`,at),"entities[0].children[0].prefab has no 'size'"},
         {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"made","prefab":7}}]}}]}}`,at),"entities[0].children[0].prefab must be the path or the id of a prefab"},
         {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"A","prefab":{{"root":true}}}}]}}]}}`,at),"entities[0].children[0].prefab: it is not what links the entity to a prefab"},
         {fmt.tprintf(`{{%s,"replace":true,"entities":[{{"children":[{{"name":"A","components":{{"Prefab_Instance":{{}}}}}}]}}]}}`,at),"entities[0].children[0].components.Prefab_Instance: Prefab_Instance is what links an entity to its prefab"},
@@ -379,7 +356,7 @@ a_write_that_fails_says_where_in_the_document_and_changes_nothing :: proc(t:^tes
     // A name two siblings have names neither: the write fails with both ids.
     b,twin:=entity_children(w,root)[1],write_entity(f,"B",root)
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     _,failure,ok:=write_scene(f,`{"root":"Root","entities":[{"children":[{"name":"B","position":[1,0,0]}]}]}`)
     testing.expectf(t,!ok && strings.has_prefix(failure,"entities[0].children[0]: 2 children are named B"),"%s",failure)
     for e in ([]core.Entity{b,twin}) {
@@ -394,11 +371,7 @@ a_write_that_fails_says_where_in_the_document_and_changes_nothing :: proc(t:^tes
 // from another. Each write is one step.
 @(test)
 a_merge_changes_what_the_document_names_and_leaves_the_rest :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-merge") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-merge",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=write_entity(f,"Root")
@@ -408,7 +381,7 @@ a_merge_changes_what_the_document_names_and_leaves_the_rest :: proc(t:^testing.T
     other:=write_entity(f,"Other")
     core.add(&f.world.lamps,a,Prefab_Test_Lamp{intensity=2,range=3})
     core.world_settle(w)
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     a_id:=api_entity_id(w,a)
     lamps,_:=api_component_named(w,"Prefab_Test_Lamp")
     NONE :: [2]f32{-1,-1}
@@ -470,11 +443,7 @@ a_merge_changes_what_the_document_names_and_leaves_the_rest :: proc(t:^testing.T
 // sized to what the entity says, and a component takes no room of its own.
 @(test)
 a_write_of_many_entities_fits_the_scratch_of_a_request :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-many") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-many",schema=true);if f==nil {return}
     COUNT :: 2048
     document:=strings.builder_make(context.temp_allocator)
     strings.write_string(&document,`{"entities":[`)
@@ -506,11 +475,7 @@ a_write_of_many_entities_fits_the_scratch_of_a_request :: proc(t:^testing.T) {
 
 @(test)
 a_document_written_to_a_file_gives_the_bytes_the_method_and_the_editor_write :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-file") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-file",schema=true);if f==nil {return}
     s:=&f.s
     w:=edited_world(s)
     root:=write_entity(f,"Root")
@@ -522,7 +487,7 @@ a_document_written_to_a_file_gives_the_bytes_the_method_and_the_editor_write :: 
     if !testing.expect_value(t,test_document_write(s,"same.scene"),Document_Error.None) {return}
     file:=fmt.tprintf("%s/same.scene",f.root)
     saved,_:=os.read_entire_file(file,context.temp_allocator)
-    p:=author.Project{name="same",assets_root=f.root,info=&f.info}
+    p:=author.Project{name="same",assets_root=f.root,info=s.info}
     asset.registry_init(&p.registry,f.root)
     asset.types_init(&p.types)
     defer {asset.registry_destroy(&p.registry);asset.types_destroy(&p.types);author.scratch_world_free(&p.scratch)}
@@ -534,6 +499,8 @@ a_document_written_to_a_file_gives_the_bytes_the_method_and_the_editor_write :: 
     }
     for document in documents {
         if !testing.expect_value(t,os.write_entire_file(file,saved),nil) {return}
+        // The next edit starts from the restored file, including its revision in the registry.
+        if !testing.expect(t,host.assets_refresh(&f.assets,{"same.scene"})) {return}
         if !testing.expect_value(t,scene_open(s,"same.scene"),Document_Error.None) {return}
         _,failure,ok:=write_scene(f,document)
         if !testing.expect(t,ok,failure) {return}
@@ -550,14 +517,10 @@ a_document_written_to_a_file_gives_the_bytes_the_method_and_the_editor_write :: 
 
 @(test)
 a_preset_gives_an_entity_of_a_write_the_components_and_place_it_leaves_out :: proc(t:^testing.T) {
-    f:=new(Prefab_Fixture);defer free(f)
-    state:Api_State
-    if !write_fixture_init(t,f,&state,"write-presets") {return}
-    defer prefab_fixture_destroy(f)
-    defer api_schema_free(&state)
+    f:=prefab_open(t,"write-presets",schema=true);if f==nil {return}
     w:=edited_world(&f.s)
     root:=write_entity(f,"Root")
-    history.edits_reset(&f.edits,w)
+    history.edits_rebase(&f.edits,w)
     root_id:=api_entity_id(w,root)
     light :: proc(f:^Prefab_Fixture,root:core.Entity,name:string) -> (value:erender.Point_Light,e:core.Entity) {
         w:=edited_world(&f.s)

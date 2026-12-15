@@ -34,7 +34,9 @@ stored_collect :: proc(w:core.World_Ref,a:^asset.Asset,asset_types:^asset.Types,
             entry.unknown=true
         } else {
             value_type:=&types.tables[at]
-            if is_structural(w.info.tables[at].type) || value_type.type==serial.TYPE_NONE || asset.asset_column_matches(a,component.table,1,value_type.hash) {continue}
+            if is_structural(w.info.tables[at].type) || value_type.type==serial.TYPE_NONE ||
+               asset.asset_column_matches(a,component.table,1,value_type.hash) ||
+               asset.asset_column_matches(a,component.table,1,value_type.stored_hash) {continue}
             m:serial.Migration
             if serial.migration_init(&m,&a.schema,component.table.columns[1].type,&types.schema,value_type.type,context.temp_allocator)!=.None {return false}
             defer serial.migration_destroy(&m)

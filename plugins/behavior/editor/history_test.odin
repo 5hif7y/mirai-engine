@@ -11,6 +11,7 @@ import "mirai:host"
 import "mirai:platform"
 import "mirai:std/ai"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:std/serial"
 import behavior "plugins:behavior/runtime"
 import nav "plugins:navigation/runtime"
@@ -21,18 +22,24 @@ import phys "plugins:physics/runtime"
 @(private="file") HISTORY_RUN_FROM :: 10
 
 @(private)
-@(test_world,host="History_Test_Shared",editor="History_Test_Editor")
+@(test_world,shared="History_Test_Shared",editor="History_Test_Editor")
 History_Test_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),transforms:core.Table(core.Transform),parents:core.Table(core.Parent),worlds:core.Table(core.World_Transform),
     names:core.Table(core.Name),agents:core.Table(behavior.Mind_Agent),
+    mind_states:core.Table(behavior.Mind_State),objects:core.Table(behavior.Smart_Object),
+    states:core.Table(behavior.Smart_State),claims:behavior.Claims,
     disabled:core.Table(core.Disabled),fars:core.Table(nav.Nav_Far),paths:core.Table(nav.Nav_Path),
     perceivers:core.Table(behavior.Perceiver),perceptions:core.Table(behavior.Perception),
     characters:core.Table(phys.Character_State),navigation:nav.Navigation,
     hierarchy:core.Hierarchy,propagation:core.Propagation,jumps:core.Jumps,
     time:core.Time,frame:core.Frame_Time,input:core.Input,world_id:core.World_Id,
 }
-@(private) History_Test_Shared :: struct {minds:behavior.Minds,problems:core.By_World(core.Problems)}
+@(private) History_Test_Shared :: struct {
+    minds:behavior.Minds,
+    explain:core.By_World(behavior.Mind_Explain),
+    problems:core.By_World(core.Problems),
+}
 @(private) History_Test_Editor :: struct {api:editor.Api,behavior:Behavior_Api}
 
 @(private="file")
@@ -40,20 +47,23 @@ guard_act :: proc(a:^ai.Act(Guard_Action)) -> ai.Status {return .Running}
 
 @(private="file")
 guard_think :: proc(t:^ai.Think(Guard_Action)) {
-    ai.propose(t,Guard_Action.Walk,1)
+    ai.propose_factors(t,Guard_Action.Walk,1,ai.factor("pace",2,0.5))
     if t.tick>=HISTORY_RUN_FROM {ai.propose(t,Guard_Action.Run,2)}
 }
 
-// The step the generator makes of the mind of the guard.
+// The fixed server step for the guard.
 @(private="file")
 history_test_tick :: proc(data,shared,editor_data,app_data:rawptr) {
     w:=(^History_Test_World)(data)
     acts:=[Guard_Action]proc(a:^ai.Act(Guard_Action)) -> ai.Status{.Walk=guard_act,.Run=guard_act}
-    minds:=Mind_World_Test{minds=&(^History_Test_Shared)(shared).minds,agents=&w.agents,time=w.time}
-    behavior.minds_tick(&minds,"guard",&acts,guard_think)
+    host_data:=(^History_Test_Shared)(shared)
+    minds:=Mind_World_Test{world={minds=&host_data.minds,agents=&w.agents,mind_states=&w.mind_states,
+        explain=core.by_world_get(&host_data.explain,w.world_id),time=w.time}}
+    behavior.minds_run(&minds,"guard",&acts,guard_think)
+    core.settle((^host.App)(app_data).info,w,nil)
 }
 
-@(private="file") Mind_World_Test :: behavior.Mind_World
+@(private="file") Mind_World_Test :: struct {world:behavior.Mind_World}
 
 // An editor without a window over a world with the guard, whose Play keeps its past.
 @(private="file")
@@ -110,7 +120,7 @@ history_test_open :: proc(t:^testing.T,f:^History_Test) -> bool {
     s.app,s.assets_root,s.mode=&f.app,f.root,.Edit
     s.info,s.edit_world,s.editor_world=&f.info,f.data,&f.tools
     s.edits,s.selection,s.viewport,s.gui,s.document,s.build,s.play_history=&f.edits,&f.selection,&f.viewport,&f.gui,&f.document,&f.build,&f.settings
-    history.edits_reset(&f.edits,editor.edited_world(s))
+    history.edits_rebase(&f.edits,editor.edited_world(s))
     opened,problem:=editor.api_open(s,0,true,listen=false)
     if !testing.expectf(t,opened==.None,"%v: %s",opened,problem) {return false}
     editor.api_state(s).poll_temp=context.temp_allocator
@@ -263,4 +273,121 @@ inspection_follows_the_guard_from_a_wall_to_a_pending_route_in_the_far_field :: 
     core.settle(&f.info,f.data,nil)
     _,error=history_test_call(f,"behavior.perception",`{"entity":"Guard"}`)
     testing.expect_value(t,error.code,api.INVALID_PARAMS)
+}
+
+@(test)
+the_step_counter_only_appears_for_a_plan :: proc(t:^testing.T) {
+    buffer:[48]u8
+    for c in ([]struct {plan:ai.Mind_Sequence,want:string}{
+        {{},"Walk"},{{index=1,count=3},"2/3  Walk"},{{index=2,count=2},"Walk"},
+    }) {testing.expect_value(t,step_text(buffer[:],"Walk",c.plan),c.want)}
+}
+
+@(test)
+inspect_watches_the_next_live_decision_and_reads_its_factors :: proc(t:^testing.T) {
+    f:=new(History_Test);defer free(f)
+    defer history_test_close(f)
+    if !history_test_open(t,f) || !testing.expect(t,editor.play_start(&f.session)) {return}
+    params :: `{"entity":"Guard","explain":true}`
+    _,error:=history_test_call(f,"play.step",`{"for":1}`)
+    if !testing.expectf(t,error.code==0,"%s",error.message) {return}
+    before,text:string
+    before,error=history_test_call(f,"behavior.inspect",params)
+    if !testing.expectf(t,error.code==0 && strings.contains(before,"Waiting"),"%s %s",error.message,before) {return}
+    _,error=history_test_call(f,"play.step",`{"for":1}`)
+    if !testing.expectf(t,error.code==0,"%s",error.message) {return}
+    text,error=history_test_call(f,"behavior.inspect",params)
+    if !testing.expectf(t,error.code==0,"%s",error.message) {return}
+    out:struct {explain:Decision_Explain_Result}
+    problem:=serial.text_decode(text,&out,context.temp_allocator,skip_unknown=true)
+    if !testing.expectf(t,problem=="" && len(out.explain.proposals)==1,"%s %s",problem,text) {return}
+    x:=out.explain
+    testing.expect(t,x.chosen=="Walk" && !x.interrupted && x.threshold==1+behavior.MIND_KEEP)
+    p:=x.proposals[0]
+    testing.expect(t,p.action=="Walk" && p.score==1 && len(p.factors)==1 && p.factors[0]=={"pace",2,0.5})
+    _,error=history_test_call(f,"play.step",`{"for":10}`)
+    if !testing.expect_value(t,error.code,0) {return}
+    text,error=history_test_call(f,"behavior.inspect",params)
+    if !testing.expect_value(t,error.code,0) {return}
+    problem=serial.text_decode(text,&out,context.temp_allocator,skip_unknown=true)
+    recent:=out.explain.recent
+    if !testing.expect(t,problem=="" && len(recent)==behavior.MIND_EXPLAIN_HISTORY) {return}
+    for row,i in recent {
+        testing.expect_value(t,row.tick,11-u64(i))
+        testing.expect_value(t,row.interrupted,row.tick==HISTORY_RUN_FROM)
+    }
+    testing.expect(t,recent[1].chosen=="Run" && recent[1].score==2 && recent[1].threshold==1+behavior.MIND_KEEP)
+    testing.expect(t,recent[1].alternative=={"Walk",1} && recent[2].chosen=="Walk")
+}
+
+@(test)
+behavior_overlays_share_a_view_and_stay_off_during_play :: proc(t:^testing.T) {
+    f:=new(History_Test);defer free(f)
+    defer history_test_close(f)
+    if !history_test_open(t,f) {return}
+    s:=&f.session
+    modes:editor.View_Modes
+    s.view_modes=&modes
+    w:=(^History_Test_World)(f.data)
+    e:=w.agents.entities[0]
+    target:=core.create(&w.entities)
+    core.add(&w.worlds,e,{transform={rotation=1,scale=1}})
+    core.add(&w.worlds,target,{transform={position={3,0,0},rotation=1,scale=1}})
+    core.add(&w.perceivers,e,behavior.PERCEIVER_DEFAULT)
+    core.add(&w.perceivers,target,behavior.PERCEIVER_DEFAULT)
+    core.add(&w.objects,target,{offers={0={use=1,uses=1,at={0,0,1},enter={0,0,2}}}})
+    core.add(&w.states,target,{})
+    core.add(&w.mind_states,e,{
+        state={main={action=1,gen=1},sequence={steps={1=1},count=2,index=1}},
+        main={gen=1,entities={0={behavior.mind_name("target"),target}}},
+    })
+    core.settle(&f.info,f.data,nil)
+    text,error:=history_test_call(f,"behavior.inspect",`{"entity":"Guard"}`)
+    if !testing.expectf(t,error.code==0,"%s",error.message) {return}
+    out:struct {sequence:Sequence_Result}
+    problem:=serial.text_decode(text,&out,context.temp_allocator,skip_unknown=true)
+    if !testing.expectf(t,problem=="" && len(out.sequence.steps)==2,"%s %s",problem,text) {return}
+    testing.expect(t,out.sequence.index==1 && out.sequence.count==2)
+    testing.expect(t,out.sequence.steps[0]=="Walk" && out.sequence.steps[1]=="Run")
+    core.add(&w.agents,target,{mind=behavior.mind_name("guard")})
+    core.add(&w.mind_states,target,{
+        state={main={action=1,gen=2}},main={gen=2,entities={0={behavior.mind_name("target"),e}}},
+    })
+    core.settle(&f.info,f.data,nil)
+    behavior_overlays(s)
+    for name in OVERLAYS {testing.expect(t,editor.view_overlay_set(s,name,true))}
+    for mode in ([]editor.Mode{.Edit,.Paused,.Simulate,.Play,.Edit}) {
+        s.mode=mode
+        for name in OVERLAYS {testing.expect(t,editor.view_overlay_enabled(s,name)==(mode!=.Play))}
+    }
+    view:Behavior_View
+    defer behavior_view_free(&view)
+    extras:=new(host.Frame_Extras);defer free(extras)
+    behavior_view_lines(s,&view,extras)
+    if !testing.expect_value(t,extras.debug_count,1) {return}
+    all:=extras.debug[0].count
+    // Each arrow has one shaft and four lines at its head.
+    v:=extras.debug[0].vertices
+    if !testing.expect(t,all>20 && v[all-19].position=={3,0.5,0} &&
+                         v[all-9].position=={0,0.5,0}) {return}
+    object_count:=2*PERCEPTION_VIEW_ARC+10+2
+    testing.expect(t,v[all-20-object_count].color==mm.rgba8_pack(FREE_COLOR))
+    key:=ai.Reservation_Key{u64(target),1}
+    testing.expect(t,ai.reserve_take(&w.claims.reservations,key,u64(e),1,0))
+    append(&s.selection.entities,e)
+    for color,i in ([3]mm.Vec4{CLAIMED_COLOR,OCCUPIED_COLOR,CLOSED_COLOR}) {
+        if i==1 {ai.reserve_use(&w.claims.reservations,key,u64(e))}
+        if i==2 {core.edit(&w.states,target).used[0]=1}
+        extras.debug_count=0
+        behavior_view_lines(s,&view,extras)
+        count:=extras.debug[0].count
+        if !testing.expect(t,extras.debug_count==1 && 2*count==all+object_count) {return}
+        testing.expect(t,v[count-10-object_count].color==mm.rgba8_pack(color))
+        testing.expect(t,v[count-10].position=={0,0.5,0} && v[count-9].position=={3,0.5,0})
+    }
+    s.mode=.Play
+    extras.debug_count=0
+    behavior_view_lines(s,&view,extras)
+    testing.expect_value(t,extras.debug_count,0)
+    s.mode=.Edit
 }

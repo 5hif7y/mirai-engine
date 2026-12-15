@@ -59,7 +59,7 @@ terrain_history_writes_its_file_at_the_flush_and_follows_a_change_outside_it :: 
     core.world_settle(ref)
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     app:=host.App{allocator=context.allocator,assets=&assets}
     document:editor.Document
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits,document=&document}
@@ -129,7 +129,7 @@ undoing_a_new_terrain_takes_its_file_away_after_its_strokes :: proc(t:^testing.T
     app:=host.App{allocator=context.allocator,assets=&assets}
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     viewport:editor.Viewport
     document:editor.Document
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits,viewport=&viewport,id_state=517,document=&document}
@@ -174,7 +174,7 @@ volume_strokes_are_steps_of_undo_that_keep_only_their_blocks :: proc(t:^testing.
     app:=host.App{allocator=context.allocator,assets=&assets}
     selection:history.Selection;defer delete(selection.entities)
     edits:history.Edits;defer history.edits_free(&edits)
-    history.edits_reset(&edits,ref)
+    history.edits_rebase(&edits,ref)
     viewport:editor.Viewport
     s:=editor.Session{app=&app,info=ref.info,edit_world=&world,assets_root=root,headless=true,selection=&selection,edits=&edits,viewport=&viewport,id_state=519}
     tool:Terrain_Tool;tool_ready(&tool);defer terrain_tool_free(&tool)

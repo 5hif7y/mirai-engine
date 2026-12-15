@@ -69,5 +69,5 @@ services_close :: proc(s:^Session,owner:^Editor_Window) {
         api_schema_free(st)
         owner.api,s.api.state=st,nil
     } else {api_close(s)}
-    prefabs_free(s)
+    prefabs_free(prefabs_of(s))
 }

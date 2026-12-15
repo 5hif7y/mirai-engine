@@ -3,6 +3,7 @@ package editor
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import "mirai:asset"
 import "mirai:editor/history"
 import "mirai:std/base"
 
@@ -159,7 +160,7 @@ history_by_ids :: proc(s:^Session,state:u64,forward:bool) -> (move:History_Move)
 @(private="file")
 history_prefab_step :: proc(step:^history.Edit_Step) -> bool {
     for &file in step.files {
-        if strings.has_suffix(file.path,SCENE_EXTENSION) {return true}
+        if strings.has_suffix(file.path,asset.PREFAB_EXTENSION) {return true}
     }
     return false
 }

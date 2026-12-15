@@ -20,12 +20,14 @@ HITBOXES_CAPTURE_SEGMENTS :: 16 // of each circle of a sphere or a capsule
 
 @(private)
 hitboxes_capture_draw :: proc(s:^editor.Session,w:core.World_Ref,lines:^erender.Debug_Lines) {
-    if s.app!=nil {hitboxes_draw(lines,w,sets(s))}
+    if s.app==nil {return}
+    data:=sets(s)
+    if cache:=sheet_cache(s,data);cache!=nil {hitboxes_draw(lines,w,data,cache)}
 }
 
 // The hitboxes of the open windows of what the users of w run, by the rows of data.
 @(private)
-hitboxes_draw :: proc(lines:^erender.Debug_Lines,w:core.World_Ref,data:ab.Ability_Data) {
+hitboxes_draw :: proc(lines:^erender.Debug_Lines,w:core.World_Ref,data:ab.Ability_Data,cache:^ab.Ability_Sheets) {
     users,states:=core.world_table_of(w,ab.Ability_User),core.world_table_of(w,ab.Ability_State)
     if users==nil || states==nil {return}
     locals:=core.world_table_of(w,ab.Ability_Local)
@@ -33,7 +35,7 @@ hitboxes_draw :: proc(lines:^erender.Debug_Lines,w:core.World_Ref,data:ab.Abilit
     for row in 0..<core.count(users) {
         e:=core.entity_at(users,row)
         state,found:=core.get(states,e)
-        active:=ab.record_sheet(data.abilities,state.ability)
+        active:=ab.ability_sheet(cache,data.abilities,ab.record_row(data.abilities,state.ability))
         if !found || active==nil {continue}
         local:ab.Ability_Local
         if locals!=nil {local,_=core.get(locals,e)}

@@ -91,7 +91,7 @@ and Mirai's own codebase.
   runs one fixed Slang compute kernel in `Simulate` (per tile on change) + one fill per view into
   batches the GPU fills, culled by the scene.
 - **No duplicate ground/mask caches or schedulers.** `Pcg_Ground` is the sole CPU ground cache;
-  GPU clipmaps are `@(storage, host, by_world)` uploads of `Pcg_Ground` + micro density tiles by
+  GPU clipmaps are `@(storage,life="world_host")` uploads of `Pcg_Ground` + micro density tiles by
   revision; `volume.Zone` + `volume.gpu_volume` handle spatial masks without reinventing `Pcg_Mask`;
   `scene.resident` is the sole residency ordering (no 100 ms priority heap or wall-clock scheduler).
 - **No `Foliage_Override` (`Moved`/`Replaced`), `orphans`, or custom batch gizmo.** Authored points
@@ -127,7 +127,7 @@ Layer 8  plugins/pcg            First-party plugin, ZERO plugin dependencies, NO
                                   stable_id: unified Editor suppression + Play removals, replicated,
                                   saved, rolled back, undone via native journal)
                                 - Count-budgeted fixed-step parallel_for generator ordered by
-                                  scene.resident; optional @(storage, host) memo cache
+                                  scene.resident; optional @(storage,life="host") memo cache
            editor/              - .pcg layer/expression inspector & Revision_History undo
                                 - Mask/density brush (F) & Edit_Follow_Provider live regen
                                 - 1-click Suppress + Promote (spawns normal entities/prefabs)
@@ -140,7 +140,7 @@ Layer 8  plugins/foliage        Depends on: pcg, physics (SOLE rendering & physi
                                   crowns, wind, Foliage_Bender, per-cell static colliders (all
                                   cells collide for deterministic navmesh/AI), filler budgets,
                                   density-modulated LODs, foliage.promote
-                                - Tier 2 (Micro GPU): @(storage, host, by_world) clipmap upload of
+                                - Tier 2 (Micro GPU): @(storage,life="world_host") clipmap upload of
                                   Pcg_Ground + micro density + pre-suppression occupancy; Simulate
                                   stage generates tiles on residency/epoch change into persistent
                                   pass_buffer; Instances stage fills GPU batches per view, drawn by
@@ -182,7 +182,7 @@ Layer 8  plugins/pcg_shapes     Automatic bridge (pcg + shapes): Grammar -> Shap
   outputs on macOS ARM64 and Windows/Linux x64.
 - **World copy / `app_world_replace` safety:** all authoritative state (`Pcg_Graph`,
   `Pcg_Suppressed`) is plain copyable `World` table data; GPU clipmaps, `pass_buffer`s, and memo
-  caches live in `@(storage, host, by_world)` and are freed in `release`.
+  caches live in `@(storage,life="world_host")` and are freed in `release`.
 
 ---
 
@@ -223,7 +223,7 @@ Each milestone lands from `main` in its own worktree branch with proving tests:
      `mirai capture` on `demo`, `mirai bench compare --base main`.
 6. **M4 — Tier 2 GPU Micro-Scatter (in `plugins/foliage` via `engine/render`):**
    - Upload `Pcg_Ground` + CPU-evaluated micro density + pre-suppression occupancy into a
-     `@(storage, host, by_world)` clipmap texture array on tile revision change.
+     `@(storage,life="world_host")` clipmap texture array on tile revision change.
    - One fixed Slang compute shader generates micro tiles in `Simulate` (on residency/epoch change)
      into a persistent `pass_buffer`; each view fills the batch of each look in `Instances` (thinned
      by distance), drawn by the visibility buffer with the batches' wind/sway/bender hook.

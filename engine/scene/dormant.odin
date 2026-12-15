@@ -21,7 +21,7 @@ import "mirai:std/serial"
 // own. The memory follows what changed, and being entities, a saved game
 // keeps them and Play and rollback copy them.
 
-@(component,derived,description="An entity of a section that is not loaded and that changed since its scene: it waits, off, for the section to load again.")
+@(component,life="runtime",description="An entity of a section that is not loaded and that changed since its scene: it waits, off, for the section to load again.")
 Dormant :: struct {}
 
 // Whoever moves an entity by itself (an agent with somewhere to go) marks it
@@ -42,7 +42,7 @@ Tombstone :: struct {
 // draws it keeps of it what its far form needs, as far as the sources are.
 // The section that loads again takes it back in place of the entity of its
 // scene with its Id, where that one hangs.
-@(component,derived,description="Draws the far form of a section that is not loaded: it stays on, and the section takes it back when it loads.")
+@(component,life="runtime",description="Draws the far form of a section that is not loaded: it stays on, and the section takes it back when it loads.")
 Far_Kept :: struct {}
 
 // The tables of the components that draw a far form of their own.
@@ -74,9 +74,9 @@ Section_Record :: struct {
     locals:[]base.Entity_Id,       // the Ids in its scene of what its scene brought, in order
     seen:[]u64,                    // by table of the World_Info: the version the last look saw; nil before the first
     fresh:[]bool,                  // by table: its rows that the next settle stamps without a change (it joins, or turns on)
-    shapes:[dynamic]Section_Shape, // by entity, in order
+    shapes:[]Section_Shape, // by entity, in order
     shaped:bool,                   // shapes holds what it had when it loaded
-    changed:[dynamic]core.Entity,  // what changed before the last look
+    changed:int,  // what changed before the last look
     look:bool,                     // the end of scene_sections looks at it
 }
 
@@ -90,6 +90,7 @@ Section_Shape :: struct {
 @(storage)
 Section_Records :: struct {
     items:[dynamic]Section_Record,
+    changes:core.Pool(core.Entity),
     looks:int, // records with look
 }
 
@@ -106,6 +107,7 @@ records_drop :: proc(r:^Section_Records,e:core.Entity) {
     for &record,i in r.items {
         if record.reference!=e {continue}
         if record.look {r.looks-=1}
+        core.pool_resize(&r.changes,&record.changed,0)
         core.value_free(&record,type_info_of(Section_Record))
         unordered_remove(&r.items,i)
         return
@@ -163,7 +165,7 @@ records_look :: proc(w:core.World_Ref) -> Error {
         if !record.shaped {
             content:=make([dynamic]core.Entity,context.temp_allocator)
             section_content(w,record.reference,&content)
-            shapes_take(w,&record.shapes,content[:],content[:])
+            if !shapes_take(w,&record.shapes,content[:],content[:]) {record.look=true;waiting+=1;continue}
             record.shaped=true
         }
     }
@@ -196,12 +198,16 @@ shape_of :: proc(w:core.World_Ref,types:^core.World_Schema,held:^core.Table(Sect
 
 // The shapes of entities of w, kept as those of into (by position), in order.
 @(private)
-shapes_take :: proc(w:core.World_Ref,shapes:^[dynamic]Section_Shape,entities,into:[]core.Entity) {
+shapes_take :: proc(w:core.World_Ref,shapes:^[]Section_Shape,entities,into:[]core.Entity) -> bool {
     types:=schema_of(w)
-    if types==nil {return}
+    if types==nil {return true}
     held:=core.world_table_of(w,Section_Held)
-    for e,i in entities {append(shapes,Section_Shape{into[i],shape_of(w,types,held,e)})}
-    slice.sort_by(shapes[:],proc(a,b:Section_Shape) -> bool {return a.entity<b.entity})
+    values,err:=make([]Section_Shape,len(entities))
+    if err!=nil {return false}
+    shapes^=values
+    for e,i in entities {values[i]={into[i],shape_of(w,types,held,e)}}
+    slice.sort_by(values,proc(a,b:Section_Shape) -> bool {return a.entity<b.entity})
+    return true
 }
 
 // Adds to the record what of content changed since its last look: a row
@@ -210,24 +216,24 @@ shapes_take :: proc(w:core.World_Ref,shapes:^[dynamic]Section_Shape,entities,int
 // is no change: the Disabled of what it held, and the rows that went off with
 // their entity. Without a look yet every entity of content counts.
 @(private)
-records_fold :: proc(w:core.World_Ref,record:^Section_Record,content:[]core.Entity) {
+records_fold :: proc(w:core.World_Ref,r:^Section_Records,record:^Section_Record,content:[]core.Entity) {
     types:=schema_of(w)
     if types==nil {return}
     held:=core.world_table_of(w,Section_Held)
     known:=make(map[core.Entity]bool,context.temp_allocator)
-    for e in record.changed {known[e]=true}
-    mark :: proc(record:^Section_Record,known:^map[core.Entity]bool,e:core.Entity) {
+    for e in core.pool_items(&r.changes,record.changed) {known[e]=true}
+    mark :: proc(r:^Section_Records,record:^Section_Record,known:^map[core.Entity]bool,e:core.Entity) {
         if e in known {return}
         known[e]=true
-        append(&record.changed,e)
+        core.pool_append(&r.changes,&record.changed,e)
     }
     if record.seen==nil || !record.shaped {
-        for e in content {mark(record,&known,e)}
+        for e in content {mark(r,record,&known,e)}
         return
     }
     for e in content {
         at,found:=slice.binary_search_by(record.shapes[:],e,proc(s:Section_Shape,e:core.Entity) -> slice.Ordering {return slice.cmp(s.entity,e)})
-        if !found || record.shapes[at].shape!=shape_of(w,types,held,e) {mark(record,&known,e)}
+        if !found || record.shapes[at].shape!=shape_of(w,types,held,e) {mark(r,record,&known,e)}
     }
     for &info,at in w.info.tables {
         if info.place!=w.place || fold_skips(&info,&types.tables[at]) {continue}
@@ -240,7 +246,7 @@ records_fold :: proc(w:core.World_Ref,record:^Section_Record,content:[]core.Enti
         for e in content {
             row:=core.raw_row(t,e)
             if row<0 || t.stamps[row]<=c.since || disabled && row_has(held,e) {continue}
-            mark(record,&known,e)
+            mark(r,record,&known,e)
         }
     }
 }
@@ -347,8 +353,8 @@ section_unload :: proc(w:core.World_Ref,documents:Documents,e:core.Entity) -> (o
         changed:=make(map[core.Entity]bool,context.temp_allocator)
         locals:[]base.Entity_Id
         if record!=nil {
-            records_fold(w,record,s.content[:])
-            for x in record.changed {changed[x]=true}
+            records_fold(w,records,record,s.content[:])
+            for x in core.pool_items(&records.changes,record.changed) {changed[x]=true}
             locals=record.locals
         } else {
             for x in s.content {changed[x]=true}

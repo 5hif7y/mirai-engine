@@ -1,0 +1,166 @@
+package editor
+
+import "core:fmt"
+import "core:os"
+import "mirai:asset"
+import "mirai:cook/author"
+import "mirai:cook/workspace"
+import "mirai:core"
+import "mirai:editor/api"
+import "mirai:editor/history"
+import "mirai:engine/gui"
+import "mirai:project"
+import "mirai:std/base"
+import "mirai:std/serial"
+import "mirai:ui"
+
+@(private)
+author_register :: proc(s:^Session,st:^Api_State) {
+    api_register(s,st,{name="author.revision",flags={.Read_Only},
+        summary="Returns the workspace and revision to pass to author.apply.",
+        result=type_info_of(api.Author_Revision),run=api_author_revision})
+    api_register(s,st,{name="author.read",flags={.Read_Only},
+        summary="Reads a scene or prefab and its workspace revision together.",
+        params=type_info_of(api.Author_Read),result=type_info_of(api.Author_Read_Result),run=api_author_read})
+    api_register(s,st,{name="author.apply",flags={.Destructive},
+        summary="Applies CLI documents to this workspace at the expected revision in one undo step.",
+        params=type_info_of(api.Author_Apply),result=type_info_of(Author_Result),run=api_author_apply})
+}
+
+Author_Result :: struct {applied:int}
+
+// Include the document and the lifetime of the editor. A tab switch, undo,
+// reload or external asset change between the two calls invalidates the edit.
+@(private)
+author_revision :: proc(s:^Session) -> string {
+    return fmt.tprintf("%d-%d-%d-%d-%d-%d-%016x",os.get_pid(),s.ready_ns,s.library_generation,s.edits.epoch,
+        s.edits.turns,s.app.assets.registry.revision,base.name_hash(document_file(s.document)))
+}
+
+@(private)
+author_busy :: proc(s:^Session,before_sync:=false) -> string {
+    if s.live!=nil || !collab_can_configure(s) {return "Leave Live before editing the workspace"}
+    if playing(s) {return "Stop Play before editing files"}
+    if s.edits==nil || files_registry(s)==nil || s.document==nil {return "No writable project"}
+    if s.edits.open || s.edits.commit || s.edits.preview {return "Finish the open gesture first"}
+    for &d in s.asset_documents {if d.history.open {return "Finish the open asset gesture first"}}
+    if kai_job_holds_project(s) {return "Wait for Kai to finish changing the workspace"}
+    if !before_sync && document_file_conflict(s) {return document_error_text(.External_Change)}
+    return import_busy(s)
+}
+
+@(private)
+api_author_revision :: proc(s:^Session,call:^api.Call) {
+    if why:=author_busy(s);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
+    api.call_result(call,api.Author_Revision)^={s.project_root,os.get_pid(),author_revision(s)}
+}
+
+@(private)
+api_author_read :: proc(s:^Session,call:^api.Call) {
+    if why:=author_busy(s);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
+    path:=author.asset_path(api.call_params(call,api.Author_Read).asset)
+    if !live_stage_path_valid(path) {api.call_fail(call,api.INVALID_PARAMS,"Expected a project asset path or id");return}
+    p:=author.Project{info=s.info,assets=author.assets_of(s.app.assets)}
+    named,exists,why:=author.scene_path(&p,path)
+    if why!="" {api.call_fail(call,api.INVALID_PARAMS,why);return}
+    file:=asset.registry_file_path(p.assets.registry,named,context.temp_allocator)
+    out:serial.Writer
+    serial.writer_init(&out,0,call.allocator)
+    revision:=author_revision(s)
+    if project.path_same(file,document_file(s.document)) {
+        a:=Api_Write{s=s,call=call,w=edited_world(s)}
+        target,ready:=api_write_target(&a)
+        if !ready {return}
+        author.scene_document_write(&target,&out,s.document.prefab,revision)
+    } else {
+        if exists && document_holds_file(s,file) {api.call_fail(call,api.NOT_NOW,"Activate that document first");return}
+        if problem:=author.scene_read(&p,named,&out,revision);problem!="" {
+            api.call_fail(call,api.INVALID_PARAMS,problem)
+            return
+        }
+    }
+    if out.overflow!=0 {api.call_fail(call,api.SERVER_ERROR,"The scene exceeds the reply limit");return}
+    api.call_result(call,api.Author_Read_Result)^={
+        owner={s.project_root,os.get_pid(),revision},document=serial.Json(string(serial.writer_bytes(&out))),
+    }
+}
+
+@(private)
+api_author_apply :: proc(s:^Session,call:^api.Call) {
+    request:=api.call_params(call,api.Author_Apply)
+    if why:=author_busy(s);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
+    if request.expected!=author_revision(s) {
+        api.call_fail(call,api.NOT_NOW,"The workspace changed. Read it again before applying the edit")
+        return
+    }
+    if !workspace.author_writes(request.kind,request.verb) || len(request.edits)==0 {
+        api.call_fail(call,api.INVALID_PARAMS,"Expected a supported mutation and at least one edit")
+        return
+    }
+    manifest,error:=project.manifest_read(project.path(s.project_root,project.PROJECT_FILE,allocator=context.temp_allocator))
+    if error.code!=.None {api.call_fail(call,api.SERVER_ERROR,"Cannot read the project manifest");return}
+    p:=author.Project{root=s.project_root,name=base.text_get(manifest.name[:]),assets_root=s.assets_root,
+        info=s.info,assets=author.assets_of(s.app.assets),user=s,put=author_put}
+    defer author.scratch_world_free(&p.scratch)
+    settings:=gui.UI_SETTINGS_DEFAULT
+    if value:=cast(^gui.UI_Settings)setting_value(s,gui.UI_Settings);value!=nil {settings=value^}
+    p.source=serial.text_field(settings.source[:])
+    if !api_edit_begin(s,call,fmt.tprintf("%s %s",request.kind,request.verb)) {return}
+    for edit,i in request.edits {
+        if why:=author_change(s,call,&p,request,edit);why!="" {
+            api.call_failf(call,api.INVALID_PARAMS,"edits[%d]: %s",i,why)
+        }
+        if call.failed {break}
+    }
+    if !api_edit_end(s,call,!call.failed) {return}
+    api.call_result(call,Author_Result).applied=len(request.edits)
+}
+
+@(private)
+author_put :: proc(user:rawptr,path:string,bytes:[]u8) -> string {
+    s:=(^Session)(user)
+    r:=files_registry(s)
+    if !collab_file_path(r,path) {return "Only project asset paths can be edited"}
+    if len(bytes)>history.EDITS_FILE_BYTES {return "This file exceeds the undo limit"}
+    file:=asset.registry_file_path(r,path,context.temp_allocator)
+    if !file_write(s,file,bytes,"Author") {return fmt.tprintf("Could not write %s",path)}
+    return ""
+}
+
+@(private)
+author_change :: proc(s:^Session,call:^api.Call,p:^author.Project,request:^api.Author_Apply,edit:api.Author_Edit) -> string {
+    patch:=request.verb=="patch"
+    path:=author.asset_path(edit.asset)
+    if request.kind!="texts" && !live_stage_path_valid(path) {return "Expected a project asset path or id"}
+    problem:string
+    switch request.kind {
+    case "scene":
+        named,exists,why:=author.scene_path(p,path)
+        if why!="" {return why}
+        file:=asset.registry_file_path(p.assets.registry,named,context.temp_allocator)
+        if project.path_same(file,document_file(s.document)) {
+            a:=Api_Write{s=s,call=call,w=edited_world(s)}
+            target,ready:=api_write_target(&a)
+            if !ready {return "The scene is not writable"}
+            reading:=ui.Reading{allocator=call.allocator,raw=edit.text,assets={s,asset_text_resolve}}
+            _,ok:=author.scene_apply(&target,&reading,edit.text,!patch,{"revision"})
+            core.world_settle(a.w)
+            if !ok {return reading.problem}
+            return ""
+        }
+        if exists && document_holds_file(s,file) {return "Activate that document first"}
+        p.recipes=recipes(s)
+        _,problem=author.scene_write(p,named,edit.text,patch)
+    case "ui":
+        _,problem=author.ui_write(p,path,edit.text,patch=patch)
+    case "records":
+        if request.verb=="create" {_,problem=author.table_create(p,path,edit.text)}
+        else {_,problem=author.table_write(p,path,edit.text,patch)}
+    case "texts":
+        texts:=author.texts_read(p.assets,p.source)
+        if request.verb=="set" {problem=author.texts_set(&texts,edit.asset,edit.language,edit.text)}
+        else {_,problem=author.texts_csv_take(&texts,edit.text)}
+        if problem=="" {problem=author.texts_put(p,&texts)}
+    }
+    return problem
+}

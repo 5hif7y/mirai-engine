@@ -6,7 +6,9 @@ assets, and assembles shipped games. See [engine binaries](projects.md#engine-bi
 
 ## Targets
 
-`world_write_files(&p)` writes changed generated packages to `.mirai/gen/`.
+`world_write_files(&p)` writes changed generated packages to `.mirai/gen/`. Game, editor and
+test worlds share [storage hook discovery](../../mirai-core/references/generator.md#storage-hooks).
+The declaring package supplies the procedures by name.
 
 - **`Editor`:** Exports `mirai_project_info` over `gen/editor_world` as `-build-mode:dll`
   (`.mirai/editor<ext>`), linking engine `decl/` and
@@ -221,7 +223,7 @@ textures.
 
 - Asset path literals of `project:` code (`Generated.asset_refs`, extensions of `asset.KINDS` and
   the active plugins' `asset_kinds`) are checked once the target stands (`job_target_done`), and
-  by a check of the project after `odin check`: `Asset_Paths` with `file(line:col)`. Generation,
+  by `mirai generate` and project checks. Literal `scene.spawn` arguments must name a `.prefab`.
   `--no-import` builds, tests and `mirai content` skip the asset path check, so what makes an
   asset the code names builds first. `library_current` re-checks (`build.asset_paths_check`) so
   a current library does not hide a missing asset.
@@ -242,11 +244,13 @@ textures.
 }
 ```
 
-- **Roots & plugins:** Every `.scene`, prefab, `.records`, `.strings`, asset path literal and
+- **Roots & plugins:** Every `.scene`, `.prefab`, `.records`, `.strings`, asset path literal and
   `base.Asset_Id{a,b}` literal of shipped code (`Asset_Ref.shipped`: not `editor/` or a
   `development` plugin; `Cook_Desc.code_roots`, `code_ids`; an id naming no asset is skipped),
   `cook.mirai` (`COOK_FILE`: `assets/` paths, trailing-`/` dirs, or asset
   IDs), and all plugin `assets/` files mounted at `plugins/<name>`.
+  Format paths cook the directory before the first `%` recursively. For example,
+  `skins/hero_%s/body.tex` roots `skins/`. A missing prefix is a build error.
   Errors: `Root_Missing`, `Manifest_Invalid`, `Duplicate_Id`, `Resolve_Failed`.
 - **Scope & transforms:** Transitive dependencies (`dropped` / `missing` reported); parallel worker
   cook (deterministic order; `Balanced` in dev `quick`, `Ultra` in release).

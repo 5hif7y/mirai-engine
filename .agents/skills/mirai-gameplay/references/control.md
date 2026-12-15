@@ -16,7 +16,7 @@ A **seat** (`Seat{slot, remote, body}`) is a player — local (`seat_local`) or 
 
 `input_seats` (`fixed`, `input`) creates local seats and updates tick actions.
 
-- **Local count**: `Run_Players` (`keep`; Play selector or `--players`, default 1; 0 on a
+- **Local count**: `Run_Players` (`life="keep"`; Play selector or `--players`, default 1; 0 on a
   dedicated server unless `--players n`). Reuses scene seats per slot or spawns them at runtime.
 - **Devices**: keyboard/mouse go to `Seats.focus`; 1 local player gets all gamepads, multiple get
   gamepad `i` -> slot `i`.
@@ -82,9 +82,22 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
 `inp.Input_Context` (`@(names)`, `< CONTEXT_CAPACITY`; always in `CONTEXT_BASE`, `CONTEXT_ALWAYS`
 reserved) groups bindings via `action_default_in` or `"context"` in `Input_Settings`.
 
+- `input.duplicate_binding` names two actions sharing a binding and chord in the same context
+  after overrides. An any-pad binding overlaps each specific pad. Chord order does not matter.
 - `inp.input_context_enter(r, owner, seat, ctx, modal)` / `inp.input_context_leave(r, owner)` in
-  `^inp.Context_Requests` apply in `input_contexts` (`fixed`, `begin`) into `Seat_State.contexts`.
-  One per owner, LIFO stack, auto-removed when owner dies.
+  `^inp.Context_Requests` apply at `begin` and again in `apply` for requests from `intent`.
+  Mounts switch in `input`. Changed local seats reuse the tick's sample and advance holds once.
+  Received network samples keep their recorded actions.
+- Pass `ignore_held_until_release=true` to `input_context_enter` to filter keys, mouse buttons
+  and gamepad buttons already down when the context opens or closes. Only newly active bindings
+  wait for release, including chords and digital directions. Other bindings of the same action
+  remain usable. The default keeps the usual button re-arming and immediate axis response.
+  The seat sample carries held controls through replay. `Saved_Context_Buttons` restores them
+  before sampling, even after the context owner has left.
+- Each owner has one entry. The latest is on top. Dead owners leave automatically.
+  `input_contexts_save_prepare` stores `Saved_Input_Context` rows in the snapshot. At `begin`,
+  `input_contexts_restore` rebuilds the stack with remapped owners and seats before sampling.
+  A seat lost across a load drops its entry. Only an explicit `NONE` seat means all local seats.
 - **Capture**: higher contexts steal matching codes (gamepad-specific matches all-gamepads);
   `modal` steals all inputs below. `Frame_Actions` follow seat contexts without re-arming.
 - `UI_Screen` with `input_context` enters while active (`Modal` enters modal instead of full

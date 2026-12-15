@@ -341,6 +341,11 @@ a_game_compiles_against_the_bindings_its_build_generates :: proc(t:^testing.T) {
     written,problem:=shader_bindings_write(&p,context.temp_allocator)
     testing.expect(t,problem=="" && len(written)==1 && written[0]==file,"the build names the bindings it wrote")
     testing.expect(t,!os.exists(project.shader_generation(root,context.temp_allocator)),"without compiling the code of a stage")
+    // The compiler also checks the test declarations in engine/render's imports.
+    game:=project.path(root,"game",allocator=context.temp_allocator)
+    stamp:=project.path(root,"worlds.stamp",allocator=context.temp_allocator)
+    errors:=test_worlds_write(engine,root,{game},true,stamp,context.temp_allocator)
+    if !testing.expectf(t,len(errors)==0,"%v",errors) {return}
 
     check :: proc(compiler,engine,root:string) -> (ok:bool,said:string) {
         command:=[]string{compiler,"check",project.path(root,"game",allocator=context.temp_allocator),fmt.tprintf("-collection:mirai=%s",engine),fmt.tprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES),"-no-entry-point"}

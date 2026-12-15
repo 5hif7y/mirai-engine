@@ -165,7 +165,7 @@ big_frame :: proc(f:^Big_Fixture) -> (ms:f64,prepared:int) {
     before:=f.resident.stats.instances+f.resident.stats.impostors
     if owner_due(owner,&f.entry,gen,f.f,mm.TRANSFORM_IDENTITY,f.sources.revision,0,f.resident.zones_revision) {
         start:=time.tick_now()
-        owner_publish(&f.resident,owner,f.f,&f.entry,gen,mm.TRANSFORM_IDENTITY,nil,&f.sources,f.id,&f.app,f.problems)
+        owner_publish(&f.resident,owner,f.f,&f.entry,gen,mm.TRANSFORM_IDENTITY,{},&f.sources,f.id,&f.app,f.problems)
         ms=time.duration_milliseconds(time.tick_since(start))
     }
     prepared=int(f.resident.stats.instances+f.resident.stats.impostors-before)

@@ -102,10 +102,11 @@ hostile_sizes_through_the_search_init :: proc(t:^testing.T) {
 }
 
 @(private="file")
-Hostile_Graph :: struct {h:base.Hostile, nodes:int, mode:int}
+Hostile_Graph :: struct {h:base.Hostile, nodes:int, mode:int, blind,empty:bool}
 
 @(private="file")
 hostile_graph_neighbors :: proc(graph:^Hostile_Graph,node:u64,edges:^Edge_List) {
+    if graph.empty {return}
     local:=base.Hostile{node*7919+u64(graph.mode)}
     for _ in 0..<base.hostile_int(&local,12) {
         to:=u64(base.hostile_int(&local,graph.nodes+(graph.mode%3==0?4:0)))
@@ -121,15 +122,9 @@ hostile_graph_neighbors :: proc(graph:^Hostile_Graph,node:u64,edges:^Edge_List) 
 
 @(private="file")
 hostile_graph_heuristic :: proc(graph:^Hostile_Graph,node,goal:u64) -> f32 {
-    if graph.mode%4==0 {return f32(base.hostile_next(&graph.h)>>40)-8e6}
+    if !graph.blind && graph.mode%4==0 {return f32(base.hostile_next(&graph.h)>>40)-8e6}
     return 0
 }
-
-@(private="file")
-hostile_user_neighbors :: proc(user:rawptr,node:u64,edges:^Edge_List) {hostile_graph_neighbors((^Hostile_Graph)(user),node,edges)}
-
-@(private="file")
-hostile_user_heuristic :: proc(user:rawptr,node,goal:u64) -> f32 {return hostile_graph_heuristic((^Hostile_Graph)(user),node,goal)}
 
 @(test)
 hostile_graphs_through_the_search :: proc(t:^testing.T) {
@@ -146,9 +141,11 @@ hostile_graphs_through_the_search :: proc(t:^testing.T) {
             start,goal:=u64(base.hostile_int(&h,graph.nodes+2)),u64(base.hostile_int(&h,graph.nodes+2))
             if base.hostile_int(&h,8)==0 {goal=start}
             if base.hostile_int(&h,10)==0 {start=max(u64)}
-            api:=Graph{user=&graph,neighbors=hostile_user_neighbors,heuristic=base.hostile_int(&h,3)==0?nil:hostile_user_heuristic}
-            if base.hostile_int(&h,12)==0 {api.neighbors=nil}
-            count,status:=graph_find_path(&s,api,start,goal,out[:])
+            graph.blind=base.hostile_int(&h,3)==0
+            graph.empty=base.hostile_int(&h,12)==0
+            status:=search_run(&s,start,goal,&graph,hostile_graph_neighbors,hostile_graph_heuristic)
+            count:int
+            if status==.Found {count,status=search_path(&s,out[:])}
             if status==.Found {
                 testing.expect(t,count>=1&&count<=len(out),"path does not fit")
                 if count>=1&&count<=len(out) {testing.expect(t,out[0]==start&&out[count-1]==goal,"path does not join the ends")}

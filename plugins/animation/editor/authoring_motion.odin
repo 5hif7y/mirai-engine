@@ -53,16 +53,18 @@ authoring_motion_set :: proc(s:^editor.Session,call:^api.Call) {
 
 @(private)
 authoring_motion_inspect :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,entity:core.Entity) -> (r:Instance_Motion) {
-    instance,ready:=anim.motion_inspect(core.ref(core.world_storage_of(world,anim.Motion_Runtime)),entity)
+    runtime:=core.ref(core.world_storage_of(world,anim.Motion_Runtime))
+    instance,ready:=anim.motion_inspect(runtime,entity)
+    targets:=anim.motion_targets_of(runtime,entity)
     r.id,r.character,r.ready,r.window,r.error=editor.api_entity_id(world,entity),instance.profile,ready,i32(instance.window),instance.error
     r.remaining_error,r.source_velocity=instance.remaining_error,instance.source_velocity
     goal:=instance.locomotion
     r.locomotion={velocity=goal.velocity,source_velocity=goal.source_velocity,weight=goal.weight,enabled=goal.enabled}
-    r.targets_total=u32(len(instance.targets))
-    r.targets=make([]Instance_Motion_Target,len(instance.targets),call.allocator)
+    r.targets_total=u32(len(targets))
+    r.targets=make([]Instance_Motion_Target,len(targets),call.allocator)
     ids:=core.world_table_of(world,core.Id)
     for &row,i in r.targets {
-        target:=instance.targets[i]
+        target:=targets[i].target
         named:=Instance_Spatial_Target{}
         named.kind=target.target.kind;named.name=target.target.name
         named.position,named.rotation,named.scale=target.target.position,target.target.rotation,target.target.scale

@@ -253,7 +253,7 @@ scene_refuses_files_whose_tables_contradict_each_other :: proc(t:^testing.T) {
         table,_:=document_table(doc,TABLE_ENTITIES)
         document_table_remove(doc,table)
     })
-    expect(t,&types,&w,.Invalid,true,proc(doc:^Document) {doc.kind=KIND_MESH})
+    expect(t,&types,&w,.Invalid,true,proc(doc:^Document) {doc.kind=KIND_MESH;doc.kind_version=MESH_VERSION})
     // Entities need not be the first table of the file.
     expect(t,&types,&w,.None,false,proc(doc:^Document) {
         entities:=doc.tables[0]
@@ -343,7 +343,7 @@ scene_stores_no_bytes_of_transient_fields :: proc(t:^testing.T) {
 @(private="file")
 lamp_prefab :: proc(prefab:^Scene,types:^Types,radius:f32,color:[3]f32) {
     scene_init(prefab,types,{0xa,0xa})
-    prefab.doc.flags+={.Prefab}
+    prefab.doc.kind=KIND_PREFAB
     scene_entity_add(prefab,1,0,"Lamp")
     scene_entity_add(prefab,2,1,"Bulb")
     scene_entity_add(prefab,3,1,"Shade")
@@ -516,7 +516,7 @@ prefab_update_keeps_what_an_instance_overrides :: proc(t:^testing.T) {
 
 @(private="file")
 plug_prefab :: proc(prefab:^Scene,types:^Types) {
-    scene_init(prefab,types,{0xe,0xe})
+    scene_init(prefab,types,{0xe,0xe},kind=KIND_PREFAB)
     scene_entity_add(prefab,1,0,"Plug")
     scene_entity_add(prefab,2,1,"Pin")
 }
@@ -669,7 +669,7 @@ prefab_inside_a_prefab_keeps_each_level_of_overrides :: proc(t:^testing.T) {
     hash:=light_hash()
     lamp:Scene;lamp_prefab(&lamp,&types,1,{1,1,1});defer scene_destroy(&lamp)
     // Room holds a Lamp and sets its intensity to 2.
-    room:Scene;scene_init(&room,&types,{0xc,0xc});defer scene_destroy(&room)
+    room:Scene;scene_init(&room,&types,{0xc,0xc},kind=KIND_PREFAB);defer scene_destroy(&room)
     scene_entity_add(&room,1,0,"Room")
     inner,_:=scene_instantiate(&room,&lamp,{0xa,0xa},1)
     room_bulb:=member(&room,inner,2)
@@ -917,8 +917,7 @@ stale_prefab_instances_resolve_against_the_files_of_their_prefabs :: proc(t:^tes
     lamp:Scene;lamp_prefab(&lamp,&types,1,{1,1,1});defer scene_destroy(&lamp)
     test_file_put(t,&files,&lamp)
     // Room holds a Lamp at intensity 2; the level holds a Room and a Lamp.
-    room:Scene;scene_init(&room,&types,{0xc,0xc});defer scene_destroy(&room)
-    room.doc.flags+={.Prefab}
+    room:Scene;scene_init(&room,&types,{0xc,0xc},kind=KIND_PREFAB);defer scene_destroy(&room)
     scene_entity_add(&room,1,0,"Room")
     inner,_:=scene_instantiate(&room,&lamp,{0xa,0xa},1)
     room_lamp,_:=scene_instance(&room,inner)
@@ -1011,7 +1010,7 @@ a_prefab_is_a_scene_of_that_kind_and_stops_being_one_when_made_a_scene :: proc(t
     testing.expect(t,asset_prefab(files.assets[LAMP]))
 
     tall:Scene;scene_init(&tall,&types,TALL);defer scene_destroy(&tall)
-    tall.doc.flags+={.Prefab}
+    tall.doc.kind=KIND_PREFAB
     _,placed:=scene_instantiate(&tall,&lamp,LAMP,0)
     testing.expect_value(t,placed,Error.None)
     base_of,variant:=prefab_variant_base(&tall)
@@ -1042,13 +1041,12 @@ a_prefab_is_a_scene_of_that_kind_and_stops_being_one_when_made_a_scene :: proc(t
     testing.expect(t,held==Prefab_Instance{LAMP,lamp.stamp} && member(&level,root,2)==11 && member(&level,root,3)==12)
     testing.expect(t,scene_overridden(&level,11,light_hash(),"range") && !scene_overridden(&level,11,light_hash(),"intensity"))
 
-    // The lamp gains a second root and is made a scene: no prefab.
-    scene_entity_add(&lamp,4,0,"Second root")
-    lamp.doc.flags-={.Prefab}
+    // One root alone cannot turn a level into a prefab.
+    lamp.doc.kind=KIND_SCENE
     test_file_put(t,&files,&lamp)
     testing.expect(t,!asset_prefab(files.assets[LAMP]))
     _,rooted:=prefab_root(&lamp)
-    testing.expect(t,!rooted)
+    testing.expect(t,rooted)
     _,again:=scene_instantiate(&level,&lamp,LAMP,0)
     testing.expect_value(t,again,Error.Invalid)
     r:Prefab_Resolver;resolver_init(&r,&types,{&files,test_files_open});defer resolver_destroy(&r)
@@ -1091,8 +1089,8 @@ a_scene_view_read_again_takes_no_more_memory :: proc(t:^testing.T) {
 // memory enough it goes through.
 @(test)
 scene_calls_without_memory_fail_whole :: proc(t:^testing.T) {
-    failure:=Type_Allocation_Failure{owner=context.allocator,remaining=max(int)}
-    limited:=runtime.Allocator{type_failure_allocator,&failure}
+    failure:=Allocation_Failure{owner=context.allocator,remaining=max(int)}
+    limited:=runtime.Allocator{failure_allocator,&failure}
     types:Types;types_init(&types);defer types_destroy(&types)
     prefab:Scene;lamp_prefab(&prefab,&types,1,{1,0,0});defer scene_destroy(&prefab)
     out:serial.Writer;serial.writer_init(&out);defer serial.writer_destroy(&out)
@@ -1104,7 +1102,7 @@ scene_calls_without_memory_fail_whole :: proc(t:^testing.T) {
     if !testing.expect_value(t,view_error,Error.None) {return}
     // The prefab as a registry holds it in memory, for whoever resolves instances of it.
     registry:Registry;registry_init(&registry,"");defer registry_destroy(&registry)
-    if !testing.expect_value(t,registry_memory_set(&registry,"lamp.scene",serial.writer_bytes(&out)),Error.None) {return}
+    if !testing.expect_value(t,registry_memory_set(&registry,"lamp.prefab",serial.writer_bytes(&out)),Error.None) {return}
     text:serial.Writer;serial.writer_init(&text);defer serial.writer_destroy(&text)
     if !testing.expect_value(t,document_text_write(&prefab.doc,&text,{schema=true}),Error.None) {return}
     Call :: enum {View_Check,Instantiate,Set,Remove,Diff,From_Asset,Prefab_File,Text_Read,Tangents}
@@ -1182,7 +1180,7 @@ scene_calls_without_memory_fail_whole :: proc(t:^testing.T) {
 @(private="file")
 glow_prefab :: proc(prefab:^Scene,types:^Types,name:string,value:^$T) {
     scene_init(prefab,types,{0xa,0xa})
-    prefab.doc.flags+={.Prefab}
+    prefab.doc.kind=KIND_PREFAB
     scene_entity_add(prefab,1,0,"Lamp")
     scene_set(prefab,1,name,value)
 }

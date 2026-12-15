@@ -12,7 +12,7 @@ import cache "plugins:physics_cache/runtime"
 import rag "plugins:ragdoll/runtime"
 
 PHYSICS_GALLERY_STATIONS :: 23
-PHYSICS_GALLERY_BURST :: "physics_gallery/physics_burst.scene"
+PHYSICS_GALLERY_BURST :: "physics_gallery/physics_burst.prefab"
 
 @(component)
 Physics_Gallery :: struct {
@@ -35,12 +35,12 @@ PHYSICS_GALLERY_VIEW_DEFAULT :: Physics_Gallery_View{station=-1}
 @(component)
 Physics_Gallery_Motion :: struct {origin:mm.Vec3,axis:mm.Vec3,amplitude,frequency:f32}
 
-@(step="input")
+@(step="input",stale="Frame_Actions")
 physics_gallery_reset :: proc(views:^core.Table(Physics_Gallery_View,.Read),actions:inp.Frame_Input_Of(Action),scenes:^scene.Scene_Requests) {
     if core.count(views)>0 && inp.pressed(actions,.Physics_Reset) {scene.request_restart(scenes)}
 }
 
-@(step="fixed")
+@(step="fixed",stale="Destruct_Cache")
 physics_gallery_actions :: proc(
     views:^core.Table(Physics_Gallery_View),stations:^core.Table(Physics_Gallery),actions:inp.Input_Of(Action),
     requests:^destruct.Destruct_Requests,bodies:^phys.Body_Requests,force_fields:^core.Table(phys.Force_Field),strain_fields:^core.Table(destruct.Strain_Field),

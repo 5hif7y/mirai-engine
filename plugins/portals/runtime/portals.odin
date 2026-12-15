@@ -56,7 +56,7 @@ RIGHTING_TIME :: 0.12
 // last crossing that turned or moved it other than the portal carried it. Of
 // the host: a world that goes back some ticks does not take what was drawn
 // with it.
-@(storage,host)
+@(storage,life="host")
 Portal_View :: struct {
     eye:[3]f32,
     rotation:mm.Quat,
@@ -123,7 +123,7 @@ portal_way :: proc(portals:^core.Table(Portal,$A),worlds:^core.Table(core.World_
 // behind the exit, and its next way does not start at the entrance. A
 // traveler this end drives looks where the portal turned its look, also out
 // of a floor.
-@(step="fixed",loops="game",stage="input",before="camera_drive")
+@(step="fixed",loops="game",stage="input",before="camera_drive",stale="Character_State World_Transform")
 portals_travel :: proc(
     portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
     motions:^core.Table(core.Motion,.Read),characters:^core.Table(phys.Character_State,.Read),

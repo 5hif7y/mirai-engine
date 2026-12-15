@@ -43,15 +43,33 @@ INSTANCES_DEFAULT :: Instances{rays=true}
 // library gives those of its own entities.
 @(storage,shared)
 Instance_Lists :: struct {
-    lists:core.Entity_Map(Instance_List),
+    lists:core.Entity_Map(Instance_Range),
+    instances:core.Pool(Batch_Instance),
+    colors:core.Pool(u32),
+    custom:core.Pool([4]f32),
     revision:u64, // counts the lists given
 }
 
+Instance_Range :: struct {
+    instances,colors,custom:int,
+    revision:u64,
+}
+
+// Borrows the buffers until another list changes size.
 Instance_List :: struct {
-    instances:[dynamic]Batch_Instance,
-    colors:[dynamic]u32, // none, or one an instance (batch_color): a tint over the batch's and how wet
-    custom:[dynamic][4]f32, // none, or four numbers an instance, as the game means them: Mirai_Surface_Context.custom of its Surface programs
-    revision:u64, // of Instance_Lists when it was last given
+    instances:[]Batch_Instance,
+    colors:[]u32,
+    custom:[][4]f32,
+    revision:u64,
+}
+
+@(private)
+instances_view :: proc(lists:^Instance_Lists,e:core.Entity) -> Instance_List {
+    if lists==nil {return {}}
+    row:=core.entity_map_get(&lists.lists,e)
+    if row==nil {return {}}
+    return {core.pool_items(&lists.instances,row.instances),core.pool_items(&lists.colors,row.colors),
+            core.pool_items(&lists.custom,row.custom),row.revision}
 }
 
 // Gives an entity its instances, in its own space (batch_instance), what
@@ -63,27 +81,28 @@ Instance_List :: struct {
 instances_set :: proc(lists:^Instance_Lists,e:core.Entity,instances:[]Batch_Instance,colors:[]u32=nil,custom:[][4]f32=nil) -> bool {
     if lists==nil || len(colors)!=0 && len(colors)!=len(instances) || len(custom)!=0 && len(custom)!=len(instances) || len(instances)>BATCH_INDICES_MAX {return false}
     list:=instances_list(lists,e)
-    if list==nil || reserve(&list.instances,len(instances))!=nil || reserve(&list.colors,len(colors))!=nil || reserve(&list.custom,len(custom))!=nil {return false}
-    // Within the room just reserved: none allocates.
-    if resize(&list.instances,len(instances))!=nil || resize(&list.colors,len(colors))!=nil || resize(&list.custom,len(custom))!=nil {return false}
-    copy(list.instances[:],instances)
-    copy(list.colors[:],colors)
-    copy(list.custom[:],custom)
+    if list==nil || !core.pool_reserve(&lists.instances,list.instances,len(instances)) ||
+        !core.pool_reserve(&lists.colors,list.colors,len(colors)) ||
+        !core.pool_reserve(&lists.custom,list.custom,len(custom)) {return false}
+    core.pool_resize(&lists.instances,&list.instances,len(instances))
+    core.pool_resize(&lists.colors,&list.colors,len(colors))
+    core.pool_resize(&lists.custom,&list.custom,len(custom))
+    copy(core.pool_items(&lists.instances,list.instances),instances)
+    copy(core.pool_items(&lists.colors,list.colors),colors)
+    copy(core.pool_items(&lists.custom,list.custom),custom)
     lists.revision+=1
     list.revision=lists.revision
     return true
 }
 
-// The list of an entity to change in place, marked as given again: its batch
-// is set again in the frame from what its arrays hold then. Colors and
-// custom numbers are none or one an instance. Nil without memory.
-instances_edit :: proc(lists:^Instance_Lists,e:core.Entity) -> ^Instance_List {
-    if lists==nil {return nil}
-    list:=instances_list(lists,e)
-    if list==nil {return nil}
+// Edit the current instances in place. To change their count, call instances_set.
+instances_edit :: proc(lists:^Instance_Lists,e:core.Entity) -> Instance_List {
+    if lists==nil {return {}}
+    list:=core.entity_map_get(&lists.lists,e)
+    if list==nil {return {}}
     lists.revision+=1
     list.revision=lists.revision
-    return list
+    return instances_view(lists,e)
 }
 
 // Takes the instances of an entity away, with their memory: its batch goes in
@@ -92,9 +111,9 @@ instances_clear :: proc(lists:^Instance_Lists,e:core.Entity) -> bool {
     if lists==nil {return false}
     list:=core.entity_map_get(&lists.lists,e)
     if list==nil {return false}
-    delete(list.instances)
-    delete(list.colors)
-    delete(list.custom)
+    core.pool_resize(&lists.instances,&list.instances,0)
+    core.pool_resize(&lists.colors,&list.colors,0)
+    core.pool_resize(&lists.custom,&list.custom,0)
     core.entity_map_remove(&lists.lists,e)
     lists.revision+=1
     return true
@@ -103,10 +122,10 @@ instances_clear :: proc(lists:^Instance_Lists,e:core.Entity) -> bool {
 // The list of e, made empty when it has none; that of an older entity of its
 // index goes first, with its memory.
 @(private="file")
-instances_list :: proc(lists:^Instance_Lists,e:core.Entity) -> ^Instance_List {
+instances_list :: proc(lists:^Instance_Lists,e:core.Entity) -> ^Instance_Range {
     if list:=core.entity_map_get(&lists.lists,e);list!=nil {return list}
     if held:=core.entity_map_held(&lists.lists,e);held!=core.NONE {instances_clear(lists,held)}
-    list,_:=core.entity_map_put(&lists.lists,e,Instance_List{})
+    list,_:=core.entity_map_put(&lists.lists,e,Instance_Range{})
     return list
 }
 
@@ -129,7 +148,7 @@ instances_place :: proc(world:mm.Transform,local:[]Batch_Instance,out:^[dynamic]
 
 // The batches of the entities with Instances of a world, by entity: each
 // world sets its own and takes them with it when it is freed.
-@(storage,host,by_world,free="instances_drawn_free")
+@(storage,life="world_host")
 Instances_Drawn :: struct {
     renderer:^Renderer, // that holds its batches
     held:core.Entity_Map(Instances_Held),
@@ -245,10 +264,9 @@ instances_update :: proc(drawn:^Instances_Drawn,t:Instances_Tables,commands:core
         core.commands_add(commands,e,Drawn_Elsewhere{})
         held.elsewhere=true
     }
-    list:^Instance_List
-    if t.lists!=nil {list=core.entity_map_get(&t.lists.lists,e)}
+    list:=instances_view(t.lists,e)
     key:=Instances_Key{transform=world.transform,renderer=static,instances=given,hidden=is_hidden(t.hidden,t.parents,e),layers=1}
-    if list!=nil {key.list=list.revision}
+    key.list=list.revision
     shown:=MATERIAL_VALUES_DEFAULT
     if own,valued:=core.get(t.values,e);valued {
         shown=own
@@ -259,7 +277,7 @@ instances_update :: proc(drawn:^Instances_Drawn,t:Instances_Tables,commands:core
     if in_layers,layered:=core.get(t.layers,e);layered {key.layers=in_layers.mask}
     key.mesh,_=mesh_handle(app.assets,static)
     if held.handle!=0 && held.key==key {return}
-    if key.hidden || list==nil || len(list.instances)==0 {
+    if key.hidden || len(list.instances)==0 {
         if held.handle!=0 {batch_remove(app.renderer,held.handle)}
         held.handle=0
         held.key=key

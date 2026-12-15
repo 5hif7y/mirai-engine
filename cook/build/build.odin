@@ -249,6 +249,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         parsed=&own
     }
     generated,written:=generated_write(p,desc.target,parsed)
+    if desc.package_folder=="" {rollback_report(&generated)}
     if !written {
         if len(generated.errors)>0 {
             job.result.text=strings.join(generated.errors,"\n",a)
@@ -302,7 +303,7 @@ job_start :: proc(desc:Desc) -> ^Job {
             roots:=make([dynamic]string,0,len(job.asset_refs),a)
             ids:=make([dynamic]base.Asset_Id,0,len(job.asset_refs),a)
             for ref in job.asset_refs {
-                if ref.path!="" {append(&roots,ref.path)} else {append(&ids,ref.id)}
+                if ref.path!="" {append(&roots,asset_cook_root(ref.path))} else {append(&ids,ref.id)}
             }
             job.cook.code_roots,job.cook.code_ids=roots[:],ids[:]
             for index in p.active {job.cook.far||=base.text_get(p.plugins[index].manifest.name[:])=="streaming"}
@@ -354,7 +355,7 @@ job_asset_refs_take :: proc(job:^Job,p:^project.Project,refs:[]Asset_Ref) {
     kept:=make([dynamic]Asset_Ref,0,len(refs),a)
     for ref in refs {
         if job.target==.Game && !ref.shipped {continue}
-        append(&kept,Asset_Ref{path=strings.clone(ref.path,a),id=ref.id,file=strings.clone(ref.file,a),line=ref.line,column=ref.column,shipped=ref.shipped})
+        append(&kept,Asset_Ref{path=strings.clone(ref.path,a),id=ref.id,spawn=ref.spawn,file=strings.clone(ref.file,a),line=ref.line,column=ref.column,shipped=ref.shipped})
     }
     job.asset_refs=kept[:]
 }

@@ -43,7 +43,7 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
 - **World panel** (map of the sections from above and from the side, turning them on and off in
   the view, traveling, cost per section): [world](references/panels.md#world); what belongs to the
   view and does not edit: [section view](references/document.md#section-view).
-- **Viewport inspection modes** (menu, Collision, mode per tab, Lit in Play):
+- **Viewport inspection modes and overlays** (menu, Collision, mode per tab, Lit in Play):
   [inspection mode](references/panels.md#inspection-mode).
 - **Project panels** (interfaces the chat agent builds, `panels/`, Tools menu):
   [project panels](references/panels.md#project-panels).
@@ -151,9 +151,9 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
    step with `file_write` and its bytes; the flush at the end of the step writes it
    ([files](references/document.md#edits-and-undo), [the file is the
    state](references/document.md#the-file-is-the-editors-state)). The world of a Play, components
-   declared `derived` and derived rows without `Id` do not enter the undo; any other component does,
-   by its presence when no field of it is saved. Painting and terrain leave in the undo the
-   reference to a revision of the asset, not the file.
+   with `life="runtime"` or `life="save"` and derived rows without `Id` do not enter the undo; any
+   other component does, by its presence when no field of it is saved. Painting and terrain leave in
+   the undo the reference to a revision of the asset, not the file.
 6. Apply the [tables](../mirai-core/references/core.md#tables) contract from editor tools too.
 7. A change to an API method, a field tag or the scene format updates `editor/api`, plugins, the
    demo and this skill in the same task.
@@ -194,6 +194,8 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
 - Inspector, scenes, collaboration and API work by reflection (`core.World_Info`): a new component
   of a game or plugin appears without touching the editor.
 - Notices are one-line toasts (`notify`) with the result.
+- Editor UI animates only the caret, busy dot, AI composer drop on first message and settings card
+  scroll, with help text only on headers and field hover.
 - Edit tools reuse the inspector widgets: the same fields, per-property revert arrows and folded
   material parameters.
 - A plugin tool is declared with `tool_set`/`tool_on`; when on, left clicks in the scene are
@@ -306,7 +308,7 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
   material imported over a change not yet written and its per-field reversion:
   `editor/materials_test.odin`.
 - The file as the state: `editor/documents_test.odin` (the steps of a document reach its file once
-  it has one, a file changed outside is read again) and `editor/edits_files_test.odin` (asset files
+  it has one, disk conflicts keep history) and `editor/edits_files_test.odin` (asset files
   reach the disk when their step is flushed, program sources at once); the flush against a guest,
   a Play and an open gesture, and a restart, by API in an open editor.
 - Journal, undo and transactions: `editor/history/journal_test.odin` (each reader's cursors,

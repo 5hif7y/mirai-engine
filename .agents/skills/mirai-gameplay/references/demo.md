@@ -60,7 +60,7 @@ only on change (`Player_Hud`, `Portal_Hud`, `Raft_Hud`, `Dig_Hud`, `Vfx_Gallery_
 | `portal_game.odin` | `Portal_Gun`/`Portal_Mouth`/`Portal_Surface`/`Portal_Cube`/`Grill`/`Floor_Button`/`Grill_Passes`; `portal_links` sole writer of `Portal` and `Hidden` |
 | `dig_site.odin` | `Dig_Site`, `dig_site` (`react`, server-only: `terrain.dig`, `Dig_Inventory` from `Terrain_Digs`, `Dig_Pickup`), `dig_hud` |
 | `horror.odin` | `Light_Switch` (an `Interactable`), `House_Lamp`, `Flashlight`, `horror_switches`, `horror_lights` (`react`, lights and globes) |
-| `ai_arena.odin` | [AI arenas](#ai-arenas): `arena_think`, `arena_targets`, `arena_carts` |
+| `ai_arena.odin` | [AI arenas](#ai-arenas): `zombie_think`, `soldier_think`, `boss_think`, `guard_think`, `arena_targets`, `arena_carts` |
 | `showcase.odin` | `Showcase`, `game_showcase` (`UI_Events`, `Animation_Events` `top` marker) |
 | `animation_gallery*.odin` | [Animation gallery](animation-gallery.md#code-demogame); `gallery_move_inputs` (`after="gallery_player_move"`) |
 | `physics_gallery.odin` | `Physics_Gallery` (E trigger, R reset, 6s+2s debris fade via `game_glow`, rollback-safe counts) |
@@ -130,7 +130,7 @@ mirai content demo -- --physics-only
 ## Portal game
 
 `portals/portal_chamber.scene`
-([`portals`](../../mirai-plugins/references/render-plugins.md#portals)): `Portal player.scene`
+([`portals`](../../mirai-plugins/references/render-plugins.md#portals)): `Portal player.prefab`
 (`Portal_Gun`, capsule `dominance` 1).
 
 - **Shooting**: `portal_blue`/`portal_orange` trace through 1 open portal onto `Portal_Surface`

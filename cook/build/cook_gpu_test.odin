@@ -35,7 +35,7 @@ a_cook_ships_what_the_scenes_and_the_roots_reach_as_the_runtime_loads_it :: proc
     report:=cook_assets({gpu=&gpu,assets=assets,output=output,manifest=manifest,codecs=.Compressed,allocator=context.temp_allocator})
     testing.expect_value(t,report.error,Cook_Error.None)
     kept,dropped:=names(&report)
-    testing.expect_value(t,kept,"materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene textures/wood_color.tex textures/wood_normal.tex ")
+    testing.expect_value(t,kept,"materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene textures/wood_color.tex textures/wood_normal.tex ")
     testing.expect_value(t,dropped,"materials/lonely.mat materials/lost.mat materials/spare.mat notes.txt textures/blocks.tex textures/icon.tex textures/unused.tex ui/hud.ui ")
     testing.expect(t,report.roots==2 && len(report.missing)==0 && report.removed==0)
     for file in report.dropped {testing.expect(t,file.asset==(file.path!="notes.txt") && file.bytes>0)}
@@ -73,7 +73,7 @@ a_cook_ships_what_the_scenes_and_the_roots_reach_as_the_runtime_loads_it :: proc
     report=cook_assets({gpu=&gpu,assets=assets,output=output,manifest=manifest,allocator=context.temp_allocator})
     testing.expect_value(t,report.error,Cook_Error.None)
     kept,dropped=names(&report)
-    testing.expect_value(t,kept,"materials/lost.mat materials/spare.mat materials/wood.mat models/crate.mesh notes.txt prefabs/prop.scene scenes/main.scene textures/blocks.tex textures/icon.tex textures/wood_color.tex textures/wood_normal.tex ui/hud.ui ")
+    testing.expect_value(t,kept,"materials/lost.mat materials/spare.mat materials/wood.mat models/crate.mesh notes.txt prefabs/prop.prefab scenes/main.scene textures/blocks.tex textures/icon.tex textures/wood_color.tex textures/wood_normal.tex ui/hud.ui ")
     testing.expect_value(t,dropped,"materials/lonely.mat textures/unused.tex ")
     testing.expect_value(t,report.roots,6)
     testing.expect(t,len(report.missing)==1 && report.missing[0].path=="materials/lost.mat" && report.missing[0].id==ABSENT,"a dependency that is no file is reported")
@@ -101,7 +101,7 @@ a_cook_ships_what_the_scenes_and_the_roots_reach_as_the_runtime_loads_it :: proc
     report=cook_assets({gpu=&gpu,assets=assets,output=server,manifest=manifest,server=true,allocator=context.temp_allocator})
     testing.expect_value(t,report.error,Cook_Error.None)
     kept,_=names(&report)
-    testing.expect_value(t,kept,"materials/lost.mat materials/spare.mat materials/wood.mat models/crate.mesh notes.txt prefabs/prop.scene scenes/main.scene ")
+    testing.expect_value(t,kept,"materials/lost.mat materials/spare.mat materials/wood.mat models/crate.mesh notes.txt prefabs/prop.prefab scenes/main.scene ")
     testing.expect(t,len(report.missing)==1 && report.missing[0].id==ABSENT,"a texture a material names is not missing on a server")
     testing.expect(t,!os.exists(fmt.tprintf("%s/textures",server)) && !os.exists(fmt.tprintf("%s/ui",server)))
     summary=cook_summary(&report,context.temp_allocator)
@@ -125,7 +125,7 @@ a_cook_on_many_workers_writes_what_a_cook_on_one_does :: proc(t:^testing.T) {
         texture_write(t,&types,fmt.tprintf("%s/textures/tile_%02d.tex",assets,at),{8,u64(at)},{.Srgb},at%2==1)
         material_write(t,&types,fmt.tprintf("%s/materials/tile_%02d.mat",assets,at),{10,u64(at)},{8,u64(at)},{})
     }
-    lamp_path:=fmt.tprintf("%s/prefabs/lamp.scene",assets)
+    lamp_path:=fmt.tprintf("%s/prefabs/lamp.prefab",assets)
     lamp:=glow_prefab_write(t,&types,lamp_path,1)
     for at in 0..<6 {
         level:asset.Scene;asset.scene_init(&level,&types,{11,u64(at)})
@@ -192,7 +192,7 @@ a_cook_writes_again_only_what_is_made_of_what_changed :: proc(t:^testing.T) {
         }
         return strings.to_string(b)
     }
-    all:="materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene textures/wood_color.tex textures/wood_normal.tex "
+    all:="materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene textures/wood_color.tex textures/wood_normal.tex "
     Step :: struct {name:string,change:proc(t:^testing.T,assets,output,keys:string),written:string}
     steps:=[]Step{
         {"the first cook",nil,all},
@@ -200,7 +200,7 @@ a_cook_writes_again_only_what_is_made_of_what_changed :: proc(t:^testing.T) {
         {"the wood changed: the mesh and the scenes are made of it",proc(t:^testing.T,assets,output,keys:string) {
             types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
             material_write(t,&types,fmt.tprintf("%s/materials/wood.mat",assets),WOOD,WOOD_NORMAL,WOOD_COLOR)
-        },"materials/wood.mat models/crate.mesh prefabs/prop.scene scenes/main.scene "},
+        },"materials/wood.mat models/crate.mesh prefabs/prop.prefab scenes/main.scene "},
         {"an output went",proc(t:^testing.T,assets,output,keys:string) {_=os.remove(fmt.tprintf("%s/textures/wood_color.tex",output))},"textures/wood_color.tex "},
         {"the keys are random bytes",proc(t:^testing.T,assets,output,keys:string) {
             noise:[64]u8

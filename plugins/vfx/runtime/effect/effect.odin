@@ -2,11 +2,10 @@ package effect
 
 import "base:runtime"
 import "core:fmt"
-import "core:math"
 import "core:mem"
 import "core:strings"
+import "core:strconv"
 import "mirai:asset"
-import "mirai:core"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -55,6 +54,7 @@ Particle_Facing :: enum u32 {Tumble,Velocity,Emitter}
 // What a ribbon is wide along: across its path, facing the camera; or the +Y
 // of its emitter where each of its particles was born (the blade of a sword).
 Particle_Ribbon_Axis :: enum u32 {Camera,Emitter_Up}
+Particle_Flipbook_Mode :: enum u32 {Life,Loop,Clamp,Random_Frame,Random_Start}
 // Trail: vfx.TRAILS_PER_SECOND times each second of its life, where it is.
 // The particles an event starts join a ribbon of the particle that made it:
 // those of Trail are a trail behind it.
@@ -121,6 +121,7 @@ Particle_Info :: struct {
     shell:f32 `mirai:"min=0,max=1"`,          // 0: from the volume of the shape, 1: from its surface
     lifetime:[2]f32 `mirai:"section=Motion,min=0,unit=s"`, // each particle takes a value between both
     speed:[2]f32 `mirai:"unit=m/s"`,          // along the normal of the shape
+    radial_speed:f32 `mirai:"unit=m/s"`,     // away from the birth origin, negative inward
     velocity:[2][3]f32 `mirai:"unit=m/s"`,    // in the space of the entity, between both, besides speed
     size:[2]f32 `mirai:"section=Look,min=0,unit=m"`,
     rotation:[2]f32 `mirai:"angle"`,
@@ -133,9 +134,15 @@ Particle_Info :: struct {
     gravity:f32,                              // share of the gravity of where each particle is (volume Gravity)
     acceleration:[3]f32 `mirai:"unit=m/s²"`,
     drag:f32 `mirai:"min=0,unit=1/s"`,
-    noise:f32 `mirai:"unit=m/s²"`,            // strength of a turbulent flow
-    noise_frequency:f32 `mirai:"min=0,unit=1/m"`,
+    spin_drag:f32 `mirai:"min=0,unit=1/s"`,
+    vortex_strength:f32 `mirai:"unit=m/s²"`, // tangential acceleration around emitter +Y
+    vortex_pull:f32 `mirai:"unit=m/s²"`,     // toward that axis, negative outward
+    orbit_speed:f32 `mirai:"unit=rad/s"`,    // rigid rotation around emitter +Y
+    orbit_radius:f32 `mirai:"min=0,unit=m"`, // extra distance from the axis at birth
+    noise:f32 `mirai:"unit=m"`,               // first octave of curl displacement
+    noise_frequency:f32 `mirai:"min=0,unit=1/s"`,
     noise_speed:f32 `mirai:"unit=1/s"`,
+    noise_octaves:u32 `mirai:"min=0,max=3"`, // 0 or 1 samples a single octave
     attractor:[3]f32 `mirai:"unit=m"`,        // a point of the entity that pulls the particles
     attractor_strength:f32 `mirai:"unit=m/s²"`,
     collision:Particle_Collision `mirai:"section=Collision"`, // World: against the traced scene
@@ -155,9 +162,13 @@ Particle_Info :: struct {
     scale:[3]f32 `mirai:"min=0"`,             // of every particle: x and y of a sprite, the width of a ribbon or a beam, the axes of a mesh; 0: 1
     ribbon_axis:Particle_Ribbon_Axis,
     ribbon_tile:f32 `mirai:"min=0,unit=m"`,   // a ribbon repeats its texture every this many metres from its head; 0: once from its head to its tail
+    ribbon_taper:f32 `mirai:"min=0,max=1"`,  // fraction of width lost at the tail
+    ribbon_fade:f32 `mirai:"min=0,max=1"`,   // fraction of alpha lost at the tail
+    velocity_align:f32 `mirai:"min=0,max=1"`, // blend toward the direction of motion
     stretch:f32 `mirai:"min=0,unit=s"`,       // Velocity: seconds of motion a sprite spans
     soft:f32 `mirai:"min=0,unit=m"`,          // a sprite fades over this distance into what is behind it
     flipbook:[2]u32,                          // columns and rows
+    flipbook_mode:Particle_Flipbook_Mode,
     flipbook_speed:f32 `mirai:"min=0"`,       // frames per second; 0: the whole flipbook over the life
     flipbook_motion:base.Asset_Id `mirai:"kind=.tex"`, // a linear two-channel texture of the same tiles: where each texel of a frame moves to by the next, 128 still; none: the frames cross-fade
     flipbook_motion_scale:f32 `mirai:"min=0"`, // of flipbook_motion: tiles the full value moves a texel
@@ -180,7 +191,7 @@ PARTICLE_DEFAULTS :: Particle_Info{
     duration=2,rate=20,
     shape=.Cone,shape_size={0.1,0.1,0.1},shape_angle=0.35,
     lifetime={1.5,2},speed={1,2},size={0.2,0.35},colors={{1,1,1,1},{1,1,1,1}},intensity=1,emission_mode=.Relative,
-    blend=.Alpha,distortion=0.05,lit=true,scale={1,1,1},soft=0.3,flipbook={1,1},flipbook_motion_scale=1,
+    blend=.Alpha,distortion=0.05,lit=false,scale={1,1,1},soft=0.3,flipbook={1,1},flipbook_motion_scale=1,
     size_over_life={values={0.5,1,1,1,1,1,1,1},times={0,0.3,1,1,1,1,1,1}},
     color_over_life={
         colors={{1,1,1,0},{1,1,1,1},{1,1,1,1},{1,1,1,0},{1,1,1,0},{1,1,1,0},{1,1,1,0},{1,1,1,0}},
@@ -295,6 +306,15 @@ particle_info_problem :: proc(p:^Particle_Info,coupled:bool) -> Particle_Problem
     if p.blend>max(Particle_Blend) {return {"blend","Use Additive, Alpha, Multiply or Distort"}}
     if p.distortion<0 {return {"distortion","Use a distance of zero or more metres"}}
     if p.flipbook_motion_scale<0 {return {"flipbook_motion_scale","Use a scale of zero or more; 0 keeps the frames still"}}
+    if p.flipbook_mode>max(Particle_Flipbook_Mode) {
+        return {"flipbook_mode","Use Life, Loop, Clamp, Random_Frame or Random_Start"}
+    }
+    if p.noise_octaves>3 {return {"noise_octaves","Use 0 to 3 octaves"}}
+    if p.spin_drag<0 {return {"spin_drag","Use zero or more for spin damping"}}
+    if p.orbit_radius<0 {return {"orbit_radius","Use zero or more metres"}}
+    if p.ribbon_taper<0 || p.ribbon_taper>1 {return {"ribbon_taper","Use a value from 0 to 1"}}
+    if p.ribbon_fade<0 || p.ribbon_fade>1 {return {"ribbon_fade","Use a value from 0 to 1"}}
+    if p.velocity_align<0 || p.velocity_align>1 {return {"velocity_align","Use a value from 0 to 1"}}
     if p.collision>max(Particle_Collision) {return {"collision","Use None or World"}}
     if p.medium>max(Particle_Medium) {return {"medium","Use Any, Air or Fluid"}}
     if p.facing>max(Particle_Facing) {return {"facing","Use Tumble, Velocity or Emitter"}}
@@ -361,16 +381,35 @@ particle_scale :: proc "contextless" (info:^Particle_Info) -> [3]f32 {
     return scale
 }
 
+particle_curl_rate :: proc "contextless" (info:^Particle_Info) -> f32 {
+    return 4*(1+max(info.noise_frequency,0)+abs(info.noise_speed))
+}
+
+// Each octave doubles the rate and halves the displacement. Table samples
+// stay within a unit sphere and travel at most 1/8 unit per step.
+particle_curl_bounds :: proc "contextless" (info:^Particle_Info) -> (reach,speed:f32) {
+    if info.noise==0 {return}
+    n:=clamp(info.noise_octaves,1,3)
+    gain:=[3]f32{1,1.5,1.75}
+    return abs(info.noise)*gain[n-1],abs(info.noise)*particle_curl_rate(info)*f32(n)/8
+}
+
 // Whether a field of Particle_Info means anything to what the effect draws:
 // a Mesh particle blends as its material does, only a ribbon has an axis and
 // a tile, and a Light particle draws nothing.
 particle_field_applies :: proc(info:^Particle_Info,top:string) -> bool {
     switch top {
     case "blend": return info.render!=.Light
-    case "lit","sort","material","soft","stretch","flipbook","flipbook_speed","scale": return info.render!=.Light
+    case "lit","sort","material","soft","scale": return info.render!=.Light
     case "distortion": return info.blend==.Distort && info.render!=.Light
-    case "flipbook_motion","flipbook_motion_scale": return info.render!=.Mesh && info.render!=.Light
-    case "ribbon_axis","ribbon_tile": return info.render==.Ribbon
+    case "flipbook","flipbook_mode","flipbook_speed","flipbook_motion","flipbook_motion_scale":
+        return info.render!=.Mesh && info.render!=.Light
+    case "ribbon_axis","ribbon_tile","ribbon_taper","ribbon_fade": return info.render==.Ribbon
+    case "velocity_align":
+        return info.render==.Billboard || info.render==.Horizontal ||
+            info.render==.Mesh && info.facing==.Tumble
+    case "stretch":
+        return info.render==.Velocity || info.render==.Billboard || info.render==.Horizontal
     case "facing","meshes","mesh_weights": return info.render==.Mesh
     case "cutout","cutout_count": return info.render==.Billboard || info.render==.Velocity || info.render==.Horizontal
     }
@@ -392,21 +431,32 @@ particle_key_count :: proc "contextless" (times:[]f32) -> int {
 }
 
 // The first field of the effect with a number that is not finite.
-@(private="file")
+@(private)
 particle_finite :: proc(p:^Particle_Info) -> (field:string,ok:bool) {
-    Search :: struct {info:^Particle_Info,field:string}
-    search:=Search{info=p}
-    visit :: proc(value:Particle_Value,user:rawptr) -> bool {
-        s:=cast(^Search)user
-        if value.kind!=.Float {return true}
-        floats:=([^]f32)(uintptr(s.info)+value.offset)
-        for at in 0..<value.size/4 {
-            if floats[at]-floats[at]!=0 {s.field=value.top;return false}
-        }
-        return true
+    root:=runtime.type_info_base(type_info_of(Particle_Info)).variant.(^runtime.Type_Info_Struct)
+    for i in 0..<int(root.field_count) {
+        if !numbers_finite(root.types[i],uintptr(p)+root.offsets[i]) {return root.names[i],false}
     }
-    if !particle_values_visit(visit,&search) {return search.field,false}
     return "",true
+}
+
+@(private="file")
+numbers_finite :: proc "contextless" (info:^runtime.Type_Info,at:uintptr) -> bool {
+    #partial switch t in runtime.type_info_base(info).variant {
+    case ^runtime.Type_Info_Float:
+        x:=(^f32)(at)^
+        return x-x==0
+    case ^runtime.Type_Info_Array:
+        if t.elem.id==u8 {return true}
+        for i in 0..<t.count {
+            if !numbers_finite(t.elem,at+uintptr(i*t.elem.size)) {return false}
+        }
+    case ^runtime.Type_Info_Struct:
+        for i in 0..<int(t.field_count) {
+            if !numbers_finite(t.types[i],at+t.offsets[i]) {return false}
+        }
+    }
+    return true
 }
 
 // Each name once, a type the programs take and numbers they hold exactly.
@@ -484,54 +534,99 @@ Particle_Value :: struct {
     info:^runtime.Type_Info,
 }
 
-Particle_Value_Visitor :: #type proc(value:Particle_Value,user:rawptr) -> bool
-
+// Listing owns its paths in temporary memory. A lookup only borrows the
+// caller's path or leaves it empty for a hash-only query.
 @(private="file")
-particle_value :: proc(entry:Value_Entry) -> Particle_Value {
-    top:=entry.path
-    if dot:=strings.index_byte(top,'.');dot>=0 {top=top[:dot]}
-    info:=type_info_of(entry.type)
-    return {entry.path,top,entry.offset,info.size,entry.kind,info}
+Particle_Query :: struct {
+    name:[96]u8,
+    list:^[dynamic]Particle_Value,
+    hash:u64,
+    value:Particle_Value,
 }
 
-particle_values_visit :: proc(visit:Particle_Value_Visitor,user:rawptr) -> bool {
-    for i in 0..<len(VALUE_FIELDS) {
-        if !visit(particle_value(VALUE_FIELDS[i]),user) {return false}
+particle_fields :: proc(schema:^serial.Schema=nil) -> []Particle_Value {
+    if schema!=nil {
+        if _,ok:=serial.schema_add(schema,Particle_Info);!ok {return nil}
     }
-    return true
+    fields: [dynamic]Particle_Value
+    fields.allocator=context.temp_allocator
+    q:=Particle_Query{list=&fields}
+    if !particle_walk(&q,type_info_of(Particle_Info),0,0,"") {return nil}
+    return fields[:]
 }
 
-particle_fields :: proc() -> []Particle_Value {
-    values,err:=make([]Particle_Value,len(VALUE_FIELDS),context.temp_allocator)
-    if err!=nil {return nil}
-    for i in 0..<len(VALUE_FIELDS) {values[i]=particle_value(VALUE_FIELDS[i])}
-    return values
+particle_value_at :: proc(path:string) -> (Particle_Value,bool) {
+    return particle_query(base.name_hash(path),path)
 }
 
-particle_value_at :: proc(path:string) -> (value:Particle_Value,ok:bool) {
-    entry,found:=particle_entry_find(base.name_hash(path))
-    if !found || entry.path!=path {return {},false}
-    return particle_value(entry),true
-}
-
-particle_value_find :: proc(path_hash:u64) -> (value:Particle_Value,ok:bool) {
-    entry,found:=particle_entry_find(path_hash)
-    if !found {return {},false}
-    value=particle_value(entry)
-    value.path=""
-    return value,true
+particle_value_find :: proc(path_hash:u64) -> (Particle_Value,bool) {
+    return particle_query(path_hash,"")
 }
 
 @(private="file")
-particle_entry_find :: proc(path_hash:u64) -> (Value_Entry,bool) {
-    lo,hi:=0,len(VALUE_FIELDS)
-    for lo<hi {
-        mid:=(lo+hi)/2
-        field:=VALUE_FIELDS[mid]
-        if field.hash==path_hash {return field,true}
-        if field.hash<path_hash {lo=mid+1} else {hi=mid}
+particle_query :: proc(path_hash:u64,path:string) -> (Particle_Value,bool) {
+    q:=Particle_Query{hash=path_hash,value={path=path}}
+    particle_walk(&q,type_info_of(Particle_Info),0,0,"")
+    if q.value.info==nil {return {},false}
+    return q.value,true
+}
+
+// Stop on the first match or a failed list allocation. Keep vectors whole,
+// split larger arrays at dot indices and leave program text to the asset.
+@(private="file")
+particle_walk :: proc(q:^Particle_Query,info:^runtime.Type_Info,offset:uintptr,n:int,top:string) -> bool {
+    scalar:=info
+    #partial switch t in runtime.type_info_base(info).variant {
+    case ^runtime.Type_Info_Struct:
+        start:=n
+        if n>0 {q.name[n]='.';start+=1}
+        for i in 0..<int(t.field_count) {
+            root:=top
+            if n==0 {
+                root=t.names[i]
+                if q.value.path!="" && !strings.has_prefix(q.value.path,root) {continue}
+            }
+            end:=start+copy(q.name[start:],t.names[i])
+            particle_walk(q,t.types[i],offset+t.offsets[i],end,root) or_return
+        }
+        return true
+    case ^runtime.Type_Info_Array:
+        if t.elem.id==u8 {return true}
+        if info.size>PARTICLE_VALUE_BYTES {
+            q.name[n]='.'
+            for i in 0..<t.count {
+                index:=strconv.write_int(q.name[n+1:],i64(i),10)
+                end:=n+1+copy(q.name[n+1:],index)
+                particle_walk(q,t.elem,offset+uintptr(i*t.elem.size),end,top) or_return
+            }
+            return true
+        }
+        scalar=t.elem
     }
-    return {},false
+    path:=string(q.name[:n])
+    if q.list==nil && (q.hash!=base.name_hash(path) || q.value.path!="" && q.value.path!=path) {
+        return true
+    }
+    value:=Particle_Value{q.value.path,top,offset,info.size,.Float,info}
+    if info.id==base.Asset_Id {value.kind=.Asset}
+    else {
+        #partial switch _ in runtime.type_info_base(scalar).variant {
+        case ^runtime.Type_Info_Float:
+        case ^runtime.Type_Info_Integer: value.kind=.Integer
+        case ^runtime.Type_Info_Boolean: value.kind=.Bool
+        case ^runtime.Type_Info_Enum: value.kind=.Enum
+        case: return false
+        }
+    }
+    if q.list==nil {q.value=value;return false}
+    value.path=top
+    if len(path)!=len(top) {
+        owned,err:=strings.clone(path,context.temp_allocator)
+        if err!=nil {return false}
+        value.path=owned
+    }
+    _,err:=append(q.list,value)
+    return err==nil
 }
 
 // Whether a field of Particle_Info is hidden from the instances.

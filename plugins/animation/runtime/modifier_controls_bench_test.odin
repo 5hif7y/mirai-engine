@@ -20,16 +20,16 @@ bench_modifier_controls_idle_and_sparse_fades :: proc(t:^testing.T) {
             requests:Animation_Requests;defer delete(requests.modifiers.items)
             for i in 0..<count {
                 entity:=core.entity_make(i+1,1)
-                if !testing.expect(t,test_modifier_profile(&modifiers,&characters,entity,profile)!=nil) {return}
+                if !testing.expect(t,test_modifier_profile(&modifiers,&characters,entity,profile).row!=nil) {return}
             }
             for i in 0..<active {modifier(&requests,{rig=core.entity_make(i+1,1),kind=.IK,weight=.5,enabled=true,fade=1000000},"hand")}
-            modifier_take(&modifiers,&characters,&requests,&problems,1.0/60)
+            modifier_take(&modifiers,core.ref(&characters),&requests,&problems,1.0/60)
             best:=max(time.Duration);sink:f32
             saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
             for _ in 0..<5 {
                 start:=time.tick_now()
                 for _ in 0..<4096 {
-                    modifier_take(&modifiers,&characters,&requests,&problems,1.0/60)
+                    modifier_take(&modifiers,core.ref(&characters),&requests,&problems,1.0/60)
                     weight,_,_,_,_,_,_:=modifier_influence(core.ref(&modifiers),core.entity_make(count,1),.IK,base.name_hash("hand"))
                     sink+=weight
                 }

@@ -260,15 +260,16 @@ world_diff :: proc(info:^World_Info,a,b:rawptr,buf:[]byte) -> (storage,text:stri
 }
 
 // Takes every entity and row of a World, and its storages derived from them
-// go back to their start: the settings, the storages that say keep and those
-// that are not copied stay. False without memory: the World as it was.
+// go back to their start, including scratch. The application owns the World_Id
+// until detach. False without memory leaves the World as it was.
 world_clear :: proc(info:^World_Info,world:rawptr) -> bool {
     if !entities_clear(entities_of(info,world)) {return false}
     for &t in info.tables {
         if t.place==.World {raw_clear(table_of(world,&t))}
     }
-    for &s in info.storages {
-        if s.place!=.World || s.keep || s.setting!=.None || s.local {continue}
+    identity:=settles(info).world_id
+    for &s,index in info.storages {
+        if s.place!=.World || s.keep || s.setting!=.None || index==identity {continue}
         value:=storage_of(world,&s)
         if s.procs.reset!=nil {
             s.procs.reset(value)

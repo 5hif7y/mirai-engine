@@ -30,8 +30,8 @@ servers). On failure it returns the `App_Error` and its cause (temporary allocat
   to real-time pacing.
 - **Worlds:** multiple worlds share `Shared` with independent
   [`core.Time`](core.md#core-storages). `app_world_create` allocates an initialized world +
-  `core.World_Id` + `by_world` attachments (`nil` on OOM); `app_world_free` runs `release`
-  phase, detaches `by_world`, and frees. Helpers: `app_world_id`, `app_world_of`,
+  `core.World_Id` + `life="world_host"` attachments (`nil` on OOM); `app_world_free` runs `release`
+  phase, detaches `life="world_host"`, and frees. Helpers: `app_world_id`, `app_world_of`,
   `app_world_count`, `app_world_storage`, `app_world_ref`, `app_editor_create`/`free`.
 - **Atomic replace:** `app_world_replace(app, dst, src, marks) -> bool` copies into
   `app.scratch` and swaps with `dst` without allocating (`transient` stays in `dst`; `false` on

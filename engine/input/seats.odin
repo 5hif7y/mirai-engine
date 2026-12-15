@@ -148,7 +148,7 @@ seat_local :: #force_inline proc "contextless" (seat:Seat) -> bool {return !seat
 // the run, which the editor sets before the first tick of its runs and a
 // player takes from --players (app.launch.players); 0: one, none on a server.
 // It stays when the world loads another scene or a save.
-@(storage,keep)
+@(storage,life="keep")
 Run_Players :: struct {
     count:int,
 }

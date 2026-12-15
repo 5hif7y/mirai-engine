@@ -25,12 +25,12 @@ Debug_Primitive :: struct {
 // Requests: any library pushes shapes (debug_line, debug_box and the others)
 // and render takes them. Not copied with the world: a rollback does not bring
 // back shapes render already took.
-@(storage,queue,transient)
+@(storage,queue,life="transient")
 Debug_Draw :: struct {queue:core.Queue(Debug_Primitive)}
 
 // The shapes render draws: those that last, with the seconds they have left,
 // and the room of their lines.
-@(storage,transient)
+@(storage,life="transient")
 Debug_Shapes :: struct {
     shapes:[dynamic]Debug_Primitive,
     vertices:[]Debug_Vertex,

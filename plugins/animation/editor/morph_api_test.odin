@@ -15,7 +15,7 @@ import "mirai:std/serial"
 import anim "plugins:animation/runtime"
 
 @(private)
-@(test_world,host="Morph_Api_Test_Shared")
+@(test_world,shared="Morph_Api_Test_Shared")
 Morph_Api_Test_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),
@@ -85,7 +85,9 @@ morph_api_inspects_named_defaults_final_weights_and_sources_and_controls_instanc
     testing.expect_value(t,document.configs.values[0],before);testing.expect_value(t,edits.cursor,cursor)
     testing.expect_value(t,authoring_test_execute(f,"set",`{"entity":"0000000000000012","name":"Smile","value":-1.25}`).code,0)
     playing:=anim.Morph_Playing{entity=mesh,mesh=id,revision=1,path=base.name_hash("Face"),source=document.animations.entities[0],stamp=core.stamp(&document.configs,0)+1}
-    append(&playing.current,f32(-1.25),f32(-.5));append(&document.morphs.states,playing)
+    playing.current=make([]f32,2)
+    playing.current[0],playing.current[1]= -1.25,-.5
+    append(&document.morphs.states,playing)
     resize(&document.morphs.rows,int(core.entity_index(mesh))+1);document.morphs.rows[core.entity_index(mesh)]=1
     testing.expect_value(t,authoring_test_execute(f,"inspect",`{"entity":"0000000000000012","diagnostics":true}`).code,0)
     output=api.json_compact(string(serial.writer_bytes(&f.out)));testing.expect(t,strings.contains(output,`"final_weight":-1.25`) && strings.contains(output,`"evaluated":true`) && !strings.contains(output,`"pending":true`))

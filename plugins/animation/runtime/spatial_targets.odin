@@ -203,7 +203,7 @@ Follow_Binding :: struct {
 }
 
 @(private)
-follow_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,$A),root_transform:mm.Transform,playback:^Playback) -> bool {
+follow_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:Modifier_View,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,$A),root_transform:mm.Transform,playback:^Playback) -> bool {
     if len(pose.follow)==0 {return true}
     if !lib.pose_world(playing_topology(state).parents[:],playing_pose(state,.Local),playing_pose(state,.World),root_transform) {pose_problem(inputs.problems,state.entity);return false}
     valid:=true

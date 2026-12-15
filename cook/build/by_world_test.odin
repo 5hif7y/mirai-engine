@@ -17,8 +17,8 @@ by_world_storages_give_each_function_the_value_of_its_world :: proc(t:^testing.T
     }
     core_file:=project.path(engine,"core","session.odin",allocator=context.temp_allocator)
     source:=`package core
-@(storage,transient) World_Id :: struct {index,generation:u32}
-@(storage,host,by_world) Session :: struct {open:bool}
+@(storage,life="transient") World_Id :: struct {index,generation:u32}
+@(storage,life="world_host") Session :: struct {open:bool}
 session_free :: proc(s:^Session) {}
 @(step="input") session_open :: proc(s:^Session) {}
 @(step="frame") session_look :: proc(s:Ref(Session)) {}
@@ -37,27 +37,27 @@ session_free :: proc(s:^Session) {}
     }
     // A value for each World is of the application, and a function takes it by pointer.
     wrong:=`package core
-@(storage,transient) World_Id :: struct {index,generation:u32}
-@(storage,by_world) Local :: struct {}
-@(storage,host,by_world) Session :: struct {open:bool}
+@(storage,life="transient") World_Id :: struct {index,generation:u32}
+@(storage,life="local") Local :: struct {}
+@(storage,life="world_host") Session :: struct {open:bool}
 @(step="frame") session_read :: proc(s:Session) {}
 `
     testing.expect_value(t,os.write_entire_file(core_file,wrong),nil)
     output=world_generate(&p,context.temp_allocator)
     local,by_value:=false,false
     for message in output.errors {
-        local||=strings.contains(message,"Local is by_world")
+        local||=strings.contains(message,"Local has life=")
         by_value||=strings.contains(message,"session_read receives Session")
     }
     testing.expect(t,local && by_value)
     testing.expect(t,!strings.contains(CUSTOM_ATTRIBUTES,"presentation"))
     guarded:=`package core
 @(storage) Time :: struct {resimulating:bool}
-@(storage,host) Hits :: struct {count:int,items:[dynamic]int}
-@(storage,transient) World_Id :: struct {index,generation:u32}
-@(storage,host,by_world,replay_driver) History :: struct {count:int}
+@(storage,life="host") Hits :: struct {count:int,items:[dynamic]int}
+@(storage,life="transient") World_Id :: struct {index,generation:u32}
+@(storage,life="world_host",replay_driver) History :: struct {count:int}
 @(step="fixed") replay :: proc(h:^History) {h.count+=1}
-@(storage,host,shared,replay_driver="cache") Cache :: struct {key:int}
+@(storage,life="host",shared,replay_driver="cache") Cache :: struct {key:int}
 @(step="fixed") fill :: proc(c:^Cache) {c.key=2}
 @(params) Outputs :: struct {hits:^Hits,time:Time}
 apply :: proc(out:^Hits) {out.count+=1}
@@ -139,20 +139,20 @@ Cells :: [4]Cell
 Index :: map[int]int
 Box :: struct($T:typeid) {value:T}
 @(component) Boxed :: struct {value:Box([]u8)}
-@(component,derived,save) Saved :: struct {by_id:Index}
+@(component,life="save") Saved :: struct {by_id:Index}
 @(component) Rows :: struct {count:int,items:[4]int}
-@(component,save) Unneeded :: struct {}
-@(storage,save) Storage :: struct {}
-@(storage,host,replay_driver) Global :: struct {}
-@(storage,host,shared,replay_driver) Shared :: struct {}
-@(storage,host,replay_driver="cache") Private :: struct {}
+@(component,life="saved") Unneeded :: struct {}
+@(storage,life="save") Storage :: struct {}
+@(storage,life="host",replay_driver) Global :: struct {}
+@(storage,life="host",shared,replay_driver) Shared :: struct {}
+@(storage,life="host",replay_driver="cache") Private :: struct {}
 @(storage) Pool :: struct {items:[dynamic]int}
 `),nil)
     output=world_generate(&p,context.temp_allocator)
     invalid:=[][2]string{
         {"Bag.items","[dynamic]"},{"Pack.contents.items","[dynamic]"},{"Slots.outer.inner.keys","slice"},
-        {"Boxed.value","slice"},{"Saved.by_id","map"},{"Unneeded","derived,save"},{"Storage","derived,save"},
-        {"Global","by_world"},{"Shared","by_world"},{"Private","shared"},
+        {"Boxed.value","slice"},{"Saved.by_id","map"},{"Unneeded","has life"},{"Storage","has life"},
+        {"Global","world_host"},{"Shared","world_host"},{"Private","shared"},
     }
     testing.expectf(t,len(output.errors)==len(invalid),"%v",output.errors)
     for item in invalid {testing.expectf(t,errors_have(output.errors,item[0],item[1]),"%v in %v",item,output.errors)}

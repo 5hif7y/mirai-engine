@@ -36,7 +36,7 @@ import "mirai:ui"
 
 // A game whose tick adds a point to its score, and what its pings push.
 @(private)
-@(test_world,host="Probe_Shared",editor="Probe_Editor")
+@(test_world,shared="Probe_Shared",editor="Probe_Editor")
 Probe_World :: struct {
     using world:Test_World,
     using scene_tables:Test_Scene,

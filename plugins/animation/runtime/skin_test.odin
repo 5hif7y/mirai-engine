@@ -298,8 +298,8 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
     morphs.rows[core.entity_index(draw)]=1
     morphs.frame=1
     append(&morphs.states,Morph_Playing{entity=draw,mesh=id,revision=cache.rigs[0].revision,changed=1})
-    append(&morphs.states[0].current,f32(.5))
-    append(&morphs.states[0].previous,f32(0))
+    test_binding_add(&morphs.states[0].current,f32(.5))
+    test_binding_add(&morphs.states[0].previous,f32(0))
     part_joint:=renderer.scene.skin_joints.data[slot.part_joint_first].current
     for weight in ([3]f32{.5,.5,.25}) {
         if weight!=morphs.states[0].current[0] {

@@ -234,7 +234,7 @@ pose_warp_runtime_binds_the_bones_of_the_body_preserves_source_knee_planes_reuse
         target:=base.name_hash(name) if i>0 else 0
         index:=state.pose_count
         playing_pose_resize(&state,index+1)
-        append(&state.parents,parents[i]);append(&state.targets,target);append(&state.aliases,target);append(&state.rest,rest[i]);playing_pose(&state,.Local)[index]=rest[i];
+        test_binding_add(&state.parents,parents[i]);test_binding_add(&state.targets,target);test_binding_add(&state.aliases,target);test_binding_add(&state.rest,rest[i]);playing_pose(&state,.Local)[index]=rest[i];
     }
     // Its pelvis, spine and leg are those of the body of its skeleton.
     state.body[.Pelvis],state.body[.Hip_L],state.body[.Knee_L],state.body[.Foot_L],state.body[.Neck]=1,2,3,4,6

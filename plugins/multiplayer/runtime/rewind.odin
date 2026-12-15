@@ -42,7 +42,7 @@ Rewind_Frame :: struct {
 // Server: the poses of the entities with Rewind, a frame per tick in a ring as
 // deep as the history of the session (session_history) and one more for the
 // tick being written. It is of this end: neither copied with the world nor sent.
-@(storage,host,by_world)
+@(storage,life="world_host")
 Rewind_History :: struct {
     frames:[]Rewind_Frame, // by tick modulo its length
     poses:[]Rewind_Pose,   // of every frame

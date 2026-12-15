@@ -10,7 +10,7 @@ import "mirai:std/serial"
 
 // The settings of a project: a section per setting, named by its type and
 // written by its schema like the manifest. A setting is a storage of a
-// library marked @(storage,setting): the engine, a plugin and the game each
+// library marked @(storage,life="setting"): the engine, a plugin and the game each
 // declare their own, and the editor shows them all.
 //
 // They come in layers. Under all of them are the values of the code; over
@@ -19,7 +19,7 @@ import "mirai:std/serial"
 // shares, never versioned), over it the file of the project, and on top, in
 // a game that runs, the options the player chose (settings.mirai in the
 // folder of the player: App.options). The files of the engine and of the
-// player hold only the settings of the machine (@(storage,setting="machine")),
+// player hold only the settings of the machine (@(storage,life="machine")),
 // the preferences of whoever uses the engine or plays there; the project may
 // set any. Each file holds only the fields that differ from what the layers
 // under it leave, so a change of the engine reaches every project that does

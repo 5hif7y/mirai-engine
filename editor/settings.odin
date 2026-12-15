@@ -17,12 +17,11 @@ import "mirai:std/serial"
 import "mirai:editor/kit"
 import "mirai:ui"
 
-// The settings: a section per @(storage,setting) of the engine, the active
+// The settings: a section per @(storage,life="setting") of the engine, the active
 // plugins and the game, with the rows of the Details panel. The dialog edits
 // a layer of them (project.Settings_Layer): the project, whose values are
-// those of the edited World, or of the application for a setting of the
-// Shared, or the one of the engine on this machine, which holds only the
-// settings of the machine (@(storage,setting="machine")) and which every
+// those of the edited World, or the engine on this machine, which holds only the
+// settings of the machine (@(storage,life="machine")) and which every
 // project follows in what it does not set. A change takes effect at once and
 // goes to the file of its layer when the gesture that makes it ends; a Play
 // and the game read the files when they make their worlds.
@@ -85,13 +84,10 @@ settings_plugins_load :: proc(s:^Session) {
     }
 }
 
-// The settings of the edited World and of the application, as the file names them.
+// The settings of the edited World, as the file names them.
 @(private)
 settings_all :: proc(s:^Session) -> []project.Setting {
-    list:=make([dynamic]project.Setting,context.temp_allocator)
-    append(&list,..host.app_settings(s.info,s.edit_world,.World,s.app.device))
-    append(&list,..host.app_settings(s.info,s.app.shared,.Shared,s.app.device))
-    return list[:]
+    return host.app_settings(s.info,s.edit_world,s.app.device)
 }
 
 // Opens Project Settings, as the File menu does, on the setting of the world named name.
@@ -261,17 +257,13 @@ setting_set :: proc(s:^Session,type:typeid,value:rawptr,save:bool) -> bool {
     return false
 }
 
-// Where the project holds a setting of the world info: the edited World or the
-// application, regardless of which layer the Project Settings dialog shows.
+// The edited World holds the project values regardless of the layer the dialog shows.
 @(private)
 setting_project_data :: proc(s:^Session,storage:int) -> rawptr {
-    info:=&s.info.storages[storage]
-    data:=info.place==.Shared?s.app.shared:s.edit_world
-    return rawptr(uintptr(data)+info.offset)
+    return core.world_storage_at(core.world_ref(s.edit_world,s.info),storage)
 }
 
-// Where the dialog reads and writes a setting of the world info: the edited
-// World or the application, or the values of the engine layer.
+// The dialog edits either the World or the values of the engine layer.
 @(private)
 setting_data :: proc(s:^Session,storage:int) -> rawptr {
     info:=&s.info.storages[storage]
@@ -1111,7 +1103,7 @@ settings_runs_take :: proc(s:^Session,keep:[]bool) {
         for setting,i in list {
             if !keep[i] {continue}
             for info,index in s.info.storages {
-                if info.name==setting.name && info.setting!=.None && info.place==.World {
+                if info.name==setting.name && info.setting!=.None {
                     mem.copy(core.world_storage_at(core.world_ref(r.world,s.info),index),rawptr(uintptr(s.edit_world)+info.offset),info.info.size)
                 }
             }

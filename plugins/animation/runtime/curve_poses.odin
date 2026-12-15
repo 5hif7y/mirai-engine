@@ -89,7 +89,7 @@ curve_same :: proc "contextless" (a,b:Curve_Output) -> bool {return a.target==b.
 // full ones first, then the additive ones, each summed by bone so that the order of the rows does
 // not matter.
 @(private)
-curve_poses_apply :: proc(state:^Playing,playback:^Playback,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,followed:bool,problems:^core.Problems) -> bool {
+curve_poses_apply :: proc(state:^Playing,playback:^Playback,runtime:^Modifier_Runtime,rig:Modifier_View,pose:Pose_Profile,followed:bool,problems:^core.Problems) -> bool {
     if len(pose.curve_poses)>0 && len(runtime.curve_full)<len(playing_pose(state,.Local)) &&
         resize(&runtime.curve_full,len(playing_pose(state,.Local)))!=nil {
         memory_problem(problems,state.entity,"the curve poses of its .character")

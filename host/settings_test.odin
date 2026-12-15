@@ -7,10 +7,10 @@ import "mirai:core"
 import "mirai:project"
 import "mirai:std/base"
 
-@(private) @(storage,setting="machine")
+@(private) @(storage,life="machine")
 Layered :: struct {code,engine,both:i32}
 @(private) LAYERED_DEFAULT :: Layered{code=1,engine=1,both=1}
-@(private) @(storage,setting)
+@(private) @(storage,life="setting")
 Rule :: struct {value:i32}
 @(test_world) @(private) Layered_World :: struct {using world:Test_World,layered:Layered,rule:Rule}
 
@@ -30,12 +30,12 @@ a_world_reads_the_settings_of_the_engine_under_those_of_the_project :: proc(t:^t
     defer test_info_destroy(&info)
     world:Layered_World
     app:=App{info=&info,root=root,engine_root=engine}
-    app_settings_load(&app,&world,.World)
+    app_settings_load(&app,&world)
     testing.expect_value(t,world.layered,Layered{code=1,engine=2,both=3})
     testing.expect_value(t,world.rule,Rule{})
     // A shipped game knows no engine: only its own file.
     app.engine_root=""
-    app_settings_load(&app,&world,.World)
+    app_settings_load(&app,&world)
     testing.expect_value(t,world.layered,Layered{code=1,engine=1,both=3})
 }
 
@@ -57,7 +57,7 @@ the_options_of_the_player_are_the_layer_on_top :: proc(t:^testing.T) {
     defer test_info_destroy(&info)
     world:Layered_World
     app:=App{info=&info,root=root,engine_root=engine,options=player}
-    app_settings_load(&app,&world,.World)
+    app_settings_load(&app,&world)
     testing.expect_value(t,world.layered,Layered{code=7,engine=2,both=3})
     testing.expect_value(t,world.rule,Rule{5})
 
@@ -70,7 +70,7 @@ the_options_of_the_player_are_the_layer_on_top :: proc(t:^testing.T) {
     app.options_kept=true
     testing.expect(t,app_options_save(&app,&world))
     world.layered,world.rule={},{}
-    app_settings_load(&app,&world,.World)
+    app_settings_load(&app,&world)
     testing.expect_value(t,world.layered,Layered{code=1,engine=4,both=3})
     data,_:=os.read_entire_file(options,context.temp_allocator)
     text:=string(data)
@@ -79,8 +79,10 @@ the_options_of_the_player_are_the_layer_on_top :: proc(t:^testing.T) {
     testing.expect(t,!app_options_save(&app,&world))
 }
 
-@(test_world,host="Simulation_Shared") @(private) Simulation_World :: struct {using world:Test_World}
-@(private) Simulation_Shared :: struct {simulation:core.Simulation_Settings}
+@(test_world) @(private) Simulation_World :: struct {
+    using world:Test_World,
+    simulation:core.Simulation_Settings,
+}
 
 // A World is made with the tick rate the settings of the application have
 // then; a rate of zero leaves the step as it was.
@@ -89,16 +91,16 @@ a_world_is_made_with_the_tick_rate_of_the_settings :: proc(t:^testing.T) {
     info,described:=test_info(t,Simulation_World)
     if !described {return}
     defer test_info_destroy(&info)
-    shared:Simulation_Shared
-    if !testing.expect(t,core.world_init(&info,.Shared,&shared,context.allocator)) {return}
-    defer core.world_destroy(&info,.Shared,&shared)
-    app:=App{info=&info,shared=&shared,tick_dt=1}
-    tick_rate_follow(&app)
+    world:Simulation_World
+    if !testing.expect(t,core.world_init(&info,.World,&world,context.allocator)) {return}
+    defer core.world_destroy(&info,.World,&world)
+    app:=App{info=&info,tick_dt=1}
+    tick_rate_follow(&app,&world)
     testing.expect_value(t,app.tick_dt,f32(1)/60)
-    shared.simulation.tick_rate=30
-    tick_rate_follow(&app)
+    world.simulation.tick_rate=30
+    tick_rate_follow(&app,&world)
     testing.expect_value(t,app.tick_dt,f32(1)/30)
-    shared.simulation.tick_rate=0
-    tick_rate_follow(&app)
+    world.simulation.tick_rate=0
+    tick_rate_follow(&app,&world)
     testing.expect_value(t,app.tick_dt,f32(1)/30)
 }

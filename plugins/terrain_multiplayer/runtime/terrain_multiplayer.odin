@@ -39,7 +39,7 @@ NET_READ_SAMPLES :: 8 // samples past what an edit writes that another edit read
 #assert(1+terrain.BRUSH_BYTES<=multiplayer.JOURNAL_BODY && 1+terrain.LAYER_CHANGE_BYTES<=multiplayer.JOURNAL_BODY)
 
 // What a server allows its clients.
-@(storage,setting)
+@(storage,life="setting")
 Terrain_Net_Settings :: struct {
     rate:f32 `mirai:"min=0"`,          // edits a second each client may ask, in bursts of one second; 0: clients do not edit
     reach:f32 `mirai:"min=0,unit=m"`,  // how far from a body its seat drives a client may edit; 0: anywhere
@@ -101,7 +101,7 @@ Net_Rate :: struct {
 }
 
 // One for each World, never copied.
-@(storage,host,by_world,replay_driver)
+@(storage,life="world_host",replay_driver)
 Terrain_Net :: struct {
     journal:multiplayer.Journal,
     sources:[dynamic]Net_Source, // client

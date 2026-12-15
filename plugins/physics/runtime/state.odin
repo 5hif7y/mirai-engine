@@ -15,7 +15,7 @@ import "mirai:std/jobs"
 
 // Capacities of the simulation, read when its world is made; zero takes the
 // default. Where things fall is a Gravity of the world. Changing a capacity afterwards has no effect.
-@(storage,setting)
+@(storage,life="setting")
 Physics_Settings :: struct {
     bodies:i32 `mirai:"section=Capacity,advanced"`,
     shapes,contacts,joints,characters:i32 `mirai:"advanced"`,

@@ -75,13 +75,13 @@ modifier_definition :: proc(pose:^Pose_Profile,kind:Modifier_Kind,slot:int) -> (
 }
 
 @(private)
-modifier_states :: proc(rig:^Modifier_Rig,kind:Modifier_Kind) -> []Modifier_Control_State {
+modifier_states :: proc(rig:Modifier_View,kind:Modifier_Kind) -> []Modifier_Control_State {
     return rig.controls[rig.first[int(kind)]:rig.first[int(kind)+1]]
 }
 
 @(private)
-modifier_control_slot :: proc(rig:^Modifier_Rig,kind:Modifier_Kind,name:u64) -> int {
-    if rig==nil || kind>max(Modifier_Kind) {return -1}
+modifier_control_slot :: proc(rig:Modifier_View,kind:Modifier_Kind,name:u64) -> int {
+    if rig.row==nil || kind>max(Modifier_Kind) {return -1}
     found:=-1
     for &state,slot in modifier_states(rig,kind) {
         if state.name!=name {continue}
@@ -118,15 +118,8 @@ modifier_effector_slot :: proc(pose:Pose_Profile,kind:Modifier_Kind,slot:int,nam
 }
 
 @(private)
-modifier_controls_prepare :: proc(next,old:^Modifier_Rig,pose:Pose_Profile) -> bool {
+modifier_controls_prepare :: proc(next,old:Modifier_View,pose:Pose_Profile) {
     pose:=pose
-    count:=0
-    for kind in Modifier_Kind {
-        next.first[int(kind)]=u16(count)
-        count+=modifier_count(pose,kind)
-    }
-    next.first[len(Modifier_Kind)]=u16(count)
-    if resize(&next.controls,count)!=nil {return false}
     capacity:=0
     for kind in Modifier_Kind {
         for &control,slot in modifier_states(next,kind) {
@@ -146,7 +139,6 @@ modifier_controls_prepare :: proc(next,old:^Modifier_Rig,pose:Pose_Profile) -> b
             }
         }
     }
-    if resize(&next.overrides,capacity)!=nil {return false}
     for &request in old.overrides {
         if request.name==0 {continue}
         slot:=modifier_control_slot(next,request.kind,request.name)
@@ -158,18 +150,17 @@ modifier_controls_prepare :: proc(next,old:^Modifier_Rig,pose:Pose_Profile) -> b
         prior:=modifier_states(old,request.kind)[modifier_control_slot(old,request.kind,request.name)]
         control.base_weight,control.base_enabled=prior.base_weight,prior.base_enabled
     }
-    return true
 }
 
 @(private)
-modifier_override :: proc(rig:^Modifier_Rig,kind:Modifier_Kind,slot:int,effector:int=0) -> ^Modifier_Request {
+modifier_override :: proc(rig:Modifier_View,kind:Modifier_Kind,slot:int,effector:int=0) -> ^Modifier_Request {
     control:=&modifier_states(rig,kind)[slot]
     request:=&rig.overrides[int(control.first_override)+effector]
     return request if request.name!=0 else nil
 }
 
 @(private)
-modifier_target :: proc(rig:^Modifier_Rig,kind:Modifier_Kind,slot:int,definition:^Spatial_Definition,effector:int=0) -> Spatial_Target {
+modifier_target :: proc(rig:Modifier_View,kind:Modifier_Kind,slot:int,definition:^Spatial_Definition,effector:int=0) -> Spatial_Target {
     if entry:=modifier_override(rig,kind,slot,effector);entry!=nil {return entry.target}
     return spatial_compile(definition)
 }

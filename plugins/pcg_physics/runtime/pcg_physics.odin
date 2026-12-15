@@ -34,7 +34,7 @@ PCG_PHYSICS_KEEP_OUT_DEFAULT :: Pcg_Physics_Keep_Out{margin=0.5}
 // On a child that holds a part of the shape its parent keeps points out of.
 // It has no core.Id: a scene never saves it, and the bridge makes it again
 // from the Collider and the Pcg_Physics_Keep_Out of its parent.
-@(component,derived,description="The derived child that keeps the points of the Pcg_Graph out of a part of the Collider of its parent: made again from it, never saved.")
+@(component,life="runtime",description="The derived child that keeps the points of the Pcg_Graph out of a part of the Collider of its parent: made again from it, never saved.")
 Pcg_Keep_Out_Part :: struct {
     piece:u8 `mirai:"readonly"`, // of the pieces of its parent's shape
     hash:u64 `mirai:"readonly"`, // of what it was made from

@@ -21,7 +21,7 @@ Problem :: struct {
 // rollback does not take back what a tick reported and Play starts without
 // the problems of the document. Every library writes it, in the order of the
 // loop. Full, a new problem takes the place of the one reported least recently.
-@(storage,host,by_world,shared,replay_driver)
+@(storage,life="world_host",shared,replay_driver)
 Problems :: struct {
     entries:[PROBLEM_CAPACITY]Problem,
     count:int,

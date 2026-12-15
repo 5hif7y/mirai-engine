@@ -17,7 +17,7 @@ import mm "mirai:std/math"
 // particles.
 
 // The effects the interfaces show, with their clocks.
-@(storage,host,by_world)
+@(storage,life="world_host")
 UI_Particles :: struct {
     effects:[dynamic]UI_Effect,
 }

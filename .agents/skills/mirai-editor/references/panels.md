@@ -316,14 +316,14 @@ from `graphics=Label` / `choices=...` field tags. Applies instantly and saves to
 
 ## Project settings
 
-File > Project settings lists `@(storage,setting)` by origin (Project, Engine, Plugins, Game),
-sections (`section=`) and folded `advanced` fields. Left nav glides cards on section click. Edits
-only the Project layer (Engine layer is written by Graphics, preferences, or `settings.set
-{layer:"engine"}`); Editor category edits machine preferences. Project edits `project.mirai`
-(Game/Window/Build; Build or Plugins toggles trigger editor rebuild/restart). **Input**
-(`input_settings.odin`) edits `Input_Settings` per declared action with device menus and press-to-
-bind listening (writes to active worlds immediately, removes entries matching defaults). API:
-`settings.get`/`set`, `input.get`, `project.get`/`set`.
+File > Project settings lists `@(storage,life="setting")` by origin (Project, Engine, Plugins,
+Game), sections (`section=`) and folded `advanced` fields. Left nav glides cards on section click.
+Edits only the Project layer (Engine layer is written by Graphics, preferences, or
+`settings.set {layer:"engine"}`); Editor category edits machine preferences. Project edits
+`project.mirai` (Game/Window/Build; Build or Plugins toggles trigger editor rebuild/restart).
+**Input** (`input_settings.odin`) edits `Input_Settings` per declared action with device menus and
+press-to- bind listening (writes to active worlds immediately, removes entries matching defaults).
+API: `settings.get`/`set`, `input.get`, `project.get`/`set`.
 
 ## Project panels
 

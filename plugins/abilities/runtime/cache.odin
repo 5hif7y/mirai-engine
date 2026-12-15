@@ -37,7 +37,7 @@ Ability_Span_Cache :: struct {
     any:bool,
 }
 
-@(storage,host)
+@(storage,life="host")
 Ability_Sheets :: struct {
     generation:[3]u32,
     ready:bool,
@@ -54,7 +54,7 @@ Attribute_Check :: struct {
     index:int,
 }
 
-@(storage,transient)
+@(storage,life="transient")
 Ability_Attributes :: struct {
     seen:core.Seen,
     shape:core.Shape,

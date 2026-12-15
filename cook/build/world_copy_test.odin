@@ -23,7 +23,7 @@ Transform :: struct {value:f32}
 Owner :: struct {}
 @(component)
 Id :: struct {value:u64}
-@(storage,transient)
+@(storage,life="transient")
 Local :: struct {socket:rawptr}
 @(storage)
 State :: struct {value:i32}
@@ -33,7 +33,7 @@ Plain :: struct {values:[512]f32}
 Asked :: struct {count:i32}
 @(storage)
 Network :: struct {role:enum {Alone,Client}}
-@(storage,host)
+@(storage,life="host")
 Shown :: struct {value:i32}
 @(params)
 Both :: struct {plain:^Plain,state:Ref(State)}

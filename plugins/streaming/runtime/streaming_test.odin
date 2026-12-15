@@ -412,3 +412,26 @@ moving_sources_and_edited_sections_keep_the_same_residents_as_all_boxes :: proc(
         if stage==9 {testing.expect(t,next>0)}
     }
 }
+
+@(test)
+crossings_ignore_motion_until_the_first_section_arrives :: proc(t:^testing.T) {
+    w:Streaming_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    mover:=core.create(&w.entities)
+    core.add(&w.motions,mover,core.Motion{awake=true})
+    core.add(&w.worlds,mover,core.World_Transform{transform={rotation=1,scale=1}})
+    run :: proc(w:^Streaming_World) {
+        test_world_settle(w)
+        streaming_crossings(core.read(&w.motions),core.read(&w.references),core.read(&w.worlds),
+            core.read(&w.roaming),core.read(&w.carried),core.ref(&w.hierarchy),&w.parents,
+            &w.transforms,&w.places,&w.members,&w.crossings,nil)
+    }
+    run(&w)
+    testing.expect(t,len(w.crossings.homes)==0)
+    section:=core.create(&w.entities)
+    core.add(&w.references,section,scene.Scene_Reference{scene={1,1},loaded={1,1}})
+    run(&w)
+    testing.expect(t,len(w.crossings.homes)>core.entity_index(mover) &&
+        w.crossings.homes[core.entity_index(mover)].entity==mover)
+}

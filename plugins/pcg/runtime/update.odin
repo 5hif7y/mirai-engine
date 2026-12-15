@@ -21,7 +21,7 @@ import mm "mirai:std/math"
 GENERATE_POINTS :: 1 << 18 // candidate points a frame builds, at least one cell
 CELL_COST_MIN :: 64        // points a cell counts for, however few it scatters
 
-@(storage,host,by_world)
+@(storage,life="world_host")
 Pcg_Generated :: struct {
     graphs:[dynamic]Generated_Graph,
     workers:[dynamic]Pcg_Scratch, // by job worker
@@ -225,7 +225,7 @@ pcg_update :: proc(
         entry:=data_find(data.ptr,graph_value.source)
         owner:=ground_owner(grounds.ptr,e)
         world,placed:=core.get(at.worlds,e)
-        if entry==nil || owner==nil || !placed {continue}
+        if entry==nil || owner.row==nil || !placed {continue}
         s:=&entry.source
         if len(s.compiled)!=len(s.layers) {continue}
         frame_pose:=graph_frame(graph_value,world.transform)
@@ -237,7 +237,7 @@ pcg_update :: proc(
         key=base.hash_mix(key,domain_hash)
         key=base.hash64(([^]byte)(&frame_pose)[:size_of(frame_pose)],key)
         gone:=suppressed_owner(suppressions.ptr,e)
-        gone_hash:=gone!=nil?gone.hash:0
+        gone_hash:=gone.row!=nil?gone.hash:0
         graph:=generated_graph(g,e)
         if graph==nil {
             if _,error:=append(&g.graphs,Generated_Graph{entity=e});error!=nil {
@@ -249,13 +249,13 @@ pcg_update :: proc(
         }
         if !graph.pending && graph.key==key && graph.ground==owner.revision && graph.wants==owner.cells_revision && graph.suppressed==gone_hash {continue}
         // The cells it wants, each kept with what it placed.
-        if graph.wants!=owner.cells_revision || len(graph.cells)!=len(owner.cells) {
+        if graph.wants!=owner.cells_revision || len(graph.cells)!=len(ground_wanted(owner)) {
             kept:=0
             for cell in graph.cells {
                 if _,wanted:=ground_wants(owner,cell.coord);wanted {graph.cells[kept]=cell;kept+=1} else {delete(cell.placed)}
             }
             base.truncate(&graph.cells,kept)
-            for want in owner.cells {
+            for want in ground_wanted(owner) {
                 at_cell:=coord_lower(graph.cells[:],want.coord)
                 if at_cell<len(graph.cells) && graph.cells[at_cell].coord==want.coord {continue}
                 if _,error:=inject_at(&graph.cells,at_cell,Generated_Cell{coord=want.coord,placed=make([dynamic]Placed)});error!=nil {break}

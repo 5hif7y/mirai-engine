@@ -28,12 +28,12 @@ Echo :: struct {
 }
 
 // One entry per bus with an echo, the first of a bus being the one that counts.
-@(storage,setting)
+@(storage,life="setting")
 Bus_Echoes :: struct {
     echoes:[ECHO_CAPACITY]Echo `mirai:"trim"`,
 }
 
-@(storage,host)
+@(storage,life="host")
 Echo_Applied :: struct {
     world:core.World_Id,
     settings:core.Seen,

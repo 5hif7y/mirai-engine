@@ -87,7 +87,7 @@ Nav_State :: enum u8 {
 
 // What an agent is doing. Navigation adds it to every Nav_Agent and is its
 // only writer; the game reads it.
-@(component,derived,description="Where the agent goes and the link it crosses.")
+@(component,life="runtime",description="Where the agent goes and the link it crosses.")
 Nav_Path :: struct {
     target:core.Entity `mirai:"readonly"`,
     link_entity:core.Entity `mirai:"readonly,transient"`,
@@ -204,7 +204,7 @@ Nav_Crossings :: struct {
 
 // What the application keeps to move the agents of a world: the search under
 // way and the order of those that wait, and the scratch of the neighbors.
-@(storage,host,by_world,replay_driver)
+@(storage,life="world_host",replay_driver)
 Navigation_Agents :: struct {
     using tracking:Agent_Tracking,
     replay:^Agent_Replay,

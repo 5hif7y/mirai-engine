@@ -18,7 +18,7 @@ Plugin `shapes` (`Runtime`, `Editor`; depends on `physics`): editable polygon + 
   `physics.Collider`, no `core.Id`). `shapes_update` (`fixed frame`, game+editor, before
   `physics_prepare`) rebuilds dirty shapes in parallel (`std/jobs`). Brush dirtiness compares cached
   brush records (not world `Transform` tables); clean worlds do zero work/allocation.
-- `Shapes_Cache` (`host, by_world`, `shapes_release`) owns per-world generated meshes keyed by
+- `Shapes_Cache` (`life="world_host"`, `shapes_release`) owns per-world generated meshes keyed by
   source + ordered brushes (catches rollback). Failures report `shapes.<cause>` and keep prior
   mesh.
 

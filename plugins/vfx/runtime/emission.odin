@@ -35,6 +35,7 @@ Emission :: struct {
 
 // Where an emitter is in the cycle of its effect, and what it started.
 Emitter_Clock :: struct {
+    layer_group:int, // secondary clocks of the primary emitter
     time:f64,             // seconds of this generation; a paused clock stays
     generation:u32,       // a restart starts another: the renderer drops the particles of the one before
     paused:bool,          // nothing moves: neither the clock nor its particles

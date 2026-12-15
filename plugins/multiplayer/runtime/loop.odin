@@ -169,9 +169,7 @@ pump :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App) {
     if !session.opened {
         if session_request(session,world)!=nil {
             settings:Net_Settings
-            if app.shared!=nil {
-                if stored:=core.world_storage_of(core.world_ref(app.shared,world.info,.Shared),Net_Settings);stored!=nil {settings=stored^}
-            }
+            if stored:=core.world_storage_of(world,Net_Settings);stored!=nil {settings=stored^}
             session_start(session,world,app,&settings)
         }
     }

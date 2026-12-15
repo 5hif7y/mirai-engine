@@ -36,7 +36,7 @@ Prefab_Test_World :: struct {
 Prefab_Test_Mark :: struct {seen:i32 `mirai:"transient,hidden"`}
 
 // State only code adds: no save, copy or undo keeps it.
-@(component,derived)
+@(component,life="runtime")
 Prefab_Test_Derived :: struct {ticks:i32 `mirai:"transient"`}
 
 // A component a scene saves and the API writes.

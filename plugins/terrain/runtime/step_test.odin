@@ -504,6 +504,29 @@ terrain_test_physics :: proc(w:^Terrain_Test_World,app:^host.App,time:core.Time=
 }
 
 @(test)
+terrain_first_tick_matches_replay_before_a_source_loads :: proc(t:^testing.T) {
+    assets:host.Assets
+    assets.registry.revision=7
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    worlds:[2]Terrain_Test_World
+    defer for &w in worlds {terrain_test_world_free(&w)}
+    resident:Terrain_Resident
+    defer terrain_resident_free(&resident)
+    settings:=Terrain_Settings{sources=3,resident_distance=77}
+    for &w,i in worlds {
+        if !terrain_test_world_init(t,&w) {return}
+        before:=resident.pass
+        test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,
+            settings,time={playing=true,resimulating=i==1,dt=1.0/60})
+        testing.expect(t,w.data.ready && cap(w.data.entries)>=3 && w.data.settings.samples>0)
+        testing.expect_value(t,w.data.settings.resident_distance,settings.resident_distance)
+        if i==1 {testing.expect_value(t,resident.pass,before)}
+    }
+    testing.expect_value(t,worlds[1].data.settings,worlds[0].data.settings)
+    testing.expect_value(t,worlds[1].data.registry,worlds[0].data.registry)
+}
+
+@(test)
 terrain_copy_republishes_identical_chunks_without_losing_contacts_or_changing_resimulation :: proc(t:^testing.T) {
     for kind in ([2]Source_Kind{.Heightfield,.Volume}) {
     root:=base.test_folder(t,"terrain")

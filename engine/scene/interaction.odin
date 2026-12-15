@@ -47,7 +47,7 @@ Interactor :: struct {
 
 INTERACTOR_DEFAULT :: Interactor{action=max(input.Action)}
 
-@(component,derived,description="The target an Interactor focuses and its hold on it.")
+@(component,life="runtime",description="The target an Interactor focuses and its hold on it.")
 Interaction_State :: struct {
     target:core.Entity,
     instance:u64,        // 0 for an entity, otherwise a stable instance key
@@ -95,7 +95,7 @@ Interaction_Provider :: struct {
     ),
 }
 
-@(storage,host,by_world,shared)
+@(storage,life="world_host",shared)
 Interaction_Providers :: struct {
     providers:[INTERACTION_PROVIDERS_MAX]Interaction_Provider,
     count:u32,

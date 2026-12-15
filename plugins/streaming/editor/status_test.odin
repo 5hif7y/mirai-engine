@@ -9,7 +9,7 @@ import "mirai:host"
 import "mirai:std/base"
 import streaming "plugins:streaming/runtime"
 
-@(test_world,host="Status_Shared")
+@(test_world,shared="Status_Shared")
 Status_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),

@@ -7,7 +7,7 @@ import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
 
-@(storage,host)
+@(storage,life="host")
 Inventory_UI :: struct {provider:host.UI_Bind_Provider}
 INVENTORY_UI_DEFAULT :: Inventory_UI{provider={namespace="inventory",resolve=inventory_bind,paths=inventory_paths}}
 

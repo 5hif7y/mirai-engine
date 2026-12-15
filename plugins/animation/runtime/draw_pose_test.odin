@@ -43,7 +43,7 @@ attachment_and_camera_sample_the_same_draw_pose_as_skinning :: proc(t:^testing.T
     }
     test_world_settle(&w)
     binding:=modifier_rig_add(&w.modifiers,rig)
-    append(&binding.attachments,Attachment_Binding{entity=held,bone=base.name_hash("joint2"),
+    attachment_add(&w.modifiers,binding,Attachment_Binding{entity=held,bone=base.name_hash("joint2"),
         offset=attachment.offset,index=-1})
     problems:core.Problems
     joints:=[1]asset.Rig_Joint{{node=1,inverse_bind=1}}

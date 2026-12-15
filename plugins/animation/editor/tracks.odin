@@ -91,8 +91,8 @@ tracks_choose :: proc(t:^Tracks,entity:core.Entity) {
 
 // Frames per second of the ruler: the ticks of the fixed loop, as the settings of the project have them.
 tracks_rate :: proc(s:^editor.Session) -> f32 {
-    if s.app!=nil && s.app.shared!=nil {
-        if settings:=core.world_storage_of(core.world_ref(s.app.shared,s.app.info,.Shared),core.Simulation_Settings);settings!=nil && settings.tick_rate>0 {return f32(settings.tick_rate)}
+    if s.edit_world!=nil {
+        if settings:=core.world_storage_of(core.world_ref(s.edit_world,s.info),core.Simulation_Settings);settings!=nil && settings.tick_rate>0 {return f32(settings.tick_rate)}
     }
     return f32(core.SIMULATION_SETTINGS_DEFAULT.tick_rate)
 }

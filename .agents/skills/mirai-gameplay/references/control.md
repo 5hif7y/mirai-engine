@@ -16,7 +16,7 @@ A **seat** (`Seat{slot, remote, body}`) is a player — local (`seat_local`) or 
 
 `input_seats` (`fixed`, `input`) creates local seats and updates tick actions.
 
-- **Local count**: `Run_Players` (`keep`; Play selector or `--players`, default 1; 0 on a
+- **Local count**: `Run_Players` (`life="keep"`; Play selector or `--players`, default 1; 0 on a
   dedicated server unless `--players n`). Reuses scene seats per slot or spawns them at runtime.
 - **Devices**: keyboard/mouse go to `Seats.focus`; 1 local player gets all gamepads, multiple get
   gamepad `i` -> slot `i`.

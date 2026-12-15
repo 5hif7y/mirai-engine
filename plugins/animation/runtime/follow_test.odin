@@ -24,11 +24,11 @@ follow_rig :: proc(playback:^Playback,entity:core.Entity,skeleton:u64,names:[]st
             strings.write_string(&path,names[at])
         }
         target:=base.name_hash(strings.to_string(path)) if i>0 else 0
-        append(&state.parents,parents[i]);append(&state.targets,target);append(&state.aliases,base.name_hash(name) if i>0 else 0)
+        test_binding_add(&state.parents,parents[i]);test_binding_add(&state.targets,target);test_binding_add(&state.aliases,base.name_hash(name) if i>0 else 0)
         index:=state.pose_count
         playing_pose_resize(&state,index+1)
-        append(&state.rest,rest[i]);playing_pose(&state,.Local)[index]=rest[i];playing_pose(&state,.Sampled)[index]=rest[i];playing_pose(&state,.Previous)[index]=rest[i];
-        append(&state.bindings,Binding{target=target,entity=entity if i==0 else core.NONE,parent=parents[i]})
+        test_binding_add(&state.rest,rest[i]);playing_pose(&state,.Local)[index]=rest[i];playing_pose(&state,.Sampled)[index]=rest[i];playing_pose(&state,.Previous)[index]=rest[i];
+        test_binding_add(&state.bindings,Binding{target=target,entity=entity if i==0 else core.NONE,parent=parents[i]})
     }
     index:=int(core.entity_index(entity))
     if index>=len(playback.rows) {resize(&playback.rows,index+1)}
@@ -71,9 +71,9 @@ a_head_of_its_own_skeleton_follows_the_body_and_its_curves_pose_its_face_without
     playing_pose(leader,.Local)[5].rotation=mm.quat_axis_angle({0,1,0},.4)
     jaw_own:=mm.quat_axis_angle({0,1,0},.1)
     playing_pose(follower,.Local)[4].rotation=jaw_own
-    append(&leader.curves,Curve_Output{target=base.name_hash("jawOpen"),property=.Float,value={1,0,0,0},weight=1});leader.curves_ready=true
-    append(&follower.curves,Curve_Output{target=base.name_hash("jawOpen"),property=.Float,value={.1,0,0,0},weight=1})
-    append(&follower.curves,Curve_Output{target=base.name_hash("blink"),property=.Float,value={1,0,0,0},weight=1})
+    test_binding_add(&leader.curves,Curve_Output{target=base.name_hash("jawOpen"),property=.Float,value={1,0,0,0},weight=1});leader.curves_ready=true
+    test_binding_add(&follower.curves,Curve_Output{target=base.name_hash("jawOpen"),property=.Float,value={.1,0,0,0},weight=1})
+    test_binding_add(&follower.curves,Curve_Output{target=base.name_hash("blink"),property=.Float,value={1,0,0,0},weight=1})
     head_sampled:[6]mm.Transform;copy(head_sampled[:],playing_pose(follower,.Local))
 
     // The capture curve the body plays opens the jaw of the head by a pose of its face: the head
@@ -173,7 +173,7 @@ full_curve_poses_blend_before_additive_ones_in_any_order_without_stable_allocati
     state:=constraint_playing(core.ref(&playback),face)
     values:=[3]f32{1,.9,.4}
     for name,i in ([3]string{"jawOpen","smile","jawClose"}) {
-        append(&state.curves,Curve_Output{target=base.name_hash(name),property=.Float,value={values[i],0,0,0},weight=1})
+        test_binding_add(&state.curves,Curve_Output{target=base.name_hash(name),property=.Float,value={values[i],0,0,0},weight=1})
     }
     slice.sort_by(state.curves[:],curve_order)
     modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)

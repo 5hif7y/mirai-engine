@@ -79,7 +79,7 @@ Replicate :: struct {
 REPLICATE_DEFAULT :: Replicate{priority=1,radius=1}
 
 // What the network knows of an entity it replicates: its object. Only this library writes it.
-@(component,derived)
+@(component,life="runtime")
 Net_Link :: struct {
     object:Object `mirai:"transient,readonly,local"`,
 }
@@ -148,7 +148,7 @@ Driver_State :: struct {
 }
 
 // Tuning of the session; 0 takes the default. Read when the network opens.
-@(storage,host,setting)
+@(storage,life="setting")
 Net_Settings :: struct {
     protocol_id:u32,
     version:u32,
@@ -213,7 +213,7 @@ Outgoing_Part :: struct {
 
 // Not copied with the world: a correction that brings back an older copy
 // keeps what waits to be sent.
-@(storage,queue,transient)
+@(storage,queue,life="transient")
 Net_Outbox :: struct {
     queue:core.Queue(Outgoing),
     bytes:[dynamic]u8,
@@ -227,7 +227,7 @@ Net_Outbox :: struct {
 // the server: the earliest goes back and runs again in the same frame
 // (net_rewind), when the history and the budget allow it. Not copied with the
 // world: a correction does not take back what was asked.
-@(storage,queue,transient)
+@(storage,queue,life="transient")
 Net_Rewinds :: struct {queue:core.Queue(u32)}
 
 rewind :: proc(rewinds:^Net_Rewinds,tick:u32) {core.push(&rewinds.queue,tick)}
@@ -253,7 +253,7 @@ Remote_Input :: struct {
 // The connections stay when a scene replaces the world, and so do their seats.
 // An entry by the index of its connection, as the host numbers them; a free
 // one has no connection.
-@(storage,keep)
+@(storage,life="keep")
 Remote_Inputs :: struct {entries:[dynamic]Remote_Input}
 
 // Server: the seat of a player who left, off (core.Disabled) until that player
@@ -315,14 +315,14 @@ Net_Gone :: struct {
 // network makes the first time a client of this world connects and keeps in
 // the profile of the player (the save library writes it), so that the player
 // gets its seat back after the game closes. Only the network writes it.
-@(storage,persist)
+@(storage,life="persist")
 Net_Identity :: struct {secret:[2]u64}
 
 // Client: an entity this client made in a tick for what the server makes too
 // (predict_spawn, predict_kept). The replica the server sends for it takes it;
 // when none does within the history, one the replica would own goes, and one
 // a library keeps loses only this mark. Only the network writes it.
-@(component,derived,description="An entity this client made ahead of its server: the replica the server sends takes it, or it goes.")
+@(component,life="runtime",description="An entity this client made ahead of its server: the replica the server sends takes it, or it goes.")
 Predicted_Spawn :: struct {
     tick:u64 `mirai:"transient,readonly"`,
     kept:bool `mirai:"transient,readonly"`, // the library that made it keeps it: it outlives its replica

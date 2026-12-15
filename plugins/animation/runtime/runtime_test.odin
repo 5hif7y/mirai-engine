@@ -79,8 +79,8 @@ direct_clip_weights_preserve_zero_full_and_partial_trs_without_allocations :: pr
     }})
     if !testing.expect(t,clip!=0) {return}
     state:=Playing{clip=0};defer playing_free(&state)
-    append(&state.bindings,Binding{target=target,driven={.Position,.Rotation,.Scale}})
-    append(&state.rest,rest)
+    test_binding_add(&state.bindings,Binding{target=target,driven={.Position,.Rotation,.Scale}})
+    test_binding_add(&state.rest,rest)
     playing_pose_resize(&state,1)
     playing_pose(&state,.Local)[0]=rest
     lib.fader_play(&state.fader,clip)
@@ -160,8 +160,8 @@ layer_fixture :: proc(t:^testing.T,content:^host.Content_Animation) -> Playing {
     targets:=[4]u64{0,hip,arm,leg}
     parents:=[4]i32{-1,0,1,0}
     for target,i in targets {
-        append(&state.bindings,Binding{target=target,entity=core.NONE,driven={.Position},parent=parents[i]})
-        append(&state.parents,parents[i]);append(&state.targets,target);append(&state.rest,mm.TRANSFORM_IDENTITY)
+        test_binding_add(&state.bindings,Binding{target=target,entity=core.NONE,driven={.Position},parent=parents[i]})
+        test_binding_add(&state.parents,parents[i]);test_binding_add(&state.targets,target);test_binding_add(&state.rest,mm.TRANSFORM_IDENTITY)
     }
     playing_pose_resize(&state,4)
     return state
@@ -249,8 +249,8 @@ chain_fixture :: proc(t:^testing.T,content:^host.Content_Animation,bones:[]strin
     state=Playing{entity=core.entity_make(1,1),clip=-1}
     for i in 0..=len(bones) {
         target:=base.name_hash(bones[i-1]) if i>0 else 0;parent:=i32(i-1)
-        append(&state.bindings,Binding{target=target,entity=core.NONE,driven={.Position,.Rotation},parent=parent})
-        append(&state.parents,parent);append(&state.targets,target);append(&state.rest,mm.TRANSFORM_IDENTITY)
+        test_binding_add(&state.bindings,Binding{target=target,entity=core.NONE,driven={.Position,.Rotation},parent=parent})
+        test_binding_add(&state.parents,parent);test_binding_add(&state.targets,target);test_binding_add(&state.rest,mm.TRANSFORM_IDENTITY)
     }
     playing_pose_resize(&state,len(bones)+1)
     return
@@ -395,4 +395,13 @@ animation_bind_is_transactional_when_allocations_fail_and_stops_at_nested_player
     testing.expect_value(t,state_get(&failed,root),(^Playing)(nil))
     context=saved_context
     playback_free(&failed)
+}
+
+@(private)
+test_binding_add :: proc(values:^[]$T,more:..T) {
+    next:=make([]T,len(values^)+len(more))
+    copy(next,values^)
+    copy(next[len(values^):],more)
+    delete(values^)
+    values^=next
 }

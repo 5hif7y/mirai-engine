@@ -207,7 +207,7 @@ action_bindings :: proc "contextless" (a:^Action_Bindings) -> []Input_Binding {
 
 // The actions of the project and their bindings, by value of Action: the
 // defaults of the code with Input_Settings over them.
-@(storage,shared,keep)
+@(storage,shared,life="keep")
 Input_Map :: struct {
     actions:[ACTION_CAPACITY]Action_Bindings,
     declared:Action_Mask,
@@ -225,7 +225,7 @@ Actions :: struct {
 
 // Presentation actions of each local slot: edges and deltas last one frame,
 // not one fixed tick.
-@(storage,keep)
+@(storage,life="keep")
 Frame_Actions :: struct {
     slots:[LOCAL_CAPACITY]Actions,
     awaiting_view:bool,

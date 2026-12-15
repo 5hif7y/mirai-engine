@@ -19,7 +19,7 @@ import "mirai:std/base"
 AUTOSAVE :: "autosave" // autosaves are the slots "autosave 1" to "autosave <Save_Settings.autosave_slots>"
 
 // How the game saves by itself.
-@(storage,setting)
+@(storage,life="setting")
 Save_Settings :: struct {
     autosave_interval:f32 `mirai:"min=0,unit=s"`, // of play since the last save; 0: no autosave by time
     autosave_scene:bool,   // when a scene replaces the one the world was
@@ -32,7 +32,7 @@ SAVE_SETTINGS_DEFAULT :: Save_Settings{autosave_slots=3}
 // The game being played: what a slot keeps besides the world, and loading it
 // brings back. The game asks with request_new_game, request_end_game and
 // request_label.
-@(storage,keep)
+@(storage,life="keep")
 Save_Game :: struct {
     played:f64, // seconds of play: of the frames while the game is on and the clock runs
     saved:f64,  // played when it was last saved or loaded

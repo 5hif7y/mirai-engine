@@ -23,7 +23,7 @@ BUDGET_SPEED :: 2
 BUDGET_LONGEST :: .25
 // The level of detail of the rigs in the fixed tick goes by their distance to the simulation
 // sources (Rig_Lod); 0 in cadence_near and cosmetic_distance evaluates every rig in full.
-@(storage,setting)
+@(storage,life="setting")
 Animation_Budget_Config :: struct {
     max_palette_updates:u32 `mirai:"advanced"`,job_grain:u16 `mirai:"advanced"`,parallel:bool `mirai:"advanced"`,
     cosmetic_distance:f32 `mirai:"min=0,unit=m"`, // past it from every source, a rig leaves out its grounding, bone dynamics and twists

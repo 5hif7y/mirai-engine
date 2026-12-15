@@ -13,9 +13,9 @@ import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
 
-@(private) @(storage,setting="machine") Layer_Setting :: struct {quality:i32,scale:f32}
+@(private) @(storage,life="machine") Layer_Setting :: struct {quality:i32,scale:f32}
 @(private) LAYER_SETTING_DEFAULT :: Layer_Setting{quality=1,scale=1}
-@(private) @(storage,setting) Layer_Rule :: struct {count:i32}
+@(private) @(storage,life="setting") Layer_Rule :: struct {count:i32}
 @(test_world,editor="Layer_Editor") @(private) Layer_World :: struct {using world:Test_World,setting:Layer_Setting,rule:Layer_Rule}
 @(private) Layer_Editor :: struct {api:Api}
 
@@ -197,7 +197,7 @@ settings_are_written_by_layer_and_the_project_wins :: proc(t:^testing.T) {
     testing.expect_value(t,error.code,api.INVALID_PARAMS)
 }
 
-@(private) @(storage,setting) Advanced_Setting :: struct {
+@(private) @(storage,life="setting") Advanced_Setting :: struct {
     shown:bool `mirai:"section=Rules"`,
     pool:bool `mirai:"advanced"`,
     budget:bool `mirai:"section=Limits,advanced"`,

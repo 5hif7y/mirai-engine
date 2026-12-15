@@ -27,7 +27,7 @@ morph_weights_compose_the_mesh_the_default_the_curve_and_the_overrides_without_a
         {target=base.name_hash("Face/@morph/Smile"),property=.Float,value={.75,0,0,0},weight=.5},
     }
     source:=Playing{seen=4,curves_ready=true}
-    append(&source.curves,..curves[:])
+    test_binding_add(&source.curves,..curves[:])
     defer delete(source.curves)
     // The curve, over the default by its weight.
     testing.expect(t,morph_compose(&state,rig,config,&source))
@@ -62,11 +62,11 @@ morph_weights_compose_the_mesh_the_default_the_curve_and_the_overrides_without_a
     content:=host.Content_Animation{morphs=morphs}
     named:=Morph_Playing{};defer morph_playing_free(&named)
     imported:=Playing{seen=4,curves_ready=true};defer delete(imported.curves)
-    append(&imported.curves,Curve_Output{target=base.name_hash("Armature/Body/@morph/Smile"),property=.Float,value={.6,0,0,0},weight=1})
+    test_binding_add(&imported.curves,Curve_Output{target=base.name_hash("Armature/Body/@morph/Smile"),property=.Float,value={.6,0,0,0},weight=1})
     testing.expect(t,morph_bind(&named,rig,{},base.HASH_SEED,1) && named.by_name && morph_compose(&named,rig,{},&imported,&content) && abs(named.current[0]-.6)<1e-6)
     // A curve named as the target, as face captures name them, read again as it changes.
     face:=Playing{seen=4,curves_ready=true};defer delete(face.curves)
-    append(&face.curves,Curve_Output{target=base.name_hash("Smile"),property=.Float,value={.3,0,0,0},weight=1})
+    test_binding_add(&face.curves,Curve_Output{target=base.name_hash("Smile"),property=.Float,value={.3,0,0,0},weight=1})
     testing.expect(t,morph_compose(&named,rig,{},&face) && abs(named.current[0]-.3)<1e-6)
     face.curves[0].value.x=.7
     testing.expect(t,morph_compose(&named,rig,{},&face) && abs(named.current[0]-.7)<1e-6)
@@ -89,10 +89,10 @@ a_head_that_follows_a_body_reads_its_own_curves_and_else_those_of_the_body :: pr
     testing.expect(t,morph_bind(&state,rig,{},base.HASH_SEED,1) && state.by_name)
     head:=Playing{asset={1,1},generation=1,seen=4,curves_ready=true};defer delete(head.curves)
     body:=Playing{asset={2,2},generation=1,seen=4,curves_ready=true};defer delete(body.curves)
-    append(&head.curves,Curve_Output{target=base.name_hash("jawOpen"),property=.Float,value={},weight=0})
-    append(&head.curves,Curve_Output{target=base.name_hash("blink"),property=.Float,value={.8,0,0,0},weight=1})
-    append(&body.curves,Curve_Output{target=base.name_hash("jawOpen"),property=.Float,value={.6,0,0,0},weight=1})
-    append(&body.curves,Curve_Output{target=base.name_hash("blink"),property=.Float,value={.3,0,0,0},weight=1})
+    test_binding_add(&head.curves,Curve_Output{target=base.name_hash("jawOpen"),property=.Float,value={},weight=0})
+    test_binding_add(&head.curves,Curve_Output{target=base.name_hash("blink"),property=.Float,value={.8,0,0,0},weight=1})
+    test_binding_add(&body.curves,Curve_Output{target=base.name_hash("jawOpen"),property=.Float,value={.6,0,0,0},weight=1})
+    test_binding_add(&body.curves,Curve_Output{target=base.name_hash("blink"),property=.Float,value={.3,0,0,0},weight=1})
     Case :: struct {head,body:bool,weights:[3]f32,why:string}
     cases:=[]Case{
         {true,true,{.6,.8,.1},"the body opens the jaw the head does not play, the head blinks its own"},
@@ -193,7 +193,7 @@ animation_morph_follows_its_mesh_and_its_weights_and_reads_the_curves_of_its_rig
     // The curves of the animated ancestor drive it.
     pose:=state_get(&playback,rig_entity)
     pose.seen,pose.curves_ready=playback.frame,true
-    append(&pose.curves,Curve_Output{target=base.name_hash("Face/@morph/Smile"),property=.Float,value={.9,0,0,0},weight=1})
+    test_binding_add(&pose.curves,Curve_Output{target=base.name_hash("Face/@morph/Smile"),property=.Float,value={.9,0,0,0},weight=1})
     morph_test_step(&w,&playback,&cache,&state,&app)
     testing.expect_value(t,state.states[0].current[0],f32(.9))
     testing.expect_value(t,state.states[0].previous[0],f32(.25))
@@ -282,7 +282,7 @@ a_settled_morph_composes_again_only_when_its_binding_or_its_curves_move :: proc(
         case .Curve:
             pose:=state_get(&playback,rig_entity)
             pose.seen,pose.curves_ready=playback.frame,true
-            append(&pose.curves,Curve_Output{target=base.name_hash("Face/@morph/Smile"),property=.Float,value={.9,0,0,0},weight=1})
+            test_binding_add(&pose.curves,Curve_Output{target=base.name_hash("Face/@morph/Smile"),property=.Float,value={.9,0,0,0},weight=1})
         }
         morph_test_step(&w,&playback,&cache,&state,&app)
         playing:=&state.states[0]
@@ -318,7 +318,7 @@ skinned_morph_weights_are_written_only_while_they_move :: proc(t:^testing.T) {
     for &step,i in steps {
         if step.composed && len(playback.states)==0 {
             append(&playback.states,Morph_Playing{entity=entity,mesh=rig.id,revision=rig.revision})
-            resize(&playback.states[0].current,2);resize(&playback.states[0].previous,2)
+            binding_size(&playback.states[0].current,2);binding_size(&playback.states[0].previous,2)
             playback.rows[core.entity_index(entity)]=1
         }
         if step.composed {

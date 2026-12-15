@@ -49,25 +49,22 @@ Interaction_Owner :: struct {
     inverse:mm.Mat4,
     cell_size:f32,
     extent:[2]f32, // maximum reach plus displacement in the graph's XZ plane
-    cells:[dynamic]Interaction_Cell, // sorted by coord_before
-    entries:[dynamic]Interaction_Entry,
+    cells:int, // sorted by coord_before
+    entries:int,
 }
 
 @(storage,shared)
 Foliage_Interactions :: struct {
     owners:[dynamic]Interaction_Owner,
+    cells:core.Pool(Interaction_Cell),
+    entries:core.Pool(Interaction_Entry),
     overrides:[dynamic]Foliage_Layer_Interactable,
     overrides_revision:u64,
     structure:u64, // of host.Assets.structure when prefab Interactables were read
 }
 
 foliage_interactions_destroy :: proc(fi:^Foliage_Interactions) {
-    for &owner in fi.owners {
-        delete(owner.cells)
-        delete(owner.entries)
-    }
-    delete(fi.owners)
-    delete(fi.overrides)
+    core.value_free(fi,type_info_of(Foliage_Interactions))
     fi^={}
 }
 
@@ -119,8 +116,9 @@ foliage_interaction_find :: proc(fi:core.Ref(Foliage_Interactions),target:core.E
     if fi.ptr==nil || target==core.NONE || instance==0 {return}
     for &owner in fi.owners {
         if owner.entity!=target {continue}
-        for cell in owner.cells {
-            for entry in owner.entries[cell.first:][:cell.count] {
+        cells,entries:=core.pool_items(&fi.cells,owner.cells),core.pool_items(&fi.entries,owner.entries)
+        for cell in cells {
+            for entry in entries[cell.first:][:cell.count] {
                 if entry.candidate.instance!=instance {continue}
                 return Foliage_Found{
                     plant={target,cell.coord,entry.id},
@@ -168,20 +166,21 @@ foliage_interaction_query :: proc(
     fi:=core.world_storage_read_of(w,Foliage_Interactions).ptr
     if fi==nil || len(fi.owners)==0 {return}
     for &owner in fi.owners {
-        if len(owner.cells)==0 || !(owner.cell_size>0) {continue}
+        cells,entries:=core.pool_items(&fi.cells,owner.cells),core.pool_items(&fi.entries,owner.entries)
+        if len(cells)==0 || !(owner.cell_size>0) {continue}
         center:=mm.mat4_point(owner.inverse,reach_origin).xz
         first,last,ok:=cell_window(owner.cell_size,center-owner.extent,center+owner.extent)
         if !ok {continue}
-        at:=owner_cell_lower(owner.cells[:],first)
-        for at<len(owner.cells) {
-            cell:=owner.cells[at]
+        at:=owner_cell_lower(cells[:],first)
+        for at<len(cells) {
+            cell:=cells[at]
             if cell.coord.y>last.y {break}
             if cell.coord.x<first.x || cell.coord.x>last.x {
                 z:=cell.coord.y+(cell.coord.x>last.x?1:0)
-                at=owner_cell_lower(owner.cells[:],{first.x,z})
+                at=owner_cell_lower(cells[:],{first.x,z})
                 continue
             }
-            for &entry in owner.entries[cell.first:][:cell.count] {visit(user,entry.candidate)}
+            for &entry in entries[cell.first:][:cell.count] {visit(user,entry.candidate)}
             at+=1
         }
     }
@@ -218,8 +217,8 @@ foliage_interactions_update :: proc(
         owner:=&fi.owners[i]
         graph,graphed:=core.get(graphs,owner.entity)
         if core.has(foliages,owner.entity) && graphed && graph.source==owner.source && !(kept!=nil && core.has(kept,owner.entity)) {continue}
-        delete(owner.cells)
-        delete(owner.entries)
+        core.pool_resize(&fi.cells,&owner.cells,0)
+        core.pool_resize(&fi.entries,&owner.entries,0)
         unordered_remove(&fi.owners,i)
     }
     Layer_Rule :: struct {id:u32,item:scene.Interactable,active:bool}
@@ -249,8 +248,8 @@ foliage_interactions_update :: proc(
         owner.overrides_revision=fi.overrides_revision
         owner.transform=frame
         owner.cell_size=entry.source.info.cell_size
-        clear(&owner.cells)
-        clear(&owner.entries)
+        core.pool_resize(&fi.cells,&owner.cells,0)
+        core.pool_resize(&fi.entries,&owner.entries,0)
         owner.extent={}
         inverse,invertible:=mm.transform_inverse_matrix(frame)
         if !invertible {continue}
@@ -278,7 +277,7 @@ foliage_interactions_update :: proc(
         if !any_layer {continue}
         for &cell in gen.cells {
             if !cell.built || len(cell.placed)==0 {continue}
-            first:=u32(len(owner.entries))
+            first:=u32(len(core.pool_items(&fi.entries,owner.entries)))
             for p in cell.placed {
                 rule:Layer_Rule
                 for r in rules {if r.id==p.layer {rule=r;break}}
@@ -289,7 +288,7 @@ foliage_interactions_update :: proc(
                 delta:=mm.mat4_point(inverse,point).xz-p.position.xz
                 if !(abs(delta.x)<=max(f32) && abs(delta.y)<=max(f32)) {continue}
                 owner.extent=linalg.max(owner.extent,linalg.abs(delta)+rule.item.reach/scale)
-                append(&owner.entries,Interaction_Entry{
+                core.pool_append(&fi.entries,&owner.entries,Interaction_Entry{
                     candidate={e,foliage_interaction_key(cell.coord,p.id),point,rule.item},
                     id=p.id,
                     layer=p.layer,
@@ -297,11 +296,11 @@ foliage_interactions_update :: proc(
                     transform=tr,
                 })
             }
-            if u32(len(owner.entries))>first {
-                append(&owner.cells,Interaction_Cell{
+            if u32(len(core.pool_items(&fi.entries,owner.entries)))>first {
+                core.pool_append(&fi.cells,&owner.cells,Interaction_Cell{
                     coord=cell.coord,
                     first=first,
-                    count=u32(len(owner.entries))-first,
+                    count=u32(len(core.pool_items(&fi.entries,owner.entries)))-first,
                 })
             }
         }

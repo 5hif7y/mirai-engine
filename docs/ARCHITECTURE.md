@@ -57,13 +57,13 @@ Each `world` has:
   network rollback replace it with `host.app_world_replace`: the copy is made into another world,
   which is then swapped in without allocating, so a copy that runs out of memory leaves nothing
   half done.
-- `Shared`: the `@(storage, host)` storages, belonging to the application and never copied (GPU
-  state, the renderer's scene). What it keeps of each world (the network session, voices,
-  interfaces, derived meshes, its problems) is `by_world`: one value per world, looked up by
-  `core.World_Id`, the handle the application gives it on creation and that copying or swapping
+- `Shared`: the `@(storage,life="host")` storages, belonging to the application and never copied
+  (GPU state, the renderer's scene). What it keeps of each world (the network session, voices,
+  interfaces, derived meshes, its problems) is `life="world_host"`: one value per world, looked up
+  by `core.World_Id`, the handle the application gives it on creation and that copying or swapping
   worlds does not move. Each function receives that of its world, so several worlds in a frame do
-  not step on each other, and it is released in that world's `release` phase.
-  `World` stays plain data copied in blocks; sockets and pointers live outside.
+  not step on each other, and it is released in that world's `release` phase. `World` stays plain
+  data copied in blocks; sockets and pointers live outside.
 - `Editor` (only in `editor_world`): the components and storages of the editor packages.
 - The call of each function, the loops per phase and `info()`.
   `info()` returns the `core.World_Info`, which describes types, tables, storages, functions and
@@ -107,26 +107,31 @@ The field of each type is its `snake_case` name, with the package in front if tw
 - A storage reports occurrences through `core.Events(T)` fields.
 - `@(storage, shared)` admits several writers in loop order.
 - A plain storage is copied and swapped with the world. Opening a scene, save or document
-  resets it. Choose at most one of these lifetimes for a world storage without a setting.
-  - `keep` preserves run state across a clear.
-  - `persist` also stores plain player progress in the profile. Queues and events cannot persist.
-  - `transient` stays in its original world across clear, copy, swap and rollback. Frame input
-    and world identity use it.
-- `@(component,derived)` marks runtime rows. Documents, Add Component, duplication, undo and
-  ordinary saves omit them. Use `@(component,derived,save)` for runtime progress a saved game
+  resets it. Choose at most one `life` value per declaration.
+  - `life="keep"` preserves run state across a clear.
+  - `life="persist"` also stores plain player progress in the profile. Queues and events cannot
+    persist.
+  - `life="transient"` resets scratch on clear and skips copy, swap and rollback. The application
+    retains the world's identity until release.
+- World storage may grow flat pools. Per-entity rows use ranges in `core.Pool(T)` for variable
+  counts. Asset catalogs with copy and free hooks own their source pages by `Asset_Id`.
+  World data excludes maps and procedure pointers.
+- A component defaults to authored scene, Inspector and undo state and is saved in games.
+  Every component lifetime participates in Play and rollback.
+- `@(component,life="runtime")` marks runtime rows. Documents, Add Component, duplication, undo and
+  ordinary saves omit them. Use `@(component,life="save")` for runtime progress a saved game
   must restore. Only saved games include these rows and remap their entity references on load.
   Both kinds can replicate. The field tag `mirai:"transient"` skips that field independently.
   Component rows hold plain data, including inside nested structs and fixed arrays.
-- `@(storage, host)`: a value in `Shared`.
-- `@(storage, host, by_world)`: a value in `Shared` for each `World`, in a `core.By_World`.
+- `@(storage,life="host")`: a value in `Shared`.
+- `@(storage,life="world_host")`: a value in `Shared` for each `World`, in a `core.By_World`.
   Functions receive it like any storage (`^S`, `core.Ref(S)`) and get that of their world; the
   world receives it on creation and loses it after its `release`.
-- `@(storage, setting)`: a project setting; its value comes from `settings.mirai` when the world
-  is created and the editor shows it. With `setting="machine"`, a machine setting, which the
+- `@(storage,life="setting")`: a project setting; its value comes from `settings.mirai` when the
+  world is created and the editor shows it. With `life="machine"`, a machine setting, which the
   engine's file also stores on this machine
-  ([settings](../.agents/skills/mirai-projects/references/projects.md#project-settings)).
-  An application setting may use `host,setting`. A setting survives clear and cannot use
-  `by_world`.
+  ([settings](../.agents/skills/mirai-projects/references/projects.md#project-settings)). Project
+  and machine settings survive clear.
 
 **Storage hooks.** The generator looks in the declaring package for public procedures named
 after the storage in snake case. For `Physics_State`, for example, `physics_state_copy` copies
@@ -208,8 +213,8 @@ The generator rejects with a message:
 - The game loop runs `input`, then `fixed` zero or more times (fixed step; network rollback runs
   it again with `core.Time.resimulating` and it may only touch `World`), and then `frame`, `late`,
   `ui` and `render`. The clock of each world is its `core.Time`, which is copied with it; what
-  belongs to the frame (`core.Frame_Time`, `core.Frame_Input`) is `transient` and a copy does not
-  overwrite it.
+  belongs to the frame (`core.Frame_Time`, `core.Frame_Input`) uses `life="transient"` and a copy
+  does not overwrite it.
 - Generation and checking warn when a fixed step can write host storage during replay, including
   through local aliases and calls with a mutable pointer. Guard writes with `!time.resimulating`.
   Per-world host storages that implement replay or deduplicate its effects can declare

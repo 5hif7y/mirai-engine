@@ -233,7 +233,7 @@ Bind_Test_World :: struct {
 }
 @(private) Bind_Test_Health :: struct {value:f32,most:f32}
 
-@(private) @(storage,setting="machine")
+@(private) @(storage,life="machine")
 Bind_Test_Match :: struct {seconds:f32}
 
 @(test)
@@ -731,7 +731,7 @@ Two_Way_Test_World :: struct {
     using world:Test_World,
     settings:Two_Way_Settings,
 }
-@(private) @(storage,setting="machine")
+@(private) @(storage,life="machine")
 Two_Way_Settings :: struct {
     muted:bool,
     volume:f32,

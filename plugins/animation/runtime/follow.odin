@@ -19,7 +19,7 @@ leader_follow :: proc(state:^Playing,playback:^Playback,inputs:Constraint_Inputs
     }
     bound:=[2]u64{leader.bound,state.bound}
     if state.follow_bound!=bound || len(state.follow)!=len(playing_pose(state,.Local)) {
-        if resize(&state.follow,len(playing_pose(state,.Local)))!=nil {memory_problem(problems,state.entity,"the pose it follows");state.follow_bound={};return false}
+        if !binding_size(&state.follow,len(playing_pose(state,.Local))) {memory_problem(problems,state.entity,"the pose it follows");state.follow_bound={};return false}
         shared,ok:=lib.follow_prepare(playing_skeleton(state),playing_skeleton(leader),playing_topology(state).aliases[:],playing_topology(leader).aliases[:],state.follow[:])
         state.follow_bound={}
         if !ok || shared==0 {

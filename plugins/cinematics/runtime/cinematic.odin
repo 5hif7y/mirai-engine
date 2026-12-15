@@ -39,7 +39,7 @@ Cinematic :: struct {
 
 // The server sends an anchor when playback changes. Each client derives its
 // playback position from that anchor and its own clip.
-@(component,derived,replicated)
+@(component,life="runtime",replicated)
 Cinematic_State :: struct {
     status:Cinematic_Status `mirai:"readonly"`,
     time:f32 `mirai:"readonly,unit=s,local"`,

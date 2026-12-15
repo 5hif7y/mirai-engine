@@ -18,7 +18,7 @@ import mm "mirai:std/math"
 import pcg "plugins:pcg/runtime"
 
 @(private)
-@(test_world,editor="Pcg_Test_Editor",host="Pcg_Test_Shared")
+@(test_world,editor="Pcg_Test_Editor",shared="Pcg_Test_Shared")
 Pcg_Test_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),

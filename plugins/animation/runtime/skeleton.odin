@@ -110,7 +110,7 @@ Skeleton_Content :: struct {
     error:asset.Error, // of the last read; Invalid: no bones
 }
 
-@(storage,host,shared,replay_driver="cache")
+@(storage,life="host",shared,replay_driver="cache")
 Skeleton_Assets :: struct {
     allocator:mem.Allocator,
     contents:[dynamic]Skeleton_Content,
@@ -208,13 +208,13 @@ skeleton_mirror_pairs :: proc(bones:[]asset.Skeleton_Bone,allocator:=context.all
 }
 
 Pose_Topology :: struct {
-    parents:[dynamic]i32,
-    links:[dynamic]lib.Pose_Link,
-    targets,aliases:[dynamic]u64,
-    rest:[dynamic]mm.Transform,
-    mirror_pairs:[dynamic]i32,
-    mirror_corrections:[dynamic]mm.Quat,
-    regions:[dynamic]i8,
+    parents:[]i32,
+    links:[]lib.Pose_Link,
+    targets,aliases:[]u64,
+    rest:[]mm.Transform,
+    mirror_pairs:[]i32,
+    mirror_corrections:[]mm.Quat,
+    regions:[]i8,
 }
 
 Skeleton_Topology :: struct {
@@ -242,7 +242,7 @@ pose_topology_free :: proc(data:^Pose_Topology) {
 
 @(private)
 pose_topology_link :: proc(topology:^Pose_Topology) -> bool {
-    if resize(&topology.links,len(topology.parents))!=nil {return false}
+    if !binding_size(&topology.links,len(topology.parents)) {return false}
     _,ok:=lib.pose_hierarchy_prepare(topology.parents[:],topology.links[:])
     return ok
 }
@@ -255,6 +255,7 @@ skeleton_topology_retain :: proc(topology:^Skeleton_Topology) {
 @(private)
 skeleton_topology_release :: proc(topology:^Skeleton_Topology) {
     if topology==nil || sync.atomic_sub(&topology.refs,1)!=1 {return}
+    context.allocator=topology.allocator
     pose_topology_free(&topology.data)
     delete(topology.sockets)
     free(topology,topology.allocator)
@@ -275,8 +276,8 @@ skeleton_topology_make :: proc(content:^Skeleton_Content) -> (topology:^Skeleton
     next.allocator,next.refs=context.allocator,1
     defer if !ok {skeleton_topology_release(next)}
     count:=len(content.bones)+1
-    if resize(&next.parents,count)!=nil || resize(&next.targets,count)!=nil ||
-        resize(&next.aliases,count)!=nil || resize(&next.rest,count)!=nil {return}
+    if !binding_size(&next.parents,count) || !binding_size(&next.targets,count) ||
+        !binding_size(&next.aliases,count) || !binding_size(&next.rest,count) {return}
     next.parents[0],next.rest[0]=-1,mm.TRANSFORM_IDENTITY
     for &bone,i in content.bones {
         index:=i+1
@@ -291,11 +292,11 @@ skeleton_topology_make :: proc(content:^Skeleton_Content) -> (topology:^Skeleton
         scratch,no_scratch:=make([]mm.Transform,count*2,context.temp_allocator)
         if no_scratch!=nil {return}
         defer delete(scratch,context.temp_allocator)
-        if resize(&next.mirror_pairs,count)!=nil || resize(&next.mirror_corrections,count)!=nil {return}
+        if !binding_size(&next.mirror_pairs,count) || !binding_size(&next.mirror_corrections,count) {return}
         for pair,i in content.mirror {next.mirror_pairs[i+1]=pair+1}
         mirrored:bool
         next.plane,mirrored=lib.mirror_prepare(next.parents[:],next.mirror_pairs[:],next.rest[:],next.mirror_corrections[:],scratch)
-        if !mirrored {clear(&next.mirror_pairs);clear(&next.mirror_corrections)}
+        if !mirrored {delete(next.mirror_pairs);next.mirror_pairs=nil;delete(next.mirror_corrections);next.mirror_corrections=nil}
     }
     if reserve(&next.sockets,len(content.sockets))!=nil {return}
     for &socket in content.sockets {
@@ -305,8 +306,8 @@ skeleton_topology_make :: proc(content:^Skeleton_Content) -> (topology:^Skeleton
     body:=content.body
     for &bone,part in body.bones {if bone>=0 {bone+=1;next.body[part]=bone}}
     if next.body!={} {
-        if resize(&next.regions,count)!=nil {return}
-        if !lib.body_regions(next.parents[:],body,next.regions[:]) {clear(&next.regions);next.body={}}
+        if !binding_size(&next.regions,count) {return}
+        if !lib.body_regions(next.parents[:],body,next.regions[:]) {delete(next.regions);next.regions=nil;next.body={}}
     }
     if content.checked!=0 {
         skeleton_topology_retain(next)
@@ -323,7 +324,7 @@ skeleton_bind :: proc(playback:^Playback,state:^Playing,content:^Skeleton_Conten
     count:=len(topology.rest)
     next:=Playing{shared_topology=topology}
     defer playing_free(&next)
-    if resize(&next.bindings,count)!=nil || !playing_pose_resize(&next,count) {return false}
+    if !binding_size(&next.bindings,count) || !playing_pose_resize(&next,count) {return false}
     next.bindings[0]={entity=state.entity,parent=-1}
     for i in 1..<count {
         target:=topology.targets[i]

@@ -3,7 +3,7 @@
 Connects the data world with [`net`](networking.md): authoritative server, client prediction, and
 rollback (`plugins/multiplayer/runtime`; `import multiplayer "plugins:multiplayer/runtime"`,
 `wire "mirai:net"`). Shares only [`core` tables](#what-another-library-simulates) with physics.
-`Net_Session` is `@(storage,host,by_world)` (outside `World`, survives rollback; fetched outside
+`Net_Session` is `@(storage,life="world_host")` (outside `World`, survives rollback; fetched outside
 the loop via `host.app_world_storage(app, world, Net_Session)`). Types and defaults: `types.odin`.
 
 ## What the game declares

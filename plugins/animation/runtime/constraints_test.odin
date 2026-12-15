@@ -90,11 +90,11 @@ constraint_fixture_state :: proc(entity:core.Entity,locals:[]mm.Transform) -> Pl
     state:=Playing{entity=entity,bound=1}
     for value,i in locals {
         target:=base.name_hash(fmt.tprintf("%d",i+10))
-        append(&state.parents,i32(i)-1);append(&state.targets,target);append(&state.aliases,target);append(&state.rest,value)
+        test_binding_add(&state.parents,i32(i)-1);test_binding_add(&state.targets,target);test_binding_add(&state.aliases,target);test_binding_add(&state.rest,value)
         index:=state.pose_count
         playing_pose_resize(&state,index+1)
         playing_pose(&state,.Local)[index]=value;playing_pose(&state,.Sampled)[index]=value;
-        append(&state.bindings,Binding{target=target,entity=entity,parent=i32(i)-1})
+        test_binding_add(&state.bindings,Binding{target=target,entity=entity,parent=i32(i)-1})
     }
     test_state_world(&state)
     return state
@@ -121,7 +121,7 @@ bone_constraints_solve_world_targets_under_rotated_uneven_parents_and_respect_so
     prepared:=test_modifier_profile(&w.modifiers,&characters,rig,{ik=values[:]})
     socket_config:=Attachment_Binding{entity=socket,bone=base.name_hash("12"),index=-1,offset=mm.TRANSFORM_IDENTITY}
     socket_config.offset.position={0,0,.2}
-    append(&prepared.attachments,socket_config)
+    attachment_add(&w.modifiers,prepared.row,socket_config)
     playback:Playback;defer playback_free(&playback)
     problems:core.Problems
     inputs:=Constraint_Inputs{problems=&problems}

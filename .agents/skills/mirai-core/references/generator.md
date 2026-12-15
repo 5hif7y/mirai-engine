@@ -24,7 +24,7 @@ package).
 
 | Target | Attributes & semantics |
 |---|---|
-| Component | `@(component)` -> `core.Table(T)` per world. Options: `shared` (multi-writer), `locks="Type ..."` (owns `shared` rows), `replicated` / `="owner"` / `="others"` / `="object"` ([multiplayer](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `single` (at most 1 enabled row at index 0 by turn order; section/prefab/joined rows arrive disabled; `@(storage,scene)` rejected), `far` (stays enabled on section unload: `Terrain`, `Foliage`, [unloaded](../../mirai-gameplay/references/libraries.md#scene-references)), `derived` (runtime only), `derived,save` (runtime progress in saved games), `description="..."`. Field line comments populate `Table_Info.fields`. |
+| Component | `@(component)` -> `core.Table(T)` per world. Options: `shared` (multi-writer), `locks="Type ..."` (owns `shared` rows), `replicated` / `="owner"` / `="others"` / `="object"` ([multiplayer](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `single` (at most 1 enabled row at index 0 by turn order; section/prefab/joined rows arrive disabled; `@(storage,scene)` rejected), `far` (stays enabled on section unload: `Terrain`, `Foliage`, [unloaded](../../mirai-gameplay/references/libraries.md#scene-references)), `life="runtime"` (runtime only), `life="save"` (runtime progress in saved games), `description="..."`. Field line comments populate `Table_Info.fields`. |
 | Storage | `@(storage)` holds one value. Options include `shared` (multiple writers), `queue` (many push, owner takes), [lifetimes and hooks](#storage-hooks), and [settings](../../mirai-projects/references/projects.md#project-settings). |
 | Step | `@(step="phases")` (`input`, `fixed`, `frame`, `late`, `ui`, `render`, `release`; `release` game-only; `ui` engine/editor-only). Options: `loops="game editor"`, `stage="..."` (default `intent`), `after="..."`, `before="..."`, `requires="A B"` (each table needs active rows or unseen removals), `server` (skipped on `Client` incl. resimulation; never on queue consumers). |
 | Other | `@(net_message)` (`from="client"\|"owner"`, `reliable`, [messages](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `@(draw="name")` and `@(ui="name")` (`proc(^ui.Context, ui.Draw_Node)`, `World_Info.draws`, [gui](../../mirai-gameplay/references/libraries.md#gui)), `@(params)`, `@(names)`/`@(name_bits)`/`@(name)`/`@(name_requires)`/`@(actions)` ([named ids](core.md#named-ids)), `@(record="...")` (`records_gen.odin` only, plain data, [game data](core.md#game-data)). |
@@ -59,36 +59,42 @@ Generic creation and storage init/clear use package-level `NAME_DEFAULT` or `nam
 ### Storage hooks
 
 A plain world storage follows its entities on copy and swap. Clearing the world resets it.
-Choose at most one of `keep`, `persist` and `transient`. Each requires a runtime world storage
-without `host` or `setting`.
+Choose at most one `life` value. Keep variable-length data in flat world pools. A row in a pool
+cannot contain a dynamic array. Maps and procedure pointers cannot be stored in a world.
+Use `core.Pool(T)` for packed ranges of plain values. Store a group index per owner. Borrow
+the slice with `pool_items` and reacquire it after changing the size of any group.
+Source catalogs with explicit copy and free hooks may own asset pages. Such entries have
+`id:base.Asset_Id` and cannot contain entity handles.
 
 | Storage | Copy and swap | Clear | Owner |
 |---|---|---|---|
 | Default | Yes | Reset | World |
-| `keep` | Yes | Keep | Run |
-| `persist` | Yes | Keep | Run and [player profile](../../mirai-gameplay/references/libraries.md#save) |
-| `transient` | No | Keep | Original world, including frame data and identity |
-| `host` | No | Keep | Application, optionally one value per world with `by_world` |
-| `setting` or `setting="machine"` | Yes unless `host` | Keep | Project or machine |
+| `life="keep"` | Yes | Keep | Run |
+| `life="persist"` | Yes | Keep | Run and [player profile](../../mirai-gameplay/references/libraries.md#save) |
+| `life="transient"` | No | Reset | World scratch. The application retains `World_Id` |
+| `life="host"` | No | Keep | Application |
+| `life="world_host"` | No | Keep | Application, one per `World_Id` |
+| `life="setting"` or `life="machine"` | Yes | Keep | Project or machine |
 | Editor package | No | Keep | Editor |
 
 A profile holds plain data. It excludes queues, events, entity handles, dynamic arrays,
-slices, maps, pointers, unions and strings. A `host,by_world` value lives in
+slices, maps, pointers, unions and strings. A `life="world_host"` value lives in
 `core.By_World(S)` and can be nil outside an application. Receive it by pointer or reference.
-Settings cannot use `by_world`. Only a component can be `derived` or `replicated`.
+Only a component can use `life="runtime"`, `life="save"` or `replicated`.
 The `transient` field tag controls serialization independently of storage lifetime.
 
+Components default to authored, saved rows. All three lifetimes copy in Play and rollback.
 A component can hold entity handles. Its nested structs and fixed arrays must also be plain.
 Generation rejects dynamic arrays, slices, maps, pointers, unions and strings in component rows.
-Documents, Add Component, Duplicate and undo omit all `derived` rows. A saved game includes
-`@(component,derived,save)` rows and remaps their entity handles on load.
+Documents, Add Component, Duplicate and undo omit runtime and runtime-saved rows. A saved game
+includes `@(component,life="save")` rows and remaps their entity handles on load.
 
 `mirai generate` and `mirai check` warn about unguarded fixed writes to host storage, including
 local aliases, references in loops, named struct fields and mutable call arguments.
 Pass read-only inputs by `core.Ref` and guard writes with
-`!time.resimulating`. Reserve `@(storage,host,by_world,replay_driver)` for network or rollback
+`!time.resimulating`. Reserve `@(storage,life="world_host",replay_driver)` for network or rollback
 state that handles replay itself, such as a journal that deduplicates repeated events.
-Use `@(storage,host,shared,replay_driver="cache")` only for caches keyed by their inputs that
+Use `@(storage,life="host",shared,replay_driver="cache")` only for caches keyed by their inputs that
 can be populated during replay with the same result. Guard eviction separately.
 
 The generator discovers public procedures beside the storage, including in another file of

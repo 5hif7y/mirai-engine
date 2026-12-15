@@ -1274,17 +1274,18 @@ terrain_update :: proc(
 ) {
     c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks,generated,grounds,fields}
     if resident==nil || app.assets==nil {return}
+    if !data_ready(data,settings,app.allocator) || !work_ready(data,&app.jobs,app.allocator) {
+        core.report(problems,core.NONE,"terrain.memory","out of memory for the list of %d terrain sources of Terrain_Settings.sources; no terrain shows until it fits: free memory, or lower it",max(settings.sources,1))
+        return
+    }
+    data.settings.resident_distance=settings.resident_distance
+    if len(data.entries)==0 && len(data.unread)==0 {data.registry=app.assets.registry.revision}
     // Replay edits on the restored data. Residency and disk writes belong to the live pass.
     if time.resimulating {
         terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)
         _=core.take(&requests.saves)
         return
     }
-    if !data_ready(data,settings,app.allocator) || !work_ready(data,&app.jobs,app.allocator) {
-        core.report(problems,core.NONE,"terrain.memory","out of memory for the list of %d terrain sources of Terrain_Settings.sources; no terrain shows until it fits: free memory, or lower it",max(settings.sources,1))
-        return
-    }
-    data.settings.resident_distance=settings.resident_distance
     // Other data: what the resident of the World it was copied from built for it, or nothing.
     if (!resident.ready || resident.epoch!=data.epoch) && !resident_sync(resident,data,app.assets,app.allocator,problems) {return}
     data_link_set(data,resident.link)

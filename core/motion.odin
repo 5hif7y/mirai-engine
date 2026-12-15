@@ -22,7 +22,7 @@ Motion :: struct {
 // along the ground. Only the library that simulates the entity writes it
 // (physics, for its characters), from the state it keeps; without it the up
 // is +Y of the world.
-@(component,derived,description="The up of this entity and the frame its look turns in, as its simulation turns them.")
+@(component,life="runtime",description="The up of this entity and the frame its look turns in, as its simulation turns them.")
 Vertical :: struct {
     frame:mm.Quat `mirai:"transient,readonly"`,
     turn:f32 `mirai:"transient,readonly"`, // radians the ground turned it about its up in the last step: whoever writes where it looks (input.Move_Input) adds it
@@ -42,7 +42,7 @@ vertical_of :: proc(verticals:^Table(Vertical,$A),e:Entity) -> mm.Quat {
 // it, and hidden stops drawing it with what hangs from it. Only the library
 // that seats riders writes it, on every end alike, from the mount that names
 // the rider.
-@(component,derived,description="This entity rides another and moves with it: its simulation and its pose on the network stay off while it rides.")
+@(component,life="runtime",description="This entity rides another and moves with it: its simulation and its pose on the network stay off while it rides.")
 Carried :: struct {
     by:Entity `mirai:"transient,readonly"`,   // the mount it rides
     hidden:bool `mirai:"transient,readonly"`, // it is not drawn while it rides
@@ -60,7 +60,7 @@ carried_under :: proc(carried:^Table(Carried,$A),parents:^Table(Parent,$B),e:Ent
 // of the entity takes it at the start of the tick: the library that
 // simulates it (physics, for a body), or pose_targets_place for a Transform
 // nobody owns.
-@(component,derived,description="A pose another owner asks for this entity.")
+@(component,life="runtime",description="A pose another owner asks for this entity.")
 Pose_Target :: struct {
     follow:bool `mirai:"transient,readonly"`,
     placed:u32 `mirai:"transient,readonly,hidden"`, // grows with every place asked

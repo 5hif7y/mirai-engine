@@ -63,7 +63,7 @@ rig_operations_preserve_named_operations_generations_and_copied_per_rig_state ::
             multis[slot]=multi
         }
         if !testing.expect(t,test_modifier_profile(&modifiers,&characters,entity,
-            {twist=twists,dynamics=dynamics,multi_ik=multis})!=nil) {return}
+            {twist=twists,dynamics=dynamics,multi_ik=multis}).row!=nil) {return}
     }
     for &state in states {
         if !testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{problems=&problems},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60)) {return}
@@ -185,7 +185,7 @@ profile_reload_allocation_failure_preserves_dynamics_state_controls_and_recovers
     modifier_take(&w.modifiers,core.ref(&profiles),&w.requests,nil,.1)
     current:=modifier_rig(core.ref(&w.modifiers),entity)
     revision,inputs:=current.revision,w.modifiers.inputs
-    control,joint:=modifier_states(current,.Bone_Dynamics)[0],current.dynamics_states[0].nodes[2].point
+    control,joint:=modifier_states(current,.Bone_Dynamics)[0],core.pool_items(&w.modifiers.nodes,current.dynamics_states[0].nodes)[2].point
     buffer:=raw_data(current.dynamics_states)
     assets.revision+=1
     record,found:=asset.registry_find(&assets.registry,id);if !testing.expect(t,found) {return};record.time+=1
@@ -196,7 +196,7 @@ profile_reload_allocation_failure_preserves_dynamics_state_controls_and_recovers
     testing.expect(t,current.revision==revision && w.modifiers.inputs==inputs &&
         raw_data(current.dynamics_states)==buffer)
     testing.expect_value(t,modifier_states(current,.Bone_Dynamics)[0],control)
-    testing.expect_value(t,current.dynamics_states[0].nodes[2].point,joint)
+    testing.expect_value(t,core.pool_items(&w.modifiers.nodes,current.dynamics_states[0].nodes)[2].point,joint)
     if !testing.expect(t,modifier_prepare(&w.modifiers,&w.animations,&w.attachments,&profiles,&skeletons,&w.playback,app.assets,app.allocator,nil)) {return}
     testing.expect_value(t,test_modifier_weight(&w.modifiers,entity,.Bone_Dynamics,"tail"),f32(.4))
     testing.expect(t,test_rigs_apply(&w.playback.states[0],&w.modifiers,&profiles,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
@@ -209,11 +209,11 @@ rig_test_state :: proc(entity:core.Entity,count:int,step:f32) -> Playing {
         parent:=i32(i-1)
         target:=base.name_hash(fmt.tprintf("joint%d",i)) if i>0 else 0
         rest:=mm.TRANSFORM_IDENTITY;if i>1 {rest.position.y=step}
-        append(&state.parents,parent);append(&state.targets,target);append(&state.aliases,target)
+        test_binding_add(&state.parents,parent);test_binding_add(&state.targets,target);test_binding_add(&state.aliases,target)
         index:=state.pose_count
         playing_pose_resize(&state,index+1)
-        append(&state.rest,rest);playing_pose(&state,.Local)[index]=rest;playing_pose(&state,.Sampled)[index]=rest;playing_pose(&state,.Previous)[index]=rest;
-        append(&state.bindings,Binding{target=target,parent=parent})
+        test_binding_add(&state.rest,rest);playing_pose(&state,.Local)[index]=rest;playing_pose(&state,.Sampled)[index]=rest;playing_pose(&state,.Previous)[index]=rest;
+        test_binding_add(&state.bindings,Binding{target=target,parent=parent})
     }
     test_state_world(&state)
     return state
@@ -313,8 +313,8 @@ multi_ik_and_dynamics_modifiers_reuse_bind_buffers_copy_snapshots_and_retire_con
     context=saved
     testing.expect(t,stable && problems.count==0)
     for value,i in playing_pose(&state,.Local) {testing.expect_value(t,value,playing_pose(&copied_state,.Local)[i])}
-    for node,i in prepared.dynamics_states[0].nodes {
-        testing.expect_value(t,node.point,modifier_rig(core.ref(&copied),rig).dynamics_states[0].nodes[i].point)
+    for node,i in core.pool_items(&modifiers.nodes,prepared.dynamics_states[0].nodes) {
+        testing.expect_value(t,node.point,core.pool_items(&copied.nodes,modifier_rig(core.ref(&copied),rig).dynamics_states[0].nodes)[i].point)
     }
     state.bound+=1;state.targets[4]=base.name_hash("replaced")
     testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{problems=&problems},nil,{},mm.TRANSFORM_IDENTITY,0))
@@ -373,7 +373,7 @@ multi_ik_modifiers_accept_named_goals_keep_effectors_independent_and_clone_solve
     copy(playing_pose(&state,.Local),state.rest[:]);testing.expect(t,test_rigs_apply(&state,&modifiers,&characters,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
     copied:Modifier_Runtime;core.value_copy(&copied,&modifiers,type_info_of(Modifier_Runtime));defer modifier_runtime_free(&copied)
     copied_state:Playing;playing_copy(&copied_state,&state);test_state_world(&copied_state);defer playing_free(&copied_state)
-    testing.expect(t,raw_data(modifier_rig(core.ref(&copied),rig).multi_states[0].backup)!=raw_data(modifier_rig(core.ref(&modifiers),rig).multi_states[0].backup))
+    testing.expect(t,raw_data(copied.backup)!=raw_data(modifiers.backup))
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     stable:=true
     for _ in 0..<60 {

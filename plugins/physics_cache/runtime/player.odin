@@ -41,7 +41,7 @@ Cache_Content :: struct {
     error:asset.Error,
 }
 
-@(storage,host)
+@(storage,life="host")
 Cache_Library :: struct {
     contents:[dynamic]Cache_Content,
     allocator:mem.Allocator,

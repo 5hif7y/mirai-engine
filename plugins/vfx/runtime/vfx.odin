@@ -53,7 +53,7 @@ PARTICLE_EMITTER_DEFAULT :: Particle_Emitter{active=true,loop=true,preview=true}
 @(storage)
 Particle_Clocks :: struct {
     clocks:core.Entity_Map(Emitter_Clock),
-    layers:[dynamic]core.Entity_Map(Emitter_Clock),
+    layers:core.Pool(Emitter_Clock),
     channels:[dynamic]Channel_Clock,
     seen_channels:core.Seen,
     seen_emitters,seen_worlds:core.Seen, // what the clocks of the emitters that went are pruned from
@@ -61,7 +61,7 @@ Particle_Clocks :: struct {
 }
 
 // Particles alive at once in the emitters of a world.
-@(storage,setting)
+@(storage,life="setting")
 Particle_Settings :: struct {
     capacity:u32 `mirai:"min=1024,max=16777216,advanced"`, // the device may take less: then the renderer keeps the pool it has
     max_lights:u32 `mirai:"min=0,max=512,advanced"`,       // lights of particles at once (effect.Particle_Light), those of Light layers first; 0 disables
@@ -95,7 +95,7 @@ Emitter_Shown :: struct {
 // is told only of the emitters that changed since the last frame, from what
 // the tables say changed and from their clocks, and of those whose frames
 // give something every time.
-@(storage,host,by_world)
+@(storage,life="world_host")
 Particle_Sync :: struct {
     shown:core.Entity_Map(Emitter_Shown),
     layers:[dynamic]core.Entity_Map(Emitter_Shown),
@@ -179,7 +179,7 @@ particles_tick :: proc(
 ) {
     if clocks.playing!=time.playing {
         core.entity_map_clear(&clocks.clocks)
-        for &layer in clocks.layers {core.entity_map_clear(&layer)}
+        core.pool_clear(&clocks.layers)
         clear(&clocks.channels)
         clocks.seen_channels={}
         if !time.resimulating {channels_clear(channels)}
@@ -202,12 +202,14 @@ particles_tick :: proc(
     // The clocks of the emitters that went, or whose entity is no longer placed.
     c_emitters:=core.changes(emitters,&clocks.seen_emitters)
     c_worlds:=core.changes(worlds,&clocks.seen_worlds)
-    core.entity_map_prune(&clocks.clocks,emitters,c_emitters)
-    core.entity_map_prune(&clocks.clocks,worlds,c_worlds)
-    for &layer in clocks.layers {
-        core.entity_map_prune(&layer,emitters,c_emitters)
-        core.entity_map_prune(&layer,worlds,c_worlds)
+    prune :: proc(clocks:^Particle_Clocks,table:^core.Table($T,$A),changes:core.Changes) {
+        at,left:=0,Emitter_Clock{}
+        for _ in core.entity_map_left(&clocks.clocks,table,changes,&at,&left) {
+            core.pool_resize(&clocks.layers,&left.layer_group,0)
+        }
     }
+    prune(clocks,emitters,c_emitters)
+    prune(clocks,worlds,c_worlds)
     dt:=time.playing?time.dt:max(frame.dt,0)
     requests_apply(requests,emitters,overrides,clocks,effects,problems,time.playing,hierarchy)
     done:[dynamic]core.Entity
@@ -308,14 +310,12 @@ clocks_resolve :: proc(clocks:^Particle_Clocks,effects:Clock_Effects,
     if assets!=nil && emitter.particle!={} {
         if view,ok:=effect_view(assets,emitter.particle);ok {count=len(view.layers)}
     }
-    if count>len(clocks.layers) && resize(&clocks.layers,count)!=nil {return clock}
-    for layer in 0..<count {
-        more:=clock_of(clocks,e,layer+1)
-        if more==nil {return clock}
+    if !core.pool_resize(&clocks.layers,&clock.layer_group,count) {return clock}
+    for &more,layer in core.pool_items(&clocks.layers,clock.layer_group) {
+        if layer>=int(clock.layers) {more.last= -max(f64)}
         values:=particle_resolve(assets,emitter.particle,&override,emitter.preset,u8(layer+1))
         more.emission=emission_of(assets,&values)
     }
-    for layer in count..<int(clock.layers) {core.entity_map_remove(&clocks.layers[layer],e)}
     clock.layers=u8(count)
     clock.resolved=key
     return clock
@@ -508,16 +508,11 @@ sync_gather :: proc(f:^Sync_Frame,hierarchy:core.Ref(core.Hierarchy)) {
         for &clock,i in clocks.clocks.values {
             e:=clocks.clocks.entities[i]
             if shown:=core.entity_map_get(&sync.shown,e);shown!=nil && (clock.emitted!=shown.started || clock.generation!=shown.generation || clock_held(clocks,e,&clock)!=shown.paused) {sync_queue(sync,e,shown)}
-        }
-    }
-    if clocks:=f.clocks;clocks!=nil {
-        for &layer,k in clocks.layers {
-            for &clock,i in layer.values {
-                e:=layer.entities[i]
+            for &secondary,k in core.pool_items(&clocks.layers,clock.layer_group) {
                 shown:^Emitter_Shown
                 if k<len(sync.layers) {shown=core.entity_map_get(&sync.layers[k],e)}
-                if shown==nil || clock.emitted!=shown.started || clock.generation!=shown.generation ||
-                    clock_held(clocks,e,&clock)!=shown.paused {sync_queue_entity(sync,e)}
+                if shown==nil || secondary.emitted!=shown.started || secondary.generation!=shown.generation ||
+                    clock_held(clocks,e,&secondary)!=shown.paused {sync_queue_entity(sync,e)}
             }
         }
     }
@@ -978,16 +973,17 @@ subtree_done :: proc(emitters:^core.Table(Particle_Emitter,$A),clocks:^Particle_
 
 // The clock of an emitter, if it has one.
 clock_find :: proc(clocks:^Particle_Clocks,e:core.Entity,layer:=0) -> ^Emitter_Clock {
-    if clocks==nil || layer<0 || layer>len(clocks.layers) {return nil}
-    rows:=&clocks.clocks if layer==0 else &clocks.layers[layer-1]
-    return core.entity_map_get(rows,e)
+    if clocks==nil || layer<0 {return nil}
+    primary:=core.entity_map_get(&clocks.clocks,e)
+    if primary==nil || layer==0 {return primary}
+    more:=core.pool_items(&clocks.layers,primary.layer_group)
+    return &more[layer-1] if layer<=len(more) else nil
 }
 
 @(private)
-clock_of :: proc(clocks:^Particle_Clocks,e:core.Entity,layer:=0) -> ^Emitter_Clock {
-    if clock:=clock_find(clocks,e,layer);clock!=nil {return clock}
-    rows:=&clocks.clocks if layer==0 else &clocks.layers[layer-1]
-    clock,_:=core.entity_map_put(rows,e,Emitter_Clock{last=-max(f64)})
+clock_of :: proc(clocks:^Particle_Clocks,e:core.Entity) -> ^Emitter_Clock {
+    if clock:=clock_find(clocks,e);clock!=nil {return clock}
+    clock,_:=core.entity_map_put(&clocks.clocks,e,Emitter_Clock{last=-max(f64)})
     return clock
 }
 

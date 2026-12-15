@@ -103,7 +103,7 @@ Anti_Roll_Bar :: struct {
 
 ANTI_ROLL_BAR_DEFAULT :: Anti_Roll_Bar{stiffness=12000}
 
-@(component,derived,description="Runtime controls and telemetry of a Wheeled_Vehicle.")
+@(component,life="runtime",description="Runtime controls and telemetry of a Wheeled_Vehicle.")
 Wheeled_State :: struct {
     throttle:f32 `mirai:"transient,readonly"`,        // signed -1..1 (positive forward, negative reverse)
     brake:f32 `mirai:"transient,readonly"`,           // 0..1 service brake
@@ -116,7 +116,7 @@ Wheeled_State :: struct {
     roll_up:[3]f32 `mirai:"transient,readonly"`,      // averaged ground normal for roll stabilization
 }
 
-@(component,derived,description="Runtime contact, suspension and force telemetry of a Wheel.")
+@(component,life="runtime",description="Runtime contact, suspension and force telemetry of a Wheel.")
 Wheel_State :: struct {
     tire_joint:phys.Tire_Joint_Handle `mirai:"transient"`,
     ground_body:phys.Body_Handle `mirai:"transient"`,

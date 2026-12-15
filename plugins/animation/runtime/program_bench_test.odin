@@ -18,8 +18,8 @@ program_bench_state :: proc() -> Playing {
         name:[32]u8
         target:=base.name_hash(fmt.bprintf(name[:],"bone%d",i))
         parent:=i32(i)-1
-        append(&state.bindings,Binding{target=target,driven={.Position,.Rotation},parent=parent})
-        append(&state.parents,parent);append(&state.targets,target);append(&state.rest,mm.TRANSFORM_IDENTITY)
+        test_binding_add(&state.bindings,Binding{target=target,driven={.Position,.Rotation},parent=parent})
+        test_binding_add(&state.parents,parent);test_binding_add(&state.targets,target);test_binding_add(&state.rest,mm.TRANSFORM_IDENTITY)
     }
     playing_pose_resize(&state,64)
     copy(playing_pose(&state,.Local),state.rest[:])

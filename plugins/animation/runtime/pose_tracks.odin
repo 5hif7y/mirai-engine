@@ -17,17 +17,17 @@ Track_Map :: struct {
     content:base.Asset_Id,
     generation:u32,
     users:u32,             // states bound to it; 0: free
-    targets:[dynamic]u64,  // of the bindings it was made for
-    bones:[dynamic]i32,    // by track: its binding, -1 for a track that moves none
-    twins:[dynamic][2]i32, // a binding with the target of an earlier one, and that one, whose blend it takes
+    targets:[]u64,  // of the bindings it was made for
+    bones:[]i32,    // by track: its binding, -1 for a track that moves none
+    twins:[][2]i32, // a binding with the target of an earlier one, and that one, whose blend it takes
 }
 
 // What one job blends the clips of a rig in, with room for the bindings of the largest.
 Pose_Scratch :: struct {
-    pose:[dynamic]mm.Transform,
-    bones:[dynamic]lib.Bone_Blend,  // by binding
-    references:[dynamic]i32,        // three a binding: its tracks of the reference clip of an additive layer
-    rig_rotations:[dynamic]mm.Quat, // of a layer blended in the space of the rig: the base, the layer and the blend, by binding
+    pose:[]mm.Transform,
+    bones:[]lib.Bone_Blend,  // by binding
+    references:[]i32,        // three a binding: its tracks of the reference clip of an additive layer
+    rig_rotations:[]mm.Quat, // of a layer blended in the space of the rig: the base, the layer and the blend, by binding
 }
 
 // What the pose of a rig could not do in its job; animation_tick reports it.
@@ -92,13 +92,16 @@ tracks_bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Anim
     next:=Track_Map{content=content.id,generation=content.generation,users=1}
     keys:[dynamic]base.Sort_Key64
     defer delete(keys)
-    if resize(&next.targets,count)!=nil || resize(&next.bones,track_count)!=nil || resize(&keys,count)!=nil {track_map_free(&next);return false}
+    if !binding_size(&next.targets,count) || !binding_size(&next.bones,track_count) || resize(&keys,count)!=nil {track_map_free(&next);return false}
     for binding,b in state.bindings {next.targets[b]=binding.target;keys[b]={key=binding.target,index=u32(b)}}
     slice.sort_by(keys[:],proc(a,b:base.Sort_Key64) -> bool {return a.key<b.key || a.key==b.key && a.index<b.index})
-    first:=0
+    twins:=0
+    for key,i in keys {if i>0 && keys[i-1].key==key.key {twins+=1}}
+    if !binding_size(&next.twins,twins) {track_map_free(&next);return false}
+    first,at:=0,0
     for key,i in keys {
         if i==0 || keys[i-1].key!=key.key {first=i;continue}
-        if append(&next.twins,[2]i32{i32(key.index),i32(keys[first].index)})!=1 {track_map_free(&next);return false}
+        next.twins[at]={i32(key.index),i32(keys[first].index)};at+=1
     }
     for track,t in library.tracks[:track_count] {
         next.bones[t]=-1
@@ -134,7 +137,7 @@ pose_scratch_prepare :: proc(playback:^Playback,workers,bones:int) -> bool {
     n:=playback.bones_peak
     for &scratch in playback.work.jobs {
         if len(scratch.bones)>=n {continue}
-        if resize(&scratch.pose,3*n)!=nil || resize(&scratch.references,3*n)!=nil || resize(&scratch.rig_rotations,3*n)!=nil || resize(&scratch.bones,n)!=nil {return false}
+        if !binding_size(&scratch.pose,3*n) || !binding_size(&scratch.references,3*n) || !binding_size(&scratch.rig_rotations,3*n) || !binding_size(&scratch.bones,n) {return false}
     }
     return true
 }

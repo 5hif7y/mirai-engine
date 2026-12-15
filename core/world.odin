@@ -80,8 +80,8 @@ field_description :: proc(t:^Table_Info,name:string) -> string {
 // What the settings files say of a storage.
 Setting_Kind :: enum u8 {
     None,
-    Project, // @(storage,setting): a setting of the project; only its file holds it
-    Machine, // @(storage,setting="machine"): a preference of whoever uses the engine on this machine, held by the file of the engine, which the project may set over
+    Project, // @(storage,life="setting"): a setting of the project; only its file holds it
+    Machine, // @(storage,life="machine"): a preference of whoever uses the engine on this machine, held by the file of the engine, which the project may set over
 }
 
 Storage_Info :: struct {
@@ -93,13 +93,13 @@ Storage_Info :: struct {
     place:Place,
     setting:Setting_Kind,
     default:proc(dst:rawptr),
-    by_world:bool, // @(storage,host,by_world): the Shared holds a value of it for each World, in a By_World
+    by_world:bool, // @(storage,life="world_host"): the Shared holds a value of it for each World, in a By_World
     for_device:proc(dst:rawptr,device:rawptr), // the default on a GPU (device: ^rhi.Device_Info), in place of default when there is one: <name>_for_device of its package
-    persist:bool, // @(storage,persist): progress of the player that the save library keeps in the profile
-    keep:bool,    // @(storage,keep): the state of the run, which clearing the World leaves
+    persist:bool, // @(storage,life="persist"): progress of the player that the save library keeps in the profile
+    keep:bool,    // @(storage,life="keep"): the state of the run, which clearing the World leaves
     plugin:string, // the plugin whose package declares it; empty for the engine and the project
     game:bool,     // the game of the project declares it, not the engine or a plugin
-    local:bool,    // @(storage,transient): no copy, swap or clear of the World touches it
+    local:bool,    // @(storage,life="transient"): no copy or swap of the World touches it
     procs:Storage_Procs,
     flat:bool,     // as that of Table_Info
 }
@@ -280,7 +280,7 @@ world_events_age :: proc(w:World_Ref) {
 }
 
 // One value of a storage of the application for each of its Worlds, at the
-// index of their World_Id: what Shared holds for @(storage,host,by_world). A
+// index of their World_Id: what Shared holds for @(storage,life="world_host"). A
 // function that receives the storage gets the value of the World it runs on.
 // A World gets its value when the application makes it, and the value goes
 // after the release phase of the World.
@@ -345,7 +345,7 @@ by_world_release :: proc(b:^By_World($T),value:^T) {
 // keeps by this id and gives back in the release phase. The application sets
 // it when it makes the World; copying or swapping Worlds leaves it in place.
 // Zero for a World the application did not make.
-@(storage,transient)
+@(storage,life="transient")
 World_Id :: struct {
     index:u32 `mirai:"readonly"`,
     generation:u32 `mirai:"readonly"`,

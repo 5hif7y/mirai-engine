@@ -21,7 +21,7 @@ Fsr_Sharpness :: enum u8 {Off,Low,Medium,High}
 // The sharpness of RCAS, as ffxFsr3UpscalerDispatch takes it: 0 to 1.
 FSR_SHARPNESS :: [Fsr_Sharpness]f32{.Off=0,.Low=0.25,.Medium=0.5,.High=0.8}
 
-@(storage,setting="machine")
+@(storage,life="machine")
 Fsr_Settings :: struct {
     sharpness:Fsr_Sharpness `mirai:"graphics=FSR sharpness"`, // RCAS over the image FSR 3.1 resolves
 }
@@ -36,7 +36,7 @@ FSR_SHADERS :: [Fsr_Pass]string{
     .Accumulate="fsr3_accumulate",.Accumulate_Sharpen="fsr3_accumulate_sharpen",.Rcas="fsr3_rcas",
 }
 
-@(storage,host)
+@(storage,life="host")
 Fsr_Runtime :: struct {
     pipelines:[Fsr_Pass]render.Pipeline, // of this frame
     sharpness:f32,                        // of this frame; 0: RCAS does not run

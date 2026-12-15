@@ -268,7 +268,7 @@ slow_start_waits_until_stop_or_server_exit :: proc(t:^testing.T) {
 }
 
 @(private)
-@(test_world,host="Play_Shared",editor="Play_Editor")
+@(test_world,shared="Play_Shared",editor="Play_Editor")
 Play_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),

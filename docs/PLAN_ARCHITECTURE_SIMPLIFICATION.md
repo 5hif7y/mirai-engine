@@ -28,8 +28,8 @@ Navigation) are integrated on `integration/arch-simplification` with zero replay
   editor holds the project; when an editor session is open, mutations route through RPC with
   expected revision so undo history and Kai Live stay intact.
 - **Strictly POD `World`.** No per-entity `[dynamic]` slices inside `World` tables/storages, no
-  raw `proc` pointers inside `World`, and every `fixed` step writing `@(storage, host)` must guard
-  on `time.resimulating`.
+  raw `proc` pointers inside `World`, and every `fixed` step writing `@(storage,life="host")` must
+  guard on `time.resimulating`.
 - **Scoped exception for legacy test pruning.** `AGENTS.md` keeps its strict test rule for daily
   work. Within this plan only, after `@(test_world)` generates the real runner and the rollback
   equivalence harness is green, orchestrators may delete brittle manual call-site unit tests
@@ -88,15 +88,13 @@ Workers and orchestrators must **not** introduce any of the following:
      (`count(T) > 0 || len(T.gone) > 0`) so last-entity cleanup runs once then costs zero.
    - Add read-only value-returning `core.peek(t, e) -> (T, bool)` (does not dirty `stamps`, no
      dangling pointer after `add`, handles `remove` accurately).
-   - Materialize required `@(component, derived)` companion rows during the `settle` that adds the
-     source component (eliminates tick-0 zero bugs like `Ability_Local`).
+   - Prepare `Ability_Local` in `begin` and use `ability_value` before the first prepared row.
 5. **Simplify `worldgen` attributes and enforce POD/rollback invariants:**
    - Replace the 7 lifecycle hook attributes (`copy`, `copy_kept`, `swap`, `diff`, `free`, `reset`,
      `save_prepare`) with naming conventions (`<snake>_copy`, etc., matching `NAME_DEFAULT`).
-   - Remove `presentation` (0 uses), `mind` and `act`; unify the persistence/copy/replication
-     matrix (`derived`, `host`, `keep`, `persist`, `transient`) into one clear lifecycle class.
+   - Remove `presentation`, `mind` and `act`. Select one component or storage lifetime with `life`.
    - Add `worldgen` checks forbidding `[dynamic]` per-entity slices inside `World` tables/storages
-     and requiring `time.resimulating` guards on `fixed` steps writing `@(storage, host)`.
+     and requiring `time.resimulating` guards on `fixed` steps writing `@(storage,life="host")`.
 6. **Real `@(test_world)` runner and generic rollback harness:**
    - Make `@(test_world)` emit real generated `loops`/`steps` so tests stop invoking steps manually
      with positional argument lists.
@@ -153,7 +151,7 @@ routing test verifying undo preservation when an editor session is open.
    - For `mode == .Look`, run one probe/raycast against `core.World_Queries` up to `max_reach` and
      walk `Parent` for `Interactable` (uses physics BVH and real colliders without `engine/scene`
      importing `physics`). Keep spatial lookup for `mode == .Proximity` or collider-less targets.
-   - Move `Interaction_Providers` out of `World` into `@(storage, host, by_world, shared)` so no
+   - Move `Interaction_Providers` out of `World` into `@(storage,life="world_host", shared)` so no
      raw `proc` pointers live in `World`.
 2. **Semantic `UI_Bind_Provider` (`abilities`/`inventory` <-> `.ui`):**
    - Expose a generic host-side semantic binding provider registry in `host`/`engine/gui`
@@ -255,7 +253,7 @@ audit regression test catching zombie layers.
      (`minds.odin:508`).
    - Add clean POD multi-step sub-sequences for ordered tasks (move -> use Smart Object -> wait)
      inside `Mind` without heap containers.
-   - Compute detailed `explain` factor breakdowns **on-demand** in a `@(storage, host, by_world)`
+   - Compute detailed `explain` factor breakdowns **on-demand** in a `@(storage,life="world_host")`
      debug storage for the inspected entity (never bloating `Mind` rollback snapshots).
 2. **Composable 3D viewport debug overlays:** replace exclusive inspection view modes in
    `plugins/behavior/editor/view.odin:44` with composable overlay flags so humans and agents can

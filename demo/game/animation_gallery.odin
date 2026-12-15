@@ -330,7 +330,7 @@ gallery_observe :: proc(gallery:^core.Table(Animation_Gallery),transforms:^core.
                 if len(feet.legs)>0 && feet.global_contact!=0 {state.diagnostics.airborne_contact_violations+=1}
             }
         }
-        if rig!=nil && len(rig.grounding)>0 {
+        if rig.row!=nil && len(rig.grounding)>0 {
             record:=&rig.grounding[0].record
             if record.count<=0 {continue}
             world,_,_,posed:=anim.world_slice(poses,entity)

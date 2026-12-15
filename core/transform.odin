@@ -19,7 +19,7 @@ TRANSFORM_DEFAULT :: TRANSFORM_IDENTITY
 
 // Where an entity is in the world, and where it was at the tick before: the
 // render draws it between the two. Only transform propagation writes it.
-@(component,derived,description="World position, rotation and scale computed from the entity hierarchy.")
+@(component,life="runtime",description="World position, rotation and scale computed from the entity hierarchy.")
 World_Transform :: struct {
     using transform:mm.Transform `mirai:"transient"`,
     previous:mm.Transform `mirai:"transient"`,
@@ -134,7 +134,7 @@ places_drop :: proc(places:^Places,problems:^Problems) {
 }
 
 // What transforms_propagate keeps between passes.
-@(storage,transient)
+@(storage,life="transient")
 Propagation :: struct {
     worlds:[dynamic]mm.Transform, // by entity index: the world of its last pass
     computed:[dynamic]u32,        // by entity index: the pass that computed it last

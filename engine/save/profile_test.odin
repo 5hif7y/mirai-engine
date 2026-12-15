@@ -10,7 +10,7 @@ import "mirai:project"
 import "mirai:std/base"
 
 @(private)
-@(storage,persist)
+@(storage,life="persist")
 Progress :: struct {
     level:i32,
     best:f32,
@@ -18,7 +18,7 @@ Progress :: struct {
 
 // The same progress after the game added a field before the ones it had.
 @(private)
-@(storage,persist)
+@(storage,life="persist")
 Progress_Next :: struct {
     unlocked:bool,
     best:f32,
@@ -75,14 +75,14 @@ the_progress_of_the_player_comes_back_from_the_profile :: proc(t:^testing.T) {
 }
 
 @(private)
-@(storage,persist)
+@(storage,life="persist")
 Progress_Kept :: struct {
     level:i32,
     shown:i32 `mirai:"transient"`,
 }
 
 @(private)
-@(storage,persist)
+@(storage,life="persist")
 Progress_Named :: struct {
     level:i32,
     name:string,

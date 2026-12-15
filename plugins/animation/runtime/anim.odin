@@ -96,7 +96,7 @@ animation_target_path :: proc(world:core.World_Ref,entity:core.Entity,target:Ani
 // at what speed: what a saved game keeps, since Playback is derived and starts again when the
 // World loads. Playback writes it only when a save is captured; while the game plays,
 // animation_progress_now says where the clip is.
-@(component,derived,save,description="Where the clip of the Animation of this entity was when the game was saved, whether it played and at what speed: a saved game goes on from there. Written only when a save is captured.")
+@(component,life="save",description="Where the clip of the Animation of this entity was when the game was saved, whether it played and at what speed: a saved game goes on from there. Written only when a save is captured.")
 Animation_Progress :: struct {
     time:f32 `mirai:"readonly,unit=s"`,
     selection:Clip_Selection `mirai:"readonly,hidden,optional"`,
@@ -263,19 +263,19 @@ Playing :: struct {
     previewed:bool,            // played in the editor in the last tick
     stack:^Stack_Playing,      // owned; nil until it plays more than its base clip (stack_make)
     program:Program_Playing,
-    curves:[dynamic]Curve_Output,
+    curves:[]Curve_Output,
     curves_ready:bool,
     root:Root_Motion,          // the root bone and channels of its stack in this tick, and whether its base keeps them in place
     motion:Root_Delta,         // of root, from the base and the layers by their weights
     root_enabled:bool,
     body_motion:Body_Motion,   // the part of motion its actions give its body
-    bindings:[dynamic]Binding,
+    bindings:[]Binding,
     tracks:u32,                // in Playback.track_maps + 1: the binding each track of its content moves; 0: bound to no content
     bound,hierarchy_stamp:u64 `mirai:"transient"`,
     seen:u64,
     using owned_topology:Pose_Topology,
     shared_topology:^Skeleton_Topology,
-    pose_slab:[dynamic]mm.Transform, // its Local, Sampled and Previous poses, pose_count bones each
+    pose_slab:[]mm.Transform, // its Local, Sampled and Previous poses, pose_count bones each
     pose_count:int,
     world:[]mm.Transform,      // its bones in Rig_Poses (rig_poses_layout); a copy of the World has none until its next tick
     mirror_plane:lib.Mirror_Plane,
@@ -290,7 +290,7 @@ Playing :: struct {
     waited:f32,                // seconds of those ticks
     bare:bool,                 // its cosmetic modifiers were left out in its last pose
     leader:core.Entity,        // the rig whose finished pose it takes (Pose_Source); NONE: none
-    follow:[dynamic]lib.Follow_Bone,       // by bone: the bone of the leader it takes
+    follow:[]lib.Follow_Bone,       // by bone: the bone of the leader it takes
     world_final:u64,                       // Playback.frame whose finished pose world holds, in the world, for its followers
     placed:u64,                            // Playback.frame of the last tick animation_place took it
     follow_bound:[2]u64,                   // the bound of the leader and its own the follow was paired for
@@ -408,7 +408,7 @@ animation_tick :: proc(
 ) {
     playback.frame+=1
     playback.events_from=len(events.items)
-    if app.assets==nil || !finite(time.dt) || time.dt<0 {for &state in playback.states {clear(&state.curves);state.curves_ready=false;state.motion=ROOT_DELTA_DEFAULT;state.root_enabled=false;state.body_motion={}};return}
+    if app.assets==nil || !finite(time.dt) || time.dt<0 {for &state in playback.states {delete(state.curves);state.curves=nil;state.curves_ready=false;state.motion=ROOT_DELTA_DEFAULT;state.root_enabled=false;state.body_motion={}};return}
     // The editor runs this once a frame with dt 0: a preview advances by the frame.
     tick_dt:=time.dt
     if !time.playing {tick_dt=frame.dt if finite(frame.dt) && frame.dt>0 else 0}
@@ -559,7 +559,7 @@ animation_tick :: proc(
                     layer.player.clip=handle+lib.Clip(content.clip_count if clip.selection.loop else 0)
                 }
             }
-            mem.zero_slice(state.program.players[:])
+            state.program.players,state.program.player_count={},0
             if !skeletal {state.hierarchy_stamp=0}
         }
         if !skeletal && (state.skeleton!={} || state.hierarchy_stamp!=stamp || state.tracks==0) {
@@ -602,7 +602,7 @@ animation_tick :: proc(
             }
             stack_parameters_check(state,problems)
             if !stack_inertia_prepare(state) {memory_problem(problems,e,"the blends of its actions")}
-        } else {clear(&state.curves);state.curves_ready=false}
+        } else {delete(state.curves);state.curves=nil;state.curves_ready=false}
         played:=work_content(playback,content)
         if played<0 {memory_problem(problems,e,"its animation");continue}
         append(&playback.work.rows,Pose_Row{state=playback.rows[core.entity_index(e)]-1,rig=i32(row) if skeletal else -1,content=played,programmed=programmed,animation=animation,dt=dt,sought=sought,placed=placed})
@@ -1426,10 +1426,13 @@ targeted :: proc "contextless" (library:^lib.Library,target:u64) -> (driven:Prop
 }
 
 @(private)
-binding_add :: proc(state,old:^Playing,transforms:^core.Table(core.Transform),e:core.Entity,target:u64,driven:Property_Set,problems:^core.Problems) -> bool {
+Binding_List :: struct {bindings:[dynamic]Binding,rest:[dynamic]mm.Transform}
+
+@(private)
+binding_add :: proc(state:^Binding_List,old:^Playing,transforms:^core.Table(core.Transform),e:core.Entity,target:u64,driven:Property_Set,problems:^core.Problems) -> bool {
     row,ok:=core.get(transforms,e)
     if !ok {
-        core.report(problems,state.entity,"animation.bind_transform","entity 0x%016x below this animated entity has no Transform, so the tracks of its name move nothing; give it one",u64(e))
+        core.report(problems,old.entity,"animation.bind_transform","entity 0x%016x below this animated entity has no Transform, so the tracks of its name move nothing; give it one",u64(e))
         return true
     }
     rest:=core.to_math(row)
@@ -1449,13 +1452,15 @@ binding_add :: proc(state,old:^Playing,transforms:^core.Table(core.Transform),e:
 // what names another animation are left to it.
 @(private)
 bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,hierarchy:core.Ref(core.Hierarchy),transforms:^core.Table(core.Transform),names:^core.Table(core.Name,$A),targets:^core.Table(Animation_Target,$B),animations:^core.Table(Animation,$C),problems:^core.Problems) -> bool {
+    list:Binding_List
+    defer {delete(list.bindings);delete(list.rest)}
     next:Playing
     defer playing_free(&next)
     library:=&content.lib
     root:=state.entity
     root_target,explicit_root:=core.get(targets,root)
     root_hash:=animation_target_hash(root_target) if explicit_root else 0
-    if !binding_add(&next,state,transforms,root,root_hash,targeted(library,root_hash),problems) {return false}
+    if !binding_add(&list,state,transforms,root,root_hash,targeted(library,root_hash),problems) {return false}
     for e:=core.subtree_next(hierarchy,root,root);e!=core.NONE; {
         if core.has(animations,e) || rig_find(playback,e)>=0 {
             e=core.subtree_next(hierarchy,root,e,false)
@@ -1464,7 +1469,7 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
         target,explicit:=core.get(targets,e)
         if !explicit || target.animation==core.NONE || target.animation==root {
             hash:=animation_target_hash(target) if explicit else base.name_hash(core.name_get(names,e))
-            if !binding_add(&next,state,transforms,e,hash,targeted(library,hash),problems) {return false}
+            if !binding_add(&list,state,transforms,e,hash,targeted(library,hash),problems) {return false}
         }
         e=core.subtree_next(hierarchy,root,e)
     }
@@ -1473,14 +1478,17 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
         e:=core.entity_at(targets,row)
         if target.animation!=root || e==root {continue}
         known:=false
-        for binding in next.bindings {if binding.entity==e {known=true;break}}
+        for binding in list.bindings {if binding.entity==e {known=true;break}}
         if known {continue}
         hash:=animation_target_hash(target)
         if hash==base.HASH_SEED {hash=base.name_hash(core.name_get(names,e))}
-        if !binding_add(&next,state,transforms,e,hash,targeted(library,hash),problems) {return false}
+        if !binding_add(&list,state,transforms,e,hash,targeted(library,hash),problems) {return false}
     }
-    count:=len(next.bindings)
-    if resize(&next.parents,count)!=nil || resize(&next.targets,count)!=nil || !playing_pose_resize(&next,count) {return false}
+    count:=len(list.bindings)
+    if !binding_size(&next.parents,count) || !binding_size(&next.targets,count) ||
+        !binding_size(&next.bindings,count) || !binding_size(&next.rest,count) ||
+        !playing_pose_resize(&next,count) {return false}
+    copy(next.bindings,list.bindings[:]);copy(next.rest,list.rest[:])
     for &binding,i in next.bindings {
         if parent:=core.parent_of(hierarchy,binding.entity);parent!=core.NONE && i>0 {
             for other,j in next.bindings[:i] {if other.entity==parent {binding.parent=i32(j);break}}
@@ -1502,7 +1510,7 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
     return true
 }
 
-@(storage,setting)
+@(storage,life="setting")
 Animation_Settings :: struct {
     requests:u32 `mirai:"advanced"`,    // of each kind a tick can ask for: timeline commands, plays, parameters, goals and targets; past it they are dropped and reported
     match_goals:u32 `mirai:"advanced"`, // rigs whose motion matching a tick is told of; as many
@@ -1522,10 +1530,9 @@ playing_start :: proc(state:^Playing) {
         inertia:=&stack.inertia
         inertia^={poses=inertia.poses,history=inertia.history,bones=inertia.bones,curves=inertia.curves}
     }
-    clear(&state.curves)
-    clear(&state.program.players)
+    delete(state.curves);state.curves=nil
     state^={
-        entity=state.entity,clip=-1,stack=stack,program={players=state.program.players},
+        entity=state.entity,clip=-1,stack=stack,
         asset=state.asset,generation=state.generation,curves=state.curves,
         bindings=state.bindings,tracks=state.tracks,bound=state.bound,
         hierarchy_stamp=state.hierarchy_stamp,owned_topology=state.owned_topology,
@@ -1561,7 +1568,7 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
         events.kept=0
         clear(&motion.targets)
         for &instance in motion.instances {instance={entity=instance.entity,window=-1}}
-        modifiers_start(modifiers,characters.ptr,problems)
+        modifiers_start(modifiers,characters.ptr)
     }
     requests.play_serial=max(requests.play_serial,actions.serial)
     playback.previewed,requests.preview=!time.playing,!time.playing
@@ -1657,7 +1664,6 @@ value_copy_except :: proc(dst,src:rawptr,info:^runtime.Type_Info,skipped:..uintp
 }
 
 playing_free :: proc(state:^Playing) {
-    program_free(&state.program)
     if state.stack!=nil {stack_free(state.stack)}
     playing_topology_free(state)
     delete(state.curves);delete(state.bindings);delete(state.pose_slab)
@@ -1745,7 +1751,7 @@ playing_pose :: #force_inline proc "contextless" (state:^Playing,buffer:Pose_Buf
 playing_pose_resize :: proc(state:^Playing,count:int) -> bool {
     if count==state.pose_count {return true}
     if count<0 || count>max(int)/(POSE_LOCALS*size_of(mm.Transform)) {return false}
-    slab,error:=make([dynamic]mm.Transform,POSE_LOCALS*count)
+    slab,error:=make([]mm.Transform,POSE_LOCALS*count)
     if error!=nil {return false}
     for buffer in Pose_Buffer {
         if buffer==.World {continue}
@@ -1998,7 +2004,7 @@ animation_motion_clock :: proc(state:^Playing,content:^host.Content_Animation,ou
             source:=int(lib.clip_find(&content.lib,leaf.clip))-1
             if source<0 || source>=len(content.roots) || !(content.roots[source].translation || content.roots[source].rotation) {continue}
             share:=leaf.weight
-            if share<=clock.weight || int(leaf.player)>=len(state.program.players) {continue}
+            if share<=clock.weight || int(leaf.player)>=state.program.player_count {continue}
             slot:=state.program.players[leaf.player]
             if slot.seen!=state.program.frame {continue}
             clock={player=slot.player,from=slot.from,to=slot.to,root=state.program.root,weight=share,active=true,mirror=output.mirror}
@@ -2018,4 +2024,15 @@ animation_motion_clock :: proc(state:^Playing,content:^host.Content_Animation,ou
         }}
     }
     return
+}
+
+// A bound channel has one value per target until a different rig is bound.
+@(private)
+binding_size :: proc(values:^[]$T,count:int) -> bool {
+    if len(values^)==count {return true}
+    next,err:=make([]T,count)
+    if err!=nil {return false}
+    delete(values^)
+    values^=next
+    return true
 }

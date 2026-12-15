@@ -16,7 +16,7 @@ import mm "mirai:std/math"
 // moved is looked at again: all of them when the sources moved, one whose
 // box moved otherwise.
 
-@(storage,setting)
+@(storage,life="setting")
 Streaming_Settings :: struct {
     active:f32 `mirai:"min=0,unit=m"`, // a section turns on when a source comes this near its box
     load:f32 `mirai:"min=0,unit=m"`,   // and loads, off, this near, unless it has a distance of its own
@@ -112,6 +112,12 @@ streaming_crossings :: proc(
     hierarchy:core.Ref(core.Hierarchy),parents:^core.Table(core.Parent),transforms:^core.Table(core.Transform),places:^core.Places,members:^core.Table(scene.Section_Member),
     crossings:^Streaming_Crossings,problems:^core.Problems,
 ) {
+    // With no sections, motion cannot cross a boundary. Revisit every mover when a section arrives.
+    if core.count(references)==0 {
+        clear(&crossings.homes);clear(&crossings.holding)
+        crossings.worlds,crossings.references={},{}
+        return
+    }
     if hierarchy.ptr.version!=crossings.hierarchy {
         clear(&crossings.homes)
         crossings.hierarchy=hierarchy.ptr.version

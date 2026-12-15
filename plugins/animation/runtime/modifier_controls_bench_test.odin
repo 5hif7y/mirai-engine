@@ -20,7 +20,7 @@ bench_modifier_controls_idle_and_sparse_fades :: proc(t:^testing.T) {
             requests:Animation_Requests;defer delete(requests.modifiers.items)
             for i in 0..<count {
                 entity:=core.entity_make(i+1,1)
-                if !testing.expect(t,test_modifier_profile(&modifiers,&characters,entity,profile)!=nil) {return}
+                if !testing.expect(t,test_modifier_profile(&modifiers,&characters,entity,profile).row!=nil) {return}
             }
             for i in 0..<active {modifier(&requests,{rig=core.entity_make(i+1,1),kind=.IK,weight=.5,enabled=true,fade=1000000},"hand")}
             modifier_take(&modifiers,core.ref(&characters),&requests,&problems,1.0/60)

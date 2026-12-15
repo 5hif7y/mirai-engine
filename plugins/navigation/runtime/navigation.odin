@@ -102,7 +102,7 @@ Nav_Area_Cost :: struct {
 
 // How the navigation meshes of the project are made and searched. Changing
 // a class or a size makes every mesh again.
-@(storage,setting)
+@(storage,life="setting")
 Navigation_Settings :: struct {
     classes:[NAV_CLASS_CAPACITY]Nav_Class `mirai:"trim"`,
     cell_size:f32 `mirai:"min=0,unit=m,section=Build,advanced"`, // across a voxel

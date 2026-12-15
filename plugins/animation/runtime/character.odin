@@ -273,7 +273,7 @@ Character_Content :: struct {
     cues:[]Cue_Ready,
     databases:[dynamic]Match_Built,
 }
-@(storage,host,shared,replay_driver="cache")
+@(storage,life="host",shared,replay_driver="cache")
 Character_Assets :: struct {allocator:mem.Allocator,contents:[dynamic]Character_Content}
 character_assets_free :: proc(cache:^Character_Assets) {
     context.allocator=cache.allocator if cache.allocator.procedure!=nil else context.allocator

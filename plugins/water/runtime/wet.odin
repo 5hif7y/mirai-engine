@@ -22,7 +22,7 @@ Wet_Given :: struct {
     wet:f32,            // as the renderer was told
 }
 
-@(storage,host)
+@(storage,life="host")
 Water_Wet_Render :: struct {
     given:[WET_INSTANCES]Wet_Given,
     count:int,

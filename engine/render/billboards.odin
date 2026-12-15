@@ -79,7 +79,7 @@ Ribbon_Point_Gpu :: struct {
 
 // The quads and ribbons given for the frame. Shared: each library gives its
 // own. Not copied with the world: given again each frame.
-@(storage,shared,transient)
+@(storage,shared,life="transient")
 Billboards :: struct {
     quads:[dynamic]Billboard_Gpu,
     points:[dynamic]Ribbon_Point_Gpu,
@@ -88,7 +88,7 @@ Billboards :: struct {
 
 // What the views of a world draw: the quads and points of its last frame,
 // and the buffers of the renderer they go to.
-@(storage,host,by_world)
+@(storage,life="world_host")
 Billboards_Drawn :: struct {
     renderer:^Renderer,
     world:core.World_Id,

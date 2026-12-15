@@ -7,7 +7,7 @@ import "mirai:core"
 import "mirai:asset"
 import "mirai:std/base"
 
-// The default of a @(storage,host) with this sole field registers @namespace.path.
+// The default of a @(storage,life="host") with this sole field registers @namespace.path.
 // Resolve uses only the project schema so the offline check runs the same parser.
 UI_Bind_Provider :: struct {
     namespace:string,

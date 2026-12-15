@@ -67,7 +67,7 @@ Fog_Turns :: enum u8 {
     Every_Fourth, // one frame in four, by turns, keeping what it had in the others: about a quarter of the cost of its light
 }
 
-@(storage,setting="machine")
+@(storage,life="machine")
 Fog_Settings :: struct {
     turns:Fog_Turns `mirai:"section=Lighting,graphics=Fog updates,choices=Every frame|1 in 4"`,
 }
@@ -249,7 +249,7 @@ Gpu_Params :: struct {
 #assert(size_of(Gpu_Params)==176+size_of(volume.Gpu_Outlines))
 
 // What the passes of each view draw the fog of the frame with.
-@(storage,host)
+@(storage,life="host")
 Fog_Gpu :: struct {
     pipelines:[5]render.Pipeline, // the farthest depth of each column and of those around it, the light of the grid, integrating it, laying it over the image
     volumes:[CAPACITY]Gpu_Volume,

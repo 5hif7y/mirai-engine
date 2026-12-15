@@ -8,14 +8,15 @@ import "mirai:std/base"
 callbacks_are_package_procedures_and_only_the_step_is_bound :: proc(t:^testing.T) {
     for attribute in strings.split(CUSTOM_ATTRIBUTES,",",context.temp_allocator) {
         switch attribute {
-        case "mind","act","require","with","copy","copy_kept","swap","diff","free","reset","save_prepare":
+        case "host","by_world","keep","persist","transient","setting","save","derived",
+             "mind","act","require","with","copy","copy_kept","swap","diff","free","reset","save_prepare":
             testing.expectf(t,false,"%s is not a world attribute",attribute)
         }
     }
     folder:=base.test_folder(t,"minds")
     if folder=="" {return}
     p,ok:=contracts_project(t,folder,`package core
-@(storage,keep) Network :: struct {role:u8}
+@(storage,life="keep") Network :: struct {role:u8}
 @(component,shared) Mind_Agent :: struct {state:u8}
 @(params) Mind_World :: struct {agents:^Table(Mind_Agent)}
 `,`package game

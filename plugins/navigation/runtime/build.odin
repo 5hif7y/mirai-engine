@@ -44,7 +44,7 @@ NAV_BUILD_TICKS :: 4
 
 // What the application keeps to build the meshes of a world: the jobs and
 // what the build tracks of the world. None of it is the state of the world.
-@(storage,host,by_world,replay_driver)
+@(storage,life="world_host",replay_driver)
 Navigation_Builds :: struct {
     using tracking:Build_Tracking,
     replay:^Build_Replay,

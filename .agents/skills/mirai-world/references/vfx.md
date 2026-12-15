@@ -86,9 +86,9 @@ velocity with `drag` and `spin_drag`, and set `flipbook_mode` to `Life`, `Loop`,
   `request_values_clear`; invalid requests, a layer the effect lacks among them, report
   `vfx.request`). `PARTICLE_BIRTHS` merges oldest groups on overflow. `status` reads one layer
   (`layer`) or all (playing while one plays, done once all are, births added up).
-- `particles_sync` (`render`, after `render_sync`) updates `Particle_Sync` (`host, by_world`) with
-  the analytical window or unstarted simulated births. `Particle_Settings.capacity` rejections keep
-  the old pool and report `vfx.capacity`. Sub effect capacity reserves 1/live particle (or
+- `particles_sync` (`render`, after `render_sync`) updates `Particle_Sync` (`life="world_host"`)
+  with the analytical window or unstarted simulated births. `Particle_Settings.capacity` rejections
+  keep the old pool and report `vfx.capacity`. Sub effect capacity reserves 1/live particle (or
   `TRAILS_PER_SECOND` × sub life for `Trail`).
 
 ```odin

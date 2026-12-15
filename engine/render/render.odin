@@ -76,7 +76,7 @@ set_hidden :: proc(table:^core.Table(Hidden),e:core.Entity,hidden:bool) {
 
 // Its mesh is drawn by something else: the pieces of a broken destructible.
 // The library that draws it instead adds and removes it.
-@(component,derived,description="The mesh is rendered by another system, such as destructible fragments.")
+@(component,life="runtime",description="The mesh is rendered by another system, such as destructible fragments.")
 Drawn_Elsewhere :: struct {}
 
 // Every light shines toward -Z of its entity, as a camera looks, and its
@@ -347,7 +347,7 @@ Material_Values :: struct {
 
 // A mesh and its look published together by a runtime producer instead of
 // Mesh_Renderer and Material_Values. The assets belong to that producer.
-@(component,derived,shared,description="A generated mesh and its material values, held for drawing while its producer shows it.")
+@(component,life="runtime",shared,description="A generated mesh and its material values, held for drawing while its producer shows it.")
 Generated_Mesh :: struct {
     renderer:Mesh_Renderer `mirai:"transient"`,
     values:Material_Values `mirai:"transient"`,
@@ -387,7 +387,7 @@ appearance_of :: proc "contextless" (values:^core.Table(Material_Values,$A),gene
 // what it authors in Material_Values: values by name as those, which win
 // over the authored ones of the same name, and a screen. A step gives it and
 // takes it away in any world (material_live, material_screen).
-@(component,derived,shared,description="What the steps of the world give the look of this entity at run time: values by name over those of its Material_Values, and a screen.")
+@(component,life="runtime",shared,description="What the steps of the world give the look of this entity at run time: values by name over those of its Material_Values, and a screen.")
 Material_Live :: struct {
     count:u32 `mirai:"transient"`,
     slots:[MATERIAL_VALUES_CAPACITY]u8 `mirai:"transient"`,
@@ -428,7 +428,7 @@ MATERIAL_VALUES_DEFAULT :: Material_Values{color={1,1,1,1}}
 
 // The outline of the editor's selection: 1 to HIGHLIGHT_LEVELS. It is drawn
 // in place of the Outline of the entity.
-@(component,derived)
+@(component,life="runtime")
 Highlight :: struct {
     level:u8 `mirai:"transient"`,
 }
@@ -450,7 +450,7 @@ Outline_Style :: struct {
 
 // The styles of the outlines of the game, the same in each of its scenes.
 // width is the radius of their glow, in points of the window; 0 draws none.
-@(storage,setting)
+@(storage,life="setting")
 Outline_Styles :: struct {
     styles:[OUTLINE_STYLES]Outline_Style,
     width:f32 `mirai:"min=0,max=16"`,
@@ -470,7 +470,7 @@ instance_outline :: proc(highlights:^core.Table(Highlight,$A),outlines:^core.Tab
 
 // Where an entity and what hangs from it are drawn relative to their
 // simulated place: what the network fades a correction with.
-@(component,derived)
+@(component,life="runtime")
 Draw_Offset :: struct {
     offset:[3]f32 `mirai:"transient"`,
     rotation:mm.Quat `mirai:"transient"`,
@@ -498,7 +498,7 @@ SPOT_MAX :: 89*mm.RAD_PER_DEG
 // those of drawn, at the same index, then the visual instances of the frame.
 // One per application: a world shown in place of another gives the renderer
 // everything again, as changes of every row.
-@(storage,host)
+@(storage,life="host")
 Render_Sync :: struct {
     draw_roots:[dynamic]core.Entity, // presentation placements used by the last sync
     world:core.World_Id, // the one the scene of the renderer holds
@@ -561,7 +561,7 @@ Posed_Mesh :: struct {
 
 // The posed meshes of a world, by entity. render_sync attaches each Pose_Handle
 // to the entity's instance while keeping its source Mesh_Handle shared.
-@(storage,host,by_world,shared)
+@(storage,life="world_host",shared)
 Posed_Meshes :: struct {
     poses:core.Entity_Map(Posed_Mesh),
     changed:[dynamic]core.Entity, // given, changed or taken since render_sync looked

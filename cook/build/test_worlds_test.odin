@@ -33,9 +33,9 @@ TRANSFORM_DEFAULT :: Transform{}
 @(storage) Clock :: struct {scale:f32}
 clock_default :: proc() -> Clock {return {scale=1}}
 clock_reset :: proc(c:^Clock) {}
-@(storage,host,by_world) Problems :: struct {count:int}
+@(storage,life="world_host") Problems :: struct {count:int}
 problems_free :: proc(p:^Problems) {}
-@(storage,host,setting="machine") Quality :: struct {level:int}
+@(storage,life="machine") Quality :: struct {level:int}
 quality_for_device :: proc(device:int) -> Quality {return {}}
 `),nil)
     world:=project.path(toy,"toy_test.odin")
@@ -44,8 +44,8 @@ import "mirai:core"
 Toy_Score :: struct {points:int}
 TOY_SCORE_DEFAULT :: Toy_Score{points=3}
 Toy_Group :: struct {bodies:core.Table(core.Body),clock:core.Clock}
-Toy_Shared :: struct {problems:core.By_World(core.Problems),quality:core.Quality}
-@(test_world,host="Toy_Shared")
+Toy_Shared :: struct {problems:core.By_World(core.Problems)}
+@(test_world,shared="Toy_Shared")
 Toy_World :: struct {
     using world:Test_World,
     transforms:core.Table(core.Transform),
@@ -53,6 +53,7 @@ Toy_World :: struct {
     pair:[2]core.Table(Toy_Score) ` + "`mirai:\"game\"`" + `,
     score:Toy_Score ` + "`mirai:\"name=Score\"`" + `,
     plain:[dynamic]u32,
+    quality:core.Quality,
 }
 `
     testing.expect_value(t,os.write_entire_file(world,valid),nil)
@@ -74,7 +75,7 @@ Toy_World :: struct {
         `storages[1]={name="Score",library="toy",`,
         `storages[2]={name="plain",library="",type=typeid_of(type_of((^Toy_World)(nil).plain)),`,
         `offset=offset_of(Toy_Shared,problems),place=.Shared,setting=.None,default=nil,by_world=true,for_device=nil,persist=false,keep=false,plugin="",game=false,local=false,procs={free=free_test_world_p_core_problems}}`,
-        `offset=offset_of(Toy_Shared,quality),place=.Shared,setting=.Machine,default=nil,by_world=false,for_device=for_device_test_world_p_core_quality,`,
+        `offset=offset_of(Toy_World,quality),place=.World,setting=.Machine,default=nil,by_world=false,for_device=for_device_test_world_p_core_quality,`,
         "default_test_world_p_core_clock :: proc(dst:rawptr) {(cast(^p_core.Clock)dst)^=p_core.clock_default()}",
         "info.sizes={.World=size_of(Toy_World),.Shared=size_of(Toy_Shared),.Editor=1}",
         "info.aligns={.World=align_of(Toy_World),.Shared=align_of(Toy_Shared),.Editor=1}",
@@ -92,13 +93,13 @@ Toy_World :: struct {
         {"no header","    using world:Test_World,\n","","using world:Test_World"},
         {"a component held as a value","transforms:core.Table(core.Transform)","transforms:core.Transform","core.Table(Transform)"},
         {"a storage held as a table","clock:core.Clock","clock:core.Table(core.Clock)","holds it as a value"},
-        {"a storage of the application in the World","plain:[dynamic]u32","plain:core.Quality","with host"},
+        {"a storage of the application in the World","plain:[dynamic]u32","plain:core.Problems","core.By_World(Problems)"},
         {"a by_world storage held as a value","core.By_World(core.Problems)","core.Problems","core.By_World(Problems)"},
-        {"a table in the struct of the application","quality:core.Quality","quality:core.Table(core.Transform)","a table goes in the World"},
+        {"a table in the struct of the application","problems:core.By_World(core.Problems)","bad:core.Table(core.Transform)","a table goes in the World"},
         {"a type that is no component or storage","Toy_Score :: struct {points:int}","Toy_Score :: struct {points:int}\nToy_Other :: core.Missing","core.Missing"},
         {"a table held twice","plain:[dynamic]u32","again:core.Table(core.Transform)","twice"},
         {"an array of tables without a number","[2]core.Table(Toy_Score)","[COUNT]core.Table(Toy_Score)","as a number"},
-        {"a struct of the application that is not declared",`host="Toy_Shared"`,`host="Toy_Missing"`,"Toy_Missing is not a struct"},
+        {"a struct of the application that is not declared",`shared="Toy_Shared"`,`shared="Toy_Missing"`,"Toy_Missing is not a struct"},
         {"a group that is no struct","using group:Toy_Group","using group:core.Missing","a group"},
     }
     for c in cases {
@@ -127,7 +128,7 @@ import "core:testing"
 import "mirai:core"
 
 @(component) Source :: struct {n:int}
-@(component,derived,save) Local :: struct {n:int}
+@(component,life="save") Local :: struct {n:int}
 LOCAL_DEFAULT :: Local{n=7}
 @(storage) Reports :: struct {events:core.Events(int)}
 @(storage) State :: struct {runs,received,value:int}

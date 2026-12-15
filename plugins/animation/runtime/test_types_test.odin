@@ -8,6 +8,7 @@ import erender "mirai:engine/render"
 // rig_poses_layout gives one in Rig_Poses: at first its Local pose.
 @(private)
 test_state_world :: proc(state:^Playing) {
+    if state.shared_topology==nil {pose_topology_link(&state.owned_topology)}
     state.world=make([]mm.Transform,state.pose_count,context.temp_allocator)
     copy(state.world,playing_pose(state,.Local))
 }

@@ -10,7 +10,7 @@ Draw_Transform :: struct {
     local:bool,
 }
 
-@(storage,host,by_world,shared)
+@(storage,life="world_host",shared)
 Draw_Transforms :: struct {
     roots:core.Entity_Map(Draw_Transform),
 }

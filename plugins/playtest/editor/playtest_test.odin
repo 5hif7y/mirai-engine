@@ -30,7 +30,7 @@ import "mirai:std/serial"
 
 // A game whose tick adds a point to its score, and what its pings push.
 @(private)
-@(test_world,host="Probe_Shared",editor="Probe_Editor")
+@(test_world,shared="Probe_Shared",editor="Probe_Editor")
 Probe_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),

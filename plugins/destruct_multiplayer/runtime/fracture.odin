@@ -26,7 +26,7 @@ DESTRUCT_JOURNAL :: u32(0x64657374)
 #assert(size_of(destruct.Fracture_Record)<=multiplayer.JOURNAL_BODY)
 
 // One for each World, never copied.
-@(storage,host,by_world,replay_driver)
+@(storage,life="world_host",replay_driver)
 Destruct_Net :: struct {journal:multiplayer.Journal}
 
 destruct_net_free :: proc(n:^Destruct_Net) {multiplayer.journal_free(&n.journal)}

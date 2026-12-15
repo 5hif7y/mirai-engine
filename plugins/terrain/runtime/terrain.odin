@@ -22,7 +22,7 @@ Terrain :: struct {
 }
 TERRAIN_DEFAULT :: Terrain{solid=true}
 
-@(component,derived)
+@(component,life="runtime")
 Terrain_Chunk :: struct {
     owner:core.Entity `mirai:"transient"`,
     coord:[3]i32 `mirai:"transient"`, // of its first chunk
@@ -36,7 +36,7 @@ Terrain_Chunk :: struct {
 // Heightfield, with the heights a Collider_Field of the physics names
 // (collision.odin), or of a Volume, with the triangles it names
 // (volume_collision.odin).
-@(component,derived)
+@(component,life="runtime")
 Terrain_Collider :: struct {
     owner:core.Entity `mirai:"transient"`,
     node:u32 `mirai:"transient"`,     // of the quadtree of its terrain: a chunk, or a node above them
@@ -44,7 +44,7 @@ Terrain_Collider :: struct {
     exact:bool `mirai:"transient"`,   // a Heightfield: every sample of a chunk; else the coarse grid over its region
 }
 
-@(storage,setting)
+@(storage,life="setting")
 Terrain_Settings :: struct {
     sources:u32 `mirai:"advanced"`,
     chunks:u32 `mirai:"advanced"`, // pieces the terrains show, chunks and nodes of their quadtrees: past it, the farthest show coarser nodes
@@ -258,7 +258,7 @@ dig_push :: proc(digs:^Terrain_Digs,owner:core.Entity,entry:^Data_Source,worlds:
 // own. Each terrain keeps a mesh per chunk and node of the quadtree of its
 // source (Resident_Source), at the levels its views ask for; the data of a
 // source is one for every terrain that shows it.
-@(storage,host,by_world)
+@(storage,life="world_host")
 Terrain_Resident :: struct {
     called:u64, // the frame of its last call, plus one
     epoch:u32,

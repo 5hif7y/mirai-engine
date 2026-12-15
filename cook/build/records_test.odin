@@ -221,7 +221,7 @@ Pair :: struct {flag:bool,value:f32}
     scale:f32 `+"`mirai:\"min=1,unit=m\"`"+`,
 }
 @(storage) State :: struct {tick:u64,roles:Roles}
-@(storage,host) Cache :: struct {values:[dynamic]Row}
+@(storage,life="host") Cache :: struct {values:[dynamic]Row}
 broken :: proc() {missing()}
 `
     f:Records_Fixture

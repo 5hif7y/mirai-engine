@@ -193,18 +193,24 @@ driver_read :: proc(n:Net_Tables,e:core.Entity) -> (value:Driver_State) {
     return
 }
 
-// The messages that arrived since the last tick, by type, where the
-// core.Inbox(T) of each type reads them, in the order they arrived. The
-// buffers trade places: those of the tick before wait for the next messages.
+// A connection batches messages by type until the tick takes them.
+Pending_Messages :: struct {blocks:[dynamic]u128,count:int}
+
 @(private)
 messages_fill :: proc(s:^Net_Session,m:^core.Net_Messages) {
-    if len(m.types)<len(s.received) && resize(&m.types,len(s.received))!=nil {
+    clear(&m.types);clear(&m.blocks)
+    blocks:=0
+    for pending in s.received {if pending.count>0 {blocks+=len(pending.blocks)}}
+    if resize(&m.types,len(s.received))!=nil || resize(&m.blocks,blocks)!=nil {
+        clear(&m.types)
         core.report(s.problems,core.NONE,"net.memory","the messages that arrived were dropped: out of memory to hand them to the tick; free memory")
         for &pending in s.received {pending.count=0}
         return
     }
+    first:=0
     for &pending,event in s.received {
-        m.types[event],pending=pending,m.types[event]
+        m.types[event]={first,pending.count}
+        if pending.count>0 {first+=copy(m.blocks[first:],pending.blocks[:])}
         pending.count=0
     }
     parts_clear(&s.parts)

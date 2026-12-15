@@ -24,9 +24,9 @@ game_saves :: proc(actions:inp.Frame_Input_Of(Action),saves:^save.Save_Requests,
 
 - A save keeps ordinary components, including ones added by code. It skips `transient` fields
   and migrates older layouts by field name.
-- Use `@(component,derived,save)` for runtime progress that should survive a load. A save remaps
+- Use `@(component,life="save")` for runtime progress that should survive a load. A save remaps
   entity references in those rows. Scenes, the Inspector and undo omit them. Use
-  `@(component,derived)` for results the simulation recomputes after loading.
+  `@(component,life="runtime")` for results the simulation recomputes after loading.
 - Never a storage: what must survive is a component, the state of a run on a `core.Keep` root
   ([below](#the-state-of-a-run)). Bodies, caches and voices are rebuilt by their libraries from the
   components.
@@ -57,7 +57,7 @@ game_saves :: proc(actions:inp.Frame_Input_Of(Action),saves:^save.Save_Requests,
 A score, an inventory or the lives are components on a `core.Keep` root: it passes to the scene
 that replaces this one with what hangs from it, a save keeps it and it replicates as any entity.
 The seat of a player is one (`inp.seat_of(seats,body)`); for the run of all, make one once.
-`@(storage,keep)` is for state only an interface shows, as the page of a menu.
+`@(storage,life="keep")` is for state only an interface shows, as the page of a menu.
 
 ```odin
 @(component)
@@ -74,11 +74,11 @@ game_run :: proc(runs:^core.Table(Run,.Read),commands:core.Commands) {
 
 ## Progress that is not a save
 
-A `@(storage,persist)` of plain data is written to the player's profile, outside any slot:
+A `@(storage,life="persist")` of plain data is written to the player's profile, outside any slot:
 achievements, unlocks, the last level. No `Entity`, string, slice, map or pointer fields.
 
 ```odin
-@(storage,persist)
+@(storage,life="persist")
 Progress :: struct {best_ms:u32, unlocked:u32}
 ```
 

@@ -60,7 +60,7 @@ Perceivable :: struct {
 PERCEIVABLE_DEFAULT :: Perceivable{point=1}
 
 // What a perceiver remembers. Behavior adds it to every Perceiver and is its only writer.
-@(component,derived,description="What the perceiver remembers of what it saw and heard, and how sure it still is.")
+@(component,life="runtime",description="What the perceiver remembers of what it saw and heard, and how sure it still is.")
 Perception :: struct {
     memory:ai.Perception_Memory `mirai:"transient,readonly"`,
     next:u32 `mirai:"transient,hidden"`, // row of the Perceivable it looks at first in its next turn
@@ -88,7 +88,7 @@ perception_best :: proc "contextless" (
 
 // The work of perception, of the queries of places, of the influence maps and
 // of the minds in a tick, for all the agents, and where the maps are.
-@(storage,setting)
+@(storage,life="setting")
 Behavior_Settings :: struct {
     rays:i32 `mirai:"min=0,advanced"`,    // of sight
     queries:i32 `mirai:"min=0,advanced"`, // of places
@@ -158,7 +158,7 @@ SIGHT_KEEP :: f32(1.1) // times its sight and angle within which a perceiver kee
 
 // The Perceivables of a tick by the point a ray aims at, for each
 // perceiver to find those around it. Not the state of the world.
-@(storage,host,by_world,replay_driver)
+@(storage,life="world_host",replay_driver)
 Sight :: struct {
     grid:spatial.Grid,
     rows:[]u32,

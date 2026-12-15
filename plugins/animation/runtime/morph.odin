@@ -73,11 +73,11 @@ Morph_Playing :: struct {
     error:Morph_Error,
     unknown:u16,   // entries of Morph_Weights that name no target
     curves:[2]Morph_Curves, // of its source and of the rig that one follows, when curve_rows were found
-    tracks:[dynamic]u64,   // the curve of each target
-    names:[dynamic]u64,    // base.name_hash of the name of each target, which curves of its name move
-    entries:[dynamic]i8,   // the entry of Morph_Weights of each target; -1: none
-    curve_rows:[dynamic][2]i32, // of each target: its curve among those of each of curves; -1: none
-    current,previous:[dynamic]f32, // of each target, at the end of this tick and of the one before
+    tracks:[]u64,   // the curve of each target
+    names:[]u64,    // base.name_hash of the name of each target, which curves of its name move
+    entries:[]i8,   // the entry of Morph_Weights of each target; -1: none
+    curve_rows:[][2]i32, // of each target: its curve among those of each of curves; -1: none
+    current,previous:[]f32, // of each target, at the end of this tick and of the one before
 }
 
 // The curves of a rig that curve_rows were found among.
@@ -224,11 +224,17 @@ morph_bind :: proc(state:^Morph_Playing,rig:Skin_Rig,config:Morph_Weights,path_h
     config:=config
     count:=len(rig.morphs)
     fresh:=len(state.current)!=count || state.mesh!=rig.id || state.revision!=rig.revision
-    // Room first, so that without memory nothing changes.
-    if reserve(&state.current,count)!=nil || reserve(&state.previous,count)!=nil || reserve(&state.tracks,count)!=nil || reserve(&state.names,count)!=nil || reserve(&state.entries,count)!=nil || reserve(&state.curve_rows,count)!=nil ||
-       resize(&state.current,count)!=nil || resize(&state.previous,count)!=nil || resize(&state.tracks,count)!=nil || resize(&state.names,count)!=nil || resize(&state.entries,count)!=nil || resize(&state.curve_rows,count)!=nil {
-        state.error=.Out_Of_Memory
-        return false
+    if len(state.current)!=count {
+        next:=Morph_Playing{entity=state.entity,source=state.source}
+        if !binding_size(&next.current,count) || !binding_size(&next.previous,count) ||
+            !binding_size(&next.tracks,count) || !binding_size(&next.names,count) ||
+            !binding_size(&next.entries,count) || !binding_size(&next.curve_rows,count) {
+            morph_playing_free(&next)
+            state.error=.Out_Of_Memory
+            return false
+        }
+        morph_playing_free(state)
+        state^=next
     }
     renamed:=fresh || state.path!=path_hash
     state.error,state.unknown=morph_weights_check(config,rig.morphs)

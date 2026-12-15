@@ -17,7 +17,7 @@ import "mirai:std/jobs"
 // world, so none is copied: it is rebuilt from the components and from the
 // simulation, and each world keeps its own. Fracture replay needs the prepared
 // pieces and scratch to apply the journal again and remirror a restored body.
-@(storage,host,by_world,replay_driver)
+@(storage,life="world_host",replay_driver)
 Destruct_Cache :: struct {
     epoch:u32,                // of the simulation the entries were made for
     ready:bool,

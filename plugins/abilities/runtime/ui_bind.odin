@@ -7,7 +7,7 @@ import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
 
-@(storage,host)
+@(storage,life="host")
 Ability_UI :: struct {provider:host.UI_Bind_Provider}
 ABILITY_UI_DEFAULT :: Ability_UI{provider={namespace="ability",resolve=ability_bind,paths=ability_paths}}
 

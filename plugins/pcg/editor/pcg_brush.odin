@@ -248,7 +248,7 @@ ground_ask :: proc(grounds:^pcg.Pcg_Ground,requests:^pcg.Pcg_Ground_Requests,e:c
     if i64(high.x-low.x+1)*i64(high.y-low.y+1)>64 {return}
     owner:=pcg.ground_owner(grounds,e)
     for z in low.y..=high.y {for x in low.x..=high.x {
-        if owner==nil || pcg.ground_tile_find(owner,{x,z})<0 {pcg.ground_request(requests,e,{x,z})}
+        if owner.row==nil || pcg.ground_tile_find(owner,{x,z})<0 {pcg.ground_request(requests,e,{x,z})}
     }}
 }
 

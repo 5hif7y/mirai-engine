@@ -72,7 +72,7 @@ micro_gpu_init :: proc(t: ^testing.T, g: ^Micro_Gpu, scale: f32 = 0.15) -> bool 
 
 @(private = "file")
 pcg_ground_heights :: proc(f: ^Micro_Fixture) -> ([]f32, bool) {
-	return f.grounds.owners[0].pools[0].heights[:], true
+	return f.grounds.heights.values[:], true
 }
 
 @(private = "file")

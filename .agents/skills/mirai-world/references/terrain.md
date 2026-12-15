@@ -234,8 +234,8 @@ path/`default`/`#2`). During Play, `terrain.edit` and `terrain.layer` queue `ter
   `Paint`, `Erase`; Heightfield-only: `Hole`, `Fill`, `Ramp`, `Terrace`, `Erode`). Runtime edits
   stay in memory (`request_save` saves explicitly).
 - `Terrain_Data` shares COW pages on copy/rollback (`epoch` bumps invalidate caches);
-  `Terrain_Resident` (`host,by_world`) isolates worlds while letting Play adopt Edit's built pieces
-  and share their assets via refcounted holds (`adopt.odin`). Stable frames allocate nothing.
+  `Terrain_Resident` (`life="world_host"`) isolates worlds while letting Play adopt Edit's built
+  pieces and share their assets via refcounted holds (`adopt.odin`). Stable frames allocate nothing.
 
 ## What digging leaves
 

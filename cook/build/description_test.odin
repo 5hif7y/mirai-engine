@@ -57,9 +57,9 @@ the_components_a_folder_declares_are_read_without_building_it :: proc(t:^testing
 Module :: struct {}
 @(component, description="Where it \"joins\".")
 Port :: struct {sealed:bool}
-@(component,derived)
+@(component,life="runtime")
 Port_State :: struct {open:bool}
-@(component,derived,save)
+@(component,life="save")
 Port_History :: struct {ticks:u32}
 @(storage)
 Hulls :: struct {seen:u64}
@@ -103,7 +103,7 @@ a_tag_that_is_not_one_is_an_error_of_the_build :: proc(t:^testing.T) {
     testing.expect_value(t,len(output.errors),len(wanted))
 }
 
-// @(storage,setting) is a setting of the project and setting="machine" one of
+// @(storage,life="setting") is a setting of the project and life="machine" one of
 // the machine; any other kind is an error that says what to write.
 // @(storage,scene) is no more: the message says to make it a component.
 @(test)
@@ -117,9 +117,9 @@ settings_are_of_the_project_or_of_the_machine :: proc(t:^testing.T) {
     }
     file:=project.path(engine,"core","data.odin",allocator=context.temp_allocator)
     source:=`package core
-@(storage,setting)
+@(storage,life="setting")
 Rules :: struct {value:f32}
-@(storage,setting="machine")
+@(storage,life="machine")
 Quality :: struct {value:f32}
 `
     testing.expect(t,os.write_entire_file(file,source)==nil)
@@ -142,10 +142,10 @@ Quality :: struct {value:f32}
         testing.expect(t,strings.contains(text,`.World,.Machine,nil,false,for_device_quality,false,false,"",false,`),text)
     }
 
-    testing.expect(t,os.write_entire_file(file,"package core\n@(storage,setting=\"engine\")\nQuality :: struct {value:f32}\n")==nil)
+    testing.expect(t,os.write_entire_file(file,"package core\n@(storage,life=\"engine\")\nQuality :: struct {value:f32}\n")==nil)
     output=world_generate(&p,context.temp_allocator)
     if !testing.expect_value(t,len(output.errors),1) {return}
-    testing.expect(t,strings.contains(output.errors[0],`setting="engine"`) && strings.contains(output.errors[0],`@(storage,setting="machine")`),output.errors[0])
+    testing.expect(t,strings.contains(output.errors[0],`life="engine"`) && strings.contains(output.errors[0],`setting or machine`),output.errors[0])
 
     testing.expect(t,os.write_entire_file(file,"package core\n@(storage,scene)\nAmbient :: struct {value:f32}\n")==nil)
     output=world_generate(&p,context.temp_allocator)

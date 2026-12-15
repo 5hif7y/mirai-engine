@@ -562,7 +562,7 @@ a_planted_foot_follows_the_translation_and_rotation_of_a_fast_support :: proc(t:
     a:Lod_Assets;if !lod_assets(t,&a,"lod-cabin") {return};defer lod_assets_destroy(&a)
     f:Lod_Test;if !lod_init(t,&f) {return};defer lod_destroy(&f)
     rig:=lod_rig(&f,&a,0,animated=false)
-    binding:Grounding_Binding;defer delete(binding.links)
+    binding:Grounding_Binding
     leg:=GROUNDED_LEG_DEFAULT
     leg.hip,leg.knee,leg.foot=bone_ref("upper"),bone_ref("lower"),bone_ref("foot")
     leg.pole_offset={0,0,1}

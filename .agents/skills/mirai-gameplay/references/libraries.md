@@ -153,7 +153,7 @@ navmesh and foliage collision.
   and rewind show what the game holds; `atlas_uv(cells, col, row)` and `atlas_cell_uv(cells,
   frame)` (wrapping) give the `uv` of a cell of an atlas or a flipbook frame
   ([billboards](../../mirai-rendering/references/ui.md#billboards-and-ribbons)).
-- **`Procedural` (`procedural.odin`, `host,by_world,shared`):** meshes, textures and materials
+- **`Procedural` (`procedural.odin`, `life="world_host",shared`):** meshes, textures and materials
   game code makes at run time by name (`procedural_mesh` from a `geom.Mesh` of the `std/geom`
   builders, `procedural_texture` from RGBA8 pixels, `procedural_material` from
   `asset.Material_Info` + `program` + `procedural_parameter`/`procedural_parameter_texture`,
@@ -176,7 +176,7 @@ navmesh and foliage collision.
 
 ## `input`
 
-Action-based input (`Input_Map`, `Actions`, `keep` across loads): `Button`, `Axis`, `Axis2`
+Action-based input (`Input_Map`, `Actions`, `life="keep"` across loads): `Button`, `Axis`, `Axis2`
 (unit-length key diagonals) producing `Action_State` (`down`/`pressed`/`released`/`tapped`/
 `holding`/`held`/`value`/`vector`; tick-rate-independent tap/hold).
 - `input_seats` (`fixed` `input`) evaluates devices per seat without allocating (deterministic on
@@ -210,7 +210,7 @@ Syncs mixer voices to `Audio_Source`s, listeners to `Audio_Listener`s (up to
   `audio_requests` keeps (more are dropped and reported as `audio.requests`; it drains at end of
   `fixed`/`late`; skipped past `max_distance` of every listener; heard from the nearest). A
   `fixed` tick of the game loop plays a key once: `(tick, by, sound)`, or `(tick, sound, place)`
-  within `SOUND_SAME_DISTANCE` when `by` is `NONE`. `Sounds_Played` (`host,by_world`, a ring of
+  within `SOUND_SAME_DISTANCE` when `by` is `NONE`. `Sounds_Played` (`life="world_host"`, a ring of
   `SOUNDS_PLAYED_CAPACITY`, never rolled back) keeps the keys, so a resimulated tick skips what it
   played and plays what only the correction asks; a clock that goes back clears it. A `Layered`
   set starts every layer in one `mixer_batch_begin`/`mixer_batch_end` batch, each at its sample
@@ -242,7 +242,7 @@ Syncs mixer voices to `Audio_Source`s, listeners to `Audio_Listener`s (up to
   writer). Game
   code never names a snapshot for where the listener is.
 - **Player options:** machine `Audio_Volumes` & `Audio_Output` (fallback + `audio.output` on
-  unplug). `Voices` (`host,by_world`) isolates worlds; failures report
+  unplug). `Voices` (`life="world_host"`) isolates worlds; failures report
   `audio.{sound,bus,voices,memory}`.
 
 ## `anim`
@@ -252,7 +252,7 @@ Optional `animation` plugin (`anim "plugins:animation/runtime"`):
 
 ## `gui`
 
-Game `.ui` runtime over per-world `Gui` (`host,by_world,shared`, game loop only).
+Game `.ui` runtime over per-world `Gui` (`life="world_host",shared`, game loop only).
 Games use `@(ui="name")` on `Custom` for widgets and `@(draw="name")` on `Draw` for
 painting. Both take `proc(ctx:^ui.Context,node:ui.Draw_Node)` and bind the data they read.
 Missing procedures produce `gui.draw`.
@@ -311,15 +311,16 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game on
 - **Autosave & load:** `Save_Settings` rotates `autosave 1..N` on interval, scene change or `Manual`
   section activation (server/singleplayer only, never when `Save_Game` is off). Loading swaps world
   atomically (`scene.replace`, restoring clock; client load/save -> `Unavailable`; handles change).
-- **Runtime progress.** `@(component,derived,save)` keeps character, locomotion, mantle and slide
+- **Runtime progress.** `@(component,life="save")` keeps character, locomotion, mantle and slide
   state, saved input contexts and action progress out of authored documents, Inspector and undo.
   A slot includes these rows and remaps their entity handles on load.
 - **Character state.** `core.Motion` and the character, locomotion, mantle and slide state rows
   carry movement across a load. Animation captures the base clip and active actions separately.
   The next sample binds actions and sections by name after the character set loads. Hooks keep
   runtime handles and caches out of the slot.
-- **Profile & options:** `@(storage,persist)` flat storages auto-save to `profile.save` on rest
-  (problem `save.profile`); machine settings save via `host.app_options_save` to `settings.mirai`.
+- **Profile & options:** `@(storage,life="persist")` flat storages auto-save to `profile.save` on
+  rest (problem `save.profile`); machine settings save via `host.app_options_save` to
+  `settings.mirai`.
 
 ## `volume`
 

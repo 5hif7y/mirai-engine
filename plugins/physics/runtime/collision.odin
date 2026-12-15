@@ -56,7 +56,7 @@ Collision_Push :: struct {
 
 // One entry per preset that differs from the Default category colliding with everything, and per material
 // that collides otherwise than its colliders (Collision_Surface); an entry of zeros says nothing.
-@(storage,setting)
+@(storage,life="setting")
 Collision_Settings :: struct {
     presets:[COLLISION_PRESET_CAPACITY]Collision_Preset_Setting `mirai:"trim"`,
     pushes:[COLLISION_PUSH_CAPACITY]Collision_Push `mirai:"trim"`,

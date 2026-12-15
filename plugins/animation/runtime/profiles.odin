@@ -73,6 +73,26 @@ MODIFIER_TARGETED :: bit_set[Modifier_Kind]{.IK,.Look,.Multi_IK,.Spline_IK,.Foll
 @(storage)
 Modifier_Runtime :: struct {
     rigs:[dynamic]Modifier_Rig,
+    controls:core.Pool(Modifier_Control_State),
+    overrides:core.Pool(Modifier_Request),
+    ik_states:core.Pool(IK_Binding),
+    look_states:core.Pool(Look_Binding),
+    limit_states:core.Pool(Limit_Binding),
+    attachments:core.Pool(Attachment_Binding),
+    grounding:core.Pool(Grounding_Binding),
+    twist_states:core.Pool(Twist_Binding),
+    dynamics_states:core.Pool(Dynamics_Binding),
+    multi_states:core.Pool(Multi_IK_Binding),
+    spline_states:core.Pool(Spline_IK_Binding),
+    corrective_states:core.Pool(Corrective_Binding),
+    corrective_order:core.Pool(u16),
+    follow_states:core.Pool(Follow_Binding),
+    curve_pose_states:core.Pool(Curve_Binding),
+    collider_bones:core.Pool(i32),
+    nodes:core.Pool(Dynamics_Node),
+    followers:core.Pool(i32),
+    backup:[dynamic]mm.Transform, // local pose while solving one Multi IK
+
     rows:[dynamic]i32,
     curve_full:[dynamic]lib.Pose_Accumulator,
     inputs:[7]u64 `mirai:"transient"`, // table and asset stamps used for binding
@@ -88,50 +108,99 @@ Modifier_Rig :: struct {
     asset:base.Asset_Id,
     revision:u64,
     character:i32,
-    controls:[dynamic]Modifier_Control_State,
     first:[len(Modifier_Kind)+1]u16,
-    overrides:[dynamic]Modifier_Request,
-    ik_states:[dynamic]IK_Binding,
-    look_states:[dynamic]Look_Binding,
-    limit_states:[dynamic]Limit_Binding,
-    attachments:[dynamic]Attachment_Binding,
-    grounding:[dynamic]Grounding_Binding,
-    twist_states:[dynamic]Twist_Binding,
-    dynamics_states:[dynamic]Dynamics_Binding,
-    dynamics_colliders:Dynamics_Colliders,
-    multi_states:[dynamic]Multi_IK_Binding,
-    spline_states:[dynamic]Spline_IK_Binding,
-    corrective_states:[dynamic]Corrective_Binding,
-    corrective_order:[dynamic]u16,
     corrective_order_count:u16,
-    follow_states:[dynamic]Follow_Binding,
-    curve_pose_states:[dynamic]Curve_Binding,
+    dynamics_colliders:Dynamics_Colliders,
+    groups:Modifier_Groups,
+}
+
+Modifier_Groups :: struct {
+    controls,overrides,ik_states,look_states,limit_states,attachments,grounding:int,
+    twist_states,dynamics_states,multi_states,spline_states,corrective_states:int,
+    corrective_order,follow_states,curve_pose_states,collider_bones:int,
+}
+
+// Borrowed until the next change of rig bindings.
+Modifier_View :: struct {
+    using row:^Modifier_Rig,
+    controls:[]Modifier_Control_State,
+    overrides:[]Modifier_Request,
+    ik_states:[]IK_Binding,
+    look_states:[]Look_Binding,
+    limit_states:[]Limit_Binding,
+    attachments:[]Attachment_Binding,
+    grounding:[]Grounding_Binding,
+    twist_states:[]Twist_Binding,
+    dynamics_states:[]Dynamics_Binding,
+    multi_states:[]Multi_IK_Binding,
+    spline_states:[]Spline_IK_Binding,
+    corrective_states:[]Corrective_Binding,
+    corrective_order:[]u16,
+    follow_states:[]Follow_Binding,
+    curve_pose_states:[]Curve_Binding,
+    collider_bones:[]i32,
 }
 
 modifier_runtime_free :: proc(runtime:^Modifier_Runtime) {
-    for &rig in runtime.rigs {modifier_rig_free(&rig)}
-    delete(runtime.rigs);delete(runtime.rows);delete(runtime.curve_full);delete(runtime.attached)
+    core.value_free(runtime,type_info_of(Modifier_Runtime))
     runtime^={}
 }
 
 @(private)
-modifier_rig_free :: proc(rig:^Modifier_Rig) {
-    free_states :: proc(states:[dynamic]$T) {
-        for &state in states {rig_binding_free(&state)}
-        delete(states)
+modifier_rig_free :: proc(runtime:^Modifier_Runtime,rig:^Modifier_Rig) {
+    for &state in core.pool_items(&runtime.dynamics_states,rig.groups.dynamics_states) {
+        core.pool_resize(&runtime.nodes,&state.nodes,0)
+        core.pool_resize(&runtime.followers,&state.followers,0)
     }
-    delete(rig.controls);delete(rig.overrides);delete(rig.attachments)
-    free_states(rig.ik_states);free_states(rig.look_states);delete(rig.limit_states)
-    for &record in rig.grounding {delete(record.links)}
-    delete(rig.grounding)
-    free_states(rig.twist_states);free_states(rig.dynamics_states);delete(rig.dynamics_colliders.bones)
-    free_states(rig.multi_states)
-    free_states(rig.spline_states);delete(rig.corrective_states);delete(rig.corrective_order);free_states(rig.follow_states)
-    delete(rig.curve_pose_states)
+    core.pool_resize(&runtime.controls,&rig.groups.controls,0)
+    core.pool_resize(&runtime.overrides,&rig.groups.overrides,0)
+    core.pool_resize(&runtime.ik_states,&rig.groups.ik_states,0)
+    core.pool_resize(&runtime.look_states,&rig.groups.look_states,0)
+    core.pool_resize(&runtime.limit_states,&rig.groups.limit_states,0)
+    core.pool_resize(&runtime.attachments,&rig.groups.attachments,0)
+    core.pool_resize(&runtime.grounding,&rig.groups.grounding,0)
+    core.pool_resize(&runtime.twist_states,&rig.groups.twist_states,0)
+    core.pool_resize(&runtime.dynamics_states,&rig.groups.dynamics_states,0)
+    core.pool_resize(&runtime.multi_states,&rig.groups.multi_states,0)
+    core.pool_resize(&runtime.spline_states,&rig.groups.spline_states,0)
+    core.pool_resize(&runtime.corrective_states,&rig.groups.corrective_states,0)
+    core.pool_resize(&runtime.corrective_order,&rig.groups.corrective_order,0)
+    core.pool_resize(&runtime.follow_states,&rig.groups.follow_states,0)
+    core.pool_resize(&runtime.curve_pose_states,&rig.groups.curve_pose_states,0)
+    core.pool_resize(&runtime.collider_bones,&rig.groups.collider_bones,0)
     rig^={}
 }
 
-modifier_rig :: proc(runtime:core.Ref(Modifier_Runtime),entity:core.Entity) -> ^Modifier_Rig {
+@(private)
+modifier_view :: proc(runtime:^Modifier_Runtime,rig:^Modifier_Rig) -> Modifier_View {
+    if rig==nil {return {}}
+    return {
+        row=rig,
+        controls=core.pool_items(&runtime.controls,rig.groups.controls),
+        overrides=core.pool_items(&runtime.overrides,rig.groups.overrides),
+        ik_states=core.pool_items(&runtime.ik_states,rig.groups.ik_states),
+        look_states=core.pool_items(&runtime.look_states,rig.groups.look_states),
+        limit_states=core.pool_items(&runtime.limit_states,rig.groups.limit_states),
+        attachments=core.pool_items(&runtime.attachments,rig.groups.attachments),
+        grounding=core.pool_items(&runtime.grounding,rig.groups.grounding),
+        twist_states=core.pool_items(&runtime.twist_states,rig.groups.twist_states),
+        dynamics_states=core.pool_items(&runtime.dynamics_states,rig.groups.dynamics_states),
+        multi_states=core.pool_items(&runtime.multi_states,rig.groups.multi_states),
+        spline_states=core.pool_items(&runtime.spline_states,rig.groups.spline_states),
+        corrective_states=core.pool_items(&runtime.corrective_states,rig.groups.corrective_states),
+        corrective_order=core.pool_items(&runtime.corrective_order,rig.groups.corrective_order),
+        follow_states=core.pool_items(&runtime.follow_states,rig.groups.follow_states),
+        curve_pose_states=core.pool_items(&runtime.curve_pose_states,rig.groups.curve_pose_states),
+        collider_bones=core.pool_items(&runtime.collider_bones,rig.groups.collider_bones),
+    }
+}
+
+modifier_rig :: proc(runtime:core.Ref(Modifier_Runtime),entity:core.Entity) -> Modifier_View {
+    return modifier_view(runtime.ptr,modifier_row(runtime,entity))
+}
+
+@(private)
+modifier_row :: proc(runtime:core.Ref(Modifier_Runtime),entity:core.Entity) -> ^Modifier_Rig {
     if runtime.ptr==nil {return nil}
     index:=core.entity_index(entity)
     if index>=len(runtime.rows) || runtime.rows[index]<=0 {return nil}
@@ -143,7 +212,7 @@ modifier_rig :: proc(runtime:core.Ref(Modifier_Runtime),entity:core.Entity) -> ^
 
 @(private)
 modifier_rig_add :: proc(runtime:^Modifier_Runtime,entity:core.Entity) -> ^Modifier_Rig {
-    if rig:=modifier_rig(core.ref(runtime),entity);rig!=nil {return rig}
+    if rig:=modifier_row(core.ref(runtime),entity);rig!=nil {return rig}
     index:=core.entity_index(entity)
     if index>=len(runtime.rows) && !program_array_resize(&runtime.rows,index+1) {return nil}
     if append(&runtime.rigs,Modifier_Rig{entity=entity})!=1 {return nil}
@@ -156,14 +225,14 @@ modifier_rig_remove :: proc(runtime:^Modifier_Runtime,row:int) {
     rig:=&runtime.rigs[row]
     index:=core.entity_index(rig.entity)
     if runtime.rows[index]==i32(row+1) {runtime.rows[index]=0}
-    modifier_rig_free(rig)
+    modifier_rig_free(runtime,rig)
     unordered_remove(&runtime.rigs,row)
     if row<len(runtime.rigs) {runtime.rows[core.entity_index(rig.entity)]=i32(row+1)}
 }
 
 @(private)
-modifier_pose :: proc(rig:^Modifier_Rig,characters:^Character_Assets) -> ^Pose_Profile {
-    if rig==nil || characters==nil || rig.character<=0 ||
+modifier_pose :: proc(rig:Modifier_View,characters:^Character_Assets) -> ^Pose_Profile {
+    if rig.row==nil || characters==nil || rig.character<=0 ||
         int(rig.character)>len(characters.contents) {return nil}
     content:=&characters.contents[rig.character-1]
     if content.valid && content.id==rig.asset && content.revision==rig.revision {
@@ -173,46 +242,62 @@ modifier_pose :: proc(rig:^Modifier_Rig,characters:^Character_Assets) -> ^Pose_P
 }
 
 @(private)
-modifier_rig_prepare :: proc(rig:^Modifier_Rig,pose:Pose_Profile,id:base.Asset_Id,revision:u64,character:i32) -> bool {
+modifier_rig_prepare :: proc(runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,
+    id:base.Asset_Id,revision:u64,character:i32) -> bool {
     next:=Modifier_Rig{entity=rig.entity,asset=id,revision=revision,character=character}
-    defer modifier_rig_free(&next)
-    ground:=1 if len(pose.grounding.legs)>0 else 0
-    if resize(&next.ik_states,len(pose.ik))!=nil || resize(&next.look_states,len(pose.look))!=nil ||
-        resize(&next.limit_states,len(pose.limits))!=nil || resize(&next.grounding,ground)!=nil ||
-        resize(&next.twist_states,len(pose.twist))!=nil ||
-        resize(&next.dynamics_states,len(pose.dynamics))!=nil ||
-        resize(&next.dynamics_colliders.bones,len(pose.dynamics_colliders))!=nil ||
-        resize(&next.multi_states,len(pose.multi_ik))!=nil ||
-        resize(&next.spline_states,len(pose.spline_ik))!=nil ||
-        resize(&next.corrective_states,len(pose.correctives))!=nil ||
-        resize(&next.corrective_order,len(pose.correctives))!=nil ||
-        resize(&next.follow_states,len(pose.follow))!=nil ||
-        resize(&next.curve_pose_states,len(pose.curve_poses))!=nil {return false}
-    if !modifier_controls_prepare(&next,rig,pose) {return false}
-    next.attachments=rig.attachments;rig.attachments=nil
-    modifier_rig_free(rig)
-    rig^=next;next={}
+    defer modifier_rig_free(runtime,&next)
+    groups:=&next.groups
+    count,capacity:=0,0
+    for kind in Modifier_Kind {
+        next.first[int(kind)]=u16(count)
+        n:=modifier_count(pose,kind)
+        count+=n
+        #partial switch kind {
+        case .Multi_IK: for &op in pose.multi_ik {capacity+=len(op.effectors)}
+        case .Spline_IK: capacity+=len(SPLINE_CONTROLS)*n
+        case: capacity+=n
+        }
+    }
+    next.first[len(Modifier_Kind)]=u16(count)
+    if !core.pool_resize(&runtime.controls,&groups.controls,count) ||
+        !core.pool_resize(&runtime.overrides,&groups.overrides,capacity) ||
+        !core.pool_resize(&runtime.ik_states,&groups.ik_states,len(pose.ik)) ||
+        !core.pool_resize(&runtime.look_states,&groups.look_states,len(pose.look)) ||
+        !core.pool_resize(&runtime.limit_states,&groups.limit_states,len(pose.limits)) ||
+        !core.pool_resize(&runtime.grounding,&groups.grounding,modifier_count(pose,.Grounding)) ||
+        !core.pool_resize(&runtime.twist_states,&groups.twist_states,len(pose.twist)) ||
+        !core.pool_resize(&runtime.dynamics_states,&groups.dynamics_states,len(pose.dynamics)) ||
+        !core.pool_resize(&runtime.multi_states,&groups.multi_states,len(pose.multi_ik)) ||
+        !core.pool_resize(&runtime.spline_states,&groups.spline_states,len(pose.spline_ik)) ||
+        !core.pool_resize(&runtime.corrective_states,&groups.corrective_states,len(pose.correctives)) ||
+        !core.pool_resize(&runtime.corrective_order,&groups.corrective_order,len(pose.correctives)) ||
+        !core.pool_resize(&runtime.follow_states,&groups.follow_states,len(pose.follow)) ||
+        !core.pool_resize(&runtime.curve_pose_states,&groups.curve_pose_states,len(pose.curve_poses)) ||
+        !core.pool_resize(&runtime.collider_bones,&groups.collider_bones,len(pose.dynamics_colliders)) {return false}
+    modifier_controls_prepare(modifier_view(runtime,&next),modifier_view(runtime,rig),pose)
+    next.groups.attachments,rig.groups.attachments=rig.groups.attachments,0
+    modifier_rig_free(runtime,rig)
+    rig^=next
+    next={}
     return true
 }
 
 // Keep the bindings and restart the solvers and controls at their authored values.
 @(private)
-modifiers_start :: proc(runtime:^Modifier_Runtime,characters:^Character_Assets,problems:^core.Problems) {
+modifiers_start :: proc(runtime:^Modifier_Runtime,characters:^Character_Assets) {
     runtime.time,runtime.request_error,runtime.request_error_rig=0,.None,core.NONE
     if len(runtime.attached)>0 {clear(&runtime.attached);runtime.attach_serial+=1}
-    for &rig in runtime.rigs {
-        lod_restart(&rig)
+    for &row in runtime.rigs {
+        rig:=modifier_view(runtime,&row)
+        lod_restart(rig)
         for &binding in rig.grounding {binding.record.gait={}}
         for &a in rig.attachments {
             a.following,a.placed_ok,a.blend=false,false,0
             a.draw_previous,a.draw_current={},{}
         }
         mem.zero_slice(rig.overrides[:])
-        if pose:=modifier_pose(&rig,characters);pose!=nil {
-            initial:Modifier_Rig
-            if !modifier_controls_prepare(&rig,&initial,pose^) {
-                memory_problem(problems,rig.entity,"its modifier controls")
-            }
+        if pose:=modifier_pose(rig,characters);pose!=nil {
+            modifier_controls_prepare(rig,{},pose^)
         }
     }
 }
@@ -235,7 +320,7 @@ modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animat
             entity:=core.entity_at(animations,row)
             id:=animation_character(loaded,core.at(animations,row))
             if id=={} {continue}
-            rig:=modifier_rig(core.ref(runtime),entity)
+            rig:=modifier_row(core.ref(runtime),entity)
             hint:=rig.character if rig!=nil else 0
             content:=character_content(characters,loaded,allocator,id,&hint)
             if content==nil {
@@ -245,27 +330,27 @@ modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animat
                 }
                 if error==.Not_Here {pending=true;continue}
                 asset_problem(problems,entity,loaded,"animation.character","Animation.asset",id,error)
-                if rig!=nil && rig.asset!={} && !modifier_rig_prepare(rig,{},{},0,0) {return false}
+                if rig!=nil && rig.asset!={} && !modifier_rig_prepare(runtime,rig,{},{},0,0) {return false}
                 continue
             }
             if rig!=nil && rig.asset==id && rig.revision==content.revision {continue}
             pose:=content.set.pose
             if !has_modifiers(pose) {
-                if rig!=nil && rig.asset!={} && !modifier_rig_prepare(rig,{},{},0,0) {return false}
+                if rig!=nil && rig.asset!={} && !modifier_rig_prepare(runtime,rig,{},{},0,0) {return false}
                 continue
             }
             if rig==nil {
                 rig=modifier_rig_add(runtime,entity)
                 if rig==nil {memory_problem(problems,entity,"its .character modifiers");return false}
             }
-            if rig!=nil && !modifier_rig_prepare(rig,pose,id,content.revision,hint) {
+            if rig!=nil && !modifier_rig_prepare(runtime,rig,pose,id,content.revision,hint) {
                 memory_problem(problems,entity,"its .character modifiers");return false
             }
         }
         for &rig in runtime.rigs {
             value,found:=core.get(animations,rig.entity)
             if rig.asset!={} && (!found || animation_character(loaded,value)=={}) {
-                if !modifier_rig_prepare(&rig,{},{},0,0) {return false}
+                if !modifier_rig_prepare(runtime,&rig,{},{},0,0) {return false}
             }
         }
     }
@@ -279,16 +364,16 @@ modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animat
         }
     }
     #reverse for &rig,row in runtime.rigs {
-        if rig.asset=={} && len(rig.attachments)==0 {modifier_rig_remove(runtime,row)}
+        if rig.asset=={} && rig.groups.attachments==0 {modifier_rig_remove(runtime,row)}
     }
     runtime.inputs=headers
     if pending {runtime.inputs[2]=0}
     return true
 }
 
-modifier_grounding :: proc(runtime:core.Ref(Modifier_Runtime),rig:^Modifier_Rig,profile:Foot_Grounding) -> Foot_Grounding {
+modifier_grounding :: proc(runtime:core.Ref(Modifier_Runtime),rig:Modifier_View,profile:Foot_Grounding) -> Foot_Grounding {
     config:=profile
-    if runtime.ptr==nil || rig==nil || len(modifier_states(rig,.Grounding))==0 {return config}
+    if runtime.ptr==nil || rig.row==nil || len(modifier_states(rig,.Grounding))==0 {return config}
     config.weight,config.enabled=modifier_weight(&modifier_states(rig,.Grounding)[0],runtime.time)
     if override:=modifier_override(rig,.Grounding,0);override!=nil {
         config.global_contact=override.weight

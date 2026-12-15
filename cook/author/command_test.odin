@@ -928,6 +928,8 @@ unresolved_default :: proc() -> Unresolved {return {42}}
         refused:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one)
         testing.expect(t,refused.code!=0 && strings.contains(refused.err,"other writer"),refused.err)
     }
+    multi:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one,scene,two,"--dry-run")
+    testing.expect(t,multi.code==2 && multi.out=="" && strings.contains(multi.err,"exactly one"),multi.err)
     changed:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one,scene,two)
     if !testing.expect(t,changed.code==0,changed.err) {return}
     first:=file_bytes_at(root,".mirai/gen/world_schema.bin")

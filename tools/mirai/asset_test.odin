@@ -431,7 +431,7 @@ asset_export_decodes_rgba8_bc1_bc7_and_rejects_hostile_inputs :: proc(t:^testing
 }
 
 @(test)
-asset_set_and_remove_respect_project_ownership :: proc(t:^testing.T) {
+asset_writes_respect_project_ownership :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=base.test_folder(t,"asset-writer")
     if root=="" {return}
@@ -443,6 +443,9 @@ asset_set_and_remove_respect_project_ownership :: proc(t:^testing.T) {
     defer asset.types_destroy(&types)
     if !testing.expect_value(t,asset.material_save(file,&types,{id={1,1},info=asset.MATERIAL_DEFAULTS}),asset.Error.None) {return}
     before,_:=os.read_entire_file(file,context.allocator)
+    unpacked:=project.path(root,"unpacked")
+    packed:=project.path(root,"assets","b.mat")
+    if !testing.expect_value(t,asset_unpack("",{file,unpacked}),0) {return}
     guard,taken:=asset_writer("set",file)
     if !testing.expect(t,taken) {return}
     duplicate,second,_,_:=workspace.lock_take(workspace.writer_path(root),"other writer")
@@ -462,10 +465,28 @@ asset_set_and_remove_respect_project_ownership :: proc(t:^testing.T) {
         }
         testing.expect_value(t,asset_set("",{file,"material.alpha_mode=Blend"}),1)
         testing.expect_value(t,asset_rm("",{file}),1)
+        testing.expect_value(t,asset_pack("",{unpacked,packed}),1)
+        testing.expect(t,!os.exists(packed))
+        testing.expect_value(t,asset_repack("",{file}),1)
         after,err:=os.read_entire_file(file,context.allocator)
         testing.expect(t,err==nil && string(before)==string(after))
         if editor {os.remove(port)} else {workspace.lock_release(&lock)}
     }
+    testing.expect_value(t,asset_pack("",{unpacked,packed}),0)
+    other:=base.test_folder(t,"asset-writer-other")
+    if other=="" {return}
+    testing.expect_value(t,os.write_entire_file(project.path(other,project.PROJECT_FILE),"{}"),nil)
+    another:=project.path(other,"other.mat")
+    testing.expect_value(t,asset_pack("",{unpacked,another}),0)
+    {
+        lock,held,_,_:=workspace.lock_take(workspace.writer_path(other),"other writer")
+        if !testing.expect(t,held) {return}
+        defer workspace.lock_release(&lock)
+        testing.expect_value(t,asset_repack("",{file,another}),1)
+        untouched,err:=os.read_entire_file(file,context.allocator)
+        testing.expect(t,err==nil && string(before)==string(untouched))
+    }
+    testing.expect_value(t,asset_repack("",{file,another,packed}),0)
     testing.expect_value(t,asset_set("",{file,"material.alpha_mode=Blend"}),0)
     testing.expect_value(t,asset_rm("",{file}),0)
 }

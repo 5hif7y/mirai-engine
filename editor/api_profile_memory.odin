@@ -28,12 +28,13 @@ Api_Profile_Memory_Change :: struct {name:string,kind:rhi.Resource_Kind,delta_by
 Api_Profile_Site_Change :: struct {site:string,delta_bytes:i64}
 Api_Profile_Gpu_Memory :: struct {
     baseline:string `mirai:"optional,label=Requested snapshot action"`,
-    delta_driver_bytes,delta_held_bytes,delta_resource_bytes:i64,
-    delta_host_memory:int,
-    growing,shrinking:[]Api_Profile_Memory_Change `mirai:"optional,label=Largest changes in GPU bytes per resource kind and name, up to top each"`,
-    cpu_source:string `mirai:"optional,label=Live tracked allocations when available, otherwise allocation requests from the latest finished profile capture"`,
-    cpu_bytes,delta_cpu_bytes:i64,
-    cpu_growth:[]Api_Profile_Site_Change `mirai:"optional,label=Largest positive changes in CPU bytes by site"`,
+    delta_driver_bytes,delta_held_bytes,delta_resource_bytes:i64 `mirai:"optional"`,
+    delta_host_memory:int `mirai:"optional"`,
+    growing,shrinking:[]Api_Profile_Memory_Change `mirai:"optional,label=Largest changes in combined GPU and host bytes by resource kind and name, up to top each"`,
+    cpu_source:string `mirai:"optional,label=tracked_live measures live bytes. profile.capture_per_frame measures bytes allocated per frame in the latest finished capture. Otherwise unavailable"`,
+    cpu_comparable:bool `mirai:"optional,label=True when both snapshots measure the same CPU source. An omitted delta then means zero"`,
+    cpu_bytes,delta_cpu_bytes:i64 `mirai:"optional,label=Bytes or bytes per frame according to cpu_source"`,
+    cpu_growth:[]Api_Profile_Site_Change `mirai:"optional,label=Largest positive changes by site in the units of cpu_source"`,
     driver_bytes:u64 `mirai:"label=What the driver says the editor holds of the memory of the GPU; 0 when it does not say"`,
     budget_bytes:u64 `mirai:"label=What the system lets it hold before it pages some out; 0 when the driver does not say"`,
     host_memory:int `mirai:"label=GPU-local resources spilled to system RAM because VRAM was full"`,
@@ -74,19 +75,25 @@ api_profile_gpu_memory :: proc(s:^Session,call:^api.Call) {
             return
         }
     }
-    out:Api_Profile_Gpu_Memory
-    out.driver_bytes,out.budget_bytes,out.held_bytes=report.driver_bytes,report.budget_bytes,report.held_bytes
-    out.host_memory=rhi.device_stats(d).host_memory
+    host_memory:=rhi.device_stats(d).host_memory
     if s.app.renderer!=nil {
-        if hm:=gpu.renderer_stats(s.app.renderer).host_memory;hm>out.host_memory {out.host_memory=hm}
+        host_memory=max(host_memory,gpu.renderer_stats(s.app.renderer).host_memory)
     }
+    profile_memory_report(s,call,&report,host_memory)
+}
+
+@(private)
+profile_memory_report :: proc(s:^Session,call:^api.Call,report:^rhi.Memory_Report,host_memory:int) {
+    p:=api.call_params(call,Api_Profile_Gpu_Memory_Params)
+    out:=Api_Profile_Gpu_Memory{host_memory=host_memory}
+    out.driver_bytes,out.budget_bytes,out.held_bytes=report.driver_bytes,report.budget_bytes,report.held_bytes
     if report.driver_bytes>report.held_bytes {out.outside_bytes=report.driver_bytes-report.held_bytes}
     out.resource_bytes,out.free_bytes,out.deleting_bytes,out.unnamed_bytes=report.resource_bytes,report.free_bytes,report.deleting_bytes,report.unnamed_bytes
     total::proc(t:rhi.Memory_Kind_Total) -> Api_Profile_Gpu_Memory_Total {return {t.count,t.bytes,t.host_bytes}}
     out.buffers,out.textures,out.accels=total(report.kinds[.Buffer]),total(report.kinds[.Texture]),total(report.kinds[.Accel])
     if p.baseline!="" {
         out.baseline=p.baseline
-        current:=profile_snapshot(s,&report,out.host_memory)
+        current:=profile_snapshot(s,report,out.host_memory)
         if current==nil {api.call_fail(call,api.SERVER_ERROR,"No memory for the snapshot");return}
         out.cpu_bytes,out.cpu_source=current.cpu_bytes,current.cpu_source
         if p.baseline=="save" {
@@ -143,10 +150,11 @@ profile_snapshot :: proc(s:^Session,report:^rhi.Memory_Report,host_memory:int) -
     snap.host_memory=host_memory
     snap.gpu=make(map[Profile_Group_Key]i64,len(report.groups))
     for group in report.groups {
-        snap.gpu[{group.kind,strings.clone(group.name)}]=i64(group.bytes)
+        snap.gpu[{group.kind,strings.clone(group.name)}]=i64(group.bytes+group.host_bytes)
     }
     snap.cpu_source="unavailable"
     snap.cpu=make(map[string]i64)
+    divisor:=i64(1)
     if inner:=s.app.counter.inner;inner.procedure==mem.tracking_allocator_proc {
         // Allocate from the snapshot arena while holding the tracker, never through it.
         tracker:=(^mem.Tracking_Allocator)(inner.data)
@@ -157,13 +165,14 @@ profile_snapshot :: proc(s:^Session,report:^rhi.Memory_Report,host_memory:int) -
                 if address!=rawptr(snap) && address!=rawptr(s.profiles.baseline) {totals[entry.location]+=i64(entry.size)}
             }
         }
-        snap.cpu_source="tracked"
+        snap.cpu_source="tracked_live"
         for loc,size in totals {
             site:=fmt.aprintf("%s:%d:%d %s",loc.file_path,loc.line,loc.column,loc.procedure)
             snap.cpu[site]+=size
         }
-    } else if capture:=profile_find(s,0);capture!=nil {
-        snap.cpu_source="profile.capture"
+    } else if capture:=profile_find(s,0);capture!=nil && len(capture.frames)>0 {
+        snap.cpu_source="profile.capture_per_frame"
+        divisor=i64(len(capture.frames))
         for frame in capture.frames {
             for source in frame.sources {
                 site:=fmt.aprintf("%s/%s/%s",source.plugin,source.step,source.operation)
@@ -171,7 +180,12 @@ profile_snapshot :: proc(s:^Session,report:^rhi.Memory_Report,host_memory:int) -
             }
         }
     }
-    for _,size in snap.cpu {snap.cpu_bytes+=size}
+    // Average after summing so infrequent sites still count toward the total.
+    for _,&size in snap.cpu {
+        snap.cpu_bytes+=size
+        size/=divisor
+    }
+    snap.cpu_bytes/=divisor
     return snap
 }
 
@@ -181,7 +195,6 @@ profile_memory_diff :: proc(out:^Api_Profile_Gpu_Memory,before,after:^Profile_Me
     out.delta_held_bytes=i64(after.held)-i64(before.held)
     out.delta_resource_bytes=i64(after.resources)-i64(before.resources)
     out.delta_host_memory=after.host_memory-before.host_memory
-    out.delta_cpu_bytes=after.cpu_bytes-before.cpu_bytes
     growing,shrinking:=make([dynamic]Api_Profile_Memory_Change,allocator),make([dynamic]Api_Profile_Memory_Change,allocator)
     add :: proc(list:^[dynamic]Api_Profile_Memory_Change,key:Profile_Group_Key,delta:i64) {
         append(list,Api_Profile_Memory_Change{strings.clone(key.name,list.allocator),key.kind,delta})
@@ -202,6 +215,9 @@ profile_memory_diff :: proc(out:^Api_Profile_Gpu_Memory,before,after:^Profile_Me
         return list[:min(top,len(list))]
     }
     out.growing,out.shrinking=largest(growing[:],top),largest(shrinking[:],top)
+    out.cpu_comparable=before.cpu_source==after.cpu_source && after.cpu_source!="unavailable"
+    if !out.cpu_comparable {return}
+    out.delta_cpu_bytes=after.cpu_bytes-before.cpu_bytes
     growth:=make([dynamic]Api_Profile_Site_Change,allocator)
     for site,size in after.cpu {
         if delta:=size-before.cpu[site];delta>0 {

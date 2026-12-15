@@ -90,6 +90,17 @@ an_indexed_world_info_finds_what_its_lists_hold_and_describes_its_values_once ::
         want:=Progress{level=1}
         testing.expect(t,slice.equal(started.schema.schema.types[started.schema.storages[2].type].default,([^]u8)(&want)[:size_of(Progress)]))
     }
+
+    // A component with transient fields stores a distinct persistent hash matching serial.schema_persistent.
+    Transient_Mix :: struct {saved:i32,scratch:f32 `mirai:"transient"`}
+    mix_tables:=[1]Table_Info{{name="Transient_Mix",type=Transient_Mix,info=type_info_of(Transient_Mix),place=.World}}
+    mix_info:=World_Info{tables=mix_tables[:]}
+    mix_ws:=world_schema_make(&mix_info)
+    defer world_schema_destroy(mix_ws)
+    if testing.expect(t,mix_ws!=nil) {
+        v:=mix_ws.tables[0]
+        testing.expect(t,v.stored_hash!=0 && v.stored_hash!=v.hash,"transient fields change the persistent layout hash")
+    }
 }
 
 @(test)

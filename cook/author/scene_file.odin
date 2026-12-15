@@ -84,8 +84,11 @@ scene_open :: proc(p:^Project,f:^Scene_File,path:string,exists:bool) -> (problem
             v:=&f.ws.tables[i]
             if !v.default_unavailable {continue}
             table,found:=asset.scene_component(&f.scene,t.name)
-            if found && f.scene.doc.hashes[f.scene.doc.tables[table].columns[1].type]!=v.hash {
-                return fmt.tprintf("cannot migrate %s.%s without its default. Open it in the editor",t.library,t.name)
+            if found {
+                column_hash:=f.scene.doc.hashes[f.scene.doc.tables[table].columns[1].type]
+                if column_hash!=v.hash && column_hash!=v.stored_hash {
+                    return fmt.tprintf("cannot migrate %s.%s without its default. Open it in the editor",t.library,t.name)
+                }
             }
         }
     } else {
@@ -524,6 +527,24 @@ scene_file_bytes :: proc(scene:^asset.Scene,types:^asset.Types,info:^core.World_
     return bytes,""
 }
 
+// Retypes known component tables stored with an older layout to the current schema.
+@(private="file")
+scene_retype_stored :: proc(f:^Scene_File,relaid:^[dynamic]escene.Stored) -> bool {
+    for &t in f.info.tables {
+        if t.place!=.World {continue}
+        table,found:=asset.scene_component(&f.scene,t.name)
+        if !found {continue}
+        v:=scene_schema(f,&t)
+        if v.type==serial.TYPE_NONE || v.default_unavailable {continue}
+        stored:=f.scene.doc.tables[table].columns[1]
+        column_hash:=f.scene.doc.hashes[stored.type]
+        if column_hash==v.hash || column_hash==v.stored_hash {continue}
+        if asset.document_column_retype(&f.scene.doc,table,1,&f.ws.schema,v.type,scene_start(f,&t,v))!=.None {return false}
+        append(relaid,escene.Stored{component=t.name})
+    }
+    return true
+}
+
 // Makes the scene a path names say what a document declares, and
 // writes its file: one that does not exist yet is made. A document it
 // refuses leaves the file as it was. problem: why.
@@ -540,9 +561,13 @@ scene_write :: proc(p:^Project,named,text:string,patch:=false) -> (written:Writt
     if applied,problem=scene_file_apply(&f,text,!patch);problem!="" {return}
     written={path=path,fresh=!exists,made=applied.made,removed=applied.removed}
     relaid:=make([dynamic]escene.Stored,context.temp_allocator)
-    if exists && p.info!=&p.portable {
-        for entry in scene_stored(p,path) {
-            if !entry.unknown {append(&relaid,entry)}
+    if exists {
+        if p.info==&p.portable {
+            if !scene_retype_stored(&f,&relaid) {return {},"cannot migrate stored component layout"}
+        } else {
+            for entry in scene_stored(p,path) {
+                if !entry.unknown {append(&relaid,entry)}
+            }
         }
     }
     written.stored=relaid[:]

@@ -28,7 +28,8 @@ Table_Hash :: struct {
 
 Value_Schema :: struct {
     type:serial.Type_Index, // TYPE_NONE: not plain data
-    hash:u64,               // of its layout: a value stored with another migrates by field names
+    hash:u64,               // of its in-memory layout (with transient fields)
+    stored_hash:u64,        // of its on-disk persistent layout (without transient fields)
     layout:serial.Layout,   // the bytes of a value that are saved: no transient field
     entities:[]u32,         // offsets of its Entity fields
     default_unavailable:bool, // the source declared a default that needs compiled code
@@ -326,6 +327,18 @@ value_schema_init :: proc(ws:^World_Schema,v:^Value_Schema,index:serial.Type_Ind
     if !serial.type_valid(&ws.schema,index) {return false}
     v.type=index
     v.hash=serial.schema_layout_hash(&ws.schema,index)
+    v.stored_hash=v.hash
+    stored:serial.Schema
+    remap:=make([dynamic]serial.Type_Index,context.temp_allocator)
+    changed:=make([dynamic]bool,context.temp_allocator)
+    if serial.schema_persistent(&stored,&ws.schema,{index},&remap,&changed,context.temp_allocator)==.None {
+        defer serial.schema_destroy(&stored)
+        if int(index)<len(changed) && changed[index] {
+            if mapped:=remap[index];mapped!=serial.TYPE_NONE {
+                v.stored_hash=serial.schema_layout_hash(&stored,mapped)
+            }
+        }
+    }
     serial.layout_init(&v.layout,&ws.schema,index,ws.allocator)
     // What a value of it starts as goes with the type, saved as a value is: a
     // document written with it fills by it the fields an older one lacks.

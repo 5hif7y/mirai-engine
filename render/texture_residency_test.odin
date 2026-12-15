@@ -240,6 +240,49 @@ only_streams_can_drop_below_64_texels_when_the_pool_is_full :: proc(t: ^testing.
 }
 
 @(test)
+fixed_textures_can_use_streamed_mips_within_device_headroom :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings.texture_pool_megabytes = 2
+	stream := square_stream(1024, 1, 1)
+	held, copy_bytes := stream.chain[stream.top], stream.chain[stream.top + 1]
+	r.textures.bytes = held
+	r.textures.count = 1
+	append(&r.textures.residency.streams, stream)
+	defer delete(r.textures.residency.streams)
+
+	data := Texture_Data{width = 256, height = 256, format = .RGBA8_Unorm}
+	pixels := make([]u8, 256 * 256 * 4)
+	defer delete(pixels)
+	defer delete(data.levels)
+	for side := data.width; side > 0; side /= 2 {append(&data.levels, pixels[:side * side * 4])}
+	full, half := stream.chain[2], stream.chain[3]
+	for c in ([]struct {
+		streamed, limited: bool,
+		pool, replacement, pending: u64,
+		first: int,
+	}{
+		{true,  false, held, 0, 0, 0},
+		{false, false, held, 0, 0, 2},
+		{true,  true,  held, copy_bytes + full, 0, 0},
+		{true,  true,  held, copy_bytes + full, full - half, 1},
+		{true,  true,  held, 0, 0, 2},
+		// Free pool bytes and credit share the same device headroom.
+		{true,  true,  held + half, copy_bytes + full - 1, 0, 1},
+		// An overfull pool still has to fit the stream's last mip.
+		{true,  false, full, 0, 0, 1},
+	}) {
+		r.textures.residency.streams[0] = stream if c.streamed else Texture_Stream{}
+		r.texture_view_bytes = (2 << 20) - c.pool
+		r.budget = {limited = c.limited, textures = 2 << 20, replacement = c.replacement}
+		r.textures.residency.uploads[0] = {active = c.pending > 0, bytes = c.pending}
+		first, bytes := texture_pool_first(r, data)
+		testing.expectf(t, first == c.first && bytes == stream.chain[2 + c.first],
+			"%v kept level %d (%d bytes)", c, first, bytes)
+	}
+}
+
+@(test)
 streams_can_shrink_past_the_tail_when_even_the_tails_do_not_fit :: proc(t: ^testing.T) {
 	for room in ([]u64{0, 8, 128, 8192, 65536, 100000}) {
 		streams := []Texture_Stream{square_stream(1024, 0, -1), square_stream(1024, 0, 0, false)}

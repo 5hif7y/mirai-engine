@@ -120,13 +120,14 @@ terrain digs). Library supplies `Journal_Op.body` + region/checksum and applies 
   SHA-256 hash; `input` knows no connection or player.
 - **Absence & reconnect:** Disconnect disables the seat (`core.Disabled`, `Seat_Absent`) for
   `absent_seconds` (unlimited in loaded saves); same secret reclaims it (preserving game-disabled
-  state); live duplicate kicks old connection with `Replaced`. `spawn` ties bodies via `Seat_Body`
-  (`spawn_seat_bodies`).
-- **Ownership:** Body owner is its driving seat's connection (`owner_of`, tables resolved once per
-  publish in `Owners`); connection view tracks owned bodies, not seats. `Seat.body` replicates:
-  every client knows each seat's body. A client makes no local seats (`input_seats`); it plays at
-  the replica it owns (local slot 0), `client_seats` marks the others `remote` and drops seats
-  made before its own arrived.
+  state); live duplicate kicks old connection with `Replaced`. `multiplayer` never destroys player
+  bodies; `spawn` (`Seat_Body` / `spawn_seat_bodies`) or game code owns their lifetime.
+- **Ownership & input:** Body owner is its driving seat's connection (`owner_of`, tables resolved
+  once per publish in `Owners`); connection view tracks owned bodies, not seats. `Seat.body`
+  replicates so every client knows each seat's body. Clients create no local seats (`input_seats`);
+  they play at their owned replica (local slot 0) while `client_seats` marks others `remote`.
+  Clients evaluate contexts/bindings locally and send actions (never devices) to the server, which
+  derives edges; driven bodies replicate `Move_Input` so locomotion matches on both ends.
 - **View as input:** `input.Seat_View` (where the seat's camera looked as the tick began, from
   `input.Slot_Views` that `camera_blend` writes) travels in `Remote_Actions` with the actions, is
   kept in `Taken` and runs again in corrections: `camera_drive` moves bodies by it and `inp.aim`
@@ -336,96 +337,25 @@ Network steps populate `Net_Session.problems` (`^core.Problems`, nil outside ste
 
 ## Verification
 
+- `mirai check plugins/multiplayer/runtime`
+- Focal unit/integration tests:
+  - `mirai test plugins/multiplayer/runtime [file_test.odin] --no-gpu` (key files:
+    `publish_test.odin`, `authority_test.odin`, `players_test.odin`, `identity_test.odin`,
+    `view_test.odin`, `scope_test.odin`, `world_copy_test.odin`, `correction_test.odin`,
+    `rewind_test.odin`, `input_packet_test.odin`, `journal_test.odin`, `switch_test.odin`,
+    `timing_test.odin`, `world_test.odin`, `integration_test.odin`).
+  - `mirai test plugins/multiplayer/runtime/api_test --no-gpu`,
+    `mirai test plugins/multiplayer/editor --no-gpu`,
+    `mirai test plugins/destruct_multiplayer --no-gpu`.
+- Headless loopback smoke check (`--latency 100` raises `rtt_ms` by ~200 ms; port/protocol errors
+  exit `PLAYER_NET`):
+
 ```sh
-./mirai check plugins/multiplayer/runtime
 ./mirai play templates/game --headless --frames 600 --server --until-empty \
   --status bin/server.status
 ./mirai play templates/game --headless --no-gpu --frames 300 --connect 127.0.0.1 \
   --latency 100 --status bin/client.status
 ```
 
-Run `mirai test plugins/multiplayer/runtime` (and `plugins/multiplayer/runtime/api_test`,
-`plugins/destruct_multiplayer`). `--latency 100` raises `rtt_ms` by ~200 ms; loss/port/protocol
-failures exit `PLAYER_NET`. `scripts/bench_compare.py` (`netpublish`) benchmarks server publish.
-
-- **Publish & capacities (`publish_test.odin`):**
-  `a_body_replicates_the_collision_and_contact_rules_of_its_collider`,
-  `an_object_the_host_has_no_room_for_names_the_capacity_to_raise`,
-  `settings_the_host_refuses_name_their_field_and_its_range`.
-- **Authority & players (`authority_test.odin`, `players_test.odin`, `identity_test.odin`):**
-  `a_replicated_component_that_does_not_fit_the_protocol_is_refused_with_its_fix`,
-  `an_entity_with_more_replicated_components_than_an_object_carries_is_not_replicated`,
-  `a_client_composes_the_type_of_a_creation_from_its_fragments` (`net`),
-  `a_server_owns_each_body_to_the_connection_of_its_seat`,
-  `a_seat_waits_for_its_player_and_is_given_back_when_it_connects_again`,
-  `the_seats_of_a_saved_game_wait_for_their_players`,
-  `a_client_plays_at_the_replica_of_the_seat_of_its_player`,
-  `a_free_orbit_turned_by_its_player_moves_the_body_alike_on_both_ends` (`view_test.odin`),
-  `a_seat_the_game_turned_off_stays_off_when_its_player_comes_back`,
-  `a_client_that_presents_the_id_of_another_player_does_not_take_its_seat`,
-  `a_player_that_comes_back_with_its_secret_gets_its_seat_back`,
-  `a_connection_that_presents_no_player_or_two_is_closed`.
-- **Scope & parent (`scope_test.odin`):**
-  `an_entity_off_on_the_server_stays_off_on_the_clients_and_comes_back_where_it_got`,
-  `visibility_replicates_an_entity_only_to_the_connections_whose_seat_shares_a_bit`,
-  `entities_of_the_same_frequency_take_turns_instead_of_publishing_together`,
-  `the_parent_on_the_network_is_the_closest_replicated_ancestor`,
-  `object_scope_controls_relevance_radius_and_follows_the_replicated_ancestor`.
-- **Rollback & SyncTest (`world_copy_test.odin`, `correction_test.odin`):**
-  `a_rollback_replays_its_ticks_and_leaves_the_clock_and_the_frame_where_they_were`,
-  `rollback_copy_failure_keeps_live_world_and_warm_publication_does_not_allocate`,
-  `history_copies_of_what_changed_equal_whole_copies_through_writes_layout_changes_and_corrections`,
-  `a_tick_a_library_asks_to_go_back_to_runs_again_from_the_copy_it_started_from`,
-  `a_rollback_places_interpolated_replicas_as_far_behind_as_each_tick_did`,
-  `an_error_too_deep_for_the_frame_puts_the_replica_where_the_server_carries_it`,
-  `corrections_on_a_damaged_link_fit_the_frame_and_go_back_instead_of_placing`,
-  `a_correction_notes_its_tick_entity_field_and_magnitude_outside_the_world`,
-  `the_diagnostic_rings_keep_the_newest_notes_newest_first`,
-  `predicted_transforms_compare_rotation_scale_and_quantized_components` (`integration_test.odin`),
-  `play_network_status_says_how_the_run_predicts_and_corrects` (`plugins/multiplayer/editor`),
-  `sync_test_names_what_a_fixed_function_reading_outside_the_world_changes`,
-  `sync_test_leaves_out_the_ticks_that_states_arriving_late_change`,
-  `sync_test_after_a_correction_compares_with_what_the_correction_left`.
-- **Lag comp & input (`rewind_test.odin`, `input_packet_test.odin`):**
-  `rewind_pose_interpolates_between_ticks_and_not_across_a_teleport`,
-  `rewind_tick_is_what_the_client_showed_within_the_limit`,
-  `what_a_client_does_not_drive_is_shown_in_the_past_unless_it_is_asked_to_predict_it`,
-  `a_claimed_view_far_from_the_latency_takes_the_expected_one`,
-  `an_input_delay_acts_on_what_the_devices_gave_that_many_ticks_ago`,
-  `a_look_of_some_ticks_ago_corrects_the_look_of_the_server_once`,
-  `a_state_older_than_the_history_puts_the_replica_where_the_server_had_it`,
-  `a_following_target_leads_a_character_where_it_says` (`physics`).
-- **Journal & switching (`journal_test.odin`, `switch_test.odin`):**
-  `operations_reach_a_client_once_and_in_order_and_a_late_one_gets_the_base_whole`,
-  `a_correction_hands_each_operation_again_at_its_tick_and_never_twice`,
-  `what_a_client_receives_without_memory_is_left_out_and_reported`,
-  `a_replica_changes_between_interpolated_and_predicted_without_a_jump_in_what_is_drawn`,
-  `a_predicted_spawn_is_taken_by_its_replica_once_across_a_loss_and_a_correction`.
-- **Timing & world (`timing_test.odin`, `world_test.odin`, `integration_test.odin`):**
-  `a_client_at_144_hz_draws_what_it_predicts_always_forward`,
-  `a_client_whose_frames_jitter_a_millisecond_draws_what_it_predicts_always_forward`,
-  `an_interpolated_replica_that_moves_steadily_is_drawn_steadily_at_144_hz`,
-  `an_interpolated_replica_published_ten_times_a_second_keeps_moving`,
-  `an_interpolated_replica_over_a_jittery_link_keeps_moving`,
-  `an_interpolated_body_is_kinematic_until_this_client_simulates_it`,
-  `an_interpolated_body_follows_the_server_over_a_manipulation_of_the_game_and_gives_it_back`,
-  `replicas_joined_to_any_of_many_driven_bodies_are_critical`,
-  `physical_joints_inputs_and_components_converge_on_a_damaged_network`,
-  `authoritative_physics_joints_and_inputs_converge_over_real_udp_localhost`,
-  `a_scene_change_keeps_the_players_and_replicates_the_new_world_once_the_client_loaded_it`,
-  `a_client_without_the_scene_of_its_server_leaves_saying_so`,
-  `a_client_follows_the_pause_and_the_time_scale_of_its_server`,
-  `the_connections_and_the_messages_that_arrive_reach_the_first_tick_after_them`,
-  `a_typed_message_of_6_kb_with_4_kb_of_bytes_reaches_the_inbox_of_its_type_whole`,
-  `a_message_about_an_entity_is_read_after_the_state_of_its_tick`,
-  `a_status_that_comes_and_goes_on_a_lent_object_keeps_its_type_and_its_holder`,
-  `a_ball_thrown_at_a_driven_body_turns_predicted_before_it_hits`,
-  `what_is_in_a_section_reaches_a_client_while_it_has_the_section_loaded`,
-  `a_replica_of_a_section_that_is_not_loaded_waits_for_it`,
-  `what_is_in_sections_that_overlap_reaches_a_client_that_has_either`,
-  `what_the_server_keeps_of_a_section_wins_over_what_a_client_kept`,
-  `an_object_of_several_groups_reaches_a_connection_that_has_any_of_them_once` (`net`),
-  `a_section_says_which_entities_of_its_scene_are_gone` (`engine/scene`).
-- **Optional sweeps/benches:** `corrections_on_a_conditioned_link_by_tolerance`
-  (`-define:NET_CORRECTION_SWEEP=true`), `cost_of_the_history_of_a_client`
-  (`--release -define:NET_HISTORY_BENCH=true`).
+- Optional sweeps/benches: `scripts/bench_compare.py` (`netpublish`),
+  `-define:NET_CORRECTION_SWEEP=true`, `--release -define:NET_HISTORY_BENCH=true`.

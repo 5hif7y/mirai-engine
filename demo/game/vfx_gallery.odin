@@ -48,7 +48,7 @@ Vfx_Impacts :: struct {
     volleys:u32 `mirai:"transient,readonly"`, // of the view it fired
 }
 
-@(step="input")
+@(step="frame")
 vfx_gallery_reset :: proc(views:^core.Table(Vfx_Gallery_View,.Read),actions:inp.Frame_Input_Of(Action),scenes:^scene.Scene_Requests) {
     if core.count(views)>0 && inp.pressed(actions,.Physics_Reset) {scene.request_restart(scenes)}
 }

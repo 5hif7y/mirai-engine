@@ -378,7 +378,7 @@ look :: proc(t:^core.Table(core.Position,.Read),s:core.Speed,b:core.Board,l:core
 }
 
 @(test)
-game_intent_and_late_can_read_plugin_storage_from_the_previous_pass :: proc(t:^testing.T) {
+only_fixed_intent_exempts_early_game_reads_of_plugin_storage :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     folder:=base.test_folder(t,"plugin-storage")
     if folder=="" {return}
@@ -389,6 +389,7 @@ game_intent_and_late_can_read_plugin_storage_from_the_previous_pass :: proc(t:^t
 import "mirai:core"
 @(storage) Routes :: struct {count:int}
 @(params) View :: struct {routes:core.Ref(Routes)}
+@(step="input",stage="end") collect :: proc(routes:^Routes) {}
 @(step="fixed late",stage="simulate") route :: proc(routes:^Routes) {}
 `},
         {"game/project.mirai",`{"name":"Readers","plugins":["nav"]}`},
@@ -406,9 +407,11 @@ import nav "plugins:nav/runtime"
 @(step="%s",stage="%s"%s) plan :: proc(%s) {{}}
 `
     for c in ([]struct {phase,stage,param,annotation,want:string}{
+        {"input","intent","v:nav.View","","reads Routes before collect writes it in end"},
+        {"input","intent","v:nav.View",`,stale="Routes"`,""},
         {"fixed","intent","v:nav.View","",""},
         {"fixed","intent","r:nav.Routes","",""},
-        {"late","input","v:nav.View","",""},
+        {"late","input","v:nav.View","","reads Routes"},
         {"fixed","apply","v:nav.View","","reads Routes"},
         {"fixed","intent","v:nav.View",`,stale="Routes"`,"has no effect"},
         {"fixed","intent","s:core.Ref(Score)","","reads Score"},

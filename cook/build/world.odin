@@ -2332,10 +2332,9 @@ stale_check :: proc(g:^Generator,ordered:[]^Step,phase:int,early:^map[Early_Read
         for p in s.params {
             if p.kind!=.Storage_Ref && p.kind!=.Storage_Value && p.kind!=.Table_Read {continue}
             writer:=first[p.type]
-            if phase==LATE_PHASE || s.stage==STAGE_DEFAULT {
-                if p.type.derived {continue}
-                if p.type.kind==.Storage && game_package(s.pkg) && !of_game(p.type) {continue}
-            }
+            if p.type.derived && (phase==LATE_PHASE || s.stage==STAGE_DEFAULT) {continue}
+            if phase==FIXED_PHASE && s.stage==STAGE_DEFAULT && p.type.kind==.Storage &&
+               game_package(s.pkg) && !of_game(p.type) {continue}
             if writer==nil || writer.stage<=s.stage ||
                slice.contains(s.before[:],writer.name) || slice.contains(writer.after[:],s.name) {continue}
             // Adding an optional writer cannot require changing an upstream library.
@@ -4369,16 +4368,18 @@ asset_refs_check :: proc(folders:[]project.Asset_Folder,refs:[]Asset_Ref,allocat
                 append(&errors,fmt.aprintf("%s(%d:%d): %q needs a static folder before the first %% so the cook can include it, e.g. pets/%%s.prefab",ref.file,ref.line,ref.column,ref.path,allocator=allocator))
                 continue
             }
-            matched:=false
+            match:^asset.Registry_File
             for &file in registry.files {
                 if file.state!=.Asset || !strings.has_prefix(file.path,root) {continue}
-                if prefab && (!asset.registry_prefab(&file) ||
-                              file.kind_version!=asset.SCENE_VERSION) {continue}
-                matched=true
-                break
+                if prefab && !asset.registry_prefab(&file) {continue}
+                match=&file
+                if !prefab || file.kind_version==asset.SCENE_VERSION {break}
             }
-            if !matched {
+            if match==nil {
                 append(&errors,fmt.aprintf("%s(%d:%d): %q needs a %s under %q to cook",ref.file,ref.line,ref.column,ref.path,".prefab" if prefab else "project asset",root,allocator=allocator))
+            } else if prefab && match.kind_version!=asset.SCENE_VERSION {
+                append(&errors,fmt.aprintf("%s(%d:%d): %q: %s",ref.file,ref.line,ref.column,
+                    ref.path,asset.registry_version_problem(match),allocator=allocator))
             }
             continue
         }

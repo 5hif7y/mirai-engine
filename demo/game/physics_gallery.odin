@@ -34,7 +34,7 @@ PHYSICS_GALLERY_VIEW_DEFAULT :: Physics_Gallery_View{station=-1}
 @(component)
 Physics_Gallery_Motion :: struct {origin:mm.Vec3,axis:mm.Vec3,amplitude,frequency:f32}
 
-@(step="input")
+@(step="frame")
 physics_gallery_reset :: proc(views:^core.Table(Physics_Gallery_View,.Read),actions:inp.Frame_Input_Of(Action),scenes:^scene.Scene_Requests) {
     if core.count(views)>0 && inp.pressed(actions,.Physics_Reset) {scene.request_restart(scenes)}
 }

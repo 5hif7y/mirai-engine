@@ -20,6 +20,7 @@ import "mirai:std/serial"
 // Register the editor's methods without a window, GPU or port. A failed build
 // must never load a stale library and present its methods as the current game.
 describe_command :: proc(args:[]string,output,errors:io.Writer) -> int {
+    USAGE :: "Usage: describe --project P --engine E [--sources] --params <JSON>"
     root,engine,params:string
     sources:=false
     for at:=0;at<len(args);at+=1 {
@@ -28,11 +29,13 @@ describe_command :: proc(args:[]string,output,errors:io.Writer) -> int {
         case args[at]=="--engine" && at+1<len(args):  engine=args[at+1];at+=1
         case args[at]=="--params" && at+1<len(args):  params=args[at+1];at+=1
         case args[at]=="--sources":                   sources=true
-        case: return 2
+        case:
+            fmt.wprintfln(errors,"describe: unexpected or incomplete argument %q\n%s",args[at],USAGE)
+            return 2
         }
     }
     if root=="" || engine=="" || params=="" {
-        fmt.wprintln(errors,"Usage: describe --project P --engine E [--sources] --params <JSON>")
+        fmt.wprintln(errors,USAGE)
         return 2
     }
     root=project.path_absolute(root,context.temp_allocator)
@@ -138,31 +141,24 @@ describe_search :: proc(server:^api.Server,query:string,allocator:runtime.Alloca
     presets:=make([dynamic]string,context.temp_allocator)
     inactive:=make([dynamic]string,context.temp_allocator)
     if opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator);error.code==.None {
-        types,found:=build.world_search(&opened,query,len(info.tables)==0)
+        cache:=&api_state(s).search
+        types,found:=build.world_search(cache,&opened,query,len(info.tables)==0)
         section(&b,"source declarations",types)
         helpers=found
         for recipe in author.recipes_read(project.recipe_folders(&opened,context.temp_allocator),context.temp_allocator) {
             if says(words,recipe.name,recipe.label) {append(&presets,fmt.tprintf("%s: scene.write takes it as preset",recipe.name))}
         }
         // What the plugins the project does not use would add, from their sources: the world has none of it.
-        parts:=project.PART_NAMES
-        parse_arena:virtual.Arena
-        has_arena:=virtual.arena_init_growing(&parse_arena)==nil
-        defer if has_arena {virtual.arena_destroy(&parse_arena)}
-        outer_temp:=context.temp_allocator
         for &plugin,i in opened.plugins {
             if slice.contains(opened.active,i) {continue}
             name:=base.text_get(plugin.manifest.name[:])
-            found:=make([dynamic]string,outer_temp)
-            if has_arena {
-                virtual.arena_free_all(&parse_arena)
-                context.temp_allocator=virtual.arena_allocator(&parse_arena)
+            found:=make([dynamic]string,context.temp_allocator)
+            if i<len(cache.inactive) {
+                for component in cache.inactive[i] {
+                    if says(words,component.name,component.description) {append(&found,component.name)}
+                }
             }
-            for component in build.components_declared(project.path(plugin.folder,parts[.Runtime],allocator=context.temp_allocator),context.temp_allocator) {
-                if says(words,component.name,component.description) {append(&found,strings.clone(component.name,outer_temp))}
-            }
-            context.temp_allocator=outer_temp
-            if len(found)>0 {append(&inactive,fmt.tprintf("%s: %s",name,strings.join(found[:],", ",outer_temp)))} else if says(words,name) {append(&inactive,name)}
+            if len(found)>0 {append(&inactive,fmt.tprintf("%s: %s",name,strings.join(found[:],", ",context.temp_allocator)))} else if says(words,name) {append(&inactive,name)}
         }
     }
     section(&b,"presets",presets[:])

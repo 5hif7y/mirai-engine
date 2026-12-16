@@ -15,14 +15,14 @@ and extend them with [ui.write](ui/writing-ui.md); do not write another menu sys
 
 ## Map
 
-- [Choose a UI tool](ui/capabilities.md) for player modes, clocks, camera views and prompts.
+- [Choose a UI tool](ui/capabilities.md) or [audit layouts](ui/capabilities.md#audit-layouts).
 - [Race clock and journal](ui/pace.md) or [tactical HUD, console and discovery card](ui/look.md).
 - Inline SVG icons, fields, tabs and split panes: [controls.md](ui/controls.md).
 - Restyle the menus, add a page, a button or an option, apply and save settings:
   [menus-settings.md](ui/menus-settings.md).
 - [HUDs, signs, world panels, mesh displays and minimaps](ui/hud-panels.md).
 - [World markers, button signals and reactive HUDs](ui/feedback.md).
-- Bars, arc gauges, images, action prompts and display fonts: [bars-images.md](ui/bars-images.md).
+- [Bars and prompts](ui/bars-images.md) and [instruments](ui/capabilities.md#instruments).
 - [Styles, widgets and animations](ui/styles.md) and [display effects](ui/display-effects.md).
 - A grid of slots, an inventory, dragging with mouse or gamepad: [slots-drag.md](ui/slots-drag.md).
 - Write a `.ui` (ui.write): [writing-ui.md](ui/writing-ui.md); translate: [texts.md](ui/texts.md).

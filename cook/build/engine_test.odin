@@ -123,7 +123,7 @@ an_installed_engine_builds_nothing_and_says_what_it_lacks :: proc(t:^testing.T) 
 
 // What the build of the engine keeps between runs is what declare writes and
 // the stamp it leaves.
-@(private="file")
+@(private)
 source_write :: proc(t:^testing.T,root,package_path,file,text:string) {
     folder:=project.path(root,package_path,allocator=context.temp_allocator)
     if !testing.expect(t,base.make_directory_all(folder)==nil,package_path) {return}

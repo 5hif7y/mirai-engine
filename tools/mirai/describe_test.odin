@@ -3,6 +3,7 @@ package main
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "mirai:cook/build"
 import "mirai:editor/api"
 import "mirai:project"
 import "mirai:std/base"
@@ -73,4 +74,14 @@ score_reset :: proc(s:^Score) {s.points=0}
             strings.contains(string(out),row.want) && !strings.contains(string(out),"score_private"),
             "%s: %v %d %s %s",row.query,problem,state.exit_code,string(err),string(out))
     }
+
+    // The offline helper is the program built for the lookups above.
+    p,error:=project.open(root,engine,context.temp_allocator)
+    if !testing.expect(t,error.code==.None) {return}
+    paths:=build.project_engine(&p,.Dev,context.temp_allocator)
+    state,_,err,problem:=subprocess.exec({working_dir=engine,
+        command={paths.import_program,"describe","--unknown"}},context.temp_allocator)
+    testing.expectf(t,problem==nil && state.exit_code==2 &&
+        strings.contains(string(err),"--unknown") && strings.contains(string(err),"Usage: describe --project"),
+        "%v %d %s",problem,state.exit_code,string(err))
 }

@@ -4,9 +4,11 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -186,4 +188,58 @@ rows_of_a_plugin_type_take_the_names_of_the_code :: proc(t:^testing.T) {
     for choice in loaded.named {if choice.name=="shield" && choice.value==3 {found=true}}
     field,_:=column_field(&loaded,column_find(&loaded,"kind"))
     testing.expectf(t,found && loaded.schema.types[field.type].named!=.None,"the column takes the names of the code: %v",loaded.schema.types[field.type])
+}
+
+@(test)
+offline_rows_follow_action_names_and_current_code_fields :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"record-actions")
+    if root=="" {return}
+    assets:=project.path(root,"assets")
+    game:=project.path(root,"game")
+    if !testing.expect(t,os.make_directory_all(assets)==nil && os.make_directory_all(game)==nil) {return}
+    manifest:=project.path(root,"project.mirai")
+    Action :: distinct u8
+    Binding :: struct {action:Action}
+    info:=core.World_Info{
+        record_codes={{name="Binding",info=type_info_of(Binding)}},
+        named_types={{type=Action,actions=true}},
+        names={{type=Action,name="dash",value=17}},
+    }
+    types:asset.Types
+    asset.types_init(&types)
+    path:=project.path(assets,"moves.records")
+    e:Edit
+    if !testing.expect_value(t,create({1,2},path,"","Move",&e),"") {return}
+    binding:=column("binding",.Type)
+    base.text_set(binding.type[:],"Binding")
+    if !testing.expect_value(t,column_add(&e,&info,binding),"") {return}
+    cell(&e,-1,"binding")[0]=17
+    ids:=u64(1)
+    row_add(&e,&ids,"quick")
+    data,problem:=file_bytes(&e,&types)
+    if !testing.expect_value(t,problem,"") || !testing.expect_value(t,os.write_entire_file(path,data),nil) {return}
+    registry:asset.Registry
+    asset.registry_init(&registry,assets)
+    defer asset.registry_destroy(&registry)
+    if !testing.expect_value(t,asset.registry_scan(&registry),asset.Error.None) {return}
+    for actions,i in ([]string{"Dash","Roll, Dash"}) {
+        config:=fmt.tprintf(`{{"name":"Bindings","build":{{"defines":["SLOTS=%d"]}}}}`,1+i*4)
+        if !testing.expect_value(t,os.write_entire_file(manifest,config),nil) {return}
+        source:=fmt.tprintf(`package game
+import "mirai:engine/input"
+@(actions) Moves :: enum u8 {{%s}}
+Binding :: struct {{action:input.Action,hold:f32,slots:[#config(SLOTS,1)]u8}}
+`,actions)
+        if !testing.expect_value(t,os.write_entire_file(project.path(game,"moves.odin"),source),nil) {return}
+        loaded:Edit
+        if !testing.expect_value(t,load(&registry,&types,nil,e.id,&loaded),"") {return}
+        defer destroy(&loaded)
+        testing.expect_value(t,row_size(&loaded),12+i*4)
+        testing.expect(t,strings.contains(row_text(&loaded,0),`"action": "dash"`))
+        testing.expect_value(t,cell(&loaded,0,"binding")[0],cell(&loaded,-1,"binding")[0])
+        c,_:=context_make(&loaded,nil,&registry,&types,nil)
+        why:=values_put(&c,row_bytes(&loaded,0),`{"binding":{"action":"roll","hold":0.5}}`)
+        testing.expectf(t,(why=="")==(i==1),"%s",why)
+    }
 }

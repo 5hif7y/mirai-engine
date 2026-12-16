@@ -345,3 +345,27 @@ callbacks_free :: proc(c:^Callbacks) {}
     for want in expected {testing.expectf(t,errors_have(output.errors,want),"missing %q in %v",want,output.errors)}
     testing.expect_value(t,len(output.errors),len(expected))
 }
+
+@(test)
+helper_search_matches_all_words_and_reuses_the_source_index :: proc(t:^testing.T) {
+    p,ok:=contracts_project(t,"helper-search","package core\n",`package game
+spawn_wave :: proc(e:Enemy) {}
+spawn_item :: proc() {}
+// Add an enemy to the room.
+spawn_actor :: proc() {}
+`)
+    if !ok {return}
+    cache:World_Search_Cache
+    defer world_search_destroy(&cache)
+    _,hits:=world_search(&cache,&p,"ENEMY  spawn",false)
+    if !testing.expect(t,len(hits)==2) {return}
+    testing.expect(t,strings.contains(hits[0],"spawn_actor") && strings.contains(hits[1],"spawn_wave"))
+    // A cache-only token proves that the second query never rebuilt the index.
+    cache.helpers[0].docs="sentinel"
+    _,again:=world_search(&cache,&p,"sentinel",false)
+    testing.expect(t,len(again)==1)
+    file:=project.path(p.root,"game","game.odin",allocator=context.temp_allocator)
+    if !testing.expect(t,os.write_entire_file(file,"package game\nspawn_enemy :: proc() {}\n")==nil) {return}
+    _,fresh:=world_search(&cache,&p,"spawn enemy",false)
+    testing.expect(t,len(fresh)==1 && strings.contains(fresh[0],"spawn_enemy"))
+}

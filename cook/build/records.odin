@@ -97,7 +97,7 @@ records_files :: proc(p:^project.Project,allocator:=context.allocator) -> (files
     return out[:],failed[:]
 }
 
-@(private="file")
+@(private)
 records_owners :: proc(p:^project.Project) -> []Records_Owner {
     names:=project.FOLDER_NAMES
     parts:=project.PART_NAMES

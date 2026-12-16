@@ -63,6 +63,7 @@ api_can :: proc(user:rawptr,params:rawptr) -> string {
 // Memory of the API; the storage only points at it because the server must stay where it was made.
 Api_State :: struct {
     server:api.Server,
+    search:build.World_Search_Cache,
     schema:serial.Schema,
     types:[]serial.Type_Index, // by table of the world info; TYPE_NONE when a component is not plain data
     storage_types:[]serial.Type_Index, // by storage of the world info; TYPE_NONE when it is not plain data of the World
@@ -192,6 +193,7 @@ api_destroy :: proc(st:^Api_State) {
     if st==nil {return}
     if st.port_file!="" {api_port_file_remove(st.port_file)}
     delete(st.port_file,st.allocator)
+    build.world_search_destroy(&st.search)
     api.server_destroy(&st.server)
     api_schema_free(st)
     free(st,st.allocator)

@@ -5,6 +5,7 @@
 | Change HUD when leaving the cockpit | Bind a [Switcher](#player-context) to the player's mode. |
 | Find an off-screen goal | Track an entity or point with a [WorldMarker](feedback.md#world-markers). |
 | Send a lift to a floor | Put a [signal](feedback.md#button-signals) on a Button. |
+| Display RPM or a radar sweep | Bind a reading to an [instrument](#instruments). |
 | Read a gauge on a 3D instrument | Put a [World_Widget](hud-panels.md#on-a-mesh) on its mesh slot. |
 | See a rear camera inside a screen | Give a `View` node a width and height. Set `bind_value` to an entity field pointing to the camera. |
 | Read time or charge | Use [text formats](#display-formats) for seconds, percentages and counts. |
@@ -47,3 +48,49 @@ Give every possible mode a matching child name. Keep the pump reading on the
 
 The empty exploration page leaves the landscape clear. For a menu that captures input, use
 a [modal screen](../ui.md#screens) with its own [page history](expressions.md#page-history).
+
+## Audit layouts
+
+From the project folder, check every `.ui` document at several window sizes on the CPU.
+
+```sh
+mirai ui audit --sizes 1280x720,1440x900,1920x1080 --json
+```
+
+Omit `--json` for a readable report. The audit uses compiled game types, default binding values,
+built-in fonts and source-language text. It opens hidden roots, visits each Switcher page with
+its ancestors selected and checks the first list item. Review `documents[].frames[].pages` and
+`checked` to see what ran. Clipping, overlap and collapsed content can fail the command.
+Repeated labels and low contrast against a known fill produce warnings.
+
+During Play, run `mirai rpc ui.audit` to inspect the last completed layout of visible screens
+and world widgets with the current values, fonts and viewport. It leaves time and page selection
+unchanged. Inspect `interfaces[].frame.issues` for layout findings and `problems` for GUI reports
+such as unresolved bindings. Pass `{"player":1}` to inspect a specific network player.
+
+## Instruments
+
+Enable `"instruments"` in the `plugins` list of `project.mirai`. Bind a `Draw` node to a field of
+the matching type on a component or storage. For a tachometer, update `HUD.rpm.value` in game
+code and set the maximum and warning fraction when initializing the gauge.
+
+```odin
+import instruments "plugins:instruments/runtime"
+
+@(component)
+HUD :: struct {rpm:instruments.Gauge}
+
+HUD_DEFAULT :: HUD{rpm={max=6000,ticks=12,warning=0.85}}
+```
+
+```json
+{"styles":{"dial":{"track":"#37393d","mark":"#82d8ce","knob":"#ff9363","border":3}},
+ "nodes":[{"kind":"Draw","draw":"instruments.gauge","bind_value":"HUD.rpm",
+           "width":160,"height":160,"style":"dial"}]}
+```
+
+The other painters pair `instruments.compass` with `Compass`, `instruments.scale` with `Scale`,
+`instruments.radar` with `Radar`, `instruments.waveform` with `Waveform`,
+`instruments.progress_ring` with `ProgressRing` and `instruments.status_light` with `StatusLight`.
+Angles are clockwise in degrees from the top. Use `instruments.push_contact` for radar and
+`instruments.push_sample` for a trace. Game code advances contact ages and the sweep angle.

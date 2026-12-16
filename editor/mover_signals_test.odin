@@ -5,15 +5,31 @@ import "mirai:core"
 import "mirai:editor/history"
 import erender "mirai:engine/render"
 import "mirai:engine/scene"
+import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:ui"
 
 @(private)
-@(test_world)
+Test_Emitter :: struct {provider:Signal_Emitter}
+TEST_EMITTER_DEFAULT :: Test_Emitter{provider={component=erender.Mesh_Renderer,event=.On_Entered}}
+
+@(private)
+Mover_Edit_Extensions :: struct {emitter:Test_Emitter}
+
+@(private)
+@(test_world,editor="Mover_Edit_Extensions")
 Mover_Edit_World :: struct {
     using world:Test_World,
     using scene_tables:Test_Scene,
     movers:core.Table(scene.Mover),
+    states:core.Table(scene.Mover_State),
+    targets:core.Table(scene.Mover_Target),
+    remotes:core.Table(core.Remote),
+    poses:core.Table(core.Pose_Target),
+    places:core.Places,
+    jumps:core.Jumps,
+    requests:scene.Signal_Requests,
+    unresolved:scene.Unresolved_References,
     bindings:core.Table(scene.Signals),
     lights:core.Table(erender.Point_Light),
     meshes:core.Table(erender.Mesh_Renderer),
@@ -79,12 +95,24 @@ mover_scrub_and_playback_restore_draw_pose_without_editing :: proc(t:^testing.T)
     testing.expect(t,!v.mover.placed)
     p:=Mover_Preview{active=true,running=true}
     m.start_delay,m.bounce,m.bounce_delay=0.5,true,0.25
-    mover_advance(&p,&m,1.625)
+    mover_advance(&p,&m,origin,1.625,0.125)
     testing.expect(t,p.progress==1)
-    mover_advance(&p,&m,0.625)
+    mover_advance(&p,&m,origin,0.625,0.125)
     testing.expect(t,p.progress==0.5)
-    mover_advance(&p,&m,0.5)
+    mover_advance(&p,&m,origin,0.5,0.125)
     testing.expect(t,p=={})
+    p={active=true,running=true,progress=0.25}
+    mover_advance(&p,&m,origin,0,0.125)
+    testing.expect(t,p.pose.position.x==4 && abs(p.pose.rotation.y)>0.999)
+    mover_advance(&p,&m,origin,0.75,0.125)
+    testing.expect(t,p.progress==1 && p.state.reverse)
+    p.running=false
+    paused:=p
+    mover_advance(&p,&m,origin,1,0.125)
+    testing.expect(t,p==paused)
+    p.running=true
+    mover_advance(&p,&m,origin,0.375,0.125)
+    testing.expect(t,p.progress==0.875)
     testing.expect_value(t,entity_local(ref,e),core.to_math(origin))
 }
 
@@ -152,6 +180,14 @@ output_picker_defaults_only_single_receivers_and_journals_bindings :: proc(t:^te
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     ref:=test_world_ref(&w)
+    ref.info.names={
+        {type=scene.Signal_Component,name="any",value=i64(scene.SIGNAL_ANY)},
+        {type=scene.Signal_Component,name="mover",value=i64(scene.SIGNAL_MOVER),requires=scene.Mover},
+        {type=scene.Signal_Component,name="point_light",value=i64(erender.SIGNAL_POINT_LIGHT),
+         requires=erender.Point_Light},
+        {type=scene.Signal_Component,name="mesh_renderer",value=i64(erender.SIGNAL_MESH_RENDERER),
+         requires=erender.Mesh_Renderer},
+    }
     lever,light,door:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
     core.add(&w.ids,lever,core.Id{1})
     core.add(&w.ids,light,core.Id{2})
@@ -240,4 +276,119 @@ mover_and_output_controls_fit_the_details_dock :: proc(t:^testing.T) {
             testing.expect(t,found && rect.w>0 && rect.x+rect.w<=c.width+1)
         }
     }
+}
+
+@(test)
+preview_tracks_runtime_ticks_across_delays_turns_and_loops :: proc(t:^testing.T) {
+    for bounce in ([2]bool{false,true}) {
+        w:Mover_Edit_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        m:=scene.MOVER_DEFAULT
+        m.duration,m.start_delay,m.bounce_delay,m.loop_delay=0.43,0.19,0.17,0.26
+        m.bounce,m.loop,m.auto_start=bounce,true,true
+        m.points[0]={rotation_axis={0,1,0},rotation_angle_deg=720}
+        origin:=core.TRANSFORM_IDENTITY
+        origin.position.x=5
+        e:=core.create(&w.entities)
+        core.add(&w.transforms,e,origin)
+        core.add(&w.movers,e,m)
+        test_world_settle(&w)
+        tables:=scene.Mover_Tables{core.read(&w.movers),&w.states,core.read(&w.bindings),
+                                   &w.requests,nil}
+        placer:=core.Placer{&w.transforms,core.read(&w.parents),&w.places,&w.jumps}
+        clock:=core.Time{dt=0.1,playing=true}
+        p:=Mover_Preview{active=true,running=true}
+        for tick in 0..<64 {
+            scene.mover_step(tables,&w.targets,placer,core.read(&w.remotes),
+                             core.read(&w.poses),clock)
+            test_world_settle(&w)
+            mover_advance(&p,&m,origin,0 if tick==0 else clock.dt,clock.dt)
+            pose,_:=core.get(&w.transforms,e)
+            state,_:=core.get(&w.states,e)
+            testing.expect_value(t,p.pose,pose)
+            testing.expect_value(t,p.state,state)
+            core.time_advance(&clock)
+        }
+    }
+}
+
+@(test)
+signal_discovery_follows_receiver_requirements_and_plugin_emitters :: proc(t:^testing.T) {
+    w:Mover_Edit_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    ref:=test_world_ref(&w)
+    ref.info.names={
+        {type=scene.Signal_Component,name="any",value=0},
+        {type=scene.Signal_Component,name="custom_gate",value=2,requires=erender.Mesh_Renderer},
+        {type=scene.Signal_Component,name="other",value=99,requires=erender.Point_Light},
+    }
+    e:=core.create(&w.entities)
+    core.add(&w.meshes,e,{})
+    test_world_settle(&w)
+    r:=signal_receivers(ref,e)
+    testing.expect(t,r.count==2 && r.compatible==1 && r.single==2 && r.labels[1]=="Custom gate")
+    event,emits:=signal_event(ref,e)
+    testing.expect(t,emits && event==.On_Entered)
+    core.remove(&w.meshes,e)
+    test_world_settle(&w)
+    _,emits=signal_event(ref,e)
+    testing.expect(t,!emits && signal_receivers(ref,e).count==1)
+}
+
+@(test)
+output_target_history_keeps_unloaded_ids_and_resolves_new_handles :: proc(t:^testing.T) {
+    w:Mover_Edit_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    ref:=test_world_ref(&w)
+    lever,door:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.ids,lever,{1})
+    core.add(&w.ids,door,{2})
+    core.add(&w.bindings,lever,{})
+    test_world_settle(&w)
+    pending:=scene.Unresolved_Reference{lever,base.name_hash("Signals"),signal_target_offset(3),42}
+    append(&w.unresolved.items,pending)
+    f:Test_Session
+    test_session_open(&f,ref)
+    defer test_session_close(&f)
+    signal_write(&f.s,ref,lever,3,{},true)
+    history.edits_cancel(&f.edits,ref)
+    testing.expect(t,len(w.unresolved.items)==1 && w.unresolved.items[0]==pending)
+    for target in ([2]core.Entity{core.NONE,door}) {
+        signal_write(&f.s,ref,lever,3,{target=target},true)
+        history.edits_flush(&f.edits,ref,&f.selection)
+        testing.expect(t,!signal_pending(ref,lever,3))
+        testing.expect(t,history.undo(&f.edits,ref,&f.selection))
+        testing.expect(t,len(w.unresolved.items)==1 && w.unresolved.items[0]==pending)
+        testing.expect(t,history.redo(&f.edits,ref,&f.selection))
+        testing.expect(t,!signal_pending(ref,lever,3))
+        testing.expect(t,history.undo(&f.edits,ref,&f.selection))
+    }
+    core.destroy(&w.entities,door)
+    test_world_settle(&w)
+    history.edits_image_take(&f.edits,ref)
+    testing.expect(t,history.redo(&f.edits,ref,&f.selection))
+    testing.expect(t,len(w.unresolved.items)==1 && w.unresolved.items[0].target==2)
+    replacement:=core.create(&w.entities)
+    core.add(&w.ids,replacement,{2})
+    test_world_settle(&w)
+    scene.references_resolve(ref)
+    history.edits_image_take(&f.edits,ref)
+    testing.expect(t,history.undo(&f.edits,ref,&f.selection))
+    testing.expect(t,len(w.unresolved.items)==1 && w.unresolved.items[0]==pending)
+    testing.expect(t,history.redo(&f.edits,ref,&f.selection))
+    bindings,_:=entity_get(ref,lever,scene.Signals)
+    testing.expect(t,replacement!=door && bindings.outputs[3].target==replacement)
+    // A later edit by another author requires the change-set undo path.
+    f.edits.author=history.EDIT_AUTHOR_API
+    signal_write(&f.s,ref,lever,7,{target=lever},true)
+    history.edits_flush(&f.edits,ref,&f.selection)
+    f.edits.author=history.EDIT_AUTHOR_USER
+    testing.expect(t,history_undo(&f.s).done)
+    testing.expect(t,len(w.unresolved.items)==1 && w.unresolved.items[0]==pending)
+    testing.expect(t,history_redo(&f.s).done)
+    bindings,_=entity_get(ref,lever,scene.Signals)
+    testing.expect(t,bindings.outputs[3].target==replacement && bindings.outputs[7].target==lever)
 }

@@ -18,7 +18,7 @@ Signal_Event :: enum u8 {
 @(names="SIGNAL_")
 Signal_Component :: distinct u8
 SIGNAL_ANY :: Signal_Component(0)
-SIGNAL_MOVER :: Signal_Component(1)
+@(name_requires="Mover") SIGNAL_MOVER :: Signal_Component(1)
 
 Signal_Output :: struct {
     event:Signal_Event,

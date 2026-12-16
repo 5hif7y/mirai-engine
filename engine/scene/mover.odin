@@ -236,23 +236,48 @@ mover_commands :: proc(t:Mover_Tables,events:core.Ref(Signal_Events),
     }
 }
 
-@(private)
-mover_arrive :: proc(t:Mover_Tables,e:core.Entity,m:^Mover,s:^Mover_State,time:core.Time,at,span:u64) {
-    emit(t.requests,t.bindings,e,.On_Point_Reached)
-    if at!=u64(s.destination)*span {return}
+Mover_Tick :: struct {
+    pose:core.Transform,
+    at,span:u64, // ticks along the path and per segment
+    reached,completed:bool,
+    snap,ok:bool,
+}
+
+// Advance one tick without writing tables or dispatching the resulting events.
+// A fresh playback starts at s.origin, with the same delays as an activation.
+mover_tick :: proc(m:^Mover,s:^Mover_State,time:core.Time,start,owned:bool) -> (r:Mover_Tick) {
+    if m==nil || s==nil || !mover_valid(m) || !(time.dt>0) {return}
+    if start {mover_command(m,s,{action=.Activate,index=-1},time)}
+    r.span=mover_span(m,time)
+    r.at,_=mover_at(m,s^,time.tick,r.span)
+    r.pose,r.ok=mover_pose(m,s.origin,r.at,r.span)
+    r.snap=s.status==.Idle || m.step
+    if !r.ok || s.status!=.Playing || time.tick<=s.anchor_tick ||
+       time.tick-s.anchor_tick<=u64(s.delay) {return}
+    // A closed loop (including complete turns) keeps carrying its riders across zero.
+    if !s.reverse && !s.directed && s.segment==m.point_count &&
+       time.tick-s.anchor_tick==u64(s.delay)+1 {
+        last,_:=mover_pose(m,s.origin,u64(m.point_count)*r.span,r.span)
+        delta:=last.rotation*conj(s.origin.rotation)
+        r.snap||=last.position!=s.origin.position || abs(delta.w)<1-1e-6
+    }
+    if !owned || r.at%r.span!=0 {return}
+    r.reached=true
+    if r.at!=u64(s.destination)*r.span {return}
     if !s.directed && !s.reverse && m.bounce {
         s.destination,s.reverse=0,true
-        mover_anchor(s,time.tick,at,span,core.ticks_of(time,m.bounce_delay))
+        mover_anchor(s,time.tick,r.at,r.span,core.ticks_of(time,m.bounce_delay))
         return
     }
-    emit(t.requests,t.bindings,e,.On_Completed)
+    r.completed=true
     if !s.directed && m.loop {
         s.destination,s.reverse=m.point_count,false
-        mover_anchor(s,time.tick,at,span,core.ticks_of(time,m.loop_delay))
+        mover_anchor(s,time.tick,r.at,r.span,core.ticks_of(time,m.loop_delay))
     } else {
         s.status=.Completed
-        mover_anchor(s,time.tick,at,span)
+        mover_anchor(s,time.tick,r.at,r.span)
     }
+    return
 }
 
 @(step="fixed",stage="apply",after="mover_commands")
@@ -285,28 +310,18 @@ mover_step :: proc(t:Mover_Tables,targets:^core.Table(Mover_Target),
         if !exists {
             if !owned || !m.auto_start {continue}
             s.origin=core.get(transforms,e) or_continue
-            mover_command(m,&s,{action=.Activate,index=-1},time)
-            emit(t.requests,t.bindings,e,.On_Started)
+        } else if (s.status==.Idle || s.status==.Completed) && s.anchor_tick!=time.tick {
+            continue
         }
-        if (s.status==.Idle || s.status==.Completed) && s.anchor_tick!=time.tick {continue}
-        span:=mover_span(m,time)
-        at,_:=mover_at(m,s,time.tick,span)
-        pose,ok:=mover_pose(m,s.origin,at,span)
-        if !ok {
+        tick:=mover_tick(m,&s,time,!exists,owned)
+        if !exists {emit(t.requests,t.bindings,e,.On_Started)}
+        if !tick.ok {
             core.report(t.problems,e,"scene.mover_point","use finite poses and a nonzero axis for each turn")
             continue
         }
-        snap:=s.status==.Idle || m.step
-        if s.status==.Playing && time.tick>s.anchor_tick && time.tick-s.anchor_tick>u64(s.delay) {
-            // A closed loop (including complete turns) keeps carrying its riders across zero.
-            if !s.reverse && !s.directed && s.segment==m.point_count &&
-               time.tick-s.anchor_tick==u64(s.delay)+1 {
-                last,_:=mover_pose(m,s.origin,u64(m.point_count)*span,span)
-                delta:=last.rotation*conj(s.origin.rotation)
-                snap||=last.position!=s.origin.position || abs(delta.w)<1-1e-6
-            }
-            if owned && at%span==0 {mover_arrive(t,e,m,&s,time,at,span)}
-        }
+        if tick.reached {emit(t.requests,t.bindings,e,.On_Point_Reached)}
+        if tick.completed {emit(t.requests,t.bindings,e,.On_Completed)}
+        pose,snap:=tick.pose,tick.snap
         if owned && (!exists || was!=s) && !mover_store(t,e,s,exists) {continue}
         current:=core.get(transforms,e) or_continue
         if snap && owned && current!=pose {

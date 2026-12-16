@@ -5,6 +5,8 @@ import "core:mem"
 import "core:slice"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:engine/scene"
+import "mirai:std/base"
 
 // Undo and redo by rows, over the journal of the edited World (journal.odin).
 // A gesture (a drag, a typed value, a command) ends with a commit: the rows
@@ -49,6 +51,7 @@ Step_Side :: struct {
 // left in the World where it is, the other what a swap puts back.
 Step_Rows :: struct {
     table:int,
+    by_id:bool, // Entity fields on both sides hold base.Entity_Id
     entities:[dynamic]core.Entity,
     using other:Step_Side,
     held:Step_Side,
@@ -77,6 +80,7 @@ Edits :: struct {
     saved:[dynamic]bool,          // by table of the world info: a scene saves its components
     image:[dynamic]Journal_Table, // by table of the world info
     image_entities:Journal_Entities,
+    pending:scene.Unresolved_References, // unloaded fields in the image
     ranges:[dynamic]Edit_Transient_Ranges, // by table a scene saves
     changes:[dynamic]Journal_Change,       // what the image took since collaboration read, while it reads
     changes_first:u64,            // how many changes went before changes[0]
@@ -357,6 +361,7 @@ edits_image_take :: proc(edits:^Edits,w:core.World_Ref) {
         edits.saved[i]=t.place==.World && !t.derived
         if edits.saved[i] {journal_table_take(&edits.image[i],core.world_table_at(w,&t),t.info.size,authors,ids!=nil && t.type!=core.Id)} else {journal_table_free(&edits.image[i])}
     }
+    journal_pending_take(edits,w)
     journal_ranges(edits,w)
     journal_entities_take(&edits.image_entities,core.world_entities(w))
 }
@@ -395,6 +400,7 @@ edits_free :: proc(edits:^Edits) {
     for &step in edits.selections {selection_step_free(&step)}
     delete(edits.selections);delete(edits.selected)
     for &image in edits.image {journal_table_free(&image)}
+    delete(edits.pending.items)
     delete(edits.image);delete(edits.saved);delete(edits.selection)
     journal_entities_free(&edits.image_entities)
     delete(edits.changes)
@@ -416,9 +422,15 @@ step_swap :: proc(edits:^Edits,w:core.World_Ref,step:^Edit_Step) {
     es:=core.world_entities(w)
     bound:=len(es.generation)
     entity_changes_swap(&step.entities,es,marks)
+    // Restore identities before resolving references to entities born in this swap.
     for &rows in step.tables {
-        t:=&w.info.tables[rows.table]
-        rows_swap(&rows,core.world_table_at(w,t),t.info,edits.cancel_scratch[:],edits.ranges[rows.table].ranges)
+        if w.info.tables[rows.table].type!=core.Id {continue}
+        rows_swap(&rows,w,edits.cancel_scratch[:],edits.ranges[rows.table].ranges)
+        core.world_settle(w)
+    }
+    for &rows in step.tables {
+        if w.info.tables[rows.table].type==core.Id {continue}
+        rows_swap(&rows,w,edits.cancel_scratch[:],edits.ranges[rows.table].ranges)
     }
     edits_files_swap(edits,step)
     world_turned_prune(w,marks,bound,transforms)
@@ -464,6 +476,7 @@ step_exact :: proc(edits:^Edits,w:core.World_Ref,step:^Edit_Step) -> bool {
     }
     authors,only_authors:=history_authors(edits,w)
     rows_going:=0
+    id_table:=journal_id_table(w)
     for &rows in step.tables {
         info:=&w.info.tables[rows.table]
         table:=core.world_table_at(w,info)
@@ -473,11 +486,22 @@ step_exact :: proc(edits:^Edits,w:core.World_Ref,step:^Edit_Step) -> bool {
         for e,k in rows.entities {
             row:=core.raw_row(table,e)
             if (row>=0)!=rows.held.present[k] {return false}
-            if row>=0 && (core.raw_off(table,row)!=rows.held.off[k] || !saved_equal(table_value(table,size,row),raw_data(rows.held.values[k*size:]),size,ranges)) {return false}
+            if row>=0 {
+                if core.raw_off(table,row)!=rows.held.off[k] {return false}
+                current:=table_value(table,size,row)
+                if rows.by_id {
+                    mem.copy(raw_data(edits.cancel_scratch),current,size)
+                    current=raw_data(edits.cancel_scratch)
+                    reference_ids(edits,w,id_table,rows.table,e,current,journal_pending(w))
+                }
+                if !saved_equal(current,raw_data(rows.held.values[k*size:]),size,ranges) {return false}
+            }
             if row>=0 && going(es,marks,e) {rows_going+=1}
             if !rows.present[k] {continue}
             for at in offsets {
-                if !there(es,marks,changes,(^core.Entity)(&rows.values[k*size+int(at)])^) {return false}
+                target:=(^core.Entity)(&rows.values[k*size+int(at)])^
+                if rows.by_id {target=change_entity(w,base.Entity_Id(target))}
+                if !there(es,marks,changes,target) {return false}
             }
         }
     }
@@ -509,13 +533,19 @@ history_authors :: proc(edits:^Edits,w:core.World_Ref) -> (authors:History_Autho
 // stays keeps the transient fields its library derived; one turned off or on
 // turns at the next settle.
 @(private)
-rows_swap :: proc(r:^Step_Rows,t:^core.Raw_Table,info:^runtime.Type_Info,had:[]u8,transient:[][2]int) {
+rows_swap :: proc(r:^Step_Rows,w:core.World_Ref,scratch:[]u8,transient:[][2]int) {
+    descriptor:=&w.info.tables[r.table]
+    t,info:=core.world_table_at(w,descriptor),descriptor.info
     size:=info.size
     for e,k in r.entities {
         value:=r.values[k*size:][:size]
+        if r.by_id {
+            copy(scratch,value)
+            value=scratch[:size]
+            references_put(w,r.table,e,raw_data(value) if r.present[k] else nil)
+        }
         current:=core.raw_find(t,info,e)
         _,was_off,_:=core.raw_state(t,e)
-        if current!=nil {mem.copy(raw_data(had),current,size)}
         switch {
         case r.present[k] && current!=nil: saved_copy(core.raw_author(t,info,e),raw_data(value),size,transient)
         case r.present[k]:                 core.raw_add(t,info,e,raw_data(value))
@@ -524,12 +554,8 @@ rows_swap :: proc(r:^Step_Rows,t:^core.Raw_Table,info:^runtime.Type_Info,had:[]u
         if r.present[k] && r.off[k]!=was_off {
             if r.off[k] {core.raw_disable(t,e)} else {core.raw_enable(t,e)}
         }
-        copy(r.held.values[k*size:][:size],value)
-        r.held.present[k],r.held.off[k]=r.present[k],r.off[k]
-        r.present[k]=current!=nil
-        r.off[k]=was_off
-        if current!=nil {copy(value,had[:size])} else {mem.zero_slice(value)}
     }
+    r.held,r.other=r.other,r.held
 }
 
 // Adds the row of an entity to a step: its other side and what it holds.

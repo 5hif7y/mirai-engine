@@ -3,10 +3,10 @@ package render
 import "mirai:core"
 import scene "mirai:engine/scene"
 
-SIGNAL_POINT_LIGHT :: scene.Signal_Component(2)
-SIGNAL_SPOT_LIGHT :: scene.Signal_Component(3)
-SIGNAL_RECT_LIGHT :: scene.Signal_Component(4)
-SIGNAL_MESH_RENDERER :: scene.Signal_Component(5)
+@(name_requires="Point_Light") SIGNAL_POINT_LIGHT :: scene.Signal_Component(2)
+@(name_requires="Spot_Light") SIGNAL_SPOT_LIGHT :: scene.Signal_Component(3)
+@(name_requires="Rect_Light") SIGNAL_RECT_LIGHT :: scene.Signal_Component(4)
+@(name_requires="Mesh_Renderer") SIGNAL_MESH_RENDERER :: scene.Signal_Component(5)
 
 // Initial component switches on the first signal, so Reset restores lights authored off too.
 @(component,life="save")

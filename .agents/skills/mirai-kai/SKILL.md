@@ -2,12 +2,13 @@
 name: mirai-kai
 description: Kai, the native version control of Mirai and the org server that is its authority -
   `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
-  undo, workspaces, drivers, the Noise connection and the `kai/16` wire), `kai/authority` (orgs,
+  undo, workspaces, drivers, the Noise connection and the `kai/18` wire), `kai/authority` (orgs,
   members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
   heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
-  `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve`, signed game
-  releases, match leases, embedded SQLite accounts and friends), `mirai release`, `mirai account`,
-  `mirai friends`, `cook/kai` (workspace and asset operations), `mirai kai` and `kai.*` methods.
+  `kai/cache` (peer and hosted DDC), `kai/hub` (the server `mirai kai serve`, R2, MPAK, Kai Pro,
+  Lemon Squeezy, signed releases, match leases, SQLite accounts and friends), `mirai release`,
+  `mirai account`, `mirai friends`, `cook/kai` (workspace and asset operations), `mirai kai` and
+  `kai.*` methods.
   Use when versioning or sharing projects, resolving conflicts, inviting devices, publishing,
   pulling, locking files, sharing derived data, deploying a server or diagnosing refused or
   slow operations.
@@ -25,7 +26,7 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 | Package | Layer | Role |
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/16` wire, chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `net`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/18` wire (`KAI0018`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `net`). |
 | `kai/authority` | 5 | Server documents (org, refs/holds, uploads, audit log, releases, match leases) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources), `Team` local org cache, and live-editor coordination. |
 | `kai/hub`, `tools/kai` | 6 / — | Org server, sweep, account and friend transactions. `mirai-kai` links SQLite statically on Linux ARM64 and x86-64. |
@@ -53,6 +54,8 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   [cache](references/sync.md#the-cache) and [offline](references/sync.md#with-the-server-away).
 - **Server (`mirai kai serve`):** [server](references/server.md#the-server),
   [state on disk](references/server.md#state-on-disk),
+  [R2 and pack recovery](references/server.md#object-storage-and-recovery),
+  [org plans and billing](references/server.md#org-plans-and-billing),
   [`--verify`](references/server.md#checking-a-servers-folder),
   [limits & quotas](references/server.md#limits-and-quotas),
   [sweep](references/server.md#sweep-and-retention) and
@@ -136,6 +139,8 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 | Authority documents & roles | `mirai test kai/authority --no-gpu` |
 | Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
 | Hub server, sweep, verify & relay | `mirai test kai/hub --no-gpu` |
+| R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
+| Read-only public site and plans | `uv run --with pytest pytest scripts/tests/test_web_landing.py` |
 | Workspace, asset merge & flows | `mirai test cook/kai --no-gpu` |
 | Releases and accounts | `mirai test tools/mirai release_test.odin account_test.odin --no-gpu`, `mirai test editor release_test.odin account_test.odin --no-gpu` |
 | Static Linux ARM64 server binary | `mirai build kai --target linux_arm64` (when touching server/CLI) |

@@ -14,6 +14,44 @@ JS = (WEB / "play.js").read_text()
 CADDY = (WEB / "Caddyfile.example").read_text()
 
 
+def section_text(section_id):
+    section = HTML.split(f'<section id="{section_id}">', 1)[1].split("</section>", 1)[0]
+    return " ".join(re.sub(r"<[^>]+>", " ", section).split())
+
+
+def test_kai_plans():
+    assert 'href="#plans"' in HTML and 'id="online"' in HTML
+    plans = section_text("plans")
+    assert "Kai Free vs Kai Pro" in plans
+    assert "Gameplay uses direct UDP only on both plans" in plans
+    rows = re.findall(r"<tr>(.*?)</tr>", HTML, re.S)
+    cells = [re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S) for row in rows]
+    assert cells == [
+        ["Per organization", "Kai Free", "Kai Pro"],
+        ["Mirai engine, local projects and offline work", "Free", "Free"],
+        ["Storage trial ceiling", "5 GB", "100 GB"],
+        ["Game publishing, guest play links and friends", "Free", "Free"],
+        ["Local derived data cache (DDC) and direct LAN/WAN peer DDC", "Free", "Free"],
+        ["Persistent hosted DDC", "None", "Size limit and expiry"],
+        ["Live editing", "Direct", "Direct or optional capped relay"],
+    ]
+
+
+def test_kai_terms_and_privacy():
+    terms = section_text("terms")
+    assert "organization ID, regardless of email or device count" in terms
+    assert "Cancel anytime" in terms and "end of the billing period" in terms
+    assert "payment fails, a grace period" in terms
+    assert "new hosted DDC writes stop and disposable cache data expires first" in terms
+    assert "always read and export your source history, even over quota" in terms
+    privacy = section_text("privacy")
+    assert "no email, password or legal name" in privacy
+    assert "handle, display name, device Ed25519 public keys" in privacy
+    assert "hashes of single-use recovery codes" in privacy
+    assert "no guest data on the server after the session" in privacy
+    assert "Payment details stay with Lemon Squeezy, the merchant of record" in privacy
+
+
 def test_public_routes_and_private_codes():
     assert '/play.js' in HTML and '/styles.css' in HTML
     assert '/api/v1/play/' in JS and '/api/v1/games/' in JS
@@ -29,7 +67,8 @@ def test_public_routes_and_private_codes():
     assert "mirai-engine/mirai/releases" in HTML and "docs/game" in HTML
     assert 'href="/games/"' in HTML
     assert "no-referrer" in HTML
-    assert not re.search(r"localStorage|sessionStorage|innerHTML|console\.", JS)
+    assert not re.search(r"localStorage|sessionStorage|cookie|indexedDB|innerHTML|console\.", JS)
+    assert not re.search(r"location\.(search|hash|href)|URLSearchParams", JS)
     assert "link.download = filename(game)" in JS
     name = JS.split("function filename(game) {")[1].split("\n}")[0]
     assert "game.game_id" in name and "game.release_id" in name
@@ -76,7 +115,8 @@ const game = {
 };
 let ended = false, deny = true;
 const context = {
-  location: {pathname:endpoint}, crypto: require("node:crypto").webcrypto, TextEncoder,
+  location: {pathname:endpoint, search:"?plan=pro", hash:"#checkout=success"},
+  crypto: require("node:crypto").webcrypto, TextEncoder,
   setTimeout: () => 1, clearTimeout: () => {},
   navigator: {platform:"Linux x86_64", clipboard:{async writeText(code) {
     copies.push(code);
@@ -88,6 +128,8 @@ const context = {
   async fetch(path, options) {
     requests.push(path);
     assert.equal(options.cache, "no-store");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.redirect, "error");
     assert.equal(options.method ?? "GET", "GET");
     assert.equal(options.body, undefined);
     assert.equal(path, "/api/v1" + endpoint);
@@ -100,6 +142,7 @@ vm.runInNewContext(require("node:fs").readFileSync("play.js","utf8"),context);
   assert.equal(downloads.length,0);
   assert.deepEqual(copies,[]);
   assert.equal(nodes.home.hidden,route !== "home");
+  assert.equal(nodes.online.hidden,route !== "home");
   if (route === "home" || route === "lookup") {
     assert.equal(nodes.lookup.hidden,false);
     context.location.assign = url => assert.equal(url,"/games/" + game_id);

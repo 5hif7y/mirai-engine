@@ -170,7 +170,7 @@ el("download").onclick = () => refresh("download");
 el("copy").onclick = copyCode;
 target.onchange = () => { if (current) show(current); };
 const home = location.pathname === "/";
-el("home").hidden = !home;
+el("home").hidden = el("online").hidden = !home;
 if (home || /^\/games\/?$/.test(location.pathname)) {
   if (!home) {
     text("kind", "Mirai Games");

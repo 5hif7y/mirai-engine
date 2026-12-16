@@ -30,7 +30,10 @@
       <h2>Kai for teams</h2>
       <p>Use built-in version control to review changes, collaborate in the same scene
         and publish games. Share a public build without giving players project access.</p>
-      <a class="button" href="https://github.com/mirai-engine/mirai/releases">Download Mirai</a>
+      <div class="actions">
+        <a class="button" href="https://github.com/mirai-engine/mirai/releases">Download Mirai</a>
+        <a href="#plans">Compare Kai plans</a>
+      </div>
     </section>
     <form id="lookup" hidden>
       <label for="gameId">Open a public game by ID</label>
@@ -42,6 +45,65 @@
       <p>Have a match invitation? Open the full link from your host.</p>
     </form>
     <noscript>Enable JavaScript to open game and invitation links.</noscript>
+    <div id="online">
+      <section id="plans">
+        <h2>Kai Free vs Kai Pro</h2>
+        <p>Start free. Kai Pro gives your organization more storage, a shared hosted cache
+          and an optional relay when editors cannot connect directly.</p>
+        <table aria-label="Kai plans per organization">
+          <thead>
+            <tr>
+              <th scope="col">Per organization</th>
+              <th scope="col">Kai Free</th>
+              <th scope="col">Kai Pro</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Mirai engine, local projects and offline work</th>
+              <td>Free</td><td>Free</td>
+            </tr>
+            <tr>
+              <th scope="row">Storage trial ceiling</th>
+              <td>5 GB</td><td>100 GB</td>
+            </tr>
+            <tr>
+              <th scope="row">Game publishing, guest play links and friends</th>
+              <td>Free</td><td>Free</td>
+            </tr>
+            <tr>
+              <th scope="row">Local derived data cache (DDC) and direct LAN/WAN peer DDC</th>
+              <td>Free</td><td>Free</td>
+            </tr>
+            <tr>
+              <th scope="row">Persistent hosted DDC</th>
+              <td>None</td><td>Size limit and expiry</td>
+            </tr>
+            <tr>
+              <th scope="row">Live editing</th>
+              <td>Direct</td><td>Direct or optional capped relay</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>Gameplay uses direct UDP only on both plans.</p>
+      </section>
+      <section id="terms">
+        <h2>Billing, cancellation and retention</h2>
+        <p>Subscriptions follow the organization ID, regardless of email or device count.
+          Cancel anytime. Pro continues until the end of the billing period.
+          If a payment fails, a grace period gives you time to resolve it.</p>
+        <p>On downgrade, new hosted DDC writes stop and disposable cache data expires first.
+          <strong>You can always read and export your source history, even over quota.</strong></p>
+      </section>
+      <section id="privacy">
+        <h2>Privacy summary</h2>
+        <p>Mirai stores no email, password or legal name. Accounts use a handle, display name,
+          device Ed25519 public keys and hashes of single-use recovery codes.
+          Private keys stay on your devices.</p>
+        <p>Kai retains no guest data on the server after the session. Direct peers can see your
+          IP address. Payment details stay with Lemon Squeezy, the merchant of record.</p>
+      </section>
+    </div>
     <section id="team" hidden>
       <p><strong>A team invite grants project rights.</strong> A game match link only lets
         you play. Confirm who sent this invitation and keep the single-use code private.</p>

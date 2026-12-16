@@ -41,6 +41,16 @@ dd { margin: 0; align-self: center }
 dd, code, textarea { font: .87rem/1.5 ui-monospace, monospace }
 #lookup, #match, #install { border-top: 1px solid var(--line); margin-top: 1.5rem }
 #gameId { flex: 1 1 20rem; min-width: 0 }
+#home .actions { align-items: center; gap: 1rem }
+#online section { border-top: 1px solid var(--line); margin-top: 1.5rem }
+#plans { scroll-margin-top: 1rem }
+#plans table { width: 100%; border-collapse: collapse; font-size: .9rem; text-align: left }
+#plans th, #plans td { padding: .75rem .4rem; border-bottom: 1px solid var(--line) }
+#plans th:first-child { width: 46%; padding-left: 0 }
+#plans th:last-child { width: 32% }
+#plans thead { background: #101218; color: var(--mint) }
+#plans thead th:first-child { padding-left: .4rem }
+#plans tbody th { font-weight: 500; color: var(--muted) }
 #invite { user-select: all }
 #disclosure { border-left: .2rem solid var(--mint); padding-left: .85rem }
 label { display: block; font-size: .9rem; font-weight: 600; margin: 1.2rem 0 .5rem }
@@ -71,6 +81,8 @@ button:disabled { opacity: .55; cursor: wait }
 #status:empty { margin: 0 }
 @media (max-width: 30rem) {
   body { padding-top: 1rem }
+  #plans table { font-size: .85rem }
+  #plans th, #plans td { padding: .6rem .2rem }
   dl { grid-template-columns: 1fr; gap: .2rem }
   dd { margin-bottom: .6rem }
   button { width: 100% }

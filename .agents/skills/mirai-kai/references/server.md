@@ -39,11 +39,48 @@ Under `--root` (`kai-server` default; one server process per root because
 - `accounts.db` is the embedded SQLite database for accounts, device bindings, pairing,
   recovery code hashes, friends, blocks and invitations. Back up a consistent snapshot
   alongside the authority documents and immutable objects at the same checkpoint.
-- Release channels and match leases are authority documents. The local object store stages
-  resumable game uploads in `releases/uploads` and seals them in `releases/objects`.
+- Release channels and match leases are authority documents. The hub stages resumable uploads
+  in `releases/uploads` and seals artifacts in `releases/objects` or the configured R2 bucket.
 - `orgs/<org>/repos/<repo>` and `orgs/<org>/cache`: isolated per-repo and cache stores opened lazily
   outside the server lock (`store_take`/`store_done`). Removing a repo drops its store and docs
   cleanly (`repo_drop`) once active requests finish (concurrent requests get `Busy`).
+
+## Object storage and recovery
+
+For Cloudflare R2, set `--r2-endpoint` to the HTTPS S3 endpoint and `--r2-bucket` to a private
+bucket. Defaults are `--r2-region auto` and `--r2-prefix mirai`. Supply
+`MIRAI_R2_ACCESS_KEY_ID` and `MIRAI_R2_SECRET_ACCESS_KEY` only in the server environment.
+The hub signs S3 requests with SigV4 and uses curl for HTTPS. Pass the same storage settings
+to offline verification. Keep the server key, authority documents and SQLite checkpoint
+in the backup even when all release bytes live in R2.
+
+The public artifact handler checks release visibility, platform, object length and requested
+range. R2 downloads return HTTP 307 to a presigned GET (five minutes by default). Request the
+artifact again for a fresh URL. Local storage streams bytes from the hub. Keep signed URLs and
+invite paths out of logs.
+
+Sealed MPAK files separate repository metadata and data by org and repo, and DDC by org.
+On a blank node, `pack_rebuild_index` lists one prefix, range-reads each footer and trailer,
+and checks the version, kind, digest, sorted hashes and contiguous offsets. It needs no payload
+reads to rebuild the index. `pack_read_chunk` checks BLAKE3 on each subsequent range read.
+This restores chunk locations only. The pack helpers do not migrate local repositories or
+recover refs, accounts or membership. Restore the matching checkpoint before serving traffic.
+
+## Org plans and billing
+
+The Wave 5 contract binds Kai Free and Kai Pro to the stable org ID. Trial storage ceilings
+are 5 GB and 100 GB respectively. Use `mirai kai org plan` for operator plan management.
+An org invite, device approval, payer email or browser redirect cannot grant Pro.
+
+Verify Lemon Squeezy webhook signatures with HMAC-SHA256 over the raw body before applying
+an event. Deduplicate retries, check the product and org binding, and prevent stale events
+from undoing a newer decision. Keep payment details with the merchant of record.
+
+Cancellation retains Pro through the paid period. A failed payment starts a bounded grace
+period. On downgrade stop new hosted DDC writes, expire disposable DDC first and keep source
+history readable and exportable above quota. Only Pro can use persistent hosted DDC and
+optional capped editor relay. Both plans allow direct peer DDC, direct editing and game
+publishing. Gameplay has no relay.
 
 ## Checking a server's folder
 

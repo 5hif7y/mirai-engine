@@ -204,6 +204,7 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
         switch q.path {
         case "/":
         case "/play.js": file,mime="play.js","text/javascript; charset=utf-8"
+        case "/mark.svg": file,mime="mark.svg","image/svg+xml"
         case "/styles.css": file,mime="styles.css","text/css; charset=utf-8"
         case:
             if prefix!="games" && prefix!="play" || path=="" || strings.contains(path,"/") {

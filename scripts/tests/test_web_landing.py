@@ -23,24 +23,25 @@ def test_kai_plans():
     assert 'href="#plans"' in HTML and 'id="online"' in HTML
     plans = section_text("plans")
     assert "Kai Free vs Kai Pro" in plans
+    assert "USD 12 per month for the whole organization" in plans
     assert "Gameplay uses direct UDP only on both plans" in plans
     rows = re.findall(r"<tr>(.*?)</tr>", HTML, re.S)
     cells = [re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S) for row in rows]
     assert cells == [
         ["Per organization", "Kai Free", "Kai Pro"],
         ["Mirai engine, local projects and offline work", "Free", "Free"],
-        ["Storage trial ceiling", "5 GB", "100 GB"],
+        ["Shared repository storage", "5 GiB", "100 GiB"],
         ["Game publishing, guest play links and friends", "Free", "Free"],
         ["Local derived data cache (DDC) and direct LAN/WAN peer DDC", "Free", "Free"],
-        ["Persistent hosted DDC", "None", "Size limit and expiry"],
+        ["Persistent hosted DDC", "None", "20 GiB, with expiry"],
         ["Live editing", "Direct", "Direct or optional capped relay"],
     ]
 
 
 def test_kai_terms_and_privacy():
     terms = section_text("terms")
-    assert "organization ID, regardless of email or device count" in terms
-    assert "Cancel anytime" in terms and "end of the billing period" in terms
+    assert "One subscription covers all members of the organization" in terms
+    assert "cancel in the Polar customer portal" in terms and "end of the billing period" in terms
     assert "payment fails, a grace period" in terms
     assert "new hosted DDC writes stop and disposable cache data expires first" in terms
     assert "always read and export your source history, even over quota" in terms
@@ -49,11 +50,13 @@ def test_kai_terms_and_privacy():
     assert "handle, display name, device Ed25519 public keys" in privacy
     assert "hashes of single-use recovery codes" in privacy
     assert "no guest data on the server after the session" in privacy
-    assert "Payment details stay with Lemon Squeezy, the merchant of record" in privacy
+    assert "Payment details stay with Polar, the merchant of record" in privacy
 
 
 def test_public_routes_and_private_codes():
     assert '/play.js' in HTML and '/styles.css' in HTML
+    assert 'src="/mark.svg"' in HTML and 'href="/mark.svg"' in HTML
+    assert "/mark.svg" in CADDY and (WEB / "mark.svg").is_file()
     assert '/api/v1/play/' in JS and '/api/v1/games/' in JS
     assert '/releases/' in JS and '/artifacts/' in JS and 'game.join_code' in JS
     assert 'POST' not in JS and 'expires_at' not in JS and 'setTimeout' not in JS

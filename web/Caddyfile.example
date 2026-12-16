@@ -32,7 +32,7 @@ mirai.example.com {
 		rewrite * /index.html
 		file_server
 	}
-	@assets path /styles.css /play.js
+	@assets path /styles.css /play.js /mark.svg
 	handle @assets {
 		file_server
 	}

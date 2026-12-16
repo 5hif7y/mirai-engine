@@ -1,89 +1,147 @@
 :root {
   color-scheme: dark;
-  font: 16px/1.5 system-ui, sans-serif;
-  color: #f3f5fb;
-  background: #101218;
-  --mint: #92ebc1;
-  --muted: #b1b6c6;
-  --line: #353944;
+  font: 16px/1.55 system-ui, sans-serif;
+  /* Editor tokens from assets/editor/theme.ui. */
+  --bar: #0b0b0e;
+  --panel: #1b1b20;
+  --well: #121215;
+  --border: #3a3a44;
+  --divider: #2e2e36;
+  --text: #f2f2f5;
+  --body: #d4d4db;
+  --muted: #b8b8c2;
+  --accent: #7050f0;
+  --focus: #b6a6ff;
+  color: var(--text);
+  background: var(--bar);
 }
 * { box-sizing: border-box }
-body { margin: auto; max-width: 42rem; padding: 2.5rem 1rem 5rem }
-header, .brand, nav { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap }
-header { justify-content: space-between }
-.brand { gap: .4rem; font-size: 1.25rem; font-weight: 750 }
-nav { font-size: .92rem; font-weight: 550 }
-a { color: var(--mint); text-underline-offset: .2em }
+body { width: min(66rem, 91%); margin: auto; padding-bottom: 5rem }
+header, .brand, nav, .actions { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap }
+header { padding: 1.15rem 0; justify-content: space-between; border-bottom: 1px solid var(--divider) }
+.brand { gap: .45rem }
+nav { font-size: .92rem; font-weight: 550; gap: clamp(1rem, 4vw, 2.25rem) }
+a { color: var(--focus); text-underline-offset: .22em }
 header a { color: inherit; text-decoration: none }
-header a:hover { color: var(--mint); text-decoration: underline }
-dt, p { color: var(--muted) }
-svg { color: var(--mint); margin-right: .2rem }
-main {
-  background: #191c24;
-  border: 1px solid var(--line);
-  border-radius: 1.25rem;
-  margin-top: 1.5rem;
-  padding: clamp(1rem, 5vw, 2.25rem);
-  overflow-wrap: anywhere;
+nav a:hover { color: var(--focus); text-decoration: underline }
+dt, p { color: var(--body) }
+main { overflow-wrap: anywhere }
+main:not(:has(#home:not([hidden]))) { max-width: 42rem; margin: auto }
+.intro { position: relative; padding: 3rem 0 1rem; isolation: isolate }
+.intro:has(#home:not([hidden])) { padding: clamp(3rem, 6vw, 5rem) 46% 3.5rem 0 }
+.orbit {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 47%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  z-index: -1;
+  background: radial-gradient(#b6a6ff20 1px, transparent 1px) center / 20px 20px,
+    radial-gradient(ellipse, #2e25609c, transparent 68%);
+  mask-image: radial-gradient(ellipse, black 50%, transparent 73%);
 }
+.orbit img { width: 55%; position: relative; z-index: 1 }
+.orbit::before, .orbit::after {
+  content: "";
+  position: absolute;
+  width: 110%;
+  aspect-ratio: 3.5;
+  border: 1px solid #7050f0a0;
+  border-radius: 50%;
+  transform: rotate(-14deg);
+}
+.orbit::after { width: 132%; aspect-ratio: 3; opacity: .65 }
 #kind {
-  color: var(--mint);
-  font-size: .78rem;
+  color: var(--focus);
+  font-size: .8rem;
   font-weight: 700;
   letter-spacing: .12em;
   text-transform: uppercase;
 }
-h1 { font-size: clamp(1.8rem, 5vw, 2.5rem); line-height: 1.1; margin: .5rem 0 1.5rem }
-h2 { font-size: 1.1rem; margin: 1.2rem 0 .5rem }
-p { font-size: .94rem; margin: .5rem 0 1rem }
+h1, h2 { line-height: 1.12; letter-spacing: -.035em; text-wrap: balance }
+h1 { font-size: clamp(2rem, 5vw, 3.2rem); margin: .65rem 0 1.2rem }
+.intro:has(#home:not([hidden])) h1 { font-size: clamp(2.75rem, 5.3vw, 4.25rem) }
+h2 { font-size: 1.35rem; margin: 1.2rem 0 .65rem }
+p { margin: .5rem 0 1rem; max-width: 68ch }
+#home p { font-size: 1.07rem }
+#home .actions { margin-top: 1.7rem; gap: 1.4rem; font-weight: 600 }
+#home .source { font-size: .875rem; color: var(--muted); margin: 1rem 0 0 }
 dl { display: grid; grid-template-columns: auto 1fr; gap: .6rem 1rem; font-size: .9rem }
 dd { margin: 0; align-self: center }
 dd, code, textarea { font: .87rem/1.5 ui-monospace, monospace }
-#lookup, #match, #install { border-top: 1px solid var(--line); margin-top: 1.5rem }
-#gameId { flex: 1 1 20rem; min-width: 0 }
-#home .actions { align-items: center; gap: 1rem }
-#online section { border-top: 1px solid var(--line); margin-top: 1.5rem }
-#plans { scroll-margin-top: 1rem }
-#plans table { width: 100%; border-collapse: collapse; font-size: .9rem; text-align: left }
-#plans th, #plans td { padding: .75rem .4rem; border-bottom: 1px solid var(--line) }
-#plans th:first-child { width: 46%; padding-left: 0 }
-#plans th:last-child { width: 32% }
-#plans thead { background: #101218; color: var(--mint) }
-#plans thead th:first-child { padding-left: .4rem }
+#match, #install { border-top: 1px solid var(--divider); margin-top: 1.5rem }
+#lookup {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+#lookup:not([hidden]) { display: grid; grid-template-columns: auto 1fr; column-gap: 2rem }
+#lookup label { margin: 0; align-self: end; font-size: 1.08rem }
+#lookup p { margin: .2rem 0 0; font-size: .89rem; color: var(--muted) }
+#lookup .actions { grid-area: 1 / 2 / 3; gap: .65rem; flex-wrap: nowrap }
+#gameId { flex: 1; min-width: 0 }
+#online section { padding: 2rem 0 1rem; border-bottom: 1px solid var(--divider) }
+#plans h2 { font-size: 2rem }
+#plans table { width: 100%; border-spacing: 0; text-align: left; margin: 1.75rem 0 1rem }
+#plans th, #plans td { padding: .9rem 1rem; border-bottom: 1px solid var(--divider) }
+#plans th:first-child { width: 46% }
+#plans th:last-child { width: 31% }
+#plans thead { background: var(--panel) }
+#plans thead th:first-child { border-top-left-radius: 8px }
+#plans thead th:last-child { border-top-right-radius: 8px; background: #2e2560 }
 #plans tbody th { font-weight: 500; color: var(--muted) }
+#plans td:last-child { background: #241e4459 }
 #invite { user-select: all }
-#disclosure { border-left: .2rem solid var(--mint); padding-left: .85rem }
+#disclosure { border-left: .2rem solid var(--accent); padding-left: .85rem }
 label { display: block; font-size: .9rem; font-weight: 600; margin: 1.2rem 0 .5rem }
 input, select, textarea, button, .button, code {
-  padding: .75rem .9rem;
-  border-radius: .6rem;
-  border: 1px solid var(--line);
-  background: #101218;
+  padding: .75rem 1rem;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--well);
   color: inherit;
 }
 code { display: block; margin-bottom: .5rem; user-select: all }
 input, select, textarea { width: 100% }
+input::placeholder { color: var(--muted) }
 input, select, button { font: inherit }
 button, .button {
-  background: var(--mint);
-  color: #12291f;
+  background: var(--accent);
+  color: white;
   border-color: transparent;
   font-weight: 650;
   cursor: pointer;
 }
 .button { display: inline-block; text-decoration: none }
-.secondary { background: transparent; color: inherit; border-color: #515663 }
-.actions { display: flex; gap: .6rem; flex-wrap: wrap }
-button:hover, .button:hover { filter: brightness(1.12); border-color: var(--mint) }
+.secondary { background: transparent; color: inherit; border-color: #5c5c6a }
+button:hover, .button:hover { background: #5c46c8 }
 button:disabled { opacity: .55; cursor: wait }
-:focus-visible { outline: 3px solid #8caefd; outline-offset: 3px }
-#status, strong { color: #f3f5fb }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px }
+#status, strong { color: var(--text) }
 #status:empty { margin: 0 }
-@media (max-width: 30rem) {
-  body { padding-top: 1rem }
-  #plans table { font-size: .85rem }
-  #plans th, #plans td { padding: .6rem .2rem }
+@media (max-width: 56rem) {
+  #lookup:not([hidden]) { display: block }
+  #lookup .actions { margin: .7rem 0 }
+}
+@media (max-width: 44rem) {
+  .intro:has(#home:not([hidden])) { padding: 2.5rem 0; text-align: center }
+  .intro:has(#home:not([hidden])) #kind { display: none }
+  .intro:has(#home:not([hidden])) h1 { font-size: clamp(2.25rem, 8vw, 3rem) }
+  #home .actions { justify-content: center; gap: 1rem }
+  #home p { font-size: 1rem }
+  .orbit { display: none }
+  #plans table { font-size: .86rem }
+  #plans th, #plans td { padding: .65rem .35rem }
+  #plans th:first-child { width: 40% }
   dl { grid-template-columns: 1fr; gap: .2rem }
   dd { margin-bottom: .6rem }
+}
+@media (max-width: 32rem) {
+  header { justify-content: center; gap: .7rem }
+  nav { width: 100%; justify-content: space-evenly }
+  #lookup .actions { flex-direction: column }
   button { width: 100% }
+  #plans th:last-child { width: 34% }
 }

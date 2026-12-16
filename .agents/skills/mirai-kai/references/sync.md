@@ -7,7 +7,7 @@ echo). Clients open, call and close TCP sessions on demand (`kai/noise.odin`, `k
 ## The connection
 
 - Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256), prologue `kai/16` (`NOISE_PROLOGUE`),
-  8-byte banner `KAI0015` (`WIRE_BANNER`) sent ahead of handshake message 1 so wire mismatches fail
+  8-byte banner `KAI0016` (`WIRE_BANNER`) sent ahead of handshake message 1 so wire mismatches fail
   immediately with `Error.Version` ("update Mirai") on both ends.
 - Mutual Ed25519 device-key authentication over the handshake hash; clients dial `host:port#<key>`
   (IPv6 in brackets) pinning the server's Ed25519 key (no CA/TLS needed). Ephemeral handshake keys

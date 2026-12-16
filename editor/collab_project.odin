@@ -522,16 +522,22 @@ collab_guest_of :: proc(link:^Collab_Link,dh:[]u8) -> (key:vcs.Key,role:vcs.Role
 
 // ---------------------------------------------------------------- the session and the project
 
-// Where this end is reached besides what the server's echo sees: its
-// network and what its router mapped, or its global IPv6.
 @(private)
 collab_own :: proc(st:^Collab_State) -> (own:[vcs.SESSION_CANDIDATES-1]vcs.Session_Candidate) {
     if st.virtual {return}
-    own[0]=remote.live_candidate(wire.address_lan(st.port))
-    if st.mapping_on {
-        if status:=wire.mapping_poll(&st.mapping);status.phase==.Mapped {own[1]=remote.live_candidate(status.external)}
+    invite:=wire.invite_make({},st.port,st.mapping_on?&st.mapping:nil)
+    return collab_candidates(invite)
+}
+
+@(private)
+collab_candidates :: proc(invite:wire.Invitation) -> (
+    own:[vcs.SESSION_CANDIDATES-1]vcs.Session_Candidate,
+) {
+    routes:wire.Route_Collector
+    wire.invite_routes(&routes,invite)
+    for a,i in routes.addresses[:min(len(own),routes.diagnostics.collected)] {
+        own[i]=remote.live_candidate(a)
     }
-    if own[1].port==0 {own[1]=remote.live_candidate(wire.address_global6(st.port))}
     return
 }
 

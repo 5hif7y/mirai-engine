@@ -297,10 +297,14 @@ guest_tries_and_keeps_all_session_routes_for_play :: proc(t:^testing.T) {
     lan:=wire.address_ip4(192,168,1,40,39461)
     public:=wire.address_ip4(8,8,8,8,49123)
     v6:=wire.address_loopback6(39461)
+    #assert(vcs.SESSION_CANDIDATES==6)
+    own:=collab_candidates({lan=lan,public=public,ipv6=v6})
+    testing.expect(t,own[0]==remote.live_candidate(lan) && own[1]==remote.live_candidate(public) &&
+                     own[2]==remote.live_candidate(v6))
     gs.at=wire.address_loopback(39461)
     gs.link.peer.count=3
     gs.link.peer.candidates={
-        remote.live_candidate(public),remote.live_candidate(lan),remote.live_candidate(v6),
+        0=remote.live_candidate(public),1=remote.live_candidate(lan),2=remote.live_candidate(v6),
     }
     // The memory transport cannot reach IP endpoints, so all four are still pending.
     live_step(n)

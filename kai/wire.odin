@@ -23,7 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0012\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0013\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -94,6 +94,11 @@ Msg :: enum u8 {
     Release_Download_Chunk,// game, release, target, offset i64 -> bytes
     Release_Rollback,      // game, release
     Release_List,          // game -> head, count u16 x release
+    Match_Announce,
+    Match_Renew,
+    Match_Close,
+    Match_Join,
+    Match_Poll,
 }
 
 EPHEMERAL_MAX :: 256 // per repository, held until expiry or server shutdown
@@ -126,7 +131,7 @@ Refusal :: enum u8 {
 // session's public key and one end-to-end datagram.
 Event_Kind :: enum u8 {None,Refs,Org,Note,Meet,Sessions,Session_Meet,Presence,Session_Data}
 
-SESSION_CANDIDATES :: 3 // addresses of one end of a live session: its network, as the server saw its UDP, another
+SESSION_CANDIDATES :: 6 // five advertised addresses and one observed UDP endpoint
 SESSION_PACKET :: wire.PACKET_BYTES
 ECHO_TOKEN :: 16
 ECHO_BYTES :: 5+ECHO_TOKEN // a datagram of the echo: its kind, then the token
@@ -247,7 +252,6 @@ socket_size :: proc(socket:net.Any_Socket) {
     base.socket_option(socket,.Receive_Buffer_Size,4<<20)
 }
 
-@(private)
 socket_tune :: proc(socket:net.TCP_Socket) {
     base.socket_option(socket,.TCP_Nodelay,1)
     base.socket_option(socket,.Keep_Alive,1)
@@ -532,7 +536,6 @@ conn_patience :: proc(c:^Conn,slice:time.Duration) {
     net.set_option(c.socket,.Receive_Timeout,slice)
 }
 
-@(private)
 raw_send :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
     at:=0
     for at<len(bytes) {

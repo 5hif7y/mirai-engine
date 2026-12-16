@@ -43,6 +43,7 @@ CACHE_NAMESPACE :: "cache"
 KEY_FILE :: "key" // under the root, where the server's secrets are while options.key names no file
 
 Server_Options :: struct {
+    http_addr,web_root:string,
     release_allow:[]kai.Key, // empty: open pilot
     release_max_bytes:i64, // per artifact
     release_quota:i64, // sealed and staging bytes together
@@ -68,6 +69,8 @@ Server_Options :: struct {
 }
 
 Server :: struct {
+    matches:Match_Service,
+    http:Play_Http,
     options:Server_Options,
     root:string,
     objects:Object_Store,
@@ -123,6 +126,9 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
+    if sv.matches.live,me=make([]Match_Live,256,allocator);me!=nil {
+        return fail(sv,"memory ran out")
+    }
     if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
     if sv.threads,me=make([]^thread.Thread,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
     address:net.Address=net.IP4_Any
@@ -190,6 +196,10 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         net.close(sv.listener)
         return fail(sv,"the server's thread does not start: memory ran out")
     }
+    if options.http_addr!="" && !http_start(sv) {
+        server_stop(sv)
+        return "cannot bind --http-addr or open --web-root",false
+    }
     if sv.options.sweeps {
         sv.sweeper=thread.create_and_start_with_poly_data(sv,proc(sv:^Server) {
             defer kai.thread_end()
@@ -231,6 +241,19 @@ server_secrets :: proc(sv:^Server) -> (why:string) {
     return "the server's key does not read: give this user access to its file (--key)"
 }
 
+@(private)
+wake_listener :: proc(listener:net.TCP_Socket,port:int) {
+    // Connect to the bound address or the loopback of its family to wake accept.
+    wake:=net.Endpoint{net.IP4_Loopback,port}
+    if bound,be:=net.bound_endpoint(listener);be==nil {
+        switch a in bound.address {
+        case net.IP4_Address: if a!=net.IP4_Any {wake.address=a}
+        case net.IP6_Address: wake.address=a==net.IP6_Any?net.IP6_Loopback:a
+        }
+    }
+    if s,e:=net.dial_tcp_from_endpoint(wake);e==nil {net.close(s)}
+}
+
 // Stops the server: it admits nobody more, each connection ends once the
 // request it serves is answered, one that uploads once its Put_End is, and
 // after options.stop what still runs is cut. Then it waits for every thread
@@ -245,15 +268,8 @@ server_stop :: proc(sv:^Server) {
     }
     sync.mutex_unlock(&sv.lock)
     pause_stop(sv)
-    // The accept wakes for a connection to where it listens: its own address, or this machine's of that family.
-    wake:=net.Endpoint{net.IP4_Loopback,sv.port}
-    if bound,be:=net.bound_endpoint(sv.listener);be==nil {
-        switch a in bound.address {
-        case net.IP4_Address: if a!=net.IP4_Any {wake.address=a}
-        case net.IP6_Address: wake.address=a==net.IP6_Any?net.IP6_Loopback:a
-        }
-    }
-    if s,e:=net.dial_tcp_from_endpoint(wake);e==nil {net.close(s)}
+    http_stop(sv)
+    wake_listener(sv.listener,sv.port)
     thread.join(sv.accept)
     thread.destroy(sv.accept)
     net.close(sv.listener)
@@ -304,6 +320,7 @@ server_free :: proc(sv:^Server) {
     delete(sv.senders)
     delete(sv.members)
     delete(sv.slots,sv.allocator)
+    delete(sv.matches.live,sv.allocator)
     delete(sv.threads,sv.allocator)
     delete(sv.open.made)
     folder_destroy(&sv.folder)
@@ -603,6 +620,7 @@ whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
 // a chunk that is not its address, a send that failed.
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
+    if kind>=.Match_Announce && kind<=.Match_Poll {return request_match(se,kind,id,r)}
     if kind>=.Release_Upload_Begin && kind<=.Release_List {
         return request_release(se,kind,id,r)
     }

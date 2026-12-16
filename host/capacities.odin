@@ -14,7 +14,8 @@ import "mirai:std/serial"
 // nothing the first time a view of it fills one: on its load and on entering a
 // denser part of it. They live in the cache of the project
 // (project.CAPACITY_CACHE); a game ships the one of its project, which its
-// cook copies, and goes on filling it. The host of each run is its one writer:
+// cook copies. A shipped player reads those marks and keeps new ones in user
+// data so the signed installation stays immutable. Each run has one writer:
 // it writes when a scene opens and when a mark of the scene open grows, and
 // takes in first what other runs wrote. A mark only grows, up to what the
 // renderer takes of one; the file holds the scenes opened last
@@ -52,7 +53,11 @@ capacities_open :: proc(app:^App,path:string) {
     file,found:=asset.registry_find_path(&app.assets.registry,path)
     if !found || !asset.scene_kind(file.kind) || file.id=={} {return}
     stored:=capacities_path(app)
-    capacities_take(c,stored)
+    if app.engine_root=="" {
+        capacities_take(c,project.cache_path(app.root,project.CAPACITY_CACHE,
+                                            allocator=context.temp_allocator))
+    }
+    if stored!="" {capacities_take(c,stored)}
     at,kept:=capacities_find(c,file.id)
     now:=time.time_to_unix(time.now())
     if !kept {
@@ -83,8 +88,12 @@ capacity_marks_grow :: proc "contextless" (into:^render.Capacity_Marks,from:rend
     return
 }
 
-@(private="file")
+@(private)
 capacities_path :: proc(app:^App) -> string {
+    if app.engine_root=="" {
+        if app.options=="" {return ""}
+        return project.path(app.options,project.CAPACITY_CACHE,allocator=context.temp_allocator)
+    }
     return project.cache_path(app.root,project.CAPACITY_CACHE,allocator=context.temp_allocator)
 }
 
@@ -139,6 +148,7 @@ capacities_take :: proc(c:^Capacities,path:string) {
 // The file of path holds the entries of c, with what other runs wrote taken
 // in. False when it cannot be written: the marks stay for this run.
 capacities_write :: proc(c:^Capacities,path:string) -> bool {
+    if path=="" {return false}
     capacities_take(c,path)
     folder:=os.dir(path)
     if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return false}

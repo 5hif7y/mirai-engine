@@ -321,10 +321,10 @@ attributes, generating engine shaders first (`check` sets `-define:MIRAI_TEST_SH
   or `rhi.device_create`; `--list` previews; `--failed` re-runs failures; `--timeout`
   (`TEST_TIMEOUT`, via `ODIN_TEST_LOG_STATE_CHANGES`) kills hung runs. Runs at `-o:minimal`, low
   priority during measurements.
-- **CPU suites & CI:** `.github/workflows/checks.yml` runs on PRs to `main` (Windows,
-  `MIRAI_ALLOW_GPU_SKIP=1`), executing `mirai check` on all non-`third_party`/`templates` packages
-  and listed CPU `mirai test` suites (`core`, `cook/build`, `engine/*`, `std/*`, `plugins/*`,
-  `audio`, `host`, `editor/api`).
+- **CPU suites & CI:** On PRs to `main`, `.github/workflows/checks.yml` runs two Windows jobs
+  in parallel with `MIRAI_ALLOW_GPU_SKIP=1`. One runs `mirai check` on each folder with tracked
+  Odin sources outside `third_party/`, `templates/` and `demo/tools/`. The other runs
+  `mirai test --no-gpu` on the packages listed in the workflow. Both must pass for `checks`.
 
 ## Paths in Git Bash
 

@@ -21,7 +21,12 @@ env:
   MIRAI_ALLOW_GPU_SKIP: "1"
 
 jobs:
-  checks:
+  # Both commands generate shaders and test worlds. Give each its own checkout.
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [packages, tests]
     runs-on: windows-2025
     timeout-minutes: 240
     defaults:
@@ -52,9 +57,17 @@ jobs:
 
       # Every folder with Odin sources of the engine, its tools and its plugins.
       - name: Check every package
+        if: matrix.suite == 'packages'
         run: |
+          # Avoid starting dirname once per file under Git Bash.
+          git ls-files -z -- '*.odin' ':!third_party/' ':!templates/' ':!demo/tools/' |
+            sed -z 's|^[^/]*$|.|; s|/[^/]*$||' |
+            LC_ALL=C sort -zu > "$RUNNER_TEMP/packages"
+          mapfile -d '' -t packages < "$RUNNER_TEMP/packages"
+          echo "Checking ${#packages[@]} packages"
+          (( ${#packages[@]} > 0 ))
           failed=0
-          for package in $(git ls-files '*.odin' | grep -v -e '^third_party/' -e '^templates/' -e '^demo/tools/' | xargs -n1 dirname | sort -u); do
+          for package in "${packages[@]}"; do
             echo "::group::mirai check $package"
             if ! ./mirai check "$package"; then failed=1; echo "::error::mirai check $package failed"; fi
             echo "::endgroup::"
@@ -63,9 +76,18 @@ jobs:
 
       # CPU suites on the GPU-less runner.
       - name: Tests on the headless runner
+        if: matrix.suite == 'tests'
         run: |
           ./mirai test --no-gpu \
             std/base std/jobs std/math std/anim std/ai std/input std/geom std/spatial std/serial std/subprocess \
             std/diff core net store kai kai/authority kai/remote kai/cache kai/hub project rhi \
             cook/image cook/textures cook/import cook/shaders cook/kai editor tools/mirai \
             plugins/physics/runtime/sim
+
+  # Keep the single required status even when a matrix job fails.
+  checks:
+    needs: windows
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.windows.result }}" = success

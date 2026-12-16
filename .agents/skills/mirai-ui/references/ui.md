@@ -255,6 +255,19 @@ including the pre-layout container query size, and evaluates bindings against th
 packed values and component locals. Its results borrow temporary memory and the live instance.
 Keep formatting and diagnostic traversal out of the frame loop.
 
+`mirai ui audit [project] [--sizes 1280x720,1440x900,1920x1080] [--json]` uses the same
+compiled game types as `ui check`. It lays out each document on the CPU with source-language
+text, built-in fonts and default binding values. It opens hidden roots and Switcher paths,
+visiting each page with its ancestors selected and independent switches on their first page.
+It inspects the first item of a list. Errors exit nonzero. Duplicate labels and low contrast
+against known fills are warnings. Check `frames[].pages` and `checked` for coverage.
+
+Use `mirai rpc ui.audit` during Play for actual values, visibility, fonts and the current
+viewport. It inspects the last completed frame in layout units without changing pages or
+advancing time. Check `problems` for GUI reports including failed bindings. `ui.audit_frame`
+requires the same id scope as `tree_build`. Only call `ui.audit_sweep` on disposable offline
+trees and instances because it overrides page selection and visibility.
+
 - **Controls** commit validated changes through `Bind_Host.edit` before game event delivery.
   Keep the original offset and field index across packing. Read-only ancestors, records,
   table rows and entity hops prevent automatic edits. The host checks remote ownership.

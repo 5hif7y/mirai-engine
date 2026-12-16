@@ -22,7 +22,7 @@ author_writes :: proc(kind,verb:string) -> bool {
 }
 
 author_runtime :: proc(kind,verb:string) -> bool {
-    return verb=="check" && (kind=="scene" || kind=="ui" || kind=="records") || kind=="ui" && verb=="paths"
+    return verb=="check" && (kind=="scene" || kind=="ui" || kind=="records") || kind=="ui" && (verb=="paths" || verb=="audit")
 }
 
 // Repeating asset/document pairs or text triples uses a single project and lock.

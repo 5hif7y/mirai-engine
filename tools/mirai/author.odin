@@ -9,7 +9,7 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <[--file] path | JSON | -> [...] | check [<asset>...] [--project P]"
+UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <[--file] path | JSON | -> [...] | check [<asset>...] [--project P]"+" | "+UI_AUDIT_USAGE
 TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> [...] | export <file.csv> | import <file.csv>... [--project P]"
 SCENE_USAGE :: "scene read <scene|prefab>... [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>] | write|patch <asset> <[--file] path | JSON | -> [...] [--revision R] [--dry-run (patch only)] | check [<asset>...] [--project P]"
 RECORDS_USAGE :: "records create <table> [<document>] | read <table>... [--out <file>] | write|patch <table> <[--file] path | JSON | -> [...] | check [<table>...] [--project P]"
@@ -25,7 +25,10 @@ asset_search :: proc(root:string,args:[]string) -> int {
     return author_run(root,"asset","asset search <query> [--kind K] [--field F] [--offset N] [--project P]",rest[:])
 }
 
-cmd_ui :: proc(root:string,args:[]string) -> int {return author_run(root,"ui",UI_USAGE,args)}
+cmd_ui :: proc(root:string,args:[]string) -> int {
+    if len(args)>0 && args[0]=="audit" {return cmd_ui_audit(root,args[1:])}
+    return author_run(root,"ui",UI_USAGE,args)
+}
 cmd_scene :: proc(root:string,args:[]string) -> int {return author_run(root,"scene",SCENE_USAGE,args)}
 cmd_texts :: proc(root:string,args:[]string) -> int {return author_run(root,"texts",TEXTS_USAGE,args)}
 cmd_records :: proc(root:string,args:[]string) -> int {return author_run(root,"records",RECORDS_USAGE,args)}
@@ -76,7 +79,7 @@ author_engine :: proc(root,kind:string,mode:Build_Mode) -> int {
     return engine_report(build.engine_build({engine_root=root,mode=mode}),root,os.stderr)
 }
 
-@(private="file")
+@(private)
 author_run :: proc(root,kind,usage:string,args:[]string) -> int {
     mode,without_mode:=build_mode_take(args)
     folder,rest,named:=author_project_take(without_mode)

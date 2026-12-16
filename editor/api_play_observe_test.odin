@@ -238,6 +238,11 @@ a_shown_node_laid_out_without_an_area_is_found :: proc(t:^testing.T) {
     view:=Play_Ui_View{session=&s,gui=&g,allocator=context.temp_allocator}
     view.names.allocator=context.temp_allocator
     append(&view.names,Play_Ui_Names{asset,tree,play_ui_names_of(records,nil,tree,context.temp_allocator)})
+    audit,valid:=ui_audit_of(&view)
+    if testing.expect(t,valid && len(audit.interfaces)==1 && audit.errors==1) {
+        problem:=audit.interfaces[0].frame.issues[0]
+        testing.expect(t,problem.code=="zero_size" && problem.node=="icon" && ctx.id_depth==0)
+    }
     found:=play_ui_issues_of(&view)
     if testing.expectf(t,len(found)==1,"%v",found) {
         testing.expect(t,found[0].name=="icon" && found[0].kind==.Image && found[0].row==2 && found[0].entity==e && found[0].rect[2]==0 && found[0].rect[3]==32,fmt.tprint(found[0]))

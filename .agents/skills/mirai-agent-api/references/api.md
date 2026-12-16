@@ -108,15 +108,11 @@ needed, calls `play.record`, prints result + validation, and exits 1 on validati
 
 ## `mirai play test`
 
-`mirai play test [project] [scenario...] [--rollback] [--parallel N]` runs `play.scenario.run` for
-named [scenarios](../../../../docs/game/testing/scenario.md) or all `tests/scenarios` (auto-building
+`mirai play test [project] [scenario...] [--rollback]` runs `play.scenario.run` for named
+[scenarios](../../../../docs/game/testing/scenario.md) or all `tests/scenarios` (auto-building
 editor if code changed). `--rollback` requests per-tick snapshot and replay verification in
 standalone play (`rollback:true`). Use a `network` header for stepped multiplayer runs, selecting
 a peer with `params.player`. Exit codes are 0 for pass, 1 for failure and 2 if unable to run.
-
-`--parallel N` builds one snapshot and distributes the files across at most N temporary copies
-with `--no-gpu`, including for N=1. Reports stay in input order. Omit it for captures, drawing,
-audio, or to reuse the project's session. It cannot be combined with `--packaged`.
 
 ## `mirai ui` and `mirai scene`
 

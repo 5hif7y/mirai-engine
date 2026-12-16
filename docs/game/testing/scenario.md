@@ -24,13 +24,15 @@ steps advance the game, in order, until the first failure or the end of the file
 
 ## Conditions
 
-`play.check` tests [conditions](scenario-assertions.md#scenario-assertion-reference) at the current
-tick, including entity matches, counts, fields, problems and events.
+`play.check` asserts conditions at the current tick. See the
+[assertion reference](scenario-assertions.md#scenario-assertion-reference) for matching multiple
+entities, counting matches, comparing fields, and checking problems and events.
 
 ## Wait
 
-`play.step` checks `until` before and after each tick. On reaching the `for` limit without a
-match, the scenario fails with the step, tick, expected condition and last reading.
+Use the same conditions with `play.step` and `until`. It evaluates them before the first
+tick and after each tick. `for` limits the wait. A scenario fails at the deadline if a
+condition still fails, reporting the step, tick, expected condition, and last reading.
 
 ```json
 {"name": "the door opens", "method": "play.step", "params": {"for": 90, "until": [
@@ -80,33 +82,31 @@ no closer (`describe play.step` gives the defaults):
 
 ```bash
 mirai play test . shell --timeout 60  # one scenario by name; no name: all of tests/scenarios
-mirai play test . --parallel 8        # up to eight independent CPU sessions
 mirai play audit . --preset Medium --ticks 60 --timeout 60
 ```
 
-Both commands apply `--timeout S` to startup and each RPC. For standalone tests, `--rollback`
-(RPC `rollback:true`) replays each fixed tick from its snapshot with the same input and
-`time.resimulating` set. It requires at least one fixed tick and reports the first mismatch
-with its tick, differing table or storage, and both world hashes.
+Both commands accept `--timeout S` in seconds for opening the session and for each RPC.
+With `mirai play test . --rollback`, each standalone fixed tick runs again from its snapshot
+with the same input and `time.resimulating` set. The first mismatch reports the tick, the first
+differing table or storage and both world hashes. The test needs at least one fixed tick.
+Use `rollback:true` in `play.scenario.run` for the same check.
 
-`--parallel N` builds one snapshot, runs files in up to N temporary CPU sessions, then deletes
-the copies. Results follow input order. Use a positive integer, even 1 for a single isolated
-session. Omit the flag for drawing, captures, audio, or `--packaged`.
-
-Set `"draw": true` on `play.step` or individual segments to draw each tick without pixel readback.
+A `play.step` with `"draw": true` draws the game after each tick, including hidden runs,
+without reading back pixels. Set it on the step to draw all segments or on individual segments.
 
 `mirai play test` prints `PASS` or `FAIL` per file and exits with 0 only if all pass.
-`play.scenario.run` takes a file or folder in `path`. It returns step ticks, capture paths and
-full failures. Set `include_step_results:true` for passing results too. Run long traces or
-filmstrips separately to fit the response buffer.
+`play.scenario.run` takes a file or folder in `path`. The compact default
+(`include_step_results:false`) keeps each step's tick, capture paths and full failing results.
+Set `include_step_results:true` for passing results too. Run long traces or filmstrips separately
+to fit the response buffer.
 
-Failure `evidence` includes step index, name, method, tick, seconds, entity count, available
-player and camera positions, up to 16 active `problems` with ticks and 16 `recent_events` from
-the last 60 ticks. Set `capture_on_fail:true` to save an image and get `evidence.capture_path`
-when successful.
+A failed step returns `evidence` with step index, name, method, tick, seconds, entity count and
+available player and camera positions. It lists up to 16 active `problems` with recorded ticks
+and 16 `recent_events` from the last 60 ticks. Set `capture_on_fail:true` to save a game image
+and get `evidence.capture_path` when capture succeeds.
 
-The run fails if the caller is already playing or the build fails. In a turn the scene must be
-open. Outside a turn the editor opens it as needed.
+The run fails if a game is already playing for the caller or the build fails. Outside a turn
+the editor opens the scenario scene as needed. In a turn that scene must already be open.
 
 ## Monitors
 

@@ -63,7 +63,7 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     bin:=project.path(ship,"Pilot"+project.EXECUTABLE_SUFFIX,allocator=a)
     testing.expect(t,os.write_entire_file(bin,"v1",os.perm(0o755))==nil)
     sv:hub.Server
-    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,release_open=true,
         root=project.path(root,"server",allocator=a)})
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)

@@ -24,8 +24,7 @@ request_account :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
                            online[:],&revoke)
     if e!=.None {
         if e==.Last_Admin {
-            return refuse(se,id,.Unauthorized,
-                "pair another device or transfer admin rights before confirming last-device removal")
+            return refuse(se,id,.Unauthorized,kai.LAST_DEVICE_REFUSAL)
         }
         if e==.Exists {return refuse(se,id,.Exists,"handle, device or relationship already taken")}
         return refuse(se,id,refusal_of(e),"account request refused")

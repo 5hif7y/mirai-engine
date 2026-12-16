@@ -6,11 +6,12 @@ import "core:os"
 import "core:strconv"
 import "core:time"
 import "mirai:kai"
+import wire "mirai:net"
 import "mirai:std/base"
 
 SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [--port N] "+
                "[--public host:port] [--open [--open-quota <bytes>]] [--max-orgs N] "+
-               "[--http-addr <host:port>] [--web-root <dir>] "+
+               "[--play-port N] [--http-addr <host:port>] [--web-root <dir>] "+
                "[--public-play <host:port>] [--trusted-proxy <ip>] [--release-open] "+
                "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
                "[--release-allow <key_hex>] [--release-max-bytes <bytes>] "+
@@ -67,12 +68,15 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--key": options.key=value
         case "--host": options.host=value
         case "--public": public=value
-        case "--public-play": options.public_play=value;ok=public_play_valid(value)
+        case "--public-play": options.public_play=value;ok=wire.play_service_valid(value)
         case "--trusted-proxy":
             options.trusted_proxy=kai.ip_of(net.parse_address(value))
             ok=options.trusted_proxy!={}
         case "--http-addr": options.http_addr=value;ok=value!=""
         case "--web-root": options.web_root=value;ok=value!=""
+        case "--play-port":
+            options.play_port,ok=strconv.parse_int(value)
+            ok&&=options.play_port>=-1 && options.play_port<65536
         case "--port":
             options.port,ok=strconv.parse_int(value)
             ok&&=options.port>0 && options.port<65536
@@ -134,6 +138,9 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     secret:[64]u8
     fmt.printfln("Kai server on TCP %d, its state under %s",sv.port,options.root)
     fmt.printfln("server: %s",server_name(sv,public))
+    if sv.play.accept!=nil {
+        fmt.printfln("Play Noise on TCP %d, echo on UDP %d",sv.play.port,sv.port)
+    }
     if sv.http.accept!=nil {fmt.printfln("Play HTTP on TCP %d",sv.http.port)}
     if options.open {
         fmt.printfln("anyone who reaches it may make an org (--open): one a device, %d a day from one address, each holding %s",OPEN_PER_ADDRESS_DAY,base.bytes_text(options.open_quota>0?options.open_quota:OPEN_QUOTA))

@@ -2,7 +2,7 @@
 name: mirai-kai
 description: Kai, the native version control of Mirai and the org server that is its authority -
   `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
-  undo, workspaces, drivers, the Noise connection and the `kai/14` wire), `kai/authority` (orgs,
+  undo, workspaces, drivers, the Noise connection and the `kai/15` wire), `kai/authority` (orgs,
   members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
   heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
   `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve`, signed game
@@ -25,7 +25,7 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 | Package | Layer | Role |
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/14` wire, chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `net`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/15` wire, chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `net`). |
 | `kai/authority` | 5 | Server documents (org, refs/holds, uploads, audit log, releases, match leases) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources), `Team` local org cache, and live-editor coordination. |
 | `kai/hub`, `tools/kai` | 6 / — | Org server, sweep, account and friend transactions. `mirai-kai` links SQLite statically on Linux ARM64 and x86-64. |

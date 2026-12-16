@@ -130,7 +130,10 @@ play_path :: proc(a:Address) -> (p:Play_Path,ok:bool) {
     return p,true
 }
 
-play_echo_probe :: proc(token:[16]u8) -> (out:[22]u8) {
+// Reserve the observed endpoint in the request so the reply never amplifies it.
+PLAY_ECHO_BYTES :: 22+size_of(Play_Path)
+
+play_echo_probe :: proc(token:[16]u8) -> (out:[PLAY_ECHO_BYTES]u8) {
     copy(out[:],"MPLAYP")
     t:=token
     copy(out[6:],t[:])
@@ -138,23 +141,23 @@ play_echo_probe :: proc(token:[16]u8) -> (out:[22]u8) {
 }
 
 play_echo_probe_read :: proc(data:[]u8) -> (token:[16]u8,ok:bool) {
-    if len(data)!=22 || string(data[:6])!="MPLAYP" {return}
-    copy(token[:],data[6:])
+    if len(data)!=PLAY_ECHO_BYTES || string(data[:6])!="MPLAYP" {return}
+    for b in data[22:] {if b!=0 {return}}
+    copy(token[:],data[6:22])
     return token,token!={}
 }
 
-play_echo_reply :: proc(token:[16]u8,observed:Address) -> (out:[40]u8,ok:bool) {
+play_echo_reply :: proc(token:[16]u8,observed:Address) -> (out:[PLAY_ECHO_BYTES]u8,ok:bool) {
     p,valid:=play_path(observed)
     if !valid || token=={} {return}
-    probe:=play_echo_probe(token)
-    copy(out[:],probe[:])
+    out=play_echo_probe(token)
     out[5]='E'
     copy(out[22:],mem.ptr_to_bytes(&p))
     return out,true
 }
 
 play_echo_reply_read :: proc(data:[]u8,token:[16]u8) -> (Address,bool) {
-    if len(data)!=40 || string(data[:6])!="MPLAYE" || token=={} {return {},false}
+    if len(data)!=PLAY_ECHO_BYTES || string(data[:6])!="MPLAYE" || token=={} {return {},false}
     t:=token
     if string(data[6:22])!=string(t[:]) {return {},false}
     p:Play_Path

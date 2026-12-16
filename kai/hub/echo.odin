@@ -1,20 +1,17 @@
 package hub
 
+import "core:crypto"
 import "core:fmt"
 import "core:net"
 import "core:sync"
 import "core:thread"
 import "core:time"
 import "mirai:kai"
+import wire "mirai:net"
 
-// The echo of the server: a UDP socket on the port of its TCP, which answers
-// a datagram that carries the token of a connection (Session_Echo_Token) with
-// the same token, to where it came from, and keeps that address on the
-// connection's slot: what a live session's ends learn of the address their
-// routers give their UDP, to reach each other directly. It keeps nothing per
-// datagram, answers one no larger than it took, and nothing to a token it did
-// not give or that ran out: it amplifies nothing, and answers each address at
-// most ECHO_RATE times a second.
+// The Kai TCP port also serves UDP observation. Live sessions store the endpoint
+// on their connection slot. Play returns it to the probing socket. Both protocols
+// share the response budget and never send more bytes than the request contained.
 
 ECHO_RATE :: 16    // datagrams of one address answered in a second
 ECHO_SOURCES :: 64 // addresses whose rate is kept; the oldest goes for a new one
@@ -27,6 +24,8 @@ Echo :: struct {
     socket:net.UDP_Socket,
     open:bool,
     thread:^thread.Thread,
+    lock:sync.Mutex,
+    play:[256]struct {token:[16]u8,ip:kai.Ip,issued:time.Tick},
     sources:[ECHO_SOURCES]Echo_Source, // the thread's
 }
 
@@ -62,13 +61,52 @@ echo_stop :: proc(sv:^Server) {
 }
 
 @(private)
+PLAY_ECHO_LIFE :: 5*time.Second
+
+@(private)
+echo_issue :: proc(sv:^Server,ip:kai.Ip,out:^wire.Play_Echo_Token) -> bool {
+    ec:=&sv.echo
+    sync.mutex_lock(&ec.lock)
+    defer sync.mutex_unlock(&ec.lock)
+    for &x in ec.play {
+        if x.token!={} && time.tick_since(x.issued)<PLAY_ECHO_LIFE {continue}
+        crypto.rand_bytes(out.token[:])
+        if out.token=={} {return false}
+        x={out.token,ip,time.tick_now()}
+        out.port=u16le(sv.port)
+        return true
+    }
+    return false
+}
+
+@(private)
+echo_valid :: proc(ec:^Echo,ip:kai.Ip,token:[16]u8) -> bool {
+    sync.mutex_lock(&ec.lock)
+    defer sync.mutex_unlock(&ec.lock)
+    // A lost reply can be retried from the same host during observation.
+    for x in ec.play {
+        if x.token==token && x.ip==ip {return time.tick_since(x.issued)<PLAY_ECHO_LIFE}
+    }
+    return false
+}
+
+@(private)
 echo_run :: proc(sv:^Server) {
     defer kai.thread_end()
     ec:=&sv.echo
     buffer:[64]u8
     for !sync.atomic_load(&sv.stopping) {
         n,from,e:=net.recv_udp(ec.socket,buffer[:])
-        if e!=nil || n!=kai.ECHO_BYTES || string(buffer[:5])!=kai.ECHO_PROBE {continue}
+        if e!=nil {continue}
+        if token,ok:=wire.play_echo_probe_read(buffer[:n]);ok {
+            if !echo_allowed(ec,from.address) || !echo_valid(ec,kai.ip_of(from.address),token) {
+                continue
+            }
+            reply,valid:=wire.play_echo_reply(token,wire.address_from_endpoint(from))
+            if valid {net.send_udp(ec.socket,reply[:],from)}
+            continue
+        }
+        if n!=kai.ECHO_BYTES || string(buffer[:5])!=kai.ECHO_PROBE {continue}
         token:[kai.ECHO_TOKEN]u8
         copy(token[:],buffer[5:n])
         if token=={} || !echo_allowed(ec,from.address) {continue}
@@ -110,13 +148,5 @@ echo_allowed :: proc(ec:^Echo,address:net.Address) -> bool {
 // An endpoint as a candidate of a live session: IPv4 as ::ffff:a.b.c.d.
 @(private)
 echo_candidate :: proc(from:net.Endpoint) -> (c:kai.Session_Candidate) {
-    c.port=u16le(from.port)
-    switch a in from.address {
-    case net.IP4_Address:
-        c.ip[10],c.ip[11]=0xff,0xff
-        for b,k in a {c.ip[12+k]=b}
-    case net.IP6_Address:
-        c.ip=transmute([16]u8)a
-    }
-    return
+    return {kai.ip_of(from.address),u16le(from.port)}
 }

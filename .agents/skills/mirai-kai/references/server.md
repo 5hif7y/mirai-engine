@@ -16,6 +16,17 @@ deployment (`hub.SERVE_USAGE`).
   (`ORGS_DEFAULT`, 64; operator-created orgs use `--quota` only).
 - `--host` binds IPv4/IPv6 (`::` = dual-stack), `--port` defaults to `KAI_PORT` (7350), `--key`
   places secrets outside `--root`. No UPnP/NAT-PMP; requires reachable address/port.
+- `--play-port N` enables native Play Noise TCP on the same host with the server key. Zero
+  disables it by default. Use `-1` for an OS-selected test port. Forward UDP on the Kai
+  `--port` for the shared echo. Play and HTTP each have 16 workers, separate from the eight
+  download slots and Kai connections. A Play echo token lasts five seconds and accepts
+  retries from the TCP peer's IP. The UDP probe and reply each occupy 40 bytes.
+- Set `--public-play host:port` to the reachable Play TCP endpoint for browser join codes.
+  Without it, the read-only API at `--http-addr` uses the local Play port on `127.0.0.1`
+  for loopback tests. Use `--web-root` for the landing files and `--trusted-proxy` only
+  for a proxy that supplies the client address.
+- Uploads are closed by default. Use `--release-allow <key_hex>` for each publisher device
+  or `--release-open` to accept uploads from any device. Org creation has its own `--open`.
 
 ## State on disk
 

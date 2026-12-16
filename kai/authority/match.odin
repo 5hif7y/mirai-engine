@@ -71,12 +71,13 @@ public_release :: proc(b:Backing,game:kai.Game_Id,id:kai.Release_Id={}) -> (
 }
 
 // Only announce creates a lease. Sequence numbers survive a service restart.
-match_update :: proc(b:Backing,kind:kai.Msg,l:^kai.Match_Lease,now:i64,
+match_update :: proc(b:Backing,kind:kai.Msg,source:kai.Signed_Match,now:i64,
                      token_hash:[32]u8={}) -> (result:Match,error:Error) {
     if now<=0 || now>max(i64)/1_000_000_000-kai.MATCH_LEASE_SECONDS {return {},.Invalid_Argument}
-    if e:=kai.match_lease_verify(kind,l);e!=.None {
+    if e:=kai.match_lease_verify(kind,source);e!=.None {
         return {},e==.Unauthorized?.Unauthorized:.Invalid_Argument
     }
+    l:=kai.match_fields(source)
     for _ in 0..<UPDATE_TRIES {
         m,v,e:=match_read(b,l.match_id)
         if e==.Missing && kind==.Match_Announce {
@@ -95,12 +96,13 @@ match_update :: proc(b:Backing,kind:kai.Msg,l:^kai.Match_Lease,now:i64,
         }
         if kind==.Match_Poll {
             if l.epoch!=m.epoch {return {},.Stale}
+            return m,.None
         }
         m.epoch,m.seq=l.epoch,l.seq
         if kind==.Match_Close {
             m.closed,m.revoked,m.joining_open=1,l.revoke,0
             m.expires_at=i64le(max(now,i64(m.created_at)+1))
-        } else if kind!=.Match_Poll {
+        } else {
             if l.current_players>m.max_players {return {},.Invalid_Argument}
             if kind==.Match_Announce {m.host_dh=l.host_dh}
             m.current_players=l.current_players

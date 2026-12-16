@@ -1,6 +1,5 @@
 package hub
 
-import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:net"
@@ -12,6 +11,7 @@ import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
+import wire "mirai:net"
 import "mirai:std/base"
 import "mirai:store"
 
@@ -111,11 +111,9 @@ match_play_over_http_and_wire :: proc(t:^testing.T) {
         pre.active && pre.route_hints.has_ipv4 && pre.route_hints.has_ipv6 &&
         pre.route_hints.has_mapped && pre.token==id_text(q.token) &&
         pre.hub_key==id_text(sv.identity.key))
-    data,_:=base64.decode(pre.join_code,base64.DEC_URL_TABLE,context.temp_allocator,
-                         {.Strict,.No_Padding})
-    code:struct {service,hub_key,token:string}
-    testing.expect(t,json.unmarshal(data,&code,.JSON,context.temp_allocator)==nil &&
-        code.hub_key==pre.hub_key && code.service==opts.public_play && code.token==pre.token)
+    code,decoded:=wire.play_code_decode(pre.join_code)
+    testing.expect(t,decoded && code.hub_key==wire.Key(sv.identity.key) &&
+        base.text_get(code.service[:])==opts.public_play && code.token==q.token)
     kai.match_lease_sign(.Match_Poll,&l,&host)
     poll,pe:=remote.match_host(&p,.Match_Poll,&l)
     testing.expect(t,pe==.None && poll.count==0)

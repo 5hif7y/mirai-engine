@@ -398,15 +398,13 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,p:Release_Opti
     expected:=blake3.Hash(item.digest)
     if item.archive_hash!=item.digest {return {},"Manifest archive digest mismatch"}
     if _,e:=os.lstat(dir,a);e==.Not_Exist {
-        bytes,err:=remote.release_download(l,m,target,kai.RELEASE_BYTES_MAX)
-        if err!=.None {return {},kai.error_text(err)}
-        defer delete(bytes)
         if os.make_directory_all(root)!=nil && !os.is_dir(root) {return {},"Cannot create install root"}
         stage,se:=os.make_directory_temp(root,"download-*",a)
         if se!=nil {return {},"Cannot stage game archive"}
         defer os.remove_all(stage)
         archive:=project.path(stage,"game.mrel",allocator=a)
-        if os.write_entire_file(archive,bytes)!=nil {return {},"Cannot write game archive"}
+        if err:=remote.release_download_to_file(l,m,target,archive,kai.RELEASE_BYTES_MAX);
+           err!=.None {return {},kai.error_text(err)}
         if verify:=build.release_verify_archive(archive,expected);verify!=.None {
             return {},fmt.tprintf("Archive verification failed: %v",verify)
         }

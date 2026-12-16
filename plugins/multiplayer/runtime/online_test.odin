@@ -108,6 +108,8 @@ Play_Stub :: struct {
     observed:wire.Address,
     announced,renewed,polled,claims:int,
     revoked,closed,stop,expire,refused:bool,
+    busy,down:bool,
+    busy_replies,missing,dropped:int,
 }
 
 @(private="file")
@@ -117,10 +119,20 @@ stub_play :: proc(f:^Play_Stub,socket:net.TCP_Socket) {
     defer wire.play_close(&c)
     q:wire.Play_Frame
     if !wire.play_recv(&c,&q) {return}
+    if sync.atomic_load(&f.down) {
+        sync.atomic_add(&f.dropped,1)
+        return
+    }
     reply:=wire.Play_Frame{msg=q.msg,expires_at=i64le(time.to_unix_seconds(time.now())+90)}
     l:=&f.lease
     switch q.msg {
     case .Echo_Token:
+        if f.busy {
+            reply.status=.Busy
+            f.busy_replies+=1
+            wire.play_send(&c,&reply)
+            return
+        }
         reply.echo={token={0=7},port=u16le(f.udp.address.port)}
         if !wire.play_send(&c,&reply) {return}
         udp:=wire.udp_transport(&f.udp)
@@ -139,10 +151,10 @@ stub_play :: proc(f:^Play_Stub,socket:net.TCP_Socket) {
         return
     case .Announce,.Renew,.Poll,.Close:
         if !wire.play_lease_verify(q.msg,&q.lease) || c.peer!=q.lease.host_key ||
-           q.lease.seq<=l.seq {return}
+           q.lease.match_id==l.match_id && q.lease.seq<=l.seq {return}
         switch q.msg {
         case .Announce:
-            if q.lease.route_count==0 || q.lease.routes[0]!=f.observed {return}
+            if q.lease.route_count==0 || !f.busy && q.lease.routes[0]!=f.observed {return}
             reply.invite_token={0=5}
             l^=q.lease
             sync.atomic_add(&f.announced,1)
@@ -158,14 +170,17 @@ stub_play :: proc(f:^Play_Stub,socket:net.TCP_Socket) {
             }
             sync.atomic_add(&f.polled,1)
         case .Close:
-            if q.lease.revoke!=0 {f.revoked=true;reply.status=.Gone}
+            if f.busy && q.lease.revoke!=0 {
+                reply.status=.Missing
+                sync.atomic_add(&f.missing,1)
+            } else if q.lease.revoke!=0 {f.revoked=true;reply.status=.Gone}
             else {f.closed=true}
         case .Join,.Echo_Token: return
         }
     case .Join:
         j:=&q.join
         if j.invite_token!=(wire.Key{0=5}) || j.guest_routes.route_count==0 ||
-           j.guest_routes.routes[0]!=f.observed {return}
+           !f.busy && j.guest_routes.routes[0]!=f.observed {return}
         guest:=c.peer!=f.account
         if guest && l.guests_allowed==0 {
             reply.status=.Unauthorized
@@ -209,11 +224,21 @@ play_drain :: proc(s:^Net_Session) -> bool {
 
 @(test)
 paste_join_punch_admit_revoke_and_kick :: proc(t:^testing.T) {
+    play_loopback(t,false)
+}
+
+@(test)
+busy_echo_and_hub_outage_keep_guest_connected :: proc(t:^testing.T) {
+    play_loopback(t,true)
+}
+
+@(private="file")
+play_loopback :: proc(t:^testing.T,busy:bool) {
     listener,e:=net.listen_tcp({net.IP4_Loopback,0})
     if !testing.expect(t,e==nil) {return}
     defer net.close(listener)
     ep,_:=net.bound_endpoint(listener)
-    f:=Play_Stub{listener=listener}
+    f:=Play_Stub{listener=listener,busy=busy}
     if !testing.expect(t,wire.udp_open(&f.udp,wire.address_loopback(0))) {return}
     defer wire.udp_close(&f.udp)
     if !testing.expect(t,ed25519.private_key_generate(&f.private)) {return}
@@ -240,7 +265,12 @@ paste_join_punch_admit_revoke_and_kick :: proc(t:^testing.T) {
         if wake,err:=net.dial_tcp(ep);err==nil {net.close(wake)}
         thread.join(worker)
         thread.destroy(worker)
-        testing.expect(t,f.announced==3 && f.claims==2 && f.refused && f.revoked && f.closed)
+        if busy {
+            testing.expect(t,f.busy_replies==4 && f.announced==3 && f.claims==1 &&
+                           f.missing==1 && f.closed)
+        } else {
+            testing.expect(t,f.announced==3 && f.claims==2 && f.refused && f.revoked && f.closed)
+        }
     }
     info,ok:=net_test_info(t)
     if !ok {return}
@@ -275,7 +305,8 @@ paste_join_punch_admit_revoke_and_kick :: proc(t:^testing.T) {
         if !testing.expect_value(t,err,Open_Error.None) {return}
         testing.expect(t,s.online.pending && join_code(core.ref(&s))=="")
         if !testing.expect(t,play_drain(&s)) {return}
-        testing.expect(t,s.online.observed==wire.address_loopback(int(s.udp.address.port)))
+        if busy {testing.expect(t,s.online.probed && s.online.observed=={})}
+        else {testing.expect(t,s.online.observed==wire.address_loopback(int(s.udp.address.port)))}
         if i==0 {
             testing.expect(t,join_code(core.ref(server))!="")
             testing.expect(t,s.online.next_renew>29 && s.online.next_renew<=30)
@@ -292,8 +323,28 @@ paste_join_punch_admit_revoke_and_kick :: proc(t:^testing.T) {
         server.now+=1.5
         testing.expect(t,play_drain(server) && saw_punch(&s.udp,server.udp.address.port))
         connection:Connection
-        kicked:=false
+        connected,kicked:=false,false
         for tick in 0..<40 {
+            if busy && tick==15 {
+                if !testing.expect(t,connected && connection!=0 && server.connections==1) {return}
+                port:=server.udp.address.port
+                if !testing.expect(t,host_revoke_invite(server) && play_drain(server) &&
+                                   server.online.closed) {return}
+                server.now+=2
+                testing.expect(t,play_drain(server) && sync.atomic_load(&f.missing)==1)
+                sync.atomic_store(&f.down,true)
+                if !testing.expect(t,host_invite_create(server) && play_drain(server)) {return}
+                testing.expect(t,sync.atomic_load(&f.dropped)==2 && server.online.closed &&
+                               server.online.invite_status==.Failed &&
+                               join_code(core.ref(server))=="")
+                testing.expect(t,server.status==.Connected && server.host_ready &&
+                               server.udp.open && server.udp.address.port==port &&
+                               server.connections==1)
+                sync.atomic_store(&f.down,false)
+                if !testing.expect(t,host_invite_create(server) && play_drain(server) &&
+                                   server.online.invite_status==.Ok &&
+                                   join_code(core.ref(server))!="") {return}
+            }
             if tick==20 {testing.expect(t,server.connections==1 && host_kick(server,connection))}
             wire.host_update(&s.host,f64(tick)/60)
             server.now+=1.0/60
@@ -308,10 +359,21 @@ paste_join_punch_admit_revoke_and_kick :: proc(t:^testing.T) {
             }
             server_commands(server,core.world_ref(&worlds[0],&info),nil,commands,&worlds[0].remote)
             for c in wire.host_poll(&s.host) {
-                if c.kind==.Disconnected && c.reason==.Kicked {kicked=true}
+                if c.kind==.Connected {connected=true}
+                if c.kind==.Disconnected {
+                    testing.expect(t,tick>=20 && c.reason==.Kicked)
+                    kicked=true
+                }
             }
         }
         testing.expect(t,kicked && server.connections==0)
+        if busy {
+            close(server)
+            reopened,_:=session_open(server,core.world_ref(&worlds[0],&info),&app,0)
+            testing.expect(t,reopened==.None && server.retiring==nil && play_drain(server) &&
+                           join_code(core.ref(server))!="")
+            return
+        }
         if i==1 {
             host_guests_allowed_set(server,false)
             testing.expect(t,play_drain(server))
@@ -337,4 +399,17 @@ paste_join_punch_admit_revoke_and_kick :: proc(t:^testing.T) {
     testing.expect(t,server.online.epoch==3 && join_code(core.ref(server))!="")
     close(server)
     testing.expect(t,server.online==nil && server.status==.Offline)
+}
+
+@(test)
+lease_renewal_ignores_hub_clock_skew :: proc(t:^testing.T) {
+    m:Online_Match
+    s:=Net_Session{mode=.Server,online=&m,now=10}
+    for msg,i in ([2]wire.Play_Msg{.Announce,.Renew}) {
+        job:=Play_Job{msg=msg,ok=true,lease={guests_allowed=1,joining_open=1}}
+        job.result.expires_at=i==0?1:max(i64le)
+        testing.expect(t,play_apply(&s,&job) && !m.closed && m.next_renew==s.now+30 &&
+                       m.lease_until==s.now+90)
+        s.now+=30
+    }
 }

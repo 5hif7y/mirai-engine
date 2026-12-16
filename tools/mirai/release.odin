@@ -14,6 +14,7 @@ import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:kai"
 import "mirai:kai/remote"
+import wire "mirai:net"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
@@ -23,8 +24,7 @@ import "mirai:store"
 
 RELEASE_USAGE :: "release status | publish [--visibility public|private] [--shipped DIR] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"
 
-// Keep in sync with the private TRANSPORT_VERSION in net/peer.odin.
-RELEASE_NET_VERSION :: 15
+RELEASE_NET_VERSION :: wire.TRANSPORT_VERSION
 
 Release_Options :: struct {
     server,visibility,shipped,release,install_root:string,

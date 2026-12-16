@@ -28,19 +28,28 @@ offset, sizes), and aligned chunks.
 
 ### Compression
 
-Streams (`asset/compress.odin`): version byte, `data.Format` (`STORED` or MDC2), piece count and
-a `u32` end offset per piece. Pieces are `PACK_PIECE` (64 KiB) raw bytes, each decoding alone: a
-range read (`asset_stream_range`, texture mips) reads the header, the ends around the range and the
-covering pieces only.
-`pack`, `Stream_Encoder`, `unpack` compress non-chunk data (mesh pages, net journals, thumbnails,
-embedded shaders).
+Streams in `asset/compress.odin` start with a version byte (`STREAM_VERSION` 2), `data.Format`
+(`STORED` or MDC3), a piece count and a `u32` end offset per piece. A stored stream has one
+piece. Compressed pieces decode independently and cover up to `PACK_PIECE` (64 KiB) raw bytes
+each. A range read (`asset_stream_range`, texture mips) needs only the header, the ends around
+the range and the covering pieces. Mesh pages, net journals, thumbnails and embedded shaders
+also use `pack` and `unpack`. A stale stream returns `Version`, an unknown format `Codec_Missing`.
 
-- **MDC2** (`std/compressor/data`): entropy tags with inline short lengths, aligned distances,
-  prev-distance literal deltas, cross-block matches, preallocated scratch. Texture blocks encode on
-  GPU ([texture cooking](../../mirai-imports/references/imports.md#textures-cooktextures)).
-- **Profiles & codecs**: `data.Profile` `Fast` (editor/imports/runtime), `Balanced` (dev cook),
-  `Ultra` (ship cook), `profile_streamed` (`Speed` for streamed assets). `Codecs` is `None` or
-  `Compressed` (cook uses `build.compression`; unknown format -> `Codec_Missing`).
+- **MDC3** (`std/compressor/data`) uses raw, entropy, literal-delta or byte-plane blocks of up to
+  128 KiB. For valid positive sizes, `data.bound(n)` is `n + 1 + 4*((n-1)/131072)` bytes, so a
+  piece fits in `PACK_PIECE + 1`. Ordinary blocks can match earlier output in the frame.
+  Filtered blocks start fresh and restore the original bytes before the next block. Filters
+  include byte planes, word columns and variable-width records. A decoder allocates fixed
+  scratch once. An encoder reuses its buffers across calls. Texture blocks encode separately
+  on GPU ([texture cooking](../../mirai-imports/references/imports.md#textures-cooktextures)).
+- **Profiles** use `Fast` for working saves (`WORKING_CODECS`), imports and runtime writes,
+  `Balanced` for development cooks and `Ultra` for shipping. Ultra keeps three candidate paths
+  per position in its optimal parse. For streamed mesh pages, `profile_streamed` maps `Ultra`
+  to `Balanced` and leaves the other profiles unchanged. The project's `build.compression`
+  chooses `Codecs.None` or `Codecs.Compressed`.
+- **Persistent data** uses `CODEC_MDC3` 6 for store frames (5 is retired) and `RESULTS_VERSION`
+  5 for cook cache entries. Cook output keys and embedded shader requests include the stream
+  version, so a format change invalidates those outputs even when their sources are unchanged.
 - **Block tables & pieces**: `<name>_blocks` + `<name>_pages` (`Block_Record`) self-code and skip
   outer/store compression. The pieces of a chunk compress (`pack` with a `Worker_Ref`) and decode
   (`Piece_Decoders`) at once on the job workers, to the same bytes as one thread. Reuse
@@ -125,8 +134,8 @@ reads header + `IMPT` before bulk chunks.
   [reimport](../../mirai-imports/references/imports.md#identity-and-reimport).
 - A change to the stored format or meaning raises the kind version. Register the kind's
   vN to vN+1 step in `cook/migrate` and update affected assets in the demo, templates and tests.
-  The simplification baseline has no legacy steps. Rebuild compressed data when
-  `STREAM_VERSION` changes.
+  Kind migration does not change stream versions. Rebuild compressed data, including
+  independent mesh page streams, when `STREAM_VERSION` changes.
 - Close the editor and run `mirai migrate <project>` explicitly. It locks the workspace, scans
   the project's `assets/` once and applies the registered steps in memory to older binary assets.
   Each successful chain preserves identity and replaces its file atomically once. Current files

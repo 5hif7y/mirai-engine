@@ -6,6 +6,15 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/jobs"
 
+@(test)
+streaming_caps_the_cook_profile_at_balanced :: proc(t:^testing.T) {
+    expected:=[data.Profile]data.Profile{.Fast=.Fast,.Balanced=.Balanced,.Ultra=.Balanced}
+    for profile in data.Profile {
+        testing.expect_value(t,profile_streamed(profile),expected[profile])
+    }
+    testing.expect_value(t,data.bound(PACK_PIECE),PACK_SLOT)
+}
+
 // Every profile a write may compress with, as every codecs allow, makes a stream of the format
 // they say that decodes to what was written; with None, the bytes as they are.
 @(test)
@@ -90,6 +99,7 @@ a_stream_that_lies_about_its_pieces_is_refused :: proc(t:^testing.T) {
     old:=make([]u8,size,context.temp_allocator)
     copy(old,stream)
     old[0]=STREAM_VERSION-1
+    testing.expect(t,!pack_matches(old,.Fast,.Compressed))
     testing.expect_value(t,unpack(&decoder,old,out),Error.Version)
     state:=u64(9)
     for _ in 0..<4000 {

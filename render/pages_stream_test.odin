@@ -110,7 +110,8 @@ a_streamed_mesh_keeps_its_root_and_loads_its_other_pages_into_slots :: proc(t: ^
 	decoder: asset.Stream_Decoder
 	testing.expect_value(t, asset.stream_decoder_init(&decoder), asset.Error.None)
 	defer asset.stream_decoder_destroy(&decoder)
-	testing.expect(t, asset.mesh_page_decode(g.flags, g.pages[page], g.page_data, scratch, block, &decoder))
+	err := asset.mesh_page_decode(g.flags, g.pages[page], g.page_data, scratch, block, &decoder)
+	testing.expect_value(t, err, asset.Error.None)
 	words := g.pages[page].words
 	testing.expect(t, mem.compare(mem.slice_to_bytes(s.vertices[base:][:words]), mem.slice_to_bytes(block[:words])) == 0, "the copy of the slot is the decoded block of its page")
 	for parent in page_parents(stream, page) {testing.expect_value(t, stream.children[parent], 1)}
@@ -166,7 +167,8 @@ a_far_mesh_made_in_memory_streams_as_a_mesh_of_a_file :: proc(t: ^testing.T) {
 	decoder: asset.Stream_Decoder
 	testing.expect_value(t, asset.stream_decoder_init(&decoder), asset.Error.None)
 	defer asset.stream_decoder_destroy(&decoder)
-	testing.expect(t, asset.mesh_page_decode(g.flags, g.pages[page], g.page_data, scratch, block, &decoder))
+	err := asset.mesh_page_decode(g.flags, g.pages[page], g.page_data, scratch, block, &decoder)
+	testing.expect_value(t, err, asset.Error.None)
 	words := g.pages[page].words
 	testing.expect(t, mem.compare(mem.slice_to_bytes(s.vertices[base:][:words]), mem.slice_to_bytes(block[:words])) == 0, "the copy of the slot is the decoded block of its page")
 	testing.expect(t, mesh_remove(r, handle))

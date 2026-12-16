@@ -168,9 +168,10 @@ are kept here and, where the license asks for it, in the header of the file.
   translated from `ffx_opticalflow.cpp`, `ffx_frameinterpolation.cpp` and `ffx_fsr3.cpp`. Game,
   with the `fsr` plugin.
 - **Zstandard 1.5.7** (BSD-3-Clause; © Meta Platforms, Inc. and affiliates),
-  <https://github.com/facebook/zstd>. MDC2's Huffman entropy coder and its supporting bitstreams,
-  histogram and FSE weight coding in `std/compressor/data` derive from the upstream Huffman and
-  entropy libraries. See `std/compressor/data/LICENSE-zstd.txt`. Game.
+  <https://github.com/facebook/zstd>. MDC3's Huffman tables, bitstreams and histograms in
+  `std/compressor/data` are modified Odin ports of the upstream entropy code (`huf_compress.c`,
+  `huf_decompress.c`, `hist.c`, `bitstream.h` and `entropy_common.c`). See
+  `std/compressor/data/LICENSE-zstd.txt`. Game.
 - **Bevy** (MIT or Apache-2.0; © the Bevy contributors), <https://github.com/bevyengine/bevy>.
   The band over which a level of the sun blends into the next, in
   `shaders/include/shadow_maps.slang` and `shaders/direct_maps.comp.slang`, the auto-exposure

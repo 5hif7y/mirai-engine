@@ -437,7 +437,8 @@ texture_stream_promotions_read_only_the_covering_pieces :: proc(t:^testing.T) {
     for node in nodes {chunk_copy(&full,&partial,node)}
     omitted:=0
     for leaf in leaves {
-        if leaf.offset>=skip_start && leaf.offset<skip_end {omitted+=1;continue}
+        // Native leaves can join several pieces, including the first one the mip needs.
+        if leaf.offset>=skip_start && leaf.offset+leaf.size<=skip_end {omitted+=1;continue}
         chunk_copy(&full,&partial,leaf.address)
     }
     if !testing.expect(t,omitted>0) ||

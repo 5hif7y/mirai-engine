@@ -625,7 +625,8 @@ pages_decode :: proc(r: ^Renderer) {
 		for &load in d.loads[first:last] {
 			page := load.stream.pages[load.page]
 			out := d.vertices[d.region + load.slot * PAGE_SLOT_WORDS:][:PAGE_SLOT_WORDS]
-			load.ok = asset.mesh_page_decode(load.stream.flags, page, load.stream.data, scratch, out, decoder)
+			load.ok = asset.mesh_page_decode(load.stream.flags, page, load.stream.data,
+			                                scratch, out, decoder) == .None
 		}
 	}
 	if js := st.jobs; js != nil && jobs.worker_count(js) > 1 && len(decode.loads) > 1 {

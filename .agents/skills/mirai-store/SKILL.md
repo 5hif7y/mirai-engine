@@ -23,8 +23,8 @@ their payloads; higher layers (Kai, caches, transport) define ref meaning and li
 - Source files: `store/store.odin` (root/layout/errors), `store/system_*.odin` (OS locks/mmap),
   `store/chunk.odin` + `store/node.odin` (chunking/trees), `store/pack.odin` (packs/commits),
   `store/index.odin` (generations/FDs), `store/object.odin` + `store/refs.odin` + `store/codec.odin`
-  (I/O/MDC2), `store/sweep.odin` + `store/leases.odin` (GC/scrub/leases).
-- Asset GC wrapper (`asset.store_sweep`), MDC2 codec, and network transport:
+  (I/O/MDC3), `store/sweep.odin` + `store/leases.odin` (GC/scrub/leases).
+- Asset GC wrapper (`asset.store_sweep`), MDC3 codec, and network transport:
   `asset/collect.odin`, [assets compression](../mirai-assets/references/formats.md#compression),
   [Kai sync](../mirai-kai/references/sync.md#push) and
   [editor live collaboration](../mirai-editor/references/collaboration.md#what-travels).

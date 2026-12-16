@@ -166,14 +166,35 @@ pages_round_trip_through_a_file_and_decode_one_by_one :: proc(t:^testing.T) {
         written:=g.pages[at]
         written.data_offset,written.data_bytes,written.coded_bytes=page.data_offset,page.data_bytes,page.coded_bytes
         testing.expect(t,page==written && page.data_bytes>0)
-        testing.expect(t,mesh_page_decode(view.flags,page,view.page_data,scratch,block,&decoder.stream) && mesh_page_gather(g,g.pages[at],want))
+        error=mesh_page_decode(view.flags,page,view.page_data,scratch,block,&decoder.stream)
+        testing.expect_value(t,error,Error.None)
+        testing.expect(t,mesh_page_gather(g,g.pages[at],want))
         layout:=mesh_page_layout(view.flags,page.vertex_count,page.triangle_words)
         testing.expect(t,same(block[:page.words],want[:page.words]))
         testing.expect(t,same(block[layout.vertices:layout.uv1s],mem.slice_data_cast([]u32,g.vertices[page.first_vertex:][:page.vertex_count])))
         testing.expect(t,same(block[layout.colors:layout.surfaces],g.colors[page.first_vertex:][:page.vertex_count]))
         testing.expect(t,same(block[layout.triangles:layout.words],g.triangles[page.first_triangle:][:page.triangle_words]))
     }
-    testing.expect(t,!mesh_page_decode(view.flags,view.pages[0],view.page_data[:view.pages[0].data_bytes-1],scratch,block,&decoder.stream),"a short block is refused")
+    short:=view.page_data[:view.pages[0].data_bytes-1]
+    error=mesh_page_decode(view.flags,view.pages[0],short,scratch,block,&decoder.stream)
+    testing.expect_value(t,error,Error.Corrupt)
+
+    // A stale page stream inside a current document must survive the outer hash check.
+    doc:Document
+    if !testing.expect_value(t,document_from_asset(&doc,&a),Error.None) {return}
+    defer document_destroy(&doc)
+    table,_:=document_table(&doc,"page_data")
+    doc.tables[table].columns[0].data[view.pages[0].data_offset]=STREAM_VERSION-1
+    bytes,written:=document_bytes(&doc,context.temp_allocator)
+    if !testing.expect_value(t,written,Error.None) {return}
+    stale:Asset
+    if !testing.expect_value(t,asset_open(&stale,bytes),Error.None) {return}
+    defer asset_close(&stale)
+    _,read:=mesh_view(&stale,&types)
+    testing.expect_value(t,read,Error.Version)
+    testing.expect_value(t,verify(&stale,&types,""),error_text(.Version))
+    _,repacked:=document_repack(bytes,.Ultra,WORKING_CODECS,context.temp_allocator)
+    testing.expect_value(t,repacked,Error.Version)
 }
 
 @(test)

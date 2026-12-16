@@ -335,7 +335,7 @@ test_groups_read :: proc(t:^testing.T,s:^Store,address:Hash,groups:[][]u8,meta:s
 @(test)
 a_root_of_another_layout_is_refused_with_how_to_go_on :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"store-layout");if folder=="" {return}
-    for layout,i in ([]string{"mirai store 2\n","mirai store 9\n"}) {
+    for layout,i in ([]string{"mirai store 2\n","mirai store 5\n","mirai store 9\n"}) {
         root:=fmt.tprintf("%s/%d",folder,i)
         testing.expect(t,os.make_directory(root)==nil)
         name:="layout" if i==0 else "LAYOUT"

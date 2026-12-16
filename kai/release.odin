@@ -17,7 +17,10 @@ RELEASE_TARGETS :: [Release_Target]string{
 
 // The HTTPS directory names only public heads. Installation uses the signed native manifest.
 Public_Catalog :: struct {key:string,games:[]Public_Game}
-Public_Game :: struct {game_id,release_id,publisher:string,artifacts:[]Public_Artifact}
+Public_Game :: struct {
+    game_id,release_id,publisher,handle,thumbnail:string,
+    artifacts:[]Public_Artifact,
+}
 Public_Artifact :: struct {target:string,size:i64,digest,entry:string}
 
 RELEASE_VERSION :: 1

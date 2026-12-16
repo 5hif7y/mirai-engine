@@ -27,6 +27,9 @@ deployment (`hub.SERVE_USAGE`).
 - To host your own landing page, point `--web-root` at a directory with `index.html` and any
   of `styles.css`, `mark.svg`, `play.js` and `billing.js`. Without a web root, the HTTP API
   remains available at `--http-addr` and requests for static files return 404.
+- `GET /api/v1/games` lists only public heads, with public account handles. To supply artwork,
+  place a 128 by 128 PNG up to 64 KiB at `<root>/catalog/<game_id>.png`. The catalog includes
+  the image in the same response. A missing image leaves the game's initial on its tile.
 - Uploads are closed by default. Use `--release-allow <key_hex>` for each publisher device
   or `--release-open` to accept uploads from any device. Org creation has its own `--open`.
 

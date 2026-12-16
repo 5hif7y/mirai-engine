@@ -1,6 +1,7 @@
 package hub
 
 import "core:encoding/json"
+import "core:encoding/base64"
 import "core:fmt"
 import "core:net"
 import "core:os"
@@ -247,17 +248,34 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
         x,e:=authority.public_release(j.sv.backing,game)
         if e!=.None {return 404}
         Game :: struct {
-            game_id,release_id,publisher,visibility,engine_version:string,
+            game_id,release_id,publisher,handle,visibility,engine_version:string,
             net_version:u32,
             artifacts:[]kai.Public_Artifact,
         }
         return http_json(j,Game{id_text(game),id_text(x.release_id),id_text(x.publisher),
-            "public",base.text_get(x.engine_version[:]),u32(x.net_version),http_artifacts(&x)})
+            publisher_handle(j.sv,x.publisher),"public",base.text_get(x.engine_version[:]),
+            u32(x.net_version),http_artifacts(&x)})
     case "play":
         if path!="" {return 404}
         return http_play(j,id)
     }
     return 404
+}
+
+// Artwork is curated independently of the immutable executable archives.
+@(private)
+catalog_thumbnail :: proc(sv:^Server,game:kai.Game_Id) -> string {
+    a:=context.temp_allocator
+    path:=fmt.tprintf("%s/catalog/%s.png",sv.root,id_text(game))
+    info,e:=os.lstat(path,a)
+    if e!=nil || info.type!=.Regular || info.size<=0 || info.size>64<<10 {return ""}
+    bytes,re:=os.read_entire_file(path,a)
+    if re!=nil || len(bytes)>64<<10 || !strings.has_prefix(string(bytes),"\x89PNG\r\n\x1a\n") {
+        return ""
+    }
+    encoded,err:=base64.encode(bytes,allocator=a)
+    if err!=.None {return ""}
+    return string(encoded)
 }
 
 @(private)
@@ -279,7 +297,8 @@ http_catalog :: proc(j:^Service_Job) -> int {
         if problem!=.None {return 500}
         items:=http_artifacts(&x)
         if items==nil {return 500}
-        games[n]={id_text(game),id_text(x.release_id),id_text(x.publisher),items}
+        games[n]={id_text(game),id_text(x.release_id),id_text(x.publisher),
+                  publisher_handle(j.sv,x.publisher),catalog_thumbnail(j.sv,game),items}
         n+=1
     }
     return http_json(j,kai.Public_Catalog{id_text(j.sv.identity.key),games[:n]})
@@ -427,7 +446,7 @@ http_play :: proc(j:^Service_Job,token:string) -> int {
     Hints :: struct {has_ipv4,has_ipv6,has_mapped:bool}
     Status :: struct {
         active:bool,
-        game_id,release_id,publisher:string,
+        game_id,release_id,publisher,handle:string,
         guests_allowed,joining_open:bool,
         current_players,max_players:u16,
         epoch:u64,
@@ -446,7 +465,8 @@ http_play :: proc(j:^Service_Job,token:string) -> int {
         }
     }
     return http_json(j,Status{true,id_text(m.game_id),id_text(m.release_id),
-        id_text(status.entry.publisher),m.guests_allowed==1,m.joining_open==1,
+        id_text(status.entry.publisher),publisher_handle(j.sv,status.entry.publisher),
+        m.guests_allowed==1,m.joining_open==1,
         u16(m.current_players),u16(m.max_players),u64(m.epoch),hints,
         http_artifacts(&status.entry),code,hub,token})
 }

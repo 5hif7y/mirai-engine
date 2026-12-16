@@ -77,7 +77,12 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&p,&m,{bytes}),kai.Error.None) {return}
     game:=fmt.tprintf("/api/v1/games/%s",id_text(m.game_id))
+    art:=fmt.tprintf("%s/catalog",sv.root)
+    testing.expect(t,os.make_directory_all(art)==nil)
+    cover:=fmt.tprintf("%s/%s.png",art,id_text(m.game_id))
+    testing.expect(t,os.write_entire_file(cover,transmute([]u8)string("\x89PNG\r\n\x1a\n"))==nil)
     catalog:=play_request(t,&sv,"/api/v1/games")
+    testing.expect(t,strings.contains(catalog,"iVBORw0KGgo="))
     for value in ([]string{id_text(m.game_id),id_text(m.release_id),id_text(sv.identity.key)}) {
         testing.expect(t,strings.contains(catalog,value))
     }
@@ -187,6 +192,7 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     testing.expect_value(t,authority.release_set_visibility(sv.backing,m.game_id,owner.key,
                           .Private),authority.Error.None)
     catalog=play_request(t,&sv,"/api/v1/games")
+    testing.expect(t,!strings.contains(catalog,"iVBORw0KGgo="))
     testing.expect(t,!strings.contains(catalog,id_text(m.game_id)))
     testing.expect(t,!strings.contains(catalog,id_text(m.release_id)))
     play_request(t,&sv,game,"",404)

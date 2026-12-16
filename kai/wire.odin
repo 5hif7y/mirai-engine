@@ -23,7 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0013\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0014\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -99,6 +99,10 @@ Msg :: enum u8 {
     Match_Close,
     Match_Join,
     Match_Poll,
+    Account_Register, Account_Me, Account_Profile_Set,
+    Account_Pair_Request, Account_Pair_Approve, Account_Device_Revoke, Account_Recover,
+    Friend_Request, Friend_Respond, Friend_Remove, Friend_Block, Friend_List,
+    Friend_Match_Invite, Friend_Invites_Poll,
 }
 
 EPHEMERAL_MAX :: 256 // per repository, held until expiry or server shutdown

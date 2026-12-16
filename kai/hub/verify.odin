@@ -96,6 +96,8 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
     }
     defer folder_destroy(&sv.folder)
     sv.backing=folder_backing(&sv.folder)
+    if !accounts_open(&sv.accounts,root,true) {problem(&v,"accounts.db failed integrity check")}
+    accounts_close(&sv.accounts)
     verify_releases(&v)
     verify_matches(&v)
     places:=make([dynamic]Verify_Place,sv.allocator)

@@ -131,6 +131,8 @@ for row in core.each_changed(sources, &c) {
 - `commands_add` adds only a row the entity lacks (existing row triggers `core.fail`);
   `commands_added` returns the pending row to finish setup; `commands_of(w)` builds from
   `World_Ref` (e.g. `scene.spawn`).
+- `commands_put` initializes a missing row or overwrites a staged add in place. Like
+  `commands_add`, it rejects rows that already belong to the table writer.
 - The generator settles all tables after any step receiving `Commands`.
 
 ## Queues and references

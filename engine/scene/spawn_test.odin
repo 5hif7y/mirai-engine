@@ -3,6 +3,7 @@ package scene
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import "core:slice"
 import "core:testing"
 import "mirai:asset"
@@ -29,6 +30,7 @@ Spawn_Test_World :: struct {
     preloads:core.Table(Prefab_Preload),
     disabled:core.Table(core.Disabled),
     forms:Prefab_Forms,
+    events:Spawn_Events,
     root:Scene_Root,
 }
 
@@ -153,6 +155,10 @@ a_cold_spawn_reports_that_its_prefab_is_pending :: proc(t:^testing.T) {
     testing.expect_value(t,spawn(spawner,SPAWN_BULB),core.NONE)
     testing.expect_value(t,spawn(spawner,"bulb.prefab"),core.NONE)
     file.kind_version=asset.SCENE_VERSION
+    testing.expect_value(t,spawn(spawner,"missing.prefab"),core.NONE)
+    failures:=p.kept.events.failed.items
+    if !testing.expect_value(t,len(failures),3) {return}
+    testing.expect_value(t,failures[2].error,Error.Not_Found)
     cold:=spawn(spawner,SPAWN_BULB)
     core.world_settle(w)
     testing.expect(t,cold!=core.NONE && core.has(&p.kept.pendings,cold) && !core.has(&p.kept.lights,cold))
@@ -436,4 +442,103 @@ spawns_that_wait_for_a_prefab_report_it_once_and_another_scene_stops_their_reads
     testing.expect_value(t,core.count(&p.kept.pendings),0)
     testing.expect_value(t,core.count(&p.kept.lights),60)
     testing.expect_value(t,len(p.kept.forms.reported),0)
+}
+
+@(test)
+spawn_initialization_and_terminal_events_follow_the_root :: proc(t:^testing.T) {
+    Case :: enum {Preloaded,Pending,Missing,Cancelled,Cancelled_Before_Settle}
+    for outcome in Case {
+        p:=new(Spawn_Test)
+        defer free(p)
+        if !spawn_test_open(t,p,fmt.tprintf("lifecycle-%v",outcome)) {return}
+        defer spawn_test_close(p)
+        bulb:asset.Scene
+        spawn_test_bulb(&bulb,&p.types,2)
+        defer asset.scene_destroy(&bulb)
+        path:=fmt.tprintf("%s/bulb.prefab",p.folder)
+        if !testing.expect(t,asset.scene_save(&bulb,path)==.None && host.assets_scan(&p.assets)) {return}
+        if outcome==.Preloaded {testing.expect(t,host.assets_scene(&p.assets,SPAWN_BULB)!=nil)}
+        w:=host.app_world_ref(&p.app,p.kept)
+        problems:core.Problems
+        warms:Prefab_Warms
+        defer prefab_warms_free(&warms)
+        spawner:=Spawner{core.commands_of(w),&p.assets,&problems}
+        events:=&p.kept.events
+        e:=spawn(spawner,"bulb.prefab")
+        if !testing.expect(t,e!=core.NONE) {return}
+        testing.expect_value(t,ready(spawner,e),outcome==.Preloaded)
+        testing.expect_value(t,len(events.ready.items),int(outcome==.Preloaded))
+        testing.expect(t,core.commands_put(spawner.commands,e,Spawn_Test_Light{7,11}))
+        testing.expect(t,core.commands_put(spawner.commands,e,Spawn_Test_Link{e}))
+        if outcome==.Cancelled_Before_Settle {core.destroy(spawner.commands,e)}
+        core.world_settle(w)
+        if outcome==.Missing {testing.expect_value(t,os.remove(path),nil)}
+        spawns_fill(w,&p.app,&warms,&problems)
+        if outcome==.Cancelled {
+            core.destroy(spawner.commands,e)
+            core.world_settle(w)
+        }
+        for _ in 0..<2 {
+            spawns_fill(w,&p.app,&warms,&problems,all=true)
+            core.world_settle(w)
+        }
+        testing.expect_value(t,len(events.waiting),0)
+        testing.expect_value(t,core.count(&p.kept.pendings),0)
+        testing.expect_value(t,len(warms.items),0)
+        success:=outcome==.Preloaded || outcome==.Pending
+        testing.expect_value(t,ready(spawner,e),success)
+        testing.expect_value(t,core.alive(spawner.commands.entities,e),success)
+        testing.expect_value(t,len(events.ready.items),int(success))
+        testing.expect_value(t,len(events.failed.items),int(!success))
+        if success {
+            testing.expect_value(t,events.ready.items[0],Spawn_Ready{e,SPAWN_BULB})
+            light,found:=core.get(&p.kept.lights,e)
+            testing.expect(t,found && light==Spawn_Test_Light{7,11})
+            link,linked:=core.get(&p.kept.links,e)
+            testing.expect(t,linked && link.target==e)
+            core.destroy(spawner.commands,e)
+            testing.expect(t,!ready(spawner,e))
+        } else if len(events.failed.items)==1 {
+            failure:=events.failed.items[0]
+            testing.expect(t,failure.entity==e && failure.prefab==SPAWN_BULB)
+            testing.expect_value(t,failure.cancelled,outcome!=.Missing)
+            testing.expect_value(t,failure.error!=.None,outcome==.Missing)
+        }
+    }
+}
+
+@(test)
+scene_document_prefab_dependencies_preload_without_a_runtime_component :: proc(t:^testing.T) {
+    LEVEL :: base.Asset_Id{0x5e,1}
+    for phased in ([2]bool{false,true}) {
+        p:=new(Spawn_Test)
+        defer free(p)
+        if !spawn_test_open(t,p,phased?"phased":"replace") {return}
+        defer spawn_test_close(p)
+        bulb,level:asset.Scene
+        spawn_test_bulb(&bulb,&p.types,2)
+        defer asset.scene_destroy(&bulb)
+        asset.scene_init(&level,&p.types,LEVEL)
+        defer asset.scene_destroy(&level)
+        asset.scene_entity_add(&level,1,0,"Spawner")
+        Source :: struct {prefab:base.Asset_Id}
+        testing.expect_value(t,asset.scene_set(&level,1,"Source",&Source{SPAWN_BULB}),asset.Error.None)
+        testing.expect_value(t,asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder)),asset.Error.None)
+        testing.expect_value(t,asset.scene_save(&level,fmt.tprintf("%s/test.scene",p.folder)),asset.Error.None)
+        testing.expect(t,host.assets_scan(&p.assets))
+        w:=host.app_world_ref(&p.app,p.kept)
+        if phased {
+            job,begun:=load_begin(&p.app,LEVEL)
+            if !testing.expect_value(t,begun,Error.None) {return}
+            testing.expect(t,load_step(job,true))
+            _,err:=load_end(job,w)
+            testing.expect_value(t,err,Error.None)
+        } else {
+            _,err:=load(w,&p.app,LEVEL)
+            testing.expect_value(t,err,Error.None)
+        }
+        testing.expect(t,host.assets_loaded(&p.assets,SPAWN_BULB))
+        spawner:=Spawner{core.commands_of(w),&p.assets,nil}
+        testing.expect(t,ready(spawner,spawn(spawner,SPAWN_BULB)))
+    }
 }

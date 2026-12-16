@@ -240,9 +240,9 @@ The behavior plugin registers the name for the editor.
   write says so (`shared`) and each one receives it with `^` in its signature.
 - To create an entity with components from several libraries, a function receives
   `core.Commands`: it creates and destroys entities and gives them rows they do not have
-  (`core.commands_add`), and what waits at the end of the function is read and finished with
-  `core.commands_added` or `core.staged`. `scene.spawn`, the `spawn` plugin, terrain, destruction
-  and portals use it.
+  (`core.commands_add`). `core.commands_put` also replaces a staged add, so the same call
+  initializes a prefab root before or after its document loads. Read and finish staged values
+  with `core.commands_added` or `core.staged`.
 - `core.World_Ref` is left for code that does not know the types beforehand: loading scenes,
   saving, replicating over the network, binding an interface to a component by name and the editor
   ([reflection](../.agents/skills/mirai-core/references/core.md#world-reflection)).

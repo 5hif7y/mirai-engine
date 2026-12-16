@@ -197,6 +197,7 @@ Body_Request_Kind :: enum u8 {
 Deferred_Request :: struct {
     request:Body_Request,
     pass:u32,
+    prefab:bool, // waiting for instantiation before the body can have a link
 }
 
 Body_Request :: struct {

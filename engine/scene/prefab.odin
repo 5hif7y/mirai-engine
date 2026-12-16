@@ -40,6 +40,52 @@ prefab_instance_of :: proc(w:core.World_Ref,e:core.Entity) -> (root:core.Entity,
     return member.instance,instance,member
 }
 
+// True for an instantiated prefab root, including rows staged by this call.
+// Rendering and the simulation prepare their own resources independently.
+ready :: proc(s:Spawner,entity:core.Entity) -> bool {
+    c:=s.commands
+    if c.entities==nil || c.info==nil || !core.alive(c.entities,entity) {return false}
+    w:=core.world_ref(c.data,c.info)
+    present :: proc(w:core.World_Ref,e:core.Entity,$T:typeid) -> bool {
+        table:=core.world_table_of(w,T)
+        if table==nil {return false}
+        t:=core.raw(table)
+        return core.raw_row(t,e)>=0 || core.raw_added(t,type_info_of(T),e)!=nil
+    }
+    return present(w,entity,Prefab_Instance) && !present(w,entity,Prefab_Pending)
+}
+
+Spawn_Ready :: struct {entity:core.Entity,prefab:base.Asset_Id}
+Spawn_Failed :: struct {
+    entity:core.Entity,
+    prefab:base.Asset_Id,
+    error:Error,
+    cancelled:bool,
+}
+
+@(storage)
+Spawn_Events :: struct {
+    ready:core.Events(Spawn_Ready),
+    failed:core.Events(Spawn_Failed),
+    waiting:[dynamic]Spawn_Ready, // pending roots survive here even if destroyed before settle
+}
+
+@(private) SPAWN_EVENTS_CAPACITY :: 4096
+
+@(private)
+spawn_emit :: proc(log:^core.Events($T),event:T) {
+    if reserve(&log.items,SPAWN_EVENTS_CAPACITY)!=nil {log.lost+=1;return}
+    core.events_push(log,event,SPAWN_EVENTS_CAPACITY)
+}
+
+@(private)
+spawn_watch :: proc(events:^Spawn_Events,e:core.Entity,prefab:base.Asset_Id) -> bool {
+    if events==nil {return true}
+    if reserve(&events.waiting,SPAWN_EVENTS_CAPACITY)!=nil {return false}
+    _,err:=append(&events.waiting,Spawn_Ready{e,prefab})
+    return err==nil
+}
+
 // The root of a spawned copy whose prefab, or something it takes, was not
 // loaded: it has only what its spawn and its spawner gave it until jobs read
 // them, and then takes what its prefab places (scene_spawns).
@@ -73,7 +119,7 @@ Prefab_Warm :: struct {
 @(storage,life="host")
 Prefab_Warms :: struct {
     items:[dynamic]Prefab_Warm,
-    ended:u64, // reads that ended
+    ended:u64, // changes when a job finishes its documents or releases its slot
 }
 
 prefab_warms_free :: proc(warms:^Prefab_Warms) {
@@ -99,6 +145,20 @@ scene_spawns :: proc(world:core.World_Ref,app:^host.App,warms:^Prefab_Warms,prob
     spawns_fill(world,app,warms,problems)
 }
 
+// A full batch leaves the root pending. The next completion frees a slot.
+@(private)
+spawn_warm :: proc(app:^host.App,warms:^Prefab_Warms,prefab:base.Asset_Id,member:bool) -> Error {
+    if len(warms.items)>=PREFAB_WARMS {return .None}
+    for x in warms.items {if x.prefab==prefab {return .None}}
+    job,begun:=assets_warm_begin(app,{prefab},member)
+    if begun!=.None {return begun}
+    if _,err:=append(&warms.items,Prefab_Warm{prefab,job});err!=nil {
+        load_free(job)
+        return .Out_Of_Memory
+    }
+    return .None
+}
+
 // Moves the reads of prefabs on and gives each spawn that waits its prefab
 // once it is read: the root takes what the prefab places but what it has. A
 // prefab that does not place takes its root away, which a problem says. With
@@ -107,8 +167,17 @@ scene_spawns :: proc(world:core.World_Ref,app:^host.App,warms:^Prefab_Warms,prob
 spawns_fill :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:^core.Problems,all:=false) {
     if app==nil || app.assets==nil || warms==nil {return}
     a:=app.assets
+    completed:[PREFAB_WARMS]base.Asset_Id
+    count:=0
     for i:=len(warms.items)-1;i>=0;i-=1 {
-        if !load_step(warms.items[i].job,all) {continue}
+        job:=warms.items[i].job
+        before:=job.taken
+        if !load_step(job,all) {
+            if before<job.document_count && job.taken>=job.document_count {warms.ended+=1}
+            continue
+        }
+        completed[count]=warms.items[i].prefab
+        count+=1
         load_free(warms.items[i].job)
         unordered_remove(&warms.items,i)
         warms.ended+=1
@@ -116,17 +185,30 @@ spawns_fill :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:
     pendings:=core.world_table_of(w,Prefab_Pending)
     if pendings==nil {return}
     t:=core.raw(pendings)
-    if core.raw_count(t)==0 {return}
+    tracked:=core.world_storage_read_of(core.world_read(w),Spawn_Events).ptr
+    watched:=tracked!=nil?len(tracked.waiting):0
+    if core.raw_count(t)==0 && watched==0 {return}
     ids:=core.world_table_of(w,core.Id)
     forms:=core.world_storage_of(w,Prefab_Forms)
     // A spawn that waits is looked at when a read ended or the spawns that wait changed, not in every frame.
     if forms!=nil && !all {
-        if !core.raw_reshaped(t,&forms.pending) && forms.ended==warms.ended {return}
+        if !core.raw_reshaped(t,&forms.pending) && forms.ended==warms.ended &&
+           watched<=core.raw_count(t) {return}
         forms.ended=warms.ended
+    }
+    events:=core.world_storage_of(w,Spawn_Events)
+    if events!=nil {
+        for item in events.waiting {
+            if core.alive(core.world_entities(w),item.entity) {continue}
+            spawn_emit(&events.failed,Spawn_Failed{item.entity,item.prefab,.None,true})
+            if forms!=nil {pending_forget(forms,item.prefab)}
+        }
+        clear(&events.waiting)
     }
     for row in 0..<core.raw_count(t) {
         root:=t.entities[row]
         pending:=(^Prefab_Pending)(core.raw_value(t,type_info_of(Prefab_Pending),row))^
+        if !core.alive(core.world_entities(w),root) {continue}
         prefab,member:=pending.prefab,pending.member!=0
         form:^Form
         entities:[]core.Entity
@@ -138,12 +220,14 @@ spawns_fill :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:
             warm_now(app,{prefab},member)
         }
         if !loaded {
-            warmed:=false
-            for x in warms.items {warmed||=x.prefab==prefab}
-            if warmed || len(warms.items)>=PREFAB_WARMS {continue}
-            job,begun:=assets_warm_begin(app,{prefab},member)
-            if begun==.None {append(&warms.items,Prefab_Warm{prefab,job});continue}
-            error=begun
+            // A completed read that left a document unavailable cannot make progress by retrying.
+            finished:=all
+            for id in completed[:count] {finished||=id==prefab}
+            error=finished?.Corrupt:spawn_warm(app,warms,prefab,member)
+            if error==.None {
+                if member || spawn_watch(events,root,prefab) {continue}
+                error=.Out_Of_Memory
+            }
         }
         if error==.None {
             if member {_,error=member_place(w,a,pending,root)}
@@ -152,11 +236,15 @@ spawns_fill :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:
         if error!=.None {
             name:[base.ASSET_ID_TEXT]u8
             core.report(problems,core.NONE,"scene.spawn","scene %s did not spawn: %s; open it in the editor and save it again, or spawn another",host.assets_name(a,prefab,&name),error_text(error))
+            if !member && events!=nil {
+                spawn_emit(&events.failed,Spawn_Failed{root,prefab,error,false})
+            }
             core.destroy(core.world_entities(w),root)
             if forms!=nil {pending_forget(forms,prefab)}
             continue
         }
         core.remove(pendings,root)
+        if !member && events!=nil {spawn_emit(&events.ready,Spawn_Ready{root,prefab})}
         if forms!=nil {pending_forget(forms,prefab)}
     }
 }

@@ -110,6 +110,7 @@ Load_Job :: struct {
     // Warming.
     limits:host.Assets_Limits,
     items:[]Load_Item, // the meshes, textures and materials it names that are not loaded, each after what it takes
+    document_count:int, // first items, needed to instantiate before visual assets arrive
     next:int,          // the next item a job prepares
     end:int,           // exclusive end of this batch, fixed until its jobs finish
     taken:int,         // items given to the assets
@@ -390,6 +391,16 @@ load_named :: proc(job:^Load_Job,all:bool) {
     propagate(w,app)
     references_resolve(w)
     host.load_phase_end(app,settling,0,&job.tally)
+    // A scene can name a prefab in a component outside this build's world.
+    // Consult the registry on the main thread, keeping unrelated content out of the load.
+    if !job.far {
+        registry:=&app.assets.registry
+        for id in job.documents[job.root].dependencies {
+            if file,found:=asset.registry_find(registry,id);found && asset.registry_prefab(file) {
+                append(&job.names,id)
+            }
+        }
+    }
     load_warm_begin(job,all)
 }
 
@@ -441,6 +452,7 @@ load_warm_begin :: proc(job:^Load_Job,all:bool) {
     for list in lists {
         for id in list {
             if source,known:=host.assets_source(a,id,runtime.heap_allocator());known {
+                if asset.scene_kind(source.kind) {job.document_count+=1}
                 job.items[count].prepared.source=source
                 count+=1
             }

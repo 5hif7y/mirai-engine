@@ -100,11 +100,9 @@ Spawner :: struct {
 // Places a copy of a prefab with one root by its path
 // ("pets/Dog.prefab") or its id, and gives back its root, whose rows wait for
 // the end of the function. NONE when it did not spawn, which is the problem
-// scene.spawn that says why. A prefab that is not loaded, or that takes
-// something that is not, is read in jobs: its root comes at once with its
-// Transform, Parent, Id and Prefab_Pending, and nothing else, and takes the
-// rest of the prefab once it is read (scene_spawns); what was given to it
-// meanwhile stays, and its own value of a component wins over the prefab's.
+// scene.spawn that says why. Jobs read missing documents. The root comes at
+// once with Transform, Parent, Id and Prefab_Pending. When scene_spawns
+// fills it, the components already given to it win over the prefab's.
 spawn :: proc{spawn_path,spawn_id}
 
 spawn_path :: proc(s:Spawner,path:string,at:core.Transform={},parent:=core.NONE,transient:=false) -> core.Entity {
@@ -125,13 +123,12 @@ spawn_id :: proc(s:Spawner,prefab:base.Asset_Id,at:core.Transform={},parent:=cor
 
 @(private)
 spawn_report :: proc(s:Spawner,order:Spawn,name:string,found:Error) -> core.Entity {
-    report,error:=Report{},found
-    if error==.None {report,error=spawn_prefab(s.commands,s.assets,order)}
+    report,error:=spawn_begin(s.commands,s.assets,order,found)
     if error==.None {
         // Once per prefab while its spawns wait: a burst of them is one problem, on the first root.
         if report.pending && pending_first(core.world_storage_of(core.world_ref(s.commands.data,s.commands.info),Prefab_Forms),order.prefab) {
             core.report(s.problems,report.root,"scene.spawn_pending",
-                "prefab %s is still loading; wait for Prefab_Pending to go before using its components, or name it in a Prefab_Preload of the scene to read it before the first tick",name)
+                "prefab %s is still loading; check scene.ready before reading its components, or name it in a Prefab_Preload of the scene to read it before the first tick",name)
         }
         return report.root
     }
@@ -241,7 +238,7 @@ replace :: proc(w:core.World_Ref,app:^host.App,a:^asset.Asset,asset_types:^asset
     root_set(candidate,a.blob.header.id)
     references_resolve(candidate)
     propagate(candidate,app)
-    prefabs_warm(candidate,app)
+    prefabs_warm(candidate,app,a)
     core.world_swap(w.info,w.data,data)
     host.app_scene_replaced(w)
     // A look without memory for it stays asked for: scene_sections looks again, and reports it.
@@ -253,16 +250,13 @@ replace :: proc(w:core.World_Ref,app:^host.App,a:^asset.Asset,asset_types:^asset
 // take, read now, as a load in phases reads them in jobs: their first spawn
 // is whole in its call.
 @(private)
-prefabs_warm :: proc(w:core.World_Ref,app:^host.App) {
+prefabs_warm :: proc(w:core.World_Ref,app:^host.App,document:^asset.Asset) {
     if app.assets==nil {return}
     names:=make([dynamic]base.Asset_Id,context.temp_allocator)
     host.world_asset_ids(w,&names)
-    prefabs:=make([dynamic]base.Asset_Id,context.temp_allocator)
-    for id in names {
-        if file,found:=asset.registry_find(&app.assets.registry,id);found && asset.registry_prefab(file) {append(&prefabs,id)}
-    }
-    if len(prefabs)==0 {return}
-    warm_now(app,prefabs[:])
+    append(&names,..document.dependencies)
+    prefabs:=assets_unloaded(app.assets,names[:])[0]
+    if len(prefabs)>0 {warm_now(app,prefabs[:])}
 }
 
 // The world transforms of a World that was just loaded, now: the propagation
@@ -277,10 +271,26 @@ propagate :: proc(w:core.World_Ref,app:^host.App) {
 // What spawn runs, for the editor method that answers with the report and the
 // error: games and plugins call spawn. Its entities exist at once and their
 // rows wait for the end of the function: whoever spawned it reads and finishes
-// them with core.added. A prefab that waits for jobs gives its root alone
-// (spawn).
+// them with core.commands_put or core.commands_added.
 spawn_prefab :: proc(c:core.Commands,assets:^host.Assets,s:Spawn) -> (report:Report,error:Error) {
-    return spawn_placed(c,assets,s,core.world_storage_of(core.world_ref(c.data,c.info),Prefab_Forms))
+    return spawn_begin(c,assets,s,.None)
+}
+
+@(private)
+spawn_begin :: proc(c:core.Commands,assets:^host.Assets,s:Spawn,found:Error) -> (report:Report,error:Error) {
+    w:=core.world_ref(c.data,c.info)
+    error=found
+    if error==.None {report,error=spawn_placed(c,assets,s,core.world_storage_of(w,Prefab_Forms))}
+    events:=core.world_storage_of(w,Spawn_Events)
+    if events==nil {return}
+    if error==.None && report.pending {
+        if spawn_watch(events,report.root,s.prefab) {return}
+        core.destroy(c,report.root)
+        report,error={},.Out_Of_Memory
+    }
+    if error==.None {spawn_emit(&events.ready,Spawn_Ready{report.root,s.prefab})}
+    else {spawn_emit(&events.failed,Spawn_Failed{core.NONE,s.prefab,error,false})}
+    return
 }
 
 // spawn_prefab with the forms the prefab is prepared in; none: it is made now.
@@ -295,15 +305,19 @@ spawn_placed :: proc(c:core.Commands,assets:^host.Assets,s:Spawn,forms:^Prefab_F
     w:=core.world_ref(c.data,c.info)
     form,entities,loaded:=prefab_form(forms,w,assets,s.prefab) or_return
     root:=core.create(c)
+    if root==core.NONE {return {},.Out_Of_Memory}
     transform:=s.transform
     if transform.rotation==0 {transform.rotation=1}
     if transform.scale=={} {transform.scale={1,1,1}}
-    core.commands_add(c,root,transform)
-    if s.parent!=core.NONE {core.commands_add(c,root,core.Parent{s.parent,0})}
-    if !s.transient {core.commands_add(c,root,core.Id{core.id_next(c.entities)})}
-    core.commands_add(c,root,Prefab_Instance{prefab=s.prefab}) // no stamp, no members: of its prefab, linked to no document
+    if !core.commands_add(c,root,transform) ||
+       s.parent!=core.NONE && !core.commands_add(c,root,core.Parent{s.parent,0}) ||
+       !s.transient && !core.commands_add(c,root,core.Id{core.id_next(c.entities)}) ||
+       !core.commands_add(c,root,Prefab_Instance{prefab=s.prefab}) ||
+       !loaded && !core.commands_add(c,root,Prefab_Pending{prefab=s.prefab}) {
+        core.destroy(c,root)
+        return {},.Out_Of_Memory
+    }
     if !loaded {
-        core.commands_add(c,root,Prefab_Pending{prefab=s.prefab})
         return {root=root,entities=1,pending=true},.None
     }
     report,error=form_place(w,form,&assets.types,{transient=s.transient,fresh=!s.transient,documents=assets_documents(assets),root=root},entities)

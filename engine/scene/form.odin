@@ -402,19 +402,17 @@ sources_current :: proc(assets:^host.Assets,sources:[]Form_Source) -> bool {
     return true
 }
 
-// Whether a prefab and everything it takes are loaded: placing it reads no
+// Whether the prefab documents are loaded: placing it reads no
 // file. With documents, any scene, whatever roots it has.
 @(private)
 prefab_loaded :: proc(assets:^host.Assets,prefab:base.Asset_Id,documents:=false) -> bool {
-    lists:=assets_unloaded(assets,{prefab},documents)
-    for list in lists {if len(list)>0 {return false}}
-    return true
+    return len(assets_unloaded(assets,{prefab},documents)[0])==0
 }
 
 // The form of a prefab for the world, and room for the entities of its rows,
-// once the prefab and what it takes are loaded: the one the World keeps while
+// once its documents are loaded: the one the World keeps while
 // its files are what they were, else made now and kept. It reads no file:
-// loaded is false while something it takes is not. Without forms, or for a
+// loaded ignores visual assets. Without forms, or for a
 // prefab larger than they keep, it is made in temporary memory.
 @(private)
 prefab_form :: proc(forms:^Prefab_Forms,w:core.World_Ref,assets:^host.Assets,prefab:base.Asset_Id) -> (form:^Form,entities:[]core.Entity,loaded:bool,error:Error) {

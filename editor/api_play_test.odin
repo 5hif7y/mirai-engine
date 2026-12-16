@@ -68,7 +68,34 @@ Probe_World :: struct {
     body:Probe_Body,
     id:core.World_Id,
 }
-@(private) Probe_Shared :: struct {problems:core.By_World(core.Problems)}
+@(private) Probe_Shared :: struct {problems:core.By_World(core.Problems),ui:Probe_UI}
+@(private) Probe_UI :: struct {provider:host.UI_Bind_Provider}
+@(private) PROBE_UI_DEFAULT :: Probe_UI{provider={namespace="probe",resolve=probe_binding}}
+
+@(private)
+probe_binding :: proc(_: ^core.World_Info,path:string) -> (host.UI_Bind,bool) {
+    switch path {
+    case "health":
+        return {read=proc(w:core.World_Read,e:core.Entity,_:int,_:^core.Record_Set) ->
+            (host.UI_Bind_Value,bool) {
+            health,ok:=core.view(core.world_table_read(w,Probe_Health),e)
+            if !ok {return {},false}
+            return {number=health.points},true
+        }},true
+    case "item.apple":
+        return {kind=.Flag,record=core.Record(Probe_Ping),name=base.name_hash("apple"),
+            read=proc(_:core.World_Read,_:core.Entity,key:int,set:^core.Record_Set) ->
+                (host.UI_Bind_Value,bool) {
+                return {flag=base.text_get(set.rows[key].name[:])=="apple"},true
+            }},true
+    case "score":
+        return {kind=.Count,read=proc(w:core.World_Read,_:core.Entity,_:int,_:^core.Record_Set) ->
+            (host.UI_Bind_Value,bool) {
+            return {count=i64(core.world_storage_read_of(w,Probe_Score).points)},true
+        }},true
+    }
+    return {},false
+}
 @(private) Probe_Editor :: struct {api:Api,session:^Session}
 
 // The ground of a body that climbs over x, the only axis it uses: a floor that
@@ -324,6 +351,38 @@ the_game_that_plays_is_changed_and_read_by_its_storages_and_conditions :: proc(t
     testing.expect(t,strings.contains(error.message,"points") && strings.contains(error.message,"state"),error.message)
     error,_=probe_call(f,"play.check",`{"conditions":[{"storage":"Probe_Score","field":"state","compare":"Below","text":"Won"}]}`)
     testing.expect_value(t,error.code,api.INVALID_PARAMS)
+}
+
+@(test)
+play_conditions_share_semantic_and_raw_queries :: proc(t:^testing.T) {
+    f:=probe_open(t);if f==nil {return}
+    api_state(&f.s).step_frame=probe_frame
+    assets:host.Assets
+    rows:[2]core.Record_Row
+    base.text_set(rows[1].name[:],"apple")
+    f.info.records={{ref=core.Record(Probe_Ping)}}
+    f.app.assets=&assets
+    f.app.records={scanned=true,files=make([dynamic]host.Record_File,context.temp_allocator),
+                   sets={{loaded=true,set={rows=rows[:]}}}}
+    defer {f.app.assets=nil;f.app.records={};f.info.records=nil}
+    for row in ([]struct {method,params,want:string}{
+        {"play.check",`{"conditions":[
+            {"entity":"Hero","field":"@probe.health","compare":"Equal","number":3},
+            {"entity":"Foe","field":"@probe.health","compare":"Gone"},
+            {"entity":"Hero","field":"@probe.item.apple","compare":"Equal","value":true},
+            {"entity":"Hero","field":"Probe_Health.points","compare":"Equal","number":3}
+        ]}`,"passed"},
+        {"play.step",`{"for":5,"until":[
+            {"entity":"Hero","field":"@probe.score","compare":"Equal","number":2},
+            {"storage":"Probe_Score","field":"points","compare":"Equal","number":2}
+        ]}`,"met"},
+    }) {
+        err,text:=probe_call(f,row.method,row.params)
+        testing.expectf(t,err.code==0 && api.json_member(text,row.want)=="true","%v %s",err,text)
+    }
+    err,_:=probe_call(f,"play.check",
+        `{"conditions":[{"entity":"Foe","field":"@probe.bad","compare":"Gone"}]}`)
+    testing.expect(t,err.code==api.INVALID_PARAMS && strings.contains(err.message,"@probe.bad"))
 }
 
 @(test)

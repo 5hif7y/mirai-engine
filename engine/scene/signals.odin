@@ -48,6 +48,7 @@ Signal_Events :: struct {using queue:core.Events(Signal)}
 
 SIGNALS_PER_TICK :: 1024
 
+// Send an action to a receiver such as Mover. Activate with an index selects a point.
 signal :: proc(requests:^Signal_Requests,target:core.Entity,action:Signal_Action,index:i32=-1,
                component:=SIGNAL_ANY,source:=core.NONE) -> bool {
     if requests==nil {return false}

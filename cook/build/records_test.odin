@@ -322,6 +322,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
     if !testing.expect_value(t,err,serial.Schema_Error.None) {return}
     defer serial.schema_destroy(&schema)
     unlocked:=[]struct{library,name,want:string}{
+        {"physics","Character",`"mass": 80`},
         {"input","Mount",`"exit_count": 1`},
         {"volume","Spline",`"count": 2`},
         {"navigation","Nav_Area",`"area": "blocked"`},
@@ -340,7 +341,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
         testing.expectf(t,e.type!=serial.TYPE_NONE,"%s.%s has no schema type",e.library,e.name)
         if e.default_unavailable {
             unavailable+=1
-            testing.expectf(t,(e.library=="physics" && e.name=="Character") || (e.library=="destruct" && e.name=="Destructible"),
+            testing.expectf(t,e.library=="destruct" && e.name=="Destructible",
                 "unexpected unavailable default: %s.%s",e.library,e.name)
             continue
         }
@@ -362,7 +363,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
     for ok,i in found {
         testing.expectf(t,ok,"expected %s.%s in schema",unlocked[i].library,unlocked[i].name)
     }
-    testing.expect_value(t,unavailable,2)
+    testing.expect_value(t,unavailable,1)
 }
 
 @(test)

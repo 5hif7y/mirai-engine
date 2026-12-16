@@ -25,7 +25,7 @@ import "mirai:std/serial"
 // method that edits the scene is one transaction of the history: one step of
 // undo, or nothing at all when any part of it fails.
 
-API_VERSION :: "23"
+API_VERSION :: "24"
 API_INSTRUCTIONS :: "Mirai editor. " + api.MCP_INSTRUCTIONS +
     " Use engine_describe to find methods and call to run them. scene.inspect gives entity IDs."
 API_METHOD_CAPACITY :: 384 // methods registered by the editor and its plugins; the server adds engine.describe
@@ -296,6 +296,7 @@ api_registrations :: proc(s:^Session,st:^Api_State) {
     st.server.assets={s,asset_text_resolve}
     st.server.transaction,st.server.user=api_server_transaction,s
     st.server.plugin_card=api_plugin_card
+    st.server.search_project=describe_search
     api_plugins_set(s,st)
     api_methods_register(s,st)
     author_register(s,st)

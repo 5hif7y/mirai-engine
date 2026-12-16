@@ -2,6 +2,7 @@ package build
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:odin/ast"
 import "core:odin/parser"
 import "core:odin/tokenizer"
@@ -661,6 +662,79 @@ package_read :: proc(g:^Generator,pkg:^Package) {
             pkg.used=true
         }
     }
+}
+
+// Search public runtime signatures and their documentation without checking bodies.
+// One malformed game file must not hide the declarations in the other files.
+world_search :: proc(p:^project.Project,query:string,need_types:bool,
+                     allocator:=context.temp_allocator) -> (types,helpers:[]string) {
+    context.allocator=context.temp_allocator
+    g:Generator
+    packages_find(&g,p)
+    arena:virtual.Arena
+    if virtual.arena_init_growing(&arena)!=nil {return}
+    defer virtual.arena_destroy(&arena)
+    declarations:=make([dynamic]string,allocator)
+    procs:=make([dynamic]string,allocator)
+    signatures:=make([dynamic]string,allocator)
+    words:=strings.fields(query)
+    parts:=project.PART_NAMES
+    for pkg in g.packages {
+        // A plugin exposes its runtime package. Subpackages include private
+        // implementations such as the physics solver.
+        if pkg.editor || pkg.plugin>=0 && os.base(pkg.folder)!=parts[.Runtime] {continue}
+        virtual.arena_free_all(&arena)
+        context.allocator=virtual.arena_allocator(&arena)
+        context.temp_allocator=context.allocator
+        errors:=make([dynamic]string)
+        _,files,_:=sources_read(pkg.folder,&errors)
+        for file in files {
+            if file.syntax_error_count!=0 || file.pkg_name=="" {continue}
+            private:=false
+            for tag in file.tags {
+                private||=strings.has_prefix(strings.trim_space(tag.text),"#+private")
+            }
+            if private {continue}
+            for stmt in file.decls {
+                d,ok:=stmt.derived.(^ast.Value_Decl)
+                if !ok || d.is_mutable || len(d.names)!=1 || len(d.values)!=1 {continue}
+                attrs:=attributes_read(d.attributes[:])
+                if "private" in attrs || "step" in attrs {continue}
+                name:=ident_name(d.names[0])
+                if need_types && ("component" in attrs || "storage" in attrs || "record" in attrs) {
+                    line:=fmt.tprintf("%s (%s)",name,file.pkg_name)
+                    if desc:=attrs["description"];desc!="" {line=fmt.tprintf("%s: %s",line,desc)}
+                    for word in words {
+                        if base.contains_fold(line,word) {
+                            append(&declarations,strings.clone(line,allocator))
+                            break
+                        }
+                    }
+                }
+                lit,is_proc:=d.values[0].derived.(^ast.Proc_Lit)
+                if !is_proc || lit.type==nil {continue}
+                signature:=expr_text(file,&lit.type.node)
+                line:=fmt.tprintf("%s.%s :: %s",file.pkg_name,name,signature)
+                direct:=base.contains_fold(fmt.tprintf("%s.%s",file.pkg_name,name),query)
+                if !direct && d.docs!=nil {
+                    for comment in d.docs.list {
+                        if base.contains_fold(comment.text,query) {direct=true;break}
+                    }
+                }
+                if !direct && !base.contains_fold(signature,query) {continue}
+                group:=direct ? &procs : &signatures
+                append(group,strings.join(strings.fields(line)," ",allocator))
+            }
+        }
+    }
+    append(&procs,..signatures[:])
+    MAX_HELPERS :: 32
+    if len(procs)>MAX_HELPERS {
+        more:=len(procs)-MAX_HELPERS
+        resize(&procs,MAX_HELPERS)
+        append(&procs,fmt.aprintf("... %d more. Narrow the search by name.",more,allocator=allocator))
+    }
+    return declarations[:],procs[:]
 }
 
 // A component the sources of a package declare, as a scene would name it.

@@ -12,7 +12,7 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-RPC_USAGE :: "rpc <method> [key=value...|json|-|--file F] [--select FIELDS] [--wait-until CONDITION] | rpc describe [plugin|method|prefix|method...|--search word...] [--project P|--port N] [--timeout S] [--client NAME]"
+RPC_USAGE :: "rpc <method> [key=value...|json|-|--file F] [--select FIELDS] [--wait-until CONDITION] | rpc describe [plugin|method|prefix|method...|--search word...] [--offline] [--project P|--port N] [--timeout S] [--client NAME]"
 
 RPC_RESTART_PAUSE :: 250*time.Millisecond // between the calls of a --wait-until whose editor restarts
 RPC_WAIT_MARGIN_MS :: 5000 // a --wait-until reads the answer past its limit: the server says what it last saw
@@ -404,8 +404,17 @@ rpc_hint :: proc(err:api.Error) -> api.Error {
 // params and their result.
 @(private="file")
 rpc_describe :: proc(connection:Connection,args:[]string) -> int {
-    if len(args)>0 && args[0]=="--search" {return describe_search(connection,args[1:])}
-    listing,err,called:=describe_call(connection,"{}")
+    target:=Describe_Target{connection=connection}
+    args:=args
+    for arg,i in args {
+        if arg!="--offline" {continue}
+        target.offline=true
+        copy(args[i:],args[i+1:])
+        args=args[:len(args)-1]
+        break
+    }
+    if len(args)>0 && args[0]=="--search" {return describe_search(&target,args[1:])}
+    listing,err,called:=describe_call(&target,"{}")
     if !called {return rpc_fail(err)}
     if len(args)==0 {
         fmt.print(rpc_describe_list_text(listing))
@@ -415,22 +424,32 @@ rpc_describe :: proc(connection:Connection,args:[]string) -> int {
     if len(args)>1 {
         names:=make([]string,len(args),context.temp_allocator)
         for arg,i in args {names[i]=serial.text_quote(arg)}
-        result,err,called=describe_call(connection,fmt.tprintf(`{{"methods":[%s]}}`,strings.join(names,",",context.temp_allocator)))
+        result,err,called=describe_call(&target,fmt.tprintf(`{{"methods":[%s]}}`,strings.join(names,",",context.temp_allocator)))
         if !called {return rpc_fail(err)}
         fmt.print(rpc_describe_text(result,""))
         return 0
     }
     name:=args[0]
-    key:=rpc_describe_is_plugin(listing,name)?"plugin":"prefix"
-    params:=fmt.tprintf(`{{"%s":%s}}`,key,serial.text_quote(name))
-    if slice.contains(rpc_listed_names(listing),name) {params=fmt.tprintf(`{{"methods":[%s]}}`,serial.text_quote(name))}
-    result,err,called=describe_call(connection,params)
-    if !called {
-        if err.code!=api.INVALID_PARAMS || key=="plugin" {return rpc_fail(err)}
-        // No method is named so: what says the word.
-        fmt.eprintfln("mirai rpc describe: no method starts with '%s'; what says it:",name)
-        return describe_search(connection,{name})
+    params:string
+    methods:=rpc_listed_names(listing)
+    switch {
+    case slice.contains(methods,name):
+        params=fmt.tprintf(`{{"methods":[%s]}}`,serial.text_quote(name))
+    case rpc_describe_is_plugin(listing,name):
+        params=fmt.tprintf(`{{"plugin":%s}}`,serial.text_quote(name))
+    case:
+        prefix:=false
+        for method in methods {
+            if strings.has_prefix(method,name) {prefix=true;break}
+        }
+        if !prefix {
+            fmt.eprintfln("mirai rpc describe: no method starts with '%s'. Searching the project.",name)
+            return describe_search(&target,{name})
+        }
+        params=fmt.tprintf(`{{"prefix":%s}}`,serial.text_quote(name))
     }
+    result,err,called=describe_call(&target,params)
+    if !called {return rpc_fail(err)}
     fmt.print(rpc_describe_text(result,name))
     return 0
 }

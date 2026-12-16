@@ -34,6 +34,11 @@ Use `position.y` or `position.1` for a coordinate and `items.0` or `items[0]` fo
 element. Find component and storage names with `component.list` and `scene.inspect` with
 `"world": "Game"`.
 
+An entity field can also use a UI binding supplied by an active plugin. For example,
+`{"entity":"Player","field":"@ability.health","compare":"Above","value":0}` checks health.
+Use `@inventory.count.apple` for the count of the item named `apple`. An unknown binding
+is an error. A binding with no value for that entity reads as absent.
+
 For values, `Equal` and `Not_Equal` compare scalars. `Below`, `At_Most`, `Above`, and
 `At_Least` order numbers. `Approx` uses absolute tolerance for a number or each coordinate of
 a numeric vector. `Contains` checks for a substring in text. Use a JSON literal with `value`;

@@ -5,6 +5,7 @@ import "mirai:host/uitree"
 
 import "core:fmt"
 import "core:log"
+import "core:math"
 import "core:math/linalg"
 import "core:os"
 import "core:slice"
@@ -933,6 +934,35 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     removed,why2:=ui_write(&p,shell,`[{"node":"audio","remove":true},{"node":"Audio","remove":true}]`,patch=true)
     testing.expect(t,why2=="",why2)
     testing.expect_value(t,removed.removed,3)
+}
+
+@(test)
+offline_character_defaults_survive_scene_and_prefab_writes :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"character")
+    if !copied {return}
+    context.allocator=context.temp_allocator
+    input:=project.path(root,"character.json")
+    for kind in ([]string{"Scene","Prefab"}) {
+        path:=fmt.tprintf("arena/Walker.%s",strings.to_lower(kind))
+        data:=fmt.tprintf(`{{"kind":%q,"entities":[{{"name":"Walker",`+
+            `"components":{{"Character":{{"push_force":321}}}}}}]}}`,kind)
+        if !testing.expect(t,os.write_entire_file(input,data)==nil) {return}
+        written:=author_run("--project",root,"--engine",engine,"scene","write",path,input)
+        if !testing.expect(t,written.code==0,written.err) {continue}
+        types:asset.Types
+        asset.types_init(&types)
+        defer asset.types_destroy(&types)
+        saved:asset.Scene
+        disk:=project.path(root,"assets",path)
+        if !testing.expect_value(t,asset.scene_load(&saved,&types,disk),asset.Error.None) {continue}
+        defer asset.scene_destroy(&saved)
+        Character :: struct {mass,push_force,gravity_scale,density,max_slope,up_speed:f32}
+        ids:=asset.scene_ids(&saved)
+        if !testing.expect_value(t,len(ids),1) {continue}
+        v,found:=asset.scene_get(&saved,ids[0],"Character",Character)
+        testing.expectf(t,found && v==Character{80,321,1,985,0.25*math.PI,math.PI},
+                        "%s: %v",path,v)
+    }
 }
 
 @(test)

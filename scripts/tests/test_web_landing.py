@@ -1,4 +1,4 @@
-"""Check the public landing contract and exercise both routes without a live hub."""
+"""Check the public landing contract and exercise the routes without a live hub."""
 
 from pathlib import Path
 import re
@@ -19,9 +19,14 @@ def test_public_routes_and_private_codes():
     assert '/api/v1/play/' in JS and '/api/v1/games/' in JS
     assert '/releases/' in JS and '/artifacts/' in JS and '/join' in JS
     assert 'navigator.clipboard.writeText(join_code)' in JS
-    assert 'clipboard.read' not in JS
+    assert JS.count("clipboard") == 1 and "clipboard" not in HTML
     assert 'readonly id="code"' in HTML and "Copy join code" in HTML
     assert "Paste and join" in HTML and "BLAKE3" in HTML
+    assert HTML.index("Direct peers learn network addresses") < HTML.index('id="download"')
+    assert "A team invite grants project rights" in HTML
+    assert "Projects &gt; Team &gt; Join" in HTML and 'mirai kai join "$invite"' in HTML
+    assert "mirai-engine/mirai/releases" in HTML and "docs/game" in HTML
+    assert 'href="/games/"' in HTML
     assert "no-referrer" in HTML
     assert not re.search(r"localStorage|sessionStorage|innerHTML|console\.", JS)
     assert "link.download = filename(game)" in JS
@@ -36,16 +41,16 @@ def test_public_routes_and_private_codes():
 
 def test_caddy_skips_invite_logs_and_proxies_only_the_api():
     assert "handle /api/*" in CADDY and "reverse_proxy 127.0.0.1:8080" in CADDY
-    assert "@invites path /play/* /api/v1/play/*" in CADDY
+    assert "@invites path /play/* /api/v1/play/* /join/*" in CADDY
     assert "log_skip @invites" in CADDY
     assert "request>headers>Referer delete" in CADDY
-    assert "/games/* /play/*" in CADDY and "rewrite * /index.html" in CADDY
+    assert "/games/* /play/* /join/*" in CADDY and "rewrite * /index.html" in CADDY
     assert "auto_https off" not in CADDY
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="JavaScript runtime unavailable")
-@pytest.mark.parametrize("route", ["games", "play"])
-def test_download_admission_and_retry(route):
+@pytest.mark.parametrize("route", ["home", "lookup", "team", "invalid", "games", "play"])
+def test_landing_routes(route):
     script = r"""
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
@@ -58,7 +63,11 @@ const route = process.argv[1];
 const token = "c".repeat(64);
 const game_id = "a".repeat(32);
 const release_id = "b".repeat(32);
-const endpoint = route === "play" ? "/play/" + token : "/games/" + game_id;
+const invite = "kai8" + "x".repeat(200);
+const endpoint = {
+  home: "/", lookup: "/games/", team: "/join/" + invite, invalid: "/join/" + token,
+  play: "/play/" + token, games: "/games/" + game_id
+}[route];
 const game = {
   game_id, release_id, publisher: "Studio", active: true, guests_allowed: true,
   joining_open: true, current_players: 1, max_players: 2, route_hints: {has_ipv6:true},
@@ -93,8 +102,36 @@ const context = {
 vm.runInNewContext(require("node:fs").readFileSync("play.js","utf8"),context);
 (async () => {
   await new Promise(setImmediate);
-  assert.equal(requests.length,1);
   assert.equal(downloads.length,0);
+  assert.deepEqual(copies,[]);
+  assert.equal(nodes.home.hidden,route !== "home");
+  if (route === "home" || route === "lookup") {
+    assert.equal(nodes.lookup.hidden,false);
+    context.location.assign = url => assert.equal(url,"/games/" + game_id);
+    lookup("gameId").value = game_id.toUpperCase();
+    nodes.lookup.onsubmit({preventDefault() {}});
+    assert.deepEqual(requests,[]);
+    return;
+  }
+  if (route === "team" || route === "invalid") {
+    assert.deepEqual(requests,[]);
+    assert.equal(lookup("team").hidden,route === "invalid");
+    assert.equal(lookup("invite").value,route === "team" ? invite : "");
+    assert.equal(lookup("download").hidden,true);
+    return;
+  }
+  assert.equal(requests.length,1);
+  assert.match(nodes.size.textContent,/bytes/);
+  assert.equal(nodes.digest.textContent,game.artifacts[0].digest);
+  assert.match(nodes.command.textContent,/^b3sum mirai-/);
+  if (route === "play") {
+    assert.equal(nodes.host.textContent,"Guests allowed");
+    assert.match(nodes.policy.textContent,/without an account/);
+    assert.equal(nodes.download.textContent,"Download and copy code");
+  } else {
+    assert.equal(nodes.kind.textContent,"Latest public release");
+    assert.equal(lookup("match").hidden,true);
+  }
   assert.equal(nodes.download.hidden,false);
   nodes.target.value = "windows_x86_64";
   nodes.target.onchange();
@@ -126,7 +163,14 @@ vm.runInNewContext(require("node:fs").readFileSync("play.js","utf8"),context);
   game.current_players = 1;
   game.guests_allowed = false;
   await nodes.retry.onclick();
-  assert.match(nodes.status.textContent,/disabled/);
+  assert.equal(nodes.host.textContent,"Account-only match");
+  assert.match(nodes.status.textContent,/disabled anonymous guests/);
+  assert.equal(nodes.publicGame.href,"/games/" + game_id);
+  for (const name of ["guest","download","renew","admission","install"]) {
+    assert.equal(nodes[name].hidden,true);
+  }
+  assert.equal(nodes.retry.hidden,false);
+  assert.equal(copies.length,3);
   ended = true;
   await nodes.retry.onclick();
   assert.match(nodes.status.textContent,/revoked/);

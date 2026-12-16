@@ -1,6 +1,6 @@
 # Point this DNS name at the site and expose ports 80 and 443.
 # Keep the native Kai TCP and UDP listeners separate from the loopback HTTP API.
-games.example.com {
+mirai.example.com {
 	root * /srv/mirai/web
 	log {
 		format filter {
@@ -10,7 +10,7 @@ games.example.com {
 			}
 		}
 	}
-	@invites path /play/* /api/v1/play/*
+	@invites path /play/* /api/v1/play/* /join/*
 	log_skip @invites
 	header {
 		Referrer-Policy no-referrer
@@ -20,7 +20,7 @@ games.example.com {
 	handle /api/* {
 		reverse_proxy 127.0.0.1:8080
 	}
-	@pages path / /games/* /play/*
+	@pages path / /games /games/* /play/* /join/*
 	handle @pages {
 		header Cache-Control no-store
 		rewrite * /index.html

@@ -13,7 +13,7 @@ and restored manifests before starting one writer. Preserve any external service
 """
 
 import argparse
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 import getpass
 import gzip
 import hashlib
@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -35,6 +36,8 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 MAGIC = b"KAI-BACKUP\x01"
 BLOCK = 1 << 20
 GB = 10**9
+ACCOUNTS = "accounts.db"
+SIDECARS = {ACCOUNTS + suffix for suffix in ("-wal", "-shm", "-journal")}
 
 
 def passphrase(args):
@@ -115,11 +118,30 @@ def check_path(name):
         raise ValueError(f"unsafe archive path {name!r}")
 
 
-def inventory(root):
+def check_accounts(path):
+    # Inspect only the archived bytes, without creating WAL sidecars in the restored root.
+    with closing(sqlite3.connect(path.as_uri() + "?immutable=1", uri=True)) as db:
+        if not path.stat().st_size or db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+            raise ValueError("accounts.db failed SQLite integrity_check")
+
+
+def snapshot_accounts(path, snapshot):
+    if not path.stat().st_size:
+        raise ValueError("empty accounts.db")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source:
+        with closing(sqlite3.connect(snapshot)) as target:
+            source.backup(target)
+    check_accounts(snapshot)
+
+
+def inventory(root, snapshot=None):
     if not (root / "key").is_file() or (root / "key").stat().st_size != 64:
         raise ValueError("expected a 64-byte Kai key under --root")
     if not (root / "state").is_dir():
         raise ValueError("missing state directory")
+    for name in SIDECARS:
+        if (root / name).is_symlink():
+            raise ValueError(f"symlink under Kai root {name!r}")
     files, dirs = {}, []
     for parent, folders, names in root.walk(on_error=raise_io):
         for leaf in folders + names:
@@ -130,7 +152,12 @@ def inventory(root):
                 raise ValueError(f"symlink under Kai root {name!r}")
             if path.is_dir():
                 dirs.append(name)
+            elif name in SIDECARS:
+                continue
             elif path.is_file():
+                if name == ACCOUNTS and snapshot is not None:
+                    snapshot_accounts(path, snapshot)
+                    path = snapshot
                 with path.open("rb") as source:
                     digest = hashlib.file_digest(source, "sha256").hexdigest()
                 files[name] = {"size": path.stat().st_size, "sha256": digest}
@@ -143,7 +170,7 @@ def raise_io(error):
     raise error
 
 
-def write_tar(root, manifest, encrypted):
+def write_tar(root, manifest, encrypted, snapshot):
     with gzip.GzipFile(filename="", mode="wb", fileobj=encrypted, mtime=0) as gz:
         with tarfile.open(mode="w|", fileobj=gz, bufsize=BLOCK) as tar:
             for name in manifest["dirs"]:
@@ -153,7 +180,8 @@ def write_tar(root, manifest, encrypted):
             for name, data in sorted(manifest["files"].items()):
                 info = tarfile.TarInfo(name)
                 info.size, info.mode = data["size"], 0o600
-                with (root / name).open("rb") as source:
+                path = snapshot if name == ACCOUNTS else root / name
+                with path.open("rb") as source:
                     tar.addfile(info, source)
     encrypted.emit(encrypted.pending)
 
@@ -166,6 +194,8 @@ def parse_manifest(raw):
     if not isinstance(files, dict) or not isinstance(dirs, list) or "state" not in dirs:
         raise ValueError("invalid inventory")
     for name, data in files.items():
+        if name in SIDECARS:
+            raise ValueError(f"unexpected SQLite sidecar {name!r}")
         if not isinstance(data, dict) or not isinstance(data.get("size"), int):
             raise ValueError("invalid file metadata")
         digest = data.get("sha256")
@@ -225,13 +255,14 @@ def backup(args):
         if path.resolve().is_relative_to(root):
             raise ValueError("write backup and manifest outside the Kai root")
     secret = passphrase(args)
-    manifest = inventory(root)
-    raw = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
-    with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
+    with tempfile.TemporaryDirectory(dir=args.out.parent.resolve()) as tmp:
+        snapshot = Path(tmp) / ACCOUNTS
+        manifest = inventory(root, snapshot)
+        raw = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
         archive = Path(tmp) / "backup"
         with archive.open("xb") as output:
             os.fchmod(output.fileno(), 0o600)
-            write_tar(root, manifest, Encrypt(output, secret, raw))
+            write_tar(root, manifest, Encrypt(output, secret, raw), snapshot)
         verify(archive, secret, raw)
         with args.manifest.open("xb") as output:
             os.fchmod(output.fileno(), 0o600)
@@ -268,6 +299,8 @@ def restore(args):
         stage = Path(tmp) / "root"
         stage.mkdir(mode=0o700)
         manifest = verify(args.archive, secret, args.manifest.read_bytes(), stage)
+        if ACCOUNTS in manifest["files"]:
+            check_accounts(stage / ACCOUNTS)
         headroom(manifest, args.max_cache_quota_gb, stage)
         stage.rename(dest)
         if args.verify_bin:
@@ -287,7 +320,11 @@ def restore(args):
 def compare_heads(args):
     def heads(path):
         files = parse_manifest(path.read_bytes())["files"]
-        return {name: data["sha256"] for name, data in files.items() if name.startswith("state/")}
+        return {
+            name: data["sha256"] for name, data in files.items()
+            if name.startswith(("state/", "releases/"))
+            and not name.startswith(("releases/objects/", "releases/uploads/"))
+        }
 
     before, after = heads(args.before), heads(args.after)
     for name in sorted(before.keys() | after.keys()):
@@ -323,7 +360,8 @@ def main():
     except InvalidTag:
         parser.error("authentication failed (passphrase, archive or manifest)")
     except (
-        OSError, EOFError, ValueError, tarfile.TarError, zlib.error, subprocess.SubprocessError
+        OSError, EOFError, ValueError, sqlite3.Error, tarfile.TarError, zlib.error,
+        subprocess.SubprocessError,
     ) as error:
         parser.error(str(error))
 

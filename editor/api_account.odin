@@ -102,6 +102,7 @@ Account_Task :: struct {
     friends:Api_Friends,
     invites:Api_Match_Invites,
     labels:Account_Labels,
+    match_title,match_details:string,
 }
 
 account_task_free :: proc(q:^Account_Task) {
@@ -153,6 +154,10 @@ account_worker :: proc(q:^Account_Task) {
     defer remote.session_close(&l)
     q.error=remote.session_open(&l,q.params.server,q.identity,&q.cancel)
     q.identity={}
+    if q.error==.None && (q.method=="match.inspect" || q.method=="match.play") {
+        q.why=match_worker(q,&l)
+        return
+    }
     if q.error==.None {q.error=account_execute(q,&l)}
     if q.ticket==0 && q.me.user_id!="" {account_labels(q)}
     if q.error!=.None {q.why=fmt.tprintf("%s %s",vcs.error_text(q.error),l.why)}

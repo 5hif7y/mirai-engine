@@ -200,12 +200,6 @@ release_save :: proc(path:string,state:Release_State) -> bool {
     return e==nil && serial.file_write_atomic(path,data)==.None
 }
 
-release_target :: proc() -> kai.Release_Target {
-    when ODIN_OS==.Windows {return .Windows_X86_64}
-    else when ODIN_OS==.Darwin {return .Darwin_Arm64}
-    else {return .Linux_X86_64}
-}
-
 release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Release_Result,why:string) {
     a:=context.temp_allocator
     file:=project.path(owner,project.PROJECT_FILE,allocator=a)
@@ -326,7 +320,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     crypto.rand_bytes(m.release_id[:])
     base.text_set(m.engine_version[:],project.ENGINE_VERSION)
     item:=&m.artifacts[0]
-    item.target=release_target()
+    item.target=build.release_target()
     item.digest,item.archive_hash=store.Hash(info.digest),store.Hash(info.digest)
     item.size=i64le(info.archive_bytes)
     base.text_set(item.entry[:],info.entry_path)
@@ -377,50 +371,16 @@ release_upload_archive :: proc(l:^remote.Session,m:^kai.Release_Manifest,path:st
 release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,p:Release_Options) -> (
     r:Release_Result,why:string,
 ) {
-    a:=context.temp_allocator
-    target:=release_target()
-    item:^kai.Release_Artifact
-    for &x in m.artifacts[:m.artifact_count] {if x.target==target {item=&x}}
-    if item==nil {return {},fmt.tprintf("This release has no build for %v",target)}
-    r.game_id,r.release_id=release_hex(m.game_id[:]),release_hex(m.release_id[:])
-    r.publisher=release_hex(m.publisher[:])
-    r.server=strings.clone(l.server,a)
-    r.visibility=m.visibility==.Public?"public":"private"
-    root:=p.install_root
-    if root=="" {
-        root,_=project.user_data_folder(project.USER_ORGANIZATION,"Games",a)
-        if root=="" {return {},"Pass --install-root with a writable folder"}
-    }
-    dir:=build.release_install_dir(root,r.game_id,r.release_id,a)
-    saves:=build.release_saves_dir(root,r.game_id,a)
-    if dir=="" || saves=="" {return {},"Invalid installation path"}
-    entry:=base.text_get(item.entry[:])
-    expected:=blake3.Hash(item.digest)
-    if item.archive_hash!=item.digest {return {},"Manifest archive digest mismatch"}
-    if _,e:=os.lstat(dir,a);e==.Not_Exist {
-        if os.make_directory_all(root)!=nil && !os.is_dir(root) {return {},"Cannot create install root"}
-        stage,se:=os.make_directory_temp(root,"download-*",a)
-        if se!=nil {return {},"Cannot stage game archive"}
-        defer os.remove_all(stage)
-        archive:=project.path(stage,"game.mrel",allocator=a)
-        if err:=remote.release_download_to_file(l,m,target,archive,kai.RELEASE_BYTES_MAX);
-           err!=.None {return {},kai.error_text(err)}
-        if verify:=build.release_verify_archive(archive,expected);verify!=.None {
-            return {},fmt.tprintf("Archive verification failed: %v",verify)
-        }
-        if extract:=build.release_extract_safe(archive,expected,dir,i64(item.size),1000000);
-           extract!=.None {return {},fmt.tprintf("Cannot install game: %v",extract)}
-    }
-    // Recreate the exact signed stream, including the executable bit and entry index.
-    if digest,ok:=build.release_inputs_fingerprint(dir,entry);!ok || digest!=expected {
-        return {},fmt.tprintf("Installed files failed verification. Move %s aside and retry.",dir)
-    }
-    if os.make_directory_all(saves)!=nil && !os.is_dir(saves) {return {},"Cannot create saves folder"}
-    r.installed_dir,r.saves_dir,r.can_play,r.action=dir,saves,true,"Play Build"
+    game,err:=build.release_install(l,m,p.install_root)
+    if err!="" {return {},err}
+    r.game_id,r.release_id,r.server=game.game_id,game.release_id,game.server
+    r.publisher,r.visibility=game.publisher,game.visibility
+    r.installed_dir,r.saves_dir=game.installed_dir,game.saves_dir
+    r.can_play,r.action=true,"Play Build"
     if !p.no_launch {
-        exe:=project.path(dir,entry,allocator=a)
-        _,err:=subprocess.detached({command={exe,"--saves-dir",saves},working_dir=dir})
-        if err!=nil {return {},fmt.tprintf("Cannot launch %s: %v",exe,err)}
+        _,e:=subprocess.detached({command={game.exe,"--saves-dir",game.saves_dir},
+                                  working_dir=game.installed_dir})
+        if e!=nil {return {},fmt.tprintf("Cannot launch %s: %v",game.exe,e)}
     }
     return r,""
 }

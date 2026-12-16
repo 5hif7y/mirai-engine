@@ -110,6 +110,7 @@ Projects_View :: enum u8 {
     Recent,      // the projects opened on this machine
     All,         // every project discovered on this machine, then the org repositories not pulled
     Team,        // the Team view in place of the list (kai_launcher.odin)
+    Multiplayer,
     New_Project, // the form of a new project
 }
 
@@ -216,7 +217,7 @@ projects_view_set :: proc(s:^Session,view:Projects_View) {
     if p.view==.Recent || p.view==.All {p.back=p.view}
     p.view,p.scroll=view,0
     if projects_list(p)!=list {projects_rows_read(s)}
-    if view==.Team {
+    if view==.Team || view==.Multiplayer {
         kai_team_open(s)
         if s.kai!=nil && s.kai.team!=nil {s.kai.team.screen=Kai_Team_Cards{}}
     }
@@ -1156,12 +1157,16 @@ projects_content :: proc(s:^Session,popup:bool) {
     open:=false
     if p.view==.All {kai_team_open(s)}
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_y=.Center}) {
-        list:=p.view!=.Team
+        list:=p.view!=.Team && p.view!=.Multiplayer
         if ui.button(ctx,ui.id(ctx,"projects_tab_recent"),{label="Recent",variant="toggle",active=p.view==.Recent,height=30,disabled=busy}).clicked {projects_view_set(s,.Recent)}
         // A tab's count goes inside it, after its title: the projects here and those of the orgs not pulled.
         if ui.button(ctx,ui.id(ctx,"projects_tab_all"),{label="All projects",detail=projects_count_text(p.all_count+projects_unpulled_count(s)),variant="toggle",active=p.view==.All,height=30,disabled=busy}).clicked {projects_view_set(s,.All)}
         if ui.button(ctx,ui.id(ctx,"projects_team"),{label="Team",icon=ui.icon_user(u8(User_Icon.Users)),variant="toggle",active=p.view==.Team,height=30}).clicked {
             projects_view_set(s,p.view==.Team?p.back:.Team)
+        }
+        if ui.button(ctx,ui.id(ctx,"projects_matches"),{label="Multiplayer",variant="toggle",
+            active=p.view==.Multiplayer,height=30,disabled=busy}).clicked {
+            projects_view_set(s,.Multiplayer)
         }
         ui.spacer(ctx)
         cooling:=projects_refresh_cooling(p)
@@ -1169,14 +1174,19 @@ projects_content :: proc(s:^Session,popup:bool) {
             p.refreshed_at=time.tick_now()
             kai_team_refresh(s)
         }
-        search:=ui.id(ctx,"projects_search")
-        named_add(g,search)
-        if ui.box(ctx,{width=ui.fixed(160),height=ui.fixed(30)}) {
-            ui.text_field(ctx,search,p.search[:],&p.search_length,{placeholder="Search",icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=30,text={size=ui.metric(ctx,"font")}})
+        if p.view!=.Multiplayer {
+            search:=ui.id(ctx,"projects_search")
+            named_add(g,search)
+            if ui.box(ctx,{width=ui.fixed(140),height=ui.fixed(30)}) {
+                ui.text_field(ctx,search,p.search[:],&p.search_length,{placeholder="Search",
+                    icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=30,
+                    text={size=ui.metric(ctx,"font")}})
+            }
         }
         if list && ui.button(ctx,ui.id(ctx,"projects_open"),{label="Open",variant="accent",width=72,height=30,center=true,disabled=busy || projects_chosen(p)<0}).clicked {open=true}
         if popup && ui.icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,28).clicked {projects_hide(s)}
     }
+    if p.view==.Multiplayer {projects_matches(s);return}
     if p.view==.Team {
         projects_team_build(s,projects_content_width(s,popup))
         projects_error_build(s)

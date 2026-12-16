@@ -186,7 +186,27 @@ live:
 - Cross-build static Linux ARM64 binary (requires `ld.lld`):
   `mirai build kai --target linux_arm64` -> `bin/mirai-kai-linux-arm64` (pinned musl, zero runtime
   dependencies). Store requires local ext4/xfs (never overlayfs or NFS).
-- Open TCP `7350` (Noise — no TLS needed) and UDP `7350` (live-session echo).
+- Open TCP `7350` (Noise — no TLS needed) and UDP `7350` (live-session and Play echo).
+
+For a restricted Play pilot, back up the existing state and keep the same server key, root,
+storage and account configuration. Use `mirai-play/2` on the hub, launcher and game.
+Append these arguments to the existing service, replacing both placeholders.
+
+```text
+--play-port 7351 --public-play HOST:7351 --release-allow PUBLISHER_DEVICE_PUBLIC_KEY_HEX
+```
+
+Allow inbound TCP 7351 and retain TCP and UDP 7350. Use only the approved device's public
+Ed25519 key from its account device list. Leave unrestricted releases and relay disabled.
+No HTTP listener is needed for the native launcher. Restart the service and confirm that
+a second, unlisted device cannot upload. Use a disposable public build to test before
+publishing game content. Removing these arguments and restarting disables new uploads and
+Play coordination. Existing public releases remain public.
+
+Set `MIRAI_KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` in the launcher, or enter the pinned
+server in Team. Play defaults to the same hostname on TCP 7351. For another address set
+`MIRAI_PLAY_SERVICE=HOST:PORT` to the endpoint in the published build. A match code cannot
+change either the configured address or the trusted public key.
 
 ```ini
 [Unit]

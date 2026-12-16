@@ -11,6 +11,7 @@ import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
+import wire "mirai:net"
 import "mirai:std/serial"
 import "mirai:ui"
 
@@ -281,4 +282,28 @@ account_team_codes_and_pending :: proc(t:^testing.T) {
     testing.expect_value(t,account_match_url(server,token),
                          fmt.tprintf("https://127.0.0.1/play/%s",token))
     testing.expect_value(t,account_match_url(server,"../other"),"")
+    projects_view_set(s,.Multiplayer)
+    for _ in 0..<2 {
+        ui.frame_begin(&ctx,{size={880,560},pointer_absent=true})
+        if ui.box(&ctx,{width=ui.fixed(620),height=ui.fixed(440)}) {projects_matches(s)}
+        result:=ui.frame_end(&ctx)
+        testing.expect(t,!result.overflow && ctx.stats.layout_errors==0)
+    }
+    _,paste:=ui.widget_rect(&ctx,ui.id(&ctx,"matches_action",0))
+    testing.expect(t,paste)
+}
+
+@(test)
+friend_tokens_copy_as_play_codes :: proc(t:^testing.T) {
+    hub:=vcs.Key{0=7}
+    token:=[32]u8{0=9}
+    server:=vcs.server_text("127.0.0.1:7350",hub,context.temp_allocator)
+    text:=match_code(server,ka.hex(token[:]))
+    code,ok:=wire.play_code_decode(text)
+    testing.expect(t,ok && code.token==token && code.hub_key==wire.Key(hub))
+    hub[0]+=1
+    other:=vcs.server_text("127.0.0.1:7350",hub,context.temp_allocator)
+    _,why:=match_resolve(other,text)
+    testing.expect(t,strings.contains(why,"another Play service"))
+    testing.expect_value(t,match_code(server,"bad"),"")
 }

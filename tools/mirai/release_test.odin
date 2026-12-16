@@ -181,3 +181,11 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
     _,ids,e:=remote.release_list(&desktop,game)
     testing.expect(t,e==.None && len(ids)==3)
 }
+
+@(test)
+release_build_mode :: proc(t:^testing.T) {
+    for public in ([]bool{true,false}) {
+        args,n:=release_build_args("tool","game","out",public)
+        testing.expect_value(t,args[n-1],public?"--release":"out")
+    }
+}

@@ -311,6 +311,11 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     return release_status(owner,state),""
 }
 
+release_build_args :: proc(tool,owner,shipped:string,public:bool) -> (args:[7]string,n:int) {
+    args={tool,"build","game",owner,"--out",shipped,"--release"}
+    return args,public?len(args):len(args)-1
+}
+
 release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity:kai.Identity,
                              p:Release_Options,state:^Release_State) -> string {
     a:=context.temp_allocator
@@ -321,10 +326,15 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     shipped:=p.shipped
     inputs:=release_sources(owner)
     if inputs=="" {return "Cannot fingerprint the project's game files"}
+    public:=state.visibility=="public"
+    if public && (shipped!="" || p.additional!={}) {
+        fmt.eprintln("Warning: Cannot verify Release mode for external --shipped builds.")
+    }
     if shipped=="" {
         shipped=project.path(stage,"ship",allocator=a)
         tool:=project.path(root,"bin","mirai"+project.EXECUTABLE_SUFFIX,allocator=a)
-        result,out,err,failed:=subprocess.exec({command={tool,"build","game",owner,"--out",shipped}},a)
+        args,n:=release_build_args(tool,owner,shipped,public)
+        result,out,err,failed:=subprocess.exec({command=args[:n]},a)
         if failed!=nil || result.exit_code!=0 {
             return fmt.tprintf("Game build failed: %v %s %s",failed,string(out),string(err))
         }

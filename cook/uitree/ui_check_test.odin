@@ -474,3 +474,41 @@ prompt_and_reaction_records_round_trip_and_reject_bad_references :: proc(t:^test
         ui_check_same(t,&types,data,c.node,false)
     }
 }
+
+@(test)
+marker_and_button_records_validate_in_source_and_binary :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for c in ([]struct{node:string,valid:bool}{
+        {`"kind":"WorldMarker","bind_position":"Hud.point","world_offset":[1,2,3]`,true},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","clamp_to_screen":true,"margin":10`,true},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","world_offset":2`,false},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","vector":{"path":"M0 0L8 2L6 4Z"}`,true},
+        {`"kind":"WorldMarker"`,false},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","bind_position":"Hud.point"`,false},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","margin":-1`,false},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","fade_distance":2,"max_distance":1`,false},
+        {`"kind":"Button","bind_target":"Hud.goal","signal":{"action":"Activate","index":0}`,true},
+        {`"kind":"Button","signal":{"action":"Reset"}`,true},
+        {`"kind":"Button","bind_target":"","signal":{"action":"Reset"}`,false},
+        {`"kind":"Button","signal":{"action":"Toggle","index":0}`,false},
+        {`"kind":"Button","signal":{"action":"Activate","index":-1}`,false},
+        {`"kind":"Button","signal":{"action":"Unlock"}`,false},
+        {`"kind":"Button","signal":{"component":1}`,false},
+        {`"kind":"Button","bind_target":"Hud.goal"`,false},
+        {`"kind":"Text","signal":{"action":"Toggle"}`,false},
+    }) {
+        reading:=ui.Reading{raw=fmt.tprintf(`{{"version":1,"id":"00000000000000410000000000000002",
+            "nodes":[{{%s}}]}}`,c.node)}
+        data,_,ok:=ui.tree_source_read(&reading)
+        if ok {ok=validate(data,nil)==.None}
+        if !testing.expectf(t,ok==c.valid,"%s: %s",c.node,reading.problem) || !ok {continue}
+        ui_check_same(t,&types,data,c.node,true)
+        n:=&data.nodes[0]
+        if n.kind==.Button {n.signal.index=-1}
+        else if n.bind_position.length>0 {n.bind_position.offset=max(u32)}
+        else {n.marker.world_offset.y=math.nan_f32()}
+        ui_check_same(t,&types,data,c.node,false)
+    }
+}

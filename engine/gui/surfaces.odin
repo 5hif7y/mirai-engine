@@ -135,7 +135,8 @@ surface_rect :: proc(app:^host.App,p,count:int) -> [4]f32 {
 @(private)
 surface_input :: proc(repeat:^Pad_Repeat,app:^host.App,settings:UI_Settings,scale:f32,gamepads:[]core.Gamepad,rect:[4]f32,keyboard:bool,gamepad:int) -> (input:ui.Input) {
     input=app.ui_input
-    if app.platform!=nil && platform.window_relative_mouse(app.platform) {input.pointer_absent=true}
+    if app.platform!=nil && platform.window_relative_mouse(app.platform) {input.center_aim=true}
+    if input.center_aim {input.pointer_absent=true}
     if !keyboard {
         input.pointer_absent=true
         input.down,input.pressed,input.released,input.clicks,input.wheel={},{},{},0,{}

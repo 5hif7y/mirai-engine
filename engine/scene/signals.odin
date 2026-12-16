@@ -1,8 +1,9 @@
 package scene
 
 import "mirai:core"
+import "mirai:std/base"
 
-Signal_Action :: enum u8 {Activate,Deactivate,Toggle,Reset}
+Signal_Action :: base.Signal_Action
 Signal_Event :: enum u8 {
     On_Interacted,
     On_Entered,

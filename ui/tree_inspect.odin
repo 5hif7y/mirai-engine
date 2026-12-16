@@ -179,6 +179,8 @@ inspect_bindings :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,values:
         case .Variant: value=expr_eval(inst,values,p.variant,copy).text
         case .Action: value=bound_name(values,local_at(p.action,copy))
         case .Watch: field=p.watch
+        case .Target: value=fmt.tprintf("%x",u64(bound_entity(values,p.target)))
+        case .Position: value=fmt.tprint(bound_position(values,p.position))
         case .Items:
             if node.kind==.List {value=fmt.tprint(tree_list_count(inst,index,values,copy))}
             else {

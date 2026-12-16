@@ -53,7 +53,8 @@ or start with [complete examples](look.md). [Responsive rules](layout.md) adapt 
 - `"wrap":"words"` wraps `Text` or `Rich_Text` to its final width and grows its height.
   `"align_y":"baseline"` on a row aligns texts of different sizes.
 - `variants`: `"variants": {"gold": {"fill": "#ffd700"}}` is a look a node picks with `variant` or
-  `bind_variant`.
+  `bind_variant`. Bind a text or enum field, or an [expression](expressions.md) such as
+  `"bind_variant":"Ship.hull < 0.2 ? 'danger' : 'normal'"`.
 - Use `font` with `regular`, `medium`, `semibold`, `mono` (JetBrains Mono) or a
   [display face](bars-images.md#display-fonts) such as `plugins/fonts/space_grotesk.font`.
   `letter_spacing` is in em. At size 20, `0.1` adds two units per character.
@@ -105,10 +106,9 @@ And a screen that uses it:
                          "loop": "Ping_Pong"}}
 ```
 
-A property (`offset`, `scale`, `rotation`, `opacity`, `color`, `value`, `frame`, `reveal`) goes
-from one value to another; nodes play it with `"events": {"shown": "pulse"}`, and
-the triggers are `shown`, `hidden` and `clicked`. How a node looks hovered, pressed, focused or
-selected is a state of its style with a `transition`, never an animation. Keyed tracks go in
+Animate `offset`, `scale`, `rotation`, `opacity`, `color`, `value`, `frame` or `reveal`. Use
+`"events":{"shown":"pulse"}` for `shown`, `hidden` or `clicked`, or
+[watch a value](feedback.md#reacting-to-a-value). For keyframes, use
 `tracks` (`[{"property": "Scale", "keys": [{"time": 0, "value": [1, 1, 0, 0]}]}]`) and a
 `"kind": "Sequence"` or `"Parallel"` names others in `parts`. A key is the one of a clip of an
 `.anim`: `time`, `value`, `ease` (`Linear`, `Cubic_Out`, `Back_Out`, `Bounce_Out`... the eases of

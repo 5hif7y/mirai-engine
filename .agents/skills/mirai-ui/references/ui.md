@@ -375,12 +375,23 @@ the array unless it supplies one.
 
 Use `ui.binding_accepts` for field compatibility in both the path picker and runtime.
 
+### World markers and button signals
+
+- `WorldMarker` takes exactly one entity or world point. `Game_Source.marker` resolves it against
+  the current player view. Keep its screen live across camera and transform changes. Project in
+  camera-relative coordinates and intersect the inset viewport before dividing by clip w.
+  See [world markers](../../../../docs/game/ui/feedback.md#world-markers).
+- A Button's `Clicked` event captures the bound target of its list item. `engine/gui` checks
+  the handle and queues the [signal](../../../../docs/game/ui/feedback.md#button-signals).
+  An absent binding uses the screen's bound entity. A bound null handle sends nothing.
+
 ### World panels
 
 `world_panel` opens a 3D surface (`Frame.placements`, meter or constant screen-point sizing,
 optional `Billboard`). `Input.ray` hit-tests nearest non-occluded (`depth_test`, `World_Ray.scene`)
 panel when no screen widget captures pointer; `offscreen` panels render to texture
-(`world_panel_aim`). No nesting or tooltips.
+(`world_panel_aim`). `Input.center_aim` routes an unplaced scripted pointer or captured mouse
+through the view center while preserving button edges. No nesting or tooltips.
 
 ## Known limits
 

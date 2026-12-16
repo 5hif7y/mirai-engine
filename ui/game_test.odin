@@ -1,6 +1,7 @@
 package ui
 
 import "core:math"
+import mm "mirai:std/math"
 import "core:testing"
 
 // Bounds of the positions of some vertices.
@@ -462,5 +463,45 @@ progress_segments_fill_whole_cells_with_clear_gaps :: proc(t:^testing.T) {
             want:=0 if i%16>=14 else 255 if i/16>=c.first && i/16<c.first+2 else 96
             testing.expect_value(t,test_pixel(&raster,x,y).r,u8(want))
         }
+    }
+}
+
+@(test)
+world_marker_intersects_each_edge_without_inverting_behind_the_eye :: proc(t:^testing.T) {
+    view:=Marker_View{origin={100,20},size={800,400},view=1,
+        projection=mm.perspective(math.PI/2,2,0.1,100)}
+    options:=Marker{clamp_to_screen=true,margin=20}
+    for c in ([]struct{world:[3]f32,point:[2]f32,angle:f32,off:bool}{
+        {{1,0.5,-2},{100,-50},0,false},
+        {{-3,0,-1},{-380,0},math.PI,true},{{3,0,-1},{380,0},0,true},
+        {{0,2,-1},{0,-180},-math.PI/2,true},{{0,-2,-1},{0,180},math.PI/2,true},
+        {{-1,0,1},{-380,0},math.PI,true},{{0,1,1},{0,-180},-math.PI/2,true},
+        {{1,-1,1},{180,180},math.PI/4,true},{{0,0,1},{0,180},math.PI/2,true},
+        {{1,0,0},{380,0},0,true},
+    }) {
+        p,ok:=marker_project(&view,c.world,options)
+        testing.expectf(t,ok && p.offscreen==c.off &&
+            abs(p.point.x-c.point.x)<0.001 && abs(p.point.y-c.point.y)<0.001 &&
+            abs(math.cos(p.angle-c.angle)-1)<0.001,"%v gave %v",c,p)
+        _,shown:=marker_project(&view,c.world,{})
+        testing.expect(t,shown!=c.off)
+    }
+    for v in ([]f32{math.nan_f32(),math.inf_f32(1),math.inf_f32(-1),max(f32)}) {
+        _,ok:=marker_project(&view,{v,0,-1},options)
+        testing.expect(t,!ok)
+    }
+    for bad in ([][2]f32{{},{800,0},{0,400},{math.nan_f32(),400},{-1,400}}) {
+        broken:=view
+        broken.size=bad
+        _,ok:=marker_project(&broken,{1,1,-1},options)
+        testing.expect(t,!ok)
+    }
+    p,ok:=marker_project(&view,{0,-1,-9},{world_offset={0,1,0},max_distance=10,fade_distance=2})
+    testing.expect(t,ok && p.point=={} && p.distance==9 && p.opacity==0.5)
+    _,ok=marker_project(&view,{0,0,-11},{max_distance=10})
+    testing.expect(t,!ok)
+    for c in ([]struct{meters:f32,label:string}{{0.1,"0 m"},{9.6,"10 m"},{1200,"1200 m"}}) {
+        buf:[64]u8
+        testing.expect_value(t,marker_distance(buf[:],c.meters),c.label)
     }
 }

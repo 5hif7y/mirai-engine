@@ -52,6 +52,8 @@ param_binding :: proc(nodes:[]ui.Tree_Node,param:^ui.Tree_Param) -> (target:ui.N
     case .Bind_Variant: binding=.Variant
     case .Bind_Action: binding=.Action
     case .Bind_Watch: binding=.Watch
+    case .Bind_Target: binding=.Target
+    case .Bind_Position: binding=.Position
     case: return
     }
     for &node,i in nodes {
@@ -264,7 +266,7 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
     if .Image in allowed {append(&props,Ui_Property{"image","asset or image object"})}
     if selected==.Field {append(&props,Ui_Property{"multiline","bool"},Ui_Property{"read_only","bool"})}
     if selected==.Text || selected==.Rich_Text {append(&props,Ui_Property{"selectable","bool"})}
-    if selected==.Image {append(&props,Ui_Property{"vector","path, view, stroke and fill"})}
+    if selected==.Image || selected==.WorldMarker {append(&props,Ui_Property{"vector","path, view, stroke and fill"})}
     if selected==.Split_Pane {append(&props,Ui_Property{"min_pane","number"})}
     if result.children {append(&props,Ui_Property{"children","node array"})}
     if selected==.Button {append(&props,Ui_Property{"set","map of writable paths to expressions, scalars or vectors"})}
@@ -275,6 +277,16 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         label:=fmt.tprintf("%v",fields.types[i].id)
         switch key {
         case "locals","set_first","set_count","responsive": continue
+        case "marker":
+            if selected==.WorldMarker {
+                append(&props,Ui_Property{"world_offset","[3]f32"},Ui_Property{"margin","number"},
+                    Ui_Property{"clamp_to_screen","bool"},Ui_Property{"show_distance","bool"},
+                    Ui_Property{"max_distance","number"},Ui_Property{"fade_distance","number"})
+            }
+            continue
+        case "signal":
+            if selected!=.Button && selected!=.Component {continue}
+            label="action, optional component id and optional Activate index"
         case "index": if selected!=.Switcher && selected!=.Component {continue}
         case "segments": if selected!=.Progress && selected!=.Component {continue}
         case "count": if selected!=.List && selected!=.Component {continue}

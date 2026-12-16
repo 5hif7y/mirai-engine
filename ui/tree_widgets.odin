@@ -334,7 +334,9 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
         if pressed {state.armed=false}
     }
     if clicked {
-        tree_emit(b,{name=node.name,node=i32(index),kind=.Clicked,item=item})
+        click:=Tree_Event{name=node.name,node=i32(index),kind=.Clicked,item=item}
+        if target:=instance.bounds[index].target;target.bound {click.target=bound_entity(values,target)}
+        tree_emit(b,click)
         tree_sound(ctx,base_style,.Press)
         state.clicked=true
         if node.back {b.route={source=node_id,back=true}}

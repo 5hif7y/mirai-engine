@@ -4,6 +4,8 @@ package base
 Entity :: distinct Handle
 ENTITY_NONE :: Entity(0)
 
+Signal_Action :: enum u8 {Activate,Deactivate,Toggle,Reset}
+
 // Persistent identity of an entity inside its scene or prefab. Zero is none.
 Entity_Id :: distinct u64
 

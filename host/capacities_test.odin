@@ -55,3 +55,18 @@ the_marks_of_a_scene_outlive_its_run_grow_only_and_the_oldest_scenes_give_way ::
     capacities_take(full,path)
     testing.expect(t,full.entries[0].scene=={10,0} && full.entries[1].scene==hall && full.entries[1].marks.cull[.Chunks]==80_000,"a scene opened later takes the place of the oldest but the one open")
 }
+
+@(test)
+shipped_capacity_marks_stay_outside_signed_files :: proc(t:^testing.T) {
+    app:=new(App,context.temp_allocator)
+    app.root="installed"
+    app.options="player"
+    testing.expect_value(t,capacities_path(app),
+        project.path(app.options,project.CAPACITY_CACHE,allocator=context.temp_allocator))
+    app.options=""
+    testing.expect_value(t,capacities_path(app),"")
+    testing.expect(t,!capacities_write(&app.capacities,capacities_path(app)))
+    app.engine_root="engine"
+    testing.expect_value(t,capacities_path(app),
+        project.cache_path(app.root,project.CAPACITY_CACHE,allocator=context.temp_allocator))
+}

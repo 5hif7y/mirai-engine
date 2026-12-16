@@ -7,6 +7,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "mirai:cook/build"
 import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
@@ -102,6 +103,13 @@ Account_Task :: struct {
     friends:Api_Friends,
     invites:Api_Match_Invites,
     labels:Account_Labels,
+    match_title,match_details:string,
+    games:[dynamic]Explore_Game,
+    after,next,more_problem:string,
+    pages:^Account_Task, // arenas owning appended pages
+    cover:[]u8,
+    transfer:build.Release_Transfer,
+    removing:^Explore_Game,
 }
 
 account_task_free :: proc(q:^Account_Task) {
@@ -111,17 +119,24 @@ account_task_free :: proc(q:^Account_Task) {
         thread.join(q.worker)
         thread.destroy(q.worker)
     }
+    for page:=q.pages;page!=nil; {
+        next:=page.pages
+        page.pages=nil
+        account_task_free(page)
+        page=next
+    }
     vmem.arena_destroy(&q.arena)
     free(q)
 }
 
 account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket:u64) -> string {
     a:=&t.account
-    if a.codes!=nil {return "Save and confirm your recovery codes first"}
+    directory:=method=="explore.list" || method=="explore.more" || method=="explore.uninstall"
+    if a.codes!=nil && !directory {return "Save and confirm your recovery codes first"}
     if a.task!=nil {return "Finish the current account request first"}
     p:=params
     if p.server=="" {p.server=vcs.default_server()}
-    if _,_,ok:=vcs.server_parse(p.server);!ok {return "Set a server with host:port#key"}
+    if _,_,ok:=vcs.server_parse(p.server);!ok && !directory {return "Set a server with host:port#key"}
     if p.device=="" {p.device=t.team.device}
     if p.device=="" {p.device=kai_typed(t.fields.device[:],t.fields.device_length)}
     if p.device=="" {p.device="My computer"}
@@ -135,6 +150,20 @@ account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket
                         &p.release_id,&p.match_id,&p.invite_token}) {
         x^,e=strings.clone(x^,vmem.arena_allocator(&q.arena))
         if e!=nil {return oom}
+    }
+    if method=="explore.more" {
+        if a.catalog==nil || a.catalog.next=="" {return "Refresh the catalog."}
+        q.after,e=strings.clone(a.catalog.next,vmem.arena_allocator(&q.arena))
+        if e!=nil {return oom}
+    }
+    if method=="explore.play" && a.catalog!=nil {
+        for &row in a.catalog.games {
+            if row.params.game_id!=p.game_id || len(row.cover)==0 {continue}
+            q.cover,e=make([]u8,len(row.cover),vmem.arena_allocator(&q.arena))
+            if e!=nil {return oom}
+            copy(q.cover,row.cover)
+            break
+        }
     }
     q.method,q.params,q.ticket,q.identity=method,p,ticket,t.team.identity
     c:=runtime.default_context()
@@ -151,8 +180,22 @@ account_worker :: proc(q:^Account_Task) {
     context.temp_allocator=vmem.arena_allocator(&q.arena)
     l:remote.Session
     defer remote.session_close(&l)
+    if q.method=="explore.uninstall" {
+        q.identity={}
+        q.why=explore_uninstall(build.release_default_root(),q.params.game_id)
+        return
+    }
+    if q.method=="explore.list" || q.method=="explore.more" || q.method=="explore.play" {
+        q.identity={}
+        q.why=explore_worker(q,&l)
+        return
+    }
     q.error=remote.session_open(&l,q.params.server,q.identity,&q.cancel)
     q.identity={}
+    if q.error==.None && (q.method=="match.inspect" || q.method=="match.play") {
+        q.why=match_worker(q,&l)
+        return
+    }
     if q.error==.None {q.error=account_execute(q,&l)}
     if q.ticket==0 && q.me.user_id!="" {account_labels(q)}
     if q.error!=.None {q.why=fmt.tprintf("%s %s",vcs.error_text(q.error),l.why)}

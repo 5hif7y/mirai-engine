@@ -123,6 +123,7 @@ Editor_Ui_State :: struct {
     projects,launcher,cooling:bool,
     kai:Kai_Workspace_Status,
     team:u64,
+    download:[3]i64,
     hearing:bool,
     invites:int,
     ai,landed,external_status:u64,
@@ -227,6 +228,10 @@ editor_ui_state :: proc(s:^Session,w:core.World_Ref) -> (k:Editor_Ui_State,live:
         k.kai=kai.status
         if t:=kai.team;t!=nil {
             k.team=t.moved
+            if q:=t.account.task;game_transfer_active(q) {
+                k.download={sync.atomic_load(&q.transfer.size),sync.atomic_load(&q.transfer.progress.bytes),
+                            i64(sync.atomic_load(&q.transfer.phase))}
+            }
             live||=kai_job_busy(&t.job) || kai_request_busy(s)
         }
     }

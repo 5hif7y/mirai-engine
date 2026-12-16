@@ -398,6 +398,12 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     windowed:=!options.headless && gpu
     started:=time.tick_now()
     user:=project.user_folder(root,context.temp_allocator)
+    animation_cache:=""
+    if engine_root!="" {
+        animation_cache=project.cache_path(root,project.ANIMATION_CACHE,allocator=context.temp_allocator)
+    } else if user!="" {
+        animation_cache=project.path(user,project.ANIMATION_CACHE,allocator=context.temp_allocator)
+    }
     app,error,cause:=app_create({
         info=info,root=root,engine_root=engine_root,options=user,threads=jobs.THREADS_AUTO,
         // Only a game in a window of its own that no --frames, --input or --capture drives plays for a person.
@@ -408,7 +414,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         fixed_dt=windowed || options.dedicated?0:1.0/60,
         audio=windowed || surfaced?.Device:.None,
         assets_root=os.is_directory(assets)?assets:"",
-        animation_cache=project.cache_path(root,project.ANIMATION_CACHE,allocator=context.temp_allocator),
+        animation_cache=animation_cache,
         // A cooked game carries the pieces of its meshes: it decomposes none.
         collision_cache="" if os.exists(project.path(assets,asset.REGISTRY_INDEX,allocator=context.temp_allocator)) else project.content_cache_path(root,project.COLLISION_CACHE,allocator=context.temp_allocator),
         shaders_root=root,
@@ -442,7 +448,10 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         return PLAYER_FAILED
     }
     defer delete(taken)
-    app.launch={scene=options.scene,players=options.players,arguments=options.arguments[:],taken=taken}
+    scene,scene_error:=strings.clone(options.scene,app.allocator)
+    if scene_error!=nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
+    defer delete(scene,app.allocator)
+    app.launch={scene=scene,players=options.players,arguments=options.arguments[:],taken=taken}
     shared_surface:Player_Surface
     surface:^Player_Surface
     if surfaced {
@@ -484,6 +493,12 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     timed_from:=time.tick_now()
     timed:=0
     for frame:=1;;frame+=1 {
+        if app.restart_player {
+            app.restart_player,app.script_hold=false,false
+            app_world_free(app,app.world)
+            app.world=app_world_create(app)
+            if app.world==nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
+        }
         played:=script.count>0 && !app.script_hold
         pointer:[2]f32
         points:=false

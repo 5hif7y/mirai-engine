@@ -6,7 +6,6 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
-import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
@@ -31,13 +30,6 @@ join :: proc(parts:..string) -> string {
 }
 
 
-// The compiler of cook/build: MIRAI_ODIN, the one pinned under .deps (also
-// the one of the main checkout from a worktree), or odin in PATH.
-odin_executable :: proc(root:string) -> string {
-    if found,ok:=build.compiler_find(root,context.allocator);ok {return found}
-    return "odin"
-}
-
 // Runs a child process with this process' streams and returns its exit code.
 run :: proc(root:string,command:[]string) -> int {return run_with(root,command,os.stdout)}
 
@@ -47,19 +39,6 @@ run_with :: proc(root:string,command:[]string,stdout:^os.File,limits:=subprocess
     state,wait_error:=subprocess.wait(&process)
     if wait_error!=nil {fmt.eprintfln("mirai: %s: %v",command[0],wait_error);return 127}
     return state.exit_code
-}
-
-// Flags every Odin invocation needs on this platform besides the collection.
-platform_flags :: proc(root:string,command:^[dynamic]string) {
-    build.platform_flags(root,command)
-}
-
-// Environment of this process and of its children: the dependencies prepared under .deps.
-platform_environment :: proc(root:string) {
-    for variable in build.platform_environment(root) {
-        cut:=strings.index_byte(variable,'=')
-        os.set_env(variable[:cut],variable[cut+1:])
-    }
 }
 
 // Runs a child like run; with a log, what it prints goes there instead of to the streams of this process.
@@ -327,16 +306,4 @@ ensure_c_library :: proc(root:string,library:C_Library,log:^strings.Builder) -> 
         if os.copy_file(staged,library_file)!=nil || os.rename(staged,cached)!=nil {_=os.remove(staged)}
     }
     return os.write_entire_file(files.key,key)==nil
-}
-
-// Windows loads SDL3.dll from the folder of the executable: copy the one of the Odin installation there.
-ensure_sdl :: proc(root,directory:string) {
-    when ODIN_OS==.Windows {
-        target:=join(directory,"SDL3.dll")
-        if os.exists(target) {return}
-        state,output,_,error:=subprocess.exec({command={odin_executable(root),"root"}},context.allocator)
-        if error!=nil || state.exit_code!=0 {return}
-        source:=join(strings.trim_space(string(output)),"vendor","sdl3","SDL3.dll")
-        if os.exists(source) {os.copy_file(target,source)}
-    }
 }

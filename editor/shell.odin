@@ -201,6 +201,7 @@ User_Icon :: enum u8 {
     Paste,         // a clipboard
     Lock,          // a padlock: a file of the org someone holds
     Profiler,      // a pulse: the times of the frames
+    Windows,Linux,MacOS,
 }
 
 DRAWING_CAPACITY :: 16 // areas plugins draw in one frame
@@ -499,6 +500,30 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
         for &p in branch {p=c+p*s}
         ui.draw_polyline(ctx,branch[:],1.3*s,color)
         ui.draw_line(ctx,c,c+{0,-2.67*s},1.3*s,color)
+    case .Windows:
+        for x in ([2]f32{-6.5,0.7}) {
+            for y in ([2]f32{-6.5,0.7}) {
+                ui.draw_rect(ctx,{c.x+x*s,c.y+y*s,5.8*s,5.8*s},color)
+            }
+        }
+    case .Linux:
+        paper:=ui.tone(ctx,"raised")
+        ui.draw_circle(ctx,c+{0,-3.7*s},3.4*s,color)
+        ui.draw_circle(ctx,c+{0,1.7*s},5*s,color)
+        ui.draw_circle(ctx,c+{0,2*s},3.3*s,paper)
+        for d in ([2]f32{-1,1}) {
+            ui.draw_circle(ctx,c+{d*s,-3.9*s},0.65*s,paper)
+            ui.draw_line(ctx,c+{d*3.2*s,5.2*s},c+{d*5.2*s,5.8*s},2.4*s,color)
+            ui.draw_line(ctx,c+{d*3.7*s,-s},c+{d*5.9*s,2.9*s},1.4*s,color)
+        }
+        ui.draw_triangle(ctx,c+{-1.7*s,-2.5*s},c+{1.7*s,-2.5*s},c+{0,-s},paper)
+    case .MacOS:
+        for d in ([2]f32{-1,1}) {
+            ui.draw_circle(ctx,c+{d*2.1*s,0},3.9*s,color)
+            ui.draw_circle(ctx,c+{d*2*s,3.2*s},3.1*s,color)
+        }
+        ui.draw_circle(ctx,c+{6*s,-0.3*s},2.5*s,ui.tone(ctx,"raised"))
+        ui.draw_line(ctx,c+{0,-4.7*s},c+{2.4*s,-6.9*s},1.9*s,color)
     case .Down:
         ui.draw_line(ctx,c+{0,-6*s},c+{0,6*s},1.5,color)
         ui.draw_line(ctx,c+{-4.5*s,1.5*s},c+{0,6*s},1.5,color)

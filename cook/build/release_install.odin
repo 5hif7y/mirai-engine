@@ -1,0 +1,189 @@
+package build
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import ka "mirai:cook/kai"
+import "mirai:kai"
+import "mirai:kai/remote"
+import wire "mirai:net"
+import "mirai:project"
+import "mirai:std/base"
+import "mirai:std/blake3"
+
+release_target :: proc() -> kai.Release_Target {
+    when ODIN_OS==.Windows {return .Windows_X86_64}
+    else when ODIN_OS==.Darwin {return .Darwin_Arm64}
+    else {return .Linux_X86_64}
+}
+
+// Publishing and joining use the same endpoint unless the publisher supplies one.
+release_play_endpoint :: proc(server:string,service:="") -> (string,kai.Key,bool) {
+    address,key,ok:=kai.server_parse(server)
+    port:=strings.last_index_byte(address,':')
+    if !ok || port<=0 || key=={} {return "",{},false}
+    endpoint:=service
+    if endpoint=="" {endpoint,_=os.lookup_env("MIRAI_PLAY_SERVICE",context.temp_allocator)}
+    if endpoint=="" {endpoint=fmt.tprintf("%s:7351",address[:port])}
+    return endpoint,key,wire.play_service_valid(endpoint)
+}
+
+Release_Install :: struct {
+    game_id,release_id,visibility,server,publisher,installed_dir,saves_dir,exe:string,
+}
+
+release_default_root :: proc() -> string {
+    root,_:=project.user_data_folder(project.USER_ORGANIZATION,"Games",context.temp_allocator)
+    return root
+}
+
+Release_Transfer :: struct {
+    progress:remote.Progress,
+    size:i64,
+    phase:enum u32 {Active,Cancelled,Finishing},
+}
+
+// Cancellation and committing a verified directory must have a single winner.
+release_cancel :: proc(transfer:^Release_Transfer,cancel:^bool) {
+    if _,ok:=sync.atomic_compare_exchange_strong(&transfer.phase,.Active,.Cancelled);ok {
+        sync.atomic_store(cancel,true)
+    }
+}
+
+@(private)
+release_finish_transfer :: proc(l:^remote.Session,transfer:^Release_Transfer) -> bool {
+    if l.cancel!=nil && sync.atomic_load(l.cancel) {return false}
+    if transfer==nil {return true}
+    _,ok:=sync.atomic_compare_exchange_strong(&transfer.phase,.Active,.Finishing)
+    return ok
+}
+
+// The launcher and CLI verify the same immutable files on every launch.
+release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:string,
+                 transfer:^Release_Transfer=nil,current:=false) -> (
+    r:Release_Install,why:string,
+) {
+    a:=context.temp_allocator
+    if l==nil || m==nil || kai.release_manifest_verify(m)!=.None {return {},"Invalid signed manifest"}
+    target:=release_target()
+    item:^kai.Release_Artifact
+    for &x in m.artifacts[:m.artifact_count] {if x.target==target {item=&x}}
+    if item==nil {return {},fmt.tprintf("This release has no build for %v",target)}
+    r.game_id,r.release_id=ka.hex(m.game_id[:]),ka.hex(m.release_id[:])
+    r.publisher=ka.hex(m.publisher[:])
+    r.server=strings.clone(l.server,a)
+    r.visibility=m.visibility==.Public?"public":"private"
+    root:=install_root
+    if root=="" {
+        root=release_default_root()
+        if root=="" {return {},"Pass --install-root with a writable folder"}
+    }
+    dir:=release_install_dir(root,r.game_id,r.release_id,a)
+    saves:=release_saves_dir(root,r.game_id,a)
+    if dir=="" || saves=="" {return {},"Invalid installation path"}
+    entry:=base.text_get(item.entry[:])
+    expected:=blake3.Hash(item.digest)
+    if item.archive_hash!=item.digest {return {},"Manifest archive digest mismatch"}
+    info,stat:=os.lstat(dir,a)
+    if stat!=.Not_Exist && (stat!=nil || info.type!=.Directory) {
+        return {},"Cannot access the installed game directory."
+    }
+    repair:=stat==nil
+    verified:=false
+    if repair {
+        digest,ok:=release_inputs_fingerprint(dir,entry)
+        verified=ok && digest==expected
+    }
+    if !verified {
+        parent:=os.dir(dir)
+        if os.make_directory_all(parent)!=nil && !os.is_dir(parent) {return {},"Cannot create install root"}
+        stage,se:=os.make_directory_temp(parent,".download-*",a)
+        if se!=nil {return {},"Cannot stage game archive"}
+        defer os.remove_all(stage)
+        archive:=project.path(stage,"game.mrel",allocator=a)
+        previous:=l.progress
+        defer l.progress=previous
+        if transfer!=nil {
+            l.progress=&transfer.progress
+            sync.atomic_store(&transfer.size,i64(item.size))
+        }
+        if err:=remote.release_download_to_file(l,m,target,archive,kai.RELEASE_BYTES_MAX);
+           err!=.None {return {},kai.error_text(err)}
+        if l.cancel!=nil && sync.atomic_load(l.cancel) {return {},"Cancelled"}
+        fresh:=project.path(stage,"verified",allocator=a)
+        if extract:=release_extract_safe(archive,expected,fresh,i64(item.size),1000000);
+           extract!=.None {return {},fmt.tprintf("Cannot install game: %v",extract)}
+        if digest,ok:=release_inputs_fingerprint(fresh,entry);!ok || digest!=expected {
+            return {},"Downloaded files failed verification."
+        }
+        if !release_finish_transfer(l,transfer) {return {},"Cancelled"}
+        // Keep unexpected local files outside the executable tree, even if the swap fails.
+        backup:=""
+        if repair {
+            folder,e:=os.make_directory_temp(parent,"recovered-*",a)
+            if e!=nil {return {},"Cannot preserve the previous installation."}
+            backup=project.path(folder,r.release_id,allocator=a)
+            if os.rename(dir,backup)!=nil {
+                os.remove(folder)
+                return {},"Cannot move the previous installation. Close the game and retry."
+            }
+        }
+        if os.rename(fresh,dir)!=nil {
+            if repair && os.rename(backup,dir)!=nil {
+                return {},fmt.tprintf("Cannot replace the game. Original files saved at %s.",backup)
+            }
+            return {},"Cannot finish the installation. Try again."
+        }
+    } else if !release_finish_transfer(l,transfer) {return {},"Cancelled"}
+    if os.make_directory_all(saves)!=nil && !os.is_dir(saves) {return {},"Cannot create saves folder"}
+    if current {release_prune(l,m,root,r.game_id)}
+    r.installed_dir,r.saves_dir=dir,saves
+    r.exe=project.path(dir,entry,allocator=a)
+    return r,""
+}
+
+// Only immediate release ID directories are managed. Saves and recovered copies stay put.
+release_copies :: proc(root,game:string) -> (paths:[]string,ok:bool) {
+    id:kai.Game_Id
+    if root=="" || !kai.hex_parse(game,id[:]) || id=={} {return nil,false}
+    a:=context.temp_allocator
+    folder:=root
+    for part in ([2]string{game,"releases"}) {
+        folder=project.path(folder,part,allocator=a)
+        info,e:=os.lstat(folder,a)
+        if e==.Not_Exist {return nil,true}
+        if e!=nil || info.type!=.Directory {return nil,false}
+    }
+    entries,e:=os.read_all_directory_by_path(folder,a)
+    if e!=nil {return nil,false}
+    versions:=make([dynamic]string,a)
+    for entry in entries {
+        release:kai.Release_Id
+        if entry.type!=.Directory || !kai.hex_parse(entry.name,release[:]) || release=={} {continue}
+        dir:=release_install_dir(root,game,entry.name,a)
+        info,err:=os.lstat(dir,a)
+        if err!=nil || info.type!=.Directory {return nil,false}
+        if _,err:=append(&versions,dir);err!=nil {return nil,false}
+    }
+    return versions[:],true
+}
+
+// An invitation or an explicit version can install an older build alongside the current one.
+// Only delete a previous release whose entire contents still match its signed manifest.
+@(private)
+release_prune :: proc(l:^remote.Session,m:^kai.Release_Manifest,root,game:string) {
+    copies,ok:=release_copies(root,game)
+    if !ok {return}
+    for dir in copies {
+        id:kai.Release_Id
+        if !kai.hex_parse(os.base(dir),id[:]) || id==m.release_id {continue}
+        previous,e:=remote.release_get(l,m.game_id,id)
+        if e!=.None || previous.publisher!=m.publisher || previous.created_at>m.created_at {continue}
+        for &item in previous.artifacts[:previous.artifact_count] {
+            if item.target!=release_target() {continue}
+            digest,valid:=release_inputs_fingerprint(dir,base.text_get(item.entry[:]))
+            if valid && digest==blake3.Hash(item.digest) {os.remove_all(dir)}
+        }
+    }
+}

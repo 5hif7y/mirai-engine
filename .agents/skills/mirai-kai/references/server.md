@@ -27,6 +27,11 @@ deployment (`hub.SERVE_USAGE`).
 - To host your own landing page, point `--web-root` at a directory with `index.html` and any
   of `styles.css`, `mark.svg`, `play.js` and `billing.js`. Without a web root, the HTTP API
   remains available at `--http-addr` and requests for static files return 404.
+- `GET /api/v1/games` returns up to 100 public heads ordered by signed creation time and
+  game ID, descending. When `next` is nonempty, request `/api/v1/games?after=<next>` for
+  the following page. The proxy must pass this 48-character lowercase hex cursor unchanged.
+  Publish a 128 by 128 PNG up to 64 KiB at `<root>/catalog/<game_id>.png`. The catalog and
+  game detail include the image and public handle. The launcher caches installed covers.
 - Uploads are closed by default. Use `--release-allow <key_hex>` for each publisher device
   or `--release-open` to accept uploads from any device. Org creation has its own `--open`.
 
@@ -186,7 +191,32 @@ live:
 - Cross-build static Linux ARM64 binary (requires `ld.lld`):
   `mirai build kai --target linux_arm64` -> `bin/mirai-kai-linux-arm64` (pinned musl, zero runtime
   dependencies). Store requires local ext4/xfs (never overlayfs or NFS).
-- Open TCP `7350` (Noise — no TLS needed) and UDP `7350` (live-session echo).
+- Open TCP `7350` (Noise — no TLS needed) and UDP `7350` (live-session and Play echo).
+
+For a restricted Play pilot, back up the existing state and keep the same server key, root,
+storage and account configuration. Use `mirai-play/2` on the hub, launcher and game.
+Append these arguments to the existing service, replacing both placeholders.
+
+```text
+--play-port 7351 --public-play HOST:7351 --release-allow PUBLISHER_DEVICE_PUBLIC_KEY_HEX
+```
+
+Allow inbound TCP 7351 and retain TCP and UDP 7350. Use only the approved device's public
+Ed25519 key from its account device list. Leave unrestricted releases and relay disabled.
+Explore also needs the catalog at `GET /api/v1/games`. Serve it over HTTPS on the Kai hostname
+or set `MIRAI_CATALOG_SERVICE=HOST:PORT` with a pinned Kai server. An explicit loopback service
+uses HTTP for local tests. The official launcher defaults to the catalog on `mirai.net.ar`.
+The catalog key must match any configured Kai pin. Match coordination uses native TCP.
+
+Restart the service and confirm that a second, unlisted device cannot upload.
+Use a disposable public build to test before
+publishing game content. Removing these arguments and restarting disables new uploads and
+Play coordination. Existing public releases remain public.
+
+Set `MIRAI_KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` in the launcher, or enter the pinned
+server in Team. Play defaults to the same hostname on TCP 7351. For another address set
+`MIRAI_PLAY_SERVICE=HOST:PORT` to the endpoint in the published build. A match code cannot
+change either the configured address or the trusted public key.
 
 ```ini
 [Unit]

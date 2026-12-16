@@ -55,10 +55,10 @@ Health :: struct {
 Clients need the same prefab assets as the server. Use `core.place(placer,e,position,teleport=true)`
 on the server to snap replicas even if they miss the teleport tick.
 
-**Walking on a vehicle.** Replicate a kinematic hull with a deck collider and move it on the
-server with `physics.move_kinematic`. On both ends use `core.Parent` to attach a capsule `Character`
-with `Replicate.predict=true` to the hull. Drive `Character_Move` in the fixed loop for replay.
-Reserve `core.Carried` for mounted riders whose physics bodies are inactive.
+**[Walking on a submarine](world/vehicles.md).** Replicate hull and diver separately at the
+same rate. Give the seat the diver so only its owner needs to predict it. Keep the camera on
+that body. Replay hull motion and switch `core.Parent` with the swim mode. See the recipe for
+the airlock order and the limitation on remote interpolation.
 
 ## Decide on the server
 

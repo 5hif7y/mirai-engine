@@ -23,8 +23,10 @@ deployment (`hub.SERVE_USAGE`).
   retries from the TCP peer's IP. The UDP probe and reply each occupy 40 bytes.
 - Set `--public-play host:port` to the reachable Play TCP endpoint for browser join codes.
   Without it, the Play API at `--http-addr` uses the local Play port on `127.0.0.1`
-  for loopback tests. Use `--web-root` for the landing files and `--trusted-proxy` only
-  for a proxy that supplies the client address.
+  for loopback tests. Use `--trusted-proxy` only for a proxy that supplies the client address.
+- To host your own landing page, point `--web-root` at a directory with `index.html` and any
+  of `styles.css`, `mark.svg`, `play.js` and `billing.js`. Without a web root, the HTTP API
+  remains available at `--http-addr` and requests for static files return 404.
 - Uploads are closed by default. Use `--release-allow <key_hex>` for each publisher device
   or `--release-open` to accept uploads from any device. Org creation has its own `--open`.
 

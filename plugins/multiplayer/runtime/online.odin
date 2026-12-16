@@ -14,6 +14,9 @@ import "mirai:core"
 import wire "mirai:net"
 import "mirai:std/base"
 
+@(private) ONLINE_LEASE_SECONDS :: 90.0
+@(private) ONLINE_RENEW_SECONDS :: ONLINE_LEASE_SECONDS/3
+
 @(private)
 Online_Match :: struct {
     service:[257]u8,
@@ -23,7 +26,9 @@ Online_Match :: struct {
     token:wire.Key,
     signing:ed25519.Private_Key,
     epoch,seq:u64,
-    expires_at:i64,
+    expires_at:i64, // Hub timestamp for ticket admission only
+    lease_until:f64, // session clock
+    invite_status:wire.Play_Status,
     ledger:wire.Ticket_Ledger,
     code:[1024]u8,
     revoked,closed,announcing,joined:bool,
@@ -222,7 +227,8 @@ play_worker :: proc(t:^thread.Thread) {
 
 @(private)
 online_start :: proc(s:^Net_Session,code:wire.Play_Join_Code,desc:^wire.Host_Desc) -> bool {
-    if s.retiring!=nil || s.desc.max_clients>int(max(u16)) {return false}
+    if s.desc.max_clients>int(max(u16)) {return false}
+    online_reap(s,true)
     m,err:=new(Online_Match,s.allocator)
     if err!=nil {return false}
     s.online=m
@@ -276,24 +282,28 @@ play_submit :: proc(s:^Net_Session,msg:wire.Play_Msg) {
 }
 
 @(private)
-play_closed :: proc(m:^Online_Match) {
-    m.closed,m.code,m.expires_at,m.probing=true,{},0,false
+play_closed :: proc(m:^Online_Match,status:=wire.Play_Status.Ok) {
+    m.closed,m.code,m.invite_status=true,{},status
+    m.expires_at,m.lease_until,m.probing,m.announcing=0,0,false,false
 }
 
 @(private)
 play_apply :: proc(s:^Net_Session,j:^Play_Job) -> bool {
     m:=s.online
     reply:=&j.result
-    success:=j.ok && reply.status==.Ok
+    status:=j.ok?reply.status:wire.Play_Status.Failed
     if j.msg==.Echo_Token {
         if m.revoked {return true}
-        if !success {return false}
+        if status!=.Ok {
+            m.probed,m.observed=true,{}
+            return true
+        }
         s.host.play_echo={server=j.echo_server,token=reply.echo.token}
         m.probing,m.echo_until,m.probe_at=true,s.now+0.75,0
         return true
     }
     if j.msg==.Join {
-        if !success {return false}
+        if status!=.Ok {return false}
         a:=&reply.admission
         routes:=punch_routes(&s.udp,&a.host_routes)
         n:=routes.diagnostics.collected
@@ -302,11 +312,16 @@ play_apply :: proc(s:^Net_Session,j:^Play_Job) -> bool {
                                                    ..routes.addresses[:n])==.None
         return m.joined
     }
-    if j.ok && (reply.status==.Expired || reply.status==.Gone) || j.msg==.Close && success {
-        play_closed(m)
-    } else if !success {
-        if j.ok && reply.status==.Missing && j.msg!=.Close {m.announcing=true}
-        if m.expires_at==0 && !m.revoked {return false}
+    if status==.Expired || status==.Gone || j.msg==.Close && (status==.Ok || status==.Missing) {
+        play_closed(m,status)
+    } else if status!=.Ok {
+        if j.msg==.Announce && !m.revoked {
+            play_closed(m,status)
+            core.report(s.problems,core.NONE,"net.invite",
+                        "Could not create an invite (%v). Check the play service and retry.",status)
+            return true
+        }
+        if status==.Missing {m.announcing=true}
         m.retry=s.now+1.5
     } else if !m.revoked {
         if j.msg==.Poll {
@@ -317,10 +332,9 @@ play_apply :: proc(s:^Net_Session,j:^Play_Job) -> bool {
             }
         } else {
             m.expires_at=i64(reply.expires_at)
-            ttl:=m.expires_at-time.to_unix_seconds(time.now())
-            if ttl<=0 {play_closed(m);return true}
+            m.lease_until=s.now+ONLINE_LEASE_SECONDS
             if j.msg==.Announce {m.code,m.announcing=j.code,false}
-            m.next_renew=s.now+f64(ttl)/3
+            m.next_renew=s.now+ONLINE_RENEW_SECONDS
             if j.lease.guests_allowed!=u8(!s.account_only) ||
                j.lease.joining_open!=u8(!s.joining_closed) {m.next_renew=0}
         }
@@ -347,13 +361,13 @@ online_poll :: proc(s:^Net_Session) {
         }
         if m.closed || m.joined {return}
     }
-    if m.expires_at!=0 && time.to_unix_seconds(time.now())>=m.expires_at {
-        play_closed(m)
+    if m.lease_until!=0 && s.now>=m.lease_until {
+        play_closed(m,.Expired)
         return
     }
     if s.now<m.retry {return}
     if m.revoked {
-        if !m.announcing && m.expires_at==0 {play_closed(m)}
+        if !m.announcing && m.lease_until==0 {play_closed(m)}
         else {play_submit(s,.Close)}
         return
     }
@@ -374,7 +388,7 @@ online_poll :: proc(s:^Net_Session) {
         echo^={}
     }
     if s.mode==.Client {play_submit(s,.Join)}
-    else if m.expires_at==0 || m.announcing {play_submit(s,.Announce)}
+    else if m.lease_until==0 || m.announcing {play_submit(s,.Announce)}
     else if s.now>=m.next_renew {play_submit(s,.Renew)}
     else if s.now>=m.next_poll {play_submit(s,.Poll)}
 }
@@ -395,8 +409,8 @@ host_invite_create :: proc(s:^Net_Session) -> bool {
     m:=s.online
     crypto.rand_bytes(m.match_id[:])
     if !m.revoked {m.epoch+=1}
-    m.closed,m.revoked,m.retry,m.expires_at=false,false,0,0
-    m.probing,m.probed=false,false
+    m.closed,m.revoked,m.retry,m.invite_status=false,false,0,.Ok
+    m.probed,m.observed=false,{}
     s.host.play_echo={}
     return true
 }
@@ -406,13 +420,13 @@ join_code :: proc(s:core.Ref(Net_Session)) -> string {
     return base.text_get(s.online.code[:])
 }
 
-// Frame-side close leaves a self-contained final job. Only world teardown must join it.
+// Frame-side close leaves a self-contained final job for teardown or the next online start.
 @(private)
 online_end :: proc(s:^Net_Session) {
     m:=s.online
     if m==nil {return}
     if m.worker!=nil {
-        if s.mode==.Server && !m.closed && (m.announcing || m.expires_at!=0) {
+        if s.mode==.Server && !m.closed && (m.announcing || m.lease_until!=0) {
             m.final=play_snapshot(s,.Close)
         }
         sync.mutex_lock(&m.lock)

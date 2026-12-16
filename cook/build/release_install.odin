@@ -3,6 +3,7 @@ package build
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import ka "mirai:cook/kai"
 import "mirai:kai"
 import "mirai:kai/remote"
@@ -37,8 +38,30 @@ release_default_root :: proc() -> string {
     return root
 }
 
+Release_Transfer :: struct {
+    progress:remote.Progress,
+    size:i64,
+    phase:enum u32 {Active,Cancelled,Finishing},
+}
+
+// Cancellation and committing a verified directory must have a single winner.
+release_cancel :: proc(transfer:^Release_Transfer,cancel:^bool) {
+    if _,ok:=sync.atomic_compare_exchange_strong(&transfer.phase,.Active,.Cancelled);ok {
+        sync.atomic_store(cancel,true)
+    }
+}
+
+@(private)
+release_finish_transfer :: proc(l:^remote.Session,transfer:^Release_Transfer) -> bool {
+    if l.cancel!=nil && sync.atomic_load(l.cancel) {return false}
+    if transfer==nil {return true}
+    _,ok:=sync.atomic_compare_exchange_strong(&transfer.phase,.Active,.Finishing)
+    return ok
+}
+
 // The launcher and CLI verify the same immutable files on every launch.
-release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:string) -> (
+release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:string,
+                 transfer:^Release_Transfer=nil) -> (
     r:Release_Install,why:string,
 ) {
     a:=context.temp_allocator
@@ -79,14 +102,22 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
         if se!=nil {return {},"Cannot stage game archive"}
         defer os.remove_all(stage)
         archive:=project.path(stage,"game.mrel",allocator=a)
+        previous:=l.progress
+        defer l.progress=previous
+        if transfer!=nil {
+            l.progress=&transfer.progress
+            sync.atomic_store(&transfer.size,i64(item.size))
+        }
         if err:=remote.release_download_to_file(l,m,target,archive,kai.RELEASE_BYTES_MAX);
            err!=.None {return {},kai.error_text(err)}
+        if l.cancel!=nil && sync.atomic_load(l.cancel) {return {},"Cancelled"}
         fresh:=project.path(stage,"verified",allocator=a)
         if extract:=release_extract_safe(archive,expected,fresh,i64(item.size),1000000);
            extract!=.None {return {},fmt.tprintf("Cannot install game: %v",extract)}
         if digest,ok:=release_inputs_fingerprint(fresh,entry);!ok || digest!=expected {
             return {},"Downloaded files failed verification."
         }
+        if !release_finish_transfer(l,transfer) {return {},"Cancelled"}
         // Keep unexpected local files outside the executable tree, even if the swap fails.
         backup:=""
         if repair {
@@ -104,7 +135,7 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
             }
             return {},"Cannot finish the installation. Try again."
         }
-    }
+    } else if !release_finish_transfer(l,transfer) {return {},"Cancelled"}
     if os.make_directory_all(saves)!=nil && !os.is_dir(saves) {return {},"Cannot create saves folder"}
     r.installed_dir,r.saves_dir=dir,saves
     r.exe=project.path(dir,entry,allocator=a)

@@ -13,6 +13,9 @@ import "mirai:cook/textures"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:platform"
+import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/subprocess"
 import "mirai:ui"
 
@@ -23,7 +26,7 @@ Explore_Game :: struct {
     thumbnail:u64,
     slot:int,
     params:Api_Account_Params,
-    available,installed:bool,
+    available,installed,has_copies:bool,
 }
 
 @(private)
@@ -74,10 +77,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
         row^={}
         row.params={server=server,game_id=game.game_id,release_id=game.release_id,
                     user_id=game.publisher}
-        if root!="" {
-            dir:=build.release_install_dir(root,game.game_id,game.release_id,a)
-            row.installed=dir!="" && os.is_dir(dir)
-        }
+        explore_installed(row,root)
         size:i64
         for item in game.artifacts {
             if item.entry=="" || item.size<=0 || item.size>vcs.RELEASE_BYTES_MAX {continue games}
@@ -127,6 +127,7 @@ explore_url :: proc(server,service:string) -> string {
 @(private)
 explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if q.method=="explore.list" {
+        defer explore_local_games(q,build.release_default_root())
         service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",context.temp_allocator)
         url:=explore_url(q.params.server,service)
         if url=="" {return "Check the server in Team and the catalog address."}
@@ -144,7 +145,7 @@ explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if e!=.None {return vcs.error_text(e)}
     if m.visibility!=.Public || ka.hex(m.release_id[:])!=p.release_id ||
        ka.hex(m.publisher[:])!=p.user_id {return "Game changed. Refresh to see the latest release."}
-    game,why:=build.release_install(l,&m,"")
+    game,why:=build.release_install(l,&m,"",&q.transfer)
     if why!="" {return why}
     if sync.atomic_load(&q.cancel) {return "Cancelled"}
     _,err:=subprocess.detached({command={game.exe,"--saves-dir",game.saves_dir},
@@ -174,7 +175,7 @@ projects_explore :: proc(s:^Session,width:f32) {
     if ui.scroll_area(ctx,ui.id(ctx,"explore"),&s.projects.scroll,
        {width=ui.GROW,height=ui.GROW,direction=.Column,gap=8}) {
         busy:=a.task!=nil
-        if busy && a.task.method=="explore.play" {kai_line(ctx,"Installing and verifying game...")}
+        if busy && a.task.method=="explore.uninstall" {kai_line(ctx,"Uninstalling game...")}
         if s.projects.explore_pending || busy && a.task.method=="explore.list" {
             kai_line(ctx,"Loading public games...")
             return
@@ -182,8 +183,8 @@ projects_explore :: proc(s:^Session,width:f32) {
         q:=a.catalog
         if a.catalog_problem!="" {kai_line(ctx,a.catalog_problem,"danger");return}
         if q==nil {return}
-        if q.why!="" {kai_line(ctx,q.why,"danger");return}
-        if len(q.games)==0 {kai_line(ctx,"No public games yet.")}
+        if q.why!="" {kai_line(ctx,q.why,"danger")}
+        else if len(q.games)==0 {kai_line(ctx,"No public games yet.")}
         columns:=explore_columns(width)
         for first:=0;first<len(q.games);first+=columns {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=10}) {
@@ -248,10 +249,163 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
         }
         tip:=row.available?(row.installed?"Play":row.tip):"Unavailable on this device"
         active:=hot && row.available && !busy
-        return ui.button(ctx,action,{icon=row.installed?.Play:.Import,icon_size=20,
-            width=34,height=34,variant=active?"accent":"ghost",tip=tip,
-            icon_color=ui.tone(ctx,active?"on_accent":"text_muted"),
-            disabled=busy || !row.available}).clicked
+        if ui.box(ctx,{width=ui.fixed(34),height=ui.FIT,direction=.Column,gap=4,align_x=.Center}) {
+            play:=false
+            if row.params.release_id!="" {
+                play=ui.button(ctx,action,{icon=row.installed?.Play:.Import,icon_size=20,
+                    width=34,height=34,variant=active?"accent":"ghost",tip=tip,
+                    icon_color=ui.tone(ctx,active?"on_accent":"text_muted"),
+                    disabled=busy || !row.available}).clicked
+            }
+            if row.has_copies {
+                remove:=ui.id(ctx,row.params.game_id,5)
+                if ui.icon_button(ctx,remove,ui.icon_user(u8(User_Icon.Trash)),28,"ghost",
+                   "Uninstall game",color=ui.tone(ctx,ctx.hot==remove?"danger":"text_muted"),
+                   disabled=busy).clicked {s.kai.team.account.catalog.removing=row}
+            }
+            return play
+        }
     }
     return false
+}
+
+@(private)
+game_transfer_active :: proc(q:^Account_Task) -> bool {
+    return q!=nil && (q.method=="explore.play" || q.method=="match.play")
+}
+
+// Keep cancellation in reach when switching tabs or scrolling the catalog.
+@(private)
+game_transfer_build :: proc(s:^Session,q:^Account_Task) {
+    if !game_transfer_active(q) {return}
+    ctx:=s.gui.ctx
+    stage:=sync.atomic_load(&q.transfer.phase)
+    total:=sync.atomic_load(&q.transfer.size)
+    received:=sync.atomic_load(&q.transfer.progress.bytes)
+    ratio:=clamp(f32(received)/f32(max(total,1)),0,1)
+    status:="Checking game..."
+    if stage==.Cancelled {status="Cancelling..."}
+    else if stage==.Finishing {status="Opening game..."}
+    else if total>0 && received==total {status="Verifying download..."}
+    else if total>0 {
+        status=fmt.tprintf("Downloading   %d%%    %.1f / %.1f MB",int(ratio*100),
+                           f64(received)/1e6,f64(total)/1e6)
+    }
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=12,align_y=.Center}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=4}) {
+            ui.label(ctx,status,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),0)
+            ui.progress(ctx,{width=ui.GROW,height=ui.fixed(4),value=ratio,radius=2,
+                fill=ui.tone(ctx,"accent"),track=ui.tone(ctx,"divider")})
+        }
+        if ui.icon_button(ctx,ui.id(ctx,"cancel_game_download"),.Cross,30,"field",
+           "Cancel download",disabled=stage!=.Active).clicked {
+            build.release_cancel(&q.transfer,&q.cancel)
+        }
+    }
+}
+
+// Only immediate release ID directories are managed. Saves and recovered copies stay put.
+@(private)
+explore_copies :: proc(root,game:string) -> (paths:[]string,ok:bool) {
+    id:vcs.Game_Id
+    if root=="" || !vcs.hex_parse(game,id[:]) || id=={} {return nil,false}
+    a:=context.temp_allocator
+    folder:=root
+    for part in ([2]string{game,"releases"}) {
+        folder=project.path(folder,part,allocator=a)
+        info,e:=os.lstat(folder,a)
+        if e==.Not_Exist {return nil,true}
+        if e!=nil || info.type!=.Directory {return nil,false}
+    }
+    entries,e:=os.read_all_directory_by_path(folder,a)
+    if e!=nil {return nil,false}
+    versions:=make([dynamic]string,a)
+    for entry in entries {
+        release:vcs.Release_Id
+        if entry.type!=.Directory || !vcs.hex_parse(entry.name,release[:]) || release=={} {continue}
+        dir:=build.release_install_dir(root,game,entry.name,a)
+        info,err:=os.lstat(dir,a)
+        if err!=nil || info.type!=.Directory {return nil,false}
+        if _,err:=append(&versions,dir);err!=nil {return nil,false}
+    }
+    return versions[:],true
+}
+
+// A delisted game or an offline catalog still needs an uninstall action.
+@(private)
+explore_local_games :: proc(q:^Account_Task,root:string) {
+    if root=="" {return}
+    a:=context.temp_allocator
+    entries,e:=os.read_all_directory_by_path(root,a)
+    if e!=nil {return}
+    rows:=make([dynamic]Explore_Game,a)
+    local: for entry in entries {
+        if entry.type!=.Directory {continue}
+        for row in q.games {if row.params.game_id==entry.name {continue local}}
+        copies,ok:=explore_copies(root,entry.name)
+        if !ok || len(copies)==0 {continue}
+        title:="Installed game"
+        for dir in copies {
+            manifest,err:=project.manifest_read(project.path(dir,project.PROJECT_FILE,allocator=a))
+            if err.code!=.None {continue}
+            title=strings.clone(base.text_get(manifest.name[:]),a)
+            break
+        }
+        if len(rows)==0 {
+            if _,err:=append(&rows,..q.games);err!=nil {return}
+        }
+        row:=Explore_Game{title=title,author="Installed locally",has_copies=true,
+                          platforms={build.release_target()},params={game_id=entry.name}}
+        if _,err:=append(&rows,row);err!=nil {return}
+    }
+    if len(rows)>0 {q.games=rows[:]}
+}
+
+@(private)
+explore_installed :: proc(row:^Explore_Game,root:string) {
+    copies,_:=explore_copies(root,row.params.game_id)
+    row.has_copies=len(copies)>0
+    row.installed=false
+    for dir in copies {
+        if os.base(dir)==row.params.release_id {row.installed=true;break}
+    }
+}
+
+@(private)
+explore_uninstall :: proc(root,game:string) -> string {
+    copies,ok:=explore_copies(root,game)
+    if !ok {return "Cannot read the installed versions."}
+    for dir in copies {
+        if !platform.trash(dir) {return "Cannot move all versions to the Trash. Close the game and retry."}
+    }
+    return ""
+}
+
+@(private)
+explore_uninstall_build :: proc(s:^Session) {
+    if s.kai==nil || s.kai.team==nil {return}
+    team:=s.kai.team
+    catalog:=team.account.catalog
+    if catalog==nil || catalog.removing==nil {return}
+    ctx:=s.gui.ctx
+    row:=catalog.removing
+    closed:=false
+    defer if closed {catalog.removing=nil}
+    if ui.modal(ctx,ui.id(ctx,"game_uninstall"),{width=390,padding=16,gap=12,close=&closed}) {
+        ui.label(ctx,fmt.tprintf("Uninstall %s?",row.title),ui.metric(ctx,"font_heading"),
+                 ui.tone(ctx,"text"),0,fade=true,font=ui.FONT_SEMIBOLD)
+        ui.text(ctx,"All installed versions on this device will move to the Trash. "+
+            "Your saved games will stay on this device.",
+            ui.prose(ctx,ui.metric(ctx,"font"),ui.tone(ctx,"text_label")))
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,align_x=.End}) {
+            if ui.button(ctx,ui.id(ctx,"game_keep"),{label="Cancel",variant="field"}).clicked {
+                closed=true
+            }
+            if ui.button(ctx,ui.id(ctx,"game_remove"),{label="Uninstall",variant="danger",
+               disabled=team.account.task!=nil}).clicked {
+                if why:=account_start(team,"explore.uninstall",row.params,0);why!="" {notify(s,why)}
+                closed=true
+            }
+        }
+    }
 }

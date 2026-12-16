@@ -813,7 +813,7 @@ explore_cards_share_each_row_and_keep_the_last_card_compact :: proc(t:^testing.T
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
     defer ui.context_destroy(&ctx)
     f.gui.ctx,f.gui.begun=&ctx,true
-    card:=Explore_Game{title="Pilot",author="@alice",available=true,
+    card:=Explore_Game{title="Pilot",author="@alice",available=true,params={release_id="release"},
         platforms={.Linux_X86_64,.Windows_X86_64,.Darwin_Arm64}}
     Case :: struct {width:f32,columns:int}
     for c in ([]Case{{400,1},{583,2},{900,3}}) {
@@ -838,5 +838,45 @@ explore_cards_share_each_row_and_keep_the_last_card_compact :: proc(t:^testing.T
         r,ok:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0"))
         expected:=(c.width-10*f32(n-1))/f32(n)
         testing.expectf(t,ok && abs(r.w-expected)<2,"last card %v, expected width %v",r,expected)
+    }
+}
+
+@(test)
+explore_uninstall_selects_only_local_release_folders :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"explore-installed")
+    game:="1234567890abcdef1234567890abcdef"
+    latest:="abcdef1234567890abcdef1234567890"
+    a:=context.temp_allocator
+    row:=Explore_Game{params={game_id=game,release_id=latest}}
+    explore_installed(&row,root)
+    testing.expect(t,!row.installed && !row.has_copies)
+    for version in ([]string{"recovered-1",".download-2","notes",game}) {
+        path:=build.release_install_dir(root,game,version,a)
+        testing.expect(t,os.make_directory_all(path)==nil)
+    }
+    testing.expect(t,os.make_directory_all(build.release_saves_dir(root,game,a))==nil)
+    explore_installed(&row,root)
+    testing.expect(t,!row.installed && row.has_copies)
+    testing.expect(t,os.make_directory_all(build.release_install_dir(root,game,latest,a))==nil)
+    explore_installed(&row,root)
+    testing.expect(t,row.installed && row.has_copies)
+    copies,ok:=explore_copies(root,game)
+    testing.expect(t,ok && len(copies)==2)
+    for dir in copies {testing.expect(t,os.base(dir)==game || os.base(dir)==latest)}
+    testing.expect(t,explore_uninstall(root,"..")!="")
+    manifest:=project.manifest_default("Pilot")
+    file:=project.path(copies[0],project.PROJECT_FILE,allocator=a)
+    testing.expect(t,project.manifest_write(file,&manifest).code==.None)
+    offline:Account_Task
+    explore_local_games(&offline,root)
+    explore_local_games(&offline,root)
+    testing.expect(t,len(offline.games)==1 && offline.games[0].title=="Pilot" &&
+                     offline.games[0].has_copies && !offline.games[0].available)
+    when ODIN_OS!=.Windows {
+        alias:="00000000000000000000000000000001"
+        testing.expect(t,os.symlink(project.path(root,game,allocator=a),
+                         project.path(root,alias,allocator=a))==nil)
+        _,linked:=explore_copies(root,alias)
+        testing.expect(t,!linked)
     }
 }

@@ -1015,6 +1015,7 @@ projects_build :: proc(s:^Session) {
     // A project of the list shows its opening in its row; a folder chosen or created, in a dialog.
     if projects_opening(p) && projects_opening_row(p)<0 {projects_loading_build(s)}
     projects_remove_build(s)
+    explore_uninstall_build(s)
     modal_build(s)
     toast_build(s)
     window_outline(s)
@@ -1038,6 +1039,7 @@ projects_popup_build :: proc(s:^Session) {
         }
     }
     projects_remove_build(s)
+    explore_uninstall_build(s)
 }
 
 // The side with the mark and what makes or opens a project, and the list or the new project.
@@ -1203,6 +1205,9 @@ projects_content :: proc(s:^Session,popup:bool) {
         if p.view!=.Explore {ui.spacer(ctx)}
         if list && ui.button(ctx,ui.id(ctx,"projects_open"),{label="Open",variant="accent",width=72,height=30,center=true,disabled=busy || projects_chosen(p)<0}).clicked {open=true}
         if popup && ui.icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,28).clicked {projects_hide(s)}
+    }
+    if s.kai!=nil && s.kai.team!=nil {
+        game_transfer_build(s,s.kai.team.account.task)
     }
     if p.view==.Explore {projects_explore(s,projects_content_width(s,popup));return}
     if p.view==.Multiplayer {projects_matches(s);return}

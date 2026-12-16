@@ -89,7 +89,7 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
         q.match_details=fmt.tprintf("Version %s   ·   Publisher %s",
                                     p.release_id,ka.hex(m.publisher[:]))
         if q.method=="match.inspect" {return ""}
-        installed,problem:=build.release_install(l,&m,"")
+        installed,problem:=build.release_install(l,&m,"",&q.transfer)
         if problem!="" {return problem}
         if sync.atomic_load(&q.cancel) {return "Cancelled"}
         return match_launch(installed,p.invite_token)
@@ -147,10 +147,7 @@ match_list :: proc(s:^Session,t:^Kai_Team,a:^Account_View) {
             match_start(s,"match.inspect",{server=server,invite_token=text})
         }
     }
-    if busy {
-        if a.task.method=="match.play" {kai_line(ctx,"Installing and verifying game...")}
-        else {kai_line(ctx,"Checking Play...")}
-    }
+    if busy && !game_transfer_active(a.task) {kai_line(ctx,"Checking Play...")}
     v:=a.view
     if v!=nil && v.params.server!=server {v=nil}
     if q:=a.match;q!=nil && q.params.server==server {

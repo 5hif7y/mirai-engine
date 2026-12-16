@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "mirai:cook/build"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
@@ -96,14 +97,26 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         case q.method=="explore.list":
             account_task_free(a.catalog)
             a.catalog=q
-        case q.method=="explore.play":
-            if q.why=="" && a.catalog!=nil {
-                for &row in a.catalog.games {
+        case game_transfer_active(q) && sync.atomic_load(&q.cancel):
+            notify(s,"Download cancelled")
+            account_task_free(q)
+        case q.method=="explore.play" || q.method=="explore.uninstall":
+            removing:=q.method=="explore.uninstall"
+            if a.catalog!=nil && (q.why=="" || removing) {
+                for &row,i in a.catalog.games {
                     if row.params.game_id==q.params.game_id &&
-                       row.params.release_id==q.params.release_id {row.installed=true}
+                       row.params.release_id==q.params.release_id {
+                        if q.why!="" {explore_installed(&row,build.release_default_root())}
+                        else if removing && row.params.release_id=="" {
+                            rows:=a.catalog.games
+                            copy(rows[i:],rows[i+1:])
+                            a.catalog.games=rows[:len(rows)-1]
+                            break
+                        } else {row.installed,row.has_copies=!removing,!removing}
+                    }
                 }
             }
-            notify(s,q.why==""?"Opening game":q.why)
+            notify(s,q.why!=""?q.why:removing?"Game uninstalled":"Opening game")
             account_task_free(q)
         case q.method=="match.inspect" || q.method=="match.play":
             account_task_free(a.match)

@@ -86,6 +86,10 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   Publishing source to a Kai bookmark is independent of publishing a game.
 - Explore reads public heads once on entry and on Refresh. Install and play checks the
   publisher and current signed release before downloading the native package as a guest.
+  Explore and match downloads show bytes received. Cancel discards the staged download and
+  keeps existing versions. Uninstall moves all installed versions to the system trash after
+  confirmation. Saves and recovered copies stay in place. Local copies remain removable
+  when the catalog is offline or the game is delisted.
 - Public publishing builds in Release mode. Supplied packages warn that the mode is unverified.
 - Use `--shipped DIR` for the native build and repeat `--shipped TARGET=DIR` for other builds
   (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). One signature covers all platforms.

@@ -7,6 +7,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "mirai:cook/build"
 import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
@@ -104,6 +105,8 @@ Account_Task :: struct {
     labels:Account_Labels,
     match_title,match_details:string,
     games:[]Explore_Game,
+    transfer:build.Release_Transfer,
+    removing:^Explore_Game,
 }
 
 account_task_free :: proc(q:^Account_Task) {
@@ -119,11 +122,12 @@ account_task_free :: proc(q:^Account_Task) {
 
 account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket:u64) -> string {
     a:=&t.account
-    if a.codes!=nil {return "Save and confirm your recovery codes first"}
+    directory:=method=="explore.list" || method=="explore.uninstall"
+    if a.codes!=nil && !directory {return "Save and confirm your recovery codes first"}
     if a.task!=nil {return "Finish the current account request first"}
     p:=params
     if p.server=="" {p.server=vcs.default_server()}
-    if _,_,ok:=vcs.server_parse(p.server);!ok && method!="explore.list" {return "Set a server with host:port#key"}
+    if _,_,ok:=vcs.server_parse(p.server);!ok && !directory {return "Set a server with host:port#key"}
     if p.device=="" {p.device=t.team.device}
     if p.device=="" {p.device=kai_typed(t.fields.device[:],t.fields.device_length)}
     if p.device=="" {p.device="My computer"}
@@ -153,6 +157,11 @@ account_worker :: proc(q:^Account_Task) {
     context.temp_allocator=vmem.arena_allocator(&q.arena)
     l:remote.Session
     defer remote.session_close(&l)
+    if q.method=="explore.uninstall" {
+        q.identity={}
+        q.why=explore_uninstall(build.release_default_root(),q.params.game_id)
+        return
+    }
     if q.method=="explore.list" || q.method=="explore.play" {
         q.identity={}
         q.why=explore_worker(q,&l)

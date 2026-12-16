@@ -1,0 +1,123 @@
+package hub
+
+import "core:os"
+import "core:strings"
+import "mirai:kai"
+import "mirai:std/base"
+import "mirai:std/blake3"
+import "mirai:store"
+
+// A digest alone is not a grant. A publisher must have supplied the bytes
+// even if another publisher has an identical (possibly private) package.
+Object_Key :: struct {owner:kai.Key,digest:store.Hash}
+
+// put consumes a verified staging file on success. get fills one exact range.
+// head reports Missing separately from a storage failure. size counts sealed bytes.
+Object_Store :: struct {
+    data:rawptr,
+    put:proc(data:rawptr,key:Object_Key,staged:string) -> kai.Error,
+    get:proc(data:rawptr,key:Object_Key,offset:i64,out:[]u8) -> kai.Error,
+    head:proc(data:rawptr,key:Object_Key) -> (size:i64,error:kai.Error),
+    remove:proc(data:rawptr,key:Object_Key) -> kai.Error,
+    size:proc(data:rawptr) -> (bytes:i64,error:kai.Error),
+}
+
+@(private)
+object_dir :: proc(sv:^Server,staging:=false) -> string {
+    return strings.concatenate({sv.root,staging?"/releases/uploads":"/releases/objects"},
+                               context.temp_allocator)
+}
+
+@(private)
+object_path :: proc(sv:^Server,key:Object_Key,staging:=false) -> string {
+    return strings.concatenate({object_dir(sv,staging),"/",id_text(key.owner),"-",
+                                id_text(key.digest)},context.temp_allocator)
+}
+
+@(private)
+object_stat :: proc(path:string) -> (size:i64,error:kai.Error) {
+    info,e:=os.stat(path,context.temp_allocator)
+    if e==nil {return info.size,.None}
+    if code,ok:=e.(os.General_Error);ok && code==.Not_Exist {return 0,.Missing}
+    return 0,.Io
+}
+
+@(private)
+directory_bytes :: proc(path:string) -> (bytes:i64,error:kai.Error) {
+    files,e:=os.read_all_directory_by_path(path,context.temp_allocator)
+    if e!=nil {
+        if code,ok:=e.(os.General_Error);ok && code==.Not_Exist {return 0,.None}
+        return 0,.Io
+    }
+    for x in files {
+        if x.size<0 || x.size>max(i64)-bytes {return 0,.Io}
+        bytes+=x.size
+    }
+    return
+}
+
+@(private)
+object_read :: proc(path:string,offset:i64,out:[]u8) -> kai.Error {
+    f,e:=os.open(path)
+    if e!=nil {return .Io}
+    defer os.close(f)
+    for done:=0;done<len(out); {
+        n,re:=os.read_at(f,out[done:],offset+i64(done))
+        if n<=0 || re!=nil && re!=.EOF {return .Io}
+        done+=n
+    }
+    return .None
+}
+
+@(private)
+local_objects :: proc(sv:^Server) -> Object_Store {
+    put :: proc(data:rawptr,key:Object_Key,staged:string) -> kai.Error {
+        sv:=(^Server)(data)
+        dir:=object_dir(sv)
+        if os.make_directory_all(dir)!=nil && !os.is_dir(dir) {return .Io}
+        if os.rename(staged,object_path(sv,key))!=nil || !base.folder_sync(dir) ||
+           !base.folder_sync(strings.concatenate({sv.root,"/releases"},context.temp_allocator)) ||
+           !base.folder_sync(sv.root) {return .Io}
+        return .None
+    }
+    get :: proc(data:rawptr,key:Object_Key,offset:i64,out:[]u8) -> kai.Error {
+        return object_read(object_path((^Server)(data),key),offset,out)
+    }
+    head :: proc(data:rawptr,key:Object_Key) -> (i64,kai.Error) {
+        return object_stat(object_path((^Server)(data),key))
+    }
+    remove :: proc(data:rawptr,key:Object_Key) -> kai.Error {
+        return os.remove(object_path((^Server)(data),key))==nil?.None:.Io
+    }
+    size :: proc(data:rawptr) -> (i64,kai.Error) {
+        return directory_bytes(object_dir((^Server)(data)))
+    }
+    return {data=sv,put=put,get=get,head=head,remove=remove,size=size}
+}
+
+// The same bounded read verifies a staging file, a commit and an offline restore.
+@(private)
+object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="") -> kai.Error {
+    actual:i64
+    if staged!="" {
+        actual=object_stat(staged) or_return
+    } else {
+        actual=s.head(s.data,key) or_return
+    }
+    if size<=0 || actual!=size {return .Corrupt}
+    buffer,e:=make([]u8,int(min(size,1<<20)),context.allocator)
+    if e!=nil {return .Out_Of_Memory}
+    defer delete(buffer)
+    h:blake3.Hasher
+    for offset:i64=0;offset<size; {
+        bytes:=buffer[:min(i64(len(buffer)),size-offset)]
+        if staged!="" {
+            object_read(staged,offset,bytes) or_return
+        } else {
+            s.get(s.data,key,offset,bytes) or_return
+        }
+        blake3.update(&h,bytes)
+        offset+=i64(len(bytes))
+    }
+    return store.Hash(blake3.final(&h))==key.digest?.None:.Corrupt
+}

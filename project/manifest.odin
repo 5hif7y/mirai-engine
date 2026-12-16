@@ -70,6 +70,7 @@ Source :: struct {
 Manifest :: struct {
     name:Name `mirai:"text,section=Game"`,
     version:Version `mirai:"text"`,           // of the game, major.minor.patch
+    game_id:Game_Id `mirai:"text"`, // empty until publication
     identifier:Identifier `mirai:"text"`,     // what the system knows the game by: a reverse domain name, as com.studio.game. Empty: none
     icon:Path `mirai:"text"`,                 // a PNG of the window of the game, relative to the project, with forward slashes. Empty: none
     thumbnail:Path `mirai:"text"`,            // a PNG the list of projects shows it with, relative to the project, with forward slashes. Empty: the view of its start scene
@@ -81,6 +82,7 @@ Manifest :: struct {
 }
 
 Identifier :: [128]u8
+Game_Id :: [33]u8 // 16 bytes in lowercase hexadecimal and a terminator
 
 PLUGIN_ICON_MAX :: 128 // pixels a side of the icon of a plugin may take: it is a small mark in a list
 
@@ -154,6 +156,7 @@ Error_Code :: enum u8 {
     Name_Invalid,       // subject is not lowercase letters, digits and '_' after a letter
     Name_Repeated,      // subject is twice in a list
     Version_Invalid,    // subject is not major.minor.patch
+    Game_Id_Invalid,
     Identifier_Invalid, // subject is not parts of letters, digits, '-' and '_' separated by dots
     Icon_Invalid,       // subject is not a PNG relative to the project, or to the folder of `plugin`
     Thumbnail_Invalid,  // the same, of the thumbnail
@@ -195,6 +198,7 @@ Error :: struct {
 MAX_WINDOW_SIDE :: 16384
 
 manifest_default :: proc(name:string) -> (m:Manifest) {
+    m.game_id={}
     base.text_set(m.name[:],name)
     base.text_set(m.version[:],"0.1.0")
     m.window.width,m.window.height=1280,720
@@ -235,6 +239,10 @@ manifest_write :: proc(path:string,m:^Manifest) -> Error {
 manifest_validate :: proc(m:^Manifest) -> (result:Error) {
     if base.text_len(m.name[:])==0 {result.code=.Name_Missing;return}
     if version:=base.text_get(m.version[:]);!version_valid(version) {return error_about(.Version_Invalid,version)}
+    if m.game_id!={} {
+        id:=base.text_get(m.game_id[:])
+        if len(id)!=32 || !lower_hex(id) {return error_about(.Game_Id_Invalid,id)}
+    }
     if identifier:=base.text_get(m.identifier[:]);identifier!="" && !identifier_valid(identifier) {return error_about(.Identifier_Invalid,identifier)}
     if icon:=base.text_get(m.icon[:]);icon!="" && !png_path_valid(icon) {return error_about(.Icon_Invalid,icon)}
     if thumbnail:=base.text_get(m.thumbnail[:]);thumbnail!="" && !png_path_valid(thumbnail) {return error_about(.Thumbnail_Invalid,thumbnail)}
@@ -276,7 +284,11 @@ source_find :: proc(m:^Manifest,name:string) -> ^Source {
 
 // The full hash of a commit, in lowercase.
 commit_valid :: proc(text:string) -> bool {
-    if len(text)!=40 && len(text)!=64 {return false}
+    return (len(text)==40 || len(text)==64) && lower_hex(text)
+}
+
+@(private)
+lower_hex :: proc(text:string) -> bool {
     for c in transmute([]u8)text {
         if (c<'0' || c>'9') && (c<'a' || c>'f') {return false}
     }
@@ -434,6 +446,8 @@ error_text :: proc(folder:string,error:Error,allocator:=context.allocator) -> st
     case .Name_Missing:       text=fmt.tprintf("%s: the name is missing",file)
     case .Name_Invalid:       text=fmt.tprintf("%s: '%s' is not a plugin name (lowercase letters, digits and '_' after a letter)",file,subject)
     case .Name_Repeated:      text=fmt.tprintf("%s: '%s' is repeated",file,subject)
+    case .Game_Id_Invalid:
+        text=fmt.tprintf("%s: game_id must be empty or 32 lowercase hexadecimal digits",file)
     case .Identifier_Invalid: text=fmt.tprintf("%s: the identifier '%s' is not a reverse domain name like com.studio.game: parts of letters, digits, '-' and '_' separated by dots",file,subject)
     case .Icon_Invalid:       text=fmt.tprintf("%s: the icon '%s' must be a .png file relative to the %s, with '/'",file,subject,plugin!=""?"folder of the plugin":"project")
     case .Thumbnail_Invalid:  text=fmt.tprintf("%s: the thumbnail '%s' must be a .png file relative to the project, with '/'",file,subject)

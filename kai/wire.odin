@@ -23,7 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0011\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0012\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -86,6 +86,14 @@ Msg :: enum u8 {
     Ephemeral_List, // org, repo, name (empty: all) -> u16 x (name, revision, author, expires ns)
     Ephemeral_Drop, // org, repo, name
     Session_Data,  // id zero, org, destination dh [32]u8, sealed datagram: no reply
+    Release_Upload_Begin,  // digest, size i64 -> offset i64, sealed u8
+    Release_Upload_Chunk,  // offset i64, bytes (on the grant of Begin)
+    Release_Upload_Finish, // seal the current upload
+    Release_Commit,        // signed manifest
+    Release_Resolve,       // game, release (zero: head) -> signed manifest
+    Release_Download_Chunk,// game, release, target, offset i64 -> bytes
+    Release_Rollback,      // game, release
+    Release_List,          // game -> head, count u16 x release
 }
 
 EPHEMERAL_MAX :: 256 // per repository, held until expiry or server shutdown

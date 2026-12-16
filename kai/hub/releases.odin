@@ -1,0 +1,192 @@
+package hub
+
+import "core:mem"
+import "core:os"
+import "core:slice"
+import "core:sync"
+import "mirai:kai"
+import "mirai:kai/authority"
+import "mirai:store"
+
+@(private)
+Release_Upload :: struct {
+    key:Object_Key,
+    size:i64,
+}
+
+@(private)
+release_room :: proc(sv:^Server,additional:i64) -> kai.Refusal {
+    if sv.release_used<0 {
+        used,e:=sv.objects.size(sv.objects.data)
+        partial,pe:=directory_bytes(object_dir(sv,true))
+        if e!=.None || pe!=.None || used<0 || used>max(i64)-partial {return .Failed}
+        sv.release_used=used+partial
+    }
+    if additional>sv.options.release_quota-sv.release_used {return .Full}
+    return .None
+}
+
+// Only the staging files are mutable. Serialize their offsets and quota
+// accounting across connections, then release the lock before sending a reply.
+@(private)
+release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
+    body:[]u8,refusal:kai.Refusal,
+) {
+    sv:=se.sv
+    sync.mutex_lock(&sv.release_lock)
+    defer sync.mutex_unlock(&sv.release_lock)
+    if kind==.Release_Upload_Begin {
+        se.release={}
+        key:=Object_Key{se.key,kai.read_value(r,store.Hash)}
+        size:=i64(kai.read_value(r,i64le))
+        if !whole(r) || key.digest=={} || size<=0 {return nil,.Invalid}
+        if size>sv.options.release_max_bytes {return nil,.Full}
+        offset,e:=sv.objects.head(sv.objects.data,key)
+        sealed:=e==.None
+        if sealed {
+            if offset!=size {return nil,.Invalid}
+        } else {
+            if e!=.Missing {return nil,.Failed}
+            offset,e=object_stat(object_path(sv,key,true))
+            if e!=.None && e!=.Missing {return nil,.Failed}
+            if offset>size {return nil,.Invalid}
+            release_room(sv,size-offset) or_return
+            se.release={key,size}
+        }
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,i64le(offset))
+        kai.write_value(&w,u8(sealed))
+        if w.failed {return nil,.Failed}
+        return w.data[:],.None
+    }
+    u:=se.release
+    if u.size<=0 {return nil,.Invalid}
+    path:=object_path(sv,u.key,true)
+    if kind==.Release_Upload_Chunk {
+        offset:=i64(kai.read_value(r,i64le))
+        bytes:=r.data[r.at:]
+        n:=i64(len(bytes))
+        if r.short || n<=0 || n>kai.RELEASE_CHUNK || offset<0 || offset>u.size-n {
+            return nil,.Invalid
+        }
+        if _,e:=sv.objects.head(sv.objects.data,u.key);e!=.Missing {return nil,.Stale}
+        release_room(sv,n) or_return
+        dir:=object_dir(sv,true)
+        if !os.is_dir(dir) && os.make_directory_all(dir)!=nil {return nil,.Failed}
+        f,e:=os.open(path,{.Write,.Create},{.Read_User,.Write_User})
+        if e!=nil {return nil,.Failed}
+        defer os.close(f)
+        at,fe:=os.file_size(f)
+        if fe!=nil {return nil,.Failed}
+        if at!=offset {return nil,.Stale}
+        written,we:=os.write_at(f,bytes,offset)
+        if we!=nil || written!=len(bytes) {sv.release_used=-1;return nil,.Failed}
+        sv.release_used+=n
+        return nil,.None
+    }
+    if !whole(r) {return nil,.Invalid}
+    if at,e:=object_stat(path);e!=.None || at!=u.size {return nil,.Stale}
+    se.release={}
+    if e:=object_verify(&sv.objects,u.key,u.size,path);e!=.None {
+        if e!=.Corrupt || os.remove(path)!=nil {return nil,.Failed}
+        sv.release_used=-1
+        return nil,.Invalid
+    }
+    f,e:=os.open(path,{.Write})
+    if e!=nil {return nil,.Failed}
+    sync_error:=os.sync(f)
+    os.close(f)
+    if sync_error!=nil || sv.objects.put(sv.objects.data,u.key,path)!=.None {
+        sv.release_used=-1
+        return nil,.Failed
+    }
+    return nil,.None
+}
+
+@(private)
+release_check_objects :: proc(sv:^Server,m:^kai.Release_Manifest) -> (
+    verified:[3]store.Hash,error:authority.Error,
+) {
+    for &a,i in m.artifacts[:m.artifact_count] {
+        key:=Object_Key{m.signing_key,a.digest}
+        if e:=object_verify(&sv.objects,key,i64(a.size));e!=.None {
+            return {},e==.Missing?.Missing:.Corrupt
+        }
+        verified[i]=a.digest
+    }
+    return
+}
+
+@(private)
+request_release :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
+    sv:=se.sv
+    allow:=sv.options.release_allow
+    if kind<=.Release_Commit || kind==.Release_Rollback {
+        if len(allow)>0 && !slice.contains(allow,se.key) {
+            return refuse(se,id,.Unauthorized,"this device is not a pilot publisher")
+        }
+    }
+    if kind<=.Release_Upload_Finish {
+        body,why:=release_upload(se,kind,r)
+        if why==.Full {return refuse(se,id,why,"release upload or storage limit exceeded")}
+        if why!=.None {
+            return refuse(se,id,why,"release upload failed: check size, offset and digest")
+        }
+        return answer(se,id,body)
+    }
+    b:=sv.backing
+    if kind==.Release_Commit {
+        m,e:=kai.release_manifest_decode(r.data)
+        if e!=.None {return refuse(se,id,.Invalid,"invalid signed release manifest")}
+        if m.signing_key!=se.key {return settle(se,id,.Unauthorized)}
+        for &a in m.artifacts[:m.artifact_count] {
+            if i64(a.size)>sv.options.release_max_bytes {
+                return refuse(se,id,.Full,"release artifact exceeds the upload limit")
+            }
+        }
+        verified,ve:=release_check_objects(sv,&m)
+        if ve!=.None {return refuse(se,id,refusal_of(ve),"missing or corrupt release artifact")}
+        return settle(se,id,authority.release_publish(b,se.key,&m,verified[:m.artifact_count]))
+    }
+    game:=kai.read_value(r,kai.Game_Id)
+    if kind==.Release_List {
+        if !whole(r) {return false}
+        d,e:=authority.release_read(b,game)
+        if e!=.None {return settle(se,id,e)}
+        ids:[authority.RELEASES_MAX]kai.Release_Id
+        n:=0
+        for &x in d.releases {
+            if authority.release_visible(&d,&x,se.key) {ids[n]=x.release_id;n+=1}
+        }
+        if n==0 {return settle(se,id,.Unauthorized)}
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,d.head)
+        kai.write_value(&w,u16le(n))
+        for item in ids[:n] {kai.write_value(&w,item)}
+        if w.failed {return settle(se,id,.Out_Of_Memory)}
+        return answer(se,id,w.data[:])
+    }
+    version:=kai.read_value(r,kai.Release_Id)
+    if r.short || kind!=.Release_Download_Chunk && !whole(r) {return false}
+    x,e:=authority.release_get(b,game,se.key,version,&se.release_access,kind==.Release_Rollback)
+    if e!=.None {return settle(se,id,e)}
+    if kind==.Release_Rollback {
+        if version=={} {return settle(se,id,.Invalid_Argument)}
+        if _,ve:=release_check_objects(sv,&x.manifest);ve!=.None {return settle(se,id,ve)}
+        return settle(se,id,authority.release_rollback(b,game,se.key,version))
+    }
+    if kind==.Release_Resolve {return answer(se,id,mem.ptr_to_bytes(&x.manifest))}
+    target:=kai.read_value(r,kai.Release_Target)
+    offset:=i64(kai.read_value(r,i64le))
+    if !whole(r) || version=={} || offset<0 {return settle(se,id,.Invalid_Argument)}
+    for &a in x.artifacts[:x.artifact_count] {
+        if a.target!=target {continue}
+        if offset>=i64(a.size) {return settle(se,id,.Invalid_Argument)}
+        bytes,me:=make([]u8,int(min(i64(a.size)-offset,kai.FRAME_FILL)),context.temp_allocator)
+        if me!=nil {return settle(se,id,.Out_Of_Memory)}
+        key:=Object_Key{x.signing_key,a.digest}
+        if sv.objects.get(sv.objects.data,key,offset,bytes)!=.None {return settle(se,id,.Io)}
+        return answer(se,id,bytes)
+    }
+    return settle(se,id,.Missing)
+}

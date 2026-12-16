@@ -204,6 +204,10 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
   decals are those makes the decal pipelines in the first frame that shows one.
 - A game without `.mirai/shaders/manifest.json` runs the shaders embedded in its executable, and
   still leaves the pipelines of Previews and Debug for later (`Renderer_Desc.later`).
+- `.mirai/cache/game.stamp` and `game.cook` are the builder's receipts, beside the caches the
+  player writes there itself (capacities, pipelines). The game never reads them and they name
+  nothing outside the folder: output-relative asset paths, sizes, times and hashes. Deleting them
+  before distribution only makes the next build into that folder publish and cook everything again.
 
 ## Dedicated server
 

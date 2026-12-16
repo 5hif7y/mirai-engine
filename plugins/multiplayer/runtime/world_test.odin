@@ -648,6 +648,74 @@ pair_load_section :: proc(w:^Net_Test_World,info:^core.World_Info,section:core.E
     core.settle(info,w,nil)
 }
 
+// Where the client that holds a lent object puts it without passing through
+// what is between is a jump of the server too, in the tick that places it
+// there: the poses lag compensation remembers cut at it. A move it makes
+// without one is no jump.
+@(test)
+a_jump_of_what_a_client_holds_cuts_the_poses_the_server_remembers_of_it :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    refs:=[2]core.World_Ref{core.world_ref(server,&p.info),core.world_ref(client,&p.info)}
+    thing:=pair_thing(server,&p.info,7,true)
+    core.edit(&server.objects,thing).simulation=.Lent
+    core.settle(&p.info,server,nil)
+    for _ in 0..<120 {pair_frame(p)}
+    if !testing.expect(t,p.sessions[1].client.answered) {return}
+    object:=wire.object_of_user(&p.sessions[0].host,u64(thing))
+    testing.expect_value(t,wire.authority_grant(&p.sessions[0].host,object,own_connection(core.ref(&p.sessions[1]))),wire.Error.None)
+    for _ in 0..<30 {pair_frame(p)}
+    r:=replica_with(&p.sessions[1],7)
+    if !testing.expect(t,r!=nil && r.role==.Held,"the client holds the replica") {return}
+    slot:=&p.sessions[0].server.objects[object_index(object)]
+    marked:core.Table(Rewind)
+    core.table_init(&marked,"Rewind")
+    defer core.table_destroy(&marked)
+    if !testing.expect(t,core.table_append(&marked,thing,Rewind{})) {return}
+    history:Rewind_History
+    defer rewind_history_free(&history)
+    jumps:[2]core.Jumps
+    defer for &queue in jumps {core.value_free(&queue,type_info_of(core.Jumps))}
+    // Ten centimetres each: nothing but the jump tells one from a move.
+    for teleport in ([]bool{false,true,true,false}) {
+        core.edit(&client.transforms,r.entity).position.x+=0.1
+        core.settle(&p.info,client,nil)
+        if teleport {
+            // What core.place leaves of it for the end of the tick of the client.
+            core.jump(&jumps[1],r.entity,{})
+            net_jumps(refs[1],&p.sessions[1],&jumps[1],client.time)
+            core.queue_clear(&jumps[1].queue)
+        }
+        wanted,_:=core.get(&client.transforms,r.entity)
+        before:=slot.jump
+        cuts,raised:=0,0
+        for _ in 0..<30 {
+            pair_frame(p)
+            net_held_jumps(refs[0],&p.sessions[0],&jumps[0],server.time)
+            for jump in jumps[0].queue.items {raised+=int(jump.entity==thing)}
+            rewind_record(core.ref(&p.sessions[0]),server.time,core.ref(&jumps[0]),core.read(&marked),core.read(&server.transforms),&history,context.allocator,&p.problems[0])
+            core.queue_clear(&jumps[0].queue)
+            if saved,recorded:=rewind_find(&history,thing,server.time.tick);recorded && saved.jumped {
+                cuts+=1
+                testing.expectf(t,abs(saved.position.x-wanted.position.x)<1e-4,"the pose it cut at is %v, not where it was put",saved.position)
+                position,_,_:=rewind_pose(&history,thing,f64(server.time.tick)-0.5)
+                testing.expectf(t,abs(position.x-(wanted.position.x-0.1))<1e-4,"half a tick before it was at %v: between the two places",position)
+            }
+        }
+        local,_:=core.get(&server.transforms,thing)
+        testing.expectf(t,abs(local.position.x-wanted.position.x)<1e-4,"the server has it at %v, not where its holder put it",local.position)
+        testing.expect_value(t,slot.jump-before,u32(teleport))
+        testing.expect_value(t,raised,int(teleport))
+        testing.expect_value(t,cuts,int(teleport))
+    }
+    testing.expect_value(t,p.problems[0].count,0)
+    testing.expect_value(t,p.problems[1].count,0)
+}
+
 // The replica of a client whose pose has an Id, waiting or not.
 @(private)
 replica_with :: proc(s:^Net_Session,id:base.Entity_Id) -> ^Replica {

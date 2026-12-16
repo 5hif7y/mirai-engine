@@ -23,7 +23,9 @@ import "mirai:std/base"
 //
 // Inside a job context.temp_allocator is Odin's temporary allocator of the
 // thread that runs it, so DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD scopes it there
-// too; what the job asked for is released when it returns.
+// too; what the job asked for is released when it returns. On a thread of the
+// system context.allocator is the allocator of the system, never the one of
+// whoever made it; on the owner, the one its caller waits with.
 
 CACHE_LINE :: 128
 OWNER :: 0
@@ -135,8 +137,9 @@ system_init :: proc(js:^Job_System,desc:Job_System_Desc) -> bool {
         }
         w.random=u32(i)*0x9e3779b9+0x7f4a7c15
     }
-    thread_context:=context
+    // The threads share nothing of the caller: its allocator may be of its thread alone.
     context.allocator=js.allocator
+    thread_context:=context
     for &w in js.workers[1:] {
         w.thread=thread.create(worker_main)
         if w.thread==nil {system_destroy(js);return false}
@@ -398,6 +401,8 @@ worker_main :: proc(t:^thread.Thread) {
     js:=w.system
     runtime.init_global_temporary_allocator(js.temp_bytes,js.allocator)
     defer runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
+    // The context it starts with has the temporary allocator of the thread that made the system.
+    context.temp_allocator=runtime.default_temp_allocator(&runtime.global_default_temp_allocator_data)
     intrinsics.atomic_add(&js.started,1)
     spins:=0
     for {

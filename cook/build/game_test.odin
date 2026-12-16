@@ -140,11 +140,16 @@ a_game_ships_the_settings_of_the_engine_and_of_its_project_merged :: proc(t:^tes
 // exit code identifies the protocol it was built with.
 @(test)
 a_game_build_certifies_only_its_own_executable_and_cook :: proc(t:^testing.T) {
-    context.allocator=context.temp_allocator
-    compiler,found:=compiler_find(#directory+"/../..")
-    if !testing.expect(t,found,"no Odin compiler") {return}
+    // Before the arena: the cleanups of the test outlive it.
     folder:=base.test_folder(t,"game-destinations")
     if folder=="" {return}
+    // The build hands its allocator to the threads of its job systems: the temporary one is of this thread alone.
+    arena:virtual.Arena
+    if !testing.expect(t,virtual.arena_init_growing(&arena)==nil) {return}
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    compiler,found:=compiler_find(#directory+"/../..")
+    if !testing.expect(t,found,"no Odin compiler") {return}
     engine,root:=fixture_write(t,folder,[][2]string{
         {"engine/core/data.odin","package core\n"},
         {"game/project.mirai",`{"name":"Destinations"}`},
@@ -177,7 +182,7 @@ a_game_build_certifies_only_its_own_executable_and_cook :: proc(t:^testing.T) {
                 job.sources_file=project.path(job.work,"game.sources.json")
                 job.sources_staged=project.path(job.work,"game-test.sources.json")
                 job.cook={assets=assets,output=project.path(os.dir(job.published),"assets"),
-                          server=server,code_roots={"tile.mat"},quick=true}
+                          server=server,code_roots={"tile.mat"},quick=true,allocator=virtual.arena_allocator(&job.arena)}
                 job_schedule(job)
                 result:=job_wait(job)
                 if !testing.expectf(t,result.status!=.Failed,"%v %v %s",result.failure,result.diagnostics,result.text) {return}

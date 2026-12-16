@@ -484,7 +484,7 @@ navigation_agents :: proc(
     count:=core.count(agents)
     if !agents_scratch_ready(a,count+core.count(characters)+core.count(obstacles),job_system) ||
        !core.table_edit_reserve(placer.transforms,count) || !core.table_edit_reserve(motions,count) ||
-       reserve(&events.queue.items,count)!=nil || count>0 && !core.raw_room(core.raw(roamings),0) {
+       reserve(&events.items,count)!=nil || count>0 && !core.raw_room(core.raw(roamings),0) {
         core.report(problems,core.NONE,"navigation.memory","No memory for navigation agent scratch")
         return
     }

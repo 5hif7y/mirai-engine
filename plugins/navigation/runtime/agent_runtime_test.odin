@@ -32,7 +32,7 @@ an_authored_link_reserves_both_directions_and_ghosts_its_crossing :: proc(t:^tes
     active:=core.NONE
     for _ in 0..<120 {
         agents_test_step(f)
-        for event in f.nav_events.queue.items {
+        for event in f.nav_events.items {
             if event.kind!=.Crossing {continue}
             testing.expect(t,active==core.NONE && event.link_entity==door && event.manual)
             active=event.entity
@@ -57,7 +57,7 @@ an_authored_link_reserves_both_directions_and_ghosts_its_crossing :: proc(t:^tes
     began:Nav_Event
     for _ in 0..<60 {
         agents_test_step(f)
-        for event in f.nav_events.queue.items {
+        for event in f.nav_events.items {
             if event.entity==waiting && event.kind==.Crossing && event.link_entity==door {started,began=true,event}
         }
         if started {break}
@@ -90,7 +90,7 @@ an_authored_link_reserves_both_directions_and_ghosts_its_crossing :: proc(t:^tes
     nav_crossing_skip(&f.nav_requests,waiting)
     agents_test_step(f)
     crossed:=false
-    for event in f.nav_events.queue.items {
+    for event in f.nav_events.items {
         crossed|=event.entity==waiting && event.kind==.Crossed && event.link_entity==door
     }
     p,_=core.get(&f.paths,waiting)

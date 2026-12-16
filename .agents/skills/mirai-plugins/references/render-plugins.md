@@ -200,7 +200,7 @@ without scale (`through_of`). `mirror = true` reflects its own plane (`reflectio
 
 ```odin
 // In a step reading `crossings: core.Ref(portals.Portal_Crossings)`, rotate custom aim state:
-for c in crossings.queue.items {
+for c in crossings.items {
     if c.who == player { aim_dir = mm.quat_rotate(c.turn, aim_dir) }
 }
 ```

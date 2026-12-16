@@ -332,7 +332,7 @@ spawn_test_load :: proc(t:^testing.T,p:^Spawn_Test,w:core.World_Ref,id:base.Asse
     results:Scene_Results
     launch:Scene_Launch
     defer delete(requests.queue.items)
-    defer delete(results.queue.items)
+    defer delete(results.items)
     request(&requests,id)
     scene_requests(w,&p.app,&requests,&results,&launch,nil,nil,{},problems,warms)
     result,found:=result_of(&results,id)

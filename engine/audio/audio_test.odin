@@ -374,8 +374,8 @@ a_cue_plays_its_sound_once_per_entity_and_tick_through_a_rollback :: proc(t:^tes
         testing.expectf(t,mixer.mixer_stats(f.app.mixer).voices_played==c.played,"%s: %d played, wants %d",c.name,mixer.mixer_stats(f.app.mixer).voices_played,c.played)
         asked:=0
         for run in c.runs {asked+=len(run.asks)}
-        testing.expectf(t,len(births.log.items)==asked,"%s: %d births, wants one per cue played in a run",c.name,len(births.log.items))
-        for b in births.log.items {testing.expect(t,b.channel==channel && b.normal=={0,1,0})}
+        testing.expectf(t,len(births.items)==asked,"%s: %d births, wants one per cue played in a run",c.name,len(births.items))
+        for b in births.items {testing.expect(t,b.channel==channel && b.normal=={0,1,0})}
         core.value_free(&sounds,type_info_of(Sound_Requests))
         core.value_free(&births,type_info_of(core.Births))
         fixture_destroy(f)

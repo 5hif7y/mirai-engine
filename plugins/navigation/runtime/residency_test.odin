@@ -208,7 +208,7 @@ an_agent_walks_to_the_edge_of_what_is_built_and_on_as_the_rest_arrives :: proc(t
         for _ in 0..<900 {
             agents_test_step(f)
             clear(&f.ground.unloaded.items)
-            for event in f.nav_events.queue.items {
+            for event in f.nav_events.items {
                 arrived|=event.entity==e && event.kind==.Arrived
                 stopped_short|=event.entity==e && event.kind==.Arrived_Partial
             }

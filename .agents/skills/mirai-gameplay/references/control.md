@@ -45,12 +45,11 @@ Action :: enum u8 { Use, Aim, Save }
 MENU_CTX :: inp.Input_Context(1)
 
 action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
-    k :: inp.binding_key; p :: inp.binding_gamepad_button
     return {
-        .Use  = inp.action_default(.Button, k(.E), p(.West)),
-        .Aim  = inp.action_default(.Button, inp.binding_mouse_button(.Right)),
+        .Use  = inp.button(.E, .West),
+        .Aim  = inp.button(.Mouse_Right),
         .Save = inp.action_default_in(MENU_CTX, .Button,
-            inp.binding_chord(k(.S), inp.code_key(.Left_Control))),
+            inp.binding_chord(inp.binding_key(.S), .Left_Control)),
     }
 }
 ```
@@ -80,7 +79,7 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
 ### Contexts
 
 `inp.Input_Context` (`@(names)`, `< CONTEXT_CAPACITY`; always in `CONTEXT_BASE`, `CONTEXT_ALWAYS`
-reserved) groups bindings via `action_default_in` or `"context"` in `Input_Settings`.
+reserved) groups bindings via `button_in`, `action_default_in` or `"context"` in `Input_Settings`.
 
 - `input.duplicate_binding` names two actions sharing a binding and chord in the same context
   after overrides. An any-pad binding overlaps each specific pad. Chord order does not matter.

@@ -52,6 +52,9 @@ sections.
 
 - **Access in type:** `^Table(T)` writes; `^Table(T,.Read)` reads (compile error on write); read
   helpers take `^Table(T,$A)`.
+- **Iteration:** `it:=core.rows(t)` then `for e,v in core.each(&it)` borrows enabled rows as
+  `Ref(T)`. With write access, `each_edit(&it)` returns `^T` via `edit_at` for each visited row.
+  Both leave the current index in `it.row`.
 - **Reads stamp nothing:** `get`, `at`, `row_of`, `has`, `view`/`view_at` (borrowed read-only
   refs valid until settle), `join` + `each_joined` (copies, in the first table's order).
 - **Writes stamp rows:** `edit`, `edit_at`, `free` (on `shared` tables) return `^T`, stamp with
@@ -138,6 +141,8 @@ for row in core.each_changed(sources, &c) {
 - `Queue(T)` (`@(storage,queue)`): many push, one owning library calls `take` (valid until next
   `push`). Fixed-room queues use `offer`/`refuse` and owner `queue_serve` (reports drops/
   refusals once). All other non-`shared` storages have one writing library.
+- A single event channel uses `using queue:core.Events(T)`. Read `events.items`, push to
+  `&events.queue`. Name channels only for multiple logs, as in `broken.fractured.items`.
 - `Events(T)` over `Log(T)`: owner pushes and never clears; loop readers receive `items` since
   their last read via generated cursors; outside code uses `log_since` (`whole` on trim overflow
   or foreign log). `host` ages logs at frame end (`World_Info.events_age`; `world_events_age`
@@ -230,12 +235,12 @@ a line (`Ground`, `None`, `Empty`, `Unloaded`). Use it during the opening step a
 
 ## Births
 
-`core/births.odin`: `Births` is a `@(storage,shared)` `Events` log (`log`) keyed by
+`core/births.odin`: `Births` is a `@(storage,shared)` `Events` log keyed by
 `birth_channel` (`base.name_hash`): any fixed step pushes with `core.birth` without knowing `vfx`,
 which reads by cursor ([channels](../../mirai-world/references/vfx.md#channels)). It holds
 `BIRTHS_CAPACITY` (a frame and the one before) and never grows past it. `Birth.by` is the entity
 that causes a birth (`NONE` for one of the world): what a rollback pairs it by. A birth without
-room or memory counts in `log.lost`, which `vfx` reports as `vfx.births`. `events_push` with a
+room or memory counts in `births.lost`, which `vfx` reports as `vfx.births`. `events_push` with a
 `room` refuses instead of resetting, the rule for any `Events` many push to.
 
 ## Transform and hierarchy

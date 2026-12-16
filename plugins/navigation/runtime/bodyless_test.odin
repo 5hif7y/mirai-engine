@@ -178,7 +178,7 @@ a_bodyless_agent_jumps_a_link_along_its_arc :: proc(t:^testing.T) {
         for _ in 0..<60*15 {
             agents_test_step(f)
             at,_:=core.get(&f.transforms,e)
-            for event in f.nav_events.queue.items {
+            for event in f.nav_events.items {
                 if event.entity!=e {continue}
                 #partial switch event.kind {
                 case .Crossing:

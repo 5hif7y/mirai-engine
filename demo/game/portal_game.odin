@@ -181,7 +181,7 @@ portal_gun :: proc(
     characters:^core.Table(core.Motion,.Read),passes:core.Ref(Grill_Passes),
 ) {
     // A player that went through a grill loses the portals and what it carries; a cube that did is let go.
-    for passed in passes.queue.items {
+    for passed in passes.items {
         for row in 0..<core.count(guns) {
             if core.entity_at(guns,row)!=passed && core.at(guns,row).held!=passed {continue}
             if core.at(guns,row).held!=core.NONE {core.edit_at(guns,row).held=core.NONE}
@@ -272,7 +272,7 @@ portal_gun :: proc(
 
 // Who went through a grill: the gun of a player loses its portals, a cube goes home.
 @(storage)
-Grill_Passes :: struct {queue:core.Events(core.Entity)}
+Grill_Passes :: struct {using queue:core.Events(core.Entity)}
 
 // Each opening leads to the other once both are placed, cut into the wall it is on; the film of a mouth
 // shows while it leads nowhere, and a mouth not placed is not drawn.

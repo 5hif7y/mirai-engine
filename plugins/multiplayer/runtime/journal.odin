@@ -817,7 +817,7 @@ journal_refuse :: proc(j:^Journal,outbox:^Net_Outbox,held:Journal_Held,reason,er
 // Server: who entered its world and who left, as the network says in the tick.
 journal_connections :: proc(j:^Journal,connections:core.Ref(Net_Connections)) {
     if connections.ptr==nil {return}
-    for event in connections.events.items {
+    for event in connections.items {
         at:=-1
         for c,i in j.entered {if c==event.connection {at=i;break}}
         if event.kind==.Entered && at<0 {append(&j.entered,event.connection)}

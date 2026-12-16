@@ -40,16 +40,16 @@ BIRTHS_CAPACITY :: 4096
 
 @(storage,shared)
 Births :: struct {
-    log:Events(Birth),
+    using queue:Events(Birth),
 }
 
 // Pushes b, in a fixed step so a rollback repeats it (the reader does not draw
 // it twice). False when the log is full or without memory: b is counted in
-// log.lost, which the reader reports.
+// births.lost, which the reader reports.
 birth :: proc(births:^Births,b:Birth) -> bool {
-    if cap(births.log.items)<BIRTHS_CAPACITY && reserve(&births.log.items,BIRTHS_CAPACITY)!=nil {
-        births.log.lost+=1
+    if cap(births.items)<BIRTHS_CAPACITY && reserve(&births.items,BIRTHS_CAPACITY)!=nil {
+        births.lost+=1
         return false
     }
-    return events_push(&births.log,b,BIRTHS_CAPACITY)
+    return events_push(&births.queue,b,BIRTHS_CAPACITY)
 }

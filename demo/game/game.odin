@@ -155,31 +155,27 @@ demo_contexts :: proc(
 // Their bindings. The editor (Project Settings > Input), settings.set and the
 // player keep in Input_Settings of settings.mirai only what they change of these.
 action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
-    key :: inp.binding_key
-    pad :: inp.binding_gamepad_button
-    mouse :: inp.binding_mouse_button
-    trigger :: inp.binding_gamepad_axis
     return {
-        .Use=inp.action_default(.Button,key(.E),pad(.West)),
-        .Flashlight=inp.action_default(.Button,key(.F),pad(.East)),
-        .Throw=inp.action_default(.Button,mouse(.Left),trigger(.Right_Trigger)),
-        .Bark=inp.action_default_in(CONTROL_CONTEXT,.Button,key(.E),pad(.West)),
-        .Switch_Body=inp.action_default(.Button,key(.Tab),pad(.North)),
-        .Overhead_View=inp.action_default(.Button,key(.V),pad(.Right_Shoulder)),
-        .Gallery_Previous=inp.action_default(.Button,key(.Left)),
-        .Gallery_Next=inp.action_default(.Button,key(.Right)),
-        .Gallery_Overview=inp.action_default(.Button,key(.Home)),
-        .Physics_Reset=inp.action_default(.Button,key(.R)),
-        .Portal_Blue=inp.action_default_in(PORTAL_CONTEXT,.Button,mouse(.Left),trigger(.Left_Trigger)),
-        .Portal_Orange=inp.action_default_in(PORTAL_CONTEXT,.Button,mouse(.Right),pad(.Left_Shoulder)),
-        .Grab=inp.action_default_in(PORTAL_CONTEXT,.Button,key(.E),pad(.West)),
-        .Camera_Mode=inp.action_default_in(CONTROL_CONTEXT,.Button,key(.C),pad(.Left_Stick)),
-        .Aim=inp.action_default(.Button,mouse(.Right),trigger(.Left_Trigger)),
-        .Hud_Style=inp.action_default(.Button,key(.H),pad(.Dpad_Up)),
-        .Interface_Menu=inp.action_default(.Button,key(.M),pad(.Dpad_Down)),
-        .Inventory=inp.action_default(.Button,key(.I),pad(.Back)),
-        .Talk=inp.action_default_in(INTERFACE_CONTEXT,.Button,key(.T),pad(.Right_Stick)),
-        .Water_Lab=inp.action_default(.Button,key(.L)),
+        .Use=inp.button(.E,.West),
+        .Flashlight=inp.button(.F,.East),
+        .Throw=inp.button(.Mouse_Left,.Right_Trigger),
+        .Bark=inp.button_in(CONTROL_CONTEXT,.E,.West),
+        .Switch_Body=inp.button(.Tab,.North),
+        .Overhead_View=inp.button(.V,.Right_Shoulder),
+        .Gallery_Previous=inp.button(.Left),
+        .Gallery_Next=inp.button(.Right),
+        .Gallery_Overview=inp.button(.Home),
+        .Physics_Reset=inp.button(.R),
+        .Portal_Blue=inp.button_in(PORTAL_CONTEXT,.Mouse_Left,.Left_Trigger),
+        .Portal_Orange=inp.button_in(PORTAL_CONTEXT,.Mouse_Right,.Left_Shoulder),
+        .Grab=inp.button_in(PORTAL_CONTEXT,.E,.West),
+        .Camera_Mode=inp.button_in(CONTROL_CONTEXT,.C,.Left_Stick),
+        .Aim=inp.button(.Mouse_Right,.Left_Trigger),
+        .Hud_Style=inp.button(.H,.Dpad_Up),
+        .Interface_Menu=inp.button(.M,.Dpad_Down),
+        .Inventory=inp.button(.I,.Back),
+        .Talk=inp.button_in(INTERFACE_CONTEXT,.T,.Right_Stick),
+        .Water_Lab=inp.button(.L),
     }
 }
 
@@ -330,19 +326,20 @@ game_glow :: proc(
         wave:=0.5+0.5*math.sin(seconds*pulse.speed)
         glow_set(tints,entity,pulse.base*(pulse.low+(pulse.high-pulse.low)*wave))
     }
-    for row in 0..<core.count(doors) {
-        door:=core.at(doors,row)
-        glow:=door_opened(doors,buttons,core.entity_at(doors,row))?DOOR_OPEN_GLOW:DOOR_CLOSED_GLOW
+    door_rows:=core.rows(doors)
+    for e,door in core.each(&door_rows) {
+        glow:=door_opened(doors,buttons,e)?DOOR_OPEN_GLOW:DOOR_CLOSED_GLOW
         glow_set(tints,door.lamp,glow)
     }
-    for row in 0..<core.count(buttons) {
-        button:=core.at(buttons,row)
+    button_rows:=core.rows(buttons)
+    for _,button in core.each(&button_rows) {
         glow:=button.pressed?DOOR_OPEN_GLOW:DOOR_CLOSED_GLOW
         glow_set(tints,button.plate,glow)
     }
-    for row in 0..<core.count(barkers) {
-        flashing:=core.countdown_running(core.at(barkers,row).flash,time)
-        for child:=core.first_child(hierarchy,core.entity_at(barkers,row));child!=core.NONE;child=core.next_sibling(hierarchy,child) {
+    barker_rows:=core.rows(barkers)
+    for e,barker in core.each(&barker_rows) {
+        flashing:=core.countdown_running(barker.flash,time)
+        for child:=core.first_child(hierarchy,e);child!=core.NONE;child=core.next_sibling(hierarchy,child) {
             if core.name_get(names,child)!="Nose" {continue}
             glow_set(tints,child,flashing?BARK_GLOW:[3]f32{})
         }
@@ -410,9 +407,8 @@ Player_Hud :: struct {
 exhibit_caption :: proc(out:[]u8,exhibits:^core.Table(Exhibit,$A),worlds:^core.Table(core.World_Transform,$B),names:^core.Table(core.Name,$C),from:[3]f32) -> bool {
     found:=false
     distance:=max(f32)
-    for row in 0..<core.count(exhibits) {
-        e:=core.entity_at(exhibits,row)
-        exhibit:=core.at(exhibits,row)
+    it:=core.rows(exhibits)
+    for e,exhibit in core.each(&it) {
         placed,has:=core.get(worlds,e)
         if !has {continue}
         away:=linalg.distance(placed.position,from)

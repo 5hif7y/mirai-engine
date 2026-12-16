@@ -479,14 +479,14 @@ serve_destroy :: proc(f:^Save_Test,s:^Serve) {
     save_work_free(&s.work)
     delete(s.state.folder,f.app.allocator)
     delete(s.requests.queue.items)
-    delete(s.results.queue.items)
+    delete(s.results.items)
     free(s.problems)
 }
 
 // One frame: the requests of the tick before and the autosaves that are due.
 @(private="file")
 serve :: proc(f:^Save_Test,s:^Serve) {
-    clear(&s.results.queue.items) // the log of a frame, as its readers are handed it
+    clear(&s.results.items) // the log of a frame, as its readers are handed it
     saves_serve(
         host.app_world_ref(&f.app,f.w),&f.app,&s.requests,&s.results,&s.state,&s.work,&s.thumbnails,&s.game,
         {core.ref(&s.settings),&s.profile,core.ref(&s.network),core.ref(&s.frame),core.ref(&s.clock),core.read(&f.w.references)},
@@ -496,7 +496,7 @@ serve :: proc(f:^Save_Test,s:^Serve) {
 
 @(private="file")
 autosaves_of :: proc(s:^Serve) -> (count:int) {
-    for r in s.results.queue.items {if r.op==.Save && r.kind==.Autosave && r.error==.None {count+=1}}
+    for r in s.results.items {if r.op==.Save && r.kind==.Autosave && r.error==.None {count+=1}}
     return
 }
 
@@ -588,8 +588,8 @@ a_slot_lists_what_it_is_and_its_thumbnail_without_loading_the_world :: proc(t:^t
     request_save(&s.requests,"gate",strings.repeat("x",LABEL_CAPACITY,context.temp_allocator))
     request_save(&s.requests,"bad/slot")
     serve(&f,&s)
-    testing.expect_value(t,s.results.queue.items[0].error,Error.Invalid_Label)
-    testing.expect_value(t,s.results.queue.items[1].error,Error.Invalid_Slot)
+    testing.expect_value(t,s.results.items[0].error,Error.Invalid_Label)
+    testing.expect_value(t,s.results.items[1].error,Error.Invalid_Slot)
     testing.expect(t,core.problem_find(s.problems,core.NONE,"save.request")!=nil)
 }
 
@@ -742,8 +742,8 @@ autosaves_go_round_their_slots_and_a_checkpoint_loads_back :: proc(t:^testing.T)
     for expected,i in ([]string{"autosave 1","autosave 2","autosave 1"}) {
         request_autosave(&s.requests,fmt.tprintf("Save %d",i))
         serve(&f,&s)
-        if !testing.expect_value(t,len(s.results.queue.items),1) {return}
-        r:=s.results.queue.items[0]
+        if !testing.expect_value(t,len(s.results.items),1) {return}
+        r:=s.results.items[0]
         testing.expect(t,r.kind==.Autosave && r.error==.None,"autosaved")
         testing.expect_value(t,base.text_get(r.slot[:]),expected)
     }
@@ -764,8 +764,8 @@ autosaves_go_round_their_slots_and_a_checkpoint_loads_back :: proc(t:^testing.T)
     serve(&f,&s)
     request_load_checkpoint(&s.requests)
     serve(&f,&s)
-    if !testing.expect_value(t,len(s.results.queue.items),1) {return}
-    testing.expect_value(t,s.results.queue.items[0].error,Error.None)
+    if !testing.expect_value(t,len(s.results.items),1) {return}
+    testing.expect_value(t,s.results.items[0].error,Error.None)
     testing.expect_value(t,placed_at(w,5),[3]f32{1,2,3})
     testing.expect_value(t,w.time.tick,u64(600))
     testing.expect(t,!core.due(w.time,until) && until-w.time.tick==core.ticks_of(w.time,2))
@@ -828,8 +828,8 @@ autosaves_follow_play_scenes_and_levels_but_not_the_start :: proc(t:^testing.T) 
     testing.expect_value(t,autosaves_of(&s),0)
     request_autosave(&s.requests)
     serve(&f,&s)
-    if !testing.expect_value(t,len(s.results.queue.items),1) {return}
-    testing.expect_value(t,s.results.queue.items[0].error,Error.Unavailable)
+    if !testing.expect_value(t,len(s.results.items),1) {return}
+    testing.expect_value(t,s.results.items[0].error,Error.Unavailable)
 }
 
 // Each Result carries back the tag of the request it answers: when it is
@@ -856,10 +856,10 @@ a_result_carries_the_tag_of_its_request_also_when_it_is_refused :: proc(t:^testi
     )
     for c in cases {request(&s.requests,c.op,c.slot,c.kind,tag=c.tag)}
     serve(&f,&s)
-    testing.expect_value(t,len(s.results.queue.items),len(cases))
+    testing.expect_value(t,len(s.results.items),len(cases))
     for c in cases {
         found:=0
-        for r in s.results.queue.items {
+        for r in s.results.items {
             if r.tag!=c.tag {continue}
             found+=1
             testing.expectf(t,r.op==c.op && r.kind==c.kind && r.error==c.error,"tag %d: %v %v %v, expected %v %v %v",c.tag,r.op,r.kind,r.error,c.op,c.kind,c.error)
@@ -884,11 +884,11 @@ a_job_writes_the_slot_and_its_result_comes_once_it_is_written :: proc(t:^testing
     path,_:=slot_path(&s.state,&f.app,"job")
     for _ in 0..<5000 {
         serve(&f,&s)
-        if len(s.results.queue.items)>0 {break}
+        if len(s.results.items)>0 {break}
         time.sleep(time.Millisecond)
     }
-    if !testing.expect_value(t,len(s.results.queue.items),1) {return}
-    testing.expect_value(t,s.results.queue.items[0].error,Error.None)
+    if !testing.expect_value(t,len(s.results.items),1) {return}
+    testing.expect_value(t,s.results.items[0].error,Error.None)
     _,_,error:=slot_header(path)
     testing.expect_value(t,error,Error.None)
     testing.expect_value(t,len(s.work.writes),0)
@@ -920,11 +920,11 @@ a_slot_waiting_for_its_thumbnail_is_written_before_a_load_or_after_a_while :: pr
     s.work.drawn=1
     for _ in 0..<THUMBNAIL_WAIT {
         serve(&f,&s)
-        testing.expect_value(t,len(s.results.queue.items),0)
+        testing.expect_value(t,len(s.results.items),0)
     }
     testing.expect(t,!os.exists(path))
     serve(&f,&s)
-    if !testing.expect_value(t,len(s.results.queue.items),1) {return}
+    if !testing.expect_value(t,len(s.results.items),1) {return}
     header,_,error:=slot_header(path)
     testing.expect(t,error==.None && header.thumbnail==0)
 
@@ -936,8 +936,8 @@ a_slot_waiting_for_its_thumbnail_is_written_before_a_load_or_after_a_while :: pr
     place(w,5,{9,9,9})
     request_load(&s.requests,"wait")
     serve(&f,&s)
-    if !testing.expect_value(t,len(s.results.queue.items),2) {return}
-    testing.expect(t,s.results.queue.items[0].op==.Save && s.results.queue.items[1].op==.Load && s.results.queue.items[1].error==.None)
+    if !testing.expect_value(t,len(s.results.items),2) {return}
+    testing.expect(t,s.results.items[0].op==.Save && s.results.items[1].op==.Load && s.results.items[1].error==.None)
     testing.expect_value(t,placed_at(w,5),[3]f32{4,5,6})
 }
 
@@ -946,7 +946,7 @@ a_slot_waiting_for_its_thumbnail_is_written_before_a_load_or_after_a_while :: pr
 serve_written :: proc(f:^Save_Test,s:^Serve,results:^[dynamic]Result) {
     for _ in 0..<5000 {
         serve(f,s)
-        append(results,..s.results.queue.items[:])
+        append(results,..s.results.items[:])
         if len(s.work.writes)==0 {return}
         time.sleep(time.Millisecond)
     }
@@ -988,7 +988,7 @@ a_slot_is_compressed_where_it_is_written_and_loads_back :: proc(t:^testing.T) {
         case .Back_To_Back:
             request_save(&s.requests,slot)
             serve(&f,&s)
-            append(&results,..s.results.queue.items[:])
+            append(&results,..s.results.items[:])
             placed={4,5,6}
             place(w,1,placed)
             request_save(&s.requests,slot)
@@ -997,7 +997,7 @@ a_slot_is_compressed_where_it_is_written_and_loads_back :: proc(t:^testing.T) {
             request_save(&s.requests,slot)
             request_load(&s.requests,slot)
             serve(&f,&s)
-            append(&results,..s.results.queue.items[:])
+            append(&results,..s.results.items[:])
         case .Released:
             out:serial.Writer
             serial.writer_init(&out,0,f.app.allocator)
@@ -1179,7 +1179,7 @@ a_world_loaded_from_a_slot_is_settled_for_the_next_tick :: proc(t:^testing.T) {
 
     request_load(&s.requests,"settled")
     serve(&f,&s)
-    if !testing.expect(t,len(s.results.queue.items)==1 && s.results.queue.items[0].error==.None) {return}
+    if !testing.expect(t,len(s.results.items)==1 && s.results.items[0].error==.None) {return}
     waiting:=0
     for &table in f.info.tables {
         if table.place==.World && len(core.world_table_at(ref,&table).pending)>0 {waiting+=1}

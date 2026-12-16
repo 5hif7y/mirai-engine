@@ -114,7 +114,7 @@ slide_step :: proc(
             if !walks_now || !crouches || !ground.standing || s.cooldown>0 || loco.crouch_lock && crouch_down {continue}
             landing:=false
             if speed>=slide.land_speed && (s.buffer>0 || !walk.crouch_toggle && crouch_down) {
-                for change in events.queue.items {
+                for change in events.items {
                     if change.entity==e && change.from==MODE_FALLING {landing=true;break}
                 }
             }

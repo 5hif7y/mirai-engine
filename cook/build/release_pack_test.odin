@@ -1,0 +1,132 @@
+package build
+
+import "core:mem"
+import "core:os"
+import "core:testing"
+import "mirai:project"
+import "mirai:std/base"
+import "mirai:std/blake3"
+
+@(test)
+release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"release")
+    ship:=project.path(root,"ship")
+    testing.expect(t,os.make_directory_all(project.path(ship,".mirai/cache"))==nil)
+    m:=project.manifest_default("Pilot")
+    testing.expect(t,project.manifest_write(project.path(ship,"project.mirai"),&m).code==.None)
+    name:="Pilot"+project.EXECUTABLE_SUFFIX
+    exe:=project.path(ship,name)
+    testing.expect(t,os.write_entire_file(exe,"game",os.perm(0o755))==nil)
+    asset:=project.path(ship,".mirai/cache/data")
+    bytes:=make([]u8,130001)
+    bytes[130000]=42
+    testing.expect(t,os.write_entire_file(asset,bytes)==nil)
+    first,second:=project.path(root,"one"),project.path(root,"two")
+    info,e:=release_pack_dir(ship,first)
+    if !testing.expect_value(t,e,Release_Pack_Error.None) {return}
+    testing.expect_value(t,info.entry_path,name)
+    testing.expect_value(t,info.file_count,3)
+    cwd,_:=os.get_working_directory(context.allocator)
+    relative,rel_err:=os.get_relative_path(cwd,ship,context.allocator)
+    if rel_err!=nil {relative=ship} // The system temp folder can be on a different drive.
+    other,e2:=release_pack_dir(relative,second)
+    testing.expect_value(t,e2,Release_Pack_Error.None)
+    a,_:=os.read_entire_file(first,context.allocator)
+    b,_:=os.read_entire_file(second,context.allocator)
+    testing.expect_value(t,string(a),string(b))
+    testing.expect_value(t,info.archive_bytes,i64(len(a)))
+    testing.expect(t,info.digest==other.digest && info.digest==blake3.hash(a))
+    fingerprint,ok:=release_inputs_fingerprint(ship)
+    testing.expect(t,ok && fingerprint==info.digest)
+    testing.expect(t,release_verify_archive(first,info.digest)==.None)
+    dest:=release_install_dir(root,"pilot","v1")
+    testing.expect(t,release_extract_safe(first,info.digest,dest,info.uncompressed_bytes,3)==.None)
+    installed:=project.path(dest,name)
+    game,_:=os.read_entire_file(installed,context.allocator)
+    testing.expect_value(t,string(game),"game")
+    when ODIN_OS!=.Windows {
+        stat,_:=os.lstat(installed,context.temp_allocator)
+        testing.expect(t,stat.mode&os.Permissions_All==os.perm(0o755))
+    }
+    data,_:=os.read_entire_file(project.path(dest,".mirai/cache/data"),context.allocator)
+    testing.expect(t,mem.compare(data,bytes)==0)
+    testing.expect(t,release_extract_safe(first,info.digest,dest,200000,3)==.Already_Installed)
+    testing.expect(t,os.write_entire_file(asset,"changed")==nil)
+    changed,valid:=release_inputs_fingerprint(ship)
+    testing.expect(t,valid && changed!=fingerprint)
+    saved:=release_saves_dir(root,"pilot")
+    next:=release_install_dir(root,"pilot","v2")
+    testing.expect(t,dest!=next && saved!=dest && saved!=next && os.dir(dest)==os.dir(next))
+    testing.expect(t,release_install_dir(root,"pilot","../saves")=="")
+    testing.expect(t,release_saves_dir(root,"..")=="")
+    _,nested:=release_pack_dir(ship,project.path(ship,"leak"))
+    testing.expect_value(t,nested,Release_Pack_Error.Unsafe_Path)
+    when ODIN_OS!=.Windows {
+        testing.expect(t,os.symlink(first,project.path(ship,"link"))==nil)
+        _,linked:=release_pack_dir(ship,second)
+        testing.expect_value(t,linked,Release_Pack_Error.Unsafe_Path)
+    }
+}
+
+@(test)
+release_rejects_sources_and_secrets_before_packing :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"release-leaks")
+    ship:=project.path(root,"ship")
+    out:=project.path(root,"out")
+    for name in ([]string{"code.odin",".mirai/kai/state",".git/config",".env","priv.KEY","src/a"}) {
+        path:=project.path(ship,name)
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil)
+        testing.expect(t,os.write_entire_file(path,"secret")==nil)
+        _,err:=release_pack_dir(ship,out)
+        testing.expectf(t,err==.Source_Or_Secret && !os.exists(out),"%s: %v",name,err)
+        testing.expect(t,os.remove_all(ship)==nil)
+    }
+}
+
+@(test)
+release_hostile_archives_never_create_the_install_parent :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"release-hostile")
+    archive:=project.path(root,"input")
+    dest:=project.path(root,"new/install")
+    h:=Release_Header{RELEASE_MAGIC,1,2,0}
+    first:=Release_Record{1,1,1}
+    last:=Release_Record{0,0,1}
+    data:=make([dynamic]u8)
+    append(&data,..mem.ptr_to_bytes(&h))
+    append(&data,..mem.ptr_to_bytes(&first))
+    append(&data,'a','x')
+    start:=len(data)
+    for name in ([]string{"","a","z/../escape","../escape","/abs/path","C:/drive","z\\bad",
+                          "z\x00bad","z//bad","z/./bad","z:stream","z/CON.txt","z/end." ,"z"}) {
+        resize(&data,start)
+        last.length=u16le(len(name))
+        append(&data,..mem.ptr_to_bytes(&last))
+        append(&data,..transmute([]u8)name)
+        append(&data,'y')
+        testing.expect(t,os.write_entire_file(archive,data[:])==nil)
+        if name=="z" {break}
+        e:=release_extract_safe(archive,blake3.hash(data[:]),dest,2,2)
+        testing.expectf(t,e==.Unsafe_Path && !os.exists(os.dir(dest)),"%q: %v",name,e)
+    }
+    digest:=blake3.hash(data[:])
+    testing.expect(t,release_verify_archive(archive,digest)==.None)
+    testing.expect(t,release_extract_safe(archive,digest,dest,1,2)==.Limit)
+    testing.expect(t,release_extract_safe(archive,digest,dest,2,1)==.Limit)
+    testing.expect(t,release_extract_safe(archive,{},dest,2,2)==.Digest_Mismatch)
+    for test in ([]struct{at:int,err:Release_Pack_Error}{
+        {0,.Bad_Magic},{4,.Version_Mismatch},{len(data)-1,.Digest_Mismatch},
+    }) {
+        data[test.at]~=1
+        testing.expect(t,os.write_entire_file(archive,data[:])==nil)
+        testing.expect_value(t,release_extract_safe(archive,digest,dest,2,2),test.err)
+        data[test.at]~=1
+    }
+    for n in 0..<len(data) {
+        testing.expect(t,os.write_entire_file(archive,data[:n])==nil)
+        testing.expect(t,release_extract_safe(archive,blake3.hash(data[:n]),dest,2,2)!=.None)
+    }
+    testing.expect(t,!os.exists(os.dir(dest)) && !os.exists(project.path(root,"escape")))
+}

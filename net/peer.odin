@@ -455,7 +455,10 @@ peer_established :: proc(h:^Host,p:^Peer,history:int) {
     p.last_receive=h.back.now
     s:=&p.secure
     if s.peer=={} || h.desc.mode==.Client {s.authorization={verdict=.Accept}}
-    command_push(h,{kind=.Connected,connection=peer_handle(h,p),tick=u32(history),authorization=s.authorization},s.peer=={}?nil:s.peer[:])
+    data:=s.peer=={}?nil:s.peer[:]
+    if h.desc.mode==.Server && h.desc.connected_claim {data=s.claim[:s.claim_size]}
+    command_push(h,{kind=.Connected,connection=peer_handle(h,p),tick=u32(history),
+                    authorization=s.authorization},data)
     if h.desc.mode==.Server {repl_peer_connected(h,p)}
 }
 
@@ -1127,8 +1130,14 @@ initiate_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
         b.stats.handshakes_dropped+=1
         return
     }
+    filter:=h.desc.join_filter
+    if filter.check!=nil {failed.due=max(failed.due,b.now)+FAILED_INTERVAL}
     // Opened, it is never taken again, also if it is refused now.
     seen_add(&b.secure,seen,cookied)
+    if filter.check!=nil && !filter.check(filter.data,identity) {
+        handshake_deny(h,from,salt,.Unauthorized)
+        return
+    }
     payload:=message[KEY_BYTES:len(message)-TAG_BYTES]
     claim:[]u8
     if identity {

@@ -65,7 +65,16 @@ Disconnect_Reason :: enum u8 {
     Restart,              // the server is reopening the same session after a build
 }
 
+// Optional server policy on the network half, before allocating a connection.
+// Also charges successful attempts to the per-address handshake budget.
+Join_Filter :: struct {
+    data:rawptr,
+    check:proc(data:rawptr,identity:bool) -> bool,
+}
+
 Host_Desc :: struct {
+    join_filter:Join_Filter,
+    connected_claim:bool, // server: Connected.data carries the authorized claim instead of the key
     mode:Mode,
     transport:Transport,
     protocol:^Protocol,       // object types, events and input; nil for connections and channels alone

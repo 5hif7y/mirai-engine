@@ -181,6 +181,8 @@ own_deliver :: proc(s:^Net_Session,w:core.World_Ref,command:^wire.Command,inputs
             other={}
         }
         entry.player=player
+        entry.profile=guest_profile(base.text_get(message.name[:]),u16(command.connection),
+                                    entry.profile.account_id)
     case s.own.section:
         message:Net_Section
         if s.mode!=.Server || !wire.event_read(h,command,&message) {return true}
@@ -250,7 +252,7 @@ client_world_update :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,
     c:=&s.client
     h:=&s.host
     if s.follows && !c.player_told && s.status==.Connected {
-        message:=Net_Player{player_secret(s,w)}
+        message:=Net_Player{secret=player_secret(s,w),name=s.wanted.guest_name}
         c.player_told=wire.event_send(h,wire.Event_Id(s.own.player),0,&message)==.None
     }
     if !c.heard {return}

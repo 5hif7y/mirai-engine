@@ -32,6 +32,7 @@ INVITATION_PREFIX :: "mirai: invitation "
 Open_Error :: enum u8 {
     None,
     Invite_Version,
+    Online_Failed,
     Transport_Failed, // the socket could not be opened, or the address is not one
     Protocol_Failed,  // a replicated component or a message does not fit the protocol
     Host_Failed,      // also a system without secure random bytes, which every connection is sealed with
@@ -96,6 +97,11 @@ Own_Events :: struct {
 // What an end of a game asks to open: a server on a port, or a client of an
 // invitation or an address, over a link that may be made worse.
 Open_Request :: struct {
+    host_online:bool,
+    play_service:[324]u8 `mirai:"text"`, // host:port#hub_public_key_hex
+    match_join:[1024]u8 `mirai:"text"`,
+    guest_name:[129]u8 `mirai:"text"`,
+    game_id,release_id:[16]u8,
     server:bool,
     port:int,          // server: 0: Net_Settings.port
     invite:bool,       // server: it lets in only who brings the code of its invitation, whose key it makes unless invite_give gave one (then it maps nothing on the router); without it, anyone who reaches its address
@@ -126,6 +132,8 @@ Net_Session :: struct {
     invite_lan:bool,  // --invite lan leaves port mapping to the editor hosting the shared session
     status_path:string, // launched: a file it appends its state to
     wanted:Open_Request,
+    online:^Online_Match,
+    joining_closed,account_only:bool,
     mode:wire.Mode,
     allocator:runtime.Allocator,
     desc:Net_Settings,
@@ -217,7 +225,8 @@ settings_resolve :: proc(settings:Net_Settings,tick_dt:f32) -> (d:Net_Settings) 
 @(private)
 session_request :: proc(s:^Net_Session,w:core.World_Ref) -> ^Open_Request {
     r:=core.world_storage_of(w,Session_Request)
-    if r==nil || !r.open.server && r.open.connect[0]==0 && s.targets=={} {return nil}
+    if r==nil || !r.open.server && !r.open.host_online && r.open.match_join[0]==0 &&
+       r.open.connect[0]==0 && s.targets=={} {return nil}
     return &r.open
 }
 
@@ -239,7 +248,12 @@ session_start :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,settings:^Ne
         s.launched=true
     }
     wanted:=&s.wanted
-    if !wanted.server && wanted.connect[0]==0 && s.targets=={} {return}
+    if !online_options_valid(wanted) {
+        session_fail(s,app.allocator,"Invalid online host or join options")
+        return
+    }
+    if wanted.host_online {wanted.server=true}
+    if !wanted.server && wanted.match_join[0]==0 && wanted.connect[0]==0 && s.targets=={} {return}
     if s.launched {
         // A session keeps the time of the clock, and a client holds the script of the player until it joins.
         host.app_real_time(app)
@@ -258,6 +272,9 @@ session_start :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,settings:^Ne
     error,refused:=session_open(s,w,app,port)
     switch error {
     case .None:
+    case .Online_Failed:
+        session_fail(s,app.allocator,"Could not verify the match. Check the play service, "+
+                     "game version and invite, or ask the host for a new code.")
     case .Invite_Version: session_fail(s,app.allocator,wire.invite_error_text(.Version))
     case .Transport_Failed:
         if wanted.server {session_fail(s,app.allocator,fmt.tprintf("could not open the UDP port %d: is another server on it?",port))}
@@ -310,6 +327,17 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
     allocator:=app.allocator
     d:=&s.desc
     routes:wire.Route_Collector
+    online:=s.wanted.host_online || s.wanted.match_join[0]!=0
+    code:Join_Code
+    if online {
+        ok:bool
+        code,ok=join_read(&s.wanted)
+        if !ok || s.targets!={} || s.invite!={} {return .Online_Failed,{}}
+        if code.token=="" && code.direct!="" {
+            base.text_set(s.wanted.connect[:],code.direct)
+            online=false
+        }
+    }
     if s.mode==.Server {
         if !wire.udp_open_any(&s.udp,port) {return .Transport_Failed,{}}
         s.port=int(s.udp.address.port)
@@ -345,9 +373,9 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
                 if target.kind==.IP4 || target.kind==.IP6 {wire.route_add(&routes,{target,.Manual})}
             }
         }
-        if routes.diagnostics.collected==0 {return .Transport_Failed,{}}
+        if !online && routes.diagnostics.collected==0 {return .Transport_Failed,{}}
         if !wire.udp_open_any(&s.udp,0) {return .Transport_Failed,{}}
-        if !s.udp.dual {
+        if !online && !s.udp.dual {
             if routes.diagnostics.ipv4==0 {wire.udp_close(&s.udp);return .Transport_Failed,{}}
             for &target in routes.addresses {if target.kind==.IP6 {target={}}}
         }
@@ -372,6 +400,18 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
         timeout=d.timeout,connect_timeout=d.connect_timeout,hold=s.follows,
         channels=JOURNAL_CHANNELS,
     }
+    if s.mode==.Server {host_desc.join_filter={data=s,check=join_allowed}}
+    ticket:wire.Match_Ticket
+    defer crypto.zero_explicit(&host_desc.identity,size_of(host_desc.identity))
+    if online {
+        ok:bool
+        if s.mode==.Server {ok=online_host(s,code,&host_desc)}
+        else {ticket,ok=online_join(s,code,&routes,&host_desc)}
+        if !ok {
+            session_destroy(s)
+            return .Online_Failed,{}
+        }
+    }
     host_desc.replication.max_objects=d.max_objects
     host_desc.frame_ops=max(4096,d.max_objects*8)
     host_desc.frame_bytes=max(256<<10,d.max_objects*512)
@@ -390,7 +430,14 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
     }
     world_seen(s,w)
     if s.mode==.Client {
-        if wire.host_connect(&s.host,..routes.addresses[:routes.diagnostics.collected])!=.None {
+        addresses:=routes.addresses[:routes.diagnostics.collected]
+        result:wire.Error
+        if online {
+            claim:=wire.ticket_bytes(ticket)
+            result=wire.host_connect_identity(&s.host,match_dh(ticket.host_key),
+                                              claim[:],..addresses)
+        } else {result=wire.host_connect(&s.host,..addresses)}
+        if result!=.None {
             session_destroy(s)
             return .Host_Failed,{}
         }
@@ -551,6 +598,7 @@ session_destroy :: proc(s:^Net_Session) {
         s.host_ready=false
     }
     if s.conditioner.allocator.procedure!=nil {wire.conditioner_destroy(&s.conditioner)}
+    online_end(s)
     if s.udp.open {wire.udp_close(&s.udp)}
     if s.built {
         wire.protocol_destroy(&s.protocol)
@@ -589,7 +637,8 @@ close :: proc(s:^Net_Session) {
 // The invitation contains the shared secret. Only its host prints it.
 @(private)
 server_label :: proc(s:^Net_Session) -> string {
-    return s.invite.secret!=0?"from the invitation":base.text_get(s.wanted.connect[:])
+    if s.wanted.match_join[0]!=0 {return "from the match"}
+    return s.invite.secret!=0?"from the invitation":"at the supplied address"
 }
 
 // Why a client is without its server, for a person, in the temporary allocator.
@@ -597,11 +646,14 @@ server_label :: proc(s:^Net_Session) -> string {
 reason_text :: proc(s:^Net_Session,reason:Disconnect_Reason) -> string {
     address:=server_label(s)
     #partial switch reason {
+    case .Unauthorized:
+        return "The host refused admission. Check guest access or request a new invite."
     case .Connect_Timeout:
-        if s.invite.secret!=0 {
-            return "the invited server did not answer. Check that it is reachable and ask its host for the current code"
-        }
-        return fmt.tprintf("the server %s does not answer: nothing serves the game at that address and port, a firewall blocks the port, or it lets in only who brings its invitation; check the address, or join with --connect and the code its host shows",address)
+        route :: "Direct UDP route unreachable. A restrictive NAT or firewall may block it. "+
+                 "Try another host or a reachable dedicated server."
+        if s.wanted.match_join[0]!=0 {return route}
+        if s.invite.secret!=0 {return route+" Please ask its host for the current code."}
+        return route+" Check the address, or join with --connect and the code its host shows."
     case .Denied_Protocol:   return fmt.tprintf("the server %s refused the connection: its libraries do not produce the same network protocol as those of this project (here %016x); build both ends from the same sources",address,s.protocol.hash)
     case .Denied_Version:    return fmt.tprintf("the server %s refused the connection: it is of another version",address)
     case .Denied_Full:       return fmt.tprintf("the server %s is full",address)
@@ -622,6 +674,7 @@ reason_text :: proc(s:^Net_Session,reason:Disconnect_Reason) -> string {
 // emptied with --until-empty. The scripted input of a client waits until it joins.
 @(private)
 report_update :: proc(s:^Net_Session,app:^host.App) {
+    online_poll(s)
     invited:=invite_update(s)
     if !s.launched {return}
     told:=&s.told
@@ -839,6 +892,9 @@ launch_read :: proc(s:^Net_Session,app:^host.App) -> bool {
         fmt.eprintfln("mirai: %s",text)
         return false
     }
+    if _,on:=host.launch_flag(launch,"--host-online");on {
+        wanted.server,wanted.host_online=true,true
+    }
     if _,on:=host.launch_flag(launch,"--dedicated");on {wanted.server=true}
     if at,on:=host.launch_flag(launch,"--server");on {
         wanted.server=true
@@ -861,6 +917,9 @@ launch_read :: proc(s:^Net_Session,app:^host.App) -> bool {
             return fail("--connect takes the host's invitation code or an address like 1.2.3.4:27500")
         }
         base.text_set(wanted.connect[:],text)
+    }
+    if !online_flags(wanted,launch) {
+        return fail("Invalid match options or missing game/release IDs")
     }
     if wanted.server && wanted.connect[0]!=0 {return fail("--server or --dedicated and --connect do not go together: a player serves the game or joins one")}
     if _,on:=host.launch_flag(launch,"--new-player");on {

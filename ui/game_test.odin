@@ -392,6 +392,52 @@ an_image_tint_is_drawn_literally_transparent_when_zero :: proc(t:^testing.T) {
     }
 }
 
+// Whole cells alone light: a value that is a whole cell in its own units lights it though its
+// float falls short, and only an empty value lights none.
+@(test)
+progress_cells_light_whole_units_and_never_none_above_zero :: proc(t:^testing.T) {
+    unit :: proc(value,capacity:f64) -> f32 {return f32(clamp(value/capacity,0,1))}
+    for c in ([]struct{value:f32,count,lit:int}{
+        {0,22,0},{-1,22,0},{unit(5,100),12,1},{unit(5,100),22,1},{1e-6,255,1},
+        {unit(13,22),22,13},{unit(12.9,22),22,12},{unit(1,3),3,1},{unit(2,3),3,2},
+        {0.49,8,3},{0.5,8,4},{0.62,4,2},{0.999,4,3},{1,22,22},{1,255,255},{2,8,8},
+        {0.5,0,0},{0.5,1,1},
+    }) {
+        testing.expectf(t,progress_cells(c.value,c.count)==c.lit,"%v of %d cells lights %d, not %d",c.value,c.count,progress_cells(c.value,c.count),c.lit)
+    }
+    nan:=math.nan_f32()
+    testing.expect_value(t,progress_cells(nan,8),0)
+    // Every unit of every capacity lights its own cell.
+    for capacity in 2..=255 {
+        for value in 0..=capacity {
+            if lit:=progress_cells(unit(f64(value),f64(capacity)),capacity);lit!=max(value,0) {
+                testing.expectf(t,false,"%d of %d lights %d cells",value,capacity,lit)
+                return
+            }
+        }
+    }
+}
+
+// The bar draws the cells progress_cells counts: 13 of 22 and a trace above empty.
+@(test)
+progress_segments_draw_the_cells_of_their_value :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    for c in ([]struct{value:f32,lit:int}{{0,0},{0.05,1},{f32(13.0/22.0),13},{1,22}}) {
+        // 22 cells of 8 px with gaps of 2 px.
+        w,h:=22*10-2,8
+        frame_begin(&ctx,test_input())
+        progress(&ctx,{value=c.value,segments=22,width=fixed(f32(w)),height=fixed(f32(h)),fill=WHITE,track={96,96,96,255}})
+        frame:=frame_end(&ctx)
+        raster:=test_raster(&ctx,frame,w,h,1,{0,0,0,255})
+        defer test_image_destroy(&raster)
+        lit:=0
+        for cell in 0..<22 {lit+=int(test_pixel(&raster,cell*10+4,4).r==255)}
+        testing.expectf(t,lit==c.lit,"%v lights %d cells, not %d",c.value,lit,c.lit)
+    }
+}
+
 @(test)
 progress_segments_fill_whole_cells_with_clear_gaps :: proc(t:^testing.T) {
     ctx:Context

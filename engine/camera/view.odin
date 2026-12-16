@@ -300,5 +300,5 @@ camera_local_views :: proc(
         view.own,view.slot=u8(slot+1),u8(slot+1)
         view.fade,view.focus=seen.fade,seen.pose.focus
     }
-    host.app_views_set(app,views.items[:n],rects[:n],seat_state.focus)
+    host.app_views_set(app,views.items[:n],rects[:n],seat_state.focus,problems)
 }

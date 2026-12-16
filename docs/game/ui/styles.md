@@ -88,6 +88,8 @@ And a screen that uses it:
   the selection. A field name means the root field. When a child has the same name, use `.field`
   for the root or `node.field` for the child. Use `node.parameter` to forward a nested widget
   parameter. Reading returns the full target.
+- A use may set node keys of the root. Of `set`, `index`, `count`, `segments`, `value`, `back`,
+  `limit`, `delay`, `range`, `particle` and `draw`, a zero or empty one keeps the widget's value.
 - A lone Box accepts children. Otherwise put `"slot":true` on the last container whose
   subtree ends the file. `data` supplies `@` itself, fields such as `@hp` and nested fields
   such as `@stats.hp`. Registered [plugin values](bars-images.md#plugin-values) such as

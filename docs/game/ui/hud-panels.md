@@ -78,9 +78,9 @@ minimap_draw :: proc(ctx:^ui.Context, node:ui.Draw_Node) {
 ```
 
 - The procedure draws from `node` alone: its `rect`, the colors and text of its style and
-  `data`, the bytes of what it binds (`ui.draw_value`). A frame step writes the component; the
-  screen is drawn again only when it changed.
+  `data`, the bytes of what it binds (`ui.draw_value`). It runs only when the screen changed.
 - It uses the `ui.draw_*` procedures; what it draws past the container that clips it is cut.
+- `node.radius` is per corner: a negative one is a `chamfer` cut `ui.draw_rounded_corners` takes.
 - A `draw` no procedure has is refused by `mirai ui check` and is a problem `gui.draw`.
 
 ## World panel

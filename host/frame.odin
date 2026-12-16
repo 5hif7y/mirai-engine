@@ -49,7 +49,6 @@ ALL_PHASES :: core.Phases{.Input,.Fixed,.Frame,.Late,.Ui,.Render}
 // starts the next one without it. A function that adds to the frame
 // receives it by itself.
 Frame_Extras :: struct {
-    render_world:rawptr, // only during Render, which may draw an editor World
     layers:[FRAME_LAYER_CAPACITY]render.Ui_Layer,
     layer_count:int,
     panels:[FRAME_PANEL_CAPACITY]render.World_Panel,
@@ -543,9 +542,7 @@ run_phase :: proc(app:^App,loop:core.Loop,phase:core.Phase,phases:core.Phases,wo
         fixed=profile_part(app,"fixed",.Simulation)
         if app.load_profile.control_pending && app.played_count==1 {app.load_profile.driven,app.load_profile.colliding=core.NONE,core.NONE}
     }
-    if phase==.Render {app.extras.render_world=world}
     run(world,app.shared,editor,app)
-    if phase==.Render {app.extras.render_world=nil}
     base.profile_end(fixed)
 }
 
@@ -820,27 +817,37 @@ extras_texture_view_add :: proc(extras:^Frame_Extras,view:render.Frame_View) -> 
     return true
 }
 
+// Frames in a row a view of a split screen may wait for the camera of its
+// slot before that is a problem: the body of a seat that just joined and its
+// camera come ticks after the seat.
+VIEW_CAMERA_WAIT :: 30
+
 // Several views in this frame instead of the camera, each in its rectangle
 // of the drawable, in pixels; the UI takes the pointer through the one at
-// input_index. A view without a camera stays empty. The camera of each one
-// stays in local_cameras for the UI of the frames that follow.
-app_views_set :: proc(app:^App,views:[]core.View,rects:[][4]i32,input_index:int) {
+// input_index. A view without a camera stays empty, and one of a split
+// screen that stays so VIEW_CAMERA_WAIT frames is reported once to problems,
+// those of the world the views are of, until it has a camera again. The
+// camera of each one stays in local_cameras for the UI of the frames that follow.
+app_views_set :: proc(app:^App,views:[]core.View,rects:[][4]i32,input_index:int,problems:^core.Problems=nil) {
     app.view_count=min(len(views),len(rects),len(app.views))
+    waiting:[PLAYER_TILES]bool
     for i in 0..<app.view_count {
         view:=views[i]
-        if app.view_count>1 && view.slot!=0 && view.camera==core.NONE {
-            world:=app.extras.render_world if app.extras.render_world!=nil else app.world
-            problems:=app_world_storage(app,world,core.Problems)
-            buffer:[core.PROBLEM_CODE]u8
-            code:=fmt.bprintf(buffer[:],"camera.missing_slot_%d",view.slot-1)
-            if core.problem_find(problems,core.NONE,code)==nil {
-                core.report(problems,core.NONE,code,
-                    "Local slot %d has no camera, so its split-screen view shows only the HUD. "+
-                    "Add a Camera to the seat's body or one of its children.",view.slot-1)
+        if slot:=int(view.slot)-1;app.view_count>1 && view.camera==core.NONE && slot>=0 && slot<len(waiting) {
+            waiting[slot]=true
+            if app.view_waits[slot]<VIEW_CAMERA_WAIT {
+                app.view_waits[slot]+=1
+                if app.view_waits[slot]==VIEW_CAMERA_WAIT {
+                    buffer:[core.PROBLEM_CODE]u8
+                    core.report(problems,core.NONE,fmt.bprintf(buffer[:],"camera.missing_slot_%d",slot),
+                        "Local slot %d has no camera, so its split-screen view shows only the HUD. "+
+                        "Add a Camera to the seat's body or one of its children.",slot)
+                }
             }
         }
         app.views[i]={camera=camera_from_view(view),camera_cut=view.cut,rect=rects[i],disabled=view.camera==core.NONE,carried=view.carried}
     }
+    for wait,slot in waiting {if !wait {app.view_waits[slot]=0}}
     app.local_camera_count=min(app.view_count,len(app.local_cameras))
     for i in 0..<app.local_camera_count {app.local_cameras[i]=app.views[i].camera}
     rect:[4]f32

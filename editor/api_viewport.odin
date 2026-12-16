@@ -254,20 +254,23 @@ api_game_image :: proc(s:^Session,call:^api.Call,r:^Run,started:time.Tick,count:
     width,height:int
     frames:=count>0?count:API_CAPTURE_SETTLE
     wait:=count==0?API_CAPTURE_TEXTURES_WAIT:time.Duration(0)
+    // Only a manual editor draws no frame of its window between the passes: there the size
+    // asked for stays over all of them, so none starts again from an image without history.
+    manual:=true
+    if st:=api_state(s);st!=nil {manual=st.manual}
+    target:Api_Game_Target
+    defer api_game_target_restore(&target)
     for {
+        world:=run_ref(s,r)
+        graphics:=core.world_storage_of(world,erender.Graphics_Settings)
+        if size!={} {api_game_target_hold(&target,s.app,core.world_storage_of(world,core.View),size,graphics)}
         drawn:bool
-        {
-            world:=run_ref(s,r)
-            graphics:=core.world_storage_of(world,erender.Graphics_Settings)
-            target:Api_Game_Target
-            if size!={} {target=api_game_target(s.app,core.world_storage_of(world,core.View),size,graphics)}
-            defer if size!={} {api_game_target_restore(target)}
-            pixels,width,height,drawn=api_play_pixels(s,r,frames,wait=wait,debug=debug)
-            if drawn && seen!=nil {
-                seen^=api_capture_seen(s.app,graphics)
-            }
+        pixels,width,height,drawn=api_play_pixels(s,r,frames,wait=wait,debug=debug)
+        if drawn && seen!=nil {
+            seen^=api_capture_seen(s.app,graphics)
         }
         if !drawn {api.call_failf(call,api.SERVER_ERROR,"The game could not be drawn: %s",host.app_draw_problem(s.app));return}
+        if !manual {api_game_target_restore(&target)}
         // What those frames found being made: drawn again once it is, its own frames
         // streaming what arrives, without stepping the game.
         ok,changed:=api_view_wait(s,call,HEADLESS_DT,started,window_frames=false)
@@ -472,16 +475,23 @@ api_capture_seen :: proc(app:^host.App,g:^erender.Graphics_Settings=nil,pending:
     seen.instances_occluded=int(stats.occluded_instances)
     if g!=nil {seen.preset=graphics_quality_label(erender.graphics_quality_of(g^))}
     seen.settling_reason=api_settling_reason(gpu.renderer_gi_settling(app.renderer),
-        gpu.renderer_exposure_settling(app.renderer),seen.textures_pending>0)
+        gpu.renderer_exposure_settling(app.renderer),seen.textures_pending>0,
+        gpu.textures_feedback_pending(app.renderer))
     seen.settling=seen.settling_reason!=""
     return
 }
 
+// feedback: what the last views sample has not come back from the GPU, so the levels their
+// textures need are not known yet though none of them is counted as pending.
 @(private)
-api_settling_reason :: proc "contextless" (gi,exposure,textures:bool) -> string {
-    reasons:=[8]string{"","GI probes","exposure","GI probes, exposure",
-        "textures","GI probes, textures","exposure, textures","GI probes, exposure, textures"}
-    return reasons[int(gi)+2*int(exposure)+4*int(textures)]
+api_settling_reason :: proc "contextless" (gi,exposure,textures,feedback:bool) -> string {
+    reasons:=[16]string{"","GI probes","exposure","GI probes, exposure",
+        "textures","GI probes, textures","exposure, textures","GI probes, exposure, textures",
+        "texture feedback","GI probes, texture feedback","exposure, texture feedback",
+        "GI probes, exposure, texture feedback","textures, texture feedback",
+        "GI probes, textures, texture feedback","exposure, textures, texture feedback",
+        "GI probes, exposure, textures, texture feedback"}
+    return reasons[int(gi)+2*int(exposure)+4*int(textures)+8*int(feedback)]
 }
 
 // What capture answers for one image; shown: MCP also gives the image. path
@@ -529,6 +539,7 @@ Api_Game_Target :: struct {
     resolution:u32,
     drawable:[2]i32,
     points,view_size:[2]f32,
+    held:bool, // the size of a capture is set, and what it replaced kept (api_game_target_hold)
 }
 
 @(private)
@@ -540,24 +551,30 @@ api_game_resize :: proc(app:^host.App,size:[2]i32) {
     }
 }
 
+// Sets the size of a capture until api_game_target_restore; nothing while it is held
+// already. A resize drops the history of the image, so the passes of one capture that
+// follow each other without a frame of the window between them hold it once.
 @(private)
-api_game_target :: proc(app:^host.App,view:^core.View,size:[2]i32,
-    graphics:^erender.Graphics_Settings) -> (saved:Api_Game_Target) {
-    saved={app=app,view=view,graphics=graphics,drawable=app.drawable,points=app.ui_input.size}
+api_game_target_hold :: proc(saved:^Api_Game_Target,app:^host.App,view:^core.View,size:[2]i32,
+    graphics:^erender.Graphics_Settings) {
+    if saved.held {return}
+    saved^={app=app,view=view,graphics=graphics,drawable=app.drawable,points=app.ui_input.size,held=true}
     if graphics!=nil {saved.resolution,graphics.resolution=graphics.resolution,gpu.RESOLUTION_NATIVE}
     api_game_resize(app,size)
     pixels:=[2]f32{f32(size.x),f32(size.y)}
     app.ui_input.size=pixels/max(app.density,0.01)
     if view!=nil {saved.view_size,view.size=view.size,pixels}
-    return
 }
 
+// What api_game_target_hold replaced comes back; nothing when it holds nothing.
 @(private)
-api_game_target_restore :: proc(saved:Api_Game_Target) {
+api_game_target_restore :: proc(saved:^Api_Game_Target) {
+    if !saved.held {return}
     api_game_resize(saved.app,saved.drawable)
     saved.app.ui_input.size=saved.points
     if saved.graphics!=nil {saved.graphics.resolution=saved.resolution}
     if saved.view!=nil {saved.view.size=saved.view_size}
+    saved.held=false
 }
 
 // The game of a run drawn now in pixels of the allocator of the application: off the screen

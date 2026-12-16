@@ -338,13 +338,23 @@ image_fit :: proc "contextless" (r:Rect,uv:Rect,size:[2]f32,fit:Image_Fit) -> (p
     return
 }
 
+// The cells of count a value in [0,1] lights: the whole ones it reaches, and
+// one while it is above zero, so only an empty resource reads as empty. The
+// margin takes a value that is a whole cell in its own units (13 of 22) and
+// falls a rounding short of it as a float.
+PROGRESS_CELL_MARGIN :: 1e-4
+progress_cells :: proc "contextless" (value:f32,count:int) -> int {
+    if !(value>0) || count<=0 {return 0}
+    return clamp(int(math.floor(value*f32(count)+PROGRESS_CELL_MARGIN)),1,count)
+}
+
 // Snap each boundary independently so rounding never accumulates along the bar.
 @(private)
 progress_segments :: proc(ctx:^Context,r:Rect,value:f32,p:^Paint) {
     vertical:=p.fill_mode==.Up || p.fill_mode==.Down
     span:=r.h if vertical else r.w
     count:=int(p.segments)
-    filled:=int(value*f32(count)) if value>0 else 0
+    filled:=progress_cells(value,count)
     first:=0
     #partial switch p.fill_mode {
     case .Left,.Up: first=count-filled

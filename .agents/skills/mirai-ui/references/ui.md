@@ -213,8 +213,11 @@ bar -> canvas -> `panel` -> `card` -> `raised`, darker `well`, violet accent onl
 
 ## Game interfaces
 
-- Linear `Progress.segments` draws 2 to 255 whole cells. Zero or one is continuous. An explicit
-  node count overrides its style, with an explicit zero stored as one so absence can inherit.
+- Linear `Progress.segments` draws 2 to 255 whole cells (`progress_cells`: floor with a float
+  margin, at least one above zero). Zero or one is continuous. An explicit node count overrides
+  its style, with an explicit zero stored as one so absence can inherit.
+- A use patches the `Values` group key by key (`tree_node_patch`): zero keeps the widget's value.
+- `Draw_Node.radius` is `style_corners`: negative entries are chamfer legs.
 - `image` (tint/9-slice/`Image.fit`/`image_frame`), `progress` (`fill_mode`; `Radial` is one
   analytic arc shape per track and fill: `arc` start and sweep in turns, round ends from its
   corners), `text` (`reveal` typewriter without reflow),

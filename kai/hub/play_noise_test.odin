@@ -130,6 +130,11 @@ play_noise_landing_and_admission :: proc(t:^testing.T) {
     pending:=play_call(t,&host,poll).poll
     testing.expect(t,pending.count==1 && pending.pending_guests[0].guest_key==join.join.guest_dh &&
                    pending.pending_guests[0].paths==join.join.guest_routes)
+    done:wire.Play_Frame
+    testing.expect(t,!wire.play_recv(&host,&done))
+    if !testing.expect(t,wire.play_dial(&host,wire.address_loopback(sv.play.port),hub,&account)) {
+        return
+    }
     play_call(t,&host,poll,.Stale)
     after,v2,read2:=authority.match_read(sv.backing,id)
     testing.expect(t,read==.None && read2==.None && before==after && v==v2)
@@ -137,6 +142,10 @@ play_noise_landing_and_admission :: proc(t:^testing.T) {
     l.guests_allowed=0
     play_call(t,&host,signed(t,&l,&signing,.Renew))
     play_call(t,&guest,join,.Unauthorized)
+    missing:=join
+    missing.join.invite_token={0=1}
+    for _ in 0..<6 {play_call(t,&guest,missing,.Missing)}
+    testing.expect(t,!wire.play_recv(&guest,&done))
     registered:wire.Play_Conn
     if !testing.expect(t,ed25519.private_key_set_bytes(&account,member.identity.seed[:]) &&
         wire.play_dial(&registered,wire.address_from_endpoint(ep),hub,&account)) {return}
@@ -150,18 +159,18 @@ play_noise_landing_and_admission :: proc(t:^testing.T) {
     accounts:=play_call(t,&host,signed(t,&l,&signing,.Poll)).poll
     testing.expect(t,accounts.count==1 && accounts.pending_guests[0].guest_key==join.join.guest_dh)
     play_call(t,&host,signed(t,&l,&signing,.Close))
-    play_call(t,&guest,join,.Missing)
+    play_call(t,&registered,join,.Missing)
     play_call(t,&host,signed(t,&l,&signing,.Announce),.Gone)
     play_request(t,&sv,url,"",404)
 
     l.match_id={0=9}
     expired:=signed(t,&l,&signing,.Announce)
-    _,err:=authority.match_update(sv.backing,.Match_Announce,&expired.lease,
+    _,err:=authority.match_update(sv.backing,.Announce,&expired.lease,
                                   now-kai.MATCH_LEASE_SECONDS-1,{0=1})
     testing.expect_value(t,err,authority.Error.None)
     play_call(t,&host,signed(t,&l,&signing,.Announce),.Expired)
-    for i in 5..<12 {play_call(t,&guest,join,.Missing)}
-    play_call(t,&guest,join,.Busy)
+    play_call(t,&registered,join,.Missing)
+    play_call(t,&registered,join,.Busy)
 }
 
 @(test)
@@ -173,9 +182,77 @@ play_echo_scope_and_capacity :: proc(t:^testing.T) {
     testing.expect(t,echo_valid(&sv.echo,ip,echo.token))
     testing.expect(t,!echo_valid(&sv.echo,kai.ip_of(net.IP6_Loopback),echo.token))
     other:wire.Play_Echo_Token
-    for _ in 1..<len(sv.echo.play) {testing.expect(t,echo_issue(&sv,ip,&other))}
+    for _ in 1..<4 {testing.expect(t,echo_issue(&sv,ip,&other))}
     testing.expect(t,!echo_issue(&sv,ip,&other))
-    sv.echo.play[0].issued=time.tick_add(time.tick_now(),-PLAY_ECHO_LIFE)
+    for i in 0..<4 {
+        peer:=kai.ip_of(net.IP6_Address{0=32,7=u16be(i+1)})
+        testing.expect(t,echo_issue(&sv,peer,&other))
+    }
+    testing.expect(t,!echo_issue(&sv,kai.ip_of(net.IP6_Address{0=32,7=5}),&other))
+    for i in 8..<len(sv.echo.play) {
+        peer:=kai.ip_of(net.IP4_Address{192,0,2,u8(i)})
+        testing.expect(t,echo_issue(&sv,peer,&other))
+    }
+    for &x in sv.echo.play {
+        if x.token==echo.token {x.issued=time.tick_add(time.tick_now(),-time.Second)}
+    }
+    testing.expect(t,!echo_issue(&sv,ip,&other) && echo_valid(&sv.echo,ip,echo.token))
+    peer:=kai.ip_of(net.IP4_Address{192,0,2,1})
+    testing.expect(t,echo_issue(&sv,peer,&other) && echo_valid(&sv.echo,peer,other.token))
+    testing.expect(t,!echo_valid(&sv.echo,ip,echo.token))
+    testing.expect(t,echo_issue(&sv,ip,&echo))
+    for &x in sv.echo.play {
+        if x.token==echo.token {x.issued=time.tick_add(time.tick_now(),-PLAY_ECHO_LIFE)}
+    }
     testing.expect(t,!echo_valid(&sv.echo,ip,echo.token))
     testing.expect(t,echo_issue(&sv,ip,&other) && other.token!=echo.token)
+}
+
+@(test)
+play_noise_connection_limits :: proc(t:^testing.T) {
+    sv:Server
+    folder:=base.test_folder(t,"play-connections")
+    why,ok:=server_start(&sv,{root=rig_root(folder),host="::",port=-1,play_port=-1})
+    if !testing.expectf(t,ok,"dual-stack Play listener: %s",why) {return}
+    defer server_stop(&sv)
+    hub:=wire.Key(sv.identity.key)
+    addr:=wire.address_loopback(sv.play.port)
+    first,second,third,other:wire.Play_Conn
+    defer wire.play_close(&first)
+    defer wire.play_close(&second)
+    defer wire.play_close(&third)
+    defer wire.play_close(&other)
+    if !testing.expect(t,wire.play_dial(&first,addr,hub) && wire.play_dial(&second,addr,hub)) {
+        return
+    }
+    testing.expect(t,!wire.play_dial(&third,addr,hub))
+    if !testing.expect(t,wire.play_dial(&other,wire.address_loopback6(sv.play.port),hub)) {return}
+    play_call(t,&other,{msg=.Echo_Token})
+    request:=wire.Play_Frame{msg=.Join,join={invite_token={0=1},guest_dh={0=2}}}
+    for _ in 0..<8 {play_call(t,&first,request,.Missing)}
+    reply:wire.Play_Frame
+    testing.expect(t,!(wire.play_send(&first,&request) && wire.play_recv(&first,&reply)))
+    testing.expect(t,!first.open)
+    play_call(t,&second,{msg=.Echo_Token})
+}
+
+@(test)
+play_noise_lifetime_includes_waiting_for_frames :: proc(t:^testing.T) {
+    sv:Server
+    if !rig_start(t,&sv,base.test_folder(t,"play-lifetime")) {return}
+    defer server_stop(&sv)
+    // Leave half a second of the connection lifetime for the handshake and requests.
+    late :: proc(j:^Service_Job) {
+        j.accepted=time.tick_add(j.accepted,-9500*time.Millisecond)
+        play_run(j)
+    }
+    if !testing.expect(t,service_start(&sv.play,&sv,{net.IP4_Loopback,0},late)) {return}
+    c:wire.Play_Conn
+    hub:=wire.Key(sv.identity.key)
+    if !testing.expect(t,wire.play_dial(&c,wire.address_loopback(sv.play.port),hub)) {return}
+    defer wire.play_close(&c)
+    play_call(t,&c,{msg=.Echo_Token})
+    started:=time.tick_now()
+    reply:wire.Play_Frame
+    testing.expect(t,!wire.play_recv(&c,&reply) && time.tick_since(started)<2*time.Second)
 }

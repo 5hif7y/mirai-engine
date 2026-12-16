@@ -18,7 +18,7 @@ import "mirai:std/base"
 Play_Http :: struct {
     using service:Service_Listener,
     lock:sync.Mutex,
-    downloads:[8]Download_Job,
+    downloads:[16]Download_Job,
     reads:Rate_Table,
 }
 
@@ -223,6 +223,9 @@ http_artifacts :: proc(x:^authority.Release_Entry) -> []Http_Artifact {
 }
 
 @(private)
+DOWNLOADS_PER_IP :: 2
+
+@(private)
 Download_Job :: struct {
     job:Service_Job,
     key:Object_Key,
@@ -304,17 +307,21 @@ http_download :: proc(j:^Service_Job,game:kai.Game_Id,suffix,byte_range:string) 
         h:=&j.sv.http
         sync.mutex_lock(&h.lock)
         defer sync.mutex_unlock(&h.lock)
+        bucket:=rate_ip(j.ip)
+        same:=0
+        slot:^Download_Job
         for &d in h.downloads {
-            if d.worker!=nil && !thread.is_done(d.worker) {continue}
-            connection_join(&d.worker)
-            d={job={sv=j.sv,socket=j.socket},key=key,start=start,end=end,size=size,
-               partial=byte_range!=""}
-            d.worker=thread.create_and_start_with_poly_data(&d,download_run,server_context(j.sv))
-            if d.worker==nil {return 503}
-            j.handed_off=true
-            return 0
+            if d.worker==nil || thread.is_done(d.worker) {slot=&d}
+            else if d.job.ip==bucket {same+=1}
         }
-        return 503
+        if slot==nil || same>=DOWNLOADS_PER_IP {return 503}
+        connection_join(&slot.worker)
+        slot^={job={sv=j.sv,socket=j.socket,ip=bucket},key=key,start=start,end=end,size=size,
+               partial=byte_range!=""}
+        slot.worker=thread.create_and_start_with_poly_data(slot,download_run,server_context(j.sv))
+        if slot.worker==nil {return 503}
+        j.handed_off=true
+        return 0
     }
     return 404
 }

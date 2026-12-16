@@ -23,7 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0015\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0016\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -94,11 +94,6 @@ Msg :: enum u8 {
     Release_Download_Chunk,// game, release, target, offset i64 -> bytes
     Release_Rollback,      // game, release
     Release_List,          // game -> head, count u16 x release
-    Match_Announce,
-    Match_Renew,
-    Match_Close,
-    Match_Join,
-    Match_Poll,
     Account_Register, Account_Me, Account_Profile_Set,
     Account_Pair_Request, Account_Pair_Approve, Account_Device_Revoke, Account_Recover,
     Friend_Request, Friend_Respond, Friend_Remove, Friend_Block, Friend_List,

@@ -199,6 +199,11 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
         case .Publish:
             m:=edit.manifest
             if m.publisher!=d.publisher || m.signing_key!=key {return .Unauthorized}
+            digest:=kai.release_manifest_hash(m)
+            if i:=release_index(&d,m.release_id);i>=0 {
+                if d.releases[i].manifest_hash!=digest {return .Exists}
+                return .None
+            }
             if !slice.contains(d.authorized_keys,key) {
                 if len(d.authorized_keys)>=RELEASE_KEYS_MAX {return .Too_Large}
                 keys,me:=make([]kai.Key,len(d.authorized_keys)+1,context.temp_allocator)
@@ -207,21 +212,15 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
                 keys[len(d.authorized_keys)]=key
                 d.authorized_keys=keys
             }
-            digest:=kai.release_manifest_hash(m)
-            if i:=release_index(&d,m.release_id);i>=0 {
-                if d.releases[i].manifest_hash!=digest {return .Exists}
-                if d.head==m.release_id {return .None}
-            } else {
-                if len(d.releases)>=RELEASES_MAX {
-                    release_make_room(&d,edit.now) or_return
-                }
-                n:=len(d.releases)
-                entries,me:=make([]Release_Entry,n+1,context.temp_allocator)
-                if me!=nil {return .Out_Of_Memory}
-                copy(entries,d.releases)
-                entries[n]={manifest=m^,manifest_hash=digest}
-                d.releases=entries
+            if len(d.releases)>=RELEASES_MAX {
+                release_make_room(&d,edit.now) or_return
             }
+            n:=len(d.releases)
+            entries,me:=make([]Release_Entry,n+1,context.temp_allocator)
+            if me!=nil {return .Out_Of_Memory}
+            copy(entries,d.releases)
+            entries[n]={manifest=m^,manifest_hash=digest}
+            d.releases=entries
             d.previous_head,d.head,d.visibility=d.head,m.release_id,m.visibility
         case .Rollback,.Pin:
             i:=release_index(&d,edit.id)

@@ -71,40 +71,39 @@ public_release :: proc(b:Backing,game:kai.Game_Id,id:kai.Release_Id={}) -> (
 }
 
 // Only announce creates a lease. Sequence numbers survive a service restart.
-match_update :: proc(b:Backing,kind:kai.Msg,source:kai.Signed_Match,now:i64,
+match_update :: proc(b:Backing,kind:kai.Match_Op,l:^kai.Match_Lease,now:i64,
                      token_hash:[32]u8={}) -> (result:Match,error:Error) {
     if now<=0 || now>max(i64)/1_000_000_000-kai.MATCH_LEASE_SECONDS {return {},.Invalid_Argument}
-    if e:=kai.match_lease_verify(kind,source);e!=.None {
-        return {},e==.Unauthorized?.Unauthorized:.Invalid_Argument
-    }
-    l:=kai.match_fields(source)
+    if !kai.match_lease_verify(kind,l) {return {},.Unauthorized}
+    id,game,release:=kai.Match_Id(l.match_id),kai.Game_Id(l.game_id),kai.Release_Id(l.release_id)
+    host,dh:=kai.Key(l.host_key),kai.Key(l.host_dh)
     for _ in 0..<UPDATE_TRIES {
-        m,v,e:=match_read(b,l.match_id)
-        if e==.Missing && kind==.Match_Announce {
+        m,v,e:=match_read(b,id)
+        if e==.Missing && kind==.Announce {
             if token_hash=={} {return {},.Invalid_Argument}
-            m={match_id=l.match_id,invite_token_hash=token_hash,game_id=l.game_id,
-               release_id=l.release_id,host_key=l.host_key,host_dh=l.host_dh,
+            m={match_id=id,invite_token_hash=token_hash,game_id=game,
+               release_id=release,host_key=host,host_dh=dh,
                max_players=l.max_players,created_at=i64le(now)}
         } else {
             if e!=.None {return {},e}
-            if m.host_key!=l.host_key {return {},.Unauthorized}
+            if m.host_key!=host {return {},.Unauthorized}
             match_active(&m,now) or_return
             if l.epoch<m.epoch || l.seq<=m.seq {return {},.Stale}
-            if kind==.Match_Announce && (l.game_id!=m.game_id || l.release_id!=m.release_id ||
+            if kind==.Announce && (game!=m.game_id || release!=m.release_id ||
                l.max_players!=m.max_players || token_hash!=m.invite_token_hash ||
-               l.epoch==m.epoch && l.host_dh!=m.host_dh) {return {},.Conflict}
+               l.epoch==m.epoch && dh!=m.host_dh) {return {},.Conflict}
         }
-        if kind==.Match_Poll {
+        if kind==.Poll {
             if l.epoch!=m.epoch {return {},.Stale}
             return m,.None
         }
         m.epoch,m.seq=l.epoch,l.seq
-        if kind==.Match_Close {
+        if kind==.Close {
             m.closed,m.revoked,m.joining_open=1,l.revoke,0
             m.expires_at=i64le(max(now,i64(m.created_at)+1))
         } else {
             if l.current_players>m.max_players {return {},.Invalid_Argument}
-            if kind==.Match_Announce {m.host_dh=l.host_dh}
+            if kind==.Announce {m.host_dh=dh}
             m.current_players=l.current_players
             m.guests_allowed,m.joining_open=l.guests_allowed,l.joining_open
             m.expires_at=max(m.expires_at,i64le(now+kai.MATCH_LEASE_SECONDS))

@@ -4,16 +4,23 @@ import "core:crypto/ed25519"
 import "core:net"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import wire "mirai:net"
+
+PLAY_JOBS :: 64
+PLAY_CONNS_PER_IP :: 2
+PLAY_CONN_LIFE :: 10*time.Second
+PLAY_CONN_FRAMES :: 8
+HTTP_JOBS :: 16
 
 @(private)
 Service_Listener :: struct {
     listener:net.TCP_Socket,
     port:int,
     accept:^thread.Thread,
-    jobs:[16]Service_Job,
+    jobs:[PLAY_JOBS]Service_Job,
     sv:^Server,
     run:proc(j:^Service_Job),
 }
@@ -23,6 +30,7 @@ Service_Job :: struct {
     sv:^Server,
     socket:net.TCP_Socket,
     ip:kai.Ip,
+    accepted:time.Tick,
     handed_off:bool,
     worker:^thread.Thread,
 }
@@ -53,6 +61,8 @@ service_stop :: proc(h:^Service_Listener) {
 @(private)
 service_accept :: proc(h:^Service_Listener) {
     sv:=h.sv
+    play:=h==&sv.play
+    jobs:=h.jobs[:play?PLAY_JOBS:HTTP_JOBS]
     defer kai.thread_end()
     for {
         socket,ep,e:=net.accept_tcp(h.listener)
@@ -61,16 +71,23 @@ service_accept :: proc(h:^Service_Listener) {
             return
         }
         if e!=nil {continue}
-        started:=false
-        for &j in h.jobs {
-            if j.worker!=nil && !thread.is_done(j.worker) {continue}
-            connection_join(&j.worker)
-            j={sv=sv,socket=socket,ip=kai.ip_of(ep.address)}
-            j.worker=thread.create_and_start_with_poly_data(&j,h.run,server_context(sv))
-            started=j.worker!=nil
-            break
+        ip:=kai.ip_of(ep.address)
+        bucket:=rate_ip(ip)
+        same:=0
+        slot:^Service_Job
+        for &j in jobs {
+            if j.worker==nil || thread.is_done(j.worker) {
+                slot=&j
+                if !play {break}
+            } else if play && rate_ip(j.ip)==bucket {
+                same+=1
+            }
         }
-        if !started {net.close(socket)}
+        if slot==nil || same>=PLAY_CONNS_PER_IP {net.close(socket);continue}
+        connection_join(&slot.worker)
+        slot^={sv=sv,socket=socket,ip=ip,accepted=time.tick_now()}
+        slot.worker=thread.create_and_start_with_poly_data(slot,h.run,server_context(sv))
+        if slot.worker==nil {net.close(socket)}
     }
 }
 
@@ -83,12 +100,19 @@ play_run :: proc(j:^Service_Job) {
     if !ed25519.private_key_set_bytes(&key,sv.identity.seed[:]) {net.close(j.socket);return}
     c:wire.Play_Conn
     kai.socket_tune(j.socket)
-    if !wire.play_accept(&c,j.socket,&key) {return}
+    budget :: proc(j:^Service_Job) -> time.Duration {
+        return min(wire.PLAY_TIMEOUT,PLAY_CONN_LIFE-time.tick_since(j.accepted))
+    }
+    if !wire.play_accept(&c,j.socket,&key,budget(j)) {return}
     defer wire.play_close(&c)
-    for !sync.atomic_load(&sv.stopping) {
+    for _ in 0..<PLAY_CONN_FRAMES {
+        if sync.atomic_load(&sv.stopping) {return}
+        c.timeout=budget(j)
         f:wire.Play_Frame
         if !wire.play_recv(&c,&f) || sync.atomic_load(&sv.stopping) {return}
+        if time.tick_since(j.accepted)>=PLAY_CONN_LIFE {return}
         f.status=play_status(play_dispatch(sv,&f,kai.Key(c.peer),j.ip))
+        c.timeout=budget(j)
         if !wire.play_send(&c,&f) {return}
         free_all(context.temp_allocator)
     }
@@ -105,8 +129,7 @@ play_dispatch :: proc(sv:^Server,f:^wire.Play_Frame,device:kai.Key,ip:kai.Ip) ->
         _,e:=match_play(sv,f.join,ip,&f.admission,device)
         return e
     case .Announce,.Renew,.Poll,.Close:
-        kinds:=kai.PLAY_HOST_MSG
-        reply:=match_host(sv,kinds[f.msg],&f.lease,device,ip) or_return
+        reply:=match_host(sv,f.msg,&f.lease,device,ip) or_return
         f.invite_token,f.expires_at,f.poll=reply.invite_token,reply.expires_at,reply.poll
     }
     return .None

@@ -101,6 +101,15 @@ mover_at :: proc "contextless" (m:^Mover,s:Mover_State,tick,span:u64) -> (at,wai
     return
 }
 
+// Sample the authored path in segment units, with zero at the origin.
+mover_sample :: proc "contextless" (m:^Mover,origin:core.Transform,point:f64) -> (core.Transform,bool) {
+    if m==nil || !mover_valid(m) || !(point>=0 && point<=f64(m.point_count)) {
+        return origin,false
+    }
+    SPAN :: 1<<24
+    return mover_pose(m,origin,u64(point*SPAN+0.5),SPAN)
+}
+
 // The angle is interpolated before it becomes a quaternion, preserving every full revolution.
 @(private)
 mover_pose :: proc "contextless" (m:^Mover,origin:core.Transform,at,span:u64) -> (pose:core.Transform,ok:bool) {

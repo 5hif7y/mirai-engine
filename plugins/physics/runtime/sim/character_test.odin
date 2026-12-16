@@ -327,7 +327,8 @@ a_character_rides_a_platform_that_moves_and_turns :: proc(t:^testing.T) {
     local:=xf_inv_point(body_transform(&w,platform),character_position(&w,ch))
     body_set_velocity(&w,platform,{1.5,0,0.5},{0,0.8,0})
     test_steps(&w,30)
-    local=xf_inv_point(body_transform(&w,platform),character_position(&w,ch))
+    started:=xf_inv_point(body_transform(&w,platform),character_position(&w,ch))
+    testing.expectf(t,length(started-local)<0.01,"drifted %v starting from rest",started-local)
     // Whoever moves it turns its yaw with the ground, and the body turns with the yaw.
     for _ in 0..<150 {
         move:=character_move(&w,ch)

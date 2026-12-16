@@ -100,6 +100,10 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
   trees at world scale after transform propagation. The fixed clock can stay stopped while
   they arrive. The first tick still owns body creation and simulation. The control sample
   checks section readiness at the solver position, including a body created on that tick.
+- `physics_movers` takes `scene.Mover_Target` before sync. The shape follows scale, and the body
+  holds as kinematic through the step, beneath any following network pose. A paused mover holds
+  its pose. Completion, reset or removal releases the hold at rest. `physics_signals` forwards
+  overlap events from the collider to its output bindings after simulation.
 - `physics_prepare` creates `sim.World` and binds `World_Queries`. `physics_step` (`fixed`
   `simulate`):
   1. Syncs fluids and reserves event storage.

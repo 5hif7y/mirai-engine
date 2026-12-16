@@ -288,7 +288,8 @@ physics_step :: proc(
             core.entity_map_remove_at(&state.held,at)
             continue
         }
-        if (l.kind==.Body || l.kind==.Proxy) && (.Target in h.by || .Manipulation in h.by && h.follow) && sim.body_valid(w,l.body) {
+        if (l.kind==.Body || l.kind==.Proxy) && (.Target in h.by || .Mover in h.by ||
+            .Manipulation in h.by && h.follow) && sim.body_valid(w,l.body) {
             pose:=hold_pose(h)
             sim.body_set_kinematic_target(w,l.body,pose.p,pose.q,s.dt)
         }
@@ -308,8 +309,15 @@ physics_step :: proc(
         }
     }
     strains_apply(w,asked)
-    // A manipulation that asked to let go does once its body reaches the pose.
+    // Release only after the solver has driven the final pose through contacts.
     for &h,at in state.held.values {
+        if .Mover in h.by && h.mover_release {
+            e:=state.held.entities[at]
+            if l:=link_find(state,e);l!=nil && l.kind==.Body {
+                pose_write(&s,l,e,sim.body_transform(w,l.body))
+                mover_release(state,&h,l,e,rigids)
+            }
+        }
         if !h.release || h.by!={.Manipulation} {continue}
         e:=state.held.entities[at]
         l:=link_find(state,e)
@@ -1879,7 +1887,9 @@ held_take :: proc(state:^Physics_State,e:core.Entity) -> ^Held {
 }
 
 @(private)
-held_kinematic :: proc "contextless" (h:Held) -> bool {return .Target in h.by || .Section in h.by || .Manipulation in h.by && h.follow}
+held_kinematic :: proc "contextless" (h:Held) -> bool {
+    return .Target in h.by || .Section in h.by || .Mover in h.by || .Manipulation in h.by && h.follow
+}
 
 // A source lets go.
 @(private)
@@ -1949,7 +1959,11 @@ pull_set :: proc(state:^Physics_State,h:^Held,l:^Link) -> bool {
 
 // Where a held body heads: its pose target first.
 @(private)
-hold_pose :: proc "contextless" (h:Held) -> sim.Transform {return .Target in h.by?h.pose[.Target]:h.pose[.Manipulation]}
+hold_pose :: proc "contextless" (h:Held) -> sim.Transform {
+    if .Target in h.by {return h.pose[.Target]}
+    if .Mover in h.by {return h.pose[.Mover]}
+    return h.pose[.Manipulation]
+}
 
 // Sends the events of the simulation not sent yet. The step clears them, so
 // what woke or slept between two steps is sent before the next one.

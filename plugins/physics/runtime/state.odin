@@ -130,13 +130,13 @@ Link :: struct {
     made:u64, // a hash of what its shapes or its capsule were made from (shape_key): another asks to make them again
 }
 
-// Who holds a body, heading for a pose in every step: a manipulation (a tool, a
-// ragdoll) or a following pose target, which goes first and holds it as kinematic.
+// A following network target takes priority over a scene mover, then a manipulation.
+// The sources share one kinematic hold until the last lets go.
 // A character a following target leads is put at its pose after every step. A
 // section holds it where it is, kinematic and at rest, character too
 // (physics_section_holds).
 @(private)
-Hold_Source :: enum u8 {Manipulation,Target,Section}
+Hold_Source :: enum u8 {Manipulation,Target,Section,Mover}
 
 // What steers a body or a character: the sources that hold it, and the pose target it took.
 @(private)
@@ -144,6 +144,7 @@ Held :: struct {
     by:bit_set[Hold_Source;u8], // held as kinematic (held_kinematic), they hold the body once (sim.body_hold)
     release:bool,          // the following manipulation lets go once its pose is reached
     follow:bool,           // the manipulation holds the body as kinematic; else a spring pulls it
+    mover_release:bool,
     placed:u32,            // the core.Pose_Target.placed it took
     pose:[Hold_Source]sim.Transform,
     linear:[3]f32,         // of a character a following target leads

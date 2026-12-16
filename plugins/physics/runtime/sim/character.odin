@@ -607,7 +607,17 @@ characters_move_task :: proc(data:rawptr,first,last,worker:int) {
             }
         }
         state.ground_turn=0
-        if cs.standing && cs.ground>=0 {state.ground_turn=dot(w.bodies[cs.ground].angular_velocity,up)*dt}
+        if cs.standing && cs.ground>=0 {
+            under:=&w.bodies[cs.ground]
+            state.ground_turn=dot(under.angular_velocity,up)*dt
+            // A new kinematic target changes the support frame between ticks. Keep the
+            // rider's relative velocity so traction only has to drive its own movement.
+            if was_standing && under.type==.Kinematic && ground.body==ch.state.ground_body &&
+               ch.state.effect!=.Set && .Stale not_in ch.state.ground && cs.drive.force>0 {
+                before:=ch.state.ground_velocity-ch.state.ground_surface
+                velocity+=(ground.velocity-ground.surface-before)*cs.free
+            }
+        }
         cs.next=state
         cs.move=move
         cs.velocity=velocity+move.launch

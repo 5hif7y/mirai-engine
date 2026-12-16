@@ -178,6 +178,9 @@ accumulates in the body for one tick; the support constraint keeps its own adhes
     (the stiffness of statics): it climbs steps with no residual impulse. Above, it lets the
     distance close in the substep and pulls down with up to `adhesion_force`: it keeps the feet on
     steps and slopes that go down.
+  - A driven rider staying on the same kinematic body keeps its relative velocity across changes
+    of the support velocity between ticks. A launch, explicit velocity replacement or teleport
+    still takes precedence.
   - In the tangent plane it brings the velocity relative to the support point to that of the
     `ground` drive.
   - Both impulses are applied opposite to the ground body at the support point: the character

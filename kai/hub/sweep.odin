@@ -140,13 +140,19 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     orgs,_:=authority.orgs_list(sv.backing)
     for id in orgs {
         if sync.atomic_load(&sv.stopping) {return}
-        sweep_repos(sv,id,at,&swept)
+        o,e:=authority.org_read(sv.backing,id)
+        if e!=.None {continue}
+        plan,be:=billing_effective_plan(sv,&o,time.to_unix_seconds(at))
+        if be!=.None {continue}
         if store_exists(sv,id,kai.CACHE) {
             if k,_:=store_take(sv,id,kai.CACHE);k!=nil {
-                sweep_cache(sv,server_org(sv,id),k,at,&swept)
+                used,known:=org_holds(sv,id,.Repos)
+                drop:=plan==.Free || known && used>=repo_limit(sv,&o)
+                sweep_cache(sv,server_org(sv,id),k,at,&swept,drop)
                 store_done(sv,k)
             }
         }
+        sweep_repos(sv,id,at,&swept)
         // What it freed is measured again at the next Put.
         sync.mutex_lock(&sv.lock)
         if o:=sv.orgs[id];o!=nil {o.measured={}}
@@ -292,10 +298,10 @@ sweep_store :: proc(s:^store.Store,live:[]store.Hash,options:store.Sweep_Options
 // Sweeps the cache of an org with its gate exclusive: no key is set between
 // the check that its output is whole and the write (Cache_Put) while keys are
 // forgotten and what none names is reclaimed. A key whose ref is older than
-// --cache-ttl goes; at --cache-quota, the oldest go until the outputs of the
+// --cache-ttl goes; at --pro-cache-quota, the oldest go until the outputs of the
 // rest are CACHE_LOW percent of it.
 @(private)
-sweep_cache :: proc(sv:^Server,o:^Org_Stores,k:^Kept,at:time.Time,swept:^Swept) {
+sweep_cache :: proc(sv:^Server,o:^Org_Stores,k:^Kept,at:time.Time,swept:^Swept,drop:bool) {
     s:=&k.s
     sync.rw_mutex_lock(&k.gate.lock)
     defer sync.rw_mutex_unlock(&k.gate.lock)
@@ -308,8 +314,8 @@ sweep_cache :: proc(sv:^Server,o:^Org_Stores,k:^Kept,at:time.Time,swept:^Swept) 
     // what was forgotten until a sweep rewrites them.
     keep:=max(u64)
     sizes:=make([]u64,len(refs),context.temp_allocator)
-    if sv.options.cache_quota>0 {
-        if usage,ue:=store.usage(s);ue==.None && usage.bytes>=sv.options.cache_quota {
+    if !drop {
+        if usage,ue:=store.usage(s);ue==.None && usage.bytes>=sv.options.pro_cache_quota {
             total:u64
             for x,i in refs {
                 if object,oe:=store.object_open(s,x.hash);oe==.None {
@@ -318,21 +324,23 @@ sweep_cache :: proc(sv:^Server,o:^Org_Stores,k:^Kept,at:time.Time,swept:^Swept) 
                 }
                 total+=sizes[i]
             }
-            if total>=u64(sv.options.cache_quota) {keep=u64(sv.options.cache_quota)*CACHE_LOW/100}
+            quota:=u64(sv.options.pro_cache_quota)
+            if total>=quota {keep=quota/100*CACHE_LOW+quota%100*CACHE_LOW/100}
         }
     }
     left:u64
     for size in sizes {left+=size}
     n:=0
     for x,i in refs {
-        if x.time>=cut && left<=keep {break}
+        if !drop && x.time>=cut && left<=keep {break}
         left-=sizes[i]
         n+=1
     }
     swept.outputs+=cache_forget(sv,o,s,refs[:n])
-    // An output on its way to its key has no Uploads to keep it: it stays
-    // store.GRACE, also when the sweep reclaims at once.
-    sweep_store(s,nil,{now=at,reclaim=sv.options.sweep_reclaim,since=time.time_add(at,-store.GRACE),wait=true,whole=true},swept)
+    // Only a writable cache needs to protect uploads awaiting a key.
+    since:=drop?at:time.time_add(at,-store.GRACE)
+    sweep_store(s,nil,{now=at,reclaim=drop || sv.options.sweep_reclaim,since=since,
+                       wait=true,whole=true},swept)
 }
 
 @(private)

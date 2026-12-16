@@ -40,7 +40,11 @@ http_stop :: proc(sv:^Server) {
 
 // One request per connection, no transfer codings or pipelining.
 @(private)
-Http_Request :: struct {path,forwarded,byte_range:string}
+Http_Request :: struct {
+    path,forwarded,byte_range,signature:string,
+    webhook:bool,
+    body:[]u8,
+}
 
 @(private)
 http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
@@ -58,12 +62,14 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
     first,_:=strings.split_iterator(&rest,"\r\n")
     method,_:=strings.split_iterator(&first," ")
     q.path,_=strings.split_iterator(&first," ")
-    if method!="GET" || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
+    q.webhook=method=="POST" && q.path==BILLING_PATH
+    if method!="GET" && !q.webhook || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
        len(q.path)>512 || strings.contains(q.path,"..") {return}
     for c in q.path {
         if c<'!' || c>'~' || c=='%' || c=='\\' || c=='#' {return}
     }
     host,length:=false,false
+    size:=0
     for line in strings.split_iterator(&rest,"\r\n") {
         i:=strings.index_byte(line,':')
         if i<=0 {return}
@@ -83,12 +89,34 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
             if q.byte_range!="" || value=="" {return}
             q.byte_range=value
         } else if strings.equal_fold(name,"Content-Length") {
-            if length || value!="0" {return}
+            if length || value=="" || !q.webhook && value!="0" {return}
             length=true
+            for c in value {
+                if c<'0' || c>'9' {return}
+                size=size*10+int(c-'0')
+                if size>BILLING_BODY_MAX {return}
+            }
+        } else if strings.equal_fold(name,"X-Signature") && q.webhook {
+            if q.signature!="" || value=="" {return}
+            q.signature=value
         } else if strings.equal_fold(name,"Transfer-Encoding") ||
                   strings.equal_fold(name,"Expect") {return}
     }
-    return q,host && n==end+4
+    start_body:=end+4
+    if !host || n>start_body+size || q.webhook && (!length || size==0) {return}
+    if q.webhook {
+        body,err:=make([]u8,size,context.temp_allocator)
+        if err!=nil {return}
+        used:=copy(body,buf[start_body:n])
+        for used<size {
+            if time.tick_since(start)>5*time.Second {return}
+            count,e:=net.recv_tcp(socket,body[used:])
+            if e!=nil || count<=0 {return}
+            used+=count
+        }
+        q.body=body
+    }
+    return q,true
 }
 
 @(private)
@@ -155,6 +183,11 @@ http_run :: proc(j:^Service_Job) {
 
 @(private)
 http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
+    if q.webhook {
+        status:=billing_webhook(j.sv,q.signature,q.body,time.to_unix_seconds(time.now()))
+        if status==200 {return http_json(j,struct {ok:bool}{true})}
+        return status
+    }
     path:=q.path[1:]
     prefix,_:=strings.split_iterator(&path,"/")
     if prefix!="api" {

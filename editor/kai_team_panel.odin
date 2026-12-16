@@ -6,6 +6,7 @@ import "core:sync"
 import "core:time"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:platform"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -551,9 +552,12 @@ kai_org_build :: proc(s:^Session,i:int,launcher:bool) {
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(KAI_HEAD+4),gap=6,align_y=.Center,padding={0,0,KAI_ROW_PAD,0}}) {
         ui.label(ctx,x.title,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"),font=ui.FONT_SEMIBOLD)
         ui.spacer(ctx)
+        pro:=o.plan.plan==u8(authority.Plan.Pro)
+        kai_chip(ctx,ui.id(ctx,"kai_plan"),pro?"Pro":"Free",pro?"accent":"text_faint")
         ui.label(ctx,x.role,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
     }
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {kai_server_chip(ctx,v,i,ui.id(ctx,"kai_server"))}
+    if x.storage!="" {kai_line(ctx,x.storage,x.storage_tone)}
     is_admin:=o.role=="admin"
     ui.spacer(ctx,0,4)
     kai_head(ctx,"MEMBERS",len(o.members))

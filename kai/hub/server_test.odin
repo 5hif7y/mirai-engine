@@ -823,6 +823,7 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
     defer device_close(&b)
     org:=kai.random_id(kai.Org_Id)
     testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
     key:=store.address_of_bytes(transmute([]u8)string("key"))
     output,_:=store.put(&a.s,transmute([]u8)noise_text(600<<10,3))
     store.commit(&a.s)
@@ -1026,7 +1027,7 @@ a_lock_stops_another_publish_on_the_server :: proc(t:^testing.T) {
 a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-server-sweep")
     sv:Server
-    if !test_start(t,&sv,folder,{open=true,cache_quota=7<<18}) {return}
+    if !test_start(t,&sv,folder,{open=true}) {return}
     defer server_stop(&sv)
     a:Device
     if !device_open(t,&a,&sv,folder,"a") {return}
@@ -1034,6 +1035,7 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     org:=kai.random_id(kai.Org_Id)
     repo:=kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
     kept:=change_of(t,&a.s,&a.identity,{{"kept.bin",noise_text(1<<20,1)}})
     testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,kept,nil),kai.Error.None)
@@ -1072,6 +1074,7 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
         testing.expect_value(t,pe,kai.Error.None)
         time.sleep(2*time.Millisecond)
     }
+    sv.options.pro_cache_quota=7<<18 // reducing the cache allowance evicts the coldest keys
     outputs:[4]store.Hash
     testing.expect_value(t,remote.cache_get(&a.l,org,keys[:1],outputs[:1]),kai.Error.None)
     swept=server_sweep(&sv)
@@ -1552,7 +1555,8 @@ a_repository_removed_leaves_nothing_behind :: proc(t:^testing.T) {
 a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-server-quota")
     sv:Server
-    if !test_start(t,&sv,folder,{open=true,quota=1<<20,cache_quota=1<<20}) {return}
+    options:=Server_Options{open=true,quota=1<<20,pro_quota=2<<20,pro_cache_quota=1<<20}
+    if !test_start(t,&sv,folder,options) {return}
     defer server_stop(&sv)
     a:Device
     if !device_open(t,&a,&sv,folder,"a") {return}
@@ -1560,6 +1564,7 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
     org:=kai.random_id(kai.Org_Id)
     repo:=kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     for target,space in ([2]kai.Repo_Id{repo,kai.CACHE}) {
@@ -1581,6 +1586,7 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
     lab:=kai.random_id(kai.Org_Id)
     halves:=[2]kai.Repo_Id{kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)}
     testing.expect_value(t,remote.org_create(&a.l,lab,"lab","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.org_plan_set(&a.l,lab,.Pro,sv.operator),kai.Error.None)
     for half,k in halves {
         testing.expect_value(t,remote.repo_set(&a.l,lab,{id=half,name=fmt.tprintf("half %d",k)}),kai.Error.None)
         output,_:=store.put(&a.s,transmute([]u8)noise_text(700<<10,u8(40+k)))
@@ -1589,6 +1595,7 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
         testing.expect_value(t,kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
         testing.expect_value(t,remote.put(&a.l,&a.s,lab,half,chunks[:]),kai.Error.None)
     }
+    testing.expect_value(t,remote.org_plan_set(&a.l,lab,.Free,sv.operator),kai.Error.None)
     // Measured again with a repository of the org on its way out, and with
     // one whose packs do not read: neither makes room.
     unread:=kai.random_id(kai.Repo_Id)

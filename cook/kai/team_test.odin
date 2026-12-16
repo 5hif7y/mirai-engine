@@ -1037,6 +1037,10 @@ a_build_machine_bears_a_token_of_the_orgs_cache :: proc(t:^testing.T) {
     defer team_close(&ci)
     org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
+    admin:remote.Session
+    if !testing.expect_value(t,remote.team_connect(&mac.team,org,&admin),vcs.Error.None) {return}
+    testing.expect_value(t,remote.org_plan_set(&admin,org,.Pro,sv.operator),vcs.Error.None)
+    remote.session_close(&admin)
     key:=store.address_of_bytes(transmute([]u8)string("a key"))
     output,_:=store.put(&mac.s,transmute([]u8)string("what the key builds"))
     store.commit(&mac.s)

@@ -1196,7 +1196,8 @@ hostile :: proc(t:^testing.T,what:string,sample:proc() -> $T,encode:proc(x:^T,al
 // a list out of order.
 @(test)
 hostile_documents_are_refused :: proc(t:^testing.T) {
-    hostile(t,"org",sample_org,org_encode,org_reads,size_of(Doc_Head)+size_of(kai.Org_Id)+1+size_of(kai.Key),5,[]Fault(Org){
+    counts:=size_of(Doc_Head)+size_of(kai.Org_Id)+2+size_of(kai.Key)
+    hostile(t,"org",sample_org,org_encode,org_reads,counts,5,[]Fault(Org){
         {"another org's id",proc(o:^Org) {o.id=kai.Org_Id{0=8}}},
         {"no admin",proc(o:^Org) {o.members[0].role=.Writer}},
         {"a cache policy it does not know",proc(o:^Org) {o.cache_policy=Cache_Policy(9)}},

@@ -924,6 +924,7 @@ Token_View :: struct {
 }
 
 Org_View :: struct {
+    plan:vcs.Plan_Info,
     id:vcs.Org_Id,
     name:string,
     role:string,   // this machine's
@@ -936,9 +937,9 @@ Org_View :: struct {
 
 // What an org shows, as its server said last; its strings in allocator.
 org_view :: proc(t:^remote.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_allocator) -> vcs.Error {
-    o,server:=remote.team_org(t,id) or_return
-    s:=t.store
     v^={id=id}
+    o,server:=remote.team_org(t,id,info=&v.plan) or_return
+    s:=t.store
     v.name=clone(o.name,allocator) or_return
     if role,ok:=authority.org_role(&o,t.identity.key);ok {v.role=role_text(role)}
     v.server=clone(remote.server_host(server),allocator) or_return

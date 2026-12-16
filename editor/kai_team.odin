@@ -65,6 +65,7 @@ Kai_Pending_Line :: struct {name,rest,hex:string}
 Kai_Org_Lines :: struct {
     title:string,   // the org's name, in capitals
     role:string,    // "You are admin."
+    storage,storage_tone:string,
     summary:string, // "3 members · 1 repo"
     server:string,  // "Connected to host:port", "Offline: local work only" or "Connecting to host:port"
     offline:string, // why its server does not answer, as a disabled action says it; "" when it answers
@@ -289,6 +290,13 @@ kai_team_read :: proc(s:^Session) {
         x:=&v.lines[i]
         x.title=strings.to_upper(o.name,a)
         x.role=fmt.aprintf("You are %s.",o.role,allocator=a)
+        if o.plan.repo_limit>0 {
+            used,limit:=i64(o.plan.repo_bytes),i64(o.plan.repo_limit)
+            warning:=remote.quota_warning(used,limit)
+            x.storage_tone=used>=limit?"danger":warning!=""?"accent":"text_faint"
+            x.storage=fmt.aprintf("Storage  %s / %s%s%s",base.bytes_text(used),
+                base.bytes_text(limit),warning!=""?"  ·  ":"",warning,allocator=a)
+        }
         x.summary=fmt.aprintf("%d %s · %d %s",len(o.members),len(o.members)==1?"member":"members",len(o.repos),len(o.repos)==1?"repo":"repos",allocator=a)
         server:=&v.servers[i]
         switch server.state {

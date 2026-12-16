@@ -23,7 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0017\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0018\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -38,6 +38,8 @@ Msg :: enum u8 {
     // id, after the Chunks and Lack of a Graph or a Get, which carry it too.
     Ok,            // id, then what the request answers
     Fail,          // id, code u8 (Refusal), then why as text
+    Org_Plan_Get,  // org -> Plan_Info
+    Org_Plan_Set,  // org, plan u8, operator secret [32]u8
     Org_Create,    // org, name, person, device, operator secret [32]u8
     Org_Read,      // org -> the org's document as its reader may see it
     Member_Set,    // org, key, role u8, person, device
@@ -107,6 +109,16 @@ EPHEMERAL_SECONDS_MAX :: 7*24*60*60
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
 
+Billing_Status :: enum u8 {None,Active,Past_Due,Cancelled,Expired,Refunded,Operator}
+
+// Times are Unix seconds. A zero byte limit means the service is unavailable.
+Plan_Info :: struct #packed {
+    plan:u8,
+    billing_status:Billing_Status,
+    period_end,grace_until:i64le,
+    repo_bytes,repo_limit,cache_bytes,cache_limit,relay_bytes,relay_limit:i64le,
+}
+
 // Why a server refuses a request: what its asker may act on.
 Refusal :: enum u8 {
     None,
@@ -118,6 +130,7 @@ Refusal :: enum u8 {
     Moved,        // a bookmark is not where its mover saw it
     Locked,       // another member holds the path
     Busy,         // the server is at a bound or its state kept changing: try again
+    Quota,        // the plan excludes or caps this service
     Full,         // the org's quota does not hold it
     Failed,       // the server could not read or write its state
     Diverged,     // a bookmark's new place does not come from where it is

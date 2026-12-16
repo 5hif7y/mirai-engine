@@ -365,6 +365,7 @@ a_cache_key_set_during_a_sweep_names_a_whole_output :: proc(t:^testing.T) {
     store.commit(&a.s)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
+    testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
     testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
 
     Setting :: struct {

@@ -82,11 +82,14 @@ Token :: struct {
     label:string,  // what it is for, as its maker says; "" when it says nothing
 }
 
+Plan :: enum u8 {Free,Pro}
+
 // What the allocator of the call that read it holds; freed with it.
 Org :: struct {
     accounts:Accounts, // server only, never encoded
     id:kai.Org_Id,
     name:string,
+    plan:Plan,
     cache_policy:Cache_Policy,
     maker:kai.Key,           // the device that made it on an open server without the operator's secret; zero: made with it
     members:[dynamic]Member, // sorted by key, each once, at least one admin
@@ -408,6 +411,7 @@ org_token_allows :: proc(o:^Org,secret:[32]u8,scope:Scope,now:i64) -> bool {
 org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
     w=doc_writer(.Org,allocator)
     kai.write_value(&w,o.id)
+    kai.write_value(&w,o.plan)
     kai.write_value(&w,o.cache_policy)
     kai.write_value(&w,o.maker)
     kai.write_value(&w,u16le(len(o.members)))
@@ -460,6 +464,8 @@ org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
 org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error) {
     r:=kai.Reader{data=body}
     o.id=kai.read_value(&r,kai.Org_Id)
+    o.plan=kai.read_value(&r,Plan)
+    if o.plan>max(Plan) {return {},.Corrupt}
     o.cache_policy=kai.read_value(&r,Cache_Policy)
     o.maker=kai.read_value(&r,kai.Key)
     members:=int(kai.read_value(&r,u16le))
@@ -732,6 +738,21 @@ policy_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,policy:Cache_Policy,no
         if o.cache_policy==policy {return .None}
         o.cache_policy=policy
         if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"the cache is written by %s",words[policy])}
+    }
+    return .Busy
+}
+
+// Only the server operator and verified billing events may change this field.
+plan_set :: proc(b:Backing,org:kai.Org_Id,plan:Plan,now:i64,
+                 allocator:=context.temp_allocator) -> Error {
+    if plan>max(Plan) {return .Invalid_Argument}
+    for _ in 0..<UPDATE_TRIES {
+        o,version:=org_load(b,org,allocator) or_return
+        if o.plan==plan {return .None}
+        o.plan=plan
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {
+            return logged(e,b,org,{},{},now,allocator,"set the org plan to %v",plan)
+        }
     }
     return .Busy
 }

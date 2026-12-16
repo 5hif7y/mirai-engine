@@ -45,6 +45,9 @@ Space :: enum u8 {Repos,Cache}
 Org_Stores :: struct {
     repos:map[kai.Repo_Id]^Kept, // under the server's lock, as what each holds but its store
     cache:Kept,
+    relay_bytes,relay_start,relay_until:i64, // bytes and Unix seconds, under sv.lock
+    relay_active:bool,
+    write_lock:sync.Mutex, // serialize quota checks through the write across repositories
     used:[Space]i64,       // bytes of each space, as last measured and written since; under the server's lock
     measured:[Space]time.Tick,
     cache_used:map[store.Hash]i64, // key: when this process last set its ref for a hit, ns; under the server's lock
@@ -341,21 +344,25 @@ org_holds :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> (bytes:i64,known:boo
     return measured,true
 }
 
-// The bytes a space of org has left under its quota (org_quota for all its
-// repositories together, --cache-quota for its cache), as many as there are
-// with no quota: Full with none left, Failed while what it holds, or its
-// quota, is not known.
+CACHE_PRO_WHY :: "hosted build cache requires Kai Pro; local and direct peer DDC remain free"
+
 @(private)
 org_room :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> (room:u64,refusal:kai.Refusal) {
-    quota:=sv.options.cache_quota
-    if space==.Repos {
-        known:bool
-        if quota,known=org_quota(sv,org);!known {return 0,.Failed}
-    }
-    if quota<=0 {return max(u64),.None}
-    used,known:=org_holds(sv,org,space)
+    o,e:=authority.org_read(sv.backing,org)
+    if e!=.None {return 0,.Failed}
+    plan,be:=billing_effective_plan(sv,&o,time.to_unix_seconds(time.now()))
+    if be!=.None {return 0,.Failed}
+    if space==.Cache && plan!=.Pro {return 0,.Quota}
+    used,known:=org_holds(sv,org,.Repos)
     if !known {return 0,.Failed}
+    quota:=repo_limit(sv,&o)
     if used>=quota {return 0,.Full}
+    if space==.Cache {
+        quota=sv.options.pro_cache_quota
+        used,known=org_holds(sv,org,.Cache)
+        if !known {return 0,.Failed}
+        if used>=quota {return 0,.Full}
+    }
     return u64(quota-used),.None
 }
 
@@ -421,34 +428,19 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         if se.put_open && (org!=se.put_org || repo!=se.put_repo) {return false}
         se.put_org,se.put_repo,se.put_open=org,repo,true
         if se.put_refusal==.None && !session_may(se,org,repo,true) {se.put_refusal=.Unauthorized}
-        if se.put_refusal==.None {_,se.put_refusal=org_room(sv,org,space)}
-        // An object removed for good is not sent again.
+        room:u64
         if se.put_refusal==.None {
-            gone:[]store.Hash
-            gone,se.put_refusal=repo_gone(sv,org,repo)
-            peek:=r^
-            count:=int(kai.read_value(&peek,u16le))
-            for _ in 0..<count {
-                address,_,_,_,parsed:=kai.chunk_sent(&peek)
-                if !parsed {break}
-                if kai.hash_listed(gone,address) {se.put_refusal=.Gone}
-            }
+            sync.mutex_lock(&sv.lock)
+            o:=org_stores(sv,org)
+            sync.mutex_unlock(&sv.lock)
+            if o==nil {se.put_refusal=.Failed;return kai.chunks_skip(r)}
+            sync.mutex_lock(&o.write_lock)
+            defer sync.mutex_unlock(&o.write_lock)
+            room,se.put_refusal=org_room(sv,org,space)
+            if se.put_refusal!=.None {return kai.chunks_skip(r)}
+            return put_frame(se,org,repo,space,r,room)
         }
-        k:^Kept
-        if se.put_refusal==.None {k,se.put_refusal=store_take(sv,org,repo)}
-        // What is refused is read whole all the same: a body that is no
-        // chunks ends its connection whether or not it would be kept.
-        if k==nil {return kai.chunks_skip(r)}
-        defer store_done(sv,k)
-        gate_enter(k)
-        if !upload_goes_on(se,org,repo) {se.put_refusal=.Failed;return true}
-        chunks,bytes,e:=kai.chunks_take(&k.s,r,se.raw)
-        se.put_chunks+=u32(chunks)
-        se.put_bytes+=u64(bytes)
-        server_wrote(sv,org,space,bytes)
-        if e==.Corrupt {return false}
-        if e!=.None {se.put_refusal=e==.No_Space?.Full:.Failed}
-        return true
+        return kai.chunks_skip(r)
     case .Put_End:
         // What the Puts before it wrote is made durable; with no Put before
         // it, nothing is.
@@ -468,6 +460,7 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         #partial switch refusal {
         case .None: return answer(se,id,mem.ptr_to_bytes(&body))
         case .Unauthorized: return refuse(se,id,refusal,repo==kai.CACHE?cache_write_why(se,org):"this device writes nothing there: ask an admin of the org for the writer role")
+        case .Quota: return refuse(se,id,refusal,CACHE_PRO_WHY)
         case .Full: return refuse(se,id,refusal,"the org's space on the server is full: ask who runs it for more, or remove repositories")
         case .Gone: return refuse(se,id,refusal,GONE_WHY)
         case .Busy,.Missing: return refuse_store(se,id,refusal)
@@ -629,4 +622,48 @@ folder_put :: proc(data:rawptr,name:string,bytes:[]u8,expect:authority.Version) 
     }
     hash.hash_bytes_to_buffer(.SHA256,bytes,version[:])
     return version,.None
+}
+
+@(private)
+put_frame :: proc(se:^Caller,org:kai.Org_Id,repo:kai.Repo_Id,space:Space,r:^kai.Reader,
+                  room:u64) -> bool {
+    sv:=se.sv
+    // An object removed for good is not sent again.
+    needed:u64
+    {
+        gone:[]store.Hash
+        gone,se.put_refusal=repo_gone(sv,org,repo)
+        peek:=r^
+        count:=int(kai.read_value(&peek,u16le))
+        for _ in 0..<count {
+            address,_,size,_,parsed:=kai.chunk_sent(&peek)
+            if !parsed {return false}
+            needed+=u64(size)
+            if kai.hash_listed(gone,address) {se.put_refusal=.Gone}
+        }
+    }
+    k:^Kept
+    if se.put_refusal==.None {k,se.put_refusal=store_take(sv,org,repo)}
+    // What is refused is read whole all the same: a body that is no
+    // chunks ends its connection whether or not it would be kept.
+    if k==nil {return kai.chunks_skip(r)}
+    defer store_done(sv,k)
+    if needed>room {
+        peek:=r^
+        count:=int(kai.read_value(&peek,u16le))
+        for _ in 0..<count {
+            address,_,size,_,_:=kai.chunk_sent(&peek)
+            if store.chunk_here(&k.s,address) {needed-=u64(size)}
+        }
+        if needed>room {se.put_refusal=.Full;return kai.chunks_skip(r)}
+    }
+    gate_enter(k)
+    if !upload_goes_on(se,org,repo) {se.put_refusal=.Failed;return true}
+    chunks,bytes,e:=kai.chunks_take(&k.s,r,se.raw)
+    se.put_chunks+=u32(chunks)
+    se.put_bytes+=u64(bytes)
+    server_wrote(sv,org,space,bytes)
+    if e==.Corrupt {return false}
+    if e!=.None {se.put_refusal=e==.No_Space?.Full:.Failed}
+    return true
 }

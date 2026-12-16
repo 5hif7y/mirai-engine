@@ -58,10 +58,12 @@ Server_Options :: struct {
     host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
     port:int,     // 0: kai.KAI_PORT; -1: one the system chooses
     open:bool,    // anyone may make an org, else only who holds the operator's secret (open.odin)
-    open_quota:i64, // bytes the repositories of an org made freely on an open server may hold; 0: OPEN_QUOTA
+    open_quota:i64, // override for self-service Free orgs
     max_orgs:int, // 0: ORGS_DEFAULT
-    quota:i64,    // bytes the repositories of one org may hold, but of one made freely on an open server; 0: no bound
-    cache_quota:i64, // bytes the cache of one org may hold, past which a Put is refused until a sweep forgets the outputs asked for longest ago, down to CACHE_LOW percent; 0: no bound
+    quota:i64, // override for operator-created Free orgs
+    free_quota,pro_quota,pro_cache_quota,pro_relay_quota:i64,
+    relay_enabled:bool,
+    billing:Billing_Config,
     cache_ttl:time.Duration, // an output of a cache nobody asked for this long goes at the next sweep; 0: CACHE_TTL_DAYS
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
     idle:time.Duration, // 0: IDLE_SECONDS
@@ -77,6 +79,7 @@ Server_Options :: struct {
 Server :: struct {
     fence:sync.RW_Mutex,
     accounts:Accounts,
+    billing_lock:sync.Mutex,
     membership_lock:sync.Mutex, // membership changes and device bindings
     matches:Match_Service,
     http:Play_Http,
@@ -117,6 +120,17 @@ Server :: struct {
 // Opens the server's state under options.root and starts listening.
 server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.allocator) -> (why:string,ok:bool) {
     sv^={options=options,allocator=allocator,release_used=-1}
+    cfg:=&sv.options
+    if cfg.free_quota<0 || cfg.pro_quota<0 || cfg.pro_cache_quota<0 ||
+       cfg.pro_relay_quota<0 || cfg.billing.grace_seconds<0 ||
+       cfg.billing.grace_seconds>36500*86400 || cfg.quota<0 || cfg.open_quota<0 {
+        return "invalid plan limits",false
+    }
+    if cfg.free_quota==0 {cfg.free_quota=OPEN_QUOTA}
+    if cfg.pro_quota==0 {cfg.pro_quota=100<<30}
+    if cfg.pro_cache_quota==0 {cfg.pro_cache_quota=20<<30}
+    if cfg.pro_relay_quota==0 {cfg.pro_relay_quota=10<<30}
+    if cfg.billing.grace_seconds==0 {cfg.billing.grace_seconds=7*86400}
     if options.play_port < -1 || options.play_port>65535 ||
        options.public_play!="" && !wire.play_service_valid(options.public_play) {
         return "invalid --play-port or --public-play address",false
@@ -141,7 +155,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if why:=server_secrets(sv);why!="" {return fail(sv,why)}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
     if !accounts_open(&sv.accounts,sv.root) {
-        return fail(sv,"cannot open accounts.db with schema version 1")
+        return fail(sv,"cannot open accounts.db with schema version 2")
     }
     sv.backing=folder_backing(&sv.folder)
     sv.backing.accounts={&sv.accounts,account_resolve}
@@ -678,16 +692,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         return request_release(se,kind,id,r)
     }
     org:=kai.read_value(r,kai.Org_Id)
-    if kind==.Org_Read && whole(r) {
-        user,_:=authority.resolve(sv.backing.accounts,se.key)
-        if user=={} {return request_refs(se,kind,id,org,r)}
-        o,e:=authority.org_read(sv.backing,org)
-        if e!=.None {return settle(se,id,e)}
-        if authority.org_device_view(&o,se.key) {
-            bytes,be:=authority.org_bytes(&o)
-            return settle(se,id,be,bytes)
-        }
-    }
+    if kind==.Org_Plan_Get || kind==.Org_Plan_Set {return request_plan(se,kind,id,org,r)}
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
          .Ephemeral_Set,.Ephemeral_List,.Ephemeral_Drop,

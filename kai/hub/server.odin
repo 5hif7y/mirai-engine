@@ -98,6 +98,7 @@ Server :: struct {
     members_read:time.Tick,
     lock:sync.Mutex,        // of what follows
     slots:[]Slot,
+    ddc_peers:map[int]DDC_Peer, // watching slot, under lock
     threads:[]^thread.Thread, // the connection thread of each slot, joined by the accept thread, then by server_stop
     orgs:map[kai.Org_Id]^Org_Stores,
     senders:map[Sender]int, // connections of a device that send to a repository now (upload_goes_on)
@@ -450,6 +451,7 @@ slot_end :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     sync.mutex_lock(&sv.lock)
     socket:=sv.slots[slot].socket
     org,hosted:=sv.slots[slot].watch_org,sv.slots[slot].live.repo
+    ddc_peers_drop(sv,slot)
     sv.slots[slot]={}
     sync.cond_broadcast(&sv.ended)
     sync.mutex_unlock(&sv.lock)
@@ -699,7 +701,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,org,r)}
         return request_storage(se,kind,id,org,r)
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
-    case .Org_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,org,r)
+    case .Cache_Holds,.Cache_Sources,.Org_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,org,r)
     case .Session_Echo_Token,.Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,org,r)
     case .Session_Relay: return request_relay(se,id,org,r)
     case .Session_Data: return id==0 && relay_packet(se,org,r)

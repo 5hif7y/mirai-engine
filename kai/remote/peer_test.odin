@@ -101,3 +101,50 @@ a_member_ends_a_meeting_at_a_hostile_frame :: proc(t:^testing.T) {
     sync.wait_group_wait(&p.done)
     testing.expect_value(t,sync.atomic_load(&counts.sent),i64(1))
 }
+
+@(test)
+ddc_rejects_corrupt_unsolicited_and_over_budget_chunks :: proc(t:^testing.T) {
+    s,se:=store.open(base.test_folder(t,"ddc-chunks"))
+    if !testing.expect_value(t,se,store.Error.None) {return}
+    defer store.close(&s)
+    wanted:=store.address_of_bytes({1,2,3})
+    for tc in ([]struct{address:store.Hash,bytes:int,corrupt:bool}{
+        {wanted,3,true},{{0=7},3,false},{wanted,2,false},{wanted,3,false},
+    }) {
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,u16le(1))
+        kai.write_value(&w,tc.address)
+        kai.write_value(&w,u8(store.CODEC_NONE))
+        kai.write_value(&w,u32le(3))
+        kai.write_value(&w,u32le(3))
+        kai.write_bytes(&w,{1,2,tc.corrupt?4:3})
+        f:Fake
+        script :: proc(f:^Fake,c:^kai.Conn) {
+            buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+            if _,id,_,ok:=fake_receive(f,c,buffer);ok {
+                fake_send(c,.Chunks,id,(^kai.Writer)(f.data).data[:])
+                fake_send(c,.Ok,id,{1,0,0,0,0,0,0,0})
+            }
+        }
+        if !testing.expect(t,fake_start(&f,script,&w)) {return}
+        defer fake_stop(&f)
+        l:Session
+        if !testing.expect_value(t,session_open_guest(&l,fake_name(&f)),kai.Error.None) {return}
+        defer session_close(&l)
+        l.ddc=&DDC_Receive{remaining=tc.bytes,requested=make(map[store.Hash]u32,context.temp_allocator)}
+        lacking:=make([dynamic]store.Hash,context.temp_allocator)
+        e:=get(&l,&s,{0=1},kai.CACHE,{wanted},&lacking)
+        valid:=tc.address==wanted && tc.bytes==3 && !tc.corrupt
+        testing.expect_value(t,e,valid?kai.Error.None:kai.Error.Corrupt)
+        testing.expect_value(t,store.chunk_here(&s,wanted),valid)
+    }
+}
+
+@(test)
+ddc_meeting_ends_at_the_shared_deadline :: proc(t:^testing.T) {
+    began:=time.tick_now()
+    _,e:=kai.conn_meet(free_port(),{net.IP4_Loopback,free_port()},
+                       kai.identity_make(),kai.identity_make().key,true,nil,DDC_PEER_TIMEOUT)
+    testing.expect_value(t,e,kai.Error.Unreachable)
+    testing.expect(t,time.tick_since(began)<DDC_PEER_TIMEOUT+150*time.Millisecond)
+}

@@ -1,7 +1,7 @@
-# Three looks for game UI
+# Choosing a look for game UI
 
-Save each [UI document](writing-ui.md) separately. Preview with local state before binding game
-data. Use [HUD captures](hud-panels.md#hud-craft-and-verification) to check contrast over a scene.
+Compare the [race clock and journal](pace.md). Save each [document](writing-ui.md) separately.
+Check [contrast in play](hud-panels.md#hud-craft-and-verification).
 
 ## Tactical HUD
 
@@ -10,7 +10,7 @@ glow on the plate. Each cell on the meter represents one unit of charge.
 
 ```json
 {
-  "state":{"cells":2,"level":"DANGER"},
+  "state":{"cells":2,"charge_state":"DANGER"},
   "tokens":{"signal":"#76f8e1","amber":"#ffd177","red":"#ff9388"},
   "styles":{
     "plate":{"width":326,"padding":[18,14],"direction":"column","gap":10,
@@ -30,22 +30,22 @@ glow on the plate. Each cell on the meter represents one unit of charge.
     "children":[
       {"kind":"Box","width":"grow","align_y":"center","gap":10,"children":[
         {"kind":"Box","width":10,"height":10,"look":{"fill":"red","radius":5},
-         "flags":["Invisible"],"bind_visible":"$level == 'DANGER'","events":{"shown":"pulse"}},
-        {"kind":"Text","style":"heading","width":"grow","text":"AUX / {$level}",
-         "bind_variant":"$level"},
+         "flags":["Invisible"],"events":{"shown":"pulse"},
+         "bind_visible":"$charge_state == 'DANGER'"},
+        {"kind":"Text","style":"heading","width":"grow","text":"AUX / {$charge_state}",
+         "bind_variant":"$charge_state"},
         {"kind":"Text","style":"digits","text":"{$cells:0} / 12"}]},
       {"kind":"Progress","name":"charge","style":"cells","range":[0,12,0],
-       "bind_value":"$cells","bind_variant":"$level"}
+       "bind_value":"$cells","bind_variant":"$charge_state"}
     ]}]}
 ```
 
 ### Warning and danger
 
 Try `WARNING` and `OK`. In play, replace `$cells` with the [charge field](expressions.md)
-and `$level` with a string or enum from the game. `bind_variant` selects the matching colors and
-`transition` blends them over 0.16 seconds. An unmatched name keeps the base colors.
-The beacon starts pulsing on `shown` when danger makes it visible. A variant change alone does
-not fire `shown`. Keep the digits steady so the player can read them throughout the alert.
+and `$charge_state` with the charge warning from the game. `bind_variant` selects the matching
+colors and `transition` blends them over 0.16 seconds. An unmatched name keeps the base colors. The
+beacon pulses on `shown`, which fires on becoming visible, not on a variant change alone.
 
 ## Diegetic console
 

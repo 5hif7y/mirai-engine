@@ -9,6 +9,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
 
 ## Map
 
+- [Game UI design](../mirai-ui-design/SKILL.md) for HUD hierarchy, art direction and visual QA.
 - Package contract: [units](references/ui.md#units),
   [context and frame](references/ui.md#context-and-frame),
   [ids and layout](references/ui.md#ids-and-layout), [text](references/ui.md#text),

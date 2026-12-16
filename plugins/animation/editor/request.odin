@@ -54,7 +54,7 @@ Request_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity"`,
     stop:bool `mirai:"optional,label=Stops playback where it is"`,
     seek:f32 `mirai:"optional,min=0,unit=s,label=Plays from this time on the next evaluation. In Edit it moves the head of the Tracks tool, which editor.tool turns on, to the clip of the entity at this time: the scene shows the clip there without changing the document"`,
-    parameters:[anim.STACK_PARAMETERS]Preview_Parameter `mirai:"optional,label=Parameters of its .character: the weight of a layer by its name; or an axis of the space of one (an aim yaw)"`,
+    parameters:[anim.STACK_PARAMETERS]Preview_Parameter `mirai:"optional,label=Parameters of its .character: layer weights, space axes and chooser filters"`,
     actions:[REQUEST_ROWS]Preview_Action `mirai:"optional,label=Actions of its .character to play or stop; in order"`,
     goals:[REQUEST_ROWS]Preview_Goal `mirai:"optional"`,
     controls:[REQUEST_ROWS]Preview_Control `mirai:"optional"`,

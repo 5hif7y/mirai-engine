@@ -52,11 +52,11 @@ import "mirai:std/serial"
 COMMAND_USAGE :: `Usage: mirai ui describe [Kind] | paths <asset> <node> <binding> [prefix]
        mirai ui read <asset> [--node N] [--out <file>]
        mirai scene read <scene|prefab> [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>]
-       mirai ui|scene write|patch <asset> <document file | -> [...]
-       mirai scene write|patch <asset> <document file | -> [--revision R | --if-revision R]
+       mirai ui write|patch <asset> <[--file] path | JSON | -> [...]
+       mirai scene write|patch <asset> <[--file] path | JSON | -> [...] [--revision R] [--dry-run (patch only)]
        mirai ui|scene check [<asset>...]
        mirai texts list | missing | set <key> <language> <text> | export <file.csv> | import <file.csv>
-       mirai records create <table> [<document>] | read <table> [--out <file>] | write|patch <table> <document> | check [<table>...]`
+       mirai records create <table> [<document>] | read <table> [--out <file>] | write|patch <table> <[--file] path | JSON | -> [...] | check [<table>...]`
 
 // What a command reads and writes: the interfaces, or the scenes.
 Document_Kind :: enum u8 {Ui,Scene}
@@ -84,6 +84,7 @@ Project :: struct {
     assets:Assets,
     library:host.Project_Library,
     portable:core.World_Info,
+    dry_run:bool,
     expected:string, // offline scene revision, checked under the writer lock
     info:^core.World_Info, // generated layouts or compiled game types
     source:string,         // the code of the language its texts are written in (UI_Settings.source)
@@ -288,13 +289,13 @@ texts_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> int {
 // Checks the .ui of the project, or those of ids, against the types of the
 // game: what does not load, the names that resolve to nothing, the paths
 // they bind that it lacks and the procedures their Draw nodes name.
-ui_check :: proc(p:^Project,ids:[]base.Asset_Id,problems:^[dynamic]Bind_Problem) {
+ui_check :: proc(p:^Project,ids:[]base.Asset_Id,problems:^[dynamic]Bind_Problem,warnings:io.Writer) {
     types:Bind_Types
     defer bind_types_free(&types)
     if len(ids)==0 {
-        bind_check_all(problems,&types,context.allocator,p.assets,p.info)
+        bind_check_all(problems,&types,context.allocator,p.assets,p.info,warnings)
     } else {
-        for id in ids {bind_check_file(problems,&types,context.allocator,p.assets,p.info,id)}
+        for id in ids {bind_check_file(problems,&types,context.allocator,p.assets,p.info,id,warnings)}
     }
 }
 
@@ -343,9 +344,13 @@ command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate,i
     }
     if len(rest)<2 || rest[0]!="asset" && rest[0]!="ui" && rest[0]!="scene" && rest[0]!="texts" && rest[0]!="records" {fmt.wprintln(errors,COMMAND_USAGE);return 2}
     kind:=Document_Kind.Ui if rest[0]=="ui" else Document_Kind.Scene
-    expected,trimmed,valid:=workspace.author_revision_take(rest[0],rest[1:])
-    if !valid || expected!="" && len(trimmed)!=3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
-    if expected!="" {
+    expected,dry_run,trimmed,valid:=workspace.author_options_take(rest[0],rest[1:])
+    if !valid {fmt.wprintln(errors,COMMAND_USAGE);return 2}
+    if (expected!="" || dry_run) && len(trimmed)!=3 {
+        fmt.wprintln(errors,"--revision and --dry-run require exactly one scene and document pair")
+        return 2
+    }
+    if len(trimmed)!=len(rest)-1 {
         copy(rest[1:],trimmed)
         resize(&rest,1+len(trimmed))
     }
@@ -369,7 +374,7 @@ command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate,i
     }
     if len(roots)==0 {append(&roots,".")}
     root:=project_choose(roots[:],engine,rest[2] if len(rest)>2 else "")
-    p:=Project{expected=expected}
+    p:=Project{expected=expected,dry_run=dry_run}
     writer:workspace.Lock
     defer workspace.lock_release(&writer)
     if workspace.author_writes(rest[0],verb) {
@@ -426,7 +431,7 @@ command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]
         slice.contains(rest,"--root") || slice.contains(rest,"--entity") ||
         slice.contains(rest,"--name") || slice.contains(rest,"--component") ||
         slice.contains(rest,"--summary")) {stride=0}
-    if (rest[0]=="scene" || rest[0]=="ui") && (verb=="write" || verb=="patch") {
+    if stride==2 {
         stdin_count:=0
         for i:=3;i<len(rest);i+=2 {
             if rest[i]=="-" {stdin_count+=1}
@@ -452,7 +457,7 @@ command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]
 @(private="file")
 command_one :: proc(p:^Project,domain:string,kind:Document_Kind,args:[]string,input:io.Reader,output,errors:io.Writer) -> int {
     if domain=="texts" {return texts_command(p,args,output,errors)}
-    if domain=="records" {return records_command(p,args,output,errors)}
+    if domain=="records" {return records_command(p,args,input,output,errors)}
     return project_run(p,kind,args[0],args[1:],output,errors,input)
 }
 
@@ -613,39 +618,9 @@ path_mounted :: proc(r:^asset.Registry,path:string) -> bool {
 }
 
 @(private="file")
-document_input_read :: proc(run:^Run,source:string) -> ([]u8,bool) {
-    if source!="-" {
-        data,error:=os.read_entire_file(source,context.temp_allocator)
-        return data,error==nil
-    }
-    data:=make([dynamic]u8,context.temp_allocator)
-    chunk:[4096]u8
-    if run.input.procedure!=nil {
-        for {
-            n,err:=io.read(run.input,chunk[:])
-            if n>0 {
-                if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
-            }
-            if err==.EOF {break}
-            if err!=.None {return nil,false}
-        }
-        return data[:],true
-    }
-    for {
-        n,err:=os.read(os.stdin,chunk[:])
-        if n>0 {
-            if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
-        }
-        if err==.EOF || (err==nil && n==0) {break}
-        if err!=nil {return nil,false}
-    }
-    return data[:],true
-}
-
-@(private="file")
 command_write :: proc(run:^Run,args:[]string) -> int {
     if len(args)!=2 {fmt.wprintln(run.errors,COMMAND_USAGE);return 2}
-    text,ok:=document_input_read(run,args[1])
+    text,ok:=workspace.author_document_read(args[1],run.input)
     if !ok {run_fail(run,args[0],fmt.tprintf("%s could not be read",args[1]));return 1}
     path,problem:=asset_named(run.p,args[0],run.kind,true)
     if problem!="" {run_fail(run,args[0],problem);return 1}
@@ -658,7 +633,13 @@ command_write :: proc(run:^Run,args:[]string) -> int {
             if _,under:=asset.registry_relative(&run.p.registry,absolute);!under {outside=absolute}
         }
         written,problem=ui_write(run.p,path,string(text),outside,run.verb=="patch")
-    case .Scene: written,problem=scene_write(run.p,path,string(text),run.verb=="patch")
+    case .Scene:
+        if run.p.dry_run {
+            preview:Apply_Result
+            _,problem=scene_write(run.p,path,string(text),true,&preview)
+            return query_print(preview,problem,run.output,run.errors)
+        }
+        written,problem=scene_write(run.p,path,string(text),run.verb=="patch")
     }
     if problem!="" {run_fail(run,args[0],problem);return 1}
     state:="unchanged" if written.same else "made" if written.fresh else "written"
@@ -692,7 +673,7 @@ command_check :: proc(run:^Run,args:[]string) -> int {
         }
         if run.failed {return 1}
         problems:=make([dynamic]Bind_Problem,context.temp_allocator)
-        ui_check(run.p,ids[:],&problems)
+        ui_check(run.p,ids[:],&problems,run.errors)
         for &problem in problems {fmt.wprintln(run.output,bind_problem_text(run.p.assets,&problem))}
         count=len(problems)
     case .Scene:
@@ -702,7 +683,7 @@ command_check :: proc(run:^Run,args:[]string) -> int {
         fmt.wprintfln(run.errors,"mirai %s check: %d problems",kind_name(run.kind),count)
         return 1
     }
-    if !run.failed {fmt.wprintln(run.output,"no problems")}
+    if !run.failed {fmt.wprintln(run.output,"no errors" if run.kind==.Ui else "no problems")}
     return 0
 }
 

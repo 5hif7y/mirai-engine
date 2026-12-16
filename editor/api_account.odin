@@ -1,0 +1,312 @@
+package editor
+
+import "base:runtime"
+import "core:fmt"
+import vmem "core:mem/virtual"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import ka "mirai:cook/kai"
+import "mirai:editor/api"
+import vcs "mirai:kai"
+import "mirai:kai/remote"
+
+Api_Account_Params :: struct {
+    server:string `mirai:"optional,label=Pinned host:port#key or MIRAI_KAI_SERVER by default"`,
+    handle:string `mirai:"optional,label=Account handle with or without @"`,
+    display_name:string `mirai:"optional,label=Public display name"`,
+    presence:string `mirai:"optional,label=Show online status to friends (on or off)"`,
+    device:string `mirai:"optional,label=Name for this device"`,
+    recovery_code:string `mirai:"optional,label=One unused recovery code"`,
+    request_id:string `mirai:"optional,label=Pending request ID from account.me"`,
+    public_key:string `mirai:"optional,label=Full device key in hex"`,
+    short_code:string `mirai:"optional,label=Code shown on the new device"`,
+    deny:bool `mirai:"optional,label=Reject this request"`,
+    force:bool `mirai:"optional,label=Revoke the last device with saved recovery codes"`,
+    user_id:string `mirai:"optional,label=Friend ID in hex"`,
+    accept:bool `mirai:"optional,label=Accept a request or decline when false"`,
+    unblock:bool `mirai:"optional,label=Remove a block"`,
+    game_id,release_id,match_id:string `mirai:"optional,label=32 hex digits"`,
+    invite_token:string `mirai:"optional,label=Match invitation token"`,
+    expires:int `mirai:"optional,label=Lifetime in seconds from 1 to 86400 (default 600)"`,
+}
+
+Api_Account_Device :: struct {
+    device_name,public_key:string,
+    created_at,revoked_at:i64,
+    current:bool,
+}
+Api_Account_Pending :: struct {device_name,request_id,public_key:string,expires_at:i64}
+Api_Account :: struct {
+    user_id,handle,display_name:string,
+    presence_opt_in:bool,
+    devices:[]Api_Account_Device,
+    pending:[]Api_Account_Pending,
+}
+Api_Pair :: struct {request_id,public_key,short_code:string,expires_at:i64}
+Api_Friend :: struct {user_id,handle,display_name:string,status:vcs.Friend_Status,online:bool}
+Api_Friends :: struct {friends:[]Api_Friend}
+Api_Match_Invite :: struct {
+    invite_id,from_user,game_id,release_id,match_id,invite_token:string,
+    expires_at:i64,
+}
+Api_Match_Invites :: struct {invites:[]Api_Match_Invite}
+Api_Account_Success :: struct {ok:bool}
+
+account_api_register :: proc(s:^Session,st:^Api_State) {
+    done:=type_info_of(Api_Account_Success)
+    for m in ([]struct{name,summary:string,result:^runtime.Type_Info,flags:api.Method_Flags}{
+        {"account.me","Lists this account, devices and pending approvals.",
+         type_info_of(Api_Account),{.Read_Only}},
+        {"account.register","Team UI only. Register a handle and save the recovery codes.",
+         done,{.Destructive}},
+        {"account.profile","Changes display_name or presence (on or off).",done,{}},
+        {"account.pair","Requests approval for this device by handle.",type_info_of(Api_Pair),{}},
+        {"account.approve","Team UI only. Approve or deny a pairing request.",
+         done,{.Destructive}},
+        {"account.revoke","Team UI only. Revoke a device. Save codes before revoking the last one.",
+         done,{.Destructive}},
+        {"account.recover","Team UI only. Link this device using a recovery code.",
+         done,{.Destructive}},
+        {"friends.list","Lists friendships, requests, blocks and opt-in presence.",
+         type_info_of(Api_Friends),{.Read_Only}},
+        {"friends.request","Requests friendship by handle without project rights.",done,{}},
+        {"friends.respond","Accepts or declines a request by user_id and accept.",done,{}},
+        {"friends.remove","Removes a friendship or request by user_id.",done,{.Destructive}},
+        {"friends.block","Blocks or unblocks a handle or user_id.",done,{.Destructive}},
+        {"friends.invite","Invites user_id to a match without granting project rights.",done,{}},
+        {"friends.invites","Lists unexpired incoming match invitations.",
+         type_info_of(Api_Match_Invites),{.Read_Only}},
+    }) {
+        api_register(s,st,{name=m.name,summary=m.summary,flags=m.flags,
+            params=type_info_of(Api_Account_Params),result=m.result,run=api_account})
+    }
+}
+
+// A request owns the temporary storage of its replies until the editor replaces the view
+// or has serialized the RPC response. Network waits never block the frame.
+Account_Task :: struct {
+    arena:vmem.Arena,
+    worker:^thread.Thread,
+    cancel,done:bool,
+    ticket:u64,
+    identity:vcs.Identity,
+    method:string,
+    params:Api_Account_Params,
+    error:vcs.Error,
+    why:string,
+    me:Api_Account,
+    registration:vcs.Registration,
+    pair:Api_Pair,
+    friends:Api_Friends,
+    invites:Api_Match_Invites,
+    labels:Account_Labels,
+}
+
+account_task_free :: proc(q:^Account_Task) {
+    if q==nil {return}
+    if q.worker!=nil {
+        sync.atomic_store(&q.cancel,true)
+        thread.join(q.worker)
+        thread.destroy(q.worker)
+    }
+    vmem.arena_destroy(&q.arena)
+    free(q)
+}
+
+account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket:u64) -> string {
+    a:=&t.account
+    if a.codes!=nil {return "Save and confirm your recovery codes first"}
+    if a.task!=nil {return "Finish the current account request first"}
+    p:=params
+    if p.server=="" {p.server=vcs.default_server()}
+    if _,_,ok:=vcs.server_parse(p.server);!ok {return "Set a server with host:port#key"}
+    if p.device=="" {p.device=t.team.device}
+    if p.device=="" {p.device=kai_typed(t.fields.device[:],t.fields.device_length)}
+    if p.device=="" {p.device="My computer"}
+    q,e:=new(Account_Task)
+    oom :: "Not enough memory for the account request"
+    if e!=nil {return oom}
+    defer {if a.task!=q {account_task_free(q)}}
+    if vmem.arena_init_growing(&q.arena)!=nil {return oom}
+    for x in ([]^string{&p.server,&p.handle,&p.display_name,&p.device,&p.presence,&p.request_id,
+                        &p.public_key,&p.short_code,&p.recovery_code,&p.user_id,&p.game_id,
+                        &p.release_id,&p.match_id,&p.invite_token}) {
+        x^,e=strings.clone(x^,vmem.arena_allocator(&q.arena))
+        if e!=nil {return oom}
+    }
+    q.method,q.params,q.ticket,q.identity=method,p,ticket,t.team.identity
+    c:=runtime.default_context()
+    c.allocator,c.logger=runtime.heap_allocator(),context.logger
+    q.worker=thread.create_and_start_with_poly_data(q,account_worker,c)
+    if q.worker==nil {return oom}
+    a.task=q
+    return ""
+}
+
+account_worker :: proc(q:^Account_Task) {
+    defer vcs.thread_end()
+    defer sync.atomic_store(&q.done,true)
+    context.temp_allocator=vmem.arena_allocator(&q.arena)
+    l:remote.Session
+    defer remote.session_close(&l)
+    q.error=remote.session_open(&l,q.params.server,q.identity,&q.cancel)
+    q.identity={}
+    if q.error==.None {q.error=account_execute(q,&l)}
+    if q.ticket==0 && q.me.user_id!="" {account_labels(q)}
+    if q.error!=.None {q.why=fmt.tprintf("%s %s",vcs.error_text(q.error),l.why)}
+}
+
+account_execute :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
+    p:=q.params
+    user:vcs.Principal_Id
+    key:vcs.Key
+    if p.user_id!="" && (!vcs.hex_parse(p.user_id,user[:]) || user=={}) {return .Invalid_Argument}
+    a:=context.temp_allocator
+    switch q.method {
+    case "account.register":
+        handle,valid:=vcs.account_handle(p.handle,true)
+        if !valid || !vcs.name_valid(p.display_name) {return .Invalid_Argument}
+        q.registration=remote.account_register(l,handle,p.display_name,p.device) or_return
+    case "account.pair":
+        req:=remote.account_pair_request(l,p.handle,p.device) or_return
+        q.pair={ka.hex(req.request_id[:]),ka.hex(l.identity.key[:]),req.short_code,req.expires_at}
+    case "account.recover": return remote.account_recover(l,p.handle,p.recovery_code,p.device)
+    case "account.approve":
+        id:vcs.Pair_Request_Id
+        if !vcs.hex_parse(p.request_id,id[:]) || !vcs.hex_parse(p.public_key,key[:]) ||
+           !p.deny && len(p.short_code)!=8 {return .Invalid_Argument}
+        return remote.account_pair_approve(l,id,key,p.short_code,!p.deny)
+    case "account.revoke":
+        if !vcs.hex_parse(p.public_key,key[:]) {return .Invalid_Argument}
+        return remote.account_device_revoke(l,key,p.force)
+    case "account.profile":
+        if p.presence!="" && p.presence!="on" && p.presence!="off" ||
+           p.display_name=="" && p.presence=="" {return .Invalid_Argument}
+        m:=remote.account_me(l) or_return
+        if p.display_name!="" {m.display_name=p.display_name}
+        if p.presence!="" {m.presence_opt_in=p.presence=="on"}
+        return remote.account_profile_set(l,m.display_name,m.presence_opt_in)
+    case "friends.request": return remote.friend_request(l,p.handle)
+    case "friends.respond","friends.remove","friends.invite","friends.block":
+        if q.method=="friends.block" && p.handle!="" {
+            if user!={} {return .Invalid_Argument}
+            return remote.friend_block(l,p.handle,!p.unblock)
+        }
+        if user=={} {return .Invalid_Argument}
+        if q.method=="friends.block" {return remote.friend_block(l,user,!p.unblock)}
+        if q.method=="friends.respond" {return remote.friend_respond(l,user,p.accept)}
+        if q.method=="friends.remove" {return remote.friend_remove(l,user)}
+        game:vcs.Game_Id
+        release:vcs.Release_Id
+        match:vcs.Match_Id
+        if !vcs.hex_parse(p.game_id,game[:]) || !vcs.hex_parse(p.release_id,release[:]) ||
+           !vcs.hex_parse(p.match_id,match[:]) || p.expires<0 || p.expires>86400 ||
+           !vcs.name_valid(p.invite_token) {return .Invalid_Argument}
+        seconds:=p.expires==0?600:p.expires
+        return remote.friend_match_invite(l,user,game,release,match,p.invite_token,
+                                         time.to_unix_seconds(time.now())+i64(seconds))
+    case "account.me","friends.list","friends.invites":
+        if q.method=="account.me" {
+            m:=remote.account_me(l) or_return
+            r:=&q.me
+            r.user_id,r.handle=ka.hex(m.user[:]),m.handle
+            r.display_name,r.presence_opt_in=m.display_name,m.presence_opt_in
+            devices,de:=make([]Api_Account_Device,len(m.devices),a)
+            pending,pe:=make([]Api_Account_Pending,len(m.pending),a)
+            if de!=nil || pe!=nil {return .Out_Of_Memory}
+            for &d,i in m.devices {
+                devices[i]={d.device_name,ka.hex(d.public_key[:]),d.created_at,d.revoked_at,
+                            d.public_key==l.identity.key}
+            }
+            for &d,i in m.pending {
+                pending[i]={d.device_name,ka.hex(d.request_id[:]),
+                            ka.hex(d.public_key[:]),d.expires_at}
+            }
+            r.devices,r.pending=devices,pending
+        }
+        if q.method=="friends.list" || q.ticket==0 {
+            rows:=remote.friend_list(l) or_return
+            friends,e:=make([]Api_Friend,len(rows),a)
+            if e!=nil {return .Out_Of_Memory}
+            for &f,i in rows {
+                friends[i]={ka.hex(f.user[:]),f.handle,f.display_name,f.status,f.online}
+            }
+            q.friends.friends=friends
+        }
+        if q.method=="friends.invites" || q.ticket==0 {
+            rows:=remote.friend_invites_poll(l) or_return
+            invites,e:=make([]Api_Match_Invite,len(rows),a)
+            if e!=nil {return .Out_Of_Memory}
+            for &x,i in rows {
+                invites[i]={ka.hex(x.invite_id[:]),ka.hex(x.from_user[:]),ka.hex(x.game_id[:]),
+                    ka.hex(x.release_id[:]),ka.hex(x.match_id[:]),x.invite_token,x.expires_at}
+            }
+            q.invites.invites=invites
+        }
+    case: return .Invalid_Argument
+    }
+    return .None
+}
+
+api_account :: proc(s:^Session,call:^api.Call) {
+    name:=call.method.name
+    st:=api_state(s)
+    person:=st!=nil && st.person
+    switch name {
+    case "account.register","account.recover","account.approve","account.revoke":
+        // As_User controls edit attribution. Only a local command sets person.
+        if !person || st.stepping || st.in_call>1 {
+            api.call_fail(call,api.INVALID_REQUEST,"Use Projects > Team for this account action")
+            return
+        }
+    }
+    if _,why:=kai_team_of(s);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
+    t:=s.kai.team
+    a:=&t.account
+    p:=api.call_params(call,Api_Account_Params)^
+    if call.kept==0 {
+        if !person && !call.can_wait {
+            api.call_fail(call,api.INVALID_REQUEST,"Send account requests individually")
+            return
+        }
+        if name=="friends.respond" && !api.call_given(call,"accept") {
+            api.call_fail(call,api.INVALID_PARAMS,"Pass accept as true or false")
+            return
+        }
+        if person {p.server=account_server(t)}
+        ticket:u64
+        if !person {call.server.ticket+=1;ticket=call.server.ticket}
+        if why:=account_start(t,name,p,ticket);why!="" {
+            api.call_fail(call,api.NOT_NOW,why)
+            return
+        }
+        call.kept,call.waits=ticket,!person
+        return
+    }
+    q:=a.task
+    if q==nil || q.ticket!=call.kept {
+        api.call_fail(call,api.SERVER_ERROR,"Account request interrupted")
+        return
+    }
+    if !sync.atomic_load(&q.done) {call.waits=true;return}
+    a.task=nil
+    if q.error!=.None {
+        api.call_fail(call,q.error==.Invalid_Argument?api.INVALID_PARAMS:api.SERVER_ERROR,q.why)
+        account_task_free(q)
+        return
+    }
+    // The API serializes borrowed strings immediately after this handler returns.
+    account_task_free(a.reply)
+    a.reply=q
+    switch name {
+    case "account.me": api.call_result(call,Api_Account)^=q.me
+    case "account.pair": api.call_result(call,Api_Pair)^=q.pair
+    case "friends.list": api.call_result(call,Api_Friends)^=q.friends
+    case "friends.invites": api.call_result(call,Api_Match_Invites)^=q.invites
+    case:
+        api.call_result(call,Api_Account_Success).ok=true
+        if q.params.server==account_server(t) {a.refresh=true}
+    }
+}

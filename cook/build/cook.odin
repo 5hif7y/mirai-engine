@@ -64,7 +64,8 @@ Cook_Desc :: struct {
     manifest:string, // the cook.mirai of the project. "", or a file that does not exist: the scenes are the only roots
     code_roots:[]string, // the paths of assets the code of the game names (Asset_Ref.shipped), from the assets folder: roots
     code_ids:[]base.Asset_Id, // the ids of assets the code of the game writes: roots; one that names no asset is none
-    plugins:[]project.Asset_Folder, // the assets of active plugins: every file a root, cooked under its prefix
+    plugins:[]Cook_Plugin,
+    settings:string, // merged settings.mirai, whose asset ids are roots too
     store:^store.Store,   // whose texture cache keeps compressed textures by content (textures.cache_read); nil: none
     cache_source:cache.Source, // asked on a miss of that cache before compressing
     collision_cache:string, // folder of the convex pieces of meshes kept by content (asset.mesh_collision_pieces); "": none
@@ -76,6 +77,35 @@ Cook_Desc :: struct {
     far:bool,    // the far meshes of the scenes sections reference: the game streams sections (plugin streaming)
     keys:string, // the file where the cook keeps what each file it wrote was made of: a later cook writes again only what changed. "": every file
     allocator:runtime.Allocator, // of the report. Unset: context.allocator
+}
+
+Cook_Plugin :: struct {
+    using folder:project.Asset_Folder,
+    runtime:bool, // its code can load arbitrary files under its prefix
+}
+
+@(private)
+cook_plugins :: proc(p:^project.Project,folders:[]project.Asset_Folder,a:runtime.Allocator) -> []Cook_Plugin {
+    mounts:=make([]Cook_Plugin,len(folders),a)
+    for folder,i in folders {
+        index,found:=project.plugin_find(p.plugins,os.base(folder.prefix))
+        mounts[i]={folder,found && .Runtime in p.plugins[index].manifest.parts}
+    }
+    return mounts
+}
+
+// Settings use the same 32-digit ids as asset documents, including prompt packs
+// and image overrides. The build tool has no runtime setting types.
+@(private="file")
+settings_asset_ids :: proc(value:json.Value,ids:^[dynamic]base.Asset_Id) {
+    #partial switch v in value {
+    case json.String:
+        if id,valid:=serial.text_parse_asset_id(v);valid && id!={} {append(ids,id)}
+    case json.Object:
+        for _,member in v {settings_asset_ids(member,ids)}
+    case json.Array:
+        for item in v {settings_asset_ids(item,ids)}
+    }
 }
 
 // How hard the assets of a cook are compressed.
@@ -246,9 +276,11 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     }
     for file,at in files {
         if file.state==.Asset && (asset.scene_kind(file.kind) || file.kind==asset.KIND_RECORDS || file.kind==asset.KIND_STRINGS) {root_add(reached,&pending,&report,u32(at))}
-        // What a plugin brings is for its code, which no scene names.
         for folder in desc.plugins {
-            if strings.has_prefix(file.path,folder.prefix) && len(file.path)>len(folder.prefix) && file.path[len(folder.prefix)]=='/' {root_add(reached,&pending,&report,u32(at))}
+            if folder.runtime && strings.has_prefix(file.path,folder.prefix) &&
+               len(file.path)>len(folder.prefix) && file.path[len(folder.prefix)]=='/' {
+                root_add(reached,&pending,&report,u32(at))
+            }
         }
     }
     for root in slice.concatenate([][]string{manifest.roots,desc.code_roots},temp) {
@@ -273,6 +305,15 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     }
     for id in desc.code_ids {
         if at,found:=registry.by_id[id];found {root_add(reached,&pending,&report,at)}
+    }
+    if desc.settings!="" {
+        value,error:=json.parse(desc.settings,allocator=temp)
+        if error!=.None {cook_fail(&report,.Read_Failed,project.SETTINGS_FILE,allocator);return}
+        ids:=make([dynamic]base.Asset_Id,temp)
+        settings_asset_ids(value,&ids)
+        for id in ids {
+            if at,found:=registry.by_id[id];found {root_add(reached,&pending,&report,at)}
+        }
     }
     // A declared retarget ships its animation and skeleton, as roots.
     declared:=make([][2]base.Asset_Id,len(manifest.retargets),temp)

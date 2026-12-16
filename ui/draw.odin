@@ -295,11 +295,18 @@ draw_rect_lines :: proc(ctx:^Context,r:Rect,thickness:f32,color:Color) {
     draw_rect(ctx,{r.x+r.w-t,r.y+t,t,r.h-2*t},color)
 }
 
+@(private)
+shape_corners :: proc "contextless" (r:Rect,corners:[4]f32) -> [4]f32 {
+    limit:=min(r.w,r.h)*0.5
+    values:=corners
+    for &v in values {v=clamp(v,-limit,limit)}
+    return values
+}
+
 // One quad per shape: the radius and the border do not add geometry.
 draw_shape :: proc(ctx:^Context,r:Rect,style:Shape_Style) {
     if r.w<=0 || r.h<=0 || !gradient_visible(style.fill,style.fill2,style.gradient) && style.stroke[3]==0 {return}
-    radius:=style.radii
-    for &v in radius {v=clamp(v,0,min(r.w,r.h)*0.5)}
+    radius:=shape_corners(r,style.radii)
     // A border is whole device pixels wide, as the edges of the boxes are.
     stroke:=style.stroke_width
     if stroke>0 {stroke=max(math.round(stroke*ctx.draw.ppu),1)*ctx.draw.pixel}
@@ -421,8 +428,7 @@ shape_fill :: proc "contextless" (shape:^Shape,fill,fill2:Color,g:Gradient) {
 // id in the bits of stroke.x, the texture in stroke.y and values in params.
 draw_program :: proc(ctx:^Context,r:Rect,program:u32,values:[4]f32,color:Color,radii:[4]f32,image:Quad={}) {
     if r.w<=0 || r.h<=0 || program==0 && image.kind!=.Image {return}
-    radius:=radii
-    for &v in radius {v=clamp(v,0,min(r.w,r.h)*0.5)}
+    radius:=shape_corners(r,radii)
     shape:=Shape{
         bounds={r.x,r.y,r.w,r.h},radii=radius,
         fill=[4]f32{f32(color[0]),f32(color[1]),f32(color[2]),f32(color[3])}/255,
@@ -441,8 +447,7 @@ draw_program :: proc(ctx:^Context,r:Rect,program:u32,values:[4]f32,color:Color,r
 // units, as the shadow of its shape (a coarser level of its texture).
 draw_image_mask :: proc(ctx:^Context,r:Rect,image:Quad,mode:Image_Mode,fill:Color,fill2:Color={},gradient:Gradient={},radii:[4]f32={},blur:f32=0) {
     if r.w<=0 || r.h<=0 || image.kind!=.Image || mode==.Color || !gradient_visible(fill,fill2,gradient) {return}
-    radius:=radii
-    for &v in radius {v=clamp(v,0,min(r.w,r.h)*0.5)}
+    radius:=shape_corners(r,radii)
     shape:=Shape{bounds={r.x,r.y,r.w,r.h},radii=radius,stroke={image.uv.x,image.uv.y,image.uv.w,image.uv.h}}
     shape_fill(&shape,fill,fill2,gradient)
     shape.params.x=transmute(f32)(image.data|(SHAPE_MASK_LUMINANCE if mode==.Luminance else 0))
@@ -480,10 +485,14 @@ draw_rounded_stroke :: proc(ctx:^Context,r:Rect,radius,thickness:f32,color:Color
 
 // Gaussian shadow of a rounded box; the shader integrates the coverage.
 draw_blurred_shadow :: proc(ctx:^Context,r:Rect,radius,sigma:f32,offset:[2]f32,color:Color) {
+    draw_corner_shadow(ctx,r,{radius,radius,radius,radius},sigma,offset,color)
+}
+@(private)
+draw_corner_shadow :: proc(ctx:^Context,r:Rect,corners:[4]f32,sigma:f32,offset:[2]f32,color:Color) {
     if r.w<=0 || r.h<=0 || color[3]==0 || sigma<=0 {return}
     shape:=Shape{
         bounds={r.x+offset.x,r.y+offset.y,r.w,r.h},
-        radii={clamp(radius,0,min(r.w,r.h)*0.5),clamp(radius,0,min(r.w,r.h)*0.5),clamp(radius,0,min(r.w,r.h)*0.5),clamp(radius,0,min(r.w,r.h)*0.5)},
+        radii=shape_corners(r,corners),
         fill=[4]f32{f32(color[0]),f32(color[1]),f32(color[2]),f32(color[3])}/255,
         params={0,2,max(sigma,0.5),0},
     }

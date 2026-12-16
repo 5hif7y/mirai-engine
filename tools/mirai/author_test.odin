@@ -4,6 +4,7 @@ import "core:slice"
 import "core:strings"
 import "mirai:cook/build"
 import "mirai:cook/workspace"
+import "mirai:project"
 import "core:testing"
 
 // mirai ui and mirai scene hand the author program of the engine the project
@@ -41,19 +42,42 @@ author_reflection_is_limited_to_runtime_checks_and_binding_queries :: proc(t:^te
 @(test)
 author_revision_is_one_explicit_condition_on_a_scene_edit :: proc(t:^testing.T) {
     for verb in ([]string{"write","patch"}) {
-        for flag in ([]string{"--revision","--if-revision"}) {
-            token,rest,ok:=workspace.author_revision_take("scene",{verb,"a.scene",flag,"r1","a.json"})
-            testing.expect(t,ok && token=="r1" && slice.equal(rest,[]string{verb,"a.scene","a.json"}))
-        }
+        token,dry,rest,ok:=workspace.author_options_take("scene",{verb,"a.scene","--revision","r1","a.json"})
+        testing.expect(t,ok && !dry && token=="r1" && slice.equal(rest,[]string{verb,"a.scene","a.json"}))
     }
+    token,dry,rest,valid:=workspace.author_options_take("scene",{"patch","--dry-run","a.scene","--revision","r1","-"})
+    testing.expect(t,valid && dry && token=="r1" && slice.equal(rest,[]string{"patch","a.scene","-"}))
     for args in ([][]string{
         {"read","--revision","r1"},{"patch","--revision"},{"write","--revision",""},
         {"write","--revision","r1","--revision","r2"},{"patch","--revision","--out"},
-        {"patch","--if-revision","r1","--revision","r2"},{"patch","--if-revision"},
+        {"write","--dry-run"},{"patch","--dry-run","--dry-run"},
     }) {
-        _,_,ok:=workspace.author_revision_take("scene",args)
+        _,_,_,ok:=workspace.author_options_take("scene",args)
         testing.expect(t,!ok)
     }
-    _,_,ok:=workspace.author_revision_take("ui",{"write","--revision","r1"})
+    _,_,_,ok:=workspace.author_options_take("ui",{"write","--revision","r1"})
     testing.expect(t,!ok)
+}
+
+@(test)
+author_documents_accept_file_options_in_each_pair :: proc(t:^testing.T) {
+    for verb in ([]string{"write","patch"}) {
+        for kind in ([]string{"ui","scene","records"}) {
+            _,_,args,ok:=workspace.author_options_take(kind,
+                {verb,"menu","--file","menu.json","a","-","b","--file","b.json"})
+            testing.expect(t,ok && slice.equal(args,[]string{verb,"menu",project.path_absolute("menu.json",context.temp_allocator),
+                "a","-","b",project.path_absolute("b.json",context.temp_allocator)}))
+        }
+    }
+    for source in ([]string{` {"nodes":[]}`,`[{"node":"n","set":{"text":"go"}}]`,`{"entities":[]}`,`{"rows":[]}`}) {
+        text,read:=workspace.author_document_read(source)
+        testing.expect(t,read && string(text)==source)
+    }
+    for args in ([][]string{
+        {"write","a.ui","--file"},{"patch","--file","a.json"},
+        {"write","a.ui","--file","--file","a.json"},{"read","a.ui","--file","a.json"},
+    }) {
+        _,_,_,ok:=workspace.author_options_take("ui",args)
+        testing.expectf(t,!ok,"%v",args)
+    }
 }

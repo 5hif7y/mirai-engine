@@ -199,6 +199,14 @@ clip_command_apply :: proc "contextless" (asked:Animation_Command,selection:^Cli
     return
 }
 
+@(private)
+active_clip_mask :: proc "contextless" (state:^Playing) -> (mask:u16) {
+    if state.stack!=nil {
+        for &c,i in state.stack.clips {if c.active {mask|=u16(1)<<u16(i)}}
+    }
+    return
+}
+
 // Applies the commands of an entity to its base clip and to the clips of the slots of its stack.
 // A command that names a layer, or plays an additive clip or one over the locomotion of its
 // .character, is for a slot; one without clip or layer controls the clips its stack plays, else
@@ -262,10 +270,8 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
                 for name,i in plan.layer_names {if name==asked.layer {slot=i+1;break}}
             }
         } else if asked.clip!=0 && (asked.additive || matching) {slot=0}
-        playing_clips,targets:u16
-        if state.stack!=nil {
-            for &c,i in state.stack.clips {if c.active {playing_clips|=u16(1)<<u16(i)}}
-        }
+        playing_clips:=active_clip_mask(state)
+        targets:u16
         if slot>=0 {
             targets=u16(1)<<u16(slot)
         } else if slot==-1 && asked.clip==0 && running && asked.serial==0 {

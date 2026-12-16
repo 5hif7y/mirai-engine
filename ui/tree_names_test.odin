@@ -160,6 +160,10 @@ a_failed_ui_source_read_returns_a_reason_and_no_partial_tables :: proc(t:^testin
     cases:=[?]struct{raw,want:string}{
         {"\xff","UTF-8"},
         {start+`"nodes":[],"nodes":[]}`,"duplicate key 'nodes'"},
+        {start+`"nodes":[{"kind":"Progress","segments":256}]}`,"segments"},
+        {start+`"nodes":[{"kind":"Box","segments":3}]}`,"segments"},
+        {start+`"styles":{"bar":{"segments":1.5}}}`,"segments"},
+        {start+`"styles":{"card":{"chamfer":[1,2,-3,4]}}}`,"chamfer"},
         {start+`"nodes":[{"kind":"Box","children":[{"kind":"Missing"}]}]}`,"nodes[0].children[0]"},
         {start+`"nodes":[{"kind":"Box","name":"n"},{"kind":"Text","name":"n"}]}`,"nodes[1].name"},
         {start+`"use":["library.ui"]}`,"use[0]"},
@@ -316,4 +320,44 @@ linked_grid_queries_its_measured_container_after_each_resize_without_allocating 
         }
     }
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
+}
+
+@(test)
+source_styles_resolve_builtin_fonts_and_segment_overrides :: proc(t:^testing.T) {
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001",
+        "tokens":{"cut":3},"styles":{"meter":{"segments":8,"chamfer":"cut","fill":"#ffffff"}},
+        "nodes":[{"kind":"Text","look":{"font":"regular"}},
+                 {"kind":"Text","look":{"font":"medium"}},
+                 {"kind":"Text","look":{"font":"semibold"}},
+                 {"kind":"Text","look":{"font":"mono"}},
+                 {"kind":"Progress","style":"meter"},
+                 {"kind":"Progress","style":"meter","segments":4},
+                 {"kind":"Progress","style":"meter","segments":0}]}`}
+    data,_,ok:=tree_source_read(&reading)
+    if !testing.expectf(t,ok,"%s",reading.problem) {return}
+    testing.expect_value(t,len(data.fonts),0)
+    for font,i in ([4]u8{FONT_REGULAR,FONT_MEDIUM,FONT_SEMIBOLD,FONT_MONO}) {
+        testing.expect_value(t,data.styles[data.nodes[i].style].text.font,font)
+    }
+    tree:Widget_Tree
+    if !testing.expect(t,tree_load(&tree,data,{})) {return}
+    defer tree_destroy(&tree)
+    instance:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&instance,&tree,nil)) {return}
+    defer tree_instance_destroy(&instance)
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    frame_begin(&ctx,test_input())
+    tree_build(&ctx,&tree,&instance,{})
+    frame_end(&ctx)
+    expected:=[3]u8{8,4,1}
+    bars:=0
+    for &paint in ctx.paints[:ctx.paint_count] {
+        if paint.kind!=.Progress {continue}
+        testing.expect(t,bars<len(expected) && paint.segments==expected[bars])
+        testing.expect_value(t,paint.corners,[4]f32{-3,-3,-3,-3})
+        bars+=1
+    }
+    testing.expect_value(t,bars,len(expected))
 }

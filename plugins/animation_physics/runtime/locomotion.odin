@@ -21,7 +21,7 @@ import phys "plugins:physics/runtime"
 // are in the .character. An animated entity that no body of the physics moves but that has a
 // core.Motion (an agent of navigation without a Character, a walker of a crowd) walks in the
 // matching by its Motion (motion_goal).
-@(step="fixed",stage="simulate",after="physics_step",before="animation_sample")
+@(step="fixed",stage="simulate",after="locomotion_settle",before="animation_sample")
 animation_locomotion :: proc(
     states:^core.Table(locomotion.Locomotion_State,.Read),found:^core.Table(phys.Character_State,.Read),
     animations:^core.Table(anim.Animation,.Read),motions:^core.Table(core.Motion,.Read),
@@ -51,7 +51,8 @@ animation_locomotion :: proc(
         }
         if set==nil || len(set.set.match.clips)==0 && len(set.set.chooser)==0 {continue}
         going,_:=core.get(motions,entity)
-        state,_:=core.get(found,entity)
+        state,stepped:=core.get(found,entity)
+        if !stepped && core.has(characters,entity) {continue}
         playing,matching:=anim.animation_match(playback,entity)
         goal:=locomotion_goal(entity,character,going.linear,state.wall_normal)
         walking:=character.mode==locomotion.MODE_WALKING || character.mode==locomotion.MODE_CROUCHING
@@ -60,12 +61,12 @@ animation_locomotion :: proc(
         } else if character.mode==locomotion.MODE_SWIMMING && .In_Fluid in state.fluid {
             goal.reference=state.fluid_velocity
         } else if character.mode==locomotion.MODE_FALLING && character.jumped && matching {
-            // Physics can land before locomotion changes mode. The wish came from
-            // the walk at takeoff or from air control in the inherited frame.
-            goal.reference=state.ground_velocity if state.standing else playing.reference
-            if playing.reference!={} && playing.mode==u16(locomotion.MODE_FALLING) {
-                goal.desired-=across_up(playing.reference,core.vertical_of(verticals,entity))
-            }
+            goal.reference=playing.reference
+        }
+        // The air drive still uses the takeoff frame on the tick it reaches a new support.
+        if matching && playing.mode==u16(locomotion.MODE_FALLING) && playing.reference!={} &&
+            (walking || character.mode==locomotion.MODE_FALLING && character.jumped) {
+            goal.desired-=across_up(playing.reference,core.vertical_of(verticals,entity))
         }
         goal.velocity-=goal.reference
         if matching && character.mode==locomotion.MODE_FALLING && playing.landing_modes&(1<<u32(locomotion.MODE_FALLING))!=0 {

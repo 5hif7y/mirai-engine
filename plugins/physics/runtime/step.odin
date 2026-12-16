@@ -178,7 +178,8 @@ physics_step :: proc(
     if ran {syncing=host.load_phase_begin(app,.Physics,host.LOAD_NO_ZONE)}
     // Replay can consume the asset change before the next live sync.
     if !time.resimulating {collider_meshes_prune(meshes,app)}
-    whole:=ran && !changed_sync(&s)
+    asked:=core.take(&requests.queue)
+    whole:=ran && !changed_sync(&s,asked)
     if ran && !whole {synced=!s.waiting}
     if whole {
         scope:=host.profile_part(app,"physics full sync")
@@ -201,7 +202,8 @@ physics_step :: proc(
         // Without room for their links the bodies wait for the next tick.
         if synced=links_reserve(&s);synced {
             creating:=full_body_scope(app,s.reason)
-            // What does not move first: a body waits for the ground it would fall through.
+            requested_bodies_sync(&s,asked)
+            // Of the rest, make the ground before the bodies that would fall through it.
             for row in 0..<core.count(colliders) {
                 if e:=core.entity_at(colliders,row);!core.has(rigids,e) && !core.has(characters,e) {entity_sync(&s,e)}
             }
@@ -252,7 +254,7 @@ physics_step :: proc(
         }
     }
 
-    asked:=core.take(&requests.queue)
+    requests_resume(&s)
     requests_apply(&s,asked)
     places_apply(&s,core.take(&requests.pending_places))
     if s.playing {joints_sync(&s,joints,joint_states)}
@@ -306,7 +308,6 @@ physics_step :: proc(
         }
     }
     strains_apply(w,asked)
-    step_followed(state)
     // A manipulation that asked to let go does once its body reaches the pose.
     for &h,at in state.held.values {
         if !h.release || h.by!={.Manipulation} {continue}
@@ -322,6 +323,8 @@ physics_step :: proc(
     s.grouped=core.count(targets)>0
     if s.grouped {sim.bodies_group(w)}
     poses_write(&s)
+    step_followed(&s)
+    characters_write(&s)
     sleepers:=sim.world_events(w).sleep
     for event in sleepers {
         e:=core.Entity(event.user_data)
@@ -453,7 +456,7 @@ full_body_scope :: proc "contextless" (app:^host.App,reason:Full_Sync_Reason) ->
 // changes of a table or of the assets were not kept, or what it let go left
 // room for a body a whole sync left unmade; a whole sync goes on from there.
 @(private)
-changed_sync :: proc(s:^Sync) -> bool {
+changed_sync :: proc(s:^Sync,asked:[]Body_Request) -> bool {
     state:=s.state
     h:=s.hierarchy
     if state.sealed_key==0 {return require_full_sync(s,state.pass==1?.Initial:.Retry)}
@@ -486,7 +489,7 @@ changed_sync :: proc(s:^Sync) -> bool {
     clear(&state.sealed)
     if state.pending_links {
         for &link,i in state.links.values {
-            if link.kind==.None {changed_add(s,state.links.entities[i],false) or_return}
+            if link.pending {changed_add(s,state.links.entities[i],false) or_return}
         }
     }
     changed_rows(s,s.rigids,s.changes[0],true) or_return
@@ -548,6 +551,7 @@ changed_sync :: proc(s:^Sync) -> bool {
         s.waiting,s.retry_all=true,true
         return true
     }
+    requested_bodies_sync(s,asked)
     for body in state.sealed {
         if body.order<SEALED_GONE {entity_sync(s,body.entity)}
     }
@@ -763,6 +767,36 @@ foreign_write :: proc(s:^Sync,e:core.Entity,component:string,pose:sim.Transform,
     return true
 }
 
+// A platform needs its first target this tick. Falling bodies wait for the static geometry.
+@(private)
+requested_bodies_sync :: proc(s:^Sync,asked:[]Body_Request) {
+    platform :: proc(s:^Sync,e:core.Entity) {
+        if l:=link_find(s.state,e);l!=nil && l.kind!=.None {return}
+        if rigid,ok:=core.get(s.rigids,e);ok && rigid.type==.Kinematic && !core.has(s.characters,e) {
+            entity_sync(s,e)
+        }
+    }
+    for pending in s.state.deferred {
+        if s.budget==0 {return}
+        platform(s,pending.request.entity)
+    }
+    for request in asked {
+        if s.budget==0 {break}
+        #partial switch request.kind {
+        case .Area_Force,.Area_Impulse,.Area_Strain,.Ripple: continue
+        }
+        platform(s,request.entity)
+    }
+}
+
+// A new link can retry on its own. An edit needs the original row stamps on retry.
+@(private)
+link_wait :: proc(s:^Sync,l:^Link) {
+    l.pending=l.kind==.None
+    s.retry_all||=!l.pending
+    s.waiting=true
+}
+
 @(private)
 entity_sync :: proc(s:^Sync,e:core.Entity) {
     state:=s.state
@@ -771,10 +805,13 @@ entity_sync :: proc(s:^Sync,e:core.Entity) {
     if l==nil || l.kind==.Proxy {return}
     at:=link_index(state,l)
     if at>=len(state.visited) && resize(&state.visited,len(state.links.values))!=nil || state.visited[at]==state.pass {return}
+    was:=l^
+    defer if l^!=was {slot_stamp(state,state.link_stamps[:],at)}
+    l.pending=false
     charged:=l.kind==.None
     if charged {
         if s.budget==0 {
-            s.waiting=true
+            link_wait(s,l)
             return
         }
         s.budget-=1
@@ -783,8 +820,6 @@ entity_sync :: proc(s:^Sync,e:core.Entity) {
     defer if charged && l.kind==.None {s.budget+=1}
     state.visited[at]=state.pass
     link_touch(state,l)
-    was:=l^
-    defer if l^!=was {slot_stamp(state,state.link_stamps[:],at)}
     if world:=world_pose(s,e);!sim.finite(world.position,world.scale) || !sim.finite(world.rotation) {
         core.report(s.problems,e,"physics.transform","its world Transform is not finite (position %v, rotation %v, scale %v), so the simulation keeps its body as it was: write finite values to its Transform and to those of its parents",world.position,world.rotation,world.scale)
         return
@@ -807,8 +842,7 @@ entity_sync :: proc(s:^Sync,e:core.Entity) {
         if held,on:=core.get(s.rigids,owner);owner!=core.NONE && on {moving=held.type!=.Static}
         kind,waiting:=auto_kind(s,e,moving)
         if waiting {
-            s.retry_all||=l.kind!=.None
-            s.waiting=true
+            link_wait(s,l)
             return
         }
         collider.kind=kind
@@ -869,8 +903,7 @@ body_sync :: proc(s:^Sync,e:core.Entity,l:^Link,rigid:Rigid_Body,has_rigid,rigid
     scale:=world.scale
     // Its shape waits for its geometry: the body stays as it is until then.
     if has_collider && collider_geometry_waits(s,e,collider,scale) {
-        s.retry_all||=l.kind!=.None
-        s.waiting=true
+        link_wait(s,l)
         return
     }
     type:=has_rigid?rigid.type:Body_Type.Static
@@ -956,7 +989,6 @@ body_sync :: proc(s:^Sync,e:core.Entity,l:^Link,rigid:Rigid_Body,has_rigid,rigid
         sim.body_set_transform(w,l.body,pose.p,pose.q)
         state.stats.teleports+=1
     }
-    if s.playing && has_rigid && type!=.Static && !core.has(s.motions,e) {core.add(s.motions,e,core.Motion{})}
 }
 
 // Whether a shape keeps the friction, restitution and density of a collider, as the simulation clamps them:
@@ -1050,8 +1082,7 @@ compound_sync :: proc(s:^Sync,e:core.Entity,l:^Link,collider:Collider,owner:core
     relative,sheared:=compound_relative(s,e,owner)
     scale:=relative.scale
     if collider_geometry_waits(s,e,collider,scale) {
-        s.retry_all||=l.kind!=.None
-        s.waiting=true
+        link_wait(s,l)
         return
     }
     shown:=shown_of(s,e,collider)
@@ -1256,7 +1287,6 @@ character_sync :: proc(s:^Sync,e:core.Entity,l:^Link,config:Character,capsule:Co
         offset:=sim.character_position(w,l.character)-world.position
         moved:=linalg.dot(offset,offset)>POSE_EPSILON*POSE_EPSILON
         if s.playing {
-            character_rows(s,e)
             // A write that turns it where it is cannot be taken: its turn is that of its move and its vertical.
             if !moved && row_changed(s.transforms,s.written,e) && pose_differs({world.position,held},{world.position,world.rotation}) {
                 core.report(s.problems,e,"physics.character_turn","Character %q was turned by another function while it plays, and a Character turns with its move and its vertical: turn it with its move's look, or put it turned with core.place(placer,entity,position,rotation)",core.name_get(s.names,e))
@@ -1295,7 +1325,6 @@ character_sync :: proc(s:^Sync,e:core.Entity,l:^Link,config:Character,capsule:Co
     }
     l.kind,l.made=.Character,key
     target_made(s,l,e)
-    if s.playing {character_rows(s,e)}
 }
 
 // The velocities a body is made with: those of its pose target, or those a saved
@@ -1552,6 +1581,50 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
     }
 }
 
+// Forces and torques belong to this step. New sets follow intervening impulses and releases.
+@(private)
+request_defer :: proc(s:^Sync,request:Body_Request) {
+    state:=s.state
+    #partial switch request.kind {
+    case .Force: return
+    case .Velocity,.Kinematic,.Manipulate:
+        for &old,i in state.deferred {
+            if old.request.entity==request.entity && old.request.kind==request.kind {
+                ordered_remove(&state.deferred,i)
+                break
+            }
+        }
+    }
+    if len(state.deferred)>=BODIES_PER_TICK {
+        request_problem(s,request.entity,request.kind,"physics.request_capacity",
+            "too many requests are waiting for bodies","send fewer requests until the bodies are ready")
+        return
+    }
+    append(&state.deferred,Deferred_Request{request,state.pass})
+}
+
+// A removed link cancels its requests. Replay ready ones before this tick's input.
+@(private)
+requests_resume :: proc(s:^Sync) {
+    state:=s.state
+    kept:=0
+    for pending in state.deferred {
+        request:=pending.request
+        l:=link_find(state,request.entity)
+        if l==nil {continue}
+        if !l.pending {
+            requests_apply(s,{request})
+        } else if state.pass-pending.pass>REQUEST_WAIT_TICKS {
+            request_problem(s,request.entity,request.kind,"physics.request_expired",
+                "its body took too long to load","wait for its collider before sending the request")
+        } else {
+            state.deferred[kept]=pending
+            kept+=1
+        }
+    }
+    base.truncate(&state.deferred,kept)
+}
+
 @(private)
 requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
     state:=s.state
@@ -1571,6 +1644,10 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             continue
         }
         l:=link_find(state,e)
+        if l!=nil && l.pending {
+            request_defer(s,request)
+            continue
+        }
         if l!=nil && l.kind==.Compound && l.owner==core.NONE {
             // A body that does not move takes no velocity, impulse or force.
             if request.kind!=.Kinematic && request.kind!=.Manipulate {continue}
@@ -1687,8 +1764,7 @@ area_problem :: proc(s:^Sync,request:Body_Request) {
 }
 
 // Brings back into the rows what the step left: the pose, the Motion and the state of the bodies it moved or
-// woke, of the links something else addressed since the last time (link_touch), of the proxies and of the
-// characters, in the order of the links. Every other body is asleep or static, as its rows already say.
+// woke, of the links something else addressed (link_touch) and of the proxies, in link order.
 @(private)
 poses_write :: proc(s:^Sync) {
     state:=s.state
@@ -1702,9 +1778,6 @@ poses_write :: proc(s:^Sync) {
     }
     #reverse for e,at in state.proxies {
         if l:=link_find(state,e);l!=nil && l.kind==.Proxy {link_touch(state,l)} else {unordered_remove(&state.proxies,at)}
-    }
-    for row in 0..<core.count(s.characters) {
-        if l:=link_find(state,core.entity_at(s.characters,row));l!=nil {link_touch(state,l)}
     }
     if state.touched_all {
         clear(&state.touched)
@@ -1734,7 +1807,7 @@ poses_write :: proc(s:^Sync) {
 link_write :: proc(s:^Sync,l:^Link,e:core.Entity) -> (again:bool) {
     w:=&s.state.world
     switch l.kind {
-    case .None,.Compound:
+    case .None,.Compound,.Character:
     case .Body,.Proxy:
         // A held body is kinematic: one static is as its rows say.
         if !sim.body_valid(w,l.body) || l.kind==.Body && sim.body_type(w,l.body)==.Static {return}
@@ -1742,18 +1815,30 @@ link_write :: proc(s:^Sync,l:^Link,e:core.Entity) -> (again:bool) {
         // A proxy is touched when its center changes, asleep or not.
         if awake || l.kind==.Proxy {pose_write(s,l,e,sim.body_transform(w,l.body))}
         return motion_write(s,e,l.body,awake,l.kind==.Proxy,l.kind==.Proxy?l.pose.p:{})!=0 && !awake
-    case .Character:
-        if !sim.character_valid(w,l.character) {return}
-        if row:=core.row_of(s.character_states,e);row>=0 {
-            found:=sim.character_state(w,l.character)
-            next:=Character_State{
-                standing=.Standing in found.ground,walkable=.Walkable in found.ground,ground_distance=found.ground_distance,
-                ground_normal=found.ground_normal,ground_velocity=found.ground_velocity,ground_turn=found.ground_turn,wall_normal=found.wall_normal,
-                fluid=found.fluid,submersion=found.submersion,head_depth=found.head_depth,depth=found.depth,fluid_velocity=found.fluid_velocity,
-                height=sim.character_desc(w,l.character).height,
-            }
-            next.cramped=s.character_states.values[row].cramped
-            core.edit_at(s.character_states,row)^=next
+    }
+    return
+}
+
+// A character's local pose and follow target both need its parent's pose from this step.
+@(private)
+characters_write :: proc(s:^Sync) {
+    w:=&s.state.world
+    for row in 0..<core.count(s.characters) {
+        e:=core.entity_at(s.characters,row)
+        l:=link_find(s.state,e)
+        if l==nil || l.kind!=.Character || !sim.character_valid(w,l.character) {continue}
+        found:=sim.character_state(w,l.character)
+        next:=Character_State{
+            standing=.Standing in found.ground,walkable=.Walkable in found.ground,ground_distance=found.ground_distance,
+            ground_normal=found.ground_normal,ground_velocity=found.ground_velocity,ground_turn=found.ground_turn,wall_normal=found.wall_normal,
+            fluid=found.fluid,submersion=found.submersion,head_depth=found.head_depth,depth=found.depth,fluid_velocity=found.fluid_velocity,
+            height=sim.character_desc(w,l.character).height,
+        }
+        if result:=core.edit(s.character_states,e);result!=nil {
+            next.cramped=result.cramped
+            result^=next
+        } else if !core.add(s.character_states,e,next) {
+            memory_problem(s.problems,e,"the state of the character")
         }
         body:=sim.character_body(w,l.character)
         motion_write(s,e,body,sim.body_is_awake(w,body),false)
@@ -1762,29 +1847,22 @@ link_write :: proc(s:^Sync,l:^Link,e:core.Entity) -> (again:bool) {
     return
 }
 
-// The core.Motion of what a body moves; a proxy gets its row here, the others when they are made.
+// The core.Motion of what a body moves, including the first step of a new body.
 // Returns the group it wrote. The entity stands at offset (m) in the frame of the body.
 @(private)
-motion_write :: proc(s:^Sync,e:core.Entity,body:sim.Body_Handle,awake,add:bool,offset:=[3]f32{}) -> u32 {
+motion_write :: proc(s:^Sync,e:core.Entity,body:sim.Body_Handle,awake,proxy:bool,offset:=[3]f32{}) -> u32 {
     w:=&s.state.world
     _,center,_:=sim.body_mass_properties(w,body)
     next:=core.Motion{
         linear=sim.body_linear_velocity(w,body),angular=sim.body_angular_velocity(w,body),
         center=center-offset,island=s.grouped?sim.body_group(w,body):0,awake=awake,
     }
-    if row:=core.row_of(s.motions,e);row>=0 {
-        core.edit_at(s.motions,row)^=next
-    } else if add {
-        core.add(s.motions,e,next)
+    if motion:=core.edit(s.motions,e);motion!=nil {
+        motion^=next
+    } else if (proxy || sim.body_own_type(w,body)!=.Static) && !core.add(s.motions,e,next) {
+        memory_problem(s.problems,e,"the motion of the body")
     }
     return next.island
-}
-
-// The rows of what the step leaves of a character.
-@(private)
-character_rows :: proc(s:^Sync,e:core.Entity) {
-    if !core.has(s.character_states,e) {core.add(s.character_states,e,Character_State{})}
-    if !core.has(s.motions,e) {core.add(s.motions,e,core.Motion{})}
 }
 
 // What steers an entity; nil when nothing does.

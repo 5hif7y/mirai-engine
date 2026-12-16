@@ -232,9 +232,11 @@ late   100000    host send/receive; status output
   - *Predicted:* Driven body, same `core.Motion.island` or swept-bounds reach within
     `critical_ticks`, `Replicate.predict`, or predicted spawns (past `predicted_capacity`:
     `net.predicted`, stays interpolated).
-  - *Interpolated (`follow`):* Shown at `clock_interpolation_tick` minus per-replica delay; pose,
-    components, and `Move_Input` match one tick (`replica_show`). Kinematic body overrides local
-    manipulation while interpolated.
+  - *Interpolated (`follow`):* Shown at `clock_interpolation_tick` minus per-replica delay (the
+    cadence of its states less one, kept across a jump); pose, components, and `Move_Input` match
+    one tick (`replica_show`). Kinematic body overrides local manipulation while interpolated.
+    Without a replicated velocity a state takes the one from the state before, none when it moved
+    past `SNAP_DISTANCE` (a `Transform` written without `core.place`).
   - *Timeline switch (`replica_switch`):* Turning predicted rewinds to newest server state; turning
     interpolated places at display tick; both fade via `Draw_Offset` (`SWITCH_HALF_LIFE`).
 - **Prediction & rollback:** Per-tick incremental `World` ring copy (dirty tables/rows/storages;
@@ -288,8 +290,9 @@ fire_projectile :: proc(
   within `REWIND_SECONDS`).
 - `rewind_record` saves `Transform` (not bones) of `Rewind` entities in `Rewind_History` (ring of
   history + 1, cap `rewind_entities`; overflow/OOM reports `multiplayer.rewind`). Zero cost when no
-  `Rewind` entities exist. `rewind_pose` interpolates between ticks unless distance exceeds
-  `REWIND_TELEPORT`. Nothing moves in the world.
+  `Rewind` entities exist. `rewind_pose` interpolates between ticks unless a jump was marked
+  (`core.Jumps`; `net_held_jumps` raises the one the holder of a lent object made) or distance
+  exceeds `REWIND_TELEPORT`. Nothing moves in the world.
 
 ```odin
 import pm "plugins:physics_multiplayer/runtime"

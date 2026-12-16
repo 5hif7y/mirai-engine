@@ -36,7 +36,7 @@ ui_source_probe :: proc(file:^Registry_File,bytes:[]u8) -> Error {
         case "texture": kinds=".tex"
         case "particle": kinds=".particle"
         case "font":
-            if value=="regular" || value=="medium" || value=="semibold" {return true}
+            if _,builtin:=uf.builtin_font(value);builtin {return true}
             kinds=".font"
         case:
             if parent!="sounds" {return true}

@@ -19,7 +19,7 @@
       "children": [
         {
           "name": "message",
-          "kind": "Text",
+          "kind": "Rich_Text",
           "style": "chip_value",
           "text": "{Status.message}"
         },

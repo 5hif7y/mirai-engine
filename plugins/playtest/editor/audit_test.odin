@@ -153,8 +153,33 @@ a_mesh_drawn_far_from_its_size_is_flagged :: proc(t:^testing.T) {
 }
 
 @(test)
+audit_counts_all_findings_and_keeps_the_most_severe :: proc(t:^testing.T) {
+    Case :: struct {info,warnings,spills,truncated:int}
+    for c in ([]Case{
+        {0,64,0,0}, {0,64,1,1}, {0,80,1,17}, {1,63,1,1}, {64,65,0,65}, {1,1,65,3},
+    }) {
+        a:=Audit{allocator=context.temp_allocator}
+        a.flags=make([dynamic]Audit_Flag,a.allocator)
+        for _ in 0..<c.info {audit_add(&a,{severity=.Info})}
+        for _ in 0..<c.warnings {audit_add(&a,{severity=.Warn,code="render.placeholder_mesh"})}
+        for _ in 0..<c.spills {audit_vram(&a,{host_memory=1})}
+        report:=audit_finish(&a)
+        testing.expect_value(t,report.passed,c.spills==0)
+        testing.expect_value(t,report.total_errors,c.spills)
+        testing.expect_value(t,report.total_warnings,c.warnings)
+        testing.expect_value(t,report.total_info,c.info)
+        testing.expect_value(t,report.truncated,c.truncated)
+        testing.expect_value(t,len(report.flags),AUDIT_FLAGS)
+        for flag,i in report.flags {
+            want:=i<c.spills?"render.vram_spilled":"render.placeholder_mesh"
+            testing.expect_value(t,flag.code,want)
+        }
+    }
+}
+
+@(test)
 audit_vram_frame_and_placeholder_name_rules :: proc(t:^testing.T) {
-    Vram_Case :: struct {mem:editor.Api_Gpu_Memory,flagged:bool,severity:editor.Audit_Severity,what:string}
+    Vram_Case :: struct {mem:editor.Api_Gpu_Memory,flagged:bool,severity:Audit_Severity,what:string}
     for c in ([]Vram_Case{
         {{0,0,0},false,.Warn,"no driver data"},
         {{4000,8000,0},false,.Warn,"healthy usage"},
@@ -163,12 +188,13 @@ audit_vram_frame_and_placeholder_name_rules :: proc(t:^testing.T) {
         {{7800,8000,0},true,.Warn,"near budget"},
         {{4000,8000,1},true,.Error,"spilled to host memory"},
         {{0,0,2},true,.Error,"spilled without budget"},
+        {{0,0,0},false,.Warn,"last spilled allocation released"},
     }) {
         flagged,sev:=audit_vram_severity(c.mem)
         testing.expectf(t,flagged==c.flagged && (!flagged || sev==c.severity),"%s: got (%v,%v)",c.what,flagged,sev)
     }
 
-    Frame_Case :: struct {ms,budget:f32,flagged:bool,severity:editor.Audit_Severity,what:string}
+    Frame_Case :: struct {ms,budget:f32,flagged:bool,severity:Audit_Severity,what:string}
     for c in ([]Frame_Case{
         {20,0,false,.Warn,"budget off"},
         {33.3,33.3,false,.Warn,"at budget"},
@@ -276,6 +302,17 @@ static_clip_playing_is_distinct_from_rig_frozen :: proc(t:^testing.T) {
         defer asset.document_destroy(&doc)
         testing.expect_value(t,asset.document_save(&doc,fmt.tprintf("%s/moving.anim",assets_dir)),asset.Error.None)
     }
+    CHARACTER_ID :: base.Asset_Id{0x603,1}
+    {
+        doc:asset.Document
+        asset.document_init(&doc,asset.fourcc("CHAR"),CHARACTER_ID)
+        defer asset.document_destroy(&doc)
+        info:=struct {animation:base.Asset_Id}{STATIC_ANIM_ID}
+        _,err:=asset.document_put_row(&doc,&assets.types,"info",&info)
+        testing.expect_value(t,err,asset.Error.None)
+        path:=fmt.tprintf("%s/hero.character",assets_dir)
+        testing.expect_value(t,asset.document_save(&doc,path),asset.Error.None)
+    }
     testing.expect(t,asset.registry_init(&assets.registry,assets_dir,""))
     defer asset.registry_destroy(&assets.registry)
     testing.expect_value(t,asset.registry_scan(&assets.registry),asset.Error.None)
@@ -320,6 +357,38 @@ static_clip_playing_is_distinct_from_rig_frozen :: proc(t:^testing.T) {
         testing.expect_value(t,audit.flags[0].entity,"LifepodProp")
         testing.expect_value(t,audit.flags[1].code,"animation.rig_frozen")
         testing.expect_value(t,audit.flags[1].entity,"StuckHero")
+    }
+
+    Test_Provider :: struct {provider:editor.Rig_Provider}
+    active:=[1]core.Storage_Info{{
+        place=.Editor,info=type_info_of(Test_Provider),
+        default=proc(dst:rawptr) {
+            (cast(^Test_Provider)dst).provider.clip=proc(
+                s:^editor.Session,w:core.World_Ref,e:core.Entity,
+            ) -> (library:base.Asset_Id,name:[asset.ANIMATION_NAME_CAPACITY]u8,ok:bool) {
+                base.text_set(name[:],"pose")
+                return STATIC_ANIM_ID,name,true
+            }
+        },
+    }}
+    session.info=&info
+    Source_Case :: struct {library:base.Asset_Id,clip:string,playing:bool,code:string}
+    for c in ([]Source_Case{
+        {{},"",false,"animation.static_clip_playing"},
+        {{},"pose",false,"animation.static_clip_playing"},
+        {MOVING_ANIM_ID,"",false,"animation.rig_frozen"},
+        {MOVING_ANIM_ID,"walk",false,"animation.rig_frozen"},
+        {MOVING_ANIM_ID,"walk",true,"animation.static_clip_playing"},
+    }) {
+        description:=core.edit(&w.animations,e_static)
+        description^={asset=CHARACTER_ID,library=c.library}
+        base.text_set(description.clip[:],c.clip)
+        info.storages=active[:] if c.playing else nil
+        clear(&audit.flags)
+        audit_rigs(&audit,rigs[:1])
+        if testing.expect_value(t,len(audit.flags),1) {
+            testing.expectf(t,audit.flags[0].code==c.code,"%v: %v",c,audit.flags[0])
+        }
     }
 }
 

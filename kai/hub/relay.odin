@@ -42,13 +42,29 @@ relay_allowed :: proc(o:^authority.Org,g:^Slot) -> bool {
 request_relay :: proc(se:^Caller,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
     if !whole(r) {return false}
     sv:=se.sv
+    if !sv.options.relay_enabled {
+        return refuse(se,id,.Unauthorized,"editor relay is disabled on this server")
+    }
     o,e:=authority.org_read(sv.backing,org)
     if e!=.None {return settle(se,id,e)}
+    now:=time.to_unix_seconds(time.now())
+    sync.mutex_lock(&sv.lock)
+    stores:=org_stores(sv,org)
+    sync.mutex_unlock(&sv.lock)
+    if stores==nil {return settle(se,id,.Out_Of_Memory)}
+    plan,be:=billing_effective_plan(sv,&o,now)
+    if be!=.None {return settle(se,id,be)}
+    if plan!=.Pro {
+        return refuse(se,id,.Unauthorized,
+            "editor live-session relay requires Kai Pro; direct editing remains free")
+    }
     refusal:=kai.Refusal.None
     sync.mutex_lock(&sv.lock)
     g:=&sv.slots[se.slot]
     route:=&g.live.route
-    if g.watch_org!=org || !relay_allowed(&o,g) {
+    if relay_usage(stores,now)>=sv.options.pro_relay_quota {
+        refusal=.Quota
+    } else if now>=stores.relay_until || g.watch_org!=org || !relay_allowed(&o,g) {
         refusal=.Unauthorized
     } else if !route.active {
         total,hosted:=0,0
@@ -62,11 +78,50 @@ request_relay :: proc(se:^Caller,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
         }
         if total>=RELAY_ROUTES || hosted>=RELAY_PER_HOST {refusal=.Busy}
         route.active=refusal==.None
+        if route.active {stores.relay_active=true}
     }
     sync.mutex_unlock(&sv.lock)
+    if refusal==.Quota {
+        return refuse(se,id,.Quota,"this org reached its monthly editor relay cap")
+    }
     if refusal==.Busy {return refuse(se,id,.Busy,"the relay is full or already in use by this device: try again later")}
     if refusal!=.None {return refuse(se,id,refusal,"a relay needs a current introduction on this connection: join the live session again")}
     return answer(se,id)
+}
+
+// All meter and route mutations run under sv.lock.
+@(private)
+relay_usage :: proc(o:^Org_Stores,now:i64) -> i64 {
+    if o==nil {return 0}
+    if o.relay_start==0 || now-o.relay_start>=30*86400 {
+        o.relay_start,o.relay_bytes=now,0
+    }
+    return o.relay_bytes
+}
+
+@(private)
+relay_disable :: proc(sv:^Server,org:kai.Org_Id,o:^Org_Stores) {
+    for &slot in sv.slots {
+        if slot.watch_org==org {slot.live.route.active=false}
+    }
+    o.relay_active=false
+}
+
+@(private)
+relay_forward :: proc(sv:^Server,org:kai.Org_Id,to:^Slot,dh,packet:[]u8) {
+    size:=len(packet)
+    o:=sv.orgs[org]
+    if o==nil || !o.relay_active {return}
+    now:=time.to_unix_seconds(time.now())
+    left:=sv.options.pro_relay_quota-relay_usage(o,now)
+    if !sv.options.relay_enabled || now>=o.relay_until || i64(size)>left {
+        relay_disable(sv,org,o)
+        return
+    }
+    if event_put(to,org,.Session_Data,dh,packet) {
+        o.relay_bytes+=i64(size)
+        if i64(size)==left {relay_disable(sv,org,o)}
+    }
 }
 
 // At least 512 bytes per packet also bounds the cost of small datagrams.
@@ -94,7 +149,7 @@ relay_packet :: proc(se:^Caller,org:kai.Org_Id,r:^kai.Reader) -> bool {
     if x.live.repo=={} {
         r:=&x.live.route
         if r.active && r.host.live.dh==to && relay_take(&x.live.up,time.tick_now(),len(packet)) {
-            event_put(r.host,org,.Session_Data,r.dh[:],packet)
+            relay_forward(sv,org,r.host,r.dh[:],packet)
         }
         return true
     }
@@ -102,7 +157,7 @@ relay_packet :: proc(se:^Caller,org:kai.Org_Id,r:^kai.Reader) -> bool {
         r:=&g.live.route
         if !r.active || r.host!=x || r.dh!=to {continue}
         if relay_take(&g.live.down,time.tick_now(),len(packet)) {
-            event_put(&g,org,.Session_Data,x.live.dh[:],packet)
+            relay_forward(sv,org,&g,x.live.dh[:],packet)
         }
         break
     }

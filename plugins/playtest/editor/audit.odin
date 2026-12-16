@@ -77,8 +77,10 @@ AUDIT_FLAGS :: 64
 
 Audit_World :: enum u8 {Auto,Document,Game}
 
+Audit_Severity :: enum u8 {Error,Warn,Info}
+
 Audit_Flag :: struct {
-    severity:editor.Audit_Severity,
+    severity:Audit_Severity,
     area:editor.Audit_Area,
     code:string `mirai:"label=The cause as <area>.<cause>, or the code of a core.report problem"`,
     entity:string `mirai:"optional,label=The name of the entity it is about; absent when it is about the world"`,
@@ -120,7 +122,10 @@ Api_Play_Audit_Params :: struct {
 Api_Audit :: struct {
     passed:bool `mirai:"label=No flag of severity Error"`,
     flags:[]Audit_Flag `mirai:"label=Errors first"`,
-    flags_more:int `mirai:"optional,label=Flags that did not fit"`,
+    total_errors:int,
+    total_warnings:int,
+    total_info:int,
+    truncated:int `mirai:"optional,label=Findings omitted from flags but included in the totals"`,
     summary:Audit_Summary,
 }
 
@@ -128,8 +133,10 @@ Api_Audit :: struct {
 audit_api_register :: proc(s:^editor.Session) {
     scene:=Api_Scene_Audit_Params{blend_ratio_warn=0.25}
     play:=Api_Play_Audit_Params{frame_ms_budget=33.3,blend_ratio_warn=0.25}
+    // play.audit draws the game and times its frames: as capture, it waits for the GPU work of the
+    // other programs no person runs, and its turn says it works meanwhile (Draws).
     editor.api_method_register(s,{params=type_info_of(Api_Scene_Audit_Params),result=type_info_of(Api_Audit),name="scene.audit",summary="Red flags of the document or of the game that plays, read from its world and assets, each with its entity and fix: core.report problems, transforms that are not finite, materials that draw black or a scene nearly all blended, a material, effect or post-process layer whose program the shaders do not have, a mesh drawn far from its size or from the others of its mesh, animations whose asset is missing or of another kind, and an attachment far from its bone.",defaults=&scene,flags={.Read_Only},run=api_scene_audit})
-    editor.api_method_register(s,{params=type_info_of(Api_Play_Audit_Params),result=type_info_of(Api_Audit),name="play.audit",summary="The checks of scene.audit on the game of the caller and those of a game that plays: buttons on screen while the game holds the mouse, a screen that is not modal holding the keyboard, collapsed UI nodes, clipped or overlapping controls, unreachable focus and overflowing text, textures still streaming, a frame over budget with its costliest parts and, with a GPU, a frame mostly clipped white or crushed black, a window whose exposure is still adapting while the frame metered at once is not clipped, and an effect in view with particles alive that changes no pixel of the frame; with ticks it first runs those ticks, watching for a stuck player, a rig that plays and does not move and a bone that jumps in one tick.",defaults=&play,run=api_play_audit})
+    editor.api_method_register(s,{params=type_info_of(Api_Play_Audit_Params),result=type_info_of(Api_Audit),name="play.audit",summary="The checks of scene.audit on the game of the caller and those of a game that plays: buttons on screen while the game holds the mouse, a screen that is not modal holding the keyboard, collapsed UI nodes, clipped or overlapping controls, unreachable focus and overflowing text, textures still streaming, a frame over budget with its costliest parts and, with a GPU, a frame mostly clipped white or crushed black, a window whose exposure is still adapting while the frame metered at once is not clipped, and an effect in view with particles alive that changes no pixel of the frame; with ticks it first runs those ticks, watching for a stuck player, a rig that plays and does not move and a bone that jumps in one tick.",defaults=&play,flags={.Draws},run=api_play_audit})
 }
 
 @(private)
@@ -138,7 +145,7 @@ Audit :: struct {
     w:core.World_Ref,
     allocator:runtime.Allocator,
     flags:[dynamic]Audit_Flag,
-    more:int,
+    totals:[Audit_Severity]int,
     summary:Audit_Summary,
 }
 
@@ -157,8 +164,17 @@ Audit_Status :: struct {
 
 @(private)
 audit_add :: proc(a:^Audit,f:Audit_Flag) {
-    if len(a.flags)>=AUDIT_FLAGS {a.more+=1;return}
-    append(&a.flags,f)
+    a.totals[f.severity]+=1
+    // Keep the first findings of each severity, dropping the least severe tail.
+    if len(a.flags)<AUDIT_FLAGS {
+        if _,err:=append(&a.flags,f);err!=nil {return}
+    } else if f.severity>=a.flags[AUDIT_FLAGS-1].severity {return}
+    at:=len(a.flags)-1
+    for at>0 && a.flags[at-1].severity>f.severity {
+        a.flags[at]=a.flags[at-1]
+        at-=1
+    }
+    a.flags[at]=f
 }
 
 @(private)
@@ -220,7 +236,7 @@ audit_provided :: proc(a:^Audit) {
         if provider.audit!=nil {provider.audit(a.s,a.w,&findings,a.allocator)}
     }
     for f in findings {
-        flag:=Audit_Flag{severity=f.severity,area=f.area,code=f.code,message=f.message,fix=f.fix}
+        flag:=Audit_Flag{severity=f.severity==.Error?.Error:.Warn,area=f.area,code=f.code,message=f.message,fix=f.fix}
         if f.entity!=core.NONE {flag.entity=audit_entity(a,f.entity)}
         audit_add(a,flag)
     }
@@ -434,43 +450,18 @@ audit_placeholders :: proc(a:^Audit) {
     }
 }
 
-@(private)
-audit_subtree_has_table :: proc(w:core.World_Ref,root:core.Entity,table:^core.Raw_Table) -> bool {
-    if table==nil {return false}
-    if row:=core.raw_row(table,root);row>=0 && !core.raw_off(table,row) {return true}
-    h:=editor.entity_hierarchy(w)
-    if h.ptr==nil {return false}
-    stack:=make([dynamic]core.Entity,0,16,context.temp_allocator)
-    for child:=core.first_child(h,root);child!=core.NONE;child=core.next_sibling(h,child) {append(&stack,child)}
-    for len(stack)>0 {
-        node:=pop(&stack)
-        if row:=core.raw_row(table,node);row>=0 && !core.raw_off(table,row) {return true}
-        for child:=core.first_child(h,node);child!=core.NONE;child=core.next_sibling(h,child) {append(&stack,child)}
-    }
-    return false
-}
-
-// Interactables with mode Look and sight enabled whose entity (and descendants)
-// has no Collider, or whose reach is <= 0.
+// A Look target can be a point in the view cone. Sight only tests occlusion.
 @(private)
 audit_interactions :: proc(a:^Audit) {
     interactables:=core.world_table_of(a.w,scene.Interactable)
     if interactables==nil {return}
-    colliders,_:=core.world_table_named(a.w,"Collider")
     for &it,row in interactables.values[:core.count(interactables)] {
-        if core.row_off(interactables,row) || it.mode!=.Look || !it.sight {continue}
-        e:=interactables.entities[row]
-        if it.reach<=0 {
-            audit_add(a,{severity=.Warn,area=.Input,code="interaction.look_without_collider",entity=audit_entity(a,e),
-                message=fmt.aprintf("Its Interactable uses Look mode with sight enabled, but reach is %.2f m (<= 0): no player can focus it",it.reach,allocator=a.allocator),
-                fix="Set Interactable.reach to a positive distance in meters (for example 2.0)"})
-            continue
-        }
-        if !audit_subtree_has_table(a.w,e,colliders) {
-            audit_add(a,{severity=.Warn,area=.Input,code="interaction.look_without_collider",entity=audit_entity(a,e),
-                message="Its Interactable uses Look mode with sight enabled, but neither the entity nor its descendants has a Collider",
-                fix="Add a Collider on the entity or a child so look/sight raycasts hit it, or disable sight / switch mode to Proximity"})
-        }
+        if core.row_off(interactables,row) || !it.enabled || it.reach>0 {continue}
+        audit_add(a,{severity=.Warn,area=.Input,code="interaction.invalid_reach",
+            entity=audit_entity(a,interactables.entities[row]),
+            message=fmt.aprintf("No player can focus this Interactable with reach %g m",
+                it.reach,allocator=a.allocator),
+            fix="Set Interactable.reach to a positive distance in meters"})
     }
 }
 
@@ -497,7 +488,7 @@ audit_shadow_lights :: proc(a:^Audit) {
 }
 
 @(private)
-audit_vram_severity :: proc "contextless" (mem:editor.Api_Gpu_Memory) -> (flagged:bool,severity:editor.Audit_Severity) {
+audit_vram_severity :: proc "contextless" (mem:editor.Api_Gpu_Memory) -> (flagged:bool,severity:Audit_Severity) {
     if mem.host_memory>0 {return true,.Error}
     if mem.budget_mb>0 && mem.used_mb>=AUDIT_VRAM_WARN_SHARE*mem.budget_mb {return true,.Warn}
     return false,.Warn
@@ -749,7 +740,7 @@ audit_ui :: proc(a:^Audit,r:^editor.Run) {
 }
 
 @(private)
-audit_frame_severity :: proc "contextless" (frame_ms,budget:f32) -> (flagged:bool,severity:editor.Audit_Severity) {
+audit_frame_severity :: proc "contextless" (frame_ms,budget:f32) -> (flagged:bool,severity:Audit_Severity) {
     if budget<=0 || frame_ms<=budget {return false,.Warn}
     return true,.Error if frame_ms>2*budget else .Warn
 }
@@ -774,13 +765,13 @@ audit_frame :: proc(a:^Audit,frame_ms,budget:f32,status:^Audit_Status) {
 }
 
 @(private)
-audit_finish :: proc(a:^Audit) -> (result:Api_Audit) {
-    slice.stable_sort_by(a.flags[:],proc(x,y:Audit_Flag) -> bool {return x.severity<y.severity})
-    result={passed=true,flags=a.flags[:],flags_more=a.more,summary=a.summary}
-    for &f in a.flags {
-        if f.severity==.Error {result.passed=false}
+audit_finish :: proc(a:^Audit) -> Api_Audit {
+    n:=a.totals
+    return {
+        passed=n[.Error]==0,flags=a.flags[:],summary=a.summary,
+        total_errors=n[.Error],total_warnings=n[.Warn],total_info=n[.Info],
+        truncated=n[.Error]+n[.Warn]+n[.Info]-len(a.flags),
     }
-    return
 }
 
 @(private)
@@ -1042,11 +1033,16 @@ audit_rig_status :: proc "contextless" (played:int,moved:f32,static_clip:bool) -
     return .Static_Clip if static_clip else .Frozen
 }
 
-// Whether entity e's Animation component points to a static (<=1 key or
-// constant) clip in its .anim asset, returning the clip name when known.
+// A chooser or a play request can replace both the initial library and clip.
 @(private)
-audit_rig_clip_static :: proc(a:^Audit,e:core.Entity) -> (static:bool,clip_name:string) {
-    if a==nil || a.s==nil || a.s.app==nil || a.s.app.assets==nil {return}
+audit_rig_source :: proc(a:^Audit,e:core.Entity) -> (library:base.Asset_Id,clip:string) {
+    providers:[editor.PROVIDER_CAPACITY]editor.Rig_Provider
+    for provider in providers[:editor.provided_all(a.s,providers[:])] {
+        if provider.clip==nil {continue}
+        if id,name,ok:=provider.clip(a.s,a.w,e);ok {
+            return id,strings.clone(base.text_get(name[:]),context.temp_allocator)
+        }
+    }
     table,info:=core.world_table_named(a.w,"Animation")
     if table==nil || info==nil {return}
     row:=core.raw_row(table,e)
@@ -1056,28 +1052,33 @@ audit_rig_clip_static :: proc(a:^Audit,e:core.Entity) -> (static:bool,clip_name:
     value:=uintptr(core.raw_value(table,info.info,row))
     id:=(cast(^base.Asset_Id)(value+source))^
     if id=={} {return}
-    clip_filter:string
-    if clip_off,clip_size,has_clip:=audit_text_field(info.info,"clip");has_clip {
-        clip_filter=base.text_get((cast([^]u8)(value+clip_off))[:clip_size])
+    if off,size,ok:=audit_text_field(info.info,"clip");ok {
+        clip=base.text_get((cast([^]u8)(value+off))[:size])
     }
     registry:=&a.s.app.assets.registry
     record,found:=asset.registry_find(registry,id)
     if !found || record.state!=.Asset {return}
-    if record.kind!=asset.KIND_ANIMATION {
-        // For a .character with an explicit library override and clip name, inspect that clip.
-        if lib_off,has_lib:=audit_asset_field(info.info,"library");has_lib && clip_filter!="" {
-            lib_id:=(cast(^base.Asset_Id)(value+lib_off))^
-            if lib_id!={} {
-                if lib_rec,lib_found:=asset.registry_find(registry,lib_id);lib_found && lib_rec.state==.Asset && lib_rec.kind==asset.KIND_ANIMATION {
-                    record=lib_rec
-                } else {return}
-            } else {return}
-        } else {return}
+    if record.kind==asset.KIND_ANIMATION {return id,clip}
+    if record.kind!=asset.fourcc("CHAR") {return}
+    if off,ok:=audit_asset_field(info.info,"library");ok {
+        if override:=(cast(^base.Asset_Id)(value+off))^;override!={} {return override,clip}
     }
-    bytes,read_err:=asset.registry_read(registry,record.path,context.temp_allocator)
-    if read_err!=.None {return}
     file:asset.Asset
-    if asset.asset_open(&file,bytes,context.temp_allocator)!=.None {return}
+    if asset.registry_open(registry,record.path,&file)!=.None {return}
+    defer asset.asset_close(&file)
+    return asset.character_default_library(&file),clip
+}
+
+@(private)
+audit_rig_clip_static :: proc(a:^Audit,e:core.Entity) -> (static:bool,clip_name:string) {
+    if a==nil || a.s==nil || a.s.app==nil || a.s.app.assets==nil {return}
+    id,clip_filter:=audit_rig_source(a,e)
+    if id=={} {return}
+    registry:=&a.s.app.assets.registry
+    record,found:=asset.registry_find(registry,id)
+    if !found || record.state!=.Asset || record.kind!=asset.KIND_ANIMATION {return}
+    file:asset.Asset
+    if asset.registry_open(registry,record.path,&file)!=.None {return}
     defer asset.asset_close(&file)
     view,view_err:=asset.animation_view(&file,&a.s.app.assets.types)
     if view_err!=.None || len(view.clips)==0 {return}

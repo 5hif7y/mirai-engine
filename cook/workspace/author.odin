@@ -1,5 +1,6 @@
 package workspace
 
+import "core:io"
 import "core:os"
 import "core:strings"
 import "mirai:project"
@@ -34,22 +35,59 @@ author_stride :: proc(verb:string) -> int {
     return 0
 }
 
-// One explicit precondition for the entire operation. The caller keeps the
-// original arguments when passing the command on to the offline writer.
-author_revision_take :: proc(kind:string,args:[]string) -> (revision:string,rest:[]string,ok:bool) {
-    rest=args
-    for arg,i in args {
-        if arg!="--revision" && arg!="--if-revision" {continue}
-        if kind!="scene" || i==0 || (args[0]!="write" && args[0]!="patch") ||
-           revision!="" || i+1>=len(args) || args[i+1]=="" || strings.has_prefix(args[i+1],"-") {return}
-        revision=args[i+1]
-        trimmed,error:=make([]string,len(args)-2,context.temp_allocator)
-        if error!=nil {return}
-        copy(trimmed,args[:i])
-        copy(trimmed[i:],args[i+2:])
-        rest=trimmed
+// The caller keeps the original arguments for the offline writer.
+author_options_take :: proc(kind:string,args:[]string) -> (revision:string,dry_run:bool,rest:[]string,ok:bool) {
+    trimmed,error:=make([]string,len(args),context.temp_allocator)
+    if error!=nil {return}
+    n:=0
+    for at:=0;at<len(args);at+=1 {
+        flag:=args[at]
+        switch flag {
+        case "--dry-run":
+            if kind!="scene" || args[0]!="patch" || dry_run {return}
+            dry_run=true
+        case "--file","--revision":
+            at+=1
+            if at>=len(args) || args[at]=="" || strings.has_prefix(args[at],"-") || !author_writes(kind,args[0]) {return}
+            if flag=="--revision" {
+                if kind!="scene" || revision!="" {return}
+                revision=args[at]
+                continue
+            }
+            if author_stride(args[0])!=2 || n%2!=0 {return}
+            // An explicit file may itself start with '[' or '{'.
+            trimmed[n]=project.path_absolute(args[at],context.temp_allocator)
+            if trimmed[n]=="" {return}
+            n+=1
+        case:
+            trimmed[n]=flag
+            n+=1
+        }
     }
-    return revision,rest,true
+    rest=trimmed[:n]
+    return revision,dry_run,rest,true
+}
+
+// Documents are objects. Some patch formats also accept arrays.
+author_document_read :: proc(source:string,input:io.Reader={}) -> ([]u8,bool) {
+    text:=strings.trim_space(source)
+    if len(text)>0 && (text[0]=='{' || text[0]=='[') {return transmute([]u8)source,true}
+    if source!="-" {
+        data,err:=os.read_entire_file(source,context.temp_allocator)
+        return data,err==nil
+    }
+    reader:=input if input.procedure!=nil else os.to_reader(os.stdin)
+    data:=make([dynamic]u8,context.temp_allocator)
+    chunk:[4096]u8
+    for {
+        n,err:=io.read(reader,chunk[:])
+        if n>0 {
+            if _,mem_err:=append(&data,..chunk[:n]);mem_err!=nil {return nil,false}
+        }
+        if err==.EOF || err==.None && n==0 {break}
+        if err!=.None {return nil,false}
+    }
+    return data[:],true
 }
 
 author_text_put :: proc(file,text:string) -> bool {

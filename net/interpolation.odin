@@ -5,6 +5,8 @@ import "core:math"
 import "core:mem"
 import mm "mirai:std/math"
 
+SNAP_DISTANCE :: f32(4) // metres, fallback for corrections without a teleport signal
+
 // Hides corrections from the eye: when the simulated pose jumps, the offset
 // to where it was shown is kept and fades out, while the simulation itself
 // stays exactly where the correction put it. A jump is a correction of what
@@ -22,7 +24,7 @@ Smoothing :: struct {
 
 @(private) SMOOTHING_DONE :: 1e-4 // meters, and the part of a turn, below which an error is gone
 
-smoothing_init :: proc "contextless" (s:^Smoothing,half_life:f32=0.08,snap_distance:f32=4) {
+smoothing_init :: proc "contextless" (s:^Smoothing,half_life:f32=0.08,snap_distance:f32=SNAP_DISTANCE) {
     s^={rotation=quaternion(w=1,x=0,y=0,z=0),half_life=half_life,snap_distance=snap_distance}
 }
 // The simulated pose went from before to after without the object having moved: a correction. half_life is the
@@ -51,6 +53,7 @@ Interpolation_Desc :: struct {
     state_size:int,
     capacity:int, // objects
     depth:int,    // snapshots kept per object, default 8
+    rest:int,     // ticks between two snapshots past which the object was at rest and not sending slower, default 60
     allocator:runtime.Allocator,
 }
 Interpolation_Status :: enum u8 {
@@ -63,23 +66,39 @@ Interpolation :: struct {
     desc:Interpolation_Desc,
     data:[]u8,
     ticks:[]u32,
-    spacing:[]f32, // per slot: ticks between its snapshots
+    spacing:[]Cadence,
     head,count:[]u8,
     used:[]bool,
     free:[]u32,
     free_count:int,
 }
 
+// How far apart the states of an object come while it sends them. Delta
+// replication is silent at rest, so a gap says so only when the cadence
+// explains it: one up to CADENCE_REACH times the cadence is of it, a state or
+// two lost or late, and counts at once, a shorter one slowly, so that gaps
+// that alternate hold the longest. One farther than that is the object at
+// rest, unless the next one is too: then its states come that far apart now.
+// One past Interpolation_Desc.rest never is: nothing is shown that far behind.
+@(private)
+Cadence :: struct {
+    ticks:f32,   // 0: not known yet
+    pending:f32, // the gap before, which the cadence did not explain; 0: none
+}
+
+@(private) CADENCE_REACH :: 3
+
 interpolation_init :: proc(i:^Interpolation,desc:Interpolation_Desc) -> Error {
     i^={desc=desc}
     d:=&i.desc
     if d.state_size<=0 || d.capacity<=0 {return .Invalid}
     d.depth=d.depth<=0?8:min(d.depth,255)
+    if d.rest<=0 {d.rest=60}
     if d.allocator.procedure==nil {d.allocator=context.allocator}
     error:mem.Allocator_Error
     if i.data,error=make([]u8,d.capacity*d.depth*d.state_size,d.allocator);error!=nil {return .Out_Of_Memory}
     if i.ticks,error=make([]u32,d.capacity*d.depth,d.allocator);error!=nil {interpolation_destroy(i);return .Out_Of_Memory}
-    if i.spacing,error=make([]f32,d.capacity,d.allocator);error!=nil {interpolation_destroy(i);return .Out_Of_Memory}
+    if i.spacing,error=make([]Cadence,d.capacity,d.allocator);error!=nil {interpolation_destroy(i);return .Out_Of_Memory}
     if i.head,error=make([]u8,d.capacity,d.allocator);error!=nil {interpolation_destroy(i);return .Out_Of_Memory}
     if i.count,error=make([]u8,d.capacity,d.allocator);error!=nil {interpolation_destroy(i);return .Out_Of_Memory}
     if i.used,error=make([]bool,d.capacity,d.allocator);error!=nil {interpolation_destroy(i);return .Out_Of_Memory}
@@ -98,7 +117,7 @@ interpolation_add :: proc(i:^Interpolation) -> (slot:int,ok:bool) {
     if i.free_count==0 {return -1,false}
     i.free_count-=1
     slot=int(i.free[i.free_count])
-    i.used[slot],i.head[slot],i.count[slot],i.spacing[slot]=true,0,0,0
+    i.used[slot],i.head[slot],i.count[slot],i.spacing[slot]=true,0,0,{}
     return slot,true
 }
 interpolation_remove :: proc(i:^Interpolation,slot:int) {
@@ -109,7 +128,7 @@ interpolation_remove :: proc(i:^Interpolation,slot:int) {
 }
 // Forgets the snapshots of a slot, as after a teleport.
 interpolation_clear :: proc(i:^Interpolation,slot:int) {
-    if slot>=0 && slot<len(i.used) {i.head[slot],i.count[slot],i.spacing[slot]=0,0,0}
+    if slot>=0 && slot<len(i.used) {i.head[slot],i.count[slot],i.spacing[slot]=0,0,{}}
 }
 // Adds the state of a tick. Snapshots that are not newer than the last one are ignored.
 interpolation_push :: proc(i:^Interpolation,slot:int,tick:u32,state:[]u8) -> bool {
@@ -119,15 +138,28 @@ interpolation_push :: proc(i:^Interpolation,slot:int,tick:u32,state:[]u8) -> boo
     if count>0 {
         gap:=i32(tick-i.ticks[slot*d.depth+(head+count-1)%d.depth])
         if gap<=0 {return false}
-        // A longer gap counts at once, a shorter one slowly: the states of an object may come less often for a while.
-        spacing:=&i.spacing[slot]
-        spacing^=f32(gap)>spacing^?f32(gap):spacing^+(f32(gap)-spacing^)*0.125
+        cadence_note(&i.spacing[slot],gap,d.rest)
     }
     at:=(head+count)%d.depth
     if count==d.depth {i.head[slot]=u8((head+1)%d.depth)} else {i.count[slot]+=1}
     i.ticks[slot*d.depth+at]=tick
     copy(i.data[(slot*d.depth+at)*d.state_size:][:d.state_size],state)
     return true
+}
+@(private)
+cadence_note :: proc "contextless" (c:^Cadence,gap:i32,rest:int) {
+    ticks:=f32(gap)
+    switch {
+    case int(gap)>rest:
+        c.pending=0
+    case c.ticks>0 && ticks<=c.ticks*CADENCE_REACH:
+        c.ticks=ticks>c.ticks?ticks:c.ticks+(ticks-c.ticks)*0.125
+        c.pending=0
+    case c.pending>0:
+        c.ticks,c.pending=min(c.pending,ticks),0
+    case:
+        c.pending=ticks
+    }
 }
 // The two snapshots around a tick with fraction and how far between them it lies.
 interpolation_sample :: proc(i:^Interpolation,slot:int,tick:f64) -> (a,b:[]u8,alpha:f32,status:Interpolation_Status) {
@@ -171,8 +203,8 @@ interpolation_entry :: proc(i:^Interpolation,slot,index:int) -> (state:[]u8,tick
     at:=slot*d.depth+(int(i.head[slot])+index)%d.depth
     return i.data[at*d.state_size:][:d.state_size],i.ticks[at],true
 }
-// Ticks between the snapshots of a slot: at once the longest gap, and slowly a shorter one. 0 before the second.
+// Ticks between the snapshots of a slot while it sends them (Cadence), zero until two intervals say it.
 interpolation_spacing :: proc(i:^Interpolation,slot:int) -> f32 {
     if slot<0 || slot>=len(i.used) || !i.used[slot] {return 0}
-    return i.spacing[slot]
+    return i.spacing[slot].ticks
 }

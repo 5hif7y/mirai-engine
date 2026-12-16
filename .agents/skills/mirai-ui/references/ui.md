@@ -104,6 +104,9 @@ the same units. `Menu_Item.letter_spacing` applies to its label and the width it
   shadow), `draw_text_decorated` (shadow/outline/italic/bold/underline/strike), `color2` text
   gradients, and `draw_program` (renderer UI shaders + optional masked image). Overflow drops whole
   and increments stats.
+- A negative radius in `Shape_Style.radii` or `Paint.corners` cuts that corner at 45 degrees.
+  `style_corners` combines `.ui` `radius` and `chamfer` clockwise from top left. A positive cut
+  wins over rounding. Shadows and widget hits use the same clamped cuts as the 96-byte shape.
 - Fills (`Gradient`): `Linear` at `angle` (radians from down toward right; corners take the end
   stops, CSS) or `Radial` (to the ellipse through the corners), up to `GRADIENT_STOPS` colors
   (`fill`, `fill2`, `fill3`, `fill4`) at `stops`, mixed premultiplied. Two colors along a line keep
@@ -126,7 +129,9 @@ FreeType R8 atlas per `(font, em_size * density)` (1:1 device pixels). On demand
 rounds to half a layout unit and `font_faces_add` installs requested faces between frames.
 `font_ask` requests missing glyphs, `font_update` grows the atlas only between frames and
 `font.revision` signals re-upload. Embedded Inter 4.1, Book (360), italics and JetBrains Mono are
-the defaults (`FONT_DEFAULTS`, `FONT_FACES_EDITOR`). Missing glyphs fall back to `FONT_REGULAR`,
+the defaults (`FONT_DEFAULTS`, `FONT_FACES_EDITOR`). `std/ui_format.builtin_font` resolves
+`regular`, `medium`, `semibold` and `mono` for loading and dependency scans. Display faces in the
+`fonts` plugin load as ordinary `.font` assets. Missing glyphs fall back to `FONT_REGULAR`,
 then `?`. Uses light auto-hinter, subpixel horizontal phases for small sizes, GPOS kerning
 (`font_kerning.odin`, no ligatures), CSS line-box leading (`TEXT_LINE`, `text_leading`) and
 `layout_walk` word breaking (`text_edit_lines` for carets). Glyph alpha is the R8 coverage
@@ -138,7 +143,12 @@ times text opacity on both light and dark backgrounds.
 (pointer capture), `ctx.focus` (`clicked` on press or release with `release_activates`). With
 `navigation`: Tab/`order`, directional arrows/gamepad, `Focus_Link`, `Focus_Group`, `nav_group`,
 `unfocusable`, popup/modal layer lock, and click-outside hiding only the focus ring (editor clears
-focus). `escape(ctx)` fires once if no field/popup consumed Escape/`Pad.Cancel`.
+focus). Arrows prefer widgets that face the current one, then candidates in a forward cone.
+Arrows allow edge overlap up to a quarter of the smaller widget's size along the travel axis.
+They rank by forward gap plus twice the distance from the current center to the candidate's
+cross-axis span, with center alignment breaking close ties. Wrapping starts at the opposite
+group edge with the same cross-axis alignment.
+`escape(ctx)` fires once if no field/popup consumed Escape/`Pad.Cancel`.
 
 ## Widgets
 
@@ -203,6 +213,11 @@ bar -> canvas -> `panel` -> `card` -> `raised`, darker `well`, violet accent onl
 
 ## Game interfaces
 
+- Linear `Progress.segments` draws 2 to 255 whole cells (`progress_cells`: floor with a float
+  margin, at least one above zero). Zero or one is continuous. An explicit node count overrides
+  its style, with an explicit zero stored as one so absence can inherit.
+- A use patches the `Values` group key by key (`tree_node_patch`): zero keeps the widget's value.
+- `Draw_Node.radius` is `style_corners`: negative entries are chamfer legs.
 - `image` (tint/9-slice/`Image.fit`/`image_frame`), `progress` (`fill_mode`; `Radial` is one
   analytic arc shape per track and fill: `arc` start and sweep in turns, round ends from its
   corners), `text` (`reveal` typewriter without reflow),
@@ -303,7 +318,9 @@ and `layout_transition` (`Cubic_Out` rect glide, `Frame.transitioning`); rules a
 transitions also carry `rotate`/`skew` (radians about the center: shape, shadow, clip and hit test
 turn together), the gradient and `letter_spacing`. `tree_settle`
 (`tree_names.odin`) resolves tokens/`extends`/layout inheritance at load/link time (`STYLE_KEYS`);
-per-node style overrides are unnamed styles with `extends`.
+per-node style overrides are unnamed styles with `extends`. `mirai ui check` warns about
+box shadows on transparent `Text` and state fills that keep a selected text color.
+See [styles](../../../../docs/game/ui/styles.md#tokens-and-styles).
 
 ### Widget files
 

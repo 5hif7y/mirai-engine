@@ -3,6 +3,7 @@ package animation_editor
 import "base:runtime"
 import "core:slice"
 import "core:strings"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:std/base"
@@ -14,7 +15,17 @@ import anim "plugins:animation/runtime"
 @(storage)
 Rig_Poses :: struct {provider:editor.Rig_Provider}
 
-RIG_POSES_DEFAULT :: Rig_Poses{provider={poses=rig_poses}}
+RIG_POSES_DEFAULT :: Rig_Poses{provider={poses=rig_poses,clip=rig_clip}}
+
+@(private)
+rig_clip :: proc(s:^editor.Session,w:core.World_Ref,e:core.Entity) ->
+    (library:base.Asset_Id,name:[asset.ANIMATION_NAME_CAPACITY]u8,ok:bool) {
+    playback:=core.world_storage_of(w,anim.Playback)
+    if playback==nil || s.app==nil || s.app.shared==nil {return}
+    shared:=core.world_ref(s.app.shared,w.info,.Shared)
+    sources:=core.world_storage_of(shared,anim.Source_Assets)
+    return anim.animation_clip_identity(core.ref(playback),core.ref(sources),s.app,e)
+}
 
 // A socket can turn under a bone that stays fixed to its carrier. Walk through
 // any socket proxies, stopping at the last carrier, not at a scene folder.
@@ -44,8 +55,18 @@ rig_reference :: proc(w:core.World_Ref,e:core.Entity) -> (reference:core.Entity,
 }
 
 @(private)
-rig_source :: proc(state:^anim.Playing,socket:u64) -> (source:u64,time:f32,cut:bool) {
-    source=base.hash_mix(socket,base.hash64(slice.bytes_from_ptr(&state.asset,size_of(state.asset))))
+rig_source :: proc(playback:core.Ref(anim.Playback),state:^anim.Playing,socket:u64) -> (source:u64,time:f32,cut:bool) {
+    // A rest pose is observable even if its clip never loads. A new binding starts
+    // a new comparison, including on rigs that inherit bones from this one.
+    source=socket
+    at:=state
+    for _ in 0..<core.HIERARCHY_DEPTH {
+        source=base.hash_mix(source,at.bound)
+        source=base.hash_mix(source,base.hash64(slice.bytes_from_ptr(&at.asset,size_of(at.asset))))
+        if at.leader==core.NONE || at.leader==at.entity {break}
+        at,_=anim.match_inspection(playback,at.leader)
+        if at==nil || at==state {break}
+    }
     source=base.hash_mix(source,u64(state.clip)+1)
     time=state.time
     slots:=anim.stack_slots(state)
@@ -96,7 +117,7 @@ rig_poses :: proc(s:^editor.Session,w:core.World_Ref,out:^[dynamic]editor.Rig_Po
         }
         clip:=state.clip>=0 && state.duration>0 && !state.ended
         reference,placement,socket:=rig_reference(w,state.entity)
-        source,time,cut:=rig_source(&state,socket)
+        source,time,cut:=rig_source(core.ref(playback),&state,socket)
         append(out,editor.Rig_Pose{
             entity=state.entity,reference=reference,placement=placement,
             playing=state.playing && state.speed!=0 && (clip || anim.stack_slots(&state)>0),

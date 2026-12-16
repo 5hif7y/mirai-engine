@@ -125,6 +125,10 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
 `*_test.odin` except for test executables) and `#load` files.
 
 - If a source mutates after compile start, no stamp is saved.
+- Each game, server or `--out` folder keeps its own `.mirai/cache/game.stamp` (source fingerprint,
+  executable name, size and modification time) and `.mirai/cache/game.cook` (per-asset keys).
+  The project's last compile record locates a candidate for copying. The build checks that
+  candidate's own stamp before copying it and stamps the destination after publishing.
 - The shared plugin cache includes the project's game, editor and plugin libraries. A checkout
   rebuilds declarations from its own sources before taking a matching local binary. It keys on
   compiler, flags, sources, referenced declarations and linked libraries. A build with debug
@@ -179,8 +183,9 @@ build.shaders_destroy(job) // waits if still running
 - Transactional: failure/cancel preserves prior generation; `None` deletes any old generation.
 - Missing Slang/SPIR-V tools or `engine_root` fail with install guidance. `mirai build editor`
   exits 1 on shader failure; `edit`/`play` report and continue.
-- `mirai build editor` and the editor's build start the generation once `job_start` returned, so it
-  runs while the libraries compile: it reads no library. A job that fails cancels it.
+- The editor and CLI share the `shaders_current` check in `shaders_start`. A current generation
+  returns a completed `Up_To_Date` job without a worker. Explicit `first` or `idle` stages still
+  need their own outputs. A stale generation runs while libraries compile. Build failure cancels it.
 
 ## Shipped game
 
@@ -199,6 +204,10 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
   decals are those makes the decal pipelines in the first frame that shows one.
 - A game without `.mirai/shaders/manifest.json` runs the shaders embedded in its executable, and
   still leaves the pipelines of Previews and Debug for later (`Renderer_Desc.later`).
+- `.mirai/cache/game.stamp` and `game.cook` are the builder's receipts, beside the caches the
+  player writes there itself (capacities, pipelines). The game never reads them and they name
+  nothing outside the folder: output-relative asset paths, sizes, times and hashes. Deleting them
+  before distribution only makes the next build into that folder publish and cook everything again.
 
 ## Dedicated server
 
@@ -248,7 +257,9 @@ textures.
   `base.Asset_Id{a,b}` literal of shipped code (`Asset_Ref.shipped`: not `editor/` or a
   `development` plugin; `Cook_Desc.code_roots`, `code_ids`; an id naming no asset is skipped),
   `cook.mirai` (`COOK_FILE`: `assets/` paths, trailing-`/` dirs, or asset
-  IDs), and all plugin `assets/` files mounted at `plugins/<name>`.
+  IDs), and asset IDs in merged settings (including `UI_Settings.prompts`) are roots.
+  Plugins mount at `plugins/<name>`. A plugin with a `Runtime` part also roots every file
+  under its mount. Asset-only plugins follow the same reachability rules as project assets.
   Format paths cook the directory before the first `%` recursively. For example,
   `skins/hero_%s/body.tex` roots `skins/`. A missing prefix is a build error.
   Errors: `Root_Missing`, `Manifest_Invalid`, `Duplicate_Id`, `Resolve_Failed`.

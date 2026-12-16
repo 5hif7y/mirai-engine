@@ -20,6 +20,7 @@ import "mirai:project"
 import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:std/serial"
 import "mirai:ui"
 
@@ -513,6 +514,8 @@ api_methods_register :: proc(s:^Session,st:^Api_State) {
     watch_api_register(s,st)
     tools_api_register(s,st)
     kai_api_register(s,st)
+    release_api_register(s,st)
+    account_api_register(s,st)
     view_modes_api_register(s,st)
     panels_api_register(s,st)
     profile_api_register(s,st)
@@ -848,7 +851,7 @@ api_editor_inspect_value :: proc(s:^Session,allocator:=context.temp_allocator) -
     mode,_:=reflect.enum_name_from_value(s.mode)
     r.mode=api_lower(mode)
     r.document={document_path(s.document),core.world_entities(world).alive,history.edits_undo_count(s.edits),history.edits_redo_count(s.edits)}
-    r.camera={orbit_position(v.orbit),v.orbit.target,v.orbit.yaw,v.orbit.pitch,v.orbit.distance,v.orbit.fov}
+    r.camera={orbit_position(v.orbit),v.orbit.target,v.orbit.yaw,v.orbit.pitch,v.orbit.distance,orbit_fov_degrees(v.orbit)}
     capture,_:=reflect.enum_name_from_value(v.capture)
     modal,_:=reflect.enum_name_from_value(g.modal)
     r.interactions={"" if v.capture==.None else api_lower(capture),"" if g.modal==.None else api_lower(modal),g.ctx.popup.count,g.ctx.edit.id!=0,platform.dialog_pending(s.app.platform),v.hovered}
@@ -1042,7 +1045,7 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
         }
         if s.play_camera_held {s.view_cut=true}
         s.play_camera_held=false
-        api.call_result(call,Api_Camera_Result)^={orbit_position(v.orbit),v.orbit.target,v.orbit.yaw,v.orbit.pitch,v.orbit.distance,v.orbit.fov,v.exposure_source,v.ev100}
+        api.call_result(call,Api_Camera_Result)^={orbit_position(v.orbit),v.orbit.target,v.orbit.yaw,v.orbit.pitch,v.orbit.distance,orbit_fov_degrees(v.orbit),v.exposure_source,v.ev100}
         return
     }
     if has_entity {
@@ -1110,7 +1113,7 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
         }
         orbit=placed
     }
-    if has_fov {orbit.fov=fov}
+    if has_fov {orbit.fov=f32(f64(fov)*mm.RAD_PER_DEG)}
     orbit_sanitize(&orbit)
     v.orbit=orbit
     // While the game is viewed, a camera placed shows it, held until Play stops, the user pauses or resumes, or
@@ -1119,7 +1122,7 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
     v.exposure,v.exposure_source,v.ev100=exposure,source,ev100
     viewport_camera(v)
     s.view_cut=true
-    api.call_result(call,Api_Camera_Result)^={orbit_position(orbit),orbit.target,orbit.yaw,orbit.pitch,orbit.distance,orbit.fov,source,ev100}
+    api.call_result(call,Api_Camera_Result)^={orbit_position(orbit),orbit.target,orbit.yaw,orbit.pitch,orbit.distance,orbit_fov_degrees(orbit),source,ev100}
 }
 
 // Writes pixels of the allocator of the application as the PNG at file, of
@@ -1215,8 +1218,8 @@ api_capture_image :: proc(s:^Session,ui:bool,size:[2]i32,generated:=false,wait:=
 // turn. A turn that began inside the Play of the user and has no run of its
 // own reads that one; own says whether the call may change it.
 api_play_run :: proc(s:^Session,call:^api.Call,player:=0) -> (r:^Run,own:bool) {
-    owner:=ai_task_of_call(s,call)
-    if owner==0 {return run_player(s,0,player),true}
+    owner:=api_play_owner(s,call)
+    if owner<=0 {return run_player(s,owner,player),true}
     task:=ai_task_find(s.ai,owner)
     if task==nil {return nil,false}
     if player>0 {
@@ -1257,7 +1260,7 @@ api_play_result_fill :: proc(s:^Session,result:^Api_Play_Result,r:^Run) {
 @(private)
 api_play_start :: proc(s:^Session,call:^api.Call) {
     if live_waiting(s) {api.call_fail(call,api.SERVER_ERROR,LIVE_WAIT_PLAY);return}
-    owner:=ai_task_of_call(s,call)
+    owner:=api_play_owner(s,call)
     // The game of a guest is the host's: neither a game of this document nor one to restart.
     if owner==0 && collab_in_game(s) {
         api.call_fail(call,api.SERVER_ERROR,"This editor plays the game of the host as a guest: leave it with play.stop first")
@@ -1417,7 +1420,7 @@ api_play_stop :: proc(s:^Session,call:^api.Call) {
     case s.mode==.Watch:        watch_stop(s)
     case r!=nil:                play_stop(s,true)
     }
-    if ai_task_of_call(s,call)==0 {play_plugin_stop(s)}
+    if api_play_owner(s,call)==0 {play_plugin_stop(s)}
     api_play_result(s,call,nil)
 }
 
@@ -1491,7 +1494,7 @@ api_play_step :: proc(s:^Session,call:^api.Call) {
     }
     if params.focus>=0 && !api_seat_focus(s,call,target,params.focus) {return}
     ran,met,problem:=api_step_run(s,&run,api_step_frame)
-    ended:=run_find(s,owner)
+    ended:=run_player(s,owner,params.player)
     if drive!=nil {api_drive_finish(s,ended,drive,len(until)>0 && met)}
     if problem!="" {api.call_fail(call,api.INVALID_PARAMS,problem);return}
     api_play_step_write(s,call,ended,ran,len(until)>0 && met,traced?&trace:nil,drive)

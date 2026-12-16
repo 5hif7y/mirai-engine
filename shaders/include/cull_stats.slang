@@ -17,8 +17,8 @@
 // Params_Block.probe names (CULL_PROBE_*), and the finest level of its mesh
 // its cut takes plus one (0: none); most: of dropped and raster_need, the most any view
 // of the frame counted (cull_stats_fold.comp), which the lists grow from;
-// shadow_need: the most vertices and triangles a round of the maps of the
-// frame would hold in the lists of the raster; shadow_rows: what each level
+// shadow_need: the most vertices and triangles across the rounds of one
+// shadow atlas; shadow_rows: what each level
 // of the sun drew in the last view that drew maps
 // (render.Shadow_Map_Stats). All but most, shadow_need and shadow_rows count
 // a view: the next clears them.

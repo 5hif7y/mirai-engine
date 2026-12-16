@@ -18,8 +18,9 @@ VERIFY_CHARACTER_KIND :: Fourcc(u32('C')|u32('H')<<8|u32('A')<<16|u32('R')<<24)
 // in temp memory. path: the file of the asset, where the source of one of a
 // version this build does not read is looked for; "" for one in memory, which
 // looks for nothing. A value against the limits of its schema is the caller's
-// to check, on the columns this leaves decoded.
-verify :: proc(a:^Asset,types:^Types,path:string) -> string {
+// to check, on the columns this leaves decoded. Pass a scanned registry for
+// binding checks across a batch, including assets without a project path.
+verify :: proc(a:^Asset,types:^Types,path:string,registry:^Registry=nil) -> string {
     header:=a.blob.header
     if info,mismatch:=kind_mismatch(header.kind,header.kind_version);mismatch {
         if path=="" {return version_mismatch(info.name,info.version,header.kind_version)}
@@ -45,7 +46,8 @@ verify :: proc(a:^Asset,types:^Types,path:string) -> string {
     same:=len(derived)==len(a.dependencies)
     for id,at in derived {same&&=at<len(a.dependencies) && a.dependencies[at]==id}
     if !same {return "the stored dependencies are not the ones its values name"}
-    switch a.blob.header.kind {
+    animation:Animation_View
+    switch header.kind {
     case KIND_MESH:
         view,error:=mesh_view(a,types)
         if error==.Version {return error_text(error)}
@@ -65,8 +67,8 @@ verify :: proc(a:^Asset,types:^Types,path:string) -> string {
     case KIND_ANIMATION:
         view,error:=animation_view(a,types)
         if error!=.None {return "animation: an invalid range, key or name"}
-        if path!="" {
-            if reason:=verify_animation_skeletons(view,types,path);reason!="" {return reason}
+        for &clip in view.clips {
+            if clip.skeleton!={} {animation=view;break}
         }
     case KIND_SKELETON:
         if _,error:=skeleton_view(a,types);error!=.None {return "skeleton: an invalid hierarchy, transform or bone reference"}
@@ -82,41 +84,50 @@ verify :: proc(a:^Asset,types:^Types,path:string) -> string {
         if _,error:=prompts_view(a,types);error!=.None {return "prompts: a family or an entry that does not exist, a key too many or too few, a part outside its texture, or a repeated entry"}
     case KIND_RECORDS:
         if _,error:=records_view(a,types);error!=.None {return "records: no type of rows, columns that are not valid (a name that is not a word or is there twice, options that do not fit its kind) or that a table of rows of another's type has, no defaults, a row with the id 0, a repeated id or name, or a name that is not a word"}
-    case VERIFY_CHARACTER_KIND:
-        if path!="" {
-            if assets_dir,found:=verify_assets_root(path);found {
-                registry:Registry
-                if registry_init(&registry,assets_dir,"",context.temp_allocator) {
-                    defer registry_destroy(&registry)
-                    if registry_scan(&registry)==.None {
-                        if reason:=verify_character_bindings(a,types,&registry);reason!="" {return reason}
-                    }
-                }
-            }
-        }
     }
-    return ""
+    if header.kind!=VERIFY_CHARACTER_KIND && len(animation.clips)==0 {return ""}
+    local:Registry
+    defer if registry==nil {registry_destroy(&local)}
+    bindings:=registry
+    if bindings==nil {
+        assets_dir,found:=verify_assets_root(path)
+        if !found {return ""}
+        if !registry_init(&local,assets_dir) {return error_text(.Out_Of_Memory)}
+        if err:=registry_scan(&local);err!=.None {return error_text(err)}
+        bindings=&local
+    }
+    if header.kind==VERIFY_CHARACTER_KIND {return verify_character_bindings(a,types,bindings)}
+    return verify_animation_skeletons(animation,types,bindings)
 }
 
 // Whether clip clip_index of anim_view binds at least one bone track to a bone
-// of skel_view. Clips that contain only non-bone tracks (morphs, curves or
-// component fields) are allowed.
+// of skel_view. A clip without bone tracks binds any skeleton: it moves no
+// bone, which stays at rest (an imported reference pose, or only morphs,
+// curves or component fields).
 verify_clip_skeleton_binding :: proc(anim_view:Animation_View,clip_index:int,skel_view:Skeleton_View) -> bool {
     if clip_index<0 || clip_index>=len(anim_view.clips) {return false}
     clip:=anim_view.clips[clip_index]
     if u64(clip.first_track)+u64(clip.track_count)>u64(len(anim_view.tracks)) {return false}
     tracks:=anim_view.tracks[clip.first_track:][:clip.track_count]
-    bone_tracks,matched,other_tracks:=0,0,0
+    bone_tracks:=0
     for &track in tracks {
         target:=base.text_get(track.target[:])
         is_bone:=(track.property==.Position || track.property==.Rotation || track.property==.Scale) &&
             !strings.contains(target,ANIMATION_MORPH_PATH) && !strings.contains(target,ANIMATION_FIELD_PATH)
-        if !is_bone {other_tracks+=1;continue}
+        if !is_bone {continue}
+        if skeleton_bone_index(skel_view.bones,track.target)>=0 {return true}
         bone_tracks+=1
-        if skeleton_bone_index(skel_view.bones,track.target)>=0 {matched+=1}
     }
-    if bone_tracks==0 && other_tracks>0 {return true}
-    return matched>0
+    return bone_tracks==0
+}
+
+// The .anim inherited by a .character's clips when no override is in use.
+character_default_library :: proc(a:^Asset) -> base.Asset_Id {
+    if a==nil || a.blob.header.kind!=VERIFY_CHARACTER_KIND {return {}}
+    if data,type,stride,_,ok:=verify_table_rows(a,"info");ok {
+        if id,got:=verify_field_asset(&a.schema,type,data[:stride],"animation");got {return id}
+    }
+    return {}
 }
 
 // Verifies a .character asset's clip references against its .anim libraries in
@@ -129,11 +140,7 @@ verify_character_bindings :: proc(a:^Asset,types:^Types,registry:^Registry,skele
     scratch:=context.temp_allocator
     Clip_Ref :: struct {library:base.Asset_Id,clip,source:string}
     refs:=make([dynamic]Clip_Ref,scratch)
-    default_anim:base.Asset_Id
-    if data,type,stride,rows,ok:=verify_table_rows(a,"info");ok && rows>0 {
-        if id,got:=verify_field_asset(&a.schema,type,data[:stride],"animation");got {default_anim=id}
-    }
-    if library_override!={} {default_anim=library_override}
+    default_anim:=library_override if library_override!={} else character_default_library(a)
     alt_libs:=make([dynamic]base.Asset_Id,scratch)
     if data,type,stride,rows,ok:=verify_table_rows(a,"libraries");ok {
         for r in 0..<rows {
@@ -202,7 +209,6 @@ verify_character_bindings :: proc(a:^Asset,types:^Types,registry:^Registry,skele
     if len(refs)==0 {return ""}
 
     Cached_Anim :: struct {file:Asset,view:Animation_View,path:string,reason:string,ok:bool}
-    Cached_Skeleton :: struct {file:Asset,view:Skeleton_View,path:string,ok:bool}
     anims:=make(map[base.Asset_Id]Cached_Anim,scratch)
     skels:=make(map[base.Asset_Id]Cached_Skeleton,scratch)
     defer {
@@ -219,9 +225,7 @@ verify_character_bindings :: proc(a:^Asset,types:^Types,registry:^Registry,skele
             entry.reason=fmt.tprintf("missing .anim library %s",base.asset_id_format(id,id_text[:]))
         } else if record.state!=.Asset || record.kind!=KIND_ANIMATION {
             entry.reason=fmt.tprintf("%s is not a valid .anim asset",record.path)
-        } else if bytes,read_err:=registry_read(registry,record.path,context.temp_allocator);read_err!=.None {
-            entry.reason=fmt.tprintf("%s could not be read (%s)",record.path,error_text(read_err))
-        } else if open_err:=asset_open(&entry.file,bytes,context.temp_allocator);open_err!=.None {
+        } else if open_err:=registry_open(registry,record.path,&entry.file);open_err!=.None {
             entry.reason=fmt.tprintf("%s failed to open (%s)",record.path,error_text(open_err))
         } else if view,view_err:=animation_view(&entry.file,types);view_err!=.None {
             asset_close(&entry.file)
@@ -231,24 +235,6 @@ verify_character_bindings :: proc(a:^Asset,types:^Types,registry:^Registry,skele
         }
         anims[id]=entry
         return &anims[id]
-    }
-
-    load_skel :: proc(skels:^map[base.Asset_Id]Cached_Skeleton,types:^Types,registry:^Registry,id:base.Asset_Id) -> ^Cached_Skeleton {
-        if existing,seen:=&skels[id];seen {return existing}
-        entry:Cached_Skeleton
-        if record,found:=registry_find(registry,id);found && record.state==.Asset && record.kind==KIND_SKELETON {
-            if bytes,read_err:=registry_read(registry,record.path,context.temp_allocator);read_err==.None {
-                if asset_open(&entry.file,bytes,context.temp_allocator)==.None {
-                    if view,view_err:=skeleton_view(&entry.file,types);view_err==.None {
-                        entry.view,entry.path,entry.ok=view,record.path,true
-                    } else {
-                        asset_close(&entry.file)
-                    }
-                }
-            }
-        }
-        skels[id]=entry
-        return &skels[id]
     }
 
     for ref in refs {
@@ -268,7 +254,7 @@ verify_character_bindings :: proc(a:^Asset,types:^Types,registry:^Registry,skele
         }
         target_skel:=skeleton if skeleton!={} else loaded.view.clips[clip_idx].skeleton
         if target_skel!={} {
-            skel:=load_skel(&skels,types,registry,target_skel)
+            skel:=verify_skeleton(&skels,types,registry,target_skel)
             if skel.ok && !verify_clip_skeleton_binding(loaded.view,clip_idx,skel.view) {
                 return fmt.tprintf("character: clip '%s' in %s has no bone tracks matching skeleton %s",ref.clip,loaded.path,skel.path)
             }
@@ -278,38 +264,34 @@ verify_character_bindings :: proc(a:^Asset,types:^Types,registry:^Registry,skele
 }
 
 @(private="file")
-verify_animation_skeletons :: proc(view:Animation_View,types:^Types,path:string) -> string {
-    has_skel:=false
-    for &clip in view.clips {if clip.skeleton!={} {has_skel=true;break}}
-    if !has_skel {return ""}
-    assets_dir,found:=verify_assets_root(path)
-    if !found {return ""}
-    registry:Registry
-    if !registry_init(&registry,assets_dir,"",context.temp_allocator) {return ""}
-    defer registry_destroy(&registry)
-    if registry_scan(&registry)!=.None {return ""}
-    Cached_Skeleton :: struct {file:Asset,view:Skeleton_View,path:string,ok:bool}
+Cached_Skeleton :: struct {file:Asset,view:Skeleton_View,path:string,ok:bool}
+
+@(private="file")
+verify_skeleton :: proc(
+    skels:^map[base.Asset_Id]Cached_Skeleton,types:^Types,registry:^Registry,id:base.Asset_Id,
+) -> ^Cached_Skeleton {
+    if existing,seen:=&skels[id];seen {return existing}
+    entry:Cached_Skeleton
+    record,found:=registry_find(registry,id)
+    if found && record.state==.Asset && record.kind==KIND_SKELETON &&
+        registry_open(registry,record.path,&entry.file)==.None {
+        if view,err:=skeleton_view(&entry.file,types);err==.None {
+            entry.view,entry.path,entry.ok=view,record.path,true
+        } else {
+            asset_close(&entry.file)
+        }
+    }
+    skels[id]=entry
+    return &skels[id]
+}
+
+@(private="file")
+verify_animation_skeletons :: proc(view:Animation_View,types:^Types,registry:^Registry) -> string {
     skels:=make(map[base.Asset_Id]Cached_Skeleton,context.temp_allocator)
     defer for _,&entry in skels {if entry.ok {asset_close(&entry.file)}}
     for &clip,i in view.clips {
         if clip.skeleton=={} {continue}
-        entry,seen:=&skels[clip.skeleton]
-        if !seen {
-            loaded:Cached_Skeleton
-            if record,ok:=registry_find(&registry,clip.skeleton);ok && record.state==.Asset && record.kind==KIND_SKELETON {
-                if bytes,read_err:=registry_read(&registry,record.path,context.temp_allocator);read_err==.None {
-                    if asset_open(&loaded.file,bytes,context.temp_allocator)==.None {
-                        if sv,sv_err:=skeleton_view(&loaded.file,types);sv_err==.None {
-                            loaded.view,loaded.path,loaded.ok=sv,record.path,true
-                        } else {
-                            asset_close(&loaded.file)
-                        }
-                    }
-                }
-            }
-            skels[clip.skeleton]=loaded
-            entry=&skels[clip.skeleton]
-        }
+        entry:=verify_skeleton(&skels,types,registry,clip.skeleton)
         if entry.ok && !verify_clip_skeleton_binding(view,i,entry.view) {
             return fmt.tprintf("animation: clip '%s' has no bone tracks matching skeleton %s",base.text_get(clip.name[:]),entry.path)
         }

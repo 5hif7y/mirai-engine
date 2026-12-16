@@ -100,10 +100,14 @@ net_ik_authorize_and_revoke :: proc(t:^testing.T) {
     wrong,_:=address_relay(address_loopback(7350),stranger.public)
     testing.expect_value(t,host_connect_identity(first,server_id.public,claim,wrong),Error.Invalid)
 
-    // Only the third route in the server's introduction reaches the host.
-    testing.expect_value(t,host_connect_identity(first,server_id.public,claim,address_memory(5),address_memory(7),address_memory(6),address_memory(0)),Error.None)
+    // The only working route is in the second batch. It must carry the same claim and data.
+    targets:[CANDIDATES+1]Address
+    for &target,i in targets {target=address_memory(5+i)}
+    targets[CANDIDATES]=address_memory(0)
+    error:=host_connect_identity(first,server_id.public,claim,..targets[:])
+    testing.expect_value(t,error,Error.None)
     message_send(first,0,0,transmute([]u8)string("early"))
-    steps(&w,30,hosts,seen[:])
+    steps(&w,90,hosts,seen[:])
     testing.expect(t,seen[0].connected_count==1 && seen[1].connected_count==1)
     testing.expect_value(t,seen[0].authorization[0],Authorization{.Accept,.Member})
     testing.expect(t,seen[0].identity[0]==member.public && seen[1].identity[0]==server_id.public)

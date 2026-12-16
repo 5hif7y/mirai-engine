@@ -47,8 +47,6 @@ SWATCH_MATERIALS :: [?]string{
     "surfaces/paint/Lacquer.mat","surfaces/wood/Planks.mat","surfaces/glass/Stained glass.mat","surfaces/neon/Neon sign.mat",
 }
 
-THROWN_CUBE :: "characters/player/Thrown cube.prefab"
-
 THROWN_CUBE_SIZE :: f32(0.25) // m, the side of a thrown cube
 
 // On a body that opens doors, changes samples and throws cubes: they are
@@ -209,7 +207,8 @@ game_throw :: proc(players:^core.Table(Player),controls:Demo_Controls,spawner:sc
     for row in 0..<core.count(players) {
         e:=core.entity_at(players,row)
         if origin,aim,turn,aimed:=inp.aim(controls.aims,e);aimed && inp.pressed(controls.actions,e,.Throw) {
-            scene.spawn(spawner,THROWN_CUBE,{origin+aim*0.8,turn,THROWN_CUBE_SIZE},transient=true)
+            scene.spawn(spawner,"characters/player/Thrown cube.prefab",
+                        {origin+aim*0.8,turn,THROWN_CUBE_SIZE},transient=true)
             core.edit_at(players,row).thrown+=1
         }
     }

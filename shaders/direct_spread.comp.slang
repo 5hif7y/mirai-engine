@@ -116,7 +116,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         bool marked = own.x >= 1.5;
         float2 part = float2(spread_part(own.x), own.y);
         float2 sum = part, total = float2(1.0);
-        float n = SPREAD_WINDOW * float(min(max(params.samples, 1u), DIRECT_LIGHT_RAYS_MAX));
+        float n = SPREAD_WINDOW * float(params.samples);
         bool sun_even = params.even != 0u && spread_points[center].w < 1.5;
         float2 variance = float2(spread_variance(part.x, n), spread_variance(part.y, n));
         float3 position = spread_points[center].xyz;

@@ -14,6 +14,79 @@ import "mirai:std/base"
 // until geometry or textures of as many bytes as it would add went
 // (Scene_State.released).
 
+// Device usage includes installed textures, views, pools, pending copies,
+// driver allocations and other worlds. Only installed texture bytes can be
+// reclaimed by changing mip targets. Leave room for replacements and for
+// buffers still in flight. Sample once a frame and during large loads.
+@(private)
+Residency_Budget :: struct {
+	frame, installed: u64,
+	textures:         u64,
+	replacement:      u64, // room for replacements, including pending texture uploads
+	margin:           u64, // between replacement headroom and tight eviction
+	limited, tight:   bool,
+}
+
+RESIDENCY_STEP :: u64(64) << 20
+
+@(private)
+residency_upload_bytes :: proc "contextless" (r: ^Renderer) -> (bytes: u64) {
+	for &upload in r.textures.residency.uploads {
+		if upload.active {bytes += upload.bytes}
+	}
+	return
+}
+
+@(private)
+residency_headroom :: proc "contextless" (r: ^Renderer) -> u64 {
+	available := r.budget.replacement if r.budget.limited else max(u64)
+	return available - min(available, residency_upload_bytes(r))
+}
+
+// New allocations not yet reflected in the device sample.
+@(private)
+residency_spend :: proc "contextless" (r: ^Renderer, bytes: u64) {
+	r.budget.replacement -= min(r.budget.replacement, bytes)
+}
+
+@(private)
+residency_refresh :: proc(r: ^Renderer) {
+	b := &r.budget
+	if r.device == nil || b.frame == r.frame + 1 && r.textures.bytes < b.installed + RESIDENCY_STEP {return}
+	used, budget := rhi.device_memory(r.device)
+	residency_budget(r, used, budget)
+}
+
+@(private)
+residency_budget :: proc(r: ^Renderer, used, budget: u64) {
+	before := r.budget
+	b := Residency_Budget{frame = r.frame + 1, installed = r.textures.bytes, limited = budget > 0}
+	if b.limited {
+		reserve := min(budget / 8, 1 << 30)
+		// The device already sees pending uploads. Charge them once, at admission.
+		resident := used - min(used, residency_upload_bytes(r))
+		other := resident - min(resident, b.installed)
+		room := budget - reserve
+		free := budget - min(resident, budget)
+		b.replacement = free - min(free, reserve / 2)
+		b.textures = room - min(other, room)
+		// Shrink immediately. Let a block of headroom accumulate before
+		// promoting again, including when the driver frees a deferred copy.
+		if before.limited && b.textures > before.textures && b.textures - before.textures < RESIDENCY_STEP {
+			b.textures = before.textures
+		}
+		b.margin = reserve / 4
+		b.tight = used >= room if before.tight else used >= budget - reserve / 2 - b.margin
+	}
+	old, limited := texture_pool_room(r)
+	r.budget = b
+	now, capped := texture_pool_room(r)
+	if old != now || limited != capped {r.textures.residency.retarget = true}
+	if b.tight != before.tight {
+		r.scene.ray_cuts_stale, r.scene.geometry_dirty = true, true
+	}
+}
+
 POOL_SLACK_BYTES :: u64(256) << 20
 // The least that has to go before a size the GPU refused is asked for again.
 POOL_RETRY_BYTES :: u64(16) << 20
@@ -53,6 +126,11 @@ pool_gpu :: proc(s: ^Scene_State, pool: Mesh_Pool) -> (buffer: ^rhi.Buffer, coun
 	return
 }
 
+@(private)
+pool_capacity :: proc "contextless" (needed: u64) -> u64 {
+	return (needed + min(needed / 2, POOL_SLACK_BYTES) + 3) &~ u64(3)
+}
+
 // Room in the GPU buffer of a pool for more elements past its end. False
 // when the GPU has no memory for it; then nothing is added.
 @(private)
@@ -76,8 +154,7 @@ pool_room :: proc(r: ^Renderer, pool: Mesh_Pool, more: int) -> bool {
 	render_zone(r, "pool grow")
 	grown: rhi.Buffer
 	if s.pool_bytes_max == 0 || needed <= s.pool_bytes_max {
-		capacity := needed + min(needed / 2, POOL_SLACK_BYTES)
-		capacity = (capacity + 3) &~ u64(3)
+		capacity := pool_capacity(needed)
 		grown = rhi.buffer_create(r.device, {size = capacity, usage = usage, name = name})
 		if grown == 0 {grown = rhi.buffer_create(r.device, {size = needed, usage = usage, name = name})}
 	}
@@ -99,8 +176,10 @@ pool_room :: proc(r: ^Renderer, pool: Mesh_Pool, more: int) -> bool {
 		clear(&s.pool_dirty[pool])
 		range_add(&s.pool_dirty[pool], {0, u32(count)})
 	}
+	bytes := rhi.buffer_size(r.device, grown)
+	residency_spend(r, bytes)
 	if t := r.transfers; t != nil {
-		change := rhi.buffer_size(r.device, grown) - held
+		change := bytes - held
 		t.growth_bytes += change
 		transfer_event(r, .Growth, u32(pool), change)
 	}

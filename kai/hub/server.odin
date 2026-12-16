@@ -11,6 +11,7 @@ import "core:thread"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
+import wire "mirai:net"
 import "mirai:store"
 
 // The Kai server: the one authority of its orgs. It keeps who is in each org
@@ -43,15 +44,26 @@ CACHE_NAMESPACE :: "cache"
 KEY_FILE :: "key" // under the root, where the server's secrets are while options.key names no file
 
 Server_Options :: struct {
+    s3:S3_Config,
+    http_addr,web_root:string,
+    public_play:string,
+    play_port:int, // 0: disabled, -1: choose a free TCP port
+    trusted_proxy:kai.Ip,
+    release_open:bool,
+    release_allow:[]kai.Key,
+    release_max_bytes:i64, // per artifact
+    release_quota:i64, // sealed and staging bytes together
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
     host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
     port:int,     // 0: kai.KAI_PORT; -1: one the system chooses
     open:bool,    // anyone may make an org, else only who holds the operator's secret (open.odin)
-    open_quota:i64, // bytes the repositories of an org made freely on an open server may hold; 0: OPEN_QUOTA
+    open_quota:i64, // override for self-service Free orgs
     max_orgs:int, // 0: ORGS_DEFAULT
-    quota:i64,    // bytes the repositories of one org may hold, but of one made freely on an open server; 0: no bound
-    cache_quota:i64, // bytes the cache of one org may hold, past which a Put is refused until a sweep forgets the outputs asked for longest ago, down to CACHE_LOW percent; 0: no bound
+    quota:i64, // override for operator-created Free orgs
+    free_quota,pro_quota,pro_cache_quota,pro_relay_quota:i64,
+    relay_enabled:bool,
+    billing:Billing_Config,
     cache_ttl:time.Duration, // an output of a cache nobody asked for this long goes at the next sweep; 0: CACHE_TTL_DAYS
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
     idle:time.Duration, // 0: IDLE_SECONDS
@@ -65,8 +77,21 @@ Server_Options :: struct {
 }
 
 Server :: struct {
+    fence:sync.RW_Mutex,
+    accounts:Accounts,
+    billing_lock:sync.Mutex,
+    membership_lock:sync.Mutex, // membership changes and device bindings
+    matches:Match_Service,
+    http:Play_Http,
+    play:Service_Listener,
     options:Server_Options,
     root:string,
+    objects:Object_Store,
+    s3:S3_Client,
+    release_lock:sync.Mutex, // staging files and release_used
+    sealing:map[Object_Key]bool,
+    staged:map[kai.Key]Stage_Usage,
+    release_used:i64, // -1 until measured
     identity:kai.Identity,
     operator:[32]u8,        // the secret that lets its holder make an org
     folder:Folder,
@@ -78,6 +103,7 @@ Server :: struct {
     members_read:time.Tick,
     lock:sync.Mutex,        // of what follows
     slots:[]Slot,
+    ddc_peers:map[int]DDC_Peer, // watching slot, under lock
     threads:[]^thread.Thread, // the connection thread of each slot, joined by the accept thread, then by server_stop
     orgs:map[kai.Org_Id]^Org_Stores,
     senders:map[Sender]int, // connections of a device that send to a repository now (upload_goes_on)
@@ -93,7 +119,26 @@ Server :: struct {
 
 // Opens the server's state under options.root and starts listening.
 server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.allocator) -> (why:string,ok:bool) {
-    sv^={options=options,allocator=allocator}
+    sv^={options=options,allocator=allocator,release_used=-1}
+    cfg:=&sv.options
+    if cfg.free_quota<0 || cfg.pro_quota<0 || cfg.pro_cache_quota<0 ||
+       cfg.pro_relay_quota<0 || cfg.billing.grace_seconds<0 ||
+       cfg.billing.grace_seconds>36500*86400 || cfg.quota<0 || cfg.open_quota<0 {
+        return "invalid plan limits",false
+    }
+    if cfg.free_quota==0 {cfg.free_quota=OPEN_QUOTA}
+    if cfg.pro_quota==0 {cfg.pro_quota=100<<30}
+    if cfg.pro_cache_quota==0 {cfg.pro_cache_quota=20<<30}
+    if cfg.pro_relay_quota==0 {cfg.pro_relay_quota=10<<30}
+    if cfg.billing.grace_seconds==0 {cfg.billing.grace_seconds=7*86400}
+    if options.play_port < -1 || options.play_port>65535 ||
+       options.public_play!="" && !wire.play_service_valid(options.public_play) {
+        return "invalid --play-port or --public-play address",false
+    }
+    if options.release_max_bytes<0 || options.release_max_bytes>kai.RELEASE_BYTES_MAX ||
+       options.release_quota<0 {return "invalid release byte limit",false}
+    if options.release_max_bytes==0 {sv.options.release_max_bytes=2<<30}
+    if options.release_quota==0 {sv.options.release_quota=32<<30}
     if sv.options.max_orgs<=0 {sv.options.max_orgs=ORGS_DEFAULT}
     if sv.options.stop<=0 {sv.options.stop=STOP_SECONDS*time.Second}
     if sv.options.connections<=0 {sv.options.connections=SERVER_CONNECTIONS}
@@ -106,12 +151,22 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         server_free(sv)
         return why,false
     }
+    if !objects_open(sv,options.s3) {return fail(sv,"invalid R2 configuration")}
     if why:=server_secrets(sv);why!="" {return fail(sv,why)}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
+    if !accounts_open(&sv.accounts,sv.root) {
+        return fail(sv,"cannot open accounts.db with schema version 2")
+    }
     sv.backing=folder_backing(&sv.folder)
+    sv.backing.accounts={&sv.accounts,account_resolve}
     sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
+    sv.sealing=make(map[Object_Key]bool,allocator)
+    sv.staged=make(map[kai.Key]Stage_Usage,allocator)
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
+    if sv.matches.live,me=make([]Match_Live,1024,allocator);me!=nil {
+        return fail(sv,"memory ran out")
+    }
     if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
     if sv.threads,me=make([]^thread.Thread,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
     address:net.Address=net.IP4_Any
@@ -179,12 +234,23 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         net.close(sv.listener)
         return fail(sv,"the server's thread does not start: memory ran out")
     }
+    if options.play_port!=0 &&
+       !service_start(&sv.play,sv,{address,max(0,options.play_port)},play_run) {
+        server_stop(sv)
+        return "cannot bind --play-port",false
+    }
+    if options.http_addr!="" && !http_start(sv) {
+        server_stop(sv)
+        return "cannot bind --http-addr or open --web-root",false
+    }
     if sv.options.sweeps {
         sv.sweeper=thread.create_and_start_with_poly_data(sv,proc(sv:^Server) {
             defer kai.thread_end()
             if sv.options.sweep_reclaim {
                 free_all(context.temp_allocator)
+                sync.rw_mutex_shared_lock(&sv.fence)
                 server_sweep(sv)
+                sync.rw_mutex_shared_unlock(&sv.fence)
             }
             for {
                 for waited:=time.Duration(0);waited<SWEEP_SECONDS*time.Second;waited+=RECEIVE_SLICE {
@@ -192,7 +258,9 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
                     time.sleep(RECEIVE_SLICE)
                 }
                 free_all(context.temp_allocator)
+                sync.rw_mutex_shared_lock(&sv.fence)
                 server_sweep(sv)
+                sync.rw_mutex_shared_unlock(&sv.fence)
             }
         },server_context(sv))
     }
@@ -220,6 +288,19 @@ server_secrets :: proc(sv:^Server) -> (why:string) {
     return "the server's key does not read: give this user access to its file (--key)"
 }
 
+@(private)
+wake_listener :: proc(listener:net.TCP_Socket,port:int) {
+    // Connect to the bound address or the loopback of its family to wake accept.
+    wake:=net.Endpoint{net.IP4_Loopback,port}
+    if bound,be:=net.bound_endpoint(listener);be==nil {
+        switch a in bound.address {
+        case net.IP4_Address: if a!=net.IP4_Any {wake.address=a}
+        case net.IP6_Address: wake.address=a==net.IP6_Any?net.IP6_Loopback:a
+        }
+    }
+    if s,e:=net.dial_tcp_from_endpoint(wake);e==nil {net.close(s)}
+}
+
 // Stops the server: it admits nobody more, each connection ends once the
 // request it serves is answered, one that uploads once its Put_End is, and
 // after options.stop what still runs is cut. Then it waits for every thread
@@ -234,15 +315,9 @@ server_stop :: proc(sv:^Server) {
     }
     sync.mutex_unlock(&sv.lock)
     pause_stop(sv)
-    // The accept wakes for a connection to where it listens: its own address, or this machine's of that family.
-    wake:=net.Endpoint{net.IP4_Loopback,sv.port}
-    if bound,be:=net.bound_endpoint(sv.listener);be==nil {
-        switch a in bound.address {
-        case net.IP4_Address: if a!=net.IP4_Any {wake.address=a}
-        case net.IP6_Address: wake.address=a==net.IP6_Any?net.IP6_Loopback:a
-        }
-    }
-    if s,e:=net.dial_tcp_from_endpoint(wake);e==nil {net.close(s)}
+    http_stop(sv)
+    service_stop(&sv.play)
+    wake_listener(sv.listener,sv.port)
     thread.join(sv.accept)
     thread.destroy(sv.accept)
     net.close(sv.listener)
@@ -291,8 +366,13 @@ server_free :: proc(sv:^Server) {
     }
     delete(sv.orgs)
     delete(sv.senders)
+    delete(sv.sealing)
+    if sv.objects.close!=nil {sv.objects.close(sv.objects.data)}
+    delete(sv.staged)
+    accounts_close(&sv.accounts)
     delete(sv.members)
     delete(sv.slots,sv.allocator)
+    delete(sv.matches.live,sv.allocator)
     delete(sv.threads,sv.allocator)
     delete(sv.open.made)
     folder_destroy(&sv.folder)
@@ -388,6 +468,7 @@ slot_end :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     sync.mutex_lock(&sv.lock)
     socket:=sv.slots[slot].socket
     org,hosted:=sv.slots[slot].watch_org,sv.slots[slot].live.repo
+    ddc_peers_drop(sv,slot)
     sv.slots[slot]={}
     sync.cond_broadcast(&sv.ended)
     sync.mutex_unlock(&sv.lock)
@@ -414,6 +495,8 @@ Caller :: struct {
     put_chunks:u32,      // kept since the last Put_End
     put_bytes:u64,
     put_refusal:kai.Refusal, // the first refusal since the last Put_End
+    release:Release_Upload,
+    release_access:authority.Release_Access,
     upload:Sending,      // what it sends that no ref it wrote names yet
     outbox:^Outbox,      // once it watches
     guest:bool,          // its device is a member of no org and used no token: it holds a guest's seat
@@ -436,8 +519,11 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     // Once proved, the limits are the key's: one key holds few connections,
     // and the devices that are members of no org hold few seats together and
     // fewer from one address, so the seats of members are never theirs.
+    sync.rw_mutex_shared_lock(&sv.fence)
     member:=server_member(sv,c.peer)
     sync.mutex_lock(&sv.lock)
+    // Check and install under the same lock as revoke's slot scan.
+    _,revoked:=authority.resolve(sv.backing.accounts,c.peer)
     same,guests,near:=0,0,0
     for x in sv.slots {
         if !x.open || x.c==nil {continue}
@@ -447,9 +533,10 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
             if x.address==sv.slots[slot].address {near+=1}
         }
     }
-    admitted:=same<CONNECTIONS_PER_KEY && (member || guests<sv.options.guests && near<sv.options.guests_per_address)
+    admitted:=!revoked && same<CONNECTIONS_PER_KEY && (member || guests<sv.options.guests && near<sv.options.guests_per_address)
     if admitted {sv.slots[slot].proved,sv.slots[slot].c,sv.slots[slot].guest=true,c,!member}
     sync.mutex_unlock(&sv.lock)
+    sync.rw_mutex_shared_unlock(&sv.fence)
     if !admitted {return}
     kai.conn_patience(c,RECEIVE_SLICE)
     se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,guest=!member}
@@ -590,7 +677,22 @@ whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
 // a chunk that is not its address, a send that failed.
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
+    sv:=se.sv
+    sync.rw_mutex_shared_lock(&sv.fence)
+    defer sync.rw_mutex_shared_unlock(&sv.fence)
+    membership:=kind==.Org_Create || kind==.Member_Set || kind==.Member_Remove ||
+                kind==.Invite_Redeem
+    if membership {sync.mutex_lock(&sv.membership_lock)}
+    defer {if membership {sync.mutex_unlock(&sv.membership_lock)}}
+    if sync.atomic_load(&se.c.closed) {return false}
+    if kind>=.Account_Register && kind<=.Friend_Invites_Poll {
+        return request_account(se,kind,id,r)
+    }
+    if kind>=.Release_Upload_Begin && kind<=.Release_List {
+        return request_release(se,kind,id,r)
+    }
     org:=kai.read_value(r,kai.Org_Id)
+    if kind==.Org_Plan_Get || kind==.Org_Plan_Set {return request_plan(se,kind,id,org,r)}
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
          .Ephemeral_Set,.Ephemeral_List,.Ephemeral_Drop,
@@ -607,7 +709,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,org,r)}
         return request_storage(se,kind,id,org,r)
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
-    case .Org_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,org,r)
+    case .Cache_Holds,.Cache_Sources,.Org_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,org,r)
     case .Session_Echo_Token,.Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,org,r)
     case .Session_Relay: return request_relay(se,id,org,r)
     case .Session_Data: return id==0 && relay_packet(se,org,r)

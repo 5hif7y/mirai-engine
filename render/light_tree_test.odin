@@ -175,7 +175,7 @@ the_light_tree_is_refit_while_each_light_keeps_its_kind :: proc(t: ^testing.T) {
 	lights: [100]Light_Desc
 	for &light, i in lights {light = {position = {f32(i % 10) * 2, 1, f32(i / 10) * 2}, color = {1, 1, 1}, intensity = 10, range = 4, radius = 0.05, indirect = 1, scattering = 1}}
 	uploaded :: proc(s: ^Scene_State) {
-		s.lights_dirty = false
+		s.lights_dirty, s.light_grid_stale = false, false
 		clear(&s.light_ranges)
 		clear(&s.light_node_ranges)
 	}
@@ -190,6 +190,7 @@ the_light_tree_is_refit_while_each_light_keeps_its_kind :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.light_revision, revision)
 	testing.expect(t, !s.lights_dirty && len(s.light_ranges) == 1 && s.light_ranges[0] == Pool_Range{42, 1}, "the light that changed goes alone")
 	testing.expect(t, len(s.light_node_ranges) > 0 && s.light_node_ranges[0].count < u32(len(s.light_tree)), "and the nodes above it")
+	testing.expect(t, s.light_grid_stale)
 	testing.expect_value(t, s.lights[42].position_range.x, lights[42].position.x)
 	seen: [100]int
 	outside, _ := light_tree_faults(s.light_tree[:], seen[:])
@@ -252,6 +253,7 @@ the_light_tree_is_refit_while_each_light_keeps_its_kind :: proc(t: ^testing.T) {
 	testing.expect(t, !reached, "the traversals of shadows do not meet it")
 	lights[7].intensity = 20
 	scene_lights_given(r, lights[:99], {}, {})
+	testing.expect(t, !s.light_grid_stale, "a shadowless refit leaves the grid in place")
 	testing.expect(t, s.light_revision == revision + 4 && !s.lights_dirty && len(s.light_node_ranges) == 1 && s.light_node_ranges[0] == Pool_Range{root, 1}, "it refits alone")
 	uploaded(s)
 	// While every light casts none, the root of those that do stands for none.
@@ -404,5 +406,28 @@ the_grid_of_the_lights_fits_its_rows_however_far_they_reach :: proc(t: ^testing.
 		grid := light_grid_place(lights[:])
 		testing.expectf(t, grid.rows > 0 && grid.rows <= LIGHT_GRID_ROWS_MAX, "range %v: %d rows", range, grid.rows)
 		testing.expectf(t, grid.size.x >= 1 && grid.size.y >= 1 && grid.size.z >= 1 && grid.cell >= LIGHT_GRID_CELL, "range %v: %v cells of %v m", range, grid.size, grid.cell)
+	}
+}
+
+@(test)
+the_light_grid_reserves_a_cursor_and_only_entries_that_cast :: proc(t: ^testing.T) {
+	lights: [2]Gpu_Light
+	for &l in lights {l.position_range = {0.5,0.5,0.5,0.25}; l.direction_cone.w = GPU_LIGHT_POINT}
+	for &c in ([]struct {shadowless: [2]bool, entries: int}{
+		{{false,false}, 2}, {{true,false}, 1}, {{false,true}, 1}, {{true,true}, 0},
+	}) {
+		grid := light_grid_place(lights[:], c.shadowless[:])
+		expected := 1 + 2 * LIGHT_GRID_WEIGHT_ROWS + 1 + c.entries if c.entries > 0 else 0
+		testing.expect_value(t, grid.rows, expected)
+	}
+}
+
+@(test)
+direct_rays_follow_the_number_of_strata_of_the_filter :: proc(t: ^testing.T) {
+	for c in ([]struct {samples, half, full: u32}{
+		{0,1,1}, {1,1,1}, {7,1,4}, {9,1,4}, {15,2,4}, {19,3,4}, {31,4,4}, {max(u32),4,4},
+	}) {
+		testing.expect_value(t, direct_light_rays(c.samples, true), c.half)
+		testing.expect_value(t, direct_light_rays(c.samples, false), c.full)
 	}
 }

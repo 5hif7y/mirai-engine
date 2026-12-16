@@ -24,6 +24,7 @@ import wire "mirai:net"
 // and that player. input.Seat knows only that its actions come from another end.
 @(component,description="Server: the connection of the player of another end who plays at this seat, and that player, whose seat it is again when it connects again.")
 Net_Seat :: struct {
+    profile:Guest_Profile `mirai:"transient,readonly"`,
     connection:Connection `mirai:"transient,readonly"`, // 0 while its player is away
     player:u64 `mirai:"readonly,hidden"`,              // the hash of the secret its player presents
 }
@@ -62,7 +63,7 @@ server_seats :: proc(
         // The seat its player left; off only if the network turned it off.
         if seat:=seat_waiting(nets,connections,entry.player);seat!=core.NONE {
             net:=(^Net_Seat)(core.raw_find(core.raw(nets),type_info_of(Net_Seat),seat))^
-            net.connection=entry.connection
+            net.connection,net.profile=entry.connection,entry.profile
             core.add(nets,seat,net)
             // Loaded from a save, it knows again that its player is at another end.
             if value:=(^input.Seat)(core.raw_find(core.raw(seats),type_info_of(input.Seat),seat));value!=nil && !value.remote {
@@ -78,7 +79,8 @@ server_seats :: proc(
         }
         seat:=core.create(es)
         core.add(seats,seat,input.Seat{remote=true})
-        core.add(nets,seat,Net_Seat{connection=entry.connection,player=entry.player})
+        core.add(nets,seat,Net_Seat{connection=entry.connection,player=entry.player,
+                                    profile=entry.profile})
         // Every client sees the players, and the player of a connection stays when the scene changes.
         replicate:=REPLICATE_DEFAULT
         replicate.audience=.Always
@@ -103,7 +105,8 @@ server_seats :: proc(
         }
         // A connection that left: its seat waits for its player, or goes.
         if value.player!=0 && waits>=0 {
-            core.staged(nets,seat).connection=0
+            waiting:=core.staged(nets,seat)
+            waiting.connection,waiting.profile=0,{}
             absent(absents,disabled,seat,time.tick+u64(max(waits,1)))
             continue
         }

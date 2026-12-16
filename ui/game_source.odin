@@ -43,6 +43,9 @@ Draw_Node :: struct {
     rect:Rect,         // in layout units
     fill,stroke,track,knob,mark:Color,
     text:Text_Style,
+    // The corners of its style, clockwise from top left, as draw_rounded_corners and
+    // Shape_Style.radii take them: above zero the radius that rounds one, below zero
+    // minus the leg of the chamfer that cuts it. Take abs of one used as a length.
     radius:[4]f32,
     stroke_width:f32,
     data:[]u8,         // of the field the node binds as its value; nil: it binds none

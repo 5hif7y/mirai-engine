@@ -6,36 +6,40 @@ scenario, exploration or filmstrip and report violations you can replay.
 
 ## Audit gate
 
-Run a one-command preflight before handing a build to a player:
-
 ```bash
 mirai play audit . --ticks 60 --copy                 # headless Play + play.audit (+ --explore)
 mirai rpc --project . scene.audit '{"world":"Auto"}' # static scene flags & fixes
 mirai rpc --project . play.audit '{"ticks":60,"frame_ms_budget":16.7}'
 ```
 
-Both RPC calls return `{passed, flags: [{severity, area, code, entity, message, fix}], summary}`.
-Both flag a material, effect or post-process layer whose program the shaders do not have
-(`material.program_missing`, `render.particle_program`, `render.post_process_program`): it draws
-nothing and reports nothing else. They flag a mesh enlarged uniformly by more than 30 times
-(`render.scale_far`), a scale more than 10 times above or below the median for the same mesh
-(`render.scale_odd`), and an attachment whose drawn box is farther from its
-bone than a quarter of its size (`animation.attachment_far`).
+Both audits return `passed:false` on any error. `total_errors`, `total_warnings` and `total_info`
+count all findings. `flags` holds up to 64, prioritizing errors over warnings, then info.
+`truncated` counts omitted findings. Each flag gives severity, area, code, entity, message and fix.
+`summary.camera_player_distance` gives meters from active camera to focused body when both exist.
 
-`play.audit` adds live UI cursor-capture and keyboard-focus checks, NaN/stuck checks, GPU/CPU
-frame budget checks and, with a GPU, the frame of the game measured:
+- `material.program_missing`, `render.particle_program` and `render.post_process_program` mean
+  a missing shader program prevents drawing.
+- `render.scale_far` flags uniform enlargement over 30x. `render.scale_odd` flags a scale over
+  10x above or below the median for that mesh.
+- `render.vram_spilled` warns at 90% of the GPU budget and errors on spill to system RAM.
+- `render.placeholder_mesh` flags likely placeholder art using the default untextured cube.
+- `render.shadow_lights_many` warns above 16 shadow-casting point and spot lights.
+- `animation.attachment_far` flags a box over a quarter of its size away from its bone.
+- `animation.character_binding` flags missing clips or bone tracks incompatible with the skeleton.
+- `interaction.invalid_reach` warns about nonpositive reach. Valid cone pickups need no collider.
 
-- mostly crushed black or clipped white (`render.frame_dark`: 90 % under 0.02 linear;
-  `render.frame_blown`: half of it clipped with a near-white median);
-- the window clipped white while the same view metered at once is not: the exposure starts at its
-  floor and the first frames of Play are white (`render.exposure_adapting`);
-- `render.effect_unseen` when an effect covers at least 64 projected pixels but removing it
-  changes fewer than 16 pixels above the threshold in the 256-wide frame. The report separates
-  color coverage from pixels covered only by distortion. Check refraction against an edge.
+`play.audit` also checks cursor capture, keyboard focus, NaNs, stuck players and CPU/GPU budgets.
+With a GPU it measures the frame. During stepped playback it checks animation.
 
-`animation.rig_frozen` checks pose changes within a playing rig. `animation.bone_snap` measures
-one-tick motion relative to the carrier or the free rig itself. Compare flagged ticks with the
-source clip in that frame of reference. Resolve errors before handoff even when scenarios pass.
+- `render.frame_dark` flags 90% below 0.02 linear. `render.frame_blown` flags half the frame
+  clipped with a near-white median. `render.exposure_adapting` means the window starts clipped
+  white while the same view metered immediately looks normal.
+- `render.effect_unseen` means an effect covers at least 64 projected pixels but removing it
+  changes fewer than 16 pixels above threshold in a 256-wide frame. Check color and distortion
+  separately, testing refraction against an edge.
+- `animation.static_clip_playing` identifies playback of a single pose. `animation.rig_frozen`
+  flags a motionless rig. Compare `animation.bone_snap` with one tick of source motion relative
+  to the carrier or free rig. Resolve errors even when scenarios pass.
 
 ## Explore
 
@@ -49,23 +53,19 @@ mirai rpc --project . play.stop
 ```
 
 - `mirai rpc --project . describe play.explore` lists its params and the results.
-- `mode` `World`: the seat goes with its actions to the cells of the world it has been in the
-  least, each as a [drive](scenario.md#drive) goes to a position: along the navigation meshes,
-  over gaps and around what blocks it. `Ui`: it presses every button it sees with the pointer,
-  goes back with Escape and follows the pages it reaches. `seed` varies the walk.
-- `World` finds the action that moves (an `Axis2` bound to keys or the left stick) and the one
-  that jumps (`Space` or the south button); name them with `move` and `jump` when it cannot.
-  `input.get` lists the actions.
+- `World` uses [drive](scenario.md#drive) to visit the least explored cells, navigating gaps
+  and obstacles. `Ui` clicks visible buttons and follows pages, using Escape to go back.
+  Change `seed` to vary the walk.
+- `World` detects movement (`Axis2` on keys or left stick) and jump (Space or south button).
+  If detection fails, set `move` and `jump` to action names from `input.get`.
 - It arms the monitors itself when none are armed (stuck, falling, non-finite, problems).
 
 ## Read the result
 
-- `stopped` says why it ended (`describe` lists the reasons). `Ticks`: its time ran out; raise
-  `for` for more coverage. `Ui_Covered`: every button it reached was pressed, done. `No_Body`: the
-  seat drives nothing, so there is no `Spawn_Point` or prefab. `Blocked_By_Ui`: a modal screen
-  that nothing closes, a menu bug.
-- `cells`: places of the world it stood in. A level it cannot cross shows fewer cells than you
-  expect; compare seeds.
+- `stopped` gives the reason. For `Ticks`, raise `for`. `Ui_Covered` means every reachable
+  button was pressed. For `No_Body`, check the seat's `Spawn_Point` and prefab. For
+  `Blocked_By_Ui`, check how to dismiss the modal screen.
+- Compare visited `cells` across seeds to find areas the player cannot reach.
 - `activated` and `never`: buttons pressed, and buttons seen or laid out and never pressed
   (disabled, hidden or behind a page it could not reach). Each is `screen|node`.
 - `exits`: each time a button asked the game to quit. The bot holds the request and goes on, so

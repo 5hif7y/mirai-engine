@@ -257,6 +257,62 @@ set_commits_each_storage_destination_and_rejects_invalid_writes :: proc(t:^testi
     }
 }
 
+// A use names its value keys with one flag: those it leaves unset keep what the root of its
+// widget has, whichever of them it sets.
+@(test)
+a_use_that_sets_one_value_keeps_the_others_of_its_widget :: proc(t:^testing.T) {
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001",
+        "nodes":[{"kind":"Progress","name":"meter","range":[0,22,0],"segments":4}]}`}
+    widget,_,ok:=tree_source_read(&reading)
+    if !testing.expect(t,ok,reading.problem) {return}
+    for c in ([]struct{segments:u8,range:[3]f32,fields:Node_Fields,want_segments:u8,want_range:[3]f32}{
+        {0,{},{},4,{0,22,0}},
+        {22,{},{.Values},22,{0,22,0}},
+        {0,{0,100,0},{.Values},4,{0,100,0}},
+        {1,{5,9,0},{.Values},1,{5,9,0}},
+        {0,{},{.Values},4,{0,22,0}},
+    }) {
+        texts:=make([dynamic]u8,context.temp_allocator)
+        nodes:=[1]Tree_Node{tree_node_record(&texts,-1,{kind=.Component,name="hull",component=1,
+            segments=c.segments,range=c.range,component_fields=c.fields})}
+        component:=tree_component_record("meter",0,0)
+        component.widget={1,1}
+        linked,valid:=tree_link({text=texts[:],nodes=nodes[:],components=[]Tree_Component{component}},[]Tree_Data{widget})
+        if !testing.expectf(t,valid,"%v does not link",c) {continue}
+        tree:Widget_Tree
+        if !testing.expectf(t,tree_load(&tree,linked,{}),"%v does not load",c) {continue}
+        testing.expectf(t,tree.nodes[0].kind==.Progress && tree.nodes[0].segments==c.want_segments && tree.nodes[0].range==c.want_range,
+            "%v gives %d segments over %v",c,tree.nodes[0].segments,tree.nodes[0].range)
+        tree_destroy(&tree)
+    }
+    // Every key of the group alone, over a node that has them all.
+    texts:=make([dynamic]u8,context.temp_allocator)
+    full:=tree_node_record(&texts,-1,{kind=.Box,index=3,count=4,segments=5,value="on",back=true,limit=6,delay=0.5,range={1,2,0},particle={7,8},draw="map"})
+    full.set_first,full.set_count=2,3
+    for key in 0..<11 {
+        v:Tree_Node
+        want:=full
+        switch key {
+        case 0: v.index=9;want.index=9
+        case 1: v.count=9;want.count=9
+        case 2: v.segments=9;want.segments=9
+        case 3: v.value={1,1};want.value={1,1}
+        case 4: v.limit=9;want.limit=9
+        case 5: v.delay=9;want.delay=9
+        case 6: v.range={0,9,0};want.range={0,9,0}
+        case 7: v.particle={9,9};want.particle={9,9}
+        case 8: v.draw={2,1};want.draw={2,1}
+        case 9:
+            v.set_first,v.set_count,v.locals[.Values]=5,1,{first=1,count=2,owner=3}
+            want.set_first,want.set_count,want.locals[.Values]=5,1,{first=1,count=2,owner=3}
+        case 10: // nothing set
+        }
+        node:=full
+        tree_node_patch(&node,{.Values},&v)
+        testing.expectf(t,node==want,"key %d: the patch changed more than it set",key)
+    }
+}
+
 @(test)
 caller_set_and_widget_binding_keep_their_declaring_scopes :: proc(t:^testing.T) {
     reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001","state":{"enabled":true},

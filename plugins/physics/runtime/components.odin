@@ -19,10 +19,10 @@ Body_Locks :: bit_set[Body_Lock;u8]
 
 // The body of the entity. The simulation owns the Transform of every entity
 // that has one: to move it the game pushes a request (teleport, move_kinematic).
-@(component,locks="core.Transform",description="A simulated rigid body with mass, damping and motion settings. Its colliders define the physical shape.")
+@(component,locks="core.Transform",description="A simulated rigid body. Set mass to 0 to derive it from collider density. A positive mass sets the total in kg without changing fluid displacement. For neutral buoyancy, match the mass of fluid displaced when fully submerged.")
 Rigid_Body :: struct {
     type:Body_Type,
-    mass:f32 `mirai:"min=0,unit=kg"`, // 0: from the density of the colliders
+    mass:f32 `mirai:"min=0,unit=kg"`, // 0 uses collider density. Mass never sets displaced volume.
     inertia:[3]f32 `mirai:"min=0,unit=kg m2"`, // optional principal local inertia override; zero: from the colliders
     linear_damping:f32 `mirai:"min=0"`,
     angular_damping:f32 `mirai:"min=0"`,

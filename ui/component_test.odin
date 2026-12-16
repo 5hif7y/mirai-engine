@@ -341,3 +341,24 @@ component_namespaces_preserve_unnamed_node_ids_and_long_root_names :: proc(t:^te
     testing.expect(t,tree_load(&tree,{text=texts[:],nodes=held[:],components=components[:],component_nodes=component_nodes[:]},{}))
     tree_destroy(&tree)
 }
+
+@(test)
+style_warnings_respect_variants_and_combined_state_rules :: proc(t:^testing.T) {
+    styles:=[]Node_Style{{shadow=true,shadow_color={0,0,0,255}}}
+    rules:=[]Tree_Style_Variant{
+        tree_variant_record(0,"",{.Selected},{fields={.Fill,.Text_Color},values={fill=WHITE}}),
+        tree_variant_record(0,"",{.Focused},{fields={.Fill}}),
+        tree_variant_record(0,"badge",{},{fields={.Fill},values={fill=WHITE}}),
+        tree_variant_record(0,"badge",{.Selected,.Focused},{fields={.Text_Color},values={text={color=WHITE}}}),
+    }
+    tree:Widget_Tree
+    if !testing.expect(t,tree_load(&tree,{styles=styles,variants=rules},{})) {return}
+    defer tree_destroy(&tree)
+    for c in ([]struct{variant:string,text,shadow:bool,states:Style_States}{
+        {"",false,false,{.Focused}},{"",true,true,{.Focused}},{"badge",false,false,{}},
+    }) {
+        shadow,states:=tree_style_warnings(&tree,0,style_variant(c.variant),c.text)
+        testing.expect_value(t,shadow,c.shadow)
+        testing.expect_value(t,states,c.states)
+    }
+}

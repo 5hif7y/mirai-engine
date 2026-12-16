@@ -1,0 +1,162 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:testing"
+import "mirai:cook/build"
+import ka "mirai:cook/kai"
+import "mirai:kai"
+import "mirai:kai/hub"
+import "mirai:kai/remote"
+import "mirai:project"
+import "mirai:std/base"
+import "mirai:store"
+
+@(test)
+release_local_game :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    folder:=base.test_folder(t,"local-release")
+    owner:=project.path(folder,"project",allocator=a)
+    ship:=project.path(folder,"ship",allocator=a)
+    machine:=project.path(folder,"store",allocator=a)
+    install:=project.path(folder,"installed",allocator=a)
+    m:=project.manifest_default("Pilot")
+    for dir in ([]string{owner,ship}) {
+        testing.expect(t,os.make_directory_all(dir)==nil)
+        path:=project.path(dir,project.PROJECT_FILE,allocator=a)
+        testing.expect(t,project.manifest_write(path,&m).code==.None)
+    }
+    sv:hub.Server
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,release_open=true,
+        root=project.path(folder,"server",allocator=a)})
+    if !testing.expectf(t,started,"%s",why) {return}
+    defer hub.server_stop(&sv)
+    server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    exe:="Pilot"+project.EXECUTABLE_SUFFIX
+    bin:=project.path(ship,exe,allocator=a)
+    testing.expect(t,os.write_entire_file(bin,"one",os.perm(0o755))==nil)
+    run :: proc(t:^testing.T,owner,machine:string,args:..string) -> Release_Result {
+        options:=make([dynamic]string,context.temp_allocator)
+        append(&options,..args)
+        append(&options,"--project",owner)
+        verb,dir,_,p,ok:=release_parse(options[:])
+        if !testing.expect(t,ok && dir==owner) {return {}}
+        r,why:=release_run("",owner,machine,verb,p)
+        testing.expectf(t,why=="","%s: %s",verb,why)
+        return r
+    }
+    first:=run(t,owner,machine,"publish","--shipped",ship,"--server",server,"--visibility","public")
+    if !testing.expect(t,len(first.game_id)==32 && first.can_play) {return}
+    status:=run(t,owner,machine,"status")
+    testing.expect(t,status.action=="Play Build" && !status.update_needed)
+    bindings:=project.path(owner,"game","shaders",allocator=a)
+    testing.expect(t,os.make_directory_all(bindings)==nil)
+    generated:=project.path(bindings,"shaders_gen.odin",allocator=a)
+    testing.expect(t,os.write_entire_file(generated,"generated")==nil)
+    testing.expect(t,!run(t,owner,machine,"status").update_needed)
+    leak:=project.path(ship,"private.odin",allocator=a)
+    testing.expect(t,os.write_entire_file(leak,"source")==nil)
+    _,rejected:=release_run("",owner,machine,"publish",{shipped=ship})
+    testing.expect(t,rejected!="" && run(t,owner,machine,"list").release_id==first.release_id)
+    testing.expect(t,os.remove(leak)==nil)
+    testing.expect(t,os.write_entire_file(bin,"two")==nil)
+    changed:=run(t,owner,machine,"status")
+    testing.expect(t,changed.action=="Update Game" && changed.can_play)
+    second:=run(t,owner,machine,"publish","--shipped",ship)
+    testing.expect(t,second.game_id==first.game_id && second.release_id!=first.release_id)
+    testing.expect(t,os.write_entire_file(bin,"unpublished")==nil)
+    play:=run(t,owner,machine,"play","--install-root",install,"--no-launch")
+    if !testing.expect(t,play.release_id==second.release_id && os.is_dir(play.saves_dir)) {return}
+    installed:=project.path(play.installed_dir,exe,allocator=a)
+    bytes,e:=os.read_entire_file(installed,a)
+    testing.expect(t,e==nil && string(bytes)=="two")
+    again:=run(t,owner,machine,"play","--install-root",install,"--no-launch")
+    testing.expect_value(t,again.installed_dir,play.installed_dir)
+    testing.expect(t,os.write_entire_file(installed,"tampered")==nil)
+    _,bad:=release_run("",owner,machine,"play",{install_root=install,no_launch=true})
+    testing.expect(t,bad!="")
+    back:=run(t,owner,machine,"rollback",first.release_id)
+    testing.expect(t,back.release_id==first.release_id && back.update_needed)
+    list:=run(t,owner,machine,"list")
+    testing.expect(t,list.release_id==first.release_id && len(list.releases)==2)
+    testing.expect(t,!ka.project_exists(owner))
+}
+
+@(test)
+release_account_publishes_across_devices :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    root:=base.test_folder(t,"release-devices")
+    owner:=project.path(root,"project",allocator=a)
+    ship:=project.path(root,"ship",allocator=a)
+    manifest:=project.manifest_default("Pilot")
+    for dir in ([]string{owner,ship}) {
+        if !testing.expect(t,os.make_directory_all(dir)==nil) {return}
+        path:=project.path(dir,project.PROJECT_FILE,allocator=a)
+        if !testing.expect(t,project.manifest_write(path,&manifest).code==.None) {return}
+    }
+    sv:hub.Server
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,release_open=true,
+        root=project.path(root,"hub",allocator=a)})
+    if !testing.expectf(t,started,"%s",why) {return}
+    defer hub.server_stop(&sv)
+    server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    first:=project.path(root,"desktop",allocator=a)
+    _,reg,problem:=account_run(first,{verb="register",args={"@pilot","Pilot"},server=server})
+    if !testing.expectf(t,problem=="","%s",problem) {return}
+    recovery:=reg.recovery_codes[0]
+    remote.account_codes_saved(&reg)
+    desktop:remote.Session
+    defer remote.session_close(&desktop)
+    game:kai.Game_Id
+    bin:=project.path(ship,"Pilot"+project.EXECUTABLE_SUFFIX,allocator=a)
+    bytes:=make([]u8,2*kai.RELEASE_CHUNK+1,a)
+    for name,i in ([]string{"desktop","laptop","recovered"}) {
+        machine:=project.path(root,name,allocator=a)
+        s,se:=store.open(machine)
+        if !testing.expect_value(t,se,store.Error.None) {return}
+        identity,ie:=kai.machine_identity(&s)
+        store.close(&s)
+        if !testing.expect_value(t,ie,kai.Error.None) {return}
+        device:remote.Session
+        l:=i==0?&desktop:&device
+        if !testing.expect_value(t,remote.session_open(l,server,identity),kai.Error.None) {return}
+        defer if i!=0 {remote.session_close(l)}
+        switch i {
+        case 1:
+            q,e:=remote.account_pair_request(l,"pilot",name)
+            if !testing.expect_value(t,e,kai.Error.None) {return}
+            err:=remote.account_pair_approve(&desktop,q.request_id,identity.key,q.short_code,true)
+            if !testing.expect_value(t,err,kai.Error.None) {return}
+        case 2:
+            err:=remote.account_recover(l,"pilot",recovery,name)
+            if !testing.expect_value(t,err,kai.Error.None) {return}
+        }
+        bytes[len(bytes)-1]=u8(i+1)
+        if !testing.expect(t,os.write_entire_file(bin,bytes,os.perm(0o755))==nil) {return}
+        if i==1 {
+            // Resume an interrupted upload at a non-chunk boundary on a new connection.
+            path:=project.path(root,"partial.mrel",allocator=a)
+            info,pe:=build.release_pack_dir(ship,path,allocator=a)
+            if !testing.expect(t,pe==.None) {return}
+            f,fe:=os.open(path)
+            if !testing.expect(t,fe==nil) {return}
+            defer os.close(f)
+            prefix:[1031]u8
+            n,re:=os.read_full(f,prefix[:])
+            if !testing.expect(t,re==nil && n==len(prefix)) {return}
+            at,sealed,ue:=remote.release_upload_begin(l,store.Hash(info.digest),
+                                                      i64(info.archive_bytes))
+            if !testing.expect(t,ue==.None && !sealed && at==0) {return}
+            if !testing.expect(t,remote.release_upload_chunk(l,at,prefix[:])==.None) {return}
+        }
+        r,error:=release_run("",owner,machine,"publish",{server=server,shipped=ship})
+        if !testing.expectf(t,error=="","%s: %s",name,error) {return}
+        if i==0 && !testing.expect(t,kai.hex_parse(r.game_id,game[:])) {return}
+        m,e:=remote.release_get(&desktop,game)
+        testing.expect(t,e==.None && release_hex(m.release_id[:])==r.release_id &&
+                       m.publisher==reg.user && m.signing_key==identity.key &&
+                       m.net_version==RELEASE_NET_VERSION)
+    }
+    _,ids,e:=remote.release_list(&desktop,game)
+    testing.expect(t,e==.None && len(ids)==3)
+}

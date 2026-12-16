@@ -27,7 +27,8 @@ NAV_FAR_SPEED :: f32(3)    // m/s of an agent without the speed of its mode
 NAV_COARSE_NODES :: 4096   // portals of every section of a class, and two
 NAV_COARSE_EDGES :: 256    // ways out of a portal a search over the coarse graph takes
 
-@(component,description="An agent that goes on far from the players, off: the route it walks through the sections that are not loaded, and how fast. Navigation adds it and takes it away.")
+@(component,life="save",
+  description="The route and speed of an agent moving through unloaded sections.")
 Nav_Far :: struct {
     route:[NAV_FAR_POINTS][3]f32 `mirai:"hidden,unit=m"`,
     count:i32 `mirai:"hidden"`, // 0: the route is made again at the next step

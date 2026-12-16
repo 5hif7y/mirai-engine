@@ -21,7 +21,7 @@ import mm "mirai:std/math"
 import "mirai:ui"
 
 // The scene under the panels: the camera of the editor (a target with yaw,
-// pitch and distance), what the pointer does there (look, fly, pan, zoom,
+// pitch, roll and distance), what the pointer does there (look, fly, pan, zoom,
 // select, the gizmo, what a panel drops) and what the editor draws over it
 // (the grid, the discs of what has no body, the box of a selection). The
 // editor writes the core.View of the World shown, so the renderer and any
@@ -29,8 +29,6 @@ import "mirai:ui"
 // camera of the game when it has one.
 
 VIEW_FOV :: f32(50) // degrees, vertical: the one the camera of the editor starts with
-VIEW_FOV_MIN :: f32(1)
-VIEW_FOV_MAX :: f32(170)
 
 // The studio light in place of the sun and the sky of the world: always in a
 // prefab, whose sun preview_sun turns on, and in a scene while the viewport
@@ -55,7 +53,7 @@ studio_lighting :: proc(s:^Session,app:^host.App,sync:core.Ref(erender.Render_Sy
     if r.scene.sun!=normalized || r.scene.environment!=environment {gpu.scene_set_environment(r,sun,environment,true)}
 }
 VIEW_NEAR :: f32(0.1)
-VIEW_PITCH_LIMIT :: f32(1.55)
+VIEW_PITCH_LIMIT :: f32(math.PI/2)
 VIEW_LOOK_SPEED :: f32(0.005) // radians per point
 VIEW_FLY_SPEED :: f32(15)     // m/s
 VIEW_FLY_FAST :: f32(3)
@@ -88,11 +86,12 @@ HIGHLIGHT_DESCENDANT :: u8(2)
 
 Orbit :: struct {
     target:[3]f32,
-    yaw,pitch,distance:f32,
-    fov:f32, // degrees, vertical
+    yaw,pitch,roll:f32, // radians
+    distance:f32,
+    fov:f32, // radians, vertical
 }
 
-ORBIT_DEFAULT :: Orbit{target={0,1,0},yaw=0.25,pitch=0.85,distance=17,fov=VIEW_FOV}
+ORBIT_DEFAULT :: Orbit{target={0,1,0},yaw=0.25,pitch=0.85,distance=17,fov=VIEW_FOV*mm.RAD_PER_DEG}
 
 Tool :: enum u8 {Move,Rotate,Scale}
 Space :: enum u8 {World,Local}
@@ -233,7 +232,7 @@ viewport_free :: proc(v:^Viewport) {
 }
 
 orbit_offset :: proc "contextless" (o:Orbit) -> [3]f32 {
-    cp:=math.cos(o.pitch)
+    cp:=max(math.cos(o.pitch),0)
     return {math.sin(o.yaw)*cp,math.sin(o.pitch),math.cos(o.yaw)*cp}
 }
 orbit_position :: proc "contextless" (o:Orbit) -> [3]f32 {return o.target+orbit_offset(o)*o.distance}
@@ -243,16 +242,19 @@ orbit_sanitize :: proc "contextless" (o:^Orbit) {
     if !finite(o.target.x) || !finite(o.target.y) || !finite(o.target.z) {o.target=ORBIT_DEFAULT.target}
     if !finite(o.yaw) {o.yaw=ORBIT_DEFAULT.yaw}
     if !finite(o.pitch) {o.pitch=ORBIT_DEFAULT.pitch}
+    if !finite(o.roll) {o.roll=0}
     if !finite(o.distance) {o.distance=ORBIT_DEFAULT.distance}
-    if !finite(o.fov) || o.fov<=0 {o.fov=ORBIT_DEFAULT.fov} // 0: an orbit made without one
+    if !finite(o.fov) || o.fov<=0 || o.fov>=math.PI {o.fov=ORBIT_DEFAULT.fov} // 0: an orbit made without one
     o.yaw=math.mod(o.yaw,math.TAU)
     o.pitch=clamp(o.pitch,-VIEW_PITCH_LIMIT,VIEW_PITCH_LIMIT)
     o.distance=clamp(o.distance,VIEW_DISTANCE_MIN,VIEW_DISTANCE_MAX)
-    o.fov=clamp(o.fov,VIEW_FOV_MIN,VIEW_FOV_MAX)
 }
 
+// The renderer and camera API take degrees. Keep the game lens in radians in the orbit.
+orbit_fov_degrees :: proc "contextless" (o:Orbit) -> f32 {return f32(f64(o.fov)*mm.DEG_PER_RAD)}
+
 // The orbit that puts the camera at position looking at target.
-orbit_from_points :: proc "contextless" (position,target:[3]f32,fov:=VIEW_FOV) -> (o:Orbit,ok:bool) {
+orbit_from_points :: proc "contextless" (position,target:[3]f32,fov:=ORBIT_DEFAULT.fov) -> (o:Orbit,ok:bool) {
     offset:=position-target
     distance:=linalg.length(offset)
     if distance<1e-5 || distance-distance!=0 {return {},false}
@@ -262,12 +264,17 @@ orbit_from_points :: proc "contextless" (position,target:[3]f32,fov:=VIEW_FOV) -
     return o,true
 }
 
-// The orbit that sees what a camera at a world pose sees, with its target at
-// distance. The camera of the editor keeps the world up: no roll, and past
-// the limit of the pitch the eye stays where it is and the target moves.
+// Resolve roll against the unrolled basis, including when the camera looks straight up or down.
 orbit_of_camera :: proc "contextless" (pose:mm.Transform,camera:erender.Camera,distance:f32) -> (o:Orbit,ok:bool) {
     fov:=camera.fov>0?camera.fov:erender.CAMERA_DEFAULT.fov
-    o=orbit_from_points(pose.position,pose.position+mm.quat_forward(pose.rotation)*distance,fov*mm.DEG_PER_RAD) or_return
+    back:=-mm.quat_forward(pose.rotation)
+    if !(distance>0 && distance<=math.F32_MAX) || back!=back {return {},false}
+    o={yaw=math.atan2(back.x,back.z),pitch=math.atan2(back.y,linalg.length(back.xz)),
+        distance=distance,fov=fov}
+    orbit_sanitize(&o)
+    _,right,up:=orbit_basis(o)
+    camera_up:=mm.quat_rotate(pose.rotation,{0,1,0})
+    o.roll=math.atan2(-linalg.dot(camera_up,right),linalg.dot(camera_up,up))
     o.target=pose.position-orbit_offset(o)*o.distance
     return o,true
 }
@@ -275,8 +282,12 @@ orbit_of_camera :: proc "contextless" (pose:mm.Transform,camera:erender.Camera,d
 orbit_basis :: proc "contextless" (o:Orbit) -> (forward,right,up:[3]f32) {
     forward=-orbit_offset(o)
     right=linalg.normalize0(linalg.cross(forward,[3]f32{0,1,0}))
-    if right=={} {right={1,0,0}}
+    if right=={} {right={math.cos(o.yaw),0,-math.sin(o.yaw)}}
     up=linalg.normalize0(linalg.cross(right,forward))
+    if o.roll!=0 {
+        s,c:=math.sincos(o.roll)
+        right,up=right*c+up*s,up*c-right*s
+    }
     return
 }
 
@@ -313,7 +324,7 @@ orbit_frame :: proc "contextless" (o:^Orbit,low,high:[3]f32,size:[2]f32,region:u
     if full.x<=0 || full.y<=0 {full={1280,800}}
     backward:=orbit_offset(o^)
     _,right,up:=orbit_basis(o^)
-    tangent_y:=math.tan(o.fov*math.PI/360)
+    tangent_y:=math.tan(o.fov*.5)
     tangent_x:=tangent_y*full.x/full.y
     xmin:=2*region.x/full.x-1
     xmax:=2*(region.x+region.w)/full.x-1
@@ -358,14 +369,26 @@ viewport_update :: proc(v:^Viewport,origin,size,window:[2]f32,frame:^platform.In
     viewport_camera(v)
 }
 
+@(private)
+viewport_pause :: proc(s:^Session,game:core.View) {
+    if game.camera==core.NONE {return}
+    v:=s.viewport
+    distance:=v.orbit.distance if v.orbit.distance>0 else ORBIT_DEFAULT.distance
+    orbit,ok:=orbit_of_camera({position=game.position,rotation=game.rotation},{fov=game.fov},distance)
+    if !ok {return}
+    v.orbit=orbit
+    viewport_camera(v)
+}
+
 // The matrices of the camera as the orbit is now: again after the tools moved it.
 @(private)
 viewport_camera :: proc(v:^Viewport) {
     orbit_sanitize(&v.orbit)
     position:=orbit_position(v.orbit)
-    v.camera={position=position,forward=v.orbit.target-position,up={0,1,0},fov_y=v.orbit.fov,near=VIEW_NEAR}
-    v.view_matrix=mm.look_at(position,v.orbit.target,{0,1,0})
-    v.projection=mm.perspective_infinite(v.orbit.fov*mm.RAD_PER_DEG,v.size.x/v.size.y,VIEW_NEAR)
+    forward,_,up:=orbit_basis(v.orbit)
+    v.camera={position=position,forward=forward,up=up,fov_y=orbit_fov_degrees(v.orbit),near=VIEW_NEAR}
+    v.view_matrix=mm.view_matrix(position,mm.quat_look(forward,up))
+    v.projection=mm.perspective_infinite(v.orbit.fov,v.size.x/v.size.y,VIEW_NEAR)
     v.view_projection=v.projection*v.view_matrix
     v.ray=mm.screen_ray(v.pointer-v.origin,v.size,v.view_matrix,v.projection)
 }
@@ -401,9 +424,9 @@ viewport_rect :: proc(v:^Viewport) -> ui.Rect {return {v.origin.x,v.origin.y,v.s
 @(private)
 view_write :: proc(s:^Session,w:core.World_Ref) {
     if s.app!=nil {s.app.detail={}}
-    if s.mode!=.Paused {s.paused_view={}}
     view:=core.world_storage_of(w,core.View)
     if view==nil {return}
+    if s.mode==.Play && s.play_camera_held {s.paused_view=view^}
     if (play_viewed(s) && !s.play_camera_held || s.mode==.Watch || camera_previewing(s)) && view.camera!=core.NONE {return}
     // A replay has no editor loop between the ticks that read this camera.
     defer if r:=run_of_world(s,w.data);r!=nil && r.history!=nil && !r.history.reading {
@@ -418,7 +441,10 @@ view_write :: proc(s:^Session,w:core.World_Ref) {
         return
     }
     if s.mode==.Paused {
-        if view.camera!=core.NONE {s.paused_view=view^}
+        if view.camera!=core.NONE {
+            if !s.play_stepped && s.paused_view.camera==core.NONE {viewport_pause(s,view^)}
+            s.paused_view=view^
+        }
         if s.viewport.game_detail && s.paused_view.camera!=core.NONE && s.app!=nil {
             s.app.detail={camera=host.camera_from_view(s.paused_view),on=true}
         }
@@ -427,7 +453,7 @@ view_write :: proc(s:^Session,w:core.World_Ref) {
     forward,_,up:=orbit_basis(v.orbit)
     view.position=orbit_position(v.orbit)
     view.rotation=mm.quat_look(forward,up)
-    view.fov=v.orbit.fov*mm.RAD_PER_DEG
+    view.fov=v.orbit.fov
     view.near,view.far=VIEW_NEAR,0
     view.size=host.app_scene_size(s.app)
     view.camera=core.NONE

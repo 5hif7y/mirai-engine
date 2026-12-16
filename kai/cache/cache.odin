@@ -1,9 +1,5 @@
-// The shared cache of an org, as a machine uses it: what a key builds, kept
-// on the org's server apart from its repositories, so a build one machine
-// made no other makes again. It knows nothing of what a key or an output is:
-// a key is 32 bytes its user derives from what the build was asked, an output
-// is an object of the store. The first output a key is given stands
-// (kai/hub), so every machine that asks a key takes the same bytes. Whoever
+// The shared cache of an org. Only a matching toolchain asks online producers
+// first. The hosted cache keeps the first output a key is given. Whoever
 // uses it loses nothing when the server is away: a miss is built here, an
 // output given waits in a bounded queue that a thread of its own sends, and
 // a server that does not answer is asked again only after a wait that doubles
@@ -12,6 +8,7 @@ package kai_cache
 
 import "base:runtime"
 import "core:crypto"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -39,6 +36,12 @@ Give :: struct {
 }
 
 Client :: struct {
+    options:Options,
+    watcher:^thread.Thread,
+    wake:sync.Cond, // ends watch backoff on close
+    stop:bool, // atomic, wakes the DDC watch
+    advertised:bool, // atomic, registered on a live watch
+    counts:remote.Peers_Counts,
     team:^remote.Team,
     org:kai.Org_Id,
     lock:sync.Mutex,     // of ask: one request at a time
@@ -65,24 +68,35 @@ Client :: struct {
     retry:time.Tick,       // no dial before this while backoff is not 0
 }
 
-client_open :: proc(c:^Client,team:^remote.Team,org:kai.Org_Id) {
+client_open :: proc(c:^Client,team:^remote.Team,org:kai.Org_Id,options:Options={}) {
     c^={team=team,org=org}
+    peers_start(c,options)
 }
 
 // A client that bears a token of an org (mirai kai org token) instead of being a
 // member of it: a build machine's, which takes and gives what the token's
 // scopes allow. false when text is no token.
-client_open_token :: proc(c:^Client,team:^remote.Team,text:string) -> bool {
+client_open_token :: proc(c:^Client,team:^remote.Team,text:string,options:Options={}) -> bool {
     server,org,secret,ok:=remote.invite_parse(text,remote.TOKEN_MARK)
     if !ok {return false}
     kept,e:=strings.clone(server,team.allocator)
     if e!=nil {return false}
     c^={team=team,org=org,bearer=true,server=kept,secret=secret}
+    peers_start(c,options)
     return true
 }
 
 // Sends what waits in the queue, then ends the client.
 client_close :: proc(c:^Client) {
+    sync.atomic_store(&c.stop,true)
+    sync.mutex_lock(&c.give_lock)
+    sync.cond_broadcast(&c.wake)
+    sync.mutex_unlock(&c.give_lock)
+    if c.watcher!=nil {
+        thread.join(c.watcher)
+        thread.destroy(c.watcher)
+        c.watcher=nil
+    }
     drain(c)
     sync.mutex_lock(&c.give_lock)
     c.closing=true
@@ -124,7 +138,9 @@ reach :: proc(c:^Client,line:^Line) -> bool {
     server:=c.server
     e:kai.Error
     if !c.bearer {_,server,e=remote.team_org(c.team,c.org)}
-    if e==.None {e=remote.session_open(&line.l,server,c.team.identity,c.team.cancel,c.team.allocator)}
+    if e==.None {
+        e=remote.session_open(&line.l,server,c.team.identity,c.team.cancel,c.team.allocator)
+    }
     if e==.None && c.bearer {
         if _,e=remote.token_use(&line.l,c.org,c.secret);e!=.None {remote.session_close(&line.l)}
     }
@@ -163,22 +179,6 @@ lost :: proc(c:^Client,line:^Line,e:kai.Error,held:bool) -> (again:bool) {
     return false
 }
 
-// The output each key builds, into outputs, brought whole into the store
-// into: zero for a key the server has none of, or whose output did not come
-// whole, while the others that did stand. ok false when the server was not
-// asked or failed before it answered which keys it holds, so nothing is
-// known of them.
-fetch :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash) -> (ok:bool) {
-    sync.mutex_lock(&c.lock)
-    defer sync.mutex_unlock(&c.lock)
-    for {
-        held:=c.ask.connected
-        if !reach(c,&c.ask) {return false}
-        answered,e:=take(c,into,keys,outputs)
-        if e==.None {return true}
-        if !lost(c,&c.ask,e,held) {return answered}
-    }
-}
 
 // answered: the server said which keys it holds, and outputs holds those that came whole.
 @(private)
@@ -258,6 +258,11 @@ give_run :: proc(c:^Client) {
 // Sends one output given: its chunks the server lacks, then its key.
 @(private)
 send :: proc(c:^Client,g:Give) -> bool {
+    if c.options.toolchain!={} && !c.options.metered {
+        name:[64]u8
+        namespace:=remote.ddc_namespace(c.org,c.options.toolchain)
+        store.ref_set(g.s,namespace,store.hex(g.key,&name),g.output)
+    }
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     if kai.object_chunks(g.s,g.output,kai.scratch_make(),nil,&chunks)!=.None {return false}
     line:=&c.send
@@ -270,4 +275,183 @@ send :: proc(c:^Client,g:Give) -> bool {
         if e==.None {return true}
         if !lost(c,line,e,held) {return false}
     }
+}
+
+Options :: struct {
+    toolchain:store.Hash, // zero means no peer-compatible format
+    metered:bool,
+    wan_peers:bool,
+}
+
+@(private)
+peers_start :: proc(c:^Client,options:Options) {
+    enabled :: proc(name:string) -> bool {
+        value,_:=os.lookup_env(name,context.temp_allocator)
+        return value=="1"
+    }
+    c.options=options
+    if options.toolchain=={} {return}
+    c.options.wan_peers||=enabled("MIRAI_DDC_WAN")
+    c.options.metered||=enabled("MIRAI_DDC_METERED") || enabled("MIRAI_DDC_NO_SERVE")
+    if c.options.metered {return}
+    x:=runtime.default_context()
+    x.allocator,x.logger=c.team.allocator,context.logger
+    c.watcher=thread.create_and_start_with_poly_data(c,watch_run,x)
+}
+
+@(private)
+watch_run :: proc(c:^Client) {
+    defer kai.thread_end()
+    backoff:=BACKOFF_MIN
+    for !sync.atomic_load(&c.stop) {
+        free_all(context.temp_allocator)
+        if watch_once(c) {backoff=BACKOFF_MIN}
+        sync.mutex_lock(&c.give_lock)
+        if !sync.atomic_load(&c.stop) {
+            sync.cond_wait_with_timeout(&c.wake,&c.give_lock,backoff)
+        }
+        sync.mutex_unlock(&c.give_lock)
+        backoff=min(BACKOFF_MAX,backoff*2)
+    }
+}
+
+@(private)
+watch_once :: proc(c:^Client) -> bool {
+    l:remote.Session
+    server:=c.server
+    if !c.bearer {_,server,_=remote.team_org(c.team,c.org)}
+    if remote.session_open(&l,server,c.team.identity,&c.stop,c.team.allocator)!=.None {
+        return false
+    }
+    defer remote.session_close(&l)
+    if c.bearer {
+        if _,e:=remote.token_use(&l,c.org,c.secret);e!=.None {return false}
+    }
+    if remote.watch(&l,c.org)!=.None {return false}
+    p:remote.Peers
+    remote.peers_init(&p,c.team.store,c.team.identity,&c.counts,c.team.allocator)
+    defer remote.peers_stop(&p)
+    p.toolchain=c.options.toolchain
+    defer sync.atomic_store(&c.advertised,false)
+    announce:=true
+    for !sync.atomic_load(&c.stop) {
+        free_all(context.temp_allocator)
+        if announce {
+            e:=remote.cache_holds(&l,c.org,p.toolchain)
+            if e!=.None && e!=.Unauthorized {return false}
+            sync.atomic_store(&c.advertised,e==.None)
+        }
+        event,e:=remote.event_wait(&l,remote.RECEIVE_SLICE)
+        if e!=.None {break}
+        announce=event.kind==.Org || event.lost
+        if event.kind==.Meet && event.org==c.org && sync.atomic_load(&c.advertised) {
+            remote.peers_meet(&p,&l,c.org,event.meet)
+        }
+    }
+    return true
+}
+
+// An additional application check before a peer output is made visible.
+Accept :: #type proc(user:rawptr,index:int,s:^store.Store,output:store.Hash) -> bool
+
+// Missing outputs remain zero. Keep each verified hit even if another source drops.
+fetch :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,
+              accept:Accept=nil,user:rawptr=nil) -> bool {
+    if len(outputs)!=len(keys) || into==nil {return false}
+    sync.mutex_lock(&c.lock)
+    defer sync.mutex_unlock(&c.lock)
+    for &o in outputs {o={}}
+    if len(keys)==0 {return true}
+    if c.options.toolchain=={} {return hosted(c,into,keys,outputs)}
+    if !reach(c,&c.ask) {return false}
+    l:=&c.ask.l
+    deadline:=time.tick_add(time.tick_now(),remote.DDC_PEER_TIMEOUT)
+    sources:[kai.SOURCES_MAX]kai.Cache_Source
+    kai.conn_patience(l.c,10*time.Millisecond)
+    l.deadline=deadline
+    n,e:=remote.cache_sources(l,c.org,c.options.toolchain,c.options.wan_peers,&sources)
+    l.deadline={}
+    kai.conn_patience(l.c,remote.RECEIVE_SLICE)
+    if e==.Unreachable || e==.Corrupt {
+        remote.session_close(l)
+        c.ask.connected=false
+    }
+    if n==0 {return hosted(c,into,keys,outputs)}
+    pending,pe:=make([]store.Hash,len(keys),context.temp_allocator)
+    found,fe:=make([]store.Hash,len(keys),context.temp_allocator)
+    indices,ie:=make([]int,len(keys),context.temp_allocator)
+    if pe!=nil || fe!=nil || ie!=nil {return hosted(c,into,keys,outputs)}
+    for i in 0..=n {
+        count:=0
+        for key,k in keys {
+            if outputs[k]!={} {continue}
+            pending[count],indices[count],found[count]=key,k,{}
+            count+=1
+        }
+        if count==0 {return true}
+        if i==n || time.tick_since(deadline)>=0 {
+            ok:=hosted(c,into,pending[:count],found[:count])
+            if ok {for a,j in found[:count] {outputs[indices[j]]=a}}
+            return ok || count<len(keys)
+        }
+        count=min(count,kai.WANT_MAX)
+        x:remote.Session
+        if remote.cache_peer_open(&x,l,sources[i],deadline,n-i)!=.None {continue}
+        defer remote.session_close(&x)
+        if remote.cache_get(&x,c.org,pending[:count],found[:count])!=.None {continue}
+        hits:=make([dynamic]store.Hash,context.temp_allocator)
+        for a in found[:count] {if a!={} {append(&hits,a)}}
+        if len(hits)==0 || remote.fetch_objects(&x,into,c.org,kai.CACHE,hits[:])!=.None {continue}
+        for a,j in found[:count] {
+            if time.tick_since(deadline)>=0 {break}
+            k:=indices[j]
+            if a=={} || !peer_output(into,a,x.raw) {continue}
+            if accept!=nil && !accept(user,k,into,a) {continue}
+            outputs[k]=a
+            c.taken+=1
+        }
+    }
+    return false
+}
+
+@(private)
+hosted :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash) -> bool {
+    for {
+        held:=c.ask.connected
+        if !reach(c,&c.ask) {return false}
+        answered,e:=take(c,into,keys,outputs)
+        if e==.None {return true}
+        if !lost(c,&c.ask,e,held) {return answered}
+    }
+}
+
+// Check the complete object, including node levels and sizes, even when some
+// chunks were local. A native object's header lives in the root metadata.
+@(private)
+peer_output :: proc(s:^store.Store,a:store.Hash,scratch:[]u8) -> bool {
+    o,e:=store.object_open(s,a)
+    if e!=.None {return false}
+    defer store.object_close(&o)
+    size:=store.object_size(&o)
+    if size>remote.DDC_PEER_MAX_BYTES || len(scratch)==0 {return false}
+    if executable(store.object_meta(&o)) {return false}
+    for at:=u64(0);at<size; {
+        part:=scratch[:min(u64(len(scratch)),size-at)]
+        if store.object_read(&o,at,part)!=.None || at==0 && executable(part) {return false}
+        at+=u64(len(part))
+    }
+    return true
+}
+
+@(private)
+executable :: proc(header:[]u8) -> bool {
+    if len(header)>=2 && (string(header[:2])=="MZ" || string(header[:2])=="#!") {return true}
+    if len(header)<4 {return false}
+    switch string(header[:4]) {
+    case "\x7fELF","PE\x00\x00","\xfe\xed\xfa\xce","\xce\xfa\xed\xfe",
+         "\xfe\xed\xfa\xcf","\xcf\xfa\xed\xfe","\xca\xfe\xba\xbe","\xbe\xba\xfe\xca",
+         "\xca\xfe\xba\xbf","\xbf\xba\xfe\xca","\x00asm","DXBC","MTLB","\x03\x02\x23\x07":
+        return true
+    }
+    return false
 }

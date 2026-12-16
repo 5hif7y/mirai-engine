@@ -95,7 +95,7 @@ Method_Flag :: enum u8 {
     Read_Only,
     Destructive,
     Idempotent,
-    Core,      // tools/list gives it always: what agents use most, as each costs its schema every turn; the rest go through the tool call
+    Core,      // listed in tagged editor turns and external MCP when X-Mirai-Plugins includes core; external default exposes only docs, engine_describe and call
     Turn,      // only for the turn of an agent of the editor: tools/list does not give it to another request
     Draws,     // it draws the scene or starts what draws it: whoever serves it has the shaders of the disk published first
     As_User,   // it runs frames, input or captures as the user would: what it changes is the user's, of no caller
@@ -369,6 +369,7 @@ Author_Edit :: struct {
 }
 
 Author_Apply :: struct {
+    dry_run:bool `mirai:"optional,label=Validate and preview a scene patch without applying it"`,
     expected:string `mirai:"label=Revision returned by author.read or author.revision"`,
     kind:string `mirai:"label=scene, ui, records or texts"`,
     verb:string `mirai:"label=write, patch, create, import or set"`,

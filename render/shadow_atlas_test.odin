@@ -6,6 +6,34 @@ import "core:testing"
 import "mirai:render/abi"
 import mm "mirai:std/math"
 
+@(test)
+shadow_rounds_hold_across_readbacks_after_a_spike :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	s := &r.scene
+	s.cull_capacity[.Raster_Vertices], s.cull_capacity[.Raster_Triangles] = 100, 50
+	for c in ([]struct {frame: u64, need: [2]u32, rounds: u32}{
+		{0, {100, 50}, 1},
+		{1, {300, 0}, abi.RASTER_ROUNDS},
+		{2, {100, 50}, abi.RASTER_ROUNDS},
+		{2, {}, abi.RASTER_ROUNDS},
+		{5, {25, 20}, abi.RASTER_ROUNDS},
+		{6, {100, 50}, 1},
+		{7, {0, 51}, abi.RASTER_ROUNDS},
+		{9, {101, 0}, abi.RASTER_ROUNDS},
+		{13, {}, abi.RASTER_ROUNDS},
+		{14, {}, 1},
+		{15, {300, 150}, abi.RASTER_ROUNDS},
+	}) {
+		r.frame = c.frame
+		shadow_atlas_feedback(r, c.need)
+		testing.expect_value(t, shadow_atlas_rounds(r), c.rounds)
+	}
+	testing.expect_value(t, s.raster_shadow_wanted, [2]u32{300, 150})
+	renderer_capacity_marks_set(r, {})
+	testing.expect(t, s.raster_shadow_wanted == {} && shadow_atlas_rounds(r) == 1)
+}
+
 // The levels of the sun, as the frame plans them around an eye.
 @(private = "file")
 levels_around :: proc(toward, eye, origin: Vec3, far: f32 = 0, distance: f32 = 0) -> (maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map, levels: int) {
@@ -133,5 +161,45 @@ forward_program_variants_keep_their_tracer_and_shadow_constants :: proc(t: ^test
 		shader := Shader_Id.Translucent_Hw_Frag if rays == .Hardware else .Translucent_Frag
 		testing.expect(t, desc.fragment == &r.shader_codes[shader])
 		testing.expect(t, TRANSLUCENT_FRAG_NO_RAYS in desc.fragment_constants)
+	}
+}
+
+@(test)
+the_extruded_view_retains_offscreen_casters_only_along_the_sun :: proc(t: ^testing.T) {
+	box := [6]Vec4{{1,0,0,1}, {-1,0,0,1}, {0,1,0,1}, {0,-1,0,1}, {0,0,1,1}, {0,0,-1,1}}
+	for c in ([]struct {sun, point: Vec3, casts: bool}{
+		{{1,1,0}, {0,0,0}, true},
+		{{1,1,0}, {30,30,0}, true},
+		{{1,1,0}, {30,28,0}, true},
+		{{1,1,0}, {30,27,0}, false},
+		{{1,1,0}, {-2,-2,0}, false},
+		{{0,0,-1}, {0,0,-50}, true},
+		{{0,0,-1}, {2,0,-50}, false},
+		{{1,-1,1}, {20,-20,20}, true},
+		{{1,-1,1}, {20,-20,4}, false},
+	}) {
+		planes: [12]Vec4
+		count := shadow_caster_planes(box, c.sun, &planes)
+		inside := true
+		for p in planes[:count] {inside &&= linalg.dot(p.xyz, c.point) + p.w >= -1e-5}
+		testing.expectf(t, inside == c.casts, "caster %v with %d planes", c, count)
+	}
+}
+
+@(test)
+sun_levels_have_ordered_depth_even_outside_the_camera_interval :: proc(t: ^testing.T) {
+	maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map
+	for z in ([]f32{-100, -5, 0, 5, 100}) {
+		n := shadow_sun_levels(maps[:], {0,0,1}, {}, {}, 10, 0, {-1,-1,z}, {1,1,z+1}, true)
+		for m in maps[:n] {testing.expect(t, m.near < m.far && m.near >= -10 && m.far <= 10)}
+	}
+}
+
+@(test)
+a_raster_round_holds_its_share_of_the_whole_draw :: proc(t: ^testing.T) {
+	for c in ([]struct {need, share: u32}{
+		{0, 0}, {1, 1}, {3, 1}, {4, 2}, {12_000_000, 4_000_000}, {max(u32), CULL_MARK_MAX},
+	}) {
+		testing.expect_value(t, raster_round_share(c.need), c.share)
 	}
 }

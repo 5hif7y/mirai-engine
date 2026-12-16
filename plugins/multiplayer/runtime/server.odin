@@ -37,6 +37,8 @@ Server_Object :: struct {
     stamps:[wire.MAX_FRAGMENTS]u64,
     layouts:[wire.MAX_FRAGMENTS]u64,
     position:[3]f32,       // the last one the host was told
+    jump:u32,             // last discontinuity, retained across skipped publications
+    held_jump:bool,        // its holder put it somewhere else: this end has yet to make that jump (net_held_jumps)
     off,absent:u16,        // the components off and those its entity lacked when it last published (Pose.off, Pose.absent)
     disabled:bool,         // it was off when it last published (Pose.disabled)
     visibility:u32,        // the bits the host was told (Visibility.mask)
@@ -70,6 +72,7 @@ Group_Change :: struct {
 @(private)
 Server :: struct {
     objects:[]Server_Object, // by object index
+    held_jumps:bool,         // some object has held_jump
     views:[]View,            // by connection index
     peers:[]Server_Peer,     // by connection index
     visibility:core.Seen,    // what of Visibility the bits of the objects and of the connections were read for,
@@ -85,6 +88,7 @@ Server :: struct {
     section_holding:[dynamic]scene.Section_Box, // those that hold an object, while it is looked at
     scene:base.Asset_Id,     // the scene the world is, and the number of that change (scene.Scene_Root)
     changes:u32,
+    loading:bool,            // a joining client waits for the scene being loaded
     clock:core.Clock,        // the one the clients were told
     sections:[]base.Entity_Id, // by group of the host minus one: the Id of the reference of the section it stands for
     section_count:int,
@@ -248,7 +252,7 @@ object_retype :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,slot:^Server_
     t:=net_type(s,type)
     ids:=core.world_table_of(w,core.Id)
     of_prefab,_:=scene.prefab_instance(w,e)
-    pose:=Pose{id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,disabled=disabled,predict=slot.predict}
+    pose:=Pose{jump=slot.jump,id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,disabled=disabled,predict=slot.predict}
     pose.off,pose.absent=components_off(w,e,t)
     // Through rawptr: the host lets go of these locals below, which the escape analysis of Odin cannot tell.
     sources:[wire.MAX_FRAGMENTS]rawptr
@@ -307,6 +311,27 @@ server_visibility :: proc(s:^Net_Session,w:core.World_Ref) {
     if told {server.visibility,server.seats=seen,shape}
 }
 
+// Where the holder of a lent object put it without passing through what is between (Pose.jump) is a jump of
+// this end too, in the tick that places it there: what draws it and the poses lag compensation remembers
+// (rewind_record) cut at it, as at a jump of what the server simulates.
+@(step="fixed",loops="game",stage="end",before="transforms_propagate net_tick_tail rewind_record")
+net_held_jumps :: proc(world:core.World_Ref,session:^Net_Session,jumps:^core.Jumps,time:core.Time) {
+    server:=&session.server
+    if !session.host_ready || session.mode!=.Server || !server.held_jumps || time.resimulating {return}
+    server.held_jumps=false
+    worlds:=core.world_table_of(world,core.World_Transform)
+    for &slot in server.objects {
+        if !slot.held_jump {continue}
+        slot.held_jump=false
+        by:=mm.TRANSFORM_IDENTITY
+        if pose,found:=core.get(worlds,slot.entity);found {
+            turn:=pose.rotation*conj(pose.previous.rotation)
+            by={pose.position-mm.quat_rotate(turn,pose.previous.position),turn,{1,1,1}}
+        }
+        core.jump(jumps,slot.entity,by)
+    }
+}
+
 // The datagrams received since the last frame, as changes to the world and as events.
 @(private)
 server_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,commands:[]wire.Command,inputs:^Remote_Inputs) {
@@ -323,7 +348,11 @@ server_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,comm
             // Its player is seated once its client says who it is.
             index:=object_index(Object(command.connection))
             if index<len(inputs.entries) || resize(&inputs.entries,index+1)==nil {
-                inputs.entries[index]={connection=command.connection,player=s.follows?0:u64(command.connection)}
+                account:[16]u8
+                if ticket,ok:=wire.ticket_from_bytes(command.data);ok {account=ticket.account_id}
+                inputs.entries[index]={connection=command.connection,
+                    player=s.follows?0:u64(command.connection),
+                    profile=guest_profile("",u16(command.connection),account)}
             } else {
                 // Without room for its inputs it is closed, and may connect again.
                 wire.host_disconnect(h,command.connection,.Capacity)
@@ -354,6 +383,10 @@ server_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,comm
             motion:Motion_State
             wire.object_read(h,&command,0,&pose,max(u64))
             if t.motion>=0 {wire.object_read(h,&command,t.motion,&motion,max(u64))}
+            if pose.jump!=slot.jump {
+                slot.jump=pose.jump
+                slot.held_jump,s.server.held_jumps=true,true
+            }
             pose_apply(s,w,n,slot.entity,t,pose,motion,false)
             components_apply(s,w,slot.entity,t,&command,command.mask)
         case .Authority_Changed:
@@ -651,7 +684,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
                 if placed!=nil {
                     if instance:=(^scene.Prefab_Instance)(core.raw_find(core.raw(placed),type_info_of(scene.Prefab_Instance),e));instance!=nil {prefab=instance.prefab}
                 }
-                pose:=Pose{id=core.id_of(ids,e),prefab=prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,off=off,absent=absent,disabled=disabled,predict=config.predict}
+                pose:=Pose{jump=slot.jump,id=core.id_of(ids,e),prefab=prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,off=off,absent=absent,disabled=disabled,predict=config.predict}
                 written=wire.object_write(h,object,0,&pose)==.None
                 if written {slot.off,slot.absent,slot.disabled,slot.predict=off,absent,disabled,config.predict}
                 if written {s.stats.fragments_published+=1}

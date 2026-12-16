@@ -781,7 +781,7 @@ Device_Stats :: struct {
 	exhausted:          int, // creations refused because a pool was full, and transients refused
 	deletion_overflows: int, // times a frame slot held more destroyed objects than its capacity
 	oversized:          int, // transients past the frame ring, each given a buffer for its frame
-	host_memory:        int, // Vulkan: resources of GPU memory placed in system memory because device memory was full
+	host_memory:        int, // live GPU resources backed by system memory on Vulkan
 	pipelines_made:     int, // pipelines created since the device was, on any thread
 	pipelines_kept:     int, // of those, confirmed hits in the application pipeline cache
 	pipeline_ns:        i64, // what creating them took, summed over the threads

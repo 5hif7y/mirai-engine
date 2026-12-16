@@ -41,7 +41,7 @@ image_paint :: proc(i:Image) -> Paint {
     p:=Paint{kind=.Image,vector=i.vector,quad=i.quad,fill=i.tint,fit=i.fit,image_mode=i.mode,image_size=i.size,program=i.program}
     if i.border!={} {p.kind,p.border,p.border_uv=.Nine_Slice,i.border,i.border_uv}
     if l:=i.look;l!=nil {
-        p.corners,p.stroke,p.stroke_width,p.program_values=l.radius,l.stroke,l.stroke_width,l.program_values
+        p.corners,p.stroke,p.stroke_width,p.program_values=style_corners(l),l.stroke,l.stroke_width,l.program_values
         if i.mode!=.Color {p.fill2,p.gradient=l.fill2,style_gradient(l)}
         p.shadow,p.shadow_color,p.shadow_blur,p.shadow_offset=l.shadow,l.shadow_color,l.shadow_blur,l.shadow_offset
     }
@@ -86,6 +86,7 @@ Progress :: struct {
     fill,track,stroke:Color,
     radius:f32,
     corners:[4]f32,      // of each corner instead of radius when any is set
+    segments:u8, // linear Progress, 0 or 1 for continuous
     fill_mode:Progress_Fill,
     stroke_width:f32,    // of a Radial: the width of its ring; 0: a disc
     // Of a Radial: the turn it starts at, clockwise from the top, and how much of
@@ -102,7 +103,7 @@ Progress :: struct {
 progress :: proc(ctx:^Context,p:Progress) {
     white:=Color{255,255,255,255}
     paint:=Paint{kind=.Progress,value=p.value,fill=p.fill,fill2=p.track,stroke=p.stroke,radius=p.radius,corners=p.corners,quad=p.quad,quad2=p.quad_track,border=p.border,border_uv=p.border_uv,
-        fill_mode=p.fill_mode,arc=p.arc,stroke_width=p.stroke_width,program=p.program,program_values=p.program_values}
+        segments=p.segments,fill_mode=p.fill_mode,arc=p.arc,stroke_width=p.stroke_width,program=p.program,program_values=p.program_values}
     if p.quad.kind!=.Solid && p.fill=={} {paint.fill=white}
     if p.quad_track.kind!=.Solid && p.track=={} {paint.fill2=white}
     widget_add(ctx,p.id,{.Passive})
@@ -240,7 +241,8 @@ game_radio :: proc(ctx:^Context,id:Id,chosen:bool,c:Game_Control={}) -> bool {
     disabled:=c.disabled || ctx.disabled_depth>0
     it:=interact(ctx,id,{.Focusable}+({.Disabled} if disabled else {}))
     w,h,side:=game_side(ctx,id,c,style)
-    corners:=style.radius if style.radius!={} else [4]f32{side,side,side,side}*0.5
+    corners:=style_corners(style)
+    if corners=={} {corners=[4]f32{side,side,side,side}*0.5}
     if element_open(ctx,{id=id,layout={width=w,height=h,align_x=.Center,align_y=.Center},
         custom=paint_add(ctx,{kind=.Rect,fill=style.fill,stroke=style.stroke,stroke_width=style.stroke_width,corners=corners})}) {
         if chosen {element_leaf(ctx,{layout={width=fixed(side*0.5),height=fixed(side*0.5)},custom=paint_add(ctx,{kind=.Rect,fill=style.mark,corners=corners*0.5})})}

@@ -13,7 +13,9 @@ follow their entity's transform.
 ## Components
 
 - `Rigid_Body`: `Static`/`Kinematic`/`Dynamic`, `mass` (0 = from collider density), damping,
-  `gravity_scale`, per-axis `locks`, `bullet`.
+  `gravity_scale`, per-axis `locks`, `bullet`. A positive mass sets the total in kg without
+  changing displacement. A sphere's radius is `Collider.size.x` times the largest absolute world
+  scale. For neutral buoyancy use mass 0 and match collider density to fluid density.
 - `Collider`: shape, surface, collision ([fields](#collider-fields)); constructors `collider_*`.
 - `Character`: moves entity's `Capsule` `Collider` (feet at `Transform`, `+Y` vertical, `-Z` yaw;
   missing capsule -> `physics.character_capsule`, full -> `physics.characters`). Changing capsule
@@ -102,9 +104,11 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
   `simulate`):
   1. Syncs fluids and reserves event storage.
   2. Reconciles changed tables/assets/epoch/`Collision_Settings` (transform-only changes walk
-     touched rows; throttled to `BODIES_PER_TICK` deterministic count, static first; pending target
-     -> `physics.request_body`).
-  3. Applies `Body_Requests` and `Joint_Requests` and checks the static tree.
+     touched rows). Within `BODIES_PER_TICK`, only requested kinematic bodies take priority
+     after removals. Static geometry precedes dynamic bodies and characters even when they
+     have requests.
+  3. Replays deferred requests before new `Body_Requests`, applies `Joint_Requests` and checks
+     the static tree. Missing bodies still report `physics.request_body`.
   4. Feeds `Character_Move` to characters.
   5. Steps `sim.World` when `Time.playing` and writes back awake/changed `Transform`, `core.Motion`
      and `Character_State` (Editor loop only syncs `World_Transform`).
@@ -141,6 +145,12 @@ bounded/planetary `Center` fields update awake bodies in parallel via `sim.world
   the same on any mass; affects characters as `launch`; invalid ->
   `physics.request_area`), `strain_area` (strains breakables post-step). Teleports go solely through
   `core.place` (`physics_places`, sets `core.jump`). Invalid requests emit `physics.request_*`.
+- **Pending creation:** While a batch or mesh job delays creation, `Physics_State` holds up to
+  `BODIES_PER_TICK` requests for up to 120 physics steps, including across rollback. Velocities,
+  impulses and manipulation releases keep their order. Only the latest kinematic target and
+  manipulation target per entity survive. Forces and torques apply only on the step requested.
+  Removing the link cancels its requests. Overflow reports `physics.request_capacity` and an
+  expired request reports `physics.request_expired`.
 - **Manipulation:** `manipulation_target` pulls dynamic bodies via bounded soft spring
   (`PULL_WEIGHTS`, keeping them dynamic) or steers static/kinematic/`follow` bodies kinematically
   (`manipulation_end` restores type/velocity; operates on `manipulation_owner`, not characters).
@@ -163,12 +173,12 @@ Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`
   geometric queries `ledge_find` (a ledge to climb) and `ledge_ahead` (ground falling away ahead).
   `Locomotion_State` publishes what the mode heads to (`desired`, `acceleration`, `braking`,
   `facing`, `turn_speed`, world axes and time) for animation; nobody recomputes it.
-- **Mode changes:** `locomotion_events` (after `locomotion_step`) appends one
-  `Locomotion_Event` (`entity`, `from`, `to`) to the `Locomotion_Events` log for every change of a
-  `Character`'s mode since the tick before, on every end (a replica's from the modes the network
-  gives), in room kept for the ticks of a frame (`Locomotion_State.told` is the mode it saw; first
-  sight is none). A cost on a jump or a slide, a landing sound or an ability that ends reads it;
-  nobody keeps the modes it saw.
+- **Mode changes:** `locomotion_step` writes the drive before physics. After `physics_step` and
+  before animation, `locomotion_settle` uses this tick's `Character_State` to resolve walking,
+  crouching, falling and swimming. The first probe establishes the mode without an event. A
+  walker spawned on the floor walks on tick one. Each subsequent change appends one
+  `Locomotion_Event` (`entity`, `from`, `to`) to `Locomotion_Events` on that tick. Replicas use
+  the mode the network gives. A buffered slide reads the landing on its next drive.
 - **Modes (`Locomotion_Mode` named ids):** `MODE_FALLING`, `MODE_WALKING`, `MODE_FLYING`,
   `MODE_SWIMMING`, `MODE_CROUCHING` (up to `MODE_ENGINE_LAST`), switched via `set_mode` in
   `Locomotion_Requests` (missing component -> `locomotion.mode_component`), + custom modes. A custom
@@ -254,6 +264,9 @@ predicate, told whether the body moves, drops entities before they take a result
 `query_hits(layers, include_sensors)` or collider-specific `Query_Filter`. `physics_prepare`
 publishes `core.World_Queries` for physics-agnostic plugins; `collider_debug_draw`/`collider_bounds`
 draw editor wireframes.
+
+`World_Query.probe` preserves the body in `World_Hit.entity` and the compound child in
+`World_Hit.collider`. Shapes owned by a library report its entity for both fields.
 
 `World_Query.sweep_drawn` uses the same sphere cast as the tick. At alpha below one, the first
 cast bounds translation and rotation over `Propagation.moving` once for all views. This expands

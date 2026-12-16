@@ -36,6 +36,9 @@ a_library_makes_and_ends_bodies_of_its_own :: proc(t:^testing.T) {
     testing.expect(t,!none,"an entity with a body of its own has none made for it")
     hit,found:=raycast(core.ref(&f.state),{3,5,3},{0,-1,0},10)
     testing.expect(t,found && hit.entity==ground && hit.body==body && hit.shape==shape)
+    query:=query_of(&f.state) or_else core.World_Query{}
+    surface,seen_ground:=query.probe(query.user,{3,5,3},{0,-1,0},10,0,core.NONE,~u32(0))
+    testing.expect(t,seen_ground && surface.entity==ground && surface.collider==ground)
     // The box as if it were 20 m up, where nothing is now: only a ray asked at that pose hits it.
     _,nothing:=raycast(core.ref(&f.state),{0,25,0},{0,-1,0},4)
     testing.expect(t,!nothing)

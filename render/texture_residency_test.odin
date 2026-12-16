@@ -121,6 +121,136 @@ the_feedback_of_the_frames_sets_the_level_of_each_texture :: proc(t: ^testing.T)
 	}
 }
 
+@(test)
+ui_images_lead_texture_requests_only_while_drawn_and_within_the_pool :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	res := &r.textures.residency
+	defer delete(res.streams)
+	append(&res.streams, square_stream(2048, 4, 0), square_stream(256, 1, 0))
+	for &stream in res.streams {stream.target = 0}
+	r.textures.count, res.pending = 2, 2
+	r.textures.bytes = res.streams[0].chain[4] + res.streams[1].chain[1]
+	world, icon := texture_growth(&res.streams[0], 0), texture_growth(&res.streams[1], 0)
+	res.recording, res.turn = true, 1
+	ui_feedback(r, {{material = UI_MATERIAL_IMAGE_BIT | texture_entry(1)}, {}, {}}, nil)
+	r.settings.texture_pool_megabytes = 32
+	for c in ([]struct {room: u64, limit: int, first: Texture_Handle, count: int}{
+		{world + icon, 1, 2, 1}, {world + icon, 2, 2, 2}, {world, 2, 2, 1},
+		{icon, 2, 2, 1}, {icon - 1, 2, 0, 0},
+	}) {
+		r.texture_view_bytes = (32 << 20) - r.textures.bytes - c.room
+		res.streams[0].missed = max(u32)
+		out: [2]Texture_Request
+		count := texture_requests(r, out[:c.limit], nil)
+		testing.expectf(t, count == c.count && out[0].handle == c.first, "%v got %v", c, out[:count])
+	}
+	res.turn += 1
+	r.texture_view_bytes = 0
+	out: [1]Texture_Request
+	testing.expect_value(t, texture_requests(r, out[:], nil), 1)
+	testing.expect_value(t, out[0].handle, 1)
+}
+
+@(test)
+animated_ui_waits_only_for_new_streams :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	res := &r.textures.residency
+	defer delete(res.streams)
+	for _ in 0 ..< 4 {append(&res.streams, square_stream(256, 0, 0))}
+	r.textures.count, res.recording = len(res.streams), true
+	r.programs = {loaded = true, programs = {{id = 1, domain = .Ui,
+		parameters = {{kind = .Texture, offset = 4, components = 1}}}}}
+	shapes := []Ui_Shape{
+		{params = {transmute(f32)(texture_entry(1) | UI_MATERIAL_IMAGE_BIT), 3, 0, 0}},
+		{stroke = {0, transmute(f32)(texture_entry(2) + 1), 0, 0}},
+		{stroke = {transmute(f32)u32(1), 0, 0, 0}, params = {0, transmute(f32)texture_entry(3), 0, 0}},
+	}
+	icon := UI_MATERIAL_IMAGE_BIT | texture_entry(0)
+	mask, program := UI_MATERIAL_SHAPE_BIT, UI_MATERIAL_PROGRAM_BIT | 1
+	parameter := UI_MATERIAL_PROGRAM_BIT | 2
+	vertices: [9]Ui_Vertex
+	frame := Frame_Desc{offscreen = true, streamed = true,
+		ui = {{vertices = vertices[:], shapes = shapes}}}
+	// A settled camera. Each readback arrives two turns after submission.
+	textures_feedback_frame(res, frame)
+	res.read = res.turn
+	for c in ([]struct {materials: [3]u32, pending: int}{
+		{{icon, mask, icon}, 1}, {{mask, icon, mask}, 1}, {{icon, mask, 0}, 0},
+		{{program, icon, mask}, 1}, {{mask, icon, program}, 1}, {{program, mask, icon}, 0},
+		{{parameter, icon, 0}, 1}, {{icon, parameter, 0}, 1}, {{icon, parameter, 0}, 0},
+		{{icon, 0, 0}, 0}, {{icon, UI_MATERIAL_SHAPE_BIT | 99, 0}, 0},
+		{{mask, icon, 0}, 1},
+	}) {
+		frame.ui[0].revision += 1
+		for material, i in c.materials {vertices[i * 3].material = material}
+		textures_feedback_frame(res, frame)
+		ui_feedback(r, frame.ui[0].vertices, frame.ui[0].shapes)
+		res.read = max(res.read, res.turn - 2)
+		testing.expect_value(t, textures_update(r), c.pending)
+	}
+}
+
+// Frames that draw UI alone over a still scene (those an editor composes while
+// its UI animates) sample nothing of the scene: its textures stay shown with
+// their levels however long that lasts, even past the pool, while an image the
+// UI shows meanwhile is promoted at once, and the programs keep their turns.
+@(test)
+ui_frames_over_a_still_scene_keep_its_textures_and_promote_what_the_ui_shows :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	res := &r.textures.residency
+	defer delete(res.streams)
+	// A texture of the scene at its finest level, an image no frame showed yet, at its
+	// tail, and a texture nothing samples.
+	append(&res.streams, square_stream(1024, 0, 0), square_stream(1024, 3, 0, shown = false), square_stream(1024, 0, 0, shown = false))
+	r.textures.count = len(res.streams)
+	code :: proc(level: f32) -> u32 {return u32((level - TEXTURE_FEEDBACK_LOW) * TEXTURE_FEEDBACK_STEPS)}
+	scene, icon, idle := &res.streams[0], &res.streams[1], &res.streams[2]
+	// The pool holds what the frames sample and a tail more: what is unseen gives levels up.
+	room := scene.chain[0] + icon.chain[1] + idle.chain[3]
+	composed := Frame_Desc{ui_only = true}
+	testing.expect(t, feedback_covered(r, composed) && !feedback_covered(r, {}))
+	r.ui_only = true
+	testing.expect(t, !feedback_covered(r, composed), "a renderer of UI alone has no scene its frames leave out")
+	r.ui_only = false
+	textures_feedback_frame(res, {})
+	textures_feedback_take(res, {code(0 - 10), TEXTURE_FEEDBACK_NONE}, res.covered)
+	for frame in 0 ..< 2 * TEXTURE_FEEDBACK_FRAMES {
+		textures_feedback_frame(res, composed, feedback_covered(r, composed))
+		// Halfway the UI shows the image, two levels finer than it holds.
+		shown := frame >= TEXTURE_FEEDBACK_FRAMES
+		textures_feedback_take(res, {TEXTURE_FEEDBACK_NONE, code(1 - 10) if shown else TEXTURE_FEEDBACK_NONE}, res.covered)
+		texture_targets(res.streams[:], 4096, room)
+		if !testing.expectf(t, scene.shown && scene.target == 0, "frame %d: the texture of the scene went to level %d, shown %v", frame, scene.target, scene.shown) {return}
+		testing.expect_value(t, icon.shown, shown)
+	}
+	testing.expect_value(t, res.frames, 1)
+	testing.expect(t, icon.target == 1 && abs(icon.lod - 1) < 1e-3, "the image the UI shows asks for the level it is sampled at")
+	testing.expect_value(t, idle.target, 3)
+	// Frames that draw the scene without sampling it end windows, and it goes unseen.
+	for _ in 0 ..< 2 * TEXTURE_FEEDBACK_FRAMES {
+		textures_feedback_frame(res, {})
+		textures_feedback_take(res, {TEXTURE_FEEDBACK_NONE, code(1 - 10)}, res.covered)
+	}
+	texture_targets(res.streams[:], 4096, room)
+	testing.expect(t, !scene.shown && scene.target > 0 && icon.shown && icon.target == 1)
+	// Each program has its turn within TEXTURE_FEEDBACK_TURNS frames of the scene, whatever
+	// frames of UI alone come between them.
+	for gap in 1 ..= TEXTURE_FEEDBACK_TURNS {
+		turns: [TEXTURE_FEEDBACK_TURNS]int
+		res.recording = true
+		for at in 0 ..< TEXTURE_FEEDBACK_TURNS * (gap + 1) {
+			covered := at % (gap + 1) != 0
+			textures_feedback_frame(res, composed if covered else Frame_Desc{}, covered)
+			if covered {continue}
+			for &turn, program in turns {turn += int(textures_feedback_turn(r, u32(program)))}
+		}
+		for turn, program in turns {testing.expectf(t, turn == 1, "program %d recorded %d times with %d frames of UI between", program, turn, gap)}
+	}
+}
+
 // Only textures that need more levels are read, the farthest from their
 // target first, none while the textures take more than the pool; those being
 // read are left out. One that needs fewer gives them up alone.
@@ -171,4 +301,248 @@ a_stream_forgets_its_texture_with_a_new_stamp :: proc(t: ^testing.T) {
 	texture_stream_forget(&state, 0)
 	testing.expect(t, state.residency.streams[0].levels == 0 && state.residency.streams[0].stamp == stamp + 1)
 	testing.expect(t, state.residency.retarget)
+}
+
+@(test)
+texture_budget_reclaims_only_installed_bytes_and_leaves_space_for_replacements :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	for c in ([]struct {
+		used, budget, held, views, pool, room: u64,
+		limited, tight: bool,
+	}{
+		{0, 0, 0, 0, 0, 0, false, false},
+		{0, 0, 0, 100, 1024, 924, true, false},
+		{5000, 8192, 128, 100, 1024, 924, true, false},
+		{7500, 8192, 1024, 100, 1024, 692, true, true},
+		{7500, 8192, 1024, 100, 0, 692, true, true},
+		{8200, 8192, 100, 0, 1024, 0, true, true},
+		{1900, 2048, 200, 0, 0, 92, true, true},
+	}) {
+		r.budget = {}
+		r.textures.bytes, r.texture_view_bytes = c.held << 20, c.views << 20
+		r.settings.texture_pool_megabytes = u32(c.pool)
+		residency_budget(r, c.used << 20, c.budget << 20)
+		bytes, limited := texture_pool_room(r)
+		testing.expectf(t, bytes == c.room << 20 && limited == c.limited && r.budget.tight == c.tight,
+			"budget %v, got %d bytes, limited %v, tight %v", c, bytes, limited, r.budget.tight)
+	}
+	r.textures.residency.retarget = false
+	residency_budget(r, 1880 << 20, 2048 << 20)
+	testing.expect(t, !r.textures.residency.retarget && r.budget.tight)
+	residency_budget(r, 1700 << 20, 2048 << 20)
+	testing.expect(t, r.textures.residency.retarget && !r.budget.tight)
+}
+
+@(test)
+only_streams_can_drop_below_64_texels_when_the_pool_is_full :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.budget = {limited = true}
+	pixels := make([]u8, 256 * 256 * 4)
+	defer delete(pixels)
+	for c in ([]struct {
+		side: int,
+		source: [2]int,
+		layers: int,
+		cube: bool,
+		level, kept: int,
+	}{
+		{256, {}, 1, false, 0, 64},
+		{96, {}, 1, false, 0, 96},
+		{32, {}, 1, false, 0, 32},
+		{256, {256, 256}, 2, false, 0, 64},
+		{256, {256, 256}, 1, true, 0, 64},
+		{256, {256, 256}, 1, false, rhi.MAX_TEXTURE_MIPS, 64},
+		{256, {256, 256}, 1, false, 0, 1},
+	}) {
+		data := Texture_Data{width = c.side, height = c.side, format = .RGBA8_Unorm,
+			source = c.source, cube = c.cube, layers = c.layers, level = c.level}
+		defer delete(data.levels)
+		for side := c.side; side > 0; side /= 2 {append(&data.levels, pixels[:side * side * 4])}
+		first, bytes := texture_pool_first(r, data)
+		testing.expect_value(t, c.side >> uint(first), c.kept)
+		stream: Texture_Stream
+		texture_stream_set(&stream, data, first)
+		testing.expect_value(t, stream.levels > 0, c.kept == 1)
+		if stream.levels > 0 {testing.expect_value(t, bytes, stream.chain[stream.top])}
+	}
+}
+
+@(test)
+fixed_textures_can_use_streamed_mips_within_device_headroom :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings.texture_pool_megabytes = 2
+	stream := square_stream(1024, 1, 1)
+	held, copy_bytes := stream.chain[stream.top], stream.chain[stream.top + 1]
+	r.textures.bytes = held
+	r.textures.count = 1
+	append(&r.textures.residency.streams, stream)
+	defer delete(r.textures.residency.streams)
+
+	data := Texture_Data{width = 256, height = 256, format = .RGBA8_Unorm}
+	pixels := make([]u8, 256 * 256 * 4)
+	defer delete(pixels)
+	defer delete(data.levels)
+	for side := data.width; side > 0; side /= 2 {append(&data.levels, pixels[:side * side * 4])}
+	full, half := stream.chain[2], stream.chain[3]
+	for c in ([]struct {
+		streamed, limited: bool,
+		pool, replacement, pending: u64,
+		first: int,
+	}{
+		{true,  false, held, 0, 0, 0},
+		{false, false, held, 0, 0, 2},
+		{true,  true,  held, copy_bytes + full, 0, 0},
+		{true,  true,  held, copy_bytes + full, full - half, 1},
+		{true,  true,  held, 0, 0, 2},
+		// Free pool bytes and credit share the same device headroom.
+		{true,  true,  held + half, copy_bytes + full - 1, 0, 1},
+		// Fixed loads must leave the stream its 128-texel tail.
+		{true,  false, full + half, 0, 0, 0},
+		{true,  false, full + half - 1, 0, 0, 1},
+		{true,  false, full, 0, 0, 1},
+	}) {
+		r.textures.residency.streams[0] = stream if c.streamed else Texture_Stream{}
+		r.texture_view_bytes = (2 << 20) - c.pool
+		r.budget = {limited = c.limited, textures = 2 << 20, replacement = c.replacement}
+		r.textures.residency.uploads[0] = {active = c.pending > 0, bytes = c.pending}
+		first, bytes := texture_pool_first(r, data)
+		testing.expectf(t, first == c.first && bytes == stream.chain[2 + c.first],
+			"%v kept level %d (%d bytes)", c, first, bytes)
+	}
+}
+
+@(test)
+streams_can_shrink_past_the_tail_when_even_the_tails_do_not_fit :: proc(t: ^testing.T) {
+	for room in ([]u64{0, 8, 128, 8192, 65536, 100000}) {
+		streams := []Texture_Stream{square_stream(1024, 0, -1), square_stream(1024, 0, 0, false)}
+		reduced, pending := texture_targets(streams, 4096, room)
+		bytes := streams[0].chain[streams[0].target] + streams[1].chain[streams[1].target]
+		testing.expectf(t, bytes <= max(room, 8) && pending == 2 && reduced == 1,
+			"%d bytes in %d with two required last mips", bytes, room)
+		testing.expect_value(t, streams[1].target, 10)
+	}
+}
+
+@(test)
+a_promotion_uses_only_its_growth_in_the_pool :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings.texture_pool_megabytes = 1
+	tables := &r.textures.residency
+	defer delete(tables.streams)
+	whole := square_stream(256, 0, 0)
+	append(&tables.streams, whole, whole, square_stream(256, 1, 0))
+	append(&r.textures.textures, 1, 2, 3)
+	defer delete(r.textures.textures)
+	r.textures.count = 3
+	full, tail := tables.streams[0].chain[0], tables.streams[0].chain[1]
+	r.textures.bytes = 2 * full + tail
+	_, tables.pending = texture_targets(tables.streams[:], 256, 1 << 20)
+	testing.expect_value(t, tables.pending, 1)
+	data := Texture_Data{format = .RGBA8_Unorm, source = {256, 256}}
+	append(&data.levels, make([]u8, 256 * 256 * 4, context.temp_allocator))
+	defer delete(data.levels)
+	request := Texture_Request{handle = 3, held = 1}
+	for c in ([]struct {device, views: u64, count: int, result: Texture_Levels_Result}{
+		{full, 0, 1, .Set}, {0, 4, 1, .Set}, {0, 5, 0, .Stale},
+	}) {
+		r.budget = {limited = true, textures = 1 << 20, replacement = c.device}
+		r.texture_view_bytes = c.views
+		out: [3]Texture_Request
+		count := texture_requests(r, out[:], nil)
+		testing.expect_value(t, count, c.count)
+		if count > 0 {testing.expect_value(t, out[0], request)}
+		testing.expect_value(t, texture_levels_queue(r, request, data), c.result)
+		if c.result == .Set {
+			testing.expect(t, texture_upload_pending(r, request))
+			testing.expect_value(t, residency_upload_bytes(r), full)
+			testing.expect_value(t, texture_room(r).pool, 4 - c.views)
+			texture_uploads_cancel(r)
+		}
+	}
+}
+
+@(test)
+a_promotion_reserves_room_once_until_installation :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	tables := &r.textures.residency
+	defer delete(tables.streams)
+	for _ in 0 ..< 2 {append(&tables.streams, square_stream(256, 1, 0))}
+	for &s in tables.streams {s.target = 0}
+	tables.pending, r.textures.count = 2, 2
+	r.textures.bytes = 2 * tables.streams[0].chain[1]
+	r.settings.texture_pool_megabytes = 1
+	out: [2]Texture_Request
+	full := tables.streams[0].chain[0]
+	growth := full - tables.streams[0].chain[1]
+	free := (1 << 20) - r.textures.bytes
+	for c in ([]struct {reserved: u64, requests: int}{
+		{0, 2}, {free - 2 * growth, 2}, {free - 2 * growth + 1, 1},
+		{free - growth, 1}, {free - growth + 1, 0},
+	}) {
+		tables.uploads[0] = {active = true, bytes = c.reserved + 1, growth = c.reserved}
+		testing.expect_value(t, texture_requests(r, out[:], nil), c.requests)
+	}
+	r.budget = {limited = true, textures = 1 << 20}
+	tables.uploads[0] = {}
+	testing.expect_value(t, texture_requests(r, out[:], nil), 1)
+	testing.expect_value(t, texture_requests(r, out[:], {1}), 0)
+	r.budget.replacement = 2 * full
+	tables.uploads[0] = {active = true, bytes = full}
+	testing.expect_value(t, texture_requests(r, out[:], nil), 1)
+	request := out[0]
+	tables.uploads[0].bytes += 1
+	testing.expect_value(t, texture_requests(r, out[:], nil), 0)
+	// A read started with room, but another upload has since taken one byte too many.
+	append(&r.textures.textures, 1, 2)
+	defer delete(r.textures.textures)
+	data := Texture_Data{format = .RGBA8_Unorm, source = {256, 256}}
+	append(&data.levels, make([]u8, 256 * 256 * 4, context.temp_allocator))
+	defer delete(data.levels)
+	testing.expect_value(t, texture_levels_queue(r, request, data), Texture_Levels_Result.Stale)
+}
+
+@(test)
+device_samples_charge_pending_uploads_once :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.textures.bytes = 128 << 20
+	residency_budget(r, 512 << 20, 1024 << 20)
+	r.textures.residency.uploads[0] = {active = true, bytes = 64 << 20, growth = 48 << 20}
+	pool, device := texture_room(r).pool, residency_headroom(r)
+	testing.expect_value(t, pool, 336 << 20)
+	testing.expect_value(t, device, 384 << 20)
+	residency_budget(r, 576 << 20, 1024 << 20)
+	testing.expect_value(t, texture_room(r).pool, pool)
+	testing.expect_value(t, residency_headroom(r), device)
+}
+
+@(test)
+shrinks_use_the_replacement_reserve_even_when_the_pool_is_full :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	stream := square_stream(256, 0, 1)
+	bytes := stream.chain[1]
+	r.textures.bytes = 2 * stream.chain[0]
+	append(&r.textures.residency.streams, stream, stream)
+	defer delete(r.textures.residency.streams)
+	append(&r.textures.textures, 1, 2)
+	defer delete(r.textures.textures)
+	r.textures.count = 2
+	for c in ([]struct {replacement: u64, second: Texture_Levels_Result}{
+		{0, .Stale}, {2 * bytes - 1, .Stale}, {2 * bytes, .Set},
+	}) {
+		r.budget = {limited = true, replacement = c.replacement}
+		testing.expect_value(t, residency_upload_bytes(r), 0)
+		first := texture_levels_queue(r, {handle = 1, level = 1}, {})
+		testing.expect_value(t, first, Texture_Levels_Result.Set)
+		testing.expect_value(t, residency_upload_bytes(r), bytes)
+		r.textures.residency.uploads[0].done = c.replacement > 0
+		testing.expect_value(t, texture_levels_queue(r, {handle = 2, level = 1}, {}), c.second)
+		texture_uploads_cancel(r)
+	}
 }

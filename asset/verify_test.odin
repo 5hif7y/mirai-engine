@@ -141,6 +141,8 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
         {name="wave",skeleton=SKEL_ID,tracks={{target="Armature/Hips/Spine",property=.Position,keys=move_keys}}},
         {name="aim_up",skeleton=SKEL_ID,tracks={{target="Armature/Hips/Spine",property=.Position,keys=move_keys}}},
         {name="blink",skeleton=SKEL_ID,tracks={{target="Head/@morph/Blink",property=.Float,keys=morph_keys}}},
+        // A reference pose as an import leaves it: no bone moves, so no track.
+        {name="rest",skeleton=SKEL_ID},
     }
     testing.expect_value(t,write_test_anim(fmt.tprintf("%s/hero.anim",assets_dir),&types,ANIM_GOOD_ID,good_clips),Error.None)
 
@@ -171,7 +173,7 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
                 chooser={{clip="walk"}},
                 layers={{clip="wave",reference_clip="idle"}},
                 actions={{clip="wave"}},
-                space_samples={{clip="aim_up"},{clip="blink"}},
+                space_samples={{clip="aim_up"},{clip="blink"},{clip="rest"}},
             },
             want_error="",
         },
@@ -227,12 +229,18 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
         },
     }
 
+    reg:Registry
+    testing.expect(t,registry_init(&reg,assets_dir,""))
+    defer registry_destroy(&reg)
+    testing.expect_value(t,registry_scan(&reg),Error.None)
+    revision:=reg.revision
     for c,i in cases {
         char_path:=fmt.tprintf("%s/case_%d.character",assets_dir,i)
         testing.expect_value(t,write_test_character(char_path,&types,c.spec),Error.None)
         file:Asset
         testing.expect_value(t,asset_load(&file,char_path),Error.None)
         reason:=verify(&file,&types,char_path)
+        testing.expect_value(t,verify(&file,&types,"",registry=&reg),reason)
         asset_close(&file)
         if c.want_error=="" {
             testing.expectf(t,reason=="","%s: unexpected verify error %q",c.name,reason)
@@ -242,10 +250,6 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
     }
 
     // Explicit target skeleton mismatch via verify_character_bindings directly.
-    reg:Registry
-    testing.expect(t,registry_init(&reg,assets_dir,""))
-    defer registry_destroy(&reg)
-    testing.expect_value(t,registry_scan(&reg),Error.None)
     good_char_path:=fmt.tprintf("%s/case_0.character",assets_dir)
     good_file:Asset
     testing.expect_value(t,asset_load(&good_file,good_char_path),Error.None)
@@ -254,10 +258,21 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
     wrong_skel_reason:=verify_character_bindings(&good_file,&types,&reg,OTHER_SKEL_ID)
     testing.expectf(t,strings.contains(wrong_skel_reason,"no bone tracks matching skeleton"),"wrong target skeleton: got %q",wrong_skel_reason)
 
+    // A library with a clip of no tracks verifies: that clip binds its skeleton at rest.
+    good_anim_path:=fmt.tprintf("%s/hero.anim",assets_dir)
+    good_anim:Asset
+    testing.expect_value(t,asset_load(&good_anim,good_anim_path),Error.None)
+    defer asset_close(&good_anim)
+    testing.expect_value(t,verify(&good_anim,&types,good_anim_path),"")
+    testing.expect_value(t,verify(&good_anim,&types,"",registry=&reg),"")
+
     // Direct .anim offline verify catches mismatched skeleton too.
     bad_anim:Asset
     testing.expect_value(t,asset_load(&bad_anim,mismatch_anim_path),Error.None)
     defer asset_close(&bad_anim)
+    testing.expect_value(t,verify(&bad_anim,&types,""),"")
     bad_anim_reason:=verify(&bad_anim,&types,mismatch_anim_path)
+    testing.expect_value(t,verify(&bad_anim,&types,"",registry=&reg),bad_anim_reason)
+    testing.expect_value(t,reg.revision,revision)
     testing.expectf(t,strings.contains(bad_anim_reason,"no bone tracks matching skeleton"),"bad .anim: got %q",bad_anim_reason)
 }

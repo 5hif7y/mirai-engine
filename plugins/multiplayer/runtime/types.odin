@@ -94,6 +94,7 @@ Net_Link :: struct {
 // server, by a Disabled that is not its section's; its replica is off while
 // it says so.
 Pose :: struct {
+    jump:u32, // increments on teleport, even if its tick is never transmitted
     id:base.Entity_Id,
     prefab:base.Asset_Id,
     sections:[wire.OBJECT_GROUPS]base.Entity_Id,
@@ -237,6 +238,7 @@ rewind :: proc(rewinds:^Net_Rewinds,tick:u32) {core.push(&rewinds.queue,tick)}
 // player is the hash of the secret its client presented, 0 until it did: then
 // it is seated.
 Remote_Input :: struct {
+    profile:Guest_Profile,
     connection:Connection,
     player:u64,
     actions:input.Remote_Actions,
@@ -283,7 +285,7 @@ Net_World_Ready :: struct {changes:u32}
 // keeps only its hash, the id that gets back the seat that player left, and
 // nobody else hears either: no client can be another player without its secret.
 @(net_message,from="client",reliable)
-Net_Player :: struct {secret:[2]u64}
+Net_Player :: struct {secret:[2]u64,name:[129]u8}
 
 // A client: a section of the world it has loaded, or no longer has, in the
 // world of a change (Net_World). The server replicates what is in a section

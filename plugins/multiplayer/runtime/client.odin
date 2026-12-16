@@ -44,6 +44,7 @@ import wire "mirai:net"
 
 @(private) INTERPOLATION_DEPTH :: 32
 @(private) REPLICA_EXTRAPOLATION :: 0.1 // seconds an interpolated replica goes on with its last velocity when its states run out
+@(private) REPLICA_REST :: 1 // seconds between two states of a replica past which it was at rest, not published less often
 @(private) SWITCH_HALF_LIFE :: 0.2 // seconds in which what a replica that changed timeline was drawn off by halves
 
 @(private)
@@ -78,6 +79,7 @@ Record :: struct {
 Sample :: struct {
     pose:Pose,
     motion:Motion_State,
+    parent:core.Entity, // local parent entity of this sample's coordinate frame; NONE: world
     mask:u64,      // the fields that changed with this state
     available:u64, // those known by then
 }
@@ -106,6 +108,8 @@ Replica :: struct {
     pose:Pose,         // the newest state; for a replica this client holds, the last one it sent
     motion:Motion_State,
     smoothing:wire.Smoothing,
+    jumped:bool,       // next live tick snaps the target and its render history
+    held_jump:bool,    // a locally held object's jump has yet to be uploaded
     before:Present,
     held_hash:u64,     // of the components last sent for a replica this client holds
     available:u64,
@@ -156,6 +160,7 @@ Taken :: struct {
 
 @(private)
 Client :: struct {
+    jumps_pending:bool,
     replicas:[]Replica, // by object index
     replica_high:int,
     words:[]u32,        // newest quantized state of every replica, words_per each
@@ -192,7 +197,7 @@ Client :: struct {
     connection:Connection, // its own, as the server names it
     seen:u32,           // the changes of the world it last saw (scene.Scene_Root)
     heard:bool,         // the server said which world it is in
-    first:bool,         // that was the first world it heard since it connected
+    accept_current:bool, // on join, or once the requested replacement arrived
     frame_view:f64,     // the tick of the server the others were shown at when the input of this frame was taken
     frame_view_ok:bool,
     scene:base.Asset_Id, // of the server, and the number of its change
@@ -231,7 +236,7 @@ client_init :: proc(s:^Net_Session,w:core.World_Ref,allocator:runtime.Allocator)
     c.record_free_count=d.predicted_capacity
     if !history_make(s,w,c,wire.host_history(&s.host)) {return false}
     if c.sample,error=runtime.mem_alloc_bytes(sample_size(c),align_of(Sample),allocator);error!=nil {return false}
-    return wire.interpolation_init(&c.interpolation,{state_size=sample_size(c),capacity=d.max_objects,depth=INTERPOLATION_DEPTH,allocator=allocator})==.None
+    return wire.interpolation_init(&c.interpolation,{state_size=sample_size(c),capacity=d.max_objects,depth=INTERPOLATION_DEPTH,rest=REPLICA_REST*s.host.desc.tick_rate,allocator=allocator})==.None
 }
 
 @(private)
@@ -351,7 +356,15 @@ replica_state :: proc(s:^Net_Session,r:^Replica,command:^wire.Command) {
     copy(replica_words(s,r),command.words)
     r.available|=command.mask
     t:=net_type(s,r.type)
+    jump:=r.pose.jump
     wire.object_read(&s.host,command,0,&r.pose,max(u64))
+    if jump!=r.pose.jump && !r.waits && r.mode!=.Here {
+        // How far behind it is shown stays: its states come as far apart after the jump as before it.
+        if r.samples>=0 {wire.interpolation_clear(&s.client.interpolation,int(r.samples))}
+        r.shown_set=false
+        r.jumped,s.client.jumps_pending=true,true
+        wire.smoothing_init(&r.smoothing)
+    }
     if t.motion>=0 {wire.object_read(&s.host,command,t.motion,&r.motion,max(u64))}
     r.tick=command.tick
     if command.kind==.Object_Created || command.complete {r.complete=command.tick}
@@ -704,18 +717,40 @@ replica_components :: proc(s:^Net_Session,w:core.World_Ref,r:^Replica,mode:Mode)
 // changed with it; a second one of a tick joins the first. Without a
 // replicated velocity a state takes the one from the state before: what the
 // replica goes on with when its states run out.
+@(private="file")
+replica_parent :: proc(s:^Net_Session,r:^Replica,t:^Net_Type) -> core.Entity {
+    if t.parent<0 || r.pose.absent&(1<<u16(t.parent))!=0 {return core.NONE}
+    fragment:=t.first+t.parent
+    bits:=wire.type_fragment_mask(&s.protocol,t.type,fragment)
+    if r.available&bits==0 {return core.NONE}
+    command:=wire.Command{kind=.Object_Updated,type=r.type,object=r.object,tick=r.tick,mask=r.available,words=replica_words(s,r)}
+    if t.references!=0 && wire.object_references_pending(&s.host,&command)&bits!=0 {return core.NONE}
+    parent:core.Parent
+    wire.object_read(&s.host,&command,fragment,&parent,max(u64))
+    return parent.entity
+}
+
 @(private)
 replica_sample :: proc(s:^Net_Session,r:^Replica,mask:u64) {
     c:=&s.client
     if r.samples<0 {return}
+    t:=net_type(s,r.type)
+    parent:=replica_parent(s,r,t)
     sample:=(^Sample)(raw_data(c.sample))
-    sample^={pose=r.pose,motion=r.motion,mask=mask,available=r.available}
+    sample^={pose=r.pose,motion=r.motion,parent=parent,mask=mask,available=r.available}
     before,tick,kept:=wire.interpolation_newest(&c.interpolation,int(r.samples))
-    if kept && net_type(s,r.type).motion<0 && i32(r.tick-tick)>0 {
+    if kept && t.motion<0 && i32(r.tick-tick)>0 {
         last:=(^Sample)(raw_data(before))
-        seconds:=f32(r.tick-tick)/f32(s.host.desc.tick_rate)
-        sample.motion.linear=(r.pose.position-last.pose.position)/seconds
-        sample.motion.angular=rotation_rate(last.pose.rotation,r.pose.rotation,seconds)
+        // Inferred velocity is in world space: skip across reparenting or inside a parent's frame.
+        if parent==core.NONE && last.parent==core.NONE {
+            moved:=r.pose.position-last.pose.position
+            // Farther than a correction slides, it was put there (a Transform written without core.place): no speed to go on with.
+            if linalg.length2(moved)<=wire.SNAP_DISTANCE*wire.SNAP_DISTANCE {
+                seconds:=f32(r.tick-tick)/f32(s.host.desc.tick_rate)
+                sample.motion.linear=moved/seconds
+                sample.motion.angular=rotation_rate(last.pose.rotation,r.pose.rotation,seconds)
+            }
+        }
     }
     copy(sample_words(c,c.sample),replica_words(s,r))
     if kept && tick==r.tick {
@@ -960,7 +995,7 @@ client_place :: proc(s:^Net_Session,w:core.World_Ref,tick:f64,shown:[]Shown,resi
         if core.entity_off(es,r.entity) {continue}
         if sample,ok:=replica_blend(s,&r,at);ok {
             feed_state(c,r.object,sample.pose,sample.motion)
-            pose_follow(s,w,n,r.entity,net_type(s,r.type),sample.pose,sample.motion)
+            pose_follow(s,w,n,r.entity,net_type(s,r.type),sample.pose,sample.motion,r.jumped)
         }
     }
 }
@@ -1005,16 +1040,21 @@ replica_blend :: proc(s:^Net_Session,replica:^Replica,tick:f64) -> (out:Sample,o
         return out,true
     case .After:
         mem.copy(&out,raw_data(to),size_of(Sample))
-        rate:=f32(s.host.desc.tick_rate)
-        seconds:=min(alpha,REPLICA_EXTRAPOLATION*rate)/rate
-        out.pose.position+=out.motion.linear*seconds
-        if turn:=linalg.length(out.motion.angular);turn>0 {
-            out.pose.rotation=linalg.normalize(mm.quat_axis_angle(out.motion.angular/turn,turn*seconds)*out.pose.rotation)
+        // Motion is in world space; a parented pose is local to its parent, which moves in world space itself.
+        if out.parent==core.NONE {
+            rate:=f32(s.host.desc.tick_rate)
+            seconds:=min(alpha,REPLICA_EXTRAPOLATION*rate)/rate
+            out.pose.position+=out.motion.linear*seconds
+            if turn:=linalg.length(out.motion.angular);turn>0 {
+                out.pose.rotation=linalg.normalize(mm.quat_axis_angle(out.motion.angular/turn,turn*seconds)*out.pose.rotation)
+            }
         }
         return out,true
     case .Between:
         mem.copy(&a,raw_data(from),size_of(Sample))
         mem.copy(&out,raw_data(to),size_of(Sample))
+        // Never blend poses across a parent change: their positions live in different coordinate frames.
+        if a.parent!=out.parent {return a,true}
     }
     out.pose.position=a.pose.position+(out.pose.position-a.pose.position)*alpha
     out.pose.scale=a.pose.scale+(out.pose.scale-a.pose.scale)*alpha
@@ -1039,6 +1079,7 @@ client_frame :: proc(s:^Net_Session,w:core.World_Ref,dt:f32) {
     offsets:=core.world_table_of(w,render.Draw_Offset)
     for &r in c.replicas[:c.replica_high] {
         if r.object==0 || r.mode==.Here || !core.alive(es,r.entity) {continue}
+        if r.jumped {wire.smoothing_init(&r.smoothing)}
         wire.smoothing_update(&r.smoothing,dt)
         drawn,has:=core.get(offsets,r.entity)
         if !has || drawn.offset==r.smoothing.offset && drawn.rotation==r.smoothing.rotation {continue}
@@ -1143,9 +1184,11 @@ records_capture :: proc(s:^Net_Session,w:core.World_Ref,tick:u32) {
             from,swept:=r.pose.position,r.motion.linear*seconds
             for driven in c.driven[:c.driven_count] {
                 d:=&c.replicas[driven]
+                // An owned seat has a Transform at the origin but no body to collide with.
+                moving,body:=core.get(motions,d.entity)
+                if !body {continue}
                 local,placed:=core.get(transforms,d.entity)
                 if !placed {continue}
-                moving,_:=core.get(motions,d.entity)
                 along:=linalg.dot(local.position-from,swept)
                 closest:=from+swept*(along>0?min(along/max(linalg.dot(swept,swept),1e-12),1):0)
                 reach:=radius(configs,r.entity)+radius(configs,d.entity)+linalg.length(moving.linear)*seconds
@@ -1177,12 +1220,11 @@ client_upload :: proc(s:^Net_Session,w:core.World_Ref) {
         t:=net_type(s,r.type)
         local,has_pose:=core.get(transforms,r.entity)
         if !has_pose {continue}
-        pose:=Pose{id=r.pose.id,prefab=r.pose.prefab,sections=r.pose.sections,position=local.position,rotation=local.rotation,scale=local.scale}
+        pose:=Pose{jump=r.pose.jump+u32(r.held_jump),id=r.pose.id,prefab=r.pose.prefab,sections=r.pose.sections,position=local.position,rotation=local.rotation,scale=local.scale}
         pose.off,pose.absent=components_off(w,r.entity,t)
         motion,_:=motion_read(n,r.entity)
-        if pose!=r.pose {
-            r.pose=pose
-            wire.object_write(&s.host,r.object,0,&pose)
+        if pose!=r.pose && wire.object_write(&s.host,r.object,0,&pose)==.None {
+            r.pose,r.held_jump=pose,false
         }
         if t.motion>=0 && motion!=r.motion {
             r.motion=motion
@@ -1291,7 +1333,7 @@ replica_place_now :: proc(s:^Net_Session,w:core.World_Ref,x:^Replica,command:^wi
     ahead:=f32(max(i32(c.newest-command.tick),0))*tick_dt
     wanted:=Present{position=pose.position+motion.linear*ahead,rotation=pose.rotation,scale=pose.scale,linear=motion.linear,angular=motion.angular,asleep=t.motion>=0 && resting(&motion)}
     // With what it predicted for that tick, the present keeps what it did since and moves by the error found there.
-    if record,_:=record_of(c,&s.desc,x,command.tick);record!=nil && !wanted.asleep {
+    if record,_:=record_of(c,&s.desc,x,command.tick);record!=nil && !x.jumped && !wanted.asleep {
         off:=motion.linear-record.linear
         wanted.position=now.position+pose.position-record.position+off*ahead
         wanted.rotation=linalg.normalize(pose.rotation*conj(record.rotation)*now.rotation)

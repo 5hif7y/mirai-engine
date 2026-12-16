@@ -348,22 +348,48 @@ texture_add_data :: proc(r: ^Renderer, data: Texture_Data, name: string, key:u64
 	if state.partial[index] {state.reduced += 1}
 	state.count = max(state.count, index + 1)
 	state.bytes += bytes
+	residency_spend(r, bytes)
 	texture_uploaded(r, Texture_Handle(index + 1), bytes, caller)
 	return Texture_Handle(index + 1), true
 }
 
-// The bytes the textures may take, and whether they have such a limit: the
-// pool of the settings (texture_pool_megabytes) less what the targets of the
-// views drawn into textures hold.
+// The setting includes texture views. The device allowance already accounts
+// for those targets through the heap usage.
 texture_pool_room :: proc(r: ^Renderer) -> (bytes: u64, limited: bool) {
 	pool := u64(r.settings.texture_pool_megabytes) * 1024 * 1024
-	return pool - min(r.texture_view_bytes, pool), pool > 0
+	if pool == 0 {return r.budget.textures, r.budget.limited}
+	pool -= min(r.texture_view_bytes, pool)
+	if r.budget.limited {pool = min(pool, r.budget.textures)}
+	return pool, true
+}
+
+@(private)
+Texture_Room :: struct {
+	pool, over: u64, // bytes free or over the pool after pending promotions
+	device:     u64, // bytes available alongside installed textures
+	idle:       bool,
+}
+
+@(private)
+texture_room :: proc(r: ^Renderer) -> Texture_Room {
+	residency_refresh(r)
+	pool, limited := texture_pool_room(r)
+	if !limited {pool = max(u64)}
+	committed := r.textures.bytes
+	idle := true
+	for &upload in r.textures.residency.uploads {
+		if !upload.active {continue}
+		committed += upload.growth
+		if upload.bytes > 0 {idle = false}
+	}
+	return {pool - min(committed, pool), committed - min(committed, pool), residency_headroom(r), idle}
 }
 
 // The levels of data the pool (texture_pool_room) has no room for, the
 // largest, and the bytes of the others.
 texture_pool_first :: proc(r: ^Renderer, data: Texture_Data) -> (first: int, bytes: u64) {
-	pool, limited := texture_pool_room(r)
+	available := texture_room(r)
+	room := min(available.pool, available.device)
 	level_bytes :: proc(data: Texture_Data, level: int) -> u64 {
 		if !data.fields {return u64(len(data.levels[level]))}
 		w, h := max(data.width >> uint(level), 1), max(data.height >> uint(level), 1)
@@ -371,8 +397,30 @@ texture_pool_first :: proc(r: ^Renderer, data: Texture_Data) -> (first: int, byt
 		return row * rows
 	}
 	for _, i in data.levels {bytes += level_bytes(data, i)}
-	// Never below 64 texels: a pool that small is a setting to fix, not a texture to erase.
-	for limited && r.textures.bytes + bytes > pool && first + 1 < len(data.levels) && max(data.width >> uint(first + 1), data.height >> uint(first + 1)) >= 64 {
+	// A permanent reduction keeps at least this many texels on the long side.
+	FIXED_MIN_SIDE :: 64
+	streamed := texture_streamable(data)
+	if !streamed && bytes > room {
+		// Only credit levels above the normal streaming tail.
+		// Keep space for one shrink copy alongside its installed texture.
+		credit, shrink: u64
+		for &stream in r.textures.residency.streams[:r.textures.count] {
+			if stream.levels == 0 {continue}
+			_, tail := texture_level_range(&stream, max(int))
+			if int(stream.top) >= tail {continue}
+			credit += stream.chain[stream.top] - stream.chain[tail]
+			shrink = max(shrink, stream.chain[stream.top + 1])
+		}
+		// Earlier loads can already have spent some credit before streams shrink.
+		credit -= min(credit, available.over)
+		if r.budget.limited {
+			headroom := available.device
+			credit = min(credit, headroom - min(headroom, room + shrink))
+		}
+		room += credit
+	}
+	for bytes > room && first + 1 < len(data.levels) {
+		if !streamed && max(data.width, data.height) >> uint(first + 1) < FIXED_MIN_SIDE {break}
 		bytes -= level_bytes(data, first)
 		first += 1
 	}

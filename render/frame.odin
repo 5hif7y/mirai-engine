@@ -202,11 +202,9 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		// Those of the raster, which a view writes again in each of its rounds,
 		// ask for a third of what the view that needs most would hold: it is
 		// drawn in up to RASTER_ROUNDS of them.
-		// A round of the maps is the only one of its cull: they hold what it needs
-		// whole, of which a round of a view takes its share alone (raster_share).
+		shadow_atlas_feedback(r, stats.shadow_need)
 		for list, k in ([2]Cull_List{.Raster_Vertices, .Raster_Triangles}) {
-			r.scene.cull_wanted[list] = max(r.scene.cull_wanted[list], min((stats.most_raster_need[k] + RASTER_LIST_SHARE - 1) / RASTER_LIST_SHARE, CULL_MARK_MAX))
-			r.scene.raster_shadow_wanted[k] = max(r.scene.raster_shadow_wanted[k], min(stats.shadow_need[k], CULL_MARK_MAX))
+			r.scene.cull_wanted[list] = max(r.scene.cull_wanted[list], raster_round_share(stats.most_raster_need[k]))
 		}
 		r.stats.culled_instances = stats.culled_instances
 		r.stats.occluded_instances = stats.occluded_instances
@@ -655,6 +653,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     zone:=render_zone_begin(r,"uploads arrived")
     texture_uploads_install(r)
     geometry_uploads_install(r)
+    residency_refresh(r)
     base.profile_end(zone)
     zone=render_zone_begin(r,"programs")
     pipelines_install(r)
@@ -1767,6 +1766,14 @@ DIRECT_TILES_REGIONS  :: abi.DIRECT_TILES_REGIONS
 // blurred over many rays and probes.
 PROBE_LIGHT_BUDGET :: u32(4)
 
+// Half-resolution points use nine different strata in the 3x3 filter.
+// Bound repeated rays to the same light without reducing light selection.
+@(private)
+direct_light_rays :: proc "contextless" (samples: u32, half: bool) -> u32 {
+	n := clamp(samples, 1, DIRECT_SAMPLES_MAX)
+	return min((n + 8) / 9 if half else n, 4)
+}
+
 // The sun levels list the tiles that need samples. Hardware traces each
 // sample inline. Software first gathers likely blockers per 2x2 points.
 // The filter reconstructs light at each pixel from the sampled points.
@@ -1783,12 +1790,13 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		light_grid_record(r, cmd)
 		s.light_grid_dirty = false
 	}
-	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, pad2, pad3: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
+	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, pad3: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	params := Params{
 		every       = 1 if r.direct_every else 0,
 		scale       = scale,
 		samples     = clamp(settings.direct_samples, 1, DIRECT_SAMPLES_MAX),
+		rays        = direct_light_rays(settings.direct_samples, settings.direct_half_resolution),
 		sun_radius  = settings.sun_radius,
 		hard        = clamp(settings.light_budget, 1, LIGHT_CUT_MAX),
 		skip_rays   = 1 if r.hardware_rt else 0,
@@ -1871,7 +1879,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	rhi.cmd_timestamp(cmd, "direct points")
 	Window :: struct {scale, samples, pad0, pad1: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Points])
-	window := Window{scale = scale, samples = params.samples}
+	window := Window{scale = scale, samples = params.rays}
 	set_params(cmd, &window)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1890,7 +1898,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	Spread :: struct {axis, scale, samples, even: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Spread])
 	for axis in u32(0) ..< 2 {
-		spread := Spread{axis = axis, scale = scale, samples = params.samples, even = 1 if maps else 0}
+		spread := Spread{axis = axis, scale = scale, samples = params.rays, even = 1 if maps else 0}
 		set_params(cmd, &spread)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)

@@ -11,7 +11,7 @@ import "mirai:project"
 import "mirai:std/serial"
 
 MCP_MAX_LINE :: 16<<20
-MCP_USAGE :: "mcp [--project P|--port N] [--timeout S] [--plugins A,B|*] [--client NAME]"
+MCP_USAGE :: "mcp [--project P|--port N] [--timeout S] [--plugins core|A,B|*] [--client NAME]"
 MCP_PROJECT_POLL :: 1 // seconds between readings of the port file of --project
 
 // stdout is written by the messages and by the watcher of the editor.
@@ -20,7 +20,7 @@ Mcp_Bridge :: struct {
     connection:Connection,
     lock:sync.Mutex,
     unlisted:bool, // the client holds a list without the tools of the editor
-    plugins:string, // whose tools the client is given besides those of the editor: names separated by commas, or *
+    plugins:string, // X-Mirai-Plugins selectors for tools/list
     client:string,  // X-Mirai-Client: --client, the name its initialize gives, or that of the shell it runs in
     named:bool,     // by --client
     asked:bool,        // with --project: the client has asked for the list of tools

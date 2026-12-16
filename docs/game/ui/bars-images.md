@@ -18,6 +18,21 @@ unchanged. Use a ratio when the maximum changes during play.
 `fill_mode` defaults to `right` and also accepts `left`, `down`, `up`, `center` or `radial`.
 `radius` rounds the corners and `stroke` draws the edge.
 
+## Segments
+
+Set `segments` on a linear bar or its style. The node wins. Zero and one give a continuous bar.
+Counts from 2 to 255 draw separate cells with a small gap. Only whole cells light up. With
+eight cells, a value of 0.49 lights three and 0.5 lights four. Any value above empty lights at
+least one cell, so only zero shows an empty bar. Radial gauges stay continuous.
+
+```json
+{"kind":"Progress","width":240,"height":14,"segments":8,"bind_value":"Player.charge",
+ "look":{"fill":"#70ffd4","track":"#19394a","chamfer":[0,3,0,3]}}
+```
+
+Use one cell per unit of a fixed resource and set `range` to its capacity. Allow several pixels
+per cell at the smallest window size. See the [tactical HUD](look.md#tactical-hud).
+
 ## Plugin values
 
 Enable the matching plugin and use its read-only paths on the bound entity outside list rows.
@@ -71,4 +86,35 @@ Set `fill_mode` to `radial` for a ring with a width of `border`, or a disc witho
 An `Image` uses `fit` for placement and `fill` for tint. The default white preserves the image.
 Use `"look": {"extends": "icon", "fill": "#ff8000"}` for an orange icon or `bind_tint` for
 linear RGBA floats or display RGBA bytes. The tint multiplies color and alpha, so `#ffffff80`
-draws it half transparent. `shadow`, `radius`, `stroke` and `program` work as on a `Box`.
+draws it half transparent. For a texture, use `radius` or `chamfer`
+to shape its outline, then add `stroke` and a [glow](styles.md#tokens-and-styles). Nine-slices
+keep their own corners. For a small icon use an [inline SVG path](controls.md#vector-images).
+
+## Action prompts
+
+Use the action name from your input bindings. A `Prompt` follows rebinding and the active input
+device. Mirai draws keyboard caps, mouse buttons and gamepad symbols without a texture pack.
+Set `UI_Settings.prompts` to use a `.prompts` pack and `prompt_images` for individual overrides.
+
+```json
+{"kind":"Box","direction":"row","align_y":"center","gap":8,"children":[
+  {"kind":"Prompt","action":"jump","height":24},
+  {"kind":"Text","text":"Jump"}
+]}
+```
+
+The prompt shows only the input. Without a binding it takes no space. Use `Action_Bar` to list
+the visible buttons with actions, each with its prompt and button label.
+
+## Display fonts
+
+For display faces, add `"fonts"` to `plugins` in `project.mirai`. Set `font` to the asset path,
+for example `"font":"plugins/fonts/space_grotesk.font"`. Each face is a separate asset.
+
+| Path under `plugins/fonts/` | Face | Example |
+| --- | --- | --- |
+| `chakra_petch.font` | Chakra Petch SemiBold | Instrument labels |
+| `barlow_condensed.font` | Barlow Condensed SemiBold | Narrow scoreboards |
+| `cinzel.font` | Cinzel SemiBold | Chapter titles |
+| `space_grotesk.font` | Space Grotesk Medium | Menu headings |
+| `silkscreen.font` | Silkscreen Regular | Pixel displays |

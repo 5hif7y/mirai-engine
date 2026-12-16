@@ -15,17 +15,17 @@
 // them again from their start, and takes with its own clusters those that
 // found no room in them, so a round after each phase of the cull draws what
 // the lists hold of a frame, and the rounds after those what they do not. A
-// round of the maps is the last of its cull: what finds no room there waits
-// for the next frame with its page.
+// round of the maps draws over the depth left by the preceding rounds.
 #ifndef MIRAI_RASTER_LISTS_SLANG
 #define MIRAI_RASTER_LISTS_SLANG
 #include "cut.slang"
 #include "cull_bins.slang"
 
-// A vertex the raster draws: where it is in the world, and its entry of the
-// visible list << 8 | which vertex of its cluster it is.
+// World position for a view, projected position within a level for a shadow.
+// The source is the entry << 8 | local vertex, or just the level for opaque
+// shadows, which need no material.
 struct Raster_Vertex {
-    float3 world;
+    float3 position;
     uint source;
 };
 uint raster_source(uint entry, uint local) { return (entry << 8u) | local; }

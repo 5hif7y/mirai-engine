@@ -210,6 +210,7 @@ a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one :: proc(t:^testing.
     store.commit(&a.s)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
+    testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
     testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
     _,pe:=remote.cache_put(&a.l,org,store.address_of_bytes({1}),output)
     testing.expect_value(t,pe,kai.Error.None)

@@ -76,7 +76,7 @@ Checked_Key :: struct {address:store.Hash,level:i8}
 // counts them. A ref is charged with what the refs before it did not reach:
 // its line names the first object of it that is missing or does not read, and
 // says how many more are not whole.
-server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
+server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{}) -> (problems:int) {
     v:=Verify{out=out}
     sv:=&v.sv
     sv.allocator,sv.root=context.allocator,root
@@ -96,6 +96,20 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
     }
     defer folder_destroy(&sv.folder)
     sv.backing=folder_backing(&sv.folder)
+    accounts_ok:=accounts_open(&sv.accounts,root,true)
+    missing:=sv.accounts.db==nil
+    if !accounts_ok {problem(&v,"accounts.db missing or failed integrity check")}
+    accounts_close(&sv.accounts)
+    if !objects_open(sv,cfg) {
+        problem(&v,"invalid R2 configuration")
+    } else {
+        defer if sv.objects.close!=nil {sv.objects.close(sv.objects.data)}
+        if cfg!={} {
+            if _,e:=s3_usage(&sv.s3);e!=.None {problem(&v,"cannot list R2 storage (%v)",e)}
+        }
+        verify_releases(&v)
+    }
+    verify_matches(&v)
     places:=make([dynamic]Verify_Place,sv.allocator)
     defer delete(places)
     add :: proc(places:^[dynamic]Verify_Place,org:kai.Org_Id,repo:kai.Repo_Id,objects:bool) {
@@ -117,6 +131,14 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
         // An org whose document is gone or does not decode still has all that is kept of it checked.
         o,oe:=authority.org_read(sv.backing,org)
         if oe!=.None {problem(&v,"org %s: its document does not read: %s",id_text(org),authority.error_text(oe))}
+        if missing && accounts_ok {
+            for m in o.members {
+                if m.user=={} {continue}
+                problem(&v,"accounts.db missing for account-linked org %s",id_text(org))
+                accounts_ok=false
+                break
+            }
+        }
         for r in o.repos {add(&places,org,r.id,true)}
         kept,ke:=authority.repos_kept(sv.backing,org)
         if ke!=.None {problem(&v,"org %s: the documents of its repositories do not list: %s",id_text(org),authority.error_text(ke))}
@@ -304,6 +326,53 @@ pause_stop :: proc(sv:^Server) {
             sync.mutex_lock(&p.lock)
             sync.cond_broadcast(&p.changed)
             sync.mutex_unlock(&p.lock)
+        }
+    }
+}
+
+@(private)
+verify_releases :: proc(v:^Verify) {
+    sv:=&v.sv
+    b:=sv.backing
+    names,e:=b.list(b.data,authority.RELEASE_PREFIX,context.temp_allocator)
+    if e!=.None {problem(v,"release documents do not list");return}
+    for name in names {
+        game:kai.Game_Id
+        if !strings.has_prefix(name,authority.RELEASE_PREFIX) ||
+           !kai.hex_parse(name[len(authority.RELEASE_PREFIX):],game[:]) ||
+           name[len(authority.RELEASE_PREFIX):]!=id_text(game) {
+            problem(v,"invalid release document name %s",name)
+            continue
+        }
+        d,de:=authority.release_read(b,game)
+        if de!=.None {problem(v,"%s: %s",name,authority.error_text(de));continue}
+        for &entry in d.releases {
+            for &a in entry.artifacts[:entry.artifact_count] {
+                key:=Object_Key{entry.signing_key,a.digest}
+                if object_verify(&sv.objects,key,i64(a.size))!=.None {
+                    problem(v,"%s release %s: artifact %s missing or corrupt",
+                            name,id_text(entry.release_id),id_text(a.digest))
+                }
+            }
+        }
+    }
+}
+
+@(private)
+verify_matches :: proc(v:^Verify) {
+    b:=v.sv.backing
+    names,e:=b.list(b.data,authority.MATCH_PREFIX,context.temp_allocator)
+    if e!=.None {problem(v,"match documents do not list");return}
+    for name in names {
+        id:kai.Match_Id
+        if !strings.has_prefix(name,authority.MATCH_PREFIX) ||
+           !kai.hex_parse(name[len(authority.MATCH_PREFIX):],id[:]) ||
+           name[len(authority.MATCH_PREFIX):]!=id_text(id) {
+            problem(v,"invalid match document name")
+            continue
+        }
+        if _,_,err:=authority.match_read(b,id);err!=.None {
+            problem(v,"%s: %s",name,authority.error_text(err))
         }
     }
 }

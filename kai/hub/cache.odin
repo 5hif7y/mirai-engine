@@ -14,7 +14,7 @@ import "mirai:store"
 // forgets by that time (sweep_cache), so a restart keeps the order.
 
 CACHE_TTL_DAYS :: 14     // a key nobody asked for this long goes at the next sweep
-CACHE_LOW :: 85          // percent of --cache-quota a sweep over it brings the cache down to
+CACHE_LOW :: 85          // target percentage after eviction
 CACHE_TOUCH :: time.Hour // how often a hit sets its key's ref again, at most
 
 // Sets again, in one commit, the refs of the keys that named outputs and that
@@ -66,6 +66,7 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
     sv:=se.sv
     now:=time.now()._nsec
     #partial switch kind {
+    case .Cache_Holds,.Cache_Sources: return request_ddc(se,kind,id,org,r)
     case .Cache_Get:
         keys:=kai.addresses_read(r)
         if !whole(r) {return false}
@@ -83,7 +84,13 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         key:=kai.read_value(r,store.Hash)
         output:=kai.read_value(r,store.Hash)
         if !whole(r) || output=={} {return false}
-        if !session_may(se,org,kai.CACHE,true) {return refuse(se,id,.Unauthorized,cache_write_why(se,org))}
+        if !session_may(se,org,kai.CACHE,true) {
+            return refuse(se,id,.Unauthorized,cache_write_why(se,org))
+        }
+        if _,why:=org_room(sv,org,.Cache);why!=.None {
+            if why==.Quota {return refuse(se,id,why,CACHE_PRO_WHY)}
+            return refuse(se,id,why,"hosted cache storage is full or unavailable")
+        }
         k,refusal:=store_take(sv,org,kai.CACHE)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)

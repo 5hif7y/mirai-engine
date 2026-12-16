@@ -46,12 +46,15 @@ Plugin-domain methods live in their owning skills:
 - `editor.input`: manual editor only; each event runs one real-input frame. Held keys/buttons
   replace the previous event; `mouse_position` and `mouse_delta` are mutually exclusive; macOS Cmd
   is `Left_Super`.
+- `view.viewport` reads the snapshot saved with an editor chat message. Outside a turn, supply
+  `request` (the snapshot folder under `.mirai/ai`). Use `capture` for a fresh image.
 - `capture` (GPU required; no document/history change): waits until `pending` clears and textures
   finish streaming. `ui:true` captures full window chrome (forbids `width`, `height`, `of`).
   Offscreen `debug` overlays (`bounds`, `trajectory`, plus plugin overlays such as `skeleton`,
   `match`, `collision`, `contacts`, `joints`, `hitboxes`, `navigation`) work on single captures and
   filmstrips (`every`, `count`, `follow`, `segments`). Omitted `path` writes under
-  `.mirai/captures/` and returns inline MCP PNG.
+  `.mirai/captures/` and returns inline MCP PNG. Filmstrips (`count` or `segments`) reject
+  `_wait_until` because they advance Play.
 - `render.inspect_entity`: diagnoses culling, LOD, pending textures and skinning for authored and
   generated meshes (find runtime entities via `scene.inspect` with `world:"Game"`,
   `include_runtime:true`).
@@ -75,8 +78,12 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
 
 - **Compact default:** `profile.capture` and `profile.summary` default to `top=8` zones/GPU passes,
   top 5 `allocation_sources`, and always include `gpu_memory` (with `host_memory`). Pass
-  `details:true` for per-pass GPU `commands` and uncapped `allocation_sources`. `profile.gpu_memory`
-  reports per-name buffer/texture/BLAS breakdown plus `host_memory` without advancing a frame.
+  `details:true` for per-pass GPU `commands` and uncapped `allocation_sources`.
+- **`profile.gpu_memory`** reports buffers, textures and BLAS by name plus `host_memory` without
+  advancing a frame. `baseline:"save"` replaces the session snapshot. `baseline:"diff"` compares
+  GPU resource `bytes` and `host_bytes` with that snapshot. The CPU delta measures live tracked
+  bytes when available. With `profile.capture` as the source it measures the change in allocated
+  bytes per frame. The CPU diff is omitted if the sources differ or either is unavailable.
 - **Measurement hygiene:** `advance:true` acquires `measure.lock` up to `wait`, waits for `pending`
   to clear, warms GPU clocks and records. `advance:false` in a manual editor is never comparable
   (`Cold` loss when inter-frame gaps exceed `PROFILE_SETTLE_GAP`). Validation, VSync or frame
@@ -142,25 +149,50 @@ isolated from the user's Play.
 - `play.step`: advances through real device input (`segments`, `for` as ticks or `"1.5s"`, `until`
   conditions, `trace` with `every`, `drive`/`look_at`).
 - `play.audit` / `scene.audit` & `mirai play audit [--ticks N] [--budget-ms MS] [--explore]
-  [--copy]`:
+  [--copy] [--preset Medium]`:
+  - The CLI sets `play.preset` on the run before exploring or auditing and checks the active
+    preset afterward. A borrowed game keeps that quality until changed or stopped.
+  - `total_errors`, `total_warnings` and `total_info` count every finding. The 64 slots in
+    `flags` prioritize errors over warnings and warnings over info. `truncated` counts omitted
+    findings. Any error makes `passed` false.
   - Summary includes `gpu_ms`, `gpu_used_mb`, `gpu_budget_mb`, `host_memory` and optional
     `camera_player_distance`.
+  - `play.audit` draws and times frames: like `capture`, it waits for the GPU work of other
+    agents' programs before it runs (`mirai locks` names the holder). Memory other open programs
+    hold still lowers `gpu_budget_mb`, so judge `render.vram_spilled` with the card to itself.
   - `Error` flags fail `passed:false`: `render.vram_spilled` (`host_memory > 0`; `Warn` at
     `>= 90%` VRAM budget), `performance.frame_over_budget` when `max(frame_ms, gpu_ms) > 2 * budget`
     (`Warn` above `budget`), `core.report` problems, non-finite transforms, missing shader programs,
     broken/missing animations (`animation.character_binding`), cursor hidden over clickable UI,
     crushed/clipped frames, adapting window exposure, unseen effects, and `animation.bone_snap`.
-  - Key `Warn` flags include `render.placeholder_mesh`, `interaction.look_without_collider`,
-    `render.shadow_lights_many`, `animation.rig_frozen`, `animation.static_clip_playing`,
+  - `interaction.invalid_reach` warns about nonpositive reach. A valid cone pickup needs no
+    collider and does not emit `interaction.look_without_collider`.
+  - Key `Warn` flags include `render.placeholder_mesh`, `render.shadow_lights_many`,
+    `animation.rig_frozen`, `animation.static_clip_playing`,
     `material.blend_heavy`, `material.black_dielectric`, UI layout/overlap/clip/overflow/focus
     issues, and stuck player.
 - `play.scenario.run`: defaults compact (`include_step_results:false` omits passing step results
-  while always returning capture paths and full failing step results).
+  while always returning capture paths and full failing step results). Failed scenarios attach an
+  `evidence` bundle (tick, problems, recent history events, state, and `capture_path` when
+  `capture_on_fail:true`).
+- Check [audio cues](../../../../docs/game/testing/scenario-audio.md) with
+  `audio.status` (`mixer:true`) and a `play.audio` step after the trigger. Run
+  `play.scenario.run include_step_results=true` or query during an existing Play after
+  `play.audit`. Match the path and tick in `one_shots` with outcome `Played`, or check
+  `voices` for `Playing` and positive `effective_gain`. A passing query alone proves no cue.
+  `audio.snapshot snapshot=pause` previews configured buses in Edit only. Call it without
+  parameters to reset. Headless GPU sessions use dummy output.
+- Network scenarios take `latency_ms`, `jitter_ms` and `loss_percent` per client link.
+  Wait for a replicated seat before driving. Inspect failed `evidence.peer` and
+  `recent_events`. Use `mirai play test . --packaged --clients 2 --ticks 120` to check the
+  shipped server and game over UDP.
 - `play.ui`: `rect` is in window points for screens (draw a window frame after an offscreen capture
   before clicking those coordinates); `node=<name>` implies `detail:true`.
-- `play.history` & `play.seek`: non-networked runs (or last stopped user Play). `trace` and
-  `verify` (first nondeterministic tick/field, ignoring `core.Seen`/`core.Shape`) do not mutate
-  current Play state.
+- `play.history` & `play.seek`: non-networked runs (or last stopped user Play). `trace`,
+  `events:true` (`max_events`) and `verify` (first nondeterministic tick/field, ignoring
+  `core.Seen`/`core.Shape`) leave current Play state intact. Events record entity count changes
+  and the first tick and position of each consecutive run of problem reports. `play.seek`
+  includes up to 16 events at the reached tick.
 - `scene.write {world:"Game"}` (partial patch, hex handles, atomic rollback) and `play.push` (queues
   into `core.Queue` storages) mutate live Play state.
 - `play.record` (GPU): fixed-fps PNG/EXR + float `audio.wav` + `manifest.json` + contact sheet;
@@ -191,7 +223,14 @@ Instance operations target `root`; `prefab.apply {target:"Base"}` fails `-32602`
   (case-insensitive `*` glob), sorted by `Path`, `Size` or `Used_By`.
 - `asset.import` blocks concurrent asset writes while running; re-importing preserves asset ids and
   document edits.
-- Undo rules: `asset.detach`, `records.*`, `material.*`, `material.program.edit`, `particle.*` and
+- `mirai records write` replaces all rows, keeping IDs for matching names. `patch` updates fields
+  of existing rows. With an open editor both use `author.apply`. For targeted edits, `records.set`
+  can rename a row without changing its ID. `records.add`, `records.move` and `records.remove`
+  insert, reorder or delete named rows without resending the table. `records.column.*` edits
+  an existing schema.
+  Each table change is one undo step. `records.import` reports rejected CSV rows and commits the
+  accepted rows together. `records.export` writes an external file outside undo.
+- Undo rules: `asset.detach`, `material.*`, `material.program.edit`, `particle.*` and
   `sound_set.set` are undo steps; `asset.delete` (trash, rejects open scenes and engine/plugin
   assets) and `asset.move` have no undo. All asset edits flush to disk at step end — use Kai
   sandboxes by default (`mirai session start --sandbox`).

@@ -271,6 +271,7 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         switch key {
         case "locals","set_first","set_count","responsive": continue
         case "index": if selected!=.Switcher && selected!=.Component {continue}
+        case "segments": if selected!=.Progress && selected!=.Component {continue}
         case "count": if selected!=.List && selected!=.Component {continue}
         case "delay": if selected!=.Tooltip && selected!=.Component {continue}
         case "limit": if selected!=.Field && selected!=.Component {continue}

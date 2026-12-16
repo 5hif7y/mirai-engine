@@ -229,16 +229,19 @@ join :: proc(s:^editor.Session,n:^Net_Play) -> string {
 @(private)
 Game_Invitation :: struct {
     key:wire.Invite_Key,
-    targets:[wire.CANDIDATES]wire.Address,
+    targets:[wire.ROUTE_CAPACITY]wire.Address,
 }
 
-// Only a standalone invitation code is limited to two IPv4 addresses.
+// A standalone code carries the preferred endpoint of each kind.
 @(private)
 guest_invite_code :: proc(game:Game_Invitation) -> string {
     invite:=wire.Invitation{key=game.key}
     for target in game.targets {
+        if target.kind==.IP6 && target.zone==0 && invite.ipv6=={} {invite.ipv6=target}
         if target.kind!=.IP4 {continue}
-        if wire.address_global(target) {invite.public=target} else {invite.lan=target}
+        if wire.address_global(target) {
+            if invite.public=={} {invite.public=target}
+        } else if invite.lan=={} {invite.lan=target}
     }
     return wire.invite_encode(invite,context.temp_allocator)
 }
@@ -256,12 +259,24 @@ host_game :: proc(s:^editor.Session) -> (invite:Game_Invitation,game:u32,ok,reac
     invite.key.secret,_=endian.get_u64(offer[8:16],.Little)
     copy(invite.key.public[:],offer[17:NET_PLAY_OFFER])
     if !wire.invite_key_valid(invite.key) {return {},game,false,offer[16]==0}
-    invite.targets=addresses
-    for &target in invite.targets {
-        if target.kind!=.IP4 && target.kind!=.IP6 {target={};continue}
+    routes:wire.Route_Collector
+    for address in addresses {
+        target:=address
         target.port=port
-        if target.kind==.IP4 && external!=0 && wire.address_global(target) {target.port=external}
+        if target.kind==.IP6 {
+            wire.route_add(&routes,{target,.Global_Ip6})
+        } else if target.kind==.IP4 && wire.address_global(target) {
+            if external!=0 {
+                mapped:=target
+                mapped.port=external
+                wire.route_add(&routes,{mapped,.Mapped_Ip4})
+            }
+            wire.route_add(&routes,{target,.Observed_Ip4})
+        } else if target.kind==.IP4 {
+            wire.route_add(&routes,{target,.Lan})
+        }
     }
+    invite.targets=routes.addresses
     return invite,game,invite.targets!={},offer[16]==0
 }
 
@@ -586,7 +601,7 @@ net_play_port :: proc(s:^editor.Session) -> (port:int,refused:string) {
     if !valid {return 0,fmt.tprintf("Net_Settings.port %d is not a UDP port; give it one from 1 to 65535, or 0 for %d",settings.port,multiplayer.DEFAULT_PORT)}
     for candidate in first..<min(first+NET_PLAY_PORTS,65536) {
         u:wire.Udp
-        if wire.udp_open(&u,wire.address_any6(candidate)) {
+        if wire.udp_open_any(&u,candidate) {
             wire.udp_close(&u)
             return candidate,""
         }

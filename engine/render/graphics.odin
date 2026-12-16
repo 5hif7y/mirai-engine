@@ -14,6 +14,8 @@ import "mirai:std/base"
 // (graphics_settings_for_device). A device that renders on the CPU keeps its
 // reduced budgets and takes only the pacing.
 
+RESOLUTION_NATIVE :: gpu.RESOLUTION_NATIVE
+
 Indirect_Light :: enum u8 {
     Off,
     Probes, // the probe volume, darkened where surfaces meet as Contact_Occlusion says

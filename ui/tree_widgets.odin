@@ -11,13 +11,18 @@ import "mirai:std/base"
 // controls are those of the package, with the style the node resolves to as
 // their look.
 
+@(private)
+style_has_box :: proc "contextless" (style:^Node_Style) -> bool {
+    return style.fill[3]!=0 || style.fill2[3]!=0 || style.stroke[3]!=0
+}
+
 // A Text: what its style fills, strokes or shades goes behind it as on a Box, a
 // box of the size of the node with its padding around the text.
 @(private)
 tree_build_text :: proc(ctx:^Context,node:^Node,style:^Node_Style,node_id:Id,content:string,reveal:f32) {
     selectable:=.Selectable in node.flags
     width,height:=node.layout.width,node.layout.height
-    if style.fill[3]==0 && style.fill2[3]==0 && style.stroke[3]==0 && !style.shadow {
+    if !style_has_box(style) && !style.shadow {
         text(ctx,content,style.text,width,height,node_id,reveal,selectable)
         return
     }
@@ -66,6 +71,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         image(ctx,{id=node_id,vector=image_ref.vector,quad=image_ref.quad,tint=style.fill,width=node.layout.width,height=node.layout.height,border=image_ref.border,border_uv=image_ref.border_uv,fit=image_ref.fit,mode=image_ref.mode,size=image_ref.size,
             look=style,program=tree_program(tree,node.style)})
     case .Progress:
+        segments:=node.segments if node.segments!=0 else style.segments
         low:=f64(node.range.x)
         span:=f64(node.range.y)-low
         // Quantize dirty checks in source units along the path the fill follows.
@@ -80,6 +86,8 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
                 }
                 if pixels:=length*ctx.scale;pixels>=1 {
                     step:=f32(min(span/f64(pixels),f64(max(f32))))
+                    // A segment can cross its threshold inside a single pixel.
+                    if segments>1 && style.fill_mode!=.Radial {step=-1}
                     if step!=r.step {
                         // A value skipped at the previous resolution may now move the fill.
                         region:=&b.instance.regions[r.region]
@@ -91,7 +99,8 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
             }
         }
         progress(ctx,{id=node_id,value=f32(clamp((shown-low)/span,0,1)),width=node.layout.width,height=node.layout.height,
-            fill=style.fill,track=style.track,stroke=style.stroke,corners=style.radius,quad=image_ref.quad,border=image_ref.border,border_uv=image_ref.border_uv,
+            fill=style.fill,track=style.track,stroke=style.stroke,corners=style_corners(style),quad=image_ref.quad,border=image_ref.border,border_uv=image_ref.border_uv,
+            segments=segments,
             fill_mode=style.fill_mode,arc=style.arc,stroke_width=style.stroke_width,program=tree_program(tree,node.style),program_values=style.program_values})
     case .Button:
         tree_button(ctx,b,node,index,next,slot,node_id,values,copy,item,base_style,style,image_ref,content,selected,disabled)
@@ -231,12 +240,14 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     tree_drop_target(ctx,b,node,index,node_id,item)
 }
 
+// radius carries the chamfers of the style as negative legs (style_corners): the procedure
+// hands it to draw_rounded_corners as it is to draw the shape of the style.
 @(private)
 tree_draw_node :: proc(node:^Node,style:^Node_Style,field:Bound,values:rawptr,item:i32) -> Draw_Node {
     data:[]u8
     if field.bound && values!=nil {data=([^]u8)(bound_address(values,field))[:field.size]}
     return {name=node.draw,fill=style.fill,stroke=style.stroke,track=style.track,knob=style.knob,
-        mark=style.mark,text=style.text,radius=style.radius,stroke_width=style.stroke_width,
+        mark=style.mark,text=style.text,radius=style_corners(style),stroke_width=style.stroke_width,
         data=data,item=item}
 }
 

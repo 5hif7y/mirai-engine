@@ -66,9 +66,23 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     if .Clip in fields {node.clip=v.clip}
     if .Block in fields {node.block=v.block}
     if .Values in fields {
-        node.locals[.Values]=v.locals[.Values]
-        node.set_first,node.set_count=v.set_first,v.set_count;node.index,node.count,node.value,node.range,node.limit,node.delay,node.particle,node.draw=v.index,v.count,v.value,v.range,v.limit,v.delay,v.particle,v.draw
-        node.back=v.back
+        // One flag names the group and nothing says which of its keys v wrote: those it left
+        // at zero keep what node has (the range of a widget whose use sets segments), so a
+        // use cannot take one of them back to zero. The scope is that of its assignments.
+        if v.set_count>0 {
+            node.locals[.Values]=v.locals[.Values]
+            node.set_first,node.set_count=v.set_first,v.set_count
+        }
+        if v.index!=0 {node.index=v.index}
+        if v.count!=0 {node.count=v.count}
+        if v.segments!=0 {node.segments=v.segments}
+        if v.value.length!=0 {node.value=v.value}
+        if v.back {node.back=true}
+        if v.limit!=0 {node.limit=v.limit}
+        if v.delay!=0 {node.delay=v.delay}
+        if v.range!={} {node.range=v.range}
+        if v.particle!={} {node.particle=v.particle}
+        if v.draw.length!=0 {node.draw=v.draw}
     }
     if .Action in fields {node.action=v.action;node.hold=v.hold}
     if .Focus in fields {node.nav=v.nav;node.order=v.order;node.flags=v.flags}

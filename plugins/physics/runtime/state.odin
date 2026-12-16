@@ -62,6 +62,7 @@ Physics_State :: struct {
     // The bodies, characters and shapes in use after the last whole sync if it left one of them unmade, else
     // zero: with fewer in use there may be room for it, and the next sync is whole.
     unmade:[3]i32,
+    deferred:[dynamic]Deferred_Request,
     pending_links:bool, // retry empty links along with changed rows
     sealed:[dynamic]Sealed_Body, // scratch of changed_sync, as long as the rows of the bodies
     visited:[dynamic]u32, // scratch of a sync, by link: the pass that synced it
@@ -115,6 +116,7 @@ Piece_Run :: struct {first,count:u32}
 @(private)
 Link :: struct {
     kind:Link_Kind,
+    pending:bool, // creation waits for geometry or a slot in the next batch
     body:sim.Body_Handle,
     shape:sim.Shape_Handle,
     hull:sim.Hull_Handle,
@@ -187,6 +189,14 @@ Body_Request_Kind :: enum u8 {
     Manipulate,
     Release_Manipulation,
     Ripple,    // on the ripples of a Fluid: position the middle, linear.x the radius (m), linear.y the volume (m3)
+}
+
+@(private) REQUEST_WAIT_TICKS :: 120
+
+@(private)
+Deferred_Request :: struct {
+    request:Body_Request,
+    pass:u32,
 }
 
 Body_Request :: struct {
@@ -328,7 +338,7 @@ gravity :: proc(physics:core.Ref(Physics_State)) -> [3]f32 {
     return physics.world.gravity
 }
 
-// The body of an entity that has a Rigid_Body, a Collider or a Character; zero until the tick after they appear.
+// Zero until physics_step creates the body of the entity.
 body_of :: proc(physics:core.Ref(Physics_State),e:core.Entity) -> sim.Body_Handle {
     link:=link_find(physics.ptr,e)
     if link==nil || link.kind==.Compound && link.owner==core.NONE {return {}}
@@ -635,6 +645,8 @@ physics_state_copy_kept :: proc(dst,src:^Physics_State) -> bool {_,ok:=state_cop
 @(private)
 state_copy_as :: proc(dst,src:^Physics_State,kept:bool) -> (written:int,ok:bool) {
     if dst==src {return 0,true}
+    if !kept && src.ready && reserve(&dst.deferred,BODIES_PER_TICK)!=nil {return}
+    if !array_copy(&dst.deferred,src.deferred[:]) {return}
     if !core.entity_map_copy(&dst.joints,&src.joints) || !core.entity_map_copy(&dst.fluids,&src.fluids) {return}
     if !array_copy(&dst.pieces,src.pieces[:]) || !array_copy(&dst.proxies,src.proxies[:]) || !core.entity_map_copy(&dst.held,&src.held) {return}
     clear(&dst.visited)
@@ -748,6 +760,7 @@ physics_state_free :: proc(state:^Physics_State) {
     if state.ready {sim.world_destroy(&state.world)}
     core.entity_map_destroy(&state.links);core.entity_map_destroy(&state.joints);core.entity_map_destroy(&state.fluids);delete(state.sources);delete(state.pieces)
     delete(state.sealed);delete(state.proxies);delete(state.touched);delete(state.owned);core.entity_map_destroy(&state.held);delete(state.visited)
+    delete(state.deferred)
     delete(state.link_stamps);delete(state.source_stamps);delete(state.owned_stamps)
     volume.index_destroy(&state.gravity.index)
     state^={}
@@ -758,6 +771,7 @@ physics_state_reset :: proc(state:^Physics_State) {
     if state.ready {sim.world_destroy(&state.world)}
     state.ready=false
     clear(&state.sources);clear(&state.source_stamps)
+    clear(&state.deferred)
     clear(&state.pieces)
     clear(&state.proxies)
     core.entity_map_clear(&state.held)
@@ -844,7 +858,7 @@ state_make :: proc(state:^Physics_State,settings:^Physics_Settings,job_system:^j
     desc.parallel_for=physics_parallel_for
     clear(&state.sources);clear(&state.source_stamps)
     clear(&state.owned);clear(&state.owned_stamps)
-    if !sim.world_init(&state.world,desc) {
+    if reserve(&state.deferred,BODIES_PER_TICK)!=nil || !sim.world_init(&state.world,desc) {
         core.report(problems,core.NONE,"physics.world","the simulation of this world was not made: out of memory for the capacities of Physics_Settings (%d bodies, %d shapes, %d contacts), or one of them is not valid; lower them, or free memory",desc.body_capacity,desc.shape_capacity,desc.contact_capacity)
         return false
     }

@@ -258,9 +258,8 @@ stop :: proc(requests:^Animation_Requests,entity:core.Entity,name:string="",seri
     base.text_set(value.action[:],name)
     core.offer(&requests.plays,value)
 }
-// Sets the parameter named name of the .character of entity: the weight of the layer of that name,
-// from 0 to 1, or the place on the axis of that name of the space of a layer (an aim yaw). It
-// stays until set again; a value past the range of its axis is the end of the range.
+// A .character parameter stays until set again. Chooser filters read the raw value.
+// Layers clamp weights to 0..1 and spaces clamp coordinates to their axis ranges.
 set :: proc(requests:^Animation_Requests,entity:core.Entity,name:string,value:f32) {
     if requests==nil {return}
     if entity==core.NONE || name=="" || len(name)>=64 || !finite(value) {core.refuse(&requests.values);return}
@@ -300,7 +299,7 @@ Action_Playing :: struct {
     generation:u32,         // of the clip for which its window room was prepared
     origin:f32,             // where its clip started, in origin_section
     origin_section:i16,
-    elapsed:f32,            // seconds it played since it started
+    elapsed:f32,            // seconds on the action's clock, before the clip speed
     driven,drive_seek:bool, // play_at asked it in this tick for drive seconds since it started
     drive:f32,
     player:lib.Player,
@@ -490,7 +489,9 @@ stack_parameters :: proc(runtime:core.Ref(Action_Runtime),characters:core.Ref(Ch
     if characters.ptr!=nil {for &value in characters.contents {if value.id==plan.asset && value.valid {content=&value}}}
     state:=constraint_playing(playback,entity)
     value_of :: proc(state:^Playing,name:u64,fallback:f32) -> f32 {
-        if state!=nil && state.stack!=nil {for parameter in state.stack.parameters {if parameter.name==name && name!=0 {return parameter.value}}}
+        if state!=nil && state.stack!=nil {
+            if value,given:=stack_parameter(state.stack.parameters[:],name,mark_used=false);given {return value}
+        }
         return fallback
     }
     for &layer,i in plan.profile.layers {
@@ -704,9 +705,23 @@ actions_sources_pending :: proc(state:^Action_State,description:Animation,playba
     return state.retry
 }
 
+@(private)
+action_drive :: proc(runtime:^Action_Runtime,state:^Action_State,index:int,at:f32,seek:bool,
+    playback:^Playback,events:^Animation_Events,problems:^core.Problems,
+    serial:u64=0,restart:=false) {
+    plan:=&runtime.plans[state.plan]
+    slot:=&state.slots[plan.slots[index]]
+    if restart || !slot.active || slot.finishing || int(slot.action)!=index {
+        if !action_ask(runtime,state,index,-1,false,0,false,playback,events,problems,serial) {return}
+    }
+    slot.driven,slot.drive_seek,slot.drive=true,seek,at
+}
+
 // Loads the set of each entity and serves the plays and stops asked for: which action takes
 // which slot, by priority and cancel policy.
-actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,characters:^Character_Assets,animations:^core.Table(Animation,.Read),playback:^Playback,events:^Animation_Events,app:^host.App,remotes:^core.Table(core.Remote,.Read),played:^core.Table(Animation_Played),time:core.Time,problems:^core.Problems,sources:^Source_Assets=nil,saved:^core.Table(Action_Progress)=nil) -> bool {
+actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,characters:^Character_Assets,animations:^core.Table(Animation,.Read),playback:^Playback,events:^Animation_Events,app:^host.App,remotes:^core.Table(core.Remote,.Read),played:^core.Table(Animation_Played),time:core.Time,problems:^core.Problems,sources:^Source_Assets=nil,saved:^core.Table(Action_Progress)=nil,
+    synced:^core.Table(Synced_Rig,.Read)=nil,paces:^core.Table(core.Own_Pace,.Read)=nil,
+    clock:=core.CLOCK_DEFAULT) -> bool {
     allocator:=app.allocator
     context.allocator=allocator;runtime.frame+=1
     if !actions_discover(runtime,animations,playback,events,app.assets,problems) {return false}
@@ -806,9 +821,8 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
         }
         // A driven play is each end's own: its driver runs on every end.
         if request.driven {
-            slot:=&state.slots[plan.slots[index]]
-            if (!slot.active || slot.finishing || int(slot.action)!=index) && !action_ask(runtime,state,index,-1,false,0,false,playback,events,problems,request.serial) {continue}
-            slot.driven,slot.drive_seek,slot.drive=true,request.seek,request.at
+            action_drive(runtime,state,index,request.at,request.seek,playback,events,problems,
+                request.serial)
             continue
         }
         section:=-1
@@ -859,6 +873,11 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
                 state.slots[slot].next_clip=started.next_clip
             }
         }
+    }
+    if time.playing && synced!=nil && core.count(synced)>0 {
+        runtime.serial=max(runtime.serial,requests.play_serial)
+        actions_sync(runtime,synced,animations,playback,events,requests,paces,clock,time,
+            sources,app,characters,problems)
     }
     requests.play_serial=max(requests.play_serial,runtime.serial)
     clear(&requests.playing)
@@ -919,7 +938,7 @@ stack_asks :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animation,co
     if plan==nil || content==nil {return true}
     for &layer,i in plan.profile.layers {
         ask:=plan.layers[i]
-        if value,given:=stack_parameter(stack,plan.layer_names[i]);given {ask.weight=mm.saturate(value)}
+        if value,given:=stack_parameter(stack.parameters[:],plan.layer_names[i]);given {ask.weight=mm.saturate(value)}
         source:=source_effective(layer.animation,plan.animation,animation.library)
         if ask.clip!=0 {ask.clip=source_clip_name(content.id,source,ask.clip)}
         if ask.reference_clip!=0 {ask.reference_clip=source_clip_name(content.id,source,ask.reference_clip)}
@@ -940,8 +959,7 @@ action_exit :: proc(content:^host.Content_Animation,handle:lib.Clip,definition:^
     return duration*definition.exit
 }
 
-// Advances the actions of an entity and asks their slots for their clips. dt is the entity's own
-// time; pace its seconds per second of the world, which a World action divides out.
+// dt is the entity's own time. A drive or a saved elapsed time is already on the action clock.
 actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animation,dt:f32,problems:^core.Problems,content:^host.Content_Animation,playback:^Playback,events:^Animation_Events,pace:f32) {
     if !finite(dt) || dt<0 {return}
     active:=action_state(runtime,state.entity);if active==nil {return}
@@ -970,8 +988,12 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         }
         definition:=&profile.actions[slot.action]
         speed:=definition.speed
-        if definition.clock==.World && finite(pace) && pace>0 {speed/=pace}
+        action_dt:=dt
         slot.speed=speed
+        if definition.clock==.World && finite(pace) && pace>0 {
+            action_dt/=pace
+            slot.speed/=pace // the layer and motion warp still sample in entity time
+        }
         cause:string
         slot.continuous=true
         source:=source_effective(definition.animation,runtime.plans[active.plan].animation,animation.library)
@@ -1068,9 +1090,9 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
                 action_windows(runtime,active,&slot,content,handle,slot.time,slot.time,playback,nil,problems,true)
             }
         }
-        current.speed=speed
+        current.speed=slot.speed
         slot.player=current^;slot.from=slot.time
-        remaining:=dt if animation.playing else 0
+        remaining:=action_dt if animation.playing else 0
         if driven {
             // Forward it plays to the time asked; sought or back it starts over and goes there.
             if silent>=0 {

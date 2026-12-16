@@ -14,11 +14,10 @@ import "mirai:rhi"
 //
 // The CPU places the grid around the lights; the GPU fills it in the frame a
 // light changed (shaders/light_grid.comp.slang): it counts the lights of each
-// cell down the tree of the lights, adds the counts up into where the entries
-// of each cell start, and puts them there. Its buffer holds a row for each
-// cell, x first, then y, then z, with the row of its first entry and how many;
+// cell down the tree of the lights and reserves rows for each wave. A row
+// for each cell, x first, then y, then z, names its first entry and count;
 // LIGHT_GRID_WEIGHT_ROWS for each light, what a pixel weighs it by
-// (shaders/include/light_weight.slang); then the entries: a light, the entry
+// (shaders/include/light_weight.slang); a cursor, then the entries: a light, the entry
 // of its cell a draw goes to when this one does not keep it, the chance that
 // it keeps it, and the chance of drawing that light in the cell (the bits of
 // f32s).
@@ -26,7 +25,7 @@ Light_Grid :: struct {
 	origin: Vec3,   // the corner of the first cell
 	cell:   f32,    // metres a side
 	size:   [3]u32, // cells along each axis; none when no light reaches anywhere
-	rows:   int,    // a row for each cell, the records of the lights, and for each light one for every cell of the box around its range
+	rows:   int,    // cells, light records, allocation cursor and upper bound on entries
 }
 
 // Metres a side of a cell, unless the lights reach farther than
@@ -61,7 +60,7 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil) -> (grid
 		extent := (hi - grid.origin) / grid.cell
 		grid.size = {u32(clamp(math.ceil(extent.x), 1, LIGHT_GRID_ROWS_MAX)), u32(clamp(math.ceil(extent.y), 1, LIGHT_GRID_ROWS_MAX)), u32(clamp(math.ceil(extent.z), 1, LIGHT_GRID_ROWS_MAX))}
 		cells := int(grid.size.x) * int(grid.size.y) * int(grid.size.z)
-		grid.rows = cells + LIGHT_GRID_WEIGHT_ROWS * len(lights)
+		grid.rows = cells + LIGHT_GRID_WEIGHT_ROWS * len(lights) + 1
 		last := Vec3{f32(grid.size.x - 1), f32(grid.size.y - 1), f32(grid.size.z - 1)}
 		for l, i in lights {
 			if i < len(shadowless) && shadowless[i] || !light_placed(l) || !(l.position_range.w > 0) {continue}
@@ -85,12 +84,11 @@ light_grid_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	if cells == 0 || s.light_grid_buffer == 0 {return}
 	Params :: struct {origin: Vec3, cell: f32, size: [3]u32, cells, lights, grow, rows, pad0: u32}
 	params := Params{origin = s.light_grid.origin, cell = s.light_grid.cell, size = s.light_grid.size, cells = cells, lights = u32(len(s.lights)), rows = u32(s.light_grid.rows)}
-	for id in ([]Pipeline_Id{.Light_Grid_Weights, .Light_Grid_Count, .Light_Grid_Scan, .Light_Grid_Fill}) {
+	for id in ([]Pipeline_Id{.Light_Grid_Weights, .Light_Grid_Count, .Light_Grid_Fill}) {
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[id])
 		set_params(cmd, &params)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.light_grid_buffer)
 		#partial switch id {
-		case .Light_Grid_Scan:    rhi.cmd_dispatch(cmd, 1)
 		case .Light_Grid_Weights: rhi.cmd_dispatch(cmd, groups(params.lights, 64))
 		case:                     rhi.cmd_dispatch(cmd, groups(cells, 64))
 		}

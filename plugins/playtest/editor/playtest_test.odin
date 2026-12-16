@@ -444,6 +444,10 @@ the_audit_flags_what_is_broken_with_its_entity_errors_first :: proc(t:^testing.T
         testing.expect(t,json.unmarshal_string(text,&answer,allocator=context.temp_allocator)==nil,text)
         return
     }
+    // It draws and times frames, so it takes its turn on the GPU as capture does; scene.audit only reads.
+    methods:=&editor.api_state(&f.s).server
+    testing.expect(t,.Draws in api.method_find(methods,"play.audit").flags,"play.audit must wait for the GPU work of others")
+    testing.expect(t,.Draws not_in api.method_find(methods,"scene.audit").flags,"scene.audit must not queue for a frame")
     testing.expect(t,audit(t,f,"play.audit",`{}`).passed,"a sound game passes")
     running:=cast(^Probe_World)editor.run_find(&f.s,0).world
     core.report(host.app_world_storage(&f.app,running,core.Problems),f.hero,"test.broken","The hero is broken: fix it.")
@@ -632,7 +636,7 @@ the_audit_reads_screen_geometry_even_without_a_gpu :: proc(t:^testing.T) {
 }
 
 @(test)
-the_audit_flags_vram_spill_placeholders_look_colliders_and_shadow_lights :: proc(t:^testing.T) {
+the_audit_flags_vram_spill_placeholders_invalid_reach_and_shadow_lights :: proc(t:^testing.T) {
     f:=new(Probe);defer free(f)
     if !probe_open(t,f) {return}
     defer probe_close(f)
@@ -654,23 +658,21 @@ the_audit_flags_vram_spill_placeholders_look_colliders_and_shadow_lights :: proc
     core.add(&running.meshes,tinted,erender.MESH_RENDERER_DEFAULT)
     core.add(&running.values,tinted,erender.Material_Values{color={0.4,0.3,0.2,1}})
 
-    // 2. Interactable Look + sight: missing collider flagged; child collider ok; reach<=0 flagged; Proximity ok.
-    bad_look:=core.create(&running.entities)
-    core.add(&running.names,bad_look,core.name_make("UncollidedSwitch"))
-    core.add(&running.interactables,bad_look,scene.Interactable{reach=2,mode=.Look,sight=true,enabled=true})
-    zero_reach:=core.create(&running.entities)
-    core.add(&running.names,zero_reach,core.name_make("ZeroReachLever"))
-    core.add(&running.interactables,zero_reach,scene.Interactable{reach=0,mode=.Look,sight=true,enabled=true})
-    core.add(&running.colliders,zero_reach,Collider{})
-    good_parent:=core.create(&running.entities)
-    core.add(&running.names,good_parent,core.name_make("DoorWithChildCollider"))
-    core.add(&running.interactables,good_parent,scene.Interactable{reach=2,mode=.Look,sight=true,enabled=true})
-    good_child:=core.create(&running.entities)
-    core.add(&running.parents,good_child,core.Parent{entity=good_parent})
-    core.add(&running.colliders,good_child,Collider{})
-    prox:=core.create(&running.entities)
-    core.add(&running.names,prox,core.name_make("ProximityPickup"))
-    core.add(&running.interactables,prox,scene.Interactable{reach=2,mode=.Proximity,sight=true,enabled=true})
+    Interaction_Case :: struct {name:string,item:scene.Interactable,collider,warn:bool}
+    cases:=[]Interaction_Case{
+        {"ConePickup",{reach=2,mode=.Look,sight=true,enabled=true},false,false},
+        {"ZeroReachLever",{mode=.Look,sight=true,enabled=true},true,true},
+        {"BehindGlass",{reach=2,mode=.Look,enabled=true},false,false},
+        {"ProximityPickup",{reach=2,mode=.Proximity,sight=true,enabled=true},false,false},
+        {"NegativeReach",{reach=-1,mode=.Proximity,enabled=true},false,true},
+        {"Disabled",{mode=.Look,sight=true},false,false},
+    }
+    for c in cases {
+        e:=core.create(&running.entities)
+        core.add(&running.names,e,core.name_make(c.name))
+        core.add(&running.interactables,e,c.item)
+        if c.collider {core.add(&running.colliders,e,Collider{})}
+    }
 
     // 3. Shadow lights: 17 shadow-casting Point_Light / Spot_Light entities flagged.
     for i in 0..<10 {
@@ -698,7 +700,7 @@ the_audit_flags_vram_spill_placeholders_look_colliders_and_shadow_lights :: proc
 
     Flag :: struct {severity,area,code,entity:string}
     Summary :: struct {gpu_ms:f32,host_memory:int}
-    Result :: struct {passed:bool,flags:[]Flag,summary:Summary}
+    Result :: struct {passed:bool,flags:[]Flag,total_errors,total_warnings,truncated:int,summary:Summary}
     res:Result
     if !testing.expect(t,json.unmarshal_string(text,&res,allocator=context.temp_allocator)==nil,text) {return}
     testing.expect(t,!res.passed,"VRAM spill and >2x frame budget must fail audit")
@@ -718,9 +720,34 @@ the_audit_flags_vram_spill_placeholders_look_colliders_and_shadow_lights :: proc
     testing.expect(t,!has_flag(res.flags,"render.placeholder_mesh","Wall_North_01",""),"whitebox wall must not flag")
     testing.expect(t,!has_flag(res.flags,"render.placeholder_mesh","AuthoredProp",""),"authored material must not flag")
     testing.expect(t,!has_flag(res.flags,"render.placeholder_mesh","WhiteboxTable",""),"tinted whitebox cube must not flag")
-    testing.expect(t,has_flag(res.flags,"interaction.look_without_collider","UncollidedSwitch","Warn"),text)
-    testing.expect(t,has_flag(res.flags,"interaction.look_without_collider","ZeroReachLever","Warn"),text)
-    testing.expect(t,!has_flag(res.flags,"interaction.look_without_collider","DoorWithChildCollider",""),"child collider satisfies sight")
-    testing.expect(t,!has_flag(res.flags,"interaction.look_without_collider","ProximityPickup",""),"proximity mode does not require collider")
+    testing.expect(t,!has_flag(res.flags,"interaction.look_without_collider","",""),text)
+    for c in cases {
+        testing.expectf(t,has_flag(res.flags,"interaction.invalid_reach",c.name,"Warn")==c.warn,
+            "%s: %s",c.name,text)
+    }
     testing.expect(t,has_flag(res.flags,"render.shadow_lights_many","","Warn"),text)
+
+    for i in 0..<AUDIT_FLAGS {
+        e:=core.create(&running.entities)
+        core.add(&running.names,e,core.name_make(fmt.tprintf("TreasureChest%d",i)))
+        core.add(&running.meshes,e,erender.MESH_RENDERER_DEFAULT)
+    }
+    core.settle(&f.info,running,nil)
+    err,text=probe_call(f,"play.audit",`{"frame_ms_budget":0}`)
+    if !testing.expectf(t,err.code==0,"%v",err) {return}
+    capped:Result
+    if !testing.expect(t,json.unmarshal_string(text,&capped,allocator=context.temp_allocator)==nil) {return}
+    testing.expect(t,!capped.passed && capped.total_errors==1 && capped.total_warnings>=AUDIT_FLAGS)
+    testing.expect_value(t,len(capped.flags),AUDIT_FLAGS)
+    testing.expect_value(t,capped.truncated,capped.total_warnings+1-AUDIT_FLAGS)
+    testing.expect(t,has_flag(capped.flags,"render.vram_spilled","","Error"))
+
+    renderer.stats.host_memory=0
+    err,text=probe_call(f,"play.audit",`{"frame_ms_budget":0}`)
+    if !testing.expectf(t,err.code==0,"%v",err) {return}
+    cleared:Result
+    decoded:=json.unmarshal_string(text,&cleared,allocator=context.temp_allocator)
+    if !testing.expect(t,decoded==nil,text) {return}
+    testing.expect(t,cleared.passed && cleared.summary.host_memory==0,text)
+    testing.expect(t,!has_flag(cleared.flags,"render.vram_spilled","",""),text)
 }

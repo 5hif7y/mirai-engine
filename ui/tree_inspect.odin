@@ -64,7 +64,7 @@ Tree_Inspection :: struct {
     variant:string,
     matched:[]Tree_Match `mirai:"optional,label=In application order. Later matches win for the fields they set"`,
     fill,color:Color,
-    radius:[4]f32,
+    radius,chamfer:[4]f32,
     font_size:f32,
     bindings:[]Tree_Binding_Value `mirai:"optional"`,
     state:[]Tree_Local_Value `mirai:"optional"`,
@@ -129,7 +129,7 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
         look:=style_look_mix(slot.look.from,slot.look.to,min(elapsed/style.transition,1))
         style.fill,style.text.color=look.fill,look.text
     }
-    r.matched,r.fill,r.color,r.font_size,r.radius=matches[:],style.fill,style.text.color,style.text.size,style.radius
+    r.matched,r.fill,r.color,r.font_size,r.radius,r.chamfer=matches[:],style.fill,style.text.color,style.text.size,style.radius,style.chamfer
     r.bindings=inspect_bindings(tree,inst,index,c.values,copy,language)
     locals:=make([dynamic]Tree_Local_Value,context.temp_allocator)
     scope:=node.locals[.Bindings]
@@ -218,4 +218,34 @@ inspect_scalar :: proc(inst:^Tree_Instance,values:rawptr,field:Bound,copy:int) -
     if field.text || v.text!="" {return v.text}
     if field.kind==.Bool {return fmt.tprint(v.number!=0)}
     return fmt.tprint(v.number)
+}
+
+// Static checks on a loaded tree, after imports, tokens and inheritance resolve.
+tree_style_warnings :: proc(tree:^Widget_Tree,style:u16,variant:u64,text:bool) -> (box_shadow:bool,unpaired:Style_States) {
+    if int(style)>=tree.style_count {return}
+    rules:=tree_style_rules(tree,style)
+    if text {
+        base:=style_resolve(tree.styles[style],rules,style,variant)
+        box_shadow=base.shadow && !style_has_box(&base)
+    }
+    fields:[Style_State]Style_Fields
+    for &rule in rules {
+        if rule.states=={} || !style_rule_holds(&rule,style,variant,rule.states) {continue}
+        if text && !box_shadow && rule.patch.fields&{.Shadow,.Fill,.Fill2,.Stroke}!={} {
+            look:=style_resolve(tree.styles[style],rules,style,variant,rule.states)
+            box_shadow=look.shadow && !style_has_box(&look)
+        }
+        // A combined rule can explicitly restore the color when both states hold.
+        for state in rule.states {
+            if rule.states=={state} || rule.states-{.Selected}=={state} {
+                fields[state]+=rule.patch.fields
+            }
+        }
+    }
+    if .Fill in fields[.Selected] && .Text_Color in fields[.Selected] {
+        for patch,state in fields {
+            if .Fill in patch && .Text_Color not_in patch {unpaired+={state}}
+        }
+    }
+    return
 }

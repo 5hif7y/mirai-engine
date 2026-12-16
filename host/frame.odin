@@ -817,16 +817,37 @@ extras_texture_view_add :: proc(extras:^Frame_Extras,view:render.Frame_View) -> 
     return true
 }
 
+// Frames in a row a view of a split screen may wait for the camera of its
+// slot before that is a problem: the body of a seat that just joined and its
+// camera come ticks after the seat.
+VIEW_CAMERA_WAIT :: 30
+
 // Several views in this frame instead of the camera, each in its rectangle
 // of the drawable, in pixels; the UI takes the pointer through the one at
-// input_index. A view without a camera stays empty. The camera of each one
-// stays in local_cameras for the UI of the frames that follow.
-app_views_set :: proc(app:^App,views:[]core.View,rects:[][4]i32,input_index:int) {
+// input_index. A view without a camera stays empty, and one of a split
+// screen that stays so VIEW_CAMERA_WAIT frames is reported once to problems,
+// those of the world the views are of, until it has a camera again. The
+// camera of each one stays in local_cameras for the UI of the frames that follow.
+app_views_set :: proc(app:^App,views:[]core.View,rects:[][4]i32,input_index:int,problems:^core.Problems=nil) {
     app.view_count=min(len(views),len(rects),len(app.views))
+    waiting:[PLAYER_TILES]bool
     for i in 0..<app.view_count {
         view:=views[i]
+        if slot:=int(view.slot)-1;app.view_count>1 && view.camera==core.NONE && slot>=0 && slot<len(waiting) {
+            waiting[slot]=true
+            if app.view_waits[slot]<VIEW_CAMERA_WAIT {
+                app.view_waits[slot]+=1
+                if app.view_waits[slot]==VIEW_CAMERA_WAIT {
+                    buffer:[core.PROBLEM_CODE]u8
+                    core.report(problems,core.NONE,fmt.bprintf(buffer[:],"camera.missing_slot_%d",slot),
+                        "Local slot %d has no camera, so its split-screen view shows only the HUD. "+
+                        "Add a Camera to the seat's body or one of its children.",slot)
+                }
+            }
+        }
         app.views[i]={camera=camera_from_view(view),camera_cut=view.cut,rect=rects[i],disabled=view.camera==core.NONE,carried=view.carried}
     }
+    for wait,slot in waiting {if !wait {app.view_waits[slot]=0}}
     app.local_camera_count=min(app.view_count,len(app.local_cameras))
     for i in 0..<app.local_camera_count {app.local_cameras[i]=app.views[i].camera}
     rect:[4]f32
@@ -859,6 +880,13 @@ app_player_rect :: proc "contextless" (app:^App,slot,count:int) -> [4]i32 {
     rect:=split_rect(area.zw,max(count,1),slot)
     rect.xy+=area.xy
     return rect
+}
+
+// Window size in points, also before the first frame supplies UI input.
+app_ui_size :: proc "contextless" (app:^App) -> [2]f32 {
+    size:=app.ui_input.size
+    if size.x>0 && size.y>0 {return size}
+    return {f32(app.drawable.x),f32(app.drawable.y)}/max(app.density,0.01)
 }
 
 // The size in pixels of what the camera draws: its part of the drawable.
@@ -981,6 +1009,9 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
     scene,shift:=app.scene,app.scene_shift
     app.scene,app.scene_shift={},{}
     defer app.scene,app.scene_shift=scene,shift
+    ui_size:=app.ui_input.size
+    app.ui_input.size=app_ui_size(app)
+    defer app.ui_input.size=ui_size
     alone:=size!={}
     texture:render.Texture_Handle
     if alone {texture=render.view_texture_add(r,u32(size.x),u32(size.y),"capture") or_return}

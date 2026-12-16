@@ -79,3 +79,58 @@ only_older_assets_follow_each_step_once_and_publish_the_final_version :: proc(t:
     count,problem:=run(&p)
     testing.expect(t,count==0 && strings.contains(problem,"another writer"),problem)
 }
+
+@(test)
+character_17_preserves_chooser_rows_and_adds_empty_filters :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"migrate-character")
+    if root=="" {return}
+    p:=project.Project{root=root,active=[]int{0},plugins=make([]project.Plugin,1)}
+    kind:=&p.plugins[0].manifest.asset_kinds[0]
+    base.text_set(kind.kind[:],"CHAR")
+    base.text_set(kind.extension[:],".character")
+    kind.version=17
+    folder:=project.folder_path(root,.Assets)
+    if !testing.expect(t,os.make_directory_all(folder)==nil) {return}
+    path:=project.path(folder,"rig.character")
+    types:asset.Types
+    asset.types_init(&types)
+    doc:asset.Document
+    asset.document_init(&doc,asset.fourcc("CHAR"),{1,2})
+    doc.kind_version=16
+    doc.owner={3,4}
+    Row :: struct {
+        fallback:bool,modes:u32,tags,exclude_tags:u64,
+        min_speed,max_speed,min_angle,max_angle:f32,
+        target:enum u8 {Database,Clip},library:base.Asset_Id,clip:[64]u8 `mirai:"text"`,
+        loop:bool,speed:f32,interrupt:enum u8 {On_Change,Keep_Current,Force},fade:f32,priority:i16,
+    }
+    rows:=[2]Row{
+        {modes=3,tags=9,min_speed=1,target=.Clip,library={5,6},speed=1,interrupt=.Force,priority=-2},
+        {fallback=true,fade=-1},
+    }
+    base.text_set(rows[0].clip[:],"walk")
+    _,err:=asset.document_put(&doc,&types,"chooser",rows[:])
+    if !testing.expect(t,err==.None && asset.document_save(&doc,path)==.None) {return}
+    count,problem:=run(&p)
+    if !testing.expect(t,count==1 && problem=="",problem) {return}
+    file:asset.Asset
+    if !testing.expect_value(t,asset.asset_load(&file,path),asset.Error.None) {return}
+    testing.expect(t,file.blob.header.kind_version==17 && file.blob.header.owner==doc.owner &&
+        file.blob.header.id==doc.id && asset.blob_verify_hash(&file.blob))
+    Filters :: [4]struct {name:[32]u8 `mirai:"text"`,min,max:f32,min_open,max_open:bool}
+    Updated :: struct {
+        row:Row `mirai:"inline"`,
+        filters:Filters,
+    }
+    chooser,found:=asset.asset_table(&file,"chooser")
+    if !testing.expect(t,found && len(chooser.columns)==1) {return}
+    filters:=serial.schema_field(&file.schema,chooser.columns[0].type,base.name_hash("filters"))
+    expected,known:=asset.types_index(&types,Filters)
+    testing.expect(t,known && filters!=nil && file.hashes[filters.type]==types.hashes[expected])
+    migrated,read:=asset.asset_rows(&file,&types,"chooser","",Updated,whole=true)
+    if !testing.expect(t,read==.None && len(migrated)==len(rows)) {return}
+    for row,i in migrated {testing.expect(t,row.row==rows[i] && row.filters=={})}
+    again,why:=run(&p)
+    testing.expect(t,again==0 && why=="",why)
+}

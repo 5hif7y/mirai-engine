@@ -39,6 +39,12 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
     dog.doc.id={0xd0,2}
     dog.doc.kind=asset.KIND_PREFAB
     testing.expect_value(t,asset.scene_save(&dog,project.path(game,"assets","pets","Pup.prefab",allocator=context.temp_allocator)),asset.Error.None)
+    dog.doc.id={0xd0,3}
+    dog.doc.kind_version=asset.SCENE_VERSION-1
+    old_folder:=project.path(game,"assets","pets","old",allocator=context.temp_allocator)
+    if !testing.expect(t,base.make_directory_all(old_folder)==nil) {return}
+    old:=project.path(old_folder,"Old.prefab",allocator=context.temp_allocator)
+    testing.expect_value(t,asset.scene_save(&dog,old),asset.Error.None)
     asset.scene_destroy(&dog)
     fake:=project.path(game,"assets","pets","Fake.prefab",allocator=context.temp_allocator)
     testing.expect(t,os.write_entire_file(fake,"wrong kind")==nil)
@@ -58,10 +64,17 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
         {"game",`import "mirai:engine/scene"; import "core:fmt"; f :: proc() {scene.spawn(s,fmt.tprintf("pets/%s.prefab",name))}`,"pets/%s.prefab","",true,false,{}},
         {"game",`import "mirai:engine/scene"; import "mirai:std/base"; f :: proc() {scene.spawn(s,base.Asset_Id{0xd0,1})}`,"","requires the id",true,false,{0xd0,1}},
         {"game",`import "mirai:engine/scene"; import "mirai:std/base"; f :: proc() {scene.spawn(s,base.Asset_Id{0xd0,2})}`,"","",true,false,{0xd0,2}},
+        {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"pets/old/Old.prefab")}`,
+            "pets/old/Old.prefab","Old.prefab: prefab version mismatch",true,false,{}},
+        {"game",`import "mirai:engine/scene"; import "mirai:std/base"; f :: proc() {scene.spawn(s,base.Asset_Id{0xd0,3})}`,
+            "","Old.prefab: prefab version mismatch",true,false,{0xd0,3}},
         {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"no_extension")}`,"no_extension","scene.spawn requires a .prefab",true,false,{}},
         {"game",`import "mirai:engine/scene"; f :: proc() {scene.spawn(s,"pets/Missing.prefab")}`,"pets/Missing.prefab","names no asset",true,false,{}},
         {"game",`import "mirai:other/scene"; f :: proc() {scene.spawn(s,"pets/Dog.scene")}`,"pets/Dog.scene","",true,false,{}},
         {"game",`FAKE :: "pets/Fake.prefab"`,"pets/Fake.prefab","not a valid .prefab",true,false,{}},
+        {"game",`PATH :: "pets/old/%s.prefab"`,"pets/old/%s.prefab",
+            "pets/old/Old.prefab: prefab version mismatch",true,false,{}},
+        {"game",`PATH :: "missing/%s.prefab"`,"missing/%s.prefab","needs a .prefab",true,false,{}},
         {"game",`PATH :: "pets/%s/Pup.prefab"`,"pets/%s/Pup.prefab","",true,false,{}},
         {"game",`PATH :: "pets/Breed-%03d.prefab"`,"pets/Breed-%03d.prefab","",true,false,{}},
         {"game",`PATH :: "%s/Pup.prefab"`,"%s/Pup.prefab","static folder",true,false,{}},

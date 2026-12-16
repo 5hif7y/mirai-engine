@@ -19,6 +19,7 @@ Member :: struct {
     role:kai.Role,
     name:string,   // of the person
     device:string, // of the machine
+    user:kai.Principal_Id, // zero on a device-only membership
 }
 
 // A device that left the org, and when.
@@ -81,10 +82,14 @@ Token :: struct {
     label:string,  // what it is for, as its maker says; "" when it says nothing
 }
 
+Plan :: enum u8 {Free,Pro}
+
 // What the allocator of the call that read it holds; freed with it.
 Org :: struct {
+    accounts:Accounts, // server only, never encoded
     id:kai.Org_Id,
     name:string,
+    plan:Plan,
     cache_policy:Cache_Policy,
     maker:kai.Key,           // the device that made it on an open server without the operator's secret; zero: made with it
     members:[dynamic]Member, // sorted by key, each once, at least one admin
@@ -116,9 +121,21 @@ role_valid :: proc(role:kai.Role) -> bool {
     return role<=max(kai.Role)
 }
 
+// Repo grants name the original membership key. Heads and locks always use
+// the actual actor, even when a different key owns the membership row.
+membership :: proc(o:^Org,key:kai.Key) -> (int,bool) {
+    user,revoked:=resolve(o.accounts,key)
+    if revoked {return 0,false}
+    if user!={} {
+        for m,i in o.members {if m.user==user {return i,true}}
+    }
+    i,found:=place(o.members[:],key)
+    return i,found && (o.accounts.lookup==nil || o.members[i].user=={})
+}
+
 // The role of key in o; ok false when it is no member.
 org_role :: proc(o:^Org,key:kai.Key) -> (role:kai.Role,ok:bool) {
-    at,found:=place(o.members[:],key)
+    at,found:=membership(o,key)
     if !found {return}
     return o.members[at].role,true
 }
@@ -141,12 +158,11 @@ org_repo_role :: proc(o:^Org,repo:kai.Repo_Id,key:kai.Key) -> kai.Role {
 // public one gives anyone.
 @(private)
 repo_own_role :: proc(o:^Org,listed:^Repo,key:kai.Key) -> kai.Role {
-    role,member:=org_role(o,key)
-    switch {
-    case !member: return .None
-    case role==.Admin: return .Admin
-    }
-    if at,found:=place(listed.roles[:],key);found {return listed.roles[at].role}
+    i,member:=membership(o,key)
+    if !member {return .None}
+    role:=o.members[i].role
+    if role==.Admin {return .Admin}
+    if at,found:=place(listed.roles[:],o.members[i].key);found {return listed.roles[at].role}
     if role<listed.min_role || listed.access==.Listed && listed.min_role==.None {return .None}
     return role
 }
@@ -192,6 +208,9 @@ org_make :: proc(id:kai.Org_Id,name:string,admin:Member,allocator:runtime.Alloca
 // back is no longer among who left.
 @(private)
 member_admit :: proc(o:^Org,at:int,member:Member) -> Error {
+    if member.user!={} {
+        for m in o.members {if m.user==member.user {return .Exists}}
+    }
     insert(&o.members,at,member,MEMBERS_MAX) or_return
     if left,departed:=place(o.departed[:],member.key);departed {ordered_remove(&o.departed,left)}
     return .None
@@ -201,8 +220,13 @@ member_admit :: proc(o:^Org,at:int,member:Member) -> Error {
 org_member_set :: proc(o:^Org,actor:kai.Key,member:Member) -> Error {
     if !is_admin(o,actor) {return .Unauthorized}
     if member.key=={} || !role_valid(member.role) || !kai.name_valid(member.name) || !kai.name_valid(member.device) {return .Invalid_Argument}
+    member:=member
     at,found:=place(o.members[:],member.key)
-    if !found {return member_admit(o,at,member)}
+    if !found {
+        if i,linked:=membership(o,member.key);linked {at=i}
+        else {return member_admit(o,at,member)}
+    }
+    member.key,member.user=o.members[at].key,o.members[at].user
     if o.members[at].role==.Admin && member.role!=.Admin && admins(o)==1 {return .Last_Admin}
     o.members[at]=member
     return .None
@@ -214,10 +238,14 @@ org_member_set :: proc(o:^Org,actor:kai.Key,member:Member) -> Error {
 // time (heads_retire); with as many recorded as it keeps, the one that left
 // longest ago goes.
 org_member_remove :: proc(o:^Org,actor:kai.Key,key:kai.Key,now:i64) -> Error {
-    if actor!=key && !is_admin(o,actor) {return .Unauthorized}
     at,found:=place(o.members[:],key)
+    if !found {at,found=membership(o,key)}
+    own,member:=membership(o,actor)
+    if !member || !(found && at==own) && !is_admin(o,actor) {return .Unauthorized}
     if !found {return actor==key?.Unauthorized:.Missing}
     if o.members[at].role==.Admin && admins(o)==1 {return .Last_Admin}
+    key:=o.members[at].key
+    user:=o.members[at].user
     ordered_remove(&o.members,at)
     if len(o.departed)>=DEPARTED_MAX {
         oldest:=0
@@ -229,10 +257,12 @@ org_member_remove :: proc(o:^Org,actor:kai.Key,key:kai.Key,now:i64) -> Error {
     to,_:=place(o.departed[:],key)
     insert(&o.departed,to,Departed{key,now},DEPARTED_MAX) or_return
     #reverse for invite,i in o.invites {
-        if invite.by==key {ordered_remove(&o.invites,i)}
+        by,_:=resolve(o.accounts,invite.by)
+        if invite.by==key || user!={} && by==user {ordered_remove(&o.invites,i)}
     }
     #reverse for token,i in o.tokens {
-        if token.by==key {ordered_remove(&o.tokens,i)}
+        by,_:=resolve(o.accounts,token.by)
+        if token.by==key || user!={} && by==user {ordered_remove(&o.tokens,i)}
     }
     for &repo in o.repos {
         if listed,held:=place(repo.roles[:],key);held {ordered_remove(&repo.roles,listed)}
@@ -248,7 +278,7 @@ repo_valid :: proc(o:^Org,repo:^Repo) -> bool {
     if repo.id=={} || !kai.repo_name_valid(repo.name) || repo.access>max(Repo_Access) || !role_valid(repo.min_role) || len(repo.roles)>REPO_ROLES_MAX {return false}
     for x,i in repo.roles {
         if x.key=={} || !role_valid(x.role) || i>0 && mem.compare(mem.ptr_to_bytes(&repo.roles[i-1].key),mem.ptr_to_bytes(&repo.roles[i].key))>=0 {return false}
-        if _,member:=org_role(o,x.key);!member {return false}
+        if _,member:=place(o.members[:],x.key);!member {return false}
     }
     return true
 }
@@ -265,6 +295,12 @@ org_repo_set :: proc(o:^Org,actor:kai.Key,repo:Repo) -> (changed:bool,error:Erro
     repo:=repo
     role,member:=org_role(o,actor)
     if !member || role<.Writer {return false,.Unauthorized}
+    if o.accounts.lookup!=nil {
+        for &grant in repo.roles {
+            if i,ok:=membership(o,grant.key);ok {grant.key=o.members[i].key}
+        }
+        roles_sort(&repo)
+    }
     if !repo_valid(o,&repo) {return false,.Invalid_Argument}
     at,found:=place(o.repos[:],repo.id)
     if found && repo_same(&o.repos[at],&repo) {return false,.None}
@@ -375,6 +411,7 @@ org_token_allows :: proc(o:^Org,secret:[32]u8,scope:Scope,now:i64) -> bool {
 org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
     w=doc_writer(.Org,allocator)
     kai.write_value(&w,o.id)
+    kai.write_value(&w,o.plan)
     kai.write_value(&w,o.cache_policy)
     kai.write_value(&w,o.maker)
     kai.write_value(&w,u16le(len(o.members)))
@@ -385,6 +422,7 @@ org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
     kai.write_sized(&w,o.name)
     for m in o.members {
         kai.write_value(&w,m.key)
+        kai.write_value(&w,m.user)
         kai.write_value(&w,m.role)
         kai.write_sized(&w,m.name)
         kai.write_sized(&w,m.device)
@@ -426,6 +464,8 @@ org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
 org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error) {
     r:=kai.Reader{data=body}
     o.id=kai.read_value(&r,kai.Org_Id)
+    o.plan=kai.read_value(&r,Plan)
+    if o.plan>max(Plan) {return {},.Corrupt}
     o.cache_policy=kai.read_value(&r,Cache_Policy)
     o.maker=kai.read_value(&r,kai.Key)
     members:=int(kai.read_value(&r,u16le))
@@ -441,9 +481,12 @@ org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error)
     o.invites=make([dynamic]Invite,allocator)
     o.tokens=make([dynamic]Token,allocator)
     for _ in 0..<members {
-        m:=Member{key=kai.read_value(&r,kai.Key),role=kai.read_value(&r,kai.Role),name=kai.read_sized(&r),device=kai.read_sized(&r)}
+        m:=Member{key=kai.read_value(&r,kai.Key),user=kai.read_value(&r,kai.Principal_Id),role=kai.read_value(&r,kai.Role),name=kai.read_sized(&r),device=kai.read_sized(&r)}
         at,found:=place(o.members[:],m.key)
         if r.short || found || at!=len(o.members) || m.key=={} || !role_valid(m.role) || !kai.name_valid(m.name) || !kai.name_valid(m.device) {return {},.Corrupt}
+        if m.user!={} {
+            for prev in o.members {if prev.user==m.user {return {},.Corrupt}}
+        }
         if _,e:=append(&o.members,m);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<departed {
@@ -493,6 +536,17 @@ org_load :: proc(b:Backing,org:kai.Org_Id,allocator:runtime.Allocator) -> (o:Org
     name:[DOC_NAME]u8
     body,version=load(b,org_doc(org,name[:]),.Org,allocator) or_return
     o=org_decode(body,allocator) or_return
+    o.accounts=b.accounts
+    for &m,i in o.members {
+        if m.user!={} || o.accounts.lookup==nil {continue}
+        // Both registration and approved pairing bind the original membership key.
+        user,_:=resolve(o.accounts,m.key)
+        if user=={} {continue}
+        for other,j in o.members {
+            if i!=j && other.user==user {return {},{},.Conflict}
+        }
+        m.user=user
+    }
     // What a server shows of an org may list no member; what it keeps has an admin.
     if o.id!=org || admins(&o)==0 {return {},{},.Corrupt}
     return
@@ -519,6 +573,12 @@ org_read :: proc(b:Backing,org:kai.Org_Id,allocator:=context.temp_allocator) -> 
 // free: an open server made it without the operator's secret, so admin is its
 // maker.
 org_create :: proc(b:Backing,id:kai.Org_Id,name:string,admin:Member,now:i64,free:=false,allocator:=context.temp_allocator) -> Error {
+    admin:=admin
+    if b.accounts.lookup!=nil {
+        user,revoked:=resolve(b.accounts,admin.key)
+        if revoked {return .Unauthorized}
+        admin.user=user
+    }
     o:=org_make(id,name,admin,allocator) or_return
     if free {o.maker=admin.key}
     e:=org_save(b,&o,{},allocator)
@@ -528,6 +588,14 @@ org_create :: proc(b:Backing,id:kai.Org_Id,name:string,admin:Member,now:i64,free
 member_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,member:Member,now:i64,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
+        member:=member
+        if b.accounts.lookup!=nil {
+            user,revoked:=resolve(b.accounts,member.key)
+            if revoked {
+                if _,listed:=place(o.members[:],member.key);!listed {return .Unauthorized}
+            }
+            member.user=user
+        }
         org_member_set(&o,actor,member) or_return
         key,roles:=member.key,ROLE_WORDS
         if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"member %s@%s (%s) is %s",member.name,member.device,short(key[:]),roles[member.role])}
@@ -620,6 +688,12 @@ invite_redeem :: proc(b:Backing,org:kai.Org_Id,secret:[32]u8,member:Member,now:i
     used,roles:=secret_hash(secret),ROLE_WORDS
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
+        member:=member
+        if b.accounts.lookup!=nil {
+            user,revoked:=resolve(b.accounts,member.key)
+            if revoked {return {},.Unauthorized}
+            member.user=user
+        }
         role=org_invite_redeem(&o,secret,member,now) or_return
         if e:=org_save(b,&o,version,allocator);e!=.Conflict {return role,logged(e,b,org,{},member.key,now,allocator,"invite %s admitted %s@%s as %s",short(used[:]),member.name,member.device,roles[role])}
     }
@@ -666,4 +740,99 @@ policy_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,policy:Cache_Policy,no
         if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"the cache is written by %s",words[policy])}
     }
     return .Busy
+}
+
+// Only the server operator and verified billing events may change this field.
+plan_set :: proc(b:Backing,org:kai.Org_Id,plan:Plan,now:i64,
+                 allocator:=context.temp_allocator) -> Error {
+    if plan>max(Plan) {return .Invalid_Argument}
+    for _ in 0..<UPDATE_TRIES {
+        o,version:=org_load(b,org,allocator) or_return
+        if o.plan==plan {return .None}
+        o.plan=plan
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {
+            return logged(e,b,org,{},{},now,allocator,"set the org plan to %v",plan)
+        }
+    }
+    return .Busy
+}
+
+// Rehearse on a detached document. The original bytes remain the rollback copy.
+// The directory contains bindings established by proof of each existing key.
+org_reenroll :: proc(snapshot:[]u8,accounts:Accounts,allocator:=context.temp_allocator) -> (
+    enrolled:[]u8,error:Error,
+) {
+    original:=org_of_bytes(snapshot,allocator) or_return
+    if admins(&original)==0 {return nil,.Corrupt}
+    copy_org:=org_of_bytes(snapshot,allocator) or_return
+    copy_org.accounts=accounts
+    for &m,i in copy_org.members {
+        user,revoked:=resolve(accounts,m.key)
+        if revoked || user=={} || m.user!={} && m.user!=user {return nil,.Unauthorized}
+        for other in copy_org.members[:i] {if other.user==user {return nil,.Conflict}}
+        m.user=user
+    }
+    for m in original.members {
+        role,found:=org_role(&copy_org,m.key)
+        if !found || role!=m.role {return nil,.Conflict}
+        for repo in original.repos {
+            if org_repo_role(&original,repo.id,m.key)!=org_repo_role(&copy_org,repo.id,m.key) ||
+               org_repo_peer(&original,repo.id,m.key)!=org_repo_peer(&copy_org,repo.id,m.key) {
+                return nil,.Conflict
+            }
+        }
+    }
+    return org_bytes(&copy_org,allocator)
+}
+
+// A secondary machine caches its own key in place of the membership key.
+// This projection is never saved to the backing. Explicit grants keep their
+// effective role even if the original device has since been revoked.
+org_device_view :: proc(o:^Org,key:kai.Key) -> bool {
+    i,found:=membership(o,key)
+    if !found || o.members[i].key==key {return false}
+    if _,taken:=place(o.members[:],key);taken {return false}
+    m:=o.members[i]
+    if m.role!=.Admin {
+        o.invites,o.tokens,o.departed=nil,nil,nil
+        #reverse for repo,j in o.repos {
+            if org_repo_role(o,repo.id,key)<.Reader {ordered_remove(&o.repos,j)}
+        }
+        if m.role==.None {
+            #reverse for other,j in o.members {
+                if other.key==m.key {continue}
+                shared:=false
+                for repo in o.repos {
+                    if org_repo_peer(o,repo.id,key) && org_repo_peer(o,repo.id,other.key) {
+                        shared=true
+                        break
+                    }
+                }
+                if !shared {ordered_remove(&o.members,j)}
+            }
+        }
+    }
+    for &repo in o.repos {
+        #reverse for &grant,j in repo.roles {
+            if grant.key==m.key {grant.key=key}
+            else if m.role!=.Admin {ordered_remove(&repo.roles,j)}
+        }
+        roles_sort(&repo)
+    }
+    if left,was:=place(o.departed[:],key);was {ordered_remove(&o.departed,left)}
+    at,_:=place(o.members[:],m.key)
+    o.members[at].key=key
+    slice.sort_by(o.members[:],proc(a,b:Member) -> bool {
+        x,y:=a.key,b.key
+        return mem.compare(x[:],y[:])<0
+    })
+    return true
+}
+
+@(private)
+roles_sort :: proc(repo:^Repo) {
+    slice.sort_by(repo.roles[:],proc(a,b:Repo_Role) -> bool {
+        x,y:=a.key,b.key
+        return mem.compare(x[:],y[:])<0
+    })
 }

@@ -1,6 +1,7 @@
 package editor
 
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
@@ -33,6 +34,7 @@ kai_panel_build :: proc(s:^Session) {
     ctx:=s.gui.ctx
     w:=kai_workspace(s)
     held:=w==nil && kai_job_holds_project(s)
+    if !held && (w==nil || s.kai.state.tab!=.Team && !s.kai.state.detail.open) {release_panel(s)}
     if w==nil && !held {
         if s.kai!=nil && s.kai.error==.Missing {
             kai_line(ctx,"This project does not use version control.")
@@ -370,8 +372,7 @@ kai_file_row :: proc(s:^Session,file:^Kai_File) {
         case 'A': tone="success"
         case 'D','C': tone="danger"
         }
-        letter:=[1]u8{file.mark}
-        ui.label(ctx,string(letter[:]),ui.metric(ctx,"font_small"),ui.tone(ctx,tone))
+        ui.label(ctx,string(mem.ptr_to_bytes(&file.mark)),ui.metric(ctx,"font_small"),ui.tone(ctx,tone))
         if it.clicked && conflict {kai_unfold(s,s.kai.state.unfolded==file.path?"":file.path)}
     }
 }
@@ -494,8 +495,7 @@ kai_file_open_row :: proc(ctx:^ui.Context,file:^Kai_File,picked:=false) -> bool 
     if ui.box(ctx,{id=row,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=8,align_y=.Center,padding={KAI_ROW_PAD+12,0,KAI_ROW_PAD,0},fill=picked?ui.tone(ctx,"chip_active"):on?ui.tone(ctx,"chip"):{},radius=ui.metric(ctx,"radius_control")}) {
         slash:=strings.last_index_byte(file.path,'/')
         kai_row_names(ctx,file.path[slash+1:],slash>0?file.path[:slash]:"",ui.tone(ctx,"text"))
-        letter:=[1]u8{file.mark}
-        ui.label(ctx,string(letter[:]),ui.metric(ctx,"font_small"),ui.tone(ctx,file.mark=='A'?"success":file.mark=='M'?"text_muted":"danger"))
+        ui.label(ctx,string(mem.ptr_to_bytes(&file.mark)),ui.metric(ctx,"font_small"),ui.tone(ctx,file.mark=='A'?"success":file.mark=='M'?"text_muted":"danger"))
     }
     return it.clicked
 }

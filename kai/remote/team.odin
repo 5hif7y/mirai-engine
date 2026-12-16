@@ -129,11 +129,14 @@ team_org_ids :: proc(t:^Team) -> []kai.Org_Id {
 
 // An org as its server said it last, and that server (host:port#key), in
 // allocator: Missing when this machine is in no such org.
-team_org :: proc(t:^Team,id:kai.Org_Id,allocator:=context.temp_allocator) -> (o:authority.Org,server:string,error:kai.Error) {
+team_org :: proc(t:^Team,id:kai.Org_Id,allocator:=context.temp_allocator,
+                 info:^kai.Plan_Info=nil) -> (o:authority.Org,server:string,error:kai.Error) {
     _,doc,e:=kai.told_get(t.store,org_name(id),allocator)
     if e!=.None {return {},"",e}
     r:=kai.Reader{data=doc}
     server=kai.read_sized(&r)
+    snapshot:=kai.read_value(&r,kai.Plan_Info)
+    if info!=nil {info^=snapshot}
     if r.short {return {},"",.Corrupt}
     ae:authority.Error
     if o,ae=authority.org_of_bytes(doc[r.at:],allocator);ae!=.None {return {},"",.Corrupt}
@@ -151,9 +154,11 @@ team_role :: proc(t:^Team,id:kai.Org_Id,repo:=kai.Repo_Id{}) -> (role:kai.Role,m
 }
 
 @(private)
-team_org_keep :: proc(t:^Team,id:kai.Org_Id,server:string,doc:[]u8) -> kai.Error {
+team_org_keep :: proc(t:^Team,id:kai.Org_Id,server:string,doc:[]u8,
+                      info:kai.Plan_Info) -> kai.Error {
     w:=kai.writer_make(context.temp_allocator)
     kai.write_sized(&w,server)
+    kai.write_value(&w,info)
     kai.write_bytes(&w,doc)
     if w.failed {return .Out_Of_Memory}
     kai.told_set(t.store,org_name(id),nil,w.data[:]) or_return
@@ -208,8 +213,21 @@ team_org_refresh :: proc(t:^Team,l:^Session,org:kai.Org_Id,server:string) -> (o:
     doc:[]u8
     o,doc,error=org_read(l,org)
     if error!=.None {return {},team_said(t,l,error)}
-    team_org_keep(t,org,server,doc) or_return
+    info:=kai.Plan_Info{plan=u8(o.plan)}
+    if _,member:=authority.org_role(&o,t.identity.key);member {
+        if snapshot,e:=org_plan_get(l,org);e==.None {info=snapshot}
+    }
+    team_org_keep(t,org,server,doc,info) or_return
     return o,.None
+}
+
+quota_warning :: proc(used,limit:i64) -> string {
+    if limit<=0 {return ""}
+    if used>limit {return "Over quota"}
+    if used==limit {return "Quota reached"}
+    if used>=limit-limit/10 {return "90% used"}
+    if used>=limit-(limit/10*3+limit%10*3/10) {return "70% used"}
+    return ""
 }
 
 // Makes an org on server (host:port#key) with this device its first admin.

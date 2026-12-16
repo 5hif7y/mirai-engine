@@ -6,7 +6,7 @@ import input "mirai:engine/input"
 import mm "mirai:std/math"
 import phys "plugins:physics/runtime"
 
-// A world with physics and locomotion, stepped as the loop steps them: locomotion_step, then physics.
+// A world with physics and locomotion, stepped as the loop steps them: drive, simulate, settle.
 @(private)
 @(test_world)
 Loco_World :: struct {
@@ -26,6 +26,7 @@ Loco_World :: struct {
     remotes:core.Table(core.Remote),
     paces:core.Table(core.Own_Pace),
     loco_requests:Locomotion_Requests,
+    loco_events:Locomotion_Events,
     places:core.Places,
 }
 
@@ -113,8 +114,12 @@ loco_test_tick :: proc(f:^Loco_Test,move:[3]f32,ticks:=1,buttons:=input.Action_M
         // The logs of a tick, as their readers are handed them.
         e:=&f.events
         clear(&e.contact_begin.items);clear(&e.contact_end.items);clear(&e.overlap_begin.items);clear(&e.overlap_end.items);clear(&e.sleep.items);clear(&e.wake.items);clear(&e.joint_break.items)
-        phys.test_step(&f.physics,f.host,dt)
+        phys.test_step(&f.physics,f.host,dt,resimulating)
         test_world_settle(&f.w)
+        clear(&f.loco_events.queue.items)
+        locomotion_settle(&f.loco_states,core.read(&f.characters),core.read(&f.walks),
+            core.read(&f.swims),core.read(&f.character_states),core.read(&f.remotes),
+            &f.loco_events,{playing=true,dt=dt,resimulating=resimulating},&f.app,&f.problems)
     }
 }
 
@@ -156,7 +161,7 @@ mantle_state :: proc(f:^Loco_Test) -> Mantle_State {
 loco_test_move :: proc(f:^Loco_Test,dt:f32,clock:core.Clock,resimulating:=false) {
     time:=core.Time{playing=true,dt=dt,resimulating=resimulating}
     actions:=input.Input_Of(Walk_Action){base=TEST_WALK_BASE}
-    slide_step(core.read(&f.slides),&f.slide_states,core.read(&f.loco_states),core.read(&f.walks),core.read(&f.characters),core.read(&f.colliders),
+    slide_step(core.read(&f.slides),&f.slide_states,core.read(&f.loco_states),core.ref(&f.loco_events),core.read(&f.walks),core.read(&f.characters),core.read(&f.colliders),
         core.read(&f.character_states),core.read(&f.bodies),core.read(&f.inputs),&f.loco_requests,core.ref(&f.state),core.read(&f.paces),actions,time,clock)
     mantle_step(core.read(&f.mantles),&f.mantle_states,core.read(&f.loco_states),core.read(&f.walks),core.read(&f.characters),core.read(&f.colliders),
         core.read(&f.character_states),core.read(&f.inputs),core.read(&f.transforms),core.read(&f.parents),&f.loco_requests,core.ref(&f.state),core.read(&f.paces),actions,time,clock)

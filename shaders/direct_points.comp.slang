@@ -152,7 +152,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
             }
         }
     }
-    float n = float(min(max(params.samples, 1u), DIRECT_LIGHT_RAYS_MAX));
+    float n = float(params.samples);
     bool marked = filter_samples[center].a >= 1.5;
     float part = filter_window(at, center, false, filter_part(center, false), n);
     out_points[p] = float4(finite_or_zero(open / taps), part + (marked ? 2.0 : 0.0));

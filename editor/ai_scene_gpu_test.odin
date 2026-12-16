@@ -85,8 +85,9 @@ ai_scene_figures_render_as_transient_geometry_and_reuse_descriptors :: proc(t:^t
         }
     }
     other:Presence
-    other_color:=agent_color(1)
-    testing.expect(t,presence_prepare(&session,&other,figure.at+{0.75,0,0},math.PI,other_color,agent_level(1),100))
+    other_index:=(int(task.color_index)+1)%len(AGENT_COLORS)
+    other_color:=agent_color(other_index)
+    testing.expect(t,presence_prepare(&session,&other,figure.at+{0.75,0,0},math.PI,other_color,agent_level(other_index),100))
     testing.expect(t,other.instance.material_values!=instance.material_values,"different figures retain different colors")
 
     host.assets_commit(app.assets)
@@ -110,15 +111,20 @@ ai_scene_figures_render_as_transient_geometry_and_reuse_descriptors :: proc(t:^t
     testing.expect(t,ok,renderer.error)
     if ok {
         defer delete(pixels)
-        mint,purple,fur:=0,0,0
+        // Lighting changes brightness. Compare the order of the tint channels on each figure.
+        tints:=[2][4]u8{color,other_color}
+        hits:[2]int
+        fur:=0
         for i in 0..<width*height {
             r,g,b:=int(pixels[i*4]),int(pixels[i*4+1]),int(pixels[i*4+2])
-            if g>r+8 && g>b+3 {mint+=1}
-            if b>r+8 && b>g+8 {purple+=1}
             if r>g+30 && g>b+20 {fur+=1}
+            side:=0 if i%width<width/2 else 1
+            tint:=tints[side]
+            if max(r,g,b)-min(r,g,b)>8 && (r>g)==(tint.r>tint.g) &&
+                (g>b)==(tint.g>tint.b) && (r>b)==(tint.r>tint.b) {hits[side]+=1}
         }
         testing.expectf(t,fur>300,"the dog is real rendered geometry with its own colors: %d pixels",fur)
-        testing.expectf(t,mint>20 && purple>20,"both figures show their colors at once: mint %d, purple %d pixels",mint,purple)
+        testing.expectf(t,hits[0]>20 && hits[1]>20,"both figures show their colors at once: %v pixels",hits)
     }
     testing.expect_value(t,rhi.device_validation_errors(app.device),0)
 }

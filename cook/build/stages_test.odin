@@ -361,7 +361,7 @@ move :: proc(t:^Table(Position),s:^Speed,l:^Log,b:^Board) {}
 `
     read:=`package game
 import "mirai:core"
-@(step="fixed"%s)
+@(step="fixed",stage="apply"%s)
 look :: proc(t:^core.Table(core.Position,.Read),s:core.Speed,b:core.Board,l:core.Ref(core.Log)) {{}}
 @(step="frame") show :: proc(s:core.Speed) {{}}
 @(step="fixed",loops="editor") preview :: proc(s:core.Speed) {{}}
@@ -375,6 +375,53 @@ look :: proc(t:^core.Table(core.Position,.Read),s:core.Speed,b:core.Board,l:core
     testing.expectf(t,len(errors)==0,"%v",errors)
     errors=params_errors(t,&p,fmt.tprintf(read,`,stale="Position Wrong"`))
     testing.expect(t,errors_have(errors,"Wrong","does not read"))
+}
+
+@(test)
+only_fixed_intent_exempts_early_game_reads_of_plugin_storage :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"plugin-storage")
+    if folder=="" {return}
+    engine,game:=fixture_write(t,folder,{
+        {"engine/core/data.odin","package core\n"},
+        {"engine/plugins/nav/plugin.mirai",`{"name":"nav","version":"1.0.0","parts":["Runtime"]}`},
+        {"engine/plugins/nav/runtime/nav.odin",`package nav
+import "mirai:core"
+@(storage) Routes :: struct {count:int}
+@(params) View :: struct {routes:core.Ref(Routes)}
+@(step="input",stage="end") collect :: proc(routes:^Routes) {}
+@(step="fixed late",stage="simulate") route :: proc(routes:^Routes) {}
+`},
+        {"game/project.mirai",`{"name":"Readers","plugins":["nav"]}`},
+        {"game/game/game.odin","package game\n"},
+    })
+    p,error:=project.open(game,engine)
+    if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
+    defer project.close(&p)
+    read:=`package game
+import "mirai:core"
+import nav "plugins:nav/runtime"
+@(component) Goal :: struct {{x:f32}}
+@(storage) Score :: struct {{n:int}}
+@(step="fixed late",stage="simulate") play :: proc(g:^core.Table(Goal),s:^Score) {{}}
+@(step="%s",stage="%s"%s) plan :: proc(%s) {{}}
+`
+    for c in ([]struct {phase,stage,param,annotation,want:string}{
+        {"input","intent","v:nav.View","","reads Routes before collect writes it in end"},
+        {"input","intent","v:nav.View",`,stale="Routes"`,""},
+        {"fixed","intent","v:nav.View","",""},
+        {"fixed","intent","r:nav.Routes","",""},
+        {"late","input","v:nav.View","","reads Routes"},
+        {"fixed","apply","v:nav.View","","reads Routes"},
+        {"fixed","intent","v:nav.View",`,stale="Routes"`,"has no effect"},
+        {"fixed","intent","s:core.Ref(Score)","","reads Score"},
+        {"fixed","intent","g:^core.Table(Goal,.Read)","","reads Goal"},
+        {"fixed","intent","g:^core.Table(Goal,.Read),s:Score",`,stale="Goal Score"`,""},
+    }) {
+        errors:=params_errors(t,&p,fmt.tprintf(read,c.phase,c.stage,c.annotation,c.param))
+        testing.expectf(t,len(errors)==0 if c.want=="" else
+            len(errors)==1 && errors_have(errors,"plan",c.want),"%v: %v",c,errors)
+    }
 }
 
 @(test)
@@ -446,4 +493,28 @@ import "mirai:core"
     base.text_set(p.plugins[watcher].manifest.dependencies[0][:],"mover")
     errors=world_generate(&p).errors
     testing.expectf(t,len(errors)==1 && errors_have(errors,"watch","Position","move"),"%v",errors)
+}
+
+@(test)
+a_step_cycle_does_not_emit_spurious_unused_stale_errors :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"cycle-stale")
+    if folder=="" {return}
+    data:=`package core
+@(component) A :: struct {x:f32}
+@(component) B :: struct {x:f32}
+@(component) C :: struct {x:f32}
+@(step="fixed",stage="simulate") late_write :: proc(c:^Table(C)) {}
+`
+    game:=`package game
+import "mirai:core"
+@(step="fixed",stage="input",stale="C") reader :: proc(c:^core.Table(core.C,.Read)) {}
+@(step="fixed",stage="intent",after="step_b") step_a :: proc(a:^core.Table(core.A),b:^core.Table(core.B,.Read)) {}
+@(step="fixed",stage="intent",after="step_a") step_b :: proc(b:^core.Table(core.B),a:^core.Table(core.A,.Read)) {}
+`
+    p,ok:=stages_project(t,folder,data,game)
+    if !ok {return}
+    errors:=world_generate(&p).errors
+    testing.expectf(t,len(errors)==1 && errors_have(errors,"wait for each other"),"%v",errors)
+    testing.expectf(t,!errors_have(errors,"stale entry"),"%v",errors)
 }

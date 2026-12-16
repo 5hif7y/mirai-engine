@@ -92,26 +92,32 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 lan
     if ((inst.meta.w & INSTANCE_FLAG_HIDDEN) != 0u || (inst.meta.x & INSTANCE_UNSHADOWED) != 0u) return;
     // Glass casts no shadow in the maps, nor colors their light.
     if ((inst.meta.w & INSTANCE_FLAG_BLENDED) != 0u) return;
-    Mesh mesh = meshes[instance_mesh(inst)];
-    if (mesh.vertex_count == 0u || mesh.cluster_count == 0u) return;
     // What the vertex hook sways stays in its box grown by how far it sways now.
     float3 low = inst.bounds_min.xyz - swayed, high = inst.bounds_max.xyz + swayed;
     if (!shadow_map_draws(m, low, high) || shadow_culled(low, high, cull)) return;
+    Mesh mesh = meshes[instance_mesh(inst)];
+    if (mesh.vertex_count == 0u || mesh.cluster_count == 0u) return;
     uint row = draw * SHADOW_ROW_WORDS;
-    InterlockedAdd(stats[0].shadow[SHADOW_STATS_INSTANCES], 1u);
-    InterlockedAdd(stats[0].shadow_rows[row + SHADOW_ROW_INSTANCES + draw_kind(inst)], 1u);
+    uint kind = draw_kind(inst);
+    WAVE_KEYED_ADD(stats[0].shadow_rows[row + SHADOW_ROW_INSTANCES + kind], kind, 1u);
     uint2 clusters = instance_clusters(shadow_map_detail(m), inst, mesh);
     uint count = (clusters.y + CULL_CHUNK - 1u) / CULL_CHUNK;
-    uint base;
-    InterlockedAdd(shadow_state[CULL_CHUNK_COUNT], count, base);
+    uint instances = WaveActiveCountBits(true);
+    uint requested = WaveActiveSum(count);
+    uint base = 0u;
+    if (WaveIsFirstLane()) {
+        InterlockedAdd(stats[0].shadow[SHADOW_STATS_INSTANCES], instances);
+        InterlockedAdd(shadow_state[CULL_CHUNK_COUNT], requested, base);
+    }
+    base = WaveReadLaneFirst(base) + WavePrefixSum(count);
     uint kept = base >= params.chunk_capacity ? 0u : min(count, params.chunk_capacity - base);
     if (kept < count) InterlockedAdd(stats[0].dropped[CULL_LIST_SHADOW_CHUNKS], count - kept);
     for (uint k = 0u; k < kept; k++) {
         uint first = k * CULL_CHUNK;
         chunks[base + k] = uint4(instance, draw, clusters.x + first, min(CULL_CHUNK, clusters.y - first));
     }
-    if (kept > 0u) {
-        uint total = base + kept;
+    uint total = WaveActiveMax(kept > 0u ? base + kept : 0u);
+    if (WaveIsFirstLane() && total > 0u) {
         InterlockedMax(shadow_state[CULL_CHUNK_DISPATCH], min(total, CULL_DISPATCH_X));
         InterlockedMax(shadow_state[CULL_CHUNK_DISPATCH + 1u], (total + CULL_DISPATCH_X - 1u) / CULL_DISPATCH_X);
     }

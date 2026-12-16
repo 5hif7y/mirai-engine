@@ -297,6 +297,41 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     testing.expect_value(t,now.id,old.id)
     nobody:=on(&p,.Ui,"write","0123456789abcdef0123456789abcdef",fresh)
     testing.expectf(t,nobody.code==1 && strings.contains(nobody.err,"is not a .ui of the project"),"%d %s%s",nobody.code,nobody.out,nobody.err)
+    // Style warnings follow resolved styles and leave a valid file usable.
+    for c in ([]struct{kind,style,own,warning:string}{
+        {"Text","","shadow","text_shadow"},
+        {"Text",`"shadow":{"color":"#000000cc","y":1}`,"","text_shadow"},
+        {"Text",`"shadow":{"color":"#00000000","y":1}`,"",""},
+        {"Text",`"hover":{"shadow":{"color":"#000000cc","y":1}}`,"","text_shadow"},
+        {"Text",`"fill":"#112233"`,"shadow",""},
+        {"Text",`"fill2":"#112233"`,"shadow",""},
+        {"Text",`"stroke":"#112233"`,"shadow",""},
+        {"Text","","text_shadow",""},
+        {"Box","","shadow",""},
+        {"Button",`"selected":{"fill":"#ffffff","color":"#111111"},"focus":{"fill":"#222222"}`,"","focus overrides selected"},
+        {"Button",`"selected":{"fill":"#ffffff","color":"#111111"},"hover":{"fill":"#222222"}`,"","hover overrides selected"},
+        {"Button",`"selected":{"fill":"#ffffff","color":"#111111"},"focus":{"fill":"#222222","color":"#ffffff"}`,"",""},
+        {"Button",`"selected":{"fill":"#ffffff"},"focus":{"fill":"#222222"}`,"",""},
+    }) {
+        own:=`"style":"look"`
+        if c.own!="" {
+            own=strings.concatenate({`"look":{"extends":"look","`,c.own,`":{"color":"#000000cc","y":1}}`},context.temp_allocator)
+        }
+        doc:=strings.concatenate({`{"styles":{"look":{`,c.style,`}},"nodes":[{"kind":"`,c.kind,
+            `","name":"score",`,own,`}]}`},context.temp_allocator)
+        put:=on(&p,.Ui,"write","hud/score.ui",doc)
+        if !testing.expect(t,put.code==0,put.err) {continue}
+        result:=on(&p,.Ui,"check","hud/score.ui")
+        testing.expectf(t,result.code==0 && (result.err=="" if c.warning=="" else
+            strings.contains(result.err,"hud/score.ui: node 'score': warning:") && strings.contains(result.err,c.warning)),
+            "%s: %v",doc,result)
+    }
+    theme:=`{"styles":{"tab":{"selected":{"fill":"#ffffff","color":"#111111"},"focus":{"fill":"#222222"}}}}`
+    put_theme:=on(&p,.Ui,"write","hud/theme.ui",theme)
+    testing.expect(t,put_theme.code==0,put_theme.err)
+    checked_theme:=on(&p,.Ui,"check","hud/theme.ui")
+    testing.expect(t,checked_theme.code==0 && strings.contains(checked_theme.err,
+        "hud/theme.ui: style 'tab': warning: focus overrides selected"),checked_theme.err)
     // A check reports what the game would not load and exits non-zero.
     testing.expect(t,os.remove(project.path(root,"assets/menu/theme.ui",allocator=context.temp_allocator))==nil)
     testing.expect_value(t,asset.registry_refresh(&p.registry,{"menu/theme.ui"}),asset.Error.None)
@@ -928,6 +963,8 @@ unresolved_default :: proc() -> Unresolved {return {42}}
         refused:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one)
         testing.expect(t,refused.code!=0 && strings.contains(refused.err,"other writer"),refused.err)
     }
+    multi:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one,scene,two,"--dry-run")
+    testing.expect(t,multi.code==2 && multi.out=="" && strings.contains(multi.err,"exactly one"),multi.err)
     changed:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one,scene,two)
     if !testing.expect(t,changed.code==0,changed.err) {return}
     first:=file_bytes_at(root,".mirai/gen/world_schema.bin")
@@ -965,12 +1002,19 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     snapshot:=author_run("--project",root,"--engine",engine,"scene","read",scene)
     guard:struct {revision:string}
     if !testing.expect(t,snapshot.code==0 && serial.text_decode(snapshot.out,&guard,context.allocator,skip_unknown=true)=="" && guard.revision!="",snapshot.err) {return}
-    testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[3,4,8]}]}`)==nil)
+    dry:=author_run("--project",root,"--engine",engine,"scene","patch",scene,one,"--dry-run")
+    preview:Apply_Result
+    testing.expect(t,dry.code==0 && serial.text_decode(dry.out,&preview,context.temp_allocator)=="" &&
+        len(preview.updated)==0 && len(preview.created)==0 && len(preview.deleted)==0,dry.out)
+    testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[3,4,8],"components":{"Status":{"hits":21}}}]}`)==nil)
+    dry=author_run("--project",root,"--engine",engine,"scene","patch",scene,two,"--dry-run")
+    testing.expect(t,dry.code==0 && serial.text_decode(dry.out,&preview,context.temp_allocator)=="" &&
+        len(preview.updated)==1 && slice.equal(preview.components_changed,[]string{"Status","Transform"}),dry.out)
     current:=author_run("--project",root,"--engine",engine,"scene","patch",scene,two,"--revision",guard.revision)
     testing.expect(t,current.code==0,current.err)
     before,read:=os.read_entire_file(disk,context.allocator)
     for verb in ([]string{"patch","write"}) {
-        conflict:=author_run("--project",root,"--engine",engine,"scene",verb,"--if-revision",guard.revision,scene,one)
+        conflict:=author_run("--project",root,"--engine",engine,"scene",verb,"--revision",guard.revision,scene,one)
         testing.expect(t,conflict.code!=0 && strings.contains(conflict.err,"revision changed"),conflict.err)
     }
     after,again:=os.read_entire_file(disk,context.allocator)
@@ -1142,6 +1186,17 @@ scene_read_filters_and_round_trips_subtrees :: proc(t:^testing.T) {
             testing.expectf(t,!strings.contains(res.out,nope),"%s: unexpected %q in:\n%s",c.label,nope,res.out)
         }
     }
+    for filter in ([][]string{{"--name","*lamp*"},{"--component","Point_Light"},{"--entity","Yard/Lamp_North"}}) {
+        flat:=on(&p,"arena/filter.scene",filter[0],filter[1])
+        testing.expect(t,flat.code==0 && strings.contains(flat.out,`"filtered": true`),flat.err)
+        _,refusal:=scene_write(&p,"arena/filter.scene",flat.out)
+        testing.expect_value(t,refusal,"filtered scene read cannot be passed to scene write (use scene patch, or read a subtree with --root)")
+        _,accepted:=scene_write(&p,"arena/filter.scene",flat.out,true)
+        testing.expect_value(t,accepted,"")
+        testing.expect(t,strings.contains(on(&p,"arena/filter.scene").out,"Bulb_Top"))
+    }
+    _,unsafe:=scene_write(&p,"arena/filter.scene",`{"filtered":true,"replace":true,"entities":[]}`,true)
+    testing.expect(t,strings.contains(unsafe,"filtered scene read"))
     // Round-trip --root output directly into scene patch and scene write without disturbing siblings.
     subtree:=on(&p,"arena/filter.scene","--root","Yard")
     if !testing.expect(t,subtree.code==0,subtree.err) {return}
@@ -1164,7 +1219,7 @@ scene_read_filters_and_round_trips_subtrees :: proc(t:^testing.T) {
 }
 
 @(test)
-scene_and_ui_write_and_patch_accept_stdin_dash :: proc(t:^testing.T) {
+author_writes_and_patches_accept_stdin_files_and_inline_json :: proc(t:^testing.T) {
     root,engine,copied:=template_copy(t,"stdin-dash")
     if !copied {return}
     run_stdin :: proc(stdin_text:string,args:..string) -> Run_Result {
@@ -1182,13 +1237,26 @@ scene_and_ui_write_and_patch_accept_stdin_dash :: proc(t:^testing.T) {
         return run_stdin(stdin_text,..all[:])
     }
     // scene write - creates a new scene from stdin.
-    made:=call(base_args,`{"entities":[{"name":"FromStdin","position":[1,2,3]}]}`,
+    made:=call(base_args,`{"entities":[{"name":"FromStdin","position":[1,2,3]},{"name":"Gone","children":[{"name":"Child"}]}]}`,
         "scene","write","arena/from_stdin.scene","-")
     if !testing.expectf(t,made.code==0 && strings.contains(made.out,"made"),"%d %s %s",made.code,made.out,made.err) {return}
     // scene read + scene patch - --revision updates it via stdin.
     snap:=call(base_args,"","scene","read","arena/from_stdin.scene")
     guard:struct {revision:string}
     if !testing.expect(t,snap.code==0 && serial.text_decode(snap.out,&guard,context.temp_allocator,skip_unknown=true)=="" && guard.revision!="",snap.err) {return}
+    dry:=call(base_args,`{"entities":[{"name":"FromStdin","position":[4,5,6]},
+        {"name":"Gone","delete":true},{"name":"New"}]}`,
+        "scene","patch","--dry-run","arena/from_stdin.scene","-","--revision",guard.revision)
+    preview:Apply_Result
+    if !testing.expect(t,dry.code==0 && serial.text_decode(dry.out,&preview,context.temp_allocator)=="",fmt.tprintf("%s %s",dry.err,dry.out)) {return}
+    testing.expect(t,preview.dry_run && preview.revision==guard.revision)
+    testing.expect(t,len(preview.created)==1 && preview.created[0].path=="New" && preview.created[0].id!="")
+    testing.expect(t,len(preview.updated)==1 && preview.updated[0].path=="FromStdin" && slice.contains(preview.components_changed,"Transform"))
+    testing.expect(t,len(preview.deleted)==2 && preview.deleted[1].path=="Gone/Child")
+    invalid:=call(base_args,`{"entities":[{"name":"New"},{"name":"FromStdin","components":{"Bogus":{}}}]}`,
+        "scene","patch","arena/from_stdin.scene","-","--dry-run")
+    testing.expect(t,invalid.code==1 && strings.contains(invalid.err,"Bogus"),invalid.err)
+    testing.expect_value(t,call(base_args,"","scene","read","arena/from_stdin.scene").out,snap.out)
     patched:=call(base_args,`{"entities":[{"name":"FromStdin","position":[4,5,6]}]}`,
         "scene","patch","arena/from_stdin.scene","-","--revision",guard.revision)
     if !testing.expectf(t,patched.code==0,"%d %s %s",patched.code,patched.out,patched.err) {return}
@@ -1204,6 +1272,41 @@ scene_and_ui_write_and_patch_accept_stdin_dash :: proc(t:^testing.T) {
     if !testing.expectf(t,ui_patched.code==0,"%d %s %s",ui_patched.code,ui_patched.out,ui_patched.err) {return}
     ui_read_res:=call(base_args,"","ui","read","hud/stdin.ui")
     testing.expectf(t,ui_read_res.code==0 && strings.contains(ui_read_res.out,`"text": "After"`),"%s %s",ui_read_res.out,ui_read_res.err)
+    file:=project.path(root,"document.json",allocator=context.temp_allocator)
+    for c in ([]struct{verb,doc:string}{
+        {"write",`{"nodes":[{"name":"title","kind":"Text","text":"First"}]}`},
+        {"patch",`[{"node":"title","set":{"text":"Last"}}]`},
+    }) {
+        testing.expect(t,os.write_entire_file(file,transmute([]u8)c.doc)==nil)
+        result:=call(base_args,"","ui",c.verb,"hud/file.ui","--file",file)
+        testing.expect(t,result.code==0,result.err)
+    }
+    testing.expect(t,strings.contains(call(base_args,"","ui","read","hud/file.ui").out,`"text": "Last"`))
+    scene_file:="arena/file.scene"
+    testing.expect(t,os.write_entire_file(file,`{"entities":[{"name":"Before"}]}`)==nil)
+    scene_made:=call(base_args,"","scene","write",scene_file,"--file",file)
+    testing.expect(t,scene_made.code==0,scene_made.err)
+    added:=call(base_args,"","scene","patch",scene_file,`{"entities":[{"name":"Added"}]}`)
+    testing.expect(t,added.code==0,added.err)
+    scene_text:=call(base_args,"","scene","read",scene_file)
+    testing.expect(t,strings.contains(scene_text.out,"Added") && strings.contains(scene_text.out,"Before"),scene_text.err)
+
+    table:="data/fruit.records"
+    testing.expect(t,os.write_entire_file(file,`{"columns":[{"name":"cost","kind":"int"}]}`)==nil)
+    created:=call(base_args,"","records","create",table,file)
+    if !testing.expect(t,created.code==0,created.err) {return}
+    rows:=call(base_args,"","records","write",table,`{"rows":[{"name":"Pear","values":{"cost":4}}]}`)
+    testing.expect(t,rows.code==0,rows.err)
+    testing.expect(t,os.write_entire_file(file,`{"rows":[{"name":"Pear","values":{"cost":7}}]}`)==nil)
+    changed:=call(base_args,"","records","patch",table,"--file",file)
+    testing.expect(t,changed.code==0,changed.err)
+    read:=call(base_args,"","records","read",table)
+    fruit:struct {rows:[]struct {values:struct {cost:int}}}
+    testing.expect(t,read.code==0 && serial.text_decode(read.out,&fruit,context.temp_allocator,skip_unknown=true)=="" &&
+        len(fruit.rows)==1 && fruit.rows[0].values.cost==7,read.out)
+    from_pipe:=call(base_args,`{"rows":[]}`,"records","write",table,"-")
+    testing.expect(t,from_pipe.code==0,from_pipe.err)
+
     // Duplicate '-' in one batch is refused cleanly.
     dup:=call(base_args,`{"entities":[]}`,"scene","patch","arena/from_stdin.scene","-","arena/from_stdin.scene","-")
     testing.expectf(t,dup.code==2 && strings.contains(dup.err,"stdin '-' can only be used once"),"%d %s",dup.code,dup.err)

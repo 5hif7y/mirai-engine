@@ -12,7 +12,7 @@ import "mirai:store"
 
 // A backing in memory, with one fault: before_put runs once before the next
 // put compares, as another server writing meanwhile would.
-@(private="file")
+@(private)
 Memory :: struct {
     docs:map[string][]u8,
     versions:map[string]u64,
@@ -22,7 +22,7 @@ Memory :: struct {
     t:^testing.T,
 }
 
-@(private="file")
+@(private)
 memory_backing :: proc(m:^Memory) -> Backing {
     get :: proc(data:rawptr,name:string,allocator:runtime.Allocator) -> (out:[]u8,version:Version,error:Error) {
         m:=(^Memory)(data)
@@ -75,7 +75,7 @@ memory_version :: proc(n:u64) -> (v:Version) {
     return
 }
 
-@(private="file")
+@(private)
 memory_destroy :: proc(m:^Memory) {
     for name,doc in m.docs {
         delete(doc)
@@ -1094,7 +1094,7 @@ sample_org :: proc() -> (o:Org) {
     o,_=org_make(ORG,"studio",{key=key(1),name="ana",device="pc"},a)
     o.cache_policy=.Tokens_Only
     o.maker=key(ADMIN)
-    append(&o.members,Member{key(2),.None,"bo","mac"},Member{key(3),.Reader,"cy","pc"})
+    append(&o.members,Member{key(2),.None,"bo","mac",{}},Member{key(3),.Reader,"cy","pc",{}})
     append(&o.departed,Departed{key(7),NOW},Departed{key(8),NOW})
     roles:=make([dynamic]Repo_Role,a)
     append(&roles,Repo_Role{key(2),.Writer},Repo_Role{key(3),.None})
@@ -1196,7 +1196,8 @@ hostile :: proc(t:^testing.T,what:string,sample:proc() -> $T,encode:proc(x:^T,al
 // a list out of order.
 @(test)
 hostile_documents_are_refused :: proc(t:^testing.T) {
-    hostile(t,"org",sample_org,org_encode,org_reads,size_of(Doc_Head)+size_of(kai.Org_Id)+1+size_of(kai.Key),5,[]Fault(Org){
+    counts:=size_of(Doc_Head)+size_of(kai.Org_Id)+2+size_of(kai.Key)
+    hostile(t,"org",sample_org,org_encode,org_reads,counts,5,[]Fault(Org){
         {"another org's id",proc(o:^Org) {o.id=kai.Org_Id{0=8}}},
         {"no admin",proc(o:^Org) {o.members[0].role=.Writer}},
         {"a cache policy it does not know",proc(o:^Org) {o.cache_policy=Cache_Policy(9)}},

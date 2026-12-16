@@ -2,8 +2,10 @@ package remote
 
 import "base:runtime"
 import "core:crypto"
+import "core:mem"
 import "core:net"
 import "core:slice"
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -18,9 +20,9 @@ import "mirai:store"
 // (sources): each end learns the other's device key and where to meet it for
 // this one meeting, and both connect at once (kai.conn_meet), each from the
 // port its connection to the server leaves from, so nothing listens on a
-// member's machine. A member serves only chunks of the revision
-// it was introduced for, never a ref, a key of the cache or anything else of
-// its store, and what it sends is checked against its address like anything
+// member's machine. A repository meeting serves only chunks of the revision
+// it was introduced for. A separate cache meeting serves only the outputs of
+// requested keys. Each chunk is checked against its address like anything
 // the server sends. The download is cut in batches its sources take as they
 // finish the last, so each brings what its link carries: the download's own
 // connection, more connections to the server (the receiving end checks each
@@ -258,6 +260,7 @@ Peers_Counts :: struct {
 Peers :: struct {
     s:^store.Store,
     identity:kai.Identity,
+    toolchain:store.Hash, // nonzero only on a cache watch
     held:^Peers_Held, // what the server was told this machine holds; nil: nothing
     stop:bool,        // atomic: every meeting ends
     serving:int,      // atomic: meetings going on
@@ -350,11 +353,15 @@ Peer_Job :: struct {
 // starts: the member's download goes on without it.
 peers_meet :: proc(p:^Peers,l:^Session,org:kai.Org_Id,meeting:Meeting) -> bool {
     h:=p.held
-    if h==nil || h.revision!=meeting.revision || l.c==nil || sync.atomic_load(&p.serving)>=PEER_SERVES {return false}
+    if l.c==nil || meeting.key=={} || sync.atomic_load(&p.serving)>=PEER_SERVES {return false}
+    if meeting.repo==kai.CACHE {
+        if p.toolchain=={} || p.toolchain!=meeting.revision {return false}
+        h=nil
+    } else if h==nil || h.revision!=meeting.revision {return false}
     job,e:=new(Peer_Job,p.allocator)
     if e!=nil {return false}
     job^={p,org,meeting,h,kai.conn_port(l.c)}
-    sync.atomic_add(&h.users,1)
+    if h!=nil {sync.atomic_add(&h.users,1)}
     sync.atomic_add(&p.serving,1)
     sync.wait_group_add(&p.done,1)
     c:=runtime.default_context()
@@ -362,7 +369,7 @@ peers_meet :: proc(p:^Peers,l:^Session,org:kai.Org_Id,meeting:Meeting) -> bool {
     if thread.create_and_start_with_poly_data(job,peer_run,c,self_cleanup=true)==nil {
         sync.atomic_sub(&p.serving,1)
         sync.wait_group_done(&p.done)
-        sync.atomic_sub(&h.users,1)
+        if h!=nil {sync.atomic_sub(&h.users,1)}
         free(job,p.allocator)
         return false
     }
@@ -377,7 +384,9 @@ peer_run :: proc(job:^Peer_Job) {
     defer sync.wait_group_done(&p.done)
     defer sync.atomic_sub(&p.serving,1)
     defer peers_let_go(held,p.allocator)
-    c,e:=kai.conn_meet(port,{kai.address_of(meeting.ip),int(meeting.port)},p.identity,meeting.key,false,&p.stop)
+    within:=held==nil?DDC_PEER_TIMEOUT:kai.MEET_SECONDS*time.Second
+    deadline:=time.tick_add(time.tick_now(),within)
+    c,e:=kai.conn_meet(port,{kai.address_of(meeting.ip),int(meeting.port)},p.identity,meeting.key,false,&p.stop,within)
     if e!=.None {return}
     defer kai.conn_free(c)
     sync.atomic_add(&p.counts.met,1)
@@ -385,8 +394,15 @@ peer_run :: proc(job:^Peer_Job) {
     buffer,be:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
     defer delete(buffer)
     out,oe:=kai.chunk_out_make(c,.Chunks,nil)
-    if be!=nil || oe!=.None {return}
+    if oe!=.None {return}
     defer kai.chunk_out_destroy(&out)
+    if be!=nil {return}
+    if held==nil {
+        c.send_deadline=deadline
+        kai.conn_patience(c,10*time.Millisecond)
+        ddc_serve(p,c,org,meeting.revision,buffer,&out,deadline)
+        return
+    }
     for {
         free_all(context.temp_allocator)
         kind,body,ok:=kai.conn_receive(c,buffer,&p.stop,PEER_IDLE)
@@ -402,5 +418,138 @@ peer_run :: proc(job:^Peer_Job) {
         served:=kai.chunks_serve(&out,id,p.s,addresses,&held.chunks)
         sync.atomic_add(&p.counts.sent,i64(out.chunks-before))
         if !served {return}
+    }
+}
+
+DDC_PEER_TIMEOUT :: 1500*time.Millisecond
+DDC_PEER_MAX_BYTES :: 64<<20
+
+cache_holds :: proc(l:^Session,org:kai.Org_Id,toolchain:store.Hash) -> kai.Error {
+    if l.c==nil {return .Unreachable}
+    w:=body_make(org)
+    kai.write_value(&w,toolchain)
+    kai.write_value(&w,kai.conn_local(l.c))
+    kai.write_value(&w,u16le(kai.conn_port(l.c)))
+    _,e:=send(l,.Cache_Holds,&w)
+    return e
+}
+
+cache_sources :: proc(l:^Session,org:kai.Org_Id,toolchain:store.Hash,wan:bool,
+                      out:^[kai.SOURCES_MAX]kai.Cache_Source) -> (n:int,error:kai.Error) {
+    if l.c==nil {return 0,.Unreachable}
+    w:=body_make(org)
+    kai.write_value(&w,toolchain)
+    kai.write_value(&w,kai.conn_local(l.c))
+    kai.write_value(&w,u16le(kai.conn_port(l.c)))
+    kai.write_value(&w,u8(wan))
+    answer:=send(l,.Cache_Sources,&w) or_return
+    if len(answer)<1 || int(answer[0])>len(out) ||
+       len(answer)!=1+int(answer[0])*size_of(kai.Cache_Source) {
+        return 0,session_fail(l,.Corrupt)
+    }
+    n=int(answer[0])
+    copy(slice.to_bytes(out[:n]),answer[1:])
+    for x in out[:n] {
+        if x.key=={} || x.port==0 || x.lan>1 || !wan && x.lan==0 {
+            return 0,session_fail(l,.Corrupt)
+        }
+    }
+    return n,.None
+}
+
+// A store can belong to several orgs. Only outputs explicitly given to this org
+// by this toolchain have a ref here, even if a reader guesses another key.
+ddc_namespace :: proc(org:kai.Org_Id,toolchain:store.Hash) -> string {
+    scope:=struct #packed {org:kai.Org_Id,toolchain:store.Hash}{org,toolchain}
+    digest:=store.address_of_bytes(mem.ptr_to_bytes(&scope))
+    buf:[64]u8
+    return strings.concatenate({"cache-ddc-",store.hex(digest,&buf)},context.temp_allocator)
+}
+
+@(private)
+DDC_Receive :: struct {
+    remaining:int,
+    requested:map[store.Hash]u32,
+}
+
+// Bound decoded bytes before chunks_take verifies BLAKE3 and writes any chunk.
+@(private)
+ddc_frame :: proc(d:^DDC_Receive,id:u32,bytes:[]u8) -> bool {
+    r:=kai.Reader{data=bytes}
+    count:=kai.read_value(&r,u16le)
+    for _ in 0..<count {
+        address,_,size,stored,ok:=kai.chunk_sent(&r)
+        if !ok || d.requested[address]!=id {return false}
+        delete_key(&d.requested,address)
+        d.remaining-=max(size,len(stored))
+        if d.remaining<0 {return false}
+    }
+    return !r.short && r.at==len(bytes)
+}
+
+cache_peer_open :: proc(x,l:^Session,source:kai.Cache_Source,deadline:time.Tick,peers_left:int) -> kai.Error {
+    left:=time.tick_diff(time.tick_now(),deadline)
+    if left<=0 || l.c==nil || source.key=={} || peers_left<=0 {return .Unreachable}
+    // A silent candidate must leave time to meet the remaining producers.
+    left/=time.Duration(peers_left)
+    c:=kai.conn_meet(kai.conn_port(l.c),{kai.address_of(source.ip),int(source.port)},
+                     l.identity,source.key,true,l.cancel,left) or_return
+    session_of(x,c,l.cancel,l.allocator) or_return
+    x.deadline=deadline
+    c.send_deadline=deadline
+    kai.conn_patience(c,10*time.Millisecond)
+    x.ddc=new(DDC_Receive,context.temp_allocator)
+    if x.ddc==nil {session_close(x);return .Out_Of_Memory}
+    x.ddc.remaining=DDC_PEER_MAX_BYTES
+    x.ddc.requested=make(map[store.Hash]u32,context.temp_allocator)
+    return .None
+}
+
+// One bounded Cache_Get grants access only to the chunks reachable from its hits.
+@(private)
+ddc_serve :: proc(p:^Peers,c:^kai.Conn,org:kai.Org_Id,toolchain:store.Hash,
+                  buffer:[]u8,out:^kai.Chunk_Out,deadline:time.Tick) {
+    allowed:=make(map[store.Hash]struct{},context.temp_allocator)
+    namespace:=ddc_namespace(org,toolchain)
+    remaining:=DDC_PEER_MAX_BYTES
+    for first:=true;;first=false {
+        if sync.atomic_load(&p.stop) {return}
+        kind,body,ok:=kai.conn_receive(c,buffer,&p.stop,DDC_PEER_TIMEOUT,deadline)
+        if !ok || len(body)<4 {return}
+        r:=kai.Reader{data=body}
+        id:=u32(kai.read_value(&r,u32le))
+        if kai.read_value(&r,kai.Org_Id)!=org {return}
+        if first {
+            if kind!=.Cache_Get {return}
+            keys:=kai.addresses_read(&r)
+            if r.short || r.at!=len(body) {return}
+            outputs,e:=make([]store.Hash,len(keys),context.temp_allocator)
+            if e!=nil {return}
+            chunks:=make([dynamic]store.Hash,context.temp_allocator)
+            name:[64]u8
+            for key,i in keys {
+                if time.tick_since(deadline)>=0 || sync.atomic_load(&p.stop) {return}
+                a,err:=store.ref_get(p.s,namespace,store.hex(key,&name))
+                if err!=.None {continue}
+                if kai.object_chunks(p.s,a,out.scratch,&allowed,&chunks)!=.None {return}
+                if len(allowed)>PEER_CHUNKS_MAX {return}
+                outputs[i]=a
+            }
+            if !kai.conn_send(c,.Ok,body[:4],slice.to_bytes(outputs)) {return}
+            continue
+        }
+        if kind!=.Get || kai.read_value(&r,kai.Repo_Id)!=kai.CACHE {return}
+        addresses:=kai.addresses_read(&r)
+        if r.short || r.at!=len(body) {return}
+        for a in addresses {
+            if a not_in allowed || time.tick_since(deadline)>=0 {return}
+            frame,_,size,e:=store.chunk_read_frame(p.s,a,out.scratch)
+            if e!=.None {return}
+            remaining-=max(size,len(frame))
+            if remaining<0 {return}
+        }
+        before:=out.chunks
+        if !kai.chunks_serve(out,id,p.s,addresses,&allowed) {return}
+        sync.atomic_add(&p.counts.sent,i64(out.chunks-before))
     }
 }

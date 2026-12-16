@@ -129,7 +129,8 @@ sun-only, redrawn whole every frame from camera + sun alone (zero temporal state
   and grows lists.
 - **Reading (`shadow_map_seen`):** `SHADOW_TAPS` spiral taps rotated by screen pattern over world
   disc (`sun_radius * SHADOW_SUN_SOFT`, clamped `SHADOW_SOFT_MIN..MAX` texels, normal + slope
-  offset, no blocker search). Stats live in `Shadow_Stats` / `engine.status` `shadow_maps`.
+  offset, no blocker search). Read `Shadow_Stats` through `engine.status` with `detail:true`
+  to include `shadow_maps`.
 - **Reference & motion:** `render/reference_test.odin` substitutes unbiased stochastic rays;
   `Scene_State.occluders` / `Gpu_Frame.moved` flag `occluder_changed` so TAA and `fog` drop stale
   history.

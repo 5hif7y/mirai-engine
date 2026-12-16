@@ -187,6 +187,15 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
         role,member:=authority.org_role(&o,se.key)
+        if member {
+            if _,be:=billing_effective_plan(sv,&o,time.to_unix_seconds(time.now()));be!=.None {
+                return settle(se,id,be)
+            }
+        }
+        if authority.org_device_view(&o,se.key) {
+            bytes,be:=authority.org_bytes(&o)
+            return settle(se,id,be,bytes)
+        }
         if role<.Admin {
             // Who is no admin learns of the org the repositories it reads,
             // with its own role in each, and no invite or token; who has no
@@ -419,6 +428,14 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         reverts:=authority.Move_Why(why)==.Revert
         if why!=u8(authority.Move_Why.Publish) && !reverts {return refuse(se,id,.Invalid,"a move of a bookmark is a publish or a revert")}
         if x,_:=session_standing(se,org,repo);x.repo_role<.Writer {return settle(se,id,.Unauthorized)}
+        if kind!=.Ephemeral_Set {
+            if _,limit:=org_room(sv,org,.Repos);limit!=.None {
+                if limit==.Full {
+                    return refuse(se,id,.Quota,"storage full, remove data or upgrade the plan")
+                }
+                return settle(se,id,.Io)
+            }
+        }
         k,refusal:=store_take(sv,org,repo)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)

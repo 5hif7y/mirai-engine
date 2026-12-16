@@ -252,6 +252,9 @@ explicitly when working across projects. Builds default to
 | Migrate older assets | [`mirai migrate <project>`](../../mirai-assets/references/formats.md#versions) with the editor closed |
 | Import | `mirai import <file>... [--project P] [--folder F] [--rebuild]` |
 | Kai VCS & sync | `mirai kai init\|status\|diff\|log\|commit\|switch\|restore\|undo\|redo\|resolve\|bookmark\|sandbox\|workspace\|publish\|clone\|pull\|lock\|join\|org\|serve ...` |
+| Signed game builds | `mirai release status\|publish\|play\|rollback\|list ... [--project P] [--server host:port#key]` |
+| Account and devices | `mirai account register\|me\|profile\|pair\|approve\|revoke\|recover ... [--server host:port#key]` |
+| Friends and match invitations | `mirai friends list\|add\|accept\|decline\|remove\|block\|invite\|invites ... [--server host:port#key]` |
 | Docs without editor | `mirai ui\|scene read\|write\|patch\|check ... [--project P]`, `mirai records create\|read\|write\|patch\|check ...`, `mirai texts ...` |
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
 | Typecheck + lints | `mirai check [<pkg> [-flag...]]` (alloc lint `tools/mirai/alloc_lint.odin`; solver/render lint `tools/mirai/solver_lint.odin`) |
@@ -306,6 +309,10 @@ attributes, generating engine shaders first (`check` sets `-define:MIRAI_TEST_SH
   public engine `decl/`). All test binaries run with cwd = engine root and 8 MB stack
   (`TEST_STACK_FLAG`), cached by [fingerprint](build.md#fingerprint) (including `_test.odin`). GPU
   tests share `<main>/.mirai/cache/tests/gpu-test-pipelines.bin` across all worktrees.
+- `mirai test std/... --list --no-gpu` lists CPU tests in packages with `*_test.odin` under
+  `std`, including the root package if present. Use `...` or `./...` for the working directory.
+  Subtrees skip hidden folders, build outputs and assets. Overlapping selections run once in
+  path order. Give a specific package before a test name or file.
 - **Selection & flags:** Validates `@(test)` names and `.odin` files before compiling (exit 2 on
   unknown); passes `-tests:` without recompiling. Prints a 1-line summary per passing package by
   default (`--verbose` for full runner output). `--no-gpu` skips files touching `rhi/shared_device`

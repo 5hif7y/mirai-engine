@@ -297,16 +297,20 @@ guest_tries_and_keeps_all_session_routes_for_play :: proc(t:^testing.T) {
     lan:=wire.address_ip4(192,168,1,40,39461)
     public:=wire.address_ip4(8,8,8,8,49123)
     v6:=wire.address_loopback6(39461)
+    #assert(vcs.SESSION_CANDIDATES==6)
+    own:=collab_candidates({lan=lan,public=public,ipv6=v6})
+    testing.expect(t,own[0]==remote.live_candidate(lan) && own[1]==remote.live_candidate(public) &&
+                     own[2]==remote.live_candidate(v6))
     gs.at=wire.address_loopback(39461)
     gs.link.peer.count=3
     gs.link.peer.candidates={
-        remote.live_candidate(public),remote.live_candidate(lan),remote.live_candidate(v6),
+        0=remote.live_candidate(public),1=remote.live_candidate(lan),2=remote.live_candidate(v6),
     }
     // The memory transport cannot reach IP endpoints, so all four are still pending.
     live_step(n)
     live_step(n)
     testing.expect_value(t,wire.host_stats(&gs.host).packets_sent,u64(4))
-    testing.expect(t,gs.host_addresses==[wire.CANDIDATES]wire.Address{gs.at,public,lan,v6})
+    testing.expect(t,gs.host_addresses==[wire.CANDIDATES]wire.Address{0=gs.at,1=public,2=lan,3=v6})
 }
 
 @(test)
@@ -665,7 +669,7 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
 @(test)
 an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing.T) {
     sv:hub.Server
-    if !kai_server_open(t,&sv,"collab-relay") {return}
+    if !kai_server_open(t,&sv,"collab-relay",relay=true) {return}
     defer hub.server_stop(&sv)
     n,host,guest,ok:=live_pair(t,"collab-relay",.Writer)
     if !ok {return}
@@ -685,6 +689,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     se:remote.Session
     if !testing.expect_value(t,remote.team_connect(&admin,org,&se),vcs.Error.None) {return}
     defer remote.session_close(&se)
+    if !testing.expect_value(t,remote.org_plan_set(&se,org,.Pro,sv.operator),vcs.Error.None) {return}
     if !testing.expect_value(t,remote.repo_set(&se,org,{id=repo.id,name="game",access=.Org}),vcs.Error.None) {return}
     secret,ie:=remote.invite_make(&se,org,.Writer,"Ben",3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}

@@ -67,6 +67,7 @@ Tree_Node :: struct {
     bind_variant:Tree_String, // a text or an enum: the name of the variant
     index:u16,  // what a Switcher builds when it binds no value
     count:u16,  // how many times a List builds its node when it binds no array
+    segments:u8, // Progress, zero inherits the style
     value:Tree_String, // scalar a Radio writes
     back:bool,
     limit:u16,  // bytes a Field takes; 0: as many as its value holds
@@ -577,7 +578,7 @@ tree_layers :: proc "contextless" (tree:^Widget_Tree) -> (low,high:i16) {
 // A node record, as tree_node takes it, with its text added to text.
 tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:Tree_Node) {
     node={kind=desc.kind,parent=parent,layout=desc.layout,float=desc.float,clip=desc.clip,block=desc.block,style=desc.style,image=desc.image,anims=desc.anims,layer=desc.layer,selected=desc.selected,disabled=desc.disabled,component=desc.component,component_fields=desc.component_fields,
-        index=desc.index,count=desc.count,back=desc.back,limit=desc.limit,delay=desc.delay,particle=desc.particle,
+        index=desc.index,count=desc.count,segments=desc.segments,back=desc.back,limit=desc.limit,delay=desc.delay,particle=desc.particle,
         flags=desc.flags,hold=desc.hold,range=desc.range,order=desc.order}
     node.text=tree_string_add(text,desc.text)
     node.drop_mode=desc.drop_mode
@@ -611,7 +612,7 @@ tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
         style=node.style,image=node.image,anims=node.anims,text=tree_string(text,node.text),layer=node.layer,variant=tree_string(text,node.variant),selected=node.selected,disabled=node.disabled,
         bind_value=tree_string(text,node.bind_value),bind_visible=tree_string(text,node.bind_visible),bind_selected=tree_string(text,node.bind_selected),bind_disabled=tree_string(text,node.bind_disabled),
         bind_items=tree_string(text,node.bind_items),bind_key=tree_string(text,node.bind_key),bind_image=tree_string(text,node.bind_image),bind_tint=tree_string(text,node.bind_tint),bind_variant=tree_string(text,node.bind_variant),
-        index=node.index,count=node.count,value=tree_string(text,node.value),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
+        index=node.index,count=node.count,segments=node.segments,value=tree_string(text,node.value),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
         drop_mode=node.drop_mode,tag=tree_string(text,node.tag),accepts=tree_string(text,node.accepts),ghost=tree_string(text,node.ghost),draw=tree_string(text,node.draw),
         flags=node.flags,action=tree_string(text,node.action),hold=node.hold,range=node.range,order=node.order,
         nav={tree_string(text,node.nav[0]),tree_string(text,node.nav[1]),tree_string(text,node.nav[2]),tree_string(text,node.nav[3])},
@@ -620,6 +621,8 @@ tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
 
 @(private)
 tree_style_valid :: proc "contextless" (s:Node_Style) -> bool {
+    if s.fill_mode>max(Progress_Fill) || !tree_finite(s.chamfer.x,s.chamfer.y,s.chamfer.z,s.chamfer.w) {return false}
+    for cut in s.chamfer {if cut<0 {return false}}
     return s.cursor<=max(Cursor) && s.gradient<=max(Fill_Gradient) && tree_finite(s.radius[0],s.radius[1],s.radius[2],s.radius[3],s.transition,s.layout_transition,s.stroke_width,s.shadow_blur,s.shadow_offset.x,s.shadow_offset.y,s.text.size,s.text.line_height,s.text.outline,s.text.shadow.x,s.text.shadow.y,s.text.letter_spacing,s.move.x,s.move.y,s.scale,s.rotate,s.skew,s.arc.x,s.arc.y,s.gradient_angle,s.stops[0],s.stops[1],s.stops[2],s.stops[3],
         s.program_values[0],s.program_values[1],s.program_values[2],s.program_values[3])
 }

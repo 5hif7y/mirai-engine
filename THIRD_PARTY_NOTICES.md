@@ -201,6 +201,24 @@ headers.
   InterVariable with fontTools). Game, with `assets/fonts/Inter-LICENSE.txt`.
 - **JetBrains Mono 2.304** (SIL OFL 1.1; © The JetBrains Mono Project Authors),
   <https://www.jetbrains.com/lp/mono>. Game, with `assets/fonts/JetBrainsMono-LICENSE.txt`.
+- **Optional fonts** from [Google Fonts](https://github.com/google/fonts), SIL OFL 1.1. Game,
+  with [the license](plugins/fonts/License.txt). Cinzel and Space Grotesk use static instances
+  made with fontTools at weights 600 and 500.
+  - **Chakra Petch SemiBold**
+    Copyright 2018 The Chakra Petch Project Authors
+    (https://github.com/m4rc1e/Chakra-Petch.git)
+  - **Barlow Condensed SemiBold**
+    Copyright 2017 The Barlow Project Authors
+    (https://github.com/jpt/barlow)
+  - **Cinzel SemiBold**
+    Copyright 2020 The Cinzel Project Authors
+    (https://github.com/NDISCOVER/Cinzel)
+  - **Space Grotesk Medium**
+    Copyright 2020 The Space Grotesk Project Authors
+    (https://github.com/floriankarsten/space-grotesk)
+  - **Silkscreen Regular**
+    Copyright 2001 The Silkscreen Project Authors
+    (https://github.com/googlefonts/silkscreen)
 - **CIPIC HRTF Database**, the set `cipic_124` as Steam Audio ships it (free to reproduce and
   use for any purpose, keeping its notice: Copyright (c) 2001 The Regents of the University of
   California. All Rights Reserved), <https://github.com/ValveSoftware/steam-audio>.

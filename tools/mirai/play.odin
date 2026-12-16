@@ -5,11 +5,12 @@ import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:strconv"
+import "core:strings"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
 
-PLAY_AUDIT_USAGE :: "play audit [project] [--copy] [--ticks n] [--budget-ms MS] [--explore] [--timeout S] [--release] [--store folder]"
+PLAY_AUDIT_USAGE :: "play audit [project] [--copy] [--preset Low|Medium|High|Ultra] [--ticks n] [--budget-ms MS] [--explore] [--timeout S] [--release] [--store folder]"
 PLAY_AUDIT_TICKS :: 300 // the most play.audit runs before its checks
 
 Play_Timeout :: struct {startup,rpc_ms:int}
@@ -32,7 +33,7 @@ play_timeout_take :: proc(args:[]string) -> (rest:[]string,timeout:Play_Timeout,
 }
 
 Play_Audit_Options :: struct {
-    folder:string,
+    folder,preset:string,
     copy,explore,budget_set:bool,
     ticks:int,
     budget_ms:f64,
@@ -44,6 +45,13 @@ play_audit_options :: proc(args:[]string) -> (options:Play_Audit_Options,problem
     options.folder="."
     given:=false
     for i:=0;i<len(args);i+=1 {
+        if value,matched,ok:=option_value(args,&i,"--preset");matched {
+            if !ok || options.preset!="" || !graphics_preset_valid(value) {
+                return {},"give --preset once as Low, Medium, High or Ultra"
+            }
+            options.preset=value
+            continue
+        }
         if value,matched,ok:=option_value(args,&i,"--ticks");matched {
             ticks,number:=strconv.parse_int(value,10)
             if !ok || !number || ticks<0 || ticks>PLAY_AUDIT_TICKS {return {},fmt.tprintf("--ticks is a number of ticks from 0 to %d",PLAY_AUDIT_TICKS)}
@@ -135,6 +143,10 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
         if _,ok:=session_call("play audit",port,"play.start",Empty{},timeout_ms);!ok {return 2}
         started=true
     }
+    if options.preset!="" {
+        params:=struct{preset:string}{options.preset}
+        if _,ok:=session_call("play audit",port,"play.preset",params,timeout_ms);!ok {return 2}
+    }
     errors,warnings:=0,0
     if options.explore {
         text,ok:=session_call("play audit",port,"play.explore",Empty{},timeout_ms)
@@ -157,20 +169,12 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
         text,ok=session_call("play audit",port,"play.audit",struct {ticks:int}{options.ticks},timeout_ms)
     }
     if !ok {return 2}
-    Flag :: struct {severity,area,code,entity,message,fix:string}
-    Summary :: struct {
-        entities,mesh_entities,blend_entities,textures_pending,problems,ui_buttons_visible,rigs,host_memory:int,
-        mouse_captured,keyboard_consumed:bool,
-        frame_luma,gpu_ms,gpu_used_mb,gpu_budget_mb,camera_player_distance:f32,
-    }
-    audit:struct {passed:bool,flags:[]Flag,flags_more:int,summary:Summary}
+    audit:Play_Audit_Report
     if json.unmarshal_string(text,&audit,allocator=context.temp_allocator)!=nil {fmt.eprintfln("mirai play audit: play.audit answered %s",text);return 2}
     for f in audit.flags {
-        if f.severity=="Error" {errors+=1} else {warnings+=1}
-        fmt.printfln("%s %s %s%s%s: %s",f.severity=="Error"?"ERROR":"WARN",f.area,f.code,f.entity!=""?" ":"",f.entity,f.message)
+        fmt.printfln("%s %s %s%s%s: %s",strings.to_upper(f.severity,context.temp_allocator),f.area,f.code,f.entity!=""?" ":"",f.entity,f.message)
         if f.fix!="" {fmt.printfln("  fix: %s",f.fix)}
     }
-    if audit.flags_more>0 {fmt.printfln("... %d flags more",audit.flags_more)}
     if diagnosed,read:=session_call("play audit",port,"engine.diagnostics",struct {limit:int}{1},timeout_ms);read {
         diagnostics:struct {validation:struct {errors:int,messages:[]string}}
         if json.unmarshal_string(diagnosed,&diagnostics,allocator=context.temp_allocator)==nil && diagnostics.validation.errors>0 {
@@ -179,6 +183,36 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
             for message in diagnostics.validation.messages[:min(len(diagnostics.validation.messages),3)] {fmt.printfln("  %s",message)}
         }
     }
+    graphics,read:=session_call("play audit",port,"graphics.status",Empty{},timeout_ms)
+    if !read {return 2}
+    preset,_:=api.json_string(api.json_member(graphics,"preset"))
+    if preset!="" {fmt.printfln("preset: %s",preset)}
+    if options.preset!="" && preset!=options.preset {
+        fmt.eprintfln("mirai play audit: requested %s but the game ended the audit at %s",options.preset,preset)
+        errors+=1
+    }
+    summary,passed:=play_audit_summary(&audit,folder,errors,warnings)
+    fmt.println(summary)
+    return passed?0:1
+}
+
+Play_Audit_Report :: struct {
+    passed:bool,
+    flags:[]struct {severity,area,code,entity,message,fix:string},
+    total_errors,total_warnings,truncated:int,
+    summary:struct {
+        entities,mesh_entities,blend_entities,textures_pending,problems,ui_buttons_visible,rigs,host_memory:int,
+        mouse_captured,keyboard_consumed:bool,
+        frame_luma,gpu_ms,gpu_used_mb,gpu_budget_mb,camera_player_distance:f32,
+    },
+}
+
+// Exploration and GPU validation are separate checks outside the capped audit.
+play_audit_summary :: proc(audit:^Play_Audit_Report,folder:string,extra_errors,extra_warnings:int) -> (string,bool) {
+    passed:=audit.passed && extra_errors==0
+    errors:=extra_errors+audit.total_errors
+    warnings:=extra_warnings+audit.total_warnings
+    truncated:=fmt.tprintf(" (+%d truncated)",audit.truncated) if audit.truncated>0 else ""
     s:=audit.summary
     gpu_text:=fmt.tprintf(", gpu %.2f ms",s.gpu_ms) if s.gpu_ms>0 else ""
     vram_text:=""
@@ -187,7 +221,7 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
         vram_text=fmt.tprintf(", vram %.0f/%.0f MB%s",s.gpu_used_mb,s.gpu_budget_mb,spill)
     }
     cam_text:=fmt.tprintf(", cam %.2f m",s.camera_player_distance) if s.camera_player_distance>0 else ""
-    fmt.printfln("%s %s: %d errors, %d warnings; %d entities, %d meshes (%d blended), %d rigs watched, %d problems, %d textures pending, %d buttons on screen, mouse %s, frame luminance %.3f%s%s%s",
-        errors>0?"FAIL":"PASS",folder,errors,warnings,s.entities,s.mesh_entities,s.blend_entities,s.rigs,s.problems,s.textures_pending,s.ui_buttons_visible,s.mouse_captured?"held":"free",s.frame_luma,gpu_text,vram_text,cam_text)
-    return errors>0?1:0
+    return fmt.tprintf("%s %s: %d error%s, %d warning%s%s; %d entities, %d meshes (%d blended), %d rigs watched, %d problems, %d textures pending, %d buttons on screen, mouse %s, frame luminance %.3f%s%s%s",
+        passed?"PASS":"FAIL",folder,errors,errors==1?"":"s",warnings,warnings==1?"":"s",truncated,
+        s.entities,s.mesh_entities,s.blend_entities,s.rigs,s.problems,s.textures_pending,s.ui_buttons_visible,s.mouse_captured?"held":"free",s.frame_luma,gpu_text,vram_text,cam_text),passed
 }

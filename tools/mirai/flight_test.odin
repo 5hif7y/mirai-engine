@@ -303,3 +303,23 @@ an_editor_that_ended_says_why_from_its_log :: proc(t:^testing.T) {
         testing.expectf(t,watchdog==c.watchdog && strings.contains(said,c.said),"%q is not in %q",c.said,said)
     }
 }
+
+@(test)
+game_captures_use_the_play_clock_and_reject_scene_options :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    for of in ([]string{"Scene","Game"}) {
+        request:=capture_request(of,"frame.png",800,600,12)
+        text,ok:=serial.text_encode(request,.Line,context.temp_allocator,sparse=true)
+        decoded:struct {of,path:string,ui:bool,seconds:f64,width,height,frames:int}
+        testing.expect(t,ok && serial.text_decode(string(text),&decoded,context.temp_allocator)=="")
+        testing.expect(t,decoded.of==of && !decoded.ui && decoded.seconds==(-1 if of=="Game" else 0))
+        testing.expect(t,decoded.path=="frame.png" && decoded.width==800 && decoded.height==600 && decoded.frames==12)
+    }
+    for args in ([][]string{
+        {"--of"},{"--of","HUD"},{"--of","Game","--plan"},{"--of","Game","--repeat"},
+        {"--of","Game","--camera","named"},{"--of","Game","--scene","level.scene"},
+    }) {
+        testing.expect_value(t,cmd_capture("",args),2)
+    }
+    testing.expect(t,strings.contains(CAPTURE_USAGE,"--of Game") && strings.contains(CAPTURE_USAGE,"HUD"))
+}

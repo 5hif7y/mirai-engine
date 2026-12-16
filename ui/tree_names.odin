@@ -22,6 +22,7 @@ Style_Key :: enum u8 {
     Width, Height, Direction, Padding, Gap, Align_X, Align_Y, Columns, Span, Self_X, Self_Y, Aspect,
     Italic, Gradient, Bar, Rotate, Skew, Color2, Cursor, Arc_Start, Arc_Sweep,
     Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing, Row_Span, Justify, Z_Order, Auto_Fit_Min,
+    Chamfer, Segments,
 }
 Style_Keys :: bit_set[Style_Key;u128]
 
@@ -69,6 +70,8 @@ STYLE_KEYS := [Style_Key]Style_Key_Info{
     .Track={name="track",kind=.Color,offset=u16(offset_of(Node_Style,track)),size=size_of(Color),rule=true,field=.Track},
     .Knob={name="knob",kind=.Color,offset=u16(offset_of(Node_Style,knob)),size=size_of(Color),rule=true,field=.Knob},
     .Mark={name="mark",kind=.Color,offset=u16(offset_of(Node_Style,mark)),size=size_of(Color),rule=true,field=.Mark},
+    .Chamfer={name="chamfer",kind=.Corners,offset=u16(offset_of(Node_Style,chamfer)),size=size_of([4]f32),rule=true,field=.Chamfer},
+    .Segments={name="segments",kind=.Count,offset=u16(offset_of(Node_Style,segments)),size=size_of(u8)},
     .Radius={name="radius",kind=.Corners,offset=u16(offset_of(Node_Style,radius)),size=size_of([4]f32),rule=true,field=.Radius},
     .Border={name="border",kind=.Number,offset=u16(offset_of(Node_Style,stroke_width)),size=size_of(f32),rule=true,field=.Stroke_Width},
     .Shadow_Color={name="color",group="shadow",kind=.Color,offset=u16(offset_of(Node_Style,shadow_color)),size=size_of(Color),rule=true,field=.Shadow},

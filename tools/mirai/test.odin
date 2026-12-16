@@ -12,15 +12,16 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-TEST_USAGE :: "test <package> [test|file.odin...] [<package>...] [--no-gpu] [--failed] [--verbose] [--quiet] [--timeout S] [--release] [-flag...]"
-TEST_LIST_USAGE :: "test <package> [file.odin...] --list [--no-gpu]"
+TEST_USAGE :: "test <package|dir/...|...> [test|file.odin...] [<package|dir/...>...] [--no-gpu] [--failed] [--verbose] [--quiet] [--timeout S] [--release] [-flag...]"
+TEST_LIST_USAGE :: "test <package|dir/...|...> [file.odin...] --list [--no-gpu]"
 
 // A package of a call to mirai test and what is asked of it: tests by their
 // names and by the files that declare them; neither is all of it. nothing:
 // there is no test of it to run, so it is not built. owner: the project it
 // belongs to; empty for a package of the engine.
+// whole: a subtree also asks for the whole package after its explicit filters are checked.
 // gpu: a test it runs reaches the device of the GPU tests.
-Test_Package :: struct {path,folder,owner:string,names,files:[dynamic]string,nothing,gpu:bool}
+Test_Package :: struct {path,folder,owner:string,names,files:[dynamic]string,whole,nothing,gpu:bool}
 
 // What compiling and running the tests took. turn: waiting for other
 // compilations. built, current: test executables compiled, and found as their
@@ -70,7 +71,7 @@ cmd_test :: proc(root:string,args:[]string) -> int {
         case strings.has_prefix(arg,"-"): append(&flags,arg)
         case strings.has_suffix(arg,".odin"):
             if !test_file_take(root,arg,&packages) {return 2}
-        case package_folder(root,arg)!="": append(&packages,Test_Package{path=arg,folder=package_folder(root,arg)})
+        case test_package_take(root,arg,&packages):
         case len(packages)>0: append(&packages[len(packages)-1].names,arg)
         case:
             fmt.eprintfln("mirai test: %s is not a folder with Odin sources; the first argument is a package, relative to the working folder (%s) or to the engine (%s), or absolute",arg,project.path_absolute(".",context.temp_allocator),root)
@@ -84,8 +85,16 @@ cmd_test :: proc(root:string,args:[]string) -> int {
         if game=="" {fmt.eprintfln("Usage: mirai %s\n       mirai %s",TEST_USAGE,TEST_LIST_USAGE);return 2}
         append(&packages,Test_Package{path=game,folder=game})
     }
+    expanded,problem:=test_packages_expand(root,".",packages,failed_only)
+    if problem!="" {fmt.eprintfln("mirai test: %s",problem);return 2}
+    packages=expanded
     for &p in packages {p.owner=project_of(p.folder)}
-    if list {return test_list(packages[:],no_gpu)}
+    if list {
+        for p,i in packages {
+            if p.whole && len(p.names)+len(p.files)>0 && !test_names_check(root,packages[i:i+1],false,false) {return 2}
+        }
+        return test_list(packages[:],no_gpu)
+    }
     // The tests that build something (cook/image, asset, the importer) run the
     // compiler this run builds the suites with: MIRAI_ODIN names it, as
     // MIRAI_ROOT names the engine, so Odin needs no place in PATH.
@@ -180,6 +189,94 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     if times.turn>=100*time.Millisecond {turn=fmt.tprintf(" (%.1f s waiting for the turn)",time.duration_seconds(times.turn))}
     fmt.eprintfln("mirai test: %d test executables built and %d unchanged; build %.1f s%s, run %.1f s",times.built,times.current,time.duration_seconds(times.build),turn,time.duration_seconds(times.run))
     return len(failed)>0?1:0
+}
+
+// A subtree has no folder until expanded.
+test_package_take :: proc(root,arg:string,packages:^[dynamic]Test_Package) -> bool {
+    p:=Test_Package{path=arg}
+    if os.base(arg)!="..." {
+        p.folder=package_folder(root,arg)
+        if p.folder=="" {return false}
+    }
+    append(packages,p)
+    return true
+}
+
+// Keep the order of ordinary calls and bind file and name arguments before
+// sorting a call that includes a subtree.
+test_packages_expand :: proc(root,working:string,asked:[dynamic]Test_Package,failed_only:bool) -> (packages:[dynamic]Test_Package,problem:string) {
+    subtrees:=false
+    for p in asked {if p.folder=="" {subtrees=true;break}}
+    if !subtrees {return asked,""}
+    all:=make([dynamic]Test_Package)
+    for p in asked {
+        if p.folder!="" {append(&all,p);continue}
+        if len(p.names)>0 {
+            return nil,fmt.tprintf("give a package before test %q after %s",p.names[0],p.path)
+        }
+        if why:=test_subtree(root,working,p.path,&all);why!="" {return nil,why}
+    }
+    seen:=make(map[string]int,context.temp_allocator)
+    for p in all {
+        key:=p.folder
+        when ODIN_OS==.Windows || ODIN_OS==.Darwin {key=strings.to_lower(key,context.temp_allocator)}
+        index,found:=seen[key]
+        if !found {
+            seen[key]=len(packages)
+            append(&packages,p)
+            continue
+        }
+        // An unfiltered request includes all named tests, except under
+        // --failed where names and files add to the previous failures.
+        other:=&packages[index]
+        other.whole||=!failed_only && (len(p.names)+len(p.files)==0 || len(other.names)+len(other.files)==0)
+        for name in p.names {if !slice.contains(other.names[:],name) {append(&other.names,name)}}
+        for file in p.files {if !test_file_among(other.files[:],file) {append(&other.files,file)}}
+    }
+    slice.sort_by(packages[:],proc(a,b:Test_Package) -> bool {return a.folder<b.folder})
+    return
+}
+
+@(private="file")
+test_subtree :: proc(root,working,arg:string,packages:^[dynamic]Test_Package) -> string {
+    prefix:=os.dir(arg) if arg!="..." else "."
+    native,valid:=project.path_native(prefix)
+    if !valid || strings.contains(prefix,"\x00") {return fmt.tprintf("invalid subtree %q",arg)}
+    folder:=native
+    if !os.is_absolute_path(native) {
+        folder=project.path(working,native,allocator=context.temp_allocator)
+        if !os.is_dir(folder) {folder=project.path(root,native,allocator=context.temp_allocator)}
+    }
+    if !os.is_dir(folder) {return fmt.tprintf("%s: %q is not an existing directory",arg,prefix)}
+    folder=project.path_absolute(folder,context.temp_allocator)
+    if folder=="" {return fmt.tprintf("%s: could not resolve directory",arg)}
+    walker:=os.walker_create(folder)
+    defer os.walker_destroy(&walker)
+    start:=len(packages)
+    for info in os.walker_walk(&walker) {
+        if info.type==.Directory {
+            if strings.has_prefix(info.name,".") || info.name=="bin" || info.name=="assets" ||
+               info.name=="node_modules" || info.name=="__pycache__" ||
+               info.name=="build" && os.base(os.dir(info.fullpath))=="shaders" {
+                os.walker_skip_dir(&walker)
+            }
+            continue
+        }
+        if info.type!=.Regular || !strings.has_suffix(info.name,"_test.odin") {continue}
+        // The walker yields the files of each directory together.
+        parent:=os.dir(info.fullpath)
+        if len(packages)>start && project.path_same(packages[len(packages)-1].folder,parent) {continue}
+        absolute:=project.path_absolute(parent)
+        relative,error:=os.get_relative_path(folder,absolute,context.temp_allocator)
+        if error!=nil {return fmt.tprintf("%s: could not resolve %s (%v)",arg,parent,error)}
+        path:=prefix
+        if relative!="." {path=project.path(prefix,relative)}
+        when ODIN_OS==.Windows {path,_=strings.replace_all(path,"\\","/")}
+        append(packages,Test_Package{path=path,folder=absolute})
+    }
+    if path,error:=os.walker_error(&walker);error!=nil {return fmt.tprintf("%s: could not read %s (%v)",arg,path,error)}
+    if len(packages)==start {return fmt.tprintf("%s: no packages with *_test.odin files under %s",arg,folder)}
+    return ""
 }
 
 // The flags of the test build of a package of the engine after the package:
@@ -432,6 +529,7 @@ benchmark_asked :: proc(flags:[]string) -> bool {
 @(private="file")
 test_file_take :: proc(root,arg:string,packages:^[dynamic]Test_Package) -> bool {
     n:=len(packages)
+    if n>0 && packages[n-1].folder=="" {n=0}
     named:=os.base(arg)==arg
     if n>0 && named && os.is_file(join(packages[n-1].folder,arg)) {
         append(&packages[n-1].files,arg)
@@ -556,6 +654,7 @@ test_names_check :: proc(root:string,packages:[]Test_Package,failed_only,no_gpu:
             case: fmt.eprintfln("mirai test: %s has no test %s; mirai test %s --list shows them",p.path,name,p.path)
             }
         }
+        if p.whole {clear(&p.names);clear(&p.files)}
         if len(names)==0 && len(p.names)==0 && !p.nothing {
             p.nothing=true
             fmt.printfln("mirai test: %s declares no test%s; there is nothing to build or run",p.path,len(declared)>0?" that builds on this system":"")

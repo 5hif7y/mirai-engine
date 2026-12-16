@@ -8,13 +8,11 @@ import "mirai:kai/authority"
 
 // What a server open to anyone (--open) gives freely: one org to a device
 // key, OPEN_PER_ADDRESS_DAY orgs a day to one address, and to each such org
-// --open-quota bytes for its repositories. An org made with the operator's
-// secret is the operator's: none of this bounds it, and --quota does. Who made
-// an org freely is in its document (authority.Org.maker); what an address
-// made in the last day is counted from the server's start.
+// --open-quota while on Free. The maker in the org document distinguishes
+// those orgs from operator-created ones. Pro has one limit for either origin.
 
 OPEN_PER_ADDRESS_DAY :: 3
-OPEN_QUOTA :: 5<<30 // bytes, what --open-quota is when not given
+OPEN_QUOTA :: 5<<30 // default Free storage in bytes
 @(private) DAY_NS :: 24*3600*i64(1e9)
 
 // A free org an address made.
@@ -71,16 +69,12 @@ open_check :: proc(se:^Caller,orgs:[]kai.Org_Id,now:i64) -> string {
     return ""
 }
 
-// The bytes the repositories of org may hold together: --open-quota for an
-// org made freely, --quota for any other; 0: no bound. known is false while
-// its document does not read.
 @(private)
-org_quota :: proc(sv:^Server,org:kai.Org_Id) -> (quota:i64,known:bool) {
-    if !sv.options.open {return sv.options.quota,true}
-    o,e:=authority.org_read(sv.backing,org)
-    if e!=.None {return 0,false}
-    if o.maker=={} {return sv.options.quota,true}
-    return sv.options.open_quota>0?sv.options.open_quota:OPEN_QUOTA,true
+repo_limit :: proc(sv:^Server,o:^authority.Org) -> i64 {
+    if o.plan==.Pro {return sv.options.pro_quota}
+    if o.maker!={} && sv.options.open_quota>0 {return sv.options.open_quota}
+    if o.maker=={} && sv.options.quota>0 {return sv.options.quota}
+    return sv.options.free_quota
 }
 
 // Whether secret is the operator's.

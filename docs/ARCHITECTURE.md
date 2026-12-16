@@ -359,6 +359,9 @@ Numbered layers; a package only imports lower layers.
 - **2** `net`, `asset`, `ui`, `audio`, `rhi`: network transport, asset formats, UI, mixer and GPU;
   independent of each other; `asset` reads from `project` what a project's assets compress with
   and reads an asset kept in `store` by parts.
+  `net` owns dual-stack routes and match tickets. The native Play transport belongs in
+  `net` so shipped games can coordinate matches over Noise TCP and play directly over UDP
+  without HTTP, `kai` or `cook` dependencies.
   `rhi/shared_device` is the device the GPU tests share; only tests import it, also the GPU tests of
   `rhi`, in `rhi/tests`.
 - **3** `host/uitree` joins `asset` and `ui` to load source and cooked interfaces and their
@@ -375,26 +378,42 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, the `kai/10` messages and chunk messages). It imports `std/*`, `store`,
-  `net` (non-blocking connect and datagram size) and `core:`, never `core`, `asset`, `project`,
-  `host`, `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from
-  `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only
-  `cook/*`, `editor` and the tools do, so a game's code never reaches it.
+  connection over TCP, Wave 5 prologue `kai/18`, banner `KAI0018` plus LF, and chunk transfers).
+  It imports `std/*`, `store`, `net` (non-blocking connect and datagram size) and `core:`, never
+  `core`, `asset`, `project`, `host`, `engine/*`, `cook/*` or `editor`. Kai gets a driver and a
+  filter from `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). Only `cook/*`, `editor`
+  and the tools import Kai. Game code never reaches it.
 - **5** `kai/authority`: the control plane of a Kai server as small documents written back only
   while nobody else wrote them (orgs, members, roles, invites and tokens as hashes, bookmarks moved
-  by compare and swap, device heads, advisory file locks), over a `Backing` of two procedures. It
+  by compare and swap, device heads, advisory file locks, release channels and match leases),
+  over a `Backing` with a device-to-principal lookup. It
   has no I/O, clock or randomness of its own and imports `kai` and `core:` alone.
 - **6** `kai/remote`: the client of an org's server: a session of requests and answers, push,
   pull and fetch of history and files (with members that hold them as more sources, introduced
   by the server), bookmark moves, locks, watch and notes, and the orgs and links a machine
-  keeps. Its live transport carries sealed `net` datagrams over UDP or, for an unreachable guest,
-  through its Kai watch. It imports `kai`, `kai/authority`, `net`, `store` and `core:`.
+  keeps. Its live transport carries sealed editor datagrams directly over UDP. A Pro org can
+  also use a capped relay through its Kai watch. Gameplay stays on direct UDP.
+  It imports `kai`, `kai/authority`, `net`, `store` and `core:`.
 - **6** `kai/hub`: the Kai server `mirai kai serve`, the one authority of its orgs: `kai/authority`
   over a folder of documents, each org's repositories and cache in stores of its own, and the
-  sweep. It imports `kai`, `kai/authority`, `kai/remote`, `store`, `std/base` and `core:`
-  (`kai/remote` never imports it), nothing of the engine and nothing of the editor or `cook/*`.
+  sweep. Embedded SQLite (`third_party/sqlite`) stores accounts, device bindings, friends
+  and blocks in `accounts.db`. The hub resolves the signing device to a principal for
+  authority checks. Its [Play listener](../kai/hub/play_noise.odin) uses the native Noise
+  transport in `net`. The read-only HTTP API returns the same join code as the host. Both
+  transports use the same match service, with durable mutations and an in-memory queue
+  of guest routes. Neither `kai/remote` nor the game runtime imports the hub.
+  The [object store](../kai/hub/object_store.odin) keeps releases locally or on Cloudflare R2
+  via S3 SigV4. For R2 the hub returns HTTP 307 to a presigned GET after checking access.
+  [Sealed MPAK files](../kai/hub/packs.odin) support trailer-only index recovery on a blank
+  node. Authority documents and SQLite need their own consistent checkpoint.
+  The [billing contract](../.agents/skills/mirai-kai/references/server.md#org-plans-and-billing)
+  assigns Free or Pro by org ID. The hub verifies Lemon Squeezy HMAC-SHA256 webhooks,
+  deduplicates events and enforces grace, downgrade and relay limits. Public pages are read-only.
 - **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
-  as a member or a token's bearer. It imports `kai`, `kai/remote`, `store` and `core:`.
+  as a member or a token's bearer. After a local miss it tries authorized producers over LAN,
+  then opt-in WAN, then hosted DDC for Pro. It checks peer object integrity and rejects
+  executables. `cook/kai` validates the requested asset identity and format before reuse.
+  It imports `kai`, `kai/remote`, `store` and `core:`.
 - **5** `host`: the application (window, device, renderer, mixer, assets, content, shaders), the
   game and editor loops and the player, which does not know the network: it leaves the arguments
   it does not read to the libraries (`Launch`).
@@ -446,9 +465,8 @@ Numbered layers; a package only imports lower layers.
   [first-party plugins](../.agents/skills/mirai-plugins/references/plugins.md#first-party-plugins)
   says what each one does.
 - **no layer** `tools/mirai`: the `mirai` CLI; `mirai --help` lists its commands.
-- **no layer** `tools/kai`: `mirai-kai`, the headless Kai server, which imports `kai/hub` alone so
-  that it links statically for Linux (`mirai build kai --target linux_arm64`, with musl); it is
-  how a server is deployed
+- **no layer** `tools/kai`: the headless `mirai-kai` server links SQLite statically on Linux
+  ARM64 and x86-64. The ARM64 cross-build uses musl. Build natively on x86-64 for OVH
   ([deployment](../.agents/skills/mirai-kai/references/server.md#deployment)).
 - **no layer** `demo`, `templates`: the demo project, whose `tools/content` generates its assets,
   and the `mirai new` templates.

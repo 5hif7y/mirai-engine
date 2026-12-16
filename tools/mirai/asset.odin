@@ -1,5 +1,6 @@
 package main
 
+import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
@@ -13,6 +14,7 @@ import stbi "vendor:stb/image"
 import "mirai:asset"
 import audio "mirai:audio"
 import "mirai:cook/build"
+import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
 import "mirai:std/base"
@@ -35,7 +37,7 @@ ASSET_COMMANDS :: [?]Asset_Command{
     {"search","search <query> [--kind K] [--field F] [--offset N] [--project P]","Find matching fields, values and paths in project assets",asset_search},
     {"info","info <file>","Header, chunks and tables",asset_info},
     {"ls","ls <folder> [--cache <file>] [--json]","Assets of a folder: id, kind, bytes, dependencies and path",asset_ls},
-    {"audit","audit <folder> [--top N] [--json]","Summary by kind, largest, unreferenced, texture budget and duplicate payloads",asset_audit},
+    {"audit","audit <folder> [--roots | --why <path|id>] [--top N] [--json]","Summary by kind, largest, unreferenced, texture budget and duplicate payloads",asset_audit},
     {"export","export <file.tex> <out.png> [--mip N] [--layer L]","Decodes a mip and layer of a texture to a PNG image",asset_export},
     {"deps","deps <file> [--root <folder>] [--all|--users]","Dependencies of an asset, or the assets that depend on it",asset_deps},
     {"verify","verify <file>...","Checks the container, hash, tables and the rules of the kind; of a scene, what mirai scene check says",asset_verify},
@@ -364,11 +366,11 @@ asset_deps :: proc(_:string,args:[]string) -> int {
 // the rules of its kind (asset.verify), then what the editor checks of a
 // value against its schema and the sample rate the mixer plays.
 @(private)
-verify :: proc(path:string,types:^asset.Types) -> string {
+verify :: proc(path:string,types:^asset.Types,registry:^asset.Registry=nil) -> string {
     a:asset.Asset
     if error:=asset.asset_load(&a,path);error!=.None {return asset.file_error_text(error,path,types)}
     defer asset.asset_close(&a)
-    if reason:=asset.verify(&a,types,path);reason!="" {return reason}
+    if reason:=asset.verify(&a,types,path,registry=registry);reason!="" {return reason}
     for table in a.tables {
         for column in table.columns {
             if !schema_limits(&a.schema,column.type) {continue}
@@ -539,11 +541,45 @@ value_json :: proc(doc:^asset.Document,location:asset.Location,value:string) -> 
     return string(serial.writer_bytes(&w))
 }
 
+@(private)
+Asset_Writer :: struct {root:string,lock:workspace.Lock}
+
+@(private)
+asset_writer :: proc(command,file:string,writers:^[dynamic]Asset_Writer=nil) -> (workspace.Lock,bool) {
+    owner:=project_of(os.dir(file),context.temp_allocator)
+    if owner=="" {return {},true}
+    if writers!=nil {
+        for writer in writers^ {if project.path_same(owner,writer.root) {return {},true}}
+    }
+    if _,open:=session_find(owner);open {
+        failed(command,file,"an editor owns %s. Use RPC asset.delete, scene.write or author.apply, or close the session",owner)
+        return {},false
+    }
+    lock,taken,holder,_:=workspace.lock_take(workspace.writer_path(owner),fmt.tprintf("mirai asset %s pid %d",command,os.get_pid()))
+    if !taken {
+        failed(command,file,"cannot take the workspace lock in %s (%s)",owner,holder)
+        return {},false
+    }
+    if writers!=nil {
+        if _,err:=append(writers,Asset_Writer{owner,lock});err!=nil {
+            workspace.lock_release(&lock)
+            failed(command,file,"cannot allocate the workspace lock list")
+            return {},false
+        }
+        return {},true
+    }
+    return lock,true
+}
+
 asset_set :: proc(_:string,args:[]string) -> int {
     if code:=positionals("set",args);code!=0 {return code}
     if len(args)<2 {return misuse("set")}
+    writer,taken:=asset_writer("set",args[0])
+    if !taken {return 1}
+    defer workspace.lock_release(&writer)
     doc:asset.Document
     if !load("set",args[0],&doc) {return 1}
+    defer asset.document_destroy(&doc)
     for assignment in args[1:] {
         equals:=strings.index_byte(assignment,'=')
         if equals<=0 {return failed("set",args[0],"%s: expected <path>=<value>",assignment)}
@@ -572,6 +608,9 @@ asset_set :: proc(_:string,args:[]string) -> int {
 asset_rm :: proc(_:string,args:[]string) -> int {
     if code:=positionals("rm",args);code!=0 {return code}
     if len(args)<1 || len(args)>2 {return misuse("rm")}
+    writer,taken:=asset_writer("rm",args[0])
+    if !taken {return 1}
+    defer workspace.lock_release(&writer)
     file:=args[0]
     if len(args)==1 {return asset_rm_file(file)}
     path:=args[1]
@@ -700,6 +739,9 @@ asset_unpack :: proc(_:string,args:[]string) -> int {
 asset_pack :: proc(_:string,args:[]string) -> int {
     if code:=positionals("pack",args);code!=0 {return code}
     if len(args)!=2 {return misuse("pack")}
+    writer,taken:=asset_writer("pack",args[1])
+    if !taken {return 1}
+    defer workspace.lock_release(&writer)
     manifest:=join(args[0],MANIFEST)
     text,read_error:=serial.file_read(manifest)
     if read_error!=.None {return failed("pack",manifest,read_error==.Not_Found?"does not exist":"could not be read")}
@@ -747,9 +789,14 @@ path_under :: proc(path,under:string) -> bool {
 asset_repack :: proc(root:string,args:[]string) -> int {
     if code:=positionals("repack",args);code!=0 {return code}
     if len(args)==0 {return misuse("repack")}
+    writers:=make([dynamic]Asset_Writer,context.temp_allocator)
+    defer {for &writer in writers {workspace.lock_release(&writer.lock)}}
+    for path in args {
+        if _,taken:=asset_writer("repack",path,&writers);!taken {return 1}
+    }
     bad,written:=0,0
     for path in args {
-        defer free_all(context.temp_allocator)
+        runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
         data,error:=asset.asset_file_read(path,context.temp_allocator)
         repacked:[]u8
         if error==.None {repacked,error=asset.document_written_as(data,.None,context.temp_allocator)}
@@ -1161,12 +1208,99 @@ asset_audit_format :: proc(audit:Asset_Audit,top:int,w:^serial.Writer) {
     }
 }
 
+Audit_Root :: struct {
+    path:string,
+    total_bytes,exclusive_bytes,shared_bytes:i64,
+    asset_count:int,
+}
+
+@(private)
+audit_roots :: proc(r:^asset.Registry,under:string,top:int) -> []Audit_Root {
+    roots:=make([dynamic]Audit_Root,context.temp_allocator)
+    closure:=make([dynamic]u32,context.temp_allocator)
+    // 0 unseen, -1 shared, positive entries name the sole root (one-based).
+    owner:=make([]int,len(r.files),context.temp_allocator)
+    for &file,i in r.files {
+        if file.state!=.Asset || !audit_root_kind(file.kind) {continue}
+        asset.registry_closure(r,file.id,&closure)
+        append(&closure,u32(i))
+        row:=Audit_Root{path=file.path,asset_count=len(closure)}
+        for index in closure {
+            size:=r.files[index].size
+            row.total_bytes+=size
+            if owner[index]==0 {
+                owner[index]=len(roots)+1
+                row.exclusive_bytes+=size
+            } else if owner[index]>0 {
+                roots[owner[index]-1].exclusive_bytes-=size
+                owner[index]=-1
+            }
+        }
+        append(&roots,row)
+    }
+    kept:=0
+    for row in roots {
+        if !path_under(row.path,under) {continue}
+        roots[kept]=row
+        roots[kept].shared_bytes=row.total_bytes-row.exclusive_bytes
+        kept+=1
+    }
+    slice.sort_by(roots[:kept],proc(a,b:Audit_Root) -> bool {
+        return a.total_bytes>b.total_bytes if a.total_bytes!=b.total_bytes else a.path<b.path
+    })
+    return roots[:min(top,kept)]
+}
+
+// One reverse breadth-first walk finds a shortest path for each root, even in cycles.
+@(private)
+audit_why :: proc(r:^asset.Registry,under:string,target:u32,top:int) -> [][]string {
+    next:=make([]u32,len(r.files),context.temp_allocator)
+    queue:=make([dynamic]u32,context.temp_allocator)
+    chains:=make([dynamic][]string,context.temp_allocator)
+    append(&queue,target)
+    next[target]=target+1
+    for head:=0;head<len(queue) && len(chains)<top;head+=1 {
+        index:=queue[head]
+        file:=&r.files[index]
+        if audit_root_kind(file.kind) && path_under(file.path,under) {
+            chain:=make([dynamic]string,context.temp_allocator)
+            for at:=index;;at=next[at]-1 {
+                append(&chain,r.files[at].path)
+                if at==target {break}
+            }
+            append(&chains,chain[:])
+        }
+        for parent in asset.registry_dependents(r,file.id) {
+            if next[parent]!=0 {continue}
+            next[parent]=index+1
+            append(&queue,parent)
+        }
+    }
+    return chains[:]
+}
+
+@(private="file")
+audit_json :: proc(folder:string,report:$T) -> int {
+    data,error:=json.marshal(report,{pretty=true},context.temp_allocator)
+    if error!=nil {return failed("audit",folder,"could not encode the audit: %v",error)}
+    fmt.println(string(data))
+    return 0
+}
+
 asset_audit :: proc(_:string,args:[]string) -> int {
     folder:=""
     top:=10
-    as_json:=false
+    as_json,roots:=false,false
+    why:=""
     for i:=0;i<len(args);i+=1 {
         switch {
+        case args[i]=="--roots":
+            if roots || why!="" {return misuse("audit")}
+            roots=true
+        case args[i]=="--why":
+            if roots || why!="" || i+1>=len(args) || !positional(args[i+1]) || args[i+1]=="" {return misuse("audit")}
+            i+=1
+            why=args[i]
         case args[i]=="--top":
             if i+1>=len(args) {
                 fmt.eprintln("mirai asset audit: --top needs a value")
@@ -1187,13 +1321,29 @@ asset_audit :: proc(_:string,args:[]string) -> int {
     asset.registry_init(&r,root)
     defer asset.registry_destroy(&r)
     if error:=asset.registry_scan(&r);error!=.None {return failed("audit",folder,asset.error_text(error))}
-    report:=asset_audit_build(&r,under,top,context.temp_allocator)
-    if as_json {
-        data,error:=json.marshal(report,{pretty=true},context.temp_allocator)
-        if error!=nil {return failed("audit",folder,"could not encode the audit: %v",error)}
-        fmt.println(string(data))
+    if roots {
+        rows:=audit_roots(&r,under,top)
+        if as_json {return audit_json(folder,struct{roots:[]Audit_Root}{rows})}
+        fmt.println("       Total    Exclusive       Shared   Assets  Root")
+        for row in rows {
+            fmt.printfln("%12s %12s %12s %8d  %s",format_bytes(row.total_bytes),
+                format_bytes(row.exclusive_bytes),format_bytes(row.shared_bytes),row.asset_count,row.path)
+        }
         return 0
     }
+    if why!="" {
+        id,problem:=asset.registry_resolve(&r,why,"")
+        if problem!="" {return failed("audit",folder,"%s",problem)}
+        at,found:=r.by_id[id]
+        if !found {return failed("audit",folder,"unknown asset id %s",why)}
+        chains:=audit_why(&r,under,at,top)
+        if as_json {return audit_json(folder,struct{target:string,chains:[][]string}{r.files[at].path,chains})}
+        for chain in chains {fmt.println(strings.join(chain," -> ",context.temp_allocator))}
+        if len(chains)==0 && top>0 {fmt.printfln("No root references %s",r.files[at].path)}
+        return 0
+    }
+    report:=asset_audit_build(&r,under,top,context.temp_allocator)
+    if as_json {return audit_json(folder,report)}
     w:serial.Writer
     serial.writer_init(&w,0,context.temp_allocator)
     asset_audit_format(report,top,&w)

@@ -82,10 +82,9 @@ minimap_draw :: proc(ctx:^ui.Context, node:ui.Draw_Node) {
 }
 ```
 
-Draw only from the node's rect, style and bound data. A frame step updates the component so
-changes trigger redraw. Container clips apply to `ui.draw_*`. `node.radius` is per corner: a
-negative value is a `chamfer` cut for `ui.draw_rounded_corners`. A missing procedure fails
-`mirai ui check` and reports `gui.draw`.
+Draw only from the node's rect, style and bound data; frame steps trigger redraw and clips apply.
+`node.radius` is per corner (negative values are `chamfer` cuts for `ui.draw_rounded_corners`). A
+missing procedure fails `mirai ui check` and reports `gui.draw`.
 
 ## World panel
 

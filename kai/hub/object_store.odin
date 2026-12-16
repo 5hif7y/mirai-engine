@@ -22,7 +22,7 @@ Object_Store :: struct {
     head:proc(data:rawptr,key:Object_Key) -> (size:i64,error:kai.Error),
     remove:proc(data:rawptr,key:Object_Key) -> kai.Error,
     size:proc(data:rawptr) -> (bytes:i64,error:kai.Error),
-    presign_get:proc(data:rawptr,key:Object_Key,expires_seconds:i64,
+    presign_get:proc(data:rawptr,key:Object_Key,expires_seconds:i64,filename:="",
                      allocator:=context.temp_allocator) -> (url:string,error:kai.Error),
     close:proc(data:rawptr),
 }
@@ -184,10 +184,10 @@ s3_objects :: proc(sv:^Server,cfg:S3_Config) -> (Object_Store,bool) {
     size :: proc(data:rawptr) -> (i64,kai.Error) {
         return s3_bytes((^S3_Client)(data),"releases")
     }
-    presign :: proc(data:rawptr,key:Object_Key,expires_seconds:i64,
+    presign :: proc(data:rawptr,key:Object_Key,expires_seconds:i64,filename:="",
                     allocator:=context.temp_allocator) -> (string,kai.Error) {
         c:=(^S3_Client)(data)
-        return s3_presign(c,s3_release_key(c,key),expires_seconds,allocator)
+        return s3_presign_get(c,s3_release_key(c,key),expires_seconds,filename,allocator)
     }
     close :: proc(data:rawptr) {(^S3_Client)(data)^={}}
     return {data=&sv.s3,put=put,get=get,head=head,remove=remove,size=size,

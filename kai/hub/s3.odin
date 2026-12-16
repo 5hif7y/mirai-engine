@@ -50,8 +50,13 @@ s3_host :: proc(endpoint:string) -> string {
     if host==endpoint || len(host)>260 {return ""}
     port:=host
     name,_:=strings.split_iterator(&port,":")
-    if !s3_atom(name) || strings.contains(name,"..") || strings.contains_any(name,"_~") ||
-       name[0]=='.' || name[len(name)-1]=='.' {return ""}
+    if host=="[::1]" || strings.has_prefix(host,"[::1]:") {
+        name="[::1]"
+        port=strings.trim_prefix(host,"[::1]:")
+    } else if !s3_atom(name) || strings.contains(name,"..") || strings.contains_any(name,"_~") ||
+              name[0]=='.' || name[len(name)-1]=='.' {return ""}
+    if strings.has_prefix(endpoint,"http://") &&
+       name!="127.0.0.1" && name!="localhost" && name!="[::1]" {return ""}
     if name!=host {
         number,ok:=strconv.parse_int(port,10)
         if !ok || number<=0 || number>65535 || fmt.tprintf("%d",number)!=port {return ""}
@@ -124,6 +129,8 @@ s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
         params=fmt.tprintf("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=%s"+
             "&X-Amz-Date=%s&X-Amz-Expires=%d&X-Amz-SignedHeaders=host",
             s3_escape(credential),date,expires)
+        // Lowercase response overrides sort after all X-Amz parameters.
+        if query!="" {params=fmt.tprintf("%s&%s",params,query)}
     } else {
         if method=="PUT" {
             headers=fmt.tprintf("%sif-none-match:*\n",headers)
@@ -151,13 +158,26 @@ s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
 }
 
 @(private)
-s3_presign :: proc(c:^S3_Client,key:string,expires:i64,allocator:=context.temp_allocator) ->
+s3_presign_get :: proc(c:^S3_Client,key:string,expires:i64,filename:="",
+                       allocator:=context.temp_allocator) ->
     (url:string,error:kai.Error) {
     v:=c.cfg
     seconds:=expires==0?v.presign_seconds:expires
     if !s3_valid_key(key) || seconds<1 || seconds>604800 {return "",.Invalid_Argument}
     path:=fmt.tprintf("/%s/%s",v.bucket,key)
-    _,query:=s3_sign(v,"GET",s3_host(v.public_endpoint),path,"",s3_date(time.now()),
+    override:=""
+    if filename!="" {
+        safe:[255]u8
+        if len(filename)>len(safe) {return "",.Invalid_Argument}
+        for b,i in transmute([]u8)filename {
+            valid:=b>='a' && b<='z' || b>='A' && b<='Z' || b>='0' && b<='9' ||
+                   b=='-' || b=='_' || b=='.' && i>0
+            safe[i]=valid?b:'_'
+        }
+        value:=fmt.tprintf(`attachment; filename="%s"`,string(safe[:len(filename)]))
+        override=fmt.tprintf("response-content-disposition=%s",s3_escape(value))
+    }
+    _,query:=s3_sign(v,"GET",s3_host(v.public_endpoint),path,override,s3_date(time.now()),
                      "UNSIGNED-PAYLOAD","",seconds)
     cloned,e:=strings.clone(fmt.tprintf("%s%s?%s",v.public_endpoint,path,query),allocator)
     return cloned,e==nil?.None:.Out_Of_Memory
@@ -273,7 +293,7 @@ s3_response :: proc(s:^S3_Stream,r:S3_Request) -> (res:S3_Response,ok:bool) {
 @(private)
 s3_http :: proc(r:S3_Request) -> (res:S3_Response,ok:bool) {
     address:=r.host
-    if !strings.contains(address,":") {address=fmt.tprintf("%s:80",address)}
+    if address=="[::1]" || !strings.contains(address,":") {address=fmt.tprintf("%s:80",address)}
     v4,v6,e:=net.resolve(address)
     if e!=nil {return}
     ep:=v4.address!=nil?v4:v6
@@ -318,6 +338,17 @@ s3_http :: proc(r:S3_Request) -> (res:S3_Response,ok:bool) {
     return s3_response(&s,r)
 }
 
+@(private)
+s3_curl_env :: proc(env:[]string) -> []string {
+    kept:=0
+    for variable in env {
+        if len(variable)>=6 && strings.equal_fold(variable[:6],"MIRAI_") {continue}
+        env[kept]=variable
+        kept+=1
+    }
+    return env[:kept]
+}
+
 // Disable curlrc, URL globbing, proxy CONNECT headers and automatic decoding.
 // Only stdin carries signed headers. The upload is a separate bounded file stream.
 @(private)
@@ -330,13 +361,9 @@ s3_curl :: proc(r:S3_Request,endpoint:string) -> (res:S3_Response,ok:bool) {
     if r.method=="HEAD" {args[len(args)-2]="--head";command=args[:len(args)-1]}
     env,ee:=subprocess.inherited_environment()
     if ee!=nil {return}
-    kept:=0
-    for variable in env {
-        if strings.has_prefix(variable,"MIRAI_R2_") {continue}
-        env[kept]=variable
-        kept+=1
-    }
-    p,e:=subprocess.start({command=command,env=env[:kept]},pipes=.Separate)
+    child:=s3_curl_env(env[:])
+    if len(child)==0 {return}
+    p,e:=subprocess.start({command=command,env=child},pipes=.Separate)
     if e!=nil {return}
     defer subprocess.release(&p)
     config:="header = \"Expect:\"\n"
@@ -451,7 +478,8 @@ s3_xml :: proc(doc:^xml.Document,parent:xml.Element_ID,name:string) -> string {
 
 // Only retained keys and the continuation token survive reuse of the page buffer.
 @(private)
-s3_list :: proc(c:^S3_Client,prefix:string) -> (items:[dynamic]S3_Item,error:kai.Error) {
+s3_list :: proc(c:^S3_Client,prefix:string,suffix:="") ->
+    (items:[dynamic]S3_Item,error:kai.Error) {
     if !strings.has_suffix(prefix,"/") || !s3_valid_key(prefix[:len(prefix)-1]) {
         return nil,.Invalid_Argument
     }
@@ -474,10 +502,12 @@ s3_list :: proc(c:^S3_Client,prefix:string) -> (items:[dynamic]S3_Item,error:kai
             id,ok:=child.(xml.Element_ID)
             if !ok || doc.elements[id].ident!="Contents" {continue}
             key:=s3_xml(doc,id,"Key")
+            if !strings.has_prefix(key,prefix) {return nil,.Corrupt}
+            if !strings.has_suffix(key,suffix) {continue}
             size,valid:=strconv.parse_i64(s3_xml(doc,id,"Size"),10)
             stamp:=s3_xml(doc,id,"LastModified")
             when_written,used:=time.iso8601_to_time_utc(stamp)
-            if !s3_valid_key(key) || !strings.has_prefix(key,prefix) ||
+            if !s3_valid_key(key) ||
                !valid || size<0 || used!=len(stamp) || used==0 {return nil,.Corrupt}
             name,me:=strings.clone(key,context.temp_allocator)
             if me!=nil {return nil,.Out_Of_Memory}

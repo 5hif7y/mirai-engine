@@ -139,8 +139,7 @@ reach :: proc(c:^Client,line:^Line) -> bool {
     e:kai.Error
     if !c.bearer {_,server,e=remote.team_org(c.team,c.org)}
     if e==.None {
-        within:=c.options.toolchain!={}?remote.DDC_PEER_TIMEOUT:0
-        e=remote.session_open(&line.l,server,c.team.identity,c.team.cancel,c.team.allocator,within)
+        e=remote.session_open(&line.l,server,c.team.identity,c.team.cancel,c.team.allocator)
     }
     if e==.None && c.bearer {
         if _,e=remote.token_use(&line.l,c.org,c.secret);e!=.None {remote.session_close(&line.l)}
@@ -321,8 +320,9 @@ watch_once :: proc(c:^Client) -> bool {
     l:remote.Session
     server:=c.server
     if !c.bearer {_,server,_=remote.team_org(c.team,c.org)}
-    if remote.session_open(&l,server,c.team.identity,&c.stop,c.team.allocator,
-                           remote.DDC_PEER_TIMEOUT)!=.None {return false}
+    if remote.session_open(&l,server,c.team.identity,&c.stop,c.team.allocator)!=.None {
+        return false
+    }
     defer remote.session_close(&l)
     if c.bearer {
         if _,e:=remote.token_use(&l,c.org,c.secret);e!=.None {return false}

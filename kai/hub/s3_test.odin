@@ -38,6 +38,24 @@ s3_aws_examples :: proc(t:^testing.T) {
                              "https://a\r\n","http://user@host","https://a:65536"}) {
         testing.expect_value(t,s3_host(endpoint),"")
     }
+    c:S3_Client
+    for endpoint in ([]string{"http://127.0.0.1:8000","http://localhost","http://[::1]",
+                              "http://[::1]:9000","https://storage.example"}) {
+        cfg.endpoint,cfg.bucket=endpoint,"bucket"
+        testing.expectf(t,s3_init(&c,cfg),"rejected %s",endpoint)
+    }
+    for endpoint in ([]string{"http://storage.example","http://localhost.example:80",
+                              "http://[::1]x","http://127.0.0.2","http://0.0.0.0"}) {
+        cfg.public_endpoint=endpoint
+        testing.expect(t,!s3_init(&c,cfg))
+        cfg.endpoint,cfg.public_endpoint=endpoint,""
+        testing.expect(t,!s3_init(&c,cfg))
+    }
+    url,e:=s3_presign_get(&c,"test.txt",0,"a/\"\r\n.txt")
+    testing.expect(t,e==.None && strings.contains(url,"filename%3D%22a____.txt%22"))
+    env:=s3_curl_env({"MIRAI_BILLING_WEBHOOK_SECRET=a","PATH=/bin","MIRAI_KAI_TOKEN=b",
+                      "MIRAI_R2_SECRET_ACCESS_KEY=c","mirai_other=d","HOME=here"})
+    testing.expect(t,len(env)==2 && env[0]=="PATH=/bin" && env[1]=="HOME=here")
     testing.expect_value(t,serve_command("mirai",{"--r2-secret-key","bad"}),2)
     testing.expect_value(t,serve_command("mirai",{"--r2-endpoint","file:///tmp"}),2)
 }
@@ -51,7 +69,7 @@ Mock_S3 :: struct {
     stop:bool,
     lock:sync.Mutex,
     objects:map[string][]u8,
-    gets,read_bytes,puts,deletes,retries:int,
+    heads,gets,read_bytes,puts,deletes,retries:int,
     fail_put:bool,
 }
 
@@ -120,6 +138,7 @@ mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
     if !s3_exact(&s,data) || s3_sha(data)!=sha {return}
     sync.mutex_lock(&m.lock)
     defer sync.mutex_unlock(&m.lock)
+    if method=="HEAD" {m.heads+=1}
     payload,found:=m.objects[key]
     status:=200
     extra:=""
@@ -250,10 +269,10 @@ s3_release_redirect :: proc(t:^testing.T) {
         }
         path:=fmt.tprintf("/api/v1/games/%s/releases/%s/artifacts/linux_x86_64",
                          id_text(manifest.game_id),id_text(manifest.release_id))
-        play_request(t,&sv,path,"",416,"Range: bytes=99-\r\n")
         sync.mutex_lock(&m.lock)
-        before:=m.gets
+        before,heads:=m.gets,m.heads
         sync.mutex_unlock(&m.lock)
+        play_request(t,&sv,path,"",416,"Range: bytes=99-\r\n")
         socket,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,sv.http.port})
         if !testing.expect(t,e==nil) {return}
         defer net.close(socket)
@@ -270,7 +289,9 @@ s3_release_redirect :: proc(t:^testing.T) {
         response:=string(buf[:n])
         for part in ([]string{"HTTP/1.1 307 Temporary Redirect","Cache-Control: no-store",
             "Referrer-Policy: no-referrer","Content-Length: 0","X-Amz-Expires=300",
-            "X-Amz-SignedHeaders=host&X-Amz-Signature=",
+            "X-Amz-SignedHeaders=host&response-content-disposition=attachment%3B%20filename%3D%22",
+            fmt.tprintf("mirai-%s-%s-linux_x86_64.mrel%%22&X-Amz-Signature=",
+                        id_text(manifest.game_id),id_text(manifest.release_id)),
             fmt.tprintf("Location: https://public.test/bucket/mirai/releases/%s-%s?",
                         id_text(owner.key),id_text(hash))}) {
             testing.expectf(t,strings.contains(response,part),"missing %s",part)
@@ -278,6 +299,7 @@ s3_release_redirect :: proc(t:^testing.T) {
         testing.expect(t,strings.has_suffix(response,"\r\n\r\n"))
         sync.mutex_lock(&m.lock)
         testing.expect_value(t,m.gets,before)
+        testing.expect_value(t,m.heads,heads)
         sync.mutex_unlock(&m.lock)
     }
     testing.expect_value(t,server_verify(rig_root(folder),{},m.client.cfg),0)

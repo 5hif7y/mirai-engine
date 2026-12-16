@@ -1,5 +1,6 @@
 package hub
 
+import "core:fmt"
 import "core:sync"
 import "core:testing"
 import "mirai:kai"
@@ -40,6 +41,10 @@ pack_blank_node :: proc(t:^testing.T) {
         key:=pack_key(prefix,digest)
         offset:=entries[0].offset
         delete(entries)
+        other_key:=fmt.tprintf("%sforeign object.txt",prefix)
+        sync.mutex_lock(&m.lock)
+        m.objects[other_key]=nil
+        sync.mutex_unlock(&m.lock)
         before:=pack_traffic(&m)
         index,re:=pack_rebuild_index(c,prefix)
         if !testing.expect_value(t,re,kai.Error.None) {return}
@@ -66,6 +71,9 @@ pack_blank_node :: proc(t:^testing.T) {
         broken,err=pack_rebuild_index(c,prefix)
         testing.expect(t,broken==nil && err==.Version)
         pack_damage(&m,key,trailer+3*PACK_ENTRY+4)
+        sync.mutex_lock(&m.lock)
+        delete_key(&m.objects,other_key)
+        sync.mutex_unlock(&m.lock)
         swapped:=[]Pack_Chunk{chunks[1],chunks[2],chunks[0]}
         same,_,se:=pack_seal(c,prefix,kind,swapped)
         testing.expect(t,se==.None && same==digest)

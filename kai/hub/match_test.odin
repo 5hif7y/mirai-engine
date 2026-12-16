@@ -117,7 +117,7 @@ match_play_over_http_and_wire :: proc(t:^testing.T) {
         code.service==fmt.tprintf("127.0.0.1:%d",sv.http.port) && code.token==link.invite_token)
     r:=kai.Reader{data=decode(reply.ticket)}
     ticket:=kai.read_value(&r,kai.Match_Ticket)
-    testing.expect(t,!r.short && len(r.data)==227 && ticket.guest_session_key==q.guest.guest_key &&
+    testing.expect(t,!r.short && len(r.data)==227 && kai.Key(ticket.guest_session_key)==q.guest.guest_key &&
         kai.match_ticket_verify(&ticket,sv.identity.key,time.to_unix_seconds(time.now()))==.None)
     kai.match_lease_sign(.Match_Poll,&l,&host)
     poll,pe:=remote.match_host(&p,.Match_Poll,&l)

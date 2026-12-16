@@ -24,7 +24,7 @@ match_join :: proc(l:^Session,q:kai.Match_Request) -> (a:kai.Match_Admission,err
     r:=kai.Reader{data=bytes}
     a=kai.read_value(&r,kai.Match_Admission)
     if r.short || r.at!=len(bytes) || a.host_dh=={} ||
-       a.ticket.guest_session_key!=q.guest.guest_key {return {},session_fail(l,.Corrupt)}
+       kai.Key(a.ticket.guest_session_key)!=q.guest.guest_key {return {},session_fail(l,.Corrupt)}
     if e:=kai.match_ticket_verify(&a.ticket,l.c.peer,time.to_unix_seconds(time.now()));e!=.None {
         return {},session_fail(l,e)
     }

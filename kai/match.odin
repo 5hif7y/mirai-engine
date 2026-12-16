@@ -1,43 +1,17 @@
 package kai
 
 import "core:fmt"
-import "core:mem"
+import wire "mirai:net"
 
 Match_Id :: distinct [16]u8
 Ticket_Id :: distinct [16]u8
-MATCH_TICKET_VERSION :: 1
+MATCH_TICKET_VERSION :: wire.TICKET_VERSION
 MATCH_TICKET_SECONDS :: 30
 MATCH_LEASE_SECONDS :: 90
 MATCH_PENDING :: 16
 Match_Routes :: [SESSION_CANDIDATES]Session_Candidate
-
-Match_Ticket :: struct #packed {
-    version:u16le,
-    ticket_id:Ticket_Id,
-    match_id:Match_Id,
-    game_id:Game_Id,
-    release_id:Release_Id,
-    host_key:Key,
-    guest_session_key:Key,
-    epoch:u64le,
-    expires_at:i64le, // Unix seconds
-    is_guest:u8,
-    account_id:Principal_Id,
-    signature:Signature,
-}
-
-#assert(size_of(Match_Ticket)==227)
-@(private)
-TICKET_DOMAIN :: "MIRAI_MATCH_TICKET_V1"
-@(private)
-Ticket_Message :: [len(TICKET_DOMAIN)+offset_of(Match_Ticket,signature)]u8
-
-@(private)
-ticket_message :: proc(t:^Match_Ticket) -> (message:Ticket_Message) {
-    copy(message[:],TICKET_DOMAIN)
-    copy(message[len(TICKET_DOMAIN):],mem.ptr_to_bytes(t))
-    return
-}
+Match_Ticket :: wire.Match_Ticket
+Ticket_Ledger :: wire.Ticket_Ledger
 
 match_ticket_verify :: proc(t:^Match_Ticket,hub:Key,now:i64) -> Error {
     if t==nil || hub=={} || now<0 {return .Invalid_Argument}
@@ -46,36 +20,30 @@ match_ticket_verify :: proc(t:^Match_Ticket,hub:Key,now:i64) -> Error {
        t.host_key=={} || t.guest_session_key=={} || t.epoch==0 || t.is_guest>1 ||
        (t.is_guest==1)!=(t.account_id=={}) {return .Corrupt}
     if i64(t.expires_at)<=now {return .Expired}
-    message:=ticket_message(t)
-    if !signature_valid(hub,message[:],t.signature) {return .Unauthorized}
+    if !wire.ticket_verify(t^,wire.Key(hub),t.host_key,t.game_id,t.release_id,u64(t.epoch),now) {
+        return .Unauthorized
+    }
     return .None
 }
 
 match_ticket_sign :: proc(t:^Match_Ticket,hub:^Identity) -> Error {
     if t==nil || hub==nil {return .Invalid_Argument}
     t.version=MATCH_TICKET_VERSION
-    message:=ticket_message(t)
-    t.signature=sign(hub,message[:])
+    payload:=wire.ticket_payload(t^)
+    t.signature=([64]u8)(sign(hub,payload[:]))
     return match_ticket_verify(t,hub.key,0)
 }
 
-// The host keeps this bounded set for the life of an epoch. Never evict a live ticket.
-Match_Use :: struct {id:Ticket_Id,expires_at:i64}
 match_ticket_consume :: proc(t:^Match_Ticket,hub:Key,now:i64,lease:^Match_Lease,guest:Key,
-                             used:[]Match_Use) -> Error {
+                             ledger:^Ticket_Ledger) -> Error {
     match_ticket_verify(t,hub,now) or_return
-    if lease==nil || lease.match_id!=t.match_id || lease.host_key!=t.host_key ||
-       lease.game_id!=t.game_id || lease.release_id!=t.release_id || lease.epoch!=t.epoch ||
-       guest!=t.guest_session_key || lease.joining_open!=1 ||
+    if lease==nil || ledger==nil || ([16]u8)(lease.match_id)!=t.match_id ||
+       wire.Key(lease.host_key)!=t.host_key || ([16]u8)(lease.game_id)!=t.game_id ||
+       ([16]u8)(lease.release_id)!=t.release_id || lease.epoch!=t.epoch ||
+       wire.Key(guest)!=t.guest_session_key || lease.joining_open!=1 ||
        t.is_guest==1 && lease.guests_allowed!=1 {return .Unauthorized}
     if lease.current_players>=lease.max_players {return .No_Space}
-    free_slot:=-1
-    for x,i in used {
-        if x.id==t.ticket_id {return .Unauthorized}
-        if x.expires_at<=now {free_slot=i}
-    }
-    if free_slot<0 {return .No_Space}
-    used[free_slot]={t.ticket_id,i64(t.expires_at)}
+    if !wire.ticket_consume(ledger,t.ticket_id,i64(t.expires_at),now) {return .Unauthorized}
     return .None
 }
 

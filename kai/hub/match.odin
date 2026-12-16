@@ -140,8 +140,9 @@ match_play :: proc(sv:^Server,q:kai.Match_Request,ip:kai.Ip,admit:^kai.Match_Adm
         }
         if slot<0 {return {},.Busy}
         expires:=min(i64(m.expires_at),now+kai.MATCH_TICKET_SECONDS)
-        ticket:=kai.Match_Ticket{match_id=m.match_id,game_id=m.game_id,release_id=m.release_id,
-            host_key=m.host_key,guest_session_key=q.guest.guest_key,epoch=m.epoch,
+        ticket:=kai.Match_Ticket{match_id=([16]u8)(m.match_id),game_id=([16]u8)(m.game_id),
+            release_id=([16]u8)(m.release_id),host_key=([32]u8)(m.host_key),
+            guest_session_key=([32]u8)(q.guest.guest_key),epoch=m.epoch,
             expires_at=i64le(expires),is_guest=1}
         crypto.rand_bytes(ticket.ticket_id[:])
         if kai.match_ticket_sign(&ticket,&sv.identity)!=.None {return {},.Io}

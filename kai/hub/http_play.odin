@@ -393,7 +393,7 @@ http_play :: proc(j:^Http_Job,q:Http_Request,token:string) -> int {
     admission:kai.Match_Admission
     if q.post {
         body:struct {guest_name,guest_key:string,client_routes:[]string}
-        if !http_parse(q.body,&body) || len(body.guest_name)>64 ||
+        if !http_parse(q.body,&body) || len(body.guest_name)>128 ||
            strings.trim_space(body.guest_name)=="" ||
            !kai.hex_parse(body.guest_key,req.guest.guest_key[:]) ||
            !http_routes(body.client_routes,&req.guest.routes) {return 400}

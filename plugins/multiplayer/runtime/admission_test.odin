@@ -44,7 +44,7 @@ a_client_that_cannot_join_is_told_what_to_do :: proc(t:^testing.T) {
         invitation,_:=wire.invite_decode(c.connect)
         s.invite=invitation.key
         text:=reason_text(&s,.Connect_Timeout)
-        testing.expect(t,strings.contains(text,"127.0.0.1:9")==(c.connect!=code))
+        testing.expect(t,!strings.contains(text,"127.0.0.1:9"))
         testing.expect(t,!strings.contains(text,code) && !strings.contains(reason_text(&s,.Timeout),code))
         testing.expectf(t,strings.contains(text,c.says),"%s",text)
     }

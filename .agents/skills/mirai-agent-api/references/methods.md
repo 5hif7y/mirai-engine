@@ -157,6 +157,9 @@ isolated from the user's Play.
     findings. Any error makes `passed` false.
   - Summary includes `gpu_ms`, `gpu_used_mb`, `gpu_budget_mb`, `host_memory` and optional
     `camera_player_distance`.
+  - `play.audit` draws and times frames: like `capture`, it waits for the GPU work of other
+    agents' programs before it runs (`mirai locks` names the holder). Memory other open programs
+    hold still lowers `gpu_budget_mb`, so judge `render.vram_spilled` with the card to itself.
   - `Error` flags fail `passed:false`: `render.vram_spilled` (`host_memory > 0`; `Warn` at
     `>= 90%` VRAM budget), `performance.frame_over_budget` when `max(frame_ms, gpu_ms) > 2 * budget`
     (`Warn` above `budget`), `core.report` problems, non-finite transforms, missing shader programs,

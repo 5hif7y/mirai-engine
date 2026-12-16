@@ -133,6 +133,8 @@ if view, err := asset.material_view(&a, &types); err == .None {
   for compression. The optional `bases` of `animation_compress` selects earlier clips on the same
   skeleton for local deltas. A cooked clip stores its one-based `base_clip` (zero for absolute).
   Cook before splitting a prepared library into a segment database and bulk.
+- `verify` rejects a clip whose bone tracks match no bone of its `skeleton`. A clip without bone
+  tracks (an imported reference pose, or only morphs and fields) binds any skeleton at rest.
 - `animation_document` validates `ANIMATION_MAX_*`, names, key order, finiteness. `Cubic_Spline`
   uses explicit tangents (Hermite); `Cubic` uses squad for rotations.
 - `animation_clips_add` populates `anim.Library` atomically (returns 0 on fail; `base.name_hash`,

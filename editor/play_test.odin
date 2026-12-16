@@ -19,7 +19,7 @@ Play_Test_World :: struct {
     ticks:Play_Test_Ticks,
 }
 
-Play_Test_Ticks :: struct {count:int}
+Play_Test_Ticks :: struct {count,ui,render:int}
 
 // The ticks of a World, to write: its revision moves, as when a function of the loop receives it.
 play_test_ticks :: proc(data,app:rawptr) -> ^Play_Test_Ticks {
@@ -81,6 +81,34 @@ play_test_close :: proc(f:^Play_Test) {
     platform.destroy(f.p)
     test_info_destroy(&f.info)
     free(f)
+}
+
+@(test)
+headless_skips_only_the_editor_loop_without_gpu :: proc(t:^testing.T) {
+    f:=play_test_open(t);if f==nil {return}
+    projects:Projects
+    processes:Player_Processes
+    f.s.projects,f.s.processes,f.s.headless=&projects,&processes,true
+    f.info.loops[.Game][.Ui]=proc(data,shared,editor,app:rawptr) {
+        play_test_ticks(data,app).ui+=1
+    }
+    f.info.loops[.Editor][.Render]=proc(data,shared,editor,app:rawptr) {
+        play_test_ticks(data,app).render+=1
+    }
+    for no_gpu in ([2]bool{true,false}) {
+        f.s.no_gpu=no_gpu
+        if !testing.expect(t,play_start(&f.s)) {return}
+        play_pause(&f.s,true,stepped=true)
+        r:=run_find(&f.s,0)
+        r.step=true
+        platform.frame_begin(f.p)
+        session_loops(&f.s)
+        ticks:=play_test_ticks(r.world,&f.app)
+        testing.expect_value(t,ticks.count,1)
+        testing.expect_value(t,ticks.ui,1)
+        testing.expect_value(t,ticks.render,int(!no_gpu))
+        play_stop(&f.s)
+    }
 }
 
 @(test)

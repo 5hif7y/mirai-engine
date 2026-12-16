@@ -518,6 +518,7 @@ api_sections :: proc(s:^Session,call:^api.Call) {
 }
 
 api_section_view :: proc(s:^Session,call:^api.Call) {
+    if !api_editor_loop_required(s,call) {return}
     params:=api.call_params(call,Api_Section_View_Params)
     w:=edited_world(s)
     e,ok:=api_section_reference(call,w,params.entity[:])
@@ -547,6 +548,7 @@ api_section_view :: proc(s:^Session,call:^api.Call) {
 }
 
 api_section_travel :: proc(s:^Session,call:^api.Call) {
+    if !api_editor_loop_required(s,call) {return}
     params:=api.call_params(call,Api_Section_Id_Params)
     w:=edited_world(s)
     e,ok:=api_section_reference(call,w,params.entity[:])
@@ -591,6 +593,7 @@ api_sections_settle :: proc(s:^Session) -> bool {
 // The same for the document that just opened: what streaming wants of its
 // Spatial sections is decided in a frame, and until then each says Active.
 api_streamed_settle :: proc(s:^Session) {
+    if s.no_gpu {return}
     references:=core.world_table_of(edited_world(s),scene.Scene_Reference)
     if references==nil {return}
     for row in 0..<core.count(references) {

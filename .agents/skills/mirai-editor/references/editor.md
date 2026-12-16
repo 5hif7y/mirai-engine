@@ -38,7 +38,10 @@ Unknown arguments print `USAGE_TEXT`. Exit codes: `EDITOR_*` in `editor/editor.o
   with real-time frames and preferences (`engine.step`/`editor.input` end). If busy past
   `SHOW_WAIT_MS`, exits with error instead of stealing the port file. `--launcher`, `--frames`,
   `--share`, and `--join` always open their own process.
-- `--no-gpu` and `--density` require `--headless`. `--hidden` runs a hidden continuous window;
+- `--headless --no-gpu` skips the editor loop and renderer. Play still runs game UI and simulation.
+  The session keeps its API, jobs and between-frame requests. Omit `--no-gpu` for editor steps,
+  viewport tools and captures.
+- `--density` requires `--headless`. `--hidden` runs a hidden continuous window;
   `--width`/`--height` set size in points (omitted = maximized).
 - Internal flags: `--documents` (restart manifest), `--gpu-lost`, `--view`, `--select`,
   `--launcher` ([projects](panels.md#projects)).

@@ -197,6 +197,7 @@ terrain_api_register :: proc(s:^editor.Session) {
 // the tool edits the selected one.
 @(private)
 api_terrain :: proc(s:^editor.Session,call:^api.Call,named:[]u8) -> (tool:^Terrain_Tool,world:core.World_Ref,ok:bool) {
+    if !editor.api_editor_loop_required(s,call) {return}
     given:=base.text_get(named)
     tool=core.world_storage_of(core.world_ref(s.editor_world,s.info,.Editor),Terrain_Tool)
     world=editor.edited_world(s)

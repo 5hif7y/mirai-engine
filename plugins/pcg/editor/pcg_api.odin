@@ -297,6 +297,7 @@ pcg_api_register :: proc(s:^editor.Session) {
 // source ready to edit; false with the call failed.
 @(private)
 api_graph :: proc(s:^editor.Session,call:^api.Call,named:[]u8) -> (t:^Pcg_Tool,world:core.World_Ref,e:core.Entity,graph:pcg.Pcg_Graph,ok:bool) {
+    if !editor.api_editor_loop_required(s,call) {return}
     t=tool_of(s)
     world=editor.edited_world(s)
     graphs:=core.world_table_of(world,pcg.Pcg_Graph)

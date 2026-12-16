@@ -591,9 +591,17 @@ the_answers_of_the_profile_methods_have_the_shape_they_declare :: proc(t:^testin
     host.load_profile_frame(&app,true)
     load:=Api_Profile_Load_Params{top=8}
     profile_answer_expect(t,&s,api_profile_load,&load,Api_Profile_Load_Params,Api_Profile_Loads)
-    host.load_profile_frame(&app,true)
+    testing.expect_value(t,app.load_profile.records[.Play].state,host.Load_State.Loading)
+    state:=Api_State{manual=true}
+    state.step_frame=proc(s:^Session) -> bool {
+        host.load_profile_frame(s.app,false)
+        return true
+    }
+    service:=Api{state=&state}
+    s.api,s.headless,s.no_gpu=&service,true,true
     load.kind=.Play
     profile_answer_expect(t,&s,api_profile_load,&load,Api_Profile_Load_Params,Api_Profile_Loads)
+    testing.expect_value(t,app.load_profile.records[.Play].state,host.Load_State.Done)
 }
 
 // A count of a frame answers the meshes and materials that cost something,

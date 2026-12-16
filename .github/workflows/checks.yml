@@ -50,7 +50,7 @@ jobs:
       - name: Prepare checkout
         id: setup
         run: |
-          docker create --name mirai --user "$(id -u):$(id -g)" -e HOME=/tmp \
+          docker create --init --name mirai --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -e MIRAI_ALLOW_GPU_SKIP -v "$PWD:/src" "${{ steps.tools.outputs.image }}" sleep infinity
           docker start mirai
           docker exec mirai bash -ec '
@@ -59,6 +59,10 @@ jobs:
             cp -r /opt/c-libraries .mirai/cache/'
       - name: Check every package
         run: docker exec mirai ./mirai check --all
+      # Offline RPC tests need the dev engine and its import helper before their timer starts.
+      - name: Build the engine for offline tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: docker exec mirai ./mirai build engine
       - name: CPU tests
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |

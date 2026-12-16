@@ -43,6 +43,9 @@ CACHE_NAMESPACE :: "cache"
 KEY_FILE :: "key" // under the root, where the server's secrets are while options.key names no file
 
 Server_Options :: struct {
+    release_allow:[]kai.Key, // empty: open pilot
+    release_max_bytes:i64, // per artifact
+    release_quota:i64, // sealed and staging bytes together
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
     host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
@@ -67,6 +70,9 @@ Server_Options :: struct {
 Server :: struct {
     options:Server_Options,
     root:string,
+    objects:Object_Store,
+    release_lock:sync.Mutex, // staging files and release_used
+    release_used:i64, // -1 until measured
     identity:kai.Identity,
     operator:[32]u8,        // the secret that lets its holder make an org
     folder:Folder,
@@ -93,7 +99,12 @@ Server :: struct {
 
 // Opens the server's state under options.root and starts listening.
 server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.allocator) -> (why:string,ok:bool) {
-    sv^={options=options,allocator=allocator}
+    sv^={options=options,allocator=allocator,release_used=-1}
+    sv.objects=local_objects(sv)
+    if options.release_max_bytes<0 || options.release_max_bytes>kai.RELEASE_BYTES_MAX ||
+       options.release_quota<0 {return "invalid release byte limit",false}
+    if options.release_max_bytes==0 {sv.options.release_max_bytes=2<<30}
+    if options.release_quota==0 {sv.options.release_quota=32<<30}
     if sv.options.max_orgs<=0 {sv.options.max_orgs=ORGS_DEFAULT}
     if sv.options.stop<=0 {sv.options.stop=STOP_SECONDS*time.Second}
     if sv.options.connections<=0 {sv.options.connections=SERVER_CONNECTIONS}
@@ -414,6 +425,8 @@ Caller :: struct {
     put_chunks:u32,      // kept since the last Put_End
     put_bytes:u64,
     put_refusal:kai.Refusal, // the first refusal since the last Put_End
+    release:Release_Upload,
+    release_access:authority.Release_Access,
     upload:Sending,      // what it sends that no ref it wrote names yet
     outbox:^Outbox,      // once it watches
     guest:bool,          // its device is a member of no org and used no token: it holds a guest's seat
@@ -590,6 +603,9 @@ whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
 // a chunk that is not its address, a send that failed.
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
+    if kind>=.Release_Upload_Begin && kind<=.Release_List {
+        return request_release(se,kind,id,r)
+    }
     org:=kai.read_value(r,kai.Org_Id)
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,

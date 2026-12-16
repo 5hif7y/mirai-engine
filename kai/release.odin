@@ -1,0 +1,120 @@
+package kai
+
+import "core:mem"
+import "core:unicode/utf8"
+import "mirai:std/base"
+import "mirai:store"
+
+Game_Id :: distinct [16]u8
+Principal_Id :: distinct [16]u8
+Release_Id :: distinct [16]u8
+Release_Digest :: store.Hash
+Release_Visibility :: enum u8 {Private,Public}
+Release_Target :: enum u8 {Linux_X86_64,Windows_X86_64,Darwin_Arm64}
+RELEASE_VERSION :: 1
+RELEASE_CHUNK :: 128<<10 // fits a guest frame including request headers
+RELEASE_BYTES_MAX :: 16<<30
+
+Release_Artifact :: struct #packed {
+    target:Release_Target,
+    digest:store.Hash, // BLAKE3 of the uploaded bytes
+    size:i64le,
+    entry:[256]u8,
+    archive_hash:store.Hash,
+}
+
+// The wire image is also the signing payload up to signature. All integers are
+// little endian, all spare bytes zero, targets in ascending order.
+Release_Manifest :: struct #packed {
+    domain:[8]u8,
+    version:u16le,
+    game_id:Game_Id,
+    release_id:Release_Id,
+    publisher:Principal_Id,
+    signing_key:Key,
+    created_at:i64le,
+    visibility:Release_Visibility,
+    engine_version:[32]u8,
+    net_version:u32le,
+    artifact_count:u8,
+    artifacts:[3]Release_Artifact,
+    signature:Signature,
+}
+
+@(private)
+RELEASE_DOMAIN :: [8]u8{'M','I','R','A','I','R','E','L'}
+
+// Used once when binding a publisher. Later devices sign with this same principal.
+release_principal :: proc(key:Key) -> (id:Principal_Id) {
+    k:=key
+    hash:=store.address_of_bytes(k[:])
+    copy(id[:],hash[:])
+    return
+}
+
+@(private)
+release_text :: proc(bytes:[]u8) -> string {
+    s:=base.text_get(bytes)
+    if len(s)==len(bytes) || !utf8.valid_string(s) {return ""}
+    for b in bytes[len(s):] {if b!=0 {return ""}}
+    return s
+}
+
+@(private)
+release_check :: proc(m:^Release_Manifest) -> Error {
+    if m==nil || m.domain!=RELEASE_DOMAIN {return .Corrupt}
+    if m.version!=RELEASE_VERSION {return .Version}
+    if m.game_id=={} || m.release_id=={} || m.publisher=={} || m.signing_key=={} ||
+       m.created_at<=0 || m.visibility>.Public || m.net_version==0 ||
+       m.artifact_count==0 || int(m.artifact_count)>len(m.artifacts) {return .Corrupt}
+    version:=release_text(m.engine_version[:])
+    if version=="" {return .Corrupt}
+    for c in version {if c<'!' || c>'~' {return .Corrupt}}
+    for &a,i in m.artifacts {
+        if i>=int(m.artifact_count) {
+            if a!={} {return .Corrupt}
+            continue
+        }
+        if a.target>.Darwin_Arm64 || i>0 && a.target<=m.artifacts[i-1].target ||
+           a.size<=0 || a.size>RELEASE_BYTES_MAX || a.digest=={} || a.archive_hash=={} ||
+           !path_valid(release_text(a.entry[:])) {return .Corrupt}
+    }
+    return .None
+}
+
+release_manifest_sign :: proc(m:^Release_Manifest,identity:^Identity) -> Error {
+    if m==nil || identity==nil {return .Invalid_Argument}
+    m.domain=RELEASE_DOMAIN
+    if m.version==0 {m.version=RELEASE_VERSION}
+    m.signing_key=identity.key
+    if m.publisher=={} {m.publisher=release_principal(identity.key)}
+    release_check(m) or_return
+    m.signature=sign(identity,mem.ptr_to_bytes(m)[:offset_of(Release_Manifest,signature)])
+    return release_manifest_verify(m)
+}
+
+release_manifest_verify :: proc(m:^Release_Manifest) -> Error {
+    release_check(m) or_return
+    payload:=mem.ptr_to_bytes(m)[:offset_of(Release_Manifest,signature)]
+    if !signature_valid(m.signing_key,payload,m.signature) {return .Unauthorized}
+    return .None
+}
+
+// Borrowed from m. A caller retaining the bytes must copy them.
+release_manifest_encode :: proc(m:^Release_Manifest) -> (bytes:[]u8,error:Error) {
+    release_manifest_verify(m) or_return
+    return mem.ptr_to_bytes(m),.None
+}
+
+release_manifest_decode :: proc(bytes:[]u8) -> (m:Release_Manifest,error:Error) {
+    if len(bytes)!=size_of(Release_Manifest) {return {},.Corrupt}
+    r:=Reader{data=bytes}
+    m=read_value(&r,Release_Manifest)
+    if e:=release_manifest_verify(&m);e!=.None {return {},e}
+    return
+}
+
+release_manifest_hash :: proc(m:^Release_Manifest) -> Release_Digest {
+    if m==nil {return {}}
+    return store.address_of_bytes(mem.ptr_to_bytes(m))
+}

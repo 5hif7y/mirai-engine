@@ -87,6 +87,13 @@ session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool
     return .None
 }
 
+// Public release reads need no account, saved device or org membership.
+// An ephemeral identity still proves possession of the Noise session key.
+session_open_guest :: proc(l:^Session,server:string,cancel:^bool=nil,
+                           allocator:=context.allocator) -> kai.Error {
+    return session_open(l,server,kai.identity_make(),cancel,allocator)
+}
+
 // Makes l the session of a connection, which is freed when memory runs out.
 @(private)
 session_of :: proc(l:^Session,c:^kai.Conn,cancel:^bool,allocator:runtime.Allocator) -> kai.Error {

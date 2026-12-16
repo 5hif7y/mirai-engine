@@ -96,6 +96,7 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
     }
     defer folder_destroy(&sv.folder)
     sv.backing=folder_backing(&sv.folder)
+    verify_releases(&v)
     places:=make([dynamic]Verify_Place,sv.allocator)
     defer delete(places)
     add :: proc(places:^[dynamic]Verify_Place,org:kai.Org_Id,repo:kai.Repo_Id,objects:bool) {
@@ -304,6 +305,35 @@ pause_stop :: proc(sv:^Server) {
             sync.mutex_lock(&p.lock)
             sync.cond_broadcast(&p.changed)
             sync.mutex_unlock(&p.lock)
+        }
+    }
+}
+
+@(private)
+verify_releases :: proc(v:^Verify) {
+    sv:=&v.sv
+    sv.objects=local_objects(sv)
+    b:=sv.backing
+    names,e:=b.list(b.data,authority.RELEASE_PREFIX,context.temp_allocator)
+    if e!=.None {problem(v,"release documents do not list");return}
+    for name in names {
+        game:kai.Game_Id
+        if !strings.has_prefix(name,authority.RELEASE_PREFIX) ||
+           !kai.hex_parse(name[len(authority.RELEASE_PREFIX):],game[:]) ||
+           name[len(authority.RELEASE_PREFIX):]!=id_text(game) {
+            problem(v,"invalid release document name %s",name)
+            continue
+        }
+        d,de:=authority.release_read(b,game)
+        if de!=.None {problem(v,"%s: %s",name,authority.error_text(de));continue}
+        for &entry in d.releases {
+            for &a in entry.artifacts[:entry.artifact_count] {
+                key:=Object_Key{entry.signing_key,a.digest}
+                if object_verify(&sv.objects,key,i64(a.size))!=.None {
+                    problem(v,"%s release %s: artifact %s missing or corrupt",
+                            name,id_text(entry.release_id),id_text(a.digest))
+                }
+            }
         }
     }
 }

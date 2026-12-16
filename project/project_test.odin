@@ -732,3 +732,16 @@ plugins_order_without_memory_fails_whole :: proc(t:^testing.T) {
     }
     testing.expect(t,merged && no_field,"a merge without memory for a field says so, and with memory it is whole")
 }
+
+@(test)
+manifest_game_id :: proc(t:^testing.T) {
+    for id in ([]string{"","0123456789abcdef0123456789abcdef","01",
+                      "0123456789abcdef0123456789abcdeF","0123456789abcdef0123456789abcdeg",
+                      "0123456789abcdef0123456789abcdef0"}) {
+        text:=strings.concatenate({`{"name":"Pilot","game_id":"`,id,`"}`},context.temp_allocator)
+        m,e:=manifest_parse(text)
+        valid:=id=="" || id=="0123456789abcdef0123456789abcdef"
+        testing.expectf(t,(e.code==.None)==valid,"game_id '%s': %v %s",id,e.code,e.detail)
+        if valid {testing.expect_value(t,base.text_get(m.game_id[:]),id)}
+    }
+}

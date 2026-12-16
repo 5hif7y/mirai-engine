@@ -7,7 +7,11 @@ import "core:time"
 import "mirai:kai"
 import "mirai:std/base"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [--port N] [--public host:port] [--open [--open-quota <bytes>]] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] [--reclaim] | kai serve --verify [--root <folder>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [--port N] "+
+               "[--public host:port] [--open [--open-quota <bytes>]] [--max-orgs N] "+
+               "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
+               "[--release-allow <key_hex>] [--release-max-bytes <bytes>] "+
+               "[--release-quota <bytes>] [--reclaim] | kai serve --verify [--root <folder>]"
 
 // Runs the server until the process is asked to stop (kai.Stop), then stops
 // it clean (server_stop) and ends with 0: what `mirai kai serve` and the
@@ -25,6 +29,8 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [-
 // the packs under half live.
 serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     options:Server_Options
+    publishers:=make([dynamic]kai.Key,context.allocator)
+    defer delete(publishers)
     public:string
     verify,served:=false,false // served: an argument only a running server reads was given
     usage :: proc(program:string) -> int {
@@ -60,6 +66,17 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--max-orgs":
             options.max_orgs,ok=strconv.parse_int(value)
             ok&&=options.max_orgs>0
+        case "--release-allow":
+            key:kai.Key
+            ok=kai.hex_parse(value,key[:]) && key!={}
+            if _,e:=append(&publishers,key);e!=nil {return 1}
+            options.release_allow=publishers[:]
+        case "--release-max-bytes":
+            options.release_max_bytes,ok=strconv.parse_i64(value)
+            ok&&=options.release_max_bytes>0 && options.release_max_bytes<=kai.RELEASE_BYTES_MAX
+        case "--release-quota":
+            options.release_quota,ok=strconv.parse_i64(value)
+            ok&&=options.release_quota>0
         case "--quota":
             options.quota,ok=strconv.parse_i64(value)
             ok&&=options.quota>0

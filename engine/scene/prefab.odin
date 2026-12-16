@@ -63,6 +63,42 @@ Spawn_Failed :: struct {
     cancelled:bool,
 }
 
+// A pending root's outcome is external input. The live world's transient forms keep
+// it across restores, even when replay goes back before the call to spawn.
+@(private)
+Spawn_Completion :: struct {
+    tick:u64,
+    root:core.Entity,
+    prefab:base.Asset_Id,
+    error:Error,
+}
+
+spawns_history :: proc(w:core.World_Ref,ticks:int) {
+    if forms:=core.world_storage_of(w,Prefab_Forms);forms!=nil {
+        forms.history=u64(max(0,ticks))
+    }
+}
+
+@(private)
+spawn_completion :: proc(forms:^Prefab_Forms,e:core.Entity,
+                         prefab:base.Asset_Id) -> ^Spawn_Completion {
+    if forms==nil {return nil}
+    #reverse for &item in forms.completions.items {
+        if item.root==e && item.prefab==prefab {return &item}
+    }
+    return nil
+}
+
+@(private)
+spawn_replay_pending :: proc(w:core.World_Ref,forms:^Prefab_Forms,e:core.Entity,
+                             prefab:base.Asset_Id) -> bool {
+    if forms==nil || len(forms.completions.items)==0 {return false}
+    time:=core.world_storage_read_of(core.world_read(w),core.Time)
+    if time.ptr==nil || !time.resimulating {return false}
+    item:=spawn_completion(forms,e,prefab)
+    return item!=nil && time.tick<=item.tick
+}
+
 @(storage)
 Spawn_Events :: struct {
     ready:core.Events(Spawn_Ready),
@@ -133,16 +169,25 @@ prefab_warms_free :: proc(warms:^Prefab_Warms) {
 // waits is reported again. A World of the application whose spawns still
 // wait begins its reads again.
 spawns_forget :: proc(w:core.World_Ref,warms:^Prefab_Warms) {
-    if forms:=core.world_storage_of(w,Prefab_Forms);forms!=nil {clear(&forms.reported)}
+    if forms:=core.world_storage_of(w,Prefab_Forms);forms!=nil {
+        clear(&forms.reported)
+        core.log_reset(&forms.completions)
+    }
     if warms==nil || len(warms.items)==0 {return}
     for x in warms.items {load_free(x.job)}
     clear(&warms.items)
     warms.ended+=1
 }
 
-@(step="frame",loops="game editor")
-scene_spawns :: proc(world:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:^core.Problems) {
-    spawns_fill(world,app,warms,problems)
+// Take completions after the begin-stage snapshot and before game logic and physics.
+@(step="fixed",stage="input",loops="game editor")
+scene_spawns :: proc(world:core.World_Ref,app:^host.App,warms:^Prefab_Warms,
+                     problems:^core.Problems,time:core.Time) {
+    if time.resimulating {
+        spawns_place(world,app,nil,problems,false,nil,time)
+    } else {
+        spawns_fill(world,app,warms,problems)
+    }
 }
 
 // A full batch leaves the root pending. The next completion frees a slot.
@@ -166,7 +211,6 @@ spawn_warm :: proc(app:^host.App,warms:^Prefab_Warms,prefab:base.Asset_Id,member
 // when they answer.
 spawns_fill :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:^core.Problems,all:=false) {
     if app==nil || app.assets==nil || warms==nil {return}
-    a:=app.assets
     completed:[PREFAB_WARMS]base.Asset_Id
     count:=0
     for i:=len(warms.items)-1;i>=0;i-=1 {
@@ -182,6 +226,15 @@ spawns_fill :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:
         unordered_remove(&warms.items,i)
         warms.ended+=1
     }
+    time:=core.world_storage_read_of(core.world_read(w),core.Time)
+    spawns_place(w,app,warms,problems,all,completed[:count],time.ptr!=nil?time.ptr^:{})
+}
+
+@(private)
+spawns_place :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:^core.Problems,
+                    all:bool,completed:[]base.Asset_Id,time:core.Time) {
+    if app==nil || app.assets==nil {return}
+    a:=app.assets
     pendings:=core.world_table_of(w,Prefab_Pending)
     if pendings==nil {return}
     t:=core.raw(pendings)
@@ -191,38 +244,78 @@ spawns_fill :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:
     ids:=core.world_table_of(w,core.Id)
     forms:=core.world_storage_of(w,Prefab_Forms)
     // A spawn that waits is looked at when a read ended or the spawns that wait changed, not in every frame.
-    if forms!=nil && !all {
+    if forms!=nil && !all && !time.resimulating {
         if !core.raw_reshaped(t,&forms.pending) && forms.ended==warms.ended &&
            watched<=core.raw_count(t) {return}
         forms.ended=warms.ended
     }
+    // Reserve the terminal action before adding any rows, including the removal of
+    // Prefab_Pending on success and destruction of the root on failure.
+    es:=core.world_entities(w)
+    count:=core.raw_count(t)
+    if reserve(&t.pending,len(t.pending)+count)!=nil ||
+       reserve(&es.doomed,len(es.doomed)+count)!=nil {
+        core.report(problems,core.NONE,"scene.spawn","out of memory to finish pending prefabs")
+        if forms!=nil {forms.pending={}}
+        return
+    }
+    record:=forms!=nil && time.playing && !time.resimulating
+    if record {
+        log:=&forms.completions
+        // Without a network history window, retain a full event buffer for local rewind.
+        expired:=max(0,len(log.items)-SPAWN_EVENTS_CAPACITY)
+        if forms.history!=0 {
+            expired=0
+            for item in log.items {
+                if item.tick+forms.history>=time.tick {break}
+                expired+=1
+            }
+        }
+        if expired>0 {core.log_drop(log,expired)}
+        if reserve(&log.items,len(log.items)+watched+count)!=nil {
+            core.report(problems,core.NONE,"scene.spawn","out of memory for prefab history")
+            forms.pending={}
+            return
+        }
+    }
     events:=core.world_storage_of(w,Spawn_Events)
     if events!=nil {
         for item in events.waiting {
-            if core.alive(core.world_entities(w),item.entity) {continue}
+            if core.alive(es,item.entity) {continue}
+            if record {
+                outcome:=Spawn_Completion{time.tick,item.entity,item.prefab,.None}
+                core.log_push(&forms.completions,outcome)
+            }
             spawn_emit(&events.failed,Spawn_Failed{item.entity,item.prefab,.None,true})
             if forms!=nil {pending_forget(forms,item.prefab)}
         }
         clear(&events.waiting)
     }
-    for row in 0..<core.raw_count(t) {
+    for row in 0..<count {
         root:=t.entities[row]
         pending:=(^Prefab_Pending)(core.raw_value(t,type_info_of(Prefab_Pending),row))^
-        if !core.alive(core.world_entities(w),root) {continue}
+        if !core.alive(es,root) {continue}
         prefab,member:=pending.prefab,pending.member!=0
         form:^Form
         entities:[]core.Entity
         loaded:bool
         error:Error
-        for warmed:=false;;warmed=true {
+        if time.resimulating {
+            item:=spawn_completion(forms,root,prefab)
+            if item==nil || item.tick!=time.tick {
+                if member || spawn_watch(events,root,prefab) {continue}
+                error=.Out_Of_Memory
+            } else {error=item.error}
+        }
+        for warmed:=false;error==.None;warmed=true {
             if member {loaded=prefab_loaded(a,prefab,documents=true)} else {form,entities,loaded,error=prefab_form(forms,w,a,prefab)}
             if loaded || !all || warmed {break}
             warm_now(app,{prefab},member)
         }
-        if !loaded {
+        if !loaded && error==.None {
             // A completed read that left a document unavailable cannot make progress by retrying.
-            finished:=all
-            for id in completed[:count] {finished||=id==prefab}
+            finished:=all || time.resimulating
+            for id in completed {finished||=id==prefab}
             error=finished?.Corrupt:spawn_warm(app,warms,prefab,member)
             if error==.None {
                 if member || spawn_watch(events,root,prefab) {continue}
@@ -233,13 +326,16 @@ spawns_fill :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems:
             if member {_,error=member_place(w,a,pending,root)}
             else {_,error=form_place(w,form,&a.types,{transient=ids==nil || core.raw_row(core.raw(ids),root)<0,fresh=true,documents=assets_documents(a),root=root},entities)}
         }
+        if record {
+            core.log_push(&forms.completions,Spawn_Completion{time.tick,root,prefab,error})
+        }
         if error!=.None {
             name:[base.ASSET_ID_TEXT]u8
             core.report(problems,core.NONE,"scene.spawn","scene %s did not spawn: %s; open it in the editor and save it again, or spawn another",host.assets_name(a,prefab,&name),error_text(error))
             if !member && events!=nil {
                 spawn_emit(&events.failed,Spawn_Failed{root,prefab,error,false})
             }
-            core.destroy(core.world_entities(w),root)
+            core.destroy(es,root)
             if forms!=nil {pending_forget(forms,prefab)}
             continue
         }

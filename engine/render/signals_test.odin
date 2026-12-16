@@ -5,7 +5,11 @@ import "mirai:core"
 import scene "mirai:engine/scene"
 
 @(private)
-@(test_world)
+Switch_Host :: struct {problems:core.By_World(core.Problems)}
+
+@(private)
+@(test_world,shared="Switch_Host",
+  steps="scene.signals_dispatch render_signals render_signal_replicas")
 Switch_World :: struct {
     using world:Test_World,
     switches:core.Table(Signal_Switches),
@@ -15,6 +19,44 @@ Switch_World :: struct {
     meshes:core.Table(Mesh_Renderer),
     parents:core.Table(core.Parent),
     events:scene.Signal_Events,
+    bindings:core.Table(scene.Signals),
+    requests:scene.Signal_Requests,
+    uses:scene.Interaction_Events,
+    remotes:core.Table(core.Remote),
+    seen:Signal_Replicas,
+    id:core.World_Id,
+    frame:core.Frame_Time,
+    time:core.Time,
+}
+
+@(test)
+fixed_signals_switch_immediately_and_remote_switches_apply_to_late_rows :: proc(t:^testing.T) {
+    w:Switch_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    shared:Switch_Host
+    w.frame.phase=.Fixed
+    tick:=test_world_info(&w).loops[.Game][.Fixed]
+    lamp:=core.create(&w.entities)
+    remote:=core.create(&w.entities)
+    core.add(&w.points,lamp,POINT_LIGHT_DEFAULT)
+    core.add(&w.remotes,remote,core.Remote{})
+    point,mesh:=int(SIGNAL_POINT_LIGHT),int(SIGNAL_MESH_RENDERER)
+    core.add(&w.switches,remote,Signal_Switches{known={point,mesh},initial={point,mesh}})
+    test_world_settle(&w)
+    scene.signal(&w.requests,lamp,.Toggle)
+    tick(&w,&shared,nil,nil)
+    testing.expect(t,!core.has(&w.points,lamp))
+    core.add(&w.meshes,remote,MESH_RENDERER_DEFAULT)
+    core.add(&w.points,remote,POINT_LIGHT_DEFAULT)
+    test_world_settle(&w)
+    tick(&w,&shared,nil,nil)
+    testing.expect(t,!core.has(&w.points,remote) && !core.has(&w.meshes,remote))
+    core.edit(&w.switches,remote).enabled={point,mesh}
+    test_world_settle(&w)
+    tick(&w,&shared,nil,nil)
+    testing.expect(t,core.has(&w.points,remote) && core.has(&w.meshes,remote))
+    testing.expect(t,!core.has(&w.points,lamp))
 }
 
 @(test)

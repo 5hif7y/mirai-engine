@@ -147,12 +147,19 @@ spawn_requests_wait_for_the_prefab_and_replay_on_the_first_body_step :: proc(t:^
         } else {
             set_velocity(&f.requests,box,{1,0,0})
             apply_impulse(&f.requests,box,{4,0,0})
-            apply_force(&f.requests,box,{120,0,0})
+            apply_force(&f.requests,box,{outcome==.Cold?12:120,0,0})
         }
         physics_test_settle(f)
         if !warm {
             physics_test_step(f)
             testing.expect_value(t,len(f.state.deferred),outcome==.Kinematic?1:3)
+            if outcome==.Cold {
+                for tick in 2..=10 {
+                    apply_force(&f.requests,box,{12*f32(tick),0,0})
+                    physics_test_step(f)
+                    testing.expect_value(t,len(f.state.deferred),3)
+                }
+            }
             testing.expect_value(t,f.problems.count,0)
             scene.spawns_fill(w,&f.app,&warms,&f.problems)
             if outcome==.Cancelled {

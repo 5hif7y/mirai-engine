@@ -303,9 +303,17 @@ spawn_placed :: proc(c:core.Commands,assets:^host.Assets,s:Spawn,forms:^Prefab_F
     if file.kind_version!=asset.SCENE_VERSION {return {},.Version}
     if s.parent!=core.NONE && !core.alive(c.entities,s.parent) {return {},.Invalid}
     w:=core.world_ref(c.data,c.info)
-    form,entities,loaded:=prefab_form(forms,w,assets,s.prefab) or_return
+    if reserve(&c.entities.doomed,len(c.entities.doomed)+1)!=nil {return {},.Out_Of_Memory}
     root:=core.create(c)
     if root==core.NONE {return {},.Out_Of_Memory}
+    defer if error!=.None {core.destroy(c,root)}
+    form:^Form
+    entities:[]core.Entity
+    loaded:bool
+    if !spawn_replay_pending(w,forms,root,s.prefab) {
+        form,entities,loaded,error=prefab_form(forms,w,assets,s.prefab)
+        if error!=.None {return {},error}
+    }
     transform:=s.transform
     if transform.rotation==0 {transform.rotation=1}
     if transform.scale=={} {transform.scale={1,1,1}}
@@ -314,15 +322,13 @@ spawn_placed :: proc(c:core.Commands,assets:^host.Assets,s:Spawn,forms:^Prefab_F
        !s.transient && !core.commands_add(c,root,core.Id{core.id_next(c.entities)}) ||
        !core.commands_add(c,root,Prefab_Instance{prefab=s.prefab}) ||
        !loaded && !core.commands_add(c,root,Prefab_Pending{prefab=s.prefab}) {
-        core.destroy(c,root)
         return {},.Out_Of_Memory
     }
     if !loaded {
         return {root=root,entities=1,pending=true},.None
     }
-    report,error=form_place(w,form,&assets.types,{transient=s.transient,fresh=!s.transient,documents=assets_documents(assets),root=root},entities)
-    if error!=.None {core.destroy(c,root)}
-    return
+    return form_place(w,form,&assets.types,{transient=s.transient,fresh=!s.transient,
+                      documents=assets_documents(assets),root=root},entities)
 }
 
 // A copy of an entity of the scene of a section, by its Id in the world, and
@@ -334,16 +340,19 @@ spawn_placed :: proc(c:core.Commands,assets:^host.Assets,s:Spawn,forms:^Prefab_F
 spawn_member :: proc(c:core.Commands,assets:^host.Assets,section_scene:base.Asset_Id,salt,id:base.Entity_Id,transform:core.Transform) -> (report:Report,error:Error) {
     if assets==nil {return {},.No_Assets}
     if file,found:=asset.registry_find(&assets.registry,section_scene);!found || file.state!=.Asset || file.kind!=asset.KIND_SCENE {return {},.Not_Found}
+    w:=core.world_ref(c.data,c.info)
+    if reserve(&c.entities.doomed,len(c.entities.doomed)+1)!=nil {return {},.Out_Of_Memory}
     root:=core.create(c)
-    core.commands_add(c,root,transform)
+    if root==core.NONE {return {},.Out_Of_Memory}
+    defer if error!=.None {core.destroy(c,root)}
+    if !core.commands_add(c,root,transform) {return {},.Out_Of_Memory}
     pending:=Prefab_Pending{prefab=section_scene,salt=salt,member=id}
-    if !prefab_loaded(assets,section_scene,documents=true) {
-        core.commands_add(c,root,pending)
+    if spawn_replay_pending(w,core.world_storage_of(w,Prefab_Forms),root,section_scene) ||
+       !prefab_loaded(assets,section_scene,documents=true) {
+        if !core.commands_add(c,root,pending) {return {},.Out_Of_Memory}
         return {root=root,entities=1,pending=true},.None
     }
-    report,error=member_place(core.world_ref(c.data,c.info),assets,pending,root)
-    if error!=.None {core.destroy(c,root)}
-    return
+    return member_place(w,assets,pending,root)
 }
 
 // Places on root the entity of a section a pending copy stands for, with

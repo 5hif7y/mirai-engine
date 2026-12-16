@@ -1601,10 +1601,10 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
 @(private)
 request_defer :: proc(s:^Sync,request:Body_Request,prefab:=false) {
     state:=s.state
+    if request.kind==.Force && !prefab &&
+       (s.instances==nil || !core.has(s.instances,request.entity)) {return}
     #partial switch request.kind {
-    case .Force:
-        if !prefab && (s.instances==nil || !core.has(s.instances,request.entity)) {return}
-    case .Velocity,.Kinematic,.Manipulate:
+    case .Force,.Velocity,.Kinematic,.Manipulate:
         for &old,i in state.deferred {
             if old.request.entity==request.entity && old.request.kind==request.kind {
                 ordered_remove(&state.deferred,i)

@@ -213,12 +213,25 @@ form_place :: proc(w:core.World_Ref,form:^Form,asset_types:^asset.Types,desc:Ins
             }
         }
     }
+    // A failed insertion can precede Parent. Reclaim every new handle independently;
+    // the caller owns the supplied root and decides how to report its failure.
+    if reserve(&es.doomed,len(es.doomed)+count)!=nil {return {},.Out_Of_Memory}
+    made:=0
+    defer if error!=.None {
+        for e in entities[:made] {
+            if e!=core.NONE && e!=desc.root {core.destroy(es,e)}
+        }
+        report={}
+    }
     for row in 0..<count {
         switch {
         case desc.root!=core.NONE && u32(row)==(top!=NONE_ROW?top:form.root): entities[row]=desc.root
-        case kept==nil || kept[row]:                     entities[row]=core.create(es)
+        case kept==nil || kept[row]:
+            entities[row]=core.create(es)
+            if entities[row]==core.NONE {return {},.Out_Of_Memory}
         case:                                            entities[row]=core.NONE
         }
+        made+=1
         report.entities+=int(entities[row]!=core.NONE)
     }
     // What the given root has keeps its value.
@@ -234,12 +247,19 @@ form_place :: proc(w:core.World_Ref,form:^Form,asset_types:^asset.Types,desc:Ins
     for row in 0..<count {
         e:=entities[row]
         if e==core.NONE {continue}
-        if names!=nil && !has(core.raw(names),type_info_of(core.Name),e,desc.root) {core.add(names,e,core.Name{text=form.names[row]})}
-        if ids!=nil && !desc.transient && !has(core.raw(ids),type_info_of(core.Id),e,desc.root) {core.add(ids,e,core.Id{desc.fresh?core.id_next(es):id_in(desc.salt,form.ids[row])})}
-        if members!=nil && desc.salt!=0 && !desc.transient {core.add(members,e,Section_Member{form.ids[row]})}
+        if names!=nil && !has(core.raw(names),type_info_of(core.Name),e,desc.root) &&
+           !core.add(names,e,core.Name{text=form.names[row]}) {return {},.Out_Of_Memory}
+        if ids!=nil && !desc.transient && !has(core.raw(ids),type_info_of(core.Id),e,desc.root) {
+            id:=desc.fresh?core.id_next(es):id_in(desc.salt,form.ids[row])
+            if !core.add(ids,e,core.Id{id}) {return {},.Out_Of_Memory}
+        }
+        if members!=nil && desc.salt!=0 && !desc.transient &&
+           !core.add(members,e,Section_Member{form.ids[row]}) {return {},.Out_Of_Memory}
     }
 
     unresolved:=core.world_storage_of(w,Unresolved_References)
+    before:=unresolved!=nil?len(unresolved.items):0
+    defer if error!=.None && unresolved!=nil {base.truncate(&unresolved.items,before)}
     sections:=make([dynamic]Form_Section,context.temp_allocator)
     // A copy is no instance: the prefabs its prefab places are not of this world.
     copied:=desc.fresh || desc.transient
@@ -256,13 +276,19 @@ form_place :: proc(w:core.World_Ref,form:^Form,asset_types:^asset.Types,desc:Ins
                 for named<len(c.refs) && c.refs[named].value==u32(i) {named+=1}
                 continue
             }
-            core.raw_add(table,info.info,e,c.size>0?&c.values[i*c.size]:nil)
-            value:=c.size>0?core.raw_added(table,info.info,e):nil
+            if !core.raw_add(table,info.info,e,c.size>0?&c.values[i*c.size]:nil) {
+                return {},.Out_Of_Memory
+            }
+            value:=core.raw_added(table,info.info,e)
+            if value==nil {return {},.Out_Of_Memory}
             for ;named<len(c.refs) && c.refs[named].value==u32(i);named+=1 {
                 ref:=c.refs[named]
                 live:=core.NONE
                 if ref.row!=NONE_ROW {live=entities[ref.row]}
-                else if unresolved!=nil && !desc.transient {append(&unresolved.items,Unresolved_Reference{e,c.name_hash,ref.offset,ref.target})}
+                else if unresolved!=nil && !desc.transient {
+                    item:=Unresolved_Reference{e,c.name_hash,ref.offset,ref.target}
+                    if _,err:=append(&unresolved.items,item);err!=nil {return {},.Out_Of_Memory}
+                }
                 else {report.dangling+=1}
                 intrinsics.unaligned_store(cast(^u64)(uintptr(value)+uintptr(ref.offset)),u64(live))
             }
@@ -275,16 +301,25 @@ form_place :: proc(w:core.World_Ref,form:^Form,asset_types:^asset.Types,desc:Ins
                     // The Ids of a section are made with the Id of its reference in the world, which in a copy is not the document's.
                     salt:=id_in(desc.salt,form.ids[row])
                     if given:=desc.fresh && ids!=nil?(^core.Id)(core.raw_added(core.raw(ids),type_info_of(core.Id),e)):nil;given!=nil {salt=given.value}
-                    append(&sections,Form_Section{e,reference^,salt})
+                    if _,err:=append(&sections,Form_Section{e,reference^,salt});err!=nil {
+                        return {},.Out_Of_Memory
+                    }
                 }
             }
             // What the world uses one of (a sky, a sun) of a section or a prefab, placed or in the document, comes off: only enable turns it on.
-            if c.off[i] || info.single && (desc.salt!=0 || copied || form.instanced[row]) {core.raw_disable(table,e)}
+            if c.off[i] || info.single && (desc.salt!=0 || copied || form.instanced[row]) {
+                n:=len(table.pending)
+                core.raw_disable(table,e)
+                if len(table.pending)==n {return {},.Out_Of_Memory}
+            }
         }
     }
     if transforms!=nil {
         for row in 0..<count {
-            if entities[row]!=core.NONE && !form.placed[row] && !has(core.raw(transforms),type_info_of(core.Transform),entities[row],desc.root) {core.add(transforms,entities[row],core.TRANSFORM_IDENTITY)}
+            e:=entities[row]
+            if e!=core.NONE && !form.placed[row] &&
+               !has(core.raw(transforms),type_info_of(core.Transform),e,desc.root) &&
+               !core.add(transforms,e,core.TRANSFORM_IDENTITY) {return {},.Out_Of_Memory}
         }
     }
     if parent_table!=nil {
@@ -293,7 +328,10 @@ form_place :: proc(w:core.World_Ref,form:^Form,asset_types:^asset.Types,desc:Ins
             if e==core.NONE || has(core.raw(parent_table),type_info_of(core.Parent),e,desc.root) {continue}
             parent_row:=row==top?NONE_ROW:form.parents[row]
             parent:=parent_row==NONE_ROW?desc.parent:entities[parent_row]
-            if parent!=core.NONE {core.add(parent_table,e,core.Parent{parent,row==top?0:form.siblings[row]})}
+            if parent!=core.NONE &&
+               !core.add(parent_table,e,core.Parent{parent,row==top?0:form.siblings[row]}) {
+                return {},.Out_Of_Memory
+            }
         }
     }
     if top!=NONE_ROW {report.root=entities[top]}
@@ -353,6 +391,8 @@ Prefab_Forms :: struct {
     pending:core.Shape, // of the rows of Prefab_Pending, and Prefab_Warms.ended, when spawns_fill last looked at them
     ended:u64,
     reported:[dynamic]base.Asset_Id, // prefabs whose spawns wait, reported once (scene.spawn_pending) until one is placed
+    completions:core.Log(Spawn_Completion),
+    history:u64, // ticks retained by the rollback driver
     allocator:runtime.Allocator,
 }
 
@@ -361,6 +401,7 @@ prefab_forms_free :: proc(forms:^Prefab_Forms) {
     delete(forms.items)
     delete(forms.entities)
     delete(forms.reported)
+    delete(forms.completions.items)
     forms^={}
 }
 

@@ -289,6 +289,9 @@ mover_step :: proc(t:Mover_Tables,targets:^core.Table(Mover_Target),
             emit(t.requests,t.bindings,e,.On_Started)
         }
         if (s.status==.Idle || s.status==.Completed) && s.anchor_tick!=time.tick {continue}
+        if s.destination>m.point_count {
+            s.destination,s.directed=m.point_count,true
+        }
         span:=mover_span(m,time)
         at,_:=mover_at(m,s,time.tick,span)
         pose,ok:=mover_pose(m,s.origin,at,span)

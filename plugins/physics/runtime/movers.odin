@@ -8,9 +8,19 @@ import sim "plugins:physics/runtime/sim"
 // after sync, including on the very tick a body is created.
 @(step="fixed",stage="simulate",after="physics_prepare",before="physics_step")
 physics_movers :: proc(state:^Physics_State,targets:^core.Table(scene.Mover_Target,.Read),
+    playback:^core.Table(scene.Mover_State,.Read),colliders:^core.Table(Collider,.Read),
     rigids:^core.Table(Rigid_Body,.Read),transforms:^core.Table(core.Transform),
     parents:^core.Table(core.Parent,.Read),problems:^core.Problems,
 ) {
+    // Unlocked transforms move directly, so a static collider never gets a Mover_Target.
+    for e,row in playback.entities[:core.count(playback)] {
+        if playback.values[row].status!=.Playing || core.has(rigids,e) ||
+           !core.has(colliders,e) {continue}
+        if core.problem_find(problems,e,"physics.mover_body")==nil {
+            core.report(problems,e,"physics.mover_body",
+                "add a kinematic or dynamic Rigid_Body to the Mover so its Collider carries riders")
+        }
+    }
     for &h,i in state.held.values {
         if .Mover not_in h.by {continue}
         e:=state.held.entities[i]

@@ -30,6 +30,7 @@ Spawn_Test_World :: struct {
     preloads:core.Table(Prefab_Preload),
     disabled:core.Table(core.Disabled),
     forms:Prefab_Forms,
+    time:core.Time,
     events:Spawn_Events,
     root:Scene_Root,
 }
@@ -540,5 +541,99 @@ scene_document_prefab_dependencies_preload_without_a_runtime_component :: proc(t
         testing.expect(t,host.assets_loaded(&p.assets,SPAWN_BULB))
         spawner:=Spawner{core.commands_of(w),&p.assets,nil}
         testing.expect(t,ready(spawner,spawn(spawner,SPAWN_BULB)))
+    }
+}
+
+@(test)
+a_failed_reference_insert_leaves_no_ready_root_or_orphaned_children :: proc(t:^testing.T) {
+    for cold in ([2]bool{false,true}) {
+        p:=new(Spawn_Test)
+        defer free(p)
+        if !spawn_test_open(t,p,fmt.tprintf("no-link-%v",cold)) {return}
+        defer spawn_test_close(p)
+        bulb:asset.Scene
+        spawn_test_bulb(&bulb,&p.types,2)
+        defer asset.scene_destroy(&bulb)
+        saved:=asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder))
+        if !testing.expect(t,saved==.None && host.assets_scan(&p.assets)) {return}
+        if !cold {testing.expect(t,host.assets_scene(&p.assets,SPAWN_BULB)!=nil)}
+        w:=host.app_world_ref(&p.app,p.kept)
+        survivor:=core.create(&p.kept.entities)
+        core.add(&p.kept.lights,survivor,Spawn_Test_Light{3,7})
+        core.world_settle(w)
+        // The glass references the bulb. Fail only the table that receives that reference.
+        p.kept.links.added=make([dynamic]Spawn_Test_Link,runtime.nil_allocator())
+        spawner:=Spawner{core.commands_of(w),&p.assets,nil}
+        root:=spawn(spawner,SPAWN_BULB)
+        testing.expect_value(t,root!=core.NONE,cold)
+        core.world_settle(w)
+        if cold {
+            warms:Prefab_Warms
+            defer prefab_warms_free(&warms)
+            spawns_fill(w,&p.app,&warms,nil,all=true)
+            core.world_settle(w)
+        }
+        events:=&p.kept.events
+        testing.expect(t,!ready(spawner,root) && len(events.ready.items)==0)
+        testing.expect(t,len(events.failed.items)==1 &&
+                         events.failed.items[0].error==.Out_Of_Memory)
+        testing.expect_value(t,p.kept.entities.alive,1)
+        testing.expect(t,core.has(&p.kept.lights,survivor) && core.count(&p.kept.lights)==1)
+        testing.expect_value(t,core.count(&p.kept.names),0)
+        testing.expect_value(t,core.count(&p.kept.transforms),0)
+    }
+}
+
+@(test)
+a_fixed_replay_waits_for_the_original_prefab_completion_tick :: proc(t:^testing.T) {
+    p:=new(Spawn_Test)
+    defer free(p)
+    if !spawn_test_open(t,p,"replay") {return}
+    defer spawn_test_close(p)
+    bulb:asset.Scene
+    spawn_test_bulb(&bulb,&p.types,2)
+    defer asset.scene_destroy(&bulb)
+    saved:=asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder))
+    if !testing.expect(t,saved==.None && host.assets_scan(&p.assets)) {return}
+    w:=host.app_world_ref(&p.app,p.kept)
+    warms:Prefab_Warms
+    defer prefab_warms_free(&warms)
+    spawner:=Spawner{core.commands_of(w),&p.assets,nil}
+    clock:=&p.kept.time
+    clock^={playing=true,dt=1.0/60,tick=11}
+    if !testing.expect(t,core.world_copy(&p.info,p.read,p.kept)) {return}
+    root,glass:core.Entity
+    for replay in ([2]bool{false,true}) {
+        if replay && !testing.expect(t,core.world_copy(&p.info,p.kept,p.read)) {return}
+        clock.resimulating=replay
+        e:=spawn(spawner,SPAWN_BULB)
+        if !replay {root=e}
+        testing.expect(t,e==root && !ready(spawner,e))
+        // A cancellation and a completion on different ticks must both survive a rewind.
+        cancelled:=spawn(spawner,SPAWN_BULB)
+        testing.expect(t,cancelled!=core.NONE && !ready(spawner,cancelled))
+        core.destroy(spawner.commands,cancelled)
+        core.world_settle(w)
+        for tick in 12..=15 {
+            clock.tick=u64(tick)
+            if tick==13 && !replay {
+                spawns_fill(w,&p.app,&warms,nil,all=true)
+            } else {
+                scene_spawns(w,&p.app,&warms,nil,clock^)
+            }
+            core.world_settle(w)
+            loaded:=tick>=13
+            testing.expect_value(t,ready(spawner,e),loaded)
+            testing.expect_value(t,len(p.kept.events.ready.items),int(loaded))
+            failed:=p.kept.events.failed.items
+            testing.expect(t,len(failed)==1 && failed[0].cancelled && failed[0].entity==cancelled)
+            testing.expect_value(t,core.count(&p.kept.links),int(loaded))
+            if loaded && core.count(&p.kept.links)>0 {
+                if !replay {glass=core.entity_at(&p.kept.links,0)}
+                testing.expect(t,core.entity_at(&p.kept.links,0)==glass)
+                testing.expect(t,core.at(&p.kept.links,0).target==root)
+            }
+            if replay {testing.expect_value(t,len(warms.items),0)}
+        }
     }
 }

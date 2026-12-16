@@ -434,10 +434,10 @@ kai_panel_stable :: proc(t:^testing.T,s:^Session,what:string,loc:=#caller_locati
 // The org server of a test on 127.0.0.1, at a port of the system's choice,
 // in a folder of its own.
 @(private)
-kai_server_open :: proc(t:^testing.T,sv:^hub.Server,name:string,open:=true) -> bool {
+kai_server_open :: proc(t:^testing.T,sv:^hub.Server,name:string,open:=true,relay:=false) -> bool {
     folder:=base.test_folder(t,name)
     if folder=="" {return false}
-    why,ok:=hub.server_start(sv,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=-1,open=open})
+    why,ok:=hub.server_start(sv,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=-1,open=open,relay_enabled=relay})
     return testing.expectf(t,ok,"the server starts: %s",why)
 }
 

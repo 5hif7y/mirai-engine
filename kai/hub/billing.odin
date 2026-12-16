@@ -184,7 +184,13 @@ billing_parse :: proc(body:[]u8,variant,fallback:string) -> (ev:Billing_Event,st
     custom,_:=meta["custom_data"].(json.Object)
     data,_:=root["data"].(json.Object)
     attr,_:=data["attributes"].(json.Object)
-    if billing_id(attr["variant_id"])!=variant {return {},403}
+    got_variant:=billing_id(attr["variant_id"])
+    if got_variant=="" {
+        if item,ok:=attr["first_order_item"].(json.Object);ok {
+            got_variant=billing_id(item["variant_id"])
+        }
+    }
+    if got_variant!=variant {return {},403}
     org,_:=custom["org_id"].(string)
     ev.name,_=meta["event_name"].(string)
     ev.id=billing_id(meta["webhook_id"])

@@ -669,7 +669,7 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
 @(test)
 an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing.T) {
     sv:hub.Server
-    if !kai_server_open(t,&sv,"collab-relay") {return}
+    if !kai_server_open(t,&sv,"collab-relay",relay=true) {return}
     defer hub.server_stop(&sv)
     n,host,guest,ok:=live_pair(t,"collab-relay",.Writer)
     if !ok {return}
@@ -689,6 +689,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     se:remote.Session
     if !testing.expect_value(t,remote.team_connect(&admin,org,&se),vcs.Error.None) {return}
     defer remote.session_close(&se)
+    if !testing.expect_value(t,remote.org_plan_set(&se,org,.Pro,sv.operator),vcs.Error.None) {return}
     if !testing.expect_value(t,remote.repo_set(&se,org,{id=repo.id,name="game",access=.Org}),vcs.Error.None) {return}
     secret,ie:=remote.invite_make(&se,org,.Writer,"Ben",3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}

@@ -92,6 +92,7 @@ request_relay :: proc(se:^Caller,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
 // All meter and route mutations run under sv.lock.
 @(private)
 relay_usage :: proc(o:^Org_Stores,now:i64) -> i64 {
+    if o==nil {return 0}
     if o.relay_start==0 || now-o.relay_start>=30*86400 {
         o.relay_start,o.relay_bytes=now,0
     }

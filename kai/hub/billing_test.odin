@@ -308,6 +308,13 @@ billing_operator_downgrade_keeps_peer_discovery_and_source_export :: proc(t:^tes
 
 @(test)
 billing_checkout_settings_and_url :: proc(t:^testing.T) {
+    site:=BILLING_TEST
+    site.embed_origins="https://example.org,https://127.0.0.1:4433"
+    for c in ([]struct {origin:string,ok:bool}{
+        {"https://example.org",true},{"https://127.0.0.1:4433",true},
+        {"http://example.org",false},{"https://example.org.evil",false},
+        {"https://example.org/path",false},{"",false},
+    }) {testing.expect_value(t,billing_embed_allowed(site,c.origin),c.ok)}
     local :: "127.0.0.1:9876"
     cfg:=BILLING_TEST
     testing.expect(t,billing_config_valid({},""))

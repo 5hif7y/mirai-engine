@@ -43,7 +43,7 @@ http_stop :: proc(sv:^Server) {
 // One request per connection, no transfer codings or pipelining.
 @(private)
 Http_Request :: struct {
-    path,forwarded,byte_range:string,
+    path,forwarded,byte_range,embed_origin:string,
     delivery:Billing_Delivery,
     webhook,billing:bool,
     body:[]u8,
@@ -102,6 +102,9 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
                 size=size*10+int(c-'0')
                 if size>BILLING_BODY_MAX {return}
             }
+        } else if q.billing && strings.equal_fold(name,"X-Kai-Origin") {
+            if q.embed_origin!="" || value=="" || len(value)>263 {return}
+            q.embed_origin=value
         } else if q.billing && strings.equal_fold(name,"X-Kai-Billing") {
             if custom || value!="1" {return}
             custom=true

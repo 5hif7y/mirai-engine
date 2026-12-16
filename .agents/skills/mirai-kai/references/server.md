@@ -90,7 +90,9 @@ Configure a private monthly product and the following server environment variabl
 
 - `MIRAI_POLAR_ORGANIZATION_ID` and `MIRAI_POLAR_PRODUCT_ID` identify the merchant and product.
 - `MIRAI_POLAR_ACCESS_TOKEN` needs `checkouts:write` and `subscriptions:write`.
-- Allow the exact HTTPS site hosts in the provider embed settings for embedded checkout.
+- For embedded payment, set `MIRAI_BILLING_ORIGINS` to comma-separated HTTPS origins without
+  trailing slashes. Allow the same hosts in the provider embed settings. Forward `X-Kai-Origin`
+  on the checkout request. Native CLI checkout uses the hosted link without an embed origin.
 - `MIRAI_POLAR_WEBHOOK_SECRET` authenticates a new Standard Webhooks endpoint.
 - Give `--http-addr` a private listener. Forward HTTPS POST for `/api/v1/billing/login`,
   `/api/v1/billing/checkout` and `/api/v1/billing/cancel` with `X-Kai-Billing` from the same site.

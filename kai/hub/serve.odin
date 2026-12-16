@@ -42,6 +42,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     billing.pro_product_id,_=os.lookup_env("MIRAI_POLAR_PRODUCT_ID",context.temp_allocator)
     billing.organization_id,_=os.lookup_env("MIRAI_POLAR_ORGANIZATION_ID",context.temp_allocator)
     billing.access_token,_=os.lookup_env("MIRAI_POLAR_ACCESS_TOKEN",context.temp_allocator)
+    billing.embed_origins,_=os.lookup_env("MIRAI_BILLING_ORIGINS",context.temp_allocator)
     cfg:=&options.s3
     cfg.endpoint,_=os.lookup_env("MIRAI_R2_ENDPOINT",context.temp_allocator)
     cfg.bucket,_=os.lookup_env("MIRAI_R2_BUCKET",context.temp_allocator)

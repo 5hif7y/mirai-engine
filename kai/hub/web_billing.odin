@@ -188,7 +188,7 @@ billing_http :: proc(j:^Service_Job,q:Http_Request) -> int {
     if q.path==BILLING_CANCEL {
         return billing_cancel(j,key,org,ticket,body[96:],time.to_unix_seconds(current))
     }
-    url,e:=billing_checkout_url(sv,key,org)
+    url,e:=billing_checkout_url(sv,key,org,q.embed_origin)
     if e==.Exists {return 409}
     if e==.Unauthorized || e==.Missing {return 403}
     if e!=.None {return 503}

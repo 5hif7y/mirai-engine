@@ -55,7 +55,20 @@ billing_binding :: proc(sv:^Server,org:kai.Org_Id) -> string {
 }
 
 @(private)
-billing_checkout_url :: proc(sv:^Server,key:kai.Key,org:kai.Org_Id) ->
+billing_embed_allowed :: proc(cfg:Billing_Config,origin:string) -> bool {
+    if !strings.has_prefix(origin,"https://") || len(origin)<=8 || len(origin)>263 {return false}
+    for c in origin[8:] {
+        if !(c>='a' && c<='z' || c>='0' && c<='9' || c=='.' || c=='-' || c==':') {return false}
+    }
+    allowed:=cfg.embed_origins
+    for site in strings.split_iterator(&allowed,",") {
+        if site==origin {return true}
+    }
+    return false
+}
+
+@(private)
+billing_checkout_url :: proc(sv:^Server,key:kai.Key,org:kai.Org_Id,origin:="") ->
     (link:string,error:authority.Error) {
     o:=authority.org_read(sv.backing,org) or_return
     if role,_:=authority.org_role(&o,key);role!=.Admin {return "",.Unauthorized}
@@ -64,8 +77,13 @@ billing_checkout_url :: proc(sv:^Server,key:kai.Key,org:kai.Org_Id) ->
     plan:=billing_effective_plan(sv,&o,time.to_unix_seconds(time.now())) or_return
     if plan==.Pro {return "",.Exists}
 
-    body:=fmt.tprintf(`{{"products":["%s"],"allow_discount_codes":false,"allow_trial":false,`+
-        `"metadata":{{"kai_org":"%s","kai_binding":"%s"}}}}`,cfg.pro_product_id,
+    embed:string
+    if origin!="" {
+        if !billing_embed_allowed(cfg,origin) {return "",.Unauthorized}
+        embed=fmt.tprintf(`"embed_origin":"%s",`,origin)
+    }
+    body:=fmt.tprintf(`{{%s"products":["%s"],"allow_discount_codes":false,"allow_trial":false,`+
+        `"metadata":{{"kai_org":"%s","kai_binding":"%s"}}}}`,embed,cfg.pro_product_id,
         id_text(org),billing_binding(sv,org))
     obj:=billing_api(cfg,"POST","checkouts/",body) or_return
     url,_:=obj["url"].(string)

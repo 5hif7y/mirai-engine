@@ -14,6 +14,7 @@ import "mirai:third_party/sqlite"
 
 Billing_Config :: struct {
     webhook_secret,pro_product_id,organization_id,access_token:string,
+    embed_origins:string,
     sandbox:bool,
     grace_seconds:i64,
 }

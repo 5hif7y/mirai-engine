@@ -16,6 +16,7 @@ Match_Live :: struct {
     id:kai.Match_Id,
     token_hash:[32]u8,
     host_device:kai.Key,
+    account:kai.Principal_Id,
     ip:kai.Ip,
     game:kai.Game_Id,
     release:kai.Release_Id,
@@ -83,81 +84,52 @@ match_token :: proc(sv:^Server,id:kai.Match_Id,created:i64) -> (token:[32]u8) {
 }
 
 @(private)
-match_paths :: proc(routes:kai.Match_Routes) -> (out:wire.Play_Routes,error:authority.Error) {
-    for r,i in routes {
-        if r=={} {continue}
-        if i!=int(out.route_count) || r.port==0 || r.ip=={} {return {},.Invalid_Argument}
-        ep:=net.Endpoint{kai.address_of(r.ip),int(r.port)}
-        switch a in ep.address {
-        case net.IP4_Address: if a[0]==0 || a[0]>=224 {return {},.Invalid_Argument}
-        case net.IP6_Address:
-            if a[0]==0xff || a[0]==0xfe && a[1]&0xc0==0x80 {return {},.Invalid_Argument}
-        }
-        for j in 0..<i {if routes[j]==r {return {},.Invalid_Argument}}
-        out.routes[i]=wire.address_from_endpoint(ep)
-        out.route_count+=1
-    }
-    return
-}
-
-// Kai sessions carry fewer candidates than native Play. Keep the host's preference order.
-@(private)
-match_candidates :: proc(paths:wire.Play_Routes) -> (out:kai.Match_Routes) {
-    for a,i in paths.routes {
-        if i>=len(out) || i>=int(paths.route_count) {break}
-        ep,_:=wire.address_to_endpoint(a)
-        out[i]=echo_candidate(ep)
-    }
-    return
-}
-
-@(private)
 Host_Reply :: struct {invite_token:wire.Key,expires_at:i64le,poll:wire.Play_Poll}
 
 @(private)
-match_host :: proc(sv:^Server,kind:kai.Msg,source:kai.Signed_Match,device:kai.Key,peer:kai.Ip) -> (
+match_host :: proc(sv:^Server,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.Key,peer:kai.Ip) -> (
     reply:Host_Reply,error:authority.Error,
 ) {
-    l:=kai.match_fields(source)
-    if l.match_id=={} {return {},.Invalid_Argument}
-    if _,revoked:=authority.resolve(sv.backing.accounts,l.host_key);revoked {return {},.Unauthorized}
-    if device!=l.host_key {
-        if _,revoked:=authority.resolve(sv.backing.accounts,device);revoked {
+    id:=kai.Match_Id(l.match_id)
+    if id=={} {return {},.Invalid_Argument}
+    account,revoked:=authority.resolve(sv.backing.accounts,device)
+    if revoked {return {},.Unauthorized}
+    if host:=kai.Key(l.host_key);device!=host {
+        if _,inactive:=authority.resolve(sv.backing.accounts,host);inactive {
             return {},.Unauthorized
         }
     }
-    play,native:=source.(^wire.Play_Lease)
-    paths:wire.Play_Routes
-    if native {paths={play.route_count,play.routes}}
-    else {paths=match_paths(l.routes) or_return}
     s:=&sv.matches
     sync.mutex_lock(&s.lock)
     defer sync.mutex_unlock(&s.lock)
     now:=time.to_unix_seconds(time.now())
     live,spare:^Match_Live
     ip:=rate_ip(peer)
-    by_ip,by_release:=0,0
+    by_ip,by_account,by_release:=0,0,0
     for &x in s.live {
-        if x.id==l.match_id {live=&x;continue}
+        if x.id==id {live=&x;continue}
         if x.expires<=now {spare=&x;continue}
+        if kind!=.Announce {continue}
+        if x.account==account {by_account+=1}
         if x.ip==ip {by_ip+=1}
-        if x.game==l.game_id && x.release==l.release_id {by_release+=1}
+        if x.game==kai.Game_Id(l.game_id) && x.release==kai.Release_Id(l.release_id) {by_release+=1}
     }
     if live!=nil && l.seq<=live.seq {return {},.Stale}
-    if kind==.Match_Announce {
-        if !rate_take(&s.announces,ip,now,60,16) || by_ip>=8 || by_release>=64 {
+    if kind==.Announce {
+        if !rate_take(&s.announces,ip,now,60,16) || by_release>=512 ||
+           by_ip>=(account=={}?2:4) || account!={} && by_account>=4 {
             return {},.Busy
         }
         if live==nil {live=spare}
         if live==nil {return {},.Busy}
-        prior,_,e:=authority.match_read(sv.backing,l.match_id)
+        prior,_,e:=authority.match_read(sv.backing,id)
         if e!=.None && e!=.Missing {return {},e}
-        reply.invite_token=match_token(sv,l.match_id,e==.Missing?now:i64(prior.created_at))
-    } else if kind!=.Match_Close && live==nil {return {},.Missing}
+        reply.invite_token=match_token(sv,id,e==.Missing?now:i64(prior.created_at))
+    } else if kind!=.Close && live==nil {return {},.Missing}
     hash:=authority.secret_hash(reply.invite_token)
-    m:=authority.match_update(sv.backing,kind,source,now,hash) or_return
+    m:=authority.match_update(sv.backing,kind,l,now,hash) or_return
     reply.expires_at=m.expires_at
-    if kind==.Match_Close {
+    if kind==.Close {
         if live!=nil {live^={}}
         return
     }
@@ -167,12 +139,13 @@ match_host :: proc(sv:^Server,kind:kai.Msg,source:kai.Signed_Match,device:kai.Ke
         live.pending={}
     }
     live.id,live.epoch,live.expires=m.match_id,m.epoch,i64(m.expires_at)
-    if kind==.Match_Announce {
-        live.host_device,live.ip,live.game,live.release=device,ip,m.game_id,m.release_id
+    if kind==.Announce {
+        live.host_device,live.account,live.ip=device,account,ip
+        live.game,live.release=m.game_id,m.release_id
     }
     live.token_hash=m.invite_token_hash
-    if kind!=.Match_Poll {live.routes=paths}
-    if kind==.Match_Poll || !native && kind==.Match_Renew {
+    if kind!=.Poll {live.routes={l.route_count,l.routes}}
+    if kind==.Poll {
         for x in live.pending {
             if x.expires<=now || x.anonymous && m.guests_allowed==0 {continue}
             reply.poll.pending_guests[reply.poll.count]=x.guest
@@ -241,30 +214,4 @@ match_play :: proc(sv:^Server,q:wire.Play_Join,ip:kai.Ip,admit:^wire.Play_Admiss
         return
     }
     return {},.Missing
-}
-
-@(private)
-request_match :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
-    if kind==.Match_Join {
-        q:=kai.read_value(r,kai.Match_Request)
-        if !whole(r) {return false}
-        routes,err:=match_paths(q.guest.routes)
-        if err!=.None {return settle(se,id,err)}
-        join:=wire.Play_Join{q.token,wire.Key(q.guest.guest_key),routes}
-        admitted:wire.Play_Admission
-        _,e:=match_play(se.sv,join,kai.ip_of(se.c.remote.address),&admitted,se.key)
-        a:=kai.Match_Admission{admitted.ticket,kai.Key(admitted.host_dh),
-                               match_candidates(admitted.host_routes)}
-        if e==.Too_Large {return refuse(se,id,.Full,"match full")}
-        return settle(se,id,e,mem.ptr_to_bytes(&a))
-    }
-    l:=kai.read_value(r,kai.Match_Lease)
-    if !whole(r) {return false}
-    host,e:=match_host(se.sv,kind,&l,se.key,kai.ip_of(se.c.remote.address))
-    reply:=kai.Match_Reply{invite_token=host.invite_token,expires_at=host.expires_at,
-                           count=host.poll.count}
-    for g,i in host.poll.pending_guests[:host.poll.count] {
-        reply.pending_guests[i]={kai.Key(g.guest_key),match_candidates(g.paths)}
-    }
-    return settle(se,id,e,mem.ptr_to_bytes(&reply))
 }

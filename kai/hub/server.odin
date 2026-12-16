@@ -147,7 +147,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.staged=make(map[kai.Key]Stage_Usage,allocator)
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
-    if sv.matches.live,me=make([]Match_Live,256,allocator);me!=nil {
+    if sv.matches.live,me=make([]Match_Live,1024,allocator);me!=nil {
         return fail(sv,"memory ran out")
     }
     if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
@@ -669,7 +669,6 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     if kind>=.Account_Register && kind<=.Friend_Invites_Poll {
         return request_account(se,kind,id,r)
     }
-    if kind>=.Match_Announce && kind<=.Match_Poll {return request_match(se,kind,id,r)}
     if kind>=.Release_Upload_Begin && kind<=.Release_List {
         return request_release(se,kind,id,r)
     }

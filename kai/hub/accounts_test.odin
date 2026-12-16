@@ -1,5 +1,6 @@
 package hub
 
+import "base:runtime"
 import "core:fmt"
 import "core:net"
 import "core:os"
@@ -8,6 +9,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "mirai:store"
+import wire "mirai:net"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
@@ -201,28 +203,32 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     testing.expect_value(t,remote.account_device_revoke(&a,second.identity.key),kai.Error.None)
     _,denied=remote.release_get(&second,m.game_id)
     testing.expect(t,denied!=.None)
-    l:=kai.Match_Lease{match_id={0=4},game_id=m.game_id,release_id=m.release_id,host_dh={0=5},
+    l:=kai.Match_Lease{match_id={0=4},game_id=([16]u8)(m.game_id),
+        release_id=([16]u8)(m.release_id),host_dh={0=5},
         epoch=1,max_players=4,current_players=1,joining_open=1}
     host:=kai.identity_make()
-    kai.match_lease_sign(.Match_Announce,&l,&host)
-    reply,he:=remote.match_host(&a,.Match_Announce,&l)
-    if !testing.expect_value(t,he,kai.Error.None) {return}
-    q:=kai.Match_Request{token=reply.invite_token,guest={guest_key={0=6}}}
-    admission,je:=remote.match_join(&b,q)
+    kai.match_lease_sign(.Announce,&l,&host)
+    ip:=kai.ip_of(net.IP4_Loopback)
+    reply,he:=match_host(&sv,.Announce,&l,a.identity.key,ip)
+    if !testing.expect_value(t,he,authority.Error.None) {return}
+    q:=wire.Play_Join{invite_token=reply.invite_token,guest_dh={0=6}}
+    admission:wire.Play_Admission
+    _,je:=match_play(&sv,q,ip,&admission,b.identity.key)
     testing.expect(t,je==.None && admission.ticket.is_guest==0 &&
                    admission.ticket.account_id==([16]u8)(bob.user))
     invite :: proc(l:^remote.Session,user:kai.Principal_Id,m:kai.Match_Lease,token:[32]u8) -> kai.Error {
-        return remote.friend_match_invite(l,user,m.game_id,m.release_id,m.match_id,id_text(token),
-                                          time.to_unix_seconds(time.now())+60)
+        return remote.friend_match_invite(l,user,kai.Game_Id(m.game_id),
+            kai.Release_Id(m.release_id),kai.Match_Id(m.match_id),id_text(token),
+            time.to_unix_seconds(time.now())+60)
     }
-    testing.expect_value(t,invite(&a,bob.user,l,q.token),kai.Error.None)
+    testing.expect_value(t,invite(&a,bob.user,l,q.invite_token),kai.Error.None)
     incoming,ie:=remote.friend_invites_poll(&b)
     testing.expect(t,ie==.None && len(incoming)==1 && incoming[0].from_user==alice.user &&
-                   incoming[0].invite_token==id_text(q.token))
+                   incoming[0].invite_token==id_text(q.invite_token))
     sweep_online(&sv,time.to_unix_seconds(time.now())+61)
     n,ne:=sql_scalar(sv.accounts.db,"SELECT count(*) FROM friend_invites")
     testing.expect(t,ne==.None && n==0)
-    testing.expect_value(t,invite(&a,bob.user,l,q.token),kai.Error.None)
+    testing.expect_value(t,invite(&a,bob.user,l,q.invite_token),kai.Error.None)
     _,_,org_error:=remote.org_read(&b,org)
     testing.expect_value(t,org_error,kai.Error.Missing)
     _,_,repo_error:=remote.refs_read(&b,org,{0=1})
@@ -233,9 +239,9 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     incoming,ie=remote.friend_invites_poll(&b)
     testing.expect(t,ie==.None && len(incoming)==0)
     testing.expect_value(t,remote.friend_request(&b,"alice"),kai.Error.Unauthorized)
-    testing.expect_value(t,invite(&a,bob.user,l,q.token),kai.Error.Unauthorized)
-    _,join_error:=remote.match_join(&b,q)
-    testing.expect_value(t,join_error,kai.Error.Unauthorized)
+    testing.expect_value(t,invite(&a,bob.user,l,q.invite_token),kai.Error.Unauthorized)
+    _,join_error:=match_play(&sv,q,ip,&admission,b.identity.key)
+    testing.expect_value(t,join_error,authority.Error.Unauthorized)
     testing.expect_value(t,remote.friend_block(&a,bob.user,false),kai.Error.None)
     testing.expect_value(t,remote.friend_request(&b,"alice"),kai.Error.None)
     testing.expect_value(t,remote.friend_remove(&a,bob.user),kai.Error.None)
@@ -282,4 +288,51 @@ account_abuse_limits :: proc(t:^testing.T) {
     old,oe:=sql_scalar(sv.accounts.db,"SELECT count(*) FROM device_requests WHERE public_key=?",
                        kai.Key{0=10})
     testing.expect(t,oe==.None && old==0)
+}
+
+@(test)
+account_org_io_leaves_sqlite_available :: proc(t:^testing.T) {
+    sv:Server
+    if !rig_start(t,&sv,base.test_folder(t,"account-org-io")) {return}
+    defer server_stop(&sv)
+    key:=kai.Key{0=1}
+    admin:=authority.Member{key=key,name="Alice",device="Desktop"}
+    if !testing.expect_value(t,authority.org_create(sv.backing,{0=1},"Studio",admin,1),
+                             authority.Error.None) {return}
+    Probe :: struct {a:^Accounts,b:authority.Backing,reads:int}
+    probe:=Probe{a=&sv.accounts,b=sv.backing}
+    sv.backing.data=&probe
+    sv.backing.list=proc(data:rawptr,prefix:string,alloc:runtime.Allocator) -> (
+        []string,authority.Error,
+    ) {
+        b:=(^Probe)(data).b
+        return b.list(b.data,prefix,alloc)
+    }
+    sv.backing.get=proc(data:rawptr,name:string,alloc:runtime.Allocator) -> (
+        []u8,authority.Version,authority.Error,
+    ) {
+        p:=(^Probe)(data)
+        if !sync.mutex_try_lock(&p.a.lock) {return nil,{},.Busy}
+        begin:=sql_run(p.a.db,"BEGIN IMMEDIATE")
+        if begin==.None {sql_run(p.a.db,"ROLLBACK")}
+        sync.mutex_unlock(&p.a.lock)
+        if begin!=.None {return nil,{},begin}
+        p.reads+=1
+        return p.b.get(p.b.data,name,alloc)
+    }
+    defer sv.backing=probe.b
+    submit :: proc(sv:^Server,key:kai.Key,kind:kai.Msg,body:kai.Writer) -> authority.Error {
+        r:=kai.Reader{data=body.data[:]}
+        reply:=kai.writer_make(context.temp_allocator)
+        revoke:kai.Key
+        return account_transaction(sv,key,{},kind,&r,&reply,nil,&revoke)
+    }
+    body:=kai.writer_make(context.temp_allocator)
+    for value in ([3]string{"alice","Alice","Desktop"}) {kai.write_sized(&body,value)}
+    testing.expect_value(t,submit(&sv,key,.Account_Register,body),authority.Error.None)
+    body=kai.writer_make(context.temp_allocator)
+    kai.write_value(&body,key)
+    kai.write_value(&body,u8(1))
+    testing.expect_value(t,submit(&sv,key,.Account_Device_Revoke,body),authority.Error.Last_Admin)
+    testing.expect_value(t,probe.reads,2)
 }

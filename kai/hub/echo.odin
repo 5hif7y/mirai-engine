@@ -62,21 +62,34 @@ echo_stop :: proc(sv:^Server) {
 
 @(private)
 PLAY_ECHO_LIFE :: 5*time.Second
+@(private)
+PLAY_ECHO_PER_IP :: 4
 
 @(private)
 echo_issue :: proc(sv:^Server,ip:kai.Ip,out:^wire.Play_Echo_Token) -> bool {
     ec:=&sv.echo
     sync.mutex_lock(&ec.lock)
     defer sync.mutex_unlock(&ec.lock)
-    for &x in ec.play {
-        if x.token!={} && time.tick_since(x.issued)<PLAY_ECHO_LIFE {continue}
-        crypto.rand_bytes(out.token[:])
-        if out.token=={} {return false}
-        x={out.token,ip,time.tick_now()}
-        out.port=u16le(sv.port)
-        return true
+    now:=time.tick_now()
+    bucket:=rate_ip(ip)
+    slot,count:=0,0
+    for &x,i in ec.play {
+        if x.token=={} || time.tick_diff(x.issued,now)>=PLAY_ECHO_LIFE {
+            slot=i
+            continue
+        }
+        if rate_ip(x.ip)==bucket {
+            count+=1
+            if count>=PLAY_ECHO_PER_IP {return false}
+        }
+        victim:=&ec.play[slot]
+        if victim.token!={} && time.tick_diff(x.issued,victim.issued)>0 {slot=i}
     }
-    return false
+    crypto.rand_bytes(out.token[:])
+    if out.token=={} {return false}
+    ec.play[slot]={out.token,ip,now}
+    out.port=u16le(sv.port)
+    return true
 }
 
 @(private)

@@ -55,7 +55,7 @@ play_request :: proc(t:^testing.T,sv:^Server,path:string,body:="",want:=200,head
 }
 
 @(test)
-match_play_over_http_and_wire :: proc(t:^testing.T) {
+match_play_over_http_and_restart :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-match")
     opts:=Server_Options{http_addr="127.0.0.1:0",web_root=folder,release_open=true,
                          public_play="play.example.org:9000"}
@@ -88,15 +88,18 @@ match_play_over_http_and_wire :: proc(t:^testing.T) {
     play_request(t,&sv,"/server/key","",404)
     play_request(t,&sv,"/","",400,"Transfer-Encoding: chunked\r\n")
     play_request(t,&sv,"/","",400,"Content-Length: 0\r\n")
-    l:=kai.Match_Lease{match_id={0=3},game_id=m.game_id,release_id=m.release_id,host_dh={0=4},
+    l:=kai.Match_Lease{match_id={0=3},game_id=([16]u8)(m.game_id),
+        release_id=([16]u8)(m.release_id),host_dh={0=4},
         epoch=1,max_players=2,current_players=1,joining_open=1,guests_allowed=1}
-    l.routes[0]={kai.ip_of(net.IP4_Address{8,8,8,8}),9}
-    l.routes[1]={kai.ip_of(net.parse_address("2001:db8::1")),9}
-    kai.match_lease_sign(.Match_Announce,&l,&host)
-    announced,err:=remote.match_host(&p,.Match_Announce,&l)
-    if !testing.expect_value(t,err,kai.Error.None) {return}
-    q:=kai.Match_Request{token=announced.invite_token,guest={guest_key={0=7}}}
-    url:=fmt.tprintf("/api/v1/play/%s",id_text(q.token))
+    l.route_count=2
+    l.routes[0]=wire.address_from_endpoint({net.IP4_Address{8,8,8,8},9})
+    l.routes[1]=wire.address_from_endpoint({net.parse_address("2001:db8::1"),9})
+    ip:=kai.ip_of(net.IP4_Loopback)
+    kai.match_lease_sign(.Announce,&l,&host)
+    announced,err:=match_host(&sv,.Announce,&l,p.identity.key,ip)
+    if !testing.expect_value(t,err,authority.Error.None) {return}
+    q:=wire.Play_Join{invite_token=announced.invite_token,guest_dh={0=7}}
+    url:=fmt.tprintf("/api/v1/play/%s",id_text(q.invite_token))
     for op in ([3]string{"announce","renew","close"}) {
         play_request(t,&sv,fmt.tprintf("/api/v1/matches/%s",op),"{}",400)
     }
@@ -109,38 +112,37 @@ match_play_over_http_and_wire :: proc(t:^testing.T) {
     }
     testing.expect(t,json.unmarshal_string(status,&pre,.JSON,context.temp_allocator)==nil &&
         pre.active && pre.route_hints.has_ipv4 && pre.route_hints.has_ipv6 &&
-        pre.route_hints.has_mapped && pre.token==id_text(q.token) &&
+        pre.route_hints.has_mapped && pre.token==id_text(q.invite_token) &&
         pre.hub_key==id_text(sv.identity.key))
     code,decoded:=wire.play_code_decode(pre.join_code)
     testing.expect(t,decoded && code.hub_key==wire.Key(sv.identity.key) &&
-        base.text_get(code.service[:])==opts.public_play && code.token==q.token)
-    kai.match_lease_sign(.Match_Poll,&l,&host)
-    poll,pe:=remote.match_host(&p,.Match_Poll,&l)
-    testing.expect(t,pe==.None && poll.count==0)
-    _,replayed:=remote.match_host(&p,.Match_Poll,&l)
-    testing.expect_value(t,replayed,kai.Error.Stale)
-    a,ae:=remote.match_join(&p,q)
-    testing.expect(t,ae==.None && a.host_dh==l.host_dh && a.host_routes==l.routes)
+        base.text_get(code.service[:])==opts.public_play && code.token==q.invite_token)
+    a:wire.Play_Admission
+    _,ae:=match_play(&sv,q,ip,&a)
+    testing.expect(t,ae==.None && a.host_dh==l.host_dh && a.host_routes.routes==l.routes)
     ticket:=a.ticket
     l.current_players=2
-    kai.match_lease_sign(.Match_Renew,&l,&host)
-    pending,re:=remote.match_host(&p,.Match_Renew,&l)
-    testing.expect(t,re==.None && pending.count==1 &&
-                   pending.pending_guests[0].guest_key==q.guest.guest_key)
-    _,full:=remote.match_join(&p,q)
-    testing.expect_value(t,full,kai.Error.No_Space)
+    kai.match_lease_sign(.Renew,&l,&host)
+    _,re:=match_host(&sv,.Renew,&l,p.identity.key,ip)
+    testing.expect_value(t,re,authority.Error.None)
+    kai.match_lease_sign(.Poll,&l,&host)
+    pending,pe:=match_host(&sv,.Poll,&l,p.identity.key,ip)
+    testing.expect(t,pe==.None && pending.poll.count==1 &&
+                   pending.poll.pending_guests[0].guest_key==q.guest_dh)
+    _,full:=match_play(&sv,q,ip,&a)
+    testing.expect_value(t,full,authority.Error.Too_Large)
     l.current_players,l.guests_allowed=1,0
-    kai.match_lease_sign(.Match_Renew,&l,&host)
-    _,re=remote.match_host(&p,.Match_Renew,&l)
-    testing.expect_value(t,re,kai.Error.None)
-    _,forbidden:=remote.match_join(&p,q)
-    testing.expect_value(t,forbidden,kai.Error.Unauthorized)
+    kai.match_lease_sign(.Renew,&l,&host)
+    _,re=match_host(&sv,.Renew,&l,p.identity.key,ip)
+    testing.expect_value(t,re,authority.Error.None)
+    _,forbidden:=match_play(&sv,q,ip,&a)
+    testing.expect_value(t,forbidden,authority.Error.Unauthorized)
     m.release_id={0=8}
     kai.release_manifest_sign(&m,&owner)
     testing.expect_value(t,remote.release_publish(&p,&m,{nil}),kai.Error.None)
     testing.expect(t,strings.contains(play_request(t,&sv,game),id_text(m.release_id)))
     testing.expect(t,strings.contains(play_request(t,&sv,url),id_text(l.release_id)))
-    x,xe:=authority.release_get(sv.backing,m.game_id,{},l.release_id)
+    x,xe:=authority.release_get(sv.backing,m.game_id,{},kai.Release_Id(l.release_id))
     testing.expect(t,xe==.None && i64(x.pinned_until)>=i64(ticket.expires_at)*1_000_000_000)
     restart :: proc(t:^testing.T,sv:^Server,p:^remote.Session,folder:string,opts:Server_Options,
                     running:^bool) -> bool {
@@ -154,25 +156,26 @@ match_play_over_http_and_wire :: proc(t:^testing.T) {
     }
     if !restart(t,&sv,&p,folder,opts,&running) {return}
     play_request(t,&sv,url,"",404)
-    kai.match_lease_sign(.Match_Announce,&l,&owner)
-    _,wrong:=remote.match_host(&p,.Match_Announce,&l)
-    testing.expect_value(t,wrong,kai.Error.Unauthorized)
+    kai.match_lease_sign(.Announce,&l,&owner)
+    _,wrong:=match_host(&sv,.Announce,&l,p.identity.key,ip)
+    testing.expect_value(t,wrong,authority.Error.Unauthorized)
     l.guests_allowed=1
-    kai.match_lease_sign(.Match_Announce,&l,&host)
-    recovered,ce:=remote.match_host(&p,.Match_Announce,&l)
-    testing.expect(t,ce==.None && recovered.invite_token==q.token)
+    kai.match_lease_sign(.Announce,&l,&host)
+    recovered,ce:=match_host(&sv,.Announce,&l,p.identity.key,ip)
+    testing.expect(t,ce==.None && recovered.invite_token==q.invite_token)
     play_request(t,&sv,url)
     l.revoke=1
-    kai.match_lease_sign(.Match_Close,&l,&host)
-    _,closed:=remote.match_host(&p,.Match_Close,&l)
-    testing.expect_value(t,closed,kai.Error.None)
+    kai.match_lease_sign(.Close,&l,&host)
+    _,closed:=match_host(&sv,.Close,&l,p.identity.key,ip)
+    testing.expect_value(t,closed,authority.Error.None)
     play_request(t,&sv,url,"",404)
     if !restart(t,&sv,&p,folder,opts,&running) {return}
-    kai.match_lease_sign(.Match_Announce,&l,&host)
-    _,gone:=remote.match_host(&p,.Match_Announce,&l)
-    testing.expect(t,gone!=.None)
+    l.revoke=0
+    kai.match_lease_sign(.Announce,&l,&host)
+    _,gone:=match_host(&sv,.Announce,&l,p.identity.key,ip)
+    testing.expect_value(t,gone,authority.Error.Gone)
     server_sweep(&sv,time.time_add(time.now(),2*time.Hour))
-    _,_,swept:=authority.match_read(sv.backing,l.match_id)
+    _,_,swept:=authority.match_read(sv.backing,kai.Match_Id(l.match_id))
     testing.expect_value(t,swept,authority.Error.Missing)
     testing.expect_value(t,authority.release_set_visibility(sv.backing,m.game_id,owner.key,
                           .Private),authority.Error.None)
@@ -228,24 +231,26 @@ match_announce_capacity_and_expiry :: proc(t:^testing.T) {
     testing.expect_value(t,kai.release_manifest_sign(&m,&host),kai.Error.None)
     testing.expect_value(t,authority.release_publish(sv.backing,host.key,&m,{{0=1}}),
                          authority.Error.None)
-    l:=kai.Match_Lease{game_id=m.game_id,release_id=m.release_id,host_dh={0=1},
-                       epoch=1,max_players=2,joining_open=1}
-    for i in 0..<64 {
-        l.match_id={0=u8(i+1)}
-        kai.match_lease_sign(.Match_Announce,&l,&host)
-        ip:=kai.ip_of(net.IP4_Address{192,0,2,u8(i/8+1)})
-        _,e:=match_host(&sv,.Match_Announce,&l,host.key,ip)
+    l:=kai.Match_Lease{game_id=([16]u8)(m.game_id),
+        release_id=([16]u8)(m.release_id),host_dh={0=1},
+        epoch=1,max_players=2,joining_open=1}
+    testing.expect_value(t,len(sv.matches.live),1024)
+    for i in 0..<512 {
+        l.match_id={0=u8(i+1),1=u8((i+1)>>8)}
+        kai.match_lease_sign(.Announce,&l,&host)
+        ip:=kai.ip_of(net.IP4_Address{192,0,2,u8(i/2)})
+        _,e:=match_host(&sv,.Announce,&l,host.key,ip)
         if !testing.expect_value(t,e,authority.Error.None) {return}
-        if i==7 {
-            l.match_id={0=99}
-            kai.match_lease_sign(.Match_Announce,&l,&host)
-            _,busy:=match_host(&sv,.Match_Announce,&l,host.key,ip)
+        if i==1 {
+            l.match_id={0=99,1=3}
+            kai.match_lease_sign(.Announce,&l,&host)
+            _,busy:=match_host(&sv,.Announce,&l,host.key,ip)
             testing.expect_value(t,busy,authority.Error.Busy)
         }
     }
-    l.match_id={0=99}
-    kai.match_lease_sign(.Match_Announce,&l,&host)
-    _,full:=match_host(&sv,.Match_Announce,&l,host.key,kai.ip_of(net.IP4_Loopback))
+    l.match_id={0=99,1=3}
+    kai.match_lease_sign(.Announce,&l,&host)
+    _,full:=match_host(&sv,.Announce,&l,host.key,kai.ip_of(net.IP4_Loopback))
     testing.expect_value(t,full,authority.Error.Busy)
     now:=time.to_unix_seconds(time.now())
     sweep_online(&sv,now+100)
@@ -254,10 +259,37 @@ match_announce_capacity_and_expiry :: proc(t:^testing.T) {
     sweep_online(&sv,now+4000)
     _,_,gone:=authority.match_read(sv.backing,{0=1})
     testing.expect_value(t,gone,authority.Error.Missing)
+    a,b,paired:remote.Session
+    for session in ([3]^remote.Session{&a,&b,&paired}) {
+        if !testing.expect_value(t,remote.session_open_guest(session,rig_name(&sv)),
+                                 kai.Error.None) {return}
+    }
+    defer remote.session_close(&a)
+    defer remote.session_close(&b)
+    defer remote.session_close(&paired)
+    alice,ae:=remote.account_register(&a,"alice","Alice","Desktop")
+    _,be:=remote.account_register(&b,"bob","Bob","Desktop")
+    if !testing.expect(t,ae==.None && be==.None) {return}
+    if !testing.expect_value(t,remote.account_recover(&paired,"alice",alice.recovery_codes[0],
+                                                      "Other"),kai.Error.None) {return}
+    home:=kai.ip_of(net.parse_address("2001:db8::1"))
+    away:=kai.ip_of(net.parse_address("2001:db8:1::1"))
+    Case :: struct {device:kai.Key,ip:kai.Ip,want:authority.Error}
+    for c,i in ([]Case{
+        {a.identity.key,home,.None},{a.identity.key,home,.None},
+        {a.identity.key,home,.None},{a.identity.key,home,.None},
+        {paired.identity.key,away,.Busy},{b.identity.key,home,.Busy},
+        {b.identity.key,away,.None},
+    }) {
+        l.match_id={0=u8(i+1),1=4}
+        kai.match_lease_sign(.Announce,&l,&host)
+        _,e:=match_host(&sv,.Announce,&l,c.device,c.ip)
+        testing.expect_value(t,e,c.want)
+    }
     for i in 0..<16 {
-        l.match_id={0=100}
-        kai.match_lease_sign(.Match_Announce,&l,&host)
-        reply,e:=match_host(&sv,.Match_Announce,&l,host.key,kai.ip_of(net.IP4_Loopback))
+        l.match_id={0=100,1=3}
+        kai.match_lease_sign(.Announce,&l,&host)
+        reply,e:=match_host(&sv,.Announce,&l,host.key,kai.ip_of(net.IP4_Loopback))
         if i==0 && e==.None {
             stalled_downloads(t,&sv,m.game_id,m.release_id,reply.invite_token)
         }
@@ -279,25 +311,33 @@ stalled_downloads :: proc(t:^testing.T,sv:^Server,game:kai.Game_Id,release:kai.R
     }
     sv.options.http_addr="127.0.0.1:0"
     sv.options.public_play="example.org:9000"
+    sv.options.trusted_proxy=kai.ip_of(net.IP4_Loopback)
     if !testing.expect(t,http_start(sv)) {return}
     sync.mutex_lock(&sv.release_lock)
     defer sync.mutex_unlock(&sv.release_lock)
     path:=fmt.tprintf("/api/v1/games/%s/releases/%s/artifacts/linux_x86_64",
                       id_text(game),id_text(release))
-    req:=fmt.tprintf("GET %s HTTP/1.1\r\nHost: example.org\r\n\r\n",path)
     sockets:[len(sv.http.downloads)]net.TCP_Socket
     n:=0
     defer {for s in sockets[:n] {net.close(s)}}
-    for &socket in sockets {
+    testing.expect_value(t,len(sockets),16)
+    for &socket,i in sockets {
+        if i==2 {play_request(t,sv,path,"",503,"X-Forwarded-For: 2001:db8::99\r\n")}
+        req:=fmt.tprintf("GET %s HTTP/1.1\r\nHost: example.org\r\n"+
+            "X-Forwarded-For: 2001:db8:%d::%d\r\n\r\n",path,i/2,i+1)
         s,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,sv.http.port})
         if !testing.expect(t,e==nil) {return}
         socket=s
         n+=1
         net.set_option(s,.Receive_Timeout,3*time.Second)
         if !testing.expect(t,kai.raw_send(s,transmute([]u8)req)) {return}
-        header:[1]u8
-        count,re:=net.recv_tcp(s,header[:])
-        if !testing.expect(t,re==nil && count==1) {return}
+        header:[12]u8
+        for at:=0;at<len(header); {
+            count,re:=net.recv_tcp(s,header[at:])
+            if !testing.expect(t,re==nil && count>0) {return}
+            at+=count
+        }
+        if !testing.expect_value(t,string(header[:]),"HTTP/1.1 200") {return}
     }
     play_request(t,sv,path,"",503)
     play_request(t,sv,fmt.tprintf("/api/v1/play/%s",id_text(token)))

@@ -92,11 +92,10 @@ release_pilot :: proc(t:^testing.T) {
     testing.expect(t,le==.None && head==m.release_id && len(ids)==2)
     testing.expect_value(t,remote.release_rollback(&p,m.game_id,first),kai.Error.None)
     testing.expect_value(t,remote.release_rollback(&p,m.game_id,m.release_id),kai.Error.None)
-    testing.expect_value(t,remote.release_rollback(&p,m.game_id,first),kai.Error.None)
-    testing.expect_value(t,remote.release_commit(&p,&m),kai.Error.None)
     forward,fo:=remote.release_get(&p,m.game_id)
     testing.expect(t,fo==.None && forward.release_id==m.release_id)
     testing.expect_value(t,remote.release_rollback(&p,m.game_id,first),kai.Error.None)
+    testing.expect_value(t,remote.release_commit(&p,&m),kai.Error.None)
     previous,pe:=remote.release_get(&p,m.game_id)
     testing.expect(t,pe==.None && previous.release_id==first)
     testing.expect_value(t,authority.release_set_visibility(sv.backing,m.game_id,owner.key,.Public),
@@ -141,14 +140,14 @@ release_stage_limits_and_sweep :: proc(t:^testing.T) {
     }
     remote.session_close(&p)
     server_stop(&sv)
-    if !rig_start(t,&sv,folder,{release_open=true,release_max_bytes=STAGE_BYTES}) {return}
+    if !rig_start(t,&sv,folder,{release_open=true,release_max_bytes=kai.RELEASE_BYTES_MAX}) {return}
     defer server_stop(&sv)
     if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
     defer remote.session_close(&p)
     _,_,started:=remote.release_upload_begin(&p,{0=1},2)
     testing.expect_value(t,started,kai.Error.None)
     testing.expect_value(t,remote.release_upload_chunk(&p,0,{1}),kai.Error.None)
-    _,_,over:=remote.release_upload_begin(&p,{0=2},STAGE_BYTES)
+    _,_,over:=remote.release_upload_begin(&p,{0=2},kai.RELEASE_BYTES_MAX)
     testing.expect_value(t,over,kai.Error.No_Space)
     key:=Object_Key{owner.key,{0=1}}
     path:=object_path(&sv,key,true)
@@ -161,6 +160,6 @@ release_stage_limits_and_sweep :: proc(t:^testing.T) {
     delete_key(&sv.sealing,key)
     sweep_online(&sv,later)
     testing.expect(t,!os.exists(path))
-    _,_,ok:=remote.release_upload_begin(&p,{0=2},STAGE_BYTES)
+    _,_,ok:=remote.release_upload_begin(&p,{0=2},kai.RELEASE_BYTES_MAX)
     testing.expect_value(t,ok,kai.Error.None)
 }

@@ -24,7 +24,8 @@ STAGE_BYTES :: 4<<30
 @(private)
 stage_room :: proc(sv:^Server,key:kai.Key,extra:i64,create:bool) -> kai.Refusal {
     usage:=sv.staged[key]
-    if extra>STAGE_BYTES-usage.bytes || create && usage.files>=256 {return .Full}
+    limit:=max(i64(STAGE_BYTES),sv.options.release_max_bytes)
+    if extra>limit-usage.bytes || create && usage.files>=256 {return .Full}
     return .None
 }
 

@@ -42,12 +42,16 @@ release_conditional_history :: proc(t:^testing.T) {
     testing.expect_value(t,release_publish(b,owner.key,&m,nil),Error.Missing)
     testing.expect_value(t,release_publish(b,stranger.key,&m,proof),Error.Unauthorized)
     testing.expect_value(t,release_publish(b,owner.key,&m,proof),Error.None)
+    first:=m
     m.release_id={0=3}
     testing.expect_value(t,kai.release_manifest_sign(&m,&stranger),kai.Error.None)
     testing.expect_value(t,release_publish(b,stranger.key,&m,proof),Error.Unauthorized)
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
     s.conflict=true
     testing.expect_value(t,release_publish(b,owner.key,&m,proof),Error.None)
+    version:=s.version
+    testing.expect_value(t,release_publish(b,owner.key,&first,proof),Error.None)
+    testing.expect_value(t,s.version,version)
     testing.expect_value(t,release_pin(b,s.game,s.owner,s.first,50),Error.None)
     held,e:=release_get(b,s.game,s.owner,s.first)
     testing.expect(t,e==.None && held.pinned_until==100)
@@ -55,7 +59,7 @@ release_conditional_history :: proc(t:^testing.T) {
     testing.expect_value(t,release_rollback(b,s.game,s.owner,s.first),Error.None)
     testing.expect_value(t,release_publish(b,owner.key,&m,proof),Error.None)
     d,de:=release_read(b,s.game)
-    testing.expect(t,de==.None && d.head==m.release_id && d.previous_head==s.first &&
+    testing.expect(t,de==.None && d.head==s.first && d.previous_head==m.release_id &&
                      len(d.releases)==2 && d.publisher==kai.release_principal(owner.key))
     testing.expect_value(t,release_rollback(b,s.game,s.owner,s.first),Error.None)
     testing.expect_value(t,release_rollback(b,s.game,s.owner,m.release_id),Error.None)

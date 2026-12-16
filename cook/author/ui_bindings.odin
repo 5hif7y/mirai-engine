@@ -547,11 +547,9 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         }
         problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=ui.bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
         if failure.simple_path {problem.reason={}}
-        if failure.template && problem.reason[0]==0 {
-            ui.tree_text_set(problem.reason[:],fmt.tprintf("cannot resolve text '%s'",ui.tree_text(&tree,node,texts,"")))
-        }
         if catalog.problem!="" {ui.tree_text_set(problem.reason[:],catalog.problem)}
-        if !failure.template {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
+        if failure.template {ui.tree_text_set(problem.path[:],ui.tree_text(&tree,node,texts,""))}
+        else {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.
         at:=0
         for n,row in linked.nodes {
@@ -642,6 +640,7 @@ bind_problem_text :: proc(a:Assets,problem:^Bind_Problem) -> string {
     case .Name:         return fmt.tprintf("%s: %s",file,serial.text_field(problem.path[:]))
     case .Template:
         if problem.reason[0]!=0 {return fmt.tprintf("%s: node '%s': %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.reason[:]))}
+        if problem.path[0]!=0 {return fmt.tprintf("%s: node '%s': cannot resolve text '%s'",file,serial.text_field(problem.name[:]),serial.text_field(problem.path[:]))}
         return fmt.tprintf("%s: node '%s' has a text expression the game cannot resolve",file,serial.text_field(problem.name[:]))
     case .Path:
     }

@@ -1,7 +1,7 @@
 # Styles, tokens and shared components
 
 A [UI document](writing-ui.md) resolves styles at load time. Inspect `assets/menu/theme.ui`
-or start with [three complete looks](look.md). [Responsive rules](layout.md) adapt to the space.
+or start with [complete examples](look.md). [Responsive rules](layout.md) adapt to the space.
 
 ## Tokens and styles
 

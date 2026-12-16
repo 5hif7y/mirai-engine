@@ -15,7 +15,8 @@ and extend them with [ui.write](ui/writing-ui.md); do not write another menu sys
 
 ## Map
 
-- Three complete looks for a tactical HUD, a mesh console and a soft card: [look.md](ui/look.md).
+- [Choose a UI tool](ui/capabilities.md) for player modes, clocks, camera views and prompts.
+- [Race clock and journal](ui/pace.md) or [tactical HUD, console and discovery card](ui/look.md).
 - Inline SVG icons, fields, tabs and split panes: [controls.md](ui/controls.md).
 - Restyle the menus, add a page, a button or an option, apply and save settings:
   [menus-settings.md](ui/menus-settings.md).

@@ -44,6 +44,7 @@ import wire "mirai:net"
 
 @(private) INTERPOLATION_DEPTH :: 32
 @(private) REPLICA_EXTRAPOLATION :: 0.1 // seconds an interpolated replica goes on with its last velocity when its states run out
+@(private) REPLICA_REST :: 1 // seconds between two states of a replica past which it was at rest, not published less often
 @(private) SWITCH_HALF_LIFE :: 0.2 // seconds in which what a replica that changed timeline was drawn off by halves
 
 @(private)
@@ -234,7 +235,7 @@ client_init :: proc(s:^Net_Session,w:core.World_Ref,allocator:runtime.Allocator)
     c.record_free_count=d.predicted_capacity
     if !history_make(s,w,c,wire.host_history(&s.host)) {return false}
     if c.sample,error=runtime.mem_alloc_bytes(sample_size(c),align_of(Sample),allocator);error!=nil {return false}
-    return wire.interpolation_init(&c.interpolation,{state_size=sample_size(c),capacity=d.max_objects,depth=INTERPOLATION_DEPTH,allocator=allocator})==.None
+    return wire.interpolation_init(&c.interpolation,{state_size=sample_size(c),capacity=d.max_objects,depth=INTERPOLATION_DEPTH,rest=REPLICA_REST*s.host.desc.tick_rate,allocator=allocator})==.None
 }
 
 @(private)
@@ -357,8 +358,9 @@ replica_state :: proc(s:^Net_Session,r:^Replica,command:^wire.Command) {
     jump:=r.pose.jump
     wire.object_read(&s.host,command,0,&r.pose,max(u64))
     if jump!=r.pose.jump && !r.waits && r.mode!=.Here {
+        // How far behind it is shown stays: its states come as far apart after the jump as before it.
         if r.samples>=0 {wire.interpolation_clear(&s.client.interpolation,int(r.samples))}
-        r.shown_set,r.delay=false,-1
+        r.shown_set=false
         r.jumped,s.client.jumps_pending=true,true
         wire.smoothing_init(&r.smoothing)
     }
@@ -723,9 +725,13 @@ replica_sample :: proc(s:^Net_Session,r:^Replica,mask:u64) {
     before,tick,kept:=wire.interpolation_newest(&c.interpolation,int(r.samples))
     if kept && net_type(s,r.type).motion<0 && i32(r.tick-tick)>0 {
         last:=(^Sample)(raw_data(before))
-        seconds:=f32(r.tick-tick)/f32(s.host.desc.tick_rate)
-        sample.motion.linear=(r.pose.position-last.pose.position)/seconds
-        sample.motion.angular=rotation_rate(last.pose.rotation,r.pose.rotation,seconds)
+        moved:=r.pose.position-last.pose.position
+        // Farther than a correction slides, it was put there (a Transform written without core.place): no speed to go on with.
+        if linalg.length2(moved)<=wire.SNAP_DISTANCE*wire.SNAP_DISTANCE {
+            seconds:=f32(r.tick-tick)/f32(s.host.desc.tick_rate)
+            sample.motion.linear=moved/seconds
+            sample.motion.angular=rotation_rate(last.pose.rotation,r.pose.rotation,seconds)
+        }
     }
     copy(sample_words(c,c.sample),replica_words(s,r))
     if kept && tick==r.tick {

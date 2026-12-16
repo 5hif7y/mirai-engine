@@ -3,6 +3,7 @@ package build
 import "base:runtime"
 import "core:fmt"
 import cmath "core:math"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -706,9 +707,14 @@ cook_summary_omits_dropped_assets_unless_verbose :: proc(t:^testing.T) {
 
 @(test)
 asset_only_plugins_ship_reachable_controls_fonts_and_selected_prompts :: proc(t:^testing.T) {
-    context.allocator=context.temp_allocator
+    // Before the arena: the cleanups of the test outlive it.
     folder:=base.test_folder(t,"cook-assets-only")
     if folder=="" {return}
+    // The report of the cook is not of the temporary memory the cook itself scopes on this thread.
+    arena:virtual.Arena
+    if !testing.expect(t,virtual.arena_init_growing(&arena)==nil) {return}
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
     engine,root:=fixture_write(t,folder,[][2]string{
         {"game/project.mirai",`{"name":"Menus","plugins":["fonts","ui_controls","prompts_kenney"]}`},
         {"game/assets/menu.ui",`{"version":1,"id":"00000000000000010000000000000010",
@@ -735,7 +741,8 @@ asset_only_plugins_ship_reachable_controls_fonts_and_selected_prompts :: proc(t:
         testing.expect_value(t,asset.font_save(path,&types,{id={2,u64(i+1)},file=FACE}),asset.Error.None)
     }
     prompts:=project.path(engine,"plugins/prompts_kenney/assets")
-    texture_write(t,&types,project.path(prompts,"pad.tex"),ICON,{.Srgb})
+    // In blocks already: the cook lays it out without the GPU, which this file never reaches.
+    texture_write(t,&types,project.path(prompts,"pad.tex"),ICON,{.Srgb},false,.BC1)
     images:=[1]asset.Prompt_Image{{input=1,texture=ICON,uv={0,0,1,1},aspect=1}}
     for name,i in ([]string{"pad.prompts","other.prompts"}) {
         testing.expect_value(t,asset.prompts_save(project.path(prompts,name),&types,

@@ -3,7 +3,7 @@ name: mirai-plugins
 description: The Mirai plugin system - manifests (`plugin.mirai`), the runtime and editor parts,
   dependencies and order, plugins from git and the catalog (`cook/install`, `mirai plugin`) - and
   the tool, physics add-on and renderer plugins `paint`, `physics_cache`, `ragdoll`, `playtest`,
-  `previews`, `tracy`, `ui_inspector`, `prompts_kenney`, `decals`, `deform`, `cloth`,
+  `previews`, `tracy`, `ui_inspector`, `instruments`, `prompts_kenney`, `decals`, `deform`, `cloth`,
   `hair_strands`, `monitors`, `portals` (also mirrors), `fog`, `fsr` and `lens`.
   Use when creating, changing, splitting, installing or publishing a plugin, when a plugin must
   extend the engine or integrate with the project world, or when working on one of those plugins.
@@ -59,6 +59,8 @@ project world. Layout, manifests and build:
   [setup by API](references/ragdoll.md#setup-by-api),
   [state and errors](references/ragdoll.md#state-and-errors) and
   [order and memory](references/ragdoll.md#order-and-memory)
+- `instruments` (style-driven game UI gauges, compass, scale, radar, waveform, progress ring
+  and status light): [binding and painting](references/instruments.md#binding-and-painting)
 - `ui_inspector` (`.ui` document, paths and the `ui.*` API):
   [document](references/ui-inspector.md#document), [paths](references/ui-inspector.md#paths),
   [API](references/ui-inspector.md#api) and

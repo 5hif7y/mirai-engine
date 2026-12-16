@@ -31,11 +31,14 @@ import phys "plugins:physics/runtime"
 Vehicle_Action :: enum u8 {Throttle,Steer,Rise}
 
 vehicle_action_defaults :: proc "contextless" () -> [Vehicle_Action]inp.Action_Bindings {
-    return {
-        .Throttle=inp.action_default_in(VEHICLE_CONTEXT,.Axis,inp.binding_key_axis(.S,.W),inp.binding_gamepad_axis(.Left_Y)),
-        .Steer=inp.action_default_in(VEHICLE_CONTEXT,.Axis,inp.binding_key_axis(.A,.D),inp.binding_gamepad_axis(.Left_X)),
-        .Rise=inp.action_default_in(VEHICLE_CONTEXT,.Axis,inp.binding_key_axis(.C,.Space),inp.binding_gamepad_axis(.Right_Trigger),inp.binding_gamepad_axis(.Left_Trigger,-1)),
+    defaults:=[Vehicle_Action]inp.Action_Bindings{
+        .Throttle=inp.axis(.S,.W,.Left_Y),
+        .Steer=inp.axis(.A,.D,.Left_X),
+        .Rise=inp.axis(.C,.Space,.Right_Trigger),
     }
+    defaults[.Rise].bindings[2]=inp.binding_gamepad_axis(.Left_Trigger,-1)
+    for &action in defaults {action.input_context=VEHICLE_CONTEXT}
+    return defaults
 }
 
 Vehicle_Facing :: enum u8 {

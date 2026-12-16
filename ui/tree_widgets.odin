@@ -3,8 +3,20 @@ package ui
 import "core:math"
 import "core:strconv"
 import "core:strings"
+import "core:unicode"
 import "core:unicode/utf8"
 import "mirai:std/base"
+
+// Registered actions use lowercase enum member names, retaining underscores.
+@(private)
+prompt_action :: proc (name:string) -> u64 {
+    hash:=base.HASH_SEED
+    for c in name {
+        bytes,n:=utf8.encode_rune(unicode.to_lower(c))
+        hash=base.name_hash(string(bytes[:n]),hash)
+    }
+    return hash
+}
 
 // What each kind of node of a tree builds when it holds no other nodes, how
 // a node takes part in navigation and how it is dragged and dropped. The
@@ -123,7 +135,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
         if bound.action.bound {
             name:=bound_name(values,local_at(bound.action,copy))
             if name=="" {return}
-            action=base.name_hash(name)
+            action=prompt_action(name)
         }
         prompt(ctx,node_id,action,style.text,node.layout)
         if node.hold>0 && ctx.game.action!=nil {

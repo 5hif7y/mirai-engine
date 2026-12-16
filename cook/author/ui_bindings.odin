@@ -399,7 +399,6 @@ path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:ui.Bind
 // The sources of the world of the editor for ui.tree_instance_init: by
 // name, in a schema of their own, made again when the world is another.
 Bind_Types :: struct {
-    audit:^Ui_Audit,
     schema:serial.Schema,
     ready:bool,
     info:^core.World_Info,
@@ -489,12 +488,37 @@ Bind_Problem :: struct {
     path:[ui.TREE_PATH_CAPACITY]u8, // Path: what it binds; Widget, Load and Name: why
 }
 
+@(private)
+Checked_Interface :: struct {
+    linked:ui.Tree_Data,
+    tree:ui.Widget_Tree,
+    instance:ui.Tree_Instance,
+    ready:bool,
+}
+
+@(private)
+checked_interface_destroy :: proc(c:^Checked_Interface) {
+    if c.ready {ui.tree_instance_destroy(&c.instance)}
+    if c.tree.allocator.procedure!=nil {ui.tree_destroy(&c.tree)}
+}
+
 // Checks the records of a .ui, linked with the widgets they use (imports, as
 // host.ui_tree_imports gives them): what fails goes to out, each binding the
 // game does not have once. Returns how many.
 bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,
                    data:ui.Tree_Data,imports:[]ui.Tree_Data,imported:bool,out:[]Bind_Problem,
                    id:base.Asset_Id={},warnings:io.Writer={},check_actions:=false) -> (count:int) {
+    checked:Checked_Interface
+    defer checked_interface_destroy(&checked)
+    return interface_prepare(&checked,types,allocator,a,info,data,imports,imported,out,id,
+                             warnings,check_actions,nil)
+}
+
+@(private)
+interface_prepare :: proc(c:^Checked_Interface,types:^Bind_Types,allocator:runtime.Allocator,
+                          a:Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,
+                          imported:bool,out:[]Bind_Problem,id:base.Asset_Id,warnings:io.Writer,
+                          check_actions:bool,texts:^base.Texts) -> (count:int) {
     if len(out)==0 {return}
     fail :: proc(out:[]Bind_Problem,fault:Bind_Fault,why:string) -> int {
         out[0]={row=-1,use=-1,node=-1,fault=fault}
@@ -506,13 +530,13 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
     data.provider_roots=host.ui_bind_roots(info)
     linked,linked_ok:=ui.tree_link(data,imports)
     if !linked_ok {return fail(out,.Widget,"a widget it uses has no single root")}
-    tree:ui.Widget_Tree
+    c.linked=linked
+    tree:=&c.tree
     textures:=make([]u32,len(linked.images),context.temp_allocator)
     fonts:=make([]u8,len(linked.fonts),context.temp_allocator)
-    if !ui.tree_load(&tree,linked,{textures=textures,fonts=fonts},context.temp_allocator) {return fail(out,.Load,load_why(a,data,imports))}
-    defer ui.tree_destroy(&tree)
-    if warnings.procedure!=nil {style_warnings(warnings,doc_path(a,id),data.style_infos,linked,&tree)}
-    if check_actions && info!=nil {count=action_names_check(info,linked,&tree,out)}
+    if !ui.tree_load(tree,linked,{textures=textures,fonts=fonts},context.temp_allocator) {return fail(out,.Load,load_why(a,data,imports))}
+    if warnings.procedure!=nil {style_warnings(warnings,doc_path(a,id),data.style_infos,linked,tree)}
+    if check_actions && info!=nil {count=action_names_check(info,linked,tree,out)}
     host_of:=bind_types_host(types,info,allocator)
     local:=Bind_Rows{assets=a}
     previous:=types.rows
@@ -527,29 +551,25 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
             if a.registry.files[at].kind==asset.KIND_UI {widget=true;break}
         }
     }
-    texts:^base.Texts
-    if types.audit!=nil {texts=types.audit.ctx.game.texts}
-    for count<len(out) {
+    for {
         catalog.problem=""
-        instance:ui.Tree_Instance
-        if ui.tree_instance_init(&instance,&tree,&host_of,texts,"",context.temp_allocator) {
-            if types.audit!=nil && count==0 {ui_audit_document(types.audit,linked,&tree,&instance)}
-            ui.tree_instance_destroy(&instance)
+        if ui.tree_instance_init(&c.instance,tree,&host_of,texts,"",context.temp_allocator) {
+            c.ready=true
             return
         }
-        failure:=instance.failure
+        failure:=c.instance.failure
         if failure.capacity || failure.node<0 || failure.node>=tree.node_count {return}
         node:=&tree.nodes[failure.node]
         // Only a widget use knows its relative data.
-        if catalog.problem=="" && bind_late(&tree,node,failure,widget,data.provider_roots) {
-            clear_failed_binding(&tree,node,failure)
+        if catalog.problem=="" && bind_late(tree,node,failure,widget,data.provider_roots) {
+            clear_failed_binding(tree,node,failure)
             continue
         }
         problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=ui.bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
         if failure.simple_path {problem.reason={}}
         if catalog.problem!="" {ui.tree_text_set(problem.reason[:],catalog.problem)}
-        if failure.template {ui.tree_text_set(problem.path[:],ui.tree_text(&tree,node,texts,""))}
-        else {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
+        if failure.template {ui.tree_text_set(problem.path[:],ui.tree_text(tree,node,texts,""))}
+        else {ui.tree_text_set(problem.path[:],ui.tree_binding(tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.
         at:=0
         for n,row in linked.nodes {
@@ -561,11 +581,11 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
             }
             at+=nodes
         }
+        if count==len(out) {return}
         out[count]=problem
         count+=1
-        clear_failed_binding(&tree,node,failure)
+        clear_failed_binding(tree,node,failure)
     }
-    return
 }
 
 // Leave what failed out of the next check, including controls that rely on its list scope.
@@ -687,13 +707,23 @@ style_warnings :: proc(out:io.Writer,file:string,styles:[]ui.Tree_Style_Info,lin
 
 // Checks one .ui of the project: its problems go to problems.
 bind_check_file :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,id:base.Asset_Id,warnings:io.Writer={}) {
+    checked:Checked_Interface
+    defer checked_interface_destroy(&checked)
+    interface_prepare_file(&checked,problems,types,allocator,a,info,id,warnings,nil)
+}
+
+@(private)
+interface_prepare_file :: proc(c:^Checked_Interface,problems:^[dynamic]Bind_Problem,
+                               types:^Bind_Types,allocator:runtime.Allocator,a:Assets,
+                               info:^core.World_Info,id:base.Asset_Id,warnings:io.Writer,
+                               texts:^base.Texts) {
     found:[BIND_PROBLEMS]Bind_Problem
     count:int
     data,imports,why:=uitree.read_checked(a.registry,a.types,id,host.ui_bind_roots(info))
     if why=="" {
         count=draw_names_check(info,&data,found[:])
-        count+=bind_check(types,allocator,a,info,data,imports,true,found[count:],id,
-                          warnings,check_actions=true)
+        count+=interface_prepare(c,types,allocator,a,info,data,imports,true,found[count:],id,
+                                 warnings,true,texts)
     } else {
         found[0]={row=-1,use=-1,node=-1,fault=.Load}
         ui.tree_text_set(found[0].path[:],why)

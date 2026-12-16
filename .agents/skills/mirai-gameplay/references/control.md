@@ -40,7 +40,7 @@ Declare actions as `@(actions)` `u8` enums (lowercase member names) with sibling
 
 ```odin
 @(actions)
-Action :: enum u8 { Use, Aim, Save }
+Action :: enum u8 { Use, Aim, Zoom, Save }
 
 MENU_CTX :: inp.Input_Context(1)
 
@@ -48,6 +48,8 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
     return {
         .Use  = inp.button(.E, .West),
         .Aim  = inp.button(.Mouse_Right),
+        .Zoom = inp.axis(.Down, .Up, .Right_Y),
+        // A chord needs the explicit binding.
         .Save = inp.action_default_in(MENU_CTX, .Button,
             inp.binding_chord(inp.binding_key(.S), .Left_Control)),
     }

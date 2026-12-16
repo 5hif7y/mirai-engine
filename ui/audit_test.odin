@@ -3,6 +3,7 @@ package ui
 import "core:slice"
 import "core:testing"
 import "mirai:std/serial"
+import "mirai:std/base"
 
 @(test)
 audit_reports_visible_content_in_the_completed_layout :: proc(t:^testing.T) {
@@ -46,7 +47,7 @@ audit_reports_visible_content_in_the_completed_layout :: proc(t:^testing.T) {
         frames,ok:=audit_sweep(&ctx,&tree,&inst,{{400,300}},{"panel","play","label"})
         if !testing.expect(t,ok && len(frames)==1) {return}
         f:=frames[0]
-        if !testing.expectf(t,f.checked==2 && len(f.issues)==(0 if c.code=="" else 1),"%v: %v",c,f) {continue}
+        if !testing.expectf(t,f.checked==3 && len(f.issues)==(0 if c.code=="" else 1),"%v: %v",c,f) {continue}
         if c.code!="" {
             problem:=f.issues[0]
             testing.expectf(t,problem.code==c.code && problem.warning==c.warning &&
@@ -89,4 +90,78 @@ audit_selects_nested_bound_pages_at_each_size :: proc(t:^testing.T) {
     }
     _,invalid:=audit_sweep(&ctx,&s.tree,&s.instance,{{0,720}})
     testing.expect(t,!invalid)
+}
+
+@(test)
+audit_checks_other_branches_but_never_the_containing_panel :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    for c in ([]struct{label,layered:bool}{{},{true,false},{false,true}}) {
+        tree:Widget_Tree
+        if !testing.expect(t,tree_init(&tree)) {return}
+        defer tree_destroy(&tree)
+        _,_=tree_style(&tree,{text={size=14,color={255,255,255,255}}})
+        fill,_:=tree_style(&tree,{fill={20,20,20,255}})
+        panel:=Node_Desc{kind=.Box,style=fill,layout={width=fixed(100),height=fixed(48)},
+                         float={to=.Surface}}
+        first:=tree_node(&tree,-1,{kind=.Box,layout={width=fixed(120),height=fixed(64)}})
+        if c.label {
+            tree_node(&tree,first,{kind=.Text,text="Label",layout=panel.layout})
+        } else {
+            tree_node(&tree,first,panel)
+        }
+        second:=tree_node(&tree,-1,{kind=.Box,layout={width=fixed(120),height=fixed(64)}})
+        if c.layered {panel.float.layer=1}
+        cover:=tree_node(&tree,second,panel)
+        tree_node(&tree,cover,{kind=.Text,text="Inside",layout={width=fixed(70),height=fixed(24),
+            z_order=1 if !c.layered else 0}})
+        inst:Tree_Instance
+        if !testing.expect(t,tree_instance_init(&inst,&tree,nil)) {return}
+        defer tree_instance_destroy(&inst)
+        frames,ok:=audit_sweep(&ctx,&tree,&inst,{{400,300}})
+        if !testing.expect(t,ok && len(frames)==1) {return}
+        issues:=frames[0].issues
+        if c.layered {testing.expectf(t,len(issues)==0,"%v",issues);continue}
+        testing.expectf(t,len(issues)==1 && issues[0].code=="overlap" &&
+            issues[0].row==int(cover),"%v: %v",c,issues)
+    }
+}
+
+@(test)
+audit_includes_enum_prompts_and_projected_markers :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    ctx.game.prompts=proc(user:rawptr,action:u64,family:Prompt_Family,out:[]Prompt) -> int {
+        if action!=base.name_hash("dash_left") {return 0}
+        out[0]={input=.South,family=family}
+        return 1
+    }
+    ctx.game.marker=proc(user:rawptr,target:base.Entity,point:[3]f32,m:Marker) -> (Marker_Point,bool) {
+        return {viewport={0,0,400,300},opacity=1},true
+    }
+    State :: struct {action:enum u8 {Dash_Left},point:[3]f32}
+    values:State
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    index,_:=serial.schema_add(&schema,State)
+    h:Test_Host
+    host:=test_host(&h,&schema,index,&values)
+    tree:Widget_Tree
+    if !testing.expect(t,tree_init(&tree)) {return}
+    defer tree_destroy(&tree)
+    layout:=Layout{width=fixed(60),height=fixed(28)}
+    tree_node(&tree,-1,{kind=.Prompt,bind_action="Test.action",layout=layout,
+        float={to=.Root,anchor=.Center,pivot=.Center}})
+    tree_node(&tree,-1,{kind=.WorldMarker,bind_position="Test.point",layout=layout})
+    inst:Tree_Instance
+    if !testing.expect(t,tree_instance_init(&inst,&tree,host)) {return}
+    defer tree_instance_destroy(&inst)
+    tree_values_refresh(&inst,host,0)
+    frames,ok:=audit_sweep(&ctx,&tree,&inst,{{400,300}})
+    if !testing.expect(t,ok && len(frames)==1) {return}
+    f:=frames[0]
+    testing.expectf(t,f.checked==2 && len(f.issues)==1 && f.issues[0].code=="overlap","%v",f)
 }

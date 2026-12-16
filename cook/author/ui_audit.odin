@@ -9,12 +9,6 @@ import "mirai:host"
 import "mirai:std/serial"
 import "mirai:ui"
 
-Ui_Audit :: struct {
-    ctx:^ui.Context,
-    sizes:[][2]int,
-    frames:[]ui.Audit_Frame,
-}
-
 @(private)
 Ui_Audit_Document :: struct {path:string,frames:[]ui.Audit_Frame,problems:[]string}
 
@@ -25,13 +19,15 @@ Ui_Audit_Result :: struct {
 }
 
 @(private)
-ui_audit_document :: proc(a:^Ui_Audit,data:ui.Tree_Data,tree:^ui.Widget_Tree,instance:^ui.Tree_Instance) {
-    nodes,_,expanded:=ui.tree_expand(data,context.temp_allocator)
-    if !expanded || len(nodes)!=tree.node_count {return}
+ui_audit_document :: proc(ctx:^ui.Context,c:^Checked_Interface,sizes:[][2]int) -> []ui.Audit_Frame {
+    if !c.ready {return nil}
+    nodes,_,expanded:=ui.tree_expand(c.linked,context.temp_allocator)
+    if !expanded || len(nodes)!=c.tree.node_count {return nil}
     names,e:=make([]string,len(nodes),context.temp_allocator)
-    if e!=nil {return}
+    if e!=nil {return nil}
     for &node,i in nodes {names[i]=serial.text_field(node.name[:])}
-    if frames,ok:=ui.audit_sweep(a.ctx,tree,instance,a.sizes,names);ok {a.frames=frames}
+    frames,ok:=ui.audit_sweep(ctx,&c.tree,&c.instance,sizes,names)
+    return frames if ok else nil
 }
 
 @(private)
@@ -50,8 +46,7 @@ ui_audit_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> in
     assets:=host.Assets{registry=p.registry,types=p.types,allocator=context.temp_allocator}
     app:=host.App{assets=&assets,allocator=context.temp_allocator}
     ctx.game.texts=host.app_texts(&app)
-    audit:=Ui_Audit{ctx=&ctx,sizes=sizes}
-    types:=Bind_Types{audit=&audit}
+    types:Bind_Types
     defer bind_types_free(&types)
     docs:=make([dynamic]Ui_Audit_Document,context.temp_allocator)
     problems:=make([dynamic]Bind_Problem,context.temp_allocator)
@@ -60,12 +55,17 @@ ui_audit_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> in
         if file.kind!=asset.KIND_UI {continue}
         doc:=Ui_Audit_Document{path=file.path}
         clear(&problems)
-        audit.frames=nil
-        if file.id!={} {bind_check_file(&problems,&types,context.allocator,p.assets,p.info,file.id)}
+        checked:Checked_Interface
+        defer checked_interface_destroy(&checked)
+        if file.id!={} {
+            interface_prepare_file(&checked,&problems,&types,context.allocator,p.assets,p.info,
+                                   file.id,{},ctx.game.texts)
+            doc.frames=ui_audit_document(&ctx,&checked,sizes)
+        }
         messages:=make([dynamic]string,context.temp_allocator)
         for &problem in problems {append(&messages,bind_problem_text(p.assets,&problem))}
-        if audit.frames==nil && len(messages)==0 {append(&messages,"could not load or lay out interface")}
-        doc.problems,doc.frames=messages[:],audit.frames
+        if doc.frames==nil && len(messages)==0 {append(&messages,"could not load or lay out interface")}
+        doc.problems=messages[:]
         result.errors+=len(messages)
         result.layouts+=len(doc.frames)
         for frame in doc.frames {
@@ -91,6 +91,7 @@ ui_audit_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> in
                 }
             }
         }
+        fmt.wprintln(output,"Offline sweep uses default binding values and empty bound lists.")
         fmt.wprintfln(output,"%d UI documents, %d layouts, %d errors, %d warnings",len(docs),result.layouts,result.errors,result.warnings)
     }
     return 1 if result.errors>0 else 0

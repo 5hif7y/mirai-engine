@@ -16,9 +16,9 @@ Walk_Action :: enum u8 {Jump,Sprint,Crouch}
 // Their bindings when Input_Settings does not name them.
 walk_action_defaults :: proc "contextless" () -> [Walk_Action]input.Action_Bindings {
     return {
-        .Jump=input.action_default(.Button,input.binding_key(.Space),input.binding_gamepad_button(.South)),
-        .Sprint=input.action_default(.Button,input.binding_key(.Left_Shift),input.binding_gamepad_button(.Left_Stick)),
-        .Crouch=input.action_default(.Button,input.binding_key(.Left_Control),input.binding_gamepad_button(.Right_Stick)),
+        .Jump=input.button(.Space,.South),
+        .Sprint=input.button(.Left_Shift,.Left_Stick),
+        .Crouch=input.button(.Left_Control,.Right_Stick),
     }
 }
 

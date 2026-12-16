@@ -258,9 +258,9 @@ explicitly when working across projects. Builds default to
 | Friends and match invitations | `mirai friends list\|add\|accept\|decline\|remove\|block\|invite\|invites ... [--server host:port#key]` |
 | Docs without editor | `mirai ui\|scene read\|write\|patch\|check ... [--project P]`, `mirai records create\|read\|write\|patch\|check ...`, `mirai texts ...` |
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
-| Typecheck + lints | `mirai check [<pkg> [-flag...]]` (alloc lint `tools/mirai/alloc_lint.odin`; solver/render lint `tools/mirai/solver_lint.odin`) |
+| Typecheck + lints | `mirai check [<pkg...\|--all> [-flag...]]` (alloc lint `tools/mirai/alloc_lint.odin`; solver/render lint `tools/mirai/solver_lint.odin`) |
 | Gameplay | `mirai play test [project] [scenario...]` or `mirai play audit [project] --ticks 60` |
-| Run tests | `mirai test [<pkg>] [test\|file.odin...] [--list\|--failed\|--no-gpu\|--verbose\|--quiet] [-flag...]` |
+| Run tests | `mirai test [<pkg>] [--native] [test\|file.odin...] [--list\|--failed\|--no-gpu\|--verbose\|--quiet] [-flag...]` |
 | Editor session | `mirai session start\|restart\|stop\|status [project] [--release] [--sandbox] [--store dir]` |
 | RPC / Capture | `mirai rpc --project P <method> [k=v\|json] [--select c] [--wait-until c=v]` / `mirai capture [P] --out x.png [--camera N] [--reference r.png]` |
 | Perf / Images | `mirai render check` / `mirai bench compare --base main` / `mirai bench flight\|pipelines` / `mirai image ...` |
@@ -304,7 +304,14 @@ explicitly when working across projects. Builds default to
 ## Checks and tests
 
 `mirai check` and `mirai test` inject Mirai collections (`mirai`, `plugins`, `project`) and
-attributes, generating engine shaders first (`check` sets `-define:MIRAI_TEST_SHADERS=true`).
+attributes. A check prepares shaders once and sets `-define:MIRAI_TEST_SHADERS=true`. Engine tests
+prepare shaders and C libraries from the packages their imports reach.
+
+- `mirai check std/base core` checks packages together. Each project and the engine use separate
+  Odin workspaces for their collections and generated test worlds. `--all` covers tracked Odin
+  packages outside `third_party/`, `templates/` and `demo/tools/`. The demo content tool belongs
+  to its project. Lints, test builds and non-streaming `--no-gpu` runs of engine packages use
+  the compiler concurrency limit (`MIRAI_COMPILERS`). Project tests and measurements run alone.
 
 - **Runner (`cook/build/tests.odin`):** Engine packages compile into `bin/tests/`; project packages
   compile via `Test` job into `<project>/.mirai/build/tests/` against editor libraries (seeing only
@@ -321,12 +328,13 @@ attributes, generating engine shaders first (`check` sets `-define:MIRAI_TEST_SH
   or `rhi.device_create`; `--list` previews; `--failed` re-runs failures; `--timeout`
   (`TEST_TIMEOUT`, via `ODIN_TEST_LOG_STATE_CHANGES`) kills hung runs. Runs at `-o:minimal`, low
   priority during measurements.
-- **CPU suites & CI:** On PRs to `main`, two Linux jobs split the CPU suites and alternate
-  folders with tracked Odin sources outside `third_party/`, `templates/` and `demo/tools/`.
-  Windows and macOS ARM64 check packages with native sources or platform conditions and run
-  selected native tests. Add CPU suites and native test selections in
-  `.github/workflows/checks.yml`. Each job uses its own checkout, `mirai check` and
-  `mirai test --no-gpu`. All four must pass for `checks`.
+- **CPU suites & CI:** Linux runs the shared suites. Windows and macOS ARM64 use
+  `mirai test --native --no-gpu` to discover tracked test files built there but absent from
+  Linux. Name additional cases from shared files in `.github/workflows/checks.yml`. Each
+  platform checks its complete target with `mirai check --all` so callers of platform APIs are
+  checked too. All three jobs must pass for `checks`.
+- Linux uses a GHCR image keyed by its dependency sources. On a miss a PR builds the same
+  Dockerfile locally. Only pushes to `main` that change these inputs publish the image.
 
 ## Paths in Git Bash
 

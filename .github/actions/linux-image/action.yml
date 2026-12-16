@@ -1,0 +1,29 @@
+name: Linux toolchain
+description: Use the image for these dependency sources. Only main publishes a new image.
+outputs:
+  image:
+    description: Local Docker image
+    value: ${{ steps.prepare.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - uses: docker/login-action@v3
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - id: prepare
+      shell: bash
+      env:
+        KEY: >-
+          ${{ hashFiles('scripts/linux.Dockerfile', 'scripts/setup_linux_deps.py',
+          '.github/actions/setup-mirai/odin.sh', 'cook/shaders/slang_setup.odin',
+          'tools/mirai/deps.odin', 'third_party/**') }}
+      run: |
+        test -n "$KEY"
+        image="ghcr.io/${GITHUB_REPOSITORY,,}/ci-linux:$KEY"
+        if [ "$GITHUB_EVENT_NAME" = push ] || ! docker pull "$image"; then
+          git archive HEAD | docker build -f scripts/linux.Dockerfile -t "$image" -
+          if [ "$GITHUB_EVENT_NAME" = push ]; then docker push "$image"; fi
+        fi
+        echo "image=$image" >> "$GITHUB_OUTPUT"

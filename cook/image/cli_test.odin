@@ -9,12 +9,7 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
 
-// End to end: builds the mirai tool from this tree and runs `mirai image` on
-// PNG files. It needs MIRAI_ROOT, which `mirai test` sets, and the Odin
-// compiler it used.
-
-@(private="file") EXE :: ".exe" when ODIN_OS==.Windows else ""
-
+// End to end with the CLI that built this test executable.
 @(private="file")
 Result :: struct {code:int,out,err:string}
 
@@ -38,16 +33,9 @@ mirai_image_reports_metrics_and_exit_codes :: proc(t:^testing.T) {
         log.warn("MIRAI_ROOT is not set: the mirai image command was not run. Use `mirai test cook/image`.")
         return
     }
-    compiler,has_compiler:=os.lookup_env("MIRAI_ODIN",context.temp_allocator)
-    if !has_compiler || compiler=="" {compiler="odin"}
     folder:=base.test_folder(t,"image-cli")
     if folder=="" {return}
-    exe:=fmt.tprintf("%s/bin/tests/mirai-image-cli%s",root,EXE)
-    os.make_directory_all(fmt.tprintf("%s/bin/tests",root))
-    {
-        state,stdout,stderr,error:=subprocess.exec({command={compiler,"build",fmt.tprintf("%s/tools/mirai",root),fmt.tprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes","-o:minimal",fmt.tprintf("-out:%s",exe)}},context.temp_allocator)
-        if !testing.expectf(t,error==nil && state.exit_code==0,"the tool does not build: %v\n%s%s",error,string(stdout),string(stderr)) {return}
-    }
+    exe:=project.path(root,"bin","mirai"+project.EXECUTABLE_SUFFIX,allocator=context.temp_allocator)
     a,b,small:=fmt.tprintf("%s/a.png",folder),fmt.tprintf("%s/b.png",folder),fmt.tprintf("%s/small.png",folder)
     testing.expect_value(t,image_write(a,solid(16,16,100,100,100)),Error.None)
     testing.expect_value(t,image_write(b,solid(16,16,140,100,100)),Error.None)

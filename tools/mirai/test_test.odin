@@ -69,6 +69,11 @@ in_a_comment :: proc() {} */
 // A source builds for the system its name or its #+build lines say.
 @(test)
 a_source_builds_for_the_system_its_name_and_build_lines_say :: proc(t:^testing.T) {
+    sample :: "package x\n@(test) check :: proc() {}"
+    testing.expect(t,native_test_file("relink_windows_test.odin",sample,.Windows))
+    testing.expect(t,!native_test_file("relink_windows_test.odin",sample,.Darwin))
+    testing.expect(t,!native_test_file("helper_windows_test.odin","package x",.Windows))
+    testing.expect(t,native_test_file("x_test.odin","#+build !linux\n"+sample,.Darwin))
     testing.expect(t,source_for_system("x_windows_test.odin","package x",.Windows))
     testing.expect(t,!source_for_system("x_windows_test.odin","package x",.Linux))
     testing.expect(t,!source_for_system("x_darwin.odin","package x",.Windows))

@@ -9,6 +9,7 @@ import "core:strings"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import "mirai:std/subprocess"
 
 // The launcher runs this file alone before the first CLI link, which needs Kai's SQLite.
@@ -144,15 +145,25 @@ c_libraries :: proc() -> [4]C_Library {return {c_library_freetype(),c_library_st
 
 // The C libraries the engine links: games, the editor and the tools that
 // use them. An installed engine carries them built, without their sources.
-ensure_runtime_dependencies :: proc(root:string,log:^strings.Builder=nil) -> bool {
+ensure_runtime_dependencies :: proc(root:string,log:^strings.Builder=nil,reached:[]string=nil) -> bool {
+    Work :: struct {root:string,libs:[dynamic]C_Library,ok:[4]bool,log:^strings.Builder}
+    work:=Work{root=root,log=log,libs=make([dynamic]C_Library,context.temp_allocator)}
+    installed:=project.engine_installed(root)
     for library in c_libraries() {
-        if project.engine_installed(root) {
+        if reached!=nil && !slice.contains(reached,project.path(root,"third_party",library.name)) {continue}
+        if installed {
             if !os.is_file(c_library_files(root,library).library) {return false}
-        } else if !ensure_c_library(root,library,log) {
-            return false
-        }
+        } else {append(&work.libs,library)}
     }
-    return true
+    if len(work.libs)==0 {return true}
+    pool:jobs.Job_System
+    limit:=log==nil?min(len(work.libs),max(1,os.get_processor_core_count())):1
+    if !jobs.system_init(&pool,{threads=limit-1}) {return false}
+    defer jobs.system_destroy(&pool)
+    jobs.parallel_for(&pool,jobs.OWNER,len(work.libs),1,proc(w:^Work,first,last,worker:int) {
+        for i in first..<last {w.ok[i]=ensure_c_library(w.root,w.libs[i],w.log)}
+    },&work)
+    return !slice.contains(work.ok[:len(work.libs)],false)
 }
 
 // Whether the C libraries are there, built from the sources of now: what a

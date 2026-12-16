@@ -2507,7 +2507,6 @@ clear_textures :: proc(cmd: ^rhi.Command_List, textures: ..rhi.Texture) {
 
 // ---------------------------------------------------------------- camera
 
-@(private)
 // reach: how far an orthographic camera without a far plane sees (camera_reach).
 camera_matrices :: proc(c: Camera, aspect: f32, reach: f32 = 0) -> (view, proj: Mat4, forward: Vec3) {
 	// Degenerate cameras (target on the eye, forward parallel to up) would

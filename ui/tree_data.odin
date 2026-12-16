@@ -13,6 +13,9 @@ TREE_NAME_CAPACITY :: 64
 
 // The structure of the records, which the check of a .ui file judges by too.
 Node_Kind :: uf.Node_Kind
+Marker :: uf.Marker
+Button_Signal :: uf.Button_Signal
+world_fields_valid :: uf.world_fields_valid
 Drop_Mode :: uf.Drop_Mode
 Node_Kinds :: uf.Node_Kinds
 node_kind_holds :: uf.node_kind_holds
@@ -66,6 +69,9 @@ Tree_Node :: struct {
     bind_tint:Tree_String,  // a color in place of its fill, linear RGBA in floats or display RGBA in bytes
     bind_variant:Tree_String, // a text or an enum: the name of the variant
     bind_action:Tree_String, // input action name of a Prompt
+    bind_target,bind_position:Tree_String,
+    marker:Marker,
+    signal:Button_Signal,
     bind_watch:Tree_String, // expression for change events, defaults to bind_value
     index:u16,  // what a Switcher builds when it binds no value
     count:u16,  // how many times a List builds its node when it binds no array
@@ -136,7 +142,7 @@ Tree_Param :: struct {
 }
 Tree_Param_Field :: enum u8 {
     Text,Style,Data,Bind_Value,Bind_Visible,Bind_Selected,Bind_Disabled,Bind_Items,Bind_Key,
-    Bind_Image,Bind_Tint,Bind_Variant,Variant,Action,Tag,Accepts,Bind_Action,Bind_Watch,
+    Bind_Image,Bind_Tint,Bind_Variant,Variant,Action,Tag,Accepts,Bind_Action,Bind_Watch,Bind_Target,Bind_Position,
 }
 Tree_Font :: struct {
     font:base.Asset_Id, // a .font
@@ -270,6 +276,7 @@ Tree_Problem_Kind :: enum u8 {
     Invalid_Progress_Range,
     Invalid_Navigation,
     Invalid_Radio,
+    Invalid_World_Fields,
     Unsupported_Binding,
     Selected_Without_Value,
     Key_Without_Items,
@@ -290,6 +297,9 @@ tree_node_bindings :: uf.node_bindings
 // non-empty node names and binding compatibility per Node_Kind.
 tree_validate :: proc(nodes:[]Tree_Node,text:[]u8) -> (problem:Tree_Problem,ok:bool) {
     for &n,i in nodes {
+        if !world_fields_valid(n.kind,n.bind_target.length>0,n.bind_position.length>0,n.marker,n.signal) {
+            return {kind=.Invalid_World_Fields,node=i},false
+        }
         if !navigation_valid(nodes,i,text) {return {kind=.Invalid_Navigation,node=i},false}
         if n.kind!=.Component && (n.value.length!=0 && (n.kind!=.Radio || n.bind_value.length==0) ||
            n.kind==.Radio && n.bind_value.length!=0 && n.value.length==0) {
@@ -319,6 +329,7 @@ BIND_NAMES :: [Binding]string{
     .Value="bind_value",.Visible="bind_visible",.Selected="bind_selected",
     .Disabled="bind_disabled",.Items="bind_items",.Key="bind_key",.Image="bind_image",
     .Tint="bind_tint",.Variant="bind_variant",.Action="bind_action",.Watch="bind_watch",
+    .Target="bind_target",.Position="bind_position",
 }
 
 // Human-readable explanation of a Tree_Problem for CLI, editor and tests.
@@ -335,6 +346,11 @@ tree_problem_text :: proc(nodes:[]Tree_Node,text:[]u8,p:Tree_Problem) -> string 
         return fmt.tprintf("node %s is declared twice (rows #%d and #%d); node names must be unique in a file",label,p.other,p.node)
     case .Invalid_Navigation:
         return fmt.tprintf("node %s: back requires a Button in a local Switcher",label)
+    case .Invalid_World_Fields:
+        if n.kind==.WorldMarker {
+            return fmt.tprintf("WorldMarker %s needs bind_target or bind_position and valid distances",label)
+        }
+        return fmt.tprintf("node %s needs a Button signal with an index only for Activate",label)
     case .Invalid_Radio:
         return fmt.tprintf("node %s: Radio needs bind_value and a matching value",label)
     case .Invalid_Progress_Range:
@@ -600,6 +616,9 @@ tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:T
     node.bind_tint=tree_string_add(text,desc.bind_tint)
     node.bind_variant=tree_string_add(text,desc.bind_variant)
     node.bind_action=tree_string_add(text,desc.bind_action)
+    node.marker,node.signal=desc.marker,desc.signal
+    node.bind_target=tree_string_add(text,desc.bind_target)
+    node.bind_position=tree_string_add(text,desc.bind_position)
     node.bind_watch=tree_string_add(text,desc.bind_watch)
     node.action=tree_string_add(text,desc.action)
     for side in 0..<4 {node.nav[side]=tree_string_add(text,desc.nav[side])}
@@ -620,6 +639,8 @@ tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
         style=node.style,image=node.image,anims=node.anims,text=tree_string(text,node.text),layer=node.layer,variant=tree_string(text,node.variant),selected=node.selected,disabled=node.disabled,
         bind_value=tree_string(text,node.bind_value),bind_visible=tree_string(text,node.bind_visible),bind_selected=tree_string(text,node.bind_selected),bind_disabled=tree_string(text,node.bind_disabled),
         bind_items=tree_string(text,node.bind_items),bind_key=tree_string(text,node.bind_key),bind_image=tree_string(text,node.bind_image),bind_tint=tree_string(text,node.bind_tint),bind_variant=tree_string(text,node.bind_variant),
+        marker=node.marker,signal=node.signal,bind_target=tree_string(text,node.bind_target),
+        bind_position=tree_string(text,node.bind_position),
         bind_action=tree_string(text,node.bind_action),bind_watch=tree_string(text,node.bind_watch),
         index=node.index,count=node.count,segments=node.segments,value=tree_string(text,node.value),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
         drop_mode=node.drop_mode,tag=tree_string(text,node.tag),accepts=tree_string(text,node.accepts),ghost=tree_string(text,node.ghost),draw=tree_string(text,node.draw),

@@ -152,24 +152,8 @@ interface_25_preserves_static_actions_and_zeroes_new_bindings_and_triggers :: pr
     if !testing.expect_value(t,err,asset.Error.None) {return}
     _,err=asset.document_put(&doc,&types,asset.UI_TABLE_ANIM_SETS,sets[:])
     if !testing.expect_value(t,err,asset.Error.None) {return}
-    bytes,write:=asset.document_bytes(&doc)
-    old:asset.Asset
-    if !testing.expect_value(t,write,asset.Error.None) {return}
-    testing.expect_value(t,asset.asset_open(&old,bytes),asset.Error.Version)
-    root:=base.test_folder(t,"migrate-ui")
-    if root=="" {return}
-    p:=project.Project{root=root}
-    folder:=project.folder_path(root,.Assets)
-    path:=project.path(folder,"panel.ui")
-    if !testing.expect(t,os.make_directory_all(folder)==nil &&
-                       os.write_entire_file(path,bytes)==nil) {return}
-    for expected in ([2]int{1,0}) {
-        count,problem:=run(&p)
-        if !testing.expect(t,count==expected && problem=="",problem) {return}
-    }
     next:asset.Asset
-    if !testing.expect_value(t,asset.asset_load(&next,path),asset.Error.None) {return}
-    testing.expect_value(t,next.blob.header.kind_version,u16(25))
+    if !migrate_interface_test(t,&doc,&next) {return}
     rows,read:=asset.asset_rows(&next,&types,asset.UI_TABLE_NODES,"",ui.Tree_Node)
     if testing.expect(t,read==.None && len(rows)==1) {
         testing.expect(t,rows[0].kind==.Prompt && rows[0].action==nodes[0].action &&
@@ -179,4 +163,48 @@ interface_25_preserves_static_actions_and_zeroes_new_bindings_and_triggers :: pr
     if testing.expect(t,status==.None && len(events)==1) {
         testing.expect_value(t,events[0],ui.Anim_Set{shown=2,clicked=1})
     }
+}
+
+@(test)
+interface_26_keeps_v25_bindings_and_starts_without_signals :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    types:asset.Types
+    asset.types_init(&types)
+    doc:asset.Document
+    asset.document_init(&doc,asset.KIND_UI,{1,2})
+    doc.kind_version=25
+    Node :: struct {kind:ui.Node_Kind,parent:i32,bind_action,bind_watch:ui.Tree_String}
+    nodes:=[1]Node{{kind=.Prompt,parent=-1,bind_action={0,6},bind_watch={6,4}}}
+    _,err:=asset.document_put(&doc,&types,asset.UI_TABLE_NODES,nodes[:])
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    next:asset.Asset
+    if !migrate_interface_test(t,&doc,&next) {return}
+    rows,read:=asset.asset_rows(&next,&types,asset.UI_TABLE_NODES,"",ui.Tree_Node)
+    if testing.expect(t,read==.None && len(rows)==1) {
+        testing.expect(t,rows[0].kind==.Prompt && rows[0].bind_action==nodes[0].bind_action &&
+            rows[0].bind_watch==nodes[0].bind_watch && rows[0].bind_target=={} &&
+            rows[0].bind_position=={} && rows[0].marker=={} && rows[0].signal=={})
+    }
+}
+
+@(private)
+migrate_interface_test :: proc(t:^testing.T,doc:^asset.Document,next:^asset.Asset) -> bool {
+    bytes,write:=asset.document_bytes(doc)
+    old:asset.Asset
+    if !testing.expect_value(t,write,asset.Error.None) {return false}
+    testing.expect_value(t,asset.asset_open(&old,bytes),asset.Error.Version)
+    root:=base.test_folder(t,"migrate-ui")
+    if root=="" {return false}
+    p:=project.Project{root=root}
+    folder:=project.folder_path(root,.Assets)
+    path:=project.path(folder,"panel.ui")
+    if !testing.expect(t,os.make_directory_all(folder)==nil &&
+                       os.write_entire_file(path,bytes)==nil) {return false}
+    for expected in ([2]int{1,0}) {
+        count,problem:=run(&p)
+        if !testing.expect(t,count==expected && problem=="",problem) {return false}
+    }
+    if !testing.expect_value(t,asset.asset_load(next,path),asset.Error.None) {return false}
+    testing.expect_value(t,next.blob.header.kind_version,asset.UI_VERSION)
+    return true
 }

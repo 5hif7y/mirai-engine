@@ -53,6 +53,7 @@ Input :: struct {
     dt:f32,          // seconds since the previous frame
     pointer:[2]f32,  // window points
     pointer_absent:bool, // no pointer hovers the surface (gamepad only, cursor captured)
+    center_aim:bool, // a scripted pointer aims through the view without capturing the OS mouse
     down,pressed,released:Mouse_Buttons,
     clicks:u8,       // consecutive clicks counted for the left press of this frame: 2 on a double click
     wheel:[2]f32,    // notches; positive y scrolls towards the top

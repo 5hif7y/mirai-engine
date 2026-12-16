@@ -565,12 +565,15 @@ one_value_of_an_entity_of_the_game_is_read_as_an_inspect_and_a_check_name_it :: 
 a_step_gives_the_run_the_pointer_the_gamepads_and_the_text_of_its_ui :: proc(t:^testing.T) {
     f:=probe_open(t);if f==nil {return}
     r:=run_find(&f.s,0)
+    unplaced:=run_ui_input(r,{})
+    testing.expect(t,unplaced.center_aim && unplaced.pointer_absent)
     step:=Api_Step_Input{ticks=1,keys={.Enter},buttons={.Left},mouse_position={120,80},placed=true,text="go"}
     step.gamepads[1]={connected=true,down={.South}}
     step.gamepads[1].axes[.Left_X]=0.5
     play_pause(&f.s,true)
     api_step_tick(&f.s,0,0,&step,0)
     testing.expect(t,r.pointer_set && r.pointer==[2]f32{120,80})
+    testing.expect(t,!run_ui_input(r,{}).center_aim)
     testing.expect(t,.Left in r.ui.pressed && r.ui.clicks==1 && r.ui.pointer==[2]f32{120,80})
     testing.expect_value(t,string(r.ui.text[:r.ui.text_count]),"go")
     platform.frame_begin(f.p)

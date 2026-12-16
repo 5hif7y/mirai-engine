@@ -35,6 +35,7 @@ BIND_KIND_TAKES :: [ui.Bind_Kind]string{
     .Vector = "a vector of 2 to 4 f32 or a byte color",
     .Color  = "a color of 3 or 4 f32 or u8",
     .Name   = "an enum or a text",
+    .Position = "a [3]f32 world position",
     .Entity = "an Entity",
     .Items  = "an array or slice",
     .Key    = "a whole number, an enum, an Entity or a text",

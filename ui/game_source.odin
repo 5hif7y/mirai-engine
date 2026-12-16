@@ -19,6 +19,8 @@ Game_Source :: struct {
     language:string,
     // What an Image shows for a texture asset.
     texture:proc(user:rawptr,id:base.Asset_Id) -> Quad,
+    // Project a world point into the player's viewport in layout units.
+    marker:proc(user:rawptr,target:base.Entity,point:[3]f32,options:Marker) -> (Marker_Point,bool),
     // What a camera sees, at a size in layout units.
     view:proc(user:rawptr,camera:base.Entity,size:[2]f32) -> Quad,
     // A particle effect playing in a rectangle of a size in layout units:

@@ -34,6 +34,7 @@ DOC_PARAM_FIELDS :: [Tree_Param_Field]string{
     .Bind_Visible="bind_visible",.Bind_Selected="bind_selected",.Bind_Disabled="bind_disabled",
     .Bind_Items="bind_items",.Bind_Key="bind_key",.Bind_Image="bind_image",.Bind_Tint="bind_tint",
     .Bind_Variant="bind_variant",.Bind_Action="bind_action",.Bind_Watch="bind_watch",
+    .Bind_Target="bind_target",.Bind_Position="bind_position",
     .Variant="variant",.Action="action",.Tag="tag",.Accepts="accepts",
 }
 
@@ -209,7 +210,7 @@ node_default :: proc "contextless" (kind:Node_Kind) -> Tree_Node {
 node_default_look :: proc(kind:Node_Kind) -> (look:Node_Style,has:bool) {
     text:=Text_Style{size=16,color={235,238,245,255}}
     #partial switch kind {
-    case .Text,.Rich_Text,.Prompt,.Action_Bar:
+    case .Text,.Rich_Text,.Prompt,.Action_Bar,.WorldMarker:
         return {text=text},true
     case .Image,.View,.Particles:
         return {fill={255,255,255,255}},true
@@ -223,7 +224,7 @@ node_default_look :: proc(kind:Node_Kind) -> (look:Node_Style,has:bool) {
 
 style_family :: proc(kind:Node_Kind) -> Style_Family {
     #partial switch kind {
-    case .Text,.Rich_Text,.Prompt,.Action_Bar:                        return .Text
+    case .Text,.Rich_Text,.Prompt,.Action_Bar,.WorldMarker:                        return .Text
     case .Color_Picker,.Button,.Checkbox,.Slider,.Field,.Number,.Selector,.Dropdown,.Radio: return .Control
     }
     return .Box
@@ -239,7 +240,7 @@ doc_node_named :: proc(r:^Doc_Buffers,name:string) -> ^Tree_Node {
 doc_param_default :: proc(n:^Tree_Node) -> (Tree_Param_Field,bool) {
     if n==nil {return .Text,false}
     #partial switch n.kind {
-    case .Text,.Rich_Text,.Button: return .Text,true
+    case .Text,.Rich_Text,.Button,.WorldMarker: return .Text,true
     case .Field: return .Bind_Value,true
     case .Split_Pane,.Color_Picker,.Checkbox,.Number,.Slider,.Progress,.Selector,.Dropdown,.Radio: return .Bind_Value,true
     case .Image: return .Bind_Image,true
@@ -696,6 +697,8 @@ doc_param_slot :: proc(n:^Tree_Node,field:Tree_Param_Field) -> ^Tree_String {
     case .Bind_Variant:  return &n.bind_variant
     case .Bind_Action:   return &n.bind_action
     case .Bind_Watch:    return &n.bind_watch
+    case .Bind_Target:   return &n.bind_target
+    case .Bind_Position: return &n.bind_position
     case .Variant:       return &n.variant
     case .Action:        return &n.action
     case .Tag:           return &n.tag
@@ -1367,12 +1370,12 @@ doc_instance_field :: proc(key:string) -> (field:Node_Field,ok:bool) {
     case "block":          return .Block,true
     case "selected","disabled": return .Visibility,true
     case "variant":        return .Variant,true
-    case "set","index","count","segments","value","back","limit","delay","range","particle","draw": return .Values,true
+    case "signal","set","index","count","segments","value","back","limit","delay","range","particle","draw": return .Values,true
     case "action","hold":  return .Action,true
     case "nav","order","flags": return .Focus,true
     case "tag","accepts","ghost","drop_mode": return .Drag,true
     case "bind_value","bind_visible","bind_selected","bind_disabled","bind_items","bind_key",
-         "bind_image","bind_tint","bind_variant","bind_action","bind_watch","data":
+         "bind_image","bind_tint","bind_variant","bind_action","bind_watch","bind_target","bind_position","data":
         return .Bindings,true
     }
     if _,is_layout:=doc_layout_key(key);is_layout {return .Layout,true}
@@ -1473,6 +1476,31 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
             n.component_fields+={field}
         }
         if key=="locals" || key=="set_first" || key=="set_count" {return doc_failed(reading,"internal node field '%s'",key)}
+        switch key {
+        case "marker":
+            return doc_failed(reading,"use individual WorldMarker properties")
+        case "world_offset","clamp_to_screen","margin","show_distance","max_distance","fade_distance":
+            if n.kind!=.WorldMarker {return doc_failed(reading,"%s needs a WorldMarker",key)}
+            if key=="world_offset" && !strings.has_prefix(args.values[i],"[") {
+                return doc_failed(reading,"world_offset needs [x,y,z] in meters")
+            }
+            doc_field(reading,args.schema,&n.marker,key,args.values[i],"WorldMarker") or_return
+            continue
+        case "signal":
+            if !is_instance && n.kind!=.Button {return doc_failed(reading,"signal needs a Button")}
+            keys,values:=tree_object(reading,args.values[i],key) or_return
+            for field,j in keys {
+                switch field {
+                case "action": n.signal.enabled=true
+                case "index": n.signal.indexed=true
+                case "component":
+                case: return doc_failed(reading,"unknown signal field '%s'",field)
+                }
+                doc_field(reading,args.schema,&n.signal,field,values[j],"signal") or_return
+            }
+            if !n.signal.enabled {return doc_failed(reading,"signal needs an action")}
+            continue
+        }
         if key=="set" {
             if n.kind!=.Component && n.kind!=.Button {return doc_failed(reading,"set needs a Button")}
             n.set_first=u32(len(r.sets))
@@ -1495,6 +1523,9 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
         if slot:=node_string_slot(n,key);slot!=nil {
             value,read:=doc_string(reading,args.values[i])
             if !read || strings.index_byte(value,0)>=0 {return doc_failed(reading,"%s must be a string",key)}
+            if (key=="bind_target" || key=="bind_position") && value=="" {
+                return doc_failed(reading,"%s needs a nonempty path",key)
+            }
             slot^=tree_string_add(&r.text,value)
             continue
         }
@@ -1575,8 +1606,8 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
     }
     if _,has_look:=tree_arg(args,"look");has_look && is_instance {n.component_fields+={.Style}}
     if vector,found:=tree_arg(args,"vector");found {
-        if _,texture:=tree_arg(args,"image");texture || n.kind!=.Image || n.bind_image.length!=0 {
-            return doc_failed(reading,"vector needs an Image without image or bind_image")
+        if _,texture:=tree_arg(args,"image");texture || n.kind!=.Image && n.kind!=.WorldMarker || n.bind_image.length!=0 {
+            return doc_failed(reading,"vector needs an Image or WorldMarker without image or bind_image")
         }
         if len(r.images)>=int(max(u16)) {return doc_failed(reading,"the .ui holds no more images")}
         entry:Tree_Image

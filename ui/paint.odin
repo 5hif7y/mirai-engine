@@ -28,6 +28,7 @@ Paint_Kind :: enum u8 {
     Prompt,     // an input of an action
     Checker,    // squares of fill and fill2, value units wide: what shows through transparency
     Replay,     // what a retained subtree drew, user_data says which (retain.odin)
+    Bearing,    // direction to an off-screen world point, radians clockwise from right
     Arrow,      // a triangle of fill, size units wide, pointing left, right, up or down as value is 0 to 3
     Draw,       // a canvas or a Draw node: Context.draw_user, with draw
 }
@@ -217,6 +218,11 @@ paint_draw :: proc(ctx:^Context,r:Rect,p:^Paint) {
             node.rect=r
             ctx.draw_user(ctx.draw_user_data,ctx,node)
         }
+    case .Bearing:
+        center:=rect_center(r)
+        d:=[2]f32{math.cos(p.value),math.sin(p.value)}*min(r.w,r.h)*0.5
+        wing:=[2]f32{-d.y,d.x}*0.75
+        draw_triangle(ctx,center+d,center-d*0.7+wing,center-d*0.7-wing,p.fill)
     case .Arrow:
         // A chevron whose lines are an eighth of its size thick.
         c:=rect_center(r)

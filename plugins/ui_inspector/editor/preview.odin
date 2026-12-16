@@ -154,6 +154,8 @@ preview_node :: proc(n:^ui.Tree_Node,texts:[]u8,shown:^[dynamic]u8,sampled:bool,
     n.value,n.bind_value,n.bind_visible,n.bind_selected,n.bind_disabled={},{},{},{},{}
     n.bind_items,n.bind_key,n.bind_image,n.bind_tint,n.bind_variant={},{},{},{},{}
     n.bind_action,n.bind_watch={},{}
+    n.bind_target,n.bind_position,n.signal={},{},{}
+    if n.kind==.WorldMarker {n.kind,n.marker=.Text,{}}
 }
 
 // A path shows as its last name: Player_Stats.health as health.

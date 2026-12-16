@@ -3,6 +3,8 @@
 | Player need | Mirai capability |
 | --- | --- |
 | Change HUD when leaving the cockpit | Bind a [Switcher](#player-context) to the player's mode. |
+| Find an off-screen goal | Track an entity or point with a [WorldMarker](feedback.md#world-markers). |
+| Send a lift to a floor | Put a [signal](feedback.md#button-signals) on a Button. |
 | Read a gauge on a 3D instrument | Put a [World_Widget](hud-panels.md#on-a-mesh) on its mesh slot. |
 | See a rear camera inside a screen | Give a `View` node a width and height. Set `bind_value` to an entity field pointing to the camera. |
 | Read time or charge | Use [text formats](#display-formats) for seconds, percentages and counts. |

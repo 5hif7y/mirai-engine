@@ -19,14 +19,15 @@ Step :: struct {
 }
 
 STEPS :: [?]Step{
-    {asset.KIND_UI,24,25,interface_25},
+    {asset.KIND_UI,24,25,interface_upgrade},
+    {asset.KIND_UI,25,26,interface_upgrade},
     {asset.Fourcc(u32('C')|u32('H')<<8|u32('A')<<16|u32('R')<<24),16,17,character_17},
 }
 
 @(private)
-interface_25 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
+interface_upgrade :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
     doc:asset.Document
-    asset.document_for_migration(&doc,old.data,asset.KIND_UI,24) or_return
+    asset.document_for_migration(&doc,old.data,asset.KIND_UI,old.header.kind_version) or_return
     defer asset.document_destroy(&doc)
     types:asset.Types
     asset.types_init(&types)
@@ -48,7 +49,7 @@ interface_25 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
             asset.document_column_convert(&doc,&types,table,0,ui.Anim_Set) or_return
         }
     }
-    doc.kind_version=25
+    doc.kind_version=old.header.kind_version+1
     return asset.document_bytes(&doc)
 }
 

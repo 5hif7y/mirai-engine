@@ -5,6 +5,7 @@ import "base:runtime"
 import "core:mem"
 import "core:strings"
 import "mirai:core"
+import "mirai:engine/scene"
 import inp "mirai:engine/input"
 import render "mirai:engine/render"
 import "mirai:host"
@@ -660,7 +661,7 @@ values_refresh :: proc(gui:^Gui,app:^host.App,world:core.World_Read,instance:^In
 // Builds the tree of an interface where the UI is, with the copy of what it
 // binds. Every change reaches the game, including edits committed here.
 @(private)
-screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context,s:^Surface,instance:^Instance,entry:^Planned,problems:^core.Problems,area:ui.Id=0,area_rect:ui.Rect={}) {
+screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context,s:^Surface,instance:^Instance,entry:^Planned,problems:^core.Problems,signals:^scene.Signal_Requests,area:ui.Id=0,area_rect:ui.Rect={}) {
     content:=entry.content
     focus_restore(ctx,instance,entry.top)
     requests_apply(gui,ctx,instance,content,problems)
@@ -690,6 +691,16 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
     bind:=Bind{gui=gui,app=app,world=core.world_read(world),write=world}
     host_of:=bind_host(&bind)
     for &event in events[:built.count] {
+        if event.kind==.Clicked && signals!=nil {
+            node:=&content.tree.nodes[event.node]
+            if signal:=node.signal;signal.enabled {
+                target:=event.target if node.binds[.Target].length>0 else instance.bound
+                if core.alive(core.world_entities(world),target) {
+                    scene.signal(signals,target,signal.action,signal.index if signal.indexed else -1,
+                                 scene.Signal_Component(signal.component),entry.entity)
+                }
+            }
+        }
         if event.kind==.Changed {
             if ui.tree_commit_event(&instance.instance,&event,&host_of) {
                 instance.changed=true

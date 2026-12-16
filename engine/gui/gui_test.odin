@@ -9,6 +9,7 @@ import "core:testing"
 import "mirai:core"
 import inp "mirai:engine/input"
 import "mirai:host"
+import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:std/base"
 import "mirai:ui"
@@ -1116,5 +1117,57 @@ prompt_names_resolve_glyphs_and_hold_seconds_from_the_same_action :: proc(t:^tes
         if n>0 {testing.expect_value(t,out[0].input,c.glyph)}
         _,_,held:=source_action(&src,hash)
         testing.expect_value(t,held,c.held)
+    }
+}
+
+@(test)
+captured_pointer_clicks_a_world_button_once :: proc(t:^testing.T) {
+    app:=new(host.App)
+    defer free(app)
+    app.platform=new(platform.Platform)
+    defer free(app.platform)
+    app.density=1
+    gui:=new(Gui)
+    defer free(gui)
+    s:=&gui.surfaces[0]
+    gui.views[0]={camera={forward={0,0,-1},up={0,1,0},fov_y=60},rect={100,0,600,400}}
+    tree:ui.Widget_Tree
+    testing.expect(t,ui.tree_init(&tree))
+    defer ui.tree_destroy(&tree)
+    ui.tree_node(&tree,-1,{kind=.Button,name="reset",layout={width=ui.GROW,height=ui.GROW}})
+    inst:ui.Tree_Instance
+    testing.expect(t,ui.tree_instance_init(&inst,&tree,nil))
+    defer ui.tree_instance_destroy(&inst)
+    for c in ([]struct{relative,scripted,keyboard:bool,clicks:int}{
+        {true,false,true,1},{false,true,true,1},{false,false,true,0},{true,false,false,0},
+    }) {
+        platform.window_set_relative_mouse(app.platform,c.relative)
+        ctx:ui.Context
+        testing.expect(t,ui.context_init(&ctx,{no_font=true}))
+        defer ui.context_destroy(&ctx)
+        ctx.release_activates=true
+        clicks:=0
+        for i in 0..<5 {
+            app.ui_input={size={800,400},pointer={3,4},pointer_absent=!c.relative,
+                          center_aim=c.scripted}
+            if i==1 {app.ui_input.pressed={.Left}}
+            if i==1 || i==2 {app.ui_input.down={.Left}}
+            if i==3 {app.ui_input.released={.Left}}
+            input:=surface_input(&s.repeat,app,{},1,nil,gui.views[0].rect,c.keyboard,-1)
+            surface_aim(gui,app,s,0,&input,c.keyboard)
+            if c.clicks==1 {
+                testing.expect(t,input.pointer_absent && input.ray.valid &&
+                    linalg.length(input.ray.direction-[3]f32{0,0,-1})<1e-5)
+            }
+            ui.frame_begin(&ctx,input)
+            events:[8]ui.Tree_Event
+            if ui.world_panel_begin(&ctx,1,{position={0,0,-2},pivot=.Center,size={100,50}}) {
+                result:=ui.tree_build(&ctx,&tree,&inst,{passive=true,events=events[:]})
+                for e in events[:result.count] {if e.kind==.Clicked {clicks+=1}}
+                ui.world_panel_end(&ctx)
+            }
+            ui.frame_end(&ctx)
+        }
+        testing.expect_value(t,clicks,c.clicks)
     }
 }

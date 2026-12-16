@@ -119,6 +119,8 @@ Node :: struct {
     image:u16,        // index in images plus one; 0: none
     anims:u16,        // index in anim_sets plus one; 0: none
     text_offset,text_length:u32, // in strings
+    marker:Marker,
+    signal:Button_Signal,
     binds:[Binding]Name_Ref, // the fields it binds, by their names in strings
     index:u16,        // what a Switcher builds when it binds no value
     count:u16,        // elements a List builds when it binds no array; of one that binds a table, the most rows it shows (TREE_TABLE_ROWS when 0)
@@ -271,6 +273,9 @@ Node_Desc :: struct {
     bind_items:string, // of a List: an array; the nodes it holds bind fields of its elements
     bind_key:string,   // of a List: the field of its element that tells its items apart, a number, an entity or a text
     bind_image,bind_tint,bind_variant,bind_action,bind_watch:string,
+    bind_target,bind_position:string,
+    marker:Marker,
+    signal:Button_Signal,
     index,count,limit:u16,
     segments:u8,
     value:string,
@@ -296,6 +301,7 @@ tree_node_strings :: proc "contextless" (desc:^Node_Desc,page:bool) -> int {
     return len(desc.variant)+len(desc.text)+len(desc.bind_value)+len(desc.bind_visible)+len(desc.bind_selected)+len(desc.bind_disabled)+
         len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+
         len(desc.bind_variant)+len(desc.bind_action)+len(desc.bind_watch)+
+        len(desc.bind_target)+len(desc.bind_position)+
         len(desc.action)+len(desc.value)+fields
 }
 
@@ -316,7 +322,9 @@ progress_range_valid :: proc "contextless" (r:[3]f32) -> bool {
 // index, or -1 when the tree is full or the order is broken.
 tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     desc:=desc
-    if desc.kind==.Component {return -1}
+    if desc.kind==.Component || desc.kind>max(Node_Kind) ||
+       !world_fields_valid(desc.kind,desc.bind_target!="",desc.bind_position!="",
+                           desc.marker,desc.signal) {return -1}
     if desc.bind_action!="" && (desc.kind!=.Prompt || desc.action!="") {return -1}
     if desc.hold<0 || !tree_finite(desc.hold) {return -1}
     if desc.kind==.Progress {
@@ -338,7 +346,7 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     node:=Node{kind=desc.kind,name=hashed(desc.name),parent=parent,layout=desc.layout,float=desc.float,clip=desc.clip,block=desc.block,
         style=desc.style,image=desc.image,anims=desc.anims,layer=desc.layer,variant=style_variant(desc.variant),selected=desc.selected,disabled=desc.disabled,
         index=desc.index,count=desc.count,segments=desc.segments,limit=desc.limit,delay=desc.delay,drop_mode=desc.drop_mode,tag=hashed(desc.tag),accepts=hashed(desc.accepts),ghost=hashed(desc.ghost),particle=desc.particle,draw=hashed(desc.draw),
-        back=desc.back,
+        back=desc.back,marker=desc.marker,signal=desc.signal,
         flags=desc.flags,action=hashed(desc.action),hold=desc.hold,range=desc.range,
         nav={hashed(desc.nav[0]),hashed(desc.nav[1]),hashed(desc.nav[2]),hashed(desc.nav[3])},order=desc.order}
     if page {
@@ -349,7 +357,8 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     node.text_offset,node.text_length=text.offset,text.length
     names:=[Binding]string{.Value=desc.bind_value,.Visible=desc.bind_visible,.Selected=desc.bind_selected,.Disabled=desc.bind_disabled,
         .Items=desc.bind_items,.Key=desc.bind_key,.Image=desc.bind_image,.Tint=desc.bind_tint,
-        .Variant=desc.bind_variant,.Action=desc.bind_action,.Watch=desc.bind_watch}
+        .Variant=desc.bind_variant,.Action=desc.bind_action,.Watch=desc.bind_watch,
+        .Target=desc.bind_target,.Position=desc.bind_position}
     for name,binding in names {node.binds[binding]=keep(tree,name)}
     node.value=keep(tree,desc.value)
     node.action_name=keep(tree,desc.action)
@@ -559,6 +568,8 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         b.tint,o[.Tint]=tree_bind_field(instance,scope,name(tree,&node,.Tint),.Color)
         b.variant,o[.Variant]=expr_bind(instance,scope,name(tree,&node,.Variant),.Name)
         b.action,o[.Action]=tree_bind_field(instance,scope,name(tree,&node,.Action),.Name)
+        b.target,o[.Target]=tree_bind_field(instance,scope,name(tree,&node,.Target),.Entity)
+        b.position,o[.Position]=tree_bind_field(instance,scope,name(tree,&node,.Position),.Position)
         b.watch,o[.Watch]=expr_bind(instance,scope,name(tree,&node,.Watch),.Number)
         if node.kind==.Selector || node.kind==.Dropdown {b.options,o[.Items]=tree_bind_options(instance,scope,name(tree,&node,.Items))}
         for bound,binding in o {
@@ -686,6 +697,7 @@ Tree_Event_Kind :: enum u8 {
     Drop_Refused, // what was dragged was let go over it with a tag the node does not accept: from names it
 }
 Tree_Event :: struct {
+    target:base.Entity, // signal destination captured from the clicked list row
     drop_mode:Drop_Mode,
     from_node:i32,
     rgba:[4]f32, // Color_Picker event, display RGB and straight alpha
@@ -1050,6 +1062,21 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     }
     disabled:=(predicate(instance,index,copy,.Disabled,bound.disabled,values) if bound.disabled.bound else node.disabled) || ctx.disabled_depth>0
     variant:=tree_node_variant(b,node,index,values,copy)
+    marker:Marker_Point
+    if node.kind==.WorldMarker {
+        if ctx.surface!=0 || ctx.game.marker==nil {return next}
+        target:base.Entity
+        position:[3]f32
+        if bound.target.bound {
+            target=bound_entity(values,bound.target)
+            if target==base.ENTITY_NONE {return next}
+        } else if bound.position.bound {position=bound_position(values,bound.position)}
+        else {return next}
+        ok:bool
+        marker,ok=ctx.game.marker(ctx.game.user,target,position,node.marker)
+        if !ok {return next}
+        if marker.offscreen {variant=style_variant("offscreen")}
+    }
     states:=style_states({hot=hovered,focused=focused,active=ctx.active==node_id || (under && .Left in ctx.input.down)},selected,disabled,over)
     if b.desc.shown==i32(index)+1 {states=b.desc.shown_states}
     resolved:=base_style
@@ -1102,6 +1129,10 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         return next
     }
     content:=tree_node_text(ctx,b,node,index,slot,values)
+    if node.kind==.WorldMarker {
+        marker_build(ctx,node,node_id,style,image_ref,content,marker)
+        return next
+    }
     // A node that holds none floats in a box of its size that hangs as its float says, from the
     // area of the tree as a container does.
     // A size of what it hangs from (Grow, Percent) is the holder's, which it fills: a holder that fit

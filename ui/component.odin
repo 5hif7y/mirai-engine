@@ -58,6 +58,7 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
         node.locals[.Bindings]=v.locals[.Bindings]
         node.bind_value=v.bind_value;node.bind_visible=v.bind_visible;node.bind_selected=v.bind_selected;node.bind_disabled=v.bind_disabled
         node.bind_items=v.bind_items;node.bind_key=v.bind_key;node.bind_image=v.bind_image;node.bind_tint=v.bind_tint;node.bind_variant=v.bind_variant
+        node.bind_target,node.bind_position=v.bind_target,v.bind_position
         node.bind_action,node.bind_watch=v.bind_action,v.bind_watch
         if v.bind_action.length!=0 {node.action={}}
         node.data=v.data
@@ -75,6 +76,7 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
             node.locals[.Values]=v.locals[.Values]
             node.set_first,node.set_count=v.set_first,v.set_count
         }
+        if v.signal.enabled {node.signal=v.signal}
         if v.index!=0 {node.index=v.index}
         if v.count!=0 {node.count=v.count}
         if v.segments!=0 {node.segments=v.segments}
@@ -193,7 +195,7 @@ tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=con
 tree_data_paths :: proc(node:^Tree_Node,pool:^[dynamic]u8,data:string,roots:[]string=nil) -> bool {
     fields:=[?]^Tree_String{&node.bind_value,&node.bind_visible,
         &node.bind_selected,&node.bind_disabled,&node.bind_items,&node.bind_image,&node.bind_tint,
-        &node.bind_variant,&node.bind_action,&node.bind_watch}
+        &node.bind_variant,&node.bind_action,&node.bind_watch,&node.bind_target,&node.bind_position}
     for field in fields {tree_data_expression(pool,field,data,false,roots) or_return}
     return .Localized in node.flags || tree_data_expression(pool,&node.text,data,true,roots)
 }

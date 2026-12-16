@@ -30,7 +30,7 @@ import uf "mirai:std/ui_format"
 // loads them, and this one stores them as it does any typed table. What the
 // structure of both is judged by is in std/ui_format. Only cook/uitree writes these tables.
 
-UI_VERSION :: 25
+UI_VERSION :: 26
 
 UI_TABLE_STATES :: "states"
 UI_TABLE_SETS :: "sets"
@@ -67,6 +67,9 @@ UI_TABLE_TEXT :: "text"
     text,value,tag,accepts,ghost,draw,variant,data,action:uf.Tree_String,
     bind_value,bind_visible,bind_selected,bind_disabled:uf.Tree_String,
     bind_items,bind_key,bind_image,bind_tint,bind_variant,bind_action,bind_watch:uf.Tree_String,
+    bind_target,bind_position:uf.Tree_String,
+    marker:uf.Marker,
+    signal:uf.Button_Signal,
     nav:[4]uf.Tree_String,
 }
 @(private="file") Ui_Component_Links :: struct {name:[64]u8 `mirai:"text"`,widget:base.Asset_Id}
@@ -203,6 +206,8 @@ ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Link
     for &source,at in nodes {
         if source.parent<-1 || int(source.parent)>=at {return false}
         kind:=uf.Node_Kind(source.kind)
+        if kind>max(uf.Node_Kind) || !uf.world_fields_valid(kind,source.bind_target.length>0,
+            source.bind_position.length>0,source.marker,source.signal) {return false}
         if source.parent>=0 {
             holder:=uf.Node_Kind(nodes[source.parent].kind)
             if !uf.node_kind_holds(holder) && holder!=.Component || int(source.parent+subtree[source.parent])+1!=at {return false}

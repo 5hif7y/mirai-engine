@@ -35,6 +35,7 @@ Source :: struct {
     exposures:^core.Table(render.Exposure,.Read),
     view_volumes:^core.Table(render.View_Volume,.Read),
     zones:volume.Where, // where the View_Volumes are
+    marker_view:ui.Marker_View,
     pixels:f32,        // device pixels per layout unit
     pack:^host.Content_Prompts,  // of UI_Settings.prompts; nil: the prompts are drawn
 }
@@ -75,9 +76,35 @@ source_bind :: proc(
     }
     s.ctx.game={
         user=&s.source,family=s.family,prompts=source_prompts,action=source_action,texts=host.app_texts(app),language=ui_language(core.ref(&gui.preferences)),
-        texture=source_texture,view=source_view,particles=source_particles,sound=source_sound,
+        texture=source_texture,marker=source_marker,view=source_view,particles=source_particles,sound=source_sound,
     }
     s.ctx.draw_user,s.ctx.draw_user_data=source_draw,&s.source
+}
+
+@(private)
+source_marker :: proc(user:rawptr,target:base.Entity,point:[3]f32,options:ui.Marker) -> (result:ui.Marker_Point,ok:bool) {
+    src:=(^Source)(user)
+    // The camera and the transform can change independently of the bound handle.
+    src.surface.viewed=true
+    if src.building!=nil {src.building.live=true}
+    position:=point
+    if target!=core.NONE {
+        world:=core.view(src.zones.worlds,target) or_return
+        position=world.position
+    }
+    view:=&src.marker_view
+    if view.size=={} {
+        player:=&src.gui.views[src.player]
+        rect:=player.rect
+        if rect.z==0 && rect.w==0 {rect=src.surface.rect}
+        if rect.z<=0 || rect.w<=0 || src.surface.key.scale<=0 {return {},false}
+        camera:=player.camera
+        if camera.forward=={} {return {},false}
+        view.origin,view.size=rect.xy/src.surface.key.scale,rect.zw/src.surface.key.scale
+        view.eye,camera.position=camera.position,{}
+        view.view,view.projection,_=gpu.camera_matrices(camera,rect.z/rect.w)
+    }
+    return ui.marker_project(view,position,options)
 }
 
 // Layout callbacks run while building widgets, paint callbacks after layout.

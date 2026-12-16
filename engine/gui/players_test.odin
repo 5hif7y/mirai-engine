@@ -5,6 +5,7 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:std/serial"
 import "mirai:core"
+import scene_lib "mirai:engine/scene"
 import audio "mirai:engine/audio"
 import inp "mirai:engine/input"
 import render "mirai:engine/render"
@@ -15,7 +16,7 @@ import "mirai:ui"
 
 // What a HUD on the body of a player shows.
 @(private)
-Player_Test_Hud :: struct {coins:i32}
+Player_Test_Hud :: struct {coins:i32,goal:core.Entity,point:[3]f32}
 
 // The world of a split window: the seats, the bodies they drive with a HUD
 // on each, and what a frame of the interfaces reads.
@@ -50,6 +51,7 @@ Players_Fixture :: struct {
     bindings:inp.Input_Map,
     actions:inp.Frame_Actions,
     requests:UI_Requests,
+    signals:scene_lib.Signal_Requests,
     effects:UI_Effects,
     sounds:audio.Sound_Requests,
     seat_requests:inp.Seat_Requests,
@@ -74,7 +76,7 @@ players_frame :: proc(f:^Players_Fixture) {
         requests=&f.requests,effects=&f.effects,sounds=&f.sounds,gui=&f.gui,app=&f.app,
         problems=&f.problems,
     },false)
-    widgets_build(test_world_ref(w),&f.gui,&f.app,&f.problems)
+    widgets_build(test_world_ref(w),&f.gui,&f.app,&f.problems,&f.signals)
 }
 
 @(private="file")
@@ -101,32 +103,12 @@ context_shows :: proc(ctx:^ui.Context,text:string) -> bool {
 a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^testing.T) {
     f:=new(Players_Fixture)
     defer free(f)
-    root:=base.test_folder(t,"gui-players")
-    if root=="" {return}
     hud :: `{"version":1,"id":"000000000000004d0000000000000001","nodes":[
         {"name":"hud","kind":"Box","bind_visible":"Player_Test_Hud.coins","children":[
         {"name":"coins","kind":"Text","look":{"size":14,"color":"#ffffff"},"text":"{Player_Test_Hud.coins}"}]}]}`
-    if !testing.expect(t,serial.file_write_atomic(fmt.tprintf("%s/hud.ui",root),transmute([]u8)string(hud))==.None) {return}
-    if !testing.expect(t,host.assets_init(&f.assets,{root=root,capacity=8})) {return}
-    defer host.assets_destroy(&f.assets)
-    host.assets_scan(&f.assets)
-    f.app=host.App{assets=&f.assets,allocator=context.allocator,drawable={800,400},density=1}
-    f.app.ui_input={size={800,400},scale=1,dt=1.0/60,pointer_absent=true}
-    defer {
-        ui.font_destroy(&f.app.ui_font)
-        host.app_content_destroy(&f.app)
-        host.app_texts_destroy(&f.app)
-    }
-    if !testing.expect(t,ui.font_init(&f.app.ui_font,nil,nil,1,f.app.allocator,on_demand=true)) {return}
+    defer players_destroy(f)
+    if !players_init(t,f,hud) {return}
     w:=&f.w
-    if !test_world_init(t,w) {return}
-    defer test_world_destroy(w)
-    f.app.info=test_world_info(w)
-    defer {
-        gui_free(&f.gui)
-        delete(f.requests.items);delete(f.effects.items);delete(f.seat_requests.items);delete(f.context_requests.items)
-    }
-
     seats:[2]core.Entity
     bodies:[2]core.Entity
     for slot in 0..<2 {
@@ -246,5 +228,134 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
         players_frame_end(f)
         testing.expect_value(t,f.gui.pausing,coins!=0)
         testing.expect_value(t,f.gui.modal_up,coins!=0)
+    }
+}
+
+@(private="file")
+players_init :: proc(t:^testing.T,f:^Players_Fixture,hud:string) -> bool {
+    root:=base.test_folder(t,"gui-players")
+    if root=="" {return false}
+    path:=fmt.tprintf("%s/hud.ui",root)
+    testing.expect(t,serial.file_write_atomic(path,transmute([]u8)hud)==.None) or_return
+    testing.expect(t,host.assets_init(&f.assets,{root=root,capacity=8})) or_return
+    host.assets_scan(&f.assets)
+    f.app={assets=&f.assets,allocator=context.allocator,drawable={800,400},density=1}
+    f.app.ui_input={size={800,400},scale=1,dt=1.0/60,pointer_absent=true}
+    testing.expect(t,ui.font_init(&f.app.ui_font,nil,nil,1,f.app.allocator,on_demand=true)) or_return
+    test_world_init(t,&f.w) or_return
+    f.app.info=test_world_info(&f.w)
+    return true
+}
+
+@(private="file")
+players_destroy :: proc(f:^Players_Fixture) {
+    gui_free(&f.gui)
+    delete(f.requests.items);delete(f.effects.items);delete(f.seat_requests.items)
+    delete(f.context_requests.items);delete(f.signals.items)
+    if f.app.info!=nil {test_world_destroy(&f.w)}
+    ui.font_destroy(&f.app.ui_font)
+    host.app_content_destroy(&f.app)
+    host.app_texts_destroy(&f.app)
+    host.assets_destroy(&f.assets)
+}
+
+@(test)
+screen_and_world_buttons_send_signals_to_live_targets :: proc(t:^testing.T) {
+    hud :: `{"version":1,"id":"000000000000004d0000000000000001","nodes":[
+        {"kind":"Box","width":"grow","height":"grow","direction":"column","children":[
+          {"kind":"Button","width":"grow","height":"grow","bind_target":"Player_Test_Hud.goal",
+           "signal":{"action":"Activate","component":1,"index":2}},
+          {"kind":"Button","width":"grow","height":"grow","bind_target":"Player_Test_Hud.goal",
+           "signal":{"action":"Toggle"}},
+          {"kind":"Button","width":"grow","height":"grow","signal":{"action":"Reset"}},
+          {"kind":"Button","width":"grow","height":"grow","signal":{"action":"Deactivate"}}
+        ]}]}`
+    for panel in ([2]bool{false,true}) {
+        f:=new(Players_Fixture)
+        defer free(f)
+        defer players_destroy(f)
+        if !players_init(t,f,hud) {return}
+        w:=&f.w
+        owner,goal:=core.create(&w.entities),core.create(&w.entities)
+        core.add(&w.huds,owner,Player_Test_Hud{goal=goal})
+        if panel {
+            f.app.camera={forward={0,0,-1},up={0,1,0},fov_y=90}
+            core.add(&w.widgets,owner,World_Widget{asset=HUD_ID,size={800,400},pivot=.Center,
+                                                  facing=.Billboard,scale=0.01})
+            core.add(&w.worlds,owner,core.World_Transform{transform={position={0,0,-2}}})
+        } else {core.add(&w.screens,owner,UI_Screen{asset=HUD_ID})}
+        test_world_settle(w)
+        f.app.ui_input.pointer_absent=false
+        for expected,i in ([]scene_lib.Signal{
+            {owner,goal,scene_lib.SIGNAL_MOVER,.Activate,2},{owner,goal,0,.Toggle,-1},
+            {owner,owner,0,.Reset,-1},{owner,owner,0,.Deactivate,-1},{},
+        }) {
+            if expected=={} {
+                core.edit(&w.huds,owner).goal=core.entity_make(core.entity_index(goal),77)
+                test_world_settle(w)
+            }
+            for tick in 0..<3 {
+                input:=&f.app.ui_input
+                input.pointer={400,50+100*f32(i%4)}
+                input.down,input.pressed,input.released={},{},{}
+                if tick==1 {input.down,input.pressed={.Left},{.Left}}
+                if tick==2 {input.released={.Left}}
+                players_frame(f)
+                players_frame_end(f)
+            }
+            if testing.expectf(t,len(f.signals.items)==int(expected!={}),
+                "panel %v, button %d, problems %d",panel,i,f.problems.count) && expected!={} {
+                testing.expect_value(t,f.signals.items[0],expected)
+            }
+            clear(&f.signals.items)
+        }
+    }
+}
+
+@(test)
+markers_follow_transform_camera_and_position_without_world_panels :: proc(t:^testing.T) {
+    hud :: `{"version":1,"id":"000000000000004d0000000000000001","nodes":[
+        {"kind":"Box","children":[
+            {"name":"entity","kind":"WorldMarker","bind_target":"Player_Test_Hud.goal",
+             "text":"Airlock","show_distance":true,"clamp_to_screen":true,"margin":12},
+            {"name":"point","kind":"WorldMarker","bind_position":"Player_Test_Hud.point",
+             "text":"Exit","show_distance":true}]}]}`
+    f:=new(Players_Fixture)
+    defer free(f)
+    defer players_destroy(f)
+    if !players_init(t,f,hud) {return}
+    w:=&f.w
+    owner,goal:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.huds,owner,Player_Test_Hud{goal=goal,point={0,0,-3}})
+    core.add(&w.screens,owner,UI_Screen{asset=HUD_ID})
+    core.add(&w.worlds,goal,core.World_Transform{transform={position={0,0,-10}}})
+    test_world_settle(w)
+    f.app.camera={forward={0,0,-1},up={0,1,0},fov_y=90}
+    for i in 0..<4 {
+        if i==1 {core.edit(&w.worlds,goal).position={0,0,5}}
+        if i==2 {f.app.camera.forward.z=1}
+        if i==3 {core.edit(&w.huds,owner).goal=core.entity_make(core.entity_index(goal),44)}
+        test_world_settle(w)
+        players_frame(f)
+        ctx:=f.gui.surfaces[0].ctx
+        testing.expect_value(t,context_shows(ctx,"Airlock"),i!=3)
+        testing.expect_value(t,context_shows(ctx,"Exit"),i<2)
+        testing.expect_value(t,context_shows(ctx,"10 m"),i==0)
+        testing.expect_value(t,context_shows(ctx,"5 m"),i==1 || i==2)
+        bearing:=false
+        for &p in ctx.paints[:ctx.paint_count] {bearing||=p.kind==.Bearing}
+        testing.expect_value(t,bearing,i==1)
+        players_frame_end(f)
+        if i<3 {
+            instance:=instance_find(&f.gui,owner,0)
+            tree:=&f.gui.plan[0].content.tree
+            rect,seen:=screen_node_rect(ctx,tree,&instance.instance,owner,1)
+            testing.expect(t,seen && rect.w>0 && rect.h>0)
+            if i==1 {
+                testing.expect_value(t,rect.y+rect.h,f32(388))
+            } else {
+                testing.expect(t,abs(rect.x+rect.w*0.5-400)<=1 && abs(rect.y+rect.h*0.5-200)<=1)
+            }
+        }
     }
 }

@@ -11,6 +11,7 @@ import "mirai:kai/hub"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
+import "mirai:ui"
 
 Release_Test_Editor :: struct {api:Api,view:Release_View}
 
@@ -39,6 +40,20 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     v:=release_view(&s)
     if !testing.expect(t,v!=nil) {return}
     defer subprocess.release(&v.process)
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    gui:=Editor_Ui{ctx=&ctx,begun=true}
+    s.gui=&gui
+    commands:=&api_state(&s).commands
+    for i in 0..<5 {
+        ui.frame_begin(&ctx,{size={640,480},pointer_absent=true})
+        edits.turns+=1
+        if i!=3 {release_panel(&s)}
+        ui.frame_end(&ctx)
+        testing.expect_value(t,commands.asked_count,i==0 || i==4?1:0)
+        commands.asked_count=0
+    }
     m:=project.manifest_default("Pilot")
     for dir in ([]string{owner,ship}) {
         testing.expect(t,os.make_directory_all(dir)==nil)

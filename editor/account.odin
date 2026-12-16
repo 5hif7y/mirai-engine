@@ -85,9 +85,9 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         if q.ticket!=0 {
             st:=api_state(s)
             if st!=nil && api.kept_waits(&st.server,q.ticket) {return}
-            // A disconnected registration must still have a way to save its codes.
-            if q.registration.confirmation_required {q.ticket=0}
-            else {account_task_free(q);a.task=nil;return}
+            account_task_free(q)
+            a.task=nil
+            return
         }
         a.task=nil
         editor_ui_wake(s)
@@ -147,6 +147,9 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
 
 account_codes_build :: proc(s:^Session,a:^Account_View) {
     ctx:=s.gui.ctx
+    // Never reuse the frame showing the codes for an API capture or simulated input.
+    editor_ui_wake(s)
+    if st:=api_state(s);st!=nil && (st.stepping || st.in_call>0) {return}
     if ui.modal(ctx,ui.id(ctx,"account_codes"),{width=430,gap=8,scroll=&a.scroll}) {
         kai_head(ctx,"SAVE YOUR RECOVERY CODES",-1)
         kai_line(ctx,ACCOUNT_LOSS,"danger")
@@ -171,7 +174,7 @@ account_build :: proc(s:^Session) {
     v:=a.view
     if v!=nil && v.params.server!=account_server(t) {v=nil}
     if a.codes!=nil {
-        kai_line(ctx,"Confirm the recovery codes in the client that registered this account.")
+        kai_line(ctx,"Save and confirm your recovery codes.")
         return
     }
     if a.task!=nil && v==nil {

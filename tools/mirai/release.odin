@@ -23,6 +23,9 @@ import "mirai:store"
 
 RELEASE_USAGE :: "release status | publish [--visibility public|private] [--shipped DIR] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"
 
+// Keep in sync with the private TRANSPORT_VERSION in net/peer.odin.
+RELEASE_NET_VERSION :: 15
+
 Release_Options :: struct {
     server,visibility,shipped,release,install_root:string,
     no_launch:bool,
@@ -318,7 +321,8 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     }
     if release_sources(owner)!=inputs {return "Game files changed while packing. Retry publish."}
     m:=kai.Release_Manifest{game_id=game,created_at=i64le(time.to_unix_nanoseconds(time.now())/1e9),
-        visibility=state.visibility=="public"?.Public:.Private,net_version=1,artifact_count=1}
+        visibility=state.visibility=="public"?.Public:.Private,
+        net_version=RELEASE_NET_VERSION,artifact_count=1}
     crypto.rand_bytes(m.release_id[:])
     base.text_set(m.engine_version[:],project.ENGINE_VERSION)
     item:=&m.artifacts[0]
@@ -326,24 +330,48 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     item.digest,item.archive_hash=store.Hash(info.digest),store.Hash(info.digest)
     item.size=i64le(info.archive_bytes)
     base.text_set(item.entry[:],info.entry_path)
-    signer:=identity
-    if err:=kai.release_manifest_sign(&m,&signer);err!=.None {return kai.error_text(err)}
-    bytes,read_error:=os.read_entire_file(archive,context.allocator)
-    if read_error!=nil {return "Cannot read the packed game"}
-    defer delete(bytes)
     l:remote.Session
     if err:=remote.session_open(&l,state.server,identity);err!=.None {return kai.error_text(err)}
     defer remote.session_close(&l)
+    account,err:=remote.account_me(&l)
+    if err==.None {
+        m.publisher=account.user
+    } else if err!=.Unauthorized {
+        return fmt.tprintf("Cannot identify publisher: %s %s",kai.error_text(err),l.why)
+    }
+    // Unbound pilot devices get their key-derived principal from the signer.
+    if e:=kai.release_manifest_sign(&m,&l.identity);e!=.None {return kai.error_text(e)}
     state.last_release_id=release_hex(m.release_id[:])
     state.last_inputs_digest=inputs
     state.shipped,state.shipped_digest=supplied,release_hex(info.digest[:])
     stamp:=project.path(scratch,fmt.tprintf("release-%s.json",state.last_release_id),allocator=a)
     if !release_save(stamp,state^) {return "Cannot save release inputs in .mirai"}
-    if err:=remote.release_publish(&l,&m,{bytes});err!=.None {
+    if err:=release_upload_archive(&l,&m,archive);err!=.None {
         os.remove(stamp)
         return fmt.tprintf("Publish failed: %s %s",kai.error_text(err),l.why)
     }
     return ""
+}
+
+release_upload_archive :: proc(l:^remote.Session,m:^kai.Release_Manifest,path:string) -> kai.Error {
+    item:=&m.artifacts[0]
+    size:=i64(item.size)
+    offset,sealed:=remote.release_upload_begin(l,item.digest,size) or_return
+    if !sealed {
+        file,e:=os.open(path)
+        if e!=nil {return .Io}
+        defer os.close(file)
+        buffer:[kai.RELEASE_CHUNK]u8
+        for offset<size {
+            chunk:=buffer[:min(size-offset,i64(len(buffer)))]
+            n,err:=os.read_at(file,chunk,offset)
+            if err!=nil || n!=len(chunk) {return .Io}
+            remote.release_upload_chunk(l,offset,chunk) or_return
+            offset+=i64(n)
+        }
+        remote.release_upload_finish(l) or_return
+    }
+    return remote.release_commit(l,m)
 }
 
 release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,p:Release_Options) -> (
@@ -392,17 +420,8 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,p:Release_Opti
     if os.make_directory_all(saves)!=nil && !os.is_dir(saves) {return {},"Cannot create saves folder"}
     r.installed_dir,r.saves_dir,r.can_play,r.action=dir,saves,true,"Play Build"
     if !p.no_launch {
-        // The native save layer uses the per-user game name. Never replace existing saves.
-        user:=project.user_folder(dir,a)
-        if user=="" {return {},"Cannot locate the player's user folder"}
-        native:=project.path(user,"saves",allocator=a)
-        if dest,e:=os.read_link(native,a);e!=nil || !project.path_same(dest,saves) {
-            if os.symlink(saves,native)!=nil {
-                return {},fmt.tprintf("Cannot link %s to %s. Check existing saves and link permissions.",native,saves)
-            }
-        }
         exe:=project.path(dir,entry,allocator=a)
-        _,err:=subprocess.detached({command={exe},working_dir=dir})
+        _,err:=subprocess.detached({command={exe,"--saves-dir",saves},working_dir=dir})
         if err!=nil {return {},fmt.tprintf("Cannot launch %s: %v",exe,err)}
     }
     return r,""

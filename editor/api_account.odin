@@ -19,7 +19,6 @@ Api_Account_Params :: struct {
     presence:string `mirai:"optional,label=Show online status to friends (on or off)"`,
     device:string `mirai:"optional,label=Name for this device"`,
     recovery_code:string `mirai:"optional,label=One unused recovery code"`,
-    confirm_saved_codes:bool `mirai:"optional,label=Confirm after saving the eight codes"`,
     request_id:string `mirai:"optional,label=Pending request ID from account.me"`,
     public_key:string `mirai:"optional,label=Full device key in hex"`,
     short_code:string `mirai:"optional,label=Code shown on the new device"`,
@@ -45,7 +44,6 @@ Api_Account :: struct {
     devices:[]Api_Account_Device,
     pending:[]Api_Account_Pending,
 }
-Api_Registration :: struct {user_id:string,recovery_codes:[]string,confirmation_required:bool}
 Api_Pair :: struct {request_id,public_key,short_code:string,expires_at:i64}
 Api_Friend :: struct {user_id,handle,display_name:string,status:vcs.Friend_Status,online:bool}
 Api_Friends :: struct {friends:[]Api_Friend}
@@ -61,16 +59,15 @@ account_api_register :: proc(s:^Session,st:^Api_State) {
     for m in ([]struct{name,summary:string,result:^runtime.Type_Info,flags:api.Method_Flags}{
         {"account.me","Lists this account, devices and pending approvals.",
          type_info_of(Api_Account),{.Read_Only}},
-        {"account.register","Registers handle and display_name. Losing all devices and codes "+
-         "loses the account and handle. Save the codes, then call with confirm_saved_codes alone.",
-         type_info_of(Api_Registration),{.Destructive}},
+        {"account.register","Team UI only. Register a handle and save the recovery codes.",
+         done,{.Destructive}},
         {"account.profile","Changes display_name or presence (on or off).",done,{}},
         {"account.pair","Requests approval for this device by handle.",type_info_of(Api_Pair),{}},
-        {"account.approve","Checks request_id, public_key and short_code or denies the request.",
+        {"account.approve","Team UI only. Approve or deny a pairing request.",
          done,{.Destructive}},
-        {"account.revoke","Revokes public_key. The last device requires force and saved codes.",
+        {"account.revoke","Team UI only. Revoke a device. Save codes before revoking the last one.",
          done,{.Destructive}},
-        {"account.recover","Links this device using handle and one recovery_code.",
+        {"account.recover","Team UI only. Link this device using a recovery code.",
          done,{.Destructive}},
         {"friends.list","Lists friendships, requests, blocks and opt-in presence.",
          type_info_of(Api_Friends),{.Read_Only}},
@@ -254,22 +251,22 @@ account_execute :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
 }
 
 api_account :: proc(s:^Session,call:^api.Call) {
+    name:=call.method.name
+    st:=api_state(s)
+    person:=st!=nil && st.person
+    switch name {
+    case "account.register","account.recover","account.approve","account.revoke":
+        // As_User controls edit attribution. Only a local command sets person.
+        if !person || st.stepping || st.in_call>1 {
+            api.call_fail(call,api.INVALID_REQUEST,"Use Projects > Team for this account action")
+            return
+        }
+    }
     if _,why:=kai_team_of(s);why!="" {api.call_fail(call,api.NOT_NOW,why);return}
     t:=s.kai.team
     a:=&t.account
     p:=api.call_params(call,Api_Account_Params)^
-    name:=call.method.name
-    st:=api_state(s)
-    person:=st!=nil && st.person
     if call.kept==0 {
-        if name=="account.register" && p.confirm_saved_codes {
-            if a.codes==nil || a.codes.ticket==0 || p.handle!="" || p.display_name!="" {
-                api.call_fail(call,api.INVALID_PARAMS,"No RPC registration awaiting confirmation")
-                return
-            }
-            account_codes_confirm(a)
-            return
-        }
         if !person && !call.can_wait {
             api.call_fail(call,api.INVALID_REQUEST,"Send account requests individually")
             return
@@ -304,12 +301,6 @@ api_account :: proc(s:^Session,call:^api.Call) {
     account_task_free(a.reply)
     a.reply=q
     switch name {
-    case "account.register":
-        a.codes,a.reply=q,nil
-        r:=api.call_result(call,Api_Registration)
-        r.user_id=ka.hex(q.registration.user[:],call.allocator)
-        r.confirmation_required=true
-        r.recovery_codes=q.registration.recovery_codes[:]
     case "account.me": api.call_result(call,Api_Account)^=q.me
     case "account.pair": api.call_result(call,Api_Pair)^=q.pair
     case "friends.list": api.call_result(call,Api_Friends)^=q.friends

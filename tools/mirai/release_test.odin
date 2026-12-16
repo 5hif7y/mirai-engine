@@ -62,11 +62,32 @@ release_local_game :: proc(t:^testing.T) {
     testing.expect(t,os.write_entire_file(bin,"two")==nil)
     changed:=run(t,owner,machine,"status")
     testing.expect(t,changed.action=="Update Game" && changed.can_play)
-    second:=run(t,owner,machine,"publish","--shipped",ship)
+    other:=project.path(folder,"other",allocator=a)
+    if !testing.expect(t,os.make_directory_all(other)==nil) {return}
+    path:=project.path(other,project.PROJECT_FILE,allocator=a)
+    testing.expect(t,project.manifest_write(path,&m).code==.None)
+    target:="windows_x86_64" if ODIN_OS!=.Windows else "linux_x86_64"
+    entry:=project.path(other,ODIN_OS==.Windows?"Pilot":"Pilot.exe",allocator=a)
+    testing.expect(t,os.write_entire_file(entry,"another build",os.perm(0o755))==nil)
+    extra:=fmt.tprintf("%s=%s",target,other)
+    for bad in ([]string{extra,"bad=dir","windows_x86_64="}) {
+        _,_,_,_,ok:=release_parse({"publish","--shipped",extra,"--shipped",bad})
+        testing.expect(t,!ok)
+    }
+    second:=run(t,owner,machine,"publish","--shipped",extra,"--shipped",ship,
+                "--play-service","127.0.0.1:7351")
     testing.expect(t,second.game_id==first.game_id && second.release_id!=first.release_id)
+    testing.expect(t,!second.update_needed && !os.exists(project.path(ship,"mirai.play",allocator=a)))
+    testing.expect(t,os.write_entire_file(entry,"new",os.perm(0o755))==nil)
+    testing.expect(t,run(t,owner,machine,"status").update_needed)
     testing.expect(t,os.write_entire_file(bin,"unpublished")==nil)
     play:=run(t,owner,machine,"play","--install-root",install,"--no-launch")
     if !testing.expect(t,play.release_id==second.release_id && os.is_dir(play.saves_dir)) {return}
+    meta,err:=os.read_entire_file(project.path(play.installed_dir,"mirai.play",allocator=a),a)
+    _,pin,_:=kai.server_parse(server)
+    expected:=fmt.tprintf("%s\n%s\n127.0.0.1:7351#%s\n",second.game_id,second.release_id,
+                          release_hex(pin[:]))
+    testing.expect(t,err==nil && string(meta)==expected)
     installed:=project.path(play.installed_dir,exe,allocator=a)
     bytes,e:=os.read_entire_file(installed,a)
     testing.expect(t,e==nil && string(bytes)=="two")

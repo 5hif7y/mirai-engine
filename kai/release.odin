@@ -11,6 +11,10 @@ Release_Id :: distinct [16]u8
 Release_Digest :: store.Hash
 Release_Visibility :: enum u8 {Private,Public}
 Release_Target :: enum u8 {Linux_X86_64,Windows_X86_64,Darwin_Arm64}
+RELEASE_TARGETS :: [Release_Target]string{
+    .Linux_X86_64="linux_x86_64",.Windows_X86_64="windows_x86_64",.Darwin_Arm64="darwin_arm64",
+}
+
 RELEASE_VERSION :: 1
 RELEASE_CHUNK :: 128<<10 // fits a guest frame including request headers
 RELEASE_BYTES_MAX :: 16<<30

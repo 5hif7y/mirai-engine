@@ -263,15 +263,10 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
 Http_Artifact :: struct {target:string,size:i64,digest,entry:string}
 
 @(private)
-TARGETS :: [kai.Release_Target]string{
-    .Linux_X86_64="linux_x86_64",.Windows_X86_64="windows_x86_64",.Darwin_Arm64="darwin_arm64",
-}
-
-@(private)
 http_artifacts :: proc(x:^authority.Release_Entry) -> []Http_Artifact {
     out,e:=make([]Http_Artifact,int(x.artifact_count),context.temp_allocator)
     if e!=nil {return nil}
-    targets:=TARGETS
+    targets:=kai.RELEASE_TARGETS
     for &a,i in x.artifacts[:x.artifact_count] {
         out[i]={targets[a.target],i64(a.size),id_text(a.digest),base.text_get(a.entry[:])}
     }
@@ -346,7 +341,7 @@ http_download :: proc(j:^Service_Job,game:kai.Game_Id,suffix,byte_range:string) 
        !kai.hex_parse(release,id[:]) || id=={} {return 404}
     x,e:=authority.public_release(j.sv.backing,game,id)
     if e!=.None {return 404}
-    targets:=TARGETS
+    targets:=kai.RELEASE_TARGETS
     for a in x.artifacts[:x.artifact_count] {
         if rest!=targets[a.target] {continue}
         s:=&j.sv.objects

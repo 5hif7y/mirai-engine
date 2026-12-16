@@ -164,27 +164,3 @@ ungroup_words :: proc "contextless" (dst,tmp:[]u8) #no_bounds_check {
         at+=width
     }
 }
-
-@(private)
-move_columns :: proc "contextless" (src,dst:[]u8,n:int,$JOIN:bool) {
-    switch n {
-    case 2: word_columns(src,dst,2,JOIN)
-    case 3: word_columns(src,dst,3,JOIN)
-    case 4: word_columns(src,dst,4,JOIN)
-    }
-}
-
-// Only complete rows are transposed. Both buffers have the same byte extent.
-@(private="file")
-word_columns :: proc "contextless" (src,dst:[]u8,$N:int,$JOIN:bool) #no_bounds_check {
-    rows:=len(src)/(4*N)
-    for i in 0..<rows {
-        #unroll for j in 0..<N {
-            a:=i*N+j
-            b:=j*rows+i
-            when JOIN {put_column(dst,a,column_word(src,b))}
-            else {put_column(dst,b,column_word(src,a))}
-        }
-    }
-    copy(dst[rows*4*N:],src[rows*4*N:])
-}

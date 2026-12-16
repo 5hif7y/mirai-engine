@@ -190,12 +190,12 @@ invalid_commands_and_unavailable_scratch_report_errors :: proc(t:^testing.T) {
     defer decoder_destroy(&d)
     cases:=[?][]u8{
         {0x80,0},
-        {2,1,0,1,1,0,0,0,31,0},
-        {2,1,0,1,1,0,0,0,0,255},
-        {2,1,1,1,1,1,0,0,60,255,0},
-        {2,1,1,1,1,1,0,0,60,OFFSET_DICT,0},
-        {u8(Block_Mode.Raw)|WORD_ROWS,0,1},
-        {u8(Block_Mode.Planes)|WORD_ROWS,0,1},
+        {u8(Block_Mode.Entropy),1,0,1,1,0,0,0,31,0},
+        {u8(Block_Mode.Entropy),1,0,1,1,0,0,0,0,255},
+        {u8(Block_Mode.Entropy),1,1,1,1,1,0,0,60,255,0},
+        {u8(Block_Mode.Entropy),1,1,1,1,1,0,0,60,OFFSET_DICT,0},
+        {u8(Block_Mode.Raw)|WORD_ROWS,1},
+        {3,1},
     }
     for src in cases {
         testing.expect_value(t,decode(&d,MDC3,src,dst[:]),Error.Corrupt)
@@ -255,7 +255,7 @@ entropy_uses_three_repeat_slots_and_decodes_without_an_allocator :: proc(t:^test
     raw,out:[320]u8
     for &byte in raw {byte=41}
     wire:[len(raw)+1]u8
-    if _,err:=encode(&e,.Balanced,raw[:],wire[:]);err!=.None {
+    if _,err:=encode(&e,.Ultra,raw[:],wire[:]);err!=.None {
         testing.expect_value(t,err,Error.None)
         return
     }
@@ -284,19 +284,6 @@ entropy_uses_three_repeat_slots_and_decodes_without_an_allocator :: proc(t:^test
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
     testing.expect_value(t,result,Error.None)
     testing.expect_value(t,string(out[:]),string(raw[:]))
-
-    // Eight-byte alignment dominates while sixteen-byte alignment does not.
-    for distance,i in ([?]u32{24,40,56,72,88}) {
-        e.mdc.sequences[i]={literals=32,length=16,distance=distance}
-    }
-    streams=build_symbols(e.mdc,raw[:],0)
-    for slot,i in e.mdc.offsets[:5] {
-        testing.expect_value(t,int(slot),OFFSET_OCTETS+high_bit(3+2*i))
-    }
-    size=write_entropy(e.mdc,&streams,wire[:],raw[:],0,.Balanced)
-    if !testing.expect(t,size>0) {return}
-    testing.expect_value(t,decode(&d,MDC3,wire[:size],out[:]),Error.None)
-    testing.expect_value(t,string(out[:]),string(raw[:]))
 }
 
 @(test)
@@ -310,7 +297,7 @@ delta_literals_use_the_previous_distance :: proc(t:^testing.T) {
 
     raw,out:[1024]u8
     wire:[len(raw)+1]u8
-    if _,err:=encode(&e,.Balanced,raw[:],wire[:]);err!=.None {
+    if _,err:=encode(&e,.Ultra,raw[:],wire[:]);err!=.None {
         testing.expect_value(t,err,Error.None)
         return
     }
@@ -337,7 +324,7 @@ delta_literals_use_the_previous_distance :: proc(t:^testing.T) {
     copy(e.mdc.sequences[:],sequences[:])
     e.mdc.sequence_count=len(sequences)
     streams:=build_symbols(e.mdc,raw[:],0)
-    size:=write_entropy(e.mdc,&streams,wire[:],raw[:],0,.Balanced)
+    size:=write_entropy(e.mdc,&streams,wire[:],raw[:],0,.Ultra)
     if !testing.expect(t,size>0) {return}
     testing.expect_value(t,Block_Mode(wire[0]),Block_Mode.Delta)
     testing.expect_value(t,decode(&d,MDC3,wire[:size],out[:]),Error.None)
@@ -546,12 +533,6 @@ word_columns_invert_partial_rows_and_wrapping_deltas :: proc(t:^testing.T) {
         group_words(src,tmp[:4*n],encoded)
         ungroup_words(encoded,tmp[:4*n+4])
         if !testing.expectf(t,string(encoded)==string(src),"%d words",n) {return}
-        for columns in 2..=4 {
-            move_columns(src,encoded,columns,false)
-            move_columns(encoded,tmp[:4*n],columns,true)
-            if !testing.expectf(t,string(src)==string(tmp[:4*n]),
-                "%d words in %d columns",n,columns) {return}
-        }
     }
 }
 
@@ -580,39 +561,31 @@ word_rows_restore_cross_block_history_and_check_headers :: proc(t:^testing.T) {
     n,err:=encode(&e,.Ultra,src,wire)
     if !testing.expect_value(t,err,Error.None) {return}
     first:=read_size(wire)
-    if !testing.expect(t,wire[3]&WORD_ROWS!=0 && wire[4]==0) {return}
+    if !testing.expect(t,wire[3]&WORD_ROWS!=0) {return}
     testing.expect_value(t,decode(&d,MDC3,wire[:n],dst),Error.None)
     testing.expect_value(t,string(src),string(dst))
     testing.expect_value(t,decode(&d,MDC3,wire[3+first:n],dst[BLOCK_BYTES:]),Error.Corrupt)
 
-    for columns in ([?]int{0,2,3,4}) {
-        chunk:=src[:8192]
-        grouped:=e.mdc.filtered[:len(chunk)]
-        if columns==0 {group_words(chunk,e.mdc.literals[:len(chunk)],grouped)}
-        else {move_columns(chunk,grouped,columns,false)}
-        index_begin(e.mdc,len(chunk),.Balanced)
-        size:=encode_block(e.mdc,.Balanced,grouped,0,wire[1:len(chunk)])
-        if !testing.expect(t,size>0) {return}
-        wire[0],wire[1]=wire[1]|WORD_ROWS,u8(columns)
-        frame,out:=wire[:size+1],dst[:len(chunk)]
-        original:=context.allocator
-        context.allocator=runtime.nil_allocator()
-        result:=decode(&d,MDC3,frame,out)
-        context.allocator=original
-        testing.expect_value(t,result,Error.None)
-        testing.expect_value(t,string(out),string(chunk))
-        for cut in ([?]int{1,2,size/2,size}) {
-            testing.expect_value(t,decode(&d,MDC3,frame[:cut],out),Error.Corrupt)
-        }
-        testing.expect_value(t,decode(&d,MDC3,frame,out[1:]),Error.Corrupt)
-        frame[0]|=FILTERED
-        testing.expect_value(t,decode(&d,MDC3,frame,out),Error.Corrupt)
-        frame[0]&=~FILTERED
-        for bad in ([?]u8{1,5,127,255}) {
-            frame[1]=bad
-            testing.expect_value(t,decode(&d,MDC3,frame,out),Error.Corrupt)
-        }
+    chunk:=src[:8192]
+    grouped:=e.mdc.filtered[:len(chunk)]
+    group_words(chunk,e.mdc.literals[:len(chunk)],grouped)
+    index_begin(e.mdc,len(chunk),.Balanced)
+    size:=encode_block(e.mdc,.Balanced,grouped,0,wire[:len(chunk)])
+    if !testing.expect(t,size>0) {return}
+    wire[0]|=WORD_ROWS
+    frame,out:=wire[:size],dst[:len(chunk)]
+    original:=context.allocator
+    context.allocator=runtime.nil_allocator()
+    result:=decode(&d,MDC3,frame,out)
+    context.allocator=original
+    testing.expect_value(t,result,Error.None)
+    testing.expect_value(t,string(out),string(chunk))
+    for cut in ([?]int{1,2,size/2,size-1}) {
+        testing.expect_value(t,decode(&d,MDC3,frame[:cut],out),Error.Corrupt)
     }
+    testing.expect_value(t,decode(&d,MDC3,frame,out[1:]),Error.Corrupt)
+    frame[0]|=FILTERED
+    testing.expect_value(t,decode(&d,MDC3,frame,out),Error.Corrupt)
 }
 
 @(test)
@@ -628,10 +601,6 @@ invalid_filter_headers_and_offsets_are_refused :: proc(t:^testing.T) {
         {mode|FILTERED,0,1,0},
         {mode|FILTERED,1,5,0},
         {mode|FILTERED,0,132,0},
-        {u8(Block_Mode.Planes),1,0},
-        {u8(Block_Mode.Planes)|FILTERED|PACKED_LENGTHS,4,4,1,1,1,1,1,1,1,1},
-        {u8(Block_Mode.Planes)|FILTERED,1,1,1,1},
-        {u8(Block_Mode.Planes)|FILTERED,4,4,1,1,1,1,1,1,2,1},
         {u8(Block_Mode.Entropy)|DELTA_16,0,0,0,0,0,0,0},
         {u8(Block_Mode.Entropy),1,0,1,1,0,0,0,0,OFFSET_DICT},
         {u8(Block_Mode.Entropy),1,0,1,1,0,0,0,0,OFFSET_CLASSES},
@@ -728,7 +697,6 @@ mutated_frames_and_weight_headers_allocate_nothing :: proc(t:^testing.T) {
 
     raw,out:[8195]u8
     packed,mutated:[len(raw)+1]u8
-    weights:[256]u8
     state:=u32(0x156cda91)
     tracking:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracking,context.allocator)
@@ -749,10 +717,6 @@ mutated_frames_and_weight_headers_allocate_nothing :: proc(t:^testing.T) {
                 if trial%5==0 {mutated[0]=u8(trial>>1)}
                 extent:=len(raw) if trial%4!=0 else sample%len(raw)
                 decode(&d,MDC3,mutated[:size],out[:extent])
-                header:=mutated[:min(size,127)]
-                for &byte in header {byte=next_byte(&state)}
-                if len(header)>0 {header[0]&=0xf1}
-                fse_read_weights(header,weights[:255])
             }
             result:=decode(&d,MDC3,packed[:n],out[:])
             context.allocator=original
@@ -801,34 +765,32 @@ symbol_partitions_bound_every_substream :: proc(t:^testing.T) {
     raw,buf,out:[8193]u8
     fill(raw[2048:4096],.Palette,151)
     fill(raw[4096:],.Random,71)
-    for smallest in ([2]bool{false,true}) {
-        packed:=pack_symbols(&work,raw[:],buf[:],1,smallest,true)
-        if !testing.expect(t,len(packed)>3 && len(packed)<len(raw) && packed[0]==2) {return}
-        mask:=packed[1]
-        testing.expect(t,mask>0 && mask<128)
-        // A single byte by itself is a valid RLE part. The frame fixes
-        // the extent of the entire array, including the final part.
-        wire:[len(raw)+1]u8
-        wire[0]=u8(Block_Mode.Entropy)
-        at:=1
-        for n in ([?]int{0,len(raw),0,0,len(packed),0,0}) {
-            at+=length_write(wire[at:],n)
-        }
-        at+=copy(wire[at:],packed)
-        for cut in 0..<at {
-            if !testing.expect_value(t,decode(&d,MDC3,wire[:cut],out[:]),Error.Corrupt) {return}
-        }
-        testing.expect_value(t,decode(&d,MDC3,wire[:at],out[:]),Error.None)
-        testing.expect_value(t,string(out[:]),string(raw[:]))
-        for bad in ([?]u8{0,128,255}) {
-            packed[1]=bad
-            _,ok:=unpack_symbols(d.mdc,packed,out[:])
-            testing.expect(t,!ok)
-        }
-        packed[1]=mask
-        _,ok:=unpack_symbols(d.mdc,packed,out[:])
-        testing.expect(t,ok && string(out[:])==string(raw[:]))
+    packed:=pack_symbols(&work,raw[:],buf[:],1,true)
+    if !testing.expect(t,len(packed)>3 && len(packed)<len(raw) && packed[0]==2) {return}
+    mask:=packed[1]
+    testing.expect(t,mask>0 && mask<128)
+    // A single byte by itself is a valid RLE part. The frame fixes
+    // the extent of the entire array, including the final part.
+    wire:[len(raw)+1]u8
+    wire[0]=u8(Block_Mode.Entropy)
+    at:=1
+    for n in ([?]int{0,len(raw),0,0,len(packed),0,0}) {
+        at+=length_write(wire[at:],n)
     }
+    at+=copy(wire[at:],packed)
+    for cut in 0..<at {
+        if !testing.expect_value(t,decode(&d,MDC3,wire[:cut],out[:]),Error.Corrupt) {return}
+    }
+    testing.expect_value(t,decode(&d,MDC3,wire[:at],out[:]),Error.None)
+    testing.expect_value(t,string(out[:]),string(raw[:]))
+    for bad in ([?]u8{0,128,255}) {
+        packed[1]=bad
+        _,ok:=unpack_symbols(d.mdc,packed,out[:])
+        testing.expect(t,!ok)
+    }
+    packed[1]=mask
+    _,ok:=unpack_symbols(d.mdc,packed,out[:])
+    testing.expect(t,ok && string(out[:])==string(raw[:]))
     // A part must be nonempty, fit its output extent, and use a single table.
     for bad in ([?][]u8{
         {2,8,0,4,5},{2,8,1,4},{2,8,129,0,4,5},{2,8,2,2,8,5},{2,8,255,255,127,1,2},
@@ -869,7 +831,7 @@ fixed_residuals_reconstruct_a_nearly_full_literal_block :: proc(t:^testing.T) {
     wire:=make([]u8,bound(len(raw)))
     out:=make([]u8,len(raw))
     defer {delete(raw);delete(wire);delete(out)}
-    _,error:=encode(&e,.Balanced,raw,wire)
+    _,error:=encode(&e,.Ultra,raw,wire)
     if !testing.expect_value(t,error,Error.None) {return}
 
     // A minimal match leaves only three bytes for both codes and an extension.
@@ -884,7 +846,7 @@ fixed_residuals_reconstruct_a_nearly_full_literal_block :: proc(t:^testing.T) {
     e.mdc.sequence_count=1
     streams:=build_symbols(e.mdc,raw,0)
     testing.expect(t,streams.literals==BLOCK_BYTES-3)
-    n:=write_entropy(e.mdc,&streams,wire,raw,0,.Balanced)
+    n:=write_entropy(e.mdc,&streams,wire,raw,0,.Ultra,true)
     if !testing.expect(t,n>0 && wire[0]==u8(Block_Mode.Delta)|DELTA_16) {return}
     testing.expect_value(t,decode(&d,MDC3,wire[:n],out),Error.None)
     testing.expect_value(t,string(out),string(raw))

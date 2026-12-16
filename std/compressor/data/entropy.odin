@@ -11,13 +11,12 @@ import "core:mem"
 @(private) DICTIONARY_SIZE :: 16
 @(private) OFFSET_DICT :: OFFSET_NORMAL+WINDOW_BITS-ALIGN_BITS
 @(private) OFFSET_WORDS :: OFFSET_DICT+DICTIONARY_SIZE
-@(private) OFFSET_OCTETS :: OFFSET_WORDS+WINDOW_BITS-2
-@(private) OFFSET_CLASSES :: OFFSET_OCTETS+WINDOW_BITS-3
+@(private) OFFSET_CLASSES :: OFFSET_WORDS+WINDOW_BITS-2
 @(private) Offset_Dictionary :: struct {
     distances:[DICTIONARY_SIZE]u32,
     count:int,
     lookup:[]u16,
-    words,octets,vectors:int,
+    words,vectors:int,
 }
 
 @(private)
@@ -56,34 +55,28 @@ high_bit :: #force_inline proc "contextless" (n:int) -> int {
 }
 
 // Dropping low zero bits also splits the histogram. Require half of the
-// distances to be words, then half the words to be vectors or two thirds
-// of them to be eight-byte multiples before selecting that finer grid.
+// distances to be words, then half the words to be vectors before selecting that grid.
 @(private="file")
 count_alignment :: #force_inline proc "contextless" (dict:^Offset_Dictionary,d:u32) {
     word:=int(d&3==0)
     dict.words+=2*word-1
-    octet:=int(d&7==0)
-    dict.octets+=3*octet-2*word
     dict.vectors+=2*int(d&15==0)-word
 }
 
 @(private="file")
 alignment :: #force_inline proc "contextless" (d:u32,dict:^Offset_Dictionary) -> int {
     if d&15==0 && (dict==nil || dict.vectors>=0) {return ALIGN_BITS}
-    if d&7==0 && (dict==nil || dict.octets>=0 && dict.vectors<0) {return 3}
     if d&3==0 && (dict==nil || dict.words>=0) {return 2}
     return 0
 }
 
 @(private="file")
 offset_base :: #force_inline proc "contextless" (shift:int) -> int {
-    return OFFSET_NORMAL if shift==ALIGN_BITS else OFFSET_OCTETS if shift==3 else
-           OFFSET_WORDS if shift==2 else 3
+    return OFFSET_NORMAL if shift==ALIGN_BITS else OFFSET_WORDS if shift==2 else 3
 }
 
 @(private="file")
 offset_shift :: #force_inline proc "contextless" (slot:int) -> int {
-    if slot>=OFFSET_OCTETS {return 3}
     if slot>=OFFSET_WORDS {return 2}
     if slot>=OFFSET_NORMAL && slot<OFFSET_DICT {return ALIGN_BITS}
     return 0
@@ -107,7 +100,6 @@ offset_code :: #force_inline proc "contextless" (reps:Offsets,distance:u32,
 offset_width :: #force_inline proc "contextless" (slot:int) -> int {
     if slot<OFFSET_NORMAL {return max(0,slot-3)}
     if slot<OFFSET_DICT {return slot-OFFSET_NORMAL}
-    if slot>=OFFSET_OCTETS {return slot-OFFSET_OCTETS}
     return max(0,slot-OFFSET_WORDS)
 }
 
@@ -121,15 +113,14 @@ offset_push :: #force_inline proc "contextless" (reps:Offsets,slot:int,distance:
 }
 
 @(private)
-pack_simple :: proc "contextless" (w:^Huff_Work,src,dst:[]u8,saving:int,
-    smallest:=false) -> []u8 {
+pack_simple :: proc "contextless" (w:^Huff_Work,src,dst:[]u8,saving:int) -> []u8 {
     if len(src)<MIN_HUFF {return src}
     if len(src)<96 {
         for b in src[1:] {if b!=src[0] {return src}}
         return src[:1]
     }
     log:=u32(9 if len(src)<4096 else 11)
-    n,err:=huf_compress(w,src,dst,log,smallest)
+    n,err:=huf_compress(w,src,dst,log)
     return dst[:n] if err==.None && n>0 && n<=len(src)-saving else src
 }
 
@@ -297,17 +288,16 @@ write_entropy :: proc "contextless" (w:^Encode_Work,streams:^Entropy_Streams,dst
     length_bytes,offset_bytes:=streams.length_bytes,streams.offset_bytes
     dict:=&streams.dictionary
     count:=w.sequence_count
-    smallest:=profile==.Ultra
     split:=profile!=.Fast
-    tags:=pack_symbols(&w.huff,w.tags[:count],w.packed[:count],1,smallest,split)
+    tags:=pack_symbols(&w.huff,w.tags[:count],w.packed[:count],1,split)
     offsets:=pack_symbols(&w.huff,w.offsets[:count],
-        w.packed[count:][:count],1,smallest,split)
+        w.packed[count:][:count],1,split)
     saving:=max(1,literal_bytes/(16 if profile==.Balanced else 50))
     literals:=pack_symbols(&w.huff,w.literals[:literal_bytes],
-        w.packed[2*count:][:literal_bytes],saving,smallest,split)
+        w.packed[2*count:][:literal_bytes],saving,split)
     mode:=Block_Mode.Entropy
     fixed:=false
-    if profile!=.Fast && literal_bytes>=MIN_HUFF && count>0 {
+    if profile==.Ultra && literal_bytes>=MIN_HUFF && count>0 {
         // A live sequence covers at least three bytes. Unused sequence slots
         // can therefore hold a residual byte for every remaining literal.
         w.delta=mem.slice_to_bytes(w.sequences[count:])[:literal_bytes]
@@ -315,18 +305,17 @@ write_entropy :: proc "contextless" (w:^Encode_Work,streams:^Entropy_Streams,dst
         // Every offset uses at most 21 bits for at least three matched bytes.
         // Unused offset space therefore holds a full candidate literal stream.
         spare:=w.offset_bits[offset_bytes:][:literal_bytes]
-        delta:=pack_symbols(&w.huff,w.delta[:literal_bytes],spare,saving,smallest,split)
+        delta:=pack_symbols(&w.huff,w.delta[:literal_bytes],spare,saving,split)
         // A dependent add costs a pass over the literals. Fixed-stride
         // prediction also spends that pass on long, high-entropy runs.
-        if len(delta)+literal_bytes/(14 if profile==.Balanced else 200)<len(literals) {
+        if len(delta)+literal_bytes/200<len(literals) {
             literals,mode=delta,.Delta
             spare=w.packed[2*count:][:literal_bytes]
         }
-        if (refine || profile==.Balanced) && literal_bytes>=512 &&
-           len(literals)>literal_bytes/2 {
+        if refine && literal_bytes>=512 && len(literals)>literal_bytes/2 {
             literal_deltas(w,src,first,count,literal_bytes,true)
-            vector:=pack_symbols(&w.huff,w.delta[:literal_bytes],spare,saving,smallest,split)
-            if len(vector)+literal_bytes/(100 if smallest else 5)<len(literals) {
+            vector:=pack_symbols(&w.huff,w.delta[:literal_bytes],spare,saving,split)
+            if len(vector)+literal_bytes/100<len(literals) {
                 literals,mode,fixed=vector,.Delta,true
             }
         }
@@ -338,7 +327,7 @@ write_entropy :: proc "contextless" (w:^Encode_Work,streams:^Entropy_Streams,dst
         space:=w.length_extra[length_bytes:]
         saving:=length_size(length_bytes)+1
         if profile!=.Ultra {saving=max(saving,length_bytes/8)}
-        lengths=pack_symbols(&w.huff,lengths,space[:length_bytes],saving,smallest)
+        lengths=pack_symbols(&w.huff,lengths,space[:length_bytes],saving)
     }
     header:=[?]int{count,literal_bytes,len(tags),len(offsets),len(literals),dict.count,length_bytes}
     size:=1+len(tags)+len(offsets)+len(literals)+len(lengths)+offset_bytes

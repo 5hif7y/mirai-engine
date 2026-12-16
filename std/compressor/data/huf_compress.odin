@@ -10,49 +10,19 @@ import "base:intrinsics"
     nb_bits:u8,
 }
 
-@(private="file") HUF_WEIGHTS_CTABLE_U32 :: 1+(1<<(MAX_FSE_TABLELOG_FOR_HUFF_HEADER-1))+((
-    HUF_TABLELOG_MAX+1)*2)
-@(private="file") HUF_WEIGHTS_SCRATCH_U32 :: ((HUF_TABLELOG_MAX+2)+(
-    1<<MAX_FSE_TABLELOG_FOR_HUFF_HEADER))/2+size_of(u64)/size_of(u32)
-
-@(private="file") Huf_Compress_Weights_Wksp :: struct {
-    ctable:[HUF_WEIGHTS_CTABLE_U32]u32,
-    scratch_buffer:[HUF_WEIGHTS_SCRATCH_U32]u32,
-    count:[HUF_TABLELOG_MAX+1]u32,
-    norm:[HUF_TABLELOG_MAX+1]i16,
-}
-
 @(private="file")
-huf_compress_weights :: proc "contextless" (dst:[^]u8,dst_size:int,weight_table:[^]u8,wt_size:int,
-    wksp:^Huf_Compress_Weights_Wksp) -> (size:int,err:Huff_Error) {
-    ostart:=dst
-    op:=ostart
-    oend:=padd(ostart,dst_size)
-
-    max_symbol_value:=u32(HUF_TABLELOG_MAX)
-    table_log:=u32(MAX_FSE_TABLELOG_FOR_HUFF_HEADER)
-    if wt_size<=1 {return 0,.None}
-
-    max_count:=hist_count_simple(([^]u32)(&wksp.count),&max_symbol_value,weight_table,wt_size)
-    if int(max_count)==wt_size {return 1,.None}
-    if max_count==1 {return 0,.None}
-
-    table_log=fse_optimal_table_log(table_log,wt_size,max_symbol_value)
-    _=fse_normalize_count(([^]i16)(&wksp.norm),table_log,([^]u32)(&wksp.count),wt_size,
-        max_symbol_value,false) or_return
-
-    h_size:=fse_write_ncount(op,pdiff(oend,op),([^]i16)(&wksp.norm),max_symbol_value,
-        table_log) or_return
-    op=padd(op,h_size)
-
-    _=fse_build_ctable_wksp(([^]u32)(&wksp.ctable),([^]i16)(&wksp.norm),max_symbol_value,table_log,
-        ([^]u8)(&wksp.scratch_buffer),size_of(wksp.scratch_buffer)) or_return
-    c_size:=fse_compress_using_ctable(op,pdiff(oend,op),weight_table,wt_size,
-        ([^]u32)(&wksp.ctable)) or_return
-    if c_size==0 {return 0,.None}
-    op=padd(op,c_size)
-
-    return pdiff(op,ostart),.None
+huf_optimal_table_log :: proc "contextless" (max_table_log:u32,src_size:int,
+    max_symbol_value:u32) -> u32 {
+    max_bits_src:=highbit32(u32(src_size-1))-1
+    min_bits_src:=highbit32(u32(src_size))+1
+    min_bits_symbols:=highbit32(max_symbol_value)+2
+    min_bits:=min_bits_src if min_bits_src<min_bits_symbols else min_bits_symbols
+    table_log:=max_table_log if max_table_log!=0 else HUF_TABLELOG_DEFAULT
+    if max_bits_src<table_log {table_log=max_bits_src}
+    if min_bits>table_log {table_log=min_bits}
+    if table_log<5 {table_log=5}
+    if table_log>HUF_TABLELOG_MAX {table_log=HUF_TABLELOG_MAX}
+    return table_log
 }
 
 @(private="file") huf_get_nb_bits :: #force_inline proc "contextless" (elt:u64) -> u64 {
@@ -69,10 +39,9 @@ huf_set_value :: #force_inline proc "contextless" (elt:^u64,value:u64) {
 }
 
 // Groups of eight weights need zero, one, two or four bits per weight.
-// The last symbol is implicit, as in the nibble and FSE table descriptions.
+// The last symbol is implicit, as in the nibble table description.
 @(private="file")
-huf_write_weights :: proc "contextless" (dst:[]u8,ctable:^[256]u64,count,log:int,
-    wksp:^Huf_Compress_Weights_Wksp,smallest:bool) -> int {
+huf_write_weights :: proc "contextless" (dst:[]u8,ctable:^[256]u64,count,log:int) -> int {
     weights:[256]u8
     for &v,i in weights[:count] {
         length:=u8(ctable[i])
@@ -97,14 +66,6 @@ huf_write_weights :: proc "contextless" (dst:[]u8,ctable:^[256]u64,count,log:int
         at=direct
         buf[0]=u8(127+count)
         for i:=0;i<count;i+=2 {buf[i/2+1]=weights[i]<<4|weights[i+1]}
-    }
-    if smallest && at>20 {
-        compressed:[256]u8
-        n,err:=huf_compress_weights(&compressed[1],len(compressed)-1,&weights[0],count,wksp)
-        if err==.None && n>1 && n<128 && n+17<at && n+1<=len(dst) {
-            compressed[0]=u8(n)
-            return copy(dst,compressed[:n+1])
-        }
     }
     if at>len(dst) {return 0}
     return copy(dst,buf[:at])
@@ -399,7 +360,6 @@ huf_pack :: proc "contextless" (src,dst:[]u8,table:[^]u64,$N:int) -> int {
 
 @(private="file") Huf_Compress_Wksps :: struct #raw_union {
     build_ctable_wksp:Huf_Build_CTable_Wksp_Tables,
-    write_ctable_wksp:Huf_Compress_Weights_Wksp,
     hist_wksp:Huff_Hist,
 }
 
@@ -411,7 +371,7 @@ Huff_Work :: struct {
 
 @(private)
 huf_compress :: proc "contextless" (
-    table:^Huff_Work,src,dst:[]u8,max_log:u32,smallest:bool) -> (size:int,err:Huff_Error) {
+    table:^Huff_Work,src,dst:[]u8,max_log:u32) -> (size:int,err:Huff_Error) {
     count:=([^]u32)(&table.count)
     ctable:=([^]u64)(&table.ctable)
     max_symbol:=u32(HUF_SYMBOLVALUE_MAX)
@@ -422,11 +382,10 @@ huf_compress :: proc "contextless" (
     }
     if largest<=(len(src)>>7)+4 {return 0,.None}
 
-    log:=fse_optimal_table_log_internal(max_log,len(src),max_symbol,1)
+    log:=huf_optimal_table_log(max_log,len(src),max_symbol)
     build:=&table.wksps.build_ctable_wksp
     bits:=huf_build_ctable_wksp(ctable,count,max_symbol,log,build) or_return
-    head:=huf_write_weights(dst,&table.ctable,int(max_symbol),bits,
-        &table.wksps.write_ctable_wksp,smallest)
+    head:=huf_write_weights(dst,&table.ctable,int(max_symbol),bits)
     if head==0 || head+12>=len(src) {return 0,.None}
     packed:=0
     if len(src)>=1536 {

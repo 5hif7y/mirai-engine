@@ -9,9 +9,9 @@ import "base:intrinsics"
 @(private) MIN_MATCH :: 3
 
 @(private)
-Block_Mode :: enum u8 {Raw,Planes,Entropy,Delta}
+Block_Mode :: enum u8 {Raw,Entropy,Delta}
 // Transformed blocks start fresh. Only entropy blocks have length extensions.
-// WORD_ROWS carries a column count, zero for variable-width records.
+// WORD_ROWS marks variable-width word records.
 @(private) FILTERED :: u8(4)
 @(private) PACKED_LENGTHS :: u8(8)
 @(private) DELTA_16 :: u8(16)
@@ -116,18 +116,15 @@ decode_mdc3 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
         words:=wire[0]&WORD_ROWS!=0
         fixed:=wire[0]&DELTA_16!=0
         mode:=Block_Mode(wire[0]&~(FILTERED|PACKED_LENGTHS|DELTA_16|WORD_ROWS))
-        columns:=0
         if words {
-            if n<3 {return .Corrupt}
-            columns=int(wire[1])
-            if columns!=0 && (columns<2 || columns>4) {return .Corrupt}
+            if n<2 {return .Corrupt}
             if filtered || (mode!=.Delta && mode!=.Entropy) || (last-first)%4!=0 {return .Corrupt}
             block=dst[first:last]
             start=0
         }
         if fixed && mode!=.Delta {return .Corrupt}
         if packed && mode!=.Entropy && mode!=.Delta {return .Corrupt}
-        body:=wire[2:] if words else wire[1:]
+        body:=wire[1:]
         f:Filter
         if filtered {
             if n<4 {return .Corrupt}
@@ -138,19 +135,12 @@ decode_mdc3 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
                (f.stride==0 && (f.planes==1 || f.second)) {return .Corrupt}
             block=dst[first:last]
             start=0
-            if mode==.Planes {
-                block=d.mdc.symbols[:len(block)]
-            }
             body=wire[3:]
         }
         switch mode {
         case .Raw:
             if filtered || len(body)!=last-first {return .Corrupt}
             copy(dst[first:last],body)
-        case .Planes:
-            if !filtered || f.planes==1 || !read_planes(d.mdc,body,block,f.planes) {
-                return .Corrupt
-            }
         case .Entropy,.Delta:
             if d==nil || d.mdc==nil {return .Out_Of_Memory}
             if !decode_entropy(d.mdc,body,block,start,mode==.Delta,packed,fixed) {
@@ -159,15 +149,10 @@ decode_mdc3 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
         case: return .Corrupt
         }
         if words {
-            if columns==0 {ungroup_words(block,d.mdc.symbols[:len(block)+4])}
-            else {
-                tmp:=d.mdc.symbols[:len(block)]
-                copy(tmp,block)
-                move_columns(tmp,block,columns,true)
-            }
+            ungroup_words(block,d.mdc.symbols[:len(block)+4])
         }
         if filtered {
-            if f.planes!=1 && mode!=.Planes {
+            if f.planes!=1 {
                 tmp:=d.mdc.symbols[:len(block)]
                 copy(tmp,block)
                 block=tmp

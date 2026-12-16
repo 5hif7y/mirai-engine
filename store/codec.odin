@@ -4,7 +4,7 @@ import "base:runtime"
 import "core:sync"
 import "mirai:std/compressor/data"
 
-// Persistent frame codec ids. Retired ids stay unassigned. The previous MDC2 format used 5.
+// Persistent frame codec ids. Retired ids stay unassigned (5 is retired).
 CODEC_NONE :: 0
 CODEC_MDC3 :: 6
 

@@ -31,10 +31,10 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
         limit:=len(output)
         if profile==.Balanced {limit-=len(src)/14}
         if profile==.Fast {limit-=len(src)/48}
-        if limit>1 {
-            if n:=encode_block(w,profile,filtered,0,output[1:limit]);n>0 {
-                output[0],output[1]=output[1]|WORD_ROWS,0
-                return n+1
+        if limit>0 {
+            if n:=encode_block(w,profile,filtered,0,output[:limit]);n>0 {
+                output[0]|=WORD_ROWS
+                return n
             }
         }
     }
@@ -107,8 +107,8 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
     if early {
         if a.planes==0 {return 0}
         // Without the direct parse as a price, require at least a third
-        // off the input. The caller retries directly if neither trial fits.
-        return filter_trial(w,profile,src,output[:len(src)*2/3],a,a.planes>1 && score<384,true)
+        // off the input. The caller retries directly if the trial does not fit.
+        return filter_trial(w,profile,src,output[:len(src)*2/3],a)
     }
     if fast && len(src)<32768 && a.planes!=0 {b={}}
     // Compare wire bytes plus the estimated decode cost in bytes. Charge
@@ -119,35 +119,20 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
         cost:=0
         if profile!=.Ultra {
             cost=len(src)/(384 if f.planes<=4 else 128)
-            if f.second {cost+=len(src)/(6 if profile==.Balanced else 20)}
+            if f.second {cost+=len(src)/20}
         }
         limit:=price-cost
         if limit<5 {continue}
-        planes:=f.planes>1 && (!fast || !dense && score<384)
-        lz:=!fast || dense || score>=256 || f.planes!=16
-        n:=filter_trial(w,profile,src,output[:limit],f,planes,lz)
+        if fast && !dense && score<256 && f.planes==16 {continue}
+        n:=filter_trial(w,profile,src,output[:limit],f)
         if n>0 {size,price=n,n+cost}
-    }
-    if profile==.Ultra && len(src)%4==0 && price>=16 && score>112 {
-        // Preserve the individual words when whole records recur.
-        columns:=3 if scores[12]+48>=score || scores[24]+32>=score || best==48 else
-                 2 if scores[8]+48>=score else 4 if scores[16]+48>=score else 0
-        if columns>0 {
-            filtered:=w.filtered[:len(src)]
-            move_columns(src,filtered,columns,false)
-            index_begin(w,len(src),profile)
-            if n:=encode_block(w,profile,filtered,0,output[1:price]);n>0 {
-                output[0],output[1]=output[1]|WORD_ROWS,u8(columns)
-                return n+1
-            }
-        }
     }
     return size
 }
 
 @(private="file")
 filter_trial :: proc "contextless" (w:^Encode_Work,profile:Profile,src,dst:[]u8,
-    f:Filter,planes,lz:bool) -> int {
+    f:Filter) -> int {
     filtered:=w.filtered[:len(src)]
     input:=src
     if f.stride!=0 {
@@ -163,17 +148,8 @@ filter_trial :: proc "contextless" (w:^Encode_Work,profile:Profile,src,dst:[]u8,
     if f.planes==3 {reorder(input,filtered,3,false,0,false)}
     if f.planes==4 {reorder(input,filtered,4,false,0,false)}
     if f.planes==16 {reorder(input,filtered,16,false,0,false)}
-    n:=0
-    if planes {n=pack_planes(w,filtered,dst[2:],f.planes,profile)}
-    if lz {
-        limit:=n if n>0 else len(dst)-2
-        if n>0 {
-            divisor:=4 if f.planes<=3 else 32
-            limit-=limit/(divisor if profile==.Balanced else 96)
-        }
-        index_begin(w,len(src),profile)
-        if trial:=encode_block(w,profile,filtered,0,dst[2:][:limit]);trial>0 {n=trial}
-    }
+    index_begin(w,len(src),profile)
+    n:=encode_block(w,profile,filtered,0,dst[2:])
     if n==0 {return 0}
     dst[0]=dst[2]|FILTERED
     dst[1]=u8(f.stride)
@@ -352,44 +328,4 @@ reorder :: proc "contextless" (src,dst:[]u8,$N:int,$JOIN:bool,$D:int,$SECOND:boo
             for j in max(tail,D)..<len(dst) {dst[j]+=dst[j-D]}
         }
     }
-}
-
-@(private="file")
-pack_planes :: proc "contextless" (w:^Encode_Work,src,dst:[]u8,n:int,profile:Profile) -> int {
-    rows:=len(src)/n
-    parts:[16][]u8
-    size:=1
-    for &part,i in parts[:n] {
-        start:=i*rows
-        end:=len(src) if i==n-1 else start+rows
-        part=pack_symbols(&w.huff,src[start:end],w.packed[start:end],max(1,rows/32),
-            profile==.Ultra,profile!=.Fast)
-        size+=len(part)+length_size(len(part))
-        if size>=len(dst) {return 0}
-    }
-    dst[0]=u8(Block_Mode.Planes)
-    at:=1
-    for part in parts[:n] {
-        at+=length_write(dst[at:],len(part))
-        at+=copy(dst[at:],part)
-    }
-    return at
-}
-
-@(private)
-read_planes :: proc "contextless" (w:^Decode_Work,src,dst:[]u8,n:int) -> bool {
-    rows:=len(dst)/n
-    if rows<MIN_HUFF {return false}
-    at:=0
-    for i in 0..<n {
-        size:=length_read(src,&at)
-        if size<1 || size>len(src)-at {return false}
-        end:=len(dst) if i==n-1 else (i+1)*rows
-        part:=dst[i*rows:end]
-        decoded,ok:=unpack_symbols(w,src[at:][:size],part)
-        if !ok {return false}
-        if size==len(part) {copy(part,decoded)}
-        at+=size
-    }
-    return at==len(src)
 }

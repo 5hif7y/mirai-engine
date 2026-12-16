@@ -21,7 +21,7 @@ import "core:time"
 // one mutex, and a ^Store may be handed to any thread.
 
 // The first line of the root's LAYOUT file; another one is refused.
-LAYOUT :: "mirai store 5\n"
+LAYOUT :: "mirai store 6\n"
 ROOT_MAX :: 1024 // bytes of a root path
 NAME_MAX :: 128  // bytes of a ref namespace or name
 

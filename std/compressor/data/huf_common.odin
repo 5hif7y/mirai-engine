@@ -18,10 +18,7 @@ HUF_TABLELOG_MAX :: 12
 HUF_TABLELOG_DEFAULT :: 11
 @(private)
 HUF_SYMBOLVALUE_MAX :: 255
-@(private)
-FSE_MAX_TABLELOG :: 12
-@(private)
-FSE_MIN_TABLELOG :: 5
+#assert(ODIN_ENDIAN==.Little)
 @(private)
 padd :: #force_inline proc "contextless" (p:[^]u8,n:int) -> [^]u8 {
     return ([^]u8)(uintptr(p)+uintptr(n))

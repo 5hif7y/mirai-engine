@@ -1,7 +1,7 @@
 package data
 
-// A two-byte FSE weight table is impossible. Seven boundary bits partition
-// a stream at eighths of its uncompressed length. No nested partitions.
+// Seven boundary bits partition a stream at eighths of its uncompressed length.
+// No nested partitions.
 @(private="file") PARTITIONED :: 2
 @(private="file") TILES :: 8
 
@@ -41,9 +41,8 @@ array_cuts :: proc "contextless" (src:[]u8) -> u8 {
 }
 
 @(private)
-pack_symbols :: proc "contextless" (w:^Huff_Work,src,dst:[]u8,saving:int,
-    smallest:=false,split:=false) -> []u8 {
-    base:=pack_simple(w,src,dst,saving,smallest)
+pack_symbols :: proc "contextless" (w:^Huff_Work,src,dst:[]u8,saving:int,split:=false) -> []u8 {
+    base:=pack_simple(w,src,dst,saving)
     if !split || len(src)<4096 || len(base)<96 {return base}
     mask:=array_cuts(src)
     if mask==0 {return base}
@@ -54,7 +53,7 @@ pack_symbols :: proc "contextless" (w:^Huff_Work,src,dst:[]u8,saving:int,
         if i!=TILES && mask&(1<<uint(i-1))==0 {continue}
         end:=i*len(src)/TILES
         part:=src[start:end]
-        encoded:=pack_simple(w,part,dst[at:][:len(part)],1,smallest)
+        encoded:=pack_simple(w,part,dst[at:][:len(part)],1)
         if i!=TILES {h+=length_write(header[h:],len(encoded))}
         at+=copy(dst[at:],encoded)
         start=end
@@ -65,7 +64,7 @@ pack_symbols :: proc "contextless" (w:^Huff_Work,src,dst:[]u8,saving:int,
         return dst[:h+at]
     }
     if len(base)==len(src) {return src}
-    return pack_simple(w,src,dst,saving,smallest)
+    return pack_simple(w,src,dst,saving)
 }
 
 @(private)

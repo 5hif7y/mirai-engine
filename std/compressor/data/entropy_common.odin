@@ -3,27 +3,7 @@ package data
 
 import "base:intrinsics"
 
-MAX_FSE_TABLELOG_FOR_HUFF_HEADER :: 6
-HUF_GROUPS :: 1 // Shorter than any FSE weight table.
-
-// The signed frequencies sum in magnitude to the power-of-two table size.
-// Low probability symbols (-1) occupy the top cells, each once.
-fse_spread :: proc "contextless" (counts:[]i16,table:[]u8) {
-    high:=len(table)
-    for n,symbol in counts {
-        if n== -1 {high-=1;table[high]=u8(symbol)}
-    }
-    size:=len(table)
-    step:=(size>>1)+(size>>3)+3
-    pos:=0
-    for n,symbol in counts {
-        for j:=0;j<int(n);j+=1 {
-            table[pos]=u8(symbol)
-            pos=(pos+step)&(size-1)
-            for pos>=high {pos=(pos+step)&(size-1)}
-        }
-    }
-}
+HUF_GROUPS :: 1
 
 huf_read_stats :: proc "contextless" (src:[]u8,weights:^[256]u8,
     ranks:^[HUF_TABLELOG_MAX+1]u32) -> (head:int,n,log:u32) {
@@ -59,9 +39,7 @@ huf_read_stats :: proc "contextless" (src:[]u8,weights:^[256]u8,
             weights[i]=(src[1+i/2]>>uint(4-4*(i&1)))&15
         }
     } else {
-        if size>=len(src) {return 0,0,0}
-        count=fse_read_weights(src[1:][:size],weights[:255])
-        if count==0 {return 0,0,0}
+        return 0,0,0
     }
 
     total:=0

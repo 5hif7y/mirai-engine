@@ -514,6 +514,7 @@ api_methods_register :: proc(s:^Session,st:^Api_State) {
     watch_api_register(s,st)
     tools_api_register(s,st)
     kai_api_register(s,st)
+    release_api_register(s,st)
     view_modes_api_register(s,st)
     panels_api_register(s,st)
     profile_api_register(s,st)

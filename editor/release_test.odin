@@ -1,0 +1,93 @@
+package editor
+
+import "core:fmt"
+import "core:os"
+import "core:testing"
+import "core:time"
+import "mirai:core"
+import "mirai:editor/api"
+import "mirai:editor/history"
+import "mirai:kai/hub"
+import "mirai:project"
+import "mirai:std/base"
+import "mirai:std/subprocess"
+
+Release_Test_Editor :: struct {api:Api,view:Release_View}
+
+@(test_world,editor="Release_Test_Editor")
+Release_Test_World :: struct {using world:Test_World}
+
+@(test)
+release_actions_keep_published_build_separate :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    root:=base.test_folder(t,"release-actions")
+    owner:=project.path(root,"local",allocator=a)
+    ship:=project.path(root,"shipped",allocator=a)
+    world:Release_Test_Editor
+    edits:history.Edits
+    info,ok:=test_info(t,Release_Test_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    s:=Session{info=&info,editor_world=&world,edits=&edits,
+               engine_root=project.engine_root_find(""),project_root=owner}
+    defer delete(s.engine_root)
+    s.store.root=project.path(root,"machine",allocator=a)
+    opened,problem:=api_open(&s,0,true,listen=false)
+    if !testing.expectf(t,opened==.None,"%v %s",opened,problem) {return}
+    defer api_close(&s)
+    s.has_project=true
+    v:=release_view(&s)
+    if !testing.expect(t,v!=nil) {return}
+    defer subprocess.release(&v.process)
+    m:=project.manifest_default("Pilot")
+    for dir in ([]string{owner,ship}) {
+        testing.expect(t,os.make_directory_all(dir)==nil)
+        path:=project.path(dir,project.PROJECT_FILE,allocator=a)
+        testing.expect(t,project.manifest_write(path,&m).code==.None)
+    }
+    bin:=project.path(ship,"Pilot"+project.EXECUTABLE_SUFFIX,allocator=a)
+    testing.expect(t,os.write_entire_file(bin,"v1",os.perm(0o755))==nil)
+    sv:hub.Server
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
+        root=project.path(root,"server",allocator=a)})
+    if !testing.expectf(t,started,"%s",why) {return}
+    defer hub.server_stop(&sv)
+    server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    request :: proc(t:^testing.T,s:^Session,v:^Release_View,name:string,
+                    params:=Api_Release_Params{}) -> Api_Release_Result {
+        method:=api.method_find(&api_state(s).server,name)
+        if !testing.expect(t,method!=nil) {return {}}
+        p:=params
+        r:Api_Release_Result
+        call:=api.Call{method=method,params=&p,result=&r,allocator=context.temp_allocator,
+                       can_wait=true}
+        api_release(s,&call)
+        if call.waits {
+            _,e:=subprocess.wait(&v.process,30*time.Second)
+            if !testing.expect(t,e==nil) {return {}}
+            call.retry=true
+            api_release(s,&call)
+        }
+        testing.expectf(t,!call.failed && !call.waits,"%s: %s",name,call.error.message)
+        return r
+    }
+    status:=request(t,&s,v,"release.status")
+    if !testing.expect(t,status.action=="Publish Game" && !v.can_play) {return}
+    first:=request(t,&s,v,"release.publish",{server=server,shipped=ship})
+    if !testing.expect(t,v.can_play && !v.changed && !v.public) {return}
+    game:=project.path(owner,"game",allocator=a)
+    testing.expect(t,os.make_directory_all(game)==nil)
+    testing.expect(t,os.write_entire_file(project.path(game,"main.odin",allocator=a),"edit")==nil)
+    changed:=request(t,&s,v,"release.status")
+    testing.expect(t,changed.action=="Update Game" && v.changed && v.can_play)
+    testing.expect(t,os.write_entire_file(bin,"v2")==nil)
+    second:=request(t,&s,v,"release.publish",{shipped=ship,visibility="public"})
+    testing.expect(t,v.public && !v.changed && second.game_id==first.game_id)
+    listed:=request(t,&s,v,"release.list")
+    testing.expect(t,len(listed.releases)==2 && v.count==1)
+    played:=request(t,&s,v,"release.play",{release=first.release_id,no_launch=true,
+        install_root=project.path(root,"installs",allocator=a)})
+    testing.expect(t,played.release_id==first.release_id && base.text_get(v.current[:])==second.release_id)
+    back:=request(t,&s,v,"release.rollback",{release=first.release_id})
+    testing.expect(t,back.release_id==first.release_id && v.changed && v.can_play && !v.public)
+}

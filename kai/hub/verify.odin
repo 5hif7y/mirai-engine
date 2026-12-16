@@ -97,6 +97,7 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
     defer folder_destroy(&sv.folder)
     sv.backing=folder_backing(&sv.folder)
     verify_releases(&v)
+    verify_matches(&v)
     places:=make([dynamic]Verify_Place,sv.allocator)
     defer delete(places)
     add :: proc(places:^[dynamic]Verify_Place,org:kai.Org_Id,repo:kai.Repo_Id,objects:bool) {
@@ -334,6 +335,25 @@ verify_releases :: proc(v:^Verify) {
                             name,id_text(entry.release_id),id_text(a.digest))
                 }
             }
+        }
+    }
+}
+
+@(private)
+verify_matches :: proc(v:^Verify) {
+    b:=v.sv.backing
+    names,e:=b.list(b.data,authority.MATCH_PREFIX,context.temp_allocator)
+    if e!=.None {problem(v,"match documents do not list");return}
+    for name in names {
+        id:kai.Match_Id
+        if !strings.has_prefix(name,authority.MATCH_PREFIX) ||
+           !kai.hex_parse(name[len(authority.MATCH_PREFIX):],id[:]) ||
+           name[len(authority.MATCH_PREFIX):]!=id_text(id) {
+            problem(v,"invalid match document name")
+            continue
+        }
+        if _,_,err:=authority.match_read(b,id);err!=.None {
+            problem(v,"%s: %s",name,authority.error_text(err))
         }
     }
 }

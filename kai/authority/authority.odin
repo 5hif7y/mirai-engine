@@ -40,11 +40,11 @@ UPLOADS_MAX :: 256
 INVITE_SECONDS_MAX :: 30*24*3600
 TOKEN_SECONDS_MAX :: 366*24*3600
 
-Doc_Kind :: enum u8 {None,Org,Refs,Uploads,Release}
+Doc_Kind :: enum u8 {None,Org,Refs,Uploads,Release,Match}
 
 // The format of each kind of document: a document of another is refused, with
 // no migration, so changing a kind's format is one line here.
-DOC_VERSIONS :: [Doc_Kind]u16{.None=0,.Org=3,.Refs=2,.Uploads=1,.Release=1}
+DOC_VERSIONS :: [Doc_Kind]u16{.None=0,.Org=3,.Refs=2,.Uploads=1,.Release=1,.Match=1}
 
 @(private)
 Doc_Head :: struct #packed {

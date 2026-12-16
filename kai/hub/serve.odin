@@ -9,6 +9,7 @@ import "mirai:std/base"
 
 SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [--port N] "+
                "[--public host:port] [--open [--open-quota <bytes>]] [--max-orgs N] "+
+               "[--http-addr <host:port>] [--web-root <dir>] "+
                "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
                "[--release-allow <key_hex>] [--release-max-bytes <bytes>] "+
                "[--release-quota <bytes>] [--reclaim] | kai serve --verify [--root <folder>]"
@@ -60,6 +61,8 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--key": options.key=value
         case "--host": options.host=value
         case "--public": public=value
+        case "--http-addr": options.http_addr=value;ok=value!=""
+        case "--web-root": options.web_root=value;ok=value!=""
         case "--port":
             options.port,ok=strconv.parse_int(value)
             ok&&=options.port>0 && options.port<65536
@@ -121,6 +124,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     secret:[64]u8
     fmt.printfln("Kai server on TCP %d, its state under %s",sv.port,options.root)
     fmt.printfln("server: %s",server_name(sv,public))
+    if sv.http.accept!=nil {fmt.printfln("Play HTTP on TCP %d",sv.http.port)}
     if options.open {
         fmt.printfln("anyone who reaches it may make an org (--open): one a device, %d a day from one address, each holding %s",OPEN_PER_ADDRESS_DAY,base.bytes_text(options.open_quota>0?options.open_quota:OPEN_QUOTA))
         fmt.printfln("operator: %s (an org made with it is bounded by --quota alone)",kai.hex_text(sv.operator[:],secret[:]))

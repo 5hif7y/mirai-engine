@@ -140,7 +140,7 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 | Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
 | Hub server, sweep, verify & relay | `mirai test kai/hub --no-gpu` |
 | R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
-| Public site and Pro checkout | `uv run --with pytest pytest scripts/tests/test_web_landing.py` |
+| Hub billing and HTTP routes | `mirai test kai/hub billing_test.odin match_test.odin --no-gpu` |
 | Workspace, asset merge & flows | `mirai test cook/kai --no-gpu` |
 | Releases and accounts | `mirai test tools/mirai release_test.odin account_test.odin --no-gpu`, `mirai test editor release_test.odin account_test.odin --no-gpu` |
 | Static Linux ARM64 server binary | `mirai build kai --target linux_arm64` (when touching server/CLI) |

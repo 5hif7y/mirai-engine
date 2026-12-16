@@ -295,7 +295,7 @@ grace period. On downgrade stop new hosted DDC writes and the Pro editor relay, 
 disposable DDC first and preserve source history reads and exports even over quota. Test
 cancellation, payment failure, refund, admin transfer and provider outage before taking payment.
 
-The [public site](../web/index.html) explains both plans, retention and privacy. Mirai stores
+The hosted Mirai site explains both plans, retention and privacy. Mirai stores
 no email, password or legal name. Accounts use device Ed25519 public keys, a handle, display
 name and hashed single-use recovery codes. Kai retains no guest data after the session.
 Payment details stay with the merchant of record. Keep invite paths out of logs.

@@ -72,6 +72,8 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
             node.locals[int(key)]=v.locals[int(key)]
         }
         if v.bind_action.length!=0 {node.action={}}
+        if v.bind_target.length!=0 {node.bind_position={}}
+        if v.bind_position.length!=0 {node.bind_target={}}
         if v.data.length!=0 {node.data=v.data}
     }
     if .Visibility in fields {node.selected=v.selected;node.disabled=v.disabled}

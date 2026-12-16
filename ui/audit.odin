@@ -144,7 +144,7 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
             peer:=&rows[j]
             other:=&tree.nodes[j]
             if j+int(other.subtree)>=i || peer.widget.layer!=w.layer ||
-               other.layout.z_order!=node.layout.z_order || other.float.layer!=node.float.layer {continue}
+               !audit_same_plane(tree,j,i) {continue}
             if hit,intersects:=audit_overlap(w.area,peer.widget.area);!overlap && intersects {
                 // Two narrow decorative strokes can cross without obscuring a panel.
                 if node.kind==.Box && other.kind==.Box && hit.w<=2 && hit.h<=2 {continue}
@@ -164,6 +164,22 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
     }
     result.pages,result.issues=pages[:],issues[:]
     return result,true
+}
+
+// Whether two non-ancestor/descendant nodes share the same stacking plane at their
+// diverging sibling ancestors (z_order is sibling-relative).
+@(private)
+audit_same_plane :: proc "contextless" (tree:^Widget_Tree,a,b:int) -> bool {
+    ca,cb:=a,b
+    for ca>=0 && cb>=0 {
+        pa,pb:=int(tree.nodes[ca].parent),int(tree.nodes[cb].parent)
+        if pa==pb {
+            na,nb:=&tree.nodes[ca],&tree.nodes[cb]
+            return na.float.layer==nb.float.layer && na.layout.z_order==nb.layout.z_order
+        }
+        if pa>pb {ca=pa} else {cb=pb}
+    }
+    return true
 }
 
 // Offline only. Consumes a disposable instance and tree, never the one in

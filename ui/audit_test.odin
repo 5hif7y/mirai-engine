@@ -97,7 +97,7 @@ audit_checks_other_branches_but_never_the_containing_panel :: proc(t:^testing.T)
     ctx:Context
     if !testing.expect(t,context_init(&ctx,TEST_SMALL)) {return}
     defer context_destroy(&ctx)
-    for c in ([]struct{label,layered:bool}{{},{true,false},{false,true}}) {
+    for c in ([]struct{label,layered,ancestor_z:bool}{{},{true,false,false},{false,true,false},{false,false,true}}) {
         tree:Widget_Tree
         if !testing.expect(t,tree_init(&tree)) {return}
         defer tree_destroy(&tree)
@@ -111,20 +111,24 @@ audit_checks_other_branches_but_never_the_containing_panel :: proc(t:^testing.T)
         } else {
             tree_node(&tree,first,panel)
         }
-        second:=tree_node(&tree,-1,{kind=.Box,layout={width=fixed(120),height=fixed(64)}})
-        if c.layered {panel.float.layer=1}
+        second:=tree_node(&tree,-1,{kind=.Box,layout={width=fixed(120),height=fixed(64),
+            z_order=1 if c.ancestor_z else 0}})
+        if c.layered {second_layer:=Node_Desc{kind=.Box,layout={width=fixed(120),height=fixed(64)},float={layer=1}}
+            tree.nodes[second].float.layer=second_layer.float.layer
+        }
         cover:=tree_node(&tree,second,panel)
         tree_node(&tree,cover,{kind=.Text,text="Inside",layout={width=fixed(70),height=fixed(24),
-            z_order=1 if !c.layered else 0}})
+            z_order=1}})
         inst:Tree_Instance
         if !testing.expect(t,tree_instance_init(&inst,&tree,nil)) {return}
         defer tree_instance_destroy(&inst)
         frames,ok:=audit_sweep(&ctx,&tree,&inst,{{400,300}})
         if !testing.expect(t,ok && len(frames)==1) {return}
         issues:=frames[0].issues
-        if c.layered {testing.expectf(t,len(issues)==0,"%v",issues);continue}
-        testing.expectf(t,len(issues)==1 && issues[0].code=="overlap" &&
-            issues[0].row==int(cover),"%v: %v",c,issues)
+        if c.layered || c.ancestor_z {testing.expectf(t,len(issues)==0,"%v: %v",c,issues);continue}
+        // Both cover and Inside (despite Inside's local z_order=1) share the same diverging-ancestor plane.
+        testing.expectf(t,len(issues)==2 && issues[0].code=="overlap" && issues[1].code=="overlap",
+            "%v: %v",c,issues)
     }
 }
 

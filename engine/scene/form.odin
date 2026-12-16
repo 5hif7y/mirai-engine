@@ -334,6 +334,17 @@ form_place :: proc(w:core.World_Ref,form:^Form,asset_types:^asset.Types,desc:Ins
             }
         }
     }
+    if names!=nil && !core.raw_settle_ready(core.raw(names),type_info_of(core.Name),es) {return {},.Out_Of_Memory}
+    if ids!=nil && !core.raw_settle_ready(core.raw(ids),type_info_of(core.Id),es) {return {},.Out_Of_Memory}
+    if members!=nil && !core.raw_settle_ready(core.raw(members),type_info_of(Section_Member),es) {return {},.Out_Of_Memory}
+    if transforms!=nil && !core.raw_settle_ready(core.raw(transforms),type_info_of(core.Transform),es) {return {},.Out_Of_Memory}
+    if parent_table!=nil && !core.raw_settle_ready(core.raw(parent_table),type_info_of(core.Parent),es) {return {},.Out_Of_Memory}
+    for &c in form.components {
+        if copied && c.membership {continue}
+        info:=&w.info.tables[c.table]
+        if !component_stored(info,desc.saved) {continue}
+        if !core.raw_settle_ready(core.world_table_at(w,info),info.info,es) {return {},.Out_Of_Memory}
+    }
     if top!=NONE_ROW {report.root=entities[top]}
     else if form.root!=NONE_ROW {report.root=entities[form.root]}
     // A section that loads with what holds it knows what its scene brought.

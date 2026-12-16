@@ -1604,7 +1604,13 @@ request_defer :: proc(s:^Sync,request:Body_Request,prefab:=false) {
     if request.kind==.Force && !prefab &&
        (s.instances==nil || !core.has(s.instances,request.entity)) {return}
     #partial switch request.kind {
-    case .Force,.Velocity,.Kinematic,.Manipulate:
+    case .Force:
+        #reverse for &old,i in state.deferred {
+            if old.request.entity==request.entity && old.request.kind==.Force && old.pass!=state.pass {
+                ordered_remove(&state.deferred,i)
+            }
+        }
+    case .Velocity,.Kinematic,.Manipulate:
         for &old,i in state.deferred {
             if old.request.entity==request.entity && old.request.kind==request.kind {
                 ordered_remove(&state.deferred,i)

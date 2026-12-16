@@ -346,15 +346,21 @@ journal_sync :: proc(edits:^Edits,w:core.World_Ref) -> bool {
     authors,only_authors:=history_authors(edits,w)
     id:=journal_id_table(w)
     ok:=true
+    pending:=journal_pending(w)
     for at in 0..=len(w.info.tables) {
         i,saved:=journal_order(edits,w,id,at)
         if !saved {continue}
         info:=&w.info.tables[i]
         table:=core.world_table_at(w,info)
         image:=&edits.image[i]
-        if !journal_moved(table,image) {continue}
+        has_refs:=id>=0 && pending!=nil && w.info.schema!=nil && len(w.info.schema.tables[i].entities)>0
+        if !journal_moved(table,image) && !(has_refs && (len(edits.pending.items)>0 || len(pending.items)>0)) {continue}
         size:=info.info.size
         d:=journal_diff(table,image,size,edits.ranges[i].ranges,authors,only_authors && i!=id)
+        if has_refs {
+            d.before,d.after=&edits.pending,pending
+            d.hash,d.offsets=base.name_hash(info.name),w.info.schema.tables[i].entities
+        }
         for r in journal_diff_next(&d) {
             if edits.reading {
                 change:=Journal_Change{entity=r.entity,id=journal_id(edits,w,id,r.entity),table=i32(i),present=r.image_row>=0,off=r.image_row>=0 && image.off[r.image_row]}
@@ -674,11 +680,17 @@ journal_settled :: proc(edits:^Edits,w:core.World_Ref) -> bool {
     if w.data!=edits.world || !journal_ranges(edits,w) {return false}
     authors,only_authors:=history_authors(edits,w)
     id:=journal_id_table(w)
+    pending:=journal_pending(w)
     for &info,i in w.info.tables {
         if i>=len(edits.saved) || !edits.saved[i] {continue}
         table:=core.world_table_at(w,&info)
-        if !journal_moved(table,&edits.image[i]) {continue}
+        has_refs:=id>=0 && pending!=nil && w.info.schema!=nil && len(w.info.schema.tables[i].entities)>0
+        if !journal_moved(table,&edits.image[i]) && !(has_refs && (len(edits.pending.items)>0 || len(pending.items)>0)) {continue}
         d:=journal_diff(table,&edits.image[i],info.info.size,edits.ranges[i].ranges,authors,only_authors && i!=id)
+        if has_refs {
+            d.before,d.after=&edits.pending,pending
+            d.hash,d.offsets=base.name_hash(info.name),w.info.schema.tables[i].entities
+        }
         if _,differs:=journal_diff_next(&d);differs {return false}
     }
     return true

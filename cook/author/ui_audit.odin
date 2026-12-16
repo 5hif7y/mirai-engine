@@ -6,6 +6,7 @@ import "core:strconv"
 import "core:strings"
 import "mirai:asset"
 import "mirai:host"
+import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
 
@@ -45,7 +46,17 @@ ui_audit_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> in
     defer ui.context_destroy(&ctx)
     assets:=host.Assets{registry=p.registry,types=p.types,allocator=context.temp_allocator}
     app:=host.App{assets=&assets,allocator=context.temp_allocator}
+    ctx.game.user=&ctx
     ctx.game.texts=host.app_texts(&app)
+    ctx.game.prompts=proc(user:rawptr,action:u64,family:ui.Prompt_Family,out:[]ui.Prompt) -> int {
+        if action==0 || len(out)==0 {return 0}
+        out[0]={input=.South,family=family}
+        return 1
+    }
+    ctx.game.marker=proc(user:rawptr,target:base.Entity,point:[3]f32,m:ui.Marker) -> (ui.Marker_Point,bool) {
+        c:=(^ui.Context)(user)
+        return {viewport={0,0,c.size.x,c.size.y},distance=10,opacity=1},true
+    }
     types:Bind_Types
     defer bind_types_free(&types)
     docs:=make([dynamic]Ui_Audit_Document,context.temp_allocator)

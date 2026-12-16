@@ -71,6 +71,7 @@ Spawn_Completion :: struct {
     root:core.Entity,
     prefab:base.Asset_Id,
     error:Error,
+    cancelled:bool,
 }
 
 spawns_history :: proc(w:core.World_Ref,ticks:int) {
@@ -179,6 +180,30 @@ spawns_forget :: proc(w:core.World_Ref,warms:^Prefab_Warms) {
     warms.ended+=1
 }
 
+// Advance async prefab reads every frame even while paused; outside Play also place them.
+@(step="frame",loops="game editor")
+scene_spawns_warm :: proc(world:core.World_Ref,app:^host.App,warms:^Prefab_Warms,
+                          problems:^core.Problems) {
+    if app==nil || app.assets==nil || warms==nil {return}
+    time:=core.world_storage_read_of(core.world_read(world),core.Time)
+    playing:=time.ptr!=nil && time.ptr.playing
+    if !playing {
+        spawns_fill(world,app,warms,problems)
+        return
+    }
+    for i:=len(warms.items)-1;i>=0;i-=1 {
+        job:=warms.items[i].job
+        before:=job.taken
+        if !load_step(job,false) {
+            if before<job.document_count && job.taken>=job.document_count {warms.ended+=1}
+            continue
+        }
+        load_free(warms.items[i].job)
+        unordered_remove(&warms.items,i)
+        warms.ended+=1
+    }
+}
+
 // Take completions after the begin-stage snapshot and before game logic and physics.
 @(step="fixed",stage="input",loops="game editor")
 scene_spawns :: proc(world:core.World_Ref,app:^host.App,warms:^Prefab_Warms,
@@ -283,7 +308,7 @@ spawns_place :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems
         for item in events.waiting {
             if core.alive(es,item.entity) {continue}
             if record {
-                outcome:=Spawn_Completion{time.tick,item.entity,item.prefab,.None}
+                outcome:=Spawn_Completion{time.tick,item.entity,item.prefab,.None,true}
                 core.log_push(&forms.completions,outcome)
             }
             spawn_emit(&events.failed,Spawn_Failed{item.entity,item.prefab,.None,true})
@@ -302,7 +327,7 @@ spawns_place :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems
         error:Error
         if time.resimulating {
             item:=spawn_completion(forms,root,prefab)
-            if item==nil || item.tick!=time.tick {
+            if item==nil || item.cancelled || item.tick!=time.tick {
                 if member || spawn_watch(events,root,prefab) {continue}
                 error=.Out_Of_Memory
             } else {error=item.error}
@@ -327,7 +352,7 @@ spawns_place :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems
             else {_,error=form_place(w,form,&a.types,{transient=ids==nil || core.raw_row(core.raw(ids),root)<0,fresh=true,documents=assets_documents(a),root=root},entities)}
         }
         if record {
-            core.log_push(&forms.completions,Spawn_Completion{time.tick,root,prefab,error})
+            core.log_push(&forms.completions,Spawn_Completion{time.tick,root,prefab,error,false})
         }
         if error!=.None {
             name:[base.ASSET_ID_TEXT]u8

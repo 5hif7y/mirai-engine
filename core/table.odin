@@ -833,6 +833,11 @@ single_turn :: proc "contextless" (t:^Raw_Table,row:=-1) -> u64 {
 }
 
 // Room for every pending add, in the rows and in the owners its locks take.
+raw_settle_ready :: proc(t:^Raw_Table,info:^runtime.Type_Info,es:^Entities) -> bool {
+    return table_settle_reserve(t,info.size,info.align,es)
+}
+
+// Room for every pending add, in the rows and in the owners its locks take.
 @(private)
 table_settle_reserve :: proc(t:^Raw_Table,size,align:int,es:^Entities) -> bool {
     adds,high:=0,-1

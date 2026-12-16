@@ -14,8 +14,9 @@ physics_movers :: proc(state:^Physics_State,targets:^core.Table(scene.Mover_Targ
 ) {
     // Unlocked transforms move directly, so a static collider never gets a Mover_Target.
     for e,row in playback.entities[:core.count(playback)] {
-        if playback.values[row].status!=.Playing || core.has(rigids,e) ||
-           !core.has(colliders,e) {continue}
+        if playback.values[row].status!=.Playing || core.has(rigids,e) {continue}
+        col,has_col:=core.get(colliders,e)
+        if !has_col || col.sensor || col.preset==PRESET_TRIGGER {continue}
         if core.problem_find(problems,e,"physics.mover_body")==nil {
             core.report(problems,e,"physics.mover_body",
                 "add a kinematic or dynamic Rigid_Body to the Mover so its Collider carries riders")

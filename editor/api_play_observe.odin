@@ -296,11 +296,8 @@ play_ui_screen :: proc(s:^Session,r:^Run,hidden:bool,allocator:runtime.Allocator
     return play_ui_top(&view,play_ui_focused_context(w,g),hidden)
 }
 
-// The interfaces of a world as its last frame built them.
 @(private)
-play_ui :: proc(v:^Play_Ui_View) -> (r:Api_Play_Ui) {
-    g:=v.gui
-    if g!=nil {r.dropped_widgets=g.dropped_widgets}
+play_ui_problems :: proc(v:^Play_Ui_View) -> []Api_Play_Ui_Problem {
     if v.world.data!=nil {
         problems:=host.app_world_storage(v.session.app,v.world.data,core.Problems)
         reports:=make([dynamic]Api_Play_Ui_Problem,v.allocator)
@@ -308,8 +305,17 @@ play_ui :: proc(v:^Play_Ui_View) -> (r:Api_Play_Ui) {
             code:=core.problem_code(&p)
             if strings.has_prefix(code,"gui.") {append(&reports,Api_Play_Ui_Problem{p.entity,code,core.problem_text(&p),p.count})}
         }
-        r.problems=reports[:]
+        return reports[:]
     }
+    return nil
+}
+
+// The interfaces of a world as its last frame built them.
+@(private)
+play_ui :: proc(v:^Play_Ui_View) -> (r:Api_Play_Ui) {
+    g:=v.gui
+    if g!=nil {r.dropped_widgets=g.dropped_widgets}
+    r.problems=play_ui_problems(v)
     if g==nil {return}
     contexts:=make([dynamic]Api_Play_Ui_Context,v.allocator)
     for &surface,player in g.surfaces {
@@ -517,9 +523,8 @@ play_ui_issues_of :: proc(v:^Play_Ui_View) -> []Play_Ui_Issue {
             for &peer,j in rows[:i] {
                 if !peer.interactive || peer.disabled || peer.detail.clipped || peer.overlay!=m.overlay || !peer.widget.laid ||
                    peer.widget.layer!=m.widget.layer || j+int(tree.nodes[j].subtree)>=i {continue}
-                a,b:=m.widget.area,peer.widget.area
-                hit:=ui.rect_intersect(a,b)
-                if hit.w<2 || hit.h<2 || hit.w*hit.h<0.1*min(a.w*a.h,b.w*b.h) {continue}
+                hit,overlaps:=ui.audit_overlap(m.widget.area,peer.widget.area)
+                if !overlaps {continue}
                 name:=names[j] if j<len(names) && names[j]!="" else fmt.tprintf("row %d",j)
                 issue.code,issue.reason="ui.control_overlap",fmt.tprintf("overlaps %s by %.1fx%.1f layout units",name,hit.w,hit.h)
                 append(&found,issue)

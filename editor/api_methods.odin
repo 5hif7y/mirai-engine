@@ -524,6 +524,7 @@ api_methods_register :: proc(s:^Session,st:^Api_State) {
     api_play_scenario_register(s,st)
     spatial_api_register(s,st)
     play_observe_api_register(s,st)
+    api_ui_audit_register(s,st)
     play_view_api_register(s,st)
     play_events_api_register(s,st)
     save_api_register(s,st)

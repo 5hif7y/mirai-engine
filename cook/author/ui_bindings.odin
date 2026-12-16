@@ -399,6 +399,7 @@ path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:ui.Bind
 // The sources of the world of the editor for ui.tree_instance_init: by
 // name, in a schema of their own, made again when the world is another.
 Bind_Types :: struct {
+    audit:^Ui_Audit,
     schema:serial.Schema,
     ready:bool,
     info:^core.World_Info,
@@ -526,10 +527,13 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
             if a.registry.files[at].kind==asset.KIND_UI {widget=true;break}
         }
     }
+    texts:^base.Texts
+    if types.audit!=nil {texts=types.audit.ctx.game.texts}
     for count<len(out) {
         catalog.problem=""
         instance:ui.Tree_Instance
-        if ui.tree_instance_init(&instance,&tree,&host_of,nil,"",context.temp_allocator) {
+        if ui.tree_instance_init(&instance,&tree,&host_of,texts,"",context.temp_allocator) {
+            if types.audit!=nil && count==0 {ui_audit_document(types.audit,linked,&tree,&instance)}
             ui.tree_instance_destroy(&instance)
             return
         }
@@ -543,6 +547,9 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
         }
         problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=ui.bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
         if failure.simple_path {problem.reason={}}
+        if failure.template && problem.reason[0]==0 {
+            ui.tree_text_set(problem.reason[:],fmt.tprintf("cannot resolve text '%s'",ui.tree_text(&tree,node,texts,"")))
+        }
         if catalog.problem!="" {ui.tree_text_set(problem.reason[:],catalog.problem)}
         if !failure.template {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.

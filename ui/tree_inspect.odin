@@ -82,7 +82,12 @@ Tree_Local_Value :: struct {name,value:string}
 
 // The first element of enclosing lists, as for tree_node_state. Strings and
 // slices borrow the instance, tree and temporary allocator until the next frame.
-tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]f32,variant:string,language:string) -> (r:Tree_Inspection) {
+tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]f32,variant:string,language:string) -> Tree_Inspection {
+    return inspect_node(tree,inst,index,surface,variant,language,false)
+}
+
+@(private)
+inspect_node :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]f32,variant,language:string,look_only:bool) -> (r:Tree_Inspection) {
     if tree==nil || inst==nil || index<0 || index>=tree.node_count || index>=len(inst.bounds) {return}
     c:=tree_node_copy(tree,inst,index,-1)
     if !c.present || c.slot>=len(inst.slot) {return}
@@ -107,6 +112,7 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
     if node.responsive!={} {
         responsive_apply(tree,&node,&style,surface,slot.container)
         for run,origin in node.responsive {
+            if look_only {break}
             for &rule,i in tree.responsive[run.first:][:run.count] {
                 size:=slot.container if rule.scope==.Container else surface
                 if responsive_matches(&rule,size) {
@@ -116,8 +122,10 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
         }
     }
     variant_id:=style_variant(r.variant)
+    if look_only {variant_id=slot.plain.variant}
     rules:=tree_style_rules(tree,node.style)
     for &rule,i in rules {
+        if look_only {break}
         if style_rule_holds(&rule,node.style,variant_id,r.states) {
             append(&matches,Tree_Match{source="state",index=i,states=rule.states,fields=fields(style_fields_keys(rule.patch.fields))})
         }
@@ -130,6 +138,7 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
         style.fill,style.text.color=look.fill,look.text
     }
     r.matched,r.fill,r.color,r.font_size,r.radius,r.chamfer=matches[:],style.fill,style.text.color,style.text.size,style.radius,style.chamfer
+    if look_only {return}
     r.bindings=inspect_bindings(tree,inst,index,c.values,copy,language)
     locals:=make([dynamic]Tree_Local_Value,context.temp_allocator)
     scope:=node.locals[.Bindings]

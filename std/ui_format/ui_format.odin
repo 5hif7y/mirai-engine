@@ -97,7 +97,7 @@ style_font_exists :: proc "contextless" (font:u8,rows:int) -> bool {
     return int(font)-FONT_TREE<rows
 }
 
-Binding :: enum u8 {Value,Visible,Selected,Disabled,Items,Key,Image,Tint,Variant}
+Binding :: enum u8 {Value,Visible,Selected,Disabled,Items,Key,Image,Tint,Variant,Action,Watch}
 Bindings :: bit_set[Binding;u16]
 
 Binding_Problem :: enum u8 {
@@ -129,7 +129,7 @@ node_has_text :: proc "contextless" (kind:Node_Kind) -> bool {
 
 node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
     if kind==.Component {return ~Bindings{}}
-    allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant}
+    allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant,.Watch}
     #partial switch kind {
     case .Box:
         allowed+={.Image,.Value}
@@ -137,6 +137,8 @@ node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
         allowed+={.Image}
     case .Image:
         allowed+={.Image}
+    case .Prompt:
+        allowed+={.Action}
     case .Progress:
         allowed+={.Value,.Image}
     case .Button:
@@ -187,6 +189,7 @@ assignment_valid :: proc "contextless" (a:^Assignment,state:bool) -> bool {
 }
 
 node_actions_valid :: proc "contextless" (n:^$T,count:int) -> bool {
+    if n.bind_action.length!=0 && n.action.length!=0 {return false}
     if Drop_Mode(n.drop_mode)>max(Drop_Mode) {return false}
     if u64(n.set_first)+u64(n.set_count)>u64(count) {return false}
     if n.set_count==0 {return true}
@@ -197,11 +200,12 @@ node_actions_valid :: proc "contextless" (n:^$T,count:int) -> bool {
 Tree_String :: struct {offset,length:u32}
 
 // The same traversal checks, relocates and compacts nodes and override values.
-node_strings :: proc "contextless" (n:^$T) -> [22]^Tree_String {
+node_strings :: proc "contextless" (n:^$T) -> [24]^Tree_String {
     return {&n.text,&n.value,&n.tag,&n.accepts,&n.ghost,&n.draw,
         &n.variant,&n.data,&n.bind_value,&n.bind_visible,
         &n.bind_selected,&n.bind_disabled,&n.bind_items,&n.bind_key,&n.bind_image,&n.bind_tint,
-        &n.bind_variant,&n.action,&n.nav[0],&n.nav[1],&n.nav[2],&n.nav[3]}
+        &n.bind_variant,&n.bind_action,&n.bind_watch,&n.action,
+        &n.nav[0],&n.nav[1],&n.nav[2],&n.nav[3]}
 }
 
 node_strings_valid :: proc "contextless" (n:^$T,size:int) -> bool {
@@ -214,6 +218,7 @@ node_bindings :: proc "contextless" (n:^$T) -> (present:Bindings) {
         .Value=n.bind_value,.Visible=n.bind_visible,
         .Selected=n.bind_selected,.Disabled=n.bind_disabled,.Items=n.bind_items,.Key=n.bind_key,
         .Image=n.bind_image,.Tint=n.bind_tint,.Variant=n.bind_variant,
+        .Action=n.bind_action,.Watch=n.bind_watch,
     }) {if field.length!=0 {present+={binding}}}
     return
 }

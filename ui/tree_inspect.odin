@@ -92,7 +92,7 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
     plan:=&inst.bounds[index]
     if slot.last_build==inst.build_number && slot.shown {r.states=slot.plain.states}
     if plan.variant.bound {
-        r.variant=bound_name(c.values,local_at(plan.variant,copy))
+        r.variant=expr_eval(inst,c.values,plan.variant,copy).text
     } else if ref:=node.variant_name;ref.length>0 {
         r.variant=string(tree.strings[ref.offset:][:ref.length])
     }
@@ -176,7 +176,9 @@ inspect_bindings :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,values:
         case .Disabled: field=p.disabled
         case .Tint: value=fmt.tprint(bound_color(values,p.tint))
         case .Image: value=base.asset_id_format(bound_asset(values,p.image),make([]u8,32,context.temp_allocator))
-        case .Variant: value=bound_name(values,local_at(p.variant,copy))
+        case .Variant: value=expr_eval(inst,values,p.variant,copy).text
+        case .Action: value=bound_name(values,local_at(p.action,copy))
+        case .Watch: field=p.watch
         case .Items:
             if node.kind==.List {value=fmt.tprint(tree_list_count(inst,index,values,copy))}
             else {

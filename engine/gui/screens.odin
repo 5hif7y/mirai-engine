@@ -53,7 +53,7 @@ Instance :: struct {
     top:bool,          // it took input in its last build
     focus:ui.Id,       // the focus while it was on top
     animating:bool,    // its last build said the next frame differs
-    live:bool,         // its last build showed a camera or particles, which change every frame
+    live:bool,         // its last build showed a camera, particles or hold progress
     modal:bool,        // a Modal on top this frame
     taking:bool,       // a screen on top this frame that takes input
     input_context:inp.Input_Context, // of its UI_Screen
@@ -751,6 +751,7 @@ focus_restore :: proc(ctx:^ui.Context,instance:^Instance,top:bool) {
 instance_built :: proc "contextless" (instance:^Instance,entry:^Planned,built:ui.Tree_Build_Result) {
     instance.changed=false
     instance.animating=built.animating
+    instance.live||=built.watches_hold
     instance.shown=built.present
     instance.gone=entry.hiding && !built.present
     instance.top=entry.top

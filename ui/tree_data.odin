@@ -65,6 +65,8 @@ Tree_Node :: struct {
     bind_image:Tree_String, // an Image: a texture, as an asset id
     bind_tint:Tree_String,  // a color in place of its fill, linear RGBA in floats or display RGBA in bytes
     bind_variant:Tree_String, // a text or an enum: the name of the variant
+    bind_action:Tree_String, // input action name of a Prompt
+    bind_watch:Tree_String, // expression for change events, defaults to bind_value
     index:u16,  // what a Switcher builds when it binds no value
     count:u16,  // how many times a List builds its node when it binds no array
     segments:u8, // Progress, zero inherits the style
@@ -132,7 +134,10 @@ Tree_Param :: struct {
     field:Tree_Param_Field,
     param:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // a parameter of the use at node; empty: field of node
 }
-Tree_Param_Field :: enum u8 {Text,Style,Data,Bind_Value,Bind_Visible,Bind_Selected,Bind_Disabled,Bind_Items,Bind_Key,Bind_Image,Bind_Tint,Bind_Variant,Variant,Action,Tag,Accepts}
+Tree_Param_Field :: enum u8 {
+    Text,Style,Data,Bind_Value,Bind_Visible,Bind_Selected,Bind_Disabled,Bind_Items,Bind_Key,
+    Bind_Image,Bind_Tint,Bind_Variant,Variant,Action,Tag,Accepts,Bind_Action,Bind_Watch,
+}
 Tree_Font :: struct {
     font:base.Asset_Id, // a .font
 }
@@ -312,7 +317,8 @@ tree_validate :: proc(nodes:[]Tree_Node,text:[]u8) -> (problem:Tree_Problem,ok:b
 
 BIND_NAMES :: [Binding]string{
     .Value="bind_value",.Visible="bind_visible",.Selected="bind_selected",
-    .Disabled="bind_disabled",.Items="bind_items",.Key="bind_key",.Image="bind_image",.Tint="bind_tint",.Variant="bind_variant",
+    .Disabled="bind_disabled",.Items="bind_items",.Key="bind_key",.Image="bind_image",
+    .Tint="bind_tint",.Variant="bind_variant",.Action="bind_action",.Watch="bind_watch",
 }
 
 // Human-readable explanation of a Tree_Problem for CLI, editor and tests.
@@ -593,6 +599,8 @@ tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:T
     node.bind_image=tree_string_add(text,desc.bind_image)
     node.bind_tint=tree_string_add(text,desc.bind_tint)
     node.bind_variant=tree_string_add(text,desc.bind_variant)
+    node.bind_action=tree_string_add(text,desc.bind_action)
+    node.bind_watch=tree_string_add(text,desc.bind_watch)
     node.action=tree_string_add(text,desc.action)
     for side in 0..<4 {node.nav[side]=tree_string_add(text,desc.nav[side])}
     tree_text_set(node.name[:],desc.name)
@@ -612,6 +620,7 @@ tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
         style=node.style,image=node.image,anims=node.anims,text=tree_string(text,node.text),layer=node.layer,variant=tree_string(text,node.variant),selected=node.selected,disabled=node.disabled,
         bind_value=tree_string(text,node.bind_value),bind_visible=tree_string(text,node.bind_visible),bind_selected=tree_string(text,node.bind_selected),bind_disabled=tree_string(text,node.bind_disabled),
         bind_items=tree_string(text,node.bind_items),bind_key=tree_string(text,node.bind_key),bind_image=tree_string(text,node.bind_image),bind_tint=tree_string(text,node.bind_tint),bind_variant=tree_string(text,node.bind_variant),
+        bind_action=tree_string(text,node.bind_action),bind_watch=tree_string(text,node.bind_watch),
         index=node.index,count=node.count,segments=node.segments,value=tree_string(text,node.value),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
         drop_mode=node.drop_mode,tag=tree_string(text,node.tag),accepts=tree_string(text,node.accepts),ghost=tree_string(text,node.ghost),draw=tree_string(text,node.draw),
         flags=node.flags,action=tree_string(text,node.action),hold=node.hold,range=node.range,order=node.order,

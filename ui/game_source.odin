@@ -10,8 +10,8 @@ Game_Source :: struct {
     family:Prompt_Family, // of the device the player used last
     // The prompts of an action, by the name_hash of its name, as the family shows them.
     prompts:proc(user:rawptr,action:u64,family:Prompt_Family,out:[]Prompt) -> int,
-    // Whether an action is held, and whether it was pressed since the last frame.
-    action:proc(user:rawptr,action:u64) -> (down,pressed:bool),
+    // Button state, press edge and seconds held for a prompt with a hold duration.
+    action:proc(user:rawptr,action:u64) -> (down,pressed:bool,held:f32),
     // What the localized nodes read their keys in: the texts of the game
     // and the code of the language they show in ("es", "pt-BR"), as
     // base.text finds it; empty, the one each key was written in.

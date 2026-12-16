@@ -5,6 +5,7 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "mirai:asset"
+import "mirai:ui"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
@@ -18,7 +19,37 @@ Step :: struct {
 }
 
 STEPS :: [?]Step{
+    {asset.KIND_UI,24,25,interface_25},
     {asset.Fourcc(u32('C')|u32('H')<<8|u32('A')<<16|u32('R')<<24),16,17,character_17},
+}
+
+@(private)
+interface_25 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
+    doc:asset.Document
+    asset.document_for_migration(&doc,old.data,asset.KIND_UI,24) or_return
+    defer asset.document_destroy(&doc)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for name in ([4]string{asset.UI_TABLE_NODES,asset.UI_TABLE_OVERRIDES,
+                          asset.UI_TABLE_ANIM_SETS,asset.UI_TABLE_PARAMS}) {
+        table,found:=asset.document_table(&doc,name)
+        if !found {continue}
+        columns:=doc.tables[table].columns
+        if len(columns)!=1 || columns[0].name!="" {return nil,.Invalid}
+        switch name {
+        case asset.UI_TABLE_NODES:
+            asset.document_column_convert(&doc,&types,table,0,ui.Tree_Node) or_return
+        case asset.UI_TABLE_OVERRIDES:
+            asset.document_column_convert(&doc,&types,table,0,ui.Tree_Override) or_return
+        case asset.UI_TABLE_PARAMS:
+            asset.document_column_convert(&doc,&types,table,0,ui.Tree_Param) or_return
+        case asset.UI_TABLE_ANIM_SETS:
+            asset.document_column_convert(&doc,&types,table,0,ui.Anim_Set) or_return
+        }
+    }
+    doc.kind_version=25
+    return asset.document_bytes(&doc)
 }
 
 // Extend the stored row schema without importing the animation plugin into the CLI.

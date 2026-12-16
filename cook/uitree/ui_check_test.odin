@@ -440,3 +440,37 @@ cook_validation_checks_tree_structure_and_resource_links :: proc(t:^testing.T) {
     data.nodes[2].image=u16(len(data.images)+1)
     testing.expect_value(t,validate(data,nil),asset.Error.Invalid)
 }
+
+@(test)
+prompt_and_reaction_records_round_trip_and_reject_bad_references :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for c in ([]struct{node:string,valid:bool}{
+        {`"kind":"Prompt","bind_action":"Interaction.action","hold":1`,true},
+        {`"kind":"Prompt","bind_action":"Interaction.action","action":"jump"`,false},
+        {`"kind":"Prompt","bind_action":""`,false},
+        {`"kind":"Prompt","bind_action":false`,false},
+        {`"kind":"Button","bind_action":"Interaction.action"`,false},
+        {`"kind":"Box","bind_watch":"Ship.hull < 0.2","events":{"on_increase":"flash"}`,true},
+        {`"kind":"Box","bind_watch":"Ship.hull","events":{"on_change":"missing"}`,false},
+        {`"kind":"Box","bind_watch":"Ship.hull","events":{"on_decrease":1}`,false},
+    }) {
+        reading:=ui.Reading{raw=fmt.tprintf(`{{"version":1,"id":"00000000000000410000000000000002",
+            "animations":{{"flash":{{"opacity":[1,0]}}}},"nodes":[{{%s}}]}}`,c.node)}
+        data,_,ok:=ui.tree_source_read(&reading)
+        if ok {ok=validate(data,nil)==.None}
+        if !testing.expectf(t,ok==c.valid,"%s: %s",c.node,reading.problem) || !ok {continue}
+        ui_check_same(t,&types,data,c.node,true)
+        if data.nodes[0].kind==.Prompt {
+            testing.expect_value(t,data.nodes[0].action.length,u32(0))
+            testing.expect_value(t,ui.tree_string(data.text,data.nodes[0].bind_action),
+                                 "Interaction.action")
+            data.nodes[0].bind_action.offset=max(u32)
+        } else {
+            testing.expect_value(t,data.anim_sets[0].on_increase,ui.Anim(1))
+            data.anim_sets[0].on_increase=2
+        }
+        ui_check_same(t,&types,data,c.node,false)
+    }
+}

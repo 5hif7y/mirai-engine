@@ -203,7 +203,7 @@ expr_parse :: proc(p:^Expr_Parser,depth,minimum:int,hint:Bound) -> (result:Bound
         if lhs.text {return}
         yes:=expr_parse(p,depth+1,0,hint) or_return
         if !expr_take(p,":") {return}
-        no:=expr_parse(p,depth+1,0,hint if hint.bound else yes) or_return
+        no:=expr_parse(p,depth+1,0,hint if hint.bound || yes.text else yes) or_return
         if yes.text!=no.text {return}
         expr_emit(p,.Choose) or_return
         lhs=yes
@@ -222,7 +222,10 @@ expr_bind :: proc(inst:^Tree_Instance,scope:Bind_Scope,source:string,want:Bind_K
         tree_text_set(inst.failure.reason[:],fmt.tprintf("invalid expression '%s' near '%s': check paths, types and operators",source,p.rest))
     }
     result:=expr_parse(&p,0,0,hint) or_return
-    if strings.trim_space(p.rest)!="" || result.text && want!=.Shown {return}
+    if strings.trim_space(p.rest)!="" {return}
+    if want==.Name {
+        if !result.text && result.kind!=.Enum {return}
+    } else if result.text && want!=.Shown {return}
     code:=inst.code[p.first:]
     if len(code)==1 && code[0].op==.Read {
         base.truncate(&inst.code,p.first)

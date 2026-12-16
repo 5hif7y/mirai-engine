@@ -8,6 +8,7 @@ import "mirai:asset"
 import "mirai:host/uitree"
 import "mirai:host"
 import "mirai:core"
+import inp "mirai:engine/input"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
@@ -468,4 +469,38 @@ widget_fields_and_named_provider_rows_share_the_same_project_check :: proc(t:^te
     clear(&problems)
     bind_check_file(&problems,&types,context.allocator,p.assets,&info,SCREEN_FILE_ID)
     testing.expect_value(t,len(problems),1)
+}
+
+@(test)
+ui_checks_static_actions_after_widget_expansion :: proc(t:^testing.T) {
+    p:Project
+    if !project_init(t,&p,"actions") {return}
+    defer project_destroy(&p)
+    info:=core.World_Info{names={{type=inp.Action,name="use",value=2},
+        {type=inp.Action,name="overflow",value=inp.ACTION_CAPACITY},
+        {type=i32,name="unrelated",value=1}}}
+    if _,ok:=project_doc(t,&p,"ui/key.ui",ROW_ID,`{"params":{"key_name":"action"},
+        "nodes":[{"kind":"Prompt","action":"use"}]}`);!ok {return}
+    types:Bind_Types
+    defer bind_types_free(&types)
+    problems:=make([dynamic]Bind_Problem,context.temp_allocator)
+    for c in ([]struct{node,missing:string}{
+        {`"kind":"Prompt","action":"use"`,""},
+        {`"kind":"Prompt","action":"Use"`,"Use"},
+        {`"kind":"Prompt","bind_action":"$key"`,""},
+        {`"kind":"Button","action":"unrelated"`,"unrelated"},
+        {`"kind":"key","key_name":"typo"`,"typo"},
+        {`"kind":"Rich_Text","text":"<prompt=use> <prompt=overflow>"`,"overflow"},
+    }) {
+        raw:=fmt.tprintf(`{{"use":["ui/key.ui"],"state":{{"key":"use"}},"nodes":[
+            {{"kind":"Box","children":[{{"name":"hint",%s}},{{"kind":"Action_Bar"}}]}}]}}`,c.node)
+        if _,ok:=project_doc(t,&p,"ui/screen.ui",SCREEN_FILE_ID,raw);!ok {return}
+        clear(&problems)
+        bind_check_file(&problems,&types,context.allocator,p.assets,&info,SCREEN_FILE_ID)
+        if !testing.expectf(t,len(problems)==int(c.missing!=""),"%s",c.node) {continue}
+        if c.missing=="" {continue}
+        what:=bind_problem_text(p.assets,&problems[0])
+        testing.expect(t,strings.contains(what,"hint") && strings.contains(what,c.missing) &&
+            strings.contains(what,"screen") && strings.contains(what,"@(actions)"),what)
+    }
 }

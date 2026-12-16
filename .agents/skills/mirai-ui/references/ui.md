@@ -279,10 +279,15 @@ Keep formatting and diagnostic traversal out of the frame loop.
   or hyphens, as in `@inventory.count.'Green Tea-II'`. The provider lists paths for the picker,
   and the offline check rejects missing or ambiguous rows when project records are available.
   `tree_values_refresh` copies only stamped/visibly-changed fields (thresholded by decimals/pixels).
+  A Prompt takes either a static `action` or a text/enum `bind_action` path. Empty names collapse
+  it. A positive `hold` in seconds shows progress from the same action on the active input device.
+  `mirai ui check` resolves static actions after widget expansion, including Button actions shown
+  by Action_Bar and literal Rich_Text prompt tags, against the project's `@(actions)` declarations.
   Supports locale numbers, times, CLDR plurals, `Localized` `.strings` keys, `Collapsed`/
   `Invisible`, action `Button`s, `Action_Bar`, `Prompt`, `Rich_Text` tags, and `ui.Game_Source`.
 - **Expressions (`tree_expr.odin`):** compile predicates, displayed text, read-only values and
-  template operands into a flat postfix program at instance creation. Direct fields use the
+  template operands into a flat postfix program at instance creation. `bind_variant` accepts text
+  or enum results, including `Ship.hull < 0.2 ? 'danger' : 'normal'`. Direct fields use the
   same parser and keep their typed offsets. Every operand registers its own range. The frame
   stack is bounded by parser depth. Each slot caches visibility, selection and disabled predicates.
   The same dirty ranges that invalidate formatted text invalidate dependent predicates, including
@@ -290,6 +295,13 @@ Keep formatting and diagnostic traversal out of the frame loop.
   A zero divisor yields zero. `Bind_Host.record_type` resolves
   the row schema, `record` returns a row and stamp, and `localize` resolves `t(key)` with a stamp
   for language and table changes. Its user must outlive the instance.
+- **Reactive animations:** In `events`, map `on_change`, `on_decrease` and `on_increase` to clip
+  names. A direction takes precedence over the generic change. Each visible copy compares its
+  numeric `bind_value` with its preceding sample, skipping initial display. Set `bind_watch` to
+  watch another expression, e.g. `Ship.hull < 0.2` with `on_increase` for entering danger.
+  Reactive `value` keys from 0 to 1 interpolate the displayed sample toward the new sample.
+  An interrupted transition continues from its displayed value. A finished clip releases its
+  overrides. Visibility and click clips retain their absolute keys.
 - **Local state (`tree_state.odin`, `pages.odin`):** The tree stores scalar declarations in `states`
   and button assignments in `sets`. Linking relocates set ranges and declaration scopes.
   Each referenced `$name` has a region and preallocated values per component copy. Keyed lists

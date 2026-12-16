@@ -50,6 +50,8 @@ param_binding :: proc(nodes:[]ui.Tree_Node,param:^ui.Tree_Param) -> (target:ui.N
     case .Bind_Image: binding=.Image
     case .Bind_Tint: binding=.Tint
     case .Bind_Variant: binding=.Variant
+    case .Bind_Action: binding=.Action
+    case .Bind_Watch: binding=.Watch
     case: return
     }
     for &node,i in nodes {
@@ -106,7 +108,10 @@ ui_paths :: proc(assets:Assets,info:^core.World_Info,id:base.Asset_Id,node,reque
             if b not_in uf.node_bindings_allowed(k) {return {},fmt.tprintf("%v does not take %s",k,binding)}
             kind,known=ui.bind_kind(b,k),true
         }
-        if !known {return {},"expected Text, Value, Visible, Selected, Disabled, Items, Key, Image, Tint, Variant or Data"}
+        if !known {
+            return {},"expected Text, Value, Visible, Selected, Disabled, Items, Key, "+
+                      "Image, Tint, Variant, Action, Watch or Data"
+        }
     }
     widget:=widget_scope_of(assets,info,id)
     direct:=false
@@ -275,7 +280,7 @@ ui_describe :: proc(name:string,a:Assets={}) -> (result:Ui_Description,problem:s
         case "count": if selected!=.List && selected!=.Component {continue}
         case "delay": if selected!=.Tooltip && selected!=.Component {continue}
         case "limit": if selected!=.Field && selected!=.Component {continue}
-        case "hold": if selected!=.Button && selected!=.Component {continue}
+        case "hold": if selected!=.Button && selected!=.Prompt && selected!=.Component {continue}
         case "particle": if selected!=.Particles && selected!=.Component {continue}
         case "draw":
             if selected!=.Draw && selected!=.Custom && selected!=.Component {continue}

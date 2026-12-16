@@ -58,6 +58,8 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
         node.locals[.Bindings]=v.locals[.Bindings]
         node.bind_value=v.bind_value;node.bind_visible=v.bind_visible;node.bind_selected=v.bind_selected;node.bind_disabled=v.bind_disabled
         node.bind_items=v.bind_items;node.bind_key=v.bind_key;node.bind_image=v.bind_image;node.bind_tint=v.bind_tint;node.bind_variant=v.bind_variant
+        node.bind_action,node.bind_watch=v.bind_action,v.bind_watch
+        if v.bind_action.length!=0 {node.action={}}
         node.data=v.data
     }
     if .Visibility in fields {node.selected=v.selected;node.disabled=v.disabled}
@@ -84,7 +86,10 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
         if v.particle!={} {node.particle=v.particle}
         if v.draw.length!=0 {node.draw=v.draw}
     }
-    if .Action in fields {node.action=v.action;node.hold=v.hold}
+    if .Action in fields {
+        node.action,node.hold=v.action,v.hold
+        if v.action.length!=0 {node.bind_action={}}
+    }
     if .Focus in fields {node.nav=v.nav;node.order=v.order;node.flags=v.flags}
     if .Drag in fields {node.drop_mode,node.tag,node.accepts,node.ghost=v.drop_mode,v.tag,v.accepts,v.ghost}
 }
@@ -188,7 +193,7 @@ tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=con
 tree_data_paths :: proc(node:^Tree_Node,pool:^[dynamic]u8,data:string,roots:[]string=nil) -> bool {
     fields:=[?]^Tree_String{&node.bind_value,&node.bind_visible,
         &node.bind_selected,&node.bind_disabled,&node.bind_items,&node.bind_image,&node.bind_tint,
-        &node.bind_variant}
+        &node.bind_variant,&node.bind_action,&node.bind_watch}
     for field in fields {tree_data_expression(pool,field,data,false,roots) or_return}
     return .Localized in node.flags || tree_data_expression(pool,&node.text,data,true,roots)
 }

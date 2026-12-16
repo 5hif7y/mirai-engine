@@ -102,11 +102,14 @@ action_named :: proc(gui:^Gui,info:^core.World_Info,hash:u64) -> (action:inp.Act
     if !gui.actions_ready {
         gui.actions_ready=true
         for entry in core.names_of(info,inp.Action) {
-            if entry.value>=0 && entry.value<inp.ACTION_CAPACITY {append(&gui.actions,Action_Name{base.name_hash(entry.name),inp.Action(entry.value)})}
+            if entry.value<0 || entry.value>=inp.ACTION_CAPACITY {continue}
+            gui.actions[entry.value]=base.name_hash(entry.name)
+            gui.action_count=max(gui.action_count,int(entry.value)+1)
         }
     }
-    for named in gui.actions {
-        if named.hash==hash {return named.action,true}
+    if hash==0 {return}
+    for name,i in gui.actions[:gui.action_count] {
+        if name==hash {return inp.Action(i),true}
     }
     return
 }
@@ -227,9 +230,10 @@ prompt_input :: proc "contextless" (code:inp.Input_Code,keyboard:bool) -> (input
 // the tick of its seat for a local player, past the block of the Modal screen
 // being built: what a Modal takes from the game its own buttons still get.
 @(private)
-source_action :: proc(user:rawptr,action:u64) -> (down,pressed:bool) {
+source_action :: proc(user:rawptr,action:u64) -> (down,pressed:bool,held:f32) {
     src:=(^Source)(user)
-    found:=action_named(src.gui,src.app.info,action) or_return
+    found,named:=action_named(src.gui,src.app.info,action)
+    if !named {return}
     state:inp.Action_State
     if src.player>0 {
         owner:=src.building!=nil?src.building.entity:core.NONE
@@ -237,7 +241,7 @@ source_action :: proc(user:rawptr,action:u64) -> (down,pressed:bool) {
     } else if src.actions!=nil {
         state=inp.action(src.actions,found)
     }
-    return state.down,state.pressed
+    return state.down,state.pressed,state.held
 }
 
 @(private)

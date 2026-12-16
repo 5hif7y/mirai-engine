@@ -225,7 +225,10 @@ properties :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,width:f32) {
                 field(&p,"read_only","Read only",typed=true)
             }
             if n.kind==.Text || n.kind==.Rich_Text {field(&p,"selectable","Selectable",typed=true)}
-            if kind==.Prompt {field(&p,"action","Action")}
+            if kind==.Prompt {
+                if n.bind_action.length==0 {field(&p,"action","Action")}
+                field(&p,"hold","Hold (seconds)",typed=true)
+            }
         }
     }
     if .Image in allowed {

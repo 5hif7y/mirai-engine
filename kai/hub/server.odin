@@ -44,7 +44,10 @@ KEY_FILE :: "key" // under the root, where the server's secrets are while option
 
 Server_Options :: struct {
     http_addr,web_root:string,
-    release_allow:[]kai.Key, // empty: open pilot
+    public_play:string,
+    trusted_proxy:kai.Ip,
+    release_open:bool,
+    release_allow:[]kai.Key,
     release_max_bytes:i64, // per artifact
     release_quota:i64, // sealed and staging bytes together
     root:string,
@@ -71,12 +74,15 @@ Server_Options :: struct {
 Server :: struct {
     fence:sync.RW_Mutex,
     accounts:Accounts,
+    membership_lock:sync.Mutex, // membership changes and device bindings
     matches:Match_Service,
     http:Play_Http,
     options:Server_Options,
     root:string,
     objects:Object_Store,
     release_lock:sync.Mutex, // staging files and release_used
+    sealing:map[Object_Key]bool,
+    staged:map[kai.Key]Stage_Usage,
     release_used:i64, // -1 until measured
     identity:kai.Identity,
     operator:[32]u8,        // the secret that lets its holder make an org
@@ -130,6 +136,8 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.backing=folder_backing(&sv.folder)
     sv.backing.accounts={&sv.accounts,account_resolve}
     sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
+    sv.sealing=make(map[Object_Key]bool,allocator)
+    sv.staged=make(map[kai.Key]Stage_Usage,allocator)
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
     if sv.matches.live,me=make([]Match_Live,256,allocator);me!=nil {
@@ -328,6 +336,8 @@ server_free :: proc(sv:^Server) {
     }
     delete(sv.orgs)
     delete(sv.senders)
+    delete(sv.sealing)
+    delete(sv.staged)
     accounts_close(&sv.accounts)
     delete(sv.members)
     delete(sv.slots,sv.allocator)
@@ -478,9 +488,10 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     // and the devices that are members of no org hold few seats together and
     // fewer from one address, so the seats of members are never theirs.
     sync.rw_mutex_shared_lock(&sv.fence)
-    _,revoked:=authority.resolve(sv.backing.accounts,c.peer)
-    member:=!revoked && server_member(sv,c.peer)
+    member:=server_member(sv,c.peer)
     sync.mutex_lock(&sv.lock)
+    // Check and install under the same lock as revoke's slot scan.
+    _,revoked:=authority.resolve(sv.backing.accounts,c.peer)
     same,guests,near:=0,0,0
     for x in sv.slots {
         if !x.open || x.c==nil {continue}
@@ -635,15 +646,12 @@ whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     sv:=se.sv
-    exclusive:=kind==.Account_Device_Revoke
-    if exclusive {sync.rw_mutex_lock(&sv.fence)}
-    else {sync.rw_mutex_shared_lock(&sv.fence)}
-    defer {
-        if exclusive {sync.rw_mutex_unlock(&sv.fence)}
-        else {sync.rw_mutex_shared_unlock(&sv.fence)}
-    }
-    // A revoke closes every proved slot under the exclusive fence. An
-    // already received frame must not run after that cut.
+    sync.rw_mutex_shared_lock(&sv.fence)
+    defer sync.rw_mutex_shared_unlock(&sv.fence)
+    membership:=kind==.Org_Create || kind==.Member_Set || kind==.Member_Remove ||
+                kind==.Invite_Redeem
+    if membership {sync.mutex_lock(&sv.membership_lock)}
+    defer {if membership {sync.mutex_unlock(&sv.membership_lock)}}
     if sync.atomic_load(&se.c.closed) {return false}
     if kind>=.Account_Register && kind<=.Friend_Invites_Poll {
         return request_account(se,kind,id,r)

@@ -1,6 +1,6 @@
 package kai
 
-import "core:fmt"
+import "core:mem"
 import wire "mirai:net"
 
 Match_Id :: distinct [16]u8
@@ -53,7 +53,7 @@ Match_Lease :: struct #packed {
     release_id:Release_Id,
     host_key:Key,
     host_dh:Key,
-    epoch:u64le,
+    epoch,seq:u64le,
     max_players,current_players:u16le,
     guests_allowed,joining_open,revoke:u8,
     routes:Match_Routes,
@@ -71,33 +71,29 @@ Match_Reply :: struct #packed {
 }
 
 @(private)
-match_payload :: proc(kind:Msg,l:^Match_Lease) -> string {
-    id,game,release,dh:[64]u8
-    mid:=hex_text(l.match_id[:],id[:])
-    #partial switch kind {
-    case .Match_Announce:
-        return fmt.tprintf("MIRAI_MATCH_ANNOUNCE_V1\n%s\n%s\n%s\n%s\n%d\n%d\n%d\n%d",mid,
-            hex_text(l.game_id[:],game[:]),hex_text(l.release_id[:],release[:]),
-            hex_text(l.host_dh[:],dh[:]),u64(l.epoch),u16(l.max_players),
-            l.guests_allowed,l.joining_open)
-    case .Match_Renew:
-        return fmt.tprintf("MIRAI_MATCH_RENEW_V1\n%s\n%d\n%d\n%d\n%d",mid,u64(l.epoch),
-                           u16(l.current_players),l.guests_allowed,l.joining_open)
-    case .Match_Close:
-        return fmt.tprintf("MIRAI_MATCH_CLOSE_V1\n%s\n%d\n%d",mid,u64(l.epoch),l.revoke)
-    case .Match_Poll:
-        return fmt.tprintf("MIRAI_MATCH_POLL_V1\n%s\n%d",mid,u64(l.epoch))
-    }
-    return ""
+LEASE_DOMAIN :: "MIRAI_MATCH_LEASE_V2"
+
+// Packed little-endian fields, including the entire ordered, zero-padded route array.
+@(private)
+match_payload :: proc(kind:Msg,l:^Match_Lease) -> (
+    bytes:[len(LEASE_DOMAIN)+1+offset_of(Match_Lease,signature)]u8,
+) {
+    copy(bytes[:],LEASE_DOMAIN)
+    bytes[len(LEASE_DOMAIN)]=u8(kind)
+    copy(bytes[len(LEASE_DOMAIN)+1:],mem.ptr_to_bytes(l))
+    return
 }
 
 match_lease_verify :: proc(kind:Msg,l:^Match_Lease) -> Error {
-    if l==nil || l.host_key=={} || l.match_id=={} || l.epoch==0 || l.guests_allowed>1 ||
+    if l==nil || l.host_key=={} || l.match_id=={} || l.epoch==0 || l.seq==0 || l.guests_allowed>1 ||
        l.joining_open>1 || l.revoke>1 {return .Invalid_Argument}
     if kind==.Match_Announce && (l.game_id=={} || l.release_id=={} || l.host_dh=={} ||
        l.max_players==0 || l.current_players>l.max_players) {return .Invalid_Argument}
     payload:=match_payload(kind,l)
-    if payload=="" || !signature_valid(l.host_key,transmute([]u8)payload,l.signature) {
+    if kind!=.Match_Announce && kind!=.Match_Renew && kind!=.Match_Poll && kind!=.Match_Close {
+        return .Invalid_Argument
+    }
+    if !signature_valid(l.host_key,payload[:],l.signature) {
         return .Unauthorized
     }
     return .None
@@ -105,9 +101,10 @@ match_lease_verify :: proc(kind:Msg,l:^Match_Lease) -> Error {
 
 match_lease_sign :: proc(kind:Msg,l:^Match_Lease,host:^Identity) -> Error {
     if l==nil || host==nil {return .Invalid_Argument}
+    if u64(l.seq)==max(u64) {return .Invalid_Argument}
+    l.seq+=1
     l.host_key=host.key
     payload:=match_payload(kind,l)
-    if payload=="" {return .Invalid_Argument}
-    l.signature=sign(host,transmute([]u8)payload)
+    l.signature=sign(host,payload[:])
     return match_lease_verify(kind,l)
 }

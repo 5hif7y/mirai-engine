@@ -1,7 +1,9 @@
 package hub
 
 import "core:bytes"
+import "core:fmt"
 import "core:os"
+import "core:time"
 import "core:testing"
 import "mirai:kai"
 import "mirai:kai/authority"
@@ -60,6 +62,11 @@ release_pilot :: proc(t:^testing.T) {
     defer delete(out)
     testing.expect_value(t,de,kai.Error.None)
     testing.expect(t,bytes.equal(data,out))
+    dest:=fmt.tprintf("%s/package.mrel",folder)
+    testing.expect_value(t,remote.release_download_to_file(&g,&published,.Linux_X86_64,dest,size),
+                         kai.Error.None)
+    file,fe:=os.read_entire_file(dest,context.temp_allocator)
+    testing.expect(t,fe==nil && bytes.equal(data,file))
     _,_,full:=remote.release_upload_begin(&p,{0=1},11)
     testing.expect_value(t,full,kai.Error.No_Space)
     _,_,bad:=remote.release_upload_begin(&p,{0=1},4)
@@ -83,6 +90,12 @@ release_pilot :: proc(t:^testing.T) {
     testing.expect_value(t,blocked,kai.Error.Unauthorized)
     head,ids,le:=remote.release_list(&p,m.game_id)
     testing.expect(t,le==.None && head==m.release_id && len(ids)==2)
+    testing.expect_value(t,remote.release_rollback(&p,m.game_id,first),kai.Error.None)
+    testing.expect_value(t,remote.release_rollback(&p,m.game_id,m.release_id),kai.Error.None)
+    testing.expect_value(t,remote.release_rollback(&p,m.game_id,first),kai.Error.None)
+    testing.expect_value(t,remote.release_commit(&p,&m),kai.Error.None)
+    forward,fo:=remote.release_get(&p,m.game_id)
+    testing.expect(t,fo==.None && forward.release_id==m.release_id)
     testing.expect_value(t,remote.release_rollback(&p,m.game_id,first),kai.Error.None)
     previous,pe:=remote.release_get(&p,m.game_id)
     testing.expect(t,pe==.None && previous.release_id==first)
@@ -113,4 +126,41 @@ release_pilot :: proc(t:^testing.T) {
     testing.expect(t,os.remove(path)==nil)
     n,_=verify_text(folder)
     testing.expect_value(t,n,1)
+}
+
+@(test)
+release_stage_limits_and_sweep :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-staging")
+    sv:Server
+    p:remote.Session
+    if !rig_start(t,&sv,folder) {return}
+    owner:=kai.identity_make()
+    if testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {
+        _,_,denied:=remote.release_upload_begin(&p,{0=1},1)
+        testing.expect_value(t,denied,kai.Error.Unauthorized)
+    }
+    remote.session_close(&p)
+    server_stop(&sv)
+    if !rig_start(t,&sv,folder,{release_open=true,release_max_bytes=STAGE_BYTES}) {return}
+    defer server_stop(&sv)
+    if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
+    defer remote.session_close(&p)
+    _,_,started:=remote.release_upload_begin(&p,{0=1},2)
+    testing.expect_value(t,started,kai.Error.None)
+    testing.expect_value(t,remote.release_upload_chunk(&p,0,{1}),kai.Error.None)
+    _,_,over:=remote.release_upload_begin(&p,{0=2},STAGE_BYTES)
+    testing.expect_value(t,over,kai.Error.No_Space)
+    key:=Object_Key{owner.key,{0=1}}
+    path:=object_path(&sv,key,true)
+    sweep_online(&sv,time.to_unix_seconds(time.now()))
+    testing.expect(t,os.exists(path))
+    later:=time.to_unix_seconds(time.now())+3601
+    sv.sealing[key]=true
+    sweep_online(&sv,later)
+    testing.expect(t,os.exists(path))
+    delete_key(&sv.sealing,key)
+    sweep_online(&sv,later)
+    testing.expect(t,!os.exists(path))
+    _,_,ok:=remote.release_upload_begin(&p,{0=2},STAGE_BYTES)
+    testing.expect_value(t,ok,kai.Error.None)
 }

@@ -1,6 +1,7 @@
 package hub
 
 import "core:fmt"
+import "core:net"
 import "core:os"
 import "core:strconv"
 import "core:time"
@@ -10,6 +11,7 @@ import "mirai:std/base"
 SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [--port N] "+
                "[--public host:port] [--open [--open-quota <bytes>]] [--max-orgs N] "+
                "[--http-addr <host:port>] [--web-root <dir>] "+
+               "[--public-play <host:port>] [--trusted-proxy <ip>] [--release-open] "+
                "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
                "[--release-allow <key_hex>] [--release-max-bytes <bytes>] "+
                "[--release-quota <bytes>] [--reclaim] | kai serve --verify [--root <folder>]"
@@ -43,6 +45,10 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
             options.open,served=true,true
             continue
         }
+        if args[k]=="--release-open" {
+            options.release_open,served=true,true
+            continue
+        }
         if args[k]=="--verify" {
             verify=true
             continue
@@ -61,6 +67,10 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--key": options.key=value
         case "--host": options.host=value
         case "--public": public=value
+        case "--public-play": options.public_play=value;ok=public_play_valid(value)
+        case "--trusted-proxy":
+            options.trusted_proxy=kai.ip_of(net.parse_address(value))
+            ok=options.trusted_proxy!={}
         case "--http-addr": options.http_addr=value;ok=value!=""
         case "--web-root": options.web_root=value;ok=value!=""
         case "--port":

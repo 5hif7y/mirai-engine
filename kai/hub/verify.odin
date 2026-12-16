@@ -96,7 +96,9 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
     }
     defer folder_destroy(&sv.folder)
     sv.backing=folder_backing(&sv.folder)
-    if !accounts_open(&sv.accounts,root,true) {problem(&v,"accounts.db failed integrity check")}
+    accounts_ok:=accounts_open(&sv.accounts,root,true)
+    missing:=sv.accounts.db==nil
+    if !accounts_ok {problem(&v,"accounts.db missing or failed integrity check")}
     accounts_close(&sv.accounts)
     verify_releases(&v)
     verify_matches(&v)
@@ -121,6 +123,14 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
         // An org whose document is gone or does not decode still has all that is kept of it checked.
         o,oe:=authority.org_read(sv.backing,org)
         if oe!=.None {problem(&v,"org %s: its document does not read: %s",id_text(org),authority.error_text(oe))}
+        if missing && accounts_ok {
+            for m in o.members {
+                if m.user=={} {continue}
+                problem(&v,"accounts.db missing for account-linked org %s",id_text(org))
+                accounts_ok=false
+                break
+            }
+        }
         for r in o.repos {add(&places,org,r.id,true)}
         kept,ke:=authority.repos_kept(sv.backing,org)
         if ke!=.None {problem(&v,"org %s: the documents of its repositories do not list: %s",id_text(org),authority.error_text(ke))}

@@ -9,14 +9,16 @@ match_ticket_scope_and_replay :: proc(t:^testing.T) {
                        epoch=5,max_players=8,guests_allowed=1,joining_open=1}
     testing.expect_value(t,match_lease_sign(.Match_Announce,&lease,&host),Error.None)
     testing.expect_value(t,match_lease_verify(.Match_Renew,&lease),Error.Unauthorized)
-    expected :: "MIRAI_MATCH_ANNOUNCE_V1\n01000000000000000000000000000000\n"+
-        "02000000000000000000000000000000\n03000000000000000000000000000000\n"+
-        "0400000000000000000000000000000000000000000000000000000000000000\n5\n8\n1\n1"
-    testing.expect_value(t,match_payload(.Match_Announce,&lease),expected)
-    testing.expect_value(t,match_payload(.Match_Renew,&lease),
-        "MIRAI_MATCH_RENEW_V1\n01000000000000000000000000000000\n5\n0\n1\n1")
-    testing.expect_value(t,match_payload(.Match_Close,&lease),
-        "MIRAI_MATCH_CLOSE_V1\n01000000000000000000000000000000\n5\n0")
+    testing.expect_value(t,u64(lease.seq),u64(1))
+    for i in 0..<3 {
+        changed:=lease
+        switch i {
+        case 0: changed.seq+=1
+        case 1: changed.current_players+=1
+        case 2: changed.routes[0]={ip={0=1},port=7}
+        }
+        testing.expect_value(t,match_lease_verify(.Match_Announce,&changed),Error.Unauthorized)
+    }
     ticket:=Match_Ticket{match_id=([16]u8)(lease.match_id),game_id=([16]u8)(lease.game_id),
                          release_id=([16]u8)(lease.release_id),ticket_id={0=1},
                          host_key=([32]u8)(host.key),epoch=5,guest_session_key={0=6},

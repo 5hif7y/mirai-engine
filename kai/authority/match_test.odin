@@ -58,6 +58,10 @@ match_lease_transitions :: proc(t:^testing.T) {
         }
         _,expired:=match_update(b,.Match_Announce,&l,i64(m.expires_at),token)
         testing.expect_value(t,expired,Error.Expired)
+        version:=s.release.v
+        testing.expect_value(t,i64(m.expires_at),i64(100))
+        x,_:=public_release(b,l.game_id,l.release_id)
+        testing.expect_value(t,i64(x.pinned_until),i64(900_000_000_000))
         l.epoch=2
         l.current_players=2
         l.guests_allowed=1
@@ -65,6 +69,9 @@ match_lease_transitions :: proc(t:^testing.T) {
         m,e=match_update(b,.Match_Renew,&l,20)
         testing.expect(t,e==.None && m.epoch==2 && m.expires_at==20+kai.MATCH_LEASE_SECONDS)
         testing.expect_value(t,match_admit_check(&m,20,true),Error.Too_Large)
+        testing.expect_value(t,s.release.v,version)
+        _,replayed:=match_update(b,.Match_Renew,&l,21)
+        testing.expect_value(t,replayed,Error.Stale)
         l.epoch=1
         _,bad:=match_update(b,.Match_Renew,&l,21)
         testing.expect_value(t,bad,Error.Unauthorized)

@@ -20,30 +20,53 @@ request_account :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     }
     w:=kai.writer_make(context.temp_allocator)
     revoke:kai.Key
-    e:=account_transaction(&sv.accounts,se.key,kind,r,&w,online[:],&revoke)
+    e:=account_transaction(sv,se.key,rate_ip(kai.ip_of(se.c.remote.address)),kind,r,&w,
+                           online[:],&revoke)
     if e!=.None {
         if e==.Last_Admin {
-            return refuse(se,id,.Unauthorized,"last active device: save recovery codes and confirm")
+            return refuse(se,id,.Unauthorized,
+                "pair another device or transfer admin rights before confirming last-device removal")
         }
         if e==.Exists {return refuse(se,id,.Exists,"handle, device or relationship already taken")}
         return refuse(se,id,refusal_of(e),"account request refused")
     }
     if kind==.Account_Recover || kind==.Account_Register {se.standing={}}
     if revoke!={} {
+        ended:[CONNECTIONS_PER_KEY]struct {org:kai.Org_Id,repo:kai.Repo_Id}
+        n:=0
         sync.mutex_lock(&sv.lock)
-        for x in sv.slots {
-            if x.c!=nil && x.c.peer==revoke && x.c!=se.c {kai.conn_close(x.c)}
+        for &x in sv.slots {
+            if x.c==nil || x.c.peer!=revoke {continue}
+            if host:=x.live.route.host;host!=nil && host.live.repo!={} {
+                ended[n]={host.watch_org,host.live.repo}
+                n+=1
+                relay_forget(sv,host)
+                host.live={}
+            }
+            relay_forget(sv,&x)
+            // slot_end keeps the repo id for the session-ended notification.
+            x.watching=false
+            if x.c!=se.c {kai.conn_close(x.c)}
         }
         sync.mutex_unlock(&sv.lock)
+        for event in ended[:n] {live_ended(sv,event.org,event.repo)}
     }
     return answer(se,id,w.data[:]) && revoke!=se.key
 }
 
 @(private)
-account_transaction :: proc(a:^Accounts,key:kai.Key,kind:kai.Msg,r:^kai.Reader,w:^kai.Writer,
+account_transaction :: proc(sv:^Server,key:kai.Key,ip:kai.Ip,kind:kai.Msg,r:^kai.Reader,w:^kai.Writer,
                             online:[]kai.Key,revoke:^kai.Key) -> authority.Error {
+    binding:=kind==.Account_Register || kind==.Account_Recover ||
+             kind==.Account_Pair_Approve || kind==.Account_Device_Revoke
+    if binding {sync.mutex_lock(&sv.membership_lock)}
+    defer {if binding {sync.mutex_unlock(&sv.membership_lock)}}
+    a:=&sv.accounts
     sync.mutex_lock(&a.lock)
     defer sync.mutex_unlock(&a.lock)
+    now:=time.to_unix_seconds(time.now())
+    if kind==.Account_Register && !rate_take(&a.registrations,ip,now,3600,5) {return .Busy}
+    if kind==.Account_Pair_Request && !rate_take(&a.pair_ips,ip,now,60,8) {return .Busy}
     db:=a.db
     sql_run(db,"BEGIN IMMEDIATE") or_return
     committed:=false
@@ -51,9 +74,8 @@ account_transaction :: proc(a:^Accounts,key:kai.Key,kind:kai.Msg,r:^kai.Reader,w
     user,revoked:=device_binding(db,key) or_return
     unlinked:=kind==.Account_Register || kind==.Account_Pair_Request || kind==.Account_Recover
     if revoked || unlinked!=(user=={}) {return .Unauthorized}
-    now:=time.to_unix_seconds(time.now())
     failed_attempt:=false
-    e:=account_apply(db,user,key,kind,r,w,now,online,revoke,&failed_attempt)
+    e:=account_apply(sv,user,key,kind,r,w,now,online,revoke,&failed_attempt)
     if e!=.None {return e}
     if !whole(r) {return .Invalid_Argument}
     if w.failed {return .Out_Of_Memory}
@@ -74,10 +96,12 @@ by_handle :: proc(db:^sqlite.Db,text:string) -> (user:kai.Principal_Id,e:authori
 }
 
 @(private)
-bind_device :: proc(db:^sqlite.Db,user:kai.Principal_Id,key:kai.Key,name:string,now:i64) -> authority.Error {
+bind_device :: proc(sv:^Server,user:kai.Principal_Id,key:kai.Key,name:string,now:i64) -> authority.Error {
     if key=={} || !kai.name_valid(name) {return .Invalid_Argument}
+    db:=sv.accounts.db
     sql_run(db,"INSERT INTO devices(public_key,user_id,device_name,created_at) VALUES(?,?,?,?)",
             key,user,name,now) or_return
+    account_org_check(sv,user,key,false) or_return
     return sql_run(db,"DELETE FROM device_requests WHERE public_key=?",key)
 }
 
@@ -93,9 +117,10 @@ code_digest :: proc(code:string,id:=kai.Pair_Request_Id{},key:=kai.Key{}) -> (su
 }
 
 @(private)
-account_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,key:kai.Key,kind:kai.Msg,
+account_apply :: proc(sv:^Server,user:kai.Principal_Id,key:kai.Key,kind:kai.Msg,
                       r:^kai.Reader,w:^kai.Writer,now:i64,online:[]kai.Key,revoke:^kai.Key,
                       failed_attempt:^bool) -> authority.Error {
+    db:=sv.accounts.db
     #partial switch kind {
     case .Account_Register:
         handle,valid:=kai.account_handle(kai.read_sized(r))
@@ -105,7 +130,7 @@ account_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,key:kai.Key,kind:kai.M
         uid:=kai.release_principal(key)
         sql_run(db,"INSERT INTO users(id,handle,display_name,created_at) VALUES(?,?,?,?)",
                 uid,handle,display,now) or_return
-        bind_device(db,uid,key,device,now) or_return
+        bind_device(sv,uid,key,device,now) or_return
         kai.write_value(w,uid)
         for _ in 0..<kai.RECOVERY_COUNT {
             secret:[16]u8
@@ -124,9 +149,10 @@ account_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,key:kai.Key,kind:kai.M
                     WHERE user_id=? AND code_hash=? AND used_at IS NULL`,
                 now,uid,code_digest(code)) or_return
         if sqlite.changes(db)!=1 {return .Unauthorized}
-        bind_device(db,uid,key,device,now) or_return
+        bind_device(sv,uid,key,device,now) or_return
     case .Account_Pair_Request:
         uid:=by_handle(db,kai.read_sized(r)) or_return
+        if !rate_take(&sv.accounts.pair_users,([16]u8)(uid),now,60,12) {return .Busy}
         device:=kai.read_sized(r)
         if !kai.name_valid(device) {return .Invalid_Argument}
         id:kai.Pair_Request_Id
@@ -137,8 +163,9 @@ account_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,key:kai.Key,kind:kai.M
         code:=kai.hex_text(random[:],buf[:])
         expires:=now+kai.PAIR_SECONDS
         sql_run(db,"DELETE FROM device_requests WHERE public_key=? OR expires_at<=?",key,now) or_return
-        n:=sql_scalar(db,"SELECT count(*) FROM device_requests WHERE user_id=?",uid) or_return
-        if n>=64 {return .Busy}
+        sql_run(db,`DELETE FROM device_requests WHERE rowid IN (
+            SELECT rowid FROM device_requests WHERE user_id=?
+            ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET 63)`,uid) or_return
         sql_run(db,`INSERT INTO device_requests
             (request_id,user_id,public_key,device_name,code_hash,created_at,expires_at)
             VALUES(?,?,?,?,?,?,?)`,id,uid,key,device,code_digest(code,id,key),now,expires) or_return
@@ -163,7 +190,7 @@ account_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,key:kai.Key,kind:kai.M
             failed_attempt^=true
             return sql_run(db,"UPDATE device_requests SET attempts=attempts+1 WHERE request_id=?",id)
         }
-        return bind_device(db,user,target,sql_text(s,0),now)
+        return bind_device(sv,user,target,sql_text(s,0),now)
     case .Account_Device_Revoke:
         target:=kai.read_value(r,kai.Key)
         force:=kai.read_value(r,u8)
@@ -171,10 +198,11 @@ account_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,key:kai.Key,kind:kai.M
         sql_run(db,`UPDATE devices SET revoked_at=? WHERE public_key=? AND user_id=?
                     AND revoked_at IS NULL`,now,target,user) or_return
         if sqlite.changes(db)!=1 {return .Unauthorized}
-        if force==0 {
-            n:=sql_scalar(db,"SELECT count(*) FROM devices WHERE user_id=? AND revoked_at IS NULL",
-                          user) or_return
-            if n==0 {return .Last_Admin}
+        n:=sql_scalar(db,"SELECT count(*) FROM devices WHERE user_id=? AND revoked_at IS NULL",
+                      user) or_return
+        if n==0 {
+            if force==0 {return .Last_Admin}
+            account_org_check(sv,user,target,true) or_return
         }
         revoke^=target
         return sql_run(db,"DELETE FROM device_requests WHERE public_key=?",target)
@@ -326,6 +354,44 @@ social_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,kind:kai.Msg,r:^kai.Rea
         return sql_run(db,"INSERT INTO friend_invites VALUES(?,?,?,?,?,?,?,?,?)",
                        id,user,other,game,release,match,token,now,expires)
     case: return .Invalid_Argument
+    }
+    return .None
+}
+
+// Within the transaction, bypass the locking resolver and see the proposed binding.
+// Two distinct roles in one org require a transfer before merging the devices.
+@(private)
+account_org_check :: proc(sv:^Server,user:kai.Principal_Id,key:kai.Key,revoke:bool) -> authority.Error {
+    b:=sv.backing
+    b.accounts={}
+    db:=sv.accounts.db
+    orgs:=authority.orgs_list(b) or_return
+    for id in orgs {
+        o:=authority.org_read(b,id) or_return
+        if !revoke {
+            found:=false
+            for m in o.members {if m.key==key {found=true;break}}
+            if !found {continue}
+        }
+        affected,other:=false,false
+        for m in o.members {
+            if revoke && m.role!=.Admin || !revoke && m.key==key {continue}
+            uid:=m.user
+            if uid=={} {
+                owner,inactive:=device_binding(db,m.key) or_return
+                if owner=={} {other||=!inactive;continue}
+                uid=owner
+            }
+            if uid==user {
+                if !revoke {return .Exists}
+                affected=true
+            } else if revoke && !other {
+                n:=sql_scalar(db,`SELECT EXISTS(SELECT 1 FROM devices
+                    WHERE user_id=? AND revoked_at IS NULL)`,uid) or_return
+                other=n!=0
+            }
+        }
+        if affected && !other {return .Last_Admin}
     }
     return .None
 }

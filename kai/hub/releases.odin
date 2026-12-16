@@ -4,6 +4,7 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:sync"
+import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:store"
@@ -15,10 +16,24 @@ Release_Upload :: struct {
 }
 
 @(private)
+Stage_Usage :: struct {bytes:i64,files:int}
+
+@(private)
+STAGE_BYTES :: 4<<30
+
+@(private)
+stage_room :: proc(sv:^Server,key:kai.Key,extra:i64,create:bool) -> kai.Refusal {
+    usage:=sv.staged[key]
+    if extra>STAGE_BYTES-usage.bytes || create && usage.files>=256 {return .Full}
+    return .None
+}
+
+@(private)
 release_room :: proc(sv:^Server,additional:i64) -> kai.Refusal {
     if sv.release_used<0 {
         used,e:=sv.objects.size(sv.objects.data)
-        partial,pe:=directory_bytes(object_dir(sv,true))
+        clear(&sv.staged)
+        partial,pe:=staging_scan(sv)
         if e!=.None || pe!=.None || used<0 || used>max(i64)-partial {return .Failed}
         sv.release_used=used+partial
     }
@@ -51,6 +66,7 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
             if e!=.None && e!=.Missing {return nil,.Failed}
             if offset>size {return nil,.Invalid}
             release_room(sv,size-offset) or_return
+            stage_room(sv,se.key,size-offset,e==.Missing) or_return
             se.release={key,size}
         }
         w:=kai.writer_make(context.temp_allocator)
@@ -61,6 +77,7 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
     }
     u:=se.release
     if u.size<=0 {return nil,.Invalid}
+    if sv.sealing[u.key] {return nil,.Busy}
     path:=object_path(sv,u.key,true)
     if kind==.Release_Upload_Chunk {
         offset:=i64(kai.read_value(r,i64le))
@@ -71,35 +88,56 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
         }
         if _,e:=sv.objects.head(sv.objects.data,u.key);e!=.Missing {return nil,.Stale}
         release_room(sv,n) or_return
+        actual,stat:=object_stat(path)
+        if stat!=.Missing && stat!=.None {return nil,.Failed}
+        if offset!=actual {return nil,.Stale}
+        stage_room(sv,se.key,n,stat==.Missing) or_return
         dir:=object_dir(sv,true)
         if !os.is_dir(dir) && os.make_directory_all(dir)!=nil {return nil,.Failed}
         f,e:=os.open(path,{.Write,.Create},{.Read_User,.Write_User})
         if e!=nil {return nil,.Failed}
         defer os.close(f)
-        at,fe:=os.file_size(f)
-        if fe!=nil {return nil,.Failed}
-        if at!=offset {return nil,.Stale}
+
         written,we:=os.write_at(f,bytes,offset)
         if we!=nil || written!=len(bytes) {sv.release_used=-1;return nil,.Failed}
         sv.release_used+=n
+        usage:=sv.staged[se.key]
+        usage.bytes+=n
+        if stat==.Missing {usage.files+=1}
+        sv.staged[se.key]=usage
         return nil,.None
     }
     if !whole(r) {return nil,.Invalid}
     if at,e:=object_stat(path);e!=.None || at!=u.size {return nil,.Stale}
     se.release={}
-    if e:=object_verify(&sv.objects,u.key,u.size,path);e!=.None {
+    release_room(sv,0) or_return
+    sv.sealing[u.key]=true
+    sync.mutex_unlock(&sv.release_lock)
+    verified:=object_verify(&sv.objects,u.key,u.size,path)
+    if verified==.None {
+        f,e:=os.open(path,{.Write})
+        if e!=nil {verified=.Io}
+        else {
+            if os.sync(f)!=nil {verified=.Io}
+            os.close(f)
+        }
+    }
+    sync.mutex_lock(&sv.release_lock)
+    delete_key(&sv.sealing,u.key)
+    if e:=verified;e!=.None {
         if e!=.Corrupt || os.remove(path)!=nil {return nil,.Failed}
         sv.release_used=-1
         return nil,.Invalid
     }
-    f,e:=os.open(path,{.Write})
-    if e!=nil {return nil,.Failed}
-    sync_error:=os.sync(f)
-    os.close(f)
-    if sync_error!=nil || sv.objects.put(sv.objects.data,u.key,path)!=.None {
+    if sv.objects.put(sv.objects.data,u.key,path)!=.None {
         sv.release_used=-1
         return nil,.Failed
     }
+    usage:=sv.staged[se.key]
+    usage.bytes-=u.size
+    usage.files-=1
+    if usage.files==0 {delete_key(&sv.staged,se.key)}
+    else {sv.staged[se.key]=usage}
     return nil,.None
 }
 
@@ -122,7 +160,7 @@ request_release :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     sv:=se.sv
     allow:=sv.options.release_allow
     if kind<=.Release_Commit || kind==.Release_Rollback {
-        if len(allow)>0 && !slice.contains(allow,se.key) {
+        if !(len(allow)==0 && sv.options.release_open || slice.contains(allow,se.key)) {
             return refuse(se,id,.Unauthorized,"this device is not a pilot publisher")
         }
     }
@@ -146,7 +184,8 @@ request_release :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         }
         verified,ve:=release_check_objects(sv,&m)
         if ve!=.None {return refuse(se,id,refusal_of(ve),"missing or corrupt release artifact")}
-        return settle(se,id,authority.release_publish(b,se.key,&m,verified[:m.artifact_count]))
+        return settle(se,id,authority.release_publish(b,se.key,&m,verified[:m.artifact_count],
+                                                    time.now()._nsec))
     }
     game:=kai.read_value(r,kai.Game_Id)
     if kind==.Release_List {

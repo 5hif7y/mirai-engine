@@ -1,6 +1,10 @@
 package remote
 
+import "core:crypto"
 import "core:mem"
+import "core:os"
+import "core:strings"
+import "mirai:std/blake3"
 import "core:slice"
 import "mirai:kai"
 import "mirai:kai/authority"
@@ -91,31 +95,73 @@ release_get :: proc(l:^Session,game:kai.Game_Id,id:kai.Release_Id={}) -> (
     return m,.None
 }
 
-// The caller bounds the download before any allocation. Nothing escapes on
-// failure, including a valid prefix of a damaged package.
-release_download :: proc(l:^Session,m:^kai.Release_Manifest,target:kai.Release_Target,
-                         max_bytes:i64,allocator:=context.allocator) -> (
-    bytes:[]u8,error:kai.Error,
+@(private)
+download_artifact :: proc(m:^kai.Release_Manifest,target:kai.Release_Target,max_bytes:i64) -> (
+    artifact:^kai.Release_Artifact,error:kai.Error,
 ) {
     kai.release_manifest_verify(m) or_return
     for &a in m.artifacts[:m.artifact_count] {
         if a.target!=target {continue}
         if i64(a.size)>max_bytes {return nil,.Too_Large}
-        out,me:=make([]u8,int(a.size),allocator)
-        if me!=nil {return nil,.Out_Of_Memory}
-        defer if error!=.None {delete(out,allocator)}
-        q:struct #packed {game:kai.Game_Id,id:kai.Release_Id,target:kai.Release_Target,offset:i64le}
-        q.game,q.id,q.target=m.game_id,m.release_id,target
-        for at:=0;at<len(out); {
-            q.offset=i64le(at)
-            part:=call(l,.Release_Download_Chunk,mem.ptr_to_bytes(&q)) or_return
-            if len(part)!=min(len(out)-at,kai.FRAME_FILL) {return nil,session_fail(l,.Corrupt)}
-            at+=copy(out[at:],part)
-        }
-        if store.address_of_bytes(out)!=a.digest {return nil,session_fail(l,.Corrupt)}
-        return out,.None
+        return &a,.None
     }
     return nil,.Missing
+}
+
+@(private)
+release_stream :: proc(l:^Session,m:^kai.Release_Manifest,a:^kai.Release_Artifact,
+                       out:[]u8,file:^os.File) -> kai.Error {
+    q:struct #packed {game:kai.Game_Id,id:kai.Release_Id,target:kai.Release_Target,offset:i64le}
+    q.game,q.id,q.target=m.game_id,m.release_id,a.target
+    h:blake3.Hasher
+    for at:=0;at<int(a.size); {
+        q.offset=i64le(at)
+        part:=call(l,.Release_Download_Chunk,mem.ptr_to_bytes(&q)) or_return
+        if len(part)!=min(int(a.size)-at,kai.FRAME_FILL) {return session_fail(l,.Corrupt)}
+        blake3.update(&h,part)
+        if file!=nil {
+            n,e:=os.write(file,part)
+            if e!=nil || n!=len(part) {return .Io}
+        } else {copy(out[at:],part)}
+        at+=len(part)
+    }
+    if store.Hash(blake3.final(&h))!=a.digest {return session_fail(l,.Corrupt)}
+    return .None
+}
+
+release_download :: proc(l:^Session,m:^kai.Release_Manifest,target:kai.Release_Target,
+                         max_bytes:i64,allocator:=context.allocator) -> (
+    bytes:[]u8,error:kai.Error,
+) {
+    a:=download_artifact(m,target,max_bytes) or_return
+    out,me:=make([]u8,int(a.size),allocator)
+    if me!=nil {return nil,.Out_Of_Memory}
+    defer if error!=.None {delete(out,allocator)}
+    release_stream(l,m,a,out,nil) or_return
+    return out,.None
+}
+
+// A failed download leaves any existing verified package untouched.
+release_download_to_file :: proc(l:^Session,m:^kai.Release_Manifest,target:kai.Release_Target,
+                                 path:string,max_bytes:i64) -> kai.Error {
+    if path=="" || strings.contains(path,"\x00") {return .Invalid_Argument}
+    a:=download_artifact(m,target,max_bytes) or_return
+    nonce:[16]u8
+    crypto.rand_bytes(nonce[:])
+    buf:[32]u8
+    temp:=strings.concatenate({path,".",kai.hex_text(nonce[:],buf[:])},context.temp_allocator)
+    if temp=="" {return .Out_Of_Memory}
+    file,e:=os.open(temp,{.Write,.Create,.Excl},{.Read_User,.Write_User})
+    if e!=nil {return .Io}
+    saved:=false
+    defer {if !saved {os.remove(temp)}}
+    {
+        defer os.close(file)
+        release_stream(l,m,a,nil,file) or_return
+        if os.sync(file)!=nil {return .Io}
+    }
+    saved=os.rename(temp,path)==nil
+    return saved?.None:.Io
 }
 
 release_rollback :: proc(l:^Session,game:kai.Game_Id,id:kai.Release_Id) -> kai.Error {

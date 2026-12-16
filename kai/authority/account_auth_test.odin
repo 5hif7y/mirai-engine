@@ -41,6 +41,12 @@ account_grants_leave_device_records_distinct :: proc(t:^testing.T) {
     testing.expect(t,re==.None && restored.members[0].user=={} && restored.members[1].user=={})
     enrolled,ee:=org_of_bytes(doc)
     testing.expect(t,ee==.None && enrolled.members[0].user!=enrolled.members[1].user)
+    linked,link_error:=org_read(b,org)
+    testing.expect(t,link_error==.None && org_repo_role(&linked,game,second)==.Admin)
+    directory.duplicate=true
+    _,conflict:=org_read(b,org)
+    testing.expect_value(t,conflict,Error.Conflict)
+    directory.duplicate=false
     _,v,ve:=org_load(b,org,context.temp_allocator)
     testing.expect_value(t,ve,Error.None)
     testing.expect_value(t,org_save(b,&enrolled,v,context.temp_allocator),Error.None)

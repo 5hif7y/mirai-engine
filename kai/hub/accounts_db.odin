@@ -14,6 +14,7 @@ import "mirai:third_party/sqlite"
 Accounts :: struct {
     lock:sync.Mutex,
     db:^sqlite.Db,
+    registrations,pair_ips,pair_users:Rate_Table,
 }
 
 @(private)
@@ -122,7 +123,11 @@ sql_scalar :: proc(db:^sqlite.Db,sql:string,args:..Sql_Value) -> (value:i64,e:au
 @(private)
 accounts_open :: proc(a:^Accounts,root:string,verify:=false) -> bool {
     path:=strings.concatenate({root,"/accounts.db"},context.temp_allocator)
-    if verify && !os.exists(path) {return true}
+    marker:=strings.concatenate({root,"/accounts.required"},context.temp_allocator)
+    if !os.exists(path) {
+        if os.exists(marker) {return false}
+        if verify {return true}
+    }
     flags:=verify?1:sqlite.OPEN_READWRITE|sqlite.OPEN_CREATE
     file:=strings.clone_to_cstring(path,context.temp_allocator)
     if file==nil || sqlite.open_v2(file,&a.db,c.int(flags),nil)!=sqlite.OK {return false}
@@ -141,7 +146,8 @@ accounts_open :: proc(a:^Accounts,root:string,verify:=false) -> bool {
     version,e:=sql_scalar(db,"PRAGMA user_version")
     if e!=.None || version!=1 && (version!=0 ||
        sqlite.exec(db,ACCOUNT_SCHEMA,nil,nil,nil)!=sqlite.OK) {return false}
-    return sql_run(db,"COMMIT")==.None
+    if sql_run(db,"COMMIT")!=.None {return false}
+    return os.exists(marker) || os.write_entire_file(marker,"1")==nil
 }
 
 @(private)

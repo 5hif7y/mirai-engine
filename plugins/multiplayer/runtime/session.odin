@@ -75,6 +75,7 @@ Net_Type :: struct {
     type:wire.Type_Id,
     motion:int, // fragment of Motion_State; -1: no simulation moves it
     driver:int, // fragment of Driver_State; -1: it has no Move_Input
+    parent:int, // component index (0..<count) of core.Parent; -1: none
     first:int,  // fragment of the first component
     tables:[COMPONENTS]int, // by component: index in the tables of the world info
     count:int,
@@ -502,7 +503,7 @@ protocol_build :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
 net_type :: proc(s:^Net_Session,type:wire.Type_Id) -> ^Net_Type {
     t:=&s.types[type]
     if t.known {return t}
-    t^={known=true,fits=true,type=type,motion=-1,driver=-1,first=-1}
+    t^={known=true,fits=true,type=type,motion=-1,driver=-1,parent=-1,first=-1}
     for kind,fragment in wire.type_kinds(&s.protocol,type) {
         switch kind {
         case FRAGMENT_POSE:
@@ -513,6 +514,7 @@ net_type :: proc(s:^Net_Session,type:wire.Type_Id) -> ^Net_Type {
             if t.count==COMPONENTS {t.fits=false;continue}
             for owner,table in s.fragments {
                 if owner!=kind {continue}
+                if s.info!=nil && s.info.tables[table].type==typeid_of(core.Parent) {t.parent=t.count}
                 t.tables[t.count]=table
                 t.count+=1
                 break

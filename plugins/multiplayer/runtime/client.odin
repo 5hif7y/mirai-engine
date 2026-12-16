@@ -79,6 +79,7 @@ Record :: struct {
 Sample :: struct {
     pose:Pose,
     motion:Motion_State,
+    parent:core.Entity, // local parent entity of this sample's coordinate frame; NONE: world
     mask:u64,      // the fields that changed with this state
     available:u64, // those known by then
 }
@@ -716,21 +717,39 @@ replica_components :: proc(s:^Net_Session,w:core.World_Ref,r:^Replica,mode:Mode)
 // changed with it; a second one of a tick joins the first. Without a
 // replicated velocity a state takes the one from the state before: what the
 // replica goes on with when its states run out.
+@(private="file")
+replica_parent :: proc(s:^Net_Session,r:^Replica,t:^Net_Type) -> core.Entity {
+    if t.parent<0 || r.pose.absent&(1<<u16(t.parent))!=0 {return core.NONE}
+    fragment:=t.first+t.parent
+    bits:=wire.type_fragment_mask(&s.protocol,t.type,fragment)
+    if r.available&bits==0 {return core.NONE}
+    command:=wire.Command{kind=.Object_Updated,type=r.type,object=r.object,tick=r.tick,mask=r.available,words=replica_words(s,r)}
+    if t.references!=0 && wire.object_references_pending(&s.host,&command)&bits!=0 {return core.NONE}
+    parent:core.Parent
+    wire.object_read(&s.host,&command,fragment,&parent,max(u64))
+    return parent.entity
+}
+
 @(private)
 replica_sample :: proc(s:^Net_Session,r:^Replica,mask:u64) {
     c:=&s.client
     if r.samples<0 {return}
+    t:=net_type(s,r.type)
+    parent:=replica_parent(s,r,t)
     sample:=(^Sample)(raw_data(c.sample))
-    sample^={pose=r.pose,motion=r.motion,mask=mask,available=r.available}
+    sample^={pose=r.pose,motion=r.motion,parent=parent,mask=mask,available=r.available}
     before,tick,kept:=wire.interpolation_newest(&c.interpolation,int(r.samples))
-    if kept && net_type(s,r.type).motion<0 && i32(r.tick-tick)>0 {
+    if kept && t.motion<0 && i32(r.tick-tick)>0 {
         last:=(^Sample)(raw_data(before))
-        moved:=r.pose.position-last.pose.position
-        // Farther than a correction slides, it was put there (a Transform written without core.place): no speed to go on with.
-        if linalg.length2(moved)<=wire.SNAP_DISTANCE*wire.SNAP_DISTANCE {
-            seconds:=f32(r.tick-tick)/f32(s.host.desc.tick_rate)
-            sample.motion.linear=moved/seconds
-            sample.motion.angular=rotation_rate(last.pose.rotation,r.pose.rotation,seconds)
+        // Inferred velocity is in world space: skip across reparenting or inside a parent's frame.
+        if parent==core.NONE && last.parent==core.NONE {
+            moved:=r.pose.position-last.pose.position
+            // Farther than a correction slides, it was put there (a Transform written without core.place): no speed to go on with.
+            if linalg.length2(moved)<=wire.SNAP_DISTANCE*wire.SNAP_DISTANCE {
+                seconds:=f32(r.tick-tick)/f32(s.host.desc.tick_rate)
+                sample.motion.linear=moved/seconds
+                sample.motion.angular=rotation_rate(last.pose.rotation,r.pose.rotation,seconds)
+            }
         }
     }
     copy(sample_words(c,c.sample),replica_words(s,r))
@@ -1021,16 +1040,21 @@ replica_blend :: proc(s:^Net_Session,replica:^Replica,tick:f64) -> (out:Sample,o
         return out,true
     case .After:
         mem.copy(&out,raw_data(to),size_of(Sample))
-        rate:=f32(s.host.desc.tick_rate)
-        seconds:=min(alpha,REPLICA_EXTRAPOLATION*rate)/rate
-        out.pose.position+=out.motion.linear*seconds
-        if turn:=linalg.length(out.motion.angular);turn>0 {
-            out.pose.rotation=linalg.normalize(mm.quat_axis_angle(out.motion.angular/turn,turn*seconds)*out.pose.rotation)
+        // Motion is in world space; a parented pose is local to its parent, which moves in world space itself.
+        if out.parent==core.NONE {
+            rate:=f32(s.host.desc.tick_rate)
+            seconds:=min(alpha,REPLICA_EXTRAPOLATION*rate)/rate
+            out.pose.position+=out.motion.linear*seconds
+            if turn:=linalg.length(out.motion.angular);turn>0 {
+                out.pose.rotation=linalg.normalize(mm.quat_axis_angle(out.motion.angular/turn,turn*seconds)*out.pose.rotation)
+            }
         }
         return out,true
     case .Between:
         mem.copy(&a,raw_data(from),size_of(Sample))
         mem.copy(&out,raw_data(to),size_of(Sample))
+        // Never blend poses across a parent change: their positions live in different coordinate frames.
+        if a.parent!=out.parent {return a,true}
     }
     out.pose.position=a.pose.position+(out.pose.position-a.pose.position)*alpha
     out.pose.scale=a.pose.scale+(out.pose.scale-a.pose.scale)*alpha

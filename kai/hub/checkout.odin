@@ -27,12 +27,18 @@ billing_config_valid :: proc(cfg:Billing_Config,http_addr:string) -> bool {
              c=='_' || c=='-') {return false}
     }
     for v in ([2]string{cfg.pro_product_id,cfg.organization_id}) {
-        if len(v)!=36 {return false}
-        for c,i in transmute([]u8)v {
-            if i==8 || i==13 || i==18 || i==23 {
-                if c!='-' {return false}
-            } else if !(c>='0' && c<='9' || c>='a' && c<='f') {return false}
-        }
+        if !billing_uuid(v) {return false}
+    }
+    return true
+}
+
+@(private)
+billing_uuid :: proc(v:string) -> bool {
+    if len(v)!=36 {return false}
+    for c,i in transmute([]u8)v {
+        if i==8 || i==13 || i==18 || i==23 {
+            if c!='-' {return false}
+        } else if !(c>='0' && c<='9' || c>='a' && c<='f') {return false}
     }
     return true
 }
@@ -49,7 +55,20 @@ billing_binding :: proc(sv:^Server,org:kai.Org_Id) -> string {
 }
 
 @(private)
-billing_checkout_url :: proc(sv:^Server,key:kai.Key,org:kai.Org_Id) ->
+billing_embed_allowed :: proc(cfg:Billing_Config,origin:string) -> bool {
+    if !strings.has_prefix(origin,"https://") || len(origin)<=8 || len(origin)>263 {return false}
+    for c in origin[8:] {
+        if !(c>='a' && c<='z' || c>='0' && c<='9' || c=='.' || c=='-' || c==':') {return false}
+    }
+    allowed:=cfg.embed_origins
+    for site in strings.split_iterator(&allowed,",") {
+        if site==origin {return true}
+    }
+    return false
+}
+
+@(private)
+billing_checkout_url :: proc(sv:^Server,key:kai.Key,org:kai.Org_Id,origin:="") ->
     (link:string,error:authority.Error) {
     o:=authority.org_read(sv.backing,org) or_return
     if role,_:=authority.org_role(&o,key);role!=.Admin {return "",.Unauthorized}
@@ -58,26 +77,42 @@ billing_checkout_url :: proc(sv:^Server,key:kai.Key,org:kai.Org_Id) ->
     plan:=billing_effective_plan(sv,&o,time.to_unix_seconds(time.now())) or_return
     if plan==.Pro {return "",.Exists}
 
-    body:=fmt.tprintf(`{{"products":["%s"],"allow_discount_codes":false,"allow_trial":false,`+
-        `"metadata":{{"kai_org":"%s","kai_binding":"%s"}}}}`,cfg.pro_product_id,
+    embed:string
+    if origin!="" {
+        if !billing_embed_allowed(cfg,origin) {return "",.Unauthorized}
+        embed=fmt.tprintf(`"embed_origin":"%s",`,origin)
+    }
+    body:=fmt.tprintf(`{{%s"products":["%s"],"allow_discount_codes":false,"allow_trial":false,`+
+        `"metadata":{{"kai_org":"%s","kai_binding":"%s"}}}}`,embed,cfg.pro_product_id,
         id_text(org),billing_binding(sv,org))
-    api:=cfg.sandbox?"https://sandbox-api.polar.sh/v1/checkouts/":"https://api.polar.sh/v1/checkouts/"
+    obj:=billing_api(cfg,"POST","checkouts/",body) or_return
+    url,_:=obj["url"].(string)
+    if !kai.checkout_url_valid(url) ||
+       strings.has_prefix(url,"https://sandbox.polar.sh/")!=cfg.sandbox {return "",.Io}
+    return url,.None
+}
+
+@(private)
+billing_api :: proc(cfg:Billing_Config,method,path,body:string) ->
+    (json.Object,authority.Error) {
+    origin:=cfg.sandbox?"https://sandbox-api.polar.sh":"https://api.polar.sh"
+    api:=fmt.tprintf("%s/v1/%s",origin,path)
     // The authorization header goes over stdin, never in the command or inherited environment.
     args:=[]string{"curl","-q","--silent","--fail","--connect-timeout","5","--max-time","15",
         "--max-filesize","65536","--header","@-","--header","Content-Type: application/json",
-        "--data-raw",body,api}
+        "--request",method,"--data-raw",body,api}
     env,ee:=subprocess.inherited_environment()
-    if ee!=nil {return "",.Io}
+    if ee!=nil {return nil,.Io}
     child:=hub_curl_env(env[:])
-    if len(child)==0 {return "",.Io}
+    if len(child)==0 {return nil,.Io}
     p,pe:=subprocess.start({command=args,env=child},pipes=.Separate)
-    if pe!=nil {return "",.Io}
+    if pe!=nil {return nil,.Io}
     defer subprocess.release(&p)
     auth:=fmt.tprintf("Authorization: Bearer %s\n",cfg.access_token)
-    if subprocess.write(&p,transmute([]u8)auth)!=len(auth) {return "",.Io}
+    if subprocess.write(&p,transmute([]u8)auth)!=len(auth) {return nil,.Io}
     subprocess.stdin_close(&p)
     buf,me:=make([]u8,65537,context.temp_allocator)
-    if me!=nil {return "",.Out_Of_Memory}
+    if me!=nil {return nil,.Out_Of_Memory}
     n:=0
     for n<len(buf) {
         count,_:=os.read(p.stdout,buf[n:])
@@ -85,12 +120,10 @@ billing_checkout_url :: proc(sv:^Server,key:kai.Key,org:kai.Org_Id) ->
         n+=count
     }
     state,we:=subprocess.wait(&p,5*time.Second)
-    if we!=nil || state.exit_code!=0 || n>=len(buf) {return "",.Io}
+    if we!=nil || state.exit_code!=0 || n>=len(buf) {return nil,.Io}
     data,je:=json.parse(buf[:n],.JSON,true,context.temp_allocator)
-    if je!=nil {return "",.Io}
+    if je!=nil {return nil,.Io}
     obj,_:=data.(json.Object)
-    url,_:=obj["url"].(string)
-    if !kai.checkout_url_valid(url) ||
-       strings.has_prefix(url,"https://sandbox.polar.sh/")!=cfg.sandbox {return "",.Io}
-    return url,.None
+    if obj==nil {return nil,.Io}
+    return obj,.None
 }

@@ -74,28 +74,33 @@ One USD 12 monthly subscription covers the organization. Members share 100 GiB o
 storage and 20 GiB of hosted cache by default. Free organizations have 5 GiB of storage.
 Roles control repository access independently. Operator grants survive subscription changes.
 
-On the hub website choose Upgrade to Pro. In Projects > Team > Account & devices choose
+On the hub website choose Manage Kai Pro. In Projects > Team > Account & devices choose
 Copy Kai Pro code on an approved device. Paste it only on the matching hub site, choose an
-organization you administer, and confirm the price on Polar. The CLI equivalent is
+organization you administer and review checkout or cancel renewal. The CLI checkout is
 `mirai kai org checkout <org>`. Keep the result private. Use `mirai kai org plan <org>` to
-inspect the effective plan. The payer manages billing in the Polar customer portal.
+inspect the effective plan. Operator grants have no paid renewal. Cancellation schedules the
+end of a specific subscription and keeps access until its paid period ends.
 
 The signed code names the hub key and expires two minutes after issuance. Keep clocks in sync.
-Login consumes the code and returns only administered organizations and a single checkout
-ticket with the same expiry. The server rechecks device binding, role and plan at checkout.
+Login consumes the code and returns only administered organizations and one action ticket
+with the same expiry. Recheck device and admin role before checkout or cancellation. A
+cancellation also checks the selected subscription against its signed webhook snapshot.
 Restarting the listener invalidates outstanding codes and tickets. No website session grants
 project access. A redirect, email or invitation cannot grant Pro.
 
 Configure a private monthly product and the following server environment variables.
 
 - `MIRAI_POLAR_ORGANIZATION_ID` and `MIRAI_POLAR_PRODUCT_ID` identify the merchant and product.
-- `MIRAI_POLAR_ACCESS_TOKEN` creates checkouts. Keep its scope to checkout creation.
+- `MIRAI_POLAR_ACCESS_TOKEN` needs `checkouts:write` and `subscriptions:write`.
+- For embedded payment, set `MIRAI_BILLING_ORIGINS` to comma-separated HTTPS origins without
+  trailing slashes. Allow the same hosts in the provider embed settings. Forward `X-Kai-Origin`
+  on the checkout request. Native CLI checkout uses the hosted link without an embed origin.
 - `MIRAI_POLAR_WEBHOOK_SECRET` authenticates a new Standard Webhooks endpoint.
-- Give `--http-addr` a private listener. Forward HTTPS POST for `/api/v1/billing/login` and
-  `/api/v1/billing/checkout` with `X-Kai-Billing` from the same site. Disable body logging and
-  caching. Forward POST `/api/v1/billing/webhooks/polar` with the original body, content length
-  and webhook headers. Keep the native Kai port separate. Use Polar API version 2026-10
-  and subscribe to
+- Give `--http-addr` a private listener. Forward HTTPS POST for `/api/v1/billing/login`,
+  `/api/v1/billing/checkout` and `/api/v1/billing/cancel` with `X-Kai-Billing` from the same site.
+  Disable body logging and caching. Forward POST `/api/v1/billing/webhooks/polar` with the
+  original body, content length and webhook headers. Keep the native Kai port separate.
+  Use Polar API version 2026-10 and subscribe to
   `subscription.created`, `subscription.updated`, `subscription.active`, `subscription.canceled`,
   `subscription.uncanceled`, `subscription.revoked`, `subscription.past_due`, `subscription.paused`,
   `subscription.resumed`, `order.paid` and `order.refunded`.

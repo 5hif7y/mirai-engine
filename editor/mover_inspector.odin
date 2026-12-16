@@ -119,8 +119,7 @@ mover_rows :: proc(c:^Inspect) {
         if ui.button(ctx,ui.id(ctx,"preview"),{label=label,icon=icon,variant="field",
             width=-1,height=row,size=small,center=true,active=p.running}).clicked {
             if p.running {p.running=false} else {
-                if p.progress>=1 {p^={}}
-                if !p.active {p.elapsed=0}
+                if p.state.status==.Completed || p.clock.dt==0 && p.progress>=1 {p^={}}
                 p.active,p.running=true,true
             }
         }
@@ -131,7 +130,6 @@ mover_rows :: proc(c:^Inspect) {
     if kit.slider_field(ctx,ui.id(ctx,"progress"),&progress,
         {min=0,max=100,has_min=true,has_max=true,unit="%",decimals=1}).changed {
         p^={active=true,progress=progress/100}
-        p.elapsed=f64(m.start_delay)+p.progress*f64(n)*f64(m.duration)
     }
     if kit.property(ctx,"Coordinates") {
         mode:=int(a.absolute)

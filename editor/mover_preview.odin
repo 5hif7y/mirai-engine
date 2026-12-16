@@ -1,6 +1,5 @@
 package editor
 
-import "core:math"
 import "mirai:core"
 import "mirai:editor/history"
 import erender "mirai:engine/render"
@@ -21,27 +20,49 @@ Mover_Editor :: struct {
 
 Mover_Preview :: struct {
     active,running:bool,
-    elapsed,progress:f64,
+    remainder,progress:f64,
+    clock:core.Time,
+    state:scene.Mover_State,
+    pose:core.Transform,
+    path:scene.Mover,
 }
 
 @(private)
-mover_advance :: proc(p:^Mover_Preview,m:^scene.Mover,dt:f32) {
+mover_advance :: proc(p:^Mover_Preview,m:^scene.Mover,origin:core.Transform,dt,tick_dt:f32) {
     if !p.running {return}
-    span:=f64(m.duration)*f64(m.point_count)
-    if !(span>0 && span<=max(f64)) {p^={};return}
-    p.elapsed+=f64(dt)
-    at:=max(p.elapsed-f64(m.start_delay),0)
-    back:=span+f64(m.bounce_delay)
-    end:=back+span if m.bounce else span
-    if m.loop {
-        cycle:=end+f64(m.loop_delay)
-        if cycle>0 {at=math.mod(at,cycle)}
-    } else if at>=end {
-        p^={}
-        return
+    if !(tick_dt>0 && tick_dt<=max(f32)) || !(dt>=0 && dt<=max(f32)) {p^={};return}
+    p.remainder+=f64(dt)
+    ticks:=u64(p.remainder/f64(tick_dt)+1e-6)
+    p.remainder-=f64(ticks)*f64(tick_dt)
+    if p.clock.dt!=tick_dt || p.path!=m^ || p.state.origin!=origin {
+        p.clock={dt=tick_dt,playing=true}
+        p.state={origin=origin}
+        p.path=m^
+        first:=scene.mover_tick(m,&p.state,p.clock,true,true)
+        if !first.ok {p^={};return}
+        p.pose=first.pose
+        if p.progress>0 {
+            // Resume a scrub on the outward trip, at the nearest simulation tick.
+            travel:=u64(p.progress*f64(m.point_count)*f64(first.span)+0.5)
+            seek:=u64(p.state.delay)+travel
+            if seek>0 {
+                p.clock.tick=seek-1
+                ticks+=1
+            } else {p.progress=0}
+        }
     }
-    if m.bounce && at>back {at=end-at}
-    p.progress=clamp(at/span,0,1)
+    for _ in 0..<ticks {
+        core.time_advance(&p.clock)
+        tick:=scene.mover_tick(m,&p.state,p.clock,false,true)
+        if !tick.ok {p^={};return}
+        p.pose=tick.pose
+        p.progress=f64(tick.at)/f64(tick.span*u64(m.point_count))
+        if p.state.status==.Completed {
+            p.running=false
+            if tick.at==0 {p^={}}
+            return
+        }
+    }
 }
 
 @(private)
@@ -56,14 +77,21 @@ mover_update :: proc(s:^Session,w:core.World_Ref,dt:f32) {
     if !ok {a^={};return}
     if a.world!=w.data || a.entity!=e {a^={entity=e,world=w.data}}
     if a.point>min(int(m.point_count),len(m.points)) {a.point=0}
-    mover_advance(&a.preview,&m,dt)
+    if a.preview.running {
+        limit:=f32(s.app.max_ticks)*s.app.tick_dt
+        mover_advance(&a.preview,&m,core.from_math(entity_local(w,e)),min(dt,limit),s.app.tick_dt)
+    }
 }
 
 @(private)
 mover_shown :: proc(a:^Mover_Editor,w:core.World_Ref,m:^scene.Mover) -> (mm.Transform,bool) {
     local:=entity_local(w,a.entity)
     if !a.preview.active {return local,true}
-    t,ok:=scene.mover_sample(m,core.from_math(local),a.preview.progress*f64(m.point_count))
+    p:=&a.preview
+    if p.clock.dt>0 && p.path==m^ && p.state.origin==core.from_math(local) {
+        return core.to_math(p.pose),true
+    }
+    t,ok:=scene.mover_sample(m,core.from_math(local),p.progress*f64(m.point_count))
     return core.to_math(t),ok
 }
 

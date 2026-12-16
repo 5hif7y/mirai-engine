@@ -823,6 +823,7 @@ sections_resolved :: proc(s:^Session,world:core.World_Ref) {
     if edits==nil || edits.world!=world.data {return}
     u:=core.world_storage_of(world,scene.Unresolved_References)
     if u==nil || u.written==edits.resolved {return}
+    if !history.journal_pending_take(edits,world) {edits.error=.Memory;return}
     edits.resolved=u.written
     for &t,i in world.info.tables {
         if t.place!=world.place {continue}

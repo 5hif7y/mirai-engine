@@ -3,7 +3,6 @@ package editor
 import "core:mem"
 import "mirai:core"
 import "mirai:editor/kit"
-import erender "mirai:engine/render"
 import "mirai:engine/scene"
 import "mirai:engine/volume"
 import "mirai:std/base"
@@ -20,29 +19,25 @@ Signal_Receivers :: struct {
 
 @(private)
 signal_receivers :: proc(w:core.World_Ref,e:core.Entity) -> (r:Signal_Receivers) {
-    r.labels[0],r.count="Any",1
-    add :: proc(r:^Signal_Receivers,id:scene.Signal_Component,label:string) {
-        r.ids[r.count],r.labels[r.count]=id,label
-        r.count+=1
-    }
-    if entity_has(w,e,scene.Mover) {add(&r,scene.SIGNAL_MOVER,"Mover")}
-    if entity_has(w,e,erender.Point_Light) {add(&r,erender.SIGNAL_POINT_LIGHT,"Point light")}
-    if entity_has(w,e,erender.Spot_Light) {add(&r,erender.SIGNAL_SPOT_LIGHT,"Spot light")}
-    if entity_has(w,e,erender.Rect_Light) {add(&r,erender.SIGNAL_RECT_LIGHT,"Rect light")}
-    if entity_has(w,e,erender.Mesh_Renderer) {add(&r,erender.SIGNAL_MESH_RENDERER,"Mesh renderer")}
-    r.compatible=r.count-1
-    r.single=r.ids[1]
     for entry in core.names_of(w.info,scene.Signal_Component) {
-        if entry.value<=i64(erender.SIGNAL_MESH_RENDERER) || entry.value>255 {continue}
+        if entry.value<0 || entry.value>i64(max(scene.Signal_Component)) || r.count>=len(r.ids) {continue}
+        id:=scene.Signal_Component(entry.value)
         if entry.requires!=nil {
             table,_:=core.world_table(w,entry.requires)
             if table==nil || core.raw_row(table,e)<0 {continue}
             r.compatible+=1
-            r.single=scene.Signal_Component(entry.value)
+            r.single=id
         }
-        if r.count<len(r.ids) {add(&r,scene.Signal_Component(entry.value),entry.name)}
+        r.ids[r.count],r.labels[r.count]=id,readable(entry.name)
+        r.count+=1
     }
     return
+}
+
+// An editor plugin declares the default event of a component it supplies.
+Signal_Emitter :: struct {
+    component:typeid,
+    event:scene.Signal_Event,
 }
 
 @(private)
@@ -50,8 +45,10 @@ signal_event :: proc(w:core.World_Ref,e:core.Entity) -> (scene.Signal_Event,bool
     if entity_has(w,e,scene.Interactable) {return .On_Interacted,true}
     if entity_has(w,e,scene.Mover) {return .On_Completed,true}
     if entity_has(w,e,volume.Volume) {return .On_Entered,true}
-    if table,_:=core.world_table_named(w,"Collider");table!=nil && core.raw_row(table,e)>=0 {
-        return .On_Entered,true
+    emitters:[PROVIDER_CAPACITY]Signal_Emitter
+    for emitter in emitters[:provided_in(w.info,emitters[:])] {
+        table,_:=core.world_table(w,emitter.component)
+        if table!=nil && core.raw_row(table,e)>=0 {return emitter.event,true}
     }
     return .On_Interacted,false
 }

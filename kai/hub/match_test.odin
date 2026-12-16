@@ -77,6 +77,10 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&p,&m,{bytes}),kai.Error.None) {return}
     game:=fmt.tprintf("/api/v1/games/%s",id_text(m.game_id))
+    catalog:=play_request(t,&sv,"/api/v1/games")
+    for value in ([]string{id_text(m.game_id),id_text(m.release_id),id_text(sv.identity.key)}) {
+        testing.expect(t,strings.contains(catalog,value))
+    }
     manifest:=play_request(t,&sv,game)
     testing.expect(t,strings.contains(manifest,id_text(digest)))
     download:=fmt.tprintf("%s/releases/%s/artifacts/linux_x86_64",game,id_text(m.release_id))
@@ -182,6 +186,9 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     testing.expect_value(t,swept,authority.Error.Missing)
     testing.expect_value(t,authority.release_set_visibility(sv.backing,m.game_id,owner.key,
                           .Private),authority.Error.None)
+    catalog=play_request(t,&sv,"/api/v1/games")
+    testing.expect(t,!strings.contains(catalog,id_text(m.game_id)))
+    testing.expect(t,!strings.contains(catalog,id_text(m.release_id)))
     play_request(t,&sv,game,"",404)
     play_request(t,&sv,download,"",404)
     testing.expect_value(t,authority.release_set_visibility(sv.backing,m.game_id,owner.key,

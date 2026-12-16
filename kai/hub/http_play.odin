@@ -236,6 +236,7 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
     }
     if !strings.has_prefix(path,"v1/") || strings.has_suffix(path,"/") {return 404}
     path=path[3:]
+    if path=="games" {return http_catalog(j)}
     category,_:=strings.split_iterator(&path,"/")
     id,_:=strings.split_iterator(&path,"/")
     switch category {
@@ -248,7 +249,7 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
         Game :: struct {
             game_id,release_id,publisher,visibility,engine_version:string,
             net_version:u32,
-            artifacts:[]Http_Artifact,
+            artifacts:[]kai.Public_Artifact,
         }
         return http_json(j,Game{id_text(game),id_text(x.release_id),id_text(x.publisher),
             "public",base.text_get(x.engine_version[:]),u32(x.net_version),http_artifacts(&x)})
@@ -260,11 +261,33 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
 }
 
 @(private)
-Http_Artifact :: struct {target:string,size:i64,digest,entry:string}
+http_catalog :: proc(j:^Service_Job) -> int {
+    b:=j.sv.backing
+    a:=context.temp_allocator
+    prefix:=authority.RELEASE_PREFIX
+    names,e:=b.list(b.data,prefix,a)
+    if e!=.None {return 500}
+    games,me:=make([]kai.Public_Game,len(names),a)
+    if me!=nil {return 500}
+    n:=0
+    for name in names {
+        game:kai.Game_Id
+        if !strings.has_prefix(name,prefix) || !kai.hex_parse(name[len(prefix):],game[:]) ||
+           name[len(prefix):]!=id_text(game) {continue}
+        x,problem:=authority.public_release(b,game)
+        if problem==.Unauthorized || problem==.Missing {continue}
+        if problem!=.None {return 500}
+        items:=http_artifacts(&x)
+        if items==nil {return 500}
+        games[n]={id_text(game),id_text(x.release_id),id_text(x.publisher),items}
+        n+=1
+    }
+    return http_json(j,kai.Public_Catalog{id_text(j.sv.identity.key),games[:n]})
+}
 
 @(private)
-http_artifacts :: proc(x:^authority.Release_Entry) -> []Http_Artifact {
-    out,e:=make([]Http_Artifact,int(x.artifact_count),context.temp_allocator)
+http_artifacts :: proc(x:^authority.Release_Entry) -> []kai.Public_Artifact {
+    out,e:=make([]kai.Public_Artifact,int(x.artifact_count),context.temp_allocator)
     if e!=nil {return nil}
     targets:=kai.RELEASE_TARGETS
     for &a,i in x.artifacts[:x.artifact_count] {
@@ -409,7 +432,7 @@ http_play :: proc(j:^Service_Job,token:string) -> int {
         current_players,max_players:u16,
         epoch:u64,
         route_hints:Hints,
-        artifacts:[]Http_Artifact,
+        artifacts:[]kai.Public_Artifact,
         join_code,hub_key,token:string,
     }
     hints:Hints

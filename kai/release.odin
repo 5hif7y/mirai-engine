@@ -15,6 +15,11 @@ RELEASE_TARGETS :: [Release_Target]string{
     .Linux_X86_64="linux_x86_64",.Windows_X86_64="windows_x86_64",.Darwin_Arm64="darwin_arm64",
 }
 
+// The HTTPS directory names only public heads. Installation uses the signed native manifest.
+Public_Catalog :: struct {key:string,games:[]Public_Game}
+Public_Game :: struct {game_id,release_id,publisher:string,artifacts:[]Public_Artifact}
+Public_Artifact :: struct {target:string,size:i64,digest,entry:string}
+
 RELEASE_VERSION :: 1
 RELEASE_CHUNK :: 128<<10 // fits a guest frame including request headers
 RELEASE_BYTES_MAX :: 16<<30

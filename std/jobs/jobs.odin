@@ -494,7 +494,7 @@ work_find :: proc(js:^Job_System,w:^Worker,awaited:^Counter) -> (job:Job,ok:bool
     if own_last(w,awaited) {
         if job,ok=own_pop(w,.Background);ok {return}
     }
-    if job,ok=deque_steal(&w.deques[.Background],awaited);ok {job.class=.Background;return}
+    if job,ok=deque_steal(w,.Background,awaited);ok {return}
     if job,ok=steal(js,w,.Background,awaited);ok {return}
     if stalled(js) {return own_pop(w,.Background)}
     return
@@ -525,7 +525,7 @@ steal :: proc(js:^Job_System,w:^Worker,class:Class,awaited:^Counter=nil) -> (job
     start:=int(w.random%u32(others))
     for i in 0..<others {
         victim:=(w.index+1+(start+i)%others)%len(js.workers)
-        if job,ok=deque_steal(&js.workers[victim].deques[class],awaited);ok {job.class=class;stat_add(&w.stolen);return}
+        if job,ok=deque_steal(&js.workers[victim],class,awaited);ok {stat_add(&w.stolen);return}
     }
     return
 }
@@ -621,12 +621,20 @@ deque_pop :: proc "contextless" (d:^Deque) -> (job:Job,ok:bool) {
 // a slot after top moved past it, which makes the exchange fail. With awaited,
 // a job of another counter is left in place.
 @(private)
-deque_steal :: proc "contextless" (d:^Deque,awaited:^Counter=nil) -> (job:Job,ok:bool) {
+deque_steal :: proc(victim:^Worker,class:Class,awaited:^Counter=nil) -> (job:Job,ok:bool) {
+    d:=&victim.deques[class]
     top:=intrinsics.atomic_load(&d.top)
     bottom:=intrinsics.atomic_load(&d.bottom)
     if top>=bottom {return}
     #no_bounds_check job=slot_load(&d.slots[top&d.mask])
     if awaited!=nil && job.counter!=awaited {return {},false}
     _,ok=intrinsics.atomic_compare_exchange_strong(&d.top,top,top+1)
+    job.class=class
+    // The new head may be the only job a sleeping waiter can take. Wake it
+    // before the stolen job can block on that waiter. A push may have raced the steal.
+    if ok && class==.Background && top+1<intrinsics.atomic_load(&d.bottom) &&
+       intrinsics.atomic_load(&victim.system.waiters)>0 {
+        wake(victim.system,.Background,1)
+    }
     return
 }

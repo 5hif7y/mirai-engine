@@ -16,7 +16,8 @@ import "mirai:std/subprocess"
 import "mirai:ui"
 
 Explore_Game :: struct {
-    title,details,author:string,
+    title,tip,author:string,
+    platforms:bit_set[vcs.Release_Target],
     pixels:[dynamic]u8,
     thumbnail:u64,
     slot:int,
@@ -69,26 +70,25 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
             dir:=build.release_install_dir(root,game.game_id,game.release_id,a)
             row.installed=dir!="" && os.is_dir(dir)
         }
-        platforms:=""
         size:i64
         for item in game.artifacts {
             if item.entry=="" || item.size<=0 || item.size>vcs.RELEASE_BYTES_MAX {return bad}
-            label:=item.target
-            switch item.target {
-            case "linux_x86_64": label="Linux"
-            case "windows_x86_64": label="Windows"
-            case "darwin_arm64": label="macOS"
-            case: return bad
+            found:=false
+            for name,target in targets {
+                if name==item.target && target not_in row.platforms {
+                    row.platforms+={target}
+                    found=true
+                    break
+                }
             }
-            platforms=platforms==""?label:fmt.tprintf("%s, %s",platforms,label)
+            if !found {return bad}
             if row.title=="" {row.title=strings.trim_suffix(item.entry,".exe")}
             if item.target==targets[build.release_target()] {
                 row.title=strings.trim_suffix(item.entry,".exe")
                 row.available,size=true,item.size
             }
         }
-        amount:=row.available?fmt.tprintf("%.1f MB",f64(size)/1e6):"Unavailable on this device"
-        row.details=fmt.tprintf("%s   ·   %s",platforms,amount)
+        row.tip=fmt.tprintf("Install and play   ·   %.1f MB",f64(size)/1e6)
         if handle,ok:=vcs.account_handle(game.handle);ok {row.author=fmt.tprintf("@%s",handle)}
         else {row.author="Unlinked publisher"}
         explore_image(row,game.thumbnail)
@@ -130,7 +130,7 @@ explore_take_request :: proc(p:^Projects,busy:bool) -> bool {
     return true
 }
 
-projects_explore :: proc(s:^Session) {
+projects_explore :: proc(s:^Session,width:f32) {
     ctx:=s.gui.ctx
     if s.kai==nil || s.kai.team==nil || s.kai.team.status==.Closed {
         kai_line(ctx,"Kai is unavailable. Check Team.")
@@ -153,30 +153,71 @@ projects_explore :: proc(s:^Session) {
         if q==nil {return}
         if q.why!="" {kai_line(ctx,q.why,"danger");return}
         if len(q.games)==0 {kai_line(ctx,"No public games yet.")}
-        for &row,i in q.games {
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_y=.Center,gap=12,
-                padding=ui.padding_all(16),fill=ui.tone(ctx,"raised"),
-                stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
-                image:=thumbnail_image_quad(s,row.slot,row.thumbnail)
-                if image.kind==.Solid && row.thumbnail!=0 {
-                    row.slot=thumbnail_image_put(s,row.thumbnail,.Large,row.pixels[:])
-                    image=thumbnail_image_quad(s,row.slot,row.thumbnail)
-                }
-                projects_tile(ctx,row.title,100,false,image)
-                if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6}) {
-                    ui.label(ctx,row.title,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
-                             0,fade=true,font=ui.FONT_SEMIBOLD)
-                    ui.label(ctx,row.author,ui.metric(ctx,"font"),ui.tone(ctx,"text_label"),
-                             0,fade=true)
-                    ui.text(ctx,row.details,ui.prose(ctx,ui.metric(ctx,"font_small"),
-                            ui.tone(ctx,"text_muted")))
-                }
-                if row.available && ui.button(ctx,ui.id(ctx,"explore_play",i),{
-                    label=row.installed?"Play":"Install and play",variant="accent",height=32,
-                    disabled=busy}).clicked {
-                    if why:=account_start(t,"explore.play",row.params,0);why!="" {notify(s,why)}
+        columns:=explore_columns(width)
+        for first:=0;first<len(q.games);first+=columns {
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=10}) {
+                for col in 0..<columns {
+                    i:=first+col
+                    if i>=len(q.games) {ui.spacer(ctx);continue}
+                    row:=&q.games[i]
+                    if explore_card(s,row,busy) {
+                        if why:=account_start(t,"explore.play",row.params,0);why!="" {notify(s,why)}
+                    }
                 }
             }
         }
     }
+}
+
+@(private)
+explore_columns :: proc(width:f32) -> int {
+    return clamp(int((width+10)/270),1,3)
+}
+
+@(private)
+explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
+    ctx:=s.gui.ctx
+    card:=ui.id(ctx,row.params.game_id)
+    action:=ui.id(ctx,row.params.game_id,4)
+    rect,placed:=ui.widget_rect(ctx,card)
+    hot:=ctx.focus==action || placed && ui.rect_contains(rect,ctx.pointer)
+    if ui.box(ctx,{id=card,track=true,width=ui.GROW,height=ui.fixed(102),align_y=.Center,gap=12,
+        padding=ui.padding_all(11),fill=ui.tone(ctx,"raised"),stroke_width=1,radius=9,
+        stroke=ui.tone(ctx,hot?"accent":"border")}) {
+        image:=thumbnail_image_quad(s,row.slot,row.thumbnail)
+        if image.kind==.Solid && row.thumbnail!=0 {
+            row.slot=thumbnail_image_put(s,row.thumbnail,.Large,row.pixels[:])
+            image=thumbnail_image_quad(s,row.slot,row.thumbnail)
+        }
+        projects_tile(ctx,row.title,80,false,image)
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=5}) {
+            ui.label(ctx,row.title,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
+                     0,fade=true,font=ui.FONT_SEMIBOLD)
+            ui.label(ctx,row.author,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),
+                     0,fade=true)
+            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(18),gap=6,align_y=.Center}) {
+                icons:=[vcs.Release_Target]User_Icon{
+                    .Linux_X86_64=.Linux,.Windows_X86_64=.Windows,.Darwin_Arm64=.MacOS,
+                }
+                names:=[vcs.Release_Target]string{
+                    .Linux_X86_64="Linux",.Windows_X86_64="Windows",.Darwin_Arm64="macOS",
+                }
+                for target in row.platforms {
+                    id:=ui.id(ctx,row.params.game_id,int(target)+1)
+                    if ui.box(ctx,{id=id,track=true,width=ui.fixed(17),height=ui.fixed(17)}) {
+                        ui.icon(ctx,ui.icon_user(u8(icons[target])),ui.tone(ctx,"text_muted"),17)
+                    }
+                    if r,ok:=ui.widget_rect(ctx,id);ok && ui.rect_contains(r,ctx.pointer) {
+                        ui.tooltip(ctx,names[target])
+                    }
+                }
+            }
+        }
+        tip:=row.available?(row.installed?"Play":row.tip):"Unavailable on this device"
+        active:=hot && row.available && !busy
+        return ui.icon_button(ctx,action,row.installed?.Play:.Import,34,
+            active?"accent":"ghost",tip,color=ui.tone(ctx,active?"on_accent":"text_muted"),
+            disabled=busy || !row.available).clicked
+    }
+    return false
 }

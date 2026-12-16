@@ -1185,8 +1185,8 @@ projects_content :: proc(s:^Session,popup:bool) {
             ui.spacer(ctx)
             loading:=p.explore_pending || s.kai!=nil && s.kai.team!=nil &&
                      s.kai.team.account.task!=nil
-            if ui.button(ctx,ui.id(ctx,"explore_refresh"),{label="Refresh",height=30,
-                variant="field",disabled=busy || loading}).clicked {p.explore_pending=true}
+            if ui.icon_button(ctx,ui.id(ctx,"explore_refresh"),.Refresh,30,"field",
+                "Refresh public games",disabled=busy || loading).clicked {p.explore_pending=true}
         } else if ui.icon_button(ctx,ui.id(ctx,"projects_refresh"),.Refresh,30,"field","Refresh projects and sync",disabled=busy || cooling).clicked {
             p.refreshed_at=time.tick_now()
             kai_team_refresh(s)
@@ -1204,7 +1204,7 @@ projects_content :: proc(s:^Session,popup:bool) {
         if list && ui.button(ctx,ui.id(ctx,"projects_open"),{label="Open",variant="accent",width=72,height=30,center=true,disabled=busy || projects_chosen(p)<0}).clicked {open=true}
         if popup && ui.icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,28).clicked {projects_hide(s)}
     }
-    if p.view==.Explore {projects_explore(s);return}
+    if p.view==.Explore {projects_explore(s,projects_content_width(s,popup));return}
     if p.view==.Multiplayer {projects_matches(s);return}
     if p.view==.Team {
         projects_team_build(s,projects_content_width(s,popup))

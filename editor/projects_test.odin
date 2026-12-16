@@ -792,3 +792,38 @@ launcher_thumbnail_has_visible_pixels :: proc(t:^testing.T) {
     }
     testing.expect(t,false,"The project tile must draw a visible thumbnail")
 }
+
+@(test)
+explore_cards_share_each_row_and_keep_the_last_card_compact :: proc(t:^testing.T) {
+    f:=prefab_open(t,"explore-cards");if f==nil {return}
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    f.gui.ctx,f.gui.begun=&ctx,true
+    card:=Explore_Game{title="Pilot",author="@alice",available=true,
+        platforms={.Linux_X86_64,.Windows_X86_64,.Darwin_Arm64}}
+    Case :: struct {width:f32,columns:int}
+    for c in ([]Case{{400,1},{583,2},{900,3}}) {
+        n:=explore_columns(c.width)
+        testing.expect_value(t,n,c.columns)
+        for _ in 0..<2 {
+            ui.frame_begin(&ctx,{size={c.width,240},pointer_absent=true})
+            if ui.box(&ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
+                for count,i in ([2]int{n,1}) {
+                    if ui.box(&ctx,{width=ui.GROW,height=ui.FIT,gap=10}) {
+                        for col in 0..<n {
+                            if col>=count {ui.spacer(&ctx);continue}
+                            card.params.game_id=fmt.tprintf("id%d-%d",i,col)
+                            explore_card(&f.s,&card,false)
+                        }
+                    }
+                }
+            }
+            frame:=ui.frame_end(&ctx)
+            testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+        }
+        r,ok:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0"))
+        expected:=(c.width-10*f32(n-1))/f32(n)
+        testing.expectf(t,ok && abs(r.w-expected)<2,"last card %v, expected width %v",r,expected)
+    }
+}

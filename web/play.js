@@ -3,6 +3,8 @@
 const el = id => document.getElementById(id);
 const gamePath = location.pathname.match(/^\/games\/([a-f0-9]{32})\/?$/i);
 const playPath = location.pathname.match(/^\/play\/([a-f0-9]{64})\/?$/i);
+// Kai encodes at least 49 bytes as base32. The editor accepts up to 1024 characters.
+const teamPath = location.pathname.match(/^\/join\/(kai8[a-z2-7]{79,1020})\/?$/);
 const endpoint = playPath ? `/api/v1/play/${playPath[1]}`
   : gamePath ? `/api/v1/games/${gamePath[1]}` : null;
 const platform = navigator.platform || navigator.userAgentData?.platform || "";
@@ -51,7 +53,10 @@ function artifact(game) {
 function unavailable(game) {
   if (playPath) {
     if (game.active !== true) return message(410);
-    if (!game.guests_allowed) return "Guests are disabled. Ask the host to allow guests.";
+    if (game.guests_allowed !== true) {
+      return "The host disabled anonymous guests. This page issues guest codes only. " +
+        "Ask the host to allow guests and retry, or open the public release to play separately.";
+    }
     if (!game.joining_open) return "The host closed joining. Keep your build and retry.";
     if (!(game.max_players > game.current_players)) return message(409);
   }
@@ -74,9 +79,10 @@ function show(game) {
   if (playPath) {
     el("match").hidden = false;
     const seats = Math.max(0, game.max_players - game.current_players);
-    text("host", game.active ? "Host advertising" : "Host offline");
-    text("policy", `${seats} open of ${game.max_players} seats · Guests ` +
-      (game.guests_allowed ? "allowed" : "disabled"));
+    text("host", game.guests_allowed === true ? "Guests allowed" : "Account-only match");
+    text("policy", game.active ? `Host advertising · ${seats} of ${game.max_players} seats open`
+      + (game.guests_allowed === true ? " · Play without an account" : "") : "Host offline");
+    el("publicGame").href = "/games/" + game.game_id;
     const hints = game.route_hints || {};
     const routes = [hints.has_ipv4 && "IPv4", hints.has_ipv6 && "IPv6",
       hints.has_mapped && "mapped port"].filter(Boolean);
@@ -87,7 +93,7 @@ function show(game) {
   text("download", playPath ? "Download and copy code" : "Download game");
   el("renew").hidden = !playPath || !!reason;
   el("retry").hidden = !playPath && !reason;
-  el("install").hidden = !file;
+  el("install").hidden = !file || !!reason;
   el("paste").hidden = !playPath;
   text("status", reason);
   text("size", file ? `Download · ${file.size.toLocaleString()} bytes` : "");
@@ -177,7 +183,8 @@ async function refresh(action = "check") {
     if (action === "download") download(game);
   } catch (error) {
     current = null;
-    el("details").hidden = el("download").hidden = el("renew").hidden = true;
+    el("details").hidden = el("install").hidden = true;
+    el("download").hidden = el("renew").hidden = true;
     el("retry").hidden = false;
     text("status", error instanceof TypeError ? message(0) : error.message);
   } finally {
@@ -191,9 +198,28 @@ el("renew").onclick = () => refresh("code");
 el("download").onclick = () => refresh("download");
 el("copy").onclick = copyCode;
 target.onchange = () => { if (current) show(current); };
-if (endpoint) {
-  text("kind", playPath ? "Match invitation" : "Public game");
+const home = location.pathname === "/";
+el("home").hidden = !home;
+if (home || /^\/games\/?$/.test(location.pathname)) {
+  if (!home) {
+    text("kind", "Mirai Games");
+    text("name", "Find a shared game");
+  }
+  el("lookup").hidden = false;
+  el("lookup").onsubmit = event => {
+    event.preventDefault();
+    location.assign("/games/" + el("gameId").value.toLowerCase());
+  };
+} else if (teamPath) {
+  text("kind", "Kai · Team invitation");
+  text("name", "Join an organization");
+  el("invite").value = teamPath[1];
+  el("team").hidden = false;
+} else if (endpoint) {
+  text("kind", playPath ? "Match invitation" : "Latest public release");
+  text("name", playPath ? "Join a game" : "Shared game");
   void refresh();
 } else {
-  text("status", "Open a shared game or match invitation from its Mirai link.");
+  text("name", "Incomplete or invalid link");
+  text("status", "Ask the sender for the full game or invitation link.");
 }

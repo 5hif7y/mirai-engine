@@ -4,21 +4,58 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Mirai Games</title>
+  <title>Mirai and Kai</title>
   <link rel="stylesheet" href="/styles.css">
   <script defer src="/play.js"></script>
 </head>
 <body>
   <header>
-    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-      <path fill="currentColor" d="M0 27 10 5h5l2 8 6-8h6l3 22h-7l-1-12-8 11-4-11-5 12Z"/>
-    </svg>
-    Mirai <span>Games</span>
+    <a class="brand" href="/">
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="currentColor" d="M0 27 10 5h5l2 8 6-8h6l3 22h-7l-1-12-8 11-4-11-5 12Z"/>
+      </svg>
+      Mirai
+    </a>
+    <nav>
+      <a href="/games/">Games</a>
+      <a href="https://github.com/mirai-engine/mirai/tree/HEAD/docs/game">Docs</a>
+      <a href="https://github.com/mirai-engine/mirai/releases">Downloads</a>
+    </nav>
   </header>
   <main>
-    <div id="kind">Mirai / Kai</div>
-    <h1 id="name">Play a game</h1>
-    <noscript>Enable JavaScript to check the release and host before downloading.</noscript>
+    <div id="kind">Mirai + Kai</div>
+    <h1 id="name">Build and share 3D games</h1>
+    <section id="home">
+      <p>Mirai is a free, open-source 3D engine and editor for Windows, Linux and macOS.</p>
+      <h2>Kai for teams</h2>
+      <p>Use built-in version control to review changes, collaborate in the same scene
+        and publish games. Share a public build without giving players project access.</p>
+      <a class="button" href="https://github.com/mirai-engine/mirai/releases">Download Mirai</a>
+    </section>
+    <form id="lookup" hidden>
+      <label for="gameId">Open a public game by ID</label>
+      <div class="actions">
+        <input id="gameId" required pattern="[a-fA-F0-9]{32}" placeholder="32-digit game ID"
+          autocomplete="off" spellcheck="false" title="Enter a 32-digit hexadecimal game ID">
+        <button>Open game</button>
+      </div>
+      <p>Have a match invitation? Open the full link from your host.</p>
+    </form>
+    <noscript>Enable JavaScript to open game and invitation links.</noscript>
+    <section id="team" hidden>
+      <p><strong>A team invite grants project rights.</strong> A game match link only lets
+        you play. Confirm who sent this invitation and keep the single-use code private.</p>
+      <label for="invite">Team invite code</label>
+      <textarea readonly id="invite" rows="4" spellcheck="false" autocomplete="off"></textarea>
+      <h2>Join in the editor</h2>
+      <p>Copy the code above. Open <strong>Projects &gt; Team &gt; Join</strong>,
+        paste the code and select <strong>Join</strong>.</p>
+      <h2>Join from the command line</h2>
+      <p>Use <strong>mirai kai join &lt;invite&gt;</strong>. In Bash, run the following
+        and paste the code at the prompt to keep it out of shell history.</p>
+      <code>(read -rs -p 'Invite: ' invite &amp;&amp; mirai kai join "$invite")</code>
+      <p>If the code expired or was already used, ask your team admin for a new link.</p>
+    </section>
     <section id="details" hidden>
       <dl>
         <dt>Game ID</dt><dd id="game"></dd>
@@ -29,8 +66,9 @@
         <h2 id="host"></h2>
         <p id="policy"></p>
         <p id="routes"></p>
-        <p>Only the native UDP handshake can confirm a direct connection.
-          If it fails, try another host or a reachable dedicated server.</p>
+        <p id="disclosure"><strong>Direct peers learn network addresses.</strong>
+          Other players may see your IP address. Only the game can confirm a direct connection.</p>
+        <a id="publicGame">View the latest public release</a>
       </section>
       <label for="target">Platform</label>
       <select id="target">
@@ -45,7 +83,7 @@
         <input id="nickname" maxlength="32" placeholder="Guest" autocomplete="off">
       </div>
     </section>
-    <p id="status" role="status">Checking availability…</p>
+    <p id="status" role="status"></p>
     <div class="actions">
       <button id="download" hidden>Download game</button>
       <button id="renew" class="secondary" hidden>Get code only</button>
@@ -53,7 +91,7 @@
     </div>
     <section id="admission" hidden>
       <label for="code">Your join code</label>
-      <textarea readonly id="code" rows="3" spellcheck="false"></textarea>
+      <textarea readonly id="code" rows="3" spellcheck="false" autocomplete="off"></textarea>
       <button id="copy" class="secondary">Copy join code</button>
       <p id="copied" role="status"></p>
     </section>

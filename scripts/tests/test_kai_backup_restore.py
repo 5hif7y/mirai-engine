@@ -7,11 +7,13 @@
 # ///
 """Run with uv run scripts/tests/test_kai_backup_restore.py."""
 
+from contextlib import closing
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -37,6 +39,9 @@ class Recovery(unittest.TestCase):
             "key": b"secret-identity!" * 4,
             "state/org/one": b"authority",
             "state/refs/one/game": b"head",
+            "state/releases/game": b"release",
+            "releases/another": b"another head",
+            "releases/objects/package": b"package",
             "orgs/one/repos/game/pack": os.urandom(kai.BLOCK + 200),
             "config": b"settings",
         }
@@ -45,8 +50,11 @@ class Recovery(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         (self.root / "orgs/one/cache").mkdir()
-        self.cli("backup", "--root", self.root, "--out", self.archive, "--manifest",
-                 self.manifest, "--passphrase-file", self.password)
+        self.backup()
+
+    def backup(self, **kwargs):
+        return self.cli("backup", "--root", self.root, "--out", self.archive, "--manifest",
+                        self.manifest, "--passphrase-file", self.password, **kwargs)
 
     def cli(self, *args, ok=True, password="test secret"):
         result = subprocess.run(
@@ -94,6 +102,49 @@ class Recovery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "key"):
             kai.inventory(self.root)
 
+    def test_live_wal_snapshot_includes_only_committed_rows(self):
+        self.archive.unlink()
+        self.manifest.unlink()
+        with closing(sqlite3.connect(self.root / "accounts.db")) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")
+            db.execute("INSERT INTO users VALUES (1)")
+            db.commit()
+            db.execute("INSERT INTO users VALUES (2)")
+            self.assertGreater((self.root / "accounts.db-wal").stat().st_size, 0)
+            self.backup()
+            db.commit()
+        self.restore()
+        files = json.loads(self.manifest.read_text())["files"]
+        self.assertEqual(set(files), set(self.files) | {"accounts.db"})
+        restored = self.dest / "accounts.db"
+        digest = hashlib.sha256(restored.read_bytes()).hexdigest()
+        self.assertEqual(files["accounts.db"]["sha256"], digest)
+        self.assertEqual(list(self.dest.glob("accounts.db*")), [restored])
+        with closing(sqlite3.connect(restored)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(db.execute("SELECT id FROM users").fetchall(), [(1,)])
+
+    def test_corrupt_sqlite_rejected_even_in_authenticated_archive(self):
+        self.archive.unlink()
+        self.manifest.unlink()
+        path = self.root / "accounts.db"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")
+        # A wrong free-page count survives SQLite's backup API but fails integrity_check.
+        with path.open("r+b") as db:
+            db.seek(36)
+            db.write((1).to_bytes(4, "big"))
+        self.assertIn("integrity_check", self.backup(ok=False))
+        self.assertFalse(self.archive.exists())
+        doc = kai.inventory(self.root)
+        raw = json.dumps(doc).encode()
+        self.manifest.write_bytes(raw)
+        with self.archive.open("xb") as stream:
+            kai.write_tar(self.root, doc, kai.Encrypt(stream, b"test secret", raw), path)
+        self.assertIn("integrity_check", self.restore(ok=False))
+        self.assertFalse(self.dest.exists())
+
     def test_wrong_passphrase_tamper_truncation_and_changed_manifest(self):
         self.assertIn("authentication failed", self.restore(ok=False, password="wrong"))
         raw = self.archive.read_bytes()
@@ -124,9 +175,14 @@ class Recovery(unittest.TestCase):
         after = self.base / "after"
         doc = json.loads(self.manifest.read_text())
         doc["files"]["config"]["sha256"] = "1" * 64
+        doc["files"]["releases/objects/package"]["sha256"] = "2" * 64
         after.write_text(json.dumps(doc))
         args = ("compare-heads", "--before", self.manifest, "--after", after)
-        self.assertIn("2 authority documents match", self.cli(*args))
+        self.assertIn("4 authority documents match", self.cli(*args))
+        for name in ("state/releases/game", "releases/another"):
+            doc["files"][name]["sha256"] = "3" * 64
+            after.write_text(json.dumps(doc))
+            self.assertIn(name, self.cli(*args, ok=False))
         doc["files"]["state/refs/one/game"]["sha256"] = "0" * 64
         doc["files"]["state/org/two"] = doc["files"].pop("state/org/one")
         after.write_text(json.dumps(doc))

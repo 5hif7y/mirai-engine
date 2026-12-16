@@ -49,6 +49,9 @@ Sync :: struct {
     meshes:^Collider_Meshes,
     playing:bool,
     dt:f32,
+    entities:^core.Entities,
+    pending:^core.Table(scene.Prefab_Pending,.Read),
+    instances:^core.Table(scene.Prefab_Instance,.Read),
     rigids:^core.Table(Rigid_Body,.Read),
     colliders:^core.Table(Collider,.Read),
     characters:^core.Table(Character,.Read),
@@ -179,6 +182,11 @@ physics_step :: proc(
     // Replay can consume the asset change before the next live sync.
     if !time.resimulating {collider_meshes_prune(meshes,app)}
     asked:=core.take(&requests.queue)
+    if world.info!=nil && (len(asked)>0 || len(state.deferred)>0) {
+        s.entities=core.world_entities(world)
+        s.pending=core.read(core.world_table_of(world,scene.Prefab_Pending))
+        s.instances=core.read(core.world_table_of(world,scene.Prefab_Instance))
+    }
     whole:=ran && !changed_sync(&s,asked)
     if ran && !whole {synced=!s.waiting}
     if whole {
@@ -1581,12 +1589,13 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
     }
 }
 
-// Forces and torques belong to this step. New sets follow intervening impulses and releases.
+// A launch force belongs to the prefab's first step. Other forces are per-step input.
 @(private)
-request_defer :: proc(s:^Sync,request:Body_Request) {
+request_defer :: proc(s:^Sync,request:Body_Request,prefab:=false) {
     state:=s.state
     #partial switch request.kind {
-    case .Force: return
+    case .Force:
+        if !prefab && (s.instances==nil || !core.has(s.instances,request.entity)) {return}
     case .Velocity,.Kinematic,.Manipulate:
         for &old,i in state.deferred {
             if old.request.entity==request.entity && old.request.kind==request.kind {
@@ -1600,7 +1609,7 @@ request_defer :: proc(s:^Sync,request:Body_Request) {
             "too many requests are waiting for bodies","send fewer requests until the bodies are ready")
         return
     }
-    append(&state.deferred,Deferred_Request{request,state.pass})
+    append(&state.deferred,Deferred_Request{request,state.pass,prefab})
 }
 
 // A removed link cancels its requests. Replay ready ones before this tick's input.
@@ -1610,15 +1619,26 @@ requests_resume :: proc(s:^Sync) {
     kept:=0
     for pending in state.deferred {
         request:=pending.request
-        l:=link_find(state,request.entity)
-        if l==nil {continue}
-        if !l.pending {
+        e:=request.entity
+        if s.entities!=nil && !core.alive(s.entities,e) {continue}
+        if s.pending!=nil && core.raw_row(core.raw(s.pending),e)>=0 {
+            state.deferred[kept]=pending
+            kept+=1
+            continue
+        }
+        l:=link_find(state,e)
+        next:=pending
+        if pending.prefab {
+            // The body creation budget starts when the prefab has placed its rows.
+            next.pass,next.prefab=state.pass,false
+        } else if l==nil {continue}
+        if l==nil || !l.pending {
             requests_apply(s,{request})
-        } else if state.pass-pending.pass>REQUEST_WAIT_TICKS {
+        } else if state.pass-next.pass>REQUEST_WAIT_TICKS {
             request_problem(s,request.entity,request.kind,"physics.request_expired",
                 "its body took too long to load","wait for its collider before sending the request")
         } else {
-            state.deferred[kept]=pending
+            state.deferred[kept]=next
             kept+=1
         }
     }
@@ -1643,7 +1663,18 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             request_problem(s,e,request.kind,"physics.request_value","its position, rotation, linear, angular or point values are not finite","send finite values")
             continue
         }
+        if s.entities!=nil && e!=core.NONE && !core.alive(s.entities,e) {continue}
+        if s.pending!=nil && core.raw_row(core.raw(s.pending),e)>=0 {
+            request_defer(s,request,true)
+            continue
+        }
         l:=link_find(state,e)
+        if s.instances!=nil && core.has(s.instances,e) && !core.has(s.rigids,e) &&
+           !core.has(s.characters,e) && (l==nil || l.kind!=.Proxy) {
+            request_problem(s,e,request.kind,"physics.request_body",
+                "the prefab root has no Rigid_Body","add a Rigid_Body to the root or target its body")
+            continue
+        }
         if l!=nil && l.pending {
             request_defer(s,request)
             continue

@@ -17,9 +17,11 @@ Bridges `asset.Scene` documents (`Entity_Id`, named components) and live `World`
   `serial.value_check`, internal entity refs, registry assets and shipped-only `Scene_Reference`.
 - `spawn(spawner, path_or_id, at)` instantiates a `.prefab` (`Not_A_Prefab` -> `scene.spawn`,
   returns `NONE`) without blocking on disk: unloaded prefabs return a `Prefab_Pending` root
-  (`scene.spawn_pending` once per prefab) filled by `scene_spawns` when background
-  `assets_warm_begin` finishes (`spawns_fill(all=true)` blocks for editor API). `Prefab_Preload`
-  pre-warms code-spawned prefabs before tick 0; scene changes drop stale warms (`spawns_forget`).
+  (`scene.spawn_pending` once per prefab) filled by `scene_spawns` when documents arrive.
+  `ready` and `Spawn_Events.ready` signal instantiation independently of uploads and body creation.
+  `Spawn_Events.failed` reports failure or cancellation. Initialize with `core.commands_put`.
+  Scene loads preload document and world prefab references. Use `Prefab_Preload` for code-only
+  spawns. Scene changes drop stale warms (`spawns_forget`).
   Project loads resolve stale prefab overrides; cooked builds load resolved files directly.
 - `capture` / `save` serializes IDed entities in depth order, preserving unknown components from
   `previous` and zeroing `transient` fields; only `saved=true` includes loaded section children

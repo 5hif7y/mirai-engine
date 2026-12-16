@@ -147,10 +147,11 @@ bounded/planetary `Center` fields update awake bodies in parallel via `sim.world
   `core.place` (`physics_places`, sets `core.jump`). Invalid requests emit `physics.request_*`.
 - **Pending creation:** While a batch or mesh job delays creation, `Physics_State` holds up to
   `BODIES_PER_TICK` requests for up to 120 physics steps, including across rollback. Velocities,
-  impulses and manipulation releases keep their order. Only the latest kinematic target and
-  manipulation target per entity survive. Forces and torques apply only on the step requested.
-  Removing the link cancels its requests. Overflow reports `physics.request_capacity` and an
-  expired request reports `physics.request_expired`.
+  kinematic targets and manipulation targets keep only the last set in order with impulses
+  and releases. Forces and torques apply on the requested step. A `Prefab_Pending` root waits
+  in the same queue, including its forces and torques. Its body timeout starts at instantiation.
+  Despawning or removing a link cancels its requests. Overflow reports `physics.request_capacity`.
+  Expiry reports `physics.request_expired`.
 - **Manipulation:** `manipulation_target` pulls dynamic bodies via bounded soft spring
   (`PULL_WEIGHTS`, keeping them dynamic) or steers static/kinematic/`follow` bodies kinematically
   (`manipulation_end` restores type/velocity; operates on `manipulation_owner`, not characters).

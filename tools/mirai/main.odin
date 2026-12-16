@@ -201,7 +201,9 @@ cmd_build :: proc(root:string,args:[]string) -> int {
     }
     for target in BUILD_TARGETS {
         if target.name!=args[0] {continue}
-        if target.name!="tools" && target.name!="kai" {
+        if target.name=="tools" || target.name=="kai" {
+            if !project.engine_installed(root) && !ensure_c_library(root,c_library_sqlite(),nil) {return 1}
+        } else {
             if !ensure_runtime_dependencies(root) {return 1}
             ensure_sdl(root,join(root,"bin"))
         }

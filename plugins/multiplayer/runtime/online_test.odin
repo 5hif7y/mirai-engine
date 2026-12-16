@@ -1,10 +1,10 @@
 package multiplayer
 
 import "core:crypto/ed25519"
-import "core:encoding/json"
+import "core:encoding/hex"
+import "core:os"
 import "core:fmt"
 import "core:net"
-import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -14,6 +14,13 @@ import "mirai:core"
 import "mirai:host"
 import wire "mirai:net"
 import "mirai:std/base"
+
+@(private)
+hex_text :: proc(value:[$N]u8) -> string {
+    bytes:=value
+    encoded,err:=hex.encode(bytes[:],context.temp_allocator)
+    return err==nil?string(encoded):""
+}
 
 @(test)
 guest_name_is_cosmetic :: proc(t:^testing.T) {
@@ -28,19 +35,24 @@ guest_name_is_cosmetic :: proc(t:^testing.T) {
         testing.expect(t,p.is_guest && p.account_id=={})
     }
     w:=Open_Request{}
-    args:=[]string{"--match-join","https://localhost:9000/play/Secret","--play-service",
-                   "localhost:9000#"+
-                   "0000000000000000000000000000000000000000000000000000000000000001",
-                   "--guest-name"," Alex "}
-    taken:[6]bool
+    input:=wire.Play_Join_Code{hub_key={0=1},token={0=2}}
+    base.text_set(input.service[:],"localhost:9000")
+    text_code:=wire.play_code_encode(input,context.temp_allocator)
+    args:=[]string{"--match-join",text_code,"--play-service",
+                   fmt.tprintf("localhost:9000#%s",hex_text(input.hub_key)),
+                   "--guest-name"," Alex ","--account-identity","device.key"}
+    taken:[8]bool
     launch:=host.Launch{arguments=args,taken=taken[:]}
     testing.expect(t,online_flags(&w,&launch) && host.launch_untaken(&launch)=="")
     code,ok:=join_read(&w)
-    testing.expect(t,ok && code.token=="Secret" && code.service=="localhost:9000")
+    testing.expect(t,ok && code==input && base.text_get(w.account_identity[:])=="device.key")
+    w.play_service[0]='x'
+    _,mismatch:=join_read(&w)
+    testing.expect(t,!mismatch)
     s:=Net_Session{wanted=w}
     text:=reason_text(&s,.Connect_Timeout)
     testing.expect(t,len(text)<200 && strings.contains(text,"NAT") &&
-                   strings.contains(text,"dedicated server") && !strings.contains(text,"Secret"))
+                   strings.contains(text,"dedicated server") && !strings.contains(text,text_code))
 }
 
 @(private="file")
@@ -89,97 +101,87 @@ Play_Stub :: struct {
     listener:net.TCP_Socket,
     hub:wire.Key,
     private:ed25519.Private_Key,
-    ticket:wire.Match_Ticket,
-    host_route,guest_route:string,
-    announced,renewed,revoked,closed,stop:bool,
+    udp:wire.Udp,
+    account:wire.Key,
+    lease:wire.Play_Lease,
+    pending:wire.Play_Guest,
+    observed:wire.Address,
+    announced,renewed,polled,claims:int,
+    revoked,closed,stop,expire,refused:bool,
 }
 
-// One request per TCP connection. Keep the test hub independent of the engine-time service.
 @(private="file")
-stub_post :: proc(f:^Play_Stub,socket:net.TCP_Socket) {
-    defer net.close(socket)
-    net.set_option(socket,.Receive_Timeout,2*time.Second)
-    buffer:[8192]u8
-    used,offset,size:=0,0,0
-    for offset==0 || used<offset+size {
-        if used==len(buffer) {return}
-        n,e:=net.recv_tcp(socket,buffer[used:])
-        if e!=nil || n<=0 {return}
-        used+=n
-        request:=string(buffer[:used])
-        if end:=strings.index(request,"\r\n\r\n");end>=0 {
-            offset=end+4
-            at:=strings.index(request,"Content-Length: ")
-            if at<0 {return}
-            line:=request[at+16:]
-            k:=strings.index(line,"\r\n")
-            if k<=0 {return}
-            size,_=strconv.parse_int(line[:k],10)
+stub_play :: proc(f:^Play_Stub,socket:net.TCP_Socket) {
+    c:wire.Play_Conn
+    if !wire.play_accept(&c,socket,&f.private) {return}
+    defer wire.play_close(&c)
+    q:wire.Play_Frame
+    if !wire.play_recv(&c,&q) {return}
+    reply:=wire.Play_Frame{msg=q.msg,expires_at=i64le(time.to_unix_seconds(time.now())+90)}
+    l:=&f.lease
+    switch q.msg {
+    case .Echo_Token:
+        reply.echo={token={0=7},port=u16le(f.udp.address.port)}
+        if !wire.play_send(&c,&reply) {return}
+        udp:=wire.udp_transport(&f.udp)
+        buf:[wire.PACKET_BYTES]u8
+        batch:=[1]wire.Datagram{{bytes=buf[:]}}
+        udp.wait(udp.data,2)
+        if udp.receive(udp.data,batch[:])!=1 {return}
+        token,valid:=wire.play_echo_probe_read(batch[0].bytes)
+        if !valid || token!=reply.echo.token {return}
+        f.observed=batch[0].address
+        data,ok:=wire.play_echo_reply(token,f.observed)
+        if ok {
+            batch[0].bytes=data[:]
+            udp.send(udp.data,batch[:])
+        }
+        return
+    case .Announce,.Renew,.Poll,.Close:
+        if !wire.play_lease_verify(q.msg,&q.lease) || c.peer!=q.lease.host_key ||
+           q.lease.seq<=l.seq {return}
+        switch q.msg {
+        case .Announce:
+            if q.lease.route_count==0 || q.lease.routes[0]!=f.observed {return}
+            reply.invite_token={0=5}
+            l^=q.lease
+            sync.atomic_add(&f.announced,1)
+        case .Renew:
+            if sync.atomic_load(&f.expire) {reply.status=.Expired}
+            else {l^=q.lease}
+            sync.atomic_add(&f.renewed,1)
+        case .Poll:
+            if f.pending.guest_key!={} {
+                reply.poll.count=1
+                reply.poll.pending_guests[0]=f.pending
+                f.pending={}
+            }
+            sync.atomic_add(&f.polled,1)
+        case .Close:
+            if q.lease.revoke!=0 {f.revoked=true;reply.status=.Gone}
+            else {f.closed=true}
+        case .Join,.Echo_Token: return
+        }
+    case .Join:
+        j:=&q.join
+        if j.invite_token!=(wire.Key{0=5}) || j.guest_routes.route_count==0 ||
+           j.guest_routes.routes[0]!=f.observed {return}
+        guest:=c.peer!=f.account
+        if guest && l.guests_allowed==0 {
+            reply.status=.Unauthorized
+            f.refused=true
+        } else {
+            f.claims+=1
+            ticket:=wire.Match_Ticket{version=1,ticket_id={0=u8(f.claims)},match_id=l.match_id,
+                game_id=l.game_id,release_id=l.release_id,host_key=l.host_key,
+                guest_session_key=j.guest_dh,epoch=l.epoch,expires_at=reply.expires_at,
+                is_guest=u8(guest)}
+            if !guest {ticket.account_id={0=9}}
+            reply.admission={test_sign(&f.private,ticket),l.host_dh,{l.route_count,l.routes}}
+            f.pending={j.guest_dh,j.guest_routes}
         }
     }
-    req:struct {
-        match_id,game_id,release_id,host_key,host_dh,guest_key,guest_name,signature:string,
-        epoch:u64,
-        routes,client_routes:[]string,
-        current_players,max_players:int,
-        guests_allowed,joining_open,revoke:bool,
-    }
-    if json.unmarshal(buffer[offset:used],&req,allocator=context.temp_allocator)!=nil {return}
-    path:=strings.split(string(buffer[:offset])," ",context.temp_allocator)[1]
-    ticket:=&f.ticket
-    until:=time.time_to_unix(time.now())+60
-    answer:string
-    switch path {
-    case "/api/v1/matches/announce":
-        if len(req.routes)==0 || req.epoch==0 || !read_hex(req.host_key,ticket.host_key[:]) ||
-           !read_hex(req.game_id,ticket.game_id[:]) ||
-           !read_hex(req.release_id,ticket.release_id[:]) ||
-           !read_hex(req.match_id,ticket.match_id[:]) {return}
-        msg:=fmt.tprintf("MIRAI_MATCH_ANNOUNCE_V1\n%s\n%s\n%s\n%s\n%d\n%d\n1\n1",
-            req.match_id,req.game_id,req.release_id,req.host_dh,req.epoch,req.max_players)
-        sig:[64]u8
-        public:ed25519.Public_Key
-        if !read_hex(req.signature,sig[:]) ||
-           !ed25519.public_key_set_bytes(&public,ticket.host_key[:]) ||
-           !ed25519.verify(&public,transmute([]u8)msg,sig[:]) ||
-           req.host_dh!=hex_text(match_dh(ticket.host_key)) {return}
-        ticket.epoch=u64le(req.epoch)
-        _,port,_:=net.split_port(req.routes[0])
-        f.host_route=fmt.tprintf("127.0.0.1:%d",port)
-        body,_:=json.marshal(struct {
-            invite_token,match_id,hub_key:string,epoch:u64,expires_at:i64,
-        }{"code",req.match_id,hex_text(f.hub),req.epoch,until},allocator=context.temp_allocator)
-        answer=string(body)
-        f.announced=true
-    case "/api/v1/play/code/join":
-        if req.guest_name!="Alex" || len(req.client_routes)==0 ||
-           !read_hex(req.guest_key,ticket.guest_session_key[:]) {return}
-        _,port,_:=net.split_port(req.client_routes[0])
-        f.guest_route=fmt.tprintf("127.0.0.1:%d",port)
-        ticket.version,ticket.ticket_id,ticket.expires_at,ticket.is_guest=1,{0=8},i64le(until),1
-        signed:=test_sign(&f.private,ticket^)
-        r:=Join_Reply{ticket=wire.ticket_encode(signed,context.temp_allocator),
-            match_id=hex_text(ticket.match_id),game_id=hex_text(ticket.game_id),
-            release_id=hex_text(ticket.release_id),host_key=hex_text(ticket.host_key),
-            host_dh=hex_text(match_dh(ticket.host_key)),hub_key=hex_text(f.hub),
-            host_routes={f.host_route},epoch=u64(ticket.epoch),expires_at=until}
-        data,_:=json.marshal(r,allocator=context.temp_allocator)
-        answer=string(data)
-    case "/api/v1/matches/renew":
-        Pending :: struct {guest_key:string,routes:[]string}
-        body,_:=json.marshal(struct {expires_at:i64,pending_guests:[]Pending}{
-            until,{{hex_text(ticket.guest_session_key),{f.guest_route}}},
-        },allocator=context.temp_allocator)
-        answer=string(body)
-        f.renewed=true
-    case "/api/v1/matches/close":
-        if req.revoke {f.revoked=true} else {f.closed=true}
-        answer=`{"closed":true}`
-    case: return
-    }
-    header:=fmt.tprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n",len(answer))
-    play_send(socket,transmute([]u8)header)
-    play_send(socket,transmute([]u8)answer)
+    wire.play_send(&c,&reply)
 }
 
 @(private="file")
@@ -193,13 +195,16 @@ saw_punch :: proc(u:^wire.Udp,port:u16) -> bool {
 }
 
 @(private="file")
-poll_lease :: proc(server:^Net_Session) {
-    online_poll(server)
+play_drain :: proc(s:^Net_Session) -> bool {
     start:=time.tick_now()
-    for server.online.pending && time.tick_since(start)<3*time.Second {
-        online_poll(server)
+    for time.tick_since(start)<4*time.Second {
+        online_poll(s)
+        if s.online==nil {return false}
+        if !s.online.pending && !s.online.probing {return true}
+        if s.online.probing {wire.host_update(&s.host,s.now)}
         thread.yield()
     }
+    return false
 }
 
 @(test)
@@ -208,17 +213,26 @@ paste_join_punch_admit_revoke_and_kick :: proc(t:^testing.T) {
     if !testing.expect(t,e==nil) {return}
     defer net.close(listener)
     ep,_:=net.bound_endpoint(listener)
-    seed:=wire.Key{0=11}
     f:=Play_Stub{listener=listener}
-    if !testing.expect(t,ed25519.private_key_set_bytes(&f.private,seed[:])) {return}
+    if !testing.expect(t,wire.udp_open(&f.udp,wire.address_loopback(0))) {return}
+    defer wire.udp_close(&f.udp)
+    if !testing.expect(t,ed25519.private_key_generate(&f.private)) {return}
     defer ed25519.private_key_clear(&f.private)
     ed25519.private_key_public_bytes(&f.private,f.hub[:])
+    seed:=wire.Key{0=42}
+    account:ed25519.Private_Key
+    if !testing.expect(t,ed25519.private_key_set_bytes(&account,seed[:])) {return}
+    defer ed25519.private_key_clear(&account)
+    ed25519.private_key_public_bytes(&account,f.account[:])
+    path:=fmt.tprintf("bin/play-test-%d.key",ep.port)
+    if !testing.expect(t,os.write_entire_file(path,seed[:])==nil) {return}
+    defer os.remove(path)
     worker:=thread.create_and_start_with_poly_data(&f,proc(f:^Play_Stub) {
         for {
             socket,_,err:=net.accept_tcp(f.listener)
             if err!=nil {return}
             if sync.atomic_load(&f.stop) {net.close(socket);return}
-            stub_post(f,socket)
+            stub_play(f,socket)
         }
     })
     defer {
@@ -226,21 +240,27 @@ paste_join_punch_admit_revoke_and_kick :: proc(t:^testing.T) {
         if wake,err:=net.dial_tcp(ep);err==nil {net.close(wake)}
         thread.join(worker)
         thread.destroy(worker)
-        testing.expect(t,f.announced && f.renewed && f.revoked && f.closed)
+        testing.expect(t,f.announced==3 && f.claims==2 && f.refused && f.revoked && f.closed)
     }
     info,ok:=net_test_info(t)
     if !ok {return}
     defer test_info_destroy(&info)
-    sessions:=new([2]Net_Session)
+    sessions:=new([3]Net_Session)
     defer free(sessions)
-    server,client:=&sessions[0],&sessions[1]
-    worlds:=new([2]Net_Test_World)
+    server:=&sessions[0]
+    worlds:=new([3]Net_Test_World)
     defer free(worlds)
+    initialized:=0
+    defer for &s,i in sessions[:initialized] {
+        net_session_free(&s)
+        core.world_destroy(&info,.World,&worlds[i])
+    }
+    app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     for &s,i in sessions {
         world:=&worlds[i]
         if !testing.expect(t,net_test_init(world,&info)) {return}
-        app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
-        s.mode,s.info,s.allocator=i==0?.Server:.Client,&info,context.allocator
+        initialized+=1
+        s.mode,s.info,s.allocator,s.opened=i==0?.Server:.Client,&info,context.allocator,true
         s.desc=settings_resolve({max_clients=4,max_objects=16},app.tick_dt)
         if i==0 {
             s.invite_lan=true
@@ -249,48 +269,72 @@ paste_join_punch_admit_revoke_and_kick :: proc(t:^testing.T) {
                           fmt.tprintf("127.0.0.1:%d#%s",ep.port,hex_text(f.hub)))
         } else {
             base.text_set(s.wanted.match_join[:],join_code(core.ref(server)))
-            base.text_set(s.wanted.guest_name[:],"Alex")
+            if i==2 {base.text_set(s.wanted.account_identity[:],path)}
         }
         err,_:=session_open(&s,core.world_ref(world,&info),&app,0)
-        if !testing.expect_value(t,err,Open_Error.None) {
-            for k in 0..=i {
-                session_destroy(&sessions[k])
-                core.world_destroy(&info,.World,&worlds[k])
+        if !testing.expect_value(t,err,Open_Error.None) {return}
+        testing.expect(t,s.online.pending && join_code(core.ref(&s))=="")
+        if !testing.expect(t,play_drain(&s)) {return}
+        testing.expect(t,s.online.observed==wire.address_loopback(int(s.udp.address.port)))
+        if i==0 {
+            testing.expect(t,join_code(core.ref(server))!="")
+            testing.expect(t,s.online.next_renew>29 && s.online.next_renew<=30)
+            s.now=1.49
+            testing.expect(t,play_drain(&s) && sync.atomic_load(&f.polled)==0)
+            s.now=1.5
+            testing.expect(t,play_drain(&s) && sync.atomic_load(&f.polled)==1 &&
+                           sync.atomic_load(&f.renewed)==0)
+            s.now=30
+            testing.expect(t,play_drain(&s) && sync.atomic_load(&f.renewed)==1)
+            continue
+        }
+        testing.expect(t,saw_punch(&server.udp,s.udp.address.port))
+        server.now+=1.5
+        testing.expect(t,play_drain(server) && saw_punch(&s.udp,server.udp.address.port))
+        connection:Connection
+        kicked:=false
+        for tick in 0..<40 {
+            if tick==20 {testing.expect(t,server.connections==1 && host_kick(server,connection))}
+            wire.host_update(&s.host,f64(tick)/60)
+            server.now+=1.0/60
+            wire.host_update(&server.host,server.now)
+            commands:=wire.host_poll(&server.host)
+            for c in commands {
+                if c.kind==.Connected {
+                    connection=c.connection
+                    ticket,decoded:=wire.ticket_from_bytes(c.data)
+                    testing.expect(t,decoded && ticket.is_guest==u8(i==1))
+                }
             }
-            return
+            server_commands(server,core.world_ref(&worlds[0],&info),nil,commands,&worlds[0].remote)
+            for c in wire.host_poll(&s.host) {
+                if c.kind==.Disconnected && c.reason==.Kicked {kicked=true}
+            }
+        }
+        testing.expect(t,kicked && server.connections==0)
+        if i==1 {
+            host_guests_allowed_set(server,false)
+            testing.expect(t,play_drain(server))
+            guest:wire.Play_Conn
+            addr:=wire.address_from_endpoint(ep)
+            if !testing.expect(t,wire.play_dial(&guest,addr,f.hub)) {return}
+            defer wire.play_close(&guest)
+            req:=wire.Play_Frame{msg=.Join,join={invite_token={0=5},guest_dh={0=7},
+                guest_routes={route_count=1,routes={0=s.online.observed}}}}
+            testing.expect(t,wire.play_send(&guest,&req) && wire.play_recv(&guest,&req) &&
+                           req.status==.Unauthorized)
         }
     }
-    defer for &s,i in sessions {
-        session_destroy(&s)
-        core.world_destroy(&info,.World,&worlds[i])
-    }
-    testing.expect(t,saw_punch(&server.udp,client.udp.address.port))
-    poll_lease(server)
-    testing.expect(t,saw_punch(&client.udp,server.udp.address.port))
-    connection:Connection
-    kicked:=false
-    for i in 0..<60 {
-        if i==20 {
-            testing.expect(t,connection!=0)
-            host_joining_set(server,false)
-            old:=server.online.match_id
-            testing.expect(t,host_revoke_invite(server) && join_code(core.ref(server))=="")
-            poll_lease(server)
-            testing.expect(t,server.online.closed && host_invite_create(server))
-            host_joining_set(server,true)
-            poll_lease(server)
-            testing.expect(t,server.online.match_id!=old && server.online.epoch==2 &&
-                           join_code(core.ref(server))!="")
-        }
-        if i==40 {testing.expect(t,server.connections==1 && host_kick(server,connection))}
-        wire.host_update(&client.host,f64(i)/60)
-        wire.host_update(&server.host,f64(i)/60)
-        commands:=wire.host_poll(&server.host)
-        for c in commands {if c.kind==.Connected {connection=c.connection}}
-        server_commands(server,core.world_ref(&worlds[0],&info),nil,commands,&worlds[0].remote)
-        for c in wire.host_poll(&client.host) {
-            if c.kind==.Disconnected && c.reason==.Kicked {kicked=true}
-        }
-    }
-    testing.expect(t,kicked && server.connections==0)
+    old:=server.online.match_id
+    testing.expect(t,host_revoke_invite(server) && join_code(core.ref(server))=="")
+    if !testing.expect(t,play_drain(server) && server.online.closed &&
+                         host_invite_create(server) && play_drain(server)) {return}
+    testing.expect(t,server.online.match_id!=old && server.online.epoch==2)
+    sync.atomic_store(&f.expire,true)
+    server.now+=31
+    if !testing.expect(t,play_drain(server) && server.online.closed &&
+                         host_invite_create(server) && play_drain(server)) {return}
+    testing.expect(t,server.online.epoch==3 && join_code(core.ref(server))!="")
+    close(server)
+    testing.expect(t,server.online==nil && server.status==.Offline)
 }

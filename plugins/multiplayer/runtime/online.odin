@@ -2,14 +2,9 @@ package multiplayer
 
 import "core:crypto"
 import "core:crypto/ed25519"
-import field "core:crypto/_fiat/field_curve25519"
-import "core:crypto/sha2"
-import "core:encoding/base64"
 import "core:encoding/hex"
-import "core:encoding/json"
-import "core:fmt"
 import "core:net"
-import "core:strconv"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -20,41 +15,40 @@ import wire "mirai:net"
 import "mirai:std/base"
 
 @(private)
-Join_Code :: struct {
-    service,hub_key,token:string,
-    direct:string `json:"direct,omitempty"`,
-}
-
-@(private)
 Online_Match :: struct {
     service:[257]u8,
+    account_identity:[512]u8,
     game_id,release_id,match_id:[16]u8,
     hub_key,host_key,host_dh:wire.Key,
+    token:wire.Key,
     signing:ed25519.Private_Key,
-    epoch:u64,
+    epoch,seq:u64,
     expires_at:i64,
     ledger:wire.Ticket_Ledger,
     code:[1024]u8,
-    revoked,closed:bool,
-    next_poll:f64,
+    revoked,closed,announcing,joined:bool,
+    next_poll,next_renew,retry,echo_until,probe_at:f64,
+    observed:wire.Address,
+    probing,probed:bool,
+
     worker:^thread.Thread,
     wake:sync.Sema,
-    busy,stop:bool, // atomic, one request at a time
-    pending:bool,
-    job:Lease_Job,
+    lock:sync.Mutex,
+    pending:bool, // frame only
+    done,stop:bool,
+    job,final:Play_Job,
 }
 
 @(private)
-Lease_Job :: struct {
-    action:enum {Announce,Renew,Close},
-    epoch:u64,
-    guests_allowed,joining_open,revoke,dual:bool,
-    max_players,current_players,port:int,
-    mapped:wire.Address,
-    expires_at:i64,
+Play_Job :: struct {
+    msg:wire.Play_Msg,
+    lease:wire.Play_Lease,
+    port:int,
+    dual:bool,
+    mapped,observed,echo_server:wire.Address,
+    result:wire.Play_Frame,
+    ok:bool,
     code:[1024]u8,
-    punch:wire.Route_Collector,
-    success:bool,
 }
 
 @(private)
@@ -65,21 +59,16 @@ read_hex :: proc(text:string,dst:[]u8) -> bool {
 }
 
 @(private)
-hex_text :: proc(value:[$N]u8) -> string {
-    bytes:=value
-    encoded,err:=hex.encode(bytes[:],context.temp_allocator)
-    return err==nil?string(encoded):""
-}
-
-@(private)
 online_flags :: proc(w:^Open_Request,launch:^host.Launch) -> bool {
-    flags:=[5]string{"--play-service","--match-join","--guest-name","--game-id","--release-id"}
+    flags:=[6]string{"--account-identity","--play-service","--match-join",
+                     "--guest-name","--game-id","--release-id"}
     for flag in flags {
         at,on:=host.launch_flag(launch,flag)
         if !on {continue}
         value,ok:=host.launch_value(launch,at)
         if !ok || value=="" {return false}
         switch flag {
+        case "--account-identity": if !base.text_set(w.account_identity[:],value) {return false}
         case "--play-service": if !base.text_set(w.play_service[:],value) {return false}
         case "--match-join": if !base.text_set(w.match_join[:],value) {return false}
         case "--guest-name": w.guest_name=guest_profile(value,0).display_name
@@ -92,375 +81,167 @@ online_flags :: proc(w:^Open_Request,launch:^host.Launch) -> bool {
 
 @(private)
 online_options_valid :: proc(w:^Open_Request) -> bool {
+    if w.account_identity[0]!=0 && !w.host_online && w.match_join[0]==0 {return false}
     if w.match_join[0]!=0 && (w.server || w.connect[0]!=0 || w.host_online) {return false}
     return !w.host_online || !w.invite && w.connect[0]==0 && w.game_id!={} && w.release_id!={}
 }
 
+// A configured pin always wins, including when a join code supplies its own service.
 @(private)
-token_valid :: proc(token:string) -> bool {
-    if len(token)==0 || len(token)>256 {return false}
-    for c in token {
-        if !(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' || c=='-' || c=='_') {
-            return false
-        }
-    }
-    return true
-}
-
-@(private)
-service_valid :: proc(service:string) -> bool {
-    if len(service)>256 {return false}
-    for c in service {
-        if !(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' ||
-             c=='.' || c=='-' || c==':' || c=='[' || c==']') {return false}
-    }
-    name,port,ok:=net.split_port(service)
-    return ok && name!="" && port>0 && port<=65535
-}
-
-// A configured pin always wins. Never downgrade a failed service admission to direct access.
-@(private)
-join_read :: proc(w:^Open_Request) -> (code:Join_Code,ok:bool) {
+join_read :: proc(w:^Open_Request) -> (code:wire.Play_Join_Code,ok:bool) {
     service:=base.text_get(w.play_service[:])
-    if at:=strings.index(service,"#");at>=0 {
-        code.hub_key,service=service[at+1:],service[:at]
-        if len(code.hub_key)!=64 {return {},false}
+    if service!="" {
+        at:=strings.index(service,"#")
+        if at<=0 || !wire.play_service_valid(service[:at]) ||
+           !base.text_set(code.service[:],service[:at]) ||
+           !read_hex(service[at+1:],code.hub_key[:]) || code.hub_key=={} {return {},false}
     }
-    code.service=service
-    if w.host_online {return code,service_valid(service) && code.hub_key!=""}
-    text:=strings.trim_space(base.text_get(w.match_join[:]))
-    if _,why:=wire.invite_decode(text);why==.None {return {direct=text},true}
-    if strings.has_prefix(text,"https://") || strings.has_prefix(text,"http://") {
-        rest:=text[strings.index(text,"://")+3:]
-        slash:=strings.index(rest,"/")
-        if slash<=0 || !strings.has_prefix(rest[slash:],"/play/") {return {},false}
-        if service!="" && service!=rest[:slash] {return {},false}
-        code.service,code.token=rest[:slash],rest[slash+6:]
-    } else {
-        buf:[768]u8
-        bytes,err:=base64.decode_into_buf(buf[:],text,base64.DEC_URL_TABLE,{.Strict,.No_Padding})
-        if err==nil && len(bytes)>0 && bytes[0]=='{' {
-            bundle:Join_Code
-            if json.unmarshal(bytes,&bundle,.JSON,allocator=context.temp_allocator)!=nil {
-                return {},false
-            }
-            if bundle.token=="" && bundle.direct!="" {
-                _,why:=wire.invite_decode(bundle.direct)
-                return bundle,why==.None
-            }
-            if service!="" && bundle.service!=service ||
-               code.hub_key!="" && !strings.equal_fold(code.hub_key,bundle.hub_key) {
-                return {},false
-            }
-            code=bundle
-        } else {code.token=text}
+    if w.host_online {return code,service!=""}
+    join,decoded:=wire.play_code_decode(strings.trim_space(base.text_get(w.match_join[:])))
+    if !decoded || service!="" && (join.service!=code.service || join.hub_key!=code.hub_key) {
+        return {},false
     }
-    return code,service_valid(code.service) && token_valid(code.token) && len(code.hub_key)==64
+    return join,true
 }
 
 @(private)
-play_send :: proc(socket:net.TCP_Socket,data:[]u8) -> bool {
-    sent:=0
-    for sent<len(data) {
-        n,err:=net.send_tcp(socket,data[sent:])
-        if err!=nil || n<=0 {return false}
-        sent+=n
-    }
-    return true
-}
-
-// The play API sends one bounded JSON document with an explicit Content-Length.
-@(private)
-play_post :: proc(service,path:string,request:any,response:^$T) -> bool {
-    if !service_valid(service) {return false}
-    body,err:=json.marshal(request,allocator=context.temp_allocator)
-    if err!=nil || len(body)>16384 {return false}
-    socket,dial:=net.dial_tcp(service)
-    if dial!=nil {return false}
-    defer net.close(socket)
-    limit:=3*time.Second
-    if net.set_option(socket,.Send_Timeout,limit)!=nil {return false}
-    header:=fmt.tprintf("POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\n"+
-                       "Content-Length: %d\r\nConnection: close\r\n\r\n",path,service,len(body))
-    if !play_send(socket,transmute([]u8)header) || !play_send(socket,body) {return false}
-    buf,allocation:=make([]u8,65536,context.temp_allocator)
-    if allocation!=nil {return false}
-    start:=time.tick_now()
-    used,offset,size:=0,0,-1
-    for used<len(buf) {
-        remaining:=limit-time.tick_since(start)
-        if remaining<time.Millisecond || net.set_option(socket,.Receive_Timeout,remaining)!=nil {
-            return false
-        }
-        n,read:=net.recv_tcp(socket,buf[used:])
-        if read!=nil || n<=0 {return false}
-        used+=n
-        if offset==0 {
-            end:=strings.index(string(buf[:used]),"\r\n\r\n")
-            if end<0 && used<8192 {continue}
-            if end<0 || end>8192 {return false}
-            offset=end+4
-            lines:=string(buf[:end])
-            status,_:=strings.split_iterator(&lines,"\r\n")
-            if !strings.has_prefix(status,"HTTP/1.1 200 ") {return false}
-            for line in strings.split_iterator(&lines,"\r\n") {
-                at:=strings.index(line,":")
-                if at<=0 || strings.equal_fold(line[:at],"Transfer-Encoding") {return false}
-                if strings.equal_fold(line[:at],"Content-Length") {
-                    if size>=0 {return false}
-                    parsed,ok:=strconv.parse_int(strings.trim_space(line[at+1:]),10)
-                    if !ok || parsed<=0 || parsed>len(buf)-offset {return false}
-                    size=parsed
-                }
-            }
-            if size<=0 {return false}
-        }
-        if used>=offset+size {
-            return used==offset+size && json.unmarshal(buf[offset:used],response,.JSON,
-                allocator=context.temp_allocator,flags={.Disallow_Integer_Wrap})==nil
-        }
-    }
-    return false
-}
-
-// The hub signature covers host_key. Authenticate the advertised Noise responder too,
-// using the Montgomery coordinate u=(1+y)/(1-y) of the same Ed25519 public key.
-@(private)
-match_dh :: proc(host_key:wire.Key) -> (dh:wire.Key) {
-    public:ed25519.Public_Key
-    bytes:=host_key
-    if !ed25519.public_key_set_bytes(&public,bytes[:]) {return}
-    bytes[31]&=0x7f
-    y,one,inverse,u:field.Tight_Field_Element
-    num,den:field.Loose_Field_Element
-    field.fe_from_bytes(&y,&bytes)
-    field.fe_one(&one)
-    field.fe_add(&num,&one,&y)
-    field.fe_sub(&den,&one,&y)
-    field.fe_carry_inv(&inverse,&den)
-    field.fe_carry_mul(&u,&num,field.fe_relax_cast(&inverse))
-    field.fe_to_bytes(&dh,&u)
-    return
-}
-
-@(private)
-match_identity :: proc(m:^Online_Match) -> (id:wire.Dh_Key,ok:bool) {
-    seed,scalar:wire.Key
-    digest:[64]u8
-    hash:sha2.Context_512
+account_read :: proc(key:^ed25519.Private_Key,path:string) -> bool {
+    file,e:=os.open(path,{.Read})
+    if e!=nil {return false}
+    defer os.close(file)
+    size,se:=os.file_size(file)
+    seed:wire.Key
+    if se!=nil || size!=len(seed) {return false}
     defer crypto.zero_explicit(&seed,size_of(seed))
-    defer crypto.zero_explicit(&scalar,size_of(scalar))
-    defer crypto.zero_explicit(&digest,size_of(digest))
-    defer crypto.zero_explicit(&hash,size_of(hash))
-    crypto.rand_bytes(seed[:])
-    if !ed25519.private_key_set_bytes(&m.signing,seed[:]) {return}
-    ed25519.private_key_public_bytes(&m.signing,m.host_key[:])
-    sha2.init_512(&hash)
-    sha2.update(&hash,seed[:])
-    sha2.final(&hash,digest[:])
-    copy(scalar[:],digest[:32])
-    id=wire.dh_key_from(&scalar)
-    m.host_dh=id.public
-    return id,id.public==match_dh(m.host_key)
+    n,re:=os.read_full(file,seed[:])
+    return re==nil && n==len(seed) && ed25519.private_key_set_bytes(key,seed[:])
 }
 
 @(private)
-local_routes :: proc(port:int,dual:bool,mapped:wire.Address={}) -> []string {
-    routes:wire.Route_Collector
-    invite:=wire.invite_make({},port,nil,dual)
-    invite.public=mapped
-    wire.invite_routes(&routes,invite)
-    list,err:=make([]string,routes.diagnostics.collected,context.temp_allocator)
-    if err!=nil {return nil}
-    for &text,i in list {
-        ep,_:=wire.address_to_endpoint(routes.addresses[i])
-        text=net.endpoint_to_string(ep)
+play_routes :: proc(j:^Play_Job) -> wire.Play_Routes {
+    r:wire.Route_Collector
+    if j.observed.kind!=.None {
+        wire.route_add(&r,{j.observed,j.observed.kind==.IP4?.Observed_Ip4:.Global_Ip6})
     }
-    return list
+    invite:=wire.invite_make({},j.port,nil,j.dual)
+    invite.public=j.mapped
+    wire.invite_routes(&r,invite)
+    return {u8(r.diagnostics.collected),r.addresses}
 }
 
 @(private)
-collect_routes :: proc(routes:^wire.Route_Collector,texts:[]string,dual:bool) {
-    for text in texts[:min(len(texts),wire.ROUTE_CAPACITY)] {
-        a,ok:=wire.address_parse(text)
-        if !ok || !dual && a.kind==.IP6 || a.ip[0]==255 ||
-           a.kind==.IP4 && a.ip[0]>=224 {continue}
-        wire.route_add(routes,{a,.Manual})
-    }
-}
-
-@(private)
-punch_routes :: proc(udp:^wire.Udp,routes:^wire.Route_Collector) {
+punch_routes :: proc(udp:^wire.Udp,paths:^wire.Play_Routes) -> (r:wire.Route_Collector) {
     transport:=wire.udp_transport(udp)
     batch:[wire.ROUTE_CAPACITY]wire.Datagram
     marker:=[1]u8{0}
-    n:=routes.diagnostics.collected
-    for a,i in routes.addresses[:n] {batch[i]={a,marker[:]}}
+    for a in paths.routes[:paths.route_count] {
+        if udp.dual || a.kind==.IP4 {wire.route_add(&r,{a,.Manual})}
+    }
+    n:=r.diagnostics.collected
+    for a,i in r.addresses[:n] {batch[i]={a,marker[:]}}
     if n>0 {transport.send(transport.data,batch[:n])}
-}
-
-@(private)
-Join_Reply :: struct {
-    ticket,match_id,game_id,release_id,host_key,host_dh,hub_key:string,
-    epoch:u64,
-    host_routes:[]string,
-    expires_at:i64,
-}
-
-@(private)
-online_join :: proc(s:^Net_Session,code:Join_Code,routes:^wire.Route_Collector,
-                    desc:^wire.Host_Desc) -> (ticket:wire.Match_Ticket,ok:bool) {
-    id,made:=wire.dh_key()
-    if !made {return}
-    defer crypto.zero_explicit(&id,size_of(id))
-    name:=guest_profile(base.text_get(s.wanted.guest_name[:]),0)
-    preview:=base.text_get(name.display_name[:])
-    req:=struct {guest_name,guest_key:string,client_routes:[]string}{
-        preview[:base.text_fit(preview,64)],hex_text(id.public),
-        local_routes(int(s.udp.address.port),s.udp.dual),
-    }
-    reply:Join_Reply
-    path:=fmt.tprintf("/api/v1/play/%s/join",code.token)
-    hub:wire.Key
-    if !read_hex(code.hub_key,hub[:]) || hub=={} ||
-       !play_post(code.service,path,req,&reply) {return}
-    t,decoded:=wire.ticket_decode(reply.ticket)
-    now:=time.time_to_unix(time.now())
-    if !decoded || reply.hub_key!=hex_text(hub) || reply.match_id!=hex_text(t.match_id) ||
-       reply.game_id!=hex_text(t.game_id) || reply.release_id!=hex_text(t.release_id) ||
-       reply.host_key!=hex_text(t.host_key) || reply.epoch!=u64(t.epoch) ||
-       t.guest_session_key!=id.public || reply.expires_at<=now ||
-       s.wanted.game_id!={} && s.wanted.game_id!=t.game_id ||
-       s.wanted.release_id!={} && s.wanted.release_id!=t.release_id ||
-       !wire.ticket_verify(t,hub,t.host_key,t.game_id,t.release_id,reply.epoch,now) ||
-       reply.host_dh!=hex_text(match_dh(t.host_key)) {return}
-    collect_routes(routes,reply.host_routes,s.udp.dual)
-    if routes.diagnostics.collected==0 {return}
-    desc.identity=id
-    punch_routes(&s.udp,routes)
-    return t,true
-}
-
-@(private)
-lease_signature :: proc(m:^Online_Match,payload:string) -> string {
-    signature:[64]u8
-    ed25519.sign(&m.signing,transmute([]u8)payload,signature[:])
-    return hex_text(signature)
-}
-
-@(private)
-lease_request :: proc(m:^Online_Match,j:^Lease_Job) -> bool {
-    service:=base.text_get(m.service[:])
-    id,key:=hex_text(m.match_id),hex_text(m.host_key)
-    epoch:=j.epoch
-    guests,open:=j.guests_allowed,j.joining_open
-    switch j.action {
-    case .Announce:
-        game,release,dh:=hex_text(m.game_id),hex_text(m.release_id),hex_text(m.host_dh)
-        text:=fmt.tprintf("MIRAI_MATCH_ANNOUNCE_V1\n%s\n%s\n%s\n%s\n%d\n%d\n%d\n%d",
-                          id,game,release,dh,epoch,j.max_players,int(guests),int(open))
-        req:=struct {
-            match_id,game_id,release_id,host_key,host_dh:string,
-            epoch:u64,
-            max_players,current_players:int,
-            guests_allowed,joining_open:bool,
-            routes:[]string,
-            signature:string,
-        }{id,game,release,key,dh,epoch,j.max_players,j.current_players,guests,open,
-          local_routes(j.port,j.dual,j.mapped),lease_signature(m,text)}
-        reply:struct {invite_token,match_id,hub_key:string,epoch:u64,expires_at:i64}
-        posted:=play_post(service,"/api/v1/matches/announce",req,&reply)
-        if !posted ||
-           reply.match_id!=id || reply.epoch!=epoch || reply.hub_key!=hex_text(m.hub_key) ||
-           !token_valid(reply.invite_token) {return false}
-        code:=Join_Code{service=service,hub_key=reply.hub_key,token=reply.invite_token}
-        raw,err:=json.marshal(code,allocator=context.temp_allocator)
-        if err!=nil {return false}
-        _,encoded:=base64.encode_into_buf(j.code[:],raw,base64.ENC_URL_TABLE,{.No_Padding})
-        if encoded!=nil {return false}
-        j.expires_at=reply.expires_at
-    case .Renew:
-        text:=fmt.tprintf("MIRAI_MATCH_RENEW_V1\n%s\n%d\n%d\n%d\n%d",
-                          id,epoch,j.current_players,int(guests),int(open))
-        req:=struct {
-            match_id,host_key:string,
-            epoch:u64,
-            current_players:int,
-            guests_allowed,joining_open:bool,
-            routes:[]string,
-            signature:string,
-        }{id,key,epoch,j.current_players,guests,open,local_routes(j.port,j.dual,j.mapped),
-          lease_signature(m,text)}
-        reply:struct {
-            expires_at:i64,
-            pending_guests:[]struct {guest_key:string,routes:[]string},
-        }
-        if !play_post(service,"/api/v1/matches/renew",req,&reply) {return false}
-        j.expires_at=reply.expires_at
-        for guest in reply.pending_guests {
-            guest_key:wire.Key
-            if !read_hex(guest.guest_key,guest_key[:]) || guest_key=={} {continue}
-            collect_routes(&j.punch,guest.routes,j.dual)
-            if j.punch.diagnostics.collected==wire.ROUTE_CAPACITY {break}
-        }
-    case .Close:
-        text:=fmt.tprintf("MIRAI_MATCH_CLOSE_V1\n%s\n%d\n%d",id,epoch,int(j.revoke))
-        req:=struct {match_id,host_key:string,epoch:u64,revoke:bool,signature:string}{
-            id,key,epoch,j.revoke,lease_signature(m,text),
-        }
-        reply:struct {closed:bool}
-        return play_post(service,"/api/v1/matches/close",req,&reply) && reply.closed
-    }
-    return j.expires_at>time.time_to_unix(time.now())
-}
-
-@(private)
-lease_snapshot :: proc(s:^Net_Session) -> (j:Lease_Job) {
-    j.epoch=s.online.epoch
-    j.port,j.dual=s.port,s.udp.dual
-    j.guests_allowed,j.joining_open=!s.account_only,!s.joining_closed
-    j.max_players,j.current_players=s.desc.max_clients,s.connections
-    if s.mapping_on {
-        if status:=wire.mapping_poll(&s.mapping);status.phase==.Mapped {j.mapped=status.external}
-    }
     return
 }
 
-// The worker sees immutable host credentials and a single snapshot. The frame
-// hands it work by semaphore and owns the game socket throughout.
 @(private)
-lease_worker :: proc(t:^thread.Thread) {
+play_request :: proc(m:^Online_Match,j:^Play_Job,peer:wire.Address,
+                     identity:^ed25519.Private_Key) -> bool {
+    req:=wire.Play_Frame{msg=j.msg}
+    switch j.msg {
+    case .Echo_Token:
+    case .Join: req.join={m.token,m.host_dh,play_routes(j)}
+    case .Announce,.Renew,.Poll,.Close:
+        req.lease=j.lease
+        if j.msg==.Announce || j.msg==.Renew {
+            r:=play_routes(j)
+            req.lease.routes,req.lease.route_count=r.routes,r.route_count
+        }
+        if !wire.play_lease_sign(j.msg,&req.lease,&m.signing) {return false}
+    }
+    c:wire.Play_Conn
+    if !wire.play_dial(&c,peer,m.hub_key,identity) {return false}
+    defer wire.play_close(&c)
+    out:=&j.result
+    if !wire.play_send(&c,&req) || !wire.play_recv(&c,out) || out.msg!=j.msg {return false}
+    if out.status!=.Ok {return true}
+    switch j.msg {
+    case .Echo_Token:
+        j.echo_server=peer
+        j.echo_server.port=u16(out.echo.port)
+    case .Join:
+        t:=out.admission.ticket
+        if t.guest_session_key!=m.host_dh || m.game_id!={} && m.game_id!=t.game_id ||
+           m.release_id!={} && m.release_id!=t.release_id ||
+           m.account_identity[0]!=0 && t.is_guest!=0 ||
+           !wire.ticket_verify(t,m.hub_key,t.host_key,t.game_id,t.release_id,1,
+                              time.to_unix_seconds(time.now())) {return false}
+    case .Announce:
+        text:=wire.play_code_encode({m.service,m.hub_key,out.invite_token},context.temp_allocator)
+        if text=="" || !base.text_set(j.code[:],text) {return false}
+    case .Poll,.Close,.Renew:
+    }
+    return true
+}
+
+// Only the worker resolves names, loads credentials, enumerates interfaces and uses TCP.
+// The mailbox lock never spans I/O. A final close follows any in-flight operation.
+@(private)
+play_worker :: proc(t:^thread.Thread) {
     m:=(^Online_Match)(t.data)
+    device:ed25519.Private_Key
+    defer ed25519.private_key_clear(&device)
+    identity:=&m.signing
+    valid:=true
+    if m.account_identity[0]!=0 {
+        valid=account_read(&device,base.text_get(m.account_identity[:]))
+        identity=&device
+    }
+    peer:wire.Address
     for {
         sync.sema_wait(&m.wake)
-        if sync.atomic_load(&m.stop) {return}
-        m.job.success=lease_request(m,&m.job)
+        sync.mutex_lock(&m.lock)
+        stop:=m.stop
+        j:=stop?m.final:m.job
+        sync.mutex_unlock(&m.lock)
+        if stop && j.msg!=.Close {return}
+        if valid && peer.kind==.None {
+            a,b,_:=net.resolve(base.text_get(m.service[:]))
+            if a.address!=nil {peer=wire.address_from_endpoint(a)}
+            else if b.address!=nil && j.dual {peer=wire.address_from_endpoint(b)}
+        }
+        j.ok=valid && peer.kind!=.None && play_request(m,&j,peer,identity)
         free_all(context.temp_allocator)
-        sync.atomic_store(&m.busy,false)
+        if stop {return}
+        if !j.ok {peer={}}
+        sync.mutex_lock(&m.lock)
+        m.job,m.done=j,true
+        sync.mutex_unlock(&m.lock)
+        if j.msg==.Join {return}
     }
 }
 
 @(private)
-online_host :: proc(s:^Net_Session,code:Join_Code,desc:^wire.Host_Desc) -> bool {
+online_start :: proc(s:^Net_Session,code:wire.Play_Join_Code,desc:^wire.Host_Desc) -> bool {
+    if s.retiring!=nil || s.desc.max_clients>int(max(u16)) {return false}
     m,err:=new(Online_Match,s.allocator)
     if err!=nil {return false}
     s.online=m
+    m.service,m.hub_key,m.token=code.service,code.hub_key,code.token
+    m.account_identity=s.wanted.account_identity
     m.game_id,m.release_id,m.epoch=s.wanted.game_id,s.wanted.release_id,1
-    if !base.text_set(m.service[:],code.service) || !read_hex(code.hub_key,m.hub_key[:]) ||
-       m.hub_key=={} {return false}
-    identity,made:=match_identity(m)
-    defer crypto.zero_explicit(&identity,size_of(identity))
-    if !made {return false}
-    desc.identity=identity
-    desc.authorize={data=s,check=match_authorize}
-    desc.connected_claim=true
-    crypto.rand_bytes(m.match_id[:])
-    if !s.invite_lan {s.mapping_on=wire.mapping_start(&s.mapping,u16(s.port),s.allocator)}
-    j:=lease_snapshot(s)
-    if !lease_request(m,&j) {return false}
-    m.code,m.expires_at=j.code,j.expires_at
+    made:bool
+    desc.identity,made=wire.dh_key()
+    if !made || !ed25519.private_key_generate(&m.signing) {return false}
+    m.host_dh=desc.identity.public
+    ed25519.private_key_public_bytes(&m.signing,m.host_key[:])
+    if s.mode==.Server {
+        desc.authorize={data=s,check=match_authorize}
+        desc.connected_claim=true
+        crypto.rand_bytes(m.match_id[:])
+        if !s.invite_lan {s.mapping_on=wire.mapping_start(&s.mapping,u16(s.port),s.allocator)}
+    }
     context.allocator=s.allocator
-    m.worker=thread.create(lease_worker)
+    m.worker=thread.create(play_worker)
     if m.worker==nil {return false}
     m.worker.data=m
     thread.start(m.worker)
@@ -468,49 +249,155 @@ online_host :: proc(s:^Net_Session,code:Join_Code,desc:^wire.Host_Desc) -> bool 
 }
 
 @(private)
-online_poll :: proc(s:^Net_Session) {
+play_snapshot :: proc(s:^Net_Session,msg:wire.Play_Msg) -> (j:Play_Job) {
     m:=s.online
-    if m==nil || m.worker==nil || sync.atomic_load(&m.busy) {return}
-    if m.pending {
-        m.pending=false
-        if m.job.action==.Close {
-            m.closed=m.job.success
-        } else if m.job.success && !m.revoked {
-            m.expires_at=m.job.expires_at
-            if m.job.action==.Announce {m.code=m.job.code}
-            if !s.joining_closed {punch_routes(&s.udp,&m.job.punch)}
-        }
+    j.msg,j.port,j.dual,j.observed=msg,int(s.udp.address.port),s.udp.dual,m.observed
+    if msg==.Echo_Token || msg==.Join {return}
+    m.seq+=1
+    j.lease={
+        match_id=m.match_id,game_id=m.game_id,release_id=m.release_id,
+        host_key=m.host_key,host_dh=m.host_dh,epoch=u64le(m.epoch-u64(m.revoked)),
+        seq=u64le(m.seq),max_players=u16le(s.desc.max_clients),current_players=u16le(s.connections),
+        guests_allowed=u8(!s.account_only),joining_open=u8(!s.joining_closed),revoke=u8(m.revoked),
     }
-    if m.closed || s.now<m.next_poll {return}
-    retry_announce:=m.job.action==.Renew && !m.job.success
-    m.job=lease_snapshot(s)
-    if m.revoked {
-        m.job.action,m.job.revoke,m.job.epoch=.Close,true,m.epoch-1
-    } else if m.expires_at!=0 && time.time_to_unix(time.now())>=m.expires_at {
-        m.code={}
-        return
-    } else if m.expires_at!=0 && !retry_announce {
-        m.job.action=.Renew
+    if s.mapping_on && (msg==.Announce || msg==.Renew) {
+        if status:=wire.mapping_poll(&s.mapping);status.phase==.Mapped {j.mapped=status.external}
     }
-    m.pending,m.next_poll=true,s.now+1
-    sync.atomic_store(&m.busy,true)
+    return
+}
+
+@(private)
+play_submit :: proc(s:^Net_Session,msg:wire.Play_Msg) {
+    m:=s.online
+    m.job=play_snapshot(s,msg)
+    m.done,m.pending=false,true
+    if msg==.Announce {m.announcing=true}
     sync.sema_post(&m.wake)
 }
 
-host_revoke_invite :: proc(s:^Net_Session) -> bool {
-    if s==nil || s.online==nil || s.online.revoked {return false}
+@(private)
+play_closed :: proc(m:^Online_Match) {
+    m.closed,m.code,m.expires_at,m.probing=true,{},0,false
+}
+
+@(private)
+play_apply :: proc(s:^Net_Session,j:^Play_Job) -> bool {
     m:=s.online
-    m.epoch+=1
-    m.revoked,m.next_poll,m.code=true,0,{}
+    reply:=&j.result
+    success:=j.ok && reply.status==.Ok
+    if j.msg==.Echo_Token {
+        if m.revoked {return true}
+        if !success {return false}
+        s.host.play_echo={server=j.echo_server,token=reply.echo.token}
+        m.probing,m.echo_until,m.probe_at=true,s.now+0.75,0
+        return true
+    }
+    if j.msg==.Join {
+        if !success {return false}
+        a:=&reply.admission
+        routes:=punch_routes(&s.udp,&a.host_routes)
+        n:=routes.diagnostics.collected
+        claim:=wire.ticket_bytes(a.ticket)
+        m.joined=n>0 && wire.host_connect_identity(&s.host,a.host_dh,claim[:],
+                                                   ..routes.addresses[:n])==.None
+        return m.joined
+    }
+    if j.ok && (reply.status==.Expired || reply.status==.Gone) || j.msg==.Close && success {
+        play_closed(m)
+    } else if !success {
+        if j.ok && reply.status==.Missing && j.msg!=.Close {m.announcing=true}
+        if m.expires_at==0 && !m.revoked {return false}
+        m.retry=s.now+1.5
+    } else if !m.revoked {
+        if j.msg==.Poll {
+            if !s.joining_closed {
+                for &g in reply.poll.pending_guests[:reply.poll.count] {
+                    punch_routes(&s.udp,&g.paths)
+                }
+            }
+        } else {
+            m.expires_at=i64(reply.expires_at)
+            ttl:=m.expires_at-time.to_unix_seconds(time.now())
+            if ttl<=0 {play_closed(m);return true}
+            if j.msg==.Announce {m.code,m.announcing=j.code,false}
+            m.next_renew=s.now+f64(ttl)/3
+            if j.lease.guests_allowed!=u8(!s.account_only) ||
+               j.lease.joining_open!=u8(!s.joining_closed) {m.next_renew=0}
+        }
+        m.next_poll=s.now+1.5
+    }
     return true
 }
 
-// After the hub acknowledges revocation, publish a fresh match on the next poll.
+@(private)
+online_poll :: proc(s:^Net_Session) {
+    if s.retiring!=nil {online_reap(s,false)}
+    m:=s.online
+    if m==nil || m.worker==nil || m.closed || m.joined {return}
+    if m.pending {
+        if !sync.mutex_try_lock(&m.lock) {return}
+        ready:=m.done
+        sync.mutex_unlock(&m.lock)
+        if !ready {return}
+        m.pending=false
+        if !play_apply(s,&m.job) {
+            session_fail(s,s.allocator,"Could not verify the match. Check service, identity "+
+                         "and invite.")
+            return
+        }
+        if m.closed || m.joined {return}
+    }
+    if m.expires_at!=0 && time.to_unix_seconds(time.now())>=m.expires_at {
+        play_closed(m)
+        return
+    }
+    if s.now<m.retry {return}
+    if m.revoked {
+        if !m.announcing && m.expires_at==0 {play_closed(m)}
+        else {play_submit(s,.Close)}
+        return
+    }
+    if !m.probed {
+        if !m.probing {play_submit(s,.Echo_Token);return}
+        echo:=&s.host.play_echo
+        if echo.observed.kind==.None && s.now<m.echo_until {
+            if s.now>=m.probe_at {
+                probe:=wire.play_echo_probe(echo.token)
+                udp:=wire.udp_transport(&s.udp)
+                batch:=[1]wire.Datagram{{echo.server,probe[:]}}
+                udp.send(udp.data,batch[:])
+                m.probe_at=s.now+0.25
+            }
+            return
+        }
+        m.observed,m.probed,m.probing=echo.observed,true,false
+        echo^={}
+    }
+    if s.mode==.Client {play_submit(s,.Join)}
+    else if m.expires_at==0 || m.announcing {play_submit(s,.Announce)}
+    else if s.now>=m.next_renew {play_submit(s,.Renew)}
+    else if s.now>=m.next_poll {play_submit(s,.Poll)}
+}
+
+host_revoke_invite :: proc(s:^Net_Session) -> bool {
+    if s==nil || s.mode!=.Server || s.online==nil || s.online.revoked || s.online.closed {
+        return false
+    }
+    m:=s.online
+    m.epoch+=1
+    m.revoked,m.retry,m.code=true,0,{}
+    s.host.play_echo={}
+    return true
+}
+
 host_invite_create :: proc(s:^Net_Session) -> bool {
-    if s==nil || s.online==nil || !s.online.closed {return false}
+    if s==nil || s.mode!=.Server || s.online==nil || !s.online.closed {return false}
     m:=s.online
     crypto.rand_bytes(m.match_id[:])
-    m.closed,m.revoked,m.next_poll,m.expires_at=false,false,0,0
+    if !m.revoked {m.epoch+=1}
+    m.closed,m.revoked,m.retry,m.expires_at=false,false,0,0
+    m.probing,m.probed=false,false
+    s.host.play_echo={}
     return true
 }
 
@@ -519,22 +406,34 @@ join_code :: proc(s:core.Ref(Net_Session)) -> string {
     return base.text_get(s.online.code[:])
 }
 
+// Frame-side close leaves a self-contained final job. Only world teardown must join it.
 @(private)
 online_end :: proc(s:^Net_Session) {
     m:=s.online
     if m==nil {return}
     if m.worker!=nil {
-        sync.atomic_store(&m.stop,true)
+        if s.mode==.Server && !m.closed && (m.announcing || m.expires_at!=0) {
+            m.final=play_snapshot(s,.Close)
+        }
+        sync.mutex_lock(&m.lock)
+        m.stop=true
+        sync.mutex_unlock(&m.lock)
         sync.sema_post(&m.wake)
+    }
+    s.retiring,s.online=m,nil
+    online_reap(s,false)
+}
+
+@(private)
+online_reap :: proc(s:^Net_Session,wait:bool) {
+    m:=s.retiring
+    if m==nil {return}
+    if m.worker!=nil {
+        if !wait && !thread.is_done(m.worker) {return}
         thread.join(m.worker)
         thread.destroy(m.worker)
     }
-    if !m.closed && !(m.pending && m.job.action==.Close && m.job.success) &&
-       (m.expires_at!=0 || m.worker!=nil) {
-        j:=Lease_Job{action=.Close,epoch=m.epoch-u64(m.revoked),revoke=m.revoked}
-        lease_request(m,&j)
-    }
     crypto.zero_explicit(m,size_of(Online_Match))
     free(m,s.allocator)
-    s.online=nil
+    s.retiring=nil
 }

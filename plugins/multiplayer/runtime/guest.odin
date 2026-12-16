@@ -34,13 +34,16 @@ guest_profile :: proc(name:string,session:u16,account_id:[16]u8={}) -> (p:Guest_
 join_allowed :: proc(data:rawptr,identity:bool) -> bool {
     s:=(^Net_Session)(data)
     if s.joining_closed {return false}
-    if s.online!=nil {return identity && !s.online.revoked}
+    if s.online!=nil {return identity && !s.online.revoked && !s.online.closed}
     return !s.account_only
 }
 
 @(private)
 match_authorize :: proc(data:rawptr,peer:wire.Key,claim:[]u8) -> wire.Authorization {
     s:=(^Net_Session)(data)
+    // Multiplayer calls host_update inline and never worker_start. Admission, the ticket
+    // ledger and frame-side policy changes therefore have the same single writer.
+    assert(s.host.worker==nil)
     m:=s.online
     now:=time.time_to_unix(time.now())
     if m==nil || !join_allowed(s,true) || now>=m.expires_at {return {}}
@@ -54,14 +57,16 @@ match_authorize :: proc(data:rawptr,peer:wire.Key,claim:[]u8) -> wire.Authorizat
 
 host_joining_set :: proc(s:^Net_Session,open:bool) {
     if s==nil || s.mode!=.Server {return}
+    if s.joining_closed==!open {return}
     s.joining_closed=!open
-    if s.online!=nil {s.online.next_poll=0}
+    if s.online!=nil {s.online.next_renew=0}
 }
 
 host_guests_allowed_set :: proc(s:^Net_Session,allowed:bool) {
     if s==nil || s.mode!=.Server {return}
+    if s.account_only==!allowed {return}
     s.account_only=!allowed
-    if s.online!=nil {s.online.next_poll=0}
+    if s.online!=nil {s.online.next_renew=0}
 }
 
 host_kick :: proc(s:^Net_Session,connection:Connection,reason:Disconnect_Reason=.Kicked) -> bool {

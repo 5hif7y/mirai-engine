@@ -2,8 +2,8 @@ package hub
 
 import "core:crypto"
 import "core:crypto/hmac"
+import "core:encoding/base64"
 import "core:encoding/json"
-import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "core:sync"
@@ -13,12 +13,13 @@ import "mirai:kai/authority"
 import "mirai:third_party/sqlite"
 
 Billing_Config :: struct {
-    webhook_secret,pro_variant_id,checkout_url:string,
+    webhook_secret,pro_product_id,organization_id,access_token:string,
+    sandbox:bool,
     grace_seconds:i64,
 }
 
 BILLING_BODY_MAX :: 64<<10
-BILLING_PATH :: "/api/v1/billing/webhooks/lemonsqueezy"
+BILLING_PATH :: "/api/v1/billing/webhooks/polar"
 
 @(private)
 Billing_Event :: struct {
@@ -42,7 +43,7 @@ billing_until :: proc(x:Entitlement,grace:i64) -> i64 {
     #partial switch x.status {
     case .Operator: if x.plan==.Pro {return max(i64)}
     case .Active:
-        if x.period_end==0 {return max(i64)}
+        if x.period_end==0 {return 0}
         return x.period_end+max(grace,86400)
     case .Past_Due: return x.grace_until
     case .Cancelled: return x.period_end
@@ -61,38 +62,31 @@ billing_apply :: proc(db:^sqlite.Db,ev:Billing_Event,now,grace:i64) -> authority
         ON CONFLICT(event_id) DO NOTHING`,ev.id,id,ev.name,ev.at,now) or_return
     if (sql_scalar(db,"SELECT changes()") or_return)==0 {return .None}
 
-    // Refunds are final, even when delivered behind a newer subscription update.
-    if ev.status==.Refunded {
-        return sql_run(db,`UPDATE org_subscriptions SET status=?,grace_until=0,
-            last_event_at=max(last_event_at,?),updated_at=? WHERE org_id=? AND
-            ((?<>'' AND subscription_id=?) OR (?<>'' AND order_id=?))`,
-            i64(ev.status),ev.at,now,id,ev.subscription,ev.subscription,ev.order,ev.order)
-    }
-    period,until:=ev.period_end,i64(0)
-    if ev.status==.Past_Due {until=now+grace}
+    // A full refund can arrive before creation or after a newer subscription snapshot.
+    // Store it even on first delivery, so a late activation cannot restore access.
+    until:=i64(0)
+    if ev.status==.Past_Due {until=ev.at/1e9+grace}
     {
-        s:=sql_prepare(db,`SELECT status,period_end,grace_until,last_event_at
+        s:=sql_prepare(db,`SELECT status,grace_until,last_event_at,customer_id
             FROM org_subscriptions WHERE org_id=? AND subscription_id=?`,
             id,ev.subscription) or_return
         defer sqlite.finalize(s)
         if sql_row(s) or_return {
             status:=kai.Billing_Status(sqlite.column_int64(s,0))
-            last:=sqlite.column_int64(s,3)
-            if status==.Refunded || ev.at<last || status==.Expired && ev.at==last {
-                return .None
-            }
-            if status==.Past_Due && ev.status==.Past_Due {until=sqlite.column_int64(s,2)}
-            if ev.order=="" && period==0 {period=sqlite.column_int64(s,1)}
-        } else if ev.order=="" {
-            // Invoices carry no variant and cannot establish a subscription.
-            return .None
+            last:=sqlite.column_int64(s,2)
+            if ev.customer!=sql_text(s,3) {return .Unauthorized}
+            // On equal event timestamps, the more restrictive status wins.
+            if status==.Refunded || ev.status!=.Refunded &&
+               (ev.at<last || ev.at==last && ev.status<=status) {return .None}
+            if status==.Past_Due && ev.status==.Past_Due {until=sqlite.column_int64(s,1)}
         }
     }
     return sql_run(db,`INSERT INTO org_subscriptions VALUES(?,?,?,?,?,?,?,?,?)
         ON CONFLICT(org_id,subscription_id) DO UPDATE SET status=excluded.status,
-        period_end=excluded.period_end,grace_until=excluded.grace_until,
-        last_event_at=excluded.last_event_at,updated_at=excluded.updated_at`,
-        id,ev.subscription,ev.order,i64(ev.status),ev.customer,period,until,ev.at,now)
+        order_id=coalesce(nullif(excluded.order_id,''),order_id),period_end=excluded.period_end,
+        grace_until=excluded.grace_until,last_event_at=max(last_event_at,excluded.last_event_at),
+        updated_at=excluded.updated_at`,
+        id,ev.subscription,ev.order,i64(ev.status),ev.customer,ev.period_end,until,ev.at,now)
 }
 
 // SQLite owns the verified state. Never hold accounts.lock during org reads or
@@ -162,23 +156,49 @@ billing_effective_plan :: proc(sv:^Server,o:^authority.Org,now:i64) ->
 }
 
 @(private)
-billing_checkout_url :: proc(sv:^Server,se:^Caller,org:kai.Org_Id) ->
-    (link:string,error:authority.Error) {
-    o:=authority.org_read(sv.backing,org) or_return
-    if role,_:=authority.org_role(&o,se.key);role<.Admin {return "",.Unauthorized}
-    url:=sv.options.billing.checkout_url
-    if url=="" {return "",.Missing}
-    sep:=strings.contains(url,"?")?"&":"?"
-    return fmt.tprintf("%s%scheckout[custom][org_id]=%s",url,sep,id_text(org)),.None
+Billing_Delivery :: struct {id,timestamp,signature:string}
+
+@(private)
+billing_webhook_key :: proc(secret:string,sandbox:=false) -> []u8 {
+    // Polar CLI signs forwarded sandbox deliveries with a raw ASCII key.
+    if sandbox && len(secret)==32 {
+        id:[16]u8
+        if kai.hex_parse(secret,id[:]) {return transmute([]u8)secret}
+    }
+    prefix :: "whsec_"
+    if !strings.has_prefix(secret,prefix) || len(secret)>len(prefix)+88 {return nil}
+    key,err:=base64.decode(secret[len(prefix):],allocator=context.temp_allocator,options={.Strict})
+    if err!=nil || len(key)<24 || len(key)>64 {return nil}
+    return key
 }
 
 @(private)
-billing_id :: proc(v:json.Value) -> string {
-    #partial switch n in v {
-    case string: return n
-    case i64: if n>0 {return fmt.tprintf("%d",n)}
+billing_verified :: proc(d:Billing_Delivery,body,key:[]u8,now:i64) -> bool {
+    if len(d.id)==0 || len(d.id)>256 || len(d.timestamp)==0 || len(d.timestamp)>12 ||
+       len(key)==0 {return false}
+    for c in d.id {if c<'!' || c>'~' || c=='.' {return false}}
+    at:=i64(0)
+    for c in d.timestamp {
+        if c<'0' || c>'9' {return false}
+        at=at*10+i64(c-'0')
     }
-    return ""
+    if now<at-300 || now>at+300 {return false}
+
+    ctx:hmac.Context
+    hmac.init(&ctx,.SHA256,key)
+    for part in ([4]string{d.id,".",d.timestamp,"."}) {hmac.update(&ctx,transmute([]u8)part)}
+    hmac.update(&ctx,body)
+    mac:[32]u8
+    hmac.final(&ctx,mac[:])
+    encoded:[44]u8
+    expected,err:=base64.encode_into_buf(encoded[:],mac[:])
+    if err!=nil {return false}
+    remaining:=d.signature
+    for sig in strings.split_iterator(&remaining," ") {
+        if len(sig)==len(expected)+3 && strings.has_prefix(sig,"v1,") &&
+           crypto.compare_constant_time(expected,transmute([]u8)sig[3:])==1 {return true}
+    }
+    return false
 }
 
 @(private)
@@ -206,94 +226,109 @@ billing_date :: proc(v:json.Value) -> (time.Time,bool) {
 }
 
 @(private)
-billing_parse :: proc(body:[]u8,variant,fallback:string) -> (ev:Billing_Event,status:int) {
+billing_parse :: proc(sv:^Server,body:[]u8) -> (ev:Billing_Event,status:int) {
+    cfg:=sv.options.billing
     value,e:=json.parse(body,.JSON,true,context.temp_allocator)
     if e!=nil || strings.contains(string(body),"\x00") {return {},400}
     root,_:=value.(json.Object)
-    meta,_:=root["meta"].(json.Object)
-    custom,_:=meta["custom_data"].(json.Object)
-    data,_:=root["data"].(json.Object)
-    attr,_:=data["attributes"].(json.Object)
-    ev.name,_=meta["event_name"].(string)
-    kind,_:=data["type"].(string)
-    state,_:=attr["status"].(string)
+    ev.name,_=root["type"].(string)
     switch ev.name {
     case "": return {},400
-    case "order_refunded":
-        if kind!="orders" {return {},400}
-        item,_:=attr["first_order_item"].(json.Object)
-        product:=billing_id(item["variant_id"])
-        if product=="" {product=billing_id(attr["variant_id"])}
-        if product!=variant || state!="refunded" {return {},200}
-        ev.order=billing_id(data["id"])
-        if ev.order=="" {return {},400}
-        ev.status=.Refunded
-    case "subscription_payment_success","subscription_payment_failed",
-         "subscription_payment_refunded":
-        if kind!="subscription-invoices" {return {},400}
-        ev.subscription=billing_id(attr["subscription_id"])
-        if ev.subscription=="" {return {},400}
-        switch ev.name {
-        case "subscription_payment_success": ev.status=.Active
-        case "subscription_payment_failed": ev.status=.Past_Due
-        case "subscription_payment_refunded":
-            if state!="refunded" {return {},200}
-            ev.status=.Refunded
-        }
-    case "subscription_created","subscription_updated","subscription_cancelled",
-         "subscription_resumed","subscription_expired","subscription_paused",
-         "subscription_unpaused":
-        if kind!="subscriptions" {return {},400}
-        if billing_id(attr["variant_id"])!=variant {return {},200}
-        ev.subscription=billing_id(data["id"])
-        ev.order=billing_id(attr["order_id"])
-        ev.customer=billing_id(attr["customer_id"])
-        if ev.subscription=="" || ev.order=="" || ev.customer=="" {return {},400}
-        switch ev.name {
-        case "subscription_expired": ev.status=.Expired
-        case "subscription_cancelled","subscription_paused": ev.status=.Cancelled
-        case:
-            switch state {
-            case "active","on_trial": ev.status=.Active
-            case "cancelled","paused": ev.status=.Cancelled
-            case "past_due": ev.status=.Past_Due
-            case "expired","unpaid": ev.status=.Expired
-            case: return {},400
-            }
-        }
+    case "subscription.created","subscription.updated","subscription.active",
+         "subscription.canceled","subscription.uncanceled",
+         "subscription.revoked","subscription.past_due","subscription.paused",
+         "subscription.resumed","order.refunded","order.paid":
+    // subscription.cycled fires before the renewal payment has been attempted.
     case: return {},200
     }
-    org,_:=custom["org_id"].(string)
-    ev.id=billing_id(meta["webhook_id"])
-    if ev.id=="" {ev.id=billing_id(meta["event_id"])}
-    if ev.id=="" {ev.id=fallback}
-    updated,u:=billing_date(attr["updated_at"])
-    ends,a:=billing_date(attr["ends_at"])
-    renews,b:=billing_date(attr["renews_at"])
-    if !u || updated=={} || !a || !b || !kai.hex_parse(org,ev.org[:]) ||
-       ev.org=={} || len(ev.id)>256 {return {},400}
-    ev.at=updated._nsec
-    ev.period_end=time.to_unix_seconds(ends!={}?ends:renews)
+    if version,ok:=root["api_version"].(string);ok && version!="2026-10" {return {},400}
+
+    data,_:=root["data"].(json.Object)
+    product,_:=data["product"].(json.Object)
+    product_id,_:=data["product_id"].(string)
+    nested_id,_:=product["id"].(string)
+    organization,_:=product["organization_id"].(string)
+    if product_id!=cfg.pro_product_id || nested_id!=product_id ||
+       organization!=cfg.organization_id {return {},200}
+    ev.customer,_=data["customer_id"].(string)
+    ev.subscription,_=data["id"].(string)
+    state,_:=data["status"].(string)
+    if ev.name=="order.refunded" || ev.name=="order.paid" {
+        refund:=ev.name=="order.refunded"
+        paid,_:=data["paid"].(bool)
+        if refund && state!="refunded" || !refund && (state!="paid" || !paid) {return {},200}
+        ev.order=ev.subscription
+        ev.subscription,_=data["subscription_id"].(string)
+        if ev.order=="" || len(ev.order)>256 {return {},400}
+        // Only a subscription snapshot can establish access and its paid period.
+        if sub,ok:=data["subscription"].(json.Object);ok {
+            id,_:=sub["id"].(string)
+            customer,_:=sub["customer_id"].(string)
+            sku,_:=sub["product_id"].(string)
+            if id!=ev.subscription || customer!=ev.customer || sku!=product_id {return {},400}
+            data=sub
+            state,_=data["status"].(string)
+        } else if !refund {return {},200}
+        if refund {ev.status=.Refunded}
+    }
+    meta,_:=data["metadata"].(json.Object)
+    if ev.subscription=="" || len(ev.subscription)>256 ||
+       ev.customer=="" || len(ev.customer)>256 {return {},400}
+    org,_:=meta["kai_org"].(string)
+    binding,_:=meta["kai_binding"].(string)
+    if !kai.hex_parse(org,ev.org[:]) || ev.org=={} || len(binding)!=64 {return {},200}
+    expected:=billing_binding(sv,ev.org)
+    if crypto.compare_constant_time(transmute([]u8)expected,transmute([]u8)binding)!=1 {
+        return {},200
+    }
+    at,ok:=billing_date(root["timestamp"])
+    if !ok || at=={} {return {},400}
+    ev.at=at._nsec
+    if ev.status==.Refunded {return ev,200}
+
+    period,p:=billing_date(data["current_period_end"])
+    ends,a:=billing_date(data["ends_at"])
+    ended,b:=billing_date(data["ended_at"])
+    if !p || !a || !b {return {},400}
+    ev.period_end=time.to_unix_seconds(period)
+    if ends!={} {ev.period_end=min(ev.period_end,time.to_unix_seconds(ends))}
+    cancel,_:=data["cancel_at_period_end"].(bool)
+    pause,_:=data["pause_at_period_end"].(bool)
+    switch {
+    case ended!={} || ev.name=="subscription.revoked" || ev.name=="subscription.paused" ||
+         state=="unpaid" || state=="incomplete_expired" || state=="paused" || state=="trial_ended":
+        ev.status=.Expired
+    case state=="incomplete" || state=="trialing": return {},200
+    case state=="past_due": ev.status=.Past_Due
+    case state=="canceled" && !cancel:
+        ev.status=.Expired
+    case state=="active" || state=="canceled":
+        if ev.period_end<=0 {return {},400}
+        ev.status=.Active
+        if ev.name=="subscription.canceled" || cancel || pause || ends!={} {
+            ev.status=.Cancelled
+        }
+    case: return {},400
+    }
     return ev,200
 }
 
 @(private)
-billing_webhook :: proc(sv:^Server,signature:string,body:[]u8,now:i64) -> int {
+billing_webhook :: proc(sv:^Server,d:Billing_Delivery,body:[]u8,now:i64) -> int {
     cfg:=sv.options.billing
-    if cfg.webhook_secret=="" || cfg.pro_variant_id=="" {return 404}
+    if cfg.webhook_secret=="" || cfg.pro_product_id=="" || cfg.organization_id=="" {return 404}
     if len(body)==0 || len(body)>BILLING_BODY_MAX {return 400}
-    mac,got:[32]u8
-    hmac.sum(.SHA256,mac[:],body,transmute([]u8)cfg.webhook_secret)
-    if !kai.hex_parse(signature,got[:]) || crypto.compare_constant_time(mac[:],got[:])!=1 {
-        return 403
-    }
-    ev,status:=billing_parse(body,cfg.pro_variant_id,id_text(mac))
+    key:=billing_webhook_key(cfg.webhook_secret,cfg.sandbox)
+    if !billing_verified(d,body,key,now) {return 403}
+    ev,status:=billing_parse(sv,body)
     if status!=200 || ev.status==.None {return status}
+    ev.id=d.id
     sync.rw_mutex_shared_lock(&sv.fence)
     defer sync.rw_mutex_shared_unlock(&sv.fence)
     o:authority.Org
     _,e:=billing_reconcile_org(sv,&o,now,&ev)
     if e==.Missing {return 404}
+    if e==.Unauthorized {return 403}
     return e==.None?200:503
 }
 

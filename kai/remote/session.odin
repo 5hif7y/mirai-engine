@@ -297,6 +297,13 @@ org_read :: proc(l:^Session,org:kai.Org_Id,allocator:=context.temp_allocator) ->
     return o,doc,.None
 }
 
+org_checkout :: proc(l:^Session,org:kai.Org_Id) -> (url:string,error:kai.Error) {
+    w:=body_make(org)
+    data:=send(l,.Org_Checkout,&w) or_return
+    if !kai.checkout_url_valid(string(data)) {return "",session_fail(l,.Corrupt)}
+    return string(data),.None
+}
+
 org_plan_get :: proc(l:^Session,org:kai.Org_Id) -> (info:kai.Plan_Info,error:kai.Error) {
     w:=body_make(org)
     data:=send(l,.Org_Plan_Get,&w) or_return

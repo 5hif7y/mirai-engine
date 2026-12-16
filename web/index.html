@@ -9,6 +9,7 @@
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <script defer src="/play.js"></script>
+  <script defer src="/billing.js"></script>
 </head>
 <body>
   <header>
@@ -68,13 +69,39 @@
       </div>
       <p>Have a match invitation? Open the full link from your host.</p>
     </form>
-    <noscript>Enable JavaScript to open game and invitation links.</noscript>
+    <noscript>Enable JavaScript to upgrade Kai or open game and invitation links.</noscript>
     <div id="online">
       <section id="plans">
         <h2>Kai Free vs Kai Pro</h2>
         <p>Start free. Kai Pro costs USD 12 per month for the whole organization.
           Members share storage, a hosted build cache
           and an optional relay when editors cannot connect directly.</p>
+        <button id="upgrade" aria-controls="billing" aria-expanded="false" hidden>
+          Upgrade to Pro
+        </button>
+        <div id="billing" hidden>
+          <h3>Upgrade your organization</h3>
+          <form id="connect" autocomplete="off">
+            <p>In the latest Mirai editor, go to <strong>Projects &gt; Team</strong>.
+              Under <strong>Account &amp; devices</strong>, select
+              <strong>Copy Kai Pro code</strong> on an approved device.</p>
+            <label for="billing-code">Single-use Kai Pro code</label>
+            <input id="billing-code" required autocomplete="off" spellcheck="false"
+              pattern="[a-fA-F0-9]{240}" aria-describedby="code-note"
+              title="Paste the entire Kai Pro code from Projects &gt; Team.">
+            <p id="code-note">Valid for two minutes. Never enter a recovery or invite code.</p>
+            <button>Continue with Kai</button>
+          </form>
+          <form id="choose" hidden>
+            <label for="organization">Organization you administer</label>
+            <select id="organization" required></select>
+            <p id="price">USD 12 per month for all members. Renews monthly until canceled.
+              Review the total and confirm payment on Polar.</p>
+            <button id="checkout" disabled>Continue to Polar</button>
+          </form>
+          <p role="status" id="billing-status"></p>
+          <button class="secondary" id="billing-close">Close</button>
+        </div>
         <table aria-label="Kai plans per organization">
           <thead>
             <tr>
@@ -125,7 +152,9 @@
         <h2>Privacy summary</h2>
         <p>Mirai stores no email, password or legal name. Accounts use a handle, display name,
           device Ed25519 public keys and hashes of single-use recovery codes.
-          Private keys stay on your devices.</p>
+          Private keys stay on your devices. When you upgrade, the browser uses a
+          temporary billing code to list the organizations you administer and request
+          one checkout. Closing the panel clears the selection.</p>
         <p>Kai retains no guest data on the server after the session. Direct peers can see your
           IP address. Payment details stay with Polar, the merchant of record.</p>
       </section>

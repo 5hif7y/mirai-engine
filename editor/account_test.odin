@@ -258,6 +258,13 @@ account_team_codes_and_pending :: proc(t:^testing.T) {
     if !testing.expect(t,a.view!=nil && len(a.view.me.pending)==1) {return}
     testing.expect_value(t,a.view.me.pending[0].request_id,ka.hex(req.request_id[:]))
     frame(t,s,{size={900,900},pointer_absent=true})
+    _,billing:=ui.widget_rect(&ctx,ui.id(&ctx,"billing_code",0))
+    api_state(s).stepping=true
+    frame(t,s,{size={900,900},pointer_absent=true})
+    _,automated:=ui.widget_rect(&ctx,ui.id(&ctx,"billing_code",0))
+    testing.expect(t,billing && !automated)
+    api_state(s).stepping=false
+    frame(t,s,{size={900,900},pointer_absent=true})
     ui.id_push(&ctx,ui.id(&ctx,ka.hex(req.request_id[:])))
     _,review:=ui.widget_rect(&ctx,ui.id(&ctx,"pair_code"))
     approve:=ui.id(&ctx,"pair_decide",0)

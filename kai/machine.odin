@@ -176,3 +176,46 @@ checkout_url_valid :: proc(url:string) -> bool {
     for c in url {if c<33 || c>126 || c=='\\' {return false}}
     return true
 }
+
+// A billing code proves control of one device to one hub. It cannot sign in to Noise.
+BILLING_CODE_SIZE :: 240
+BILLING_CODE_TTL :: 2*time.Minute
+
+@(private)
+billing_message :: proc(server:Key,payload:[]u8) -> (out:[104]u8) {
+    copy(out[:16],"kai/billing/v1")
+    server:=server
+    copy(out[16:48],server[:])
+    copy(out[48:],payload)
+    return
+}
+
+billing_code :: proc(identity:^Identity,server:Key,now:time.Time,
+                     buffer:^[BILLING_CODE_SIZE]u8) -> string {
+    data:[BILLING_CODE_SIZE/2]u8
+    copy(data[:],identity.key[:])
+    stamp:=transmute([8]u8)i64le(time.to_unix_nanoseconds(now))
+    copy(data[32:40],stamp[:])
+    crypto.rand_bytes(data[40:56])
+    message:=billing_message(server,data[:56])
+    sig:=sign(identity,message[:])
+    copy(data[56:],sig[:])
+    return hex_text(data[:],buffer[:])
+}
+
+billing_proof :: proc(code:string,server:Key,started,now:i64) ->
+    (key:Key,stamp:i64,nonce:[16]u8,ok:bool) {
+    data:[BILLING_CODE_SIZE/2]u8
+    if !hex_parse(code,data[:]) {return}
+    copy(key[:],data[:32])
+    bytes:[8]u8
+    copy(bytes[:],data[32:40])
+    stamp=i64(transmute(i64le)bytes)
+    if key=={} || stamp<=started || stamp>now || stamp<=now-i64(BILLING_CODE_TTL) {return}
+    copy(nonce[:],data[40:56])
+    sig:Signature
+    copy(sig[:],data[56:])
+    message:=billing_message(server,data[:56])
+    ok=signature_valid(key,message[:],sig)
+    return
+}

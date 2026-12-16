@@ -22,7 +22,7 @@ deployment (`hub.SERVE_USAGE`).
   download slots and Kai connections. A Play echo token lasts five seconds and accepts
   retries from the TCP peer's IP. The UDP probe and reply each occupy 40 bytes.
 - Set `--public-play host:port` to the reachable Play TCP endpoint for browser join codes.
-  Without it, the read-only API at `--http-addr` uses the local Play port on `127.0.0.1`
+  Without it, the Play API at `--http-addr` uses the local Play port on `127.0.0.1`
   for loopback tests. Use `--web-root` for the landing files and `--trusted-proxy` only
   for a proxy that supplies the client address.
 - Uploads are closed by default. Use `--release-allow <key_hex>` for each publisher device
@@ -72,18 +72,28 @@ One USD 12 monthly subscription covers the organization. Members share 100 GiB o
 storage and 20 GiB of hosted cache by default. Free organizations have 5 GiB of storage.
 Roles control repository access independently. Operator grants survive subscription changes.
 
-An admin requests a private session with `mirai kai org checkout <org>`. Keep the result
-private. The payer manages billing in the Polar customer portal. Use `mirai kai org plan <org>`
-to inspect the effective plan. A redirect, email or invitation cannot grant Pro.
+On the hub website choose Upgrade to Pro. In Projects > Team > Account & devices choose
+Copy Kai Pro code on an approved device. Paste it only on the matching hub site, choose an
+organization you administer, and confirm the price on Polar. The CLI equivalent is
+`mirai kai org checkout <org>`. Keep the result private. Use `mirai kai org plan <org>` to
+inspect the effective plan. The payer manages billing in the Polar customer portal.
+
+The signed code names the hub key and expires two minutes after issuance. Keep clocks in sync.
+Login consumes the code and returns only administered organizations and a single checkout
+ticket with the same expiry. The server rechecks device binding, role and plan at checkout.
+Restarting the listener invalidates outstanding codes and tickets. No website session grants
+project access. A redirect, email or invitation cannot grant Pro.
 
 Configure a private monthly product and the following server environment variables.
 
 - `MIRAI_POLAR_ORGANIZATION_ID` and `MIRAI_POLAR_PRODUCT_ID` identify the merchant and product.
 - `MIRAI_POLAR_ACCESS_TOKEN` creates checkouts. Keep its scope to checkout creation.
 - `MIRAI_POLAR_WEBHOOK_SECRET` authenticates a new Standard Webhooks endpoint.
-- Give `--http-addr` a private listener. Forward only POST `/api/v1/billing/webhooks/polar`
-  over HTTPS with the original body, content length and webhook headers. Keep the native
-  Kai port separate. Use Polar API version 2026-10 and subscribe to
+- Give `--http-addr` a private listener. Forward HTTPS POST for `/api/v1/billing/login` and
+  `/api/v1/billing/checkout` with `X-Kai-Billing` from the same site. Disable body logging and
+  caching. Forward POST `/api/v1/billing/webhooks/polar` with the original body, content length
+  and webhook headers. Keep the native Kai port separate. Use Polar API version 2026-10
+  and subscribe to
   `subscription.created`, `subscription.updated`, `subscription.active`, `subscription.canceled`,
   `subscription.uncanceled`, `subscription.revoked`, `subscription.past_due`, `subscription.paused`,
   `subscription.resumed`, `order.paid` and `order.refunded`.

@@ -222,3 +222,76 @@ vm.runInNewContext(require("node:fs").readFileSync("play.js","utf8"),context);
 })().catch(e => { console.error(e); process.exitCode=1; });
 """
     subprocess.run(["node", "-e", script, route], check=True, cwd=WEB, timeout=10)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="JavaScript runtime unavailable")
+def test_self_service_checkout():
+    assert 'src="/billing.js"' in HTML and 'id="upgrade"' in HTML
+    assert "Copy Kai Pro code" in HTML and "Continue to Polar" in HTML
+    assert "log_skip @billing" in CADDY and "/billing.js" in CADDY
+    for action in ("login", "checkout", "webhooks/polar"):
+        assert f"/api/v1/billing/{action}" in CADDY
+    js = (WEB / "billing.js").read_text()
+    assert not re.search(r"localStorage|sessionStorage|cookie|indexedDB|innerHTML|console\.", js)
+    script = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const js = require("fs").readFileSync("billing.js", "utf8");
+async function exercise(scenario) {
+  const elements = {};
+  const element = id => elements[id] ??= {
+    validity: {valid: true}, focus(){}, setAttribute(){},
+    add(x){this.items.push(x)}, remove(){this.items.shift()},
+    replaceChildren(){this.items = []; this.value = ""}
+  };
+  const calls = [], links = [];
+  const ticket = "f".repeat(64), id = "a".repeat(32);
+  const url = scenario === "bad" ? "https://polar.sh.example.com/pay"
+    : scenario === "sandbox" ? "https://sandbox.polar.sh/pay" : "https://polar.sh/pay";
+  const orgs = [{name:"Already covered", pro:true, id:"b".repeat(32)}];
+  if (scenario !== "covered") orgs.push({name:"<name>", pro:false, id});
+  vm.runInNewContext(js, {
+    document:{getElementById:element}, window:{addEventListener(){}},
+    location:{pathname:"/", assign:link=>links.push(link)},
+    URL, AbortController, Option:class {constructor(text,value){Object.assign(this,{text,value})}},
+    async fetch(path, init){
+      assert.equal(init.method,"POST");
+      assert.equal(init.headers["X-Kai-Billing"],"1");
+      assert.equal(init.credentials,"omit");
+      assert.equal(init.redirect,"error");
+      calls.push([path,init.body]);
+      return {ok:scenario!=="expired",status:403,
+              json:async()=>({ticket,orgs,url,sandbox:scenario==="sandbox"})};
+    }
+  });
+  const event = {preventDefault(){}};
+  const wait = () => new Promise(resolve=>setImmediate(resolve));
+  const code = element("billing-code"), org = element("organization");
+  element("upgrade").onclick();
+  code.value = "c".repeat(240);
+  element("connect").onsubmit(event);
+  await wait();
+  assert.equal(code.value,"");
+  assert.deepEqual(calls,[["/api/v1/billing/login","c".repeat(240)]]);
+  assert.equal(element("checkout").disabled,true);
+  if (scenario === "expired" || scenario === "covered") {
+    assert.match(element("billing-status").textContent,/expired|already have/);
+    element("choose").onsubmit(event);
+    assert.equal(calls.length,1);
+    return;
+  }
+  assert.equal(org.items[1].disabled,true);
+  org.selectedOptions=[org.items[2]];
+  org.value=id;
+  org.onchange();
+  element("choose").onsubmit(event);
+  element("choose").onsubmit(event);
+  await wait();
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[1],["/api/v1/billing/checkout",ticket+id]);
+  assert.deepEqual(links,scenario==="bad"?[]:[url]);
+}
+Promise.all(["live","bad","expired","covered","sandbox"].map(exercise))
+  .catch(error=>{console.error(error);process.exitCode=1});
+"""
+    subprocess.run(["node", "-e", script], check=True, cwd=WEB, timeout=10)

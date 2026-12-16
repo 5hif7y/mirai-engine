@@ -2,6 +2,7 @@ package hub
 
 import "core:crypto/hmac"
 import "core:encoding/base64"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -332,4 +333,58 @@ billing_checkout_settings_and_url :: proc(t:^testing.T) {
         {"https://polar.sh/checkout/example\n",false},
         {"http://sandbox.polar.sh/checkout/example",false},
     }) {testing.expect_value(t,kai.checkout_url_valid(c.url),c.ok)}
+}
+
+@(test)
+billing_web_device_and_checkout_are_single_use :: proc(t:^testing.T) {
+    sv:Server
+    folder:=base.test_folder(t,"billing-web")
+    if !rig_start(t,&sv,folder,{http_addr="127.0.0.1:0",billing=BILLING_TEST}) {return}
+    defer server_stop(&sv)
+    a,b:Machine
+    if !machine_open(t,&a,rig_name(&sv),folder,"admin") {return}
+    defer machine_close(&a)
+    if !machine_open(t,&b,rig_name(&sv),folder,"other") {return}
+    defer machine_close(&b)
+    headers :: "X-Kai-Billing: 1\r\n"
+    buf:[kai.BILLING_CODE_SIZE]u8
+    code:=kai.billing_code(&a.identity,sv.identity.key,time.now(),&buf)
+    play_request(t,&sv,BILLING_LOGIN,code,403,headers)
+    _,e:=remote.account_register(&a.l,"alice","Alice","PC")
+    if !testing.expect_value(t,e,kai.Error.None) {return}
+    org,_,_:=rig_org(t,&a)
+    other:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&b.l,other,"Elsewhere","B","PC",sv.operator),
+                         kai.Error.None)
+    for c in ([]struct {server:kai.Key,at:time.Time}{
+        {b.identity.key,time.now()},
+        {sv.identity.key,time.time_add(time.now(),-kai.BILLING_CODE_TTL)},
+        {sv.identity.key,time.time_add(time.now(),time.Minute)},
+    }) {
+        body:=kai.billing_code(&a.identity,c.server,c.at,&buf)
+        play_request(t,&sv,BILLING_LOGIN,body,403,headers)
+    }
+    code=kai.billing_code(&a.identity,sv.identity.key,time.now(),&buf)
+    play_request(t,&sv,BILLING_LOGIN,code,400)
+    play_request(t,&sv,BILLING_LOGIN,code,400,headers+headers)
+    play_request(t,&sv,BILLING_LOGIN,fmt.tprintf("%s0",code),400,headers)
+    buf[200]=buf[200]=='0'?'1':'0'
+    play_request(t,&sv,BILLING_LOGIN,code,403,headers)
+    for i in 0..<3 {
+        code=kai.billing_code(&a.identity,sv.identity.key,time.now(),&buf)
+        data:=play_request(t,&sv,BILLING_LOGIN,code,200,headers)
+        play_request(t,&sv,BILLING_LOGIN,code,403,headers)
+        info:struct {ticket:string,orgs:[]struct {id,name:string,pro:bool},sandbox:bool}
+        if !testing.expect(t,json.unmarshal(transmute([]u8)data,&info,
+            allocator=context.temp_allocator)==nil && len(info.ticket)==64 &&
+            len(info.orgs)==1 && info.sandbox) {return}
+        testing.expect(t,info.orgs[0].id==id_text(org) && info.orgs[0].name=="studio" &&
+                       info.orgs[0].pro==(i==2))
+        if i==1 {
+            testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
+        }
+        request:=fmt.tprintf("%s%s",info.ticket,id_text(i==0?other:org))
+        play_request(t,&sv,BILLING_CHECKOUT,request,i==0?403:409,headers)
+        play_request(t,&sv,BILLING_CHECKOUT,request,403,headers)
+    }
 }

@@ -145,3 +145,18 @@ button:disabled { opacity: .55; cursor: wait }
   button { width: 100% }
   #plans th:last-child { width: 34% }
 }
+#billing {
+  max-width: 38rem;
+  padding: clamp(1rem, 3vw, 1.6rem);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+#billing h3 { margin: 0 0 .8rem }
+#billing button { margin-top: .7rem }
+#billing-status:not(:empty) { color: var(--focus); margin: 1rem 0 0 }
+#billing-status:empty { margin: 0 }
+#billing select { margin-bottom: .5rem }
+#billing button:disabled { cursor: not-allowed }
+#billing-code { -webkit-text-security: disc }
+#code-note { font-size: .875rem; color: var(--muted); margin-bottom: .35rem }

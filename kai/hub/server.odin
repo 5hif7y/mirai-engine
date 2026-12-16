@@ -694,7 +694,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     org:=kai.read_value(r,kai.Org_Id)
     if kind==.Org_Checkout {
         if !whole(r) {return false}
-        url,e:=billing_checkout_url(sv,se,org)
+        url,e:=billing_checkout_url(sv,se.key,org)
         if e==.Exists {return refuse(se,id,.Exists,"this organization already has Kai Pro")}
         if e==.Missing {return refuse(se,id,.Missing,"checkout is unavailable for this organization")}
         if e!=.None {return settle(se,id,e)}

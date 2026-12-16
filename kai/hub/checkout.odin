@@ -49,10 +49,10 @@ billing_binding :: proc(sv:^Server,org:kai.Org_Id) -> string {
 }
 
 @(private)
-billing_checkout_url :: proc(sv:^Server,se:^Caller,org:kai.Org_Id) ->
+billing_checkout_url :: proc(sv:^Server,key:kai.Key,org:kai.Org_Id) ->
     (link:string,error:authority.Error) {
     o:=authority.org_read(sv.backing,org) or_return
-    if role,_:=authority.org_role(&o,se.key);role!=.Admin {return "",.Unauthorized}
+    if role,_:=authority.org_role(&o,key);role!=.Admin {return "",.Unauthorized}
     cfg:=sv.options.billing
     if cfg.access_token=="" {return "",.Missing}
     plan:=billing_effective_plan(sv,&o,time.to_unix_seconds(time.now())) or_return

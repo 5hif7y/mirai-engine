@@ -399,7 +399,7 @@ Numbered layers; a package only imports lower layers.
   sweep. Embedded SQLite (`third_party/sqlite`) stores accounts, device bindings, friends
   and blocks in `accounts.db`. The hub resolves the signing device to a principal for
   authority checks. Its [Play listener](../kai/hub/play_noise.odin) uses the native Noise
-  transport in `net`. The read-only HTTP API returns the same join code as the host. Both
+  transport in `net`. The read-only Play HTTP API returns the same join code as the host. Both
   transports use the same match service, with durable mutations and an in-memory queue
   of guest routes. Neither `kai/remote` nor the game runtime imports the hub.
   The [object store](../kai/hub/object_store.odin) keeps releases locally or on Cloudflare R2
@@ -408,7 +408,9 @@ Numbered layers; a package only imports lower layers.
   node. Authority documents and SQLite need their own consistent checkpoint.
   The [billing contract](../.agents/skills/mirai-kai/references/server.md#org-plans-and-billing)
   assigns Free or Pro by org ID. The hub verifies Polar Standard Webhooks,
-  deduplicates events and enforces grace, downgrade and relay limits. Public pages are read-only.
+  deduplicates events and enforces grace, downgrade and relay limits. The billing page
+  exchanges a short-lived device signature for a single checkout. The hub resolves the
+  account and checks org administration again before contacting Polar.
 - **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
   as a member or a token's bearer. After a local miss it tries authorized producers over LAN,
   then opt-in WAN, then hosted DDC for Pro. It checks peer object integrity and rejects

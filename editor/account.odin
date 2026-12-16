@@ -255,6 +255,16 @@ account_build :: proc(s:^Session) {
         if i==2 {a.refresh=true} else {a.section=i}
     }
     if a.section==1 {account_friends_build(s,v,now);return}
+    if st:=api_state(s);st==nil || !st.stepping && st.in_call==0 {
+        if kai_action(ctx,"billing_code","Copy Kai Pro code","field","") {
+            _,key,ok:=vcs.server_parse(v.params.server)
+            buf:[vcs.BILLING_CODE_SIZE]u8
+            if ok && platform.clipboard_set(s.app.platform,
+               vcs.billing_code(&t.team.identity,key,time.now(),&buf)) {
+                notify(s,"Paste only on your Kai site. This billing code expires in 2 minutes.")
+            } else {notify(s,"Could not copy a Kai Pro code")}
+        }
+    }
     if a.edit_name {
         kai_field(ctx,"account_display",f.name[:],&f.name_length,"Display name")
         if i:=kai_buttons(s,"account_save",{"Save name","Cancel"});i>=0 {

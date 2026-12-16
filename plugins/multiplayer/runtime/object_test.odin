@@ -2,6 +2,7 @@ package multiplayer
 
 import "core:testing"
 import "mirai:core"
+import scene "mirai:engine/scene"
 import "mirai:host"
 import wire "mirai:net"
 
@@ -16,6 +17,7 @@ Object_World :: struct {
     using world:Test_World,
     using net:Net_Test_Tables,
     taken:core.Table(Net_Test_Object),
+    anchors:core.Table(scene.Mover_State),
 }
 
 // An entity with a component declared replicated="object" and no Replicate
@@ -44,6 +46,11 @@ an_entity_with_a_replicated_object_component_reaches_a_client :: proc(t:^testing
     core.add(&server.identities,cell,core.Id{9})
     core.add(&server.transforms,cell,core.TRANSFORM_IDENTITY)
     core.add(&server.taken,cell,Net_Test_Object{count=2})
+    anchor:=scene.Mover_State{
+        origin=core.TRANSFORM_IDENTITY,anchor_tick=12,segment=1,progress=17,
+        status=.Playing,destination=2,directed=true,triggered=true,
+    }
+    core.add(&server.anchors,cell,anchor)
     core.settle(&info,server,nil)
     network:wire.Sim_Network
     if !testing.expect(t,wire.sim_network_init(&network,{seed=9,endpoints=2,packets=1024})) {return}
@@ -74,10 +81,14 @@ an_entity_with_a_replicated_object_component_reaches_a_client :: proc(t:^testing
             testing.expect(t,found && count==2,"the client has the entity with its component")
             config,replicated:=core.get(&server.objects,cell)
             testing.expect(t,replicated && config.audience==.Always && config.simulation==.Server)
+            testing.expect(t,core.count(&client.anchors)==1 && core.at(&client.anchors,0)==anchor)
+            anchor.anchor_tick,anchor.status,anchor.progress=45,.Paused,50
+            core.edit(&server.anchors,cell)^=anchor
             core.edit(&server.taken,cell).count=3
         case 89:
             count,_:=taken(client)
             testing.expect_value(t,count,u32(3))
+            testing.expect(t,core.count(&client.anchors)==1 && core.at(&client.anchors,0)==anchor)
         }
         core.settle(&info,server,nil)
         server_publish(&sessions[0],core.world_ref(server,&info),&outbox,u32(tick))

@@ -130,6 +130,8 @@ sub_fixed :: proc(world,shared,editor,application:rawptr) {
         hull,_:=core.get(&w.transforms,end.hull)
         core.edit(&w.move_inputs,e).move=mm.quat_rotate(hull.rotation,{push,0,0})
     }
+    // Exercise a correction at cruise even when both ends predict the same support motion.
+    if w.network.role==.Server && w.time.tick==270 {loco.set_jump_scale(&w.wishes,e,0.75)}
     loco.locomotion_prepare(core.read(&w.characters),core.read(&w.colliders),&w.states,&w.moves,
         core.read(&w.remotes),core.read(&w.walks),core.read(&w.flights),core.read(&w.swims),
         &w.wishes,w.time,&end.problems)
@@ -362,6 +364,8 @@ a_diver_walks_a_turning_submarine_and_swims_out_and_back_under_latency :: proc(t
     testing.expect(t,walked>2 && abs(samples[0][400].local.x)<0.03)
     testing.expectf(t,eye_error<0.001,"first-person eye lag %v m",eye_error)
     stats:=ends[1].session.stats
+    corrected,_:=core.get(&ends[1].w.states,ends[1].diver)
+    testing.expect_value(t,corrected.jump_scale,f32(0.75))
     testing.expectf(t,stats.resimulated>start.resimulated && stats.placed==start.placed,
         "replays %v, placed %v",stats.resimulated-start.resimulated,stats.placed-start.placed)
     for &end,i in ends {

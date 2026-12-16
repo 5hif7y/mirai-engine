@@ -121,7 +121,7 @@ SUN_FADE_STEPS :: 256
 
 // A sphere of radius, drawn out into a tube of length along +X of its entity.
 // The scale of the entity sizes neither.
-@(component,description="Lights all around from a sphere, or from a tube along its +X when it has a length.")
+@(component,shared,description="Lights all around from a sphere, or from a tube along its +X when it has a length.")
 Point_Light :: struct {
     color:[3]f32 `mirai:"color"`,
     intensity:f32 `mirai:"min=0,unit=cd"`,
@@ -136,7 +136,7 @@ Point_Light :: struct {
 POINT_LIGHT_DEFAULT :: Point_Light{color={1,0.92,0.8},intensity=1000,range=20,radius=0.05,shadows=true,indirect=1,scattering=1} // a 1000 W bulb
 
 // A point light that lights a cone around -Z of its entity.
-@(component,description="Lights a cone in front of it, from a sphere, or from a tube along its +X when it has a length.")
+@(component,shared,description="Lights a cone in front of it, from a sphere, or from a tube along its +X when it has a length.")
 Spot_Light :: struct {
     color:[3]f32 `mirai:"color"`,
     intensity:f32 `mirai:"min=0,unit=cd"`,
@@ -155,7 +155,7 @@ SPOT_LIGHT_DEFAULT :: Spot_Light{color={1,0.92,0.8},intensity=5000,range=20,radi
 
 // The unit square of its entity, x by y; it lights the side its -z faces, so
 // a larger one gives more light.
-@(component,description="Lights from the unit square of its entity, on the side -Z faces. Its scale sizes it.")
+@(component,shared,description="Lights from the unit square of its entity, on the side -Z faces. Its scale sizes it.")
 Rect_Light :: struct {
     color:[3]f32 `mirai:"color"`,
     luminance:f32 `mirai:"min=0,unit=nit"`,

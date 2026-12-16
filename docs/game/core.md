@@ -13,6 +13,7 @@ description: Core of a Mirai game in Odin - project layout, components, storages
 - [Layout](#layout), [data](#data), [functions](#functions), [phases](#phases).
 - [Waits](core/waiting.md), [execution order, requests and events](core/wiring.md).
 - [Prefabs](core/prefabs.md) and [gameplay helpers](core/gameplay.md).
+- [Signals, switches and moving platforms](core/signals.md).
 - [Records](core/records.md), [inventory and crafting](core/inventory.md), [saves](core/saves.md).
 - Characters: [character](character.md); scenes, light: [world](world.md); ids: [assets](assets.md).
 

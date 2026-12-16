@@ -69,6 +69,8 @@ for an entity or a stable nonzero key for an instance. Events and state carry bo
 The `templates/game` wall is an example: hold `E` at it to shatter it (`game_shatter`), and the HUD
 says so (`game_prompt`).
 
+For a lever that drives a lift or lights, see [signals and movers](signals.md).
+
 ## Debug drawing
 
 Receive `^render.Debug_Draw` from `mirai:engine/render` in a step of any package and submit a

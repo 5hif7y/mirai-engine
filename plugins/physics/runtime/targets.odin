@@ -115,6 +115,9 @@ physics_section_holds :: proc(state:^Physics_State,marks:^core.Table(scene.Secti
 // where it was made, and heading for the pose when it follows.
 @(private)
 target_made :: proc(s:^Sync,l:^Link,e:core.Entity) {
+    if h:=held_of(s.state,e);l.kind==.Body && h!=nil && .Mover in h.by {
+        sim.body_hold(&s.state.world,l.body,true)
+    }
     target,on:=core.get(s.targets,e)
     if !on {return}
     h:=held_take(s.state,e)

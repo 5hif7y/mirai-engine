@@ -1,0 +1,106 @@
+package scene
+
+import "mirai:core"
+
+Signal_Action :: enum u8 {Activate,Deactivate,Toggle,Reset}
+Signal_Event :: enum u8 {
+    On_Interacted,
+    On_Entered,
+    On_Exited,
+    On_Started,
+    On_Point_Reached,
+    On_Completed,
+    On_Reset,
+}
+
+// Libraries declare their own receiver ids alongside the components they drive.
+@(names="SIGNAL_")
+Signal_Component :: distinct u8
+SIGNAL_ANY :: Signal_Component(0)
+SIGNAL_MOVER :: Signal_Component(1)
+
+Signal_Output :: struct {
+    event:Signal_Event,
+    target:core.Entity, // an empty slot has no target
+    component:Signal_Component,
+    action:Signal_Action,
+    indexed:bool, // Activate a specific point, including point zero
+    index:i32,
+}
+
+@(component,description="Actions sent to individual entities when an event occurs here.")
+Signals :: struct {
+    outputs:[16]Signal_Output,
+}
+
+Signal :: struct {
+    source,target:core.Entity,
+    component:Signal_Component,
+    action:Signal_Action,
+    index:i32, // -1 for ordinary activation
+}
+
+@(storage,queue)
+Signal_Requests :: struct {using queue:core.Queue(Signal)}
+
+@(storage)
+Signal_Events :: struct {using queue:core.Events(Signal)}
+
+SIGNALS_PER_TICK :: 1024
+
+signal :: proc(requests:^Signal_Requests,target:core.Entity,action:Signal_Action,index:i32=-1,
+               component:=SIGNAL_ANY,source:=core.NONE) -> bool {
+    if requests==nil {return false}
+    if target==core.NONE || action>max(Signal_Action) || index< -1 ||
+       index>=0 && action!=.Activate {
+        core.refuse(&requests.queue)
+        return false
+    }
+    if cap(requests.items)==0 && reserve(&requests.items,SIGNALS_PER_TICK)!=nil {
+        requests.dropped+=1
+        return false
+    }
+    dropped:=requests.dropped
+    core.offer(&requests.queue,Signal{source,target,component,action,index})
+    return dropped==requests.dropped
+}
+
+emit :: proc(requests:^Signal_Requests,bindings:^core.Table(Signals,$A),source:core.Entity,
+             event:Signal_Event) {
+    row:=core.row_of(bindings,source)
+    if row<0 {return}
+    for output in bindings.values[row].outputs {
+        if output.event!=event || output.target==core.NONE {continue}
+        signal(requests,output.target,output.action,output.index if output.indexed else -1,
+               output.component,source)
+    }
+}
+
+// Every receiver gets the same ordered batch through its own event cursor. Outputs produced
+// while reacting to the batch wait until the next tick, even for a binding back to its source.
+@(step="fixed",stage="apply")
+signals_dispatch :: proc(requests:^Signal_Requests,events:^Signal_Events,
+    bindings:^core.Table(Signals,.Read),uses:core.Ref(Interaction_Events),
+    entities:core.Ref(core.Entities),remotes:^core.Table(core.Remote,.Read),problems:^core.Problems,
+) {
+    for use in uses.items {
+        if use.kind==.Completed && core.owned(remotes,use.target) {
+            emit(requests,bindings,use.target,.On_Interacted)
+        }
+    }
+    if len(requests.items)==0 && requests.refused==0 && requests.dropped==0 {return}
+    core.queue_serve(&requests.queue,SIGNALS_PER_TICK,problems,"scene.signals","signals",
+                     "SIGNALS_PER_TICK","use a target and an optional nonnegative Activate index")
+    batch:=core.take(&requests.queue)
+    if cap(events.items)==0 && reserve(&events.items,SIGNALS_PER_TICK*2)!=nil {
+        core.report(problems,core.NONE,"scene.signals","out of memory for signal events")
+        return
+    }
+    for item in batch {
+        if !core.alive(entities.ptr,item.target) || !core.owned(remotes,item.target) {continue}
+        if !core.events_push(&events.queue,item,cap(events.items)) {
+            core.report(problems,item.target,"scene.signals","too many signals per frame")
+            break
+        }
+    }
+}

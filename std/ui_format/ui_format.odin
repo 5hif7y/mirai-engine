@@ -71,6 +71,21 @@ Anim_Kind :: enum u8 {
 TREE_DEPTH :: 32       // nodes one inside another
 TREE_CLIP_TRACKS :: 16 // tracks of one clip
 
+FONT_REGULAR  :: 0
+FONT_MEDIUM   :: 1
+FONT_SEMIBOLD :: 2
+FONT_MONO     :: 3
+
+builtin_font :: proc "contextless" (name:string) -> (index:u8,ok:bool) {
+    switch name {
+    case "regular":  return FONT_REGULAR,true
+    case "medium":   return FONT_MEDIUM,true
+    case "semibold": return FONT_SEMIBOLD,true
+    case "mono":     return FONT_MONO,true
+    }
+    return 0,false
+}
+
 FONT_CAPACITY :: 16 // fonts of a context
 // A style whose text has a font of FONT_TREE or more takes the font of row
 // font-FONT_TREE of the fonts of its file; a lower one, that font of the context.

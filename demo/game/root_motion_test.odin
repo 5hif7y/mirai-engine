@@ -114,7 +114,7 @@ root_motion_walks_and_turns_a_physical_character_and_leaves_other_bodies_as_they
     characters:anim.Character_Assets;defer anim.character_assets_free(&characters)
     anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,&characters,&f.skeletons,f.app,nil)
     anim.animation_sample(
-        {core.read(&f.animations),core.read(&f.attachments),core.read(&progress),nil,&f.played,
+        {core.read(&f.animations),nil,core.read(&f.attachments),core.read(&progress),nil,&f.played,
             &f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),
             core.read(&f.targets),core.read(&f.remotes),{}},
         {&f.requests,&f.events,&f.modifiers,&f.playback,&characters,&f.skeletons,&f.actions,

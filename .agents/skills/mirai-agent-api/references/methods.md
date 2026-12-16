@@ -149,12 +149,17 @@ isolated from the user's Play.
 - `play.step`: advances through real device input (`segments`, `for` as ticks or `"1.5s"`, `until`
   conditions, `trace` with `every`, `drive`/`look_at`).
 - `play.audit` / `scene.audit` & `mirai play audit [--ticks N] [--budget-ms MS] [--explore]
-  [--copy]`:
+  [--copy] [--preset Medium]`:
+  - The CLI sets `play.preset` on the run before exploring or auditing and checks the active
+    preset afterward. A borrowed game keeps that quality until changed or stopped.
   - `total_errors`, `total_warnings` and `total_info` count every finding. The 64 slots in
     `flags` prioritize errors over warnings and warnings over info. `truncated` counts omitted
     findings. Any error makes `passed` false.
   - Summary includes `gpu_ms`, `gpu_used_mb`, `gpu_budget_mb`, `host_memory` and optional
     `camera_player_distance`.
+  - `play.audit` draws and times frames: like `capture`, it waits for the GPU work of other
+    agents' programs before it runs (`mirai locks` names the holder). Memory other open programs
+    hold still lowers `gpu_budget_mb`, so judge `render.vram_spilled` with the card to itself.
   - `Error` flags fail `passed:false`: `render.vram_spilled` (`host_memory > 0`; `Warn` at
     `>= 90%` VRAM budget), `performance.frame_over_budget` when `max(frame_ms, gpu_ms) > 2 * budget`
     (`Warn` above `budget`), `core.report` problems, non-finite transforms, missing shader programs,
@@ -170,6 +175,17 @@ isolated from the user's Play.
   while always returning capture paths and full failing step results). Failed scenarios attach an
   `evidence` bundle (tick, problems, recent history events, state, and `capture_path` when
   `capture_on_fail:true`).
+- Check [audio cues](../../../../docs/game/testing/scenario-audio.md) with
+  `audio.status` (`mixer:true`) and a `play.audio` step after the trigger. Run
+  `play.scenario.run include_step_results=true` or query during an existing Play after
+  `play.audit`. Match the path and tick in `one_shots` with outcome `Played`, or check
+  `voices` for `Playing` and positive `effective_gain`. A passing query alone proves no cue.
+  `audio.snapshot snapshot=pause` previews configured buses in Edit only. Call it without
+  parameters to reset. Headless GPU sessions use dummy output.
+- Network scenarios take `latency_ms`, `jitter_ms` and `loss_percent` per client link.
+  Wait for a replicated seat before driving. Inspect failed `evidence.peer` and
+  `recent_events`. Use `mirai play test . --packaged --clients 2 --ticks 120` to check the
+  shipped server and game over UDP.
 - `play.ui`: `rect` is in window points for screens (draw a window frame after an offscreen capture
   before clicking those coordinates); `node=<name>` implies `detail:true`.
 - `play.history` & `play.seek`: non-networked runs (or last stopped user Play). `trace`,

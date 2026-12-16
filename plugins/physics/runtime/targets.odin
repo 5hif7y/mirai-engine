@@ -15,7 +15,7 @@ import mm "mirai:std/math"
 // its pose after every step (step_followed), so neither its own move nor what
 // it touches takes it away from what the other owner shows. A body that was not made yet
 // is made at the pose, with the velocities of its target (target_made). An
-// entity with a parent is left to its parent.
+// interpolated character follows its local target in the frame of its stepped parent.
 @(step="fixed",loops="game",stage="begin")
 physics_pose_targets :: proc(
     state:^Physics_State,targets:^core.Table(core.Pose_Target,.Read),transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),
@@ -34,28 +34,52 @@ physics_pose_targets :: proc(
             h.placed=0
         }
     }
+    // A correction to the deck and to a walker on it can arrive in either row order.
+    children:=c
+    has_children:=false
     for row in core.each_changed(targets,&c) {
         e:=core.entity_at(targets,row)
-        if core.has(parents,e) || !core.has(rigids,e) && !core.has(characters,e) && !proxied(state,e) {continue}
-        target:=core.at(targets,row)
-        local:=core.edit(transforms,e)
-        if local==nil {continue}
-        rotation:=target.rotation==0?mm.QUAT_IDENTITY:linalg.normalize(target.rotation)
-        local.scale=target.scale
-        l:=link_find(state,e)
-        if l==nil || !state.ready || !link_made(state,l) {
-            local.position,local.rotation=target.position,rotation
+        if core.has(parents,e) {
+            has_children||=core.has(characters,e)
             continue
         }
-        link_touch(state,l)
-        h:=held_take(state,e)
-        if h==nil {continue}
-        if h.placed!=target.placed {
-            h.placed=target.placed
-            target_place(state,l,e,local,target.position,rotation,target.linear,target.angular,target.rest)
+        if core.has(rigids,e) || core.has(characters,e) || proxied(state,e) {
+            target_take(state,e,core.at(targets,row),transforms,parents,rigids)
         }
-        target_follow(state,h,l,e,target,rigids)
     }
+    if !has_children {return}
+    for row in core.each_changed(targets,&children) {
+        e:=core.entity_at(targets,row)
+        if core.has(parents,e) && core.has(characters,e) {
+            target_take(state,e,core.at(targets,row),transforms,parents,rigids)
+        }
+    }
+}
+
+@(private)
+target_take :: proc(
+    state:^Physics_State,e:core.Entity,target:core.Pose_Target,transforms:^core.Table(core.Transform),
+    parents:^core.Table(core.Parent,.Read),rigids:^core.Table(Rigid_Body,.Read),
+) {
+    local:=core.edit(transforms,e)
+    if local==nil {return}
+    rotation:=target.rotation==0?mm.QUAT_IDENTITY:linalg.normalize(target.rotation)
+    local.scale=target.scale
+    l:=link_find(state,e)
+    if l==nil || !state.ready || !link_made(state,l) {
+        local.position,local.rotation=target.position,rotation
+        return
+    }
+    link_touch(state,l)
+    h:=held_take(state,e)
+    if h==nil {return}
+    if h.placed!=target.placed {
+        h.placed=target.placed
+        local.position,local.rotation=target.position,rotation
+        pose:=target_world(transforms,parents,e,{target.position,rotation})
+        target_place(state,l,pose,target.linear,target.angular,target.rest)
+    }
+    target_follow(state,h,l,e,target,rigids)
 }
 
 // What its section holds (scene.Section_Held on an entity that is on: a body a
@@ -130,18 +154,29 @@ link_made :: proc(state:^Physics_State,l:^Link) -> bool {
 }
 
 @(private)
-target_place :: proc(state:^Physics_State,l:^Link,e:core.Entity,local:^core.Transform,position:[3]f32,rotation:mm.Quat,linear,angular:[3]f32,rest:bool) {
+target_world :: proc(
+    transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),
+    e:core.Entity,local:sim.Transform,
+) -> sim.Transform {
+    parent,has:=core.get(parents,e)
+    if !has {return local}
+    frame,_:=core.world_of(transforms,parents,parent.entity)
+    return {mm.transform_point(frame,local.p),linalg.normalize(frame.rotation*local.q)}
+}
+
+@(private)
+target_place :: proc(
+    state:^Physics_State,l:^Link,pose:sim.Transform,linear,angular:[3]f32,rest:bool,
+) {
     world:=&state.world
     state.stats.teleports+=1
     if l.kind==.Character {
         body:=sim.character_body(world,l.character)
-        sim.character_set_position(world,l.character,position)
-        sim.character_set_rotation(world,l.character,rotation)
+        sim.character_set_position(world,l.character,pose.p)
+        sim.character_set_rotation(world,l.character,pose.q)
         sim.body_set_linear_velocity(world,body,linear)
-        local.position,local.rotation=position,sim.body_rotation(world,body)
     } else {
-        at:=link_body_pose(l,{position,rotation})
-
+        at:=link_body_pose(l,pose)
         same:=!pose_differs(sim.body_transform(world,l.body),at)
         if rest && sim.body_type(world,l.body)==.Dynamic {
             if !same || sim.body_is_awake(world,l.body) {sim.body_rest(world,l.body,at.p,at.q)}
@@ -149,7 +184,6 @@ target_place :: proc(state:^Physics_State,l:^Link,e:core.Entity,local:^core.Tran
             sim.body_set_transform(world,l.body,at.p,at.q)
             sim.body_set_velocity(world,l.body,linear,angular)
         }
-        local.position,local.rotation=position,rotation
     }
 }
 
@@ -157,15 +191,17 @@ target_place :: proc(state:^Physics_State,l:^Link,e:core.Entity,local:^core.Tran
 // velocity: after the step, so what the step did to it is undone. It looks
 // at what is held, not at every body.
 @(private)
-step_followed :: proc(state:^Physics_State) {
+step_followed :: proc(s:^Sync) {
+    state:=s.state
     world:=&state.world
     for h,at in state.held.values {
         e:=state.held.entities[at]
         if .Target not_in h.by {continue}
         l:=link_find(state,e)
         if l==nil || l.kind!=.Character || !sim.character_valid(world,l.character) {continue}
-        sim.character_set_position(world,l.character,h.pose[.Target].p)
-        sim.character_set_rotation(world,l.character,h.pose[.Target].q)
+        pose:=target_world(s.transforms,s.parents,e,h.pose[.Target])
+        sim.character_set_position(world,l.character,pose.p)
+        sim.character_set_rotation(world,l.character,pose.q)
         sim.body_set_linear_velocity(world,sim.character_body(world,l.character),h.linear)
     }
 }

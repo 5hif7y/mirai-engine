@@ -167,6 +167,48 @@ ui_backdrop :: proc(r:^Renderer,cmd:^rhi.Command_List,s:Ui_Surface,input:rhi.Tex
     return source
 }
 
+// Only a newly drawn stream needs a readback. A turn stamp makes this
+// independent of draw order, repeated triangles and animated layer revisions.
+// The fragment shader determines visibility and the actual sampling footprint.
+@(private)
+ui_feedback :: proc(r:^Renderer,vertices:[]Ui_Vertex,shapes:[]Ui_Shape) {
+    t:=&r.textures.residency
+    if !t.recording {return}
+    image :: proc(t:^Texture_Residency,entry:u32) {
+        index:=int(entry)-TEXTURE_RESERVED
+        if index<0 || index>=len(t.streams) {return}
+        stream:=&t.streams[index]
+        if stream.levels==0 || stream.ui_turn==t.turn {return}
+        if stream.ui_turn==0 || stream.ui_turn+1<t.turn {t.changed=max(t.changed,t.turn)}
+        stream.ui_turn=t.turn
+    }
+    for at:=0;at<len(vertices);at+=3 {
+        material:=vertices[at].material
+        if material&UI_MATERIAL_PREVIEW_BIT!=0 {continue}
+        if material&UI_MATERIAL_IMAGE_BIT!=0 {
+            image(t,material&~UI_MATERIAL_IMAGE_BIT)
+        } else if material&UI_MATERIAL_SHAPE_BIT!=0 {
+            index:=int(material&~UI_MATERIAL_SHAPE_BIT)
+            if index>=len(shapes) || !(shapes[index].params.y>2.5) {continue}
+            image(t,transmute(u32)shapes[index].params.x & (UI_MATERIAL_IMAGE_BIT-1))
+        } else if material&UI_MATERIAL_PROGRAM_BIT!=0 {
+            index:=int(material&~UI_MATERIAL_PROGRAM_BIT)
+            if index>=len(shapes) {continue}
+            shape:=&shapes[index]
+            if plus_one:=transmute(u32)shape.stroke.y;plus_one!=0 {image(t,plus_one-1)}
+            id:=transmute(u32)shape.stroke.x
+            if id==0 {continue}
+            if program:=program_of_id(r,id);program!=nil && program.domain==.Ui {
+                for p in program.parameters {
+                    if p.kind==.Texture && p.offset<size_of(shape.params) {
+                        image(t,transmute(u32)shape.params[p.offset/4])
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Records the screen layers into the pass of the LDR target: points span the
 // target, and scale is its pixels per point.
 @(private)
@@ -193,6 +235,8 @@ ui_layers_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,s:Ui_Surface,slot:int,w
             // The depth of the scene and the views of its pixels, which only a panel in the world reads.
             rhi.cmd_bind_texture(cmd,SLOT_PASS3,r.font)
             rhi.cmd_bind_texture(cmd,SLOT_VIEWS,r.dummy_views)
+            textures_feedback_bind(r,cmd)
+            ui_feedback(r,layer.vertices[:count],layer.shapes[:shape_count])
             pipeline=r.pipelines[.Ui]
             ui_programs_draw(r,cmd,&r.pipelines[.Ui],layer.vertices,base,0,count,&pipeline)
             bound=false
@@ -246,9 +290,11 @@ ui_layers_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,s:Ui_Surface,slot:int,w
                     rhi.cmd_bind_texture(cmd,SLOT_PASS2,thumbnails)
                     rhi.cmd_bind_texture(cmd,SLOT_PASS3,r.font)
                     rhi.cmd_bind_texture(cmd,SLOT_VIEWS,r.dummy_views)
+                    textures_feedback_bind(r,cmd)
                     bound=true
                 }
                 set_params(cmd,&params)
+                ui_feedback(r,layer.vertices[first:][:vertices],layer.shapes[:shape_count])
                 ui_programs_draw(r,cmd,&r.pipelines[.Ui],layer.vertices,base,first,vertices,&pipeline)
             }
         }
@@ -287,6 +333,7 @@ world_panels_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,t:^Targets,slot:int,
             rhi.cmd_bind_texture(cmd,SLOT_PASS2,thumbnails)
             rhi.cmd_bind_texture(cmd,SLOT_PASS3,t.linear_depth)
             rhi.cmd_bind_texture(cmd,SLOT_VIEWS,t.views if t.views!=0 else r.dummy_views)
+            textures_feedback_bind(r,cmd)
             bound=true
         }
         right,down:=panel.right,panel.down
@@ -302,6 +349,7 @@ world_panels_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,t:^Targets,slot:int,
             down={down.x,down.y,down.z,panel.pivot.y},
         }
         set_params(cmd,&params)
+        ui_feedback(r,panel.vertices[:count],panel.shapes[:shape_count])
         ui_programs_draw(r,cmd,&r.pipelines[.Ui_World],panel.vertices,base,0,count,&pipeline)
     }
 }

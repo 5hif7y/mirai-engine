@@ -35,6 +35,10 @@ a duration, written once on the clip, so retiming the clip moves them. The other
 clip of an action are its windows, which arrive as `Span_Begin` and `Span_End` events, `name`
 the span ([events](../animation.md#one-event-loop)).
 
+A second rig with `Synced_Rig` enabled follows its `master` on the same tick for actions they
+share by name. Each uses its own clip speed and the master's elapsed seconds, scaled by its
+`Own_Pace` for `Own` actions or in world seconds for `World` actions. A pause holds both rigs.
+
 ### Suppress layers during a span
 
 An action's `suppress_layers` applies throughout the action. To release the feet and IK just

@@ -49,14 +49,15 @@ texture_levels_from :: proc(whole: Texture_Data, first: int, kept: ^[dynamic][dy
 // Each read gives only the levels a texture lacks; the renderer copies the
 // others, and gives levels up alone.
 @(private = "file")
-feedback_settle :: proc(t: ^testing.T, r: ^Renderer, camera: Camera, textures: []Texture_Data, loc := #caller_location) {
+feedback_settle :: proc(t: ^testing.T, r: ^Renderer, frame: Frame_Desc, textures: []Texture_Data, loc := #caller_location) {
 	kept: [dynamic][dynamic][]u8
 	defer {
 		for levels in kept {delete(levels)}
 		delete(kept)
 	}
 	for _ in 0 ..< 48 {
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error, loc = loc)
+		for &layer in frame.ui {layer.revision += 1}
+		testing.expect(t, renderer_frame(r, frame), r.error, loc = loc)
 		busy := false
 		for upload in r.textures.residency.uploads {busy ||= upload.active}
 		if textures_update(r) == 0 && !busy {return}
@@ -157,7 +158,7 @@ texture_feedback_keeps_every_level_the_image_reads :: proc(t: ^testing.T) {
 			}
 			testing.expect_value(t, stream.top, 0)
 			before := feedback_image(t, r, c.camera)
-			feedback_settle(t, r, c.camera, textures)
+			feedback_settle(t, r, {camera = c.camera}, textures)
 			after := feedback_image(t, r, c.camera)
 			testing.expectf(t, stream.shown, "%s, %s: the frames sample the texture", sampler, c.name)
 			testing.expectf(t, c.name != "far" || stream.top > 0, "%s, %s: it keeps every level", sampler, c.name)
@@ -207,7 +208,7 @@ texture_feedback_asks_nothing_for_unseen_or_covered_surfaces :: proc(t: ^testing
 	}, true))
 	scene_set_environment(r, {}, {sky = {0, 0, 0.2}})
 	camera := Camera{position = {0, 1, 1}, forward = {0, -1, -1}, up = {0, 1, 0}, fov_y = 30, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	feedback_settle(t, r, camera, {unseen_whole, covered_whole})
+	feedback_settle(t, r, {camera = camera}, {unseen_whole, covered_whole})
 	streams := r.textures.residency.streams[:]
 	testing.expectf(t, !streams[unseen - 1].shown && int(streams[unseen - 1].top) == tail, "the unseen texture asks for nothing: from %d", streams[unseen - 1].top)
 	testing.expectf(t, !streams[covered - 1].shown && int(streams[covered - 1].top) == tail, "the texture of a surface hidden whole asks for nothing: from %d", streams[covered - 1].top)
@@ -247,7 +248,7 @@ texture_feedback_takes_turns :: proc(t: ^testing.T) {
 	far := Camera{position = {0, 30, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	near := far
 	near.position.y = 1.5
-	feedback_settle(t, r, far, wholes[:])
+	feedback_settle(t, r, {camera = far}, wholes[:])
 	renderer_pipelines_wait(r)
 	res := &r.textures.residency
 	streams := res.streams[:]
@@ -318,12 +319,62 @@ texture_feedback_takes_hostile_sizes :: proc(t: ^testing.T) {
 	materials_set(r, materials[:])
 	testing.expect(t, scene_update(r, 0, instances[:], true))
 	camera := Camera{position = {0, 3, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 90, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	feedback_settle(t, r, camera, wholes[:])
+	feedback_settle(t, r, {camera = camera}, wholes[:])
 	for &stream in r.textures.residency.streams[:len(sizes)] {
 		first, last := texture_level_range(&stream, texture_limits(r).max_size)
 		testing.expectf(t, !math.is_nan(stream.lod) && int(stream.top) >= first && int(stream.top) <= last, "%v: from level %d of %d to %d", stream.size, stream.top, first, last)
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// Each new UI surface appears after the previous capture settled. Only the
+// HUD changes revision. The mesh keeps its draw list throughout promotion.
+@(test)
+ui_feedback_promotes_images_from_one_texel_on_every_surface :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 128, 128, feedback_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	images: [3]Texture_Handle
+	wholes: [3]Texture_Data
+	defer for &whole in wholes {texture_data_destroy(&whole)}
+	for &image, i in images {
+		image, wholes[i] = noise_texture(t, r, 128, 128, 7)
+		if !testing.expect_value(t, image, Texture_Handle(i + 1)) {return}
+	}
+	target, ok := ui_texture_add(r, 128, 128, "mesh panel")
+	if !testing.expect(t, ok, r.error) {return}
+	defer ui_texture_remove(r, target)
+	frame := Frame_Desc{camera = PANEL_CAMERA, offscreen = true, streamed = true}
+	feedback_settle(t, r, frame, wholes[:])
+	hud := quad(0, 0, 128, 128, {1, 1, 1, 1}, ui_image(r, images[0]))
+	mask := quad(0, 0, 100, 100, {1, 1, 1, 1}, UI_MATERIAL_SHAPE_BIT)
+	program := quad(0, 0, 128, 128, {1, 1, 1, 1}, UI_MATERIAL_PROGRAM_BIT)
+	for &v in mask {v.uv = v.position.xy}
+	for &v in program {v.uv = v.position.xy}
+	layers := []Ui_Layer{{vertices = hud[:]}}
+	panels := []World_Panel{panel(mask[:], {})}
+	panels[0].shapes = {{bounds = {0, 0, 100, 100}, fill = {1, 1, 1, 1},
+		stroke = {0, 0, 1, 1}, params = {transmute(f32)texture_index(r, images[1]), 3, 0, 0}}}
+	mesh := []Ui_Texture_Draw{{texture = target, size = {128, 128}, layer = {
+		vertices = program[:], draws = {{count = 6}},
+		shapes = {{bounds = {0, 0, 128, 128}, fill = {1, 1, 1, 1}, fill2 = {0, 0, 1, 1},
+			stroke = {0, transmute(f32)(texture_index(r, images[2]) + 1), 0, 0}}},
+	}}}
+	for image, i in images {
+		stream := &r.textures.residency.streams[image - 1]
+		testing.expect_value(t, stream.top, 7)
+		switch i {
+		case 0: frame.ui = layers
+		case 1: frame.panels = panels
+		case 2: frame.ui_textures = mesh
+		}
+		feedback_settle(t, r, frame, wholes[:])
+		testing.expect(t, stream.shown && stream.ui_turn == r.textures.residency.turn)
+		testing.expect_value(t, stream.top, 0)
+	}
+	testing.expect_value(t, textures_update(r), 0)
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 
 // A level leaves 4096 bytes. The next needs 8192 per row. A smaller level

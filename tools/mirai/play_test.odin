@@ -2,14 +2,17 @@ package main
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:editor/api"
 import "mirai:project"
+import "mirai:std/base"
 
-PLAY_TEST_USAGE :: "play test [project] [scenario...] [--rollback] [--timeout S] [--release] [--store folder]"
+PLAY_TEST_USAGE :: "play test [project] [scenario... [--rollback] | --packaged [--clients N] " +
+    "[--ticks N] [--latency MS] [--jitter MS] [--loss PCT]] [--timeout S] [--release] [--store folder]"
 
 // The folder and extension of the scenarios of a project, as the editor reads
 // them (editor/api_play_scenario.odin).
@@ -28,6 +31,9 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     if !taken {return 2}
     remaining,timeout,timeout_problem:=play_timeout_take(rest)
     if timeout_problem!="" {fmt.eprintfln("mirai play test: %s",timeout_problem);return 2}
+    if slice.contains(remaining,"--packaged") {
+        return play_packaged(root,remaining,mode,store_root,timeout.startup)
+    }
     folder:="."
     names:=make([dynamic]string,context.temp_allocator)
     rollback,first:=false,true
@@ -53,12 +59,21 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     defer if !reused {session_close(folder,file,true)}
 
     Step :: struct {method,name:string,passed:bool,tick:u64,result:json.Value,error:string}
-    Report :: struct {path:string,passed:bool,failure:string,tick,rollback_ticks:u64,steps:int,ran:[]Step}
+    Report :: struct {
+        path:string,passed:bool,failure:string,tick,rollback_ticks:u64,steps:int,ran:[]Step,
+        evidence:struct {peer:json.Value,recent_events:[]json.Value},
+    }
     Result :: struct {scenarios:[]Report}
     failed:=0
+    scratch:virtual.Arena
+    defer virtual.arena_destroy(&scratch)
     for path in files {
+        // Requests, HTTP buffers and parsed results live for exactly one scenario.
+        context.temp_allocator=virtual.arena_allocator(&scratch)
+        defer free_all(context.temp_allocator)
         params,_:=json.marshal(struct{path:string,rollback:bool}{path,rollback},allocator=context.temp_allocator)
-        response,err,called:=api.rpc_call(file.port,"play.scenario.run",string(params),1,timeout.rpc_ms,context.allocator)
+        response,err,called:=api.rpc_call(file.port,"play.scenario.run",string(params),1,timeout.rpc_ms,
+            context.temp_allocator,watch={file.pid,session_log_path(folder),"mirai play test"})
         if !called {
             fmt.eprintfln("mirai play test: %s: %s",path,api.error_text(err,context.temp_allocator))
             return 2
@@ -76,6 +91,10 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
         }
         failed+=1
         fmt.printfln("FAIL %s: %s",report.path,report.failure)
+        if report.evidence.peer!=nil || len(report.evidence.recent_events)>0 {
+            evidence,_:=json.marshal(report.evidence,allocator=context.temp_allocator)
+            fmt.printfln("  %s",string(evidence))
+        }
         if len(report.ran)>0 {
             last:=report.ran[len(report.ran)-1]
             if last.error!="" {continue}
@@ -147,4 +166,86 @@ play_audit_uses_the_report_verdict_and_uncapped_counts :: proc(t:^testing.T) {
     testing.expect(t,passed && strings.has_prefix(summary,"PASS demo: 0 errors, 3 warnings;"),summary)
     summary,passed=play_audit_summary(&report,"demo",1,0)
     testing.expect(t,!passed && strings.has_prefix(summary,"FAIL demo: 1 error, 2 warnings;"),summary)
+}
+
+@(test)
+capture_and_audit_request_the_same_graphics_presets :: proc(t:^testing.T) {
+    for preset in ([]string{"Low","Medium","High","Ultra"}) {
+        options,problem:=play_audit_options({"demo","--preset",preset,"--ticks","10"})
+        testing.expect(t,problem=="" && options.preset==preset && options.ticks==10,problem)
+        for of in ([]string{"Scene","Game"}) {
+            request:=capture_request(of,"image.png",1440,900,0,preset)
+            testing.expect(t,request.preset==preset && request.width==1440 && request.height==900)
+        }
+    }
+    for args in ([][]string{{"--preset"},{"--preset","Custom"},{"--preset","Low","--preset","High"}}) {
+        _,problem:=play_audit_options(args)
+        testing.expect(t,problem!="")
+        testing.expect_value(t,cmd_capture("",args),2)
+    }
+}
+
+@(test)
+packaged_play_options_bound_the_peers_and_link :: proc(t:^testing.T) {
+    o,problem:=packaged_options({"demo","--packaged","--clients=3","--ticks","120",
+        "--latency","20","--jitter=10","--loss","2.5"})
+    testing.expect_value(t,problem,"")
+    testing.expect_value(t,o,Packaged_Play{"demo",3,120,20,10,2.5})
+    o,problem=packaged_options({"--packaged"})
+    testing.expect_value(t,problem,"")
+    testing.expect_value(t,o,Packaged_Play{folder=".",clients=1,ticks=60})
+    for args in ([][]string{
+        {"--packaged","--packaged"},{"--packaged","--rollback"},{"demo","scenario"},
+        {"--clients","0"},{"--clients=4"},{"--clients=2","--clients=2"},
+        {"--ticks","-1"},{"--ticks=0"},{"--ticks=100001"},{"--latency=10001"},
+        {"--jitter=-1"},{"--loss"},{"--loss=101"},{"--loss=nan"},{"--loss=-1"},
+    }) {
+        _,problem=packaged_options(args)
+        testing.expectf(t,problem!="","accepted %v",args)
+    }
+}
+
+@(test)
+packaged_status_requires_a_clean_handshake_and_continued_connection :: proc(t:^testing.T) {
+    clean :: " role=Client net=Connected connections=0 joined=1 problems=0 refused=0"
+    peer:Packaged_Peer
+    testing.expect(t,packaged_status(&peer,
+        "status tick=0 role=Client net=Connecting connections=0 joined=0 problems=0 refused=0",2,false))
+    testing.expect(t,!peer.ready)
+    testing.expect(t,packaged_status(&peer,"status tick=20"+clean,2,false))
+    testing.expect(t,peer.ready && peer.tick==20)
+    for line in ([]string{
+        "status tick=10"+clean,"status tick=30"+clean+" reason=Denied_Protocol",
+        "status tick=30 role=Client net=Connected connections=0 joined=1 problems=1 refused=0",
+        "status tick=30 role=Client net=Disconnected connections=0 joined=1 problems=0 refused=0",
+        "status tick=30 role=Client net=Connected connections=0 joined=1 problems=0 refused=1",
+        "status tick=?"+clean,"status tick=30","problem net.protocol cannot join",
+    }) {
+        copy:=peer
+        testing.expect(t,!packaged_status(&copy,line,2,false),line)
+    }
+    peer={}
+    for count in ([]int{1,2,1}) {
+        line:=fmt.tprintf("status tick=10 role=Server net=Connected connections=%d "+
+            "joined=%d problems=0 refused=0",count,count)
+        expected:=!peer.ready || count==2
+        testing.expect_value(t,packaged_status(&peer,line,2,true),expected)
+        if expected {testing.expect_value(t,peer.ready,count==2)}
+    }
+}
+
+@(test)
+packaged_reader_waits_for_complete_lines_and_catches_late_problems :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"packaged")
+    if folder=="" {return}
+    path:=fmt.tprintf("%s/status",folder)
+    p:=Packaged_Peer{path=path}
+    first :: "status tick=0 role=Server net=Connected connections=0 joined=0 problems=0 refused=0\n"
+    second :: "status tick=10 role=Server net=Connected connections=1 joined=1 problems=0 refused=0\n"
+    for text,i in ([]string{first+second[:20],first+second,first+second+"problem test broken\n"}) {
+        if !testing.expect(t,os.write_entire_file(path,transmute([]u8)text)==nil) {return}
+        why:=packaged_read(&p,1,true)
+        testing.expect_value(t,why,i==2?"problem test broken":"")
+        testing.expect_value(t,p.ready,i>0)
+    }
 }

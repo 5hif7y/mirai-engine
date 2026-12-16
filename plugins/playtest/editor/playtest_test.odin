@@ -444,6 +444,10 @@ the_audit_flags_what_is_broken_with_its_entity_errors_first :: proc(t:^testing.T
         testing.expect(t,json.unmarshal_string(text,&answer,allocator=context.temp_allocator)==nil,text)
         return
     }
+    // It draws and times frames, so it takes its turn on the GPU as capture does; scene.audit only reads.
+    methods:=&editor.api_state(&f.s).server
+    testing.expect(t,.Draws in api.method_find(methods,"play.audit").flags,"play.audit must wait for the GPU work of others")
+    testing.expect(t,.Draws not_in api.method_find(methods,"scene.audit").flags,"scene.audit must not queue for a frame")
     testing.expect(t,audit(t,f,"play.audit",`{}`).passed,"a sound game passes")
     running:=cast(^Probe_World)editor.run_find(&f.s,0).world
     core.report(host.app_world_storage(&f.app,running,core.Problems),f.hero,"test.broken","The hero is broken: fix it.")

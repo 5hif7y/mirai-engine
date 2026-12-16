@@ -22,15 +22,18 @@ rewind_pose_interpolates_between_ticks_and_not_across_a_teleport :: proc(t:^test
     defer {rewind_history_free(history);free(history)}
     runner,other:=core.Entity(5),core.Entity(9)
     turned:=mm.quat_axis_angle({0,1,0},1)
-    rewind_put(history,100,{runner,{0,0,0},1},{other,{9,0,0},1})
-    rewind_put(history,101,{runner,{1,0,0},turned},{other,{9,0,0},1})
-    rewind_put(history,102,{runner,{50,0,0},turned})
+    rewind_put(history,100,{runner,{0,0,0},1,false},{other,{9,0,0},1,false})
+    rewind_put(history,101,{runner,{1,0,0},turned,false},{other,{9.1,0,0},1,true})
+    rewind_put(history,102,{runner,{50,0,0},turned,false})
 
     // A quarter into tick 100: a quarter of the way to 101.
     position,rotation,ok:=rewind_pose(history,runner,100.25)
     testing.expect(t,ok)
     testing.expectf(t,abs(position.x-0.25)<1e-5,"position %v",position)
     testing.expect(t,rotation!=1 && rotation!=turned)
+    // A marked teleport cuts even a ten-centimetre move.
+    position,_,ok=rewind_pose(history,other,100.5)
+    testing.expect(t,ok && position=={9,0,0})
     // A whole tick is that tick.
     position,_,ok=rewind_pose(history,runner,101)
     testing.expect(t,ok && position=={1,0,0})
@@ -46,7 +49,7 @@ rewind_pose_interpolates_between_ticks_and_not_across_a_teleport :: proc(t:^test
     _,_,ok=rewind_pose(history,other,102)
     testing.expect(t,!ok)
     // A tick the ring wrote over is gone.
-    rewind_put(history,100+slots,{runner,{7,0,0},1})
+    rewind_put(history,100+slots,{runner,{7,0,0},1,false})
     _,_,ok=rewind_pose(history,runner,100)
     testing.expect(t,!ok)
     position,_,ok=rewind_pose(history,runner,f64(100+slots))

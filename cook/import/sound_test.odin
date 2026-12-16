@@ -83,9 +83,14 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
         asset.asset_close(&a)
     }
     // Imported again it is the same asset, with the same coded samples.
+    old:=time.unix(500,0)
+    if len(report.assets)==1 {testing.expect(t,os.change_times(report.assets[0].path,old,old)==nil)}
     again,again_error:=import_sound(path,{documents=folder})
     testing.expect_value(t,again_error.code,Error_Code.None)
+    testing.expect_value(t,len(again.assets),1)
     if len(again.assets)==1 && len(report.assets)==1 {
+        info,stat_error:=os.stat(again.assets[0].path,context.temp_allocator)
+        testing.expect(t,stat_error==nil && info.modification_time==old)
         testing.expect(t,again.assets[0].id==report.assets[0].id)
         a:asset.Asset
         if view,ok:=sound_open(t,again.assets[0],&types,&a);ok {

@@ -38,7 +38,8 @@ renderer_startup_frame :: proc(r: ^Renderer, ui: []Ui_Layer, width, height: u32,
 	slot := int(rhi.frame_number(d) % rhi.MAX_FRAMES_IN_FLIGHT)
 	r.ui_shape_written, r.ui_shape_cache_count, r.ui_vertex_cache_count = 0, 0, 0
 	written := 0
-	drawn := font_record(r, cmd, slot)
+	// Startup images have no streamer. Bind feedback with zero writable entries.
+	drawn := font_record(r, cmd, slot) && textures_feedback_begin(r, cmd, {offscreen = true})
 	if drawn {
 		rhi.cmd_bind_sampler(cmd, SLOT_LINEAR_SAMPLER, r.linear_sampler)
 		rhi.cmd_bind_sampler(cmd, SLOT_POINT_SAMPLER, r.point_sampler)

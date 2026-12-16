@@ -141,6 +141,8 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
         {name="wave",skeleton=SKEL_ID,tracks={{target="Armature/Hips/Spine",property=.Position,keys=move_keys}}},
         {name="aim_up",skeleton=SKEL_ID,tracks={{target="Armature/Hips/Spine",property=.Position,keys=move_keys}}},
         {name="blink",skeleton=SKEL_ID,tracks={{target="Head/@morph/Blink",property=.Float,keys=morph_keys}}},
+        // A reference pose as an import leaves it: no bone moves, so no track.
+        {name="rest",skeleton=SKEL_ID},
     }
     testing.expect_value(t,write_test_anim(fmt.tprintf("%s/hero.anim",assets_dir),&types,ANIM_GOOD_ID,good_clips),Error.None)
 
@@ -171,7 +173,7 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
                 chooser={{clip="walk"}},
                 layers={{clip="wave",reference_clip="idle"}},
                 actions={{clip="wave"}},
-                space_samples={{clip="aim_up"},{clip="blink"}},
+                space_samples={{clip="aim_up"},{clip="blink"},{clip="rest"}},
             },
             want_error="",
         },
@@ -255,6 +257,14 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
     testing.expect_value(t,verify_character_bindings(&good_file,&types,&reg,SKEL_ID),"")
     wrong_skel_reason:=verify_character_bindings(&good_file,&types,&reg,OTHER_SKEL_ID)
     testing.expectf(t,strings.contains(wrong_skel_reason,"no bone tracks matching skeleton"),"wrong target skeleton: got %q",wrong_skel_reason)
+
+    // A library with a clip of no tracks verifies: that clip binds its skeleton at rest.
+    good_anim_path:=fmt.tprintf("%s/hero.anim",assets_dir)
+    good_anim:Asset
+    testing.expect_value(t,asset_load(&good_anim,good_anim_path),Error.None)
+    defer asset_close(&good_anim)
+    testing.expect_value(t,verify(&good_anim,&types,good_anim_path),"")
+    testing.expect_value(t,verify(&good_anim,&types,"",registry=&reg),"")
 
     // Direct .anim offline verify catches mismatched skeleton too.
     bad_anim:Asset

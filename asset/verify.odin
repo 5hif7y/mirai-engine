@@ -100,24 +100,24 @@ verify :: proc(a:^Asset,types:^Types,path:string,registry:^Registry=nil) -> stri
 }
 
 // Whether clip clip_index of anim_view binds at least one bone track to a bone
-// of skel_view. Clips that contain only non-bone tracks (morphs, curves or
-// component fields) are allowed.
+// of skel_view. A clip without bone tracks binds any skeleton: it moves no
+// bone, which stays at rest (an imported reference pose, or only morphs,
+// curves or component fields).
 verify_clip_skeleton_binding :: proc(anim_view:Animation_View,clip_index:int,skel_view:Skeleton_View) -> bool {
     if clip_index<0 || clip_index>=len(anim_view.clips) {return false}
     clip:=anim_view.clips[clip_index]
     if u64(clip.first_track)+u64(clip.track_count)>u64(len(anim_view.tracks)) {return false}
     tracks:=anim_view.tracks[clip.first_track:][:clip.track_count]
-    bone_tracks,matched,other_tracks:=0,0,0
+    bone_tracks:=0
     for &track in tracks {
         target:=base.text_get(track.target[:])
         is_bone:=(track.property==.Position || track.property==.Rotation || track.property==.Scale) &&
             !strings.contains(target,ANIMATION_MORPH_PATH) && !strings.contains(target,ANIMATION_FIELD_PATH)
-        if !is_bone {other_tracks+=1;continue}
+        if !is_bone {continue}
+        if skeleton_bone_index(skel_view.bones,track.target)>=0 {return true}
         bone_tracks+=1
-        if skeleton_bone_index(skel_view.bones,track.target)>=0 {matched+=1}
     }
-    if bone_tracks==0 && other_tracks>0 {return true}
-    return matched>0
+    return bone_tracks==0
 }
 
 // The .anim inherited by a .character's clips when no override is in use.

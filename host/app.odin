@@ -250,6 +250,7 @@ App :: struct {
     time:f32,                 // seconds of the world the next frame shows: the render library sets it
     views:[render.VIEW_CAPACITY]render.Frame_View,
     view_count:int,
+    view_waits:[PLAYER_TILES]u8, // frames in a row the view of each local slot of a split screen had no camera (app_views_set)
     // The camera of each local player in the last frame the screen was split,
     // which stays for the UI of the next one (app_views_set).
     local_cameras:[PLAYER_TILES]render.Camera,

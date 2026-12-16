@@ -276,7 +276,9 @@ events buffer up to 5 s awaiting replica creation. Read with `event_read`.
   `snap_distance`); preserves slowest active half-life until decayed.
 - **`Interpolation`:** Per-object tick snapshot ring; `interpolation_sample` returns `Between`,
   `Before`, or `After` (+ elapsed); `interpolation_entry` iterates oldest-first;
-  `interpolation_spacing` tracks arrival cadence.
+  `interpolation_spacing` is the cadence of the states while they come: a gap up to
+  `CADENCE_REACH` times it counts at once (a state lost or late), a shorter one by eighths; a
+  farther one is rest unless the next is too, and one past `Interpolation_Desc.rest` never counts.
 
 ## Known limits
 

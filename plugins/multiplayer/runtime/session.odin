@@ -75,6 +75,7 @@ Net_Type :: struct {
     type:wire.Type_Id,
     motion:int, // fragment of Motion_State; -1: no simulation moves it
     driver:int, // fragment of Driver_State; -1: it has no Move_Input
+    parent:int, // component index (0..<count) of core.Parent; -1: none
     first:int,  // fragment of the first component
     tables:[COMPONENTS]int, // by component: index in the tables of the world info
     count:int,
@@ -181,6 +182,7 @@ Net_Session :: struct {
 Told :: struct {
     joined,lost,served,invited:bool,
     seen,refused,dropped:u64,
+    problems:u64, // last report serial seen by the headless player
 }
 
 // The UDP port of the game: Net_Settings.port, or DEFAULT_PORT for 0. valid
@@ -501,7 +503,7 @@ protocol_build :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
 net_type :: proc(s:^Net_Session,type:wire.Type_Id) -> ^Net_Type {
     t:=&s.types[type]
     if t.known {return t}
-    t^={known=true,fits=true,type=type,motion=-1,driver=-1,first=-1}
+    t^={known=true,fits=true,type=type,motion=-1,driver=-1,parent=-1,first=-1}
     for kind,fragment in wire.type_kinds(&s.protocol,type) {
         switch kind {
         case FRAGMENT_POSE:
@@ -512,6 +514,7 @@ net_type :: proc(s:^Net_Session,type:wire.Type_Id) -> ^Net_Type {
             if t.count==COMPONENTS {t.fits=false;continue}
             for owner,table in s.fragments {
                 if owner!=kind {continue}
+                if s.info!=nil && s.info.tables[table].type==typeid_of(core.Parent) {t.parent=t.count}
                 t.tables[t.count]=table
                 t.count+=1
                 break
@@ -658,10 +661,35 @@ report_update :: proc(s:^Net_Session,app:^host.App) {
     if s.until_empty && s.joined>0 && s.connections==0 {host.app_exit(app,host.PLAYER_OK)}
 }
 
+@(private)
+problem_write :: proc(file:^os.File,p:^core.Problem) {
+    // A message can contain a path or a newline. Keep each record on one line.
+    code:[4*core.PROBLEM_CODE+2]u8
+    text:[4*core.PROBLEM_TEXT+2]u8
+    id:=strconv.quote_string(code[:],core.problem_code(p))
+    message:=strconv.quote_string(text[:],core.problem_text(p))
+    fmt.fprintfln(file,"problem %s %s",id[1:len(id)-1],message[1:len(message)-1])
+}
+
+@(private)
+problems_log :: proc(file:^os.File,told:^Told,problems:^core.Problems) {
+    if problems==nil || problems.serial==told.problems {return}
+    entries:=core.problems_list(problems)
+    // The same cause on several entities needs only its first example in the log.
+    fresh: for &p in entries {
+        if p.first<=told.problems {continue}
+        for &other in entries {
+            if other.first<p.first && core.problem_code(&other)==core.problem_code(&p) {continue fresh}
+        }
+        problem_write(file,&p)
+    }
+    told.problems=problems.serial
+}
+
 // One block of the status file: the session, then every replicated entity
 // by its object of the network, which is the same number on every end.
 @(private)
-status_write :: proc(s:^Net_Session,w:core.World_Ref,frame:u64,tick:u64,problems:int) {
+status_write :: proc(s:^Net_Session,w:core.World_Ref,frame:u64,tick:u64,problems:^core.Problems) {
     file:=s.status_file
     if file==nil {return}
     rtt:=0.0
@@ -684,7 +712,8 @@ status_write :: proc(s:^Net_Session,w:core.World_Ref,frame:u64,tick:u64,problems
         margin,margin_low=wire.clock_margin_take(&s.host)
     }
     os.write_string(file,fmt.tprintf("status frame=%d tick=%d role=%v net=%v reason=%v connections=%d joined=%d left=%d lost=%d objects=%d problems=%d resimulations=%d placed=%d switched=%d retyped=%d rtt_ms=%.0f sent=%d received=%d refused=%d dropped=%d ahead=%.1f bias=%.1f jitter_ms=%.0f deferred=%d unverified=%d history_resets=%d margin=%.0f margin_low=%.0f views_corrected=%d\n",
-        frame,tick,s.mode,s.status,s.reason,s.connections,s.joined,s.left,s.lost,s.stats.objects,problems,s.stats.corrected,s.stats.placed,s.stats.switched,s.stats.retyped,rtt,sent,received,refused,dropped,ahead,bias,jitter,s.stats.deferred,s.stats.unverified,s.stats.history_resets,margin,margin_low,s.stats.views_corrected))
+        frame,tick,s.mode,s.status,s.reason,s.connections,s.joined,s.left,s.lost,s.stats.objects,len(core.problems_list(problems)),s.stats.corrected,s.stats.placed,s.stats.switched,s.stats.retyped,rtt,sent,received,refused,dropped,ahead,bias,jitter,s.stats.deferred,s.stats.unverified,s.stats.history_resets,margin,margin_low,s.stats.views_corrected))
+    for &p in core.problems_list(problems) {problem_write(file,&p)}
     transforms:=core.world_table_of(w,core.Transform)
     // own: on a server, 1 for what a connection owns; on a client, how it lives there: 0 here, 1 interpolated, 2 predicted.
     line :: proc(file:^os.File,transforms:^core.Table(core.Transform),object:Object,e:core.Entity,own:int) {

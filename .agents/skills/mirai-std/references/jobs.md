@@ -18,7 +18,10 @@ request and return, so it must admit simultaneous calls.
   task of the counter it waits for, never another task given to `run` (but [stuck](#classes)).
 - The `Job_System` does not move after being initialized. `system_destroy` executes what remains
   enqueued, stops the threads and releases the memory.
-- The threads inherit the `context` of whoever called `system_init` (logger, `context.allocator`).
+- The threads inherit the `context` of whoever called `system_init` (logger), with the allocator of
+  the system as `context.allocator`: never the caller's, which may be of its thread alone. A system
+  made without `allocator` takes the caller's `context.allocator`, which must then be safe to call
+  from several threads (not a test's `context.temp_allocator`).
 - Each worker has a fixed-capacity Chase-Lev deque per class: it pushes and pops at the bottom and
   the others steal from the top. Without work, it tries its deques, steals from a random victim,
   yields the processor a few times and sleeps on a futex until someone enqueues.

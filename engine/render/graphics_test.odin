@@ -126,7 +126,7 @@ the_resolution_of_the_settings_is_the_target_of_lines_of_the_renderer :: proc(t:
     testing.expect_value(t,g.resolution,u32(0))
     s:=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.resolution,u32(0))
-    g.resolution=gpu.RESOLUTION_NATIVE
+    g.resolution=RESOLUTION_NATIVE
     s=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.resolution,gpu.RESOLUTION_NATIVE)
     g.resolution=720

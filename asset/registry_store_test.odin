@@ -592,3 +592,13 @@ ui_source_resolves_dependencies_after_indexing_and_replacement :: proc(t:^testin
         testing.expect(t,known && broken.state==.Broken)
     }
 }
+
+@(test)
+ui_source_builtin_fonts_need_no_asset_path :: proc(t:^testing.T) {
+    for name in ([?]string{"regular","medium","semibold","mono","mono.font"}) {
+        raw:=fmt.tprintf(`{{"version":1,"id":"00000000000000010000000000000001","styles":{{"label":{{"font":"%s"}}}}}}`,name)
+        file:Registry_File
+        testing.expect_value(t,ui_source_probe(&file,transmute([]u8)raw),Error.None)
+        testing.expect_value(t,file.ui_paths=="",name!="mono.font")
+    }
+}

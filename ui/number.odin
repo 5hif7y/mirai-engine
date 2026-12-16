@@ -287,7 +287,7 @@ slider :: proc(ctx:^Context,id:Id,value:^f64,sl:Slider) -> (result:Number_Result
             if keyed {result.began,result.ended=true,true}
         }
     }
-    paint:=Paint{kind=.Slider,value=f32(clamp((value^-lo)/(hi-lo),0,1)),fill=look.track,fill2=look.mark,stroke=look.knob,radius=knob*0.5,stroke_width=track,corners=look.radius}
+    paint:=Paint{kind=.Slider,value=f32(clamp((value^-lo)/(hi-lo),0,1)),fill=look.track,fill2=look.mark,stroke=look.knob,radius=knob*0.5,stroke_width=track,corners=style_corners(look)}
     element_leaf(ctx,{id=id,layout={width=width,height=height},custom=paint_add(ctx,paint)})
     return
 }

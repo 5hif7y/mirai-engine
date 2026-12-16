@@ -94,6 +94,7 @@ Net_Link :: struct {
 // server, by a Disabled that is not its section's; its replica is off while
 // it says so.
 Pose :: struct {
+    jump:u32, // increments on teleport, even if its tick is never transmitted
     id:base.Entity_Id,
     prefab:base.Asset_Id,
     sections:[wire.OBJECT_GROUPS]base.Entity_Id,

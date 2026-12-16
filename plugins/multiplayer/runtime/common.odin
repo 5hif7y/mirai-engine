@@ -130,12 +130,10 @@ pose_apply :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t:
     })
 }
 
-@(private) REPLICA_JUMP :: 4 // m a shown replica goes in a tick at the most: farther, it jumped there
-
 // A shown replica heads for a state of the network in the tick, pushing what
 // it touches; one farther than it goes in a tick is put there first.
 @(private)
-pose_follow :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t:^Net_Type,pose:Pose,motion:Motion_State) {
+pose_follow :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t:^Net_Type,pose:Pose,motion:Motion_State,jumped:=false) {
     components_turn(w,e,t,pose.off)
     value:=core.Pose_Target{
         follow=true,position=pose.position,rotation=pose.rotation,scale=pose.scale,
@@ -143,7 +141,7 @@ pose_follow :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t
     }
     held:=core.staged(n.replicas,e)
     local,has:=core.get(n.transforms,e)
-    if held!=nil && has && linalg.length2(local.position-pose.position)<=REPLICA_JUMP*REPLICA_JUMP {
+    if !jumped && held!=nil && has && linalg.length2(local.position-pose.position)<=wire.SNAP_DISTANCE*wire.SNAP_DISTANCE {
         value.placed=held.placed
     } else {
         s.placed+=1

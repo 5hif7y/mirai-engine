@@ -742,7 +742,7 @@ Played_Host :: struct {
 }
 
 @(private)
-@(test_world,shared="Played_Host",steps="animation_requests_serve animation_serials_restore animation_poses_sync animation_prepare animation_synced_rigs animation_sample animation_fields animation_constraints animation_place animation_morph")
+@(test_world,shared="Played_Host",steps="animation_requests_serve animation_serials_restore animation_poses_sync animation_prepare animation_sample animation_fields animation_constraints animation_place animation_morph")
 Played_World :: struct {
     using world:Test_World,
     transforms:core.Table(core.Transform),parents:core.Table(core.Parent),names:core.Table(core.Name),

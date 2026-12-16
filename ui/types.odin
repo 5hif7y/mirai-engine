@@ -105,7 +105,7 @@ Gradient :: struct {
 }
 Shape_Style :: struct {
     fill,fill2,stroke:Color,
-    radii:[4]f32, // top left, top right, bottom right, bottom left
+    radii:[4]f32, // clockwise from top left, negative cuts at 45 degrees
     stroke_width:f32,
     gradient:Gradient,
 }

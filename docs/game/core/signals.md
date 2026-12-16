@@ -50,9 +50,13 @@ target with several receivers, choose the component and action. With **Activate*
   mover outputs go to the next tick. A game receiver reads `core.Ref(scene.Signal_Events)`
   in `react`. Check each item's target and accept `scene.SIGNAL_ANY` or your own component id.
   Declare an id in code, for example `SIGNAL_BELL :: scene.Signal_Component(32)`.
+- Signals are local. For a replicated target marked `core.Remote` on the client, send the
+  player's intent to the server, validate it there and call `scene.signal` on the server.
+  Client dispatch skips that target and reports `scene.signal_authority` once per entity.
 - With the default filter, movers and point, spot and rectangle lights respond. Select
   `render.SIGNAL_MESH_RENDERER` explicitly to switch that mesh's visibility. A light or mesh
-  remembers its original enabled state for `Reset`.
+  remembers its original enabled state for `Reset`. On replicated entities the server sends
+  the switch state. Put the light or mesh on both ends in the scene or prefab.
 
 ## The path
 
@@ -79,7 +83,8 @@ mover that starts on its own. A trip waits `start_delay` before moving.
 A mover emits `On_Started` when a trip starts or resumes, `On_Point_Reached` at every stop
 it passes, `On_Completed` at the end of a trip or loop cycle, and `On_Reset` on reset.
 
-A free entity moves directly. A rigid body drives contacts as a kinematic platform, including
+A free entity moves directly. Give a moving collider a kinematic or dynamic `Rigid_Body`
+to carry riders. A rigid body drives contacts as a kinematic platform, including
 while paused. Completion, reset or removal releases it to its authored physics mode. Put the
 path on both ends in the scene or prefab. `Mover_State` saves and replicates the origin and
 tick anchor on replicated entities. Rollback restores the same path position and queued actions.

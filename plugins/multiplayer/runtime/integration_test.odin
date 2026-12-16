@@ -169,12 +169,22 @@ net_test_axis :: proc(sent:inp.Remote_Actions,a:inp.Action) -> f32 {
 // What the fixed loop runs of physics: the places of the replicas, then the step.
 @(private)
 net_test_physics :: proc(w:^$W,shared:^Net_Test_Shared,app:^host.App) {
+    net_test_targets(w,shared)
+    net_test_simulate(w,shared,app)
+}
+
+@(private)
+net_test_targets :: proc(w:^$W,shared:^Net_Test_Shared) {
     // It takes every storage to write: as the call of a loop function does before it runs.
     core.revisions_moved(w.storage_revisions[:])
     phys.physics_pose_targets(&w.state,core.read(&w.replicas),&w.transforms,core.read(&w.parents),core.read(&w.rigids),core.read(&w.characters))
     core.settle(shared.info,w,nil)
     core.pose_targets_place(core.read(&w.replicas),&w.transforms,&w.places,nil)
     core.settle(shared.info,w,nil)
+}
+
+@(private)
+net_test_simulate :: proc(w:^$W,shared:^Net_Test_Shared,app:^host.App) {
     for value,index in w.values.values {
         w.force.total+=value.force
         e:=w.values.entities[index]

@@ -58,7 +58,8 @@ signal :: proc(requests:^Signal_Requests,target:core.Entity,action:Signal_Action
         core.refuse(&requests.queue)
         return false
     }
-    if cap(requests.items)==0 && reserve(&requests.items,SIGNALS_PER_TICK)!=nil {
+    // A restored queue can have room for only the items in the snapshot.
+    if cap(requests.items)<SIGNALS_PER_TICK && reserve(&requests.items,SIGNALS_PER_TICK)!=nil {
         requests.dropped+=1
         return false
     }
@@ -94,15 +95,26 @@ signals_dispatch :: proc(requests:^Signal_Requests,events:^Signal_Events,
     core.queue_serve(&requests.queue,SIGNALS_PER_TICK,problems,"scene.signals","signals",
                      "SIGNALS_PER_TICK","use a target and an optional nonnegative Activate index")
     batch:=core.take(&requests.queue)
-    if cap(events.items)==0 && reserve(&events.items,SIGNALS_PER_TICK*2)!=nil {
+    room :: SIGNALS_PER_TICK*2
+    if cap(events.items)<room && reserve(&events.items,room)!=nil {
         core.report(problems,core.NONE,"scene.signals","out of memory for signal events")
         return
     }
+    // Frame aging can be many fixed ticks away during catch-up or replay. Keep at least
+    // the preceding tick for fixed readers that run before dispatch, preserving cursors.
+    if drop:=len(events.items)+len(batch)-room;drop>0 {
+        core.log_drop(&events.log,drop)
+        events.kept=max(0,events.kept-drop)
+    }
     for item in batch {
-        if !core.alive(entities.ptr,item.target) || !core.owned(remotes,item.target) {continue}
-        if !core.events_push(&events.queue,item,cap(events.items)) {
-            core.report(problems,item.target,"scene.signals","too many signals per frame")
-            break
+        if !core.alive(entities.ptr,item.target) {continue}
+        if !core.owned(remotes,item.target) {
+            if core.problem_find(problems,item.target,"scene.signal_authority")==nil {
+                core.report(problems,item.target,"scene.signal_authority",
+                    "send the action to the server and signal this replicated target there")
+            }
+            continue
         }
+        core.events_push(&events.queue,item,room)
     }
 }

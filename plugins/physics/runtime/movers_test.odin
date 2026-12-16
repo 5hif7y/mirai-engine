@@ -40,8 +40,8 @@ mover_tick :: proc(w:^Mover_World,h:^Test_Physics_Host) {
     scene.mover_step(tables,&w.targets,placer,core.read(&w.remotes),core.read(&w.replicas),w.time)
     test_world_settle(w)
     physics_places(&w.places,&w.requests,core.ref(&w.state),core.read(&w.rigids),core.read(&w.characters))
-    physics_movers(&w.state,core.read(&w.targets),core.read(&w.rigids),&w.transforms,
-                   core.read(&w.parents),&h.problems)
+    physics_movers(&w.state,core.read(&w.targets),core.read(&w.states),core.read(&w.colliders),
+                   core.read(&w.rigids),&w.transforms,core.read(&w.parents),&h.problems)
     test_world_settle(w)
     clear(&w.events.overlap_begin.items)
     clear(&w.events.overlap_end.items)
@@ -58,6 +58,30 @@ mover_box :: proc(w:^Mover_World,position,half:[3]f32,body:Rigid_Body) -> core.E
     core.add(&w.rigids,e,body)
     core.add(&w.colliders,e,collider_box(half))
     return e
+}
+
+@(test)
+a_moving_static_collider_reports_the_missing_body_once :: proc(t:^testing.T) {
+    w:=new(Mover_World)
+    defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    h:=new(Test_Physics_Host)
+    defer free(h)
+    defer test_host_destroy(h)
+    w.settings={bodies=16,shapes=16,contacts=64,characters=2}
+    deck:=core.create(&w.entities)
+    core.add(&w.transforms,deck,core.TRANSFORM_IDENTITY)
+    core.add(&w.colliders,deck,collider_box({4,0.25,4}))
+    m:=scene.MOVER_DEFAULT
+    m.points[0].position.x=2
+    core.add(&w.movers,deck,m)
+    mover_tick(w,h)
+    testing.expect_value(t,h.problems.count,0)
+    scene.signal(&w.signals,deck,.Activate)
+    for _ in 0..<5 {mover_tick(w,h)}
+    problem:=core.problem_find(&h.problems,deck,"physics.mover_body")
+    testing.expect(t,problem!=nil && problem.count==1)
 }
 
 @(test)

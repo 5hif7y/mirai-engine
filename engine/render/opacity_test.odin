@@ -6,10 +6,12 @@ import "mirai:core"
 import "mirai:host"
 import gpu "mirai:render"
 import "mirai:rhi"
+import "mirai:rhi/shared_device"
 import mm "mirai:std/math"
 
 @(test)
 a_fade_is_given_to_its_instance_alone_without_a_row_or_an_allocation :: proc(t:^testing.T) {
+    shared_device.hold(t)
     tracking:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracking,context.allocator)
     defer mem.tracking_allocator_destroy(&tracking)

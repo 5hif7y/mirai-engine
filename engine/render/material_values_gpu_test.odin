@@ -6,6 +6,7 @@ import "mirai:core"
 import "mirai:host"
 import gpu "mirai:render"
 import "mirai:rhi"
+import "mirai:rhi/shared_device"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
@@ -15,6 +16,7 @@ import mm "mirai:std/math"
 // again: also one that chooses the passes that draw the surface.
 @(test)
 values_of_an_entity_show_from_its_instance_without_a_row_of_their_own :: proc(t:^testing.T) {
+    shared_device.hold(t)
     settings:=gpu.DEFAULT_SETTINGS
     settings.gi_enabled,settings.taa=false,false
     app,error,_:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={160,120}},threads=1,render_settings=settings})
@@ -111,6 +113,7 @@ values_of_an_entity_show_from_its_instance_without_a_row_of_their_own :: proc(t:
 // them: without it the batch is opaque and its cut half shows.
 @(test)
 a_batch_of_a_mesh_made_at_run_time_takes_its_values_whole :: proc(t:^testing.T) {
+    shared_device.hold(t)
     settings:=gpu.DEFAULT_SETTINGS
     settings.gi_enabled,settings.taa=false,false
     app,error,_:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={160,120}},threads=1,render_settings=settings})

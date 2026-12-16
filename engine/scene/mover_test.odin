@@ -334,3 +334,83 @@ invalid_movers_and_requests_cannot_index_outside_their_bounded_tables :: proc(t:
     mover_run(&w,5)
     testing.expect_value(t,mover_local(&w,e),core.TRANSFORM_IDENTITY)
 }
+
+@(test)
+every_fixed_tick_delivers_a_full_batch_without_frame_aging :: proc(t:^testing.T) {
+    saved:Mover_World
+    if !test_world_init(t,&saved) {return}
+    defer test_world_destroy(&saved)
+    door:=mover_add(&saved,MOVER_DEFAULT)
+    listener:=core.create(&saved.entities)
+    signal(&saved.requests,listener,.Activate,0)
+    for replay in ([2]bool{false,true}) {
+        w:Mover_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        if !testing.expect(t,test_world_copy(&w,&saved)) {return}
+        shared:Mover_Host
+        cursor:u64
+        w.frame.phase=.Fixed
+        w.time.resimulating=replay
+        for _ in 0..<5 {
+            for i in len(w.requests.items)..<SIGNALS_PER_TICK-1 {
+                signal(&w.requests,listener,.Activate,i32(i))
+            }
+            signal(&w.requests,door,.Reset)
+            test_world_info(&w).loops[.Game][.Fixed](&w,&shared,nil,nil)
+            batch,missed:=core.log_since(w.events.log,&cursor)
+            if !testing.expect(t,!missed && len(batch)==SIGNALS_PER_TICK) {return}
+            testing.expect(t,batch[0].index==0 && batch[len(batch)-1].target==door)
+            state,ok:=core.get(&w.states,door)
+            testing.expect(t,ok && state.anchor_tick==w.time.tick)
+            core.time_advance(&w.time)
+        }
+        core.world_events_age(test_world_ref(&w))
+        testing.expect_value(t,w.events.lost,u64(0))
+    }
+}
+
+@(test)
+signals_to_a_remote_target_report_server_authority_once :: proc(t:^testing.T) {
+    w:Mover_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    remote:=mover_add(&w,MOVER_DEFAULT)
+    local:=mover_add(&w,MOVER_DEFAULT)
+    core.add(&w.remotes,remote,core.Remote{})
+    test_world_settle(&w)
+    problems:core.Problems
+    for e in ([3]core.Entity{remote,local,remote}) {signal(&w.requests,e,.Toggle)}
+    signals_dispatch(&w.requests,&w.events,core.read(&w.bindings),core.ref(&w.uses),
+                     core.ref(&w.entities),core.read(&w.remotes),&problems)
+    problem:=core.problem_find(&problems,remote,"scene.signal_authority")
+    testing.expect(t,problem!=nil && problem.count==1)
+    testing.expect(t,len(w.events.items)==1 && w.events.items[0].target==local)
+}
+
+@(test)
+a_trip_to_a_removed_point_completes_once_at_the_new_end :: proc(t:^testing.T) {
+    w:Mover_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    m:=MOVER_DEFAULT
+    m.point_count=2
+    m.points[0].position.x=4
+    m.points[1].position.x=8
+    e:=mover_add(&w,m)
+    listener:=core.create(&w.entities)
+    core.add(&w.bindings,e,Signals{outputs={
+        0={event=.On_Point_Reached,target=listener,action=.Toggle},
+        1={event=.On_Completed,target=listener,action=.Deactivate},
+    }})
+    test_world_settle(&w)
+    signal(&w.requests,e,.Activate,2)
+    mover_run(&w,11)
+    core.edit(&w.movers,e).point_count=1
+    mover_run(&w)
+    testing.expect_value(t,mover_local(&w,e).position.x,f32(4))
+    testing.expect_value(t,core.at(&w.states,0).status,Mover_Status.Completed)
+    testing.expect_value(t,len(w.requests.items),2)
+    mover_run(&w,4)
+    testing.expect_value(t,len(w.requests.items),0)
+}

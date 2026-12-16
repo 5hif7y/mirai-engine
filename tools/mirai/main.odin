@@ -25,6 +25,9 @@ COMMANDS :: [?]Command{
     {"play",PLAY_TEST_USAGE,"Plays the scenarios of a project (gameplay tests in tests/scenarios) in a headless editor and says which pass",cmd_play},
     {"play",PLAY_AUDIT_USAGE,"Plays a project in a headless editor and audits it (problems, materials, animations, a cursor hidden over a menu, frame time): one line per red flag with its fix, PASS or FAIL",cmd_play},
     {"new",NEW_USAGE,"Creates a project from a template of templates/, a Kai workspace of its own unless --no-kai",cmd_new},
+    {"account",ACCOUNT_USAGE,"Manages your account, devices and recovery codes",cmd_account},
+    {"friends",FRIENDS_USAGE,"Manages friendships and match invitations",cmd_friends},
+    {"release",RELEASE_USAGE,"Publishes, installs and rolls back signed games independently of Kai source history",cmd_release},
     {"kai",KAI_USAGE,"The version control of a project: its working change and what it changed, the log, commits, switching and merging changes, undo and redo, conflicts and bookmarks",cmd_kai},
     {"kai",KAI_TEAM_USAGE,"What a project shares with its org: publish, pull, file locks, this machine's orgs (members, repositories, invites, tokens), and a server (mirai kai serve)",cmd_kai},
     {"plugin",PLUGIN_USAGE,"Adds, updates or removes the plugins from Git of a project, by address or from the catalog",cmd_plugin},
@@ -200,7 +203,9 @@ cmd_build :: proc(root:string,args:[]string) -> int {
     }
     for target in BUILD_TARGETS {
         if target.name!=args[0] {continue}
-        if target.name!="tools" && target.name!="kai" {
+        if target.name=="tools" || target.name=="kai" {
+            if !project.engine_installed(root) && !ensure_c_library(root,c_library_sqlite(),nil) {return 1}
+        } else {
             if !ensure_runtime_dependencies(root) {return 1}
             ensure_sdl(root,join(root,"bin"))
         }

@@ -348,7 +348,11 @@ server_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,comm
             // Its player is seated once its client says who it is.
             index:=object_index(Object(command.connection))
             if index<len(inputs.entries) || resize(&inputs.entries,index+1)==nil {
-                inputs.entries[index]={connection=command.connection,player=s.follows?0:u64(command.connection)}
+                account:[16]u8
+                if ticket,ok:=wire.ticket_from_bytes(command.data);ok {account=ticket.account_id}
+                inputs.entries[index]={connection=command.connection,
+                    player=s.follows?0:u64(command.connection),
+                    profile=guest_profile("",u16(command.connection),account)}
             } else {
                 // Without room for its inputs it is closed, and may connect again.
                 wire.host_disconnect(h,command.connection,.Capacity)

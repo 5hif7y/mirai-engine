@@ -195,10 +195,12 @@ a_player_that_comes_back_with_its_secret_gets_its_seat_back :: proc(t:^testing.T
 
     // Another run of the same machine, with the same profile.
     p.worlds[2].identity.secret=secret
+    copy(p.sessions[2].wanted.guest_name[:],"New Name")
     if !party_join(t,p,2) {return}
     party_frames(p,30)
     again,value:=seat_of_player(p,player_id(secret))
     testing.expect_value(t,again,seat)
+    testing.expect(t,string(value.profile.display_name[:8])=="New Name")
     testing.expect_value(t,value.connection,connection_of(p,2))
     testing.expect(t,!core.has(&p.worlds[0].disabled,seat) && core.raw_find(core.raw(&p.worlds[0].absents),type_info_of(Seat_Absent),seat)==nil,"on again")
 
@@ -243,7 +245,7 @@ a_connection_that_presents_no_player_or_two_is_closed :: proc(t:^testing.T) {
     party_frames(p,30)
     first,_:=seat_of_player(p,player_id({5,6}))
     if !testing.expect(t,first!=core.NONE) {return}
-    second:=Net_Player{{7,8}}
+    second:=Net_Player{secret={7,8}}
     testing.expect_value(t,wire.event_send(&p.sessions[2].host,wire.Event_Id(p.sessions[2].own.player),0,&second),wire.Error.None)
     party_frames(p,30)
     testing.expect(t,p.sessions[2].ended && p.sessions[2].reason==.Denied_Player)

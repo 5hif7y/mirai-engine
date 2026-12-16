@@ -19,7 +19,25 @@ import "mirai:std/base"
 import "mirai:store"
 
 KAI_USAGE :: "kai init [--reset] | kai status [--ignored] | kai diff [change] [path...] [--stat] | kai log [-n N] [--ops] | kai log --moves [bookmark] [-n N] | kai commit [-m text] [path...] [--offline] | kai commit --amend [change] -m text | kai commit --split <change> <path...> [-m text] | kai switch <change...> [-m text] | kai restore <change> [path...] | kai undo [N] [--to operation] | kai redo [N] | kai resolve [file] [--ours|--theirs|--pick field...|--mark] | kai resolve --all --ours|--theirs | kai bookmark [<name> [change]] | kai bookmark <name> --remove | kai sandbox start|reset|stop | kai workspace add|remove <folder> | kai workspace only <path...>|--all|--drop-unused | kai workspace prune [--project P] [--store S]"
-KAI_TEAM_USAGE :: "kai publish [bookmark] [-m text] [--org O [--access public|org|listed]] [--retry] | kai publish [bookmark] --revert <change> | kai clone <org> <repository> [folder] [--only path,...] | kai pull [bookmark|person@device] | kai lock [path...] [--force] | kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org me [<name> <device>] | kai org member <org> <member> --role none|reader|writer|admin | kai org member <org> <member> --remove | kai org repo <org> add public|org|listed | kai org repo <org> access <repository> public|org|listed [--least R] | kai org repo <org> access <repository> <member> --role R | kai org repo <org> access <repository> <member> --remove | kai org repo <org> hold <repository> <path> [--least R] [<member>...] | kai org repo <org> hold <repository> <path> --remove | kai org repo <org> remove <repository> | kai org repo <org> obliterate <repository> <path> [--change <id>] [--including-tip] --confirm <repository> | kai org audit <org> [-n N] | kai org invite <org> [--role R] [--name person] | kai org invite <org> remove <id> | kai org token <org> [new [--scope read,cache-read,cache-write] [--label text] [--days N] | remove <id>] | kai org cache <org> stats | kai org cache <org> policy writers|tokens-only | kai org cache <org> purge [--since <days>] | kai serve [options] [--store S]"
+KAI_TEAM_USAGE ::
+    "kai publish [bookmark] [-m text] [--org O [--access public|org|listed]] [--retry] | " +
+    "kai publish [bookmark] --revert <change> | kai clone <org> <repository> [folder] " +
+    "[--only path,...] | kai pull [bookmark|person@device] | kai lock [path...] [--force] | " +
+    "kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> " +
+    "[--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai " +
+    "org plan <org> [pro|free --operator hex] | kai org me [<name> <device>] | kai org " +
+    "member <org> <member> --role none|reader|writer|admin | kai org member <org> <member> " +
+    "--remove | kai org repo <org> add public|org|listed | kai org repo <org> access " +
+    "<repository> public|org|listed [--least R] | kai org repo <org> access <repository> " +
+    "<member> --role R | kai org repo <org> access <repository> <member> --remove | kai org " +
+    "repo <org> hold <repository> <path> [--least R] [<member>...] | kai org repo <org> " +
+    "hold <repository> <path> --remove | kai org repo <org> remove <repository> | kai org " +
+    "repo <org> obliterate <repository> <path> [--change <id>] [--including-tip] --confirm " +
+    "<repository> | kai org audit <org> [-n N] | kai org invite <org> [--role R] [--name " +
+    "person] | kai org invite <org> remove <id> | kai org token <org> [new [--scope " +
+    "read,cache-read,cache-write] [--label text] [--days N] | remove <id>] | kai org cache " +
+    "<org> stats | kai org cache <org> policy writers|tokens-only | kai org cache <org> " +
+    "purge [--since <days>] | kai serve [options] [--store S]"
 
 @(private="file")
 Kai_Flag :: enum u8 {Reset,Stat,Ops,Moves,Amend,Offline,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused}
@@ -46,7 +64,8 @@ KAI_OPTIONS :: [?][2]string{
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
     {"bookmark","--project --remove"},{"sandbox","--project"},{"workspace","--project --all --drop-unused"},
     {"publish","--project -m --org --access --retry --revert"},{"clone","--only"},{"pull","--project"},{"lock","--project --release --force"},{"join",""},
-    {"org me",""},{"org new","--server --operator"},{"org list",""},{"org show",""},{"org member","--role --remove"},
+    {"org me",""},{"org new","--server --operator"},{"org list",""},{"org show",""},
+    {"org plan","--operator"},{"org member","--role --remove"},
     {"org repo","--project --least --role --remove --change --including-tip --confirm"},{"org audit","-n"},{"org invite","--role --name"},{"org token","--scope --label --days"},{"org cache","--since"},
 }
 
@@ -189,6 +208,9 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
         switch sub {
         case "list": fits=n==1
         case "new","show","audit": fits=n==2
+        case "plan":
+            fits=n==2 && a.operator=="" ||
+                n==3 && (action=="pro" || action=="free") && a.operator!=""
         case "me": fits=n==1 || n==3
         case "member":
             _,known:=ka.role_of(a.role)
@@ -794,6 +816,27 @@ kai_said :: proc(command:string,e:vcs.Error,why:string,w:^vcs.Workspace=nil) -> 
 // mirai kai org: this machine's names and its orgs on their servers (members,
 // repositories, invites and tokens), through kai/remote as the editor does.
 @(private="file")
+kai_print_plan :: proc(info:vcs.Plan_Info,detail:bool) {
+    fmt.printf("Kai %v",authority.Plan(info.plan))
+    if detail {fmt.printf(" (billing %v)",info.billing_status)}
+    fmt.println()
+    usage :: proc(label:string,used,limit:i64) {
+        if limit==0 {
+            fmt.printfln("  %s disabled (%s used)",label,base.bytes_text(used))
+            return
+        }
+        warning:=remote.quota_warning(used,limit)
+        fmt.printfln("  %s %s / %s%s",label,base.bytes_text(used),base.bytes_text(limit),
+                     warning!=""?fmt.tprintf("  %s",warning):"")
+    }
+    if info.repo_limit>0 {usage("Storage",i64(info.repo_bytes),i64(info.repo_limit))}
+    if detail {
+        usage("Hosted cache",i64(info.cache_bytes),i64(info.cache_limit))
+        usage("Editor relay",i64(info.relay_bytes),i64(info.relay_limit))
+    }
+}
+
+@(private="file")
 kai_org :: proc(t:^remote.Team,a:^Kai_Args) -> int {
     positionals:=a.positionals[:]
     switch positionals[0] {
@@ -854,6 +897,30 @@ kai_org :: proc(t:^remote.Team,a:^Kai_Args) -> int {
         if e!=.None {return kai_why("org new",t)}
         hex:[32]u8
         fmt.printfln("Org %s (%s) on %s: mirai kai publish --org %s shares a project with it, mirai kai org invite %s brings in a device.",positionals[1],vcs.org_ref_name(id,&hex)[:8],remote.server_host(server),positionals[1],positionals[1])
+    case "plan":
+        id,oe:=ka.org_find(t,positionals[1])
+        if oe!=.None {return kai_why("org plan",t)}
+        l:remote.Session
+        if remote.team_connect(t,id,&l)!=.None {return kai_why("org plan",t)}
+        defer remote.session_close(&l)
+        if len(positionals)==3 {
+            secret:[32]u8
+            if !vcs.hex_parse(a.operator,secret[:]) {
+                fmt.eprintln("--operator requires the 64 hex digits printed by kai serve")
+                return 2
+            }
+            plan:=positionals[2]=="pro"?authority.Plan.Pro:authority.Plan.Free
+            if e:=remote.org_plan_set(&l,id,plan,secret);e!=.None {
+                remote.team_said(t,&l,e)
+                return kai_why("org plan",t)
+            }
+        }
+        info,e:=remote.org_plan_get(&l,id)
+        if e!=.None {
+            remote.team_said(t,&l,e)
+            return kai_why("org plan",t)
+        }
+        kai_print_plan(info,true)
     case "show":
         id,oe:=ka.org_find(t,positionals[1])
         if oe!=.None {return kai_why("org show",t)}
@@ -861,6 +928,7 @@ kai_org :: proc(t:^remote.Team,a:^Kai_Args) -> int {
         v:ka.Org_View
         if ka.org_view(t,id,&v)!=.None {return kai_why("org show",t)}
         fmt.printfln("%s on %s; you are %s",v.name,v.server,v.role!=""?v.role:"no member")
+        kai_print_plan(v.plan,false)
         for m in v.members {
             key:=m.key
             fmt.printfln("  %s %s@%s %s%s",ka.hex(key[:4]),m.name,m.device,ka.role_text(m.role),m.you?", this machine":"")

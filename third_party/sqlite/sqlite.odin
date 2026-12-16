@@ -43,6 +43,9 @@ foreign lib {
     reset :: proc(statement:^Stmt) -> c.int ---
     step :: proc(statement:^Stmt) -> c.int ---
     bind_int64 :: proc(statement:^Stmt,index:c.int,value:i64) -> c.int ---
+    changes :: proc(db:^Db) -> c.int ---
+    bind_blob :: proc(statement:^Stmt,index:c.int,data:rawptr,bytes:c.int,destructor:rawptr) -> c.int ---
+    column_blob :: proc(statement:^Stmt,column:c.int) -> rawptr ---
     bind_double :: proc(statement:^Stmt,index:c.int,value:f64) -> c.int ---
     bind_text :: proc(statement:^Stmt,index:c.int,text:[^]u8,bytes:c.int,destructor:rawptr) -> c.int ---
     column_int64 :: proc(statement:^Stmt,column:c.int) -> i64 ---

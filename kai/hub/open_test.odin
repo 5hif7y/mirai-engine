@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:store"
@@ -40,7 +41,7 @@ open_server_bounds_free_orgs_per_key_and_address_and_caps_quota :: proc(t:^testi
     testing.expect(t,strings.contains(remote.session_why(&devices[3].l,.Unauthorized),"today"),"an address past its day is told to wait")
     testing.expect_value(t,remote.org_create(&devices[3].l,devices[3].org,"d","di","desk",sv.operator),kai.Error.None)
 
-    // A free org holds --open-quota; the operator's has no bound but --quota.
+    // A free org holds --open-quota; the operator's uses the Free default.
     s,se:=store.open(strings.concatenate({folder,"/machine"},context.temp_allocator))
     if !testing.expect_value(t,se,store.Error.None) {return}
     defer store.close(&s)
@@ -76,7 +77,7 @@ open_server_bounds_free_orgs_per_key_and_address_and_caps_quota :: proc(t:^testi
     remote.session_close(&devices[0].l)
     testing.expect_value(t,remote.session_open(&devices[0].l,server,devices[0].identity),kai.Error.None)
     testing.expect_value(t,remote.org_create(&devices[0].l,kai.random_id(kai.Org_Id),"again","ana","desk",{}),kai.Error.Unauthorized)
-    free,_:=org_quota(&sv,devices[0].org)
-    operators,_:=org_quota(&sv,devices[3].org)
-    testing.expect(t,free==256<<10 && operators==0,"a free org is bounded by --open-quota, the operator's by --quota")
+    free,_:=remote.org_plan_get(&devices[0].l,devices[0].org)
+    operator,_:=authority.org_read(sv.backing,devices[3].org)
+    testing.expect(t,free.repo_limit==256<<10 && repo_limit(&sv,&operator)==OPEN_QUOTA)
 }

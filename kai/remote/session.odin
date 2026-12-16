@@ -41,6 +41,7 @@ Session :: struct {
     token:[32]u8,         // its secret, which the connections a download adds bear too
     patience:time.Duration, // the other end silent for this long after a request is gone; 0: REQUEST_SECONDS
     deadline:time.Tick, // one deadline across all calls restoring a watch
+    ddc:^DDC_Receive, // direct cache downloads only
     relay:^Live_Udp, // its sender must stop before the connection is replaced
     held:^Held,           // from a watch on: the events that came while a request waited, in allocator
     allocator:runtime.Allocator,
@@ -87,6 +88,13 @@ session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool
     return .None
 }
 
+// Public release reads need no account, saved device or org membership.
+// An ephemeral identity still proves possession of the Noise session key.
+session_open_guest :: proc(l:^Session,server:string,cancel:^bool=nil,
+                           allocator:=context.allocator) -> kai.Error {
+    return session_open(l,server,kai.identity_make(),cancel,allocator)
+}
+
 // Makes l the session of a connection, which is freed when memory runs out.
 @(private)
 session_of :: proc(l:^Session,c:^kai.Conn,cancel:^bool,allocator:runtime.Allocator) -> kai.Error {
@@ -131,6 +139,10 @@ ask :: proc(l:^Session,kind:kai.Msg,body:[]u8,more:[]u8=nil) -> (id:u32,error:ka
     if l.c==nil {return 0,.Unreachable}
     l.next+=1
     id=l.next
+    if l.ddc!=nil && kind==.Get {
+        r:=kai.Reader{data=body,at=size_of(kai.Org_Id)+size_of(kai.Repo_Id)}
+        for a in kai.addresses_read(&r) {l.ddc.requested[a]=id}
+    }
     head:=transmute([4]u8)u32le(id)
     if !kai.conn_send(l.c,kind,head[:],body,more) {return 0,session_fail(l,.Unreachable)}
     return id,.None
@@ -187,6 +199,7 @@ answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Erro
             came+=int(rest[0])|int(rest[1])<<8
             if sink.most>0 && came>sink.most {return nil,session_fail(l,.Corrupt)}
             r:=kai.Reader{data=rest}
+            if l.ddc!=nil && !ddc_frame(l.ddc,id,rest) {return nil,session_fail(l,.Corrupt)}
             chunks,size,e:=kai.chunks_take(sink.s,&r,l.raw)
             if l.progress!=nil {
                 sync.atomic_add(&l.progress.chunks,i64(chunks))
@@ -223,7 +236,7 @@ refusal_error :: proc(r:kai.Refusal) -> kai.Error {
     case .Moved: return .Stale
     case .Locked: return .Locked
     case .Busy: return .Unreachable
-    case .Full: return .No_Space
+    case .Full,.Quota: return .No_Space
     case .Failed: return .Io
     case .Diverged,.Stale: return .Stale
     case .Gone: return .Missing
@@ -236,6 +249,8 @@ refusal_error :: proc(r:kai.Refusal) -> kai.Error {
 session_why :: proc(l:^Session,e:kai.Error) -> string {
     if l.why!="" {return l.why}
     #partial switch e {
+    case .Version:
+        return "Kai protocol mismatch: upgrade the client and server to "+kai.NOISE_PROLOGUE
     case .Unreachable: return "the org's server does not answer: check the network; what needs no server (commit, undo, a pull of what an earlier one brought) goes on"
     case .Unauthorized: return "the server at that address is not the one this machine knows, or this device has no right there: check the server's name (host:port#key)"
     }
@@ -280,6 +295,30 @@ org_read :: proc(l:^Session,org:kai.Org_Id,allocator:=context.temp_allocator) ->
     ae:authority.Error
     if o,ae=authority.org_of_bytes(doc,allocator);ae!=.None {return {},nil,session_fail(l,.Corrupt)}
     return o,doc,.None
+}
+
+org_plan_get :: proc(l:^Session,org:kai.Org_Id) -> (info:kai.Plan_Info,error:kai.Error) {
+    w:=body_make(org)
+    data:=send(l,.Org_Plan_Get,&w) or_return
+    r:=kai.Reader{data=data}
+    info=kai.read_value(&r,kai.Plan_Info)
+    if r.short || r.at!=len(data) || info.plan>u8(max(authority.Plan)) ||
+       info.billing_status>max(kai.Billing_Status) || info.repo_limit<=0 ||
+       info.cache_limit<0 || info.relay_limit<0 || info.repo_bytes<0 ||
+       info.cache_bytes<0 || info.relay_bytes<0 || info.period_end<0 || info.grace_until<0 {
+        return {},session_fail(l,.Corrupt)
+    }
+    return
+}
+
+org_plan_set :: proc(l:^Session,org:kai.Org_Id,plan:authority.Plan,operator:[32]u8) -> kai.Error {
+    if plan>max(authority.Plan) {return .Invalid_Argument}
+    w:=body_make(org)
+    kai.write_value(&w,plan)
+    kai.write_value(&w,operator)
+    data,e:=send(l,.Org_Plan_Set,&w)
+    if e==.None && len(data)!=0 {return session_fail(l,.Corrupt)}
+    return e
 }
 
 member_set :: proc(l:^Session,org:kai.Org_Id,member:authority.Member) -> kai.Error {

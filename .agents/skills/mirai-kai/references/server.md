@@ -16,6 +16,17 @@ deployment (`hub.SERVE_USAGE`).
   (`ORGS_DEFAULT`, 64; operator-created orgs use `--quota` only).
 - `--host` binds IPv4/IPv6 (`::` = dual-stack), `--port` defaults to `KAI_PORT` (7350), `--key`
   places secrets outside `--root`. No UPnP/NAT-PMP; requires reachable address/port.
+- `--play-port N` enables native Play Noise TCP on the same host with the server key. Zero
+  disables it by default. Use `-1` for an OS-selected test port. Forward UDP on the Kai
+  `--port` for the shared echo. Play and HTTP each have 16 workers, separate from the eight
+  download slots and Kai connections. A Play echo token lasts five seconds and accepts
+  retries from the TCP peer's IP. The UDP probe and reply each occupy 40 bytes.
+- Set `--public-play host:port` to the reachable Play TCP endpoint for browser join codes.
+  Without it, the read-only API at `--http-addr` uses the local Play port on `127.0.0.1`
+  for loopback tests. Use `--web-root` for the landing files and `--trusted-proxy` only
+  for a proxy that supplies the client address.
+- Uploads are closed by default. Use `--release-allow <key_hex>` for each publisher device
+  or `--release-open` to accept uploads from any device. Org creation has its own `--open`.
 
 ## State on disk
 
@@ -25,9 +36,51 @@ Under `--root` (`kai-server` default; one server process per root because
 - `state/`: authority docs (`org/<org>`, `refs/<org>/<repo>`, `uploads/<org>/<repo>`), versioned by
   SHA-256 and updated atomically via fsync + rename + `base.folder_sync` (`UPDATE_TRIES` -> `Busy`).
   Empty write deletes a document.
+- `accounts.db` is the embedded SQLite database for accounts, device bindings, pairing,
+  recovery code hashes, friends, blocks and invitations. Back up a consistent snapshot
+  alongside the authority documents and immutable objects at the same checkpoint.
+- Release channels and match leases are authority documents. The hub stages resumable uploads
+  in `releases/uploads` and seals artifacts in `releases/objects` or the configured R2 bucket.
 - `orgs/<org>/repos/<repo>` and `orgs/<org>/cache`: isolated per-repo and cache stores opened lazily
   outside the server lock (`store_take`/`store_done`). Removing a repo drops its store and docs
   cleanly (`repo_drop`) once active requests finish (concurrent requests get `Busy`).
+
+## Object storage and recovery
+
+For Cloudflare R2, set `--r2-endpoint` to the HTTPS S3 endpoint and `--r2-bucket` to a private
+bucket. Defaults are `--r2-region auto` and `--r2-prefix mirai`. Supply
+`MIRAI_R2_ACCESS_KEY_ID` and `MIRAI_R2_SECRET_ACCESS_KEY` only in the server environment.
+The hub signs S3 requests with SigV4 and uses curl for HTTPS. Pass the same storage settings
+to offline verification. Keep the server key, authority documents and SQLite checkpoint
+in the backup even when all release bytes live in R2.
+
+The public artifact handler checks release visibility, platform, object length and requested
+range. R2 downloads return HTTP 307 to a presigned GET (five minutes by default). Request the
+artifact again for a fresh URL. Local storage streams bytes from the hub. Keep signed URLs and
+invite paths out of logs.
+
+Sealed MPAK files separate repository metadata and data by org and repo, and DDC by org.
+On a blank node, `pack_rebuild_index` lists one prefix, range-reads each footer and trailer,
+and checks the version, kind, digest, sorted hashes and contiguous offsets. It needs no payload
+reads to rebuild the index. `pack_read_chunk` checks BLAKE3 on each subsequent range read.
+This restores chunk locations only. The pack helpers do not migrate local repositories or
+recover refs, accounts or membership. Restore the matching checkpoint before serving traffic.
+
+## Org plans and billing
+
+The Wave 5 contract binds Kai Free and Kai Pro to the stable org ID. Trial storage ceilings
+are 5 GB and 100 GB respectively. Use `mirai kai org plan` for operator plan management.
+An org invite, device approval, payer email or browser redirect cannot grant Pro.
+
+Verify Lemon Squeezy webhook signatures with HMAC-SHA256 over the raw body before applying
+an event. Deduplicate retries, check the product and org binding, and prevent stale events
+from undoing a newer decision. Keep payment details with the merchant of record.
+
+Cancellation retains Pro through the paid period. A failed payment starts a bounded grace
+period. On downgrade stop new hosted DDC writes, expire disposable DDC first and keep source
+history readable and exportable above quota. Only Pro can use persistent hosted DDC and
+optional capped editor relay. Both plans allow direct peer DDC, direct editing and game
+publishing. Gameplay has no relay.
 
 ## Checking a server's folder
 
@@ -91,6 +144,10 @@ live:
 
 ## Deployment
 
+- Build on Linux x86-64 with `mirai build kai` for `bin/mirai-kai`. Both Linux targets link
+  embedded SQLite statically. For an org document v3 to v4 cutover follow the
+  [recovery runbook](../../../../docs/PLAN_MIRAI_ONLINE.md#step-0-kai-recovery-runbook)
+  before switching the node.
 - Cross-build static Linux ARM64 binary (requires `ld.lld`):
   `mirai build kai --target linux_arm64` -> `bin/mirai-kai-linux-arm64` (pinned musl, zero runtime
   dependencies). Store requires local ext4/xfs (never overlayfs or NFS).

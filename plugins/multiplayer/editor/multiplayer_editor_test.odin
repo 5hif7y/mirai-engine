@@ -367,10 +367,14 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     mapped,direct,local,ipv6:=public,public,lan,v6
     mapped.port=48123
     direct.port,local.port,ipv6.port=invitation.lan.port,invitation.lan.port,invitation.lan.port
-    Case :: struct {routes,targets:[wire.CANDIDATES]wire.Address,external:u16}
+    Case :: struct {
+        routes:[wire.CANDIDATES]wire.Address,
+        targets:[wire.ROUTE_CAPACITY]wire.Address,
+        external:u16,
+    }
     for c in ([]Case{
-        {{public,lan,{},v6},{mapped,local,{},ipv6},mapped.port},
-        {{lan,public,v6,{}},{local,mapped,ipv6,{}},mapped.port},
+        {{0=public,1=lan,3=v6},{0=mapped,1=direct,2=local,3=ipv6},mapped.port},
+        {{0=lan,1=public,2=v6,7=public},{0=local,1=mapped,2=direct,3=ipv6},mapped.port},
         {{0=public},{0=direct},0},
         {{0=v6},{0=ipv6},0},
     }) {
@@ -381,7 +385,8 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
         testing.expect_value(t,game.targets,c.targets)
         if c.external!=0 {
             decoded,err:=wire.invite_decode(guest_invite_code(game))
-            testing.expect(t,err==.None && decoded.public==mapped && decoded.lan==local)
+            testing.expect(t,err==.None && decoded.public==mapped &&
+                             decoded.lan==local && decoded.ipv6==ipv6)
         }
     }
     st.host_addresses={0=v6}

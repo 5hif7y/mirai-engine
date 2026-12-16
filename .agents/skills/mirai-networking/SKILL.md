@@ -1,6 +1,7 @@
 ---
 name: mirai-networking
 description: Mirai networking - the `net` package (UDP and in-memory transport, connections,
+  unified dual-stack route collector, v3 invites, Match_Ticket admission, native Play Noise TCP,
   channels, delta replication, composite types made of fragments, scope and priority, messages,
   authority, clock, inputs, rollback and the bitstream), the `multiplayer` plugin that connects it
   with the data world (session, the player's `--server`/`--connect` arguments, connection seats) and
@@ -24,8 +25,15 @@ neither the data world nor physics. A replicated object is an opaque game id plu
   [operation journal](references/multiplayer.md#operation-journal): fractures
   (`destruct_multiplayer`) and terrain edits (`terrain_multiplayer`). The player does not know
   the network: the plugin takes its own arguments from `host.Launch`.
-- A granted port mapping is only a candidate endpoint; the application handshake confirms the
-  real reach.
+- The editor and multiplayer share the [dual-stack route collector](../../../net/routes.odin).
+  It deduplicates manual, LAN, observed, mapped and global IPv6 paths. A mapping is a candidate.
+  The first authenticated response wins. [V3 invites](../../../net/invite.odin) carry LAN and
+  public IPv4 alongside direct IPv6.
+- Use native Play Noise over TCP in `net` for service coordination. Keep HTTP, `kai` and
+  `cook` out of shipped games. Direct gameplay runs over UDP. A signed
+  [Match_Ticket](../../../net/ticket.odin) binds one guest session key to the host, game,
+  release, match, epoch and expiry. Verify and consume it once during admission. Keep
+  direct invite secrets separate.
 
 ## Map
 

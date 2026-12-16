@@ -173,6 +173,7 @@ watch_end :: proc(se:^Caller) {
     x:=&sv.slots[se.slot]
     // A watcher let go with a full outbox stopped watching already: it is gone all the same.
     org:=x.watch_org
+    ddc_peers_drop(sv,se.slot)
     relay_forget(sv,x)
     x.watching,x.outbox=false,nil
     last:=org!={} && watchers_of(sv,org,se.key)==0
@@ -197,6 +198,7 @@ server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo
     if e!=.None && kind!=.Org {return}
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
+    if kind==.Org {ddc_prune(sv,org,&o)}
     r:=repo
     for &x in sv.slots {
         if x.c==nil || x.watch_org!=org {continue}
@@ -251,6 +253,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         sync.mutex_unlock(&sv.lock)
         return answer(se,id,{delivered})
     case .Watch:
+        se.standing={}
         if !whole(r) {return false}
         if x,_:=session_standing(se,org);!x.member {return settle(se,id,.Unauthorized)}
         if se.outbox==nil {
@@ -270,6 +273,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         relay_forget(sv,x)
         left:=x.watching && ended_org!=org?ended_org:{}
         first:=x.watching && ended_org==org?false:watchers_of(sv,org,se.key)==0
+        ddc_peers_drop(sv,se.slot)
         x.watching,x.watch_org,x.watch_id,x.outbox=true,org,id,se.outbox
         // What it held and hosted of the org it watched before is not said of this one.
         x.holds_repo,x.holds,x.meet_ip,x.meet_port,x.live.repo={},{},{},0,{}

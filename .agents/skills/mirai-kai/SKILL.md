@@ -2,16 +2,16 @@
 name: mirai-kai
 description: Kai, the native version control of Mirai and the org server that is its authority -
   `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
-  undo, workspaces, drivers, the Noise connection and the `kai/10` wire), `kai/authority` (orgs,
+  undo, workspaces, drivers, the Noise connection and the `kai/18` wire), `kai/authority` (orgs,
   members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
   heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
-  `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve` and its sweep),
-  `cook/kai` (asset driver, commit and backup, publish, clone, pull, switch, undo, resolve,
-  locks), `mirai kai` and the `kai.*` methods. Use when versioning or sharing a project, merging
-  or resolving a conflict, undoing, making an org, inviting or joining a device, publishing to
-  main or pulling, locking a file, sharing derived data through the org's cache, running or
-  deploying a Kai server, or diagnosing why a backup, a publish, a pull or an invite is refused
-  or slow.
+  `kai/cache` (peer and hosted DDC), `kai/hub` (the server `mirai kai serve`, R2, MPAK, Kai Pro,
+  Lemon Squeezy, signed releases, match leases, SQLite accounts and friends), `mirai release`,
+  `mirai account`, `mirai friends`, `cook/kai` (workspace and asset operations), `mirai kai` and
+  `kai.*` methods.
+  Use when versioning or sharing projects, resolving conflicts, inviting devices, publishing,
+  pulling, locking files, sharing derived data, deploying a server or diagnosing refused or
+  slow operations.
 ---
 
 # Mirai Kai
@@ -26,10 +26,10 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 | Package | Layer | Role |
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/10` wire, chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `net`). |
-| `kai/authority` | 5 | Server documents (org, refs/holds, uploads, audit log) over a 3-proc `Backing` with no I/O, clock or RNG (`kai`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/18` wire (`KAI0018`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `net`). |
+| `kai/authority` | 5 | Server documents (org, refs/holds, uploads, audit log, releases, match leases) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources), `Team` local org cache, and live-editor coordination. |
-| `kai/hub`, `tools/kai` | 6 / — | Org server (`mirai kai serve`) and sweep; `tools/kai` (`mirai-kai`) links `kai/hub` statically for Linux ARM64 servers. |
+| `kai/hub`, `tools/kai` | 6 / — | Org server, sweep, account and friend transactions. `mirai-kai` links SQLite statically on Linux ARM64 and x86-64. |
 | `kai/cache`, `cook/kai` | 7 | Org build-cache client (`kai_cache`) and Mirai asset driver, `.kaiignore`, workspace verbs, locks and shared cook cache (`kai_assets`). |
 
 ## Map
@@ -54,6 +54,8 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   [cache](references/sync.md#the-cache) and [offline](references/sync.md#with-the-server-away).
 - **Server (`mirai kai serve`):** [server](references/server.md#the-server),
   [state on disk](references/server.md#state-on-disk),
+  [R2 and pack recovery](references/server.md#object-storage-and-recovery),
+  [org plans and billing](references/server.md#org-plans-and-billing),
   [`--verify`](references/server.md#checking-a-servers-folder),
   [limits & quotas](references/server.md#limits-and-quotas),
   [sweep](references/server.md#sweep-and-retention) and
@@ -76,6 +78,22 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 3. For org setup, invites, joining, cloning, publishing and server deployment see
    [org.md](references/org.md#commit-and-publish), [sync.md](references/sync.md#pull) and
    [server.md](references/server.md#deployment).
+
+### Publish a game and manage devices
+
+- `mirai release status` checks local inputs. The release panel checks on open. Use Refresh
+  to detect edits while it stays open. Publish Game signs an immutable build for a game ID.
+  Publishing source to a Kai bookmark is independent of publishing a game.
+- `mirai release play` verifies the selected build and passes `--saves-dir <dir>` to the
+  player. All installed versions of a game share the same saves outside the version folders.
+- `mirai account me` lists devices and pending approvals. The account principal owns releases
+  across paired and recovered devices. Each device signs with its own key. Unbound pilot
+  devices use a principal derived from that key.
+- Registration, recovery, approval and revocation in the editor require a local Projects >
+  Team gesture. Recovery codes appear once in the UI and never in an RPC or MCP result.
+- `mirai friends list` shows relationships. Match invitations grant no project rights.
+  Match leases pin a release while a host renews. See
+  [networking](../mirai-networking/SKILL.md) for admission and direct play.
 
 ### Change Kai
 
@@ -121,7 +139,10 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 | Authority documents & roles | `mirai test kai/authority --no-gpu` |
 | Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
 | Hub server, sweep, verify & relay | `mirai test kai/hub --no-gpu` |
+| R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
+| Read-only public site and plans | `uv run --with pytest pytest scripts/tests/test_web_landing.py` |
 | Workspace, asset merge & flows | `mirai test cook/kai --no-gpu` |
+| Releases and accounts | `mirai test tools/mirai release_test.odin account_test.odin --no-gpu`, `mirai test editor release_test.odin account_test.odin --no-gpu` |
 | Static Linux ARM64 server binary | `mirai build kai --target linux_arm64` (when touching server/CLI) |
 
 Editor Kai tests: [mirai-editor verification](../mirai-editor/SKILL.md#verification).

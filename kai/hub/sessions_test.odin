@@ -28,7 +28,7 @@ live_device :: proc(t:^testing.T,d:^Live_Device,sv:^Server,loc:=#caller_location
 
 // An org of ana (its admin) with a public repository, ben a writer, cai a
 // reader, dan a member of no role, and eve, who is in no org.
-@(private="file")
+@(private)
 Live_Org :: struct {
     sv:Server,
     org:kai.Org_Id,
@@ -36,10 +36,11 @@ Live_Org :: struct {
     ana,ben,cai,dan,eve:Live_Device,
 }
 
-@(private="file")
-live_org :: proc(t:^testing.T,x:^Live_Org,name:string) -> bool {
+@(private)
+live_org :: proc(t:^testing.T,x:^Live_Org,name:string,relay:=false,cap:i64=0) -> bool {
     folder:=base.test_folder(t,name)
-    why,ok:=server_start(&x.sv,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=-1,open=true})
+    why,ok:=server_start(&x.sv,{root=rig_root(folder),host="127.0.0.1",port=-1,open=true,
+                                relay_enabled=relay,pro_relay_quota=cap})
     if !testing.expectf(t,ok,"the server starts: %s",why) {return false}
     // Each device is opened once the one before is a member: the server seats few guests of one address.
     if !live_device(t,&x.ana,&x.sv) {return false}
@@ -57,7 +58,7 @@ live_org :: proc(t:^testing.T,x:^Live_Org,name:string) -> bool {
     return live_device(t,&x.eve,&x.sv)
 }
 
-@(private="file")
+@(private)
 live_org_close :: proc(x:^Live_Org) {
     for d in ([]^Live_Device{&x.ana,&x.ben,&x.cai,&x.dan,&x.eve}) {remote.session_close(&d.l)}
     server_stop(&x.sv)
@@ -141,9 +142,10 @@ session_visibility_and_join_enforce_per_repo_roles :: proc(t:^testing.T) {
 relay_lives_only_between_the_introduced_guest_and_its_host :: proc(t:^testing.T) {
     x:=new(Live_Org)
     defer free(x)
-    ok:=live_org(t,x,"kai-live-relay")
+    ok:=live_org(t,x,"kai-live-relay",true)
     defer live_org_close(x)
     if !ok {return}
+    testing.expect_value(t,remote.org_plan_set(&x.ana.l,x.org,.Pro,x.sv.operator),kai.Error.None)
     h,g,other:=&x.ana.l,&x.cai.l,&x.ben.l
     org:=x.org
     for s in ([]^remote.Session{h,g,other}) {
@@ -496,9 +498,10 @@ session_requests_and_meetings_refuse_hostile_bytes :: proc(t:^testing.T) {
 a_reconnected_guest_rejoins_before_resuming_relay_traffic :: proc(t:^testing.T) {
     x:=new(Live_Org)
     defer free(x)
-    ok:=live_org(t,x,"kai-watch-resume")
+    ok:=live_org(t,x,"kai-watch-resume",true)
     defer live_org_close(x)
     if !ok {return}
+    testing.expect_value(t,remote.org_plan_set(&x.ana.l,x.org,.Pro,x.sv.operator),kai.Error.None)
     host,guest:=&x.ana.l,&x.cai.l
     org,repo:=x.org,x.repo
     for s in ([]^remote.Session{host,guest}) {

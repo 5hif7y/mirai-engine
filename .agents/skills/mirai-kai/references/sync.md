@@ -1,13 +1,15 @@
 # Sync: the connection, backup, publish and pull
 
-Pure Odin transport (`core:crypto`, `core:net`; no C libs, no HTTP; UDP only for live-session
-echo). Clients open, call and close TCP sessions on demand (`kai/noise.odin`, `kai/wire.odin`,
-`kai/chunks.odin`, `kai/remote/`, `kai/cache/`, `kai/hub/server.odin`, `cook/kai/`).
+Kai uses Odin sockets and cryptography for repository traffic. The public HTTP API and native
+Play have separate endpoints. Clients open TCP sessions on demand. See `kai/noise.odin`,
+`kai/wire.odin`, `kai/chunks.odin`, `kai/remote/`, `kai/cache/`, `kai/hub/server.odin` and
+`cook/kai/`.
 
 ## The connection
 
-- Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256), prologue `kai/10` (`NOISE_PROLOGUE`),
-  8-byte banner `KAI0010` (`WIRE_BANNER`) sent ahead of handshake message 1 so wire mismatches fail
+- Wave 5 uses Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256), prologue `kai/18`
+  (`NOISE_PROLOGUE`) and banner `KAI0018` followed by LF (`WIRE_BANNER`, eight bytes).
+  The banner precedes handshake message 1 so wire mismatches fail
   immediately with `Error.Version` ("update Mirai") on both ends.
 - Mutual Ed25519 device-key authentication over the handshake hash; clients dial `host:port#<key>`
   (IPv6 in brackets) pinning the server's Ed25519 key (no CA/TLS needed). Ephemeral handshake keys
@@ -31,7 +33,7 @@ in-flight pipelined batches. IPs cross the wire as 16-byte IPv6/IPv4-mapped addr
 | --- | --- |
 | Org & access | `Org_Create`, `Org_Read`, `Member_Set`/`Remove`, `Repo_Set`/`Remove`, `Invite_Make`/`Redeem`/`Drop`, `Token_Make`/`Use`/`Drop`, `Audit_Read`, `Org_Policy` |
 | History & objects | `Refs_Read`, `Graph`, `Missing` (returns quota room + missing), `Put`/`Put_End`, `Get`, `Head_Set`, `Bookmark_Move`, `Obliterate` |
-| Holds & cache | `Hold_Set`, `Hold_Drop`, `Cache_Get`, `Cache_Put`, `Cache_Stats`, `Cache_Purge` |
+| Holds & cache | `Hold_Set`, `Hold_Drop`, `Cache_Holds`, `Cache_Sources`, `Cache_Get`, `Cache_Put`, `Cache_Stats`, `Cache_Purge` |
 | Watch, peers & live | `Watch`, `Note`, `Presence`, `Holds`, `Sources`, `Session_Echo_Token`, `Session_Open`/`Close`/`List`/`Join`/`Relay`/`Data` |
 
 - `Refusal` codes map to `kai.Error`: `Invalid`, `Unauthorized`, `Missing`, `Exists`, `Expired`,
@@ -118,17 +120,29 @@ events) via TCP simultaneous open (`conn_meet` reusing the watch socket's port w
 - `Session_Join` exchanges host/guest public session keys and UDP candidates
   (`Event(.Session_Meet)`). UDP echo (`Session_Echo_Token` on UDP 7350) discovers observed endpoints
   (rate-limited, never amplifies).
-- If direct UDP (including retry on a new guest port) fails, the guest enables `Session_Relay` on
-  its watch; `Session_Data` forwards already-sealed end-to-end datagrams over the Noise TCP stream
-  (Kai has no session keys and buffers no packets; bounded by
-  [server limits](server.md#limits-and-quotas)). The guest drops the relay once an authenticated
+- Both plans allow direct editing. After a failed UDP retry on a new guest port, only a
+  [Pro org](server.md#org-plans-and-billing) with relay budget can use `Session_Relay`.
+  `Session_Data` carries sealed editor datagrams over the Noise TCP watch under the
+  [server limits](server.md#limits-and-quotas). Gameplay always uses direct UDP.
+  The guest drops the relay once an authenticated
   [direct UDP path](../../mirai-networking/references/networking.md#connections) carries fresh data.
 
 ## The cache
 
-- Isolated per-org server store mapping 32-byte keys to immutable first-write-wins store objects.
-  Ref timestamps update at most hourly (`CACHE_TOUCH`) for TTL/LRU eviction. Members read; writers
-  write unless `Org_Policy` is `tokens-only`.
+- Local derived data cache (DDC) first, then direct peers on either plan, then persistent
+  hosted DDC for Pro, then a local rebuild. A cache outage never prevents an offline build.
+- `Cache_Holds` advertises a producer on an org watch. `Cache_Sources` checks access again,
+  prunes revoked producers and matches toolchains. Producers must be members with writer
+  rights or a valid cache-write token. Tokens-only policy requires the token even for writers.
+- The hub introduces LAN peers first (same observed IP), then WAN if `MIRAI_DDC_WAN=1`.
+  Set `MIRAI_DDC_METERED=1` or `MIRAI_DDC_NO_SERVE=1` to disable serving. Direct TCP uses
+  pinned keys, a 1.5 s peer lookup and transfer budget, and a 64 MiB limit per peer session.
+- Verify chunks and the full object before installing a cache ref. Reject executable headers.
+  `cook/kai/shared.odin` accepts only matching mesh and texture IDs, kinds and versions,
+  and rejects code and shader chunks. Treat rejected results as misses.
+- The hosted store maps 32-byte keys to immutable first-write-wins objects per org. Ref
+  timestamps update at most hourly (`CACHE_TOUCH`) for TTL/LRU eviction. Member and token
+  permissions still apply within the [plan limits](server.md#org-plans-and-billing).
 - `kai/cache` (`Client`) keeps separate read/write sessions (`GIVE_QUEUE` 256, `drain` on close)
   and backs off exponentially (`BACKOFF_MIN` 1 s .. `BACKOFF_MAX` 2 min) during outages so local
   builds proceed uninterrupted. `cook/kai/shared.odin` plugs into `cook/cache.Source` (using org
@@ -140,4 +154,4 @@ Offline (`Unreachable` after `DIAL_SECONDS`): `status`, `diff`, `log`, `commit` 
 `switch`/`restore` of local revisions, `undo`/`redo`, `resolve`, sandboxes, sibling workspaces,
 `prune`, cached `pull`, local `Told` views, and local builds all work. Server-only operations
 (`backup`, `publish`, fresh `pull`/`clone`, peer sources, org/member/repo/invite/token admin,
-locks, cache hits) fail cleanly with `t.why`.
+locks, shared cache lookups) require the hub. Local cache hits remain available.

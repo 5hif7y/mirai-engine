@@ -65,6 +65,7 @@ Kai_Pending_Line :: struct {name,rest,hex:string}
 Kai_Org_Lines :: struct {
     title:string,   // the org's name, in capitals
     role:string,    // "You are admin."
+    storage,storage_tone:string,
     summary:string, // "3 members · 1 repo"
     server:string,  // "Connected to host:port", "Offline: local work only" or "Connecting to host:port"
     offline:string, // why its server does not answer, as a disabled action says it; "" when it answers
@@ -128,6 +129,7 @@ Kai_Team_Status :: enum u8 {
 }
 
 Kai_Team :: struct {
+    account:Account_View,
     team:remote.Team,
     status:Kai_Team_Status,
     why:[KAI_TEXT]u8,      // why the state does not open
@@ -186,6 +188,9 @@ kai_team_open :: proc(s:^Session,retry:=false) {
         device:=vcs.host_name(host[:])
         if cut:=strings.index_byte(device,'.');cut>0 {device=device[:cut]}
         t.fields.device_length=copy(t.fields.device[:],device)
+    } else {
+        t.fields.name_length=copy(t.fields.name[:],t.team.name)
+        t.fields.device_length=copy(t.fields.device[:],t.team.device)
     }
     kai_watch_start(&t.watch,&s.store)
     kai_team_read(s)
@@ -195,6 +200,10 @@ kai_team_close :: proc(s:^Session) {
     k:=s.kai
     if k==nil || k.team==nil {return}
     t:=k.team
+    account_task_free(t.account.task)
+    account_task_free(t.account.view)
+    account_task_free(t.account.reply)
+    account_task_free(t.account.codes)
     sync.atomic_store(&t.job.cancel,true)
     kai_job_end(&t.job)
     kai_job_clear(&t.job)
@@ -214,6 +223,7 @@ kai_team_poll :: proc(s:^Session) {
     if s.kai==nil {return}
     t:=s.kai.team
     if t==nil || t.status==.Closed {return}
+    account_poll(s,t)
     kai_job_poll(s)
     kai_request_poll(s)
     moved:=sync.atomic_load(&t.watch.moved)
@@ -228,6 +238,7 @@ kai_team_refresh :: proc(s:^Session) {
     if s.kai!=nil {
         kai_team_open(s,retry=true)
         if t:=s.kai.team;t!=nil && t.status!=.Closed {
+            t.account.refresh=true
             kai_watch_ask(&t.watch)
             kai_team_read(s)
         }
@@ -279,6 +290,13 @@ kai_team_read :: proc(s:^Session) {
         x:=&v.lines[i]
         x.title=strings.to_upper(o.name,a)
         x.role=fmt.aprintf("You are %s.",o.role,allocator=a)
+        if o.plan.repo_limit>0 {
+            used,limit:=i64(o.plan.repo_bytes),i64(o.plan.repo_limit)
+            warning:=remote.quota_warning(used,limit)
+            x.storage_tone=used>=limit?"danger":warning!=""?"accent":"text_faint"
+            x.storage=fmt.aprintf("Storage  %s / %s%s%s",base.bytes_text(used),
+                base.bytes_text(limit),warning!=""?"  ·  ":"",warning,allocator=a)
+        }
         x.summary=fmt.aprintf("%d %s · %d %s",len(o.members),len(o.members)==1?"member":"members",len(o.repos),len(o.repos)==1?"repo":"repos",allocator=a)
         server:=&v.servers[i]
         switch server.state {

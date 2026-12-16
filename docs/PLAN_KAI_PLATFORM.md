@@ -308,10 +308,10 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 
 ---
 
-## 4. Protocol (`kai/10`)
+## 4. Protocol (`kai/18`)
 
 - **Connection.** TCP, the Noise NNhfs handshake as today (X25519 and ML-KEM-768, each end signs
-  the handshake hash with its device key), prologue `kai/10`. Each end says its wire before the
+  the handshake hash with its device key), prologue `kai/18`. Each end says its wire before the
   handshake, so an end of another version is told so at once. The client names the server's key
   and refuses another.
 - **Limits before identity.** An accepted connection has a deadline for its handshake and for

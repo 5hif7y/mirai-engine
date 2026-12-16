@@ -1,0 +1,31 @@
+package remote
+
+import "core:testing"
+import "mirai:kai"
+
+@(test)
+account_reply_rejects_short_reads_invalid_flags_and_trailing_data :: proc(t:^testing.T) {
+    w:=kai.writer_make(context.temp_allocator)
+    kai.write_value(&w,kai.Principal_Id{0=1})
+    kai.write_sized(&w,"alice")
+    kai.write_sized(&w,"Alice")
+    flag:=len(w.data)
+    kai.write_value(&w,u8(0))
+    kai.write_value(&w,u16le(1))
+    kai.write_value(&w,kai.Key{0=2})
+    kai.write_sized(&w,"portable")
+    kai.write_value(&w,i64le(1))
+    kai.write_value(&w,i64le(0))
+    kai.write_value(&w,u16le(0))
+    valid:=len(w.data)
+    kai.write_value(&w,u8(1))
+    for n in 0..=len(w.data) {
+        r:=kai.Reader{data=w.data[:n]}
+        _,e:=read_account(&r)
+        testing.expect(t,(e==.None)==(n==valid))
+    }
+    w.data[flag]=2
+    r:=kai.Reader{data=w.data[:valid]}
+    _,e:=read_account(&r)
+    testing.expect_value(t,e,kai.Error.Corrupt)
+}

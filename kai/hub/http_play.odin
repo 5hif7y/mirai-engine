@@ -369,7 +369,9 @@ http_lease :: proc(j:^Http_Job,op:string,body:[]u8) -> int {
         l.guests_allowed=u8(input.guests_allowed.(bool))
         l.joining_open=u8(input.joining_open.(bool))
     }
+    sync.rw_mutex_shared_lock(&j.sv.fence)
     reply,e:=match_host(j.sv,kind,&l)
+    sync.rw_mutex_shared_unlock(&j.sv.fence)
     if e!=.None {return http_failure(e)}
     if kind==.Match_Close {return http_json(j,struct {closed:bool}{true})}
     if kind==.Match_Announce {
@@ -399,7 +401,10 @@ http_play :: proc(j:^Http_Job,q:Http_Request,token:string) -> int {
            !http_routes(body.client_routes,&req.guest.routes) {return 400}
         for c in body.guest_name {if c<32 || c==127 {return 400}}
     }
+    sync.rw_mutex_shared_lock(&j.sv.fence)
+    // HTTP supplies a session key, never proof of an account.
     status,e:=match_play(j.sv,req,j.ip,q.post?&admission:nil)
+    sync.rw_mutex_shared_unlock(&j.sv.fence)
     if e!=.None {return e==.Unauthorized && !q.post?404:http_failure(e)}
     m:=&status.m
     if !q.post {

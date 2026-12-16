@@ -44,7 +44,7 @@ Doc_Kind :: enum u8 {None,Org,Refs,Uploads,Release,Match}
 
 // The format of each kind of document: a document of another is refused, with
 // no migration, so changing a kind's format is one line here.
-DOC_VERSIONS :: [Doc_Kind]u16{.None=0,.Org=3,.Refs=2,.Uploads=1,.Release=1,.Match=1}
+DOC_VERSIONS :: [Doc_Kind]u16{.None=0,.Org=4,.Refs=2,.Uploads=1,.Release=1,.Match=1}
 
 @(private)
 Doc_Head :: struct #packed {
@@ -111,6 +111,7 @@ Version :: distinct [32]u8
 // which repositories have documents is asked of the backing, wherever it
 // keeps them.
 Backing :: struct {
+    accounts:Accounts,
     data:rawptr,
     get:proc(data:rawptr,name:string,allocator:runtime.Allocator) -> (bytes:[]u8,version:Version,error:Error),
     put:proc(data:rawptr,name:string,bytes:[]u8,expect:Version) -> (version:Version,error:Error),
@@ -328,4 +329,15 @@ doc_writer :: proc(kind:Doc_Kind,allocator:runtime.Allocator) -> (w:kai.Writer) 
     versions:=DOC_VERSIONS
     kai.write_value(&w,Doc_Head{magic=DOC_MAGIC,kind=kind,version=versions[kind]})
     return
+}
+
+// A host resolves a proved key. Revoked keys retain the historical binding.
+Accounts :: struct {
+    data:rawptr,
+    lookup:proc(data:rawptr,key:kai.Key) -> (user:kai.Principal_Id,revoked:bool),
+}
+
+resolve :: proc(a:Accounts,key:kai.Key) -> (user:kai.Principal_Id,revoked:bool) {
+    if a.lookup==nil || key=={} {return}
+    return a.lookup(a.data,key)
 }

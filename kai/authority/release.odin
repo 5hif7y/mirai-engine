@@ -15,6 +15,7 @@ Release_Entry :: struct #packed {
 }
 
 Release_Channel :: struct {
+    accounts:Accounts,
     game_id:kai.Game_Id,
     publisher:kai.Principal_Id,
     authorized_keys:[]kai.Key, // founding device first
@@ -82,7 +83,7 @@ release_of_bytes :: proc(bytes:[]u8) -> (d:Release_Channel,error:Error) {
     d.previous_head=kai.read_value(&r,kai.Release_Id)
     n:=int(kai.read_value(&r,u16le))
     if r.short || n<1 || n>RELEASES_MAX || d.visibility>.Public ||
-       len(d.authorized_keys)==0 || d.publisher!=kai.release_principal(d.authorized_keys[0]) ||
+       len(d.authorized_keys)==0 || d.publisher=={} ||
        len(body)-r.at!=n*size_of(Release_Entry)+32 {return {},.Corrupt}
     entries,me:=make([]Release_Entry,n,context.temp_allocator)
     if me!=nil {return {},.Out_Of_Memory}
@@ -109,6 +110,7 @@ release_load :: proc(b:Backing,game:kai.Game_Id,known:Version={}) -> (
     bytes,version:=b.get(b.data,release_name(game),context.temp_allocator) or_return
     if known!={} && version==known {return {},version,.None}
     d=release_of_bytes(bytes) or_return
+    d.accounts=b.accounts
     if d.game_id!=game {return {},{},.Corrupt}
     return d,version,.None
 }
@@ -118,11 +120,27 @@ release_read :: proc(b:Backing,game:kai.Game_Id) -> (d:Release_Channel,error:Err
     return
 }
 
+@(private)
+publisher_access :: proc(d:^Release_Channel,key:kai.Key) -> bool {
+    user,revoked:=resolve(d.accounts,key)
+    if revoked {return false}
+    if user!={} {return user==d.publisher}
+    return slice.contains(d.authorized_keys,key)
+}
+
 // A private channel closes every version. Publishing a public version does
 // not grant access to private builds in its history.
 release_visible :: proc(d:^Release_Channel,x:^Release_Entry,key:kai.Key) -> bool {
-    return slice.contains(d.authorized_keys,key) || slice.contains(d.testers,key) ||
-           d.visibility==.Public && (x.visibility==.Public || x.release_id==d.head)
+    if d.visibility==.Public && (x.visibility==.Public || x.release_id==d.head) {return true}
+    if publisher_access(d,key) {return true}
+    user,revoked:=resolve(d.accounts,key)
+    if revoked {return false}
+    for tester in d.testers {
+        if tester==key {return true}
+        other,_:=resolve(d.accounts,tester)
+        if user!={} && user==other {return true}
+    }
+    return false
 }
 
 // Scoped to one backing and one caller. Recheck its document version on
@@ -137,12 +155,13 @@ release_get :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,id:kai.Release_Id={},
                     access:^Release_Access=nil,write:=false) -> (
     entry:Release_Entry,error:Error,
 ) {
+    if _,revoked:=resolve(b.accounts,key);revoked {return {},.Unauthorized}
     known:Version
     if !write && access!=nil && access.key==key && access.entry.game_id==game &&
        access.entry.release_id==id {known=access.version}
     d,v:=release_load(b,game,known) or_return
     if known!={} && v==known {return access.entry,.None}
-    if write && !slice.contains(d.authorized_keys,key) {return {},.Unauthorized}
+    if write && !publisher_access(&d,key) {return {},.Unauthorized}
     i:=release_index(&d,id=={}?d.head:id)
     if i<0 {return {},.Missing}
     if !release_visible(&d,&d.releases[i],key) {return {},.Unauthorized}
@@ -166,13 +185,24 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
     for _ in 0..<UPDATE_TRIES {
         d,v,e:=release_load(b,game)
         if e==.Missing && edit.action==.Publish {
-            d={game_id=game,publisher=kai.release_principal(key),authorized_keys=[]kai.Key{key}}
+            user,revoked:=resolve(b.accounts,key)
+            if revoked {return .Unauthorized}
+            if user=={} {user=kai.release_principal(key)}
+            d={game_id=game,publisher=user,authorized_keys=[]kai.Key{key},accounts=b.accounts}
         } else if e!=.None {return e}
-        if !slice.contains(d.authorized_keys,key) {return .Unauthorized}
+        if !publisher_access(&d,key) &&
+           !(edit.action==.Pin && slice.contains(d.authorized_keys,key)) {return .Unauthorized}
         switch edit.action {
         case .Publish:
             m:=edit.manifest
             if m.publisher!=d.publisher || m.signing_key!=key {return .Unauthorized}
+            if !slice.contains(d.authorized_keys,key) {
+                keys,me:=make([]kai.Key,len(d.authorized_keys)+1,context.temp_allocator)
+                if me!=nil {return .Out_Of_Memory}
+                copy(keys,d.authorized_keys)
+                keys[len(d.authorized_keys)]=key
+                d.authorized_keys=keys
+            }
             digest:=kai.release_manifest_hash(m)
             if i:=release_index(&d,m.release_id);i>=0 {
                 // A retry after a lost reply never moves the head a second time.

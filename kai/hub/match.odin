@@ -13,6 +13,7 @@ import "mirai:kai/authority"
 Match_Live :: struct {
     id:kai.Match_Id,
     token_hash:[32]u8,
+    host_device:kai.Key,
     epoch:u64le,
     expires:i64,
     routes:kai.Match_Routes,
@@ -60,9 +61,10 @@ match_routes_valid :: proc(routes:kai.Match_Routes) -> bool {
 }
 
 @(private)
-match_host :: proc(sv:^Server,kind:kai.Msg,l:^kai.Match_Lease) -> (
+match_host :: proc(sv:^Server,kind:kai.Msg,l:^kai.Match_Lease,device:=kai.Key{}) -> (
     reply:kai.Match_Reply,error:authority.Error,
 ) {
+    if _,revoked:=authority.resolve(sv.backing.accounts,l.host_key);revoked {return {},.Unauthorized}
     if !match_routes_valid(l.routes) {return {},.Invalid_Argument}
     s:=&sv.matches
     sync.mutex_lock(&s.lock)
@@ -94,6 +96,7 @@ match_host :: proc(sv:^Server,kind:kai.Msg,l:^kai.Match_Lease) -> (
         live.pending={}
     }
     live.id,live.epoch,live.expires=m.match_id,m.epoch,i64(m.expires_at)
+    if kind==.Match_Announce {live.host_device=device}
     live.token_hash=m.invite_token_hash
     if kind!=.Match_Poll {live.routes=l.routes}
     if kind!=.Match_Announce {
@@ -112,7 +115,7 @@ Match_Status :: struct {m:authority.Match,entry:authority.Release_Entry,routes:k
 
 // Resolve the durable lease again at admission. There is no route until the host reannounces.
 @(private)
-match_play :: proc(sv:^Server,q:kai.Match_Request,ip:kai.Ip,admit:^kai.Match_Admission=nil) -> (
+match_play :: proc(sv:^Server,q:kai.Match_Request,ip:kai.Ip,admit:^kai.Match_Admission=nil,device:=kai.Key{}) -> (
     status:Match_Status,error:authority.Error,
 ) {
     s:=&sv.matches
@@ -132,7 +135,21 @@ match_play :: proc(sv:^Server,q:kai.Match_Request,ip:kai.Ip,admit:^kai.Match_Adm
         if q.guest.guest_key=={} || !match_routes_valid(q.guest.routes) {
             return {},.Invalid_Argument
         }
-        authority.match_admit_check(&m,now,true) or_return
+        user,revoked:=authority.resolve(sv.backing.accounts,device)
+        if revoked {return {},.Unauthorized}
+        authority.match_admit_check(&m,now,user=={}) or_return
+        {
+            a:=&sv.accounts
+            sync.mutex_lock(&a.lock)
+            defer sync.mutex_unlock(&a.lock)
+            for host in ([2]kai.Key{m.host_key,x.host_device}) {
+                if host=={} {continue}
+                owner,inactive:=device_binding(a.db,host) or_return
+                if inactive || owner!={} && user!={} && (blocked(a.db,owner,user) or_return) {
+                    return {},.Unauthorized
+                }
+            }
+        }
         slot:=-1
         for p,i in x.pending {
             if p.guest.guest_key==q.guest.guest_key {slot=i;break}
@@ -143,7 +160,7 @@ match_play :: proc(sv:^Server,q:kai.Match_Request,ip:kai.Ip,admit:^kai.Match_Adm
         ticket:=kai.Match_Ticket{match_id=([16]u8)(m.match_id),game_id=([16]u8)(m.game_id),
             release_id=([16]u8)(m.release_id),host_key=([32]u8)(m.host_key),
             guest_session_key=([32]u8)(q.guest.guest_key),epoch=m.epoch,
-            expires_at=i64le(expires),is_guest=1}
+            expires_at=i64le(expires),is_guest=u8(user=={}),account_id=([16]u8)(user)}
         crypto.rand_bytes(ticket.ticket_id[:])
         if kai.match_ticket_sign(&ticket,&sv.identity)!=.None {return {},.Io}
         x.pending[slot]={q.guest,expires}
@@ -159,12 +176,12 @@ request_match :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         q:=kai.read_value(r,kai.Match_Request)
         if !whole(r) {return false}
         a:kai.Match_Admission
-        _,e:=match_play(se.sv,q,kai.ip_of(se.c.remote.address),&a)
+        _,e:=match_play(se.sv,q,kai.ip_of(se.c.remote.address),&a,se.key)
         if e==.Too_Large {return refuse(se,id,.Full,"match full")}
         return settle(se,id,e,mem.ptr_to_bytes(&a))
     }
     l:=kai.read_value(r,kai.Match_Lease)
     if !whole(r) {return false}
-    reply,e:=match_host(se.sv,kind,&l)
+    reply,e:=match_host(se.sv,kind,&l,se.key)
     return settle(se,id,e,mem.ptr_to_bytes(&reply))
 }

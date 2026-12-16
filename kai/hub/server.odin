@@ -69,6 +69,8 @@ Server_Options :: struct {
 }
 
 Server :: struct {
+    fence:sync.RW_Mutex,
+    accounts:Accounts,
     matches:Match_Service,
     http:Play_Http,
     options:Server_Options,
@@ -122,7 +124,11 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     }
     if why:=server_secrets(sv);why!="" {return fail(sv,why)}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
+    if !accounts_open(&sv.accounts,sv.root) {
+        return fail(sv,"cannot open accounts.db with schema version 1")
+    }
     sv.backing=folder_backing(&sv.folder)
+    sv.backing.accounts={&sv.accounts,account_resolve}
     sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
@@ -205,7 +211,9 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
             defer kai.thread_end()
             if sv.options.sweep_reclaim {
                 free_all(context.temp_allocator)
+                sync.rw_mutex_shared_lock(&sv.fence)
                 server_sweep(sv)
+                sync.rw_mutex_shared_unlock(&sv.fence)
             }
             for {
                 for waited:=time.Duration(0);waited<SWEEP_SECONDS*time.Second;waited+=RECEIVE_SLICE {
@@ -213,7 +221,9 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
                     time.sleep(RECEIVE_SLICE)
                 }
                 free_all(context.temp_allocator)
+                sync.rw_mutex_shared_lock(&sv.fence)
                 server_sweep(sv)
+                sync.rw_mutex_shared_unlock(&sv.fence)
             }
         },server_context(sv))
     }
@@ -318,6 +328,7 @@ server_free :: proc(sv:^Server) {
     }
     delete(sv.orgs)
     delete(sv.senders)
+    accounts_close(&sv.accounts)
     delete(sv.members)
     delete(sv.slots,sv.allocator)
     delete(sv.matches.live,sv.allocator)
@@ -466,7 +477,9 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     // Once proved, the limits are the key's: one key holds few connections,
     // and the devices that are members of no org hold few seats together and
     // fewer from one address, so the seats of members are never theirs.
-    member:=server_member(sv,c.peer)
+    sync.rw_mutex_shared_lock(&sv.fence)
+    _,revoked:=authority.resolve(sv.backing.accounts,c.peer)
+    member:=!revoked && server_member(sv,c.peer)
     sync.mutex_lock(&sv.lock)
     same,guests,near:=0,0,0
     for x in sv.slots {
@@ -477,9 +490,10 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
             if x.address==sv.slots[slot].address {near+=1}
         }
     }
-    admitted:=same<CONNECTIONS_PER_KEY && (member || guests<sv.options.guests && near<sv.options.guests_per_address)
+    admitted:=!revoked && same<CONNECTIONS_PER_KEY && (member || guests<sv.options.guests && near<sv.options.guests_per_address)
     if admitted {sv.slots[slot].proved,sv.slots[slot].c,sv.slots[slot].guest=true,c,!member}
     sync.mutex_unlock(&sv.lock)
+    sync.rw_mutex_shared_unlock(&sv.fence)
     if !admitted {return}
     kai.conn_patience(c,RECEIVE_SLICE)
     se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,guest=!member}
@@ -620,11 +634,35 @@ whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
 // a chunk that is not its address, a send that failed.
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
+    sv:=se.sv
+    exclusive:=kind==.Account_Device_Revoke
+    if exclusive {sync.rw_mutex_lock(&sv.fence)}
+    else {sync.rw_mutex_shared_lock(&sv.fence)}
+    defer {
+        if exclusive {sync.rw_mutex_unlock(&sv.fence)}
+        else {sync.rw_mutex_shared_unlock(&sv.fence)}
+    }
+    // A revoke closes every proved slot under the exclusive fence. An
+    // already received frame must not run after that cut.
+    if sync.atomic_load(&se.c.closed) {return false}
+    if kind>=.Account_Register && kind<=.Friend_Invites_Poll {
+        return request_account(se,kind,id,r)
+    }
     if kind>=.Match_Announce && kind<=.Match_Poll {return request_match(se,kind,id,r)}
     if kind>=.Release_Upload_Begin && kind<=.Release_List {
         return request_release(se,kind,id,r)
     }
     org:=kai.read_value(r,kai.Org_Id)
+    if kind==.Org_Read && whole(r) {
+        user,_:=authority.resolve(sv.backing.accounts,se.key)
+        if user=={} {return request_refs(se,kind,id,org,r)}
+        o,e:=authority.org_read(sv.backing,org)
+        if e!=.None {return settle(se,id,e)}
+        if authority.org_device_view(&o,se.key) {
+            bytes,be:=authority.org_bytes(&o)
+            return settle(se,id,be,bytes)
+        }
+    }
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
          .Ephemeral_Set,.Ephemeral_List,.Ephemeral_Drop,

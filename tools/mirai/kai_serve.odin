@@ -71,6 +71,12 @@ build_static_linux_arm64 :: proc(root,package_path,output:string,debug:bool) -> 
     append(&command,odin_executable(root),"build",join(root,package_path),fmt.aprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes",
         "-target:linux_arm64","-build-mode:obj",debug?"-debug":"-o:speed",fmt.aprintf("-out:%s",join(objects,fmt.tprintf("%s.o",output))))
     if code:=run_compiler(root,command[:],"mirai build kai");code!=0 {return code}
+    include:=join(shaders.prebuilt_folder(root,MUSL_PREBUILT),"usr","include")
+    cc:=make([dynamic]string)
+    append(&cc,"clang","--target=aarch64-linux-musl","-nostdlibinc","-isystem",include,
+           "-O2","-c",join(root,"third_party","sqlite","sqlite3.c"),"-o",join(objects,"sqlite.o"))
+    for def in c_library_sqlite().definitions {append(&cc,fmt.tprintf("-D%s",def))}
+    if code:=run(root,cc[:]);code!=0 {return code}
     link:=make([dynamic]string)
     staging:=join(bin,fmt.aprintf(".%s-linux-arm64-build-%d",output,os.get_pid()))
     append(&link,lld,"-static","-o",staging,join(musl,"crt1.o"),join(musl,"crti.o"))

@@ -1,0 +1,123 @@
+package hub
+
+import "core:mem"
+import "core:sync"
+import "core:time"
+import "mirai:kai"
+import "mirai:kai/authority"
+import "mirai:store"
+
+@(private)
+DDC_Peer :: struct {
+    toolchain:store.Hash,
+    ip:kai.Ip,
+    port:u16,
+    token:[32]u8, // hash only, for rechecking expiry and revocation
+}
+
+// Registry operations run under sv.lock. A watch owns at most one entry.
+@(private)
+ddc_peers_drop :: proc(sv:^Server,slot:int) {
+    if slot not_in sv.ddc_peers {return}
+    delete_key(&sv.ddc_peers,slot)
+    if len(sv.ddc_peers)==0 {
+        delete(sv.ddc_peers)
+        sv.ddc_peers=nil
+    }
+}
+
+@(private)
+ddc_writer :: proc(o:^authority.Org,key:kai.Key,p:DDC_Peer) -> bool {
+    role,member:=authority.org_role(o,key)
+    if !member {return false}
+    if role>=.Writer && o.cache_policy!=.Tokens_Only {return true}
+    if p.token!={} {
+        for t in o.tokens {
+            if t.hash==p.token && .Cache_Write in t.scopes && t.expires>time.now()._nsec {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+@(private)
+ddc_prune :: proc(sv:^Server,org:kai.Org_Id,o:^authority.Org) {
+    if len(sv.ddc_peers)==0 {return}
+    for &x,i in sv.slots {
+        if x.watch_org!=org {continue}
+        if p,ok:=sv.ddc_peers[i];ok {
+            if !x.watching || x.c==nil || !ddc_writer(o,x.c.peer,p) {ddc_peers_drop(sv,i)}
+        }
+    }
+}
+
+@(private)
+ddc_sources :: proc(se:^Caller,o:^authority.Org,ask:DDC_Peer,wan:bool,
+                    out:^[kai.SOURCES_MAX]kai.Cache_Source) -> (n:int) {
+    sv:=se.sv
+    ddc_prune(sv,o.id,o)
+    Meet :: struct #packed {
+        key:kai.Key, ip:kai.Ip, port:u16le, repo:kai.Repo_Id, toolchain:store.Hash,
+    }
+    for lan in ([2]bool{true,false}) {
+        if !lan && !wan {break}
+        peers: for i,p in sv.ddc_peers {
+            x:=&sv.slots[i]
+            if x.watch_org!=o.id || p.toolchain!=ask.toolchain || x.c.peer==se.key {continue}
+            if (kai.ip_of(se.c.remote.address)==kai.ip_of(x.c.remote.address))!=lan {continue}
+            for prior in out[:n] {if prior.key==x.c.peer {continue peers}}
+            m:=Meet{key=se.key,toolchain=p.toolchain}
+            m.ip,m.port=meet_place(se.c,ask.ip,ask.port,x.c)
+            if !event_put(x,o.id,.Meet,mem.ptr_to_bytes(&m)) {continue}
+            out[n]={key=x.c.peer,lan=u8(lan)}
+            out[n].ip,out[n].port=meet_place(x.c,p.ip,p.port,se.c)
+            n+=1
+            if n==len(out) {return}
+        }
+    }
+    return
+}
+
+@(private)
+request_ddc :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
+    p:=DDC_Peer{toolchain=kai.read_value(r,store.Hash)}
+    p.ip=kai.read_value(r,kai.Ip)
+    p.port=u16(kai.read_value(r,u16le))
+    write:=kind==.Cache_Holds
+    wan:=false
+    if !write {wan=kai.read_value(r,u8)!=0}
+    if !whole(r) || (!write && p.toolchain=={}) || (p.port==0 && p.toolchain!={}) {
+        return false
+    }
+    // Introductions never inherit a cached standing from before a revocation.
+    se.standing={}
+    if !session_may(se,org,kai.CACHE,write) {return settle(se,id,.Unauthorized)}
+    sv:=se.sv
+    o,e:=authority.org_read(sv.backing,org)
+    if e!=.None {return settle(se,id,e)}
+    if write {
+        for t in se.tokens {
+            if t.org==org && .Cache_Write in t.scopes {p.token=authority.secret_hash(t.secret)}
+        }
+        sync.mutex_lock(&sv.lock)
+        x:=&sv.slots[se.slot]
+        allowed:=x.watching && x.watch_org==org && ddc_writer(&o,se.key,p)
+        if allowed {
+            if p.toolchain=={} {
+                ddc_peers_drop(sv,se.slot)
+            } else {
+                if sv.ddc_peers==nil {sv.ddc_peers=make(map[int]DDC_Peer,sv.allocator)}
+                sv.ddc_peers[se.slot]=p
+            }
+        }
+        sync.mutex_unlock(&sv.lock)
+        if !allowed {return settle(se,id,.Unauthorized)}
+        return answer(se,id)
+    }
+    out:[kai.SOURCES_MAX]kai.Cache_Source
+    sync.mutex_lock(&sv.lock)
+    n:=ddc_sources(se,&o,p,wan,&out)
+    sync.mutex_unlock(&sv.lock)
+    return answer(se,id,{u8(n)},mem.slice_to_bytes(out[:n]))
+}

@@ -66,6 +66,7 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
     sv:=se.sv
     now:=time.now()._nsec
     #partial switch kind {
+    case .Cache_Holds,.Cache_Sources: return request_ddc(se,kind,id,org,r)
     case .Cache_Get:
         keys:=kai.addresses_read(r)
         if !whole(r) {return false}

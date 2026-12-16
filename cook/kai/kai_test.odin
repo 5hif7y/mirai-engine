@@ -7,6 +7,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "mirai:asset"
+import "mirai:cook/cache"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:store"
@@ -325,5 +326,36 @@ detail_bytes_tells_the_kind_and_bounds_a_text :: proc(t:^testing.T) {
         if c.error!=.None {continue}
         testing.expectf(t,out.kind==c.kind && len(out.rows)==c.rows && out.cut==c.cut,"case %d: %v %d rows, %d cut",i,out.kind,len(out.rows),out.cut)
         if c.rows>0 {testing.expectf(t,out.rows[0].text==c.first,"case %d: %q",i,out.rows[0].text)}
+    }
+}
+
+@(test)
+ddc_requires_matching_toolchain_namespace_and_asset_id :: proc(t:^testing.T) {
+    scope:=toolchain_hash()
+    testing.expect_value(t,toolchain_hash(),scope)
+    testing.expect(t,scope!={} && cache_key(scope,"cache-textures","x")!=
+                     cache_key({},"cache-textures","x"))
+    s,e:=store.open(base.test_folder(t,"ddc-asset"))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    doc:asset.Document
+    pixels:[64]u8
+    mips:=[1][]u8{pixels[:]}
+    if !testing.expect_value(t,asset.texture_document(&doc,&types,
+        {id=cache.id(123,4),width=4,height=4,format=.RGBA8,mips=mips[:]}),asset.Error.None) {return}
+    defer asset.document_destroy(&doc)
+    bytes,_:=asset.document_bytes(&doc,context.temp_allocator)
+    a,ae:=asset.object_put(&s,bytes)
+    testing.expect_value(t,ae,asset.Error.None)
+    store.commit(&s)
+    name:=fmt.tprintf("%016x-%016x",123,base.hash_combine(4,cache.RESULTS_VERSION))
+    for ns in ([]string{"cache-textures","cache-meshes","cache-code","cache-shader-binary",
+                        "cache-executables","cache-scripts","cache-textures-code"}) {
+        refs:=Peer_Refs{ns,{name,"stale"}}
+        testing.expect_value(t,peer_accept(&refs,0,&s,a),ns=="cache-textures")
+        testing.expect(t,!peer_accept(&refs,1,&s,a))
     }
 }

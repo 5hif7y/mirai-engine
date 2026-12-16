@@ -41,6 +41,7 @@ Session :: struct {
     token:[32]u8,         // its secret, which the connections a download adds bear too
     patience:time.Duration, // the other end silent for this long after a request is gone; 0: REQUEST_SECONDS
     deadline:time.Tick, // one deadline across all calls restoring a watch
+    ddc:^DDC_Receive, // direct cache downloads only
     relay:^Live_Udp, // its sender must stop before the connection is replaced
     held:^Held,           // from a watch on: the events that came while a request waited, in allocator
     allocator:runtime.Allocator,
@@ -138,6 +139,10 @@ ask :: proc(l:^Session,kind:kai.Msg,body:[]u8,more:[]u8=nil) -> (id:u32,error:ka
     if l.c==nil {return 0,.Unreachable}
     l.next+=1
     id=l.next
+    if l.ddc!=nil && kind==.Get {
+        r:=kai.Reader{data=body,at=size_of(kai.Org_Id)+size_of(kai.Repo_Id)}
+        for a in kai.addresses_read(&r) {l.ddc.requested[a]=id}
+    }
     head:=transmute([4]u8)u32le(id)
     if !kai.conn_send(l.c,kind,head[:],body,more) {return 0,session_fail(l,.Unreachable)}
     return id,.None
@@ -194,6 +199,7 @@ answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Erro
             came+=int(rest[0])|int(rest[1])<<8
             if sink.most>0 && came>sink.most {return nil,session_fail(l,.Corrupt)}
             r:=kai.Reader{data=rest}
+            if l.ddc!=nil && !ddc_frame(l.ddc,id,rest) {return nil,session_fail(l,.Corrupt)}
             chunks,size,e:=kai.chunks_take(sink.s,&r,l.raw)
             if l.progress!=nil {
                 sync.atomic_add(&l.progress.chunks,i64(chunks))

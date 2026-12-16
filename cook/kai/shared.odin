@@ -1,8 +1,12 @@
 package kai_assets
 
 import "base:runtime"
+import "core:fmt"
 import "core:os"
+import "mirai:asset"
 import "mirai:cook/cache"
+import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/blake3"
 import "mirai:store"
 import vcs "mirai:kai"
@@ -10,7 +14,7 @@ import kcache "mirai:kai/cache"
 import "mirai:kai/remote"
 
 // What a project's imports and cooks share with its org: a miss of cook/cache
-// asks the org's cache on its server (kai/cache) for what another machine
+// asks compatible producers, then the org's hosted cache for what another machine
 // built under the same key, and what an import or a cook keeps is given to
 // it, through a queue a thread of the client sends, so no import or cook
 // waits on the server. The key of a result is the hash of its cache ref. With
@@ -30,10 +34,12 @@ Shared_Cache :: struct {
 }
 
 // The key a cache ref is shared under.
-cache_key :: proc(namespace,name:string) -> store.Hash {
+cache_key :: proc(toolchain:store.Hash,namespace,name:string) -> store.Hash {
     h:blake3.Hasher
     blake3.init(&h)
     blake3.update(&h,transmute([]u8)string(LABEL_CACHE_KEY))
+    scope:=toolchain
+    blake3.update(&h,scope[:])
     blake3.update(&h,transmute([]u8)namespace)
     zero:=[1]u8{0}
     blake3.update(&h,zero[:])
@@ -45,15 +51,17 @@ cache_key :: proc(namespace,name:string) -> store.Hash {
 // that keeps team open while they run (the editor), kept in c, which
 // shared_close ends: none when root is no workspace of an org of team and
 // the environment gives no token (TOKEN_ENV).
-shared_source :: proc(c:^Shared_Cache,team:^remote.Team,root:string) -> cache.Source {
+shared_source :: proc(c:^Shared_Cache,team:^remote.Team,root:string,options:kcache.Options={}) -> cache.Source {
     c.s=team.store
+    opts:=options
+    opts.toolchain=toolchain_hash()
     if repo,workspace:=vcs.workspace_repo_of(root);workspace {
         if l,linked:=remote.team_link_of(team,repo);linked {
-            kcache.client_open(&c.client,team,l.org)
+            kcache.client_open(&c.client,team,l.org,opts)
             return {fetch=shared_fetch,kept=shared_kept,user=c}
         }
     }
-    if text,set:=os.lookup_env(TOKEN_ENV,context.temp_allocator);set && kcache.client_open_token(&c.client,team,text) {
+    if text,set:=os.lookup_env(TOKEN_ENV,context.temp_allocator);set && kcache.client_open_token(&c.client,team,text,opts) {
         return {fetch=shared_fetch,kept=shared_kept,user=c}
     }
     return {}
@@ -112,10 +120,15 @@ org_cache_close :: proc(source:cache.Source) -> (taken,given:int) {
 @(private)
 shared_fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]cache.Fetch_Status) {
     c:=(^Shared_Cache)(user)
-    keys:=make([]store.Hash,len(names),context.temp_allocator)
-    outputs:=make([]store.Hash,len(names),context.temp_allocator)
-    for name,k in names {keys[k]=cache_key(namespace,name)}
-    if !kcache.fetch(&c.client,into,keys,outputs) {
+    keys,ke:=make([]store.Hash,len(names),context.temp_allocator)
+    outputs,oe:=make([]store.Hash,len(names),context.temp_allocator)
+    if ke!=nil || oe!=nil {
+        for &x in status {x=.Failed}
+        return
+    }
+    for name,k in names {keys[k]=cache_key(c.client.options.toolchain,namespace,name)}
+    check:=Peer_Refs{namespace,names}
+    if !kcache.fetch(&c.client,into,keys,outputs,peer_accept,&check) {
         for &x in status {x=.Failed}
         return
     }
@@ -129,11 +142,44 @@ shared_fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]stri
 @(private)
 shared_kept :: proc(user:rawptr,namespace,name:string,object:store.Hash) {
     c:=(^Shared_Cache)(user)
-    kcache.give(&c.client,c.s,cache_key(namespace,name),object)
+    kcache.give(&c.client,c.s,cache_key(c.client.options.toolchain,namespace,name),object)
 }
 
 // The identity of this machine: the seed kept in the root of the store, made
 // the first time (vcs.machine_identity).
 identity_load :: proc(s:^store.Store) -> (identity:vcs.Identity,error:vcs.Error) {
     return vcs.machine_identity(s)
+}
+
+toolchain_hash :: proc() -> store.Hash {
+    scope:=fmt.tprintf("%s/%s/%d/%d/%d/%d/%d/%d/%d/%d",project.ENGINE_PLATFORM,
+        project.ENGINE_VERSION,size_of(int),store.NODE_VERSION,asset.HEADER_SIZE,asset.VERSION,
+        asset.STREAM_VERSION,asset.MESH_VERSION,asset.TEXTURE_VERSION,cache.RESULTS_VERSION)
+    return store.address_of_bytes(transmute([]u8)scope)
+}
+
+@(private)
+Peer_Refs :: struct {namespace:string,names:[]string}
+
+// Only data formats used by cook/cache can come from peers. The asset parser
+// requires a MIRA header and the id must reproduce the requested cache ref.
+@(private)
+peer_accept :: proc(user:rawptr,index:int,s:^store.Store,output:store.Hash) -> bool {
+    refs:=(^Peer_Refs)(user)
+    if refs.namespace!="cache-meshes" && refs.namespace!="cache-textures" {return false}
+    a:asset.Asset
+    if asset.asset_open_object(&a,s,output,limit=remote.DDC_PEER_MAX_BYTES)!=.None {return false}
+    defer asset.asset_close(&a)
+    h:=a.blob.header
+    if refs.namespace=="cache-meshes" {
+        if h.kind!=asset.KIND_MESH || h.kind_version!=asset.MESH_VERSION {return false}
+    } else if h.kind!=asset.KIND_TEXTURE || h.kind_version!=asset.TEXTURE_VERSION {return false}
+    for i in 0..<int(h.chunk_count) {
+        tag:[4]u8
+        switch asset.fourcc_text(asset.blob_chunk(&a.blob,i).tag,&tag) {
+        case "CODE","EXEC","SHDR","SPRV","DXIL","DXBC","MTLB": return false
+        }
+    }
+    name:=fmt.tprintf("%016x-%016x",h.id[0],base.hash_combine(h.id[1],cache.RESULTS_VERSION))
+    return name==refs.names[index] && asset.asset_object_settle(&a)==.None
 }

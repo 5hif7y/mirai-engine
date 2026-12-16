@@ -23,7 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0016\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0017\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -61,6 +61,8 @@ Msg :: enum u8 {
     Hold_Set,      // org, repo, kind u8 (authority.Hold_Kind), min_role u8, force u8, base (the address of the file where the locker stands; zero: none, and of a rule), path, count u16 x key -> Ok; a lock names its taker alone, Fail(Stale) when main has another version of the file
     Hold_Drop,     // org, repo, force u8, count u16 x path -> dropped u16
     // Fail(Locked) of a Bookmark_Move or a Hold_Set names the hold in the way after the code: the key of who stands behind it, and its path.
+    Cache_Holds,   // org, toolchain [32]u8 (zero withdraws), ip [16]u8, port u16
+    Cache_Sources, // org, toolchain, ip, port, wan u8 -> count u8 x Cache_Source
     Cache_Get,     // org, count u16 x key -> count x output address (zero: a miss)
     Cache_Put,     // org, key, output -> the output that stands for key
     Watch,         // org -> Ok, then an Event of this id whenever the org or the refs of a repository of it this device reads move
@@ -143,6 +145,9 @@ Session_Candidate :: struct #packed {ip:[16]u8,port:u16le}
 
 SOURCES_MAX :: 4 // members one download is introduced to
 
+// Meet for a cache uses CACHE and the toolchain hash in place of a revision.
+Cache_Source :: struct #packed {key:Key,ip:Ip,port:u16le,lan:u8}
+
 // A server keeps a store for each repository of an org and one for the org's
 // cache: where a Missing, a Put or a Get names a repository, zero is the cache.
 CACHE :: Repo_Id{}
@@ -191,6 +196,7 @@ Conn :: struct {
     allocator:runtime.Allocator, // of the connection and of what it sends from
     peer:Key,
     remote:net.Endpoint,
+    send_deadline:time.Tick, // direct transfers with a shared time budget
     closed:bool,   // atomic: shut down, so a thread blocked on it wakes
 }
 
@@ -330,13 +336,15 @@ MEET_SECONDS :: 3 // two machines that do not connect within this long do not me
 // handshake, as both agreed; expect: the key the other end must prove.
 // Unreachable when they do not meet, Unauthorized when what answers proves
 // another key.
-conn_meet :: proc(port:int,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,cancel:^bool=nil) -> (c:^Conn,error:Error) {
+conn_meet :: proc(port:int,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,cancel:^bool=nil,within:=MEET_SECONDS*time.Second) -> (c:^Conn,error:Error) {
     remote:=endpoint_plain(remote)
     started:=time.tick_now()
     for {
-        socket,met:=socket_meet(port,remote,started,cancel)
+        socket,met:=socket_meet(port,remote,started,cancel,within)
         if !met {return nil,.Unreachable}
-        if c,error=conn_open(socket,remote,identity,expect,initiator);error==.None {return}
+        left:=within-time.tick_since(started)
+        if left<=0 {net.close(socket);return nil,.Unreachable}
+        if c,error=conn_open(socket,remote,identity,expect,initiator,within=left,cancel=cancel);error==.None {return}
         net.close(socket)
         // The other end may have given this attempt up as it connected: only the handshake says both hold one connection.
         if error!=.Unreachable {return}
@@ -350,9 +358,9 @@ socket_any :: proc(family:net.Address_Family) -> net.Address {
 }
 
 @(private)
-socket_meet :: proc(port:int,remote:net.Endpoint,started:time.Tick,cancel:^bool) -> (socket:net.TCP_Socket,ok:bool) {
+socket_meet :: proc(port:int,remote:net.Endpoint,started:time.Tick,cancel:^bool,within:time.Duration) -> (socket:net.TCP_Socket,ok:bool) {
     family:=net.family_from_endpoint(remote)
-    for time.tick_since(started)<MEET_SECONDS*time.Second && !(cancel!=nil && sync.atomic_load(cancel)) {
+    for time.tick_since(started)<within && !(cancel!=nil && sync.atomic_load(cancel)) {
         any,ce:=net.create_socket(family,.TCP)
         if ce!=nil {return}
         socket=any.(net.TCP_Socket)
@@ -363,7 +371,7 @@ socket_meet :: proc(port:int,remote:net.Endpoint,started:time.Tick,cancel:^bool)
         if socket_share(socket) && net.bind(socket,{socket_any(family),port})==nil && net.set_blocking(socket,false)==nil &&
            wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(remote)) {
             tried:=time.tick_now()
-            for time.tick_since(tried)<MEET_ATTEMPT {
+            for time.tick_since(tried)<MEET_ATTEMPT && time.tick_since(started)<within {
                 ready,connected:=wire.socket_connected(net.Socket(socket))
                 if ready && connected && net.set_blocking(socket,true)==nil {return socket,true}
                 if ready {
@@ -374,6 +382,7 @@ socket_meet :: proc(port:int,remote:net.Endpoint,started:time.Tick,cancel:^bool)
             }
         }
         net.close(socket)
+        if time.tick_since(started)>=within {break}
         // Jitter the retry delay so two peers never phase-lock on instant RSTs
         // (loopback or LAN), while keeping slow WAN/NAT drops spaced out.
         jitter:[1]u8
@@ -505,7 +514,7 @@ conn_send :: proc(c:^Conn,kind:Msg,body:..[]u8) -> bool {
     length:=u32(n+NOISE_TAG)
     for k in 0..<4 {c.out[k]=u8(length>>(8*uint(k)))}
     if !cipher_seal(&c.send,c.plain[:n],c.out[4:][:n+NOISE_TAG]) {return false}
-    return raw_send(c.socket,c.out[:4+n+NOISE_TAG])
+    return raw_send(c.socket,c.out[:4+n+NOISE_TAG],c.send_deadline)
 }
 
 // Receives one message into buffer (FRAME_MAX+NOISE_TAG bytes): its kind and
@@ -535,9 +544,13 @@ conn_patience :: proc(c:^Conn,slice:time.Duration) {
     net.set_option(c.socket,.Receive_Timeout,slice)
 }
 
-raw_send :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
+raw_send :: proc(socket:net.TCP_Socket,bytes:[]u8,deadline:=time.Tick{}) -> bool {
     at:=0
     for at<len(bytes) {
+        if deadline!={} {
+            left:=time.tick_diff(time.tick_now(),deadline)
+            if left<time.Millisecond || net.set_option(socket,.Send_Timeout,left)!=nil {return false}
+        }
         n,e:=net.send_tcp(socket,bytes[at:])
         if e!=nil || n<=0 {return false}
         at+=n

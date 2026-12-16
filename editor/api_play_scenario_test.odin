@@ -33,6 +33,8 @@ scenario_network_maps_peers_and_one_way_latency_to_play_start :: proc(t:^testing
         {`"network":{"clients":1}`,`{"players":1,"online":1,"ping_ms":0}`},
         {`"network":{"clients":3,"dedicated":true,"latency_ms":500}`,
             `{"players":0,"online":3,"ping_ms":1000}`},
+        {`"network":{"clients":1,"loss_percent":2.5,"jitter_ms":10}`,
+            `{"players":1,"online":1,"ping_ms":0}`},
         {`"start":{"players":2}`,`{"players":2}`},
     }) {
         sc,why:=scenario_parse(fmt.tprintf(`{{%s,"steps":[{{"method":"play.step"}}]}}`,c.header))
@@ -42,6 +44,8 @@ scenario_network_maps_peers_and_one_way_latency_to_play_start :: proc(t:^testing
         `{}`,`null`,`[]`,`{"clients":0}`,`{"clients":4}`,`{"clients":-1}`,
         `{"clients":1,"dedicated":"yes"}`,`{"clients":1,"latency_ms":-1}`,
         `{"clients":1,"latency_ms":501}`,`{"clients":1,"ping_ms":10}`,
+        `{"clients":1,"loss_percent":-1}`,`{"clients":1,"loss_percent":100.1}`,
+        `{"clients":1,"jitter_ms":-1}`,`{"clients":1,"jitter_ms":10001}`,
         `{"clients":1},"start":{}`,
     }) {
         _,why:=scenario_parse(fmt.tprintf(`{{"network":%s,"steps":[{{"method":"play.step"}}]}}`,header))

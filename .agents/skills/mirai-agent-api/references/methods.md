@@ -172,6 +172,17 @@ isolated from the user's Play.
   while always returning capture paths and full failing step results). Failed scenarios attach an
   `evidence` bundle (tick, problems, recent history events, state, and `capture_path` when
   `capture_on_fail:true`).
+- Check [audio cues](../../../../docs/game/testing/scenario-audio.md) with
+  `audio.status` (`mixer:true`) and a `play.audio` step after the trigger. Run
+  `play.scenario.run include_step_results=true` or query during an existing Play after
+  `play.audit`. Match the path and tick in `one_shots` with outcome `Played`, or check
+  `voices` for `Playing` and positive `effective_gain`. A passing query alone proves no cue.
+  `audio.snapshot snapshot=pause` previews configured buses in Edit only. Call it without
+  parameters to reset. Headless GPU sessions use dummy output.
+- Network scenarios take `latency_ms`, `jitter_ms` and `loss_percent` per client link.
+  Wait for a replicated seat before driving. Inspect failed `evidence.peer` and
+  `recent_events`. Use `mirai play test . --packaged --clients 2 --ticks 120` to check the
+  shipped server and game over UDP.
 - `play.ui`: `rect` is in window points for screens (draw a window frame after an offscreen capture
   before clicking those coordinates); `node=<name>` implies `detail:true`.
 - `play.history` & `play.seek`: non-networked runs (or last stopped user Play). `trace`,

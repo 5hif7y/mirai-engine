@@ -25,6 +25,7 @@ import "mirai:ui"
 @(private) Probe_Health :: struct {points:f32,target:core.Entity}
 @(private) Probe_State :: enum u8 {Waiting,Playing,Won}
 @(private) Probe_Score :: struct {points:int,state:Probe_State,seen:core.Seen,shapes:[2]core.Shape}
+@(private) Probe_Link :: struct {open:struct {jitter:f64,loss:f32,other:int}}
 @(private) Probe_Ping :: struct {entity:core.Entity,amount:int}
 @(private) Probe_Pings :: struct {queue:core.Queue(Probe_Ping)}
 @(private) Probe_Ping_Events :: struct {queue:core.Events(Probe_Ping)}
@@ -58,6 +59,7 @@ Probe_World :: struct {
     places:core.Places,
     jumps:core.Jumps,
     score:Probe_Score,
+    link:Probe_Link,
     pings:Probe_Pings,
     ping_events:Probe_Ping_Events,
     view:core.View,
@@ -1893,6 +1895,30 @@ history_replays_requests_between_ticks_once_without_copying_on_inspection :: pro
 }
 
 @(test)
+scenario_batches_release_each_world_and_restart_at_tick_zero :: proc(t:^testing.T) {
+    f:=probe_open(t,with_history=true);if f==nil {return}
+    api_state(&f.s).step_frame=probe_frame
+    probe_call(f,"play.stop","{}")
+    folder:=base.test_folder(t,"scenario-batch")
+    if folder=="" {return}
+    for i in 0..<6 {
+        path:=fmt.tprintf("%s/%d.mirai",folder,i)
+        text:=fmt.tprintf(`{{"steps":[{{"method":"play.step","params":{{"for":2}}}},
+            {{"method":"play.check","params":{{"conditions":[{{"storage":"Probe_Score",
+            "field":"points","compare":"Equal","value":%d}}]}}}}]}}`,i==3?99:2)
+        if !testing.expect(t,os.write_entire_file(path,transmute([]u8)text)==nil) {return}
+        err,result:=probe_call(f,"play.scenario.run",fmt.tprintf(`{{"path":%s}}`,serial.text_quote(path)))
+        testing.expect_value(t,err.code,0)
+        testing.expect(t,api.json_member(result,"passed")==(i==3?"false":"true"),result)
+        testing.expect(t,!running(&f.s) && f.s.replay.world==nil && f.s.mode==.Edit)
+    }
+    err,result:=probe_call(f,"play.scenario.run",fmt.tprintf(`{{"path":%s}}`,serial.text_quote(folder)))
+    testing.expect_value(t,err.code,0)
+    testing.expect(t,api.json_member(result,"total")=="6" && api.json_member(result,"failed")=="1",result)
+    testing.expect(t,!running(&f.s) && f.s.replay.world==nil)
+}
+
+@(test)
 network_scenarios_step_all_peers_and_drive_and_check_only_the_selected_player :: proc(t:^testing.T) {
     f:=probe_open(t);if f==nil {return}
     probe_drive(f)
@@ -1921,7 +1947,9 @@ network_scenarios_step_all_peers_and_drive_and_check_only_the_selected_player ::
         if r.owner==0 || online!=2 || ping!=70 {return "wrong network settings"}
         if (cast(^Probe_World)r.world).local.count!=1 {return "missing listen player"}
         for i in 1..=online {
-            if run_create(s,r.owner,i,1)==nil {return "client not created"}
+            client:=run_create(s,r.owner,i,1)
+            if client==nil {return "client not created"}
+            (cast(^Probe_World)client.world).link.open.other=i
         }
         return ""
     }
@@ -1938,6 +1966,30 @@ network_scenarios_step_all_peers_and_drive_and_check_only_the_selected_player ::
     testing.expect(t,api.json_member(result,"passed")=="true",result)
     result=run(t,f,path,steps+`,{"method":"play.check","params":{"player":2,"conditions":[{"storage":"Probe_Score","field":"points","compare":"Equal","number":9}]}}`)
     testing.expect(t,strings.contains(result,"player 2") && strings.contains(result,"got 6"),result)
+    for &storage in f.info.storages {
+        if storage.type==Probe_Link {storage.name="Session_Request"}
+    }
+    f.info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
+        w:=cast(^Probe_World)data
+        if w.link.open.jitter==0.01 && w.link.open.loss==0.025 && w.link.open.other==2 {
+            core.report(host.app_world_storage(cast(^host.App)app,data,core.Problems),
+                core.NONE,"probe.link","impaired client")
+        }
+    }
+    text:=`{"network":{"clients":2,"latency_ms":35,"loss_percent":2.5,"jitter_ms":10},
+        "steps":[{"method":"play.step","params":{"for":3}},
+        {"method":"play.check","params":{"conditions":[{"no_problems":true}]}},
+        {"method":"play.check","params":{"player":2,"conditions":[{"no_problems":true}]}}]}`
+    if !testing.expect(t,os.write_entire_file(path,transmute([]u8)text)==nil) {return}
+    err,answer:=probe_call(f,"play.scenario.run",fmt.tprintf(`{{"path":%s}}`,serial.text_quote(path)))
+    testing.expect_value(t,err.code,0)
+    report:Api_Play_Scenario_Result
+    if !testing.expect_value(t,serial.text_decode(answer,&report,context.temp_allocator),"") {return}
+    if !testing.expect_value(t,len(report.scenarios),1) {return}
+    failed:=report.scenarios[0]
+    testing.expect(t,strings.contains(failed.failure,"player 2"),answer)
+    testing.expect(t,len(failed.evidence.recent_events)>0 &&
+        failed.evidence.recent_events[0].code=="probe.link",answer)
 }
 
 @(test)

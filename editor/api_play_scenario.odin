@@ -1,6 +1,7 @@
 package editor
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -67,6 +68,7 @@ Api_Scenario_Evidence :: struct {
     step_name:string,
     method:string,
     problems:[]Api_Play_History_Event `mirai:"label=Latest 16 active problems at the failure tick"`,
+    peer:serial.Json `mirai:"optional,label=Selected network peer from play.network.status.run"`,
     recent_events:[]Api_Play_History_Event `mirai:"label=Latest 16 events in the last 60 ticks"`,
     entities:int `mirai:"label=Living entities"`,
     player_position:[]f32 `mirai:"optional,label=Focused body world position in meters (x y z)"`,
@@ -90,6 +92,8 @@ Scenario :: struct {
         clients:int,
         dedicated:bool `mirai:"optional"`,
         latency_ms:int `mirai:"optional"`,
+        jitter_ms:int `mirai:"optional"`,
+        loss_percent:f64 `mirai:"optional"`,
     } `mirai:"optional"`,
     steps:[]Scenario_Step,
 }
@@ -117,6 +121,10 @@ scenario_parse :: proc(text:string,allocator:=context.allocator) -> (sc:Scenario
         if sc.start!="" {return {},"network replaces start: give only one"}
         if n.clients<1 || n.clients>=PLAYER_PROCESSES {return {},"network.clients must be 1 to 3"}
         if n.latency_ms<0 || n.latency_ms>500 {return {},"network.latency_ms must be 0 to 500 one way"}
+        if n.jitter_ms<0 || n.jitter_ms>10000 {return {},"network.jitter_ms must be 0 to 10000"}
+        if !(n.loss_percent>=0 && n.loss_percent<=100) {
+            return {},"network.loss_percent must be 0 to 100"
+        }
         sc.start=serial.Json(fmt.aprintf(`{{"players":%d,"online":%d,"ping_ms":%d}}`,
             n.dedicated?0:1,n.clients,n.latency_ms*2,allocator=allocator))
     }
@@ -365,6 +373,44 @@ api_scenario_evidence :: proc(s:^Session,call:^api.Call,r:^Run,step:^Api_Scenari
     return
 }
 
+// The network provider queues each client's open request before its first tick.
+// Use the world's schema to change only the link conditions, preserving the invitation.
+@(private)
+scenario_link :: proc(s:^Session,r:^Run,sc:^Scenario) -> bool {
+    st:=api_state(s)
+    for &info,i in s.info.storages {
+        if info.name!="Session_Request" || st.storage_types[i]==serial.TYPE_NONE {continue}
+        request:=core.world_storage_at(run_ref(s,r),i)
+        if request==nil {return false}
+        data:=mem.byte_slice(request,info.info.size)
+        patch:=fmt.tprintf(`{{"open":{{"jitter":%.17g,"loss":%.17g}}}}`,
+            f64(sc.network.jitter_ms)/1000,sc.network.loss_percent/100)
+        reader:serial.Text_Reader
+        serial.text_reader_init(&reader,patch,context.temp_allocator)
+        defer serial.text_reader_destroy(&reader)
+        return serial.text_read(&reader,&st.schema,st.storage_types[i],data)
+    }
+    return false
+}
+
+@(private)
+scenario_peers :: proc(s:^Session,owner:int,sc:^Scenario) -> string {
+    // Network.role is still Standalone until the first tick. Only record events.
+    saved:=s.play_history
+    s.play_history=nil
+    defer s.play_history=saved
+    for player in 0..=sc.network.clients {
+        r:=run_player(s,owner,player)
+        if r==nil {return "network: missing peer after play.start"}
+        if history_of(s,r,scenario=true)==nil {return "No memory for network scenario history"}
+        if player>0 && (sc.network.loss_percent!=0 || sc.network.jitter_ms!=0) &&
+           !scenario_link(s,r,sc) {
+            return "network: multiplayer Session_Request does not support jitter and loss"
+        }
+    }
+    return ""
+}
+
 // Plays the scene of a scenario and its steps, writing a report per step to
 // out, and stops the game; the first failure, in buffer, and the last tick.
 @(private)
@@ -398,8 +444,17 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Ro
     owner=api_play_owner(s,call)
     _,error,ok:=api_scenario_call(server,"play.start",string(sc.start),answer_buffer[:])
     if !ok {return nil,fail(call,"play.start: %s",error.message),0}
-    defer api_scenario_call(server,"play.stop","{}",answer_buffer[:])
-    if r:=run_find(s,owner);r!=nil && !st.network_scenario {history_of(s,r,scenario=true)}
+    started:=run_find(s,owner)
+    id:=started!=nil?started.id:0
+    defer {
+        api_scenario_call(server,"play.stop","{}",answer_buffer[:])
+        if owner==0 && id!=0 && s.replay.id==id {replay_free(s)}
+    }
+    if st.network_scenario {
+        if problem:=scenario_peers(s,owner,sc);problem!="" {return nil,problem,0}
+    } else if started!=nil {
+        history_of(s,started,scenario=true)
+    }
     if check!=nil {
         r,_:=api_play_run(s,call)
         if r==nil {return nil,"Rollback needs a local game",0}
@@ -458,6 +513,14 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Ro
         if !held {
             scenario.evidence=api_scenario_evidence(
                 s,call,r,&report,i,params.capture_on_fail,scenario.path)
+            if st.network_scenario {
+                query:=fmt.tprintf(`{{"player":%d}}`,step.player)
+                data:=make([]u8,64<<10,context.temp_allocator)
+                if status,_,ok:=api_scenario_call(server,"play.network.status",query,data);ok {
+                    peer:=api.json_member(status,"run")
+                    scenario.evidence.peer=serial.Json(strings.clone(peer,call.allocator))
+                }
+            }
             break
         }
     }

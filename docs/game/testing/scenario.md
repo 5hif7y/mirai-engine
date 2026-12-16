@@ -4,7 +4,6 @@ Save a scenario in `tests/scenarios/<name>.mirai`. It starts a scene at tick zer
 steps advance the game, in order, until the first failure or the end of the file.
 
 ## Write one
-
 ```json
 {"scene": "arena/main.scene", "start": {"players": 1}, "steps": [
   {"name": "the game opens", "method": "play.step", "params": {"for": 30}},
@@ -21,6 +20,7 @@ steps advance the game, in order, until the first failure or the end of the file
   schema before the game starts; a wrong key is refused with the keys it takes.
 - One step per intention, with a `name` that says it: a failure prints that name. Begin with a
   step of about 30 ticks so the world and seats exist.
+- [Verify audio cues](scenario-audio.md) with `play.audio` immediately after the trigger.
 
 ## Conditions
 

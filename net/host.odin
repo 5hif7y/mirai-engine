@@ -266,6 +266,7 @@ Host :: struct {
 
     // Network half.
     back:Back,
+    play_echo:Play_Observation, // only for applications driving host_update themselves
     frames:[FRAME_COUNT]Frame,
     buffers:[3]Command_Buffer,
     worker:^thread.Thread,
@@ -818,6 +819,13 @@ back_update :: proc(h:^Host,now:f64) {
         for datagram in b.received[:got] {
             b.stats.packets_received+=1
             b.stats.bytes_received+=u64(len(datagram.bytes))
+            echo:=&h.play_echo
+            if echo.server.kind!=.None && datagram.address==echo.server {
+                if a,ok:=play_echo_reply_read(datagram.bytes,echo.token);ok {
+                    echo.observed=a
+                    continue
+                }
+            }
             packet_receive(h,datagram.bytes,datagram.address)
         }
         reads+=got

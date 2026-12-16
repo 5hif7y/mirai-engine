@@ -99,6 +99,7 @@ Own_Events :: struct {
 // invitation or an address, over a link that may be made worse.
 Open_Request :: struct {
     host_online:bool,
+    account_identity:[512]u8 `mirai:"text"`, // optional signing identity file
     play_service:[324]u8 `mirai:"text"`, // host:port#hub_public_key_hex
     match_join:[1024]u8 `mirai:"text"`,
     guest_name:[129]u8 `mirai:"text"`,
@@ -133,7 +134,7 @@ Net_Session :: struct {
     invite_lan:bool,  // --invite lan leaves port mapping to the editor hosting the shared session
     status_path:string, // launched: a file it appends its state to
     wanted:Open_Request,
-    online:^Online_Match,
+    online,retiring:^Online_Match,
     joining_closed,account_only:bool,
     mode:wire.Mode,
     allocator:runtime.Allocator,
@@ -330,14 +331,18 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
     d:=&s.desc
     routes:wire.Route_Collector
     online:=s.wanted.host_online || s.wanted.match_join[0]!=0
-    code:Join_Code
+    code:wire.Play_Join_Code
     if online {
-        ok:bool
-        code,ok=join_read(&s.wanted)
-        if !ok || s.targets!={} || s.invite!={} {return .Online_Failed,{}}
-        if code.token=="" && code.direct!="" {
-            base.text_set(s.wanted.connect[:],code.direct)
+        if s.targets!={} || s.invite!={} {return .Online_Failed,{}}
+        text:=strings.trim_space(base.text_get(s.wanted.match_join[:]))
+        if _,why:=wire.invite_decode(text);why==.None && s.wanted.play_service[0]==0 &&
+           s.wanted.account_identity[0]==0 && !s.wanted.host_online {
+            base.text_set(s.wanted.connect[:],text)
             online=false
+        } else {
+            ok:bool
+            code,ok=join_read(&s.wanted)
+            if !ok {return .Online_Failed,{}}
         }
     }
     if s.mode==.Server {
@@ -403,16 +408,10 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
         channels=JOURNAL_CHANNELS,
     }
     if s.mode==.Server {host_desc.join_filter={data=s,check=join_allowed}}
-    ticket:wire.Match_Ticket
     defer crypto.zero_explicit(&host_desc.identity,size_of(host_desc.identity))
-    if online {
-        ok:bool
-        if s.mode==.Server {ok=online_host(s,code,&host_desc)}
-        else {ticket,ok=online_join(s,code,&routes,&host_desc)}
-        if !ok {
-            session_destroy(s)
-            return .Online_Failed,{}
-        }
+    if online && !online_start(s,code,&host_desc) {
+        session_destroy(s)
+        return .Online_Failed,{}
     }
     host_desc.replication.max_objects=d.max_objects
     host_desc.frame_ops=max(4096,d.max_objects*8)
@@ -433,13 +432,7 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
     world_seen(s,w)
     if s.mode==.Client {
         addresses:=routes.addresses[:routes.diagnostics.collected]
-        result:wire.Error
-        if online {
-            claim:=wire.ticket_bytes(ticket)
-            result=wire.host_connect_identity(&s.host,match_dh(ticket.host_key),
-                                              claim[:],..addresses)
-        } else {result=wire.host_connect(&s.host,..addresses)}
-        if result!=.None {
+        if !online && wire.host_connect(&s.host,..addresses)!=.None {
             session_destroy(s)
             return .Host_Failed,{}
         }
@@ -447,6 +440,7 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
     } else {
         s.status=.Connected
     }
+    if online {online_poll(s)}
     return .None,{}
 }
 
@@ -875,6 +869,7 @@ object_index :: #force_inline proc "contextless" (object:Object) -> int {return 
 net_session_free :: proc(s:^Net_Session) {
     if s.opened {
         session_destroy(s)
+        online_reap(s,true)
         // The reason stays readable after disconnect until the World ends.
         delete(s.reason_text,s.allocator)
         s.reason_text=""

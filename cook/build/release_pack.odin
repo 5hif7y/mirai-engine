@@ -260,7 +260,7 @@ release_scan :: proc(
             to,ae:=strings.concatenate({stage,"/",path},context.temp_allocator)
             if ae!=nil {return .Out_Of_Memory}
             if e:=os.make_directory_all(os.dir(to));e!=nil && e!=.Exist {return .IO}
-            f,e:=os.open(to,{.Write,.Create,.Excl})
+            f,e:=os.open(to,{.Write,.Create,.Excl},os.Permissions_Default_File)
             if e!=nil {return .IO}
             output.file=f
             s.output=&output

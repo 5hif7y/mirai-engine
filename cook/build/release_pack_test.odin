@@ -48,7 +48,11 @@ release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
     when ODIN_OS!=.Windows {
         stat,_:=os.lstat(installed,context.temp_allocator)
         testing.expect(t,stat.mode&os.Permissions_All==os.perm(0o755))
+        manifest_stat,_:=os.lstat(project.path(dest,"project.mirai"),context.temp_allocator)
+        testing.expect(t,manifest_stat.mode&{.Execute_User,.Execute_Group,.Execute_Other}=={})
     }
+    installed_fp,installed_ok:=release_inputs_fingerprint(dest)
+    testing.expect(t,installed_ok && installed_fp==info.digest)
     data,_:=os.read_entire_file(project.path(dest,".mirai/cache/data"),context.allocator)
     testing.expect(t,mem.compare(data,bytes)==0)
     testing.expect(t,release_extract_safe(first,info.digest,dest,200000,3)==.Already_Installed)

@@ -362,3 +362,29 @@ style_warnings_respect_variants_and_combined_state_rules :: proc(t:^testing.T) {
         testing.expect_value(t,states,c.states)
     }
 }
+
+@(test)
+component_binding_overrides_change_only_the_supplied_fields :: proc(t:^testing.T) {
+    texts:=make([dynamic]u8,context.temp_allocator)
+    for desc in ([]Node_Desc{
+        {kind=.Prompt,bind_action="Player.action",bind_watch="Player.progress"},
+        {kind=.Button,signal={enabled=true},bind_target="Player.target"},
+        {kind=.WorldMarker,bind_position="Player.position"},
+        {kind=.WorldMarker,bind_target="Player.target"},
+    }) {
+        original:=tree_node_record(&texts,-1,desc)
+        original.bind_visible=tree_string_add(&texts,"Player.visible")
+        original.bind_variant=tree_string_add(&texts,"Player.variant")
+        original.locals[int(Binding.Visible)]={owner=1,count=1}
+        patch:=tree_node_record(&texts,-1,{bind_variant="Style.variant"})
+        want:=original
+        want.bind_variant=patch.bind_variant
+        tree_node_patch(&original,{.Bindings},&patch)
+        testing.expectf(t,original==want,"%v lost an inherited binding",desc.kind)
+    }
+    prompt:=tree_node_record(&texts,-1,{kind=.Prompt,action="dash",bind_watch="Player.progress"})
+    patch:=tree_node_record(&texts,-1,{bind_action="Player.action"})
+    tree_node_patch(&prompt,{.Bindings},&patch)
+    testing.expect(t,prompt.action=={} && prompt.bind_action==patch.bind_action &&
+        prompt.bind_watch.length>0)
+}

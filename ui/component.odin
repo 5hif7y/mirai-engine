@@ -43,9 +43,19 @@ tree_layout_patch :: proc "contextless" (node,v:^Tree_Node) {
     node.layout_own+=v.layout_own&LAYOUT_KEYS
 }
 
+@(private)
+binding_slots :: proc "contextless" (n:^Tree_Node) -> [Binding]^Tree_String {
+    return {
+        .Value=&n.bind_value,.Visible=&n.bind_visible,.Selected=&n.bind_selected,
+        .Disabled=&n.bind_disabled,.Items=&n.bind_items,.Key=&n.bind_key,
+        .Image=&n.bind_image,.Tint=&n.bind_tint,.Variant=&n.bind_variant,
+        .Action=&n.bind_action,.Watch=&n.bind_watch,.Target=&n.bind_target,.Position=&n.bind_position,
+    }
+}
+
 tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tree_Node) {
     if .Text in fields {
-        node.locals[.Text]=v.locals[.Text]
+        node.locals[LOCAL_TEXT]=v.locals[LOCAL_TEXT]
         node.text=v.text
     }
     if v.responsive.count>0 {node.responsive=v.responsive}
@@ -55,13 +65,14 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
     if .Image in fields {node.image=v.image}
     if .Animations in fields {node.anims=v.anims}
     if .Bindings in fields {
-        node.locals[.Bindings]=v.locals[.Bindings]
-        node.bind_value=v.bind_value;node.bind_visible=v.bind_visible;node.bind_selected=v.bind_selected;node.bind_disabled=v.bind_disabled
-        node.bind_items=v.bind_items;node.bind_key=v.bind_key;node.bind_image=v.bind_image;node.bind_tint=v.bind_tint;node.bind_variant=v.bind_variant
-        node.bind_target,node.bind_position=v.bind_target,v.bind_position
-        node.bind_action,node.bind_watch=v.bind_action,v.bind_watch
+        slots:=binding_slots(node)
+        for field,key in binding_slots(v) {
+            if field.length==0 {continue}
+            slots[key]^=field^
+            node.locals[int(key)]=v.locals[int(key)]
+        }
         if v.bind_action.length!=0 {node.action={}}
-        node.data=v.data
+        if v.data.length!=0 {node.data=v.data}
     }
     if .Visibility in fields {node.selected=v.selected;node.disabled=v.disabled}
     if .Variant in fields {node.variant=v.variant}
@@ -73,7 +84,7 @@ tree_node_patch :: proc "contextless" (node:^Tree_Node,fields:Node_Fields,v:^Tre
         // at zero keep what node has (the range of a widget whose use sets segments), so a
         // use cannot take one of them back to zero. The scope is that of its assignments.
         if v.set_count>0 {
-            node.locals[.Values]=v.locals[.Values]
+            node.locals[LOCAL_VALUES]=v.locals[LOCAL_VALUES]
             node.set_first,node.set_count=v.set_first,v.set_count
         }
         if v.signal.enabled {node.signal=v.signal}
@@ -193,10 +204,9 @@ tree_expression_replace :: proc(text,from,to:string,template:bool,allocator:=con
 
 @(private)
 tree_data_paths :: proc(node:^Tree_Node,pool:^[dynamic]u8,data:string,roots:[]string=nil) -> bool {
-    fields:=[?]^Tree_String{&node.bind_value,&node.bind_visible,
-        &node.bind_selected,&node.bind_disabled,&node.bind_items,&node.bind_image,&node.bind_tint,
-        &node.bind_variant,&node.bind_action,&node.bind_watch,&node.bind_target,&node.bind_position}
-    for field in fields {tree_data_expression(pool,field,data,false,roots) or_return}
+    for field,key in binding_slots(node) {
+        if key!=.Key {tree_data_expression(pool,field,data,false,roots) or_return}
+    }
     return .Localized in node.flags || tree_data_expression(pool,&node.text,data,true,roots)
 }
 

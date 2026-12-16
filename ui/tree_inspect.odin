@@ -141,7 +141,7 @@ inspect_node :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
     if look_only {return}
     r.bindings=inspect_bindings(tree,inst,index,c.values,copy,language)
     locals:=make([dynamic]Tree_Local_Value,context.temp_allocator)
-    scope:=node.locals[.Bindings]
+    scope:=node.locals[LOCAL_NODE]
     for &decl,i in inst.declarations[scope.first:][:scope.count] {
         v:=local_initial(&decl)
         for &region in inst.regions {

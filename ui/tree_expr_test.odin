@@ -303,8 +303,8 @@ a_use_that_sets_one_value_keeps_the_others_of_its_widget :: proc(t:^testing.T) {
         case 7: v.particle={9,9};want.particle={9,9}
         case 8: v.draw={2,1};want.draw={2,1}
         case 9:
-            v.set_first,v.set_count,v.locals[.Values]=5,1,{first=1,count=2,owner=3}
-            want.set_first,want.set_count,want.locals[.Values]=5,1,{first=1,count=2,owner=3}
+            v.set_first,v.set_count,v.locals[LOCAL_VALUES]=5,1,{first=1,count=2,owner=3}
+            want.set_first,want.set_count,want.locals[LOCAL_VALUES]=5,1,{first=1,count=2,owner=3}
         case 10: // nothing set
         }
         node:=full
@@ -320,14 +320,14 @@ caller_set_and_widget_binding_keep_their_declaring_scopes :: proc(t:^testing.T) 
     widget,_,ok:=tree_source_read(&reading)
     if !testing.expect(t,ok,reading.problem) {return}
     outer:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000002","state":{"enabled":false},
-        "nodes":[{"kind":"Button","name":"button","set":{"$enabled":true}},
+        "nodes":[{"kind":"Button","name":"button","set":{"$enabled":true},"bind_disabled":"$enabled"},
             {"kind":"Text","bind_visible":"$enabled"}]}`}
     data,_,read:=tree_source_read(&outer)
     if !testing.expect(t,read,outer.problem) {return}
     component:=tree_component_record("control",0,0)
     component.widget={1,1}
     data.components=[]Tree_Component{component}
-    data.nodes[0].kind,data.nodes[0].component,data.nodes[0].component_fields=.Component,1,{.Values}
+    data.nodes[0].kind,data.nodes[0].component,data.nodes[0].component_fields=.Component,1,{.Values,.Bindings}
     linked,valid:=tree_link(data,[]Tree_Data{widget})
     if !testing.expect(t,valid) {return}
     tree:Widget_Tree
@@ -337,9 +337,11 @@ caller_set_and_widget_binding_keep_their_declaring_scopes :: proc(t:^testing.T) 
     if !testing.expect(t,tree_instance_init(&inst,&tree,nil)) {return}
     defer tree_instance_destroy(&inst)
     testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[0].visible,0).number,f64(1))
+    testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[0].disabled,0).number,f64(0))
     testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[1].visible,0).number,f64(0))
     build:=Tree_Build{tree=&tree,instance=&inst}
     actions_apply(&build,0,0,-1,0,nil)
+    testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[0].disabled,0).number,f64(1))
     testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[1].visible,0).number,f64(1))
 }
 
@@ -455,7 +457,8 @@ variant_and_prompt_bindings_are_typed_and_follow_changes :: proc(t:^testing.T) {
         s:Test_Game
         test_game_init(t,&s)
         defer test_game_destroy(&s)
-        tree_node(&s.tree,-1,{kind=.Prompt,bind_variant=c.variant,bind_action=c.action})
+        tree_node(&s.tree,-1,{kind=.Prompt,bind_variant=c.variant,bind_action=c.action,
+            action="use" if c.action=="" else ""})
         testing.expectf(t,!test_game_instance(&s),"%v",c)
     }
     s:Test_Game
@@ -603,4 +606,17 @@ fill_programs_follow_each_copy_and_release_animation_overrides :: proc(t:^testin
         }
     }
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
+}
+
+@(test)
+prompt_requires_an_explicit_action :: proc(t:^testing.T) {
+    for c in ([]struct{fields:string,valid:bool}{
+        {"",false},{`,"action":""`,false},{`,"bind_action":""`,false},
+        {`,"action":"dash"`,true},{`,"bind_action":"Test.mood"`,true},
+    }) {
+        reading:=Reading{raw=strings.join({`{"version":1,"id":"00000000000000010000000000000001",
+            "nodes":[{"kind":"Prompt"`,c.fields,`}]}`},"",context.temp_allocator)}
+        _,_,ok:=tree_source_read(&reading)
+        testing.expectf(t,ok==c.valid,"%s: %s",c.fields,reading.problem)
+    }
 }

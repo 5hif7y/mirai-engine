@@ -35,11 +35,14 @@ tree_string_refs :: uf.node_strings
 Tree_State :: uf.Assignment
 Local_Scope :: struct {first,count,owner:u32} // owner: component root plus one, zero for the file
 
-// A caller may override each group independently of the widget body.
-Local_Group :: enum {Bindings,Text,Values}
+// Each binding, template and assignment reads locals from the file that supplied it.
+LOCAL_TEXT :: len(Binding)
+LOCAL_VALUES :: LOCAL_TEXT+1
+LOCAL_NODE :: LOCAL_VALUES+1
+Local_Scopes :: [LOCAL_NODE+1]Local_Scope
 Tree_Node :: struct {
     set_first,set_count:u32,
-    locals:[Local_Group]Local_Scope `mirai:"transient"`,
+    locals:Local_Scopes `mirai:"transient"`,
     kind:Node_Kind,
     parent:i32, // row of the Box that holds it; -1: a root. Rows go in pre-order
     name:[TREE_NAME_CAPACITY]u8 `mirai:"text"`,

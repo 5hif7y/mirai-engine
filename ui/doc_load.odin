@@ -1593,8 +1593,8 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
         if _,fixed:=tree_arg(args,"action");fixed || n.bind_action.length==0 {
             return doc_failed(reading,"give action or a nonempty bind_action")
         }
-    } else if _,found:=tree_arg(args,"action");!found && n.kind==.Prompt {
-        n.action=tree_string_add(&r.text,"jump")
+    } else if n.kind==.Prompt && n.action.length==0 {
+        return doc_failed(reading,"Prompt needs a nonempty action or bind_action")
     }
     if style,found,ok:=tree_arg_string(args,"style");!ok {return false} else if found {
         if style=="" {
@@ -1727,6 +1727,8 @@ doc_inputs_read :: proc(args:^Doc_Args,r:^Doc_Buffers,row:int,lib:^Doc_Lib) -> b
                 found:=false
                 for &inner in expanded {
                     if inner.name!=p.node {continue}
+                    // Binding overrides are sparse. Inherited paths keep their widget scope.
+                    if group==.Bindings {found=true;break}
                     // Keep the other inputs in this group, relocating their pooled strings.
                     defaults:Tree_Node
                     tree_node_patch(&defaults,{group},&inner)

@@ -152,6 +152,39 @@ interface_25_preserves_static_actions_and_zeroes_new_bindings_and_triggers :: pr
     if !testing.expect_value(t,err,asset.Error.None) {return}
     _,err=asset.document_put(&doc,&types,asset.UI_TABLE_ANIM_SETS,sets[:])
     if !testing.expect_value(t,err,asset.Error.None) {return}
+    Override :: struct {instance:u32,values:Node}
+    Param :: struct {field:enum u8 {Text,Style,Data}}
+    overrides:=[1]Override{{values=nodes[0]}}
+    params:=[1]Param{{field=.Data}}
+    _,err=asset.document_put(&doc,&types,asset.UI_TABLE_OVERRIDES,overrides[:])
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    _,err=asset.document_put(&doc,&types,asset.UI_TABLE_PARAMS,params[:])
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    bytes,write:=asset.document_bytes(&doc)
+    if !testing.expect_value(t,write,asset.Error.None) {return}
+    old,open:=asset.blob_open(bytes)
+    if !testing.expect_value(t,open,asset.Error.None) {return}
+    middle,upgrade:=interface_25(&old)
+    if !testing.expect_value(t,upgrade,asset.Error.None) {return}
+    v25:asset.Document
+    if !testing.expect_value(t,asset.document_for_migration(&v25,middle,asset.KIND_UI,25),
+                             asset.Error.None) {return}
+    for c in ([]struct{name:string,row:typeid}{
+        {asset.UI_TABLE_NODES,Interface_Node_25},{asset.UI_TABLE_OVERRIDES,Interface_Override_25},
+        {asset.UI_TABLE_PARAMS,Interface_Param_25},{asset.UI_TABLE_ANIM_SETS,Interface_Set_25},
+    }) {
+        table,found:=asset.document_table(&v25,c.name)
+        index,known:=asset.types_index_info(&types,type_info_of(c.row))
+        if !testing.expect(t,found && known) {return}
+        stored:=v25.tables[table].columns[0].type
+        testing.expectf(t,v25.hashes[stored]==types.hashes[index],"%s",c.name)
+    }
+    table,_:=asset.document_table(&v25,asset.UI_TABLE_NODES)
+    row:=v25.tables[table].columns[0].type
+    for key in ([]string{"bind_action","bind_watch","bind_target","bind_position","marker","signal"}) {
+        field:=serial.schema_field(&v25.schema,row,base.name_hash(key))
+        testing.expectf(t,(field!=nil)==(key=="bind_action" || key=="bind_watch"),"%s",key)
+    }
     next:asset.Asset
     if !migrate_interface_test(t,&doc,&next) {return}
     rows,read:=asset.asset_rows(&next,&types,asset.UI_TABLE_NODES,"",ui.Tree_Node)
@@ -159,6 +192,11 @@ interface_25_preserves_static_actions_and_zeroes_new_bindings_and_triggers :: pr
         testing.expect(t,rows[0].kind==.Prompt && rows[0].action==nodes[0].action &&
             rows[0].bind_action=={} && rows[0].bind_watch=={})
     }
+    patched,converted:=asset.asset_rows(&next,&types,asset.UI_TABLE_OVERRIDES,"",ui.Tree_Override)
+    testing.expect(t,converted==.None && len(patched)==1 && patched[0].values.action==nodes[0].action &&
+        patched[0].values.signal=={})
+    inputs,loaded:=asset.asset_rows(&next,&types,asset.UI_TABLE_PARAMS,"",ui.Tree_Param)
+    testing.expect(t,loaded==.None && len(inputs)==1 && inputs[0].field==.Data)
     events,status:=asset.asset_rows(&next,&types,asset.UI_TABLE_ANIM_SETS,"",ui.Anim_Set)
     if testing.expect(t,status==.None && len(events)==1) {
         testing.expect_value(t,events[0],ui.Anim_Set{shown=2,clicked=1})
@@ -173,8 +211,7 @@ interface_26_keeps_v25_bindings_and_starts_without_signals :: proc(t:^testing.T)
     doc:asset.Document
     asset.document_init(&doc,asset.KIND_UI,{1,2})
     doc.kind_version=25
-    Node :: struct {kind:ui.Node_Kind,parent:i32,bind_action,bind_watch:ui.Tree_String}
-    nodes:=[1]Node{{kind=.Prompt,parent=-1,bind_action={0,6},bind_watch={6,4}}}
+    nodes:=[1]Interface_Node_25{{kind=.Prompt,parent=-1,bind_action={0,6},bind_watch={6,4}}}
     _,err:=asset.document_put(&doc,&types,asset.UI_TABLE_NODES,nodes[:])
     if !testing.expect_value(t,err,asset.Error.None) {return}
     next:asset.Asset

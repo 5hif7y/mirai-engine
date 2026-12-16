@@ -24,7 +24,7 @@ Audit_Row :: struct {
     background:Color,
     text:string,
     scroll,shown:bool,
-    previous,last:int, // previous sibling and parent's latest target, plus one
+    previous:int, // previous overlap candidate plus one
 }
 
 @(private)
@@ -70,7 +70,7 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
         if _,e:=append(&issues,Audit_Issue{code="layout_incomplete",row=-1,
             reason=fmt.tprintf("frame dropped %v",ctx.drops)});e!=nil {return}
     }
-    root_last:=0
+    last:=0
     for &r,i in rows {
         node:=&tree.nodes[i]
         parent:=int(node.parent)
@@ -101,7 +101,9 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
         if !w.laid || w.opacity<=0 {continue}
         text:=node.kind==.Text || node.kind==.Rich_Text
         if text && state.text=="" {continue}
-        target:=text || node.kind in TREE_FOCUSABLE || node.kind==.Color_Picker ||
+        target:=text || node.kind in TREE_FOCUSABLE ||
+                 node.kind in Node_Kinds{.Color_Picker,.Prompt,.WorldMarker} ||
+                 node.kind==.Box && look.fill.a!=0 && w.area.w>0 && w.area.h>0 ||
                  .Draggable in node.flags || .Drop in node.flags
         if !target && (node.kind not_in Node_Kinds{.Image,.Progress,.View,.Particles,.Draw,.Custom}) {continue}
         result.checked+=1
@@ -114,7 +116,7 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
                 issue.code,issue.reason="viewport_overflow",fmt.tprintf("extends %.1f units outside the viewport",by)
             } else if by:=audit_excess(box,w.clip);by>0.5 {
                 issue.code,issue.reason="clipped",fmt.tprintf("cut by an ancestor clip by %.1f units",by)
-            } else if parent>=0 && node.float.to==.None && rows[parent].widget.laid {
+            } else if parent>=0 && node.kind!=.WorldMarker && node.float.to==.None && rows[parent].widget.laid {
                 if by:=audit_excess(box,rows[parent].widget.rect);by>0.5 {
                     issue.code="parent_overflow"
                     issue.reason=fmt.tprintf("extends %.1f units outside %s",by,audit_label(names,parent))
@@ -136,21 +138,22 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
                 if _,e:=append(&issues,issue);e!=nil {return}
             }
         }
-        last:=&root_last if parent<0 else &rows[parent].last
-        r.previous,last^=last^,i+1
+        r.previous,last=last,i+1
         overlap,duplicate:=false,false
         for j:=r.previous-1;j>=0;j=rows[j].previous-1 {
             peer:=&rows[j]
             other:=&tree.nodes[j]
-            if peer.widget.layer!=w.layer ||
+            if j+int(other.subtree)>=i || peer.widget.layer!=w.layer ||
                other.layout.z_order!=node.layout.z_order || other.float.layer!=node.float.layer {continue}
             if hit,intersects:=audit_overlap(w.area,peer.widget.area);!overlap && intersects {
+                // Two narrow decorative strokes can cross without obscuring a panel.
+                if node.kind==.Box && other.kind==.Box && hit.w<=2 && hit.h<=2 {continue}
                 overlap=true
                 issue.code,issue.warning="overlap",false
                 issue.reason=fmt.tprintf("overlaps %s by %.1fx%.1f",audit_label(names,j),hit.w,hit.h)
                 if _,e:=append(&issues,issue);e!=nil {return}
             }
-            if !duplicate && r.text!="" && peer.text==r.text && !inst.templates[i].template && !inst.templates[j].template {
+            if other.parent==node.parent && !duplicate && r.text!="" && peer.text==r.text && !inst.templates[i].template && !inst.templates[j].template {
                 duplicate=true
                 issue.code,issue.warning="duplicate_text",true
                 issue.reason=fmt.tprintf("repeats the text of %s",audit_label(names,j))

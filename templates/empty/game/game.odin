@@ -16,7 +16,7 @@ Action :: enum u8 {Reverse}
 // Their bindings. The editor (Project Settings > Input), settings.set and the
 // player keep in Input_Settings of settings.mirai only what they change of these.
 action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
-    return {.Reverse=inp.action_default(.Button,inp.binding_key(.R),inp.binding_gamepad_button(.East))}
+    return {.Reverse=inp.button(.R,.East)}
 }
 
 @(step="fixed")

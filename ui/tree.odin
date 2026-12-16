@@ -101,7 +101,7 @@ Node_Image :: struct {
 Node :: struct {
     responsive:[2]Style_Rules, // style, then node
     queried:bool,              // a child matches on this container
-    locals:[Local_Group]Local_Scope,
+    locals:Local_Scopes,
     set_first,set_count:u32,
     short_name,variant_name:Name_Ref,
     kind:Node_Kind,
@@ -325,6 +325,7 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     if desc.kind==.Component || desc.kind>max(Node_Kind) ||
        !world_fields_valid(desc.kind,desc.bind_target!="",desc.bind_position!="",
                            desc.marker,desc.signal) {return -1}
+    if desc.kind==.Prompt && desc.action=="" && desc.bind_action=="" {return -1}
     if desc.bind_action!="" && (desc.kind!=.Prompt || desc.action!="") {return -1}
     if desc.hold<0 || !tree_finite(desc.hold) {return -1}
     if desc.kind==.Progress {
@@ -523,22 +524,29 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
             scope,copy=instance.scopes[parent],copies[parent]
             if tree.nodes[parent].kind==.List {copy*=max(int(instance.items[parent].count),1)}
         }
-        scope.locals,scope.copies=node.locals[.Bindings],u32(copy)
+        scope.locals,scope.copies=node.locals[int(Binding.Value)],u32(copy)
         instance.scopes[i],copies[i]=scope,copy
         instance.slots[i]=u32(slots)
         slots+=copy
         if slots>TREE_SLOTS {ok=false;instance.failure={node=i,capacity=true};break}
         name :: proc(tree:^Widget_Tree,node:^Node,binding:Binding) -> string {return tree_binding(tree,node,binding)}
+        scoped :: proc(scope:Bind_Scope,node:^Node,key:Binding) -> Bind_Scope {
+            result:=scope
+            result.locals=node.locals[int(key)]
+            return result
+        }
         if node.kind==.List {
             if path:=name(tree,&node,.Items);path!="" {
-                items,element,bound:=tree_bind_items(instance,scope,path,u32(node.count) if node.count>0 else TREE_TABLE_ROWS)
+                rows:=u32(node.count) if node.count>0 else TREE_TABLE_ROWS
+                items,element,bound:=tree_bind_items(instance,scoped(scope,&node,.Items),path,rows)
                 instance.items[i]=items
                 element.locals,element.copies=scope.locals,scope.copies
                 instance.scopes[i]=element
                 ok=bound
                 if !ok {instance.failure={node=i,binding=.Items};break}
                 if key:=name(tree,&node,.Key);key!="" {
-                    instance.items[i].key,ok=tree_bind_field(instance,instance.scopes[i],key,.Key)
+                    key_scope:=scoped(instance.scopes[i],&node,.Key)
+                    instance.items[i].key,ok=tree_bind_field(instance,key_scope,key,.Key)
                     if !ok {instance.failure={node=i,binding=.Key};break}
                 }
             } else {instance.items[i].count=u32(node.count)}
@@ -563,17 +571,27 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
            b.value.size==4 && instance.host!=nil {instance.ranges[len(instance.ranges)-1].step=-1}
         if b.value.kind==.String && node.kind!=.Switcher {o[.Value]=false}
         if b.value.text && !b.field && node.kind!=.Switcher && strings.index_byte(string(tree.strings[node.text_offset:][:node.text_length]),'=')<0 {o[.Value]=false}
-        b.visible,o[.Visible]=expr_bind(instance,scope,name(tree,&node,.Visible),.Number)
-        b.selected,o[.Selected]=expr_bind(instance,scope,name(tree,&node,.Selected),.Number)
-        b.disabled,o[.Disabled]=expr_bind(instance,scope,name(tree,&node,.Disabled),.Number)
-        b.image,o[.Image]=tree_bind_field(instance,scope,name(tree,&node,.Image),.Asset)
-        b.tint,o[.Tint]=tree_bind_field(instance,scope,name(tree,&node,.Tint),.Color)
-        b.variant,o[.Variant]=expr_bind(instance,scope,name(tree,&node,.Variant),.Name)
-        b.action,o[.Action]=tree_bind_field(instance,scope,name(tree,&node,.Action),.Name)
-        b.target,o[.Target]=tree_bind_field(instance,scope,name(tree,&node,.Target),.Entity)
-        b.position,o[.Position]=tree_bind_field(instance,scope,name(tree,&node,.Position),.Position)
-        b.watch,o[.Watch]=expr_bind(instance,scope,name(tree,&node,.Watch),.Number)
-        if node.kind==.Selector || node.kind==.Dropdown {b.options,o[.Items]=tree_bind_options(instance,scope,name(tree,&node,.Items))}
+        fields:=[Binding]^Bound{
+            .Value=nil,.Items=nil,.Key=nil,
+            .Visible=&b.visible,.Selected=&b.selected,.Disabled=&b.disabled,
+            .Image=&b.image,.Tint=&b.tint,.Variant=&b.variant,.Action=&b.action,
+            .Target=&b.target,.Position=&b.position,.Watch=&b.watch,
+        }
+        for field,key in fields {
+            if field==nil {continue}
+            source:=scoped(scope,&node,key)
+            path:=name(tree,&node,key)
+            kind:=bind_kind(key,node.kind)
+            if (key in Bindings{.Visible,.Selected,.Disabled,.Variant,.Watch}) {
+                field^,o[key]=expr_bind(instance,source,path,kind)
+            } else {
+                field^,o[key]=tree_bind_field(instance,source,path,kind)
+            }
+        }
+        if node.kind==.Selector || node.kind==.Dropdown {
+            b.options,o[.Items]=tree_bind_options(instance,scoped(scope,&node,.Items),
+                                                  name(tree,&node,.Items))
+        }
         for bound,binding in o {
             if !bound {ok=false;instance.failure.node,instance.failure.binding=i,binding;break}
         }
@@ -596,12 +614,12 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
                 break
             }
         }
-        scope.locals=node.locals[.Values]
+        scope.locals=node.locals[LOCAL_VALUES]
         if !actions_plan(instance,tree,scope,i) || !choices_plan(instance,tree,&node,i) {ok=false;break}
         // A localized text is read in the language of now, and its paths with it.
         instance.texts[i]=tree_text(tree,&node,texts,language)
         {
-            scope.locals=node.locals[.Text]
+            scope.locals=node.locals[LOCAL_TEXT]
             first:=len(instance.parts)
             template,parsed:=tree_template_parse(&instance.parts,instance.texts[i],instance,scope)
             if !parsed {ok=false;instance.failure={node=i,template=true,reason=instance.failure.reason,simple_path=instance.failure.simple_path};break}
@@ -669,7 +687,7 @@ tree_instance_texts :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instan
         found:=instance.texts[i]
         first:=len(instance.parts)
         scope:=instance.scopes[node.parent] if node.parent>=0 else Bind_Scope{}
-        scope.locals,scope.copies=node.locals[.Text],instance.scopes[i].copies
+        scope.locals,scope.copies=node.locals[LOCAL_TEXT],instance.scopes[i].copies
         template,parsed:=tree_template_parse(&instance.parts,found,instance,scope)
         if template && parsed {instance.templates[i]={u32(first),u32(len(instance.parts)-first),true}} else {base.truncate(&instance.parts,first)}
         if !parsed {instance.replan=true}

@@ -186,14 +186,16 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if !whole(r) {return false}
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
-        if _,be:=billing_effective_plan(sv,&o,time.to_unix_seconds(time.now()));be!=.None {
-            return settle(se,id,be)
+        role,member:=authority.org_role(&o,se.key)
+        if member {
+            if _,be:=billing_effective_plan(sv,&o,time.to_unix_seconds(time.now()));be!=.None {
+                return settle(se,id,be)
+            }
         }
         if authority.org_device_view(&o,se.key) {
             bytes,be:=authority.org_bytes(&o)
             return settle(se,id,be,bytes)
         }
-        role,member:=authority.org_role(&o,se.key)
         if role<.Admin {
             // Who is no admin learns of the org the repositories it reads,
             // with its own role in each, and no invite or token; who has no

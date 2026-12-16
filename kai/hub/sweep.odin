@@ -146,9 +146,7 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
         if be!=.None {continue}
         if store_exists(sv,id,kai.CACHE) {
             if k,_:=store_take(sv,id,kai.CACHE);k!=nil {
-                used,known:=org_holds(sv,id,.Repos)
-                drop:=plan==.Free || known && used>=repo_limit(sv,&o)
-                sweep_cache(sv,server_org(sv,id),k,at,&swept,drop)
+                sweep_cache(sv,server_org(sv,id),k,at,&swept,plan==.Free)
                 store_done(sv,k)
             }
         }

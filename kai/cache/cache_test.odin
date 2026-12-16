@@ -3,6 +3,7 @@ package kai_cache
 import "core:crypto"
 import "core:fmt"
 import "core:mem"
+import "core:net"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -104,6 +105,40 @@ cache_client_recovers_after_outage :: proc(t:^testing.T) {
 }
 
 @(test)
+hosted_dial_outlasts_peer_budget :: proc(t:^testing.T) {
+    Slow_Hub :: struct {listener:net.TCP_Socket,identity:kai.Identity}
+    listener,e:=net.listen_tcp({net.IP4_Loopback,0})
+    if !testing.expect(t,e==nil) {return}
+    defer net.close(listener)
+    bound,_:=net.bound_endpoint(listener)
+    h:=Slow_Hub{listener,kai.identity_make()}
+    server:=kai.server_text(fmt.tprintf("127.0.0.1:%d",bound.port),h.identity.key)
+    team:=remote.Team{identity=kai.identity_make(),allocator=context.allocator}
+    c:Client
+    token:=remote.invite_text(server,{0=1},{0=2},remote.TOKEN_MARK)
+    if !testing.expect(t,client_open_token(&c,&team,token,{toolchain={0=1},metered=true})) {
+        return
+    }
+    defer client_close(&c)
+    worker:=thread.create_and_start_with_poly_data(&h,proc(h:^Slow_Hub) {
+        defer kai.thread_end()
+        socket,peer,err:=net.accept_tcp(h.listener)
+        if err!=nil {return}
+        time.sleep(remote.DDC_PEER_TIMEOUT+250*time.Millisecond)
+        conn,ce:=kai.conn_accept(socket,peer,h.identity)
+        if ce!=.None {net.close(socket);return}
+        defer kai.conn_free(conn)
+        buffer:[256]u8
+        kind,body,ok:=kai.conn_receive(conn,buffer[:],wait=2*time.Second)
+        if ok && kind==.Token_Use && len(body)>=4 {kai.conn_send(conn,.Ok,body[:4],{1})}
+    })
+    if !testing.expect(t,worker!=nil) {return}
+    testing.expect(t,reach(&c,&c.send))
+    thread.join(worker)
+    thread.destroy(worker)
+}
+
+@(test)
 direct_ddc_hits_before_hosted_and_rebuild :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-direct-ddc")
     sv:hub.Server
@@ -179,6 +214,7 @@ direct_ddc_hits_before_hosted_and_rebuild :: proc(t:^testing.T) {
     reader.options.toolchain=tool
     testing.expect(t,fetch(&reader,&stores[1],keys[:],out[:],accept))
     testing.expect_value(t,out,([5]store.Hash{first,{},{},hosted_only,{}}))
+    testing.expect(t,reader.ask.l.deadline=={} && cloud.send.l.deadline=={})
     testing.expect(t,sync.atomic_load(&producer.counts.sent)>0)
     testing.expect(t,kai.object_whole(&stores[1],first,kai.scratch_make()))
     local,_:=store.put(&stores[1],bytes)

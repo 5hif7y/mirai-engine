@@ -330,8 +330,6 @@ http_download :: proc(j:^Service_Job,game:kai.Game_Id,suffix,byte_range:string) 
         s:=&j.sv.objects
         key:=Object_Key{x.signing_key,a.digest}
         size:=i64(a.size)
-        actual,err:=s.head(s.data,key)
-        if err!=.None || actual!=size {return 404}
         start,end,valid:=http_range(byte_range,size)
         if !valid {
             http_header(j,416,"application/octet-stream",0,
@@ -339,11 +337,14 @@ http_download :: proc(j:^Service_Job,game:kai.Game_Id,suffix,byte_range:string) 
             return 0
         }
         if s.presign_get!=nil {
-            url,e:=s.presign_get(s.data,key,0)
+            filename:=fmt.tprintf("mirai-%s-%s-%s.mrel",id_text(game),id_text(id),rest)
+            url,e:=s.presign_get(s.data,key,0,filename)
             if e!=.None {return 503}
             http_header(j,307,"application/octet-stream",0,fmt.tprintf("Location: %s\r\n",url))
             return 0
         }
+        actual,err:=s.head(s.data,key)
+        if err!=.None || actual!=size {return 404}
         h:=&j.sv.http
         sync.mutex_lock(&h.lock)
         defer sync.mutex_unlock(&h.lock)

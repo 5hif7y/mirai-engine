@@ -344,6 +344,8 @@ accounts_require_billing_schema :: proc(t:^testing.T) {
     if !testing.expect(t,accounts_open(&a,root)) {return}
     version,e:=sql_scalar(a.db,"PRAGMA user_version")
     testing.expect(t,e==.None && version==2)
+    count,err:=sql_scalar(a.db,"SELECT count(*) FROM org_subscriptions")
+    testing.expect(t,err==.None && count==0)
     testing.expect_value(t,sql_run(a.db,"PRAGMA user_version=1"),authority.Error.None)
     accounts_close(&a)
     for verify in ([2]bool{true,false}) {

@@ -50,9 +50,12 @@ CREATE TABLE friend_invites(
 CREATE INDEX incoming ON friend_invites(to_user,expires_at);
 CREATE TABLE org_entitlements(
  org_id BLOB PRIMARY KEY NOT NULL CHECK(length(org_id)=16), plan INTEGER NOT NULL,
- status INTEGER NOT NULL, provider TEXT NOT NULL, customer_id TEXT NOT NULL,
- subscription_id TEXT NOT NULL, period_end INTEGER NOT NULL, grace_until INTEGER NOT NULL,
  last_event_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE org_subscriptions(
+ org_id BLOB NOT NULL CHECK(length(org_id)=16), subscription_id TEXT NOT NULL,
+ order_id TEXT NOT NULL, status INTEGER NOT NULL, customer_id TEXT NOT NULL,
+ period_end INTEGER NOT NULL, grace_until INTEGER NOT NULL, last_event_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL, PRIMARY KEY(org_id,subscription_id));
 CREATE TABLE billing_events(
  event_id TEXT PRIMARY KEY NOT NULL, org_id BLOB NOT NULL, event_name TEXT NOT NULL,
  event_time INTEGER NOT NULL, processed_at INTEGER NOT NULL);

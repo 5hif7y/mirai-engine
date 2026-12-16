@@ -204,7 +204,7 @@ pack_trailer :: proc(c:^S3_Client,prefix:string,kind:Pack_Kind,item:S3_Item) ->
 pack_rebuild_index :: proc(c:^S3_Client,prefix:string,allocator:=context.allocator) ->
     (index:Pack_Index,error:kai.Error) {
     kind:=pack_space(c,prefix) or_return
-    items:=s3_list(c,prefix) or_return
+    items:=s3_list(c,prefix,".mpak") or_return
     rebuilt:=make(Pack_Index,allocator)
     defer if error!=.None {delete(rebuilt)}
     for item in items {
@@ -224,7 +224,7 @@ pack_rebuild_index :: proc(c:^S3_Client,prefix:string,allocator:=context.allocat
 pack_sweep :: proc(c:^S3_Client,prefix:string,live_set:map[store.Hash]bool,
                    grace_cutoff:i64) -> kai.Error {
     kind:=pack_space(c,prefix) or_return
-    items:=s3_list(c,prefix) or_return
+    items:=s3_list(c,prefix,".mpak") or_return
     for item in items {
         if item.modified>grace_cutoff {continue}
         _,entries:=pack_trailer(c,prefix,kind,item) or_return

@@ -23,7 +23,7 @@ BILLING_PATH :: "/api/v1/billing/webhooks/lemonsqueezy"
 @(private)
 Billing_Event :: struct {
     org:kai.Org_Id,
-    id,name,customer,subscription:string,
+    id,name,customer,subscription,order:string,
     status:kai.Billing_Status,
     at:i64, // Unix nanoseconds preserve ordering of updates within a second.
     period_end:i64,
@@ -38,10 +38,61 @@ Entitlement :: struct {
 }
 
 @(private)
-billing_until :: proc(x:Entitlement) -> i64 {
-    if x.status==.Past_Due {return x.grace_until}
-    if x.status==.Cancelled {return x.period_end}
-    return max(i64)
+billing_until :: proc(x:Entitlement,grace:i64) -> i64 {
+    #partial switch x.status {
+    case .Operator: if x.plan==.Pro {return max(i64)}
+    case .Active:
+        if x.period_end==0 {return max(i64)}
+        return x.period_end+max(grace,86400)
+    case .Past_Due: return x.grace_until
+    case .Cancelled: return x.period_end
+    }
+    return 0
+}
+
+@(private)
+billing_apply :: proc(db:^sqlite.Db,ev:Billing_Event,now,grace:i64) -> authority.Error {
+    id:=([16]u8)(ev.org)
+    if ev.status==.Operator {
+        return sql_run(db,"INSERT OR REPLACE INTO org_entitlements VALUES(?,?,?,?)",
+                       id,i64(ev.plan),ev.at,now)
+    }
+    sql_run(db,`INSERT INTO billing_events VALUES(?,?,?,?,?)
+        ON CONFLICT(event_id) DO NOTHING`,ev.id,id,ev.name,ev.at,now) or_return
+    if (sql_scalar(db,"SELECT changes()") or_return)==0 {return .None}
+
+    // Refunds are final, even when delivered behind a newer subscription update.
+    if ev.status==.Refunded {
+        return sql_run(db,`UPDATE org_subscriptions SET status=?,grace_until=0,
+            last_event_at=max(last_event_at,?),updated_at=? WHERE org_id=? AND
+            ((?<>'' AND subscription_id=?) OR (?<>'' AND order_id=?))`,
+            i64(ev.status),ev.at,now,id,ev.subscription,ev.subscription,ev.order,ev.order)
+    }
+    period,until:=ev.period_end,i64(0)
+    if ev.status==.Past_Due {until=now+grace}
+    {
+        s:=sql_prepare(db,`SELECT status,period_end,grace_until,last_event_at
+            FROM org_subscriptions WHERE org_id=? AND subscription_id=?`,
+            id,ev.subscription) or_return
+        defer sqlite.finalize(s)
+        if sql_row(s) or_return {
+            status:=kai.Billing_Status(sqlite.column_int64(s,0))
+            last:=sqlite.column_int64(s,3)
+            if status==.Refunded || ev.at<last || status==.Expired && ev.at==last {
+                return .None
+            }
+            if status==.Past_Due && ev.status==.Past_Due {until=sqlite.column_int64(s,2)}
+            if ev.order=="" && period==0 {period=sqlite.column_int64(s,1)}
+        } else if ev.order=="" {
+            // Invoices carry no variant and cannot establish a subscription.
+            return .None
+        }
+    }
+    return sql_run(db,`INSERT INTO org_subscriptions VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(org_id,subscription_id) DO UPDATE SET status=excluded.status,
+        period_end=excluded.period_end,grace_until=excluded.grace_until,
+        last_event_at=excluded.last_event_at,updated_at=excluded.updated_at`,
+        id,ev.subscription,ev.order,i64(ev.status),ev.customer,period,until,ev.at,now)
 }
 
 // SQLite owns the verified state. Never hold accounts.lock during org reads or
@@ -55,47 +106,26 @@ billing_record :: proc(a:^Accounts,o:^authority.Org,event:^Billing_Event,now,gra
     id:=([16]u8)(o.id)
     if event!=nil {sql_run(db,"BEGIN IMMEDIATE") or_return}
     defer {if event!=nil && error!=.None {sql_run(db,"ROLLBACK")}}
-    same:=false
+    if event!=nil {billing_apply(db,event^,now,grace) or_return}
     {
-        s:=sql_prepare(db,`SELECT plan,status,period_end,grace_until,last_event_at,
-            subscription_id FROM org_entitlements WHERE org_id=?`,id) or_return
+        s:=sql_prepare(db,`SELECT plan,?,0,0,last_event_at FROM org_entitlements WHERE org_id=?
+            UNION ALL SELECT 0,status,period_end,grace_until,last_event_at
+            FROM org_subscriptions WHERE org_id=?`,i64(kai.Billing_Status.Operator),id,id) or_return
         defer sqlite.finalize(s)
-        if sql_row(s) or_return {
+        // Relay access lasts through the longest grant. After lapse report the latest event.
+        best:=i64(0)
+        for sql_row(s) or_return {
             plan,status:=sqlite.column_int64(s,0),sqlite.column_int64(s,1)
             if plan<0 || plan>i64(max(authority.Plan)) ||
                status<1 || status>i64(max(kai.Billing_Status)) {return {},.Corrupt}
-            x={authority.Plan(plan),kai.Billing_Status(status),sqlite.column_int64(s,2),
-               sqlite.column_int64(s,3),sqlite.column_int64(s,4)}
-            same=event!=nil && event.subscription==sql_text(s,5)
-        } else {x.plan=o.plan}
-    }
-    apply:=event!=nil
-    if apply && event.status!=.Operator {
-        sql_run(db,`INSERT INTO billing_events VALUES(?,?,?,?,?)
-            ON CONFLICT(event_id) DO NOTHING`,event.id,id,event.name,event.at,now) or_return
-        inserted:=sql_scalar(db,"SELECT changes()") or_return
-        terminal:=event.status==.Refunded || event.status==.Expired
-        ended:=x.status==.Refunded || x.status==.Expired
-        apply=inserted==1 && (event.at>=x.last_event_at || terminal && same) &&
-              !(same && ended && !terminal && event.at<=x.last_event_at)
-    }
-    if apply {
-        ev:=event^
-        until:i64
-        if ev.status==.Past_Due {
-            until=now+grace
-            if same && x.status==.Past_Due {until=x.grace_until}
+            row:=Entitlement{authority.Plan(plan),kai.Billing_Status(status),
+                sqlite.column_int64(s,2),sqlite.column_int64(s,3),sqlite.column_int64(s,4)}
+            until:=billing_until(row,grace)
+            if until>now {row.plan=.Pro} else {until=0}
+            if until>best || until==best && row.last_event_at>x.last_event_at {
+                x,best=row,until
+            }
         }
-        x={ev.plan,ev.status,ev.period_end,until,max(ev.at,x.last_event_at)}
-        provider:=ev.status==.Operator?"operator":"lemonsqueezy"
-        sql_run(db,`INSERT OR REPLACE INTO org_entitlements VALUES(?,?,?,?,?,?,?,?,?,?)`,
-            id,i64(x.plan),i64(x.status),provider,ev.customer,ev.subscription,
-            x.period_end,x.grace_until,x.last_event_at,now) or_return
-    }
-    if x.plan==.Pro && now>=billing_until(x) {
-        x.plan=.Free
-        sql_run(db,"UPDATE org_entitlements SET plan=0,updated_at=? WHERE org_id=?",
-                now,id) or_return
     }
     if event!=nil {sql_run(db,"COMMIT") or_return}
     return
@@ -112,7 +142,7 @@ billing_reconcile_org :: proc(sv:^Server,o:^authority.Org,now:i64,event:^Billing
     x=billing_record(&sv.accounts,o,event,now,sv.options.billing.grace_seconds) or_return
     sync.mutex_lock(&sv.lock)
     if stores:=sv.orgs[o.id];stores!=nil {
-        stores.relay_until=x.plan==.Pro?billing_until(x):0
+        stores.relay_until=x.plan==.Pro?billing_until(x,sv.options.billing.grace_seconds):0
         if x.plan==.Free && stores.relay_active {relay_disable(sv,o.id,stores)}
     }
     sync.mutex_unlock(&sv.lock)
@@ -184,45 +214,66 @@ billing_parse :: proc(body:[]u8,variant,fallback:string) -> (ev:Billing_Event,st
     custom,_:=meta["custom_data"].(json.Object)
     data,_:=root["data"].(json.Object)
     attr,_:=data["attributes"].(json.Object)
-    got_variant:=billing_id(attr["variant_id"])
-    if got_variant=="" {
-        if item,ok:=attr["first_order_item"].(json.Object);ok {
-            got_variant=billing_id(item["variant_id"])
-        }
-    }
-    if got_variant!=variant {return {},403}
-    org,_:=custom["org_id"].(string)
     ev.name,_=meta["event_name"].(string)
-    ev.id=billing_id(meta["webhook_id"])
-    if ev.id=="" {ev.id=fallback}
-    ev.customer=billing_id(attr["customer_id"])
-    ev.subscription=billing_id(data["id"])
+    kind,_:=data["type"].(string)
     state,_:=attr["status"].(string)
+    switch ev.name {
+    case "": return {},400
+    case "order_refunded":
+        if kind!="orders" {return {},400}
+        item,_:=attr["first_order_item"].(json.Object)
+        product:=billing_id(item["variant_id"])
+        if product=="" {product=billing_id(attr["variant_id"])}
+        if product!=variant || state!="refunded" {return {},200}
+        ev.order=billing_id(data["id"])
+        if ev.order=="" {return {},400}
+        ev.status=.Refunded
+    case "subscription_payment_success","subscription_payment_failed",
+         "subscription_payment_refunded":
+        if kind!="subscription-invoices" {return {},400}
+        ev.subscription=billing_id(attr["subscription_id"])
+        if ev.subscription=="" {return {},400}
+        switch ev.name {
+        case "subscription_payment_success": ev.status=.Active
+        case "subscription_payment_failed": ev.status=.Past_Due
+        case "subscription_payment_refunded":
+            if state!="refunded" {return {},200}
+            ev.status=.Refunded
+        }
+    case "subscription_created","subscription_updated","subscription_cancelled",
+         "subscription_resumed","subscription_expired","subscription_paused",
+         "subscription_unpaused":
+        if kind!="subscriptions" {return {},400}
+        if billing_id(attr["variant_id"])!=variant {return {},200}
+        ev.subscription=billing_id(data["id"])
+        ev.order=billing_id(attr["order_id"])
+        ev.customer=billing_id(attr["customer_id"])
+        if ev.subscription=="" || ev.order=="" || ev.customer=="" {return {},400}
+        switch ev.name {
+        case "subscription_expired": ev.status=.Expired
+        case "subscription_cancelled","subscription_paused": ev.status=.Cancelled
+        case:
+            switch state {
+            case "active","on_trial": ev.status=.Active
+            case "cancelled","paused": ev.status=.Cancelled
+            case "past_due": ev.status=.Past_Due
+            case "expired","unpaid": ev.status=.Expired
+            case: return {},400
+            }
+        }
+    case: return {},200
+    }
+    org,_:=custom["org_id"].(string)
+    ev.id=billing_id(meta["webhook_id"])
+    if ev.id=="" {ev.id=billing_id(meta["event_id"])}
+    if ev.id=="" {ev.id=fallback}
     updated,u:=billing_date(attr["updated_at"])
     ends,a:=billing_date(attr["ends_at"])
     renews,b:=billing_date(attr["renews_at"])
-    if !u || updated=={} || !a || !b || ev.customer=="" || ev.subscription=="" ||
-       !kai.hex_parse(org,ev.org[:]) || ev.org=={} || len(ev.id)>256 {return {},400}
+    if !u || updated=={} || !a || !b || !kai.hex_parse(org,ev.org[:]) ||
+       ev.org=={} || len(ev.id)>256 {return {},400}
     ev.at=updated._nsec
     ev.period_end=time.to_unix_seconds(ends!={}?ends:renews)
-    ev.plan=.Pro
-    switch ev.name {
-    case "order_refunded": ev.plan,ev.status=.Free,.Refunded
-    case "subscription_expired": ev.plan,ev.status=.Free,.Expired
-    case "subscription_cancelled": ev.status=.Cancelled
-    case "subscription_payment_failed": ev.status=.Past_Due
-    case "subscription_created","subscription_updated","subscription_resumed",
-         "subscription_payment_success":
-        switch state {
-        case "active","on_trial": ev.status=.Active
-        case "cancelled": ev.status=.Cancelled
-        case "past_due": ev.status=.Past_Due
-        case "expired": ev.plan,ev.status=.Free,.Expired
-        case: return {},400
-        }
-    case: return {},400
-    }
-    if ev.status==.Cancelled && ev.period_end<=0 {return {},400}
     return ev,200
 }
 
@@ -237,7 +288,7 @@ billing_webhook :: proc(sv:^Server,signature:string,body:[]u8,now:i64) -> int {
         return 403
     }
     ev,status:=billing_parse(body,cfg.pro_variant_id,id_text(mac))
-    if status!=200 {return status}
+    if status!=200 || ev.status==.None {return status}
     sync.rw_mutex_shared_lock(&sv.fence)
     defer sync.rw_mutex_shared_unlock(&sv.fence)
     o:authority.Org

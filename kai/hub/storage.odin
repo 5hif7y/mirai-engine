@@ -356,7 +356,7 @@ org_room :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> (room:u64,refusal:kai
     used,known:=org_holds(sv,org,.Repos)
     if !known {return 0,.Failed}
     quota:=repo_limit(sv,&o)
-    if used>=quota {return 0,.Full}
+    if used>quota {return 0,.Full}
     if space==.Cache {
         quota=sv.options.pro_cache_quota
         used,known=org_holds(sv,org,.Cache)

@@ -35,6 +35,9 @@ if [ ! -x "$exe" ] || [ ! -f "$exe.sources.json" ]; then
     # written on Windows, but it can be renamed, as executable_publish (tools/mirai) does.
     staging="$root/bin/.mirai-build-$$$suffix"
     # The attributes the engine reads in its sources mean nothing to the tool.
+    "${compiler:-odin}" run "$root/tools/mirai/deps.odin" -file -collection:mirai="$root" \
+        -ignore-unknown-attributes -o:minimal -define:MIRAI_BOOTSTRAP=true \
+        -out:"$root/bin/.bootstrap-$$$suffix" -- "$root" >&2
     if "${compiler:-odin}" build "$root/tools/mirai" -collection:mirai="$root" -ignore-unknown-attributes -o:minimal -out:"$staging" \
         -export-dependencies:json -export-dependencies-file:"$staging.sources.json" >&2 \
         && { mv -f "$staging" "$exe" 2>/dev/null || { mv "$exe" "$root/bin/.retired-$$$suffix" && mv "$staging" "$exe"; }; }; then

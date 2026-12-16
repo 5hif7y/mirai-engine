@@ -350,6 +350,8 @@ Gui :: struct {
     names_asked:Asked_Names, // what steps asked by name, each checked once against the screen that shows
     pausing:bool,              // a Modal screen with pause shows this frame
     clock_held:bool,           // it stopped the clock, and gives it back when none shows
+    overlay_blocked:bool,
+    overlay_modal:bool,       // window overlay takes local seat input this frame
     modal_up:bool,             // a Modal is on top this frame
     escape_used:bool,          // an interface used the Escape of this frame
     skipped:u64,               // frames of a context that showed its last one again
@@ -812,6 +814,17 @@ frame_end :: proc(
         return
     }
     gui.modal_up=modal_apply(gui,seat_state,seats,seat_requests,contexts,context_requests)
+    if seat_state.ptr!=nil && seat_requests!=nil {
+        if gui.overlay_modal && !inp.blocking(seat_state,core.NONE) {
+            inp.input_block(seat_requests,core.NONE,core.NONE)
+            gui.overlay_blocked=true
+        } else if !gui.overlay_modal && gui.overlay_blocked {
+            inp.input_unblock(seat_requests,core.NONE)
+            gui.overlay_blocked=false
+        }
+    }
+    gui.modal_up||=gui.overlay_modal
+    gui.overlay_modal=false
     views_sweep(gui,app.renderer)
     particles_sweep(gui,app.renderer)
     meshes_sweep(gui,app.renderer)

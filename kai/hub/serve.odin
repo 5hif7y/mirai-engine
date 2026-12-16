@@ -17,7 +17,7 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [-
                "[--r2-endpoint URL --r2-bucket NAME [--r2-region REGION] [--r2-prefix PATH]] "+
                "[--quota <bytes>] [--free-quota N] [--pro-quota N] [--cache-ttl <days>] "+
                "[--pro-cache-quota N] [--pro-relay-quota N] [--relay-enable] "+
-               "[--billing-pro-variant ID] [--billing-checkout-url URL] [--billing-grace-days N] "+
+               "[--polar-sandbox] [--billing-grace-days N] "+
                "[--release-allow <key_hex>] [--release-max-bytes <bytes>] "+
                "[--release-quota <bytes>] [--reclaim] | kai serve --verify [--root <folder>]"
 
@@ -38,8 +38,11 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [-
 serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     options:Server_Options
     billing:=&options.billing
-    billing.webhook_secret,_=os.lookup_env("MIRAI_BILLING_WEBHOOK_SECRET",context.temp_allocator)
-    billing.pro_variant_id,_=os.lookup_env("MIRAI_BILLING_PRO_VARIANT",context.temp_allocator)
+    billing.webhook_secret,_=os.lookup_env("MIRAI_POLAR_WEBHOOK_SECRET",context.temp_allocator)
+    billing.pro_product_id,_=os.lookup_env("MIRAI_POLAR_PRODUCT_ID",context.temp_allocator)
+    billing.organization_id,_=os.lookup_env("MIRAI_POLAR_ORGANIZATION_ID",context.temp_allocator)
+    billing.access_token,_=os.lookup_env("MIRAI_POLAR_ACCESS_TOKEN",context.temp_allocator)
+    billing.embed_origins,_=os.lookup_env("MIRAI_BILLING_ORIGINS",context.temp_allocator)
     cfg:=&options.s3
     cfg.endpoint,_=os.lookup_env("MIRAI_R2_ENDPOINT",context.temp_allocator)
     cfg.bucket,_=os.lookup_env("MIRAI_R2_BUCKET",context.temp_allocator)
@@ -54,6 +57,10 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         return 2
     }
     for k:=0;k<len(args);k+=1 {
+        if args[k]=="--polar-sandbox" {
+            billing.sandbox,served=true,true
+            continue
+        }
         if args[k]=="--relay-enable" {
             options.relay_enabled,served=true,true
             continue
@@ -121,10 +128,6 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--open-quota":
             options.open_quota,ok=strconv.parse_i64(value)
             ok&&=options.open_quota>0
-        case "--billing-pro-variant": billing.pro_variant_id=value;ok=value!=""
-        case "--billing-checkout-url":
-            billing.checkout_url=value
-            ok=strings.has_prefix(value,"https://") && !strings.contains(value,"#")
         case "--billing-grace-days":
             days,valid:=strconv.parse_i64(value)
             ok=valid && days>0 && days<=36500
@@ -146,6 +149,10 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case: ok=false
         }
         if !ok {return usage(program)}
+    }
+    if !verify && !billing_config_valid(billing^,options.http_addr) {
+        fmt.eprintln("Polar requires --http-addr and valid MIRAI_POLAR settings")
+        return 2
     }
     if cfg^!={} {
         cfg.access_key,_=os.lookup_env("MIRAI_R2_ACCESS_KEY_ID",context.temp_allocator)

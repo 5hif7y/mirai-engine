@@ -88,17 +88,18 @@ hostile_chunk_frames_are_refused :: proc(t:^testing.T) {
     Case :: struct {codec:u8,stored,raw:u32,valid:bool}
     cases:=[]Case{
         {CODEC_NONE,100,100,true},
-        {CODEC_MDC2,100,200,true},
+        {CODEC_MDC3,100,200,true},
         {3,100,200,false},
+        {5,100,200,false},
         {255,100,200,false},
         {CODEC_NONE,100,101,false},
-        {CODEC_MDC2,200,200,false}, // encoded no smaller
-        {CODEC_MDC2,200,100,false},
-        {CODEC_MDC2,100,CHUNK_MAX+1,false},
-        {CODEC_MDC2,0,100,false},
-        {CODEC_MDC2,max(u32),max(u32),false},
+        {CODEC_MDC3,200,200,false}, // encoded no smaller
+        {CODEC_MDC3,200,100,false},
+        {CODEC_MDC3,100,CHUNK_MAX+1,false},
+        {CODEC_MDC3,0,100,false},
+        {CODEC_MDC3,max(u32),max(u32),false},
         {CODEC_NONE,CHUNK_MAX+1,CHUNK_MAX+1,false},
-        {CODEC_MDC2,1,max(u32),false},
+        {CODEC_MDC3,1,max(u32),false},
     }
     for c in cases {
         head:=Frame_Head{kind=.Chunk,codec=c.codec,align=ALIGN_SMALL,stored=c.stored,raw=c.raw}
@@ -106,7 +107,7 @@ hostile_chunk_frames_are_refused :: proc(t:^testing.T) {
         testing.expectf(t,head_valid(&head)==c.valid,"%v",c)
     }
     for kind in ([]Frame_Kind{.Ref,.Touch,.Tombstone,.Commit}) {
-        head:=Frame_Head{kind=kind,codec=CODEC_MDC2,align=ALIGN_FRAME}
+        head:=Frame_Head{kind=kind,codec=CODEC_MDC3,align=ALIGN_FRAME}
         head.check=hash.crc32(mem.ptr_to_bytes(&head)[:44])
         testing.expectf(t,!head_valid(&head),"a %v frame has no codec",kind)
     }
@@ -118,7 +119,7 @@ hostile_chunk_frames_are_refused :: proc(t:^testing.T) {
     address:=address_of_bytes(chunk)
     raw:=make([]u8,len(chunk),context.temp_allocator)
     testing.expect_value(t,chunk_put_frame(&s,address,255,stored,raw),Error.Invalid_Argument)
-    testing.expect_value(t,chunk_put_frame(&s,address,CODEC_MDC2,chunk,raw),Error.Invalid_Argument)
+    testing.expect_value(t,chunk_put_frame(&s,address,CODEC_MDC3,chunk,raw),Error.Invalid_Argument)
     testing.expect_value(t,chunk_put_frame(&s,address,CODEC_NONE,stored,raw),Error.Invalid_Argument)
     // A valid frame of other bytes, offered for this address, is refused and nothing is kept.
     other:=test_compressible(len(chunk),9)
@@ -128,20 +129,23 @@ hostile_chunk_frames_are_refused :: proc(t:^testing.T) {
     encoded:=make([]u8,data.bound(len(other)),context.temp_allocator)
     size,encode_error:=data.encode(&e,.Fast,other,encoded)
     if !testing.expect_value(t,encode_error,data.Error.None) {return}
-    testing.expect_value(t,chunk_put_frame(&s,address,CODEC_MDC2,encoded[:size],raw),Error.Corrupt)
+    testing.expect_value(t,chunk_put_frame(&s,address,CODEC_MDC3,encoded[:size],raw),Error.Corrupt)
     testing.expect_value(t,commit(&s),Error.None)
     _,read_error:=chunk_read(&s,address,make([]u8,CHUNK_MAX,context.temp_allocator))
     testing.expect_value(t,read_error,Error.Missing)
     mine:=make([]u8,data.bound(len(chunk)),context.temp_allocator)
     mine_size,mine_error:=data.encode(&e,.Fast,chunk,mine)
     if !testing.expect_value(t,mine_error,data.Error.None) {return}
-    testing.expect_value(t,chunk_put_frame(&s,address,CODEC_MDC2,mine[:mine_size],raw),Error.None)
+    testing.expect_value(t,chunk_decode(&s,5,mine[:mine_size],raw),Error.Corrupt)
+    retired:=chunk_put_frame(&s,address,5,mine[:mine_size],raw)
+    testing.expect_value(t,retired,Error.Invalid_Argument)
+    testing.expect_value(t,chunk_put_frame(&s,address,CODEC_MDC3,mine[:mine_size],raw),Error.None)
     back,back_error:=chunk_read(&s,address,make([]u8,CHUNK_MAX,context.temp_allocator))
     testing.expect(t,back_error==.None && string(back)==string(chunk),"its own frame is kept")
     // A peer's frame that does not decode to the bytes is never kept as it is.
     bad:=make([]u8,len(stored),context.temp_allocator)
     decoded:=make([]u8,len(chunk),context.temp_allocator)
-    testing.expect_value(t,chunk_decode(&s,CODEC_MDC2,bad,decoded),Error.Corrupt)
+    testing.expect_value(t,chunk_decode(&s,CODEC_MDC3,bad,decoded),Error.Corrupt)
     testing.expect_value(t,chunk_decode(&s,3,bad,decoded),Error.Corrupt)
 }
 
@@ -180,9 +184,9 @@ a_receive_keeps_what_checks_in_one_write :: proc(t:^testing.T) {
     one,two,three,four:=test_compressible(3000,1),test_bytes(2000,2),test_compressible(3000,3),test_bytes(1500,4)
     Case :: struct {address:Hash,codec:u8,stored:[]u8,size:int,error:Error,kept:[]u8}
     cases:=[]Case{
-        {address_of_bytes(one),CODEC_MDC2,encode(&e,one),len(one),.None,one},
+        {address_of_bytes(one),CODEC_MDC3,encode(&e,one),len(one),.None,one},
         {address_of_bytes(two),CODEC_NONE,two,len(two),.None,two},
-        {address_of_bytes(three),CODEC_MDC2,encode(&e,one),len(one),.Corrupt,nil}, // a frame of other bytes
+        {address_of_bytes(three),CODEC_MDC3,encode(&e,one),len(one),.Corrupt,nil}, // a frame of other bytes
         {address_of_bytes(four),CODEC_NONE,two[:len(four)],len(four),.Corrupt,nil},
         {address_of_bytes(four),CODEC_NONE,four,len(four)+1,.Invalid_Argument,nil}, // a size that is not its bytes'
         {address_of_bytes(four),255,four,len(four),.Invalid_Argument,nil},

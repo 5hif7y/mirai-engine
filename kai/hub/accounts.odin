@@ -4,6 +4,7 @@ import "core:crypto"
 import "core:crypto/hash"
 import "core:mem"
 import "core:sync"
+import "core:strings"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
@@ -93,6 +94,21 @@ account_transaction :: proc(sv:^Server,key:kai.Key,ip:kai.Ip,kind:kai.Msg,r:^kai
     sql_run(db,"COMMIT") or_return
     committed=true
     return failed_attempt?.Unauthorized:.None
+}
+
+// Only the public account handle belongs in release listings. Pilot keys have no account.
+@(private)
+publisher_handle :: proc(sv:^Server,user:kai.Principal_Id) -> string {
+    a:=&sv.accounts
+    sync.mutex_lock(&a.lock)
+    defer sync.mutex_unlock(&a.lock)
+    if a.db==nil {return ""}
+    s,e:=sql_prepare(a.db,"SELECT handle FROM users WHERE id=?",user)
+    if e!=.None {return ""}
+    defer sqlite.finalize(s)
+    found,err:=sql_row(s)
+    if !found || err!=.None {return ""}
+    return strings.clone(sql_text(s,0),context.temp_allocator)
 }
 
 @(private)

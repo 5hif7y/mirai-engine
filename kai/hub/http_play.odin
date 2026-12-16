@@ -1,9 +1,11 @@
 package hub
 
 import "core:encoding/json"
+import "core:encoding/base64"
 import "core:fmt"
 import "core:net"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -20,6 +22,7 @@ Play_Http :: struct {
     lock:sync.Mutex,
     downloads:[16]Download_Job,
     reads:Rate_Table,
+    billing:Web_Billing,
 }
 
 @(private)
@@ -28,6 +31,7 @@ http_start :: proc(sv:^Server) -> bool {
     if sv.options.web_root!="" && !os.is_dir(sv.options.web_root) {return false}
     ep,ok:=net.parse_endpoint(sv.options.http_addr)
     if !ok || ep.port<0 {return false}
+    h.billing.started=time.to_unix_nanoseconds(time.now())
     return service_start(&h.service,sv,ep,http_run)
 }
 
@@ -41,8 +45,9 @@ http_stop :: proc(sv:^Server) {
 // One request per connection, no transfer codings or pipelining.
 @(private)
 Http_Request :: struct {
-    path,forwarded,byte_range,signature:string,
-    webhook:bool,
+    path,forwarded,byte_range,embed_origin:string,
+    delivery:Billing_Delivery,
+    webhook,billing:bool,
     body:[]u8,
 }
 
@@ -63,12 +68,15 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
     method,_:=strings.split_iterator(&first," ")
     q.path,_=strings.split_iterator(&first," ")
     q.webhook=method=="POST" && q.path==BILLING_PATH
-    if method!="GET" && !q.webhook || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
+    q.billing=method=="POST" && (q.path==BILLING_LOGIN || q.path==BILLING_CHECKOUT ||
+                                q.path==BILLING_CANCEL)
+    post:=q.webhook || q.billing
+    if method!="GET" && !post || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
        len(q.path)>512 || strings.contains(q.path,"..") {return}
     for c in q.path {
         if c<'!' || c>'~' || c=='%' || c=='\\' || c=='#' {return}
     }
-    host,length:=false,false
+    host,length,custom:=false,false,false
     size:=0
     for line in strings.split_iterator(&rest,"\r\n") {
         i:=strings.index_byte(line,':')
@@ -89,22 +97,35 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
             if q.byte_range!="" || value=="" {return}
             q.byte_range=value
         } else if strings.equal_fold(name,"Content-Length") {
-            if length || value=="" || !q.webhook && value!="0" {return}
+            if length || value=="" || !post && value!="0" {return}
             length=true
             for c in value {
                 if c<'0' || c>'9' {return}
                 size=size*10+int(c-'0')
                 if size>BILLING_BODY_MAX {return}
             }
-        } else if strings.equal_fold(name,"X-Signature") && q.webhook {
-            if q.signature!="" || value=="" {return}
-            q.signature=value
+        } else if q.billing && strings.equal_fold(name,"X-Kai-Origin") {
+            if q.embed_origin!="" || value=="" || len(value)>263 {return}
+            q.embed_origin=value
+        } else if q.billing && strings.equal_fold(name,"X-Kai-Billing") {
+            if custom || value!="1" {return}
+            custom=true
+        } else if q.webhook && strings.equal_fold(name,"Webhook-Id") {
+            if q.delivery.id!="" || value=="" {return}
+            q.delivery.id=value
+        } else if q.webhook && strings.equal_fold(name,"Webhook-Timestamp") {
+            if q.delivery.timestamp!="" || value=="" {return}
+            q.delivery.timestamp=value
+        } else if q.webhook && strings.equal_fold(name,"Webhook-Signature") {
+            if q.delivery.signature!="" || value=="" {return}
+            q.delivery.signature=value
         } else if strings.equal_fold(name,"Transfer-Encoding") ||
                   strings.equal_fold(name,"Expect") {return}
     }
     start_body:=end+4
-    if !host || n>start_body+size || q.webhook && (!length || size==0) {return}
-    if q.webhook {
+    if !host || n>start_body+size || post && (!length || size==0) {return}
+    if q.billing && (!custom || size>kai.BILLING_CODE_SIZE) {return}
+    if post {
         body,err:=make([]u8,size,context.temp_allocator)
         if err!=nil {return}
         used:=copy(body,buf[start_body:n])
@@ -183,8 +204,9 @@ http_run :: proc(j:^Service_Job) {
 
 @(private)
 http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
+    if q.billing {return billing_http(j,q)}
     if q.webhook {
-        status:=billing_webhook(j.sv,q.signature,q.body,time.to_unix_seconds(time.now()))
+        status:=billing_webhook(j.sv,q.delivery,q.body,time.to_unix_seconds(time.now()))
         if status==200 {return http_json(j,struct {ok:bool}{true})}
         return status
     }
@@ -196,7 +218,9 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
         file,mime:="index.html","text/html; charset=utf-8"
         switch q.path {
         case "/":
+        case "/billing.js": file,mime="billing.js","text/javascript; charset=utf-8"
         case "/play.js": file,mime="play.js","text/javascript; charset=utf-8"
+        case "/mark.svg": file,mime="mark.svg","image/svg+xml"
         case "/styles.css": file,mime="styles.css","text/css; charset=utf-8"
         case:
             if prefix!="games" && prefix!="play" || path=="" || strings.contains(path,"/") {
@@ -214,6 +238,12 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
     }
     if !strings.has_prefix(path,"v1/") || strings.has_suffix(path,"/") {return 404}
     path=path[3:]
+    if path=="games" {return http_catalog(j,"")}
+    if strings.has_prefix(path,"games?") {
+        after:=strings.trim_prefix(path,"games?after=")
+        if !kai.catalog_cursor_valid(after) {return 400}
+        return http_catalog(j,after)
+    }
     category,_:=strings.split_iterator(&path,"/")
     id,_:=strings.split_iterator(&path,"/")
     switch category {
@@ -223,13 +253,10 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
         if path!="" {return http_download(j,game,path,q.byte_range)}
         x,e:=authority.public_release(j.sv.backing,game)
         if e!=.None {return 404}
-        Game :: struct {
-            game_id,release_id,publisher,visibility,engine_version:string,
-            net_version:u32,
-            artifacts:[]Http_Artifact,
-        }
-        return http_json(j,Game{id_text(game),id_text(x.release_id),id_text(x.publisher),
-            "public",base.text_get(x.engine_version[:]),u32(x.net_version),http_artifacts(&x)})
+        return http_json(j,kai.Public_Game_Detail{id_text(game),id_text(x.release_id),id_text(x.publisher),
+            publisher_handle(j.sv,x.publisher),"public",base.text_get(x.engine_version[:]),
+            id_text(j.sv.identity.key),catalog_thumbnail(j.sv,game),
+            u32(x.net_version),http_artifacts(&x)})
     case "play":
         if path!="" {return 404}
         return http_play(j,id)
@@ -237,19 +264,64 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
     return 404
 }
 
+// Artwork is curated independently of the immutable executable archives.
 @(private)
-Http_Artifact :: struct {target:string,size:i64,digest,entry:string}
-
-@(private)
-TARGETS :: [kai.Release_Target]string{
-    .Linux_X86_64="linux_x86_64",.Windows_X86_64="windows_x86_64",.Darwin_Arm64="darwin_arm64",
+catalog_thumbnail :: proc(sv:^Server,game:kai.Game_Id) -> string {
+    a:=context.temp_allocator
+    path:=fmt.tprintf("%s/catalog/%s.png",sv.root,id_text(game))
+    info,e:=os.lstat(path,a)
+    if e!=nil || info.type!=.Regular || info.size<=0 || info.size>64<<10 {return ""}
+    bytes,re:=os.read_entire_file(path,a)
+    if re!=nil || len(bytes)>64<<10 || !strings.has_prefix(string(bytes),"\x89PNG\r\n\x1a\n") {
+        return ""
+    }
+    encoded,err:=base64.encode(bytes,allocator=a)
+    if err!=.None {return ""}
+    return string(encoded)
 }
 
 @(private)
-http_artifacts :: proc(x:^authority.Release_Entry) -> []Http_Artifact {
-    out,e:=make([]Http_Artifact,int(x.artifact_count),context.temp_allocator)
+http_catalog :: proc(j:^Service_Job,after:string) -> int {
+    b:=j.sv.backing
+    a:=context.temp_allocator
+    prefix:=authority.RELEASE_PREFIX
+    names,e:=b.list(b.data,prefix,a)
+    if e!=.None {return 500}
+    Head :: struct {cursor:string,entry:authority.Release_Entry}
+    heads,me:=make([dynamic]Head,0,len(names),a)
+    if me!=nil {return 500}
+    for name in names {
+        game:kai.Game_Id
+        if !strings.has_prefix(name,prefix) || !kai.hex_parse(name[len(prefix):],game[:]) ||
+           name[len(prefix):]!=id_text(game) {continue}
+        x,problem:=authority.public_release(b,game)
+        if problem==.Unauthorized || problem==.Missing {continue}
+        if problem!=.None {return 500}
+        cursor:=fmt.tprintf("%016x%s",i64(x.created_at),id_text(game))
+        if after!="" && cursor>=after {continue}
+        if _,err:=append(&heads,Head{cursor,x});err!=nil {return 500}
+    }
+    slice.sort_by(heads[:],proc(x,y:Head) -> bool {return x.cursor>y.cursor})
+    n:=min(len(heads),kai.CATALOG_PAGE_SIZE)
+    games,err:=make([]kai.Public_Game,n,a)
+    if err!=nil {return 500}
+    for &head,i in heads[:n] {
+        x:=&head.entry
+        items:=http_artifacts(x)
+        if items==nil {return 500}
+        games[i]={id_text(x.game_id),id_text(x.release_id),id_text(x.publisher),
+                  publisher_handle(j.sv,x.publisher),catalog_thumbnail(j.sv,x.game_id),items}
+    }
+    next:=""
+    if n<len(heads) {next=heads[n-1].cursor}
+    return http_json(j,kai.Public_Catalog{id_text(j.sv.identity.key),games,next})
+}
+
+@(private)
+http_artifacts :: proc(x:^authority.Release_Entry) -> []kai.Public_Artifact {
+    out,e:=make([]kai.Public_Artifact,int(x.artifact_count),context.temp_allocator)
     if e!=nil {return nil}
-    targets:=TARGETS
+    targets:=kai.RELEASE_TARGETS
     for &a,i in x.artifacts[:x.artifact_count] {
         out[i]={targets[a.target],i64(a.size),id_text(a.digest),base.text_get(a.entry[:])}
     }
@@ -324,7 +396,7 @@ http_download :: proc(j:^Service_Job,game:kai.Game_Id,suffix,byte_range:string) 
        !kai.hex_parse(release,id[:]) || id=={} {return 404}
     x,e:=authority.public_release(j.sv.backing,game,id)
     if e!=.None {return 404}
-    targets:=TARGETS
+    targets:=kai.RELEASE_TARGETS
     for a in x.artifacts[:x.artifact_count] {
         if rest!=targets[a.target] {continue}
         s:=&j.sv.objects
@@ -387,12 +459,12 @@ http_play :: proc(j:^Service_Job,token:string) -> int {
     Hints :: struct {has_ipv4,has_ipv6,has_mapped:bool}
     Status :: struct {
         active:bool,
-        game_id,release_id,publisher:string,
+        game_id,release_id,publisher,handle:string,
         guests_allowed,joining_open:bool,
         current_players,max_players:u16,
         epoch:u64,
         route_hints:Hints,
-        artifacts:[]Http_Artifact,
+        artifacts:[]kai.Public_Artifact,
         join_code,hub_key,token:string,
     }
     hints:Hints
@@ -406,7 +478,8 @@ http_play :: proc(j:^Service_Job,token:string) -> int {
         }
     }
     return http_json(j,Status{true,id_text(m.game_id),id_text(m.release_id),
-        id_text(status.entry.publisher),m.guests_allowed==1,m.joining_open==1,
+        id_text(status.entry.publisher),publisher_handle(j.sv,status.entry.publisher),
+        m.guests_allowed==1,m.joining_open==1,
         u16(m.current_players),u16(m.max_players),u64(m.epoch),hints,
         http_artifacts(&status.entry),code,hub,token})
 }

@@ -1,6 +1,7 @@
 package remote
 
 import "core:testing"
+import "core:sync"
 import "core:fmt"
 import "core:os"
 import "mirai:std/base"
@@ -47,4 +48,40 @@ release_refuses_corrupt_download :: proc(t:^testing.T) {
         data,e:=os.read_entire_file(path,context.temp_allocator)
         testing.expect(t,e==nil && string(data)=="original")
     }
+}
+
+@(test)
+release_cancel_during_second_chunk_keeps_original :: proc(t:^testing.T) {
+    cancel:=false
+    f:Fake
+    script :: proc(f:^Fake,c:^kai.Conn) {
+        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        kind,id,_,ok:=fake_receive(f,c,buffer)
+        if !ok || kind!=.Release_Download_Chunk {return}
+        if !fake_send(c,.Ok,id,make([]u8,kai.FRAME_FILL,context.temp_allocator)) {return}
+        kind,_,_,ok=fake_receive(f,c,buffer)
+        if ok && kind==.Release_Download_Chunk {sync.atomic_store((^bool)(f.data),true)}
+    }
+    if !testing.expect(t,fake_start(&f,script,&cancel)) {return}
+    defer fake_stop(&f)
+    l:Session
+    if !testing.expect(t,session_open_guest(&l,fake_name(&f),&cancel)==.None) {return}
+    defer session_close(&l)
+    progress:Progress
+    l.progress=&progress
+    owner:=kai.identity_make()
+    m:=kai.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
+                            engine_version={0='1'},net_version=1,artifact_count=1}
+    digest:=store.address_of_bytes(make([]u8,kai.FRAME_FILL+1,context.temp_allocator))
+    m.artifacts[0]={size=kai.FRAME_FILL+1,entry={0='a'},digest=digest,archive_hash=digest}
+    if !testing.expect(t,kai.release_manifest_sign(&m,&owner)==.None) {return}
+    root:=base.test_folder(t,"cancel-download")
+    path:=fmt.tprintf("%s/out",root)
+    testing.expect(t,os.write_entire_file(path,"original")==nil)
+    e:=release_download_to_file(&l,&m,.Linux_X86_64,path,kai.FRAME_FILL+1)
+    testing.expect(t,e!=.None && sync.atomic_load(&cancel))
+    testing.expect(t,progress.total==2 && progress.chunks==1 && progress.bytes==kai.FRAME_FILL)
+    data,err:=os.read_entire_file(path,context.temp_allocator)
+    entries,se:=os.read_all_directory_by_path(root,context.temp_allocator)
+    testing.expect(t,err==nil && string(data)=="original" && se==nil && len(entries)==1)
 }

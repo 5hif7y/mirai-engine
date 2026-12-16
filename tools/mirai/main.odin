@@ -5,7 +5,6 @@ import "core:odin/ast"
 import "core:os"
 import "core:strings"
 import "core:time"
-import "core:path/filepath"
 import "mirai:cook/build"
 import "mirai:cook/shaders"
 import "mirai:cook/workspace"
@@ -104,22 +103,6 @@ usage :: proc() {
     for command in COMMANDS {fmt.eprintfln("  %-52s %s",command.usage,command.summary)}
 }
 
-join :: proc(parts:..string) -> string {
-    path,_:=filepath.join(parts,context.allocator)
-    return path
-}
-
-
-// The compiler of cook/build: MIRAI_ODIN, the one pinned under .deps (also
-// the one of the main checkout from a worktree), or odin in PATH.
-odin_executable :: proc(root:string) -> string {
-    if found,ok:=build.compiler_find(root,context.allocator);ok {return found}
-    return "odin"
-}
-
-// Runs a child process with this process' streams and returns its exit code.
-run :: proc(root:string,command:[]string) -> int {return run_with(root,command,os.stdout)}
-
 // Runs the compiler like run, within what it may use (build.compiler_limits).
 // What it says on stderr goes on to this process' stderr as it comes; when it
 // stopped at the memory it may use, how to go on follows.
@@ -153,14 +136,6 @@ run_compiler :: proc(root:string,command:[]string,what:string) -> int {
     if state.exit_code!=0 && !said && build.compiler_crashed(state.exit_code) && memory>0 {
         fmt.eprintfln("%s: the compiler crashed without a message (0x%X). With its limit of %.1f GiB it ends like this when it runs out of memory outside LLVM: if the build needs more, raise %s.",what,u32(state.exit_code),f64(memory)/(1<<30),build.COMPILER_MEMORY_ENV)
     }
-    return state.exit_code
-}
-
-run_with :: proc(root:string,command:[]string,stdout:^os.File,limits:=subprocess.Limits{}) -> int {
-    process,error:=subprocess.start({working_dir=root,command=command,stdin=os.stdin,stdout=stdout,stderr=os.stderr},limits)
-    if error!=nil {fmt.eprintfln("mirai: could not run %s: %v",command[0],error);return 127}
-    state,wait_error:=subprocess.wait(&process)
-    if wait_error!=nil {fmt.eprintfln("mirai: %s: %v",command[0],wait_error);return 127}
     return state.exit_code
 }
 

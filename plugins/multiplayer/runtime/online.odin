@@ -52,7 +52,7 @@ Play_Job :: struct {
     dual:bool,
     mapped,observed,echo_server:wire.Address,
     result:wire.Play_Frame,
-    ok:bool,
+    ok,wrong_build:bool,
     code:[1024]u8,
 }
 
@@ -103,9 +103,8 @@ join_read :: proc(w:^Open_Request) -> (code:wire.Play_Join_Code,ok:bool) {
     }
     if w.host_online {return code,service!=""}
     join,decoded:=wire.play_code_decode(strings.trim_space(base.text_get(w.match_join[:])))
-    if !decoded || service!="" && (join.service!=code.service || join.hub_key!=code.hub_key) {
-        return {},false
-    }
+    if !decoded || service!="" && join.hub_key!=code.hub_key {return {},false}
+    if service!="" {join.service=code.service}
     return join,true
 }
 
@@ -153,6 +152,7 @@ play_request :: proc(m:^Online_Match,j:^Play_Job,peer:wire.Address,
                      identity:^ed25519.Private_Key) -> bool {
     req:=wire.Play_Frame{msg=j.msg}
     switch j.msg {
+    case .Inspect: return false
     case .Echo_Token:
     case .Join: req.join={m.token,m.host_dh,play_routes(j)}
     case .Announce,.Renew,.Poll,.Close:
@@ -175,14 +175,16 @@ play_request :: proc(m:^Online_Match,j:^Play_Job,peer:wire.Address,
         j.echo_server.port=u16(out.echo.port)
     case .Join:
         t:=out.admission.ticket
-        if t.guest_session_key!=m.host_dh || m.game_id!={} && m.game_id!=t.game_id ||
-           m.release_id!={} && m.release_id!=t.release_id ||
-           m.account_identity[0]!=0 && t.is_guest!=0 ||
+        if t.guest_session_key!=m.host_dh || m.account_identity[0]!=0 && t.is_guest!=0 ||
            !wire.ticket_verify(t,m.hub_key,t.host_key,t.game_id,t.release_id,1,
                               time.to_unix_seconds(time.now())) {return false}
+        j.wrong_build=m.game_id!={} && m.game_id!=t.game_id ||
+                      m.release_id!={} && m.release_id!=t.release_id
+        if j.wrong_build {return false}
     case .Announce:
         text:=wire.play_code_encode({m.service,m.hub_key,out.invite_token},context.temp_allocator)
         if text=="" || !base.text_set(j.code[:],text) {return false}
+    case .Inspect: return false
     case .Poll,.Close,.Renew:
     }
     return true
@@ -355,8 +357,14 @@ online_poll :: proc(s:^Net_Session) {
         if !ready {return}
         m.pending=false
         if !play_apply(s,&m.job) {
-            session_fail(s,s.allocator,"Could not verify the match. Check service, identity "+
-                         "and invite.")
+            why:=wire.play_problem(m.job.result.status)
+            if m.job.wrong_build {
+                why="Different game or version. Paste this code in Mirai Multiplayer "+
+                    "to install the matching build."
+            } else if !m.job.ok {
+                why="Cannot verify the match. Check your connection to Play and retry."
+            }
+            session_fail(s,s.allocator,why)
             return
         }
         if m.closed || m.joined {return}

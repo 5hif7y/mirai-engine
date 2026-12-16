@@ -227,7 +227,7 @@ expiry handling and link redaction before opening the site. Download from R2 in 
 
 **Confirmed native transport.** Play uses Noise over TCP in `net` for match coordination.
 The shipped game must contain zero HTTP client code and import neither `kai` nor `cook`.
-Keep Play separate from the Wave 5 repository protocol (`kai/18`, banner `KAI0018` plus LF).
+Keep Play separate from the Wave 5 repository protocol (`kai/19`, banner `KAI0019` plus LF).
 Use ephemeral guest keys, verify the server identity and require no Kai account or project rights.
 Direct gameplay stays on UDP.
 Before rollout, verify the shipped dependency graph, a clean guest join, revocation and reconnect.
@@ -239,9 +239,9 @@ Kai protocol is raw TCP. A bucket is neither a UDP relay nor a match directory.
 | Capability | Kai Free | Kai Pro |
 | --- | --- | --- |
 | Mirai engine, local projects, offline work, local DDC | Free | Free |
-| Storage trial ceiling per org | 5 GB | 100 GB |
+| Shared repository storage per org | 5 GiB | 100 GiB |
 | DDC from authorized peers over LAN or internet | Direct | Direct |
-| Persistent hosted DDC | No | Bounded, expiring |
+| Persistent hosted DDC | No | 20 GiB, expiring |
 | Game publishing, guest play links, friends | Free | Free |
 | Live editing | Direct | Direct, optional capped relay |
 | Gameplay | Direct UDP only | Direct UDP only |
@@ -280,28 +280,26 @@ and privacy. Keep the public pages separate from privileged account actions. A l
 Mirai Player can handle installs and deep links if the pilot proves manual joining too hard.
 Even then, preserve independent exports, guest names and zero project access for players.
 
-Start with [Lemon Squeezy](https://docs.lemonsqueezy.com/help/getting-started/fees) for hosted
-checkout and the customer portal. Confirm store approval, payout eligibility and a real payout
-before relying on it. [Argentina is listed for bank payouts][payouts]. A particular receiving
-account still needs confirmation. Budget the base transaction fee, subscription surcharge,
-applicable international or PayPal fees and payout costs before deciding price.
+[Polar](https://polar.sh/docs/features/products) processes payments.
+The private monthly Kai Pro product costs USD 12 per organization. Confirm seller approval,
+payout eligibility and a real payout before relying on it. Budget for transaction, withdrawal
+and conversion fees as well as hosting and backup costs.
 
-**Wave 5 billing contract.** Only a billing admin starts checkout. The operator manages plans
-with `mirai kai org plan`. The hub verifies Lemon Squeezy HMAC-SHA256 webhook signatures over
-the raw request body, deduplicates retries, maps trusted products to org IDs and reconciles
-out-of-order events against provider state. A browser redirect cannot grant Pro.
+**Billing contract.** Only organization admins start checkout or cancel renewal.
+The operator manages grants with `mirai kai org plan`. The hub verifies Polar Standard Webhooks,
+deduplicates deliveries and checks the product, merchant and signed organization metadata.
+A browser redirect cannot grant Pro. Reconcile missed deliveries before enabling sales.
 
 Cancel anytime at period end. A failed payment keeps the last verified plan during a bounded
 grace period. On downgrade stop new hosted DDC writes and the Pro editor relay, expire
 disposable DDC first and preserve source history reads and exports even over quota. Test
 cancellation, payment failure, refund, admin transfer and provider outage before taking payment.
 
-The [public site](../web/index.html) explains both plans, retention and privacy. Mirai stores
+The hosted Mirai site explains both plans, retention and privacy. Mirai stores
 no email, password or legal name. Accounts use device Ed25519 public keys, a handle, display
 name and hashed single-use recovery codes. Kai retains no guest data after the session.
 Payment details stay with the merchant of record. Keep invite paths out of logs.
 
-[payouts]: https://docs.lemonsqueezy.com/help/getting-started/supported-countries
 
 ## Cost and continuity decision
 

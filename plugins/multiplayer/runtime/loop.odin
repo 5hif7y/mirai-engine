@@ -33,13 +33,16 @@ import wire "mirai:net"
 // and the tail neither publishes nor sends.
 
 @(step="input",loops="game",stage="begin",before="clock_requests")
-net_begin :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,settings:^Net_Settings,inputs:^Remote_Inputs,problems:^core.Problems) {
+net_begin :: proc(menu:^Match_Menu,world:core.World_Ref,app:^host.App,session:^Net_Session,settings:^Net_Settings,inputs:^Remote_Inputs,problems:^core.Problems) {
     previous:=session.problems
     session.problems=problems
     defer session.problems=previous
     defer authority_follow(session,world)
     outbox_follow(world)
-    if !session.opened {session_start(session,world,app,settings)}
+    if !session.opened {
+        match_configure(menu,app,session)
+        session_start(session,world,app,settings)
+    }
     if !session.host_ready {
         report_update(session,app)
         return

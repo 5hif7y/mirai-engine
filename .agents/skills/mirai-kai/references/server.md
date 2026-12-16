@@ -22,9 +22,16 @@ deployment (`hub.SERVE_USAGE`).
   download slots and Kai connections. A Play echo token lasts five seconds and accepts
   retries from the TCP peer's IP. The UDP probe and reply each occupy 40 bytes.
 - Set `--public-play host:port` to the reachable Play TCP endpoint for browser join codes.
-  Without it, the read-only API at `--http-addr` uses the local Play port on `127.0.0.1`
-  for loopback tests. Use `--web-root` for the landing files and `--trusted-proxy` only
-  for a proxy that supplies the client address.
+  Without it, the Play API at `--http-addr` uses the local Play port on `127.0.0.1`
+  for loopback tests. Use `--trusted-proxy` only for a proxy that supplies the client address.
+- To host your own landing page, point `--web-root` at a directory with `index.html` and any
+  of `styles.css`, `mark.svg`, `play.js` and `billing.js`. Without a web root, the HTTP API
+  remains available at `--http-addr` and requests for static files return 404.
+- `GET /api/v1/games` returns up to 100 public heads ordered by signed creation time and
+  game ID, descending. When `next` is nonempty, request `/api/v1/games?after=<next>` for
+  the following page. The proxy must pass this 48-character lowercase hex cursor unchanged.
+  Publish a 128 by 128 PNG up to 64 KiB at `<root>/catalog/<game_id>.png`. The catalog and
+  game detail include the image and public handle. The launcher caches installed covers.
 - Uploads are closed by default. Use `--release-allow <key_hex>` for each publisher device
   or `--release-open` to accept uploads from any device. Org creation has its own `--open`.
 
@@ -68,13 +75,46 @@ recover refs, accounts or membership. Restore the matching checkpoint before ser
 
 ## Org plans and billing
 
-The Wave 5 contract binds Kai Free and Kai Pro to the stable org ID. Trial storage ceilings
-are 5 GB and 100 GB respectively. Use `mirai kai org plan` for operator plan management.
-An org invite, device approval, payer email or browser redirect cannot grant Pro.
+One USD 12 monthly subscription covers the organization. Members share 100 GiB of repository
+storage and 20 GiB of hosted cache by default. Free organizations have 5 GiB of storage.
+Roles control repository access independently. Operator grants survive subscription changes.
 
-Verify Lemon Squeezy webhook signatures with HMAC-SHA256 over the raw body before applying
-an event. Deduplicate retries, check the product and org binding, and prevent stale events
-from undoing a newer decision. Keep payment details with the merchant of record.
+On the hub website choose Manage Kai Pro. In Projects > Team > Account & devices choose
+Copy Kai Pro code on an approved device. Paste it only on the matching hub site, choose an
+organization you administer and review checkout or cancel renewal. The CLI checkout is
+`mirai kai org checkout <org>`. Keep the result private. Use `mirai kai org plan <org>` to
+inspect the effective plan. Operator grants have no paid renewal. Cancellation schedules the
+end of a specific subscription and keeps access until its paid period ends.
+
+The signed code names the hub key and expires two minutes after issuance. Keep clocks in sync.
+Login consumes the code and returns only administered organizations and one action ticket
+with the same expiry. Recheck device and admin role before checkout or cancellation. A
+cancellation also checks the selected subscription against its signed webhook snapshot.
+Restarting the listener invalidates outstanding codes and tickets. No website session grants
+project access. A redirect, email or invitation cannot grant Pro.
+
+Configure a private monthly product and the following server environment variables.
+
+- `MIRAI_POLAR_ORGANIZATION_ID` and `MIRAI_POLAR_PRODUCT_ID` identify the merchant and product.
+- `MIRAI_POLAR_ACCESS_TOKEN` needs `checkouts:write` and `subscriptions:write`.
+- For embedded payment, set `MIRAI_BILLING_ORIGINS` to comma-separated HTTPS origins without
+  trailing slashes. Allow the same hosts in the provider embed settings. Forward `X-Kai-Origin`
+  on the checkout request. Native CLI checkout uses the hosted link without an embed origin.
+- `MIRAI_POLAR_WEBHOOK_SECRET` authenticates a new Standard Webhooks endpoint.
+- Give `--http-addr` a private listener. Forward HTTPS POST for `/api/v1/billing/login`,
+  `/api/v1/billing/checkout` and `/api/v1/billing/cancel` with `X-Kai-Billing` from the same site.
+  Disable body logging and caching. Forward POST `/api/v1/billing/webhooks/polar` with the
+  original body, content length and webhook headers. Keep the native Kai port separate.
+  Use Polar API version 2026-10 and subscribe to
+  `subscription.created`, `subscription.updated`, `subscription.active`, `subscription.canceled`,
+  `subscription.uncanceled`, `subscription.revoked`, `subscription.past_due`, `subscription.paused`,
+  `subscription.resumed`, `order.paid` and `order.refunded`.
+- For a disposable local server, use `--polar-sandbox`, separate test credentials and a
+  separate root. Bind to loopback for Polar CLI forwarding. Never mix live and test events.
+
+Keep the server key and operator secret in the encrypted backup. Signed checkout metadata
+depends on the operator secret. Plan a migration before rotating it. Use Polar's delivery
+log to retry missed events. Full refunds end access under the refunded subscription.
 
 Cancellation retains Pro through the paid period. A failed payment starts a bounded grace
 period. On downgrade stop new hosted DDC writes, expire disposable DDC first and keep source
@@ -151,7 +191,32 @@ live:
 - Cross-build static Linux ARM64 binary (requires `ld.lld`):
   `mirai build kai --target linux_arm64` -> `bin/mirai-kai-linux-arm64` (pinned musl, zero runtime
   dependencies). Store requires local ext4/xfs (never overlayfs or NFS).
-- Open TCP `7350` (Noise — no TLS needed) and UDP `7350` (live-session echo).
+- Open TCP `7350` (Noise — no TLS needed) and UDP `7350` (live-session and Play echo).
+
+For a restricted Play pilot, back up the existing state and keep the same server key, root,
+storage and account configuration. Use `mirai-play/2` on the hub, launcher and game.
+Append these arguments to the existing service, replacing both placeholders.
+
+```text
+--play-port 7351 --public-play HOST:7351 --release-allow PUBLISHER_DEVICE_PUBLIC_KEY_HEX
+```
+
+Allow inbound TCP 7351 and retain TCP and UDP 7350. Use only the approved device's public
+Ed25519 key from its account device list. Leave unrestricted releases and relay disabled.
+Explore also needs the catalog at `GET /api/v1/games`. Serve it over HTTPS on the Kai hostname
+or set `MIRAI_CATALOG_SERVICE=HOST:PORT` with a pinned Kai server. An explicit loopback service
+uses HTTP for local tests. The official launcher defaults to the catalog on `mirai.net.ar`.
+The catalog key must match any configured Kai pin. Match coordination uses native TCP.
+
+Restart the service and confirm that a second, unlisted device cannot upload.
+Use a disposable public build to test before
+publishing game content. Removing these arguments and restarting disables new uploads and
+Play coordination. Existing public releases remain public.
+
+Set `MIRAI_KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` in the launcher, or enter the pinned
+server in Team. Play defaults to the same hostname on TCP 7351. For another address set
+`MIRAI_PLAY_SERVICE=HOST:PORT` to the endpoint in the published build. A match code cannot
+change either the configured address or the trusted public key.
 
 ```ini
 [Unit]

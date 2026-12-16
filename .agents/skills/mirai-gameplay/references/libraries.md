@@ -216,11 +216,12 @@ Slot saves in `<user_folder>/saves/<slot>.save` (`saves_serve`, `input`, game lo
   autosave/load/delete/label requests echo their caller `tag:u64` on both success and refusal
   (`Busy`, `Invalid_Slot`/`Invalid_Label`, `Unavailable`; autosaves use 0).
 - **Format, transients & hooks:** header + PNG thumbnail + `scene.capture` + borrowed ids,
-  compressed (MDC2) and written atomically on a worker after waiting up to `THUMBNAIL_WAIT` frames
-  for a view thumbnail. Entities with `core.Transient` (on or off) and their subtrees are excluded
-  and never lent ids. `<snake>_save_prepare` hooks run on a partial snapshot (own library's tables
-  only; unsettled worlds copy whole) to strip runtime handles/caches. Storages are not saved in
-  slots — persist in components.
+  compressed (MDC3) and written atomically on a worker after waiting up to `THUMBNAIL_WAIT` frames
+  for a view thumbnail. A slot with a stale compressed scene stream returns `Version` on restore
+  and leaves the world intact. Entities with `core.Transient` (on or off) and their subtrees are
+  excluded and never lent ids. `<snake>_save_prepare` hooks run on a partial snapshot (own
+  library's tables only; unsettled worlds copy whole) to strip runtime handles/caches. Storages
+  are not saved in slots — persist in components.
 - **Autosave & load:** `Save_Settings` rotates `autosave 1..N` on interval, scene change or
   `Manual` section activation (server/singleplayer only, off when `Save_Game` is off). Load swaps
   atomically (`scene.replace`, restoring clock; entity handles change; client load/save ->

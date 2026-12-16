@@ -632,6 +632,7 @@ Api_Section_Preview_Result :: struct {
 }
 
 api_section_edit :: proc(s:^Session,call:^api.Call) {
+    if !api_editor_loop_required(s,call) {return}
     params:=api.call_params(call,Api_Section_Edit_Params)
     w:=edited_world(s)
     if s.mode!=.Edit {

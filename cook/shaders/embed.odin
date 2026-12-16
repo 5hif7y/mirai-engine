@@ -13,7 +13,7 @@ import "mirai:std/jobs"
 // holds and the size of the code of each (u32, little endian), then their
 // code as one stream (asset.unpack). The table of render says nothing of the code, so a
 // change of code alone leaves it, and whatever was built from it, as they are.
-// The stream uses MDC2. A generation
+// The stream uses MDC3. A generation
 // packs it with the profile Fast; one asked to ship (Options.ship, the release
 // builds of the engine) with Ultra, which takes far longer and leaves a smaller
 // executable. Each stream stays in the shared cache under the hashes of the
@@ -40,6 +40,8 @@ embedded_whole :: proc(sizes:[]int,stream:[]u8,allocator:=context.allocator) -> 
 embedded_pack :: proc(g:^Generation,groups:[2][]Job,backend:Backend,ship:bool,allocator:=context.allocator) -> (file:[]u8,shipped:bool,problem:string) {
     hash:Sha256
     sha_begin(&hash)
+    f:=u32(data.MDC3)
+    sha_bytes(&hash,[]u8{asset.STREAM_VERSION,u8(f),u8(f>>8),u8(f>>16),u8(f>>24)})
     sha_text(&hash,GENERATOR_CONTRACT)
     sha_text(&hash,"\n")
     raw:=make([dynamic]u8)

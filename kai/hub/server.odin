@@ -692,6 +692,14 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         return request_release(se,kind,id,r)
     }
     org:=kai.read_value(r,kai.Org_Id)
+    if kind==.Org_Checkout {
+        if !whole(r) {return false}
+        url,e:=billing_checkout_url(sv,se.key,org)
+        if e==.Exists {return refuse(se,id,.Exists,"this organization already has Kai Pro")}
+        if e==.Missing {return refuse(se,id,.Missing,"checkout is unavailable for this organization")}
+        if e!=.None {return settle(se,id,e)}
+        return answer(se,id,transmute([]u8)url)
+    }
     if kind==.Org_Plan_Get || kind==.Org_Plan_Set {return request_plan(se,kind,id,org,r)}
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,

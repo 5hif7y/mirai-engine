@@ -13,6 +13,7 @@ import "mirai:asset"
 import "mirai:cook/build"
 import img "mirai:cook/image"
 import "mirai:cook/install"
+import "mirai:host"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/hub"
@@ -284,7 +285,17 @@ all_projects_discovers_siblings_and_skips_temporary_copies :: proc(t:^testing.T)
 
     // Team and New project keep the list they go back to; the rows are read
     // again only when the list changes.
-    projects_view_set(&s,.Team)
+    for _ in 0..<2 {
+        projects_view_set(&s,.Explore)
+        testing.expect(t,!explore_take_request(p,true))
+        testing.expect(t,explore_take_request(p,false))
+        projects_view_set(&s,.Explore)
+        for _ in 0..<60 {testing.expect(t,!explore_take_request(p,false))}
+        p.explore_pending=true
+        testing.expect(t,explore_take_request(p,false))
+        testing.expect(t,!explore_take_request(p,false))
+        projects_view_set(&s,.Team)
+    }
     testing.expect(t,p.view==.Team && projects_list(p)==.All && p.row_count==4,"Team keeps the All list")
     projects_view_set(&s,p.back)
     testing.expect_value(t,p.view,Projects_View.All)
@@ -357,9 +368,9 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
         ui.frame_end(&ctx)
     }
     bar:=ui.metric(&ctx,"bar_height")
-    for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team","projects_refresh","projects_search","projects_open"}) {
+    for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team","projects_explore","projects_matches","projects_refresh","projects_search","projects_open"}) {
         rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,name))
-        testing.expectf(t,found && rect.y>=bar,"%s at %v is not below the bar of %v",name,rect,bar)
+        testing.expectf(t,found && rect.y>=bar && rect.x+rect.w<=size.x,"%s at %v is not below the bar of %v",name,rect,bar)
     }
 }
 
@@ -747,4 +758,155 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
     _,has_confirm:=ui.widget_rect(&ctx,shell_id(s.gui,"projects_remove_confirm"))
     testing.expect(t,has_confirm,"the confirmation shows")
     p.removing=nil
+}
+
+@(test)
+explore_catalog_rows :: proc(t:^testing.T) {
+    q:Account_Task
+    key:="1234567890abcdef1234567890abcdef"
+    input:=fmt.tprintf(`{{"key":"%s%s","games":[{{"game_id":"%s","release_id":"%s",
+        "publisher":"%s","handle":"alice","thumbnail":"invalid","artifacts":[{{"target":"windows_x86_64","entry":"Pilot.exe",
+        "size":2000000,"digest":""}}]}}]}}`,key,key,key,key,key)
+    if !testing.expect_value(t,explore_read(&q,transmute([]u8)input),"") {return}
+    if !testing.expect_value(t,len(q.games),1) {return}
+    testing.expect_value(t,q.games[0].title,"Pilot")
+    testing.expect_value(t,q.games[0].author,"@alice")
+    testing.expect_value(t,q.games[0].thumbnail,u64(0))
+    testing.expect_value(t,q.games[0].available,ODIN_OS==.Windows)
+    testing.expect_value(t,q.games[0].params.release_id,key)
+    testing.expect(t,explore_read(&q,transmute([]u8)input[:len(input)-2])!="")
+    server:=fmt.tprintf("hub.example:7350#%s%s",key,key)
+    q.params.server=server
+    bad:=fmt.tprintf(`{{"game_id":"%s","release_id":"%s","publisher":"%s","artifacts":[
+        {{"target":"future","entry":"Other","size":5}}]}},`,key,key,key)
+    mixed,_:=strings.replace(input,`"games":[`,strings.concatenate({`"games":[`,bad},
+        context.temp_allocator),1,context.temp_allocator)
+    testing.expect_value(t,explore_read(&q,transmute([]u8)mixed),"")
+    testing.expect(t,len(q.games)==1 && q.games[0].params.server==server && q.games[0].title=="Pilot")
+    q.params.server=vcs.server_text("other.example:7350",{0=1},context.temp_allocator)
+    testing.expect(t,explore_read(&q,transmute([]u8)input)!="")
+    testing.expect_value(t,explore_url(server,""),"https://hub.example/api/v1/games")
+    testing.expect_value(t,explore_url(server,"127.0.0.1:8090"),"http://127.0.0.1:8090/api/v1/games")
+    testing.expect_value(t,explore_url(server,"bad/path:80"),"")
+}
+
+@(test)
+launcher_thumbnail_has_visible_pixels :: proc(t:^testing.T) {
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    for _ in 0..<2 {
+        ui.frame_begin(&ctx,{size={200,150},pointer_absent=true})
+        projects_tile(&ctx,"Pilot",100,false,{kind=host.UI_QUAD_THUMBNAIL,uv={0,0,1,1}})
+        frame:=ui.frame_end(&ctx)
+        for vertex in frame.vertices {
+            if ui.quad_kind(vertex.quad)==host.UI_QUAD_THUMBNAIL && vertex.color.a>0 {return}
+        }
+    }
+    testing.expect(t,false,"The project tile must draw a visible thumbnail")
+}
+
+@(test)
+explore_cards_share_each_row_and_keep_the_last_card_compact :: proc(t:^testing.T) {
+    f:=prefab_open(t,"explore-cards");if f==nil {return}
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    f.gui.ctx,f.gui.begun=&ctx,true
+    card:=Explore_Game{title="Pilot",author="@alice",available=true,params={release_id="release"},
+        platforms={.Linux_X86_64,.Windows_X86_64,.Darwin_Arm64}}
+    Case :: struct {width:f32,columns:int}
+    for c in ([]Case{{400,1},{583,2},{900,3}}) {
+        n:=explore_columns(c.width)
+        testing.expect_value(t,n,c.columns)
+        for _ in 0..<2 {
+            ui.frame_begin(&ctx,{size={c.width,240},pointer_absent=true})
+            if ui.box(&ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
+                for count,i in ([2]int{n,1}) {
+                    if ui.box(&ctx,{width=ui.GROW,height=ui.FIT,gap=10}) {
+                        for col in 0..<n {
+                            if col>=count {ui.spacer(&ctx);continue}
+                            card.params.game_id=fmt.tprintf("id%d-%d",i,col)
+                            explore_card(&f.s,&card,false)
+                        }
+                    }
+                }
+            }
+            frame:=ui.frame_end(&ctx)
+            testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+        }
+        r,ok:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0"))
+        expected:=(c.width-10*f32(n-1))/f32(n)
+        testing.expectf(t,ok && abs(r.w-expected)<2,"last card %v, expected width %v",r,expected)
+    }
+}
+
+@(test)
+explore_uninstall_selects_only_local_release_folders :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"explore-installed")
+    game:="1234567890abcdef1234567890abcdef"
+    latest:="abcdef1234567890abcdef1234567890"
+    a:=context.temp_allocator
+    row:=Explore_Game{params={game_id=game,release_id=latest}}
+    explore_installed(&row,root)
+    testing.expect(t,!row.installed && !row.has_copies)
+    for version in ([]string{"recovered-1",".download-2","notes",game}) {
+        path:=build.release_install_dir(root,game,version,a)
+        testing.expect(t,os.make_directory_all(path)==nil)
+    }
+    testing.expect(t,os.make_directory_all(build.release_saves_dir(root,game,a))==nil)
+    explore_installed(&row,root)
+    testing.expect(t,!row.installed && row.has_copies)
+    testing.expect(t,os.make_directory_all(build.release_install_dir(root,game,latest,a))==nil)
+    explore_installed(&row,root)
+    testing.expect(t,row.installed && row.has_copies)
+    copies,ok:=build.release_copies(root,game)
+    testing.expect(t,ok && len(copies)==2)
+    for dir in copies {testing.expect(t,os.base(dir)==game || os.base(dir)==latest)}
+    testing.expect(t,explore_uninstall(root,"..")!="")
+    manifest:=project.manifest_default("Pilot")
+    file:=project.path(copies[0],project.PROJECT_FILE,allocator=a)
+    testing.expect(t,project.manifest_write(file,&manifest).code==.None)
+    picture:=img.Image{pixels=make([]u8,128*128*4,a),width=128,height=128}
+    for &pixel in picture.pixels {pixel=255}
+    cover:=project.path(root,"cover.png",allocator=a)
+    testing.expect_value(t,img.image_write(cover,picture),img.Error.None)
+    data,err:=os.read_entire_file(cover,a)
+    if !testing.expect(t,err==nil) {return}
+    explore_cover(&row,data)
+    explore_cached_cover(&row,root)
+    offline:Account_Task
+    explore_local_games(&offline,root)
+    explore_local_games(&offline,root)
+    testing.expect(t,len(offline.games)==1 && offline.games[0].title=="Pilot" &&
+                     offline.games[0].has_copies && !offline.games[0].available)
+    testing.expect(t,row.thumbnail!=0 && offline.games[0].thumbnail==row.thumbnail &&
+                     slice.equal(offline.games[0].pixels[:],row.pixels[:]))
+    when ODIN_OS!=.Windows {
+        alias:="00000000000000000000000000000001"
+        testing.expect(t,os.symlink(project.path(root,game,allocator=a),
+                         project.path(root,alias,allocator=a))==nil)
+        _,linked:=build.release_copies(root,alias)
+        testing.expect(t,!linked)
+    }
+}
+
+@(test)
+explore_more_keeps_existing_rows_and_retries_the_same_cursor :: proc(t:^testing.T) {
+    cursor :: "000000000000000200000000000000000000000000000004"
+    catalog:=Account_Task{next=cursor,params={server="server"}}
+    catalog.games=make([dynamic]Explore_Game,context.temp_allocator)
+    for i in 0..<vcs.CATALOG_PAGE_SIZE {
+        append(&catalog.games,Explore_Game{params={game_id=fmt.tprintf("%032x",i+1)}})
+    }
+    page:=Account_Task{after=cursor,params={server="server"},why="unreachable"}
+    testing.expect(t,!explore_append_page(&catalog,&page) && catalog.next==cursor &&
+                     len(catalog.games)==100 && catalog.pages==nil)
+    page.why=""
+    page.games=make([dynamic]Explore_Game,context.temp_allocator)
+    append(&page.games,catalog.games[1],Explore_Game{params={game_id="new"}})
+    testing.expect(t,explore_append_page(&catalog,&page) && catalog.next=="" &&
+                     len(catalog.games)==101 && catalog.games[100].params.game_id=="new")
+    testing.expect(t,catalog.pages==&page && catalog.more_problem=="")
+    testing.expect(t,!explore_append_page(&catalog,&page))
 }

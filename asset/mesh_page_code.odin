@@ -89,14 +89,16 @@ page_streams :: proc "contextless" (flags:Mesh_Flags,layout:Mesh_Page_Layout) ->
 
 // Decodes the block of a page from page_data, the blocks of every page of
 // its mesh (Mesh_Geometry.page_data), into out[:page.words], with scratch of
-// MESH_PAGE_SCRATCH_BYTES and the decoder of the reader. False for a page
-// whose block is not inside page_data or does not decode to its words.
-mesh_page_decode :: proc(flags:Mesh_Flags,page:Mesh_Page,page_data:[]u8,scratch:[]u8,out:[]u32,decoder:^Stream_Decoder) -> bool {
-    if !page_block_valid(flags,page,len(page_data)) || page.data_bytes==0 || len(out)<int(page.words) || int(page.coded_bytes)>len(scratch) {return false}
+// MESH_PAGE_SCRATCH_BYTES and the decoder of the reader.
+mesh_page_decode :: proc(flags:Mesh_Flags,page:Mesh_Page,page_data:[]u8,scratch:[]u8,
+    out:[]u32,decoder:^Stream_Decoder) -> Error {
+    if !page_block_valid(flags,page,len(page_data)) || page.data_bytes==0 ||
+       len(out)<int(page.words) || int(page.coded_bytes)>len(scratch) {return .Corrupt}
     block:=page_data[page.data_offset:][:page.data_bytes]
-    if page.coded_bytes==0 {return unpack(decoder,block,mem.slice_to_bytes(out[:page.words]))==.None}
+    if page.coded_bytes==0 {return unpack(decoder,block,mem.slice_to_bytes(out[:page.words]))}
     coded:=scratch[:page.coded_bytes]
-    return unpack(decoder,block,coded)==.None && page_expand(flags,page,coded,out)
+    unpack(decoder,block,coded) or_return
+    return .None if page_expand(flags,page,coded,out) else .Corrupt
 }
 
 // A part of a coding: its bytes from at to end.

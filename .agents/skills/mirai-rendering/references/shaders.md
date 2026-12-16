@@ -107,8 +107,9 @@ sets Details card); parameters pack into a fixed reflected block.
   `include/programs/plugins/<name>/` and writes `<project>/.mirai/shaders` (no Odin tables).
   `--output <path> --no-odin` writes loadable `catalog.json` + manifest (`shader_assets_load`).
 - Engine generation compiles `rhi.TEST_SHADERS`, writes `@(rodata)` `render/shaders_gen.odin` and
-  `rhi/shaders_gen_test.odin`, and MDC2-packs `shaders/build/shaders.{spv,metal}.lz`. Code-only
-  edits keep `render/shaders_gen.odin` unchanged. `renderer_reload_shaders` swaps live.
+  `rhi/shaders_gen_test.odin`, and MDC3-packs `shaders/build/shaders.{spv,metal}.lz` (generation
+  stamp and embedded cache key include `asset.STREAM_VERSION`). Code-only edits keep
+  `render/shaders_gen.odin` unchanged. `renderer_reload_shaders` swaps live.
 
 ### Texture cook shaders
 

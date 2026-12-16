@@ -43,6 +43,10 @@ self_refresh :: proc(root:string) -> (code:int,refreshed:bool) {
         // Another invocation may have built it while this one waited.
         if newer,known=build.sources_newer(sources,final,root);known && newer {
             fmt.eprintln("mirai: its sources changed; building it again")
+            if !ensure_c_library(root,c_library_sqlite(),nil) {
+                fmt.eprintln("mirai: could not prepare SQLite for Kai. The existing tool runs.")
+                return
+            }
             staging:=join(root,"bin",fmt.aprintf(".mirai-build-%d%s",os.get_pid(),project.EXECUTABLE_SUFFIX))
             staged_sources:=fmt.aprintf("%s.sources.json",staging)
             command:=tool_command(root,"tools/mirai","-o:minimal",staging,staged_sources)

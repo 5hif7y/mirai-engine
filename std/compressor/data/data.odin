@@ -4,15 +4,14 @@ import "base:runtime"
 
 Profile :: enum u8 {
     Fast,     // the least time to write: what the editor and a running game save
-    Speed,    // the least time to read: what streams while playing
-    Balanced, // between the two: what a development cook writes
+    Balanced, // development cooks and assets streamed during play
     Ultra,    // the smallest: what a shipped game loads once
 }
 
 // Four characters, stored beside what a format wrote so that a read finds what decodes it.
 Format :: distinct u32
 
-MDC2 :: Format(u32('M')|u32('D')<<8|u32('C')<<16|u32('2')<<24)
+MDC3 :: Format(u32('M')|u32('D')<<8|u32('C')<<16|u32('3')<<24)
 
 Error :: enum u8 {
     None,
@@ -42,7 +41,10 @@ encoder_init :: proc(e:^Encoder,allocator:=context.allocator) -> Error {
 
 encoder_destroy :: proc(e:^Encoder) {
     if e.mdc!=nil {
-        delete(e.mdc.paths,e.allocator)
+        delete(e.mdc.scratch,e.allocator)
+        delete(e.mdc.head,e.allocator)
+        delete(e.mdc.sequences,e.allocator)
+        delete(e.mdc.decisions,e.allocator)
         delete(e.mdc.long_previous,e.allocator)
         delete(e.mdc.previous,e.allocator)
         delete(e.mdc.offset_counts,e.allocator)
@@ -66,7 +68,7 @@ decoder_destroy :: proc(d:^Decoder) {
 
 // The format a profile writes.
 format :: proc "contextless" (profile:Profile) -> Format {
-    return MDC2
+    return MDC3
 }
 
 // The most encode writes for size bytes, whatever the profile.
@@ -78,7 +80,7 @@ bound :: proc "contextless" (size:int) -> int {
 // What format wrote into src, into all of dst, which is its decoded size. Never reads or writes
 // outside them, whatever src holds.
 decode :: proc(d:^Decoder,format:Format,src,dst:[]u8) -> Error {
-    if format!=MDC2 {return .Unknown_Format}
+    if format!=MDC3 {return .Unknown_Format}
     if len(dst)>MAX_BYTES {return .Corrupt}
-    return decode_mdc2(d,src,dst)
+    return decode_mdc3(d,src,dst)
 }

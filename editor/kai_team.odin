@@ -200,6 +200,8 @@ kai_team_close :: proc(s:^Session) {
     k:=s.kai
     if k==nil || k.team==nil {return}
     t:=k.team
+    account_task_free(t.account.catalog)
+    account_task_free(t.account.match)
     account_task_free(t.account.task)
     account_task_free(t.account.view)
     account_task_free(t.account.reply)

@@ -723,3 +723,35 @@ shipped_report :: proc(job:^build.Job,verbose:=false) -> bool {
     fmt.printfln("%s: %d files, %.2f MB",folder,files,f64(total)/(1<<20))
     return bad==0
 }
+
+// The compiler of cook/build: MIRAI_ODIN, the one pinned under .deps (also
+// the one of the main checkout from a worktree), or odin in PATH.
+odin_executable :: proc(root:string) -> string {
+    if found,ok:=build.compiler_find(root,context.allocator);ok {return found}
+    return "odin"
+}
+
+// Flags every Odin invocation needs on this platform besides the collection.
+platform_flags :: proc(root:string,command:^[dynamic]string) {
+    build.platform_flags(root,command)
+}
+
+// Environment of this process and of its children: the dependencies prepared under .deps.
+platform_environment :: proc(root:string) {
+    for variable in build.platform_environment(root) {
+        cut:=strings.index_byte(variable,'=')
+        os.set_env(variable[:cut],variable[cut+1:])
+    }
+}
+
+// Windows loads SDL3.dll from the folder of the executable: copy the one of the Odin installation there.
+ensure_sdl :: proc(root,directory:string) {
+    when ODIN_OS==.Windows {
+        target:=join(directory,"SDL3.dll")
+        if os.exists(target) {return}
+        state,output,_,error:=subprocess.exec({command={odin_executable(root),"root"}},context.allocator)
+        if error!=nil || state.exit_code!=0 {return}
+        source:=join(strings.trim_space(string(output)),"vendor","sdl3","SDL3.dll")
+        if os.exists(source) {os.copy_file(target,source)}
+    }
+}

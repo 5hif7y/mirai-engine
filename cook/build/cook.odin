@@ -672,7 +672,8 @@ cook_asset_key :: proc(key:u64,file:^asset.Registry_File) -> u64 {
 cook_key :: proc(work:^Cook_Work,at:int,closure:^[dynamic]u32,far:=false) -> u64 {
     file:=&work.files[at]
     key:=base.hash_combine(COOK_KEYS_VERSION,u64(work.desc.quick)|u64(work.textures)<<1|u64(work.drawn[at])<<8|u64(work.shown[at])<<9|u64(far)<<10|u64(work.pieces[at])<<11)
-    key=base.hash_combine(key,u64(asset.stream_format(cook_profile(work.desc),work.desc.codecs)))
+    format:=asset.stream_format(cook_profile(work.desc),work.desc.codecs)
+    key=base.hash_combine(key,u64(format)|u64(asset.STREAM_VERSION)<<32)
     if file.state!=.Asset {return base.hash_combine(base.hash_combine(key,u64(file.size)),u64(file.time))}
     key=cook_asset_key(key,file)
     if file.kind==asset.KIND_TEXTURE && work.textures==.Blocks {

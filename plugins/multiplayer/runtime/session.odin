@@ -129,6 +129,7 @@ Session_Request :: struct {
 Net_Session :: struct {
     problems:^core.Problems, // of the World while a step of the network runs, nil outside
     opened:bool,
+    interactive:bool,
     launched:bool,    // it opened what the player was launched with: it tells the player how it stands
     until_empty:bool, // launched: a server that ends when the last of the connections it had leaves
     invite_lan:bool,  // --invite lan leaves port mapping to the editor hosting the shared session
@@ -244,7 +245,7 @@ session_start :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,settings:^Ne
     if request:=session_request(s,w);request!=nil {
         s.wanted=request^
     } else {
-        if !launch_read(s,app) {
+        if !s.interactive && !launch_read(s,app) {
             host.app_exit(app,host.PLAYER_USAGE)
             return
         }
@@ -673,7 +674,8 @@ reason_text :: proc(s:^Net_Session,reason:Disconnect_Reason) -> string {
 report_update :: proc(s:^Net_Session,app:^host.App) {
     online_poll(s)
     invited:=invite_update(s)
-    if !s.launched {return}
+    if s.interactive && s.status!=.Connecting {app.script_hold=false}
+    if !s.launched || s.interactive {return}
     told:=&s.told
     // By the end of the session and not by the text of its reason, which may have found no memory.
     lost:=s.status==.Disconnected && s.ended
@@ -941,6 +943,13 @@ launch_read :: proc(s:^Net_Session,app:^host.App) -> bool {
             return fail("--connect takes the host's invitation code or an address like 1.2.3.4:27500")
         }
         base.text_set(wanted.connect[:],text)
+    }
+    if _,on:=host.launch_flag(launch,"--match-stdin");on {
+        buf:[428]u8
+        n,err:=os.read(os.stdin,buf[:])
+        if err!=nil || n==0 || n==len(buf) {return fail("Missing match code")}
+        base.text_set(wanted.match_join[:],string(buf[:n]))
+        s.interactive=app.renderer!=nil && wanted.game_id!={}
     }
     if !online_flags(wanted,launch) {
         return fail("Invalid match options or missing game/release IDs")

@@ -6,8 +6,10 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:std/base"
+import "mirai:std/compressor/data"
 import "mirai:std/serial"
 
 // What the last generation of a cache was made from and what it published:
@@ -93,6 +95,10 @@ request_digest :: proc(
 ) -> string {
     hash:Sha256
     sha_begin(&hash)
+    if odin {
+        f:=u32(data.MDC3)
+        sha_bytes(&hash,[]u8{asset.STREAM_VERSION,u8(f),u8(f>>8),u8(f>>16),u8(f>>24)})
+    }
     zero:=[1]u8{0}
     for text in ([]string{GENERATOR_CONTRACT,fmt.tprint(abi.SHADER_CATALOG_VERSION),abi_text(),material_schema(),shared_constants(),g.root,"project" if g.project!="" else "",stamp_path(g.project,g.output),"odin" if odin else "","vulkan" if .Vulkan in g.backends else "","metal" if .Metal in g.backends else ""}) {
         sha_text(&hash,text)

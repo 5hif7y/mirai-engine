@@ -121,7 +121,7 @@ release_transfer :: proc(s:^Release_Stream,file:^os.File,size:i64) -> bool {
 
 @(private)
 release_build :: proc(
-    shipped,archive,entry:string,
+    shipped,archive,entry:string,play:string,windows:bool,
 ) -> (info:Release_Pack_Info,error:Release_Pack_Error) {
     Item :: struct {name:string, record:Release_Record}
     a:=context.temp_allocator
@@ -142,13 +142,20 @@ release_build :: proc(
         if f.type==.Directory {continue}
         if f.type!=.Regular {return {},.Unsafe_Path}
         executable:=.Execute_User in f.mode
-        when ODIN_OS==.Windows {executable=strings.equal_fold(filepath.ext(name),".exe")}
+        if windows {executable=strings.equal_fold(filepath.ext(name),".exe")}
+        if play!="" && strings.equal_fold(name,"mirai.play") {return {},.Unsafe_Path}
         record:=Release_Record{u16le(len(name)),u16le(executable),u64le(f.size)}
         if _,ae:=append(&files,Item{name,record});ae!=nil {return {},.Out_Of_Memory}
         if f.size<0 || f.size>max(i64)-info.uncompressed_bytes {return {},.Limit}
         info.uncompressed_bytes+=f.size
     }
     if _,e:=os.walker_error(&walker);e!=nil {return {},.IO}
+    if play!="" {
+        if i64(len(play))>max(i64)-info.uncompressed_bytes {return {},.Limit}
+        item:=Item{"mirai.play",{len("mirai.play"),0,u64le(len(play))}}
+        if _,e:=append(&files,item);e!=nil {return {},.Out_Of_Memory}
+        info.uncompressed_bytes+=i64(len(play))
+    }
     if len(files)>int(max(u32)) {return {},.Limit}
     slice.sort_by(files[:],proc(a,b:Item) -> bool {return a.name<b.name})
     wanted:=entry
@@ -157,10 +164,14 @@ release_build :: proc(
         if me.code!=.None {return {},.Invalid_Entry}
         buffer:[len(project.Name)]u8
         name:=project.executable_name(&m,buffer[:])
-        wanted=strings.concatenate({name,project.EXECUTABLE_SUFFIX},a)
+        wanted=strings.concatenate({name,windows?".exe":""},a)
     }
     header:=Release_Header{RELEASE_MAGIC,1,u32le(len(files)),0}
-    for f,i in files {
+    for &f,i in files {
+        // A Windows staging directory cannot carry the Unix entry's execute bit.
+        when ODIN_OS==.Windows {
+            if !windows {f.record.executable=u16le(f.name==wanted)}
+        }
         if f.name==wanted && f.record.executable==1 {
             header.entry=u32le(i)
             info.entry_path=f.name
@@ -187,6 +198,10 @@ release_build :: proc(
     for &f in files {
         if !release_emit(&stream,mem.ptr_to_bytes(&f.record)) ||
            !release_emit(&stream,transmute([]u8)f.name) {return {},.IO}
+        if play!="" && f.name=="mirai.play" {
+            if !release_emit(&stream,transmute([]u8)play) {return {},.IO}
+            continue
+        }
         file,e:=os.open(project.path(root,f.name,allocator=a))
         if e!=nil {return {},.IO}
         defer os.close(file)
@@ -204,9 +219,10 @@ release_build :: proc(
 // belongs to allocator. The caller supplies a completed, quiescent build.
 release_pack_dir :: proc(
     shipped_dir,out_archive_path:string,entry_path:="",allocator:=context.allocator,
+    play:="",windows:=ODIN_OS==.Windows,
 ) -> (Release_Pack_Info,Release_Pack_Error) {
     if out_archive_path=="" {return {},.Unsafe_Path}
-    info,error:=release_build(shipped_dir,out_archive_path,entry_path)
+    info,error:=release_build(shipped_dir,out_archive_path,entry_path,play,windows)
     if error!=.None {return {},error}
     path,e:=strings.clone(info.entry_path,allocator)
     if e!=nil {return {},.Out_Of_Memory}
@@ -214,8 +230,10 @@ release_pack_dir :: proc(
     return info,.None
 }
 
-release_inputs_fingerprint :: proc(shipped_dir:string,entry_path:="") -> (blake3.Hash,bool) {
-    info,error:=release_build(shipped_dir,"",entry_path)
+release_inputs_fingerprint :: proc(
+    shipped_dir:string,entry_path:="",play:="",windows:=ODIN_OS==.Windows,
+) -> (blake3.Hash,bool) {
+    info,error:=release_build(shipped_dir,"",entry_path,play,windows)
     return info.digest,error==.None
 }
 

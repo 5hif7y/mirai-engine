@@ -2,11 +2,11 @@
 name: mirai-kai
 description: Kai, the native version control of Mirai and the org server that is its authority -
   `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
-  undo, workspaces, drivers, the Noise connection and the `kai/18` wire), `kai/authority` (orgs,
+  undo, workspaces, drivers, the Noise connection and the `kai/19` wire), `kai/authority` (orgs,
   members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
   heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
   `kai/cache` (peer and hosted DDC), `kai/hub` (the server `mirai kai serve`, R2, MPAK, Kai Pro,
-  Lemon Squeezy, signed releases, match leases, SQLite accounts and friends), `mirai release`,
+  Polar, signed releases, match leases, SQLite accounts and friends), `mirai release`,
   `mirai account`, `mirai friends`, `cook/kai` (workspace and asset operations), `mirai kai` and
   `kai.*` methods.
   Use when versioning or sharing projects, resolving conflicts, inviting devices, publishing,
@@ -26,7 +26,7 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 | Package | Layer | Role |
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/18` wire (`KAI0018`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `net`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/19` wire (`KAI0019`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `net`). |
 | `kai/authority` | 5 | Server documents (org, refs/holds, uploads, audit log, releases, match leases) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources), `Team` local org cache, and live-editor coordination. |
 | `kai/hub`, `tools/kai` | 6 / — | Org server, sweep, account and friend transactions. `mirai-kai` links SQLite statically on Linux ARM64 and x86-64. |
@@ -84,8 +84,25 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 - `mirai release status` checks local inputs. The release panel checks on open. Use Refresh
   to detect edits while it stays open. Publish Game signs an immutable build for a game ID.
   Publishing source to a Kai bookmark is independent of publishing a game.
+- Explore reads the 100 latest public heads once on entry and on Refresh. Only Load more
+  requests another page. Install and play checks the publisher and current signed release
+  before downloading the native package as a guest. The launcher keeps the cover at
+  `<game_id>/thumbnail.png` outside signed releases for offline display.
+  Explore and match downloads show bytes received. Cancel discards the staged download and
+  keeps existing versions. Uninstall moves all installed versions to the system trash after
+  confirmation. Saves and recovered copies stay in place. Local copies remain removable
+  when the catalog is offline or the game is delisted.
+- Public publishing builds in Release mode. Supplied packages warn that the mode is unverified.
+- Use `--shipped DIR` for the native build and repeat `--shipped TARGET=DIR` for other builds
+  (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). One signature covers all platforms.
+  Each package includes `mirai.play` with both IDs and the pinned Play endpoint. Publishing
+  uses `--play-service host:port`, then `MIRAI_PLAY_SERVICE`, then the Kai host on TCP 7351.
 - `mirai release play` verifies the selected build and passes `--saves-dir <dir>` to the
   player. All installed versions of a game share the same saves outside the version folders.
+  Updating to the current head removes unchanged older builds after successful verification.
+  Explicit versions and match invitations never evict a newer build.
+  A failed fingerprint triggers a fresh verified download. The previous directory stays in
+  `releases/recovered-*/<release_id>` for manual recovery.
 - `mirai account me` lists devices and pending approvals. The account principal owns releases
   across paired and recovered devices. Each device signs with its own key. Unbound pilot
   devices use a principal derived from that key.
@@ -140,7 +157,7 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 | Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
 | Hub server, sweep, verify & relay | `mirai test kai/hub --no-gpu` |
 | R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
-| Read-only public site and plans | `uv run --with pytest pytest scripts/tests/test_web_landing.py` |
+| Hub billing and HTTP routes | `mirai test kai/hub billing_test.odin match_test.odin --no-gpu` |
 | Workspace, asset merge & flows | `mirai test cook/kai --no-gpu` |
 | Releases and accounts | `mirai test tools/mirai release_test.odin account_test.odin --no-gpu`, `mirai test editor release_test.odin account_test.odin --no-gpu` |
 | Static Linux ARM64 server binary | `mirai build kai --target linux_arm64` (when touching server/CLI) |

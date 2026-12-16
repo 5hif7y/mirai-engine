@@ -522,7 +522,8 @@ mesh_pages_repack :: proc(doc:^Document,profile:data.Profile) -> Error {
     old:=data_column.data
     for &page in pages {
         if page.data_bytes==0 {continue}
-        if !mesh_page_decode(g.flags,page,old,coded,block,&decoder.stream) || u64(page.first_cluster)+u64(page.cluster_count)>u64(len(g.clusters)) {return .Corrupt}
+        if u64(page.first_cluster)+u64(page.cluster_count)>u64(len(g.clusters)) {return .Corrupt}
+        mesh_page_decode(g.flags,page,old,coded,block,&decoder.stream) or_return
         page_pack(&coder,&encoder,g,&page,block,coded,profile_streamed(profile),doc.codecs,&blocks) or_return
     }
     document_resize(doc,data_table,len(blocks)) or_return
@@ -619,7 +620,7 @@ pages_decode :: proc(a:^Asset,view:^Mesh_View) -> Error {
     defer delete(scratch,a.allocator)
     decoder:=asset_decoder(a) or_return
     for page in view.pages {
-        if !mesh_page_decode(view.flags,page,view.page_data,scratch,block,&decoder.stream) {return .Corrupt}
+        mesh_page_decode(view.flags,page,view.page_data,scratch,block,&decoder.stream) or_return
         page_scatter(&view.geometry,page,block)
     }
     return .None

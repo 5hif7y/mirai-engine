@@ -125,6 +125,11 @@ play_dispatch :: proc(sv:^Server,f:^wire.Play_Frame,device:kai.Key,ip:kai.Ip) ->
     switch f.msg {
     case .Echo_Token:
         if !echo_issue(sv,ip,&f.echo) {return .Busy}
+    case .Inspect:
+        status:=match_play(sv,{invite_token=f.invite_token},ip) or_return
+        m:=&status.m
+        authority.match_admit_check(m,time.to_unix_seconds(time.now()),true) or_return
+        f.preview={([16]u8)(m.game_id),([16]u8)(m.release_id),([16]u8)(m.match_id)}
     case .Join:
         _,e:=match_play(sv,f.join,ip,&f.admission,device)
         return e

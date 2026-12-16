@@ -48,7 +48,7 @@ unknown fields error).
   `thumbnail` (project list PNG), `start_scene`, `plugins`, `sources` (git-pinned plugins at full
   commit; `catalog` tracks catalog commit; managed by `mirai plugin`), `window`, `build`
   (`optimization`/`debug` for `editor`/`play`; shipped game always `-o:speed`; `compression` empty
-  = MDC2 or `"none"`). `section=` tags drive settings dialog (`plugins`/`sources` are `hidden`).
+  = MDC3 or `"none"`). `section=` tags drive settings dialog (`plugins`/`sources` are `hidden`).
 - **Plugin fields:** `dependencies`, `test_dependencies` (test-only imports, never auto-active),
   `parts`, `development` (omitted from `shipped_world`; reaching it fails `Engine_Time_Code`),
   `automatic` (auto-activates when all dependencies are active; forbidden in `project.mirai`),
@@ -211,8 +211,9 @@ itself. The same release attaches `mirai-kai-<version>-linux-arm64`, the static
   `engine.mirai` (or `AGENTS.md` + `tools/mirai`). CLI propagates `MIRAI_ROOT`.
 - **Contents:** `engine.mirai`, `bin/mirai`, `.mirai/engine/release/` (with `decl/`, stamps),
   `.mirai/cache/plugins/` (`minimal` + `speed`), `.deps/` (Odin, Slang, SPIR-V tools, SDL3),
-  `builds/` (Final plugin package store), non-test engine/plugin sources (for generator + shipped
-  `build game`), `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
+  `builds/` (Final plugin package store), non-test plugin sources and every engine package
+  in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and Kai),
+  `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
 - **Behavior:** `engine_build` verifies presence only (`Engine_Incomplete` if missing); dev projects
   link `-o:minimal` against `--release` engine binaries. `build tools`, `worktree`, `package`,
   `bench`, `render`, and bare `shaders` require a checkout. Compiler fingerprints by size +
@@ -295,7 +296,8 @@ explicitly when working across projects. Builds default to
 - `mirai setup path` prepends `bin/` to `PATH`; `mirai setup rg` installs pinned ripgrep in `.deps`.
 - **Launcher:** `mirai` (sh / Git Bash) builds `bin/mirai` only if missing `bin/mirai` or
   `bin/mirai[.exe].sources.json` (Odin from `MIRAI_ODIN`, `.deps`, or `PATH`), replacing
-  atomically. `mirai.cmd` invokes Git for Windows `bash.exe` (avoiding WSL).
+  atomically. First it runs `tools/mirai/deps.odin` alone to build SQLite for Kai.
+  `mirai.cmd` invokes Git for Windows `bash.exe` (avoiding WSL).
 - **Self-refresh & FreeType:** Tool checks non-test sources on start and rebuilds itself with
   `-ignore-unknown-attributes`. Builds/tests build or fetch FreeType from shared cache.
 

@@ -266,6 +266,10 @@ the_layers_of_a_source_change_through_the_api_one_step_each :: proc(t:^testing.T
 
     // inspect: the programs of each layer and their hashes.
     who:=Entity_Params{};entity_named(&who,"Forest")
+    f.s.no_gpu=true
+    call_run(f,api_inspect,&who,Inspect_Result,`{"entity":"Forest"}`)
+    testing.expect(t,f.call.failed && strings.contains(f.call.error.message,"--no-gpu"))
+    f.s.no_gpu=false
     seen:=call_run(f,api_inspect,&who,Inspect_Result,`{"entity":"Forest"}`)
     if testing.expectf(t,!f.call.failed && len(seen.layers)==2,"%s",f.call.error.message) {
         testing.expect(t,seen.valid && seen.revision==4 && seen.cell_size==32 && seen.seed==7)

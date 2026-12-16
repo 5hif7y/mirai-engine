@@ -25,3 +25,26 @@ an_icon_given_as_data_is_drawn_from_its_parts :: proc(t:^testing.T) {
     parts:[ICON_PART_CAPACITY+2]Icon_Part
     testing.expect_value(t,int(icon_drawing(..parts[:]).count),ICON_PART_CAPACITY)
 }
+
+@(test)
+play_and_download_have_smooth_edges_and_connected_corners :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    frame_begin(&ctx,test_input(48,24))
+    draw_icon(&ctx,.Play,{2,2,20,20},WHITE)
+    draw_icon(&ctx,.Import,{26,2,20,20},WHITE)
+    image:=test_raster(&ctx,frame_end(&ctx),48,24,1,{0,0,0,255})
+    defer test_image_destroy(&image)
+    for y in ([2]int{8,15}) {
+        soft:=false
+        for x in 8..<19 {
+            v:=test_pixel(&image,x,y)[0]
+            if v>0 && v<255 {soft=true}
+        }
+        testing.expect(t,soft,"Each diagonal of Play has partial pixel coverage")
+    }
+    for x in ([2]int{27,44}) {
+        testing.expect(t,test_pixel(&image,x,20)[0]>200,"The tray joins at both outer corners")
+    }
+}

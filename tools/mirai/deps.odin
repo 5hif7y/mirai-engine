@@ -3,25 +3,42 @@ package main
 import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
-import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
 
-// Flags every Odin invocation needs on this platform besides the collection.
-platform_flags :: proc(root:string,command:^[dynamic]string) {
-    build.platform_flags(root,command)
+// The launcher runs this file alone before the first CLI link, which needs Kai's SQLite.
+when #config(MIRAI_BOOTSTRAP,false) {
+    main :: proc() {
+        if len(os.args)!=2 {os.exit(2)}
+        root:=os.args[1]
+        lock,taken:=workspace.lock_acquire(join(root,"bin",".refresh.lock"),fmt.tprintf("pid %d",os.get_pid()))
+        if !taken {fmt.eprintln("mirai: could not lock the CLI build");os.exit(1)}
+        ok:=ensure_c_library(root,c_library_sqlite(),nil)
+        workspace.lock_release(&lock)
+        if !ok {fmt.eprintln("mirai: could not prepare SQLite for Kai");os.exit(1)}
+    }
 }
 
-// Environment of this process and of its children: the dependencies prepared under .deps.
-platform_environment :: proc(root:string) {
-    for variable in build.platform_environment(root) {
-        cut:=strings.index_byte(variable,'=')
-        os.set_env(variable[:cut],variable[cut+1:])
-    }
+join :: proc(parts:..string) -> string {
+    path,_:=filepath.join(parts,context.allocator)
+    return path
+}
+
+
+// Runs a child process with this process' streams and returns its exit code.
+run :: proc(root:string,command:[]string) -> int {return run_with(root,command,os.stdout)}
+
+run_with :: proc(root:string,command:[]string,stdout:^os.File,limits:=subprocess.Limits{}) -> int {
+    process,error:=subprocess.start({working_dir=root,command=command,stdin=os.stdin,stdout=stdout,stderr=os.stderr},limits)
+    if error!=nil {fmt.eprintfln("mirai: could not run %s: %v",command[0],error);return 127}
+    state,wait_error:=subprocess.wait(&process)
+    if wait_error!=nil {fmt.eprintfln("mirai: %s: %v",command[0],wait_error);return 127}
+    return state.exit_code
 }
 
 // Runs a child like run; with a log, what it prints goes there instead of to the streams of this process.
@@ -100,8 +117,7 @@ ufbx_sources:=[?]string{"ufbx.c"}
 
 c_library_ufbx :: proc() -> C_Library {return {"ufbx",ufbx_sources[:],nil,nil}}
 
-// SQLite with FTS5 keeps the search index of the project chats
-// (third_party/sqlite/UPSTREAM.md): engine-time, in the editor alone.
+// SQLite stores Kai accounts and the editor's chat search index (third_party/sqlite/UPSTREAM.md).
 @(rodata,private="file")
 sqlite_sources:=[?]string{"sqlite3.c"}
 @(rodata,private="file")
@@ -123,8 +139,7 @@ stb_vorbis_definitions:=[?]string{
 
 c_library_stb_vorbis :: proc() -> C_Library {return {"stb_vorbis",stb_vorbis_sources[:],nil,stb_vorbis_definitions[:]}}
 
-// The C libraries of third_party: FreeType and stb_vorbis, which the runtime
-// links, and ufbx and SQLite, which the editor does.
+// The runtime links FreeType and stb_vorbis. The editor also links ufbx and SQLite.
 c_libraries :: proc() -> [4]C_Library {return {c_library_freetype(),c_library_stb_vorbis(),c_library_ufbx(),c_library_sqlite()}}
 
 // The C libraries the engine links: games, the editor and the tools that
@@ -291,16 +306,4 @@ ensure_c_library :: proc(root:string,library:C_Library,log:^strings.Builder) -> 
         if os.copy_file(staged,library_file)!=nil || os.rename(staged,cached)!=nil {_=os.remove(staged)}
     }
     return os.write_entire_file(files.key,key)==nil
-}
-
-// Windows loads SDL3.dll from the folder of the executable: copy the one of the Odin installation there.
-ensure_sdl :: proc(root,directory:string) {
-    when ODIN_OS==.Windows {
-        target:=join(directory,"SDL3.dll")
-        if os.exists(target) {return}
-        state,output,_,error:=subprocess.exec({command={odin_executable(root),"root"}},context.allocator)
-        if error!=nil || state.exit_code!=0 {return}
-        source:=join(strings.trim_space(string(output)),"vendor","sdl3","SDL3.dll")
-        if os.exists(source) {os.copy_file(target,source)}
-    }
 }

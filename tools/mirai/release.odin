@@ -22,18 +22,21 @@ import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:store"
 
-RELEASE_USAGE :: "release status | publish [--visibility public|private] [--shipped DIR] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"
+RELEASE_USAGE :: "release status | publish [--visibility public|private] [--shipped [TARGET=]DIR]... [--play-service host:port] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"
 
 RELEASE_NET_VERSION :: wire.TRANSPORT_VERSION
 
 Release_Options :: struct {
     server,visibility,shipped,release,install_root:string,
+    additional:[kai.Release_Target]string,
+    play_service:string,
     no_launch:bool,
 }
 
 Release_State :: struct {
     game_id,last_release_id,last_inputs_digest,server,visibility:string,
-    shipped,shipped_digest:string,
+    sources:[3]struct {folder,digest:string,windows:bool},
+    play:string,
 }
 
 Release_Result :: struct {
@@ -73,8 +76,25 @@ release_parse :: proc(args:[]string) -> (verb,owner,machine:string,p:Release_Opt
         case flag=="--visibility" && verb=="publish" && (value=="private" || value=="public"):
             p.visibility=value
         case flag=="--shipped" && verb=="publish":
-            p.shipped=project.path_absolute(value,context.temp_allocator)
-            if p.shipped=="" {return}
+            dest:=&p.shipped
+            path:=value
+            if name,sep,dir:=strings.partition(value,"=");sep!="" {
+                targets:=kai.RELEASE_TARGETS
+                dest=nil
+                for target_name,target in targets {
+                    if name!=target_name {continue}
+                    dest=target==build.release_target()?&p.shipped:&p.additional[target]
+                    break
+                }
+                if dest==nil || dir=="" {return}
+                path=dir
+            }
+            if dest^!="" {return}
+            dest^=project.path_absolute(path,context.temp_allocator)
+            if dest^=="" {return}
+        case flag=="--play-service" && verb=="publish":
+            if p.play_service!="" || !wire.play_service_valid(value) {return}
+            p.play_service=value
         case flag=="--release" && verb=="play": p.release=value
         case flag=="--install-root" && verb=="play":
             p.install_root=project.path_absolute(value,context.temp_allocator)
@@ -187,9 +207,11 @@ release_status :: proc(owner:string,state:Release_State) -> Release_Result {
     if r.release_id=="" {return r}
     r.can_play=true
     r.update_needed=state.last_inputs_digest=="" || release_sources(owner)!=state.last_inputs_digest
-    if !r.update_needed && state.shipped!="" {
-        digest,ok:=build.release_inputs_fingerprint(state.shipped)
-        r.update_needed=!ok || release_hex(digest[:])!=state.shipped_digest
+    for src in state.sources {
+        if r.update_needed {break}
+        if src.folder=="" {continue}
+        digest,ok:=build.release_inputs_fingerprint(src.folder,play=state.play,windows=src.windows)
+        r.update_needed=!ok || release_hex(digest[:])!=src.digest
     }
     r.action=r.update_needed?"Update Game":"Play Build"
     return r
@@ -198,12 +220,6 @@ release_status :: proc(owner:string,state:Release_State) -> Release_Result {
 release_save :: proc(path:string,state:Release_State) -> bool {
     data,e:=json.marshal(state,allocator=context.temp_allocator)
     return e==nil && serial.file_write_atomic(path,data)==.None
-}
-
-release_target :: proc() -> kai.Release_Target {
-    when ODIN_OS==.Windows {return .Windows_X86_64}
-    else when ODIN_OS==.Darwin {return .Darwin_Arm64}
-    else {return .Linux_X86_64}
 }
 
 release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Release_Result,why:string) {
@@ -258,7 +274,7 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
             }
         }
         if p.visibility!="" {state.visibility=p.visibility}
-        if e:=release_publish_game(root,owner,scratch,game,identity,p.shipped,&state);e!="" {
+        if e:=release_publish_game(root,owner,scratch,game,identity,p,&state);e!="" {
             return {},e
         }
     } else {
@@ -278,7 +294,7 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
         if verb!="rollback" {return {},"Unknown release action"}
         if e:=remote.release_rollback(l,game,id);e!=.None {return {},kai.error_text(e)}
         state.last_release_id=release_hex(id[:])
-        state.last_inputs_digest,state.shipped,state.shipped_digest="","",""
+        state.last_inputs_digest,state.sources,state.play="",{},""
         if m.visibility==.Private {state.visibility="private"}
         previous:Release_State
         stamp:=project.path(scratch,fmt.tprintf("release-%s.json",state.last_release_id),allocator=a)
@@ -286,7 +302,7 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
            json.unmarshal(data,&previous,allocator=a)==nil && previous.game_id==game_id &&
            previous.server==state.server && previous.last_release_id==state.last_release_id {
             state.last_inputs_digest=previous.last_inputs_digest
-            state.shipped,state.shipped_digest=previous.shipped,previous.shipped_digest
+            state.sources,state.play=previous.sources,previous.play
         }
     }
     if !release_save(path,state) {
@@ -295,41 +311,68 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     return release_status(owner,state),""
 }
 
+release_build_args :: proc(tool,owner,shipped:string,public:bool) -> (args:[7]string,n:int) {
+    args={tool,"build","game",owner,"--out",shipped,"--release"}
+    return args,public?len(args):len(args)-1
+}
+
 release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity:kai.Identity,
-                             supplied:string,state:^Release_State) -> string {
+                             p:Release_Options,state:^Release_State) -> string {
     a:=context.temp_allocator
     if os.make_directory_all(scratch)!=nil && !os.is_dir(scratch) {return "Cannot create .mirai"}
     stage,e:=os.make_directory_temp(scratch,"release-*",a)
     if e!=nil {return "Cannot create a staging folder in .mirai"}
     defer os.remove_all(stage)
-    shipped:=supplied
+    shipped:=p.shipped
     inputs:=release_sources(owner)
     if inputs=="" {return "Cannot fingerprint the project's game files"}
+    public:=state.visibility=="public"
+    if public && (shipped!="" || p.additional!={}) {
+        fmt.eprintln("Warning: Cannot verify Release mode for external --shipped builds.")
+    }
     if shipped=="" {
         shipped=project.path(stage,"ship",allocator=a)
         tool:=project.path(root,"bin","mirai"+project.EXECUTABLE_SUFFIX,allocator=a)
-        result,out,err,failed:=subprocess.exec({command={tool,"build","game",owner,"--out",shipped}},a)
+        args,n:=release_build_args(tool,owner,shipped,public)
+        result,out,err,failed:=subprocess.exec({command=args[:n]},a)
         if failed!=nil || result.exit_code!=0 {
             return fmt.tprintf("Game build failed: %v %s %s",failed,string(out),string(err))
         }
     }
-    archive:=project.path(stage,"game.mrel",allocator=a)
-    info,pe:=build.release_pack_dir(shipped,archive,allocator=a)
-    if pe!=.None {return fmt.tprintf("Check shipped files and executable: %v",pe)}
-    if info.archive_bytes>kai.RELEASE_BYTES_MAX || len(info.entry_path)>=256 {
-        return "Game archive or entry path exceeds the release limit"
-    }
-    if release_sources(owner)!=inputs {return "Game files changed while packing. Retry publish."}
     m:=kai.Release_Manifest{game_id=game,created_at=i64le(time.to_unix_nanoseconds(time.now())/1e9),
-        visibility=state.visibility=="public"?.Public:.Private,
-        net_version=RELEASE_NET_VERSION,artifact_count=1}
+        visibility=state.visibility=="public"?.Public:.Private,net_version=RELEASE_NET_VERSION}
     crypto.rand_bytes(m.release_id[:])
     base.text_set(m.engine_version[:],project.ENGINE_VERSION)
-    item:=&m.artifacts[0]
-    item.target=release_target()
-    item.digest,item.archive_hash=store.Hash(info.digest),store.Hash(info.digest)
-    item.size=i64le(info.archive_bytes)
-    base.text_set(item.entry[:],info.entry_path)
+    state.last_release_id=release_hex(m.release_id[:])
+    state.sources={}
+    service,key,valid:=build.release_play_endpoint(state.server,p.play_service)
+    if !valid {return "Invalid Play endpoint"}
+    state.play=fmt.tprintf("%s\n%s\n%s#%s\n",state.game_id,state.last_release_id,
+                           service,release_hex(key[:]))
+    archives:[3]string
+    folders:=p.additional
+    folders[build.release_target()]=shipped
+    for folder,target in folders {
+        if folder=="" {continue}
+        i:=int(m.artifact_count)
+        archives[i]=project.path(stage,fmt.tprintf("%d.mrel",i),allocator=a)
+        windows:=target==.Windows_X86_64
+        info,pe:=build.release_pack_dir(folder,archives[i],allocator=a,play=state.play,windows=windows)
+        if pe!=.None {return fmt.tprintf("Check %v shipped files and executable: %v",target,pe)}
+        item:=&m.artifacts[i]
+        if info.archive_bytes>kai.RELEASE_BYTES_MAX || len(info.entry_path)>=len(item.entry) {
+            return "Game archive or entry path exceeds the release limit"
+        }
+        item.target=target
+        item.digest,item.archive_hash=store.Hash(info.digest),store.Hash(info.digest)
+        item.size=i64le(info.archive_bytes)
+        base.text_set(item.entry[:],info.entry_path)
+        if target!=build.release_target() || p.shipped!="" {
+            state.sources[i]={folder,release_hex(info.digest[:]),windows}
+        }
+        m.artifact_count+=1
+    }
+    if release_sources(owner)!=inputs {return "Game files changed while packing. Retry publish."}
     l:remote.Session
     if err:=remote.session_open(&l,state.server,identity);err!=.None {return kai.error_text(err)}
     defer remote.session_close(&l)
@@ -341,20 +384,24 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     }
     // Unbound pilot devices get their key-derived principal from the signer.
     if e:=kai.release_manifest_sign(&m,&l.identity);e!=.None {return kai.error_text(e)}
-    state.last_release_id=release_hex(m.release_id[:])
     state.last_inputs_digest=inputs
-    state.shipped,state.shipped_digest=supplied,release_hex(info.digest[:])
     stamp:=project.path(scratch,fmt.tprintf("release-%s.json",state.last_release_id),allocator=a)
     if !release_save(stamp,state^) {return "Cannot save release inputs in .mirai"}
-    if err:=release_upload_archive(&l,&m,archive);err!=.None {
+    if err:=release_upload_archives(&l,&m,archives);err!=.None {
         os.remove(stamp)
         return fmt.tprintf("Publish failed: %s %s",kai.error_text(err),l.why)
     }
     return ""
 }
 
-release_upload_archive :: proc(l:^remote.Session,m:^kai.Release_Manifest,path:string) -> kai.Error {
-    item:=&m.artifacts[0]
+release_upload_archives :: proc(l:^remote.Session,m:^kai.Release_Manifest,paths:[3]string) -> kai.Error {
+    for &item,i in m.artifacts[:m.artifact_count] {
+        release_upload_archive(l,&item,paths[i]) or_return
+    }
+    return remote.release_commit(l,m)
+}
+
+release_upload_archive :: proc(l:^remote.Session,item:^kai.Release_Artifact,path:string) -> kai.Error {
     size:=i64(item.size)
     offset,sealed:=remote.release_upload_begin(l,item.digest,size) or_return
     if !sealed {
@@ -371,56 +418,22 @@ release_upload_archive :: proc(l:^remote.Session,m:^kai.Release_Manifest,path:st
         }
         remote.release_upload_finish(l) or_return
     }
-    return remote.release_commit(l,m)
+    return .None
 }
 
 release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,p:Release_Options) -> (
     r:Release_Result,why:string,
 ) {
-    a:=context.temp_allocator
-    target:=release_target()
-    item:^kai.Release_Artifact
-    for &x in m.artifacts[:m.artifact_count] {if x.target==target {item=&x}}
-    if item==nil {return {},fmt.tprintf("This release has no build for %v",target)}
-    r.game_id,r.release_id=release_hex(m.game_id[:]),release_hex(m.release_id[:])
-    r.publisher=release_hex(m.publisher[:])
-    r.server=strings.clone(l.server,a)
-    r.visibility=m.visibility==.Public?"public":"private"
-    root:=p.install_root
-    if root=="" {
-        root,_=project.user_data_folder(project.USER_ORGANIZATION,"Games",a)
-        if root=="" {return {},"Pass --install-root with a writable folder"}
-    }
-    dir:=build.release_install_dir(root,r.game_id,r.release_id,a)
-    saves:=build.release_saves_dir(root,r.game_id,a)
-    if dir=="" || saves=="" {return {},"Invalid installation path"}
-    entry:=base.text_get(item.entry[:])
-    expected:=blake3.Hash(item.digest)
-    if item.archive_hash!=item.digest {return {},"Manifest archive digest mismatch"}
-    if _,e:=os.lstat(dir,a);e==.Not_Exist {
-        if os.make_directory_all(root)!=nil && !os.is_dir(root) {return {},"Cannot create install root"}
-        stage,se:=os.make_directory_temp(root,"download-*",a)
-        if se!=nil {return {},"Cannot stage game archive"}
-        defer os.remove_all(stage)
-        archive:=project.path(stage,"game.mrel",allocator=a)
-        if err:=remote.release_download_to_file(l,m,target,archive,kai.RELEASE_BYTES_MAX);
-           err!=.None {return {},kai.error_text(err)}
-        if verify:=build.release_verify_archive(archive,expected);verify!=.None {
-            return {},fmt.tprintf("Archive verification failed: %v",verify)
-        }
-        if extract:=build.release_extract_safe(archive,expected,dir,i64(item.size),1000000);
-           extract!=.None {return {},fmt.tprintf("Cannot install game: %v",extract)}
-    }
-    // Recreate the exact signed stream, including the executable bit and entry index.
-    if digest,ok:=build.release_inputs_fingerprint(dir,entry);!ok || digest!=expected {
-        return {},fmt.tprintf("Installed files failed verification. Move %s aside and retry.",dir)
-    }
-    if os.make_directory_all(saves)!=nil && !os.is_dir(saves) {return {},"Cannot create saves folder"}
-    r.installed_dir,r.saves_dir,r.can_play,r.action=dir,saves,true,"Play Build"
+    game,err:=build.release_install(l,m,p.install_root,current=p.release=="")
+    if err!="" {return {},err}
+    r.game_id,r.release_id,r.server=game.game_id,game.release_id,game.server
+    r.publisher,r.visibility=game.publisher,game.visibility
+    r.installed_dir,r.saves_dir=game.installed_dir,game.saves_dir
+    r.can_play,r.action=true,"Play Build"
     if !p.no_launch {
-        exe:=project.path(dir,entry,allocator=a)
-        _,err:=subprocess.detached({command={exe,"--saves-dir",saves},working_dir=dir})
-        if err!=nil {return {},fmt.tprintf("Cannot launch %s: %v",exe,err)}
+        _,e:=subprocess.detached({command={game.exe,"--saves-dir",game.saves_dir},
+                                  working_dir=game.installed_dir})
+        if e!=nil {return {},fmt.tprintf("Cannot launch %s: %v",game.exe,e)}
     }
     return r,""
 }

@@ -1024,7 +1024,7 @@ a_slot_is_compressed_where_it_is_written_and_loads_back :: proc(t:^testing.T) {
 // load and leaves the world as it was.
 @(test)
 a_slot_that_is_not_written_or_is_damaged_says_why :: proc(t:^testing.T) {
-    Case :: enum {Unwritable,Damaged,Truncated}
+    Case :: enum {Unwritable,Damaged,Truncated,Old_Stream}
     for c in Case {
         f:Save_Test
         if !save_test_init(t,&f) {return}
@@ -1054,17 +1054,21 @@ a_slot_that_is_not_written_or_is_damaged_says_why :: proc(t:^testing.T) {
         if !testing.expect(t,read_error==nil) {continue}
         header:=(cast(^Header)raw_data(data))^
         at:=mem.align_forward_int(size_of(Header),serial.WRITER_ALIGNMENT)
+        at=mem.align_forward_int(at+int(header.thumbnail),serial.WRITER_ALIGNMENT)
         switch c {
         case .Unwritable:
         case .Damaged:
             for &b in data[at+int(header.stored)/2:][:min(32,int(header.stored)/2)] {b~=0xa5}
         case .Truncated:
             (cast(^Header)raw_data(data)).stored=header.stored/2
+        case .Old_Stream:
+            data[at]=asset.STREAM_VERSION-1
         }
         testing.expect(t,os.write_entire_file(path,data)==nil)
         place(w,1,{9,9,9})
         error:=read(host.app_world_ref(&f.app,w),&f.app,&s.state,"slot")
-        testing.expectf(t,error==.Corrupt,"%v: %v",c,error)
+        want:=Error.Version if c==.Old_Stream else Error.Corrupt
+        testing.expectf(t,error==want,"%v: %v",c,error)
         testing.expectf(t,placed_at(w,1)==[3]f32{9,9,9} && core.count(&w.ids)==16,"%v: the world stays",c)
     }
 }

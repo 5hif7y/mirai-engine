@@ -77,7 +77,7 @@ dig_site :: proc(
         if !aimed || !inp.pressed(controls.actions,e,.Use) {continue}
         terrain.dig(requests,{kind=.Carve,center=origin+ahead*DIG_REACH,radius=site.radius*0.8,amount=1,blend=0.2})
     }
-    for dig in digs.digs.items {
+    for dig in digs.items {
         for taken,i in dig.layers {
             if taken<=0 {continue}
             inventory:=core.edit_at(inventories,0)

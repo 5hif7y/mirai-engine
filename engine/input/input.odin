@@ -73,7 +73,7 @@ Look_Action :: enum u8 {Look}
 Move_Action :: enum u8 {Move}
 
 move_action_defaults :: proc "contextless" () -> [Move_Action]Action_Bindings {
-    return {.Move=action_default(.Axis2,binding_keys(.A,.D,.S,.W),binding_gamepad_stick(.Left))}
+    return {.Move=stick(.A,.D,.S,.W,.Left)}
 }
 
 // Radians the look turns per unit of the look action: a point of mouse movement.
@@ -184,6 +184,34 @@ Action_Bindings :: struct {
     input_context:Input_Context `mirai:"name=context"`,
     pass_through:bool, // leave shared controls available to lower contexts
     bindings:[ACTION_BINDINGS]Input_Binding `mirai:"trim"`,
+}
+
+// Each code is an alternative, up to ACTION_BINDINGS. Chords use binding_chord.
+button :: proc "contextless" (codes:..Input_Code) -> Action_Bindings {
+    return button_in(CONTEXT_BASE,..codes)
+}
+
+button_in :: proc "contextless" (layer:Input_Context,codes:..Input_Code) -> (d:Action_Bindings) {
+    d.kind,d.input_context=.Button,layer
+    for code,i in codes[:min(len(codes),ACTION_BINDINGS)] {
+        device,_:=code_device(code)
+        d.bindings[i].inputs[0]=code
+        if device==.Gamepad_Axis || device==.Mouse_Axis {d.bindings[i].scale=1}
+    }
+    return
+}
+
+// Opposing buttons and an optional analog axis.
+axis :: proc "contextless" (negative,positive:Input_Code,analog:Input_Code=.None) -> Action_Bindings {
+    pair:=Input_Binding{inputs={0=negative,1=positive},scale=1}
+    if analog==.None {return action_default(.Axis,pair)}
+    return action_default(.Axis,pair,Input_Binding{inputs={0=analog},scale=1})
+}
+
+// Four directional buttons and a gamepad stick.
+stick :: proc "contextless" (left,right,down,up:Input_Code,pad:Gamepad_Stick) -> Action_Bindings {
+    directions:=Input_Binding{inputs={left,right,down,up},scale=1}
+    return action_default(.Axis2,directions,binding_gamepad_stick(pad))
 }
 
 // Bindings beyond ACTION_BINDINGS are left out.

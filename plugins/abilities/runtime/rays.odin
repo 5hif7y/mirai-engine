@@ -77,7 +77,7 @@ abilities_shots :: proc(shots:^Ability_Shots,data:Ability_Data,sheets:core.Ref(A
 @(private)
 shot_event :: proc(events:^Ability_Events,event:Ability_Event,pushed:^int,problems:^core.Problems) {
     if events==nil {return}
-    if pushed^>=EVENT_CAPACITY || len(events.queue.items)>=cap(events.queue.items) {
+    if pushed^>=EVENT_CAPACITY || len(events.items)>=cap(events.items) {
         core.report(problems,core.NONE,"abilities.events","ability event capacity reached: remaining events were dropped")
         return
     }

@@ -234,7 +234,7 @@ api_save_ask :: proc(s:^Session,call:^api.Call,r:^Run,op:save.Op,slot:string,kin
 api_save_answer :: proc(s:^Session,r:^Run,op:save.Op,tag:u64) -> (result:save.Result,found:bool) {
     results:=core.world_storage_of(run_ref(s,r),save.Save_Results)
     if results==nil {return}
-    for &answer in results.queue.items {
+    for &answer in results.items {
         if answer.op==op && answer.tag==tag {return answer,true}
     }
     return

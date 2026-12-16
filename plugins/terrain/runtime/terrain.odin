@@ -232,11 +232,9 @@ Terrain_Dig :: struct {
     materials:[LAYERS_MAX]base.Asset_Id, // of those layers; without layers, the material of the source
 }
 
-// What the edits of dig and the replays of the tick took out, in
-// their order. terrain_replay empties it at the start of each tick of a world
-// that plays.
+// What digs and replays took out, in order since the reader last ran.
 @(storage)
-Terrain_Digs :: struct {digs:core.Events(Terrain_Dig)}
+Terrain_Digs :: struct {using queue:core.Events(Terrain_Dig)}
 
 // The dig of the last edit of the source of entry, if it took something out.
 @(private)
@@ -251,7 +249,7 @@ dig_push :: proc(digs:^Terrain_Digs,owner:core.Entity,entry:^Data_Source,worlds:
     dig.center=mm.transform_point(place,d.sum/d.volume)
     dig.radius=(linalg.length(d.high-d.low)*0.5+s.cell)*scale
     for i in 0..<int(s.layer_count) {dig.materials[i]=s.layers[i].material}
-    core.push(&digs.digs,dig)
+    core.push(&digs.queue,dig)
 }
 
 // The meshes of the pieces of the terrains of a world: each world keeps its

@@ -126,7 +126,7 @@ end_init :: proc(t:^testing.T,e:^End,f:^Fixture,role:core.Network_Role,connectio
         e.session.client.connection=connection
     } else {
         // The clients of the tests are in its world: what it sends reaches them.
-        for c in 1..=3 {core.push(&e.connections.events,multiplayer.Connection_Event{kind=.Entered,connection=multiplayer.Connection(c)})}
+        for c in 1..=3 {core.push(&e.connections.queue,multiplayer.Connection_Event{kind=.Entered,connection=multiplayer.Connection(c)})}
     }
     e.owner=core.create(&e.entities)
     core.add(&e.transforms,e.owner,core.TRANSFORM_IDENTITY)
@@ -181,10 +181,10 @@ end_tick :: proc(e:^End,_:^Fixture,resimulating:=false) {
     e.outbox.replaying=resimulating // as a correction of the network leaves it
     terrain_net_follow(core.ref(&e.authority),&e.net,time,&e.replays,&e.outbox,core.ref(&e.session),core.ref(&e.data),core.read(&e.terrains),
         core.read(&e.seats),core.read(&e.nets),core.read(&e.worlds),e.net_settings,core.ref(&e.root),f.app.assets,&e.problems)
-    clear(&e.replayed.results.items);clear(&e.digs.digs.items) // the logs of a tick, as their readers are handed them
+    clear(&e.replayed.items);clear(&e.digs.items) // the logs of a tick, as their readers are handed them
     terrain.terrain_replay(&e.replays,&e.replayed,&e.digs,&e.terrain_requests,&e.data,core.read(&e.terrains),core.read(&e.worlds),f.app.assets,&e.problems)
     terrain_net_send(core.ref(&e.authority),&e.net,time,&e.outbox,core.ref(&e.connections),core.ref(&e.replayed),core.ref(&e.data),core.ref(&e.session),core.ref(&e.root))
-    clear(&e.connections.events.items)
+    clear(&e.connections.items)
 }
 
 // What a server sent, to each client it is for. keep: the items stay to be
@@ -416,10 +416,10 @@ a_client_that_enters_late_gets_the_pages_the_edits_touched_and_converges :: proc
     }
     clear(&s.outbox.queue.items)
     // It enters the world of the server: a base of the source, without the history.
-    core.push(&s.connections.events,multiplayer.Connection_Event{kind=.Entered,connection=3})
+    core.push(&s.connections.queue,multiplayer.Connection_Event{kind=.Entered,connection=3})
     c.tick=s.tick
     round(f,&s,&c)
-    clear(&s.connections.events.items)
+    clear(&s.connections.items)
     for _ in 0..<16 {round(f,&s,&c)}
     same,differ:=same_ground(&c,&s)
     testing.expectf(t,same,"a client that came late holds the ground of the server: %d samples differ",differ)

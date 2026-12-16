@@ -28,7 +28,7 @@ import "mirai:ui"
 @(private) Probe_Link :: struct {open:struct {jitter:f64,loss:f32,other:int}}
 @(private) Probe_Ping :: struct {entity:core.Entity,amount:int}
 @(private) Probe_Pings :: struct {queue:core.Queue(Probe_Ping)}
-@(private) Probe_Ping_Events :: struct {queue:core.Events(Probe_Ping)}
+@(private) Probe_Ping_Events :: struct {using queue:core.Events(Probe_Ping)}
 @(private) Probe_Standing :: struct {standing:bool `mirai:"transient"`}
 // on: the driven body runs and jumps over probe_level_top as a character would.
 @(private) Probe_Climb :: struct {on:bool,velocity,rise:f32,platform:core.Entity}

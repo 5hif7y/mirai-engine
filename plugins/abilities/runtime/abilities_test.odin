@@ -244,9 +244,9 @@ step :: proc(f:^Fixture,ticks:=1) {
             f.was[a]=f.down[a]
         }
         w:=world_of(f)
-        from:=len(f.events.queue.items)
+        from:=len(f.events.items)
         abilities_tick(tables_of(f),data_of(f),&f.cache,&f.checks,&f.requests,&f.events,&w,test_overlap)
-        for e in f.events.queue.items[from:] {append(&f.log,e)}
+        for e in f.events.items[from:] {append(&f.log,e)}
         core.events_age(&f.events.queue)
         clear(&f.anim_events.items)
         test_world_settle(&f.w)
@@ -621,8 +621,8 @@ a_stable_tick_allocates_nothing :: proc(t:^testing.T) {
     reserve(&f.requests.queue.items,int(ABILITY_SETTINGS_DEFAULT.requests))
     f.down[0]=true
     step(f,2)
-    resize(&f.events.queue.items,8*EVENT_CAPACITY)
-    f.events.queue.kept=len(f.events.queue.items)
+    resize(&f.events.items,8*EVENT_CAPACITY)
+    f.events.kept=len(f.events.items)
     before:=tracker.total_allocation_count
     f.down[0]=false
     step(f,seconds(0.3))
@@ -911,9 +911,9 @@ ability_cues_play_at_the_start_a_window_and_a_hit :: proc(t:^testing.T) {
     f.down[0]=true
     step(f)
     testing.expect_value(t,len(f.sounds.queue.items),1)
-    testing.expect_value(t,len(f.births.log.items),1)
+    testing.expect_value(t,len(f.births.items),1)
     step(f,seconds(0.4))
-    sounds,births:=f.sounds.queue.items[:],f.births.log.items[:]
+    sounds,births:=f.sounds.queue.items[:],f.births.items[:]
     if !testing.expect(t,len(sounds)==len(names) && len(births)==len(names)) {return}
     for name,i in names {
         e:=f.player if i<2 else f.dummy
@@ -925,13 +925,13 @@ ability_cues_play_at_the_start_a_window_and_a_hit :: proc(t:^testing.T) {
         testing.expect_value(t,births[i].position,pose.position)
     }
     core.take(&f.sounds.queue)
-    clear(&f.births.log.items)
+    clear(&f.births.items)
     ability_cancel(&f.requests,f.player)
     ability_use(&f.requests,f.player,ref(SLASH_1))
     f.time.resimulating=true
     step(f)
     testing.expect(t,len(f.sounds.queue.items)==1 && f.sounds.items[0].by==f.player,"the tick run again asks its sound again, by its entity")
-    testing.expect_value(t,len(f.births.log.items),1)
+    testing.expect_value(t,len(f.births.items),1)
 }
 
 // A hitbox open on the tick before also touches what the user passed through since: a dash faster

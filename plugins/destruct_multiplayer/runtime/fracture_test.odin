@@ -262,11 +262,11 @@ a_connection_that_enters_the_world_gets_the_state_of_what_is_broken :: proc(t:^t
     if !ok {return}
     outbox_forget(a)
     connection:=multiplayer.Connection(7)
-    core.push(&a.connections.events,multiplayer.Connection_Event{kind=.Connected,connection=connection})
+    core.push(&a.connections.queue,multiplayer.Connection_Event{kind=.Connected,connection=connection})
     end_tick(a)
     testing.expect(t,len(a.outbox.queue.items)==0 && len(a.outbox.parts)==0)
-    clear(&a.connections.events.items)
-    core.push(&a.connections.events,multiplayer.Connection_Event{kind=.Entered,connection=connection})
+    clear(&a.connections.items)
+    core.push(&a.connections.queue,multiplayer.Connection_Event{kind=.Entered,connection=connection})
     end_tick(a)
     parts:=make([dynamic]core.Message(multiplayer.Net_Journal_Part),context.temp_allocator)
     for item in a.outbox.queue.items {
@@ -276,7 +276,7 @@ a_connection_that_enters_the_world_gets_the_state_of_what_is_broken :: proc(t:^t
     for part in a.outbox.parts {testing.expect_value(t,part.to,connection)}
     testing.expect(t,len(parts)>0 && len(parts)==len(a.outbox.parts),"the state of what is broken goes to the connection that entered the world")
     outbox_forget(a)
-    clear(&a.connections.events.items)
+    clear(&a.connections.items)
     end_tick(a)
     testing.expect(t,len(a.outbox.queue.items)==0 && len(a.outbox.parts)==0)
 }
@@ -315,9 +315,9 @@ a_scene_that_replaces_the_world_forgets_its_logs_and_the_server_sends_what_is_br
     a.root.changes+=1
     outbox_forget(a)
     connection:=multiplayer.Connection(7)
-    core.push(&a.connections.events,multiplayer.Connection_Event{kind=.Entered,connection=connection})
+    core.push(&a.connections.queue,multiplayer.Connection_Event{kind=.Entered,connection=connection})
     end_tick(a)
-    clear(&a.connections.events.items)
+    clear(&a.connections.items)
     for item in a.outbox.queue.items {testing.expect_value(t,item.to,connection)}
     for part in a.outbox.parts {testing.expect_value(t,part.to,connection)}
     chunks:=end_received(a,c)
@@ -356,9 +356,9 @@ a_broken_client_that_differs_takes_the_state_of_the_server_in_place :: proc(t:^t
     if !testing.expect(t,cut && physics.breakable_check(core.ref(&b.physics),handle)!=physics.breakable_check(core.ref(&a.physics),server_handle)) {return}
     // The server gives it its state, as to a connection that enters its world.
     outbox_forget(a)
-    core.push(&a.connections.events,multiplayer.Connection_Event{kind=.Entered,connection=multiplayer.Connection(7)})
+    core.push(&a.connections.queue,multiplayer.Connection_Event{kind=.Entered,connection=multiplayer.Connection(7)})
     end_tick(a)
-    clear(&a.connections.events.items)
+    clear(&a.connections.items)
     destruct_net_receive(end_received(a,b),core.ref(&b.authority),&b.net,{tick=b.tick+1},&rewinds,core.ref(&b.root),&b.problems)
     end_tick(b)
     replayed:=false

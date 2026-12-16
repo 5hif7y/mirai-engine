@@ -103,9 +103,9 @@ expect_births :: proc(t:^testing.T,f:^Emitters_Fixture,name:string,expected:[]f3
 @(private="file")
 fixture_tick :: proc(f:^Emitters_Fixture,time:core.Time,frame:=FRAME) {
     births:=f.births
-    core.events_read(&births.log,&f.births_cursor)
+    core.events_read(&births.queue,&f.births_cursor)
     particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),{entities=&f.entities},&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),core.read(&f.listeners),time,frame,f.app.assets,&f.problems,core.ref(&f.sources))
-    core.events_age(&f.births.log)
+    core.events_age(&f.births.queue)
     fixture_settle(f)
 }
 

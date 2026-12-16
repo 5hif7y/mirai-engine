@@ -6,8 +6,7 @@ description: Core of a Mirai game in Odin - project layout, components, storages
 
 # Game core
 
-A game is data (components, storages) and functions (`@(step)`) that transform it. The generator
-reads `game/` and the active plugins; `mirai generate` lists its errors.
+`mirai generate` checks components, storages and steps in `game/` and the active plugins.
 
 ## Map
 
@@ -54,6 +53,8 @@ game_fall :: proc(vels:^core.Table(Vel),masses:^core.Table(Mass,.Read),time:core
 }
 ```
 
+- `it:=core.rows(vels)` then `for e,v in core.each(&it)` borrows enabled rows as `core.Ref(Vel)`.
+  `core.each_edit(&it)` gives `^Vel`. The index is `it.row`. Borrows last until settle.
 - Parameters say what it touches: `^core.Table(C)` writes, `^core.Table(C,.Read)` reads, `^S`
   writes a storage, `core.Ref(S)` reads one, `core.Time`, `core.Input`, `core.Commands`,
   `core.Placer`; of the application, its part (`^host.Assets`, `^render.Renderer`, `^audio.Mixer`,

@@ -774,13 +774,13 @@ volume_runtime_keeps_empty_chunk_identity_and_updates_collision_when_material_ap
     testing.expect(t,ok && abs(hit.point.y-4.5)<1e-3)
     testing.expect(t,len(w.colliders.values)>4)
     for e,i in resident.owners[0].chunks {testing.expect_value(t,e,identities[i])}
-    testing.expect_value(t,len(w.digs.digs.items),0)
+    testing.expect_value(t,len(w.digs.items),0)
     dig(&w.terrain_requests,{kind=.Carve,center={0,0,0},radius=30,amount=1},owner)
     terrain_test_update(&w,&resident,&app)
     // What it took is published once: the box of the source and what Add gave it.
-    testing.expect_value(t,len(w.digs.digs.items),1)
-    if len(w.digs.digs.items)==1 {
-        dig:=w.digs.digs.items[0]
+    testing.expect_value(t,len(w.digs.items),1)
+    if len(w.digs.items)==1 {
+        dig:=w.digs.items[0]
         testing.expect(t,dig.owner==owner && dig.source==id && dig.layers[0]==dig.volume)
         testing.expectf(t,abs(dig.volume-14*7*14)<14*7*14*0.1,"the box holds about %v cubic metres, it took %v",14*7*14,dig.volume)
         testing.expectf(t,abs(dig.center.x)<0.2 && abs(dig.center.z)<0.2 && dig.center.y<-2 && dig.center.y>-4,"%v",dig.center)

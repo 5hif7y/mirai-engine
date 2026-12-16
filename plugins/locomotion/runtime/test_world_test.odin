@@ -116,7 +116,7 @@ loco_test_tick :: proc(f:^Loco_Test,move:[3]f32,ticks:=1,buttons:=input.Action_M
         clear(&e.contact_begin.items);clear(&e.contact_end.items);clear(&e.overlap_begin.items);clear(&e.overlap_end.items);clear(&e.sleep.items);clear(&e.wake.items);clear(&e.joint_break.items)
         phys.test_step(&f.physics,f.host,dt,resimulating)
         test_world_settle(&f.w)
-        clear(&f.loco_events.queue.items)
+        clear(&f.loco_events.items)
         locomotion_settle(&f.loco_states,core.read(&f.characters),core.read(&f.walks),
             core.read(&f.swims),core.read(&f.character_states),core.read(&f.remotes),
             &f.loco_events,{playing=true,dt=dt,resimulating=resimulating},&f.app,&f.problems)

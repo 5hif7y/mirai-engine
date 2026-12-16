@@ -364,7 +364,7 @@ Ability_Event :: struct {
 
 // What the abilities did, appended by abilities_step and aged by the world.
 @(storage)
-Ability_Events :: struct {queue:core.Events(Ability_Event)}
+Ability_Events :: struct {using queue:core.Events(Ability_Event)}
 
 // What a pellet hit: the entity whose collider it reached, where, and its zone with the tags of the
 // zone; none: it went its whole range.

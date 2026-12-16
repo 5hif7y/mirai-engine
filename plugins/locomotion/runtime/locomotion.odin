@@ -185,7 +185,7 @@ Locomotion_Event :: struct {
 // world: what reacts to them (a cost, a sound, an ability) reads them instead of keeping the
 // modes it saw.
 @(storage)
-Locomotion_Events :: struct {queue:core.Events(Locomotion_Event)}
+Locomotion_Events :: struct {using queue:core.Events(Locomotion_Event)}
 
 // Runtime controls are applied by locomotion_prepare before the characters move.
 @(storage,queue)

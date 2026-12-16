@@ -2,120 +2,23 @@
   "version": 1,
   "id": "cd56821cf96ac556deb8249b0f1a2ae3",
   "tokens": {
-    "ink": "#3a1d4f",
-    "cream": "#fff6e9",
-    "peach": "#ffdfbe",
-    "berry_light": "#ff8fa9",
-    "berry": "#f0467f",
-    "sun_light": "#ffe07a",
-    "sun": "#ffb238",
-    "sky": "#fff0dc",
-    "sky_low": "#ffd4a6",
-    "dim_color": "#2c163f8c",
-    "clear": "#00000000",
-    "edge": 4,
-    "round": 20,
-    "soft": 12,
-    "title": 112,
-    "heading": 56,
-    "body": 18,
-    "mint": "#46dfc4",
-    "night": "#0e0e10",
-    "shade": "#0e0e10e6",
-    "shade_far": "#0e0e1040",
-    "glass": "#ffffff1a",
-    "glass_low": "#ffffff0d",
-    "accent": "#7050f0",
-    "accent_soft": "#7050f052",
-    "text": "#f2f2f5",
-    "text_dim": "#a9a9b8",
-    "lean": 0.32,
-    "side": 110,
-    "panel": "#0e0e10d9",
-    "accent_light": "#a593ff",
-    "plate": "#1c1c24e6",
-    "backing": "#0e0e10d9"
+    "shade": "#081523fa",
+    "shade_far": "#08152338",
+    "plate": "#1a3043fa",
+    "backing": "#0b1926f5",
+    "rim": "#57748c",
+    "track": "#405b70",
+    "highlight": "#29465f",
+    "accent": "#ffbf55",
+    "glow": "#ffae3538",
+    "text": "#f4f9ff",
+    "text_dim": "#c2d5e6",
+    "title": 108,
+    "heading": 48,
+    "body": 18
   },
   "styles": {
-    "dim": {
-      "extends": "menu_back",
-      "blur": 4
-    },
     "menu_back": {
-      "extends": "page",
-      "fill": "shade",
-      "fill2": "shade_far",
-      "gradient": "linear",
-      "gradient_angle": 1.5707964
-    },
-    "title": {
-      "font": "semibold",
-      "size": "title",
-      "color": "text",
-      "italic": true
-    },
-    "heading": {
-      "family": "Text",
-      "font": "semibold",
-      "size": "heading",
-      "color": "text",
-      "italic": true
-    },
-    "hint": {
-      "size": 14,
-      "color": "text_dim"
-    },
-    "label": {
-      "family": "Text",
-      "font": "semibold",
-      "size": "body",
-      "color": "text"
-    },
-    "panel": {
-      "direction": "column",
-      "gap": 6,
-      "align_x": "start"
-    },
-    "control": {
-      "family": "Control",
-      "fill": "glass",
-      "mark": "accent_light",
-      "font": "semibold",
-      "size": 18,
-      "color": "text",
-      "text_x": "center",
-      "text_y": "center",
-      "transition": 0.08,
-      "hover": {
-        "fill": "accent_soft"
-      },
-      "focus": {
-        "fill": "accent",
-        "mark": "text"
-      }
-    },
-    "chip": {
-      "fill": "shade",
-      "program": "Ui_Slant",
-      "program_values": [
-        0.32,
-        0,
-        0,
-        0
-      ]
-    },
-    "chip_value": {
-      "font": "semibold",
-      "size": 22,
-      "color": "text",
-      "italic": true
-    },
-    "chip_label": {
-      "font": "semibold",
-      "size": 13,
-      "color": "accent"
-    },
-    "page": {
       "width": "grow",
       "height": "grow",
       "padding": [
@@ -125,11 +28,103 @@
         0
       ],
       "align_x": "start",
-      "align_y": "center"
+      "align_y": "center",
+      "fill": "shade",
+      "fill2": "shade_far",
+      "gradient_angle": 1.5707964
+    },
+    "dim": {
+      "extends": "menu_back",
+      "blur": 6
+    },
+    "title": {
+      "font": "semibold",
+      "size": "title",
+      "color": "text",
+      "color2": "text_dim",
+      "italic": true
+    },
+    "heading": {
+      "family": "Text",
+      "font": "semibold",
+      "size": "heading",
+      "letter_spacing": 0.04,
+      "color": "text"
+    },
+    "hint": {
+      "size": 16,
+      "color": "text_dim"
+    },
+    "panel": {
+      "direction": "column",
+      "gap": 6,
+      "align_x": "start"
+    },
+    "control": {
+      "family": "Control",
+      "fill": "plate",
+      "mark": "accent",
+      "font": "semibold",
+      "size": "body",
+      "color": "text",
+      "text_x": "center",
+      "text_y": "center",
+      "transition": 0.1,
+      "hover": {
+        "fill": "highlight"
+      },
+      "focus": {
+        "extends": "hover",
+        "stroke": "accent",
+        "border": 2
+      }
+    },
+    "chip": {
+      "fill": "plate",
+      "fill2": "backing",
+      "stroke": "rim",
+      "border": 1,
+      "chamfer": [
+        14,
+        0,
+        14,
+        0
+      ]
+    },
+    "chip_value": {
+      "font": "semibold",
+      "size": 20,
+      "color": "text"
+    },
+    "chip_label": {
+      "font": "semibold",
+      "size": 14,
+      "letter_spacing": 0.12,
+      "color": "accent"
+    },
+    "counter": {
+      "font": "mono",
+      "size": 20,
+      "color": "text",
+      "text_x": "end"
+    },
+    "tally": {
+      "width": "grow",
+      "height": 10,
+      "fill": "accent",
+      "track": "track",
+      "chamfer": [
+        0,
+        3,
+        0,
+        3
+      ]
     },
     "row_label": {
-      "extends": "label",
       "family": "Text",
+      "font": "semibold",
+      "size": "body",
+      "letter_spacing": 0.05,
       "color": "text",
       "width": "grow"
     },
@@ -159,47 +154,47 @@
       "align_y": "center"
     },
     "button": {
-      "fill": "plate",
+      "extends": "chip",
       "font": "semibold",
-      "size": 22,
+      "size": 20,
+      "letter_spacing": 0.09,
       "color": "text",
       "text_y": "center",
-      "program": "Ui_Slant",
-      "program_values": [
-        0.32,
-        0,
-        0,
-        0
-      ],
-      "transition": 0.08,
+      "transition": 0.12,
       "width": 360,
       "height": 56,
       "padding": [
-        40,
-        0,
-        22,
+        28,
         0
       ],
-      "italic": true,
       "hover": {
-        "fill": "accent"
+        "fill": "highlight",
+        "stroke": "accent",
+        "color": "accent"
       },
       "focus": {
         "extends": "hover",
-        "fill": "#7050f0"
+        "border": 2,
+        "move_x": 5,
+        "shadow": {
+          "color": "glow",
+          "blur": 9,
+          "x": 0,
+          "y": 0
+        }
       },
       "pressed": {
         "scale": 0.97
       },
       "disabled": {
-        "fill": "glass_low",
-        "color": "#ffffff59"
+        "fill": "backing",
+        "color": "text_dim"
       }
     },
     "tagline": {
-      "font": "semibold",
+      "extends": "chip_label",
       "size": 16,
-      "color": "accent"
+      "letter_spacing": 0.18
     }
   },
   "animations": {},

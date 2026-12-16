@@ -189,7 +189,10 @@ exit 0
         testing.expect_value(t,ai_login_start(&s,AI_CODEX),"")
         testing.expect(t,m.login && m.login_process.pid!=0 && !m.workers[0].created && !ai_process_running(m))
         wait(&s)
-        testing.expect(t,!m.connections[AI_CODEX].configured && strings.contains(base.text_get(m.connection_ui.error[:]),"login\" in a terminal"),"without a sign-in the user is told to sign in")
+        testing.expect(t,!m.connections[AI_CODEX].configured)
+        message:=base.text_get(m.connection_ui.error[:])
+        testing.expectf(t,strings.contains(message,fmt.tprintf(`"%s" login in a terminal`,executable)),
+            "expected a login command with the quoted executable, got %s",message)
         testing.expect(t,os.write_entire_file(project.path(root,"signed-in",allocator=context.temp_allocator),"")==nil)
         testing.expect_value(t,ai_login_start(&s,AI_CODEX),"")
         wait(&s)

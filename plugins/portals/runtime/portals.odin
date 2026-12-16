@@ -42,7 +42,7 @@ Crossing :: struct {
 // own for a traveler, as where it looks, turns it by `turn`.
 @(storage)
 Portal_Crossings :: struct {
-    queue:core.Events(Crossing),
+    using queue:core.Events(Crossing),
 }
 
 // How near the eye of the view is to the way of the traveler it looks through the eyes of.
@@ -247,7 +247,7 @@ portals_view :: proc(
     last.shift*=keep
     carried:=false
     if last.seen && time.tick!=last.crossed {
-        for crossing in crossings.queue.items {
+        for crossing in crossings.items {
             world,placed:=core.get(worlds,crossing.who)
             traveler,travels:=core.get(travelers,crossing.who)
             config,is_portal:=core.get(portals,crossing.portal)

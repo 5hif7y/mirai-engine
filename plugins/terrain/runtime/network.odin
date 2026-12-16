@@ -68,7 +68,7 @@ Replay_Result :: struct {
 
 // What terrain_replay did in the tick, in the order it did it.
 @(storage)
-Terrain_Replay_Events :: struct {results:core.Events(Replay_Result)}
+Terrain_Replay_Events :: struct {using queue:core.Events(Replay_Result)}
 
 // Bytes of a Brush as it travels: its alpha is not part of it.
 BRUSH_BYTES :: size_of(Brush)
@@ -318,7 +318,7 @@ terrain_replay :: proc(replays:^Terrain_Replays,events:^Terrain_Replay_Events,di
                 if change.changed {result.check=layers_check(&entry.source)}
             }
         }
-        core.push(&events.results,result)
+        core.push(&events.queue,result)
     }
     if !routed {return}
     // A brush over an edge two terrains share writes both.
@@ -336,7 +336,7 @@ terrain_replay :: proc(replays:^Terrain_Replays,events:^Terrain_Replay_Events,di
             result.check=replay_check(entry,result.low,result.high)
             if change.changed {dig_push(digs,request.owner,entry,worlds)}
         }
-        core.push(&events.results,result)
+        core.push(&events.queue,result)
     }}
     for request in core.take(&requests.layers) {
         result:=Replay_Result{kind=.Layer,request=true,owner=request.owner,layer=request.change}
@@ -348,7 +348,7 @@ terrain_replay :: proc(replays:^Terrain_Replays,events:^Terrain_Replay_Events,di
             result.low,result.high=source_region(&entry.source)
             if result.changed {result.check=layers_check(&entry.source)}
         }
-        core.push(&events.results,result)
+        core.push(&events.queue,result)
     }
 }
 

@@ -303,8 +303,8 @@ a_use_that_sets_one_value_keeps_the_others_of_its_widget :: proc(t:^testing.T) {
         case 7: v.particle={9,9};want.particle={9,9}
         case 8: v.draw={2,1};want.draw={2,1}
         case 9:
-            v.set_first,v.set_count,v.locals[.Values]=5,1,{first=1,count=2,owner=3}
-            want.set_first,want.set_count,want.locals[.Values]=5,1,{first=1,count=2,owner=3}
+            v.set_first,v.set_count,v.locals[LOCAL_VALUES]=5,1,{first=1,count=2,owner=3}
+            want.set_first,want.set_count,want.locals[LOCAL_VALUES]=5,1,{first=1,count=2,owner=3}
         case 10: // nothing set
         }
         node:=full
@@ -320,14 +320,14 @@ caller_set_and_widget_binding_keep_their_declaring_scopes :: proc(t:^testing.T) 
     widget,_,ok:=tree_source_read(&reading)
     if !testing.expect(t,ok,reading.problem) {return}
     outer:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000002","state":{"enabled":false},
-        "nodes":[{"kind":"Button","name":"button","set":{"$enabled":true}},
+        "nodes":[{"kind":"Button","name":"button","set":{"$enabled":true},"bind_disabled":"$enabled"},
             {"kind":"Text","bind_visible":"$enabled"}]}`}
     data,_,read:=tree_source_read(&outer)
     if !testing.expect(t,read,outer.problem) {return}
     component:=tree_component_record("control",0,0)
     component.widget={1,1}
     data.components=[]Tree_Component{component}
-    data.nodes[0].kind,data.nodes[0].component,data.nodes[0].component_fields=.Component,1,{.Values}
+    data.nodes[0].kind,data.nodes[0].component,data.nodes[0].component_fields=.Component,1,{.Values,.Bindings}
     linked,valid:=tree_link(data,[]Tree_Data{widget})
     if !testing.expect(t,valid) {return}
     tree:Widget_Tree
@@ -337,9 +337,11 @@ caller_set_and_widget_binding_keep_their_declaring_scopes :: proc(t:^testing.T) 
     if !testing.expect(t,tree_instance_init(&inst,&tree,nil)) {return}
     defer tree_instance_destroy(&inst)
     testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[0].visible,0).number,f64(1))
+    testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[0].disabled,0).number,f64(0))
     testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[1].visible,0).number,f64(0))
     build:=Tree_Build{tree=&tree,instance=&inst}
     actions_apply(&build,0,0,-1,0,nil)
+    testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[0].disabled,0).number,f64(1))
     testing.expect_value(t,expr_eval(&inst,nil,inst.bounds[1].visible,0).number,f64(1))
 }
 
@@ -440,5 +442,181 @@ predicates_reuse_each_copy_until_an_operand_or_local_changes :: proc(t:^testing.
             testing.expect_value(t,.Selected in inst.slot[1].plain.states,pass>=2)
             testing.expect_value(t,.Disabled in inst.slot[1].plain.states,pass>=3)
         }
+    }
+}
+
+@(test)
+variant_and_prompt_bindings_are_typed_and_follow_changes :: proc(t:^testing.T) {
+    for c in ([]struct{variant,action:string}{
+        {"Test.level",""},{"Test.missing ? 'yes' : 'no'",""},
+        {"true ? 'yes' : typo",""},{"true ? 'yes' : 3",""},
+        {"Test.level < 1 ? 'x' :",""},{"Test.level < 'bad' ? 'x' : 'y'",""},
+        {"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!true ? 'x' : 'y'",""},
+        {"","Test.level"},{"","Test.missing"},{"","Test.mood + 1"},
+    }) {
+        s:Test_Game
+        test_game_init(t,&s)
+        defer test_game_destroy(&s)
+        tree_node(&s.tree,-1,{kind=.Prompt,bind_variant=c.variant,bind_action=c.action,
+            action="use" if c.action=="" else ""})
+        testing.expectf(t,!test_game_instance(&s),"%v",c)
+    }
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    tree_node(&s.tree,-1,{kind=.Prompt,bind_action="Test.mood",hold=1,
+        bind_variant="Test.level / Test.team < 0.2 ? 'danger' : Test.level == 2 ? 'low' : 'normal'",
+        layout={width=fixed(40),height=fixed(20)}})
+    if !testing.expect(t,test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    ctx.game.prompts=proc(user:rawptr,action:u64,family:Prompt_Family,out:[]Prompt) -> int {
+        if action==base.name_hash("use") {out[0]={input=.Mouse_Left};return 1}
+        if action==base.name_hash("jump") {out[0]={input=.South,family=family};return 1}
+        return 0
+    }
+    ctx.game.action=proc(user:rawptr,action:u64) -> (bool,bool,f32) {
+        if action==base.name_hash("use") {return true,false,0.5}
+        return false,false,0
+    }
+    input:=test_input()
+    for c in ([]struct{level,team:i32,name,variant:string,glyph:Prompt_Input,bar:bool}{
+        {1,0,"use","danger",.Mouse_Left,false},{1,10,"use","danger",.Mouse_Left,true},
+        {2,10,"jump","low",.South,false},{9,10,"","normal",.Key,false},
+    }) {
+        s.values.level,s.values.team=c.level,c.team
+        tree_text_set(s.values.mood[:],c.name)
+        s.host.stamp+=1
+        test_frame(&ctx,&input,test_game_build,&s)
+        testing.expect_value(t,tree_visible(&s.tree,&s.instance),c.name!="")
+        testing.expect_value(t,s.result.present,c.name!="")
+        testing.expect_value(t,tree_inspect(&s.tree,&s.instance,0,ctx.size,"","").variant,c.variant)
+        glyph,bar:=false,false
+        for p in ctx.paints[:ctx.paint_count] {
+            if p.kind==.Prompt {glyph=true;testing.expect_value(t,p.prompt.input,c.glyph)}
+            if p.kind==.Rect {bar=true}
+        }
+        testing.expect_value(t,glyph,c.name!="")
+        testing.expect_value(t,bar,c.bar)
+    }
+}
+
+@(test)
+reactive_clips_follow_value_direction_and_threshold_edges_without_allocating :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    lib:=&s.tree.anims
+    tween:=anim_tween(lib,.Value,{},{1,0,0,0},1,.Linear)
+    flash:=anim_tween(lib,.Opacity,{},{1,0,0,0},1,.Linear)
+    change,_:=tree_anim_set(&s.tree,{on_change=tween,on_increase=flash})
+    threshold,_:=tree_anim_set(&s.tree,{on_decrease=flash})
+    tree_node(&s.tree,-1,{kind=.Progress,bind_value="Test.level",anims=change,range={0,100,0}})
+    tree_node(&s.tree,-1,{kind=.Box,bind_watch="Test.level >= 50",anims=threshold})
+    if !testing.expect(t,test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    input:=test_input()
+    input.dt=0.25
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    for c in ([]struct{level:i32,clip:Anim,value,elapsed:f32}{
+        {100,0,0,0},{60,tween,90,0},{20,tween,72.5,0.25},{20,tween,55,0.5},
+        {30,flash,0,0.75},{30,flash,0,0},{30,flash,0,0},{30,0,0,0},
+    }) {
+        s.values.level=c.level
+        s.host.stamp+=1
+        {
+            context.allocator=mem.tracking_allocator(&tracking)
+            context.temp_allocator=context.allocator
+            test_frame(&ctx,&input,test_game_build,&s)
+        }
+        testing.expect_value(t,s.instance.states[0].anim,c.clip)
+        testing.expect_value(t,s.instance.states[0].value.value,c.value)
+        testing.expect_value(t,s.instance.states[1].time,c.elapsed)
+        testing.expect_value(t,s.result.animating,c.clip!=0)
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
+}
+
+
+@(test)
+change_events_require_a_scalar_and_reject_unbounded_programs :: proc(t:^testing.T) {
+    long:=strings.builder_make(context.temp_allocator)
+    for _ in 0..<130 {strings.write_string(&long,"1+")}
+    strings.write_string(&long,"1")
+    for watch in ([]string{"","Test.mood","Test.missing","Test.level /",strings.to_string(long)}) {
+        s:Test_Game
+        test_game_init(t,&s)
+        defer test_game_destroy(&s)
+        clip:=anim_tween(&s.tree.anims,.Opacity,{},{1,0,0,0},1)
+        set,_:=tree_anim_set(&s.tree,{on_change=clip})
+        tree_node(&s.tree,-1,{kind=.Box,anims=set,bind_watch=watch})
+        testing.expectf(t,!test_game_instance(&s) && s.instance.failure.binding==.Watch,"%s",watch)
+    }
+}
+
+@(test)
+fill_programs_follow_each_copy_and_release_animation_overrides :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    tree_style(&s.tree,{})
+    look:=Node_Style{fill=WHITE,program_values={0.75,0.2,3,0.8}}
+    tree_text_set(look.program[:],"Ui_Hologram")
+    style,_:=tree_style(&s.tree,look)
+    sheet,_:=tree_image(&s.tree,{quad={.Image,4,{0,0,1,1}}})
+    tween:=anim_tween(&s.tree.anims,.Value,{},{1,0,0,0},1,.Linear)
+    change,_:=tree_anim_set(&s.tree,{on_change=tween})
+    root:=tree_node(&s.tree,-1,{kind=.Box,layout={direction=.Column}})
+    size:=Layout{width=fixed(40),height=fixed(20)}
+    tree_node(&s.tree,root,{kind=.Box,style=style,layout=size,bind_value="Test.ratio"})
+    tree_node(&s.tree,root,{kind=.Image,style=style,layout=size,image=sheet,
+                            bind_value="Test.volume / 2",anims=change})
+    tree_node(&s.tree,root,{kind=.Box,style=style,layout=size})
+    tree_programs_set(&s.tree,{0,9})
+    if !testing.expect(t,test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    input:=test_input()
+    input.dt=0.25
+
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    for c in ([]struct{sample,box,image:f32}{
+        {0.5,0.5,0},{-1,0,0.25},{2,1,0.5},{0h7fc00000,0,0.75},{0.2,0.2,1},
+    }) {
+        s.values.ratio=c.sample
+        s.values.volume=2 if c.image>0 else 0
+        s.host.stamp+=1
+        frame:Frame
+        {
+            context.allocator=mem.tracking_allocator(&tracking)
+            context.temp_allocator=context.allocator
+            frame=test_frame(&ctx,&input,test_game_build,&s)
+        }
+        if !testing.expect_value(t,len(frame.shapes),3) {continue}
+        for want,i in ([3]f32{c.box,c.image,0.75}) {
+            testing.expect_value(t,frame.shapes[i].params,[4]f32{want,0.2,3,0.8})
+        }
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
+}
+
+@(test)
+prompt_requires_an_explicit_action :: proc(t:^testing.T) {
+    for c in ([]struct{fields:string,valid:bool}{
+        {"",false},{`,"action":""`,false},{`,"bind_action":""`,false},
+        {`,"action":"dash"`,true},{`,"bind_action":"Test.mood"`,true},
+    }) {
+        reading:=Reading{raw=strings.join({`{"version":1,"id":"00000000000000010000000000000001",
+            "nodes":[{"kind":"Prompt"`,c.fields,`}]}`},"",context.temp_allocator)}
+        _,_,ok:=tree_source_read(&reading)
+        testing.expectf(t,ok==c.valid,"%s: %s",c.fields,reading.problem)
     }
 }

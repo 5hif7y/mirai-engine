@@ -214,12 +214,11 @@ a_load_reads_in_jobs_and_a_large_asset_goes_in_a_frame_alone :: proc(t:^testing.
     if !testing.expect_value(t,error,Error.None) {return}
     testing.expect_value(t,load_progress(job).phase,Load_Phase.Reading)
     frames:=make([dynamic]Loading_Frame,context.temp_allocator)
-    warming:=false
-    for !warming && !load_step(job) {
-        warming=job.phase==.Warming
-        thread.yield()
-    }
-    if !testing.expect(t,warming) {return}
+    // Stop before load_step can transfer and clear a source in the first warming frame.
+    jobs.wait(&p.app.jobs,jobs.OWNER,&job.counter)
+    load_named(job,all=false)
+    jobs.wait(&p.app.jobs,jobs.OWNER,&job.counter)
+    testing.expect_value(t,job.phase,Load_Phase.Warming)
     // Each asset after what it takes: the texture, its material, then the meshes.
     kinds:=[4]asset.Fourcc{asset.KIND_TEXTURE,asset.KIND_MATERIAL,asset.KIND_MESH,asset.KIND_MESH}
     if testing.expect_value(t,len(job.items),4) {
@@ -532,6 +531,8 @@ a_spawn_of_a_prefab_not_loaded_returns_its_root_and_jobs_fill_it :: proc(t:^test
         if !testing.expect(t,time.duration_seconds(time.tick_since(started))<60,"the spawn is filled") {return}
         thread.yield()
     }
+    // The document can finish before the mesh. The job still drains after the root is ready.
+    spawns_fill(w,&p.app,&warms,nil,all=true)
     testing.expect_value(t,len(warms.items),0)
     testing.expect(t,host.assets_loaded(&p.assets,PREFAB) && host.assets_loaded(&p.assets,MESH) && p.assets.stats.loads==2,"jobs read the prefab and its mesh")
     model,_:=core.get(&p.world.models,root)
@@ -575,4 +576,28 @@ a_spawn_of_a_prefab_not_loaded_returns_its_root_and_jobs_fill_it :: proc(t:^test
     report,error=spawn_prefab(core.commands_of(w),&p.assets,{prefab=other})
     core.world_settle(w)
     testing.expect(t,error==.None && core.has(&p.world.models,report.root) && core.raw_row(core.raw(&p.world.pendings),report.root)<0,"whole in the call")
+}
+
+@(test)
+instantiation_does_not_wait_for_a_texture :: proc(t:^testing.T) {
+    p:=new(Loading_Project)
+    defer free(p)
+    if !loading_open(t,p,"spawn-texture",0) {return}
+    defer loading_close(p)
+    TEXTURE :: base.Asset_Id{0x5f,1}
+    PREFAB :: base.Asset_Id{0x5f,2}
+    pixels:[8*8*4]u8
+    testing.expect_value(t,asset.texture_save(fmt.tprintf("%s/test.tex",p.folder),&p.types,
+        {id=TEXTURE,width=8,height=8,format=.RGBA8,mips={pixels[:]}}),asset.Error.None)
+    loading_scene(t,p,PREFAB,{TEXTURE},prefab=true)
+    testing.expect(t,host.assets_scan(&p.assets))
+    testing.expect(t,host.assets_scene(&p.assets,PREFAB)!=nil)
+    w:=host.app_world_ref(&p.app,p.world)
+    issues:core.Problems
+    spawner:=Spawner{core.commands_of(w),&p.assets,&issues}
+    root:=spawn(spawner,PREFAB)
+    testing.expect(t,ready(spawner,root))
+    core.world_settle(w)
+    testing.expect(t,ready(spawner,root) && !host.assets_loaded(&p.assets,TEXTURE))
+    testing.expect_value(t,issues.count,0)
 }

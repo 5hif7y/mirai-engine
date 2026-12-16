@@ -703,3 +703,50 @@ a_row_turned_off_and_on_takes_no_memory :: proc(t:^testing.T) {
     testing.expect(t,table_settle(&table,&es) && !has(&table,e) && row_off(&table,0))
     testing.expect_value(t,allocation.requests,requests)
 }
+
+@(test)
+each_borrows_enabled_rows_without_allocating :: proc(t:^testing.T) {
+    empty:Rows(Name,.Write)
+    for _ in each(&empty) {testing.fail(t)}
+    for _ in each_edit(&empty) {testing.fail(t)}
+    for n in ([?]int{0,1,8}) {
+        tracker:mem.Tracking_Allocator
+        mem.tracking_allocator_init(&tracker,context.allocator)
+        defer mem.tracking_allocator_destroy(&tracker)
+        context.allocator=mem.tracking_allocator(&tracker)
+        es:Entities
+        entities_init(&es)
+        defer entities_destroy(&es)
+        names:Table(Name)
+        table_init(&names,"Name")
+        defer table_destroy(&names)
+        off:=create(&es)
+        add(&names,off,name_make("off"))
+        for _ in 0..<n {add(&names,create(&es),name_make("on"))}
+        table_settle(&names,&es)
+        disable(&names,off)
+        table_settle(&names,&es)
+        testing.expect(t,table_edit_reserve(&names,n))
+        for i in 0..<n {edit_at(&names,i)} // consume added before measuring steady edits
+        table_settle(&names,&es)
+        before,allocs:=names.version,tracker.total_allocation_count
+        seen,edited:=0,0
+        borrowed:=true
+        reader:=rows(read(&names))
+        for e,name in each(&reader) {
+            borrowed&&=e!=off && e==entity_at(&names,seen) && name.ptr==&names.values[seen]
+            seen+=1
+        }
+        unstamped:=names.version==before
+        writer:=rows(&names)
+        for e,name in each_edit(&writer) {
+            borrowed&&=e!=off && e==entity_at(&names,edited) && name==&names.values[edited]
+            if writer.row==0 {name^=name_make("changed")}
+            edited+=1
+        }
+        testing.expect_value(t,tracker.total_allocation_count,allocs)
+        testing.expect(t,unstamped && borrowed && seen==n && edited==n)
+        table_settle(&names,&es)
+        for row in 0..<n {testing.expect_value(t,stamp(&names,row)>before,row==0)}
+    }
+}

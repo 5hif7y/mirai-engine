@@ -302,7 +302,7 @@ main :: proc() {
     describe:=[]string{engine_paths(root,.Dev).import_program,"describe","--project",folder,"--engine",root}
     described,described_code:=program_output(t,folder,command(describe,"--params",`{"methods":["scene.write"]}`),child_environment(root,context.temp_allocator))
     testing.expectf(t,described_code==0 && strings.contains(described,`"scene.write"`) && strings.contains(described,`"entities"`),"describe with no editor:\n%s",described)
-    found,found_code:=program_output(t,folder,command(describe,"--search","crate","dash"),child_environment(root,context.temp_allocator))
+    found,found_code:=program_output(t,folder,command(describe,"--params",`{"search":"crate dash"}`),child_environment(root,context.temp_allocator))
     testing.expectf(t,found_code==0 && strings.contains(found,"Crate (game)") && strings.contains(found,"dash (Action"),"describe --search with no editor:\n%s",found)
 
     refused,refused_code:=program_output(t,folder,{tool,"--refused"},environment)

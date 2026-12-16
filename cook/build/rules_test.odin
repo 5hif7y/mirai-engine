@@ -42,7 +42,7 @@ import "mirai:ui"
 @(component,replicated) Score_Row :: struct {value:f32}
 @(component) Glow :: struct {value:f32}
 @(storage) Hud_State :: struct {value:f32}
-@(storage) Clicked :: struct {log:core.Events(int)}
+@(storage) Clicked :: struct {using queue:core.Events(int)}
 @(storage,events) Hits :: struct {count:int}
 @(storage,queue) Wishes :: struct {count:int}
 @(step="render") hud_scores :: proc(rows:^core.Table(Score_Row)) {}

@@ -78,7 +78,7 @@ abilities_step :: proc(tables:Ability_Tables,data:Ability_Data,sheets:^Ability_S
 
 @(private)
 ability_room :: proc(events:^Ability_Events,room:int,problems:^core.Problems) {
-    if events!=nil && cap(events.queue.items)<room && reserve(&events.queue.items,room)!=nil {
+    if events!=nil && cap(events.items)<room && reserve(&events.items,room)!=nil {
         core.report(problems,core.NONE,"abilities.events","out of memory for ability events")
     }
 }
@@ -1167,7 +1167,7 @@ movement_scales :: proc(w:^Ability_World,e:core.Entity,u:^Actor) {
 @(private)
 event_push :: proc(t:^Tick,event:Ability_Event) {
     if t.events==nil {return}
-    if t.event_count>=EVENT_CAPACITY || len(t.events.queue.items)>=cap(t.events.queue.items) {
+    if t.event_count>=EVENT_CAPACITY || len(t.events.items)>=cap(t.events.items) {
         core.report(t.w.problems,core.NONE,"abilities.events","ability event capacity reached: remaining events were dropped")
         return
     }

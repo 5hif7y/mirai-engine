@@ -103,8 +103,8 @@ Set `UI_Settings.prompts` to use a `.prompts` pack and `prompt_images` for indiv
 ]}
 ```
 
-The prompt shows only the input. Without a binding it takes no space. Use `Action_Bar` to list
-the visible buttons with actions, each with its prompt and button label.
+Use [`bind_action`](feedback.md#contextual-prompts) for a changing action or `Action_Bar` for
+visible buttons with actions. A prompt without a binding takes no space.
 
 ## Display fonts
 

@@ -58,7 +58,8 @@ horror_switches :: proc(
     }
     for row in 0..<core.count(players) {
         if !inp.pressed(actions,core.entity_at(players,row),.Flashlight) {continue}
-        for at in 0..<core.count(flashlights) {core.edit_at(flashlights,at).on=!core.at(flashlights,at).on}
+        it:=core.rows(flashlights)
+        for _,light in core.each_edit(&it) {light.on=!light.on}
     }
 }
 
@@ -91,9 +92,8 @@ horror_lights :: proc(
     origin,_,turn,aimed:=inp.aim(aims,player)
     if !aimed {return}
     eye:=origin+mm.quat_rotate(turn,FLASHLIGHT_OFFSET)
-    for row in 0..<core.count(flashlights) {
-        e:=core.entity_at(flashlights,row)
-        flashlight:=core.at(flashlights,row)
+    it:=core.rows(flashlights)
+    for e,flashlight in core.each(&it) {
         // A write marks the light as moved, and a moved light restarts the indirect light around it.
         if pose,placed:=core.get(transforms,e);placed && (pose.position!=eye || pose.rotation!=turn) {
             if local:=core.free(transforms,e);local!=nil {local.position,local.rotation=eye,turn}

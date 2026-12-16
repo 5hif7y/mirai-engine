@@ -90,7 +90,7 @@ destruct_net_send :: proc(
         }
         multiplayer.journal_connections(j,connections)
         if connections.ptr!=nil {
-            for event in connections.events.items {
+            for event in connections.items {
                 if event.kind!=.Entered {continue}
                 for row in 0..<core.count(states) {
                     st:=core.at(states,row)

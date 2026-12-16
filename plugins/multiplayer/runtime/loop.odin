@@ -84,7 +84,7 @@ net_tick_head :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,in
     outbox_follow(world)
     // A tick run again has those it had.
     if connections!=nil && !time.resimulating {
-        for event in session.arrived {core.push(&connections.events,event)}
+        for event in session.arrived {core.push(&connections.queue,event)}
         clear(&session.arrived)
     }
     defer if messages!=nil && !time.resimulating {messages_fill(session,messages)}

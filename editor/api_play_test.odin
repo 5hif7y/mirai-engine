@@ -28,7 +28,7 @@ import "mirai:ui"
 @(private) Probe_Link :: struct {open:struct {jitter:f64,loss:f32,other:int}}
 @(private) Probe_Ping :: struct {entity:core.Entity,amount:int}
 @(private) Probe_Pings :: struct {queue:core.Queue(Probe_Ping)}
-@(private) Probe_Ping_Events :: struct {queue:core.Events(Probe_Ping)}
+@(private) Probe_Ping_Events :: struct {using queue:core.Events(Probe_Ping)}
 @(private) Probe_Standing :: struct {standing:bool `mirai:"transient"`}
 // on: the driven body runs and jumps over probe_level_top as a character would.
 @(private) Probe_Climb :: struct {on:bool,velocity,rise:f32,platform:core.Entity}
@@ -68,7 +68,34 @@ Probe_World :: struct {
     body:Probe_Body,
     id:core.World_Id,
 }
-@(private) Probe_Shared :: struct {problems:core.By_World(core.Problems)}
+@(private) Probe_Shared :: struct {problems:core.By_World(core.Problems),ui:Probe_UI}
+@(private) Probe_UI :: struct {provider:host.UI_Bind_Provider}
+@(private) PROBE_UI_DEFAULT :: Probe_UI{provider={namespace="probe",resolve=probe_binding}}
+
+@(private)
+probe_binding :: proc(_: ^core.World_Info,path:string) -> (host.UI_Bind,bool) {
+    switch path {
+    case "health":
+        return {read=proc(w:core.World_Read,e:core.Entity,_:int,_:^core.Record_Set) ->
+            (host.UI_Bind_Value,bool) {
+            health,ok:=core.view(core.world_table_read(w,Probe_Health),e)
+            if !ok {return {},false}
+            return {number=health.points},true
+        }},true
+    case "item.apple":
+        return {kind=.Flag,record=core.Record(Probe_Ping),name=base.name_hash("apple"),
+            read=proc(_:core.World_Read,_:core.Entity,key:int,set:^core.Record_Set) ->
+                (host.UI_Bind_Value,bool) {
+                return {flag=base.text_get(set.rows[key].name[:])=="apple"},true
+            }},true
+    case "score":
+        return {kind=.Count,read=proc(w:core.World_Read,_:core.Entity,_:int,_:^core.Record_Set) ->
+            (host.UI_Bind_Value,bool) {
+            return {count=i64(core.world_storage_read_of(w,Probe_Score).points)},true
+        }},true
+    }
+    return {},false
+}
 @(private) Probe_Editor :: struct {api:Api,session:^Session}
 
 // The ground of a body that climbs over x, the only axis it uses: a floor that
@@ -327,6 +354,38 @@ the_game_that_plays_is_changed_and_read_by_its_storages_and_conditions :: proc(t
 }
 
 @(test)
+play_conditions_share_semantic_and_raw_queries :: proc(t:^testing.T) {
+    f:=probe_open(t);if f==nil {return}
+    api_state(&f.s).step_frame=probe_frame
+    assets:host.Assets
+    rows:[2]core.Record_Row
+    base.text_set(rows[1].name[:],"apple")
+    f.info.records={{ref=core.Record(Probe_Ping)}}
+    f.app.assets=&assets
+    f.app.records={scanned=true,files=make([dynamic]host.Record_File,context.temp_allocator),
+                   sets={{loaded=true,set={rows=rows[:]}}}}
+    defer {f.app.assets=nil;f.app.records={};f.info.records=nil}
+    for row in ([]struct {method,params,want:string}{
+        {"play.check",`{"conditions":[
+            {"entity":"Hero","field":"@probe.health","compare":"Equal","number":3},
+            {"entity":"Foe","field":"@probe.health","compare":"Gone"},
+            {"entity":"Hero","field":"@probe.item.apple","compare":"Equal","value":true},
+            {"entity":"Hero","field":"Probe_Health.points","compare":"Equal","number":3}
+        ]}`,"passed"},
+        {"play.step",`{"for":5,"until":[
+            {"entity":"Hero","field":"@probe.score","compare":"Equal","number":2},
+            {"storage":"Probe_Score","field":"points","compare":"Equal","number":2}
+        ]}`,"met"},
+    }) {
+        err,text:=probe_call(f,row.method,row.params)
+        testing.expectf(t,err.code==0 && api.json_member(text,row.want)=="true","%v %s",err,text)
+    }
+    err,_:=probe_call(f,"play.check",
+        `{"conditions":[{"entity":"Foe","field":"@probe.bad","compare":"Gone"}]}`)
+    testing.expect(t,err.code==api.INVALID_PARAMS && strings.contains(err.message,"@probe.bad"))
+}
+
+@(test)
 play_conditions_match_multiple_entities_and_wait_with_the_same_comparisons :: proc(t:^testing.T) {
     f:=probe_open(t);if f==nil {return}
     api_state(&f.s).step_frame=probe_frame
@@ -506,12 +565,15 @@ one_value_of_an_entity_of_the_game_is_read_as_an_inspect_and_a_check_name_it :: 
 a_step_gives_the_run_the_pointer_the_gamepads_and_the_text_of_its_ui :: proc(t:^testing.T) {
     f:=probe_open(t);if f==nil {return}
     r:=run_find(&f.s,0)
+    unplaced:=run_ui_input(r,{})
+    testing.expect(t,unplaced.center_aim && unplaced.pointer_absent)
     step:=Api_Step_Input{ticks=1,keys={.Enter},buttons={.Left},mouse_position={120,80},placed=true,text="go"}
     step.gamepads[1]={connected=true,down={.South}}
     step.gamepads[1].axes[.Left_X]=0.5
     play_pause(&f.s,true)
     api_step_tick(&f.s,0,0,&step,0)
     testing.expect(t,r.pointer_set && r.pointer==[2]f32{120,80})
+    testing.expect(t,!run_ui_input(r,{}).center_aim)
     testing.expect(t,.Left in r.ui.pressed && r.ui.clicks==1 && r.ui.pointer==[2]f32{120,80})
     testing.expect_value(t,string(r.ui.text[:r.ui.text_count]),"go")
     platform.frame_begin(f.p)

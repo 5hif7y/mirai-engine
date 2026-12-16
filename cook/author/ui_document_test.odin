@@ -359,3 +359,14 @@ an_empty_interface_is_a_root_box_that_grows_to_the_surface :: proc(t:^testing.T)
     testing.expect(t,root.layout.width.kind==.Grow && root.layout.height.kind==.Grow)
     testing.expect_value(t,root.float.to,ui.Float_To.Surface)
 }
+
+@(test)
+world_markers_and_signals_round_trip :: proc(t:^testing.T) {
+    r:Test_Source
+    if !document_of(t,&r,`{"nodes":[{"kind":"Box","children":[
+        {"kind":"WorldMarker","bind_position":"Hud.point","text":"Airlock","show_distance":true,
+         "margin":24,"clamp_to_screen":true,"max_distance":50,"fade_distance":5},
+        {"kind":"Button","bind_target":"Hud.lift",
+         "signal":{"action":"Activate","component":1,"index":0}}]}]}`) {return}
+    check_round_trip(t,&r,{`"bind_position":"Hud.point"`,`"show_distance":true`,`"index":0`})
+}

@@ -1,7 +1,7 @@
 # Styles, tokens and shared components
 
 A [UI document](writing-ui.md) resolves styles at load time. Inspect `assets/menu/theme.ui`
-or start with [three complete looks](look.md). [Responsive rules](layout.md) adapt to the space.
+or start with [complete examples](look.md). [Responsive rules](layout.md) adapt to the space.
 
 ## Tokens and styles
 
@@ -32,13 +32,13 @@ or start with [three complete looks](look.md). [Responsive rules](layout.md) ada
 - `fill2` makes the fill a gradient from `fill`, downward, or toward the right with
   `"gradient_angle": 1.5708`. `"italic": true` draws the text in the italic of its font; `color2`
   takes its glyphs down to that color (gold).
-- `program` names a UI program that colors the fill instead (an image too: a hexagon portrait),
-  and `program_values` are its first four parameters, without their defaults. The engine ones:
-  `Ui_Slant` (a parallelogram, `lean`), `Ui_Polygon` (`sides`, `turn`: 6, 0.0833 is a hexagon on a
-  side), `Ui_Radial_Gradient` (to `color`, `reach` from the center: a rarity glow), `Ui_Rays`
-  (`count`, `turn`, `speed`, `fade`), `Ui_Shine`, `Ui_Gradient_Sweep`, `Ui_Dissolve` and
-  `Ui_Radial_Wipe`. An `Image` takes `shadow`, `radius`, `stroke` and `program` as a `Box` does. A
-  `Scroll` draws its bar `bar` wide, `knob` (`mark` under the pointer) over `track`, with `radius`.
+- `program` colors a fill or image with up to four `program_values` (no defaults). See
+  [display effects](display-effects.md). Other programs include `Ui_Slant` (`lean`), `Ui_Polygon`
+  (`sides`, `turn`, e.g. 6 and 0.0833 for a flat hexagon), `Ui_Radial_Gradient` (`color`, `reach`),
+  `Ui_Rays` (`count`, `turn`, `speed`, `fade`), `Ui_Shine`, `Ui_Gradient_Sweep`, `Ui_Dissolve`
+  and `Ui_Radial_Wipe`. An `Image` takes `shadow`, `radius`, `stroke` and `program` as a `Box` does.
+  A `Scroll` draws its bar `bar` wide, `knob` (`mark` under the pointer) over `track`, with
+  `radius`.
 - States merge per field in order from `selected` through `hover`, `focus` (keys or gamepad),
   `over`, `pressed` and `disabled`. A state can inherit with `"focus":{"extends":"hover"}`.
   If `selected` sets `fill` and `color`, a later fill keeps that color. `mirai ui check` warns
@@ -53,7 +53,8 @@ or start with [three complete looks](look.md). [Responsive rules](layout.md) ada
 - `"wrap":"words"` wraps `Text` or `Rich_Text` to its final width and grows its height.
   `"align_y":"baseline"` on a row aligns texts of different sizes.
 - `variants`: `"variants": {"gold": {"fill": "#ffd700"}}` is a look a node picks with `variant` or
-  `bind_variant`.
+  `bind_variant`. Bind a text or enum field, or an [expression](expressions.md) such as
+  `"bind_variant":"Ship.hull < 0.2 ? 'danger' : 'normal'"`.
 - Use `font` with `regular`, `medium`, `semibold`, `mono` (JetBrains Mono) or a
   [display face](bars-images.md#display-fonts) such as `plugins/fonts/space_grotesk.font`.
   `letter_spacing` is in em. At size 20, `0.1` adds two units per character.
@@ -105,10 +106,9 @@ And a screen that uses it:
                          "loop": "Ping_Pong"}}
 ```
 
-A property (`offset`, `scale`, `rotation`, `opacity`, `color`, `value`, `frame`, `reveal`) goes
-from one value to another; nodes play it with `"events": {"shown": "pulse"}`, and
-the triggers are `shown`, `hidden` and `clicked`. How a node looks hovered, pressed, focused or
-selected is a state of its style with a `transition`, never an animation. Keyed tracks go in
+Animate `offset`, `scale`, `rotation`, `opacity`, `color`, `value`, `frame` or `reveal`. Use
+`"events":{"shown":"pulse"}` for `shown`, `hidden` or `clicked`, or
+[watch a value](feedback.md#reacting-to-a-value). For keyframes, use
 `tracks` (`[{"property": "Scale", "keys": [{"time": 0, "value": [1, 1, 0, 0]}]}]`) and a
 `"kind": "Sequence"` or `"Parallel"` names others in `parts`. A key is the one of a clip of an
 `.anim`: `time`, `value`, `ease` (`Linear`, `Cubic_Out`, `Back_Out`, `Bounce_Out`... the eases of

@@ -53,7 +53,7 @@ Inventory_Requests :: struct {using queue:core.Queue(Request)}
 Result :: struct {request:Request,error:Error}
 
 @(storage)
-Inventory_Results :: struct {using events:core.Events(Result)}
+Inventory_Results :: struct {using queue:core.Events(Result)}
 
 request :: proc(requests:^Inventory_Requests,r:Request) {
     if requests!=nil {core.offer(&requests.queue,r)}
@@ -78,7 +78,7 @@ inventory_apply :: proc(
             dropped=true
             continue
         }
-        core.events_push(&results.events,Result{r,transaction(bags,tags,data,r,time)},cap(results.items))
+        core.events_push(&results.queue,Result{r,transaction(bags,tags,data,r,time)},cap(results.items))
     }
     if dropped {
         core.report(problems,core.NONE,"inventory.results","inventory results full, submit fewer requests")

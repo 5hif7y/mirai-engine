@@ -48,7 +48,7 @@ start of each tick: a function that receives it gets each event once, whatever i
 ```odin
 @(step="fixed",server)
 arrivals :: proc(connections:core.Ref(multiplayer.Net_Connections),outbox:^multiplayer.Net_Outbox) {
-    for event in connections.events.items {
+    for event in connections.items {
         if event.kind==.Entered {multiplayer.send(outbox,Round_Over{},to=event.connection)}
     }
 }

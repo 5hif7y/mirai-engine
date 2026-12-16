@@ -42,7 +42,7 @@ editor_api_registers_every_method_and_refuses_loudly_when_full :: proc(t:^testin
     testing.expect_value(t,state.refused,0)
     testing.expect_value(t,state.count+1,state.server.method_count)
     // Reading counters and errors must still work while another editor owns the GPU.
-    for name in ([]string{"engine.status","engine.diagnostics"}) {
+    for name in ([]string{"engine.status","engine.diagnostics","ui.audit"}) {
         method:=api.method_find(&state.server,name)
         testing.expectf(t,method!=nil && .Read_Only in method.flags &&
             method.flags&{.As_User,.Draws}=={},"%s must not queue for a frame",name)

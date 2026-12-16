@@ -155,9 +155,9 @@ pair_tick :: proc(p:^Toy_Pair,tick:u64,amount:u32) {
             if amount!=0 {toy_publish(toy,&w.outbox,w.time,amount)}
             // The view of the log a step that reads Net_Connections is handed: what came since it last ran.
             connections:=w.connections
-            core.events_read(&connections.events,&p.seen)
+            core.events_read(&connections.queue,&p.seen)
             journal_connections(&toy.journal,core.ref(&connections))
-            for event in connections.events.items {
+            for event in connections.items {
                 if event.kind==.Entered {journal_offer(&toy.journal,event.connection,TOY_KEY,true)}
             }
             toy_serve(toy,&w.outbox,w.time)

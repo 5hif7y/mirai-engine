@@ -107,6 +107,17 @@ asset_open :: proc(a:^Asset,data:[]u8,allocator:=context.allocator,limit:=u64(DE
     return error
 }
 
+// Only cook/migrate reads an earlier record schema, after verifying its container and hash.
+document_for_migration :: proc(doc:^Document,data:[]u8,kind:Fourcc,version:u16) -> Error {
+    a:=Asset{allocator=context.allocator}
+    a.owned=make([dynamic][]u8,context.allocator)
+    a.hashes=make([dynamic]u64,context.allocator)
+    defer asset_close(&a)
+    asset_parse(&a,data,DEFAULT_MEMORY_LIMIT,migration=version) or_return
+    if a.blob.header.kind!=kind {return .Invalid}
+    return document_from_asset(doc,&a)
+}
+
 // Reads a file into memory aligned for its chunks and opens it.
 asset_load :: proc(a:^Asset,path:string,allocator:=context.allocator,limit:=u64(DEFAULT_MEMORY_LIMIT),decoder:^Decoder=nil) -> Error {
     a^={}
@@ -289,7 +300,8 @@ front_read :: proc(path:string,head:[]u8,header:Header,all:bool,allocator:=conte
 }
 
 @(private)
-asset_parse :: proc(a:^Asset,data:[]u8,limit:u64,front:=false,object:=false) -> Error {
+asset_parse :: proc(a:^Asset,data:[]u8,limit:u64,front:=false,object:=false,
+                    migration:Maybe(u16)=nil) -> Error {
     if object {
         header:=header_read(data) or_return
         a.blob={data=data,header=header}
@@ -306,7 +318,9 @@ asset_parse :: proc(a:^Asset,data:[]u8,limit:u64,front:=false,object:=false) -> 
     }
     blob:=&a.blob
     // Public front reads check before loading. import_peek reads only the source and identity.
-    if !front {
+    if previous,migrating:=migration.?;migrating {
+        if previous!=blob.header.kind_version {return .Version}
+    } else if !front {
         if _,mismatch:=kind_mismatch(blob.header.kind,blob.header.kind_version);mismatch {return .Version}
     }
     schema_chunk,has_schema:=blob_find(blob,TAG_SCHM)

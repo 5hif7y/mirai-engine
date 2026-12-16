@@ -5,7 +5,6 @@ import "core:math/linalg"
 import "mirai:core"
 import render "mirai:engine/render"
 import "mirai:host"
-import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:ui"
 
@@ -110,8 +109,7 @@ sphere_seen :: proc(view:^Player_View,position:[3]f32,radius:f32,screen:bool) ->
 @(private)
 surface_aim :: proc(gui:^Gui,app:^host.App,s:^Surface,p:int,input:^ui.Input,keyboard:bool) {
     view:=&gui.views[p]
-    captured:=app.platform!=nil && platform.window_relative_mouse(app.platform)
-    aim:=captured || !keyboard || s.family!=.Keyboard
+    aim:=input.center_aim || !keyboard || s.family!=.Keyboard
     host.ui_input_camera(input,view.camera,view.rect,aim)
     if !input.ray.valid {return}
     size:=view.rect.zw if view.rect.z>0 && view.rect.w>0 else input.size

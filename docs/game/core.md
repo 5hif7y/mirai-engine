@@ -6,14 +6,13 @@ description: Core of a Mirai game in Odin - project layout, components, storages
 
 # Game core
 
-A game is data (components, storages) and functions (`@(step)`) that transform it. The generator
-reads `game/` and the active plugins; `mirai generate` lists its errors.
+`mirai generate` checks components, storages and steps in `game/` and the active plugins.
 
 ## Map
 
 - [Layout](#layout), [data](#data), [functions](#functions), [phases](#phases).
 - [Waits](core/waiting.md), [execution order, requests and events](core/wiring.md).
-- [Prefabs](core/prefabs.md) and [gameplay helpers](core/gameplay.md).
+- [Prefabs](core/prefabs.md), [gameplay](core/gameplay.md), [signals and movers](core/signals.md).
 - [Records](core/records.md), [inventory and crafting](core/inventory.md), [saves](core/saves.md).
 - Characters: [character](character.md); scenes, light: [world](world.md); ids: [assets](assets.md).
 
@@ -54,6 +53,8 @@ game_fall :: proc(vels:^core.Table(Vel),masses:^core.Table(Mass,.Read),time:core
 }
 ```
 
+- `it:=core.rows(vels)` then `for e,v in core.each(&it)` borrows enabled rows as `core.Ref(Vel)`.
+  `core.each_edit(&it)` gives `^Vel`. The index is `it.row`. Borrows last until settle.
 - Parameters say what it touches: `^core.Table(C)` writes, `^core.Table(C,.Read)` reads, `^S`
   writes a storage, `core.Ref(S)` reads one, `core.Time`, `core.Input`, `core.Commands`,
   `core.Placer`; of the application, its part (`^host.Assets`, `^render.Renderer`, `^audio.Mixer`,

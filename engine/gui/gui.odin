@@ -6,6 +6,7 @@ import "core:mem"
 import "mirai:core"
 import audio "mirai:engine/audio"
 import inp "mirai:engine/input"
+import "mirai:engine/scene"
 import render "mirai:engine/render"
 import volume "mirai:engine/volume"
 import "mirai:host"
@@ -307,8 +308,6 @@ Bound_Source :: struct {
     record:int,
 }
 
-Action_Name :: struct {hash:u64,action:inp.Action}
-
 // The UI contexts of a world and what its interfaces are showing: each world
 // keeps its own, never copied, so that two worlds built in one frame keep
 // their widgets and their events apart. Shared: the editor part of a plugin
@@ -344,7 +343,8 @@ Gui :: struct {
     views_shown:[dynamic]View_Texture,
     particles:[PARTICLE_CAPACITY]Particle_Texture,
     meshes:[MESH_CAPACITY]Mesh_Surface,
-    actions:[dynamic]Action_Name, // the input actions by the name_hash of their names
+    actions:[inp.ACTION_CAPACITY]u64, // name hash by input action
+    action_count:int,
     actions_ready:bool,
     pointer_consumed,keyboard_consumed:bool,
     names_asked:Asked_Names, // what steps asked by name, each checked once against the screen that shows
@@ -651,8 +651,9 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
 
 // Builds the planned screens and commits their edits to locally writable fields.
 @(step="ui")
-gui_widgets :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems) {
-    widgets_build(world,gui,app,problems)
+gui_widgets :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems,
+                    signals:^scene.Signal_Requests) {
+    widgets_build(world,gui,app,problems,signals)
 }
 
 @(step="ui",loops="editor")
@@ -662,7 +663,8 @@ gui_preview_widgets :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,time:cor
 }
 
 @(private)
-widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems) {
+widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems,
+                      signals:^scene.Signal_Requests=nil) {
     if gui==nil {return}
     for &s,p in gui.surfaces {
         if !s.open {continue}
@@ -687,7 +689,7 @@ widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core
                 if !entry.top && instance.top && ctx.focus==instance.focus {ui.focus_set(ctx,0)}
                 if !ui.world_panel_begin(ctx,id,entry.panel) {continue}
                 ui.id_push(ctx,id)
-                screen_build(world,gui,app,ctx,&s,instance,&entry,problems)
+                screen_build(world,gui,app,ctx,&s,instance,&entry,problems,signals)
                 ui.id_pop(ctx)
                 ui.world_panel_end(ctx)
                 continue
@@ -710,7 +712,7 @@ widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core
             if ui.retained(ctx,retained,key,retain) {
                 ui.box_begin(ctx,root)
                 // What floats on the screen or its safe area floats on the part of its player.
-                screen_build(world,gui,app,ctx,&s,instance,&entry,problems,root.id,{s.rect.x/scale,s.rect.y/scale,s.rect.z/scale,s.rect.w/scale})
+                screen_build(world,gui,app,ctx,&s,instance,&entry,problems,signals,root.id,{s.rect.x/scale,s.rect.y/scale,s.rect.z/scale,s.rect.w/scale})
                 ui.box_end(ctx,root)
             } else {
                 instance_kept(instance,&entry)
@@ -860,7 +862,7 @@ gui_free :: proc(gui:^Gui) {
         delete(s.draws,a);delete(s.panels,a);delete(s.offscreen,a);delete(s.offscreen_draws,a)
     }
     delete(gui.sources);delete(gui.source_index);delete(gui.instances);delete(gui.plan);delete(gui.candidates);delete(gui.pending)
-    delete(gui.requests);delete(gui.unblock);delete(gui.views_shown);delete(gui.actions)
+    delete(gui.requests);delete(gui.unblock);delete(gui.views_shown)
     core.entity_map_destroy(&gui.index)
     if gui.schema_ready {serial.schema_destroy(&gui.schema)}
     gui^={}

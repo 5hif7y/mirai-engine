@@ -33,7 +33,8 @@ schema_fingerprint :: proc(p:^project.Project) -> (hash:u64,ok:bool) {
     if p==nil || p.root=="" {return}
     context.allocator=context.temp_allocator
     Engine :: struct {root:string,hash:u64,ok:bool}
-    engine:=Engine{root=p.engine_root}
+    // Invalidate cached defaults when constant evaluation changes.
+    engine:=Engine{root=p.engine_root,hash=base.name_hash("source-defaults-2")}
     scan :: proc(e:^Engine) {
         context.allocator=context.temp_allocator
         if e.root=="" {e.ok=true;return}

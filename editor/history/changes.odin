@@ -85,25 +85,35 @@ change_layout :: proc(info:^runtime.Type_Info) -> u64 {
 
 // A value with the ids of the entities its Entity fields name, found in the
 // World, the step or the history, and its transient fields zero.
-change_canonical :: proc(w:core.World_Ref,step:^Edit_Step,info:^runtime.Type_Info,source:rawptr,allocator:=context.allocator,history:[]Edit_Step=nil) -> []u8 {
+change_canonical :: proc(w:core.World_Ref,step:^Edit_Step,info:^runtime.Type_Info,source:rawptr,allocator:=context.allocator,history:[]Edit_Step=nil,
+                         by_id:=false,entity:=core.NONE) -> []u8 {
     bytes,error:=make([]u8,info.size,allocator)
     if error!=nil || info.size>0 && raw_data(bytes)==nil {return nil}
     if info.size>0 && !core.value_copy(raw_data(bytes),source,info) {delete(bytes,allocator);return nil}
-    for at in author.entity_offsets(info) {
-        reference:core.Entity
-        mem.copy(&reference,rawptr(uintptr(raw_data(bytes))+at),size_of(reference))
-        id:=change_step_id(w,step,reference)
-        if id==0 {for &previous in history {if candidate:=change_step_id(w,&previous,reference);candidate!=0 {id=candidate;break}}}
-        mem.copy(rawptr(uintptr(raw_data(bytes))+at),&id,size_of(id))
+    if table,found:=w.info.tables_by_type[info.id];entity!=core.NONE && found && w.info.schema!=nil {
+        reference_ids(nil,w,journal_id_table(w),table,entity,raw_data(bytes),journal_pending(w))
+    } else if !by_id {
+        for at in author.entity_offsets(info) {
+            reference:core.Entity
+            mem.copy(&reference,rawptr(uintptr(raw_data(bytes))+at),size_of(reference))
+            id:=change_step_id(w,step,reference)
+            if id==0 {for &previous in history {if candidate:=change_step_id(w,&previous,reference);candidate!=0 {id=candidate;break}}}
+            mem.copy(rawptr(uintptr(raw_data(bytes))+at),&id,size_of(id))
+        }
     }
     for range in transient_ranges(w.info,info) {mem.zero(rawptr(uintptr(raw_data(bytes))+uintptr(range[0])),range[1])}
     return bytes
 }
 
 // A canonical value with the entities of the World its ids name, in the temporary allocator.
-change_materialize :: proc(w:core.World_Ref,info:^runtime.Type_Info,bytes:[]u8) -> []u8 {
+change_materialize :: proc(w:core.World_Ref,info:^runtime.Type_Info,bytes:[]u8,
+                           entity:=core.NONE) -> []u8 {
     copy_bytes:=make([]u8,len(bytes),context.temp_allocator)
     copy(copy_bytes,bytes)
+    if table,found:=w.info.tables_by_type[info.id];entity!=core.NONE && found && w.info.schema!=nil {
+        references_put(w,table,entity,raw_data(copy_bytes))
+        return copy_bytes
+    }
     for at in author.entity_offsets(info) {
         id:base.Entity_Id
         mem.copy(&id,rawptr(uintptr(raw_data(copy_bytes))+at),size_of(id))
@@ -172,7 +182,7 @@ change_set_take :: proc(w:core.World_Ref,project_root:string,set:^Change_Set,ste
                 if limit!=nil && (limit.rows>=limit.row_capacity || limit.bytes>limit.byte_capacity-size*2) {complete=false;continue}
                 append(&set.rows,Change_Row{table=rows.table,layout=layout,id=id,before_present=before.present[i],before_off=before.off[i]})
                 row=&set.rows[len(set.rows)-1]
-                if row.before_present {row.before=change_canonical(w,step,info,raw_data(before.values[i*size:]),history=history)}
+                if row.before_present {row.before=change_canonical(w,step,info,raw_data(before.values[i*size:]),history=history,by_id=rows.by_id)}
                 if limit!=nil {limit.rows+=1;limit.bytes+=len(row.before)}
             } else {
                 if limit!=nil {limit.bytes-=len(row.after)}
@@ -180,7 +190,7 @@ change_set_take :: proc(w:core.World_Ref,project_root:string,set:^Change_Set,ste
                 row.after=nil
             }
             row.after_present,row.after_off=after.present[i],after.off[i]
-            if row.after_present {row.after=change_canonical(w,step,info,raw_data(after.values[i*size:]),history=history)}
+            if row.after_present {row.after=change_canonical(w,step,info,raw_data(after.values[i*size:]),history=history,by_id=rows.by_id)}
             if limit!=nil {limit.bytes+=len(row.after)}
         }
     }
@@ -245,7 +255,7 @@ change_entity_clean :: proc(w:core.World_Ref,set:^Change_Set,id:base.Entity_Id,e
         }
         if !present {return false}
         if _,off,_:=core.raw_state(table,e);off!=(forward?expected.before_off:expected.after_off) {return false}
-        canonical:=change_canonical(w,nil,descriptor.info,current,context.temp_allocator)
+        canonical:=change_canonical(w,nil,descriptor.info,current,context.temp_allocator,entity=e)
         if !change_equal(w.info,descriptor.info,raw_data(canonical),raw_data(forward?expected.before:expected.after)) {return false}
     }
     return true
@@ -266,9 +276,9 @@ change_row_put :: proc(w:core.World_Ref,row:^Change_Row,e:core.Entity,forward:bo
     from_off,to_off:=forward?row.before_off:row.after_off,forward?row.after_off:row.before_off
     switch {
     case has && had && current!=nil:
-        canonical:=change_canonical(w,nil,info,current,context.temp_allocator)
+        canonical:=change_canonical(w,nil,info,current,context.temp_allocator,entity=e)
         if change_restore_fields(w.info,info,raw_data(canonical),raw_data(to),raw_data(from),kept) {
-            restored:=change_materialize(w,info,canonical)
+            restored:=change_materialize(w,info,canonical,e)
             saved_copy(core.raw_author(table,info,e),raw_data(restored),info.size,transient_ranges(w.info,info))
         }
         if from_off!=to_off && off!=to_off {
@@ -276,16 +286,19 @@ change_row_put :: proc(w:core.World_Ref,row:^Change_Row,e:core.Entity,forward:bo
         }
     case has && !had:
         if current!=nil {
-            canonical:=change_canonical(w,nil,info,current,context.temp_allocator)
+            canonical:=change_canonical(w,nil,info,current,context.temp_allocator,entity=e)
             if off!=to_off || !change_equal(w.info,info,raw_data(canonical),raw_data(to)) {kept^+=1}
             return
         }
-        restored:=change_materialize(w,info,to)
+        restored:=change_materialize(w,info,to,e)
         core.raw_add(table,info,e,raw_data(restored))
         if to_off {core.raw_disable(table,e)}
     case !has && had && current!=nil:
-        canonical:=change_canonical(w,nil,info,current,context.temp_allocator)
-        if off==from_off && change_equal(w.info,info,raw_data(canonical),raw_data(from)) {core.raw_remove(table,e)} else {kept^+=1}
+        canonical:=change_canonical(w,nil,info,current,context.temp_allocator,entity=e)
+        if off==from_off && change_equal(w.info,info,raw_data(canonical),raw_data(from)) {
+            if w.info.schema!=nil {references_put(w,row.table,e,nil)}
+            core.raw_remove(table,e)
+        } else {kept^+=1}
     case has && had:
         kept^+=1
     }

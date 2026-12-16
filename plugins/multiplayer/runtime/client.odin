@@ -916,6 +916,7 @@ client_head :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,tick:u32,resim
     input:=core.world_storage_of(w,core.Input)
     frame:=&c.frames[int(tick)%len(c.frames)]
     if !resimulating {
+        scene.spawns_history(w,c.history)
         if c.any && tick!=c.newest+1 {history_reset(s)}
         started:=time.tick_now()
         frame.interpolation=wire.clock_interpolation_tick(&s.host,tick)

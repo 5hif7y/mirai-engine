@@ -57,7 +57,7 @@ every_marker_cue_of_a_character_plays_without_allocating :: proc(t:^testing.T) {
     core.add(&w.worlds,entity,core.World_Transform{transform={position={2,3,4},rotation=1,scale=1}})
     test_world_settle(w)
     // The room audio_requests and the first birth keep.
-    testing.expect(t,reserve(&w.sounds.items,audio.SOUND_REQUESTS)==nil && reserve(&w.births.log.items,core.BIRTHS_CAPACITY)==nil)
+    testing.expect(t,reserve(&w.sounds.items,audio.SOUND_REQUESTS)==nil && reserve(&w.births.items,core.BIRTHS_CAPACITY)==nil)
     for c in cases {
         clear(&w.events.items)
         if c.markers==nil {
@@ -66,7 +66,7 @@ every_marker_cue_of_a_character_plays_without_allocating :: proc(t:^testing.T) {
         for name in c.markers {core.push(&w.events.queue,Animation_Event{entity=entity,kind=.Marker,name=base.name_hash(name)})}
         core.push(&w.events.queue,Animation_Event{entity=entity,kind=.Span_Begin,name=base.name_hash("step_0")})
         _=core.take(&w.sounds.queue)
-        clear(&w.births.log.items)
+        clear(&w.births.items)
         tracker:mem.Tracking_Allocator
         mem.tracking_allocator_init(&tracker,context.allocator)
         {
@@ -76,9 +76,9 @@ every_marker_cue_of_a_character_plays_without_allocating :: proc(t:^testing.T) {
         }
         testing.expectf(t,tracker.total_allocation_count==0,"%s: the tick allocates",c.name)
         mem.tracking_allocator_destroy(&tracker)
-        testing.expectf(t,len(w.sounds.items)==c.plays && len(w.births.log.items)==c.plays,"%s: %d sounds and %d births, wants %d",c.name,len(w.sounds.items),len(w.births.log.items),c.plays)
+        testing.expectf(t,len(w.sounds.items)==c.plays && len(w.births.items)==c.plays,"%s: %d sounds and %d births, wants %d",c.name,len(w.sounds.items),len(w.births.items),c.plays)
         for s in w.sounds.items {testing.expect(t,s.placed && s.at=={2,3,4} && s.by==entity)}
-        for b in w.births.log.items {testing.expect(t,b.channel==core.birth_channel("dust") && b.position=={2,3,4})}
+        for b in w.births.items {testing.expect(t,b.channel==core.birth_channel("dust") && b.position=={2,3,4})}
     }
 }
 
@@ -119,7 +119,7 @@ marker_cues_play_on_what_plays_a_plain_clip :: proc(t:^testing.T) {
     core.add(&w.worlds,rig,core.World_Transform{transform={position={5,0,0},rotation=1,scale=1}})
     core.add(&w.cues,rig,row("step",STEP_ROW,"dust"))
     test_world_settle(w)
-    testing.expect(t,reserve(&w.sounds.items,audio.SOUND_REQUESTS)==nil && reserve(&w.births.log.items,core.BIRTHS_CAPACITY)==nil)
+    testing.expect(t,reserve(&w.sounds.items,audio.SOUND_REQUESTS)==nil && reserve(&w.births.items,core.BIRTHS_CAPACITY)==nil)
     tick :: proc(w:^Cue_World,characters:^Character_Assets,again:bool) {
         animation_cues(core.read(&w.animations),core.ref(&w.events),{},core.ref(characters),core.read(&w.cues),&w.index,nil,
             core.read(&w.parents),core.read(&w.worlds),&w.sounds,&w.births,{tick=5,playing=true,resimulating=again},nil)
@@ -139,7 +139,7 @@ marker_cues_play_on_what_plays_a_plain_clip :: proc(t:^testing.T) {
             clear(&w.events.items)
             core.push(&w.events.queue,Animation_Event{entity=c.entity,kind=.Marker,name=base.name_hash(c.marker)})
             _=core.take(&w.sounds.queue)
-            clear(&w.births.log.items)
+            clear(&w.births.items)
             tracker:mem.Tracking_Allocator
             mem.tracking_allocator_init(&tracker,context.allocator)
             {
@@ -149,9 +149,9 @@ marker_cues_play_on_what_plays_a_plain_clip :: proc(t:^testing.T) {
             testing.expectf(t,tracker.total_allocation_count==0,"%s: the tick allocates",c.name)
             mem.tracking_allocator_destroy(&tracker)
             sounds:=1 if c.sound!={} else 0
-            testing.expectf(t,len(w.sounds.items)==sounds && len(w.births.log.items)==c.births,"%s (again: %v): %d sounds and %d births, wants %d and %d",c.name,again,len(w.sounds.items),len(w.births.log.items),sounds,c.births)
+            testing.expectf(t,len(w.sounds.items)==sounds && len(w.births.items)==c.births,"%s (again: %v): %d sounds and %d births, wants %d and %d",c.name,again,len(w.sounds.items),len(w.births.items),sounds,c.births)
             for s in w.sounds.items {testing.expectf(t,s.sound==c.sound && s.by==c.entity && s.placed,"%s: %v",c.name,s)}
-            for b in w.births.log.items {testing.expectf(t,b.by==c.entity && b.position=={2,3,4},"%s: %v",c.name,b)}
+            for b in w.births.items {testing.expectf(t,b.by==c.entity && b.position=={2,3,4},"%s: %v",c.name,b)}
         }
     }
 }

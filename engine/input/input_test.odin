@@ -345,3 +345,29 @@ a_look_stick_turns_as_far_in_a_second_at_any_frame_rate :: proc(t:^testing.T) {
     actions_update(&actions,&m,&device,1.0/144)
     testing.expect_value(t,action(&actions,look).vector,[2]f32{12,0})
 }
+
+@(test)
+short_defaults_match_explicit_bindings :: proc(t:^testing.T) {
+    Case :: struct {short,explicit:Action_Bindings}
+    for c in ([?]Case{
+        {button(),action_default(.Button)},
+        {button(.E,.West),action_default(.Button,binding_key(.E),binding_gamepad_button(.West))},
+        {button_in(2,.Mouse_Left,.Right_Trigger),
+            action_default_in(2,.Button,binding_mouse_button(.Left),binding_gamepad_axis(.Right_Trigger))},
+        {axis(.A,.D),action_default(.Axis,binding_key_axis(.A,.D))},
+        {axis(.Left,.Right,.Left_X),
+            action_default(.Axis,binding_key_axis(.Left,.Right),binding_gamepad_axis(.Left_X))},
+        {stick(.A,.D,.S,.W,.Right),
+            action_default(.Axis2,binding_keys(.A,.D,.S,.W),binding_gamepad_stick(.Right))},
+    }) {
+        testing.expect_value(t,c.short,c.explicit)
+    }
+    codes:[ACTION_BINDINGS+1]Input_Code
+    for &code in codes {code=.Space}
+    capped:=button(..codes[:])
+    testing.expect_value(t,len(action_bindings(&capped)),ACTION_BINDINGS)
+    for code in ([?]Input_Code{.None,Input_Code(255)}) {
+        _,valid:=binding_kind(.Button,button(code).bindings[0])
+        testing.expect(t,!valid)
+    }
+}

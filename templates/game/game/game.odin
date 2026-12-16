@@ -90,11 +90,11 @@ Action :: enum u8 {Fire,Reload,Use,Save,Load}
 // player keep in Input_Settings of settings.mirai only what they change of these.
 action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
     return {
-        .Fire=inp.action_default(.Button,inp.binding_mouse_button(.Left),inp.binding_gamepad_axis(.Right_Trigger)),
-        .Reload=inp.action_default(.Button,inp.binding_key(.R),inp.binding_gamepad_button(.North)),
-        .Use=inp.action_default(.Button,inp.binding_key(.E),inp.binding_gamepad_button(.West)),
-        .Save=inp.action_default(.Button,inp.binding_key(.F5),inp.binding_gamepad_button(.Dpad_Up)),
-        .Load=inp.action_default(.Button,inp.binding_key(.F9),inp.binding_gamepad_button(.Back)),
+        .Fire=inp.button(.Mouse_Left,.Right_Trigger),
+        .Reload=inp.button(.R,.North),
+        .Use=inp.button(.E,.West),
+        .Save=inp.button(.F5,.Dpad_Up),
+        .Load=inp.button(.F9,.Back),
     }
 }
 
@@ -110,8 +110,9 @@ status_show :: proc(statuses:^core.Table(Status),message:string,hit:=false) {
 // player's own abilities (the sprint) go on.
 @(step="fixed")
 game_equip :: proc(loadouts:^core.Table(Loadout,.Read),wielded:^core.Table(abilities.Ability_Wielded,.Read),requests:^abilities.Ability_Requests) {
-    for row in 0..<core.count(loadouts) {
-        e,weapon:=core.entity_at(loadouts,row),core.at(loadouts,row).weapon
+    it:=core.rows(loadouts)
+    for e,loadout in core.each(&it) {
+        weapon:=loadout.weapon
         if held,_:=core.get(wielded,weapon);weapon!=core.NONE && held.wielder!=e {abilities.ability_wield(requests,weapon,e)}
     }
 }
@@ -120,7 +121,7 @@ game_equip :: proc(loadouts:^core.Table(Loadout,.Read),wielded:^core.Table(abili
 // The server decides it, and a session alone.
 @(step="fixed",server)
 game_shots :: proc(shots:core.Ref(abilities.Ability_Events),damage:^destruct.Destruct_Requests) {
-    for event in shots.queue.items {
+    for event in shots.items {
         if event.kind!=.Hit || event.distance<=0 {continue}
         along:=linalg.normalize0(event.point-event.origin)
         destruct.damage(damage,event.target,event.point,HIT_RADIUS,HIT_DAMAGE,along*HIT_IMPULSE)
@@ -148,9 +149,8 @@ game_ledge_jump :: proc(
     jumpers:^core.Table(Ledge_Jump,.Read),grounds:^core.Table(phys.Character_State,.Read),motions:^core.Table(core.Motion,.Read),
     walk_actions:inp.Input_Of(locomotion.Walk_Action),physics:core.Ref(phys.Physics_State),requests:^abilities.Ability_Requests,
 ) {
-    for row in 0..<core.count(jumpers) {
-        e:=core.entity_at(jumpers,row)
-        ledge:=core.at(jumpers,row)
+    it:=core.rows(jumpers)
+    for e,ledge in core.each(&it) {
         ground,_:=core.get(grounds,e)
         if !ground.standing || !inp.pressed(walk_actions,e,.Jump) {continue}
         capsule,made:=phys.character_capsule(physics,e)

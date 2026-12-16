@@ -3,6 +3,8 @@ package physics
 import "core:fmt"
 import "core:math/linalg"
 import "core:testing"
+import "core:strings"
+import "mirai:host"
 import "mirai:asset"
 import "mirai:core"
 import scene "mirai:engine/scene"
@@ -93,4 +95,123 @@ scaled_chain_links_keep_their_adjacent_edge_anchors_together_after_launch :: pro
     }
     testing.expectf(t,worst_anchor<.015,"anchor separation %v",worst_anchor)
     testing.expectf(t,worst_center<.45,"center separation %v",worst_center)
+}
+
+@(test)
+spawn_requests_wait_for_the_prefab_and_replay_on_the_first_body_step :: proc(t:^testing.T) {
+    Case :: enum {Warm,Cold,Cancelled,Missing_Body,Kinematic,Warm_Batch,Cold_Batch}
+    BOX :: base.Asset_Id{0x4b,1}
+    for outcome in Case {
+        folder:=base.test_folder(t,fmt.tprintf("physics-prefab-%v",outcome))
+        if folder=="" {return}
+        types:asset.Types
+        asset.types_init(&types)
+        defer asset.types_destroy(&types)
+        doc:asset.Scene
+        asset.scene_init(&doc,&types,BOX)
+        defer asset.scene_destroy(&doc)
+        doc.doc.kind=asset.KIND_PREFAB
+        asset.scene_entity_add(&doc,1,0,"Box")
+        if outcome!=.Missing_Body {
+            rigid:=RIGID_BODY_DYNAMIC
+            rigid.mass=2
+            if outcome==.Kinematic {rigid=RIGID_BODY_KINEMATIC}
+            collider:=collider_box({0.5,0.5,0.5})
+            asset.scene_set(&doc,1,"Rigid_Body",&rigid)
+            asset.scene_set(&doc,1,"Collider",&collider)
+        }
+        file:=fmt.tprintf("%s/Box.prefab",folder)
+        if !testing.expect_value(t,asset.scene_save(&doc,file),asset.Error.None) {return}
+        assets:host.Assets
+        if !testing.expect(t,host.assets_init(&assets,{root=folder,capacity=16})) {return}
+        defer host.assets_destroy(&assets)
+        testing.expect(t,host.assets_scan(&assets))
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
+        w:=test_world_ref(&f.w)
+        f.app.info,f.app.assets,f.app.allocator=w.info,&assets,context.allocator
+        defer host.app_assets_releases_stop(&f.app)
+        warms:scene.Prefab_Warms
+        defer scene.prefab_warms_free(&warms)
+        spawner:=scene.Spawner{core.commands_of(w),&assets,nil}
+        warm:=outcome==.Warm || outcome==.Warm_Batch
+        batch:=outcome==.Warm_Batch || outcome==.Cold_Batch
+        if batch {f.settings.shapes=BODIES_PER_TICK+8}
+        if warm {testing.expect(t,host.assets_scene(&assets,BOX)!=nil)}
+        box:=scene.spawn(spawner,"Box.prefab",transient=true)
+        if !testing.expect(t,box!=core.NONE) {return}
+        if outcome==.Kinematic {
+            move_kinematic(&f.requests,box,{1,0,0})
+        } else {
+            set_velocity(&f.requests,box,{1,0,0})
+            apply_impulse(&f.requests,box,{4,0,0})
+            apply_force(&f.requests,box,{outcome==.Cold?12:120,0,0})
+        }
+        physics_test_settle(f)
+        if !warm {
+            physics_test_step(f)
+            testing.expect_value(t,len(f.state.deferred),outcome==.Kinematic?1:3)
+            if outcome==.Cold {
+                for tick in 2..=10 {
+                    apply_force(&f.requests,box,{12*f32(tick),0,0})
+                    physics_test_step(f)
+                    testing.expect_value(t,len(f.state.deferred),3)
+                }
+            }
+            testing.expect_value(t,f.problems.count,0)
+            scene.spawns_fill(w,&f.app,&warms,&f.problems)
+            if outcome==.Cancelled {
+                core.destroy(spawner.commands,box)
+                physics_test_step(f)
+                replacement:=physics_test_box(f,{},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+                physics_test_step(f)
+                testing.expect_value(t,len(f.state.deferred),0)
+                testing.expect_value(t,physics_test_pose(f,replacement).position,[3]f32{})
+                testing.expect_value(t,f.problems.count,0)
+                continue
+            }
+            f.state.pass+=REQUEST_WAIT_TICKS
+            physics_test_step(f)
+            testing.expect_value(t,f.problems.count,0)
+        }
+        saved:=new(Physics_Test_World)
+        defer free(saved)
+        if !test_world_init(t,saved) {return}
+        defer test_world_destroy(saved)
+        if !testing.expect(t,test_world_copy(saved,&f.w)) {return}
+        hash:u64
+        for replay in ([2]bool{false,true}) {
+            if replay && !testing.expect(t,test_world_copy(&f.w,saved)) {return}
+            scene.spawns_fill(w,&f.app,&warms,&f.problems,all=true)
+            physics_test_settle(f)
+            testing.expect(t,scene.ready(spawner,box))
+            if batch {
+                for i in 0..<BODIES_PER_TICK {
+                    physics_test_box(f,{f32(i)*3,-5,0},{1,0.1,1})
+                }
+                physics_test_step(f)
+                testing.expect_value(t,len(f.state.deferred),3)
+                testing.expect_value(t,f.problems.count,0)
+            }
+            test_step(&f.physics,&f.host,1.0/60,resimulating=replay,world=w)
+            physics_test_settle(f)
+            testing.expect_value(t,len(f.state.deferred),0)
+            if outcome==.Missing_Body {
+                problem:=core.problem_find(&f.problems,box,"physics.request_body")
+                testing.expect(t,problem!=nil && strings.contains(core.problem_text(problem),"Rigid_Body"))
+                continue
+            }
+            testing.expect_value(t,f.problems.count,0)
+            if outcome==.Kinematic {
+                testing.expect(t,abs(physics_test_pose(f,box).position.x-1)<1e-5)
+            } else {
+                motion,found:=core.get(&f.bodies,box)
+                testing.expectf(t,found && abs(motion.linear.x-4)<0.01,"%v motion %v",outcome,motion)
+            }
+            if replay {testing.expect_value(t,sim.world_hash(&f.state.world),hash)}
+            else {hash=sim.world_hash(&f.state.world)}
+        }
+    }
 }

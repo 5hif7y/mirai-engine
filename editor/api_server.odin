@@ -25,7 +25,7 @@ import "mirai:std/serial"
 // method that edits the scene is one transaction of the history: one step of
 // undo, or nothing at all when any part of it fails.
 
-API_VERSION :: "23"
+API_VERSION :: "24"
 API_INSTRUCTIONS :: "Mirai editor. " + api.MCP_INSTRUCTIONS +
     " Use engine_describe to find methods and call to run them. scene.inspect gives entity IDs."
 API_METHOD_CAPACITY :: 384 // methods registered by the editor and its plugins; the server adds engine.describe
@@ -63,6 +63,7 @@ api_can :: proc(user:rawptr,params:rawptr) -> string {
 // Memory of the API; the storage only points at it because the server must stay where it was made.
 Api_State :: struct {
     server:api.Server,
+    search:build.World_Search_Cache,
     schema:serial.Schema,
     types:[]serial.Type_Index, // by table of the world info; TYPE_NONE when a component is not plain data
     storage_types:[]serial.Type_Index, // by storage of the world info; TYPE_NONE when it is not plain data of the World
@@ -192,6 +193,7 @@ api_destroy :: proc(st:^Api_State) {
     if st==nil {return}
     if st.port_file!="" {api_port_file_remove(st.port_file)}
     delete(st.port_file,st.allocator)
+    build.world_search_destroy(&st.search)
     api.server_destroy(&st.server)
     api_schema_free(st)
     free(st,st.allocator)
@@ -296,6 +298,7 @@ api_registrations :: proc(s:^Session,st:^Api_State) {
     st.server.assets={s,asset_text_resolve}
     st.server.transaction,st.server.user=api_server_transaction,s
     st.server.plugin_card=api_plugin_card
+    st.server.search_project=describe_search
     api_plugins_set(s,st)
     api_methods_register(s,st)
     author_register(s,st)

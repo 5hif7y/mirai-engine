@@ -283,7 +283,7 @@ doc_use_key :: proc(imports:[]ui.Tree_Data,r:^ui.Tree_Data,use:int,path:string) 
     from_data:=data!="" && (path==data || strings.has_prefix(path,fmt.tprintf("%s.",data)))
     if component>=0 && component<len(imports) {
         for &p in imports[component].params {
-            if (p.field<.Data || p.field>.Bind_Variant) {continue}
+            if ui.doc_param_group(p.field)!=.Bindings {continue}
             target:=n
             if node:=serial.text_field(p.node[:]);node!="" {
                 target=nil

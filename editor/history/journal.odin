@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:mem"
 import "core:slice"
 import "mirai:core"
+import "mirai:engine/scene"
 import "mirai:std/base"
 
 // The journal of the edited World, in Edits: the image of what the World held
@@ -74,6 +75,9 @@ Journal_Diff :: struct {
     authors:History_Authors,
     only_authors:bool,
     phase,at:int,
+    before,after:^scene.Unresolved_References,
+    hash:u64,
+    offsets:[]u32,
 }
 
 @(private)
@@ -232,7 +236,16 @@ journal_diff_once :: proc(d:^Journal_Diff) -> bool {
 @(private)
 journal_differ :: proc(d:^Journal_Diff,image_row,row:int) -> bool {
     if image_row<0 || row<0 {return image_row!=row}
-    return d.image.off[image_row]!=core.raw_off(d.table,row) || !saved_equal(table_value(d.table,d.size,row),journal_value(d.image,d.size,image_row),d.size,d.ranges)
+    if d.image.off[image_row]!=core.raw_off(d.table,row) ||
+       !saved_equal(table_value(d.table,d.size,row),journal_value(d.image,d.size,image_row),
+                    d.size,d.ranges) {return true}
+    // Removing a pending target can leave the runtime row byte-for-byte unchanged.
+    e:=d.table.entities[row]
+    for at in d.offsets {
+        if scene.unresolved_target(d.before,e,d.hash,at)!=
+           scene.unresolved_target(d.after,e,d.hash,at) {return true}
+    }
+    return false
 }
 
 // The next row the World and the image disagree on: of the entities whose
@@ -293,7 +306,7 @@ journal_id_table :: proc(w:core.World_Ref) -> int {
 journal_id :: proc(edits:^Edits,w:core.World_Ref,id_table:int,e:core.Entity) -> base.Entity_Id {
     if id_table<0 {return 0}
     if t:=core.world_table_at(w,&w.info.tables[id_table]);core.raw_row(t,e)>=0 {return (^core.Id)(table_value(t,size_of(core.Id),core.raw_row(t,e))).value}
-    if id_table<len(edits.image) {
+    if edits!=nil && id_table<len(edits.image) {
         if row:=journal_row(&edits.image[id_table],e);row>=0 {return (^core.Id)(journal_value(&edits.image[id_table],size_of(core.Id),row)).value}
     }
     return 0
@@ -333,15 +346,21 @@ journal_sync :: proc(edits:^Edits,w:core.World_Ref) -> bool {
     authors,only_authors:=history_authors(edits,w)
     id:=journal_id_table(w)
     ok:=true
+    pending:=journal_pending(w)
     for at in 0..=len(w.info.tables) {
         i,saved:=journal_order(edits,w,id,at)
         if !saved {continue}
         info:=&w.info.tables[i]
         table:=core.world_table_at(w,info)
         image:=&edits.image[i]
-        if !journal_moved(table,image) {continue}
+        has_refs:=id>=0 && pending!=nil && w.info.schema!=nil && len(w.info.schema.tables[i].entities)>0
+        if !journal_moved(table,image) && !(has_refs && (len(edits.pending.items)>0 || len(pending.items)>0)) {continue}
         size:=info.info.size
         d:=journal_diff(table,image,size,edits.ranges[i].ranges,authors,only_authors && i!=id)
+        if has_refs {
+            d.before,d.after=&edits.pending,pending
+            d.hash,d.offsets=base.name_hash(info.name),w.info.schema.tables[i].entities
+        }
         for r in journal_diff_next(&d) {
             if edits.reading {
                 change:=Journal_Change{entity=r.entity,id=journal_id(edits,w,id,r.entity),table=i32(i),present=r.image_row>=0,off=r.image_row>=0 && image.off[r.image_row]}
@@ -356,7 +375,7 @@ journal_sync :: proc(edits:^Edits,w:core.World_Ref) -> bool {
         }
         _=core.raw_changes(table,&image.seen)
     }
-    return journal_entities_take(&edits.image_entities,core.world_entities(w)) && ok
+    return journal_pending_take(edits,w) && journal_entities_take(&edits.image_entities,core.world_entities(w)) && ok
 }
 
 // How many rows of a table the image would take now and how many of them it
@@ -661,11 +680,17 @@ journal_settled :: proc(edits:^Edits,w:core.World_Ref) -> bool {
     if w.data!=edits.world || !journal_ranges(edits,w) {return false}
     authors,only_authors:=history_authors(edits,w)
     id:=journal_id_table(w)
+    pending:=journal_pending(w)
     for &info,i in w.info.tables {
         if i>=len(edits.saved) || !edits.saved[i] {continue}
         table:=core.world_table_at(w,&info)
-        if !journal_moved(table,&edits.image[i]) {continue}
+        has_refs:=id>=0 && pending!=nil && w.info.schema!=nil && len(w.info.schema.tables[i].entities)>0
+        if !journal_moved(table,&edits.image[i]) && !(has_refs && (len(edits.pending.items)>0 || len(pending.items)>0)) {continue}
         d:=journal_diff(table,&edits.image[i],info.info.size,edits.ranges[i].ranges,authors,only_authors && i!=id)
+        if has_refs {
+            d.before,d.after=&edits.pending,pending
+            d.hash,d.offsets=base.name_hash(info.name),w.info.schema.tables[i].entities
+        }
         if _,differs:=journal_diff_next(&d);differs {return false}
     }
     return true

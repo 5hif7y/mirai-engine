@@ -440,3 +440,123 @@ cook_validation_checks_tree_structure_and_resource_links :: proc(t:^testing.T) {
     data.nodes[2].image=u16(len(data.images)+1)
     testing.expect_value(t,validate(data,nil),asset.Error.Invalid)
 }
+
+@(test)
+prompt_and_reaction_records_round_trip_and_reject_bad_references :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for c in ([]struct{node:string,valid:bool}{
+        {`"kind":"Prompt","bind_action":"Interaction.action","hold":1`,true},
+        {`"kind":"Prompt","bind_action":"Interaction.action","action":"jump"`,false},
+        {`"kind":"Prompt","bind_action":""`,false},
+        {`"kind":"Prompt","bind_action":false`,false},
+        {`"kind":"Button","bind_action":"Interaction.action"`,false},
+        {`"kind":"Box","bind_watch":"Ship.hull < 0.2","events":{"on_increase":"flash"}`,true},
+        {`"kind":"Box","bind_watch":"Ship.hull","events":{"on_change":"missing"}`,false},
+        {`"kind":"Box","bind_watch":"Ship.hull","events":{"on_decrease":1}`,false},
+    }) {
+        reading:=ui.Reading{raw=fmt.tprintf(`{{"version":1,"id":"00000000000000410000000000000002",
+            "animations":{{"flash":{{"opacity":[1,0]}}}},"nodes":[{{%s}}]}}`,c.node)}
+        data,_,ok:=ui.tree_source_read(&reading)
+        if ok {ok=validate(data,nil)==.None}
+        if !testing.expectf(t,ok==c.valid,"%s: %s",c.node,reading.problem) || !ok {continue}
+        ui_check_same(t,&types,data,c.node,true)
+        if data.nodes[0].kind==.Prompt {
+            testing.expect_value(t,data.nodes[0].action.length,u32(0))
+            testing.expect_value(t,ui.tree_string(data.text,data.nodes[0].bind_action),
+                                 "Interaction.action")
+            data.nodes[0].bind_action.offset=max(u32)
+        } else {
+            testing.expect_value(t,data.anim_sets[0].on_increase,ui.Anim(1))
+            data.anim_sets[0].on_increase=2
+        }
+        ui_check_same(t,&types,data,c.node,false)
+    }
+}
+
+@(test)
+marker_and_button_records_validate_in_source_and_binary :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for c in ([]struct{node:string,valid:bool}{
+        {`"kind":"WorldMarker","bind_position":"Hud.point","world_offset":[1,2,3]`,true},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","clamp_to_screen":true,"margin":10`,true},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","world_offset":2`,false},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","vector":{"path":"M0 0L8 2L6 4Z"}`,true},
+        {`"kind":"WorldMarker"`,false},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","bind_position":"Hud.point"`,false},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","margin":-1`,false},
+        {`"kind":"WorldMarker","bind_target":"Hud.goal","fade_distance":2,"max_distance":1`,false},
+        {`"kind":"Button","bind_target":"Hud.goal","signal":{"action":"Activate","index":0}`,true},
+        {`"kind":"Button","signal":{"action":"Reset"}`,true},
+        {`"kind":"Button","bind_target":"","signal":{"action":"Reset"}`,false},
+        {`"kind":"Button","signal":{"action":"Toggle","index":0}`,false},
+        {`"kind":"Button","signal":{"action":"Activate","index":-1}`,false},
+        {`"kind":"Button","signal":{"action":"Unlock"}`,false},
+        {`"kind":"Button","signal":{"component":1}`,false},
+        {`"kind":"Button","bind_target":"Hud.goal"`,false},
+        {`"kind":"Text","signal":{"action":"Toggle"}`,false},
+    }) {
+        reading:=ui.Reading{raw=fmt.tprintf(`{{"version":1,"id":"00000000000000410000000000000002",
+            "nodes":[{{%s}}]}}`,c.node)}
+        data,_,ok:=ui.tree_source_read(&reading)
+        if ok {ok=validate(data,nil)==.None}
+        if !testing.expectf(t,ok==c.valid,"%s: %s",c.node,reading.problem) || !ok {continue}
+        ui_check_same(t,&types,data,c.node,true)
+        n:=&data.nodes[0]
+        if n.kind==.Button {n.signal.index=-1}
+        else if n.bind_position.length>0 {n.bind_position.offset=max(u32)}
+        else {n.marker.world_offset.y=math.nan_f32()}
+        ui_check_same(t,&types,data,c.node,false)
+    }
+}
+
+@(test)
+fill_programs_survive_style_inheritance_and_cooking :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    reading:=ui.Reading{raw=`{"version":1,"id":"00000000000000410000000000000002",
+        "styles":{"display":{"fill":"#50d9ff","program":"Ui_Phosphor",
+                  "program_values":[0.4,64,0.2,0.3]},
+                  "glass":{"program":"Ui_Frosted_Glass","fill":"#adcfe440","blur":12,
+                  "program_values":[0.25,0.1,0.4,3]},
+                  "reveal":{"extends":"display","program":"Ui_Hologram",
+                  "program_values":[1,0.2,3,0.8]}},
+        "nodes":[{"kind":"Box","style":"display"},{"kind":"Box","style":"glass"},
+                 {"kind":"Image","style":"reveal","bind_value":"Ship.power"},
+                 {"kind":"Box","look":{"program":"Ui_Signal_Noise",
+                  "program_values":[0.3,24,2,0.6]}}]}`}
+    data,_,ok:=ui.tree_source_read(&reading)
+    if !testing.expectf(t,ok,"%s",reading.problem) {return}
+    bytes,err:=encode(&types,UI_CHECK_ID,data,{},context.temp_allocator)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    file:asset.Asset
+    if !testing.expect_value(t,asset.asset_take(&file,bytes,context.temp_allocator),asset.Error.None) {return}
+    defer asset.asset_close(&file)
+    read,problem:=uitree.view(&file,&types)
+    if !testing.expect_value(t,problem,asset.Error.None) {return}
+    linked,valid:=ui.tree_link(read,nil)
+    if !testing.expect(t,valid) {return}
+    tree:ui.Widget_Tree
+    if !testing.expect(t,ui.tree_load(&tree,linked,{})) {return}
+    defer ui.tree_destroy(&tree)
+    for c,i in ([]struct{name:string,values:[4]f32}{
+        {"Ui_Phosphor",{0.4,64,0.2,0.3}},{"Ui_Frosted_Glass",{0.25,0.1,0.4,3}},
+        {"Ui_Hologram",{1,0.2,3,0.8}},{"Ui_Signal_Noise",{0.3,24,2,0.6}},
+    }) {
+        style:=tree.styles[tree.nodes[i].style]
+        testing.expect_value(t,base.text_get(style.program[:]),c.name)
+        testing.expect_value(t,style.program_values,c.values)
+    }
+    testing.expect_value(t,tree.nodes[1].layer.backdrop_blur,f32(12))
+    testing.expect_value(t,tree.styles[tree.nodes[2].style].fill,ui.Color{80,217,255,255})
+    for &v in data.styles[data.nodes[0].style].program_values {
+        saved:=v
+        v=math.nan_f32()
+        testing.expect_value(t,validate(data,nil),asset.Error.Invalid)
+        v=saved
+    }
+}

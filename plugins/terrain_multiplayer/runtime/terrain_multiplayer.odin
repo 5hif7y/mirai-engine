@@ -381,7 +381,7 @@ terrain_net_send :: proc(
     }
     index:=0
     if replayed.ptr!=nil {
-        for r in replayed.results.items {
+        for r in replayed.items {
             if r.request {
                 at:=index
                 index+=1
@@ -406,7 +406,7 @@ terrain_net_send :: proc(
 // Server: the edits and layer changes terrain applied in this tick, in its order.
 @(private)
 edits_send :: proc(j:^multiplayer.Journal,time:core.Time,outbox:^multiplayer.Net_Outbox,replayed:core.Ref(terrain.Terrain_Replay_Events)) {
-    for r in replayed.results.items {
+    for r in replayed.items {
         if r.kind!=.Edit && r.kind!=.Layer {continue}
         op:=multiplayer.Journal_Op{key=multiplayer.Journal_Key(r.source),check=r.check,low=r.low,high=r.high,body=op_body(r)}
         if r.kind==.Layer {op.low,op.high={0,0,0},{-1,-1,-1}}

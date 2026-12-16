@@ -766,7 +766,7 @@ perceivers_see_the_teams_they_notice_in_their_cone_hear_noises_and_forget :: pro
     sight_tick(&f,0.1)
     mine:=core.edit(&f.perceptions,guard)
     testing.expect(t,mine!=nil && mine.memory.count==1 && ai.memory_find(&mine.memory,u64(ahead))!=nil)
-    testing.expect(t,len(f.events.queue.items)==1 && f.events.queue.items[0].kind==.Noticed && f.events.queue.items[0].subject==ahead)
+    testing.expect(t,len(f.events.items)==1 && f.events.items[0].kind==.Noticed && f.events.items[0].subject==ahead)
     // A noise behind it is heard; out of hearing, not.
     noise(&f.noises,{position={0,0,4},loudness=10,maker=behind})
     distant:=core.create(&f.entities)
@@ -790,7 +790,7 @@ perceivers_see_the_teams_they_notice_in_their_cone_hear_noises_and_forget :: pro
     mine=core.edit(&f.perceptions,guard)
     testing.expect(t,ai.memory_find(&mine.memory,u64(behind))==nil)
     forgot:=false
-    for event in f.events.queue.items {forgot|=event.kind==.Forgot && event.subject==behind}
+    for event in f.events.items {forgot|=event.kind==.Forgot && event.subject==behind}
     testing.expect(t,forgot)
 }
 
@@ -946,7 +946,7 @@ a_remembered_subject_that_is_destroyed_is_forgotten_at_once :: proc(t:^testing.T
     testing.expect(t,ai.memory_find(&mine.memory,u64(again))==nil)
     testing.expect(t,ai.memory_find(&mine.memory,0)!=nil,"the place of a noise without a maker stays")
     forgot:=false
-    for event in f.events.queue.items {forgot|=event.kind==.Forgot && event.subject==seen}
+    for event in f.events.items {forgot|=event.kind==.Forgot && event.subject==seen}
     testing.expect(t,forgot)
 }
 
@@ -1009,7 +1009,7 @@ sight_shares_its_rays_among_perceivers_in_turns :: proc(t:^testing.T) {
                 testing.expectf(t,o!=nil && u64(tick)-o.last<=WITHIN,"tick %d: %v last looked at %v at tick %v",tick,w,s,o.last if o!=nil else 0)
             }
         }
-        for event in crowd.events.queue.items {testing.expectf(t,event.kind!=.Forgot,"tick %d: %v forgot %v",tick,event.perceiver,event.subject)}
+        for event in crowd.events.items {testing.expectf(t,event.kind!=.Forgot,"tick %d: %v forgot %v",tick,event.perceiver,event.subject)}
     }
 }
 

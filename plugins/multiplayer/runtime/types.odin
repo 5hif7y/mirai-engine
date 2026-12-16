@@ -194,7 +194,7 @@ Connection_Event :: struct {
 // Who arrived and who left: at the start of each tick the network pushes
 // what happened since the tick before, which each reader gets once.
 @(storage)
-Net_Connections :: struct {events:core.Events(Connection_Event)}
+Net_Connections :: struct {using queue:core.Events(Connection_Event)}
 
 // A message to send. Requests: the games push, this library takes them.
 Outgoing :: struct {

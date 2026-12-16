@@ -166,7 +166,7 @@ editor_ui_state :: proc(s:^Session,w:core.World_Ref) -> (k:Editor_Ui_State,live:
         k.document,k.written,k.stale,k.prefab,k.section=d.id,d.written,d.stale,d.prefab,d.sections.edit
         k.path,k.source_stamp=base.hash64(d.path[:d.path_length]),d.source_stamp
     }
-    live=play_plugin_active(s) || e.open || e.commit || e.preview ||
+    live=v.mover.preview.running || play_plugin_active(s) || e.open || e.commit || e.preview ||
          s.requests!={} || app.load_profile.loading || plugins_git_busy(s) || collab_active(s) ||
          ui.popup_is_open(ctx,stats_popup(g)) || ui.popup_is_open(ctx,graphics_popup(g))
     if s.panels!=nil {k.panel_revision=s.panels.revision}

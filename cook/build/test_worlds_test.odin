@@ -130,7 +130,7 @@ import "mirai:core"
 @(component) Source :: struct {n:int}
 @(component,life="save") Local :: struct {n:int}
 LOCAL_DEFAULT :: Local{n=7}
-@(storage) Reports :: struct {events:core.Events(int)}
+@(storage) Reports :: struct {using queue:core.Events(int)}
 @(storage) State :: struct {runs,received,value:int}
 @(params) Inputs :: struct {sources:^core.Table(Source,.Read),locals:^core.Table(Local,.Read)}
 
@@ -138,7 +138,7 @@ LOCAL_DEFAULT :: Local{n=7}
 @(step="fixed",stage="react",requires="Source",after="unrelated")
 consume :: proc(input:Inputs,events:core.Ref(Reports),state:^State) {
     state.runs+=1
-    state.received+=len(events.ptr.events.items)
+    state.received+=len(events.items)
     if core.count(input.sources)>0 {state.value=input.locals.values[0].n}
 }
 @(storage) Spawn :: struct {entity:core.Entity}
@@ -165,12 +165,12 @@ run_steps :: proc(t:^testing.T) {
     run:=info.loops[.Game][.Fixed]
     if !testing.expect(t,run!=nil && len(info.steps)==2) {return}
     testing.expect_value(t,info.steps[info.order[.Game][.Fixed][0]].name,"spawn")
-    core.push(&w.messages.events,1)
+    core.push(&w.messages.queue,1)
     run(&w,nil,nil,nil)
     testing.expect_value(t,w.state.runs,0)
     entity:=core.entity_create(&w.entities)
     w.spawn.entity=entity
-    core.push(&w.messages.events,2)
+    core.push(&w.messages.queue,2)
     run(&w,nil,nil,nil)
     testing.expect_value(t,w.state,State{1,1,7})
     core.remove(&w.sources,entity)

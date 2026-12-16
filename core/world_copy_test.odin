@@ -395,7 +395,7 @@ a_copy_of_what_changed_takes_the_storages_written_and_equals_a_whole_copy :: pro
 
 @(private) Roll_Value :: struct {x:f32,n:u32}
 @(private) Roll_Ref :: struct {at:^u32,n:u32} // a pointer: its table is restored by copy and swap
-@(private) Roll_Log :: struct {log:Events(u32)}
+@(private) Roll_Log :: struct {using queue:Events(u32)}
 
 @(private)
 @(test_world)
@@ -420,7 +420,7 @@ restoring_and_resimulating_repeats_each_world_state_hash :: proc(t:^testing.T) {
     e:=create(&w.entities)
     add(&w.values,e,Roll_Value{1,2})
     test_world_settle(&w)
-    push(&w.log.log,u32(1))
+    push(&w.log.queue,u32(1))
     if !testing.expect(t,world_copy_changed(info,&snapshot,&w,marks)) {return}
     initial:=world_state_hash(&w,info)
     testing.expect_value(t,world_state_hash(&snapshot,info),initial)
@@ -435,7 +435,7 @@ restoring_and_resimulating_repeats_each_world_state_hash :: proc(t:^testing.T) {
             if i==2 {disable(&w.values,e)}
             if i==3 {enable(&w.values,e)}
             if row:=edit(&w.values,e);row!=nil {row.n+=u32(i+1)}
-            push(&world_storage_of(test_world_ref(&w),Roll_Log).log,u32(i))
+            push(&world_storage_of(test_world_ref(&w),Roll_Log).queue,u32(i))
             test_world_settle(&w)
             actual:=world_state_hash(&w,info)
             if replay {testing.expectf(t,hash==actual,"diverged on tick %d",i)}
@@ -443,9 +443,9 @@ restoring_and_resimulating_repeats_each_world_state_hash :: proc(t:^testing.T) {
         }
     }
     hash:=hashes[len(hashes)-1]
-    w.log.log.items[0]+=1
+    w.log.items[0]+=1
     testing.expect(t,world_state_hash(&w,info)!=hash)
-    w.log.log.items[0]-=1
+    w.log.items[0]-=1
     edit(&w.values,e).x+=1
     test_world_settle(&w)
     testing.expect(t,world_state_hash(&w,info)!=hash)
@@ -628,7 +628,7 @@ a_rollback_gives_the_readers_of_each_table_the_rows_it_brought_back :: proc(t:^t
                 }
             case 8:
                 w.storage_revisions[log]+=1
-                push(&w.log.log,u32(tick))
+                push(&w.log.queue,u32(tick))
             }
         }
         settle(&info,&w,nil)
@@ -653,8 +653,8 @@ Rewound_World :: struct {
 @(test)
 a_reader_of_the_frame_reads_once_what_a_tick_run_again_pushes :: proc(t:^testing.T) {
     read :: proc(w:^Rewound_World) -> []u32 {
-        view:=w.log.log
-        events_read(&view,&w.late.cursor)
+        view:=w.log
+        events_read(&view.queue,&w.late.cursor)
         return view.items[:]
     }
     for with_marks in ([2]bool{false,true}) {
@@ -663,20 +663,20 @@ a_reader_of_the_frame_reads_once_what_a_tick_run_again_pushes :: proc(t:^testing
         if info==nil {return}
         info.events_rewind=proc(world:rawptr) {
             w:=cast(^Rewound_World)world
-            w.late.cursor=min(w.late.cursor,log_end(w.log.log.log))
+            w.late.cursor=min(w.late.cursor,log_end(w.log.log))
         }
         marks:=make([]Copy_Mark,with_marks?copy_marks_count(info):0,context.temp_allocator)
         log:=0
         for &s,k in info.storages {if s.info.id==Roll_Log {log=k}}
-        push(&w.log.log,1)
+        push(&w.log.queue,1)
         testing.expect(t,slice.equal(read(&w),[]u32{1}))
         testing.expect(t,world_copy_changed(info,&kept,&w,marks))
-        push(&w.log.log,2)
+        push(&w.log.queue,2)
         w.storage_revisions[log]+=1
         testing.expect(t,slice.equal(read(&w),[]u32{2}))
         ok,_:=world_restore(info,&w,&kept,&stage,marks)
         testing.expect(t,ok)
-        push(&w.log.log,3)
+        push(&w.log.queue,3)
         testing.expectf(t,slice.equal(read(&w),[]u32{3}),"marks %v: the reader of the frame saw %v",with_marks,read(&w))
     }
 }

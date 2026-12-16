@@ -3,11 +3,13 @@ package build
 import "core:fmt"
 import "core:math"
 import "core:mem"
+import "core:mem/virtual"
 import "core:odin/ast"
 import "core:odin/tokenizer"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "mirai:asset"
 import "mirai:cook/workspace"
 import "mirai:core"
 import "mirai:project"
@@ -76,21 +78,73 @@ Schema_Source :: struct {
     types:map[string]serial.Type_Index,
     defines:[]string,
     failed:bool,
+    local:struct {file:^ast.File,name:string,expr:^ast.Expr},
+}
+
+@(private="file")
+schema_source :: proc(g:^Generator) -> Schema_Source {
+    b:=Schema_Source{g=g,defines=g.defines,packages=make(map[string]^Package),types=make(map[string]serial.Type_Index)}
+    for pkg in g.packages {b.packages[pkg.path]=pkg}
+    serial.schema_init(&b.schema)
+    return b
+}
+
+// Resolve code columns in the declaring package, including names contributed
+// by the active plugins and game. Only the imported types survive each table
+// in a batch. Import in column order so the serialized schema is deterministic.
+record_column_types :: proc(p:^project.Project,folder:string,columns:[]asset.Records_Column,
+                            dst:^serial.Schema) -> (types:[]serial.Type_Index,problem:string) {
+    out:=context.temp_allocator
+    arena:virtual.Arena
+    if virtual.arena_init_growing(&arena)!=nil {return nil,"out of memory reading record types"}
+    defer virtual.arena_destroy(&arena)
+    defer if problem!="" {problem=strings.clone(problem,out)}
+    context.temp_allocator=virtual.arena_allocator(&arena)
+    context.allocator=context.temp_allocator
+    path:string
+    for owner in records_owners(p) {
+        if owner.prefix==folder {path=owner.path;break}
+    }
+    if path=="" {return nil,fmt.tprintf("no active package for records in %s",folder)}
+    g:=generator_read(p)
+    names_settle(&g)
+    if len(g.errors)>0 {return nil,strings.join(g.errors[:],"\n")}
+    b:=schema_source(&g)
+    indexes,err:=make([]serial.Type_Index,len(columns),out)
+    if err!=nil {return nil,"out of memory reading record columns"}
+    for &column,i in columns {
+        indexes[i]=serial.TYPE_NONE
+        if column.kind!=.Type {continue}
+        name:=serial.text_field(column.type[:])
+        index:=source_named(&b,fmt.tprintf("%s.%s",path,name),0)
+        if index==serial.TYPE_NONE {return nil,fmt.tprintf("cannot resolve record column type %s in %s",name,path)}
+        indexes[i]=index
+    }
+    if b.failed || !source_names(&b) || serial.schema_validate(&b.schema)!=.None {
+        return nil,"cannot generate record column layouts"
+    }
+    hashes:=make([dynamic]u64)
+    link:serial.Schema_Import
+    serial.schema_import_init(&link,dst,&hashes,&b.schema)
+    for &index in indexes {
+        if index==serial.TYPE_NONE {continue}
+        index=serial.schema_import(&link,index)
+        if index==serial.TYPE_NONE {return nil,"out of memory importing record column types"}
+    }
+    return indexes,""
 }
 
 // Generation reads source alone. Resolve named declarations once and
 // decline layouts that need evaluating code rather than guessing offsets.
 @(private)
-world_schema_bytes :: proc(g:^Generator,defines:[]string) -> []u8 {
-    b:=Schema_Source{g=g,defines=defines,packages=make(map[string]^Package),types=make(map[string]serial.Type_Index)}
+world_schema_bytes :: proc(g:^Generator) -> []u8 {
     for pkg in g.packages {
         for file in pkg.files {
             if file.syntax_error_count==0 {continue}
             if why:=schema_syntax_problem(file);why!="" {append(&g.errors,why);return nil}
         }
-        b.packages[pkg.path]=pkg
     }
-    serial.schema_init(&b.schema)
+    b:=schema_source(g)
     roots,no_roots:=make([]core.World_Schema_Entry,len(g.types))
     if no_roots!=nil {return nil}
     for t,n in g.types {
@@ -118,6 +172,35 @@ world_schema_bytes :: proc(g:^Generator,defines:[]string) -> []u8 {
     return serial.writer_take(&w)
 }
 
+@(private="file")
+named_number :: proc(b:^Schema_Source,value:Named_Value) -> (int,bool) {
+    if value.action!=nil {return value.number,true}
+    file,expr,found:=type_decl(value.pkg,value.ident)
+    if !found {return 0,false}
+    if casted,ok:=expr.derived.(^ast.Call_Expr);ok && len(casted.args)==1 {
+        expr=casted.args[0]
+    }
+    return source_integer(b,value.pkg,file,expr,0)
+}
+
+// Offline consumers use receiver ids before the compiler checks the generated world.
+@(private)
+signal_ids_check :: proc(g:^Generator) {
+    signal:=g.named_types["mirai:engine/scene.Signal_Component"]
+    if signal==nil {return}
+    b:=schema_source(g)
+    ids:=make(map[int]^Named_Value)
+    for &value in g.named_values {
+        if value.type!=signal {continue}
+        n,ok:=named_number(&b,value)
+        if !ok {
+            append(&g.errors,fmt.aprintf("%s: use an integer constant for the Signal_Component ID of %s",value.where_,value.ident))
+        } else if other:=ids[n];other!=nil {
+            append(&g.errors,fmt.aprintf("%s: %s and %s (%s) both use Signal_Component(%d). Choose a unique receiver ID",value.where_,value.ident,other.ident,other.where_,n))
+        } else {ids[n]=&value}
+    }
+}
+
 // Names of distinct integers are declared separately, sometimes in a
 // different library. Masks use the same choices as their value type.
 @(private="file")
@@ -131,17 +214,8 @@ source_names :: proc(b:^Schema_Source) -> bool {
         first:=len(s.choices)
         for value in b.g.named_values {
             if value.type!=source {continue}
-            n:=value.number
-            if value.action==nil {
-                file,expr,found:=type_decl(value.pkg,value.ident)
-                if !found {continue}
-                if casted,cast_value:=expr.derived.(^ast.Call_Expr);cast_value && len(casted.args)==1 {
-                    expr=casted.args[0]
-                }
-                ok:bool
-                n,ok=source_integer(b,value.pkg,file,expr,0)
-                if !ok {continue}
-            }
+            n,ok:=named_number(b,value)
+            if !ok {continue}
             if _,err:=append(&s.choices,serial.Choice{value.name,i64(n)});err!=nil {return false}
         }
         if first==len(s.choices) {continue}
@@ -173,7 +247,9 @@ source_member_expr :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^as
     if expr==nil || depth>serial.SCHEMA_MAX_DEPTH {return}
     sel,is_sel:=expr.derived.(^ast.Selector_Expr)
     if !is_sel {return}
-    owner_pkg,owner_file,owner_val:=source_decl(b,type_key(b.g,file,pkg,sel.expr))
+    owner:=sel.expr
+    if file==b.local.file && ident_name(owner)==b.local.name {owner=b.local.expr}
+    owner_pkg,owner_file,owner_val:=source_decl(b,type_key(b.g,file,pkg,owner))
     if owner_val==nil {
         owner_zero:bool
         owner_pkg,owner_file,owner_val,found,owner_zero=source_member_expr(b,pkg,file,sel.expr,depth+1)
@@ -457,17 +533,31 @@ source_type :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr,
             next+=1
         }
     case ^ast.Bit_Set_Type:
-        elem:=source_type(b,pkg,file,e.elem,depth+1)
-        if elem==serial.TYPE_NONE || s.types[elem].kind!=.Enum {return serial.TYPE_NONE}
         t.kind,t.size=.Bit_Set,1
-        values:=serial.schema_choices(s,elem)
-        lower:=max(i64)
-        for c in values {lower=min(lower,c.value)}
-        for c in values {
-            bit:=c.value-lower
-            if bit<0 || bit>=128 {return serial.TYPE_NONE}
-            for bit>=i64(8*t.size) {t.size*=2}
-            append(&choices,serial.Choice{c.name,bit})
+        if rng,ranged:=e.elem.derived.(^ast.Binary_Expr);ranged {
+            if rng.op.text!="..=" && rng.op.text!="..<" {return serial.TYPE_NONE}
+            lo,first:=source_integer(b,pkg,file,rng.left,depth+1)
+            hi,last:=source_integer(b,pkg,file,rng.right,depth+1)
+            if !first || !last || hi<lo {return serial.TYPE_NONE}
+            width:=uint(hi)-uint(lo)
+            if rng.op.text=="..=" {
+                if width>=128 {return serial.TYPE_NONE}
+                width+=1
+            }
+            if width==0 || width>128 {return serial.TYPE_NONE}
+            for width>uint(8*t.size) {t.size*=2}
+        } else {
+            elem:=source_type(b,pkg,file,e.elem,depth+1)
+            if elem==serial.TYPE_NONE || s.types[elem].kind!=.Enum {return serial.TYPE_NONE}
+            values:=serial.schema_choices(s,elem)
+            lower:=max(i64)
+            for c in values {lower=min(lower,c.value)}
+            for c in values {
+                bit:=c.value-lower
+                if bit<0 || bit>=128 {return serial.TYPE_NONE}
+                for bit>=i64(8*t.size) {t.size*=2}
+                append(&choices,serial.Choice{c.name,bit})
+            }
         }
         if e.underlying!=nil {
             integer:=source_type(b,pkg,file,e.underlying,depth+1)
@@ -513,16 +603,41 @@ source_builtin :: proc(name:string) -> typeid {
     return nil
 }
 
-// Only fold constants. A maker or an expression we cannot represent makes
-// the whole default unavailable.
+// A contextless maker may project fields from a constant through one local
+// binding. Never execute code or fold a partial default.
 @(private="file")
 source_default :: proc(b:^Schema_Source,t:^Type,index:serial.Type_Index) -> bool {
     buffer:[512]u8
     constant,maker,_:=core.default_names(t.name,buffer[:])
     if constant=="" {return false}
-    if constant not_in t.pkg.names {return maker not_in t.pkg.names}
-    file,expr,found:=type_decl(t.pkg,constant)
+    made:=constant not_in t.pkg.names
+    if made && maker not_in t.pkg.names {return true}
+    file,expr,found:=type_decl(t.pkg,maker if made else constant)
     if !found {return false}
+    defer b.local={}
+    if made {
+        lit,ok:=expr.derived.(^ast.Proc_Lit)
+        if !ok || lit.body==nil || lit.type.params!=nil && len(lit.type.params.list)>0 ||
+           lit.type.calling_convention!=`"contextless"` {return false}
+        block,is_block:=lit.body.derived.(^ast.Block_Stmt)
+        if !is_block {return false}
+        body:=block.stmts
+        if len(body)==2 {
+            d,bound:=body[0].derived.(^ast.Value_Decl)
+            if !bound || len(d.names)!=1 || len(d.values)!=1 || d.type!=nil {return false}
+            name:=ident_name(d.names[0])
+            if name=="" || name in t.pkg.names {return false}
+            _,_,value:=source_decl(b,type_key(b.g,file,t.pkg,d.values[0]))
+            if value==nil {return false}
+            if _,literal:=value.derived.(^ast.Comp_Lit);!literal {return false}
+            b.local={file,name,d.values[0]}
+            body=body[1:]
+        }
+        if len(body)!=1 {return false}
+        result,returned:=body[0].derived.(^ast.Return_Stmt)
+        if !returned || len(result.results)!=1 {return false}
+        expr=result.results[0]
+    }
     size:=int(b.schema.types[index].size)
     value,error:=make([]u8,size,context.temp_allocator)
     if error!=nil {b.failed=true;return false}
@@ -604,6 +719,10 @@ source_value :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr
     case ^ast.Paren_Expr:
         return source_value(b,pkg,file,e.expr,index,dst,depth+1)
     case ^ast.Ident,^ast.Selector_Expr:
+        if t.kind==.Float {
+            v,_,parsed:=source_number(b,pkg,file,expr,depth)
+            return parsed && serial.value_set(s,index,dst,"",v)==.None
+        }
         if name:=ident_name(expr);name=="true" || name=="false" {
             return serial.value_set(s,index,dst,"",name=="true")==.None
         }

@@ -150,6 +150,7 @@ Viewport :: struct {
     modifiers:ui.Modifiers,
     dt:f32,
     gizmo:Gizmo_State,
+    mover:Mover_Editor,
     indicators:[dynamic]core.Entity, // the entities without a body, as last found, at any distance
     indicators_key:[2]u64,           // the world and the hierarchy the indicators were found in, and whether ghosts counted
     indicators_seen:[3]core.Seen,    // the meshes, the parents and Disabled then
@@ -211,7 +212,7 @@ Entity_Pick :: struct {
     table:int,  // of the world info
     offset:int,
 }
-Entity_Pick_Kind :: enum u8 {Field,Parent,Children}
+Entity_Pick_Kind :: enum u8 {Field,Parent,Children,Output}
 
 @(private)
 viewport_init :: proc(v:^Viewport) {
@@ -870,7 +871,7 @@ overlays_draw :: proc(s:^Session,w:core.World_Ref) {
         reach_draw(s,w)
         indicators_draw(s,w)
     }
-    if !tool_holding(v) {gizmo_draw(s,w)}
+    if !tool_holding(v) {mover_path_draw(s,w);gizmo_draw(s,w)}
     if v.capture==.Select && v.moved {
         rect:=rect_from_points(v.press,v.pointer)
         ui.draw_rect_lines(ctx,rect,1,ui.color_alpha(ui.tone(ctx,"accent"),220))

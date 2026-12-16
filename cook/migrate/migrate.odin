@@ -5,6 +5,7 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "mirai:asset"
+import "mirai:ui"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
@@ -18,7 +19,122 @@ Step :: struct {
 }
 
 STEPS :: [?]Step{
+    {asset.KIND_UI,24,25,interface_25},
+    {asset.KIND_UI,25,26,interface_26},
     {asset.Fourcc(u32('C')|u32('H')<<8|u32('A')<<16|u32('R')<<24),16,17,character_17},
+}
+
+@(private)
+Interface_Kind_25 :: enum u8 {
+    Box,Text,Image,Progress,Button,Checkbox,Spacer,Component,Scroll,Switcher,List,Prompt,
+    Slider,Field,Selector,Dropdown,Radio,Tooltip,Rich_Text,View,Action_Bar,Number,Popup,
+    Modal,Context_Menu,Radial,Particles,Draw,Custom,Split_Pane,Color_Picker,
+}
+
+@(private)
+Interface_Node_25 :: struct {
+    set_first,set_count:u32,
+    kind:Interface_Kind_25,
+    parent:i32,
+    name:[64]u8 `mirai:"text"`,
+    text:ui.Tree_String,
+    layout:ui.Layout,
+    responsive:ui.Style_Rules,
+    layout_own:ui.Style_Keys,
+    float:ui.Float,
+    clip,block:bool,
+    layer:ui.Layer_Style,
+    selected,disabled:bool,
+    variant:ui.Tree_String,
+    component:u16,
+    component_fields:ui.Node_Fields,
+    data:ui.Tree_String,
+    style,image,anims:u16,
+    bind_value,bind_visible,bind_selected,bind_disabled:ui.Tree_String,
+    bind_items,bind_key,bind_image,bind_tint,bind_variant,bind_action,bind_watch:ui.Tree_String,
+    index:u16,
+    count:u16,
+    segments:u8,
+    value:ui.Tree_String,
+    back:bool,
+    limit:u16,
+    delay:f32,
+    drop_mode:ui.Drop_Mode,
+    tag,accepts:ui.Tree_String,
+    ghost:ui.Tree_String,
+    particle:base.Asset_Id,
+    draw:ui.Tree_String,
+    flags:ui.Node_Flags,
+    action:ui.Tree_String,
+    hold:f32,
+    range:[3]f32,
+    nav:[4]ui.Tree_String,
+    order:i16,
+}
+
+@(private)
+Interface_Override_25 :: struct {
+    instance:u32,
+    node:[64]u8 `mirai:"text"`,
+    fields:ui.Node_Fields,
+    values:Interface_Node_25,
+}
+
+@(private)
+Interface_Param_25 :: struct {
+    name:[64]u8 `mirai:"text"`,
+    node:[64]u8 `mirai:"text"`,
+    field:enum u8 {
+        Text,Style,Data,Bind_Value,Bind_Visible,Bind_Selected,Bind_Disabled,Bind_Items,Bind_Key,
+        Bind_Image,Bind_Tint,Bind_Variant,Variant,Action,Tag,Accepts,Bind_Action,Bind_Watch,
+    },
+    param:[64]u8 `mirai:"text"`,
+}
+
+@(private)
+Interface_Set_25 :: struct {shown,hidden,clicked,on_change,on_decrease,on_increase:ui.Anim}
+
+@(private)
+interface_25 :: proc(old:^asset.Blob) -> ([]u8,asset.Error) {
+    return interface_upgrade(old,25,Interface_Node_25,Interface_Override_25,
+                             Interface_Param_25,Interface_Set_25)
+}
+
+@(private)
+interface_26 :: proc(old:^asset.Blob) -> ([]u8,asset.Error) {
+    // Freeze these row types before introducing the next version.
+    #assert(asset.UI_VERSION==26)
+    return interface_upgrade(old,26,ui.Tree_Node,ui.Tree_Override,ui.Tree_Param,ui.Anim_Set)
+}
+
+@(private)
+interface_upgrade :: proc(old:^asset.Blob,version:u16,$Node,$Override,$Param,$Set:typeid) ->
+                         (bytes:[]u8,error:asset.Error) {
+    doc:asset.Document
+    asset.document_for_migration(&doc,old.data,asset.KIND_UI,version-1) or_return
+    defer asset.document_destroy(&doc)
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for name in ([4]string{asset.UI_TABLE_NODES,asset.UI_TABLE_OVERRIDES,
+                          asset.UI_TABLE_ANIM_SETS,asset.UI_TABLE_PARAMS}) {
+        table,found:=asset.document_table(&doc,name)
+        if !found {continue}
+        columns:=doc.tables[table].columns
+        if len(columns)!=1 || columns[0].name!="" {return nil,.Invalid}
+        switch name {
+        case asset.UI_TABLE_NODES:
+            asset.document_column_convert(&doc,&types,table,0,Node) or_return
+        case asset.UI_TABLE_OVERRIDES:
+            asset.document_column_convert(&doc,&types,table,0,Override) or_return
+        case asset.UI_TABLE_PARAMS:
+            asset.document_column_convert(&doc,&types,table,0,Param) or_return
+        case asset.UI_TABLE_ANIM_SETS:
+            asset.document_column_convert(&doc,&types,table,0,Set) or_return
+        }
+    }
+    doc.kind_version=version
+    return asset.document_bytes(&doc)
 }
 
 // Extend the stored row schema without importing the animation plugin into the CLI.

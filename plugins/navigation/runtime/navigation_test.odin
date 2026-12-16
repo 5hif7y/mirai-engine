@@ -434,7 +434,7 @@ an_agent_cut_short_by_a_tile_not_built_yet_goes_on_once_it_is :: proc(t:^testing
     for _ in 0..<600 {
         agents_test_step(f)
         clear(&f.ground.unloaded.items)
-        for event in f.nav_events.queue.items {arrived|=event.entity==e && event.kind==.Arrived}
+        for event in f.nav_events.items {arrived|=event.entity==e && event.kind==.Arrived}
     }
     pose,_:=core.get(&f.worlds,e)
     p,_:=core.get(&f.paths,e)
@@ -737,7 +737,7 @@ links_are_generated_between_roofs_for_what_the_class_can_do :: proc(t:^testing.T
         } else {
             p,_:=core.get(&f.paths,e)
             partial:=false
-            for event in f.nav_events.queue.items {partial|=event.entity==e && event.kind==.Arrived_Partial}
+            for event in f.nav_events.items {partial|=event.entity==e && event.kind==.Arrived_Partial}
             testing.expect(t,partial)
             testing.expectf(t,!arrived && p.state==.Arrived_Partial && p.partial && pose.position.x<0 && pose.position.y>-0.5,"it is %v at %v",p.state,pose.position)
         }
@@ -1110,8 +1110,8 @@ nav_test_agents :: proc(f:^Nav_Test,time:core.Time) {
 
 @(private)
 agents_test_step :: proc(f:^Nav_Test,late:Maybe(core.Place_Request)=nil,replay:=false) {
-    clear(&f.nav_events.queue.items) // the log of a tick, as its readers are handed it
-    clear(&f.loco_events.queue.items)
+    clear(&f.nav_events.items) // the log of a tick, as its readers are handed it
+    clear(&f.loco_events.items)
     time:=core.Time{tick=f.tick,seconds=f64(f.tick)/60,dt=1.0/60,playing=true,resimulating=replay}
     f.tick+=1
     nav_test_settle(f)
@@ -1599,7 +1599,7 @@ an_agent_that_arrives_far_appears_when_its_section_loads :: proc(t:^testing.T) {
     told:=false
     for _ in 0..<60*10 {
         agents_test_step(f)
-        for event in f.nav_events.queue.items {told|=event.kind==.Arrived && event.entity==walker}
+        for event in f.nav_events.items {told|=event.kind==.Arrived && event.entity==walker}
         if !core.entity_off(&f.entities,walker) {break}
     }
     testing.expect(t,!core.entity_off(&f.entities,walker) && told)
@@ -1720,7 +1720,7 @@ agents_test_travel :: proc(f:^Nav_Test,e:core.Entity,seconds:int) -> (arrived:bo
         agents_test_step(f)
         c,_:=core.get(&f.loco_states,e)
         if int(c.mode)<16 {modes+={int(c.mode)}}
-        for event in f.nav_events.queue.items {if event.entity==e && event.kind==.Crossed {append(&crossed,event.link)}}
+        for event in f.nav_events.items {if event.entity==e && event.kind==.Crossed {append(&crossed,event.link)}}
         p,_:=core.get(&f.paths,e)
         failed||=p.state==.Failed
         if p.state==.Arrived || p.state==.Arrived_Partial {return !p.partial,modes,crossed,failed}
@@ -1810,7 +1810,7 @@ an_agent_no_class_holds_fails_and_says_so_once :: proc(t:^testing.T) {
     failed:=0
     for _ in 0..<3 {
         agents_test_step(f)
-        for event in f.nav_events.queue.items {if event.entity==e && event.kind==.Failed {failed+=1}}
+        for event in f.nav_events.items {if event.entity==e && event.kind==.Failed {failed+=1}}
     }
     p,_:=core.get(&f.paths,e)
     testing.expect(t,p.state==.Failed && failed==1)
@@ -2394,7 +2394,7 @@ an_agent_arrives_once_at_the_end_of_a_way_longer_than_its_corridor :: proc(t:^te
     arrivals:=0
     for _ in 0..<60*25 {
         agents_test_step(f)
-        for event in f.nav_events.queue.items {if event.entity==e && event.kind==.Arrived {arrivals+=1}}
+        for event in f.nav_events.items {if event.entity==e && event.kind==.Arrived {arrivals+=1}}
     }
     pose,_:=core.get(&f.worlds,e)
     p,_:=core.get(&f.paths,e)

@@ -84,10 +84,10 @@ test_game_context :: proc(t:^testing.T,ctx:^Context,s:^Test_Game,font:=false) {
     ctx.game={
         user=s,
         texts=&s.texts,language=TEST_LANGUAGE,
-        action=proc(user:rawptr,action:u64) -> (down,pressed:bool) {
+        action=proc(user:rawptr,action:u64) -> (down,pressed:bool,held:f32) {
             s:=cast(^Test_Game)user
             if action!=base.name_hash("use") {return}
-            return s.held,s.pressed
+            return s.held,s.pressed,0
         },
         sound=proc(user:rawptr,id:base.Asset_Id) {(cast(^Test_Game)user).sounds+=1},
         texture=proc(user:rawptr,id:base.Asset_Id) -> Quad {return {.Image,u32(id[0]),{0,0,1,1}}},

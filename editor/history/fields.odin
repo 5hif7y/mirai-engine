@@ -20,7 +20,15 @@ saved_fields :: proc(world:^core.World_Info,type:^runtime.Type_Info,allocator:=c
 @(private)
 field_ranges :: proc(world:^core.World_Info,info:^runtime.Type_Info,saved:bool,allocator:runtime.Allocator,error:^runtime.Allocator_Error) -> [][2]int {
     walk :: proc(s:^serial.Schema,type:serial.Type_Index,at:int,saved:bool,out:[][2]int,index:^int) {
-        if s.types[type].kind!=.Struct {
+        // Edits to separate records in a fixed array can belong to different authors.
+        item:=s.types[type]
+        if item.kind==.Array && s.types[item.elem].kind==.Struct {
+            for i in 0..<item.count {
+                walk(s,item.elem,at+int(i*s.types[item.elem].size),saved,out,index)
+            }
+            return
+        }
+        if item.kind!=.Struct {
             if saved && s.types[type].size>0 {
                 if out!=nil {out[index^]={at,int(s.types[type].size)}}
                 index^+=1

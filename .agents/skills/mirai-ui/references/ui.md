@@ -116,6 +116,11 @@ the same units. `Menu_Item.letter_spacing` applies to its label and the width it
   `Luminance` cuts the node's fill and gradient; its drop shadow is the same mask, blurred through a
   coarser mip. Nine-slices, host quads and programs draw as plain images.
 
+The [display effects](../../../../docs/game/ui/display-effects.md) use the ordinary
+`program` and four finite `program_values` slots. A programmed Box or Image reads a normalized
+first slot from a numeric expression in `bind_value` or a Value animation. A Box used as a drag
+source or drop target keeps its payload binding. The resolved look is local to each node copy.
+
 ### Screen composition
 
 `Box.layer` (`Layer_Style`, `composition_begin`/`_end`) isolates subtrees in transparent surfaces
@@ -255,6 +260,19 @@ including the pre-layout container query size, and evaluates bindings against th
 packed values and component locals. Its results borrow temporary memory and the live instance.
 Keep formatting and diagnostic traversal out of the frame loop.
 
+`mirai ui audit [project] [--sizes 1280x720,1440x900,1920x1080] [--json]` uses the same
+compiled game types as `ui check`. It lays out each document on the CPU with source-language
+text, built-in fonts and default binding values. It opens hidden roots and Switcher paths,
+visiting each page with its ancestors selected and independent switches on their first page.
+It inspects the first item of a list. Errors exit nonzero. Duplicate labels and low contrast
+against known fills are warnings. Check `frames[].pages` and `checked` for coverage.
+
+Use `mirai rpc ui.audit` during Play for actual values, visibility, fonts and the current
+viewport. It inspects the last completed frame in layout units without changing pages or
+advancing time. Check `problems` for GUI reports including failed bindings. `ui.audit_frame`
+requires the same id scope as `tree_build`. Only call `ui.audit_sweep` on disposable offline
+trees and instances because it overrides page selection and visibility.
+
 - **Controls** commit validated changes through `Bind_Host.edit` before game event delivery.
   Keep the original offset and field index across packing. Read-only ancestors, records,
   table rows and entity hops prevent automatic edits. The host checks remote ownership.
@@ -279,10 +297,15 @@ Keep formatting and diagnostic traversal out of the frame loop.
   or hyphens, as in `@inventory.count.'Green Tea-II'`. The provider lists paths for the picker,
   and the offline check rejects missing or ambiguous rows when project records are available.
   `tree_values_refresh` copies only stamped/visibly-changed fields (thresholded by decimals/pixels).
+  A Prompt takes either a static `action` or a text/enum `bind_action` path. Empty names collapse
+  it. A positive `hold` in seconds shows progress from the same action on the active input device.
+  `mirai ui check` resolves static actions after widget expansion, including Button actions shown
+  by Action_Bar and literal Rich_Text prompt tags, against the project's `@(actions)` declarations.
   Supports locale numbers, times, CLDR plurals, `Localized` `.strings` keys, `Collapsed`/
   `Invisible`, action `Button`s, `Action_Bar`, `Prompt`, `Rich_Text` tags, and `ui.Game_Source`.
 - **Expressions (`tree_expr.odin`):** compile predicates, displayed text, read-only values and
-  template operands into a flat postfix program at instance creation. Direct fields use the
+  template operands into a flat postfix program at instance creation. `bind_variant` accepts text
+  or enum results, including `Ship.hull < 0.2 ? 'danger' : 'normal'`. Direct fields use the
   same parser and keep their typed offsets. Every operand registers its own range. The frame
   stack is bounded by parser depth. Each slot caches visibility, selection and disabled predicates.
   The same dirty ranges that invalidate formatted text invalidate dependent predicates, including
@@ -290,6 +313,13 @@ Keep formatting and diagnostic traversal out of the frame loop.
   A zero divisor yields zero. `Bind_Host.record_type` resolves
   the row schema, `record` returns a row and stamp, and `localize` resolves `t(key)` with a stamp
   for language and table changes. Its user must outlive the instance.
+- **Reactive animations:** In `events`, map `on_change`, `on_decrease` and `on_increase` to clip
+  names. A direction takes precedence over the generic change. Each visible copy compares its
+  numeric `bind_value` with its preceding sample, skipping initial display. Set `bind_watch` to
+  watch another expression, e.g. `Ship.hull < 0.2` with `on_increase` for entering danger.
+  Reactive `value` keys from 0 to 1 interpolate the displayed sample toward the new sample.
+  An interrupted transition continues from its displayed value. A finished clip releases its
+  overrides. Visibility and click clips retain their absolute keys.
 - **Local state (`tree_state.odin`, `pages.odin`):** The tree stores scalar declarations in `states`
   and button assignments in `sets`. Linking relocates set ranges and declaration scopes.
   Each referenced `$name` has a region and preallocated values per component copy. Keyed lists
@@ -363,12 +393,23 @@ the array unless it supplies one.
 
 Use `ui.binding_accepts` for field compatibility in both the path picker and runtime.
 
+### World markers and button signals
+
+- `WorldMarker` takes exactly one entity or world point. `Game_Source.marker` resolves it against
+  the current player view. Keep its screen live across camera and transform changes. Project in
+  camera-relative coordinates and intersect the inset viewport before dividing by clip w.
+  See [world markers](../../../../docs/game/ui/feedback.md#world-markers).
+- A Button's `Clicked` event captures the bound target of its list item. `engine/gui` checks
+  the handle and queues the [signal](../../../../docs/game/ui/feedback.md#button-signals).
+  An absent binding uses the screen's bound entity. A bound null handle sends nothing.
+
 ### World panels
 
 `world_panel` opens a 3D surface (`Frame.placements`, meter or constant screen-point sizing,
 optional `Billboard`). `Input.ray` hit-tests nearest non-occluded (`depth_test`, `World_Ray.scene`)
 panel when no screen widget captures pointer; `offscreen` panels render to texture
-(`world_panel_aim`). No nesting or tooltips.
+(`world_panel_aim`). `Input.center_aim` routes an unplaced scripted pointer or captured mouse
+through the view center while preserving button edges. No nesting or tooltips.
 
 ## Known limits
 

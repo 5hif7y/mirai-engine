@@ -337,7 +337,7 @@ The rays of abilities are judged this way by themselves, hit zones included: the
 
 ## Connection events
 
-`Net_Connections.events` (`core.Events`) delivers `Connected`, `Disconnected` (with reason), and
+`Net_Connections.items` delivers `Connected`, `Disconnected` (with reason), and
 server `Entered` (ready for world messages, on join and after scene change) once per tick at
 `net_tick_head`. Same cadence for `core.Net_Messages`; replayed ticks replay their original
 messages.

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:net"
 import "core:os"
 import "core:strconv"
+import "core:strings"
 import "core:time"
 import "mirai:kai"
 import wire "mirai:net"
@@ -13,6 +14,7 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [-
                "[--public host:port] [--open [--open-quota <bytes>]] [--max-orgs N] "+
                "[--play-port N] [--http-addr <host:port>] [--web-root <dir>] "+
                "[--public-play <host:port>] [--trusted-proxy <ip>] [--release-open] "+
+               "[--r2-endpoint URL --r2-bucket NAME [--r2-region REGION] [--r2-prefix PATH]] "+
                "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
                "[--release-allow <key_hex>] [--release-max-bytes <bytes>] "+
                "[--release-quota <bytes>] [--reclaim] | kai serve --verify [--root <folder>]"
@@ -25,14 +27,19 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [-
 // secret, which `mirai kai org new --operator` takes while the server is not
 // --open. With --verify it starts no server: it checks what one left under
 // the root (server_verify), a line for each problem, and ends with 1 when
-// there is any; it reads the root and nothing a running server is told, so
-// it takes --root alone. With --reclaim its sweeps take the bytes of what
+// there is any. It takes --root and the same storage options as the server.
+// With --reclaim its sweeps take the bytes of what
 // nothing names off the disk at once, but what an earlier process wrote
 // within store.GRACE, and it sweeps as it starts: what whoever runs it asks
 // once something big is reached by no ref. Without it a sweep rewrites only
 // the packs under half live.
 serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     options:Server_Options
+    cfg:=&options.s3
+    cfg.endpoint,_=os.lookup_env("MIRAI_R2_ENDPOINT",context.temp_allocator)
+    cfg.bucket,_=os.lookup_env("MIRAI_R2_BUCKET",context.temp_allocator)
+    cfg.region,_=os.lookup_env("MIRAI_R2_REGION",context.temp_allocator)
+    cfg.prefix,_=os.lookup_env("MIRAI_R2_PREFIX",context.temp_allocator)
     publishers:=make([dynamic]kai.Key,context.allocator)
     defer delete(publishers)
     public:string
@@ -62,8 +69,13 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         value:=args[k+1]
         k+=1
         ok:=true
-        served||=args[k-1]!="--root"
+        if strings.has_prefix(args[k-1],"--r2-") && value=="" {return usage(program)}
+        served||=args[k-1]!="--root" && !strings.has_prefix(args[k-1],"--r2-")
         switch args[k-1] {
+        case "--r2-endpoint": cfg.endpoint=value
+        case "--r2-bucket": cfg.bucket=value
+        case "--r2-region": cfg.region=value
+        case "--r2-prefix": cfg.prefix=value
         case "--root": options.root=value
         case "--key": options.key=value
         case "--host": options.host=value
@@ -112,11 +124,21 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         }
         if !ok {return usage(program)}
     }
+    if cfg^!={} {
+        cfg.access_key,_=os.lookup_env("MIRAI_R2_ACCESS_KEY_ID",context.temp_allocator)
+        cfg.secret_key,_=os.lookup_env("MIRAI_R2_SECRET_ACCESS_KEY",context.temp_allocator)
+        client:S3_Client
+        if !s3_init(&client,cfg^) {
+            fmt.eprintln("Invalid R2 endpoint, bucket, region, prefix or missing "+
+                         "MIRAI_R2_ACCESS_KEY_ID / MIRAI_R2_SECRET_ACCESS_KEY")
+            return 2
+        }
+    }
     if options.open_quota>0 && !options.open {return usage(program)}
     if options.root=="" {options.root=store_root!=""?store_root:"kai-server"}
     if verify {
         if served {return usage(program)}
-        problems:=server_verify(options.root,os.to_writer(os.stdout))
+        problems:=server_verify(options.root,os.to_writer(os.stdout),cfg^)
         fmt.printfln("%s kai serve --verify: %d problem%s under %s",program,problems,problems==1?"":"s",options.root)
         return problems>0?1:0
     }

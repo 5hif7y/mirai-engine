@@ -1,5 +1,6 @@
 package hub
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:time"
@@ -21,6 +22,9 @@ Object_Store :: struct {
     head:proc(data:rawptr,key:Object_Key) -> (size:i64,error:kai.Error),
     remove:proc(data:rawptr,key:Object_Key) -> kai.Error,
     size:proc(data:rawptr) -> (bytes:i64,error:kai.Error),
+    presign_get:proc(data:rawptr,key:Object_Key,expires_seconds:i64,
+                     allocator:=context.temp_allocator) -> (url:string,error:kai.Error),
+    close:proc(data:rawptr),
 }
 
 @(private)
@@ -149,4 +153,51 @@ staging_scan :: proc(sv:^Server,cutoff:i64=0) -> (bytes:i64,error:kai.Error) {
         sv.staged[key.owner]=usage
     }
     return
+}
+
+@(private)
+s3_release_key :: proc(c:^S3_Client,key:Object_Key) -> string {
+    return fmt.tprintf("%s/releases/%s-%s",c.cfg.prefix,id_text(key.owner),id_text(key.digest))
+}
+
+s3_objects :: proc(sv:^Server,cfg:S3_Config) -> (Object_Store,bool) {
+    if !s3_init(&sv.s3,cfg) {return {},false}
+    put :: proc(data:rawptr,key:Object_Key,staged:string) -> kai.Error {
+        c:=(^S3_Client)(data)
+        _=s3_request(c,"PUT",s3_release_key(c,key),file=staged) or_return
+        return os.remove(staged)==nil?.None:.Io
+    }
+    get :: proc(data:rawptr,key:Object_Key,offset:i64,out:[]u8) -> kai.Error {
+        c:=(^S3_Client)(data)
+        _=s3_request(c,"GET",s3_release_key(c,key),offset,out) or_return
+        return .None
+    }
+    head :: proc(data:rawptr,key:Object_Key) -> (i64,kai.Error) {
+        c:=(^S3_Client)(data)
+        return s3_request(c,"HEAD",s3_release_key(c,key))
+    }
+    remove :: proc(data:rawptr,key:Object_Key) -> kai.Error {
+        c:=(^S3_Client)(data)
+        _=s3_request(c,"DELETE",s3_release_key(c,key)) or_return
+        return .None
+    }
+    size :: proc(data:rawptr) -> (i64,kai.Error) {
+        return s3_bytes((^S3_Client)(data),"releases")
+    }
+    presign :: proc(data:rawptr,key:Object_Key,expires_seconds:i64,
+                    allocator:=context.temp_allocator) -> (string,kai.Error) {
+        c:=(^S3_Client)(data)
+        return s3_presign(c,s3_release_key(c,key),expires_seconds,allocator)
+    }
+    close :: proc(data:rawptr) {(^S3_Client)(data)^={}}
+    return {data=&sv.s3,put=put,get=get,head=head,remove=remove,size=size,
+            presign_get=presign,close=close},true
+}
+
+@(private)
+objects_open :: proc(sv:^Server,cfg:S3_Config) -> bool {
+    if cfg=={} {sv.objects=local_objects(sv);return true}
+    ok:bool
+    sv.objects,ok=s3_objects(sv,cfg)
+    return ok
 }

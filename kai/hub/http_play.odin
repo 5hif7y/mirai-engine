@@ -107,6 +107,7 @@ http_header :: proc(j:^Service_Job,status:int,mime:string,size:i64,extra:="") ->
     switch status {
     case 200: reason="OK"
     case 206: reason="Partial Content"
+    case 307: reason="Temporary Redirect"
     case 416: reason="Range Not Satisfiable"
     case 503: reason="Service Unavailable"
     case 403: reason="Forbidden"
@@ -302,6 +303,12 @@ http_download :: proc(j:^Service_Job,game:kai.Game_Id,suffix,byte_range:string) 
         if !valid {
             http_header(j,416,"application/octet-stream",0,
                         fmt.tprintf("Accept-Ranges: bytes\r\nContent-Range: bytes */%d\r\n",size))
+            return 0
+        }
+        if s.presign_get!=nil {
+            url,e:=s.presign_get(s.data,key,0)
+            if e!=.None {return 503}
+            http_header(j,307,"application/octet-stream",0,fmt.tprintf("Location: %s\r\n",url))
             return 0
         }
         h:=&j.sv.http

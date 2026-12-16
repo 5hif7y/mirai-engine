@@ -306,7 +306,7 @@ guest_tries_and_keeps_all_session_routes_for_play :: proc(t:^testing.T) {
     live_step(n)
     live_step(n)
     testing.expect_value(t,wire.host_stats(&gs.host).packets_sent,u64(4))
-    testing.expect(t,gs.host_addresses==[wire.CANDIDATES]wire.Address{gs.at,public,lan,v6})
+    testing.expect(t,gs.host_addresses==[wire.CANDIDATES]wire.Address{0=gs.at,1=public,2=lan,3=v6})
 }
 
 @(test)

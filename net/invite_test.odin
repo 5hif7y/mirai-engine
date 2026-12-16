@@ -36,14 +36,19 @@ invite_with_checksum :: proc(record:^[INVITE_RECORD_BYTES]u8) -> string {
 invitation_codes_round_trip_and_refuse_noncanonical_or_invalid_records :: proc(t:^testing.T) {
     lan,public:=address_ip4(192,168,1,20,27500),address_ip4(203,0,113,7,41000)
     key:=test_invited(test_key(0xa1b2c3d4e5f60718))
-    known:=Invitation{lan,public,{
+    v6:=Address{kind=.IP6,port=lan.port,ip={0=0x20,1=1,2=0x0d,3=0xb8,15=1}}
+    known:=Invitation{lan,public,v6,{
         public={
             0x85,0x20,0xf0,0x09,0x89,0x30,0xa7,0x54,0x74,0x8b,0x7d,0xdc,0xb4,0x3e,0xf7,0x5a,
             0x0d,0xbf,0x3a,0x0d,0x26,0x38,0x1a,0xf4,0xeb,0xa4,0xa9,0x8e,0xaa,0x9b,0x4e,0x6a,
         },
         secret=0xa1b2c3d4e5f60718,
     }}
-    KNOWN_CODE :: "AsCoARRrbMsAcQegKIUg8AmJMKdUdIt93LQ-91oNvzoNJjga9OukqY6qm05qobLD1OX2BxjoLQ"
+    _,old:=invite_decode(
+        "AsCoARRrbMsAcQegKIUg8AmJMKdUdIt93LQ-91oNvzoNJjga9OukqY6qm05qobLD1OX2BxjoLQ")
+    testing.expect_value(t,old,Invite_Error.Version)
+    KNOWN_CODE :: "A8CoARRrbMsAcQegKCABDbgAAAAAAAAAAAAAAAFrbIUg8AmJMKdUdIt93L" +
+                  "Q-91oNvzoNJjga9OukqY6qm05qobLD1OX2BxhqEQ"
     testing.expect_value(t,invite_encode(known,context.temp_allocator),KNOWN_CODE)
     known_decoded,known_error:=invite_decode(KNOWN_CODE)
     testing.expect_value(t,known_error,Invite_Error.None)
@@ -51,7 +56,8 @@ invitation_codes_round_trip_and_refuse_noncanonical_or_invalid_records :: proc(t
 
     alphabet:=base64.ENC_URL_TABLE
     for invitation in ([]Invitation{
-        {lan,public,key},{lan,{},{public=key.public,secret=1}},{{},public,{public=key.public,secret=max(u64)}},
+        {lan,public,v6,key},{lan,public,{},key},{{},{},v6,key},
+        {lan,{},{},{public=key.public,secret=1}},{{},public,{},{public=key.public,secret=max(u64)}},
     }) {
         code:=invite_encode(invitation,context.temp_allocator)
         if !testing.expect_value(t,len(code),INVITE_TEXT_BYTES) {return}
@@ -93,14 +99,17 @@ invitation_codes_round_trip_and_refuse_noncanonical_or_invalid_records :: proc(t
         }
     }
 
-    invitation:=Invitation{lan,public,key}
+    invitation:=Invitation{lan,public,{},key}
     code:=invite_encode(invitation,context.temp_allocator)
     record:[INVITE_RECORD_BYTES]u8
     _,err:=base64.decode_into_buf(record[:],code,base64.DEC_URL_TABLE,{.Strict,.No_Padding})
     if !testing.expect(t,err==nil) {return}
     for invalid in ([]struct{at,count:int,value:u8,error:Invite_Error}{
         {0,1,INVITE_VERSION+1,.Version},
-        {1,2*INVITE_ENDPOINT_BYTES,0,.Invalid},
+        {1,INVITE_KEY_AT-1,0,.Invalid},
+        {1,4,0,.Invalid},
+        {INVITE_IP6_AT,1,1,.Invalid},
+        {INVITE_KEY_AT-2,2,1,.Invalid},
         {5,2,0,.Invalid},
         {INVITE_SECRET_AT,8,0,.Invalid},
         {INVITE_SECRET_AT-1,1,key.public[KEY_BYTES-1]|0x80,.Invalid},
@@ -111,7 +120,7 @@ invitation_codes_round_trip_and_refuse_noncanonical_or_invalid_records :: proc(t
         testing.expect_value(t,refused,invalid.error)
     }
     for small in TEST_SMALL_ORDER {
-        bad:=Invitation{lan,public,{public=small,secret=7}}
+        bad:=Invitation{lan,public,{},{public=small,secret=7}}
         testing.expectf(t,!key_usable(&bad.key.public),"%v is usable",small)
         testing.expect(t,invite_encode(bad,context.temp_allocator)=="")
         wrong:=record
@@ -123,8 +132,10 @@ invitation_codes_round_trip_and_refuse_noncanonical_or_invalid_records :: proc(t
     high_bit:=key
     high_bit.public[KEY_BYTES-1]|=0x80
     for bad in ([]Invitation{
-        {lan,public,{public=key.public}},{{},{},key},{wide,{},key},{lan,{kind=.IP4,ip={0=1,1=2,2=3,3=4}},key},
-        {address_memory(1),{},key},{lan,public,high_bit},
+        {lan,public,{},{public=key.public}},{{},{},{},key},{wide,{},{},key},
+        {lan,{kind=.IP4,ip={0=1,1=2,2=3,3=4}},{},key},
+        {address_memory(1),{},{},key},{lan,public,{},high_bit},
+        {lan,public,lan,key},{lan,public,address_any6(123),key},
     }) {
         testing.expectf(t,invite_encode(bad,context.temp_allocator)=="","%v makes a code",bad)
     }
@@ -634,14 +645,14 @@ a_code_over_udp_reaches_the_host_at_either_of_its_addresses :: proc(t:^testing.T
     port:=int(server_socket.address.port)
     here,unreachable:=address_loopback(port),address_ip4(192,0,2,1,port) // a documentation address
     invited:=test_invited(key)
-    for invitation in ([2]Invitation{{here,unreachable,invited},{unreachable,here,invited}}) {
+    for invitation in ([2]Invitation{{here,unreachable,{},invited},{unreachable,here,{},invited}}) {
         reason,at,delivered:=attempt(t,server,&answers,invitation)
         testing.expectf(t,at==here && delivered,"%v: %v at %v, a message delivered: %v",invitation,reason,at,delivered)
     }
     other_secret,other_key:=invited,test_invited(test_key(0x2b3c4d5f))
     other_secret.secret+=1
     for wrong in ([2]Invite_Key{other_secret,other_key}) {
-        reason,_,delivered:=attempt(t,server,&answers,{here,{},wrong})
+        reason,_,delivered:=attempt(t,server,&answers,{here,{},{},wrong})
         testing.expect(t,reason==.Connect_Timeout && !delivered)
         testing.expectf(t,answers.all==0,"a wrong invitation was answered %d times",answers.all)
     }
@@ -662,7 +673,9 @@ the_address_on_the_network_is_the_routed_one :: proc(t:^testing.T) {
     invitation:=invite_make(key,27500)
     testing.expect(t,invitation.lan==lan && invitation.public.kind==.None && invitation.key==test_invited(key))
     mapping:=Port_Mapping{status={phase=.Mapped,method=.PCP,external=address_ip4(8,8,8,8,37500)}}
+    before:=invitation.ipv6
     invitation=invite_make(key,27500,&mapping)
+    testing.expect_value(t,invitation.ipv6,before)
     testing.expect(t,invitation.lan==lan && invitation.public==mapping.status.external)
 }
 

@@ -82,7 +82,17 @@ a_client_goes_on_with_the_candidate_that_accepts :: proc(t:^testing.T) {
     client:=test_host(&w,{mode=.Client})
     testing.expect_value(t,host_connect(client),Error.Invalid)
     testing.expect_value(t,host_connect(client,{}),Error.Invalid)
-    testing.expect_value(t,host_connect(client,address_memory(1),address_memory(2),address_memory(3),address_memory(4),address_memory(5)),Error.Invalid)
+    testing.expect_value(t,host_connect(client,address_any6(7),address_loopback(0)),Error.Invalid)
+    targets:[ROUTE_CAPACITY+3]Address
+    for &a,i in targets[:ROUTE_CAPACITY+1] {a=address_loopback(i+1)}
+    targets[ROUTE_CAPACITY+1]=targets[0]
+    testing.expect_value(t,host_connect(client,..targets[:]),Error.None)
+    host_update(client,0)
+    host_poll(client)
+    testing.expect_value(t,host_stats(client).routes,Route_Diagnostics{
+        collected=ROUTE_CAPACITY,overflow=CANDIDATES,ipv4=ROUTE_CAPACITY,
+        truncated=1,duplicates=1,invalid=1,
+    })
 }
 
 // A second route to the same invited server presents the Initiate from another address.

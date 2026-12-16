@@ -8,12 +8,8 @@ import "core:hash"
 import "core:mem"
 import cnet "core:net"
 
-// Invitation codes. What a host gives others so they join it without seeing
-// an address: where it is, as ICE gathers a host and a reflexive candidate
-// (its IPv4 address on its network and the one its router mapped, each with
-// its port), the key s its connections are made against and the secret that
-// lets in (secure.odin). Its unpadded Base64url record holds the version,
-// both endpoints, the full public key and secret, and their CRC-16.
+// Unpadded Base64url record with version, LAN and public IPv4, IPv6, the host public
+// key, the admission secret and CRC-16. Absent endpoints are all zeroes.
 //
 // Holding the code is what lets in: an Initiate opens only for the holder of
 // s and only if its sender knew s and the secret, and nobody can try secrets
@@ -33,8 +29,9 @@ Invite_Key :: struct {
 }
 
 Invitation :: struct {
-    lan:Address,    // the host on its network; none when only the mapped one reaches it
+    lan:Address,    // IPv4 on the host network
     public:Address, // where its router mapped its port; none without a mapping
+    ipv6:Address,   // direct IPv6
     key:Invite_Key, // without private
 }
 
@@ -50,9 +47,9 @@ Invite_Error :: enum u8 {
 
 INVITE_TEXT_BYTES :: (INVITE_RECORD_BYTES*8+5)/6
 
-@(private) INVITE_VERSION :: 2
-@(private) INVITE_ENDPOINT_BYTES :: 6
-@(private) INVITE_KEY_AT :: 1+2*INVITE_ENDPOINT_BYTES
+@(private) INVITE_VERSION :: 3
+@(private) INVITE_IP6_AT :: 1+2*6
+@(private) INVITE_KEY_AT :: INVITE_IP6_AT+18
 @(private) INVITE_SECRET_AT :: INVITE_KEY_AT+KEY_BYTES
 @(private) INVITE_CHECK_AT :: INVITE_SECRET_AT+8
 @(private) INVITE_RECORD_BYTES :: INVITE_CHECK_AT+2
@@ -76,10 +73,11 @@ invite_key_from :: proc(private:^Key,secret:u64) -> (key:Invite_Key) {
     return
 }
 
-// The invitation of a host serving on port with key: its address on its
-// network and, once the router mapped the port, the mapped one.
-invite_make :: proc(key:Invite_Key,port:int,mapping:^Port_Mapping=nil) -> Invitation {
+// Discover addresses only when creating or refreshing a code.
+invite_make :: proc(key:Invite_Key,port:int,mapping:^Port_Mapping=nil,ipv6:=true) -> Invitation {
+    if port<=0 || port>65535 {return {}}
     invitation:=Invitation{lan=address_lan(port),key={public=key.public,secret=key.secret}}
+    if ipv6 {invitation.ipv6=address_global6(port)}
     if mapping!=nil {
         if status:=mapping_poll(mapping);status.phase==.Mapped && status.external.kind==.IP4 && status.external!=invitation.lan {invitation.public=status.external}
     }
@@ -92,19 +90,39 @@ invite_key_valid :: proc(key:Invite_Key) -> bool {
     return key.secret!=0 && public[KEY_BYTES-1]&0x80==0 && key_usable(&public)
 }
 
-// The code of an invitation; empty when an address is neither none nor IPv4
-// with a port, both are none, the secret is zero or the key leaves nothing secret.
+// Add an invitation after any manual destinations. The code carries the mapped endpoint
+// independently of the protocol that obtained it.
+invite_routes :: proc(r:^Route_Collector,invite:Invitation) {
+    if invite.lan.kind!=.None {route_add(r,{invite.lan,.Lan})}
+    if invite.public.kind!=.None {route_add(r,{invite.public,.Mapped_Ip4})}
+    if invite.ipv6.kind!=.None {route_add(r,{invite.ipv6,.Global_Ip6})}
+}
+
+@(private)
+invite_addresses_valid :: proc(invite:Invitation) -> bool {
+    any_present:=false
+    for a,i in ([3]Address{invite.lan,invite.public,invite.ipv6}) {
+        if a.kind==.None {continue}
+        if a.kind!=(i==2?Address_Kind.IP6:Address_Kind.IP4) ||
+           a.zone!=0 || route_normalize(a)!=a {return false}
+        any_present=true
+    }
+    return any_present
+}
+
 invite_encode :: proc(invitation:Invitation,allocator:=context.allocator) -> string {
-    if invitation.lan.kind==.None && invitation.public.kind==.None {return ""}
+    if !invite_addresses_valid(invitation) {return ""}
     record:[INVITE_RECORD_BYTES]u8
     record[0]=INVITE_VERSION
-    for address,i in ([2]Address{invitation.lan,invitation.public}) {
-        address:=address
-        if address.kind==.None {continue}
-        if address.kind!=.IP4 || address.port==0 {return ""}
-        at:=1+i*INVITE_ENDPOINT_BYTES
-        copy(record[at:at+4],address.ip[:4])
-        endian.unchecked_put_u16be(record[at+4:at+6],address.port)
+    at:=1
+    for address,i in ([3]Address{invitation.lan,invitation.public,invitation.ipv6}) {
+        size:=i==2?16:4
+        if address.kind!=.None {
+            ip:=address.ip
+            copy(record[at:at+size],ip[:size])
+            endian.unchecked_put_u16be(record[at+size:],address.port)
+        }
+        at+=size+2
     }
     if !invite_key_valid(invitation.key) {return ""}
     public:=invitation.key.public
@@ -118,25 +136,32 @@ invite_encode :: proc(invitation:Invitation,allocator:=context.allocator) -> str
 
 // The invitation of a code, or why it is not one.
 invite_decode :: proc(text:string) -> (invitation:Invitation,error:Invite_Error) {
-    if len(text)!=INVITE_TEXT_BYTES {return {},.Length}
+    if len(text)>INVITE_TEXT_BYTES {return {},.Length}
     record:[INVITE_RECORD_BYTES]u8
-    if _,err:=base64.decode_into_buf(record[:],text,base64.DEC_URL_TABLE,{.Strict,.No_Padding});err!=nil {
-        return {},.Character
+    bytes,err:=base64.decode_into_buf(record[:],text,base64.DEC_URL_TABLE,{.Strict,.No_Padding})
+    if len(text)!=INVITE_TEXT_BYTES {
+        // A complete, shorter record from another version is not a copying error.
+        n:=len(bytes)-2
+        if err==nil && n>0 && bytes[0]!=INVITE_VERSION &&
+           hash.crc16_ccitt_0x1021(bytes[:n])==endian.unchecked_get_u16be(bytes[n:]) {
+            return {},.Version
+        }
+        return {},.Length
     }
+    if err!=nil || len(bytes)!=len(record) {return {},.Character}
     check:=hash.crc16_ccitt_0x1021(record[:INVITE_CHECK_AT])
     if endian.unchecked_get_u16be(record[INVITE_CHECK_AT:])!=check {return {},.Check}
     if record[0]!=INVITE_VERSION {return {},.Version}
-    for address,i in ([2]^Address{&invitation.lan,&invitation.public}) {
-        at:=1+i*INVITE_ENDPOINT_BYTES
-        ip:=record[at:at+4]
-        port:=endian.unchecked_get_u16be(record[at+4:at+6])
-        if port==0 {
-            if ip[0]|ip[1]|ip[2]|ip[3]!=0 {return {},.Invalid}
-            continue
-        }
-        address^=address_ip4(ip[0],ip[1],ip[2],ip[3],int(port))
+    at:=1
+    for address,i in ([3]^Address{&invitation.lan,&invitation.public,&invitation.ipv6}) {
+        size:=i==2?16:4
+        copy(address.ip[:size],record[at:at+size])
+        address.port=endian.unchecked_get_u16be(record[at+size:])
+        at+=size+2
+        if address.port==0 && address.ip=={} {continue}
+        address.kind=i==2?.IP6:.IP4
     }
-    if invitation.lan.kind==.None && invitation.public.kind==.None {return {},.Invalid}
+    if !invite_addresses_valid(invitation) {return {},.Invalid}
     key:=&invitation.key
     copy(key.public[:],record[INVITE_KEY_AT:INVITE_SECRET_AT])
     key.secret=endian.unchecked_get_u64be(record[INVITE_SECRET_AT:INVITE_CHECK_AT])
@@ -149,7 +174,7 @@ invite_error_text :: proc(error:Invite_Error) -> string {
     switch error {
     case .None:      return ""
     case .Character: return "an invitation uses unpadded Base64url. Copy the code exactly"
-    case .Length:    return "an invitation has 74 characters. Copy the whole code again"
+    case .Length:    return "the invitation length is wrong. Copy the whole code again"
     case .Check:     return "the invitation checksum failed. Copy the code again"
     case .Version:   return "the host and guest need the same version of Mirai"
     case .Invalid:   return "the invitation data is invalid. Ask the host for a new code"

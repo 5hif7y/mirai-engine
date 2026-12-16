@@ -124,6 +124,12 @@ UDP_BUFFER_BYTES :: 4<<20 // asked for the receive and send buffers of a socket
 // waker: a socket on 127.0.0.1 that wake sends a byte to, so that wait returns.
 Udp :: struct {socket,waker:cnet.UDP_Socket,open,dual:bool,address:Address,waker_endpoint:cnet.Endpoint}
 
+// Prefer one dual-stack socket but keep IPv4 usable on systems without IPv6.
+udp_open_any :: proc(u:^Udp,port:int) -> bool {
+    if port<0 || port>65535 {return false}
+    return udp_open(u,address_any6(port)) || udp_open(u,address_ip4(0,0,0,0,port))
+}
+
 // Binds a non-blocking socket. Port 0 lets the system choose; u.address holds the result. Bound to
 // address_any6 the socket is dual-stack: IPv4 peers reach it too and appear with IPv4 addresses.
 udp_open :: proc(u:^Udp,bind:Address) -> bool {

@@ -76,7 +76,7 @@ Checked_Key :: struct {address:store.Hash,level:i8}
 // counts them. A ref is charged with what the refs before it did not reach:
 // its line names the first object of it that is missing or does not read, and
 // says how many more are not whole.
-server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
+server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{}) -> (problems:int) {
     v:=Verify{out=out}
     sv:=&v.sv
     sv.allocator,sv.root=context.allocator,root
@@ -100,7 +100,15 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
     missing:=sv.accounts.db==nil
     if !accounts_ok {problem(&v,"accounts.db missing or failed integrity check")}
     accounts_close(&sv.accounts)
-    verify_releases(&v)
+    if !objects_open(sv,cfg) {
+        problem(&v,"invalid R2 configuration")
+    } else {
+        defer if sv.objects.close!=nil {sv.objects.close(sv.objects.data)}
+        if cfg!={} {
+            if _,e:=s3_usage(&sv.s3);e!=.None {problem(&v,"cannot list R2 storage (%v)",e)}
+        }
+        verify_releases(&v)
+    }
     verify_matches(&v)
     places:=make([dynamic]Verify_Place,sv.allocator)
     defer delete(places)
@@ -325,7 +333,6 @@ pause_stop :: proc(sv:^Server) {
 @(private)
 verify_releases :: proc(v:^Verify) {
     sv:=&v.sv
-    sv.objects=local_objects(sv)
     b:=sv.backing
     names,e:=b.list(b.data,authority.RELEASE_PREFIX,context.temp_allocator)
     if e!=.None {problem(v,"release documents do not list");return}

@@ -44,6 +44,7 @@ CACHE_NAMESPACE :: "cache"
 KEY_FILE :: "key" // under the root, where the server's secrets are while options.key names no file
 
 Server_Options :: struct {
+    s3:S3_Config,
     http_addr,web_root:string,
     public_play:string,
     play_port:int, // 0: disabled, -1: choose a free TCP port
@@ -83,6 +84,7 @@ Server :: struct {
     options:Server_Options,
     root:string,
     objects:Object_Store,
+    s3:S3_Client,
     release_lock:sync.Mutex, // staging files and release_used
     sealing:map[Object_Key]bool,
     staged:map[kai.Key]Stage_Usage,
@@ -118,7 +120,6 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
        options.public_play!="" && !wire.play_service_valid(options.public_play) {
         return "invalid --play-port or --public-play address",false
     }
-    sv.objects=local_objects(sv)
     if options.release_max_bytes<0 || options.release_max_bytes>kai.RELEASE_BYTES_MAX ||
        options.release_quota<0 {return "invalid release byte limit",false}
     if options.release_max_bytes==0 {sv.options.release_max_bytes=2<<30}
@@ -135,6 +136,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         server_free(sv)
         return why,false
     }
+    if !objects_open(sv,options.s3) {return fail(sv,"invalid R2 configuration")}
     if why:=server_secrets(sv);why!="" {return fail(sv,why)}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
     if !accounts_open(&sv.accounts,sv.root) {
@@ -350,6 +352,7 @@ server_free :: proc(sv:^Server) {
     delete(sv.orgs)
     delete(sv.senders)
     delete(sv.sealing)
+    if sv.objects.close!=nil {sv.objects.close(sv.objects.data)}
     delete(sv.staged)
     accounts_close(&sv.accounts)
     delete(sv.members)

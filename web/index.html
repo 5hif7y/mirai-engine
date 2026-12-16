@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Mirai Games</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/play.js"></script>
+</head>
+<body>
+  <header>
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+      <path fill="currentColor" d="M0 27 10 5h5l2 8 6-8h6l3 22h-7l-1-12-8 11-4-11-5 12Z"/>
+    </svg>
+    Mirai <span>Games</span>
+  </header>
+  <main>
+    <div id="kind">Mirai / Kai</div>
+    <h1 id="name">Play a game</h1>
+    <noscript>Enable JavaScript to check the release and host before downloading.</noscript>
+    <section id="details" hidden>
+      <dl>
+        <dt>Game ID</dt><dd id="game"></dd>
+        <dt>Publisher</dt><dd id="publisher"></dd>
+        <dt>Release</dt><dd id="version"></dd>
+      </dl>
+      <section id="match" hidden>
+        <h2 id="host"></h2>
+        <p id="policy"></p>
+        <p id="routes"></p>
+        <p>Only the native UDP handshake can confirm a direct connection.
+          If it fails, try another host or a reachable dedicated server.</p>
+      </section>
+      <label for="target">Platform</label>
+      <select id="target">
+        <option value="">Choose a platform</option>
+        <option value="linux_x86_64">Linux · x86-64</option>
+        <option value="windows_x86_64">Windows · x86-64</option>
+        <option value="darwin_arm64">macOS · Apple silicon</option>
+      </select>
+      <p id="size"></p>
+      <div id="guest" hidden>
+        <label for="nickname">Guest name</label>
+        <input id="nickname" maxlength="32" placeholder="Guest" autocomplete="off">
+      </div>
+    </section>
+    <p id="status" role="status">Checking availability…</p>
+    <div class="actions">
+      <button id="download" hidden>Download game</button>
+      <button id="renew" class="secondary" hidden>Get code only</button>
+      <button id="retry" class="secondary" hidden>Retry</button>
+    </div>
+    <section id="admission" hidden>
+      <label for="code">Your join code</label>
+      <textarea readonly id="code" rows="3" spellcheck="false"></textarea>
+      <button id="copy" class="secondary">Copy join code</button>
+      <p id="copied" role="status"></p>
+    </section>
+    <section id="install" hidden>
+      <h2>Verify the download</h2>
+      <p>Compare the output of this command with the BLAKE3 digest below.</p>
+      <code id="command"></code>
+      <code id="digest"></code>
+      <p>Run native software only if you trust its publisher.
+        A matching digest confirms the file contents, not the safety of the game.</p>
+      <h2>Play this version</h2>
+      <p>Extract the MREL archive into a new folder and open <strong id="entry"></strong>.</p>
+      <p id="paste" hidden>Choose <strong>Paste and join</strong> in the game.
+        Joining is checked again there. No seat is held while you download.
+        Already installed this version? Use <strong>Get code only</strong> for a fresh code.</p>
+    </section>
+  </main>
+</body>
+</html>

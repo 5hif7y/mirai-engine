@@ -1,0 +1,138 @@
+"""Check the public landing contract and exercise both routes without a live hub."""
+
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+import pytest
+
+
+WEB = Path(__file__).resolve().parents[2] / "web"
+HTML = (WEB / "index.html").read_text()
+JS = (WEB / "play.js").read_text()
+CADDY = (WEB / "Caddyfile.example").read_text()
+
+
+def test_public_routes_and_private_codes():
+    assert '/play.js' in HTML and '/styles.css' in HTML
+    assert '/api/v1/play/' in JS and '/api/v1/games/' in JS
+    assert '/releases/' in JS and '/artifacts/' in JS and '/join' in JS
+    assert 'navigator.clipboard.writeText(join_code)' in JS
+    assert 'clipboard.read' not in JS
+    assert 'readonly id="code"' in HTML and "Copy join code" in HTML
+    assert "Paste and join" in HTML and "BLAKE3" in HTML
+    assert "no-referrer" in HTML
+    assert not re.search(r"localStorage|sessionStorage|innerHTML|console\.", JS)
+    assert "link.download = filename(game)" in JS
+    name = JS.split("function filename(game) {")[1].split("\n}")[0]
+    assert "game.game_id" in name and "game.release_id" in name
+    assert not re.search("invite|token|code|playPath|location", name, re.I)
+    for target in ("linux_x86_64", "windows_x86_64", "darwin_arm64"):
+        assert target in HTML
+    for hint in ("has_ipv4", "has_ipv6", "has_mapped"):
+        assert hint in JS
+
+
+def test_caddy_skips_invite_logs_and_proxies_only_the_api():
+    assert "handle /api/*" in CADDY and "reverse_proxy 127.0.0.1:8080" in CADDY
+    assert "@invites path /play/* /api/v1/play/*" in CADDY
+    assert "log_skip @invites" in CADDY
+    assert "request>headers>Referer delete" in CADDY
+    assert "/games/* /play/*" in CADDY and "rewrite * /index.html" in CADDY
+    assert "auto_https off" not in CADDY
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="JavaScript runtime unavailable")
+@pytest.mark.parametrize("route", ["games", "play"])
+def test_download_admission_and_retry(route):
+    script = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const nodes = {};
+const downloads = [], requests = [], copies = [];
+const lookup = id => nodes[id] ??= {
+  value: "", hidden: true, select() { this.selected = true; }
+};
+const route = process.argv[1];
+const token = "c".repeat(64);
+const game_id = "a".repeat(32);
+const release_id = "b".repeat(32);
+const endpoint = route === "play" ? "/play/" + token : "/games/" + game_id;
+const game = {
+  game_id, release_id, publisher: "Studio", active: true, guests_allowed: true,
+  joining_open: true, current_players: 1, max_players: 2, route_hints: {has_ipv6:true},
+  artifacts: [{target:"linux_x86_64", size:1234, digest:"d".repeat(64), entry:"Pilot"}]
+};
+let ended = false, deny = true;
+const context = {
+  location: {pathname:endpoint}, crypto: require("node:crypto").webcrypto, TextEncoder,
+  setTimeout: () => 1, clearTimeout: () => {},
+  navigator: {platform:"Linux x86_64", clipboard:{async writeText(code) {
+    copies.push(code);
+    if (deny) throw Error("denied");
+  }}},
+  document: {getElementById:lookup, createElement: () => ({
+    click() { downloads.push([this.href, this.download]); }
+  })},
+  async fetch(path, options) {
+    requests.push(path);
+    assert.equal(options.cache, "no-store");
+    if (options.method === "POST") {
+      assert.equal(path, "/api/v1" + endpoint + "/join");
+      const body = JSON.parse(options.body);
+      assert.match(body.guest_key, /^[a-f0-9]{64}$/);
+      assert.equal(body.guest_name, "Guest");
+      return {ok:true, json:async () => ({game_id,release_id,join_code:"secret",
+        expires_at:Math.floor(Date.now()/1000)+30})};
+    }
+    assert.equal(path, "/api/v1" + endpoint);
+    return {ok:!ended,status:404,json:async () => structuredClone(game)};
+  }
+};
+vm.runInNewContext(require("node:fs").readFileSync("play.js","utf8"),context);
+(async () => {
+  await new Promise(setImmediate);
+  assert.equal(requests.length,1);
+  assert.equal(downloads.length,0);
+  assert.equal(nodes.download.hidden,false);
+  nodes.target.value = "windows_x86_64";
+  nodes.target.onchange();
+  assert.equal(nodes.download.hidden,true);
+  nodes.target.value = "linux_x86_64";
+  nodes.target.onchange();
+  await nodes.download.onclick();
+  assert.deepEqual(downloads, [[
+    "/api/v1/games/"+game_id+"/releases/"+release_id+"/artifacts/linux_x86_64",
+    "mirai-"+game_id+"-"+release_id+"-linux_x86_64.mrel"
+  ]]);
+  if (route === "games") {
+    assert.deepEqual(copies,[]);
+    assert.equal(requests.length,2);
+    return;
+  }
+  assert.deepEqual(copies,["secret"]);
+  assert.equal(nodes.admission.hidden,false);
+  assert.equal(nodes.code.selected,true);
+  assert.equal(nodes.code.value,"secret");
+  deny = false;
+  await nodes.copy.onclick();
+  await nodes.renew.onclick();
+  assert.equal(copies.length,3);
+  game.current_players = 2;
+  await nodes.download.onclick();
+  assert.equal(nodes.download.hidden,true);
+  assert.match(nodes.status.textContent,/full/);
+  game.current_players = 1;
+  game.guests_allowed = false;
+  await nodes.retry.onclick();
+  assert.match(nodes.status.textContent,/disabled/);
+  ended = true;
+  await nodes.retry.onclick();
+  assert.match(nodes.status.textContent,/revoked/);
+  assert.equal(nodes.code.value,"");
+  assert.equal(downloads.length,1);
+  assert.equal(requests.filter(s => s.endsWith("/join")).length,2);
+})().catch(e => { console.error(e); process.exitCode=1; });
+"""
+    subprocess.run(["node", "-e", script, route], check=True, cwd=WEB, timeout=10)

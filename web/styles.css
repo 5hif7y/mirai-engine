@@ -1,0 +1,68 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #f3f5fb;
+  background: #101218;
+  --mint: #92ebc1;
+  --muted: #b1b6c6;
+  --line: #353944;
+}
+* { box-sizing: border-box }
+body { margin: auto; max-width: 42rem; padding: 2.5rem 1rem 5rem }
+header { display: flex; align-items: center; gap: .5rem; font-size: 1.2rem; font-weight: 700 }
+header span, dt, p { color: var(--muted) }
+header span { font-weight: 400 }
+svg { color: var(--mint); margin-right: .2rem }
+main {
+  background: #191c24;
+  border: 1px solid var(--line);
+  border-radius: 1.25rem;
+  margin-top: 1.5rem;
+  padding: clamp(1rem, 5vw, 2.25rem);
+  overflow-wrap: anywhere;
+}
+#kind {
+  color: var(--mint);
+  font-size: .78rem;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+h1 { font-size: clamp(1.8rem, 5vw, 2.5rem); line-height: 1.1; margin: .5rem 0 1.5rem }
+h2 { font-size: 1.1rem; margin: 1.2rem 0 .5rem }
+p { font-size: .94rem; margin: .5rem 0 1rem }
+dl { display: grid; grid-template-columns: auto 1fr; gap: .6rem 1rem; font-size: .9rem }
+dd { margin: 0; align-self: center }
+dd, code, textarea { font: .87rem/1.5 ui-monospace, monospace }
+#match, #install { border-top: 1px solid var(--line); margin-top: 1.5rem }
+label { display: block; font-size: .9rem; font-weight: 600; margin: 1.2rem 0 .5rem }
+input, select, textarea, button, code {
+  padding: .75rem .9rem;
+  border-radius: .6rem;
+  border: 1px solid var(--line);
+  background: #101218;
+  color: inherit;
+}
+code { display: block; margin-bottom: .5rem; user-select: all }
+input, select, textarea { width: 100% }
+input, select, button { font: inherit }
+button {
+  background: var(--mint);
+  color: #12291f;
+  border-color: transparent;
+  font-weight: 650;
+  cursor: pointer;
+}
+.secondary { background: transparent; color: inherit; border-color: #515663 }
+.actions { display: flex; gap: .6rem; flex-wrap: wrap }
+button:hover { filter: brightness(1.12); border-color: var(--mint) }
+button:disabled { opacity: .55; cursor: wait }
+:focus-visible { outline: 3px solid #8caefd; outline-offset: 3px }
+#status, strong { color: #f3f5fb }
+#status:empty { margin: 0 }
+@media (max-width: 30rem) {
+  body { padding-top: 1rem }
+  dl { grid-template-columns: 1fr; gap: .2rem }
+  dd { margin-bottom: .6rem }
+  button { width: 100% }
+}

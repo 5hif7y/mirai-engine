@@ -308,7 +308,6 @@ physics_step :: proc(
         }
     }
     strains_apply(w,asked)
-    step_followed(state)
     // A manipulation that asked to let go does once its body reaches the pose.
     for &h,at in state.held.values {
         if !h.release || h.by!={.Manipulation} {continue}
@@ -324,6 +323,8 @@ physics_step :: proc(
     s.grouped=core.count(targets)>0
     if s.grouped {sim.bodies_group(w)}
     poses_write(&s)
+    step_followed(&s)
+    characters_write(&s)
     sleepers:=sim.world_events(w).sleep
     for event in sleepers {
         e:=core.Entity(event.user_data)
@@ -1763,8 +1764,7 @@ area_problem :: proc(s:^Sync,request:Body_Request) {
 }
 
 // Brings back into the rows what the step left: the pose, the Motion and the state of the bodies it moved or
-// woke, of the links something else addressed since the last time (link_touch), of the proxies and of the
-// characters, in the order of the links. Every other body is asleep or static, as its rows already say.
+// woke, of the links something else addressed (link_touch) and of the proxies, in link order.
 @(private)
 poses_write :: proc(s:^Sync) {
     state:=s.state
@@ -1778,9 +1778,6 @@ poses_write :: proc(s:^Sync) {
     }
     #reverse for e,at in state.proxies {
         if l:=link_find(state,e);l!=nil && l.kind==.Proxy {link_touch(state,l)} else {unordered_remove(&state.proxies,at)}
-    }
-    for row in 0..<core.count(s.characters) {
-        if l:=link_find(state,core.entity_at(s.characters,row));l!=nil {link_touch(state,l)}
     }
     if state.touched_all {
         clear(&state.touched)
@@ -1810,7 +1807,7 @@ poses_write :: proc(s:^Sync) {
 link_write :: proc(s:^Sync,l:^Link,e:core.Entity) -> (again:bool) {
     w:=&s.state.world
     switch l.kind {
-    case .None,.Compound:
+    case .None,.Compound,.Character:
     case .Body,.Proxy:
         // A held body is kinematic: one static is as its rows say.
         if !sim.body_valid(w,l.body) || l.kind==.Body && sim.body_type(w,l.body)==.Static {return}
@@ -1818,8 +1815,18 @@ link_write :: proc(s:^Sync,l:^Link,e:core.Entity) -> (again:bool) {
         // A proxy is touched when its center changes, asleep or not.
         if awake || l.kind==.Proxy {pose_write(s,l,e,sim.body_transform(w,l.body))}
         return motion_write(s,e,l.body,awake,l.kind==.Proxy,l.kind==.Proxy?l.pose.p:{})!=0 && !awake
-    case .Character:
-        if !sim.character_valid(w,l.character) {return}
+    }
+    return
+}
+
+// A character's local pose and follow target both need its parent's pose from this step.
+@(private)
+characters_write :: proc(s:^Sync) {
+    w:=&s.state.world
+    for row in 0..<core.count(s.characters) {
+        e:=core.entity_at(s.characters,row)
+        l:=link_find(s.state,e)
+        if l==nil || l.kind!=.Character || !sim.character_valid(w,l.character) {continue}
         found:=sim.character_state(w,l.character)
         next:=Character_State{
             standing=.Standing in found.ground,walkable=.Walkable in found.ground,ground_distance=found.ground_distance,

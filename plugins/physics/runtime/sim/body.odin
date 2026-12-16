@@ -541,13 +541,21 @@ body_rest :: proc(w:^World,h:Body_Handle,position:Vec3,rotation:Quat) -> bool {
     return true
 }
 
-// Groups the awake bodies that touching contacts and joints connect now: what a push given to one could
-// reach. body_group reads the groups until the next step.
+// Groups awake bodies connected by contacts, supports and joints until the next step.
 bodies_group :: proc(w:^World) #no_bounds_check {
     st:=&w.step
     st.grouping+=1
     awake:=st.awake[:st.awake_count]
     for index in awake {st.groups[index],st.grouped[index]=index,st.grouping}
+    // A standing capsule floats a step above its support, coupled without a contact.
+    for &ch in w.characters[:w.character_high] {
+        if ch.generation&1==0 || .Standing not_in ch.state.ground || .Stale in ch.state.ground {continue}
+        _,index:=body_read(w,ch.body)
+        _,ground:=body_read(w,ch.state.ground_body)
+        if index>=0 && ground>=0 && st.grouped[index]==st.grouping && st.grouped[ground]==st.grouping {
+            union_join(st.groups,index,ground)
+        }
+    }
     for index in awake {
         body:=&w.bodies[index]
         for key:=body.contact_list;key>=0; {

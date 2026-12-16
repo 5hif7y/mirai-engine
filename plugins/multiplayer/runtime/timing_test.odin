@@ -87,6 +87,9 @@ timing_fixed :: proc(world,shared,editor,application:rawptr) {
         core.value_free(&outbox,type_info_of(Net_Outbox))
         core.settle(sh.info,w,nil)
     } else {net_test_fixed(world,shared,editor,application)}
+    core.transforms_after_simulate(core.read(&w.transforms),core.ref(&w.hierarchy),&w.worlds,&sh.propagation)
+    core.settle(sh.info,w,nil)
+    net_jumps(core.world_ref(w,sh.info),sh.session,&sh.jumps,w.time)
     timing_propagate(w,sh)
 }
 
@@ -176,6 +179,8 @@ timing_frame_run :: proc(x:^Timing,dt:f32) {
         server_commands(s,core.world_ref(server,&x.info),nil,wire.host_poll(&s.host),&server.remote)
         for row in 0..<core.count(&server.transforms) {core.edit_at(&server.transforms,row).position.x+=x.speed}
         core.settle(&x.info,server,nil)
+        net_jumps(core.world_ref(server,&x.info),s,&x.shares[0].jumps,{tick=u64(x.server_tick)})
+        core.queue_clear(&x.shares[0].jumps.queue)
         server_publish(s,core.world_ref(server,&x.info),&x.outbox,x.server_tick)
     }
     wire.host_update(&x.sessions[1].host,now)
@@ -283,6 +288,198 @@ an_interpolated_replica_that_moves_steadily_is_drawn_steadily_at_144_hz :: proc(
     if !timing_init(x,t,{latency=0.03,jitter=0.002}) {return}
     smallest,largest,_:=replica_steps(t,x,1.0/144,0,3)
     testing.expectf(t,smallest>0.8 && largest<1.2,"steps between %v and %v of the steady one",smallest,largest)
+}
+
+@(test)
+a_teleport_between_publications_cuts_samples_velocity_and_render_history :: proc(t:^testing.T) {
+    x:=new(Timing)
+    defer free(x)
+    defer timing_destroy(x)
+    if !timing_init(x,t,{},update_hz=10) {return}
+    for _ in 0..<120 {timing_frame_run(x,1.0/60)}
+    server,client:=&x.worlds[0],&x.worlds[1]
+    s:=&x.sessions[1]
+    r:=replica_with(s,7)
+    if !testing.expect(t,r!=nil && r.samples>=0 && net_type(s,r.type).motion<0) {return}
+    x.speed=0
+    placer:=core.Placer{&server.transforms,core.read(&server.parents),&server.body_places,&x.shares[0].jumps}
+    marked:core.Table(Rewind)
+    core.table_init(&marked,"Rewind")
+    defer core.table_destroy(&marked)
+    if !testing.expect(t,core.table_append(&marked,x.moved,Rewind{})) {return}
+    history:Rewind_History
+    defer rewind_history_free(&history)
+    // The last one is a game that writes the Transform itself, without core.place: no jump says it.
+    jumps:=u32(0)
+    for c in ([]struct{destination:f32,placed:bool}{{1000,true},{1000.25,true},{2500,false}}) {
+        destination:=c.destination
+        if wire.object_poll_due(&x.sessions[0].host,r.object,x.server_tick+1) {
+            timing_frame_run(x,1.0/60)
+        }
+        skipped:=x.server_tick+1
+        testing.expect(t,!wire.object_poll_due(&x.sessions[0].host,r.object,skipped))
+        if c.placed {
+            jumps+=1
+            testing.expect(t,core.place(placer,x.moved,{destination,0,0},teleport=true))
+            rewind_record(core.ref(&x.sessions[0]),{tick=u64(skipped)},core.ref(&x.shares[0].jumps),
+                core.read(&marked),core.read(&server.transforms),&history,context.allocator,&x.problems[0])
+            saved,recorded:=rewind_find(&history,x.moved,u64(skipped))
+            testing.expect(t,recorded && saved.jumped)
+            r.smoothing.offset={1,0,0}
+            r.smoothing.fading=1
+            core.add(&client.offsets,r.entity,render.Draw_Offset{offset={1,0,0},rotation=1})
+            core.settle(&x.info,client,nil)
+        } else {
+            core.edit(&server.transforms,x.moved).position.x=destination
+        }
+        for _ in 0..<30 {
+            timing_frame_run(x,1.0/60)
+            if abs(r.pose.position.x-destination)<0.001 {break}
+        }
+        if !testing.expect(t,r.tick>skipped && r.pose.jump==jumps && abs(r.pose.position.x-destination)<0.001) {return}
+        // Past its newest state it stays where it was put: 1.5 km in a tenth of a second is no speed to go on with.
+        for tick in ([3]f64{f64(skipped)-1,f64(r.tick),f64(r.tick)+10}) {
+            if !c.placed && tick<f64(r.tick) {continue}
+            sample,ok:=replica_blend(s,r,tick)
+            testing.expectf(t,ok && abs(sample.pose.position.x-destination)<0.001,"at tick %v it is at %v, not at %v",tick,sample.pose.position.x,destination)
+            testing.expect_value(t,sample.motion,Motion_State{})
+        }
+        // It is shown as far behind as before: its states come as far apart.
+        testing.expectf(t,r.delay>4 && r.delay<6,"shown %v ticks behind after the jump",r.delay)
+        if c.placed {
+            world,_:=core.get(&client.worlds,r.entity)
+            testing.expectf(t,abs(world.previous.position.x-destination)<0.001 &&
+                abs(world.position.x-destination)<0.001,"pose %v",world)
+            offset,_:=core.get(&client.offsets,r.entity)
+            testing.expect(t,offset.offset=={} && offset.rotation==1 && r.smoothing.fading==0)
+        } else {
+            farthest:f32
+            for _ in 0..<30 {
+                timing_frame_run(x,1.0/60)
+                drawn,_:=timing_drawn(x,r.entity)
+                farthest=max(farthest,drawn.x)
+            }
+            testing.expectf(t,farthest<destination+0.001,"it was drawn at %v, past where it was put",farthest)
+        }
+    }
+}
+
+// A replica that moves steadily and is put a kilometre away goes on from
+// there as it went: shown as far behind as before, neither still until three
+// states say how far apart they come nor set back when they do.
+@(test)
+an_interpolated_replica_published_ten_times_a_second_goes_on_steadily_after_a_teleport :: proc(t:^testing.T) {
+    x:=new(Timing);defer free(x)
+    defer timing_destroy(x)
+    if !timing_init(x,t,{latency=0.03,jitter=0.002},update_hz=10) {return}
+    for _ in 0..<240 {timing_frame_run(x,1.0/60)}
+    r:=replica_with(&x.sessions[1],7)
+    if !testing.expect(t,r!=nil && r.delay>4) {return}
+    server:=&x.worlds[0]
+    placer:=core.Placer{&server.transforms,core.read(&server.parents),&server.body_places,&x.shares[0].jumps}
+    local,_:=core.get(&server.transforms,x.moved)
+    testing.expect(t,core.place(placer,x.moved,local.position+{1000,0,0},teleport=true))
+    previous,_:=timing_drawn(x,r.entity)
+    cut:=false
+    closest:=r.delay
+    backward,still,stalled:=0,0,0
+    largest:f32
+    for _ in 0..<120 {
+        timing_frame_run(x,1.0/60)
+        drawn,_:=timing_drawn(x,r.entity)
+        step:=(drawn.x-previous.x)/x.speed
+        previous=drawn
+        closest=min(closest,r.delay)
+        if step>1000 {cut=true;continue}
+        if !cut {continue}
+        if step<-0.01 {backward+=1}
+        largest=max(largest,step)
+        still=step<0.2?still+1:0
+        stalled=max(stalled,still)
+    }
+    testing.expect(t,cut,"the teleport arrived")
+    testing.expectf(t,closest>4,"shown %v ticks behind: what it was is forgotten",closest)
+    testing.expectf(t,backward==0 && largest<1.3 && stalled<=10,"after the teleport it went back in %d frames, %v of its steady step in one, and was still for %d",backward,largest,stalled)
+}
+
+// Rest is not a cadence: a replica that stood still, once or several times
+// in a row with a single state between, is shown no further behind for it.
+@(test)
+an_idle_replica_resumes_without_buffering_the_silent_ticks :: proc(t:^testing.T) {
+    for rests in 1..=3 {
+        x:=new(Timing)
+        defer free(x)
+        defer timing_destroy(x)
+        if !timing_init(x,t,{}) {return}
+        x.speed=0
+        for _ in 0..<330 {timing_frame_run(x,1.0/60)}
+        r:=replica_with(&x.sessions[1],7)
+        if !testing.expect(t,r!=nil) {return}
+        furthest:f32
+        for _ in 1..<rests {
+            x.speed=0.1
+            timing_frame_run(x,1.0/60)
+            x.speed=0
+            for _ in 0..<300 {
+                timing_frame_run(x,1.0/60)
+                furthest=max(furthest,r.delay)
+            }
+        }
+        x.speed=0.1
+        for _ in 0..<60 {
+            timing_frame_run(x,1.0/60)
+            furthest=max(furthest,r.delay)
+        }
+        testing.expectf(t,furthest<=2,"%d rests: shown %v ticks behind",rests,furthest)
+        position,_:=timing_drawn(x,r.entity)
+        testing.expectf(t,position.x>5,"%d rests: drawn at %v",rests,position.x)
+    }
+}
+
+// While its states come, a replica is shown as far behind as the longest
+// they come apart: a state lost or late now and then does not leave it past
+// the newest one it has, going on by guess, at each of them.
+@(test)
+an_interpolated_replica_is_shown_as_far_behind_as_its_states_come_apart :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        update_hz:f32,
+        moves:[]bool,       // by server tick, over and over: it moves in that tick, and so its state goes out
+        spacing:f32,        // ticks between its states, the longest
+    }
+    cases:=[]Case{
+        {"sixty a second",0,{true},1},
+        {"twenty a second",20,{true},3},
+        {"ten a second",10,{true},6},
+        {"every third state missing",0,{true,true,false},2},
+        {"two of every three states missing",0,{true,false,true,false,false,false,false,false},6},
+    }
+    for c in cases {
+        x:=new(Timing)
+        defer free(x)
+        defer timing_destroy(x)
+        if !timing_init(x,t,{},update_hz=c.update_hz) {return}
+        run :: proc(x:^Timing,c:Case) {
+            x.speed=c.moves[int(x.server_tick+1)%len(c.moves)]?0.1:0
+            timing_frame_run(x,1.0/60)
+        }
+        for _ in 0..<300 {run(x,c)}
+        s:=&x.sessions[1]
+        r:=replica_with(s,7)
+        if !testing.expectf(t,r!=nil && r.samples>=0,"%s: the replica arrived",c.name) {return}
+        nearest,furthest:=max(f32),f32(0)
+        guessed:=0
+        for _ in 0..<240 {
+            run(x,c)
+            nearest,furthest=min(nearest,r.delay),max(furthest,r.delay)
+            at:=wire.clock_interpolation_tick(&s.host,s.client.newest)-f64(max(r.delay,0))
+            if _,_,past,status:=wire.interpolation_sample(&s.client.interpolation,int(r.samples),at);status==.After && past>1 {guessed+=1}
+        }
+        spacing:=wire.interpolation_spacing(&s.client.interpolation,int(r.samples))
+        testing.expectf(t,spacing>c.spacing*0.9 && spacing<=c.spacing,"%s: its states come %v ticks apart, not %v",c.name,spacing,c.spacing)
+        testing.expectf(t,nearest>c.spacing-1.6 && furthest<c.spacing-0.95,"%s: shown %v to %v ticks behind for states %v apart",c.name,nearest,furthest,c.spacing)
+        testing.expectf(t,guessed==0,"%s: in %d frames it was over a tick past its newest state",c.name,guessed)
+    }
 }
 
 @(test)
@@ -444,4 +641,46 @@ an_interpolated_body_follows_the_server_over_a_manipulation_of_the_game_and_give
     given,_:=phys.body_info(core.ref(&world.state),body)
     testing.expect_value(t,given.type,phys.Body_Type.Dynamic)
     testing.expect_value(t,problems.count,0)
+}
+
+@(test)
+a_reparented_replica_never_blends_across_frames_or_extrapolates_world_motion :: proc(t:^testing.T) {
+    info,described:=net_test_info(t)
+    if !described {return}
+    defer test_info_destroy(&info)
+    world:Net_Test_World
+    net_test_init(&world,&info)
+    defer core.world_destroy(&info,.World,&world)
+    hull:=net_test_body(&world,&info,11)
+    e:=net_test_body(&world,&info,12)
+    shared:=Net_Test_Shared{info=&info}
+    defer phys.collider_meshes_free(&shared.colliders)
+    app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
+    defer {host.app_world_scratch_free(&app);delete(app.worlds)}
+    network:wire.Sim_Network
+    testing.expect(t,wire.sim_network_init(&network,{seed=5,endpoints=2,packets=64}))
+    defer wire.sim_network_destroy(&network)
+    s:Net_Session
+    if !testing.expect(t,net_test_session(&s,&world,&info,&app,&network,1,.Client)) {return}
+    defer session_destroy(&s)
+    r:=net_test_replica(&s,core.world_ref(&world,&info),e,.Shown,.Lent)
+    // Sample 1: parented on deck (local position) with world velocity of the moving vehicle.
+    sample:=(^Sample)(raw_data(s.client.sample))
+    sample^={pose={position={0,0.25,0},rotation=1,scale={1,1,1}},motion={linear={11,0,0}},parent=hull}
+    wire.interpolation_push(&s.client.interpolation,int(r.samples),10,s.client.sample)
+    // Extrapolation past a parented sample must not add world linear velocity to local coordinates.
+    after,ok_after:=replica_blend(&s,r,12.0)
+    testing.expect(t,ok_after && after.parent==hull)
+    testing.expectf(t,linalg.distance(after.pose.position,{0,0.25,0})<1e-5,"parented extrapolation drifted to %v",after.pose.position)
+    // Sample 2: unparented in water at tick 12 (world position 60 m away).
+    sample^={pose={position={60,0.25,0},rotation=1,scale={1,1,1}},motion={linear={1,0,0}},parent=core.NONE}
+    wire.interpolation_push(&s.client.interpolation,int(r.samples),12,s.client.sample)
+    // Fractional sampling between tick 10 (parent hull) and tick 12 (world) must stay in tick 10's frame.
+    mid,ok_mid:=replica_blend(&s,r,11.0)
+    testing.expect(t,ok_mid && mid.parent==hull)
+    testing.expectf(t,linalg.distance(mid.pose.position,{0,0.25,0})<1e-5,"reparent blend jumped to %v",mid.pose.position)
+    // At tick 12 it enters the world frame cleanly.
+    at_world,ok_world:=replica_blend(&s,r,12.0)
+    testing.expect(t,ok_world && at_world.parent==core.NONE)
+    testing.expectf(t,linalg.distance(at_world.pose.position,{60,0.25,0})<1e-5,"world frame sample at %v",at_world.pose.position)
 }

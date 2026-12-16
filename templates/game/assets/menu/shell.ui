@@ -31,11 +31,6 @@
               "name": "PauseHome",
               "kind": "Box",
               "style": "dim",
-              "layer": {
-                "enabled": true,
-                "opacity": 1,
-                "backdrop_blur": 6
-              },
               "children": [
                 {
                   "name": "pause",
@@ -82,11 +77,6 @@
               "name": "Settings",
               "kind": "Box",
               "style": "dim",
-              "layer": {
-                "enabled": true,
-                "opacity": 1,
-                "backdrop_blur": 6
-              },
               "children": [
                 {
                   "name": "settings",

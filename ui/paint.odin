@@ -60,7 +60,7 @@ Paint :: struct {
     fill,fill2,stroke:Color,
     gradient:Gradient,       // of Rect, Panel, Bar, Box and a masked Image: how fill goes to fill2 and on
     radius,stroke_width:f32,
-    corners:[4]f32,          // of Rect and Panel: of each corner instead of radius when any is set
+    corners:[4]f32,          // overrides radius, negative values cut corners
     shadow_color:Color,
     shadow_blur:f32,
     shadow_offset:[2]f32,
@@ -87,6 +87,7 @@ Paint :: struct {
     user_data:u64,           // of Replay: the retained subtree
     draw:Draw_Node,          // of Draw: what Context.draw_user is handed, but its rect
     prompt:Prompt,
+    segments:u8, // linear Progress, 0 or 1 for continuous
     fill_mode:Progress_Fill, // of a Progress
     arc:[2]f32,              // of a Radial Progress: Progress.arc
     fit:Image_Fit,           // of an Image, keeping image_size
@@ -110,12 +111,11 @@ paint_radii :: #force_inline proc "contextless" (p:^Paint) -> [4]f32 {
 paint_shadow :: proc(ctx:^Context,r:Rect,p:^Paint,radii:[4]f32) {
     if !p.shadow {return}
     color:=p.shadow_color if p.shadow_color[3]>0 else tone(ctx,"shadow")
-    radius:=max(radii[0],radii[1],radii[2],radii[3])
     // Without blur an offset is a hard edge of its shape, a default shadow without one.
     switch {
-    case p.shadow_blur>0:     draw_blurred_shadow(ctx,r,radius,p.shadow_blur,p.shadow_offset,color)
+    case p.shadow_blur>0:     draw_corner_shadow(ctx,r,radii,p.shadow_blur,p.shadow_offset,color)
     case p.shadow_offset!={}: draw_shape(ctx,{r.x+p.shadow_offset.x,r.y+p.shadow_offset.y,r.w,r.h},{fill=color,radii=radii})
-    case:                     draw_shadow(ctx,r,radius,color)
+    case:                     draw_corner_shadow(ctx,r,radii,6,{0,2},color)
     }
 }
 
@@ -206,27 +206,7 @@ paint_draw :: proc(ctx:^Context,r:Rect,p:^Paint) {
             progress_radial(ctx,r,value,p)
             break
         }
-        radii:=p.corners if p.corners!={} else [4]f32{p.radius,p.radius,p.radius,p.radius}
-        if p.quad2.kind!=.Solid {draw_nine_slice(ctx,r,p.quad2,p.border,p.border_uv,p.fill2)} else {draw_rounded_corners(ctx,r,radii,p.fill2)}
-        if value>0 {
-            // The bar is the whole shape cut at its value, so its ends keep their form.
-            cut:Rect
-            switch p.fill_mode {
-            case .Right,.Radial: cut={r.x,r.y,r.w*value,r.h}
-            case .Left:          cut={r.x+r.w*(1-value),r.y,r.w*value,r.h}
-            case .Down:          cut={r.x,r.y,r.w,r.h*value}
-            case .Up:            cut={r.x,r.y+r.h*(1-value),r.w,r.h*value}
-            case .Center:        cut={r.x+r.w*(1-value)*0.5,r.y,r.w*value,r.h}
-            }
-            clip_push(ctx,cut)
-            if p.quad.kind!=.Solid {
-                draw_nine_slice(ctx,r,p.quad,p.border,p.border_uv,p.fill)
-            } else if p.program!=0 {
-                draw_program(ctx,r,p.program,p.program_values,p.fill,radii)
-            } else {draw_rounded_corners(ctx,r,radii,p.fill)}
-            clip_pop(ctx)
-        }
-        if p.stroke[3]>0 {draw_shape(ctx,r,{stroke=p.stroke,stroke_width=1,radii=radii})}
+        if p.segments>1 {progress_segments(ctx,r,value,p)} else {progress_bar(ctx,r,value,p)}
     case .Prompt:
         prompt_paint(ctx,r,p.prompt)
     case .Replay:
@@ -356,6 +336,72 @@ image_fit :: proc "contextless" (r:Rect,uv:Rect,size:[2]f32,fit:Image_Fit) -> (p
         place={r.x+(r.w-size.x)*0.5,r.y+(r.h-size.y)*0.5,size.x,size.y}
     }
     return
+}
+
+// The cells of count a value in [0,1] lights: the whole ones it reaches, and
+// one while it is above zero, so only an empty resource reads as empty. The
+// margin takes a value that is a whole cell in its own units (13 of 22) and
+// falls a rounding short of it as a float.
+PROGRESS_CELL_MARGIN :: 1e-4
+progress_cells :: proc "contextless" (value:f32,count:int) -> int {
+    if !(value>0) || count<=0 {return 0}
+    return clamp(int(math.floor(value*f32(count)+PROGRESS_CELL_MARGIN)),1,count)
+}
+
+// Snap each boundary independently so rounding never accumulates along the bar.
+@(private)
+progress_segments :: proc(ctx:^Context,r:Rect,value:f32,p:^Paint) {
+    vertical:=p.fill_mode==.Up || p.fill_mode==.Down
+    span:=r.h if vertical else r.w
+    count:=int(p.segments)
+    filled:=progress_cells(value,count)
+    first:=0
+    #partial switch p.fill_mode {
+    case .Left,.Up: first=count-filled
+    case .Center: first=(count-filled)/2
+    }
+    gap:=min(max(math.round(2*ctx.draw.ppu),1)*ctx.draw.pixel,span/f32(count)*0.25)
+    pitch:=(span+gap)/f32(count)
+    for i in 0..<count {
+        start,end:=f32(i)*pitch,f32(i+1)*pitch-gap
+        if pitch>=2*ctx.draw.pixel {
+            start=math.round(start*ctx.draw.ppu)*ctx.draw.pixel
+            end=math.round(end*ctx.draw.ppu)*ctx.draw.pixel
+        }
+        cell:=Rect{r.x,r.y+start,r.w,end-start} if vertical else Rect{r.x+start,r.y,end-start,r.h}
+        progress_bar(ctx,cell,1 if i>=first && i<first+filled else 0,p)
+    }
+}
+
+@(private)
+progress_bar :: proc(ctx:^Context,r:Rect,value:f32,p:^Paint) {
+    radii:=paint_radii(p)
+    if p.quad2.kind==.Image && radii!={} && p.border=={} {
+        draw_program(ctx,r,0,{},p.fill2,radii,p.quad2)
+    } else if p.quad2.kind!=.Solid {
+        draw_nine_slice(ctx,r,p.quad2,p.border,p.border_uv,p.fill2)
+    } else {draw_rounded_corners(ctx,r,radii,p.fill2)}
+    if value>0 {
+        // The bar is the whole shape cut at its value, so its ends keep their form.
+        cut:Rect
+        switch p.fill_mode {
+        case .Right,.Radial: cut={r.x,r.y,r.w*value,r.h}
+        case .Left:          cut={r.x+r.w*(1-value),r.y,r.w*value,r.h}
+        case .Down:          cut={r.x,r.y,r.w,r.h*value}
+        case .Up:            cut={r.x,r.y+r.h*(1-value),r.w,r.h*value}
+        case .Center:        cut={r.x+r.w*(1-value)*0.5,r.y,r.w*value,r.h}
+        }
+        if value<1 {clip_push(ctx,cut)}
+        if p.quad.kind==.Image && radii!={} && p.border=={} {
+            draw_program(ctx,r,0,{},p.fill,radii,p.quad)
+        } else if p.quad.kind!=.Solid {
+            draw_nine_slice(ctx,r,p.quad,p.border,p.border_uv,p.fill)
+        } else if p.program!=0 {
+            draw_program(ctx,r,p.program,p.program_values,p.fill,radii)
+        } else {draw_rounded_corners(ctx,r,radii,p.fill)}
+        if value<1 {clip_pop(ctx)}
+    }
+    if p.stroke[3]>0 {draw_shape(ctx,r,{stroke=p.stroke,stroke_width=p.stroke_width if p.stroke_width>0 else 1,radii=radii})}
 }
 
 // A Progress that fills its arc from where it starts: a ring of its stroke

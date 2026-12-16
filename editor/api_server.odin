@@ -83,6 +83,7 @@ Api_State :: struct {
     opened:time.Tick,    // when the API opened: the idle time of a manual editor before its first call
     opened_wall:time.Time,
     stepping:bool,
+    network_scenario:bool, // nested Play calls use the stepped network provider
     waiting:int,    // handlers inside api_wait: what runs meanwhile holds no world of theirs
     restart:bool,   // a Build asked to start the editor again while a call waits for it
     step_frames:u64, // app.stats.frames when the times of the functions were last read

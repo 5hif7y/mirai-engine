@@ -87,6 +87,54 @@ the_commands_of_a_panel_that_follow_each_other_are_one_panel :: proc(t:^testing.
     testing.expect(t,offscreen[0].id==8 && offscreen[0].size==[2]f32{20,10} && len(offscreen[0].layer.draws)==3 && offscreen[0].layer.draws[0].kind==.Begin_Layer && offscreen[0].layer.draws[1].first==6)
 }
 
+// A view of a split screen may wait VIEW_CAMERA_WAIT frames for the camera of its slot: one
+// that comes a frame after its seat is no problem, one that stays missing is reported once,
+// and again only after it had a camera.
+@(test)
+split_screen_reports_a_local_camera_that_stays_missing_once :: proc(t:^testing.T) {
+    info,ok:=test_info(t,Replay_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    shared:Replay_Shared
+    if !testing.expect(t,core.world_init(&info,.Shared,&shared,context.allocator)) {return}
+    defer core.world_destroy(&info,.Shared,&shared)
+    app:=App{info=&info,allocator=context.allocator,shared=&shared}
+    defer delete(app.worlds)
+    app.world=app_world_create(&app)
+    if !testing.expect(t,app.world!=nil) {return}
+    defer app_world_free(&app,app.world)
+    problems:=app_world_storage(&app,app.world,core.Problems)
+    views:=[2]core.View{{slot=1},{slot=2,camera=1}}
+    rects:=[2][4]i32{{0,0,640,720},{640,0,640,720}}
+    // One view alone is no split screen, however long it has no camera.
+    for _ in 0..<2*VIEW_CAMERA_WAIT {app_views_set(&app,views[:1],rects[:1],0,problems)}
+    testing.expect_value(t,problems.count,0)
+    for c in ([]struct{missing,found,reports:int}{
+        // The camera of a seat that comes a frame late, or just within the wait, is no problem.
+        {1,1,0},{VIEW_CAMERA_WAIT-1,1,0},
+        // Missing for the whole wait: reported once however long it lasts.
+        {VIEW_CAMERA_WAIT,0,1},{3*VIEW_CAMERA_WAIT,1,1},
+        // And again once it went missing after having one.
+        {VIEW_CAMERA_WAIT-1,1,1},{VIEW_CAMERA_WAIT,0,2},
+    }) {
+        views[0].camera=core.NONE
+        for _ in 0..<c.missing {app_views_set(&app,views[:],rects[:],0,problems)}
+        testing.expect(t,app.views[0].disabled && !app.views[1].disabled)
+        views[0].camera=2
+        for _ in 0..<c.found {app_views_set(&app,views[:],rects[:],0,problems)}
+        missing:=core.problem_find(problems,core.NONE,"camera.missing_slot_0")
+        testing.expectf(t,problems.count==int(c.reports>0) && (missing==nil)==(c.reports==0) &&
+            (missing==nil || int(missing.count)==c.reports),"%v: %d problems",c,problems.count)
+    }
+    // Each slot waits and is reported on its own, and without problems nothing is.
+    views[0].camera,views[1].camera=2,core.NONE
+    for _ in 0..<VIEW_CAMERA_WAIT {app_views_set(&app,views[:],rects[:],0,problems)}
+    testing.expect(t,problems.count==2 && core.problem_find(problems,core.NONE,"camera.missing_slot_1")!=nil)
+    views[0].camera=core.NONE
+    for _ in 0..<2*VIEW_CAMERA_WAIT {app_views_set(&app,views[:],rects[:],0)}
+    testing.expect_value(t,core.problem_find(problems,core.NONE,"camera.missing_slot_0").count,2)
+}
+
 @(test)
 split_view_pointer_uses_content_scale_independently_of_native_density :: proc(t:^testing.T) {
     cases:=[?]struct {density,pixel_density:f32,drawable:[2]i32}{

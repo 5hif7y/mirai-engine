@@ -14,6 +14,7 @@ import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
 import input "mirai:engine/input"
+import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:platform"
 import gpu "mirai:render"
@@ -24,6 +25,7 @@ import "mirai:ui"
 @(private) Probe_Health :: struct {points:f32,target:core.Entity}
 @(private) Probe_State :: enum u8 {Waiting,Playing,Won}
 @(private) Probe_Score :: struct {points:int,state:Probe_State,seen:core.Seen,shapes:[2]core.Shape}
+@(private) Probe_Link :: struct {open:struct {jitter:f64,loss:f32,other:int}}
 @(private) Probe_Ping :: struct {entity:core.Entity,amount:int}
 @(private) Probe_Pings :: struct {queue:core.Queue(Probe_Ping)}
 @(private) Probe_Ping_Events :: struct {queue:core.Events(Probe_Ping)}
@@ -47,6 +49,8 @@ Probe_World :: struct {
     moves:core.Table(input.Move_Input),
     standings:core.Table(Probe_Standing),
     players:input.Seats,
+    graphics:erender.Graphics_Settings,
+    local:input.Run_Players,
     bindings:input.Input_Map,
     holds:input.Hold_Requests,
     time:core.Time,
@@ -55,6 +59,7 @@ Probe_World :: struct {
     places:core.Places,
     jumps:core.Jumps,
     score:Probe_Score,
+    link:Probe_Link,
     pings:Probe_Pings,
     ping_events:Probe_Ping_Events,
     view:core.View,
@@ -1887,4 +1892,119 @@ history_replays_requests_between_ticks_once_without_copying_on_inspection :: pro
     error,text=probe_call(f,"play.history",`{"trace":{"storage":"Probe_Score","fields":["points"]},"verify":true}`)
     testing.expectf(t,error.code==0 && strings.contains(api.json_compact(text),`{"tick":5,"values":[14]}`) && strings.contains(api.json_compact(text),`{"tick":8,"values":[17]}`),"%s %v",text,error)
     testing.expect_value(t,running.score.points,17)
+}
+
+@(test)
+scenario_batches_release_each_world_and_restart_at_tick_zero :: proc(t:^testing.T) {
+    f:=probe_open(t,with_history=true);if f==nil {return}
+    api_state(&f.s).step_frame=probe_frame
+    probe_call(f,"play.stop","{}")
+    folder:=base.test_folder(t,"scenario-batch")
+    if folder=="" {return}
+    for i in 0..<6 {
+        path:=fmt.tprintf("%s/%d.mirai",folder,i)
+        text:=fmt.tprintf(`{{"steps":[{{"method":"play.step","params":{{"for":2}}}},
+            {{"method":"play.check","params":{{"conditions":[{{"storage":"Probe_Score",
+            "field":"points","compare":"Equal","value":%d}}]}}}}]}}`,i==3?99:2)
+        if !testing.expect(t,os.write_entire_file(path,transmute([]u8)text)==nil) {return}
+        err,result:=probe_call(f,"play.scenario.run",fmt.tprintf(`{{"path":%s}}`,serial.text_quote(path)))
+        testing.expect_value(t,err.code,0)
+        testing.expect(t,api.json_member(result,"passed")==(i==3?"false":"true"),result)
+        testing.expect(t,!running(&f.s) && f.s.replay.world==nil && f.s.mode==.Edit)
+    }
+    err,result:=probe_call(f,"play.scenario.run",fmt.tprintf(`{{"path":%s}}`,serial.text_quote(folder)))
+    testing.expect_value(t,err.code,0)
+    testing.expect(t,api.json_member(result,"total")=="6" && api.json_member(result,"failed")=="1",result)
+    testing.expect(t,!running(&f.s) && f.s.replay.world==nil)
+}
+
+@(test)
+network_scenarios_step_all_peers_and_drive_and_check_only_the_selected_player :: proc(t:^testing.T) {
+    f:=probe_open(t);if f==nil {return}
+    probe_drive(f)
+    probe_call(f,"play.stop","{}")
+    folder:=base.test_folder(t,"scenario-peers")
+    path:=fmt.tprintf("%s/peers.mirai",folder)
+    run :: proc(t:^testing.T,f:^Probe,path,steps:string,rollback:=false) -> string {
+        text:=fmt.tprintf(`{{"network":{{"clients":2,"latency_ms":35}},"steps":[%s]}}`,steps)
+        testing.expect(t,os.write_entire_file(path,transmute([]u8)text)==nil)
+        err,result:=probe_call(f,"play.scenario.run",fmt.tprintf(
+            `{{"path":%s,"rollback":%v}}`,serial.text_quote(path),rollback))
+        testing.expect_value(t,err.code,0)
+        testing.expect(t,!running(&f.s) && !api_state(&f.s).network_scenario && f.s.mode==.Edit)
+        return result
+    }
+    step :: `{"method":"play.step","params":{"player":2,"for":1}}`
+    result:=run(t,f,path,step)
+    testing.expect(t,strings.contains(result,"multiplayer"),result)
+    // The provider owns transport. The real Play loop advances all three independent worlds.
+    p:=providers(&f.s)
+    p.plays=true
+    p.play.start=proc(s:^Session,players,online,ping:int) -> (bool,string) {
+        return false,"the interactive player launcher must not run"
+    }
+    p.play.turn=proc(s:^Session,r:^Run,online,ping:int) -> string {
+        if r.owner==0 || online!=2 || ping!=70 {return "wrong network settings"}
+        if (cast(^Probe_World)r.world).local.count!=1 {return "missing listen player"}
+        for i in 1..=online {
+            client:=run_create(s,r.owner,i,1)
+            if client==nil {return "client not created"}
+            (cast(^Probe_World)client.world).link.open.other=i
+        }
+        return ""
+    }
+    result=run(t,f,path,step,true)
+    testing.expect(t,strings.contains(result,"standalone"),result)
+    result=run(t,f,path,`{"method":"play.step","params":{"player":3,"for":1}}`)
+    testing.expect(t,strings.contains(result,"steps[0].params.player"),result)
+    steps :: `{"method":"play.step","params":{"player":2,"for":8,"until":[{"storage":"Probe_Score","field":"points","compare":"Equal","number":2}]}},
+        {"method":"play.step","params":{"player":1,"for":10,"drive":{"entity":"Foe","within":0.5,"move":"move"}}},
+        {"method":"play.check","params":{"player":1,"conditions":[{"entity":"Hero","field":"world_position.0","compare":"Equal","number":5}]}},
+        {"method":"play.check","params":{"player":2,"conditions":[{"entity":"Hero","field":"world_position.0","compare":"Equal","number":1}]}},
+        {"method":"play.check","params":{"player":0,"conditions":[{"storage":"Probe_Score","field":"points","compare":"Equal","number":6}]}}`
+    result=run(t,f,path,steps)
+    testing.expect(t,api.json_member(result,"passed")=="true",result)
+    result=run(t,f,path,steps+`,{"method":"play.check","params":{"player":2,"conditions":[{"storage":"Probe_Score","field":"points","compare":"Equal","number":9}]}}`)
+    testing.expect(t,strings.contains(result,"player 2") && strings.contains(result,"got 6"),result)
+    for &storage in f.info.storages {
+        if storage.type==Probe_Link {storage.name="Session_Request"}
+    }
+    f.info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
+        w:=cast(^Probe_World)data
+        if w.link.open.jitter==0.01 && w.link.open.loss==0.025 && w.link.open.other==2 {
+            core.report(host.app_world_storage(cast(^host.App)app,data,core.Problems),
+                core.NONE,"probe.link","impaired client")
+        }
+    }
+    text:=`{"network":{"clients":2,"latency_ms":35,"loss_percent":2.5,"jitter_ms":10},
+        "steps":[{"method":"play.step","params":{"for":3}},
+        {"method":"play.check","params":{"conditions":[{"no_problems":true}]}},
+        {"method":"play.check","params":{"player":2,"conditions":[{"no_problems":true}]}}]}`
+    if !testing.expect(t,os.write_entire_file(path,transmute([]u8)text)==nil) {return}
+    err,answer:=probe_call(f,"play.scenario.run",fmt.tprintf(`{{"path":%s}}`,serial.text_quote(path)))
+    testing.expect_value(t,err.code,0)
+    report:Api_Play_Scenario_Result
+    if !testing.expect_value(t,serial.text_decode(answer,&report,context.temp_allocator),"") {return}
+    if !testing.expect_value(t,len(report.scenarios),1) {return}
+    failed:=report.scenarios[0]
+    testing.expect(t,strings.contains(failed.failure,"player 2"),answer)
+    testing.expect(t,len(failed.evidence.recent_events)>0 &&
+        failed.evidence.recent_events[0].code=="probe.link",answer)
+}
+
+@(test)
+play_preset_changes_the_run_without_writing_the_document :: proc(t:^testing.T) {
+    f:=probe_open(t);if f==nil {return}
+    document:=cast(^Probe_World)f.data
+    before:=document.graphics
+    for quality in ([]erender.Graphics_Quality{.Low,.Medium,.High,.Ultra}) {
+        err,result:=probe_call(f,"play.preset",fmt.tprintf(`{{"preset":"%v"}}`,quality))
+        testing.expectf(t,err.code==0,"%v",err)
+        testing.expect_value(t,api.json_member(result,"preset"),fmt.tprintf(`"%v"`,quality))
+        running:=cast(^Probe_World)run_find(&f.s,0).world
+        testing.expect_value(t,erender.graphics_quality_of(running.graphics),quality)
+        testing.expect(t,document.graphics==before)
+    }
+    err,_:=probe_call(f,"play.preset",`{"preset":"Custom"}`)
+    testing.expect_value(t,err.code,api.INVALID_PARAMS)
 }

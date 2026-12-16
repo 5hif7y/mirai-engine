@@ -48,7 +48,13 @@ effect_hit :: proc(ctx:^Context,index:u16,point:[2]f32) -> bool {
 widget_contains :: proc(ctx:^Context,w:^Widget,point:[2]f32) -> bool {
     p:=point
     if w.scope!=0 && int(w.scope)<ctx.previous_scope_count {p=affine_apply(ctx.previous_scopes[w.scope],point)}
-    return rect_contains(w.area,p) && effect_hit(ctx,w.effect_clip,point)
+    if !rect_contains(w.area,p) {return false}
+    if w.cuts!={} {
+        x,y:=p.x-w.rect.x,p.y-w.rect.y
+        right,bottom:=w.rect.w-x,w.rect.h-y
+        if x+y<w.cuts.x || right+y<w.cuts.y || right+bottom<w.cuts.z || x+bottom<w.cuts.w {return false}
+    }
+    return effect_hit(ctx,w.effect_clip,point)
 }
 
 @(private)

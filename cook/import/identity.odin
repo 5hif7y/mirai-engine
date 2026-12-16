@@ -170,6 +170,27 @@ root_take :: proc(w:^Writer,kind:asset.Fourcc,name,extension:string) -> (id:base
     return parts[0].id,parts[0].path,parts[0].output
 }
 
+// Compare in chunks so reimporting a large mesh needs no second copy in memory.
+@(private="file")
+output_unchanged :: proc(file,target:string) -> bool {
+    old,error:=serial.file_open_read(target)
+    if error!=.None {return false}
+    defer serial.file_close(old)
+    staged,opened:=serial.file_open_read(file)
+    if opened!=.None {return false}
+    defer serial.file_close(staged)
+    size,known:=serial.file_size(old)
+    length,sized:=serial.file_size(staged)
+    if !known || !sized || size!=length {return false}
+    a,b:[16384]u8
+    for at:=i64(0);at<size;at+=len(a) {
+        n:=min(size-at,i64(len(a)))
+        if !serial.file_read_at(old,at,a[:n]) || !serial.file_read_at(staged,at,b[:n]) ||
+           mem.compare(a[:n],b[:n])!=0 {return false}
+    }
+    return true
+}
+
 // Moves the output written at file to its file: a document (a material, a
 // skeleton, clips, a prefab) follows the file it replaces (document_follow),
 // keeping what was changed in it after the last import; any other asset
@@ -182,6 +203,10 @@ writer_put :: proc(w:^Writer,output:int,file:string) -> bool {
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     o:=w.outputs[output]
     target:=w.targets[output]
+    if !followed(o.kind) && output_unchanged(file,target) {
+        _=os.remove(file)
+        return true
+    }
     writer_backup(w,output) or_return
     if !followed(o.kind) {
         if os.rename(file,target)!=nil {

@@ -39,6 +39,15 @@ world_seen :: proc(s:^Net_Session,w:core.World_Ref) {
     if s.mode==.Server {s.server.scene,s.server.changes=root.scene,root.changes} else {s.client.seen=root.changes}
 }
 
+@(private)
+world_loading :: proc(w:core.World_Ref) -> bool {
+    read:=core.world_read(w)
+    loading:=core.world_storage_read_of(read,scene.Scene_Loading)
+    if loading.ptr!=nil && loading.phase!=.Idle {return true}
+    requests:=core.world_storage_read_of(read,scene.Scene_Requests)
+    return requests.ptr!=nil && len(requests.queue.items)>0
+}
+
 // First thing at each step of the network: a scene that replaced the world
 // since the last one.
 @(private)
@@ -47,6 +56,7 @@ world_follow :: proc(s:^Net_Session,w:core.World_Ref) {
     root:=core.world_storage_of(w,scene.Scene_Root)
     if root==nil {return}
     if s.mode==.Server {
+        s.server.loading=world_loading(w)
         if root.changes!=s.server.changes {server_world(s,w,root^)}
     } else if root.changes!=s.client.seen {
         client_world(s,w,root^)
@@ -108,7 +118,7 @@ server_world_update :: proc(s:^Net_Session) {
     h:=&s.host
     for &peer in s.server.peers {
         if peer.connection==0 {continue}
-        if !peer.told {
+        if !peer.told && !s.server.loading {
             message:=Net_World{scene=s.server.scene,changes=s.server.changes,connection=peer.connection}
             peer.told=wire.event_send(h,wire.Event_Id(s.own.world),0,&message,peer.connection)==.None
         }
@@ -159,7 +169,7 @@ own_deliver :: proc(s:^Net_Session,w:core.World_Ref,command:^wire.Command,inputs
         message:Net_World_Ready
         if s.mode!=.Server || !wire.event_read(h,command,&message) {return true}
         peer:=&s.server.peers[object_index(Object(command.connection))]
-        if peer.connection==command.connection && message.changes==s.server.changes {
+        if peer.connection==command.connection && peer.told && message.changes==s.server.changes {
             peer.ready=true
             server_world_update(s)
         }
@@ -240,7 +250,7 @@ client_heard :: proc(s:^Net_Session,w:core.World_Ref,message:Net_World) {
     c:=&s.client
     c.connection=message.connection
     if c.heard && message.changes==c.changes {return}
-    c.first=!c.heard
+    c.accept_current=!c.heard
     c.heard,c.changes,c.scene=true,message.changes,message.scene
     c.asked,c.answered=false,false
 }
@@ -274,10 +284,8 @@ client_world_update :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,
             }
         }
     }
-    if requests!=nil && len(requests.queue.items)>0 {return}
-    if loads:=core.world_storage_of(w,scene.Scene_Loads);loads!=nil && loads.job!=nil {return}
-    in_it:=c.scene=={} || root.scene==c.scene && (c.first || c.asked)
-    if !in_it {
+    if world_loading(w) {return}
+    if c.scene!={} && (root.scene!=c.scene || !c.accept_current) {
         // Asked and loaded, but another scene took its place: asked again.
         scene.request(requests,c.scene)
         c.asked=true
@@ -417,7 +425,9 @@ client_world :: proc(s:^Net_Session,w:core.World_Ref,root:scene.Scene_Root) {
     history_reset(s)
     for &frame in c.frames {frame.whole=true}
     world_strip(w)
-    if c.answered {
+    if c.asked && root.scene==c.scene {
+        c.asked,c.accept_current=false,true
+    } else if c.answered {
         core.report(s.problems,core.NONE,"net.scene","a scene replaced the world of this client while it was in the world of its server: the server decides the scene of a session; load scenes on the server, and every client follows")
     }
 }

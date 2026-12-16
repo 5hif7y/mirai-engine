@@ -410,6 +410,7 @@ animation_prepare :: proc(animations:^core.Table(Animation,.Read),
 @(params)
 Animation_Sample_Tables :: struct {
     animations:^core.Table(Animation,.Read),
+    synced:^core.Table(Synced_Rig,.Read),
     attachments:^core.Table(Bone_Attachment,.Read),
     progress:^core.Table(Animation_Progress,.Read),
     saved_actions:^core.Table(Action_Progress),
@@ -472,7 +473,7 @@ animation_sample :: proc(
     animation_tick(tables.animations,tables.transforms,tables.parents,tables.hierarchy,tables.names,
         run.requests,run.events,tables.targets,playback,app,time,frame,run.skeletons,problems,
         run.characters,run.actions,run.motion,run.content_sources,tables.remotes,tables.played,
-        tables.paces,clock,lod.budget,tables.progress,tables.saved_actions)
+        tables.paces,clock,lod.budget,tables.progress,tables.saved_actions,tables.synced)
 }
 
 // In the snapshot of a save, which owns only the tables of this library: it reads Playback and

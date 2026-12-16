@@ -89,6 +89,62 @@ jobs_run_on_the_workers_and_the_counter_waits_for_them :: proc(t:^testing.T) {
     testing.expect(t,system_stats(&js).executed>=5000)
 }
 
+@(private="file")
+Refusing :: struct {calls:i32}
+
+// What a caller may leave in its context: an allocator no other thread may call.
+@(private="file")
+refusing_allocator :: proc(refusing:^Refusing) -> runtime.Allocator {
+    return {data=refusing,procedure=proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old:rawptr,old_size:int,loc:=#caller_location) -> ([]u8,runtime.Allocator_Error) {
+        intrinsics.atomic_add(&(^Refusing)(data).calls,1)
+        return nil,.Out_Of_Memory
+    }}
+}
+
+@(private="file")
+Gathering :: struct {
+    arrived,failed:i32,
+    allocators:[TEST_THREADS+1]runtime.Allocator,
+}
+
+// Allocates as a job does, and holds its thread until every thread of the system has one.
+@(private="file")
+gather :: proc(gathering:^Gathering,worker:int) {
+    gathering.allocators[worker]=context.allocator
+    block,error:=make([]u8,64)
+    if error!=nil {intrinsics.atomic_add(&gathering.failed,1)}
+    delete(block)
+    intrinsics.atomic_add(&gathering.arrived,1)
+    start:=time.tick_now()
+    for intrinsics.atomic_load(&gathering.arrived)<TEST_THREADS && time.tick_since(start)<20*time.Second {intrinsics.cpu_relax()}
+}
+
+@(test)
+the_threads_of_the_system_allocate_from_its_allocator_and_never_from_the_one_of_its_maker :: proc(t:^testing.T) {
+    testing.set_fail_timeout(t,60*time.Second)
+    system:=context.allocator
+    refusing:Refusing
+    js:Job_System
+    made:bool
+    {
+        context.allocator=refusing_allocator(&refusing)
+        made=system_init(&js,{threads=TEST_THREADS,allocator=system})
+    }
+    if !testing.expect(t,made) {return}
+    defer system_destroy(&js)
+    gathering:Gathering
+    counter:Counter
+    for _ in 0..<TEST_THREADS {run(&js,OWNER,.Frame,gather,&gathering,&counter)}
+    // The owner takes none: it waits only once each thread holds one.
+    start:=time.tick_now()
+    for intrinsics.atomic_load(&gathering.arrived)<TEST_THREADS && time.tick_since(start)<20*time.Second {time.sleep(time.Millisecond)}
+    wait(&js,OWNER,&counter)
+    testing.expect_value(t,gathering.arrived,i32(TEST_THREADS))
+    testing.expect_value(t,gathering.failed,i32(0))
+    testing.expect_value(t,refusing.calls,i32(0))
+    for worker in 1..=TEST_THREADS {testing.expect(t,gathering.allocators[worker]==system,"a thread of the system has another allocator")}
+}
+
 @(test)
 system_without_threads_runs_everything_on_the_owner :: proc(t:^testing.T) {
     js:Job_System

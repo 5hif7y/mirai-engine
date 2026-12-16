@@ -4,14 +4,13 @@
   "use": [
     "menu/theme.ui"
   ],
-  "styles": {},
   "animations": {
     "pulse": {
       "scale": [
         1,
-        1.2
+        1.1
       ],
-      "seconds": 0.6,
+      "seconds": 0.9,
       "ease": "Quad_In_Out",
       "loop": "Ping_Pong"
     }
@@ -25,59 +24,92 @@
       "float": {
         "to": "Safe",
         "offset": [
-          48,
-          44
+          36,
+          32
         ]
       },
+      "direction": "column",
+      "width": 348,
       "padding": [
-        34,
-        10
+        20,
+        14
       ],
-      "gap": 14,
-      "align_y": "center",
+      "gap": 8,
       "children": [
         {
-          "name": "badge",
-          "kind": "Image",
-          "image": {
-            "texture": "hud/badge.tex"
-          },
-          "events": {
-            "shown": "pulse"
-          },
-          "width": 40,
-          "height": 40
-        },
-        {
-          "name": "lines",
+          "name": "status",
           "kind": "Box",
-          "direction": "column",
-          "gap": 2,
+          "width": "grow",
+          "gap": 10,
+          "align_y": "center",
           "children": [
+            {
+              "name": "badge",
+              "kind": "Image",
+              "image": {
+                "texture": "hud/badge.tex"
+              },
+              "events": {
+                "shown": "pulse"
+              },
+              "width": 20,
+              "height": 20
+            },
             {
               "name": "message",
               "kind": "Rich_Text",
-              "style": "chip_value",
+              "look": {
+                "extends": "chip_value",
+                "wrap": "words"
+              },
+              "width": "grow",
               "text": "{Status.message}"
+            }
+          ]
+        },
+        {
+          "name": "count",
+          "kind": "Box",
+          "width": "grow",
+          "align_y": "center",
+          "gap": 10,
+          "children": [
+            {
+              "name": "target",
+              "kind": "Image",
+              "width": 20,
+              "height": 20,
+              "look": {
+                "fill": "accent"
+              },
+              "vector": {
+                "path": "M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0ZM1 12h7m8 0h7M12 1v7m0 8v7",
+                "stroke": 2
+              }
             },
             {
-              "name": "count",
-              "kind": "Box",
-              "gap": 6,
-              "children": [
-                {
-                  "name": "hits_label",
-                  "kind": "Text",
-                  "text": "HITS",
-                  "style": "chip_label"
-                },
-                {
-                  "name": "hits",
-                  "kind": "Text",
-                  "style": "chip_label",
-                  "text": "{Status.hits}"
-                }
-              ]
+              "name": "hits_label",
+              "kind": "Text",
+              "text": "HITS",
+              "style": "chip_label"
+            },
+            {
+              "name": "tally",
+              "kind": "Progress",
+              "style": "tally",
+              "segments": 10,
+              "range": [
+                0,
+                10,
+                0
+              ],
+              "bind_value": "Status.hits"
+            },
+            {
+              "name": "hits",
+              "kind": "Text",
+              "style": "counter",
+              "text": "{Status.hits}"
             }
           ]
         }

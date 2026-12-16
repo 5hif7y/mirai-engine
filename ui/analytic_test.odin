@@ -248,3 +248,32 @@ an_image_mask_cuts_the_fill_and_its_gradient_to_the_shape_of_the_image :: proc(t
     }
     for v in frame.vertices {testing.expect(t,quad_kind(v.quad)!=.Image,"the image is drawn as a mask only")}
 }
+
+@(test)
+cut_corners_shape_gradients_strokes_shadows_images_and_hits :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    frame_begin(&ctx,test_input())
+    look:=Node_Style{chamfer={12,0,200,0},radius={0,3,0,0},fill={255,0,0,255},
+        fill2={0,0,255,255},stroke={0,255,0,255},stroke_width=2,
+        shadow=true,shadow_color=WHITE,shadow_blur=2}
+    key:=id(&ctx,"cut")
+    if box(&ctx,{id=key,width=fixed(48),height=fixed(32),block=true,
+        corners=style_corners(&look),fill=look.fill,fill2=look.fill2,stroke=look.stroke,
+        stroke_width=2,shadow=true,shadow_color=WHITE,shadow_blur=2}) {}
+    look.shadow=false
+    look.stroke={}
+    image(&ctx,{quad={.Image,4,{0,0,1,1}},tint=WHITE,width=fixed(48),height=fixed(32),look=&look})
+    frame:=frame_end(&ctx)
+    if !testing.expect_value(t,len(frame.shapes),3) {return}
+    for s in frame.shapes {testing.expect_value(t,s.radii,[4]f32{-12,3,-16,0})}
+    testing.expect_value(t,frame.shapes[1].params.w,f32(SHAPE_GRADIENT_TWO))
+    raster:=test_raster(&ctx,frame,48,32,1,{0,0,0,255})
+    defer test_image_destroy(&raster)
+    testing.expect(t,test_pixel(&raster,1,1).g<10 && test_pixel(&raster,6,6).g>180)
+    w:=widget_previous(&ctx,key)
+    if !testing.expect(t,w!=nil) {return}
+    testing.expect(t,!widget_contains(&ctx,w,{5,5}) && widget_contains(&ctx,w,{6,6}))
+    testing.expect(t,!widget_contains(&ctx,w,{45,28}) && widget_contains(&ctx,w,{2,30}))
+}

@@ -405,6 +405,7 @@ animation_tick :: proc(
     characters:^Character_Assets,actions:^Action_Runtime,motion:^Motion_Runtime,sources:^Source_Assets,remotes:^core.Table(core.Remote,.Read),played:^core.Table(Animation_Played),
     paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,budget:Animation_Budget_Config,
     progress:^core.Table(Animation_Progress,.Read)=nil,saved_actions:^core.Table(Action_Progress)=nil,
+    synced:^core.Table(Synced_Rig,.Read)=nil,
 ) {
     playback.frame+=1
     playback.events_from=len(events.items)
@@ -416,7 +417,8 @@ animation_tick :: proc(
     stamp:=playback.hierarchy_stamp+playback.rigs_stamp+1
     zone:=host.profile_part(app,"animation.clocks")
     defer {base.profile_end(zone)}
-    if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,time,problems,sources,saved_actions) {return}
+    if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,
+        time,problems,sources,saved_actions,synced,paces,clock) {return}
     chooser_tags_take(requests,animations,playback,problems)
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)

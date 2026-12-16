@@ -10,7 +10,7 @@ import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
 
-PLAY_AUDIT_USAGE :: "play audit [project] [--copy] [--ticks n] [--budget-ms MS] [--explore] [--timeout S] [--release] [--store folder]"
+PLAY_AUDIT_USAGE :: "play audit [project] [--copy] [--preset Low|Medium|High|Ultra] [--ticks n] [--budget-ms MS] [--explore] [--timeout S] [--release] [--store folder]"
 PLAY_AUDIT_TICKS :: 300 // the most play.audit runs before its checks
 
 Play_Timeout :: struct {startup,rpc_ms:int}
@@ -33,7 +33,7 @@ play_timeout_take :: proc(args:[]string) -> (rest:[]string,timeout:Play_Timeout,
 }
 
 Play_Audit_Options :: struct {
-    folder:string,
+    folder,preset:string,
     copy,explore,budget_set:bool,
     ticks:int,
     budget_ms:f64,
@@ -45,6 +45,13 @@ play_audit_options :: proc(args:[]string) -> (options:Play_Audit_Options,problem
     options.folder="."
     given:=false
     for i:=0;i<len(args);i+=1 {
+        if value,matched,ok:=option_value(args,&i,"--preset");matched {
+            if !ok || options.preset!="" || !graphics_preset_valid(value) {
+                return {},"give --preset once as Low, Medium, High or Ultra"
+            }
+            options.preset=value
+            continue
+        }
         if value,matched,ok:=option_value(args,&i,"--ticks");matched {
             ticks,number:=strconv.parse_int(value,10)
             if !ok || !number || ticks<0 || ticks>PLAY_AUDIT_TICKS {return {},fmt.tprintf("--ticks is a number of ticks from 0 to %d",PLAY_AUDIT_TICKS)}
@@ -136,6 +143,10 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
         if _,ok:=session_call("play audit",port,"play.start",Empty{},timeout_ms);!ok {return 2}
         started=true
     }
+    if options.preset!="" {
+        params:=struct{preset:string}{options.preset}
+        if _,ok:=session_call("play audit",port,"play.preset",params,timeout_ms);!ok {return 2}
+    }
     errors,warnings:=0,0
     if options.explore {
         text,ok:=session_call("play audit",port,"play.explore",Empty{},timeout_ms)
@@ -171,6 +182,14 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
             fmt.printfln("ERROR Render render.validation: %d validation errors of the GPU",diagnostics.validation.errors)
             for message in diagnostics.validation.messages[:min(len(diagnostics.validation.messages),3)] {fmt.printfln("  %s",message)}
         }
+    }
+    graphics,read:=session_call("play audit",port,"graphics.status",Empty{},timeout_ms)
+    if !read {return 2}
+    preset,_:=api.json_string(api.json_member(graphics,"preset"))
+    if preset!="" {fmt.printfln("preset: %s",preset)}
+    if options.preset!="" && preset!=options.preset {
+        fmt.eprintfln("mirai play audit: requested %s but the game ended the audit at %s",options.preset,preset)
+        errors+=1
     }
     summary,passed:=play_audit_summary(&audit,folder,errors,warnings)
     fmt.println(summary)

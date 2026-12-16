@@ -3,6 +3,7 @@ package multiplayer
 import "base:runtime"
 import "core:math/linalg"
 import "mirai:core"
+import wire "mirai:net"
 import mm "mirai:std/math"
 
 // Lag compensation: the server sees the world as a player saw it.
@@ -22,7 +23,7 @@ import mm "mirai:std/math"
 REWIND_SECONDS :: f32(0.5)
 // A move longer than this between two ticks is a teleport, metres: the pose
 // is not interpolated across it.
-REWIND_TELEPORT :: f32(2)
+REWIND_TELEPORT :: wire.SNAP_DISTANCE
 
 @(component,description="The server remembers its pose of the last ticks, so a hit is judged where the player who aimed saw it (lag compensation).")
 Rewind :: struct {}
@@ -31,6 +32,7 @@ Rewind_Pose :: struct {
     entity:core.Entity,
     position:[3]f32,
     rotation:mm.Quat,
+    jumped:bool,
 }
 
 Rewind_Frame :: struct {
@@ -69,8 +71,8 @@ rewind_make :: proc(history:^Rewind_History,slots,entities:int,allocator:runtime
 
 // At the end of a tick, with what the server publishes: the Transform of
 // every entity with Rewind, under the number of the tick.
-@(step="fixed",loops="game",stage="end",before="net_tick_tail")
-rewind_record :: proc(session:core.Ref(Net_Session),time:core.Time,marked:^core.Table(Rewind,.Read),transforms:^core.Table(core.Transform,.Read),history:^Rewind_History,allocator:runtime.Allocator,problems:^core.Problems) {
+@(step="fixed",loops="game",stage="end",before="transforms_propagate net_tick_tail")
+rewind_record :: proc(session:core.Ref(Net_Session),time:core.Time,jumps:core.Ref(core.Jumps),marked:^core.Table(Rewind,.Read),transforms:^core.Table(core.Transform,.Read),history:^Rewind_History,allocator:runtime.Allocator,problems:^core.Problems) {
     if session.ptr==nil || !session.host_ready || session.mode!=.Server || time.resimulating {return}
     if slots:=session_history(session)+1;len(history.frames)!=slots && !rewind_make(history,slots,session.desc.rewind_entities,allocator) {
         core.report(problems,core.NONE,"multiplayer.rewind","the poses of %d ticks for lag compensation were not made (out of memory); free memory, or lower Net_Settings.replication.history_seconds or rewind_entities",slots-1)
@@ -86,7 +88,11 @@ rewind_record :: proc(session:core.Ref(Net_Session),time:core.Time,marked:^core.
             core.report(problems,e,"multiplayer.rewind","its pose is not remembered for lag compensation: more than %d entities have Rewind; give it to fewer, or raise Net_Settings.rewind_entities",len(frame.poses))
             continue
         }
-        frame.poses[frame.count]={e,placed.position,placed.rotation}
+        jumped:=false
+        for jump in jumps.queue.items {
+            if jump.entity==e {jumped=true;break}
+        }
+        frame.poses[frame.count]={e,placed.position,placed.rotation,jumped}
         frame.count+=1
     }
 }
@@ -113,7 +119,7 @@ rewind_pose :: proc(history:^Rewind_History,e:core.Entity,tick:f64) -> (position
     if !has_before {return}
     after,has_after:=rewind_find(history,e,whole+1)
     fraction:=f32(tick-f64(whole))
-    if !has_after || fraction<=0 || linalg.length(after.position-before.position)>REWIND_TELEPORT {
+    if !has_after || fraction<=0 || after.jumped || linalg.length(after.position-before.position)>REWIND_TELEPORT {
         return before.position,before.rotation,true
     }
     return linalg.lerp(before.position,after.position,fraction),mm.quat_nlerp(before.rotation,after.rotation,fraction),true

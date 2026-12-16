@@ -1129,6 +1129,9 @@ doc_key_read :: proc(args:^Doc_Args,r:^Doc_Buffers,key:Style_Key,what,text:strin
                 corners[i]=number
             }
         }
+        for v in corners^ {
+            if v<0 {return "",doc_failed(reading,"%s needs nonnegative lengths",what)}
+        }
     case .Sides:
         sides:=(^[4]f32)(p)
         word:=doc_padding_read(reading,trimmed,what,sides) or_return
@@ -1147,13 +1150,11 @@ doc_key_read :: proc(args:^Doc_Args,r:^Doc_Buffers,key:Style_Key,what,text:strin
         }
     case .Font:
         word,is_text:=doc_string(reading,trimmed)
-        if !is_text {return "",doc_failed(reading,"%s must be regular, medium, semibold, or the path of a .font",what)}
+        if !is_text {return "",doc_failed(reading,"%s must be regular, medium, semibold, mono, or the path of a .font",what)}
         font:=(^u8)(p)
-        switch word {
-        case "regular":  font^=FONT_REGULAR
-        case "medium":   font^=FONT_MEDIUM
-        case "semibold": font^=FONT_SEMIBOLD
-        case:
+        if index,builtin:=uf.builtin_font(word);builtin {
+            font^=index
+        } else {
             named:=reading.assets
             if named.resolve==nil {return "",doc_failed(reading,"%s: no project to read '%s' from",what,word)}
             id,problem:=named.resolve(named.user,word,".font")
@@ -1358,7 +1359,7 @@ doc_instance_field :: proc(key:string) -> (field:Node_Field,ok:bool) {
     case "block":          return .Block,true
     case "selected","disabled": return .Visibility,true
     case "variant":        return .Variant,true
-    case "set","index","count","value","back","limit","delay","range","particle","draw": return .Values,true
+    case "set","index","count","segments","value","back","limit","delay","range","particle","draw": return .Values,true
     case "action","hold":  return .Action,true
     case "nav","order","flags": return .Focus,true
     case "tag","accepts","ghost","drop_mode": return .Drag,true
@@ -1416,6 +1417,13 @@ doc_node_keys_read :: proc(args:^Doc_Args,r:^Doc_Buffers,n:^Tree_Node,row:int) -
     slot:=false
     grid_text:[2]string
     for key,i in args.keys {
+        if key=="segments" {
+            if n.kind!=.Progress && n.kind!=.Component {return doc_failed(reading,"segments needs a Progress")}
+            if _,ok:=doc_key_read(args,nil,.Segments,key,args.values[i],mem.ptr_to_bytes(&n.segments));!ok {return false}
+            n.segments=max(n.segments,1) // an explicit zero overrides a segmented style
+            if is_instance {n.component_fields+={.Values}}
+            continue
+        }
         if key=="min_pane" {
             value,ok:=doc_number(args.values[i])
             if n.kind!=.Split_Pane || !ok || value<0 {return doc_failed(reading,"min_pane needs a Split_Pane and a nonnegative size")}

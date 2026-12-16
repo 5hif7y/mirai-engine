@@ -32,11 +32,8 @@ bench_cook_of_a_project_filling_its_texture_cache_and_from_it :: proc(t:^testing
         manifest=project.path(p.root,COOK_FILE,allocator=context.temp_allocator),
         allocator=context.temp_allocator,
     }
-    plugins:=make([dynamic]project.Asset_Folder,context.temp_allocator)
-    for found in project.asset_folders(&p,context.temp_allocator) {
-        if found.prefix!="" {append(&plugins,found)}
-    }
-    desc.plugins=plugins[:]
+    desc.plugins=cook_plugins(&p,project.asset_folders(&p,context.temp_allocator)[1:],context.temp_allocator)
+    desc.settings,_,_=project.settings_merge(p.root,p.engine_root,nil,context.temp_allocator)
     kept,opened:=store.open(fmt.tprintf("%s/store",folder),context.temp_allocator)
     if !testing.expect_value(t,opened,store.Error.None) {return}
     desc.store=&kept

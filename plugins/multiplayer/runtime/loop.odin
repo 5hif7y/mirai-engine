@@ -1,7 +1,9 @@
 package multiplayer
 
+import "core:os"
 import "mirai:core"
 import "mirai:host"
+import mm "mirai:std/math"
 import wire "mirai:net"
 
 // The network inside the frame of the game:
@@ -95,6 +97,39 @@ net_tick_head :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,in
     }
 }
 
+// The transform pass consumes Jumps. Remember a teleport even when this tick is
+// between two publications, and cut render interpolation on the receiving end.
+@(step="fixed",loops="game",stage="end",before="transforms_propagate net_tick_tail")
+net_jumps :: proc(world:core.World_Ref,session:^Net_Session,jumps:^core.Jumps,time:core.Time) {
+    if !session.host_ready || time.resimulating {return}
+    for jump in jumps.queue.items {
+        object:=wire.object_of_user(&session.host,u64(jump.entity))
+        if object==0 {continue}
+        if session.mode==.Server {
+            slot:=&session.server.objects[object_index(object)]
+            if slot.entity!=jump.entity || slot.holder!=0 {continue}
+            slot.jump+=1
+            slot.stamps[0],slot.layouts[0]=0,0
+        } else if r:=replica_of(session,object);r!=nil && r.role==.Held {
+            r.held_jump=true
+        }
+    }
+    c:=&session.client
+    if !c.jumps_pending {return}
+    c.jumps_pending=false
+    worlds:=core.world_table_of(world,core.World_Transform)
+    for &r in c.replicas[:c.replica_high] {
+        if !r.jumped {continue}
+        r.jumped=false
+        wire.smoothing_init(&r.smoothing)
+        pose,found:=core.get(worlds,r.entity)
+        if !found {continue}
+        turn:=pose.rotation*conj(pose.previous.rotation)
+        by:=pose.position-mm.quat_rotate(turn,pose.previous.position)
+        core.jump(jumps,r.entity,{by,turn,{1,1,1}})
+    }
+}
+
 @(step="fixed",loops="game",stage="end")
 net_tick_tail :: proc(world:core.World_Ref,session:^Net_Session,outbox:^Net_Outbox,spawns:^Net_Spawns,problems:^core.Problems) {
     previous:=session.problems
@@ -116,9 +151,12 @@ net_tick_tail :: proc(world:core.World_Ref,session:^Net_Session,outbox:^Net_Outb
 }
 
 @(step="frame",loops="game",stage="begin")
-net_frame :: proc(world:core.World_Ref,session:^Net_Session) {
+net_frame :: proc(world:core.World_Ref,session:^Net_Session,problems:^core.Problems) {
     outbox_follow(world)
     if !session.host_ready || session.mode!=.Client {return}
+    previous:=session.problems
+    session.problems=problems
+    defer session.problems=previous
     world_follow(session,world)
     frame:=core.world_storage_of(world,core.Frame_Time)
     client_frame(session,world,frame!=nil?frame.dt:0)
@@ -145,11 +183,13 @@ net_end :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,problems
         wire.host_update(&session.host,host.app_seconds(app))
     }
     report_update(session,app)
+    if session.launched && (app.platform==nil || app.platform.headless) {
+        problems_log(os.stderr,&session.told,problems.ptr)
+    }
     if session.status_file!=nil {
         time:=core.world_storage_of(world,core.Time)
         if time!=nil && time.tick>=session.status_tick {
-            // .ptr spelled out: a field reached through using in a ternary is loaded before its nil check (see ODIN_WORKAROUNDS).
-            status_write(session,world,app.stats.frames,time.tick,problems.ptr!=nil?problems.ptr.count:0)
+            status_write(session,world,app.stats.frames,time.tick,problems.ptr)
             // On multiples of the step: a client and a server write the same ticks, and their blocks compare one to one.
             every:=session.status_ticks>0?session.status_ticks:STATUS_TICKS
             session.status_tick=(time.tick/every+1)*every
@@ -164,7 +204,7 @@ net_end :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,problems
 // client, and its messages wait for the next tick that runs.
 pump :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App) {
     previous:=session.problems
-    session.problems=core.world_storage_of(world,core.Problems)
+    session.problems=host.app_world_storage(app,world.data,core.Problems)
     defer session.problems=previous
     if !session.opened {
         if session_request(session,world)!=nil {

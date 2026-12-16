@@ -267,9 +267,7 @@ api_filmstrip_take :: proc(s:^Session,strip:^Api_Filmstrip,ran:int) -> string {
     view:=[4]f32{0,0,f32(width),f32(height)}
     if r.owner==0 && strip.window && s.viewport.size.x>0 && s.viewport.size.y>0 {view={s.viewport.origin.x*density,s.viewport.origin.y*density,s.viewport.size.x*density,s.viewport.size.y*density}}
     cell:=&strip.cells[strip.taken]
-    counted:=api_capture_seen(s.app)
-    counted.textures_pending=max(counted.textures_pending,strip.counted.textures_pending)
-    strip.counted=counted
+    strip.counted=api_capture_seen(s.app,core.world_storage_of(w,erender.Graphics_Settings),strip.counted.textures_pending)
     if t:=core.world_storage_of(w,core.Time);t!=nil {cell.tick=t.tick}
     region:img.Region
     switch {

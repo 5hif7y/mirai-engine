@@ -212,13 +212,15 @@ A name no method starts with -> the word search below.
 
 - **No editor running:** with a project (`--project` or the current folder) and no open editor,
   the import program registers the methods over the project's library (built first if stale) and
-  answers the same (`editor.describe_command`); nothing starts a session.
+  answers through `editor.describe_command`. If the library fails to build or load, a notice
+  explains that discovery uses editor methods and source declarations. Game and plugin methods
+  may be missing. No session starts.
 - **`mirai rpc describe --search WORD`** uses the live session by default. It sends
   `{"search":"WORD"}` to `engine.describe` and matches the joined query as a case-insensitive
   substring of each registered method's name, full summary or plugin name.
-  With `--offline` or no running session, the project search ranks methods by related words
-  (`api.methods_doing`) and also searches components, record types, named values, input actions,
-  presets and inactive plugins.
+  Both live and offline searches include components, records, named values, input actions,
+  presets, inactive plugins and public Odin helpers by signature or documentation. Use
+  `--offline` to force local discovery, including for an exact method or type name.
 - **Unknown method & bad params** (RPC, MCP, `batch`): unknown-method errors name the closest
   method (`entity.create` -> `scene.write`) and up to 5 similar names without dumping usage.
   Invalid params include compact `error.data.usage` (<= 1024 bytes: required fields, offending

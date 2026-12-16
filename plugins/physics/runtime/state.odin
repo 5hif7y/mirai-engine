@@ -272,7 +272,8 @@ apply_area :: proc(requests:^Body_Requests,area:volume.Volume,pose:mm.Transform,
         strength=strength,linear=along,override=per_mass,falloff=falloff,filter=filter,falloff_range=range,noise=noise,
     })
 }
-// The kinematic body takes the velocity that reaches the pose in one tick, so it pushes what it touches.
+// A kinematic Rigid_Body owns its Transform. Request a pose to reach in one tick
+// so its velocity pushes what it touches.
 move_kinematic :: proc(requests:^Body_Requests,e:core.Entity,position:[3]f32,rotation:mm.Quat=1) {
     core.push(&requests.queue,Body_Request{entity=e,kind=.Kinematic,position=position,rotation=rotation})
 }

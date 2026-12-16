@@ -1,5 +1,6 @@
 package api
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:net"
@@ -117,6 +118,9 @@ the_rpc_and_mcp_commands_drive_the_server :: proc(t:^testing.T) {
     if !built {return}
     f:Fixture;if !fixture_start(&f,t) {return}
     defer fixture_finish(&f)
+    f.server.search_project=proc(_: ^Server,query:string,_:runtime.Allocator) -> string {
+        return "  demo.reset :: proc()\n" if query=="STEP of UNDO" else ""
+    }
     port:=tprint_int(server_port(&f.server))
     rpc_command_cases(t,tool,&f,port)
     mcp_session_cases(t,tool,port)
@@ -289,9 +293,8 @@ rpc_result_cases :: proc(t:^testing.T,tool:Tool,port:string) {
     code,out,_=run_tool(tool,"","rpc","describe","--port",port)
     testing.expectf(t,code==0 && strings.contains(out,"Adds two integers") && !strings.contains(out,"example"),"%d %s",code,out)
     code,out,err=run_tool(tool,"","rpc","describe","--search","STEP","of","UNDO","--port",port)
-    testing.expectf(t,code==0 && strings.contains(out,BATCH_SUMMARY) && strings.has_suffix(out,
-        "(live methods only; pass --offline to also search components, records and presets)\n"),
-        "%d %s %s",code,out,err)
+    testing.expectf(t,code==0 && strings.contains(out,BATCH_SUMMARY) &&
+        strings.has_suffix(out,"  demo.reset :: proc()\n"),"%d %s %s",code,out,err)
     code,_,err=run_tool(tool,"","rpc","describe","scene.","--port",port)
     testing.expect_value(t,code,1)
     testing.expect(t,strings.contains(err,"no method starts with 'scene.'"),err)

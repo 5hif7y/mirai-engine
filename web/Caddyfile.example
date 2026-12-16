@@ -19,6 +19,14 @@ mirai.example.com {
 		X-Content-Type-Options nosniff
 		Content-Security-Policy "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 	}
+	@billing {
+		method POST
+		path /api/v1/billing/login /api/v1/billing/checkout /api/v1/billing/webhooks/polar
+	}
+	log_skip @billing
+	handle @billing {
+		reverse_proxy 127.0.0.1:8080
+	}
 	@read {
 		method GET
 		path /api/v1/games/* /api/v1/play/*
@@ -32,7 +40,7 @@ mirai.example.com {
 		rewrite * /index.html
 		file_server
 	}
-	@assets path /styles.css /play.js
+	@assets path /styles.css /play.js /billing.js /mark.svg
 	handle @assets {
 		file_server
 	}

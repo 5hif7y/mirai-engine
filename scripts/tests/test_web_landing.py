@@ -23,24 +23,25 @@ def test_kai_plans():
     assert 'href="#plans"' in HTML and 'id="online"' in HTML
     plans = section_text("plans")
     assert "Kai Free vs Kai Pro" in plans
+    assert "USD 12 per month for the whole organization" in plans
     assert "Gameplay uses direct UDP only on both plans" in plans
     rows = re.findall(r"<tr>(.*?)</tr>", HTML, re.S)
     cells = [re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S) for row in rows]
     assert cells == [
         ["Per organization", "Kai Free", "Kai Pro"],
         ["Mirai engine, local projects and offline work", "Free", "Free"],
-        ["Storage trial ceiling", "5 GB", "100 GB"],
+        ["Shared repository storage", "5 GiB", "100 GiB"],
         ["Game publishing, guest play links and friends", "Free", "Free"],
         ["Local derived data cache (DDC) and direct LAN/WAN peer DDC", "Free", "Free"],
-        ["Persistent hosted DDC", "None", "Size limit and expiry"],
+        ["Persistent hosted DDC", "None", "20 GiB, with expiry"],
         ["Live editing", "Direct", "Direct or optional capped relay"],
     ]
 
 
 def test_kai_terms_and_privacy():
     terms = section_text("terms")
-    assert "organization ID, regardless of email or device count" in terms
-    assert "Cancel anytime" in terms and "end of the billing period" in terms
+    assert "One subscription covers all members of the organization" in terms
+    assert "cancel in the Polar customer portal" in terms and "end of the billing period" in terms
     assert "payment fails, a grace period" in terms
     assert "new hosted DDC writes stop and disposable cache data expires first" in terms
     assert "always read and export your source history, even over quota" in terms
@@ -49,11 +50,13 @@ def test_kai_terms_and_privacy():
     assert "handle, display name, device Ed25519 public keys" in privacy
     assert "hashes of single-use recovery codes" in privacy
     assert "no guest data on the server after the session" in privacy
-    assert "Payment details stay with Lemon Squeezy, the merchant of record" in privacy
+    assert "Payment details stay with Polar, the merchant of record" in privacy
 
 
 def test_public_routes_and_private_codes():
     assert '/play.js' in HTML and '/styles.css' in HTML
+    assert 'src="/mark.svg"' in HTML and 'href="/mark.svg"' in HTML
+    assert "/mark.svg" in CADDY and (WEB / "mark.svg").is_file()
     assert '/api/v1/play/' in JS and '/api/v1/games/' in JS
     assert '/releases/' in JS and '/artifacts/' in JS and 'game.join_code' in JS
     assert 'POST' not in JS and 'expires_at' not in JS and 'setTimeout' not in JS
@@ -219,3 +222,76 @@ vm.runInNewContext(require("node:fs").readFileSync("play.js","utf8"),context);
 })().catch(e => { console.error(e); process.exitCode=1; });
 """
     subprocess.run(["node", "-e", script, route], check=True, cwd=WEB, timeout=10)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="JavaScript runtime unavailable")
+def test_self_service_checkout():
+    assert 'src="/billing.js"' in HTML and 'id="upgrade"' in HTML
+    assert "Copy Kai Pro code" in HTML and "Continue to Polar" in HTML
+    assert "log_skip @billing" in CADDY and "/billing.js" in CADDY
+    for action in ("login", "checkout", "webhooks/polar"):
+        assert f"/api/v1/billing/{action}" in CADDY
+    js = (WEB / "billing.js").read_text()
+    assert not re.search(r"localStorage|sessionStorage|cookie|indexedDB|innerHTML|console\.", js)
+    script = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const js = require("fs").readFileSync("billing.js", "utf8");
+async function exercise(scenario) {
+  const elements = {};
+  const element = id => elements[id] ??= {
+    validity: {valid: true}, focus(){}, setAttribute(){},
+    add(x){this.items.push(x)}, remove(){this.items.shift()},
+    replaceChildren(){this.items = []; this.value = ""}
+  };
+  const calls = [], links = [];
+  const ticket = "f".repeat(64), id = "a".repeat(32);
+  const url = scenario === "bad" ? "https://polar.sh.example.com/pay"
+    : scenario === "sandbox" ? "https://sandbox.polar.sh/pay" : "https://polar.sh/pay";
+  const orgs = [{name:"Already covered", pro:true, id:"b".repeat(32)}];
+  if (scenario !== "covered") orgs.push({name:"<name>", pro:false, id});
+  vm.runInNewContext(js, {
+    document:{getElementById:element}, window:{addEventListener(){}},
+    location:{pathname:"/", assign:link=>links.push(link)},
+    URL, AbortController, Option:class {constructor(text,value){Object.assign(this,{text,value})}},
+    async fetch(path, init){
+      assert.equal(init.method,"POST");
+      assert.equal(init.headers["X-Kai-Billing"],"1");
+      assert.equal(init.credentials,"omit");
+      assert.equal(init.redirect,"error");
+      calls.push([path,init.body]);
+      return {ok:scenario!=="expired",status:403,
+              json:async()=>({ticket,orgs,url,sandbox:scenario==="sandbox"})};
+    }
+  });
+  const event = {preventDefault(){}};
+  const wait = () => new Promise(resolve=>setImmediate(resolve));
+  const code = element("billing-code"), org = element("organization");
+  element("upgrade").onclick();
+  code.value = "c".repeat(240);
+  element("connect").onsubmit(event);
+  await wait();
+  assert.equal(code.value,"");
+  assert.deepEqual(calls,[["/api/v1/billing/login","c".repeat(240)]]);
+  assert.equal(element("checkout").disabled,true);
+  if (scenario === "expired" || scenario === "covered") {
+    assert.match(element("billing-status").textContent,/expired|already have/);
+    element("choose").onsubmit(event);
+    assert.equal(calls.length,1);
+    return;
+  }
+  assert.equal(org.items[1].disabled,true);
+  org.selectedOptions=[org.items[2]];
+  org.value=id;
+  org.onchange();
+  element("choose").onsubmit(event);
+  element("choose").onsubmit(event);
+  await wait();
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[1],["/api/v1/billing/checkout",ticket+id]);
+  assert.deepEqual(links,scenario==="bad"?[]:[url]);
+}
+Promise.all(["live","bad","expired","covered","sandbox"].map(exercise))
+  .catch(error=>{console.error(error);process.exitCode=1});
+"""
+    subprocess.run(["node", "-e", script], check=True, cwd=WEB, timeout=10)

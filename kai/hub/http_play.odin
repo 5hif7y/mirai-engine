@@ -20,6 +20,7 @@ Play_Http :: struct {
     lock:sync.Mutex,
     downloads:[16]Download_Job,
     reads:Rate_Table,
+    billing:Web_Billing,
 }
 
 @(private)
@@ -28,6 +29,7 @@ http_start :: proc(sv:^Server) -> bool {
     if sv.options.web_root!="" && !os.is_dir(sv.options.web_root) {return false}
     ep,ok:=net.parse_endpoint(sv.options.http_addr)
     if !ok || ep.port<0 {return false}
+    h.billing.started=time.to_unix_nanoseconds(time.now())
     return service_start(&h.service,sv,ep,http_run)
 }
 
@@ -43,7 +45,7 @@ http_stop :: proc(sv:^Server) {
 Http_Request :: struct {
     path,forwarded,byte_range:string,
     delivery:Billing_Delivery,
-    webhook:bool,
+    webhook,billing:bool,
     body:[]u8,
 }
 
@@ -64,12 +66,14 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
     method,_:=strings.split_iterator(&first," ")
     q.path,_=strings.split_iterator(&first," ")
     q.webhook=method=="POST" && q.path==BILLING_PATH
-    if method!="GET" && !q.webhook || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
+    q.billing=method=="POST" && (q.path==BILLING_LOGIN || q.path==BILLING_CHECKOUT)
+    post:=q.webhook || q.billing
+    if method!="GET" && !post || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
        len(q.path)>512 || strings.contains(q.path,"..") {return}
     for c in q.path {
         if c<'!' || c>'~' || c=='%' || c=='\\' || c=='#' {return}
     }
-    host,length:=false,false
+    host,length,custom:=false,false,false
     size:=0
     for line in strings.split_iterator(&rest,"\r\n") {
         i:=strings.index_byte(line,':')
@@ -90,13 +94,16 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
             if q.byte_range!="" || value=="" {return}
             q.byte_range=value
         } else if strings.equal_fold(name,"Content-Length") {
-            if length || value=="" || !q.webhook && value!="0" {return}
+            if length || value=="" || !post && value!="0" {return}
             length=true
             for c in value {
                 if c<'0' || c>'9' {return}
                 size=size*10+int(c-'0')
                 if size>BILLING_BODY_MAX {return}
             }
+        } else if q.billing && strings.equal_fold(name,"X-Kai-Billing") {
+            if custom || value!="1" {return}
+            custom=true
         } else if q.webhook && strings.equal_fold(name,"Webhook-Id") {
             if q.delivery.id!="" || value=="" {return}
             q.delivery.id=value
@@ -110,8 +117,9 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
                   strings.equal_fold(name,"Expect") {return}
     }
     start_body:=end+4
-    if !host || n>start_body+size || q.webhook && (!length || size==0) {return}
-    if q.webhook {
+    if !host || n>start_body+size || post && (!length || size==0) {return}
+    if q.billing && (!custom || size>kai.BILLING_CODE_SIZE) {return}
+    if post {
         body,err:=make([]u8,size,context.temp_allocator)
         if err!=nil {return}
         used:=copy(body,buf[start_body:n])
@@ -190,6 +198,7 @@ http_run :: proc(j:^Service_Job) {
 
 @(private)
 http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
+    if q.billing {return billing_http(j,q)}
     if q.webhook {
         status:=billing_webhook(j.sv,q.delivery,q.body,time.to_unix_seconds(time.now()))
         if status==200 {return http_json(j,struct {ok:bool}{true})}
@@ -203,7 +212,9 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
         file,mime:="index.html","text/html; charset=utf-8"
         switch q.path {
         case "/":
+        case "/billing.js": file,mime="billing.js","text/javascript; charset=utf-8"
         case "/play.js": file,mime="play.js","text/javascript; charset=utf-8"
+        case "/mark.svg": file,mime="mark.svg","image/svg+xml"
         case "/styles.css": file,mime="styles.css","text/css; charset=utf-8"
         case:
             if prefix!="games" && prefix!="play" || path=="" || strings.contains(path,"/") {

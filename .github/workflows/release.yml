@@ -13,10 +13,6 @@ on:
 permissions:
   contents: read
 
-env:
-  ODIN_RELEASE: dev-2026-12
-  VULKAN_SDK_VERSION: 1.4.363.0
-
 jobs:
   package:
     name: package ${{ matrix.platform }}
@@ -26,16 +22,10 @@ jobs:
         include:
           - platform: windows-amd64
             runner: windows-2025
-            odin: odin-windows-amd64-dev-2026-12.zip
-            odin_sha256: d2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8
           - platform: linux-amd64
             runner: ubuntu-24.04
-            odin: odin-linux-amd64-dev-2026-12.tar.gz
-            odin_sha256: ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01
           - platform: macos-arm64
             runner: macos-15
-            odin: odin-macos-arm64-dev-2026-12.tar.gz
-            odin_sha256: bb143e9cfcab34212fe431d40d8b728d75e6d1fd6491d7c0fa91cf97e07ec1fe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     defaults:
@@ -55,61 +45,7 @@ jobs:
           echo "name=mirai-$version-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
           echo "kai=mirai-kai-$version-linux-arm64" >> "$GITHUB_OUTPUT"
 
-      - name: Odin ${{ env.ODIN_RELEASE }}
-        run: |
-          archive="$RUNNER_TEMP/${{ matrix.odin }}"
-          curl -fsSL -o "$archive" "https://github.com/odin-lang/Odin/releases/download/$ODIN_RELEASE/${{ matrix.odin }}"
-          sum=$(command -v sha256sum || echo "shasum -a 256")
-          (cd "$RUNNER_TEMP" && echo "${{ matrix.odin_sha256 }}  ${{ matrix.odin }}" | $sum -c -)
-          mkdir -p "$RUNNER_TEMP/odin" .deps/odin
-          if [ "$RUNNER_OS" = Windows ]; then 7z x -bd -o"$RUNNER_TEMP/odin" "$archive" > /dev/null; else tar -xzf "$archive" -C "$RUNNER_TEMP/odin"; fi
-          compiler=$(find "$RUNNER_TEMP/odin" -maxdepth 3 -type f \( -name odin -o -name odin.exe \) | head -n 1)
-          mv "$(dirname "$compiler")" .deps/odin/dist
-          .deps/odin/dist/odin version
-
-      - name: Packages of Ubuntu
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld cmake ninja-build pkg-config \
-            libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev \
-            libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
-
-      - uses: astral-sh/setup-uv@v6
-        if: runner.os != 'Windows'
-
-      - name: SDL3, the C libraries of Odin and the tools of SPIR-V (Linux)
-        if: runner.os == 'Linux'
-        env:
-          MIRAI_ODIN: ${{ github.workspace }}/.deps/odin/dist/odin
-        run: uv run scripts/setup_linux_deps.py
-
-      - name: SDL3 and the tools of SPIR-V (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install sdl3 spirv-tools spirv-cross
-          uv run scripts/setup_macos_deps.py
-
-      # The archive's lib/darwin/*.a are lipo'd objects, not ar archives, which
-      # the ld of macos-15 refuses ("slice is not page aligned").
-      - name: The C libraries of Odin (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          for library in stb cgltf; do
-            (cd ".deps/odin/dist/vendor/$library/src" && sh "build_$library.sh" unix)
-            mkdir -p ".deps/odin/dist/vendor/$library/lib/darwin"
-            cp .deps/odin/dist/vendor/$library/lib/*.a ".deps/odin/dist/vendor/$library/lib/darwin/"
-          done
-
-      - name: Tools of SPIR-V (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          installer="$RUNNER_TEMP/vulkansdk.exe"
-          curl -fsSL -A mirai-setup -o "$installer" "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$VULKAN_SDK_VERSION.exe"
-          "$installer" --root "$(cygpath -w "$PWD/.deps/vulkan-sdk-windows")" --accept-licenses --default-answer --confirm-command install
-
-      - name: Slang
-        run: ./mirai setup slang
+      - uses: ./.github/actions/setup-mirai
 
       - name: Package
         run: ./mirai package engine --out "$RUNNER_TEMP/package/${{ steps.package.outputs.name }}"

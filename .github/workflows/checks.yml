@@ -1,5 +1,3 @@
-# A pull request to main: the types of every package and the tests that need
-# no GPU, on Windows. Nothing is kept from the run.
 name: checks
 
 on:
@@ -14,80 +12,93 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ODIN_RELEASE: dev-2026-12
-  ODIN_ARCHIVE: odin-windows-amd64-dev-2026-12.zip
-  ODIN_SHA256: d2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8
-  VULKAN_SDK_VERSION: 1.4.363.0
   MIRAI_ALLOW_GPU_SKIP: "1"
 
 jobs:
-  # Both commands generate shaders and test worlds. Give each its own checkout.
-  windows:
+  verify:
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
-        suite: [packages, tests]
-    runs-on: windows-2025
+        include:
+          # Separate checkouts keep shader and test world generation single-writer.
+          - name: Linux 1
+            runner: ubuntu-24.04
+            shard: "0"
+            tests: >-
+              std/base std/jobs std/math std/anim std/ai std/input std/geom std/spatial
+              std/serial std/subprocess std/diff core net project rhi
+              cook/shaders editor plugins/physics/runtime/sim
+          - name: Linux 2
+            runner: ubuntu-24.04
+            shard: "1"
+            tests: >-
+              store kai kai/authority kai/remote kai/cache kai/hub
+              cook/image cook/textures cook/import cook/kai tools/mirai
+          - name: Windows
+            runner: windows-2025
+            target: windows
+            tests: >-
+              std/base/file_path_windows_test.odin std/math/pinned_test.odin
+              std/serial/file_windows_test.odin std/subprocess project/project_test.odin
+              cook/build/binary_copy_windows_test.odin host/library_windows_test.odin
+              cook/image/cli_test.odin cook/shaders cancel_kills_the_tools_that_run_and_starts_no_other
+              editor/api_capture_test.odin editor/import_api_test.odin editor/live_stage_test.odin
+              editor/projects_test.odin editor/reload_test.odin
+              tools/mirai/release_test.odin tools/mirai/session_test.odin
+          - name: macOS ARM64
+            runner: macos-15
+            target: darwin
+            tests: >-
+              std/math/pinned_test.odin std/subprocess project/project_test.odin
+              cook/build/binary_copy_darwin_test.odin platform/watch_test.odin
+              cook/shaders/generate_test.odin
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-mirai
+        id: setup
 
-      - name: Odin ${{ env.ODIN_RELEASE }}
+      - name: Check packages
+        env:
+          TARGET: ${{ matrix.target }}
+          SHARD: ${{ matrix.shard }}
         run: |
-          archive="$RUNNER_TEMP/$ODIN_ARCHIVE"
-          curl -fsSL -o "$archive" "https://github.com/odin-lang/Odin/releases/download/$ODIN_RELEASE/$ODIN_ARCHIVE"
-          (cd "$RUNNER_TEMP" && echo "$ODIN_SHA256  $ODIN_ARCHIVE" | sha256sum -c -)
-          mkdir -p "$RUNNER_TEMP/odin" .deps/odin
-          7z x -bd -o"$RUNNER_TEMP/odin" "$archive" > /dev/null
-          compiler=$(find "$RUNNER_TEMP/odin" -maxdepth 3 -type f -name odin.exe | head -n 1)
-          mv "$(dirname "$compiler")" .deps/odin/dist
-          .deps/odin/dist/odin version
-
-      - name: Tools of SPIR-V
-        run: |
-          installer="$RUNNER_TEMP/vulkansdk.exe"
-          curl -fsSL -A mirai-setup -o "$installer" "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$VULKAN_SDK_VERSION.exe"
-          "$installer" --root "$(cygpath -w "$PWD/.deps/vulkan-sdk-windows")" --accept-licenses --default-answer --confirm-command install
-
-      - name: Slang
-        run: ./mirai setup slang
-
-      # Every folder with Odin sources of the engine, its tools and its plugins.
-      - name: Check every package
-        if: matrix.suite == 'packages'
-        run: |
-          # Avoid starting dirname once per file under Git Bash.
-          git ls-files -z -- '*.odin' ':!third_party/' ':!templates/' ':!demo/tools/' |
-            sed -z 's|^[^/]*$|.|; s|/[^/]*$||' |
-            LC_ALL=C sort -zu > "$RUNNER_TEMP/packages"
-          mapfile -d '' -t packages < "$RUNNER_TEMP/packages"
-          echo "Checking ${#packages[@]} packages"
-          (( ${#packages[@]} > 0 ))
+          exclude=(':!third_party/' ':!templates/' ':!demo/tools/')
+          if [ -z "$TARGET" ]; then
+            git -c core.quotePath=false ls-files -- '*.odin' "${exclude[@]}"
+          else
+            # Native sources include both OS-specific files and branches in shared files.
+            git -c core.quotePath=false ls-files -- "*_${TARGET}.odin" "*_${TARGET}_test.odin" "${exclude[@]}" || exit 1
+            pattern="(^#\+build|ODIN_OS|core:sys/).*$TARGET|ODIN_ARCH"
+            if [ "$TARGET" = darwin ]; then pattern="$pattern|^#\+build .*arm64"; fi
+            git -c core.quotePath=false grep -ilE "$pattern" -- '*.odin' "${exclude[@]}"
+          fi | sed 's|^[^/]*$|.|; s|/[^/]*$||' | LC_ALL=C sort -u |
+            awk -v shard="$SHARD" 'shard == "" || (NR-1) % 2 == shard' > "$RUNNER_TEMP/packages"
+          test -s "$RUNNER_TEMP/packages"
+          wc -l "$RUNNER_TEMP/packages"
           failed=0
-          for package in "${packages[@]}"; do
+          while IFS= read -r package; do
             echo "::group::mirai check $package"
-            if ! ./mirai check "$package"; then failed=1; echo "::error::mirai check $package failed"; fi
+            if ! ./mirai check "$package" </dev/null; then
+              failed=1
+              echo "::error::mirai check $package failed"
+            fi
             echo "::endgroup::"
-          done
-          exit $failed
+          done < "$RUNNER_TEMP/packages"
+          exit "$failed"
 
-      # CPU suites on the GPU-less runner.
-      - name: Tests on the headless runner
-        if: matrix.suite == 'tests'
-        run: |
-          ./mirai test --no-gpu \
-            std/base std/jobs std/math std/anim std/ai std/input std/geom std/spatial std/serial std/subprocess \
-            std/diff core net store kai kai/authority kai/remote kai/cache kai/hub project rhi \
-            cook/image cook/textures cook/import cook/shaders cook/kai editor tools/mirai \
-            plugins/physics/runtime/sim
+      - name: CPU tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: ./mirai test --no-gpu ${{ matrix.tests }}
 
-  # Keep the single required status even when a matrix job fails.
   checks:
-    needs: windows
+    needs: verify
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.windows.result }}" = success
+      - run: test "${{ needs.verify.result }}" = success

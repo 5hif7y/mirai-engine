@@ -70,7 +70,6 @@ MAX_CONNECTIONS :: 1024
 @(private) CHECKSUM_BYTES :: 4
 @(private) ACCEPT_BYTES :: 10   // object capacity, ticks of history and the slot of the connection: the payload of a Response
 @(private) RESPONSE_BYTES :: 1+8+KEY_BYTES+ACCEPT_BYTES+TAG_BYTES+CHECKSUM_BYTES
-CANDIDATES :: 4 // manual address plus LAN, observed endpoint and mapped port or IPv6
 @(private) TRANSPORT_VERSION :: 15 // of the layout of the handshake and of the datagrams after it: raised when it changes
 
 Connection_Stats :: struct {
@@ -110,8 +109,10 @@ Connection_Stats :: struct {
 // a candidate.
 @(private)
 Attempt :: struct {
-    candidates:[CANDIDATES]Address,
-    candidate_count:int,
+    routes:Route_Collector,
+    first,end:int, // active range, at most CANDIDATES
+    batch_due:f64,
+    refreshed,retried:bool,
     denied:[CANDIDATES]bool,
     why:Disconnect_Reason, // why a candidate refused it: the attempt ends with it once every candidate did, or when its time is up
     keyed:bool,            // without an invitation: a server answered with its Key
@@ -126,6 +127,7 @@ Attempt :: struct {
     ephemeral:Key,         // its e
     early:[EARLY_BYTES]u8, // its datagram 0, which every Initiate carries, also one written again for a Retry
     early_size:int,
+    early_written:bool,
     initiate:[PACKET_BYTES]u8,
     initiate_size:int,     // 0: not written yet
 }
@@ -390,15 +392,15 @@ peer_reset :: proc(h:^Host,p:^Peer,address:Address) {
 peer_connect :: proc(h:^Host,request:^Connect_Request) {
     p:=&h.back.peers[0]
     if p.state!=.Free {peer_drop(h,p,.Closed,true)}
-    peer_reset(h,p,request.candidates[0])
+    peer_reset(h,p,request.routes.addresses[0])
     p.salt=base.splitmix_next(&h.back.rng)
     p.state=.Connecting
     peer_list(&h.back,p)
     repl_peer_connected(h,p)
     a:=&h.back.attempt
     a^={}
-    a.candidate_count=clamp(request.count,1,CANDIDATES)
-    for i in 0..<a.candidate_count {a.candidates[i]=request.candidates[i]}
+    a.routes=request.routes
+    attempt_batch(h,p,0)
     a.server,a.mac=h.back.secure.public,h.back.secure.mac
     if request.identity {
         a.identity,a.server,a.mac=true,request.peer,identity_mac_key(&request.peer)
@@ -406,23 +408,43 @@ peer_connect :: proc(h:^Host,request:^Connect_Request) {
         copy(a.claim[:a.claim_size],request.claim[:a.claim_size])
     }
 }
-// The candidate of the attempt at address, -1 if none.
+// Switching destinations keeps the original deadline and datagram zero. A Key or Retry
+// cookie only applies to its own route.
+@(private)
+attempt_batch :: proc(h:^Host,p:^Peer,first:int) {
+    a:=&h.back.attempt
+    h.back.stats.routes=a.routes.diagnostics
+    a.first,a.end=first,min(first+CANDIDATES,a.routes.diagnostics.collected)
+    a.denied={}
+    if a.keyed || a.stamp!=0 {a.initiate_size=0}
+    a.keyed=false
+    a.stamp,a.cookie=0,0
+    if a.end<a.routes.diagnostics.collected {
+        now:=h.back.now
+        a.batch_due=now+min(1.0,(p.started+h.desc.connect_timeout-now)*0.5)
+        p.next_handshake=min(p.next_handshake,a.batch_due)
+    }
+}
+
 @(private)
 candidate_find :: proc(a:^Attempt,address:Address) -> int {
-    for candidate,i in a.candidates[:a.candidate_count] {
+    for candidate,i in a.routes.addresses[:a.end] {
         if candidate==address {return i}
     }
     return -1
 }
-// A candidate refused the attempt: it ends with why once every candidate did,
-// or when the server that gave its Key did.
 @(private)
 candidate_deny :: proc(h:^Host,p:^Peer,i:int,why:Disconnect_Reason) {
     a:=&h.back.attempt
-    a.denied[i],a.why=true,why
+    if i<a.first {return}
+    a.denied[i-a.first],a.why=true,why
     every:=true
-    for denied in a.denied[:a.candidate_count] {every&&=denied}
-    if every || a.keyed && a.candidates[i]==a.at {peer_drop(h,p,why,false)}
+    for denied in a.denied[:a.end-a.first] {every&&=denied}
+    if every || a.keyed && a.routes.addresses[i]==a.at {
+        if a.end==a.routes.diagnostics.collected {peer_drop(h,p,why,false);return}
+        attempt_batch(h,p,a.end)
+        p.next_handshake=h.back.now
+    }
 }
 
 // The connection is made. A client took its replication state when it began.
@@ -527,13 +549,19 @@ peer_service :: proc(h:^Host,p:^Peer) {
         // A replay, or a client that left.
         if now-p.started>h.desc.connect_timeout {peer_drop(h,p,.Connect_Timeout,false)}
     case .Connecting:
-        if now-p.started>h.desc.connect_timeout {
+        if now-p.started>=h.desc.connect_timeout {
             denied:=h.back.attempt.why
             peer_drop(h,p,denied!=.None?denied:p.secure.refused?.Denied_Security:.Connect_Timeout,false)
             return
         }
         if now>=p.next_handshake {
-            p.next_handshake=now+HANDSHAKE_INTERVAL
+            a:=&h.back.attempt
+            if a.end<a.routes.diagnostics.collected && now>=a.batch_due {attempt_batch(h,p,a.end)}
+            p.next_handshake=min(now+HANDSHAKE_INTERVAL,p.started+h.desc.connect_timeout)
+            if a.end<a.routes.diagnostics.collected {
+                p.next_handshake=min(p.next_handshake,a.batch_due)
+            }
+            a.retried=false
             handshake_attempt(h,p)
         }
     case .Connected:
@@ -724,7 +752,7 @@ handshake_send :: proc(h:^Host,w:^serial.Bit_Writer,to:Address,pad:=0) {
 handshake_attempt :: proc(h:^Host,p:^Peer) {
     a:=&h.back.attempt
     if !h.back.secure.invited && !a.identity && !a.keyed {
-        for candidate,i in a.candidates[:a.candidate_count] {
+        for candidate,i in a.routes.addresses[a.first:a.end] {
             if a.denied[i] {continue}
             w:serial.Bit_Writer
             handshake_begin(h,&w,.Hello,p.salt)
@@ -736,7 +764,7 @@ handshake_attempt :: proc(h:^Host,p:^Peer) {
         p.secure.refused=true
         return
     }
-    for candidate,i in a.candidates[:a.candidate_count] {
+    for candidate,i in a.routes.addresses[a.first:a.end] {
         if !a.denied[i] && (!a.keyed || candidate==a.at) {transport_send_copy(h,candidate,a.initiate[:a.initiate_size])}
     }
 }
@@ -759,6 +787,7 @@ initiate_prologue :: proc(h:^Host,header:[]u8) -> (prologue:[4+INITIATE_HEADER]u
 initiate_write :: proc(h:^Host,p:^Peer) -> bool {
     a:=&h.back.attempt
     w:serial.Bit_Writer
+    if a.early_written {return initiate_seal(h,p)}
     serial.bit_writer_init(&w,a.early[:EARLY_BYTES-(a.identity?IDENTITY_BYTES+a.claim_size:0)])
     first:=p.record_tail
     s:=&h.back.sends[0]
@@ -766,6 +795,7 @@ initiate_write :: proc(h:^Host,p:^Peer) -> bool {
     body_write(h,p,s,&w,p.send_seq,&budget,&more,true)
     a.early_size=len(serial.bit_writer_flush(&w))
     if !initiate_seal(h,p) {return false}
+    a.early_written=true
     sent_record(h,p,first,a.initiate_size)
     return true
 }
@@ -957,7 +987,8 @@ packet_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
         serial.bit_read_bytes(&r,key[:])
         if server || r.error || p==nil {b.stats.packets_invalid+=1;return}
         a:=&b.attempt
-        if b.secure.invited || a.identity || a.keyed || a.denied[candidate] {return}
+        if b.secure.invited || a.identity || a.keyed {return}
+        if candidate<a.first || a.denied[candidate-a.first] {return}
         // The other candidate may be the server: one of another version is another machine.
         if version!=h.desc.version {candidate_deny(h,p,candidate,.Denied_Version);return}
         if !key_usable(&key) {
@@ -978,6 +1009,8 @@ packet_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
         // The same datagram 0, under the server's cookie and a new e, to the address that gave it.
         a:=&b.attempt
         if !b.secure.invited && !a.identity || a.initiate_size==0 || stamp==0 || stamp==a.stamp {return}
+        if candidate<a.first || a.retried {return}
+        a.retried=true
         a.stamp,a.cookie=stamp,cookie
         if !initiate_seal(h,p) {return}
         transport_send_copy(h,from,a.initiate[:a.initiate_size])
@@ -999,9 +1032,9 @@ packet_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
         if a.identity {session.peer=a.server}
         p.secure=session
         // Keep only the routes to recognize late replies to this attempt.
-        candidates,count:=a.candidates,a.candidate_count
+        routes,end:=a.routes,a.end
         crypto.zero_explicit(a,size_of(Attempt))
-        a.candidates,a.candidate_count=candidates,count
+        a.routes,a.end=routes,end
         peer_readdress(b,p,from)
         answer:=message[KEY_BYTES:][:ACCEPT_BYTES]
         objects,history:=endian.unchecked_get_u32le(answer[0:]),endian.unchecked_get_u32le(answer[4:])

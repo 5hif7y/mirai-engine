@@ -31,6 +31,7 @@ INVITATION_PREFIX :: "mirai: invitation "
 
 Open_Error :: enum u8 {
     None,
+    Invite_Version,
     Transport_Failed, // the socket could not be opened, or the address is not one
     Protocol_Failed,  // a replicated component or a message does not fit the protocol
     Host_Failed,      // also a system without secure random bytes, which every connection is sealed with
@@ -153,7 +154,7 @@ Net_Session :: struct {
     taken:u32,    // client: the last place asked before a tick began, which its simulation took
     port:int,       // server: of the socket
     invite:wire.Invite_Key, // server: of its invitation, none: anyone joins; client: what the code it brings carries
-    targets:[wire.CANDIDATES]wire.Address, // client: routes supplied with its key by invite_give
+    targets:[wire.ROUTE_CAPACITY]wire.Address, // client: routes from invite_give
     invite_code:string, // server: the code of the invitation, once the router answered
     mapping:wire.Port_Mapping, // server: of the port, when it made its own invitation
     mapping_on:bool,
@@ -257,6 +258,7 @@ session_start :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,settings:^Ne
     error,refused:=session_open(s,w,app,port)
     switch error {
     case .None:
+    case .Invite_Version: session_fail(s,app.allocator,wire.invite_error_text(.Version))
     case .Transport_Failed:
         if wanted.server {session_fail(s,app.allocator,fmt.tprintf("could not open the UDP port %d: is another server on it?",port))}
         else {
@@ -307,9 +309,9 @@ session_fail :: proc(s:^Net_Session,allocator:runtime.Allocator,reason:string) {
 session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> (error:Open_Error,refused:wire.Refusal) {
     allocator:=app.allocator
     d:=&s.desc
-    targets:=s.targets
+    routes:wire.Route_Collector
     if s.mode==.Server {
-        if !wire.udp_open(&s.udp,wire.address_any6(port)) {return .Transport_Failed,{}}
+        if !wire.udp_open_any(&s.udp,port) {return .Transport_Failed,{}}
         s.port=int(s.udp.address.port)
         if s.wanted.invite {
             if s.invite=={} {
@@ -323,26 +325,32 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
             }
         }
     } else {
-        if targets=={} {
+        if s.wanted.connect[0]!=0 {
             connect:=base.text_get(s.wanted.connect[:])
             if invitation,refused:=wire.invite_decode(connect);refused==.None {
-                targets[0],targets[1]=invitation.lan,invitation.public
+                if s.invite!={} && s.invite!=invitation.key {return .Transport_Failed,{}}
+                wire.invite_routes(&routes,invitation)
                 s.invite=invitation.key
             } else {
-                parsed:bool
-                if targets[0],parsed=wire.address_parse(connect);!parsed {return .Transport_Failed,{}}
-                if targets[0].port==0 {targets[0].port=u16(port)}
+                if refused==.Version {return .Invite_Version,{}}
+                address,parsed:=wire.address_parse(connect)
+                if !parsed {return .Transport_Failed,{}}
+                if address.port==0 {address.port=u16(port)}
+                wire.route_add(&routes,{address,.Manual})
             }
-        } else {
-            if s.invite.secret==0 || s.wanted.connect[0]!=0 {return .Transport_Failed,{}}
         }
-        bind:=wire.address_ip4(0,0,0,0,0)
-        for target in targets {
-            if target.kind==.None {continue}
-            if target.port==0 || target.kind!=.IP4 && target.kind!=.IP6 {return .Transport_Failed,{}}
-            if target.kind==.IP6 {bind=wire.address_any6(0)}
+        if s.targets!={} {
+            if s.invite.secret==0 {return .Transport_Failed,{}}
+            for target in s.targets {
+                if target.kind==.IP4 || target.kind==.IP6 {wire.route_add(&routes,{target,.Manual})}
+            }
         }
-        if !wire.udp_open(&s.udp,bind) {return .Transport_Failed,{}}
+        if routes.diagnostics.collected==0 {return .Transport_Failed,{}}
+        if !wire.udp_open_any(&s.udp,0) {return .Transport_Failed,{}}
+        if !s.udp.dual {
+            if routes.diagnostics.ipv4==0 {wire.udp_close(&s.udp);return .Transport_Failed,{}}
+            for &target in routes.addresses {if target.kind==.IP6 {target={}}}
+        }
     }
     if !protocol_build(s,w) {
         session_destroy(s)
@@ -382,7 +390,7 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
     }
     world_seen(s,w)
     if s.mode==.Client {
-        if wire.host_connect(&s.host,..targets[:])!=.None {
+        if wire.host_connect(&s.host,..routes.addresses[:routes.diagnostics.collected])!=.None {
             session_destroy(s)
             return .Host_Failed,{}
         }
@@ -713,13 +721,16 @@ is_server :: proc(s:core.Ref(Net_Session)) -> bool {return s.host_ready && s.mod
 invite_update :: proc(s:^Net_Session) -> bool {
     if !s.host_ready || s.mode!=.Server || s.invite=={} || s.invite_code!="" {return false}
     if s.mapping_on && wire.mapping_poll(&s.mapping).phase==.Pending {return false}
-    s.invite_code=wire.invite_encode(wire.invite_make(s.invite,s.port,s.mapping_on?&s.mapping:nil),s.allocator)
+    mapping:=s.mapping_on?&s.mapping:nil
+    code:=wire.invite_make(s.invite,s.port,mapping,s.udp.dual && !s.invite_lan)
+    s.invite_code=wire.invite_encode(code,s.allocator)
     return true
 }
 
 // A server given a key maps no port. A client given its routes connects
 // directly. The key stays outside the World and the session zeroes it on close.
-invite_give :: proc(s:^Net_Session,key:wire.Invite_Key,targets:[wire.CANDIDATES]wire.Address={}) {
+invite_give :: proc(s:^Net_Session,key:wire.Invite_Key,
+                    targets:[wire.ROUTE_CAPACITY]wire.Address={}) {
     s.invite,s.targets=key,targets
 }
 

@@ -1,6 +1,7 @@
 package multiplayer
 
 import "base:runtime"
+import "core:fmt"
 import "core:log"
 import "core:reflect"
 import "core:strings"
@@ -64,22 +65,37 @@ the_first_game_datagram_reaches_both_families_of_an_invited_client :: proc(t:^te
     if !testing.expect(t,wire.udp_open(&server,wire.address_any6(0))) {return}
     defer wire.udp_close(&server)
     port:=int(server.address.port)
-    s:Net_Session
-    defer net_session_free(&s)
-    invite_give(&s,{public=key.public,secret=key.secret},
-                {0=wire.address_loopback(port),2=wire.address_loopback6(port)})
-    session_start(&s,core.world_ref(&world,&info),&app,&Net_Settings{max_objects=8})
-    if !testing.expect(t,s.host_ready && !s.launched && s.udp.dual && s.status==.Connecting) {return}
-    wire.host_update(&s.host,0)
-    seen:bit_set[wire.Address_Kind]
-    transport:=wire.udp_transport(&server)
-    for _ in 0..<2 {
-        buffer:[wire.PACKET_BYTES]u8
-        batch:=[1]wire.Datagram{{bytes=buffer[:]}}
-        transport.wait(transport.data,1)
-        if transport.receive(transport.data,batch[:])==1 {seen+={batch[0].address.kind}}
+    carried:=wire.Invite_Key{public=key.public,secret=key.secret}
+    v4,v6:=wire.address_loopback(port),wire.address_loopback6(port)
+    Mode :: enum {Supplied,Code,Manual}
+    for mode in Mode {
+        s:Net_Session
+        defer net_session_free(&s)
+        world.request.open={}
+        switch mode {
+        case .Supplied:
+            invite_give(&s,carried,{0=v4,7=v6})
+        case .Code:
+            code:=wire.invite_encode({lan=v4,ipv6=v6,key=carried},context.temp_allocator)
+            copy(world.request.open.connect[:],code)
+        case .Manual:
+            copy(world.request.open.connect[:],fmt.tprintf("127.0.0.1:%d",port))
+            invite_give(&s,carried,{0=v6})
+        }
+        session_start(&s,core.world_ref(&world,&info),&app,&Net_Settings{max_objects=8})
+        ready:=s.host_ready && !s.launched && s.udp.dual && s.status==.Connecting
+        if !testing.expect(t,ready) {return}
+        wire.host_update(&s.host,0)
+        seen:bit_set[wire.Address_Kind]
+        transport:=wire.udp_transport(&server)
+        for _ in 0..<2 {
+            buffer:[wire.PACKET_BYTES]u8
+            batch:=[1]wire.Datagram{{bytes=buffer[:]}}
+            transport.wait(transport.data,1)
+            if transport.receive(transport.data,batch[:])==1 {seen+={batch[0].address.kind}}
+        }
+        testing.expect(t,seen=={.IP4,.IP6})
     }
-    testing.expect(t,seen=={.IP4,.IP6})
 }
 
 // The private key of a server's invitation never sits in a storage of the

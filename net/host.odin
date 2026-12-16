@@ -3,7 +3,6 @@ package mirai_net
 import "base:runtime"
 import "core:crypto"
 import "core:mem"
-import "core:slice"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -137,6 +136,7 @@ Command :: struct {
 
 Host_Stats :: struct {
     connections:int,
+    routes:Route_Diagnostics, // client: last connect or refresh, including skipped addresses
     packets_sent,packets_received:u64,
     bytes_sent,bytes_received:u64,
     packets_invalid:u64,     // wrong size, checksum or contents
@@ -170,7 +170,7 @@ Op_Kind :: enum u8 {
     Tick,Connect,Disconnect,Message,
     Object_Create,Object_Retype,Object_State,Object_Destroy,Object_Owner,Object_Priority,Object_Position,Object_Radius,Object_Filter,
     Object_Parent,Authority_Grant,Authority_Request,Authority_Release,View,Event,Input,Object_Visibility,Connection_Visibility,Hold,Clock,
-    Object_Group,Connection_Group,Authorize,Probe,
+    Object_Group,Connection_Group,Authorize,Probe,Refresh,
 }
 @(private)
 Op :: struct {
@@ -184,7 +184,13 @@ Op :: struct {
     offset,size:u32,
 }
 @(private)
-Connect_Request :: struct {candidates:[CANDIDATES]Address,count:int,identity:bool,peer:Key,claim:[CLAIM_BYTES]u8,claim_size:int}
+Connect_Request :: struct {
+    routes:Route_Collector,
+    identity:bool,
+    peer:Key,
+    claim:[CLAIM_BYTES]u8,
+    claim_size:int,
+}
 // Bytes of messages given to the game channels of one connection: 4 more than each one's data.
 // streaming: bytes of the message message_send streams on each channel that it has not queued yet.
 @(private)
@@ -571,9 +577,7 @@ frame_submit :: proc(h:^Host) {
     worker_wake(h)
 }
 
-// Client: starts connecting to a server at one of addresses: those of its
-// invitation, its address on its network and the one its router mapped, are
-// asked at once, and the first that accepts is the connection. The answer is
+// Client: race one batch at a time. The first authentic Response wins. The answer is
 // a Connected or a Disconnected command. What message_send queues for
 // connection zero after this call and before the next update goes in the
 // first datagram, which a client with an invitation sends at once and the
@@ -597,14 +601,24 @@ host_connect_identity :: proc(h:^Host,peer:Key,claim:[]u8,addresses:..Address) -
 connect_push :: proc(h:^Host,request:^Connect_Request,addresses:[]Address) -> Error {
     if h.desc.mode!=.Client {return .Invalid}
     for address in addresses {
-        if address.kind==.None || slice.contains(request.candidates[:request.count],address) {continue}
         if address.kind==.Relay && request.identity && address.peer!=request.peer {return .Invalid}
-        if request.count==CANDIDATES {return .Invalid}
-        request.candidates[request.count]=address
-        request.count+=1
+        route_add(&request.routes,{address,.Manual})
     }
-    if request.count==0 {return .Invalid}
+    if request.routes.diagnostics.collected==0 {return .Invalid}
     return op_push(h,{kind=.Connect},mem.ptr_to_bytes(request))?.None:.Full
+}
+
+// Replace a pending client's destinations once after a network change. The next scheduled
+// round uses them without extending the deadline. Established connections roam on sealed data.
+host_refresh_routes :: proc(h:^Host,addresses:..Address) -> Error {
+    if h.desc.mode!=.Client {return .Invalid}
+    routes:Route_Collector
+    for address in addresses {
+        if address.kind==.Relay {return .Invalid}
+        route_add(&routes,{address,.Manual})
+    }
+    if routes.diagnostics.collected==0 {return .Invalid}
+    return op_push(h,{kind=.Refresh},mem.ptr_to_bytes(&routes))?.None:.Full
 }
 // Server: asks authorize again about an identity connection, or about every one when it is zero,
 // after the membership it decides by changed. One it refuses now ends with Revoked; one whose
@@ -859,6 +873,12 @@ op_apply :: proc(h:^Host,frame:^Frame,op:^Op) {
         request:Connect_Request
         mem.copy(&request,raw_data(op_data(frame,op)),size_of(Connect_Request))
         peer_connect(h,&request)
+    case .Refresh:
+        p,a:=&b.peers[0],&b.attempt
+        if p.state!=.Connecting || a.refreshed {return}
+        mem.copy(&a.routes,raw_data(op_data(frame,op)),size_of(Route_Collector))
+        a.refreshed=true
+        attempt_batch(h,p,0)
     case .Probe:
         p:=peer_from(h,Connection(op.handle))
         if p==nil || p.state!=.Connected || p.address.kind!=.Relay {return}

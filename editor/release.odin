@@ -21,8 +21,7 @@ Release_View :: struct {
     current:[33]u8,
     choices:[authority.RELEASES_MAX][33]u8,
     count,index:int,
-    turns,revision,written:u64,
-    library:int,
+    last_panel_frame:u64,
 }
 
 release_view :: proc(s:^Session) -> ^Release_View {
@@ -65,15 +64,10 @@ release_panel :: proc(s:^Session) {
     if v==nil || !s.has_project || !collab_can_open(s) || watching(s) {return}
     ctx:=s.gui.ctx
     busy:=v.process.pid!=0
-    revision:u64
-    if registry:=files_registry(s);registry!=nil {revision=registry.revision}
-    if !busy && (!v.checked || v.turns!=s.edits.turns || v.library!=s.library_generation ||
-                 v.revision!=revision || v.written!=s.document.written) {
-        if command_call(s,"release.status","{}") {
-            v.checked,v.written=true,s.document.written
-            v.turns,v.library,v.revision=s.edits.turns,s.library_generation,revision
-            busy=true
-        }
+    if ctx.stats.frame>v.last_panel_frame+1 {v.checked=false}
+    v.last_panel_frame=ctx.stats.frame
+    if !busy && !v.checked && command_call(s,"release.status","{}") {
+        v.checked,busy=true,true
     }
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_y=.Center,gap=6}) {
         ui.label(ctx,"Game Release",ui.metric(ctx,"font"),ui.tone(ctx,"text"))

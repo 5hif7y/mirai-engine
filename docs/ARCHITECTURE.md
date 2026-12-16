@@ -359,6 +359,9 @@ Numbered layers; a package only imports lower layers.
 - **2** `net`, `asset`, `ui`, `audio`, `rhi`: network transport, asset formats, UI, mixer and GPU;
   independent of each other; `asset` reads from `project` what a project's assets compress with
   and reads an asset kept in `store` by parts.
+  `net` owns dual-stack routes and match tickets. The native Play transport belongs in
+  `net` so shipped games can coordinate matches over Noise TCP and play directly over UDP
+  without HTTP, `kai` or `cook` dependencies.
   `rhi/shared_device` is the device the GPU tests share; only tests import it, also the GPU tests of
   `rhi`, in `rhi/tests`.
 - **3** `host/uitree` joins `asset` and `ui` to load source and cooked interfaces and their
@@ -375,14 +378,15 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, the `kai/10` messages and chunk messages). It imports `std/*`, `store`,
+  connection over TCP, the `kai/14` messages and chunk messages). It imports `std/*`, `store`,
   `net` (non-blocking connect and datagram size) and `core:`, never `core`, `asset`, `project`,
   `host`, `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from
   `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only
   `cook/*`, `editor` and the tools do, so a game's code never reaches it.
 - **5** `kai/authority`: the control plane of a Kai server as small documents written back only
   while nobody else wrote them (orgs, members, roles, invites and tokens as hashes, bookmarks moved
-  by compare and swap, device heads, advisory file locks), over a `Backing` of two procedures. It
+  by compare and swap, device heads, advisory file locks, release channels and match leases),
+  over a `Backing` with a device-to-principal lookup. It
   has no I/O, clock or randomness of its own and imports `kai` and `core:` alone.
 - **6** `kai/remote`: the client of an org's server: a session of requests and answers, push,
   pull and fetch of history and files (with members that hold them as more sources, introduced
@@ -391,8 +395,9 @@ Numbered layers; a package only imports lower layers.
   through its Kai watch. It imports `kai`, `kai/authority`, `net`, `store` and `core:`.
 - **6** `kai/hub`: the Kai server `mirai kai serve`, the one authority of its orgs: `kai/authority`
   over a folder of documents, each org's repositories and cache in stores of its own, and the
-  sweep. It imports `kai`, `kai/authority`, `kai/remote`, `store`, `std/base` and `core:`
-  (`kai/remote` never imports it), nothing of the engine and nothing of the editor or `cook/*`.
+  sweep. Embedded SQLite (`third_party/sqlite`) stores accounts, device bindings, friends
+  and blocks in `accounts.db`. The hub resolves the signing device to a principal for
+  authority checks. Neither `kai/remote` nor the game runtime imports the hub.
 - **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
   as a member or a token's bearer. It imports `kai`, `kai/remote`, `store` and `core:`.
 - **5** `host`: the application (window, device, renderer, mixer, assets, content, shaders), the
@@ -446,9 +451,8 @@ Numbered layers; a package only imports lower layers.
   [first-party plugins](../.agents/skills/mirai-plugins/references/plugins.md#first-party-plugins)
   says what each one does.
 - **no layer** `tools/mirai`: the `mirai` CLI; `mirai --help` lists its commands.
-- **no layer** `tools/kai`: `mirai-kai`, the headless Kai server, which imports `kai/hub` alone so
-  that it links statically for Linux (`mirai build kai --target linux_arm64`, with musl); it is
-  how a server is deployed
+- **no layer** `tools/kai`: the headless `mirai-kai` server links SQLite statically on Linux
+  ARM64 and x86-64. The ARM64 cross-build uses musl. Build natively on x86-64 for OVH
   ([deployment](../.agents/skills/mirai-kai/references/server.md#deployment)).
 - **no layer** `demo`, `templates`: the demo project, whose `tools/content` generates its assets,
   and the `mirai new` templates.

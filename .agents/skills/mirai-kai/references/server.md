@@ -25,6 +25,11 @@ Under `--root` (`kai-server` default; one server process per root because
 - `state/`: authority docs (`org/<org>`, `refs/<org>/<repo>`, `uploads/<org>/<repo>`), versioned by
   SHA-256 and updated atomically via fsync + rename + `base.folder_sync` (`UPDATE_TRIES` -> `Busy`).
   Empty write deletes a document.
+- `accounts.db` is the embedded SQLite database for accounts, device bindings, pairing,
+  recovery code hashes, friends, blocks and invitations. Back up a consistent snapshot
+  alongside the authority documents and immutable objects at the same checkpoint.
+- Release channels and match leases are authority documents. The local object store stages
+  resumable game uploads in `releases/uploads` and seals them in `releases/objects`.
 - `orgs/<org>/repos/<repo>` and `orgs/<org>/cache`: isolated per-repo and cache stores opened lazily
   outside the server lock (`store_take`/`store_done`). Removing a repo drops its store and docs
   cleanly (`repo_drop`) once active requests finish (concurrent requests get `Busy`).
@@ -91,6 +96,10 @@ live:
 
 ## Deployment
 
+- Build on Linux x86-64 with `mirai build kai` for `bin/mirai-kai`. Both Linux targets link
+  embedded SQLite statically. For an org document v3 to v4 cutover follow the
+  [recovery runbook](../../../../docs/PLAN_MIRAI_ONLINE.md#step-0-kai-recovery-runbook)
+  before switching the node.
 - Cross-build static Linux ARM64 binary (requires `ld.lld`):
   `mirai build kai --target linux_arm64` -> `bin/mirai-kai-linux-arm64` (pinned musl, zero runtime
   dependencies). Store requires local ext4/xfs (never overlayfs or NFS).

@@ -48,6 +48,46 @@ account_test_call :: proc(t:^testing.T,s:^Session,server,name,fields:string,
 }
 
 @(test)
+account_sensitive_methods_require_ui :: proc(t:^testing.T) {
+    k:=kai_fixture(t,"account-ui-only")
+    if k==nil {return}
+    s:=&k.s
+    if !test_commands_open(t,s,&k.editor.api) {return}
+    defer test_commands_close(s)
+    st:=api_state(s)
+    st.poll_temp=context.temp_allocator
+    sv:=&st.server
+    names:=[]string{"account.register","account.recover","account.approve","account.revoke"}
+    for name in names {
+        method:=api.method_find(sv,name)
+        if !testing.expect(t,method!=nil) {return}
+        for simulated in ([]bool{false,true}) {
+            st.person,st.stepping=simulated,simulated
+            w:serial.Writer
+            serial.writer_init_fixed(&w,make([]u8,1024,context.temp_allocator))
+            failure,ok:=api.method_execute(sv,method,"{}",&w,!simulated)
+            testing.expectf(t,!ok && failure.code==api.INVALID_REQUEST && w.count==0 &&
+                            sv.running.kept==0,"%s: %v",name,failure)
+            st.person,st.stepping=false,false
+        }
+    }
+}
+
+@(private="file")
+account_test_gesture :: proc(t:^testing.T,s:^Session,server,name,fields:string) -> bool {
+    kai_team_open(s)
+    team:=s.kai.team
+    team.fields.server_length=copy(team.fields.server[:],server)
+    command_execute(s,api_state(s),name,fmt.tprintf(`{{%s}}`,fields))
+    q:=team.account.task
+    if !testing.expectf(t,q!=nil && q.ticket==0,"%s",name) {return false}
+    account_test_wait(q)
+    ok:=testing.expectf(t,q.error==.None,"%s: %s",name,q.why)
+    account_poll(s,team)
+    return ok
+}
+
+@(test)
 account_rpc_devices_and_friends :: proc(t:^testing.T) {
     sv:hub.Server
     if !kai_server_open(t,&sv,"account-rpc-hub") {return}
@@ -63,16 +103,16 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
         "friends.respond","friends.remove","friends.block","friends.invite","friends.invites"}) {
         testing.expectf(t,api.method_find(&api_state(s).server,name)!=nil,"%s",name)
     }
-    reg:=account_test_call(t,s,server,"account.register",
-        `"handle":"@alice","display_name":"Alice","device":"Desktop"`)
-    parsed:Api_Registration
-    if !testing.expect(t,json.unmarshal(transmute([]u8)reg,&parsed,
-        allocator=context.temp_allocator)==nil &&
-        parsed.confirmation_required && len(parsed.recovery_codes)==8) {return}
+    if !account_test_gesture(t,s,server,"account.register",
+        `"handle":"@alice","display_name":"Alice","device":"Desktop"`) {return}
+    a:=&s.kai.team.account
+    if !testing.expect(t,a.codes!=nil && a.codes.registration.confirmation_required) {return}
+    user:=a.codes.registration.user
+    code:=strings.clone(a.codes.registration.recovery_codes[0],context.temp_allocator)
     account_test_call(t,s,server,"account.me","",false)
-    account_test_call(t,s,server,"account.register",`"confirm_saved_codes":true`)
+    account_codes_confirm(a)
     me:=account_test_call(t,s,server,"account.me","")
-    testing.expect(t,strings.contains(me,"alice") && !strings.contains(me,parsed.recovery_codes[0]))
+    testing.expect(t,strings.contains(me,"alice") && !strings.contains(me,code))
     account_test_call(t,s,server,"account.profile",`"presence":"on"`)
     second,bob:remote.Session
     if !testing.expect_value(t,remote.session_open_guest(&second,server),vcs.Error.None) {return}
@@ -82,12 +122,12 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
     key:=ka.hex(second.identity.key[:])
     pending:=account_test_call(t,s,server,"account.me","")
     testing.expect(t,strings.contains(pending,key) && strings.contains(pending,"Laptop"))
-    account_test_call(t,s,server,"account.approve",
+    account_test_gesture(t,s,server,"account.approve",
         fmt.tprintf(`"request_id":"%s","public_key":"%s","short_code":"%s"`,
                     ka.hex(pair.request_id[:]),key,pair.short_code))
     linked,le:=remote.account_me(&second)
     testing.expect(t,le==.None && linked.presence_opt_in && len(linked.devices)==2)
-    account_test_call(t,s,server,"account.revoke",fmt.tprintf(`"public_key":"%s"`,key))
+    account_test_gesture(t,s,server,"account.revoke",fmt.tprintf(`"public_key":"%s"`,key))
     if !testing.expect_value(t,remote.session_open_guest(&bob,server),vcs.Error.None) {return}
     defer remote.session_close(&bob)
     b,be:=remote.account_register(&bob,"bob","Bob","PC")
@@ -103,8 +143,6 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
         target,id,id,id))
     invites,ie:=remote.friend_invites_poll(&bob)
     testing.expect(t,ie==.None && len(invites)==1)
-    user:vcs.Principal_Id
-    if !testing.expect(t,vcs.hex_parse(parsed.user_id,user[:])) {return}
     testing.expect_value(t,remote.friend_match_invite(&bob,user,{0=1},{0=2},{0=3},"reply",
         time.to_unix_seconds(time.now())+120),vcs.Error.None)
     received:=account_test_call(t,s,server,"friends.invites","")
@@ -125,13 +163,13 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
     request:Api_Pair
     if !testing.expect(t,json.unmarshal(transmute([]u8)text,&request,
         allocator=context.temp_allocator)==nil && len(request.short_code)==8) {return}
-    account_test_call(t,s,server,"account.approve",fmt.tprintf(
+    account_test_gesture(t,s,server,"account.approve",fmt.tprintf(
         `"request_id":"%s","public_key":"%s","deny":true`,request.request_id,request.public_key))
     account_test_call(t,pc,server,"account.me","",false)
-    account_test_call(t,pc,server,"account.recover",fmt.tprintf(
-        `"handle":"alice","device":"New PC","recovery_code":"%s"`,parsed.recovery_codes[0]))
+    account_test_gesture(t,pc,server,"account.recover",fmt.tprintf(
+        `"handle":"alice","device":"New PC","recovery_code":"%s"`,code))
     recovered:=account_test_call(t,pc,server,"account.me","")
-    testing.expect(t,strings.contains(recovered,parsed.user_id))
+    testing.expect(t,strings.contains(recovered,ka.hex(user[:])))
 }
 
 @(test)
@@ -187,6 +225,12 @@ account_team_codes_and_pending :: proc(t:^testing.T) {
     account_test_wait(a.task)
     account_poll(s,team)
     if !testing.expect(t,a.codes!=nil && a.codes.registration.confirmation_required) {return}
+    frame(t,s,{size={900,900},pointer_absent=true})
+    api_state(s).stepping=true
+    frame(t,s,{size={900,900},pointer_absent=true})
+    _,exposed:=ui.widget_rect(&ctx,ui.id(&ctx,"account_codes_saved",0))
+    testing.expect(t,!exposed && a.codes!=nil)
+    api_state(s).stepping=false
     frame(t,s,{size={900,900},pointer_absent=true})
     frame(t,s,{size={900,900},pointer={2,2},pressed={.Left},down={.Left}})
     if !testing.expect(t,a.codes!=nil) {return}

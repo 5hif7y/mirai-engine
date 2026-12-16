@@ -5,7 +5,7 @@ Mirai service. Local creation, local Kai history, standalone exports and direct 
 without a Mirai account. Hosted projects, publishing and social identity are opt-in.
 
 **Execution gate.** Start with the [Kai recovery rehearsal](#step-0-kai-recovery-runbook).
-It is independent of all product changes below. The later steps are proposals. Size each
+It is independent of all product changes below. Later steps describe rollout goals. Size each
 step after its predecessor's exit test. The hosting decision authorizes no purchase or outage.
 
 ## What a successful first game looks like
@@ -59,10 +59,11 @@ open it explicitly. Validate the link again in the game, even after a browser ch
   takes a separate direct path. Versions in source are authoritative over older notes.
 - [Peer downloads](../kai/remote/peer.odin) supplement the server for large repo fetches via
   simultaneous TCP open. They exclude the derived data cache (DDC). The local cache and an org
-  cache exist. There are no billing tiers, persistent friends or public game distribution today.
+  cache exist. DDC peer discovery and billing tiers remain rollout goals.
+- The hub stores accounts and friends in embedded SQLite. Signed game releases and match
+  leases have their own authority documents. Neither grants rights to a source repository.
 - The multiplayer plugin has listen and dedicated modes, invite codes and direct connections.
-  [Invite encoding](../net/invite.odin) carries IPv4 LAN and mapped endpoints. Coordinated
-  punching for shipped games and DDC peer discovery are work to do.
+  [Version 3 invites](../net/invite.odin) carry LAN and public IPv4 plus direct IPv6 endpoints.
 
 ## First slice and ownership
 
@@ -86,11 +87,11 @@ For the pilot, keep the publisher ID, authorized key and channel head in one con
 authority document per game. Keep an expiring record per match for durable admission state.
 Test recovery of both document types. Store only live presence and heartbeats in memory.
 
-Introduce embedded SQLite at step 3 for accounts, device bindings, short-lived pairing
+Use embedded SQLite for accounts, device bindings, short-lived pairing
 requests, friendships and blocks. No external DB service. Authority documents retain release
 ownership, channel heads, org membership, repo roles and history. Use stable principal IDs at
 the boundary. Do not copy membership into SQL. Never keep a live SQLite file on R2. Verify
-Linux ARM64 static linking and Linux x86-64 deployment before introducing the database.
+Linux ARM64 static linking and Linux x86-64 deployment before cutover.
 
 Why SQLite here? Claiming a unique handle, binding a key and consuming an approval can be one
 transaction. Kai's current conditional writes are atomic for one document. Keeping the identity
@@ -191,13 +192,8 @@ network allocations in stable ticks. Respect [the package map](ARCHITECTURE.md#p
 Preserve independent LAN and direct-code play. Move the current editor relay behind a server
 entitlement. Default off for Free. For Pro offer it only with a measured byte budget and caps.
 
-An address candidate is a possible IP and port for one peer. Today Kai advertises three and
-the client can add a manual one. The editor substitutes IPv6 only when mapping fails. A
-reachable IPv6 path can therefore be lost even when the mapped IPv4 path does not work.
-
-Use one route collector in net for the editor and the game. Normalize addresses, deduplicate
-and retain distinct manual, LAN, IPv6, observed and mapped endpoints together. Discover what
-is available at runtime. Preserve automatic paths when a manual address is supplied.
+The [dual-stack route collector](../net/routes.odin) normalizes and deduplicates endpoints
+for the editor and the game. Retain manual, LAN, IPv6, observed and mapped paths together.
 Use the actual game socket for observation, punching and handshake. Prefer dual stack where
 supported. Test IPv4, IPv6 and mixed-family hosts on every supported OS.
 
@@ -206,14 +202,13 @@ authenticated response wins. This optimizes join time without promising the lowe
 latency. Bound time and packet count. Refresh on network or mapping changes or lost connectivity,
 try one fresh bind if needed, then fail clearly. Do not probe every interface on every tick.
 
-Use preallocated batches. Neon proposed eight slots locally and six on the wire as starting
-budgets. Derive capacities from the supported sources, test footprint per peer and bound
-advertisements. If more local paths are useful, try another batch within the deadline. Keep
-both address families represented and expose skipped or truncated entries in diagnostics.
+The collector holds two preallocated batches of eight candidates. Test the footprint per peer
+and bound advertisements. If more local paths are useful, try another batch within the deadline.
+Keep both address families represented and expose skipped or truncated entries in diagnostics.
 Extend the [connection test](../net/connection_test.odin) with five route sources, duplicates,
-overflow, a dead mapping with working IPv6, an invalid response, roaming and direct timeout.
-Measure across Argentine residential ISPs including CGNAT before fixing the budgets. Version
-affected Kai, invitation and game formats together with their consumers.
+overflow, a dead mapping with working IPv6, an invalid response, roaming and direct timeout. Measure
+across Argentine residential ISPs including CGNAT before fixing the budgets. Version affected Kai,
+invitation and game formats together with their consumers.
 
 ### Browser and native connections
 
@@ -222,13 +217,11 @@ certificate renewal and the static site. Route page requests and billing callbac
 service. Keep the Kai TCP listener and UDP discovery separate. Test certificate renewal,
 expiry handling and link redaction before opening the site. Download from R2 in the browser.
 
-Test reusing the [Noise handshake](../kai/noise.odin) over TCP for native match coordination.
-The current implementation proves two device identities and binds them to the Kai protocol.
-It cannot be imported directly into a shipped game. Compare extracting a shared transport
-with a distinct play protocol and ephemeral guest keys against a small standard HTTPS client.
-Choose the simpler verified path after testing a clean guest installation, server identity,
-revocation and reconnect. Never duplicate the handshake or require a Kai identity to join.
-Keep both options independent of Kai repository access, watches and editor versions.
+**Confirmed native transport.** Play uses Noise over TCP in `net` for match coordination.
+The shipped game must contain zero HTTP client code and import neither `kai` nor `cook`.
+Keep Play separate from the `kai/14` repository protocol. Use ephemeral guest keys, verify
+the server identity and require no Kai account or project rights. Direct gameplay stays on UDP.
+Before rollout, verify the shipped dependency graph, a clean guest join, revocation and reconnect.
 Budget explicitly for the HTTPS service, DNS, object client and platform packaging. The current
 Kai protocol is raw TCP. A bucket is neither a UDP relay nor a match directory.
 
@@ -357,6 +350,13 @@ alone do not cap bills. Keep a decision on total spend separate from a transfer 
 - Destination is **OVHcloud VPS-1 (Linux x86-64)**; do not wait for OCI A1 capacity or attempt
   an in-place resize. Do not delete the Oracle instance, boot backup or billing card until an
   independent encrypted application backup is stored off-Oracle and verified on OVH.
+- **Mandatory before migration or republication on OVH.** Org documents v4 have no v3
+  backward compatibility and no in-place upgrade. While the old node is reachable, use its
+  matching v3-compatible client to run `mirai kai org list` on every relevant machine, then
+  `mirai kai org show <org>` for each organization. Compare the repository lists with the
+  server inventory. Run `mirai kai clone <org> <repository> <folder>` for every remote
+  repository without a local copy. Verify complete local copies and published heads with
+  the owners. Stop the cutover if any repository is missing or inaccessible.
 - Prepare an independent encrypted application backup immediately, including signing identity,
   authority documents, repository stores, configuration and restore instructions. An OCI boot
   snapshot alone cannot move an ARM installation to an x86 host. A backup from the same
@@ -367,13 +367,17 @@ alone do not cap bills. Keep a decision on total spend separate from a transfer 
 - By 20 December rehearse restoration and by 21 December complete an approved cutover. Build
   Kai from the deployed revision for the target architecture. Use local ext4 or XFS. Restore
   offline and run `mirai kai serve --verify --root <restored-folder>`. Compare every published
-  head. Lower the DDC limit before enabling writes on a 40 GB host and check aggregate disk
+  head with the original using the same revision. Keep this v3 restore for rollback. On a
+  separate clean v4 root, re-enroll organizations, restore permissions and republish from
+  verified local copies. Compare content and access before switching clients to v4.
+  Lower the DDC limit before enabling writes on a 40 GB host and check aggregate disk
   headroom under concurrent clones. Test an isolated clone from Argentina, pull, publish,
   locks, UDP discovery and a live edit. Verify editor and Eco dependencies separately before
-  retiring the old host. Keep one writer. Freeze, copy the final delta,
-  reverify, switch the endpoint, then allow writes. Preserve server key pinning and test old
-  clients with a changed address. Replace IP-bound discovery with stable DNS. Roll back only
-  after reconciling any new writes. Test recoverability again before removing the original.
+  retiring the old host. Keep one writer. Freeze writes, pull and republish the final changes,
+  reverify, switch the endpoint, then allow writes. Preserve server key pinning and verify
+  that incompatible clients receive an upgrade instruction. Replace IP-bound discovery with stable
+  DNS. Roll back only after reconciling any new writes. Test recoverability again before removing
+  the original.
 - Current evidence is a successful local x86-64 Kai build and eight hub tests, not a production
   restore, VPS capacity guarantee or latency measurement. The server held about 6.91 GB of
   repos and no DDC payload in the sample. Its configured DDC ceiling is 50 GB per org. Reduce
@@ -410,8 +414,8 @@ Product metrics, cross-platform distribution, billing and network reach are stil
   the real guest socket after launch. Keep gameplay relay excluded even for Pro. The tradeoff
   is a measurable share of unreachable sessions. Do not market universal connectivity.
 - The final reviews prioritize an isolated x86 restore, real household network measurements
-  and reuse of existing networking. Defer account infrastructure to step 3. Keep transport
-  selection open until a guest can join without importing Kai or obtaining project rights.
+  and reuse of existing networking. Verify native Noise TCP guest admission without Kai
+  imports or project rights before opening the service.
 
 ## Implementation references
 

@@ -3,10 +3,14 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:testing"
+import "mirai:cook/build"
 import ka "mirai:cook/kai"
+import "mirai:kai"
 import "mirai:kai/hub"
+import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:store"
 
 @(test)
 release_local_game :: proc(t:^testing.T) {
@@ -76,4 +80,83 @@ release_local_game :: proc(t:^testing.T) {
     list:=run(t,owner,machine,"list")
     testing.expect(t,list.release_id==first.release_id && len(list.releases)==2)
     testing.expect(t,!ka.project_exists(owner))
+}
+
+@(test)
+release_account_publishes_across_devices :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    root:=base.test_folder(t,"release-devices")
+    owner:=project.path(root,"project",allocator=a)
+    ship:=project.path(root,"ship",allocator=a)
+    manifest:=project.manifest_default("Pilot")
+    for dir in ([]string{owner,ship}) {
+        if !testing.expect(t,os.make_directory_all(dir)==nil) {return}
+        path:=project.path(dir,project.PROJECT_FILE,allocator=a)
+        if !testing.expect(t,project.manifest_write(path,&manifest).code==.None) {return}
+    }
+    sv:hub.Server
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
+        root=project.path(root,"hub",allocator=a)})
+    if !testing.expectf(t,started,"%s",why) {return}
+    defer hub.server_stop(&sv)
+    server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    first:=project.path(root,"desktop",allocator=a)
+    _,reg,problem:=account_run(first,{verb="register",args={"@pilot","Pilot"},server=server})
+    if !testing.expectf(t,problem=="","%s",problem) {return}
+    recovery:=reg.recovery_codes[0]
+    remote.account_codes_saved(&reg)
+    desktop:remote.Session
+    defer remote.session_close(&desktop)
+    game:kai.Game_Id
+    bin:=project.path(ship,"Pilot"+project.EXECUTABLE_SUFFIX,allocator=a)
+    bytes:=make([]u8,2*kai.RELEASE_CHUNK+1,a)
+    for name,i in ([]string{"desktop","laptop","recovered"}) {
+        machine:=project.path(root,name,allocator=a)
+        s,se:=store.open(machine)
+        if !testing.expect_value(t,se,store.Error.None) {return}
+        identity,ie:=kai.machine_identity(&s)
+        store.close(&s)
+        if !testing.expect_value(t,ie,kai.Error.None) {return}
+        device:remote.Session
+        l:=i==0?&desktop:&device
+        if !testing.expect_value(t,remote.session_open(l,server,identity),kai.Error.None) {return}
+        defer if i!=0 {remote.session_close(l)}
+        switch i {
+        case 1:
+            q,e:=remote.account_pair_request(l,"pilot",name)
+            if !testing.expect_value(t,e,kai.Error.None) {return}
+            err:=remote.account_pair_approve(&desktop,q.request_id,identity.key,q.short_code,true)
+            if !testing.expect_value(t,err,kai.Error.None) {return}
+        case 2:
+            err:=remote.account_recover(l,"pilot",recovery,name)
+            if !testing.expect_value(t,err,kai.Error.None) {return}
+        }
+        bytes[len(bytes)-1]=u8(i+1)
+        if !testing.expect(t,os.write_entire_file(bin,bytes,os.perm(0o755))==nil) {return}
+        if i==1 {
+            // Resume an interrupted upload at a non-chunk boundary on a new connection.
+            path:=project.path(root,"partial.mrel",allocator=a)
+            info,pe:=build.release_pack_dir(ship,path,allocator=a)
+            if !testing.expect(t,pe==.None) {return}
+            f,fe:=os.open(path)
+            if !testing.expect(t,fe==nil) {return}
+            defer os.close(f)
+            prefix:[1031]u8
+            n,re:=os.read_full(f,prefix[:])
+            if !testing.expect(t,re==nil && n==len(prefix)) {return}
+            at,sealed,ue:=remote.release_upload_begin(l,store.Hash(info.digest),
+                                                      i64(info.archive_bytes))
+            if !testing.expect(t,ue==.None && !sealed && at==0) {return}
+            if !testing.expect(t,remote.release_upload_chunk(l,at,prefix[:])==.None) {return}
+        }
+        r,error:=release_run("",owner,machine,"publish",{server=server,shipped=ship})
+        if !testing.expectf(t,error=="","%s: %s",name,error) {return}
+        if i==0 && !testing.expect(t,kai.hex_parse(r.game_id,game[:])) {return}
+        m,e:=remote.release_get(&desktop,game)
+        testing.expect(t,e==.None && release_hex(m.release_id[:])==r.release_id &&
+                       m.publisher==reg.user && m.signing_key==identity.key &&
+                       m.net_version==RELEASE_NET_VERSION)
+    }
+    _,ids,e:=remote.release_list(&desktop,game)
+    testing.expect(t,e==.None && len(ids)==3)
 }

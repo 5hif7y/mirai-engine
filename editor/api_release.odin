@@ -115,6 +115,7 @@ release_finish :: proc(s:^Session,v:^Release_View,call:^api.Call) -> bool {
     }
     if err==.Timeout {return false}
     subprocess.release(&v.process)
+    editor_ui_wake(s)
     a:=context.temp_allocator
     if call!=nil {a=call.allocator}
     result:Api_Release_Result

@@ -114,7 +114,7 @@ Save_Requests :: struct {queue:core.Queue(Request)}
 @(storage,life="keep")
 Save_Results :: struct {using queue:core.Events(Result)}
 
-// Where the slots are kept: the folder set, or <user data>/Mirai/<project>/saves.
+// Slot folder set by the game or --saves-dir, defaulting to <user data>/Mirai/<project>/saves.
 @(storage,life="host")
 Save_State :: struct {
     folder:string,
@@ -260,6 +260,15 @@ folder_set :: proc(state:^Save_State,allocator:runtime.Allocator,path:string) ->
 folder :: proc(state:^Save_State,app:^host.App) -> string {
     if state.resolved {return state.folder}
     state.resolved=true
+    if at,given:=host.launch_flag(&app.launch,"--saves-dir");given {
+        path,ok:=host.launch_value(&app.launch,at)
+        if !ok || path=="" {
+            host.app_exit(app,host.PLAYER_USAGE)
+            return ""
+        }
+        if !folder_set(state,app.allocator,path) {state.resolved=false}
+        return state.folder
+    }
     user:=project.user_folder(app.root,context.temp_allocator)
     if user=="" {return ""}
     joined,error:=filepath.join({user,FOLDER},app.allocator)

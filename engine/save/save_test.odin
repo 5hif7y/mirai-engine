@@ -1197,3 +1197,22 @@ a_world_loaded_from_a_slot_is_settled_for_the_next_tick :: proc(t:^testing.T) {
     under,found:=core.get(&w.parents,core.entity_of(&w.entities,6))
     testing.expect(t,found && under.entity==core.entity_of(&w.entities,5),"the child is back under its parent")
 }
+
+@(test)
+save_launch_folder :: proc(t:^testing.T) {
+    for path in ([]string{"game data/saves","","--other"}) {
+        taken:[2]bool
+        app:=host.App{allocator=context.allocator,
+            launch={arguments={"--saves-dir",path},taken=taken[:]}}
+        state:Save_State
+        defer save_state_free(&state)
+        slot,e:=slot_path(&state,&app,"first")
+        if path=="game data/saves" {
+            testing.expect_value(t,host.launch_untaken(&app.launch),"")
+            testing.expect(t,e==.None && slot=="game data/saves/first"+EXTENSION)
+            testing.expect_value(t,folder(&state,&app),path)
+        } else {
+            testing.expect(t,e==.Unavailable && app.quit && app.exit_code==host.PLAYER_USAGE)
+        }
+    }
+}

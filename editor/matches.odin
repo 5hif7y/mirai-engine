@@ -92,7 +92,9 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
         installed,problem:=build.release_install(l,&m,"",&q.transfer)
         if problem!="" {return problem}
         if sync.atomic_load(&q.cancel) {return "Cancelled"}
-        return match_launch(installed,p.invite_token)
+        problem=match_launch(installed,p.invite_token)
+        if problem=="" {match_cover(p^)}
+        return problem
     }
     return fmt.tprintf("This version has no build for %v.",build.release_target())
 }

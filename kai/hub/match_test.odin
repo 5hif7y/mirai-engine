@@ -88,6 +88,8 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     }
     manifest:=play_request(t,&sv,game)
     testing.expect(t,strings.contains(manifest,id_text(digest)))
+    testing.expect(t,strings.contains(manifest,"iVBORw0KGgo=") &&
+                     strings.contains(manifest,id_text(sv.identity.key)))
     download:=fmt.tprintf("%s/releases/%s/artifacts/linux_x86_64",game,id_text(m.release_id))
     testing.expect(t,play_request(t,&sv,download)==string(bytes))
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/index.html",folder),"landing")==nil)
@@ -357,4 +359,42 @@ stalled_downloads :: proc(t:^testing.T,sv:^Server,game:kai.Game_Id,release:kai.R
     }
     play_request(t,sv,path,"",503)
     play_request(t,sv,fmt.tprintf("/api/v1/play/%s",id_text(token)))
+}
+
+@(test)
+public_catalog_pages_newest_first_with_ties_and_new_uploads :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"catalog-pages")
+    sv:Server
+    if !rig_start(t,&sv,folder,{http_addr="127.0.0.1:0",release_open=true}) {return}
+    defer server_stop(&sv)
+    owner:=kai.identity_make()
+    p:remote.Session
+    if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
+    defer remote.session_close(&p)
+    bytes:=[]u8{1,2,3}
+    digest:=store.address_of_bytes(bytes)
+    publish :: proc(t:^testing.T,p:^remote.Session,owner:^kai.Identity,bytes:[]u8,
+                    digest:store.Hash,index:int,stamp:i64) {
+        m:=kai.Release_Manifest{game_id={0=u8(index)},release_id={0=1},created_at=i64le(stamp),
+            engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
+        m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,archive_hash=digest}
+        testing.expect_value(t,kai.release_manifest_sign(&m,owner),kai.Error.None)
+        testing.expect_value(t,remote.release_publish(p,&m,{bytes}),kai.Error.None)
+    }
+    for i in 1..=102 {publish(t,&p,&owner,bytes,digest,i,i==1?2:1)}
+    path :: "/api/v1/games"
+    page:kai.Public_Catalog
+    data:=play_request(t,&sv,path)
+    if !testing.expect(t,json.unmarshal(transmute([]u8)data,&page,allocator=context.temp_allocator)==nil &&
+                         len(page.games)==100 && kai.catalog_cursor_valid(page.next)) {return}
+    testing.expect_value(t,page.games[0].game_id,id_text(kai.Game_Id{0=1}))
+    testing.expect_value(t,page.games[99].game_id,id_text(kai.Game_Id{0=4}))
+    publish(t,&p,&owner,bytes,digest,103,3)
+    data=play_request(t,&sv,fmt.tprintf("%s?after=%s",path,page.next))
+    page={}
+    if !testing.expect(t,json.unmarshal(transmute([]u8)data,&page,allocator=context.temp_allocator)==nil &&
+                         len(page.games)==2 && page.next=="") {return}
+    testing.expect_value(t,page.games[0].game_id,id_text(kai.Game_Id{0=3}))
+    testing.expect_value(t,page.games[1].game_id,id_text(kai.Game_Id{0=2}))
+    play_request(t,&sv,path+"?after=bad","",400)
 }

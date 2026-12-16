@@ -860,23 +860,53 @@ explore_uninstall_selects_only_local_release_folders :: proc(t:^testing.T) {
     testing.expect(t,os.make_directory_all(build.release_install_dir(root,game,latest,a))==nil)
     explore_installed(&row,root)
     testing.expect(t,row.installed && row.has_copies)
-    copies,ok:=explore_copies(root,game)
+    copies,ok:=build.release_copies(root,game)
     testing.expect(t,ok && len(copies)==2)
     for dir in copies {testing.expect(t,os.base(dir)==game || os.base(dir)==latest)}
     testing.expect(t,explore_uninstall(root,"..")!="")
     manifest:=project.manifest_default("Pilot")
     file:=project.path(copies[0],project.PROJECT_FILE,allocator=a)
     testing.expect(t,project.manifest_write(file,&manifest).code==.None)
+    picture:=img.Image{pixels=make([]u8,128*128*4,a),width=128,height=128}
+    for &pixel in picture.pixels {pixel=255}
+    cover:=project.path(root,"cover.png",allocator=a)
+    testing.expect_value(t,img.image_write(cover,picture),img.Error.None)
+    data,err:=os.read_entire_file(cover,a)
+    if !testing.expect(t,err==nil) {return}
+    explore_cover(&row,data)
+    explore_cached_cover(&row,root)
     offline:Account_Task
     explore_local_games(&offline,root)
     explore_local_games(&offline,root)
     testing.expect(t,len(offline.games)==1 && offline.games[0].title=="Pilot" &&
                      offline.games[0].has_copies && !offline.games[0].available)
+    testing.expect(t,row.thumbnail!=0 && offline.games[0].thumbnail==row.thumbnail &&
+                     slice.equal(offline.games[0].pixels[:],row.pixels[:]))
     when ODIN_OS!=.Windows {
         alias:="00000000000000000000000000000001"
         testing.expect(t,os.symlink(project.path(root,game,allocator=a),
                          project.path(root,alias,allocator=a))==nil)
-        _,linked:=explore_copies(root,alias)
+        _,linked:=build.release_copies(root,alias)
         testing.expect(t,!linked)
     }
+}
+
+@(test)
+explore_more_keeps_existing_rows_and_retries_the_same_cursor :: proc(t:^testing.T) {
+    cursor :: "000000000000000200000000000000000000000000000004"
+    catalog:=Account_Task{next=cursor,params={server="server"}}
+    catalog.games=make([dynamic]Explore_Game,context.temp_allocator)
+    for i in 0..<vcs.CATALOG_PAGE_SIZE {
+        append(&catalog.games,Explore_Game{params={game_id=fmt.tprintf("%032x",i+1)}})
+    }
+    page:=Account_Task{after=cursor,params={server="server"},why="unreachable"}
+    testing.expect(t,!explore_append_page(&catalog,&page) && catalog.next==cursor &&
+                     len(catalog.games)==100 && catalog.pages==nil)
+    page.why=""
+    page.games=make([dynamic]Explore_Game,context.temp_allocator)
+    append(&page.games,catalog.games[1],Explore_Game{params={game_id="new"}})
+    testing.expect(t,explore_append_page(&catalog,&page) && catalog.next=="" &&
+                     len(catalog.games)==101 && catalog.games[100].params.game_id=="new")
+    testing.expect(t,catalog.pages==&page && catalog.more_problem=="")
+    testing.expect(t,!explore_append_page(&catalog,&page))
 }

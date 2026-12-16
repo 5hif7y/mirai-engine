@@ -97,6 +97,8 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         case q.method=="explore.list":
             account_task_free(a.catalog)
             a.catalog=q
+        case q.method=="explore.more":
+            if !explore_append_page(a.catalog,q) {account_task_free(q)}
         case game_transfer_active(q) && sync.atomic_load(&q.cancel):
             notify(s,"Download cancelled")
             account_task_free(q)
@@ -108,9 +110,7 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
                        row.params.release_id==q.params.release_id {
                         if q.why!="" {explore_installed(&row,build.release_default_root())}
                         else if removing && row.params.release_id=="" {
-                            rows:=a.catalog.games
-                            copy(rows[i:],rows[i+1:])
-                            a.catalog.games=rows[:len(rows)-1]
+                            ordered_remove(&a.catalog.games,i)
                             break
                         } else {row.installed,row.has_copies=!removing,!removing}
                     }

@@ -84,8 +84,10 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 - `mirai release status` checks local inputs. The release panel checks on open. Use Refresh
   to detect edits while it stays open. Publish Game signs an immutable build for a game ID.
   Publishing source to a Kai bookmark is independent of publishing a game.
-- Explore reads public heads once on entry and on Refresh. Install and play checks the
-  publisher and current signed release before downloading the native package as a guest.
+- Explore reads the 100 latest public heads once on entry and on Refresh. Only Load more
+  requests another page. Install and play checks the publisher and current signed release
+  before downloading the native package as a guest. The launcher keeps the cover at
+  `<game_id>/thumbnail.png` outside signed releases for offline display.
   Explore and match downloads show bytes received. Cancel discards the staged download and
   keeps existing versions. Uninstall moves all installed versions to the system trash after
   confirmation. Saves and recovered copies stay in place. Local copies remain removable
@@ -97,6 +99,8 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   uses `--play-service host:port`, then `MIRAI_PLAY_SERVICE`, then the Kai host on TCP 7351.
 - `mirai release play` verifies the selected build and passes `--saves-dir <dir>` to the
   player. All installed versions of a game share the same saves outside the version folders.
+  Updating to the current head removes unchanged older builds after successful verification.
+  Explicit versions and match invitations never evict a newer build.
   A failed fingerprint triggers a fresh verified download. The previous directory stays in
   `releases/recovered-*/<release_id>` for manual recovery.
 - `mirai account me` lists devices and pending approvals. The account principal owns releases

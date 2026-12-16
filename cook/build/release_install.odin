@@ -61,7 +61,7 @@ release_finish_transfer :: proc(l:^remote.Session,transfer:^Release_Transfer) ->
 
 // The launcher and CLI verify the same immutable files on every launch.
 release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:string,
-                 transfer:^Release_Transfer=nil) -> (
+                 transfer:^Release_Transfer=nil,current:=false) -> (
     r:Release_Install,why:string,
 ) {
     a:=context.temp_allocator
@@ -137,7 +137,53 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
         }
     } else if !release_finish_transfer(l,transfer) {return {},"Cancelled"}
     if os.make_directory_all(saves)!=nil && !os.is_dir(saves) {return {},"Cannot create saves folder"}
+    if current {release_prune(l,m,root,r.game_id)}
     r.installed_dir,r.saves_dir=dir,saves
     r.exe=project.path(dir,entry,allocator=a)
     return r,""
+}
+
+// Only immediate release ID directories are managed. Saves and recovered copies stay put.
+release_copies :: proc(root,game:string) -> (paths:[]string,ok:bool) {
+    id:kai.Game_Id
+    if root=="" || !kai.hex_parse(game,id[:]) || id=={} {return nil,false}
+    a:=context.temp_allocator
+    folder:=root
+    for part in ([2]string{game,"releases"}) {
+        folder=project.path(folder,part,allocator=a)
+        info,e:=os.lstat(folder,a)
+        if e==.Not_Exist {return nil,true}
+        if e!=nil || info.type!=.Directory {return nil,false}
+    }
+    entries,e:=os.read_all_directory_by_path(folder,a)
+    if e!=nil {return nil,false}
+    versions:=make([dynamic]string,a)
+    for entry in entries {
+        release:kai.Release_Id
+        if entry.type!=.Directory || !kai.hex_parse(entry.name,release[:]) || release=={} {continue}
+        dir:=release_install_dir(root,game,entry.name,a)
+        info,err:=os.lstat(dir,a)
+        if err!=nil || info.type!=.Directory {return nil,false}
+        if _,err:=append(&versions,dir);err!=nil {return nil,false}
+    }
+    return versions[:],true
+}
+
+// An invitation or an explicit version can install an older build alongside the current one.
+// Only delete a previous release whose entire contents still match its signed manifest.
+@(private)
+release_prune :: proc(l:^remote.Session,m:^kai.Release_Manifest,root,game:string) {
+    copies,ok:=release_copies(root,game)
+    if !ok {return}
+    for dir in copies {
+        id:kai.Release_Id
+        if !kai.hex_parse(os.base(dir),id[:]) || id==m.release_id {continue}
+        previous,e:=remote.release_get(l,m.game_id,id)
+        if e!=.None || previous.publisher!=m.publisher || previous.created_at>m.created_at {continue}
+        for &item in previous.artifacts[:previous.artifact_count] {
+            if item.target!=release_target() {continue}
+            digest,valid:=release_inputs_fingerprint(dir,base.text_get(item.entry[:]))
+            if valid && digest==blake3.Hash(item.digest) {os.remove_all(dir)}
+        }
+    }
 }

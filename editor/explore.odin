@@ -16,6 +16,7 @@ import wire "mirai:net"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:ui"
 
@@ -23,6 +24,7 @@ Explore_Game :: struct {
     title,tip,author:string,
     platforms:bit_set[vcs.Release_Target],
     pixels:[dynamic]u8,
+    cover:[]u8,
     thumbnail:u64,
     slot:int,
     params:Api_Account_Params,
@@ -34,13 +36,20 @@ explore_image :: proc(row:^Explore_Game,encoded:string) {
     if encoded=="" || len(encoded)>87384 {return}
     a:=context.temp_allocator
     data,err:=base64.decode(encoded,allocator=a,options={.Strict})
-    if err!=nil || len(data)>64<<10 {return}
+    if err==nil {explore_cover(row,data)}
+}
+
+@(private)
+explore_cover :: proc(row:^Explore_Game,data:[]u8) {
+    if len(data)==0 || len(data)>64<<10 {return}
+    a:=context.temp_allocator
     width,height,info:=textures.image_size(data)
     if info!=.None || width!=128 || height!=128 {return}
     picture,e:=textures.image_decode(data,a)
     if e!=.None {return}
     row.pixels=make([dynamic]u8,a)
     if projects_cover(picture,THUMBNAIL_LARGE,&row.pixels) {
+        row.cover=data
         row.thumbnail=thumbnail_key(data)
         row.slot=-1
     }
@@ -60,7 +69,9 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
     } else if _,pinned,ok:=vcs.server_parse(server);!ok || pinned!=key {
         return "Catalog key does not match the server in Team."
     }
-    rows,e:=make([]Explore_Game,len(catalog.games),a)
+    if len(catalog.games)>vcs.CATALOG_PAGE_SIZE || catalog.next!="" &&
+       (!vcs.catalog_cursor_valid(catalog.next) || q.after!="" && catalog.next>=q.after) {return bad}
+    rows,e:=make([dynamic]Explore_Game,len(catalog.games),a)
     if e!=nil {return "Not enough memory to open the catalog."}
     root:=build.release_default_root()
     targets:=vcs.RELEASE_TARGETS
@@ -100,10 +111,12 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
         if handle,ok:=vcs.account_handle(game.handle);ok {row.author=fmt.tprintf("@%s",handle)}
         else {row.author="Unlinked publisher"}
         explore_image(row,game.thumbnail)
+        if row.has_copies {explore_cached_cover(row,root)}
         n+=1
     }
-    if n==0 && len(catalog.games)>0 {return bad}
-    q.games=rows[:n]
+    if n==0 && len(catalog.games)>0 && catalog.next=="" {return bad}
+    resize(&rows,n)
+    q.games,q.next,q.params.server=rows,catalog.next,server
     return ""
 }
 
@@ -125,16 +138,46 @@ explore_url :: proc(server,service:string) -> string {
 }
 
 @(private)
+explore_fetch :: proc(url:string,detail:=false) -> []u8 {
+    if url=="" {return nil}
+    r,data,_,e:=subprocess.exec({command={shaders.system_tool("curl"),"-q","--fail",
+        "--silent","--globoff","--max-time",detail?"3":"15",
+        "--max-filesize",detail?"131072":"12582912",url}},context.temp_allocator)
+    if e!=nil || r.exit_code!=0 {return nil}
+    return data
+}
+
+// An invitation can install a game before Explore has ever opened.
+@(private)
+match_cover :: proc(p:Api_Account_Params) {
+    root:=build.release_default_root()
+    if root=="" {return}
+    row:=Explore_Game{params=p}
+    explore_cached_cover(&row,root)
+    if row.thumbnail!=0 {return}
+    a:=context.temp_allocator
+    service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",a)
+    url:=explore_url(p.server,service)
+    if url=="" {return}
+    data:=explore_fetch(fmt.tprintf("%s/%s",url,p.game_id),true)
+    game:vcs.Public_Game_Detail
+    _,key,ok:=vcs.server_parse(p.server)
+    if !ok || len(data)==0 || json.unmarshal(data,&game,allocator=a)!=nil ||
+       game.game_id!=p.game_id || game.key!=ka.hex(key[:]) {return}
+    explore_image(&row,game.thumbnail)
+    if row.thumbnail!=0 {explore_cached_cover(&row,root)}
+}
+
+@(private)
 explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
-    if q.method=="explore.list" {
-        defer explore_local_games(q,build.release_default_root())
+    if q.method=="explore.list" || q.method=="explore.more" {
+        defer if q.next=="" && q.after=="" {explore_local_games(q,build.release_default_root())}
         service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",context.temp_allocator)
         url:=explore_url(q.params.server,service)
         if url=="" {return "Check the server in Team and the catalog address."}
-        r,data,_,e:=subprocess.exec({command={shaders.system_tool("curl"),"-q","--fail",
-            "--silent","--globoff","--max-time","15","--max-filesize","4194304",url}},
-            context.temp_allocator)
-        if e!=nil || r.exit_code!=0 {return "Cannot load public games. Try Refresh."}
+        if q.after!="" {url=fmt.tprintf("%s?after=%s",url,q.after)}
+        data:=explore_fetch(url)
+        if len(data)==0 {return "Cannot load public games. Try Refresh."}
         return explore_read(q,data)
     }
     p:=q.params
@@ -145,9 +188,13 @@ explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if e!=.None {return vcs.error_text(e)}
     if m.visibility!=.Public || ka.hex(m.release_id[:])!=p.release_id ||
        ka.hex(m.publisher[:])!=p.user_id {return "Game changed. Refresh to see the latest release."}
-    game,why:=build.release_install(l,&m,"",&q.transfer)
+    game,why:=build.release_install(l,&m,"",&q.transfer,current=true)
     if why!="" {return why}
     if sync.atomic_load(&q.cancel) {return "Cancelled"}
+    if len(q.cover)>0 {
+        row:=Explore_Game{params=p,cover=q.cover}
+        explore_cached_cover(&row,build.release_default_root())
+    }
     _,err:=subprocess.detached({command={game.exe,"--saves-dir",game.saves_dir},
         working_dir=game.installed_dir})
     if err!=nil {return fmt.tprintf("Cannot start game (%v)",err)}
@@ -198,7 +245,37 @@ projects_explore :: proc(s:^Session,width:f32) {
                 }
             }
         }
+        if q.more_problem!="" {kai_line(ctx,q.more_problem,"danger")}
+        if q.next!="" {
+            loading:=busy && a.task.method=="explore.more"
+            if ui.button(ctx,ui.id(ctx,"explore_more"),{label=loading?"Loading...":"Load more",
+               variant="field",width=-1,height=32,center=true,disabled=busy}).clicked {
+                q.more_problem=account_start(t,"explore.more",{server=q.params.server},0)
+            }
+        }
     }
+}
+
+@(private)
+explore_append_page :: proc(catalog,page:^Account_Task) -> bool {
+    if catalog==nil {return false}
+    if page.why!="" || page.after!=catalog.next || page.params.server!=catalog.params.server {
+        catalog.more_problem="Cannot load more games. Try again."
+        return false
+    }
+    if reserve(&catalog.games,len(catalog.games)+len(page.games))!=nil {
+        catalog.more_problem="Not enough memory for more games."
+        return false
+    }
+    rows: for &row in page.games {
+        for &known in catalog.games {
+            if known.params.game_id==row.params.game_id {continue rows}
+        }
+        append(&catalog.games,row)
+    }
+    page.pages,catalog.pages=catalog.pages,page
+    catalog.next,catalog.more_problem=page.next,""
+    return true
 }
 
 @(private)
@@ -304,33 +381,6 @@ game_transfer_build :: proc(s:^Session,q:^Account_Task) {
     }
 }
 
-// Only immediate release ID directories are managed. Saves and recovered copies stay put.
-@(private)
-explore_copies :: proc(root,game:string) -> (paths:[]string,ok:bool) {
-    id:vcs.Game_Id
-    if root=="" || !vcs.hex_parse(game,id[:]) || id=={} {return nil,false}
-    a:=context.temp_allocator
-    folder:=root
-    for part in ([2]string{game,"releases"}) {
-        folder=project.path(folder,part,allocator=a)
-        info,e:=os.lstat(folder,a)
-        if e==.Not_Exist {return nil,true}
-        if e!=nil || info.type!=.Directory {return nil,false}
-    }
-    entries,e:=os.read_all_directory_by_path(folder,a)
-    if e!=nil {return nil,false}
-    versions:=make([dynamic]string,a)
-    for entry in entries {
-        release:vcs.Release_Id
-        if entry.type!=.Directory || !vcs.hex_parse(entry.name,release[:]) || release=={} {continue}
-        dir:=build.release_install_dir(root,game,entry.name,a)
-        info,err:=os.lstat(dir,a)
-        if err!=nil || info.type!=.Directory {return nil,false}
-        if _,err:=append(&versions,dir);err!=nil {return nil,false}
-    }
-    return versions[:],true
-}
-
 // A delisted game or an offline catalog still needs an uninstall action.
 @(private)
 explore_local_games :: proc(q:^Account_Task,root:string) {
@@ -338,11 +388,11 @@ explore_local_games :: proc(q:^Account_Task,root:string) {
     a:=context.temp_allocator
     entries,e:=os.read_all_directory_by_path(root,a)
     if e!=nil {return}
-    rows:=make([dynamic]Explore_Game,a)
+    if q.games.allocator.procedure==nil {q.games=make([dynamic]Explore_Game,a)}
     local: for entry in entries {
         if entry.type!=.Directory {continue}
         for row in q.games {if row.params.game_id==entry.name {continue local}}
-        copies,ok:=explore_copies(root,entry.name)
+        copies,ok:=build.release_copies(root,entry.name)
         if !ok || len(copies)==0 {continue}
         title:="Installed game"
         for dir in copies {
@@ -351,19 +401,31 @@ explore_local_games :: proc(q:^Account_Task,root:string) {
             title=strings.clone(base.text_get(manifest.name[:]),a)
             break
         }
-        if len(rows)==0 {
-            if _,err:=append(&rows,..q.games);err!=nil {return}
-        }
         row:=Explore_Game{title=title,author="Installed locally",has_copies=true,
                           platforms={build.release_target()},params={game_id=entry.name}}
-        if _,err:=append(&rows,row);err!=nil {return}
+        explore_cached_cover(&row,root)
+        if _,err:=append(&q.games,row);err!=nil {return}
     }
-    if len(rows)>0 {q.games=rows[:]}
+}
+
+// Curated PNGs are local metadata, outside every signed installation.
+@(private)
+explore_cached_cover :: proc(row:^Explore_Game,root:string) {
+    if root=="" {return}
+    a:=context.temp_allocator
+    path:=project.path(root,row.params.game_id,"thumbnail.png",allocator=a)
+    if len(row.cover)>0 {
+        serial.file_write_changed(path,row.cover)
+        return
+    }
+    info,e:=os.lstat(path,a)
+    if e!=nil || info.type!=.Regular || info.size<=0 || info.size>64<<10 {return}
+    if data,err:=os.read_entire_file(path,a);err==nil {explore_cover(row,data)}
 }
 
 @(private)
 explore_installed :: proc(row:^Explore_Game,root:string) {
-    copies,_:=explore_copies(root,row.params.game_id)
+    copies,_:=build.release_copies(root,row.params.game_id)
     row.has_copies=len(copies)>0
     row.installed=false
     for dir in copies {
@@ -373,11 +435,12 @@ explore_installed :: proc(row:^Explore_Game,root:string) {
 
 @(private)
 explore_uninstall :: proc(root,game:string) -> string {
-    copies,ok:=explore_copies(root,game)
+    copies,ok:=build.release_copies(root,game)
     if !ok {return "Cannot read the installed versions."}
     for dir in copies {
         if !platform.trash(dir) {return "Cannot move all versions to the Trash. Close the game and retry."}
     }
+    if len(copies)>0 {os.remove(project.path(root,game,"thumbnail.png",allocator=context.temp_allocator))}
     return ""
 }
 

@@ -16,12 +16,27 @@ RELEASE_TARGETS :: [Release_Target]string{
 }
 
 // The HTTPS directory names only public heads. Installation uses the signed native manifest.
-Public_Catalog :: struct {key:string,games:[]Public_Game}
+CATALOG_PAGE_SIZE :: 100
+Public_Catalog :: struct {key:string,games:[]Public_Game,next:string}
+
+// Fixed-width creation time and game ID, both in lowercase hex.
+catalog_cursor_valid :: proc(cursor:string) -> bool {
+    if len(cursor)!=48 {return false}
+    for c in cursor {if !(c>='0' && c<='9' || c>='a' && c<='f') {return false}}
+    return true
+}
+
 Public_Game :: struct {
     game_id,release_id,publisher,handle,thumbnail:string,
     artifacts:[]Public_Artifact,
 }
 Public_Artifact :: struct {target:string,size:i64,digest,entry:string}
+
+Public_Game_Detail :: struct {
+    game_id,release_id,publisher,handle,visibility,engine_version,key,thumbnail:string,
+    net_version:u32,
+    artifacts:[]Public_Artifact,
+}
 
 RELEASE_VERSION :: 1
 RELEASE_CHUNK :: 128<<10 // fits a guest frame including request headers

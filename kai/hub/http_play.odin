@@ -5,6 +5,7 @@ import "core:encoding/base64"
 import "core:fmt"
 import "core:net"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -237,7 +238,12 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
     }
     if !strings.has_prefix(path,"v1/") || strings.has_suffix(path,"/") {return 404}
     path=path[3:]
-    if path=="games" {return http_catalog(j)}
+    if path=="games" {return http_catalog(j,"")}
+    if strings.has_prefix(path,"games?") {
+        after:=strings.trim_prefix(path,"games?after=")
+        if !kai.catalog_cursor_valid(after) {return 400}
+        return http_catalog(j,after)
+    }
     category,_:=strings.split_iterator(&path,"/")
     id,_:=strings.split_iterator(&path,"/")
     switch category {
@@ -247,13 +253,9 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
         if path!="" {return http_download(j,game,path,q.byte_range)}
         x,e:=authority.public_release(j.sv.backing,game)
         if e!=.None {return 404}
-        Game :: struct {
-            game_id,release_id,publisher,handle,visibility,engine_version:string,
-            net_version:u32,
-            artifacts:[]kai.Public_Artifact,
-        }
-        return http_json(j,Game{id_text(game),id_text(x.release_id),id_text(x.publisher),
+        return http_json(j,kai.Public_Game_Detail{id_text(game),id_text(x.release_id),id_text(x.publisher),
             publisher_handle(j.sv,x.publisher),"public",base.text_get(x.engine_version[:]),
+            id_text(j.sv.identity.key),catalog_thumbnail(j.sv,game),
             u32(x.net_version),http_artifacts(&x)})
     case "play":
         if path!="" {return 404}
@@ -279,15 +281,15 @@ catalog_thumbnail :: proc(sv:^Server,game:kai.Game_Id) -> string {
 }
 
 @(private)
-http_catalog :: proc(j:^Service_Job) -> int {
+http_catalog :: proc(j:^Service_Job,after:string) -> int {
     b:=j.sv.backing
     a:=context.temp_allocator
     prefix:=authority.RELEASE_PREFIX
     names,e:=b.list(b.data,prefix,a)
     if e!=.None {return 500}
-    games,me:=make([]kai.Public_Game,len(names),a)
+    Head :: struct {cursor:string,entry:authority.Release_Entry}
+    heads,me:=make([dynamic]Head,0,len(names),a)
     if me!=nil {return 500}
-    n:=0
     for name in names {
         game:kai.Game_Id
         if !strings.has_prefix(name,prefix) || !kai.hex_parse(name[len(prefix):],game[:]) ||
@@ -295,13 +297,24 @@ http_catalog :: proc(j:^Service_Job) -> int {
         x,problem:=authority.public_release(b,game)
         if problem==.Unauthorized || problem==.Missing {continue}
         if problem!=.None {return 500}
-        items:=http_artifacts(&x)
-        if items==nil {return 500}
-        games[n]={id_text(game),id_text(x.release_id),id_text(x.publisher),
-                  publisher_handle(j.sv,x.publisher),catalog_thumbnail(j.sv,game),items}
-        n+=1
+        cursor:=fmt.tprintf("%016x%s",i64(x.created_at),id_text(game))
+        if after!="" && cursor>=after {continue}
+        if _,err:=append(&heads,Head{cursor,x});err!=nil {return 500}
     }
-    return http_json(j,kai.Public_Catalog{id_text(j.sv.identity.key),games[:n]})
+    slice.sort_by(heads[:],proc(x,y:Head) -> bool {return x.cursor>y.cursor})
+    n:=min(len(heads),kai.CATALOG_PAGE_SIZE)
+    games,err:=make([]kai.Public_Game,n,a)
+    if err!=nil {return 500}
+    for &head,i in heads[:n] {
+        x:=&head.entry
+        items:=http_artifacts(x)
+        if items==nil {return 500}
+        games[i]={id_text(x.game_id),id_text(x.release_id),id_text(x.publisher),
+                  publisher_handle(j.sv,x.publisher),catalog_thumbnail(j.sv,x.game_id),items}
+    }
+    next:=""
+    if n<len(heads) {next=heads[n-1].cursor}
+    return http_json(j,kai.Public_Catalog{id_text(j.sv.identity.key),games,next})
 }
 
 @(private)

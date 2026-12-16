@@ -424,7 +424,7 @@ release_upload_archive :: proc(l:^remote.Session,item:^kai.Release_Artifact,path
 release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,p:Release_Options) -> (
     r:Release_Result,why:string,
 ) {
-    game,err:=build.release_install(l,m,p.install_root)
+    game,err:=build.release_install(l,m,p.install_root,current=p.release=="")
     if err!="" {return {},err}
     r.game_id,r.release_id,r.server=game.game_id,game.release_id,game.server
     r.publisher,r.visibility=game.publisher,game.visibility

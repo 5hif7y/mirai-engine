@@ -88,6 +88,12 @@ release_local_game :: proc(t:^testing.T) {
     testing.expect(t,os.write_entire_file(bin,"unpublished")==nil)
     play:=run(t,owner,machine,"play","--install-root",install,"--no-launch")
     if !testing.expect(t,play.release_id==second.release_id && os.is_dir(play.saves_dir)) {return}
+    testing.expect(t,!os.exists(initial.installed_dir),"Updating removes the verified previous version")
+    run(t,owner,machine,"play","--release",first.release_id,"--install-root",install,"--no-launch")
+    testing.expect(t,os.is_dir(play.installed_dir) && os.is_dir(initial.installed_dir),
+                   "An explicit older version never evicts the current release")
+    local:=project.path(initial.installed_dir,"local.txt",allocator=a)
+    testing.expect(t,os.write_entire_file(local,"keep")==nil)
     meta,err:=os.read_entire_file(project.path(play.installed_dir,"mirai.play",allocator=a),a)
     _,pin,_:=kai.server_parse(server)
     expected:=fmt.tprintf("%s\n%s\nlocalhost:9123#%s\n",second.game_id,second.release_id,
@@ -98,6 +104,7 @@ release_local_game :: proc(t:^testing.T) {
     testing.expect(t,e==nil && string(bytes)=="two")
     again:=run(t,owner,machine,"play","--install-root",install,"--no-launch")
     testing.expect_value(t,again.installed_dir,play.installed_dir)
+    testing.expect(t,os.exists(local),"Never prune an installation with local changes")
     testing.expect(t,os.write_entire_file(installed,"tampered")==nil)
     save:=project.path(play.saves_dir,"progress",allocator=a)
     testing.expect(t,os.write_entire_file(save,"keep")==nil)

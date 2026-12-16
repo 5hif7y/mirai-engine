@@ -69,9 +69,9 @@ parts, and `tools/mirai/rpc.odin`, `mcp.odin`, `session.odin`, `capture.odin`.
   file to its pre-session state (`sandbox_leave`). Mutually exclusive with `--copy`.
 - `stop` quits cleanly, restores `--sandbox` projects (the default for agent experiments; never
   publish unless asked; [AGENTS.md](../../../../AGENTS.md#verification)) and deletes `--copy`
-  copies. Sessions hold GPU turns
-  ([turns](../../mirai-projects/references/build.md#turns-between-processes)) and self-exit after
-  `api.SESSION_IDLE`.
+  copies. Only sessions with a GPU hold
+  [GPU turns](../../mirai-projects/references/build.md#turns-between-processes) and close
+  automatically after `api.SESSION_IDLE`. Stop `--no-gpu` sessions explicitly.
 - **Orphans**: `status` lists unowned `.mirai/engine/` editors; `stop --orphans [project]` kills
   headless orphans, closes the sessions whose owner ended (`Session_Record.owner`: the nearest
   ancestor of `session start` that is no shell or launcher, as the agent) and removes dead

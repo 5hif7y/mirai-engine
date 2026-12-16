@@ -94,6 +94,11 @@ editor. Use `mirai rpc` with an open editor for visual VFX (`.particle`) and ani
 3. Save passing checks under `tests/scenarios/` and run via `play.scenario.run` or
    `mirai play test`.
 
+For parallel gameplay checks, each agent runs `mirai session start <project> --copy --no-gpu`.
+Use the returned `project` path as `<copy>` in `mirai play test <copy> <scenario>` or
+`mirai rpc engine.status --project <copy>`. Always run `mirai session stop <copy>` when done, even
+after a failure. This deletes the copy. Omit `--no-gpu` for captures, rendering or audio checks.
+
 ### Checking an image
 
 1. Run `mirai capture [project] --out x.png` (or `--camera NAME`); compare references with

@@ -474,7 +474,7 @@ api_methods_register :: proc(s:^Session,st:^Api_State) {
     build_default:=Api_Build_Params{seconds=API_BUILD_SECONDS}
     pause_default:=Api_Pause_Params{paused=true}
     api_register(s,st,{name="engine.status",summary="The state of the editor and of its renderer, and what the last frame cost by part of the main thread and by pass of the GPU. Pass detail:true for full render counter breakdowns.",params=type_info_of(Api_Status_Params),result=type_info_of(Api_Status),flags={.Read_Only},run=api_status})
-    api_register(s,st,{name="engine.step",summary="Advances whole frames of editor, game and render with a fixed dt. Manual execution only (headless).",params=type_info_of(Api_Step_Params),result=type_info_of(Api_Step_Result),defaults=&step_default,flags={.As_User},run=api_step})
+    api_register(s,st,{name="engine.step",summary="Advances whole frames with a fixed dt in a manual headless session. With --no-gpu only the game loop runs.",params=type_info_of(Api_Step_Params),result=type_info_of(Api_Step_Result),defaults=&step_default,flags={.As_User},run=api_step})
     api_register(s,st,{name="editor.show",summary="Gives a headless editor a window on the screen of the user, with real-time frames and the editor preferences, as opening the editor on its project does. Calls go on; engine.step and editor.input end with manual execution.",result=type_info_of(Api_Show_Result),flags={.As_User},run=api_show})
     api_register(s,st,{name="engine.shutdown",summary="Stops Play and quits the editor after answering.",result=type_info_of(Api_Shutdown_Result),flags={.Destructive,.As_User},run=api_shutdown})
     api_register(s,st,{name="engine.gpu_lose",summary="Makes the next submission to the GPU report the device lost, as a reset of the GPU does, to test what follows: the editor starts again with its documents, and ends if it was started again for a loss less than a minute before.",result=type_info_of(Api_Gpu_Lose_Result),flags={.Destructive,.As_User},run=api_gpu_lose})
@@ -485,7 +485,7 @@ api_methods_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="editor.section_view",summary="Turns a section on (Active), loaded and off (Loaded) or off (Unloaded) in the view of the editor alone, or gives it back to what its reference asks (Auto): not an edit, not in the undo and not saved; Play starts with what the references ask. It loads over the next frames: shown in editor.sections says when it is there. Returns the section.",params=type_info_of(Api_Section_View_Params),flags={.Idempotent,.View},result=type_info_of(Api_Section),run=api_section_view})
     api_register(s,st,{name="editor.section_travel",summary="Brings the camera of the editor to a section, framing its box (into it when the box is big), and turns it on in the view when what asks for it does not. Returns the section.",params=type_info_of(Api_Section_Id_Params),result=type_info_of(Api_Section),flags={.View},run=api_section_travel})
     api_register(s,st,{name="editor.select",summary="Sets the selection of the editor: the entities the panels and the tools act on.",params=type_info_of(Api_Select_Params),result=type_info_of(Api_Select_Result),flags={.Idempotent,.View},run=api_editor_select})
-    api_register(s,st,{name="editor.input",params=type_info_of(Api_Editor_Input_Params),summary="Runs a frame per event of synthetic input through the path of real input. Manual execution only (headless).",result=type_info_of(Api_Editor_Inspect),flags={.As_User},run=api_editor_input})
+    api_register(s,st,{name="editor.input",params=type_info_of(Api_Editor_Input_Params),summary="Runs a frame per event of synthetic input through the path of real input. Requires a manual headless session with GPU.",result=type_info_of(Api_Editor_Inspect),flags={.As_User},run=api_editor_input})
     api_register(s,st,{name="camera.set",params=type_info_of(Api_Camera_Set_Params),summary="Moves the camera of the editor, or looks through a Camera of the scene without changing it, and chooses how the view is exposed.",result=type_info_of(Api_Camera_Result),flags={.Idempotent,.View},run=api_camera_set})
     api_register(s,st,{name="history.undo",flags={.Core},summary="Undoes the last edit of the caller (its turn, or the API outside a turn), even after edits of others, keeping every field they changed since.",params=type_info_of(Api_History_Params),result=type_info_of(Api_History_Result),run=api_undo})
     api_register(s,st,{name="history.redo",summary="Redoes the edit the last undo of the caller took back, keeping every field others changed since; a new edit of the caller drops what it can redo.",params=type_info_of(Api_History_Params),result=type_info_of(Api_History_Result),run=api_redo})
@@ -953,9 +953,16 @@ api_input_default_position :: proc(s:^Session,frame:^platform.Input_Frame) -> [2
     return {free.x+free.w*0.5,free.y+free.h*0.5}
 }
 
+// Call before requesting work that only steps of the editor loop can complete.
+api_editor_loop_required :: proc(s:^Session,call:^api.Call) -> bool {
+    if !s.no_gpu {return true}
+    api.call_fail(call,api.SERVER_ERROR,"This operation needs the editor loop. Start the session without --no-gpu.")
+    return false
+}
+
 @(private)
 api_editor_input :: proc(s:^Session,call:^api.Call) {
-    if !api_manual_required(s,call) {return}
+    if !api_manual_required(s,call) || !api_editor_loop_required(s,call) {return}
     params:=api.call_params(call,Api_Editor_Input_Params)
     if len(params.events)==0 || len(params.events)>API_INPUT_EVENTS {
         api.call_failf(call,api.INVALID_PARAMS,"events must have 1 to %d entries",API_INPUT_EVENTS)

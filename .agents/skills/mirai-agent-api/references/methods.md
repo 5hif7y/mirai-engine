@@ -32,7 +32,8 @@ Plugin-domain methods live in their owning skills:
   `since` (previous `console.serial`) for incremental output; compare `problems[].last` against a
   saved `serial` after advancing to verify a fix. Opening a document or starting Play clears its
   problems.
-- `engine.step`: manual editor only; advances editor, game and render by fixed `dt`.
+- `engine.step` advances a manual session by fixed `dt`. With `--no-gpu` it skips the editor loop
+  and rendering. Play still runs game UI.
 - `engine.shutdown`: stops Play and exits after replying; fails if a file dialog is open.
 - `engine.gpu_lose`: triggers device loss on next submission to test
   [recovery](../../mirai-editor/references/editor.md#gpu-that-stops-working).
@@ -41,9 +42,11 @@ Plugin-domain methods live in their owning skills:
 
 - Unavailable methods fail with `-32001` (`data.fix` names the fix). `editor.select` is an undo
   step (`-32602` on unknown entity).
-- `editor.section_edit` / `section_view` / `section_travel` wait until streamed sections load
-  (also in manual mode); `section_edit` and `section_preview` require Edit.
-- `editor.input`: manual editor only; each event runs one real-input frame. Held keys/buttons
+- `editor.section_edit` / `section_view` / `section_travel` require the editor loop and wait until
+  streamed sections load (also in manual mode). `section_edit` and `section_preview` require Edit.
+- Terrain and PCG tools that need the edited world's transforms, including `foliage.query`, require
+  the editor loop. In Play, `terrain.sample` reads the game world and works with `--no-gpu`.
+- `editor.input` requires a manual session with GPU. Each event runs one frame. Held keys/buttons
   replace the previous event; `mouse_position` and `mouse_delta` are mutually exclusive; macOS Cmd
   is `Left_Super`.
 - `view.viewport` reads the snapshot saved with an editor chat message. Outside a turn, supply
@@ -111,8 +114,9 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
 
 `history.undo` and `history.redo` act only on the caller's steps
 ([undo by author](../../mirai-editor/references/document.md#undo-by-author)). Fails when nothing is
-left to undo/redo or when a linked-prefab step is blocked by later steps from other authors. Runs
-one frame in manual mode before replying so derived plugin state updates.
+left to undo/redo or when a linked-prefab step is blocked by later steps from other authors.
+Manual sessions run one frame before replying. With `--no-gpu`, editor plugins do not run to
+update derived state such as terrain revisions.
 
 ## Scene
 
@@ -129,8 +133,8 @@ one frame in manual mode before replying so derived plugin state updates.
   Stops on first error. `transaction:true` merges scene edits into one atomic undo step (file
   writes remain).
 - `document.reload`: discards current tab and undo history on successful reload from disk.
-- `scene.open`: opens with empty history, settling `Spatial` sections so none remain `Loading`;
-  fails as collaboration guest.
+- `scene.open` opens with empty history and fails as a collaboration guest. With the editor loop
+  enabled it settles `Spatial` sections so none remain `Loading`.
 - `scene.raycast` / `scene.bounds` / `scene.ground`: query document `Mesh_Renderer` geometry only
   (no physics/foliage), including same-frame edits. `scene.ground` is one atomic undo step and fails
   if an entity descends from another in the list.
@@ -148,6 +152,8 @@ isolated from the user's Play.
   networked game with `play.stop` before starting a local game.
 - `play.step`: advances through real device input (`segments`, `for` as ticks or `"1.5s"`, `until`
   conditions, `trace` with `every`, `drive`/`look_at`).
+- With `--no-gpu`, the game UI uses the full surface. Editor bars and panels can shift controls
+  in a GPU session. Use `press` by node name or read `play.ui` in the current session.
 - `play.audit` / `scene.audit` & `mirai play audit [--ticks N] [--budget-ms MS] [--explore]
   [--copy] [--preset Medium]`:
   - The CLI sets `play.preset` on the run before exploring or auditing and checks the active

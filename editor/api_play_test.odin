@@ -1716,6 +1716,10 @@ editor_input_refuses_what_no_frame_takes :: proc(t:^testing.T) {
         error,_:=probe_call(f,"editor.input",c.params)
         testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,c.says),"%s: %v",c.params,error)
     }
+    f.s.headless,f.s.no_gpu=true,true
+    error,_:=probe_call(f,"editor.input",`{"events":[{"keys":["W"]}]}`)
+    testing.expect(t,error.code==api.SERVER_ERROR && strings.contains(error.message,"--no-gpu"))
+    testing.expect_value(t,f.s.frame,u64(0))
 }
 
 @(private="file")

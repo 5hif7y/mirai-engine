@@ -79,6 +79,7 @@ query_fill :: proc(r:^Foliage_Query_Result,s:^pcg.Pcg_Source,gen:^pcg.Generated_
 
 @(private)
 api_query :: proc(s:^editor.Session,call:^api.Call) {
+    if !editor.api_editor_loop_required(s,call) {return}
     p:=api.call_params(call,Query_Params)
     given:=base.text_get(p.entity[:])
     world:=editor.edited_world(s)

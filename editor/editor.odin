@@ -111,7 +111,7 @@ USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] [--hidd
   --scene       scene to open: a file or a path relative to the assets folder
   --headless    without a window: draws off screen with steps of 1/60 s; without the editor preferences
   --preferences with --headless: reads the editor preferences, like one with a window; only a window a person drives writes them
-  --no-gpu      with --headless: without a renderer
+  --no-gpu      with --headless: run the game and its UI without the editor loop or renderer
   --density     with --headless: pixels per UI point (1.25, 1.5...), like on a scaled screen; 1 if missing
   --native-resolution with --headless: the views draw the scene at the lines they span, whatever the
                 settings say; no settings file changes
@@ -213,7 +213,7 @@ Session :: struct {
     settings_project:Settings_Project,     // the settings dialog: project.mirai as it edits it (project_settings.odin)
     plugins_git:Plugins_Git,               // plugins from git and the catalog: what git does for them (plugins_git.odin)
     settings_dialog:Settings_Dialog,       // what the settings dialog shows: its category, section and search
-    headless,hidden:bool,
+    headless,hidden,no_gpu:bool,
     args:[dynamic]string, // what a restart passes on besides the scene
     gpu_lost_before:string, // --gpu-lost: what stopped the GPU of the editor that started this one
     gpu:Gpu_Turn,           // the turn of the GPU it holds and what it learns of the card (gpu_turn.odin)
@@ -504,6 +504,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     s.has_project=has_project
     if has_project {s.build.sources=code_fingerprint(root)}
     s.headless,s.hidden,s.native_resolution=options.headless,options.hidden,options.native_resolution
+    s.no_gpu=options.no_gpu
     if s.native_resolution {settings_apply_native(s,settings_all(s))}
     s.frames=options.frames
     s.capture=strings.clone(options.capture)
@@ -620,6 +621,18 @@ editor_frame :: proc(s:^Session,interactive:bool) -> bool {
         app.quit=false
         quit_request(s)
     }
+    session_loops(s)
+    host.app_frame_end(app,on_demand=interactive && s.mode==.Edit && !play_plugin_active(s))
+    between_frames(s)
+    gpu_failure_react(s)
+    services_poll(s)
+    if s.frames>0 && int(s.frame)>=s.frames {s.quit=true}
+    return !s.quit
+}
+
+@(private)
+session_loops :: proc(s:^Session) {
+    app:=s.app
     play_input_update(s)
     camera_preview_frame(s)
     player_processes_input(s)
@@ -631,6 +644,7 @@ editor_frame :: proc(s:^Session,interactive:bool) -> bool {
     if playing(s) {app.ui_input.safe[1]=max(app.ui_input.safe[1],s.gui.rects.bar.h)}
     game_frame(s)
     app.ui_input=editor_input
+    if s.no_gpu {return}
     host.ui_input_gamepad(&app.ui_input,{})
     play_tab_take(s)
     if simulating(s) {
@@ -645,12 +659,6 @@ editor_frame :: proc(s:^Session,interactive:bool) -> bool {
     shown:=shown_world(s).data
     host.app_editor_frame(app,shown,s.editor_world,shown!=s.edit_world)
     if simulating(s) {host.app_views_set(app,nil,nil,0)}
-    host.app_frame_end(app,on_demand=interactive && s.mode==.Edit && !play_plugin_active(s))
-    between_frames(s)
-    gpu_failure_react(s)
-    services_poll(s)
-    if s.frames>0 && int(s.frame)>=s.frames {s.quit=true}
-    return !s.quit
 }
 
 // Ends the editor: the capture the arguments asked for, the Worlds and the

@@ -20,6 +20,24 @@ core.add(bindings,lever,scene.Signals{outputs={
 }})
 ```
 
+## Authoring in Details
+
+Select a mover and use **Add Point** to extend its path. Select a point in Details or click
+its marker in the viewport to move it with the Move gizmo. Click the origin to move the
+entity again. **Relative** shows offsets in the parent's axes. **Absolute** shows world
+positions. Both edit the same stored offsets.
+
+To set a point from a pose, click **Capture Origin**, move, rotate or scale the entity, and
+click **Capture** on the point. This stores the pose and returns the entity to the remembered
+origin. Capture records the shortest turn. Enter an axis and signed angle for a full spin.
+**Preview** plays the path in Edit mode. Drag the progress slider to sample the trip or use
+**Reset** to return to the authored pose. Capturing during preview uses the displayed pose.
+
+Under **Outputs**, click **Add Output** and pick the target in the viewport or Outliner.
+The first binding adds Signals. A single known receiver defaults to **Toggle**. For a
+target with several receivers, choose the component and action. With **Activate**, check
+**Index** to visit a specific point, including 0 for the origin.
+
 ## Delivery
 
 - A completed interaction emits `On_Interacted`. With physics, an overlapping collider or volume

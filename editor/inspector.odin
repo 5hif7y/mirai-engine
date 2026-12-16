@@ -484,6 +484,17 @@ inspector_build :: proc(s:^Session,w:core.World_Ref,width,max_height:f32) {
                 component_section(&c,inner)
             }
         }
+        if single && !entity_has(w,active,scene.Signals) &&
+           base.contains_fold("Signals Outputs",needle) {
+            if _,emits:=signal_event(w,active);emits {
+                if _,info:=core.world_table(w,scene.Signals);info!=nil {
+                    card(s)
+                    if section(s,"Outputs",icon=.Link,description=info.description) {
+                        if card_body(s) {signal_rows(s,w,active)}
+                    }
+                }
+            }
+        }
         if needle!="" {return}
         add:=ui.id(ctx,"add_component")
         added:ui.Interaction
@@ -851,7 +862,10 @@ component_section :: proc(c:^Inspect,width:f32) {
     turned_off:=false
     if live {_,turned_off,_=core.raw_state(c.table,c.entities[len(c.entities)-1])}
     on:=!turned_off
-    open:=section(s,readable(c.t.name),folded,component_icon(s,c.t),c.t.description,live?&menu:nil,live && !c.table.base?&on:nil)
+    title,icon:=readable(c.t.name),component_icon(s,c.t)
+    if c.type==scene.Signals && len(c.entities)==1 {title,icon,folded="Outputs",.Link,false}
+    if c.type==scene.Mover {folded=false}
+    open:=section(s,title,folded,icon,c.t.description,live?&menu:nil,live && !c.table.base?&on:nil)
     if on==turned_off {
         for e in c.entities {component_turn(s,e,c.t,!on)}
     }
@@ -863,6 +877,12 @@ component_section :: proc(c:^Inspect,width:f32) {
     if live && inspector_extension(c,nil) {return}
     if c.size>INSPECTOR_COMPONENT_BYTES {return}
     switch c.t.type {
+    case scene.Signals:
+        if len(c.entities)==1 {signal_rows(s,c.w,c.entities[0])} else {fields_rows(c,c.of,0,0,"")}
+    case scene.Mover:
+        if len(c.entities)==1 && s.mode==.Edit && c.needle=="" {
+            mover_rows(c)
+        } else {fields_rows(c,c.of,0,0,"")}
     case erender.Mesh_Renderer: geometry_row(c);skeleton_row(c);material_rows(c);fields_rows(c,c.of,0,0,"")
     case erender.Camera:
         if live && len(c.entities)==1 {camera_preview_button(c,c.entities[0])}
@@ -2108,6 +2128,11 @@ entity_field_set :: proc(s:^Session,t:^core.Table_Info,entities:[]core.Entity,of
 // The entity chosen for the reference that waits for one.
 inspector_pick_finish :: proc(s:^Session,w:core.World_Ref,e:core.Entity) {
     v:=s.viewport
+    if v.pick.active && v.pick.kind==.Output {
+        signal_picked(s,w,v.pick.owner,v.pick.offset,e)
+        v.pick={}
+        return
+    }
     if v.pick.active && v.pick.kind!=.Field {
         target:=v.pick.owner
         child,parent:=target,e

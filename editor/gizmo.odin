@@ -44,6 +44,7 @@ Gizmo_Drag :: struct {
     active:bool,
     handle:Handle,
     tool:Tool,
+    waypoint:int,
     group:bool,          // several entities: they turn and scale around the pivot
     origin:[3]f32,
     axes:[3][3]f32,
@@ -116,6 +117,9 @@ gizmo_frame :: proc(s:^Session,w:core.World_Ref,tool:Tool) -> (g:Gizmo) {
     if v.pick.active || selection_section_locked(s,w) {return}
     active:=history.selection_active(s.selection)
     origin,found:=selection_pivot(s,w)
+    if offset,ok:=mover_waypoint(v,w);ok && tool==.Move {
+        origin=mm.transform_point(entity_parent_world(w,active),entity_local(w,active).position+offset)
+    }
     if !found || !finite3(origin) {return}
     return gizmo_at(s,w,origin,active,tool)
 }
@@ -314,9 +318,11 @@ gizmo_update :: proc(s:^Session,w:core.World_Ref) -> bool {
     v:=s.viewport
     gz:=&v.gizmo
     if len(s.selection.entities)==0 {gz.hot=.None;return false}
+    pressed:=.Left in platform.input_frame(s.app.platform).mouse_pressed
+    marker:=pressed && mover_pick(s,w)
     g:=gizmo_frame(s,w,v.tool)
-    gz.hot=gizmo_hit(g,v.tool,v,v.pointer)
-    if gz.hot==.None || .Left not_in platform.input_frame(s.app.platform).mouse_pressed {return false}
+    gz.hot=.Center if marker else gizmo_hit(g,v.tool,v,v.pointer)
+    if gz.hot==.None || !pressed {return false}
     if !gizmo_begin(s,w,g,gz.hot) {return false}
     v.capture=.Gizmo
     return true
@@ -329,6 +335,17 @@ gizmo_begin :: proc(s:^Session,w:core.World_Ref,g:Gizmo,handle:Handle) -> bool {
     drag.group=len(s.selection.entities)>1
     gz:=&v.gizmo
     clear(&gz.items)
+    if offset,ok:=mover_waypoint(v,w);ok {
+        e:=v.mover.entity
+        parent:=entity_parent_world(w,e)
+        for scale in parent.scale {if abs(scale)<1e-8 {return false}}
+        item:=Gizmo_Item{entity=e,parent=parent,local={position=offset}}
+        if _,err:=append(&gz.items,item);err!=nil {return false}
+        if _,ready:=edit_open(s,"Move waypoint");!ready {return false}
+        drag.waypoint=v.mover.point
+        gz.drag=drag
+        return true
+    }
     for e in history.selection_roots(s.selection,w) {
         item:=Gizmo_Item{entity=e,local=entity_local(w,e),world=entity_world(w,e),parent=entity_parent_world(w,e)}
         if simulating(s) && providers(s).simulates {
@@ -370,6 +387,12 @@ gizmo_drag :: proc(s:^Session,w:core.World_Ref) {
     if !drag.active {return}
     move,radians,factor,snap,ok:=gizmo_delta(v,drag)
     if !ok {return}
+    if drag.waypoint>0 {
+        item:=gz.items[0]
+        delta:=mm.transform_inverse_vector(item.parent,move)
+        mover_position_write(s,w,item.entity,drag.waypoint-1,item.local.position+delta)
+        return
+    }
     k:=handle_axis(drag.handle)
     pending:=make([]mm.Transform,len(gz.items),context.temp_allocator)
     // Every value is found before the first write: an entity that cannot follow refuses the edit.
@@ -477,7 +500,9 @@ gizmo_cancel :: proc(s:^Session,w:core.World_Ref) {
     if !gz.drag.active {return}
     for item in gz.items {
         if !entity_alive(w,item.entity) {continue}
-        if item.physical {
+        if gz.drag.waypoint>0 {
+            mover_position_write(s,w,item.entity,gz.drag.waypoint-1,item.local.position)
+        } else if item.physical {
             simulation_body_target(s,item.entity,item.world.position,item.world.rotation)
             simulation_body_release(s,item.entity)
         } else {transform_set(s,item.entity,item.local)}

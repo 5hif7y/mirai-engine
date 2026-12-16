@@ -78,6 +78,7 @@ editor_shortcuts :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,keys:core.Keys,modi
 editor_tools :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,world:core.World_Ref) {
     started:=platform.clock_ns();defer api_timed(s,.Tools,started)
     if g.ctx==nil {return}
+    mover_update(s,world,s.app.ui_input.dt)
     if s.mode!=.Play && !scene_covered(s) {
         tools_update(s,world)
         ai_annotation_pointer(s,world)
@@ -112,6 +113,7 @@ escape_run :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,selection:^history.Select
     case s.projects!=nil && s.projects.view==.New_Project: projects_view_set(s,s.projects.back)
     case s.projects!=nil && s.projects.shown:    projects_hide(s)
     case v.pick.active:       v.pick={}
+    case v.mover.preview.active: v.mover.preview={}
     case s.edits.preview:     tools_release(s)
     case g.placement.active:  g.placement={}
     case panel_shown(s.panels)!=nil: panel_show(s,s.panels,-1,false)

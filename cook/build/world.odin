@@ -2,6 +2,7 @@ package build
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:odin/ast"
 import "core:odin/parser"
 import "core:odin/tokenizer"
@@ -12,6 +13,7 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import "mirai:asset"
+import "mirai:cook/workspace"
 import "mirai:core"
 import "mirai:project"
 import "mirai:std/base"
@@ -203,7 +205,7 @@ Action_Enum :: struct {
 Action_Member :: struct {ident:string,line:int}
 
 // A constant whose type may have names: kept until every type is read.
-@(private="file")
+@(private)
 Named_Value :: struct {
     type_key,ident,name:string,
     type:^Named_Type,
@@ -270,6 +272,7 @@ Generator :: struct {
     rollback:[dynamic]string,
     errors:[dynamic]string,
     engine_root,root:string,
+    defines:[]string,
     parsed:^Parsed, // what the build read already; nil: every package is read here
 }
 
@@ -300,9 +303,10 @@ Asset_Ref :: struct {
 }
 
 // The packages of a project, read: what each declares, before anything is settled.
-@(private="file")
+@(private)
 generator_read :: proc(p:^project.Project,parsed:^Parsed=nil) -> (g:Generator) {
     g.parsed=parsed
+    g.defines=manifest_defines(&p.manifest)
     g.plugins=p.plugins
     g.by_key=make(map[string]^Type)
     g.bundles=make(map[string]^Bundle)
@@ -332,7 +336,7 @@ world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=
     out.rollback=g.rollback[:]
     if len(g.errors)>0 {return}
     if schema {
-        out.schema=world_schema_bytes(&g,manifest_defines(&p.manifest,context.temp_allocator))
+        out.schema=world_schema_bytes(&g)
         if len(out.schema)==0 {append(&g.errors,"could not build world_schema.bin")}
         out.errors=g.errors[:]
         if len(g.errors)>0 {return}
@@ -661,6 +665,142 @@ package_read :: proc(g:^Generator,pkg:^Package) {
             pkg.used=true
         }
     }
+}
+
+World_Search_Cache :: struct {
+    arena:virtual.Arena,
+    ready:bool,
+    fingerprint:u64,
+    declarations:[dynamic]string,
+    helpers:[dynamic]Search_Helper,
+    inactive:[][]Declared_Component, // by project plugin index
+}
+
+@(private)
+Search_Helper :: struct {line,docs:string}
+
+world_search_destroy :: proc(cache:^World_Search_Cache) {
+    if cache.helpers.allocator.procedure!=nil {virtual.arena_destroy(&cache.arena)}
+    cache^={}
+}
+
+// The index includes the runtime components offered by inactive plugins too.
+@(private)
+search_refresh :: proc(cache:^World_Search_Cache,p:^project.Project) -> bool {
+    context.allocator=context.temp_allocator
+    all:=p^
+    indices,err:=make([]int,len(p.plugins))
+    if err!=nil {world_search_destroy(cache);return false}
+    all.active=indices
+    key:=base.name_hash(p.root,base.name_hash(p.engine_root))
+    for &plugin,i in p.plugins {
+        all.active[i]=i
+        key=base.name_hash(plugin.folder,key)
+    }
+    for i in p.active {key=base.hash_mix(key,u64(i))}
+    sources,ok:=workspace.schema_fingerprint(&all)
+    key=base.hash_mix(key,sources)
+    if ok && cache.ready && cache.fingerprint==key {return true}
+    world_search_destroy(cache)
+    if virtual.arena_init_growing(&cache.arena)!=nil {return false}
+    allocator:=virtual.arena_allocator(&cache.arena)
+    cache.declarations.allocator=allocator
+    cache.helpers.allocator=allocator
+    cache.inactive,err=make([][]Declared_Component,len(p.plugins),allocator)
+    if err!=nil {world_search_destroy(cache);return false}
+    g:Generator
+    packages_find(&g,p)
+    arena:virtual.Arena
+    if virtual.arena_init_growing(&arena)!=nil {world_search_destroy(cache);return false}
+    defer virtual.arena_destroy(&arena)
+    parts:=project.PART_NAMES
+    for &plugin,i in p.plugins {
+        if slice.contains(p.active,i) || .Runtime not_in plugin.manifest.parts {continue}
+        virtual.arena_free_all(&arena)
+        context.allocator=virtual.arena_allocator(&arena)
+        context.temp_allocator=context.allocator
+        cache.inactive[i]=components_declared(project.path(plugin.folder,parts[.Runtime]),allocator)
+    }
+    for pkg in g.packages {
+        // A plugin exposes its runtime package. Subpackages include private
+        // implementations such as the physics solver.
+        if pkg.editor || pkg.plugin>=0 && os.base(pkg.folder)!=parts[.Runtime] {continue}
+        virtual.arena_free_all(&arena)
+        context.allocator=virtual.arena_allocator(&arena)
+        context.temp_allocator=context.allocator
+        errors:=make([dynamic]string)
+        _,files,_:=sources_read(pkg.folder,&errors)
+        for file in files {
+            if file.syntax_error_count!=0 || file.pkg_name=="" {continue}
+            private:=false
+            for tag in file.tags {
+                private||=strings.has_prefix(strings.trim_space(tag.text),"#+private")
+            }
+            if private {continue}
+            for stmt in file.decls {
+                d,ok:=stmt.derived.(^ast.Value_Decl)
+                if !ok || d.is_mutable || len(d.names)!=1 || len(d.values)!=1 {continue}
+                attrs:=attributes_read(d.attributes[:])
+                if "private" in attrs || "step" in attrs {continue}
+                name:=ident_name(d.names[0])
+                if "component" in attrs || "storage" in attrs || "record" in attrs {
+                    line:=fmt.tprintf("%s (%s)",name,file.pkg_name)
+                    if desc:=attrs["description"];desc!="" {line=fmt.tprintf("%s: %s",line,desc)}
+                    append(&cache.declarations,strings.clone(line,allocator))
+                }
+                lit,is_proc:=d.values[0].derived.(^ast.Proc_Lit)
+                if !is_proc || lit.type==nil {continue}
+                signature:=expr_text(file,&lit.type.node)
+                line:=fmt.tprintf("%s.%s :: %s",file.pkg_name,name,signature)
+                docs:=strings.builder_make(allocator)
+                if d.docs!=nil {
+                    for comment in d.docs.list {strings.write_string(&docs,comment.text)}
+                }
+                append(&cache.helpers,Search_Helper{
+                    strings.join(strings.fields(line)," ",allocator),strings.to_string(docs),
+                })
+            }
+        }
+    }
+    cache.fingerprint,cache.ready=key,ok
+    return true
+}
+
+// Results borrow the index until its next refresh. Prefer hits in the name
+// or documentation to hits that need a parameter or return type.
+world_search :: proc(cache:^World_Search_Cache,p:^project.Project,query:string,need_types:bool,
+                     allocator:=context.temp_allocator) -> (types,helpers:[]string) {
+    if !search_refresh(cache,p) {return}
+    declarations:=make([dynamic]string,allocator)
+    procs:=make([dynamic]string,allocator)
+    signatures:=make([dynamic]string,allocator)
+    words:=strings.fields(query,context.temp_allocator)
+    if need_types {
+        for line in cache.declarations {
+            for word in words {
+                if base.contains_fold(line,word) {append(&declarations,line);break}
+            }
+        }
+    }
+    helpers_loop: for h in cache.helpers {
+        name,_,signature:=strings.partition(h.line," :: ")
+        direct:=true
+        for word in words {
+            if base.contains_fold(name,word) || base.contains_fold(h.docs,word) {continue}
+            if !base.contains_fold(signature,word) {continue helpers_loop}
+            direct=false
+        }
+        group:=direct ? &procs : &signatures
+        append(group,h.line)
+    }
+    append(&procs,..signatures[:])
+    MAX_HELPERS :: 32
+    if len(procs)>MAX_HELPERS {
+        more:=len(procs)-MAX_HELPERS
+        resize(&procs,MAX_HELPERS)
+        append(&procs,fmt.aprintf("... %d more. Narrow the search by name.",more,allocator=allocator))
+    }
+    return declarations[:],procs[:]
 }
 
 // A component the sources of a package declare, as a scene would name it.
@@ -1098,7 +1238,7 @@ actions_settle :: proc(g:^Generator) {
 
 // Keeps the constants whose types have names, with the name each takes:
 // its @(name), or its identifier without the prefix of its type, in lower case.
-@(private="file")
+@(private)
 names_settle :: proc(g:^Generator) {
     actions_settle(g)
     for t in g.named_type_list {
@@ -1149,6 +1289,7 @@ names_settle :: proc(g:^Generator) {
     // Together by type, in the order they are declared.
     slice.stable_sort_by(kept[:],proc(a,b:Named_Value) -> bool {return a.type.key<b.type.key})
     g.named_values=kept
+    signal_ids_check(g)
 }
 
 @(private="file")

@@ -93,3 +93,27 @@ peek_and_staged_follow_the_last_add_or_remove :: proc(t:^testing.T) {
         testing.expect(t,present==found && (!present || after.value==c.want+10))
     }
 }
+
+@(test)
+commands_put_initializes_or_overrides_one_unsettled_row :: proc(t:^testing.T) {
+    for ops in ([?]string{"", "+", "+-", "-+"}) {
+        w:Made_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        c:=commands(&w,test_world_info(&w))
+        e:=create(c)
+        for op in ops {
+            if op=='+' {commands_add(c,e,Made{1})} else {commands_remove(c,e,Made)}
+        }
+        testing.expect(t,commands_put(c,e,Made{2}))
+        slot:=commands_added(c,e,Made)
+        testing.expect(t,commands_put(c,e,Made{3}))
+        testing.expect(t,slot==commands_added(c,e,Made) && slot.value==3)
+        test_world_settle(&w)
+        testing.expect_value(t,count(&w.made),1)
+        testing.expect_value(t,at(&w.made,0),Made{3})
+        destroy(c,e)
+        test_world_settle(&w)
+        testing.expect(t,!commands_put(c,e,Made{4}))
+    }
+}

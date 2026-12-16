@@ -60,10 +60,10 @@ terrain_debris :: proc(
     commands:core.Commands,assets:^host.Assets,digs:core.Ref(terrain.Terrain_Digs),debris:^core.Table(Terrain_Debris,.Read),
     owed:^Debris_Owed,bodies:^phys.Body_Requests,network:core.Network,time:core.Time,problems:^core.Problems,
 ) {
-    if network.role==.Client || len(digs.digs.items)==0 {return}
+    if network.role==.Client || len(digs.items)==0 {return}
     rooms:[TERRAINS][2]u32
     touched:[TERRAINS]bool
-    for dig in digs.digs.items {
+    for dig in digs.items {
         config,found:=core.get(debris,dig.owner)
         if !found {continue}
         slot:=owed_of(owed,dig.owner,debris)

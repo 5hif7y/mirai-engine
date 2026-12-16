@@ -3,6 +3,7 @@ package history
 import "base:runtime"
 import "core:mem"
 import "mirai:core"
+import "mirai:engine/scene"
 import "mirai:std/base"
 
 // Interleaved: the step to undo or redo is not where the history can
@@ -74,6 +75,8 @@ edits_prepare :: proc(edits:^Edits,w:core.World_Ref,selection:^Selection,externa
     id:=journal_id_table(w)
     entities:=core.world_entities(w)
     notes:=0
+    pending:=journal_pending(w)
+    if pending!=nil && reserve(&edits.pending.items,len(pending.items))!=nil {return {},.Memory}
     for &table,index in w.info.tables {
         if index>=len(edits.saved) || !edits.saved[index] {continue}
         current:=core.world_table_at(w,&table)
@@ -81,14 +84,29 @@ edits_prepare :: proc(edits:^Edits,w:core.World_Ref,selection:^Selection,externa
         if !journal_moved(current,image) {continue}
         size:=table.info.size
         rows:=Step_Rows{table=index}
+        rows.by_id=id>=0 && pending!=nil && w.info.schema!=nil &&
+                   len(w.info.schema.tables[index].entities)>0
         adds:=0
         d:=journal_diff(current,image,size,edits.ranges[index].ranges,authors,only_authors && index!=id)
+        if rows.by_id {
+            d.before,d.after=&edits.pending,pending
+            d.hash,d.offsets=base.name_hash(table.name),w.info.schema.tables[index].entities
+        }
         if !journal_diff_once(&d) {return edits_prepare_failed(&prepared,.Memory)}
         for r in journal_diff_next(&d) {
             if r.image_row<0 {adds+=1}
             value:=r.image_row>=0?journal_value(image,size,r.image_row):nil
             held:=r.row>=0?table_value(current,size,r.row):nil
             if !rows_put(&rows,r.entity,r.image_row>=0,r.image_row>=0 && image.off[r.image_row],value,r.row>=0,r.row>=0 && core.raw_off(current,r.row),held,size) {rows_free(&rows);return edits_prepare_failed(&prepared,.Memory)}
+            if rows.by_id {
+                start:=len(rows.values)-size
+                if value!=nil {
+                    reference_ids(edits,w,id,index,r.entity,&rows.values[start],&edits.pending)
+                }
+                if held!=nil {
+                    reference_ids(edits,w,id,index,r.entity,&rows.held.values[start],pending)
+                }
+            }
         }
         notes+=len(rows.entities)
         if len(rows.entities)>0 {
@@ -221,6 +239,8 @@ edits_error_text :: proc(error:Edit_Error) -> string {
 edits_cancel_prepare :: proc(edits:^Edits,w:core.World_Ref,additional_entities:int=0) -> Edit_Error {
     if edits==nil || w.data==nil || w.info==nil || edits.world!=w.data || additional_entities<0 {return .World}
     edits.cancel_ready=false
+    if pending:=journal_pending(w);pending!=nil &&
+       reserve(&pending.items,len(edits.pending.items))!=nil {return .Memory}
     core.world_settle(w)
     if !journal_ranges(edits,w) {return .Memory}
     entities:=core.world_entities(w)
@@ -270,12 +290,20 @@ edits_step_prepare :: proc(edits:^Edits,w:core.World_Ref,step:^Edit_Step,selecti
         if rows>0 && !journal_room(&edits.image[index],len(edits.image[index].entities)+adds,table.info.size,edits.cancel_limit) {return .Memory}
     }
     if edits.reading && reserve(&edits.changes,len(edits.changes)+notes)!=nil {return .Memory}
+    additional:=0
     for rows in step.tables {
+        if rows.by_id {additional+=len(rows.entities)*len(w.info.schema.tables[rows.table].entities)}
         table:=&w.info.tables[rows.table]
         current:=core.world_table_at(w,table)
         count:=len(current.entities)+len(rows.entities)
         if !core.raw_rows_reserve(current,table.info.size,table.info.align,count) || !runtime.__dynamic_array_reserve(&current.added,table.info.size,table.info.align,len(rows.entities)) || reserve(&current.pending,len(current.pending)+2*len(rows.entities))!=nil || !core.raw_room(current,edits.cancel_limit) {return .Memory}
         if !core.raw_locks_reserve(current,edits.cancel_limit) {return .Memory}
+    }
+    if pending:=journal_pending(w);pending!=nil {
+        limit:=len(pending.items)+additional
+        if reserve(&pending.items,limit)!=nil || reserve(&edits.pending.items,limit)!=nil {
+            return .Memory
+        }
     }
     return .None
 }
@@ -332,6 +360,10 @@ edits_cancel_reserved :: proc(edits:^Edits,w:core.World_Ref) -> bool {
         if index<len(edits.saved) && edits.saved[index] {_=core.raw_changes(core.world_table_at(w,&table),&edits.image[index].seen)}
     }
     journal_entities_take(&edits.image_entities,es)
+    if pending:=core.world_storage_of(w,scene.Unresolved_References);pending!=nil {
+        resize(&pending.items,len(edits.pending.items))
+        copy(pending.items[:],edits.pending.items[:])
+    }
     edits_files_cancel(edits)
     edits.open,edits.commit,edits.preview,edits.cancel_ready=false,false,false,false
     edits.error=.None

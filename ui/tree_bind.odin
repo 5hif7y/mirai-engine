@@ -180,7 +180,7 @@ Node_Bound :: struct {
     action_first,action_count:u32,
     radio:f64,
     options_first,options_count:int,
-    value,visible,selected,disabled,image,tint,variant,options:Bound,
+    value,visible,selected,disabled,image,tint,variant,action,watch,options,target,position:Bound,
 }
 // The array a List builds its node for.
 @(private)
@@ -404,7 +404,7 @@ bind_resolve :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,text:^
     return
 }
 
-Bind_Kind :: enum u8 {Shown,Number,Numeric,Ratio,Toggle,Buffer,Asset,Color,Vector,Name,Entity,Items,Key,Options,Data,Any}
+Bind_Kind :: enum u8 {Shown,Number,Numeric,Ratio,Toggle,Buffer,Asset,Color,Vector,Position,Name,Entity,Items,Key,Options,Data,Any}
 
 // The kind of field each binding takes.
 bind_kind :: proc "contextless" (binding:Binding,node:Node_Kind) -> Bind_Kind {
@@ -426,7 +426,10 @@ bind_kind :: proc "contextless" (binding:Binding,node:Node_Kind) -> Bind_Kind {
     case .Key:                          return .Key
     case .Image:                        return .Asset
     case .Tint:                         return .Color
-    case .Variant:                      return .Name
+    case .Variant,.Action:              return .Name
+    case .Target: return .Entity
+    case .Position: return .Position
+    case .Watch:                        return .Number
     }
     return .Shown
 }
@@ -440,13 +443,14 @@ binding_accepts :: proc "contextless" (want:Bind_Kind,t,elem,letter:serial.Type)
             elem.kind==.Array && letter.kind==.Uint && letter.size==1)
     }
     #partial switch t.kind {
-    case .String: return want==.Shown
+    case .String: return want==.Shown || want==.Name
     case .Bool: return want==.Shown || want==.Number || want==.Toggle
     case .Int,.Uint: return want==.Shown || want==.Number || want==.Numeric || want==.Key
     case .Float: return (t.size==4 || t.size==8) && (want==.Shown || want==.Number || want==.Numeric || want==.Ratio)
     case .Enum: return want==.Shown || want==.Number || want==.Name || want==.Key
     case .Array:
         bytes:=elem.kind==.Uint && elem.size==1
+        if want==.Position {return t.count==3 && elem.kind==.Float && elem.size==4}
         if want==.Vector && elem.kind==.Float && elem.size==4 {return t.count>=2 && t.count<=4}
         if want==.Color || want==.Vector {return (t.count==3 || t.count==4) && (bytes || elem.kind==.Float && elem.size==4)}
         return bytes && (want==.Shown || want==.Name || want==.Key || want==.Buffer && t.count>=2)
@@ -494,7 +498,7 @@ tree_bind_field :: proc(instance:^Tree_Instance,scope:Bind_Scope,path:string,wan
     if t.kind==.Enum {bind_enum(&bound,schema)}
     if t.kind==.Array && want!=.Any {
         bound.count,bound.elem=t.count,serial.schema_type(schema,t.elem).kind
-        bound.text=want!=.Color && want!=.Vector
+        bound.text=want!=.Color && want!=.Vector && want!=.Position
     }
     bind_want(instance,region,offset,t.size) or_return
     return bound,true
@@ -803,6 +807,8 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
     for &node in instance.bounds {
         rebase(instance,&node.value);rebase(instance,&node.visible);rebase(instance,&node.selected)
         rebase(instance,&node.disabled);rebase(instance,&node.image);rebase(instance,&node.tint);rebase(instance,&node.variant);rebase(instance,&node.options)
+        rebase(instance,&node.target);rebase(instance,&node.position)
+        rebase(instance,&node.action);rebase(instance,&node.watch)
     }
     for &part in instance.parts {rebase(instance,&part.bound)}
     for &items in instance.items {
@@ -1295,14 +1301,12 @@ bound_asset :: proc(values:rawptr,b:Bound) -> base.Asset_Id {
     return (cast(^base.Asset_Id)rawptr(uintptr(values)+uintptr(b.offset)))^
 }
 @(private)
+bound_position :: proc(values:rawptr,b:Bound) -> [3]f32 {
+    return (cast(^[3]f32)rawptr(uintptr(values)+uintptr(b.offset)))^
+}
+@(private)
 bound_entity :: proc(values:rawptr,b:Bound) -> base.Entity {
     return (cast(^base.Entity)rawptr(uintptr(values)+uintptr(b.offset)))^
-}
-
-// The name of the variant a binding chooses: a text, or the name of an enum value.
-@(private)
-bound_variant :: proc(values:rawptr,b:Bound) -> u64 {
-    return style_variant(bound_name(values,b))
 }
 
 // A text, or the name of an enum value.

@@ -82,7 +82,12 @@ Tree_Local_Value :: struct {name,value:string}
 
 // The first element of enclosing lists, as for tree_node_state. Strings and
 // slices borrow the instance, tree and temporary allocator until the next frame.
-tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]f32,variant:string,language:string) -> (r:Tree_Inspection) {
+tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]f32,variant:string,language:string) -> Tree_Inspection {
+    return inspect_node(tree,inst,index,surface,variant,language,false)
+}
+
+@(private)
+inspect_node :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]f32,variant,language:string,look_only:bool) -> (r:Tree_Inspection) {
     if tree==nil || inst==nil || index<0 || index>=tree.node_count || index>=len(inst.bounds) {return}
     c:=tree_node_copy(tree,inst,index,-1)
     if !c.present || c.slot>=len(inst.slot) {return}
@@ -92,7 +97,7 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
     plan:=&inst.bounds[index]
     if slot.last_build==inst.build_number && slot.shown {r.states=slot.plain.states}
     if plan.variant.bound {
-        r.variant=bound_name(c.values,local_at(plan.variant,copy))
+        r.variant=expr_eval(inst,c.values,plan.variant,copy).text
     } else if ref:=node.variant_name;ref.length>0 {
         r.variant=string(tree.strings[ref.offset:][:ref.length])
     }
@@ -107,6 +112,7 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
     if node.responsive!={} {
         responsive_apply(tree,&node,&style,surface,slot.container)
         for run,origin in node.responsive {
+            if look_only {break}
             for &rule,i in tree.responsive[run.first:][:run.count] {
                 size:=slot.container if rule.scope==.Container else surface
                 if responsive_matches(&rule,size) {
@@ -116,8 +122,10 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
         }
     }
     variant_id:=style_variant(r.variant)
+    if look_only {variant_id=slot.plain.variant}
     rules:=tree_style_rules(tree,node.style)
     for &rule,i in rules {
+        if look_only {break}
         if style_rule_holds(&rule,node.style,variant_id,r.states) {
             append(&matches,Tree_Match{source="state",index=i,states=rule.states,fields=fields(style_fields_keys(rule.patch.fields))})
         }
@@ -130,9 +138,10 @@ tree_inspect :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,surface:[2]
         style.fill,style.text.color=look.fill,look.text
     }
     r.matched,r.fill,r.color,r.font_size,r.radius,r.chamfer=matches[:],style.fill,style.text.color,style.text.size,style.radius,style.chamfer
+    if look_only {return}
     r.bindings=inspect_bindings(tree,inst,index,c.values,copy,language)
     locals:=make([dynamic]Tree_Local_Value,context.temp_allocator)
-    scope:=node.locals[.Bindings]
+    scope:=node.locals[LOCAL_NODE]
     for &decl,i in inst.declarations[scope.first:][:scope.count] {
         v:=local_initial(&decl)
         for &region in inst.regions {
@@ -176,7 +185,11 @@ inspect_bindings :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,values:
         case .Disabled: field=p.disabled
         case .Tint: value=fmt.tprint(bound_color(values,p.tint))
         case .Image: value=base.asset_id_format(bound_asset(values,p.image),make([]u8,32,context.temp_allocator))
-        case .Variant: value=bound_name(values,local_at(p.variant,copy))
+        case .Variant: value=expr_eval(inst,values,p.variant,copy).text
+        case .Action: value=bound_name(values,local_at(p.action,copy))
+        case .Watch: field=p.watch
+        case .Target: value=fmt.tprintf("%x",u64(bound_entity(values,p.target)))
+        case .Position: value=fmt.tprint(bound_position(values,p.position))
         case .Items:
             if node.kind==.List {value=fmt.tprint(tree_list_count(inst,index,values,copy))}
             else {

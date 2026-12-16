@@ -1,6 +1,7 @@
 # Expressions and local state
 
-Use expressions in `bind_visible`, `bind_disabled`, `bind_selected`, and
+Use expressions in `bind_visible`, `bind_disabled`, `bind_selected`, `bind_variant`,
+[`bind_watch`](feedback.md#reacting-to-a-value) and
 read-only `bind_value` on Progress, Switcher, List or Popup. A control that writes a value needs
 one writable path. Inside `text`, put an expression in braces and an optional
 format after its last colon.

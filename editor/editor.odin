@@ -796,6 +796,7 @@ run_ui_input :: proc "contextless" (r:^Run,window:ui.Input) -> (input:ui.Input) 
     input=r.ui
     input.size,input.scale,input.safe,input.dt=window.size,window.scale,window.safe,window.dt
     input.pointer,input.pointer_absent=r.pointer,!r.pointer_set
+    input.center_aim=!r.pointer_set
     return
 }
 

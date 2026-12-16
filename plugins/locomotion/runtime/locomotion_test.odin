@@ -498,8 +498,8 @@ a_swimmer_walks_in_swims_dives_surfaces_and_climbs_out_onto_a_ledge :: proc(t:^t
     for i:=0;i<300 && loco_state(f).mode!=MODE_SWIMMING;i+=1 {loco_test_tick(f,{0,0,-1})}
     testing.expect_value(t,loco_state(f).mode,MODE_SWIMMING)
     testing.expect(t,.In_Fluid in loco_found(f).fluid)
-    if testing.expect_value(t,len(f.loco_events.queue.items),1) {
-        testing.expect_value(t,f.loco_events.queue.items[0].to,MODE_SWIMMING)
+    if testing.expect_value(t,len(f.loco_events.items),1) {
+        testing.expect_value(t,f.loco_events.items[0].to,MODE_SWIMMING)
     }
     loco_test_tick(f,{},300)
     testing.expectf(t,near(head(f),-SWIM_DEFAULT.surface_offset,0.03),"on the surface the head is %v under it",head(f))
@@ -967,10 +967,10 @@ a_walker_settles_on_the_first_probe_and_reports_only_real_landings :: proc(t:^te
         loco_test_tick(f,{})
         testing.expect_value(t,loco_state(f).mode,c.first)
         testing.expect_value(t,loco_found(f).standing,c.first==MODE_WALKING)
-        testing.expect_value(t,len(f.loco_events.queue.items),0)
+        testing.expect_value(t,len(f.loco_events.items),0)
         for tick:=2;tick<=90 && !loco_found(f).standing;tick+=1 {
             loco_test_tick(f,{})
-            changes:=f.loco_events.queue.items[:]
+            changes:=f.loco_events.items[:]
             if loco_found(f).standing {
                 testing.expect_value(t,loco_state(f).mode,MODE_WALKING)
                 if testing.expect_value(t,len(changes),1) {
@@ -983,11 +983,11 @@ a_walker_settles_on_the_first_probe_and_reports_only_real_landings :: proc(t:^te
         }
         testing.expect(t,loco_found(f).standing)
         loco_test_tick(f,{})
-        testing.expect_value(t,len(f.loco_events.queue.items),0)
+        testing.expect_value(t,len(f.loco_events.items),0)
         loco_test_tick(f,{},1,JUMP)
         testing.expect(t,loco_state(f).jumped && !loco_found(f).standing)
-        if testing.expect_value(t,len(f.loco_events.queue.items),1) {
-            testing.expect_value(t,f.loco_events.queue.items[0],Locomotion_Event{f.e,MODE_WALKING,MODE_FALLING})
+        if testing.expect_value(t,len(f.loco_events.items),1) {
+            testing.expect_value(t,f.loco_events.items[0],Locomotion_Event{f.e,MODE_WALKING,MODE_FALLING})
         }
     }
 }
@@ -1015,19 +1015,19 @@ each_mode_change_is_one_locomotion_event_from_the_mode_it_left :: proc(t:^testin
         defer delete(seen)
         for _ in 0..<p.ticks {
             loco_test_tick(f,{},1,p.buttons)
-            for e in events.queue.items {
+            for e in events.items {
                 testing.expectf(t,e.entity==f.e,"%s: an event of %v",p.name,e.entity)
                 append(&seen,[2]Locomotion_Mode{e.from,e.to})
             }
-            if room<0 {room=cap(events.queue.items)}
+            if room<0 {room=cap(events.items)}
         }
         testing.expectf(t,len(seen)==len(p.changes),"%s: %v, not %v",p.name,seen[:],p.changes)
         for change,i in p.changes {
             if i<len(seen) {testing.expectf(t,seen[i]==change,"%s: change %d is %v, not %v",p.name,i,seen[i],change)}
         }
     }
-    testing.expectf(t,room>0 && cap(events.queue.items)==room,"the log kept its room %d: %d",room,cap(events.queue.items))
-    testing.expect_value(t,events.queue.lost,0)
+    testing.expectf(t,room>0 && cap(events.items)==room,"the log kept its room %d: %d",room,cap(events.items))
+    testing.expect_value(t,events.lost,0)
     testing.expect_value(t,f.problems.count,0)
 }
 

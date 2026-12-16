@@ -100,6 +100,10 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
   trees at world scale after transform propagation. The fixed clock can stay stopped while
   they arrive. The first tick still owns body creation and simulation. The control sample
   checks section readiness at the solver position, including a body created on that tick.
+- `physics_movers` takes `scene.Mover_Target` before sync. The shape follows scale, and the body
+  holds as kinematic through the step, beneath any following network pose. A paused mover holds
+  its pose. Completion, reset or removal releases the hold at rest. `physics_signals` forwards
+  overlap events from the collider to its output bindings after simulation.
 - `physics_prepare` creates `sim.World` and binds `World_Queries`. `physics_step` (`fixed`
   `simulate`):
   1. Syncs fluids and reserves event storage.
@@ -147,10 +151,11 @@ bounded/planetary `Center` fields update awake bodies in parallel via `sim.world
   `core.place` (`physics_places`, sets `core.jump`). Invalid requests emit `physics.request_*`.
 - **Pending creation:** While a batch or mesh job delays creation, `Physics_State` holds up to
   `BODIES_PER_TICK` requests for up to 120 physics steps, including across rollback. Velocities,
-  impulses and manipulation releases keep their order. Only the latest kinematic target and
-  manipulation target per entity survive. Forces and torques apply only on the step requested.
-  Removing the link cancels its requests. Overflow reports `physics.request_capacity` and an
-  expired request reports `physics.request_expired`.
+  kinematic targets and manipulation targets keep only the last set in order with impulses
+  and releases. Forces and torques apply on the requested step. A `Prefab_Pending` root waits
+  in the same queue, including its forces and torques. Its body timeout starts at instantiation.
+  Despawning or removing a link cancels its requests. Overflow reports `physics.request_capacity`.
+  Expiry reports `physics.request_expired`.
 - **Manipulation:** `manipulation_target` pulls dynamic bodies via bounded soft spring
   (`PULL_WEIGHTS`, keeping them dynamic) or steers static/kinematic/`follow` bodies kinematically
   (`manipulation_end` restores type/velocity; operates on `manipulation_owner`, not characters).

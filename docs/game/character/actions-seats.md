@@ -12,26 +12,26 @@ Action :: enum u8 {Use,Fire}
 
 action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
     return {
-        .Use=inp.action_default(.Button,inp.binding_key(.E),inp.binding_gamepad_button(.East)),
-        .Fire=inp.action_default(.Button,inp.binding_mouse_button(.Left),
-            inp.binding_gamepad_axis(.Right_Trigger)),
+        .Use=inp.button(.E,.East),
+        .Fire=inp.button(.Mouse_Left,.Right_Trigger),
     }
 }
 ```
 
-The defaults are found by name, as `NAME_DEFAULT` is: `<enum>_defaults` beside the enum
-(`Weapon_Action` takes `weapon_action_defaults`).
+Declare defaults for every member beside the enum (`Weapon_Action` uses `weapon_action_defaults`).
+Each `inp.Input_Code` in `inp.button` is an alternative. Use `inp.button_in(layer,.E,.West)`
+for a context. `inp.axis(.A,.D,.Left_X)` pairs negative and positive buttons with an optional
+axis. `inp.stick(.A,.D,.S,.W,.Left)` pairs left, right, down and up with a gamepad stick.
+For chords, scale, dead zones or a specific gamepad, use `inp.action_default` or
+`inp.action_default_in` with explicit bindings for `.Button`, `.Axis` or `.Axis2`.
+`inp.action_default(.Axis2,inp.binding_mouse_delta(),inp.binding_gamepad_stick(.Right))` combines a
+mouse and a stick. Use `inp.binding_chord(inp.binding_key(.S),.Left_Control)` for Ctrl+S.
 
-Kinds are `.Button`, `.Axis` and `.Axis2`; bindings come from `inp.binding_key`,
-`binding_key_axis`, `binding_keys` (four keys, an `Axis2`), `binding_mouse_button`,
-`binding_mouse_delta`, `binding_gamepad_button` and `binding_gamepad_axis`. The compiler asks for a
-default of every member. What a project or a player changes goes in the section
-`Input_Settings` of `settings.mirai`: an entry per action, by its name, which replaces the one of
-the layer under it (the code, the project, the player). Project Settings > Input and
-`settings.set` write it; an entry the kind of its action does not take is refused with what to
-give. A player's rebinding is the same setting in the player's options: the game changes
-`inp.Input_Settings` (`inp.input_settings_put`, `inp.input_settings_remove`) and the save library
-writes it.
+Project Settings > Input and `settings.set` write per-action overrides in `Input_Settings` of
+`settings.mirai`. Each layer replaces the named action from the layer below (code, project,
+player). Invalid bindings give the expected inputs. For player rebindings, use
+`inp.input_settings_put` and `inp.input_settings_remove` on `inp.Input_Settings`. The save
+library writes the player's options.
 
 ## Read
 
@@ -59,7 +59,7 @@ game_fire :: proc(players:^core.Table(Player,.Read),actions:inp.Input_Of(Action)
 
 ## Input contexts
 
-Use `inp.action_default_in` to put actions in an `inp.Input_Context`. Shared controls need
+Use `inp.button_in` or `inp.action_default_in` for an `inp.Input_Context`. Shared controls need
 different contexts or modifiers (`inp.binding_chord`) to avoid `input.duplicate_binding`.
 
 Call `inp.input_context_enter(requests,owner,seat,ctx)` with `requests:^inp.Context_Requests`.

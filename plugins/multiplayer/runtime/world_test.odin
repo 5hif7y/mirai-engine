@@ -370,7 +370,7 @@ the_connections_and_the_messages_that_arrive_reach_the_first_tick_after_them :: 
     arrived:[]Connection_Event
     tick :: proc(ref:core.World_Ref,app:^host.App,s:^Net_Session,w:^Net_Test_World,seen:^u64,arrived:^[]Connection_Event) -> [2]int {
         net_tick_head(ref,app,s,&w.remote,&w.connections,&w.messages,nil)
-        arrived^,_=core.log_since(w.connections.events.log,seen)
+        arrived^,_=core.log_since(w.connections.log,seen)
         return {len(arrived^),len(core.inbox(&w.messages,0,u32).items)}
     }
     // As event_deliver leaves it.

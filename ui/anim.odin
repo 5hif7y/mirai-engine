@@ -236,12 +236,18 @@ anim_update :: proc(lib:^Anim_Library,player:^Anim_Player,dt:f32) -> bool {
 // Animations an element plays when something happens to it; 0 leaves it as
 // it is. What it looks like while hovered, pressed, focused or selected is
 // of its style, with its transition.
-Anim_Set :: struct {shown,hidden,clicked:Anim}
-Anim_Flags :: struct {shown,clicked:bool}
+Anim_Set :: struct {shown,hidden,clicked,on_change,on_decrease,on_increase:Anim}
+Anim_Flags :: struct {shown,clicked:bool,sample:f64}
+
+@(private)
+anim_watches :: proc "contextless" (set:Anim_Set) -> bool {
+    return set.on_change!=0 || set.on_decrease!=0 || set.on_increase!=0
+}
 Anim_State :: struct {
     using player:Anim_Player,
     flags:Anim_Flags, // as of the last anim_react
-    started:bool,
+    started,reactive:bool,
+    start:f64, // displayed sample when a reactive Value track started
 }
 
 // Plays what the set says for the changes between the flags of the previous
@@ -251,14 +257,45 @@ Anim_State :: struct {
 anim_react :: proc(lib:^Anim_Library,state:^Anim_State,set:Anim_Set,flags:Anim_Flags,dt:f32) -> bool {
     before:=state.flags
     if !state.started {before={};state.started=true;state.value=ANIM_IDENTITY}
+    next:Anim
+    reactive:=false
     if !flags.shown && before.shown {
-        if set.hidden!=0 {anim_play(state,set.hidden)} else {state.playing=false}
-    } else {
-        if flags.shown && !before.shown && set.shown!=0 {anim_play(state,set.shown)}
-        else if flags.clicked && !before.clicked && set.clicked!=0 {anim_play(state,set.clicked)}
+        next=set.hidden
+        if next==0 {state.playing=false}
+    } else if flags.shown && !before.shown && set.shown!=0 {
+        next=set.shown
+    } else if flags.clicked && !before.clicked && set.clicked!=0 {
+        next=set.clicked
+    } else if flags.shown && before.shown && flags.sample!=before.sample {
+        next=set.on_decrease if flags.sample<before.sample else set.on_increase
+        if next==0 {next=set.on_change}
+        reactive=next!=0
+    }
+    if state.reactive && (next!=0 || flags.sample!=before.sample || !flags.shown) {
+        if .Value in state.value.set {before.sample=f64(state.value.value)}
+        state.player={}
+        state.reactive=false
+    }
+    if next!=0 {
+        if reactive {
+            state.player={}
+            state.start=before.sample
+        }
+        state.reactive=reactive
+        anim_play(state,next)
     }
     state.flags=flags
     playing:=anim_update(lib,state,dt)
+    if state.reactive {
+        // Reactive Value keys describe progress from the displayed sample to the new one.
+        if !playing {
+            state.player={value=ANIM_IDENTITY}
+            state.reactive=false
+        } else if .Value in state.value.set {
+            v:=state.start+(flags.sample-state.start)*f64(state.value.value)
+            state.value.value=f32(clamp(v,-f64(max(f32)),f64(max(f32))))
+        }
+    }
     return flags.shown || (playing && state.anim==set.hidden && set.hidden!=0)
 }
 

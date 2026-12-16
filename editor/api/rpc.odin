@@ -509,7 +509,7 @@ string_value :: proc(allocator:runtime.Allocator,text:string) -> (value:string,o
 describe_register :: proc(s:^Server) -> bool {
     return method_register(s,{
         name="engine.describe",
-        summary="Index of project methods and plugins. Search names, summaries and plugins "+
+        summary="Index of project methods and plugins. Search methods, components and Odin helpers "+
             "with search. Request schemas with methods or area summaries with prefix or plugin. "+
             "Plugin also explains activation, scene features, costs and problems.",
         params=type_info_of(Describe_Params),result=type_info_of(Describe_Result),writes_result=true,handler=describe_handler,flags={.Read_Only,.Idempotent,.Core},
@@ -524,13 +524,14 @@ DESCRIBE_METHODS :: 32
 
 Describe_Params :: struct {
     methods:[DESCRIBE_METHODS][MAX_NAME]u8 `mirai:"text,optional,label=Exact names only"`,
-    search:string `mirai:"optional,label=Case-insensitive substring of name, summary or plugin"`,
+    search:string `mirai:"optional,label=Case-insensitive search of methods, project types and Odin helpers"`,
     prefix:[MAX_NAME]u8 `mirai:"text,optional,label=Only the methods whose name starts with it (such as scene.)"`,
     plugin:[MAX_NAME]u8 `mirai:"text,optional,label=Only the methods of this plugin; editor names those of the editor"`,
 }
 
 Describe_Result :: struct {
     server:struct {name,version:[MAX_NAME]u8 `mirai:"text"`},
+    related:string `mirai:"optional,label=Matching project declarations and public Odin helpers"`,
     methods:[]Describe_Method `mirai:"optional,label=With methods, prefix, plugin or search"`,
     card:[][2048]u8 `mirai:"text,optional,label=With plugin, a line each: whether it is active and why or how it becomes so, the components it gives with their rows in the scene, its presets, what its functions cost and its problems"`,
     guides:[][8192]u8 `mirai:"text,optional,label=How to use the methods given: read before using them"`,
@@ -666,7 +667,14 @@ describe_handler :: proc(call:^Call) {
         serial.text_write_string(w,line)
     }
     if len(card)>0 {raw(w,"]")}
-    if p.search!="" {raw(w,"}");return}
+    if p.search!="" {
+        if s.search_project!=nil && prefix=="" && plugin=="" {
+            related:=s.search_project(s,p.search,call.allocator)
+            if related!="" {raw(w,`,"related":`);serial.text_write_string(w,related)}
+        }
+        raw(w,"}")
+        return
+    }
     listed:=false
     for &guide in s.guides {
         about:=guide.topic==plugin

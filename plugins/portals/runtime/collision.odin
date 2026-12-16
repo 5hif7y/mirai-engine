@@ -210,7 +210,7 @@ portals_collision :: proc(
             center:=0.5*(bounds.min+bounds.max)
             radius:=0.5*linalg.length(bounds.max-bounds.min)
             // What the portal carries in this tick is already where it lands.
-            for crossing in crossings.queue.items {
+            for crossing in crossings.items {
                 if crossing.who!=e {continue}
                 for opening in openings[:opening_count] {
                     if opening.entity==crossing.portal {center=mm.transform_point(through_of(opening.entrance,opening.exit),center)}

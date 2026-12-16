@@ -51,7 +51,7 @@ material_entry :: proc "contextless" (entries:[]$T,material:base.Asset_Id) -> in
 
 @(step="fixed",loops="game",stage="react")
 terrain_dust :: proc(digs:core.Ref(Terrain_Digs),dusts:^core.Table(Terrain_Dust,.Read),births:^core.Births) {
-    for dig in digs.digs.items {
+    for dig in digs.items {
         dust,found:=core.get(dusts,dig.owner)
         if !found {continue}
         budget:=min(f32(dust.most),dig.volume*dust.per_cubic_metre)

@@ -13,7 +13,7 @@ import uf "mirai:std/ui_format"
 //   tracks      a property and its keys
 //   keys        those of std/anim: time, value, ease and interpolation
 //   parts       the animations a sequence or a parallel plays
-//   anim_sets   the animation a node plays when it is shown, hidden or clicked
+//   anim_sets   the animation a node plays on visibility, clicks or bound changes
 //   fonts       the .font assets the styles name
 //   grid_tracks  ranges of column widths and row heights in grid_sizes
 //   responsive   conditional layout and look patches of nodes and styles
@@ -30,7 +30,7 @@ import uf "mirai:std/ui_format"
 // loads them, and this one stores them as it does any typed table. What the
 // structure of both is judged by is in std/ui_format. Only cook/uitree writes these tables.
 
-UI_VERSION :: 24
+UI_VERSION :: 26
 
 UI_TABLE_STATES :: "states"
 UI_TABLE_SETS :: "sets"
@@ -66,7 +66,10 @@ UI_TABLE_TEXT :: "text"
     name:[64]u8 `mirai:"text"`,layout:Ui_Layout_Links,flags:u16,
     text,value,tag,accepts,ghost,draw,variant,data,action:uf.Tree_String,
     bind_value,bind_visible,bind_selected,bind_disabled:uf.Tree_String,
-    bind_items,bind_key,bind_image,bind_tint,bind_variant:uf.Tree_String,
+    bind_items,bind_key,bind_image,bind_tint,bind_variant,bind_action,bind_watch:uf.Tree_String,
+    bind_target,bind_position:uf.Tree_String,
+    marker:uf.Marker,
+    signal:uf.Button_Signal,
     nav:[4]uf.Tree_String,
 }
 @(private="file") Ui_Component_Links :: struct {name:[64]u8 `mirai:"text"`,widget:base.Asset_Id}
@@ -83,7 +86,9 @@ UI_TABLE_TEXT :: "text"
 @(private="file") Ui_Anim_Links :: struct {kind:u8,first,count:u32}
 @(private="file") Ui_Track_Links :: struct {first_key,key_count:u32}
 @(private="file") Ui_Key_Time :: struct {time:f32}
-@(private="file") Ui_Set_Links :: struct {shown,hidden,clicked:u16}
+@(private="file") Ui_Set_Links :: struct {
+    shown,hidden,clicked,on_change,on_decrease,on_increase:u16,
+}
 
 // Whether the records of a .ui are a tree that can be built (ui.tree_load
 // asks the same): the nodes come in pre-order under boxes, no deeper than
@@ -201,6 +206,8 @@ ui_components_check :: proc(nodes:[]Ui_Node_Links,components:[]Ui_Component_Link
     for &source,at in nodes {
         if source.parent<-1 || int(source.parent)>=at {return false}
         kind:=uf.Node_Kind(source.kind)
+        if kind>max(uf.Node_Kind) || !uf.world_fields_valid(kind,source.bind_target.length>0,
+            source.bind_position.length>0,source.marker,source.signal) {return false}
         if source.parent>=0 {
             holder:=uf.Node_Kind(nodes[source.parent].kind)
             if !uf.node_kind_holds(holder) && holder!=.Component || int(source.parent+subtree[source.parent])+1!=at {return false}

@@ -16,9 +16,9 @@ Walk_Action :: enum u8 {Jump,Sprint,Crouch}
 // Their bindings when Input_Settings does not name them.
 walk_action_defaults :: proc "contextless" () -> [Walk_Action]input.Action_Bindings {
     return {
-        .Jump=input.action_default(.Button,input.binding_key(.Space),input.binding_gamepad_button(.South)),
-        .Sprint=input.action_default(.Button,input.binding_key(.Left_Shift),input.binding_gamepad_button(.Left_Stick)),
-        .Crouch=input.action_default(.Button,input.binding_key(.Left_Control),input.binding_gamepad_button(.Right_Stick)),
+        .Jump=input.button(.Space,.South),
+        .Sprint=input.button(.Left_Shift,.Left_Stick),
+        .Crouch=input.button(.Left_Control,.Right_Stick),
     }
 }
 
@@ -185,7 +185,7 @@ Locomotion_Event :: struct {
 // world: what reacts to them (a cost, a sound, an ability) reads them instead of keeping the
 // modes it saw.
 @(storage)
-Locomotion_Events :: struct {queue:core.Events(Locomotion_Event)}
+Locomotion_Events :: struct {using queue:core.Events(Locomotion_Event)}
 
 // Runtime controls are applied by locomotion_prepare before the characters move.
 @(storage,queue)

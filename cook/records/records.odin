@@ -3,10 +3,13 @@ package records
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
+import "mirai:cook/build"
 import "mirai:core"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -175,7 +178,7 @@ load :: proc(registry:^asset.Registry,types:^asset.Types,info:^core.World_Info,i
     defer if !view.info.declares {asset.asset_close(&declaring)}
     append(&e.columns,..declared.columns)
     stored:=declared.defaults.columns[0].type if declared.defaults!=nil else serial.TYPE_NONE
-    if message=schema_make(e,info,&declared_file.schema,stored);message!="" {
+    if message=schema_make(e,info,&declared_file.schema,stored,os.dir(registry.root));message!="" {
         destroy(e)
         return fmt.tprintf("%s: %s",record.path,message)
     }
@@ -277,25 +280,38 @@ file_bytes :: proc(e:^Edit,types:^asset.Types) -> (bytes:[]u8,message:string) {
 // ---------------------------------------------------------------- the schema of a row
 
 // Makes the schema of a row from the columns: the layout Odin gives the
-// struct the build generates from them. A column of kind Type takes the type
-// of the code from info, or as stored holds it when the build has it no
-// more. message says which column cannot be made, and why.
+// struct the build generates from them. Offline project loads resolve code
+// columns from source before migrating the stored defaults and rows.
 @(private)
-schema_make :: proc(e:^Edit,info:^core.World_Info,stored:^serial.Schema,stored_type:serial.Type_Index) -> (message:string) {
+schema_make :: proc(e:^Edit,info:^core.World_Info,stored:^serial.Schema,stored_type:serial.Type_Index,root:="") -> (message:string) {
     s:=&e.schema
     serial.schema_init(s,e.allocator)
+    code:[]serial.Type_Index
     if info!=nil {
         ok:bool
         if e.named,ok=core.schema_named(s,info,e.allocator);!ok {return "out of memory"}
     } else {
         s.named=make(map[typeid]serial.Named,e.allocator)
+        for c in e.columns {
+            if c.kind!=.Type {continue}
+            if root=="" || !os.is_file(project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)) {break}
+            engine:=project.engine_root_find("",context.temp_allocator)
+            p,error:=project.open(root,engine,context.temp_allocator)
+            if error.code!=.None {return project.error_text(root,error,context.temp_allocator)}
+            if code,message=build.record_column_types(&p,e.folder,e.columns[:],s);message!="" {return}
+            break
+        }
     }
     fields:=make([dynamic]serial.Field,0,len(e.columns),context.temp_allocator)
     offset,align:=u32(0),u32(1)
-    for &c in e.columns {
+    for &c,i in e.columns {
         name:=column_name(&c)
         type:serial.Type_Index
-        if type,message=column_type(e,info,&c,stored,stored_type);message!="" {return fmt.tprintf("column %s: %s",name,message)}
+        if code!=nil && code[i]!=serial.TYPE_NONE {
+            type=code[i]
+        } else if type,message=column_type(e,info,&c,stored,stored_type);message!="" {
+            return fmt.tprintf("column %s: %s",name,message)
+        }
         if c.count>0 {
             elem:=s.types[type]
             ok:bool

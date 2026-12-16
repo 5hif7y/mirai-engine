@@ -60,16 +60,16 @@ Finding what to act on: `core.first(table)` and `core.sole(table)` return an ent
 Score :: struct {points:i32}
 
 @(storage)
-Hit_Events :: struct {landed:core.Events(Hit)}
+Hit_Events :: struct {using queue:core.Events(Hit)}
 
 @(step="fixed",stage="react")
 game_hit_events :: proc(events:^Hit_Events) {
-    // core.push(&events.landed,Hit{e,5})         // the owner pushes and never clears
+    // core.push(&events.queue,Hit{e,5})         // the owner pushes and never clears
 }
 
 @(step="fixed",stage="react")
 game_score :: proc(events:core.Ref(Hit_Events),score:^Score) {
-    for hit in events.landed.items {score.points+=i32(hit.damage)}
+    for hit in events.items {score.points+=i32(hit.damage)}
 }
 ```
 
@@ -79,13 +79,13 @@ ticks in a frame. In the stage of the owner a reader runs after it; one that run
 the event in its next run. Engine events: `gui.UI_Events`, `phys.Physics_Events` (contacts,
 overlaps, sleep), `anim.Animation_Events`, `destruct.Destruct_Events`, `save.Save_Results`,
 `scene.Scene_Results` and `multiplayer.Net_Connections`. Code outside the loops keeps a cursor and
-asks `core.log_since(events.landed.log, &cursor)`.
+asks `core.log_since(events.log, &cursor)`. Use a named field for each channel when a storage
+reports several kinds separately, as in `broken.applied.items` and `broken.fractured.items`.
 
 ## Objects with a state
 
-Keep the phase an object is in and the tick it entered it; derive the rest from `core.Time`
-([waiting.md](waiting.md)). What a row starts with is set in its first tick, when `core.added`
-says the row is new; no field says it was set up:
+Keep the phase and its start tick. Derive the rest from [time](waiting.md). Use `core.added`
+to initialize a new row on its first tick.
 
 ```odin
 @(component)
@@ -93,11 +93,11 @@ Bob :: struct {height,speed:f32, base_y:f32 `mirai:"transient"`}
 
 @(step="fixed")
 game_bobs :: proc(bobs:^core.Table(Bob),transforms:^core.Table(core.Transform),time:core.Time) {
-    for row in 0..<core.count(bobs) {
-        local:=core.free(transforms,core.entity_at(bobs,row))
+    it:=core.rows(bobs)
+    for e,bob in core.each(&it) {
+        local:=core.free(transforms,e)
         if local==nil {continue}
-        if core.added(bobs,row) {core.edit_at(bobs,row).base_y=local.position.y}
-        bob:=core.at(bobs,row)
+        if core.added(bobs,it.row) {core.edit_at(bobs,it.row).base_y=local.position.y}
         local.position.y=bob.base_y+math.sin(f32(time.seconds)*bob.speed)*bob.height
     }
 }

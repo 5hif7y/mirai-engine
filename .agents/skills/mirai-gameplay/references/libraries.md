@@ -17,13 +17,19 @@ Bridges `asset.Scene` documents (`Entity_Id`, named components) and live `World`
   `serial.value_check`, internal entity refs, registry assets and shipped-only `Scene_Reference`.
 - `spawn(spawner, path_or_id, at)` instantiates a `.prefab` (`Not_A_Prefab` -> `scene.spawn`,
   returns `NONE`) without blocking on disk: unloaded prefabs return a `Prefab_Pending` root
-  (`scene.spawn_pending` once per prefab) filled by `scene_spawns` when background
-  `assets_warm_begin` finishes (`spawns_fill(all=true)` blocks for editor API). `Prefab_Preload`
-  pre-warms code-spawned prefabs before tick 0; scene changes drop stale warms (`spawns_forget`).
+  (`scene.spawn_pending` once per prefab) filled by `scene_spawns` when documents arrive.
+  `ready` and `Spawn_Events.ready` signal instantiation independently of uploads and body creation.
+  `Spawn_Events.failed` reports failure or cancellation. Initialize with `core.commands_put`.
+  Scene loads preload document and world prefab references. Use `Prefab_Preload` for code-only
+  spawns. Scene changes drop stale warms (`spawns_forget`).
   Project loads resolve stale prefab overrides; cooked builds load resolved files directly.
 - `capture` / `save` serializes IDed entities in depth order, preserving unknown components from
   `previous` and zeroing `transient` fields; only `saved=true` includes loaded section children
   and [runtime progress](#save).
+- [Signals and movers](../../../../docs/game/core/signals.md) run in `apply` after interaction.
+  `signals_dispatch` hands each receiver a cursor over the same batch. Mover outputs and physics
+  overlap events wait for the next batch. A free pose goes to `Transform` and a locked one to
+  `Mover_Target`. `Mover_State` saves and replicates the playback anchor.
 - **Phased loading (`loading.odin`):** `scene.request` / `request_restart` push `Scene_Requests`
   (`scene_requests` emits `Scene_Results` and `scene.load` problems; startup loads `--scene` /
   `start_scene` or exits `PLAYER_SCENE`). Background workers (`LOAD_WORKERS_SHARE`) read,
@@ -91,6 +97,8 @@ Parts that join at ports and whose air floods and drains (`plugins/modular/runti
 
 Component fields are discoverable via `component.list`; engine-layer invariants:
 
+- `render_signals` switches point, spot and rect lights and explicitly targeted meshes. These
+  tables are shared so gameplay can still drive their values. Reset restores the initial switch.
 - **Visibility:** `Hidden` hides rendering/lighting while physics/gameplay run (`core.Disabled`
   disables everything); `Drawn_Elsewhere` delegates mesh drawing (e.g. fractured pieces,
   instances).

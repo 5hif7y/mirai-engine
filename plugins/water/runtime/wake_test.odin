@@ -59,7 +59,7 @@ the_step_pushes_a_wake_a_tick_for_each_body_moving_across_the_water_without_allo
     context.allocator=mem.panic_allocator()
     for _ in 0..<9 {bodies_step(&wet,{boat,buoy},{},&births,1.0/60)}
     wakes:=0
-    for birth in births.log.items {
+    for birth in births.items {
         if birth.channel!=core.birth_channel(CHANNEL_WAKES) {continue}
         wakes+=1
         testing.expect(t,birth.by==boat.entity,"only the body that moves")

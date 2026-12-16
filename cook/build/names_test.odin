@@ -1,5 +1,6 @@
 package build
 
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 
@@ -60,4 +61,25 @@ WALKING :: core.Mode(5)
     errors:=world_generate(&p,context.temp_allocator).errors
     wanted:=[]string{`are both named "walking" in Mode`,"@(names) marks a distinct integer",`says name_bits="project:game.Nothing", which is not a type @(names)`}
     for want in wanted {testing.expectf(t,errors_have(errors,want),"no error says %q: %v",want,errors)}
+}
+
+@(test)
+signal_receiver_ids_are_unique_across_packages :: proc(t:^testing.T) {
+    p,ok:=contracts_project(t,"signal-ids","package core\n")
+    if !ok {return}
+    source_write(t,p.engine_root,"engine/scene","signals.odin",`package scene
+@(names="SIGNAL_") Signal_Component :: distinct u8
+SIGNAL_MOVER :: Signal_Component(1)
+`)
+    for row in ([]struct {decl:string,collision:bool}{
+        {":: scene.Signal_Component(1)",true},
+        {": scene.Signal_Component : 0x01",true},
+        {":: scene.Signal_Component(1 + 1)",false},
+    }) {
+        errors:=params_errors(t,&p,fmt.tprintf("package game\nimport \"mirai:engine/scene\"\nSIGNAL_GATE %s\n",row.decl))
+        if row.collision {
+            testing.expectf(t,errors_have(errors,"SIGNAL_GATE and SIGNAL_MOVER") &&
+                errors_have(errors,"Signal_Component(1)"),"%v",errors)
+        } else {testing.expectf(t,len(errors)==0,"%v",errors)}
+    }
 }

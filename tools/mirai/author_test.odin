@@ -81,3 +81,19 @@ author_documents_accept_file_options_in_each_pair :: proc(t:^testing.T) {
         testing.expectf(t,!ok,"%v",args)
     }
 }
+
+@(test)
+ui_checks_keep_the_registered_action_source_and_file_selection :: proc(t:^testing.T) {
+    for files in ([][]string{nil,{"hud.ui"},{"input.ui","hud.ui"}}) {
+        args:=make([dynamic]string,context.temp_allocator)
+        append(&args,"check","--project","arena")
+        append(&args,..files)
+        root,rest,ok:=author_project_take(args[:])
+        if !testing.expect(t,ok && root=="arena" && len(rest)>0) {continue}
+        testing.expect(t,workspace.author_runtime("ui",rest[0]))
+        command:=author_command("mirai-author","engine",root,"ui",rest)
+        testing.expect(t,slice.equal(command[1:7],[]string{
+            "--project","arena","--engine","engine","ui","check"}))
+        testing.expect(t,slice.equal(command[7:],files))
+    }
+}

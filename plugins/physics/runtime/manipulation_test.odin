@@ -2,6 +2,7 @@ package physics
 
 import "core:testing"
 import "mirai:core"
+import scene "mirai:engine/scene"
 import sim "plugins:physics/runtime/sim"
 import mm "mirai:std/math"
 
@@ -11,6 +12,8 @@ Physics_Test_World :: struct {
     using world:Test_World,
     using physics:Test_Physics,
     body_places:core.Places,
+    instances:core.Table(scene.Prefab_Instance),
+    pending:core.Table(scene.Prefab_Pending),
 }
 
 @(private)
@@ -49,7 +52,7 @@ physics_test_step :: proc(f:^Physics_Test,dt:f32=1.0/60) {
 @(private)
 physics_test_run :: proc(f:^Physics_Test,dt:f32) {
     physics_places(&f.body_places,&f.requests,core.ref(&f.state),core.read(&f.rigids),core.read(&f.characters))
-    test_step(&f.physics,&f.host,dt)
+    test_step(&f.physics,&f.host,dt,world=test_world_ref(&f.w))
 }
 
 @(private)

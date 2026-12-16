@@ -17,54 +17,54 @@ Every scene and prefab ships.
 
 ## Spawn and forget
 
+For a short-lived effect, call
+`scene.spawn(spawner,"arena/Burst.prefab",{position=point},transient=true)`.
+The prefab can manage its own lifetime.
+
+## Spawn and initialize
+
 ```odin
 import "mirai:engine/scene"
+import phys "plugins:physics/runtime"
 
-@(step="fixed")
-game_burst :: proc(impacts:^core.Table(Impact,.Read),spawner:scene.Spawner) {
-    for row in 0..<core.count(impacts) {
-        at:=core.at(impacts,row).point
-        scene.spawn(spawner,"arena/Burst.prefab",{position=at},transient=true)
-    }
+launch :: proc(spawner:scene.Spawner,bodies:^phys.Body_Requests,at:core.Transform,
+               owner:core.Entity,velocity:[3]f32) {
+    box:=scene.spawn(spawner,"Box.prefab",at)
+    if box==core.NONE {return}
+    core.commands_put(spawner.commands,box,Owner{entity=owner})
+    phys.set_velocity(bodies,box,velocity)
 }
 ```
 
-The third argument is the `core.Transform{position, rotation, scale}` of the root; a zero rotation
-is none and a zero scale is 1. `parent=` hangs the root under an entity. `transient=true`: no `Id`
-of its own, for effects and projectiles. The path or the `base.Asset_Id` of a prefab both work.
-A spawn that fails (missing prefab or wrong kind) returns `core.NONE` and is the
-problem `scene.spawn` of the parent or of the world, which says what to change. The root of a copy
-has `scene.Prefab_Instance`, whose `prefab` is the id of its source prefab.
+The third argument places the root. A zero rotation is identity and a zero scale becomes 1.
+Use `parent=` to attach it and `transient=true` to omit its persistent `Id`. The root's
+`scene.Prefab_Instance.prefab` identifies its source. A rejected spawn returns `core.NONE`
+and reports `scene.spawn` with the reason.
 
-A spawn never waits for a file. A prefab the scene names in a field (a `Spawn_Point`'s, or a
-`scene.Prefab_Preload` for what only code spawns) is read with the prefabs it places before tick 0.
-One not loaded comes at once as its root with `scene.Prefab_Pending`, read in the background; the
-first such spawn of each prefab is a `scene.spawn_pending` problem. Use its components once
-`Prefab_Pending` goes; values given meanwhile win. A new scene stops the old one's reads.
+- `core.commands_put` sets a whole component in the spawning function. It replaces a staged
+  prefab value or adds a missing row. Either way your value wins when the prefab loads.
+  Rows appear at the end of the function. Once settled, only the table's writer can edit them.
+  Use `core.commands_added` to inspect a staged row or change individual fields.
+- To create without a prefab, call `core.commands_create(commands)` and use `commands_add`
+  or `commands_add_default` for the rows it needs, including `core.Transform`.
+- With the physics plugin, velocity, impulses, forces and kinematic targets sent to a pending
+  root wait for its first body step. Despawning cancels them. A missing body reports
+  `physics.request_body`. Put the `Rigid_Body` on the root or address its child directly.
 
-## Keep the root
+## Readiness
 
-`scene.spawn` gives the root, to give the new entity components:
+Scene loads automatically preload prefabs referenced in the document or world, including those
+nested in other prefabs. Use `scene.Prefab_Preload` for paths only code knows. A cold spawn
+returns a root with `scene.Prefab_Pending` immediately and reports `scene.spawn_pending` once per
+prefab while it loads. A new scene stops the old reads.
 
-```odin
-@(step="fixed",server)
-game_dogs :: proc(spawner:scene.Spawner,owners:^core.Table(Owner,.Read)) {
-    for row in 0..<core.count(owners) {
-        dog:=scene.spawn(spawner,"pets/Dog.prefab",{position=core.at(owners,row).home})
-        if dog!=core.NONE {
-            core.commands_add(spawner.commands,dog,Follow{leader=core.entity_at(owners,row)})
-        }
-    }
-}
-```
+`scene.ready(spawner,box)` means the live root has been instantiated. It includes rows staged
+in the current function. Textures can still stream and `phys.collider_ready` checks collision
+separately. To react once, receive `core.Ref(scene.Spawn_Events)` and read its logs.
 
-- The rows appear when the function ends. `core.commands_add` gives only a component the root
-  lacks; for one the prefab already has, `core.commands_added(spawner.commands,e,Follow)` returns
-  the row to finish, or nil for a root that waits for its prefab, to which `commands_add` gives
-  it. Put a component in the prefab when it is always there.
-- Create without a prefab: `core.commands_create(commands)`, then `commands_add` (or
-  `commands_add_default`, the row of the component at its default) for
-  `core.Transform`, `core.Parent{entity=parent}` and the rest.
+- `ready.items` contains a `scene.Spawn_Ready` with `entity` and `prefab` for each completed spawn.
+- `failed.items` gives the load `error` or sets `cancelled` if the pending root was destroyed.
+  Use the handle to match the request. The failed root is gone.
 
 ## At spawn points
 

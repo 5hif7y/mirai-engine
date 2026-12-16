@@ -101,7 +101,7 @@ test_host_destroy :: proc(h:^Test_Physics_Host) {
 }
 
 // physics_step alone, on the rows as they are and as the loop calls it.
-test_step :: proc(p:^Test_Physics,h:^Test_Physics_Host,dt:f32,resimulating:=false) {
+test_step :: proc(p:^Test_Physics,h:^Test_Physics_Host,dt:f32,resimulating:=false,world:=core.World_Ref{}) {
     gravities:^core.Table(volume.Gravity,.Read);worlds:^core.Table(core.World_Transform,.Read)
     if h.fields {gravities,worlds=core.read(&p.gravities),core.read(&p.worlds)}
     if state_make(&p.state,&p.settings,&h.app.jobs,&h.problems) {
@@ -113,7 +113,7 @@ test_step :: proc(p:^Test_Physics,h:^Test_Physics_Host,dt:f32,resimulating:=fals
         core.read(&p.rigids),core.read(&p.colliders),core.read(&p.characters),&p.moves,
         &p.joints,core.read(&p.statics),core.read(&p.parents),core.read(&p.names),
         &p.transforms,&p.bodies,core.read(&p.replicas),&p.character_states,&p.joint_states,core.read(&p.fluids),&p.joint_requests,core.ref(&p.collision),core.ref(&p.sync_check),&p.simulation_hash,nil,&h.problems,
-        gravities,core.read(&p.volumes),worlds,{},{},h.whole?{}:core.ref(&p.hierarchy),core.read(&p.splines),{},{},{},core.read(&p.carried),core.read(&p.collider_fields),
+        gravities,core.read(&p.volumes),worlds,{},{},h.whole?{}:core.ref(&p.hierarchy),core.read(&p.splines),{},world,{},core.read(&p.carried),core.read(&p.collider_fields),
     )
 }
 

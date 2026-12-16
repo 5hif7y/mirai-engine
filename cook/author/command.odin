@@ -368,7 +368,7 @@ command :: proc(args:[]string,output,errors:io.Writer,generate:Schema_Generate,i
         }
         return query_print(result,why,output,errors)
     }
-    if rest[0]!="asset" && rest[0]!="texts" && rest[0]!="records" && verb!="read" && verb!="write" && verb!="check" && verb!="patch" && !(kind==.Ui && verb=="paths") {
+    if rest[0]!="asset" && rest[0]!="texts" && rest[0]!="records" && verb!="read" && verb!="write" && verb!="check" && verb!="patch" && !(rest[0]=="ui" && (verb=="paths" || verb=="audit")) {
         fmt.wprintfln(errors,"mirai %s: there is no '%s'; it has read, write, patch and check\n%s",rest[0],verb,COMMAND_USAGE)
         return 2
     }
@@ -419,6 +419,7 @@ command_project :: proc(p:^Project,root,engine:string,kind:Document_Kind,rest:[]
         result,why:=asset_search(p.assets,rest[2],filter,field,offset)
         return query_print(result,why,output,errors)
     }
+    if rest[0]=="ui" && verb=="audit" {return ui_audit_command(p,rest[2:],output,errors)}
     if kind==.Ui && verb=="paths" {
         if len(rest)<5 || len(rest)>6 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
         id,problem:=asset.registry_resolve(&p.registry,asset_path(rest[2]),".ui")

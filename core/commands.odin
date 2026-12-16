@@ -28,17 +28,35 @@ destroy :: proc{entity_destroy,commands_destroy}
 
 // Gives the entity a row of T at the end of the function. An entity that has
 // one already keeps it: its table has its writer.
-commands_add :: proc(c:Commands,e:Entity,value:$T) {
+commands_add :: proc(c:Commands,e:Entity,value:$T) -> bool {
+    return commands_insert(c,e,value,false)
+}
+
+// Initializes a missing row or replaces the value waiting for this settle.
+// Even a staged edit of an existing row still belongs to its table's writer.
+commands_put :: proc(c:Commands,e:Entity,value:$T) -> bool {
+    return commands_insert(c,e,value,true)
+}
+
+@(private)
+commands_insert :: proc(c:Commands,e:Entity,value:$T,replace:bool) -> bool {
+    if c.entities==nil || !alive(c.entities,e) {return false}
     t:=world_table_of(world_ref(c.data,c.info),T)
     if t==nil {
         fail("%v is no component of this World: declare it @(component) in a library",typeid_of(T))
-        return
+        return false
     }
     if raw_row(raw(t),e)>=0 {
         fail("commands give a %s only to an entity without one, and %v has one: write it with ^core.Table(%s) or ask the library that writes it",t.name,e,t.name)
-        return
+        return false
     }
-    add(t,e,value)
+    if replace {
+        if p:=raw_added(raw(t),type_info_of(T),e);p!=nil {
+            (cast(^T)p)^=value
+            return true
+        }
+    }
+    return add(t,e,value)
 }
 
 // What a new row of T starts as in this World: the default the generator found

@@ -248,7 +248,7 @@ api_rename :: proc(s:^editor.Session,call:^api.Call) {
 }
 
 binding_param :: proc(field:ui.Tree_Param_Field) -> bool {
-    return field==.Data || field>=.Bind_Value && field<=.Bind_Variant
+    return ui.doc_param_group(field)==.Bindings
 }
 
 rename_path :: proc(obj:^author.Ui_Json,key,from,to:string,template:=false) -> bool {

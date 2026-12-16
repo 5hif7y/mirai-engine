@@ -46,10 +46,11 @@
           "name": "hint",
           "kind": "Text",
           "key": "water_lab.hint",
+          "width": "grow",
           "look": {
             "size": 15,
             "color": "#c8d2e6",
-            "text_y": "center"
+            "wrap": "words"
           }
         },
         {

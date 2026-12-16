@@ -10,8 +10,8 @@ Game_Source :: struct {
     family:Prompt_Family, // of the device the player used last
     // The prompts of an action, by the name_hash of its name, as the family shows them.
     prompts:proc(user:rawptr,action:u64,family:Prompt_Family,out:[]Prompt) -> int,
-    // Whether an action is held, and whether it was pressed since the last frame.
-    action:proc(user:rawptr,action:u64) -> (down,pressed:bool),
+    // Button state, press edge and seconds held for a prompt with a hold duration.
+    action:proc(user:rawptr,action:u64) -> (down,pressed:bool,held:f32),
     // What the localized nodes read their keys in: the texts of the game
     // and the code of the language they show in ("es", "pt-BR"), as
     // base.text finds it; empty, the one each key was written in.
@@ -19,6 +19,8 @@ Game_Source :: struct {
     language:string,
     // What an Image shows for a texture asset.
     texture:proc(user:rawptr,id:base.Asset_Id) -> Quad,
+    // Project a world point into the player's viewport in layout units.
+    marker:proc(user:rawptr,target:base.Entity,point:[3]f32,options:Marker) -> (Marker_Point,bool),
     // What a camera sees, at a size in layout units.
     view:proc(user:rawptr,camera:base.Entity,size:[2]f32) -> Quad,
     // A particle effect playing in a rectangle of a size in layout units:

@@ -9,6 +9,7 @@ import "core:testing"
 import "mirai:core"
 import inp "mirai:engine/input"
 import "mirai:host"
+import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:std/base"
 import "mirai:ui"
@@ -538,15 +539,15 @@ the_buttons_of_a_modal_get_the_actions_it_takes_from_the_game :: proc(t:^testing
     defer free(app)
     app.info=info
     gui:Gui
-    defer delete(gui.actions)
     instance:=Instance{entity=inventory}
     src:=Source{gui=&gui,app=app,player=1,seat=seat,seat_state=core.ref(&state),seat_runtime=core.ref(&w.seat_runtime),seats=core.read(&w.seats),building=&instance}
-    down,pressed:=source_action(&src,base.name_hash("drop_item"))
-    testing.expect(t,down && pressed)
+    down,pressed,held:=source_action(&src,base.name_hash("drop_item"))
+    testing.expect(t,down && pressed && held>0)
     testing.expect(t,!inp.seat_action(core.ref(&w.seat_runtime),seat,DROP).down,"the game does not get it")
     instance.entity=cinematic
-    down,pressed=source_action(&src,base.name_hash("drop_item"))
-    testing.expect(t,!down && !pressed,"another interface does not read past the block of the Modal")
+    down,pressed,held=source_action(&src,base.name_hash("drop_item"))
+    testing.expect(t,!down && !pressed && held==0,
+        "another interface does not read past the block of the Modal")
 }
 
 // A screen on top with an input context puts the seats it covers in it,
@@ -629,6 +630,9 @@ a_screen_that_shows_a_camera_or_particles_is_built_every_frame :: proc(t:^testin
     testing.expect(t,screen_retains(&gui,&ctx,&instance,&entry))
     // Drawn again from what it drew, it would show a texture its source let go.
     instance.live=true
+    testing.expect(t,!screen_retains(&gui,&ctx,&instance,&entry))
+    instance.live=false
+    instance_built(&instance,&entry,{present=true,watches_hold=true})
     testing.expect(t,!screen_retains(&gui,&ctx,&instance,&entry))
 }
 
@@ -1083,4 +1087,87 @@ semantic_sources_refresh_expressions_without_permitting_writes :: proc(t:^testin
     _,missing:=ui.tree_values_refresh(&inst,&h,8)
     testing.expect_value(t,missing,name)
     testing.expect_value(t,len(gui.sources),1)
+}
+
+@(test)
+prompt_names_resolve_glyphs_and_hold_seconds_from_the_same_action :: proc(t:^testing.T) {
+    info:=core.World_Info{names={{type=inp.Action,value=1,name="use"},
+        {type=inp.Action,value=2,name="look"}}}
+    app:=new(host.App)
+    defer free(app)
+    app.info=&info
+    gui:Gui
+    m:inp.Input_Map
+    inp.input_map_action(&m,1,.Button)
+    inp.input_map_bind(&m,1,inp.binding_key(.E))
+    inp.input_map_bind(&m,1,inp.binding_gamepad_button(.West))
+    inp.input_map_action(&m,2,.Axis2)
+    inp.input_map_bind(&m,2,inp.binding_mouse_delta())
+    actions:=inp.Actions{count=3}
+    actions.states[1]={down=true,held=0.375}
+    src:=Source{gui=&gui,app=app,bindings=&m,actions=&actions,gamepad=-1}
+    for c in ([]struct{name:string,family:ui.Prompt_Family,glyph:ui.Prompt_Input,n:int,held:f32}{
+        {"use",.Keyboard,.Key,1,0.375},{"use",.Nintendo,.West,1,0.375},
+        {"look",.Keyboard,.Mouse_Move,1,0},{"unknown",.Xbox,.Key,0,0},{"",.Keyboard,.Key,0,0},
+    }) {
+        out:[ui.PROMPT_CAPACITY]ui.Prompt
+        hash:=base.name_hash(c.name)
+        n:=source_prompts(&src,hash,c.family,out[:])
+        testing.expect_value(t,n,c.n)
+        if n>0 {testing.expect_value(t,out[0].input,c.glyph)}
+        _,_,held:=source_action(&src,hash)
+        testing.expect_value(t,held,c.held)
+    }
+}
+
+@(test)
+captured_pointer_clicks_a_world_button_once :: proc(t:^testing.T) {
+    app:=new(host.App)
+    defer free(app)
+    app.platform=new(platform.Platform)
+    defer free(app.platform)
+    app.density=1
+    gui:=new(Gui)
+    defer free(gui)
+    s:=&gui.surfaces[0]
+    gui.views[0]={camera={forward={0,0,-1},up={0,1,0},fov_y=60},rect={100,0,600,400}}
+    tree:ui.Widget_Tree
+    testing.expect(t,ui.tree_init(&tree))
+    defer ui.tree_destroy(&tree)
+    ui.tree_node(&tree,-1,{kind=.Button,name="reset",layout={width=ui.GROW,height=ui.GROW}})
+    inst:ui.Tree_Instance
+    testing.expect(t,ui.tree_instance_init(&inst,&tree,nil))
+    defer ui.tree_instance_destroy(&inst)
+    for c in ([]struct{relative,scripted,keyboard:bool,clicks:int}{
+        {true,false,true,1},{false,true,true,1},{false,false,true,0},{true,false,false,0},
+    }) {
+        platform.window_set_relative_mouse(app.platform,c.relative)
+        ctx:ui.Context
+        testing.expect(t,ui.context_init(&ctx,{no_font=true}))
+        defer ui.context_destroy(&ctx)
+        ctx.release_activates=true
+        clicks:=0
+        for i in 0..<5 {
+            app.ui_input={size={800,400},pointer={3,4},pointer_absent=!c.relative,
+                          center_aim=c.scripted}
+            if i==1 {app.ui_input.pressed={.Left}}
+            if i==1 || i==2 {app.ui_input.down={.Left}}
+            if i==3 {app.ui_input.released={.Left}}
+            input:=surface_input(&s.repeat,app,{},1,nil,gui.views[0].rect,c.keyboard,-1)
+            surface_aim(gui,app,s,0,&input,c.keyboard)
+            if c.clicks==1 {
+                testing.expect(t,input.pointer_absent && input.ray.valid &&
+                    linalg.length(input.ray.direction-[3]f32{0,0,-1})<1e-5)
+            }
+            ui.frame_begin(&ctx,input)
+            events:[8]ui.Tree_Event
+            if ui.world_panel_begin(&ctx,1,{position={0,0,-2},pivot=.Center,size={100,50}}) {
+                result:=ui.tree_build(&ctx,&tree,&inst,{passive=true,events=events[:]})
+                for e in events[:result.count] {if e.kind==.Clicked {clicks+=1}}
+                ui.world_panel_end(&ctx)
+            }
+            ui.frame_end(&ctx)
+        }
+        testing.expect_value(t,clicks,c.clicks)
+    }
 }

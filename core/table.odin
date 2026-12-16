@@ -424,6 +424,29 @@ at :: #force_inline proc "contextless" (t:^Table($T,$A),row:int) -> T {return t.
 
 entity_at :: #force_inline proc "contextless" (t:^Table($T,$A),row:int) -> Entity {return t.entities[row]}
 
+// A local cursor over enabled rows. As with join, row is the current index.
+Rows :: struct($T:typeid,$A:Access) {table:^Table(T,A),row:int}
+
+rows :: #force_inline proc "contextless" (t:^Table($T,$A)) -> Rows(T,A) {return {t,-1}}
+
+@(private)
+rows_next :: #force_inline proc "contextless" (it:^Rows($T,$A)) -> bool {
+    if it==nil || it.table==nil || uint(it.row+1)>=uint(count(it.table)) {return false}
+    it.row+=1
+    return true
+}
+
+// Both borrows last until settle. Only each_edit asks for a write, as edit_at does.
+each :: #force_inline proc "contextless" (it:^Rows($T,$A)) -> (e:Entity,value:Ref(T),ok:bool) {
+    if !rows_next(it) {return}
+    return entity_at(it.table,it.row),view_at(it.table,it.row),true
+}
+
+each_edit :: #force_inline proc(it:^Rows($T,.Write)) -> (e:Entity,value:^T,ok:bool) {
+    if !rows_next(it) {return}
+    return entity_at(it.table,it.row),edit_at(it.table,it.row),true
+}
+
 // The entity of the first row on; false without rows.
 first :: #force_inline proc "contextless" (t:^Table($T,$A)) -> (Entity,bool) {
     return t.on>0?t.entities[0]:NONE,t.on>0
@@ -807,6 +830,11 @@ single_turn :: proc "contextless" (t:^Raw_Table,row:=-1) -> u64 {
         if at!=row {last=max(last,turn)}
     }
     return last+1
+}
+
+// Room for every pending add, in the rows and in the owners its locks take.
+raw_settle_ready :: proc(t:^Raw_Table,info:^runtime.Type_Info,es:^Entities) -> bool {
+    return table_settle_reserve(t,info.size,info.align,es)
 }
 
 // Room for every pending add, in the rows and in the owners its locks take.

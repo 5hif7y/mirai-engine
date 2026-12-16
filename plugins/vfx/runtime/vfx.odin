@@ -121,7 +121,7 @@ Particle_Sync :: struct {
     fields:Gpu_Fields, // the gravity and the wind of the world, as the frame found them
     births:[dynamic]Gpu_Birth,   // of the channels, those the GPU starts in this frame
     regions:[dynamic]Channel_Region,
-    births_lost:u64,   // of core.Births.log.lost, how many were reported
+    births_lost:u64,   // of core.Births.lost, how many were reported
     world:u64,         // as the renderer names it (erender.world_key)
     world_id:core.World_Id,
     pool:Pool,
@@ -186,12 +186,12 @@ particles_tick :: proc(
         if !time.resimulating {channels_clear(channels)}
         clocks.playing=time.playing
     }
-    channels_step(clocks,channels,births.log.items[:],listeners,time,problems)
+    channels_step(clocks,channels,births.items[:],listeners,time,problems)
     effects:=Clock_Effects{assets=assets,shaders=sync.shaders}
     if !time.resimulating {
         effects_read(sync,assets)
         effects.cache=&sync.effects
-        if lost:=births.log.lost;lost!=sync.births_lost {
+        if lost:=births.lost;lost!=sync.births_lost {
             if lost>sync.births_lost {
                 core.report(problems,core.NONE,"vfx.births","%d births were lost: core.Births holds %d of a frame and the one before, or memory ran out; push fewer births in a frame",lost-sync.births_lost,core.BIRTHS_CAPACITY)
             }

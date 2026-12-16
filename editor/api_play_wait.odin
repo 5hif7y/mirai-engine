@@ -29,7 +29,7 @@ Api_Play_Condition :: struct {
     view:bool `mirai:"optional,label=What play.view sees; an entity given is its point (points.0)"`,
     no_problems:bool `mirai:"optional,label=Expect zero runtime problem reports in the run"`,
     problem:[core.PROBLEM_CODE]u8 `mirai:"optional,text,label=A runtime problem code to check with Exists or Gone"`,
-    field:[128]u8 `mirai:"optional,text,label=Component.field.0.field or world_position.2 for an entity; a field path inside a storage or view; a component name alone checks presence"`,
+    field:[128]u8 `mirai:"optional,text,label=Component.field.0.field, @ability.health or world_position.2 for an entity; a field path inside a storage or view; a component name alone checks presence"`,
     length:bool `mirai:"optional,label=Compare the number of elements of the list at field"`,
     compare:Api_Compare `mirai:"optional,label=Exists (default) or Gone for presence; Equal, Not_Equal, Below, At_Most, Above, At_Least, Approx or Contains for values"`,
     value:serial.Json `mirai:"optional,label=Expected JSON scalar or numeric vector; give one of value, number or text"`,
@@ -56,7 +56,7 @@ Api_Play_Check_Entry :: struct {
 
 @(private)
 api_play_wait_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="play.check",summary="Says whether conditions on the game of the caller hold now (values of components or storages compared, entities there or gone) with what each one read: the assertions of a test.",params=type_info_of(Api_Play_Check_Params),result=type_info_of(Api_Play_Check_Result),flags={.Core,.Read_Only},run=api_play_check})
+    api_register(s,st,{name="play.check",summary="Says whether conditions on the game of the caller hold now (component fields, @bindings or storages compared, entities there or gone) with what each one read: the assertions of a test.",params=type_info_of(Api_Play_Check_Params),result=type_info_of(Api_Play_Check_Result),flags={.Core,.Read_Only},run=api_play_check})
 }
 
 @(private)
@@ -457,6 +457,16 @@ api_condition_entity_read :: proc(
     if component!="" {
         if table,problem=api_component_named(w,component);table==nil {return {},fmt.tprintf("component filter: %s",problem)}
     }
+    binding:host.UI_Bind
+    set:^core.Record_Set
+    if strings.has_prefix(field,"@") {
+        ok:bool
+        binding,ok=host.ui_bind_resolve(w.info,field)
+        if !ok {return {},fmt.tprintf("unknown UI binding %q",field)}
+        if binding.record!=nil {
+            set=host.app_record_set(s.app,core.record_of_ref(w.info,binding.record))
+        }
+    }
     matches:=api_condition_entities(core.world_read(w),entity,table,allocator)
     count:=len(matches)
     summary:=""
@@ -490,7 +500,22 @@ api_condition_entity_read :: proc(
     shown,failed:=0,0
     expectation:=""
     for e,i in matches {
-        leaf,there,wrong:=api_entity_value(s,w,e,field,true,allocator,allow_absent=true)
+        leaf:json.Value
+        there:bool
+        wrong:string
+        if binding.read!=nil {
+            value:host.UI_Bind_Value
+            value,there=host.ui_bind_read(&binding,core.world_read(w),e,set)
+            if there {
+                switch binding.kind {
+                case .Number: leaf=json.Float(value.number)
+                case .Count:  leaf=json.Integer(value.count)
+                case .Flag:   leaf=json.Boolean(value.flag)
+                }
+            }
+        } else {
+            leaf,there,wrong=api_entity_value(s,w,e,field,true,allocator,allow_absent=true)
+        }
         actual:json.Value
         held:bool
         if wrong=="" {actual,held,wrong=api_condition_leaf(c,leaf,expected,there)}

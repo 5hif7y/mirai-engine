@@ -1,5 +1,40 @@
 package mirai_ui_format
 
+import "mirai:std/base"
+
+Marker :: struct {
+    world_offset:[3]f32,
+    clamp_to_screen,show_distance:bool,
+    margin,max_distance,fade_distance:f32,
+}
+
+Button_Signal :: struct {
+    enabled,indexed:bool,
+    component:u8,
+    action:base.Signal_Action,
+    index:i32,
+}
+
+marker_valid :: proc "contextless" (m:Marker) -> bool {
+    for x in m.world_offset {if x-x!=0 {return false}}
+    for x in ([3]f32{m.margin,m.max_distance,m.fade_distance}) {
+        if x-x!=0 || x<0 {return false}
+    }
+    return m.fade_distance<=m.max_distance
+}
+
+world_fields_valid :: proc "contextless" (kind:Node_Kind,target,position:bool,
+                                         m:Marker,s:Button_Signal) -> bool {
+    if kind==.Component {return true} // resolved after expansion
+    if kind==.WorldMarker {
+        return target!=position && s=={} && marker_valid(m)
+    }
+    if position || m!={} {return false}
+    if !s.enabled {return s=={} && !target}
+    return kind==.Button && s.action<=max(base.Signal_Action) &&
+        (s.index>=0 && s.action==.Activate if s.indexed else s.index==0)
+}
+
 // What the structure of a .ui is judged by: the kinds of its nodes and which
 // of them hold others, the fields a use of a widget overrides, the kinds of
 // its animations and the limits of the tree its records are built into. The
@@ -38,6 +73,7 @@ Node_Kind :: enum u8 {
     Custom,   // widgets built during layout by the named @(ui) procedure
     Split_Pane,
     Color_Picker,
+    WorldMarker,
 }
 Drop_Mode :: enum u8 {None,Swap,Reorder}
 Node_Kinds :: bit_set[Node_Kind;u32]
@@ -46,7 +82,7 @@ Node_Kinds :: bit_set[Node_Kind;u32]
 node_kind_holds :: #force_inline proc "contextless" (kind:Node_Kind) -> bool {
     switch kind {
     case .Split_Pane,.Box,.Button,.Scroll,.Switcher,.List,.Tooltip,.Popup,.Modal,.Context_Menu,.Radial: return true
-    case .Color_Picker,.Text,.Image,.Progress,.Checkbox,.Spacer,.Component,.Prompt,.Slider,.Field,.Selector,.Dropdown,.Radio,.Rich_Text,.View,.Action_Bar,.Number,.Particles,.Draw,.Custom:
+    case .WorldMarker,.Color_Picker,.Text,.Image,.Progress,.Checkbox,.Spacer,.Component,.Prompt,.Slider,.Field,.Selector,.Dropdown,.Radio,.Rich_Text,.View,.Action_Bar,.Number,.Particles,.Draw,.Custom:
     }
     return false
 }
@@ -97,7 +133,7 @@ style_font_exists :: proc "contextless" (font:u8,rows:int) -> bool {
     return int(font)-FONT_TREE<rows
 }
 
-Binding :: enum u8 {Value,Visible,Selected,Disabled,Items,Key,Image,Tint,Variant}
+Binding :: enum u8 {Value,Visible,Selected,Disabled,Items,Key,Image,Tint,Variant,Action,Watch,Target,Position}
 Bindings :: bit_set[Binding;u16]
 
 Binding_Problem :: enum u8 {
@@ -124,23 +160,25 @@ node_bindings_check :: proc "contextless" (kind:Node_Kind,present:Bindings) -> (
 }
 
 node_has_text :: proc "contextless" (kind:Node_Kind) -> bool {
-    return kind in Node_Kinds{.Text,.Rich_Text,.Button,.Radio,.Checkbox,.Field,.Selector,.Dropdown,.Prompt,.Component}
+    return kind in Node_Kinds{.Text,.Rich_Text,.Button,.Radio,.Checkbox,.Field,.Selector,.Dropdown,.Prompt,.WorldMarker,.Component}
 }
 
 node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
     if kind==.Component {return ~Bindings{}}
-    allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant}
+    allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant,.Watch}
     #partial switch kind {
-    case .Box:
+    case .Box,.Image:
         allowed+={.Image,.Value}
     case .Scroll,.Tooltip,.Modal,.Context_Menu,.Radial:
         allowed+={.Image}
-    case .Image:
-        allowed+={.Image}
+    case .Prompt:
+        allowed+={.Action}
     case .Progress:
         allowed+={.Value,.Image}
     case .Button:
-        allowed+={.Image}
+        allowed+={.Image,.Target}
+    case .WorldMarker:
+        allowed+={.Image,.Target,.Position}
     case .Field,.Color_Picker,.Split_Pane,.Checkbox,.Slider,.Number,.Radio:
         allowed+={.Value}
     case .Selector,.Dropdown:
@@ -187,6 +225,7 @@ assignment_valid :: proc "contextless" (a:^Assignment,state:bool) -> bool {
 }
 
 node_actions_valid :: proc "contextless" (n:^$T,count:int) -> bool {
+    if n.bind_action.length!=0 && n.action.length!=0 {return false}
     if Drop_Mode(n.drop_mode)>max(Drop_Mode) {return false}
     if u64(n.set_first)+u64(n.set_count)>u64(count) {return false}
     if n.set_count==0 {return true}
@@ -197,11 +236,12 @@ node_actions_valid :: proc "contextless" (n:^$T,count:int) -> bool {
 Tree_String :: struct {offset,length:u32}
 
 // The same traversal checks, relocates and compacts nodes and override values.
-node_strings :: proc "contextless" (n:^$T) -> [22]^Tree_String {
+node_strings :: proc "contextless" (n:^$T) -> [26]^Tree_String {
     return {&n.text,&n.value,&n.tag,&n.accepts,&n.ghost,&n.draw,
         &n.variant,&n.data,&n.bind_value,&n.bind_visible,
         &n.bind_selected,&n.bind_disabled,&n.bind_items,&n.bind_key,&n.bind_image,&n.bind_tint,
-        &n.bind_variant,&n.action,&n.nav[0],&n.nav[1],&n.nav[2],&n.nav[3]}
+        &n.bind_variant,&n.bind_action,&n.bind_watch,&n.bind_target,&n.bind_position,&n.action,
+        &n.nav[0],&n.nav[1],&n.nav[2],&n.nav[3]}
 }
 
 node_strings_valid :: proc "contextless" (n:^$T,size:int) -> bool {
@@ -214,6 +254,7 @@ node_bindings :: proc "contextless" (n:^$T) -> (present:Bindings) {
         .Value=n.bind_value,.Visible=n.bind_visible,
         .Selected=n.bind_selected,.Disabled=n.bind_disabled,.Items=n.bind_items,.Key=n.bind_key,
         .Image=n.bind_image,.Tint=n.bind_tint,.Variant=n.bind_variant,
+        .Action=n.bind_action,.Watch=n.bind_watch,.Target=n.bind_target,.Position=n.bind_position,
     }) {if field.length!=0 {present+={binding}}}
     return
 }

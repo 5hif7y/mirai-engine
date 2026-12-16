@@ -8,6 +8,7 @@ import "core:strings"
 import "mirai:asset"
 import "mirai:host/uitree"
 import "mirai:core"
+import inp "mirai:engine/input"
 import "mirai:cook/records"
 import "mirai:host"
 import "mirai:std/base"
@@ -34,6 +35,7 @@ BIND_KIND_TAKES :: [ui.Bind_Kind]string{
     .Vector = "a vector of 2 to 4 f32 or a byte color",
     .Color  = "a color of 3 or 4 f32 or u8",
     .Name   = "an enum or a text",
+    .Position = "a [3]f32 world position",
     .Entity = "an Entity",
     .Items  = "an array or slice",
     .Key    = "a whole number, an enum, an Entity or a text",
@@ -486,10 +488,37 @@ Bind_Problem :: struct {
     path:[ui.TREE_PATH_CAPACITY]u8, // Path: what it binds; Widget, Load and Name: why
 }
 
+@(private)
+Checked_Interface :: struct {
+    linked:ui.Tree_Data,
+    tree:ui.Widget_Tree,
+    instance:ui.Tree_Instance,
+    ready:bool,
+}
+
+@(private)
+checked_interface_destroy :: proc(c:^Checked_Interface) {
+    if c.ready {ui.tree_instance_destroy(&c.instance)}
+    if c.tree.allocator.procedure!=nil {ui.tree_destroy(&c.tree)}
+}
+
 // Checks the records of a .ui, linked with the widgets they use (imports, as
 // host.ui_tree_imports gives them): what fails goes to out, each binding the
 // game does not have once. Returns how many.
-bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,imported:bool,out:[]Bind_Problem,id:base.Asset_Id={},warnings:io.Writer={}) -> (count:int) {
+bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,
+                   data:ui.Tree_Data,imports:[]ui.Tree_Data,imported:bool,out:[]Bind_Problem,
+                   id:base.Asset_Id={},warnings:io.Writer={},check_actions:=false) -> (count:int) {
+    checked:Checked_Interface
+    defer checked_interface_destroy(&checked)
+    return interface_prepare(&checked,types,allocator,a,info,data,imports,imported,out,id,
+                             warnings,check_actions,nil)
+}
+
+@(private)
+interface_prepare :: proc(c:^Checked_Interface,types:^Bind_Types,allocator:runtime.Allocator,
+                          a:Assets,info:^core.World_Info,data:ui.Tree_Data,imports:[]ui.Tree_Data,
+                          imported:bool,out:[]Bind_Problem,id:base.Asset_Id,warnings:io.Writer,
+                          check_actions:bool,texts:^base.Texts) -> (count:int) {
     if len(out)==0 {return}
     fail :: proc(out:[]Bind_Problem,fault:Bind_Fault,why:string) -> int {
         out[0]={row=-1,use=-1,node=-1,fault=fault}
@@ -501,12 +530,13 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
     data.provider_roots=host.ui_bind_roots(info)
     linked,linked_ok:=ui.tree_link(data,imports)
     if !linked_ok {return fail(out,.Widget,"a widget it uses has no single root")}
-    tree:ui.Widget_Tree
+    c.linked=linked
+    tree:=&c.tree
     textures:=make([]u32,len(linked.images),context.temp_allocator)
     fonts:=make([]u8,len(linked.fonts),context.temp_allocator)
-    if !ui.tree_load(&tree,linked,{textures=textures,fonts=fonts},context.temp_allocator) {return fail(out,.Load,load_why(a,data,imports))}
-    defer ui.tree_destroy(&tree)
-    if warnings.procedure!=nil {style_warnings(warnings,doc_path(a,id),data.style_infos,linked,&tree)}
+    if !ui.tree_load(tree,linked,{textures=textures,fonts=fonts},context.temp_allocator) {return fail(out,.Load,load_why(a,data,imports))}
+    if warnings.procedure!=nil {style_warnings(warnings,doc_path(a,id),data.style_infos,linked,tree)}
+    if check_actions && info!=nil {count=action_names_check(info,linked,tree,out)}
     host_of:=bind_types_host(types,info,allocator)
     local:=Bind_Rows{assets=a}
     previous:=types.rows
@@ -521,25 +551,25 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
             if a.registry.files[at].kind==asset.KIND_UI {widget=true;break}
         }
     }
-    for count<len(out) {
+    for {
         catalog.problem=""
-        instance:ui.Tree_Instance
-        if ui.tree_instance_init(&instance,&tree,&host_of,nil,"",context.temp_allocator) {
-            ui.tree_instance_destroy(&instance)
+        if ui.tree_instance_init(&c.instance,tree,&host_of,texts,"",context.temp_allocator) {
+            c.ready=true
             return
         }
-        failure:=instance.failure
+        failure:=c.instance.failure
         if failure.capacity || failure.node<0 || failure.node>=tree.node_count {return}
         node:=&tree.nodes[failure.node]
         // Only a widget use knows its relative data.
-        if catalog.problem=="" && bind_late(&tree,node,failure,widget,data.provider_roots) {
-            clear_failed_binding(&tree,node,failure)
+        if catalog.problem=="" && bind_late(tree,node,failure,widget,data.provider_roots) {
+            clear_failed_binding(tree,node,failure)
             continue
         }
         problem:=Bind_Problem{reason=failure.reason,row=-1,use=-1,node=failure.node,binding=failure.binding,takes=ui.bind_kind(failure.binding,node.kind),fault=.Template if failure.template else .Path}
         if failure.simple_path {problem.reason={}}
         if catalog.problem!="" {ui.tree_text_set(problem.reason[:],catalog.problem)}
-        if !failure.template {ui.tree_text_set(problem.path[:],ui.tree_binding(&tree,node,failure.binding))}
+        if failure.template {ui.tree_text_set(problem.path[:],ui.tree_text(tree,node,texts,""))}
+        else {ui.tree_text_set(problem.path[:],ui.tree_binding(tree,node,failure.binding))}
         // The row of the records it comes from, as the preview counts them.
         at:=0
         for n,row in linked.nodes {
@@ -551,11 +581,11 @@ bind_check :: proc(types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^
             }
             at+=nodes
         }
+        if count==len(out) {return}
         out[count]=problem
         count+=1
-        clear_failed_binding(&tree,node,failure)
+        clear_failed_binding(tree,node,failure)
     }
-    return
 }
 
 // Leave what failed out of the next check, including controls that rely on its list scope.
@@ -569,6 +599,7 @@ clear_failed_binding :: proc(tree:^ui.Widget_Tree,node:^ui.Node,failure:ui.Bind_
         }
     case:
         node.binds[failure.binding]={}
+        if failure.binding==.Watch || failure.binding==.Value {node.anims=0}
         if failure.binding==.Value {node.set_count=0;node.drop_mode=.None}
     }
 }
@@ -629,6 +660,7 @@ bind_problem_text :: proc(a:Assets,problem:^Bind_Problem) -> string {
     case .Name:         return fmt.tprintf("%s: %s",file,serial.text_field(problem.path[:]))
     case .Template:
         if problem.reason[0]!=0 {return fmt.tprintf("%s: node '%s': %s",file,serial.text_field(problem.name[:]),serial.text_field(problem.reason[:]))}
+        if problem.path[0]!=0 {return fmt.tprintf("%s: node '%s': cannot resolve text '%s'",file,serial.text_field(problem.name[:]),serial.text_field(problem.path[:]))}
         return fmt.tprintf("%s: node '%s' has a text expression the game cannot resolve",file,serial.text_field(problem.name[:]))
     case .Path:
     }
@@ -675,12 +707,23 @@ style_warnings :: proc(out:io.Writer,file:string,styles:[]ui.Tree_Style_Info,lin
 
 // Checks one .ui of the project: its problems go to problems.
 bind_check_file :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocator:runtime.Allocator,a:Assets,info:^core.World_Info,id:base.Asset_Id,warnings:io.Writer={}) {
+    checked:Checked_Interface
+    defer checked_interface_destroy(&checked)
+    interface_prepare_file(&checked,problems,types,allocator,a,info,id,warnings,nil)
+}
+
+@(private)
+interface_prepare_file :: proc(c:^Checked_Interface,problems:^[dynamic]Bind_Problem,
+                               types:^Bind_Types,allocator:runtime.Allocator,a:Assets,
+                               info:^core.World_Info,id:base.Asset_Id,warnings:io.Writer,
+                               texts:^base.Texts) {
     found:[BIND_PROBLEMS]Bind_Problem
     count:int
     data,imports,why:=uitree.read_checked(a.registry,a.types,id,host.ui_bind_roots(info))
     if why=="" {
         count=draw_names_check(info,&data,found[:])
-        count+=bind_check(types,allocator,a,info,data,imports,true,found[count:],id,warnings)
+        count+=interface_prepare(c,types,allocator,a,info,data,imports,true,found[count:],id,
+                                 warnings,true,texts)
     } else {
         found[0]={row=-1,use=-1,node=-1,fault=.Load}
         ui.tree_text_set(found[0].path[:],why)
@@ -701,6 +744,47 @@ bind_check_all :: proc(problems:^[dynamic]Bind_Problem,types:^Bind_Types,allocat
         if file.kind!=asset.KIND_UI || file.id=={} {continue}
         bind_check_file(problems,types,allocator,a,info,file.id,warnings)
     }
+}
+
+// Action_Bar takes the actions of the expanded Buttons, including widget overrides.
+@(private)
+action_names_check :: proc(info:^core.World_Info,linked:ui.Tree_Data,tree:^ui.Widget_Tree,
+                           out:[]Bind_Problem) -> (count:int) {
+    actions:=core.names_of(info,inp.Action)
+    at:=0
+    for n,row in linked.nodes {
+        end:=at+tree_node_count(linked,n,0)
+        for ;at<end && at<tree.node_count;at+=1 {
+            node:=&tree.nodes[at]
+            names:[ui.RICH_SPANS+1]string=---
+            total:=0
+            if node.action!=0 {
+                names[0]=ui.tree_action_name(tree,node)
+                total=1
+            }
+            if node.kind==.Rich_Text && .Localized not_in node.flags {
+                text:=string(tree.strings[node.text_offset:][:node.text_length])
+                total+=ui.rich_prompt_names(text,names[total:])
+            }
+            for name in names[:total] {
+                if count>=len(out) {return}
+                known:=false
+                for a in actions {
+                    if a.name==name && a.value>=0 && a.value<inp.ACTION_CAPACITY {known=true;break}
+                }
+                if known {continue}
+                problem:=&out[count]
+                problem^={row=row,use=-1,node=at,fault=.Name}
+                if n.kind==.Component {problem.row,problem.use=-1,row}
+                bind_problem_name(problem,linked,row,node.name)
+                ui.tree_text_set(problem.path[:],fmt.tprintf(
+                    "unknown input action '%s' on %v '%s' (node %d). Check @(actions).",
+                    name,node.kind,serial.text_field(problem.name[:]),at))
+                count+=1
+            }
+        }
+    }
+    return
 }
 
 // The Draw nodes of the records of a .ui whose procedure the game does not

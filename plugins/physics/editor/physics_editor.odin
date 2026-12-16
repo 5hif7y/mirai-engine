@@ -14,6 +14,11 @@ import phys "plugins:physics/runtime"
 // the selection and the Collision modes of the viewport.
 
 @(storage)
+Physics_Emitter :: struct {provider:editor.Signal_Emitter}
+
+PHYSICS_EMITTER_DEFAULT :: Physics_Emitter{provider={component=phys.Collider,event=.On_Entered}}
+
+@(storage)
 Physics_Inspector :: struct {provider:editor.Inspector_Provider}
 
 PHYSICS_INSPECTOR_DEFAULT :: Physics_Inspector{provider={field=collision_collider_field,array=collision_settings_field,valid=collision_settings_problem}}

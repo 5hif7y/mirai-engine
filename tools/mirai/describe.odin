@@ -4,53 +4,63 @@ import "core:fmt"
 import "core:strings"
 import "mirai:cook/build"
 import "mirai:editor/api"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
-// mirai rpc describe without an open editor: the import program of the engine
-// registers the methods of the project as its editor would, over the library
-// of the project (built first when it is not current), and answers
-// engine.describe, or a search by words (editor.describe_command).
+// A lookup can read the method index before asking for the matching schemas.
+// Prepare the offline command once, even when the project fails to compile.
+Describe_Target :: struct {
+    connection:Connection,
+    offline:bool,
+    command:[dynamic]string,
+    notice:string,
+}
 
 describe_live :: proc(connection:Connection,offline:bool) -> bool {
     return !offline && connection_editor(connection).port!=0
 }
 
-describe_call :: proc(connection:Connection,params:string) -> (result:string,err:api.Error,called:bool) {
-    if !describe_live(connection,false) {return describe_offline(connection,{"--params",params})}
-    return describe_rpc(connection,params)
-}
-
-@(private="file")
-describe_rpc :: proc(connection:Connection,params:string) -> (result:string,err:api.Error,called:bool) {
-    // If the session closed after discovery, never start another one just to read its index.
-    target:=connection
-    target.named=false
-    return rpc_call_waiting(target,"engine.describe",params,1)
-}
-
-// What the import program answers of the project of connection, with no
-// editor; err says why it could not.
-describe_offline :: proc(connection:Connection,args:[]string) -> (result:string,err:api.Error,called:bool) {
-    owner:=project_of(connection.project if connection.project!="" else ".")
-    if owner=="" {return "",{api.UNREACHABLE,"no project is named (--project) nor holds the current folder: describe reads the methods of a project",""},false}
-    mode:=build.engine_mode_resolve(connection.root,.Dev)
-    if code,_,_:=build_project(connection.root,.Editor,{owner},mode,library_only=true);code!=0 {
-        return "",{api.UNREACHABLE,fmt.tprintf("the library of %s did not build, and describe reads its methods from it: what the build said is above",owner),""},false
+describe_call :: proc(target:^Describe_Target,params:string) ->
+    (result:string,err:api.Error,called:bool) {
+    connection:=target.connection
+    if len(target.command)==0 {
+        if describe_live(connection,target.offline) {
+            // Never start an editor if the session closed after discovery.
+            connection.named=false
+            return rpc_call_waiting(connection,"engine.describe",params,1)
+        }
+        owner:=project_of(connection.project if connection.project!="" else ".")
+        if owner=="" {return "",{api.UNREACHABLE,"describe needs a project (--project)",""},false}
+        p,problem:=project.open(owner,connection.root,context.temp_allocator)
+        if problem.code!=.None {
+            return "",{api.UNREACHABLE,project_error_text(owner,problem),""},false
+        }
+        mode:=build.engine_mode_resolve(connection.root,.Dev)
+        paths:=build.project_engine(&p,mode,context.temp_allocator)
+        target.command.allocator=context.temp_allocator
+        append(&target.command,paths.import_program,"describe","--project",owner,
+               "--engine",connection.root)
+        if code,_,_:=build_project(connection.root,.Editor,{owner},mode,library_only=true);code!=0 {
+            append(&target.command,"--sources")
+        }
     }
-    command:=make([dynamic]string,context.temp_allocator)
-    append(&command,build.engine_paths(connection.root,mode,context.temp_allocator).import_program,"describe","--project",owner,"--engine",connection.root)
-    append(&command,..args)
-    state,stdout,stderr,error:=subprocess.exec({command=command[:]},context.allocator)
+    n:=len(target.command)
+    append(&target.command,"--params",params)
+    defer resize(&target.command,n)
+    state,stdout,stderr,error:=subprocess.exec({command=target.command[:]},context.temp_allocator)
+    message:=strings.trim_space(string(stderr))
     if error!=nil || state.exit_code!=0 {
-        // What engine.describe refused, as an editor would have answered it.
         refused:struct {error:struct {code:int,message:string}}
-        if serial.text_decode(strings.trim_space(string(stderr)),&refused,context.temp_allocator,skip_unknown=true)=="" && refused.error.code!=0 {
+        last:=message[strings.last_index_byte(message,'\n')+1:]
+        if serial.text_decode(last,&refused,context.temp_allocator,skip_unknown=true)=="" &&
+           refused.error.code!=0 {
             return "",{refused.error.code,refused.error.message,""},false
         }
-        return "",{api.SERVER_ERROR,fmt.tprintf("describe with no editor failed: %s",strings.trim_space(string(stderr))),""},false
+        return "",{api.SERVER_ERROR,fmt.tprintf("offline describe failed (%v): %s",error,message),""},false
     }
+    if message!="" && message!=target.notice {fmt.eprintln(message);target.notice=message}
     return string(stdout),{},true
 }
 
@@ -60,38 +70,24 @@ describe_search_text :: proc(listing:string) -> string {
     for &method in d.methods {
         fmt.sbprintfln(&b,"  %s: %s",base.text_get(method.name[:]),base.text_get(method.summary[:]))
     }
+    strings.write_string(&b,d.related)
     return strings.to_string(b)
 }
 
-describe_search :: proc(connection:Connection,words:[]string) -> int {
-    args:=make([dynamic]string,context.temp_allocator)
-    append(&args,"--search")
-    offline:=false
-    for word in words {
-        if word=="--offline" {offline=true;continue}
-        append(&args,word)
-    }
-    if len(args)==1 {
+describe_search :: proc(target:^Describe_Target,words:[]string) -> int {
+    query:=strings.trim_space(strings.join(words," ",context.temp_allocator))
+    if query=="" {
         fmt.eprintln("mirai rpc describe --search: give words of what you look for, as spawn enemy")
         return 2
     }
-    if describe_live(connection,offline) {
-        query:=strings.join(args[1:]," ",context.temp_allocator)
-        params:=fmt.tprintf(`{{"search":%s}}`,serial.text_quote(query))
-        listing,err,called:=describe_rpc(connection,params)
-        if !called {return rpc_fail(err)}
-        text:=describe_search_text(listing)
-        NOTE :: "(live methods only; pass --offline to also search components, records and presets)"
-        if text=="" {
-            fmt.eprintfln("No live methods match %q.\n%s",query,NOTE)
-            return 1
-        }
-        fmt.print(text)
-        fmt.println(NOTE)
-        return 0
-    }
-    text,err,called:=describe_offline(connection,args[:])
+    params:=fmt.tprintf(`{{"search":%s}}`,serial.text_quote(query))
+    listing,err,called:=describe_call(target,params)
     if !called {return rpc_fail(err)}
+    text:=describe_search_text(listing)
+    if text=="" {
+        fmt.eprintfln("No matches for %q. Try mirai docs --search.",query)
+        return 1
+    }
     fmt.print(text)
     return 0
 }

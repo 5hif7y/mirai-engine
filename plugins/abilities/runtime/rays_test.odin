@@ -208,7 +208,7 @@ rifle_step :: proc(f:^Rifle,ticks:=1,overlap:Hitbox_Overlap=nil) {
             verticals=core.read(&f.verticals),kicks=&f.kicks,shots=&f.shots,physics=core.ref(&f.physics),
             characters=core.read(&f.characters),locomotions=core.read(&f.locomotions),paces=core.read(&f.paces),helds=core.read(&f.helds),
         }
-        from:=len(f.events.queue.items)
+        from:=len(f.events.items)
         ability_rows({&f.users,&f.states,&f.tracking,&f.locals,&f.wielded},&f.checks,&f.problems,f.time)
         test_world_settle(&f.w)
         abilities_tick({&f.users,&f.states,&f.tracking,&f.locals,&f.wielded},data(f),&f.cache,&f.checks,&f.requests,&f.events,&w,overlap)
@@ -217,7 +217,7 @@ rifle_step :: proc(f:^Rifle,ticks:=1,overlap:Hitbox_Overlap=nil) {
             zones={&f.zone_set},tags=core.read(&f.tags),remotes=core.read(&f.remotes),sounds=&f.sounds,births=&f.births,problems=&f.problems,
         }
         abilities_shots(&f.shots,data(f),core.ref(&f.cache),&f.requests,&f.events,sw)
-        for e in f.events.queue.items[from:] {append(&f.log,e)}
+        for e in f.events.items[from:] {append(&f.log,e)}
         core.events_age(&f.events.queue)
         test_world_settle(&f.w)
         core.time_advance(&f.time)
@@ -487,7 +487,7 @@ no_shot_does_no_work :: proc(t:^testing.T) {
     context.allocator,context.temp_allocator=runtime.nil_allocator(),runtime.nil_allocator()
     abilities_shots(&f.shots,data(f),core.ref(&f.cache),&f.requests,&f.events,{problems=&f.problems})
     context=saved
-    testing.expect_value(t,len(f.events.queue.items),0)
+    testing.expect_value(t,len(f.events.items),0)
     testing.expect_value(t,f.problems.count,0)
 }
 
@@ -512,7 +512,7 @@ a_hit_plays_its_cue_where_the_hitbox_meets_the_target :: proc(t:^testing.T) {
     rifle_step(f,1,physics_overlap)
     f.down[FIRE_ACTION]=false
     rifle_step(f,2,physics_overlap)
-    births:=f.births.log.items[:]
+    births:=f.births.items[:]
     if !testing.expectf(t,len(births)==1,"one hit, one birth: %v",len(births)) {return}
     testing.expect_value(t,births[0].channel,core.birth_channel("impact"))
     testing.expectf(t,linalg.length(births[0].position-[3]f32{0,1.2,-1.6})<1e-4,"the impact is at %v, where the swing meets the body",births[0].position)

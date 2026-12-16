@@ -1431,7 +1431,7 @@ steps_read :: proc(g:^Generator,pkg:^Package,selected:map[string]bool=nil) {
                 }
                 if !found {append(&g.errors,fmt.aprintf("%s: %s has the phase %q; the phases are input fixed frame late ui render release",where_,name,part))}
             }
-            if s.phases[UI_PHASE] && !pkg.editor && !strings.has_prefix(pkg.path,"mirai:") {
+            if s.phases[UI_PHASE] && !pkg.editor && strings.has_prefix(pkg.path,"project:") {
                 append(&g.errors,fmt.aprintf("%s: %s is a step of the ui phase in a game: a game shows its interfaces as .ui documents on a UI_Screen or a World_Widget, which bind the components and storages it writes in a frame step; use Custom with @(ui=\"name\") for widgets or Draw with @(draw=\"name\") for painting",where_,name))
             }
             if loop_text,has_loops:=options["loops"];has_loops {

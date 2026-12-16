@@ -442,7 +442,10 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         return PLAYER_FAILED
     }
     defer delete(taken)
-    app.launch={scene=options.scene,players=options.players,arguments=options.arguments[:],taken=taken}
+    scene,scene_error:=strings.clone(options.scene,app.allocator)
+    if scene_error!=nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
+    defer delete(scene,app.allocator)
+    app.launch={scene=scene,players=options.players,arguments=options.arguments[:],taken=taken}
     shared_surface:Player_Surface
     surface:^Player_Surface
     if surfaced {
@@ -484,6 +487,12 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     timed_from:=time.tick_now()
     timed:=0
     for frame:=1;;frame+=1 {
+        if app.restart_player {
+            app.restart_player,app.script_hold=false,false
+            app_world_free(app,app.world)
+            app.world=app_world_create(app)
+            if app.world==nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
+        }
         played:=script.count>0 && !app.script_hold
         pointer:[2]f32
         points:=false

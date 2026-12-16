@@ -357,7 +357,7 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
         ui.frame_end(&ctx)
     }
     bar:=ui.metric(&ctx,"bar_height")
-    for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team","projects_refresh","projects_search","projects_open"}) {
+    for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team","projects_matches","projects_refresh","projects_search","projects_open"}) {
         rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,name))
         testing.expectf(t,found && rect.y>=bar,"%s at %v is not below the bar of %v",name,rect,bar)
     }

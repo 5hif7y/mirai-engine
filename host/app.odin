@@ -280,6 +280,7 @@ App :: struct {
     texts:App_Texts,     // every .strings of the assets, read once something asks for a text
 
     launch:Launch,
+    restart_player:bool, // recreate the game world between player frames
     script_input:core.Input,
     script_frame_input:core.Input,
     has_script_input:bool,

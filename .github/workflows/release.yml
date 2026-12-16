@@ -121,9 +121,8 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then 7z a -bd -tzip -mx=7 "$name.zip" "$name" > /dev/null; else tar -czf "$name.tar.gz" "$name"; fi
           ls -l
 
-      # A new project built with the package unpacked elsewhere: the plugins of the
-      # engine come built with it, so none compiles; one that did would be a new
-      # entry of its cache. The libraries of the project's own code do compile.
+      # Engine plugins ship prebuilt. Project libraries also populate the same cache
+      # but are expected to compile when a project is built for the first time.
       - name: Try the package unpacked
         working-directory: ${{ runner.temp }}
         run: |
@@ -132,12 +131,17 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then 7z x -bd -ounpacked "package/$name.zip" > /dev/null; else tar -xzf "package/$name.tar.gz" -C unpacked; fi
           mirai="unpacked/$name/bin/mirai"
           "$mirai" doctor || true
-          brought=$(ls "unpacked/$name/.mirai/cache/plugins" | wc -l)
+          engine_plugins() {
+            ls -1 "unpacked/$name/.mirai/cache/plugins" | grep -E '^[[:xdigit:]]+-plugin-' | LC_ALL=C sort
+          }
+          engine_plugins > shipped-plugins.txt
+          test -s shipped-plugins.txt
           for template in game empty; do
             "$mirai" new "projects/$template" --template "$template"
             "$mirai" build editor "projects/$template"
-            if [ "$(ls "unpacked/$name/.mirai/cache/plugins" | wc -l)" -ne "$brought" ]; then
-              echo "::error::the $template template compiled plugin libraries the package should bring"
+            engine_plugins > built-plugins.txt
+            if ! diff -u shipped-plugins.txt built-plugins.txt; then
+              echo "::error::the $template template changed the shipped engine plugin cache"
               exit 1
             fi
           done

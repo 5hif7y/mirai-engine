@@ -61,7 +61,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     }
     control:=Game_Control{style=style,width=node.layout.width,height=node.layout.height,disabled=disabled}
     // What a Progress, a Slider or a Number shows: its value, or that of its animation.
-    current:=expr_eval(instance,values,instance.bounds[index].value,copy).number if field.bound else 0
+    current:=expr_eval(instance,values,bound.value,copy).number if field.bound && node.kind!=.Image else 0
     shown:=f64(anim.value) if anim!=nil && .Value in anim.set else current
     reveal:=anim.reveal if anim!=nil && .Reveal in anim.set else 1
     #partial switch node.kind {

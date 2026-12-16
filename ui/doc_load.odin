@@ -1181,15 +1181,17 @@ doc_key_read :: proc(args:^Doc_Args,r:^Doc_Buffers,key:Style_Key,what,text:strin
         }
     case .Program:
         word,is_text:=doc_string(reading,trimmed)
-        if !is_text {return "",doc_failed(reading,"%s must be the name of a ui program",what)}
+        if !is_text || len(word)>=len(value) || strings.index_byte(word,0)>=0 {
+            return "",doc_failed(reading,"%s needs a UI program name of at most %d bytes",what,len(value)-1)
+        }
         tree_text_set(value,word)
     case .Numbers:
         numbers:=(^[4]f32)(p)
         items:=doc_items(reading,trimmed,what) or_return
+        if len(items)>len(numbers) {return "",doc_failed(reading,"%s takes at most four numbers",what)}
         for item,i in items {
-            if i>=len(numbers) {break}
             number,is_number:=doc_number(item)
-            if !is_number {return "",doc_failed(reading,"%s: give numbers",what)}
+            if !is_number || !tree_finite(number) {return "",doc_failed(reading,"%s: give finite numbers",what)}
             numbers[i]=number
         }
     case .Sounds:

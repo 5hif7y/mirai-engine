@@ -23,7 +23,7 @@ and extend them with [ui.write](ui/writing-ui.md); do not write another menu sys
 - [HUDs, signs, world panels, mesh displays and minimaps](ui/hud-panels.md).
 - [World markers, button signals and reactive HUDs](ui/feedback.md).
 - Bars, arc gauges, images, action prompts and display fonts: [bars-images.md](ui/bars-images.md).
-- Named styles, tokens, states, widgets and animations: [styles.md](ui/styles.md).
+- [Styles, widgets and animations](ui/styles.md) and [display effects](ui/display-effects.md).
 - A grid of slots, an inventory, dragging with mouse or gamepad: [slots-drag.md](ui/slots-drag.md).
 - Write a `.ui` (ui.write): [writing-ui.md](ui/writing-ui.md); translate: [texts.md](ui/texts.md).
 - Computed values, records, local state and button actions: [expressions](ui/expressions.md).

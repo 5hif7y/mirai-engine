@@ -32,13 +32,13 @@ or start with [complete examples](look.md). [Responsive rules](layout.md) adapt 
 - `fill2` makes the fill a gradient from `fill`, downward, or toward the right with
   `"gradient_angle": 1.5708`. `"italic": true` draws the text in the italic of its font; `color2`
   takes its glyphs down to that color (gold).
-- `program` names a UI program that colors the fill instead (an image too: a hexagon portrait),
-  and `program_values` are its first four parameters, without their defaults. The engine ones:
-  `Ui_Slant` (a parallelogram, `lean`), `Ui_Polygon` (`sides`, `turn`: 6, 0.0833 is a hexagon on a
-  side), `Ui_Radial_Gradient` (to `color`, `reach` from the center: a rarity glow), `Ui_Rays`
-  (`count`, `turn`, `speed`, `fade`), `Ui_Shine`, `Ui_Gradient_Sweep`, `Ui_Dissolve` and
-  `Ui_Radial_Wipe`. An `Image` takes `shadow`, `radius`, `stroke` and `program` as a `Box` does. A
-  `Scroll` draws its bar `bar` wide, `knob` (`mark` under the pointer) over `track`, with `radius`.
+- `program` colors a fill or image with up to four `program_values` (no defaults). See
+  [display effects](display-effects.md). Other programs include `Ui_Slant` (`lean`), `Ui_Polygon`
+  (`sides`, `turn`, e.g. 6 and 0.0833 for a flat hexagon), `Ui_Radial_Gradient` (`color`, `reach`),
+  `Ui_Rays` (`count`, `turn`, `speed`, `fade`), `Ui_Shine`, `Ui_Gradient_Sweep`, `Ui_Dissolve`
+  and `Ui_Radial_Wipe`. An `Image` takes `shadow`, `radius`, `stroke` and `program` as a `Box` does.
+  A `Scroll` draws its bar `bar` wide, `knob` (`mark` under the pointer) over `track`, with
+  `radius`.
 - States merge per field in order from `selected` through `hover`, `focus` (keys or gamepad),
   `over`, `pressed` and `disabled`. A state can inherit with `"focus":{"extends":"hover"}`.
   If `selected` sets `fill` and `color`, a later fill keeps that color. `mirai ui check` warns

@@ -649,6 +649,21 @@ float4 evaluate(Mirai_Ui_Context ctx,Parameters p) {
         builtin,listed:=program_named(catalog,name)
         testing.expectf(t,listed && builtin.domain==.Ui && builtin.size<=16,"%s is a built-in ui program of at most four floats",name)
     }
+    for c in ([]struct{name:string,keys:[4]string,low,high:[4]f64}{
+        {"Ui_Phosphor",{"strength","lines","glow","vignette"},{0,1,0,0},{1,1024,1,1}},
+        {"Ui_Signal_Noise",{"intensity","rate","grain","jitter"},{0,0,0.5,0},{1,60,32,1}},
+        {"Ui_Frosted_Glass",{"sheen","frost","rim","width"},{0,0,0,0.5},{1,1,1,32}},
+        {"Ui_Hologram",{"reveal","scatter","cell","highlight"},{0,0,0.5,0},{1,1,64,1}},
+    }) {
+        preset,listed:=program_named(catalog,c.name)
+        if !testing.expectf(t,listed && preset.domain==.Ui && preset.size==16 &&
+                            len(preset.parameters)==4,"%s needs four floats",c.name) {continue}
+        for p,i in preset.parameters {
+            testing.expectf(t,p.name==c.keys[i] && p.kind==.Float && p.components==1 &&
+                            int(p.offset)==i*4 && p.min==c.low[i] && p.max==c.high[i],
+                            "%s parameter %d: %s",c.name,i,p.name)
+        }
+    }
     read :: proc(f:^Programs_Fixture,name:string) -> string {
         bytes,_:=os.read_entire_file(path_join(f.output,"include",name,allocator=context.temp_allocator),context.temp_allocator)
         return string(bytes)

@@ -167,11 +167,9 @@ node_bindings_allowed :: proc "contextless" (kind:Node_Kind) -> Bindings {
     if kind==.Component {return ~Bindings{}}
     allowed:=Bindings{.Visible,.Selected,.Disabled,.Tint,.Variant,.Watch}
     #partial switch kind {
-    case .Box:
+    case .Box,.Image:
         allowed+={.Image,.Value}
     case .Scroll,.Tooltip,.Modal,.Context_Menu,.Radial:
-        allowed+={.Image}
-    case .Image:
         allowed+={.Image}
     case .Prompt:
         allowed+={.Action}

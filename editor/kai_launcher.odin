@@ -19,7 +19,7 @@ import "mirai:ui"
 // view in place of the list, so a machine with no project names itself, joins
 // its org with an invite or makes one.
 
-// Team, in place of the list: where pulls go, then the Team view.
+// Team replaces the project list.
 projects_team_build :: proc(s:^Session,width:f32) {
     p:=s.projects
     ctx:=s.gui.ctx
@@ -28,12 +28,11 @@ projects_team_build :: proc(s:^Session,width:f32) {
     t:=s.kai.team
     if t==nil {return}
     t.width=width
-    projects_location_build(s)
     if ui.scroll_area(ctx,ui.id(ctx,"projects_team_view"),&p.scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=2}) {kai_team_build(s,true)}
 }
 
 // Where pulls go, with Change.
-@(private="file")
+@(private)
 projects_location_build :: proc(s:^Session) {
     p:=s.projects
     ctx:=s.gui.ctx

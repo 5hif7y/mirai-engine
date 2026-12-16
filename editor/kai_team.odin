@@ -128,6 +128,7 @@ Kai_Team_Status :: enum u8 {
 }
 
 Kai_Team :: struct {
+    account:Account_View,
     team:remote.Team,
     status:Kai_Team_Status,
     why:[KAI_TEXT]u8,      // why the state does not open
@@ -186,6 +187,9 @@ kai_team_open :: proc(s:^Session,retry:=false) {
         device:=vcs.host_name(host[:])
         if cut:=strings.index_byte(device,'.');cut>0 {device=device[:cut]}
         t.fields.device_length=copy(t.fields.device[:],device)
+    } else {
+        t.fields.name_length=copy(t.fields.name[:],t.team.name)
+        t.fields.device_length=copy(t.fields.device[:],t.team.device)
     }
     kai_watch_start(&t.watch,&s.store)
     kai_team_read(s)
@@ -195,6 +199,10 @@ kai_team_close :: proc(s:^Session) {
     k:=s.kai
     if k==nil || k.team==nil {return}
     t:=k.team
+    account_task_free(t.account.task)
+    account_task_free(t.account.view)
+    account_task_free(t.account.reply)
+    account_task_free(t.account.codes)
     sync.atomic_store(&t.job.cancel,true)
     kai_job_end(&t.job)
     kai_job_clear(&t.job)
@@ -214,6 +222,7 @@ kai_team_poll :: proc(s:^Session) {
     if s.kai==nil {return}
     t:=s.kai.team
     if t==nil || t.status==.Closed {return}
+    account_poll(s,t)
     kai_job_poll(s)
     kai_request_poll(s)
     moved:=sync.atomic_load(&t.watch.moved)
@@ -228,6 +237,7 @@ kai_team_refresh :: proc(s:^Session) {
     if s.kai!=nil {
         kai_team_open(s,retry=true)
         if t:=s.kai.team;t!=nil && t.status!=.Closed {
+            t.account.refresh=true
             kai_watch_ask(&t.watch)
             kai_team_read(s)
         }

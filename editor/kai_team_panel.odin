@@ -174,7 +174,7 @@ kai_team_build :: proc(s:^Session,launcher:=false) {
         return
     }
     v:=&t.view
-    if t.team.name=="" {
+    if !launcher && t.team.name=="" {
         kai_head(ctx,"THIS MACHINE",-1)
         kai_profile_fields(s)
         return
@@ -346,14 +346,33 @@ kai_progress_build :: proc(ctx:^ui.Context,j:^Kai_Job,width:ui.Size) {
     }
 }
 
-// Launcher Team view: this machine and the job, the org cards with New
-// organization and Join, or the detail of one org.
+// A new machine supplies its names as part of the first create or join.
+@(private)
+kai_onboard :: proc(s:^Session) -> bool {
+    t:=s.kai.team
+    if t.team.name!="" {return true}
+    f:=&t.fields
+    name:=kai_typed(f.name[:],f.name_length)
+    device:=kai_typed(f.device[:],f.device_length)
+    if !vcs.name_valid(name) || !vcs.name_valid(device) {
+        notify(s,"Enter your name and device name")
+        return false
+    }
+    return command_call(s,"kai.org",fmt.tprintf(`{{"name":%s,"device":%s}}`,
+                                               kai_quote(name),kai_quote(device)))
+}
+
+// Launcher Team view: organizations, account and friends, or the detail of one org.
 @(private)
 kai_team_launcher_build :: proc(s:^Session) {
     ctx:=s.gui.ctx
     t:=s.kai.team
     v:=&t.view
     f:=&t.fields
+    if t.account.codes!=nil && t.account.codes.ticket==0 {
+        account_codes_build(s,&t.account)
+        return
+    }
     if org,ok:=&t.screen.(Kai_Team_Org);ok {
         selected:=-1
         for o,i in v.orgs {
@@ -365,6 +384,7 @@ kai_team_launcher_build :: proc(s:^Session) {
                     kai_team_screen_set(s,Kai_Team_Cards{})
                 }
             }
+            kai_profile_build(s)
             kai_org_build(s,selected,true)
             return
         }
@@ -372,12 +392,6 @@ kai_team_launcher_build :: proc(s:^Session) {
     }
     cards:=&t.screen.(Kai_Team_Cards)
 
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=4,padding={12,8,12,10},fill=ui.tone(ctx,"well"),stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
-        kai_profile_build(s)
-        kai_job_build(s,false)
-    }
-
-    ui.spacer(ctx,0,6)
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_y=.Center}) {
         ui.label(ctx,"ORGANIZATIONS",ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"),font=ui.FONT_SEMIBOLD)
         ui.spacer(ctx)
@@ -389,16 +403,34 @@ kai_team_launcher_build :: proc(s:^Session) {
         }
     }
 
+    kai_job_build(s,false)
+    if cards.open!=.None && t.team.name=="" {
+        kai_field(ctx,"kai_name",f.name[:],&f.name_length,"Your name")
+        kai_field(ctx,"kai_device",f.device[:],&f.device_length,"Device name")
+    }
     if cards.open==.New_Org {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=8,padding=ui.padding_all(12),fill=ui.tone(ctx,"raised"),stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
             kai_field(ctx,"kai_org_name",f.org[:],&f.org_length,"Organization name")
-            kai_field(ctx,"kai_org_server",f.server[:],&f.server_length,"Server, host:port#key as mirai kai serve prints it")
-            kai_field(ctx,"kai_org_operator",f.operator[:],&f.operator_length,"Operator secret of the server (optional)",password=true)
+            if v.default_server!="" && kai_action(ctx,"custom_server","Server options","ghost","") {
+                t.account.custom=!t.account.custom
+                if !t.account.custom {
+                    f.server_length=copy(f.server[:],v.default_server)
+                    f.operator,f.operator_length={},0
+                    t.account.refresh=true
+                }
+            }
+            if t.account.custom || v.default_server=="" {
+                kai_field(ctx,"kai_org_server",f.server[:],&f.server_length,
+                          "Server (host:port#key)")
+                kai_field(ctx,"kai_org_operator",f.operator[:],&f.operator_length,
+                          "Operator secret (optional)",password=true)
+            }
             org,server,operator:=kai_typed(f.org[:],f.org_length),kai_typed(f.server[:],f.server_length),kai_typed(f.operator[:],f.operator_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
                 if ui.button(ctx,ui.id(ctx,"kai_org_new",0),{label="Create",variant="accent",height=28,center=true,disabled=org=="" || server=="",tip=org=="" || server==""?"Name the org and give its server":""}).clicked {
+                    if !kai_onboard(s) {return}
                     kai_ask(s,"kai.org",`{{"new":%s,"server":%s,"operator":%s}}`,kai_quote(org),kai_quote(server),kai_quote(operator))
-                    f.operator_length=0
+                    f.operator,f.operator_length={},0
                     f.org_length=0
                     cards.open=.None
                 }
@@ -410,12 +442,13 @@ kai_team_launcher_build :: proc(s:^Session) {
         }
     } else if cards.open==.Join_Org {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=8,padding=ui.padding_all(12),fill=ui.tone(ctx,"raised"),stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
+            kai_line(ctx,"Team invitations grant project rights.")
             kai_field(ctx,"kai_invite_in",f.invite[:],&f.invite_length,"Paste an invite")
             invite:=kai_typed(f.invite[:],f.invite_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
                 if ui.button(ctx,ui.id(ctx,"kai_join",0),{label="Join",variant="accent",height=28,center=true,disabled=invite==""}).clicked {
                     // Joined, the view opens its org (kai_request_poll).
-                    if message:=kai_request_start(s,{kind=.Join,text=invite},0);message!="" {notify(s,fmt.tprintf("Kai: %s",message))}
+                    if kai_onboard(s) {kai_ask(s,"kai.join",`{{"invite":%s}}`,kai_quote(invite))}
                 }
                 if ui.button(ctx,ui.id(ctx,"kai_join_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {
                     f.invite_length=0
@@ -425,6 +458,13 @@ kai_team_launcher_build :: proc(s:^Session) {
         }
     }
 
+    if cards.open==.None {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,
+           padding=ui.padding_all(12),fill=ui.tone(ctx,"well"),radius=8}) {
+            account_build(s)
+        }
+    }
+    if s.projects!=nil {projects_location_build(s)}
     needle:=""
     if s.projects!=nil && s.projects.search_length>0 {
         needle=strings.to_lower(strings.trim_space(string(s.projects.search[:s.projects.search_length])),context.temp_allocator)
@@ -434,8 +474,9 @@ kai_team_launcher_build :: proc(s:^Session) {
         if needle!="" && !strings.contains(strings.to_lower(o.name,context.temp_allocator),needle) {continue}
         append(&shown,i)
     }
+    if len(v.orgs)==0 {return}
     if len(shown)==0 {
-        empty:="No organizations match the search." if needle!="" else "No organizations yet. Create one or join with an invite."
+        empty:="No organizations match the search."
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(88),align_x=.Center,align_y=.Center}) {
             ui.label(ctx,empty,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
         }

@@ -89,9 +89,12 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 - Public publishing builds in Release mode. Supplied packages warn that the mode is unverified.
 - Use `--shipped DIR` for the native build and repeat `--shipped TARGET=DIR` for other builds
   (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). One signature covers all platforms.
-  `--play-service host:port` adds the pinned Play endpoint and both IDs to each signed package.
+  Each package includes `mirai.play` with both IDs and the pinned Play endpoint. Publishing
+  uses `--play-service host:port`, then `MIRAI_PLAY_SERVICE`, then the Kai host on TCP 7351.
 - `mirai release play` verifies the selected build and passes `--saves-dir <dir>` to the
   player. All installed versions of a game share the same saves outside the version folders.
+  A failed fingerprint triggers a fresh verified download. The previous directory stays in
+  `releases/recovered-*/<release_id>` for manual recovery.
 - `mirai account me` lists devices and pending approvals. The account principal owns releases
   across paired and recovered devices. Each device signs with its own key. Unbound pilot
   devices use a principal derived from that key.

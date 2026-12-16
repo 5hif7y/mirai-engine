@@ -344,13 +344,11 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     crypto.rand_bytes(m.release_id[:])
     base.text_set(m.engine_version[:],project.ENGINE_VERSION)
     state.last_release_id=release_hex(m.release_id[:])
-    state.sources,state.play={},""
-    if p.play_service!="" {
-        _,key,ok:=kai.server_parse(state.server)
-        if !ok || !wire.play_service_valid(p.play_service) {return "Invalid Play endpoint"}
-        state.play=fmt.tprintf("%s\n%s\n%s#%s\n",state.game_id,state.last_release_id,
-                               p.play_service,release_hex(key[:]))
-    }
+    state.sources={}
+    service,key,valid:=build.release_play_endpoint(state.server,p.play_service)
+    if !valid {return "Invalid Play endpoint"}
+    state.play=fmt.tprintf("%s\n%s\n%s#%s\n",state.game_id,state.last_release_id,
+                           service,release_hex(key[:]))
     archives:[3]string
     folders:=p.additional
     folders[build.release_target()]=shipped

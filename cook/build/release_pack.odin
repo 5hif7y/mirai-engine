@@ -167,7 +167,11 @@ release_build :: proc(
         wanted=strings.concatenate({name,windows?".exe":""},a)
     }
     header:=Release_Header{RELEASE_MAGIC,1,u32le(len(files)),0}
-    for f,i in files {
+    for &f,i in files {
+        // A Windows staging directory cannot carry the Unix entry's execute bit.
+        when ODIN_OS==.Windows {
+            if !windows {f.record.executable=u16le(f.name==wanted)}
+        }
         if f.name==wanted && f.record.executable==1 {
             header.entry=u32le(i)
             info.entry_path=f.name

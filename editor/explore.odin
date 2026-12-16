@@ -12,6 +12,7 @@ import "mirai:cook/shaders"
 import "mirai:cook/textures"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
+import wire "mirai:net"
 import "mirai:std/subprocess"
 import "mirai:ui"
 
@@ -50,20 +51,27 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
     key:vcs.Key
     if json.unmarshal(data,&catalog,allocator=a)!=nil ||
        !vcs.hex_parse(catalog.key,key[:]) || key=={} {return bad}
-    server:=fmt.tprintf("kai.mirai.net.ar:7350#%s",catalog.key)
+    server:=q.params.server
+    if server=="" {
+        server=vcs.server_text("kai.mirai.net.ar:7350",key,a)
+    } else if _,pinned,ok:=vcs.server_parse(server);!ok || pinned!=key {
+        return "Catalog key does not match the server in Team."
+    }
     rows,e:=make([]Explore_Game,len(catalog.games),a)
     if e!=nil {return "Not enough memory to open the catalog."}
     root:=build.release_default_root()
     targets:=vcs.RELEASE_TARGETS
-    for game,i in catalog.games {
+    n:=0
+    games: for game in catalog.games {
         id:vcs.Game_Id
         release:vcs.Release_Id
         publisher:vcs.Principal_Id
         if !vcs.hex_parse(game.game_id,id[:]) || id=={} ||
            !vcs.hex_parse(game.release_id,release[:]) || release=={} ||
            !vcs.hex_parse(game.publisher,publisher[:]) || publisher=={} ||
-           len(game.artifacts)==0 || len(game.artifacts)>3 {return bad}
-        row:=&rows[i]
+           len(game.artifacts)==0 || len(game.artifacts)>len(targets) {continue}
+        row:=&rows[n]
+        row^={}
         row.params={server=server,game_id=game.game_id,release_id=game.release_id,
                     user_id=game.publisher}
         if root!="" {
@@ -72,7 +80,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
         }
         size:i64
         for item in game.artifacts {
-            if item.entry=="" || item.size<=0 || item.size>vcs.RELEASE_BYTES_MAX {return bad}
+            if item.entry=="" || item.size<=0 || item.size>vcs.RELEASE_BYTES_MAX {continue games}
             found:=false
             for name,target in targets {
                 if name==item.target && target not_in row.platforms {
@@ -81,7 +89,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
                     break
                 }
             }
-            if !found {return bad}
+            if !found {continue games}
             if row.title=="" {row.title=strings.trim_suffix(item.entry,".exe")}
             if item.target==targets[build.release_target()] {
                 row.title=strings.trim_suffix(item.entry,".exe")
@@ -92,17 +100,39 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
         if handle,ok:=vcs.account_handle(game.handle);ok {row.author=fmt.tprintf("@%s",handle)}
         else {row.author="Unlinked publisher"}
         explore_image(row,game.thumbnail)
+        n+=1
     }
-    q.games=rows
+    if n==0 && len(catalog.games)>0 {return bad}
+    q.games=rows[:n]
     return ""
+}
+
+@(private)
+explore_url :: proc(server,service:string) -> string {
+    official :: "https://mirai.net.ar/api/v1/games"
+    if server=="" {return official}
+    address,_,ok:=vcs.server_parse(server)
+    if !ok || !wire.play_service_valid(address) {return ""}
+    if service=="" {
+        host:=address[:strings.last_index_byte(address,':')]
+        if host=="kai.mirai.net.ar" {return official}
+        return fmt.tprintf("https://%s/api/v1/games",host)
+    }
+    if !wire.play_service_valid(service) {return ""}
+    host:=service[:strings.last_index_byte(service,':')]
+    local:=host=="127.0.0.1" || host=="[::1]" || host=="localhost"
+    return fmt.tprintf("%s://%s/api/v1/games",local?"http":"https",service)
 }
 
 @(private)
 explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if q.method=="explore.list" {
+        service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",context.temp_allocator)
+        url:=explore_url(q.params.server,service)
+        if url=="" {return "Check the server in Team and the catalog address."}
         r,data,_,e:=subprocess.exec({command={shaders.system_tool("curl"),"-q","--fail",
-            "--silent","--max-time","15","--max-filesize","4194304",
-            "https://mirai.net.ar/api/v1/games"}},context.temp_allocator)
+            "--silent","--globoff","--max-time","15","--max-filesize","4194304",url}},
+            context.temp_allocator)
         if e!=nil || r.exit_code!=0 {return "Cannot load public games. Try Refresh."}
         return explore_read(q,data)
     }
@@ -139,7 +169,7 @@ projects_explore :: proc(s:^Session,width:f32) {
     t:=s.kai.team
     a:=&t.account
     if explore_take_request(s.projects,a.task!=nil) {
-        if why:=account_start(t,"explore.list",{},0);why!="" {notify(s,why)}
+        a.catalog_problem=account_start(t,"explore.list",{server=account_server(t)},0)
     }
     if ui.scroll_area(ctx,ui.id(ctx,"explore"),&s.projects.scroll,
        {width=ui.GROW,height=ui.GROW,direction=.Column,gap=8}) {
@@ -150,6 +180,7 @@ projects_explore :: proc(s:^Session,width:f32) {
             return
         }
         q:=a.catalog
+        if a.catalog_problem!="" {kai_line(ctx,a.catalog_problem,"danger");return}
         if q==nil {return}
         if q.why!="" {kai_line(ctx,q.why,"danger");return}
         if len(q.games)==0 {kai_line(ctx,"No public games yet.")}

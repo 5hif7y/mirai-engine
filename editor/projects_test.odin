@@ -775,6 +775,19 @@ explore_catalog_rows :: proc(t:^testing.T) {
     testing.expect_value(t,q.games[0].available,ODIN_OS==.Windows)
     testing.expect_value(t,q.games[0].params.release_id,key)
     testing.expect(t,explore_read(&q,transmute([]u8)input[:len(input)-2])!="")
+    server:=fmt.tprintf("hub.example:7350#%s%s",key,key)
+    q.params.server=server
+    bad:=fmt.tprintf(`{{"game_id":"%s","release_id":"%s","publisher":"%s","artifacts":[
+        {{"target":"future","entry":"Other","size":5}}]}},`,key,key,key)
+    mixed,_:=strings.replace(input,`"games":[`,strings.concatenate({`"games":[`,bad},
+        context.temp_allocator),1,context.temp_allocator)
+    testing.expect_value(t,explore_read(&q,transmute([]u8)mixed),"")
+    testing.expect(t,len(q.games)==1 && q.games[0].params.server==server && q.games[0].title=="Pilot")
+    q.params.server=vcs.server_text("other.example:7350",{0=1},context.temp_allocator)
+    testing.expect(t,explore_read(&q,transmute([]u8)input)!="")
+    testing.expect_value(t,explore_url(server,""),"https://hub.example/api/v1/games")
+    testing.expect_value(t,explore_url(server,"127.0.0.1:8090"),"http://127.0.0.1:8090/api/v1/games")
+    testing.expect_value(t,explore_url(server,"bad/path:80"),"")
 }
 
 @(test)

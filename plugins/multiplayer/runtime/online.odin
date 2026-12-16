@@ -103,9 +103,8 @@ join_read :: proc(w:^Open_Request) -> (code:wire.Play_Join_Code,ok:bool) {
     }
     if w.host_online {return code,service!=""}
     join,decoded:=wire.play_code_decode(strings.trim_space(base.text_get(w.match_join[:])))
-    if !decoded || service!="" && (join.service!=code.service || join.hub_key!=code.hub_key) {
-        return {},false
-    }
+    if !decoded || service!="" && join.hub_key!=code.hub_key {return {},false}
+    if service!="" {join.service=code.service}
     return join,true
 }
 

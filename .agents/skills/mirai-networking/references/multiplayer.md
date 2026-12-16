@@ -166,7 +166,8 @@ The launcher uses `mirai-play/2` Inspect to confirm an open public match and fet
 and match IDs without disclosing routes or reserving a ticket. It downloads the target of
 that signed release only after confirmation. Play Join checks admission again. Code copying
 is explicit. A friend invitation stores only the token, so the launcher reconstructs the
-full join code using its pinned server. See
+full join code using its pinned server. An alias in a pasted code is accepted for the same
+hub key. The launcher and the game each dial their own configured address. See
 [deployment](../../mirai-kai/references/server.md#deployment).
 
 ## Scene change

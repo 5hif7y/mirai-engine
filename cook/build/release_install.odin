@@ -6,6 +6,7 @@ import "core:strings"
 import ka "mirai:cook/kai"
 import "mirai:kai"
 import "mirai:kai/remote"
+import wire "mirai:net"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
@@ -14,6 +15,17 @@ release_target :: proc() -> kai.Release_Target {
     when ODIN_OS==.Windows {return .Windows_X86_64}
     else when ODIN_OS==.Darwin {return .Darwin_Arm64}
     else {return .Linux_X86_64}
+}
+
+// Publishing and joining use the same endpoint unless the publisher supplies one.
+release_play_endpoint :: proc(server:string,service:="") -> (string,kai.Key,bool) {
+    address,key,ok:=kai.server_parse(server)
+    port:=strings.last_index_byte(address,':')
+    if !ok || port<=0 || key=={} {return "",{},false}
+    endpoint:=service
+    if endpoint=="" {endpoint,_=os.lookup_env("MIRAI_PLAY_SERVICE",context.temp_allocator)}
+    if endpoint=="" {endpoint=fmt.tprintf("%s:7351",address[:port])}
+    return endpoint,key,wire.play_service_valid(endpoint)
 }
 
 Release_Install :: struct {
@@ -50,23 +62,48 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
     entry:=base.text_get(item.entry[:])
     expected:=blake3.Hash(item.digest)
     if item.archive_hash!=item.digest {return {},"Manifest archive digest mismatch"}
-    if _,e:=os.lstat(dir,a);e==.Not_Exist {
-        if os.make_directory_all(root)!=nil && !os.is_dir(root) {return {},"Cannot create install root"}
-        stage,se:=os.make_directory_temp(root,"download-*",a)
+    info,stat:=os.lstat(dir,a)
+    if stat!=.Not_Exist && (stat!=nil || info.type!=.Directory) {
+        return {},"Cannot access the installed game directory."
+    }
+    repair:=stat==nil
+    verified:=false
+    if repair {
+        digest,ok:=release_inputs_fingerprint(dir,entry)
+        verified=ok && digest==expected
+    }
+    if !verified {
+        parent:=os.dir(dir)
+        if os.make_directory_all(parent)!=nil && !os.is_dir(parent) {return {},"Cannot create install root"}
+        stage,se:=os.make_directory_temp(parent,".download-*",a)
         if se!=nil {return {},"Cannot stage game archive"}
         defer os.remove_all(stage)
         archive:=project.path(stage,"game.mrel",allocator=a)
         if err:=remote.release_download_to_file(l,m,target,archive,kai.RELEASE_BYTES_MAX);
            err!=.None {return {},kai.error_text(err)}
-        if verify:=release_verify_archive(archive,expected);verify!=.None {
-            return {},fmt.tprintf("Archive verification failed: %v",verify)
-        }
-        if extract:=release_extract_safe(archive,expected,dir,i64(item.size),1000000);
+        fresh:=project.path(stage,"verified",allocator=a)
+        if extract:=release_extract_safe(archive,expected,fresh,i64(item.size),1000000);
            extract!=.None {return {},fmt.tprintf("Cannot install game: %v",extract)}
-    }
-    // Recreate the exact signed stream, including the executable bit and entry index.
-    if digest,ok:=release_inputs_fingerprint(dir,entry);!ok || digest!=expected {
-        return {},fmt.tprintf("Installed files failed verification. Move %s aside and retry.",dir)
+        if digest,ok:=release_inputs_fingerprint(fresh,entry);!ok || digest!=expected {
+            return {},"Downloaded files failed verification."
+        }
+        // Keep unexpected local files outside the executable tree, even if the swap fails.
+        backup:=""
+        if repair {
+            folder,e:=os.make_directory_temp(parent,"recovered-*",a)
+            if e!=nil {return {},"Cannot preserve the previous installation."}
+            backup=project.path(folder,r.release_id,allocator=a)
+            if os.rename(dir,backup)!=nil {
+                os.remove(folder)
+                return {},"Cannot move the previous installation. Close the game and retry."
+            }
+        }
+        if os.rename(fresh,dir)!=nil {
+            if repair && os.rename(backup,dir)!=nil {
+                return {},fmt.tprintf("Cannot replace the game. Original files saved at %s.",backup)
+            }
+            return {},"Cannot finish the installation. Try again."
+        }
     }
     if os.make_directory_all(saves)!=nil && !os.is_dir(saves) {return {},"Cannot create saves folder"}
     r.installed_dir,r.saves_dir=dir,saves

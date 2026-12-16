@@ -18,22 +18,26 @@ import "mirai:ui"
 
 // A friend supplies only a token. The configured Kai server owns the endpoint and pin.
 match_code :: proc(server,token:string) -> string {
-    address,key,ok:=vcs.server_parse(server)
-    port:=strings.last_index_byte(address,':')
-    if !ok || port<=0 {return ""}
-    service,_:=os.lookup_env("MIRAI_PLAY_SERVICE",context.temp_allocator)
-    if service=="" {service=fmt.tprintf("%s:7351",address[:port])}
+    service,key,ok:=build.release_play_endpoint(server)
+    if !ok {return ""}
     c:=wire.Play_Join_Code{hub_key=wire.Key(key)}
     if !base.text_set(c.service[:],service) || !vcs.hex_parse(token,c.token[:]) {return ""}
     return wire.play_code_encode(c,context.temp_allocator)
 }
 
-match_resolve :: proc(server,text:string) -> (p:wire.Play_Preview,why:string) {
+match_endpoint :: proc(server,text:string) -> (wire.Play_Join_Code,string) {
     code,valid:=wire.play_code_decode(text)
     if !valid {return {},"Invalid join code. Copy it from the host again."}
-    if match_code(server,ka.hex(code.token[:]))!=text {
+    service,key,ok:=build.release_play_endpoint(server)
+    if !ok || code.hub_key!=wire.Key(key) || !base.text_set(code.service[:],service) {
         return {},"Code belongs to another Play service. Check the server in Team."
     }
+    return code,""
+}
+
+match_resolve :: proc(server,text:string) -> (p:wire.Play_Preview,why:string) {
+    code,problem:=match_endpoint(server,text)
+    if problem!="" {return {},problem}
     a,b,_:=net.resolve(base.text_get(code.service[:]))
     for ep in ([2]net.Endpoint{a,b}) {
         if ep.address==nil {continue}

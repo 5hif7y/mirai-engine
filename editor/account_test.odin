@@ -12,6 +12,7 @@ import vcs "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
 
@@ -301,6 +302,10 @@ friend_tokens_copy_as_play_codes :: proc(t:^testing.T) {
     text:=match_code(server,ka.hex(token[:]))
     code,ok:=wire.play_code_decode(text)
     testing.expect(t,ok && code.token==token && code.hub_key==wire.Key(hub))
+    alias:=code
+    base.text_set(alias.service[:],"example.org:9000")
+    pinned,problem:=match_endpoint(server,wire.play_code_encode(alias,context.temp_allocator))
+    testing.expect(t,problem=="" && pinned==code)
     hub[0]+=1
     other:=vcs.server_text("127.0.0.1:7350",hub,context.temp_allocator)
     _,why:=match_resolve(other,text)

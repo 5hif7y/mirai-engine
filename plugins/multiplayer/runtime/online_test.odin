@@ -46,7 +46,12 @@ guest_name_is_cosmetic :: proc(t:^testing.T) {
     testing.expect(t,online_flags(&w,&launch) && host.launch_untaken(&launch)=="")
     code,ok:=join_read(&w)
     testing.expect(t,ok && code==input && base.text_get(w.account_identity[:])=="device.key")
-    w.play_service[0]='x'
+    base.text_set(w.play_service[:],fmt.tprintf("127.0.0.1:7351#%s",hex_text(input.hub_key)))
+    alias,accepted:=join_read(&w)
+    testing.expect(t,accepted && base.text_get(alias.service[:])=="127.0.0.1:7351" &&
+                     alias.token==input.token && alias.hub_key==input.hub_key)
+    input.hub_key[0]+=1
+    base.text_set(w.match_join[:],wire.play_code_encode(input,context.temp_allocator))
     _,mismatch:=join_read(&w)
     testing.expect(t,!mismatch)
     s:=Net_Session{wanted=w}

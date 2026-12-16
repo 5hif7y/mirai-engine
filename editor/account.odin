@@ -15,6 +15,7 @@ ACCOUNT_LOSS :: "Losing all approved devices and recovery codes loses your accou
 
 Account_View :: struct {
     task,view,reply,codes,match,catalog:^Account_Task,
+    catalog_problem:string,
     visible,refresh,custom,edit_name:bool,
     section,mode:int,
     handle,friend:[vcs.HANDLE_MAX+1]u8,

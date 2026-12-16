@@ -201,8 +201,13 @@ Append these arguments to the existing service, replacing both placeholders.
 
 Allow inbound TCP 7351 and retain TCP and UDP 7350. Use only the approved device's public
 Ed25519 key from its account device list. Leave unrestricted releases and relay disabled.
-No HTTP listener is needed for the native launcher. Restart the service and confirm that
-a second, unlisted device cannot upload. Use a disposable public build to test before
+Explore also needs the catalog at `GET /api/v1/games`. Serve it over HTTPS on the Kai hostname
+or set `MIRAI_CATALOG_SERVICE=HOST:PORT` with a pinned Kai server. An explicit loopback service
+uses HTTP for local tests. The official launcher defaults to the catalog on `mirai.net.ar`.
+The catalog key must match any configured Kai pin. Match coordination uses native TCP.
+
+Restart the service and confirm that a second, unlisted device cannot upload.
+Use a disposable public build to test before
 publishing game content. Removing these arguments and restarting disables new uploads and
 Play coordination. Existing public releases remain public.
 

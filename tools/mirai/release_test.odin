@@ -47,6 +47,11 @@ release_local_game :: proc(t:^testing.T) {
     }
     first:=run(t,owner,machine,"publish","--shipped",ship,"--server",server,"--visibility","public")
     if !testing.expect(t,len(first.game_id)==32 && first.can_play) {return}
+    initial:=run(t,owner,machine,"play","--install-root",install,"--no-launch")
+    first_meta,read_err:=os.read_entire_file(project.path(initial.installed_dir,"mirai.play",allocator=a),a)
+    endpoint,key,configured:=build.release_play_endpoint(server)
+    testing.expect(t,configured && read_err==nil && string(first_meta)==fmt.tprintf(
+        "%s\n%s\n%s#%s\n",first.game_id,first.release_id,endpoint,release_hex(key[:])))
     status:=run(t,owner,machine,"status")
     testing.expect(t,status.action=="Play Build" && !status.update_needed)
     bindings:=project.path(owner,"game","shaders",allocator=a)
@@ -75,7 +80,7 @@ release_local_game :: proc(t:^testing.T) {
         testing.expect(t,!ok)
     }
     second:=run(t,owner,machine,"publish","--shipped",extra,"--shipped",ship,
-                "--play-service","127.0.0.1:7351")
+                "--play-service","localhost:9123")
     testing.expect(t,second.game_id==first.game_id && second.release_id!=first.release_id)
     testing.expect(t,!second.update_needed && !os.exists(project.path(ship,"mirai.play",allocator=a)))
     testing.expect(t,os.write_entire_file(entry,"new",os.perm(0o755))==nil)
@@ -85,7 +90,7 @@ release_local_game :: proc(t:^testing.T) {
     if !testing.expect(t,play.release_id==second.release_id && os.is_dir(play.saves_dir)) {return}
     meta,err:=os.read_entire_file(project.path(play.installed_dir,"mirai.play",allocator=a),a)
     _,pin,_:=kai.server_parse(server)
-    expected:=fmt.tprintf("%s\n%s\n127.0.0.1:7351#%s\n",second.game_id,second.release_id,
+    expected:=fmt.tprintf("%s\n%s\nlocalhost:9123#%s\n",second.game_id,second.release_id,
                           release_hex(pin[:]))
     testing.expect(t,err==nil && string(meta)==expected)
     installed:=project.path(play.installed_dir,exe,allocator=a)
@@ -94,8 +99,26 @@ release_local_game :: proc(t:^testing.T) {
     again:=run(t,owner,machine,"play","--install-root",install,"--no-launch")
     testing.expect_value(t,again.installed_dir,play.installed_dir)
     testing.expect(t,os.write_entire_file(installed,"tampered")==nil)
-    _,bad:=release_run("",owner,machine,"play",{install_root=install,no_launch=true})
-    testing.expect(t,bad!="")
+    save:=project.path(play.saves_dir,"progress",allocator=a)
+    testing.expect(t,os.write_entire_file(save,"keep")==nil)
+    repaired:=run(t,owner,machine,"play","--install-root",install,"--no-launch")
+    restored,re:=os.read_entire_file(installed,a)
+    testing.expect(t,restored!=nil && re==nil && string(restored)=="two" &&
+                     repaired.installed_dir==play.installed_dir)
+    extra_file:=project.path(play.installed_dir,".DS_Store",allocator=a)
+    testing.expect(t,os.write_entire_file(extra_file,"local")==nil)
+    run(t,owner,machine,"play","--install-root",install,"--no-launch")
+    progress,pe:=os.read_entire_file(save,a)
+    testing.expect(t,pe==nil && string(progress)=="keep" && !os.exists(extra_file))
+    preserved:=false
+    walker:=os.walker_create(install)
+    defer os.walker_destroy(&walker)
+    for f in os.walker_walk(&walker) {
+        if f.name!=".DS_Store" {continue}
+        old,err:=os.read_entire_file(f.fullpath,a)
+        preserved=err==nil && string(old)=="local"
+    }
+    testing.expect(t,preserved,"A repair preserves local files outside the signed installation")
     back:=run(t,owner,machine,"rollback",first.release_id)
     testing.expect(t,back.release_id==first.release_id && back.update_needed)
     list:=run(t,owner,machine,"list")

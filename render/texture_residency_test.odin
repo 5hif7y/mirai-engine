@@ -192,6 +192,65 @@ animated_ui_waits_only_for_new_streams :: proc(t: ^testing.T) {
 	}
 }
 
+// Frames that draw UI alone over a still scene (those an editor composes while
+// its UI animates) sample nothing of the scene: its textures stay shown with
+// their levels however long that lasts, even past the pool, while an image the
+// UI shows meanwhile is promoted at once, and the programs keep their turns.
+@(test)
+ui_frames_over_a_still_scene_keep_its_textures_and_promote_what_the_ui_shows :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	res := &r.textures.residency
+	defer delete(res.streams)
+	// A texture of the scene at its finest level, an image no frame showed yet, at its
+	// tail, and a texture nothing samples.
+	append(&res.streams, square_stream(1024, 0, 0), square_stream(1024, 3, 0, shown = false), square_stream(1024, 0, 0, shown = false))
+	r.textures.count = len(res.streams)
+	code :: proc(level: f32) -> u32 {return u32((level - TEXTURE_FEEDBACK_LOW) * TEXTURE_FEEDBACK_STEPS)}
+	scene, icon, idle := &res.streams[0], &res.streams[1], &res.streams[2]
+	// The pool holds what the frames sample and a tail more: what is unseen gives levels up.
+	room := scene.chain[0] + icon.chain[1] + idle.chain[3]
+	composed := Frame_Desc{ui_only = true}
+	testing.expect(t, feedback_covered(r, composed) && !feedback_covered(r, {}))
+	r.ui_only = true
+	testing.expect(t, !feedback_covered(r, composed), "a renderer of UI alone has no scene its frames leave out")
+	r.ui_only = false
+	textures_feedback_frame(res, {})
+	textures_feedback_take(res, {code(0 - 10), TEXTURE_FEEDBACK_NONE}, res.covered)
+	for frame in 0 ..< 2 * TEXTURE_FEEDBACK_FRAMES {
+		textures_feedback_frame(res, composed, feedback_covered(r, composed))
+		// Halfway the UI shows the image, two levels finer than it holds.
+		shown := frame >= TEXTURE_FEEDBACK_FRAMES
+		textures_feedback_take(res, {TEXTURE_FEEDBACK_NONE, code(1 - 10) if shown else TEXTURE_FEEDBACK_NONE}, res.covered)
+		texture_targets(res.streams[:], 4096, room)
+		if !testing.expectf(t, scene.shown && scene.target == 0, "frame %d: the texture of the scene went to level %d, shown %v", frame, scene.target, scene.shown) {return}
+		testing.expect_value(t, icon.shown, shown)
+	}
+	testing.expect_value(t, res.frames, 1)
+	testing.expect(t, icon.target == 1 && abs(icon.lod - 1) < 1e-3, "the image the UI shows asks for the level it is sampled at")
+	testing.expect_value(t, idle.target, 3)
+	// Frames that draw the scene without sampling it end windows, and it goes unseen.
+	for _ in 0 ..< 2 * TEXTURE_FEEDBACK_FRAMES {
+		textures_feedback_frame(res, {})
+		textures_feedback_take(res, {TEXTURE_FEEDBACK_NONE, code(1 - 10)}, res.covered)
+	}
+	texture_targets(res.streams[:], 4096, room)
+	testing.expect(t, !scene.shown && scene.target > 0 && icon.shown && icon.target == 1)
+	// Each program has its turn within TEXTURE_FEEDBACK_TURNS frames of the scene, whatever
+	// frames of UI alone come between them.
+	for gap in 1 ..= TEXTURE_FEEDBACK_TURNS {
+		turns: [TEXTURE_FEEDBACK_TURNS]int
+		res.recording = true
+		for at in 0 ..< TEXTURE_FEEDBACK_TURNS * (gap + 1) {
+			covered := at % (gap + 1) != 0
+			textures_feedback_frame(res, composed if covered else Frame_Desc{}, covered)
+			if covered {continue}
+			for &turn, program in turns {turn += int(textures_feedback_turn(r, u32(program)))}
+		}
+		for turn, program in turns {testing.expectf(t, turn == 1, "program %d recorded %d times with %d frames of UI between", program, turn, gap)}
+	}
+}
+
 // Only textures that need more levels are read, the farthest from their
 // target first, none while the textures take more than the pool; those being
 // read are left out. One that needs fewer gives them up alone.

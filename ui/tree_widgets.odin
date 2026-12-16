@@ -240,6 +240,8 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     tree_drop_target(ctx,b,node,index,node_id,item)
 }
 
+// radius carries the chamfers of the style as negative legs (style_corners): the procedure
+// hands it to draw_rounded_corners as it is to draw the shape of the style.
 @(private)
 tree_draw_node :: proc(node:^Node,style:^Node_Style,field:Bound,values:rawptr,item:i32) -> Draw_Node {
     data:[]u8

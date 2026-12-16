@@ -503,7 +503,7 @@ a_draw_node_hands_the_game_its_rectangle_its_style_and_the_bytes_it_binds :: pro
     testing.expect(t,ok)
     testing.expect(t,tree_init(&s.tree))
     defer tree_destroy(&s.tree)
-    style,_:=tree_style(&s.tree,{text={size=12,color={1,2,3,255}},fill={40,50,60,255},stroke={7,8,9,255},mark={10,20,30,255},track={4,4,4,255},knob={5,5,5,255},radius={3,3,3,3},stroke_width=2})
+    style,_:=tree_style(&s.tree,{text={size=12,color={1,2,3,255}},fill={40,50,60,255},stroke={7,8,9,255},mark={10,20,30,255},track={4,4,4,255},knob={5,5,5,255},radius={3,3,3,3},chamfer={0,5,0,0},stroke_width=2})
     root:=tree_node(&s.tree,-1,{kind=.Box,name="hud",clip=true,layout={width=fixed(200),height=fixed(100),direction=.Column}})
     tree_node(&s.tree,root,{kind=.Draw,name="map",draw="minimap",style=style,bind_value="Test.slots",layout={width=fixed(120),height=fixed(40)}})
     tree_node(&s.tree,root,{kind=.Draw,name="count",draw="count",bind_value="Test.used",layout={width=GROW,height=fixed(10)}})
@@ -543,7 +543,8 @@ a_draw_node_hands_the_game_its_rectangle_its_style_and_the_bytes_it_binds :: pro
     testing.expect_value(t,seen.last.rect,placed)
     testing.expect(t,placed.w==120 && placed.h==40)
     testing.expect(t,seen.last.fill==Color{40,50,60,255} && seen.last.stroke==Color{7,8,9,255} && seen.last.mark==Color{10,20,30,255} && seen.last.track==Color{4,4,4,255} && seen.last.knob==Color{5,5,5,255})
-    testing.expect(t,seen.last.text.size==12 && seen.last.radius==[4]f32{3,3,3,3} && seen.last.stroke_width==2 && seen.last.item==-1)
+    // A corner its style cuts comes as minus the leg of the cut, as draw_rounded_corners takes it.
+    testing.expect(t,seen.last.text.size==12 && seen.last.radius==[4]f32{3,-5,3,3} && seen.last.stroke_width==2 && seen.last.item==-1)
     testing.expect(t,seen.slots==[6]i32{10,11,12,13,14,15} && seen.sized,"The procedure reads the array the node binds, and not as a type of another size")
     testing.expect_value(t,seen.used,i32(4))
     testing.expect(t,seen.items==[6]i32{10,11,12,13,14,15},"Each element of a List draws with its own value and its item")

@@ -184,3 +184,59 @@ synced_rig_holds_an_initially_paused_master_until_resume :: proc(t:^testing.T) {
         }
     }
 }
+
+// A chain of followers is driven from its first master down within one tick, whatever the
+// order of their rows: the weapon that follows the arms that follow the body plays, seeks
+// and stops with the body, not a tick per link later. Rigs that follow each other in a
+// circle have no first one: they share a depth and each tick still drives them once.
+@(test)
+chained_synced_rigs_follow_the_first_master_in_its_tick_in_any_row_order :: proc(t:^testing.T) {
+    for order,at in ([][3]int{{0,1,2},{2,1,0},{1,2,0},{2,0,1}}) {
+        f:=new(Played_Fixture)
+        defer free(f)
+        defer played_fixture_free(f)
+        names:=[4]string{"synced-chain-0","synced-chain-1","synced-chain-2","synced-chain-3"}
+        if !played_fixture(t,f,names[at]) {return}
+        // chain[i] follows chain[i-1], the first of them the rig of the fixture.
+        chain:[3]core.Entity
+        for &e in chain {
+            e=core.create(&f.entities)
+            core.add(&f.transforms,e,core.TRANSFORM_IDENTITY)
+            core.add(&f.meshes,e,{mesh=f.mesh})
+            core.add(&f.animations,e,core.at(&f.animations,0))
+        }
+        for link in order {
+            core.add(&f.synced,chain[link],Synced_Rig{master=chain[link-1] if link>0 else f.rig,enabled=true})
+        }
+        test_world_settle(&f.w)
+        for link,row in order {
+            testing.expect_value(t,core.entity_at(&f.synced,row),chain[link])
+            testing.expect_value(t,synced_depth(core.read(&f.synced),row),link)
+        }
+        master:=play(&f.requests,f.rig,"Climb")
+        for tick in 1..=3 {
+            // The last tick seeks the master: every link lands where it does.
+            if tick==3 {play_at(&f.requests,f.rig,"Climb",.32,seek=true)}
+            played_tick(&f.w,&f.app)
+            want,_,active:=action_playing(core.ref(&f.actions),f.rig,"Climb")
+            testing.expect(t,active && (tick!=1 || abs(want-f.time.dt)<1e-5))
+            for e,link in chain {
+                now,_,following:=action_playing(core.ref(&f.actions),e,"Climb")
+                testing.expectf(t,following && abs(now-want)<1e-5,
+                    "rows %v, tick %d: link %d at %v, master at %v",order,tick,link,now,want)
+            }
+        }
+        if current,ok:=action_serial(core.ref(&f.actions),f.rig,"Climb");ok {master=current}
+        stop(&f.requests,f.rig,serial=master)
+        played_tick(&f.w,&f.app)
+        for e,link in chain {
+            _,following:=action_serial(core.ref(&f.actions),e,"Climb")
+            testing.expectf(t,!following,"rows %v: link %d plays on after the master stopped",order,link)
+        }
+        // The first link now follows the last: a circle, behind which nothing waits forever.
+        core.edit(&f.synced,chain[0]).master=chain[2]
+        for row in 0..<3 {testing.expect_value(t,synced_depth(core.read(&f.synced),row),2)}
+        play(&f.requests,chain[2],"Climb")
+        for _ in 0..<3 {played_tick(&f.w,&f.app)}
+    }
+}

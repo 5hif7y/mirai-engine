@@ -22,7 +22,8 @@ unchanged. Use a ratio when the maximum changes during play.
 
 Set `segments` on a linear bar or its style. The node wins. Zero and one give a continuous bar.
 Counts from 2 to 255 draw separate cells with a small gap. Only whole cells light up. With
-eight cells, a value of 0.49 lights three and 0.5 lights four. Radial gauges stay continuous.
+eight cells, a value of 0.49 lights three and 0.5 lights four. Any value above empty lights at
+least one cell, so only zero shows an empty bar. Radial gauges stay continuous.
 
 ```json
 {"kind":"Progress","width":240,"height":14,"segments":8,"bind_value":"Player.charge",

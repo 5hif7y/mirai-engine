@@ -1,6 +1,5 @@
 package hub
 
-import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:net"
@@ -12,87 +11,31 @@ import "core:thread"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
+import wire "mirai:net"
 import "mirai:std/base"
 
 @(private)
 Play_Http :: struct {
-    listener:net.TCP_Socket,
-    port:int,
-    accept:^thread.Thread,
-    jobs:[16]Http_Job,
+    using service:Service_Listener,
     lock:sync.Mutex,
     downloads:[8]Download_Job,
     reads:Rate_Table,
 }
 
 @(private)
-Http_Job :: struct {
-    sv:^Server,
-    socket:net.TCP_Socket,
-    ip:kai.Ip,
-    handed_off:bool,
-    worker:^thread.Thread,
-}
-
-@(private)
-public_play_valid :: proc(service:string) -> bool {
-    if len(service)>256 {return false}
-    for c in service {
-        if !(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' ||
-             c=='-' || c=='.' || c=='[' || c==']' || c==':') {return false}
-    }
-    name,port,ok:=net.split_port(service)
-    return ok && name!="" && port>0
-}
-
-@(private)
 http_start :: proc(sv:^Server) -> bool {
     h:=&sv.http
-    if sv.options.public_play!="" && !public_play_valid(sv.options.public_play) {return false}
     if sv.options.web_root!="" && !os.is_dir(sv.options.web_root) {return false}
     ep,ok:=net.parse_endpoint(sv.options.http_addr)
     if !ok || ep.port<0 {return false}
-    if h.listener,ok=kai.socket_listen(ep);!ok {return false}
-    bound,e:=net.bound_endpoint(h.listener)
-    if e!=nil {net.close(h.listener);return false}
-    h.port=bound.port
-    h.accept=thread.create_and_start_with_poly_data(sv,http_accept,server_context(sv))
-    if h.accept==nil {net.close(h.listener);return false}
-    return true
+    return service_start(&h.service,sv,ep,http_run)
 }
 
 @(private)
 http_stop :: proc(sv:^Server) {
     h:=&sv.http
-    if h.accept==nil {return}
-    wake_listener(h.listener,h.port)
-    connection_join(&h.accept)
-    net.close(h.listener)
-    for &j in h.jobs {connection_join(&j.worker)}
+    service_stop(&h.service)
     for &d in h.downloads {connection_join(&d.worker)}
-}
-
-@(private)
-http_accept :: proc(sv:^Server) {
-    defer kai.thread_end()
-    for {
-        socket,ep,e:=net.accept_tcp(sv.http.listener)
-        if sync.atomic_load(&sv.stopping) {
-            if e==nil {net.close(socket)}
-            return
-        }
-        if e!=nil {continue}
-        started:=false
-        for &j in sv.http.jobs {
-            if j.worker!=nil && !thread.is_done(j.worker) {continue}
-            connection_join(&j.worker)
-            j={sv=sv,socket=socket,ip=kai.ip_of(ep.address)}
-            j.worker=thread.create_and_start_with_poly_data(&j,http_run,server_context(sv))
-            started=j.worker!=nil
-            break
-        }
-        if !started {net.close(socket)}
-    }
 }
 
 // One request per connection, no transfer codings or pipelining.
@@ -159,7 +102,7 @@ http_client :: proc(peer,proxy:kai.Ip,forwarded:string) -> kai.Ip {
 }
 
 @(private)
-http_header :: proc(j:^Http_Job,status:int,mime:string,size:i64,extra:="") -> bool {
+http_header :: proc(j:^Service_Job,status:int,mime:string,size:i64,extra:="") -> bool {
     reason:="Bad Request"
     switch status {
     case 200: reason="OK"
@@ -181,7 +124,7 @@ http_header :: proc(j:^Http_Job,status:int,mime:string,size:i64,extra:="") -> bo
 }
 
 @(private)
-http_json :: proc(j:^Http_Job,data:any,status:=200) -> int {
+http_json :: proc(j:^Service_Job,data:any,status:=200) -> int {
     bytes,e:=json.marshal(data,{},context.temp_allocator)
     if e!=nil {return 500}
     if http_header(j,status,"application/json",i64(len(bytes))) {kai.raw_send(j.socket,bytes)}
@@ -189,7 +132,7 @@ http_json :: proc(j:^Http_Job,data:any,status:=200) -> int {
 }
 
 @(private)
-http_run :: proc(j:^Http_Job) {
+http_run :: proc(j:^Service_Job) {
     defer kai.thread_end()
     defer {if !j.handed_off {net.close(j.socket)}}
     kai.socket_tune(j.socket)
@@ -210,7 +153,7 @@ http_run :: proc(j:^Http_Job) {
 }
 
 @(private)
-http_dispatch :: proc(j:^Http_Job,q:Http_Request) -> int {
+http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
     path:=q.path[1:]
     prefix,_:=strings.split_iterator(&path,"/")
     if prefix!="api" {
@@ -281,7 +224,7 @@ http_artifacts :: proc(x:^authority.Release_Entry) -> []Http_Artifact {
 
 @(private)
 Download_Job :: struct {
-    job:Http_Job,
+    job:Service_Job,
     key:Object_Key,
     start,end,size:i64, // exclusive end
     partial:bool,
@@ -334,7 +277,7 @@ download_run :: proc(d:^Download_Job) {
 }
 
 @(private)
-http_download :: proc(j:^Http_Job,game:kai.Game_Id,suffix,byte_range:string) -> int {
+http_download :: proc(j:^Service_Job,game:kai.Game_Id,suffix,byte_range:string) -> int {
     rest:=suffix
     releases,_:=strings.split_iterator(&rest,"/")
     release,_:=strings.split_iterator(&rest,"/")
@@ -377,19 +320,21 @@ http_download :: proc(j:^Http_Job,game:kai.Game_Id,suffix,byte_range:string) -> 
 }
 
 @(private)
-http_play :: proc(j:^Http_Job,token:string) -> int {
-    req:kai.Match_Request
-    if !kai.hex_parse(token,req.token[:]) || req.token=={} {return 404}
+http_play :: proc(j:^Service_Job,token:string) -> int {
+    req:wire.Play_Join
+    if !kai.hex_parse(token,req.invite_token[:]) || req.invite_token=={} {return 404}
     status,e:=match_play(j.sv,req,j.ip)
     if e!=.None {return 404}
     service:=j.sv.options.public_play
-    if service=="" {return 503}
+    if service=="" {
+        if j.sv.play.port==0 {return 503}
+        service=fmt.tprintf("127.0.0.1:%d",j.sv.play.port)
+    }
     m:=&status.m
-    Code :: struct {service,hub_key,token:string}
     hub:=id_text(j.sv.identity.key)
-    bytes,je:=json.marshal(Code{service,hub,token},{},context.temp_allocator)
-    if je!=nil {return 500}
-    code:=base64.encode(bytes,base64.ENC_URL_TABLE,context.temp_allocator,{.No_Padding})
+    join:=wire.Play_Join_Code{hub_key=wire.Key(j.sv.identity.key),token=req.invite_token}
+    base.text_set(join.service[:],service)
+    code:=wire.play_code_encode(join,context.temp_allocator)
     if code=="" {return 500}
     Hints :: struct {has_ipv4,has_ipv6,has_mapped:bool}
     Status :: struct {
@@ -403,13 +348,13 @@ http_play :: proc(j:^Http_Job,token:string) -> int {
         join_code,hub_key,token:string,
     }
     hints:Hints
-    for a in status.routes {
-        if a.port==0 {break}
-        switch _ in kai.address_of(a.ip) {
-        case net.IP4_Address:
+    for a in status.routes.routes[:status.routes.route_count] {
+        #partial switch a.kind {
+        case .IP4:
             hints.has_ipv4=true
-            hints.has_mapped||=!kai.ip_own(a.ip)
-        case net.IP6_Address: hints.has_ipv6=true
+            ep,_:=wire.address_to_endpoint(a)
+            hints.has_mapped||=!kai.ip_own(kai.ip_of(ep.address))
+        case .IP6: hints.has_ipv6=true
         }
     }
     return http_json(j,Status{true,id_text(m.game_id),id_text(m.release_id),

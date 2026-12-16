@@ -142,7 +142,7 @@ account_run :: proc(machine:string,p:Account_Options) -> (
     b:=strings.builder_make(context.temp_allocator)
     if e:=account_action(&l,p,&b,&reg);e!=.None {
         why=fmt.tprintf("%s %s",kai.error_text(e),l.why)
-        if p.verb=="revoke" && strings.contains(l.why,"last active device") {
+        if p.verb=="revoke" && !p.force && l.why==kai.LAST_DEVICE_REFUSAL {
             why=fmt.tprintf("%s. Use --force only with a saved recovery code.",why)
         }
         return

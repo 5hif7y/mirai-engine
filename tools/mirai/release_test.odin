@@ -27,7 +27,7 @@ release_local_game :: proc(t:^testing.T) {
         testing.expect(t,project.manifest_write(path,&m).code==.None)
     }
     sv:hub.Server
-    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,release_open=true,
         root=project.path(folder,"server",allocator=a)})
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)
@@ -95,7 +95,7 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         if !testing.expect(t,project.manifest_write(path,&manifest).code==.None) {return}
     }
     sv:hub.Server
-    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,release_open=true,
         root=project.path(root,"hub",allocator=a)})
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)

@@ -33,10 +33,12 @@ play_code_and_echo :: proc(t:^testing.T) {
     probe:=play_echo_probe(token)
     got,valid:=play_echo_probe_read(probe[:])
     testing.expect(t,valid && got==token && string(probe[:6])=="MPLAYP")
+    _,short:=play_echo_probe_read(probe[:22])
+    testing.expect(t,!short)
     for a in ([]Address{address_loopback(4),address_loopback6(5)}) {
         reply,ok:=play_echo_reply(token,a)
         observed,read:=play_echo_reply_read(reply[:],token)
-        testing.expect(t,ok && read && observed==a)
+        testing.expect(t,ok && read && observed==a && len(reply)<=len(probe))
         for n in 0..<len(reply) {
             _,short:=play_echo_reply_read(reply[:n],token)
             testing.expect(t,!short)

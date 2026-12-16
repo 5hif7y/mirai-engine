@@ -6,6 +6,8 @@ HANDLE_MAX :: 24
 RECOVERY_COUNT :: 8
 PAIR_SECONDS :: 600
 PAIR_ATTEMPTS :: 5
+LAST_DEVICE_REFUSAL :: "Pair another device or transfer admin rights before removing " +
+                       "the last active device"
 
 // Mentions accept a single @. Stored handles and registration never include it.
 account_handle :: proc(text:string,mention:=false) -> (handle:string,ok:bool) {

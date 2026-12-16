@@ -219,7 +219,7 @@ expiry handling and link redaction before opening the site. Download from R2 in 
 
 **Confirmed native transport.** Play uses Noise over TCP in `net` for match coordination.
 The shipped game must contain zero HTTP client code and import neither `kai` nor `cook`.
-Keep Play separate from the `kai/14` repository protocol. Use ephemeral guest keys, verify
+Keep Play separate from the `kai/15` repository protocol. Use ephemeral guest keys, verify
 the server identity and require no Kai account or project rights. Direct gameplay stays on UDP.
 Before rollout, verify the shipped dependency graph, a clean guest join, revocation and reconnect.
 Budget explicitly for the HTTPS service, DNS, object client and platform packaging. The current

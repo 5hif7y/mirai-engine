@@ -378,7 +378,7 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, the `kai/14` messages and chunk messages). It imports `std/*`, `store`,
+  connection over TCP, the `kai/15` messages and chunk messages). It imports `std/*`, `store`,
   `net` (non-blocking connect and datagram size) and `core:`, never `core`, `asset`, `project`,
   `host`, `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from
   `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only
@@ -397,7 +397,10 @@ Numbered layers; a package only imports lower layers.
   over a folder of documents, each org's repositories and cache in stores of its own, and the
   sweep. Embedded SQLite (`third_party/sqlite`) stores accounts, device bindings, friends
   and blocks in `accounts.db`. The hub resolves the signing device to a principal for
-  authority checks. Neither `kai/remote` nor the game runtime imports the hub.
+  authority checks. Its [Play listener](../kai/hub/play_noise.odin) uses the native Noise
+  transport in `net`. The read-only HTTP API returns the same join code as the host. Both
+  transports use the same match service, with durable mutations and an in-memory queue
+  of guest routes. Neither `kai/remote` nor the game runtime imports the hub.
 - **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
   as a member or a token's bearer. It imports `kai`, `kai/remote`, `store` and `core:`.
 - **5** `host`: the application (window, device, renderer, mixer, assets, content, shaders), the

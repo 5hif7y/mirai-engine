@@ -11,6 +11,7 @@ import "core:thread"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
+import wire "mirai:net"
 import "mirai:store"
 
 // The Kai server: the one authority of its orgs. It keeps who is in each org
@@ -45,6 +46,7 @@ KEY_FILE :: "key" // under the root, where the server's secrets are while option
 Server_Options :: struct {
     http_addr,web_root:string,
     public_play:string,
+    play_port:int, // 0: disabled, -1: choose a free TCP port
     trusted_proxy:kai.Ip,
     release_open:bool,
     release_allow:[]kai.Key,
@@ -77,6 +79,7 @@ Server :: struct {
     membership_lock:sync.Mutex, // membership changes and device bindings
     matches:Match_Service,
     http:Play_Http,
+    play:Service_Listener,
     options:Server_Options,
     root:string,
     objects:Object_Store,
@@ -111,6 +114,10 @@ Server :: struct {
 // Opens the server's state under options.root and starts listening.
 server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.allocator) -> (why:string,ok:bool) {
     sv^={options=options,allocator=allocator,release_used=-1}
+    if options.play_port < -1 || options.play_port>65535 ||
+       options.public_play!="" && !wire.play_service_valid(options.public_play) {
+        return "invalid --play-port or --public-play address",false
+    }
     sv.objects=local_objects(sv)
     if options.release_max_bytes<0 || options.release_max_bytes>kai.RELEASE_BYTES_MAX ||
        options.release_quota<0 {return "invalid release byte limit",false}
@@ -210,6 +217,11 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         net.close(sv.listener)
         return fail(sv,"the server's thread does not start: memory ran out")
     }
+    if options.play_port!=0 &&
+       !service_start(&sv.play,sv,{address,max(0,options.play_port)},play_run) {
+        server_stop(sv)
+        return "cannot bind --play-port",false
+    }
     if options.http_addr!="" && !http_start(sv) {
         server_stop(sv)
         return "cannot bind --http-addr or open --web-root",false
@@ -287,6 +299,7 @@ server_stop :: proc(sv:^Server) {
     sync.mutex_unlock(&sv.lock)
     pause_stop(sv)
     http_stop(sv)
+    service_stop(&sv.play)
     wake_listener(sv.listener,sv.port)
     thread.join(sv.accept)
     thread.destroy(sv.accept)

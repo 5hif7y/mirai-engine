@@ -8,7 +8,7 @@ Ticket_Id :: distinct [16]u8
 MATCH_TICKET_VERSION :: wire.TICKET_VERSION
 MATCH_TICKET_SECONDS :: 30
 MATCH_LEASE_SECONDS :: 90
-MATCH_PENDING :: 16
+MATCH_PENDING :: wire.PLAY_PENDING
 Match_Routes :: [SESSION_CANDIDATES]Session_Candidate
 Match_Ticket :: wire.Match_Ticket
 Ticket_Ledger :: wire.Ticket_Ledger
@@ -84,7 +84,37 @@ match_payload :: proc(kind:Msg,l:^Match_Lease) -> (
     return
 }
 
-match_lease_verify :: proc(kind:Msg,l:^Match_Lease) -> Error {
+// The two transports attest different encodings of the same durable fields.
+// Keep the original signed record through the authority boundary.
+Signed_Match :: union {^Match_Lease,^wire.Play_Lease}
+
+match_fields :: proc(source:Signed_Match) -> Match_Lease {
+    switch l in source {
+    case ^Match_Lease: if l!=nil {return l^}
+    case ^wire.Play_Lease:
+        if l!=nil {
+            return {match_id=Match_Id(l.match_id),game_id=Game_Id(l.game_id),
+                release_id=Release_Id(l.release_id),host_key=Key(l.host_key),host_dh=Key(l.host_dh),
+                epoch=l.epoch,seq=l.seq,max_players=l.max_players,current_players=l.current_players,
+                guests_allowed=l.guests_allowed,joining_open=l.joining_open,revoke=l.revoke}
+        }
+    }
+    return {}
+}
+
+PLAY_HOST_MSG :: [wire.Play_Msg]Msg{
+    .Announce=.Match_Announce,.Renew=.Match_Renew,.Poll=.Match_Poll,.Close=.Match_Close,
+    .Echo_Token=.None,.Join=.None,
+}
+
+match_lease_verify :: proc(kind:Msg,source:Signed_Match) -> Error {
+    if play,ok:=source.(^wire.Play_Lease);ok {
+        for mapped,msg in PLAY_HOST_MSG {
+            if mapped==kind && wire.play_lease_verify(msg,play) {return .None}
+        }
+        return .Unauthorized
+    }
+    l,_:=source.(^Match_Lease)
     if l==nil || l.host_key=={} || l.match_id=={} || l.epoch==0 || l.seq==0 || l.guests_allowed>1 ||
        l.joining_open>1 || l.revoke>1 {return .Invalid_Argument}
     if kind==.Match_Announce && (l.game_id=={} || l.release_id=={} || l.host_dh=={} ||

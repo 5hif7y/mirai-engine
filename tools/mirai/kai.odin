@@ -25,7 +25,7 @@ KAI_TEAM_USAGE ::
     "[--only path,...] | kai pull [bookmark|person@device] | kai lock [path...] [--force] | " +
     "kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> " +
     "[--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai " +
-    "org plan <org> [pro|free --operator hex] | kai org me [<name> <device>] | kai org " +
+    "org plan <org> [pro|free --operator hex] | kai org checkout <org> | kai org me [<name> <device>] | kai org " +
     "member <org> <member> --role none|reader|writer|admin | kai org member <org> <member> " +
     "--remove | kai org repo <org> add public|org|listed | kai org repo <org> access " +
     "<repository> public|org|listed [--least R] | kai org repo <org> access <repository> " +
@@ -65,7 +65,7 @@ KAI_OPTIONS :: [?][2]string{
     {"bookmark","--project --remove"},{"sandbox","--project"},{"workspace","--project --all --drop-unused"},
     {"publish","--project -m --org --access --retry --revert"},{"clone","--only"},{"pull","--project"},{"lock","--project --release --force"},{"join",""},
     {"org me",""},{"org new","--server --operator"},{"org list",""},{"org show",""},
-    {"org plan","--operator"},{"org member","--role --remove"},
+    {"org checkout",""},{"org plan","--operator"},{"org member","--role --remove"},
     {"org repo","--project --least --role --remove --change --including-tip --confirm"},{"org audit","-n"},{"org invite","--role --name"},{"org token","--scope --label --days"},{"org cache","--since"},
 }
 
@@ -207,7 +207,7 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
         action:=n>2?a.positionals[2]:""
         switch sub {
         case "list": fits=n==1
-        case "new","show","audit": fits=n==2
+        case "new","show","audit","checkout": fits=n==2
         case "plan":
             fits=n==2 && a.operator=="" ||
                 n==3 && (action=="pro" || action=="free") && a.operator!=""
@@ -897,12 +897,21 @@ kai_org :: proc(t:^remote.Team,a:^Kai_Args) -> int {
         if e!=.None {return kai_why("org new",t)}
         hex:[32]u8
         fmt.printfln("Org %s (%s) on %s: mirai kai publish --org %s shares a project with it, mirai kai org invite %s brings in a device.",positionals[1],vcs.org_ref_name(id,&hex)[:8],remote.server_host(server),positionals[1],positionals[1])
-    case "plan":
+    case "plan","checkout":
         id,oe:=ka.org_find(t,positionals[1])
         if oe!=.None {return kai_why("org plan",t)}
         l:remote.Session
         if remote.team_connect(t,id,&l)!=.None {return kai_why("org plan",t)}
         defer remote.session_close(&l)
+        if positionals[0]=="checkout" {
+            url,e:=remote.org_checkout(&l,id)
+            if e!=.None {
+                remote.team_said(t,&l,e)
+                return kai_why("org checkout",t)
+            }
+            fmt.println(url)
+            return 0
+        }
         if len(positionals)==3 {
             secret:[32]u8
             if !vcs.hex_parse(a.operator,secret[:]) {

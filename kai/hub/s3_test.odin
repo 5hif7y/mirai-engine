@@ -53,7 +53,7 @@ s3_aws_examples :: proc(t:^testing.T) {
     }
     url,e:=s3_presign_get(&c,"test.txt",0,"a/\"\r\n.txt")
     testing.expect(t,e==.None && strings.contains(url,"filename%3D%22a____.txt%22"))
-    env:=s3_curl_env({"MIRAI_BILLING_WEBHOOK_SECRET=a","PATH=/bin","MIRAI_KAI_TOKEN=b",
+    env:=hub_curl_env({"MIRAI_POLAR_WEBHOOK_SECRET=a","PATH=/bin","MIRAI_KAI_TOKEN=b",
                       "MIRAI_R2_SECRET_ACCESS_KEY=c","mirai_other=d","HOME=here"})
     testing.expect(t,len(env)==2 && env[0]=="PATH=/bin" && env[1]=="HOME=here")
     testing.expect_value(t,serve_command("mirai",{"--r2-secret-key","bad"}),2)

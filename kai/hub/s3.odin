@@ -339,7 +339,7 @@ s3_http :: proc(r:S3_Request) -> (res:S3_Response,ok:bool) {
 }
 
 @(private)
-s3_curl_env :: proc(env:[]string) -> []string {
+hub_curl_env :: proc(env:[]string) -> []string {
     kept:=0
     for variable in env {
         if len(variable)>=6 && strings.equal_fold(variable[:6],"MIRAI_") {continue}
@@ -361,7 +361,7 @@ s3_curl :: proc(r:S3_Request,endpoint:string) -> (res:S3_Response,ok:bool) {
     if r.method=="HEAD" {args[len(args)-2]="--head";command=args[:len(args)-1]}
     env,ee:=subprocess.inherited_environment()
     if ee!=nil {return}
-    child:=s3_curl_env(env[:])
+    child:=hub_curl_env(env[:])
     if len(child)==0 {return}
     p,e:=subprocess.start({command=command,env=child},pipes=.Separate)
     if e!=nil {return}

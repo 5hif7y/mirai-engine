@@ -378,7 +378,7 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, Wave 5 prologue `kai/18`, banner `KAI0018` plus LF, and chunk transfers).
+  connection over TCP, Wave 5 prologue `kai/19`, banner `KAI0019` plus LF, and chunk transfers).
   It imports `std/*`, `store`, `net` (non-blocking connect and datagram size) and `core:`, never
   `core`, `asset`, `project`, `host`, `engine/*`, `cook/*` or `editor`. Kai gets a driver and a
   filter from `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). Only `cook/*`, `editor`
@@ -407,7 +407,7 @@ Numbered layers; a package only imports lower layers.
   [Sealed MPAK files](../kai/hub/packs.odin) support trailer-only index recovery on a blank
   node. Authority documents and SQLite need their own consistent checkpoint.
   The [billing contract](../.agents/skills/mirai-kai/references/server.md#org-plans-and-billing)
-  assigns Free or Pro by org ID. The hub verifies Lemon Squeezy HMAC-SHA256 webhooks,
+  assigns Free or Pro by org ID. The hub verifies Polar Standard Webhooks,
   deduplicates events and enforces grace, downgrade and relay limits. Public pages are read-only.
 - **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
   as a member or a token's bearer. After a local miss it tries authorized producers over LAN,

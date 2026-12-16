@@ -41,7 +41,8 @@ http_stop :: proc(sv:^Server) {
 // One request per connection, no transfer codings or pipelining.
 @(private)
 Http_Request :: struct {
-    path,forwarded,byte_range,signature:string,
+    path,forwarded,byte_range:string,
+    delivery:Billing_Delivery,
     webhook:bool,
     body:[]u8,
 }
@@ -96,9 +97,15 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
                 size=size*10+int(c-'0')
                 if size>BILLING_BODY_MAX {return}
             }
-        } else if strings.equal_fold(name,"X-Signature") && q.webhook {
-            if q.signature!="" || value=="" {return}
-            q.signature=value
+        } else if q.webhook && strings.equal_fold(name,"Webhook-Id") {
+            if q.delivery.id!="" || value=="" {return}
+            q.delivery.id=value
+        } else if q.webhook && strings.equal_fold(name,"Webhook-Timestamp") {
+            if q.delivery.timestamp!="" || value=="" {return}
+            q.delivery.timestamp=value
+        } else if q.webhook && strings.equal_fold(name,"Webhook-Signature") {
+            if q.delivery.signature!="" || value=="" {return}
+            q.delivery.signature=value
         } else if strings.equal_fold(name,"Transfer-Encoding") ||
                   strings.equal_fold(name,"Expect") {return}
     }
@@ -184,7 +191,7 @@ http_run :: proc(j:^Service_Job) {
 @(private)
 http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
     if q.webhook {
-        status:=billing_webhook(j.sv,q.signature,q.body,time.to_unix_seconds(time.now()))
+        status:=billing_webhook(j.sv,q.delivery,q.body,time.to_unix_seconds(time.now()))
         if status==200 {return http_json(j,struct {ok:bool}{true})}
         return status
     }

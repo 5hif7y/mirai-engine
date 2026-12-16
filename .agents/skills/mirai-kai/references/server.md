@@ -68,13 +68,31 @@ recover refs, accounts or membership. Restore the matching checkpoint before ser
 
 ## Org plans and billing
 
-The Wave 5 contract binds Kai Free and Kai Pro to the stable org ID. Trial storage ceilings
-are 5 GB and 100 GB respectively. Use `mirai kai org plan` for operator plan management.
-An org invite, device approval, payer email or browser redirect cannot grant Pro.
+One USD 12 monthly subscription covers the organization. Members share 100 GiB of repository
+storage and 20 GiB of hosted cache by default. Free organizations have 5 GiB of storage.
+Roles control repository access independently. Operator grants survive subscription changes.
 
-Verify Lemon Squeezy webhook signatures with HMAC-SHA256 over the raw body before applying
-an event. Deduplicate retries, check the product and org binding, and prevent stale events
-from undoing a newer decision. Keep payment details with the merchant of record.
+An admin requests a private session with `mirai kai org checkout <org>`. Keep the result
+private. The payer manages billing in the Polar customer portal. Use `mirai kai org plan <org>`
+to inspect the effective plan. A redirect, email or invitation cannot grant Pro.
+
+Configure a private monthly product and the following server environment variables.
+
+- `MIRAI_POLAR_ORGANIZATION_ID` and `MIRAI_POLAR_PRODUCT_ID` identify the merchant and product.
+- `MIRAI_POLAR_ACCESS_TOKEN` creates checkouts. Keep its scope to checkout creation.
+- `MIRAI_POLAR_WEBHOOK_SECRET` authenticates a new Standard Webhooks endpoint.
+- Give `--http-addr` a private listener. Forward only POST `/api/v1/billing/webhooks/polar`
+  over HTTPS with the original body, content length and webhook headers. Keep the native
+  Kai port separate. Use Polar API version 2026-10 and subscribe to
+  `subscription.created`, `subscription.updated`, `subscription.active`, `subscription.canceled`,
+  `subscription.uncanceled`, `subscription.revoked`, `subscription.past_due`, `subscription.paused`,
+  `subscription.resumed`, `order.paid` and `order.refunded`.
+- For a disposable local server, use `--polar-sandbox`, separate test credentials and a
+  separate root. Bind to loopback for Polar CLI forwarding. Never mix live and test events.
+
+Keep the server key and operator secret in the encrypted backup. Signed checkout metadata
+depends on the operator secret. Plan a migration before rotating it. Use Polar's delivery
+log to retry missed events. Full refunds end access under the refunded subscription.
 
 Cancellation retains Pro through the paid period. A failed payment starts a bounded grace
 period. On downgrade stop new hosted DDC writes, expire disposable DDC first and keep source

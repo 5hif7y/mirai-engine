@@ -168,3 +168,11 @@ base32_decode :: proc(text:string) -> (data:[]u8,ok:bool) {
 thread_end :: proc() {
     runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
 }
+
+// A checkout URL is printed by the CLI. Restrict both its origin and terminal characters.
+checkout_url_valid :: proc(url:string) -> bool {
+    if len(url)>2048 || !(strings.has_prefix(url,"https://polar.sh/") ||
+       strings.has_prefix(url,"https://sandbox.polar.sh/")) {return false}
+    for c in url {if c<33 || c>126 || c=='\\' {return false}}
+    return true
+}

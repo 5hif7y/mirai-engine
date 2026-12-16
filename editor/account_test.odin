@@ -1,0 +1,233 @@
+package editor
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+import "core:thread"
+import "core:time"
+import ka "mirai:cook/kai"
+import "mirai:editor/api"
+import vcs "mirai:kai"
+import "mirai:kai/hub"
+import "mirai:kai/remote"
+import "mirai:std/serial"
+import "mirai:ui"
+
+@(private="file")
+account_test_wait :: proc(q:^Account_Task) {
+    thread.join(q.worker)
+    thread.destroy(q.worker)
+    q.worker=nil
+}
+
+@(private="file")
+account_test_call :: proc(t:^testing.T,s:^Session,server,name,fields:string,
+                          success:=true) -> string {
+    st:=api_state(s)
+    st.poll_temp=context.temp_allocator
+    sv:=&st.server
+    method:=api.method_find(sv,name)
+    if !testing.expectf(t,method!=nil,"%s is registered",name) {return ""}
+    params:=fmt.tprintf(`{{"server":%s%s%s}}`,kai_quote(server),fields==""?"":",",fields)
+    w:serial.Writer
+    serial.writer_init_fixed(&w,make([]u8,8192,context.temp_allocator))
+    sv.running.kept=0
+    sv.wait={}
+    failure,ok:=api.method_execute(sv,method,params,&w,true)
+    if !ok && sv.running.kept!=0 {
+        account_test_wait(s.kai.team.account.task)
+        sv.wait.retry=true
+        failure,ok=api.method_execute(sv,method,params,&w,true)
+    }
+    testing.expectf(t,ok==success,"%s: %s",name,failure.message)
+    if !ok {return ""}
+    text:=string(serial.writer_bytes(&w))
+    testing.expect_value(t,api.result_mismatch(method.result_id,text),"")
+    return text
+}
+
+@(test)
+account_rpc_devices_and_friends :: proc(t:^testing.T) {
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"account-rpc-hub") {return}
+    defer hub.server_stop(&sv)
+    server:=kai_server_text(&sv)
+    k:=kai_fixture(t,"account-rpc")
+    if k==nil {return}
+    s:=&k.s
+    if !test_commands_open(t,s,&k.editor.api) {return}
+    defer test_commands_close(s)
+    for name in ([]string{"account.register","account.me","account.pair","account.approve",
+        "account.profile","account.recover","account.revoke","friends.list","friends.request",
+        "friends.respond","friends.remove","friends.block","friends.invite","friends.invites"}) {
+        testing.expectf(t,api.method_find(&api_state(s).server,name)!=nil,"%s",name)
+    }
+    reg:=account_test_call(t,s,server,"account.register",
+        `"handle":"@alice","display_name":"Alice","device":"Desktop"`)
+    parsed:Api_Registration
+    if !testing.expect(t,json.unmarshal(transmute([]u8)reg,&parsed,
+        allocator=context.temp_allocator)==nil &&
+        parsed.confirmation_required && len(parsed.recovery_codes)==8) {return}
+    account_test_call(t,s,server,"account.me","",false)
+    account_test_call(t,s,server,"account.register",`"confirm_saved_codes":true`)
+    me:=account_test_call(t,s,server,"account.me","")
+    testing.expect(t,strings.contains(me,"alice") && !strings.contains(me,parsed.recovery_codes[0]))
+    account_test_call(t,s,server,"account.profile",`"presence":"on"`)
+    second,bob:remote.Session
+    if !testing.expect_value(t,remote.session_open_guest(&second,server),vcs.Error.None) {return}
+    defer remote.session_close(&second)
+    pair,pe:=remote.account_pair_request(&second,"alice","Laptop")
+    if !testing.expect_value(t,pe,vcs.Error.None) {return}
+    key:=ka.hex(second.identity.key[:])
+    pending:=account_test_call(t,s,server,"account.me","")
+    testing.expect(t,strings.contains(pending,key) && strings.contains(pending,"Laptop"))
+    account_test_call(t,s,server,"account.approve",
+        fmt.tprintf(`"request_id":"%s","public_key":"%s","short_code":"%s"`,
+                    ka.hex(pair.request_id[:]),key,pair.short_code))
+    linked,le:=remote.account_me(&second)
+    testing.expect(t,le==.None && linked.presence_opt_in && len(linked.devices)==2)
+    account_test_call(t,s,server,"account.revoke",fmt.tprintf(`"public_key":"%s"`,key))
+    if !testing.expect_value(t,remote.session_open_guest(&bob,server),vcs.Error.None) {return}
+    defer remote.session_close(&bob)
+    b,be:=remote.account_register(&bob,"bob","Bob","PC")
+    if !testing.expect_value(t,be,vcs.Error.None) {return}
+    target:=fmt.tprintf(`"user_id":"%s"`,ka.hex(b.user[:]))
+    testing.expect_value(t,remote.friend_request(&bob,"alice"),vcs.Error.None)
+    account_test_call(t,s,server,"friends.respond",fmt.tprintf(`%s,"accept":true`,target))
+    friends:=account_test_call(t,s,server,"friends.list","")
+    testing.expect(t,strings.contains(friends,"bob") && strings.contains(friends,"Accepted"))
+    id:=ka.hex(pair.request_id[:])
+    account_test_call(t,s,server,"friends.invite",fmt.tprintf(
+        `%s,"game_id":"%s","release_id":"%s","match_id":"%s","invite_token":"test"`,
+        target,id,id,id))
+    invites,ie:=remote.friend_invites_poll(&bob)
+    testing.expect(t,ie==.None && len(invites)==1)
+    user:vcs.Principal_Id
+    if !testing.expect(t,vcs.hex_parse(parsed.user_id,user[:])) {return}
+    testing.expect_value(t,remote.friend_match_invite(&bob,user,{0=1},{0=2},{0=3},"reply",
+        time.to_unix_seconds(time.now())+120),vcs.Error.None)
+    received:=account_test_call(t,s,server,"friends.invites","")
+    testing.expect(t,strings.contains(received,"reply"))
+    account_test_call(t,s,server,"friends.block",target)
+    testing.expect(t,strings.contains(account_test_call(t,s,server,"friends.list",""),"Blocked"))
+    account_test_call(t,s,server,"friends.block",fmt.tprintf(`%s,"unblock":true`,target))
+    account_test_call(t,s,server,"friends.request",`"handle":"bob"`)
+    account_test_call(t,s,server,"friends.remove",target)
+    testing.expect(t,!strings.contains(account_test_call(t,s,server,"friends.invites",""),"reply"))
+
+    other:=kai_fixture(t,"account-rpc-new")
+    if other==nil {return}
+    pc:=&other.s
+    if !test_commands_open(t,pc,&other.editor.api) {return}
+    defer test_commands_close(pc)
+    text:=account_test_call(t,pc,server,"account.pair",`"handle":"alice","device":"New PC"`)
+    request:Api_Pair
+    if !testing.expect(t,json.unmarshal(transmute([]u8)text,&request,
+        allocator=context.temp_allocator)==nil && len(request.short_code)==8) {return}
+    account_test_call(t,s,server,"account.approve",fmt.tprintf(
+        `"request_id":"%s","public_key":"%s","deny":true`,request.request_id,request.public_key))
+    account_test_call(t,pc,server,"account.me","",false)
+    account_test_call(t,pc,server,"account.recover",fmt.tprintf(
+        `"handle":"alice","device":"New PC","recovery_code":"%s"`,parsed.recovery_codes[0]))
+    recovered:=account_test_call(t,pc,server,"account.me","")
+    testing.expect(t,strings.contains(recovered,parsed.user_id))
+}
+
+@(test)
+account_team_codes_and_pending :: proc(t:^testing.T) {
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"account-view-hub") {return}
+    defer hub.server_stop(&sv)
+    server:=kai_server_text(&sv)
+    k:=kai_fixture(t,"account-view")
+    if k==nil {return}
+    s:=&k.s
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    k.gui.ctx,k.gui.begun=&ctx,true
+    if !test_commands_open(t,s,&k.editor.api) {return}
+    defer test_commands_close(s)
+    kai_team_open(s)
+    team:=s.kai.team
+    team.fields.server_length=copy(team.fields.server[:],server)
+    a:=&team.account
+    frame :: proc(t:^testing.T,s:^Session,input:ui.Input) {
+        ctx:=s.gui.ctx
+        ui.frame_begin(ctx,input)
+        if ui.box(ctx,{width=ui.fixed(620),height=ui.fixed(860),direction=.Column,gap=4}) {
+            kai_team_build(s,true)
+        }
+        f:=ui.frame_end(ctx)
+        testing.expect(t,!f.overflow && ctx.stats.layout_errors==0)
+    }
+    click :: proc(t:^testing.T,s:^Session,id:ui.Id) {
+        rect,found:=ui.widget_rect(s.gui.ctx,id)
+        if !testing.expect(t,found) {return}
+        for phase in 0..<3 {
+            input:=ui.Input{size={900,900},pointer=ui.rect_center(rect)}
+            if phase==1 {input.down,input.pressed,input.clicks={.Left},{.Left},1}
+            if phase==2 {input.released={.Left}}
+            frame(t,s,input)
+        }
+        commands_run(s)
+    }
+    team.view.default_server=server
+    a.handle_len=copy(a.handle[:],"alice")
+    team.fields.name_length=copy(team.fields.name[:],"Alice")
+    team.fields.device_length=copy(team.fields.device[:],"PC")
+    frame(t,s,{size={900,900},pointer_absent=true})
+    _,manual_server:=ui.widget_rect(&ctx,ui.id(&ctx,"account_server"))
+    _,create:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_org_new_open"))
+    _,join:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_join_open"))
+    testing.expect(t,!manual_server && create && join)
+    click(t,s,ui.id(&ctx,"account_submit",0))
+    if !testing.expect(t,a.task!=nil) {return}
+    account_test_wait(a.task)
+    account_poll(s,team)
+    if !testing.expect(t,a.codes!=nil && a.codes.registration.confirmation_required) {return}
+    frame(t,s,{size={900,900},pointer_absent=true})
+    frame(t,s,{size={900,900},pointer={2,2},pressed={.Left},down={.Left}})
+    if !testing.expect(t,a.codes!=nil) {return}
+    rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,"account_codes_saved",0))
+    if !testing.expect(t,found) {return}
+    frame(t,s,{size={900,900},pointer=ui.rect_center(rect),released={.Left}})
+    frame(t,s,{size={900,900},pointer=ui.rect_center(rect),pressed={.Left},down={.Left}})
+    frame(t,s,{size={900,900},pointer=ui.rect_center(rect),released={.Left}})
+    if !testing.expect(t,a.codes==nil) {return}
+    second:remote.Session
+    if !testing.expect_value(t,remote.session_open_guest(&second,server),vcs.Error.None) {return}
+    defer remote.session_close(&second)
+    req,pe:=remote.account_pair_request(&second,"alice","Laptop")
+    if !testing.expect_value(t,pe,vcs.Error.None) {return}
+    p:=new(Projects)
+    defer free(p)
+    s.projects=p
+    defer s.projects=nil
+    p.shown,p.view=true,.Team
+    a.refresh=false
+    account_poll(s,team)
+    if !testing.expect(t,a.task!=nil) {return}
+    account_test_wait(a.task)
+    account_poll(s,team)
+    if !testing.expect(t,a.view!=nil && len(a.view.me.pending)==1) {return}
+    testing.expect_value(t,a.view.me.pending[0].request_id,ka.hex(req.request_id[:]))
+    frame(t,s,{size={900,900},pointer_absent=true})
+    ui.id_push(&ctx,ui.id(&ctx,ka.hex(req.request_id[:])))
+    _,review:=ui.widget_rect(&ctx,ui.id(&ctx,"pair_code"))
+    approve:=ui.id(&ctx,"pair_decide",0)
+    ui.id_pop(&ctx)
+    testing.expect(t,review)
+    a.code_len=copy(a.code[:],req.short_code)
+    click(t,s,approve)
+    if !testing.expect(t,a.task!=nil) {return}
+    account_test_wait(a.task)
+    account_poll(s,team)
+    me,e:=remote.account_me(&second)
+    testing.expect(t,e==.None && len(me.pending)==0 && len(me.devices)==2)
+    token:=strings.repeat("a",64,context.temp_allocator)
+    testing.expect_value(t,account_match_url(server,token),
+                         fmt.tprintf("https://127.0.0.1/play/%s",token))
+    testing.expect_value(t,account_match_url(server,"../other"),"")
+}

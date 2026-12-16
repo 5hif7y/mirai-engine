@@ -192,7 +192,10 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
     case .Cross:
         draw_line(ctx,c+{-4*u,-4*u},c+{4*u,4*u},1.6,color);draw_line(ctx,c+{4*u,-4*u},c+{-4*u,4*u},1.6,color)
     case .Play:
-        draw_triangle(ctx,c+{-4*u,-6*u},c+{6*u,0},c+{-4*u,6*u},color)
+        points:=[3][2]f32{{-4,-6},{6,0},{-4,6}}
+        normals:[3][2]f32
+        vector_normals(points[:],normals[:],-1)
+        draw_vector_fill(ctx,points[:],normals[:],{0,1,2},{{0,3,true}},c,u,color)
     case .Stop:
         draw_rounded(ctx,{c.x-5*u,c.y-5*u,10*u,10*u},1.5*u,color)
     case .Check:
@@ -221,10 +224,11 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         icon_strokes(ctx,cube[:],1.2*u,color,true)
         draw_line(ctx,left,mid,1.2*u,color);draw_line(ctx,right,mid,1.2*u,color);draw_line(ctx,mid,bottom,1.2*u,color)
     case .Import:
-        draw_line(ctx,c+{0,-7*u},c+{0,2*u},1.6,color)
-        draw_line(ctx,c+{-3.5*u,-1.5*u},c+{0,2*u},1.6,color);draw_line(ctx,c+{3.5*u,-1.5*u},c+{0,2*u},1.6,color)
-        points:=[4][2]f32{c+{-6.5*u,1*u},c+{-6.5*u,6.5*u},c+{6.5*u,6.5*u},c+{6.5*u,1*u}}
-        icon_strokes(ctx,points[:],1.6,color)
+        width:=1.6*u
+        draw_line(ctx,c+{0,-7.2*u},c+{0,2.4*u},width,color)
+        draw_polyline(ctx,{{-3.6,-0.8},{0,2.8},{3.6,-0.8}},width,color,origin=c,scale=u)
+        draw_polyline(ctx,{{-6.4,1.6},{-6.4,6.4},{6.4,6.4},{6.4,1.6}},width,color,
+                      origin=c,scale=u)
     case .Move:
         draw_line(ctx,c+{-7*u,0},c+{7*u,0},1.5,color);draw_line(ctx,c+{0,-7*u},c+{0,7*u},1.5,color)
         for d in ([4][2]f32{{1,0},{-1,0},{0,1},{0,-1}}) {

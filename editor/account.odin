@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "mirai:cook/build"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
@@ -14,7 +15,8 @@ import sdl "vendor:sdl3"
 ACCOUNT_LOSS :: "Losing all approved devices and recovery codes loses your account and handle."
 
 Account_View :: struct {
-    task,view,reply,codes:^Account_Task,
+    task,view,reply,codes,match,catalog:^Account_Task,
+    catalog_problem:string,
     visible,refresh,custom,edit_name:bool,
     section,mode:int,
     handle,friend:[vcs.HANDLE_MAX+1]u8,
@@ -77,7 +79,7 @@ account_codes_confirm :: proc(a:^Account_View) {
 account_poll :: proc(s:^Session,t:^Kai_Team) {
     a:=&t.account
     if a.reply!=nil {account_task_free(a.reply);a.reply=nil}
-    shown:=s.projects!=nil && s.projects.shown && s.projects.view==.Team
+    shown:=s.projects!=nil && s.projects.shown && (s.projects.view==.Team || s.projects.view==.Multiplayer)
     if shown && !a.visible {a.refresh=true}
     a.visible=shown
     if q:=a.task;q!=nil {
@@ -92,6 +94,34 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         a.task=nil
         editor_ui_wake(s)
         switch {
+        case q.method=="explore.list":
+            account_task_free(a.catalog)
+            a.catalog=q
+        case q.method=="explore.more":
+            if !explore_append_page(a.catalog,q) {account_task_free(q)}
+        case game_transfer_active(q) && sync.atomic_load(&q.cancel):
+            notify(s,"Download cancelled")
+            account_task_free(q)
+        case q.method=="explore.play" || q.method=="explore.uninstall":
+            removing:=q.method=="explore.uninstall"
+            if a.catalog!=nil && (q.why=="" || removing) {
+                for &row,i in a.catalog.games {
+                    if row.params.game_id==q.params.game_id &&
+                       row.params.release_id==q.params.release_id {
+                        if q.why!="" {explore_installed(&row,build.release_default_root())}
+                        else if removing && row.params.release_id=="" {
+                            ordered_remove(&a.catalog.games,i)
+                            break
+                        } else {row.installed,row.has_copies=!removing,!removing}
+                    }
+                }
+            }
+            notify(s,q.why!=""?q.why:removing?"Game uninstalled":"Opening game")
+            account_task_free(q)
+        case q.method=="match.inspect" || q.method=="match.play":
+            account_task_free(a.match)
+            a.match=q
+            if q.method=="match.play" && q.why=="" {notify(s,"Opening game")}
         case q.registration.confirmation_required:
             a.codes=q
         case q.method=="account.me" || q.method=="account.pair" && q.error==.None:
@@ -119,6 +149,7 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
             }
         case:
             if q.error!=.None {notify(s,q.why)}
+            else if q.method=="friends.invite" {notify(s,"Invitation sent")}
             a.refresh=true
             account_task_free(q)
         }
@@ -333,22 +364,7 @@ account_friends_build :: proc(s:^Session,v:^Account_Task,now:i64) {
                 kai_quote(kai_typed(a.friend[:],a.friend_len)))
         a.friend_len=0
     }
-    for x,index in v.invites.invites {
-        if x.expires_at<=now {continue}
-        ui.id_push(ctx,ui.id(ctx,x.invite_id))
-        defer ui.id_pop(ctx)
-        kai_head(ctx,v.labels.matches[index].name,-1)
-        kai_line(ctx,v.labels.matches[index].rest)
-        switch kai_buttons(s,"match",{"Join","Copy code"}) {
-        case 0:
-            url:=account_match_url(v.params.server,x.invite_token)
-            if url=="" || !sdl.OpenURL(strings.clone_to_cstring(url,context.temp_allocator)) {
-                notify(s,"Could not open the match page. Copy the code and join in game.")
-            }
-        case 1:
-            if !platform.clipboard_set(s.app.platform,x.invite_token) {notify(s,"Cannot copy code")}
-        }
-    }
+    account_invitations(s,v,now)
     for f,index in v.friends.friends {
         ui.id_push(ctx,ui.id(ctx,f.user_id))
         defer ui.id_pop(ctx)
@@ -368,6 +384,26 @@ account_friends_build :: proc(s:^Session,v:^Account_Task,now:i64) {
         case .Blocked:
             if kai_action(ctx,"unblock","Unblock","field","") {
                 kai_ask(s,"friends.block",`{{"user_id":"%s","unblock":true}}`,user)
+            }
+        }
+    }
+}
+
+account_invitations :: proc(s:^Session,v:^Account_Task,now:i64) {
+    ctx:=s.gui.ctx
+    for x,index in v.invites.invites {
+        if x.expires_at<=now {continue}
+        ui.id_push(ctx,ui.id(ctx,x.invite_id))
+        defer ui.id_pop(ctx)
+        kai_head(ctx,v.labels.matches[index].name,-1)
+        kai_line(ctx,v.labels.matches[index].rest)
+        switch kai_buttons(s,"match",{"Review and join","Copy code","Web page"}) {
+        case 0: match_invitation(s,v.params.server,x,true)
+        case 1: match_invitation(s,v.params.server,x,false)
+        case 2:
+            url:=account_match_url(v.params.server,x.invite_token)
+            if url=="" || !sdl.OpenURL(strings.clone_to_cstring(url,context.temp_allocator)) {
+                notify(s,"Could not open the match page. Copy the code and join in game.")
             }
         }
     }

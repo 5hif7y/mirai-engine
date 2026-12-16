@@ -153,6 +153,23 @@ flags or `--server`+`--connect` exit `host.PLAYER_USAGE`.
   `invite_give` injects a key without mapping. Keys are zeroed on close. Only servers may
   `save` (clients return `Unavailable`).
 
+### Installed matches
+
+A shipped multiplayer build reads `mirai.play` at its root (game and release IDs in hex, then
+`host:port#hub_key_hex`, one line each). **F8** opens the plugin menu. The player recreates the
+world between matches. The host storage keeps only menu state and the next request across that
+boundary. The original scene path must outlive frame scratch. The launcher passes an invite
+by private stdin (`--match-stdin`), and `--game-id` and `--release-id` bind admission to the
+installed version. No Kai device secret goes into the game.
+
+The launcher uses `mirai-play/2` Inspect to confirm an open public match and fetch its game, release
+and match IDs without disclosing routes or reserving a ticket. It downloads the target of
+that signed release only after confirmation. Play Join checks admission again. Code copying
+is explicit. A friend invitation stores only the token, so the launcher reconstructs the
+full join code using its pinned server. An alias in a pasted code is accepted for the same
+hub key. The launcher and the game each dial their own configured address. See
+[deployment](../../mirai-kai/references/server.md#deployment).
+
 ## Scene change
 
 - **Server:** Ends prior world objects (detached), keeps connections/`Keep` seats/`Remote_Inputs`,

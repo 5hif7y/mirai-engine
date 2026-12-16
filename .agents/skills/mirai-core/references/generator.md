@@ -184,7 +184,7 @@ Placer :: struct {
   `before` target, cross-stage `after` to later stage, dependency cycles, duplicate step/type
   name.
 - `server` without `core.Network`; editor step in `game` loop; `game`/`fixed` step reading
-  editor data, `ui` step in game/plugin runtime,
+  editor data, `ui` step in a game or project plugin runtime,
   `release` outside `game`.
 - `locks` on non-`shared` component; invalid `@(params)` (empty, pointer param, editor bundle in
   library, duplicate write binding, bad generic); omitted nonzero default field in literal;

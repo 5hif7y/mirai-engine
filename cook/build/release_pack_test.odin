@@ -3,6 +3,7 @@ package build
 import "core:mem"
 import "core:os"
 import "core:testing"
+import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
@@ -133,4 +134,18 @@ release_hostile_archives_never_create_the_install_parent :: proc(t:^testing.T) {
         testing.expect(t,release_extract_safe(archive,blake3.hash(data[:n]),dest,2,2)!=.None)
     }
     testing.expect(t,!os.exists(os.dir(dest)) && !os.exists(project.path(root,"escape")))
+}
+
+@(test)
+release_transfer_stops_before_commit_or_finishes_once :: proc(t:^testing.T) {
+    for cancel_first in ([2]bool{true,false}) {
+        transfer:Release_Transfer
+        cancelled:=false
+        if cancel_first {release_cancel(&transfer,&cancelled)}
+        session:=remote.Session{cancel=&cancelled}
+        testing.expect(t,release_finish_transfer(&session,&transfer)!=cancel_first)
+        release_cancel(&transfer,&cancelled)
+        testing.expect(t,cancelled==cancel_first)
+        testing.expect(t,!release_finish_transfer(&session,&transfer))
+    }
 }

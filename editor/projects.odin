@@ -110,6 +110,8 @@ Projects_View :: enum u8 {
     Recent,      // the projects opened on this machine
     All,         // every project discovered on this machine, then the org repositories not pulled
     Team,        // the Team view in place of the list (kai_launcher.odin)
+    Multiplayer,
+    Explore,
     New_Project, // the form of a new project
 }
 
@@ -125,6 +127,7 @@ Projects :: struct {
     shown:bool,     // the screen covers the editor: always in a launcher
     launcher:bool,  // this editor only chooses a project
     view:Projects_View,
+    explore_pending:bool,
     back:Projects_View, // the list, Recent or All, that Team and New project go back to
     recent:project.Recent_Projects,
     rows:[PROJECTS_ALL_CAPACITY]Projects_Row, // shown list, read when the screen opens or switches view
@@ -178,6 +181,7 @@ Projects :: struct {
 projects_show :: proc(s:^Session) {
     p:=s.projects
     if p==nil {return}
+    if !p.shown && p.view==.Explore {p.explore_pending=true}
     p.shown,p.scroll=true,0
     if p.view==.New_Project {p.view=p.back}
     if error:=project.recent_read(s.engine_root,&p.recent);error.code!=.None {notify(s,settings_file_error_text(project.recent_file(s.engine_root,context.temp_allocator),error))}
@@ -215,8 +219,9 @@ projects_view_set :: proc(s:^Session,view:Projects_View) {
     list:=projects_list(p)
     if p.view==.Recent || p.view==.All {p.back=p.view}
     p.view,p.scroll=view,0
+    p.explore_pending=view==.Explore
     if projects_list(p)!=list {projects_rows_read(s)}
-    if view==.Team {
+    if view==.Team || view==.Multiplayer {
         kai_team_open(s)
         if s.kai!=nil && s.kai.team!=nil {s.kai.team.screen=Kai_Team_Cards{}}
     }
@@ -247,7 +252,7 @@ projects_rows_read :: proc(s:^Session) {
     if s.kai!=nil && s.kai.team==nil && s.store.root!="" {kai_team_open(s)}
     region,has_region:=timezone.region_load("local",context.temp_allocator)
     now:=time.now()
-    images:=s.app!=nil && s.thumbnails!=nil && s.app.assets!=nil && s.app.assets.renderer!=nil
+    images:=s.app!=nil && s.thumbnails!=nil && s.app.renderer!=nil
     level:=Thumbnail_Level.Large if images && f32(PROJECTS_TILE)*max(s.app.density,1)>THUMBNAIL_SIZE else .Small
     sides:=THUMBNAIL_SIDES
     tz:=region if has_region else nil
@@ -1010,6 +1015,7 @@ projects_build :: proc(s:^Session) {
     // A project of the list shows its opening in its row; a folder chosen or created, in a dialog.
     if projects_opening(p) && projects_opening_row(p)<0 {projects_loading_build(s)}
     projects_remove_build(s)
+    explore_uninstall_build(s)
     modal_build(s)
     toast_build(s)
     window_outline(s)
@@ -1033,6 +1039,7 @@ projects_popup_build :: proc(s:^Session) {
         }
     }
     projects_remove_build(s)
+    explore_uninstall_build(s)
 }
 
 // The side with the mark and what makes or opens a project, and the list or the new project.
@@ -1128,7 +1135,7 @@ projects_path_shown :: proc(p:^Projects,folder:string) -> string {
 @(private)
 projects_tile :: proc(ctx:^ui.Context,name:string,side:f32,missing:bool,image:ui.Quad={}) {
     if image.kind!=.Solid && !missing {
-        if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),image=image,layer={enabled=true,opacity=1,radius=side*0.22}}) {}
+        if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),image=image,fill=ui.WHITE,layer={enabled=true,opacity=1,radius=side*0.22}}) {}
         return
     }
     tiles:=PROJECTS_TILES
@@ -1156,27 +1163,54 @@ projects_content :: proc(s:^Session,popup:bool) {
     open:=false
     if p.view==.All {kai_team_open(s)}
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_y=.Center}) {
-        list:=p.view!=.Team
         if ui.button(ctx,ui.id(ctx,"projects_tab_recent"),{label="Recent",variant="toggle",active=p.view==.Recent,height=30,disabled=busy}).clicked {projects_view_set(s,.Recent)}
         // A tab's count goes inside it, after its title: the projects here and those of the orgs not pulled.
         if ui.button(ctx,ui.id(ctx,"projects_tab_all"),{label="All projects",detail=projects_count_text(p.all_count+projects_unpulled_count(s)),variant="toggle",active=p.view==.All,height=30,disabled=busy}).clicked {projects_view_set(s,.All)}
         if ui.button(ctx,ui.id(ctx,"projects_team"),{label="Team",icon=ui.icon_user(u8(User_Icon.Users)),variant="toggle",active=p.view==.Team,height=30}).clicked {
             projects_view_set(s,p.view==.Team?p.back:.Team)
         }
-        ui.spacer(ctx)
+        if ui.button(ctx,ui.id(ctx,"projects_explore"),{label="Explore",variant="toggle",
+            active=p.view==.Explore,height=30,disabled=busy}).clicked {
+            projects_view_set(s,.Explore)
+        }
+        if ui.button(ctx,ui.id(ctx,"projects_matches"),{label="Multiplayer",variant="toggle",
+            active=p.view==.Multiplayer,height=30,disabled=busy}).clicked {
+            projects_view_set(s,.Multiplayer)
+        }
+    }
+    list:=p.view==.Recent || p.view==.All
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_y=.Center}) {
         cooling:=projects_refresh_cooling(p)
-        if ui.icon_button(ctx,ui.id(ctx,"projects_refresh"),.Refresh,30,"field","Refresh projects and sync",disabled=busy || cooling).clicked {
+        if p.view==.Explore {
+            ui.label(ctx,"Public games",ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
+                     font=ui.FONT_SEMIBOLD)
+            ui.spacer(ctx)
+            loading:=p.explore_pending || s.kai!=nil && s.kai.team!=nil &&
+                     s.kai.team.account.task!=nil
+            if ui.icon_button(ctx,ui.id(ctx,"explore_refresh"),.Refresh,30,"field",
+                "Refresh public games",disabled=busy || loading).clicked {p.explore_pending=true}
+        } else if ui.icon_button(ctx,ui.id(ctx,"projects_refresh"),.Refresh,30,"field","Refresh projects and sync",disabled=busy || cooling).clicked {
             p.refreshed_at=time.tick_now()
             kai_team_refresh(s)
         }
-        search:=ui.id(ctx,"projects_search")
-        named_add(g,search)
-        if ui.box(ctx,{width=ui.fixed(160),height=ui.fixed(30)}) {
-            ui.text_field(ctx,search,p.search[:],&p.search_length,{placeholder="Search",icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=30,text={size=ui.metric(ctx,"font")}})
+        if list || p.view==.Team {
+            search:=ui.id(ctx,"projects_search")
+            named_add(g,search)
+            if ui.box(ctx,{width=ui.fixed(140),height=ui.fixed(30)}) {
+                ui.text_field(ctx,search,p.search[:],&p.search_length,{placeholder="Search",
+                    icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=30,
+                    text={size=ui.metric(ctx,"font")}})
+            }
         }
+        if p.view!=.Explore {ui.spacer(ctx)}
         if list && ui.button(ctx,ui.id(ctx,"projects_open"),{label="Open",variant="accent",width=72,height=30,center=true,disabled=busy || projects_chosen(p)<0}).clicked {open=true}
         if popup && ui.icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,28).clicked {projects_hide(s)}
     }
+    if s.kai!=nil && s.kai.team!=nil {
+        game_transfer_build(s,s.kai.team.account.task)
+    }
+    if p.view==.Explore {projects_explore(s,projects_content_width(s,popup));return}
+    if p.view==.Multiplayer {projects_matches(s);return}
     if p.view==.Team {
         projects_team_build(s,projects_content_width(s,popup))
         projects_error_build(s)

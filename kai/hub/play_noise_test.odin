@@ -103,6 +103,10 @@ play_noise_landing_and_admission :: proc(t:^testing.T) {
         return
     }
     defer wire.play_close(&guest)
+    // Resolve before downloading without consuming an admission or a guest slot.
+    preview:=play_call(t,&guest,{msg=.Inspect,invite_token=code.token}).preview
+    testing.expect(t,preview==wire.Play_Preview{l.game_id,l.release_id,l.match_id})
+    play_call(t,&guest,{msg=.Inspect,invite_token={0=1}},.Missing)
     join:=wire.Play_Frame{msg=.Join,join={invite_token=code.token,guest_dh={0=7},
         guest_routes={route_count=1,routes={0=wire.address_loopback(8000)}}}}
     a:=play_call(t,&guest,join).admission
@@ -144,7 +148,7 @@ play_noise_landing_and_admission :: proc(t:^testing.T) {
     play_call(t,&guest,join,.Unauthorized)
     missing:=join
     missing.join.invite_token={0=1}
-    for _ in 0..<6 {play_call(t,&guest,missing,.Missing)}
+    for _ in 0..<4 {play_call(t,&guest,missing,.Missing)}
     testing.expect(t,!wire.play_recv(&guest,&done))
     registered:wire.Play_Conn
     if !testing.expect(t,ed25519.private_key_set_bytes(&account,member.identity.seed[:]) &&
@@ -170,6 +174,7 @@ play_noise_landing_and_admission :: proc(t:^testing.T) {
     testing.expect_value(t,err,authority.Error.None)
     play_call(t,&host,signed(t,&l,&signing,.Announce),.Expired)
     play_call(t,&registered,join,.Missing)
+    for _ in 0..<2 {play_call(t,&registered,missing,.Missing)}
     play_call(t,&registered,join,.Busy)
 }
 

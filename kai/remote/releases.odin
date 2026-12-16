@@ -4,6 +4,7 @@ import "core:crypto"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "mirai:std/blake3"
 import "core:slice"
 import "mirai:kai"
@@ -114,7 +115,9 @@ release_stream :: proc(l:^Session,m:^kai.Release_Manifest,a:^kai.Release_Artifac
     q:struct #packed {game:kai.Game_Id,id:kai.Release_Id,target:kai.Release_Target,offset:i64le}
     q.game,q.id,q.target=m.game_id,m.release_id,a.target
     h:blake3.Hasher
+    progress_start(l,(int(a.size)+kai.FRAME_FILL-1)/kai.FRAME_FILL)
     for at:=0;at<int(a.size); {
+        if l.cancel!=nil && sync.atomic_load(l.cancel) {return .Unreachable}
         q.offset=i64le(at)
         part:=call(l,.Release_Download_Chunk,mem.ptr_to_bytes(&q)) or_return
         if len(part)!=min(int(a.size)-at,kai.FRAME_FILL) {return session_fail(l,.Corrupt)}
@@ -124,6 +127,10 @@ release_stream :: proc(l:^Session,m:^kai.Release_Manifest,a:^kai.Release_Artifac
             if e!=nil || n!=len(part) {return .Io}
         } else {copy(out[at:],part)}
         at+=len(part)
+        if l.progress!=nil {
+            sync.atomic_add(&l.progress.bytes,i64(len(part)))
+            sync.atomic_add(&l.progress.chunks,1)
+        }
     }
     if store.Hash(blake3.final(&h))!=a.digest {return session_fail(l,.Corrupt)}
     return .None

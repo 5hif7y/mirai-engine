@@ -171,6 +171,7 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     alice,ae:=remote.account_register(&a,"alice","Alex","Desktop")
     bob,be:=remote.account_register(&b,"bob","Alex","Laptop")
     if !testing.expect(t,ae==.None && be==.None) {return}
+    testing.expect_value(t,publisher_handle(&sv,alice.user),"alice")
     testing.expect_value(t,remote.friend_request(&a,"@BOB"),kai.Error.None)
     testing.expect_value(t,remote.friend_respond(&a,bob.user,true),kai.Error.Unauthorized)
     friends,fe:=remote.friend_list(&b)

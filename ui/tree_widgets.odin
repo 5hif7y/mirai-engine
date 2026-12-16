@@ -119,7 +119,21 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     case .Spacer:
         element_leaf(ctx,{layout={width=node.layout.width,height=node.layout.height}})
     case .Prompt:
-        prompt(ctx,node_id,node.action,style.text,node.layout)
+        action:=node.action
+        if bound.action.bound {
+            name:=bound_name(values,local_at(bound.action,copy))
+            if name=="" {return}
+            action=base.name_hash(name)
+        }
+        prompt(ctx,node_id,action,style.text,node.layout)
+        if node.hold>0 && ctx.game.action!=nil {
+            b.watches_hold=true
+            _,_,held:=ctx.game.action(ctx.game.user,action)
+            if held>0 {
+                b.animating=true
+                tree_hold_bar(ctx,node_id,held/node.hold,style)
+            }
+        }
     case .Slider,.Number:
         lo,hi,step:=f64(node.range[0]),f64(node.range[1]),f64(node.range[2])
         if !field.bound && hi>lo {current=lo}
@@ -273,6 +287,17 @@ tree_own_text :: proc(b:^Tree_Build,node:^Node,index:int) -> string {
     return b.instance.texts[index]
 }
 
+@(private)
+tree_hold_bar :: proc(ctx:^Context,node_id:Id,fraction:f32,style:^Node_Style) {
+    if r,found:=widget_rect(ctx,node_id);found {
+        bar:=max(control_em(ctx,style)*0.2,1)
+        color:=style.mark if style.mark[3]!=0 else style.text.color
+        element_leaf(ctx,{layout={width=fixed(r.w*clamp(fraction,0,1)),height=fixed(bar)},
+            float={to=.Surface,offset={r.x,r.y+r.h-bar},layer=ctx.layer+1},
+            custom=paint_add(ctx,{kind=.Rect,fill=color})})
+    }
+}
+
 // A Button: clicked by the pointer, by navigation or by its action; with a
 // hold, only once the pointer or the action has held it that long, while a
 // bar fills along its bottom. Assignments report Changed after Clicked.
@@ -287,7 +312,7 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
     button_end(ctx)
     takes:=node.action!=0 && !b.desc.passive && !disabled
     down,pressed:bool
-    if takes && ctx.game.action!=nil {down,pressed=ctx.game.action(ctx.game.user,node.action)}
+    if takes && ctx.game.action!=nil {down,pressed,_=ctx.game.action(ctx.game.user,node.action)}
     // A press of a fixed tick lasts for the frames of that tick: one clicks, and the button waits
     // for a frame with the action neither down nor pressed.
     if !down && !pressed {state.armed=true}
@@ -302,10 +327,7 @@ tree_button :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int,no
             if state.held>=node.hold {clicked,state.latched=true,true}
         }
         if state.held>0 && !state.latched {
-            if r,found:=widget_rect(ctx,node_id);found {
-                bar:=max(control_em(ctx,style)*0.2,1)
-                element_leaf(ctx,{layout={width=fixed(r.w*clamp(state.held/node.hold,0,1)),height=fixed(bar)},float={to=.Surface,offset={r.x,r.y+r.h-bar},layer=ctx.layer+1},custom=paint_add(ctx,{kind=.Rect,fill=style.mark})})
-            }
+            tree_hold_bar(ctx,node_id,state.held/node.hold,style)
         }
     } else {
         clicked=it.clicked || pressed
@@ -586,7 +608,10 @@ rich_parse :: proc(content:string,base_style:Text_Style,out:[]Rich_Span) -> (cou
             push(&stack,&depth,at)
             at.link=base.name_hash(tag[len("link="):])
         case strings.has_prefix(tag,"prompt="):
-            if !add(out,&count,{style=at.style,prompt=base.name_hash(tag[len("prompt="):])}) {return count,true}
+            name:=tag[len("prompt="):]
+            if !add(out,&count,{style=at.style,text=name,prompt=base.name_hash(name)}) {
+                return count,true
+            }
         case strings.has_prefix(tag,"img=") && len(tag)>len("img="):
             if !add(out,&count,{style=at.style,image=base.name_hash(tag[len("img="):]),link=at.link}) {return count,true}
         case tag=="/code" || tag=="/b" || tag=="/i" || tag=="/u" || tag=="/s" || tag=="/color" || tag=="/size" || tag=="/link":
@@ -600,6 +625,19 @@ rich_parse :: proc(content:string,base_style:Text_Style,out:[]Rich_Span) -> (cou
         rest=rest[close+1:]
     }
     return count,false
+}
+
+// Static prompt names for authoring checks. Interpolated names depend on the instance.
+rich_prompt_names :: proc(content:string,out:[]string) -> (count:int) {
+    spans:[RICH_SPANS]Rich_Span
+    n,_:=rich_parse(content,{},spans[:])
+    for &span in spans[:n] {
+        if count>=len(out) {break}
+        if span.prompt==0 || strings.index_byte(span.text,'{')>=0 {continue}
+        out[count]=span.text
+        count+=1
+    }
+    return
 }
 
 // Text whose words take the styles, links, images and prompts its markup

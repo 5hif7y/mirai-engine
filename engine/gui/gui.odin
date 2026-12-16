@@ -307,8 +307,6 @@ Bound_Source :: struct {
     record:int,
 }
 
-Action_Name :: struct {hash:u64,action:inp.Action}
-
 // The UI contexts of a world and what its interfaces are showing: each world
 // keeps its own, never copied, so that two worlds built in one frame keep
 // their widgets and their events apart. Shared: the editor part of a plugin
@@ -344,7 +342,8 @@ Gui :: struct {
     views_shown:[dynamic]View_Texture,
     particles:[PARTICLE_CAPACITY]Particle_Texture,
     meshes:[MESH_CAPACITY]Mesh_Surface,
-    actions:[dynamic]Action_Name, // the input actions by the name_hash of their names
+    actions:[inp.ACTION_CAPACITY]u64, // name hash by input action
+    action_count:int,
     actions_ready:bool,
     pointer_consumed,keyboard_consumed:bool,
     names_asked:Asked_Names, // what steps asked by name, each checked once against the screen that shows
@@ -847,7 +846,7 @@ gui_free :: proc(gui:^Gui) {
         delete(s.draws,a);delete(s.panels,a);delete(s.offscreen,a);delete(s.offscreen_draws,a)
     }
     delete(gui.sources);delete(gui.source_index);delete(gui.instances);delete(gui.plan);delete(gui.candidates);delete(gui.pending)
-    delete(gui.requests);delete(gui.unblock);delete(gui.views_shown);delete(gui.actions)
+    delete(gui.requests);delete(gui.unblock);delete(gui.views_shown)
     core.entity_map_destroy(&gui.index)
     if gui.schema_ready {serial.schema_destroy(&gui.schema)}
     gui^={}

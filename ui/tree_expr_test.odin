@@ -442,3 +442,116 @@ predicates_reuse_each_copy_until_an_operand_or_local_changes :: proc(t:^testing.
         }
     }
 }
+
+@(test)
+variant_and_prompt_bindings_are_typed_and_follow_changes :: proc(t:^testing.T) {
+    for c in ([]struct{variant,action:string}{
+        {"Test.level",""},{"Test.missing ? 'yes' : 'no'",""},
+        {"true ? 'yes' : typo",""},{"true ? 'yes' : 3",""},
+        {"Test.level < 1 ? 'x' :",""},{"Test.level < 'bad' ? 'x' : 'y'",""},
+        {"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!true ? 'x' : 'y'",""},
+        {"","Test.level"},{"","Test.missing"},{"","Test.mood + 1"},
+    }) {
+        s:Test_Game
+        test_game_init(t,&s)
+        defer test_game_destroy(&s)
+        tree_node(&s.tree,-1,{kind=.Prompt,bind_variant=c.variant,bind_action=c.action})
+        testing.expectf(t,!test_game_instance(&s),"%v",c)
+    }
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    tree_node(&s.tree,-1,{kind=.Prompt,bind_action="Test.mood",hold=1,
+        bind_variant="Test.level / Test.team < 0.2 ? 'danger' : Test.level == 2 ? 'low' : 'normal'",
+        layout={width=fixed(40),height=fixed(20)}})
+    if !testing.expect(t,test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    ctx.game.prompts=proc(user:rawptr,action:u64,family:Prompt_Family,out:[]Prompt) -> int {
+        if action==base.name_hash("use") {out[0]={input=.Mouse_Left};return 1}
+        if action==base.name_hash("jump") {out[0]={input=.South,family=family};return 1}
+        return 0
+    }
+    ctx.game.action=proc(user:rawptr,action:u64) -> (bool,bool,f32) {
+        if action==base.name_hash("use") {return true,false,0.5}
+        return false,false,0
+    }
+    input:=test_input()
+    for c in ([]struct{level,team:i32,name,variant:string,glyph:Prompt_Input,bar:bool}{
+        {1,0,"use","danger",.Mouse_Left,false},{1,10,"use","danger",.Mouse_Left,true},
+        {2,10,"jump","low",.South,false},{9,10,"","normal",.Key,false},
+    }) {
+        s.values.level,s.values.team=c.level,c.team
+        tree_text_set(s.values.mood[:],c.name)
+        s.host.stamp+=1
+        test_frame(&ctx,&input,test_game_build,&s)
+        testing.expect_value(t,tree_visible(&s.tree,&s.instance),c.name!="")
+        testing.expect_value(t,s.result.present,c.name!="")
+        testing.expect_value(t,tree_inspect(&s.tree,&s.instance,0,ctx.size,"","").variant,c.variant)
+        glyph,bar:=false,false
+        for p in ctx.paints[:ctx.paint_count] {
+            if p.kind==.Prompt {glyph=true;testing.expect_value(t,p.prompt.input,c.glyph)}
+            if p.kind==.Rect {bar=true}
+        }
+        testing.expect_value(t,glyph,c.name!="")
+        testing.expect_value(t,bar,c.bar)
+    }
+}
+
+@(test)
+reactive_clips_follow_value_direction_and_threshold_edges_without_allocating :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    lib:=&s.tree.anims
+    tween:=anim_tween(lib,.Value,{},{1,0,0,0},1,.Linear)
+    flash:=anim_tween(lib,.Opacity,{},{1,0,0,0},1,.Linear)
+    change,_:=tree_anim_set(&s.tree,{on_change=tween,on_increase=flash})
+    threshold,_:=tree_anim_set(&s.tree,{on_decrease=flash})
+    tree_node(&s.tree,-1,{kind=.Progress,bind_value="Test.level",anims=change,range={0,100,0}})
+    tree_node(&s.tree,-1,{kind=.Box,bind_watch="Test.level >= 50",anims=threshold})
+    if !testing.expect(t,test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    input:=test_input()
+    input.dt=0.25
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    for c in ([]struct{level:i32,clip:Anim,value,elapsed:f32}{
+        {100,0,0,0},{60,tween,90,0},{20,tween,72.5,0.25},{20,tween,55,0.5},
+        {30,flash,0,0.75},{30,flash,0,0},{30,flash,0,0},{30,0,0,0},
+    }) {
+        s.values.level=c.level
+        s.host.stamp+=1
+        {
+            context.allocator=mem.tracking_allocator(&tracking)
+            context.temp_allocator=context.allocator
+            test_frame(&ctx,&input,test_game_build,&s)
+        }
+        testing.expect_value(t,s.instance.states[0].anim,c.clip)
+        testing.expect_value(t,s.instance.states[0].value.value,c.value)
+        testing.expect_value(t,s.instance.states[1].time,c.elapsed)
+        testing.expect_value(t,s.result.animating,c.clip!=0)
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
+}
+
+
+@(test)
+change_events_require_a_scalar_and_reject_unbounded_programs :: proc(t:^testing.T) {
+    long:=strings.builder_make(context.temp_allocator)
+    for _ in 0..<130 {strings.write_string(&long,"1+")}
+    strings.write_string(&long,"1")
+    for watch in ([]string{"","Test.mood","Test.missing","Test.level /",strings.to_string(long)}) {
+        s:Test_Game
+        test_game_init(t,&s)
+        defer test_game_destroy(&s)
+        clip:=anim_tween(&s.tree.anims,.Opacity,{},{1,0,0,0},1)
+        set,_:=tree_anim_set(&s.tree,{on_change=clip})
+        tree_node(&s.tree,-1,{kind=.Box,anims=set,bind_watch=watch})
+        testing.expectf(t,!test_game_instance(&s) && s.instance.failure.binding==.Watch,"%s",watch)
+    }
+}

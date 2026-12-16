@@ -538,15 +538,15 @@ the_buttons_of_a_modal_get_the_actions_it_takes_from_the_game :: proc(t:^testing
     defer free(app)
     app.info=info
     gui:Gui
-    defer delete(gui.actions)
     instance:=Instance{entity=inventory}
     src:=Source{gui=&gui,app=app,player=1,seat=seat,seat_state=core.ref(&state),seat_runtime=core.ref(&w.seat_runtime),seats=core.read(&w.seats),building=&instance}
-    down,pressed:=source_action(&src,base.name_hash("drop_item"))
-    testing.expect(t,down && pressed)
+    down,pressed,held:=source_action(&src,base.name_hash("drop_item"))
+    testing.expect(t,down && pressed && held>0)
     testing.expect(t,!inp.seat_action(core.ref(&w.seat_runtime),seat,DROP).down,"the game does not get it")
     instance.entity=cinematic
-    down,pressed=source_action(&src,base.name_hash("drop_item"))
-    testing.expect(t,!down && !pressed,"another interface does not read past the block of the Modal")
+    down,pressed,held=source_action(&src,base.name_hash("drop_item"))
+    testing.expect(t,!down && !pressed && held==0,
+        "another interface does not read past the block of the Modal")
 }
 
 // A screen on top with an input context puts the seats it covers in it,
@@ -629,6 +629,9 @@ a_screen_that_shows_a_camera_or_particles_is_built_every_frame :: proc(t:^testin
     testing.expect(t,screen_retains(&gui,&ctx,&instance,&entry))
     // Drawn again from what it drew, it would show a texture its source let go.
     instance.live=true
+    testing.expect(t,!screen_retains(&gui,&ctx,&instance,&entry))
+    instance.live=false
+    instance_built(&instance,&entry,{present=true,watches_hold=true})
     testing.expect(t,!screen_retains(&gui,&ctx,&instance,&entry))
 }
 
@@ -1083,4 +1086,35 @@ semantic_sources_refresh_expressions_without_permitting_writes :: proc(t:^testin
     _,missing:=ui.tree_values_refresh(&inst,&h,8)
     testing.expect_value(t,missing,name)
     testing.expect_value(t,len(gui.sources),1)
+}
+
+@(test)
+prompt_names_resolve_glyphs_and_hold_seconds_from_the_same_action :: proc(t:^testing.T) {
+    info:=core.World_Info{names={{type=inp.Action,value=1,name="use"},
+        {type=inp.Action,value=2,name="look"}}}
+    app:=new(host.App)
+    defer free(app)
+    app.info=&info
+    gui:Gui
+    m:inp.Input_Map
+    inp.input_map_action(&m,1,.Button)
+    inp.input_map_bind(&m,1,inp.binding_key(.E))
+    inp.input_map_bind(&m,1,inp.binding_gamepad_button(.West))
+    inp.input_map_action(&m,2,.Axis2)
+    inp.input_map_bind(&m,2,inp.binding_mouse_delta())
+    actions:=inp.Actions{count=3}
+    actions.states[1]={down=true,held=0.375}
+    src:=Source{gui=&gui,app=app,bindings=&m,actions=&actions,gamepad=-1}
+    for c in ([]struct{name:string,family:ui.Prompt_Family,glyph:ui.Prompt_Input,n:int,held:f32}{
+        {"use",.Keyboard,.Key,1,0.375},{"use",.Nintendo,.West,1,0.375},
+        {"look",.Keyboard,.Mouse_Move,1,0},{"unknown",.Xbox,.Key,0,0},{"",.Keyboard,.Key,0,0},
+    }) {
+        out:[ui.PROMPT_CAPACITY]ui.Prompt
+        hash:=base.name_hash(c.name)
+        n:=source_prompts(&src,hash,c.family,out[:])
+        testing.expect_value(t,n,c.n)
+        if n>0 {testing.expect_value(t,out[0].input,c.glyph)}
+        _,_,held:=source_action(&src,hash)
+        testing.expect_value(t,held,c.held)
+    }
 }

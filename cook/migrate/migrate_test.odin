@@ -6,6 +6,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "mirai:asset"
+import "mirai:ui"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
@@ -133,4 +134,49 @@ character_17_preserves_chooser_rows_and_adds_empty_filters :: proc(t:^testing.T)
     for row,i in migrated {testing.expect(t,row.row==rows[i] && row.filters=={})}
     again,why:=run(&p)
     testing.expect(t,again==0 && why=="",why)
+}
+
+@(test)
+interface_25_preserves_static_actions_and_zeroes_new_bindings_and_triggers :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    types:asset.Types
+    asset.types_init(&types)
+    doc:asset.Document
+    asset.document_init(&doc,asset.KIND_UI,{1,2})
+    doc.kind_version=24
+    Node :: struct {kind:ui.Node_Kind,parent:i32,action:ui.Tree_String,anims:u16}
+    Set :: struct {shown,hidden,clicked:ui.Anim}
+    nodes:=[1]Node{{kind=.Prompt,parent=-1,action={0,3},anims=1}}
+    sets:=[1]Set{{shown=2,clicked=1}}
+    _,err:=asset.document_put(&doc,&types,asset.UI_TABLE_NODES,nodes[:])
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    _,err=asset.document_put(&doc,&types,asset.UI_TABLE_ANIM_SETS,sets[:])
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    bytes,write:=asset.document_bytes(&doc)
+    old:asset.Asset
+    if !testing.expect_value(t,write,asset.Error.None) {return}
+    testing.expect_value(t,asset.asset_open(&old,bytes),asset.Error.Version)
+    root:=base.test_folder(t,"migrate-ui")
+    if root=="" {return}
+    p:=project.Project{root=root}
+    folder:=project.folder_path(root,.Assets)
+    path:=project.path(folder,"panel.ui")
+    if !testing.expect(t,os.make_directory_all(folder)==nil &&
+                       os.write_entire_file(path,bytes)==nil) {return}
+    for expected in ([2]int{1,0}) {
+        count,problem:=run(&p)
+        if !testing.expect(t,count==expected && problem=="",problem) {return}
+    }
+    next:asset.Asset
+    if !testing.expect_value(t,asset.asset_load(&next,path),asset.Error.None) {return}
+    testing.expect_value(t,next.blob.header.kind_version,u16(25))
+    rows,read:=asset.asset_rows(&next,&types,asset.UI_TABLE_NODES,"",ui.Tree_Node)
+    if testing.expect(t,read==.None && len(rows)==1) {
+        testing.expect(t,rows[0].kind==.Prompt && rows[0].action==nodes[0].action &&
+            rows[0].bind_action=={} && rows[0].bind_watch=={})
+    }
+    events,status:=asset.asset_rows(&next,&types,asset.UI_TABLE_ANIM_SETS,"",ui.Anim_Set)
+    if testing.expect(t,status==.None && len(events)==1) {
+        testing.expect_value(t,events[0],ui.Anim_Set{shown=2,clicked=1})
+    }
 }

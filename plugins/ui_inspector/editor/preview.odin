@@ -153,6 +153,7 @@ preview_node :: proc(n:^ui.Tree_Node,texts:[]u8,shown:^[dynamic]u8,sampled:bool,
     n.set_first,n.set_count,n.back=0,0,false
     n.value,n.bind_value,n.bind_visible,n.bind_selected,n.bind_disabled={},{},{},{},{}
     n.bind_items,n.bind_key,n.bind_image,n.bind_tint,n.bind_variant={},{},{},{},{}
+    n.bind_action,n.bind_watch={},{}
 }
 
 // A path shows as its last name: Player_Stats.health as health.
@@ -445,6 +446,9 @@ preview_build :: proc(p:^Preview,app:^host.App,linked:ui.Tree_Data,sampled:bool,
     resources:=ui.Tree_Resources{textures=preview_textures(linked.images,a),fonts=fonts,programs=host.content_ui_programs(a,linked.styles)}
     if !ui.tree_load(&p.tree,linked,resources,allocator) {return false}
     if !sampled {
+        for &set in p.tree.anim_sets[:p.tree.anim_set_count] {
+            set.on_change,set.on_decrease,set.on_increase=0,0,0
+        }
         p.valid=ui.tree_instance_init(&p.instance,&p.tree,nil,nil,"",allocator)
         return p.valid
     }

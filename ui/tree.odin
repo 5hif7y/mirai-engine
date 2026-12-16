@@ -270,7 +270,7 @@ Node_Desc :: struct {
     bind_value,bind_visible,bind_selected,bind_disabled:string, // names of fields of the bound value
     bind_items:string, // of a List: an array; the nodes it holds bind fields of its elements
     bind_key:string,   // of a List: the field of its element that tells its items apart, a number, an entity or a text
-    bind_image,bind_tint,bind_variant:string,
+    bind_image,bind_tint,bind_variant,bind_action,bind_watch:string,
     index,count,limit:u16,
     segments:u8,
     value:string,
@@ -294,7 +294,9 @@ tree_node_strings :: proc "contextless" (desc:^Node_Desc,page:bool) -> int {
     fields:=0
     if page {fields+=len(desc.name)-strings.last_index_byte(desc.name,'/')-1}
     return len(desc.variant)+len(desc.text)+len(desc.bind_value)+len(desc.bind_visible)+len(desc.bind_selected)+len(desc.bind_disabled)+
-        len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+len(desc.bind_variant)+len(desc.action)+len(desc.value)+fields
+        len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+
+        len(desc.bind_variant)+len(desc.bind_action)+len(desc.bind_watch)+
+        len(desc.action)+len(desc.value)+fields
 }
 
 // The name of the input action a node takes or shows; empty for none.
@@ -315,6 +317,8 @@ progress_range_valid :: proc "contextless" (r:[3]f32) -> bool {
 tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     desc:=desc
     if desc.kind==.Component {return -1}
+    if desc.bind_action!="" && (desc.kind!=.Prompt || desc.action!="") {return -1}
+    if desc.hold<0 || !tree_finite(desc.hold) {return -1}
     if desc.kind==.Progress {
         if !progress_range_valid(desc.range) {return -1}
         if desc.range=={} {desc.range.y=1}
@@ -344,7 +348,8 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     text:=keep(tree,desc.text)
     node.text_offset,node.text_length=text.offset,text.length
     names:=[Binding]string{.Value=desc.bind_value,.Visible=desc.bind_visible,.Selected=desc.bind_selected,.Disabled=desc.bind_disabled,
-        .Items=desc.bind_items,.Key=desc.bind_key,.Image=desc.bind_image,.Tint=desc.bind_tint,.Variant=desc.bind_variant}
+        .Items=desc.bind_items,.Key=desc.bind_key,.Image=desc.bind_image,.Tint=desc.bind_tint,
+        .Variant=desc.bind_variant,.Action=desc.bind_action,.Watch=desc.bind_watch}
     for name,binding in names {node.binds[binding]=keep(tree,name)}
     node.value=keep(tree,desc.value)
     node.action_name=keep(tree,desc.action)
@@ -541,7 +546,10 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         if node.kind==.Progress || node.kind==.List || node.kind==.Popup || node.kind==.Switcher {
             b.value,o[.Value]=expr_bind(instance,scope,value_path,want)
         } else {b.value,o[.Value]=tree_bind_field(instance,scope,value_path,want)}
-        if node.kind==.Progress && b.value.ops==0 && b.value.kind==.Float && b.value.size==4 && instance.host!=nil {instance.ranges[len(instance.ranges)-1].step=-1}
+        reactive:=node.anims!=0 && int(node.anims)<=tree.anim_set_count &&
+                  anim_watches(tree.anim_sets[node.anims-1])
+        if !reactive && node.kind==.Progress && b.value.ops==0 && b.value.kind==.Float &&
+           b.value.size==4 && instance.host!=nil {instance.ranges[len(instance.ranges)-1].step=-1}
         if b.value.kind==.String && node.kind!=.Switcher {o[.Value]=false}
         if b.value.text && !b.field && node.kind!=.Switcher && strings.index_byte(string(tree.strings[node.text_offset:][:node.text_length]),'=')<0 {o[.Value]=false}
         b.visible,o[.Visible]=expr_bind(instance,scope,name(tree,&node,.Visible),.Number)
@@ -549,12 +557,23 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         b.disabled,o[.Disabled]=expr_bind(instance,scope,name(tree,&node,.Disabled),.Number)
         b.image,o[.Image]=tree_bind_field(instance,scope,name(tree,&node,.Image),.Asset)
         b.tint,o[.Tint]=tree_bind_field(instance,scope,name(tree,&node,.Tint),.Color)
-        b.variant,o[.Variant]=tree_bind_field(instance,scope,name(tree,&node,.Variant),.Name)
+        b.variant,o[.Variant]=expr_bind(instance,scope,name(tree,&node,.Variant),.Name)
+        b.action,o[.Action]=tree_bind_field(instance,scope,name(tree,&node,.Action),.Name)
+        b.watch,o[.Watch]=expr_bind(instance,scope,name(tree,&node,.Watch),.Number)
         if node.kind==.Selector || node.kind==.Dropdown {b.options,o[.Items]=tree_bind_options(instance,scope,name(tree,&node,.Items))}
         for bound,binding in o {
             if !bound {ok=false;instance.failure.node,instance.failure.binding=i,binding;break}
         }
         if !ok {break}
+        if reactive && !b.watch.bound &&
+           (!b.value.bound || b.value.text ||
+            b.value.kind not_in bit_set[serial.Type_Kind]{.Bool,.Int,.Uint,.Enum,.Float}) {
+            instance.failure={node=i,binding=.Watch}
+            tree_text_set(instance.failure.reason[:],
+                          "change events need a numeric bind_value or bind_watch")
+            ok=false
+            break
+        }
         if node.drop_mode!=.None || .Draggable in node.flags {
             valid:=drop_plan(instance,&node,i)
             if node.drop_mode!=.None && (.Drop not_in node.flags || !valid || node.drop_mode>max(Drop_Mode)) {
@@ -708,6 +727,7 @@ Tree_Build_Result :: struct {
     missing_page:int, // first visible bound Switcher with no matching child, index plus one
     count,dropped:int, // events written, and those that did not fit
     present:bool,      // something was built: a tree that hides is gone once what its nodes play as they hide ends
+    watches_hold:bool, // passive prompts also need a rebuild when an input reaches the surface
     animating:bool,    // something plays, is held, dragged or edited: the next frame differs even with the same values
 }
 
@@ -752,7 +772,7 @@ Tree_Build :: struct {
     route:Page_Request,
     missing_page:int,
     turned:bool, // a Switcher left the page with the focus for this one: its Focus_First takes it
-    animating:bool,
+    animating,watches_hold:bool,
     ghost:int, // the node built under the pointer for a drag, whatever it shows; -1: none
     drop:Id,   // the nearest Drop around the node being built; 0: none
     tracks,tracks_end:int, // the rows of the grid tracks of the frame its own start after, and where they end
@@ -797,7 +817,8 @@ tree_build :: proc(ctx:^Context,tree:^Widget_Tree,instance:^Tree_Instance,desc:T
     instance.bar=instance.bar_next
     instance.bar_count=instance.bar_next_count
     if ctx.drag.id!=0 && ctx.drag.owner==ctx.owner {b.animating=true}
-    return {count=b.count,dropped=b.dropped,present=b.built>0,animating=b.animating,missing_page=b.missing_page}
+    return {count=b.count,dropped=b.dropped,present=b.built>0,animating=b.animating,
+            watches_hold=b.watches_hold,missing_page=b.missing_page}
 }
 
 // Invalidate every copy, including offscreen rows and inactive pages.
@@ -889,6 +910,8 @@ tree_node_text :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot:int,valu
 
 @(private)
 node_shown :: proc(instance:^Tree_Instance,index:int,flags:Node_Flags,values:rawptr,copy:=0) -> bool {
+    action:=instance.bounds[index].action
+    if action.bound && bound_name(values,local_at(action,copy))=="" {return false}
     p:=instance.bounds[index].visible
     if p.bound {return predicate(instance,index,copy,.Visible,p,values)}
     return flags&{.Collapsed,.Invisible}=={}
@@ -980,6 +1003,11 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         anim:=&instance.states[slot]
         set:=tree.anim_sets[node.anims-1]
         flags:=Anim_Flags{shown=visible,clicked=clicked}
+        if anim_watches(set) {
+            watch:=bound.watch if bound.watch.bound else bound.value
+            flags.sample=expr_eval(instance,values,watch,copy).number
+            if flags.sample-flags.sample!=0 {flags.sample=0}
+        }
         present:=anim_react(&tree.anims,anim,set,flags,ctx.input.dt)
         if !present && !room {return next}
         if anim.playing {b.animating=true}
@@ -1488,7 +1516,9 @@ tree_list_window :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot,copy,a
 @(private)
 tree_node_variant :: proc(b:^Tree_Build,node:^Node,index:int,values:rawptr,copy:int) -> u64 {
     variant:=node.variant
-    if bound:=b.instance.bounds[index].variant;bound.bound {variant=bound_variant(values,local_at(bound,copy))}
+    if bound:=b.instance.bounds[index].variant;bound.bound {
+        variant=style_variant(expr_eval(b.instance,values,bound,copy).text)
+    }
     return variant if variant!=0 else b.desc.variant
 }
 

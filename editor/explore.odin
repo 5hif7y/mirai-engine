@@ -190,11 +190,13 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
             image=thumbnail_image_quad(s,row.slot,row.thumbnail)
         }
         projects_tile(ctx,row.title,80,false,image)
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=5}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
             ui.label(ctx,row.title,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
                      0,fade=true,font=ui.FONT_SEMIBOLD)
+            ui.spacer(ctx,0,1)
             ui.label(ctx,row.author,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),
                      0,fade=true)
+            ui.spacer(ctx,0,9)
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(18),gap=6,align_y=.Center}) {
                 icons:=[vcs.Release_Target]User_Icon{
                     .Linux_X86_64=.Linux,.Windows_X86_64=.Windows,.Darwin_Arm64=.MacOS,
@@ -215,9 +217,10 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
         }
         tip:=row.available?(row.installed?"Play":row.tip):"Unavailable on this device"
         active:=hot && row.available && !busy
-        return ui.icon_button(ctx,action,row.installed?.Play:.Import,34,
-            active?"accent":"ghost",tip,color=ui.tone(ctx,active?"on_accent":"text_muted"),
-            disabled=busy || !row.available).clicked
+        return ui.button(ctx,action,{icon=row.installed?.Play:.Import,icon_size=20,
+            width=34,height=34,variant=active?"accent":"ghost",tip=tip,
+            icon_color=ui.tone(ctx,active?"on_accent":"text_muted"),
+            disabled=busy || !row.available}).clicked
     }
     return false
 }

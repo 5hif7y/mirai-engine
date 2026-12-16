@@ -154,14 +154,19 @@ vector_fringe :: proc(v:^Vector) -> bool {
         normals:=v.outward[c.first:][:c.count]
         sign:=f32(-1)
         for n in normals {if n.x>0 {sign=1;break}}
-        prev:=line_normal(points[0]-points[c.count-1])
-        for p,i in points {
-            next:=line_normal(points[(i+1)%c.count]-p)
-            normals[i]=sign*line_join(prev,next)
-            prev=next
-        }
+        vector_normals(points,normals,sign)
     }
     return true
+}
+
+@(private)
+vector_normals :: proc(points,normals:[][2]f32,sign:f32) {
+    prev:=line_normal(points[0]-points[len(points)-1])
+    for p,i in points {
+        next:=line_normal(points[(i+1)%len(points)]-p)
+        normals[i]=sign*line_join(prev,next)
+        prev=next
+    }
 }
 
 @(private)

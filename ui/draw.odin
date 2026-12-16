@@ -767,27 +767,33 @@ draw_vector :: proc(ctx:^Context,v:^Vector,r:Rect,fill,stroke:Color) {
     if v.clipped {clip_push(ctx,r)}
     defer if v.clipped {clip_pop(ctx)}
     if len(v.indices)>0 && fill.a!=0 {
-        half:=ctx.draw.pixel*0.5
-        for i:=0;i<len(v.indices);i+=3 {
-            tri:[3][2]f32
-            for j,k in v.indices[i:][:3] {tri[k]=origin+scale*v.points[j]-half*v.outward[j]}
-            draw_triangle(ctx,tri[0],tri[1],tri[2],fill)
-        }
-        clear:=color_alpha(fill,0)
-        for c in v.contours {
-            j:=c.first+c.count-1
-            a,na:=origin+scale*v.points[j],half*v.outward[j]
-            for k in c.first..<c.first+c.count {
-                b,nb:=origin+scale*v.points[k],half*v.outward[k]
-                draw_quad_colors(ctx,{a-na,b-nb,b+nb,a+na},{fill,fill,clear,clear})
-                a,na=b,nb
-            }
-        }
+        draw_vector_fill(ctx,v.points[:],v.outward[:],v.indices[:],v.contours[:],origin,scale,fill)
     }
     if v.stroke>0 {
         for c in v.contours {
             draw_polyline(ctx,v.points[c.first:][:c.count],v.stroke*scale,stroke if stroke.a!=0 else fill,c.closed,
                           origin=origin,scale=scale)
+        }
+    }
+}
+
+@(private)
+draw_vector_fill :: proc(ctx:^Context,points,outward:[][2]f32,indices:[]u32,
+                         contours:[]Vector_Contour,origin:[2]f32,scale:f32,fill:Color) {
+    half:=ctx.draw.pixel*0.5
+    for i:=0;i<len(indices);i+=3 {
+        tri:[3][2]f32
+        for j,k in indices[i:][:3] {tri[k]=origin+scale*points[j]-half*outward[j]}
+        draw_triangle(ctx,tri[0],tri[1],tri[2],fill)
+    }
+    clear:=color_alpha(fill,0)
+    for c in contours {
+        j:=c.first+c.count-1
+        a,na:=origin+scale*points[j],half*outward[j]
+        for k in c.first..<c.first+c.count {
+            b,nb:=origin+scale*points[k],half*outward[k]
+            draw_quad_colors(ctx,{a-na,b-nb,b+nb,a+na},{fill,fill,clear,clear})
+            a,na=b,nb
         }
     }
 }

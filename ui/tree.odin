@@ -552,7 +552,9 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         b.control=node.kind in Node_Kinds{.Split_Pane,.Color_Picker,.Checkbox,.Number,.Slider,.Selector,.Radio,.Dropdown} ||
                   b.field && .Read_Only not_in node.flags
         want:=bind_kind(.Value,node.kind)
-        if node.kind==.Progress || node.kind==.List || node.kind==.Popup || node.kind==.Switcher {
+        if tree_program_input(tree,&node) {
+            b.value,o[.Value]=expr_bind(instance,scope,value_path,.Number)
+        } else if node.kind==.Progress || node.kind==.List || node.kind==.Popup || node.kind==.Switcher {
             b.value,o[.Value]=expr_bind(instance,scope,value_path,want)
         } else {b.value,o[.Value]=tree_bind_field(instance,scope,value_path,want)}
         reactive:=node.anims!=0 && int(node.anims)<=tree.anim_set_count &&
@@ -1089,6 +1091,13 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         }
     } else {state.plain={variant=variant,states=states}}
     if bound.tint.bound {resolved.fill=bound_color(values,bound.tint)}
+    if (node.kind==.Box || node.kind==.Image) && tree_program(tree,node.style)!=0 {
+        override:=playing && .Value in value.set
+        if override || bound.value.bound && tree_program_input(tree,node) {
+            v:=f64(value.value) if override else expr_eval(instance,values,bound.value,copy).number
+            resolved.program_values[0]=f32(clamp(v,0,1)) if v-v==0 else 0
+        }
+    }
     if base_style.transition>0 && style_transition(&state.look,&resolved,base_style.transition,ctx.input.dt) {b.animating=true}
     if base_style.layout_transition>0 && !layout_transition_ask(&ctx.layout,node_id,base_style.layout_transition,ctx.stats.frame) {ctx.stats.dropped_transitions+=1}
     style:=&resolved
@@ -1160,6 +1169,16 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     tree_focus_links(ctx,node,node_id)
     // Only containers hold nodes: what hangs from any other kind is not built.
     return next
+}
+
+// A drag source or drop target keeps its typed Box payload. The authoring
+// checks only have the name, while trees built in code may have only the id.
+@(private)
+tree_program_input :: proc "contextless" (tree:^Widget_Tree,node:^Node) -> bool {
+    if node.kind==.Image {return true}
+    return node.kind==.Box && .Draggable not_in node.flags && .Drop not_in node.flags &&
+           (tree_program(tree,node.style)!=0 ||
+            int(node.style)<tree.style_count && tree.styles[node.style].program[0]!=0)
 }
 
 // The ui program that colors the fill of a style; 0 for none.

@@ -512,3 +512,51 @@ marker_and_button_records_validate_in_source_and_binary :: proc(t:^testing.T) {
         ui_check_same(t,&types,data,c.node,false)
     }
 }
+
+@(test)
+fill_programs_survive_style_inheritance_and_cooking :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    reading:=ui.Reading{raw=`{"version":1,"id":"00000000000000410000000000000002",
+        "styles":{"display":{"fill":"#50d9ff","program":"Ui_Phosphor",
+                  "program_values":[0.4,64,0.2,0.3]},
+                  "glass":{"program":"Ui_Frosted_Glass","fill":"#adcfe440","blur":12,
+                  "program_values":[0.25,0.1,0.4,3]},
+                  "reveal":{"extends":"display","program":"Ui_Hologram",
+                  "program_values":[1,0.2,3,0.8]}},
+        "nodes":[{"kind":"Box","style":"display"},{"kind":"Box","style":"glass"},
+                 {"kind":"Image","style":"reveal","bind_value":"Ship.power"},
+                 {"kind":"Box","look":{"program":"Ui_Signal_Noise",
+                  "program_values":[0.3,24,2,0.6]}}]}`}
+    data,_,ok:=ui.tree_source_read(&reading)
+    if !testing.expectf(t,ok,"%s",reading.problem) {return}
+    bytes,err:=encode(&types,UI_CHECK_ID,data,{},context.temp_allocator)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    file:asset.Asset
+    if !testing.expect_value(t,asset.asset_take(&file,bytes,context.temp_allocator),asset.Error.None) {return}
+    defer asset.asset_close(&file)
+    read,problem:=uitree.view(&file,&types)
+    if !testing.expect_value(t,problem,asset.Error.None) {return}
+    linked,valid:=ui.tree_link(read,nil)
+    if !testing.expect(t,valid) {return}
+    tree:ui.Widget_Tree
+    if !testing.expect(t,ui.tree_load(&tree,linked,{})) {return}
+    defer ui.tree_destroy(&tree)
+    for c,i in ([]struct{name:string,values:[4]f32}{
+        {"Ui_Phosphor",{0.4,64,0.2,0.3}},{"Ui_Frosted_Glass",{0.25,0.1,0.4,3}},
+        {"Ui_Hologram",{1,0.2,3,0.8}},{"Ui_Signal_Noise",{0.3,24,2,0.6}},
+    }) {
+        style:=tree.styles[tree.nodes[i].style]
+        testing.expect_value(t,base.text_get(style.program[:]),c.name)
+        testing.expect_value(t,style.program_values,c.values)
+    }
+    testing.expect_value(t,tree.nodes[1].layer.backdrop_blur,f32(12))
+    testing.expect_value(t,tree.styles[tree.nodes[2].style].fill,ui.Color{80,217,255,255})
+    for &v in data.styles[data.nodes[0].style].program_values {
+        saved:=v
+        v=math.nan_f32()
+        testing.expect_value(t,validate(data,nil),asset.Error.Invalid)
+        v=saved
+    }
+}

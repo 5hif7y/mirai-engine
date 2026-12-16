@@ -555,3 +555,52 @@ change_events_require_a_scalar_and_reject_unbounded_programs :: proc(t:^testing.
         testing.expectf(t,!test_game_instance(&s) && s.instance.failure.binding==.Watch,"%s",watch)
     }
 }
+
+@(test)
+fill_programs_follow_each_copy_and_release_animation_overrides :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    tree_style(&s.tree,{})
+    look:=Node_Style{fill=WHITE,program_values={0.75,0.2,3,0.8}}
+    tree_text_set(look.program[:],"Ui_Hologram")
+    style,_:=tree_style(&s.tree,look)
+    sheet,_:=tree_image(&s.tree,{quad={.Image,4,{0,0,1,1}}})
+    tween:=anim_tween(&s.tree.anims,.Value,{},{1,0,0,0},1,.Linear)
+    change,_:=tree_anim_set(&s.tree,{on_change=tween})
+    root:=tree_node(&s.tree,-1,{kind=.Box,layout={direction=.Column}})
+    size:=Layout{width=fixed(40),height=fixed(20)}
+    tree_node(&s.tree,root,{kind=.Box,style=style,layout=size,bind_value="Test.ratio"})
+    tree_node(&s.tree,root,{kind=.Image,style=style,layout=size,image=sheet,
+                            bind_value="Test.volume / 2",anims=change})
+    tree_node(&s.tree,root,{kind=.Box,style=style,layout=size})
+    tree_programs_set(&s.tree,{0,9})
+    if !testing.expect(t,test_game_instance(&s)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    input:=test_input()
+    input.dt=0.25
+
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    for c in ([]struct{sample,box,image:f32}{
+        {0.5,0.5,0},{-1,0,0.25},{2,1,0.5},{0h7fc00000,0,0.75},{0.2,0.2,1},
+    }) {
+        s.values.ratio=c.sample
+        s.values.volume=2 if c.image>0 else 0
+        s.host.stamp+=1
+        frame:Frame
+        {
+            context.allocator=mem.tracking_allocator(&tracking)
+            context.temp_allocator=context.allocator
+            frame=test_frame(&ctx,&input,test_game_build,&s)
+        }
+        if !testing.expect_value(t,len(frame.shapes),3) {continue}
+        for want,i in ([3]f32{c.box,c.image,0.75}) {
+            testing.expect_value(t,frame.shapes[i].params,[4]f32{want,0.2,3,0.8})
+        }
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
+}

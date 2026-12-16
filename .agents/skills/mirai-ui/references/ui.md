@@ -116,6 +116,11 @@ the same units. `Menu_Item.letter_spacing` applies to its label and the width it
   `Luminance` cuts the node's fill and gradient; its drop shadow is the same mask, blurred through a
   coarser mip. Nine-slices, host quads and programs draw as plain images.
 
+The [display effects](../../../../docs/game/ui/display-effects.md) use the ordinary
+`program` and four finite `program_values` slots. A programmed Box or Image reads a normalized
+first slot from a numeric expression in `bind_value` or a Value animation. A Box used as a drag
+source or drop target keeps its payload binding. The resolved look is local to each node copy.
+
 ### Screen composition
 
 `Box.layer` (`Layer_Style`, `composition_begin`/`_end`) isolates subtrees in transparent surfaces

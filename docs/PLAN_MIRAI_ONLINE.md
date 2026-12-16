@@ -280,14 +280,14 @@ and privacy. Keep the public pages separate from privileged account actions. A l
 Mirai Player can handle installs and deep links if the pilot proves manual joining too hard.
 Even then, preserve independent exports, guest names and zero project access for players.
 
-[Polar](https://polar.sh/docs/features/products) hosts checkout and the customer portal.
+[Polar](https://polar.sh/docs/features/products) processes payments.
 The private monthly Kai Pro product costs USD 12 per organization. Confirm seller approval,
 payout eligibility and a real payout before relying on it. Budget for transaction, withdrawal
 and conversion fees as well as hosting and backup costs.
 
-**Billing contract.** Only an organization admin starts checkout. The operator manages
-grants with `mirai kai org plan`. The hub verifies Polar Standard Webhooks, deduplicates
-deliveries and checks the product, merchant and signed organization metadata.
+**Billing contract.** Only organization admins start checkout or cancel renewal.
+The operator manages grants with `mirai kai org plan`. The hub verifies Polar Standard Webhooks,
+deduplicates deliveries and checks the product, merchant and signed organization metadata.
 A browser redirect cannot grant Pro. Reconcile missed deliveries before enabling sales.
 
 Cancel anytime at period end. A failed payment keeps the last verified plan during a bounded

@@ -66,7 +66,8 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
     method,_:=strings.split_iterator(&first," ")
     q.path,_=strings.split_iterator(&first," ")
     q.webhook=method=="POST" && q.path==BILLING_PATH
-    q.billing=method=="POST" && (q.path==BILLING_LOGIN || q.path==BILLING_CHECKOUT)
+    q.billing=method=="POST" && (q.path==BILLING_LOGIN || q.path==BILLING_CHECKOUT ||
+                                q.path==BILLING_CANCEL)
     post:=q.webhook || q.billing
     if method!="GET" && !post || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
        len(q.path)>512 || strings.contains(q.path,"..") {return}

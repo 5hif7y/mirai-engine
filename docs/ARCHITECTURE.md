@@ -409,8 +409,8 @@ Numbered layers; a package only imports lower layers.
   The [billing contract](../.agents/skills/mirai-kai/references/server.md#org-plans-and-billing)
   assigns Free or Pro by org ID. The hub verifies Polar Standard Webhooks,
   deduplicates events and enforces grace, downgrade and relay limits. The billing page
-  exchanges a short-lived device signature for a single checkout. The hub resolves the
-  account and checks org administration again before contacting Polar.
+  exchanges a short-lived device signature for one checkout or cancellation. The hub
+  checks org administration again and resolves cancellations from signed subscription records.
 - **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
   as a member or a token's bearer. After a local miss it tries authorized producers over LAN,
   then opt-in WAN, then hosted DDC for Pro. It checks peer object integrity and rejects

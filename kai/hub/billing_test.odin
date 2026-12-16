@@ -374,7 +374,7 @@ billing_web_device_and_checkout_are_single_use :: proc(t:^testing.T) {
         code=kai.billing_code(&a.identity,sv.identity.key,time.now(),&buf)
         data:=play_request(t,&sv,BILLING_LOGIN,code,200,headers)
         play_request(t,&sv,BILLING_LOGIN,code,403,headers)
-        info:struct {ticket:string,orgs:[]struct {id,name:string,pro:bool},sandbox:bool}
+        info:struct {ticket:string,orgs:[]Billing_Choice,sandbox:bool}
         if !testing.expect(t,json.unmarshal(transmute([]u8)data,&info,
             allocator=context.temp_allocator)==nil && len(info.ticket)==64 &&
             len(info.orgs)==1 && info.sandbox) {return}
@@ -386,5 +386,65 @@ billing_web_device_and_checkout_are_single_use :: proc(t:^testing.T) {
         request:=fmt.tprintf("%s%s",info.ticket,id_text(i==0?other:org))
         play_request(t,&sv,BILLING_CHECKOUT,request,i==0?403:409,headers)
         play_request(t,&sv,BILLING_CHECKOUT,request,403,headers)
+    }
+}
+
+@(test)
+billing_renewal_selection_tracks_verified_subscription :: proc(t:^testing.T) {
+    sv:Server
+    folder:=base.test_folder(t,"billing-renewal")
+    if !rig_start(t,&sv,folder,{http_addr="127.0.0.1:0",billing=BILLING_TEST}) {return}
+    defer server_stop(&sv)
+    a:Machine
+    if !machine_open(t,&a,rig_name(&sv),folder,"admin") {return}
+    defer machine_close(&a)
+    _,err:=remote.account_register(&a.l,"alice","Alice","PC")
+    if !testing.expect_value(t,err,kai.Error.None) {return}
+    org,_,_:=rig_org(t,&a)
+    o,_:=authority.org_read(sv.backing,org)
+    sub :: "23123456-0123-4567-89ab-0123456789ab"
+    now:=time.to_unix_seconds(time.now())
+    ev:=Billing_Event{org=org,subscription=sub,customer="buyer",status=.Active,
+                      period_end=now+3600,at=now*1e9,id="active",name="subscription.active"}
+    _,e:=billing_reconcile_org(&sv,&o,now,&ev)
+    testing.expect_value(t,e,authority.Error.None)
+    headers :: "X-Kai-Billing: 1\r\n"
+    buf:[kai.BILLING_CODE_SIZE]u8
+    code:=kai.billing_code(&a.identity,sv.identity.key,time.now(),&buf)
+    data:=play_request(t,&sv,BILLING_LOGIN,code,200,headers)
+    testing.expect(t,!strings.contains(data,sub) && !strings.contains(data,"buyer"))
+    info:struct {ticket:string,orgs:[]Billing_Choice,sandbox:bool}
+    if !testing.expect(t,json.unmarshal(transmute([]u8)data,&info,
+        allocator=context.temp_allocator)==nil && len(info.orgs)==1 &&
+        len(info.orgs[0].renewals)==1) {return}
+    row:=info.orgs[0].renewals[0]
+    testing.expect(t,row.state=="active" && len(row.ref)==64 && row.period_end==now+3600)
+    ticket:[32]u8
+    testing.expect(t,kai.hex_parse(info.ticket,ticket[:]))
+    selected:string
+    _,e=billing_renewals(&sv.accounts,org,{},now,row.ref,&selected)
+    testing.expect(t,e==.None && selected=="")
+    _,e=billing_renewals(&sv.accounts,org,ticket,now,row.ref,&selected)
+    testing.expect(t,e==.None && selected==sub)
+    request:=fmt.tprintf("%s%s%s",info.ticket,id_text(org),row.ref)
+    play_request(t,&sv,BILLING_CANCEL,request,400)
+    play_request(t,&sv,BILLING_CANCEL,request[:96],400,headers)
+    ev.id,ev.name,ev.at,ev.status="stop","subscription.canceled",ev.at+1,.Cancelled
+    _,e=billing_reconcile_org(&sv,&o,now,&ev)
+    testing.expect(t,e==.None && o.plan==.Pro)
+    play_request(t,&sv,BILLING_CANCEL,request,409,headers)
+    play_request(t,&sv,BILLING_CANCEL,request,403,headers)
+    rows,re:=billing_renewals(&sv.accounts,org,ticket,now)
+    testing.expect(t,re==.None && len(rows)==1 && rows[0].state=="cancelled" && rows[0].ref=="")
+    rows,re=billing_renewals(&sv.accounts,org,ticket,now+3600)
+    testing.expect(t,re==.None && len(rows)==0)
+    for expected in ([]bool{false,true}) {
+        reply:=fmt.tprintf(`{{"id":"%s","product_id":"%s","cancel_at_period_end":%t}}`,
+                           sub,BILLING_TEST.pro_product_id,expected)
+        value,je:=json.parse(transmute([]u8)reply,.JSON,true,context.temp_allocator)
+        obj,_:=value.(json.Object)
+        testing.expect(t,je==nil && billing_cancelled(obj,sub,BILLING_TEST.pro_product_id)==expected)
+        testing.expect(t,!billing_cancelled(obj,sub,"other") &&
+                       !billing_cancelled(obj,"other",BILLING_TEST.pro_product_id))
     }
 }

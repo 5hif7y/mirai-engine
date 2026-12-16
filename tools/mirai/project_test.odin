@@ -70,3 +70,13 @@ library_rebuild_collects_completed_shader_jobs_even_on_launch :: proc(t:^testing
     defer build.shaders_destroy(missing)
     testing.expect(t,build.shaders_wait(missing).status==.Failed && missing.result.message!="")
 }
+
+@(test)
+installed_engine_supplies_schema_sources :: proc(t:^testing.T) {
+    paths:=package_tracked_paths()
+    for path in ([]string{"cook/build","cook/kai","cook/records","cook/prefab",
+                         "kai","kai/remote","editor","plugins","third_party/sqlite"}) {
+        testing.expectf(t,slice.contains(paths,path),"missing source package %s",path)
+    }
+    testing.expect(t,!slice.contains(paths,"tools"))
+}

@@ -18,10 +18,11 @@ PACKAGE_USAGE :: "package engine --out <folder>"
 // projects compile with, the templates, the recipes of Create, the skills of
 // the agents, the game documentation mirai docs serves, the license of the
 // engine and the notices of what it carries of others. The declarations bring
-// the files they load. The sources of cook/ and tools/ stay behind, as do the tests.
+// the files they load. Tools and tests stay behind. Schema generation reads
+// source declarations across all engine layers, including editor imports.
 @(private="file")
 PACKAGE_TRACKED :: [?]string{
-    "asset","audio","core","editor","engine","host","net","platform","plugins","project","render","rhi","std","store","ui",
+    "plugins",
     "shaders","templates","recipes","assets/fonts",".agents/skills","docs/game","LICENSE-MIT","LICENSE-APACHE","THIRD_PARTY_NOTICES.md",
 }
 // Generated from those sources, and kept by git in no checkout.
@@ -125,15 +126,21 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     return 0
 }
 
+@(private)
+package_tracked_paths :: proc() -> []string {
+    tracked:=PACKAGE_TRACKED
+    paths:=make([dynamic]string,0,len(tracked)+len(build.ENGINE_PACKAGES),context.temp_allocator)
+    append(&paths,..tracked[:])
+    for pkg in build.ENGINE_PACKAGES {append(&paths,pkg.path)}
+    return paths[:]
+}
+
 // Tracked and generated sources, resources the declarations load, and the C libraries.
 @(private="file")
 package_sources :: proc(root,out,decl:string) -> bool {
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,"git","-C",root,"ls-files","-z","--")
-    tracked:=PACKAGE_TRACKED
-    append(&command,..tracked[:])
-    libraries:=PACKAGE_C_LIBRARIES
-    append(&command,..libraries[:])
+    append(&command,..package_tracked_paths())
     state,listed,said,error:=subprocess.exec({command=command[:]},context.allocator)
     if error!=nil || state.exit_code!=0 {fmt.eprintfln("mirai package: git ls-files failed: %s",strings.trim_space(string(said)));return false}
     copied:=0

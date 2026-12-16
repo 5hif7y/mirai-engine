@@ -211,8 +211,9 @@ itself. The same release attaches `mirai-kai-<version>-linux-arm64`, the static
   `engine.mirai` (or `AGENTS.md` + `tools/mirai`). CLI propagates `MIRAI_ROOT`.
 - **Contents:** `engine.mirai`, `bin/mirai`, `.mirai/engine/release/` (with `decl/`, stamps),
   `.mirai/cache/plugins/` (`minimal` + `speed`), `.deps/` (Odin, Slang, SPIR-V tools, SDL3),
-  `builds/` (Final plugin package store), non-test engine/plugin sources (for generator + shipped
-  `build game`), `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
+  `builds/` (Final plugin package store), non-test plugin sources and every engine package
+  in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and Kai),
+  `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
 - **Behavior:** `engine_build` verifies presence only (`Engine_Incomplete` if missing); dev projects
   link `-o:minimal` against `--release` engine binaries. `build tools`, `worktree`, `package`,
   `bench`, `render`, and bare `shaders` require a checkout. Compiler fingerprints by size +

@@ -378,11 +378,11 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, the `kai/16` messages and chunk messages). It imports `std/*`, `store`,
-  `net` (non-blocking connect and datagram size) and `core:`, never `core`, `asset`, `project`,
-  `host`, `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from
-  `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only
-  `cook/*`, `editor` and the tools do, so a game's code never reaches it.
+  connection over TCP, Wave 5 prologue `kai/18`, banner `KAI0018` plus LF, and chunk transfers).
+  It imports `std/*`, `store`, `net` (non-blocking connect and datagram size) and `core:`, never
+  `core`, `asset`, `project`, `host`, `engine/*`, `cook/*` or `editor`. Kai gets a driver and a
+  filter from `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). Only `cook/*`, `editor`
+  and the tools import Kai. Game code never reaches it.
 - **5** `kai/authority`: the control plane of a Kai server as small documents written back only
   while nobody else wrote them (orgs, members, roles, invites and tokens as hashes, bookmarks moved
   by compare and swap, device heads, advisory file locks, release channels and match leases),
@@ -391,8 +391,9 @@ Numbered layers; a package only imports lower layers.
 - **6** `kai/remote`: the client of an org's server: a session of requests and answers, push,
   pull and fetch of history and files (with members that hold them as more sources, introduced
   by the server), bookmark moves, locks, watch and notes, and the orgs and links a machine
-  keeps. Its live transport carries sealed `net` datagrams over UDP or, for an unreachable guest,
-  through its Kai watch. It imports `kai`, `kai/authority`, `net`, `store` and `core:`.
+  keeps. Its live transport carries sealed editor datagrams directly over UDP. A Pro org can
+  also use a capped relay through its Kai watch. Gameplay stays on direct UDP.
+  It imports `kai`, `kai/authority`, `net`, `store` and `core:`.
 - **6** `kai/hub`: the Kai server `mirai kai serve`, the one authority of its orgs: `kai/authority`
   over a folder of documents, each org's repositories and cache in stores of its own, and the
   sweep. Embedded SQLite (`third_party/sqlite`) stores accounts, device bindings, friends
@@ -401,8 +402,18 @@ Numbered layers; a package only imports lower layers.
   transport in `net`. The read-only HTTP API returns the same join code as the host. Both
   transports use the same match service, with durable mutations and an in-memory queue
   of guest routes. Neither `kai/remote` nor the game runtime imports the hub.
+  The [object store](../kai/hub/object_store.odin) keeps releases locally or on Cloudflare R2
+  via S3 SigV4. For R2 the hub returns HTTP 307 to a presigned GET after checking access.
+  [Sealed MPAK files](../kai/hub/packs.odin) support trailer-only index recovery on a blank
+  node. Authority documents and SQLite need their own consistent checkpoint.
+  The [billing contract](../.agents/skills/mirai-kai/references/server.md#org-plans-and-billing)
+  assigns Free or Pro by org ID. The hub verifies Lemon Squeezy HMAC-SHA256 webhooks,
+  deduplicates events and enforces grace, downgrade and relay limits. Public pages are read-only.
 - **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
-  as a member or a token's bearer. It imports `kai`, `kai/remote`, `store` and `core:`.
+  as a member or a token's bearer. After a local miss it tries authorized producers over LAN,
+  then opt-in WAN, then hosted DDC for Pro. It checks peer object integrity and rejects
+  executables. `cook/kai` validates the requested asset identity and format before reuse.
+  It imports `kai`, `kai/remote`, `store` and `core:`.
 - **5** `host`: the application (window, device, renderer, mixer, assets, content, shaders), the
   game and editor loops and the player, which does not know the network: it leaves the arguments
   it does not read to the libraries (`Launch`).

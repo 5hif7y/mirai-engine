@@ -57,9 +57,17 @@ open it explicitly. Validate the link again in the game, even after a browser ch
 - The editor has org invites, per-repo presence, scene co-editing, local builds of shared code,
   proposals and Join game. Kai introduces editor peers and can relay their session. Game traffic
   takes a separate direct path. Versions in source are authoritative over older notes.
-- [Peer downloads](../kai/remote/peer.odin) supplement the server for large repo fetches via
-  simultaneous TCP open. They exclude the derived data cache (DDC). The local cache and an org
-  cache exist. DDC peer discovery and billing tiers remain rollout goals.
+- Wave 4 [peer downloads](../kai/remote/peer.odin) use simultaneous TCP open. Repository
+  transfers and derived data cache (DDC) lookups have separate introductions. The hub checks
+  producer permissions and toolchain compatibility before introducing DDC peers.
+- Wave 4 supports local release storage or Cloudflare R2 over S3 with SigV4. The hub stages
+  uploads, then writes immutable artifacts. Public requests for eligible R2 artifacts receive
+  HTTP 307 to a presigned GET. Browser metadata requests remain read-only.
+- The [MPAK helpers](../kai/hub/packs.odin) seal repository metadata, data and DDC separately.
+  A blank node can rebuild the chunk index from object listings and trailer-only range reads
+  (footer and index). Each later chunk read verifies BLAKE3. The mock S3 test covers index
+  recovery. Live repository migration and recovery of the authority checkpoint need separate
+  rehearsals.
 - The hub stores accounts and friends in embedded SQLite. Signed game releases and match
   leases have their own authority documents. Neither grants rights to a source repository.
 - The multiplayer plugin has listen and dedicated modes, invite codes and direct connections.
@@ -219,8 +227,9 @@ expiry handling and link redaction before opening the site. Download from R2 in 
 
 **Confirmed native transport.** Play uses Noise over TCP in `net` for match coordination.
 The shipped game must contain zero HTTP client code and import neither `kai` nor `cook`.
-Keep Play separate from the `kai/16` repository protocol. Use ephemeral guest keys, verify
-the server identity and require no Kai account or project rights. Direct gameplay stays on UDP.
+Keep Play separate from the Wave 5 repository protocol (`kai/18`, banner `KAI0018` plus LF).
+Use ephemeral guest keys, verify the server identity and require no Kai account or project rights.
+Direct gameplay stays on UDP.
 Before rollout, verify the shipped dependency graph, a clean guest join, revocation and reconnect.
 Budget explicitly for the HTTPS service, DNS, object client and platform packaging. The current
 Kai protocol is raw TCP. A bucket is neither a UDP relay nor a match directory.
@@ -229,12 +238,13 @@ Kai protocol is raw TCP. A bucket is neither a UDP relay nor a match directory.
 
 | Capability | Kai Free | Kai Pro |
 | --- | --- | --- |
-| Local projects, offline work, local DDC | Yes | Yes |
+| Mirai engine, local projects, offline work, local DDC | Free | Free |
+| Storage trial ceiling per org | 5 GB | 100 GB |
 | DDC from authorized peers over LAN or internet | Direct | Direct |
 | Persistent hosted DDC | No | Bounded, expiring |
-| Hosted source, public or private games, releases | Included quota | Larger quota and retention |
+| Game publishing, guest play links, friends | Free | Free |
 | Live editing | Direct | Direct, optional capped relay |
-| Multiplayer, guest links, friends | Direct | Direct |
+| Gameplay | Direct UDP only | Direct UDP only |
 
 Keep an online origin for every published revision even when all teammates are offline.
 Store source packs, release artifacts and paid DDC separately in R2 with independent access,
@@ -245,19 +255,17 @@ Do not make every small chunk an R2 request. Count storage, operations, backups 
 relay bytes separately. Warn first on modest excess, bound new writes globally, and keep reads,
 exports and removal working. Plan sizes and prices require measurements before launch.
 
-DDC lookup checks local results, eligible online peers with a time limit, paid cloud when
-enabled, then local rebuild. Keep the faster reliable path based on measured cost. Scope keys
-to compatible toolchain, inputs and platform. Verify output, enforce producer trust, never
-accept executable code from a peer cache. A miss must never lose work or stall building.
-Retain source history separately from disposable DDC. Evict cold DDC first.
+The [DDC client](../kai/cache/cache.odin) tries direct LAN peers after a local miss, then WAN
+peers when enabled. Both paths are free. Producer trust requires an authorized org member on
+a live watch with write access under the cache policy. Introductions recheck access. Transfers
+have time and byte limits. Validate complete objects, reject executable and shader code and
+check the requested mesh or texture identity before reuse. Compare hits against local rebuilds
+before enabling WAN by default. Opt out of serving on metered links.
 
-Ship direct DDC on LAN first and then across the internet, both free. Advertise only compatible
-entries to authorized project members. Put bounds on lookup time, bytes and upload concurrency.
-Opt out of serving on metered links. Match existing local cook output on identical inputs.
-Test against rebuilding locally before enabling WAN discovery by default. Never rely on a
-teammate being online to restore a repo. Verify source packs and their reachable objects before
-updating refs. Persist a server-verified index for range reads, with recovery from pack trailers.
-Do not trust client-reported quota usage or infer ownership from knowledge of a digest.
+Under Wave 5, only Pro orgs have persistent hosted DDC after a peer miss. Rebuild locally
+when no eligible cache has the output. Never rely on an online peer to restore a repo.
+Verify source packs and their reachable objects before updating refs. Measure usage on the
+server. Knowing a digest grants no access.
 
 ## One site and one paid product
 
@@ -278,12 +286,20 @@ before relying on it. [Argentina is listed for bank payouts][payouts]. A particu
 account still needs confirmation. Budget the base transaction fee, subscription surcharge,
 applicable international or PayPal fees and payout costs before deciding price.
 
-Only a billing admin starts checkout. Verify signed events on the server, deduplicate retries,
-map trusted products to entitlements and reconcile out-of-order events against provider state.
-A browser redirect cannot grant Pro. Test cancellation at period end, payment failure, refund,
-admin transfer and provider outage. Keep the last verified state during a bounded grace period.
-On downgrade stop new paid cache writes, expire disposable data first and preserve source
-reads and export even over quota. Publish retention terms before accepting subscriptions.
+**Wave 5 billing contract.** Only a billing admin starts checkout. The operator manages plans
+with `mirai kai org plan`. The hub verifies Lemon Squeezy HMAC-SHA256 webhook signatures over
+the raw request body, deduplicates retries, maps trusted products to org IDs and reconciles
+out-of-order events against provider state. A browser redirect cannot grant Pro.
+
+Cancel anytime at period end. A failed payment keeps the last verified plan during a bounded
+grace period. On downgrade stop new hosted DDC writes and the Pro editor relay, expire
+disposable DDC first and preserve source history reads and exports even over quota. Test
+cancellation, payment failure, refund, admin transfer and provider outage before taking payment.
+
+The [public site](../web/index.html) explains both plans, retention and privacy. Mirai stores
+no email, password or legal name. Accounts use device Ed25519 public keys, a handle, display
+name and hashed single-use recovery codes. Kai retains no guest data after the session.
+Payment details stay with the merchant of record. Keep invite paths out of logs.
 
 [payouts]: https://docs.lemonsqueezy.com/help/getting-started/supported-countries
 

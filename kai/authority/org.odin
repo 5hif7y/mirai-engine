@@ -531,11 +531,15 @@ org_load :: proc(b:Backing,org:kai.Org_Id,allocator:runtime.Allocator) -> (o:Org
     body,version=load(b,org_doc(org,name[:]),.Org,allocator) or_return
     o=org_decode(body,allocator) or_return
     o.accounts=b.accounts
-    for &m in o.members {
-        if m.user=={} && o.accounts.lookup!=nil {
-            user,_:=resolve(o.accounts,m.key)
-            if user==kai.release_principal(m.key) {m.user=user}
+    for &m,i in o.members {
+        if m.user!={} || o.accounts.lookup==nil {continue}
+        // Both registration and approved pairing bind the original membership key.
+        user,_:=resolve(o.accounts,m.key)
+        if user=={} {continue}
+        for other,j in o.members {
+            if i!=j && other.user==user {return {},{},.Conflict}
         }
+        m.user=user
     }
     // What a server shows of an org may list no member; what it keeps has an admin.
     if o.id!=org || admins(&o)==0 {return {},{},.Corrupt}

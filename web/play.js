@@ -15,8 +15,6 @@ target.value = /Win/i.test(platform) ? "windows_x86_64"
 const hexId = /^[a-f0-9]{32}$/i;
 let current;
 let busy = false;
-let expiry;
-let guestKey;
 
 function text(id, value) {
   el(id).textContent = value;
@@ -33,13 +31,8 @@ function message(status) {
   return "Could not check availability. Check your connection and retry.";
 }
 
-async function request(path, data) {
+async function request(path) {
   const options = { cache: "no-store", credentials: "omit", redirect: "error" };
-  if (data) {
-    options.method = "POST";
-    options.headers = { "Content-Type": "application/json" };
-    options.body = JSON.stringify(data);
-  }
   const response = await fetch(path, options);
   if (!response.ok) throw new Error(message(response.status));
   return response.json();
@@ -54,7 +47,7 @@ function unavailable(game) {
   if (playPath) {
     if (game.active !== true) return message(410);
     if (game.guests_allowed !== true) {
-      return "The host disabled anonymous guests. This page issues guest codes only. " +
+      return "The host disabled anonymous guests. " +
         "Ask the host to allow guests and retry, or open the public release to play separately.";
     }
     if (!game.joining_open) return "The host closed joining. Keep your build and retry.";
@@ -88,7 +81,6 @@ function show(game) {
       hints.has_mapped && "mapped port"].filter(Boolean);
     text("routes", routes.length ? "Reported routes · " + routes.join(", ") : "No route hints");
   }
-  el("guest").hidden = !playPath || !!reason;
   el("download").hidden = !!reason;
   text("download", playPath ? "Download and copy code" : "Download game");
   el("renew").hidden = !playPath || !!reason;
@@ -105,7 +97,6 @@ function show(game) {
 }
 
 function clearCode() {
-  clearTimeout(expiry);
   el("admission").hidden = true;
   el("code").value = "";
   text("copied", "");
@@ -116,36 +107,11 @@ async function copyCode() {
   if (!join_code) return;
   try {
     await navigator.clipboard.writeText(join_code);
-    text("copied", "Code copied. Paste it in the game before it expires.");
+    text("copied", "Code copied. Paste it in the game.");
   } catch {
     el("code").select();
     text("copied", "Copy the selected code manually and paste it in the game.");
   }
-}
-
-async function join(game) {
-  const name = el("nickname").value.trim() || "Guest";
-  if (new TextEncoder().encode(name).length > 128 || /[\x00-\x1f\x7f]/.test(name)) {
-    throw new Error("Use a shorter guest name without control characters.");
-  }
-  // Browser admission is temporary. The native guest rechecks using its own identity.
-  guestKey ??= Array.from(crypto.getRandomValues(new Uint8Array(32)),
-    byte => byte.toString(16).padStart(2, "0")).join("");
-  const result = await request(`${endpoint}/join`, {
-    guest_name: name, guest_key: guestKey, client_routes: []
-  });
-  const remaining = result.expires_at * 1000 - Date.now();
-  if (!result.join_code || result.game_id !== game.game_id ||
-      result.release_id !== game.release_id || !(remaining > 0)) {
-    throw new Error("The match changed or the code expired. Retry for a fresh code.");
-  }
-  el("code").value = result.join_code;
-  el("admission").hidden = false;
-  expiry = setTimeout(() => {
-    clearCode();
-    text("status", "The code expired. Use Get code only to keep the installed version.");
-  }, remaining);
-  void copyCode();
 }
 
 function download(game) {
@@ -179,7 +145,12 @@ async function refresh(action = "check") {
       text("status", "The version changed. Check the new release before continuing.");
       return;
     }
-    if (playPath) await join(game);
+    if (playPath) {
+      if (!game.join_code) throw new Error("Join code unavailable. Ask the host for a new link.");
+      el("code").value = game.join_code;
+      el("admission").hidden = false;
+      void copyCode();
+    }
     if (action === "download") download(game);
   } catch (error) {
     current = null;

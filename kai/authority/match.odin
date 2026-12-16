@@ -11,7 +11,7 @@ Match :: struct #packed {
     game_id:kai.Game_Id,
     release_id:kai.Release_Id,
     host_key,host_dh:kai.Key,
-    epoch:u64le,
+    epoch,seq:u64le,
     max_players,current_players:u16le,
     guests_allowed,joining_open,closed,revoked:u8,
     created_at,expires_at:i64le, // Unix seconds
@@ -31,7 +31,7 @@ match_of_bytes :: proc(bytes:[]u8) -> (m:Match,error:Error) {
     m=kai.read_value(&r,Match)
     if kai.read_value(&r,[32]u8)!=release_checksum(bytes[:len(bytes)-32]) ||
        m.match_id=={} || m.invite_token_hash=={} || m.game_id=={} || m.release_id=={} ||
-       m.host_key=={} || m.host_dh=={} || m.epoch==0 || m.max_players==0 ||
+       m.host_key=={} || m.host_dh=={} || m.epoch==0 || m.seq==0 || m.max_players==0 ||
        m.current_players>m.max_players || m.guests_allowed>1 || m.joining_open>1 ||
        m.closed>1 || m.revoked>m.closed || m.closed+m.joining_open>1 ||
        m.created_at<=0 || m.expires_at<=m.created_at ||
@@ -70,8 +70,7 @@ public_release :: proc(b:Backing,game:kai.Game_Id,id:kai.Release_Id={}) -> (
     return
 }
 
-// A missing document can only be created on announce. Keep terminal documents even
-// after their lease ends so a captured announce cannot resurrect the same id.
+// Only announce creates a lease. Sequence numbers survive a service restart.
 match_update :: proc(b:Backing,kind:kai.Msg,l:^kai.Match_Lease,now:i64,
                      token_hash:[32]u8={}) -> (result:Match,error:Error) {
     if now<=0 || now>max(i64)/1_000_000_000-kai.MATCH_LEASE_SECONDS {return {},.Invalid_Argument}
@@ -89,19 +88,19 @@ match_update :: proc(b:Backing,kind:kai.Msg,l:^kai.Match_Lease,now:i64,
             if e!=.None {return {},e}
             if m.host_key!=l.host_key {return {},.Unauthorized}
             match_active(&m,now) or_return
-            if l.epoch<m.epoch {return {},.Stale}
+            if l.epoch<m.epoch || l.seq<=m.seq {return {},.Stale}
             if kind==.Match_Announce && (l.game_id!=m.game_id || l.release_id!=m.release_id ||
                l.max_players!=m.max_players || token_hash!=m.invite_token_hash ||
                l.epoch==m.epoch && l.host_dh!=m.host_dh) {return {},.Conflict}
         }
         if kind==.Match_Poll {
             if l.epoch!=m.epoch {return {},.Stale}
-            return m,.None
         }
-        m.epoch=l.epoch
+        m.epoch,m.seq=l.epoch,l.seq
         if kind==.Match_Close {
             m.closed,m.revoked,m.joining_open=1,l.revoke,0
-        } else {
+            m.expires_at=i64le(max(now,i64(m.created_at)+1))
+        } else if kind!=.Match_Poll {
             if l.current_players>m.max_players {return {},.Invalid_Argument}
             if kind==.Match_Announce {m.host_dh=l.host_dh}
             m.current_players=l.current_players
@@ -110,7 +109,9 @@ match_update :: proc(b:Backing,kind:kai.Msg,l:^kai.Match_Lease,now:i64,
             // Pin after validating ownership and policy but before committing the lease.
             // A losing CAS may extend retention, never leave an active lease unpinned.
             x:=public_release(b,m.game_id,m.release_id) or_return
+            period :: 900_000_000_000
             until:=i64(m.expires_at)*1_000_000_000
+            until+=min(max(i64)-until,(period-until%period)%period)
             if i64(x.pinned_until)<until {
                 release_pin(b,m.game_id,x.signing_key,m.release_id,until) or_return
             }

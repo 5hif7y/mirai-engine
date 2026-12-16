@@ -136,6 +136,7 @@ upload_finish :: proc(se:^Caller,org:kai.Org_Id,repo:kai.Repo_Id) {
 // with the rest.
 server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     at:=now=={}?time.now():now
+    sweep_online(sv,time.to_unix_seconds(at))
     orgs,_:=authority.orgs_list(sv.backing)
     for id in orgs {
         if sync.atomic_load(&sv.stopping) {return}
@@ -332,4 +333,39 @@ sweep_cache :: proc(sv:^Server,o:^Org_Stores,k:^Kept,at:time.Time,swept:^Swept) 
     // An output on its way to its key has no Uploads to keep it: it stays
     // store.GRACE, also when the sweep reclaims at once.
     sweep_store(s,nil,{now=at,reclaim=sv.options.sweep_reclaim,since=time.time_add(at,-store.GRACE),wait=true,whole=true},swept)
+}
+
+@(private)
+sweep_online :: proc(sv:^Server,now:i64) {
+    {
+        sync.mutex_lock(&sv.release_lock)
+        defer sync.mutex_unlock(&sv.release_lock)
+        clear(&sv.staged)
+        sv.release_used=-1
+        staging_scan(sv,now-3600)
+    }
+    {
+        a:=&sv.accounts
+        sync.mutex_lock(&a.lock)
+        defer sync.mutex_unlock(&a.lock)
+        if a.db!=nil {
+            sql_run(a.db,"DELETE FROM friend_invites WHERE expires_at<=?",now)
+            sql_run(a.db,"DELETE FROM device_requests WHERE expires_at<=?",now)
+        }
+    }
+    sync.mutex_lock(&sv.matches.lock)
+    for &x in sv.matches.live {if x.expires<=now {x={}}}
+    sync.mutex_unlock(&sv.matches.lock)
+    b:=sv.backing
+    names,e:=b.list(b.data,authority.MATCH_PREFIX,context.temp_allocator)
+    if e!=.None {return}
+    for name in names {
+        id:kai.Match_Id
+        if len(name)!=len(authority.MATCH_PREFIX)+32 ||
+           !kai.hex_parse(name[len(authority.MATCH_PREFIX):],id[:]) {continue}
+        m,v,err:=authority.match_read(b,id)
+        if err==.None && i64(m.expires_at)<=now-3600 {
+            b.put(b.data,name,nil,v)
+        }
+    }
 }

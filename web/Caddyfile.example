@@ -1,5 +1,7 @@
 # Point this DNS name at the site and expose ports 80 and 443.
 # Keep the native Kai TCP and UDP listeners separate from the loopback HTTP API.
+# Hub flags --http-addr 127.0.0.1:8080 --trusted-proxy 127.0.0.1
+#           --public-play mirai.example.com:9000 (native TCP listener)
 mirai.example.com {
 	root * /srv/mirai/web
 	log {
@@ -17,7 +19,11 @@ mirai.example.com {
 		X-Content-Type-Options nosniff
 		Content-Security-Policy "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 	}
-	handle /api/* {
+	@read {
+		method GET
+		path /api/v1/games/* /api/v1/play/*
+	}
+	handle @read {
 		reverse_proxy 127.0.0.1:8080
 	}
 	@pages path / /games /games/* /play/* /join/*

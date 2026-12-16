@@ -17,7 +17,8 @@ CADDY = (WEB / "Caddyfile.example").read_text()
 def test_public_routes_and_private_codes():
     assert '/play.js' in HTML and '/styles.css' in HTML
     assert '/api/v1/play/' in JS and '/api/v1/games/' in JS
-    assert '/releases/' in JS and '/artifacts/' in JS and '/join' in JS
+    assert '/releases/' in JS and '/artifacts/' in JS and 'game.join_code' in JS
+    assert 'POST' not in JS and 'expires_at' not in JS and 'setTimeout' not in JS
     assert 'navigator.clipboard.writeText(join_code)' in JS
     assert JS.count("clipboard") == 1 and "clipboard" not in HTML
     assert 'readonly id="code"' in HTML and "Copy join code" in HTML
@@ -40,7 +41,7 @@ def test_public_routes_and_private_codes():
 
 
 def test_caddy_skips_invite_logs_and_proxies_only_the_api():
-    assert "handle /api/*" in CADDY and "reverse_proxy 127.0.0.1:8080" in CADDY
+    assert "method GET" in CADDY and "handle @read" in CADDY and "reverse_proxy 127.0.0.1:8080" in CADDY
     assert "@invites path /play/* /api/v1/play/* /join/*" in CADDY
     assert "log_skip @invites" in CADDY
     assert "request>headers>Referer delete" in CADDY
@@ -69,7 +70,7 @@ const endpoint = {
   play: "/play/" + token, games: "/games/" + game_id
 }[route];
 const game = {
-  game_id, release_id, publisher: "Studio", active: true, guests_allowed: true,
+  game_id, release_id, join_code:"secret", publisher: "Studio", active: true, guests_allowed: true,
   joining_open: true, current_players: 1, max_players: 2, route_hints: {has_ipv6:true},
   artifacts: [{target:"linux_x86_64", size:1234, digest:"d".repeat(64), entry:"Pilot"}]
 };
@@ -87,14 +88,8 @@ const context = {
   async fetch(path, options) {
     requests.push(path);
     assert.equal(options.cache, "no-store");
-    if (options.method === "POST") {
-      assert.equal(path, "/api/v1" + endpoint + "/join");
-      const body = JSON.parse(options.body);
-      assert.match(body.guest_key, /^[a-f0-9]{64}$/);
-      assert.equal(body.guest_name, "Guest");
-      return {ok:true, json:async () => ({game_id,release_id,join_code:"secret",
-        expires_at:Math.floor(Date.now()/1000)+30})};
-    }
+    assert.equal(options.method ?? "GET", "GET");
+    assert.equal(options.body, undefined);
     assert.equal(path, "/api/v1" + endpoint);
     return {ok:!ended,status:404,json:async () => structuredClone(game)};
   }
@@ -148,6 +143,7 @@ vm.runInNewContext(require("node:fs").readFileSync("play.js","utf8"),context);
     assert.equal(requests.length,2);
     return;
   }
+  await new Promise(setImmediate);
   assert.deepEqual(copies,["secret"]);
   assert.equal(nodes.admission.hidden,false);
   assert.equal(nodes.code.selected,true);
@@ -166,7 +162,7 @@ vm.runInNewContext(require("node:fs").readFileSync("play.js","utf8"),context);
   assert.equal(nodes.host.textContent,"Account-only match");
   assert.match(nodes.status.textContent,/disabled anonymous guests/);
   assert.equal(nodes.publicGame.href,"/games/" + game_id);
-  for (const name of ["guest","download","renew","admission","install"]) {
+  for (const name of ["download","renew","admission","install"]) {
     assert.equal(nodes[name].hidden,true);
   }
   assert.equal(nodes.retry.hidden,false);
@@ -176,7 +172,7 @@ vm.runInNewContext(require("node:fs").readFileSync("play.js","utf8"),context);
   assert.match(nodes.status.textContent,/revoked/);
   assert.equal(nodes.code.value,"");
   assert.equal(downloads.length,1);
-  assert.equal(requests.filter(s => s.endsWith("/join")).length,2);
+  assert.equal(requests.filter(s => s.endsWith("/join")).length,0);
 })().catch(e => { console.error(e); process.exitCode=1; });
 """
     subprocess.run(["node", "-e", script, route], check=True, cwd=WEB, timeout=10)

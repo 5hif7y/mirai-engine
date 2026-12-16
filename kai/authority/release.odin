@@ -6,6 +6,7 @@ import "core:strings"
 import "mirai:kai"
 
 RELEASES_MAX :: 128
+RELEASE_KEYS_MAX :: 32
 RELEASE_PREFIX :: "releases/"
 
 Release_Entry :: struct #packed {
@@ -39,7 +40,8 @@ release_checksum :: proc(bytes:[]u8) -> (sum:[32]u8) {
 }
 
 @(private)
-release_encode :: proc(d:^Release_Channel) -> kai.Writer {
+release_encode :: proc(d:^Release_Channel) -> (writer:kai.Writer,error:Error) {
+    if len(d.authorized_keys)>RELEASE_KEYS_MAX {return {},.Too_Large}
     w:=doc_writer(.Release,context.temp_allocator)
     kai.write_value(&w,d.game_id)
     kai.write_value(&w,d.publisher)
@@ -53,7 +55,7 @@ release_encode :: proc(d:^Release_Channel) -> kai.Writer {
     kai.write_value(&w,u16le(len(d.releases)))
     for &entry in d.releases {kai.write_value(&w,entry)}
     kai.write_value(&w,release_checksum(w.data[:]))
-    return w
+    return w,.None
 }
 
 @(private)
@@ -70,6 +72,7 @@ release_of_bytes :: proc(bytes:[]u8) -> (d:Release_Channel,error:Error) {
     d.publisher=kai.read_value(&r,kai.Principal_Id)
     for dest in ([2]^[]kai.Key{&d.authorized_keys,&d.testers}) {
         count:=int(kai.read_value(&r,u8))
+        if dest==&d.authorized_keys && count>RELEASE_KEYS_MAX {return {},.Corrupt}
         keys,e:=make([]kai.Key,count,context.temp_allocator)
         if e!=nil {return {},.Out_Of_Memory}
         for &k,i in keys {
@@ -175,7 +178,7 @@ Release_Edit :: struct {
     manifest:^kai.Release_Manifest,
     id:kai.Release_Id,
     visibility:kai.Release_Visibility,
-    until:i64,
+    until,now:i64,
     tester:kai.Key,
     allow:bool,
 }
@@ -197,6 +200,7 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
             m:=edit.manifest
             if m.publisher!=d.publisher || m.signing_key!=key {return .Unauthorized}
             if !slice.contains(d.authorized_keys,key) {
+                if len(d.authorized_keys)>=RELEASE_KEYS_MAX {return .Too_Large}
                 keys,me:=make([]kai.Key,len(d.authorized_keys)+1,context.temp_allocator)
                 if me!=nil {return .Out_Of_Memory}
                 copy(keys,d.authorized_keys)
@@ -205,17 +209,19 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
             }
             digest:=kai.release_manifest_hash(m)
             if i:=release_index(&d,m.release_id);i>=0 {
-                // A retry after a lost reply never moves the head a second time.
-                return d.releases[i].manifest_hash==digest?.None:.Exists
+                if d.releases[i].manifest_hash!=digest {return .Exists}
+                if d.head==m.release_id {return .None}
+            } else {
+                if len(d.releases)>=RELEASES_MAX {
+                    release_make_room(&d,edit.now) or_return
+                }
+                n:=len(d.releases)
+                entries,me:=make([]Release_Entry,n+1,context.temp_allocator)
+                if me!=nil {return .Out_Of_Memory}
+                copy(entries,d.releases)
+                entries[n]={manifest=m^,manifest_hash=digest}
+                d.releases=entries
             }
-            // No reclamation in the pilot. Keep even expired pins and refuse overflow.
-            n:=len(d.releases)
-            if n>=RELEASES_MAX {return .Too_Large}
-            entries,me:=make([]Release_Entry,n+1,context.temp_allocator)
-            if me!=nil {return .Out_Of_Memory}
-            copy(entries,d.releases)
-            entries[n]={manifest=m^,manifest_hash=digest}
-            d.releases=entries
             d.previous_head,d.head,d.visibility=d.head,m.release_id,m.visibility
         case .Rollback,.Pin:
             i:=release_index(&d,edit.id)
@@ -227,7 +233,6 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
                 x.pinned_until=i64le(edit.until)
             } else {
                 if d.head==edit.id {return .None}
-                if i>release_index(&d,d.head) {return .Invalid_Argument}
                 d.previous_head,d.head=d.head,edit.id
                 if x.visibility==.Private {d.visibility=.Private}
             }
@@ -247,20 +252,34 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
             if edit.allow {keys[n]=edit.tester;n+=1}
             d.testers=keys[:n]
         }
-        w:=release_encode(&d)
+        w:=release_encode(&d) or_return
         e=save(b,release_name(game),&w,v)
         if e!=.Conflict {return e}
     }
     return .Busy
 }
 
+// The caller supplies server time in ns. Keep both rollback positions and every live pin.
+@(private)
+release_make_room :: proc(d:^Release_Channel,now:i64) -> Error {
+    if now<=0 {return .Too_Large}
+    for &x,i in d.releases {
+        if x.release_id==d.head || x.release_id==d.previous_head ||
+           i64(x.pinned_until)>now {continue}
+        copy(d.releases[i:],d.releases[i+1:])
+        d.releases=d.releases[:len(d.releases)-1]
+        return .None
+    }
+    return .Too_Large
+}
+
 // The hub supplies the digests it has verified in the signing device's namespace.
 release_publish :: proc(b:Backing,key:kai.Key,m:^kai.Release_Manifest,
-                        verified:[]kai.Release_Digest) -> Error {
+                        verified:[]kai.Release_Digest,now:i64=0) -> Error {
     if kai.release_manifest_verify(m)!=.None {return .Invalid_Argument}
     if len(verified)!=int(m.artifact_count) {return .Missing}
     for digest,i in verified {if digest!=m.artifacts[i].digest {return .Missing}}
-    return release_edit(b,m.game_id,key,{action=.Publish,manifest=m})
+    return release_edit(b,m.game_id,key,{action=.Publish,manifest=m,now=now})
 }
 
 release_rollback :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,id:kai.Release_Id) -> Error {

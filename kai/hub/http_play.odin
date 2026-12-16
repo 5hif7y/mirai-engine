@@ -3,7 +3,6 @@ package hub
 import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
-import "core:mem"
 import "core:net"
 import "core:os"
 import "core:strconv"
@@ -11,7 +10,6 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "core:unicode/utf8"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:std/base"
@@ -22,6 +20,9 @@ Play_Http :: struct {
     port:int,
     accept:^thread.Thread,
     jobs:[16]Http_Job,
+    lock:sync.Mutex,
+    downloads:[8]Download_Job,
+    reads:Rate_Table,
 }
 
 @(private)
@@ -29,12 +30,25 @@ Http_Job :: struct {
     sv:^Server,
     socket:net.TCP_Socket,
     ip:kai.Ip,
+    handed_off:bool,
     worker:^thread.Thread,
+}
+
+@(private)
+public_play_valid :: proc(service:string) -> bool {
+    if len(service)>256 {return false}
+    for c in service {
+        if !(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' ||
+             c=='-' || c=='.' || c=='[' || c==']' || c==':') {return false}
+    }
+    name,port,ok:=net.split_port(service)
+    return ok && name!="" && port>0
 }
 
 @(private)
 http_start :: proc(sv:^Server) -> bool {
     h:=&sv.http
+    if sv.options.public_play!="" && !public_play_valid(sv.options.public_play) {return false}
     if sv.options.web_root!="" && !os.is_dir(sv.options.web_root) {return false}
     ep,ok:=net.parse_endpoint(sv.options.http_addr)
     if !ok || ep.port<0 {return false}
@@ -55,6 +69,7 @@ http_stop :: proc(sv:^Server) {
     connection_join(&h.accept)
     net.close(h.listener)
     for &j in h.jobs {connection_join(&j.worker)}
+    for &d in h.downloads {connection_join(&d.worker)}
 }
 
 @(private)
@@ -82,7 +97,7 @@ http_accept :: proc(sv:^Server) {
 
 // One request per connection, no transfer codings or pipelining.
 @(private)
-Http_Request :: struct {post:bool,path,host:string,body:[]u8}
+Http_Request :: struct {path,forwarded,byte_range:string}
 
 @(private)
 http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
@@ -100,13 +115,12 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
     first,_:=strings.split_iterator(&rest,"\r\n")
     method,_:=strings.split_iterator(&first," ")
     q.path,_=strings.split_iterator(&first," ")
-    q.post=method=="POST"
-    if !q.post && method!="GET" || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
+    if method!="GET" || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
        len(q.path)>512 || strings.contains(q.path,"..") {return}
     for c in q.path {
         if c<'!' || c>'~' || c=='%' || c=='\\' || c=='#' {return}
     }
-    length:=-1
+    host,length:=false,false
     for line in strings.split_iterator(&rest,"\r\n") {
         i:=strings.index_byte(line,':')
         if i<=0 {return}
@@ -117,47 +131,50 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
         for c in line[i+1:] {if c<32 && c!='\t' || c==127 {return}}
         value:=strings.trim(line[i+1:]," \t")
         if strings.equal_fold(name,"Host") {
-            if q.host!="" || len(value)==0 || len(value)>255 {return}
-            for c in value {
-                if !(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' ||
-                     c=='-' || c=='.' || c=='[' || c==']' || c==':') {return}
-            }
-            q.host=value
+            if host || value=="" || len(value)>255 {return}
+            host=true
+        } else if strings.equal_fold(name,"X-Forwarded-For") {
+            if q.forwarded!="" || value=="" {return}
+            q.forwarded=value
+        } else if strings.equal_fold(name,"Range") {
+            if q.byte_range!="" || value=="" {return}
+            q.byte_range=value
         } else if strings.equal_fold(name,"Content-Length") {
-            if length!=-1 || len(value)>5 || len(value)==0 {return}
-            for c in value {if c<'0' || c>'9' {return}}
-            size,valid:=strconv.parse_int(value,10)
-            if !valid || size<0 || size>8192 {return}
-            length=size
+            if length || value!="0" {return}
+            length=true
         } else if strings.equal_fold(name,"Transfer-Encoding") ||
                   strings.equal_fold(name,"Expect") {return}
     }
-    if q.host=="" || q.post!=(length>0) {return}
-    finish:=end+4+max(0,length)
-    if n>finish {return}
-    for n<finish {
-        if time.tick_since(start)>5*time.Second {return}
-        count,e:=net.recv_tcp(socket,buf[n:finish])
-        if e!=nil || count<=0 {return}
-        n+=count
-    }
-    q.body=buf[end+4:finish]
-    return q,!strings.contains(string(q.body),"\x00")
+    return q,host && n==end+4
 }
 
 @(private)
-http_header :: proc(j:^Http_Job,status:int,mime:string,size:i64,digest:="") -> bool {
+http_client :: proc(peer,proxy:kai.Ip,forwarded:string) -> kai.Ip {
+    if proxy!={} && peer==proxy && forwarded!="" {
+        // The trusted last hop appends or overwrites the rightmost address.
+        last:=strings.trim_space(forwarded[strings.last_index_byte(forwarded,',')+1:])
+        if addr:=net.parse_address(last);addr!=nil {return kai.ip_of(addr)}
+    }
+    return peer
+}
+
+@(private)
+http_header :: proc(j:^Http_Job,status:int,mime:string,size:i64,extra:="") -> bool {
     reason:="Bad Request"
     switch status {
     case 200: reason="OK"
+    case 206: reason="Partial Content"
+    case 416: reason="Range Not Satisfiable"
+    case 503: reason="Service Unavailable"
     case 403: reason="Forbidden"
     case 404: reason="Not Found"
     case 409: reason="Conflict"
     case 429: reason="Too Many Requests"
     case 500: reason="Internal Server Error"
     }
-    extra:=digest==""?"":fmt.tprintf("X-Content-Digest: %s\r\n",digest)
     header:=fmt.tprintf("HTTP/1.1 %d %s\r\nConnection: close\r\nCache-Control: no-store\r\n"+
+        "Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'none'; "+
+        "frame-ancestors 'none'\r\n"+
         "Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n"+
         "Content-Type: %s\r\nContent-Length: %d\r\n%s\r\n",status,reason,mime,size,extra)
     return kai.raw_send(j.socket,transmute([]u8)header)
@@ -174,13 +191,21 @@ http_json :: proc(j:^Http_Job,data:any,status:=200) -> int {
 @(private)
 http_run :: proc(j:^Http_Job) {
     defer kai.thread_end()
-    defer net.close(j.socket)
+    defer {if !j.handed_off {net.close(j.socket)}}
     kai.socket_tune(j.socket)
     if net.set_option(j.socket,.Receive_Timeout,3*time.Second)!=nil ||
        net.set_option(j.socket,.Send_Timeout,3*time.Second)!=nil {return}
-    buf:[16384]u8
+    buf:[8192]u8
     q,ok:=http_read(j.socket,buf[:])
-    status:=ok?http_dispatch(j,q):400
+    status:=400
+    if ok {
+        j.ip=http_client(j.ip,j.sv.options.trusted_proxy,q.forwarded)
+        h:=&j.sv.http
+        sync.mutex_lock(&h.lock)
+        allowed:=rate_take(&h.reads,rate_ip(j.ip),time.to_unix_seconds(time.now()),60,120)
+        sync.mutex_unlock(&h.lock)
+        status=allowed?http_dispatch(j,q):429
+    }
     if status!=0 {http_json(j,struct {active:bool}{false},status)}
 }
 
@@ -190,7 +215,7 @@ http_dispatch :: proc(j:^Http_Job,q:Http_Request) -> int {
     prefix,_:=strings.split_iterator(&path,"/")
     if prefix!="api" {
         root:=j.sv.options.web_root
-        if q.post || root=="" {return 404}
+        if root=="" {return 404}
         file,mime:="index.html","text/html; charset=utf-8"
         switch q.path {
         case "/":
@@ -217,8 +242,8 @@ http_dispatch :: proc(j:^Http_Job,q:Http_Request) -> int {
     switch category {
     case "games":
         game:kai.Game_Id
-        if q.post || !kai.hex_parse(id,game[:]) || game=={} {return 404}
-        if path!="" {return http_download(j,game,path)}
+        if !kai.hex_parse(id,game[:]) || game=={} {return 404}
+        if path!="" {return http_download(j,game,path,q.byte_range)}
         x,e:=authority.public_release(j.sv.backing,game)
         if e!=.None {return 404}
         Game :: struct {
@@ -228,12 +253,9 @@ http_dispatch :: proc(j:^Http_Job,q:Http_Request) -> int {
         }
         return http_json(j,Game{id_text(game),id_text(x.release_id),id_text(x.publisher),
             "public",base.text_get(x.engine_version[:]),u32(x.net_version),http_artifacts(&x)})
-    case "matches":
-        if !q.post || path!="" {return 404}
-        return http_lease(j,id,q.body)
     case "play":
-        if path!=(q.post?"join":"") {return 404}
-        return http_play(j,q,id)
+        if path!="" {return 404}
+        return http_play(j,id)
     }
     return 404
 }
@@ -258,7 +280,61 @@ http_artifacts :: proc(x:^authority.Release_Entry) -> []Http_Artifact {
 }
 
 @(private)
-http_download :: proc(j:^Http_Job,game:kai.Game_Id,suffix:string) -> int {
+Download_Job :: struct {
+    job:Http_Job,
+    key:Object_Key,
+    start,end,size:i64, // exclusive end
+    partial:bool,
+    worker:^thread.Thread,
+}
+
+@(private)
+http_range :: proc(value:string,size:i64) -> (start,end:i64,ok:bool) {
+    if value=="" {return 0,size,true}
+    if !strings.has_prefix(value,"bytes=") {return}
+    rest:=value[6:]
+    dash:=strings.index_byte(rest,'-')
+    if dash<0 || len(rest)==1 {return}
+    number :: proc(s:string) -> (i64,bool) {
+        for c in s {if c<'0' || c>'9' {return 0,false}}
+        consumed:int
+        value,ok:=strconv.parse_i64(s,10,&consumed)
+        return value,ok && consumed==len(s)
+    }
+    if dash==0 {
+        suffix,valid:=number(rest[1:])
+        return max(0,size-max(0,suffix)),size,valid && suffix>0
+    }
+    start,ok=number(rest[:dash])
+    if !ok || start<0 || start>=size {return 0,0,false}
+    if dash==len(rest)-1 {return start,size,true}
+    last,valid:=number(rest[dash+1:])
+    return start,min(last,size-1)+1,valid && last>=start
+}
+
+@(private)
+download_run :: proc(d:^Download_Job) {
+    defer kai.thread_end()
+    j:=&d.job
+    defer net.close(j.socket)
+    s:=&j.sv.objects
+    extra:=fmt.tprintf("Accept-Ranges: bytes\r\nX-Content-Digest: %s\r\n",id_text(d.key.digest))
+    if d.partial {
+        extra=fmt.tprintf("%sContent-Range: bytes %d-%d/%d\r\n",extra,d.start,d.end-1,d.size)
+    }
+    if !http_header(j,d.partial?206:200,"application/octet-stream",d.end-d.start,extra) {return}
+    buf:[kai.RELEASE_CHUNK]u8
+    for offset:=d.start;offset<d.end; {
+        bytes:=buf[:min(i64(len(buf)),d.end-offset)]
+        if sync.atomic_load(&j.sv.stopping) || s.get(s.data,d.key,offset,bytes)!=.None ||
+           !kai.raw_send(j.socket,bytes) {return}
+        offset+=i64(len(bytes))
+        free_all(context.temp_allocator)
+    }
+}
+
+@(private)
+http_download :: proc(j:^Http_Job,game:kai.Game_Id,suffix,byte_range:string) -> int {
     rest:=suffix
     releases,_:=strings.split_iterator(&rest,"/")
     release,_:=strings.split_iterator(&rest,"/")
@@ -274,182 +350,70 @@ http_download :: proc(j:^Http_Job,game:kai.Game_Id,suffix:string) -> int {
         s:=&j.sv.objects
         key:=Object_Key{x.signing_key,a.digest}
         size:=i64(a.size)
-        if object_verify(s,key,size)!=.None {return 404}
-        buf:[kai.RELEASE_CHUNK]u8
-        if !http_header(j,200,"application/octet-stream",size,id_text(a.digest)) {return 0}
-        for offset:i64=0;offset<size; {
-            bytes:=buf[:min(i64(len(buf)),size-offset)]
-            if sync.atomic_load(&j.sv.stopping) || s.get(s.data,key,offset,bytes)!=.None ||
-               !kai.raw_send(j.socket,bytes) {return 0}
-            offset+=i64(len(bytes))
-            free_all(context.temp_allocator)
+        actual,err:=s.head(s.data,key)
+        if err!=.None || actual!=size {return 404}
+        start,end,valid:=http_range(byte_range,size)
+        if !valid {
+            http_header(j,416,"application/octet-stream",0,
+                        fmt.tprintf("Accept-Ranges: bytes\r\nContent-Range: bytes */%d\r\n",size))
+            return 0
         }
-        return 0
+        h:=&j.sv.http
+        sync.mutex_lock(&h.lock)
+        defer sync.mutex_unlock(&h.lock)
+        for &d in h.downloads {
+            if d.worker!=nil && !thread.is_done(d.worker) {continue}
+            connection_join(&d.worker)
+            d={job={sv=j.sv,socket=j.socket},key=key,start=start,end=end,size=size,
+               partial=byte_range!=""}
+            d.worker=thread.create_and_start_with_poly_data(&d,download_run,server_context(j.sv))
+            if d.worker==nil {return 503}
+            j.handed_off=true
+            return 0
+        }
+        return 503
     }
     return 404
 }
 
 @(private)
-http_routes :: proc(values:[]string,routes:^kai.Match_Routes) -> bool {
-    if len(values)>len(routes) {return false}
-    for value,i in values {
-        if len(value)>64 {return false}
-        ep,ok:=net.parse_endpoint(value)
-        if !ok || ep.port<=0 {return false}
-        routes[i]={kai.ip_of(ep.address),u16le(ep.port)}
-    }
-    return true
-}
-
-@(private)
-route_text :: proc(routes:kai.Match_Routes) -> []string {
-    values,e:=make([]string,len(routes),context.temp_allocator)
-    if e!=nil {return nil}
-    for r,i in routes {
-        if r.port==0 {return values[:i]}
-        values[i]=net.endpoint_to_string(net.Endpoint{kai.address_of(r.ip),int(r.port)})
-    }
-    return values
-}
-
-@(private)
-http_failure :: proc(e:authority.Error) -> int {
-    #partial switch e {
-    case .Invalid_Argument: return 400
-    case .Unauthorized: return 403
-    case .Too_Large,.Stale,.Conflict: return 409
-    case .Busy: return 429
-    case .Missing,.Expired,.Gone: return 404
-    }
-    return 500
-}
-
-@(private)
-http_parse :: proc(body:[]u8,data:^$T) -> bool {
-    return utf8.valid_string(string(body)) &&
-           json.unmarshal(body,data,.JSON,context.temp_allocator,
-                          {.Disallow_Integer_Wrap,.Disallow_Unknown_Fields})==nil
-}
-
-@(private)
-http_lease :: proc(j:^Http_Job,op:string,body:[]u8) -> int {
-    kind:kai.Msg
-    switch op {
-    case "announce": kind=.Match_Announce
-    case "renew": kind=.Match_Renew
-    case "close": kind=.Match_Close
-    case: return 404
-    }
-    input:struct {
-        match_id,game_id,release_id,host_key,host_dh,signature:string,
-        epoch:u64,
-        max_players:u16,
-        current_players:union{u16},
-        guests_allowed,joining_open,revoke:union{bool},
-        routes:[]string,
-    }
-    l:kai.Match_Lease
-    if !http_parse(body,&input) || !kai.hex_parse(input.match_id,l.match_id[:]) ||
-       !kai.hex_parse(input.host_key,l.host_key[:]) ||
-       !kai.hex_parse(input.signature,l.signature[:]) {return 400}
-    l.epoch=u64le(input.epoch)
-    if kind==.Match_Announce {
-        if !kai.hex_parse(input.game_id,l.game_id[:]) ||
-           !kai.hex_parse(input.release_id,l.release_id[:]) ||
-           !kai.hex_parse(input.host_dh,l.host_dh[:]) {return 400}
-        l.max_players=u16le(input.max_players)
-    }
-    if kind==.Match_Close {
-        if input.revoke==nil {return 400}
-        l.revoke=u8(input.revoke.(bool))
-    } else {
-        if input.current_players==nil || input.guests_allowed==nil || input.joining_open==nil ||
-           !http_routes(input.routes,&l.routes) {return 400}
-        l.current_players=u16le(input.current_players.(u16))
-        l.guests_allowed=u8(input.guests_allowed.(bool))
-        l.joining_open=u8(input.joining_open.(bool))
-    }
-    sync.rw_mutex_shared_lock(&j.sv.fence)
-    reply,e:=match_host(j.sv,kind,&l)
-    sync.rw_mutex_shared_unlock(&j.sv.fence)
-    if e!=.None {return http_failure(e)}
-    if kind==.Match_Close {return http_json(j,struct {closed:bool}{true})}
-    if kind==.Match_Announce {
-        Announced :: struct {invite_token,match_id:string,epoch:u64,expires_at:i64,hub_key:string}
-        return http_json(j,Announced{id_text(reply.invite_token),id_text(l.match_id),
-                         input.epoch,i64(reply.expires_at),id_text(j.sv.identity.key)})
-    }
-    Guest :: struct {guest_key:string,routes:[]string}
-    Renewed :: struct {expires_at:i64,pending_guests:[]Guest}
-    guests:[kai.MATCH_PENDING]Guest
-    for p,i in reply.pending_guests[:reply.count] {
-        guests[i]={id_text(p.guest_key),route_text(p.routes)}
-    }
-    return http_json(j,Renewed{i64(reply.expires_at),guests[:reply.count]})
-}
-
-@(private)
-http_play :: proc(j:^Http_Job,q:Http_Request,token:string) -> int {
+http_play :: proc(j:^Http_Job,token:string) -> int {
     req:kai.Match_Request
     if !kai.hex_parse(token,req.token[:]) || req.token=={} {return 404}
-    admission:kai.Match_Admission
-    if q.post {
-        body:struct {guest_name,guest_key:string,client_routes:[]string}
-        if !http_parse(q.body,&body) || len(body.guest_name)>128 ||
-           strings.trim_space(body.guest_name)=="" ||
-           !kai.hex_parse(body.guest_key,req.guest.guest_key[:]) ||
-           !http_routes(body.client_routes,&req.guest.routes) {return 400}
-        for c in body.guest_name {if c<32 || c==127 {return 400}}
-    }
-    sync.rw_mutex_shared_lock(&j.sv.fence)
-    // HTTP supplies a session key, never proof of an account.
-    status,e:=match_play(j.sv,req,j.ip,q.post?&admission:nil)
-    sync.rw_mutex_shared_unlock(&j.sv.fence)
-    if e!=.None {return e==.Unauthorized && !q.post?404:http_failure(e)}
+    status,e:=match_play(j.sv,req,j.ip)
+    if e!=.None {return 404}
+    service:=j.sv.options.public_play
+    if service=="" {return 503}
     m:=&status.m
-    if !q.post {
-        Hints :: struct {has_ipv4,has_ipv6,has_mapped:bool}
-        Status :: struct {
-            active:bool,
-            game_id,release_id,publisher:string,
-            guests_allowed,joining_open:bool,
-            current_players,max_players:u16,
-            epoch:u64,
-            route_hints:Hints,
-            artifacts:[]Http_Artifact,
-        }
-        hints:Hints
-        for a in status.routes {
-            if a.port==0 {break}
-            switch _ in kai.address_of(a.ip) {
-            case net.IP4_Address:
-                hints.has_ipv4=true
-                hints.has_mapped||=!kai.ip_own(a.ip)
-            case net.IP6_Address: hints.has_ipv6=true
-            }
-        }
-        return http_json(j,Status{true,id_text(m.game_id),id_text(m.release_id),
-            id_text(status.entry.publisher),m.guests_allowed==1,m.joining_open==1,
-            u16(m.current_players),u16(m.max_players),u64(m.epoch),hints,
-            http_artifacts(&status.entry)})
-    }
     Code :: struct {service,hub_key,token:string}
-    Joined :: struct {
-        ticket,join_code,match_id,game_id,release_id,host_key,host_dh,hub_key:string,
-        epoch:u64,
-        host_routes:[]string,
-        expires_at:i64,
-    }
     hub:=id_text(j.sv.identity.key)
-    bytes,je:=json.marshal(Code{q.host,hub,token},{},context.temp_allocator)
+    bytes,je:=json.marshal(Code{service,hub,token},{},context.temp_allocator)
     if je!=nil {return 500}
-    encode :: proc(data:[]u8) -> string {
-        return base64.encode(data,base64.ENC_URL_TABLE,context.temp_allocator,{.No_Padding})
+    code:=base64.encode(bytes,base64.ENC_URL_TABLE,context.temp_allocator,{.No_Padding})
+    if code=="" {return 500}
+    Hints :: struct {has_ipv4,has_ipv6,has_mapped:bool}
+    Status :: struct {
+        active:bool,
+        game_id,release_id,publisher:string,
+        guests_allowed,joining_open:bool,
+        current_players,max_players:u16,
+        epoch:u64,
+        route_hints:Hints,
+        artifacts:[]Http_Artifact,
+        join_code,hub_key,token:string,
     }
-    ticket:=encode(mem.ptr_to_bytes(&admission.ticket))
-    code:=encode(bytes)
-    if ticket=="" || code=="" {return 500}
-    return http_json(j,Joined{ticket,code,id_text(m.match_id),id_text(m.game_id),
-        id_text(m.release_id),id_text(m.host_key),id_text(m.host_dh),hub,u64(m.epoch),
-        route_text(admission.host_routes),i64(admission.ticket.expires_at)})
+    hints:Hints
+    for a in status.routes {
+        if a.port==0 {break}
+        switch _ in kai.address_of(a.ip) {
+        case net.IP4_Address:
+            hints.has_ipv4=true
+            hints.has_mapped||=!kai.ip_own(a.ip)
+        case net.IP6_Address: hints.has_ipv6=true
+        }
+    }
+    return http_json(j,Status{true,id_text(m.game_id),id_text(m.release_id),
+        id_text(status.entry.publisher),m.guests_allowed==1,m.joining_open==1,
+        u16(m.current_players),u16(m.max_players),u64(m.epoch),hints,
+        http_artifacts(&status.entry),code,hub,token})
 }

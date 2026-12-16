@@ -1,6 +1,7 @@
 package hub
 
 import "core:fmt"
+import "core:net"
 import "core:os"
 import "core:sync"
 import "core:testing"
@@ -53,6 +54,10 @@ account_devices_and_checkpoint :: proc(t:^testing.T) {
         if !testing.expect_value(t,remote.session_open_guest(&l,rig_name(&sv)),kai.Error.None) {return}
     }
     first,new_pc,recovered,other:=&sessions[0],&sessions[1],&sessions[2],&sessions[3]
+    // The second machine was already an admin before linking to Alice.
+    prior:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(new_pc,prior,"Old","Ana","New",sv.operator),
+                         kai.Error.None)
     reg,e:=remote.account_register(first,"ALice","Alice","First")
     if !testing.expect_value(t,e,kai.Error.None) {return}
     testing.expect(t,reg.confirmation_required)
@@ -98,7 +103,18 @@ account_devices_and_checkpoint :: proc(t:^testing.T) {
     cached,_,ce:=remote.org_read(new_pc,org)
     testing.expect(t,ce==.None && authority.org_repo_role(&cached,{0=1},key)==.Admin)
     testing.expect_value(t,remote.member_remove(new_pc,org,key),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.account_device_revoke(first,key),kai.Error.None)
+    testing.expect_value(t,remote.watch(new_pc,org),kai.Error.None)
+    testing.expect_value(t,remote.live_open(new_pc,org,{0=1},{0=2},{0=3},nil),kai.Error.None)
+    // A long-running request sharing the sweep fence must not delay revocation.
+    sync.rw_mutex_shared_lock(&sv.fence)
+    revoke_error:=remote.account_device_revoke(first,key)
+    sync.rw_mutex_shared_unlock(&sv.fence)
+    testing.expect_value(t,revoke_error,kai.Error.None)
+    live,le:=remote.live_list(first,org,{0=1})
+    testing.expect(t,le==.None && len(live)==0)
+    old,old_error:=authority.org_read(sv.backing,prior)
+    role,found:=authority.org_role(&old,first.identity.key)
+    testing.expect(t,old_error==.None && found && role==.Admin)
     _,disconnected:=remote.account_me(new_pc)
     testing.expect(t,disconnected!=.None)
     o,oe:=authority.org_read(sv.backing,org)
@@ -109,8 +125,16 @@ account_devices_and_checkpoint :: proc(t:^testing.T) {
     checkpoint:=Folder{root=fmt.tprintf("%s.state",snapshot)}
     saved,read:=authority.org_read(folder_backing(&checkpoint),org)
     testing.expect(t,read==.None && saved.members[0].user==reg.user && len(saved.repos)==1)
+    testing.expect_value(t,remote.watch(first,org),kai.Error.None)
+    testing.expect_value(t,remote.live_open(first,org,{0=1},{0=2},{0=3},nil),kai.Error.None)
+    testing.expect_value(t,remote.watch(recovered,org),kai.Error.None)
+    _,joined:=remote.live_join(recovered,org,{0=1},first.identity.key,{0=7},nil)
+    testing.expect_value(t,joined,kai.Error.None)
     testing.expect_value(t,remote.account_device_revoke(first,recovered.identity.key),kai.Error.None)
-    testing.expect_value(t,remote.account_device_revoke(first,first.identity.key,true),kai.Error.None)
+    live,le=remote.live_list(first,org,{0=1})
+    testing.expect(t,le==.None && len(live)==0)
+    testing.expect_value(t,remote.account_device_revoke(first,first.identity.key,true),
+                         kai.Error.Unauthorized)
     server_stop(&sv)
     running=false
     a:Accounts
@@ -120,7 +144,12 @@ account_devices_and_checkpoint :: proc(t:^testing.T) {
     }
     accounts_close(&a)
     testing.expect_value(t,server_verify(rig_root(folder),{}),0)
-    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/accounts.db",rig_root(folder)),"bad")==nil)
+    db:=fmt.tprintf("%s/accounts.db",rig_root(folder))
+    testing.expect(t,os.remove(db)==nil)
+    testing.expect(t,server_verify(rig_root(folder),{})>0)
+    testing.expect(t,os.remove(fmt.tprintf("%s/accounts.required",rig_root(folder)))==nil)
+    testing.expect(t,server_verify(rig_root(folder),{})>0)
+    testing.expect(t,os.write_entire_file(db,"bad")==nil)
     testing.expect(t,server_verify(rig_root(folder),{})>0)
 }
 
@@ -128,7 +157,7 @@ account_devices_and_checkpoint :: proc(t:^testing.T) {
 friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-social")
     sv:Server
-    if !rig_start(t,&sv,folder) {return}
+    if !rig_start(t,&sv,folder,{release_open=true}) {return}
     defer server_stop(&sv)
     a,b,second:remote.Session
     for l in ([3]^remote.Session{&a,&b,&second}) {
@@ -190,6 +219,10 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     incoming,ie:=remote.friend_invites_poll(&b)
     testing.expect(t,ie==.None && len(incoming)==1 && incoming[0].from_user==alice.user &&
                    incoming[0].invite_token==id_text(q.token))
+    sweep_online(&sv,time.to_unix_seconds(time.now())+61)
+    n,ne:=sql_scalar(sv.accounts.db,"SELECT count(*) FROM friend_invites")
+    testing.expect(t,ne==.None && n==0)
+    testing.expect_value(t,invite(&a,bob.user,l,q.token),kai.Error.None)
     _,_,org_error:=remote.org_read(&b,org)
     testing.expect_value(t,org_error,kai.Error.Missing)
     _,_,repo_error:=remote.refs_read(&b,org,{0=1})
@@ -206,4 +239,47 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     testing.expect_value(t,remote.friend_block(&a,bob.user,false),kai.Error.None)
     testing.expect_value(t,remote.friend_request(&b,"alice"),kai.Error.None)
     testing.expect_value(t,remote.friend_remove(&a,bob.user),kai.Error.None)
+}
+
+@(test)
+account_abuse_limits :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-account-budget")
+    sv:Server
+    if !rig_start(t,&sv,folder) {return}
+    defer server_stop(&sv)
+    request :: proc(sv:^Server,kind:kai.Msg,ip:kai.Ip,key:kai.Key,handle:string) -> authority.Error {
+        body:=kai.writer_make(context.temp_allocator)
+        kai.write_sized(&body,handle)
+        if kind==.Account_Register {kai.write_sized(&body,"Name")}
+        kai.write_sized(&body,"Device")
+        r:=kai.Reader{data=body.data[:]}
+        reply:=kai.writer_make(context.temp_allocator)
+        revoke:kai.Key
+        return account_transaction(sv,key,ip,kind,&r,&reply,nil,&revoke)
+    }
+    ip:=kai.ip_of(net.IP4_Loopback)
+    for i in 0..<6 {
+        e:=request(&sv,.Account_Register,ip,{0=u8(i+1)},fmt.tprintf("name%d",i))
+        testing.expect_value(t,e,i==5?authority.Error.Busy:authority.Error.None)
+    }
+    for i in 0..<9 {
+        e:=request(&sv,.Account_Pair_Request,ip,{0=u8(i+10)},"@Name0")
+        testing.expect_value(t,e,i==8?authority.Error.Busy:authority.Error.None)
+    }
+    for i in 0..<5 {
+        other:=kai.ip_of(net.IP4_Address{192,0,2,u8(i+1)})
+        e:=request(&sv,.Account_Pair_Request,other,{0=u8(i+30)},"name0")
+        testing.expect_value(t,e,i==4?authority.Error.Busy:authority.Error.None)
+    }
+    for i in 0..<53 {
+        // Simulate the next minute without expiring any live requests.
+        sv.accounts.pair_ips,sv.accounts.pair_users={},{}
+        e:=request(&sv,.Account_Pair_Request,ip,{0=u8(i+50)},"name0")
+        testing.expect_value(t,e,authority.Error.None)
+    }
+    n,e:=sql_scalar(sv.accounts.db,"SELECT count(*) FROM device_requests")
+    testing.expect(t,e==.None && n==64)
+    old,oe:=sql_scalar(sv.accounts.db,"SELECT count(*) FROM device_requests WHERE public_key=?",
+                       kai.Key{0=10})
+    testing.expect(t,oe==.None && old==0)
 }

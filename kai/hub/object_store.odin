@@ -2,6 +2,7 @@ package hub
 
 import "core:os"
 import "core:strings"
+import "core:time"
 import "mirai:kai"
 import "mirai:std/base"
 import "mirai:std/blake3"
@@ -36,8 +37,11 @@ object_path :: proc(sv:^Server,key:Object_Key,staging:=false) -> string {
 
 @(private)
 object_stat :: proc(path:string) -> (size:i64,error:kai.Error) {
-    info,e:=os.stat(path,context.temp_allocator)
-    if e==nil {return info.size,.None}
+    info,e:=os.lstat(path,context.temp_allocator)
+    if e==nil {
+        if info.type!=.Regular {return 0,.Io}
+        return info.size,.None
+    }
     if code,ok:=e.(os.General_Error);ok && code==.Not_Exist {return 0,.Missing}
     return 0,.Io
 }
@@ -120,4 +124,29 @@ object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="") -> kai
         offset+=i64(len(bytes))
     }
     return store.Hash(blake3.final(&h))==key.digest?.None:.Corrupt
+}
+
+// Scan only canonical staging names. The release lock protects quota and in-flight seals.
+@(private)
+staging_scan :: proc(sv:^Server,cutoff:i64=0) -> (bytes:i64,error:kai.Error) {
+    files,e:=os.read_all_directory_by_path(object_dir(sv,true),context.temp_allocator)
+    if e!=nil {
+        if code,ok:=e.(os.General_Error);ok && code==.Not_Exist {return}
+        return 0,.Io
+    }
+    for x in files {
+        key:Object_Key
+        if x.type!=.Regular || len(x.name)!=129 || x.name[64]!='-' ||
+           !kai.hex_parse(x.name[:64],key.owner[:]) ||
+           !kai.hex_parse(x.name[65:],key.digest[:]) ||
+           x.size<0 || x.size>max(i64)-bytes {return 0,.Io}
+        if cutoff>0 && time.to_unix_seconds(x.modification_time)<=cutoff &&
+           !sv.sealing[key] && os.remove(object_path(sv,key,true))==nil {continue}
+        bytes+=x.size
+        usage:=sv.staged[key.owner]
+        usage.bytes+=x.size
+        usage.files+=1
+        sv.staged[key.owner]=usage
+    }
+    return
 }

@@ -55,8 +55,41 @@ release_conditional_history :: proc(t:^testing.T) {
     testing.expect_value(t,release_rollback(b,s.game,s.owner,s.first),Error.None)
     testing.expect_value(t,release_publish(b,owner.key,&m,proof),Error.None)
     d,de:=release_read(b,s.game)
-    testing.expect(t,de==.None && d.head==s.first && d.previous_head==m.release_id &&
+    testing.expect(t,de==.None && d.head==m.release_id && d.previous_head==s.first &&
                      len(d.releases)==2 && d.publisher==kai.release_principal(owner.key))
+    testing.expect_value(t,release_rollback(b,s.game,s.owner,s.first),Error.None)
+    testing.expect_value(t,release_rollback(b,s.game,s.owner,m.release_id),Error.None)
+    d,de=release_read(b,s.game)
+    testing.expect(t,de==.None && d.head==m.release_id && d.previous_head==s.first)
+    d.authorized_keys=make([]kai.Key,RELEASE_KEYS_MAX+1,context.temp_allocator)
+    _,too_many:=release_encode(&d)
+    testing.expect_value(t,too_many,Error.Too_Large)
+    // At the limit the current signers keep publishing, another account device cannot join.
+    d.authorized_keys=d.authorized_keys[:RELEASE_KEYS_MAX]
+    d.authorized_keys[0]=owner.key
+    for i in 1..<RELEASE_KEYS_MAX {d.authorized_keys[i]={0=u8(i)}}
+    encoded,encoded_error:=release_encode(&d)
+    testing.expect_value(t,encoded_error,Error.None)
+    s.doc=encoded.data[:]
+    // A valid checksum and 33 distinct keys must still fail the decoder.
+    offset:=size_of(Doc_Head)+size_of(kai.Game_Id)+size_of(kai.Principal_Id)
+    extra:=make([]u8,len(s.doc)+size_of(kai.Key),context.temp_allocator)
+    copy(extra,s.doc[:offset])
+    extra[offset]=RELEASE_KEYS_MAX+1
+    extra[offset+1]=255
+    copy(extra[offset+1+size_of(kai.Key):],s.doc[offset+1:])
+    checksum:=release_checksum(extra[:len(extra)-32])
+    copy(extra[len(extra)-32:],checksum[:])
+    _,oversized:=release_of_bytes(extra)
+    testing.expect_value(t,oversized,Error.Corrupt)
+    b.accounts={&d.publisher,proc(data:rawptr,key:kai.Key) -> (kai.Principal_Id,bool) {
+        return (^kai.Principal_Id)(data)^,false
+    }}
+    another:=m
+    another.release_id={0=9}
+    testing.expect_value(t,kai.release_manifest_sign(&another,&stranger),kai.Error.None)
+    testing.expect_value(t,release_publish(b,stranger.key,&another,proof),Error.Too_Large)
+    b.accounts={}
     m.created_at=2
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
     testing.expect_value(t,release_publish(b,owner.key,&m,proof),Error.Exists)
@@ -75,4 +108,15 @@ release_conditional_history :: proc(t:^testing.T) {
         _,short:=release_of_bytes(s.doc[:at])
         testing.expect_value(t,short,Error.Corrupt)
     }
+}
+
+@(test)
+release_history_respects_pins :: proc(t:^testing.T) {
+    d:=Release_Channel{head={0=3},previous_head={0=2},
+        releases=make([]Release_Entry,3,context.temp_allocator)}
+    for &x,i in d.releases {x.release_id={0=u8(i+1)}}
+    d.releases[0].pinned_until=100
+    testing.expect_value(t,release_make_room(&d,99),Error.Too_Large)
+    testing.expect_value(t,release_make_room(&d,100),Error.None)
+    testing.expect(t,len(d.releases)==2 && d.releases[0].release_id==d.previous_head)
 }

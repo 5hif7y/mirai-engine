@@ -48,7 +48,15 @@ CREATE TABLE friend_invites(
  match_id BLOB NOT NULL, invite_token TEXT NOT NULL, created_at INTEGER NOT NULL,
  expires_at INTEGER NOT NULL);
 CREATE INDEX incoming ON friend_invites(to_user,expires_at);
-PRAGMA user_version=1;`
+CREATE TABLE org_entitlements(
+ org_id BLOB PRIMARY KEY NOT NULL CHECK(length(org_id)=16), plan INTEGER NOT NULL,
+ status INTEGER NOT NULL, provider TEXT NOT NULL, customer_id TEXT NOT NULL,
+ subscription_id TEXT NOT NULL, period_end INTEGER NOT NULL, grace_until INTEGER NOT NULL,
+ last_event_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE billing_events(
+ event_id TEXT PRIMARY KEY NOT NULL, org_id BLOB NOT NULL, event_name TEXT NOT NULL,
+ event_time INTEGER NOT NULL, processed_at INTEGER NOT NULL);
+PRAGMA user_version=2;`
 
 @(private)
 Sql_Value :: union {
@@ -65,7 +73,10 @@ sql_prepare :: proc(db:^sqlite.Db,sql:string,args:..Sql_Value) -> (s:^sqlite.Stm
         switch v in arg {
         case string:
             if len(v)>int(max(c.int)) {sqlite.finalize(s);return nil,.Too_Large}
-            rc=sqlite.bind_text(s,at,raw_data(v),c.int(len(v)),sqlite.TRANSIENT)
+            text:=raw_data(v)
+            // SQLite interprets a nil pointer as SQL NULL.
+            if text==nil {text=raw_data(string(" "))}
+            rc=sqlite.bind_text(s,at,text,c.int(len(v)),sqlite.TRANSIENT)
         case i64: rc=sqlite.bind_int64(s,at,v)
         case kai.Principal_Id,kai.Pair_Request_Id,kai.Match_Id,kai.Game_Id,kai.Release_Id,[16]u8:
             rc=sqlite.bind_blob(s,at,&arg,16,sqlite.TRANSIENT)
@@ -135,7 +146,7 @@ accounts_open :: proc(a:^Accounts,root:string,verify:=false) -> bool {
     if sqlite.busy_timeout(db,5000)!=sqlite.OK {return false}
     if verify {
         v,e:=sql_scalar(db,"PRAGMA user_version")
-        if e!=.None || v!=1 {return false}
+        if e!=.None || v!=2 {return false}
         s,se:=sql_prepare(db,"PRAGMA integrity_check")
         if se!=.None {return false}
         defer sqlite.finalize(s)
@@ -144,7 +155,7 @@ accounts_open :: proc(a:^Accounts,root:string,verify:=false) -> bool {
     if sqlite.exec(db,"PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE",
                    nil,nil,nil)!=sqlite.OK {return false}
     version,e:=sql_scalar(db,"PRAGMA user_version")
-    if e!=.None || version!=1 && (version!=0 ||
+    if e!=.None || version!=2 && (version!=0 ||
        sqlite.exec(db,ACCOUNT_SCHEMA,nil,nil,nil)!=sqlite.OK) {return false}
     if sql_run(db,"COMMIT")!=.None {return false}
     return os.exists(marker) || os.write_entire_file(marker,"1")==nil

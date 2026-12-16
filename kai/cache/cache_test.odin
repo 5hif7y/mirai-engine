@@ -39,6 +39,7 @@ cache_client_recovers_after_outage :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.session_open(&admin,server,kai.identity_make()),kai.Error.None) {return}
     org:=kai.random_id(kai.Org_Id)
     testing.expect_value(t,remote.org_create(&admin,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_plan_set(&admin,org,.Pro,sv.operator),kai.Error.None)
     secret,te:=remote.token_make(&admin,org,{.Cache_Read,.Cache_Write},"ci",3600)
     remote.session_close(&admin)
     if !testing.expect_value(t,te,kai.Error.None) {return}
@@ -161,6 +162,10 @@ direct_ddc_hits_before_hosted_and_rebuild :: proc(t:^testing.T) {
     }
     drain(&producer)
     testing.expect_value(t,sync.atomic_load(&producer.given),0)
+    admin:remote.Session
+    if !testing.expect_value(t,remote.team_connect(&teams[0],org,&admin),kai.Error.None) {return}
+    testing.expect_value(t,remote.org_plan_set(&admin,org,.Pro,sv.operator),kai.Error.None)
+    remote.session_close(&admin)
     hosted_only,_:=store.put(&stores[2],{4,5,6})
     store.commit(&stores[2])
     testing.expect(t,give(&cloud,&stores[2],keys[3],hosted_only))

@@ -80,6 +80,7 @@ an_admin_steers_the_cache :: proc(t:^testing.T) {
     defer box_close(&ci)
     org:=kai.random_id(kai.Org_Id)
     testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
     secret,te:=remote.token_make(&a.l,org,{.Cache_Read,.Cache_Write},"build",3600)
     testing.expect_value(t,te,kai.Error.None)
     _,ue:=remote.token_use(&ci.l,org,secret)
@@ -153,7 +154,7 @@ body :: proc(parts:..[]u8) -> []u8 {
 @(test)
 cache_eviction_survives_restart :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-cache-restart")
-    options:=Server_Options{cache_quota=7<<17,cache_ttl=14*24*time.Hour}
+    options:=Server_Options{cache_ttl=14*24*time.Hour}
     sv:Server
     if !box_start(t,&sv,folder,options) {return}
     a:Box
@@ -163,6 +164,7 @@ cache_eviction_survives_restart :: proc(t:^testing.T) {
     }
     org:=kai.random_id(kai.Org_Id)
     testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
     keys:[4]store.Hash
     outputs:[4]store.Hash
     for &key,i in keys {
@@ -185,6 +187,7 @@ cache_eviction_survives_restart :: proc(t:^testing.T) {
     server_stop(&sv)
 
     // Another process on the same folder: a hit makes the first the newest.
+    options.pro_cache_quota=7<<17
     options.port=port
     if !box_start(t,&sv,folder,options) {return}
     defer server_stop(&sv)

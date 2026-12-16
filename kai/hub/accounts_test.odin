@@ -336,3 +336,18 @@ account_org_io_leaves_sqlite_available :: proc(t:^testing.T) {
     testing.expect_value(t,submit(&sv,key,.Account_Device_Revoke,body),authority.Error.Last_Admin)
     testing.expect_value(t,probe.reads,2)
 }
+
+@(test)
+accounts_require_billing_schema :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"accounts-schema")
+    a:Accounts
+    if !testing.expect(t,accounts_open(&a,root)) {return}
+    version,e:=sql_scalar(a.db,"PRAGMA user_version")
+    testing.expect(t,e==.None && version==2)
+    testing.expect_value(t,sql_run(a.db,"PRAGMA user_version=1"),authority.Error.None)
+    accounts_close(&a)
+    for verify in ([2]bool{true,false}) {
+        testing.expect(t,!accounts_open(&a,root,verify))
+        accounts_close(&a)
+    }
+}

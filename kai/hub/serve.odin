@@ -15,7 +15,9 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [-
                "[--play-port N] [--http-addr <host:port>] [--web-root <dir>] "+
                "[--public-play <host:port>] [--trusted-proxy <ip>] [--release-open] "+
                "[--r2-endpoint URL --r2-bucket NAME [--r2-region REGION] [--r2-prefix PATH]] "+
-               "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
+               "[--quota <bytes>] [--free-quota N] [--pro-quota N] [--cache-ttl <days>] "+
+               "[--pro-cache-quota N] [--pro-relay-quota N] [--relay-enable] "+
+               "[--billing-pro-variant ID] [--billing-checkout-url URL] [--billing-grace-days N] "+
                "[--release-allow <key_hex>] [--release-max-bytes <bytes>] "+
                "[--release-quota <bytes>] [--reclaim] | kai serve --verify [--root <folder>]"
 
@@ -35,6 +37,9 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [-
 // the packs under half live.
 serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     options:Server_Options
+    billing:=&options.billing
+    billing.webhook_secret,_=os.lookup_env("MIRAI_BILLING_WEBHOOK_SECRET",context.temp_allocator)
+    billing.pro_variant_id,_=os.lookup_env("MIRAI_BILLING_PRO_VARIANT",context.temp_allocator)
     cfg:=&options.s3
     cfg.endpoint,_=os.lookup_env("MIRAI_R2_ENDPOINT",context.temp_allocator)
     cfg.bucket,_=os.lookup_env("MIRAI_R2_BUCKET",context.temp_allocator)
@@ -49,6 +54,10 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         return 2
     }
     for k:=0;k<len(args);k+=1 {
+        if args[k]=="--relay-enable" {
+            options.relay_enabled,served=true,true
+            continue
+        }
         if args[k]=="--open" {
             options.open,served=true,true
             continue
@@ -112,9 +121,23 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--open-quota":
             options.open_quota,ok=strconv.parse_i64(value)
             ok&&=options.open_quota>0
-        case "--cache-quota":
-            options.cache_quota,ok=strconv.parse_i64(value)
-            ok&&=options.cache_quota>0
+        case "--billing-pro-variant": billing.pro_variant_id=value;ok=value!=""
+        case "--billing-checkout-url":
+            billing.checkout_url=value
+            ok=strings.has_prefix(value,"https://") && !strings.contains(value,"#")
+        case "--billing-grace-days":
+            days,valid:=strconv.parse_i64(value)
+            ok=valid && days>0 && days<=36500
+            if ok {billing.grace_seconds=days*86400}
+        case "--free-quota","--pro-quota","--pro-cache-quota","--pro-relay-quota":
+            limit,valid:=strconv.parse_i64(value)
+            ok=valid && limit>0
+            switch args[k-1] {
+            case "--free-quota": options.free_quota=limit
+            case "--pro-quota": options.pro_quota=limit
+            case "--pro-cache-quota": options.pro_cache_quota=limit
+            case "--pro-relay-quota": options.pro_relay_quota=limit
+            }
         case "--cache-ttl":
             days:int
             days,ok=strconv.parse_int(value)
@@ -165,11 +188,13 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     }
     if sv.http.accept!=nil {fmt.printfln("Play HTTP on TCP %d",sv.http.port)}
     if options.open {
-        fmt.printfln("anyone who reaches it may make an org (--open): one a device, %d a day from one address, each holding %s",OPEN_PER_ADDRESS_DAY,base.bytes_text(options.open_quota>0?options.open_quota:OPEN_QUOTA))
-        fmt.printfln("operator: %s (an org made with it is bounded by --quota alone)",kai.hex_text(sv.operator[:],secret[:]))
-    } else {
-        fmt.printfln("operator: %s",kai.hex_text(sv.operator[:],secret[:]))
-        fmt.println("an org is made with: mirai kai org new <name> --server <server> --operator <operator>")
+        limit:=options.open_quota>0?options.open_quota:sv.options.free_quota
+        fmt.printfln("Open registration allows one org per device and %d per address daily. "+
+                     "Free storage is %s.",OPEN_PER_ADDRESS_DAY,base.bytes_text(limit))
+    }
+    fmt.printfln("operator: %s",kai.hex_text(sv.operator[:],secret[:]))
+    if !options.open {
+        fmt.println("mirai kai org new <name> --server <server> --operator <operator>")
     }
     for !kai.stop_asked(&stop,time.Hour) {}
     fmt.println("stopping: nobody more is admitted, and what is in flight ends first")

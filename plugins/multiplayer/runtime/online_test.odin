@@ -126,6 +126,7 @@ stub_play :: proc(f:^Play_Stub,socket:net.TCP_Socket) {
     reply:=wire.Play_Frame{msg=q.msg,expires_at=i64le(time.to_unix_seconds(time.now())+90)}
     l:=&f.lease
     switch q.msg {
+    case .Inspect: return
     case .Echo_Token:
         if f.busy {
             reply.status=.Busy
@@ -175,7 +176,7 @@ stub_play :: proc(f:^Play_Stub,socket:net.TCP_Socket) {
                 sync.atomic_add(&f.missing,1)
             } else if q.lease.revoke!=0 {f.revoked=true;reply.status=.Gone}
             else {f.closed=true}
-        case .Join,.Echo_Token: return
+        case .Join,.Echo_Token,.Inspect: return
         }
     case .Join:
         j:=&q.join
@@ -412,4 +413,39 @@ lease_renewal_ignores_hub_clock_skew :: proc(t:^testing.T) {
                        m.lease_until==s.now+90)
         s.now+=30
     }
+}
+
+@(test)
+installed_match_keeps_release_and_pin_across_worlds :: proc(t:^testing.T) {
+    game:=[16]u8{0=1}
+    release:=[16]u8{0=2}
+    join:=wire.Play_Join_Code{hub_key={0=3},token={0=4}}
+    base.text_set(join.service[:],"localhost:7351")
+    pin:=fmt.tprintf("localhost:7351#%s",hex_text(join.hub_key))
+    text:=fmt.tprintf("%s\r\n%s\r\n%s\r\n",hex_text(game),hex_text(release),pin)
+    w,ok:=match_build(text)
+    if !testing.expect(t,ok && w.game_id==game && w.release_id==release && !w.host_online) {
+        return
+    }
+    for bad in ([]string{"",pin,fmt.tprintf("%s\n%s\n%s",hex_text(game),hex_text([16]u8{}),pin),
+                         fmt.tprintf("%sbad",text),text[:len(text)-4]}) {
+        _,accepted:=match_build(bad)
+        testing.expect(t,!accepted)
+    }
+    menu:=Match_Menu{checked=true,available=true,build=w}
+    app:host.App
+    s:Net_Session
+    base.text_set(w.match_join[:],wire.play_code_encode(join,context.temp_allocator))
+    match_restart(&menu,&app,w)
+    match_configure(&menu,&app,&s)
+    code,valid:=join_read(&s.wanted)
+    testing.expect(t,app.restart_player && s.interactive && valid && code==join &&
+                     s.wanted.release_id==release && !menu.pending && menu.next.match_join[0]==0)
+    join.hub_key[0]+=1
+    base.text_set(s.wanted.match_join[:],wire.play_code_encode(join,context.temp_allocator))
+    _,trusted:=join_read(&s.wanted)
+    testing.expect(t,!trusted)
+    match_restart(&menu,&app,menu.build)
+    match_configure(&menu,&app,&s)
+    testing.expect(t,s.wanted.match_join[0]==0 && !s.wanted.server && !s.wanted.host_online)
 }

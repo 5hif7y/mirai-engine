@@ -13,11 +13,11 @@ import "core:time"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-PLAY_PROLOGUE :: "mirai-play/1"
+PLAY_PROLOGUE :: "mirai-play/2"
 PLAY_PENDING :: 16
 PLAY_TIMEOUT :: 3*time.Second
 
-Play_Msg :: enum u8 {Echo_Token,Announce,Renew,Poll,Close,Join}
+Play_Msg :: enum u8 {Echo_Token,Announce,Renew,Poll,Close,Join,Inspect}
 Play_Status :: enum u8 {Ok,Invalid,Unauthorized,Full,Busy,Missing,Expired,Gone,Stale,Failed}
 Play_Observation :: struct {server,observed:Address,token:[16]u8}
 Play_Echo_Token :: struct #packed {token:[16]u8,port:u16le}
@@ -45,6 +45,7 @@ Play_Lease :: struct #packed {
 Play_Frame :: struct {
     msg:Play_Msg,
     status:Play_Status,
+    preview:Play_Preview,
     lease:Play_Lease,
     join:Play_Join,
     echo:Play_Echo_Token,
@@ -53,6 +54,9 @@ Play_Frame :: struct {
     poll:Play_Poll,
     admission:Play_Admission,
 }
+
+// Read-only resolution for launchers. No ticket or peer addresses before admission.
+Play_Preview :: struct #packed {game_id,release_id,match_id:[16]u8}
 
 Play_Join_Code :: struct {service:[257]u8,hub_key,token:Key}
 
@@ -254,6 +258,7 @@ play_frame :: proc(c:^Play_Codec,f:^Play_Frame,reply:bool) -> bool {
     if !reply {
         switch f.msg {
         case .Echo_Token: return true
+        case .Inspect: return play_bytes(c,f.invite_token[:]) && f.invite_token!={}
         case .Join:
             j:=&f.join
             return play_bytes(c,j.invite_token[:]) && play_bytes(c,j.guest_dh[:]) &&
@@ -285,6 +290,10 @@ play_frame :: proc(c:^Play_Codec,f:^Play_Frame,reply:bool) -> bool {
         a:=&f.admission
         return play_bytes(c,mem.ptr_to_bytes(&a.ticket)) && ticket_valid(a.ticket) &&
                play_bytes(c,a.host_dh[:]) && a.host_dh!={} && play_routes(c,&a.host_routes)
+    case .Inspect:
+        p:=&f.preview
+        return play_bytes(c,mem.ptr_to_bytes(p)) && p.game_id!={} && p.release_id!={} &&
+               p.match_id!={}
     case .Close: return true
     }
     return false
@@ -492,4 +501,16 @@ play_recv :: proc(c:^Play_Conn,f:^Play_Frame) -> bool {
     if play_transfer(c,f,false) {return true}
     play_close(c)
     return false
+}
+
+play_problem :: proc(status:Play_Status) -> string {
+    switch status {
+    case .Missing,.Expired,.Gone,.Stale: return "Match ended or code expired. Ask for a new code."
+    case .Unauthorized: return "Joining is closed or this match requires an account."
+    case .Full: return "Match full. Wait for a player to leave."
+    case .Busy: return "Play is busy. Try again in a minute."
+    case .Invalid: return "Invalid match. Check the game version and code."
+    case .Ok,.Failed: return "Cannot reach Play. Check your connection and retry."
+    }
+    return ""
 }

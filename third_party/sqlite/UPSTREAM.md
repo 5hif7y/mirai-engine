@@ -10,10 +10,10 @@ are copied unmodified. SHA-256 with LF line breaks:
 
 `mirai deps` builds the host's static C library with FTS5, multi-thread mode (each connection is
 used by one thread, and tests open several at once) and without loadable extensions, deprecated
-functions or the shared cache. The editor uses it for the search index of the project chats, so it
-lives only in the editor: it does not enter the binary of a game.
+functions or the shared cache. The launcher builds it before linking the CLI. The editor uses
+it for project chat search and the Kai hub uses it for accounts. Games do not link SQLite.
 
-`sqlite.odin` binds by hand the functions the editor calls. When updating SQLite, the two files
+`sqlite.odin` binds the functions used by the editor and Kai. When updating SQLite, the two files
 are copied, the binding is checked against `sqlite3.h` and this note is updated.
 
 License: SQLite is in the public domain.

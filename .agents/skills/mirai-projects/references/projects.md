@@ -295,7 +295,8 @@ explicitly when working across projects. Builds default to
 - `mirai setup path` prepends `bin/` to `PATH`; `mirai setup rg` installs pinned ripgrep in `.deps`.
 - **Launcher:** `mirai` (sh / Git Bash) builds `bin/mirai` only if missing `bin/mirai` or
   `bin/mirai[.exe].sources.json` (Odin from `MIRAI_ODIN`, `.deps`, or `PATH`), replacing
-  atomically. `mirai.cmd` invokes Git for Windows `bash.exe` (avoiding WSL).
+  atomically. First it runs `tools/mirai/deps.odin` alone to build SQLite for Kai.
+  `mirai.cmd` invokes Git for Windows `bash.exe` (avoiding WSL).
 - **Self-refresh & FreeType:** Tool checks non-test sources on start and rebuilds itself with
   `-ignore-unknown-attributes`. Builds/tests build or fetch FreeType from shared cache.
 

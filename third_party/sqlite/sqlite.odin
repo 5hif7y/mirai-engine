@@ -11,7 +11,7 @@ when ODIN_OS==.Windows {
     else {foreign import lib "macos/sqlite.a"}
 }
 
-// The part of the SQLite C API the editor uses (third_party/sqlite/UPSTREAM.md).
+// The part of the SQLite C API used by the editor and Kai (third_party/sqlite/UPSTREAM.md).
 
 Db :: struct {}
 Stmt :: struct {}

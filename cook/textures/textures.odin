@@ -59,7 +59,7 @@ image_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (image:Image,er
     return {pixels=pixels,width=int(x),height=int(y),allocator=allocator},.None
 }
 
-@(private="file")
+// Read dimensions before allocating pixels for a size-limited image.
 image_size :: proc(bytes:[]u8) -> (x,y:c.int,error:Error) {
     if len(bytes)==0 || len(bytes)>int(max(c.int)) {return 0,0,.Unsupported}
     components:c.int

@@ -13,6 +13,7 @@ import "mirai:asset"
 import "mirai:cook/build"
 import img "mirai:cook/image"
 import "mirai:cook/install"
+import "mirai:host"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/hub"
@@ -284,7 +285,17 @@ all_projects_discovers_siblings_and_skips_temporary_copies :: proc(t:^testing.T)
 
     // Team and New project keep the list they go back to; the rows are read
     // again only when the list changes.
-    projects_view_set(&s,.Team)
+    for _ in 0..<2 {
+        projects_view_set(&s,.Explore)
+        testing.expect(t,!explore_take_request(p,true))
+        testing.expect(t,explore_take_request(p,false))
+        projects_view_set(&s,.Explore)
+        for _ in 0..<60 {testing.expect(t,!explore_take_request(p,false))}
+        p.explore_pending=true
+        testing.expect(t,explore_take_request(p,false))
+        testing.expect(t,!explore_take_request(p,false))
+        projects_view_set(&s,.Team)
+    }
     testing.expect(t,p.view==.Team && projects_list(p)==.All && p.row_count==4,"Team keeps the All list")
     projects_view_set(&s,p.back)
     testing.expect_value(t,p.view,Projects_View.All)
@@ -357,9 +368,9 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
         ui.frame_end(&ctx)
     }
     bar:=ui.metric(&ctx,"bar_height")
-    for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team","projects_matches","projects_refresh","projects_search","projects_open"}) {
+    for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team","projects_explore","projects_matches","projects_refresh","projects_search","projects_open"}) {
         rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,name))
-        testing.expectf(t,found && rect.y>=bar,"%s at %v is not below the bar of %v",name,rect,bar)
+        testing.expectf(t,found && rect.y>=bar && rect.x+rect.w<=size.x,"%s at %v is not below the bar of %v",name,rect,bar)
     }
 }
 
@@ -747,4 +758,37 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
     _,has_confirm:=ui.widget_rect(&ctx,shell_id(s.gui,"projects_remove_confirm"))
     testing.expect(t,has_confirm,"the confirmation shows")
     p.removing=nil
+}
+
+@(test)
+explore_catalog_rows :: proc(t:^testing.T) {
+    q:Account_Task
+    key:="1234567890abcdef1234567890abcdef"
+    input:=fmt.tprintf(`{{"key":"%s%s","games":[{{"game_id":"%s","release_id":"%s",
+        "publisher":"%s","handle":"alice","thumbnail":"invalid","artifacts":[{{"target":"windows_x86_64","entry":"Pilot.exe",
+        "size":2000000,"digest":""}}]}}]}}`,key,key,key,key,key)
+    if !testing.expect_value(t,explore_read(&q,transmute([]u8)input),"") {return}
+    if !testing.expect_value(t,len(q.games),1) {return}
+    testing.expect_value(t,q.games[0].title,"Pilot")
+    testing.expect_value(t,q.games[0].author,"@alice")
+    testing.expect_value(t,q.games[0].thumbnail,u64(0))
+    testing.expect_value(t,q.games[0].available,ODIN_OS==.Windows)
+    testing.expect_value(t,q.games[0].params.release_id,key)
+    testing.expect(t,explore_read(&q,transmute([]u8)input[:len(input)-2])!="")
+}
+
+@(test)
+launcher_thumbnail_has_visible_pixels :: proc(t:^testing.T) {
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    for _ in 0..<2 {
+        ui.frame_begin(&ctx,{size={200,150},pointer_absent=true})
+        projects_tile(&ctx,"Pilot",100,false,{kind=host.UI_QUAD_THUMBNAIL,uv={0,0,1,1}})
+        frame:=ui.frame_end(&ctx)
+        for vertex in frame.vertices {
+            if ui.quad_kind(vertex.quad)==host.UI_QUAD_THUMBNAIL && vertex.color.a>0 {return}
+        }
+    }
+    testing.expect(t,false,"The project tile must draw a visible thumbnail")
 }

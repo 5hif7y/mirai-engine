@@ -183,10 +183,9 @@ thumbnails_flush :: proc(s:^Session) {
     if !p.dirty {return}
     p.dirty=false
     editor_ui_wake(s)
-    a:=s.app.assets
-    if a==nil || a.renderer==nil || len(p.pixels)==0 {return}
+    if s.app.renderer==nil || len(p.pixels)==0 {return}
     c:=p.changed
-    gpu.renderer_set_thumbnails(a.renderer,p.pixels[:],THUMBNAIL_ATLAS,THUMBNAIL_HEIGHT,{u32(c[0]),u32(c[1]),u32(c[2]-c[0]),u32(c[3]-c[1])})
+    gpu.renderer_set_thumbnails(s.app.renderer,p.pixels[:],THUMBNAIL_ATLAS,THUMBNAIL_HEIGHT,{u32(c[0]),u32(c[1]),u32(c[2]-c[0]),u32(c[3]-c[1])})
 }
 
 // Where a cell is in the atlas, in pixels from its top left.

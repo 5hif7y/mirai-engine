@@ -84,6 +84,9 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 - `mirai release status` checks local inputs. The release panel checks on open. Use Refresh
   to detect edits while it stays open. Publish Game signs an immutable build for a game ID.
   Publishing source to a Kai bookmark is independent of publishing a game.
+- Explore reads public heads once on entry and on Refresh. Install and play checks the
+  publisher and current signed release before downloading the native package as a guest.
+- Public publishing builds in Release mode. Supplied packages warn that the mode is unverified.
 - Use `--shipped DIR` for the native build and repeat `--shipped TARGET=DIR` for other builds
   (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). One signature covers all platforms.
   `--play-service host:port` adds the pinned Play endpoint and both IDs to each signed package.

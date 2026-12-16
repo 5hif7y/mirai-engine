@@ -103,6 +103,7 @@ Account_Task :: struct {
     invites:Api_Match_Invites,
     labels:Account_Labels,
     match_title,match_details:string,
+    games:[]Explore_Game,
 }
 
 account_task_free :: proc(q:^Account_Task) {
@@ -122,7 +123,7 @@ account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket
     if a.task!=nil {return "Finish the current account request first"}
     p:=params
     if p.server=="" {p.server=vcs.default_server()}
-    if _,_,ok:=vcs.server_parse(p.server);!ok {return "Set a server with host:port#key"}
+    if _,_,ok:=vcs.server_parse(p.server);!ok && method!="explore.list" {return "Set a server with host:port#key"}
     if p.device=="" {p.device=t.team.device}
     if p.device=="" {p.device=kai_typed(t.fields.device[:],t.fields.device_length)}
     if p.device=="" {p.device="My computer"}
@@ -152,6 +153,11 @@ account_worker :: proc(q:^Account_Task) {
     context.temp_allocator=vmem.arena_allocator(&q.arena)
     l:remote.Session
     defer remote.session_close(&l)
+    if q.method=="explore.list" || q.method=="explore.play" {
+        q.identity={}
+        q.why=explore_worker(q,&l)
+        return
+    }
     q.error=remote.session_open(&l,q.params.server,q.identity,&q.cancel)
     q.identity={}
     if q.error==.None && (q.method=="match.inspect" || q.method=="match.play") {

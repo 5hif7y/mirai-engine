@@ -20,6 +20,11 @@ Release_Install :: struct {
     game_id,release_id,visibility,server,publisher,installed_dir,saves_dir,exe:string,
 }
 
+release_default_root :: proc() -> string {
+    root,_:=project.user_data_folder(project.USER_ORGANIZATION,"Games",context.temp_allocator)
+    return root
+}
+
 // The launcher and CLI verify the same immutable files on every launch.
 release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:string) -> (
     r:Release_Install,why:string,
@@ -36,7 +41,7 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
     r.visibility=m.visibility==.Public?"public":"private"
     root:=install_root
     if root=="" {
-        root,_=project.user_data_folder(project.USER_ORGANIZATION,"Games",a)
+        root=release_default_root()
         if root=="" {return {},"Pass --install-root with a writable folder"}
     }
     dir:=release_install_dir(root,r.game_id,r.release_id,a)

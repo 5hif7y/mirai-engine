@@ -112,7 +112,6 @@ prebuilt_install_archive :: proc(target,archive:string,p:Prebuilt,allocator:=con
 
 // curl and tar as the system ships them. On Windows the ones of System32:
 // the tar of a Unix shell earlier in PATH reads "C:" as the name of a host.
-@(private)
 system_tool :: proc(name:string) -> string {
     when ODIN_OS==.Windows {
         if windows,found:=os.lookup_env("SystemRoot",context.temp_allocator);found {

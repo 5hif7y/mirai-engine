@@ -14,7 +14,7 @@ import sdl "vendor:sdl3"
 ACCOUNT_LOSS :: "Losing all approved devices and recovery codes loses your account and handle."
 
 Account_View :: struct {
-    task,view,reply,codes,match:^Account_Task,
+    task,view,reply,codes,match,catalog:^Account_Task,
     visible,refresh,custom,edit_name:bool,
     section,mode:int,
     handle,friend:[vcs.HANDLE_MAX+1]u8,
@@ -92,6 +92,18 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         a.task=nil
         editor_ui_wake(s)
         switch {
+        case q.method=="explore.list":
+            account_task_free(a.catalog)
+            a.catalog=q
+        case q.method=="explore.play":
+            if q.why=="" && a.catalog!=nil {
+                for &row in a.catalog.games {
+                    if row.params.game_id==q.params.game_id &&
+                       row.params.release_id==q.params.release_id {row.installed=true}
+                }
+            }
+            notify(s,q.why==""?"Opening game":q.why)
+            account_task_free(q)
         case q.method=="match.inspect" || q.method=="match.play":
             account_task_free(a.match)
             a.match=q

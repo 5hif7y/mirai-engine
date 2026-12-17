@@ -1,25 +1,47 @@
 package multiplayer
 
-import "core:fmt"
 import "core:os"
 import "core:strings"
 import "mirai:core"
-import "mirai:engine/gui"
 import "mirai:host"
 import wire "mirai:net"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
-import "mirai:ui"
 
-// The player recreates its world between games. Only the next request and menu survive.
-@(storage,life="host")
+Match_State :: enum u8 {Unavailable,Offline,Hosting,Connecting,Connected,Disconnected}
+Match_Invite_State :: enum u8 {None,Creating,Revoking,Ready,Closed,Error}
+Match_Action :: enum u8 {
+    None,Create,Join_Clipboard,Leave,Copy_Code,Toggle_Joining,Revoke_Code,New_Code,
+}
+
+MATCH_PEERS_MAX :: wire.MAX_CONNECTIONS
+Match_Peer :: struct {
+    connection:Connection `mirai:"readonly"`, // Keep the generation across a slot reuse.
+    name:[64]u8 `mirai:"text,readonly"`,
+    tag:[16]u8 `mirai:"text,readonly"`,
+    kick:bool,
+}
+
+// Buttons write action or a row's kick. Local presentation stays outside rollback.
+@(storage,life="transient")
 Match_Menu :: struct {
-    checked,available,shown,pending,reported,disconnected:bool,
+    state:Match_State `mirai:"readonly"`,
+    invite:Match_Invite_State `mirai:"readonly"`,
+    action:Match_Action,
+    available,joining_closed:bool `mirai:"readonly"`,
+    players:i32 `mirai:"readonly"`,
+    auto_open:bool,
+    notice,status:[192]u8 `mirai:"text,readonly"`,
+    peers:[MATCH_PEERS_MAX]Match_Peer,
+    peer_count:i32 `mirai:"readonly"`,
+}
+
+// Only installation data and an explicit restart cross player worlds.
+@(storage,life="host")
+Match_Launch :: struct {
+    checked,available,invalid,pending:bool,
     build,next:Open_Request,
-    notice:[192]u8,
-    count:[64]u8,
-    scroll:f32,
 }
 
 @(private)
@@ -38,16 +60,9 @@ match_build :: proc(text:string) -> (w:Open_Request,ok:bool) {
 }
 
 @(private)
-match_configure :: proc(menu:^Match_Menu,app:^host.App,s:^Net_Session) {
-    // Play can stop with the panel still open. Only a requested match restart
-    // carries a panel into the next world.
-    if !menu.pending {
-        menu.shown,menu.reported,menu.disconnected=false,false,false
-        menu.scroll=0
-        if menu.available {menu.notice={}}
-    }
-    if !menu.checked {
-        menu.checked=true
+match_configure :: proc(launch:^Match_Launch,app:^host.App,s:^Net_Session) {
+    if !launch.checked {
+        launch.checked=true
         if app.engine_root!="" || app.root=="" || app.launch.scene=="" {return}
         path:=project.path(app.root,"mirai.play",allocator=context.temp_allocator)
         file,e:=os.open(path)
@@ -55,154 +70,142 @@ match_configure :: proc(menu:^Match_Menu,app:^host.App,s:^Net_Session) {
         defer os.close(file)
         bytes:[512]u8
         n,err:=os.read(file,bytes[:])
-        if err==nil && n<len(bytes) {menu.build,menu.available=match_build(string(bytes[:n]))}
-        if !menu.available {base.text_set(menu.notice[:],"Invalid mirai.play. Reinstall the game.")}
+        if err==nil && n<len(bytes) {launch.build,launch.available=match_build(string(bytes[:n]))}
+        launch.invalid=!launch.available
     }
-    if !menu.available {return}
-    if menu.pending {
-        menu.pending=false
-        s.wanted,s.interactive=menu.next,true
-        menu.next={}
+    if !launch.available {return}
+    if launch.pending {
+        launch.pending=false
+        s.wanted,s.interactive=launch.next,true
+        launch.next={}
     } else {
-        s.wanted=menu.build
+        s.wanted=launch.build
     }
 }
 
 @(private)
-match_restart :: proc(menu:^Match_Menu,app:^host.App,w:Open_Request) {
-    menu.next,menu.pending,menu.shown=w,true,w.host_online
-    menu.reported=false
-    menu.scroll,menu.notice=0,{}
+match_restart :: proc(launch:^Match_Launch,app:^host.App,w:Open_Request) {
+    launch.next,launch.pending=w,true
     app.restart_player=true
 }
 
 @(private)
-match_button :: proc(ctx:^ui.Context,key,label:string,primary:=false) -> bool {
-    id:=ui.id(ctx,key)
-    look:=ui.Node_Style{radius={6,6,6,6},text={size=15,color={239,243,251,255}},
-                        fill={51,58,72,255},cursor=.Pointer}
-    if primary {look.fill={55,99,208,255}}
-    if ctx.hot==id || ctx.focus==id {look.fill={76,115,215,255}}
-    return ui.button(ctx,id,{label=label,width=-1,height=36,center=true,look=&look}).clicked
-}
-
-@(private)
-match_line :: proc(ctx:^ui.Context,text:string,warning:=false) {
-    color:ui.Color={182,193,211,255}
-    if warning {color={255,189,135,255}}
-    ui.text(ctx,text,{size=14,color=color,wrap=.Words},ui.GROW,ui.FIT)
-}
-
-@(storage,queue)
-Match_Menu_Requests :: struct {queue:core.Queue(bool)}
-
-// Called from the game's pause screen. Back returns to that screen, including
-// when the host panel appeared automatically after creating a match.
-match_menu :: proc(menu:core.Ref(Match_Menu),requests:^Match_Menu_Requests,open,back:bool) -> bool {
-    shown:=open || menu.shown && (!back || menu.disconnected)
-    if shown!=menu.shown {core.push(&requests.queue,shown)}
-    return shown
-}
-
-@(step="ui",stage="end",before="gui_frame_end")
-match_panel :: proc(app:^host.App,menu:^Match_Menu,s:^Net_Session,g:^gui.Gui,
-                    inputs:core.Ref(Remote_Inputs),requests:^Match_Menu_Requests) {
-    for shown in core.take(&requests.queue) {menu.shown=shown}
-    if app.renderer==nil {return}
-    menu.disconnected=s.status==.Disconnected
-    failed:=menu.available && (menu.disconnected ||
-        s.online!=nil && s.online.closed && !s.online.revoked)
-    if failed && !menu.reported {menu.shown=true}
-    menu.reported=failed
-    if !menu.shown {return}
-    ctx:=gui.gui_context(g)
-    if ctx==nil {return}
-    g.pausing=true
-    g.overlay_modal=true
-    if ui.modal(ctx,ui.id(ctx,"match_panel"),{width=432,scroll=&menu.scroll,
-                padding=22,gap=12,fill={26,30,40,255}}) {
-        ui.label(ctx,"Multiplayer",21,{239,243,251,255},font=ui.FONT_SEMIBOLD)
-        if s.status==.Offline {
-            if !menu.available {
-                if menu.notice[0]==0 {match_line(ctx,"Open an installed game to create or join a match.")}
-            } else {
-                match_line(ctx,"Start a fresh game. Direct connections share your network "+
-                               "address with peers.")
-                if match_button(ctx,"create","Create match",true) {
-                    w:=menu.build
-                    w.host_online=true
-                    match_restart(menu,app,w)
-                }
-                if match_button(ctx,"join","Paste code and join") {
-                    text,read:=platform.clipboard_get(app.platform)
-                    w:=menu.build
-                    valid:=read && base.text_set(w.match_join[:],strings.trim_space(text))
-                    if _,ok:=join_read(&w);valid && ok {match_restart(menu,app,w)}
-                    else {
-                        base.text_set(menu.notice[:],"Invalid code or different Play service. "+
-                                      "Copy a new code.")
-                    }
-                }
-            }
-        } else {
-            if s.status==.Disconnected {
-                match_line(ctx,s.reason_text,true)
-            } else if s.mode==.Server {
-                match_host_controls(ctx,s,menu,app,inputs)
-            } else {
-                match_line(ctx,s.status==.Connected?"Connected to host":"Joining match over direct UDP...")
-            }
-            if match_button(ctx,"leave","Leave match and restart solo") {
-                match_restart(menu,app,menu.build)
-            }
-        }
-        if menu.notice[0]!=0 {match_line(ctx,base.text_get(menu.notice[:]))}
-        if s.status!=.Disconnected && match_button(ctx,"back","Back to pause menu") {
-            menu.shown=false
-        }
+match_state :: proc(s:^Net_Session,available:bool) -> Match_State {
+    switch s.status {
+    case .Offline: return available?.Offline:.Unavailable
+    case .Connecting: return .Connecting
+    case .Connected: return s.mode==.Server?.Hosting:.Connected
+    case .Disconnected: return .Disconnected
     }
+    return .Unavailable
 }
 
 @(private)
-match_host_controls :: proc(ctx:^ui.Context,s:^Net_Session,menu:^Match_Menu,
-                            app:^host.App,inputs:core.Ref(Remote_Inputs)) {
+match_invite :: proc(s:^Net_Session) -> Match_Invite_State {
     m:=s.online
-    if m==nil {return}
-    if m.closed {
-        if !m.revoked {match_line(ctx,wire.play_problem(m.invite_status),true)}
-        if match_button(ctx,"retry","Create new code",true) {host_invite_create(s)}
-    } else if code:=join_code(core.ref(s));code=="" {
-        match_line(ctx,m.revoked?"Revoking code...":"Creating invitation...")
-    } else {
-        if !s.joining_closed {
-            if match_button(ctx,"copy","Copy join code",true) {
-                copied:=platform.clipboard_set(app.platform,code)
-                message:="Copied. Paste in Mirai Multiplayer to invite friends."
-                base.text_set(menu.notice[:],copied?message:"Cannot access clipboard.")
+    if m==nil {return .None}
+    if m.closed {return m.revoked?.Closed:.Error}
+    if m.revoked {return .Revoking}
+    return m.code[0]==0?.Creating:.Ready
+}
+
+@(private)
+match_act :: proc(menu:^Match_Menu,launch:^Match_Launch,app:^host.App,s:^Net_Session) {
+    action:=menu.action
+    menu.action=.None
+    if launch.pending {return}
+    switch action {
+    case .None:
+    case .Create:
+        if menu.state!=.Offline {return}
+        w:=launch.build
+        w.host_online=true
+        match_restart(launch,app,w)
+    case .Join_Clipboard:
+        if menu.state!=.Offline {return}
+        if app.platform!=nil {
+            w:=launch.build
+            text,read:=platform.clipboard_get(app.platform)
+            if read && base.text_set(w.match_join[:],strings.trim_space(text)) {
+                if _,ok:=join_read(&w);ok {match_restart(launch,app,w);return}
             }
         }
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8}) {
-            if match_button(ctx,"policy",s.joining_closed?"Allow joining":"Close joining") {
-                host_joining_set(s,s.joining_closed)
-                menu.notice={}
+        base.text_set(menu.notice[:],"Copy a valid join code for this Play service.")
+    case .Leave:
+        if menu.available && menu.state!=.Offline {match_restart(launch,app,launch.build)}
+    case .Copy_Code:
+        if menu.invite!=.Ready || s.joining_closed {return}
+        copied:=app.platform!=nil && platform.clipboard_set(app.platform,join_code(core.ref(s)))
+        base.text_set(menu.notice[:],copied?"Join code copied.":"Cannot access clipboard.")
+    case .Toggle_Joining:
+        if menu.invite!=.Ready {return}
+        host_joining_set(s,s.joining_closed)
+        menu.notice={}
+    case .Revoke_Code:
+        if menu.invite==.Ready && host_revoke_invite(s) {menu.notice={}}
+    case .New_Code:
+        if menu.state==.Hosting && host_invite_create(s) {menu.notice={}}
+    }
+}
+
+@(step="frame")
+match_menu_step :: proc(app:^host.App,menu:^Match_Menu,launch:^Match_Launch,s:^Net_Session,
+                        inputs:core.Ref(Remote_Inputs)) {
+    menu.available=launch.available
+    state:=match_state(s,menu.available)
+    if state!=menu.state {
+        menu.state,menu.notice=state,{}
+        menu.auto_open=state==.Disconnected || state==.Hosting
+    }
+    if menu.action!=.None {
+        menu.invite=match_invite(s) if state==.Hosting else .None
+        match_act(menu,launch,app,s)
+    }
+    // Resolve requests against the handles shown, before compacting the new roster.
+    old:=int(menu.peer_count)
+    for &peer in menu.peers[:old] {
+        if peer.kick && state==.Hosting && !launch.pending {host_kick(s,peer.connection)}
+        peer.kick=false
+    }
+    menu.peer_count,menu.players,menu.joining_closed,menu.invite=0,0,false,.None
+    status:string
+    switch state {
+    case .Unavailable:
+        status=launch.invalid?"Invalid mirai.play. Reinstall the game.":
+                              "Open an installed game to create or join a match."
+    case .Offline: status="Start a fresh game. Direct connections share your address with peers."
+    case .Connecting: status="Joining match over direct UDP..."
+    case .Connected: status="Connected to host"
+    case .Disconnected: status=s.reason_text!=""?s.reason_text:"Connection lost."
+    case .Hosting:
+        menu.invite=match_invite(s)
+        if menu.invite!=.Ready {menu.notice={}}
+        menu.joining_closed=s.joining_closed
+        menu.players=i32(s.connections)+1
+        switch menu.invite {
+        case .None: status="Hosting a direct match"
+        case .Creating: status="Creating invitation..."
+        case .Revoking: status="Revoking invitation..."
+        case .Ready: status=s.joining_closed?"Joining closed":"Joining open"
+        case .Closed: status="Invitation revoked"
+        case .Error: status=wire.play_problem(s.online.invite_status)
+        }
+        if inputs.ptr!=nil {
+            for &p in inputs.entries {
+                if p.connection==0 {continue}
+                peer:=&menu.peers[menu.peer_count]
+                // A guest's name arrives after the connection opens.
+                name:=base.text_get(p.profile.display_name[:])
+                if base.text_get(peer.name[:])!=name {base.text_set(peer.name[:],name)}
+                if peer.connection!=p.connection {
+                    peer.connection=p.connection
+                    base.text_set(peer.tag[:],string(p.profile.discriminator[:]))
+                }
+                menu.peer_count+=1
+                if menu.peer_count==MATCH_PEERS_MAX {break}
             }
-            if match_button(ctx,"revoke","Revoke code") {host_revoke_invite(s);menu.notice={}}
         }
     }
-    match_line(ctx,fmt.bprintf(menu.count[:],"Players   %d   ·   You are hosting",
-                               s.connections+1))
-    for &p in inputs.entries {
-        if p.connection==0 {continue}
-        ui.id_push(ctx,ui.id(ctx,"peer",int(p.connection)))
-        defer ui.id_pop(ctx)
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,align_y=.Center}) {
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-                match_line(ctx,base.text_get(p.profile.display_name[:]))
-                ui.label(ctx,string(p.profile.discriminator[:]),13,{182,193,211,255})
-            }
-            if ui.box(ctx,{width=ui.fixed(100),height=ui.FIT}) {
-                if match_button(ctx,"kick","Remove") {host_kick(s,p.connection)}
-            }
-        }
-    }
+    for i in int(menu.peer_count)..<old {menu.peers[i]={}}
+    if base.text_get(menu.status[:])!=status {base.text_set(menu.status[:],status)}
 }

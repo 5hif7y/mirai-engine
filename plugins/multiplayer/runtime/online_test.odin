@@ -13,6 +13,7 @@ import "core:time"
 import "mirai:core"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:platform"
 import "mirai:std/base"
 
 @(private)
@@ -351,7 +352,18 @@ play_loopback :: proc(t:^testing.T,busy:bool) {
                                    server.online.invite_status==.Ok &&
                                    join_code(core.ref(server))!="") {return}
             }
-            if tick==20 {testing.expect(t,server.connections==1 && host_kick(server,connection))}
+            if tick==20 {
+                menu:Match_Menu
+                launch:Match_Launch
+                app:host.App
+                inputs:=core.ref(&worlds[0].remote)
+                match_menu_step(&app,&menu,&launch,server,inputs)
+                if !testing.expect(t,menu.peer_count==1 && menu.players==2 &&
+                                   menu.peers[0].connection==connection) {return}
+                menu.peers[0].kick=true
+                match_menu_step(&app,&menu,&launch,server,inputs)
+                testing.expect(t,!menu.peers[0].kick)
+            }
             wire.host_update(&s.host,f64(tick)/60)
             server.now+=1.0/60
             wire.host_update(&server.host,server.now)
@@ -437,28 +449,110 @@ installed_match_keeps_release_and_pin_across_worlds :: proc(t:^testing.T) {
         _,accepted:=match_build(bad)
         testing.expect(t,!accepted)
     }
-    menu:=Match_Menu{checked=true,available=true,build=w}
-    app:host.App
+    launch:=Match_Launch{checked=true,available=true,build=w}
+    menu:Match_Menu
+    clipboard:[2048]u8
+    window:=platform.Platform{headless=true,clipboard=clipboard[:]}
+    app:=host.App{platform=&window}
     s:Net_Session
-    menu.shown,menu.disconnected=true,true
-    match_configure(&menu,&app,&s)
-    testing.expect(t,!menu.shown && !menu.disconnected)
-    hosting:=w
-    hosting.host_online=true
-    match_restart(&menu,&app,hosting)
-    match_configure(&menu,&app,&s)
-    testing.expect(t,menu.shown && s.wanted.host_online)
-    base.text_set(w.match_join[:],wire.play_code_encode(join,context.temp_allocator))
-    match_restart(&menu,&app,w)
-    match_configure(&menu,&app,&s)
+    match_configure(&launch,&app,&s)
+    testing.expect(t,s.wanted==w && !s.interactive)
+    menu.action=.Join_Clipboard
+    platform.clipboard_set(&window,"invalid")
+    match_menu_step(&app,&menu,&launch,&s,{})
+    testing.expect(t,menu.state==.Offline && menu.action==.None && menu.notice[0]!=0 &&
+                     !app.restart_player && !launch.pending)
+    menu.action=.Create
+    match_menu_step(&app,&menu,&launch,&s,{})
+    testing.expect(t,launch.pending && app.restart_player && menu.action==.None)
+    menu.action=.Join_Clipboard
+    match_menu_step(&app,&menu,&launch,&s,{})
+    match_configure(&launch,&app,&s)
+    testing.expect(t,s.wanted.host_online && !launch.pending && s.interactive)
+    encoded:=wire.play_code_encode(join,context.temp_allocator)
+    platform.clipboard_set(&window,fmt.tprintf(" %s ",encoded))
+    menu.action=.Join_Clipboard
+    match_menu_step(&app,&menu,&launch,&s,{})
+    match_configure(&launch,&app,&s)
     code,valid:=join_read(&s.wanted)
     testing.expect(t,app.restart_player && s.interactive && valid && code==join &&
-                     s.wanted.release_id==release && !menu.pending && menu.next.match_join[0]==0)
+                     s.wanted.release_id==release && !launch.pending && launch.next=={})
     join.hub_key[0]+=1
-    base.text_set(s.wanted.match_join[:],wire.play_code_encode(join,context.temp_allocator))
-    _,trusted:=join_read(&s.wanted)
-    testing.expect(t,!trusted)
-    match_restart(&menu,&app,menu.build)
-    match_configure(&menu,&app,&s)
-    testing.expect(t,s.wanted.match_join[0]==0 && !s.wanted.server && !s.wanted.host_online)
+    platform.clipboard_set(&window,wire.play_code_encode(join,context.temp_allocator))
+    menu.action=.Join_Clipboard
+    match_menu_step(&app,&menu,&launch,&s,{})
+    testing.expect(t,!launch.pending && menu.notice[0]!=0)
+    s.status=.Connected
+    menu.action=.Leave
+    match_menu_step(&app,&menu,&launch,&s,{})
+    match_configure(&launch,&app,&s)
+    testing.expect(t,s.wanted==w && !launch.pending)
+}
+
+@(test)
+match_actions_follow_session_and_invite_state :: proc(t:^testing.T) {
+    clipboard:[2048]u8
+    window:=platform.Platform{headless=true,clipboard=clipboard[:]}
+    app:=host.App{platform=&window}
+    s:Net_Session
+    m:Online_Match
+    launch:Match_Launch
+    menu:=Match_Menu{action=.Create}
+    inputs:Remote_Inputs
+    defer delete(inputs.entries)
+    act :: proc(menu:^Match_Menu,launch:^Match_Launch,s:^Net_Session,app:^host.App,
+                inputs:^Remote_Inputs,action:Match_Action) {
+        menu.action=action
+        match_menu_step(app,menu,launch,s,core.ref(inputs))
+    }
+    match_menu_step(&app,&menu,&launch,&s,{})
+    testing.expect(t,menu.state==.Unavailable && menu.status[0]!=0 && !launch.pending &&
+                     menu.action==.None)
+    launch.available=true
+    s.mode,s.status,s.online,s.connections=.Server,.Connected,&m,1
+    append(&inputs.entries,Remote_Input{},Remote_Input{connection=Connection(base.handle_make(1,2)),
+           profile=guest_profile("Taylor",0x1234)})
+    act(&menu,&launch,&s,&app,&inputs,.Copy_Code)
+    testing.expect(t,menu.auto_open && menu.state==.Hosting && menu.invite==.Creating &&
+                     menu.notice[0]==0 && menu.peer_count==1 && menu.players==2)
+    testing.expect(t,base.text_get(menu.peers[0].name[:])=="Taylor" &&
+                     base.text_get(menu.peers[0].tag[:])=="1234")
+    menu.auto_open=false
+    inputs.entries[1].profile=guest_profile("New Name",0x1234)
+    base.text_set(m.code[:],"test invite")
+    act(&menu,&launch,&s,&app,&inputs,.Copy_Code)
+    testing.expect_value(t,base.text_get(menu.peers[0].name[:]),"New Name")
+    copied,ok:=platform.clipboard_get(&window)
+    testing.expect(t,ok && copied=="test invite" && menu.invite==.Ready && !menu.auto_open)
+    act(&menu,&launch,&s,&app,&inputs,.Toggle_Joining)
+    testing.expect(t,menu.joining_closed && s.joining_closed && menu.notice[0]==0)
+    act(&menu,&launch,&s,&app,&inputs,.Copy_Code)
+    testing.expect(t,menu.notice[0]==0)
+    act(&menu,&launch,&s,&app,&inputs,.Toggle_Joining)
+    testing.expect(t,!menu.joining_closed && !s.joining_closed)
+    act(&menu,&launch,&s,&app,&inputs,.Revoke_Code)
+    testing.expect(t,m.revoked && menu.invite==.Revoking)
+    m.closed=true
+    act(&menu,&launch,&s,&app,&inputs,.None)
+    testing.expect(t,menu.invite==.Closed)
+    act(&menu,&launch,&s,&app,&inputs,.New_Code)
+    testing.expect(t,!m.revoked && !m.closed && menu.invite==.Creating)
+    m.closed,m.invite_status=true,.Failed
+    act(&menu,&launch,&s,&app,&inputs,.None)
+    testing.expect(t,menu.invite==.Error &&
+                     base.text_get(menu.status[:])==wire.play_problem(.Failed))
+    s.mode,s.status=.Client,.Connecting
+    act(&menu,&launch,&s,&app,&inputs,.New_Code)
+    testing.expect(t,menu.state==.Connecting && menu.invite==.None && m.closed &&
+                     menu.peer_count==0 && menu.peers[0]=={})
+    s.status=.Connected
+    act(&menu,&launch,&s,&app,&inputs,.Create)
+    testing.expect(t,menu.state==.Connected && !launch.pending)
+    s.status,s.reason_text=.Disconnected,"Connection lost"
+    act(&menu,&launch,&s,&app,&inputs,.None)
+    testing.expect(t,menu.state==.Disconnected && menu.auto_open &&
+                     base.text_get(menu.status[:])==s.reason_text)
+    menu.auto_open=false
+    act(&menu,&launch,&s,&app,&inputs,.None)
+    testing.expect(t,!menu.auto_open)
 }

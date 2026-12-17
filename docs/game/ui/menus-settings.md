@@ -1,14 +1,13 @@
 # Menus, pause and settings
 
-The template shows `menu/main.ui` when `Shell.page == Menu`, `menu/shell.ui` on Pause and the
-HUD outside Menu. Use `bind_visible` or the inspector to change the conditions.
-The pause screen includes graphics and audio settings. **Multiplayer** opens the
-[match panel](../networking/matches.md) and Back returns to the pause screen.
+The template shows `menu/main.ui` on Menu, `menu/shell.ui` on Pause and the HUD while Playing.
+Graphics groups quality, display and frame pacing. Audio adjusts five mixer levels.
+The optional [Multiplayer page](../networking/matches.md) uses the same Back navigation.
 
 ## Restyle
 
-Edit the tokens and styles of `menu/theme.ui` to restyle all the screens that use them.
-The widgets live beside the theme. See [widgets](styles.md#widgets).
+Edit `menu/theme.ui` for shared colors, slider tracks, focus, readouts, badges and buttons.
+The [widgets](styles.md#widgets) live beside it.
 
 ## Add a page
 
@@ -45,9 +44,7 @@ The Play button uses `"set":{"Shell.page":"Playing"}`. The editor checks that me
 
 ## Add an option
 
-One row of the document, no game code: a selector bound to a field of a setting
-(`Graphics_Settings`, `Display_Settings`, `Audio_Volumes`, `UI_Preferences` or your own
-`@(storage,life="setting")`) writes it, and the engine keeps it for the next run.
+Bind a row to a machine setting or a field of your own `@(storage,life="setting")` type.
 
 ```json
 {"name": "settings_light", "kind": "select_row", "label": "Light", "options": "Low=7|High=15",
@@ -56,6 +53,7 @@ One row of the document, no game code: a selector bound to a field of a setting
  "options": "Off=off|TAA=taa", "bind": "Graphics_Settings.antialiasing"}
 {"name": "settings_vsync", "kind": "check_row", "label": "VSync",
  "bind": "Graphics_Settings.vsync"}
+{"name":"music","kind":"slider_row","label":"Music","data":"Audio_Volumes.music"}
 ```
 
 `Label=Value` names what the option writes: a number, the name of a member of an enum, or text for
@@ -66,17 +64,20 @@ a member name for an enum and a number for a numeric field.
 A selector shows an omitted enum member by name but never offers it as a choice. A control
 [updates its bound field](expressions.md#writing-game-data) and reports `Changed`.
 
+Pass a normalized volume once as `data`. The slider writes `@` in steps of 0.01 and the
+readout formats that field as `{@:%0}`. Reset Levels sets all five channels to 1.
+Direct assignments apply during pause. Button signals run on simulation ticks. Paused clicks
+do not queue scene actions for resume.
+
 ## Apply settings
 
 From a frame step, `render.graphics_preset_apply(graphics,.Medium)` applies a preset.
 Write individual fields of `Graphics_Settings` or `Display_Settings` for custom values.
 
-`resolution`, `frame_limit`, `vsync`, `antialiasing` and `show_fps` do not count for a preset. No
-setting stores the preset: `render.graphics_preset_apply` writes its fields, the fields written
-after it stay on top, and `render.graphics_quality_of(graphics^)` gives the preset the fields are
-at, `Custom` when a field was changed by hand. A selector bound to `Graphics_Preset.quality`
-applies presets and follows manual changes automatically. The template offers
-`"text":"Low|Medium|High|Ultra"`, so Custom is shown only when it describes the current fields.
+`render.graphics_quality_of(graphics^)` derives the preset from the current fields, excluding
+`resolution`, `frame_limit`, `vsync`, `antialiasing` and `show_fps`. Bind the selector to
+`Graphics_Preset.quality` with `"options":"Low|Medium|High|Ultra"`. It applies presets and
+shows Custom automatically when manual changes no longer match one.
 
 `resolution` sets the line count, up to one pixel per point. Auto (0) defaults to a step below the
 display (1080 draws 900, 4K 1440), `render.RESOLUTION_NATIVE` all; TAA or FSR shows them full size.

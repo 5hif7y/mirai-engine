@@ -17,7 +17,7 @@ import "mirai:std/base"
 // target dummy, more in the head), use (held at the wall, shatters it: an
 // Interactable), save and load (the slot "quick"), bound in code. assets/arena/main.scene holds a floor, a
 // spawn point, a destructible wall, a speaker that plays a sound, a HUD
-// (UI_Screen) with a pulsing badge and a sign above the speaker
+// (UI_Screen) with a hit indicator and a sign above the speaker
 // (World_Widget); both interfaces show the Status component of their entity.
 // settings.mirai names the prefab of the player (Spawn_Settings.prefab): the
 // spawn library gives each player a body of it at that point, the player of
@@ -196,4 +196,33 @@ game_saves :: proc(
         }
         status_show(statuses,result.op==.Save?"Saved":"Loaded")
     }
+}
+
+// The window HUD belongs to the scene. Follow the focused seat across respawns.
+@(storage,life="transient")
+Hud_Readings :: struct {
+    energy,capacity,rounds:f32,
+    armed:bool,
+}
+
+@(step="frame")
+game_hud :: proc(
+    hud:^Hud_Readings,state:core.Ref(inp.Seats),seats:^core.Table(inp.Seat,.Read),
+    loadouts:^core.Table(Loadout,.Read),users:^core.Table(abilities.Ability_User,.Read),
+    locals:^core.Table(abilities.Ability_Local,.Read),
+) {
+    hud^={}
+    player:=inp.body_of(seats,inp.focused(state,seats))
+    user,found:=core.view(users,player)
+    if !found {return}
+    local,_:=core.view(locals,player)
+    hud.energy,_=abilities.ability_value(user.ptr,local.ptr,ATTRIBUTE_ENERGY)
+    for entry in user.attributes {
+        if entry.attribute==ATTRIBUTE_ENERGY {hud.capacity=entry.max;break}
+    }
+    gear,carrying:=core.view(loadouts,player)
+    if !carrying {return}
+    rifle,_:=core.view(users,gear.weapon)
+    ammo,_:=core.view(locals,gear.weapon)
+    hud.rounds,hud.armed=abilities.ability_value(rifle.ptr,ammo.ptr,ATTRIBUTE_ROUNDS)
 }

@@ -52,10 +52,10 @@ the_events_of_a_frame_wait_for_a_tick_that_does_not_run_again :: proc(t:^testing
     defer {delete(gui.pending);delete(events.items)}
     seen:u64
     append(&gui.pending,UI_Event{entity=core.entity_make(1,1),name=7,kind=.Clicked})
-    gui_events_deliver(&events,&gui,core.Time{tick=3,resimulating=true})
+    gui_events_deliver(&events,&gui,core.Time{tick=3,resimulating=true},nil)
     got,_:=core.log_since(events.log,&seen)
     testing.expect(t,len(got)==0 && len(gui.pending)==1)
-    gui_events_deliver(&events,&gui,core.Time{tick=5})
+    gui_events_deliver(&events,&gui,core.Time{tick=5},nil)
     got,_=core.log_since(events.log,&seen)
     testing.expect(t,len(got)==1 && len(gui.pending)==0 && got[0].name==7)
 }
@@ -65,12 +65,12 @@ a_name_asked_is_kept_once_for_the_screen_it_was_asked_of :: proc(t:^testing.T) {
     gui_:Gui
     a,b:=core.entity_make(1,1),core.entity_make(2,1)
     events:UI_Events
-    clicked(core.ref(&events),a,"play")
+    event_asked(core.ref(&events),a,"play",.Clicked)
     testing.expect_value(t,gui_.names_asked.count,0)
-    clicked(core.ref(&events),a,"play",&gui_)
-    clicked(core.ref(&events),a,"play",&gui_)
-    clicked(core.ref(&events),b,"play",&gui_)
-    clicked(core.ref(&events),a,"",&gui_)
+    event_asked(core.ref(&events),a,"play",.Clicked,&gui_)
+    event_asked(core.ref(&events),a,"play",.Clicked,&gui_)
+    event_asked(core.ref(&events),b,"play",.Clicked,&gui_)
+    event_asked(core.ref(&events),a,"",.Clicked,&gui_)
     testing.expect_value(t,gui_.names_asked.count,2)
     testing.expect(t,gui_.names_asked.names[0].name==base.name_hash("play") && gui_.names_asked.names[0].entity==a,"what was asked, each once")
 }
@@ -87,11 +87,14 @@ the_helpers_read_the_events :: proc(t:^testing.T) {
         UI_Event{kind=.Menu},
     )
     testing.expect(t,menu_pressed(core.ref(&events)))
-    testing.expect(t,clicked(core.ref(&events),entity,"play") && !clicked(core.ref(&events),entity,"quit"))
-    value,ok:=changed_value(core.ref(&events),entity,"volume")
-    testing.expect(t,ok && value==0.5)
+    _,play:=ui_event(core.ref(&events),entity,"play",.Clicked)
+    _,quit:=ui_event(core.ref(&events),entity,"quit",.Clicked)
+    testing.expect(t,play && !quit)
+    change,ok:=ui_event(core.ref(&events),entity,"volume",.Changed)
+    testing.expect(t,ok && change.value==0.5)
     testing.expect(t,back(core.ref(&events),entity))
-    testing.expect(t,!clicked({},entity,"play") && !menu_pressed({}),"without a Gui there are no events")
+    _,missing:=ui_event({},entity,"play",.Clicked)
+    testing.expect(t,!missing && !menu_pressed({}),"without a Gui there are no events")
 }
 
 // An event reaches a step of the tick and one of the frame once each, in
@@ -102,6 +105,7 @@ an_event_reaches_each_reader_once_whatever_ticks_ran :: proc(t:^testing.T) {
     gui:Gui
     events:UI_Events
     defer {delete(gui.pending);delete(events.items)}
+    clock:=core.CLOCK_DEFAULT
     ticked,framed:u64
     read :: proc(t:^testing.T,events:^UI_Events,cursor:^u64,want:int,loc:=#caller_location) {
         got,_:=core.log_since(events.log,cursor)
@@ -109,24 +113,26 @@ an_event_reaches_each_reader_once_whatever_ticks_ran :: proc(t:^testing.T) {
     }
     // Two ticks in a frame: the first has it, and the frame phase too.
     append(&gui.pending,UI_Event{name=7,kind=.Clicked})
-    gui_events_deliver(&events,&gui,core.Time{tick=1})
+    gui_events_deliver(&events,&gui,core.Time{tick=1},nil)
     read(t,&events,&ticked,1)
-    gui_events_deliver(&events,&gui,core.Time{tick=2})
+    gui_events_deliver(&events,&gui,core.Time{tick=2},nil)
     read(t,&events,&ticked,0)
-    gui_events_frame(&events,&gui)
+    gui_events_frame(&events,&gui,core.ref(&clock))
     read(t,&events,&framed,1)
     testing.expect_value(t,gui.deliveries,u64(1))
+    clock.paused=true
     // Stopped: no tick runs, and it comes through the frame phase, once, and to the next tick.
     append(&gui.pending,UI_Event{name=8,kind=.Clicked})
-    gui_events_frame(&events,&gui)
+    gui_events_frame(&events,&gui,core.ref(&clock))
     read(t,&events,&framed,1)
     testing.expect(t,len(gui.pending)==0 && gui.deliveries==2)
-    gui_events_frame(&events,&gui)
+    gui_events_frame(&events,&gui,core.ref(&clock))
     read(t,&events,&framed,0)
-    gui_events_deliver(&events,&gui,core.Time{tick=3})
+    clock.paused=false
+    gui_events_deliver(&events,&gui,core.Time{tick=3},nil)
     read(t,&events,&ticked,1)
     // A tick that runs again does not get what the frame phase gave.
-    gui_events_deliver(&events,&gui,core.Time{tick=3,resimulating=true})
+    gui_events_deliver(&events,&gui,core.Time{tick=3,resimulating=true},nil)
     read(t,&events,&ticked,0)
 }
 
@@ -141,18 +147,18 @@ a_tick_that_runs_again_gets_the_events_it_got :: proc(t:^testing.T) {
         return items
     }
     append(&gui.pending,UI_Event{entity=core.entity_make(1,1),name=7,kind=.Clicked})
-    gui_events_deliver(&events,&gui,core.Time{tick=5})
+    gui_events_deliver(&events,&gui,core.Time{tick=5},nil)
     testing.expect_value(t,len(got(&events,&seen)),1)
-    gui_events_deliver(&events,&gui,core.Time{tick=6})
+    gui_events_deliver(&events,&gui,core.Time{tick=6},nil)
     testing.expect_value(t,len(got(&events,&seen)),0)
-    gui_events_deliver(&events,&gui,core.Time{tick=5,resimulating=true})
+    gui_events_deliver(&events,&gui,core.Time{tick=5,resimulating=true},nil)
     again:=got(&events,&seen)
     testing.expect(t,len(again)==1 && again[0].name==7)
-    gui_events_deliver(&events,&gui,core.Time{tick=6,resimulating=true})
+    gui_events_deliver(&events,&gui,core.Time{tick=6,resimulating=true},nil)
     testing.expect_value(t,len(got(&events,&seen)),0)
     // A save took the clock back: tick 5 of the new run did not get them.
-    gui_events_deliver(&events,&gui,core.Time{tick=2})
-    gui_events_deliver(&events,&gui,core.Time{tick=5,resimulating=true})
+    gui_events_deliver(&events,&gui,core.Time{tick=2},nil)
+    gui_events_deliver(&events,&gui,core.Time{tick=5,resimulating=true},nil)
     testing.expect_value(t,len(got(&events,&seen)),0)
 }
 
@@ -327,10 +333,12 @@ tree_events_become_ui_events_with_the_entity_a_drop_came_from :: proc(t:^testing
     found,dropped_ok:=dropped(core.ref(&events),screen,"slot")
     testing.expect(t,dropped_ok && found.from_entity==inventory)
     item,clicked_ok:=clicked_item(core.ref(&events),screen,"buy")
-    testing.expect(t,clicked_ok && item==3 && clicked(core.ref(&events),screen,"buy") && !clicked(core.ref(&events),inventory,"buy"))
-    text,submitted_ok:=submitted(core.ref(&events),screen,"name")
-    testing.expect(t,submitted_ok && text=="Ada")
-    testing.expect(t,finished(core.ref(&events),screen,"fade","out") && !finished(core.ref(&events),screen,"fade","in"))
+    _,other:=clicked_item(core.ref(&events),inventory,"buy")
+    testing.expect(t,clicked_ok && item==3 && !other)
+    submit,submitted_ok:=ui_event(core.ref(&events),screen,"name",.Submitted)
+    testing.expect(t,submitted_ok && base.text_get(submit.text[:])=="Ada")
+    done,ended:=ui_event(core.ref(&events),screen,"fade",.Finished)
+    testing.expect(t,ended && done.from==base.name_hash("out"))
     testing.expect(t,back(core.ref(&events),screen) && !back(core.ref(&events),inventory))
 }
 
@@ -611,11 +619,11 @@ the_last_event_of_a_kind_is_what_a_widget_asks_for :: proc(t:^testing.T) {
     }
     append(&events.items,event_of(screen,typed(.Changed,"A")),event_of(screen,typed(.Submitted,"Ad")))
     append(&events.items,event_of(screen,typed(.Changed,"Ada")),event_of(screen,typed(.Submitted,"Ada")))
-    text,ok:=changed_text(core.ref(&events),screen,"name")
-    testing.expect(t,ok && text=="Ada")
-    text,ok=submitted(core.ref(&events),screen,"name")
-    testing.expect(t,ok && text=="Ada")
-    _,ok=changed_text(core.ref(&events),screen,"other")
+    field,ok:=ui_event(core.ref(&events),screen,"name",.Changed)
+    testing.expect(t,ok && base.text_get(field.text[:])=="Ada")
+    field,ok=ui_event(core.ref(&events),screen,"name",.Submitted)
+    testing.expect(t,ok && base.text_get(field.text[:])=="Ada")
+    _,ok=ui_event(core.ref(&events),screen,"other",.Changed)
     testing.expect(t,!ok)
 }
 

@@ -661,7 +661,9 @@ values_refresh :: proc(gui:^Gui,app:^host.App,world:core.World_Read,instance:^In
 // Builds the tree of an interface where the UI is, with the copy of what it
 // binds. Every change reaches the game, including edits committed here.
 @(private)
-screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context,s:^Surface,instance:^Instance,entry:^Planned,problems:^core.Problems,signals:^scene.Signal_Requests,area:ui.Id=0,area_rect:ui.Rect={}) {
+screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context,s:^Surface,
+                     instance:^Instance,entry:^Planned,problems:^core.Problems,
+                     area:ui.Id=0,area_rect:ui.Rect={}) {
     content:=entry.content
     focus_restore(ctx,instance,entry.top)
     requests_apply(gui,ctx,instance,content,problems)
@@ -691,16 +693,6 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
     bind:=Bind{gui=gui,app=app,world=core.world_read(world),write=world}
     host_of:=bind_host(&bind)
     for &event in events[:built.count] {
-        if event.kind==.Clicked && signals!=nil {
-            node:=&content.tree.nodes[event.node]
-            if signal:=node.signal;signal.enabled {
-                target:=event.target if node.binds[.Target].length>0 else instance.bound
-                if core.alive(core.world_entities(world),target) {
-                    scene.signal(signals,target,signal.action,signal.index if signal.indexed else -1,
-                                 scene.Signal_Component(signal.component),entry.entity)
-                }
-            }
-        }
         if event.kind==.Changed {
             if ui.tree_commit_event(&instance.instance,&event,&host_of) {
                 instance.changed=true
@@ -713,7 +705,18 @@ screen_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,ctx:^ui.Context
                 instance.changed,from.changed=true,true
             } else {event.kind=.Drop_Refused}
         }
-        append(&gui.pending,event_of(entry.entity,event,1 if entry.world else ctx.scale))
+        pending:=event_of(entry.entity,event,1 if entry.world else ctx.scale)
+        if event.kind==.Clicked {
+            node:=&content.tree.nodes[event.node]
+            if signal:=node.signal;signal.enabled {
+                target:=event.target if node.binds[.Target].length>0 else instance.bound
+                if core.alive(core.world_entities(world),target) {
+                    pending.signal={entry.entity,target,scene.Signal_Component(signal.component),
+                                    signal.action,signal.index if signal.indexed else -1}
+                }
+            }
+        }
+        append(&gui.pending,pending)
     }
     if entry.top && entry.back && !ctx.escape_used && (.Escape in ctx.input.keys_pressed || .Cancel in ctx.input.pad) {
         append(&gui.pending,UI_Event{entity=entry.entity,kind=.Back,item=-1,from_item=-1})

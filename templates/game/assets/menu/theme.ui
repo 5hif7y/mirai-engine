@@ -15,7 +15,11 @@
     "text_dim": "#c2d5e6",
     "title": 108,
     "heading": 48,
-    "body": 18
+    "body": 18,
+    "warning": "#ffab92",
+    "warning_bg": "#44262a",
+    "focus_light": "#ffebbe",
+    "glass": "#0b1f31e6"
   },
   "styles": {
     "menu_back": {
@@ -49,7 +53,13 @@
       "font": "semibold",
       "size": "heading",
       "letter_spacing": 0.04,
-      "color": "text"
+      "color": "text",
+      "responsive": [
+        {
+          "max_height": 680,
+          "size": 38
+        }
+      ]
     },
     "hint": {
       "size": 16,
@@ -58,7 +68,13 @@
     "panel": {
       "direction": "column",
       "gap": 6,
-      "align_x": "start"
+      "align_x": "start",
+      "responsive": [
+        {
+          "max_height": 680,
+          "gap": 4
+        }
+      ]
     },
     "control": {
       "family": "Control",
@@ -151,7 +167,13 @@
         0
       ],
       "gap": 22,
-      "align_y": "center"
+      "align_y": "center",
+      "responsive": [
+        {
+          "max_height": 680,
+          "height": 40
+        }
+      ]
     },
     "button": {
       "extends": "chip",
@@ -189,12 +211,239 @@
       "disabled": {
         "fill": "backing",
         "color": "text_dim"
-      }
+      },
+      "responsive": [
+        {
+          "max_height": 680,
+          "height": 48
+        }
+      ]
     },
     "tagline": {
       "extends": "chip_label",
       "size": 16,
       "letter_spacing": 0.18
+    },
+    "line": {
+      "width": "grow",
+      "align_y": "center",
+      "gap": 12
+    },
+    "section": {
+      "extends": "chip_label",
+      "width": "grow",
+      "height": 27,
+      "text_y": "center",
+      "responsive": [
+        {
+          "max_height": 680,
+          "height": 22
+        }
+      ]
+    },
+    "card": {
+      "extends": "chip",
+      "direction": "column",
+      "width": 548,
+      "padding": [
+        28,
+        24
+      ],
+      "gap": 14,
+      "responsive": [
+        {
+          "max_height": 680,
+          "gap": 10,
+          "padding": [
+            24,
+            18
+          ]
+        }
+      ]
+    },
+    "icon": {
+      "fill": "accent",
+      "width": 38,
+      "height": 38
+    },
+    "slider_row": {
+      "direction": "column",
+      "width": "grow",
+      "gap": 4
+    },
+    "percentage": {
+      "extends": "counter",
+      "color": "accent",
+      "width": 78
+    },
+    "slider": {
+      "family": "Control",
+      "width": "grow",
+      "height": 24,
+      "track": "track",
+      "mark": "accent",
+      "knob": "text",
+      "hover": {
+        "knob": "focus_light",
+        "mark": "focus_light"
+      },
+      "focus": {
+        "extends": "hover",
+        "stroke": "accent",
+        "border": 2
+      }
+    },
+    "action": {
+      "extends": "control",
+      "width": "grow",
+      "height": 44,
+      "stroke": "rim",
+      "border": 1,
+      "chamfer": [
+        9,
+        0,
+        9,
+        0
+      ]
+    },
+    "primary": {
+      "extends": "action",
+      "fill": "accent",
+      "color": "backing",
+      "stroke": "accent",
+      "hover": {
+        "fill": "focus_light",
+        "color": "backing"
+      },
+      "focus": {
+        "extends": "hover",
+        "stroke": "text",
+        "border": 2
+      }
+    },
+    "danger": {
+      "extends": "action",
+      "color": "warning",
+      "stroke": "warning",
+      "hover": {
+        "fill": "warning_bg",
+        "color": "text"
+      }
+    },
+    "badge": {
+      "extends": "chip_label",
+      "fill": "backing",
+      "padding": [
+        12,
+        7
+      ],
+      "variants": {
+        "Disconnected": {
+          "color": "warning"
+        },
+        "Unavailable": {
+          "color": "text_dim"
+        }
+      }
+    },
+    "message": {
+      "extends": "hint",
+      "width": "grow",
+      "wrap": "words",
+      "variants": {
+        "warning": {
+          "color": "warning"
+        }
+      }
+    },
+    "banner": {
+      "extends": "message",
+      "fill": "warning_bg",
+      "color": "warning",
+      "padding": [
+        12,
+        8
+      ],
+      "variants": {
+        "success": {
+          "fill": "backing",
+          "color": "text"
+        }
+      }
+    },
+    "roster": {
+      "width": "grow",
+      "height": 158,
+      "direction": "column",
+      "gap": 6,
+      "track": "track",
+      "knob": "rim",
+      "mark": "accent",
+      "bar": 5,
+      "responsive": [
+        {
+          "max_height": 680,
+          "height": 104
+        }
+      ]
+    },
+    "peer": {
+      "extends": "line",
+      "height": 46,
+      "padding": [
+        8,
+        0,
+        12,
+        0
+      ],
+      "fill": "backing"
+    },
+    "hud_panel": {
+      "extends": "chip",
+      "direction": "column",
+      "width": 348,
+      "padding": [
+        20,
+        14
+      ],
+      "gap": 9,
+      "fill": "glass",
+      "fill2": "backing",
+      "blur": 6,
+      "program": "Ui_Frosted_Glass",
+      "program_values": [
+        0.15,
+        0.06,
+        0.3,
+        2
+      ]
+    },
+    "hud_label": {
+      "extends": "chip_label",
+      "width": 74
+    },
+    "hud_value": {
+      "extends": "counter",
+      "width": 54,
+      "variants": {
+        "low": {
+          "color": "warning"
+        }
+      }
+    },
+    "energy": {
+      "extends": "tally",
+      "fill": "text_dim",
+      "variants": {
+        "low": {
+          "fill": "warning"
+        }
+      }
+    },
+    "hud_message": {
+      "extends": "chip_value",
+      "wrap": "words",
+      "width": "grow"
     }
   },
   "animations": {},

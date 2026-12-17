@@ -197,6 +197,7 @@ UI_Event_Kind :: enum u8 {
 
 // What a widget of a UI_Screen or a World_Widget did.
 UI_Event :: struct {
+    signal:scene.Signal, // resolved at click time, dispatched only by a fixed tick
     entity:core.Entity, // the one with the UI_Screen or the World_Widget
     name:u64,           // base.name_hash of the name of the node
     kind:UI_Event_Kind,
@@ -216,7 +217,8 @@ UI_Event :: struct {
 // game: in the first fixed tick that follows it, or, when no tick runs (the
 // time of the world stopped, as under a pause menu), in the frame phase of
 // the next frame. A step of either phase gets each once; a tick that runs
-// again (Time.resimulating) gets the ones it got the first time.
+// again (Time.resimulating) gets the ones it got the first time. Signal clicks
+// wait across short frames for a tick unless the clock is paused.
 @(storage)
 UI_Events :: struct {
     using queue:core.Events(UI_Event),
@@ -350,8 +352,6 @@ Gui :: struct {
     names_asked:Asked_Names, // what steps asked by name, each checked once against the screen that shows
     pausing:bool,              // a Modal screen with pause shows this frame
     clock_held:bool,           // it stopped the clock, and gives it back when none shows
-    overlay_blocked:bool,
-    overlay_modal:bool,       // window overlay takes local seat input this frame
     modal_up:bool,             // a Modal is on top this frame
     escape_used:bool,          // an interface used the Escape of this frame
     skipped:u64,               // frames of a context that showed its last one again
@@ -418,11 +418,6 @@ asked_add :: proc "contextless" (asked:^Asked_Names,entity:core.Entity,name:stri
     ui.tree_text_set(a.text[:],name)
 }
 
-// Whether the node called name of an interface of the entity was clicked.
-clicked :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> bool {
-    return event_asked(events,entity,name,.Clicked,gui)!=nil
-}
-
 // Which element of its list a button that was clicked is in.
 clicked_item :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> (item:i32,ok:bool) {
     event:=ui_event(events,entity,name,.Clicked,gui) or_return
@@ -436,40 +431,10 @@ changed :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^G
     return event.on,true
 }
 
-// The number a slider, selector, dropdown or radio called name asks for.
-changed_value :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> (value:f64,ok:bool) {
-    event:=ui_event(events,entity,name,.Changed,gui) or_return
-    return event.value,true
-}
-
-// The text of a field as it is typed. Valid while the events are.
-changed_text :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> (text:string,ok:bool) {
-    event:=event_asked(events,entity,name,.Changed,gui)
-    if event==nil {return}
-    return base.text_get(event.text[:]),true
-}
-
-// The text a field called name holds when Enter was pressed in it. Valid
-// while the events are.
-submitted :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> (text:string,ok:bool) {
-    event:=event_asked(events,entity,name,.Submitted,gui)
-    if event==nil {return}
-    return base.text_get(event.text[:]),true
-}
-
 // What was let go over the node called name: the node dragged (from, its
 // from_item) and the entity of its interface (from_entity).
 dropped :: proc(events:core.Ref(UI_Events),entity:core.Entity,name:string,gui:^Gui=nil) -> (event:UI_Event,ok:bool) {
     return ui_event(events,entity,name,.Dropped,gui)
-}
-
-// Whether the animation anim that play_animation started on node ended.
-finished :: proc(events:core.Ref(UI_Events),entity:core.Entity,node,anim:string) -> bool {
-    if events.ptr==nil {return false}
-    for event in events.items {
-        if event.entity==entity && event.kind==.Finished && event.name==base.name_hash(node) && event.from==base.name_hash(anim) {return true}
-    }
-    return false
 }
 
 // Whether the screen of the entity reported Back.
@@ -485,11 +450,13 @@ menu_pressed :: proc(events:core.Ref(UI_Events)) -> bool {return event_asked(eve
 // The events of the last frame go to the game once, in the first tick that
 // follows it; a tick that runs again gets those it got.
 @(step="fixed",stage="input")
-gui_events_deliver :: proc(events:^UI_Events,gui:^Gui,time:core.Time) {
+gui_events_deliver :: proc(events:^UI_Events,gui:^Gui,time:core.Time,
+                           signals:^scene.Signal_Requests) {
     if !events_follow(events,core.ref(gui)) {return}
     if time.resimulating {
         for i in max(gui.delivered_count-DELIVERED_CAPACITY,0)..<gui.delivered_count {
-            if d:=gui.delivered[i%DELIVERED_CAPACITY];d.tick==time.tick {core.push(&events.queue,d.event)}
+            d:=&gui.delivered[i%DELIVERED_CAPACITY]
+            if d.tick==time.tick {event_deliver(events,signals,d.event)}
         }
         return
     }
@@ -498,14 +465,32 @@ gui_events_deliver :: proc(events:^UI_Events,gui:^Gui,time:core.Time) {
     for event in gui.pending {
         gui.delivered[gui.delivered_count%DELIVERED_CAPACITY]={time.tick,event}
         gui.delivered_count+=1
+        event_deliver(events,signals,event)
     }
-    events_pending(events,gui)
+    if len(gui.pending)>0 {gui.deliveries+=1;clear(&gui.pending)}
 }
 
-// In a frame no tick ran in, the events of the last frame go in its frame phase.
+@(private)
+event_deliver :: proc(events:^UI_Events,signals:^scene.Signal_Requests,event:UI_Event) {
+    core.push(&events.queue,event)
+    if s:=event.signal;s.target!=core.NONE {
+        scene.signal(signals,s.target,s.action,s.index,s.component,s.source)
+    }
+}
+
+// A short render frame can fall between ticks. Keep simulation clicks for the
+// next tick, but consume clicks during pause without scheduling work on resume.
 @(step="frame",stage="input")
-gui_events_frame :: proc(events:^UI_Events,gui:^Gui) {
-    if events_follow(events,core.ref(gui)) {events_pending(events,gui)}
+gui_events_frame :: proc(events:^UI_Events,gui:^Gui,clock:core.Ref(core.Clock)) {
+    if !events_follow(events,core.ref(gui)) {return}
+    kept:=0
+    for event in gui.pending {
+        if event.signal.target!=core.NONE && !clock.paused {
+            gui.pending[kept]=event
+            kept+=1
+        } else {core.push(&events.queue,event)}
+    }
+    if kept<len(gui.pending) {gui.deliveries+=1;base.truncate(&gui.pending,kept)}
 }
 
 // What the last frame knew of the UI, for the steps that read the events.
@@ -516,14 +501,6 @@ events_follow :: proc(events:^UI_Events,source:core.Ref(Gui)) -> bool {
     events.keyboard_consumed=gui!=nil && gui.keyboard_consumed
     if gui==nil {return false}
     return true
-}
-
-@(private)
-events_pending :: proc(events:^UI_Events,gui:^Gui) {
-    if len(gui.pending)==0 {return}
-    for event in gui.pending {core.push(&events.queue,event)}
-    clear(&gui.pending)
-    gui.deliveries+=1
 }
 
 // What each context builds this frame: the screens in order, the top one of
@@ -651,9 +628,8 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
 
 // Builds the planned screens and commits their edits to locally writable fields.
 @(step="ui")
-gui_widgets :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems,
-                    signals:^scene.Signal_Requests) {
-    widgets_build(world,gui,app,problems,signals)
+gui_widgets :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems) {
+    widgets_build(world,gui,app,problems)
 }
 
 @(step="ui",loops="editor")
@@ -663,8 +639,7 @@ gui_preview_widgets :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,time:cor
 }
 
 @(private)
-widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems,
-                      signals:^scene.Signal_Requests=nil) {
+widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core.Problems) {
     if gui==nil {return}
     for &s,p in gui.surfaces {
         if !s.open {continue}
@@ -689,7 +664,7 @@ widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core
                 if !entry.top && instance.top && ctx.focus==instance.focus {ui.focus_set(ctx,0)}
                 if !ui.world_panel_begin(ctx,id,entry.panel) {continue}
                 ui.id_push(ctx,id)
-                screen_build(world,gui,app,ctx,&s,instance,&entry,problems,signals)
+                screen_build(world,gui,app,ctx,&s,instance,&entry,problems)
                 ui.id_pop(ctx)
                 ui.world_panel_end(ctx)
                 continue
@@ -712,7 +687,8 @@ widgets_build :: proc(world:core.World_Ref,gui:^Gui,app:^host.App,problems:^core
             if ui.retained(ctx,retained,key,retain) {
                 ui.box_begin(ctx,root)
                 // What floats on the screen or its safe area floats on the part of its player.
-                screen_build(world,gui,app,ctx,&s,instance,&entry,problems,signals,root.id,{s.rect.x/scale,s.rect.y/scale,s.rect.z/scale,s.rect.w/scale})
+                screen_build(world,gui,app,ctx,&s,instance,&entry,problems,root.id,
+                             {s.rect.x/scale,s.rect.y/scale,s.rect.z/scale,s.rect.w/scale})
                 ui.box_end(ctx,root)
             } else {
                 instance_kept(instance,&entry)
@@ -814,17 +790,6 @@ frame_end :: proc(
         return
     }
     gui.modal_up=modal_apply(gui,seat_state,seats,seat_requests,contexts,context_requests)
-    if seat_state.ptr!=nil && seat_requests!=nil {
-        if gui.overlay_modal && !inp.blocking(seat_state,core.NONE) {
-            inp.input_block(seat_requests,core.NONE,core.NONE)
-            gui.overlay_blocked=true
-        } else if !gui.overlay_modal && gui.overlay_blocked {
-            inp.input_unblock(seat_requests,core.NONE)
-            gui.overlay_blocked=false
-        }
-    }
-    gui.modal_up||=gui.overlay_modal
-    gui.overlay_modal=false
     views_sweep(gui,app.renderer)
     particles_sweep(gui,app.renderer)
     meshes_sweep(gui,app.renderer)

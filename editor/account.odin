@@ -135,28 +135,21 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
             account_task_free(q)
         case q.method=="explore.play" || q.method=="explore.uninstall":
             removing:=q.method=="explore.uninstall"
+            root:=build.release_default_root()
+            explore_refresh_game(a.catalog,root,q.params.game_id)
             if match:=a.match;match!=nil && match.params.game_id==q.params.game_id {
-                match.match_installed,_=game_installed(build.release_default_root(),
-                                                       match.params.game_id,match.params.release_id)
-            }
-            if a.catalog!=nil && (q.why=="" || removing) {
-                for &row,i in a.catalog.games {
-                    if row.params.game_id==q.params.game_id &&
-                       row.params.release_id==q.params.release_id {
-                        if q.why!="" {explore_installed(&row,build.release_default_root())}
-                        else if removing && row.params.release_id=="" {
-                            ordered_remove(&a.catalog.games,i)
-                            break
-                        } else {row.installed,row.has_copies=!removing,!removing}
-                    }
-                }
+                match.match_installed,_=game_installed(root,match.params.game_id,
+                                                       match.params.release_id)
             }
             notify(s,q.why!=""?q.why:removing?"Game uninstalled":"Opening game")
             account_task_free(q)
         case q.method=="match.inspect" || q.method=="match.play":
             account_task_free(a.match)
             a.match=q
-            if q.method=="match.play" && q.why=="" {notify(s,"Opening game")}
+            if q.method=="match.play" {
+                explore_refresh_game(a.catalog,build.release_default_root(),q.params.game_id)
+                if q.why=="" {notify(s,"Opening game")}
+            }
         case q.registration.confirmation_required:
             a.codes=q
             if s.projects!=nil {projects_view_set(s,.Account)}

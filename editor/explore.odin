@@ -22,7 +22,7 @@ import "mirai:std/subprocess"
 import "mirai:ui"
 
 Explore_Game :: struct {
-    title,tip,author:string,
+    title,author,install_tip,update_tip:string,
     platforms:bit_set[vcs.Release_Target],
     pixels:[dynamic]u8,
     cover:[]u8,
@@ -57,7 +57,7 @@ explore_cover :: proc(row:^Explore_Game,data:[]u8) {
 }
 
 @(private)
-explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
+explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
     bad :: "Invalid public catalog. Try Refresh."
     a:=context.temp_allocator
     catalog:vcs.Public_Catalog
@@ -72,7 +72,6 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
        (!vcs.catalog_cursor_valid(catalog.next) || q.after!="" && catalog.next>=q.after) {return bad}
     rows,e:=make([dynamic]Explore_Game,len(catalog.games),a)
     if e!=nil {return "Not enough memory to open the catalog."}
-    root:=build.release_default_root()
     targets:=vcs.RELEASE_TARGETS
     n:=0
     games: for game in catalog.games {
@@ -87,8 +86,6 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
         row^={}
         row.params={server=server,game_id=game.game_id,release_id=game.release_id,
                     user_id=game.publisher}
-        explore_installed(row,root)
-        size:i64
         for item in game.artifacts {
             if item.entry=="" || item.size<=0 || item.size>vcs.RELEASE_BYTES_MAX {continue games}
             found:=false
@@ -103,10 +100,13 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
             if row.title=="" {row.title=strings.trim_suffix(item.entry,".exe")}
             if item.target==targets[build.release_target()] {
                 row.title=strings.trim_suffix(item.entry,".exe")
-                row.available,size=true,item.size
+                row.available=true
+                mb:=f64(item.size)/1e6
+                row.install_tip=fmt.tprintf("Install and play   ·   %.1f MB",mb)
+                row.update_tip=fmt.tprintf("Update and play   ·   %.1f MB",mb)
             }
         }
-        row.tip=fmt.tprintf("Install and play   ·   %.1f MB",f64(size)/1e6)
+        explore_installed(row,root)
         if handle,ok:=vcs.account_handle(game.handle);ok {row.author=fmt.tprintf("@%s",handle)}
         else {row.author="Unlinked publisher"}
         explore_image(row,game.thumbnail)
@@ -169,14 +169,15 @@ match_cover :: proc(p:Api_Account_Params) {
 @(private)
 explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if q.method=="explore.list" || q.method=="explore.more" {
-        defer if q.next=="" && q.after=="" {explore_local_games(q,build.release_default_root())}
+        root:=build.release_default_root()
+        defer if q.next=="" && q.after=="" {explore_local_games(q,root)}
         service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",context.temp_allocator)
         url:=explore_url(q.params.server,service)
         if url=="" {return "Check the server in Settings and the catalog address."}
         if q.after!="" {url=fmt.tprintf("%s?after=%s",url,q.after)}
         data:=explore_fetch(url)
         if len(data)==0 {return "Cannot load public games. Try Refresh."}
-        return explore_read(q,data)
+        return explore_read(q,data,root)
     }
     p:=q.params
     id:vcs.Game_Id
@@ -278,6 +279,13 @@ explore_columns :: proc(width:f32) -> int {
 }
 
 @(private)
+explore_tip :: proc(row:^Explore_Game) -> string {
+    if !row.available {return "Unavailable on this device"}
+    if row.installed {return "Play"}
+    return row.has_copies?row.update_tip:row.install_tip
+}
+
+@(private)
 explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
     ctx:=s.gui.ctx
     card:=ui.id(ctx,row.params.game_id)
@@ -318,13 +326,12 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
                 }
             }
         }
-        tip:=row.available?(row.installed?"Play":row.tip):"Unavailable on this device"
         active:=hot && row.available && !busy
         if ui.box(ctx,{width=ui.fixed(34),height=ui.FIT,direction=.Column,gap=4,align_x=.Center}) {
             play:=false
             if row.params.release_id!="" {
                 play=ui.button(ctx,action,{icon=row.installed?.Play:.Import,icon_size=20,
-                    width=34,height=34,variant=active?"accent":"ghost",tip=tip,
+                    width=34,height=34,variant=active?"accent":"ghost",tip=explore_tip(row),
                     icon_color=ui.tone(ctx,active?"on_accent":"text_muted"),
                     disabled=busy || !row.available}).clicked
             }
@@ -420,6 +427,18 @@ explore_cached_cover :: proc(row:^Explore_Game,root:string) {
 @(private)
 explore_installed :: proc(row:^Explore_Game,root:string) {
     row.installed,row.has_copies=game_installed(root,row.params.game_id,row.params.release_id)
+}
+
+// A launch can fail after installation, and a match can install a different release.
+@(private)
+explore_refresh_game :: proc(catalog:^Account_Task,root,game:string) {
+    if catalog==nil {return}
+    for &row,i in catalog.games {
+        if row.params.game_id!=game {continue}
+        explore_installed(&row,root)
+        if !row.has_copies && row.params.release_id=="" {ordered_remove(&catalog.games,i)}
+        return
+    }
 }
 
 game_installed :: proc(root,game,release:string) -> (installed,has_copies:bool) {

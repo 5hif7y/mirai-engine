@@ -784,28 +784,73 @@ explore_catalog_rows :: proc(t:^testing.T) {
         "size":2000000,"digest":""}}]}}]}}`,key,key,key,key,key)
     q.params.server=vcs.OFFICIAL_SERVER
     testing.expect_value(t,explore_url(q.params.server,""),"https://mirai.net.ar/api/v1/games")
-    testing.expect(t,explore_read(&q,transmute([]u8)input)!="")
+    testing.expect(t,explore_read(&q,transmute([]u8)input,"")!="")
     server:=fmt.tprintf("hub.example:7350#%s%s",key,key)
     q.params.server=server
-    if !testing.expect_value(t,explore_read(&q,transmute([]u8)input),"") {return}
+    if !testing.expect_value(t,explore_read(&q,transmute([]u8)input,""),"") {return}
     if !testing.expect_value(t,len(q.games),1) {return}
     testing.expect_value(t,q.games[0].title,"Pilot")
     testing.expect_value(t,q.games[0].author,"@alice")
     testing.expect_value(t,q.games[0].thumbnail,u64(0))
     testing.expect_value(t,q.games[0].available,ODIN_OS==.Windows)
+    if ODIN_OS!=.Windows {
+        testing.expect_value(t,explore_tip(&q.games[0]),"Unavailable on this device")
+    }
     testing.expect_value(t,q.games[0].params.release_id,key)
-    testing.expect(t,explore_read(&q,transmute([]u8)input[:len(input)-2])!="")
+    testing.expect(t,explore_read(&q,transmute([]u8)input[:len(input)-2],"")!="")
     bad:=fmt.tprintf(`{{"game_id":"%s","release_id":"%s","publisher":"%s","artifacts":[
         {{"target":"future","entry":"Other","size":5}}]}},`,key,key,key)
     mixed,_:=strings.replace(input,`"games":[`,strings.concatenate({`"games":[`,bad},
         context.temp_allocator),1,context.temp_allocator)
-    testing.expect_value(t,explore_read(&q,transmute([]u8)mixed),"")
+    testing.expect_value(t,explore_read(&q,transmute([]u8)mixed,""),"")
     testing.expect(t,len(q.games)==1 && q.games[0].params.server==server && q.games[0].title=="Pilot")
     q.params.server=vcs.server_text("other.example:7350",{0=1},context.temp_allocator)
-    testing.expect(t,explore_read(&q,transmute([]u8)input)!="")
+    testing.expect(t,explore_read(&q,transmute([]u8)input,"")!="")
     testing.expect_value(t,explore_url(server,""),"https://hub.example/api/v1/games")
     testing.expect_value(t,explore_url(server,"127.0.0.1:8090"),"http://127.0.0.1:8090/api/v1/games")
     testing.expect_value(t,explore_url(server,"bad/path:80"),"")
+}
+
+@(test)
+explore_actions_follow_public_releases_and_local_copies :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"explore-actions")
+    if root=="" {return}
+    game :: "1234567890abcdef1234567890abcdef"
+    old :: "11111111111111111111111111111111"
+    latest :: "22222222222222222222222222222222"
+    install :: "Install and play   ·   2.5 MB"
+    update :: "Update and play   ·   2.5 MB"
+    targets:=vcs.RELEASE_TARGETS
+    q:=Account_Task{params={server=fmt.tprintf("hub.example:7350#%s%s",game,game)}}
+    Case :: struct {head,add,remove,tip:string}
+    for c in ([]Case{
+        {old,   "",    "",    install},
+        {"",    old,   "",    "Play"},
+        {latest,"",    "",    update},
+        {"",    latest,"",    "Play"},
+        {"",    "",    latest,update},
+        {"",    "",    old,   install},
+        {"",    latest,"",    "Play"},
+    }) {
+        if c.add!="" {
+            dir:=build.release_install_dir(root,game,c.add,context.temp_allocator)
+            if !testing.expect(t,os.make_directory_all(dir)==nil) {return}
+        }
+        if c.remove!="" {
+            dir:=build.release_install_dir(root,game,c.remove,context.temp_allocator)
+            if !testing.expect(t,os.remove(dir)==nil) {return}
+        }
+        if c.head!="" {
+            input:=fmt.tprintf(`{{"key":"%s%s","games":[{{"game_id":"%s","release_id":"%s",
+                "publisher":"%s","artifacts":[{{"target":"%s","entry":"Pilot",
+                "size":2500000}}]}}]}}`,game,game,game,c.head,game,targets[build.release_target()])
+            if !testing.expect_value(t,explore_read(&q,transmute([]u8)input,root),"") {return}
+        } else {explore_refresh_game(&q,root,game)}
+        if !testing.expect_value(t,len(q.games),1) {return}
+        testing.expect_value(t,explore_tip(&q.games[0]),c.tip)
+        testing.expect_value(t,q.games[0].installed,c.tip=="Play")
+        testing.expect_value(t,q.games[0].has_copies,c.tip!=install)
+    }
 }
 
 @(test)
@@ -900,6 +945,11 @@ explore_uninstall_selects_only_local_release_folders :: proc(t:^testing.T) {
                      offline.games[0].has_copies && !offline.games[0].available)
     testing.expect(t,row.thumbnail!=0 && offline.games[0].thumbnail==row.thumbnail &&
                      slice.equal(offline.games[0].pixels[:],row.pixels[:]))
+    for dir,i in copies {
+        if !testing.expect(t,os.remove_all(dir)==nil) {return}
+        explore_refresh_game(&offline,root,game)
+        testing.expect_value(t,len(offline.games),1-i)
+    }
     when ODIN_OS!=.Windows {
         alias:="00000000000000000000000000000001"
         testing.expect(t,os.symlink(project.path(root,game,allocator=a),

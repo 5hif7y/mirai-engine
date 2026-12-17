@@ -242,7 +242,7 @@ input_apply :: proc(p:^Platform,event:Input_Event) {
     case Mouse_Button_Event:
         // A click can arrive with no motion before it (a tap, automation): it
         // happens where it says, not where the pointer was last seen.
-        if f.mouse_inside && !p.window.relative_mouse {
+        if f.mouse_inside && !window_relative_mouse(p) {
             delta:=e.position-f.mouse_position
             f.mouse_delta+=delta;t.mouse_delta+=delta
         }

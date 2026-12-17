@@ -589,12 +589,15 @@ window_cursor_handle :: proc(p:^Platform,cursor:Cursor) -> ^sdl.Cursor {
 
 // Relative mode for a game that turns its camera with the mouse: the pointer
 // is hidden and kept in the window, and motion keeps arriving as deltas.
-window_relative_mouse :: proc(p:^Platform) -> bool {return p.window.relative_mouse}
+window_relative_mouse :: proc(p:^Platform) -> bool {
+    w:=&p.window
+    if w.handle!=nil {return sdl.GetWindowRelativeMouseMode(w.handle)}
+    return w.relative_mouse
+}
 window_set_relative_mouse :: proc(p:^Platform,enabled:bool) {
     w:=&p.window
-    if w.relative_mouse==enabled {return}
-    w.relative_mouse=enabled
-    if w.handle!=nil {_=sdl.SetWindowRelativeMouseMode(w.handle,enabled)}
+    if w.handle==nil {w.relative_mouse=enabled;return}
+    if window_relative_mouse(p)!=enabled {_=sdl.SetWindowRelativeMouseMode(w.handle,enabled)}
 }
 
 // Headless, the clipboard is a buffer of the Platform.

@@ -202,6 +202,7 @@ User_Icon :: enum u8 {
     Lock,          // a padlock: a file of the org someone holds
     Profiler,      // a pulse: the times of the frames
     Windows,Linux,MacOS,
+    Account,Teams,Compass,Gamepad,More,
 }
 
 DRAWING_CAPACITY :: 16 // areas plugins draw in one frame
@@ -609,6 +610,29 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
         for x in ([2]f32{-2,2}) {ui.draw_line(ctx,c+{x*s,-4*s},c+{x*s,4*s},1.3*s,color)}
         for y in ([2]f32{-2,2}) {ui.draw_line(ctx,c+{-4*s,y*s},c+{4*s,y*s},1.3*s,color)}
         for corner in ([4][2]f32{{-4,-4},{4,-4},{4,4},{-4,4}}) {ui.draw_ring(ctx,c+corner*s,2*s,1.3*s,color)}
+    case .Account:
+        ui.draw_ring(ctx,c,6.8*s,1.2,color)
+        ui.draw_ring(ctx,c+{0,-1.8*s},2.2*s,1.2,color)
+        ui.draw_polyline(ctx,([][2]f32{c+{-4.5*s,4.8*s},c+{-3*s,2.5*s},
+            c+{0,1.6*s},c+{3*s,2.5*s},c+{4.5*s,4.8*s}}),1.2,color)
+    case .Teams:
+        ui.draw_rounded_stroke(ctx,{c.x-6*s,c.y-6*s,7*s,12*s},s,1.2,color)
+        ui.draw_polyline(ctx,([][2]f32{c+{s,-2*s},c+{6*s,-2*s},c+{6*s,6*s},c+{s,6*s}}),1.2,color)
+        for y in ([3]f32{-3,0,3}) {ui.draw_line(ctx,c+{-3.5*s,y*s},c+{-1.5*s,y*s},1.2,color)}
+    case .Compass:
+        ui.draw_ring(ctx,c,6.8*s,1.2,color)
+        ui.draw_polyline(ctx,([][2]f32{c+{-3*s,3*s},c+{-s,-s},c+{3*s,-3*s},
+            c+{s,s},c+{-3*s,3*s}}),1.2,color)
+    case .Gamepad:
+        ui.draw_polyline(ctx,([][2]f32{c+{-4*s,-4*s},c+{4*s,-4*s},c+{6*s,-2*s},
+            c+{7*s,4*s},c+{5*s,5*s},c+{3*s,3*s},c+{-3*s,3*s},c+{-5*s,5*s},
+            c+{-7*s,4*s},c+{-6*s,-2*s},c+{-4*s,-4*s}}),1.2,color)
+        ui.draw_line(ctx,c+{-4.5*s,0},c+{-1.5*s,0},1.2,color)
+        ui.draw_line(ctx,c+{-3*s,-1.5*s},c+{-3*s,1.5*s},1.2,color)
+        ui.draw_circle(ctx,c+{2*s,s},s,color)
+        ui.draw_circle(ctx,c+{4*s,-s},s,color)
+    case .More:
+        for x in ([3]f32{-5,0,5}) {ui.draw_circle(ctx,c+{x*s,0},1.4*s,color)}
     // Two people, the second behind the first.
     case .Users:
         ui.draw_ring(ctx,c+{-2*s,-3*s},2.6*s,1.3,color)

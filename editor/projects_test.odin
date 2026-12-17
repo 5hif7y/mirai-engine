@@ -335,7 +335,7 @@ a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
     projects_show(&s)
     Case :: struct {name:string,kai:bool}
     for c in ([]Case{{"checked",true},{"unchecked",false}}) {
-        projects_new_start(&s,-1)
+        projects_new_start(&s)
         testing.expect(t,p.kai,"Version control (Kai) starts checked")
         p.kai=c.kai
         p.name_length=copy(p.name[:],c.name)
@@ -368,9 +368,24 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
         ui.frame_end(&ctx)
     }
     bar:=ui.metric(&ctx,"bar_height")
-    for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team","projects_explore","projects_matches","projects_refresh","projects_search","projects_open"}) {
+    for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team","projects_explore","projects_refresh","projects_search","projects_home","projects_new","projects_folder",
+        "projects_account","projects_friends","projects_settings"}) {
         rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,name))
         testing.expectf(t,found && rect.y>=bar && rect.x+rect.w<=size.x,"%s at %v is not below the bar of %v",name,rect,bar)
+    }
+    s.plugins_git.catalog_asked=true
+    defer plugins_git_free(s)
+    p.template_count=2
+    base.text_set(p.templates[0][:],"empty")
+    base.text_set(p.templates[1][:],"game")
+    projects_new_start(s)
+    ui.frame_begin(&ctx,{size=size,pointer_absent=true})
+    if ui.box(&ctx,{width=ui.fixed(size.x),height=ui.fixed(size.y)}) {projects_body(s,false)}
+    frame:=ui.frame_end(&ctx)
+    testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+    for i in 0..<2 {
+        rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,"project_template",i))
+        testing.expect(t,found && rect.h<=36 && rect.w<140 && rect.y>bar)
     }
 }
 

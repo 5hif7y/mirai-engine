@@ -62,9 +62,9 @@ Toy_World :: struct {
     stamp:=project.path(folder,"worlds.stamp")
     // A stopped generator can leave an empty stamp.
     testing.expect_value(t,os.write_entire_file(stamp,""),nil)
-    reached:=make([dynamic]string)
+    reached:[]string
     errors:=test_worlds_write(engine,"",{toy},true,stamp,reached=&reached)
-    testing.expect(t,slice.contains(reached[:],toy) && slice.contains(reached[:],project.path(engine,"core")))
+    testing.expect(t,slice.contains(reached,toy) && slice.contains(reached,project.path(engine,"core")))
     data,_:=os.read_entire_file(file,context.temp_allocator)
     text:=string(data)
     if !testing.expectf(t,len(errors)==0 && text!="","%v",errors) {return}
@@ -87,9 +87,9 @@ Toy_World :: struct {
         testing.expectf(t,strings.contains(text,wanted),"the generated world lacks %s in\n%s",wanted,text)
     }
     // Written again from the same sources it is left as it is; without a world, it goes.
-    clear(&reached)
+    reached=nil
     errors=test_worlds_write(engine,"",{toy},true,stamp,reached=&reached)
-    testing.expect(t,slice.contains(reached[:],toy) && slice.contains(reached[:],project.path(engine,"core")))
+    testing.expect(t,slice.contains(reached,toy) && slice.contains(reached,project.path(engine,"core")))
     again,_:=os.read_entire_file(file,context.temp_allocator)
     testing.expect(t,len(errors)==0 && string(again)==text)
 

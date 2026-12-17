@@ -10,21 +10,28 @@ import "mirai:project"
 import "mirai:std/jobs"
 import "mirai:std/subprocess"
 
-// The tracked engine, plugin and tool sources. The demo content tool is checked with its project.
-tracked_sources :: proc(root:string,native_tests:=false) -> ([]string,bool) {
+// Include new packages before git add. The demo content tool is checked with its project.
+checkout_sources :: proc(root:string,native_tests:=false) -> ([]string,bool) {
     pattern:="*_test.odin" if native_tests else "*.odin"
     state,out,err,error:=subprocess.exec({working_dir=root,
-        command={"git","ls-files","-z","--",pattern,":!third_party/",":!templates/",":!demo/tools/"},
+        command={"git","ls-files","-z","-co","--exclude-standard","--",pattern,
+                 ":!third_party/",":!templates/",":!demo/tools/"},
     },context.temp_allocator)
     if error!=nil || state.exit_code!=0 || len(out)<2 || out[len(out)-1]!=0 {
-        fmt.eprintfln("mirai: could not list tracked Odin sources (%v): %s",error,string(err))
+        fmt.eprintfln("mirai: could not list Odin sources (%v): %s",error,string(err))
         return nil,false
     }
     paths:=make([dynamic]string,context.temp_allocator)
     rest:=string(out[:len(out)-1])
     for path in strings.split_iterator(&rest,"\x00") {
+        file:=project.path(root,path,allocator=context.temp_allocator)
+        if _,err:=os.stat(file,context.temp_allocator);err!=nil {
+            if err==.Not_Exist {continue}
+            fmt.eprintfln("mirai: could not stat %s (%v)",path,err)
+            return nil,false
+        }
         if native_tests {
-            data,err:=os.read_entire_file(project.path(root,path),context.temp_allocator)
+            data,err:=os.read_entire_file(file,context.temp_allocator)
             if err!=nil {fmt.eprintfln("mirai: could not read %s (%v)",path,err);return nil,false}
             if !native_test_file(os.base(path),string(data)) {continue}
         }
@@ -46,7 +53,7 @@ cmd_check :: proc(root:string,args:[]string) -> int {
     folders:=make([dynamic]string)
     flags:=args
     if args[0]=="--all" {
-        paths,ok:=tracked_sources(root)
+        paths,ok:=checkout_sources(root)
         if !ok {return 1}
         for path in paths {
             folder:=project.path(root,os.dir(path))
@@ -103,7 +110,7 @@ check_lints :: proc(batch:^Check_Batch,first,last,worker:int) {
 }
 
 // Multiple roots share one import walk. Project collections resolve relative to their owner.
-test_worlds :: proc(root,owner:string,folders:[]string,reached:^[dynamic]string) -> bool {
+test_worlds :: proc(root,owner:string,folders:[]string,reached:^[]string) -> bool {
     stamp:=fmt.tprintf("%s.worlds",build.test_executable(join(root,"bin","tests"),root,folders[0],context.temp_allocator))
     errors:=build.test_worlds_write(root,owner,folders,true,stamp,context.temp_allocator,reached)
     for e in errors {fmt.eprintfln("mirai: %s",e)}

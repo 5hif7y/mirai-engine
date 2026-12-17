@@ -82,7 +82,7 @@ cmd_test :: proc(root:string,args:[]string) -> int {
         }
     }
     if native {
-        paths,ok:=tracked_sources(root,native_tests=true)
+        paths,ok:=checkout_sources(root,native_tests=true)
         if !ok {return 1}
         for path in paths {
             p:=Test_Package{path=os.dir(path),folder=project.path(root,os.dir(path))}
@@ -142,10 +142,10 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     if len(folders)>0 {
         lock:=build_lock(root,"test dependencies")
         defer workspace.lock_release(&lock)
-        reached:=make([dynamic]string,context.temp_allocator)
+        reached:[]string
         if !test_worlds(root,"",folders[:],&reached) {return 1}
-        if slice.contains(reached[:],project.path(root,"rhi")) && !engine_shaders(root,turn_held=true) {return 1}
-        if !ensure_runtime_dependencies(root,reached=reached[:]) {return 1}
+        if slice.contains(reached,project.path(root,"rhi")) && !engine_shaders(root,turn_held=true) {return 1}
+        if !ensure_runtime_dependencies(root,reached=reached) {return 1}
     }
     ensure_sdl(root,tests)
     builds:=make([]build.Test_Build,len(packages))

@@ -93,6 +93,12 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 
 ## Common commands
 
+- Batch touched packages in one command per step. For example, run `mirai check std/base std/jobs`
+  then `mirai test --no-gpu std/base std/jobs`. Mirai shares preparation and runs CPU suites in
+  parallel under its own limits. Keep file filters after their package for focused tests.
+  Use `mirai check --all` for a checkout sweep, including new packages before `git add`.
+  See [checks and tests](.agents/skills/mirai-projects/references/projects.md#checks-and-tests)
+  for concurrency limits, rerunning failures and native coverage.
 - Full table:
   [common commands](.agents/skills/mirai-projects/references/projects.md#common-commands). Commands
   build in dev; `--release` only when the owner asks. Single writer per workspace: offline CLI

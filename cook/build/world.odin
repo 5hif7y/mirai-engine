@@ -3434,8 +3434,8 @@ Test_World :: struct {
 // with how to fix it. stamp: a file that keeps the folders the last call
 // read and what they held, by the names, sizes and dates of their sources,
 // with the program that read them: while they stand nothing is read again.
-// reached collects those folders even on a stamp hit, for native dependencies.
-test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine_sources:bool,stamp:string,allocator:=context.allocator,reached:^[dynamic]string=nil) -> (errors:[]string) {
+// reached borrows the import folders until the temp allocator resets, including on a stamp hit.
+test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine_sources:bool,stamp:string,allocator:=context.allocator,reached:^[]string=nil) -> (errors:[]string) {
     context.allocator=allocator
     // What the folders hold, with what was asked and who asks: another build of the generator may write otherwise.
     held :: proc(folders:[]string,starts:[]string,engine_sources:bool) -> u64 {
@@ -3462,7 +3462,7 @@ test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine
         lines:=strings.split_lines(strings.trim_space(string(data)),context.temp_allocator)
         if len(lines)>0 {
             if saved,parsed:=strconv.parse_u64_of_base(lines[0],16);parsed && saved==held(lines[1:],starts,engine_sources) {
-                if reached!=nil {append(reached,..lines[1:])}
+                if reached!=nil {reached^=lines[1:]}
                 return nil
             }
         }
@@ -3510,7 +3510,7 @@ test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine
     if len(g.errors)==0 {
         folders:=make([dynamic]string,context.temp_allocator)
         for pkg in g.packages {append(&folders,pkg.folder)}
-        if reached!=nil {append(reached,..folders[:])}
+        if reached!=nil {reached^=folders[:]}
         _=os.make_directory_all(stamp[:max(strings.last_index_byte(stamp,'/'),0)])
         _=os.write_entire_file(stamp,fmt.tprintf("%x\n%s\n",held(folders[:],starts,engine_sources),strings.join(folders[:],"\n",context.temp_allocator)))
     }

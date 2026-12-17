@@ -102,6 +102,10 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     command:=tool_command(root,"tools/mirai","-o:speed",join(out,"bin",fmt.aprintf("mirai%s",project.EXECUTABLE_SUFFIX)),sources)
     if code:=run_compiler(root,command[:],"mirai package engine");code!=0 {return code}
 
+    when ODIN_OS==.Darwin {
+        if !package_macos_app(root,out) {return 1}
+    }
+
     m:project.Engine_Manifest
     base.text_set(m.version[:],project.ENGINE_VERSION)
     base.text_set(m.commit[:],strings.trim_space(string(head)))

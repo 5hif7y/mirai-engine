@@ -130,6 +130,15 @@ jobs:
           mkdir unpacked projects
           if [ "$RUNNER_OS" = Windows ]; then 7z x -bd -ounpacked "package/$name.zip" > /dev/null; else tar -xzf "package/$name.tar.gz" -C unpacked; fi
           mirai="unpacked/$name/bin/mirai"
+          if [ "$RUNNER_OS" = macOS ]; then
+            app="unpacked/$name/Mirai.app"
+            test -x "$app/Contents/MacOS/Mirai"
+            lipo "$app/Contents/MacOS/Mirai" -verify_arch arm64
+            plutil -lint "$app/Contents/Info.plist"
+            iconutil -c iconset "$app/Contents/Resources/AppIcon.icns" -o Mirai.iconset
+            test -s Mirai.iconset/icon_512x512@2x.png
+            codesign --verify --strict "$app"
+          fi
           "$mirai" doctor || true
           engine_plugins() {
             ls -1 "unpacked/$name/.mirai/cache/plugins" | grep -E '^[[:xdigit:]]+-plugin-' | LC_ALL=C sort
@@ -195,7 +204,7 @@ jobs:
           2. `bin/mirai setup path` puts `mirai` on the PATH.
           3. `mirai new <folder> --template game` creates a project and `mirai edit <folder>` builds it and opens the editor.
 
-          Building the game code needs the system linker: Visual Studio Build Tools with C++ on Windows, clang on Linux, the Xcode Command Line Tools on macOS. `mirai doctor` checks the machine. On macOS the binaries are not signed: `xattr -dr com.apple.quarantine <folder>`.
+          Building the game code needs the system linker: Visual Studio Build Tools with C++ on Windows, clang on Linux, the Xcode Command Line Tools on macOS. `mirai doctor` checks the machine. On macOS open Mirai.app beside bin/. The package is not notarized: `xattr -dr com.apple.quarantine <folder>`.
 
           `mirai-kai-*-linux-arm64` is the headless Kai server alone, a static executable for a Linux ARM64 server behind a TLS reverse proxy: `mirai-kai serve --root <folder> --join <invite>`.
           EOF

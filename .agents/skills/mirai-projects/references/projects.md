@@ -214,10 +214,13 @@ itself. The same release attaches `mirai-kai-<version>-linux-arm64`, the static
   `builds/` (Final plugin package store), non-test plugin sources and every engine package
   in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and Kai),
   `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
+- **macOS:** Open `Mirai.app` next to `bin/`. The native launcher runs `bin/mirai edit --launcher`.
+  A separate copy in Applications looks for `MIRAI_ROOT/bin/mirai`, `~/.local/bin/mirai` or
+  `mirai` on PATH. The bundle is ad hoc signed and the package is not notarized.
 - **Behavior:** `engine_build` verifies presence only (`Engine_Incomplete` if missing); dev projects
   link `-o:minimal` against `--release` engine binaries. `build tools`, `worktree`, `package`,
   `bench`, `render`, and bare `shaders` require a checkout. Compiler fingerprints by size +
-  `engine.mirai`. Needs system C/C++ linker (`mirai doctor`); unsigned on macOS (remove quarantine);
+  `engine.mirai`. Needs system C/C++ linker (`mirai doctor`); remove quarantine on macOS;
   keep Windows install path short (<260 chars).
 
 ## Commands

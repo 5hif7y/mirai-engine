@@ -71,8 +71,8 @@ dig_site :: proc(
         dug.dug+=1
         core.cooldown_start(&dug.next,time,site.interval)
     }
-    for row in 0..<core.count(players) {
-        e:=core.entity_at(players,row)
+    people:=core.rows(players)
+    for e in core.each(&people) {
         origin,ahead,_,aimed:=inp.aim(controls.aims,e)
         if !aimed || !inp.pressed(controls.actions,e,.Use) {continue}
         terrain.dig(requests,{kind=.Carve,center=origin+ahead*DIG_REACH,radius=site.radius*0.8,amount=1,blend=0.2})
@@ -84,15 +84,16 @@ dig_site :: proc(
             inventory.cubic_metres[inventory_slot(inventory,dig.materials[i])]+=taken
         }
     }
-    for row in 0..<core.count(pickups) {
-        drop:=core.entity_at(pickups,row)
+    pickup_rows:=core.rows(pickups)
+    for drop,pickup in core.each(&pickup_rows) {
         at,placed:=core.get(controls.aims.worlds,drop)
         if !placed {continue}
-        for player in 0..<core.count(players) {
-            body,found:=core.get(controls.aims.worlds,core.entity_at(players,player))
+        people:=core.rows(players)
+        for player in core.each(&people) {
+            body,found:=core.get(controls.aims.worlds,player)
             if !found || linalg.length(body.position-at.position)>PICKUP_REACH {continue}
             inventory:=core.edit_at(inventories,0)
-            inventory.drops[inventory_slot(inventory,core.at(pickups,row).material)]+=1
+            inventory.drops[inventory_slot(inventory,pickup.material)]+=1
             core.commands_destroy(commands,drop)
             break
         }
@@ -139,7 +140,8 @@ dig_hud :: proc(huds:^core.Table(Dig_Hud),inventories:^core.Table(Dig_Inventory,
         row.cubic_metres=inventory.cubic_metres[i]
         row.drops,row.picked=i32(inventory.drops[i]),inventory.drops[i]>0
     }
-    for row in 0..<core.count(huds) {
-        if core.at(huds,row)!=next {core.edit_at(huds,row)^=next}
+    displays:=core.rows(huds)
+    for _,hud in core.each(&displays) {
+        if hud.ptr^!=next {core.edit_at(huds,displays.row)^=next}
     }
 }

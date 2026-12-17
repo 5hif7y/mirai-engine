@@ -2,25 +2,29 @@
   "version": 1,
   "id": "57175f7fae1cc29d7cb6be23860e2022",
   "use": [
+    "interface/theme.ui",
     "interface/button.ui"
   ],
-  "styles": {},
-  "animations": {},
+  "styles": {
+    "options_panel": {
+      "extends": "sheet",
+      "padding": 24,
+      "gap": 14,
+      "shadow": {
+        "color": "shade",
+        "blur": 24,
+        "y": 8
+      }
+    },
+    "options_title": {
+      "extends": "heading",
+      "size": 26
+    }
+  },
   "nodes": [
     {
       "name": "menu",
       "kind": "Box",
-      "look": {
-        "fill": "#0e121cf2",
-        "stroke": "#50648c",
-        "radius": 14,
-        "border": 1,
-        "shadow": {
-          "color": "#000000a0",
-          "blur": 24,
-          "y": 8
-        }
-      },
       "bind_visible": "Interface_Panels.page == Menu",
       "float": {
         "to": "Surface",
@@ -31,55 +35,26 @@
         "Wrap_Y"
       ],
       "width": 480,
-      "direction": "column",
-      "padding": 24,
-      "gap": 14,
       "children": [
         {
           "name": "title",
           "kind": "Text",
           "key": "options",
-          "look": {
-            "font": "semibold",
-            "size": 26,
-            "color": "#ffffff"
-          }
+          "style": "options_title"
         },
         {
           "name": "volume_row",
           "kind": "Box",
-          "gap": 12,
-          "align_y": "center",
           "children": [
             {
               "name": "",
               "kind": "Text",
               "key": "volume",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6",
-                "text_y": "center"
-              },
-              "width": 130,
-              "height": 28
+              "style": "option"
             },
             {
               "name": "volume",
               "kind": "Slider",
-              "look": {
-                "fill": "#1e2434",
-                "stroke": "#5a6e96",
-                "track": "#343a4c",
-                "knob": "#ebf0fa",
-                "mark": "#78a0ff",
-                "radius": 6,
-                "border": 1,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "stroke": "#8ca5d7"
-                }
-              },
               "bind_value": "Audio_Volumes.master",
               "flags": [
                 "Focus_First"
@@ -90,309 +65,164 @@
                 0.05
               ],
               "width": 240,
-              "height": 22
+              "height": 22,
+              "style": "control"
             },
             {
               "name": "volume_tip",
               "kind": "Tooltip",
-              "look": {
-                "fill": "#000000eb",
-                "radius": 6,
-                "size": 13,
-                "color": "#ffffff"
-              },
               "direction": "row",
-              "padding": 8,
               "children": [
                 {
                   "name": "",
                   "kind": "Text",
                   "key": "how_loud_the_game_sounds",
-                  "look": {
-                    "size": 13,
-                    "color": "#ffffff"
-                  }
+                  "style": "tip_text"
                 }
-              ]
+              ],
+              "style": "tip"
             }
-          ]
+          ],
+          "style": "row"
         },
         {
           "name": "quality_row",
           "kind": "Box",
-          "gap": 12,
-          "align_y": "center",
           "children": [
             {
               "name": "",
               "kind": "Text",
               "key": "quality",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6",
-                "text_y": "center"
-              },
-              "width": 130,
-              "height": 28
+              "style": "option"
             },
             {
               "name": "quality",
               "kind": "Selector",
               "key": "low_medium_high_ultra",
-              "look": {
-                "fill": "#1e2434",
-                "stroke": "#5a6e96",
-                "track": "#343a4c",
-                "knob": "#ebf0fa",
-                "mark": "#78a0ff",
-                "radius": 6,
-                "border": 1,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "stroke": "#8ca5d7"
-                }
-              },
               "bind_value": "Interface_Demo.quality",
               "width": 240,
-              "height": 32
+              "height": 32,
+              "style": "control"
             }
-          ]
+          ],
+          "style": "row"
         },
         {
           "name": "style_row",
           "kind": "Box",
-          "gap": 12,
-          "align_y": "center",
           "children": [
             {
               "name": "",
               "kind": "Text",
               "key": "hud_style",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6",
-                "text_y": "center"
-              },
-              "width": 130,
-              "height": 28
+              "style": "option"
             },
             {
               "name": "classic",
               "kind": "Radio",
-              "look": {
-                "fill": "#1e2434",
-                "stroke": "#5a6e96",
-                "track": "#343a4c",
-                "knob": "#ebf0fa",
-                "mark": "#78a0ff",
-                "radius": 6,
-                "border": 1,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "stroke": "#8ca5d7"
-                }
-              },
               "bind_value": "Interface_Demo.style",
               "height": 18,
-              "value": 0
+              "value": 0,
+              "style": "control"
             },
             {
               "name": "",
               "kind": "Text",
               "key": "classic",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6",
-                "text_y": "center"
-              }
+              "style": "label"
             },
             {
               "name": "minimal",
               "kind": "Radio",
-              "look": {
-                "fill": "#1e2434",
-                "stroke": "#5a6e96",
-                "track": "#343a4c",
-                "knob": "#ebf0fa",
-                "mark": "#78a0ff",
-                "radius": 6,
-                "border": 1,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "stroke": "#8ca5d7"
-                }
-              },
               "bind_value": "Interface_Demo.style",
               "height": 18,
-              "value": 1
+              "value": 1,
+              "style": "control"
             },
             {
               "name": "",
               "kind": "Text",
               "key": "minimal",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6",
-                "text_y": "center"
-              }
+              "style": "label"
             },
             {
               "name": "neon",
               "kind": "Radio",
-              "look": {
-                "fill": "#1e2434",
-                "stroke": "#5a6e96",
-                "track": "#343a4c",
-                "knob": "#ebf0fa",
-                "mark": "#78a0ff",
-                "radius": 6,
-                "border": 1,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "stroke": "#8ca5d7"
-                }
-              },
               "bind_value": "Interface_Demo.style",
               "height": 18,
-              "value": 2
+              "value": 2,
+              "style": "control"
             },
             {
               "name": "",
               "kind": "Text",
               "key": "neon",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6",
-                "text_y": "center"
-              }
+              "style": "label"
             }
-          ]
+          ],
+          "style": "row"
         },
         {
           "name": "subtitles_row",
           "kind": "Box",
-          "gap": 12,
-          "align_y": "center",
           "children": [
             {
               "name": "",
               "kind": "Text",
               "key": "subtitles",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6",
-                "text_y": "center"
-              },
-              "width": 130,
-              "height": 28
+              "style": "option"
             },
             {
               "name": "subtitles",
               "kind": "Checkbox",
-              "look": {
-                "fill": "#1e2434",
-                "stroke": "#5a6e96",
-                "track": "#343a4c",
-                "knob": "#ebf0fa",
-                "mark": "#78a0ff",
-                "radius": 6,
-                "border": 1,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "stroke": "#8ca5d7"
-                }
-              },
-              "bind_value": "Interface_Demo.subtitles"
+              "bind_value": "Interface_Demo.subtitles",
+              "style": "control"
             }
-          ]
+          ],
+          "style": "row"
         },
         {
           "name": "name_row",
           "kind": "Box",
-          "gap": 12,
-          "align_y": "center",
           "children": [
             {
               "name": "",
               "kind": "Text",
               "key": "name",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6",
-                "text_y": "center"
-              },
-              "width": 130,
-              "height": 28
+              "style": "option"
             },
             {
               "name": "name",
               "kind": "Field",
-              "look": {
-                "fill": "#1e2434",
-                "stroke": "#5a6e96",
-                "track": "#343a4c",
-                "knob": "#ebf0fa",
-                "mark": "#78a0ff",
-                "radius": 6,
-                "border": 1,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "stroke": "#8ca5d7"
-                }
-              },
               "width": 240,
               "height": 30,
-              "bind_value": "Interface_Demo.player"
+              "bind_value": "Interface_Demo.player",
+              "style": "control"
             }
-          ]
+          ],
+          "style": "row"
         },
         {
           "name": "language_row",
           "kind": "Box",
-          "gap": 12,
-          "align_y": "center",
           "children": [
             {
               "name": "",
               "kind": "Text",
               "key": "language",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6",
-                "text_y": "center"
-              },
-              "width": 130,
-              "height": 28
+              "style": "option"
             },
             {
               "name": "language",
               "kind": "Dropdown",
               "text": "English=en|Español=es",
-              "look": {
-                "fill": "#1e2434",
-                "stroke": "#5a6e96",
-                "track": "#343a4c",
-                "knob": "#ebf0fa",
-                "mark": "#78a0ff",
-                "radius": 6,
-                "border": 1,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "stroke": "#8ca5d7"
-                }
-              },
               "bind_value": "UI_Preferences.language",
               "width": 240,
-              "height": 30
+              "height": 30,
+              "style": "control"
             }
-          ]
+          ],
+          "style": "row"
         },
         {
           "name": "buttons",
@@ -422,13 +252,10 @@
         {
           "name": "actions",
           "kind": "Action_Bar",
-          "look": {
-            "size": 15,
-            "color": "#c8d2e6",
-            "text_y": "center"
-          }
+          "style": "label"
         }
-      ]
+      ],
+      "style": "options_panel"
     }
   ]
 }

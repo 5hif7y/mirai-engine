@@ -1,18 +1,24 @@
 {
   "version": 1,
   "id": "4df9ccbfa948e44fe698b5130c741231",
-  "styles": {},
-  "animations": {},
+  "use": [
+    "interface/theme.ui"
+  ],
+  "styles": {
+    "speaker": {
+      "extends": "heading",
+      "size": 18,
+      "color": "gold"
+    },
+    "speech": {
+      "size": 17,
+      "color": "ink"
+    }
+  },
   "nodes": [
     {
       "name": "dialogue",
       "kind": "Box",
-      "look": {
-        "fill": "#0e121cf2",
-        "stroke": "#50648c",
-        "radius": 14,
-        "border": 1
-      },
       "bind_visible": "Interface_Panels.talking",
       "float": {
         "to": "Safe",
@@ -24,29 +30,20 @@
         ]
       },
       "width": 640,
-      "direction": "column",
-      "padding": 18,
       "gap": 10,
       "children": [
         {
           "name": "speaker",
           "kind": "Text",
-          "look": {
-            "font": "semibold",
-            "size": 18,
-            "color": "#ffc85a"
-          },
-          "text": "{t(Interface_Demo.line.speaker)}"
+          "text": "{t(Interface_Demo.line.speaker)}",
+          "style": "speaker"
         },
         {
           "name": "said",
           "kind": "Text",
-          "look": {
-            "size": 17,
-            "color": "#ffffff"
-          },
           "width": "grow",
-          "text": "{t(Interface_Demo.line.text)}"
+          "text": "{t(Interface_Demo.line.text)}",
+          "style": "speech"
         },
         {
           "name": "choices",
@@ -61,21 +58,10 @@
             {
               "name": "choice",
               "kind": "Button",
-              "look": {
-                "fill": "#2c3854",
-                "radius": 8,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "fill": "#465a84"
-                },
-                "pressed": {
-                  "fill": "#78a0ff"
-                }
-              },
               "width": "grow",
               "height": 34,
-              "text": "{t(text)}"
+              "text": "{t(text)}",
+              "style": "action"
             }
           ]
         },
@@ -89,37 +75,24 @@
               "name": "next",
               "kind": "Button",
               "key": "continue",
-              "look": {
-                "fill": "#2c3854",
-                "radius": 8,
-                "size": 15,
-                "color": "#ffffff",
-                "hover": {
-                  "fill": "#465a84"
-                },
-                "pressed": {
-                  "fill": "#78a0ff"
-                }
-              },
               "bind_visible": "Interface_Demo.choice_count == 0",
               "width": 140,
               "height": 34,
               "set": {
                 "Interface_Panels.advance": true
               },
-              "bind_selected": "Interface_Panels.advance == true"
+              "bind_selected": "Interface_Panels.advance == true",
+              "style": "action"
             },
             {
               "name": "actions",
               "kind": "Action_Bar",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6"
-              }
+              "style": "label"
             }
           ]
         }
-      ]
+      ],
+      "style": "sheet"
     }
   ]
 }

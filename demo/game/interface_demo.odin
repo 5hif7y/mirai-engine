@@ -5,6 +5,7 @@ import "mirai:core"
 import "mirai:engine/gui"
 import inp "mirai:engine/input"
 import "mirai:std/base"
+import instruments "plugins:instruments/runtime"
 
 // The scene assets/interface/interface.scene: a HUD whose style H changes
 // (variants of its styles), a menu M opens over it with the controls of a
@@ -37,7 +38,7 @@ Interface_Demo :: struct {
     health,most:f32,
     coins:i32,
     seconds:f32,                     // played
-    cooldown:f32 `mirai:"min=0,max=1"`, // of the ability the HUD shows as a ring
+    cooldown:instruments.ProgressRing `mirai:"transient,readonly"`,
     style:i32,                       // of INTERFACE_STYLES
     quality:i32,
     subtitles:bool,
@@ -81,7 +82,7 @@ interface_demo :: proc(
     dt:=f32(time.dt)
     demo.seconds+=dt
     demo.health=demo.most*(0.55+0.4*math.sin(demo.seconds*0.6))
-    demo.cooldown=math.mod(demo.seconds,4)/4
+    demo.cooldown={value=math.mod(demo.seconds,4)/4,segments=8}
     if math.mod(demo.seconds,2)<dt {demo.coins+=1}
 
     styles:=INTERFACE_STYLES
@@ -126,11 +127,10 @@ interface_demo :: proc(
     }
     panels.talking,panels.advance=demo.line!={},false
 
-    // The HUD shows the style chosen.
-    if core.owned(remotes,hud) {
-        if screen:=core.edit(screens,hud);screen!=nil {
-            base.text_set(screen.variant[:],styles[clamp(int(demo.style),0,len(styles)-1)])
-        }
+    variant:=styles[clamp(int(demo.style),0,len(styles)-1)]
+    if screen,ok:=core.view(screens,hud);ok && core.owned(remotes,hud) &&
+       base.text_get(screen.variant[:])!=variant {
+        base.text_set(core.edit(screens,hud).variant[:],variant)
     }
 
     // Only the eligibility of answers depends on game rules.

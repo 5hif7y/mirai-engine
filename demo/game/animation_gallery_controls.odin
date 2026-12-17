@@ -148,14 +148,14 @@ gallery_panel_input :: proc(panels:^core.Table(Gallery_Panel,.Read),gallery:^cor
 // Fills each panel with the rows and buttons of its station and what the station does now.
 @(step="fixed",stage="react")
 gallery_panels :: proc(panels:^core.Table(Gallery_Panel),gallery:^core.Table(Animation_Gallery,.Read),playback:core.Ref(anim.Playback),modifiers:core.Ref(anim.Modifier_Runtime)) {
-    for row in 0..<core.count(panels) {
-        current:=core.at(panels,row)
+    it:=core.rows(panels)
+    for _,current in core.each(&it) {
         state,exists:=core.view(gallery,current.station)
         if !exists {continue}
         item:=state
         progress,_:=anim.animation_progress_now(playback,current.station)
         rows,row_count,buttons,button_count:=gallery_controls(item.kind)
-        next:=current
+        next:=current.ptr^
         next.rows,next.buttons={},{}
         next.row_count,next.button_count=i32(row_count),i32(button_count)
         for control,i in rows[:row_count] {
@@ -178,6 +178,6 @@ gallery_panels :: proc(panels:^core.Table(Gallery_Panel),gallery:^core.Table(Ani
         hint:="manual    E: back" if state.manual else "automatic    E: back"
         if item.kind==.Sequence {hint="playing    E: back" if progress.playing else "paused    E: back"}
         base.text_set(next.hint[:],hint)
-        if next!=current {core.edit_at(panels,row)^=next}
+        if next!=current.ptr^ {core.edit_at(panels,it.row)^=next}
     }
 }

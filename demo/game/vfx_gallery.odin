@@ -71,14 +71,13 @@ vfx_gallery_actions :: proc(views:^core.Table(Vfx_Gallery_View),actions:inp.Inpu
 vfx_gallery_impacts :: proc(impacts:^core.Table(Vfx_Impacts),views:^core.Table(Vfx_Gallery_View,.Read),worlds:^core.Table(core.World_Transform,.Read),births:^core.Births,time:core.Time) {
     if !time.playing || !(time.dt>0) {return}
     view:=core.at(views,0) if core.count(views)>0 else VFX_GALLERY_VIEW_DEFAULT
-    for row in 0..<core.count(impacts) {
-        e:=core.entity_at(impacts,row)
+    impact_rows:=core.rows(impacts)
+    for e,before in core.each(&impact_rows) {
         world,placed:=core.get(worlds,e)
         if !placed {continue}
-        before:=core.at(impacts,row)
         timed:=before.interval>0 && core.cooldown_ready(before.next,time)
         if view.volleys==before.volleys && !timed {continue}
-        wall:=core.edit_at(impacts,row)
+        wall:=core.edit_at(impacts,impact_rows.row)
         due:=u32(0)
         if view.volleys!=wall.volleys {
             if i32(wall.station)==view.volley_station {due=wall.volley}
@@ -107,17 +106,16 @@ vfx_gallery_random :: proc(n,use:u32) -> f32 {
 
 @(step="late")
 vfx_gallery_camera :: proc(views:^core.Table(Vfx_Gallery_View,.Read),stations:^core.Table(Vfx_Gallery,.Read),transforms:^core.Table(core.Transform)) {
-    for row in 0..<core.count(views) {
-        config:=core.at(views,row)
+    view_rows:=core.rows(views)
+    for entity,config in core.each(&view_rows) {
         position,target:=mm.Vec3{42,34,42},mm.Vec3{42,0,-2}
-        for at in 0..<core.count(stations) {
-            item:=core.at(stations,at)
+        exhibits:=core.rows(stations)
+        for _,item in core.each(&exhibits) {
             if i32(item.station)!=config.station {continue}
             target=item.origin
             position=target+(item.eye if item.eye!={} else mm.Vec3{0,2.5,7})
             break
         }
-        entity:=core.entity_at(views,row)
         current,found:=core.get(transforms,entity)
         rotation:=mm.quat_look(target-position,{0,1,0})
         if found && (current.position!=position || current.rotation!=rotation) {
@@ -138,17 +136,18 @@ Vfx_Gallery_Hud :: struct {
 
 @(step="frame")
 vfx_gallery_hud :: proc(huds:^core.Table(Vfx_Gallery_Hud),views:^core.Table(Vfx_Gallery_View,.Read),stations:^core.Table(Vfx_Gallery,.Read)) {
-    for row in 0..<core.count(huds) {
-        view,has_view:=core.get(views,core.entity_at(huds,row))
+    displays:=core.rows(huds)
+    for e,hud in core.each(&displays) {
+        view,has_view:=core.get(views,e)
         if !has_view {continue}
         next:=Vfx_Gallery_Hud{overview=true,count=VFX_GALLERY_STATIONS}
-        for at in 0..<core.count(stations) {
-            item:=core.at(stations,at)
+        exhibits:=core.rows(stations)
+        for _,item in core.each(&exhibits) {
             if i32(item.station)!=view.station {continue}
             next.overview,next.exhibit,next.number=false,true,i32(item.station)+1
             next.title,next.detail=item.title,item.detail
             break
         }
-        if core.at(huds,row)!=next {core.edit_at(huds,row)^=next}
+        if hud.ptr^!=next {core.edit_at(huds,displays.row)^=next}
     }
 }

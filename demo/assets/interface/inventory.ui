@@ -1,18 +1,46 @@
 {
   "version": 1,
   "id": "8a548d8ca3efec47518791cc06264aab",
-  "styles": {},
-  "animations": {},
+  "use": [
+    "interface/theme.ui"
+  ],
+  "styles": {
+    "socket": {
+      "fill": "#1c2230",
+      "stroke": "#46546e",
+      "radius": "round",
+      "border": 1,
+      "hover": {
+        "fill": "#2e384e"
+      },
+      "variants": {
+        "Rare": {
+          "stroke": "#50a0ff",
+          "border": 2
+        },
+        "Epic": {
+          "stroke": "#c85aff",
+          "border": 2
+        }
+      },
+      "align_x": "center",
+      "align_y": "center"
+    },
+    "quantity": {
+      "size": 12,
+      "color": "ink",
+      "text_shadow": {
+        "color": "#000000dc",
+        "x": 1,
+        "y": 1
+      },
+      "text_x": "end"
+    }
+  },
   "nodes": [
     {
       "name": "inventory",
       "kind": "Box",
-      "look": {
-        "fill": "#0e121cf2",
-        "stroke": "#50648c",
-        "radius": 14,
-        "border": 1
-      },
       "bind_visible": "Interface_Panels.page == Inventory",
       "float": {
         "to": "Safe",
@@ -24,48 +52,20 @@
         ]
       },
       "width": 340,
-      "direction": "column",
-      "padding": 18,
-      "gap": 12,
       "children": [
         {
           "name": "title",
           "kind": "Text",
           "key": "inventory",
-          "look": {
-            "font": "semibold",
-            "size": 22,
-            "color": "#ffffff"
-          }
+          "style": "heading"
         },
         {
           "name": "hand_row",
           "kind": "Box",
-          "gap": 12,
-          "align_y": "center",
           "children": [
             {
               "name": "hand",
               "kind": "Box",
-              "look": {
-                "fill": "#1c2230",
-                "stroke": "#46546e",
-                "radius": 8,
-                "border": 1,
-                "hover": {
-                  "fill": "#2e384e"
-                },
-                "variants": {
-                  "Rare": {
-                    "stroke": "#50a0ff",
-                    "border": 2
-                  },
-                  "Epic": {
-                    "stroke": "#c85aff",
-                    "border": 2
-                  }
-                }
-              },
               "bind_value": "Interface_Demo.equipped",
               "bind_variant": "Interface_Demo.equipped.item.rarity",
               "drop_mode": "Swap",
@@ -75,8 +75,6 @@
               ],
               "width": 64,
               "height": 64,
-              "align_x": "center",
-              "align_y": "center",
               "children": [
                 {
                   "name": "hand_icon",
@@ -85,19 +83,18 @@
                   "width": 44,
                   "height": 44
                 }
-              ]
+              ],
+              "style": "socket"
             },
             {
               "name": "hand_text",
               "kind": "Rich_Text",
               "key": "in_hand_b_item_b",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6"
-              },
-              "width": 220
+              "width": 220,
+              "style": "label"
             }
-          ]
+          ],
+          "style": "row"
         },
         {
           "name": "slots",
@@ -118,25 +115,6 @@
             {
               "name": "slot",
               "kind": "Box",
-              "look": {
-                "fill": "#1c2230",
-                "stroke": "#46546e",
-                "radius": 8,
-                "border": 1,
-                "hover": {
-                  "fill": "#2e384e"
-                },
-                "variants": {
-                  "Rare": {
-                    "stroke": "#50a0ff",
-                    "border": 2
-                  },
-                  "Epic": {
-                    "stroke": "#c85aff",
-                    "border": 2
-                  }
-                }
-              },
               "bind_variant": "item.rarity",
               "drop_mode": "Swap",
               "flags": [
@@ -145,8 +123,6 @@
               ],
               "width": 68,
               "height": 68,
-              "align_x": "center",
-              "align_y": "center",
               "children": [
                 {
                   "name": "icon",
@@ -159,16 +135,6 @@
                   "name": "count",
                   "kind": "Text",
                   "text": "x{count}",
-                  "look": {
-                    "size": 12,
-                    "color": "#ffffff",
-                    "text_shadow": {
-                      "color": "#000000dc",
-                      "x": 1,
-                      "y": 1
-                    },
-                    "text_x": "end"
-                  },
                   "float": {
                     "to": "Parent",
                     "anchor": "Bottom_Right",
@@ -177,79 +143,56 @@
                       -5,
                       -3
                     ]
-                  }
+                  },
+                  "style": "quantity"
                 },
                 {
                   "name": "tip",
                   "kind": "Tooltip",
-                  "look": {
-                    "fill": "#000000eb",
-                    "radius": 6,
-                    "size": 13,
-                    "color": "#ffffff"
-                  },
                   "direction": "row",
-                  "padding": 8,
                   "children": [
                     {
                       "name": "about",
                       "kind": "Rich_Text",
                       "text": "<b>{t(item.title)}</b> <color=#8fc8ff>{item.rarity}</color>",
-                      "look": {
-                        "fill": "#000000eb",
-                        "radius": 6,
-                        "size": 13,
-                        "color": "#ffffff"
-                      },
-                      "width": 180
+                      "width": 180,
+                      "style": "tip_text"
                     }
-                  ]
+                  ],
+                  "style": "tip"
                 }
-              ]
+              ],
+              "style": "socket"
             }
           ]
         },
         {
           "name": "footer",
           "kind": "Box",
-          "gap": 12,
-          "align_y": "center",
           "children": [
             {
               "name": "close",
               "kind": "Button",
               "key": "close",
-              "look": {
-                "fill": "#2c3854",
-                "radius": 8,
-                "size": 14,
-                "color": "#ffffff",
-                "hover": {
-                  "fill": "#465a84"
-                },
-                "pressed": {
-                  "fill": "#78a0ff"
-                }
-              },
               "action": "inventory",
               "width": 110,
               "height": 34,
               "set": {
                 "Interface_Panels.page": "Closed"
               },
-              "bind_selected": "Interface_Panels.page == Closed"
+              "bind_selected": "Interface_Panels.page == Closed",
+              "style": "action"
             },
             {
               "name": "actions",
               "kind": "Action_Bar",
-              "look": {
-                "size": 15,
-                "color": "#c8d2e6"
-              }
+              "style": "label"
             }
-          ]
+          ],
+          "style": "row"
         }
-      ]
+      ],
+      "style": "sheet"
     }
   ]
 }

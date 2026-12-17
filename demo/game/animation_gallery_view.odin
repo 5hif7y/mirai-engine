@@ -28,8 +28,8 @@ Gallery_Hud :: struct {
 
 @(step="frame")
 gallery_hud :: proc(huds:^core.Table(Gallery_Hud),players:^core.Table(Gallery_Player,.Read),gallery:^core.Table(Animation_Gallery,.Read),panels:^core.Table(Gallery_Panel,.Read),seats:^core.Table(inp.Seat,.Read)) {
-    for row in 0..<core.count(huds) {
-        seat:=core.entity_at(huds,row)
+    displays:=core.rows(huds)
+    for seat,hud in core.each(&displays) {
         player,found:=core.get(players,seat)
         if !found {continue}
         body:=inp.body_of(seats,seat)
@@ -40,9 +40,10 @@ gallery_hud :: proc(huds:^core.Table(Gallery_Hud),players:^core.Table(Gallery_Pl
             next.place,next.title=.Panel,focus.title
         } else if item,near:=core.get(gallery,player.near);near {
             next.place,next.title,next.detail=.Station,item.title,item.detail
-            for at in 0..<core.count(panels) {if core.at(panels,at).station==player.near {next.use=.Adjust}}
+            panel_rows:=core.rows(panels)
+            for _,panel in core.each(&panel_rows) {if panel.station==player.near {next.use=.Adjust}}
             if next.use==.Nothing && item.kind==.Spider {next.use=.Drive}
         }
-        if core.at(huds,row)!=next {core.edit_at(huds,row)^=next}
+        if hud.ptr^!=next {core.edit_at(huds,displays.row)^=next}
     }
 }

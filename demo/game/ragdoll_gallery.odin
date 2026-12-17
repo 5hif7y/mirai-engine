@@ -28,10 +28,10 @@ ragdoll_gallery_update :: proc(gallery:^core.Table(Ragdoll_Gallery),configs:^cor
         core.edit(configs,rig).mode=modes[state.phase]
     }
     phase:=u8(int(time.seconds/3)%3)
-    for row in 0..<core.count(gallery) {
-        state:=core.at(gallery,row)
+    it:=core.rows(gallery)
+    for e,state in core.each(&it) {
         if !state.auto_cycle || time.dt<=0 || !time.playing || phase==state.phase {continue}
-        core.edit_at(gallery,row).phase=phase
-        if config:=core.edit(configs,core.entity_at(gallery,row));config!=nil {config.mode=modes[phase]}
+        core.edit_at(gallery,it.row).phase=phase
+        if config:=core.edit(configs,e);config!=nil {config.mode=modes[phase]}
     }
 }

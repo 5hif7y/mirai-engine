@@ -1,62 +1,36 @@
 {
   "version": 1,
   "id": "c3804bed81bee87063c639f7c256c470",
-  "styles": {},
-  "animations": {},
+  "use": ["interface/theme.ui"],
+  "styles": {
+    "display": {
+      "fill": "#102734f5", "stroke": "edge", "radius": "round", "border": 1,
+      "program": "Ui_Phosphor", "program_values": [0.28, 48, 0.18, 0.32]
+    },
+    "station": {"extends": "heading", "size": 18},
+    "travel": {"fill": "gold", "track": "track", "radius": 3}
+  },
+  "animations": {
+    "switch": {"opacity": [0.55, 1], "seconds": 0.18}
+  },
   "nodes": [
     {
-      "name": "sign",
-      "kind": "Box",
-      "look": {
-        "fill": "#101622eb",
-        "stroke": "#6076a0",
-        "radius": 8
-      },
-      "width": 220,
-      "height": 100,
-      "direction": "column",
-      "padding": 10,
-      "gap": 7,
+      "name": "sign", "kind": "Box", "style": "display",
+      "width": 220, "height": 100, "direction": "column", "padding": 10, "gap": 7,
       "children": [
         {
-          "name": "name",
-          "kind": "Text",
-          "look": {
-            "size": 18,
-            "color": "#ffffff"
-          },
+          "name": "name", "kind": "Text", "style": "station",
           "text": "{Showcase.label}"
         },
         {
-          "name": "charge",
-          "kind": "Progress",
-          "look": {
-            "fill": "#ffaa28",
-            "track": "#283042",
-            "radius": 3
-          },
-          "bind_value": "Showcase.charge",
-          "width": 200,
-          "height": 10
+          "name": "charge", "kind": "Progress", "style": "travel",
+          "bind_value": "Showcase.charge", "width": "grow", "height": 10
         },
         {
-          "name": "toggle",
-          "kind": "Button",
-          "text": "Stop / go",
-          "look": {
-            "fill": "#34405c",
-            "radius": 5,
-            "size": 14,
-            "color": "#ffffff",
-            "hover": {
-              "fill": "#4c5e86"
-            },
-            "pressed": {
-              "fill": "#1e2638"
-            }
-          },
-          "width": 110,
-          "height": 28
+          "name": "toggle", "kind": "Button", "style": "action",
+          "text": "{Showcase.running ? 'Pause lift' : 'Resume lift'}",
+          "width": "grow", "height": 28, "signal": {"action": "Toggle"},
+          "bind_watch": "Showcase.running", "events": {"on_change": "switch"}
         }
       ]
     }

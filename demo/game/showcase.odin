@@ -1,50 +1,47 @@
 package game
 
 import "mirai:core"
-import anim "plugins:animation/runtime"
+import "mirai:engine/scene"
 import "mirai:std/base"
+import anim "plugins:animation/runtime"
 
-// The scene assets/showcase/showcase.scene: a lift that an Animation moves, a
-// HUD (UI_Screen) and a sign above the lift (World_Widget) that show this
-// component, and a speaker with a sound. tools/content writes the images,
-// the clip and the sound it uses.
-
-SHOWCASE_LIFT :: "Lift"         // the entity with the Animation
-SHOWCASE_RIDE_SECONDS :: f32(4) // length of its clip; the lift is at the top half way
-
-// What the interfaces of the showcase are bound to.
+// The sign rides on the animated platform. The HUD reads the same sign from any distance.
 @(component)
 Showcase :: struct {
     label:[32]u8 `mirai:"text"`,
-    charge:f32 `mirai:"min=0,max=1"`, // how far up the lift is
-    trips:i32,                        // times it reached the top
-    running:bool,
+    lift:core.Entity,     // plays the ride clip
+    platform:core.Entity, // moving child tracked by the HUD
+    charge:f32 `mirai:"transient,readonly,min=0,max=1"`,
+    trips:i32,
+    running:bool `mirai:"transient,readonly"`,
 }
 
-// The button of the sign stops and resumes the lift; every arrival at the
-// top, a marker of the clip, is counted.
 @(step="fixed",stage="react")
 game_showcase :: proc(
-    shown:^core.Table(Showcase),animations:^core.Table(anim.Animation,.Read),playback:core.Ref(anim.Playback),
-    markers:core.Ref(anim.Animation_Events),names:^core.Table(core.Name,.Read),
+    shown:^core.Table(Showcase),playback:core.Ref(anim.Playback),requests:^anim.Animation_Requests,
+    markers:core.Ref(anim.Animation_Events),signals:core.Ref(scene.Signal_Events),
 ) {
-    if core.count(shown)==0 {return}
-    arrivals:=i32(0)
-    for marker in markers.items {
-        if marker.kind==.Marker && marker.name==base.name_hash("top") {arrivals+=1}
-    }
-    lift:=core.entity_named(names,SHOWCASE_LIFT)
-    animated:=core.has(animations,lift)
-    lift_time,_,_,has_progress:=anim.animation_progress(playback,lift)
-    running:=animated && anim.animation_playing(playback,lift)
-    for row in 0..<core.count(shown) {
-        was:=core.at(shown,row)
-        next:=was
-        next.trips+=arrivals
-        if animated {
-            next.running=running
-            if has_progress {next.charge=1-abs(lift_time/SHOWCASE_RIDE_SECONDS*2-1)}
+    it:=core.rows(shown)
+    for sign,display in core.each(&it) {
+        lift:=display.lift
+        clock,duration,_,ready:=anim.animation_progress(playback,lift)
+        if !ready || duration<=0 {continue}
+        running:=anim.animation_playing(playback,lift)
+        toggle:=false
+        for signal in signals.items {
+            if signal.target==sign && signal.component==scene.SIGNAL_ANY && signal.action==.Toggle {
+                toggle=!toggle
+            }
         }
-        if next!=was {core.edit_at(shown,row)^=next}
+        if toggle {anim.animation_command(requests,lift,.Pause if running else .Resume)}
+        next:=display.ptr^
+        next.running=running
+        next.charge=1-abs(clock/duration*2-1)
+        for marker in markers.items {
+            if marker.entity==lift && marker.kind==.Marker && marker.name==base.name_hash("top") {
+                next.trips+=1
+            }
+        }
+        if next!=display.ptr^ {core.edit_at(shown,it.row)^=next}
     }
 }

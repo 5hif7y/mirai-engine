@@ -12,8 +12,8 @@ Rig_Playground :: struct {kind:Rig_Playground_Kind,origin:mm.Vec3}
 @(step="fixed")
 rig_playground_animate :: proc(items:^core.Table(Rig_Playground,.Read),requests:^anim.Animation_Requests,time:core.Time) {
     phase:=f32(time.seconds)
-    for row in 0..<core.count(items) {
-        rig,item:=core.entity_at(items,row),core.at(items,row)
+    it:=core.rows(items)
+    for rig,item in core.each(&it) {
         switch item.kind {
         case .Spline:
             controls:=[4]mm.Vec3{item.origin,item.origin+{math.sin(phase*.8)*.8,.7,.3},item.origin+{math.sin(phase*.8+.8)*.9,1.5,-.2},item.origin+{math.sin(phase*.8+1.4)*.8,2.3,0}}

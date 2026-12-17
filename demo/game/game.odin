@@ -1,7 +1,6 @@
 package game
 
 import "core:fmt"
-import "core:log"
 import "core:math"
 import "core:math/linalg"
 import "core:strings"
@@ -26,9 +25,7 @@ import mm "mirai:std/math"
 //          trigger: a glowing cube         sample, when you stand near it;
 //          that breaks what is destructible  turns a light switch
 //   flashlight  F, East: turns the flashlight of the horror house
-// Escape frees the mouse and captures it again. Spin, Bob, Door, Exhibit,
-// Swatch and Pulse are given to objects in the editor; scenes store
-// their values.
+// Escape frees the mouse and captures it again.
 
 LOOK_SPEED :: inp.LOOK_SPEED
 VIEW_FOV :: f32(70)*mm.RAD_PER_DEG     // vertical
@@ -56,27 +53,11 @@ Player :: struct {
     thrown:i32 `mirai:"transient"`, // cubes thrown in this run, for the HUD
 }
 
-@(component)
-Spin :: struct {
-    degrees_per_second:[3]f32,
-    angles:[3]f32 `mirai:"transient"`, // Euler degrees in X, Y, Z order, added up since the first tick
-}
-
-@(component)
-Bob :: struct {
-    height:f32 `mirai:"min=0,unit=m"`,
-    speed:f32,
-    base_y:f32 `mirai:"transient"`, // where the entity was when it started
-}
-
-// Its Interactable opens and closes it.
+// The door's Mover drives the panel. Its destination drives the lamp and use hint.
 @(component)
 Door :: struct {
-    travel:f32 `mirai:"min=0,unit=m,local"`, // how far it slides up
-    speed:f32 `mirai:"min=0,unit=m/s,local"`,
-    open:bool,
-    lamp:core.Entity `mirai:"local"`,         // glows green while the door is open, red while it is closed
-    closed_y:f32 `mirai:"transient,local"`,   // where the door was when it started
+    lamp:core.Entity,
+    open:bool `mirai:"transient,readonly"`,
 }
 
 // A thrown cube: a body that gets its velocity once it exists.
@@ -113,9 +94,6 @@ Pulse :: struct {
     base:[3]f32 `mirai:"transient"`, // the emission of the entity when it started
 }
 
-SPIN_DEFAULT :: Spin{degrees_per_second={0,90,0}}
-BOB_DEFAULT :: Bob{height=0.25,speed=1.5}
-DOOR_DEFAULT :: Door{travel=2.9,speed=3}
 EXHIBIT_DEFAULT :: Exhibit{reach=4}
 PULSE_DEFAULT :: Pulse{speed=2,low=0.3,high=1}
 PROJECTILE_DEFAULT :: Projectile{speed=THROW_SPEED,seconds_left=CUBE_SECONDS}
@@ -200,46 +178,12 @@ Demo_Controls :: struct {
 // A cube that the seat of a body throws where it aims.
 @(step="fixed")
 game_throw :: proc(players:^core.Table(Player),controls:Demo_Controls,spawner:scene.Spawner) {
-    for row in 0..<core.count(players) {
-        e:=core.entity_at(players,row)
+    people:=core.rows(players)
+    for e in core.each(&people) {
         if origin,aim,turn,aimed:=inp.aim(controls.aims,e);aimed && inp.pressed(controls.actions,e,.Throw) {
             scene.spawn(spawner,"characters/player/Thrown cube.prefab",
                         {origin+aim*0.8,turn,THROWN_CUBE_SIZE},transient=true)
-            core.edit_at(players,row).thrown+=1
-        }
-    }
-}
-
-// A door used opens or closes. Doors slide towards where they are, or a button pressed for them,
-// says, at a constant speed; one that is a body as a kinematic request.
-@(step="fixed",stale="Floor_Button")
-game_doors :: proc(
-    doors:^core.Table(Door),buttons:^core.Table(Floor_Button,.Read),used:core.Ref(scene.Interaction_Events),
-    transforms:^core.Table(core.Transform),worlds:^core.Table(core.World_Transform,.Read),bodies:^phys.Body_Requests,
-    names:^core.Table(core.Name,.Read),time:core.Time,
-) {
-    for event in used.items {
-        if event.kind!=.Completed {continue}
-        if door:=core.edit(doors,event.target);door!=nil {
-            door.open=!door.open
-            log.infof("%s %s",core.name_get(names,event.target),door.open?"opened":"closed")
-        }
-    }
-    for row in 0..<core.count(doors) {
-        e:=core.entity_at(doors,row)
-        placed,has_place:=core.get(transforms,e)
-        if !has_place {continue}
-        if core.added(doors,row) {core.edit_at(doors,row).closed_y=placed.position.y}
-        door:=core.at(doors,row)
-        target:=door.closed_y+(door_opened(doors,buttons,e)?door.travel:0)
-        if placed.position.y==target {continue}
-        rise:=clamp(target-placed.position.y,-door.speed*time.dt,door.speed*time.dt)
-        if local:=core.free(transforms,e);local!=nil {
-            local.position.y+=rise
-        } else if world,body:=core.get(worlds,e);body {
-            // Up in the frame of its parent: its world turn without its own.
-            up:=mm.quat_rotate(world.rotation*conj(placed.rotation),[3]f32{0,rise,0})
-            phys.move_kinematic(bodies,e,world.position+up,world.rotation)
+            core.edit_at(players,people.row).thrown+=1
         }
     }
 }
@@ -253,83 +197,42 @@ game_swatches :: proc(meshes:^core.Table(render.Mesh_Renderer),swatches:^core.Ta
         if swatch:=core.edit(swatches,event.target);swatch!=nil {swatch.index=i32((swatch_index(swatch^)+1)%len(SWATCH_MATERIALS))}
     }
     paths:=SWATCH_MATERIALS
-    for row in 0..<core.count(swatches) {
-        at:=core.row_of(meshes,core.entity_at(swatches,row))
-        wanted,found:=host.assets_id(assets,paths[swatch_index(core.at(swatches,row))])
+    swatch_rows:=core.rows(swatches)
+    for e,swatch in core.each(&swatch_rows) {
+        at:=core.row_of(meshes,e)
+        wanted,found:=host.assets_id(assets,paths[swatch_index(swatch.ptr^)])
         if at<0 || !found {continue}
         if core.view_at(meshes,at).material!=wanted {core.edit_at(meshes,at).material=wanted}
     }
 }
 
-// The pose of a body belongs to the simulation: a spinning or bobbing body gets
-// it as one kinematic request with both motions, the rest is written in place.
-@(step="fixed")
-game_animate :: proc(
-    spins:^core.Table(Spin),bobs:^core.Table(Bob),transforms:^core.Table(core.Transform),
-    worlds:^core.Table(core.World_Transform,.Read),bodies:^phys.Body_Requests,time:core.Time,
-) {
-    seconds:=f32(time.seconds)
-    for row in 0..<core.count(spins) {
-        e:=core.entity_at(spins,row)
-        local:=core.free(transforms,e)
-        placed,body:=core.get(worlds,e)
-        if local==nil && !body {continue}
-        spin:=core.at(spins,row)
-        angles:=spin.angles
-        if core.added(spins,row) {angles=mm.quat_to_euler(local!=nil?local.rotation:placed.rotation)*mm.DEG_PER_RAD}
-        angles+=spin.degrees_per_second*time.dt
-        for &angle in angles {angle=math.mod(angle,360)}
-        if spin.angles!=angles {core.edit_at(spins,row).angles=angles}
-        turned:=mm.quat_from_euler(angles*mm.RAD_PER_DEG)
-        if local!=nil {
-            local.rotation=turned
-            continue
-        }
-        position:=placed.position
-        if at:=core.row_of(bobs,e);at>=0 {position.y=bob_height(bobs,at,position.y,seconds)}
-        phys.move_kinematic(bodies,e,position,turned)
-    }
-    for row in 0..<core.count(bobs) {
-        e:=core.entity_at(bobs,row)
-        if local:=core.free(transforms,e);local!=nil {
-            local.position.y=bob_height(bobs,row,local.position.y,seconds)
-        } else if placed,body:=core.get(worlds,e);body && !core.has(spins,e) {
-            phys.move_kinematic(bodies,e,{placed.position.x,bob_height(bobs,row,placed.position.y,seconds),placed.position.z},placed.rotation)
-        }
-    }
-}
-
-@(private="file")
-bob_height :: proc(bobs:^core.Table(Bob),row:int,y,seconds:f32) -> f32 {
-    if core.added(bobs,row) {core.edit_at(bobs,row).base_y=y}
-    bob:=core.at(bobs,row)
-    return bob.base_y+math.sin(seconds*bob.speed)*bob.height
-}
-
 // Emission: pulses breathe, the lamp of a door shows its state, the nose of a dog flashes when it barks.
-@(step="fixed",stale="Barker Floor_Button")
+@(step="fixed",stage="react")
 game_glow :: proc(
-    tints:^core.Table(render.Material_Values),pulses:^core.Table(Pulse),doors:^core.Table(Door,.Read),buttons:^core.Table(Floor_Button,.Read),barkers:^core.Table(Barker,.Read),
+    tints:^core.Table(render.Material_Values),pulses:^core.Table(Pulse),doors:^core.Table(Door),movers:^core.Table(scene.Mover_State,.Read),
+    buttons:^core.Table(Floor_Button,.Read),barkers:^core.Table(Barker,.Read),
     hierarchy:core.Ref(core.Hierarchy),names:^core.Table(core.Name,.Read),time:core.Time,
 ) {
     seconds:=f32(time.seconds)
-    for row in 0..<core.count(pulses) {
-        entity:=core.entity_at(pulses,row)
+    pulse_rows:=core.rows(pulses)
+    for entity,pulse in core.each(&pulse_rows) {
         at:=core.row_of(tints,entity)
         if at<0 {continue}
         tint:=core.view_at(tints,at)
-        pulse:=core.at(pulses,row)
-        if core.added(pulses,row) {
-            pulse.base=tint.emission
-            core.edit_at(pulses,row).base=pulse.base
+        base_glow:=pulse.base
+        if core.added(pulses,pulse_rows.row) {
+            base_glow=tint.emission
+            core.edit_at(pulses,pulse_rows.row).base=base_glow
         }
         wave:=0.5+0.5*math.sin(seconds*pulse.speed)
-        glow_set(tints,entity,pulse.base*(pulse.low+(pulse.high-pulse.low)*wave))
+        glow_set(tints,entity,base_glow*(pulse.low+(pulse.high-pulse.low)*wave))
     }
     door_rows:=core.rows(doors)
     for e,door in core.each(&door_rows) {
-        glow:=door_opened(doors,buttons,e)?DOOR_OPEN_GLOW:DOOR_CLOSED_GLOW
-        glow_set(tints,door.lamp,glow)
+        mover,_:=core.get(movers,e)
+        open:=mover.destination!=0
+        if door.open!=open {core.edit_at(doors,door_rows.row).open=open}
+        glow_set(tints,door.lamp,open?DOOR_OPEN_GLOW:DOOR_CLOSED_GLOW)
     }
     button_rows:=core.rows(buttons)
     for _,button in core.each(&button_rows) {
@@ -365,22 +268,21 @@ game_projectiles :: proc(
         strike(projectiles,damage,contact.a,contact.b,contact.point)
         strike(projectiles,damage,contact.b,contact.a,contact.point)
     }
-    for row in 0..<core.count(projectiles) {
-        e:=core.entity_at(projectiles,row)
-        projectile:=core.at(projectiles,row)
+    projectile_rows:=core.rows(projectiles)
+    for e,projectile in core.each(&projectile_rows) {
         motion,moving:=core.get(body_states,e)
         switch {
         case !projectile.flight.active:
             local,placed:=core.get(transforms,e)
             if !moving || !placed {continue}
-            launched:=core.edit_at(projectiles,row)
+            launched:=core.edit_at(projectiles,projectile_rows.row)
             launched.velocity=mm.quat_forward(local.rotation)*projectile.speed
             core.countdown_start(&launched.flight,time,projectile.seconds_left)
             phys.set_velocity(bodies,e,launched.velocity,{6,4,0})
         case core.countdown_ended(projectile.flight,time):
             core.destroy(es,e)
         case moving && projectile.velocity!=motion.linear:
-            core.edit_at(projectiles,row).velocity=motion.linear
+            core.edit_at(projectiles,projectile_rows.row).velocity=motion.linear
         }
     }
 }
@@ -428,8 +330,8 @@ player_hud :: proc(
     barkers:^core.Table(Barker,.Read),demos:^core.Table(Control_Demo,.Read),focus:^core.Table(scene.Interaction_State,.Read),
     worlds:^core.Table(core.World_Transform,.Read),names:^core.Table(core.Name,.Read),
 ) {
-    for row in 0..<core.count(huds) {
-        body:=core.entity_at(huds,row)
+    displays:=core.rows(huds)
+    for body,hud in core.each(&displays) {
         next:Player_Hud
         player,has_player:=core.get(players,body)
         barker,has_barker:=core.get(barkers,body)
@@ -447,7 +349,7 @@ player_hud :: proc(
             }
             next.captioned=exhibit_caption(next.caption[:],exhibits,worlds,names,placed.position)
         }
-        if core.at(huds,row)!=next {core.edit_at(huds,row)^=next}
+        if hud.ptr^!=next {core.edit_at(huds,displays.row)^=next}
     }
 }
 

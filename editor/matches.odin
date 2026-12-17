@@ -2,9 +2,7 @@ package editor
 
 import "core:fmt"
 import "core:net"
-import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:time"
 import "mirai:cook/build"
 import ka "mirai:cook/kai"
@@ -13,7 +11,6 @@ import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:platform"
 import "mirai:std/base"
-import "mirai:std/subprocess"
 import "mirai:ui"
 
 // A friend supplies only a token. The configured Kai server owns the endpoint and pin.
@@ -55,21 +52,6 @@ match_resolve :: proc(server,text:string) -> (p:wire.Play_Preview,why:string) {
     return {},wire.play_problem(.Failed)
 }
 
-// A code never appears in the process list or on disk.
-match_launch :: proc(game:build.Release_Install,text:string) -> string {
-    input,output,e:=os.pipe()
-    if e!=nil {return "Cannot open a private pipe to the game."}
-    defer os.close(input)
-    n,we:=os.write_string(output,text)
-    os.close(output)
-    if we!=nil || n!=len(text) {return "Cannot send the code to the game."}
-    _,err:=subprocess.detached({command={game.exe,"--saves-dir",game.saves_dir,
-        "--game-id",game.game_id,"--release-id",game.release_id,"--match-stdin"},
-        working_dir=game.installed_dir,stdin=input})
-    if err!=nil {return fmt.tprintf("Cannot start game (%v)",err)}
-    return ""
-}
-
 match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     p:=&q.params
     preview,why:=match_resolve(p.server,p.invite_token)
@@ -89,10 +71,7 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
         q.match_details=fmt.tprintf("Version %s   ·   Publisher %s",
                                     p.release_id,ka.hex(m.publisher[:]))
         if q.method=="match.inspect" {return ""}
-        installed,problem:=build.release_install(l,&m,"",&q.transfer)
-        if problem!="" {return problem}
-        if sync.atomic_load(&q.cancel) {return "Cancelled"}
-        problem=match_launch(installed,p.invite_token)
+        _,problem:=build.release_install(l,&m,"",&q.transfer,launch=true,invite=p.invite_token)
         if problem=="" {match_cover(p^)}
         return problem
     }

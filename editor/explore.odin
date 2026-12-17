@@ -10,6 +10,7 @@ import "mirai:cook/build"
 import ka "mirai:cook/kai"
 import "mirai:cook/shaders"
 import "mirai:cook/textures"
+import "mirai:cook/workspace"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
@@ -185,16 +186,12 @@ explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if e!=.None {return vcs.error_text(e)}
     if m.visibility!=.Public || ka.hex(m.release_id[:])!=p.release_id ||
        ka.hex(m.publisher[:])!=p.user_id {return "Game changed. Refresh to see the latest release."}
-    game,why:=build.release_install(l,&m,"",&q.transfer,current=true)
+    _,why:=build.release_install(l,&m,"",&q.transfer,current=true,launch=true)
     if why!="" {return why}
-    if sync.atomic_load(&q.cancel) {return "Cancelled"}
     if len(q.cover)>0 {
         row:=Explore_Game{params=p,cover=q.cover}
         explore_cached_cover(&row,build.release_default_root())
     }
-    _,err:=subprocess.detached({command={game.exe,"--saves-dir",game.saves_dir},
-        working_dir=game.installed_dir})
-    if err!=nil {return fmt.tprintf("Cannot start game (%v)",err)}
     return ""
 }
 
@@ -434,6 +431,9 @@ explore_installed :: proc(row:^Explore_Game,root:string) {
 explore_uninstall :: proc(root,game:string) -> string {
     copies,ok:=build.release_copies(root,game)
     if !ok {return "Cannot read the installed versions."}
+    lock,why:=build.release_game_lock(root,game)
+    if why!="" {return why}
+    defer workspace.lock_release(&lock)
     for dir in copies {
         if !platform.trash(dir) {return "Cannot move all versions to the Trash. Close the game and retry."}
     }

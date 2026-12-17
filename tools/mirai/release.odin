@@ -424,16 +424,11 @@ release_upload_archive :: proc(l:^remote.Session,item:^kai.Release_Artifact,path
 release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,p:Release_Options) -> (
     r:Release_Result,why:string,
 ) {
-    game,err:=build.release_install(l,m,p.install_root,current=p.release=="")
+    game,err:=build.release_install(l,m,p.install_root,current=p.release=="",launch=!p.no_launch)
     if err!="" {return {},err}
     r.game_id,r.release_id,r.server=game.game_id,game.release_id,game.server
     r.publisher,r.visibility=game.publisher,game.visibility
     r.installed_dir,r.saves_dir=game.installed_dir,game.saves_dir
     r.can_play,r.action=true,"Play Build"
-    if !p.no_launch {
-        _,e:=subprocess.detached({command={game.exe,"--saves-dir",game.saves_dir},
-                                  working_dir=game.installed_dir})
-        if e!=nil {return {},fmt.tprintf("Cannot launch %s: %v",game.exe,e)}
-    }
     return r,""
 }

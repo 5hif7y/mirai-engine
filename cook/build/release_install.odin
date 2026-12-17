@@ -5,12 +5,14 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import ka "mirai:cook/kai"
+import "mirai:cook/workspace"
 import "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
+import "mirai:std/subprocess"
 
 release_target :: proc() -> kai.Release_Target {
     when ODIN_OS==.Windows {return .Windows_X86_64}
@@ -61,7 +63,8 @@ release_finish_transfer :: proc(l:^remote.Session,transfer:^Release_Transfer) ->
 
 // The launcher and CLI verify the same immutable files on every launch.
 release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:string,
-                 transfer:^Release_Transfer=nil,current:=false) -> (
+                 transfer:^Release_Transfer=nil,current:=false,
+                 launch:=false,invite:="") -> (
     r:Release_Install,why:string,
 ) {
     a:=context.temp_allocator
@@ -82,6 +85,9 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
     dir:=release_install_dir(root,r.game_id,r.release_id,a)
     saves:=release_saves_dir(root,r.game_id,a)
     if dir=="" || saves=="" {return {},"Invalid installation path"}
+    lock,problem:=release_game_lock(root,r.game_id)
+    if problem!="" {return {},problem}
+    defer workspace.lock_release(&lock)
     entry:=base.text_get(item.entry[:])
     expected:=blake3.Hash(item.digest)
     if item.archive_hash!=item.digest {return {},"Manifest archive digest mismatch"}
@@ -140,7 +146,44 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
     if current {release_prune(l,m,root,r.game_id)}
     r.installed_dir,r.saves_dir=dir,saves
     r.exe=project.path(dir,entry,allocator=a)
+    if launch {
+        args:=[?]string{r.exe,"--saves-dir",saves,"--game-id",r.game_id,
+                        "--release-id",r.release_id,"--match-stdin"}
+        desc:=os.Process_Desc{command=args[:3],working_dir=dir}
+        defer if desc.stdin!=nil {os.close(desc.stdin)}
+        if invite!="" {
+            // The invitation must never appear in the process list or on disk.
+            input,output,e:=os.pipe()
+            if e!=nil {return {},"Cannot open a private pipe to the game."}
+            desc.stdin=input
+            n,we:=os.write_string(output,invite)
+            os.close(output)
+            if we!=nil || n!=len(invite) {return {},"Cannot send the code to the game."}
+            desc.command=args[:]
+        }
+        if _,why:=release_start(&lock,desc);why!="" {return {},why}
+    }
     return r,""
+}
+
+// All versions share saves. Hold the lock through verification and hand it to the
+// player so even a different launcher cannot replace or run the game until exit.
+release_game_lock :: proc(root,game:string) -> (workspace.Lock,string) {
+    id:kai.Game_Id
+    if root=="" || !kai.hex_parse(game,id[:]) || id=={} {return {},"Invalid game ID"}
+    path:=project.path(root,game,"play.lock",allocator=context.temp_allocator)
+    lock,taken,_,failed:=workspace.lock_take(path,"Mirai Player")
+    if failed {return {},"Cannot lock the game folder."}
+    if !taken {return {},"Game already running or being installed."}
+    return lock,""
+}
+
+@(private)
+release_start :: proc(lock:^workspace.Lock,desc:os.Process_Desc) -> (subprocess.Process,string) {
+    child,e:=subprocess.detached(desc,{lock.handle})
+    if e!=nil {return {},fmt.tprintf("Cannot start game (%v)",e)}
+    workspace.lock_hand_over(lock)
+    return child,""
 }
 
 // Only immediate release ID directories are managed. Saves and recovered copies stay put.

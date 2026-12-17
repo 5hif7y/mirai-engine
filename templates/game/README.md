@@ -32,5 +32,6 @@ To test how it plays: write each behavior as a scenario in `tests/scenarios/<nam
 scene, then steps that are calls of the play methods: input, ticks, checks) and run them all with
 `mirai play test <project>`, which exits with 1 when one fails.
 
-Escape or Start pauses the game; while the pause menu shows, the mouse is free. Escape again
-resumes.
+Escape or Start opens the pause menu and frees the mouse. Graphics and Audio save your choices.
+In an installed build configured for Play, Multiplayer creates a match or joins one by code.
+Back returns to pause. Resume captures the mouse again. Online matches keep running.

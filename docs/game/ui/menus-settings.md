@@ -1,9 +1,9 @@
 # Menus, pause and settings
 
-The game owns `Shell.page` (Menu, Pause, Playing). In the template the root of `menu/main.ui`
-binds visibility to `Shell.page == Menu`, the root of `menu/shell.ui` to `Shell.page == Pause`
-and the HUD to `Shell.page != Menu`. Pick the field, condition and member in the inspector or
-set `bind_visible` in JSON. Use `mirai ui paths menu/main.ui main Visible Shell` for the members.
+The template shows `menu/main.ui` when `Shell.page == Menu`, `menu/shell.ui` on Pause and the
+HUD outside Menu. Use `bind_visible` or the inspector to change the conditions.
+The pause screen includes graphics and audio settings. **Multiplayer** opens the
+[match panel](../networking/matches.md) and Back returns to the pause screen.
 
 ## Restyle
 
@@ -12,26 +12,26 @@ The widgets live beside the theme. See [widgets](styles.md#widgets).
 
 ## Add a page
 
-Save the following patch as `audio.json`. It adds an Audio panel and a button before Quit.
+Save the following patch as `controls.json`. It adds a Controls panel and a button before Quit.
 The two operations succeed or fail together.
 
 ```json
 [
-  {"node":"Pause","insert":{"name":"Audio","kind":"Box","style":"dim","children":[
-    {"name":"audio_panel","kind":"panel","heading":"Audio","width":420,"children":[
-      {"name":"audio_back","kind":"button","text":"BACK","back":true}]}]}},
+  {"node":"Pause","insert":{"name":"Controls","kind":"Box","style":"dim","children":[
+    {"name":"controls_panel","kind":"panel","heading":"Controls","width":420,"children":[
+      {"name":"controls_back","kind":"button","text":"BACK","back":true}]}]}},
   {"node":"pause","before":"pause_quit","insert":{
-    "name":"pause_audio","kind":"button","text":"AUDIO","set":{"$page":"Audio"}}}
+    "name":"pause_controls","kind":"button","text":"CONTROLS","set":{"$page":"Controls"}}}
 ]
 ```
 
 ```sh
-mirai ui patch menu/shell.ui audio.json
-mirai ui read menu/shell.ui --node Audio
+mirai ui patch menu/shell.ui controls.json
+mirai ui read menu/shell.ui --node Controls
 mirai ui check
 ```
 
-In an open editor, `mirai rpc ui.patch asset=menu/shell.ui patch=@audio.json` applies the same
+In an open editor, `mirai rpc ui.patch asset=menu/shell.ui patch=@controls.json` applies the same
 edit as one undo step.
 
 The template declares `"state": {"page": "PauseHome"}`. Its `Switcher` reads `"bind_value": "$page"`

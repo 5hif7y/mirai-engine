@@ -440,6 +440,14 @@ installed_match_keeps_release_and_pin_across_worlds :: proc(t:^testing.T) {
     menu:=Match_Menu{checked=true,available=true,build=w}
     app:host.App
     s:Net_Session
+    menu.shown,menu.disconnected=true,true
+    match_configure(&menu,&app,&s)
+    testing.expect(t,!menu.shown && !menu.disconnected)
+    hosting:=w
+    hosting.host_online=true
+    match_restart(&menu,&app,hosting)
+    match_configure(&menu,&app,&s)
+    testing.expect(t,menu.shown && s.wanted.host_online)
     base.text_set(w.match_join[:],wire.play_code_encode(join,context.temp_allocator))
     match_restart(&menu,&app,w)
     match_configure(&menu,&app,&s)

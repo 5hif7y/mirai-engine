@@ -8,7 +8,75 @@
     "menu/select_row.ui",
     "menu/check_row.ui"
   ],
-  "styles": {},
+  "styles": {
+    "mix_title": {
+      "font": "semibold",
+      "size": 36,
+      "color": "#efffff",
+      "letter_spacing": 0.04
+    },
+    "mix_group": {
+      "direction": "column",
+      "gap": 7,
+      "width": "grow"
+    },
+    "mix_label": {
+      "font": "semibold",
+      "size": 17,
+      "color": "#efffff",
+      "letter_spacing": 0.045,
+      "width": "grow"
+    },
+    "mix_value": {
+      "font": "mono",
+      "size": 18,
+      "color": "#ffbf55",
+      "width": 86,
+      "text_x": "end"
+    },
+    "mix_slider": {
+      "family": "Control",
+      "width": "grow",
+      "height": 18,
+      "track": "#39566e",
+      "mark": "#ffbf55",
+      "knob": "#efffff",
+      "focus": {
+        "knob": "#fff1c5",
+        "mark": "#fff1c5"
+      },
+      "hover": {
+        "knob": "#fff1c5",
+        "mark": "#fff1c5"
+      }
+    },
+    "mix_button": {
+      "font": "semibold",
+      "size": 16,
+      "letter_spacing": 0.06,
+      "text_x": "center",
+      "text_y": "center",
+      "color": "#b4cde5",
+      "stroke": "#39566e",
+      "border": 1,
+      "height": 46,
+      "chamfer": [
+        10,
+        0,
+        10,
+        0
+      ],
+      "hover": {
+        "fill": "#174052",
+        "color": "#efffff",
+        "stroke": "#ffbf55"
+      },
+      "focus": {
+        "extends": "hover",
+        "border": 2
+      }
+    }
+  },
   "animations": {},
   "nodes": [
     {
@@ -55,9 +123,25 @@
                     {
                       "name": "pause_settings",
                       "kind": "button",
-                      "text": "SETTINGS",
+                      "text": "GRAPHICS",
                       "set": {
                         "$page": "Settings"
+                      }
+                    },
+                    {
+                      "name": "pause_audio",
+                      "kind": "button",
+                      "text": "AUDIO",
+                      "set": {
+                        "$page": "Audio"
+                      }
+                    },
+                    {
+                      "name": "pause_multiplayer",
+                      "kind": "button",
+                      "text": "MULTIPLAYER",
+                      "set": {
+                        "Shell.action": "Multiplayer"
                       }
                     },
                     {
@@ -167,6 +251,399 @@
                       "back": true
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "name": "Audio",
+              "kind": "Box",
+              "style": "dim",
+              "children": [
+                {
+                  "kind": "Box",
+                  "name": "audio",
+                  "children": [
+                    {
+                      "kind": "Box",
+                      "name": "mix_header",
+                      "children": [
+                        {
+                          "kind": "Box",
+                          "name": "mix_mark",
+                          "children": [
+                            {
+                              "kind": "Box",
+                              "name": "wave_0",
+                              "width": 3,
+                              "height": 7,
+                              "look": {
+                                "fill": "#ffbf55"
+                              }
+                            },
+                            {
+                              "kind": "Box",
+                              "name": "wave_1",
+                              "width": 3,
+                              "height": 14,
+                              "look": {
+                                "fill": "#ffbf55"
+                              }
+                            },
+                            {
+                              "kind": "Box",
+                              "name": "wave_2",
+                              "width": 3,
+                              "height": 26,
+                              "look": {
+                                "fill": "#ffbf55"
+                              }
+                            },
+                            {
+                              "kind": "Box",
+                              "name": "wave_3",
+                              "width": 3,
+                              "height": 16,
+                              "look": {
+                                "fill": "#ffbf55"
+                              }
+                            },
+                            {
+                              "kind": "Box",
+                              "name": "wave_4",
+                              "width": 3,
+                              "height": 34,
+                              "look": {
+                                "fill": "#ffbf55"
+                              }
+                            },
+                            {
+                              "kind": "Box",
+                              "name": "wave_5",
+                              "width": 3,
+                              "height": 21,
+                              "look": {
+                                "fill": "#ffbf55"
+                              }
+                            },
+                            {
+                              "kind": "Box",
+                              "name": "wave_6",
+                              "width": 3,
+                              "height": 11,
+                              "look": {
+                                "fill": "#ffbf55"
+                              }
+                            },
+                            {
+                              "kind": "Box",
+                              "name": "wave_7",
+                              "width": 3,
+                              "height": 20,
+                              "look": {
+                                "fill": "#ffbf55"
+                              }
+                            },
+                            {
+                              "kind": "Box",
+                              "name": "wave_8",
+                              "width": 3,
+                              "height": 8,
+                              "look": {
+                                "fill": "#ffbf55"
+                              }
+                            }
+                          ],
+                          "gap": 3,
+                          "align_y": "center",
+                          "height": 40
+                        },
+                        {
+                          "kind": "Text",
+                          "name": "mix_title",
+                          "text": "AUDIO",
+                          "style": "mix_title"
+                        }
+                      ],
+                      "gap": 18,
+                      "align_y": "center",
+                      "width": "grow"
+                    },
+                    {
+                      "kind": "Box",
+                      "name": "mix_top_rule",
+                      "height": 1,
+                      "width": "grow",
+                      "look": {
+                        "fill": "#39566e"
+                      }
+                    },
+                    {
+                      "kind": "Box",
+                      "name": "audio_master_row",
+                      "children": [
+                        {
+                          "kind": "Box",
+                          "name": "audio_master_caption",
+                          "children": [
+                            {
+                              "kind": "Text",
+                              "name": "audio_master_label",
+                              "text": "Master volume",
+                              "style": "mix_label"
+                            },
+                            {
+                              "kind": "Text",
+                              "name": "audio_master_value",
+                              "text": "{Audio_Volumes.master:%0}",
+                              "style": "mix_value"
+                            }
+                          ],
+                          "width": "grow",
+                          "align_y": "center"
+                        },
+                        {
+                          "kind": "Slider",
+                          "name": "audio_master",
+                          "style": "mix_slider",
+                          "bind_value": "Audio_Volumes.master",
+                          "range": [
+                            0,
+                            1,
+                            0.01
+                          ]
+                        }
+                      ],
+                      "style": "mix_group"
+                    },
+                    {
+                      "kind": "Box",
+                      "name": "mix_master_rule",
+                      "height": 1,
+                      "width": "grow",
+                      "look": {
+                        "fill": "#39566e"
+                      }
+                    },
+                    {
+                      "kind": "Box",
+                      "name": "audio_effects_row",
+                      "children": [
+                        {
+                          "kind": "Box",
+                          "name": "audio_effects_caption",
+                          "children": [
+                            {
+                              "kind": "Text",
+                              "name": "audio_effects_label",
+                              "text": "Effects",
+                              "style": "mix_label"
+                            },
+                            {
+                              "kind": "Text",
+                              "name": "audio_effects_value",
+                              "text": "{Audio_Volumes.effects:%0}",
+                              "style": "mix_value"
+                            }
+                          ],
+                          "width": "grow",
+                          "align_y": "center"
+                        },
+                        {
+                          "kind": "Slider",
+                          "name": "audio_effects",
+                          "style": "mix_slider",
+                          "bind_value": "Audio_Volumes.effects",
+                          "range": [
+                            0,
+                            1,
+                            0.01
+                          ]
+                        }
+                      ],
+                      "style": "mix_group"
+                    },
+                    {
+                      "kind": "Box",
+                      "name": "audio_music_row",
+                      "children": [
+                        {
+                          "kind": "Box",
+                          "name": "audio_music_caption",
+                          "children": [
+                            {
+                              "kind": "Text",
+                              "name": "audio_music_label",
+                              "text": "Music",
+                              "style": "mix_label"
+                            },
+                            {
+                              "kind": "Text",
+                              "name": "audio_music_value",
+                              "text": "{Audio_Volumes.music:%0}",
+                              "style": "mix_value"
+                            }
+                          ],
+                          "width": "grow",
+                          "align_y": "center"
+                        },
+                        {
+                          "kind": "Slider",
+                          "name": "audio_music",
+                          "style": "mix_slider",
+                          "bind_value": "Audio_Volumes.music",
+                          "range": [
+                            0,
+                            1,
+                            0.01
+                          ]
+                        }
+                      ],
+                      "style": "mix_group"
+                    },
+                    {
+                      "kind": "Box",
+                      "name": "audio_voice_row",
+                      "children": [
+                        {
+                          "kind": "Box",
+                          "name": "audio_voice_caption",
+                          "children": [
+                            {
+                              "kind": "Text",
+                              "name": "audio_voice_label",
+                              "text": "Voice",
+                              "style": "mix_label"
+                            },
+                            {
+                              "kind": "Text",
+                              "name": "audio_voice_value",
+                              "text": "{Audio_Volumes.voice:%0}",
+                              "style": "mix_value"
+                            }
+                          ],
+                          "width": "grow",
+                          "align_y": "center"
+                        },
+                        {
+                          "kind": "Slider",
+                          "name": "audio_voice",
+                          "style": "mix_slider",
+                          "bind_value": "Audio_Volumes.voice",
+                          "range": [
+                            0,
+                            1,
+                            0.01
+                          ]
+                        }
+                      ],
+                      "style": "mix_group"
+                    },
+                    {
+                      "kind": "Box",
+                      "name": "audio_ui_row",
+                      "children": [
+                        {
+                          "kind": "Box",
+                          "name": "audio_ui_caption",
+                          "children": [
+                            {
+                              "kind": "Text",
+                              "name": "audio_ui_label",
+                              "text": "Interface",
+                              "style": "mix_label"
+                            },
+                            {
+                              "kind": "Text",
+                              "name": "audio_ui_value",
+                              "text": "{Audio_Volumes.ui:%0}",
+                              "style": "mix_value"
+                            }
+                          ],
+                          "width": "grow",
+                          "align_y": "center"
+                        },
+                        {
+                          "kind": "Slider",
+                          "name": "audio_ui",
+                          "style": "mix_slider",
+                          "bind_value": "Audio_Volumes.ui",
+                          "range": [
+                            0,
+                            1,
+                            0.01
+                          ]
+                        }
+                      ],
+                      "style": "mix_group"
+                    },
+                    {
+                      "kind": "Box",
+                      "name": "mix_bottom_rule",
+                      "height": 1,
+                      "width": "grow",
+                      "look": {
+                        "fill": "#39566e"
+                      }
+                    },
+                    {
+                      "kind": "Box",
+                      "name": "mix_actions",
+                      "children": [
+                        {
+                          "name": "audio_back",
+                          "kind": "Button",
+                          "text": "BACK",
+                          "back": true,
+                          "width": 158,
+                          "look": {
+                            "extends": "mix_button",
+                            "fill": "#133746",
+                            "stroke": "#ffbf55",
+                            "color": "#ffbf55"
+                          }
+                        },
+                        {
+                          "kind": "Box",
+                          "name": "mix_space",
+                          "width": "grow"
+                        },
+                        {
+                          "name": "audio_reset",
+                          "kind": "Button",
+                          "style": "mix_button",
+                          "text": "RESET LEVELS",
+                          "width": 190,
+                          "set": {
+                            "Audio_Volumes.master": 1,
+                            "Audio_Volumes.effects": 1,
+                            "Audio_Volumes.music": 1,
+                            "Audio_Volumes.voice": 1,
+                            "Audio_Volumes.ui": 1
+                          }
+                        }
+                      ],
+                      "width": "grow"
+                    }
+                  ],
+                  "width": 490,
+                  "direction": "column",
+                  "gap": 15,
+                  "padding": [
+                    32,
+                    28
+                  ],
+                  "look": {
+                    "fill": "#162b3df7",
+                    "fill2": "#030f1afc",
+                    "stroke": "#53758f",
+                    "border": 1,
+                    "chamfer": [
+                      20,
+                      0,
+                      20,
+                      0
+                    ]
+                  }
                 }
               ]
             }

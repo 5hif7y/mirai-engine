@@ -180,7 +180,11 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
             }
         }
         if refusal!=.None {return refuse(se,id,refusal,why)}
-        if e==.None {server_event(sv,org,.Org,{})}
+        if e==.None {
+            se.standing={}
+            caller_admit(se,true)
+            server_event(sv,org,.Org,{})
+        }
         return settle(se,id,e)
     case .Org_Read:
         if !whole(r) {return false}
@@ -309,6 +313,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         role,e:=authority.invite_redeem(b,org,secret,{key=se.key,name=person,device=device},now)
         if e==.None {
             se.standing={}
+            caller_admit(se,true)
             server_event(sv,org,.Org,{})
         }
         return settle(se,id,e,{u8(role)})

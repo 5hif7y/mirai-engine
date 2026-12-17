@@ -32,6 +32,7 @@ Service_Job :: struct {
     ip:kai.Ip,
     accepted:time.Tick,
     handed_off:bool,
+    closing:bool,
     worker:^thread.Thread,
 }
 
@@ -76,7 +77,7 @@ service_accept :: proc(h:^Service_Listener) {
         same:=0
         slot:^Service_Job
         for &j in jobs {
-            if j.worker==nil || thread.is_done(j.worker) {
+            if j.worker==nil || thread.is_done(j.worker) || play && sync.atomic_load(&j.closing) {
                 slot=&j
                 if !play {break}
             } else if play && rate_ip(j.ip)==bucket {
@@ -105,6 +106,8 @@ play_run :: proc(j:^Service_Job) {
     }
     if !wire.play_accept(&c,j.socket,&key,budget(j)) {return}
     defer wire.play_close(&c)
+    // A client can reconnect as soon as it sees EOF, before the worker has exited.
+    defer sync.atomic_store(&j.closing,true)
     for _ in 0..<PLAY_CONN_FRAMES {
         if sync.atomic_load(&sv.stopping) {return}
         c.timeout=budget(j)

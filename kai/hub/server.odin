@@ -705,13 +705,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
          .Ephemeral_Set,.Ephemeral_List,.Ephemeral_Drop,
          .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read,.Obliterate:
-        served:=request_refs(se,kind,id,org,r)
-        // A guest that made an org or redeemed an invite is a member from here on.
-        if se.guest && served && (kind==.Org_Create || kind==.Invite_Redeem) {
-            se.standing={}
-            session_standing(se,org)
-        }
-        return served
+        return request_refs(se,kind,id,org,r)
     case .Missing,.Put,.Put_End,.Get,.Graph,.Cache_Get,.Cache_Put:
         if !caller_chunks(se) {return false}
         if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,org,r)}

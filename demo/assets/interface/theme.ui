@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "id": "3f2592eaa39d4617838717bd60968539",
+  "tokens": {
+    "ink": "#ffffff",
+    "label": "#c8d2e6",
+    "quiet": "#aab6ce",
+    "edge": "#6076a0",
+    "sheet": "#0e121cde",
+    "field": "#1e2434",
+    "focus": "#8ca5d7",
+    "accent": "#78a0ff",
+    "gold": "#ffbe3c",
+    "health": "#eb4848",
+    "track": "#2c303e",
+    "neon": "#00ffdc",
+    "clear": "#00000000",
+    "shade": "#000000c8",
+    "round": 8
+  },
+  "styles": {
+    "sheet": {
+      "fill": "sheet", "stroke": "edge", "radius": 14, "border": 1,
+      "program": "Ui_Frosted_Glass", "program_values": [0.14, 0.06, 0.26, 2], "blur": 12,
+      "direction": "column", "padding": 18, "gap": 12
+    },
+    "heading": {"font": "semibold", "size": 22, "color": "ink"},
+    "label": {"size": 15, "color": "label", "text_y": "center"},
+    "option": {"extends": "label", "width": 130, "height": 28},
+    "row": {"gap": 12, "align_y": "center"},
+    "control": {
+      "fill": "field", "stroke": "edge", "track": "#343a4c", "knob": "#ebf0fa",
+      "mark": "accent", "radius": 6, "border": 1, "size": 15, "color": "ink",
+      "hover": {"stroke": "focus"}, "focus": {"stroke": "accent"}
+    },
+    "action": {
+      "fill": "#2c3854", "radius": "round", "size": 15, "color": "ink",
+      "hover": {"fill": "#465a84"}, "pressed": {"fill": "accent", "color": "field"}
+    },
+    "tip_text": {"size": 13, "color": "ink"},
+    "tip": {"extends": "tip_text", "fill": "#000000eb", "radius": 6, "padding": 8},
+    "life": {"fill": "health", "track": "track", "radius": 4}
+  },
+  "nodes": []
+}

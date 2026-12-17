@@ -1,30 +1,26 @@
 {
   "version": 1,
   "id": "cd3cfcade663489dfb66bc8f890f928f",
-  "styles": {},
-  "animations": {},
+  "use": [
+    "interface/theme.ui"
+  ],
+  "styles": {
+    "primary": {
+      "extends": "action",
+      "font": "semibold",
+      "size": 16,
+      "border": 1,
+      "stroke": "edge"
+    }
+  },
   "nodes": [
     {
       "name": "button",
       "kind": "Button",
       "text": "Button",
-      "look": {
-        "fill": "#2c3854",
-        "stroke": "#6076a0",
-        "radius": 8,
-        "border": 1,
-        "font": "semibold",
-        "size": 16,
-        "color": "#ffffff",
-        "hover": {
-          "fill": "#465a84"
-        },
-        "pressed": {
-          "fill": "#78a0ff"
-        }
-      },
       "width": 180,
-      "height": 40
+      "height": 40,
+      "style": "primary"
     }
   ]
 }

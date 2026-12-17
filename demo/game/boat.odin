@@ -16,9 +16,9 @@ boat_seats :: proc(
 ) {
     if core.count(mounts)==0 {return}
     // Who rides gets off with use.
-    for row in 0..<core.count(seats) {
-        seat:=core.entity_at(seats,row)
-        if mount,_:=inp.mount_of_driven(mounts,core.at(seats,row).body);mount!=core.NONE && inp.seat_pressed(actions,seat,.Use) {inp.dismount(requests,seat)}
+    it:=core.rows(seats)
+    for seat,driver in core.each(&it) {
+        if mount,_:=inp.mount_of_driven(mounts,driver.body);mount!=core.NONE && inp.seat_pressed(actions,seat,.Use) {inp.dismount(requests,seat)}
     }
     for event in used.items {
         if event.kind!=.Completed || !core.has(mounts,event.target) {continue}

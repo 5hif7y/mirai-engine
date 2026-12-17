@@ -38,26 +38,25 @@ raft_breath :: proc(
     worlds:^core.Table(core.World_Transform,.Read),placer:core.Placer,time:core.Time,
 ) {
     if !time.playing || !(time.dt>0) {return}
-    for row in 0..<core.count(divers) {
-        e:=core.entity_at(divers,row)
+    diver_rows:=core.rows(divers)
+    for e,was in core.each(&diver_rows) {
         state,has:=core.get(states,e)
         if !has {continue}
-        was:=core.at(divers,row)
-        diver:=was
-        if core.added(divers,row) {diver.oxygen=diver.capacity} // its first breath
+        diver:=was.ptr^
+        if core.added(divers,diver_rows.row) {diver.oxygen=diver.capacity} // its first breath
         if state.head_depth>0 {
             diver.oxygen=max(diver.oxygen-time.dt,0)
         } else {diver.oxygen=min(diver.oxygen+diver.refill*time.dt,diver.capacity)}
         drowned:=diver.oxygen<=0
         if drowned {diver.oxygen,diver.drowned=diver.capacity,diver.drowned+1}
-        if diver!=was {core.edit_at(divers,row)^=diver}
+        if diver!=was.ptr^ {core.edit_at(divers,diver_rows.row)^=diver}
         if !drowned {continue}
-        for at in 0..<core.count(games) {
-            game:=core.at(games,at)
+        game_rows:=core.rows(games)
+        for _,game in core.each(&game_rows) {
             raft,found:=core.get(worlds,game.raft)
             if !found {continue}
             core.place(placer,e,raft.position+mm.Vec3{0,game.deck,0},at_rest=true)
-            core.countdown_start(&core.edit_at(games,at).message,time,RAFT_DROWNED_SECONDS)
+            core.countdown_start(&core.edit_at(games,game_rows.row).message,time,RAFT_DROWNED_SECONDS)
             break
         }
     }
@@ -87,8 +86,8 @@ raft_hud :: proc(
     huds:^core.Table(Raft_Hud),divers:^core.Table(Diver,.Read),games:^core.Table(Raft_Game,.Read),states:^core.Table(phys.Character_State,.Read),locomotions:^core.Table(locomotion.Locomotion_State,.Read),
     time:core.Time,
 ) {
-    for row in 0..<core.count(huds) {
-        body:=core.entity_at(huds,row)
+    displays:=core.rows(huds)
+    for body,hud in core.each(&displays) {
         next:Raft_Hud
         if diver,is_diver:=core.get(divers,body);is_diver && core.count(games)>0 {
             state,_:=core.get(states,body)
@@ -101,8 +100,9 @@ raft_hud :: proc(
             share:=diver.capacity>0?clamp(diver.oxygen/diver.capacity,0,1):0
             next.oxygen,next.breath,next.air=i32(math.round(diver.oxygen)),share,share<0.25?.Low:.Fine
             next.drowned,next.drowned_once=i32(diver.drowned),diver.drowned>0
-            for at in 0..<core.count(games) {next.message||=core.countdown_running(core.at(games,at).message,time)}
+            game_rows:=core.rows(games)
+            for _,game in core.each(&game_rows) {next.message||=core.countdown_running(game.message,time)}
         }
-        if core.at(huds,row)!=next {core.edit_at(huds,row)^=next}
+        if hud.ptr^!=next {core.edit_at(huds,displays.row)^=next}
     }
 }

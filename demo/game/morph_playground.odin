@@ -9,8 +9,9 @@ Morph_Playground :: struct {variant:u8}
 
 morph_playground_animate :: proc(items:^core.Table(Morph_Playground,$A),requests:^anim.Animation_Requests,weights:^core.Table(anim.Morph_Weights),time:core.Time) {
     if !time.playing {return}
-    for row in 0..<core.count(items) {
-        entity:=core.entity_at(items,row);item:=core.at(items,row);seconds:=f32(time.seconds)+f32(item.variant)*.8
+    it:=core.rows(items)
+    for entity,item in core.each(&it) {
+        seconds:=f32(time.seconds)+f32(item.variant)*.8
         // The layers of its moods: how sleepy the dance is, and how much the rubber adds.
         anim.set(requests,entity,"Mood",.5+.5*math.sin(seconds*.65))
         anim.set(requests,entity,"Rubber",.25+.25*math.sin(seconds*.9))

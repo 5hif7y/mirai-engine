@@ -3,6 +3,7 @@ package game
 import "core:math"
 import "core:math/linalg"
 import "mirai:core"
+import "mirai:engine/scene"
 import render "mirai:engine/render"
 import volume "mirai:engine/volume"
 import "mirai:std/ai"
@@ -595,11 +596,10 @@ arena_build :: proc(
     commands:core.Commands,arenas:^core.Table(AI_Arena),worlds:^core.Table(core.World_Transform,.Read),time:core.Time,
 ) {
     if !time.playing {return}
-    for row in 0..<core.count(arenas) {
-        if core.at(arenas,row).built {continue}
-        core.edit_at(arenas,row).built=true
-        e:=core.entity_at(arenas,row)
-        a:=core.at(arenas,row)
+    arena_rows:=core.rows(arenas)
+    for e,a in core.each(&arena_rows) {
+        if a.built {continue}
+        core.edit_at(arenas,arena_rows.row).built=true
         origin:mm.Vec3
         if pose,ok:=core.get(worlds,e);ok {origin=pose.position}
         if a.place {
@@ -724,7 +724,12 @@ arena_piece_add :: proc(c:core.Commands,piece:Arena_Piece) {
             core.commands_add(c,e,phys.RIGID_BODY_KINEMATIC)
             core.commands_add(c,e,nav.Nav_Obstacle{settle=1})
             core.commands_add(c,e,volume.box({0.5,0.5,0.5}))
-            core.commands_add(c,e,Arena_Cart{from=piece.position,to=piece.to})
+            cart:=scene.MOVER_DEFAULT
+            cart.points[0].position=piece.to-piece.position
+            cart.duration,cart.ease=ARENA_CART_DRIVE,.Sine_In_Out
+            cart.auto_start,cart.loop,cart.bounce=true,true,true
+            cart.start_delay,cart.loop_delay,cart.bounce_delay=ARENA_CART_WAIT,ARENA_CART_WAIT,ARENA_CART_WAIT
+            core.commands_add(c,e,cart)
         }
     case .Area:
         core.commands_add(c,e,core.Transform{piece.position,1,{1,1,1}})
@@ -753,13 +758,6 @@ arena_piece_add :: proc(c:core.Commands,piece:Arena_Piece) {
 arena_link_abilities :: proc "contextless" (kind:nav.Nav_Link_Kind) -> nav.Nav_Abilities {
     if kind==nav.LINK_LADDER {return nav.Nav_Abilities(1<<u32(nav.ABILITY_LADDER))}
     return {}
-}
-
-// Drives between its two places, waiting at each end. Its Nav_Obstacle blocks
-// the surface under it once it has waited long enough.
-@(component,description="Drives from where it was placed to `to` and back, waiting at each end: a cart of the AI arenas.")
-Arena_Cart :: struct {
-    from,to:[3]f32 `mirai:"unit=m"`,
 }
 
 // Bells ring in turn for whoever hears.
@@ -822,11 +820,11 @@ horde_waves :: proc(
     waves:core.Records(Horde_Wave),time:core.Time,problems:^core.Problems,
 ) {
     if !time.playing || time.dt<=0 {return}
-    for row in 0..<core.count(hordes) {
-        e:=core.entity_at(hordes,row)
+    horde_rows:=core.rows(hordes)
+    for e in core.each(&horde_rows) {
         at:=core.row_of(arenas,e)
-        if !core.added(hordes,row) || at<0 || !core.at(arenas,at).built || core.at(arenas,at).kind!=.Horde {continue}
-        h:=core.edit_at(hordes,row)
+        if !core.added(hordes,horde_rows.row) || at<0 || !core.at(arenas,at).built || core.at(arenas,at).kind!=.Horde {continue}
+        h:=core.edit_at(hordes,horde_rows.row)
         h.wave=h.first
         first,_:=core.record(waves,h.wave,problems,e)
         core.later(&sends.queue,time,first.delay,e)
@@ -958,28 +956,14 @@ arena_drone :: proc(c:core.Commands,position:mm.Vec3) -> core.Entity {
     return e
 }
 
-// The carts drive and park; the bells ring.
 @(step="fixed",server)
-arena_carts :: proc(carts:^core.Table(Arena_Cart,.Read),bodies:^phys.Body_Requests,bells:^core.Table(Arena_Bell,.Read),worlds:^core.Table(core.World_Transform,.Read),noises:^behavior.Noises,time:core.Time) {
+arena_bells :: proc(bells:^core.Table(Arena_Bell,.Read),worlds:^core.Table(core.World_Transform,.Read),noises:^behavior.Noises,time:core.Time) {
     if !time.playing || time.dt<=0 {return}
-    // Every cart is at the same point of its cycle.
-    t:=f32(math.mod(time.seconds,f64(2*(ARENA_CART_DRIVE+ARENA_CART_WAIT))))
-    along:f32
-    switch {
-    case t<ARENA_CART_WAIT: along=0
-    case t<ARENA_CART_WAIT+ARENA_CART_DRIVE: along=(t-ARENA_CART_WAIT)/ARENA_CART_DRIVE
-    case t<2*ARENA_CART_WAIT+ARENA_CART_DRIVE: along=1
-    case: along=1-(t-2*ARENA_CART_WAIT-ARENA_CART_DRIVE)/ARENA_CART_DRIVE
-    }
-    along=along*along*(3-2*along)
-    for cart,row in carts.values[:core.count(carts)] {
-        phys.move_kinematic(bodies,core.entity_at(carts,row),cart.from+(cart.to-cart.from)*along)
-    }
-    for bell,row in bells.values[:core.count(bells)] {
+    bell_rows:=core.rows(bells)
+    for e,bell in core.each(&bell_rows) {
         if bell.count<=0 || !(bell.period>0) {continue}
         slot:=u64(time.seconds/f64(bell.period))
         if slot%u64(bell.count)!=u64(bell.turn) {continue}
-        e:=core.entity_at(bells,row)
         if pose,ok:=core.get(worlds,e);ok {behavior.noise(noises,{position=pose.position,loudness=bell.loudness,maker=e})}
     }
 }
@@ -992,33 +976,34 @@ arena_targets :: proc(
     requests:^nav.Nav_Requests,state:^Arena_State,time:core.Time,
 ) {
     if !time.playing || time.dt<=0 {return}
-    for row in 0..<core.count(bosses) {
-        b:=core.at(bosses,row)
+    boss_rows:=core.rows(bosses)
+    for e,b in core.each(&boss_rows) {
         if b.health<=0 {
             if !b.fallen.active {
-                edit:=core.edit_at(bosses,row)
+                edit:=core.edit_at(bosses,boss_rows.row)
                 core.countdown_start(&edit.fallen,time,3)
                 edit.deaths+=1
             } else if core.countdown_ended(b.fallen,time) {
-                edit:=core.edit_at(bosses,row)
+                edit:=core.edit_at(bosses,boss_rows.row)
                 edit.health=BOSS_HEALTH
                 core.countdown_stop(&edit.fallen)
             }
             continue
         }
-        boss,_:=core.get(worlds,core.entity_at(bosses,row))
+        boss,_:=core.get(worlds,e)
         hero,_:=core.get(worlds,b.hero)
         if linalg.length(boss.position-hero.position)<12 {
-            edit:=core.edit_at(bosses,row)
+            edit:=core.edit_at(bosses,boss_rows.row)
             edit.health-=6*time.dt
             if every:=core.ticks_of(time,3);every>0 && time.tick%every==0 {edit.staggered=true}
         }
     }
-    for row in 0..<core.count(targets) {
-        if !core.cooldown_ready(core.at(targets,row).again,time) {continue}
-        t:=core.edit_at(targets,row)
+    target_rows:=core.rows(targets)
+    for e,target in core.each(&target_rows) {
+        if !core.cooldown_ready(target.again,time) {continue}
+        t:=core.edit_at(targets,target_rows.row)
         core.cooldown_start(&t.again,time,2.5)
         s,c:=mm.sincos_det(mm.random_range(&state.rng,0,2*math.PI))
-        nav.nav_move_to(requests,core.entity_at(targets,row),t.center+{0,0,-14}+{c,0,s}*6)
+        nav.nav_move_to(requests,e,t.center+{0,0,-14}+{c,0,s}*6)
     }
 }

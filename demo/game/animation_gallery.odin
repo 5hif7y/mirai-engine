@@ -4,7 +4,6 @@ import "core:math"
 import "core:math/linalg"
 import "mirai:core"
 import inp "mirai:engine/input"
-import gui "mirai:engine/gui"
 import locomotion "plugins:locomotion/runtime"
 import phys "plugins:physics/runtime"
 import "mirai:std/base"
@@ -127,13 +126,11 @@ Animation_Gallery_Diagnostics :: struct {
 // jumps its obstacle. One that fell or wandered off goes back to its station.
 @(step="fixed",stage="apply",stale="Animation_Gallery World_Transform")
 gallery_move_inputs :: proc(gallery:^core.Table(Animation_Gallery,.Read),moves:^core.Table(inp.Move_Input),walks:^core.Table(locomotion.Walk,.Read),worlds:^core.Table(core.World_Transform,.Read),placer:core.Placer,seat_state:core.Ref(inp.Seats),walk_actions:inp.Input_Of(locomotion.Walk_Action),time:core.Time) {
-    for row in 0..<core.count(gallery) {
-        entity:=core.entity_at(gallery,row)
-        item:=core.at(gallery,row)
-        state:=core.view_at(gallery,row)
+    it:=core.rows(gallery)
+    for entity,item in core.each(&it) {
         placed,exists:=core.get(worlds,entity)
         if !exists {continue}
-        home:=gallery_warp_start(item) if item.kind==.Warp else item.origin+(mm.Vec3{} if item.kind==.Actions else mm.Vec3{0,.05,1.2})
+        home:=gallery_warp_start(item.ptr^) if item.kind==.Warp else item.origin+(mm.Vec3{} if item.kind==.Actions else mm.Vec3{0,.05,1.2})
         #partial switch item.kind {
         case .Actions,.Warp:
             // The warp walks up to its stride from its origin; past that, or fallen, it goes back.
@@ -141,7 +138,7 @@ gallery_move_inputs :: proc(gallery:^core.Table(Animation_Gallery,.Read),moves:^
             if placed.position.y< -2 || linalg.length((placed.position-item.origin).xz)>limit {core.place(placer,entity,home,at_rest=true)}
             // While it turns toward its next goal it stands in idle and faces that way.
             if item.kind==.Warp {
-                if warp:=gallery_warp(state,time.dt);warp.turn {
+                if warp:=gallery_warp(item,time.dt);warp.turn {
                     // Half a turn in a bit less than the time it has, so that it faces its goal before it strides.
                     desired:=f32(math.PI) if warp.direction>0 else 0
                     look:=mm.angle_wrap(mm.angle_approach(mm.yaw_of_direction(mm.quat_forward(placed.rotation)),desired,1.25*math.PI/GALLERY_WARP_TURN*time.dt))
@@ -157,7 +154,7 @@ gallery_move_inputs :: proc(gallery:^core.Table(Animation_Gallery,.Read),moves:^
         if !configured {continue}
         input:=inp.Move_Input{look_yaw=mm.yaw_of_direction(mm.quat_forward(placed.rotation)),world_velocity=true}
         target:=item.origin
-        target.z+=1.25 if int(state.age/3)%2==0 else -1.25
+        target.z+=1.25 if int(item.age/3)%2==0 else -1.25
         delta:=target.z-placed.position.z
         wish:mm.Vec3
         // The jumper walks faster, so that its jump carries it over its obstacle.
@@ -173,9 +170,8 @@ gallery_move_inputs :: proc(gallery:^core.Table(Animation_Gallery,.Read),moves:^
 }
 
 gallery_direct_clips :: proc(gallery:^core.Table(Animation_Gallery,.Read),animations:^core.Table(anim.Animation,.Read),playback:core.Ref(anim.Playback),requests:^anim.Animation_Requests,commands:[]Gallery_Command) {
-    for row in 0..<core.count(gallery) {
-        item:=core.at(gallery,row)
-        entity:=core.entity_at(gallery,row)
+    it:=core.rows(gallery)
+    for entity,item in core.each(&it) {
         if item.kind!=.Direct || gallery_manual(item.manual,entity,commands) {continue}
         if !core.has(animations,entity) {continue}
         phase:=int(item.age/3)%3
@@ -191,50 +187,43 @@ gallery_direct_clips :: proc(gallery:^core.Table(Animation_Gallery,.Read),animat
 // body, faded in and out over it; the additive, greeting and synchronized stations set
 // their parameter; the actions station greets and steps; the warp station strides to its goal.
 @(step="fixed",stale="Animation_Gallery")
-gallery_animate :: proc(gallery:^core.Table(Animation_Gallery,.Read),animations:^core.Table(anim.Animation,.Read),worlds:^core.Table(core.World_Transform,.Read),time:core.Time,requests:^anim.Animation_Requests,playback:core.Ref(anim.Playback),ui_events:core.Ref(gui.UI_Events),names:^core.Table(core.Name,.Read),panel:core.Ref(Gallery_UI),morphs:^core.Table(Morph_Playground,.Read),morph_weights:^core.Table(anim.Morph_Weights)) {
+gallery_animate :: proc(gallery:^core.Table(Animation_Gallery,.Read),animations:^core.Table(anim.Animation,.Read),worlds:^core.Table(core.World_Transform,.Read),time:core.Time,requests:^anim.Animation_Requests,playback:core.Ref(anim.Playback),panel:core.Ref(Gallery_UI),morphs:^core.Table(Morph_Playground,.Read),morph_weights:^core.Table(anim.Morph_Weights)) {
     if morphs!=nil && morph_weights!=nil {morph_playground_animate(morphs,requests,morph_weights,time)}
-    for event in ui_events.items {
-        if event.kind!=.Clicked || event.name!=base.name_hash("toggle") {continue}
-        lift:=core.entity_named(names,SHOWCASE_LIFT)
-        anim.animation_command(requests,lift,.Pause if anim.animation_playing(playback,lift) else .Resume)
-    }
     commands:=panel.commands[:panel.count]
     gallery_playback_commands(commands,requests,playback)
     gallery_direct_clips(gallery,animations,playback,requests,commands)
-    for row in 0..<core.count(gallery) {
-        entity:=core.entity_at(gallery,row)
-        item:=core.view_at(gallery,row)
-        state:=item
+    it:=core.rows(gallery)
+    for entity,item in core.each(&it) {
         if item.target!=core.NONE {
             anim.modifier(requests,{rig=entity,kind=.IK,target=anim.spatial_entity(item.target),weight=1,enabled=true,goal=true},"RightHand")
             anim.look(requests,entity,anim.spatial_entity(item.target),name="Head")
         }
-        manual:=gallery_manual(state.manual,entity,commands)
-        speed,value:=gallery_automatic(item.kind,state.age)
+        manual:=gallery_manual(item.manual,entity,commands)
+        speed,value:=gallery_automatic(item.kind,item.age)
         #partial switch item.kind {
         case .Matching:
             placed,_:=core.get(worlds,entity)
             forward:=mm.quat_forward(placed.rotation)
-            velocity:=forward*(state.speed if manual else speed)
+            velocity:=forward*(item.speed if manual else speed)
             anim.match_goal(requests,{rig=entity,mode=u16(locomotion.MODE_WALKING),velocity=velocity,desired=velocity,facing=forward})
-            if !manual && gallery_period(state.age,time.dt,9,4.5) {anim.play(requests,entity,"Wave")}
+            if !manual && gallery_period(item.age,time.dt,9,4.5) {anim.play(requests,entity,"Wave")}
         case .Additive,.Sync,.Layered:
-            anim.set(requests,entity,gallery_parameter(item.kind),state.values[0] if manual else value)
+            anim.set(requests,entity,gallery_parameter(item.kind),item.values[0] if manual else value)
         case .Actions:
             if manual {continue}
-            if gallery_period(state.age,time.dt,GALLERY_ACTIONS_PERIOD,1) {anim.play(requests,entity,"Greet")}
-            if gallery_period(state.age,time.dt,GALLERY_ACTIONS_PERIOD,1+GALLERY_ACTIONS_PERIOD*.5) {anim.play(requests,entity,"Step")}
+            if gallery_period(item.age,time.dt,GALLERY_ACTIONS_PERIOD,1) {anim.play(requests,entity,"Greet")}
+            if gallery_period(item.age,time.dt,GALLERY_ACTIONS_PERIOD,1+GALLERY_ACTIONS_PERIOD*.5) {anim.play(requests,entity,"Step")}
         case .Warp:
             // It turns in idle toward its look, strides by its root motion (its Root_Motion_Body) to
             // the goal and waits there in idle.
             if !core.has(animations,entity) {continue}
             progress,_:=anim.animation_progress_now(playback,entity)
-            warp:=gallery_warp(state,time.dt)
+            warp:=gallery_warp(item,time.dt)
             if warp.turn {
                 if progress.selection.clip!=base.name_hash("idle") {anim.play_clip(requests,entity,"idle",.2,loop=true)}
             }
             if warp.start {
-                anim.motion_target(requests,entity,GALLERY_REACH,anim.spatial_point(gallery_warp_goal(core.at(gallery,row),warp)))
+                anim.motion_target(requests,entity,GALLERY_REACH,anim.spatial_point(gallery_warp_goal(item.ptr^,warp)))
                 anim.play_clip(requests,entity,"stride",.2,loop=false,restart=true)
             } else if _,_,ended,ok:=anim.animation_progress(playback,entity);ok && ended && progress.selection.clip==base.name_hash("stride") {
                 anim.play_clip(requests,entity,"idle",.3,loop=true)
@@ -245,10 +234,9 @@ gallery_animate :: proc(gallery:^core.Table(Animation_Gallery,.Read),animations:
 
 @(step="fixed",stage="simulate",after="animation_sample",stale="Animation_Gallery")
 gallery_root_motion :: proc(gallery:^core.Table(Animation_Gallery,.Read),transforms:^core.Table(core.Transform),playback:core.Ref(anim.Playback)) {
-    for row in 0..<core.count(gallery) {
-        item:=core.at(gallery,row)
+    it:=core.rows(gallery)
+    for entity,item in core.each(&it) {
         if item.kind!=.Root_Motion {continue}
-        entity:=core.entity_at(gallery,row)
         motion,exists:=anim.animation_root_delta(playback,entity)
         if !exists {continue}
         if root:=core.free(transforms,entity);root!=nil {
@@ -273,12 +261,10 @@ gallery_ik_target :: proc(state:core.Ref(Animation_Gallery)) -> mm.Vec3 {
 gallery_observe :: proc(gallery:^core.Table(Animation_Gallery),transforms:^core.Table(core.Transform),characters:^core.Table(phys.Character_State,.Read),moving:^core.Table(core.Motion,.Read),events:core.Ref(anim.Animation_Events),playback:core.Ref(anim.Playback),poses:core.Ref(anim.Rig_Poses),modifiers:core.Ref(anim.Modifier_Runtime),time:core.Time,panel:^Gallery_UI,sets:core.Ref(anim.Character_Assets)) {
     if !time.playing {return}
     commands:=panel.commands[:panel.count]
-    for row in 0..<core.count(gallery) {
-        entity:=core.entity_at(gallery,row)
-        item:=core.at(gallery,row)
-        state:=core.edit_at(gallery,row)
+    it:=core.rows(gallery)
+    for entity,state in core.each_edit(&it) {
         // The warp asks with the age gallery_animate saw, before it advances.
-        if item.kind==.Warp {
+        if state.kind==.Warp {
             if warp:=gallery_warp(core.ref(state),time.dt);warp.start {state.values[0],state.values[1],state.values[2]=warp.share,0,warp.direction}
             for command in commands {if command.entity==entity && command.kind==.Warp {state.values[1]=max(state.age,1e-3)}}
         }
@@ -286,32 +272,32 @@ gallery_observe :: proc(gallery:^core.Table(Animation_Gallery),transforms:^core.
         state.age+=time.dt
         if !state.manual {
             // The panel shows what the automatic demo asks.
-            speed,value:=gallery_automatic(item.kind,state.age)
-            if item.kind==.Matching {state.speed=speed}
-            if gallery_parameter(item.kind)!="" {state.values[0]=value}
+            speed,value:=gallery_automatic(state.kind,state.age)
+            if state.kind==.Matching {state.speed=speed}
+            if gallery_parameter(state.kind)!="" {state.values[0]=value}
         }
         for command in commands {
             if command.entity!=entity {continue}
             if command.kind==.Speed {state.speed=command.value}
             if command.kind==.Value && int(command.slot)<len(state.values) {state.values[command.slot]=command.value}
         }
-        if item.kind==.Warp {
+        if state.kind==.Warp {
             if state.values[0]==0 {state.values[0]=1}
             // The goal shows where its next stride ends.
-            if goal:=core.free(transforms,item.indicator);goal!=nil {goal.position=gallery_warp_goal(item,gallery_warp(core.ref(state),time.dt))+mm.Vec3{0,.1,0}}
+            if goal:=core.free(transforms,state.indicator);goal!=nil {goal.position=gallery_warp_goal(state^,gallery_warp(core.ref(state),time.dt))+mm.Vec3{0,.1,0}}
         }
         for marker in events.items {if marker.entity==entity {state.diagnostics.events+=1}}
-        if item.kind==.Events && item.indicator!=core.NONE {
+        if state.kind==.Events && state.indicator!=core.NONE {
             value:=anim.animation_curve(playback,entity,"pulse")
-            {if visual:=core.free(transforms,item.indicator);visual!=nil {visual.scale={.12+.22*value,.12+.22*value,.12+.22*value}}}
+            {if visual:=core.free(transforms,state.indicator);visual!=nil {visual.scale={.12+.22*value,.12+.22*value,.12+.22*value}}}
         }
-        if item.kind==.IK && item.target!=core.NONE {
+        if state.kind==.IK && state.target!=core.NONE {
             local:=gallery_ik_target(core.ref(state))
             if !state.manual {state.values[0],state.values[1]=local.y,-local.z}
             actor,_:=core.get(transforms,entity)
-            if target:=core.free(transforms,item.target);target!=nil {target.position=item.origin+mm.quat_rotate(actor.rotation,local)}
+            if target:=core.free(transforms,state.target);target!=nil {target.position=state.origin+mm.quat_rotate(actor.rotation,local)}
         }
-        if item.kind==.Root_Motion {
+        if state.kind==.Root_Motion {
             motion,exists:=anim.animation_root_delta(playback,entity)
             if exists {state.diagnostics.root_distance+=linalg.length(motion.translation)}
         }

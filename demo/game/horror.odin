@@ -56,8 +56,9 @@ horror_switches :: proc(
         if event.kind!=.Completed {continue}
         if light_switch:=core.edit(switches,event.target);light_switch!=nil {light_switch.on=!light_switch.on}
     }
-    for row in 0..<core.count(players) {
-        if !inp.pressed(actions,core.entity_at(players,row),.Flashlight) {continue}
+    people:=core.rows(players)
+    for player in core.each(&people) {
+        if !inp.pressed(actions,player,.Flashlight) {continue}
         it:=core.rows(flashlights)
         for _,light in core.each_edit(&it) {light.on=!light.on}
     }
@@ -72,18 +73,18 @@ horror_lights :: proc(
     players:^core.Table(Player,.Read),aims:inp.Aims,time:core.Time,
 ) {
     seconds:=f32(time.seconds)
-    for row in 0..<core.count(lamps) {
-        lamp:=core.at(lamps,row)
+    lamp_rows:=core.rows(lamps)
+    for e,lamp in core.each(&lamp_rows) {
         on:=true
         if s,has:=core.get(switches,lamp.light_switch);has {on=s.on}
         if on && lamp.flicker>0 {
             // Blinks out for a share of each slice of time, chosen by a hash of the slice.
-            slice:=u32(seconds*lamp.flicker*4)+u32(row)*7919
+            slice:=u32(seconds*lamp.flicker*4)+u32(lamp_rows.row)*7919
             on=flicker_hash(slice)>0.3
         }
         glow_set(tints,lamp.globe,on?lamp.glow:[3]f32{})
         intensity:=lamp.intensity if on else 0
-        if at:=core.row_of(points,core.entity_at(lamps,row));at>=0 && core.at(points,at).intensity!=intensity {
+        if at:=core.row_of(points,e);at>=0 && core.at(points,at).intensity!=intensity {
             core.edit_at(points,at).intensity=intensity
         }
     }

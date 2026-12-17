@@ -1,118 +1,66 @@
 {
   "version": 1,
   "id": "72853b1f723fb58244838095ad4ee07e",
-  "styles": {},
-  "animations": {},
+  "use": ["interface/theme.ui"],
+  "styles": {
+    "panel": {"fill": "ink"},
+    "title": {"extends": "heading", "size": 18},
+    "state": {
+      "size": 13, "color": "#78dc8c",
+      "variants": {"paused": {"color": "gold"}}
+    },
+    "locator": {
+      "fill": "shade", "color": "ink", "mark": "gold", "size": 14,
+      "radius": "round", "padding": [8, 5],
+      "variants": {"offscreen": {"color": "gold"}}
+    }
+  },
+  "animations": {
+    "arrival": {"scale": [1.25, 1], "seconds": 0.3, "ease": "Quad_Out"}
+  },
   "nodes": [
     {
-      "name": "panel",
-      "kind": "Box",
-      "look": {
-        "fill": "#ffffff"
-      },
+      "name": "platform", "kind": "WorldMarker", "style": "locator",
+      "bind_target": "Showcase.platform", "text": "{Showcase.label}",
+      "world_offset": [0, 2.5, 0], "show_distance": true,
+      "clamp_to_screen": true, "margin": 20
+    },
+    {
+      "name": "panel", "kind": "Box", "style": "panel",
       "image": {
-        "texture": "showcase/hud_panel.tex",
-        "border": [
-          10,
-          10,
-          10,
-          10
-        ],
-        "border_uv": [
-          0.3125,
-          0.3125,
-          0.3125,
-          0.3125
-        ]
+        "texture": "showcase/hud_panel.tex", "border": [10, 10, 10, 10],
+        "border_uv": [0.3125, 0.3125, 0.3125, 0.3125]
       },
-      "events": {},
-      "float": {
-        "to": "Safe",
-        "anchor": "Top_Right",
-        "pivot": "Top_Right",
-        "offset": [
-          -16,
-          16
-        ]
-      },
-      "width": 280,
-      "direction": "column",
-      "padding": 14,
-      "gap": 8,
+      "float": {"to": "Safe", "anchor": "Top_Right", "pivot": "Top_Right", "offset": [-16, 16]},
+      "direction": "column", "padding": 14, "gap": 8,
       "children": [
         {
-          "name": "header",
-          "kind": "Box",
-          "gap": 10,
-          "align_y": "center",
+          "name": "header", "kind": "Box", "style": "row",
           "children": [
             {
-              "name": "badge",
-              "kind": "Image",
-              "image": {
-                "texture": "showcase/hud_badge.tex"
-              },
-              "events": {},
-              "width": 40,
-              "height": 40
+              "name": "badge", "kind": "Image", "width": 40, "height": 40,
+              "image": {"texture": "showcase/hud_badge.tex"}
             },
             {
-              "name": "title",
-              "kind": "Text",
-              "look": {
-                "size": 18,
-                "color": "#ffffff"
-              },
+              "name": "title", "kind": "Text", "style": "title",
               "text": "{Showcase.label}"
-            }
-          ]
-        },
-        {
-          "name": "charge",
-          "kind": "Progress",
-          "look": {
-            "fill": "#ffaa28",
-            "track": "#283042",
-            "radius": 4
-          },
-          "bind_value": "Showcase.charge",
-          "width": 252,
-          "height": 14
-        },
-        {
-          "name": "count",
-          "kind": "Box",
-          "gap": 6,
-          "children": [
-            {
-              "name": "trips_label",
-              "kind": "Text",
-              "text": "Trips to the top:",
-              "look": {
-                "size": 13,
-                "color": "#aab8d2"
-              }
             },
             {
-              "name": "trips",
-              "kind": "Text",
-              "look": {
-                "size": 13,
-                "color": "#ffffff"
-              },
-              "text": "{Showcase.trips}"
+              "name": "state", "kind": "Text", "style": "state",
+              "text": "{Showcase.running ? 'Running' : 'Paused'}",
+              "bind_variant": "Showcase.running ? 'running' : 'paused'"
             }
           ]
         },
         {
-          "name": "state",
-          "kind": "Text",
-          "text": "Running",
-          "look": {
-            "size": 13,
-            "color": "#78dc8c"
-          },
-          "bind_visible": "Showcase.running"
+          "name": "count", "kind": "Box", "gap": 6,
+          "children": [
+            {"name": "trips_label", "kind": "Text", "style": "label", "text": "Trips to the top"},
+            {
+              "name": "trips", "kind": "Text", "style": "label", "text": "{Showcase.trips}",
+              "bind_watch": "Showcase.trips", "events": {"on_increase": "arrival"}
+            }
+          ]
         }
       ]
     }

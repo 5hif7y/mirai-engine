@@ -57,12 +57,12 @@ physics_gallery_actions :: proc(
             for &item in core.writable(stations) {if i32(item.station)==view.station {item.trigger+=1}}
         }
     }}
-    for row in 0..<core.count(stations) {
-        held:=core.at(stations,row)
+    exhibits:=core.rows(stations)
+    for _,held in core.each(&exhibits) {
         if held.trigger==held.activations {continue}
         needs_destructible:=held.station>0 && held.station<17 && held.station!=8 && held.station!=12 && held.station!=14
         if needs_destructible && destruct.pieces(view,held.target,nil)==0 {continue}
-        item:=core.edit_at(stations,row)
+        item:=core.edit_at(stations,exhibits.row)
         item.activations=item.trigger
         point:=physics_gallery_piece_center(view,item.target,item.origin+mm.Vec3{0,.5,0}) if needs_destructible else item.origin
         switch item.station {
@@ -112,9 +112,9 @@ physics_gallery_piece_center :: proc(view:destruct.Destruct_View,e:core.Entity,f
 @(step="fixed")
 physics_gallery_motion :: proc(motions:^core.Table(Physics_Gallery_Motion,.Read),bodies:^phys.Body_Requests,time:core.Time) {
     if !time.playing {return}
-    for row in 0..<core.count(motions) {
-        motion:=core.at(motions,row)
-        phys.move_kinematic(bodies,core.entity_at(motions,row),motion.origin+motion.axis*(motion.amplitude*math.sin(f32(time.tick)*time.dt*motion.frequency)))
+    motion_rows:=core.rows(motions)
+    for e,motion in core.each(&motion_rows) {
+        phys.move_kinematic(bodies,e,motion.origin+motion.axis*(motion.amplitude*math.sin(f32(time.tick)*time.dt*motion.frequency)))
     }
 }
 
@@ -127,8 +127,8 @@ physics_gallery_events :: proc(stations:^core.Table(Physics_Gallery,.Read),count
     if current!=counts.scene {counts^=Physics_Gallery_Events{scene=current}}
     for event in events.fractured.items {
         if event.kind==.Remove {continue}
-        for row in 0..<core.count(stations) {
-            item:=core.at(stations,row)
+        exhibits:=core.rows(stations)
+        for _,item in core.each(&exhibits) {
             if item.target!=event.entity {continue}
             if item.station!=11 && item.station!=13 {
                 center:=event.point-mm.Vec3{0,.5,.3} if event.kind==.Slice else item.origin-mm.Vec3{0,1,.3}
@@ -145,14 +145,13 @@ physics_gallery_events :: proc(stations:^core.Table(Physics_Gallery,.Read),count
 
 @(step="late")
 physics_gallery_camera :: proc(views:^core.Table(Physics_Gallery_View,.Read),stations:^core.Table(Physics_Gallery,.Read),transforms:^core.Table(core.Transform)) {
-    for row in 0..<core.count(views) {
-        config:=core.at(views,row)
+    view_rows:=core.rows(views)
+    for entity,config in core.each(&view_rows) {
         position,target:=mm.Vec3{0,29,28},mm.Vec3{0,0,-18}
-        for at in 0..<core.count(stations) {
-            item:=core.at(stations,at)
+        exhibits:=core.rows(stations)
+        for _,item in core.each(&exhibits) {
             if i32(item.station)==config.station {target=item.origin+mm.Vec3{0,.8,0};position=target+mm.Vec3{3,2.5,5.5};break}
         }
-        entity:=core.entity_at(views,row)
         current,found:=core.get(transforms,entity)
         rotation:=mm.quat_look(target-position,{0,1,0})
         if found && (current.position!=position || current.rotation!=rotation) {
@@ -188,12 +187,13 @@ PHYSICS_RAGDOLL_STATION :: 18
 
 @(step="frame")
 physics_gallery_hud :: proc(huds:^core.Table(Physics_Gallery_Hud),views:^core.Table(Physics_Gallery_View,.Read),stations:^core.Table(Physics_Gallery,.Read),counts:core.Ref(Physics_Gallery_Events),view:destruct.Destruct_View,players:^core.Table(cache.Geometry_Playback,.Read),ragdolls:^core.Table(rag.Ragdoll,.Read)) {
-    for row in 0..<core.count(huds) {
-        looked,has_view:=core.get(views,core.entity_at(huds,row))
+    displays:=core.rows(huds)
+    for e,hud in core.each(&displays) {
+        looked,has_view:=core.get(views,e)
         if !has_view {continue}
         next:=Physics_Gallery_Hud{overview=true,count=PHYSICS_GALLERY_STATIONS}
-        for at in 0..<core.count(stations) {
-            item:=core.at(stations,at)
+        exhibits:=core.rows(stations)
+        for _,item in core.each(&exhibits) {
             if i32(item.station)!=looked.station {continue}
             next.line,next.overview,next.station,next.number,next.actions=.Counts,false,true,i32(item.station)+1,i32(item.activations)
             next.title,next.detail=item.title,item.detail
@@ -212,6 +212,6 @@ physics_gallery_hud :: proc(huds:^core.Table(Physics_Gallery_Hud),views:^core.Ta
             }
             break
         }
-        if core.at(huds,row)!=next {core.edit_at(huds,row)^=next}
+        if hud.ptr^!=next {core.edit_at(huds,displays.row)^=next}
     }
 }

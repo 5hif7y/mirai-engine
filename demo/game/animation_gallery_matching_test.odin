@@ -3,7 +3,6 @@ package game
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
-import gui "mirai:engine/gui"
 import render "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
@@ -33,8 +32,7 @@ gallery_mirai_matching_plays_idle_walk_and_jog_by_the_speed_it_is_asked :: proc(
     core.hierarchy_settle(&f.hierarchy,&f.parents,&f.entities)
     time:=core.Time{dt=1.0/60,playing=true}
     tick :: proc(t:^testing.T,f:^Animation_Input_Fixture,gallery:^core.Table(Animation_Gallery),graphs:^anim.Character_Assets,progress:^core.Table(anim.Animation_Progress),panel:^Gallery_UI,problems:^core.Problems,time:core.Time) -> (anim.Animation_Match,bool) {
-        ui_events:gui.UI_Events
-        gallery_animate(core.read(gallery),core.read(&f.animations),core.read(&f.worlds),time,&f.requests,{},{&ui_events},core.read(&f.names),{panel},{},nil)
+        gallery_animate(core.read(gallery),core.read(&f.animations),core.read(&f.worlds),time,&f.requests,{},{panel},{},nil)
         anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,graphs,&f.skeletons,f.app,problems)
         anim.animation_sample(
             {core.read(&f.animations),nil,core.read(&f.attachments),core.read(progress),nil,

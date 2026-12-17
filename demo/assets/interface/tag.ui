@@ -1,16 +1,24 @@
 {
   "version": 1,
   "id": "87760659bc4c792a3261104bdfeb6fab",
-  "styles": {},
-  "animations": {},
+  "use": [
+    "interface/theme.ui"
+  ],
+  "styles": {
+    "plate": {
+      "fill": "sheet",
+      "radius": 10
+    },
+    "player": {
+      "extends": "heading",
+      "size": 28,
+      "text_x": "center"
+    }
+  },
   "nodes": [
     {
       "name": "tag",
       "kind": "Box",
-      "look": {
-        "fill": "#0e121cdc",
-        "radius": 10
-      },
       "width": "grow",
       "height": "grow",
       "direction": "column",
@@ -21,27 +29,19 @@
         {
           "name": "name",
           "kind": "Text",
-          "look": {
-            "font": "semibold",
-            "size": 28,
-            "color": "#ffffff",
-            "text_x": "center"
-          },
-          "text": "{Interface_Demo.player}"
+          "text": "{Interface_Demo.player}",
+          "style": "player"
         },
         {
           "name": "health",
           "kind": "Progress",
-          "look": {
-            "fill": "#eb4848",
-            "track": "#2c303e",
-            "radius": 4
-          },
           "bind_value": "Interface_Demo.health / Interface_Demo.most",
           "width": 200,
-          "height": 10
+          "height": 10,
+          "style": "life"
         }
-      ]
+      ],
+      "style": "plate"
     }
   ]
 }

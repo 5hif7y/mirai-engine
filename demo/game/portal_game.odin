@@ -3,6 +3,7 @@ package game
 import "core:math"
 import "core:math/linalg"
 import "mirai:core"
+import "mirai:engine/scene"
 import inp "mirai:engine/input"
 import phys "plugins:physics/runtime"
 import render "mirai:engine/render"
@@ -182,18 +183,19 @@ portal_gun :: proc(
 ) {
     // A player that went through a grill loses the portals and what it carries; a cube that did is let go.
     for passed in passes.items {
-        for row in 0..<core.count(guns) {
-            if core.entity_at(guns,row)!=passed && core.at(guns,row).held!=passed {continue}
-            if core.at(guns,row).held!=core.NONE {core.edit_at(guns,row).held=core.NONE}
-            if core.entity_at(guns,row)!=passed {continue}
-            for at in 0..<core.count(mouths) {
-                if core.at(mouths,at).placed {core.edit_at(mouths,at).placed=false}
+        gun_rows:=core.rows(guns)
+        for e,gun in core.each(&gun_rows) {
+            if e!=passed && gun.held!=passed {continue}
+            if gun.held!=core.NONE {core.edit_at(guns,gun_rows.row).held=core.NONE}
+            if e!=passed {continue}
+            mouth_rows:=core.rows(mouths)
+            for _,mouth in core.each(&mouth_rows) {
+                if mouth.placed {core.edit_at(mouths,mouth_rows.row).placed=false}
             }
         }
     }
-    for row in 0..<core.count(guns) {
-        player:=core.entity_at(guns,row)
-        gun:=core.at(guns,row)
+    gun_rows:=core.rows(guns)
+    for player,gun in core.each(&gun_rows) {
         eye,aim,_,ok:=inp.aim(controls.aims,player)
         if !ok {continue}
         blue:=inp.pressed(controls.actions,player,.Portal_Blue)
@@ -210,11 +212,11 @@ portal_gun :: proc(
             if blue {
                 walking,_:=core.get(characters,player)
                 phys.set_velocity(bodies,held,mm.quat_rotate(carry,aim*THROW_CUBE_SPEED+walking.linear))
-                core.edit_at(guns,row).held=core.NONE
+                core.edit_at(guns,gun_rows.row).held=core.NONE
                 continue
             }
             if dropped {
-                core.edit_at(guns,row).held=core.NONE
+                core.edit_at(guns,gun_rows.row).held=core.NONE
                 continue
             }
             gap:=target-cube.position
@@ -230,12 +232,12 @@ portal_gun :: proc(
             continue
         }
         if grab {
-            if hit,found:=phys.raycast(physics,eye,aim,HOLD_REACH,player);found && core.has(cubes,hit.entity) {core.edit_at(guns,row).held=hit.entity}
+            if hit,found:=phys.raycast(physics,eye,aim,HOLD_REACH,player);found && core.has(cubes,hit.entity) {core.edit_at(guns,gun_rows.row).held=hit.entity}
             continue
         }
         if !blue && !orange {continue}
         color:=blue?Portal_Color.Blue:Portal_Color.Orange
-        core.edit_at(guns,row).shots+=1
+        core.edit_at(guns,gun_rows.row).shots+=1
         hit,found:=portal_ray(physics,openings,controls.aims.worlds,eye,aim,player)
         if !found {continue}
         wall:=hit.collider
@@ -251,12 +253,12 @@ portal_gun :: proc(
             if hit.normal.y<0 {up=-up}
         }
         mine,other:=core.Entity(core.NONE),Maybe(mm.Transform)(nil)
-        for at in 0..<core.count(mouths) {
-            mouth:=core.at(mouths,at)
-            if mouth.color==color {mine=core.entity_at(mouths,at);continue}
+        mouth_rows:=core.rows(mouths)
+        for entity,mouth in core.each(&mouth_rows) {
+            if mouth.color==color {mine=entity;continue}
             if !mouth.placed {continue}
             if portal,has:=core.get(openings,mouth.opening);has && portal.wall==wall {
-                if there,seen:=core.get(controls.aims.worlds,core.entity_at(mouths,at));seen {other=there.transform}
+                if there,seen:=core.get(controls.aims.worlds,entity);seen {other=there.transform}
             }
         }
         if mine==core.NONE {continue}
@@ -279,14 +281,14 @@ Grill_Passes :: struct {using queue:core.Events(core.Entity)}
 @(step="fixed",after="portal_gun")
 portal_links :: proc(mouths:^core.Table(Portal_Mouth,.Read),openings:^core.Table(portals.Portal),hidden:^core.Table(render.Hidden)) {
     opening_of :: proc(mouths:^core.Table(Portal_Mouth,$A),color:Portal_Color) -> (core.Entity,bool) {
-        for row in 0..<core.count(mouths) {
-            mouth:=core.at(mouths,row)
+        mouth_rows:=core.rows(mouths)
+        for _,mouth in core.each(&mouth_rows) {
             if mouth.color==color {return mouth.opening,mouth.placed}
         }
         return core.NONE,false
     }
-    for row in 0..<core.count(mouths) {
-        mouth:=core.at(mouths,row)
+    mouth_rows:=core.rows(mouths)
+    for e,mouth in core.each(&mouth_rows) {
         other,other_placed:=opening_of(mouths,mouth.color==.Blue?.Orange:.Blue)
         exit:=mouth.placed && other_placed?other:core.NONE
         wall:=mouth.placed?mouth.wall:core.NONE
@@ -294,7 +296,7 @@ portal_links :: proc(mouths:^core.Table(Portal_Mouth,.Read),openings:^core.Table
             written:=core.edit(openings,mouth.opening)
             written.exit,written.wall=exit,wall
         }
-        render.set_hidden(hidden,core.entity_at(mouths,row),!mouth.placed)
+        render.set_hidden(hidden,e,!mouth.placed)
         render.set_hidden(hidden,mouth.film,exit!=core.NONE)
     }
 }
@@ -305,18 +307,18 @@ portal_links :: proc(mouths:^core.Table(Portal_Mouth,.Read),openings:^core.Table
 portal_chamber :: proc(
     cubes:^core.Table(Portal_Cube),buttons:^core.Table(Floor_Button),grills:^core.Table(Grill,.Read),guns:^core.Table(Portal_Gun,.Read),
     colliders:^core.Table(phys.Collider,.Read),worlds:^core.Table(core.World_Transform,.Read),events:core.Ref(phys.Physics_Events),
-    physics:core.Ref(phys.Physics_State),passes:^Grill_Passes,placer:core.Placer,
+    physics:core.Ref(phys.Physics_State),passes:^Grill_Passes,placer:core.Placer,signals:^scene.Signal_Requests,
 ) {
     home :: proc(cubes:^core.Table(Portal_Cube),placer:core.Placer,e:core.Entity) {
         cube,_:=core.get(cubes,e)
         core.place(placer,e,cube.home,at_rest=true)
     }
-    for row in 0..<core.count(cubes) {
-        e:=core.entity_at(cubes,row)
+    cube_rows:=core.rows(cubes)
+    for e in core.each(&cube_rows) {
         placed,has:=core.get(worlds,e)
         if !has {continue}
-        if core.added(cubes,row) {
-            core.edit_at(cubes,row).home=placed.position
+        if core.added(cubes,cube_rows.row) {
+            core.edit_at(cubes,cube_rows.row).home=placed.position
         } else if placed.position.y<FALL_LIMIT {
             home(cubes,placer,e)
         }
@@ -331,8 +333,8 @@ portal_chamber :: proc(
         }
     }
     found:[16]core.Entity
-    for row in 0..<core.count(buttons) {
-        e:=core.entity_at(buttons,row)
+    button_rows:=core.rows(buttons)
+    for e,button in core.each(&button_rows) {
         placed,has_place:=core.get(worlds,e)
         zone,has_zone:=core.get(colliders,e)
         pressed:=false
@@ -342,20 +344,12 @@ portal_chamber :: proc(
             count,_:=phys.overlap_box(physics,mm.transform_point(placed.transform,zone.center),zone.size*placed.scale,placed.rotation,found[:],filter)
             for other in found[:min(count,len(found))] {pressed||=core.has(cubes,other) || core.has(guns,other)}
         }
-        if core.at(buttons,row).pressed!=pressed {core.edit_at(buttons,row).pressed=pressed}
+        // Send one edge for the plate, even when several bodies overlap it.
+        if button.pressed!=pressed && scene.signal(signals,button.door,
+            .Activate if pressed else .Deactivate,component=scene.SIGNAL_MOVER,source=e) {
+            core.edit_at(buttons,button_rows.row).pressed=pressed
+        }
     }
-}
-
-// A door with buttons is open while one of them is pressed, besides when it was opened by hand.
-door_opened :: proc(doors:^core.Table(Door,$A),buttons:^core.Table(Floor_Button,$B),e:core.Entity) -> bool {
-    door,has:=core.get(doors,e)
-    if !has {return false}
-    if door.open {return true}
-    for row in 0..<core.count(buttons) {
-        button:=core.at(buttons,row)
-        if button.door==e && button.pressed {return true}
-    }
-    return false
 }
 
 // What portal_hud.ui shows of the body with the gun it is on: the screen is on
@@ -374,19 +368,19 @@ portal_hud :: proc(
     huds:^core.Table(Portal_Hud),guns:^core.Table(Portal_Gun,.Read),mouths:^core.Table(Portal_Mouth,.Read),exhibits:^core.Table(Exhibit,.Read),
     worlds:^core.Table(core.World_Transform,.Read),names:^core.Table(core.Name,.Read),
 ) {
-    for row in 0..<core.count(huds) {
-        body:=core.entity_at(huds,row)
+    displays:=core.rows(huds)
+    for body,hud in core.each(&displays) {
         next:Portal_Hud
         gun,has_gun:=core.get(guns,body)
         if placed,has_world:=core.get(worlds,body);has_world && has_gun {
             next.holding,next.aiming=gun.held!=core.NONE,gun.held==core.NONE
-            for at in 0..<core.count(mouths) {
-                mouth:=core.at(mouths,at)
+            mouth_rows:=core.rows(mouths)
+            for _,mouth in core.each(&mouth_rows) {
                 if !mouth.placed {continue}
                 if mouth.color==.Blue {next.blue=true} else {next.orange=true}
             }
             next.captioned=exhibit_caption(next.caption[:],exhibits,worlds,names,placed.position)
         }
-        if core.at(huds,row)!=next {core.edit_at(huds,row)^=next}
+        if hud.ptr^!=next {core.edit_at(huds,displays.row)^=next}
     }
 }

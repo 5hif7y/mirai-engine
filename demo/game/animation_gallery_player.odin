@@ -28,7 +28,8 @@ GALLERY_FOCUS_BLEND :: cam.Camera_Blend{seconds=.6,ease=.Cubic_In_Out}
 // A body of the gallery player that fell goes back to where the gallery starts.
 @(step="fixed")
 gallery_player_fall :: proc(players:^core.Table(Gallery_Player,.Read),worlds:^core.Table(core.World_Transform,.Read),placer:core.Placer) {
-    for player in players.values[:core.count(players)] {
+    it:=core.rows(players)
+    for _,player in core.each(&it) {
         if placed,exists:=core.get(worlds,player.mirai);exists && placed.position.y< -3 {core.place(placer,player.mirai,GALLERY_START,at_rest=true)}
     }
 }
@@ -37,19 +38,19 @@ gallery_player_fall :: proc(players:^core.Table(Gallery_Player,.Read),worlds:^co
 // walk back to Mirai.
 @(step="fixed",stale="Animation_Gallery Gallery_Panel")
 gallery_interact :: proc(players:^core.Table(Gallery_Player),gallery:^core.Table(Animation_Gallery,.Read),panels:^core.Table(Gallery_Panel,.Read),worlds:^core.Table(core.World_Transform,.Read),seats:^core.Table(inp.Seat,.Read),actions:inp.Input_Of(Action),requests:^inp.Seat_Requests,cameras:^cam.Camera_Requests) {
-    for row in 0..<core.count(players) {
-        player:=core.at(players,row)
-        seat:=core.entity_at(players,row)
+    people:=core.rows(players)
+    for seat,player in core.each(&people) {
         body:=inp.body_of(seats,seat)
         near:=core.NONE
         if placed,exists:=core.get(worlds,body);exists && body==player.mirai {
             closest:=f32(GALLERY_REACH_DISTANCE)
-            for at in 0..<core.count(gallery) {
-                distance:=linalg.length((core.at(gallery,at).origin-placed.position).xz)
-                if distance<closest {closest,near=distance,core.entity_at(gallery,at)}
+            stations:=core.rows(gallery)
+            for station,item in core.each(&stations) {
+                distance:=linalg.length((item.origin-placed.position).xz)
+                if distance<closest {closest,near=distance,station}
             }
         }
-        next:=player
+        next:=player.ptr^
         next.near=near
         if inp.seat_pressed(actions,seat,.Use) {
             if body!=player.mirai && body!=core.NONE {
@@ -60,17 +61,16 @@ gallery_interact :: proc(players:^core.Table(Gallery_Player),gallery:^core.Table
                 inp.drive(requests,seat,player.mirai)
             } else if near!=core.NONE {
                 if near==player.spider {inp.drive(requests,seat,player.spider)}
-                for at in 0..<core.count(panels) {
-                    panel:=core.at(panels,at)
+                panel_rows:=core.rows(panels)
+                for entity,panel in core.each(&panel_rows) {
                     if panel.station!=near {continue}
-                    entity:=core.entity_at(panels,at)
                     cam.camera_override(cameras,seat,seat,panel.camera,blend=GALLERY_FOCUS_BLEND)
                     next.focus=entity
                     inp.release(requests,seat)
                 }
             }
         }
-        if next!=player {core.edit_at(players,row)^=next}
+        if next!=player.ptr^ {core.edit_at(players,people.row)^=next}
     }
 }
 
@@ -86,14 +86,14 @@ gallery_widgets :: proc(players:^core.Table(Gallery_Player,.Read),labels:^core.T
     if !found {return}
     focus:=core.at(players,0).focus
     body,_:=core.get(worlds,inp.body_of(seats,player) if focus==core.NONE else core.at(players,0).mirai)
-    for row in 0..<core.count(labels) {
-        e:=core.entity_at(labels,row)
+    label_rows:=core.rows(labels)
+    for e in core.each(&label_rows) {
         placed,exists:=core.get(worlds,e)
         near:=exists && linalg.length((placed.position-body.position).xz)<GALLERY_PLAQUE_DISTANCE
         gallery_widget_set(widgets,e,GALLERY_PLAQUE_SIZE if near else {},.Passive)
     }
-    for row in 0..<core.count(panels) {
-        e:=core.entity_at(panels,row)
+    panel_rows:=core.rows(panels)
+    for e in core.each(&panel_rows) {
         gallery_widget_set(widgets,e,GALLERY_PANEL_SIZE if e==focus else {},.Interactive if e==focus else .Passive)
     }
 }

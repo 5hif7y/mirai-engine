@@ -58,12 +58,13 @@ game_seats :: proc(
     carried:^core.Table(core.Carried,.Read),
 ) {
     if core.count(demos)==0 {return}
-    for row in 0..<core.count(follows) {
-        if core.alive(es.entities,core.at(follows,row).leader) {continue}
-        core.destroy(es,core.entity_at(follows,row))
+    followers:=core.rows(follows)
+    for e,follower in core.each(&followers) {
+        if core.alive(es.entities,follower.leader) {continue}
+        core.destroy(es,e)
     }
-    for row in 0..<core.count(seats) {
-        seat:=core.entity_at(seats,row)
+    seat_rows:=core.rows(seats)
+    for seat in core.each(&seat_rows) {
         body:=inp.body_of(seats,seat)
         companion:=companion_of(follows,body)
         if companion!=core.NONE && inp.seat_pressed(actions,seat,.Switch_Body) {
@@ -100,8 +101,9 @@ game_dogs :: proc(
 ) {
     if core.count(demos)==0 {return}
     dog_prefab:=core.at(demos,0).dog
-    for row in 0..<core.count(seats) {
-        body:=core.at(seats,row).body
+    seat_rows:=core.rows(seats)
+    for _,driver in core.each(&seat_rows) {
+        body:=driver.body
         if !core.has(players,body) || companion_of(follows,body)!=core.NONE {continue}
         placed,found:=core.get(worlds,body)
         if !found {continue}
@@ -118,8 +120,9 @@ game_dogs :: proc(
 
 @(private="file")
 companion_of :: proc(follows:^core.Table(Follow,$A),leader:core.Entity) -> core.Entity {
-    for row in 0..<core.count(follows) {
-        if core.at(follows,row).leader==leader {return core.entity_at(follows,row)}
+    followers:=core.rows(follows)
+    for e,follow in core.each(&followers) {
+        if follow.leader==leader {return e}
     }
     return core.NONE
 }
@@ -131,9 +134,8 @@ game_follow :: proc(
     follows:^core.Table(Follow,.Read),seat_state:core.Ref(inp.Seats),moves:^core.Table(inp.Move_Input),walks:^core.Table(locomotion.Walk,.Read),
     worlds:^core.Table(core.World_Transform,.Read),remotes:^core.Table(core.Remote,.Read),
 ) {
-    for row in 0..<core.count(follows) {
-        e:=core.entity_at(follows,row)
-        follow:=core.at(follows,row)
+    followers:=core.rows(follows)
+    for e,follow in core.each(&followers) {
         placed,here:=core.get(worlds,e)
         goal,there:=core.get(worlds,follow.leader)
         if !core.owned(remotes,e) {continue}
@@ -158,9 +160,10 @@ game_barker :: proc(
 ) {
     intro_bark:=false
     for event in events.items {intro_bark ||= event.kind==.Marker && event.name==base.name_hash("intro.bark")}
-    for row in 0..<core.count(barkers) {
-        if intro_bark || inp.pressed(actions,core.entity_at(barkers,row),.Bark) {
-            barker:=core.edit_at(barkers,row)
+    barker_rows:=core.rows(barkers)
+    for e in core.each(&barker_rows) {
+        if intro_bark || inp.pressed(actions,e,.Bark) {
+            barker:=core.edit_at(barkers,barker_rows.row)
             barker.count+=1
             core.countdown_start(&barker.flash,time,BARK_FLASH_SECONDS)
         }

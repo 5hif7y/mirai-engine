@@ -22,9 +22,10 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
 @(step="fixed")
 game_spin :: proc(spinners:^core.Table(Spinner,.Read),transforms:^core.Table(core.Transform),actions:inp.Input_Of(Action),time:core.Time) {
     turn:=f32(inp.down(actions,.Reverse)?-1:1)*time.dt
-    for row in 0..<core.count(spinners) {
-        local:=core.free(transforms,core.entity_at(spinners,row))
+    it:=core.rows(spinners)
+    for e,spinner in core.each(&it) {
+        local:=core.free(transforms,e)
         if local==nil {continue}
-        local.rotation=mm.quat_axis_angle({0,1,0},core.at(spinners,row).speed*turn)*local.rotation
+        local.rotation=mm.quat_axis_angle({0,1,0},spinner.speed*turn)*local.rotation
     }
 }
